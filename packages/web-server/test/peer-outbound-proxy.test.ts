@@ -447,6 +447,70 @@ it("rejects out-of-range upstream HTTP status codes cleanly without uncaughtExce
   assert.deepEqual(uncaught, []);
 });
 
+it("rejects instead of crashing when every verified peer address fails to connect synchronously", async (t) => {
+  withProxyEnvironment(t, {});
+
+  const dnsLookup = async () => [
+    { address: "ff02::1", family: 6 as const },
+    { address: "224.0.0.1", family: 4 as const },
+  ];
+  const uncaught: unknown[] = [];
+  const onUncaught = (err: unknown) => {
+    uncaught.push(err);
+  };
+  process.on("uncaughtException", onUncaught);
+  t.after(() => process.off("uncaughtException", onUncaught));
+
+  await assert.rejects(
+    () =>
+      peerOutboundFetch("https://peer.relay.test:443/api/peer/v1/manifest", {
+        dnsLookup,
+        signal: AbortSignal.timeout(2_000),
+      }),
+    (err: unknown) =>
+      err instanceof Error &&
+      !(err instanceof TypeError) &&
+      "code" in err &&
+      typeof err.code === "string",
+  );
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(uncaught, []);
+});
+
+it("falls back to the next verified address when the first one refuses the connection", async (t) => {
+  withProxyEnvironment(t, {});
+
+  const peerServer = createHttpsServer(credentials, (_req, res) => {
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true }));
+  });
+  peerServer.listen(0, "127.0.0.1");
+  await once(peerServer, "listening");
+  t.after(() => {
+    peerServer.closeAllConnections();
+    peerServer.close();
+  });
+  const port = (peerServer.address() as { port: number }).port;
+  const dnsLookup = async () => [
+    { address: "::1", family: 6 as const },
+    { address: "127.0.0.1", family: 4 as const },
+  ];
+  const uncaught: unknown[] = [];
+  const onUncaught = (err: unknown) => {
+    uncaught.push(err);
+  };
+  process.on("uncaughtException", onUncaught);
+  t.after(() => process.off("uncaughtException", onUncaught));
+
+  const response = await peerOutboundFetch(`https://peer.relay.test:${port}/api/peer/v1/manifest`, {
+    dnsLookup,
+    allowLoopback: true,
+    signal: AbortSignal.timeout(5_000),
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true });
+  assert.deepEqual(uncaught, []);
+});
+
 it("routes HTTPS Remote Peer probes and RPCs through the user's CONNECT proxy and reuses tunnels", async (t) => {
   const sniSeen: string[] = [];
   const peerServer = createHttpsServer(credentials, (req, res) => {

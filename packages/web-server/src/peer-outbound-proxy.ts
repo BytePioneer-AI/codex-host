@@ -324,14 +324,21 @@ export function resolvePeerProxyUrl(
   return parseConfiguredProxyUrl(rawProxy);
 }
 
-/** Build a Node `lookup` function pinned to previously resolved IP addresses. */
+/**
+ * Build a Node `lookup` function pinned to previously resolved IP addresses.
+ * The callback is deferred like real `dns.lookup`: a synchronous callback lets a synchronous connect
+ * failure (EHOSTUNREACH/ENETUNREACH) emit `'error'` on the socket before the request attaches its
+ * listener, which crashes the process.
+ */
 export function createPinnedLookup(addresses: readonly PeerResolvedAddress[]): LookupFunction {
   const lookup: PinnedLookupFunction = (_hostname, lookupOptions, callback) => {
     const opts = typeof lookupOptions === "object" && lookupOptions !== null ? lookupOptions : {};
     if (opts.all) {
-      callback(
-        null,
-        addresses.map((entry) => ({ address: entry.address, family: entry.family })),
+      setImmediate(() =>
+        callback(
+          null,
+          addresses.map((entry) => ({ address: entry.address, family: entry.family })),
+        ),
       );
       return;
     }
@@ -341,16 +348,18 @@ export function createPinnedLookup(addresses: readonly PeerResolvedAddress[]): L
         ? addresses.find((entry) => entry.family === family)
         : addresses[0];
     if (!match) {
-      callback(
-        Object.assign(new Error("No verified address matches requested IP family"), {
-          code: "ENOTFOUND",
-        }),
-        "",
-        4,
+      setImmediate(() =>
+        callback(
+          Object.assign(new Error("No verified address matches requested IP family"), {
+            code: "ENOTFOUND",
+          }),
+          "",
+          4,
+        ),
       );
       return;
     }
-    callback(null, match.address, match.family);
+    setImmediate(() => callback(null, match.address, match.family));
   };
   if (addresses.length > 0) {
     lookup[PINNED_LOOKUP_KEY] = addresses

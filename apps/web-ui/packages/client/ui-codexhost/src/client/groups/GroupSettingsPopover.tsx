@@ -16,6 +16,7 @@ import {
   IconPinFillRegular,
   IconPinOutlineRegular,
   IconPlusOutlineRegular,
+  IconRefreshOutlineRegular,
   IconTrashOutlineRegular,
   IconWarningOutlineRegular,
   Menu,
@@ -63,6 +64,7 @@ export interface GroupSettingsPopoverProps {
   readonly onJumpMemberThread: (member: GroupMember) => void;
   readonly onRequestRemoveMember: (member: GroupMember) => void;
   readonly onRequestDeleteRoom: () => void;
+  readonly onRequestResetAllMembers: () => void;
   readonly onNotify: (message: string) => void;
   readonly onClose: () => void;
   readonly t: TranslateNS<"codexhostGroups">;
@@ -89,6 +91,7 @@ export function GroupSettingsPopover({
   onJumpMemberThread,
   onRequestRemoveMember,
   onRequestDeleteRoom,
+  onRequestResetAllMembers,
   onNotify,
   onClose,
   t,
@@ -699,31 +702,55 @@ export function GroupSettingsPopover({
                 <span className={css.membersCountText}>
                   {t("settings.members.countSummary", { count: String(members.length) })}
                 </span>
-                {canAddMembers && (
-                  <Tooltip
-                    label={addMemberDisabledReason ?? t("settings.members.add")}
-                    side="bottom"
-                    align="end"
-                    disabled={!addMemberDisabled || !addMemberDisabledReason}
-                  >
-                    <span className={css.addMemberBtnWrap}>
+                <div className={css.membersToolbarActions}>
+                  {members.some((member) => member.status !== "removed") && (
+                    <Tooltip
+                      label={addMemberDisabledReason ?? t("member.resetAll")}
+                      side="bottom"
+                      align="end"
+                      disabled={!addMemberDisabled || !addMemberDisabledReason}
+                    >
                       <button
                         type="button"
-                        className={css.addMemberBtn}
-                        data-group-members-add=""
+                        className={css.resetMembersBtn}
                         disabled={addMemberDisabled}
                         onClick={() => {
                           if (addMemberDisabled) return;
                           handleClose();
-                          onOpenAddMember();
+                          onRequestResetAllMembers();
                         }}
                       >
-                        <IconPlusOutlineRegular size={12} />
-                        <span>{t("settings.members.add")}</span>
+                        <IconRefreshOutlineRegular size={12} />
+                        <span>{t("member.resetAll")}</span>
                       </button>
-                    </span>
-                  </Tooltip>
-                )}
+                    </Tooltip>
+                  )}
+                  {canAddMembers && (
+                    <Tooltip
+                      label={addMemberDisabledReason ?? t("settings.members.add")}
+                      side="bottom"
+                      align="end"
+                      disabled={!addMemberDisabled || !addMemberDisabledReason}
+                    >
+                      <span className={css.addMemberBtnWrap}>
+                        <button
+                          type="button"
+                          className={css.addMemberBtn}
+                          data-group-members-add=""
+                          disabled={addMemberDisabled}
+                          onClick={() => {
+                            if (addMemberDisabled) return;
+                            handleClose();
+                            onOpenAddMember();
+                          }}
+                        >
+                          <IconPlusOutlineRegular size={12} />
+                          <span>{t("settings.members.add")}</span>
+                        </button>
+                      </span>
+                    </Tooltip>
+                  )}
+                </div>
               </div>
 
               <div className={css.membersScrollBody}>

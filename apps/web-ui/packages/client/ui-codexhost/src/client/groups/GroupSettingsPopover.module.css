@@ -471,6 +471,32 @@
   display: inline-flex;
 }
 
+.membersToolbarActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.resetMembersBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 27px;
+  padding: 0 10px;
+  border-radius: var(--dsw-radius-md, 7px);
+  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-label-secondary) 32%, transparent);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  font-weight: 550;
+  font-family: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 120ms ease;
+}
+
 .addMemberBtn:hover:not(:disabled) {
   border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 48%, transparent);
   background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);
@@ -482,6 +508,21 @@
 }
 
 .addMemberBtn:focus-visible {
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+.resetMembersBtn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--dsw-alias-label-secondary) 10%, transparent);
+  color: var(--dsw-alias-label-primary);
+}
+
+.resetMembersBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.resetMembersBtn:focus-visible {
   outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: 1px;
 }
@@ -515,7 +556,8 @@
 
   .pinBtn,
   .dangerGhostBtn,
-  .addMemberBtn {
+  .addMemberBtn,
+  .resetMembersBtn {
     min-height: 44px;
     padding-inline: 12px;
   }
@@ -529,7 +571,8 @@
   .disclosureChevron,
   .pinBtn,
   .dangerGhostBtn,
-  .addMemberBtn {
+  .addMemberBtn,
+  .resetMembersBtn {
     transition: none;
   }
 }

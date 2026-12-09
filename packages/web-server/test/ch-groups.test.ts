@@ -19,6 +19,8 @@ import {
   GROUPS_READ_MESSAGES_METHOD,
   GROUPS_REBIND_MEMBER_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_RESET_MEMBER_METHOD,
+  GROUPS_RESET_MEMBERS_METHOD,
   GROUPS_STOP_METHOD,
   GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
@@ -101,12 +103,16 @@ const ALL_GROUP_METHODS = [
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
   GROUPS_REBIND_MEMBER_METHOD,
+  GROUPS_RESET_MEMBER_METHOD,
+  GROUPS_RESET_MEMBERS_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
   GROUPS_READ_MEMORY_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_INSPECT_CWD_METHOD,
 ] as const;
+const RESET_ENTRY = { memberId: MEMBER_ID, displayName: "Reviewer" };
+const BUSY_REASON = "Cannot reset this group member while a Turn is still running.";
 
 it("proxies all Group Chat RPCs, validates schemas, and emits change events on writes", async () => {
   const forwarded: Array<{ method: string; params: Record<string, unknown> }> = [];
@@ -142,6 +148,17 @@ it("proxies all Group Chat RPCs, validates schemas, and emits change events on w
       member: { ...MEMBER, threadId: "thread-2" },
       previousThreadId: "thread-1",
       awakened: false,
+    },
+    [GROUPS_RESET_MEMBER_METHOD]: {
+      room: { ...ROOM, members: [{ ...MEMBER, threadId: "thread-2" }] },
+      member: { ...MEMBER, threadId: "thread-2", showInSidebar: false },
+      previousThreadId: "thread-1",
+    },
+    [GROUPS_RESET_MEMBERS_METHOD]: {
+      room: { ...ROOM, members: [{ ...MEMBER, threadId: "thread-2" }] },
+      reset: [RESET_ENTRY],
+      skipped: [{ ...RESET_ENTRY, reason: BUSY_REASON }],
+      failed: [{ ...RESET_ENTRY, message: "Session file is corrupted" }],
     },
     [GROUPS_POST_MESSAGE_METHOD]: {
       room: ROOM,
@@ -235,6 +252,12 @@ it("proxies all Group Chat RPCs, validates schemas, and emits change events on w
       args: { roomId: ROOM_ID, memberId: MEMBER_ID, threadId: "thread-2" },
       writes: true,
     },
+    {
+      method: GROUPS_RESET_MEMBER_METHOD,
+      args: { roomId: ROOM_ID, memberId: MEMBER_ID },
+      writes: true,
+    },
+    { method: GROUPS_RESET_MEMBERS_METHOD, args: { roomId: ROOM_ID }, writes: true },
     {
       method: GROUPS_POST_MESSAGE_METHOD,
       args: { roomId: ROOM_ID, content: "@reviewer please inspect", targetMemberIds: [MEMBER_ID] },
@@ -330,6 +353,13 @@ it("rejects invalid Group Chat RPC params with groups/invalid before calling Hos
       method: GROUPS_REBIND_MEMBER_METHOD,
       args: { roomId: ROOM_ID, memberId: MEMBER_ID, threadId: "   " },
     },
+    // Session reset takes exactly the member identity; handle-only targets are CLI-only.
+    { method: GROUPS_RESET_MEMBER_METHOD, args: { roomId: ROOM_ID } },
+    {
+      method: GROUPS_RESET_MEMBER_METHOD,
+      args: { roomId: ROOM_ID, memberId: MEMBER_ID, memberHandle: "reviewer" },
+    },
+    { method: GROUPS_RESET_MEMBERS_METHOD, args: { roomId: "not-a-uuid" } },
     { method: GROUPS_POST_MESSAGE_METHOD, args: { roomId: ROOM_ID, content: "   " } },
     { method: GROUPS_READ_MESSAGES_METHOD, args: { roomId: ROOM_ID, limit: 0 } },
     { method: GROUPS_READ_MEMORY_METHOD, args: { roomId: "bad-room" } },
@@ -2025,4 +2055,196 @@ it("forwards groups/wake/cancel (including memberIds) to remote peers and maps l
     assert.match(localUnsupportedRes.error.message, /Local host/u);
   }
   legacyLocalGroups.close();
+});
+
+it("forwards member/session reset and room reset to remote peers with projected thread IDs, rejects offline peers, and maps legacy unsupported errors cleanly", async () => {
+  const HOST_ID = "peer-reset-member";
+  const REMOTE_ROOM_ID = "88888888-8888-4888-8888-888888888888";
+  const PROJECTED_ID = remoteGroupRoomId(HOST_ID, REMOTE_ROOM_ID);
+  const NEW_THREAD_ID = "thread-reset-new";
+  const resetTargets = [
+    [GROUPS_RESET_MEMBER_METHOD, { roomId: PROJECTED_ID, memberId: MEMBER_ID }],
+    [GROUPS_RESET_MEMBERS_METHOD, { roomId: PROJECTED_ID }],
+  ] as const;
+  const forwarded: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const emitted: Array<{ event: string; args: unknown[] }> = [];
+  const peer = {
+    hostId: HOST_ID,
+    displayName: "remote-reset",
+    state: "connected",
+    online: true,
+    host: {
+      request: async <T>(method: string, params: Record<string, unknown>) => {
+        forwarded.push({ method, params });
+        if (method === GROUPS_RESET_MEMBER_METHOD) {
+          return {
+            room: {
+              ...ROOM,
+              roomId: REMOTE_ROOM_ID,
+              members: [{ ...MEMBER, threadId: NEW_THREAD_ID }],
+            },
+            member: { ...MEMBER, threadId: NEW_THREAD_ID, showInSidebar: false },
+            previousThreadId: "thread-1",
+          } as T;
+        }
+        if (method === GROUPS_RESET_MEMBERS_METHOD) {
+          return {
+            room: { ...ROOM, roomId: REMOTE_ROOM_ID },
+            reset: [RESET_ENTRY],
+            skipped: [{ ...RESET_ENTRY, reason: BUSY_REASON }],
+            failed: [{ ...RESET_ENTRY, message: "Session file is corrupted" }],
+          } as T;
+        }
+        throw new Error(`unexpected method ${method}`);
+      },
+    },
+  };
+  const unexpectedLocal = {
+    request: async (): Promise<never> => {
+      throw new Error("unexpected local call");
+    },
+  };
+  const rpc = new RpcRegistry();
+  const groups = new WebGroups(
+    unexpectedLocal,
+    { emit: (event, ...args) => emitted.push({ event, args }) },
+    { peers: () => [peer], peer: (id) => (id === HOST_ID ? peer : undefined) },
+  );
+  groups.register(rpc);
+
+  const resetRes = await rpc.dispatch(GROUPS_RESET_MEMBER_METHOD, {
+    args: resetTargets[0][1],
+  });
+  assert.equal(resetRes.ok, true, resetRes.ok ? undefined : resetRes.error.message);
+  if (resetRes.ok) {
+    const value = resetRes.value as {
+      room: GroupRoom;
+      member: GroupMember;
+      previousThreadId: string;
+    };
+    assert.equal(value.room.roomId, PROJECTED_ID);
+    assert.equal(value.room.members[0]?.threadId, remoteSessionId(HOST_ID, NEW_THREAD_ID));
+    assert.equal(value.member.threadId, remoteSessionId(HOST_ID, NEW_THREAD_ID));
+    assert.equal(value.member.showInSidebar, false);
+    assert.equal(value.previousThreadId, remoteSessionId(HOST_ID, "thread-1"));
+  }
+  const resetAllRes = await rpc.dispatch(GROUPS_RESET_MEMBERS_METHOD, {
+    args: resetTargets[1][1],
+  });
+  assert.equal(resetAllRes.ok, true, resetAllRes.ok ? undefined : resetAllRes.error.message);
+  if (resetAllRes.ok) {
+    const value = resetAllRes.value as {
+      room: GroupRoom;
+      reset: unknown[];
+      skipped: unknown[];
+      failed: unknown[];
+    };
+    assert.equal(value.room.roomId, PROJECTED_ID);
+    assert.deepEqual(value.reset, [RESET_ENTRY]);
+    assert.deepEqual(value.skipped, [{ ...RESET_ENTRY, reason: BUSY_REASON }]);
+    assert.deepEqual(value.failed, [{ ...RESET_ENTRY, message: "Session file is corrupted" }]);
+  }
+  assert.deepEqual(forwarded, [
+    { method: GROUPS_RESET_MEMBER_METHOD, params: { roomId: REMOTE_ROOM_ID, memberId: MEMBER_ID } },
+    { method: GROUPS_RESET_MEMBERS_METHOD, params: { roomId: REMOTE_ROOM_ID } },
+  ]);
+  assert.deepEqual(
+    emitted.map(({ event, args }) => ({ event, args })),
+    Array.from({ length: 2 }, () => ({
+      event: GROUPS_CHANGED_EVENT,
+      args: [{ roomId: PROJECTED_ID }],
+    })),
+  );
+  groups.close();
+
+  // An offline peer is rejected before anything is forwarded.
+  const offlinePeer = { ...peer, state: "disconnected", online: false };
+  const offlineRpc = new RpcRegistry();
+  const offlineGroups = new WebGroups(
+    unexpectedLocal,
+    { emit: () => undefined },
+    {
+      peers: () => [offlinePeer],
+      peer: (id) => (id === HOST_ID ? offlinePeer : undefined),
+    },
+  );
+  offlineGroups.register(offlineRpc);
+  for (const [method, args] of resetTargets) {
+    const offline = await offlineRpc.dispatch(method, { args });
+    assert.equal(offline.ok, false);
+    if (!offline.ok) assert.equal(offline.error.code, "remote/offline");
+  }
+  assert.equal(forwarded.length, 2);
+  offlineGroups.close();
+
+  // A legacy peer or Host without the method answers with method-not-found, which becomes the
+  // actionable upgrade hint; other failures keep their own code.
+  const legacyError = () =>
+    Promise.reject(Object.assign(new Error("Unknown Group Room method"), { code: -32601 }));
+  const legacyPeer = { ...peer, host: { request: legacyError } };
+  const legacyRpc = new RpcRegistry();
+  const legacyGroups = new WebGroups(
+    unexpectedLocal,
+    { emit: () => undefined },
+    {
+      peers: () => [legacyPeer],
+      peer: (id) => (id === HOST_ID ? legacyPeer : undefined),
+    },
+  );
+  legacyGroups.register(legacyRpc);
+  for (const [method, args] of resetTargets) {
+    const unsupported = await legacyRpc.dispatch(method, { args });
+    assert.equal(unsupported.ok, false);
+    if (!unsupported.ok) {
+      assert.equal(unsupported.error.code, "groups/unsupported");
+      assert.match(
+        unsupported.error.message,
+        /Remote peer “remote-reset” does not support resetting group member sessions; update the remote host\./u,
+      );
+    }
+  }
+  legacyGroups.close();
+
+  const legacyLocalRpc = new RpcRegistry();
+  const legacyLocalGroups = new WebGroups({ request: legacyError }, { emit: () => undefined });
+  legacyLocalGroups.register(legacyLocalRpc);
+  for (const [method, args] of [
+    [GROUPS_RESET_MEMBER_METHOD, { roomId: ROOM_ID, memberId: MEMBER_ID }],
+    [GROUPS_RESET_MEMBERS_METHOD, { roomId: ROOM_ID }],
+  ] as const) {
+    const unsupported = await legacyLocalRpc.dispatch(method, { args });
+    assert.equal(unsupported.ok, false);
+    if (!unsupported.ok) {
+      assert.equal(unsupported.error.code, "groups/unsupported");
+      assert.match(
+        unsupported.error.message,
+        /This Host version does not support resetting group member sessions; update codexhost and try again\./u,
+      );
+    }
+  }
+  // A busy seat is a real failure and must reach the caller unchanged.
+  const busyLocalRpc = new RpcRegistry();
+  const busyLocalGroups = new WebGroups(
+    {
+      request: async <T>(): Promise<T> =>
+        Promise.reject(
+          new RpcError(
+            "host/delegation-failed",
+            "Cannot reset this group member while a Turn is still running.",
+          ),
+        ),
+    },
+    { emit: () => undefined },
+  );
+  busyLocalGroups.register(busyLocalRpc);
+  const busy = await busyLocalRpc.dispatch(GROUPS_RESET_MEMBER_METHOD, {
+    args: { roomId: ROOM_ID, memberId: MEMBER_ID },
+  });
+  assert.equal(busy.ok, false);
+  if (!busy.ok) {
+    assert.equal(busy.error.code, "host/delegation-failed");
+    assert.match(busy.error.message, /Turn is still running/u);
+  }
+  legacyLocalGroups.close();
+  busyLocalGroups.close();
 });

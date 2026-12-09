@@ -18,6 +18,8 @@ import {
   GROUPS_READ_MESSAGES_METHOD,
   GROUPS_REBIND_MEMBER_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_RESET_MEMBER_METHOD,
+  GROUPS_RESET_MEMBERS_METHOD,
   GROUPS_STOP_METHOD,
   GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
@@ -54,6 +56,9 @@ import {
   type GroupsRebindMemberResult,
   type GroupsRemoveMemberParams,
   type GroupsRemoveMemberResult,
+  type GroupsResetMemberParams,
+  type GroupsResetMemberResult,
+  type GroupsResetMembersResult,
   type GroupsStopParams,
   type GroupsStopResult,
   type GroupsUpdateMemberConfigParams,
@@ -334,6 +339,12 @@ export const groupsApi = {
   },
   rebindMember(params: GroupsRebindMemberParams): Promise<GroupsRebindMemberResult> {
     return groupCall<GroupsRebindMemberResult>(GROUPS_REBIND_MEMBER_METHOD, params);
+  },
+  resetMember(params: GroupsResetMemberParams): Promise<GroupsResetMemberResult> {
+    return groupCall<GroupsResetMemberResult>(GROUPS_RESET_MEMBER_METHOD, params);
+  },
+  resetMembers(roomId: string): Promise<GroupsResetMembersResult> {
+    return groupCall<GroupsResetMembersResult>(GROUPS_RESET_MEMBERS_METHOD, { roomId });
   },
   postMessage(params: GroupsPostMessageParams): Promise<GroupsPostMessageResult> {
     return groupCall<GroupsPostMessageResult>(GROUPS_POST_MESSAGE_METHOD, params);

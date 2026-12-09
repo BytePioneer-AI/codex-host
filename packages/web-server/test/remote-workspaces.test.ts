@@ -7,10 +7,19 @@ import {
   type RemotePeerProvider,
 } from "../src/remote-sessions.ts";
 import { RemoteProjectDraft } from "../src/remote-project-draft.ts";
-import { type RemoteSessionOperation } from "@codexhost/shared-contracts";
+import {
+  remoteSessionOperationSchema,
+  type RemoteSessionOperation,
+} from "@codexhost/shared-contracts";
 import { Workspaces } from "../src/workspaces.ts";
 import { DataDir } from "../src/store.ts";
-import { EventHub, RpcRegistry, StreamRegistry, type StreamHandler } from "../src/transport.ts";
+import {
+  EventHub,
+  RpcError,
+  RpcRegistry,
+  StreamRegistry,
+  type StreamHandler,
+} from "../src/transport.ts";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -720,7 +729,8 @@ it("starts a peer Thread without a project and lets the peer allocate its direct
     hostId,
     online: true,
     epoch: "one",
-    projects: [{ id: "repo", name: "Repo", path: "/remote/repo", threadIds: [] }],
+    // The allocated directory sits under this project; it must still stay ungrouped.
+    projects: [{ id: "docs", name: "Docs", path: "/Users/me/Documents", threadIds: [] }],
   };
   const thread = {
     id: "scratch-thread",
@@ -732,6 +742,7 @@ it("starts a peer Thread without a project and lets the peer allocate its direct
   };
   let capabilities: { projectlessWorkspaces?: 1 } = {};
   const starts: RemoteSessionOperation[] = [];
+  let allocationFails = true;
   const remote: RemoteSessions = new RemoteSessions(
     new EventHub("projectless"),
     async (op) => {
@@ -754,6 +765,17 @@ it("starts a peer Thread without a project and lets the peer allocate its direct
         };
       if (op.kind === "startSelected") {
         starts.push(op);
+        if (allocationFails) {
+          allocationFails = false;
+          throw new RpcError(
+            "remote/request-failed",
+            "Projectless workspace could not be allocated",
+            {
+              hostCode: -32081,
+              threadNotCreated: true,
+            },
+          );
+        }
         return { thread };
       }
       if (op.kind === "prompt") return {};
@@ -791,19 +813,35 @@ it("starts a peer Thread without a project and lets the peer allocate its direct
   const opened = await create();
   assert.ok(opened.ok, JSON.stringify(opened));
   const draftId = (opened.value as { sessionId: string }).sessionId;
-  const sent = await rpc.dispatch("session/prompt", {
-    args: { request: { sessionId: draftId, content: [{ type: "text", text: "tidy the notes" }] } },
-  });
+  const send = () =>
+    rpc.dispatch("session/prompt", {
+      args: {
+        request: {
+          sessionId: draftId,
+          requestId: "first",
+          content: [{ type: "text", text: "tidy the notes" }],
+        },
+      },
+    });
+  // A confirmed allocation failure created no Thread, so the same submission can retry.
+  const failed = await send();
+  assert.ok(!failed.ok);
+  const sent = await send();
   assert.ok(sent.ok, JSON.stringify(sent));
 
   // The first send carries only the naming hint; no project path and no project assignment.
-  assert.equal(starts.length, 1);
-  const [start] = starts;
+  assert.equal(starts.length, 2);
+  const start = starts[1];
   assert.ok(start?.kind === "startSelected");
   assert.equal(start.cwd, undefined);
   assert.deepEqual(start.projectlessWorkspace, { prompt: "tidy the notes" });
   const sessionId = remoteSessionId(hostId, thread.id);
-  assert.equal(workspaces.remoteProjectId(sessionId), undefined);
+  assert.equal(workspaces.remoteProjectId(sessionId), null);
   const ungrouped = workspaces.list().find((w) => w.workspaceId === workspaceId);
   assert.ok(ungrouped?.sessionIds.includes(sessionId));
+
+  // The contract rejects a start that names both a project and no project.
+  assert.ok(
+    !remoteSessionOperationSchema.safeParse({ ...start, cwd: "/Users/me/Documents" }).success,
+  );
 });

@@ -31,7 +31,8 @@ export function remoteWorkspaceGroups(
     hostId: string;
     threadId: string;
     cwd: string;
-    projectId?: string | undefined;
+    /** `null` marks an explicitly projectless Thread, which skips cwd-based grouping. */
+    projectId?: string | null | undefined;
   }>,
 ): WorkspaceView[] {
   const rows = [...threads];
@@ -60,13 +61,15 @@ export function remoteWorkspaceGroups(
       const cwd = normalize(row.cwd);
       const match =
         exact ??
-        projects.find((project) => project.id === row.projectId) ??
-        projects
-          .filter((project) => {
-            const root = normalize(project.path);
-            return cwd === root || cwd.startsWith(root + "/");
-          })
-          .sort((a, b) => b.path.length - a.path.length)[0];
+        (row.projectId === null
+          ? undefined
+          : (projects.find((project) => project.id === row.projectId) ??
+            projects
+              .filter((project) => {
+                const root = normalize(project.path);
+                return cwd === root || cwd.startsWith(root + "/");
+              })
+              .sort((a, b) => b.path.length - a.path.length)[0]));
       groups.find((group) => group.project === match)?.ids.push(row.sessionId);
     }
     return groups

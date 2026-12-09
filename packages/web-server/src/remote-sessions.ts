@@ -195,7 +195,6 @@ function hasNonTextContentPart(content: unknown): boolean {
   );
 }
 
-/** A Peer rejected the write because another edit advanced the revision read for it. */
 /** The text a first send carries, for the Thread title and the projectless directory name. */
 function firstTurnText(
   peerContent: RemotePeerPromptParams["content"] | undefined,
@@ -207,6 +206,7 @@ function firstTurnText(
     .map((part) => part.text)
     .join("\n");
 }
+/** A Peer rejected the write because another edit advanced the revision read for it. */
 function isPreferenceRevisionConflict(error: unknown): boolean {
   return (
     error instanceof RpcError &&
@@ -2011,13 +2011,12 @@ export class RemoteSessions {
       }
       this.hosts.set(host.hostId, host);
       this.entries.set(id, entry);
-      if (project) {
-        try {
-          this.workspaces?.rememberRemoteProject(id, project.id);
-        } catch {
-          // The Host already created this Thread. Return its ID even if the local disk is full.
-          console.warn("[remote-sessions] Could not persist the remote project assignment.");
-        }
+      try {
+        // A projectless Thread stays ungrouped even when its allocated cwd sits under a project.
+        this.workspaces?.rememberRemoteProject(id, project?.id ?? null);
+      } catch {
+        // The Host already created this Thread. Return its ID even if the local disk is full.
+        console.warn("[remote-sessions] Could not persist the remote project assignment.");
       }
       draft.canonicalId = id;
       this.pendingFirstTurns.set(id, draft);
@@ -2067,7 +2066,15 @@ export class RemoteSessions {
       void this.read(id).catch(() => undefined);
       return { accepted: true };
     })().catch((error: unknown) => {
-      if (!dispatched) delete draft.submission;
+      // Keep the dedupe fence while the outcome is unknown; release it once the Host confirms
+      // it created no Thread, so the same submission can be retried.
+      if (
+        !dispatched ||
+        (error instanceof RpcError &&
+          "threadNotCreated" in error.details &&
+          error.details.threadNotCreated === true)
+      )
+        delete draft.submission;
       throw error;
     });
     draft.sending = true;
@@ -2094,7 +2101,7 @@ export class RemoteSessions {
           hostId: d.target.hostId,
           threadId: d.id,
           cwd: d.target.cwd,
-          projectId: d.projectId ?? undefined,
+          projectId: d.projectId,
         })),
     ]);
   }

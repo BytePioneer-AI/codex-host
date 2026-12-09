@@ -757,7 +757,7 @@ export function RemoteWorkspaceDialog({
                 <p className={css.offlineDesc}>{t("createWorkspace.projectlessSelected")}</p>
                 <button
                   type="button"
-                  className={css.cardLinkBtn}
+                  className={`${css.cardLinkBtn} ${css.chooseFolderBtn}`}
                   disabled={submitting}
                   onClick={() => setProjectless(false)}
                 >

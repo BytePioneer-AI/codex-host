@@ -1119,4 +1119,8 @@
   .cardLinkBtn {
     min-height: 36px;
   }
+
+  .cardLinkBtn.chooseFolderBtn {
+    min-height: 44px;
+  }
 }

@@ -413,13 +413,16 @@ export class Workspaces {
     this.data.writeJson(FILE, this.state);
   }
 
-  rememberRemoteProject(sessionId: string, projectId: string): void {
-    (this.state.remoteProjectIds ??= {})[sessionId] = projectId;
+  /** `null` records an explicitly projectless Thread, persisted as an empty ID. */
+  rememberRemoteProject(sessionId: string, projectId: string | null): void {
+    (this.state.remoteProjectIds ??= {})[sessionId] = projectId ?? "";
     this.save();
   }
 
-  remoteProjectId(sessionId: string): string | undefined {
-    return this.state.remoteProjectIds?.[sessionId];
+  /** `null` means explicitly projectless; `undefined` means no recorded assignment. */
+  remoteProjectId(sessionId: string): string | null | undefined {
+    const projectId = this.state.remoteProjectIds?.[sessionId];
+    return projectId === "" ? null : projectId;
   }
 
   private broadcast(frame: unknown, sectionCapability?: boolean): void {

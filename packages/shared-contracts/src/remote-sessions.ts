@@ -77,20 +77,24 @@ export const remoteSessionOperationSchema = z.discriminatedUnion("kind", [
     cwd: z.string().min(1).max(8192).optional(),
     harnessId: identity,
   }),
-  z.strictObject({
-    kind: z.literal("startSelected"),
-    ...target,
-    epoch: identity,
-    /** Exactly one of `cwd` (a registered project) or `projectlessWorkspace` (the Host allocates). */
-    cwd: z.string().min(1).max(8192).optional(),
-    projectlessWorkspace: z
-      .strictObject({ prompt: z.string().max(REMOTE_PROJECTLESS_PROMPT_HINT_MAX_LENGTH) })
-      .optional(),
-    harnessId: identity,
-    model: z.string().min(1).max(4096),
-    serviceTier: z.enum(["priority", "ultrafast"]).optional(),
-    reasoningEffort: identity.optional(),
-  }),
+  z
+    .strictObject({
+      kind: z.literal("startSelected"),
+      ...target,
+      epoch: identity,
+      /** Exactly one of `cwd` (a registered project) or `projectlessWorkspace` (the Host allocates). */
+      cwd: z.string().min(1).max(8192).optional(),
+      projectlessWorkspace: z
+        .strictObject({ prompt: z.string().max(REMOTE_PROJECTLESS_PROMPT_HINT_MAX_LENGTH) })
+        .optional(),
+      harnessId: identity,
+      model: z.string().min(1).max(4096),
+      serviceTier: z.enum(["priority", "ultrafast"]).optional(),
+      reasoningEffort: identity.optional(),
+    })
+    .refine((op) => (op.cwd === undefined) !== (op.projectlessWorkspace === undefined), {
+      message: "Provide exactly one of cwd or projectlessWorkspace",
+    }),
   z.strictObject({ kind: z.literal("status"), ...thread }),
   z.strictObject({
     kind: z.literal("list"),

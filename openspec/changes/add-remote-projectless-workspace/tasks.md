@@ -5,13 +5,13 @@
 ## 1. 契约与能力
 
 - [x] 1.1 `shared-contracts`：`remotePeerCapabilitiesSchema` 增加 `projectlessWorkspaces`，`remotePeerSummarySchema` 增加 `supportsProjectlessWorkspaces`。
-- [x] 1.2 `shared-contracts`：`startSelected` 的 `cwd` 改为可选并新增 `projectlessWorkspace: { prompt }`；`inspectHarness` 的 `cwd` 改为可选。
+- [x] 1.2 `shared-contracts`：`startSelected` 的 `cwd` 改为可选并新增 `projectlessWorkspace: { prompt }`；`inspectHarness` 的 `cwd` 改为可选；schema 要求 `cwd` 与 `projectlessWorkspace` 恰好其一。
 
 ## 2. Hub 远端草稿
 
-- [x] 2.1 `remote-sessions.ts`：`remoteWorkspaceId(hostId, null)` 在 Peer 声明能力时解析为无项目目标；未声明时以 `remote/unsupported` 拒绝；首次发送后不写入远端项目归属。验证：`remote-workspaces.test.ts` 覆盖旧版拒绝、首次发送参数与会话归入未归类。
+- [x] 2.1 `remote-sessions.ts`：`remoteWorkspaceId(hostId, null)` 在 Peer 声明能力时解析为无项目目标；未声明时以 `remote/unsupported` 拒绝；首次发送后把会话记为显式无项目，分组时跳过按路径推断；Host 确认分配失败（未创建 Thread）时释放提交栅栏。验证：`remote-workspaces.test.ts` 覆盖旧版拒绝、分配失败后同一提交重试、首次发送参数、分配目录位于已登记项目下仍归入未归类、契约拒绝两者并存。
 - [x] 2.2 `remote-project-draft.ts`：无项目草稿的首次发送携带首条消息作为 `projectlessWorkspace.prompt`，目录加载不带 `cwd`。
-- [x] 2.3 `peer-host-client.ts`：`thread/start` 透传 `cwd` 或 `projectlessWorkspace`，二者必须恰好其一，Peer 未声明能力时拒绝；摘要投影 `supportsProjectlessWorkspaces`。
+- [x] 2.3 `peer-host-client.ts`：`thread/start` 透传 `cwd` 或 `projectlessWorkspace`，二者必须恰好其一，Peer 未声明能力时拒绝；Host 返回目录分配失败时标记 `threadNotCreated`；摘要投影 `supportsProjectlessWorkspaces`。
 - [x] 2.4 `desktop-control`：Desktop 远程连接收到无项目创建时拒绝。
 
 ## 3. Web 弹窗

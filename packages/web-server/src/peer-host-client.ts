@@ -403,6 +403,8 @@ const INITIAL_CONNECTION_WAIT_MS = 2_000;
 const MAX_TRACKED_SNAPSHOT_THREADS = 64;
 const MAX_TRACKED_KNOWN_TURNS = 16;
 const SELF_PAIR_ERROR = "Cannot pair this server with itself";
+/** Host `thread/start` code for a projectless directory that could not be allocated. */
+const PROJECTLESS_ALLOCATION_FAILED = -32081;
 
 export class PeerHostClient {
   private life = new AbortController();
@@ -1323,6 +1325,21 @@ export class PeerHostClient {
           model: op.model,
           ...(op.serviceTier ? { serviceTier: op.serviceTier } : {}),
           ...(op.reasoningEffort ? { config: { model_reasoning_effort: op.reasoningEffort } } : {}),
+        }).catch((error: unknown) => {
+          // The Host rejects a failed directory allocation before it creates the Thread.
+          if (
+            op.projectlessWorkspace &&
+            error instanceof RpcError &&
+            error.code === "remote/request-failed" &&
+            "hostCode" in error.details &&
+            error.details.hostCode === PROJECTLESS_ALLOCATION_FAILED &&
+            error.message.startsWith("Projectless workspace could not be allocated")
+          )
+            throw new RpcError(error.code, error.message, {
+              ...error.details,
+              threadNotCreated: true,
+            });
+          throw error;
         })) as { thread: { id: string } };
         const owner = (await rpc("codexhost/thread/inspect", { threadId: result.thread.id })) as {
           owner?: string;

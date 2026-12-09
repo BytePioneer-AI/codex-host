@@ -127,7 +127,9 @@ describe("SQLite clone fidelity", () => {
           let buf = "";
           process.stdin.on("data", (chunk) => {
             buf += chunk.toString("utf8");
-            for (const line of buf.split("\\n")) {
+            const lines = buf.split("\\n");
+            buf = lines.pop() ?? "";
+            for (const line of lines) {
               if (line === "RECYCLE") {
                 // Simulate agy closing its idle connection and later reopening to mutate pages.
                 db.close();
@@ -152,7 +154,6 @@ describe("SQLite clone fidelity", () => {
                 });
               }
             }
-            buf = buf.slice(buf.lastIndexOf("\\n") + 1);
           });
         `,
         f.file,
@@ -170,7 +171,7 @@ describe("SQLite clone fidelity", () => {
       stdoutBuffer += chunk.toString("utf8");
       notifyWaiters();
     });
-    writer.once("exit", (code) => {
+    writer.once("close", (code) => {
       writerExitedCode = code;
       notifyWaiters();
     });
@@ -178,20 +179,28 @@ describe("SQLite clone fidelity", () => {
       writerError = error;
       notifyWaiters();
     });
-    const waitForToken = (token: string) =>
+    const waitForToken = (token: string, timeoutMs = 3_000) =>
       new Promise<void>((resolve, reject) => {
+        const settle = (fn: () => void) => {
+          clearTimeout(timer);
+          waiters.delete(check);
+          fn();
+        };
         const check = () => {
           if (stdoutBuffer.includes(token)) {
-            waiters.delete(check);
-            resolve();
+            settle(resolve);
           } else if (writerError) {
-            waiters.delete(check);
-            reject(writerError);
+            settle(() => reject(writerError));
           } else if (writerExitedCode !== undefined) {
-            waiters.delete(check);
-            reject(new Error(`WAL writer exited before ${token} (code ${writerExitedCode})`));
+            settle(() =>
+              reject(new Error(`WAL writer exited before ${token} (code ${writerExitedCode})`)),
+            );
           }
         };
+        const timer = setTimeout(() => {
+          settle(() => reject(new Error(`Timed out waiting for WAL writer token ${token}`)));
+        }, timeoutMs);
+        timer.unref();
         waiters.add(check);
         check();
       });

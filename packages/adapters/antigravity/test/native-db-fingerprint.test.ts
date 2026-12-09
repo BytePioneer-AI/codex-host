@@ -52,9 +52,17 @@ describe("native DB fingerprint exclusion", () => {
       expect(readNativeDbFingerprintSync(dbPath)).toBeNull();
       expect(await readNativeDbFingerprint(dbPath)).toBeNull();
 
-      // Relative / non-normalized path to the same file is also excluded.
-      const nonNormalized = path.join(dir, ".", path.basename(dbPath));
-      expect(readNativeDbFingerprintSync(nonNormalized)).toBeNull();
+      // Relative / non-normalized path to a not-yet-created DB cannot match by inode, so this
+      // specifically verifies path normalization in the exclusion registry.
+      const pendingPath = path.join(dir, "pending.db");
+      const pendingAlias = `${dir}${path.sep}.${path.sep}pending.db`;
+      const releasePending = holdNativeDbFingerprintExclusion(pendingPath);
+      try {
+        expect(readNativeDbFingerprintSync(pendingAlias)).toBeNull();
+        expect(await readNativeDbFingerprint(pendingAlias)).toBeNull();
+      } finally {
+        releasePending();
+      }
 
       // Unrelated DB files continue fingerprinting normally.
       expect(readNativeDbFingerprintSync(otherPath)).not.toBeNull();
@@ -96,7 +104,9 @@ describe("native DB fingerprint exclusion", () => {
           let buf = "";
           process.stdin.on("data", (chunk) => {
             buf += chunk.toString("utf8");
-            for (const line of buf.split("\\n")) {
+            const lines = buf.split("\\n");
+            buf = lines.pop() ?? "";
+            for (const line of lines) {
               if (line === "CLOSE") {
                 db.close();
                 db = null;
@@ -109,7 +119,6 @@ describe("native DB fingerprint exclusion", () => {
                 process.exit(0);
               }
             }
-            buf = buf.slice(buf.lastIndexOf("\\n") + 1);
           });
         `,
         dbPath,
@@ -128,7 +137,7 @@ describe("native DB fingerprint exclusion", () => {
       stdoutBuffer += chunk.toString("utf8");
       notifyWaiters();
     });
-    child.once("exit", (code) => {
+    child.once("close", (code) => {
       childExitedCode = code;
       notifyWaiters();
     });
@@ -137,20 +146,28 @@ describe("native DB fingerprint exclusion", () => {
       notifyWaiters();
     });
 
-    const waitForToken = (token: string) =>
+    const waitForToken = (token: string, timeoutMs = 3_000) =>
       new Promise<void>((resolve, reject) => {
+        const settle = (fn: () => void) => {
+          clearTimeout(timer);
+          waiters.delete(check);
+          fn();
+        };
         const check = () => {
           if (stdoutBuffer.includes(token)) {
-            waiters.delete(check);
-            resolve();
+            settle(resolve);
           } else if (childError) {
-            waiters.delete(check);
-            reject(childError);
+            settle(() => reject(childError));
           } else if (childExitedCode !== undefined) {
-            waiters.delete(check);
-            reject(new Error(`WAL writer exited before ${token} (code ${childExitedCode})`));
+            settle(() =>
+              reject(new Error(`WAL writer exited before ${token} (code ${childExitedCode})`)),
+            );
           }
         };
+        const timer = setTimeout(() => {
+          settle(() => reject(new Error(`Timed out waiting for WAL writer token ${token}`)));
+        }, timeoutMs);
+        timer.unref();
         waiters.add(check);
         check();
       });

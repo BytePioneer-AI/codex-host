@@ -1499,6 +1499,11 @@ describe("QoderAdapter", () => {
       ]);
       expect(opened.value.capabilities.configuration.selectThinkingOption).toBe(true);
 
+      await fakeQuery.request({
+        type: "set_model",
+        model: "qoder-reasoning",
+        reasoningEffort: "high",
+      });
       const selectResult = await opened.value.execute({
         type: "thinking.select",
         thinkingOptionId: harnessThinkingOptionIdSchema.parse("low"),
@@ -1831,9 +1836,15 @@ describe("QoderAdapter", () => {
       "excludes Turns and other selections during $selection $phase",
       async ({ selection, phase }) => {
         const fakeQuery = new FakeQoderQuery();
+        let prompt: AsyncIterable<SDKUserMessage> | undefined;
         const adapter = new QoderAdapter({
           resolveExecutable: () => "D:/tools/qodercli.exe",
-          queryFactory: () => fakeQuery,
+          queryFactory: (input) => {
+            if (typeof input.prompt !== "string") {
+              prompt = input.prompt;
+            }
+            return fakeQuery;
+          },
           getAvailableModels: fakeQuery.getAvailableModels,
         });
         const opened = await adapter.open({ kind: "create", cwd: "D:/project" });
@@ -1891,7 +1902,22 @@ describe("QoderAdapter", () => {
                 thinkingOptionId: harnessThinkingOptionIdSchema.parse("high"),
               });
         try {
-          await paused;
+          await Promise.race([
+            paused,
+            configuring.then(() => {
+              throw new Error(`${selection} ended before ${phase}`);
+            }),
+          ]);
+          if (!prompt) {
+            throw new Error("Missing SDK prompt");
+          }
+          let inputReceived = false;
+          const input = prompt[Symbol.asyncIterator]()
+            .next()
+            .then((message) => {
+              inputReceived = true;
+              return message;
+            });
           const turn = {
             type: "turn.start" as const,
             turnId: hostTurnIdSchema.parse("during-configuration"),
@@ -1904,6 +1930,7 @@ describe("QoderAdapter", () => {
           });
           await new Promise<void>((resolve) => setImmediate(resolve));
           expect(turnSettled).toBe(false);
+          expect(inputReceived).toBe(false);
           expect(
             await opened.value.commands.execute({
               turnId: turn.turnId,
@@ -1925,6 +1952,7 @@ describe("QoderAdapter", () => {
           release();
           expect((await configuring).ok).toBe(phase !== "rollback");
           expect(await pendingTurn).toMatchObject({ ok: true });
+          expect((await input).value.message.content).toEqual([{ type: "text", text: "hello" }]);
         } finally {
           release();
           await configuring;
@@ -1973,12 +2001,142 @@ describe("QoderAdapter", () => {
           input: [{ type: "text", text: "hello" }],
         });
         await opened.value.close();
+        const closeResult = await Promise.race([
+          pendingTurn,
+          new Promise<"waiting">((resolve) => setImmediate(() => resolve("waiting"))),
+        ]);
         release();
+        expect(closeResult).toMatchObject({ ok: false, error: { code: "invalidState" } });
         expect(await configuring).toMatchObject({ ok: false, error: { code: "invalidState" } });
-        expect(await pendingTurn).toMatchObject({ ok: false, error: { code: "invalidState" } });
         expect(fakeQuery.request).not.toHaveBeenCalledWith(
           expect.objectContaining({ type: "set_model" }),
         );
+        await adapter.close();
+      },
+    );
+
+    it("does not submit a cancelled Turn waiting for configuration", async () => {
+      const fakeQuery = new FakeQoderQuery();
+      let prompt: AsyncIterable<SDKUserMessage> | undefined;
+      const adapter = new QoderAdapter({
+        resolveExecutable: () => "D:/tools/qodercli.exe",
+        queryFactory: (input) => {
+          if (typeof input.prompt !== "string") {
+            prompt = input.prompt;
+          }
+          return fakeQuery;
+        },
+        getAvailableModels: fakeQuery.getAvailableModels,
+      });
+      const opened = await adapter.open({ kind: "create", cwd: "D:/project" });
+      if (!opened.ok || !prompt) {
+        throw new Error("open failed");
+      }
+      const gate = Promise.withResolvers<void>();
+      const nativeRequest = fakeQuery.request.getMockImplementation()!;
+      fakeQuery.request.mockImplementation(async (request) => {
+        if (request.type === "get_settings") {
+          await gate.promise;
+        }
+        return nativeRequest(request);
+      });
+      const configuring = opened.value.execute({
+        type: "model.select",
+        model: encodeQoderModelRef("qoder-fast"),
+      });
+      const turnId = hostTurnIdSchema.parse("cancel-waiting");
+      const turn = opened.value.execute({
+        type: "turn.start",
+        turnId,
+        input: [{ type: "text", text: "cancelled" }],
+      });
+      expect(await opened.value.execute({ type: "turn.cancel", turnId })).toMatchObject({
+        ok: true,
+      });
+      const cancelled = await Promise.race([
+        turn,
+        new Promise<"waiting">((resolve) => setImmediate(() => resolve("waiting"))),
+      ]);
+      gate.resolve();
+      expect(cancelled).toMatchObject({ ok: false, error: { code: "invalidState" } });
+      expect(await configuring).toMatchObject({ ok: true });
+      let inputReceived = false;
+      void prompt[Symbol.asyncIterator]()
+        .next()
+        .then((message) => {
+          inputReceived = !message.done;
+        });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(inputReceived).toBe(false);
+      await adapter.close();
+    });
+
+    it("keeps the native model when changing Thinking", async () => {
+      const fakeQuery = new FakeQoderQuery();
+      await fakeQuery.request({ type: "set_model", model: "native-model" });
+      const adapter = new QoderAdapter({
+        resolveExecutable: () => "D:/tools/qodercli.exe",
+        queryFactory: () => fakeQuery,
+        getAvailableModels: fakeQuery.getAvailableModels,
+      });
+      const opened = await adapter.open({
+        kind: "create",
+        cwd: "D:/project",
+        model: encodeQoderModelRef("default"),
+      });
+      if (!opened.ok) {
+        throw new Error("open failed");
+      }
+      expect(
+        await opened.value.execute({
+          type: "thinking.select",
+          thinkingOptionId: harnessThinkingOptionIdSchema.parse("high"),
+        }),
+      ).toMatchObject({ ok: true });
+      expect(await fakeQuery.getContextUsage()).toMatchObject({ model: "native-model" });
+      await adapter.close();
+    });
+
+    it.each(["model", "thinking"] as const)(
+      "rejects %s confirmation after Session close",
+      async (selection) => {
+        const fakeQuery = new FakeQoderQuery();
+        const adapter = new QoderAdapter({
+          resolveExecutable: () => "D:/tools/qodercli.exe",
+          queryFactory: () => fakeQuery,
+          getAvailableModels: fakeQuery.getAvailableModels,
+        });
+        const opened = await adapter.open({ kind: "create", cwd: "D:/project" });
+        if (!opened.ok) {
+          throw new Error("open failed");
+        }
+        const gate = Promise.withResolvers<void>();
+        const entered = Promise.withResolvers<void>();
+        const nativeRequest = fakeQuery.request.getMockImplementation()!;
+        let written = false;
+        fakeQuery.request.mockImplementation(async (request) => {
+          if (request.type === "set_model") {
+            written = true;
+          } else if (request.type === "get_settings" && written) {
+            entered.resolve();
+            await gate.promise;
+          }
+          return nativeRequest(request);
+        });
+        const configuring =
+          selection === "model"
+            ? opened.value.execute({
+                type: "model.select",
+                model: encodeQoderModelRef("qoder-fast"),
+              })
+            : opened.value.execute({
+                type: "thinking.select",
+                thinkingOptionId: harnessThinkingOptionIdSchema.parse("high"),
+              });
+        await entered.promise;
+        await opened.value.close();
+        gate.resolve();
+        expect(await configuring).toMatchObject({ ok: false, error: { code: "invalidState" } });
         await adapter.close();
       },
     );

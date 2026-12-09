@@ -305,6 +305,7 @@ export class QoderSession implements HarnessSession {
   #preferredThinkingOptionId: HarnessThinkingOptionId | undefined;
   #activeTurn: ActiveTurnState | null = null;
   #configurationSelectionInProgress: Promise<void> | undefined;
+  readonly #waitingTurns = new Map<string, { cancelled: boolean; wake: () => void }>();
   #closed = false;
   #consumerLoopDone: Promise<void>;
   #configuredContextWindows: Promise<void> | undefined;
@@ -459,6 +460,9 @@ export class QoderSession implements HarnessSession {
         ...(previous.effort ? { reasoningEffort: previous.effort } : {}),
       });
       const restored = await readQoderNativeConfiguration(this.#query);
+      if (this.#closed) {
+        return false;
+      }
       if (
         !qoderNativeModelMatches(previous.model, restored.model) ||
         !qoderNativeEffortMatches(previous.effort, restored.effort)
@@ -501,11 +505,17 @@ export class QoderSession implements HarnessSession {
     cause: unknown,
   ): Promise<HarnessError> {
     const error = unconfirmedConfigurationError(setting, cause);
+    if (this.#closed) {
+      return { code: "invalidState", message: "Session is closed", retryable: false };
+    }
     if (await this.#restoreNativeConfiguration(previous)) {
       return {
         ...error,
         message: `Qoder did not confirm the requested ${setting}; previous native settings were restored. ${mapQoderException(cause).message}`,
       };
+    }
+    if (this.#closed) {
+      return { code: "invalidState", message: "Session is closed", retryable: false };
     }
     this.#invalidateModelSelection();
     await this.#close(error);
@@ -1456,9 +1466,35 @@ export class QoderSession implements HarnessSession {
     command: PermissionModeSelectCommand,
   ): Promise<HarnessResult<PermissionModeSelectCompleted>>;
   async execute(command: HostCommand): Promise<HarnessResult<unknown>> {
-    if (command.type === "turn.start") {
-      while (this.#configurationSelectionInProgress && !this.#closed) {
-        await this.#configurationSelectionInProgress;
+    if (command.type === "turn.start" && this.#configurationSelectionInProgress) {
+      if (this.#waitingTurns.has(command.turnId)) {
+        return {
+          ok: false,
+          error: { code: "sessionBusy", message: "Turn is already waiting", retryable: true },
+        };
+      }
+      let wake!: () => void;
+      const interrupted = new Promise<void>((resolve) => {
+        wake = resolve;
+      });
+      const waiting = { cancelled: false, wake };
+      this.#waitingTurns.set(command.turnId, waiting);
+      try {
+        while (this.#configurationSelectionInProgress && !this.#closed && !waiting.cancelled) {
+          await Promise.race([this.#configurationSelectionInProgress, interrupted]);
+        }
+      } finally {
+        this.#waitingTurns.delete(command.turnId);
+      }
+      if (waiting.cancelled && !this.#closed) {
+        return {
+          ok: false,
+          error: {
+            code: "invalidState",
+            message: "Turn cancelled before admission",
+            retryable: false,
+          },
+        };
       }
     }
     if (this.#closed) {
@@ -1517,6 +1553,12 @@ export class QoderSession implements HarnessSession {
       }
 
       case "turn.cancel": {
+        const waiting = this.#waitingTurns.get(command.turnId);
+        if (waiting) {
+          waiting.cancelled = true;
+          waiting.wake();
+          return { ok: true, value: { cancellationRequested: true } };
+        }
         if (!this.#activeTurn || this.#activeTurn.turnId !== command.turnId) {
           return { ok: true, value: { cancellationRequested: true } };
         }
@@ -1794,6 +1836,12 @@ export class QoderSession implements HarnessSession {
             };
           }
 
+          if (this.#closed) {
+            return {
+              ok: false,
+              error: { code: "invalidState", message: "Session is closed", retryable: false },
+            };
+          }
           const nextState: HarnessSessionState = {
             ...this.#state,
             effectiveModel: command.model,
@@ -1872,20 +1920,6 @@ export class QoderSession implements HarnessSession {
             }
           }
 
-          const nativeModel = this.#state.effectiveModel
-            ? qoderModelValue(this.#state.effectiveModel)
-            : undefined;
-          if (this.#state.effectiveModel && !nativeModel) {
-            return {
-              ok: false,
-              error: {
-                code: "invalidRequest",
-                message: "Invalid Qoder Model Ref",
-                retryable: false,
-              },
-            };
-          }
-
           if (typeof this.#query.request !== "function") {
             return {
               ok: false,
@@ -1916,7 +1950,7 @@ export class QoderSession implements HarnessSession {
           try {
             await this.#query.request({
               type: "set_model",
-              ...(nativeModel ? { model: nativeModel } : {}),
+              model: previousConfiguration.model,
               reasoningEffort: thinkingOptionId,
             });
           } catch (err) {
@@ -1932,9 +1966,9 @@ export class QoderSession implements HarnessSession {
 
           try {
             const confirmed = await readQoderNativeConfiguration(this.#query);
-            if (nativeModel && !qoderNativeModelMatches(nativeModel, confirmed.model)) {
+            if (!qoderNativeModelMatches(previousConfiguration.model, confirmed.model)) {
               throw new Error(
-                `Qoder applied model '${confirmed.model}' instead of '${nativeModel}'`,
+                `Qoder applied model '${confirmed.model}' instead of '${previousConfiguration.model}'`,
               );
             }
             if (!qoderNativeEffortMatches(thinkingOptionId, confirmed.effort)) {
@@ -1953,6 +1987,12 @@ export class QoderSession implements HarnessSession {
             };
           }
 
+          if (this.#closed) {
+            return {
+              ok: false,
+              error: { code: "invalidState", message: "Session is closed", retryable: false },
+            };
+          }
           this.#preferredThinkingOptionId = thinkingOptionId;
           this.#state = {
             ...this.#state,
@@ -2161,6 +2201,9 @@ export class QoderSession implements HarnessSession {
   async #close(error?: HarnessError): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
+    for (const waiting of this.#waitingTurns.values()) {
+      waiting.wake();
+    }
     const outcome: HostItemOutcome = error
       ? { status: "failed", error }
       : { status: "cancelled", reason: "Session closed" };

@@ -263,7 +263,7 @@ Qoder 以两个独立预装插件展示：`qoder`（海外版，保留原 ID）�
 
 Qoder 的启动认证失败或消息流意外结束会终结活动 Turn、发布 `session.faulted` 并关闭 Session，后续请求返回 `invalidState`。取消回执只表示受理；收到原生 Turn 结果前仍保持忙碌，迟到输出归属原 Turn。无人值守创建策略 `unattended-full-access` 映射为原生 `bypassPermissions`，与显式非 bypass 权限冲突时拒绝创建。
 
-Qoder 动态切换模型和 Thinking 要求 SDK 支持 `request`，设置前读取原生配置，设置后通过 `get_settings` 确认；快照缺少模型名时，通过 `getContextUsage()` 获取模型。模型选择未发送思考强度时不比较该值。配置切换期间新 Turn 等待切换结束，其他模型、Thinking 切换返回繁忙。请求或确认失败时回滚并读回旧配置；回滚无法确认时清除有效配置、发布 `session.faulted` 并关闭 Session，避免继续使用未知配置。失败恢复保留用户选择的思考偏好，后续切换到兼容模型时继续使用该偏好。
+Qoder 动态切换模型和 Thinking 要求 SDK 支持 `request`，设置前读取原生配置，设置后通过 `get_settings` 确认；快照缺少模型名时，通过 `getContextUsage()` 获取模型。模型选择未发送思考强度时不比较该值；单独切换 Thinking 时保持读回的原生模型。配置切换期间新 Turn 等待切换结束，取消等待中的 Turn 或关闭 Session 会立即结束等待；其他模型、Thinking 切换返回繁忙。请求或确认失败时回滚并读回旧配置；回滚无法确认时清除有效配置、发布 `session.faulted` 并关闭 Session，避免继续使用未知配置。失败恢复保留用户选择的思考偏好，后续切换到兼容模型时继续使用该偏好。
 
 Qoder 沿用现有公共 Model Catalog 和工具投影契约，不增加专用分组、禁用状态或文件全文字段。模型目录保留 SDK 返回的模型及顺序，不因 `isEnabled` 字段过滤模型；模型选择是否成功由原生接口决定。两版 Adapter 均按工作目录缓存成功目录，不设时间有效期，显式 `refresh` 清除对应缓存；被替代的旧检查不能覆盖新缓存。未指定 `cwd` 的检查使用 Host 当前目录启动探测，但其缓存与显式项目目录分开；`open()` 始终读取或检查 `input.cwd` 对应的目录，不借用 Host 或其他项目的结果。首次检查和显式刷新均先等待 SDK Query 初始化完成，再通过一次 `fetchStrategy: "live"` 获取原生模型目录，不轮询或重试。初始化与模型查询共用 10 秒预算；超时返回不可用，不缓存失败结果，取消并释放探测资源。关闭 Adapter 会取消并等待全部在途检查（包括被刷新替代的旧检查），随后不会发布或缓存迟到结果。普通读取命中 Adapter 缓存时不启动 SDK 查询。不显式选择 Model 时，Session 的 `effectiveModel` 取项目目录的原生默认 Model，目录无默认值时才回落到 `auto`；启动 CLI 时仍省略 `model`，由 CLI 自己决定实际默认配置。Write/Edit 沿用 Pi/OMP 已使用的公共工具投影兼容路径，不增加 namespace 开关或原生 patch 门槛，也不改变其他 Harness 的历史状态投影。
 

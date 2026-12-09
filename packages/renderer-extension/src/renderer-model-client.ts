@@ -593,6 +593,7 @@ export function createRendererModelClient(
   };
 
   const extensionListeners = new Set<() => void>();
+  let ownershipRoleSnapshotsSupported = true;
   const extensionsChanged = <T>(result: T): T => {
     for (const listener of [...extensionListeners]) {
       try {
@@ -933,8 +934,18 @@ export function createRendererModelClient(
     async listThreadOwnership(
       input: ThreadOwnershipListParams,
     ): Promise<ThreadOwnershipListResult> {
-      const params = threadOwnershipListParamsSchema.parse(input);
-      const value = await manager.sendRequest(THREAD_OWNERSHIP_LIST_METHOD, params);
+      const parsed = threadOwnershipListParamsSchema.parse(input);
+      const params =
+        parsed.includeRoleSnapshots && !ownershipRoleSnapshotsSupported
+          ? { threadIds: parsed.threadIds }
+          : parsed;
+      const value = await manager
+        .sendRequest(THREAD_OWNERSHIP_LIST_METHOD, params)
+        .catch((error) => {
+          if (!params.includeRoleSnapshots || !isInvalidParams(error)) throw error;
+          ownershipRoleSnapshotsSupported = false;
+          return manager.sendRequest(THREAD_OWNERSHIP_LIST_METHOD, { threadIds: params.threadIds });
+        });
       const result = threadOwnershipListResultSchema.parse(value);
       if (
         result.threads.length !== params.threadIds.length ||

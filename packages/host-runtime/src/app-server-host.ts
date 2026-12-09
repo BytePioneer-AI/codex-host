@@ -7403,13 +7403,41 @@ export class AppServerHost {
       await this.#writer.json(rpcError(request, -32602, "Invalid Thread ownership-list params"));
       return;
     }
+    const includeRoleSnapshots = params.data.includeRoleSnapshots === true;
     try {
-      const shared = await this.#options.sharedThreads?.ownership(
-        params.data.threadIds,
-        requireComplete,
-      );
+      const sharedDetails = includeRoleSnapshots
+        ? await this.#options.sharedThreads?.ownershipDetails(
+            params.data.threadIds,
+            requireComplete,
+          )
+        : undefined;
+      const shared = includeRoleSnapshots
+        ? undefined
+        : await this.#options.sharedThreads?.ownership(params.data.threadIds, requireComplete);
       const threads = await Promise.all(
         params.data.threadIds.map(async (threadId) => {
+          if (includeRoleSnapshots) {
+            const sharedEntry = sharedDetails?.get(threadId);
+            if (sharedEntry?.owner === "external") return sharedEntry;
+            const record = await this.#repository.find(threadId);
+            if (record) {
+              return {
+                threadId,
+                owner: "external" as const,
+                harnessId: record.harnessId,
+                ...(record.roleSnapshot ? { roleSnapshot: record.roleSnapshot } : {}),
+              };
+            }
+            const roleSnapshot =
+              sharedEntry?.roleSnapshot ??
+              (await this.#repository.getOfficialRoleSnapshot(threadId)) ??
+              undefined;
+            return {
+              threadId,
+              owner: "codex" as const,
+              ...(roleSnapshot ? { roleSnapshot } : {}),
+            };
+          }
           const sharedHarness = shared?.get(threadId);
           if (sharedHarness)
             return { threadId, owner: "external" as const, harnessId: sharedHarness };

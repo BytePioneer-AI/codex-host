@@ -368,4 +368,46 @@ describe("Renderer Agent picker presentation", () => {
       }
     }
   });
+
+  it("renders circular Role avatar and role tooltip on the Composer Agent trigger when bound to a Role", () => {
+    const control = mountRendererAgentPicker(
+      "composer-role",
+      ["codex", "pi"],
+      () => {},
+      () => {},
+    );
+    document.body.append(control.root);
+    try {
+      renderRendererAgentPicker(
+        control,
+        { agent: "pi", phase: "locked" },
+        "ready",
+        false,
+        { pi: "ready" },
+        null,
+        false,
+        false,
+        {
+          slug: "reviewer",
+          name: "代码审查官",
+          avatar: "builtin:reviewer-otter",
+          accentColor: "mist",
+          avatarUrl: "data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=",
+        },
+      );
+      expect(
+        control.iconSlot.querySelector("[data-codexhost-sidebar-role-avatar='reviewer']"),
+      ).not.toBeNull();
+      expect(control.trigger.title).toContain("代码审查官 · ");
+      expect(control.trigger.getAttribute("aria-label")).toContain("代码审查官");
+
+      renderRendererAgentPicker(control, { agent: "pi", phase: "locked" }, "ready", false, {
+        pi: "ready",
+      });
+      expect(control.iconSlot.querySelector("[data-codexhost-sidebar-role-avatar]")).toBeNull();
+      expect(control.trigger.title).toMatch(/^Agent: /);
+    } finally {
+      control.dispose();
+    }
+  });
 });

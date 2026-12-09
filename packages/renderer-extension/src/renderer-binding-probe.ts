@@ -31,7 +31,9 @@ import {
   type HostThreadId,
   type AccountBalanceSnapshot,
   type AccountCreditsSnapshot,
+  type RoleAccentColor,
   type ThreadInspection,
+  type ThreadRoleSnapshot,
   type ThreadUsageInspection,
   type ThreadUsageSnapshot,
   type CodexhostError,
@@ -126,6 +128,7 @@ import {
   installRendererSidebarAgentIcons,
   BrowserSidebarAgentIconDom,
   SIDEBAR_THREAD_ROW_SELECTOR,
+  type SidebarThreadRole,
 } from "./renderer-sidebar-agent-icons.js";
 import {
   rendererHarnessCommandExecutesDirectly,
@@ -709,6 +712,7 @@ interface MountedComposer {
   modelView: ExternalModelControlView;
   permissionModeView: ExternalPermissionModeControlView;
   ownershipStatus: ComposerOwnershipStatus;
+  roleSnapshot: ThreadRoleSnapshot | null;
   threadConfiguration: HarnessModelSelectionState | undefined;
   /** Catalog from the live Session. It can name a Model the Adapter inspection does not list. */
   sessionCatalog: HarnessModelCatalog | undefined;
@@ -979,11 +983,11 @@ export function installRendererBindingProbe(
     for (const subscription of usageSubscriptions.values()) subscription.dispose();
     usageSubscriptions.clear();
   };
-  const localAgentForSidebarThread = (input: {
+  const mountedForSidebarThread = (input: {
     hostId: string;
     threadId: string | null;
     draftId: string | null;
-  }): RendererAgent | null => {
+  }): MountedComposer | null => {
     for (const mounted of mountedByComposer.values()) {
       const target = mounted.modelTarget;
       const matchesDraft =
@@ -998,9 +1002,94 @@ export function installRendererBindingProbe(
       // mounted Composer needs it; unrelated sidebar rows cannot use local state.
       const mountedHostId = activeModelHostId(mounted.composer);
       if (input.hostId !== mountedHostId) return null;
-      return controller.get(mounted.composer).agent;
+      return mounted;
     }
     return null;
+  };
+  const localAgentForSidebarThread = (input: {
+    hostId: string;
+    threadId: string | null;
+    draftId: string | null;
+  }): RendererAgent | null => {
+    const mounted = mountedForSidebarThread(input);
+    return mounted ? controller.get(mounted.composer).agent : null;
+  };
+  const localRoleForSidebarThread = (input: {
+    hostId: string;
+    threadId: string | null;
+    draftId: string | null;
+  }): ThreadRoleSnapshot | null | undefined => {
+    const mounted = mountedForSidebarThread(input);
+    if (!mounted) return undefined;
+    return mounted.modelTarget?.[0] === "conversation" ? mounted.roleSnapshot : null;
+  };
+  type CachedDesktopRole = PickerRoleOption & {
+    readonly description?: string;
+    readonly accentColor?: RoleAccentColor;
+  };
+  let cachedPickerRoles: readonly CachedDesktopRole[] = [];
+  let pickerRolesInFlight: Promise<void> | null = null;
+  const customRoleAvatarUrls = new Map<string, string | null>();
+  const customRoleAvatarInFlight = new Map<string, Promise<void>>();
+  const remoteCustomRoleAvatarUrls = new Map<string, string | null>();
+  const remoteCustomRoleAvatarInFlight = new Map<string, Promise<void>>();
+  const resolveDesktopRoleAvatar = (avatar: string): string => {
+    if (avatar.startsWith("custom:")) {
+      return customRoleAvatarUrls.get(avatar) ?? "";
+    }
+    return resolveBuiltinRoleAvatarUrl(avatar, window);
+  };
+  const syncCustomRoleAvatarsGlobal = (): void => {
+    const next: Record<string, string> = {};
+    for (const [key, url] of customRoleAvatarUrls) {
+      if (url) next[key] = url;
+    }
+    (
+      window as unknown as {
+        __codexhostCustomRoleAvatarsV1?: Readonly<Record<string, string>>;
+      }
+    ).__codexhostCustomRoleAvatarsV1 = next;
+  };
+  publishBuiltinRoleAvatars(window);
+  (
+    window as unknown as {
+      __codexhostDesktopRoleAvatarUrlV1?: (avatar: string) => string;
+    }
+  ).__codexhostDesktopRoleAvatarUrlV1 = resolveDesktopRoleAvatar;
+  let fetchCustomRoleAvatarForHost: (hostId: string, avatar: string) => void = () => undefined;
+  const resolveSidebarRole = (
+    hostId: string,
+    snapshot: ThreadRoleSnapshot | undefined,
+  ): SidebarThreadRole | undefined => {
+    if (!snapshot) return undefined;
+    const live =
+      hostId === "local"
+        ? cachedPickerRoles.find((role) => role.slug === snapshot.slug)
+        : undefined;
+    const name = live?.name ?? snapshot.name;
+    const avatar = live?.avatar ?? snapshot.avatar;
+    const accentColor = live?.accentColor ?? snapshot.accentColor;
+    let avatarUrl = "";
+    if (avatar.startsWith("custom:")) {
+      const cached =
+        hostId === "local"
+          ? customRoleAvatarUrls.get(avatar)
+          : remoteCustomRoleAvatarUrls.get(`${hostId}::${avatar}`);
+      if (cached === undefined) {
+        fetchCustomRoleAvatarForHost(hostId, avatar);
+      } else if (cached) {
+        avatarUrl = cached;
+      }
+    } else {
+      avatarUrl = resolveBuiltinRoleAvatarUrl(avatar, window);
+    }
+    return {
+      slug: snapshot.slug,
+      name,
+      avatar,
+      accentColor,
+      ...(avatarUrl ? { avatarUrl } : {}),
+    };
   };
   const sidebarThreadState = installRendererSidebarThreadState();
   const catalogForWindow = sidebarCatalogForWindow(() => loadSidebarCatalog(window));
@@ -1037,6 +1126,8 @@ export function installRendererBindingProbe(
         : undefined;
     },
     getLocalAgent: localAgentForSidebarThread,
+    getLocalRole: localRoleForSidebarThread,
+    resolveRole: resolveSidebarRole,
   });
   const stopSidebarClosures = observeRemoteSidebarClosures(
     window,
@@ -1091,36 +1182,6 @@ export function installRendererBindingProbe(
       if (open) desktopSurfaces?.close();
     },
   });
-  type CachedDesktopRole = PickerRoleOption & {
-    readonly description?: string;
-  };
-  let cachedPickerRoles: readonly CachedDesktopRole[] = [];
-  let pickerRolesInFlight: Promise<void> | null = null;
-  const customRoleAvatarUrls = new Map<string, string | null>();
-  const customRoleAvatarInFlight = new Map<string, Promise<void>>();
-  const resolveDesktopRoleAvatar = (avatar: string): string => {
-    if (avatar.startsWith("custom:")) {
-      return customRoleAvatarUrls.get(avatar) ?? "";
-    }
-    return resolveBuiltinRoleAvatarUrl(avatar, window);
-  };
-  const syncCustomRoleAvatarsGlobal = (): void => {
-    const next: Record<string, string> = {};
-    for (const [key, url] of customRoleAvatarUrls) {
-      if (url) next[key] = url;
-    }
-    (
-      window as unknown as {
-        __codexhostCustomRoleAvatarsV1?: Readonly<Record<string, string>>;
-      }
-    ).__codexhostCustomRoleAvatarsV1 = next;
-  };
-  publishBuiltinRoleAvatars(window);
-  (
-    window as unknown as {
-      __codexhostDesktopRoleAvatarUrlV1?: (avatar: string) => string;
-    }
-  ).__codexhostDesktopRoleAvatarUrlV1 = resolveDesktopRoleAvatar;
   const applyPickerRoles = (control?: ComposerAgentControl): void => {
     const onSelectRole = (roleSlug: string): void => {
       void desktopSurfaces?.startRoleThread(roleSlug).catch(() => undefined);
@@ -1136,6 +1197,65 @@ export function installRendererBindingProbe(
       mounted.control.picker.setRoles?.(cachedPickerRoles, onSelectRole, onManageRoles);
     }
   };
+  fetchCustomRoleAvatarForHost = (hostId: string, avatar: string): void => {
+    if (!avatar.startsWith("custom:")) return;
+    const client = modelClientForHost(hostId);
+    if (!client?.sendDesktopSurfaceRequest) return;
+    if (hostId === "local") {
+      if (customRoleAvatarUrls.has(avatar) || customRoleAvatarInFlight.has(avatar)) return;
+      const request = client
+        .sendDesktopSurfaceRequest<{ dataUrl?: string | null }>(ROLES_AVATAR_METHOD, { avatar })
+        .then((result) => {
+          if (disposed) return;
+          const dataUrl = isSafeRoleAvatarDataUrl(result?.dataUrl) ? result.dataUrl : null;
+          customRoleAvatarUrls.set(avatar, dataUrl);
+          syncCustomRoleAvatarsGlobal();
+          applyPickerRoles();
+          delegationMention?.syncStyles();
+          delegationMention?.refresh();
+          sidebarAgentIcons.refreshRoles();
+          for (const mounted of mountedByComposer.values()) {
+            if (mounted.roleSnapshot) renderMounted(mounted);
+          }
+        })
+        .catch((error) => {
+          if (!disposed && error instanceof RendererMethodUnavailableError) {
+            customRoleAvatarUrls.set(avatar, null);
+          }
+        })
+        .finally(() => {
+          if (customRoleAvatarInFlight.get(avatar) === request) {
+            customRoleAvatarInFlight.delete(avatar);
+          }
+        });
+      customRoleAvatarInFlight.set(avatar, request);
+      return;
+    }
+    const key = `${hostId}::${avatar}`;
+    if (remoteCustomRoleAvatarUrls.has(key) || remoteCustomRoleAvatarInFlight.has(key)) return;
+    const request = client
+      .sendDesktopSurfaceRequest<{ dataUrl?: string | null }>(ROLES_AVATAR_METHOD, { avatar })
+      .then((result) => {
+        if (disposed) return;
+        const dataUrl = isSafeRoleAvatarDataUrl(result?.dataUrl) ? result.dataUrl : null;
+        remoteCustomRoleAvatarUrls.set(key, dataUrl);
+        sidebarAgentIcons.refreshRoles();
+        for (const mounted of mountedByComposer.values()) {
+          if (mounted.hostId === hostId && mounted.roleSnapshot) renderMounted(mounted);
+        }
+      })
+      .catch((error) => {
+        if (!disposed && error instanceof RendererMethodUnavailableError) {
+          remoteCustomRoleAvatarUrls.set(key, null);
+        }
+      })
+      .finally(() => {
+        if (remoteCustomRoleAvatarInFlight.get(key) === request) {
+          remoteCustomRoleAvatarInFlight.delete(key);
+        }
+      });
+    remoteCustomRoleAvatarInFlight.set(key, request);
+  };
   const ensureCustomRoleAvatarsLoaded = (roles: readonly CachedDesktopRole[]): void => {
     const activeCustomAvatars = new Set(
       roles.map((role) => role.avatar).filter((avatar) => avatar.startsWith("custom:")),
@@ -1148,30 +1268,8 @@ export function installRendererBindingProbe(
       }
     }
     if (pruned) syncCustomRoleAvatarsGlobal();
-    const client = modelClientForHost("local");
-    if (!client?.sendDesktopSurfaceRequest || activeCustomAvatars.size === 0) return;
     for (const avatar of activeCustomAvatars) {
-      if (customRoleAvatarUrls.has(avatar) || customRoleAvatarInFlight.has(avatar)) continue;
-      const request = client
-        .sendDesktopSurfaceRequest<{ dataUrl?: string | null }>(ROLES_AVATAR_METHOD, { avatar })
-        .then((result) => {
-          if (disposed) return;
-          const dataUrl = isSafeRoleAvatarDataUrl(result?.dataUrl) ? result.dataUrl : null;
-          customRoleAvatarUrls.set(avatar, dataUrl);
-          syncCustomRoleAvatarsGlobal();
-          applyPickerRoles();
-          delegationMention?.syncStyles();
-          delegationMention?.refresh();
-        })
-        .catch(() => {
-          // Leave uncached on transient failure so a later refresh can retry.
-        })
-        .finally(() => {
-          if (customRoleAvatarInFlight.get(avatar) === request) {
-            customRoleAvatarInFlight.delete(avatar);
-          }
-        });
-      customRoleAvatarInFlight.set(avatar, request);
+      fetchCustomRoleAvatarForHost("local", avatar);
     }
   };
   const refreshPickerRoles = (): Promise<void> => {
@@ -1186,6 +1284,7 @@ export function installRendererBindingProbe(
           description?: string;
           harnessId: string;
           avatar: string;
+          accentColor?: RoleAccentColor;
         }[];
       }>(ROLES_LIST_METHOD, { locale: settingsLifecycle.locale })
       .then((result) => {
@@ -1194,6 +1293,10 @@ export function installRendererBindingProbe(
         applyPickerRoles();
         delegationMention?.syncStyles();
         delegationMention?.refresh();
+        sidebarAgentIcons.refreshRoles();
+        for (const mounted of mountedByComposer.values()) {
+          if (mounted.roleSnapshot) renderMounted(mounted);
+        }
         ensureCustomRoleAvatarsLoaded(cachedPickerRoles);
       })
       .catch(() => {
@@ -1467,6 +1570,8 @@ export function installRendererBindingProbe(
       rawModelHostId(mounted.composer),
     );
     mounted.handoffAvailable = handoffAvailable;
+    const mountedRole =
+      hostId && mounted.roleSnapshot ? resolveSidebarRole(hostId, mounted.roleSnapshot) : undefined;
     const externalSubmissionReady = renderComposerAgentControl(
       mounted.control,
       controller.get(mounted.composer),
@@ -1482,6 +1587,7 @@ export function installRendererBindingProbe(
       mounted.ownershipStatus === "error",
       mounted.accountBalance,
       handoffAvailable,
+      mountedRole,
     );
     const nativeTargetResolved =
       mounted.modelTarget?.[0] === "default" || mounted.modelTarget?.[0] === "conversation";
@@ -1905,6 +2011,7 @@ export function installRendererBindingProbe(
     const threadId = threadIdFromComposerModelTarget(mounted.modelTarget);
     if (!threadId) {
       mounted.ownershipStatus = "not-required";
+      mounted.roleSnapshot = null;
       return;
     }
     const requestModelControl = modelControl;
@@ -1913,6 +2020,7 @@ export function installRendererBindingProbe(
     const generation = controller.beginOwnershipRequest(mounted.composer);
     const usageGeneration = mounted.usageRequestGeneration;
     mounted.ownershipStatus = "loading";
+    mounted.roleSnapshot = null;
     renderMounted(mounted);
     try {
       if (!client || !requestHostId) throw new Error("Thread ownership control is unavailable");
@@ -1944,6 +2052,7 @@ export function installRendererBindingProbe(
         throw new Error("Thread owner could not be applied to the Composer");
       }
       mounted.ownershipStatus = "ready";
+      mounted.roleSnapshot = inspection.roleSnapshot ?? null;
       if (agent !== "codex") {
         if (inspection.owner !== "external") {
           throw new Error("External Thread inspection did not include configuration");
@@ -2032,6 +2141,7 @@ export function installRendererBindingProbe(
       mounted.threadConfiguration = undefined;
       mounted.sessionCatalog = undefined;
       mounted.ownershipStatus = "loading";
+      mounted.roleSnapshot = null;
       mounted.usage = null;
       mounted.accountCredits = null;
       mounted.accountBalance = null;
@@ -3611,6 +3721,7 @@ export function installRendererBindingProbe(
       mounted.threadConfiguration = undefined;
       mounted.sessionCatalog = undefined;
       mounted.ownershipStatus = "loading";
+      mounted.roleSnapshot = null;
       mounted.usage = null;
       mounted.accountCredits = null;
       mounted.accountBalance = null;
@@ -3984,6 +4095,7 @@ export function installRendererBindingProbe(
           ? "ready"
           : "loading"
         : "not-required",
+      roleSnapshot: inherited?.roleSnapshot ?? null,
       threadConfiguration: inherited?.threadConfiguration,
       sessionCatalog: inherited?.sessionCatalog,
       usage: inherited?.usage ?? null,

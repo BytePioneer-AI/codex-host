@@ -124,6 +124,30 @@ it("serves Role CRUD and injects the creation-time Role only on an external Thre
     expect(await call("codexhost/thread/inspect", { threadId })).toMatchObject({
       result: { roleSnapshot: expectedSnapshot },
     });
+    expect(
+      await call("codexhost/thread/ownership/list", {
+        threadIds: [threadId, "plain-codex-thread"],
+        includeRoleSnapshots: true,
+      }),
+    ).toEqual({
+      id: expect.any(Number),
+      result: {
+        threads: [
+          { threadId, owner: "external", harnessId: "pi", roleSnapshot: expectedSnapshot },
+          { threadId: "plain-codex-thread", owner: "codex" },
+        ],
+      },
+    });
+    expect(
+      await call("codexhost/thread/ownership/list", {
+        threadIds: [threadId],
+      }),
+    ).toEqual({
+      id: expect.any(Number),
+      result: {
+        threads: [{ threadId, owner: "external", harnessId: "pi" }],
+      },
+    });
   } finally {
     await stopFixture(fixture);
   }
@@ -306,6 +330,34 @@ it("creates a native Codex Role Thread with hidden instructions and rewrites a p
             ],
           }),
         ],
+      },
+    });
+    expect(
+      await call("codexhost/thread/ownership/list", {
+        threadIds: ["codex-role-thread", "another-codex-thread"],
+        includeRoleSnapshots: true,
+      }),
+    ).toEqual({
+      id: expect.any(Number),
+      result: {
+        threads: [
+          {
+            threadId: "codex-role-thread",
+            owner: "codex",
+            roleSnapshot: { ...snapshot, slug: "reviewer" },
+          },
+          { threadId: "another-codex-thread", owner: "codex" },
+        ],
+      },
+    });
+    expect(
+      await call("codexhost/thread/ownership/list", {
+        threadIds: ["codex-role-thread"],
+      }),
+    ).toEqual({
+      id: expect.any(Number),
+      result: {
+        threads: [{ threadId: "codex-role-thread", owner: "codex" }],
       },
     });
   } finally {

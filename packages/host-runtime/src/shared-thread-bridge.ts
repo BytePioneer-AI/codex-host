@@ -5,6 +5,7 @@ import type { JsonObject, JsonRpcRequest } from "@codexhost/protocol-core";
 import { classifyCreateRequestRoute } from "./app-server-host.js";
 import {
   threadOwnershipListResultSchema,
+  type ThreadOwnership,
   THREAD_TREE_SNAPSHOT_METHOD,
   THREAD_TREE_UNWATCH_METHOD,
   THREAD_TREE_WATCH_METHOD,
@@ -328,6 +329,26 @@ export class SharedThreadBridge {
   }
 
   async ownership(threadIds: string[], requireComplete = false): Promise<Map<string, string>> {
+    const details = await this.#ownershipEntries(threadIds, requireComplete, false);
+    const owners = new Map<string, string>();
+    for (const [threadId, entry] of details) {
+      if (entry.owner === "external") owners.set(threadId, entry.harnessId);
+    }
+    return owners;
+  }
+
+  async ownershipDetails(
+    threadIds: string[],
+    requireComplete = false,
+  ): Promise<Map<string, ThreadOwnership>> {
+    return this.#ownershipEntries(threadIds, requireComplete, true);
+  }
+
+  async #ownershipEntries(
+    threadIds: string[],
+    requireComplete: boolean,
+    includeRoleSnapshots: boolean,
+  ): Promise<Map<string, ThreadOwnership>> {
     if (threadIds.length === 0) return new Map();
     try {
       const peer = await this.#connect();
@@ -336,7 +357,7 @@ export class SharedThreadBridge {
           return new Map();
         throw new Error("Shared Thread Host is disconnected");
       }
-      return await this.#readOwnership(peer, threadIds, requireComplete);
+      return await this.#readOwnership(peer, threadIds, requireComplete, includeRoleSnapshots);
     } catch (error) {
       if (requireComplete) throw error;
       if (threadIds.some((id) => this.#known.has(id))) throw error;
@@ -355,11 +376,18 @@ export class SharedThreadBridge {
     peer: SharedThreadPeer,
     threadIds: string[],
     requireComplete = false,
-  ): Promise<Map<string, string>> {
-    const response = await peer.request(
-      requireComplete ? SHARED_THREAD_OWNERSHIP_METHOD : "codexhost/thread/ownership/list",
-      { threadIds },
+    includeRoleSnapshots = false,
+  ): Promise<Map<string, ThreadOwnership>> {
+    const method = requireComplete
+      ? SHARED_THREAD_OWNERSHIP_METHOD
+      : "codexhost/thread/ownership/list";
+    let response = await peer.request(
+      method,
+      includeRoleSnapshots ? { threadIds, includeRoleSnapshots: true } : { threadIds },
     );
+    if (includeRoleSnapshots && object(response.error) && response.error.code === -32602) {
+      response = await peer.request(method, { threadIds });
+    }
     const result = threadOwnershipListResultSchema.parse(response.result);
     if (requireComplete) {
       const requested = new Set(threadIds);
@@ -369,14 +397,16 @@ export class SharedThreadBridge {
       )
         throw new Error("Incomplete shared Thread ownership");
     }
-    const owners = new Map<string, string>();
+    const entries = new Map<string, ThreadOwnership>();
     for (const thread of result.threads) {
       if (thread.owner === "external") {
-        owners.set(thread.threadId, thread.harnessId);
+        entries.set(thread.threadId, thread);
         this.#known.add(thread.threadId);
+      } else if (includeRoleSnapshots && thread.roleSnapshot !== undefined) {
+        entries.set(thread.threadId, thread);
       }
     }
-    return owners;
+    return entries;
   }
 
   handlesControl(method: string): boolean {

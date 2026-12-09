@@ -1581,4 +1581,46 @@ describe("Renderer fixed Model request client", () => {
       includeTurns: false,
     });
   });
+
+  it("falls back once on -32602 when an older Host rejects includeRoleSnapshots in ownership/list", async () => {
+    const sendRequest = vi
+      .fn()
+      .mockRejectedValueOnce(Object.assign(new Error("Invalid params"), { code: -32602 }))
+      .mockResolvedValueOnce({
+        threads: [{ threadId: "thread-1", owner: "external", harnessId: "pi" }],
+      })
+      .mockResolvedValueOnce({
+        threads: [{ threadId: "thread-2", owner: "codex" }],
+      });
+    const client = createRendererModelClient([{ sendRequest }]);
+    if (!client) throw new Error("Client was not created");
+
+    await expect(
+      client.listThreadOwnership({
+        threadIds: [hostThreadIdSchema.parse("thread-1")],
+        includeRoleSnapshots: true,
+      }),
+    ).resolves.toEqual({
+      threads: [{ threadId: "thread-1", owner: "external", harnessId: "pi" }],
+    });
+    await expect(
+      client.listThreadOwnership({
+        threadIds: [hostThreadIdSchema.parse("thread-2")],
+        includeRoleSnapshots: true,
+      }),
+    ).resolves.toEqual({
+      threads: [{ threadId: "thread-2", owner: "codex" }],
+    });
+
+    expect(sendRequest).toHaveBeenNthCalledWith(1, THREAD_OWNERSHIP_LIST_METHOD, {
+      threadIds: ["thread-1"],
+      includeRoleSnapshots: true,
+    });
+    expect(sendRequest).toHaveBeenNthCalledWith(2, THREAD_OWNERSHIP_LIST_METHOD, {
+      threadIds: ["thread-1"],
+    });
+    expect(sendRequest).toHaveBeenNthCalledWith(3, THREAD_OWNERSHIP_LIST_METHOD, {
+      threadIds: ["thread-2"],
+    });
+  });
 });

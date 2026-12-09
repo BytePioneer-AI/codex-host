@@ -1,7 +1,8 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { PassThrough } from "node:stream";
+import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import { MappingStore } from "@codexhost/mapping-store";
@@ -24,6 +25,13 @@ import { boundDelegationToken } from "../src/bearer-token.js";
 import { DelegationControlRegistry } from "../src/delegation-control-registry.js";
 import { DelegationWatchService } from "../src/delegation-watch.js";
 import { type CodexAccountControl } from "../src/account/codex-account-control.js";
+import { OfficialRuntimeScope } from "../src/codex-runtime/official-runtime-scope.js";
+import type { OwnedOfficialBackend } from "../src/codex-runtime/official-runtime-owner.js";
+import type {
+  OfficialAppServerConnection,
+  OfficialAppServerExit,
+} from "../src/official-app-server-connection.js";
+import { writeDesktopGlobalStateDatabase } from "../../../tests/fixtures/desktop-global-state.js";
 
 import {
   FailingOwnershipMappingStore,
@@ -1491,12 +1499,13 @@ describe("AppServerHost HarnessAdapter projection", () => {
   });
 
   it.each([
-    { cwd: "/synthetic", expected: "project-a" },
-    { cwd: "/synthetic/", expected: "project-a" },
-    { cwd: "/elsewhere", expected: undefined },
+    { cwd: "/synthetic", expected: "project-a", otherProjectRoot: undefined },
+    { cwd: "/synthetic/", expected: "project-a", otherProjectRoot: undefined },
+    { cwd: "/elsewhere", expected: "project-a", otherProjectRoot: undefined },
+    { cwd: "/other-project", expected: undefined, otherProjectRoot: "/other-project" },
   ])(
     "preserves the external parent's project when delegating Codex in $cwd",
-    async ({ cwd, expected }) => {
+    async ({ cwd, expected, otherProjectRoot }) => {
       let api: DelegationControlApi | undefined;
       const fixture = createFixture({
         onDelegationApi(value) {
@@ -1507,6 +1516,28 @@ describe("AppServerHost HarnessAdapter projection", () => {
       try {
         await fixture.ready;
         if (!api) throw new Error("Missing delegation API");
+        if (otherProjectRoot) {
+          const codexHome = path.join(fixture.mappingStoreDirectory, ".codex");
+          mkdirSync(codexHome, { recursive: true });
+          writeFileSync(
+            path.join(codexHome, ".codex-global-state.json"),
+            JSON.stringify({
+              "project-order": ["legacy-b"],
+              "local-projects": {
+                "legacy-b": {
+                  id: "legacy-b",
+                  name: "Other Project",
+                  rootPaths: [path.resolve(otherProjectRoot)],
+                },
+              },
+              "app-server-project-id-by-legacy-project-id-by-host": {
+                [`local:${path.resolve(codexHome)}`]: {
+                  "legacy-b": "project-b",
+                },
+              },
+            }),
+          );
+        }
         const parent = await fixture.mappingStore.createProvisional({
           hostThreadId: hostThreadIdSchema.parse("external-parent"),
           createRequestId: "external-parent",
@@ -1538,6 +1569,405 @@ describe("AppServerHost HarnessAdapter projection", () => {
       }
     },
   );
+
+  it("uses native project/list and SQLite assignments for external, official null-project, stale-parent, and worktree delegations", async () => {
+    let api: DelegationControlApi | undefined;
+    const fixture = createFixture({
+      onDelegationApi(value) {
+        api = value;
+        return undefined;
+      },
+    });
+    const repoDir = mkdtempSync(path.join(tmpdir(), "codexhost-worktree-proj-"));
+    try {
+      await fixture.ready;
+      if (!api) throw new Error("Missing delegation API");
+
+      // Create a real Git repository registered under native project "project-dolibarr".
+      execFileSync("git", ["init", "-b", "main"], { cwd: repoDir, stdio: "ignore" });
+      execFileSync("git", ["config", "user.email", "test@example.com"], {
+        cwd: repoDir,
+        stdio: "ignore",
+      });
+      execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir, stdio: "ignore" });
+      writeFileSync(path.join(repoDir, "README.md"), "# repo\n");
+      execFileSync("git", ["add", "README.md"], { cwd: repoDir, stdio: "ignore" });
+      execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir, stdio: "ignore" });
+
+      const nativeOnlyRoot = path.resolve("/projects/native-only-b");
+      const codexHome = path.join(fixture.mappingStoreDirectory, ".codex");
+      mkdirSync(codexHome, { recursive: true });
+      // Note: legacy local-projects intentionally omits native-only project B and only keeps
+      // a migration alias + SQLite assignments for legacy-parent and official-parent.
+      writeDesktopGlobalStateDatabase(codexHome, [
+        [
+          "global",
+          "app-server-project-id-by-legacy-project-id-by-host",
+          {
+            [`local:${path.resolve(codexHome)}`]: {
+              "legacy-dolibarr": "project-dolibarr",
+            },
+          },
+        ],
+        [
+          "global",
+          "thread-project-assignments",
+          {
+            "legacy-parent": { projectKind: "local", projectId: "legacy-dolibarr" },
+            "official-parent": { projectKind: "local", projectId: "legacy-dolibarr" },
+          },
+        ],
+      ]);
+
+      const nativeProjects = [
+        { id: "project-dolibarr", name: "dolibarr", roots: [{ path: repoDir }] },
+        { id: "project-native-b", name: "native-b", roots: [{ path: nativeOnlyRoot }] },
+      ];
+      const threadStartProjectIds: Array<{ cwd: string; projectId: unknown }> = [];
+      let officialCounter = 0;
+      const officialRequests = new JsonLineCollector(fixture.official.stdin);
+      fixture.official.stdin.on("data", () => {
+        for (const req of officialRequests.messages.splice(0)) {
+          if (req.id === undefined) continue;
+          const params = messageParams(req);
+          if (req.method === "initialize") {
+            fixture.official.stdout.write(
+              `${JSON.stringify({ id: req.id, result: { userAgent: "fake" } })}\n`,
+            );
+          } else if (req.method === "project/list") {
+            fixture.official.stdout.write(
+              `${JSON.stringify({ id: req.id, result: { data: nativeProjects, nextCursor: null } })}\n`,
+            );
+          } else if (req.method === "thread/read") {
+            fixture.official.stdout.write(
+              `${JSON.stringify({
+                id: req.id,
+                result: {
+                  thread: {
+                    id: params.threadId,
+                    cwd: repoDir,
+                    name: "Official Parent",
+                    projectId: null,
+                  },
+                },
+              })}\n`,
+            );
+          } else if (req.method === "thread/start") {
+            officialCounter += 1;
+            threadStartProjectIds.push({
+              cwd: String(params.cwd ?? ""),
+              projectId: params.projectId,
+            });
+            fixture.official.stdout.write(
+              `${JSON.stringify({
+                id: req.id,
+                result: {
+                  thread: {
+                    id: `official-child-${officialCounter}`,
+                    cwd: params.cwd,
+                    projectId: params.projectId ?? null,
+                  },
+                },
+              })}\n`,
+            );
+          } else if (req.method === "thread/name/set") {
+            fixture.official.stdout.write(`${JSON.stringify({ id: req.id, result: {} })}\n`);
+          } else if (req.method === "turn/start") {
+            fixture.official.stdout.write(
+              `${JSON.stringify({ id: req.id, result: { turn: { id: `turn-${officialCounter}` } } })}\n`,
+            );
+          } else {
+            fixture.official.stdout.write(`${JSON.stringify({ id: req.id, result: {} })}\n`);
+          }
+        }
+      });
+
+      // Complete Desktop initialize handshake so official project/list is active.
+      writeRequest(fixture.desktopInput, { id: 901, method: "initialize", params: {} });
+      await fixture.collector.waitFor((message) => requestId(message, 901));
+
+      await fixture.mappingStore.createProvisional({
+        hostThreadId: hostThreadIdSchema.parse("legacy-parent"),
+        createRequestId: "legacy-parent",
+        harnessId: harnessIdSchema.parse("pi"),
+        cwd: repoDir,
+        title: "Legacy Parent",
+        transportModelId: "codexhost/pi-native",
+        ephemeral: false,
+        historyMode: "paginated",
+      });
+      await fixture.mappingStore.createProvisional({
+        hostThreadId: hostThreadIdSchema.parse("stale-parent"),
+        createRequestId: "stale-parent",
+        harnessId: harnessIdSchema.parse("pi"),
+        cwd: repoDir,
+        projectId: "deleted-project",
+        title: "Stale Parent",
+        transportModelId: "codexhost/pi-native",
+        ephemeral: false,
+        historyMode: "paginated",
+      });
+
+      // 1) External child in unregistered checkout inherits migrated SQLite assignment.
+      const extChild = await api.start({
+        harnessId: "pi",
+        parentThreadId: "legacy-parent",
+        task: "review cross-directory checkout",
+        cwd: path.resolve("/scratch/review-checkout"),
+      });
+      const extRecord = await fixture.mappingStore.getThread(
+        hostThreadIdSchema.parse(extChild.threadId),
+      );
+      expect(extRecord?.projectId).toBe("project-dolibarr");
+      await expect(
+        fixture.collector.waitFor(
+          (message) =>
+            method(message, "thread/started") &&
+            (messageParams(message).thread as JsonObject | undefined)?.id === extChild.threadId,
+        ),
+      ).resolves.toMatchObject({
+        params: { thread: { id: extChild.threadId, projectId: "project-dolibarr" } },
+      });
+
+      // 2) External child in native-only project B (absent from legacy local-projects) yields undefined.
+      const otherExtChild = await api.start({
+        harnessId: "pi",
+        parentThreadId: "legacy-parent",
+        task: "work in native-only project B",
+        cwd: nativeOnlyRoot,
+      });
+      const otherExtRecord = await fixture.mappingStore.getThread(
+        hostThreadIdSchema.parse(otherExtChild.threadId),
+      );
+      expect(otherExtRecord?.projectId).toBeUndefined();
+
+      // 3) Official parent with thread/read projectId: null + SQLite assignment: unregistered checkout
+      // inherits project-dolibarr, while native-only project B yields undefined.
+      await api.start({
+        harnessId: "codex",
+        parentThreadId: "official-parent",
+        task: "codex review outside project",
+        cwd: path.resolve("/scratch/review-checkout"),
+      });
+      await api.start({
+        harnessId: "codex",
+        parentThreadId: "official-parent",
+        task: "codex review in native-only project B",
+        cwd: nativeOnlyRoot,
+      });
+
+      // 4) Stale persisted parent projectId (deleted without notification) is omitted on both
+      // same-directory external and cross-directory Codex delegations.
+      const staleExtChild = await api.start({
+        harnessId: "pi",
+        parentThreadId: "stale-parent",
+        task: "same-dir child of stale parent",
+        cwd: repoDir,
+      });
+      expect(
+        (await fixture.mappingStore.getThread(hostThreadIdSchema.parse(staleExtChild.threadId)))
+          ?.projectId,
+      ).toBeUndefined();
+      await api.start({
+        harnessId: "codex",
+        parentThreadId: "stale-parent",
+        task: "cross-dir codex child of stale parent",
+        cwd: path.resolve("/scratch/review-checkout"),
+      });
+
+      // 5) Real Git --worktree delegation inherits the parent's project despite its managed worktree cwd.
+      const worktreeChild = await api.start({
+        harnessId: "pi",
+        parentThreadId: "legacy-parent",
+        task: "isolated worktree review",
+        cwd: repoDir,
+        worktree: "review/project-inherit",
+      });
+      expect(worktreeChild.cwd).not.toBe(repoDir);
+      expect(
+        (await fixture.mappingStore.getThread(hostThreadIdSchema.parse(worktreeChild.threadId)))
+          ?.projectId,
+      ).toBe("project-dolibarr");
+
+      expect(threadStartProjectIds).toEqual([
+        { cwd: path.resolve("/scratch/review-checkout"), projectId: "project-dolibarr" },
+        { cwd: nativeOnlyRoot, projectId: undefined },
+        { cwd: path.resolve("/scratch/review-checkout"), projectId: undefined },
+      ]);
+    } finally {
+      await stopFixture(fixture);
+      rmSync(repoDir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps querying native project/list for delegations after official backend recovery", async () => {
+    const mappingStoreDirectory = mkdtempSync(
+      path.join(tmpdir(), "codexhost-delegation-recovery-"),
+    );
+    const codexHome = path.join(mappingStoreDirectory, ".codex");
+    mkdirSync(codexHome, { recursive: true });
+    const repoDir = path.resolve("/projects/dolibarr");
+    const nativeOnlyRoot = path.resolve("/projects/native-only-b");
+    writeDesktopGlobalStateDatabase(codexHome, [
+      [
+        "global",
+        "app-server-project-id-by-legacy-project-id-by-host",
+        {
+          [`local:${path.resolve(codexHome)}`]: {
+            "legacy-dolibarr": "project-dolibarr",
+          },
+        },
+      ],
+      [
+        "global",
+        "thread-project-assignments",
+        {
+          "legacy-parent": { projectKind: "local", projectId: "legacy-dolibarr" },
+        },
+      ],
+    ]);
+
+    const nativeProjects = [
+      { id: "project-dolibarr", name: "dolibarr", roots: [{ path: repoDir }] },
+      { id: "project-native-b", name: "native-b", roots: [{ path: nativeOnlyRoot }] },
+    ];
+    const generations: Array<{
+      exit: PromiseWithResolvers<OfficialAppServerExit>;
+      connections: OfficialAppServerConnection[];
+    }> = [];
+    const createConnection = (): OfficialAppServerConnection => {
+      const stdin = new PassThrough();
+      const stdout = new PassThrough();
+      const stderr = new PassThrough();
+      const closed = Promise.withResolvers<OfficialAppServerExit>();
+      let buffer = "";
+      stdin.on("data", (chunk: Buffer) => {
+        buffer += chunk.toString("utf8");
+        let newline: number;
+        while ((newline = buffer.indexOf("\n")) >= 0) {
+          const line = buffer.slice(0, newline);
+          buffer = buffer.slice(newline + 1);
+          if (!line) continue;
+          const req = JSON.parse(line) as JsonObject;
+          if (req.id === undefined) continue;
+          if (req.method === "initialize") {
+            stdout.write(`${JSON.stringify({ id: req.id, result: { userAgent: "fake" } })}\n`);
+          } else if (req.method === "project/list") {
+            stdout.write(
+              `${JSON.stringify({ id: req.id, result: { data: nativeProjects, nextCursor: null } })}\n`,
+            );
+          } else {
+            stdout.write(`${JSON.stringify({ id: req.id, result: {} })}\n`);
+          }
+        }
+      });
+      return {
+        stdin,
+        stdout,
+        stderr,
+        closed: closed.promise,
+        close: () => {
+          stdin.end();
+          stdout.end();
+          stderr.end();
+          closed.resolve({ code: 0, signal: null });
+        },
+      };
+    };
+
+    const scope = new OfficialRuntimeScope({
+      permanentHome: codexHome,
+      diagnosticOutput: new PassThrough(),
+      recovery: { delaysMs: [5] },
+      createBackend: (): OwnedOfficialBackend => {
+        const exit = Promise.withResolvers<OfficialAppServerExit>();
+        const connections: OfficialAppServerConnection[] = [];
+        generations.push({ exit, connections });
+        return {
+          closed: exit.promise,
+          async start() {},
+          async connect() {
+            const conn = createConnection();
+            connections.push(conn);
+            return conn;
+          },
+          async stop() {
+            for (const conn of connections) conn.close();
+            exit.resolve({ code: 0, signal: null });
+          },
+        };
+      },
+    });
+
+    await scope.start();
+    let api: DelegationControlApi | undefined;
+    const fixture = createFixture({
+      mappingStoreDirectory,
+      officialRuntimeScope: scope,
+      onDelegationApi(value) {
+        api = value;
+        return undefined;
+      },
+    });
+    try {
+      await fixture.ready;
+      if (!api) throw new Error("Missing delegation API");
+
+      // Desktop sends initialize once against generation 1.
+      writeRequest(fixture.desktopInput, {
+        id: 901,
+        method: "initialize",
+        params: { clientInfo: { name: "codex_desktop", version: "synthetic" } },
+      });
+      await fixture.collector.waitFor((message) => requestId(message, 901));
+      writeRequest(fixture.desktopInput, { method: "initialized" });
+
+      await fixture.mappingStore.createProvisional({
+        hostThreadId: hostThreadIdSchema.parse("legacy-parent"),
+        createRequestId: "legacy-parent",
+        harnessId: harnessIdSchema.parse("pi"),
+        cwd: repoDir,
+        title: "Legacy Parent",
+        transportModelId: "codexhost/pi-native",
+        ephemeral: false,
+        historyMode: "paginated",
+      });
+
+      // Crash generation 1 and wait for automatic recovery into generation 2 without Desktop re-initializing.
+      generations[0]?.exit.resolve({ code: 1, signal: null });
+      await vi.waitFor(() => {
+        expect(scope.owner.generation).toBe(2);
+        expect(scope.gate.phase).toBe("ready");
+      });
+
+      const inheritedChild = await api.start({
+        harnessId: "pi",
+        parentThreadId: "legacy-parent",
+        task: "delegate after backend recovery",
+        cwd: path.resolve("/scratch/after-recovery"),
+      });
+      expect(
+        (await fixture.mappingStore.getThread(hostThreadIdSchema.parse(inheritedChild.threadId)))
+          ?.projectId,
+      ).toBe("project-dolibarr");
+
+      const otherProjectChild = await api.start({
+        harnessId: "pi",
+        parentThreadId: "legacy-parent",
+        task: "delegate into native-only project B after recovery",
+        cwd: nativeOnlyRoot,
+      });
+      expect(
+        (await fixture.mappingStore.getThread(hostThreadIdSchema.parse(otherProjectChild.threadId)))
+          ?.projectId,
+      ).toBeUndefined();
+    } finally {
+      fixture.host.close();
+      await fixture.running;
+      await scope.close();
+      rmSync(mappingStoreDirectory, { recursive: true, force: true });
+    }
+  });
 
   it("rejects native delegation when its parent's project cannot be read", async () => {
     let api: DelegationControlApi | undefined;

@@ -2073,12 +2073,17 @@ describe("QoderAdapter", () => {
 
     it("keeps the native model when changing Thinking", async () => {
       const fakeQuery = new FakeQoderQuery();
-      await fakeQuery.request({ type: "set_model", model: "native-model" });
+      fakeQuery.getAvailableModels.mockResolvedValue([
+        { value: "default", displayName: "Default", efforts: ["low"] },
+        { value: "native-model", displayName: "Native", efforts: ["high"] },
+      ]);
+      await fakeQuery.request({ type: "set_model", model: "qoder/native-model" });
       const adapter = new QoderAdapter({
         resolveExecutable: () => "D:/tools/qodercli.exe",
         queryFactory: () => fakeQuery,
         getAvailableModels: fakeQuery.getAvailableModels,
       });
+      await adapter.inspect({ cwd: "D:/project" });
       const opened = await adapter.open({
         kind: "create",
         cwd: "D:/project",
@@ -2087,13 +2092,42 @@ describe("QoderAdapter", () => {
       if (!opened.ok) {
         throw new Error("open failed");
       }
+      const collector = new OutputCollector(opened.value.outputs);
+      expect(
+        await opened.value.execute({
+          type: "thinking.select",
+          thinkingOptionId: harnessThinkingOptionIdSchema.parse("low"),
+        }),
+      ).toMatchObject({ ok: false, error: { code: "invalidRequest" } });
+      const reconciled = await collector.waitFor(
+        (output) => output.kind === "event" && output.event.type === "session.state.changed",
+      );
+      expect(reconciled).toMatchObject({
+        event: { state: { effectiveModel: { id: "native-model" } } },
+      });
       expect(
         await opened.value.execute({
           type: "thinking.select",
           thinkingOptionId: harnessThinkingOptionIdSchema.parse("high"),
         }),
       ).toMatchObject({ ok: true });
-      expect(await fakeQuery.getContextUsage()).toMatchObject({ model: "native-model" });
+      expect(await fakeQuery.getContextUsage()).toMatchObject({ model: "qoder/native-model" });
+      const state = await collector.waitFor(
+        (output) =>
+          output.kind === "event" &&
+          output.event.type === "session.state.changed" &&
+          output.event.state.effectiveThinkingOptionId === "high",
+      );
+      expect(state).toMatchObject({
+        kind: "event",
+        event: {
+          state: {
+            effectiveModel: { id: "native-model" },
+            effectiveThinkingOptionId: "high",
+            availableThinkingOptions: [{ id: "high" }],
+          },
+        },
+      });
       await adapter.close();
     });
 

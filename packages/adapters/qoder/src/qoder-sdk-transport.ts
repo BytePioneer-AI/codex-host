@@ -449,6 +449,43 @@ export class QoderSession implements HarnessSession {
     this.#emitEvent({ type: "session.state.changed", state: { ...this.#state } });
   }
 
+  #nativeModelRef(model: string): HarnessModelRef {
+    return (
+      this.#catalog?.models.find((entry) => qoderNativeModelMatches(entry.ref.id, model))?.ref ??
+      qoderModelRef(model)
+    );
+  }
+
+  #applyNativeConfiguration(configuration: QoderNativeConfiguration): void {
+    const model = this.#nativeModelRef(configuration.model);
+    const available = this.#catalog
+      ? qoderAvailableThinkingOptions(this.#catalog, model)
+      : this.#state.effectiveModel &&
+          qoderNativeModelMatches(this.#state.effectiveModel.id, configuration.model)
+        ? this.#state.availableThinkingOptions
+        : undefined;
+    const effort =
+      available?.find(({ id }) => qoderNativeEffortMatches(id, configuration.effort))?.id ??
+      (configuration.effort
+        ? harnessThinkingOptionIdSchema.parse(configuration.effort)
+        : undefined);
+    this.#state = { ...this.#state, effectiveModel: model };
+    if (effort) {
+      this.#state.effectiveThinkingOptionId = effort;
+    } else {
+      delete this.#state.effectiveThinkingOptionId;
+    }
+    if (available?.length) {
+      this.#state.availableThinkingOptions = available;
+    } else {
+      delete this.#state.availableThinkingOptions;
+    }
+    this.#usageModelRevision += 1;
+    this.#usageTracker.setModel(configuration.model);
+    this.#emitEvent({ type: "session.usage.changed", usage: this.#usageTracker.snapshot() });
+    this.#emitEvent({ type: "session.state.changed", state: { ...this.#state } });
+  }
+
   async #restoreNativeConfiguration(previous: QoderNativeConfiguration): Promise<boolean> {
     if (typeof this.#query.request !== "function") {
       return false;
@@ -469,30 +506,7 @@ export class QoderSession implements HarnessSession {
       ) {
         return false;
       }
-      const model =
-        this.#catalog?.models.find((entry) => qoderNativeModelMatches(entry.ref.id, restored.model))
-          ?.ref ?? qoderModelRef(restored.model);
-      const available = this.#catalog
-        ? qoderAvailableThinkingOptions(this.#catalog, model)
-        : this.#state.availableThinkingOptions;
-      const effort =
-        available?.find(({ id }) => qoderNativeEffortMatches(id, restored.effort))?.id ??
-        (restored.effort ? harnessThinkingOptionIdSchema.parse(restored.effort) : undefined);
-      this.#state = { ...this.#state, effectiveModel: model };
-      if (effort) {
-        this.#state.effectiveThinkingOptionId = effort;
-      } else {
-        delete this.#state.effectiveThinkingOptionId;
-      }
-      if (available?.length) {
-        this.#state.availableThinkingOptions = available;
-      } else {
-        delete this.#state.availableThinkingOptions;
-      }
-      this.#usageModelRevision += 1;
-      this.#usageTracker.setModel(restored.model);
-      this.#emitEvent({ type: "session.usage.changed", usage: this.#usageTracker.snapshot() });
-      this.#emitEvent({ type: "session.state.changed", state: { ...this.#state } });
+      this.#applyNativeConfiguration(restored);
       return true;
     } catch {
       return false;
@@ -1480,7 +1494,11 @@ export class QoderSession implements HarnessSession {
       const waiting = { cancelled: false, wake };
       this.#waitingTurns.set(command.turnId, waiting);
       try {
-        while (this.#configurationSelectionInProgress && !this.#closed && !waiting.cancelled) {
+        while (
+          this.#configurationSelectionInProgress !== undefined &&
+          !this.#closed &&
+          !waiting.cancelled
+        ) {
           await Promise.race([this.#configurationSelectionInProgress, interrupted]);
         }
       } finally {
@@ -1903,23 +1921,6 @@ export class QoderSession implements HarnessSession {
           }
 
           const thinkingOptionId = command.thinkingOptionId;
-          if (this.#catalog) {
-            const available = qoderAvailableThinkingOptions(
-              this.#catalog,
-              this.#state.effectiveModel,
-            );
-            if (available && !available.some((o) => o.id === thinkingOptionId)) {
-              return {
-                ok: false,
-                error: {
-                  code: "invalidRequest",
-                  message: `Thinking option '${thinkingOptionId}' is not supported by current model`,
-                  retryable: false,
-                },
-              };
-            }
-          }
-
           if (typeof this.#query.request !== "function") {
             return {
               ok: false,
@@ -1947,6 +1948,22 @@ export class QoderSession implements HarnessSession {
             };
           }
 
+          const available = qoderAvailableThinkingOptions(
+            this.#catalog,
+            this.#nativeModelRef(previousConfiguration.model),
+          );
+          if (available && !available.some((option) => option.id === thinkingOptionId)) {
+            this.#applyNativeConfiguration(previousConfiguration);
+            return {
+              ok: false,
+              error: {
+                code: "invalidRequest",
+                message: `Thinking option '${thinkingOptionId}' is not supported by current model`,
+                retryable: false,
+              },
+            };
+          }
+
           try {
             await this.#query.request({
               type: "set_model",
@@ -1964,8 +1981,9 @@ export class QoderSession implements HarnessSession {
             };
           }
 
+          let confirmed: QoderNativeConfiguration;
           try {
-            const confirmed = await readQoderNativeConfiguration(this.#query);
+            confirmed = await readQoderNativeConfiguration(this.#query);
             if (!qoderNativeModelMatches(previousConfiguration.model, confirmed.model)) {
               throw new Error(
                 `Qoder applied model '${confirmed.model}' instead of '${previousConfiguration.model}'`,
@@ -1994,14 +2012,7 @@ export class QoderSession implements HarnessSession {
             };
           }
           this.#preferredThinkingOptionId = thinkingOptionId;
-          this.#state = {
-            ...this.#state,
-            effectiveThinkingOptionId: thinkingOptionId,
-          };
-          this.#emitEvent({
-            type: "session.state.changed",
-            state: { ...this.#state },
-          });
+          this.#applyNativeConfiguration(confirmed);
 
           return { ok: true, value: { completed: true } };
         } finally {

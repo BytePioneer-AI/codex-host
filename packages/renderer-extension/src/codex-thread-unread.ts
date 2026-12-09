@@ -17,6 +17,12 @@ type NativeSidebarUnread = (get: RendererAppScope["get"], sidebarKey: string) =>
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+/**
+ * Bounded backoff delays for transient cold-startup races while Desktop's loaded-module catalog
+ * is still changing or `<main>` has not mounted its app scope yet.
+ */
+const STARTUP_RETRY_DELAYS_MS = [150, 300, 600, 1200, 2400, 4800] as const;
+
 export function isNativeThreadReadState(value: unknown): value is NativeThreadReadState {
   return (
     record(value) &&
@@ -79,7 +85,14 @@ export function createDesktopThreadUnreadWatcher(
     let revision = 0;
     let stopScope = () => {};
     let stopState = () => {};
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let previous: DesktopThreadUnreadSnapshot | undefined;
+    const clearRetry = () => {
+      if (retryTimer !== undefined) {
+        clearTimeout(retryTimer);
+        retryTimer = undefined;
+      }
+    };
     const unknown = () => Object.fromEntries(ids.map((id) => [id, null]));
     const publish = (snapshot: DesktopThreadUnreadSnapshot) => {
       if (disposed || (previous && ids.every((id) => snapshot[id] === previous?.[id]))) return;
@@ -87,58 +100,88 @@ export function createDesktopThreadUnreadWatcher(
       receive(Object.freeze(snapshot));
     };
 
-    publish(unknown());
-    if (ids.length) {
-      void load().then(([state, unread]) => {
-        if (disposed || !state || !unread) return;
-        const refresh = () => {
-          const current = ++revision;
-          stopScope();
-          stopScope = () => {};
-          if (disposed) return;
-          const scope = readRendererAppScope(ownerWindow.document);
-          if (!scope) return publish(unknown());
-          try {
-            const ready = () => {
-              const saved = state.read();
-              return state.isReady() && record(saved) && Array.isArray(saved.local);
-            };
-            if (!ready()) return publish(unknown());
-            const identity = state.identityKey();
-            const closeScope = scope.watch(({ get }) => {
-              if (disposed || current !== revision) return;
-              try {
-                if (!ready() || identity !== state.identityKey()) return publish(unknown());
-                const snapshot = Object.fromEntries(
-                  ids.map((id) => {
-                    const value = unread(get, `local:${id}`);
-                    return [id, typeof value === "boolean" ? value : null];
-                  }),
-                );
-                publish(snapshot);
-              } catch {
-                publish(unknown());
-              }
-            });
-            if (disposed || current !== revision) closeScope();
-            else stopScope = closeScope;
-          } catch {
-            publish(unknown());
+    const attach = (state: NativeThreadReadState, unread: NativeSidebarUnread) => {
+      const refresh = (scopeAttempt = 0) => {
+        clearRetry();
+        const current = ++revision;
+        stopScope();
+        stopScope = () => {};
+        if (disposed) return;
+        const scope = readRendererAppScope(ownerWindow.document);
+        if (!scope) {
+          publish(unknown());
+          const delay = STARTUP_RETRY_DELAYS_MS[scopeAttempt];
+          if (!disposed && delay !== undefined) {
+            retryTimer = setTimeout(() => {
+              retryTimer = undefined;
+              if (!disposed && current === revision) refresh(scopeAttempt + 1);
+            }, delay);
           }
-        };
+          return;
+        }
         try {
-          stopState = state.subscribe({ type: "snapshot", listener: refresh });
-          refresh();
+          const ready = () => {
+            const saved = state.read();
+            return state.isReady() && record(saved) && Array.isArray(saved.local);
+          };
+          if (!ready()) return publish(unknown());
+          const identity = state.identityKey();
+          const closeScope = scope.watch(({ get }) => {
+            if (disposed || current !== revision) return;
+            try {
+              if (!ready() || identity !== state.identityKey()) return publish(unknown());
+              const snapshot = Object.fromEntries(
+                ids.map((id) => {
+                  const value = unread(get, `local:${id}`);
+                  return [id, typeof value === "boolean" ? value : null];
+                }),
+              );
+              publish(snapshot);
+            } catch {
+              publish(unknown());
+            }
+          });
+          if (disposed || current !== revision) closeScope();
+          else stopScope = closeScope;
         } catch {
-          stopScope();
-          stopState();
           publish(unknown());
         }
+      };
+      try {
+        stopState = state.subscribe({ type: "snapshot", listener: () => refresh(0) });
+        refresh(0);
+      } catch {
+        clearRetry();
+        stopScope();
+        stopState();
+        publish(unknown());
+      }
+    };
+
+    const discover = (attempt: number) => {
+      if (disposed) return;
+      void load().then(([state, unread]) => {
+        if (disposed) return;
+        if (!state || !unread) {
+          const delay = STARTUP_RETRY_DELAYS_MS[attempt];
+          if (delay !== undefined) {
+            retryTimer = setTimeout(() => {
+              retryTimer = undefined;
+              discover(attempt + 1);
+            }, delay);
+          }
+          return;
+        }
+        attach(state, unread);
       });
-    }
+    };
+
+    publish(unknown());
+    if (ids.length) discover(0);
     return () => {
       disposed = true;
       revision++;
+      clearRetry();
       stopScope();
       stopState();
     };

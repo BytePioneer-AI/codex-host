@@ -32,7 +32,12 @@ function recycleHarnessLines(
   if (outcome.status === "skipped") return [OFFICIAL_CODEX_TEXT];
   const ofHarness = <T extends { harnessId: string }>(entries: readonly T[]): T[] =>
     entries.filter((entry) => entry.harnessId === outcome.harnessId);
-  const left = ofHarness(result.prewarmsSkipped);
+  const released = ofHarness(result.released);
+  const releasedIds = new Set(released.map((entry) => entry.threadId));
+  // A lease skipped because it was busy is a regular Session that the idle scan may release next.
+  const left = ofHarness(result.prewarmsSkipped).filter(
+    (entry) => !releasedIds.has(entry.threadId),
+  );
   const leftIds = new Set(left.map((entry) => entry.threadId));
   const skipped = ofHarness(result.skipped);
   const skippedSessions = skipped.filter((entry) => !leftIds.has(entry.threadId));
@@ -44,7 +49,7 @@ function recycleHarnessLines(
   if (outcome.status === "failed") return [head];
   return [
     head,
-    `released: ${ofHarness(result.released).length}`,
+    `released: ${released.length}`,
     `skipped: ${skippedSessions.length}${skippedSessions.length ? ` (${countBy(skippedSessions.map((entry) => entry.reason))})` : ""}`,
     `prewarms discarded: ${ofHarness(result.prewarmsDiscarded).length}`,
     `prewarms left: ${left.length}${leftReasons.length ? ` (${countBy(leftReasons)})` : ""}`,

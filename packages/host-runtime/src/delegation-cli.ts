@@ -527,6 +527,11 @@ export async function runDelegationCli(input: {
         );
       }
       const harnessId = parsed.positionals[0];
+      if (harnessId === "")
+        throw new DelegationControlError(
+          "INVALID_ARGUMENT",
+          "harness recycle requires a non-empty Harness identifier",
+        );
       const refreshAccount = optionalBoolean(parsed, "--refresh-account");
       writeResult(
         "harness recycle",
@@ -557,6 +562,11 @@ export async function runDelegationCli(input: {
           "harness account list accepts at most one Harness identifier",
         );
       }
+      if (harnessId === "")
+        throw new DelegationControlError(
+          "INVALID_ARGUMENT",
+          "harness account list requires a non-empty Harness identifier",
+        );
       const refresh = optionalBoolean(parsed, "--refresh");
       const result = await requestRuntime({
         environment,

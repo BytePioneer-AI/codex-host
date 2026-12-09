@@ -76,8 +76,10 @@ export function parseDelegationArguments(
   const repeated = new Map<string, string[]>();
   for (let index = 0; index < arguments_.length; index += 1) {
     const argument = arguments_[index];
-    if (!argument) continue;
+    if (argument === undefined) continue;
     if (!argument.startsWith("--")) {
+      // "" stays: a command rejects an explicitly empty target instead of reading it as none,
+      // which for an optional target means every target.
       positionals.push(argument);
       continue;
     }

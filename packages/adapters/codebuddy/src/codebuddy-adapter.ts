@@ -10,6 +10,7 @@ import type {
 } from "@codexhost/harness-adapter";
 import { harnessInspectionSchema, type HarnessCommandCatalog } from "@codexhost/shared-contracts";
 import {
+  CODEBUDDY_AVAILABILITY_TIMEOUT_MS,
   CodeBuddyAcpClient,
   type CodeBuddyClient,
   type CodeBuddyClientFactory,
@@ -49,6 +50,11 @@ export interface CodeBuddyAdapterOptions {
 export class CodeBuddyAdapter implements HarnessAdapter {
   readonly normalizeStoredModelRef = normalizeStoredCodeBuddyModelRef;
   readonly harnessId;
+  /**
+   * A probe starts the native CLI, so the Host must not cut it off before the ACP client gives
+   * up on the same cold start.
+   */
+  readonly availabilityTimeoutMs = CODEBUDDY_AVAILABILITY_TIMEOUT_MS;
   readonly commandCatalog?: HarnessCommandCatalog;
   readonly liveCommandCatalog = true;
   readonly sessionImport: CodeBuddySessionImport;
@@ -107,15 +113,22 @@ export class CodeBuddyAdapter implements HarnessAdapter {
   inspect(input: InspectHarnessInput = {}): Promise<HarnessInspection> {
     const cwd = input.cwd ?? process.cwd();
     if (input.refresh) this.#cache.clear();
-    let inspection = this.#cache.get(cwd);
+    if (input.purpose === "availability") {
+      const fullInspection = this.#cache.get(cwd);
+      if (fullInspection) return fullInspection;
+    }
+    // A status-only answer omits the native Model catalog, so it must not stand in for a
+    // full inspection of the same workspace.
+    const key = input.purpose === "availability" ? JSON.stringify([cwd, input.purpose]) : cwd;
+    let inspection = this.#cache.get(key);
     if (!inspection) {
-      inspection = this.#inspect(cwd);
-      this.#cache.set(cwd, inspection);
+      inspection = this.#inspect(cwd, input.purpose);
+      this.#cache.set(key, inspection);
     }
     return inspection;
   }
 
-  async #inspect(cwd: string): Promise<HarnessInspection> {
+  async #inspect(cwd: string, purpose?: "availability"): Promise<HarnessInspection> {
     let client: CodeBuddyClient | undefined;
     try {
       if (this.#closed) throw new CodeBuddyError("invalidState", "Adapter is closed");
@@ -135,6 +148,22 @@ export class CodeBuddyAdapter implements HarnessAdapter {
       });
       this.#inspections.add(client);
       await client.initialize();
+      // Availability keeps the ACP handshake and capability checks and skips the Session used
+      // to fetch the Model catalog. Sign-in errors depend on the CLI's initialize response.
+      if (purpose === "availability")
+        return harnessInspectionSchema.parse({
+          status: "ready",
+          catalog: { models: [], thinkingOptions: [] },
+          capabilities: {
+            configuration: {
+              selectModel: false,
+              selectThinkingOption: false,
+              selectPermissionMode: false,
+              permissionModeScope: "live",
+            },
+            history: capabilitiesForProfile(this.#profile).history,
+          },
+        });
       const opened = await client.open(cwd);
       const config = configuration(
         opened.configOptions,

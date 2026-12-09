@@ -21,10 +21,16 @@ export interface AvailabilityRequest {
   refresh?: boolean | undefined;
   /** Any credential access request bypasses the cache. */
   credentialAccess?: string | undefined;
+  /**
+   * Budget for this Harness's probe, taken from the Adapter's own declaration. A Harness whose
+   * probe starts a native CLI needs longer than the default before its answer is worth caching.
+   */
+  timeoutMs?: number | undefined;
 }
 
 interface ProbeRun {
   result: Promise<unknown>;
+  timeoutMs: number;
   /** Settles when the probe exceeds its budget; the probe itself keeps running. */
   overdue: Promise<void>;
 }
@@ -62,6 +68,7 @@ export interface HarnessAvailabilityCacheOptions {
   ttlMs?: number;
   now?: () => number;
   flushDelayMs?: number;
+  /** Upper bound for this instance's probe budgets. */
   timeoutMs?: number;
 }
 
@@ -76,7 +83,7 @@ export class HarnessAvailabilityCache {
   readonly #ttlMs: number;
   readonly #now: () => number;
   readonly #flushDelayMs: number;
-  readonly #timeoutMs: number;
+  readonly #timeoutLimitMs: number | undefined;
   readonly #entries = new Map<string, CachedAvailabilityEntry & { probed?: true }>();
   /** Latest probe per Harness and cwd; only it may write the cache. */
   readonly #probes = new Map<string, ProbeRun>();
@@ -92,7 +99,7 @@ export class HarnessAvailabilityCache {
     this.#ttlMs = options.ttlMs ?? DEFAULT_AVAILABILITY_CACHE_TTL_MS;
     this.#now = options.now ?? Date.now;
     this.#flushDelayMs = options.flushDelayMs ?? DEFAULT_FLUSH_DELAY_MS;
-    this.#timeoutMs = options.timeoutMs ?? AVAILABILITY_INSPECT_TIMEOUT_MS;
+    this.#timeoutLimitMs = options.timeoutMs;
   }
 
   /** Called with the Harness id whenever a probe changes or drops its cached answer. */
@@ -133,7 +140,7 @@ export class HarnessAvailabilityCache {
       status: "unavailable",
       error: {
         code: "timeout",
-        message: `Harness '${harnessId}' availability check timed out after ${this.#timeoutMs}ms`,
+        message: `Harness '${harnessId}' availability check timed out after ${run.timeoutMs}ms`,
         retryable: true,
       },
     } satisfies HarnessInspection;
@@ -153,8 +160,12 @@ export class HarnessAvailabilityCache {
   }
 
   #startProbe(key: string, request: AvailabilityRequest, call: () => Promise<unknown>): ProbeRun {
-    const { harnessId } = request;
+    const { harnessId, timeoutMs: declaredTimeoutMs } = request;
     const cacheable = request.cwd === undefined;
+    const timeoutMs =
+      declaredTimeoutMs !== undefined && Number.isFinite(declaredTimeoutMs) && declaredTimeoutMs > 0
+        ? Math.min(declaredTimeoutMs, this.#timeoutLimitMs ?? Infinity)
+        : (this.#timeoutLimitMs ?? AVAILABILITY_INSPECT_TIMEOUT_MS);
     const overdue = Promise.withResolvers<void>();
     let overdueReported = false;
     const isCurrent = () => this.#probes.get(key) === run;
@@ -165,7 +176,7 @@ export class HarnessAvailabilityCache {
         overdueReported = true;
         release();
         overdue.resolve();
-      }, this.#timeoutMs);
+      }, timeoutMs);
       timer.unref?.();
       try {
         const value = await call();
@@ -187,7 +198,7 @@ export class HarnessAvailabilityCache {
     })();
     // Background callers observe failures through the change notification.
     result.catch(() => undefined);
-    const run: ProbeRun = { result, overdue: overdue.promise };
+    const run: ProbeRun = { result, overdue: overdue.promise, timeoutMs };
     this.#probes.set(key, run);
     return run;
   }

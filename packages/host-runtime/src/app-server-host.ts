@@ -7030,9 +7030,15 @@ export class AppServerHost {
         return;
       }
       const availabilityCache = this.#options.availabilityCache;
+      // A Harness that probes by starting its native CLI declares the budget it needs; the
+      // cache default is shorter than such a cold start.
+      const availabilityRequest =
+        adapter.availabilityTimeoutMs === undefined
+          ? params.data
+          : { ...params.data, timeoutMs: adapter.availabilityTimeoutMs };
       inspection =
         params.data.purpose === "availability" && availabilityCache
-          ? await availabilityCache.inspect(params.data, (refresh) =>
+          ? await availabilityCache.inspect(availabilityRequest, (refresh) =>
               adapter.inspect(refresh ? { ...inspectInput, refresh } : inspectInput),
             )
           : await adapter.inspect(inspectInput);

@@ -787,6 +787,13 @@ export interface HarnessAdapter {
   readonly credentialExport?: HarnessCredentialExport;
   readonly credentialImports?: HarnessCredentialImports;
   readonly harnessId: HarnessId;
+  /**
+   * Budget the Host grants one `purpose: "availability"` probe of this Harness.
+   * A cold native CLI start can outlast the Host default, so an Adapter whose
+   * probe still starts a native process declares its own budget here. Omitted
+   * means the Host default applies. Hosts without this field ignore it.
+   */
+  readonly availabilityTimeoutMs?: number;
   /** Static command metadata. Reading it must not inspect, connect to, or open a Native Session. */
   readonly commandCatalog?: HarnessCommandCatalog;
   /**

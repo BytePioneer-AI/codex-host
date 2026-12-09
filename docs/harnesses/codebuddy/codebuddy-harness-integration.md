@@ -23,7 +23,9 @@ The pre-existing [PR #110](https://github.com/BytePioneer-AI/codex-host/pull/110
 
 The plugin uses the shared executable-discovery mechanism, including npm shims on Windows and version-manager roots on macOS/Linux. `CODEXHOST_CODEBUDDY_COMMAND` can select a specific installation. An explicit invalid installation does not silently fall back. Authentication, native settings, tools and MCP configuration remain CodeBuddy's responsibility. Per-Thread environment values override the factory's environment on both create and resume.
 
-Inspection creates a disposable protocol Session with `--no-session-persistence`, reads native configuration and closes the process. It sends no prompt and persists no user transcript. Results, including negative results, are cached by cwd until explicit refresh; there is no periodic discovery loop.
+Full inspection creates a disposable protocol Session with `--no-session-persistence`, reads native configuration and closes the process. Availability checks reuse a cached or in-flight full inspection for the same cwd when available. Otherwise they run ACP `initialize` for the handshake and capability checks and skip `session/new`, which fetches the Model catalog. Sign-in errors reported by `initialize` appear in the availability result. Both paths send no prompt and persist no user transcript. Cache entries are scoped by cwd and inspection purpose until explicit refresh.
+
+CodeBuddy and WorkBuddy declare a 60-second availability budget for native startup and routine cleanup. On macOS broker paths, the broker waits up to 60 seconds for the availability request and the Host grants the proxy 75 seconds, including time to connect to the broker.
 
 Each writable Session owns one CLI connection. Model Refs use the native Model ID unchanged; refs saved as `cb.<base64url>` by earlier releases are read through `normalizeStoredModelRef`. Model, thought-level and permission changes wait for native configuration confirmation. A Model change refreshes the complete available thought configuration. Ordinary prompts never travel through shell arguments.
 

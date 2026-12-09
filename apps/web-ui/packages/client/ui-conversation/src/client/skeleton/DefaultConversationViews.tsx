@@ -10,8 +10,10 @@ import css from "./ConversationRoot.module.css";
  * @returns the active view area, or null while the Session remains blank.
  */
 export function DefaultConversationViews({
+  sessionId,
   view,
   useSession,
+  useSessions,
   useConversation,
   useConversationViews,
   inputActions,
@@ -30,8 +32,10 @@ export function DefaultConversationViews({
   // Select only the booleans that determine blank-hero suppression so streaming
   // conversation updates never re-render this view wrapper.
   const sessionBlank = useSession((s) => s.blank);
+  const openState = useSession((s) => s.openState);
   const running = useSession((s) => s.running);
   const promptAttempted = useSession((s) => s.promptAttempted);
+  const summaryBlank = useSessions((s) => s.byId[sessionId]?.blank);
   const hasActiveTargets = useConversation((s) => s.activeTargets.size > 0);
   const viewRequest = useStore((s) => s.viewRequest ?? null);
 
@@ -49,7 +53,12 @@ export function DefaultConversationViews({
     [onRevealResponseAnnotation, openView],
   );
 
-  if (sessionBlank && !hasActiveTargets && !running && !promptAttempted) return null;
+  // Keep conversation.view mounted when a non-blank session fails to open so ChatView
+  // can surface its openError alert instead of leaving an empty active frame.
+  const showOpenError = openState === "error" && summaryBlank !== true;
+  if (sessionBlank && !hasActiveTargets && !running && !promptAttempted && !showOpenError) {
+    return null;
+  }
   const viewId = view ?? active?.id;
   return (
     <div className={css.viewArea}>

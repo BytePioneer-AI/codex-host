@@ -603,6 +603,29 @@ export class Workspaces {
     }
     this.publishWorkspaceChanges(before);
     this.publishPinnedWorkspaces();
+    this.pruneNativeProjectSectionWorkspaceIds(registeredNative);
+  }
+
+  private pruneNativeProjectSectionWorkspaceIds(registeredNative: ReadonlySet<string>): void {
+    const saved = this.state.projectSectionOverrides;
+    if (saved) {
+      const valid = Object.fromEntries(
+        Object.entries(saved).filter(([id]) => registeredNative.has(id)),
+      );
+      if (Object.keys(valid).length !== Object.keys(saved).length) this.saveProjectSections(valid);
+    }
+    if (this.officialThreadSections) {
+      this.officialThreadSections = this.officialThreadSections.map((section) => {
+        const workspaceIds = section.workspaceIds?.filter((id) => registeredNative.has(id));
+        if (!section.workspaceIds || workspaceIds?.length === section.workspaceIds.length)
+          return section;
+        if (workspaceIds?.length) return { ...section, workspaceIds };
+        const projected = { ...section };
+        delete projected.workspaceIds;
+        return projected;
+      });
+    }
+    this.publishProjectSections();
   }
 
   updateNativeProjectMember(sessionId: string, projectId: string | undefined): void {

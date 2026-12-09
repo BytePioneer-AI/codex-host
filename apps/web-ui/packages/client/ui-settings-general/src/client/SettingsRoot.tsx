@@ -264,6 +264,7 @@ function SettingsPanel({ rows, t, renderSlot, activeId, onSelect, onClose }: Pan
 export function SettingsRoot(props: SettingsRootComponentProps) {
   const {
     wide,
+    inline,
     reconnect,
     useConnectionState,
     useSections,
@@ -393,11 +394,12 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
 
   return (
     <>
-      <div className={clsx(css.triggerRow, !wide && css.railRow)}>
+      <div className={clsx(css.triggerRow, !wide && css.railRow, inline && css.inlineRow)}>
         {renderSlot(
           "settings.launcher",
           {
             wide,
+            inline,
             settingsOpen: open,
             openSettings: actions.open,
             ...(shortcut?.keys.length
@@ -413,7 +415,7 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
               <Tooltip disabled={open} label={t("trigger")} shortcutKeys={shortcut?.keys}>
                 <button
                   type="button"
-                  className={clsx(css.trigger, !wide && css.rail)}
+                  className={clsx(css.trigger, (!wide || inline) && css.rail)}
                   aria-label={t("trigger")}
                   aria-keyshortcuts={shortcut?.aria}
                   aria-haspopup="dialog"
@@ -422,7 +424,7 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
                     actions.open();
                   }}
                 >
-                  {renderSlot("settings.trigger", { wide })}
+                  {renderSlot("settings.trigger", { wide: wide && !inline })}
                 </button>
               </Tooltip>
             ),
@@ -430,7 +432,7 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
         )}
         <ConnectionIndicator
           state={
-            wide && desktopUpdate.presentation?.phase !== "installing"
+            wide && !inline && desktopUpdate.presentation?.phase !== "installing"
               ? connectionIndicator
               : undefined
           }
@@ -442,7 +444,7 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
           onReconnect={reconnect}
         />
         <DesktopUpdateIndicator
-          wide={wide}
+          wide={wide && !inline}
           hidden={
             connectionIndicator !== undefined && desktopUpdate.presentation?.phase !== "installing"
           }

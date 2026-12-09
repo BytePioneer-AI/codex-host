@@ -924,9 +924,8 @@ it("rejects stale-epoch cursors and verifies official reads omitting parentThrea
   related.register(rpc, streams);
   t.after(() => related.close());
 
-  const page1 = await rpc.dispatch(RELATED_THREADS_LIST_METHOD, {
-    args: { hostId: "local", parentId: "parent-1", kind: "subagent", limit: 1 },
-  });
+  const listTarget = { hostId: "local", parentId: "parent-1", kind: "subagent", limit: 1 };
+  const page1 = await rpc.dispatch(RELATED_THREADS_LIST_METHOD, { args: listTarget });
   assert.equal(page1.ok, true);
   const cursor = (page1.value as RelatedThreadListResponse).nextCursor;
   assert.ok(cursor);
@@ -957,8 +956,31 @@ it("rejects stale-epoch cursors and verifies official reads omitting parentThrea
   assert.equal(compatible.ok, true);
   assert.equal((compatible.value as RelatedThreadReadResponse).turns[0]?.id, "t1");
 
+  // The API accepts all three first-page representations, with the same relation/visibility checks.
+  const hiddenParent = mock.add("archived", root, { archived: true });
+  for (const [method, args, firstPage, token] of [
+    [RELATED_THREADS_LIST_METHOD, listTarget, page1, cursor],
+    [RELATED_THREADS_READ_METHOD, target, firstRead, readCursor],
+  ] as const) {
+    for (const changes of [{ parentId: "some-other-parent" }, { rawCursor: "" }]) {
+      const invalid = await rpc.dispatch(method, {
+        args: { ...args, cursor: rewrite(token, changes) },
+      });
+      assert.equal(invalid.ok, false);
+      assert.equal(invalid.error.code, "related-thread/invalid-cursor");
+    }
+    for (const cursorArgs of [{}, { cursor: null }, { cursor: "" }]) {
+      const first = await rpc.dispatch(method, { args: { ...args, ...cursorArgs } });
+      assert.deepEqual(first, firstPage);
+      const denied = await rpc.dispatch(method, {
+        args: { ...args, parentId: hiddenParent.id, ...cursorArgs },
+      });
+      assert.equal(denied.ok, false);
+      assert.equal(denied.error.code, "related-thread/parent-unavailable");
+    }
+  }
+
   mock.setOnline(true, "epoch-9");
-  const listTarget = { hostId: "local", parentId: "parent-1", kind: "subagent", limit: 1 };
   const noHostReads = mock.requests.length;
   for (const [method, args, validCursor] of [
     [RELATED_THREADS_LIST_METHOD, listTarget, cursor],
@@ -992,7 +1014,7 @@ it("rejects stale-epoch cursors and verifies official reads omitting parentThrea
       assert.equal(invalid.ok, false);
       assert.equal(invalid.error.code, "related-thread/invalid-cursor", JSON.stringify(changes));
     }
-    for (const malformedCursor of ["", validCursor + "!"]) {
+    for (const malformedCursor of [" ", "\t", validCursor + "!", validCursor + " "]) {
       const malformed = await rpc.dispatch(method, { args: { ...args, cursor: malformedCursor } });
       assert.equal(malformed.ok, false);
       assert.equal(malformed.error.code, "related-thread/invalid-cursor");
@@ -1295,64 +1317,85 @@ it("shows only verified summaries for older Hosts and keeps external history on 
   );
 });
 
-it("keeps only typed relation-check timeouts and resyncs retryable, without reading unverified history", async (t) => {
-  let failure: unknown;
-  const mock = createMockHost({
-    onHostRead(params) {
-      if (params.mode === "verifyExternalRelation" && failure) throw failure;
-    },
-  });
-  mock.add("parent", tmpdir());
-  const child = mock.add("child", tmpdir(), { owner: "external", attachedToThreadId: "parent" });
+it("distinguishes explicit Host transport failures from absent membership at each read boundary", async (t) => {
+  const mock = createMockHost();
+  // A legacy external parent omits archived and needs a scoped catalog check.
+  const parent = mock.add("parent", tmpdir(), { owner: "external" });
+  const child = mock.add("child", tmpdir(), { owner: "external", attachedToThreadId: parent.id });
   const service = new RelatedThreadsService({ host: mock.host });
   t.after(() => service.close());
-  const target = { hostId: "local", parentId: "parent", childId: child.id, kind: "sidechat" };
-  const check = (code: string) => assert.rejects(service.handleRead(target), { code });
-  for (const [error, code] of [
-    [new RpcError("host/rejected", "verification delayed", { hostCode: -32093 }), "host/timeout"],
-    [new RpcError("host/rejected", "verification obsolete", { hostCode: -32094 }), "host/resync"],
-    [new RpcError("host/resync", "Host generation changed"), "host/resync"],
-    [new RpcError("host/timeout", "Host request timeout"), "host/timeout"],
-    [
-      new RpcError("host/rejected", "membership refused", { hostCode: -32602 }),
-      "related-thread/not-found",
-    ],
-    [
-      new RpcError("auth/denied", "membership refused", { hostCode: -32093 }),
-      "related-thread/not-found",
-    ],
-    [new Error("Host timeout"), "related-thread/not-found"],
-  ] as const) {
-    failure = error;
-    await check(code);
-  }
-  failure = undefined;
-  child.listedUnderParent = false;
-  await check("related-thread/not-found");
-  assert.equal(
-    mock.requests.some(
-      ({ method, params }) => method === "thread/list" || params.mode === "readHistory",
-    ),
-    false,
-  );
+  const target = { hostId: "local", parentId: parent.id, childId: child.id, kind: "sidechat" };
+  const probe = { hostId: "local", childId: child.id, probe: true };
 
-  // Older Hosts have only bounded thread/list verification. Its transport failure must not grant fallback access either.
-  failure = new RpcError("host/rejected", "Method unavailable", { hostCode: -32601 });
-  let legacyFailure: Error = new RpcError("host/rejected", "list request timed out", {
-    hostCode: -32093,
-  });
+  let failAt = "",
+    failure: Error | undefined;
+  let bodies = 0;
   const request = mock.host.request.bind(mock.host);
   t.mock.method(mock.host, "request", (method: string, params: Record<string, unknown>) => {
-    if (method === "thread/list") throw legacyFailure;
+    let step = method;
+    if (method === "codexhost/thread/ownership/list")
+      step = "owner:" + (params.threadIds as string[])[0];
+    if (method === "thread/read") step = "metadata:" + params.threadId;
+    if (method === RELATED_THREADS_HOST_READ_METHOD) step = String(params.mode);
+    if (step === "readHistory") bodies++;
+    if (step === "verifyExternalRelation" && failAt === "thread/list")
+      throw new RpcError("host/rejected", "Method unavailable", { hostCode: -32601 });
+    if (step === failAt && failure) throw failure;
     return request(method, params);
   });
-  await check("host/timeout");
-  legacyFailure = new Error("membership unavailable");
-  await check("related-thread/not-found");
-  assert.equal(
-    mock.requests.some(({ params }) => params.mode === "readHistory"),
-    false,
-  );
+
+  const transient = [
+    [new RpcError("host/disconnected", "CDP request lost its connection"), "host/disconnected"],
+    [new RpcError("host/offline", "Host is offline"), "host/offline"],
+    [new RpcError("host/resync", "Host generation changed"), "host/resync"],
+    [new RpcError("host/timeout", "Host request timeout"), "host/timeout"],
+    [new RpcError("host/rejected", "Request timed out", { hostCode: -32093 }), "host/timeout"],
+    [new RpcError("host/rejected", "Obsolete reply", { hostCode: -32094 }), "host/resync"],
+  ] as const;
+  const boundaries = [
+    ["owner:parent", "related-thread/ownership-unconfirmed"],
+    ["owner:child", "related-thread/ownership-unconfirmed"],
+    ["metadata:parent", "related-thread/parent-unavailable"],
+    ["metadata:child", "related-thread/not-found"],
+    ["codexhost/thread/catalog/read", "related-thread/parent-unavailable"],
+    ["verifyExternalRelation", "related-thread/not-found"],
+    ["thread/list", "related-thread/not-found"],
+  ] as const;
+  for (const [stage, deniedCode] of boundaries) {
+    await t.test(stage, async () => {
+      failAt = stage;
+      for (const [error, code] of transient) {
+        failure = error;
+        await assert.rejects(service.handleRead(target), { code }, stage + " read");
+        await assert.rejects(service.handleRead(probe), { code }, stage + " probe");
+      }
+      for (const denied of [
+        new RpcError("host/rejected", "membership refused", { hostCode: -32602 }),
+        new RpcError("auth/denied", "permission denied", { hostCode: -32093 }),
+        new Error("Host disconnected"),
+      ]) {
+        failure = denied;
+        await assert.rejects(service.handleRead(target), { code: deniedCode }, stage);
+      }
+    });
+  }
+  assert.equal(bodies, 0);
+
+  failAt = "readHistory";
+  for (const [error, code] of transient) {
+    failure = error;
+    await assert.rejects(service.handleRead(target), { code }, "readHistory");
+  }
+  assert.equal(bodies, transient.length);
+  failure = undefined;
+  child.listedUnderParent = false;
+  await assert.rejects(service.handleRead(target), { code: "related-thread/not-found" });
+  assert.deepEqual(await service.handleRead(probe), {
+    hidden: true,
+    viewable: false,
+    reason: "related-thread/not-found",
+  });
+  assert.equal(bodies, transient.length);
 });
 
 it("paginates legacy 25-turn official history all the way to turn 1, surfaces cold/boundary bodyUnavailableReason, rejects stale mid-list epoch, and retries failed followThread", async (t) => {

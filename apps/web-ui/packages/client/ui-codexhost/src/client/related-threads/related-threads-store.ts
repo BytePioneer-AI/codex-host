@@ -135,7 +135,7 @@ interface ViewerEntry {
   loadOlderToken: number;
   snapshotRevision: number;
   reconnectDelayMs: number;
-  refreshing: boolean;
+  headRead?: AbortController;
   listeners: Set<() => void>;
   refCount: number;
   stopStream?: () => void;
@@ -257,6 +257,7 @@ export class RelatedThreadsStore {
     this.catalogs.clear();
     for (const viewer of this.viewers.values()) {
       viewer.disposed = true;
+      viewer.headRead?.abort();
       if (viewer.reconnectTimer) clearTimeout(viewer.reconnectTimer);
       viewer.stopStream?.();
       viewer.listeners.clear();
@@ -494,6 +495,14 @@ export class RelatedThreadsStore {
       this.emitCatalog(entry);
     } catch (error) {
       if (this.disposed || entry.requestToken !== token || controller.signal.aborted) return;
+      if (
+        append &&
+        error instanceof RelatedThreadsApiError &&
+        error.code === "related-thread/stale-epoch"
+      ) {
+        // A scoped cursor cannot cross epochs; only an append can trigger this single head reread.
+        return this.fetchCatalogPage(parentId, kind, null, false);
+      }
       entry.snapshot = {
         ...entry.snapshot,
         status: entry.snapshot.items.length > 0 ? "ready" : "error",
@@ -564,7 +573,6 @@ export class RelatedThreadsStore {
         loadOlderToken: 0,
         snapshotRevision: 0,
         reconnectDelayMs: INITIAL_RECONNECT_MS,
-        refreshing: false,
         streamEnded: false,
         listeners: new Set(),
         refCount: 0,
@@ -584,6 +592,7 @@ export class RelatedThreadsStore {
       current.refCount = Math.max(0, current.refCount - 1);
       if (current.refCount === 0) {
         current.disposed = true;
+        current.headRead?.abort();
         current.loadOlderToken += 1;
         if (current.reconnectTimer) clearTimeout(current.reconnectTimer);
         current.stopStream?.();
@@ -620,8 +629,15 @@ export class RelatedThreadsStore {
     }, delay);
   }
 
+  private hasVerifiedHead(entry: ViewerEntry): boolean {
+    // A cached catalog summary is not a verified head, and an epoch reset clears the old head.
+    return entry.snapshotRevision > 0 && entry.snapshot.summary !== null;
+  }
+
   private clearViewerHistory(entry: ViewerEntry): void {
     entry.loadOlderToken += 1;
+    entry.headRead?.abort();
+    delete entry.headRead;
     entry.loadedTurns = [];
     entry.olderCursor = null;
     entry.hasOlder = false;
@@ -656,7 +672,17 @@ export class RelatedThreadsStore {
   ): void {
     const entry = this.viewers.get(relatedThreadAddress(target));
     if (this.disposed || !entry || entry.disposed || entry.epoch !== epoch) return;
-    this.handleViewerAccessFailure(entry, error);
+    if (error instanceof RelatedThreadsApiError && error.code === "related-thread/stale-epoch") {
+      this.reverifyAfterPageEpochChange(entry);
+    } else {
+      this.handleViewerAccessFailure(entry, error);
+    }
+  }
+
+  noteAuxiliaryHistoryEpochChanged(target: RelatedThreadTarget, epoch: string | null): void {
+    const entry = this.viewers.get(relatedThreadAddress(target));
+    if (this.disposed || !entry || entry.disposed || entry.epoch !== epoch) return;
+    this.reverifyAfterPageEpochChange(entry);
   }
 
   private hideHistoryWithUnknownBoundary(entry: ViewerEntry, reverify = true): void {
@@ -683,13 +709,15 @@ export class RelatedThreadsStore {
   }
 
   private reverifyAfterPageEpochChange(entry: ViewerEntry): void {
+    if (entry.snapshot.status === "unavailable" || !this.hasVerifiedHead(entry)) return;
+    const staticHead = entry.streamEnded || this.transport.canStream?.() === false;
     this.clearViewerHistory(entry);
     entry.stopStream?.();
     delete entry.stopStream;
     entry.epoch = null;
     entry.snapshot = {
       ...entry.snapshot,
-      status: "reconnecting",
+      status: staticHead ? "loading" : "reconnecting",
       epoch: null,
       summary: null,
       bodyUnavailableReason: undefined,
@@ -697,35 +725,37 @@ export class RelatedThreadsStore {
       errorMessage: undefined,
     };
     this.emitViewer(entry);
-    this.scheduleViewerReconnect(entry);
+    // An ended/HTTP-only viewer has no live producer to replace the invalidated head.
+    if (staticHead) void this.readViewerHead(entry, "static-recovery");
+    else this.scheduleViewerReconnect(entry);
   }
 
   private viewerReadFailed(
     entry: ViewerEntry,
     code: string,
     message: string,
-    onOpenStream = false,
+    source: "read" | "open-stream" | "static-recovery" = "read",
   ): void {
     if (isRetryableRelatedThreadReadError(code)) {
       // A failed re-verification cannot re-open a viewer whose last authoritative result was denial.
+      const willRetry = source !== "static-recovery" && !entry.streamEnded && !!entry.stopStream;
       if (entry.snapshot.status !== "unavailable") {
         entry.snapshot = {
           ...entry.snapshot,
-          status: entry.snapshotRevision > 0 ? "reconnecting" : "error",
+          status: !this.hasVerifiedHead(entry) ? "error" : willRetry ? "reconnecting" : "ready",
           errorCode: code,
           errorMessage: message,
         };
         this.emitViewer(entry);
       }
-      if (entry.stopStream) this.scheduleViewerReconnect(entry);
+      if (willRetry) this.scheduleViewerReconnect(entry);
       return;
     }
 
     // Keep a valid watch for unarchive, but never keep the body or a page read across lost access.
     const parentUnavailable = code === RELATED_PARENT_UNAVAILABLE;
-    if (!parentUnavailable || onOpenStream) this.clearViewerReconnect(entry);
+    if (!parentUnavailable || source === "open-stream") this.clearViewerReconnect(entry);
     if (!parentUnavailable) {
-      entry.streamEnded = false; // A later explicitly verified manual read may reopen this viewer.
       entry.stopStream?.();
       delete entry.stopStream;
     }
@@ -737,7 +767,7 @@ export class RelatedThreadsStore {
       errorMessage: message,
     };
     this.emitViewer(entry);
-    if (parentUnavailable && !onOpenStream) this.scheduleViewerReconnect(entry);
+    if (parentUnavailable && source === "read") this.scheduleViewerReconnect(entry);
   }
 
   private startViewerStream(entry: ViewerEntry): void {
@@ -808,6 +838,15 @@ export class RelatedThreadsStore {
             };
             this.emitViewer(entry);
           } else if (frame.type === "status") {
+            if (frame.state === "unavailable") {
+              this.viewerReadFailed(
+                entry,
+                "related-thread/unavailable",
+                frame.reason ?? "",
+                "open-stream",
+              );
+              return;
+            }
             entry.snapshot = {
               ...entry.snapshot,
               status: frame.state === "online" ? "ready" : frame.state,
@@ -817,7 +856,7 @@ export class RelatedThreadsStore {
             if (frame.state === "reconnecting") this.scheduleViewerReconnect(entry);
             else this.clearViewerReconnect(entry);
           } else if (frame.type === "unavailable") {
-            this.viewerReadFailed(entry, frame.code, frame.message, true);
+            this.viewerReadFailed(entry, frame.code, frame.message, "open-stream");
           }
         },
         onClose: (reason) => {
@@ -825,15 +864,22 @@ export class RelatedThreadsStore {
           if (reason === "end") {
             entry.streamEnded = true;
             this.clearViewerReconnect(entry);
-            if (entry.snapshot.status === "reconnecting" && entry.snapshotRevision > 0) {
-              entry.snapshot = { ...entry.snapshot, status: "ready", liveSupported: false };
+            const { status, liveSupported } = entry.snapshot;
+            const settled =
+              status === "unavailable" || status === "error"
+                ? status
+                : this.hasVerifiedHead(entry)
+                  ? "ready"
+                  : "error";
+            if (status !== settled || liveSupported) {
+              entry.snapshot = { ...entry.snapshot, status: settled, liveSupported: false };
               this.emitViewer(entry);
             }
             return;
           }
           disconnected = true;
           if (entry.snapshot.status !== "unavailable") {
-            entry.snapshot = { ...entry.snapshot, status: "reconnecting" };
+            entry.snapshot = { ...entry.snapshot, status: "reconnecting", liveSupported: false };
             this.emitViewer(entry);
           }
           this.scheduleViewerReconnect(entry);
@@ -853,9 +899,18 @@ export class RelatedThreadsStore {
   async refreshViewer(target: RelatedThreadTarget): Promise<void> {
     const address = relatedThreadAddress(target);
     const entry = this.viewers.get(address);
-    if (!entry || entry.disposed || entry.refreshing) return;
-    entry.refreshing = true;
+    if (entry) await this.readViewerHead(entry, "manual");
+  }
+
+  private async readViewerHead(
+    entry: ViewerEntry,
+    mode: "manual" | "static-recovery",
+  ): Promise<void> {
+    if (this.disposed || entry.disposed || entry.headRead) return;
+    const { target } = entry;
     const reqToken = ++entry.loadOlderToken;
+    const controller = new AbortController();
+    entry.headRead = controller;
     const revision = entry.snapshotRevision;
     if (entry.snapshot.loadingOlder) {
       entry.snapshot = { ...entry.snapshot, loadingOlder: false };
@@ -867,16 +922,20 @@ export class RelatedThreadsStore {
       entry.loadOlderToken === reqToken &&
       entry.snapshotRevision === revision;
     try {
-      const res = await this.transport.read({
-        hostId: target.hostId,
-        parentId: target.parentId,
-        childId: target.childId,
-        kind: target.kind,
-      });
+      const res = await this.transport.read(
+        {
+          hostId: target.hostId,
+          parentId: target.parentId,
+          childId: target.childId,
+          kind: target.kind,
+        },
+        controller.signal,
+      );
       if (!isCurrent()) return;
       // Reads and follow projections have no common sequence number. Retire the old producer
       // before publishing the verified head; the replacement may still report genuine rollbacks.
-      const renewFollow = !entry.streamEnded && this.transport.canStream?.() !== false;
+      const renewFollow =
+        mode === "manual" && !entry.streamEnded && this.transport.canStream?.() !== false;
       entry.stopStream?.();
       this.clearViewerReconnect(entry);
       entry.snapshotRevision += 1;
@@ -888,7 +947,7 @@ export class RelatedThreadsStore {
       entry.snapshot = {
         target,
         // Publish the retry with the refreshed URLs, never before the read completes.
-        imageRetryGeneration: entry.snapshot.imageRetryGeneration + 1,
+        imageRetryGeneration: entry.snapshot.imageRetryGeneration + (mode === "manual" ? 1 : 0),
         status: "ready",
         epoch: res.epoch,
         summary: res.summary,
@@ -913,16 +972,27 @@ export class RelatedThreadsStore {
           : error instanceof TypeError
             ? "related-thread/stream-unavailable"
             : "related-thread/unavailable";
-      this.viewerReadFailed(entry, code, error instanceof Error ? error.message : String(error));
+      this.viewerReadFailed(
+        entry,
+        code,
+        error instanceof Error ? error.message : String(error),
+        mode === "static-recovery" ? mode : "read",
+      );
     } finally {
-      entry.refreshing = false;
+      if (entry.headRead === controller) delete entry.headRead;
     }
   }
 
   async loadOlderTurns(target: RelatedThreadTarget): Promise<void> {
     const address = relatedThreadAddress(target);
     const entry = this.viewers.get(address);
-    if (!entry || entry.disposed || entry.snapshot.loadingOlder || !entry.olderCursor) {
+    if (
+      !entry ||
+      entry.disposed ||
+      entry.headRead ||
+      entry.snapshot.loadingOlder ||
+      !entry.olderCursor
+    ) {
       return;
     }
     const cursor = entry.olderCursor;

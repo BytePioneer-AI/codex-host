@@ -551,14 +551,16 @@ export function RelatedThreadViewer({
       const page = await readRelatedThread(request, pending);
       if (
         !signal.aborted &&
-        page.bodyUnavailableReason === "unknown-inherited-boundary" &&
-        page.epoch === snapshot.epoch &&
         page.hostId === effectiveTarget.hostId &&
         page.parentId === effectiveTarget.parentId &&
         page.childId === effectiveTarget.childId &&
         page.kind === effectiveTarget.kind
       ) {
-        store.noteAuxiliaryHistoryBoundaryUnavailable(effectiveTarget, snapshot.epoch);
+        if (page.epoch !== snapshot.epoch) {
+          store.noteAuxiliaryHistoryEpochChanged(effectiveTarget, snapshot.epoch);
+        } else if (page.bodyUnavailableReason === "unknown-inherited-boundary") {
+          store.noteAuxiliaryHistoryBoundaryUnavailable(effectiveTarget, snapshot.epoch);
+        }
       }
       return page;
     };

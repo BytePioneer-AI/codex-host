@@ -96,7 +96,13 @@ interface ThreadListPageResponse {
 /** Only explicit transport failures are retryable. Never infer one from a denial or its message. */
 function rethrowRelatedTransportFailure(error: unknown): void {
   if (!(error instanceof RpcError)) return;
-  if (error.code === "host/timeout" || error.code === "host/resync") throw error;
+  if (
+    error.code === "host/offline" ||
+    error.code === "host/disconnected" ||
+    error.code === "host/timeout" ||
+    error.code === "host/resync"
+  )
+    throw error;
   if (error.code !== "host/rejected" || !isRecord(error.details)) return;
   if (error.details.hostCode === -32093) throw new RpcError("host/timeout", error.message);
   if (error.details.hostCode === -32094) throw new RpcError("host/resync", error.message);
@@ -709,11 +715,19 @@ export class RelatedThreadsService {
     const unique = [...new Set(threadIds.filter((id) => id.length > 0))];
     const map = new Map<string, OwnershipEntry>();
     if (unique.length === 0) return map;
-    const response = threadOwnershipListResultSchema.safeParse(
-      await this.host.request("codexhost/thread/ownership/list", { threadIds: unique }),
-    );
+    let raw: unknown;
+    try {
+      raw = await this.host.request("codexhost/thread/ownership/list", { threadIds: unique });
+    } catch (error) {
+      rethrowRelatedTransportFailure(error);
+      // No authoritative owner was returned.
+    }
+    const response = threadOwnershipListResultSchema.safeParse(raw);
     if (!response.success) {
-      throw new RpcError("related-thread/ownership-unconfirmed", "Invalid Thread ownership reply.");
+      throw new RpcError(
+        "related-thread/ownership-unconfirmed",
+        "Host did not confirm Thread ownership.",
+      );
     }
     for (const entry of response.data.threads) map.set(entry.threadId, entry);
     return map;
@@ -747,6 +761,7 @@ export class RelatedThreadsService {
         includeTurns: false,
       });
     } catch (error) {
+      rethrowRelatedTransportFailure(error);
       throw new RpcError(
         "related-thread/not-found",
         error instanceof Error ? error.message : "Thread could not be read.",
@@ -784,7 +799,8 @@ export class RelatedThreadsService {
     let parentThread: ChThread;
     try {
       parentThread = await this.readThreadMetadata(parentId, parentOwner!);
-    } catch {
+    } catch (error) {
+      rethrowRelatedTransportFailure(error);
       throw new RpcError(
         "related-thread/parent-unavailable",
         "Parent conversation does not exist or cannot be opened in the main view.",
@@ -822,7 +838,8 @@ export class RelatedThreadsService {
         ) &&
         page.data.threads.some((row) => row.id === parentId && row.modelProvider === "codexhost")
       );
-    } catch {
+    } catch (error) {
+      rethrowRelatedTransportFailure(error);
       return false;
     }
   }
@@ -1038,17 +1055,14 @@ export class RelatedThreadsService {
     const parentId = this.canonicalId(parsed.data.parentId);
 
     const requestEpoch = this.epoch;
-    const decodedCursor =
-      typeof parsed.data.cursor === "string"
-        ? decodeBoundCursor(parsed.data.cursor, {
-            scope: "list",
-            hostId,
-            epoch: requestEpoch,
-            parentId,
-            kind,
-            includeArchived,
-          })
-        : null;
+    const decodedCursor = decodeBoundCursor(parsed.data.cursor, {
+      scope: "list",
+      hostId,
+      epoch: requestEpoch,
+      parentId,
+      kind,
+      includeArchived,
+    });
 
     await this.verifyVisibleParent(parentId);
     this.assertEpochUnchanged(requestEpoch, "verifying parent visibility");
@@ -1188,6 +1202,7 @@ export class RelatedThreadsService {
         summary,
       };
     } catch (error) {
+      rethrowRelatedTransportFailure(error);
       if (error instanceof RpcError && error.code === "related-thread/stale-epoch") {
         throw error;
       }
@@ -1218,17 +1233,14 @@ export class RelatedThreadsService {
     const childId = this.canonicalId(parsed.data.childId);
 
     const requestEpoch = this.epoch;
-    const decodedCursor =
-      typeof parsed.data.cursor === "string"
-        ? decodeBoundCursor(parsed.data.cursor, {
-            scope: "read",
-            hostId,
-            epoch: requestEpoch,
-            parentId,
-            kind,
-            childId,
-          })
-        : null;
+    const decodedCursor = decodeBoundCursor(parsed.data.cursor, {
+      scope: "read",
+      hostId,
+      epoch: requestEpoch,
+      parentId,
+      kind,
+      childId,
+    });
 
     const { thread, owner, harnessId } = await this.verifyDirectRelation(parentId, childId, kind);
     const history = await readSafeRelatedHistoryPage({

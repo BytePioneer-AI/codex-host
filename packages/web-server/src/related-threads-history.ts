@@ -99,9 +99,11 @@ export function encodeBoundCursor(payload: BoundCursorPayload): string {
 }
 
 export function decodeBoundCursor(
-  token: string,
+  token: string | null | undefined,
   expected: Omit<BoundCursorPayload, "v" | "rawCursor" | "mode">,
-): DecodedBoundCursor {
+): DecodedBoundCursor | null {
+  // The wire API uses all three forms for the first page. Never trim a nonempty token.
+  if (token == null || token === "") return null;
   let parsed: BoundCursorPayload;
   try {
     const json = Buffer.from(token, "base64url").toString("utf8");

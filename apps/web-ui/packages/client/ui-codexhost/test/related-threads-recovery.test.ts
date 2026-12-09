@@ -290,6 +290,19 @@ describe("related-thread mux recovery", () => {
     socket.open();
     socket.message({ type: "item", value: { type: "snapshot", ...page("old") } });
     socket.message({ type: "end" });
+    expect(store.getViewerSnapshot(target)).toMatchObject({
+      status: "ready",
+      liveSupported: false,
+      turns: page("old").turns,
+    });
+    fetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    await store.refreshViewer(target);
+    expect(store.getViewerSnapshot(target)).toMatchObject({
+      status: "ready",
+      liveSupported: false,
+      turns: page("old").turns,
+      errorCode: "gateway/http",
+    });
     const verified = page("fresh");
     fetch.mockResolvedValueOnce(response(verified));
     await store.refreshViewer(target);
@@ -300,7 +313,7 @@ describe("related-thread mux recovery", () => {
       liveSupported: false,
     });
     expect(Mux.sockets).toHaveLength(1);
-    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it.each(["pending initial read", "settled initial read", "unknown boundary"] as const)(
@@ -494,6 +507,217 @@ describe("related-thread mux recovery", () => {
         epoch: "e2",
         status: "ready",
       });
+    },
+  );
+
+  it("scrubs a terminal unavailable status just like a coded denial", async () => {
+    store.subscribeViewer(target, () => {});
+    const socket = Mux.sockets[0]!;
+    socket.open();
+    const old = { type: "snapshot" as const, ...page("old") };
+    socket.message({ type: "item", value: old });
+    socket.message({ type: "item", value: { type: "status", state: "unavailable" } });
+    socket.message({ type: "end" });
+    socket.message({ type: "item", value: old });
+    store.handleReconnect();
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(store.getViewerSnapshot(target)).toMatchObject({
+      status: "unavailable",
+      turns: [],
+      nextCursor: null,
+      liveSupported: false,
+    });
+    expect(Mux.sockets).toHaveLength(1);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("makes a clean end before any verified head usable without creating another watch", async () => {
+    store.subscribeViewer(target, () => {});
+    const socket = Mux.sockets[0]!;
+    socket.open();
+    socket.message({ type: "end" });
+    expect(store.getViewerSnapshot(target)).toMatchObject({
+      status: "error",
+      turns: [],
+      liveSupported: false,
+    });
+    fetch.mockResolvedValueOnce(response(page("verified")));
+    await store.refreshViewer(target);
+    expect(store.getViewerSnapshot(target)).toMatchObject({
+      status: "ready",
+      turns: page("verified").turns,
+      liveSupported: false,
+    });
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(Mux.sockets).toHaveLength(1);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["ended watch", "stale cursor", "success"],
+    ["ended watch", "changed epoch", "timeout"],
+    ["HTTP only", "changed epoch", "success"],
+    ["HTTP only", "stale cursor", "denied"],
+  ] as const)(
+    "verifies one static head after epoch invalidation (%s, %s, %s)",
+    async (transport, invalidation, outcome) => {
+      const initial = page("old");
+      if (transport === "HTTP only") {
+        vi.stubGlobal("WebSocket", undefined);
+        fetch.mockResolvedValueOnce(response(initial));
+      }
+      store.subscribeViewer(target, () => {});
+      const socket = Mux.sockets[0];
+      socket?.open();
+      socket?.message({ type: "item", value: { type: "snapshot", ...initial } });
+      socket?.message({ type: "end" });
+      await vi.advanceTimersByTimeAsync(0);
+      fetch.mockClear();
+      const head = Promise.withResolvers<Response>();
+      fetch
+        .mockResolvedValueOnce(
+          invalidation === "changed epoch"
+            ? response({ ...page("never append this page"), epoch: "e2" })
+            : Response.json({
+                result: {
+                  ok: false,
+                  error: { code: "related-thread/stale-epoch", message: "epoch changed" },
+                },
+              }),
+        )
+        .mockReturnValueOnce(head.promise);
+      await store.loadOlderTurns(target);
+      expect(store.getViewerSnapshot(target)).toMatchObject({
+        status: "loading",
+        epoch: null,
+        summary: null,
+        turns: [],
+        nextCursor: null,
+        liveSupported: false,
+      });
+      await store.refreshViewer(target); // The pending scoped head already covers this retry.
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(String(fetch.mock.calls[1]![1]!.body)).payload.args).toEqual(target);
+      const fresh = { ...page("fresh"), epoch: "e2" };
+      head.resolve(
+        outcome === "success"
+          ? response(fresh)
+          : new Response(null, { status: outcome === "denied" ? 403 : 503 }),
+      );
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(Mux.sockets).toHaveLength(transport === "ended watch" ? 1 : 0);
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(store.getViewerSnapshot(target)).toMatchObject(
+        outcome === "success"
+          ? {
+              status: "ready",
+              turns: fresh.turns,
+              epoch: fresh.epoch,
+              imageRetryGeneration: 0,
+              liveSupported: false,
+            }
+          : {
+              status: outcome === "denied" ? "unavailable" : "error",
+              turns: [],
+              epoch: null,
+              errorCode: outcome === "denied" ? "gateway/access-denied" : "gateway/http",
+            },
+      );
+      if (outcome === "timeout") {
+        fetch.mockResolvedValueOnce(response(fresh));
+        await store.refreshViewer(target);
+        expect(store.getViewerSnapshot(target)).toMatchObject({
+          status: "ready",
+          turns: fresh.turns,
+          liveSupported: false,
+        });
+        expect(Mux.sockets).toHaveLength(1);
+      }
+    },
+  );
+
+  it.each(["typed stale epoch", "successful changed epoch"] as const)(
+    "scopes and coalesces auxiliary %s while superseding an old manual read",
+    async (mode) => {
+      store.subscribeViewer(target, () => {});
+      const socket = Mux.sockets[0]!;
+      socket.open();
+      const old = page("old");
+      socket.message({ type: "item", value: { type: "snapshot", ...old } });
+      socket.message({ type: "end" });
+      const manual = Promise.withResolvers<Response>();
+      const next = Promise.withResolvers<Response>();
+      fetch.mockReturnValueOnce(manual.promise).mockReturnValueOnce(next.promise);
+      const pending = store.refreshViewer(target);
+      const invalidate = (scope: RelatedThreadTarget, epoch: string | null) =>
+        mode === "typed stale epoch"
+          ? store.noteAuxiliaryHistoryReadFailure(
+              scope,
+              epoch,
+              new RelatedThreadsApiError("stale", "related-thread/stale-epoch"),
+            )
+          : store.noteAuxiliaryHistoryEpochChanged(scope, epoch);
+      invalidate({ ...target, childId: "foreign" }, old.epoch);
+      invalidate(target, "foreign-epoch");
+      expect(store.getViewerSnapshot(target).turns).toEqual(old.turns);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      invalidate(target, old.epoch);
+      expect(fetch.mock.calls[0]![1]!.signal?.aborted).toBe(true);
+      manual.resolve(response(page("late manual head")));
+      await pending;
+      invalidate(target, old.epoch);
+      await store.refreshViewer(target);
+      expect(store.getViewerSnapshot(target)).toMatchObject({
+        status: "loading",
+        turns: [],
+        nextCursor: null,
+      });
+      expect(fetch).toHaveBeenCalledTimes(2);
+      next.resolve(response({ ...page("verified"), epoch: "e2" }));
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(store.getViewerSnapshot(target)).toMatchObject({
+        status: "ready",
+        epoch: "e2",
+        turns: page("verified").turns,
+        liveSupported: false,
+      });
+      expect(Mux.sockets).toHaveLength(1);
+      expect(fetch).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each(["denied", "released"] as const)(
+    "ignores late head and epoch signals after the viewer is %s",
+    async (mode) => {
+      const stop = store.subscribeViewer(target, () => {});
+      const socket = Mux.sockets[0]!;
+      socket.open();
+      const old = page("old");
+      socket.message({ type: "item", value: { type: "snapshot", ...old } });
+      socket.message({ type: "end" });
+      const late = Promise.withResolvers<Response>();
+      fetch.mockReturnValueOnce(late.promise);
+      const pending = store.refreshViewer(target);
+      if (mode === "denied")
+        store.noteAuxiliaryHistoryReadFailure(
+          target,
+          old.epoch,
+          new RelatedThreadsApiError("denied", "gateway/access-denied"),
+        );
+      else stop();
+      store.noteAuxiliaryHistoryEpochChanged(target, old.epoch);
+      expect(fetch.mock.calls[0]![1]!.signal?.aborted).toBe(true);
+      late.resolve(response(old));
+      await pending;
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(store.getViewerSnapshot(target)).toMatchObject({
+        status: mode === "denied" ? "unavailable" : "loading",
+        turns: [],
+        nextCursor: null,
+        liveSupported: false,
+      });
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(Mux.sockets).toHaveLength(1);
     },
   );
 
@@ -827,6 +1051,67 @@ describe("related-thread store request ordering", () => {
     expect(state().headRevision).toBe(2);
     store.dispose();
   });
+
+  it.each(["fresh head", "stale head", "ordinary page error", "denied page"] as const)(
+    "reverifies a stale catalog append once without reusing its cursor (%s)",
+    async (mode) => {
+      const list = vi.fn<RelatedThreadsTransport["list"]>();
+      const store = new RelatedThreadsStore({ list, read: vi.fn(), follow: vi.fn() });
+      const scope = { hostId: target.hostId, parentId: target.parentId, kind: target.kind };
+      const page = { ...scope, epoch: "e1", items: [read.summary], nextCursor: "expired" };
+      const changed = mode === "fresh head" || mode === "stale head";
+      const stale = new RelatedThreadsApiError("stale", "related-thread/stale-epoch");
+      list
+        .mockResolvedValueOnce(page)
+        .mockRejectedValueOnce(
+          changed
+            ? stale
+            : new RelatedThreadsApiError(
+                "page failed",
+                mode === "denied page" ? "gateway/access-denied" : "related-thread/invalid-cursor",
+              ),
+        );
+      const fresh = Promise.withResolvers<RelatedThreadListResponse>();
+      list.mockReturnValueOnce(fresh.promise);
+      const state = () => store.getCatalogSnapshot(target.parentId, target.kind);
+      store.ensureLoaded(target.parentId, target.kind);
+      await vi.waitFor(() => expect(state().headRevision).toBe(1));
+      store.loadMoreCatalog(target.parentId, target.kind);
+      if (changed) {
+        await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(3));
+        expect(list.mock.lastCall?.[0]).toEqual(scope);
+        expect(state().nextCursor).toBeNull();
+        store.loadMoreCatalog(target.parentId, target.kind);
+        if (mode === "fresh head") {
+          fresh.resolve({ ...page, epoch: "e2", nextCursor: "fresh", items: [] });
+          await vi.waitFor(() =>
+            expect(state()).toMatchObject({
+              headRevision: 2,
+              epoch: "e2",
+              nextCursor: "fresh",
+              items: [],
+            }),
+          );
+        } else {
+          fresh.reject(stale);
+          await vi.waitFor(() =>
+            expect(state()).toMatchObject({ headRevision: 1, nextCursor: null, error: "stale" }),
+          );
+          store.loadMoreCatalog(target.parentId, target.kind);
+        }
+      } else {
+        await vi.waitFor(() =>
+          expect(state()).toMatchObject({
+            headRevision: 1,
+            nextCursor: "expired",
+            error: "page failed",
+          }),
+        );
+      }
+      expect(list).toHaveBeenCalledTimes(changed ? 3 : 2);
+      store.dispose();
+    },
+  );
 
   it("distinguishes a confirmed non-child from an indeterminate read so a later refresh can retry", async () => {
     const readPage = vi

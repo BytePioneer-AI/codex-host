@@ -295,7 +295,8 @@ export function QuotaFloatingOrb({
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const suppressNextClickRef = useRef(false);
-  const pendingExternalRefreshRef = useRef(false);
+  /** A read put off until the running one settles or the page can show it again. */
+  const deferredReadRef = useRef<{ readonly allowCredentialRefresh: boolean } | null>(null);
   const subscribeHarnessAccountsChangedRef = useRef(subscribeHarnessAccountsChanged);
   subscribeHarnessAccountsChangedRef.current = subscribeHarnessAccountsChanged;
 
@@ -314,12 +315,21 @@ export function QuotaFloatingOrb({
     }, HOVER_RETREAT_DELAY_MS);
   }, [cancelRetreat]);
 
+  const deferRead = useCallback((allowCredentialRefresh: boolean): void => {
+    // One replay serves every deferred read, so it may refresh credentials only when one of
+    // them may: a notification never may, an ordinary read keeps its own permission.
+    deferredReadRef.current = {
+      allowCredentialRefresh:
+        (deferredReadRef.current?.allowCredentialRefresh ?? false) || allowCredentialRefresh,
+    };
+  }, []);
+
   const runFetch = useCallback(
     (options?: { readonly refresh?: boolean; readonly allowCredentialRefresh?: boolean }) => {
       if (!connectedRef.current || opsPreferencesStore.getSnapshot().quotaOrbHidden) return;
       if (refreshInFlightRef.current && options?.refresh !== true) {
-        // A Host notification that lands mid-refresh is replayed once after it finishes.
-        pendingExternalRefreshRef.current = true;
+        // A read that lands while another is running is replayed once after it finishes.
+        deferRead(options?.allowCredentialRefresh !== false);
         return;
       }
       activeControllerRef.current?.abort();
@@ -353,7 +363,7 @@ export function QuotaFloatingOrb({
           }
         });
     },
-    [locale, periodLabels],
+    [locale, periodLabels, deferRead],
   );
 
   useEffect(() => {
@@ -382,10 +392,11 @@ export function QuotaFloatingOrb({
     }, REFRESH_INTERVAL_MS);
     const onVisibilityChange = (): void => {
       if (document.visibilityState !== "visible" || settingsOpenStore.getSnapshot()) return;
-      if (pendingExternalRefreshRef.current) {
-        // The Host cache changed while the page could not show it; read it now.
-        pendingExternalRefreshRef.current = false;
-        runFetch({ refresh: false, allowCredentialRefresh: false });
+      const deferred = deferredReadRef.current;
+      if (deferred) {
+        // A read was put off while the page could not show it; run it now.
+        deferredReadRef.current = null;
+        runFetch({ refresh: false, allowCredentialRefresh: deferred.allowCredentialRefresh });
         return;
       }
       if (Date.now() - lastFetchedAtRef.current >= REFRESH_INTERVAL_MS) {
@@ -413,21 +424,21 @@ export function QuotaFloatingOrb({
         !settingsOpenStore.getSnapshot() &&
         document.visibilityState === "visible"
       ) {
-        pendingExternalRefreshRef.current = false;
         runFetch({ refresh: false, allowCredentialRefresh: false });
         return;
       }
-      // Deferred like every other refresh while the settings page is open; its closing effect
-      // or the next visible poll consumes the flag, so neither has to read twice.
-      pendingExternalRefreshRef.current = true;
+      // Deferred like every other read while the settings page is open; its closing effect
+      // or the next visible poll runs it, so neither has to read twice.
+      deferRead(false);
     });
-  }, [runFetch]);
+  }, [runFetch, deferRead]);
 
   useEffect(() => {
-    if (refreshing || !pendingExternalRefreshRef.current) return;
+    const deferred = deferredReadRef.current;
+    if (refreshing || !deferred) return;
     if (document.visibilityState !== "visible" || settingsOpenStore.getSnapshot()) return;
-    pendingExternalRefreshRef.current = false;
-    runFetch({ refresh: false, allowCredentialRefresh: false });
+    deferredReadRef.current = null;
+    runFetch({ refresh: false, allowCredentialRefresh: deferred.allowCredentialRefresh });
   }, [refreshing, runFetch]);
 
   useEffect(() => {
@@ -446,10 +457,12 @@ export function QuotaFloatingOrb({
       return;
     }
     if (wasOpen && connected && !prefs.quotaOrbHidden && document.visibilityState === "visible") {
-      const pendingExternalRefresh = pendingExternalRefreshRef.current;
-      pendingExternalRefreshRef.current = false;
+      const deferred = deferredReadRef.current;
+      deferredReadRef.current = null;
       runFetch(
-        pendingExternalRefresh ? { refresh: false, allowCredentialRefresh: false } : undefined,
+        deferred
+          ? { refresh: false, allowCredentialRefresh: deferred.allowCredentialRefresh }
+          : undefined,
       );
     }
   }, [connected, prefs.quotaOrbHidden, runFetch, settingsOpen]);

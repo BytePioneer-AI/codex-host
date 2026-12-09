@@ -115,12 +115,21 @@ export function ConnectionCard({
   const hint = ready ? HINT[method] : undefined;
   const https = method === "tailscale-https";
   const direct = method === "lan" || method === "tailscale" || method === "virtual";
-  // Tailscale IP is HTTP inside an encrypted tunnel; the other direct routes and an http://
-  // public address carry the token and all content in the clear.
+  // Tailscale IP is HTTP inside an encrypted tunnel, but only while Tailscale runs here: the
+  // address is recognized by its 100.64.0.0/10 range, which carrier-grade NAT uses too. When that
+  // cannot be confirmed it is plain HTTP, like the other direct routes and an http:// public address.
+  const tailscaleRunning =
+    tailscale.status === "https-disabled" ||
+    tailscale.status === "not-serving" ||
+    tailscale.status === "occupied" ||
+    tailscale.status === "serving";
   const plainHttp =
     selected !== undefined &&
     selected.url.startsWith("http:") &&
-    (method === "lan" || method === "virtual" || method === "public");
+    (method === "lan" ||
+      method === "virtual" ||
+      method === "public" ||
+      (method === "tailscale" && !tailscaleRunning));
   const canEnable = https
     ? tailscale.status === "not-serving"
     : direct && background !== undefined && !background.lan && selected !== undefined;

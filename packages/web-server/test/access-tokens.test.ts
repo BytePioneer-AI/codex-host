@@ -164,7 +164,8 @@ it("reads forwarding headers only from a configured proxy", () => {
 
 it("admits internet peers only through a relay, a configured proxy or a public URL", () => {
   const from = (remoteAddress: string | undefined) => request({}, { remoteAddress });
-  const lanOnly = new RequestTrust("198.51.100.7");
+  // The IPv6 proxy is configured in expanded form; Node reports peers in compressed form.
+  const lanOnly = new RequestTrust("198.51.100.7, 2001:DB8:0:0:0:0:0:7");
   for (const address of [
     "127.0.0.1",
     "::1",
@@ -176,12 +177,20 @@ it("admits internet peers only through a relay, a configured proxy or a public U
     "fd7a:115c:a1e0::1",
     "fe80::1%eth0",
     "198.51.100.7",
+    "2001:db8::7",
+  ]) {
+    assert.equal(lanOnly.admitsPeer(from(address)), true, address);
+  }
+  // A peer whose address is unknown (for example a connection already reset) fails closed.
+  for (const address of [
+    "203.0.113.7",
+    "::ffff:203.0.113.7",
+    "172.32.0.1",
+    "240e:3a1::14",
+    "2001:db8::8",
     undefined,
   ]) {
-    assert.equal(lanOnly.admitsPeer(from(address)), true, String(address));
-  }
-  for (const address of ["203.0.113.7", "::ffff:203.0.113.7", "172.32.0.1", "240e:3a1::14"]) {
-    assert.equal(lanOnly.admitsPeer(from(address)), false, address);
+    assert.equal(lanOnly.admitsPeer(from(address)), false, String(address));
   }
   const relayed = from("203.0.113.7");
   lanOnly.relaySockets.set(relayed.socket as never, {

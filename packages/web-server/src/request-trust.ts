@@ -20,9 +20,21 @@ export const INTERNET_PEER_REFUSED = [
   "",
 ].join("\n");
 
+/**
+ * One spelling per address, so configured proxies match the peer addresses Node reports:
+ * lowercase, IPv4-mapped IPv6 as plain IPv4, and other IPv6 in compressed (RFC 5952) form.
+ */
 function normalizedAddress(address: string | undefined): string {
   const value = (address ?? "").trim().toLowerCase();
-  return value.startsWith("::ffff:") ? value.slice("::ffff:".length) : value;
+  const mapped = value.startsWith("::ffff:") ? value.slice("::ffff:".length) : undefined;
+  if (mapped !== undefined && isIP(mapped) === 4) return mapped;
+  if (isIP(value) !== 6) return value;
+  try {
+    return new URL(`http://[${value}]`).hostname.slice(1, -1);
+  } catch {
+    // A zone index (fe80::1%eth0) cannot appear in a URL host; keep the address as given.
+    return value;
+  }
 }
 
 function isLoopbackAddress(address: string): boolean {
@@ -128,9 +140,9 @@ export class RequestTrust {
    */
   admitsPeer(request: IncomingMessage): boolean {
     if (this.internetPeers || this.relaySockets.has(request.socket)) return true;
+    // An unknown peer address fails closed. The relay, the only in-process handoff, is admitted
+    // above because it registers its sockets before handing them over.
     const address = normalizedAddress(request.socket.remoteAddress);
-    // Connections handed over in-process have no network peer to judge.
-    if (address === "") return true;
     return this.proxies.has(address) || isLocalNetworkAddress(address);
   }
 

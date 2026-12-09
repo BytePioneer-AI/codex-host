@@ -423,6 +423,176 @@ it.each(["52-slot", "26.1103 (53-slot)", "55-slot", "reshuffled"] as const)(
   },
 );
 
+it.each([false, true])(
+  "binds the Desktop 26.1204 inlined model hook and rejects unverified or conflicting writers (usesAccountPreferences=%s)",
+  (usesAccountPreferences) => {
+    const draftId = "client-new-thread:261204";
+    const store = { get() {}, set() {} };
+    const original = { modelSettings: { model: "native", reasoningEffort: "high" } };
+    let draft = original as Record<string, unknown>;
+    const update = (apply: (value: typeof draft) => typeof draft) => {
+      draft = apply(draft);
+    };
+    const otherUpdate = () => {
+      throw new Error("not the creation writer");
+    };
+    const projected = { ...original.modelSettings, profile: null, isLoading: false };
+    const settings = { model: "native", reasoning_effort: "high" };
+    const activeMode = { mode: "default", settings };
+    const tuple = (length: number, slots: Record<number, unknown>) =>
+      Object.assign(Array<unknown>(length).fill(Symbol.for("react.memo_cache_sentinel")), slots);
+
+    const identity = (setter: typeof update, draftSettings = original) =>
+      tuple(14, {
+        6: draftId,
+        7: draftId,
+        8: store,
+        9: setter,
+        10: draftSettings,
+        11: true,
+        12: setter,
+        13: { draftSettings, isNewThreadDraft: true, updateDraftSettings: setter },
+      });
+
+    const inlinedModel = (
+      setter: typeof update,
+      options: {
+        defaultMode?: unknown;
+        callbackMode?: unknown;
+        extraDefaultBool?: boolean;
+        extraCallbackBool?: boolean;
+        storeInResult?: unknown;
+        setterOutsideDeps?: boolean;
+      } = {},
+    ) => {
+      const defaultMode = "defaultMode" in options ? options.defaultMode : usesAccountPreferences;
+      const callbackMode =
+        "callbackMode" in options ? options.callbackMode : usesAccountPreferences;
+      const storeInResult = "storeInResult" in options ? options.storeInResult : store;
+      const unmapModel = vi.fn();
+      const showError = vi.fn();
+      const nextTurnRaw = vi.fn();
+      const nextTurn = vi.fn();
+      const setDefaultModel = vi.fn();
+      const setModel = vi.fn();
+      const result = {
+        modelSettings: projected,
+        setDefaultModelAndReasoningEffort: setDefaultModel,
+        setModelAndReasoningEffortForNextTurn: vi.fn(),
+        setModelAndReasoningEffort: setModel,
+      };
+      return tuple(125, {
+        50: options.setterOutsideDeps ? setter : null,
+        64: projected,
+        90: true,
+        91: true,
+        92: false,
+        95: store,
+        96: showError,
+        97: options.extraDefaultBool ? true : null,
+        98: defaultMode,
+        99: null,
+        100: setDefaultModel,
+        101: unmapModel,
+        102: null,
+        105: true,
+        108: store,
+        109: setDefaultModel,
+        110: ["default", "local", "/repo"],
+        111: options.extraCallbackBool ? false : undefined,
+        112: options.setterOutsideDeps ? vi.fn() : setter,
+        113: callbackMode,
+        114: nextTurn,
+        115: nextTurnRaw,
+        116: setModel,
+        117: unmapModel,
+        118: null,
+        119: projected,
+        120: storeInResult,
+        121: setDefaultModel,
+        122: setModel,
+        123: nextTurn,
+        124: result,
+      });
+    };
+
+    const creation = (mode = activeMode) =>
+      tuple(57, {
+        41: "native",
+        42: "high",
+        43: settings,
+        46: mode,
+        53: mode,
+        56: { activeMode: mode },
+      });
+    const submitters = { handleSubmitLocal: vi.fn(), handleNewWorktreeConversation: vi.fn() };
+    const submit = tuple(263, { 82: activeMode, 85: draftId, 115: submitters });
+
+    const modelRow = inlinedModel(update);
+    const data = [submit, creation(), modelRow, identity(update)];
+    const element = {
+      parentElement: null,
+      __reactFiber$261204: { updateQueue: { memoCache: { data } } },
+    };
+
+    const binding = findScopedDraftModelBinding(element, draftId);
+    expect(binding).toEqual({
+      update,
+      usesAccountPreferences,
+      creationModes: [activeMode],
+    });
+    if (!binding) throw new Error("Missing Desktop 26.1204 draft binding");
+
+    const writer = createScopedDraftModelWriter();
+    writer.apply(draftId, binding, "codexhost/claude-code-native");
+    expect(draft.modelSettings).toMatchObject({
+      model: "codexhost/claude-code-native",
+      usesAccountPreferences,
+    });
+    expect(draft.modelSettingsPersistAsDefault).toBe(false);
+    writer.apply(draftId, binding, null);
+    expect(draft.modelSettings).toBe(original.modelSettings);
+
+    // Wrong draft ID is rejected.
+    expect(findScopedDraftModelBinding(element, "client-new-thread:other")).toBeNull();
+
+    // Setter outside setModelAndReasoningEffort's captured dependency block is rejected.
+    data[2] = inlinedModel(update, { setterOutsideDeps: true });
+    expect(findScopedDraftModelBinding(element, draftId)).toBeNull();
+
+    // Conflicting usesAccountPreferences between default and draft callbacks is rejected.
+    data[2] = inlinedModel(update, { callbackMode: !usesAccountPreferences });
+    expect(findScopedDraftModelBinding(element, draftId)).toBeNull();
+
+    // Missing usesAccountPreferences in either callback block is rejected.
+    data[2] = inlinedModel(update, { defaultMode: undefined });
+    expect(findScopedDraftModelBinding(element, draftId)).toBeNull();
+    data[2] = inlinedModel(update, { callbackMode: undefined });
+    expect(findScopedDraftModelBinding(element, draftId)).toBeNull();
+
+    // Ambiguous extra boolean in either callback block is rejected.
+    data[2] = inlinedModel(update, { extraDefaultBool: true });
+    expect(findScopedDraftModelBinding(element, draftId)).toBeNull();
+    data[2] = inlinedModel(update, { extraCallbackBool: true });
+    expect(findScopedDraftModelBinding(element, draftId)).toBeNull();
+
+    // Unverified store reference is rejected.
+    data[2] = inlinedModel(update, { storeInResult: { get() {}, set() {} } });
+    expect(findScopedDraftModelBinding(element, draftId)).toBeNull();
+
+    // Restore valid row and verify a second writer with a conflicting mode is rejected.
+    data[2] = modelRow;
+    data.push(
+      inlinedModel(otherUpdate, {
+        defaultMode: !usesAccountPreferences,
+        callbackMode: !usesAccountPreferences,
+      }),
+      identity(otherUpdate),
+    );
+    expect(findScopedDraftModelBinding(element, draftId)).toBeNull();
+  },
+);
+
 it("keeps drafts independent and restores native settings without default persistence", () => {
   const writer = createScopedDraftModelWriter();
   const original = {

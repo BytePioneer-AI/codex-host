@@ -23,6 +23,7 @@ type ModelContext = {
   row: readonly unknown[];
   usesAccountPreferences: boolean;
   settings: Draft | null;
+  ownsUpdate: (update: UpdateDraft) => boolean;
 };
 type Writer = DraftIdentity & Pick<ScopedDraftModelBinding, "usesAccountPreferences">;
 type Mode = Draft & { settings: Draft & { model: string } };
@@ -53,22 +54,96 @@ function draftIdentities(row: readonly unknown[]): DraftIdentity[] {
   });
 }
 
+function uniqueBoolean(values: readonly unknown[]): boolean | null {
+  let found: boolean | null = null;
+  for (const value of values) {
+    if (typeof value !== "boolean") continue;
+    if (found !== null) return null;
+    found = value;
+  }
+  return found;
+}
+
+function isStoreLike(value: unknown): boolean {
+  const candidate = record(value);
+  return typeof candidate?.get === "function" && typeof candidate.set === "function";
+}
+
+function inlinedModelContext(
+  row: readonly unknown[],
+  value: unknown,
+  result: Draft,
+  callback: unknown,
+): ModelContext | null {
+  const defaultCallback = result.setDefaultModelAndReasoningEffort;
+  const settings = record(result.modelSettings);
+  if (
+    typeof defaultCallback !== "function" ||
+    !repeated(row, defaultCallback) ||
+    typeof result.setModelAndReasoningEffortForNextTurn !== "function" ||
+    !settings ||
+    !repeated(row, settings)
+  )
+    return null;
+
+  const resultIndex = row.lastIndexOf(value);
+  const defaultIndex = row.indexOf(defaultCallback);
+  const callbackIndex = row.indexOf(callback);
+  if (defaultIndex === -1 || !(defaultIndex < callbackIndex && callbackIndex < resultIndex))
+    return null;
+
+  const defaultDepIndex = row.indexOf(defaultCallback, defaultIndex + 1);
+  if (defaultDepIndex === -1 || defaultDepIndex >= callbackIndex) return null;
+
+  const stores = row
+    .slice(callbackIndex + 1, resultIndex)
+    .filter((entry) => entry !== settings && isStoreLike(entry));
+  if (stores.length !== 1) return null;
+  const [store] = stores;
+
+  const storeInDefaultIndex = row.lastIndexOf(store, defaultIndex - 1);
+  if (storeInDefaultIndex === -1 || !row.slice(defaultIndex + 1, defaultDepIndex).includes(store))
+    return null;
+
+  // Cross-check the account-preference boolean captured by both the default
+  // setter and the draft-scoped setter memo blocks sharing the same store.
+  const defaultMode = uniqueBoolean(row.slice(storeInDefaultIndex + 1, defaultIndex));
+  const callbackDeps = row.slice(defaultDepIndex + 1, callbackIndex);
+  const callbackMode = uniqueBoolean(callbackDeps);
+  if (defaultMode === null || defaultMode !== callbackMode) return null;
+
+  return {
+    row,
+    usesAccountPreferences: callbackMode,
+    settings,
+    ownsUpdate: (update) => callbackDeps.includes(update),
+  };
+}
+
 function modelContexts(row: readonly unknown[]): ModelContext[] {
   return [...new Set(row)].flatMap((value) => {
     const result = record(value);
     const callback = result?.setModelAndReasoningEffort;
-    const usesAccountPreferences = result?.usesAccountPreferences;
-    if (
-      typeof callback !== "function" ||
-      !repeated(row, callback) ||
-      typeof usesAccountPreferences !== "boolean" ||
-      !row.some(
+    if (!result || typeof callback !== "function" || !repeated(row, callback)) return [];
+    const usesAccountPreferences = result.usesAccountPreferences;
+    if (typeof usesAccountPreferences === "boolean") {
+      return row.some(
         (context) =>
           context !== value && record(context)?.usesAccountPreferences === usesAccountPreferences,
       )
-    )
-      return [];
-    return [{ row, usesAccountPreferences, settings: record(result?.modelSettings) }];
+        ? [
+            {
+              row,
+              usesAccountPreferences,
+              settings: record(result.modelSettings),
+              ownsUpdate: (update) => row.includes(update),
+            },
+          ]
+        : [];
+    }
+    if (usesAccountPreferences !== undefined) return [];
+    const inlined = inlinedModelContext(row, value, result, callback);
+    return inlined ? [inlined] : [];
   });
 }
 
@@ -138,9 +213,9 @@ export function findScopedDraftModelBinding(
     const identities = rows.map(draftIdentities);
     const allIdentities = identities.flat();
     const models = rows.map(modelContexts);
-    for (const { row, usesAccountPreferences } of models.flat()) {
+    for (const { ownsUpdate, usesAccountPreferences } of models.flat()) {
       for (const identity of allIdentities) {
-        if (identity.draftId !== draftId || !row.includes(identity.update)) continue;
+        if (identity.draftId !== draftId || !ownsUpdate(identity.update)) continue;
         const previous = writers.get(identity.update);
         const agrees =
           previous === undefined ||
@@ -171,7 +246,7 @@ export function findScopedDraftModelBinding(
       if (
         related.length !== 1 ||
         !model ||
-        !model.row.includes(identity.update) ||
+        !model.ownsUpdate(identity.update) ||
         allIdentities.some(
           ({ update }) => update !== identity.update && model.row.includes(update),
         ) ||

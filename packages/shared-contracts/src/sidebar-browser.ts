@@ -7,7 +7,7 @@
  * so the browser bundle does not inline the full contract package.
  */
 export const SIDEBAR_BROWSER_PATH = "/api/sidebar-browser";
-/** HTTP endpoint resolving whether a sidebar browser URL can be forwarded locally for a remote Peer. */
+/** HTTP endpoint resolving whether a sidebar browser URL can be proxied/forwarded locally. */
 export const SIDEBAR_BROWSER_FORWARD_PATH = "/api/sidebar-browser/forward";
 /** Query parameter naming the tab a connection attaches to. */
 export const SIDEBAR_BROWSER_TAB_PARAM = "tab";
@@ -212,6 +212,8 @@ export type SidebarBrowserForwardFallbackReason =
   | "peer-unsupported"
   | "forward-failed";
 
+export type SidebarBrowserForwardScope = "local" | "remote";
+
 export type SidebarBrowserForwardResponse =
   | {
       readonly mode: "forwarded";
@@ -220,6 +222,7 @@ export type SidebarBrowserForwardResponse =
       readonly localPort: number;
       readonly remotePort: number;
       readonly remapped: boolean;
+      readonly scope?: SidebarBrowserForwardScope;
     }
   | {
       readonly mode: "stream";
@@ -261,15 +264,25 @@ export function parseSidebarBrowserForwardResponse(
       : undefined;
   }
   if (body.mode === "forwarded") {
-    const { localUrl, displayUrl, localPort, remotePort, remapped } = body;
+    const { localUrl, displayUrl, localPort, remotePort, remapped, scope } = body;
+    const validScope = scope === undefined || scope === "local" || scope === "remote";
     return text(localUrl, SIDEBAR_BROWSER_MAX_URL_LENGTH) &&
       localUrl.length > 0 &&
       text(displayUrl, SIDEBAR_BROWSER_MAX_URL_LENGTH) &&
       displayUrl.length > 0 &&
       integer(localPort, 1, 65535) &&
       integer(remotePort, 1, 65535) &&
-      typeof remapped === "boolean"
-      ? { mode: "forwarded", localUrl, displayUrl, localPort, remotePort, remapped }
+      typeof remapped === "boolean" &&
+      validScope
+      ? {
+          mode: "forwarded",
+          localUrl,
+          displayUrl,
+          localPort,
+          remotePort,
+          remapped,
+          ...(scope === undefined ? {} : { scope }),
+        }
       : undefined;
   }
   return undefined;

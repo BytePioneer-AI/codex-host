@@ -10,12 +10,13 @@ export interface BrowserLoadError {
   readonly disconnected?: boolean;
 }
 
-/** Local loopback port-forward metadata when rendering a remote Peer service in a native iframe. */
+/** Local loopback port-forward/proxy metadata when rendering a service in a native iframe. */
 export interface BrowserPortForwardInfo {
   readonly localUrl: string;
   readonly localPort: number;
   readonly remotePort: number;
   readonly remapped: boolean;
+  readonly scope?: "local" | "remote";
 }
 
 /** State consumed by common browser chrome, without DOM or carrier identifiers. */
@@ -30,7 +31,7 @@ export interface BrowserFrameState {
   readonly sandboxEnabled: boolean | undefined;
   /** Real URL opened by the external-open action when it differs from `target.url`. */
   readonly externalUrl?: string;
-  /** Present while the page renders natively via a locally forwarded remote Peer port. */
+  /** Present while the page renders natively via a local loopback proxy or remote Peer forward. */
   readonly portForward?: BrowserPortForwardInfo;
 }
 

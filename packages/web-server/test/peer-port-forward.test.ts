@@ -434,22 +434,28 @@ it("forwards HTTP with header rewriting, iframe unblocking, WebSocket upgrade, f
     reason: "not-loopback",
   });
 
-  // 3. Local session returns stream/not-remote-peer
-  const localSessionRes = await fetch(
-    `http://127.0.0.1:${String(hubPort)}${SIDEBAR_BROWSER_FORWARD_PATH}`,
-    {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        sessionId: "local-thread-1",
-        url: `http://localhost:${String(remoteDevPort)}/`,
-      }),
-    },
-  );
-  assert.deepEqual(parseSidebarBrowserForwardResponse(await localSessionRes.json()), {
-    mode: "stream",
-    reason: "not-remote-peer",
-  });
+  // 3. Non-Peer remote sessions (e.g. Codex Desktop SSH or malformed web-remote:) return stream/not-remote-peer
+  for (const nonPeerRemoteId of [
+    remoteSessionId("remote-ssh:box", "thread-1"),
+    "web-remote:not-valid-base64",
+  ]) {
+    const nonPeerRes = await fetch(
+      `http://127.0.0.1:${String(hubPort)}${SIDEBAR_BROWSER_FORWARD_PATH}`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          sessionId: nonPeerRemoteId,
+          url: `http://localhost:${String(remoteDevPort)}/`,
+        }),
+      },
+    );
+    assert.deepEqual(parseSidebarBrowserForwardResponse(await nonPeerRes.json()), {
+      mode: "stream",
+      reason: "not-remote-peer",
+    });
+  }
+  assert.deepEqual(forwardClient.boundLocalPorts(), []);
 
   // 4. Local connection + remote Peer session -> forwarded with remapped ephemeral port!
   const forwardRes = await fetch(
@@ -465,6 +471,7 @@ it("forwards HTTP with header rewriting, iframe unblocking, WebSocket upgrade, f
   );
   const forwarded = parseSidebarBrowserForwardResponse(await forwardRes.json());
   assert.ok(forwarded && forwarded.mode === "forwarded");
+  assert.equal(forwarded.scope, "remote");
   assert.equal(forwarded.remotePort, remoteDevPort);
   assert.equal(forwarded.remapped, true);
   assert.notEqual(forwarded.localPort, remoteDevPort);
@@ -691,4 +698,235 @@ it("falls back from 127.0.0.1 to ::1 when host=localhost targets an IPv6-only re
   const res = await fetch(`http://127.0.0.1:${String(binding.localPort)}/`);
   assert.equal(res.status, 200);
   assert.equal(await res.text(), "ipv6-only-ok");
+});
+
+it("proxies local session loopback URLs with header rewriting, WS/HMR, IPv6 fallback, and strict internal-port blocking", async (t: TestContext) => {
+  const dir = mkdtempSync(join(tmpdir(), "local-loopback-pf-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  mkdirSync(join(dir, "client-hosts"), { recursive: true });
+  mkdirSync(join(dir, "peer-delegation-bridges"), { recursive: true });
+  writeFileSync(
+    join(dir, "client-hosts", "host-99999.json"),
+    JSON.stringify({ port: 44123 }),
+    "utf8",
+  );
+  writeFileSync(
+    join(dir, "peer-delegation-bridges", "bridge-1.json"),
+    JSON.stringify({ endpoint: "http://127.0.0.1:44124/v1/peer/delegation" }),
+    "utf8",
+  );
+  const managedSshTunnelPort = 44125;
+
+  // Local dev server on 127.0.0.1 with XFO/CSP/CORS/Location + WebSocket HMR echo.
+  const localDevServer = createHttpServer((req, res) => {
+    if (req.url === "/redirect") {
+      res.writeHead(302, {
+        Location: `http://localhost:${String(localDevPort)}/next`,
+        "X-Frame-Options": "DENY",
+        "Content-Security-Policy": "frame-ancestors 'none'",
+      });
+      res.end();
+      return;
+    }
+    res.writeHead(200, {
+      "Content-Type": "application/json",
+      "X-Frame-Options": "SAMEORIGIN",
+      "Content-Security-Policy": "default-src 'self'; frame-ancestors 'self'; img-src data:",
+      "Access-Control-Allow-Origin": `http://127.0.0.1:${String(localDevPort)}`,
+    });
+    res.end(
+      JSON.stringify({
+        host: req.headers.host,
+        origin: req.headers.origin ?? null,
+        referer: req.headers.referer ?? null,
+      }),
+    );
+  });
+  const localWss = new WebSocketServer({ noServer: true });
+  localDevServer.on("upgrade", (req, socket, head) => {
+    localWss.handleUpgrade(req, socket, head, (ws) => {
+      ws.on("message", (msg) => ws.send(`local-hmr:${String(msg)}`));
+    });
+  });
+  t.after(() => {
+    localWss.close();
+    localDevServer.close();
+  });
+  const localDevPort = await listenHttp(localDevServer, "127.0.0.1");
+
+  // Local IPv6-only dev server on ::1 to verify localhost 127.0.0.1 -> ::1 fallback.
+  const ipv6DevServer = createHttpServer((_req, res) => {
+    res
+      .writeHead(200, { "Content-Type": "text/plain", "X-Frame-Options": "DENY" })
+      .end("local-ipv6-ok");
+  });
+  t.after(() => ipv6DevServer.close());
+  const ipv6DevPort = await listenHttp(ipv6DevServer, "::1");
+
+  let hubPort = 0;
+  const collectStaticInternalPorts = createCodexHostInternalPortsCollector({
+    dataDirectory: dir,
+    extraPorts: () => [hubPort, managedSshTunnelPort],
+    cacheTtlMs: 0,
+  });
+  const forwardClient = new PeerPortForwardClient({
+    isPortReserved: (port) => collectStaticInternalPorts().has(port),
+    listenerIdleMs: 150,
+    sweepIntervalMs: 50,
+  });
+  t.after(() => forwardClient.close());
+
+  let forceRelaySocket = false;
+  const hubServer = createHttpServer((req, res) => {
+    if (req.method === "POST" && req.url === SIDEBAR_BROWSER_FORWARD_PATH) {
+      void serveSidebarBrowserForward(req, res, {
+        resolveDraftHostId: () => undefined,
+        getPeerClient: () => undefined,
+        forwardClient,
+        isRelaySocket: forceRelaySocket,
+      });
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  t.after(() => hubServer.close());
+  hubPort = await listenHttp(hubServer, "127.0.0.1");
+
+  const requestForward = async (
+    url: string,
+    headers: Record<string, string> = {},
+  ): Promise<ReturnType<typeof parseSidebarBrowserForwardResponse>> => {
+    const res = await fetch(`http://127.0.0.1:${String(hubPort)}${SIDEBAR_BROWSER_FORWARD_PATH}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers },
+      body: JSON.stringify({ sessionId: "local-thread-1", url }),
+    });
+    assert.equal(res.status, 200);
+    return parseSidebarBrowserForwardResponse(await res.json());
+  };
+
+  // 1. Relay socket & non-local requests return stream/not-local with zero listeners opened.
+  forceRelaySocket = true;
+  assert.deepEqual(await requestForward(`http://localhost:${String(localDevPort)}/`), {
+    mode: "stream",
+    reason: "not-local",
+  });
+  forceRelaySocket = false;
+  assert.deepEqual(
+    await requestForward(`http://localhost:${String(localDevPort)}/`, {
+      "x-forwarded-for": "198.51.100.7",
+    }),
+    { mode: "stream", reason: "not-local" },
+  );
+  assert.deepEqual(forwardClient.boundLocalPorts(), []);
+
+  // 2. Non-loopback URLs are rejected as not-loopback.
+  for (const badUrl of [
+    "https://example.com/",
+    "http://192.168.1.5:3000/",
+    "http://127.0.0.2:3000/",
+  ]) {
+    assert.deepEqual(await requestForward(badUrl), {
+      mode: "stream",
+      reason: "not-loopback",
+    });
+  }
+
+  // 3. CodexHost own internal ports (listeningPort, Host Runtime, delegation bridge, SSH tunnel) are rejected.
+  for (const reservedPort of [hubPort, 44123, 44124, managedSshTunnelPort]) {
+    assert.deepEqual(
+      await requestForward(`http://127.0.0.1:${String(reservedPort)}/`),
+      { mode: "stream", reason: "forward-failed" },
+      `expected forward-failed for reserved internal port ${reservedPort}`,
+    );
+  }
+  assert.deepEqual(forwardClient.boundLocalPorts(), []);
+
+  // 4. Local loopback URL succeeds with scope="local" and ephemeral proxy port, reused per (host, port).
+  const first = await requestForward(`http://localhost:${String(localDevPort)}/app?v=1`);
+  assert.ok(first && first.mode === "forwarded");
+  assert.equal(first.scope, "local");
+  assert.equal(first.remotePort, localDevPort);
+  assert.equal(first.remapped, true);
+  assert.notEqual(first.localPort, localDevPort);
+  assert.equal(first.displayUrl, `http://localhost:${String(localDevPort)}/app?v=1`);
+  assert.equal(first.localUrl, `http://127.0.0.1:${String(first.localPort)}/app?v=1`);
+
+  const reused = await requestForward(`http://localhost:${String(localDevPort)}/other`);
+  assert.ok(reused && reused.mode === "forwarded");
+  assert.equal(reused.localPort, first.localPort);
+
+  // 5. Rejects proxying into the forwarder's own bound listener port to prevent proxy loops.
+  assert.deepEqual(await requestForward(`http://127.0.0.1:${String(first.localPort)}/`), {
+    mode: "stream",
+    reason: "forward-failed",
+  });
+  assert.deepEqual(forwardClient.boundLocalPorts(), [first.localPort]);
+
+  // 6. Real HTTP through local proxy strips XFO & CSP frame-ancestors and rewrites headers.
+  const proxiedRes = await fetch(first.localUrl, {
+    headers: {
+      Origin: `http://127.0.0.1:${String(first.localPort)}`,
+      Referer: `http://127.0.0.1:${String(first.localPort)}/start`,
+      Connection: "close",
+    },
+  });
+  assert.equal(proxiedRes.status, 200);
+  assert.equal(proxiedRes.headers.get("x-frame-options"), null);
+  assert.equal(
+    proxiedRes.headers.get("content-security-policy"),
+    "default-src 'self'; img-src data:",
+  );
+  assert.equal(
+    proxiedRes.headers.get("access-control-allow-origin"),
+    `http://127.0.0.1:${String(first.localPort)}`,
+  );
+  const proxiedJson = (await proxiedRes.json()) as {
+    host: string;
+    origin: string;
+    referer: string;
+  };
+  assert.equal(proxiedJson.host, `127.0.0.1:${String(localDevPort)}`);
+  assert.equal(proxiedJson.origin, `http://127.0.0.1:${String(localDevPort)}`);
+  assert.equal(proxiedJson.referer, `http://127.0.0.1:${String(localDevPort)}/start`);
+
+  // 7. Redirect Location rewritten back to local proxy port and XFO/CSP stripped.
+  const redirectRes = await fetch(`http://127.0.0.1:${String(first.localPort)}/redirect`, {
+    redirect: "manual",
+    headers: { Connection: "close" },
+  });
+  assert.equal(redirectRes.status, 302);
+  assert.equal(redirectRes.headers.get("x-frame-options"), null);
+  assert.equal(redirectRes.headers.get("content-security-policy"), null);
+  assert.equal(
+    redirectRes.headers.get("location"),
+    `http://localhost:${String(first.localPort)}/next`,
+  );
+
+  // 8. WebSocket / HMR upgrade passes through cleanly.
+  const ws = new WebSocket(`ws://127.0.0.1:${String(first.localPort)}/hmr`);
+  await once(ws, "open");
+  const msgPromise = once(ws, "message");
+  ws.send("ping");
+  const [reply] = await msgPromise;
+  assert.equal(String(reply), "local-hmr:ping");
+  const wsClosed = once(ws, "close");
+  ws.close();
+  await wsClosed;
+
+  // 9. localhost falls back from 127.0.0.1 -> ::1 for IPv6-only local dev servers.
+  const ipv6Forward = await requestForward(`http://localhost:${String(ipv6DevPort)}/`);
+  assert.ok(ipv6Forward && ipv6Forward.mode === "forwarded");
+  assert.equal(ipv6Forward.scope, "local");
+  const ipv6Res = await fetch(ipv6Forward.localUrl, {
+    headers: { Connection: "close" },
+  });
+  assert.equal(ipv6Res.status, 200);
+  assert.equal(ipv6Res.headers.get("x-frame-options"), null);
+  assert.equal(await ipv6Res.text(), "local-ipv6-ok");
+
+  // 10. Idle sweeper reclaims unused local proxy listeners.
+  await delay(300);
+  assert.deepEqual(forwardClient.boundLocalPorts(), []);
 });

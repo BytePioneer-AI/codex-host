@@ -1,9 +1,10 @@
 /**
- * Hub-side local loopback port-forward manager and `POST /api/sidebar-browser/forward` handler.
+ * Hub-side local loopback port-forward/proxy manager and `POST /api/sidebar-browser/forward` handler.
  *
- * Binds exclusive `127.0.0.1` listeners per `(hostId, remoteHost, remotePort)` with dual-stack
- * shadow-prevention probing, dials remote Peer `WS /api/peer/v1/port-forward` across direct,
- * Relay, and managed SSH transports, and streams traffic through `PeerHttpForwardRewriter`.
+ * Binds exclusive `127.0.0.1` listeners per `(hostId, remoteHost, remotePort)` for both remote Peer
+ * sessions (with dual-stack shadow-prevention probing and remote WS tunneling) and local sessions
+ * (ephemeral `127.0.0.1:0` transparent proxy dialing local loopback while blocking CodexHost's own
+ * internal ports), streaming traffic through `PeerHttpForwardRewriter`.
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
@@ -26,6 +27,7 @@ import { remoteSessionIdentity } from "./remote-sessions.ts";
 import { isLocalConnection } from "./request-trust.ts";
 
 const LOOPBACK_IPV4 = "127.0.0.1";
+const LOCAL_LOOPBACK_HOST_ID = "local";
 const MIN_PREFERRED_PORT = 1024;
 const PROBE_TIMEOUT_MS = 150;
 const WS_HANDSHAKE_TIMEOUT_MS = 10_000;
@@ -69,12 +71,15 @@ export interface ForwardBindingResult {
   readonly remapped: boolean;
 }
 
+type ForwardListenerTarget =
+  { readonly kind: "remote"; peer: PeerPortForwardEndpoint } | { readonly kind: "local" };
+
 interface ForwardListenerEntry {
   readonly key: string;
   readonly hostId: string;
   readonly remoteHost: RemoteLoopbackHost;
   readonly remotePort: number;
-  peer: PeerPortForwardEndpoint;
+  readonly target: ForwardListenerTarget;
   server: TcpServer | null;
   localPort: number | null;
   closed: boolean;
@@ -85,6 +90,11 @@ interface ForwardListenerEntry {
 
 function listenerKey(hostId: string, remoteHost: RemoteLoopbackHost, remotePort: number): string {
   return `${hostId}\0${remoteHost}\0${String(remotePort)}`;
+}
+
+function resolveLoopbackCandidates(host: RemoteLoopbackHost): readonly ("127.0.0.1" | "::1")[] {
+  if (host === "localhost") return ["127.0.0.1", "::1"];
+  return [host];
 }
 
 function probeSingleAddress(host: "127.0.0.1" | "::1", port: number): Promise<boolean> {
@@ -207,8 +217,8 @@ export class PeerPortForwardClient {
     }
     const key = listenerKey(peer.hostId, remoteHost, remotePort);
     const existing = this.listeners.get(key);
-    if (existing && !existing.closed) {
-      existing.peer = peer;
+    if (existing && !existing.closed && existing.target.kind === "remote") {
+      existing.target.peer = peer;
       existing.lastActivityAt = Date.now();
       return existing.ready;
     }
@@ -218,7 +228,51 @@ export class PeerPortForwardClient {
       hostId: peer.hostId,
       remoteHost,
       remotePort,
-      peer,
+      target: { kind: "remote", peer },
+      server: null,
+      localPort: null,
+      closed: false,
+      lastActivityAt: Date.now(),
+      connections: new Set(),
+      ready: Promise.resolve({ localPort: 0, remotePort, remapped: true }),
+    };
+    entry.ready = this.startListener(entry);
+    this.listeners.set(key, entry);
+    return entry.ready;
+  }
+
+  /**
+   * Ensure a local `127.0.0.1:0` transparent proxy listener exists for a local loopback
+   * `(remoteHost, remotePort)`, reusing an existing listener when available and refusing
+   * CodexHost's own reserved internal ports or active forwarder ports.
+   */
+  ensureLocalForward(
+    remoteHost: RemoteLoopbackHost,
+    remotePort: number,
+  ): Promise<ForwardBindingResult> {
+    if (this.closed) {
+      return Promise.reject(new Error("Port-forward client is closed"));
+    }
+    const key = listenerKey(LOCAL_LOOPBACK_HOST_ID, remoteHost, remotePort);
+    const existing = this.listeners.get(key);
+    if (this.isLocalTargetPortBlocked(remotePort)) {
+      if (existing) {
+        this.listeners.delete(key);
+        this.stopListener(existing);
+      }
+      return Promise.reject(new Error("Refusing to proxy reserved CodexHost internal port"));
+    }
+    if (existing && !existing.closed && existing.target.kind === "local") {
+      existing.lastActivityAt = Date.now();
+      return existing.ready;
+    }
+
+    const entry: ForwardListenerEntry = {
+      key,
+      hostId: LOCAL_LOOPBACK_HOST_ID,
+      remoteHost,
+      remotePort,
+      target: { kind: "local" },
       server: null,
       localPort: null,
       closed: false,
@@ -261,6 +315,34 @@ export class PeerPortForwardClient {
     }
   }
 
+  private isLocalTargetPortBlocked(port: number): boolean {
+    if (this.options.isPortReserved?.(port)) return true;
+    for (const entry of this.listeners.values()) {
+      if (entry.localPort === port) return true;
+    }
+    return false;
+  }
+
+  private async listenLocalEphemeral(
+    avoidPort: number,
+    onConnection: (socket: TcpSocket) => void,
+  ): Promise<{ server: TcpServer; port: number }> {
+    const first = await listenLoopback(0, onConnection);
+    if (first.port !== avoidPort) return first;
+    try {
+      const second = await listenLoopback(0, onConnection);
+      first.server.close();
+      if (second.port === avoidPort) {
+        second.server.close();
+        throw new Error("Local proxy ephemeral port collided with target port");
+      }
+      return second;
+    } catch (error) {
+      first.server.close();
+      throw error;
+    }
+  }
+
   private async canUsePreferredPort(entry: ForwardListenerEntry, port: number): Promise<boolean> {
     if (port < MIN_PREFERRED_PORT || port > 65535) return false;
     if (this.options.isPortReserved?.(port)) return false;
@@ -274,9 +356,20 @@ export class PeerPortForwardClient {
 
   private async startListener(entry: ForwardListenerEntry): Promise<ForwardBindingResult> {
     const onConnection = (socket: TcpSocket): void => {
-      this.handleLocalConnection(entry, socket);
+      if (entry.target.kind === "local") {
+        this.handleLocalLoopbackConnection(entry, socket);
+      } else {
+        this.handleRemoteConnection(entry, entry.target.peer, socket);
+      }
     };
     try {
+      if (entry.target.kind === "local") {
+        if (entry.closed || this.closed) {
+          throw new Error("Forward listener cancelled before binding");
+        }
+        const bound = await this.listenLocalEphemeral(entry.remotePort, onConnection);
+        return this.finishBind(entry, bound);
+      }
       const preferSamePort = await this.canUsePreferredPort(entry, entry.remotePort);
       if (entry.closed || this.closed) {
         throw new Error("Forward listener cancelled before binding");
@@ -344,7 +437,180 @@ export class PeerPortForwardClient {
     return mappings;
   }
 
-  private handleLocalConnection(entry: ForwardListenerEntry, socket: TcpSocket): void {
+  private handleLocalLoopbackConnection(entry: ForwardListenerEntry, socket: TcpSocket): void {
+    if (
+      entry.closed ||
+      this.closed ||
+      entry.localPort === null ||
+      entry.localPort === entry.remotePort ||
+      this.isLocalTargetPortBlocked(entry.remotePort)
+    ) {
+      socket.destroy();
+      return;
+    }
+    entry.lastActivityAt = Date.now();
+    socket.pause();
+
+    const localPort = entry.localPort;
+    const rewriter = new PeerHttpForwardRewriter(localPort, entry.remotePort, () =>
+      this.remappedPortsForHost(entry.hostId),
+    );
+    const candidates = resolveLoopbackCandidates(entry.remoteHost);
+    let upstream: TcpSocket | undefined;
+    let connectTimer: ReturnType<typeof setTimeout> | undefined;
+    let cleanedUp = false;
+    let upstreamEnded = false;
+    let clientPaused = false;
+    let upstreamPaused = false;
+
+    const clearConnectTimer = (): void => {
+      if (connectTimer !== undefined) {
+        clearTimeout(connectTimer);
+        connectTimer = undefined;
+      }
+    };
+
+    const cleanup = (): void => {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      clearConnectTimer();
+      entry.connections.delete(cleanup);
+      entry.lastActivityAt = Date.now();
+      if (!socket.destroyed) socket.destroy();
+      if (upstream && !upstream.destroyed) upstream.destroy();
+    };
+    entry.connections.add(cleanup);
+
+    socket.on("error", cleanup);
+    socket.on("close", cleanup);
+
+    connectTimer = setTimeout(cleanup, this.handshakeTimeoutMs);
+    connectTimer.unref();
+
+    const attachUpstream = (remoteSocket: TcpSocket): void => {
+      if (cleanedUp || entry.closed || this.closed) {
+        remoteSocket.destroy();
+        cleanup();
+        return;
+      }
+      clearConnectTimer();
+      upstream = remoteSocket;
+      entry.lastActivityAt = Date.now();
+
+      const writeToUpstream = (chunk: Buffer): boolean => {
+        if (chunk.byteLength === 0) return true;
+        if (cleanedUp || remoteSocket.destroyed || remoteSocket.writableEnded) return false;
+        entry.lastActivityAt = Date.now();
+        if (!remoteSocket.write(chunk) && !clientPaused) {
+          clientPaused = true;
+          socket.pause();
+          remoteSocket.once("drain", () => {
+            clientPaused = false;
+            if (!cleanedUp) socket.resume();
+          });
+        }
+        return true;
+      };
+
+      socket.on("data", (data: Buffer) => {
+        if (cleanedUp) return;
+        for (const chunk of rewriter.clientToRemote(data)) {
+          if (!writeToUpstream(chunk)) return;
+        }
+      });
+      socket.on("end", () => {
+        if (cleanedUp) return;
+        for (const chunk of rewriter.flushClientToRemote()) {
+          if (!writeToUpstream(chunk)) return;
+        }
+        if (!remoteSocket.destroyed && !remoteSocket.writableEnded) {
+          remoteSocket.end();
+        }
+      });
+
+      remoteSocket.on("data", (data: Buffer) => {
+        if (cleanedUp || upstreamEnded) return;
+        entry.lastActivityAt = Date.now();
+        for (const chunk of rewriter.remoteToClient(data)) {
+          if (chunk.byteLength === 0 || socket.destroyed || socket.writableEnded) continue;
+          if (!socket.write(chunk) && !upstreamPaused) {
+            upstreamPaused = true;
+            remoteSocket.pause();
+            socket.once("drain", () => {
+              upstreamPaused = false;
+              if (!cleanedUp) remoteSocket.resume();
+            });
+          }
+        }
+      });
+      remoteSocket.on("end", () => {
+        if (cleanedUp) return;
+        upstreamEnded = true;
+        for (const chunk of rewriter.flushRemoteToClient()) {
+          if (chunk.byteLength > 0 && !socket.destroyed && !socket.writableEnded) {
+            socket.write(chunk);
+          }
+        }
+        if (!socket.destroyed && !socket.writableEnded) {
+          socket.end();
+        }
+      });
+      remoteSocket.on("error", cleanup);
+      remoteSocket.on("close", (hadError: boolean) => {
+        if (hadError || !upstreamEnded || socket.destroyed) {
+          cleanup();
+        }
+      });
+
+      socket.resume();
+    };
+
+    const attemptConnect = (index: number): void => {
+      if (cleanedUp || entry.closed || this.closed) return;
+      const address = candidates[index];
+      if (address === undefined) {
+        cleanup();
+        return;
+      }
+      const remoteSocket = netConnect({
+        host: address,
+        port: entry.remotePort,
+        allowHalfOpen: true,
+      });
+      upstream = remoteSocket;
+
+      const onDialError = (error: NodeJS.ErrnoException): void => {
+        if (cleanedUp) {
+          remoteSocket.destroy();
+          return;
+        }
+        const canFallback =
+          index + 1 < candidates.length &&
+          error.code !== undefined &&
+          FREE_PROBE_CODES.has(error.code);
+        remoteSocket.destroy();
+        if (canFallback) {
+          attemptConnect(index + 1);
+          return;
+        }
+        cleanup();
+      };
+
+      remoteSocket.once("error", onDialError);
+      remoteSocket.once("connect", () => {
+        remoteSocket.off("error", onDialError);
+        attachUpstream(remoteSocket);
+      });
+    };
+
+    attemptConnect(0);
+  }
+
+  private handleRemoteConnection(
+    entry: ForwardListenerEntry,
+    peer: PeerPortForwardEndpoint,
+    socket: TcpSocket,
+  ): void {
     if (entry.closed || this.closed || entry.localPort === null) {
       socket.destroy();
       return;
@@ -383,7 +649,6 @@ export class PeerPortForwardClient {
     socket.on("error", cleanup);
     socket.on("close", cleanup);
 
-    const peer = entry.peer;
     void (async () => {
       try {
         const origin = peer.httpOrigin();
@@ -564,21 +829,49 @@ export interface SidebarBrowserForwardDeps {
   readonly isRelaySocket?: boolean;
 }
 
-function resolveRemotePeerHostId(
+type ForwardSessionScope =
+  | { readonly kind: "local" }
+  | { readonly kind: "remote-peer"; readonly hostId: string }
+  | { readonly kind: "unsupported-remote" };
+
+function resolveForwardSessionScope(
   sessionId: string,
   resolveDraftHostId: (sessionId: string) => string | undefined,
-): string | undefined {
+): ForwardSessionScope {
   const draftHostId = resolveDraftHostId(sessionId);
   if (draftHostId !== undefined) {
-    return draftHostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX) ? draftHostId : undefined;
+    return draftHostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX)
+      ? { kind: "remote-peer", hostId: draftHostId }
+      : { kind: "unsupported-remote" };
   }
   try {
     const identity = remoteSessionIdentity(sessionId);
-    if (!identity || !identity.hostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX)) return undefined;
-    return identity.hostId;
+    if (!identity) return { kind: "local" };
+    return identity.hostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX)
+      ? { kind: "remote-peer", hostId: identity.hostId }
+      : { kind: "unsupported-remote" };
   } catch {
-    return undefined;
+    return { kind: "unsupported-remote" };
   }
+}
+
+function buildForwardedResponse(
+  target: ParsedLoopbackBrowserUrl,
+  binding: ForwardBindingResult,
+  scope: "local" | "remote",
+): SidebarBrowserForwardResponse {
+  const local = new URL(target.parsed.href);
+  local.hostname = LOOPBACK_IPV4;
+  local.port = String(binding.localPort);
+  return {
+    mode: "forwarded",
+    localUrl: local.href,
+    displayUrl: target.parsed.href,
+    localPort: binding.localPort,
+    remotePort: binding.remotePort,
+    remapped: binding.remapped,
+    scope,
+  };
 }
 
 export async function resolveSidebarBrowserForward(
@@ -592,11 +885,23 @@ export async function resolveSidebarBrowserForward(
   if (!target) {
     return { mode: "stream", reason: "not-loopback" };
   }
-  const hostId = resolveRemotePeerHostId(request.sessionId, deps.resolveDraftHostId);
-  if (!hostId) {
+  const sessionScope = resolveForwardSessionScope(request.sessionId, deps.resolveDraftHostId);
+  if (sessionScope.kind === "unsupported-remote") {
     return { mode: "stream", reason: "not-remote-peer" };
   }
-  const peer = deps.getPeerClient(hostId);
+  if (sessionScope.kind === "local") {
+    try {
+      const binding = await deps.forwardClient.ensureLocalForward(
+        target.remoteHost,
+        target.remotePort,
+      );
+      return buildForwardedResponse(target, binding, "local");
+    } catch {
+      return { mode: "stream", reason: "forward-failed" };
+    }
+  }
+
+  const peer = deps.getPeerClient(sessionScope.hostId);
   if (!peer || peer.state !== "connected") {
     return { mode: "stream", reason: "peer-offline" };
   }
@@ -610,17 +915,7 @@ export async function resolveSidebarBrowserForward(
       target.remoteHost,
       target.remotePort,
     );
-    const local = new URL(target.parsed.href);
-    local.hostname = LOOPBACK_IPV4;
-    local.port = String(binding.localPort);
-    return {
-      mode: "forwarded",
-      localUrl: local.href,
-      displayUrl: target.parsed.href,
-      localPort: binding.localPort,
-      remotePort: binding.remotePort,
-      remapped: binding.remapped,
-    };
+    return buildForwardedResponse(target, binding, "remote");
   } catch {
     return { mode: "stream", reason: "forward-failed" };
   }

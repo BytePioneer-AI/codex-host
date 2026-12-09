@@ -60,6 +60,54 @@ describe("sidebar browser port-forward helpers", () => {
       remotePort: 5173,
       remapped: true,
     });
+
+    const localOk = await requestSidebarBrowserForward(
+      "local-thread-1",
+      "http://localhost:3000/",
+      undefined,
+      async () =>
+        new Response(
+          JSON.stringify({
+            mode: "forwarded",
+            localUrl: "http://127.0.0.1:54322/",
+            displayUrl: "http://localhost:3000/",
+            localPort: 54322,
+            remotePort: 3000,
+            remapped: true,
+            scope: "local",
+          }),
+          { status: 200 },
+        ),
+    );
+    expect(localOk).toEqual({
+      mode: "forwarded",
+      localUrl: "http://127.0.0.1:54322/",
+      displayUrl: "http://localhost:3000/",
+      localPort: 54322,
+      remotePort: 3000,
+      remapped: true,
+      scope: "local",
+    });
+
+    const badScope = await requestSidebarBrowserForward(
+      "local-thread-1",
+      "http://localhost:3000/",
+      undefined,
+      async () =>
+        new Response(
+          JSON.stringify({
+            mode: "forwarded",
+            localUrl: "http://127.0.0.1:54322/",
+            displayUrl: "http://localhost:3000/",
+            localPort: 54322,
+            remotePort: 3000,
+            remapped: true,
+            scope: "unknown",
+          }),
+          { status: 200 },
+        ),
+    );
+    expect(badScope).toEqual({ mode: "stream", reason: "forward-failed" });
   });
 
   it("resolves the forward endpoint relative to document.baseURI under a subpath", async () => {
@@ -218,6 +266,7 @@ describe("RemoteFrame local port-forward lifecycle", () => {
       localPort: 54321,
       remotePort: 5173,
       remapped: true,
+      scope: "remote",
     });
     expect(frame.getSnapshot().loading).toBe(true);
 
@@ -261,5 +310,92 @@ describe("RemoteFrame local port-forward lifecycle", () => {
     expect(iframeUpdates.at(-1)).toBeUndefined();
 
     await frame.dispose();
+  });
+
+  it("defers Screencast WS for local sessions, opens original URL externally for scope=local, and connects stream on non-loopback or fallback", async () => {
+    const resolveForward = vi.fn(
+      async (_sessionId: string, url: string): Promise<SidebarBrowserForwardResponse> => {
+        if (url.includes(":4400")) {
+          return { mode: "stream", reason: "forward-failed" };
+        }
+        return {
+          mode: "forwarded",
+          localUrl: "http://127.0.0.1:55123/dashboard",
+          displayUrl: "http://localhost:3000/dashboard",
+          localPort: 55123,
+          remotePort: 3000,
+          remapped: true,
+          scope: "local",
+        };
+      },
+    );
+    const { frame, iframeUpdates } = setupFrame({
+      sessionId: "local-thread-1",
+      isLocal: true,
+      resolveForward,
+    });
+
+    // Local session on a local origin does not eagerly spin up Screencast WS.
+    expect(FakeWebSocket.created).toHaveLength(0);
+
+    frame.loadUrl({ kind: "http", url: "http://localhost:3000/dashboard", title: "localhost" });
+    await vi.waitFor(() => {
+      expect(iframeUpdates).toHaveLength(1);
+    });
+
+    expect(FakeWebSocket.created).toHaveLength(0);
+    expect(iframeUpdates[0]?.localUrl).toBe("http://127.0.0.1:55123/dashboard");
+    expect(frame.getSnapshot().target?.url).toBe("http://localhost:3000/dashboard");
+    // Local scope opens the original localhost URL directly in the system browser.
+    expect(frame.getSnapshot().externalUrl).toBe("http://localhost:3000/dashboard");
+    expect(frame.getSnapshot().portForward).toEqual({
+      localUrl: "http://127.0.0.1:55123/dashboard",
+      localPort: 55123,
+      remotePort: 3000,
+      remapped: true,
+      scope: "local",
+    });
+
+    // Reload keeps local scope and original externalUrl without opening Screencast WS.
+    frame.reload();
+    await vi.waitFor(() => {
+      expect(iframeUpdates).toHaveLength(2);
+    });
+    expect(iframeUpdates[1]?.reloadNonce).toBe(1);
+    expect(frame.getSnapshot().externalUrl).toBe("http://localhost:3000/dashboard");
+    expect(FakeWebSocket.created).toHaveLength(0);
+
+    // Switching back to stream opens Screencast WS on demand.
+    frame.switchToStream();
+    expect(iframeUpdates.at(-1)).toBeUndefined();
+    expect(frame.getSnapshot().portForward).toBeUndefined();
+    expect(frame.getSnapshot().externalUrl).toBeUndefined();
+    expect(FakeWebSocket.created).toHaveLength(1);
+
+    await frame.dispose();
+
+    // Non-loopback navigation or forward fallback connects Screencast WS on demand.
+    const { frame: publicFrame } = setupFrame({
+      sessionId: "local-thread-2",
+      isLocal: true,
+      resolveForward,
+    });
+    expect(FakeWebSocket.created).toHaveLength(0);
+    publicFrame.loadUrl({ kind: "https", url: "https://example.com/", title: "example.com" });
+    expect(FakeWebSocket.created).toHaveLength(1);
+    await publicFrame.dispose();
+
+    const { frame: blockedFrame } = setupFrame({
+      sessionId: "local-thread-3",
+      isLocal: true,
+      resolveForward,
+    });
+    expect(FakeWebSocket.created).toHaveLength(0);
+    blockedFrame.loadUrl({ kind: "http", url: "http://127.0.0.1:4400/", title: "127.0.0.1" });
+    await vi.waitFor(() => {
+      expect(FakeWebSocket.created).toHaveLength(1);
+    });
+    expect(blockedFrame.getSnapshot().portForward).toBeUndefined();
+    await blockedFrame.dispose();
   });
 });

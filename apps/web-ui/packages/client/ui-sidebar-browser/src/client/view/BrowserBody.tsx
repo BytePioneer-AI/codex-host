@@ -243,14 +243,18 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
       {frame.portForward !== undefined && (
         <div className={css.forwardNotice} role="status">
           <span className={css.forwardText}>
-            {frame.portForward.remapped
-              ? t("forward.remapped", {
+            {frame.portForward.scope === "local"
+              ? t("forward.local", {
                   remotePort: String(frame.portForward.remotePort),
-                  localPort: String(frame.portForward.localPort),
                 })
-              : t("forward.active", {
-                  localPort: String(frame.portForward.localPort),
-                })}
+              : frame.portForward.remapped
+                ? t("forward.remapped", {
+                    remotePort: String(frame.portForward.remotePort),
+                    localPort: String(frame.portForward.localPort),
+                  })
+                : t("forward.active", {
+                    localPort: String(frame.portForward.localPort),
+                  })}
           </span>
           <button
             type="button"

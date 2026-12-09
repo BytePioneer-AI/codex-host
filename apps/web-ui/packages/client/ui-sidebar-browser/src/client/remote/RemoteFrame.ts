@@ -30,7 +30,6 @@ import type { RemotePresentation } from "./RemotePresentation.ts";
 import { sidebarBrowserSocketUrl } from "./socket-url.ts";
 
 const MAX_RETRY_MS = 8000;
-const REMOTE_SESSION_PREFIX = "web-remote:";
 
 export interface RemoteFrameForwardOptions {
   readonly sessionId: string;
@@ -41,9 +40,11 @@ export interface RemoteFrameForwardOptions {
 interface ActiveForwardState {
   readonly target: BrowserTarget;
   readonly localUrl: string;
+  readonly externalUrl: string;
   readonly localPort: number;
   readonly remotePort: number;
   readonly remapped: boolean;
+  readonly scope: "local" | "remote";
   readonly reloadNonce: number;
 }
 
@@ -81,10 +82,7 @@ export class RemoteFrame implements BrowserFrame {
   ) {
     this.checkpoint = currentBrowserTarget(options.initial);
     this.store = createSnapshotStore(emptyBrowserFrame());
-    const deferStreamConnect =
-      this.canAttemptForward() &&
-      this.forward?.sessionId.startsWith(REMOTE_SESSION_PREFIX) === true;
-    if (!deferStreamConnect) {
+    if (!this.canAttemptForward()) {
       this.connect();
     }
   }
@@ -175,7 +173,7 @@ export class RemoteFrame implements BrowserFrame {
       canGoBack: false,
       canGoForward: false,
       error: undefined,
-      externalUrl: this.activeForward?.localUrl,
+      externalUrl: this.activeForward?.externalUrl,
       portForward:
         this.activeForward === undefined
           ? undefined
@@ -184,6 +182,7 @@ export class RemoteFrame implements BrowserFrame {
               localPort: this.activeForward.localPort,
               remotePort: this.activeForward.remotePort,
               remapped: this.activeForward.remapped,
+              scope: this.activeForward.scope,
             },
     });
     this.persist(target);
@@ -211,14 +210,18 @@ export class RemoteFrame implements BrowserFrame {
     reloadNonce: number,
   ): void {
     this.disconnectStream();
+    const scope = result.scope ?? "remote";
     const parsedDisplay = parseBrowserAddress(result.displayUrl);
     const displayTarget = parsedDisplay.ok ? parsedDisplay.target : requestedTarget;
+    const externalUrl = scope === "local" ? displayTarget.url : result.localUrl;
     this.activeForward = {
       target: displayTarget,
       localUrl: result.localUrl,
+      externalUrl,
       localPort: result.localPort,
       remotePort: result.remotePort,
       remapped: result.remapped,
+      scope,
       reloadNonce,
     };
     this.store.set({
@@ -229,12 +232,13 @@ export class RemoteFrame implements BrowserFrame {
       canGoForward: false,
       error: undefined,
       sandboxEnabled: undefined,
-      externalUrl: result.localUrl,
+      externalUrl,
       portForward: {
         localUrl: result.localUrl,
         localPort: result.localPort,
         remotePort: result.remotePort,
         remapped: result.remapped,
+        scope,
       },
     });
     this.persist(displayTarget);

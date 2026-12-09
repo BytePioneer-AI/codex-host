@@ -14,6 +14,7 @@
         "embedded-pages",
         "window-chrome",
         "desktop-notifications",
+        "startup-diagnostics",
         "desktop-downloads",
         "codex-desktop",
         "extension-window",

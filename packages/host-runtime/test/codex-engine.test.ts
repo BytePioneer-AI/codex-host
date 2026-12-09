@@ -32,9 +32,30 @@ async function makeTempDir(prefix: string): Promise<string> {
   return dir;
 }
 
+const isWin32 = process.platform === "win32";
+const codexBinaryName = isWin32 ? "codex.exe" : "codex";
+
+function isolatedDiscoveryEnv(root: string, pathDir: string): NodeJS.ProcessEnv {
+  return {
+    PATH: pathDir,
+    HOME: root,
+    ...(isWin32
+      ? {
+          USERPROFILE: root,
+          APPDATA: path.join(root, "empty-appdata"),
+          PATHEXT: ".CMD;.EXE",
+        }
+      : {}),
+  };
+}
+
 async function createFakeExecutable(filePath: string, versionOutput: string): Promise<void> {
   await mkdir(path.dirname(filePath), { recursive: true });
-  await writeFile(filePath, `#!/bin/sh\necho "${versionOutput}"\n`, "utf8");
+  await writeFile(
+    filePath,
+    isWin32 ? `@echo ${versionOutput}\r\n` : `#!/bin/sh\necho "${versionOutput}"\n`,
+    "utf8",
+  );
   await chmod(filePath, 0o755);
 }
 
@@ -138,7 +159,7 @@ describe("official Codex discovery and channel classification", () => {
 
   it("classifies a Codex Desktop bundled executable as desktop and non-auto-updatable", async () => {
     const root = await makeTempDir("codex-desktop-");
-    const desktopBin = path.join(root, "Codex.app", "Contents", "Resources", "codex");
+    const desktopBin = path.join(root, "Codex.app", "Contents", "Resources", codexBinaryName);
     await createFakeExecutable(desktopBin, "codex-cli 0.165.0");
 
     const discovered = await discoverOfficialCodexExecutable(
@@ -146,6 +167,7 @@ describe("official Codex discovery and channel classification", () => {
       { PATH: "" },
       {
         verifyExplicitExecutable: true,
+        ...(isWin32 ? { readVersion: async () => "0.165.0" } : {}),
       },
     );
 
@@ -161,26 +183,72 @@ describe("official Codex discovery and channel classification", () => {
 
   it("classifies a global npm @openai/codex CLI installation as cli/npm", async () => {
     const root = await makeTempDir("codex-npm-");
-    const npmBin = path.join(root, "bin", "npm");
-    const pkgDir = path.join(root, "lib", "node_modules", "@openai", "codex");
-    const entryBin = path.join(pkgDir, "bin", "codex.js");
-    const linkedBin = path.join(root, "bin", "codex");
-    await createFakeExecutable(npmBin, "11.0.0");
-    await createFakeExecutable(entryBin, "codex-cli 0.166.0");
-    await writeFile(
-      path.join(pkgDir, "package.json"),
-      JSON.stringify({ name: "@openai/codex", version: "0.166.0", bin: { codex: "bin/codex.js" } }),
-      "utf8",
-    );
-    await symlink(entryBin, linkedBin);
+    let expectedExecutable: string;
+    let env: NodeJS.ProcessEnv;
 
-    const discovered = await discoverOfficialCodexExecutable("", {
-      PATH: path.join(root, "bin"),
-      HOME: root,
-    });
+    if (isWin32) {
+      const npmBin = path.join(root, "npm.cmd");
+      const codexShim = path.join(root, "codex.cmd");
+      const pkgDir = path.join(root, "node_modules", "@openai", "codex");
+      const entryBin = path.join(pkgDir, "bin", "codex.js");
+      const nativeBin = path.join(
+        pkgDir,
+        "node_modules",
+        "@openai",
+        "codex-win32-x64",
+        "vendor",
+        "x86_64-pc-windows-msvc",
+        "bin",
+        "codex.exe",
+      );
+      await createFakeExecutable(npmBin, "11.0.0");
+      await writeFile(
+        codexShim,
+        '@echo off\r\n"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*\r\n',
+        "utf8",
+      );
+      await createFakeExecutable(entryBin, "codex-cli 0.166.0");
+      await createFakeExecutable(nativeBin, "codex-cli 0.166.0");
+      await writeFile(
+        path.join(pkgDir, "package.json"),
+        JSON.stringify({
+          name: "@openai/codex",
+          version: "0.166.0",
+          bin: { codex: "bin/codex.js" },
+        }),
+        "utf8",
+      );
+      expectedExecutable = path.resolve(nativeBin);
+      env = isolatedDiscoveryEnv(root, root);
+    } else {
+      const npmBin = path.join(root, "bin", "npm");
+      const pkgDir = path.join(root, "lib", "node_modules", "@openai", "codex");
+      const entryBin = path.join(pkgDir, "bin", "codex.js");
+      const linkedBin = path.join(root, "bin", "codex");
+      await createFakeExecutable(npmBin, "11.0.0");
+      await createFakeExecutable(entryBin, "codex-cli 0.166.0");
+      await writeFile(
+        path.join(pkgDir, "package.json"),
+        JSON.stringify({
+          name: "@openai/codex",
+          version: "0.166.0",
+          bin: { codex: "bin/codex.js" },
+        }),
+        "utf8",
+      );
+      await symlink(entryBin, linkedBin);
+      expectedExecutable = linkedBin;
+      env = isolatedDiscoveryEnv(root, path.join(root, "bin"));
+    }
+
+    const discovered = await discoverOfficialCodexExecutable(
+      "",
+      env,
+      isWin32 ? { readVersion: async () => "0.166.0" } : undefined,
+    );
 
     expect(discovered).toMatchObject({
-      executablePath: linkedBin,
+      executablePath: expectedExecutable,
       version: "0.166.0",
       source: "cli",
       installChannel: "npm",
@@ -191,16 +259,17 @@ describe("official Codex discovery and channel classification", () => {
 
   it("classifies a Homebrew cask CLI as cli/homebrew without npm update capability", async () => {
     const root = await makeTempDir("codex-brew-");
-    const caskBin = path.join(root, "homebrew", "Caskroom", "codex", "0.165.0", "codex");
-    const linkedBin = path.join(root, "bin", "codex");
+    const caskBin = path.join(root, "homebrew", "Caskroom", "codex", "0.165.0", codexBinaryName);
+    const linkedBin = path.join(root, "bin", codexBinaryName);
     await createFakeExecutable(caskBin, "codex-cli 0.165.0");
     await mkdir(path.dirname(linkedBin), { recursive: true });
     await symlink(caskBin, linkedBin);
 
-    const discovered = await discoverOfficialCodexExecutable("", {
-      PATH: path.join(root, "bin"),
-      HOME: root,
-    });
+    const discovered = await discoverOfficialCodexExecutable(
+      "",
+      isolatedDiscoveryEnv(root, path.join(root, "bin")),
+      isWin32 ? { readVersion: async () => "0.165.0" } : undefined,
+    );
 
     expect(discovered).toMatchObject({
       executablePath: linkedBin,
@@ -214,13 +283,14 @@ describe("official Codex discovery and channel classification", () => {
 
   it("records outdated (< 0.161.0) CLI candidates and leaves executablePath null", async () => {
     const root = await makeTempDir("codex-old-");
-    const oldBin = path.join(root, "bin", "codex");
+    const oldBin = path.join(root, "bin", codexBinaryName);
     await createFakeExecutable(oldBin, "codex-cli 0.150.0");
 
-    const discovered = await discoverOfficialCodexExecutable("", {
-      PATH: path.join(root, "bin"),
-      HOME: root,
-    });
+    const discovered = await discoverOfficialCodexExecutable(
+      "",
+      isolatedDiscoveryEnv(root, path.join(root, "bin")),
+      isWin32 ? { readVersion: async () => "0.150.0" } : undefined,
+    );
 
     expect(discovered).toMatchObject({
       executablePath: null,

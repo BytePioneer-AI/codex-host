@@ -50,9 +50,10 @@ export interface ILayout {
   /**
    * Select a global central panel without changing the current Session.
    * @param panelId - registered main key, or null to show the Conversation.
+   * @param navigation - commit an existing navigation without canceling its remaining work.
    * @throws if the selected main key is not registered; preserves the current selection.
    */
-  selectPanel(panelId: MainPanelId | null): void;
+  selectPanel(panelId: MainPanelId | null, navigation?: AbortSignal): void;
   /**
    * Start an asynchronous navigation, superseding any earlier pending navigation.
    * @returns a signal aborted by the next navigation or layout disposal; check it before committing UI state.
@@ -101,12 +102,13 @@ export class LayoutController implements ILayout {
   ) {}
 
   /** Select a global panel or return to the Conversation. */
-  selectPanel(panelId: MainPanelId | null): void {
+  selectPanel(panelId: MainPanelId | null, navigation?: AbortSignal): void {
+    if (navigation?.aborted) return;
     if (panelId !== null && !this.hasMainPanel(panelId)) {
       throw new Error(`layout.selectPanel: main panel "${panelId}" is not registered`);
     }
     this.pendingPanelId = undefined;
-    this.navigation.abort();
+    if (navigation === undefined) this.navigation.abort();
     this.panels.selectPanel(panelId);
     saveMainPanel(panelId);
   }

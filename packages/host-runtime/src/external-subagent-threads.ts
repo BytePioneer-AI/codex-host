@@ -173,11 +173,15 @@ export async function materializeExternalSubagent(
   return subagentMaterializer(store, parent)(child);
 }
 
+type SnapshotChildResolver = (
+  child: HostSubagentState,
+) => Promise<Pick<StoredThreadRecordV1, "hostThreadId"> | null>;
+
 export async function projectExternalTurn(
   record: StoredThreadRecordV1,
   turnId: StoredTurnMappingV1["hostTurnId"],
   turn: HostTurnSnapshot,
-  materialize: ReturnType<typeof subagentMaterializer>,
+  materialize: SnapshotChildResolver,
   historicalPlans?: Map<string, TodoPlan>,
   storedTiming?: { startedAtMs?: number; completedAtMs?: number },
 ): Promise<JsonObject> {
@@ -211,13 +215,67 @@ export async function projectExternalTurn(
   );
 }
 
-export async function projectExternalSnapshot(
+export function projectExternalSnapshot(
   store: ExternalThreadStore,
   record: StoredThreadRecordV1,
   snapshot: HostThreadSnapshot,
   previousParent?: StoredThreadRecordV1,
 ): Promise<{ turns: JsonObject[]; historicalPlans: ReadonlyMap<string, TodoPlan> }> {
-  const materialize = subagentMaterializer(store, record, previousParent);
+  return projectSnapshotTurns(
+    record,
+    snapshot,
+    subagentMaterializer(store, record, previousParent),
+  );
+}
+
+/** Render existing child identities only. A native child may never be created or rebound by the viewer. */
+export async function projectExistingExternalSnapshot(
+  store: ExternalThreadStore,
+  record: StoredThreadRecordV1,
+  snapshot: HostThreadSnapshot,
+): Promise<Awaited<ReturnType<typeof projectExternalSnapshot>> | null> {
+  const ref = record.nativeSessionRef;
+  if (!ref) return null;
+  let allKnown = true;
+  let legacy: Promise<StoredThreadSummaryV1[]> | undefined;
+  const resolved = new Map<StoredThreadRecordV1["hostThreadId"], number>();
+  const projection = await projectSnapshotTurns(record, snapshot, async (child) => {
+    if (!child.nativeSubagentId) return null; // The ordinary projector also keeps this ID as supplied.
+    const matches = (item: StoredThreadSummaryV1) =>
+      item.state === "ready" &&
+      item.harnessId === record.harnessId &&
+      item.nativeSessionRef?.nativeSessionId === ref.nativeSessionId &&
+      item.subagent?.parentHostThreadId === record.hostThreadId &&
+      item.subagent.nativeSubagentId === child.nativeSubagentId;
+    let stored: StoredThreadSummaryV1 | null = await store.getThreadByCreateRequest(
+      childCreateRequest(record, ref, child.nativeSubagentId),
+    );
+    if (!stored) {
+      legacy ??= store.listSubagentThreads
+        ? store.listSubagentThreads(record.hostThreadId)
+        : store.listThreadSummaries({ readonly: true });
+      const candidates = (await legacy).filter(matches);
+      stored = candidates.length === 1 ? candidates[0]! : null;
+    }
+    if (!stored || !matches(stored)) {
+      allKnown = false;
+      return null;
+    }
+    resolved.set(stored.hostThreadId, stored.revision);
+    return stored;
+  });
+  if (!allKnown) return null;
+  for (const [id, revision] of resolved) {
+    if ((await store.getThread(id))?.revision !== revision) return null;
+  }
+  return projection;
+}
+
+async function projectSnapshotTurns(
+  record: StoredThreadRecordV1,
+  snapshot: HostThreadSnapshot,
+  materialize: SnapshotChildResolver,
+): Promise<{ turns: JsonObject[]; historicalPlans: ReadonlyMap<string, TodoPlan> }> {
   const turns: JsonObject[] = [];
   const historicalPlans = new Map<string, TodoPlan>();
   for (const [index, turn] of snapshot.turns.entries()) {

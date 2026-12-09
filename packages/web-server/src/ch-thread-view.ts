@@ -20,6 +20,10 @@ import {
 } from "@codexhost/shared-contracts";
 import { externalImportHistoryItems } from "./ch-external-import-history.ts";
 import { nativeHeartbeatText } from "./native-heartbeat.ts";
+import {
+  normalizeCollabAgentToolCall,
+  normalizeNativeSubAgentSpawn,
+} from "./collab-tool-normalize.ts";
 import { conversationItems } from "./ch-file-operations.ts";
 import { SessionLog, type ProjectionListener } from "./session-log.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
@@ -79,6 +83,15 @@ export interface ChThread {
   turns: ChTurn[];
   historyMode?: "legacy" | "paginated";
   parentThreadId?: string | null;
+  attachedToThreadId?: string | null;
+  ephemeral?: boolean;
+  source?: unknown;
+  threadSource?: string | null;
+  model?: string | null;
+  reasoningEffort?: string | null;
+  agentNickname?: string | null;
+  agentRole?: string | null;
+  agentPath?: string | null;
   forkedFromId?: string | null;
   canAcceptDirectInput?: boolean;
   [THREAD_STEER_STRICT_TARGET_FIELD]?: boolean;
@@ -342,6 +355,31 @@ function itemOf(
         itemId,
         changes: hostFileChanges(item.changes, itemTruncation(item)),
       };
+    case "collabAgentToolCall":
+    case "subAgentActivity": {
+      const collab =
+        item.type === "subAgentActivity"
+          ? normalizeNativeSubAgentSpawn(item)
+          : normalizeCollabAgentToolCall(item);
+      if (!collab) return undefined;
+      const description =
+        collab.prompt?.split(/\r?\n/u)[0]?.trim() ||
+        (collab.receiverThreadIds.length > 0
+          ? `${collab.tool} (${collab.receiverThreadIds.length})`
+          : collab.tool);
+      return {
+        type: "toolExecution",
+        itemId,
+        toolName: "subagent_collab",
+        arguments: {
+          description,
+          codexhostCollab: collab,
+        },
+        output: {
+          content: [{ type: "text", text: JSON.stringify(collab) }],
+        },
+      };
+    }
     case "contextCompaction":
       return { type: "contextCompaction", itemId };
     default:

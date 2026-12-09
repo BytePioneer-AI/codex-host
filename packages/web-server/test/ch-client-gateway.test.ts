@@ -24,6 +24,7 @@ import {
   HOST_EXTENSION_UPLOAD_PATH,
   PEER_DELEGATION_CHANNEL_METHOD,
   PEER_WATCH_NUDGE_METHOD,
+  RELATED_THREADS_HOST_READ_METHOD,
   THREAD_SECTION_CAPABILITY,
   clientChannelEventSchema,
   harnessIdSchema,
@@ -147,6 +148,13 @@ it(
     });
     assert.equal(listed.status, 200);
     assert.deepEqual(await listed.json(), { result: list });
+    const deniedRelatedRead = await fetch(origin + "/api/ch/v1/rpc", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ method: RELATED_THREADS_HOST_READ_METHOD, params: {} }),
+    });
+    assert.equal(deniedRelatedRead.status, 403);
+    assert.match(await deniedRelatedRead.text(), /internal to the Web server/u);
     for (const method of [GITHUB_STAR_STATUS_METHOD, GITHUB_STAR_ADD_METHOD]) {
       for (const forwarded of [false, true]) {
         const reply = await fetch(`${origin}/api/ch/v1/rpc`, {
@@ -682,6 +690,13 @@ it("preserves numeric Host errors on every native client operation", async (t) =
   });
   assert.equal(deniedPeerWatchNudge.status, 403);
   assert.match(await deniedPeerWatchNudge.text(), /internal to the Web server/u);
+  const deniedRelatedRead = await fetch(`${base}/rpc`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ method: RELATED_THREADS_HOST_READ_METHOD, params: {} }),
+  });
+  assert.equal(deniedRelatedRead.status, 403);
+  assert.match(await deniedRelatedRead.text(), /internal to the Web server/u);
   for (const method of [GITHUB_STAR_STATUS_METHOD, GITHUB_STAR_ADD_METHOD]) {
     const star = await fetch(`${base}/rpc`, {
       method: "POST",

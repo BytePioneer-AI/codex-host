@@ -130,6 +130,8 @@ export type ExternalThreadResolution =
 
 export interface ReadColdExternalThreadOptions {
   allowEphemeralRestore?: boolean;
+  /** Scoped viewer: no history bookkeeping, Session cleanup, or ephemeral resume. */
+  readOnlyProjection?: boolean;
 }
 
 export type ExternalThreadColdRead =
@@ -959,9 +961,26 @@ export class ExternalThreadRuntime {
     options?: ReadColdExternalThreadOptions,
   ): Promise<ExternalThreadColdRead> {
     try {
+      const project = (
+        record: StoredThreadRecordV1,
+        snapshot: HostThreadSnapshot,
+        failures?: StoredThreadRecordV1["failedTurns"],
+      ) =>
+        options?.readOnlyProjection
+          ? this.#repository.projectStoredSnapshot(record, snapshot)
+          : this.#repository.alignSnapshot(record, snapshot, failures, { preserveUpdatedAt: true });
       const initial = await this.#withLifecycle(
         threadId,
         async (): Promise<ExternalThreadColdRead | { kind: "ephemeral-needed" }> => {
+          // Looking up a released Session via the ordinary path can retire its owner and persist usage.
+          if (options?.readOnlyProjection) {
+            const loaded = this.#threads.get(threadId);
+            if (loaded) {
+              return loaded.sessionUnavailable || this.idleRelease.failure(loaded)
+                ? { kind: "unsupported" }
+                : { kind: "loaded", thread: loaded };
+            }
+          }
           const location = await this.#locate(threadId);
           if (location.kind !== "external") return location;
           if (location.thread) {
@@ -994,6 +1013,9 @@ export class ExternalThreadRuntime {
                 cwd: current.cwd,
               });
               const latest = await this.#repository.find(current.hostThreadId);
+              if (options?.readOnlyProjection && latest?.revision !== current.revision) {
+                return { kind: "unsupported" };
+              }
               if (
                 attempt < 2 &&
                 latest?.state === "ready" &&
@@ -1010,12 +1032,8 @@ export class ExternalThreadRuntime {
                   error: mapExternalThreadHarnessError(snapshot.error, "read"),
                 };
               }
-              const aligned = await this.#repository.alignSnapshot(
-                current,
-                snapshot.value,
-                undefined,
-                { preserveUpdatedAt: true },
-              );
+              const aligned = await project(current, snapshot.value);
+              if (!aligned) return { kind: "unsupported" };
               const storedSelection = decodeExternalTransportSelection(
                 aligned.record.harnessId,
                 aligned.record.transportModelId,
@@ -1057,12 +1075,8 @@ export class ExternalThreadRuntime {
               cwd: record.cwd,
             });
             if (snapshot.ok) {
-              const aligned = await this.#repository.alignSnapshot(
-                record,
-                snapshot.value,
-                this.#failedTurns(record),
-                { preserveUpdatedAt: true },
-              );
+              const aligned = await project(record, snapshot.value, this.#failedTurns(record));
+              if (!aligned) return { kind: "unsupported" };
               return this.#buildColdRead(aligned, harnessId, snapshot.value);
             }
             if (snapshot.error.code !== "unsupported") {
@@ -1072,7 +1086,8 @@ export class ExternalThreadRuntime {
               };
             }
           }
-          if (!options?.allowEphemeralRestore) return { kind: "unsupported" };
+          if (options?.readOnlyProjection || !options?.allowEphemeralRestore)
+            return { kind: "unsupported" };
           if (!adapter) {
             return {
               kind: "error",

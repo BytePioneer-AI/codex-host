@@ -17,6 +17,9 @@ import {
   harnessModelRefFromKey,
   hostThreadIdSchema,
   REMOTE_PEER_HOST_ID_PREFIX,
+  RELATED_THREADS_FOLLOW_METHOD,
+  RELATED_THREADS_LIST_METHOD,
+  RELATED_THREADS_READ_METHOD,
   remotePeerColorSchema,
   remotePeerPromptParamsSchema,
   remoteQueueSnapshotSchema,
@@ -3726,6 +3729,20 @@ export class RemoteSessions {
 
   install(rpc: RpcRegistry, streams: StreamRegistry): void {
     rpc.routeSessions(async (method, args, next) => {
+      if (method === RELATED_THREADS_LIST_METHOD || method === RELATED_THREADS_READ_METHOD) {
+        const relReq = requestOf<{ hostId?: unknown; parentId?: unknown; childId?: unknown }>(args);
+        if (
+          (typeof relReq.hostId === "string" && relReq.hostId !== "local") ||
+          (typeof relReq.parentId === "string" && relReq.parentId.startsWith(PREFIX)) ||
+          (typeof relReq.childId === "string" && relReq.childId.startsWith(PREFIX))
+        ) {
+          throw new RpcError(
+            "related-thread/unsupported-host",
+            "Related thread viewing is currently supported only on the local execution Host.",
+          );
+        }
+        return next();
+      }
       if (method === "session/modelCatalog") {
         const catalogReq = requestOf<{
           hostId?: unknown;
@@ -3902,6 +3919,20 @@ export class RemoteSessions {
           },
         });
         return true;
+      }
+      if (endpoint === RELATED_THREADS_FOLLOW_METHOD) {
+        const relReq = requestOf<{ hostId?: unknown; parentId?: unknown; childId?: unknown }>(args);
+        if (
+          (typeof relReq.hostId === "string" && relReq.hostId !== "local") ||
+          (typeof relReq.parentId === "string" && relReq.parentId.startsWith(PREFIX)) ||
+          (typeof relReq.childId === "string" && relReq.childId.startsWith(PREFIX))
+        ) {
+          throw new RpcError(
+            "related-thread/unsupported-host",
+            "Related thread viewing is currently supported only on the local execution Host.",
+          );
+        }
+        return false;
       }
       const request = requestOf<{ address?: { sessionId?: string } }>(args);
       const id = request.address?.sessionId;

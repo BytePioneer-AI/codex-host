@@ -19,6 +19,7 @@ import {
   type JsonValue,
 } from "@codexhost/protocol-core";
 import {
+  RELATED_THREADS_HOST_READ_METHOD,
   THREAD_ARCHIVE_CONFIRM_METHOD,
   THREAD_HANDOFF_METHOD,
   THREAD_QUESTIONS_LIST_METHOD,
@@ -114,6 +115,7 @@ export interface DesktopThreadRoutingHost {
   inspectThread(request: JsonRpcRequest): Promise<void>;
   inspectThreadUsage(request: JsonRpcRequest): Promise<void>;
   listThreadOwnership(request: JsonRpcRequest): Promise<void>;
+  readRelatedThreadForHost(request: JsonRpcRequest): Promise<void>;
   confirmThreadArchived(request: JsonRpcRequest): Promise<void>;
   inspectThreadSteering(request: JsonRpcRequest): Promise<void>;
   handleSharedQuestionRequest(request: JsonRpcRequest): Promise<void>;
@@ -256,6 +258,10 @@ export class DesktopThreadRouting {
     }
     if (request.method === "codexhost/thread/ownership/list") {
       await this.#host.listThreadOwnership(request);
+      return true;
+    }
+    if (request.method === RELATED_THREADS_HOST_READ_METHOD) {
+      await this.#host.readRelatedThreadForHost(request);
       return true;
     }
     if (

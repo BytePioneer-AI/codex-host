@@ -73,6 +73,7 @@ import {
   HARNESS_ACCOUNTS_CHANGED_METHOD,
   PEER_WATCH_NUDGE_METHOD,
   PRODUCT_TELEMETRY_SIGNAL_METHOD,
+  RELATED_THREAD_IMAGE_PATH,
   REMOTE_PEERS_CHANGED_EVENT,
   REMOTE_PEER_FILE_PROXY_PATH,
   updateCheckResultSchema,
@@ -111,6 +112,7 @@ import { PushNotifier, type PushMessage } from "./push.ts";
 import { ChPushNotifications } from "./ch-push-notifications.ts";
 import { CLIENT_GLOBALS, CLIENT_PLUGINS, HMR_CLIENT_PLUGIN } from "./plugins.ts";
 import { ChSessions } from "./ch-sessions.ts";
+import { RelatedThreadsService } from "./related-threads.ts";
 import { WebHarnessDisplaySettings } from "./harness-display-settings.ts";
 import { WebHarnessPreferences } from "./harness-preferences.ts";
 import { createChHostClient } from "./ch-host-client.ts";
@@ -559,6 +561,14 @@ workspaces.register(
   ),
 );
 sessions.register(rpc, streams);
+const relatedThreads = new RelatedThreadsService({
+  host: chHost,
+  resolveAlias: (id) => sessions.resolveCanonicalId(id),
+  harnessName: (harnessId) => sessions.harnessDisplayName(harnessId),
+  isHostOnline: () => sessions.isHostOnline(),
+  webImages: images,
+});
+relatedThreads.register(rpc, streams);
 sessions.registerCommands(rpc);
 sessions.registerImport(rpc);
 let peerEpoch: string | undefined = chHost.realtime ? undefined : randomUUID();
@@ -1315,6 +1325,13 @@ const server = createWebServer((request, response) => {
     }
     if (
       (request.method === "GET" || request.method === "HEAD") &&
+      pathname === RELATED_THREAD_IMAGE_PATH
+    ) {
+      await relatedThreads.serveImage(request, response);
+      return;
+    }
+    if (
+      (request.method === "GET" || request.method === "HEAD") &&
       pathname === GROUP_ATTACHMENT_DOWNLOAD_PATH
     ) {
       await serveGroupAttachmentDownload(files, images, request, response, remoteGroupAttachments);
@@ -1561,6 +1578,7 @@ function shutdown(exitCode = 0): Promise<void> {
       await dsh?.close();
       await extensions.cleanup(true);
       pushNotifications?.close();
+      relatedThreads.close();
       await sessions.close();
       sharedWorkspaceSearchCache.close();
       remoteSessions.close();

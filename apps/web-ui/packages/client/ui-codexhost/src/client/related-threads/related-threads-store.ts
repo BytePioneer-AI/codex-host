@@ -1,0 +1,783 @@
+import type {
+  RelatedThreadBodyUnavailableReason,
+  RelatedThreadFollowFrame,
+  RelatedThreadKind,
+  RelatedThreadSummary,
+  RelatedThreadTarget,
+  RelatedThreadTurn,
+} from "@codexhost/shared-contracts";
+import { relatedThreadAddress } from "./related-threads-address.ts";
+import {
+  followRelatedThread,
+  listRelatedThreads,
+  readRelatedThread,
+  RelatedThreadsApiError,
+  type FollowRelatedThreadCallbacks,
+} from "./related-threads-api.ts";
+
+const LOCAL_HOST_ID = "local";
+const MAX_CACHED_CATALOGS = 64;
+const REMOTE_SESSION_PREFIX = "web-remote:";
+
+export interface ParentCatalogSnapshot {
+  readonly status: "idle" | "loading" | "ready" | "error";
+  readonly items: readonly RelatedThreadSummary[];
+  readonly nextCursor: string | null;
+  readonly epoch: string | null;
+  readonly loadingMore: boolean;
+  readonly error?: string;
+}
+
+export interface RelatedViewerSnapshot {
+  readonly target: RelatedThreadTarget;
+  readonly imageRetryGeneration: number;
+  readonly status: "loading" | "ready" | "reconnecting" | "unavailable" | "error";
+  readonly epoch: string | null;
+  readonly summary: RelatedThreadSummary | null;
+  readonly turns: readonly RelatedThreadTurn[];
+  readonly nextCursor: string | null;
+  readonly hasOlder: boolean;
+  readonly loadingOlder: boolean;
+  readonly liveSupported: boolean;
+  readonly bodyUnavailableReason?: RelatedThreadBodyUnavailableReason;
+  readonly errorCode?: string;
+  readonly errorMessage?: string;
+}
+
+export interface RelatedNoticeState {
+  readonly id: number;
+  readonly message: string;
+}
+
+export interface RelatedThreadsTransport {
+  readonly list: typeof listRelatedThreads;
+  readonly read: typeof readRelatedThread;
+  readonly follow: (
+    request: Parameters<typeof followRelatedThread>[0],
+    callbacks: FollowRelatedThreadCallbacks,
+  ) => () => void;
+}
+
+const DEFAULT_TRANSPORT: RelatedThreadsTransport = {
+  list: listRelatedThreads,
+  read: readRelatedThread,
+  follow: followRelatedThread,
+};
+
+const EMPTY_CATALOG: ParentCatalogSnapshot = {
+  status: "idle",
+  items: [],
+  nextCursor: null,
+  epoch: null,
+  loadingMore: false,
+};
+
+function catalogKey(parentId: string, kind: RelatedThreadKind): string {
+  return `${parentId}\0${kind}`;
+}
+
+function isEligibleLocalParent(parentId: string): boolean {
+  return (
+    Boolean(parentId) &&
+    !parentId.startsWith("draft-") &&
+    !parentId.startsWith(REMOTE_SESSION_PREFIX)
+  );
+}
+
+interface CatalogEntry {
+  snapshot: ParentCatalogSnapshot;
+  listeners: Set<() => void>;
+  requestToken: number;
+  abort?: AbortController;
+}
+
+interface ViewerEntry {
+  readonly address: string;
+  readonly target: RelatedThreadTarget;
+  snapshot: RelatedViewerSnapshot;
+  epoch: string | null;
+  loadedTurns: readonly RelatedThreadTurn[];
+  olderCursor: string | null;
+  hasOlder: boolean;
+  loadOlderToken: number;
+  refreshing: boolean;
+  listeners: Set<() => void>;
+  refCount: number;
+  stopStream?: () => void;
+  reconnectTimer?: ReturnType<typeof setTimeout>;
+  disposed: boolean;
+}
+
+export interface ReconciledSnapshotState {
+  readonly epoch: string | null;
+  readonly loadedTurns: readonly RelatedThreadTurn[];
+  readonly olderCursor: string | null;
+  readonly hasOlder: boolean;
+  readonly resetHistory: boolean;
+}
+
+/**
+ * Reconcile an incoming live snapshot frame with already-loaded contiguous turns:
+ * - Epoch change always discards old-epoch turns and invalidates cursors / in-flight older reads.
+ * - Same-epoch overlapping head windows preserve all older turns strictly before `frame.turns[0]`
+ *   (so e.g. loaded `1..20` + live `12..21` yields contiguous `1..21` with turn 11 intact).
+ * - Non-overlapping same-epoch gaps or history rewrites reset cleanly to the latest contiguous
+ *   head window with its fresh `nextCursor`/`hasOlder` so no silent gap or stale turns remain.
+ */
+export function reconcileViewerSnapshot(
+  prev: {
+    readonly epoch: string | null;
+    readonly loadedTurns: readonly RelatedThreadTurn[];
+    readonly olderCursor: string | null;
+    readonly hasOlder: boolean;
+  },
+  frame: Extract<RelatedThreadFollowFrame, { type: "snapshot" }>,
+): ReconciledSnapshotState {
+  const epochChanged = prev.epoch !== null && frame.epoch !== prev.epoch;
+  if (epochChanged || prev.loadedTurns.length === 0) {
+    return {
+      epoch: frame.epoch,
+      loadedTurns: frame.turns,
+      olderCursor: frame.nextCursor,
+      hasOlder: frame.hasOlder,
+      resetHistory: epochChanged,
+    };
+  }
+
+  if (frame.turns.length === 0) {
+    return {
+      epoch: frame.epoch,
+      loadedTurns: [],
+      olderCursor: null,
+      hasOlder: false,
+      resetHistory: true,
+    };
+  }
+
+  const firstIncomingId = frame.turns[0]!.id;
+  const overlapIdx = prev.loadedTurns.findIndex((turn) => turn.id === firstIncomingId);
+  if (overlapIdx < 0) {
+    // Disjoint window (burst exceeding one page or history rewrite/rollback): reset to contiguous head.
+    return {
+      epoch: frame.epoch,
+      loadedTurns: frame.turns,
+      olderCursor: frame.nextCursor,
+      hasOlder: frame.hasOlder,
+      resetHistory: true,
+    };
+  }
+
+  const prefix = prev.loadedTurns.slice(0, overlapIdx);
+  const incomingIds = new Set(frame.turns.map((turn) => turn.id));
+  if (prefix.some((turn) => incomingIds.has(turn.id))) {
+    // Reordered / rewritten turn sequence: reset cleanly to the authoritative head window.
+    return {
+      epoch: frame.epoch,
+      loadedTurns: frame.turns,
+      olderCursor: frame.nextCursor,
+      hasOlder: frame.hasOlder,
+      resetHistory: true,
+    };
+  }
+
+  return {
+    epoch: frame.epoch,
+    loadedTurns: [...prefix, ...frame.turns],
+    olderCursor: prev.olderCursor,
+    hasOlder: prev.hasOlder,
+    resetHistory: false,
+  };
+}
+
+/**
+ * Private client store for parent-scoped subagents & persistent Side Chats.
+ * Never writes into global `sessions.list` or global `subagentCatalog`.
+ */
+export class RelatedThreadsStore {
+  private readonly transport: RelatedThreadsTransport;
+  private readonly catalogs = new Map<string, CatalogEntry>();
+  private readonly viewers = new Map<string, ViewerEntry>();
+  private readonly knownSummaries = new Map<string, RelatedThreadSummary>();
+  private readonly summaryListeners = new Set<() => void>();
+  private readonly noticeListeners = new Set<() => void>();
+  private notice: RelatedNoticeState | null = null;
+  private noticeSeq = 0;
+  private noticeTimer?: ReturnType<typeof setTimeout>;
+  private disposed = false;
+
+  constructor(transport: RelatedThreadsTransport = DEFAULT_TRANSPORT) {
+    this.transport = transport;
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    if (this.noticeTimer) clearTimeout(this.noticeTimer);
+    this.notice = null;
+    this.noticeListeners.clear();
+    for (const entry of this.catalogs.values()) {
+      entry.abort?.abort();
+      entry.listeners.clear();
+    }
+    this.catalogs.clear();
+    for (const viewer of this.viewers.values()) {
+      viewer.disposed = true;
+      if (viewer.reconnectTimer) clearTimeout(viewer.reconnectTimer);
+      viewer.stopStream?.();
+      viewer.listeners.clear();
+    }
+    this.viewers.clear();
+    this.knownSummaries.clear();
+    this.summaryListeners.clear();
+  }
+
+  getNoticeSnapshot(): RelatedNoticeState | null {
+    return this.notice;
+  }
+
+  subscribeNotice(listener: () => void): () => void {
+    this.noticeListeners.add(listener);
+    return () => {
+      this.noticeListeners.delete(listener);
+    };
+  }
+
+  showNotice(message: string, durationMs = 5_000): void {
+    if (this.disposed) return;
+    if (this.noticeTimer) clearTimeout(this.noticeTimer);
+    this.notice = { id: ++this.noticeSeq, message };
+    for (const listener of this.noticeListeners) listener();
+    this.noticeTimer = setTimeout(() => {
+      this.dismissNotice();
+    }, durationMs);
+  }
+
+  dismissNotice(): void {
+    if (this.noticeTimer) {
+      clearTimeout(this.noticeTimer);
+      delete this.noticeTimer;
+    }
+    if (this.notice === null) return;
+    this.notice = null;
+    for (const listener of this.noticeListeners) listener();
+  }
+
+  /** Refresh subscribed catalogs and restart live viewer streams after Host reconnects. */
+  handleReconnect(): void {
+    if (this.disposed) return;
+    for (const [key, entry] of this.catalogs) {
+      if (entry.listeners.size === 0) {
+        entry.abort?.abort();
+        this.catalogs.delete(key);
+        continue;
+      }
+      const sep = key.indexOf("\0");
+      if (sep <= 0) continue;
+      const parentId = key.slice(0, sep);
+      const kind = key.slice(sep + 1) as RelatedThreadKind;
+      void this.fetchCatalogPage(parentId, kind, null, false);
+    }
+    for (const viewer of this.viewers.values()) {
+      if (viewer.disposed || viewer.refCount <= 0) continue;
+      viewer.loadOlderToken += 1;
+      if (viewer.snapshot.loadingOlder) {
+        viewer.snapshot = { ...viewer.snapshot, loadingOlder: false };
+        this.emitViewer(viewer);
+      }
+      this.startViewerStream(viewer);
+    }
+  }
+
+  private pruneCatalogs(): void {
+    if (this.catalogs.size <= MAX_CACHED_CATALOGS) return;
+    for (const [key, entry] of this.catalogs) {
+      if (entry.listeners.size === 0) {
+        entry.abort?.abort();
+        this.catalogs.delete(key);
+        if (this.catalogs.size <= MAX_CACHED_CATALOGS) break;
+      }
+    }
+  }
+
+  private entryForCatalog(parentId: string, kind: RelatedThreadKind): CatalogEntry {
+    const key = catalogKey(parentId, kind);
+    let entry = this.catalogs.get(key);
+    if (!entry) {
+      entry = {
+        snapshot: EMPTY_CATALOG,
+        listeners: new Set(),
+        requestToken: 0,
+      };
+      this.catalogs.set(key, entry);
+      this.pruneCatalogs();
+    }
+    return entry;
+  }
+
+  private emitCatalog(entry: CatalogEntry): void {
+    for (const listener of entry.listeners) listener();
+  }
+
+  private rememberSummary(summary: RelatedThreadSummary): void {
+    const address = relatedThreadAddress({
+      hostId: summary.hostId,
+      parentId: summary.parentId,
+      childId: summary.childId,
+      kind: summary.kind,
+    });
+    this.knownSummaries.set(address, summary);
+    const catalog = this.catalogs.get(catalogKey(summary.parentId, summary.kind));
+    if (catalog) {
+      const idx = catalog.snapshot.items.findIndex((item) => item.childId === summary.childId);
+      if (idx >= 0) {
+        const prev = catalog.snapshot.items[idx]!;
+        if (prev.status !== summary.status || prev.title !== summary.title) {
+          const nextItems = [...catalog.snapshot.items];
+          nextItems[idx] = summary;
+          catalog.snapshot = { ...catalog.snapshot, items: nextItems };
+          this.emitCatalog(catalog);
+        }
+      }
+    }
+    for (const listener of this.summaryListeners) listener();
+  }
+
+  getKnownSummary(address: string): RelatedThreadSummary | undefined {
+    return this.knownSummaries.get(address);
+  }
+
+  subscribeKnownSummaries(listener: () => void): () => void {
+    this.summaryListeners.add(listener);
+    return () => {
+      this.summaryListeners.delete(listener);
+    };
+  }
+
+  getCatalogSnapshot(parentId: string, kind: RelatedThreadKind): ParentCatalogSnapshot {
+    if (!isEligibleLocalParent(parentId)) return EMPTY_CATALOG;
+    return this.catalogs.get(catalogKey(parentId, kind))?.snapshot ?? EMPTY_CATALOG;
+  }
+
+  subscribeCatalog(parentId: string, kind: RelatedThreadKind, listener: () => void): () => void {
+    if (!isEligibleLocalParent(parentId)) return () => {};
+    const entry = this.entryForCatalog(parentId, kind);
+    entry.listeners.add(listener);
+    return () => {
+      entry.listeners.delete(listener);
+    };
+  }
+
+  findVerifiedChild(
+    parentId: string,
+    kind: RelatedThreadKind,
+    childId: string,
+  ): RelatedThreadSummary | undefined {
+    const snap = this.getCatalogSnapshot(parentId, kind);
+    const fromCatalog = snap.items.find((item) => item.childId === childId);
+    if (fromCatalog) return fromCatalog;
+    return this.knownSummaries.get(
+      relatedThreadAddress({ hostId: LOCAL_HOST_ID, parentId, childId, kind }),
+    );
+  }
+
+  ensureLoaded(parentId: string, kind: RelatedThreadKind): void {
+    if (this.disposed || !isEligibleLocalParent(parentId)) return;
+    const entry = this.entryForCatalog(parentId, kind);
+    if (entry.snapshot.status !== "idle") return;
+    void this.fetchCatalogPage(parentId, kind, null, false);
+  }
+
+  refreshCatalog(parentId: string, kind?: RelatedThreadKind): void {
+    if (this.disposed || !isEligibleLocalParent(parentId)) return;
+    const kinds: RelatedThreadKind[] = kind ? [kind] : ["subagent", "sidechat"];
+    for (const k of kinds) {
+      void this.fetchCatalogPage(parentId, k, null, false);
+    }
+  }
+
+  loadMoreCatalog(parentId: string, kind: RelatedThreadKind): void {
+    if (this.disposed || !isEligibleLocalParent(parentId)) return;
+    const entry = this.catalogs.get(catalogKey(parentId, kind));
+    if (!entry || entry.snapshot.loadingMore || !entry.snapshot.nextCursor) return;
+    void this.fetchCatalogPage(parentId, kind, entry.snapshot.nextCursor, true);
+  }
+
+  private async fetchCatalogPage(
+    parentId: string,
+    kind: RelatedThreadKind,
+    cursor: string | null,
+    append: boolean,
+  ): Promise<void> {
+    const entry = this.entryForCatalog(parentId, kind);
+    const token = ++entry.requestToken;
+    entry.abort?.abort();
+    const controller = new AbortController();
+    entry.abort = controller;
+
+    entry.snapshot = append
+      ? { ...entry.snapshot, loadingMore: true }
+      : {
+          ...entry.snapshot,
+          status: entry.snapshot.items.length > 0 ? "ready" : "loading",
+          loadingMore: false,
+          error: undefined,
+        };
+    this.emitCatalog(entry);
+
+    try {
+      const response = await this.transport.list(
+        {
+          hostId: LOCAL_HOST_ID,
+          parentId,
+          kind,
+          ...(cursor ? { cursor } : {}),
+        },
+        controller.signal,
+      );
+      if (this.disposed || entry.requestToken !== token) return;
+      for (const item of response.items) this.rememberSummary(item);
+      const merged =
+        append && entry.snapshot.epoch === response.epoch
+          ? [
+              ...entry.snapshot.items,
+              ...response.items.filter(
+                (item) => !entry.snapshot.items.some((prev) => prev.childId === item.childId),
+              ),
+            ]
+          : response.items;
+      entry.snapshot = {
+        status: "ready",
+        items: merged,
+        nextCursor: response.nextCursor,
+        epoch: response.epoch,
+        loadingMore: false,
+      };
+      this.emitCatalog(entry);
+    } catch (error) {
+      if (this.disposed || entry.requestToken !== token || controller.signal.aborted) return;
+      entry.snapshot = {
+        ...entry.snapshot,
+        status: entry.snapshot.items.length > 0 ? "ready" : "error",
+        loadingMore: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+      this.emitCatalog(entry);
+    }
+  }
+
+  async verifyReceiverOnDemand(
+    parentId: string,
+    childId: string,
+  ): Promise<RelatedThreadSummary | null> {
+    const cached = this.findVerifiedChild(parentId, "subagent", childId);
+    if (cached) return cached;
+    if (!isEligibleLocalParent(parentId) || !childId || childId === parentId) return null;
+    try {
+      const res = await this.transport.read({
+        hostId: LOCAL_HOST_ID,
+        parentId,
+        childId,
+        kind: "subagent",
+        limit: 1,
+      });
+      this.rememberSummary(res.summary);
+      return res.summary;
+    } catch {
+      return null;
+    }
+  }
+
+  getViewerSnapshot(target: RelatedThreadTarget): RelatedViewerSnapshot {
+    const address = relatedThreadAddress(target);
+    const existing = this.viewers.get(address);
+    if (existing) return existing.snapshot;
+    return {
+      target,
+      imageRetryGeneration: 0,
+      status: "loading",
+      epoch: null,
+      summary: this.knownSummaries.get(address) ?? null,
+      turns: [],
+      nextCursor: null,
+      hasOlder: false,
+      loadingOlder: false,
+      liveSupported: false,
+    };
+  }
+
+  subscribeViewer(target: RelatedThreadTarget, listener: () => void): () => void {
+    const address = relatedThreadAddress(target);
+    let entry = this.viewers.get(address);
+    if (!entry) {
+      entry = {
+        address,
+        target,
+        snapshot: this.getViewerSnapshot(target),
+        epoch: null,
+        loadedTurns: [],
+        olderCursor: null,
+        hasOlder: false,
+        loadOlderToken: 0,
+        refreshing: false,
+        listeners: new Set(),
+        refCount: 0,
+        disposed: false,
+      };
+      this.viewers.set(address, entry);
+    }
+    entry.listeners.add(listener);
+    entry.refCount += 1;
+    if (entry.refCount === 1) {
+      this.startViewerStream(entry);
+    }
+    return () => {
+      const current = this.viewers.get(address);
+      if (!current) return;
+      current.listeners.delete(listener);
+      current.refCount = Math.max(0, current.refCount - 1);
+      if (current.refCount === 0) {
+        current.disposed = true;
+        current.loadOlderToken += 1;
+        if (current.reconnectTimer) clearTimeout(current.reconnectTimer);
+        current.stopStream?.();
+        this.viewers.delete(address);
+      }
+    };
+  }
+
+  private emitViewer(entry: ViewerEntry): void {
+    for (const listener of entry.listeners) listener();
+  }
+
+  private startViewerStream(entry: ViewerEntry): void {
+    if (this.disposed || entry.disposed) return;
+    entry.stopStream?.();
+    if (entry.reconnectTimer) {
+      clearTimeout(entry.reconnectTimer);
+      delete entry.reconnectTimer;
+    }
+
+    const scheduleReconnect = () => {
+      if (this.disposed || entry.disposed || entry.refCount === 0) return;
+      if (entry.reconnectTimer) return;
+      entry.reconnectTimer = setTimeout(() => {
+        delete entry.reconnectTimer;
+        if (!this.disposed && !entry.disposed && entry.refCount > 0) {
+          this.startViewerStream(entry);
+        }
+      }, 2_000);
+    };
+
+    entry.stopStream = this.transport.follow(
+      {
+        hostId: entry.target.hostId,
+        parentId: entry.target.parentId,
+        childId: entry.target.childId,
+        kind: entry.target.kind,
+      },
+      {
+        onFrame: (frame: RelatedThreadFollowFrame) => {
+          if (this.disposed || entry.disposed) return;
+          if (frame.type === "snapshot") {
+            this.rememberSummary(frame.summary);
+            const reconciled = reconcileViewerSnapshot(
+              {
+                epoch: entry.epoch,
+                loadedTurns: entry.loadedTurns,
+                olderCursor: entry.olderCursor,
+                hasOlder: entry.hasOlder,
+              },
+              frame,
+            );
+            if (reconciled.resetHistory) {
+              entry.loadOlderToken += 1;
+            }
+            entry.epoch = reconciled.epoch;
+            entry.loadedTurns = reconciled.loadedTurns;
+            entry.olderCursor = reconciled.olderCursor;
+            entry.hasOlder = reconciled.hasOlder;
+            entry.snapshot = {
+              target: entry.target,
+              imageRetryGeneration: entry.snapshot.imageRetryGeneration,
+              status: "ready",
+              epoch: reconciled.epoch,
+              summary: frame.summary,
+              turns: reconciled.loadedTurns,
+              nextCursor: reconciled.olderCursor,
+              hasOlder: reconciled.hasOlder,
+              loadingOlder: reconciled.resetHistory ? false : entry.snapshot.loadingOlder,
+              liveSupported: frame.liveSupported,
+              ...(frame.bodyUnavailableReason
+                ? { bodyUnavailableReason: frame.bodyUnavailableReason }
+                : {}),
+            };
+            this.emitViewer(entry);
+          } else if (frame.type === "status") {
+            entry.snapshot = {
+              ...entry.snapshot,
+              status: frame.state === "online" ? "ready" : frame.state,
+              ...(frame.reason ? { errorMessage: frame.reason } : {}),
+            };
+            this.emitViewer(entry);
+            if (frame.state === "reconnecting") scheduleReconnect();
+          } else if (frame.type === "unavailable") {
+            entry.loadOlderToken += 1;
+            entry.loadedTurns = [];
+            entry.olderCursor = null;
+            entry.hasOlder = false;
+            entry.snapshot = {
+              ...entry.snapshot,
+              status: "unavailable",
+              turns: [],
+              nextCursor: null,
+              hasOlder: false,
+              loadingOlder: false,
+              errorCode: frame.code,
+              errorMessage: frame.message,
+            };
+            this.emitViewer(entry);
+          }
+        },
+        onError: (code, message) => {
+          if (this.disposed || entry.disposed) return;
+          const isPermanent =
+            code.startsWith("related-thread/") &&
+            code !== "related-thread/stale-epoch" &&
+            code !== "related-thread/stream-unavailable";
+          if (isPermanent) {
+            entry.loadOlderToken += 1;
+            entry.loadedTurns = [];
+            entry.olderCursor = null;
+            entry.hasOlder = false;
+          }
+          entry.snapshot = {
+            ...entry.snapshot,
+            status: isPermanent ? "unavailable" : "error",
+            ...(isPermanent
+              ? { turns: [], nextCursor: null, hasOlder: false, loadingOlder: false }
+              : {}),
+            errorCode: code,
+            errorMessage: message,
+          };
+          this.emitViewer(entry);
+          if (!isPermanent) scheduleReconnect();
+        },
+      },
+    );
+  }
+
+  async refreshViewer(target: RelatedThreadTarget): Promise<void> {
+    const address = relatedThreadAddress(target);
+    const entry = this.viewers.get(address);
+    if (!entry || entry.disposed || entry.refreshing) return;
+    entry.refreshing = true;
+    const reqToken = ++entry.loadOlderToken;
+    try {
+      const res = await this.transport.read({
+        hostId: target.hostId,
+        parentId: target.parentId,
+        childId: target.childId,
+        kind: target.kind,
+      });
+      if (this.disposed || entry.disposed || entry.loadOlderToken !== reqToken) return;
+      this.rememberSummary(res.summary);
+      entry.epoch = res.epoch;
+      entry.loadedTurns = res.turns;
+      entry.olderCursor = res.nextCursor;
+      entry.hasOlder = res.hasOlder;
+      entry.snapshot = {
+        target,
+        // Publish the retry with the refreshed URLs, never before the read completes.
+        imageRetryGeneration: entry.snapshot.imageRetryGeneration + 1,
+        status: "ready",
+        epoch: res.epoch,
+        summary: res.summary,
+        turns: res.turns,
+        nextCursor: res.nextCursor,
+        hasOlder: res.hasOlder,
+        loadingOlder: false,
+        liveSupported: res.liveSupported,
+        ...(res.bodyUnavailableReason ? { bodyUnavailableReason: res.bodyUnavailableReason } : {}),
+      };
+      this.emitViewer(entry);
+    } catch (error) {
+      if (this.disposed || entry.disposed || entry.loadOlderToken !== reqToken) return;
+      const code =
+        error instanceof RelatedThreadsApiError ? error.code : "related-thread/unavailable";
+      entry.loadedTurns = [];
+      entry.olderCursor = null;
+      entry.hasOlder = false;
+      entry.snapshot = {
+        ...entry.snapshot,
+        status: "unavailable",
+        turns: [],
+        nextCursor: null,
+        hasOlder: false,
+        loadingOlder: false,
+        errorCode: code,
+        errorMessage: error instanceof Error ? error.message : String(error),
+      };
+      this.emitViewer(entry);
+    } finally {
+      entry.refreshing = false;
+    }
+  }
+
+  async loadOlderTurns(target: RelatedThreadTarget): Promise<void> {
+    const address = relatedThreadAddress(target);
+    const entry = this.viewers.get(address);
+    if (!entry || entry.disposed || entry.snapshot.loadingOlder || !entry.olderCursor) {
+      return;
+    }
+    const cursor = entry.olderCursor;
+    const reqToken = ++entry.loadOlderToken;
+    const reqEpoch = entry.epoch;
+    entry.snapshot = { ...entry.snapshot, loadingOlder: true };
+    this.emitViewer(entry);
+    try {
+      const res = await this.transport.read({
+        hostId: target.hostId,
+        parentId: target.parentId,
+        childId: target.childId,
+        kind: target.kind,
+        cursor,
+      });
+      if (
+        this.disposed ||
+        entry.disposed ||
+        entry.loadOlderToken !== reqToken ||
+        entry.epoch !== reqEpoch ||
+        res.epoch !== reqEpoch
+      ) {
+        return;
+      }
+      const existingIds = new Set(entry.loadedTurns.map((turn) => turn.id));
+      const older = res.turns.filter((turn) => !existingIds.has(turn.id));
+      entry.loadedTurns = [...older, ...entry.loadedTurns];
+      entry.olderCursor = res.nextCursor;
+      entry.hasOlder = res.hasOlder;
+      entry.snapshot = {
+        ...entry.snapshot,
+        turns: entry.loadedTurns,
+        nextCursor: res.nextCursor,
+        hasOlder: res.hasOlder,
+        loadingOlder: false,
+      };
+      this.emitViewer(entry);
+    } catch (error) {
+      if (
+        this.disposed ||
+        entry.disposed ||
+        entry.loadOlderToken !== reqToken ||
+        entry.epoch !== reqEpoch
+      ) {
+        return;
+      }
+      entry.snapshot = {
+        ...entry.snapshot,
+        loadingOlder: false,
+        errorMessage: error instanceof Error ? error.message : String(error),
+      };
+      this.emitViewer(entry);
+    }
+  }
+}

@@ -90,7 +90,16 @@ describe("ExternalThreadRepository", () => {
         turnMappings: [mapping("first", "native-first")],
       });
       expect((await repository.list())[0]).not.toHaveProperty("preview");
-      const snapshot: HostThreadSnapshot = { turns: [snapshotTurn("native-first")] };
+      const snapshot: HostThreadSnapshot = {
+        turns: [{ ...snapshotTurn("native-first"), startedAtMs: 1_000, completedAtMs: 2_000 }],
+      };
+      const viewer = await repository.projectStoredSnapshot(old, snapshot);
+      expect(viewer?.turns[0]).toMatchObject({ id: "first", startedAt: 1, completedAt: 2 });
+      expect(await repository.projectStoredSnapshot(old, snapshot)).toEqual(viewer);
+      expect(
+        await repository.projectStoredSnapshot(old, { turns: [snapshotTurn("new-turn")] }),
+      ).toBeNull();
+      expect(await repository.find(hostThreadId)).toEqual(old);
       const aligned = await repository.alignSnapshot(old, snapshot);
       expect(aligned.record).toMatchObject({
         preview: "prompt native-first",
@@ -100,6 +109,8 @@ describe("ExternalThreadRepository", () => {
       expect((await repository.alignSnapshot(aligned.record, snapshot)).record).toEqual(
         aligned.record,
       );
+      // An independently aligned record is newer: never project an old revision into this viewer.
+      expect(await repository.projectStoredSnapshot(old, snapshot)).toBeNull();
       const rolledBack = await repository.commitLastTurnRollback(
         aligned.record,
         { ...nativeSessionRef, nativeSessionId: "after-rollback" },
@@ -214,8 +225,12 @@ describe("ExternalThreadRepository", () => {
       ephemeral: false,
       historyMode: "paginated",
     });
-    const parent = await store.commitReady({ hostThreadId, nativeSessionRef });
     const turn = snapshotTurn("spawn-turn");
+    const parent = await store.commitReady({
+      hostThreadId,
+      nativeSessionRef,
+      turnMappings: [mapping("spawn-host-turn", "spawn-turn")],
+    });
     turn.items = [
       {
         item: {
@@ -238,6 +253,8 @@ describe("ExternalThreadRepository", () => {
       },
     ];
     const snapshot = { turns: [turn] };
+    expect(await repository.projectStoredSnapshot(parent, snapshot)).toBeNull();
+    expect(await repository.list()).toEqual([parent]);
     const first = await repository.alignSnapshot(parent, snapshot);
     const child = (await repository.list()).find((entry) => entry.subagent);
     expect(child).toMatchObject({
@@ -263,6 +280,8 @@ describe("ExternalThreadRepository", () => {
       if (!restored) throw new Error("Missing parent");
       const again = await reopened.alignSnapshot(restored, snapshot);
       expect(again.turns).toEqual(first.turns);
+      const known = await reopened.projectStoredSnapshot(again.record, snapshot);
+      expect(known?.turns).toEqual(first.turns);
       expect((await reopened.list()).filter((entry) => entry.subagent)).toHaveLength(1);
     } finally {
       await reopened.close();

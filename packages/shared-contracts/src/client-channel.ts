@@ -1,5 +1,6 @@
 import { jsonObjectSchema } from "./json-value.js";
 import { z } from "zod";
+import { RELATED_THREADS_HOST_READ_METHOD } from "./related-threads.js";
 import { harnessModelRefSchema, harnessThinkingOptionIdSchema } from "./harness-models.js";
 import { harnessPermissionModeIdSchema } from "./harness-permission-modes.js";
 import { harnessIdSchema } from "./ids.js";
@@ -211,6 +212,7 @@ export const CLIENT_CHANNEL_METHODS = [
   "codexhost/thread/inspect",
   "codexhost/thread/usage/inspect",
   "codexhost/thread/ownership/list",
+  RELATED_THREADS_HOST_READ_METHOD,
   "codexhost/thread/model/select",
   "codexhost/thread/thinking/select",
   "codexhost/thread/permission-mode/select",

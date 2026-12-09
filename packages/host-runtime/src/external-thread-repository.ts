@@ -41,6 +41,7 @@ import {
 import { firstUserMessagePreview } from "./external-thread-preview.js";
 import {
   materializeExternalSubagent,
+  projectExistingExternalSnapshot,
   projectExternalSnapshot,
 } from "./external-subagent-threads.js";
 import { ownTurns } from "./external-thread-side-chat.js";
@@ -699,6 +700,47 @@ export class ExternalThreadRepository {
     return current.hostThreadId;
   }
 
+  /** Viewer-only. Don’t infer an inherited boundary from a reordered, shortened or unreconciled
+   * snapshot, invent IDs, or backfill timings, previews or child records. */
+  async projectStoredSnapshot(
+    record: StoredThreadRecordV1,
+    snapshot: HostThreadSnapshot,
+  ): Promise<AlignedExternalSnapshot | null> {
+    const ref = record.nativeSessionRef;
+    const mappings = record.turnMappings;
+    if (
+      !ref ||
+      record.state !== "ready" ||
+      mappings.length !== snapshot.turns.length ||
+      (!record.subagent && mappings.some(hasDisplacedAntigravityTurn))
+    )
+      return null;
+    const hostIds = new Set<HostTurnId>();
+    const nativeKeys = new Set<string>();
+    for (const [index, turn] of snapshot.turns.entries()) {
+      const mapped = mappings[index]!;
+      const key = nativeTurnKey(turn.nativeTurnRef);
+      if (
+        turn.nativeTurnRef.harnessId !== record.harnessId ||
+        turn.nativeTurnRef.nativeSessionId !== ref.nativeSessionId ||
+        (turn.checkpoint &&
+          (turn.checkpoint.harnessId !== record.harnessId ||
+            turn.checkpoint.nativeSessionId !== ref.nativeSessionId)) ||
+        !sameNativeTurnRef(turn.nativeTurnRef, mapped.nativeTurnRef) ||
+        !sameNativeCheckpointRef(turn.checkpoint, mapped.nativeCheckpointRef) ||
+        hostIds.has(mapped.hostTurnId) ||
+        nativeKeys.has(key)
+      )
+        return null;
+      hostIds.add(mapped.hostTurnId);
+      nativeKeys.add(key);
+    }
+    const projection = await projectExistingExternalSnapshot(this.store, record, snapshot);
+    if (!projection || (await this.find(record.hostThreadId))?.revision !== record.revision)
+      return null;
+    return { record, ...projection };
+  }
+
   async alignSnapshot(
     record: StoredThreadRecordV1,
     snapshot: HostThreadSnapshot,
@@ -914,6 +956,7 @@ export function externalThreadValue(input: {
     sessionId: input.sessionId,
     path: null,
     cwd: record.cwd,
+    archived: record.archived ?? false,
     source: record.subagent
       ? {
           subAgent: {

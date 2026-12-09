@@ -36,7 +36,11 @@ export function versionManagerBinaryDirectories(context: VersionManagerContext):
     const localAppData = value("LOCALAPPDATA") ?? pathFlavor.join(home, "AppData", "Local");
     // nvm-windows keeps global npm shims directly inside each version directory.
     versioned(pathFlavor.join(appData, "nvm"));
-    versioned(value("FNM_DIR") ?? pathFlavor.join(appData, "fnm", "node-versions"), "installation");
+    // FNM_DIR is fnm's root, as on POSIX below; the versions are in its node-versions folder.
+    versioned(
+      pathFlavor.join(value("FNM_DIR") ?? pathFlavor.join(appData, "fnm"), "node-versions"),
+      "installation",
+    );
     directories.push(pathFlavor.join(localAppData, "Volta", "bin"));
     directories.push(pathFlavor.join(home, ".bun", "bin"));
     const pnpmHome = value("PNPM_HOME");

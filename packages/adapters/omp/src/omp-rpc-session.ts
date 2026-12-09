@@ -347,13 +347,16 @@ function fastMetadata(
   };
 }
 
-function parseModelThinkingEfforts(model: unknown): HarnessThinkingOptionId[] | null {
+function parseModelThinkingOptions(model: unknown): HarnessThinkingOptionId[] | null {
   const thinking = isRecord(model) && isRecord(model.thinking) ? model.thinking : null;
   if (!thinking || !Array.isArray(thinking.efforts)) return null;
-  return thinking.efforts.flatMap((level) => {
+  // OMP prepends Off to the advertised efforts in get_available_thinking_levels.
+  const options = new Set([harnessThinkingOptionIdSchema.parse("off")]);
+  for (const level of thinking.efforts) {
     const parsed = harnessThinkingOptionIdSchema.safeParse(level);
-    return parsed.success ? [parsed.data] : [];
-  });
+    if (parsed.success) options.add(parsed.data);
+  }
+  return [...options];
 }
 
 function parseSessionState(response: Record<string, unknown>, key: string): OmpSessionState {
@@ -369,7 +372,7 @@ function parseSessionState(response: Record<string, unknown>, key: string): OmpS
   if (thinkingLevel !== null && !thinkingLevel.success) {
     throw new OmpRpcFaultError("protocolError", "Omp RPC state has an invalid Thinking level");
   }
-  const availableThinkingLevels = parseModelThinkingEfforts(data.model);
+  const availableThinkingLevels = parseModelThinkingOptions(data.model);
   const metadata = isRecord(data.model) ? fastMetadata(data.model) : {};
   const file = typeof data.sessionFile === "string" ? data.sessionFile : null;
   const eligible = model && supportsOmpChatGptFast({ ...model, ...metadata });
@@ -428,7 +431,7 @@ function parseAvailableModels(response: Record<string, unknown>): OmpNativeModel
         "Omp RPC catalog contains a Model without reasoning capability",
       );
     }
-    const supportedThinkingOptionIds = model.reasoning ? parseModelThinkingEfforts(model) : null;
+    const supportedThinkingOptionIds = model.reasoning ? parseModelThinkingOptions(model) : null;
     return {
       ...parsed,
       reasoning: model.reasoning,

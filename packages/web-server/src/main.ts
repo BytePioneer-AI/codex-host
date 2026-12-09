@@ -68,7 +68,7 @@ import {
   networkAccessUrls,
   reachableNetworkUrls,
 } from "./network-urls.ts";
-import { tailscaleServeState, tailscaleState } from "./tailscale-serve.ts";
+import { tailscaleAddresses, tailscaleServeState, tailscaleStatus } from "./tailscale-serve.ts";
 import {
   HARNESS_ACCOUNTS_CHANGED_METHOD,
   PEER_WATCH_NUDGE_METHOD,
@@ -328,6 +328,15 @@ const trustedProxies = background
 const publicUrls: WebNetworkAccessUrl[] =
   publicUrl === undefined ? [] : [{ kind: "public", url: publicAccessUrl(publicUrl) }];
 const trust = new RequestTrust(trustedProxies, { internetPeers: publicUrl !== undefined });
+// Peers in 100.64.0.0/10 are admitted only over this computer's own Tailscale addresses; keep them
+// current even when no page asks. A loopback-only listener never sees such peers.
+if (!isLoopbackHost(values.host)) {
+  const refreshTailscaleAddresses = async (): Promise<void> => {
+    trust.tailscaleAddresses = new Set(await tailscaleAddresses());
+  };
+  void refreshTailscaleAddresses();
+  setInterval(() => void refreshTailscaleAddresses(), 30_000).unref();
+}
 const accessTokens =
   values["no-auth"] === true
     ? undefined
@@ -790,8 +799,9 @@ const webTelemetry = new WebProductTelemetry({
 });
 async function readNetworkAccess() {
   const host = values.host as string;
-  const tailscale = await tailscaleState(listeningPort);
+  const { state: tailscale, addresses } = await tailscaleStatus(listeningPort);
   trust.trustLoopback = tailscale.status === "serving";
+  trust.tailscaleAddresses = new Set(addresses);
   const serve: WebNetworkAccessUrl[] = [];
   if (tailscale.status === "serving") {
     serve.push({
@@ -808,9 +818,18 @@ async function readNetworkAccess() {
         ? [{ kind: "relay" as const, url: relay.state.url }]
         : []),
       ...serve,
-      ...networkAccessUrls(host, listeningPort),
+      ...networkAccessUrls(host, listeningPort, undefined, trust.tailscaleAddresses),
     ],
-    ...(background ? { directCandidates: networkAccessUrls("0.0.0.0", listeningPort) } : {}),
+    ...(background
+      ? {
+          directCandidates: networkAccessUrls(
+            "0.0.0.0",
+            listeningPort,
+            undefined,
+            trust.tailscaleAddresses,
+          ),
+        }
+      : {}),
   };
 }
 registerAccessTokenRpc(rpc, accessTokens, {
@@ -1520,7 +1539,10 @@ server.listen(Number(values.port), values.host, async () => {
   const urls = reachableNetworkUrls(
     accessTokens !== undefined && local
       ? (await readNetworkAccess()).networkUrls
-      : [...publicUrls, ...networkAccessUrls(host, port)],
+      : [
+          ...publicUrls,
+          ...networkAccessUrls(host, port, undefined, new Set(await tailscaleAddresses())),
+        ],
   );
   if (accessTokens !== undefined && local) {
     setInterval(async () => {

@@ -8,7 +8,7 @@
 import { isIP, type Socket } from "node:net";
 import type { IncomingMessage } from "node:http";
 
-import { isLocalNetworkAddress } from "./network-urls.ts";
+import { isLocalNetworkAddress, isSharedAddressSpace } from "./network-urls.ts";
 
 /** Shown to a browser on the public internet that reached a server not opened to it. */
 export const INTERNET_PEER_REFUSED = [
@@ -73,6 +73,8 @@ export function isLocalConnection(request: IncomingMessage): boolean {
 export class RequestTrust {
   private readonly proxies: ReadonlySet<string>;
   trustLoopback = false;
+  /** This computer's own Tailscale addresses, as Tailscale last reported them. */
+  tailscaleAddresses: ReadonlySet<string> = new Set();
   readonly relaySockets = new WeakMap<
     Socket,
     {
@@ -143,7 +145,13 @@ export class RequestTrust {
     // An unknown peer address fails closed. The relay, the only in-process handoff, is admitted
     // above because it registers its sockets before handing them over.
     const address = normalizedAddress(request.socket.remoteAddress);
-    return this.proxies.has(address) || isLocalNetworkAddress(address);
+    if (this.proxies.has(address) || isLocalNetworkAddress(address)) return true;
+    // 100.64.0.0/10 is shared with carrier-grade NAT: a peer there is a Tailscale peer only when it
+    // reached one of this computer's own Tailscale addresses.
+    return (
+      isSharedAddressSpace(address) &&
+      this.tailscaleAddresses.has(normalizedAddress(request.socket.localAddress))
+    );
   }
 
   private fromTrustedProxy(request: IncomingMessage): boolean {

@@ -27,7 +27,7 @@ function store(t: TestContext, data: DataDir, options: { token?: string } = {}):
 
 function request(
   headers: Record<string, string>,
-  socket: { remoteAddress?: string; localPort?: number } = {},
+  socket: { remoteAddress?: string; localAddress?: string; localPort?: number } = {},
 ): IncomingMessage {
   return {
     headers,
@@ -173,7 +173,6 @@ it("admits internet peers only through a relay, a configured proxy or a public U
     "10.1.2.3",
     "172.31.0.9",
     "169.254.10.1",
-    "100.89.178.38",
     "fd7a:115c:a1e0::1",
     "fe80::1%eth0",
     "198.51.100.7",
@@ -192,6 +191,16 @@ it("admits internet peers only through a relay, a configured proxy or a public U
   ]) {
     assert.equal(lanOnly.admitsPeer(from(address)), false, String(address));
   }
+  // 100.64.0.0/10 is shared with carrier-grade NAT: a peer there is admitted only when it reached
+  // this computer's own Tailscale address, as Tailscale reports it.
+  const via = (remoteAddress: string, localAddress: string) =>
+    lanOnly.admitsPeer(request({}, { remoteAddress, localAddress }));
+  assert.equal(via("100.89.178.38", "100.101.102.103"), false);
+  lanOnly.tailscaleAddresses = new Set(["100.101.102.103", "fd7a:115c:a1e0::1"]);
+  assert.equal(via("100.89.178.38", "100.101.102.103"), true);
+  assert.equal(via("::ffff:100.89.178.38", "::ffff:100.101.102.103"), true);
+  assert.equal(via("100.89.178.38", "192.168.0.14"), false);
+  assert.equal(via("100.80.0.9", "100.80.12.34"), false);
   const relayed = from("203.0.113.7");
   lanOnly.relaySockets.set(relayed.socket as never, {
     address: "203.0.113.7",

@@ -4,7 +4,11 @@ fn main() {
         cc::Build::new()
             .file("src/macos_file_drop.m")
             .flag("-fobjc-arc")
+            .flag("-Wall")
+            .flag("-Wextra")
             .compile("codexhost_file_drop");
+        println!("cargo:rustc-link-lib=framework=ImageIO");
+        println!("cargo:rustc-link-lib=framework=CoreGraphics");
 
         println!("cargo:rerun-if-changed=src/macos_notifications.m");
         cc::Build::new()

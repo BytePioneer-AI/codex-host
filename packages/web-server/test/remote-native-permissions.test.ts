@@ -9,6 +9,7 @@ import {
   type RemoteSessionOperation,
 } from "@codexhost/shared-contracts";
 import { PeerChHostClient, type PeerChTransport } from "../src/peer-ch-host-client.ts";
+import { remoteWorkspaceId } from "../src/remote-workspaces.ts";
 import { PeerThreadSource } from "../src/peer-thread-source.ts";
 import {
   RemoteSessions,
@@ -30,7 +31,10 @@ const settings = {
 };
 const catalog = {
   status: "ready",
-  catalog: { models: [], thinkingOptions: [] },
+  catalog: {
+    models: [{ ref: { id: "gpt-5.4" }, label: "GPT-5.4" }],
+    thinkingOptions: [],
+  },
   capabilities: {
     configuration: {
       selectModel: false,
@@ -61,6 +65,15 @@ function fixture(options: { inspection?: unknown; desktop?: boolean } = {}) {
   let seq = 1;
   let permissionModeId: string | undefined = ":read-only";
   let partialSnapshot = false;
+  let savedPermissionModeId = ":read-only";
+  const preferenceSnapshot = () => ({
+    scope: "external",
+    revision: 1,
+    values: {
+      favorites: {},
+      newThread: { byHarness: { codex: { permissionModeId: savedPermissionModeId } } },
+    },
+  });
   const ownership = { owner: "codex", locked: true };
   const native = { model: "gpt-5.4", reasoningEffort: "high" };
   const transport: PeerChTransport = {
@@ -93,8 +106,20 @@ function fixture(options: { inspection?: unknown; desktop?: boolean } = {}) {
         case "codexhost/thread/inspect":
           // As on the native Host, inspect identifies the Thread; snapshot confirms its settings.
           return ownership as T;
+        case "codexhost/harness/plugins/list":
+          return { plugins: [] } as T;
+        case "codexhost/harness/preferences/get":
+          return preferenceSnapshot() as T;
+        case "codexhost/harness/preferences/patch": {
+          const [change] = params.operations as Array<{
+            configuration: { permissionModeId: string };
+          }>;
+          savedPermissionModeId = change!.configuration.permissionModeId;
+          return preferenceSnapshot() as T;
+        }
         case "codexhost/harness/inspect":
-          assert.deepEqual(params, { harnessId: "codex", cwd: row.cwd });
+          assert.equal(params.harnessId, "codex");
+          assert.ok(params.cwd === undefined || params.cwd === row.cwd);
           return (options.inspection ?? catalog) as T;
         default:
           throw new Error(`Unexpected Peer RPC ${method}`);
@@ -132,7 +157,21 @@ function fixture(options: { inspection?: unknown; desktop?: boolean } = {}) {
     async (op) => {
       switch (op.kind) {
         case "hosts":
-          return [{ hostId, online: true, epoch, displayName: "Remote" }];
+          return [
+            {
+              hostId,
+              online: true,
+              epoch,
+              displayName: "Remote",
+              projects: [{ id: "fixture", name: "Project", path: row.cwd, threadIds: [] }],
+            },
+          ];
+        case "startSelected":
+          writes.push(op);
+          return { thread: row };
+        case "prompt":
+          writes.push(op);
+          return {};
         case "list":
           assert.equal(options.desktop, true);
           return { data: [row], nextCursor: null };
@@ -161,7 +200,13 @@ function fixture(options: { inspection?: unknown; desktop?: boolean } = {}) {
     options.desktop ? undefined : peers,
   );
   const rpc = new RpcRegistry();
-  for (const name of ["commands/list", "commands/execute"])
+  for (const name of [
+    "commands/list",
+    "commands/execute",
+    "session/create",
+    "session/projections",
+    "session/prompt",
+  ])
     rpc.register(name, () => assert.fail("Must not use the local command handler"));
   remote.install(rpc, new StreamRegistry());
   return {
@@ -189,7 +234,7 @@ function fixture(options: { inspection?: unknown; desktop?: boolean } = {}) {
     usePartialSnapshot() {
       partialSnapshot = true;
     },
-    call: (name: string, request = {}) =>
+    call: (name: string, request: Record<string, unknown> = {}) =>
       rpc.dispatch(name, { args: { request: { sessionId, ...request } } }),
     close() {
       remote.close();
@@ -197,6 +242,53 @@ function fixture(options: { inspection?: unknown; desktop?: boolean } = {}) {
     },
   };
 }
+
+it("restores a Peer's saved permission in a blank draft and uses changes on its first turn", async (t) => {
+  const f = fixture();
+  t.after(() => f.close());
+  const call = async (method: string, request: Record<string, unknown>) => {
+    const result = await f.call(method, request);
+    assert.ok(result.ok, JSON.stringify(result));
+    return result.value;
+  };
+  const create = async () =>
+    (
+      (await call("session/create", {
+        sessionId: undefined,
+        workspaceId: remoteWorkspaceId(f.hostId, "fixture"),
+      })) as { sessionId: string }
+    ).sessionId;
+  const projections = async (sessionId: string) =>
+    (
+      (await call("session/projections", { sessionId })) as {
+        values: { permissions: unknown; nativePermissions: unknown };
+      }
+    ).values;
+  const sessionId = await create();
+  const blank = await projections(sessionId);
+  assert.deepEqual(blank.nativePermissions, {
+    harnessId: "codex",
+    catalog: permissionModes,
+    selectable: true,
+    scope: "live",
+    locked: false,
+  });
+  assert.deepEqual(blank.permissions, { currentValue: ":read-only" });
+  const invalid = await f.call("commands/execute", { sessionId, line: "/permission :unknown" });
+  assert.ok(!invalid.ok);
+  assert.equal(invalid.error.code, "session/permission-unavailable");
+
+  await call("commands/execute", { sessionId, line: "/permission :workspace" });
+  assert.deepEqual((await projections(sessionId)).permissions, { currentValue: ":workspace" });
+  assert.deepEqual((await projections(await create())).permissions, { currentValue: ":workspace" });
+  assert.deepEqual(f.writes, []);
+
+  await call("session/prompt", { sessionId, content: [{ type: "text", text: "hello" }] });
+  const [start, prompt] = f.writes;
+  assert.equal(start?.kind, "startSelected");
+  assert.equal(start.permissionModeId, ":workspace");
+  assert.equal(prompt?.kind, "prompt");
+});
 
 it("projects and switches a Peer Codex permission without changing Model, Thinking or Fast", async (t) => {
   const f = fixture();

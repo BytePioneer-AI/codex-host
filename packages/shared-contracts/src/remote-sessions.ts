@@ -83,6 +83,7 @@ export const remoteSessionOperationSchema = z.discriminatedUnion("kind", [
     model: z.string().min(1).max(4096),
     serviceTier: z.enum(["priority", "ultrafast"]).optional(),
     reasoningEffort: identity.optional(),
+    permissionModeId: identity.optional(),
   }),
   z.strictObject({ kind: z.literal("status"), ...thread }),
   z.strictObject({

@@ -256,15 +256,17 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
                     localPort: String(frame.portForward.localPort),
                   })}
           </span>
-          <button
-            type="button"
-            className={css.forwardSwitch}
-            onClick={() => {
-              switchToStream(tab.id);
-            }}
-          >
-            {t("forward.switchToStream")}
-          </button>
+          {frame.portForward.canSwitchToStream !== false && (
+            <button
+              type="button"
+              className={css.forwardSwitch}
+              onClick={() => {
+                switchToStream(tab.id);
+              }}
+            >
+              {t("forward.switchToStream")}
+            </button>
+          )}
         </div>
       )}
       {error !== undefined && (

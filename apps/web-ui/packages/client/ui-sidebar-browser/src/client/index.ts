@@ -13,6 +13,8 @@ import type { BrowserInjected } from "./browser/BrowserController.ts";
 import { DirectSession } from "./remote/DirectSession.ts";
 import { createRemotePage } from "./remote/pages.ts";
 import { createElectronPage } from "./electron/pages.ts";
+import { getTauriSidebarBrowserBridge } from "./tauri/bridge.ts";
+import { createTauriPage } from "./tauri/pages.ts";
 import type { DesktopBrowserBridge } from "../types.ts";
 import { browserWorkspace } from "./electron/workspace.ts";
 import type { BrowserPageFactory } from "./browser/BrowserPage.ts";
@@ -100,12 +102,13 @@ export function apply(ctx: Context): void {
     }
   ).dshDesktop;
   const desktop = carrier?.protocolVersion === 1 ? carrier.browser : undefined;
+  const tauriBridge = desktop === undefined ? getTauriSidebarBrowserBridge() : undefined;
   ctx.effect(() => ctx.locale.register(namespace, { zh, en }), "ui-sidebar-browser.copy");
   ctx.effect(
     () =>
       ctx.sidebarRightTabs.register({
         ...browserDefinition(t),
-        keepMounted: desktop !== undefined,
+        keepMounted: desktop !== undefined || tauriBridge !== undefined,
       }),
     "ui-sidebar-browser.type",
   );
@@ -152,7 +155,28 @@ export function apply(ctx: Context): void {
       "ui-sidebar-browser.body",
     );
   };
-  if (desktop === undefined) {
+  if (desktop !== undefined) {
+    ctx.inject(["workspaces"], (scope) => {
+      installFrames(
+        scope,
+        (sessionId) => (options) =>
+          createElectronPage(options, desktop, (signal) =>
+            browserWorkspace(scope.workspaces.list, sessionId, signal),
+          ),
+      );
+    });
+  } else if (tauriBridge !== undefined) {
+    installFrames(
+      ctx,
+      (sessionId) => (options) =>
+        createTauriPage(
+          options,
+          `${String(sessionId)}:${options.tabId}`,
+          String(sessionId),
+          tauriBridge,
+        ),
+    );
+  } else {
     const direct = new DirectSession();
     ctx.effect(() => () => direct.dispose(), "ui-sidebar-browser.direct");
     installFrames(
@@ -166,16 +190,7 @@ export function apply(ctx: Context): void {
           String(sessionId),
         ),
     );
-  } else
-    ctx.inject(["workspaces"], (scope) => {
-      installFrames(
-        scope,
-        (sessionId) => (options) =>
-          createElectronPage(options, desktop, (signal) =>
-            browserWorkspace(scope.workspaces.list, sessionId, signal),
-          ),
-      );
-    });
+  }
   ctx.effect(
     () =>
       ctx.slots.inject("sidebar.right.pane.tab.title", () =>

@@ -10,13 +10,15 @@ export interface BrowserLoadError {
   readonly disconnected?: boolean;
 }
 
-/** Local loopback port-forward/proxy metadata when rendering a service in a native iframe. */
+/** Local loopback port-forward/proxy metadata when rendering a service natively. */
 export interface BrowserPortForwardInfo {
   readonly localUrl: string;
   readonly localPort: number;
   readonly remotePort: number;
   readonly remapped: boolean;
   readonly scope?: "local" | "remote";
+  /** False when the active carrier renders natively without a server-side stream fallback. */
+  readonly canSwitchToStream?: boolean;
 }
 
 /** State consumed by common browser chrome, without DOM or carrier identifiers. */

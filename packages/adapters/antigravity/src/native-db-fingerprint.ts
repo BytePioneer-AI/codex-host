@@ -1,4 +1,4 @@
-import type { BigIntStats } from "node:fs";
+import { closeSync, openSync, readSync, statSync, type BigIntStats } from "node:fs";
 import { open, stat } from "node:fs/promises";
 
 function isMissing(error: unknown): boolean {
@@ -76,4 +76,51 @@ export async function readNativeDbFingerprint(dbPath: string): Promise<string | 
   ]);
   if (dbPart === null || walPart === null || shmHead === null) return null;
   return `${dbPart}|${walPart}|${shmHead}`;
+}
+
+function readSqlitePartSync(
+  filePath: string,
+  headerOffset: number,
+  headerLength: number,
+): string | null {
+  let info: BigIntStats;
+  try {
+    info = statSync(filePath, { bigint: true });
+  } catch (error) {
+    if (isMissing(error)) return "missing";
+    return null;
+  }
+  let head = "";
+  if (info.size > BigInt(headerOffset)) {
+    let fd: number | undefined;
+    try {
+      fd = openSync(filePath, "r");
+      const buffer = Buffer.allocUnsafe(headerLength);
+      const bytesRead = readSync(fd, buffer, 0, headerLength, headerOffset);
+      head = buffer.subarray(0, bytesRead).toString("hex");
+    } catch (error) {
+      if (isMissing(error)) return "missing";
+      return null;
+    } finally {
+      if (fd !== undefined) {
+        try {
+          closeSync(fd);
+        } catch {
+          // Best-effort close on read-only fingerprint descriptor.
+        }
+      }
+    }
+  }
+  return `${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}:${head}`;
+}
+
+/** Synchronous change fingerprint covering `.db`, `-wal`, and `-shm` without holding SQLite open. */
+export function readNativeDbFingerprintSync(dbPath: string): string | null {
+  const dbPart = readSqlitePartSync(dbPath, 24, 4);
+  if (dbPart === null) return null;
+  const walPart = readSqlitePartSync(`${dbPath}-wal`, 0, 32);
+  if (walPart === null) return null;
+  const shmPart = readSqlitePartSync(`${dbPath}-shm`, 0, 48);
+  if (shmPart === null) return null;
+  return `${dbPart}|${walPart}|${shmPart}`;
 }

@@ -2041,7 +2041,6 @@ export class AntigravitySession implements HarnessSession {
         turn.textItem.phase = "final_answer";
       }
     }
-    turn.replyBoundaries?.close();
     this.#completeText(turn, outcome);
     const pendingToolCallIds = new Set(
       [...this.#pending.values()]

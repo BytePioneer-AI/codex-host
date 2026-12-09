@@ -126,6 +126,7 @@ import {
 import { PinSessionMenuItem, PinSessionRowButton } from "./session-actions/PinSession.tsx";
 import { RenameSessionMenuItem, SessionRenameDialog } from "./session-actions/RenameSession.tsx";
 import { RowActionToast } from "./session-actions/RowActionToast.tsx";
+import { SessionTitleMenu } from "./SessionTitleMenu.tsx";
 import { WorkspacePicker } from "./WorkspacePicker.tsx";
 import { en, zh, type WorkspaceKey } from "./locales.ts";
 import {
@@ -809,148 +810,174 @@ export function apply(ctx: Context): void {
   // The shipped row actions take the same route as a plugin's: `slots.inject`
   // waits for the browser registration above to declare each list, and the
   // entries leave with it. Orders step by 100 so a plugin entry can land
-  // between them.
-  ctx.slots.inject("sidebar.workspaces.session.menu.item", function* () {
-    yield ctx.slots.register(
+  // between them. The same shipped list backs the conversation title menu,
+  // so one loop registers every entry under both seats.
+  const registerSessionMenuItems = (
+    slotName: "sidebar.workspaces.session.menu.item" | "workspace.session.menu.item",
+  ): (() => void) =>
+    ctx.slots.inject(slotName, function* () {
+      yield ctx.slots.register(
+        {
+          name: slotName,
+          id: "pin",
+          order: 100,
+          locale: NS,
+          inject: pinInjected,
+        },
+        PinSessionMenuItem,
+      );
+      yield ctx.slots.register(
+        {
+          name: slotName,
+          id: "move-to-project",
+          order: 140,
+          locale: NS,
+          inject: threadProjectMenu,
+        },
+        MoveThreadProjectMenuItem,
+      );
+      yield ctx.slots.register(
+        {
+          name: slotName,
+          id: "move-to-section",
+          order: 150,
+          locale: NS,
+          inject: threadSectionMenu,
+        },
+        MoveThreadSectionMenuItem,
+      );
+      yield ctx.slots.register(
+        {
+          name: slotName,
+          id: "remove-from-section",
+          order: 155,
+          locale: NS,
+          inject: threadSectionMenu,
+        },
+        RemoveFromThreadSectionMenuItem,
+      );
+      yield ctx.slots.register(
+        {
+          name: slotName,
+          id: "move-section-up",
+          order: 160,
+          locale: NS,
+          inject: threadSectionMenu,
+        },
+        MoveThreadSectionUpMenuItem,
+      );
+      yield ctx.slots.register(
+        {
+          name: slotName,
+          id: "move-section-down",
+          order: 165,
+          locale: NS,
+          inject: threadSectionMenu,
+        },
+        MoveThreadSectionDownMenuItem,
+      );
+      yield ctx.slots.register(
+        {
+          name: slotName,
+          id: "rename",
+          order: 200,
+          locale: NS,
+          inject: renameInjected,
+        },
+        RenameSessionMenuItem,
+      );
+      yield ctx.slots.register(
+        {
+          name: slotName,
+          id: "mark-as-unread",
+          order: 250,
+          locale: NS,
+          inject: markUnreadInjected,
+        },
+        MarkSessionUnreadMenuItem,
+      );
+      yield ctx.slots.register(
+        {
+          name: slotName,
+          id: "mark-children-as-read",
+          order: 260,
+          locale: NS,
+        },
+        MarkChildThreadsReadMenuItem,
+      );
+      yield ctx.slots.register(
+        {
+          name: slotName,
+          id: "fork",
+          order: 300,
+          locale: NS,
+          inject: forkInjected,
+        },
+        ForkSessionMenuItem,
+      );
+      yield ctx.slots.register(
+        {
+          name: slotName,
+          id: "copy-session-link",
+          order: 350,
+          locale: NS,
+          inject: copySessionLinkInjected,
+        },
+        CopySessionLinkMenuItem,
+      );
+      yield ctx.slots.register(
+        {
+          name: slotName,
+          id: "copy-working-directory",
+          order: 360,
+          locale: NS,
+          inject: copyWorkingDirectoryInjected,
+        },
+        CopyWorkingDirectoryMenuItem,
+      );
+      yield ctx.slots.register(
+        {
+          name: slotName,
+          id: "archive",
+          order: 400,
+          locale: NS,
+          inject: archiveInjected,
+        },
+        ArchiveSessionMenuItem,
+      );
+      yield ctx.slots.register(
+        {
+          name: slotName,
+          id: "delete",
+          order: 500,
+          locale: NS,
+          inject: deleteInjected,
+        },
+        DeleteSessionMenuItem,
+      );
+    });
+  registerSessionMenuItems("sidebar.workspaces.session.menu.item");
+  registerSessionMenuItems("workspace.session.menu.item");
+  // The conversation title menu: one seat left of the Session title, housing
+  // the same shipped actions as the row menu above.
+  ctx.slots.inject("conversation.session.header.titleMenu", () =>
+    ctx.slots.register(
       {
-        name: "sidebar.workspaces.session.menu.item",
-        id: "pin",
-        order: 100,
+        name: "conversation.session.header.titleMenu",
         locale: NS,
-        inject: pinInjected,
+        children: {
+          "workspace.session.menu.item": {
+            kind: "list",
+            scope: "root",
+            inject: {
+              hooks: { menuOpenState: menuOpenStateFactory, shortcuts: ctx.shortcuts.catalog },
+            },
+          },
+        },
       },
-      PinSessionMenuItem,
-    );
-    yield ctx.slots.register(
-      {
-        name: "sidebar.workspaces.session.menu.item",
-        id: "move-to-project",
-        order: 140,
-        locale: NS,
-        inject: threadProjectMenu,
-      },
-      MoveThreadProjectMenuItem,
-    );
-    yield ctx.slots.register(
-      {
-        name: "sidebar.workspaces.session.menu.item",
-        id: "move-to-section",
-        order: 150,
-        locale: NS,
-        inject: threadSectionMenu,
-      },
-      MoveThreadSectionMenuItem,
-    );
-    yield ctx.slots.register(
-      {
-        name: "sidebar.workspaces.session.menu.item",
-        id: "remove-from-section",
-        order: 155,
-        locale: NS,
-        inject: threadSectionMenu,
-      },
-      RemoveFromThreadSectionMenuItem,
-    );
-    yield ctx.slots.register(
-      {
-        name: "sidebar.workspaces.session.menu.item",
-        id: "move-section-up",
-        order: 160,
-        locale: NS,
-        inject: threadSectionMenu,
-      },
-      MoveThreadSectionUpMenuItem,
-    );
-    yield ctx.slots.register(
-      {
-        name: "sidebar.workspaces.session.menu.item",
-        id: "move-section-down",
-        order: 165,
-        locale: NS,
-        inject: threadSectionMenu,
-      },
-      MoveThreadSectionDownMenuItem,
-    );
-    yield ctx.slots.register(
-      {
-        name: "sidebar.workspaces.session.menu.item",
-        id: "rename",
-        order: 200,
-        locale: NS,
-        inject: renameInjected,
-      },
-      RenameSessionMenuItem,
-    );
-    yield ctx.slots.register(
-      {
-        name: "sidebar.workspaces.session.menu.item",
-        id: "mark-as-unread",
-        order: 250,
-        locale: NS,
-        inject: markUnreadInjected,
-      },
-      MarkSessionUnreadMenuItem,
-    );
-    yield ctx.slots.register(
-      {
-        name: "sidebar.workspaces.session.menu.item",
-        id: "mark-children-as-read",
-        order: 260,
-        locale: NS,
-      },
-      MarkChildThreadsReadMenuItem,
-    );
-    yield ctx.slots.register(
-      {
-        name: "sidebar.workspaces.session.menu.item",
-        id: "fork",
-        order: 300,
-        locale: NS,
-        inject: forkInjected,
-      },
-      ForkSessionMenuItem,
-    );
-    yield ctx.slots.register(
-      {
-        name: "sidebar.workspaces.session.menu.item",
-        id: "copy-session-link",
-        order: 350,
-        locale: NS,
-        inject: copySessionLinkInjected,
-      },
-      CopySessionLinkMenuItem,
-    );
-    yield ctx.slots.register(
-      {
-        name: "sidebar.workspaces.session.menu.item",
-        id: "copy-working-directory",
-        order: 360,
-        locale: NS,
-        inject: copyWorkingDirectoryInjected,
-      },
-      CopyWorkingDirectoryMenuItem,
-    );
-    yield ctx.slots.register(
-      {
-        name: "sidebar.workspaces.session.menu.item",
-        id: "archive",
-        order: 400,
-        locale: NS,
-        inject: archiveInjected,
-      },
-      ArchiveSessionMenuItem,
-    );
-    yield ctx.slots.register(
-      {
-        name: "sidebar.workspaces.session.menu.item",
-        id: "delete",
-        order: 500,
-        locale: NS,
-        inject: deleteInjected,
-      },
-      DeleteSessionMenuItem,
-    );
-  });
+      SessionTitleMenu,
+    ),
+  );
   ctx.slots.inject("sidebar.workspaces.session.row.action", function* () {
     yield ctx.slots.register(
       {

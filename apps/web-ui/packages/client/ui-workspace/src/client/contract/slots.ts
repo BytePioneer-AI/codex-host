@@ -123,7 +123,7 @@ export type UseMenuOpenState = () => MenuOpenState;
  * @returns the hook the entry calls.
  */
 export const menuOpenStateFactory: SlotHookFactory<
-  "sidebar.workspaces.session.menu.item",
+  "sidebar.workspaces.session.menu.item" | "workspace.session.menu.item",
   UseMenuOpenState
 > = (_standard, state) => () => state;
 
@@ -273,6 +273,24 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
       inject: {
         hooks: {
           menuOpenState: SlotHookFactory<"sidebar.workspaces.session.menu.item", UseMenuOpenState>;
+          shortcuts: HostObservable<readonly ShortcutCatalogEntry[]>;
+        };
+      };
+    };
+    /**
+     * The same shipped Session menu actions backing the conversation title
+     * menu (`conversation.session.header.titleMenu`), registered in parallel
+     * with the row-menu list above; plugin entries target only the row-menu
+     * list.
+     */
+    "workspace.session.menu.item": {
+      kind: "list";
+      scope: "root";
+      owner: SessionMenuOwnerProps;
+      hookContext: MenuOpenState;
+      inject: {
+        hooks: {
+          menuOpenState: SlotHookFactory<"workspace.session.menu.item", UseMenuOpenState>;
           shortcuts: HostObservable<readonly ShortcutCatalogEntry[]>;
         };
       };

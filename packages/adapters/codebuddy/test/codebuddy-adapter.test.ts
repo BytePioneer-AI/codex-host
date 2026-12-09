@@ -241,10 +241,10 @@ describe("CodeBuddy native Adapter", () => {
     expect(native.clients).toMatchObject([{ closed: true }]);
 
     const full = adapter.inspect({ cwd });
-    expect(adapter.inspect(light)).toBe(full);
+    await expect(adapter.inspect(light)).resolves.toMatchObject(lightResult);
     const fullResult = { status: "ready", catalog: { defaultModel: { id: "native/model" } } };
     await expect(full).resolves.toMatchObject(fullResult);
-    expect(adapter.inspect(light)).toBe(full);
+    await expect(adapter.inspect(light)).resolves.toMatchObject(lightResult);
     expect(native.clients).toHaveLength(2);
     expect(opened).toHaveBeenCalledExactlyOnceWith(cwd);
 
@@ -257,6 +257,51 @@ describe("CodeBuddy native Adapter", () => {
     expect(native.clients).toHaveLength(4);
     expect(opened).toHaveBeenCalledTimes(2);
   });
+
+  it.each([false, true])(
+    "shares the handshake without waiting for the Model catalog (catalog failure: %s)",
+    async (failCatalog) => {
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const { adapter, native } = setup({}, (client) => {
+        const open = client.open.bind(client);
+        vi.spyOn(client, "open").mockImplementation(async (...args) => {
+          entered.resolve();
+          await release.promise;
+          if (failCatalog) throw new CodeBuddyError("nativeFailure", "Model catalog failed");
+          return open(...args);
+        });
+      });
+      const fullSettled = vi.fn();
+      const full = adapter.inspect().then((result) => {
+        fullSettled(result);
+        return result;
+      });
+      await entered.promise;
+      const availability = adapter.inspect({ purpose: "availability" });
+      const available = vi.fn();
+      void availability.then(available);
+      try {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(available).toHaveBeenCalledWith(
+          expect.objectContaining({
+            status: "ready",
+            catalog: { models: [], thinkingOptions: [] },
+          }),
+        );
+        expect(fullSettled).not.toHaveBeenCalled();
+        release.resolve();
+        await expect(full).resolves.toMatchObject({
+          status: failCatalog ? "unavailable" : "ready",
+        });
+        expect(native.clients).toMatchObject([{ closed: true }]);
+      } finally {
+        release.resolve();
+        await full;
+        await availability;
+      }
+    },
+  );
 
   it.each([
     [

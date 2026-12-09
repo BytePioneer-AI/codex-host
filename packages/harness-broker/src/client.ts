@@ -314,6 +314,8 @@ class BrokerConnection {
   readonly #socket: Socket;
   readonly #pending = new Map<string, PendingRequest>();
   readonly #sessions = new Map<string, BrokeredHarnessSession>();
+  #requestQueue: Promise<void> = Promise.resolve();
+  #requestCount = 0;
   #inputSequence = 1;
   #outputSequence = 0;
   #closed = false;
@@ -411,9 +413,30 @@ class BrokerConnection {
     timeoutMs = HARNESS_BROKER_REQUEST_TIMEOUT_MS,
   ): Promise<unknown> {
     if (this.#closed) throw new Error("Aqua Harness broker connection is closed");
-    if (this.#pending.size >= HARNESS_BROKER_MAX_PENDING_REQUESTS) {
+    if (this.#requestCount >= HARNESS_BROKER_MAX_PENDING_REQUESTS) {
       throw new Error("Aqua Harness broker request limit exceeded");
     }
+    this.#requestCount += 1;
+    const previous = this.#requestQueue;
+    const next = Promise.withResolvers<void>();
+    this.#requestQueue = next.promise;
+    try {
+      // The server is serial too; queue waiting must not consume the request's budget.
+      await previous;
+      return await this.#sendRequest(method, params, timeoutMs);
+    } finally {
+      this.#requestCount -= 1;
+      next.resolve();
+    }
+  }
+
+  async #sendRequest(
+    method: HarnessBrokerMethod,
+    params: unknown,
+    timeoutMs: number,
+  ): Promise<unknown> {
+    if (this.#closed)
+      throw new BrokerRequestNotDeliveredError("Aqua Harness broker connection is closed");
     this.#inputSequence += 1;
     const id = randomUUID();
     const response = new Promise<unknown>((resolve, reject) => {

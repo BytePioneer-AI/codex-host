@@ -86,7 +86,10 @@ export class CodeBuddyAdapter implements HarnessAdapter {
   readonly #invocation: CodeBuddyInvocationFactory;
   readonly #sessions = new Set<CodeBuddySession>();
   readonly #inspections = new Set<CodeBuddyClient>();
-  readonly #cache = new Map<string, Promise<HarnessInspection>>();
+  readonly #cache = new Map<
+    string,
+    { availability: Promise<HarnessInspection>; full?: Promise<HarnessInspection> }
+  >();
   #closed = false;
   readonly #abort = new AbortController();
   readonly #derivations = new Set<Promise<unknown>>();
@@ -113,22 +116,26 @@ export class CodeBuddyAdapter implements HarnessAdapter {
   inspect(input: InspectHarnessInput = {}): Promise<HarnessInspection> {
     const cwd = input.cwd ?? process.cwd();
     if (input.refresh) this.#cache.clear();
+    const cached = this.#cache.get(cwd);
     if (input.purpose === "availability") {
-      const fullInspection = this.#cache.get(cwd);
-      if (fullInspection) return fullInspection;
+      if (cached) return cached.availability;
+      const availability = this.#inspect(cwd);
+      this.#cache.set(cwd, { availability });
+      return availability;
     }
-    // A status-only answer omits the native Model catalog, so it must not stand in for a
-    // full inspection of the same workspace.
-    const key = input.purpose === "availability" ? JSON.stringify([cwd, input.purpose]) : cwd;
-    let inspection = this.#cache.get(key);
-    if (!inspection) {
-      inspection = this.#inspect(cwd, input.purpose);
-      this.#cache.set(key, inspection);
-    }
-    return inspection;
+    if (cached?.full) return cached.full;
+    // Share the handshake with availability callers while the full inspection loads Models.
+    const availability = Promise.withResolvers<HarnessInspection>();
+    const full = this.#inspect(cwd, availability.resolve);
+    this.#cache.set(cwd, { availability: availability.promise, full });
+    return full;
   }
 
-  async #inspect(cwd: string, purpose?: "availability"): Promise<HarnessInspection> {
+  async #inspect(
+    cwd: string,
+    reportAvailability?: (result: HarnessInspection) => void,
+  ): Promise<HarnessInspection> {
+    let availability: HarnessInspection | undefined;
     let client: CodeBuddyClient | undefined;
     try {
       if (this.#closed) throw new CodeBuddyError("invalidState", "Adapter is closed");
@@ -148,22 +155,21 @@ export class CodeBuddyAdapter implements HarnessAdapter {
       });
       this.#inspections.add(client);
       await client.initialize();
-      // Availability keeps the ACP handshake and capability checks and skips the Session used
-      // to fetch the Model catalog. Sign-in errors depend on the CLI's initialize response.
-      if (purpose === "availability")
-        return harnessInspectionSchema.parse({
-          status: "ready",
-          catalog: { models: [], thinkingOptions: [] },
-          capabilities: {
-            configuration: {
-              selectModel: false,
-              selectThinkingOption: false,
-              selectPermissionMode: false,
-              permissionModeScope: "live",
-            },
-            history: capabilitiesForProfile(this.#profile).history,
+      availability = harnessInspectionSchema.parse({
+        status: "ready",
+        catalog: { models: [], thinkingOptions: [] },
+        capabilities: {
+          configuration: {
+            selectModel: false,
+            selectThinkingOption: false,
+            selectPermissionMode: false,
+            permissionModeScope: "live",
           },
-        });
+          history: capabilitiesForProfile(this.#profile).history,
+        },
+      });
+      if (!reportAvailability) return availability;
+      reportAvailability(availability);
       const opened = await client.open(cwd);
       const config = configuration(
         opened.configOptions,
@@ -178,10 +184,12 @@ export class CodeBuddyAdapter implements HarnessAdapter {
       });
     } catch (error) {
       const issue = nativeError(error, this.#profile);
-      return {
+      const failed: HarnessInspection = {
         status: issue.code === "notInstalled" ? "notInstalled" : "unavailable",
         error: issue,
       };
+      if (!availability) reportAvailability?.(failed);
+      return failed;
     } finally {
       if (client) {
         await client.close().catch(() => {});

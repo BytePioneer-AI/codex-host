@@ -122,6 +122,14 @@ export class ChRealtime {
         this.timers.clear();
         this.urgent.clear();
         for (const watched of this.watched.values()) delete watched.ready;
+      } else if (this.dirty.size > 0) {
+        for (const id of [...this.dirty]) {
+          if (id && !this.watched.has(id)) {
+            this.dirty.delete(id);
+            continue;
+          }
+          this.schedule(id, DEFAULT_DEBOUNCE_MS);
+        }
       }
       return;
     }

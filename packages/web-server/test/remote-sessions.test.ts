@@ -7570,3 +7570,134 @@ it("cleanly removes remote peer threads when thread/archive returns { deleted: t
   assert.equal(workspaces.pinnedSessionIds().includes(rootDeletedId), false);
   assert.ok(removedEvents.includes(rootDeletedId));
 });
+
+it("retries an invalidated peer initial refresh instead of returning an unloaded empty view", async (t) => {
+  const hostId = "remote-peer:unloaded-retry";
+  const epoch = "00000000-0000-4000-8000-000000000001";
+  const remoteThread: ChThread = {
+    id: "peer-thread-1",
+    name: "Peer Thread",
+    cwd: "/remote/project",
+    modelProvider: "codexhost",
+    createdAt: 1,
+    updatedAt: 20,
+    status: { type: "idle" },
+    turns: [],
+  };
+  const loadedTurn = {
+    id: "turn-1",
+    status: "completed",
+    items: [
+      { id: "u1", type: "userMessage", content: [{ type: "text", text: "Remote Q" }] },
+      { id: "a1", type: "agentMessage", text: "Remote A" },
+    ],
+  };
+  let snapshotCalls = 0;
+  let source!: PeerThreadSource;
+  const transport: PeerChTransport = {
+    manifest: () => ({
+      version: "1",
+      epoch,
+      projects: [
+        { id: "proj-1", name: "project", path: "/remote/project", threadIds: ["peer-thread-1"] },
+      ],
+      capabilities: { workspaceFiles: 1 },
+    }),
+    subscribe: (listener) => {
+      listener({ type: "connection", online: true });
+      listener({ type: "hello", version: 1, cursor: { epoch, sequence: 1 }, reset: false });
+      return () => {};
+    },
+    post: async <T>(route: "rpc" | "snapshot" | "respond", body: object): Promise<T> => {
+      if (route === "snapshot") {
+        snapshotCalls += 1;
+        if (snapshotCalls === 1) {
+          // Simulate an in-flight invalidation on the unloaded history without bumping peerResetRevisions.
+          source
+            .history("peer-thread-1", remoteSessionId(hostId, "peer-thread-1"))
+            .invalidateRefresh();
+        }
+        return {
+          cursor: { epoch, sequence: snapshotCalls },
+          activeTurnId: null,
+          thread: remoteThread,
+          turnsPage: { data: [loadedTurn], nextCursor: null },
+          configuration: {},
+          queue: { items: [], pausedReason: null },
+          interactions: [],
+        } as T;
+      }
+      const { method } = body as { method: string };
+      if (method === "codexhost/thread/catalog/read") {
+        return {
+          threads: [remoteThread],
+          ownership: [{ threadId: "peer-thread-1", owner: "external", harnessId: "antigravity" }],
+          officialCursor: { live: null },
+          archivedThreadIds: [],
+        } as T;
+      }
+      if (method === "codexhost/thread/tree/read") return { parents: {} } as T;
+      if (method === "codexhost/thread/inspect") {
+        return { owner: "external", harnessId: "antigravity" } as T;
+      }
+      if (method === "codexhost/harness/plugins/list") {
+        return { plugins: [{ id: "antigravity", name: "Antigravity" }] } as T;
+      }
+      return {} as T;
+    },
+  };
+
+  const root = mkdtempSync(join(tmpdir(), "remote-unloaded-retry-"));
+  const workspaces = new Workspaces(new DataDir(root), root);
+  const events = new EventHub("remote-unloaded-retry");
+  source = new PeerThreadSource({
+    hostId,
+    host: new PeerChHostClient(transport),
+    onCatalogChanged: () => undefined,
+    onThreadChanged: () => undefined,
+    onConnection: () => undefined,
+  });
+  const remote = new RemoteSessions(
+    events,
+    async (op) => {
+      if (op.kind === "hosts") {
+        return [
+          {
+            hostId,
+            online: true,
+            epoch,
+            displayName: "peer-box",
+            projects: [
+              {
+                id: "proj-1",
+                name: "project",
+                path: "/remote/project",
+                threadIds: ["peer-thread-1"],
+              },
+            ],
+          },
+        ];
+      }
+      throw new Error(`Unexpected op: ${op.kind}`);
+    },
+    workspaces,
+    { source: (id) => (id === hostId ? source : undefined) },
+  );
+  t.after(() => {
+    remote.close();
+    source.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const rpc = new RpcRegistry();
+  const streams = new StreamRegistry();
+  rpc.register("session/list", () => ({ items: [] }));
+  remote.install(rpc, streams);
+  await remote.refresh();
+
+  const sessionId = remoteSessionId(hostId, "peer-thread-1");
+  const view = await remote.read(sessionId);
+  assert.equal(snapshotCalls, 2, "must retry once after stale invalidation left history unloaded");
+  assert.ok(view.log.events.length > 0, "returned peer view must have loaded events");
+  assert.match(JSON.stringify(view.log.events), /Remote A/);
+});

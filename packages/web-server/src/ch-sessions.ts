@@ -1294,26 +1294,36 @@ export class ChSessions {
       }
       this.threads.ensure(id).view = view;
     }
-    try {
-      await view.refresh(force);
-    } catch (error) {
-      if (
-        error instanceof RpcError &&
-        (error.code === "host/history-changed" || error.code === "host/items-replaced")
-      ) {
-        console.warn(
-          `[ch] rebuilding history follow: thread=${id} harness=${harnessId} reason=${String(error.code)}`,
-        );
-        // Browsers retain per-key projection watermarks across Thread reopening.
-        // Rebuilt history must not make fresh queue/control values look stale.
-        this.threads.discardView(id, view);
-        view.log.reconnectFollowers();
-        return this.readView(id, true);
+    const MAX_UNLOADED_REFRESH_RETRIES = 4;
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await view.refresh(force || attempt > 0);
+      } catch (error) {
+        if (
+          error instanceof RpcError &&
+          (error.code === "host/history-changed" || error.code === "host/items-replaced")
+        ) {
+          console.warn(
+            `[ch] rebuilding history follow: thread=${id} harness=${harnessId} reason=${String(error.code)}`,
+          );
+          // Browsers retain per-key projection watermarks across Thread reopening.
+          // Rebuilt history must not make fresh queue/control values look stale.
+          this.threads.discardView(id, view);
+          view.log.reconnectFollowers();
+          return this.readView(id, true);
+        }
+        throw error;
       }
-      throw error;
+      if (this.threads.view(id) !== view)
+        throw new RpcError("host/resync", "Host snapshot was superseded by a new generation");
+      if (view.isLoaded) break;
+      if (this.closed || attempt >= MAX_UNLOADED_REFRESH_RETRIES) {
+        throw new RpcError(
+          "host/disconnected",
+          "Host snapshot was invalidated repeatedly before history loaded",
+        );
+      }
     }
-    if (this.threads.view(id) !== view)
-      throw new RpcError("host/resync", "Host snapshot was superseded by a new generation");
     view.log.setProjection(
       "archiveForkParent",
       this.archiveForkParent(this.rows.get(id) ?? view.thread),

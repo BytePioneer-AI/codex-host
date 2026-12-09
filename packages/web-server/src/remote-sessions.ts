@@ -3011,6 +3011,16 @@ export class RemoteSessions {
               "Remote Peer changed during history read",
             );
           }
+          if (!history.isLoaded) {
+            if (++rebuilds > MAX_VIEW_REBUILDS) {
+              throw new RpcError(
+                "remote/connection-changed",
+                "Remote Thread history was invalidated repeatedly during read",
+              );
+            }
+            refreshForce = true;
+            continue;
+          }
           // Retired catalog projections or control reconnect replays may advance `viewOrigin`
           // while this snapshot is in flight. Rebuild only when the loaded history tail falls
           // below the reserved floor (`viewOrigin - 1`); if the loaded turns already reached

@@ -9,6 +9,7 @@ import {
   encodePiModelRef,
   normalizeStoredPiModelRef,
   resolvePiModelRef,
+  resolvePiThinkingOptionIdsFromMap,
   normalizePiModelCatalog,
   normalizePiThinkingOptions,
 } from "../src/pi-model-catalog.js";
@@ -69,15 +70,7 @@ describe("Pi Model Catalog normalization", () => {
     expect(catalog.models[0]?.ref).not.toEqual(catalog.models[1]?.ref);
     expect(catalog.defaultModel).toEqual(catalog.models[1]?.ref);
     expect(catalog.defaultThinkingOptionId).toBe("high");
-    expect(catalog.models[1]?.supportedThinkingOptionIds).toEqual([
-      "off",
-      "minimal",
-      "low",
-      "medium",
-      "high",
-      "xhigh",
-      "max",
-    ]);
+    expect(catalog.models[1]?.supportedThinkingOptionIds).toEqual(["off", "high"]);
     expect(catalog.models[0]?.supportedThinkingOptionIds).toEqual(["off"]);
   });
 
@@ -223,6 +216,127 @@ describe("Pi Model Catalog normalization", () => {
         harnessThinkingOptionIdSchema.parse("off"),
       ),
     ).toThrow("disagree on reasoning capability");
+  });
+
+  it("derives per-Model Thinking levels from Pi thinkingLevelMap using Pi native rules", () => {
+    expect(resolvePiThinkingOptionIdsFromMap(undefined)).toBeUndefined();
+    expect(resolvePiThinkingOptionIdsFromMap(null)).toBeUndefined();
+    expect(
+      resolvePiThinkingOptionIdsFromMap({
+        off: "none",
+        minimal: null,
+        low: "low",
+        medium: null,
+        high: "high",
+        xhigh: "xhigh",
+        max: null,
+      }),
+    ).toEqual(["off", "low", "high", "xhigh"]);
+    expect(
+      resolvePiThinkingOptionIdsFromMap({
+        off: null,
+        minimal: null,
+        low: "low",
+        medium: null,
+        high: null,
+        xhigh: "xhigh",
+        max: "max",
+      }),
+    ).toEqual(["low", "xhigh", "max"]);
+    expect(resolvePiThinkingOptionIdsFromMap({ low: "low", high: "high" })).toEqual([
+      "off",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+    ]);
+  });
+
+  it("applies per-Model supported Thinking levels without leaking thinkingLevelMap", () => {
+    const off = harnessThinkingOptionIdSchema.parse("off");
+    const low = harnessThinkingOptionIdSchema.parse("low");
+    const high = harnessThinkingOptionIdSchema.parse("high");
+    const xhigh = harnessThinkingOptionIdSchema.parse("xhigh");
+    const max = harnessThinkingOptionIdSchema.parse("max");
+    const catalog = normalizePiModelCatalog(
+      [
+        {
+          provider: "magpie",
+          id: "qwen4-local/qwen4-35b-a3b",
+          reasoning: true,
+          supportedThinkingOptionIds: [off, low, high, xhigh],
+        },
+        {
+          provider: "magpie",
+          id: "nim/glm-5.3-flash",
+          reasoning: true,
+          supportedThinkingOptionIds: [low, xhigh, max],
+        },
+        {
+          provider: "magpie",
+          id: "ollama/unmapped-reasoner",
+          reasoning: true,
+        },
+        {
+          provider: "magpie",
+          id: "ollama/plain-coder",
+          reasoning: false,
+        },
+      ],
+      { provider: "magpie", id: "nim/glm-5.3-flash" },
+      [low, xhigh, max],
+      max,
+    );
+
+    const byLabel = new Map(catalog.models.map((m) => [m.label, m]));
+    expect(byLabel.get("magpie / qwen4-local/qwen4-35b-a3b")?.supportedThinkingOptionIds).toEqual([
+      "off",
+      "low",
+      "high",
+      "xhigh",
+    ]);
+    expect(byLabel.get("magpie / nim/glm-5.3-flash")?.supportedThinkingOptionIds).toEqual([
+      "low",
+      "xhigh",
+      "max",
+    ]);
+    expect(byLabel.get("magpie / ollama/unmapped-reasoner")?.supportedThinkingOptionIds).toEqual([
+      "off",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ]);
+    expect(byLabel.get("magpie / ollama/plain-coder")?.supportedThinkingOptionIds).toEqual(["off"]);
+    expect(catalog.models.every((m) => !("thinkingLevelMap" in m))).toBe(true);
+  });
+
+  it("rejects duplicate Model entries with conflicting thinking capability", () => {
+    const low = harnessThinkingOptionIdSchema.parse("low");
+    const high = harnessThinkingOptionIdSchema.parse("high");
+    expect(() =>
+      normalizePiModelCatalog(
+        [
+          {
+            provider: "provider",
+            id: "model",
+            reasoning: true,
+            supportedThinkingOptionIds: [low],
+          },
+          {
+            provider: "provider",
+            id: "model",
+            reasoning: true,
+            supportedThinkingOptionIds: [low, high],
+          },
+        ],
+        { provider: "provider", id: "model" },
+        [low],
+        low,
+      ),
+    ).toThrow("disagree on thinking capability");
   });
 
   it("rejects malformed, foreign, and non-canonical opaque refs", () => {

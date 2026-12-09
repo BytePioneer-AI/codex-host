@@ -1321,8 +1321,30 @@ describe("Pi HarnessAdapter Session", () => {
     await adapter.close();
   });
 
-  it("assigns unified Draft Thinking options from Model reasoning metadata", async () => {
+  it("assigns per-Model Draft Thinking options from reported and Model metadata", async () => {
     const { adapter, dependencies, transports } = fixture();
+    vi.mocked(dependencies.createTransport).mockImplementationOnce((options) => {
+      const transport = new FakePiTransport();
+      transport.options = options;
+      transport.getAvailableModels.mockResolvedValueOnce([
+        { provider: "synthetic-provider", id: "synthetic-model", reasoning: true },
+        { provider: "synthetic-provider", id: "alternate-model", reasoning: false },
+        {
+          provider: "synthetic-provider",
+          id: "mapped-model",
+          reasoning: true,
+          supportedThinkingOptionIds: [
+            harnessThinkingOptionIdSchema.parse("off"),
+            harnessThinkingOptionIdSchema.parse("low"),
+            harnessThinkingOptionIdSchema.parse("high"),
+            harnessThinkingOptionIdSchema.parse("xhigh"),
+          ],
+        },
+        { provider: "synthetic-provider", id: "unmapped-reasoner", reasoning: true },
+      ]);
+      transports.push(transport);
+      return transport;
+    });
 
     const inspection = await adapter.inspect({ cwd: "/synthetic" });
     if (inspection.status !== "ready") throw new Error(inspection.error.message);
@@ -1332,7 +1354,15 @@ describe("Pi HarnessAdapter Session", () => {
         supportedThinkingOptionIds: ["off"],
       }),
       expect.objectContaining({
+        label: "synthetic-provider / mapped-model",
+        supportedThinkingOptionIds: ["off", "low", "high", "xhigh"],
+      }),
+      expect.objectContaining({
         label: "synthetic-provider / synthetic-model",
+        supportedThinkingOptionIds: ["off", "low", "high"],
+      }),
+      expect.objectContaining({
+        label: "synthetic-provider / unmapped-reasoner",
         supportedThinkingOptionIds: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
       }),
     ]);

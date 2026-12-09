@@ -32,6 +32,7 @@ import {
 export function createRendererHostClients(
   readRouting: () => RendererHostRouting | undefined,
   messages: RendererMessageTarget | null = null,
+  onClientChange?: (hostId: string, client: RendererModelClient | null) => void,
 ) {
   let disposed = false;
   const entries = new Map<
@@ -42,7 +43,7 @@ export function createRendererHostClients(
       cleanups: Set<() => void>;
     }
   >();
-  const retire = (hostId: string): void => {
+  const retire = (hostId: string, notify = true): boolean => {
     const entry = entries.get(hostId);
     entries.delete(hostId);
     for (const cleanup of entry?.cleanups ?? []) {
@@ -52,12 +53,14 @@ export function createRendererHostClients(
         /* Release the remaining hooks too. */
       }
     }
+    if (notify && entry) onClientChange?.(hostId, null);
+    return entry !== undefined;
   };
   const forRoute = (route: RendererHostRoute | null): RendererModelClient | null => {
     if (disposed || !route) return null;
     const cached = entries.get(route.hostId);
     if (cached?.route === route) return cached.client;
-    retire(route.hostId);
+    const hadPrevious = retire(route.hostId, false);
     const target = route.manager;
     const cleanups = new Set<() => void>();
     const nativeClient = createRendererModelClient([
@@ -142,7 +145,10 @@ export function createRendererHostClients(
           : {}),
       },
     ]);
-    if (!nativeClient) return null;
+    if (!nativeClient) {
+      if (hadPrevious) onClientChange?.(route.hostId, null);
+      return null;
+    }
     const client = restoreThreadReferenceCapability(
       nativeClient,
       target,
@@ -177,6 +183,7 @@ export function createRendererHostClients(
       retire(route.hostId);
       throw error;
     }
+    onClientChange?.(route.hostId, client);
     return client;
   };
   return {

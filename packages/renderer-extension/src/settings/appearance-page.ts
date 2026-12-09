@@ -135,6 +135,36 @@ export function createAppearanceSettingsPage(
       groupChatsRow.item.append(groupChatsToggle);
       card.append(groupChatsRow.item);
 
+      const excludeBadgeId = preferenceId("exclude-sub-conversations-from-badge");
+      const excludeBadgeRow = createPreferenceItem(document, {
+        title: messages.excludeSubConversationsFromBadgeTitle,
+        description: messages.excludeSubConversationsFromBadgeDescription,
+        controlId: excludeBadgeId,
+      });
+      const excludeBadgeToggle = createPreferenceSwitch(
+        document,
+        excludeBadgeId,
+        excludeBadgeRow.description.id,
+      );
+      const readExcludeSubConversationsFromBadge = (): boolean =>
+        rendererHarnessPreferences("local")?.values.excludeSubConversationsFromBadge ?? true;
+      excludeBadgeToggle.checked = readExcludeSubConversationsFromBadge();
+      excludeBadgeToggle.addEventListener("change", () => {
+        const exclude = excludeBadgeToggle.checked;
+        void writeRendererHarnessPreferences(ownerWindow, "local", [
+          { kind: "subConversationBadge", exclude },
+        ]).catch(() => {
+          excludeBadgeToggle.checked = readExcludeSubConversationsFromBadge();
+        });
+      });
+      const syncExcludeBadge = (): void => {
+        if (rendererHarnessPreferenceStatus("local") === "pending") return;
+        excludeBadgeToggle.checked = readExcludeSubConversationsFromBadge();
+      };
+      ownerWindow.addEventListener(HARNESS_PREFERENCES_UPDATED_EVENT, syncExcludeBadge);
+      excludeBadgeRow.item.append(excludeBadgeToggle);
+      card.append(excludeBadgeRow.item);
+
       context.content.append(heading, description, ...(desktopShell ? [desktopShell] : []), group);
       const disposeIdleRelease = mountIdleReleaseControls(
         context,
@@ -144,6 +174,7 @@ export function createAppearanceSettingsPage(
       return () => {
         ownerWindow.removeEventListener(REASONING_SOFT_WRAP_CHANGE_EVENT, sync);
         ownerWindow.removeEventListener(HARNESS_PREFERENCES_UPDATED_EVENT, syncGroupChats);
+        ownerWindow.removeEventListener(HARNESS_PREFERENCES_UPDATED_EVENT, syncExcludeBadge);
         disposeIdleRelease();
       };
     },

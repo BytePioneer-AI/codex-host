@@ -287,6 +287,8 @@ export interface RendererSettingsMessages {
   readonly reasoningSoftWrapDescription: string;
   readonly showGroupChatsInSidebarTitle: string;
   readonly showGroupChatsInSidebarDescription: string;
+  readonly excludeSubConversationsFromBadgeTitle: string;
+  readonly excludeSubConversationsFromBadgeDescription: string;
   readonly pageUnavailable: string;
   readonly inDevelopment: string;
   readonly notAvailable: string;
@@ -596,6 +598,9 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   showGroupChatsInSidebarTitle: "Show Group Chats in sidebar",
   showGroupChatsInSidebarDescription:
     "Display the Group Chats section in the left sidebar (synced with Web).",
+  excludeSubConversationsFromBadgeTitle: "Exclude sub-conversations from app badge",
+  excludeSubConversationsFromBadgeDescription:
+    "Keep unpinned delegated child threads' unread marks in the sidebar without adding them to the app icon badge.",
   pageUnavailable: "Page unavailable",
   inDevelopment: "In development",
   notAvailable: "Not available",
@@ -953,6 +958,9 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   reasoningSoftWrapDescription: "思考块中的长行自动换行，不影响 Shell 输出。",
   showGroupChatsInSidebarTitle: "在侧边栏显示群聊",
   showGroupChatsInSidebarDescription: "在左侧会话列表中显示「群聊」分组（与 Web 端同步）。",
+  excludeSubConversationsFromBadgeTitle: "应用角标排除子会话未读",
+  excludeSubConversationsFromBadgeDescription:
+    "未置顶的委托子会话保留侧边栏未读提示，但不计入应用图标红点角标。",
   pageUnavailable: "页面不可用",
   inDevelopment: "开发中",
   notAvailable: "暂不可用",

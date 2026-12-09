@@ -709,6 +709,8 @@ export function modelSelectionForAgent(
   };
 }
 
+export const LOCAL_HOST_CLIENT_CHANGED_EVENT = "codexhost:local-host-client-changed";
+
 export function installCurrentRendererAdapter(): {
   status: RendererAdapterStatus;
   modelControl: RendererModelClient | null;
@@ -746,7 +748,19 @@ export function installCurrentRendererAdapter(): {
   const harnessAccountsSubscription = createHarnessAccountsSubscriptionRelay();
   const idleReleaseSync = installIdleReleasePreferenceSync(window);
   const preferencesSync = installRendererHarnessPreferenceSync(window);
-  const clients = createRendererHostClients(() => window.__codexhostHostRoutingV1, window);
+  let syncedLocalClient: RendererModelClient | null = null;
+  const notifyLocalClient = (next: RendererModelClient | null): void => {
+    if (next === syncedLocalClient) return;
+    syncedLocalClient = next;
+    window.dispatchEvent(new CustomEvent(LOCAL_HOST_CLIENT_CHANGED_EVENT));
+  };
+  const clients = createRendererHostClients(
+    () => window.__codexhostHostRoutingV1,
+    window,
+    (hostId, nextClient) => {
+      if (hostId === "local") notifyLocalClient(disposed ? null : nextClient);
+    },
+  );
   const stopGroupSync = startAgentGroupSync(
     getSharedAgentGroupPreferenceStore(),
     () => (disposed ? null : clients.forHost("local")),
@@ -778,6 +792,7 @@ export function installCurrentRendererAdapter(): {
     idleReleaseSync.connect(localClient);
     stopGroupSync.connect();
     preferencesSync.connect("local", localClient);
+    notifyLocalClient(localClient);
     if (route?.hostId && route.hostId !== "local") preferencesSync.connect(route.hostId, client);
     // Adapter readiness describes native connections, not a unique global
     // Composer route. Never use this aggregate readiness to choose a request Host.
@@ -1083,6 +1098,7 @@ export function installCurrentRendererAdapter(): {
     dispose() {
       if (disposed) return;
       disposed = true;
+      notifyLocalClient(null);
       draftModels.dispose();
       window.removeEventListener(
         "codexhost:draft-prewarm-policy-changed",

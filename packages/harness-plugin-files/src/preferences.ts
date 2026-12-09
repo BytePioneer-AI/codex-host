@@ -20,6 +20,7 @@ type MigrateModels = (values: HarnessPreferenceValues, migrated: Set<string>) =>
 // Older stores already carry unowned scopes through writes verbatim.
 const MODEL_REF_MIGRATION = "model-ref-migration-v1";
 const GROUP_CHATS_SIDEBAR_PREFERENCE = "group-chats-sidebar-v1";
+const SUB_CONVERSATION_BADGE_PREFERENCE = "sub-conversation-badge-v1";
 export class HarnessPreferenceConflict extends Error {}
 
 function readRetainedGroupChatsSidebar(retained: Record<string, unknown>): boolean | undefined {
@@ -28,6 +29,16 @@ function readRetainedGroupChatsSidebar(retained: Record<string, unknown>): boole
   if (typeof entry === "object" && entry !== null && "visible" in entry) {
     const visible = (entry as { visible?: unknown }).visible;
     if (typeof visible === "boolean") return visible;
+  }
+  return undefined;
+}
+
+function readRetainedSubConversationBadge(retained: Record<string, unknown>): boolean | undefined {
+  const entry = retained[SUB_CONVERSATION_BADGE_PREFERENCE];
+  if (typeof entry === "boolean") return entry;
+  if (typeof entry === "object" && entry !== null && "exclude" in entry) {
+    const exclude = (entry as { exclude?: unknown }).exclude;
+    if (typeof exclude === "boolean") return exclude;
   }
   return undefined;
 }
@@ -41,12 +52,17 @@ function hydrateScopeValues(
   if (retainedVisible !== undefined) {
     hydrated.showGroupChatsInSidebar = retainedVisible;
   }
+  const retainedExcludeBadge = readRetainedSubConversationBadge(retained);
+  if (retainedExcludeBadge !== undefined) {
+    hydrated.excludeSubConversationsFromBadge = retainedExcludeBadge;
+  }
   return hydrated;
 }
 
 function stripLegacyOnlyFields(values: HarnessPreferenceValues): HarnessPreferenceValues {
   const copy = structuredClone(values);
   delete copy.showGroupChatsInSidebar;
+  delete copy.excludeSubConversationsFromBadge;
   return copy;
 }
 
@@ -54,6 +70,7 @@ function documentFingerprint(document: Document, retained: Record<string, unknow
   return JSON.stringify({
     document,
     groupChatsSidebar: readRetainedGroupChatsSidebar(retained),
+    subConversationBadge: readRetainedSubConversationBadge(retained),
   });
 }
 
@@ -152,6 +169,10 @@ export class HarnessPreferencesStore {
             if (!request.initializeOnly || values.showGroupChatsInSidebar === undefined) {
               values.showGroupChatsInSidebar = operation.visible;
             }
+          } else if (operation.kind === "subConversationBadge") {
+            if (!request.initializeOnly || values.excludeSubConversationsFromBadge === undefined) {
+              values.excludeSubConversationsFromBadge = operation.exclude;
+            }
           } else {
             const defaults = values.newThread ?? { byHarness: {} };
             if (
@@ -200,6 +221,8 @@ export class HarnessPreferencesStore {
       const nextSidebarVisible = values.showGroupChatsInSidebar;
       const retainedSidebarChanged =
         nextSidebarVisible !== readRetainedGroupChatsSidebar(retained) || hadInlineSidebarField;
+      const nextBadgeExclude = values.excludeSubConversationsFromBadge;
+      const retainedBadgeChanged = nextBadgeExclude !== readRetainedSubConversationBadge(retained);
       if (changed) {
         document.revision++;
       }
@@ -212,8 +235,13 @@ export class HarnessPreferencesStore {
       } else {
         delete retained[GROUP_CHATS_SIDEBAR_PREFERENCE];
       }
+      if (nextBadgeExclude !== undefined) {
+        retained[SUB_CONVERSATION_BADGE_PREFERENCE] = { exclude: nextBadgeExclude };
+      } else {
+        delete retained[SUB_CONVERSATION_BADGE_PREFERENCE];
+      }
       if (markerChanged) retained[MODEL_REF_MIGRATION] = [...migrated];
-      if (changed || markerChanged || retainedSidebarChanged) {
+      if (changed || markerChanged || retainedSidebarChanged || retainedBadgeChanged) {
         await mkdir(this.directory, { recursive: true, mode: 0o700 });
         const temporary = `${this.file}.${randomUUID()}.tmp`;
         try {

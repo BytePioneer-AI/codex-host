@@ -107,6 +107,7 @@ import {
   decodeOpenCodeTransportModelId,
   decodePiTransportModelId,
   findComposerModelTarget,
+  LOCAL_HOST_CLIENT_CHANGED_EVENT,
   threadIdFromComposerModelTarget,
   waitForRendererDraftPrewarmPolicy,
   type LockedComposerSelection,
@@ -161,6 +162,7 @@ import {
   isNativeProjectThreadCreator,
 } from "@codexhost/desktop-control/renderer-bindings";
 import { loadCodexNativeServices } from "./codex-native-services.js";
+import { installDesktopAppBadgeExclusion } from "./codex-app-badge.js";
 import { createDesktopThreadUnreadWatcher } from "./codex-thread-unread.js";
 import {
   loadSidebarCatalog,
@@ -4435,6 +4437,7 @@ export function installRendererBindingProbe(
   });
   const onHostRouteChange = (): void => {
     desktopSurfaces?.syncLocalHostClient();
+    syncLocalTreeRelay();
     // Reapply each draft's selection after its native connection changes.
     // Do this before rebinding Hosts: an old local draft is not a remote choice.
     for (const mounted of mountedByComposer.values()) {
@@ -4475,6 +4478,7 @@ export function installRendererBindingProbe(
   };
   const onAdapterStatus = () => {
     desktopSurfaces?.syncLocalHostClient();
+    syncLocalTreeRelay();
     publishConnectionStatus();
     if (shouldRefreshCodexAccountsForAdapterState(adapterStatus.state)) {
       reconcileHarnessAvailabilityHost();
@@ -4572,6 +4576,23 @@ export function installRendererBindingProbe(
       }
     }
   };
+  let localTreeClient: RendererModelClient | null = modelClientForHost("local");
+  const treeRelay = createDesktopTreeRelay(
+    (callback) => modelClientForHost("local")?.watchThreadTree?.(callback) ?? (() => undefined),
+  );
+  const appBadgeExclusion = installDesktopAppBadgeExclusion(window, {
+    watchTree: treeRelay.subscribe,
+  });
+  function syncLocalTreeRelay(force = false): void {
+    const next = modelClientForHost("local");
+    if (!force && next === localTreeClient) return;
+    localTreeClient = next;
+    treeRelay.reconnect();
+    if (!next) appBadgeExclusion.clearTree();
+  }
+  const onLocalHostClientChange = (): void => {
+    syncLocalTreeRelay();
+  };
   const onPreferencesChanged = (): void => {
     for (const mounted of mountedByComposer.values()) renderMounted(mounted);
   };
@@ -4579,6 +4600,7 @@ export function installRendererBindingProbe(
   window.addEventListener("codexhost:draft-prewarm-policy-changed", onHostRouteChange);
   window.addEventListener("codexhost:draft-workspace", onDraftWorkspace);
   window.addEventListener("codexhost:renderer-adapter-status", onAdapterStatus);
+  window.addEventListener(LOCAL_HOST_CLIENT_CHANGED_EVENT, onLocalHostClientChange);
   window.addEventListener("focus", onWindowFocus);
   const mentionHostIdForEditor = (editor: HTMLElement): string | null => {
     const composer = composerForElement(editor);
@@ -4709,9 +4731,6 @@ export function installRendererBindingProbe(
       : null;
   });
 
-  const treeRelay = createDesktopTreeRelay(
-    (callback) => modelClientForHost("local")?.watchThreadTree?.(callback) ?? (() => undefined),
-  );
   const unbindDesktopExtensions = installDesktopExtensionHost().bind({
     ready: () =>
       !disposed && window.__codexhostRendererBindingProbeV1?.status().adapter.state === "ready",
@@ -4852,7 +4871,7 @@ export function installRendererBindingProbe(
       modelControl = nextModelControl ?? null;
       adapterStatus = status;
       widgets.refresh();
-      treeRelay.reconnect();
+      syncLocalTreeRelay(true);
       publishConnectionStatus();
       const installedModelControl = modelControl;
       queueMicrotask(() => {
@@ -4911,6 +4930,7 @@ export function installRendererBindingProbe(
       if (disposed) return;
       disposed = true;
       widgets.dispose();
+      appBadgeExclusion.dispose();
       unbindDesktopExtensions();
       pendingDefaultPreferences.clear();
       customRoleAvatarUrls.clear();
@@ -4943,6 +4963,7 @@ export function installRendererBindingProbe(
       window.removeEventListener("codexhost:draft-prewarm-policy-changed", onHostRouteChange);
       window.removeEventListener("codexhost:draft-workspace", onDraftWorkspace);
       window.removeEventListener("codexhost:renderer-adapter-status", onAdapterStatus);
+      window.removeEventListener(LOCAL_HOST_CLIENT_CHANGED_EVENT, onLocalHostClientChange);
       window.removeEventListener("focus", onWindowFocus);
       for (const state of harnessAvailabilityByHost.values()) {
         state.requestGeneration += 1;

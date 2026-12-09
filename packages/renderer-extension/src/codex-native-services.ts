@@ -44,14 +44,9 @@ function compiledExportValues(module: unknown): unknown[] {
   return values;
 }
 
-/** Discover exports of loaded native modules: direct ES exports, and instantiated modules of a
- * bundled runtime. The Controller's CDP catalog includes deep chunks without following or
- * executing unloaded lazy imports. Windows without a catalog retain the legacy modulepreload
- * discovery path.
- */
-export async function loadCodexNativeServices<T>(
+async function scanLoadedNativeModules<T>(
   ownerWindow: Window,
-  matchesServices: (value: unknown) => value is T,
+  visitModule: (values: readonly unknown[], addMatch: (match: T) => void) => void,
   importModule: (url: string) => Promise<Record<string, unknown>> = (url) => import(url),
 ): Promise<T | null> {
   if (!ownerWindow.document || !ownerWindow.location) return null;
@@ -100,8 +95,8 @@ export async function loadCodexNativeServices<T>(
     (a, b) => Number(b.includes("/app-shared-")) - Number(a.includes("/app-shared-")),
   );
   const matches = new Set<T>();
-  const addMatch = (value: unknown): void => {
-    if (matchesServices(value)) matches.add(value);
+  const addMatch = (value: T): void => {
+    matches.add(value);
     if (matches.size > 1) throw new Error("Codex native services are unavailable in this window");
   };
   const runtimes = new Set<object>();
@@ -112,7 +107,7 @@ export async function loadCodexNativeServices<T>(
     } catch {
       continue;
     }
-    Object.values(module).forEach(addMatch);
+    visitModule(Object.values(module), addMatch);
     const runtime = instantiatedModules(module);
     if (runtime) runtimes.add(runtime);
   }
@@ -128,10 +123,47 @@ export async function loadCodexNativeServices<T>(
       scannedExports += values.length;
       if (scannedExports > MAX_RUNTIME_EXPORTS)
         throw new Error("Codex native services are unavailable in this window");
-      values.forEach(addMatch);
+      visitModule(values, addMatch);
     }
   }
   if (catalog !== undefined && Reflect.get(ownerWindow, "__codexhostLoadedModulesV1") !== catalog)
     throw new Error("Codex loaded module catalog changed during discovery. Try again once ready.");
   return [...matches][0] ?? null;
+}
+
+/** Discover exports of loaded native modules: direct ES exports, and instantiated modules of a
+ * bundled runtime. The Controller's CDP catalog includes deep chunks without following or
+ * executing unloaded lazy imports. Windows without a catalog retain the legacy modulepreload
+ * discovery path.
+ */
+export async function loadCodexNativeServices<T>(
+  ownerWindow: Window,
+  matchesServices: (value: unknown) => value is T,
+  importModule: (url: string) => Promise<Record<string, unknown>> = (url) => import(url),
+): Promise<T | null> {
+  return scanLoadedNativeModules(
+    ownerWindow,
+    (values, addMatch) => {
+      for (const value of values) {
+        if (matchesServices(value)) addMatch(value);
+      }
+    },
+    importModule,
+  );
+}
+
+/** Discover a value identified by co-exported symbols of a single loaded native module. */
+export async function loadCodexNativeModule<T>(
+  ownerWindow: Window,
+  matchModuleExports: (values: readonly unknown[]) => T | null,
+  importModule: (url: string) => Promise<Record<string, unknown>> = (url) => import(url),
+): Promise<T | null> {
+  return scanLoadedNativeModules(
+    ownerWindow,
+    (values, addMatch) => {
+      const matched = matchModuleExports(values);
+      if (matched !== null) addMatch(matched);
+    },
+    importModule,
+  );
 }

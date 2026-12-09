@@ -8,6 +8,7 @@ import {
   isNativeSidebarUnread,
   isNativeThreadReadState,
 } from "../../packages/renderer-extension/src/codex-thread-unread.js";
+import { inspectDesktopBadgeBindings } from "../../packages/renderer-extension/src/codex-app-badge.js";
 import { loadCodexNativeServices } from "../../packages/renderer-extension/src/codex-native-services.js";
 
 /** Observe existing native state without changing markers, navigation, policies or UI.
@@ -62,12 +63,33 @@ export async function inspect() {
         unknown,
       };
     const mismatches = ids.filter((id) => latest[id] !== reader(scope.get, `local:${id}`)).length;
+    const badge = await inspectDesktopBadgeBindings(window);
+    const activeProductMode = badge.productModeSelector
+      ? scope.get(badge.productModeSelector)
+      : null;
+    const badgeBindings = {
+      messageBus: badge.messageBus !== null,
+      sidebarKeys: badge.sidebarKeysSelector !== null,
+      automationUnread: badge.automationUnreadSelector !== null,
+      productMode: badge.productModeSelector !== null,
+      workVisibility: badge.workVisibilityFamily !== null,
+      mountedBadgeCount: badge.mountedBadgeCount,
+    };
+    const badgeReady =
+      badgeBindings.messageBus &&
+      badgeBindings.sidebarKeys &&
+      badgeBindings.automationUnread &&
+      badgeBindings.productMode &&
+      (activeProductMode !== "work" || badgeBindings.workVisibility) &&
+      badgeBindings.mountedBadgeCount !== null;
     return {
-      state: mismatches ? "mismatch" : "pass",
+      state: mismatches ? "mismatch" : badgeReady ? "pass" : "unverified",
+      ...(badgeReady ? {} : { reason: "app-badge-binding-unavailable" }),
       requested: ids.length,
       unmounted: ids.filter((id) => !mounted.has(id)).length,
       unread: ids.filter((id) => latest[id] === true).length,
       mismatches,
+      badgeBindings,
     };
   } finally {
     clearTimeout(timer);

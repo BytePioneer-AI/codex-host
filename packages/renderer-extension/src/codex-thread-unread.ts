@@ -5,14 +5,14 @@ import {
 import type { DesktopThreadUnreadSnapshot } from "@codexhost/shared-contracts";
 import { loadCodexNativeServices } from "./codex-native-services.js";
 
-interface NativeThreadReadState {
+export interface NativeThreadReadState {
   read(): unknown;
   identityKey(): string;
   isReady(): boolean;
   subscribe(observer: { type: "snapshot"; listener(): void }): () => void;
 }
 
-type NativeSidebarUnread = (get: RendererAppScope["get"], sidebarKey: string) => boolean;
+export type NativeSidebarUnread = (get: RendererAppScope["get"], sidebarKey: string) => boolean;
 
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);

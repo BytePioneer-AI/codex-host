@@ -570,9 +570,13 @@ it("starts official Codex Turns natively and reads only the matching completed T
   );
 });
 
-it.each([false, true])(
-  "identifies a failed group member and safe Harness reason (earlier member: %s)",
-  async (earlierMember) => {
+it.each(
+  (["grok", "claude-code", "antigravity", "codex"] as const).flatMap((harnessId) =>
+    [false, true].map((earlierMember) => ({ harnessId, earlierMember })),
+  ),
+)(
+  "identifies a failed $harnessId member and reason (earlier member: $earlierMember)",
+  async ({ harnessId, earlierMember }) => {
     class UnauthenticatedAdapter extends FakeHarnessAdapter {
       override async open(): ReturnType<FakeHarnessAdapter["open"]> {
         return {
@@ -585,9 +589,14 @@ it.each([false, true])(
         };
       }
     }
-    const adapter = new UnauthenticatedAdapter(harnessIdSchema.parse("grok"));
     const { fixture, call, nativeInitialize } = await setup({
-      additionalAdapters: new Map([["grok", adapter]]),
+      ...(harnessId === "codex"
+        ? {}
+        : {
+            additionalAdapters: new Map([
+              [harnessId, new UnauthenticatedAdapter(harnessIdSchema.parse(harnessId))],
+            ]),
+          }),
     });
     await nativeInitialize();
     writeRequest(fixture.desktopInput, {
@@ -599,15 +608,26 @@ it.each([false, true])(
           ...(earlierMember
             ? [{ kind: "harness", harnessId: "pi", displayName: "Researcher" }]
             : []),
-          { kind: "harness", harnessId: "grok", displayName: "Critic" },
+          { kind: "harness", harnessId, displayName: "Critic" },
         ],
       },
     });
+    const reason =
+      harnessId === "codex"
+        ? "Codex login is required. Run codex login and retry."
+        : "External Harness requires authentication. Sign in to its CLI and retry.";
+    if (harnessId === "codex") {
+      const request = await readJsonLine(fixture.official.stdin);
+      expect(request).toMatchObject({ method: "thread/start", params: { cwd: "/synthetic" } });
+      writeRequest(fixture.official.stdout, {
+        id: requiredMessageId(request),
+        error: { code: -32000, message: reason },
+      });
+    }
     const response = await fixture.collector.waitFor((message) => requestId(message, 301));
     expect(response).toMatchObject({
       error: {
-        message:
-          'Could not create member "Critic" (Harness: grok): External Harness requires authentication. Sign in to its CLI and retry.',
+        message: `Could not create member "Critic" (Harness: ${harnessId}): ${reason}`,
         code: -32000,
       },
     });

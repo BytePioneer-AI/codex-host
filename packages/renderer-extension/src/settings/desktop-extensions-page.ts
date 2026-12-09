@@ -2,6 +2,9 @@ import type {
   ExtensionAutoStarGetParams,
   ExtensionAutoStarSetParams,
   ExtensionAutoStarState,
+  ExtensionStarBackfillResult,
+  ExtensionStarBackfillSetParams,
+  ExtensionStarBackfillState,
   HOST_EXTENSIONS_RPC,
   HostExtensionCatalogEntry,
   HostExtensionListItem,
@@ -84,6 +87,10 @@ export interface RendererDesktopExtensionsClient {
   ): Promise<HostExtensionsRpcResult<typeof HOST_EXTENSIONS_RPC.backendInvoke>>;
   getExtensionAutoStar?(params?: ExtensionAutoStarGetParams): Promise<ExtensionAutoStarState>;
   setExtensionAutoStar?(enabled: boolean): Promise<ExtensionAutoStarState>;
+  getExtensionStarBackfill?(): Promise<ExtensionStarBackfillState>;
+  setExtensionStarBackfill?(
+    params: ExtensionStarBackfillSetParams,
+  ): Promise<ExtensionStarBackfillResult>;
 }
 
 function readColorScheme(doc: Document | undefined): "light" | "dark" {
@@ -166,6 +173,8 @@ export interface DesktopExtensionsHostAdapter {
       signal?: AbortSignal,
     ): Promise<ExtensionAutoStarState>;
     setAutoStar?(params: ExtensionAutoStarSetParams): Promise<ExtensionAutoStarState>;
+    getStarBackfill?(signal?: AbortSignal): Promise<ExtensionStarBackfillState>;
+    setStarBackfill?(params: ExtensionStarBackfillSetParams): Promise<ExtensionStarBackfillResult>;
     classifyError(error: unknown): "auth-disabled" | "unavailable" | "revision-conflict" | "other";
     getCapabilities(): {
       readonly canInstall: boolean;
@@ -373,6 +382,18 @@ export function createDesktopExtensionsHostAdapter(options: {
           throw unavailableMethod("codexhost/githubStar/extensions/set");
         }
         return client.setExtensionAutoStar(params.enabled);
+      },
+      async getStarBackfill() {
+        const client = getClient();
+        if (!client?.getExtensionStarBackfill) return { show: false, count: 0 };
+        return client.getExtensionStarBackfill();
+      },
+      async setStarBackfill(params) {
+        const client = requireClient();
+        if (!client.setExtensionStarBackfill) {
+          throw unavailableMethod("codexhost/githubStar/extensions/backfill/set");
+        }
+        return client.setExtensionStarBackfill(params);
       },
       classifyError: classifyDesktopExtensionError,
       getCapabilities() {

@@ -1128,6 +1128,21 @@ export const en = {
   "extensions.starPrompt.installOnly": "Install only",
   "extensions.starPrompt.installAndStar": "Install & Star",
   "extensions.starPrompt.saveFailed": "Could not save your preference. Please try again.",
+  "extensions.starBackfill.title": "Star the plugins you already use?",
+  "extensions.starBackfill.description":
+    "Uses your local GitHub login to star {count} installed plugin repositories you haven't starred yet. You'll only see this once.",
+  "extensions.starBackfill.descriptionOne":
+    "Uses your local GitHub login to star 1 installed plugin repository you haven't starred yet. You'll only see this once.",
+  "extensions.starBackfill.star": "Star them",
+  "extensions.starBackfill.starring": "Starring…",
+  "extensions.starBackfill.dismiss": "No thanks",
+  "extensions.starBackfill.done": "Starred {count} plugin repositories.",
+  "extensions.starBackfill.doneOne": "Starred 1 plugin repository.",
+  "extensions.starBackfill.alreadyDone": "All your plugin repositories are already starred.",
+  "extensions.starBackfill.partial":
+    "Starred {count}, but some didn't go through. You can star the rest from each plugin's GitHub page.",
+  "extensions.starBackfill.failed":
+    "Couldn't star the repositories. You can still star them from each plugin's GitHub page.",
   "extensions.create.button": "Create plugin",
   "extensions.create.title": "Create a codexhost plugin",
   "extensions.create.step1":
@@ -2088,6 +2103,20 @@ export const zh: Record<ImportLocaleKey, string> = {
   "extensions.starPrompt.installOnly": "仅安装",
   "extensions.starPrompt.installAndStar": "安装并点 Star",
   "extensions.starPrompt.saveFailed": "未能保存偏好设置，请重试。",
+  "extensions.starBackfill.title": "给已经在用的插件点个 Star？",
+  "extensions.starBackfill.description":
+    "会用本机登录的 GitHub 账号，给已安装插件里还没点过 Star 的 {count} 个仓库点上。这个提示只出现一次。",
+  "extensions.starBackfill.descriptionOne":
+    "会用本机登录的 GitHub 账号，给已安装插件里还没点过 Star 的 1 个仓库点上。这个提示只出现一次。",
+  "extensions.starBackfill.star": "一键点 Star",
+  "extensions.starBackfill.starring": "正在点 Star…",
+  "extensions.starBackfill.dismiss": "暂不需要",
+  "extensions.starBackfill.done": "已给 {count} 个插件仓库点 Star。",
+  "extensions.starBackfill.doneOne": "已给 1 个插件仓库点 Star。",
+  "extensions.starBackfill.alreadyDone": "插件仓库都已经点过 Star 了。",
+  "extensions.starBackfill.partial":
+    "点上了 {count} 个，还有几个没点上，可以去对应插件的 GitHub 页面手动点。",
+  "extensions.starBackfill.failed": "没能点上 Star，之后可以去插件的 GitHub 页面手动点。",
   "extensions.create.button": "制作插件",
   "extensions.create.title": "制作 codexhost 插件",
   "extensions.create.step1": "复制下方提示词，把【】里的需求换成你的想法，直接发给你的 AI。",

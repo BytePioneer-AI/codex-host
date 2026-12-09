@@ -9,6 +9,8 @@ import {
   GROUP_TURN_NOTIFICATIONS_CAPABILITY,
   EXTENSION_AUTO_STAR_GET_METHOD,
   EXTENSION_AUTO_STAR_SET_METHOD,
+  EXTENSION_STAR_BACKFILL_GET_METHOD,
+  EXTENSION_STAR_BACKFILL_SET_METHOD,
   GITHUB_STAR_ADD_METHOD,
   GITHUB_STAR_STATUS_METHOD,
   THREAD_SECTION_CAPABILITY,
@@ -192,6 +194,14 @@ export async function serveChClientGateway(
         !localOwner
       ) {
         await reply(200, { result: { ghAvailable: false, enabled: null } });
+        return;
+      }
+      if (input.method === EXTENSION_STAR_BACKFILL_GET_METHOD && !localOwner) {
+        await reply(200, { result: { show: false, count: 0 } });
+        return;
+      }
+      if (input.method === EXTENSION_STAR_BACKFILL_SET_METHOD && !localOwner) {
+        await reply(200, { result: { starred: 0 } });
         return;
       }
       if (input.method === PRODUCT_TELEMETRY_SIGNAL_METHOD) {

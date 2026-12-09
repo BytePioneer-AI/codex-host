@@ -20,6 +20,10 @@ import {
   EXTENSION_AUTO_STAR_SET_METHOD,
   extensionAutoStarGetParamsSchema,
   extensionAutoStarSetParamsSchema,
+  EXTENSION_STAR_BACKFILL_GET_METHOD,
+  EXTENSION_STAR_BACKFILL_SET_METHOD,
+  extensionStarBackfillGetParamsSchema,
+  extensionStarBackfillSetParamsSchema,
   GITHUB_STAR_ADD_METHOD,
   GITHUB_STAR_STATUS_METHOD,
   githubStarParamsSchema,
@@ -209,6 +213,34 @@ export class DesktopControlRequests {
             : "enabled" in parsed.data
               ? await extensionGitHubStars.set(manager.dataDir, parsed.data.enabled)
               : await extensionGitHubStars.state(manager.dataDir, parsed.data.repository);
+        await this.#host.writeJson(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
+      });
+      return true;
+    }
+    if (
+      method === EXTENSION_STAR_BACKFILL_GET_METHOD ||
+      method === EXTENSION_STAR_BACKFILL_SET_METHOD
+    ) {
+      this.#host.dispatchReply(request, async () => {
+        const input = request.params === undefined ? {} : request.params;
+        const parsed =
+          method === EXTENSION_STAR_BACKFILL_SET_METHOD
+            ? extensionStarBackfillSetParamsSchema.safeParse(input)
+            : extensionStarBackfillGetParamsSchema.safeParse(input);
+        if (!parsed.success) {
+          await this.#host.writeJson(rpcError(request, -32602, "Invalid extension Star params"));
+          return;
+        }
+        const manager = this.#host.hostExtensions;
+        const allowGitHubStar = this.#host.environment.CODEXHOST_REMOTE_SSH_MANAGED !== "1";
+        const result =
+          "action" in parsed.data
+            ? !manager || !allowGitHubStar
+              ? { starred: 0 }
+              : await extensionGitHubStars.backfill(manager.dataDir, parsed.data.action)
+            : !manager || !allowGitHubStar
+              ? { show: false, count: 0 }
+              : await extensionGitHubStars.backfillState(manager.dataDir);
         await this.#host.writeJson(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
       });
       return true;

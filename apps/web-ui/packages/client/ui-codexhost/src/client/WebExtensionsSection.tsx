@@ -79,6 +79,7 @@ import {
   type InstallWebExtensionRequest,
 } from "./InstallWebExtensionDialog.tsx";
 import { ExtensionInstallStarModal } from "./ExtensionInstallStarModal.tsx";
+import { ExtensionStarBackfillCard } from "./ExtensionStarBackfillCard.tsx";
 import { CreateWebExtensionDialog } from "./CreateWebExtensionDialog.tsx";
 import css from "./WebExtensionsSection.module.css";
 
@@ -394,6 +395,7 @@ export function WebExtensionsSection({
   const [recoverOpen, setRecoverOpen] = useState(false);
   const [selectedRef, setSelectedRef] = useState<SelectedRef | null>(null);
   const [pendingStarInstall, setPendingStarInstall] = useState<PendingStarInstall | null>(null);
+  const [starBackfillCount, setStarBackfillCount] = useState(0);
 
   const [pendingById, setPendingById] = useState<ReadonlyMap<string, ExtensionPendingAction>>(
     () => new Map(),
@@ -433,6 +435,45 @@ export function WebExtensionsSection({
       }
     };
   }, []);
+
+  // One-time offer to star plugins installed before the install-time prompt. The Host records it
+  // as shown right away, so it never appears again whether the user stars, dismisses, or leaves.
+  useEffect(() => {
+    const { getStarBackfill, setStarBackfill } = transport;
+    if (!getStarBackfill || !setStarBackfill) return;
+    const controller = new AbortController();
+    getStarBackfill(controller.signal).then(
+      (state) => {
+        if (controller.signal.aborted || !state.show) return;
+        setStarBackfillCount(state.count);
+        setStarBackfill({ action: "shown" }).catch(() => undefined);
+      },
+      () => undefined,
+    );
+    return () => controller.abort();
+  }, [transport]);
+
+  const handleStarBackfill = async (): Promise<void> => {
+    let starred = 0;
+    try {
+      starred = (await transport.setStarBackfill?.({ action: "star" }))?.starred ?? 0;
+    } catch {
+      starred = 0;
+    }
+    if (!mountedRef.current) return;
+    setStarBackfillCount(0);
+    setFeedback(
+      starred > 0
+        ? {
+            tone: "success",
+            text: t(
+              starred === 1 ? "extensions.starBackfill.doneOne" : "extensions.starBackfill.done",
+              { count: starred },
+            ),
+          }
+        : { tone: "warning", text: t("extensions.starBackfill.failed") },
+    );
+  };
 
   useEffect(() => {
     return adapter.subscribeCustomSettingsPages?.(() => {
@@ -2513,6 +2554,13 @@ export function WebExtensionsSection({
         }
         onClose={handleDismissStarPrompt}
         onChoose={handleConfirmStarPrompt}
+      />
+
+      <ExtensionStarBackfillCard
+        t={t}
+        count={starBackfillCount}
+        onClose={() => setStarBackfillCount(0)}
+        onStar={handleStarBackfill}
       />
 
       <Modal

@@ -10,6 +10,8 @@ import { it } from "node:test";
 import { gunzipSync } from "node:zlib";
 import {
   AGENT_ROLES_CAPABILITY,
+  EXTENSION_STAR_BACKFILL_GET_METHOD,
+  EXTENSION_STAR_BACKFILL_SET_METHOD,
   GITHUB_STAR_ADD_METHOD,
   GITHUB_STAR_STATUS_METHOD,
   GROUP_ROOMS_CAPABILITY,
@@ -55,8 +57,16 @@ it(
     let githubStarHostCalls = 0;
     t.mock.method(host, "request", (method: string, params: Record<string, unknown>) => {
       if (method === HOST_EXTENSIONS_RPC.list) return Promise.resolve(list);
-      if (method === GITHUB_STAR_STATUS_METHOD || method === GITHUB_STAR_ADD_METHOD) {
+      if (
+        method === GITHUB_STAR_STATUS_METHOD ||
+        method === GITHUB_STAR_ADD_METHOD ||
+        method === EXTENSION_STAR_BACKFILL_GET_METHOD ||
+        method === EXTENSION_STAR_BACKFILL_SET_METHOD
+      ) {
         githubStarHostCalls += 1;
+        if (method === EXTENSION_STAR_BACKFILL_GET_METHOD)
+          return Promise.resolve({ show: true, count: 2 });
+        if (method === EXTENSION_STAR_BACKFILL_SET_METHOD) return Promise.resolve({ starred: 2 });
         assert.deepEqual(params, {});
         return Promise.resolve({ ghAvailable: true, starred: method === GITHUB_STAR_ADD_METHOD });
       }
@@ -158,6 +168,21 @@ it(
       }
       assert.equal(githubStarHostCalls, callsBeforeRemote);
     }
+    // The installed-plugins Star prompt also uses Host gh credentials: hidden for remote tokens.
+    const callsBeforeBackfill = githubStarHostCalls;
+    for (const [method, params, hidden] of [
+      [EXTENSION_STAR_BACKFILL_GET_METHOD, {}, { show: false, count: 0 }],
+      [EXTENSION_STAR_BACKFILL_SET_METHOD, { action: "star" }, { starred: 0 }],
+    ] as const) {
+      const remoteReply = await fetch(`${origin}/api/ch/v1/rpc`, {
+        method: "POST",
+        headers: remoteHeaders,
+        body: JSON.stringify({ method, params }),
+      });
+      assert.equal(remoteReply.status, 200);
+      assert.deepEqual(await remoteReply.json(), { result: hidden });
+    }
+    assert.equal(githubStarHostCalls, callsBeforeBackfill);
     assert.equal(
       (
         await fetch(`${origin}/api/ch/v1/events`, {

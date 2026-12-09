@@ -1,11 +1,19 @@
 import {
   EXTENSION_AUTO_STAR_GET_METHOD,
   EXTENSION_AUTO_STAR_SET_METHOD,
+  EXTENSION_STAR_BACKFILL_GET_METHOD,
+  EXTENSION_STAR_BACKFILL_SET_METHOD,
   extensionAutoStarGetParamsSchema,
   extensionAutoStarSetParamsSchema,
   extensionAutoStarStateSchema,
+  extensionStarBackfillResultSchema,
+  extensionStarBackfillSetParamsSchema,
+  extensionStarBackfillStateSchema,
   type ExtensionAutoStarGetParams,
   type ExtensionAutoStarState,
+  type ExtensionStarBackfillResult,
+  type ExtensionStarBackfillSetParams,
+  type ExtensionStarBackfillState,
   GITHUB_STAR_ADD_METHOD,
   GITHUB_STAR_STATUS_METHOD,
   githubStarStateSchema,
@@ -437,6 +445,10 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   starGitHubRepository?(): Promise<GitHubStarState>;
   getExtensionAutoStar?(params?: ExtensionAutoStarGetParams): Promise<ExtensionAutoStarState>;
   setExtensionAutoStar?(enabled: boolean): Promise<ExtensionAutoStarState>;
+  getExtensionStarBackfill?(): Promise<ExtensionStarBackfillState>;
+  setExtensionStarBackfill?(
+    params: ExtensionStarBackfillSetParams,
+  ): Promise<ExtensionStarBackfillResult>;
   getMacOsSigningStatus?(): Promise<MacOsLocalSigningStatus | null>;
   setupMacOsSigning?(): Promise<MacOsLocalSigningStatus>;
   removeMacOsSigning?(): Promise<MacOsLocalSigningStatus>;
@@ -1168,6 +1180,19 @@ export function createRendererModelClient(
         await manager.sendRequest(
           EXTENSION_AUTO_STAR_SET_METHOD,
           extensionAutoStarSetParamsSchema.parse({ enabled }),
+        ),
+      );
+    },
+    async getExtensionStarBackfill() {
+      return extensionStarBackfillStateSchema.parse(
+        await manager.sendRequest(EXTENSION_STAR_BACKFILL_GET_METHOD, {}),
+      );
+    },
+    async setExtensionStarBackfill(params: ExtensionStarBackfillSetParams) {
+      return extensionStarBackfillResultSchema.parse(
+        await manager.sendRequest(
+          EXTENSION_STAR_BACKFILL_SET_METHOD,
+          extensionStarBackfillSetParamsSchema.parse(params),
         ),
       );
     },

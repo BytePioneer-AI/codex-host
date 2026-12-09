@@ -190,3 +190,44 @@ it("stars nothing when turned off even if explicit starRepository is passed", as
   expect(starred).toEqual(new Set());
   expect(await saved()).toEqual({ enabled: false });
 });
+
+it("offers installed plugin repositories once and stars only the ones not starred yet", async () => {
+  const service = stars();
+  await install("gh-ext", { type: "github", repository: "owner/gh-ext" });
+  await install("cat-ext", { type: "catalog", id: "cat-ext" }, "https://github.com/owner/cat-ext");
+  await install("twin", { type: "github", repository: "Owner/GH-ext" });
+  await install("mine", { type: "github", repository: "owner/mine" });
+  await install("local", { type: "localDir" }, "https://github.com/owner/local");
+  await install("self", { type: "github", repository: "BytePioneer-AI/codex-host" });
+  starred.add("owner/mine");
+
+  expect(await service.backfillState(dataDir)).toEqual({ show: true, count: 2 });
+  // Showing the prompt records it, so it never shows again.
+  expect(await service.backfill(dataDir, "shown")).toEqual({ starred: 0 });
+  expect(await service.backfillState(dataDir)).toEqual({ show: false, count: 0 });
+
+  calls = [];
+  expect(await service.backfill(dataDir, "star")).toEqual({ starred: 2 });
+  expect(starred).toEqual(new Set(["owner/mine", "owner/gh-ext", "owner/cat-ext"]));
+  expect(
+    calls
+      .filter((call) => call.method === "PUT")
+      .map((call) => call.repository)
+      .sort(),
+  ).toEqual(["owner/cat-ext", "owner/gh-ext"]);
+  expect(await saved()).toEqual({ backfillPrompted: true });
+
+  // The install-time preference survives the backfill flag and vice versa.
+  await service.set(dataDir, true);
+  expect(await saved()).toEqual({ enabled: true, backfillPrompted: true });
+});
+
+it.each([
+  ["gh is unavailable", false, undefined],
+  ["the user chose never to star", true, false],
+] as const)("hides the installed-plugins prompt when %s", async (_label, ghAvailable, enabled) => {
+  const service = stars(ghAvailable);
+  await install("gh-ext", { type: "github", repository: "owner/gh-ext" });
+  if (enabled !== undefined) await service.set(dataDir, enabled);
+  expect(await service.backfillState(dataDir)).toEqual({ show: false, count: 0 });
+});

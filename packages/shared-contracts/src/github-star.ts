@@ -27,3 +27,28 @@ export const extensionAutoStarStateSchema = z.object({
 export type ExtensionAutoStarGetParams = z.infer<typeof extensionAutoStarGetParamsSchema>;
 export type ExtensionAutoStarSetParams = z.infer<typeof extensionAutoStarSetParamsSchema>;
 export type ExtensionAutoStarState = z.infer<typeof extensionAutoStarStateSchema>;
+
+/**
+ * One-time prompt that offers to star the repositories of plugins installed before the
+ * install-time prompt existed. `get` reports whether to show it; `set` records that it was shown
+ * (`shown`) or stars the pending repositories (`star`). Either action keeps it from showing again.
+ */
+export const EXTENSION_STAR_BACKFILL_GET_METHOD = "codexhost/githubStar/extensions/backfill/get";
+export const EXTENSION_STAR_BACKFILL_SET_METHOD = "codexhost/githubStar/extensions/backfill/set";
+export const extensionStarBackfillGetParamsSchema = z.object({}).strict();
+export const extensionStarBackfillSetParamsSchema = z
+  .object({ action: z.enum(["shown", "star"]) })
+  .strict();
+export const extensionStarBackfillStateSchema = z.object({
+  /** True only when `gh` is logged in, the prompt was never shown, and `count > 0`. */
+  show: z.boolean(),
+  /** Installed `catalog` / `github` plugin repositories the user has not starred yet. */
+  count: z.number().int().nonnegative(),
+});
+export const extensionStarBackfillResultSchema = z.object({
+  /** Repositories starred by this call; always 0 for `shown`. */
+  starred: z.number().int().nonnegative(),
+});
+export type ExtensionStarBackfillSetParams = z.infer<typeof extensionStarBackfillSetParamsSchema>;
+export type ExtensionStarBackfillState = z.infer<typeof extensionStarBackfillStateSchema>;
+export type ExtensionStarBackfillResult = z.infer<typeof extensionStarBackfillResultSchema>;

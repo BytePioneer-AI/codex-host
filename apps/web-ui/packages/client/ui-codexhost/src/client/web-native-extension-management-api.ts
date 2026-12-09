@@ -7,15 +7,23 @@
 import {
   EXTENSION_AUTO_STAR_GET_METHOD,
   EXTENSION_AUTO_STAR_SET_METHOD,
+  EXTENSION_STAR_BACKFILL_GET_METHOD,
+  EXTENSION_STAR_BACKFILL_SET_METHOD,
   HOST_EXTENSIONS_RPC,
   HOST_EXTENSION_UPLOAD_PATH,
   extensionAutoStarGetParamsSchema,
   extensionAutoStarSetParamsSchema,
   extensionAutoStarStateSchema,
+  extensionStarBackfillResultSchema,
+  extensionStarBackfillSetParamsSchema,
+  extensionStarBackfillStateSchema,
   hostExtensionsRpcSchemas,
   type ExtensionAutoStarGetParams,
   type ExtensionAutoStarSetParams,
   type ExtensionAutoStarState,
+  type ExtensionStarBackfillResult,
+  type ExtensionStarBackfillSetParams,
+  type ExtensionStarBackfillState,
   type HostExtensionManagementMethod,
   type HostExtensionsRpcParams,
   type HostExtensionsRpcResult,
@@ -250,6 +258,20 @@ export const hostExtensionsApi = {
     const validated = extensionAutoStarSetParamsSchema.parse(params);
     return extensionAutoStarStateSchema.parse(
       await callChRpc(EXTENSION_AUTO_STAR_SET_METHOD, validated),
+    );
+  },
+
+  getStarBackfill: async (signal?: AbortSignal): Promise<ExtensionStarBackfillState> =>
+    extensionStarBackfillStateSchema.parse(
+      await callChRpc(EXTENSION_STAR_BACKFILL_GET_METHOD, {}, signal),
+    ),
+
+  setStarBackfill: async (
+    params: ExtensionStarBackfillSetParams,
+  ): Promise<ExtensionStarBackfillResult> => {
+    const validated = extensionStarBackfillSetParamsSchema.parse(params);
+    return extensionStarBackfillResultSchema.parse(
+      await callChRpc(EXTENSION_STAR_BACKFILL_SET_METHOD, validated),
     );
   },
 };

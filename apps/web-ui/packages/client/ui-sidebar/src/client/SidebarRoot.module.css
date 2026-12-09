@@ -12,7 +12,6 @@
      not become a second theme. Native also disables synthetic font weight. */
   --ch-sidebar-text-primary: #1a1c1f;
   --ch-sidebar-text-muted: rgba(26, 28, 31, 0.495);
-  --dsw-font-family: -apple-system, "system-ui", "Segoe UI", sans-serif;
   --dsw-alias-label-primary: color-mix(in oklab, var(--ch-sidebar-text-primary) 85%, transparent);
   --dsw-alias-label-secondary: color-mix(in srgb, var(--ch-sidebar-text-primary) 65%, transparent);
   --dsw-alias-label-tertiary: var(--ch-sidebar-text-muted);

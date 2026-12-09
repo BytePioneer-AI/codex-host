@@ -29,6 +29,7 @@ const include = [
   "apps/web-ui/packages/client/ui-sidebar-documentpreview/test/*.test.ts",
   "apps/web-ui/packages/client/ui-sidebar-files/test/*.test.ts",
   "apps/web-ui/packages/client/ui-sidebar-right/test/*.test.ts",
+  "apps/web-ui/packages/client/ui-theme/test/*.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/activity-view.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/project-move.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/recent-visits.test.ts",

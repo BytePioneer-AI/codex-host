@@ -321,7 +321,7 @@
 .sessionRow,
 .searchResultRow {
   --ch-sidebar-text-primary: #1a1c1f;
-  font-family: -apple-system, "system-ui", "Segoe UI", sans-serif;
+  font-family: var(--dsw-font-family);
   font-size: 14px;
   font-weight: 430;
   line-height: 20px;

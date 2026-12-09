@@ -7,6 +7,7 @@
   grid-template-columns: minmax(max-content, 1fr);
   padding: var(--dsh-diff-body-padding, 6px 0 20px);
   font: var(--dsw-font-markdown-code-block);
+  font-variant-ligatures: none;
   overflow-x: auto;
 }
 

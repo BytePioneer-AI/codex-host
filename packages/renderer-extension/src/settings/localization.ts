@@ -494,6 +494,10 @@ export interface RendererSettingsMessages {
   readonly githubStarring: string;
   readonly githubStarWithGhTooltip: string;
   readonly githubStarInBrowserTooltip: string;
+  readonly githubStarCardLabel: string;
+  readonly githubStarCardBody: string;
+  readonly githubStarCardThanks: string;
+  readonly githubStarCardClose: string;
   readonly macosSigningTitle: string;
   readonly macosSigningDescription: string;
   readonly macosSigningStatusEnabled: string;
@@ -836,6 +840,10 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   githubStarWithGhTooltip:
     "Stars BytePioneer-AI/codex-host via your local GitHub CLI, without opening a browser",
   githubStarInBrowserTooltip: "Opens BytePioneer-AI/codex-host on GitHub in your browser",
+  githubStarCardLabel: "Support CodexHost on GitHub",
+  githubStarCardBody: "Enjoying CodexHost? A GitHub star helps more developers find it.",
+  githubStarCardThanks: "Thanks for starring CodexHost!",
+  githubStarCardClose: "Dismiss",
   macosSigningTitle: "Keep macOS permissions after updates",
   macosSigningDescription:
     "Avoid re-granting notification or microphone permissions on updates (verified once on this Mac).",
@@ -1174,6 +1182,10 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   githubStarring: "正在 Star…",
   githubStarWithGhTooltip: "通过本机 GitHub CLI 直接点 Star，不打开浏览器",
   githubStarInBrowserTooltip: "在浏览器中打开 GitHub 上的 BytePioneer-AI/codex-host",
+  githubStarCardLabel: "在 GitHub 支持 CodexHost",
+  githubStarCardBody: "CodexHost 用着顺手吗？点个 Star 支持一下开源吧。",
+  githubStarCardThanks: "感谢你的 Star 支持！",
+  githubStarCardClose: "关闭",
   macosSigningTitle: "更新后保留系统权限",
   macosSigningDescription: "避免每次更新后重新授予通知、麦克风等权限（仅需本机验证一次）。",
   macosSigningStatusEnabled: "已开启",

@@ -384,7 +384,7 @@ export class RelatedThreadsStore {
     kind: RelatedThreadKind,
   ): void {
     if (entry.proof.invalidated) return;
-    entry.proof = { invalidated: true };
+    entry.proof = { ...entry.proof, invalidated: true };
     entry.snapshot = {
       ...EMPTY_CATALOG,
       status: "loading",
@@ -557,12 +557,19 @@ export class RelatedThreadsStore {
         this.invalidateCatalogProof(entry, parentId, kind);
         if (append) return this.fetchCatalogPage(parentId, kind, null, false);
       }
-      if (entry.proof.epoch === undefined && !entry.proof.invalidated) {
-        // Direct reads can precede the first catalog. Preserve matching proofs, not older epochs.
-        this.forgetCatalogSummaries(catalogKey(parentId, kind), response.epoch);
+      const renewWatches =
+        entry.proof.invalidated &&
+        (entry.proof.epoch === undefined || entry.proof.epoch === response.epoch);
+      if (entry.proof.invalidated) {
+        // A read started during revocation must never inherit the new first-page proof.
+        entry.proof = { epoch: response.epoch };
+      } else {
+        if (entry.proof.epoch === undefined) {
+          // Direct reads can precede the first catalog. Preserve matching proofs, not older epochs.
+          this.forgetCatalogSummaries(catalogKey(parentId, kind), response.epoch);
+        }
+        entry.proof.epoch = response.epoch;
       }
-      delete entry.proof.invalidated;
-      entry.proof.epoch = response.epoch;
       const merged = append
         ? [
             ...entry.snapshot.items,
@@ -580,12 +587,28 @@ export class RelatedThreadsStore {
         loadingMore: false,
       };
       for (const item of response.items) this.rememberSummary(item, response.epoch, entry.proof);
+      if (renewWatches && this.transport.canStream?.() !== false) {
+        // Same-epoch frames carry no generation. Only a new live producer can restore updates.
+        for (const viewer of this.viewers.values()) {
+          if (
+            viewer.target.hostId === LOCAL_HOST_ID &&
+            viewer.target.parentId === parentId &&
+            viewer.target.kind === kind &&
+            viewer.stopStream &&
+            !viewer.streamEnded
+          )
+            this.startViewerStream(viewer);
+        }
+      }
       this.emitCatalog(entry);
     } catch (error) {
       if (this.disposed || entry.requestToken !== token || controller.signal.aborted) return;
       const stale =
         error instanceof RelatedThreadsApiError && error.code === "related-thread/stale-epoch";
-      if (stale || (!append && isRelatedAccessError(error))) {
+      if (
+        stale ||
+        (isRelatedAccessError(error) && (!append || error.code === RELATED_PARENT_UNAVAILABLE))
+      ) {
         this.invalidateCatalogProof(entry, parentId, kind);
         if (stale && append) return this.fetchCatalogPage(parentId, kind, null, false);
       }
@@ -921,6 +944,7 @@ export class RelatedThreadsStore {
             const currentProof = this.catalogs.get(scope)?.proof;
             if (
               currentProof &&
+              !currentProof.invalidated &&
               currentProof !== proof &&
               currentProof.epoch === frame.epoch &&
               observedEpoch !== undefined &&

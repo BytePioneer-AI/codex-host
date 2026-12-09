@@ -1089,9 +1089,16 @@ describe("related-thread store request ordering", () => {
     store.dispose();
   });
 
-  it.each(["fresh head", "stale head", "ordinary page error", "denied page"] as const)(
+  it.each([
+    ["fresh head", "related-thread/stale-epoch"],
+    ["stale head", "related-thread/stale-epoch"],
+    ["ordinary page error", "related-thread/invalid-cursor"],
+    ["denied page", "gateway/access-denied"],
+    ["archived parent", "related-thread/parent-unavailable"],
+    ["timeout", "host/timeout"],
+  ] as const)(
     "reverifies a stale catalog append once without reusing its cursor (%s)",
-    async (mode) => {
+    async (mode, code) => {
       const list = vi.fn<RelatedThreadsTransport["list"]>();
       const store = new RelatedThreadsStore({ list, read: vi.fn(), follow: vi.fn() });
       const scope = { hostId: target.hostId, parentId: target.parentId, kind: target.kind };
@@ -1100,14 +1107,7 @@ describe("related-thread store request ordering", () => {
       const stale = new RelatedThreadsApiError("stale", "related-thread/stale-epoch");
       list
         .mockResolvedValueOnce(page)
-        .mockRejectedValueOnce(
-          changed
-            ? stale
-            : new RelatedThreadsApiError(
-                "page failed",
-                mode === "denied page" ? "gateway/access-denied" : "related-thread/invalid-cursor",
-              ),
-        );
+        .mockRejectedValueOnce(changed ? stale : new RelatedThreadsApiError("page failed", code));
       const fresh = Promise.withResolvers<RelatedThreadListResponse>();
       list.mockReturnValueOnce(fresh.promise);
       const state = () => store.getCatalogSnapshot(target.parentId, target.kind);
@@ -1136,6 +1136,18 @@ describe("related-thread store request ordering", () => {
           );
           store.loadMoreCatalog(target.parentId, target.kind);
         }
+      } else if (mode === "archived parent") {
+        await vi.waitFor(() =>
+          expect(state()).toMatchObject({
+            status: "error",
+            items: [],
+            epoch: null,
+            nextCursor: null,
+            error: "page failed",
+          }),
+        );
+        expect(store.getKnownSummary(relatedThreadAddress(target))).toBeUndefined();
+        store.loadMoreCatalog(target.parentId, target.kind);
       } else {
         await vi.waitFor(() =>
           expect(state()).toMatchObject({
@@ -1187,6 +1199,7 @@ describe("related-thread store request ordering", () => {
       detail.mockReturnValueOnce(delayed.promise);
       const lookup = store.verifyReceiverOnDemand(scope.parentId, lateChild.childId);
       store.subscribeViewer(child, () => {});
+      const oldWatch = push;
       const pending = Promise.withResolvers<RelatedThreadListResponse>();
       list
         .mockRejectedValueOnce(
@@ -1213,7 +1226,7 @@ describe("related-thread store request ordering", () => {
         nextCursor: null,
       });
       const oldFrame = { ...snapshot(["old turn"]), summary: child };
-      push(oldFrame);
+      oldWatch(oldFrame);
       checkRevoked();
       if (outcome === "denied head") {
         pending.reject(
@@ -1229,7 +1242,7 @@ describe("related-thread store request ordering", () => {
           expect(state()).toMatchObject({ headRevision: 2, epoch, items: [freshChild] }),
         );
       }
-      push(oldFrame);
+      oldWatch(oldFrame);
       delayed.resolve({ ...read, ...scope, childId: lateChild.childId, summary: lateChild });
       await expect(lookup).rejects.toMatchObject({ code: "related-thread/stale-epoch" });
       expect(
@@ -1237,6 +1250,63 @@ describe("related-thread store request ordering", () => {
       ).toBeUndefined();
       checkRevoked();
       expect(list).toHaveBeenCalledTimes(5);
+      store.dispose();
+    },
+  );
+
+  it.each(["live", "clean end", "HTTP only"] as const)(
+    "renews only live summary producers after a same-epoch parent revalidation (%s)",
+    async (mode) => {
+      const scope = { hostId: target.hostId, parentId: target.parentId, kind: target.kind };
+      const head = { ...scope, epoch: "e1", items: [read.summary], nextCursor: null };
+      const list = vi
+        .fn<RelatedThreadsTransport["list"]>()
+        .mockResolvedValueOnce(head)
+        .mockRejectedValueOnce(
+          new RelatedThreadsApiError("archived", "related-thread/parent-unavailable"),
+        )
+        .mockResolvedValueOnce(head);
+      const follow = vi.fn<RelatedThreadsTransport["follow"]>(() => () => {});
+      const store = new RelatedThreadsStore({
+        list,
+        read: vi.fn(),
+        follow,
+        canStream: () => mode !== "HTTP only",
+      });
+      const state = () => store.getCatalogSnapshot(target.parentId, target.kind);
+      const frame = (title: string) => ({
+        ...snapshot([title]),
+        summary: { ...read.summary, title },
+      });
+      store.ensureLoaded(target.parentId, target.kind);
+      await vi.waitFor(() => expect(state().headRevision).toBe(1));
+      if (mode !== "HTTP only") {
+        store.subscribeViewer(target, () => {});
+        const first = follow.mock.calls[0]![1];
+        first.onFrame(frame("before archive"));
+        if (mode === "clean end") first.onClose?.("end");
+      }
+      store.refreshCatalog(target.parentId, target.kind);
+      await vi.waitFor(() => expect(state().status).toBe("error"));
+      // A one-shot read can also start while the catalog proof is revoked.
+      if (mode === "HTTP only") store.subscribeViewer(target, () => {});
+      const old = follow.mock.calls[0]![1];
+      store.refreshCatalog(target.parentId, target.kind);
+      await vi.waitFor(() => expect(state().headRevision).toBe(2));
+      if (mode !== "clean end") old.onFrame(frame("from the retired generation"));
+      expect(state().items[0]).toEqual(read.summary);
+      expect(store.getKnownSummary(relatedThreadAddress(target))).toEqual(read.summary);
+      if (mode === "live") {
+        expect(follow).toHaveBeenCalledTimes(2);
+        follow.mock.calls[1]![1].onFrame(frame("updated after unarchive"));
+        old.onFrame(frame("late"));
+        const updated = { ...read.summary, title: "updated after unarchive" };
+        expect(state().items[0]).toEqual(updated);
+        expect(store.getKnownSummary(relatedThreadAddress(target))).toEqual(updated);
+        expect(store.getViewerSnapshot(target).summary).toEqual(updated);
+      } else {
+        expect(follow).toHaveBeenCalledTimes(1);
+      }
       store.dispose();
     },
   );

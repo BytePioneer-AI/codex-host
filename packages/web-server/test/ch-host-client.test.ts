@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
 import {
+  CLIENT_THREAD_SECTION_MUTATIONS,
   RELATED_THREADS_HOST_READ_METHOD,
   RELATED_THREADS_READ_METHOD,
 } from "@codexhost/shared-contracts";
@@ -26,12 +27,10 @@ async function channelFixture(t: TestContext) {
   const host = new FakeChChannel();
   host.add("imported", directory);
   const control = await startFakeChChannel(host, directory, "service");
-  let stopping: Promise<void> | undefined;
-  const stopHost = () => (stopping ??= control.close());
-  t.after(stopHost);
+  t.after(() => control.close());
   const client = await createChHostClient({ directory });
   t.after(() => client.close());
-  return { directory, host, client, stopHost };
+  return { directory, host, client };
 }
 
 async function fixture(t: TestContext) {
@@ -167,41 +166,54 @@ const relatedRequest = {
 };
 
 async function relatedFixture(t: TestContext) {
-  const { host, client, stopHost } = await channelFixture(t);
+  const { host, client } = await channelFixture(t);
   const related = new RelatedThreadsService({ host: client });
   t.after(() => related.close());
   const rpc = new RpcRegistry();
   related.register(rpc, new StreamRegistry());
   const read = () =>
     rpc.dispatch(RELATED_THREADS_READ_METHOD, { args: { request: relatedRequest } });
-  return { host, client, read, stopHost };
+  return { host, client, read };
 }
 
-it("preserves a pre-send Host disconnect between parent ownership and metadata", async (t) => {
-  const { host, client, read, stopHost } = await relatedFixture(t);
+it("rejects a metadata read and section edit that never reached the disconnected Host", async (t) => {
+  const { host, client, rpc } = await fixture(t);
   const disconnected = Promise.withResolvers<void>();
   t.after(
     defined(client.realtime).subscribe((event) => {
       if (event.type === "connection" && !event.online) disconnected.resolve();
     }),
   );
-  const request = client.request.bind(client);
-  t.mock.method(client, "request", async (method: string, params: Record<string, unknown>) => {
-    const result = await request(method, params);
-    if (method === "codexhost/thread/ownership/list") {
-      // Ownership really came back over the wire. Drop the channel before the next request.
-      await stopHost();
-      await disconnected.promise;
-    }
-    return result;
-  });
-  const before = host.requests.length;
-  const result = await read();
-  assert.ok(!result.ok);
-  assert.equal(result.error.code, "host/disconnected");
   assert.deepEqual(
-    host.requests.slice(before).map(({ method }) => method),
-    ["codexhost/thread/ownership/list"],
+    await client.request("codexhost/thread/ownership/list", { threadIds: ["imported"] }),
+    {
+      threads: [{ threadId: "imported", owner: "external", harnessId: "fake" }],
+    },
+  );
+  // Drop only the event stream: an accidental POST would still reach the fake Host.
+  const before = host.requests.length;
+  host.connection(false);
+  await disconnected.promise;
+  await assert.rejects(
+    client.request("thread/read", { threadId: "imported", includeTurns: false }),
+    {
+      code: "host/disconnected",
+    },
+  );
+  const edit = await rpc.dispatch("workspace/createThreadSection", {
+    args: { request: { name: "Research" } },
+  });
+  assert.ok(!edit.ok, "the editor must be able to retry a write that was never sent");
+  assert.equal(edit.error.code, "host/disconnected");
+  assert.deepEqual(edit.error.details, { requestNotSent: true });
+  assert.deepEqual(
+    host.requests
+      .slice(before)
+      .filter(
+        ({ method }) =>
+          method === "thread/read" || method === CLIENT_THREAD_SECTION_MUTATIONS.create.method,
+      ),
+    [],
   );
 });
 

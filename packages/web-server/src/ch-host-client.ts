@@ -387,7 +387,8 @@ export async function createChHostClient(
     } catch (error) {
       const code = error instanceof Error && "code" in error ? error.code : undefined;
       const message = error instanceof Error ? error.message : "Host request failed";
-      if (code === HostClientChannel.disconnectedCode) throw new RpcError(code, message);
+      if (code === HostClientChannel.disconnectedCode)
+        throw new RpcError(code, message, { requestNotSent: true });
       throw new RpcError(
         code === -32094 ? "host/resync" : "host/rejected",
         message,

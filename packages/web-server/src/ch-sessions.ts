@@ -2399,9 +2399,10 @@ export class ChSessions {
             if (error instanceof RpcError) {
               const { code, details } = error;
               const hostCode = "hostCode" in details ? details.hostCode : undefined;
-              // A lost or obsolete reply does not establish whether Host applied the write.
+              // Only the shared channel can prove a disconnect happened before the write was sent.
               if (
-                code === "host/disconnected" ||
+                (code === "host/disconnected" &&
+                  !("requestNotSent" in details && details.requestNotSent === true)) ||
                 code === "host/resync" ||
                 code === "remote/offline" ||
                 (code === "host/rejected" && (hostCode === -32093 || hostCode === -32094))

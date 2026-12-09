@@ -197,4 +197,43 @@ describe("HostProductTelemetry", () => {
     expect(persisted.enabled).toBe(false);
     telemetry.close();
   });
+
+  it("deduplicates starPromptEvents once per lifetime across days", async () => {
+    const dataDir = await makeTempDir();
+    let nowMs = Date.parse("2026-12-08T10:00:00Z");
+    const sentPayloads: Record<string, unknown>[] = [];
+
+    const telemetry = new HostProductTelemetry({
+      dataDirectory: dataDir,
+      environment: {},
+      readRuntimeInfo: async () => ({ version: "0.40.0", distribution: "installer" }),
+      readCodexDesktopVersion: async () => undefined,
+      readUiLanguage: () => "zh",
+      now: () => nowMs,
+      fetchImpl: (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        sentPayloads.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }) as typeof fetch,
+    });
+
+    telemetry.recordStarPromptEvent("shown");
+    expect(await telemetry.flushNow()).toBe(true);
+    expect(sentPayloads[0]?.starPromptEvents).toEqual(["shown"]);
+
+    // Day +1: recording "shown" again must not re-send, while "clicked" + "starred-gh" sends once.
+    nowMs = Date.parse("2026-12-09T10:00:00Z");
+    telemetry.recordStarPromptEvent("shown");
+    telemetry.recordStarPromptEvent("clicked");
+    telemetry.recordStarPromptEvent("starred-gh");
+    expect(await telemetry.flushNow()).toBe(true);
+    expect(sentPayloads[1]?.starPromptEvents).toEqual(["clicked", "starred-gh"]);
+
+    // Day +2: neither previously sent event is emitted again.
+    nowMs = Date.parse("2026-12-10T10:00:00Z");
+    telemetry.recordStarPromptEvent("shown");
+    telemetry.recordStarPromptEvent("clicked");
+    expect(await telemetry.flushNow()).toBe(true);
+    expect(sentPayloads[2]?.starPromptEvents).toBeUndefined();
+    telemetry.close();
+  });
 });

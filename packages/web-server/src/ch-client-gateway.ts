@@ -13,6 +13,8 @@ import {
   EXTENSION_STAR_BACKFILL_GET_METHOD,
   EXTENSION_STAR_BACKFILL_SET_METHOD,
   GITHUB_STAR_ADD_METHOD,
+  GITHUB_STAR_PROMPT_ACTION_METHOD,
+  GITHUB_STAR_PROMPT_GET_METHOD,
   GITHUB_STAR_STATUS_METHOD,
   THREAD_SECTION_CAPABILITY,
   isHostExtensionManagementMethod,
@@ -190,6 +192,14 @@ export async function serveChClientGateway(
       ) {
         // A remote Web client cannot use the local Host owner's GitHub credentials.
         await reply(200, { result: { ghAvailable: false, starred: false } });
+        return;
+      }
+      if (
+        (input.method === GITHUB_STAR_PROMPT_GET_METHOD ||
+          input.method === GITHUB_STAR_PROMPT_ACTION_METHOD) &&
+        !localOwner
+      ) {
+        await reply(200, { result: { ghAvailable: false, starred: false, showCard: false } });
         return;
       }
       if (

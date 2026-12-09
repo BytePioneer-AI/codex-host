@@ -1426,6 +1426,17 @@ export const en = {
   "summaryIsland.changesTitle": "Changes",
   "summaryIsland.changesCountOne": "{count} file",
   "summaryIsland.changesCount": "{count} files",
+
+  "githubStar.cardLabel": "Star CodexHost on GitHub",
+  "githubStar.cardBody": "Finding CodexHost useful? Give us a star on GitHub.",
+  "githubStar.cardThanks": "Thanks for the star!",
+  "githubStar.star": "Star",
+  "githubStar.starring": "Starring…",
+  "githubStar.starred": "Starred",
+  "githubStar.tipGh":
+    "Stars BytePioneer-AI/codex-host via your local GitHub CLI, without opening a browser",
+  "githubStar.tipBrowser": "Opens BytePioneer-AI/codex-host on GitHub in your browser",
+  "githubStar.close": "Dismiss",
 } as const;
 
 export type ImportLocaleKey = keyof typeof en;
@@ -2757,4 +2768,14 @@ export const zh: Record<ImportLocaleKey, string> = {
   "summaryIsland.changesTitle": "更改",
   "summaryIsland.changesCountOne": "{count} 个文件",
   "summaryIsland.changesCount": "{count} 个文件",
+
+  "githubStar.cardLabel": "在 GitHub 上 Star CodexHost",
+  "githubStar.cardBody": "如果 CodexHost 帮到了你，点一颗 Star 支持我们。",
+  "githubStar.cardThanks": "谢谢你的 Star！",
+  "githubStar.star": "Star",
+  "githubStar.starring": "正在 Star…",
+  "githubStar.starred": "已 Star",
+  "githubStar.tipGh": "通过本机 GitHub CLI 直接点 Star，不打开浏览器",
+  "githubStar.tipBrowser": "在浏览器中打开 GitHub 上的 BytePioneer-AI/codex-host",
+  "githubStar.close": "关闭",
 };

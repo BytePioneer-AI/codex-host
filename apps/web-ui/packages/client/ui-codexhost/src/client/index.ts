@@ -181,6 +181,7 @@ import { SettingsLauncher, type SettingsLauncherFace } from "./SettingsLauncher.
 import { QuotaFloatingOrb, type QuotaFloatingOrbFace } from "./QuotaFloatingOrb.tsx";
 import { OpsPreferencesRow } from "./OpsPreferencesRow.tsx";
 import { AndroidHostSwitcherAction } from "./AndroidHostSwitcherAction.tsx";
+import { SidebarStarCard, type SidebarStarCardFace } from "./SidebarStarCard.tsx";
 import {
   CodexDesktopRow,
   getCodexDesktopBridge,
@@ -1646,6 +1647,18 @@ export function apply(ctx: ClientContext): void {
       };
     }, "ui-codexhost: codex desktop setting");
   }
+  ctx.slots.inject("sidebar.footer.action", () =>
+    ctx.slots.register(
+      {
+        name: "sidebar.footer.action",
+        id: "codexhost-sidebar-star-card",
+        order: 5,
+        locale: NS,
+        inject: (): SidebarStarCardFace => ({ connection: ctx.connection }),
+      },
+      SidebarStarCard,
+    ),
+  );
   ctx.slots.inject("sidebar.footer.action", () =>
     ctx.slots.register(
       {

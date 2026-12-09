@@ -84,6 +84,8 @@ import {
   EXTENSION_STAR_BACKFILL_GET_METHOD,
   EXTENSION_STAR_BACKFILL_SET_METHOD,
   GITHUB_STAR_ADD_METHOD,
+  GITHUB_STAR_PROMPT_ACTION_METHOD,
+  GITHUB_STAR_PROMPT_GET_METHOD,
   GITHUB_STAR_STATUS_METHOD,
   RELEASE_ANNOUNCEMENT_GET_METHOD,
 } from "@codexhost/shared-contracts";
@@ -112,6 +114,7 @@ import {
 import { RoleCatalogService } from "./role-catalog.js";
 import { RoleStore } from "./role-store.js";
 import { isRoleMethod } from "./roles-host.js";
+import { githubStarPrompt } from "./github-star-prompt.js";
 import { GroupRoomHost, extractGroupTurnCompletion } from "./group-room-host.js";
 import type { NewGroupThread } from "./group-room-members.js";
 import { handleGroupRoomRequest, isGroupMethod } from "./group-room-requests.js";
@@ -3335,6 +3338,8 @@ export class AppServerHost {
         request.method.startsWith("codexhost/update/") ||
         request.method === GITHUB_STAR_STATUS_METHOD ||
         request.method === GITHUB_STAR_ADD_METHOD ||
+        request.method === GITHUB_STAR_PROMPT_GET_METHOD ||
+        request.method === GITHUB_STAR_PROMPT_ACTION_METHOD ||
         request.method === EXTENSION_AUTO_STAR_GET_METHOD ||
         request.method === EXTENSION_AUTO_STAR_SET_METHOD ||
         request.method === EXTENSION_STAR_BACKFILL_GET_METHOD ||
@@ -4247,9 +4252,18 @@ export class AppServerHost {
       }
       if (delegation) {
         await this.#repository.setDelegationStatus(delegation.delegationId, status);
+      } else if (status === "completed") {
+        this.#recordStarCompletedTurn();
       }
       this.#notifyThreadIdle(params.threadId);
     }
+  }
+
+  #recordStarCompletedTurn(): void {
+    const environment = this.#options.environment ?? process.env;
+    if (environment.CODEXHOST_REMOTE_SSH_MANAGED === "1") return;
+    const dataDir = this.hostExtensions?.dataDir ?? codexhostDataDirectory(environment);
+    void githubStarPrompt.recordCompletedTurn(dataDir).catch(() => undefined);
   }
 
   #notifyThreadIdle(threadId: string): void {
@@ -10818,6 +10832,10 @@ export class AppServerHost {
             : undefined;
         if (installed && installedTurnId !== undefined) {
           this.clientEvents.changed(thread.id, "turn/completed", installedTurnId);
+          if (installed.status === "completed") {
+            const delegation = await this.#repository.getDelegationByChild(thread.id);
+            if (!delegation) this.#recordStarCompletedTurn();
+          }
           this.#groups.turnCompleted(
             thread.id,
             installedTurnId,
@@ -10856,6 +10874,10 @@ export class AppServerHost {
         await this.#writer.json({ method: "item/completed", params: { threadId, turnId, item } });
       }
       await this.#writer.json({ method: "turn/completed", params: { threadId, turn } });
+      if (turn.status === "completed") {
+        const delegation = await this.#repository.getDelegationByChild(threadId);
+        if (!delegation) this.#recordStarCompletedTurn();
+      }
       this.#groups.turnCompleted(
         threadId,
         turnId,

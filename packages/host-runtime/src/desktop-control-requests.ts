@@ -25,8 +25,11 @@ import {
   extensionStarBackfillGetParamsSchema,
   extensionStarBackfillSetParamsSchema,
   GITHUB_STAR_ADD_METHOD,
+  GITHUB_STAR_PROMPT_ACTION_METHOD,
+  GITHUB_STAR_PROMPT_GET_METHOD,
   GITHUB_STAR_STATUS_METHOD,
   githubStarParamsSchema,
+  githubStarPromptActionParamsSchema,
   HARNESS_DISPLAY_CAPABILITIES_METHOD,
   HARNESS_DISPLAY_GET_METHOD,
   HARNESS_DISPLAY_SET_METHOD,
@@ -78,6 +81,8 @@ import { DelegationControlError } from "./delegation-types.js";
 import { handleRoleRequest, isRoleMethod } from "./roles-host.js";
 import { extensionGitHubStars } from "./extension-github-stars.js";
 import { githubStar } from "./github-star.js";
+import { githubStarPrompt } from "./github-star-prompt.js";
+import { codexhostDataDirectory } from "./external-clients.js";
 import { isGroupMethod } from "./group-room-requests.js";
 import type { RoleCatalogService } from "./role-catalog.js";
 import type { RoleStore } from "./role-store.js";
@@ -194,10 +199,54 @@ export class DesktopControlRequests {
           await this.#host.writeJson(rpcError(request, -32602, "GitHub Star params must be empty"));
           return;
         }
-        const result =
-          this.#host.environment.CODEXHOST_REMOTE_SSH_MANAGED === "1"
-            ? { ghAvailable: false, starred: false }
-            : await (method === GITHUB_STAR_ADD_METHOD ? githubStar.star() : githubStar.status());
+        const remoteManaged = this.#host.environment.CODEXHOST_REMOTE_SSH_MANAGED === "1";
+        const result = remoteManaged
+          ? { ghAvailable: false, starred: false }
+          : await (method === GITHUB_STAR_ADD_METHOD ? githubStar.star() : githubStar.status());
+        if (!remoteManaged && result.starred) {
+          const dataDir =
+            this.#host.hostExtensions?.dataDir ?? codexhostDataDirectory(this.#host.environment);
+          await githubStarPrompt.markStarred(dataDir).catch(() => undefined);
+        }
+        await this.#host.writeJson(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
+      });
+      return true;
+    }
+    if (method === GITHUB_STAR_PROMPT_GET_METHOD || method === GITHUB_STAR_PROMPT_ACTION_METHOD) {
+      this.#host.dispatchReply(request, async () => {
+        const input = request.params === undefined ? {} : request.params;
+        const parsed =
+          method === GITHUB_STAR_PROMPT_ACTION_METHOD
+            ? githubStarPromptActionParamsSchema.safeParse(input)
+            : githubStarParamsSchema.safeParse(input);
+        if (!parsed.success) {
+          await this.#host.writeJson(
+            rpcError(request, -32602, "Invalid GitHub Star prompt params"),
+          );
+          return;
+        }
+        const remoteManaged = this.#host.environment.CODEXHOST_REMOTE_SSH_MANAGED === "1";
+        const dataDir =
+          this.#host.hostExtensions?.dataDir ?? codexhostDataDirectory(this.#host.environment);
+        const result = remoteManaged
+          ? { ghAvailable: false, starred: false, showCard: false }
+          : "action" in parsed.data
+            ? await githubStarPrompt.applyAction(dataDir, parsed.data.action)
+            : await githubStarPrompt.state(dataDir);
+        if (!remoteManaged && "action" in parsed.data) {
+          const telemetry = this.#host.productTelemetry;
+          if (parsed.data.action === "shown") {
+            telemetry?.recordStarPromptEvent("shown");
+          } else if (parsed.data.action === "starred") {
+            telemetry?.recordStarPromptEvent("clicked");
+            telemetry?.recordStarPromptEvent("starred-gh");
+          } else if (parsed.data.action === "opened") {
+            telemetry?.recordStarPromptEvent("clicked");
+            telemetry?.recordStarPromptEvent("opened-browser");
+          } else if (parsed.data.action === "dismiss") {
+            telemetry?.recordStarPromptEvent("dismissed");
+          }
+        }
         await this.#host.writeJson(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
       });
       return true;

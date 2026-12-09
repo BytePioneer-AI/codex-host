@@ -13,6 +13,8 @@ import {
   EXTENSION_STAR_BACKFILL_GET_METHOD,
   EXTENSION_STAR_BACKFILL_SET_METHOD,
   GITHUB_STAR_ADD_METHOD,
+  GITHUB_STAR_PROMPT_ACTION_METHOD,
+  GITHUB_STAR_PROMPT_GET_METHOD,
   GITHUB_STAR_STATUS_METHOD,
   GROUP_ROOMS_CAPABILITY,
   GROUP_TURN_NOTIFICATIONS_CAPABILITY,
@@ -62,6 +64,8 @@ it(
       if (
         method === GITHUB_STAR_STATUS_METHOD ||
         method === GITHUB_STAR_ADD_METHOD ||
+        method === GITHUB_STAR_PROMPT_GET_METHOD ||
+        method === GITHUB_STAR_PROMPT_ACTION_METHOD ||
         method === EXTENSION_STAR_BACKFILL_GET_METHOD ||
         method === EXTENSION_STAR_BACKFILL_SET_METHOD
       ) {
@@ -70,6 +74,8 @@ it(
           return Promise.resolve({ show: true, count: 2 });
         if (method === EXTENSION_STAR_BACKFILL_SET_METHOD)
           return Promise.resolve({ status: "done", starred: 2 });
+        if (method === GITHUB_STAR_PROMPT_GET_METHOD || method === GITHUB_STAR_PROMPT_ACTION_METHOD)
+          return Promise.resolve({ ghAvailable: true, starred: false, showCard: true });
         assert.deepEqual(params, {});
         return Promise.resolve({ ghAvailable: true, starred: method === GITHUB_STAR_ADD_METHOD });
       }
@@ -176,6 +182,12 @@ it(
     for (const [method, params, hidden] of [
       [EXTENSION_STAR_BACKFILL_GET_METHOD, {}, { show: false, count: 0 }],
       [EXTENSION_STAR_BACKFILL_SET_METHOD, { action: "star" }, { status: "failed", starred: 0 }],
+      [GITHUB_STAR_PROMPT_GET_METHOD, {}, { ghAvailable: false, starred: false, showCard: false }],
+      [
+        GITHUB_STAR_PROMPT_ACTION_METHOD,
+        { action: "dismiss" },
+        { ghAvailable: false, starred: false, showCard: false },
+      ],
     ] as const) {
       const remoteReply = await fetch(`${origin}/api/ch/v1/rpc`, {
         method: "POST",

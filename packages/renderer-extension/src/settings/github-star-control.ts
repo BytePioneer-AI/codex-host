@@ -10,6 +10,49 @@ export interface GitHubStarClient {
   starGitHubRepository?(): Promise<GitHubStarState>;
 }
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+function createStarSvg(document: Document): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "14");
+  svg.setAttribute("height", "14");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "2");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  svg.classList.add("settings-github-star-svg");
+  const path = document.createElementNS(SVG_NS, "path");
+  path.setAttribute(
+    "d",
+    "M12 2.6l2.9 5.88 6.49.94-4.7 4.58 1.11 6.46L12 17.4l-5.8 3.06 1.11-6.46-4.7-4.58 6.49-.94L12 2.6z",
+  );
+  svg.append(path);
+  return svg;
+}
+
+function createStarBurst(document: Document): HTMLElement {
+  const burst = document.createElement("span");
+  burst.className = "settings-github-star-burst";
+  burst.setAttribute("aria-hidden", "true");
+  const ring = document.createElement("span");
+  ring.className = "settings-github-star-ring";
+  burst.append(ring);
+  for (let index = 0; index < 8; index += 1) {
+    const dot = document.createElement("i");
+    if (index % 3 === 0) dot.setAttribute("data-star", "true");
+    if (index % 2 === 1) dot.setAttribute("data-amber", "true");
+    dot.style.setProperty("--a", `${String(index * 45 + (index % 2 ? 10 : -6))}deg`);
+    dot.style.setProperty("--r", `${String(index % 2 ? 14 : 19)}px`);
+    dot.style.setProperty("--s", `${String(index % 3 === 0 ? 6 : 4)}px`);
+    dot.style.setProperty("--d", `${String((index % 4) * 18)}ms`);
+    burst.append(dot);
+  }
+  return burst;
+}
+
 export function createGitHubStarControl(
   document: Document,
   messages: RendererSettingsMessages,
@@ -37,22 +80,29 @@ export function createGitHubStarControl(
     const star = document.createElement("span");
     star.className = "settings-github-star-mark";
     star.setAttribute("aria-hidden", "true");
-    star.textContent = "★";
+    star.append(createStarSvg(document));
     return star;
   };
   const fallback = repoLink();
+  fallback.title = messages.githubStarInBrowserTooltip;
   fallback.append(starMark(), messages.githubStar, createRendererSettingsIcon("external-link", 13));
   const button = document.createElement("button");
   button.type = "button";
   button.className = "settings-github-pill";
+  button.title = messages.githubStarWithGhTooltip;
+  const buttonMark = starMark();
   const label = document.createElement("span");
   label.textContent = messages.githubStar;
-  button.append(starMark(), label);
+  button.append(buttonMark, label);
   const showStarred = (celebrate: boolean) => {
     label.textContent = messages.githubStarred;
     button.disabled = true;
+    button.removeAttribute("title");
     button.classList.add("is-starred");
-    if (celebrate) button.classList.add("is-celebrating");
+    if (celebrate) {
+      button.classList.add("is-celebrating");
+      buttonMark.append(createStarBurst(document));
+    }
   };
   const control = document.createElement("div");
   control.className = "settings-github-control";

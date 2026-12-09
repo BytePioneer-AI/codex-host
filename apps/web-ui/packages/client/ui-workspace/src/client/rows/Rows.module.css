@@ -422,6 +422,30 @@
   height: 34px;
   align-items: center;
   box-sizing: border-box;
+  /* Keep short vertical swipes native; the activated long-press layer consumes them. */
+  touch-action: pan-y;
+  -webkit-touch-callout: none;
+}
+
+.projectRow[data-touch-dragging] {
+  --dsh-row-surface: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 10%,
+    var(--dsw-specific-sidebar-fill)
+  );
+  z-index: 2;
+  background: var(--dsh-row-surface);
+  outline: 1px solid var(--dsw-alias-state-business-primary);
+  outline-offset: -1px;
+  box-shadow: var(--dsw-elevation-prominent);
+  touch-action: none;
+  cursor: grabbing;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .projectRow {
+    height: 44px;
+  }
 }
 
 /* Session cell (figma): pad 8, a 16px status slot, then a 4px title gap. */

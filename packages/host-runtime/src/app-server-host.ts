@@ -2729,7 +2729,12 @@ export class AppServerHost {
       isRecord(request.params) && typeof request.params.threadId === "string"
         ? request.params.threadId
         : undefined;
-    const configurationThreadId =
+    if (method === "thread/unarchive" && requestThreadId) {
+      this.#externalRuntime.idleRelease.cancelArchivedRelease(requestThreadId);
+    }
+    const queuedThreadId =
+      method === "thread/archive" ||
+      method === "thread/unarchive" ||
       method === "codexhost/thread/model/select" ||
       method === "codexhost/thread/thinking/select" ||
       method === "codexhost/thread/permission-mode/select"
@@ -2742,11 +2747,11 @@ export class AppServerHost {
       this.#guardReply(request, () =>
         this.#handleDesktopRequest(request, Buffer.from(JSON.stringify(request)), origin),
       );
-    // Keep a selection's state observation and save in the same queue as Desktop.
+    // Keep configuration and archive state writes in the same per-Thread queue as Desktop.
     this.#dispatchDesktopRequest(() =>
-      configurationThreadId
-        ? this.#desktopRequests.run(configurationThreadId, () =>
-            this.#externalRuntime.idleRelease.runOperation(configurationThreadId, handle),
+      queuedThreadId
+        ? this.#desktopRequests.run(queuedThreadId, () =>
+            this.#externalRuntime.idleRelease.runOperation(queuedThreadId, handle),
           )
         : passiveInspectThreadId
           ? this.#externalRuntime.idleRelease.runOperation(passiveInspectThreadId, handle, {
@@ -2999,6 +3004,9 @@ export class AppServerHost {
           ? request.params.threadId
           : undefined;
       const passiveInspect = isPassiveThreadInspectMethod(request.method);
+      if (request.method === "thread/unarchive" && threadId) {
+        this.#externalRuntime.idleRelease.cancelArchivedRelease(threadId);
+      }
       // Usage reads may wait on quota or history I/O. Track them for shutdown,
       // but do not let that optional inspection hold the Thread's routing queue.
       const queueThreadId =
@@ -6653,6 +6661,9 @@ export class AppServerHost {
     location: Extract<ExternalThreadLocation, { kind: "external" }>,
     archived: boolean,
   ): Promise<void> {
+    if (!archived) {
+      this.#externalRuntime.idleRelease.cancelArchivedRelease(location.record.hostThreadId);
+    }
     const updated = await this.#persistExternalThreadRecord(
       request,
       location,
@@ -6670,6 +6681,9 @@ export class AppServerHost {
       method: archived ? "thread/archived" : "thread/unarchived",
       params: { threadId: updated.record.hostThreadId },
     });
+    if (archived && location.thread) {
+      this.#externalRuntime.idleRelease.releaseArchived(location.thread);
+    }
   }
 
   async #updateExternalThreadMetadata(

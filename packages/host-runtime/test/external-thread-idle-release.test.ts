@@ -212,6 +212,107 @@ describe("external Thread idle release", () => {
     await first.thread.session.close();
   });
 
+  it("releases only the archived Thread after its current operation, even when automatic release is off", async () => {
+    const f = await fixture({ otherHarness: true });
+    const other = f.other;
+    if (!other) throw new Error("Missing second Harness");
+    f.idle.configure({ enabled: false, timeoutMinutes: 30 });
+    const active = deferred();
+    const operation = f.queue.run(f.id, () => f.idle.runOperation(f.id, () => active.promise));
+    f.thread.record = { ...f.thread.record, archived: true };
+    f.idle.releaseArchived(f.thread);
+    await vi.runAllTimersAsync();
+    expect(f.close).not.toHaveBeenCalled();
+
+    active.resolve();
+    await operation;
+    await f.queue.drain();
+    expect(f.close).toHaveBeenCalledTimes(1);
+    expect(other.close).not.toHaveBeenCalled();
+    expect(f.runtime.get(f.id)).toBeUndefined();
+    expect(f.runtime.get(other.id)).toBe(other.thread);
+    f.idle.stop();
+  });
+
+  it.each([
+    {
+      label: "running Turn",
+      block: (f: Fixture) => {
+        f.thread.running = true;
+      },
+    },
+    {
+      label: "native background work",
+      block: (f: Fixture) => {
+        Object.assign(f.thread.session, { readBackgroundWork: async () => true });
+      },
+    },
+  ])("skips an archived %s once without deferring another release", async ({ block }) => {
+    const f = await fixture();
+    f.thread.record = { ...f.thread.record, archived: true };
+    block(f);
+    f.idle.releaseArchived(f.thread);
+    await vi.runAllTimersAsync();
+    await f.queue.drain();
+    expect(f.close).not.toHaveBeenCalled();
+    expect(f.runtime.get(f.id)).toBe(f.thread);
+
+    f.thread.running = false;
+    Object.assign(f.thread.session, { readBackgroundWork: undefined });
+    await vi.runAllTimersAsync();
+    await f.queue.drain();
+    expect(f.close).not.toHaveBeenCalled();
+    expect(f.runtime.get(f.id)).toBe(f.thread);
+    f.idle.stop();
+  });
+
+  it("cancels an archive release on unarchive, then lazily resumes the native identity", async () => {
+    const f = await fixture();
+    const nativeRef = f.thread.record.nativeSessionRef;
+    f.thread.record = { ...f.thread.record, archived: true };
+    f.idle.releaseArchived(f.thread);
+    f.thread.record = { ...f.thread.record, archived: false };
+    f.idle.cancelArchivedRelease(f.id);
+    await vi.runAllTimersAsync();
+    await f.queue.drain();
+    expect(f.close).not.toHaveBeenCalled();
+    expect(f.runtime.get(f.id)).toBe(f.thread);
+
+    f.thread.record = { ...f.thread.record, archived: true };
+    f.idle.releaseArchived(f.thread);
+    await vi.runAllTimersAsync();
+    await f.queue.drain();
+    expect(f.close).toHaveBeenCalledTimes(1);
+    expect(f.runtime.get(f.id)).toBeUndefined();
+
+    const restored = await f.runtime.resolve(f.id);
+    if (restored.kind !== "external") throw new Error(`Expected restore, got ${restored.kind}`);
+    expect(restored.thread).not.toBe(f.thread);
+    expect(f.open).toHaveBeenCalledWith(expect.objectContaining({ kind: "resume", nativeRef }));
+    f.idle.stop();
+    await restored.thread.session.close();
+  });
+
+  it("retains the archived Thread and its Session handle when archive release fails", async () => {
+    const f = await fixture();
+    f.thread.record = { ...f.thread.record, archived: true };
+    f.close.mockRejectedValue(new Error("close failed"));
+    f.idle.releaseArchived(f.thread);
+    await vi.runAllTimersAsync();
+    await f.queue.drain();
+
+    expect(f.runtime.get(f.id)).toBe(f.thread);
+    expect(f.thread.session).toBeDefined();
+    expect(f.thread.record.archived).toBe(true);
+    expect(f.idle.list()).toMatchObject([
+      { threadId: f.id, state: "failed", reason: "closeFailed" },
+    ]);
+    expect(f.diagnose).toHaveBeenCalled();
+    expect(await f.runtime.resolve(f.id)).toMatchObject({ kind: "error", error: { code: -32075 } });
+    expect(f.open).not.toHaveBeenCalled();
+    f.idle.stop();
+  });
+
   it("preserves unread steer markers across idle release and Session restore", async () => {
     const f = await fixture();
     const turnId = hostTurnIdSchema.parse("steered-turn");

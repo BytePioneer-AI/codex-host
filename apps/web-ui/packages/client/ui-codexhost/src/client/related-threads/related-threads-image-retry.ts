@@ -7,23 +7,28 @@ export type ImageLocation = {
   readonly index?: number;
 };
 
+/** A server-issued cursor offered to the user; never consumed by an automatic retry. */
+export type NextImagePage = { readonly nextCursor: string };
+export type ImageRetryResult = RelatedThreadImage | NextImagePage | undefined;
+
 /**
  * Refresh only the thumbnail's read-only projection. Prefer its already loaded page cursor.
  * Unanchored turns can drift out of the live head: look back at most four pages, stopping
- * at the oldest visible turn, rather than replaying an arbitrarily long conversation.
+ * at the oldest visible turn. A further explicit click checks just one older page.
  */
 export async function rereadRelatedImage(
   read: typeof readRelatedThread,
   target: RelatedThreadTarget,
   epoch: string | null,
   location: ImageLocation,
-  pageCursor: string | undefined,
+  start: string | NextImagePage | undefined,
   oldestVisibleTurn: string | undefined,
   signal: AbortSignal,
-): Promise<RelatedThreadImage | undefined> {
-  let cursor = pageCursor;
-  const seen = new Set<string>();
-  const maxReads = pageCursor === undefined ? 4 : 1;
+): Promise<ImageRetryResult> {
+  const anchored = typeof start === "string";
+  let cursor = typeof start === "string" ? start : start?.nextCursor;
+  const seen = new Set<string>(cursor ? [cursor] : []);
+  const maxReads = start === undefined ? 4 : 1;
   for (let i = 0; i < maxReads && !signal.aborted; i++) {
     const page = await read({ ...target, ...(cursor ? { cursor } : {}) }, signal);
     if (
@@ -56,5 +61,5 @@ export async function rereadRelatedImage(
     seen.add(page.nextCursor);
     cursor = page.nextCursor;
   }
-  return undefined;
+  return !signal.aborted && !anchored && cursor ? { nextCursor: cursor } : undefined;
 }

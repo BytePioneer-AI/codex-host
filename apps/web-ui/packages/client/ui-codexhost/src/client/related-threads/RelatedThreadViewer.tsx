@@ -29,7 +29,12 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale, PropsRuntime, TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { readRelatedThread } from "./related-threads-api.ts";
-import { rereadRelatedImage, type ImageLocation } from "./related-threads-image-retry.ts";
+import {
+  rereadRelatedImage,
+  type ImageLocation,
+  type ImageRetryResult,
+  type NextImagePage,
+} from "./related-threads-image-retry.ts";
 import { parseRelatedThreadAddress } from "./related-threads-address.ts";
 import {
   RELATED_THREADS_LOCALE_NS,
@@ -53,7 +58,8 @@ export type RelatedThreadTabTitleProps = PropsRuntime<"sidebar.right.pane.tab.ti
 type RetryImage = (
   location: ImageLocation,
   signal: AbortSignal,
-) => Promise<RelatedThreadImage | undefined>;
+  nextPage?: NextImagePage,
+) => Promise<ImageRetryResult>;
 
 function CollapsibleItemCard({
   title,
@@ -103,12 +109,13 @@ function RelatedImageThumb({
 }: {
   readonly img: RelatedThreadImage;
   readonly t: TranslateNS<typeof RELATED_THREADS_LOCALE_NS>;
-  readonly onRetry: (signal: AbortSignal) => Promise<RelatedThreadImage | undefined>;
+  readonly onRetry: (signal: AbortSignal, nextPage?: NextImagePage) => Promise<ImageRetryResult>;
   readonly onPreview: (img: RelatedThreadImage) => void;
 }) {
   const [projected, setProjected] = useState(img);
   const [failed, setFailed] = useState(false);
   const [retrying, setRetrying] = useState(false);
+  const [nextPage, setNextPage] = useState<NextImagePage>();
   const inflight = useRef<AbortController | null>(null);
   useEffect(() => () => inflight.current?.abort(), []);
   const retry = async () => {
@@ -117,10 +124,16 @@ function RelatedImageThumb({
     inflight.current = request;
     setRetrying(true);
     try {
-      const fresh = await onRetry(request.signal);
-      if (!request.signal.aborted && fresh?.available && fresh.url) {
-        setProjected(fresh);
-        setFailed(false);
+      const fresh = await onRetry(request.signal, nextPage);
+      if (request.signal.aborted) return;
+      if (fresh && "nextCursor" in fresh) {
+        setNextPage(fresh);
+      } else {
+        setNextPage(undefined);
+        if (fresh?.available && fresh.url) {
+          setProjected(fresh);
+          setFailed(false);
+        }
       }
     } catch {
       // Keep the retry control and do not remount the stale URL after a failed read.
@@ -137,15 +150,16 @@ function RelatedImageThumb({
     );
   }
   if (failed) {
+    const action = t(nextPage ? "viewer.imageLookOlder" : "viewer.refresh");
     return (
       <button
         type="button"
         className={css.imageRetryChip}
-        title={`${t("viewer.refresh")}: ${projected.name}`}
+        title={`${action}: ${projected.name}`}
         disabled={retrying}
         onClick={() => void retry()}
       >
-        {t("viewer.imageUnavailable")}: {projected.name} · {t("viewer.refresh")}
+        {t("viewer.imageUnavailable")}: {projected.name} · {action}
       </button>
     );
   }
@@ -201,8 +215,8 @@ function renderReadOnlyItem(
                   key={JSON.stringify([idx, img.url, img.available, img.name, retryGeneration])}
                   img={img}
                   t={t}
-                  onRetry={(signal) =>
-                    onRetryImage({ turnId, itemId: item.itemId, index: idx }, signal)
+                  onRetry={(signal, nextPage) =>
+                    onRetryImage({ turnId, itemId: item.itemId, index: idx }, signal, nextPage)
                   }
                   onPreview={onPreviewImage}
                 />
@@ -253,7 +267,9 @@ function renderReadOnlyItem(
             ])}
             img={item.image}
             t={t}
-            onRetry={(signal) => onRetryImage({ turnId, itemId: item.itemId }, signal)}
+            onRetry={(signal, nextPage) =>
+              onRetryImage({ turnId, itemId: item.itemId }, signal, nextPage)
+            }
             onPreview={onPreviewImage}
           />
         </div>
@@ -311,7 +327,7 @@ function renderReadOnlyItem(
         <CollapsibleItemCard
           key={item.itemId}
           title={item.prompt?.split(/\r?\n/u)[0] || t("viewer.nestedCollab")}
-          meta={`${item.tool} · ${item.status}`}
+          meta={`${item.tool} · ${relatedStatusLabel(item.status, t)}`}
         >
           {receivers.length > 0 ? (
             <ul className={css.fileList}>
@@ -319,14 +335,14 @@ function renderReadOnlyItem(
                 const state = item.agentsStates[id];
                 return (
                   <li key={id}>
-                    {id.slice(0, 12)} — {state?.status ?? item.status}
+                    {id.slice(0, 12)} — {relatedStatusLabel(state?.status ?? item.status, t)}
                     {state?.message ? `: ${state.message}` : ""}
                   </li>
                 );
               })}
             </ul>
           ) : (
-            <span>{item.status}</span>
+            <span>{relatedStatusLabel(item.status, t)}</span>
           )}
         </CollapsibleItemCard>
       );
@@ -501,6 +517,7 @@ export function RelatedThreadViewer({
     effectiveTarget?.childId,
     effectiveTarget?.kind,
     snapshot?.epoch,
+    snapshot?.bodyUnavailableReason === "unknown-inherited-boundary",
     snapshot?.status === "unavailable" || snapshot?.status === "error",
   ]);
 
@@ -527,18 +544,38 @@ export function RelatedThreadViewer({
       for (let i = 0; i < boundary; i++) imagePageCursors.set(after.turns[i]!, cursor);
     }
   };
-  const retryImage: RetryImage = (location, signal) => {
+  const retryImage: RetryImage = (location, signal, nextPage) => {
     const turn = snapshot.turns.find((row) => row.id === location.turnId);
     if (!turn) return Promise.resolve(undefined);
+    const readImageHistory: typeof readRelatedThread = async (request, pending) => {
+      const page = await readRelatedThread(request, pending);
+      if (
+        !signal.aborted &&
+        page.bodyUnavailableReason === "unknown-inherited-boundary" &&
+        page.epoch === snapshot.epoch &&
+        page.hostId === effectiveTarget.hostId &&
+        page.parentId === effectiveTarget.parentId &&
+        page.childId === effectiveTarget.childId &&
+        page.kind === effectiveTarget.kind
+      ) {
+        store.noteAuxiliaryHistoryBoundaryUnavailable(effectiveTarget, snapshot.epoch);
+      }
+      return page;
+    };
     return rereadRelatedImage(
-      readRelatedThread,
+      readImageHistory,
       effectiveTarget,
       snapshot.epoch,
       location,
-      imagePageCursors.get(turn),
+      nextPage ?? imagePageCursors.get(turn),
       snapshot.turns[0]?.id,
       signal,
-    );
+    ).catch((error: unknown) => {
+      if (!signal.aborted) {
+        store.noteAuxiliaryHistoryReadFailure(effectiveTarget, snapshot.epoch, error);
+      }
+      throw error;
+    });
   };
 
   const summary = snapshot.summary;
@@ -645,7 +682,7 @@ export function RelatedThreadViewer({
 
       <div className={css.footer}>{t("viewer.readonlyNote")}</div>
 
-      {previewImage?.url ? (
+      {previewImage?.url && snapshot.bodyUnavailableReason !== "unknown-inherited-boundary" ? (
         <ImageLightbox
           src={previewImage.url}
           alt={previewImage.name}

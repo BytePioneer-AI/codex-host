@@ -189,6 +189,334 @@ describe("related-thread mux recovery", () => {
     },
   );
 
+  function page(...ids: string[]): RelatedThreadReadResponse {
+    return {
+      ...read,
+      turns: ids.map((id) => ({ id, status: "completed", items: [] })),
+      nextCursor: "older",
+      hasOlder: true,
+      bodyUnavailableReason: undefined,
+    };
+  }
+
+  it.each(["no further event", "physical close", "protocol end"] as const)(
+    "backs off after a transient Host history read with %s, respecting a terminal end",
+    async (after) => {
+      store.subscribeViewer(target, () => {});
+      const socket = Mux.sockets[0]!;
+      socket.open();
+      const cached = page("one", "two");
+      socket.message({ type: "item", value: { type: "snapshot", ...cached } });
+      socket.message({
+        type: "item",
+        value: {
+          type: "unavailable",
+          code: "host/timeout",
+          message: "Host read temporarily failed",
+        },
+      });
+      expect(store.getViewerSnapshot(target)).toMatchObject({
+        status: "reconnecting",
+        turns: cached.turns,
+        nextCursor: cached.nextCursor,
+        hasOlder: true,
+      });
+      if (after === "physical close") socket.close();
+      if (after === "protocol end") socket.message({ type: "end" });
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(Mux.sockets).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      if (after === "protocol end") {
+        await vi.advanceTimersByTimeAsync(40_000);
+        expect(Mux.sockets).toHaveLength(1);
+        expect(store.getViewerSnapshot(target)).toMatchObject({
+          status: "ready",
+          liveSupported: false,
+          turns: cached.turns,
+        });
+      } else {
+        expect(Mux.sockets).toHaveLength(2);
+        const next = Mux.sockets[1]!;
+        next.open();
+        next.message({ type: "item", value: { type: "snapshot", ...page("two", "three") } });
+        expect(store.getViewerSnapshot(target)).toMatchObject({
+          status: "ready",
+          turns: page("one", "two", "three").turns,
+        });
+      }
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps paged, snapshot-only history and its cursor across a failed manual refresh and recovers without repaging", async () => {
+    vi.stubGlobal("WebSocket", undefined);
+    const ok = (value: RelatedThreadReadResponse) => Response.json({ result: { ok: true, value } });
+    fetch.mockResolvedValueOnce(ok(page("three", "four")));
+    store.subscribeViewer(target, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+    fetch.mockResolvedValueOnce(ok({ ...page("one", "two"), nextCursor: "before-one" }));
+    await store.loadOlderTurns(target);
+    fetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    await store.refreshViewer(target);
+    expect(store.getViewerSnapshot(target)).toMatchObject({
+      status: "reconnecting",
+      errorCode: "gateway/http",
+      liveSupported: false,
+      imageRetryGeneration: 0,
+      turns: page("one", "two", "three", "four").turns,
+      nextCursor: "before-one",
+      hasOlder: true,
+    });
+    fetch.mockResolvedValueOnce(ok(page("four", "five")));
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(store.getViewerSnapshot(target)).toMatchObject({
+      status: "ready",
+      turns: page("one", "two", "three", "four", "five").turns,
+      nextCursor: "before-one",
+    });
+    expect(store.getViewerSnapshot(target).errorCode).toBeUndefined();
+  });
+
+  it.each(["relation", "permission"] as const)(
+    "discards history, cancels pending retries and rejects stale frames on confirmed %s loss",
+    async (denial) => {
+      store.subscribeViewer(target, () => {});
+      const socket = Mux.sockets[0]!;
+      socket.open();
+      const head = { type: "snapshot" as const, ...page("private") };
+      socket.message({ type: "item", value: head });
+      socket.message({
+        type: "item",
+        value: { type: "unavailable", code: "host/timeout", message: "read interrupted" },
+      });
+      const code =
+        denial === "relation" ? "related-thread/relation-mismatch" : "gateway/access-denied";
+      if (denial === "relation") {
+        socket.message({
+          type: "item",
+          value: { type: "unavailable", code, message: "relation no longer verified" },
+        });
+      } else {
+        fetch.mockResolvedValueOnce(new Response(null, { status: 403 }));
+        await store.refreshViewer(target);
+      }
+      socket.message({ type: "item", value: head }); // a retired transport must not revive cleared history
+      store.handleReconnect();
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(Mux.sockets).toHaveLength(1);
+      expect(store.getViewerSnapshot(target)).toMatchObject({
+        status: "unavailable",
+        errorCode: code,
+        turns: [],
+        hasOlder: false,
+        nextCursor: null,
+      });
+    },
+  );
+
+  it.each([
+    403,
+    "auth/required",
+    "related-thread/deleted",
+    "related-thread/relation-mismatch",
+    "related-thread/ownership-unconfirmed",
+    "host/rejected",
+  ] as const)(
+    "an older-page denial (%s) revokes cached history and retires its watch",
+    async (failure) => {
+      store.subscribeViewer(target, () => {});
+      const socket = Mux.sockets[0]!;
+      socket.open();
+      const head = { type: "snapshot" as const, ...page("old") };
+      socket.message({ type: "item", value: head });
+      fetch.mockResolvedValueOnce(
+        typeof failure === "number"
+          ? new Response(null, { status: failure })
+          : Response.json({ result: { ok: false, error: { code: failure, message: "denied" } } }),
+      );
+      await store.loadOlderTurns(target);
+      socket.message({ type: "item", value: head });
+      store.handleReconnect();
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(Mux.sockets).toHaveLength(1);
+      expect(store.getViewerSnapshot(target)).toMatchObject({
+        status: "unavailable",
+        turns: [],
+        hasOlder: false,
+        nextCursor: null,
+        loadingOlder: false,
+      });
+    },
+  );
+
+  it.each(["related-thread/invalid-cursor", "host/timeout"])(
+    "does not discard the viewer or restart its watch for a page-local %s failure",
+    async (code) => {
+      store.subscribeViewer(target, () => {});
+      const socket = Mux.sockets[0]!;
+      socket.open();
+      const head = page("head");
+      socket.message({ type: "item", value: { type: "snapshot", ...head } });
+      fetch.mockResolvedValueOnce(
+        Response.json({ result: { ok: false, error: { code, message: "page failed" } } }),
+      );
+      await store.loadOlderTurns(target);
+      expect(store.getViewerSnapshot(target)).toMatchObject({
+        status: "ready",
+        turns: head.turns,
+        nextCursor: "older",
+        hasOlder: true,
+        olderErrorMessage: "page failed",
+        loadingOlder: false,
+      });
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(Mux.sockets).toHaveLength(1);
+    },
+  );
+
+  it.each(["page from another epoch", "confirmed stale epoch"])(
+    "discards old-epoch pages and waits for a verified head on %s",
+    async (mode) => {
+      store.subscribeViewer(target, () => {});
+      const socket = Mux.sockets[0]!;
+      socket.open();
+      const old = { type: "snapshot" as const, ...page("old") };
+      socket.message({ type: "item", value: old });
+      fetch.mockResolvedValueOnce(
+        Response.json({
+          result:
+            mode === "confirmed stale epoch"
+              ? {
+                  ok: false,
+                  error: { code: "related-thread/stale-epoch", message: "epoch changed" },
+                }
+              : { ok: true, value: { ...page("new older page"), epoch: "e2" } },
+        }),
+      );
+      await store.loadOlderTurns(target);
+      socket.message({ type: "item", value: old });
+      expect(store.getViewerSnapshot(target)).toMatchObject({
+        turns: [],
+        epoch: null,
+        nextCursor: null,
+        status: "reconnecting",
+      });
+      await vi.advanceTimersByTimeAsync(2_000);
+      const recovered = Mux.sockets[1]!;
+      recovered.open();
+      const fresh = { ...page("new head"), epoch: "e2" };
+      recovered.message({ type: "item", value: { type: "snapshot", ...fresh } });
+      expect(store.getViewerSnapshot(target)).toMatchObject({
+        turns: fresh.turns,
+        epoch: "e2",
+        status: "ready",
+      });
+    },
+  );
+
+  it("ignores auxiliary reads for another target or epoch, and invalidates only on a matching authoritative denial", () => {
+    store.subscribeViewer(target, () => {});
+    const socket = Mux.sockets[0]!;
+    socket.open();
+    const head = page("head");
+    socket.message({ type: "item", value: { type: "snapshot", ...head } });
+    const denied = new RelatedThreadsApiError("denied", "gateway/access-denied");
+    store.noteAuxiliaryHistoryReadFailure(target, "earlier-epoch", denied);
+    store.noteAuxiliaryHistoryReadFailure({ ...target, childId: "other" }, head.epoch, denied);
+    store.noteAuxiliaryHistoryReadFailure(target, head.epoch, new TypeError("image failed"));
+    store.noteAuxiliaryHistoryReadFailure(
+      target,
+      head.epoch,
+      new RelatedThreadsApiError("stale page", "related-thread/invalid-cursor"),
+    );
+    expect(store.getViewerSnapshot(target)).toMatchObject({ status: "ready", turns: head.turns });
+    store.noteAuxiliaryHistoryReadFailure(target, head.epoch, denied);
+    expect(store.getViewerSnapshot(target)).toMatchObject({
+      status: "unavailable",
+      turns: [],
+      nextCursor: null,
+    });
+  });
+
+  it.each(["older page", "auxiliary history"] as const)(
+    "clears protected turns, cursors and late frames when %s can no longer verify the inheritance boundary",
+    async (source) => {
+      store.subscribeViewer(target, () => {});
+      const socket = Mux.sockets[0]!;
+      socket.open();
+      const cached = page("protected");
+      const head = { type: "snapshot" as const, ...cached };
+      socket.message({ type: "item", value: head });
+      const pending = Promise.withResolvers<Response>();
+      fetch.mockReturnValueOnce(pending.promise);
+      const older = store.loadOlderTurns(target);
+      if (source === "auxiliary history") {
+        store.noteAuxiliaryHistoryBoundaryUnavailable(
+          { ...target, childId: "other" },
+          cached.epoch,
+        );
+        store.noteAuxiliaryHistoryBoundaryUnavailable(target, "different-epoch");
+        expect(store.getViewerSnapshot(target).turns).toEqual(cached.turns);
+        store.noteAuxiliaryHistoryBoundaryUnavailable(target, cached.epoch);
+        pending.resolve(Response.json({ result: { ok: true, value: page("late older") } }));
+      } else {
+        pending.resolve(response()); // same target/epoch, authoritative summary-only result
+      }
+      await older;
+      socket.message({ type: "item", value: head });
+      expect(store.getViewerSnapshot(target)).toMatchObject({
+        status: "ready",
+        epoch: cached.epoch,
+        summary: cached.summary,
+        turns: [],
+        nextCursor: null,
+        hasOlder: false,
+        loadingOlder: false,
+        liveSupported: false,
+        bodyUnavailableReason: "unknown-inherited-boundary",
+      });
+      await vi.advanceTimersByTimeAsync(2_000);
+      const fresh = Mux.sockets[1]!;
+      fresh.open();
+      // A new verified head, not the in-flight older page or the retired stream, can restore a body.
+      fresh.message({ type: "item", value: { type: "snapshot", ...page("safe") } });
+      expect(store.getViewerSnapshot(target).turns).toEqual(page("safe").turns);
+      expect(store.getViewerSnapshot(target).bodyUnavailableReason).toBeUndefined();
+    },
+  );
+
+  it.each(["e1", "e2"])(
+    "keeps only the verified manual head summary for epoch %s after the inheritance boundary becomes unknown",
+    async (epoch) => {
+      store.subscribeViewer(target, () => {});
+      const old = Mux.sockets[0]!;
+      old.open();
+      const oldHead = { type: "snapshot" as const, ...page("protected") };
+      old.message({ type: "item", value: oldHead });
+      const verified = {
+        ...read,
+        epoch,
+        summary: { ...read.summary, title: "verified new summary" },
+      };
+      fetch.mockResolvedValueOnce(Response.json({ result: { ok: true, value: verified } }));
+      await store.refreshViewer(target);
+      old.message({ type: "item", value: oldHead });
+      expect(store.getViewerSnapshot(target)).toMatchObject({
+        status: "ready",
+        epoch: verified.epoch,
+        summary: verified.summary,
+        bodyUnavailableReason: "unknown-inherited-boundary",
+        turns: [],
+        nextCursor: null,
+        hasOlder: false,
+        liveSupported: false,
+      });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(Mux.sockets).toHaveLength(2);
+    },
+  );
+
   it("recovers an archived parent after a transport drop and a denied initial reattach, without restoring old turns", async () => {
     store.subscribeViewer(target, () => {});
     const first = Mux.sockets[0]!;

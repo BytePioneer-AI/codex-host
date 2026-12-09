@@ -399,7 +399,9 @@ export async function projectReadOnlyTurn(
           nonEmptyString(item.tool) ??
           nonEmptyString(item.name) ??
           (item.type === "mcpToolCall" ? "mcp" : "tool");
-        const namespace = nonEmptyString(item.server);
+        const namespace = nonEmptyString(
+          item.type === "mcpToolCall" ? item.server : item.namespace,
+        );
         let argumentsSummary: string | undefined;
         if (item.arguments !== undefined) {
           try {

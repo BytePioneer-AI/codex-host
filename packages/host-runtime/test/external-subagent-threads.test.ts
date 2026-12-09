@@ -5,7 +5,7 @@ import path from "node:path";
 import type { HostThreadSnapshot, HostTurnSnapshot } from "@codexhost/harness-adapter";
 import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import { MappingStore } from "@codexhost/mapping-store";
-import { decodeThreadListRequest } from "@codexhost/protocol-core";
+import { decodeThreadListRequest, type JsonObject } from "@codexhost/protocol-core";
 import {
   harnessIdSchema,
   hostItemIdSchema,
@@ -188,19 +188,28 @@ describe("External native child identity", () => {
       const item = snapshot.turns[0]!.items[0]!.item;
       if (item.type !== "subagentDelegation") throw new Error("Missing delegation item");
       const grandchild = item.subagents[0]!;
+      item.subagents.push({
+        subagentId: "call-only",
+        description: "Never started",
+        background: false,
+        status: "failed",
+      });
       const id = (await repository.materializeSubagent(child, grandchild))!.hostThreadId;
       const original = await repository.find(child.hostThreadId);
       const read = () => repository.projectStoredSnapshot(child, snapshot);
-      expect((await read())?.turns[0]?.items).toContainEqual(
-        expect.objectContaining({
-          type: "collabAgentToolCall",
-          receiverThreadIds: [id],
-        }),
-      );
+      const card = async () =>
+        ((await read())?.turns[0]?.items as JsonObject[] | undefined)?.find(
+          (item) => item.type === "collabAgentToolCall",
+        );
+      const verified = await card();
+      expect(verified?.receiverThreadIds).toEqual([id]);
+      expect(verified?.agentsStates).toEqual({ [id]: { status: "completed", message: null } });
       grandchild.nativeSubagentId = "not-materialized";
       expect(await read()).toBeNull();
       delete grandchild.nativeSubagentId;
-      expect(await read()).toBeNull();
+      const unlinked = await card();
+      expect(unlinked?.receiverThreadIds).toEqual([]);
+      expect(unlinked?.agentsStates).toEqual({});
       expect(await repository.find(child.hostThreadId)).toEqual(original);
       expect((await repository.list()).filter(({ subagent }) => subagent)).toHaveLength(2);
     } finally {

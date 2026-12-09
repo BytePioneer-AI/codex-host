@@ -1128,8 +1128,16 @@ it("blocks official guardian/review/compact, orphan subagents, and hidden/archiv
 it("shows only verified summaries for older Hosts and keeps external history on the scoped route", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "ch-related-compat-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  let reply: "missing" | "old-params" | "owner-changed" | "invalid" | "wrong-mode" | "denied" =
-    "missing";
+  let reply:
+    | "missing"
+    | "old-params"
+    | "owner-changed"
+    | "invalid"
+    | "wrong-mode"
+    | "denied"
+    | "unknown-rejection"
+    | "timeout"
+    | "obsolete" = "missing";
   const mock = createMockHost({
     onHostRead: (params) => {
       if (reply === "missing") {
@@ -1147,6 +1155,14 @@ it("shows only verified summaries for older Hosts and keeps external history on 
       if (reply === "denied") {
         throw new RpcError("host/rejected", "Related Thread relation is unavailable", {
           hostCode: -32602,
+        });
+      }
+      if (reply === "unknown-rejection") {
+        throw new RpcError("host/rejected", "Unexpected Host reply");
+      }
+      if (reply === "timeout" || reply === "obsolete") {
+        throw new RpcError("host/rejected", "Read did not complete", {
+          hostCode: reply === "timeout" ? -32093 : -32094,
         });
       }
       if (reply === "invalid") return {};
@@ -1198,6 +1214,9 @@ it("shows only verified summaries for older Hosts and keeps external history on 
     ["invalid", "related-thread/history-invalid"],
     ["wrong-mode", "related-thread/history-invalid"],
     ["denied", "host/rejected"],
+    ["unknown-rejection", "host/rejected"],
+    ["timeout", "host/timeout"],
+    ["obsolete", "host/resync"],
   ] as const) {
     reply = mode;
     const res = await read();

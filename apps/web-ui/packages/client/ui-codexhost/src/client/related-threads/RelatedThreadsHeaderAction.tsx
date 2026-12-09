@@ -77,7 +77,7 @@ function SectionList({
         <div className={css.emptyNote}>{t("header.loading")}</div>
       ) : catalog.status === "error" && catalog.items.length === 0 ? (
         <div className={css.emptyNote}>{t("header.error")}</div>
-      ) : catalog.items.length === 0 ? (
+      ) : catalog.items.length === 0 && !catalog.nextCursor ? (
         <div className={css.emptyNote}>{emptyText}</div>
       ) : (
         <>
@@ -105,18 +105,18 @@ function SectionList({
               {t("header.error")}
             </div>
           ) : null}
-          {catalog.nextCursor ? (
-            <button
-              type="button"
-              className={css.loadMore}
-              disabled={catalog.loadingMore}
-              onClick={onLoadMore}
-            >
-              {catalog.loadingMore ? t("header.loading") : t("header.loadMore")}
-            </button>
-          ) : null}
         </>
       )}
+      {catalog.nextCursor ? (
+        <button
+          type="button"
+          className={css.loadMore}
+          disabled={catalog.loadingMore}
+          onClick={onLoadMore}
+        >
+          {catalog.loadingMore ? t("header.loading") : t("header.loadMore")}
+        </button>
+      ) : null}
     </div>
   );
 }
@@ -225,7 +225,14 @@ export function RelatedThreadsHeaderAction({
     subagents.items.some((item) => item.status === "running") ||
     sidechats.items.some((item) => item.status === "running");
 
-  if (totalCount === 0 && !open && subagents.status === "ready" && sidechats.status === "ready") {
+  if (
+    totalCount === 0 &&
+    !open &&
+    subagents.status === "ready" &&
+    sidechats.status === "ready" &&
+    subagents.nextCursor === null &&
+    sidechats.nextCursor === null
+  ) {
     return null;
   }
 

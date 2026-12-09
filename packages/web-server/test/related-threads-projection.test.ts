@@ -10,7 +10,7 @@ import { relatedThreadRequestOf } from "../src/related-threads-request.ts";
 import { RemoteSessions } from "../src/remote-sessions.ts";
 import { EventHub, RpcRegistry, StreamRegistry, type StreamSink } from "../src/transport.ts";
 
-it("projects dynamic tool text next to the existing MCP output format", async () => {
+it("projects dynamic and MCP tool identities and their output formats", async () => {
   const turn = await projectReadOnlyTurn({
     id: "turn",
     status: "completed",
@@ -18,7 +18,8 @@ it("projects dynamic tool text next to the existing MCP output format", async ()
       {
         id: "dynamic",
         type: "dynamicToolCall",
-        name: "lookup",
+        tool: "lookup",
+        namespace: "docs",
         contentItems: [
           { type: "inputText", text: "Found two results" },
           { type: "inputText", text: "Done" },
@@ -28,14 +29,21 @@ it("projects dynamic tool text next to the existing MCP output format", async ()
         id: "mcp",
         type: "mcpToolCall",
         tool: "lookup",
+        server: "search-server",
         result: { content: [{ type: "text", text: "MCP output" }] },
       },
     ],
   });
 
   assert.deepEqual(
-    turn.items.map((item) => item.type === "toolExecution" && item.outputText),
-    ["Found two results\nDone", "MCP output"],
+    turn.items.map((item) => {
+      assert.equal(item.type, "toolExecution");
+      return [item.namespace, item.toolName, item.outputText];
+    }),
+    [
+      ["docs", "lookup", "Found two results\nDone"],
+      ["search-server", "lookup", "MCP output"],
+    ],
   );
 });
 

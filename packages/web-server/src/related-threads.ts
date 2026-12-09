@@ -1232,6 +1232,13 @@ export class RelatedThreadsService {
           name,
           context,
         ),
+    }).catch((error: unknown) => {
+      // The generic rejection also wraps lost ownership/relation. Never give it retry semantics.
+      if (error instanceof RpcError && error.code === "host/rejected" && isRecord(error.details)) {
+        if (error.details.hostCode === -32093) throw new RpcError("host/timeout", error.message);
+        if (error.details.hostCode === -32094) throw new RpcError("host/resync", error.message);
+      }
+      throw error;
     });
     this.assertEpochUnchanged(requestEpoch, "reading related Thread history");
 

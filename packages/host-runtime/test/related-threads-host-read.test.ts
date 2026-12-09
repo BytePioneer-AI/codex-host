@@ -44,6 +44,7 @@ async function runTurn(
   session: FakeHarnessSession,
   userText: string,
   replyText: string,
+  beforeReply?: () => void,
 ): Promise<string> {
   const started = await call(fixture, rpcId, "turn/start", {
     threadId,
@@ -51,6 +52,7 @@ async function runTurn(
   });
   const turnId = ((started.result as JsonObject).turn as JsonObject).id as string;
   await fixture.collector.waitFor((message) => turnEvent(message, "turn/started", turnId));
+  beforeReply?.();
   session.appendText(replyText);
   session.succeedTurn();
   await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
@@ -370,7 +372,27 @@ describe("Related Threads Host Read-Only RPC", () => {
       const sideKnownId = ((forkKnown.result as JsonObject).thread as JsonObject).id as string;
       const sideKnownSession = fixture.adapter.sessions.at(-1)!;
       await runTurn(fixture, 5, sideKnownId, sideKnownSession, "Side own S1", "Side answer S1");
-      await runTurn(fixture, 6, sideKnownId, sideKnownSession, "Side own S2", "Side answer S2");
+      await runTurn(
+        fixture,
+        6,
+        sideKnownId,
+        sideKnownSession,
+        "Side own S2",
+        "Side answer S2",
+        () => {
+          // CodeBuddy can record an Agent tool failure before it obtains a native child ID.
+          const failed = sideKnownSession.startSubagentDelegation({
+            subagentId: "display-only-call",
+            description: "Agent never started",
+            background: false,
+            status: "failed",
+          });
+          sideKnownSession.completeItem(failed, {
+            status: "failed",
+            error: { code: "nativeFailure", message: "Agent did not start", retryable: false },
+          });
+        },
+      );
 
       // Fork #2: will simulate a legacy persisted record with MISSING inheritedTurnCount (undefined)
       const forkUnknown = await call(fixture, 7, "thread/fork", {
@@ -472,6 +494,15 @@ describe("Related Threads Host Read-Only RPC", () => {
       expect(headRes.bodyAvailable).toBe(true);
       expect(headRes.data).toHaveLength(1);
       expect(JSON.stringify(headRes.data)).toContain("Side own S2");
+      const failedCard = (headRes.data[0]!.items as JsonObject[]).find(
+        (item) => item.type === "collabAgentToolCall",
+      );
+      expect(failedCard).toMatchObject({
+        tool: "spawnAgent",
+        status: "failed",
+        receiverThreadIds: [],
+      });
+      expect(failedCard?.agentsStates).toEqual({});
       expect(JSON.stringify(headRes.data)).not.toContain("Parent secret");
       expect(headRes.nextCursor).toBeTruthy();
 

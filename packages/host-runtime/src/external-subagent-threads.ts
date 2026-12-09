@@ -173,9 +173,10 @@ export async function materializeExternalSubagent(
   return subagentMaterializer(store, parent)(child);
 }
 
+/** null retains the ordinary projector's fallback ID; "unlinked" omits only the card's receiver. */
 type SnapshotChildResolver = (
   child: HostSubagentState,
-) => Promise<Pick<StoredThreadRecordV1, "hostThreadId"> | null>;
+) => Promise<Pick<StoredThreadRecordV1, "hostThreadId"> | null | "unlinked">;
 
 export async function projectExternalTurn(
   record: StoredThreadRecordV1,
@@ -191,10 +192,14 @@ export async function projectExternalTurn(
       const subagents = await Promise.all(
         entry.item.subagents.map(async (child) => {
           const stored = await materialize(child);
+          if (stored === "unlinked") return null;
           return stored ? { ...child, subagentId: stored.hostThreadId } : child;
         }),
       );
-      return { ...entry, item: { ...entry.item, subagents } };
+      return {
+        ...entry,
+        item: { ...entry.item, subagents: subagents.filter((child) => child !== null) },
+      };
     }),
   );
   const injected = record.injectedTurnPrefixes?.find(({ hostTurnId }) => hostTurnId === turnId);
@@ -240,11 +245,9 @@ export async function projectExistingExternalSnapshot(
   let legacy: Promise<StoredThreadSummaryV1[]> | undefined;
   const resolved = new Map<StoredThreadRecordV1["hostThreadId"], number>();
   const projection = await projectSnapshotTurns(record, snapshot, async (child) => {
-    if (!child.nativeSubagentId) {
-      // A supplied display ID alone cannot identify a persisted child of this snapshot.
-      allKnown = false;
-      return null;
-    }
+    // A spawn can fail before any child exists. Keep the tool card, but never use its
+    // call/display ID as a receiverThreadId or as a key in agentsStates.
+    if (!child.nativeSubagentId) return "unlinked";
     const matches = (item: StoredThreadSummaryV1) =>
       item.state === "ready" &&
       item.harnessId === record.harnessId &&

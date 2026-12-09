@@ -17,6 +17,8 @@ export const en = {
   "kind.subagent": "Subagent",
   "kind.sidechat": "Side chat",
   "status.running": "Running",
+  "status.inProgress": "In progress",
+  "status.pendingInit": "Waiting to initialize",
   "status.completed": "Completed",
   "status.failed": "Failed",
   "status.interrupted": "Interrupted",
@@ -42,6 +44,7 @@ export const en = {
   "viewer.compaction": "Context compacted",
   "viewer.nestedCollab": "Subagent activity",
   "viewer.imageUnavailable": "Image unavailable",
+  "viewer.imageLookOlder": "Look on the next older page",
   "viewer.quotedExcerpt": "Quoted",
   "viewer.annotationNote": "Note",
   "viewer.annotationCopy": "Copy quote",
@@ -93,6 +96,8 @@ export const zh: Record<RelatedThreadsLocaleKey, string> = {
   "kind.subagent": "子代理",
   "kind.sidechat": "侧边聊天",
   "status.running": "运行中",
+  "status.inProgress": "进行中",
+  "status.pendingInit": "等待初始化",
   "status.completed": "已完成",
   "status.failed": "失败",
   "status.interrupted": "已中断",
@@ -118,6 +123,7 @@ export const zh: Record<RelatedThreadsLocaleKey, string> = {
   "viewer.compaction": "上下文已压缩",
   "viewer.nestedCollab": "子代理协作",
   "viewer.imageUnavailable": "图片不可用",
+  "viewer.imageLookOlder": "在更早一页查找",
   "viewer.quotedExcerpt": "引用内容",
   "viewer.annotationNote": "批注",
   "viewer.annotationCopy": "复制引用",
@@ -160,6 +166,8 @@ export function relatedStatusLabel(
 ): string {
   switch (status) {
     case "running":
+    case "inProgress":
+    case "pendingInit":
     case "completed":
     case "failed":
     case "interrupted":

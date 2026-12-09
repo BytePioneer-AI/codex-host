@@ -14,6 +14,24 @@ import {
 
 export const RELATED_PARENT_UNAVAILABLE = "related-thread/parent-unavailable";
 
+// Retry only recognised transient failures. Unknown server errors and denied relations stay closed.
+const RETRYABLE_READ_ERRORS = new Set([
+  "host/resync",
+  "host/offline",
+  "host/disconnected",
+  "host/unavailable",
+  "host/timeout",
+  "gateway/http",
+  "gateway/internal",
+  "auth/rate-limited",
+  "related-thread/stale-epoch",
+  "related-thread/stream-unavailable",
+]);
+
+export function isRetryableRelatedThreadReadError(code: string): boolean {
+  return RETRYABLE_READ_ERRORS.has(code);
+}
+
 export class RelatedThreadsApiError extends Error {
   constructor(
     message: string,
@@ -210,7 +228,9 @@ export function followRelatedThread(
       if (frame.type === "snapshot") receivedSnapshot = true;
       // A verified archived parent may become visible again on this same subscription.
       terminalUnavailable =
-        (frame.type === "unavailable" && frame.code !== RELATED_PARENT_UNAVAILABLE) ||
+        (frame.type === "unavailable" &&
+          frame.code !== RELATED_PARENT_UNAVAILABLE &&
+          !isRetryableRelatedThreadReadError(frame.code)) ||
         (frame.type === "status" && frame.state === "unavailable");
       callbacks.onFrame(frame);
     } else if (parsed.type === "error") {

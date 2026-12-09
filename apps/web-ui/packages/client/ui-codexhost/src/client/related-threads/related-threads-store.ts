@@ -9,6 +9,7 @@ import type {
 import { relatedThreadAddress } from "./related-threads-address.ts";
 import {
   followRelatedThread,
+  isRetryableRelatedThreadReadError,
   listRelatedThreads,
   readRelatedThread,
   RELATED_PARENT_UNAVAILABLE,
@@ -28,6 +29,20 @@ const NEGATIVE_RECEIVER_CODES = new Set([
   "related-thread/kind-mismatch",
   "related-thread/ownership-mismatch",
   "related-thread/unsupported-host",
+]);
+
+// Pagination can fail even when the viewer is still authorized (for example, a stale cursor).
+// Only an explicit denial or failure to verify this target invalidates all of its cached pages.
+const VIEWER_ACCESS_ERRORS = new Set([
+  ...NEGATIVE_RECEIVER_CODES,
+  RELATED_PARENT_UNAVAILABLE,
+  "related-thread/deleted",
+  "related-thread/not-found",
+  "related-thread/unavailable",
+  "related-thread/ownership-unconfirmed",
+  "gateway/access-denied",
+  // A generic Host rejection may wrap a denied relation; known transport errors have distinct codes.
+  "host/rejected",
 ]);
 
 export interface ParentCatalogSnapshot {
@@ -294,7 +309,7 @@ export class RelatedThreadsStore {
       void this.fetchCatalogPage(parentId, kind, null, false);
     }
     for (const viewer of this.viewers.values()) {
-      if (viewer.disposed || viewer.refCount <= 0) continue;
+      if (viewer.disposed || viewer.refCount <= 0 || !viewer.stopStream) continue;
       viewer.loadOlderToken += 1;
       if (viewer.snapshot.loadingOlder) {
         viewer.snapshot = { ...viewer.snapshot, loadingOlder: false };
@@ -575,32 +590,161 @@ export class RelatedThreadsStore {
     for (const listener of entry.listeners) listener();
   }
 
-  private startViewerStream(entry: ViewerEntry): void {
-    if (this.disposed || entry.disposed) return;
+  private clearViewerReconnect(entry: ViewerEntry): void {
+    if (entry.reconnectTimer !== undefined) {
+      clearTimeout(entry.reconnectTimer);
+      delete entry.reconnectTimer;
+    }
+  }
+
+  private scheduleViewerReconnect(entry: ViewerEntry): void {
+    if (
+      this.disposed ||
+      entry.disposed ||
+      entry.refCount === 0 ||
+      entry.reconnectTimer !== undefined
+    )
+      return;
+    const delay = entry.reconnectDelayMs;
+    entry.reconnectDelayMs = Math.min(delay * 2, MAX_RECONNECT_MS);
+    entry.reconnectTimer = setTimeout(() => {
+      delete entry.reconnectTimer;
+      this.startViewerStream(entry);
+    }, delay);
+  }
+
+  private clearViewerHistory(entry: ViewerEntry): void {
+    entry.loadOlderToken += 1;
+    entry.loadedTurns = [];
+    entry.olderCursor = null;
+    entry.hasOlder = false;
+    entry.snapshot = {
+      ...entry.snapshot,
+      turns: [],
+      nextCursor: null,
+      hasOlder: false,
+      loadingOlder: false,
+      olderErrorMessage: undefined,
+      liveSupported: false,
+    };
+  }
+
+  private handleViewerAccessFailure(entry: ViewerEntry, error: unknown): boolean {
+    if (!(error instanceof RelatedThreadsApiError)) return false;
+    const { code } = error;
+    const authFailure =
+      code.startsWith("auth/") &&
+      code !== "auth/request-too-large" &&
+      !isRetryableRelatedThreadReadError(code);
+    if (!authFailure && !VIEWER_ACCESS_ERRORS.has(code)) return false;
+    this.viewerReadFailed(entry, code, error.message);
+    return true;
+  }
+
+  /** A verified auxiliary history read can revoke access, but only for its own target and epoch. */
+  noteAuxiliaryHistoryReadFailure(
+    target: RelatedThreadTarget,
+    epoch: string | null,
+    error: unknown,
+  ): void {
+    const entry = this.viewers.get(relatedThreadAddress(target));
+    if (this.disposed || !entry || entry.disposed || entry.epoch !== epoch) return;
+    this.handleViewerAccessFailure(entry, error);
+  }
+
+  private hideHistoryWithUnknownBoundary(entry: ViewerEntry): void {
+    // A summary-only result is not permission to reopen a viewer already denied outright.
+    if (entry.snapshot.status === "unavailable") return;
+    this.clearViewerHistory(entry);
     entry.stopStream?.();
-    const clearReconnect = () => {
-      if (entry.reconnectTimer !== undefined) {
-        clearTimeout(entry.reconnectTimer);
-        delete entry.reconnectTimer;
+    delete entry.stopStream;
+    entry.snapshot = {
+      ...entry.snapshot,
+      status: "ready",
+      bodyUnavailableReason: "unknown-inherited-boundary",
+      errorCode: undefined,
+      errorMessage: undefined,
+    };
+    this.emitViewer(entry);
+    this.scheduleViewerReconnect(entry);
+  }
+
+  noteAuxiliaryHistoryBoundaryUnavailable(target: RelatedThreadTarget, epoch: string | null): void {
+    const entry = this.viewers.get(relatedThreadAddress(target));
+    if (this.disposed || !entry || entry.disposed || entry.epoch !== epoch) return;
+    this.hideHistoryWithUnknownBoundary(entry);
+  }
+
+  private reverifyAfterPageEpochChange(entry: ViewerEntry): void {
+    this.clearViewerHistory(entry);
+    entry.stopStream?.();
+    delete entry.stopStream;
+    entry.epoch = null;
+    entry.snapshot = {
+      ...entry.snapshot,
+      status: "reconnecting",
+      epoch: null,
+      summary: null,
+      bodyUnavailableReason: undefined,
+      errorCode: "related-thread/stale-epoch",
+      errorMessage: undefined,
+    };
+    this.emitViewer(entry);
+    this.scheduleViewerReconnect(entry);
+  }
+
+  private viewerReadFailed(
+    entry: ViewerEntry,
+    code: string,
+    message: string,
+    onOpenStream = false,
+  ): void {
+    if (isRetryableRelatedThreadReadError(code)) {
+      // A failed re-verification cannot re-open a viewer whose last authoritative result was denial.
+      if (entry.snapshot.status !== "unavailable") {
+        entry.snapshot = {
+          ...entry.snapshot,
+          status: entry.snapshotRevision > 0 ? "reconnecting" : "error",
+          errorCode: code,
+          errorMessage: message,
+        };
+        this.emitViewer(entry);
       }
+      if (entry.stopStream) this.scheduleViewerReconnect(entry);
+      return;
+    }
+
+    // Keep a valid watch for unarchive, but never keep the body or a page read across lost access.
+    const parentUnavailable = code === RELATED_PARENT_UNAVAILABLE;
+    if (!parentUnavailable || onOpenStream) this.clearViewerReconnect(entry);
+    if (!parentUnavailable) {
+      entry.stopStream?.();
+      delete entry.stopStream;
+    }
+    this.clearViewerHistory(entry);
+    entry.snapshot = {
+      ...entry.snapshot,
+      status: "unavailable",
+      errorCode: code,
+      errorMessage: message,
     };
-    clearReconnect();
+    this.emitViewer(entry);
+    if (parentUnavailable && !onOpenStream) this.scheduleViewerReconnect(entry);
+  }
+
+  private startViewerStream(entry: ViewerEntry): void {
+    if (this.disposed || entry.disposed || entry.refCount === 0) return;
+    entry.stopStream?.();
+    this.clearViewerReconnect(entry);
     let disconnected = false;
-
-    const scheduleReconnect = () => {
-      if (this.disposed || entry.disposed || entry.refCount === 0) return;
-      if (entry.reconnectTimer !== undefined) return;
-      const delay = entry.reconnectDelayMs;
-      entry.reconnectDelayMs = Math.min(delay * 2, MAX_RECONNECT_MS);
-      entry.reconnectTimer = setTimeout(() => {
-        delete entry.reconnectTimer;
-        if (!this.disposed && !entry.disposed && entry.refCount > 0) {
-          this.startViewerStream(entry);
-        }
-      }, delay);
+    let stopped = false;
+    let unsubscribe: (() => void) | undefined;
+    entry.stopStream = () => {
+      stopped = true;
+      unsubscribe?.();
     };
-
-    entry.stopStream = this.transport.follow(
+    const active = () => !stopped && !this.disposed && !entry.disposed;
+    unsubscribe = this.transport.follow(
       {
         hostId: entry.target.hostId,
         parentId: entry.target.parentId,
@@ -609,12 +753,12 @@ export class RelatedThreadsStore {
       },
       {
         onFrame: (frame: RelatedThreadFollowFrame) => {
-          if (this.disposed || entry.disposed) return;
+          if (!active()) return;
           if (frame.type === "snapshot") {
             entry.snapshotRevision += 1;
             // A one-shot fallback keeps history visible, but does not mean mux recovered.
             if (!disconnected) {
-              clearReconnect();
+              this.clearViewerReconnect(entry);
               entry.reconnectDelayMs = INITIAL_RECONNECT_MS;
             }
             this.rememberSummary(frame.summary);
@@ -660,32 +804,20 @@ export class RelatedThreadsStore {
               ...(frame.reason ? { errorMessage: frame.reason } : {}),
             };
             this.emitViewer(entry);
-            if (frame.state === "reconnecting") scheduleReconnect();
-            else clearReconnect();
+            if (frame.state === "reconnecting") this.scheduleViewerReconnect(entry);
+            else this.clearViewerReconnect(entry);
           } else if (frame.type === "unavailable") {
-            clearReconnect();
-            entry.loadOlderToken += 1;
-            entry.loadedTurns = [];
-            entry.olderCursor = null;
-            entry.hasOlder = false;
-            entry.snapshot = {
-              ...entry.snapshot,
-              status: "unavailable",
-              turns: [],
-              nextCursor: null,
-              hasOlder: false,
-              loadingOlder: false,
-              olderErrorMessage: undefined,
-              errorCode: frame.code,
-              errorMessage: frame.message,
-            };
-            this.emitViewer(entry);
+            this.viewerReadFailed(entry, frame.code, frame.message, true);
           }
         },
         onClose: (reason) => {
-          if (this.disposed || entry.disposed) return;
+          if (!active()) return;
           if (reason === "end") {
-            clearReconnect();
+            this.clearViewerReconnect(entry);
+            if (entry.snapshot.status === "reconnecting" && entry.snapshotRevision > 0) {
+              entry.snapshot = { ...entry.snapshot, status: "ready", liveSupported: false };
+              this.emitViewer(entry);
+            }
             return;
           }
           disconnected = true;
@@ -693,49 +825,16 @@ export class RelatedThreadsStore {
             entry.snapshot = { ...entry.snapshot, status: "reconnecting" };
             this.emitViewer(entry);
           }
-          scheduleReconnect();
+          this.scheduleViewerReconnect(entry);
         },
         onError: (code, message) => {
-          if (this.disposed || entry.disposed) return;
-          const hideHistory =
-            (code.startsWith("related-thread/") &&
-              code !== "related-thread/stale-epoch" &&
-              code !== "related-thread/stream-unavailable") ||
-            code === "gateway/access-denied" ||
-            code === "gateway/http-error" ||
-            (code.startsWith("auth/") && code !== "auth/rate-limited");
-          if (hideHistory) {
-            if (code !== RELATED_PARENT_UNAVAILABLE) clearReconnect();
-            entry.loadOlderToken += 1;
-            entry.loadedTurns = [];
-            entry.olderCursor = null;
-            entry.hasOlder = false;
-          }
-          entry.snapshot = {
-            ...entry.snapshot,
-            status: hideHistory
-              ? "unavailable"
-              : entry.snapshotRevision > 0
-                ? "reconnecting"
-                : "error",
-            ...(hideHistory
-              ? {
-                  turns: [],
-                  nextCursor: null,
-                  hasOlder: false,
-                  loadingOlder: false,
-                  olderErrorMessage: undefined,
-                }
-              : {}),
-            errorCode: code,
-            errorMessage: message,
-          };
-          this.emitViewer(entry);
-          // Parent visibility can change after an archive. Retry verification, never the old body.
-          if (!hideHistory || code === RELATED_PARENT_UNAVAILABLE) scheduleReconnect();
+          if (!active()) return;
+          this.viewerReadFailed(entry, code, message);
         },
       },
     );
+    // A synchronous follow callback may already have denied the target or unmounted the viewer.
+    if (stopped) unsubscribe();
   }
 
   async refreshViewer(target: RelatedThreadTarget): Promise<void> {
@@ -762,6 +861,7 @@ export class RelatedThreadsStore {
         kind: target.kind,
       });
       if (!isCurrent()) return;
+      entry.snapshotRevision += 1;
       this.rememberSummary(res.summary);
       entry.epoch = res.epoch;
       entry.loadedTurns = res.turns;
@@ -781,26 +881,22 @@ export class RelatedThreadsStore {
         liveSupported: res.liveSupported,
         ...(res.bodyUnavailableReason ? { bodyUnavailableReason: res.bodyUnavailableReason } : {}),
       };
+      if (res.bodyUnavailableReason === "unknown-inherited-boundary") {
+        this.hideHistoryWithUnknownBoundary(entry);
+        return;
+      }
       this.emitViewer(entry);
+      // Only a fresh verified read can reopen a follow closed for a terminal denial.
+      if (!entry.stopStream) this.startViewerStream(entry);
     } catch (error) {
       if (!isCurrent()) return;
       const code =
-        error instanceof RelatedThreadsApiError ? error.code : "related-thread/unavailable";
-      entry.loadedTurns = [];
-      entry.olderCursor = null;
-      entry.hasOlder = false;
-      entry.snapshot = {
-        ...entry.snapshot,
-        status: "unavailable",
-        turns: [],
-        nextCursor: null,
-        hasOlder: false,
-        loadingOlder: false,
-        olderErrorMessage: undefined,
-        errorCode: code,
-        errorMessage: error instanceof Error ? error.message : String(error),
-      };
-      this.emitViewer(entry);
+        error instanceof RelatedThreadsApiError
+          ? error.code
+          : error instanceof TypeError
+            ? "related-thread/stream-unavailable"
+            : "related-thread/unavailable";
+      this.viewerReadFailed(entry, code, error instanceof Error ? error.message : String(error));
     } finally {
       entry.refreshing = false;
     }
@@ -834,8 +930,11 @@ export class RelatedThreadsStore {
         return;
       }
       if (res.epoch !== reqEpoch) {
-        entry.snapshot = { ...entry.snapshot, loadingOlder: false };
-        this.emitViewer(entry);
+        this.reverifyAfterPageEpochChange(entry);
+        return;
+      }
+      if (res.bodyUnavailableReason === "unknown-inherited-boundary") {
+        this.hideHistoryWithUnknownBoundary(entry);
         return;
       }
       const existingIds = new Set(entry.loadedTurns.map((turn) => turn.id));
@@ -860,6 +959,11 @@ export class RelatedThreadsStore {
       ) {
         return;
       }
+      if (error instanceof RelatedThreadsApiError && error.code === "related-thread/stale-epoch") {
+        this.reverifyAfterPageEpochChange(entry);
+        return;
+      }
+      if (this.handleViewerAccessFailure(entry, error)) return;
       entry.snapshot = {
         ...entry.snapshot,
         loadingOlder: false,

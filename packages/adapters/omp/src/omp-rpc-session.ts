@@ -347,6 +347,15 @@ function fastMetadata(
   };
 }
 
+function parseModelThinkingEfforts(model: unknown): HarnessThinkingOptionId[] | null {
+  const thinking = isRecord(model) && isRecord(model.thinking) ? model.thinking : null;
+  if (!thinking || !Array.isArray(thinking.efforts)) return null;
+  return thinking.efforts.flatMap((level) => {
+    const parsed = harnessThinkingOptionIdSchema.safeParse(level);
+    return parsed.success ? [parsed.data] : [];
+  });
+}
+
 function parseSessionState(response: Record<string, unknown>, key: string): OmpSessionState {
   const data = sessionStateData(response);
   const model = parseNativeModel(data.model, "state");
@@ -360,15 +369,7 @@ function parseSessionState(response: Record<string, unknown>, key: string): OmpS
   if (thinkingLevel !== null && !thinkingLevel.success) {
     throw new OmpRpcFaultError("protocolError", "Omp RPC state has an invalid Thinking level");
   }
-  const thinking =
-    isRecord(data.model) && isRecord(data.model.thinking) ? data.model.thinking : null;
-  const availableThinkingLevels =
-    thinking && Array.isArray(thinking.efforts)
-      ? thinking.efforts.flatMap((level) => {
-          const parsed = harnessThinkingOptionIdSchema.safeParse(level);
-          return parsed.success ? [parsed.data] : [];
-        })
-      : null;
+  const availableThinkingLevels = parseModelThinkingEfforts(data.model);
   const metadata = isRecord(data.model) ? fastMetadata(data.model) : {};
   const file = typeof data.sessionFile === "string" ? data.sessionFile : null;
   const eligible = model && supportsOmpChatGptFast({ ...model, ...metadata });
@@ -427,7 +428,13 @@ function parseAvailableModels(response: Record<string, unknown>): OmpNativeModel
         "Omp RPC catalog contains a Model without reasoning capability",
       );
     }
-    return { ...parsed, reasoning: model.reasoning, ...fastMetadata(model) };
+    const supportedThinkingOptionIds = model.reasoning ? parseModelThinkingEfforts(model) : null;
+    return {
+      ...parsed,
+      reasoning: model.reasoning,
+      ...fastMetadata(model),
+      ...(supportedThinkingOptionIds !== null ? { supportedThinkingOptionIds } : {}),
+    };
   });
 }
 

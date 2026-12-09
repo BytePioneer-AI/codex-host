@@ -194,6 +194,82 @@ export interface QoderSessionOptions {
 /** Upper bound on how long a usage refresh waits for `get_settings`. */
 const QODER_SETTINGS_WAIT_MS = 3_000;
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+async function readQoderNativeModel(query: QoderQuery): Promise<string> {
+  if (typeof query.request !== "function") {
+    throw new Error("Qoder native model readback is unsupported");
+  }
+  const settings = await query.request({ type: "get_settings" });
+  if (
+    isRecord(settings) &&
+    isRecord(settings.effective) &&
+    isRecord(settings.effective.model) &&
+    typeof settings.effective.model.name === "string" &&
+    settings.effective.model.name.length > 0
+  ) {
+    return settings.effective.model.name;
+  }
+  if (typeof query.getContextUsage === "function") {
+    try {
+      const usage = await query.getContextUsage();
+      if (isRecord(usage) && typeof usage.model === "string" && usage.model.length > 0) {
+        return usage.model;
+      }
+    } catch {
+      // A settings response is authoritative; usage data is only a fallback.
+    }
+  }
+  throw new Error("Qoder did not provide the current model in its native readback");
+}
+
+function qoderNativeModelMatches(requested: string, confirmed: string): boolean {
+  return (
+    requested === confirmed ||
+    (requested === "qmodel_latest" && confirmed === "qmodel_latest_preview")
+  );
+}
+
+function qoderNativeEffortMatches(
+  requested: HarnessThinkingOptionId,
+  confirmed: string | undefined,
+): boolean {
+  return (
+    requested === confirmed ||
+    (requested === "off" && confirmed === "none") ||
+    (requested === "none" && confirmed === "off")
+  );
+}
+
+async function readQoderNativeEffort(query: QoderQuery): Promise<string | undefined> {
+  if (typeof query.request !== "function") {
+    throw new Error("Qoder native thinking readback is unsupported");
+  }
+  const settings = await query.request({ type: "get_settings" });
+  if (!isRecord(settings) || !isRecord(settings.applied)) {
+    throw new Error("Qoder did not provide applied thinking settings in its native readback");
+  }
+  const effort = settings.applied.effort;
+  if (effort === null || effort === undefined) {
+    return undefined;
+  }
+  if (typeof effort === "string" && effort.length > 0) {
+    return effort;
+  }
+  throw new Error("Qoder returned an invalid applied thinking setting");
+}
+
+function unconfirmedConfigurationError(setting: string, error: unknown): HarnessError {
+  const mapped = mapQoderException(error);
+  return {
+    ...mapped,
+    message: `Qoder did not confirm the requested ${setting}; native state may have changed. ${mapped.message}`,
+    retryable: true,
+  };
+}
+
 export class QoderSession implements HarnessSession {
   readonly harnessId: HarnessId;
   readonly capabilities: HarnessSessionCapabilities;
@@ -262,22 +338,6 @@ export class QoderSession implements HarnessSession {
       this.#preferredThinkingOptionId ??
       catalogModelForRef(options.catalog, effectiveModel)?.supportedThinkingOptionIds?.[0];
 
-    this.capabilities = {
-      configuration: {
-        selectModel: true,
-        selectThinkingOption: options.catalog
-          ? options.catalog.thinkingOptions.length > 0
-          : Boolean(effectiveThinkingOptionId || options.thinkingOptionId),
-        selectPermissionMode: true,
-        permissionModeScope: "live",
-      },
-      history: {
-        fork: true,
-        forkAcrossCwd: false,
-        rollbackLastTurn: true,
-      },
-    };
-
     this.#state = {
       nativeRef,
       effectiveModel,
@@ -331,6 +391,22 @@ export class QoderSession implements HarnessSession {
       prompt: this.#pushableInput,
       options: qoderOptions,
     });
+    this.capabilities = {
+      configuration: {
+        selectModel: typeof this.#query.request === "function",
+        selectThinkingOption: options.catalog
+          ? options.catalog.thinkingOptions.length > 0 && typeof this.#query.request === "function"
+          : Boolean(effectiveThinkingOptionId || options.thinkingOptionId) &&
+            typeof this.#query.request === "function",
+        selectPermissionMode: true,
+        permissionModeScope: "live",
+      },
+      history: {
+        fork: true,
+        forkAcrossCwd: false,
+        rollbackLastTurn: true,
+      },
+    };
 
     void this.#initSupportedCommands();
     this.#consumerLoopDone = this.#consumeMessages();
@@ -1568,6 +1644,35 @@ export class QoderSession implements HarnessSession {
               error: mapQoderException(err),
             };
           }
+        } else {
+          return {
+            ok: false,
+            error: {
+              code: "unsupported",
+              message: "This Qoder SDK does not support changing models",
+              retryable: false,
+            },
+          };
+        }
+
+        try {
+          const confirmedModel = await readQoderNativeModel(this.#query);
+          if (!qoderNativeModelMatches(nativeModel, confirmedModel)) {
+            throw new Error(`Qoder applied model '${confirmedModel}' instead of '${nativeModel}'`);
+          }
+          if (effectiveThinkingOptionId) {
+            const confirmedEffort = await readQoderNativeEffort(this.#query);
+            if (!qoderNativeEffortMatches(effectiveThinkingOptionId, confirmedEffort)) {
+              throw new Error(
+                `Qoder applied thinking '${confirmedEffort ?? "default"}' instead of '${effectiveThinkingOptionId}'`,
+              );
+            }
+          }
+        } catch (err) {
+          return {
+            ok: false,
+            error: unconfirmedConfigurationError("model selection", err),
+          };
         }
 
         const nextState: HarnessSessionState = {
@@ -1652,6 +1757,29 @@ export class QoderSession implements HarnessSession {
               error: mapQoderException(err),
             };
           }
+        } else {
+          return {
+            ok: false,
+            error: {
+              code: "unsupported",
+              message: "This Qoder SDK does not support changing Thinking settings",
+              retryable: false,
+            },
+          };
+        }
+
+        try {
+          const confirmedEffort = await readQoderNativeEffort(this.#query);
+          if (!qoderNativeEffortMatches(thinkingOptionId, confirmedEffort)) {
+            throw new Error(
+              `Qoder applied thinking '${confirmedEffort ?? "default"}' instead of '${thinkingOptionId}'`,
+            );
+          }
+        } catch (err) {
+          return {
+            ok: false,
+            error: unconfirmedConfigurationError("Thinking selection", err),
+          };
         }
 
         this.#preferredThinkingOptionId = thinkingOptionId;

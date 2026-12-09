@@ -52,6 +52,7 @@ class FakeQoderQuery implements QoderQuery {
     { value: "qoder-fast", displayName: "Qoder Fast", description: "Fast Qoder model" },
   ]);
   readonly getContextUsage = vi.fn(async () => ({
+    model: this.#nativeModel,
     contextWindow: { usedPercentage: 45 },
     totalTokens: 450,
     maxTokens: 1000,
@@ -59,11 +60,31 @@ class FakeQoderQuery implements QoderQuery {
   readonly setModel = vi.fn(async () => undefined);
   readonly setPermissionMode = vi.fn(async () => undefined);
   readonly setPlanMode = vi.fn(async () => undefined);
-  readonly request = vi.fn<(request: Record<string, unknown>) => Promise<unknown>>(
-    async () => ({}),
-  );
+  readonly request = vi.fn(async (request: Record<string, unknown>): Promise<unknown> => {
+    if (request.type === "set_model") {
+      if (typeof request.model === "string") {
+        this.#nativeModel = request.model;
+      }
+      this.#nativeEffort =
+        request.reasoningEffort === "off"
+          ? "none"
+          : typeof request.reasoningEffort === "string"
+            ? request.reasoningEffort
+            : null;
+      return {};
+    }
+    if (request.type === "get_settings") {
+      return {
+        effective: { model: { name: this.#nativeModel } },
+        applied: { effort: this.#nativeEffort },
+      };
+    }
+    return {};
+  });
 
   #closed = false;
+  #nativeModel = "auto";
+  #nativeEffort: string | null = null;
   #messages: SDKMessage[] = [];
   #waiters: Array<(result: IteratorResult<SDKMessage>) => void> = [];
 
@@ -1244,13 +1265,15 @@ describe("QoderAdapter", () => {
         { value: "mmodel_latest", displayName: "MiniMax-M4", isFree: true, priceFactor: 0 },
         { value: "zero", displayName: "Zero rate", priceFactor: 0 },
         { value: "unpriced", displayName: "Unpriced", originalPriceFactor: 1 },
+        { value: "already-labeled", displayName: "Model · 2x", priceFactor: 2 },
       ]);
       expect(catalog.models.map(({ ref, label }) => [ref.id, label])).toEqual([
         ["auto", "Auto · 0.3x"],
         ["jmodel", "Step-5 · 0.18x"],
         ["mmodel_latest", "MiniMax-M4 · Free"],
-        ["zero", "Zero rate · 0x"],
+        ["zero", "Zero rate · Free"],
         ["unpriced", "Unpriced"],
+        ["already-labeled", "Model · 2x"],
       ]);
       expect(catalog.defaultModel?.id).toBe(encodeQoderModelRef("auto").id);
       expect(catalog.thinkingOptions).toEqual([]);
@@ -1358,6 +1381,11 @@ describe("QoderAdapter", () => {
 
       const gpt4o = catalog.models.find((m) => m.ref.id === "gpt-4o");
       expect(gpt4o?.supportedThinkingOptionIds).toBeUndefined();
+
+      const reasoningWithoutEfforts = parseQoderModelCatalog([
+        { value: "reasoning-unknown", isReasoning: true },
+      ]).models[0];
+      expect(reasoningWithoutEfforts?.supportedThinkingOptionIds).toBeUndefined();
 
       expect(qoderAvailableThinkingOptions(catalog, claude?.ref)).toHaveLength(5);
       expect(qoderAvailableThinkingOptions(catalog, gpt4o?.ref)).toBeUndefined();
@@ -1581,6 +1609,186 @@ describe("QoderAdapter", () => {
         reasoningEffort: "medium",
       });
 
+      await opened.value.close();
+      await adapter.close();
+    });
+
+    it("does not report a Model change as successful when native readback disagrees", async () => {
+      const fakeQuery = new FakeQoderQuery();
+      fakeQuery.getAvailableModels.mockResolvedValueOnce([
+        { value: "first-model", displayName: "First Model", description: "" },
+        { value: "second-model", displayName: "Second Model", description: "" },
+      ]);
+      const adapter = new QoderAdapter({
+        resolveExecutable: () => "D:/tools/qodercli.exe",
+        queryFactory: () => fakeQuery,
+        getAvailableModels: fakeQuery.getAvailableModels,
+      });
+      await adapter.inspect({ cwd: "D:/project" });
+      const opened = await adapter.open({
+        kind: "create",
+        cwd: "D:/project",
+        model: encodeQoderModelRef("first-model"),
+      });
+      expect(opened.ok).toBe(true);
+      if (!opened.ok) return;
+
+      fakeQuery.request.mockImplementation(async (request: Record<string, unknown>) => {
+        if (request.type === "get_settings") {
+          return {
+            effective: { model: { name: "first-model" } },
+            applied: { effort: null },
+          };
+        }
+        return {};
+      });
+      const result = await opened.value.execute({
+        type: "model.select",
+        model: encodeQoderModelRef("second-model"),
+      });
+
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error.message).toContain("did not confirm the requested model selection");
+      }
+      await opened.value.close();
+      await adapter.close();
+    });
+
+    it("uses the native usage model when get_settings omits the effective model", async () => {
+      const fakeQuery = new FakeQoderQuery();
+      fakeQuery.getAvailableModels.mockResolvedValueOnce([
+        { value: "first-model", displayName: "First Model", description: "" },
+        { value: "second-model", displayName: "Second Model", description: "" },
+      ]);
+      fakeQuery.request.mockImplementation(async (request: Record<string, unknown>) => {
+        if (request.type === "get_settings") {
+          return { effective: { model: null }, applied: { effort: null } };
+        }
+        if (request.type === "set_model" && typeof request.model === "string") {
+          fakeQuery.getContextUsage.mockResolvedValue({
+            model: request.model,
+            contextWindow: { usedPercentage: 45 },
+            totalTokens: 450,
+            maxTokens: 1000,
+          });
+        }
+        return {};
+      });
+      const adapter = new QoderAdapter({
+        resolveExecutable: () => "D:/tools/qodercli.exe",
+        queryFactory: () => fakeQuery,
+        getAvailableModels: fakeQuery.getAvailableModels,
+      });
+      await adapter.inspect({ cwd: "D:/project" });
+      const opened = await adapter.open({
+        kind: "create",
+        cwd: "D:/project",
+        model: encodeQoderModelRef("first-model"),
+      });
+      expect(opened.ok).toBe(true);
+      if (!opened.ok) return;
+
+      const result = await opened.value.execute({
+        type: "model.select",
+        model: encodeQoderModelRef("second-model"),
+      });
+
+      expect(result.ok).toBe(true);
+      await opened.value.close();
+      await adapter.close();
+    });
+
+    it("prefers the effective model in settings when usage still reports the previous model", async () => {
+      const fakeQuery = new FakeQoderQuery();
+      fakeQuery.getAvailableModels.mockResolvedValueOnce([
+        { value: "first-model", displayName: "First Model", description: "" },
+        { value: "second-model", displayName: "Second Model", description: "" },
+      ]);
+      const adapter = new QoderAdapter({
+        resolveExecutable: () => "D:/tools/qodercli.exe",
+        queryFactory: () => fakeQuery,
+        getAvailableModels: fakeQuery.getAvailableModels,
+      });
+      await adapter.inspect({ cwd: "D:/project" });
+      const opened = await adapter.open({
+        kind: "create",
+        cwd: "D:/project",
+        model: encodeQoderModelRef("first-model"),
+      });
+      expect(opened.ok).toBe(true);
+      if (!opened.ok) return;
+
+      fakeQuery.getContextUsage.mockResolvedValue({
+        model: "first-model",
+        contextWindow: { usedPercentage: 45 },
+        totalTokens: 450,
+        maxTokens: 1000,
+      });
+      const result = await opened.value.execute({
+        type: "model.select",
+        model: encodeQoderModelRef("second-model"),
+      });
+
+      expect(result.ok).toBe(true);
+      await opened.value.close();
+      await adapter.close();
+    });
+
+    it("confirms the CN model alias and native none value for Off", async () => {
+      const fakeQuery = new FakeQoderQuery();
+      fakeQuery.getAvailableModels.mockResolvedValueOnce([
+        {
+          value: "qmodel_latest",
+          displayName: "Qwen4-Max",
+          description: "",
+          isReasoning: true,
+          efforts: ["high", "low"],
+          supportsDisabled: true,
+        },
+      ]);
+      fakeQuery.getContextUsage.mockResolvedValue({});
+      let nativeEffort = "high";
+      fakeQuery.request.mockImplementation(async (request: Record<string, unknown>) => {
+        if (request.type === "set_model" && typeof request.reasoningEffort === "string") {
+          nativeEffort = request.reasoningEffort === "off" ? "none" : request.reasoningEffort;
+          return {};
+        }
+        if (request.type === "get_settings") {
+          return {
+            effective: { model: { name: "qmodel_latest_preview" } },
+            applied: { effort: nativeEffort },
+          };
+        }
+        return {};
+      });
+      const adapter = new QoderAdapter({
+        variant: "cn",
+        resolveExecutable: () => "D:/tools/qoderclicn.exe",
+        queryFactory: () => fakeQuery,
+        getAvailableModels: fakeQuery.getAvailableModels,
+      });
+      await adapter.inspect({ cwd: "D:/project" });
+      const opened = await adapter.open({
+        kind: "create",
+        cwd: "D:/project",
+        model: encodeQoderModelRef("qmodel_latest"),
+        thinkingOptionId: harnessThinkingOptionIdSchema.parse("high"),
+      });
+      expect(opened.ok).toBe(true);
+      if (!opened.ok) return;
+
+      const modelResult = await opened.value.execute({
+        type: "model.select",
+        model: encodeQoderModelRef("qmodel_latest"),
+      });
+      const effortResult = await opened.value.execute({
+        type: "thinking.select",
+        thinkingOptionId: harnessThinkingOptionIdSchema.parse("off"),
+      });
+
+      expect(modelResult.ok).toBe(true);
+      expect(effortResult.ok).toBe(true);
       await opened.value.close();
       await adapter.close();
     });
@@ -2640,7 +2848,16 @@ describe("QoderAdapter", () => {
       fakeQuery.request.mockImplementation(async (request: Record<string, unknown>) => {
         if (request.type === "get_settings") {
           if (settings instanceof Error) throw settings;
-          return settings;
+          const current = settings as {
+            effective?: { model?: Record<string, unknown> };
+          };
+          return {
+            ...current,
+            effective: {
+              ...current.effective,
+              model: { ...current.effective?.model, name: model },
+            },
+          };
         }
         if (request.type === "set_model" && typeof request.model === "string") {
           model = request.model;
@@ -2835,23 +3052,28 @@ describe("QoderAdapter", () => {
         try {
           await vi.advanceTimersByTimeAsync(3_000);
           const before = fakeQuery.getContextUsage.mock.calls.length;
-          const selected = await opened.value.execute({
+          const selectedPromise = opened.value.execute({
             type: "model.select",
             model: encodeQoderModelRef("gmodel"),
           });
-          expect(selected.ok).toBe(true);
+          await vi.advanceTimersByTimeAsync(0);
           expect(answerSettings).toHaveLength(2);
           await vi.advanceTimersByTimeAsync(2_999);
           expect(fakeQuery.getContextUsage).toHaveBeenCalledTimes(before);
 
-          answerSettings[1]?.({
+          const newModelSettings = {
             effective: {
               model: {
                 name: "gmodel",
                 preferences: { gmodel: { contextWindow: 500_000 } },
               },
             },
-          });
+          };
+          answerSettings[1]?.(newModelSettings);
+          await vi.advanceTimersByTimeAsync(0);
+          expect((await selectedPromise).ok).toBe(true);
+          expect(answerSettings).toHaveLength(3);
+          answerSettings[2]?.(newModelSettings);
           await vi.advanceTimersByTimeAsync(0);
           expect(usageEvents(collector).at(-1)?.contextWindowTokens).toBe(500_000);
           expect(usageEvents(collector).at(-1)?.contextUsedTokens).toBe(55_000);

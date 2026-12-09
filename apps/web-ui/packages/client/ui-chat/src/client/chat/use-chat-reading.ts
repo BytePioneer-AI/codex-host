@@ -218,16 +218,42 @@ export class ChatReading {
 
   /** Reconcile a layout change without overriding unsampled reader input. */
   onResize(widthChanged = false): void {
-    if (this.pendingMovedByReader) return;
+    const resizeLocked = this.viewport.hasActiveWidthResizeLock();
+    if (this.pendingMovedByReader) {
+      if (!widthChanged && !resizeLocked) return;
+      // Reader scrolled within the 500ms sampling window and then toggled a sidebar
+      // or panel: settle non-tail reading ownership now so the pre-resize reading
+      // anchor stays pinned across the width transition.
+      const scroll = this.viewport.readScroll();
+      if (scroll === null) return;
+      if (!this.tailBounded && this.follow.nearBottom(scroll.metrics)) {
+        this.followTail();
+        this.sampled?.({ position: null, movedByReader: true, followingTail: true });
+        return;
+      }
+      this.cancelPending();
+      this.publish({ ...this.state, initialized: true, followingTail: false });
+      // Never fall back to a stale store position from before this unsampled scroll:
+      // align to the pre-resize live anchor if captured, or capture the current viewport.
+      const landing = this.viewport.alignAnchor(null, true);
+      const position = landing?.position ?? null;
+      if (position !== null && this.restoreMode === null) {
+        this.store.save(position);
+      }
+      this.sampled?.({ position, movedByReader: true, followingTail: false });
+      this.refreshActiveTurn();
+      return;
+    }
     if (this.state.followingTail) {
       if (this.pending) return;
       this.followTail();
       return;
     }
-    if (widthChanged) {
+    if (widthChanged || resizeLocked) {
       const saved = this.store.read();
-      if (saved !== null) {
-        this.viewport.alignAnchor(saved);
+      const landing = this.viewport.alignAnchor(saved);
+      if (landing?.position != null && this.restoreMode === null) {
+        this.store.save(landing.position);
       }
     }
     if (!this.pending) this.refreshActiveTurn();

@@ -1475,4 +1475,250 @@ describe("useChatScroll own-input near-bottom follow policy", () => {
       dom.cleanup();
     }
   });
+
+  it("pins the visible inner block inside a tall message across width narrow and widen cycles", () => {
+    const dom = createMockScrollerDom(2);
+    const tallRow = dom.rows[0]!;
+    let innerReflowDelta = 0;
+    const section1 = document.createElement("div");
+    const section3Heading = document.createElement("h3");
+    section3Heading.textContent = "3. Anchor Heading";
+    tallRow.textContent = "";
+    tallRow.append(section1, section3Heading);
+
+    // Tall message spans docTop 100..1500; section3Heading sits at docTop 800 + innerReflowDelta.
+    Object.defineProperty(tallRow, "getBoundingClientRect", {
+      configurable: true,
+      value: () => {
+        const top = 100 - dom.getScrollTop();
+        const height = 1400 + innerReflowDelta;
+        return { top, bottom: top + height, left: 0, right: 800, width: 800, height } as DOMRect;
+      },
+    });
+    Object.defineProperty(section1, "getBoundingClientRect", {
+      configurable: true,
+      value: () => {
+        const top = 100 - dom.getScrollTop();
+        const height = 680 + innerReflowDelta;
+        return { top, bottom: top + height, left: 0, right: 800, width: 800, height } as DOMRect;
+      },
+    });
+    Object.defineProperty(section3Heading, "getBoundingClientRect", {
+      configurable: true,
+      value: () => {
+        const top = 800 + innerReflowDelta - dom.getScrollTop();
+        return { top, bottom: top + 28, left: 0, right: 800, width: 800, height: 28 } as DOMRect;
+      },
+    });
+
+    const viewport = new ChatViewport();
+    let saved: ChatScrollPosition | null = null;
+    const store = {
+      read: () => saved,
+      save: (next: ChatScrollPosition | null) => {
+        saved = next;
+      },
+    };
+    let state: ChatReadingState = { initialized: true, followingTail: false, activeTurn: 1 };
+    const reading = new ChatReading(
+      viewport,
+      store,
+      state,
+      (next) => {
+        state = next;
+      },
+      new ScrollFollow(false, 25),
+    );
+    viewport.attach(dom.list, dom.column);
+    const disconnectViewport = viewport.connect({
+      scroll: (scroll) => reading.onScroll(scroll),
+      scrollEnd: () => reading.onScrollEnd(),
+      resize: (widthChanged) => reading.onResize(widthChanged),
+      interact: () => {},
+      olderIntent: () => {},
+    });
+
+    try {
+      dom.setScrollHeight(3000);
+      // Scroll partway into tallRow so tallRow.top = -684 and section3Heading.top = +16.
+      dom.setScrollTop(784);
+      viewport.acknowledge({ top: 784, floor: 2400, height: 600 });
+      saved = viewport.capturePosition();
+      expect(saved?.anchorKey).toBe("node-0");
+      expect(saved?.anchorTop).toBe(-684);
+      expect(section3Heading.getBoundingClientRect().top).toBe(16);
+
+      // Opening right sidebar narrows text inside section1 (+180px) while tallRow's own top stays fixed.
+      innerReflowDelta = 180;
+      dom.setScrollHeight(3180);
+      reading.onResize(true);
+      expect(dom.getScrollTop()).toBe(964);
+      expect(section3Heading.getBoundingClientRect().top).toBe(16);
+
+      // Closing right sidebar widens text back (-180px).
+      innerReflowDelta = 0;
+      dom.setScrollHeight(3000);
+      reading.onResize(true);
+      expect(dom.getScrollTop()).toBe(784);
+      expect(section3Heading.getBoundingClientRect().top).toBe(16);
+    } finally {
+      disconnectViewport();
+      reading.dispose();
+      viewport.detach();
+      dom.cleanup();
+    }
+  });
+
+  it("handles passive width-change scroll before ResizeObserver without latching pendingMovedByReader, and yields immediately to wheel", () => {
+    const dom = createMockScrollerDom(5);
+    let scrollerWidth = 900;
+    let columnWidth = 700;
+    Object.defineProperty(dom.scroller, "clientWidth", {
+      configurable: true,
+      get: () => scrollerWidth,
+    });
+    Object.defineProperty(dom.column, "clientWidth", {
+      configurable: true,
+      get: () => columnWidth,
+    });
+
+    const viewport = new ChatViewport();
+    let saved: ChatScrollPosition | null = null;
+    const store = {
+      read: () => saved,
+      save: (next: ChatScrollPosition | null) => {
+        saved = next;
+      },
+    };
+    const reading = new ChatReading(
+      viewport,
+      store,
+      { initialized: true, followingTail: false, activeTurn: 1 },
+      () => {},
+      new ScrollFollow(false, 25),
+    );
+    viewport.attach(dom.list, dom.column);
+    const disconnectViewport = viewport.connect({
+      scroll: (scroll) => reading.onScroll(scroll),
+      scrollEnd: () => reading.onScrollEnd(),
+      resize: (widthChanged) => reading.onResize(widthChanged),
+      interact: () => {},
+      olderIntent: () => {},
+    });
+
+    try {
+      dom.setScrollHeight(3000);
+      // node-2 at docTop=500 -> scrollTop=460 puts node-2 at +40px.
+      dom.setScrollTop(460);
+      viewport.acknowledge({ top: 460, floor: 2400, height: 600 });
+      saved = viewport.capturePosition();
+
+      // Width narrows AND Chromium's overflow-anchor fires a partial scroll (+40px) BEFORE ResizeObserver,
+      // while actual reflow above node-2 is +150px.
+      scrollerWidth = 540;
+      columnWidth = 480;
+      dom.setRowTopOffset(150);
+      dom.setScrollTop(500);
+      dom.scroller.dispatchEvent(new Event("scroll"));
+
+      // Passive width-change scroll must NOT latch pendingMovedByReader and must align node-2 cleanly.
+      expect(reading.pending).toBe(false);
+      expect(dom.getScrollTop()).toBe(610);
+      expect(dom.rows[2]!.getBoundingClientRect().top).toBe(40);
+      expect(viewport.hasActiveWidthResizeLock()).toBe(true);
+
+      // A genuine wheel gesture during the lock releases it immediately and is never reverted.
+      dom.scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true }));
+      expect(viewport.hasActiveWidthResizeLock()).toBe(false);
+      dom.setScrollTop(490);
+      dom.scroller.dispatchEvent(new Event("scroll"));
+      reading.onResize(false);
+      expect(dom.getScrollTop()).toBe(490);
+    } finally {
+      disconnectViewport();
+      reading.dispose();
+      viewport.detach();
+      dom.cleanup();
+    }
+  });
+
+  it("never reverts to a stale saved anchor when width changes within 60ms of a scroll, and preserves pre-resize live anchor within 60..500ms", () => {
+    const dom = createMockScrollerDom(6);
+    const viewport = new ChatViewport();
+    // Stale store position from an earlier reading stop at node-0 (scrollTop=100).
+    let saved: ChatScrollPosition | null = {
+      anchorKey: "node-0",
+      anchorTop: 0,
+      scrollTop: 100,
+    };
+    const store = {
+      read: () => saved,
+      save: (next: ChatScrollPosition | null) => {
+        saved = next;
+      },
+    };
+    let state: ChatReadingState = { initialized: true, followingTail: false, activeTurn: 1 };
+    const reading = new ChatReading(
+      viewport,
+      store,
+      state,
+      (next) => {
+        state = next;
+      },
+      new ScrollFollow(false, 25),
+    );
+    viewport.attach(dom.list, dom.column);
+    const disconnectViewport = viewport.connect({
+      scroll: (scroll) => reading.onScroll(scroll),
+      scrollEnd: () => reading.onScrollEnd(),
+      resize: (widthChanged) => reading.onResize(widthChanged),
+      interact: () => {},
+      olderIntent: () => {},
+    });
+
+    try {
+      dom.setScrollHeight(3000);
+      dom.setScrollTop(100);
+      viewport.acknowledge({ top: 100, floor: 2400, height: 600 });
+
+      // Case 1 (< 60ms): reader scrolls down to node-4 (docTop=900, scrollTop=880 -> top=+20px),
+      // and sidebar toggles 30ms later before LIVE_ANCHOR_DEBOUNCE_MS fires.
+      dom.setScrollTop(880);
+      dom.scroller.dispatchEvent(new Event("scroll"));
+      vi.advanceTimersByTime(30);
+      expect(reading.pending).toBe(true);
+
+      reading.onResize(true);
+      // Must stay at 880 (NOT yank back to stale store scrollTop=100!), and follow subsequent reflow frames.
+      expect(dom.getScrollTop()).toBe(880);
+      expect(state.followingTail).toBe(false);
+      dom.setRowTopOffset(140);
+      reading.onResize(true);
+      expect(dom.getScrollTop()).toBe(1020);
+      expect(dom.rows[4]!.getBoundingClientRect().top).toBe(20);
+
+      // Case 2 (60..500ms): after lock expires, reader scrolls from tail-follow up to node-3
+      // (docTop=700+140=840 -> scrollTop=820 -> top=+20px), waits 100ms, then toggles sidebar.
+      vi.advanceTimersByTime(600);
+      dom.setScrollTop(2400 + 140);
+      reading.followTail();
+      expect(state.followingTail).toBe(true);
+
+      dom.setScrollTop(820);
+      dom.scroller.dispatchEvent(new Event("scroll"));
+      vi.advanceTimersByTime(100); // >60ms live anchor captured, <500ms sampleTimer still pending
+      expect(reading.pending).toBe(true);
+
+      dom.setRowTopOffset(160);
+      reading.onResize(true);
+      expect(state.followingTail).toBe(false);
+      expect(dom.getScrollTop()).toBe(980);
+      expect(dom.rows[3]!.getBoundingClientRect().top).toBe(20);
+    } finally {
+      disconnectViewport();
+      reading.dispose();
+      viewport.detach();
+      dom.cleanup();
+    }
+  });
 });

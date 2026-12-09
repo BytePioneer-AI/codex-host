@@ -12,6 +12,7 @@
      not become a second theme. Native also disables synthetic font weight. */
   --ch-sidebar-text-primary: #1a1c1f;
   --ch-sidebar-text-muted: rgba(26, 28, 31, 0.495);
+  --dsw-font-family: -apple-system, "system-ui", "Segoe UI", sans-serif;
   --dsw-alias-label-primary: color-mix(in oklab, var(--ch-sidebar-text-primary) 85%, transparent);
   --dsw-alias-label-secondary: color-mix(in srgb, var(--ch-sidebar-text-primary) 65%, transparent);
   --dsw-alias-label-tertiary: var(--ch-sidebar-text-muted);
@@ -263,6 +264,15 @@
   /* The settled rail's 36px toggle is wider than this 35px row; the base row's clip would cut
      the control's right edge, so the rail stops clipping once the slide has settled. */
   overflow: visible;
+}
+
+/* Phone drawer: the settings seat rides the logo row beside the toggle as a
+   compact icon trigger (the occupant renders its own 36px rail-style button). */
+.logoSettings {
+  flex: none;
+  display: flex;
+  align-items: center;
+  min-width: 0;
 }
 
 /* Brand group (figma I133:7632): the full wordmark rides the text ink

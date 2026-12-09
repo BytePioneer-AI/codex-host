@@ -137,6 +137,13 @@ export interface SidebarSectionOwnerProps {
 export interface SidebarSettingsOwnerProps {
   /** Whether the sidebar renders wide content (false = 56px rail). */
   wide: boolean;
+  /**
+   * Render the trigger as a compact icon control inline with the logo row
+   * instead of a full-width foot row (phone drawer). The occupant keeps
+   * rendering its panel as a fixed-position descendant, so the seat can sit
+   * anywhere inside the sidebar column.
+   */
+  inline?: boolean;
 }
 
 /** Owner share of an action rendered beside Settings at the sidebar foot. */

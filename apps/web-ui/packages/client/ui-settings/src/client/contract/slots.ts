@@ -144,6 +144,8 @@ export interface SettingsOnboardingOwnerProps {
 export interface SettingsLauncherOwnerProps {
   /** Whether the sidebar shows labels. */
   wide: boolean;
+  /** Inline-in-logo-row variant (phone drawer): drop auxiliary hint buttons. */
+  inline?: boolean;
   /** Whether the settings dialog covers the sidebar; a launcher may treat a false-to-true edge as one Settings entry. */
   settingsOpen: boolean;
   /** Effective Settings key labels and accessible combination; omitted when unbound. */

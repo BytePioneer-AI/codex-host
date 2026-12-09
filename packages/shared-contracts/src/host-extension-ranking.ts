@@ -20,7 +20,8 @@ const NEW_BOOST_WINDOW_DAYS = 28;
 const NEW_BOOST_HALF_LIFE_DAYS = 7;
 const NEW_BOOST_MAX = 0.45;
 const UPDATE_BOOST_WINDOW_DAYS = 14;
-const UPDATE_BOOST_MAX = 0.15;
+const UPDATE_BOOST_MAX = 0.28;
+const UPDATE_BOOST_FULL_DOWNLOADS = 20;
 const STALE_GRACE_DAYS = 45;
 const STALE_FULL_PENALTY_SPAN_DAYS = 75;
 const STALE_PENALTY_DOM_MAX = 0.35;
@@ -130,9 +131,10 @@ export function scoreHostExtensionForRecommended(
       ? NEW_BOOST_MAX * Math.pow(0.5, publishedAgeDays / NEW_BOOST_HALF_LIFE_DAYS)
       : 0;
 
+  const updateScale = Math.min(1, downloads / UPDATE_BOOST_FULL_DOWNLOADS);
   const updBoost =
     updatedAgeDays !== null && updatedAgeDays < UPDATE_BOOST_WINDOW_DAYS
-      ? UPDATE_BOOST_MAX * Math.max(0, 1 - updatedAgeDays / UPDATE_BOOST_WINDOW_DAYS)
+      ? UPDATE_BOOST_MAX * updateScale * Math.max(0, 1 - updatedAgeDays / UPDATE_BOOST_WINDOW_DAYS)
       : 0;
 
   const freshestActivityDays =

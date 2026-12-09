@@ -206,7 +206,7 @@ describe("rankHostExtensionCatalogEntries", () => {
     expect(ranked.map((e) => e.id)).toEqual(["fresh-fast", "older-slow"]);
   });
 
-  it("gates newcomer boost on icon + screenshots and caps update boost at 0.15", () => {
+  it("gates newcomer boost on icon + screenshots and scales capped update boost by downloads", () => {
     const bareNewcomer = makeEntry({
       id: "bare-new",
       downloads: 10,
@@ -237,15 +237,34 @@ describe("rankHostExtensionCatalogEntries", () => {
       publishedAt: "2026-10-01T00:00:00.000Z",
       updatedAt: "2026-12-04T11:55:00.000Z",
     });
+    const recentlyUpdatedActive = makeEntry({
+      id: "updated-active",
+      downloads: 120,
+      downloads7d: 60,
+      publishedAt: "2026-10-01T00:00:00.000Z",
+      updatedAt: "2026-12-04T11:00:00.000Z",
+    });
+    const unupdatedActive = makeEntry({
+      id: "unupdated-active",
+      downloads: 120,
+      downloads7d: 60,
+      publishedAt: "2026-10-01T00:00:00.000Z",
+      updatedAt: "2026-11-10T00:00:00.000Z",
+    });
 
     const deltaNewcomer =
       scoreHostExtensionForRecommended(polishedNewcomer, NOW_MS) -
       scoreHostExtensionForRecommended(bareNewcomer, NOW_MS);
-    // +0.30 quality (icon+screenshots) + ~0.45 newcomer boost
+    // +0.30 quality (icon+screenshots) + ~0.41 newcomer boost
     expect(deltaNewcomer).toBeGreaterThan(0.7);
     expect(scoreHostExtensionForRecommended(staleEstablished, NOW_MS)).toBeGreaterThan(
       scoreHostExtensionForRecommended(freshlyBumpedLow, NOW_MS),
     );
+    const deltaUpdate =
+      scoreHostExtensionForRecommended(recentlyUpdatedActive, NOW_MS) -
+      scoreHostExtensionForRecommended(unupdatedActive, NOW_MS);
+    expect(deltaUpdate).toBeGreaterThan(0.25);
+    expect(deltaUpdate).toBeLessThanOrEqual(0.28);
   });
 
   it("applies two-tier diversity guardrail by author, exclusive slot, and primary category only when enabled", () => {

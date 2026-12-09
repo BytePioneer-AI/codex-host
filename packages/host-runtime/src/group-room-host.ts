@@ -1155,7 +1155,19 @@ export class GroupRoomHost {
     try {
       for (const [memberIndex, { member, start }] of plans.entries()) {
         if (start) {
-          member.threadId = (await start()).threadId;
+          try {
+            member.threadId = (await start()).threadId;
+          } catch (error) {
+            const code = error instanceof DelegationControlError ? error.code : "DELEGATION_FAILED";
+            const reason = sanitizeGroupFailureReason(
+              error instanceof Error ? error.message : String(error),
+            );
+            throw new DelegationControlError(
+              code,
+              `Could not create member "${member.displayName}" (Harness: ${member.harnessId}): ${reason || "Thread creation failed"}`,
+              error instanceof DelegationControlError ? error.details : undefined,
+            );
+          }
           createdThreads.push({
             memberIndex,
             displayName: member.displayName,

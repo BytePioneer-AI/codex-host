@@ -175,9 +175,21 @@ export function mapExternalThreadHarnessError(
     case "quotaExhausted":
       return { code: -32077, message: "External Harness quota exhausted" };
     case "notInstalled":
-    case "unavailable":
+      return {
+        code: -32077,
+        message: "External Harness CLI is not installed. Install it and retry.",
+      };
     case "authenticationRequired":
+      return {
+        code: -32077,
+        message: "External Harness requires authentication. Sign in to its CLI and retry.",
+      };
     case "configurationRequired":
+      return {
+        code: -32077,
+        message: "External Harness requires configuration. Check its CLI settings and retry.",
+      };
+    case "unavailable":
       return { code: -32077, message: "External Harness is unavailable" };
     case "nativeFailure":
     case "protocolError":

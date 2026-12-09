@@ -280,6 +280,7 @@ export function createRendererSidebarThreadState(root: ParentNode) {
 
 const SIDEBAR_REFRESH_COALESCE_MS = 180;
 const SIDEBAR_AGENT_ICON_ATTRIBUTE = "data-codexhost-sidebar-agent-icon";
+const SIDEBAR_ROLE_BADGE_ATTRIBUTE = "data-codexhost-sidebar-role-badge";
 const TRANSCRIPT_MUTATION_CONTAINERS =
   ".thread-scroll-container, [data-turn-key], [data-content-search-turn-key], [data-local-conversation-item-target-ids]";
 
@@ -291,7 +292,9 @@ export function installRendererSidebarThreadState(root: Document = document) {
   const sameElements = (left: readonly Element[], right: readonly Element[]): boolean =>
     left.length === right.length && left.every((el, index) => el === right[index]);
   const isSidebarAgentIconNode = (node: Node): boolean =>
-    node instanceof Element && node.hasAttribute(SIDEBAR_AGENT_ICON_ATTRIBUTE);
+    node instanceof Element &&
+    (node.hasAttribute(SIDEBAR_AGENT_ICON_ATTRIBUTE) ||
+      node.hasAttribute(SIDEBAR_ROLE_BADGE_ATTRIBUTE));
   const nodeContainsSidebar = (node: Node): boolean =>
     node instanceof Element && (node.matches(SIDEBAR) || node.querySelector(SIDEBAR) !== null);
   const schedule = () => {

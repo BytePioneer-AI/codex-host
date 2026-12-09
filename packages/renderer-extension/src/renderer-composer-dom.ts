@@ -12,6 +12,7 @@ import type {
   HarnessPluginDescriptor,
   ThreadUsageSnapshot,
 } from "@codexhost/shared-contracts";
+import type { SidebarThreadRole } from "./renderer-sidebar-role-badge.js";
 import {
   CONTROL_ATTRIBUTE,
   mountRendererAgentPicker,
@@ -964,6 +965,7 @@ export function renderComposerAgentControl(
   ownershipError = false,
   accountBalance: AccountBalanceSnapshot | null = null,
   handoffAvailable = false,
+  role?: SidebarThreadRole,
 ): boolean {
   if (control.usage === null) {
     control.usage = mountRendererUsageControl(control.composerId, locale);
@@ -1013,6 +1015,7 @@ export function renderComposerAgentControl(
     currentCodexAccount,
     ownershipError,
     handoffAvailable,
+    role,
   );
   reconcileComposerNativeControls(
     control,

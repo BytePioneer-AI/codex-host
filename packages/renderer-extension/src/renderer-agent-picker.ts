@@ -11,6 +11,7 @@ import {
 } from "./agent-selection-state.js";
 import type { CodexAccountSummary, HarnessPluginDescriptor } from "@codexhost/shared-contracts";
 import { createRendererAgentIcon, rendererAgentLabel } from "./renderer-agent-icon.js";
+import { createRoleAvatarElement, type SidebarThreadRole } from "./renderer-sidebar-role-badge.js";
 import { createSwapIcon } from "./renderer-handoff-view.js";
 import {
   mountRendererModelSelectionNotice,
@@ -159,6 +160,7 @@ export function rendererAgentPickerTooltip(
   activeAccount: CodexAccountSummary | undefined,
   plugin?: HarnessPluginDescriptor,
   handoffAvailable = false,
+  role?: SidebarThreadRole,
 ): string {
   const account =
     state.agent === "codex" && activeAccount
@@ -170,7 +172,9 @@ export function rendererAgentPickerTooltip(
         ? pickerGroupMessages().handoffTooltipSuffix
         : " (locked)"
       : "";
-  return `Agent: ${rendererAgentLabel(state.agent, plugin)}${account}${suffix}`;
+  const roleLabel = role?.name.trim();
+  const base = `${rendererAgentLabel(state.agent, plugin)}${account}${suffix}`;
+  return roleLabel ? `${roleLabel} · ${base}` : `Agent: ${base}`;
 }
 
 export function rendererAgentPickerView(
@@ -1084,15 +1088,17 @@ export function renderRendererAgentPicker(
   currentCodexAccount: CodexAccountSummary | null = null,
   ownershipError = false,
   handoffAvailable = false,
+  role?: SidebarThreadRole,
 ): RendererAgentPickerView {
   const effectiveHandoff = handoffAvailable && !ownershipError;
+  const plugin = control.plugins.find(({ id }) => id === state.agent);
   const view = rendererAgentPickerView(
     state,
     adapterState,
     switching,
     control.agents,
     availability,
-    control.plugins.find(({ id }) => id === state.agent),
+    plugin,
     effectiveHandoff,
   );
   const boundHandoff = state.phase === "locked" && effectiveHandoff;
@@ -1101,34 +1107,44 @@ export function renderRendererAgentPicker(
     control.agents.some((agent) => agent !== state.agent && !(view.optionDisabled[agent] ?? true));
   control.updateAvailability(availability);
   control.setBoundHandoff(boundHandoff ? state.agent : null, boundHandoff && !hasOtherReady);
-  if (control.iconSlot.dataset.agent !== state.agent) {
+  const iconKey = role
+    ? JSON.stringify([state.agent, role.slug, role.avatar, role.accentColor, role.avatarUrl])
+    : state.agent;
+  if (control.iconSlot.dataset.agent !== iconKey) {
     control.iconSlot.replaceChildren(
-      createRendererAgentIcon(
-        state.agent,
-        20,
-        document,
-        control.plugins.find(({ id }) => id === state.agent),
-      ),
+      role
+        ? createRoleAvatarElement({
+            role,
+            agent: state.agent,
+            size: 20,
+            ownerDocument: control.iconSlot.ownerDocument,
+            plugin,
+            fallbackIconSize: 14,
+          })
+        : createRendererAgentIcon(state.agent, 20, control.iconSlot.ownerDocument, plugin),
     );
-    control.iconSlot.dataset.agent = state.agent;
+    control.iconSlot.dataset.agent = iconKey;
   }
   control.trigger.disabled = view.triggerDisabled || ownershipError;
   control.trigger.setAttribute("aria-busy", String(switching));
+  const roleName = role?.name.trim();
+  const ariaLabelTarget = roleName ? `${roleName} (${view.label})` : view.label;
   control.trigger.setAttribute(
     "aria-label",
     ownershipError
       ? pickerGroupMessages().ownershipErrorLabel
       : state.phase === "locked" && !effectiveHandoff
-        ? `Agent: ${view.label}`
-        : `Select Agent, current ${view.label}`,
+        ? `Agent: ${ariaLabelTarget}`
+        : `Select Agent, current ${ariaLabelTarget}`,
   );
   control.trigger.title = ownershipError
     ? pickerGroupMessages().ownershipErrorLabel
     : rendererAgentPickerTooltip(
         state,
         currentCodexAccount ?? undefined,
-        control.plugins.find(({ id }) => id === state.agent),
+        plugin,
         effectiveHandoff,
+        role,
       );
   control.trigger.style.cursor = control.trigger.disabled ? "not-allowed" : "pointer";
   control.trigger.style.opacity = control.trigger.disabled && !switching ? "0.72" : "1";

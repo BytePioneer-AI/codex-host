@@ -1,5 +1,5 @@
 /** Shared modal keyboard ownership and focus lifetime. */
-import { useLayoutEffect, useRef } from "react";
+import { useCallback, useLayoutEffect, useRef } from "react";
 import type { RefObject } from "react";
 import { observeComposition } from "./keyboard-composition.ts";
 import { focusWithoutRing } from "./focus.ts";
@@ -55,12 +55,20 @@ export function topModal(document: Document): HTMLElement | undefined {
 
 const layers = new WeakMap<Document, { element: HTMLElement; close: () => void }[]>();
 
-const backLayers = new WeakMap<
-  Document,
-  { element: HTMLElement; close: () => void; kind: "overlay" | "drawer" }[]
->();
+type BackLayer = { element: HTMLElement; close: () => void; kind: "overlay" | "drawer" };
+
+const backLayers = new WeakMap<Document, BackLayer[]>();
 
 const backLayerOpenListeners = new WeakMap<Document, Set<() => void>>();
+
+function notifyBackLayerOpen(layer: BackLayer): void {
+  const document = layer.element.ownerDocument;
+  const stack = backLayers.get(document);
+  const listeners = backLayerOpenListeners.get(document);
+  if (listeners?.size && stack?.includes(layer) && isModalShown(layer.element)) {
+    listeners.forEach((listener) => listener());
+  }
+}
 
 /** Notify the history guard when an open layer becomes available to dismiss. */
 export function subscribeBackLayerOpen(document: Document, listener: () => void): () => void {
@@ -83,37 +91,39 @@ export function dismissBackLayer(document: Document, kind: "overlay" | "drawer")
   return true;
 }
 
-/** Register a close action without changing focus, Escape handling, or browser history. */
+/**
+ * Register a close action without changing focus, Escape handling, or browser history.
+ * @returns a signal for owners that make the layer visible after registration.
+ */
 export function useBackDismiss(
   ref: RefObject<HTMLElement | null>,
   open: boolean,
   onClose: () => void,
   kind: "overlay" | "drawer" = "overlay",
-): void {
+): () => void {
   const close = useRef(onClose);
   close.current = onClose;
+  const notifyOpenRef = useRef<() => void>(() => {});
+  const notifyOpen = useCallback(() => notifyOpenRef.current(), []);
   useLayoutEffect(() => {
     const element = ref.current;
     if (!open || element === null) return;
     const document = element.ownerDocument;
     const stack = backLayers.get(document) ?? [];
     backLayers.set(document, stack);
-    const layer = { element, close: () => close.current(), kind };
+    const layer: BackLayer = { element, close: () => close.current(), kind };
     stack.push(layer);
-    const listeners = backLayerOpenListeners.get(document);
-    if (listeners !== undefined) {
-      // Layout effects can finish positioning the surface later in the same commit.
-      queueMicrotask(() => {
-        if (listeners.size > 0 && stack.includes(layer) && isModalShown(element)) {
-          listeners.forEach((listener) => listener());
-        }
-      });
-    }
+    const notify = (): void => notifyBackLayerOpen(layer);
+    notifyOpenRef.current = notify;
+    // Layout effects can finish positioning the surface later in the same commit.
+    queueMicrotask(notify);
     return () => {
+      if (notifyOpenRef.current === notify) notifyOpenRef.current = () => {};
       stack.splice(stack.indexOf(layer), 1);
       if (stack.length === 0) backLayers.delete(document);
     };
   }, [ref, open, kind]);
+  return notifyOpen;
 }
 
 /**

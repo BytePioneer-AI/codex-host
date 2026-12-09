@@ -65,6 +65,7 @@ import type {
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { ShortcutCatalogEntry } from "@deepseek-ai/dsh-client-shortcuts/client";
 import type { WorkspaceShortcutState } from "../shortcuts.ts";
+import type { EmptySectionHiddenReason, HostScopeFilterState } from "../rows/host-scope-filter.ts";
 import type { SectionMoveOutcome, SectionMovePayload } from "../rows/section-dnd.ts";
 import type { createWorkspaceViewStore } from "../stores.ts";
 import type { ThreadSectionManageRequest } from "../session-actions/ManageThreadSection.tsx";
@@ -357,7 +358,13 @@ export type WorkspaceBrowserInjected = {
     groupRooms: HostObservable<readonly SidebarGroupRoomItem[]>;
     /** Loading / remote-failure status for Group Chat listing. */
     groupListStatus: HostObservable<SidebarGroupListStatus>;
+    /** Active sidebar host & workspace scope filter state. */
+    hostScopeFilter: HostObservable<HostScopeFilterState>;
   };
+  /** Persist and publish a host & workspace scope filter update. */
+  setHostScopeFilter: (
+    next: HostScopeFilterState | ((prev: HostScopeFilterState) => HostScopeFilterState),
+  ) => void;
   /** Open the browser search and focus its input. */
   requestSearch: () => void;
   /** Request the existing directory picker. */
@@ -373,7 +380,7 @@ export type WorkspaceBrowserInjected = {
    * open it; without an explicit workspace, inherit the current Session
    * Workspace, then the recent Workspace, or clear into the New Session view.
    */
-  startSession: (workspaceId?: WorkspaceId) => void;
+  startSession: (workspaceId?: WorkspaceId, options?: { readonly sectionId?: string }) => void;
   /** Copy the source Host's exact directory path without opening its Workspace or Session. */
   copyWorkingDirectory: (cwd: string) => void;
   /** Open a real Session, optionally in a side-by-side split pane when Alt/Option-clicked. */
@@ -399,6 +406,8 @@ export type WorkspaceBrowserInjected = {
    * the read goes on until it reaches one of that Workspace's Sessions or the catalog ends.
    */
   loadMoreSessions: (workspaceId?: WorkspaceId) => void;
+  /** Explicitly load one bounded batch of unloaded descendants under an expanded parent Session. */
+  loadMoreChildren?: ((parentSessionId: SessionId, limit?: number) => void) | undefined;
   /** Maximum number of merged rows rendered for one search. */
   searchResultLimit: number;
   /** Open the Session rename dialog; row actions and keyboard commands raise this request. */
@@ -466,6 +475,7 @@ export type RowToast =
   | { kind: "workingDirectoryCopied" }
   | { kind: "workingDirectoryCopyFailed" }
   | { kind: "sectionSyncPending" }
+  | { kind: "sectionCreatedHidden"; name: string; reason: EmptySectionHiddenReason }
   /**
    * An explicit New Session request that failed. `message` is untranslated:
    * a Host refusal as `code: message` — the stable code stays in the copy so
@@ -666,6 +676,8 @@ export interface RowToastInjected {
   undoArchive: (sessionId: SessionId) => void;
   /** Switch the archived filter to "show" so the archived row is back in view. */
   showArchived: () => void;
+  /** Switch host scope and/or archived filter back so a newly created section becomes visible. */
+  revealCreatedSection: (reason: EmptySectionHiddenReason) => void;
 }
 
 /** Props of the rename dialog entry in `shell.overlay`. */

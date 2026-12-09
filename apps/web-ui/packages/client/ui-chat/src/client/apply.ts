@@ -327,6 +327,9 @@ export function apply(ctx: Context): void {
               if (linkOpening.getSnapshot() === "sidebar" && openLinkInSidebar(url)) return;
               window.open(url, "_blank", "noopener,noreferrer");
             },
+            retryOpen: () => {
+              void ctx.sessions.retryHistory(sessionId).catch(() => {});
+            },
             loadOlder: () => {
               void session.loadOlder();
             },

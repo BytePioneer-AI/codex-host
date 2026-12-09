@@ -14,6 +14,7 @@ export const REMOTE_PEERS_METHODS = {
   syncMesh: "codexhost/remote-peers/syncMesh",
   syncLinks: "codexhost/remote-peers/syncLinks",
   enableRelay: "codexhost/remote-peers/enableRelay",
+  upgrade: "codexhost/remote-peers/upgrade",
   listDirs: "codexhost/remote-peers/listDirs",
   createDir: "codexhost/remote-peers/createDir",
   createWorkspace: "codexhost/remote-peers/createWorkspace",
@@ -123,6 +124,92 @@ export const remotePeerShareOriginSchema = z.object({
 });
 export type RemotePeerShareOrigin = z.infer<typeof remotePeerShareOriginSchema>;
 
+export const remotePeerUpgradePhaseSchema = z.enum([
+  "starting",
+  "prepared",
+  "downloading",
+  "waiting-for-exit",
+  "installing",
+  "restarting",
+  "reconnecting",
+  "succeeded",
+  "failed",
+]);
+export type RemotePeerUpgradePhase = z.infer<typeof remotePeerUpgradePhaseSchema>;
+
+export const remotePeerUpgradePathSchema = z.enum(["peer-api", "ssh"]);
+export type RemotePeerUpgradePath = z.infer<typeof remotePeerUpgradePathSchema>;
+
+export const remotePeerUpgradeNpmProgressSchema = z.object({
+  completed: z.number().int().nonnegative(),
+  total: z.number().int().positive(),
+});
+
+export const remotePeerUpgradeStateSchema = z.object({
+  phase: remotePeerUpgradePhaseSchema,
+  path: remotePeerUpgradePathSchema,
+  targetVersion: z.string().max(128).optional(),
+  previousVersion: z.string().max(128).optional(),
+  updatedVersion: z.string().max(128).optional(),
+  installation: z.string().max(64).optional(),
+  downloadedBytes: z.number().int().nonnegative().optional(),
+  totalBytes: z.number().int().positive().optional(),
+  npmDownload: remotePeerUpgradeNpmProgressSchema.optional(),
+  error: z.string().max(1000).optional(),
+  updatedAt: z.number().int().nonnegative(),
+});
+export type RemotePeerUpgradeState = z.infer<typeof remotePeerUpgradeStateSchema>;
+
+export const remotePeerSelfUpdateRequestSchema = z.strictObject({
+  confirmRunningTasks: z.boolean().optional(),
+});
+export type RemotePeerSelfUpdateRequest = z.infer<typeof remotePeerSelfUpdateRequestSchema>;
+
+export const remotePeerSelfUpdateResponseSchema = z.object({
+  outcome: z.enum(["started", "in-progress", "up-to-date"]),
+  currentVersion: z.string().max(128).optional(),
+  targetVersion: z.string().max(128).nullable().optional(),
+  latestVersion: z.string().max(128).nullable().optional(),
+  installation: z.string().max(64).nullable().optional(),
+  status: z
+    .object({
+      version: z.string().max(128),
+      installation: z.string().max(64),
+      phase: z.enum([
+        "prepared",
+        "downloading",
+        "waiting-for-exit",
+        "installing",
+        "restarting",
+        "succeeded",
+        "failed",
+      ]),
+      updatedAt: z.number().int().nonnegative(),
+      downloadedBytes: z.number().int().nonnegative().optional(),
+      totalBytes: z.number().int().positive().optional(),
+      npmDownload: remotePeerUpgradeNpmProgressSchema.optional(),
+      error: z.string().max(500).nullable(),
+    })
+    .nullable()
+    .optional(),
+});
+export type RemotePeerSelfUpdateResponse = z.infer<typeof remotePeerSelfUpdateResponseSchema>;
+
+export const remotePeerSelfUpdateStatusResponseSchema = z.object({
+  status: remotePeerSelfUpdateResponseSchema.shape.status,
+  currentVersion: z.string().max(128).optional(),
+});
+export type RemotePeerSelfUpdateStatusResponse = z.infer<
+  typeof remotePeerSelfUpdateStatusResponseSchema
+>;
+
+export const remotePeerUpgradeParamsSchema = z.object({
+  peerId: remotePeerIdSchema,
+  confirmRunningTasks: z.boolean().optional(),
+  sessionId: z.string().min(1).max(128).optional(),
+});
+export type RemotePeerUpgradeParams = z.infer<typeof remotePeerUpgradeParamsSchema>;
+
 /** Browser-safe view of a configured remote peer; access tokens are never exposed. */
 export const remotePeerSummarySchema = z.object({
   peerId: remotePeerIdSchema,
@@ -139,6 +226,7 @@ export const remotePeerSummarySchema = z.object({
   state: remotePeerStateSchema,
   supportsPeerPairing: z.boolean().optional(),
   supportsSshPeerPairing: z.boolean().optional(),
+  supportsSelfUpdate: z.boolean().optional(),
   /** Omitted when either side's node mapping is unknown. */
   pairedBack: z.boolean().optional(),
   /** Other configured remote peerIds on this Hub present in this peer's `manifest.peerNodes`. */
@@ -150,16 +238,163 @@ export const remotePeerSummarySchema = z.object({
   homeDir: z.string().max(4096).optional(),
   lastError: z.string().max(1000).optional(),
   projectCount: z.number().int().nonnegative(),
+  upgrade: remotePeerUpgradeStateSchema.optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
 export type RemotePeerSummary = z.infer<typeof remotePeerSummarySchema>;
 
+export const remotePeerUpgradeResultSchema = z.object({
+  status: z.enum([
+    "started",
+    "in-progress",
+    "up-to-date",
+    "confirm-running-tasks",
+    "unsupported-legacy",
+    "unsupported",
+    "failed",
+  ]),
+  path: remotePeerUpgradePathSchema.optional(),
+  peer: remotePeerSummarySchema,
+  currentVersion: z.string().max(128).optional(),
+  targetVersion: z.string().max(128).optional(),
+  runningTaskCount: z.number().int().nonnegative().optional(),
+  recommendedCommand: z.string().max(512).optional(),
+  fallbackCommand: z.string().max(512).optional(),
+  error: z.string().max(1000).optional(),
+});
+export type RemotePeerUpgradeResult = z.infer<typeof remotePeerUpgradeResultSchema>;
+
 export const remotePeerListResultSchema = z.object({
   localPlatform: z.string().max(64).optional(),
+  localVersion: z.string().max(128).optional(),
+  latestVersion: z.string().max(128).nullable().optional(),
   peers: z.array(remotePeerSummarySchema),
 });
 export type RemotePeerListResult = z.infer<typeof remotePeerListResultSchema>;
+
+const STRICT_SEMVER_PATTERN =
+  /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u;
+const DEV_PRERELEASE_IDENTIFIER = /^(?:dev|local|dirty|snapshot)$/iu;
+
+export interface ParsedStrictSemver {
+  readonly major: number;
+  readonly minor: number;
+  readonly patch: number;
+  readonly prerelease: readonly string[];
+  readonly normalized: string;
+}
+
+/** Parse a strict SemVer 2.0.0 string (optional single leading `v`), rejecting malformed or overflow inputs. */
+export function parseStrictSemver(raw: string | null | undefined): ParsedStrictSemver | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 128) return undefined;
+  const match = STRICT_SEMVER_PATTERN.exec(trimmed);
+  if (!match) return undefined;
+  const majorStr = match[1]!;
+  const minorStr = match[2]!;
+  const patchStr = match[3]!;
+  // Reject leading zeroes on numeric core identifiers (e.g. "01.2.3").
+  if (
+    (majorStr.length > 1 && majorStr.startsWith("0")) ||
+    (minorStr.length > 1 && minorStr.startsWith("0")) ||
+    (patchStr.length > 1 && patchStr.startsWith("0"))
+  ) {
+    return undefined;
+  }
+  const major = Number(majorStr);
+  const minor = Number(minorStr);
+  const patch = Number(patchStr);
+  if (
+    !Number.isSafeInteger(major) ||
+    !Number.isSafeInteger(minor) ||
+    !Number.isSafeInteger(patch)
+  ) {
+    return undefined;
+  }
+  const preRaw = match[4];
+  const prerelease = preRaw === undefined ? [] : preRaw.split(".");
+  for (const part of prerelease) {
+    if (/^\d+$/u.test(part) && part.length > 1 && part.startsWith("0")) return undefined;
+  }
+  const normalized =
+    preRaw === undefined ? `${major}.${minor}.${patch}` : `${major}.${minor}.${patch}-${preRaw}`;
+  return { major, minor, patch, prerelease, normalized };
+}
+
+/** Compare two parsed SemVer values per SemVer 2.0.0 precedence rules (-1, 0, or 1). */
+export function compareParsedSemver(
+  left: ParsedStrictSemver,
+  right: ParsedStrictSemver,
+): -1 | 0 | 1 {
+  if (left.major !== right.major) return left.major < right.major ? -1 : 1;
+  if (left.minor !== right.minor) return left.minor < right.minor ? -1 : 1;
+  if (left.patch !== right.patch) return left.patch < right.patch ? -1 : 1;
+  if (left.prerelease.length === 0 && right.prerelease.length === 0) return 0;
+  if (left.prerelease.length === 0) return 1;
+  if (right.prerelease.length === 0) return -1;
+  const maxLen = Math.max(left.prerelease.length, right.prerelease.length);
+  for (let i = 0; i < maxLen; i += 1) {
+    const a = left.prerelease[i];
+    const b = right.prerelease[i];
+    if (a === b) continue;
+    if (a === undefined) return -1;
+    if (b === undefined) return 1;
+    const aNum = /^\d+$/u.test(a);
+    const bNum = /^\d+$/u.test(b);
+    if (aNum && bNum) {
+      if (a.length !== b.length) return a.length < b.length ? -1 : 1;
+      if (a !== b) return a < b ? -1 : 1;
+      continue;
+    }
+    if (aNum !== bNum) return aNum ? -1 : 1;
+    return a < b ? -1 : 1;
+  }
+  return 0;
+}
+
+/** Format a valid non-placeholder peer version for display (omits `0.0.0` or non-semver strings). */
+export function formatRemotePeerVersion(raw: string | null | undefined): string | undefined {
+  const parsed = parseStrictSemver(raw);
+  if (!parsed) return undefined;
+  if (parsed.major === 0 && parsed.minor === 0 && parsed.patch === 0) return undefined;
+  return parsed.normalized;
+}
+
+/**
+ * Determine whether a remote peer's reported version is strictly behind the latest stable release.
+ *
+ * Returns `false` for missing/non-semver versions, placeholder `0.0.0`, local `-dev`/`-local`
+ * prereleases, prereleases ahead of the latest stable release, or non-stable `latestVersion`.
+ */
+export function isRemotePeerVersionOutdated(
+  peerVersion: string | null | undefined,
+  latestVersion: string | null | undefined,
+): boolean {
+  const peer = parseStrictSemver(peerVersion);
+  const latest = parseStrictSemver(latestVersion);
+  if (!peer || !latest) return false;
+  // Latest formal release must be a non-zero stable version (no prerelease tag).
+  if (latest.prerelease.length > 0) return false;
+  if (latest.major === 0 && latest.minor === 0 && latest.patch === 0) return false;
+  // Placeholder 0.0.0 or explicit dev/local builds are not prompted to auto-update.
+  if (peer.major === 0 && peer.minor === 0 && peer.patch === 0) return false;
+  if (peer.prerelease.some((id) => DEV_PRERELEASE_IDENTIFIER.test(id))) return false;
+  return compareParsedSemver(peer, latest) < 0;
+}
+
+export function isRemotePeerUpgradeActivePhase(phase: RemotePeerUpgradePhase | undefined): boolean {
+  return (
+    phase === "starting" ||
+    phase === "prepared" ||
+    phase === "downloading" ||
+    phase === "waiting-for-exit" ||
+    phase === "installing" ||
+    phase === "restarting" ||
+    phase === "reconnecting"
+  );
+}
 
 export const remotePeerAddParamsSchema = z
   .object({
@@ -397,6 +632,8 @@ export const remotePeerCapabilitiesSchema = z.object({
   groupLeaderMode: z.literal(1).optional(),
   /** Peer supports per-room `memoryMaxBytes` in `codexhost/groups/create` and `codexhost/groups/update`. */
   groupSharedMemoryMaxBytes: z.literal(1).optional(),
+  /** GET/POST /api/peer/v1/update are available for authenticated remote self-update. */
+  selfUpdate: z.literal(1).optional(),
 });
 export type RemotePeerCapabilities = z.infer<typeof remotePeerCapabilitiesSchema>;
 

@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -27,6 +28,7 @@ import type {
   GroupLiveObserver,
   GroupLiveSnapshot,
 } from "./live-observer.ts";
+import { filterGroupLiveEntries } from "./sender-filter.ts";
 import css from "./GroupChatPage.module.css";
 
 const EMPTY_LIVE_SNAPSHOT: GroupLiveSnapshot = { roomId: null, entries: [] };
@@ -45,6 +47,7 @@ export interface GroupLiveStackProps {
   readonly roomId: string;
   readonly liveObserver?: GroupLiveObserver | undefined;
   readonly liveEntries?: readonly GroupLiveMemberEntry[] | undefined;
+  readonly selectedSenderIds?: ReadonlySet<string> | undefined;
   readonly defaultCwd: string;
   readonly isRemoteRoom: boolean;
   readonly remoteFilePreview: boolean;
@@ -88,6 +91,7 @@ export const GroupLiveStack = memo(function GroupLiveStack({
   roomId,
   liveObserver,
   liveEntries: fallbackEntries,
+  selectedSenderIds,
   defaultCwd,
   isRemoteRoom,
   remoteFilePreview,
@@ -121,12 +125,19 @@ export const GroupLiveStack = memo(function GroupLiveStack({
     [liveObserver],
   );
   const observedSnapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-  const liveEntries =
+  const rawLiveEntries =
     liveObserver !== undefined
       ? observedSnapshot.roomId === roomId
         ? observedSnapshot.entries
         : []
       : (fallbackEntries ?? []);
+  const liveEntries = useMemo(
+    () =>
+      selectedSenderIds === undefined || selectedSenderIds.size === 0
+        ? rawLiveEntries
+        : filterGroupLiveEntries(rawLiveEntries, selectedSenderIds),
+    [rawLiveEntries, selectedSenderIds],
+  );
 
   const [nowMs, setNowMs] = useState(() => Date.now());
   const liveStackRef = useRef<HTMLDivElement>(null);

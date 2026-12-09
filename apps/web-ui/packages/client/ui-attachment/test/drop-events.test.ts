@@ -246,6 +246,7 @@ describe("installDocumentDropEvents", () => {
     const modal = document.createElement("div");
     modal.setAttribute("role", "dialog");
     modal.setAttribute("aria-modal", "true");
+    Object.defineProperty(modal, "checkVisibility", { value: () => true });
     document.body.append(modal);
     const background = dragEvent("drop", ["Files"], [new File(["x"], "clip.png")]);
     document.getElementById("left-body")!.dispatchEvent(background);

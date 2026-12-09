@@ -3,6 +3,7 @@ import {
   HARNESS_LAUNCH_SETTINGS_GET_METHOD,
   HARNESS_LAUNCH_SETTINGS_SET_METHOD,
   HOST_EXTENSIONS_RPC,
+  WEB_CONNECT_DEVICES_METHOD,
   harnessIdSchema,
   harnessModelRefSchema,
   harnessPermissionModeIdSchema,
@@ -456,17 +457,61 @@ describe("Renderer fixed Model request client", () => {
   });
 
   it("opens Web through its fixed Host method and validates the result", async () => {
+    const invalidParams = Object.assign(new Error("Web params must be empty"), { code: -32602 });
     const sendRequest = vi
       .fn()
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(invalidParams)
       .mockResolvedValueOnce({})
       .mockResolvedValueOnce({ url: "https://example.com/" })
       .mockRejectedValueOnce(new Error("Host unavailable"));
     const client = createRendererModelClient([{ addNotificationCallback: vi.fn(), sendRequest }]);
     if (!client?.openWeb) throw new Error("Synthetic Model client cannot open Web");
     await expect(client.openWeb()).resolves.toEqual({});
-    expect(sendRequest).toHaveBeenCalledWith("codexhost/web/open", {});
+    expect(sendRequest).toHaveBeenLastCalledWith("codexhost/web/open", {});
+    await expect(client.openWeb({ backgroundOnly: true })).resolves.toEqual({});
+    expect(sendRequest).toHaveBeenLastCalledWith("codexhost/web/open", { backgroundOnly: true });
+    await expect(client.openWeb({ backgroundOnly: true })).resolves.toEqual({});
+    expect(sendRequest).toHaveBeenLastCalledWith("codexhost/web/open", {});
     await expect(client.openWeb()).rejects.toThrow();
     await expect(client.openWeb()).rejects.toThrow("Host unavailable");
+  });
+
+  it("forwards only allowlisted Connect Devices requests and validates the response", async () => {
+    const sendRequest = vi
+      .fn()
+      .mockResolvedValueOnce({ status: "ok", value: { secret: "tok" } })
+      .mockResolvedValueOnce({ status: "webNotRunning", reason: "not-running" })
+      .mockResolvedValueOnce({ status: "unknown" });
+    const client = createRendererModelClient([{ addNotificationCallback: vi.fn(), sendRequest }]);
+    if (!client?.requestWebConnectDevices) {
+      throw new Error("Synthetic Model client cannot forward Connect Devices requests");
+    }
+    await expect(
+      client.requestWebConnectDevices({ method: "codexhost/accessTokenGet", args: {} }),
+    ).resolves.toEqual({ status: "ok", value: { secret: "tok" } });
+    expect(sendRequest).toHaveBeenLastCalledWith(WEB_CONNECT_DEVICES_METHOD, {
+      method: "codexhost/accessTokenGet",
+      args: {},
+    });
+    await expect(
+      client.requestWebConnectDevices({ method: "codexhost/remote-peers/list" }),
+    ).resolves.toEqual({ status: "webNotRunning", reason: "not-running" });
+    expect(sendRequest).toHaveBeenLastCalledWith(WEB_CONNECT_DEVICES_METHOD, {
+      method: "codexhost/remote-peers/list",
+      args: {},
+    });
+    await expect(
+      client.requestWebConnectDevices({
+        method: "codexhost/import" as never,
+        args: {},
+      }),
+    ).rejects.toThrow();
+    expect(sendRequest).toHaveBeenCalledTimes(2);
+    await expect(
+      client.requestWebConnectDevices({ method: "codexhost/accessTokenGet" }),
+    ).rejects.toThrow();
   });
 
   it("opens the CodexHost window through its fixed Host method and validates the result", async () => {
@@ -578,11 +623,13 @@ describe("Renderer fixed Model request client", () => {
     expect(Object.keys(client).sort()).toEqual([
       "acknowledgeReleaseAnnouncement",
       "checkUpdate",
+      "codexInstallation",
       "credentialImports",
       "disableHostExtension",
       "enableHostExtension",
       "executeThreadCommand",
       "forkThread",
+      "getExtensionAutoStar",
       "getGitHubStarStatus",
       "getHarnessDisplayCapabilities",
       "getHarnessDisplaySettings",
@@ -595,6 +642,7 @@ describe("Renderer fixed Model request client", () => {
       "hasDesktopThread",
       "importHarnessSession",
       "inspectCodexAccountUsage",
+      "inspectCodexStatus",
       "inspectHarness",
       "inspectHarnessAccount",
       "inspectHarnessCommands",
@@ -630,11 +678,13 @@ describe("Renderer fixed Model request client", () => {
       "recoverHostExtensions",
       "refreshCodexAccounts",
       "removeMacOsSigning",
+      "requestWebConnectDevices",
       "runtimeStatus",
       "selectThreadModel",
       "selectThreadPermissionMode",
       "selectThreadThinking",
       "sendDesktopSurfaceRequest",
+      "setExtensionAutoStar",
       "setHarnessDisplaySettings",
       "setHarnessLaunchSettings",
       "setHostExtensionSettings",

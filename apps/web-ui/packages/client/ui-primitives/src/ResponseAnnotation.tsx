@@ -52,6 +52,20 @@ export interface ResponseAnnotationView {
   readonly text: string;
   /** Optional user comment. */
   readonly annotation?: string;
+  /** Optional source speaker display name (used by Group Chat). */
+  readonly from?: string;
+  /** Optional source message sequence number (used by Group Chat). */
+  readonly seq?: number;
+}
+
+function formatAnnotationSource(annotation: ResponseAnnotationView): string | undefined {
+  const from = annotation.from?.trim();
+  const seq =
+    annotation.seq !== undefined && Number.isSafeInteger(annotation.seq) && annotation.seq > 0
+      ? `#${String(annotation.seq)}`
+      : undefined;
+  if (from && seq) return `${from} · ${seq}`;
+  return from || seq || undefined;
 }
 
 const MAX_RAIL_EXCERPT = 48;
@@ -79,10 +93,14 @@ export function ResponseAnnotationCard({
   labels: ResponseAnnotationLabels;
 }): ReactNode {
   const multiline = annotation.text.includes("\n");
+  const source = formatAnnotationSource(annotation);
   return (
     <div className={css.card}>
       <div className={css.cardSection}>
-        <div className={css.cardHeading}>{labels.selectedText}</div>
+        <div className={css.cardHeadingRow}>
+          <div className={css.cardHeading}>{labels.selectedText}</div>
+          {source !== undefined && <span className={css.cardSource}>{source}</span>}
+        </div>
         {multiline ? (
           <pre className={css.cardPre} tabIndex={0}>
             {annotation.text}
@@ -130,6 +148,7 @@ function EditableAnnotationCard({
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const compositionRef = useRef<ReturnType<typeof observeComposition> | null>(null);
   const multiline = annotation.text.includes("\n");
+  const source = formatAnnotationSource(annotation);
 
   useEffect(() => {
     setDraft(annotation.annotation ?? "");
@@ -175,7 +194,10 @@ function EditableAnnotationCard({
       }}
     >
       <div className={css.cardSection}>
-        <div className={css.cardHeading}>{labels.selectedText}</div>
+        <div className={css.cardHeadingRow}>
+          <div className={css.cardHeading}>{labels.selectedText}</div>
+          {source !== undefined && <span className={css.cardSource}>{source}</span>}
+        </div>
         {multiline ? (
           <pre className={css.cardPre} tabIndex={0}>
             {annotation.text}
@@ -441,17 +463,22 @@ export function ResponseAnnotationChip({
   /** Omitted for a sent message: its annotations are history and cannot be removed. */
   onRemove?: (() => void) | undefined;
 }): ReactNode {
+  const source = formatAnnotationSource(annotation);
+  const title = source
+    ? `${labels.railTitle(index, excerptOf(annotation.text))} (${source})`
+    : labels.railTitle(index, excerptOf(annotation.text));
   return (
     <div className={css.chip} data-response-annotation={index}>
       <ResponseAnnotationPopover
         annotation={annotation}
         labels={labels}
-        title={labels.railTitle(index, excerptOf(annotation.text))}
+        title={title}
         className={css.chipBody}
         onActivate={onActivate}
         anchor={
           <>
             <span className={css.chipNumber}>{labels.railLabel(index)}</span>
+            {source !== undefined && <span className={css.chipSource}>{source}</span>}
             <span className={css.chipText}>{excerptOf(annotation.text)}</span>
           </>
         }
@@ -730,6 +757,7 @@ export function ResponseAnnotationTray({
           const isHovered = hoveredId === item.id;
           const isEditing = canEdit && editingId === item.id;
           const quotePreview = item.text.replace(/\s+/gu, " ").trim();
+          const source = formatAnnotationSource(item);
           return (
             <li
               key={item.id}
@@ -761,6 +789,7 @@ export function ResponseAnnotationTray({
                 {number}
               </span>
               <div className={css.trayBody}>
+                {source !== undefined && <div className={css.traySource}>{source}</div>}
                 {item.canReveal !== false && onReveal !== undefined ? (
                   <button
                     type="button"

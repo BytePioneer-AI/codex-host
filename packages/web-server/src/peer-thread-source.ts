@@ -24,6 +24,7 @@ import { remoteThreadRowSchema } from "./remote-session-history.ts";
 import type { ProjectionListener } from "./session-log.ts";
 import { SessionListTiming } from "./session-list-timing.ts";
 import { EventHub, RpcError } from "./transport.ts";
+import { WebHarnessPreferences } from "./harness-preferences.ts";
 
 const MAX_CATALOG_PAGES = 100;
 const REMOTE_THREAD_DEBOUNCE_MS = 450;
@@ -97,6 +98,8 @@ export class PeerThreadSource {
   readonly hostId: string;
   readonly host: PeerChHostClient;
   readonly catalog: ChHarnessCatalog;
+  /** New-thread Harness/Model defaults saved on the Peer itself, never the local Host's. */
+  readonly preferences: WebHarnessPreferences;
   readonly tree: ChThreadTree;
   readonly realtime: ChRealtime;
 
@@ -183,11 +186,13 @@ export class PeerThreadSource {
     this.hostId = options.hostId;
     this.host = options.host;
     // Isolated EventHub with no subscribers: never broadcasts local global harness-inspection-changed.
+    const events = new EventHub("");
+    this.preferences = new WebHarnessPreferences(options.host, events);
     this.catalog = new ChHarnessCatalog(
       options.host,
-      new EventHub(""),
+      events,
       undefined,
-      undefined,
+      this.preferences,
       undefined,
       () => options.host.manifestEpoch(),
     );
@@ -826,6 +831,7 @@ export class PeerThreadSource {
     this.stopCatalogInvalidation();
     this.realtime.close();
     this.catalog.close();
+    this.preferences.close();
     for (const view of this.histories.values()) {
       view.retire();
       view.log.reconnectFollowers();

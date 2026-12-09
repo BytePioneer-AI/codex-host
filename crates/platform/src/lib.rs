@@ -17,8 +17,13 @@ pub use autostart::{
 };
 mod desktop_launch;
 mod desktop_screenshot;
+mod file_applications;
+mod png;
 #[cfg(any(target_os = "windows", test))]
 mod windows_command_line;
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)]
+mod windows_file_applications;
 pub use desktop_screenshot::{
     DesktopDisplay, DesktopScreenshotCommand, DesktopScreenshotError, LimitedDesktopImage,
     MAX_DESKTOP_SCREENSHOT_BYTES, capture_desktop, capture_primary_desktop,
@@ -98,6 +103,7 @@ pub use desktop_launch::{
 pub use desktop_launch::{
     DesktopSession, launch_desktop_session, launch_desktop_session_with_removed_environment,
 };
+pub use file_applications::{FileApplication, file_applications, open_file_with_application};
 #[cfg(not(target_os = "linux"))]
 pub use installation::discover_codex_desktop;
 #[cfg(any(target_os = "windows", target_os = "macos"))]

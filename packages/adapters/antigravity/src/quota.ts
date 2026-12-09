@@ -1,9 +1,9 @@
 /**
- * Reads plan quota from the Antigravity CLI's own `/usage` command.
+ * Reads plan quota from the Antigravity CLI's `usage` subcommand (1.5.22+).
  *
- * `/usage` is answered by the CLI, not the Model, in a separate
- * `--print=/usage` invocation. Its `command_result` payload
- * carries one bucket per limit window.
+ * Unlike print-mode `/usage`, the subcommand returns an error instead of
+ * starting interactive OAuth when silent authentication fails. Its
+ * `command_result` payload carries one bucket per limit window.
  */
 
 import type { HarnessLocalizations } from "@codexhost/shared-contracts";
@@ -54,7 +54,7 @@ export interface AntigravityQuotaReading {
   readonly fetchedAt: string;
 }
 
-const USAGE_ARGUMENTS = ["--print=/usage", "--output-format", "stream-json"] as const;
+const USAGE_ARGUMENTS = ["usage", "--output-format", "stream-json"] as const;
 
 const GROUP_LOCALIZATIONS: Readonly<Record<string, HarnessLocalizations>> = {
   "gemini models": { "zh-CN": { label: "Gemini 模型" } },

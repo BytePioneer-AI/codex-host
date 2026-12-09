@@ -14,6 +14,7 @@ import {
   MenuSurface,
   useAnchoredPosition,
   useDismissOnOutsidePointer,
+  usePhoneSidebar,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { resolveRemotePeerColor } from "@codexhost/shared-contracts";
 import type { WorkspaceView } from "@deepseek-ai/dsh-api-workspace-controller/client";
@@ -277,6 +278,7 @@ export function HostScopeFilter({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const dialogId = useId();
+  const phoneSidebar = usePhoneSidebar();
 
   const hasRemote = useMemo(() => hasRemoteWorkspaces(workspaces), [workspaces]);
   const hosts = useMemo(() => deriveAvailableHosts(workspaces), [workspaces]);
@@ -342,9 +344,18 @@ export function HostScopeFilter({
 
   const handleOpenAddRemoteWorkspace = (): void => {
     setOpen(false);
+    phoneSidebar?.close();
+    const peerHostId =
+      selectedRemoteHostId !== undefined && selectedRemoteHostId.startsWith("remote-peer:")
+        ? selectedRemoteHostId
+        : undefined;
     window.dispatchEvent(
       new CustomEvent(ADD_REMOTE_WORKSPACE_EVENT, {
-        detail: selectedRemoteHostId !== undefined ? { hostId: selectedRemoteHostId } : {},
+        cancelable: true,
+        detail:
+          peerHostId !== undefined
+            ? { hostId: peerHostId, preferRemote: true }
+            : { preferRemote: true },
       }),
     );
   };

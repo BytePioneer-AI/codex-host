@@ -238,13 +238,13 @@ Web 按内容寻址快照的 runtime 路径（或 `--ch-host-runtime` 覆盖值�
 
 ### 前端开发热更新
 
-`npm start web` 默认开启前端热更新。在上述构建与 Host 保留/重启处理完成后，才启动 Web UI 监听构建（`apps/web-ui/scripts/build.ts --watch`）和 Web 服务，避免监听构建日志打断交互提问；Web 服务以 `--dev-web-ui <apps/web-ui>` 直接读取工作树的前端产物，而不是发行目录中的副本。修改前端源码后无须重启 Host 或 Web：
+`npm start web` 与 `npm start app` 默认开启前端热更新。在上述构建与 Host 保留/重启处理完成后，才启动 Web UI 监听构建（`apps/web-ui/scripts/build.ts --watch`），避免监听构建日志打断交互提问；Web 服务以 `--dev-web-ui <apps/web-ui>`（或源码开发模式下由桌面壳透传的 `CODEXHOST_DEV_WEB_UI`）直接读取工作树的前端产物，而不是发行目录中的副本。修改前端源码后无须重启 Host、Web 或桌面壳：
 
 - `packages/*/*` 下的客户端插件（如 `ui-chat`、`ui-sidebar`）由 tsdown 增量重建，服务端轮询各插件的 `lib/client.js`，内容变化时经 `/plugins/events` SSE 推送 `rebuilt`，已打开的页面就地替换该插件，不刷新页面。被替换插件及依赖它的插件的 React 状态会重置；会话、工作区与连接保持。
 - 静态链接进页面外壳的包（如 `ui-primitives`、`store`、`ui-slots`）及 `apps/web` 由 Vite 监听重建，服务端检测到 `index.html` 变化后推送 `shell`，页面整页刷新。
-- 内容未变的重写（例如监听启动时的首次构建）不会触发替换。CodexHost 设置页（`renderer-extension`）、Web 服务与 Host 代码的修改仍需重新执行 `npm start web`。
+- 内容未变的重写（例如监听启动时的首次构建）不会触发替换。CodexHost 设置页（`renderer-extension`）、Web 服务与 Host 代码的修改仍需重新执行 `npm start web` 或 `npm start app`。
 
-浏览器侧沿用上游 `@deepseek-ai/dsh-client-hmr` 插件与 Client Modules 的替换逻辑；服务侧检测与推送由 `packages/web-server/src/web-hmr.ts` 实现。该插件只在 `--dev-web-ui` 时加入插件组合，发行包不包含。任一进程退出都会停止另一个。`npm start web -- --no-watch` 关闭监听构建和热更新，改为读取发行目录中的前端产物；显式 `--watch` 保持兼容，与 `--no-watch` 互斥。两种模式均可与 `--no-build`、`--port` 组合使用；`--no-build` 仅跳过初始完整构建，不关闭监听构建。直接运行打包发行入口不会默认开启热更新。
+浏览器侧沿用上游 `@deepseek-ai/dsh-client-hmr` 插件与 Client Modules 的替换逻辑；服务侧检测与推送由 `packages/web-server/src/web-hmr.ts` 实现。该插件只在 `--dev-web-ui` / `CODEXHOST_DEV_WEB_UI` 启用时加入插件组合，发行包不包含。`npm start web` 中任一进程退出都会停止另一个；`npm start app` 在桌面壳拉起后于前台运行监听构建，按 `Ctrl-C` 可停止监听，`npm stop` 或再次执行 `npm start app` 会连同桌面壳、监听构建与后台 Web 一并清理。`--no-watch` 关闭监听构建和热更新，改为读取发行目录中的前端产物；显式 `--watch` 保持兼容，与 `--no-watch` 互斥。两种模式均可与 `--no-build`（以及 `app` 的 `--shell-only`、`--no-onboarding`，或 `web` 的 `--port`）组合使用；`--no-build` 仅跳过初始构建，不关闭监听构建。直接运行打包发行入口不会默认开启热更新。
 
 `build:web` 编译当前工作树的 CH 包并调用已有插件构建器，构建原生 Launcher，随后编译前端和打包。插件输入为 `packages/host-runtime/dist/plugins`，不是已安装的 CH.app 或另一个仓库。用量统计专用插件不作为聊天 Harness；官方 Codex 使用共享 Host 的官方后台。
 
@@ -618,7 +618,7 @@ Web 侧栏中，受支持会话行的「···」菜单提供“引用会话”�
 
 聊天回复里的本地文件和 HTTP(S) 链接共用右键菜单。「在 codexhost 中打开」在右侧预览文件并定位到指定行，或在内置浏览器可用时打开网页。「复制链接」保留文件链接的相对路径、编码和行号片段，网页链接复制完整网址。文件的「用默认应用打开」交给运行 Host 的机器上的系统默认应用。「打开所在文件夹」支持文件和目录链接：macOS 和 Windows 在系统文件管理器中打开父目录并选中目标；Linux 只打开父目录。两项系统操作都受原生 Launcher 和连接方式的限制。网页的「在浏览器中打开」使用访问 Web 的浏览器打开新页面。
 
-本地文件链接普通点击在右侧预览；Ctrl / ⌘ 点击通过原生 Launcher 调用 Host 系统默认应用打开原文件，不打开浏览器中的第二个预览。预览栏路径支持同样的修饰键点击。此操作要求本机可读的普通文件和可用的原生 Launcher；中转连接拒绝系统打开操作，失败在界面显示，不回退到内部预览。预览栏提供“下载”，覆盖 HTML、Word、图片及无法预览的文件。已认证的 `GET/HEAD /api/workspace-file/download?sessionId=...&path=...` 要求已知本地会话或有工作区的草稿，路径解析规则与文件预览一致（绝对路径可位于 cwd 外），以 attachment 和 application/octet-stream 流式返回原始字节及文件名，不转换预览、不设应用层文件大小上限。下载保存到访问 Web 的设备，系统打开则发生在运行 Host 的机器。
+本地文件链接普通点击在右侧预览；Ctrl / ⌘ 点击通过原生 Launcher 调用 Host 系统默认应用打开原文件，不打开浏览器中的第二个预览。预览栏路径支持同样的修饰键点击。此操作要求本机可读的普通文件和可用的原生 Launcher；中转连接拒绝系统打开操作，失败在界面显示，不回退到内部预览。预览栏头部有一个“打开”胶囊分体按钮：左半边显示 Host 默认应用图标与“打开”文字，点击始终交给系统默认打开方式（识别不出默认应用时显示通用图标）；右侧箭头展开下拉菜单，列出 Host 系统登记的、能打开该文件的全部应用（默认应用排在首位），底部以分隔线固定“打开所在文件夹”与“另存为...”下载入口。应用列表由原生 Launcher 的 `file-applications` 查询（macOS 走 LaunchServices，Windows 走 Shell 文件关联处理程序，其他平台为空），每次展开菜单重新查询；从菜单选中任一应用时 `session/openWorkspacePath` 都带上应用标识，Launcher 用 `open-file-with` 重新核对该应用仍登记在这个文件上才启动，不修改系统默认应用。查询为空或失败时回退为独立的“打开所在文件夹”和“下载”按钮；远程会话保留独立“下载”按钮，`session/workspacePathApplications` 对中转连接返回空列表。下载覆盖 HTML、Word、图片及无法预览的文件。已认证的 `GET/HEAD /api/workspace-file/download?sessionId=...&path=...` 要求已知本地会话或有工作区的草稿，路径解析规则与文件预览一致（绝对路径可位于 cwd 外），以 attachment 和 application/octet-stream 流式返回原始字节及文件名，不转换预览、不设应用层文件大小上限。下载保存到访问 Web 的设备，系统打开则发生在运行 Host 的机器。
 
 助手的已结束回复中，反引号包裹的独立绝对文件路径可点击打开现有文件预览，包括工作区外临时目录中的文件。正文保留完整路径原文并显示类型图标，支持查看目录与划选复制；悬停提示与无障碍描述同样保留完整路径；点击使用原始完整路径，消息原文与复制内容不变，显式 Markdown 链接保留作者提供的文字。识别支持 Windows 盘符和 POSIX 本地路径，要求文件名最后一个点后的扩展名为 1～16 个 Unicode 字母或数字；含下划线等其他字符或超过长度限制的扩展名保持代码显示；网络路径（包括 UNC）、相对路径、含 `*` / `?`、命令控制符或短／长参数形式（如 ` -i` / ` --input`）的文本保持代码显示。文件名中的空格和方括号保留支持。路径识别不代表文件存在或可访问，打开时仍由当前会话的文件接口检查并反馈错误；用户消息和代码块不自动转换。
 
@@ -713,6 +713,8 @@ Desktop 也能把项目放进自定义分区。官方 app-server 只保存分区
 在 CodexHost 自有桌面窗口和 Web 的分组或树形视图中，可在本机项目菜单选「移动到分区」，或将项目拖到分区标题。选择或拖到「工作区」可移出自定义分区。整个项目随之显示在新位置，磁盘目录和项目内的会话归属保持原样。CodexHost 将这项侧栏偏好保存在本机 Web 数据目录，同一 Host 的各窗口共用。官方 Codex Desktop 仍管理自己的项目布局。如果官方客户端随后移动这个项目，或删除目标分区，CodexHost 在目录刷新时采用最新的官方布局。在 CodexHost 新建的分区或未运行官方 Desktop 时，也可直接将项目移入对应分区。
 
 ![从项目菜单将 Atlas 移入 Design 分区，展开后可看到原有会话](../imgs/project-section-move.png)
+
+支持 `threadSectionsV1` 时，自定义分区标题的「…」旁有一个直接新建会话按钮，点击后不弹菜单或弹窗，直接在该分区内打开无项目空白草稿，Web 通过 `workspace/setDraftSection` 把目标分区记在 Host 的草稿上；第一条消息建出 Thread 后，Host 沿用默认日期目录并在绑定后以 `codexhost/thread/sections/move` 把它追加到该分区末尾，不会推迟首条消息；分区已删除、会话已置顶或移动失败时，会话留在原位。之后用普通「新会话」复用同一个空白草稿，会先清掉这个目标；已开始的会话不能再设置草稿分区。分区「…」菜单中提供「添加项目到此分区」，直连统一创建工作区弹窗，创建本机工作区后自动将其移入该分区并打开新会话；移动失败时项目照常添加并弹出提示。
 
 分组、树形及平铺模式都将已置顶会话集中到顶部“置顶”分区，项目内不重复显示，不改变项目归属；项目折叠不影响置顶行。取消置顶后恢复普通列表位置；搜索仍只显示一个结果。置顶区为空时隐藏。行继续沿用 Harness 图标、菜单、键盘导航、当前选中态及手机触摸目标。置顶行不常驻显示独立图钉，也不为其预留时间旁的空位；支持悬停且使用精细指针时，悬停、键盘聚焦或菜单打开显示原有置顶/取消置顶快捷按钮。不支持悬停或使用粗指针时隐藏独立快捷按钮，常驻至少 44px 的 `…` 菜单入口，菜单提供「取消置顶」，不依赖长按；按输入能力而非屏幕宽度区分。暂不提供置顶区拖动排序，避免把浏览器本地顺序冒充 GUI 顺序。
 

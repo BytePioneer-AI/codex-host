@@ -20,8 +20,8 @@ import type { CSSProperties, ReactNode } from "react";
 import { createPortal, flushSync } from "react-dom";
 import {
   focusWithoutRing,
-  modalSelector,
   observeComposition,
+  topModal,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { DockLabels } from "../contract/adapter.ts";
 import css from "./dockkit.module.css";
@@ -120,7 +120,7 @@ export function TabMenu({
         (event.shiftKey && event.key !== "Tab")
       )
         return;
-      const top = [...document.querySelectorAll(modalSelector)].at(-1);
+      const top = topModal(document);
       if (top !== menu) return;
       if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
         const items = [...menu.querySelectorAll<HTMLElement>(ENABLED_MENU_ITEM)];

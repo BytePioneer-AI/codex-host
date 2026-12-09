@@ -1023,6 +1023,8 @@ it("projects remote Harness controls and derives its catalog from remote inspect
     {
       id: "claude-code",
       name: "Claude Code",
+      defaultModelId: "claude-model-v1.ZmFibGU",
+      defaultModelLabel: "Claude model one",
       models: [
         {
           id: "claude-model-v1.ZmFibGU",
@@ -6979,4 +6981,592 @@ it("waits for an adaptive cooldown after a slow in-flight Peer catalog refresh i
     await sleep(50);
   }
   assert.equal(catalogReads, 3);
+});
+
+it("remembers Harness/Model chosen in a Peer project draft as that Peer's new-thread default (#1772)", async (t) => {
+  const hostId = "remote-peer:peer-prefs";
+  const epoch = "77777777-7777-4777-8777-777777777777";
+  const listeners = new Set<(update: HostClientUpdate) => void>();
+  // Every preference patch request the Peer received, as sent. A request it rejects as stale is
+  // listed here but adds nothing to `patches`.
+  const patchRequests: Array<Record<string, unknown>> = [];
+  // Operations the Peer applied.
+  const patches: unknown[] = [];
+  // The Peer's own saved new-thread defaults, served by the Peer's preference RPCs.
+  let peerPreferenceSupported = true;
+  let peerNewThread: { lastHarness?: string; byHarness: Record<string, unknown> } = {
+    byHarness: {},
+  };
+  // Same as the Host store: every write advances the revision, and a write whose
+  // expectedRevision was read before another edit is rejected with -32091.
+  let peerRevision = 1;
+  let concurrentEdit:
+    ((newThread: { lastHarness?: string; byHarness: Record<string, unknown> }) => void) | undefined;
+  // Every write loses to another client's edit, so no expectedRevision is ever current.
+  let everyWriteConflicts = false;
+  // Preference writes the Host sent, and how many of them the Peer rejected as stale.
+  let preferenceWrites = 0;
+  let revisionConflicts = 0;
+  const inspections: Record<string, unknown> = {
+    codex: {
+      status: "ready",
+      catalog: {
+        models: [
+          { ref: { id: "group/pool" }, label: "Pool" },
+          { ref: { id: "gpt-x" }, label: "GPT X" },
+        ],
+        defaultModel: { id: "group/pool" },
+        thinkingOptions: [{ id: "low", label: "Low" }],
+      },
+      capabilities: {
+        configuration: {
+          selectModel: true,
+          selectThinkingOption: true,
+          selectPermissionMode: false,
+        },
+        history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
+      },
+    },
+    "deepseek-harness": {
+      status: "ready",
+      catalog: {
+        models: [
+          { ref: { id: "hose/sol" }, label: "Sol", supportedThinkingOptionIds: ["high", "max"] },
+          { ref: { id: "hose/terra" }, label: "Terra", supportedThinkingOptionIds: ["high"] },
+        ],
+        defaultModel: { id: "hose/sol" },
+        thinkingOptions: [
+          { id: "high", label: "High" },
+          { id: "max", label: "Max" },
+        ],
+      },
+      capabilities: {
+        configuration: {
+          selectModel: true,
+          selectThinkingOption: true,
+          selectPermissionMode: false,
+        },
+        history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
+      },
+    },
+  };
+  const transport: PeerChTransport = {
+    async post<T>(route: "rpc" | "snapshot" | "respond", input: object): Promise<T> {
+      if (route === "snapshot") return { result: { thread: undefined }, epoch } as T;
+      const { method, params } = input as { method: string; params?: Record<string, unknown> };
+      const args = params ?? {};
+      if (method === "codexhost/harness/plugins/list")
+        return {
+          plugins: [{ id: "deepseek-harness", name: "DeepSeek Harness", version: "1" }],
+        } as T;
+      if (method === "codexhost/harness/inspect") return inspections[String(args.harnessId)] as T;
+      if (method === "codexhost/thread/catalog/read")
+        return { threads: [], ownership: [], officialCursor: { live: null } } as T;
+      if (method === "codexhost/thread/tree/read") return { parents: {} } as T;
+      if (method === "codexhost/harness/preferences/get") {
+        if (!peerPreferenceSupported)
+          throw new RpcError("host/method-unavailable", "Method not found");
+        return {
+          scope: "external",
+          revision: peerRevision,
+          values: { favorites: {}, newThread: peerNewThread },
+        } as T;
+      }
+      if (method === "codexhost/harness/preferences/patch") {
+        if (!peerPreferenceSupported)
+          throw new RpcError("host/method-unavailable", "Method not found");
+        preferenceWrites += 1;
+        patchRequests.push(structuredClone(args));
+        // One-shot: an edit made by another client between the read and this write.
+        const edit = concurrentEdit;
+        concurrentEdit = undefined;
+        if (everyWriteConflicts || edit !== undefined) {
+          edit?.(peerNewThread);
+          peerRevision += 1;
+        }
+        if (args.expectedRevision !== undefined && args.expectedRevision !== peerRevision) {
+          revisionConflicts += 1;
+          throw new RpcError("host/rejected", "Preferences changed elsewhere", {
+            hostCode: -32091,
+          });
+        }
+        const operations = (args.operations ?? []) as Array<Record<string, unknown>>;
+        patches.push(...operations);
+        // Same semantics as the Host store: lastHarness is set, a Harness's entry is replaced whole.
+        for (const { lastHarness, harnessId, configuration } of operations) {
+          peerNewThread = {
+            ...peerNewThread,
+            ...(typeof lastHarness === "string" ? { lastHarness } : {}),
+            byHarness:
+              typeof harnessId === "string" && configuration
+                ? { ...peerNewThread.byHarness, [harnessId]: configuration }
+                : peerNewThread.byHarness,
+          };
+        }
+        peerRevision += 1;
+        return {
+          scope: "external",
+          revision: peerRevision,
+          values: { favorites: {}, newThread: peerNewThread },
+        } as T;
+      }
+      throw new Error(`Unexpected peer rpc: ${method}`);
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      listener({ type: "connection", online: true });
+      listener({ type: "hello", version: 1, cursor: { epoch, sequence: 1 }, reset: false });
+      return () => listeners.delete(listener);
+    },
+    manifest: () => ({
+      version: "1.0.0",
+      platform: "darwin",
+      hostname: "peer-prefs",
+      epoch,
+      projects: [{ id: "p1", name: "Repo", path: "/remote/repo", threadIds: [] }],
+    }),
+  };
+  const dir = mkdtempSync(join(tmpdir(), "remote-peer-prefs-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const workspaces = new Workspaces(new DataDir(dir), dir, true);
+  const rpc = new RpcRegistry();
+  const streams = new StreamRegistry();
+  workspaces.register(rpc, streams);
+  const peerProvider: RemotePeerProvider = { source: () => undefined };
+  const source = new PeerThreadSource({
+    hostId,
+    host: new PeerChHostClient(transport),
+    onCatalogChanged: () => remote.hostsChanged(hostId),
+    onThreadChanged: (tid) => peerProvider.onThreadChanged?.(hostId, tid),
+    onConnection: (online) => peerProvider.onConnection?.(hostId, online),
+    onReset: (e, full) => peerProvider.onReset?.(hostId, e, full),
+  });
+  peerProvider.source = (h) => (h === hostId ? source : undefined);
+  const events = new EventHub("remote-peer-prefs");
+  const emitted: string[] = [];
+  await events.handler(
+    {},
+    {
+      id: "observer",
+      closed: false,
+      push: (frame) => {
+        const { type, event } = frame as { type?: string; event?: string };
+        if (type === "emit" && event !== undefined) emitted.push(event);
+      },
+      end() {},
+      fail() {},
+      onClose() {},
+    },
+  );
+  const remote = new RemoteSessions(
+    events,
+    async (op) => {
+      if (op.kind === "hosts")
+        return [
+          {
+            hostId,
+            online: true,
+            epoch,
+            displayName: "Peer Prefs",
+            projects: [{ id: "p1", name: "Repo", path: "/remote/repo", threadIds: [] }],
+          },
+        ];
+      throw new Error(`Unexpected op: ${op.kind}`);
+    },
+    workspaces,
+    peerProvider,
+  );
+  // The router intercepts these for remote drafts; a local fallback proves it did not.
+  for (const method of ["session/create", "session/modelCatalog", "session/selectModel"])
+    rpc.register(method, () => {
+      throw new Error(`local ${method} must not run for remote drafts`);
+    });
+  streams.routeSessions = () => {};
+  remote.install(rpc, streams);
+  t.after(() => {
+    remote.close();
+    source.close();
+  });
+  const createDraft = async () => {
+    const created = await rpc.dispatch("session/create", {
+      args: { request: { workspaceId: remoteWorkspaceId(hostId, "p1") } },
+    });
+    assert.ok(created.ok, JSON.stringify(created));
+    return (created.value as { sessionId: string }).sessionId;
+  };
+  const catalogOf = async (sessionId: string) => {
+    const result = await rpc.dispatch("session/modelCatalog", {
+      args: { request: { sessionId } },
+    });
+    assert.ok(result.ok, JSON.stringify(result));
+    const { default: selection, preferencesAvailable } = result.value as {
+      default: { provider: string; model: string; reasoningEffort?: string };
+      preferencesAvailable?: boolean;
+    };
+    return { selection, preferencesAvailable };
+  };
+  const select = async (sessionId: string, selection: Record<string, unknown>) => {
+    const result = await rpc.dispatch("session/selectModel", {
+      args: { request: { sessionId, ...selection } },
+    });
+    assert.ok(result.ok, JSON.stringify(result));
+  };
+
+  // Baseline default: Codex is listed first, so a Peer without saved defaults starts at Codex.
+  // Favorites stay disabled: the Web UI would patch them on the local Host, not the Peer.
+  const first = await createDraft();
+  assert.deepEqual(await catalogOf(first), {
+    selection: { provider: "codex", model: "group/pool" },
+    preferencesAvailable: false,
+  });
+
+  // Choosing another Harness in the draft writes it back to the Peer (not the local Host) as one
+  // request: lastHarness plus that Harness's Model and thinking option; no permission mode is invented.
+  await select(first, {
+    provider: "deepseek-harness",
+    model: "hose/terra",
+    reasoningEffort: "high",
+  });
+  assert.deepEqual(patchRequests, [
+    {
+      scope: "external",
+      expectedRevision: 1,
+      initializeOnly: false,
+      operations: [
+        {
+          kind: "newThread",
+          lastHarness: "deepseek-harness",
+          harnessId: "deepseek-harness",
+          configuration: { model: { id: "hose/terra" }, thinkingOptionId: "high" },
+        },
+      ],
+    },
+  ]);
+
+  // A fresh draft in the same remote project now starts from the remembered Harness/Model,
+  // and the remembered effort survives even though the catalog default is "hose/sol".
+  const second = await createDraft();
+  assert.deepEqual(await catalogOf(second), {
+    selection: {
+      provider: "deepseek-harness",
+      model: "hose/terra",
+      reasoningEffort: "high",
+    },
+    preferencesAvailable: false,
+  });
+
+  // Switching back to Codex moves lastHarness while the other Harness's Model stays remembered.
+  await select(second, { provider: "codex", model: "gpt-x" });
+  const third = await createDraft();
+  assert.deepEqual((await catalogOf(third)).selection, { provider: "codex", model: "gpt-x" });
+
+  // Another client saves a permission mode between the read and the write. The stale write is
+  // rejected, retried from the newer revision, and keeps that permission mode instead of
+  // replacing the Harness entry without it.
+  concurrentEdit = (editing) => {
+    editing.byHarness["deepseek-harness"] = {
+      model: { id: "hose/sol" },
+      thinkingOptionId: "high",
+      permissionModeId: "plan",
+    };
+  };
+  await select(second, {
+    provider: "deepseek-harness",
+    model: "hose/terra",
+    reasoningEffort: "high",
+  });
+  assert.deepEqual(peerNewThread.byHarness["deepseek-harness"], {
+    model: { id: "hose/terra" },
+    thinkingOptionId: "high",
+    permissionModeId: "plan",
+  });
+
+  // Three writes have landed on the Peer so far, one operation each.
+  const landed = structuredClone(patches);
+  assert.equal(landed.length, 3);
+
+  // An older Peer without preference RPCs still gets a plain catalog and still accepts the choice.
+  peerPreferenceSupported = false;
+  const fourth = await createDraft();
+  const legacy = await catalogOf(fourth);
+  assert.equal(legacy.preferencesAvailable, false);
+  assert.deepEqual(legacy.selection, { provider: "codex", model: "group/pool" });
+  await select(fourth, { provider: "deepseek-harness", model: "hose/sol" });
+  // The write-back fails at its read, so the older Peer stores nothing.
+  assert.deepEqual(patches, landed, "nothing landed on the older Peer");
+
+  // Every write keeps losing to another client's edit. The retry stops after the configured
+  // attempts: one write plus one retry, then the conflict surfaces instead of looping.
+  peerPreferenceSupported = true;
+  everyWriteConflicts = true;
+  preferenceWrites = 0;
+  revisionConflicts = 0;
+  emitted.length = 0;
+  const persisted = structuredClone(peerNewThread);
+  await select(fourth, {
+    provider: "deepseek-harness",
+    model: "hose/terra",
+    reasoningEffort: "high",
+  });
+  assert.equal(preferenceWrites, 2, "one write plus a single retry, never a third write");
+  assert.equal(revisionConflicts, 2);
+  // Browsers hear about the failure, not a success that never landed.
+  assert.deepEqual(
+    emitted.filter((event) => event.startsWith("codexhost/preferences")),
+    ["codexhost/preferences-error"],
+  );
+  // Rejected writes are not applied, so the Peer keeps its previous default.
+  assert.deepEqual(peerNewThread, persisted);
+});
+
+it("cleanly removes remote peer threads when thread/archive returns { deleted: true } in single and subtree scopes", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "remote-peer-archive-deleted-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const hostId = "remote-peer:handoff-delete-peer";
+  const epoch = "11111111-1111-4111-8111-111111111111";
+  const rows = new Map<string, ChThread>([
+    [
+      "single-zero-turn",
+      {
+        id: "single-zero-turn",
+        name: "Single Zero Turn",
+        preview: "",
+        cwd: "/remote/repo",
+        modelProvider: "openai",
+        createdAt: 1,
+        updatedAt: 10,
+        status: { type: "idle" },
+        turns: [],
+      },
+    ],
+    [
+      "parent-normal",
+      {
+        id: "parent-normal",
+        name: "Parent Normal",
+        preview: "",
+        cwd: "/remote/repo",
+        modelProvider: "openai",
+        createdAt: 1,
+        updatedAt: 11,
+        status: { type: "idle" },
+        turns: [],
+      },
+    ],
+    [
+      "child-zero-turn",
+      {
+        id: "child-zero-turn",
+        name: "Child Zero Turn",
+        preview: "",
+        cwd: "/remote/repo",
+        modelProvider: "openai",
+        createdAt: 1,
+        updatedAt: 12,
+        status: { type: "idle" },
+        turns: [],
+      },
+    ],
+    [
+      "root-zero-turn",
+      {
+        id: "root-zero-turn",
+        name: "Root Zero Turn",
+        preview: "",
+        cwd: "/remote/repo",
+        modelProvider: "openai",
+        createdAt: 1,
+        updatedAt: 13,
+        status: { type: "idle" },
+        turns: [],
+      },
+    ],
+  ]);
+  const archivedIds = new Set<string>();
+  const pinnedIds = new Set<string>(["single-zero-turn", "child-zero-turn", "root-zero-turn"]);
+  const deletedOnArchive = new Set<string>([
+    "single-zero-turn",
+    "child-zero-turn",
+    "root-zero-turn",
+  ]);
+  const treeParents: Record<string, string> = { "child-zero-turn": "parent-normal" };
+
+  const transport: PeerChTransport = {
+    async post<T>(route: "rpc" | "snapshot" | "respond", body: object): Promise<T> {
+      const input = body as Record<string, unknown>;
+      if (route === "snapshot") {
+        const row = rows.get(String(input.threadId ?? ""));
+        if (!row) throw new RpcError("host/rejected", "Thread not found");
+        return {
+          cursor: { epoch, sequence: 1 },
+          thread: { ...row, turns: [] },
+          turnsPage: { data: [], nextCursor: null },
+          configuration: {},
+          queue: { items: [], pausedReason: null },
+          interactions: [],
+        } as T;
+      }
+      if (route === "respond") return { resolved: true } as T;
+      const method = String(input.method);
+      const params = (input.params ?? {}) as Record<string, unknown>;
+      if (method === "codexhost/thread/catalog/read") {
+        const visible = [...rows.values()].filter(
+          (row) => params.includeArchived === true || !archivedIds.has(row.id),
+        );
+        return {
+          threads: visible.map((row) => ({ ...row, turns: [] })),
+          ownership: visible.map((row) => ({ threadId: row.id, owner: "codex" })),
+          officialCursor: { live: null },
+          archivedThreadIds: [...archivedIds],
+          pinnedThreadIds: [...pinnedIds],
+        } as T;
+      }
+      if (method === "codexhost/thread/tree/read") {
+        const parents: Record<string, string> = {};
+        for (const [child, parent] of Object.entries(treeParents)) {
+          if (rows.has(child) && rows.has(parent)) parents[child] = parent;
+        }
+        return { parents } as T;
+      }
+      if (method === "codexhost/thread/inspect") {
+        return { owner: "codex", locked: true } as T;
+      }
+      if (method === "codexhost/thread/pins/read") {
+        return { threadIds: [...pinnedIds] } as T;
+      }
+      if (method === "thread/read") {
+        const thread = rows.get(String(params.threadId ?? ""));
+        if (!thread) throw new RpcError("host/rejected", "Thread not found");
+        return { thread } as T;
+      }
+      if (method === "thread/turns/list" || method === "thread/queue/list") {
+        return { data: [], nextCursor: null } as T;
+      }
+      throw new Error(`Unexpected peer transport request: ${method}`);
+    },
+    subscribe(listener) {
+      listener({ type: "connection", online: true });
+      listener({ type: "hello", version: 1, cursor: { epoch, sequence: 1 }, reset: false });
+      return () => undefined;
+    },
+    isOnline: () => true,
+    manifest: () => ({
+      version: "1.0.0",
+      platform: "darwin",
+      hostname: "handoff-delete-peer",
+      epoch,
+      projects: [{ id: "proj-1", name: "Repo", path: "/remote/repo", threadIds: [...rows.keys()] }],
+    }),
+  };
+
+  const workspaces = new Workspaces(new DataDir(dir), dir, true);
+  const events = new EventHub("remote-peer-archive-deleted");
+  const removedEvents: string[] = [];
+  const origEmit = events.emit.bind(events);
+  events.emit = (event, payload) => {
+    if (event === "api-session/removed" && typeof payload === "string") removedEvents.push(payload);
+    return origEmit(event, payload);
+  };
+  const peerProvider: RemotePeerProvider = {
+    source: () => undefined,
+    client: (h) => (h === hostId ? ({ state: "connected" } as never) : undefined),
+  };
+  const source = new PeerThreadSource({
+    hostId,
+    host: new PeerChHostClient(transport),
+    onCatalogChanged: () => remote.hostsChanged(hostId),
+    onThreadChanged: () => undefined,
+    onConnection: () => undefined,
+  });
+  peerProvider.source = (h) => (h === hostId ? source : undefined);
+
+  const remote = new RemoteSessions(
+    events,
+    async (op) => {
+      if (op.kind === "hosts") {
+        return [
+          {
+            hostId,
+            online: true,
+            epoch,
+            displayName: "Handoff Delete Peer",
+            projects: [
+              { id: "proj-1", name: "Repo", path: "/remote/repo", threadIds: [...rows.keys()] },
+            ],
+          },
+        ];
+      }
+      if (op.kind === "archive") {
+        if (op.archived && deletedOnArchive.has(op.threadId)) {
+          rows.delete(op.threadId);
+          pinnedIds.delete(op.threadId);
+          archivedIds.delete(op.threadId);
+          return { deleted: true };
+        }
+        if (op.archived) {
+          archivedIds.add(op.threadId);
+          pinnedIds.delete(op.threadId);
+        } else {
+          archivedIds.delete(op.threadId);
+        }
+        return {};
+      }
+      throw new Error(`Unexpected remote op: ${op.kind}`);
+    },
+    workspaces,
+    peerProvider,
+  );
+  t.after(() => {
+    remote.close();
+    source.close();
+  });
+
+  const rpc = new RpcRegistry();
+  const streams = new StreamRegistry();
+  for (const method of ["session/list", "workspace/archiveSession", "workspace/unarchiveSession"]) {
+    rpc.register(method, () => (method === "session/list" ? { items: [] } : {}));
+  }
+  remote.install(rpc, streams);
+
+  await remote.refresh();
+  const singleId = remoteSessionId(hostId, "single-zero-turn");
+  const parentId = remoteSessionId(hostId, "parent-normal");
+  const childId = remoteSessionId(hostId, "child-zero-turn");
+  const rootDeletedId = remoteSessionId(hostId, "root-zero-turn");
+
+  // 1. Single-scope archive returning { deleted: true } must remove the session, not archive it.
+  const singleReply = await rpc.dispatch("workspace/archiveSession", {
+    args: { request: { sessionId: singleId, scope: "single" } },
+  });
+  assert.ok(singleReply.ok, JSON.stringify(singleReply));
+  assert.deepEqual((singleReply.value as { archivedSessionIds: string[] }).archivedSessionIds, []);
+  assert.equal(workspaces.archivedSessionIds().includes(singleId), false);
+  assert.equal(workspaces.pinnedSessionIds().includes(singleId), false);
+  assert.ok(removedEvents.includes(singleId));
+
+  // 2. Subtree archive: parent archives normally while 0-turn child returns { deleted: true }.
+  const subtreeReply = await rpc.dispatch("workspace/archiveSession", {
+    args: { request: { sessionId: parentId } },
+  });
+  assert.ok(subtreeReply.ok, JSON.stringify(subtreeReply));
+  assert.deepEqual((subtreeReply.value as { archivedSessionIds: string[] }).archivedSessionIds, [
+    parentId,
+  ]);
+  assert.equal(workspaces.archivedSessionIds().includes(parentId), true);
+  assert.equal(workspaces.archivedSessionIds().includes(childId), false);
+  assert.equal(workspaces.pinnedSessionIds().includes(childId), false);
+  assert.ok(removedEvents.includes(childId));
+
+  // 3. Subtree archive where the root itself returns { deleted: true } must not re-archive it.
+  const rootDeletedReply = await rpc.dispatch("workspace/archiveSession", {
+    args: { request: { sessionId: rootDeletedId } },
+  });
+  assert.ok(rootDeletedReply.ok, JSON.stringify(rootDeletedReply));
+  assert.deepEqual(
+    (rootDeletedReply.value as { archivedSessionIds: string[] }).archivedSessionIds,
+    [parentId],
+  );
+  assert.equal(workspaces.archivedSessionIds().includes(rootDeletedId), false);
+  assert.equal(workspaces.pinnedSessionIds().includes(rootDeletedId), false);
+  assert.ok(removedEvents.includes(rootDeletedId));
 });

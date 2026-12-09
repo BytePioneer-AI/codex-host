@@ -4,6 +4,7 @@ import {
   type AccountCreditsSnapshot,
   type CodexAccountSummary,
   type CodexAccountUsageResult,
+  type CodexInstallationState,
   type HarnessAccountInspectResult,
   type HarnessInstallationState,
   type HarnessPluginDescriptor,
@@ -428,6 +429,24 @@ export function mergeLiveQuotaCredits(
     windows,
   };
   return sortAccountQuotas([...previous, created]);
+}
+
+export function codexInstallationToCliCheckInput(
+  state: CodexInstallationState,
+): HarnessCliCheckInput | null {
+  if (state.status.status === "notInstalled" || !state.currentVersion) return null;
+  const autoUpdatable = state.source === "cli" && state.installChannel === "npm" && state.canUpdate;
+  return {
+    plugin: { id: "codex", name: "Codex" },
+    state: {
+      currentVersion: state.currentVersion,
+      latestVersion: state.latestVersion,
+      ...(state.latestVersionKind ? { latestVersionKind: state.latestVersionKind } : {}),
+      updateAvailable: state.updateAvailable,
+      canUpdate: autoUpdatable,
+      versionKind: state.source === "desktop" ? "application" : "cli",
+    },
+  };
 }
 
 export function summarizeCliUpdates(checks: readonly HarnessCliCheckInput[]): OpsCliUpdate[] {

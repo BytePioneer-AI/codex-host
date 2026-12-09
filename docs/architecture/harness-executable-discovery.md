@@ -101,7 +101,7 @@ Pi RPC 在 Windows UNC 工作目录（例如 `\\wsl.localhost\Ubuntu\home\user\p
 | OMP | 是 | 否，仍保留 Adapter 内实现 | 是 | 找不到时保留原有延迟失败语义 |
 | Grok | 是 | 是 | 否 | GUI 精简 `PATH` 下仍应补齐 Node Runtime PATH |
 | Qwen Code | 是 | 不需要通用 shim 路径 | 不需要 | Windows 将 `qwen.cmd` 改写为 npm 包内 JavaScript 入口，由官方 SDK 使用 codexhost Node Runtime 启动 |
-| DeepSeek Harness | 是 | 否，仍保留 Adapter 内实现 | 是 | 发现本地 `dsh`/`npx`，校验 CLI 版本格式后启动托管 Web |
+| DeepSeek Harness | 是 | 否，仍保留 Adapter 内实现 | 是 | 按显式配置 → 本地 `dsh` → 官方桌面版内置 CLI → 离线 `npx` 发现，校验版本格式后启动托管 Web |
 
 因此，当前准确结论是：
 
@@ -118,7 +118,7 @@ http://127.0.0.1:3080/
 连接流程是：
 
 1. 校验诊断端点只包含无凭据的 loopback HTTP 根地址，拒绝 bootstrap URL 和查询参数。
-2. 显式配置命令时只解析指定命令。默认在 `PATH`、Node 版本管理器目录和 POSIX 常见安装目录中查找 `dsh`，随后才使用本地 `npx --offline --no-install @deepseek-ai/dsh` 回退。启动时补齐所选命令目录与 Host Node 目录。POSIX 下，如果 `dsh` 指向另一目录里的符号链接目标，而且目标旁有可执行的 `node`，子进程优先使用该 Node.js。
+2. 显式配置命令时只解析指定命令（缺失时返回未安装，不回退到其他来源）。默认依次在 `PATH`、Node 版本管理器目录和 POSIX 常见安装目录中查找 `dsh`；未命中时再探测官方 DSH 桌面安装包内置 CLI：Windows 通过绝对路径 `%SystemRoot%\System32\cmd.exe` 在隐藏子控制台中先切至 UTF-8（`chcp.com 65001`）再调用 `%SystemRoot%\System32\reg.exe` 有限时只读查询 `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\1bf39983-50d0-5fe0-9ef4-cece76f67c5e` 的 `InstallLocation`（确保中文等非 ASCII 安装路径可靠解码），定位 `<InstallLocation>\resources\runtime\cli\bin\dsh.cmd`，缺失、超时或失效时回退 `%LOCALAPPDATA%\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd`；macOS 检查 `/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh` 与 `~/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh`。仍未命中时才使用本地 `npx --offline --no-install @deepseek-ai/dsh` 回退。桌面版 `.cmd` shim 沿用现有 Windows invocation，且安装诊断与其他非全局 npm 安装一样提示通过原安装方式更新。启动时补齐所选命令目录与 Host Node 目录。POSIX 下，如果 `dsh` 指向另一目录里的符号链接目标，而且目标旁有可执行的 `node`，子进程优先使用该 Node.js。
 3. 执行 `--version`，要求输出单行规范 SemVer。低于 `0.1.7-rc.1` 时返回 `unsupported`（stage `version`，不可重试），不启动托管 Web；中英文提示列出已验证版本，说明高于最新已验证版本的版本可以尝试连接但适配度可能有限，并给出升级命令。其余版本一律按 V4 profile 尝试，不因版本较新而被拒绝。实际 Web Remote、日志及流式事件仍按 V4 协议严格验证，不兼容时返回真实启动或协议错误。
 4. 对诊断端点做无凭据指纹检查。若已有 DSH Web 返回已识别的认证要求，提示关闭该实例后重新诊断；不会接管其凭据或停止它。端点属于其他服务时不向其发送会话内容。
 5. 启动 `web --no-open --host 127.0.0.1 --port 0`，等待原生 bootstrap，完成认证，再建立 HTTP/WebSocket 通信。托管进程使用自己的临时端口。

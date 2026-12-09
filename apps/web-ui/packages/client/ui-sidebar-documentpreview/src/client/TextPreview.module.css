@@ -344,3 +344,10 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+
+/* Touch: hold the 46px open-with split button (DocumentOpenWith .split) inside the row. */
+@media (pointer: coarse) {
+  .header {
+    height: 47px;
+  }
+}

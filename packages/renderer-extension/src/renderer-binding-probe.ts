@@ -11,6 +11,8 @@ import {
 import { isOrbitComposer, orbitComposerKind } from "./renderer-composer-kind.js";
 import { handleRemoteConnectionsRequest } from "./remote-connections-request.js";
 import {
+  ROLES_AVATAR_METHOD,
+  ROLES_LIST_METHOD,
   catalogModelForRef,
   harnessModelRefFromKey,
   sameHarnessModelRef,
@@ -140,6 +142,11 @@ import { createRendererUsageStatisticsSource } from "./renderer-usage-statistics
 import { createRendererSkillLibrary, type RendererSkillContext } from "./renderer-skill-library.js";
 import { installRendererSkillReferences } from "./renderer-skill-reference.js";
 import {
+  publishBuiltinRoleAvatars,
+  resolveBuiltinRoleAvatarUrl,
+} from "./renderer-builtin-role-avatars.js";
+import { isSafeRoleAvatarDataUrl } from "./renderer-delegation-role-mention.js";
+import {
   DELEGATION_MENTION_MENU_SELECTOR,
   DELEGATION_MENTION_STYLE_SELECTOR,
   installRendererDelegationMention,
@@ -163,7 +170,13 @@ import { createDesktopTreeRelay, openLocalExtensionThread } from "./desktop-exte
 import { installDesktopExtensionHost } from "./desktop-extension-host.js";
 import { createDesktopExtensionWidgetHost } from "./desktop-extension-widget-host.js";
 import { openRendererThread } from "./renderer-fork-control.js";
+import {
+  checkingCodexSnapshot,
+  codexSnapshotFromStatus,
+  inspectCodexConnection,
+} from "./codex-connection-status.js";
 import type {
+  RendererConnectionCodexSnapshot,
   RendererConnectionDiagnostics,
   RendererConnectionSnapshot,
 } from "./settings/pages.js";
@@ -224,6 +237,8 @@ interface HostHarnessAvailabilityState {
   plugins: readonly HarnessPluginDescriptor[] | null;
   directoryClient: RendererModelClient | null;
   directoryError?: Error;
+  codex: RendererConnectionCodexSnapshot | null;
+  codexRequest: Promise<void> | null;
   codexAccounts: RendererCodexAccountState | null;
   availability: HarnessAvailability;
   errors: HarnessAvailabilityErrors;
@@ -416,10 +431,11 @@ export function draftThinkingOptionForModel(
   requested: HarnessThinkingOptionId | undefined,
 ): HarnessThinkingOptionId | undefined {
   const options = thinkingOptionsForModel(catalog, model);
+  const firstSupported = catalogModelForRef(catalog, model)?.supportedThinkingOptionIds?.[0];
   return (
     options.find(({ id }) => id === requested)?.id ??
     options.find(({ id }) => id === catalog.defaultThinkingOptionId)?.id ??
-    options[0]?.id
+    firstSupported
   );
 }
 
@@ -1044,6 +1060,7 @@ export function installRendererBindingProbe(
     getConnectionDiagnostics: () => connectionDiagnostics,
     getLoadedSessionsClient: () => modelClientForHost("local"),
     getDesktopExtensionsClient: () => modelClientForHost("local"),
+    getMobileWebClient: () => modelClientForHost("local"),
     getDelegationClient: () => modelClientForHost("local"),
     requestUsageStatistics: usageStatistics.request,
     usageStatisticsHosts: usageStatistics.hosts,
@@ -1074,8 +1091,36 @@ export function installRendererBindingProbe(
       if (open) desktopSurfaces?.close();
     },
   });
-  let cachedPickerRoles: readonly PickerRoleOption[] = [];
+  type CachedDesktopRole = PickerRoleOption & {
+    readonly description?: string;
+  };
+  let cachedPickerRoles: readonly CachedDesktopRole[] = [];
   let pickerRolesInFlight: Promise<void> | null = null;
+  const customRoleAvatarUrls = new Map<string, string | null>();
+  const customRoleAvatarInFlight = new Map<string, Promise<void>>();
+  const resolveDesktopRoleAvatar = (avatar: string): string => {
+    if (avatar.startsWith("custom:")) {
+      return customRoleAvatarUrls.get(avatar) ?? "";
+    }
+    return resolveBuiltinRoleAvatarUrl(avatar, window);
+  };
+  const syncCustomRoleAvatarsGlobal = (): void => {
+    const next: Record<string, string> = {};
+    for (const [key, url] of customRoleAvatarUrls) {
+      if (url) next[key] = url;
+    }
+    (
+      window as unknown as {
+        __codexhostCustomRoleAvatarsV1?: Readonly<Record<string, string>>;
+      }
+    ).__codexhostCustomRoleAvatarsV1 = next;
+  };
+  publishBuiltinRoleAvatars(window);
+  (
+    window as unknown as {
+      __codexhostDesktopRoleAvatarUrlV1?: (avatar: string) => string;
+    }
+  ).__codexhostDesktopRoleAvatarUrlV1 = resolveDesktopRoleAvatar;
   const applyPickerRoles = (control?: ComposerAgentControl): void => {
     const onSelectRole = (roleSlug: string): void => {
       void desktopSurfaces?.startRoleThread(roleSlug).catch(() => undefined);
@@ -1091,6 +1136,44 @@ export function installRendererBindingProbe(
       mounted.control.picker.setRoles?.(cachedPickerRoles, onSelectRole, onManageRoles);
     }
   };
+  const ensureCustomRoleAvatarsLoaded = (roles: readonly CachedDesktopRole[]): void => {
+    const activeCustomAvatars = new Set(
+      roles.map((role) => role.avatar).filter((avatar) => avatar.startsWith("custom:")),
+    );
+    let pruned = false;
+    for (const key of [...customRoleAvatarUrls.keys()]) {
+      if (!activeCustomAvatars.has(key)) {
+        customRoleAvatarUrls.delete(key);
+        pruned = true;
+      }
+    }
+    if (pruned) syncCustomRoleAvatarsGlobal();
+    const client = modelClientForHost("local");
+    if (!client?.sendDesktopSurfaceRequest || activeCustomAvatars.size === 0) return;
+    for (const avatar of activeCustomAvatars) {
+      if (customRoleAvatarUrls.has(avatar) || customRoleAvatarInFlight.has(avatar)) continue;
+      const request = client
+        .sendDesktopSurfaceRequest<{ dataUrl?: string | null }>(ROLES_AVATAR_METHOD, { avatar })
+        .then((result) => {
+          if (disposed) return;
+          const dataUrl = isSafeRoleAvatarDataUrl(result?.dataUrl) ? result.dataUrl : null;
+          customRoleAvatarUrls.set(avatar, dataUrl);
+          syncCustomRoleAvatarsGlobal();
+          applyPickerRoles();
+          delegationMention?.syncStyles();
+          delegationMention?.refresh();
+        })
+        .catch(() => {
+          // Leave uncached on transient failure so a later refresh can retry.
+        })
+        .finally(() => {
+          if (customRoleAvatarInFlight.get(avatar) === request) {
+            customRoleAvatarInFlight.delete(avatar);
+          }
+        });
+      customRoleAvatarInFlight.set(avatar, request);
+    }
+  };
   const refreshPickerRoles = (): Promise<void> => {
     if (pickerRolesInFlight) return pickerRolesInFlight;
     const client = modelClientForHost("local");
@@ -1100,14 +1183,18 @@ export function installRendererBindingProbe(
         roles?: readonly {
           slug: string;
           name: string;
+          description?: string;
           harnessId: string;
           avatar: string;
         }[];
-      }>("codexhost/roles/list", { locale: settingsLifecycle.locale })
+      }>(ROLES_LIST_METHOD, { locale: settingsLifecycle.locale })
       .then((result) => {
         if (disposed) return;
         cachedPickerRoles = Array.isArray(result?.roles) ? result.roles : [];
         applyPickerRoles();
+        delegationMention?.syncStyles();
+        delegationMention?.refresh();
+        ensureCustomRoleAvatarsLoaded(cachedPickerRoles);
       })
       .catch(() => {
         // Keep previously loaded Roles when Host is momentarily unavailable.
@@ -1142,6 +1229,8 @@ export function installRendererBindingProbe(
   const createHostHarnessAvailabilityState = (): HostHarnessAvailabilityState => ({
     plugins: null,
     directoryClient: null,
+    codex: null,
+    codexRequest: null,
     codexAccounts: null,
     availability: {},
     errors: {},
@@ -3283,6 +3372,29 @@ export function installRendererBindingProbe(
     });
   }
 
+  function refreshCodexForHost(hostId: string, refresh = false): Promise<void> {
+    if (hostId === "durable") return Promise.resolve();
+    const state = hostHarnessAvailabilityState(hostId);
+    const client = modelClientForHost(hostId);
+    if (!client?.inspectCodexStatus) return Promise.resolve();
+    if (state.codexRequest && !refresh) return state.codexRequest;
+    if (refresh || !state.codex) {
+      state.codex = checkingCodexSnapshot(state.codex);
+      publishConnectionStatus();
+    }
+    const promise = inspectCodexConnection(client, refresh)
+      .then((snapshot) => {
+        if (disposed || modelClientForHost(hostId) !== client) return;
+        if (snapshot) state.codex = snapshot;
+      })
+      .finally(() => {
+        if (state.codexRequest === promise) state.codexRequest = null;
+        if (!disposed) publishConnectionStatus();
+      });
+    state.codexRequest = promise;
+    return promise;
+  }
+
   function refreshHarnessAvailabilityForHost(
     hostId: string,
     refresh = false,
@@ -3346,6 +3458,8 @@ export function installRendererBindingProbe(
     }
     if (state.directoryClient !== client) {
       state.plugins = null;
+      state.codex = null;
+      state.codexRequest = null;
       state.availability = {};
       state.errors = {};
       state.webUi = {};
@@ -3362,6 +3476,7 @@ export function installRendererBindingProbe(
     }
     const generation = ++state.requestGeneration;
     const promise = (async () => {
+      const codexTask = refreshCodexForHost(hostId, refresh || force);
       if (!state.plugins || force) {
         try {
           if (!client.listHarnessPlugins)
@@ -3419,14 +3534,16 @@ export function installRendererBindingProbe(
             scheduleHarnessAvailabilityRetry(hostId);
           }
           publishConnectionStatus();
+          await codexTask;
           return;
         }
       }
       const agentsToInspect = force
         ? state.plugins.map(({ id }) => id)
         : passiveHarnessAvailabilityAgents(state.availability, state.errors);
-      await Promise.all(
-        agentsToInspect.map((agent) =>
+      await Promise.all([
+        codexTask,
+        ...agentsToInspect.map((agent) =>
           observeHarnessAvailability(state, hostId, client, agent, {
             refresh,
             forcedRefresh: refresh && force,
@@ -3434,7 +3551,7 @@ export function installRendererBindingProbe(
             isCurrent: () => generation === state.requestGeneration,
           }),
         ),
-      );
+      ]);
       if (generation !== state.requestGeneration || disposed) return;
       if (retryableHarnessAvailabilityAgents(state.availability, state.errors).length === 0) {
         resetHarnessAvailabilityRetry(hostId);
@@ -3636,6 +3753,7 @@ export function installRendererBindingProbe(
             ...(directoryError instanceof RendererMethodUnavailableError
               ? { directoryUnsupported: true as const }
               : {}),
+            ...(state.codex ? { codex: state.codex } : {}),
             agents: (state.plugins ?? EMPTY_PLUGINS).map((plugin) => ({
               agent: plugin.id,
               plugin: pluginForHost(hostId, plugin.id) ?? plugin,
@@ -3675,6 +3793,22 @@ export function installRendererBindingProbe(
         action,
         ...(confirmedVersion === undefined ? {} : { confirmedVersion }),
       });
+    },
+    async refreshCodex(hostId) {
+      await refreshCodexForHost(hostId, true);
+    },
+    async codexInstallation(hostId, action, confirmedVersion) {
+      const client = isHarnessDirectoryUnsupported(hostId) ? null : modelClientForHost(hostId);
+      if (!client?.codexInstallation)
+        throw new Error("Codex version management is unavailable on this Host");
+      const result = await client.codexInstallation({
+        action,
+        ...(confirmedVersion === undefined ? {} : { confirmedVersion }),
+      });
+      const state = hostHarnessAvailabilityState(hostId);
+      state.codex = codexSnapshotFromStatus(result.status);
+      publishConnectionStatus();
+      return result;
     },
     async getLaunchSettings(hostId, agent) {
       const client = hostId === "local" ? modelClientForHost(hostId) : null;
@@ -4334,16 +4468,42 @@ export function installRendererBindingProbe(
   window.addEventListener("codexhost:draft-workspace", onDraftWorkspace);
   window.addEventListener("codexhost:renderer-adapter-status", onAdapterStatus);
   window.addEventListener("focus", onWindowFocus);
+  const mentionHostIdForEditor = (editor: HTMLElement): string | null => {
+    const composer = composerForElement(editor);
+    const mounted = composer ? mountedByComposer.get(composer) : undefined;
+    if (mounted && threadIdFromComposerModelTarget(mounted.modelTarget)) {
+      return mounted.hostId;
+    }
+    return activeModelHostId(composer ?? undefined);
+  };
   delegationMention = installRendererDelegationMention(document, {
     readSkills: (editor) => skillLibrary.read(editor),
     onClose: () => skillLibrary.close(),
     onOpen: (editor) => {
       skillLibrary.open(editor);
+      if (mentionHostIdForEditor(editor) === "local") void refreshPickerRoles();
       const composer = composerForElement(editor);
       const mounted = composer ? mountedByComposer.get(composer) : undefined;
       if (mounted && controller.get(mounted.composer).agent !== "codex") {
         void refreshCommands(mounted, { keepCurrent: true });
       }
+    },
+    readRoles: (editor) => {
+      if (editor && mentionHostIdForEditor(editor) !== "local") return [];
+      if (cachedPickerRoles.length === 0) return [];
+      return cachedPickerRoles.map((role) => {
+        const plugin = pluginForHost("local", role.harnessId);
+        const avatarUrl = resolveDesktopRoleAvatar(role.avatar);
+        return {
+          slug: role.slug,
+          name: role.name,
+          description: role.description ?? "",
+          harnessId: role.harnessId,
+          harnessLabel: rendererAgentLabel(role.harnessId, plugin),
+          avatar: role.avatar,
+          ...(avatarUrl ? { avatarUrl } : {}),
+        };
+      });
     },
     readTargets: (editor) => {
       const composer = composerForElement(editor);
@@ -4401,6 +4561,7 @@ export function installRendererBindingProbe(
       };
     },
   });
+  delegationMention.syncStyles();
 
   const connectedComposers = (): MountedComposer[] =>
     [...mountedByComposer.values()].filter(
@@ -4640,6 +4801,8 @@ export function installRendererBindingProbe(
       widgets.dispose();
       unbindDesktopExtensions();
       pendingDefaultPreferences.clear();
+      customRoleAvatarUrls.clear();
+      customRoleAvatarInFlight.clear();
       window.removeEventListener(HARNESS_PREFERENCES_UPDATED_EVENT, onPreferencesChanged);
       questions?.dispose();
       usageNotificationDispose();

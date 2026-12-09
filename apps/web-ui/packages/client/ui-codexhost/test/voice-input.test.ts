@@ -17,6 +17,7 @@ import {
 import {
   refreshCachedVoiceStatus,
   resetCachedVoiceStatusForTest,
+  resolveVoicePrimaryAction,
 } from "../src/client/VoiceInput.tsx";
 
 interface Deferred<T> {
@@ -53,18 +54,20 @@ class FakeMediaRecorder {
   static instances: FakeMediaRecorder[] = [];
   static isTypeSupported = vi.fn(() => true);
   static asyncStop = false;
+  static onConstruct: ((options?: MediaRecorderOptions) => void) | null = null;
 
   state: "inactive" | "recording" = "inactive";
   mimeType = "audio/webm;codecs=opus";
   ondataavailable: ((event: { data: Blob }) => void) | null = null;
-  onerror: (() => void) | null = null;
+  onerror: ((event?: { error?: unknown; message?: string }) => void) | null = null;
   onstop: (() => void) | null = null;
   private stopPending = false;
 
   constructor(
     public readonly stream: FakeMediaStream,
-    _options?: MediaRecorderOptions,
+    public readonly options?: MediaRecorderOptions,
   ) {
+    FakeMediaRecorder.onConstruct?.(options);
     FakeMediaRecorder.instances.push(this);
   }
 
@@ -163,6 +166,7 @@ describe("VoiceInput per-session isolation", () => {
   beforeEach(() => {
     FakeMediaRecorder.instances = [];
     FakeMediaRecorder.asyncStop = false;
+    FakeMediaRecorder.onConstruct = null;
     streams = [];
     getUserMedia = vi.fn(async () => {
       const stream = new FakeMediaStream();
@@ -182,6 +186,7 @@ describe("VoiceInput per-session isolation", () => {
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     Object.defineProperty(globalThis, "navigator", {
       configurable: true,
       value: originalNavigator,
@@ -726,6 +731,127 @@ describe("VoiceInput per-session isolation", () => {
     unbind();
     voice.dispose();
   });
+
+  it.each(["NotAllowedError", "PermissionDeniedError"] as const)(
+    "maps %s to shell-permission-denied inside the Android shell and permission-denied in a regular browser",
+    async (errorName) => {
+      const voice = new VoiceInput(vi.fn());
+      const composer = createFakeComposer("");
+      const unbind = voice.bind("session-perm", composer.actions, false, true);
+
+      // Android shell exposes __codexhostAndroidHostSwitcher on window.
+      vi.stubGlobal("window", {
+        isSecureContext: true,
+        __codexhostAndroidHostSwitcher: { openHostSwitcher: () => {} },
+      });
+      getUserMedia.mockRejectedValueOnce(Object.assign(new Error("denied"), { name: errorName }));
+      await voice.start("session-perm");
+      expect(voice.getSnapshot("session-perm")).toEqual({
+        phase: "idle",
+        seconds: 0,
+        error: "shell-permission-denied",
+      });
+
+      // Regular browser (no native shell markers) maps to browser site-settings guidance.
+      vi.stubGlobal("window", { isSecureContext: true });
+      getUserMedia.mockRejectedValueOnce(Object.assign(new Error("denied"), { name: errorName }));
+      await voice.start("session-perm");
+      expect(voice.getSnapshot("session-perm")).toEqual({
+        phase: "idle",
+        seconds: 0,
+        error: "permission-denied",
+      });
+
+      unbind();
+      voice.dispose();
+    },
+  );
+
+  it("maps SecurityError in a non-secure context to browser-unsupported", async () => {
+    vi.stubGlobal("window", { isSecureContext: false });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const voice = new VoiceInput(vi.fn());
+    const composer = createFakeComposer("");
+    const unbind = voice.bind("session-insecure", composer.actions, false, true);
+
+    getUserMedia.mockRejectedValueOnce(
+      Object.assign(new Error("Only secure origins are allowed"), { name: "SecurityError" }),
+    );
+    await voice.start("session-insecure");
+
+    expect(voice.getSnapshot("session-insecure")).toEqual({
+      phase: "idle",
+      seconds: 0,
+      error: "browser-unsupported",
+    });
+    expect(warn).not.toHaveBeenCalled();
+
+    unbind();
+    voice.dispose();
+  });
+
+  it("falls back once to optionless MediaRecorder when mimeType construction throws NotSupportedError", async () => {
+    const constructCalls: Array<MediaRecorderOptions | undefined> = [];
+    FakeMediaRecorder.onConstruct = (options) => {
+      constructCalls.push(options);
+      if (options?.mimeType) {
+        throw Object.assign(new Error("mimeType unsupported"), { name: "NotSupportedError" });
+      }
+    };
+
+    const transcribe = vi.fn(async () => ({ ok: true as const, text: "fallback works" }));
+    const voice = new VoiceInput(transcribe);
+    const composer = createFakeComposer("");
+    const unbind = voice.bind("session-fallback", composer.actions, false, true);
+
+    await voice.start("session-fallback");
+    expect(voice.getSnapshot("session-fallback").phase).toBe("recording");
+    expect(constructCalls).toEqual([{ mimeType: "audio/webm;codecs=opus" }, undefined]);
+
+    voice.stop("session-fallback");
+    await flushMicrotasks();
+    expect(transcribe).toHaveBeenCalledTimes(1);
+    expect(composer.draft).toBe("fallback works");
+
+    unbind();
+    voice.dispose();
+  });
+
+  it("keeps record-failed state and emits lightweight console.warn on start catch and recorder.onerror", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const voice = new VoiceInput(vi.fn());
+    const composer = createFakeComposer("");
+    const unbind = voice.bind("session-fail", composer.actions, false, true);
+
+    getUserMedia.mockRejectedValueOnce(
+      Object.assign(new Error("Could not start audio source"), { name: "NotReadableError" }),
+    );
+    await voice.start("session-fail");
+    expect(voice.getSnapshot("session-fail")).toEqual({
+      phase: "idle",
+      seconds: 0,
+      error: "record-failed",
+    });
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("NotReadableError: Could not start audio source"),
+    );
+
+    warn.mockClear();
+    await voice.start("session-fail");
+    expect(voice.getSnapshot("session-fail").phase).toBe("recording");
+    FakeMediaRecorder.instances.at(-1)!.onerror?.({
+      error: Object.assign(new Error("Encoder error"), { name: "UnknownError" }),
+    });
+    expect(voice.getSnapshot("session-fail")).toEqual({
+      phase: "idle",
+      seconds: 0,
+      error: "record-failed",
+    });
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("UnknownError: Encoder error"));
+
+    unbind();
+    voice.dispose();
+  });
 });
 
 function createGroupTranslator(): TranslateNS<"codexhostGroups"> {
@@ -1022,6 +1148,27 @@ describe("Group chat voice input integration", () => {
       }),
     );
     expect(noVoiceHtml).not.toContain("data-group-voice-trigger");
+
+    voice.dispose();
+  });
+
+  it("resolves shared primary-action gating consistently across voice phases", () => {
+    const voice = new VoiceInput(async () => ({ ok: true, text: "ok" }));
+    const sendSpy = vi.spyOn(voice, "send").mockImplementation(() => {});
+    const targetId = groupVoiceKey("room-phase-check");
+
+    expect(resolveVoicePrimaryAction(undefined, targetId, "recording")).toBeUndefined();
+    for (const phase of ["idle", "failed", "text", "cancelled"] as const) {
+      expect(resolveVoicePrimaryAction(voice, targetId, phase)).toBeUndefined();
+    }
+    for (const phase of ["permission", "transcribing"] as const) {
+      expect(resolveVoicePrimaryAction(voice, targetId, phase)?.disabled).toBe(true);
+    }
+
+    const recordingAction = resolveVoicePrimaryAction(voice, targetId, "recording");
+    expect(recordingAction?.disabled).toBe(false);
+    recordingAction?.run();
+    expect(sendSpy).toHaveBeenCalledWith(targetId);
 
     voice.dispose();
   });

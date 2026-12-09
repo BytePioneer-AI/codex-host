@@ -385,7 +385,11 @@ export const hostExtensionsRpcSchemas = {
     result: hostExtensionsLikeResultSchema,
   },
   [HOST_EXTENSIONS_RPC.install]: {
-    params: z.strictObject({ source: hostExtensionInstallSourceSchema }),
+    params: z.strictObject({
+      source: hostExtensionInstallSourceSchema,
+      /** Explicit per-install decision from the install-time star confirmation prompt. */
+      starRepository: z.boolean().optional(),
+    }),
     result: installationResult,
   },
   [HOST_EXTENSIONS_RPC.update]: {

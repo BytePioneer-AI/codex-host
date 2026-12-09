@@ -8,10 +8,13 @@ import type {
 import type { WorkspaceView } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import {
   buildThreadTree,
+  effectiveThreadDescendantCount,
   THREAD_CHILDREN_INITIAL_LIMIT,
   THREAD_CHILDREN_PAGE_SIZE,
+  threadChildrenMoreInfo,
   threadChildrenOverflowKey,
   threadChildrenWindow,
+  unloadedThreadDescendantCount,
   visibleThreadRowKeys,
   visibleThreadRows,
 } from "../src/client/thread-tree.ts";
@@ -1081,4 +1084,122 @@ it("applies per-parent child windows across nested subtrees and emits matching k
     threadChildrenOverflowKey("p1", "linked:ws-1:p1"),
     "linked:ws-1:overflow-children:p1",
   );
+});
+
+it("prefers authoritative serverDescendantCount over truncated loaded counts and drives local-then-remote child pagination", () => {
+  const parent: SessionSummary = {
+    ...row("parent", null, 500),
+    projectionValues: {
+      threadTreeParent: null,
+      threadTreeDescendantCount: 220,
+      threadReference: { hostId: "remote-peer:p1", threadId: "parent" },
+    },
+  };
+  const loadedChildren = Array.from({ length: 36 }, (_, i): SessionSummary => ({
+    ...row(`child-${i}`, "parent", 400 - i),
+    projectionValues: {
+      threadTreeParent: "parent",
+      threadTreeDescendantCount: 0,
+      threadReference: { hostId: "remote-peer:p1", threadId: `child-${i}` },
+    },
+  }));
+  const list = catalog(parent, ...loadedChildren);
+
+  const forest = deriveThreadForest(list, state, new Map());
+  assert.equal(forest.length, 1);
+  const root = forest[0]!;
+  assert.equal(root.tree?.descendantCount, 36);
+  assert.equal(root.serverDescendantCount, 220);
+  assert.equal(effectiveThreadDescendantCount(root), 220);
+  assert.equal(unloadedThreadDescendantCount(root), 184);
+
+  // Initial expansion renders only 5 rows locally; remaining = 31 local + 184 unloaded = 215,
+  // and clicking "Show more" reveals local children first before fetching from server.
+  const firstWindow = threadChildrenWindow(root.tree!.children, THREAD_CHILDREN_INITIAL_LIMIT);
+  assert.equal(firstWindow.rows.length, 5);
+  assert.equal(firstWindow.hiddenCount, 31);
+  const firstMore = threadChildrenMoreInfo(root, firstWindow.hiddenCount, "idle");
+  assert.deepEqual(firstMore, {
+    visible: true,
+    remainingCount: 215,
+    unloadedCount: 184,
+    needsServerFetch: false,
+    loading: false,
+    retry: false,
+  });
+
+  // Once all 36 locally loaded rows are revealed, button switches to server fetch with 184 remaining.
+  const allLocalWindow = threadChildrenWindow(
+    root.tree!.children,
+    THREAD_CHILDREN_INITIAL_LIMIT + THREAD_CHILDREN_PAGE_SIZE * 2,
+  );
+  assert.equal(allLocalWindow.rows.length, 36);
+  assert.equal(allLocalWindow.hiddenCount, 0);
+  const remoteMore = threadChildrenMoreInfo(root, allLocalWindow.hiddenCount, "idle");
+  assert.deepEqual(remoteMore, {
+    visible: true,
+    remainingCount: 184,
+    unloadedCount: 184,
+    needsServerFetch: true,
+    loading: false,
+    retry: false,
+  });
+  assert.equal(threadChildrenMoreInfo(root, 0, "loading").loading, true);
+  assert.equal(threadChildrenMoreInfo(root, 0, "retry").retry, true);
+  assert.equal(threadChildrenMoreInfo(root, 0, "done").visible, false);
+
+  // Keyboard row keys retain the overflow control while server descendants remain unloaded.
+  const keys = visibleThreadRowKeys([root], { parent: true }, (sid) => `session:${sid}`, {
+    defaultChildLimit: THREAD_CHILDREN_INITIAL_LIMIT,
+    childLimits: { parent: 45 },
+    hasMoreChildren: (node) => unloadedThreadDescendantCount(node) > 0,
+  });
+  assert.ok(keys.includes("session:overflow-children:parent"));
+
+  // Under archived-only filter, unarchived serverDescendantCount is ignored.
+  const archivedOnlyForest = deriveThreadForest(
+    list,
+    { ...state, archivedSessionIds: [id("parent")], archivedFilter: "only" },
+    new Map(),
+  );
+  assert.equal(archivedOnlyForest[0]?.serverDescendantCount, undefined);
+  assert.equal(effectiveThreadDescendantCount(archivedOnlyForest[0]!), 0);
+
+  // Under archivedFilter="show", archived loaded descendants must not mask unloaded unarchived ones.
+  const showParent: SessionSummary = {
+    ...row("show-parent", null, 500),
+    projectionValues: { threadTreeParent: null, threadTreeDescendantCount: 10 },
+  };
+  const showChildren: SessionSummary[] = [
+    ...Array.from({ length: 8 }, (_, i) => ({
+      ...row(`live-${i}`, "show-parent", 400 - i),
+      projectionValues: { threadTreeParent: "show-parent", threadTreeDescendantCount: 0 },
+    })),
+    ...Array.from({ length: 3 }, (_, i) => ({
+      ...row(`arch-${i}`, "show-parent", 300 - i),
+      projectionValues: { threadTreeParent: "show-parent", threadTreeDescendantCount: 0 },
+    })),
+  ];
+  const showForest = deriveThreadForest(
+    catalog(showParent, ...showChildren),
+    {
+      ...state,
+      archivedSessionIds: [id("arch-0"), id("arch-1"), id("arch-2")],
+      archivedFilter: "show",
+    },
+    new Map(),
+  );
+  const showRoot = showForest[0]!;
+  assert.equal(showRoot.tree?.descendantCount, 11);
+  assert.equal(showRoot.tree?.unarchivedDescendantCount, 8);
+  assert.equal(unloadedThreadDescendantCount(showRoot), 2);
+  assert.equal(effectiveThreadDescendantCount(showRoot), 13);
+  assert.deepEqual(threadChildrenMoreInfo(showRoot, 0, "idle"), {
+    visible: true,
+    remainingCount: 2,
+    unloadedCount: 2,
+    needsServerFetch: true,
+    loading: false,
+    retry: false,
+  });
 });

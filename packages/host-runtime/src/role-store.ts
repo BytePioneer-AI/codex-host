@@ -1,18 +1,52 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, watch, type FSWatcher } from "node:fs";
 import { mkdir, open, readdir, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
-import { basename, join, resolve } from "node:path";
+import { basename, join, resolve, sep } from "node:path";
 import lockfile from "proper-lockfile";
 import { parse, stringify } from "yaml";
 import { ZodError } from "zod";
 import {
   agentRoleSchema,
+  customRoleAvatarSchema,
   harnessIdSchema,
   roleSlugSchema,
   type AgentRole,
+  type CustomRoleAvatar,
   type SaveAgentRoleInput,
 } from "@codexhost/shared-contracts";
 import { codexhostDataDirectory } from "./external-clients.js";
+
+const CUSTOM_ROLE_AVATAR_MAX_BYTES = 2 * 1024 * 1024;
+const CUSTOM_ROLE_AVATAR_DIR = "role-avatars";
+
+function detectCustomAvatarMime(bytes: Buffer, filename: string): string | null {
+  const lower = filename.toLowerCase();
+  if (
+    lower.endsWith(".png") &&
+    bytes.length >= 8 &&
+    bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+  ) {
+    return "image/png";
+  }
+  if (
+    (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) &&
+    bytes.length >= 3 &&
+    bytes[0] === 0xff &&
+    bytes[1] === 0xd8 &&
+    bytes[2] === 0xff
+  ) {
+    return "image/jpeg";
+  }
+  if (
+    lower.endsWith(".webp") &&
+    bytes.length >= 12 &&
+    bytes.toString("latin1", 0, 4) === "RIFF" &&
+    bytes.toString("latin1", 8, 12) === "WEBP"
+  ) {
+    return "image/webp";
+  }
+  return null;
+}
 
 interface DefaultRoleTemplate {
   readonly slug: AgentRole["slug"];
@@ -460,6 +494,7 @@ async function atomicWrite(file: string, text: string): Promise<void> {
 
 export class RoleStore {
   readonly #directory: string;
+  readonly #avatarsDirectory: string;
   #initialization: Promise<void> | undefined;
 
   constructor(
@@ -470,7 +505,9 @@ export class RoleStore {
       diagnose?: (message: string) => void;
     } = {},
   ) {
-    this.#directory = join(options.codexhostHome ?? codexhostDataDirectory(process.env), "roles");
+    const home = options.codexhostHome ?? codexhostDataDirectory(process.env);
+    this.#directory = join(home, "roles");
+    this.#avatarsDirectory = join(home, CUSTOM_ROLE_AVATAR_DIR);
   }
 
   get directory(): string {
@@ -767,5 +804,36 @@ export class RoleStore {
         throw error;
       },
     );
+  }
+
+  /**
+   * Read a validated `custom:<filename>` Role avatar from `<codexhost-data-dir>/role-avatars/`
+   * as an image `data:` URL, returning null when missing, oversized, or failing magic-byte checks.
+   */
+  async readCustomAvatarDataUrl(avatar: CustomRoleAvatar): Promise<string | null> {
+    const parsed = customRoleAvatarSchema.safeParse(avatar);
+    if (!parsed.success) return null;
+    const filename = parsed.data.slice("custom:".length);
+    const root = resolve(this.#avatarsDirectory);
+    const filePath = resolve(root, filename);
+    if (!filePath.startsWith(`${root}${sep}`)) return null;
+    try {
+      const handle = await open(filePath, "r");
+      try {
+        const info = await handle.stat();
+        if (!info.isFile() || info.size <= 0 || info.size > CUSTOM_ROLE_AVATAR_MAX_BYTES) {
+          return null;
+        }
+        const bytes = await handle.readFile();
+        if (bytes.length === 0 || bytes.length > CUSTOM_ROLE_AVATAR_MAX_BYTES) return null;
+        const mime = detectCustomAvatarMime(bytes, filename);
+        if (!mime) return null;
+        return `data:${mime};base64,${bytes.toString("base64")}`;
+      } finally {
+        await handle.close();
+      }
+    } catch {
+      return null;
+    }
   }
 }

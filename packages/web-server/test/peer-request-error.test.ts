@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { createServer, type Server } from "node:http";
 import { describe, it } from "node:test";
 import { PeerHostClient } from "../src/peer-host-client.ts";
-import { peerRequestFailureMessage } from "../src/peer-request-error.ts";
+import { peerRequestError, peerRequestFailureMessage } from "../src/peer-request-error.ts";
 import { RpcError } from "../src/transport.ts";
 
 const FALLBACK = "Remote peer manifest unavailable";
@@ -83,6 +83,29 @@ describe("peerRequestFailureMessage", () => {
   it("surfaces EPERM as a recognized cause code", () => {
     const error = Object.assign(new Error("operation not permitted"), { code: "EPERM" });
     assert.equal(peerRequestFailureMessage(error, FALLBACK), `${FALLBACK} (EPERM)`);
+  });
+});
+
+describe("peerRequestError", () => {
+  it("appends recognized causeCode to remote/request-failed messages without leaking raw error text", () => {
+    const reset = peerRequestError(
+      Object.assign(new Error("socket hang up secret-token"), { code: "ECONNRESET" }),
+    );
+    assert.equal(reset.code, "remote/request-failed");
+    assert.equal(reset.message, "Remote peer request failed (ECONNRESET)");
+    assert.deepEqual(reset.details, { errorType: "Error", causeCode: "ECONNRESET" });
+
+    const unknown = peerRequestError(new Error("internal path /secret/token"));
+    assert.equal(unknown.code, "remote/request-failed");
+    assert.equal(unknown.message, "Remote peer request failed");
+    assert.deepEqual(unknown.details, { errorType: "Error" });
+
+    const timeout = peerRequestError(
+      Object.assign(new Error("Proxy CONNECT timed out"), { code: "ETIMEDOUT" }),
+    );
+    assert.equal(timeout.code, "remote/timeout");
+    assert.equal(timeout.message, "Remote peer request timed out");
+    assert.deepEqual(timeout.details, { errorType: "Error", causeCode: "ETIMEDOUT" });
   });
 });
 

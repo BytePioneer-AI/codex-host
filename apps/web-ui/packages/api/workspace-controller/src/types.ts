@@ -208,6 +208,17 @@ export interface WorkspaceMoveToSectionValue {
 
 export type WorkspaceMoveSessionToSectionValue = WorkspaceMoveToSectionValue;
 
+/**
+ * Remember the section an unsent blank draft joins once its first prompt starts
+ * the Thread. `null` clears an earlier target so a reused blank starts unsectioned.
+ */
+export interface WorkspaceSetDraftSectionRequest {
+  readonly sessionId: SessionId;
+  readonly sectionId: string | null;
+}
+
+export type WorkspaceSetDraftSectionValue = WorkspaceMoveToSectionValue;
+
 /** Native section appearance supplied by Codex Desktop / official app-server. */
 export interface WorkspaceThreadSectionAppearance {
   readonly icon: string | null;

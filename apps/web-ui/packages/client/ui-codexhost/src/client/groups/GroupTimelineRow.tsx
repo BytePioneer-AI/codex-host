@@ -1,7 +1,9 @@
 /** Memoized historical message rows for GroupTimeline so live updates and new messages never re-render unchanged history. */
 import {
   memo,
+  useCallback,
   useMemo,
+  useRef,
   type CSSProperties,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
@@ -13,9 +15,19 @@ import {
   type GroupAttachment,
   type GroupMember,
   type GroupMessage,
+  type ResponseAnnotation,
 } from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
-import { Tooltip, type MarkdownLabels } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  clampMultiClickSelection,
+  isInsideAnnotationMark,
+  ResponseAnnotationChip,
+  selectionAnswerClassName,
+  Tooltip,
+  type MarkdownLabels,
+  type MarkdownResponseAnnotations,
+  type ResponseAnnotationLabels,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
 import {
   formatAttachmentBytes,
@@ -24,6 +36,7 @@ import {
   isDirectGroupAttachmentId,
   isGroupAttachmentsEnabled,
 } from "./api.ts";
+import type { GroupComposerDraftStore } from "./composer-drafts.ts";
 import { MemberAvatar } from "./GroupAvatarStack.tsx";
 import { formatMessageClock } from "./derive.ts";
 import type { GroupPreviewImageState } from "./GroupLinkMenu.tsx";
@@ -35,6 +48,12 @@ import {
   type GroupOpenFileOptions,
 } from "./GroupMessageMarkdown.tsx";
 import { formatWorkDuration } from "./live-activity.ts";
+import {
+  EMPTY_GROUP_ANNOTATIONS,
+  groupAnswerKey,
+  GroupResponseAnnotationMarks,
+  parseGroupAnnotatedContent,
+} from "./response-annotations.tsx";
 import css from "./GroupChatPage.module.css";
 
 export interface GroupTimelineMemberVisual {
@@ -90,6 +109,9 @@ export interface GroupTimelineRowProps {
   readonly canOpenFiles: boolean;
   readonly effectiveHideLocalFileActions: boolean;
   readonly mdLabels: MarkdownLabels;
+  readonly annotationLabels: ResponseAnnotationLabels;
+  readonly draftStore?: GroupComposerDraftStore | undefined;
+  readonly replyAnnotations?: readonly ResponseAnnotation[] | undefined;
   readonly imageLabels: {
     readonly open: string;
     readonly loading: string;
@@ -130,6 +152,9 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
   canOpenFiles,
   effectiveHideLocalFileActions,
   mdLabels,
+  annotationLabels,
+  draftStore,
+  replyAnnotations = EMPTY_GROUP_ANNOTATIONS,
   imageLabels,
   expandCodeLabel,
   collapseCodeLabel,
@@ -143,10 +168,30 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
   onImageLoad,
   t,
 }: GroupTimelineRowProps): ReactNode {
-  const userSegments = useMemo(
-    () => (msg.senderType === "user" ? splitGroupMentionSegments(msg.content) : null),
+  const answerRef = useRef<HTMLDivElement>(null);
+  const userParsed = useMemo(
+    () => (msg.senderType === "user" ? parseGroupAnnotatedContent(msg.content) : null),
     [msg.senderType, msg.content],
   );
+  const userSegments = useMemo(
+    () => (userParsed !== null ? splitGroupMentionSegments(userParsed.body) : null),
+    [userParsed],
+  );
+  const replyCitations = useMemo<MarkdownResponseAnnotations | undefined>(
+    () =>
+      replyAnnotations.length === 0
+        ? undefined
+        : {
+            labels: annotationLabels,
+            resolve: (index) => replyAnnotations[index - 1],
+          },
+    [annotationLabels, replyAnnotations],
+  );
+  const onAnswerClick = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
+    if (event.detail >= 2 && answerRef.current !== null) {
+      clampMultiClickSelection(answerRef.current, isInsideAnnotationMark);
+    }
+  }, []);
   const avatarMember = useMemo(
     () =>
       memberVisual ?? {
@@ -184,6 +229,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
 
   if (msg.senderType === "user") {
     const segments = userSegments ?? [];
+    const userAnnotations = userParsed?.annotations ?? EMPTY_GROUP_ANNOTATIONS;
     const msgAttachments = msg.attachments ?? [];
     const imageAttachments = msgAttachments.filter(
       (item): item is GroupAttachment => item.kind === "image",
@@ -191,7 +237,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
     const fileAttachments = msgAttachments.filter(
       (item): item is GroupAttachment => item.kind === "file",
     );
-    const hasText = msg.content.trim().length > 0;
+    const hasText = (userParsed?.body.trim().length ?? 0) > 0;
     const attachmentDownloadUrl = (item: GroupAttachment): string | undefined =>
       isGroupAttachmentsEnabled() &&
       isDirectGroupAttachmentId(item.attachmentId) &&
@@ -260,6 +306,18 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
     };
     return (
       <div className={css.userRow} data-group-msg-seq={msg.seq}>
+        {userAnnotations.length > 0 && (
+          <div className={css.annotationRow} data-message-annotations="">
+            {userAnnotations.map((annotation, index) => (
+              <ResponseAnnotationChip
+                key={`${String(index)}:${annotation.text}`}
+                index={index + 1}
+                annotation={annotation}
+                labels={annotationLabels}
+              />
+            ))}
+          </div>
+        )}
         {imageAttachments.length > 0 && (
           <div className={css.msgImageGrid}>
             {imageAttachments.map((item) => {
@@ -337,6 +395,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
   const displayName = memberVisual?.displayName ?? msg.senderName ?? "Agent";
   const harnessId = memberVisual?.harnessId ?? "codex";
   const accent = memberVisual?.accent ?? fallbackAccent;
+  const answerKey = groupAnswerKey(msg.seq);
 
   return (
     <article
@@ -383,7 +442,14 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
           )}
         </div>
         {replyQuoteNode}
-        <div className={css.agentBody}>
+        <div
+          ref={answerRef}
+          className={clsx(css.agentBody, selectionAnswerClassName)}
+          data-selection-answer={answerKey}
+          data-selection-from={displayName}
+          data-selection-seq={String(msg.seq)}
+          onClick={onAnswerClick}
+        >
           <AgentMessageMarkdown
             content={msg.content}
             defaultCwd={defaultCwd}
@@ -396,12 +462,22 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
             hideLocalFileActions={effectiveHideLocalFileActions}
             mdLabels={mdLabels}
             imageLabels={imageLabels}
+            responseAnnotations={replyCitations}
             expandCodeLabel={expandCodeLabel}
             collapseCodeLabel={collapseCodeLabel}
             onOpenExternalLink={onOpenExternalLink}
             onOpenFileLink={onOpenFileLink}
             onOpenContextMenu={onOpenContextMenu}
           />
+          {draftStore !== undefined && (
+            <GroupResponseAnnotationMarks
+              answer={answerRef}
+              roomId={msg.roomId}
+              answerKey={answerKey}
+              draftStore={draftStore}
+              labels={annotationLabels}
+            />
+          )}
         </div>
         <div className={css.agentFooter}>
           <Tooltip label={t("timeline.reply").replace(/^↩\s*/u, "")} side="bottom" portal>

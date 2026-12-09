@@ -3,7 +3,7 @@ import type { KeyboardEvent } from "react";
 /** Only real, visible navigation rows; exit-animation clones and collapsed subtrees are skipped without forcing layout. */
 function rowsIn(tree: HTMLElement): HTMLElement[] {
   return [...tree.querySelectorAll<HTMLElement>("[data-row-key]")].filter(
-    (row) => !row.closest("[hidden], [inert]"),
+    (row) => !row.closest("[hidden], [inert]") && !row.matches(":disabled"),
   );
 }
 

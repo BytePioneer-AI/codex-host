@@ -3,7 +3,9 @@ import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
   HARNESS_PLUGIN_API_VERSION,
+  catalogModelForRef,
   harnessModelRefKey,
+  isKnownHarnessDefaultModel,
   sameHarnessModelRef,
   harnessPluginManifestSchema,
   isHarnessPluginInScope,
@@ -21,6 +23,8 @@ export type HarnessManifest = Pick<
 export interface ModelGroup {
   id: string;
   name: string;
+  defaultModelId?: string;
+  defaultModelLabel?: string;
   models: Array<{
     id: string;
     name: string;
@@ -107,17 +111,29 @@ export function groupOf(
 ): ModelGroup {
   const { catalog } = inspection;
   const options = new Map(catalog.thinkingOptions.map((option) => [option.id, option]));
+  const unobservedOptions =
+    catalog.thinkingOptionsScope === "activeModel" ? [...options.keys()] : [];
   const refs = catalog.models.map(({ ref }) => ref);
+  const defaultRef = catalog.defaultModel;
+  const knownDefaultModelId =
+    defaultRef && isKnownHarnessDefaultModel(id, defaultRef.id)
+      ? harnessModelRefKey(defaultRef)
+      : undefined;
+  const knownDefaultModelLabel =
+    knownDefaultModelId !== undefined && defaultRef !== undefined
+      ? (catalogModelForRef(catalog, defaultRef)?.label ?? defaultRef.id)
+      : undefined;
   return {
     id,
     name,
+    ...(knownDefaultModelId !== undefined ? { defaultModelId: knownDefaultModelId } : {}),
+    ...(knownDefaultModelLabel !== undefined ? { defaultModelLabel: knownDefaultModelLabel } : {}),
     models: catalog.models.map((model) => {
       const ultrafastModel =
         model.ref.serviceTier === undefined
           ? refs.find((ref) => sameHarnessModelRef(ref, { ...model.ref, serviceTier: "ultrafast" }))
           : undefined;
-      const supported =
-        model.supportedThinkingOptionIds ?? catalog.thinkingOptions.map((option) => option.id);
+      const supported = model.supportedThinkingOptionIds ?? unobservedOptions;
       const efforts = supported.flatMap((optionId) => {
         const option = options.get(optionId);
         return option === undefined ? [] : [{ id: option.id, name: option.label }];

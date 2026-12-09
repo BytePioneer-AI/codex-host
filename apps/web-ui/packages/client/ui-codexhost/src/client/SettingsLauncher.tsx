@@ -17,13 +17,14 @@ import {
   useDismissOnOutsidePointer,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { checkHostUpdate, opsStripApi } from "./api.ts";
+import {
+  CLI_INSTALLATION_CACHE_TTL_MS,
+  sharedCliInstallationCache,
+  summarizeCachedCliUpdates,
+} from "./cli-installation-cache.ts";
 import { preloadHostSettings } from "./HostSettingsSection.tsx";
 import { opsPreferencesStore, setCliUpdatesMuted } from "./ops-preferences-store.ts";
-import {
-  summarizeCliUpdates,
-  type HarnessCliCheckInput,
-  type OpsCliUpdate,
-} from "./ops-strip-model.ts";
+import type { OpsCliUpdate } from "./ops-strip-model.ts";
 import { RoleHarnessIcon } from "./roles/RoleHarnessIcon.tsx";
 import { setSettingsOpen } from "./settings-open-store.ts";
 import { setHostUpdateAvailable } from "./update-badge-store.ts";
@@ -36,8 +37,7 @@ export interface SettingsLauncherFace {
 
 const UPDATE_REFRESH_INTERVAL_MS = 15 * 60_000;
 const CLI_INITIAL_FETCH_DELAY_MS = 4_000;
-const CLI_REFRESH_INTERVAL_MS = 12 * 60_000;
-const CLI_SETTINGS_CLOSE_COOLDOWN_MS = 60_000;
+const CLI_REFRESH_INTERVAL_MS = CLI_INSTALLATION_CACHE_TTL_MS;
 const CLI_CHECK_CONCURRENCY = 1;
 const CLI_RPC_TIMEOUT_MS = 12_000;
 const MEASURE_STYLE: CSSProperties = { visibility: "hidden", left: 0, top: 0 };
@@ -90,26 +90,81 @@ async function mapSettledBounded<T, R>(
   return results.filter((entry): entry is PromiseSettledResult<R> => entry !== undefined);
 }
 
-async function fetchCliUpdates(signal: AbortSignal): Promise<OpsCliUpdate[]> {
+async function fetchCliUpdates(
+  signal: AbortSignal,
+  options?: { readonly force?: boolean },
+): Promise<OpsCliUpdate[]> {
+  const force = options?.force === true;
   const { plugins } = await runWithTimeout(signal, CLI_RPC_TIMEOUT_MS, (timeoutSignal) =>
     opsStripApi.listHarnessPlugins(timeoutSignal),
   );
   const sessionPlugins = plugins.filter((plugin) => plugin.kind !== "usage");
-  if (signal.aborted || sessionPlugins.length === 0) return [];
-  const checked = await mapSettledBounded(
-    sessionPlugins,
-    CLI_CHECK_CONCURRENCY,
-    signal,
-    async (plugin): Promise<HarnessCliCheckInput> => {
-      const state = await runWithTimeout(signal, CLI_RPC_TIMEOUT_MS, (timeoutSignal) =>
-        opsStripApi.checkHarnessInstallation(plugin.id, timeoutSignal),
-      );
-      return { plugin, state };
-    },
-  );
-  const inputs = checked.flatMap((entry) => (entry.status === "fulfilled" ? [entry.value] : []));
-  if (inputs.length === 0) throw new Error("All harness installation checks failed");
-  return summarizeCliUpdates(inputs);
+  if (signal.aborted) return summarizeCachedCliUpdates(sharedCliInstallationCache);
+
+  let succeededCount = 0;
+  if (sessionPlugins.length > 0) {
+    const checked = await mapSettledBounded(
+      sessionPlugins,
+      CLI_CHECK_CONCURRENCY,
+      signal,
+      async (plugin): Promise<void> => {
+        if (!force) {
+          const cached = sharedCliInstallationCache.getHarness(plugin.id);
+          if (cached) {
+            if (!cached.pluginName) {
+              sharedCliInstallationCache.setHarness(plugin.id, cached.state, {
+                checkedAt: cached.checkedAt,
+                pluginName: plugin.name,
+                silent: true,
+              });
+            }
+            return;
+          }
+        }
+        const state = await runWithTimeout(signal, CLI_RPC_TIMEOUT_MS, (timeoutSignal) =>
+          opsStripApi.checkHarnessInstallation(plugin.id, timeoutSignal),
+        );
+        if (signal.aborted) return;
+        sharedCliInstallationCache.setHarness(plugin.id, state, {
+          pluginName: plugin.name,
+          silent: true,
+        });
+      },
+    );
+    succeededCount += checked.filter((entry) => entry.status === "fulfilled").length;
+  }
+
+  if (!signal.aborted) {
+    const cachedCodex = !force ? sharedCliInstallationCache.getCodex() : undefined;
+    if (cachedCodex) {
+      succeededCount += 1;
+    } else {
+      try {
+        const codexState = await runWithTimeout(signal, CLI_RPC_TIMEOUT_MS, (timeoutSignal) =>
+          opsStripApi.checkCodexInstallation(timeoutSignal),
+        );
+        if (!signal.aborted) {
+          sharedCliInstallationCache.setCodex(codexState, { silent: true });
+          succeededCount += 1;
+        }
+      } catch {
+        // Older Hosts or unsupported environments may lack codexhost/codex/installation.
+      }
+    }
+  }
+
+  if (signal.aborted) return summarizeCachedCliUpdates(sharedCliInstallationCache);
+  if (sessionPlugins.length > 0 && succeededCount === 0) {
+    throw new Error("All harness installation checks failed");
+  }
+  const activeIds = new Set(sessionPlugins.map((plugin) => plugin.id));
+  for (const cachedId of sharedCliInstallationCache.listHarnesses().keys()) {
+    if (!activeIds.has(cachedId)) {
+      sharedCliInstallationCache.invalidateHarness(cachedId);
+    }
+  }
+  sharedCliInstallationCache.notify();
+  return summarizeCachedCliUpdates(sharedCliInstallationCache);
 }
 
 export function SettingsLauncher({
@@ -129,15 +184,24 @@ export function SettingsLauncher({
   );
   const [updateAvailable, setUpdateAvailable] = useState(false);
   const [readyVersion, setReadyVersion] = useState<string | null>(null);
-  const [cliUpdates, setCliUpdates] = useState<readonly OpsCliUpdate[]>([]);
+  const [cliUpdates, setCliUpdates] = useState<readonly OpsCliUpdate[]>(() =>
+    summarizeCachedCliUpdates(sharedCliInstallationCache),
+  );
   const [cliPopoverOpen, setCliPopoverOpen] = useState(false);
 
   const cliAnchorRef = useRef<HTMLButtonElement | null>(null);
   const cliPopoverRef = useRef<HTMLDivElement | null>(null);
   const cliControllerRef = useRef<AbortController | null>(null);
   const cliLastFetchedAtRef = useRef(0);
-  const forceCliRefreshOnCloseRef = useRef(false);
   const prevSettingsOpenRef = useRef(settingsOpen);
+
+  useEffect(() => {
+    const syncFromCache = (): void => {
+      setCliUpdates(summarizeCachedCliUpdates(sharedCliInstallationCache));
+    };
+    syncFromCache();
+    return sharedCliInstallationCache.subscribe(syncFromCache);
+  }, []);
 
   useEffect(() => {
     setSettingsOpen(settingsOpen);
@@ -193,12 +257,12 @@ export function SettingsLauncher({
     };
   }, [connected, settingsOpen]);
 
-  const refreshCliUpdates = useCallback(() => {
+  const refreshCliUpdates = useCallback((force = false) => {
     if (opsPreferencesStore.getSnapshot().cliUpdatesMuted) return;
     cliControllerRef.current?.abort();
     const controller = new AbortController();
     cliControllerRef.current = controller;
-    void fetchCliUpdates(controller.signal)
+    void fetchCliUpdates(controller.signal, { force })
       .then((next) => {
         if (controller.signal.aborted) return;
         cliLastFetchedAtRef.current = Date.now();
@@ -219,16 +283,16 @@ export function SettingsLauncher({
     }
     const initialTimer = window.setTimeout(() => {
       if (document.visibilityState === "hidden") return;
-      refreshCliUpdates();
+      refreshCliUpdates(false);
     }, CLI_INITIAL_FETCH_DELAY_MS);
     const pollTimer = window.setInterval(() => {
       if (document.visibilityState === "hidden") return;
-      refreshCliUpdates();
+      refreshCliUpdates(true);
     }, CLI_REFRESH_INTERVAL_MS);
     const onVisibilityChange = (): void => {
       if (document.visibilityState !== "visible") return;
       if (Date.now() - cliLastFetchedAtRef.current >= CLI_REFRESH_INTERVAL_MS) {
-        refreshCliUpdates();
+        refreshCliUpdates(true);
       }
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
@@ -251,14 +315,10 @@ export function SettingsLauncher({
       !prefs.cliUpdatesMuted &&
       document.visibilityState === "visible"
     ) {
-      const force = forceCliRefreshOnCloseRef.current;
-      forceCliRefreshOnCloseRef.current = false;
-      if (
-        force ||
-        cliLastFetchedAtRef.current === 0 ||
-        Date.now() - cliLastFetchedAtRef.current >= CLI_SETTINGS_CLOSE_COOLDOWN_MS
-      ) {
-        refreshCliUpdates();
+      if (cliLastFetchedAtRef.current === 0) {
+        refreshCliUpdates(false);
+      } else if (Date.now() - cliLastFetchedAtRef.current >= CLI_REFRESH_INTERVAL_MS) {
+        refreshCliUpdates(true);
       }
     }
   }, [connected, prefs.cliUpdatesMuted, refreshCliUpdates, settingsOpen]);
@@ -391,7 +451,6 @@ export function SettingsLauncher({
                   className={css.cliPrimaryAction}
                   data-cli-updates-open=""
                   onClick={() => {
-                    forceCliRefreshOnCloseRef.current = true;
                     setCliPopoverOpen(false);
                     openSection("codexhost-connections");
                   }}

@@ -6,6 +6,7 @@ import {
   ROLES_LIST_METHOD,
   ROLES_SAVE_METHOD,
   decodeHarnessPluginRoute,
+  encodeHarnessPluginRoute,
   harnessIdSchema,
   harnessThinkingOptionIdSchema,
   hostThreadIdSchema,
@@ -505,6 +506,51 @@ it("resolves ~fast/~ultrafast Role models and drops Role model/thinking when ove
   );
   expect(nativeModelRef).toMatchObject({ model: { id: "gpt-5.4", serviceTier: "priority" } });
   expect(nativeModelRef).not.toHaveProperty("config");
+
+  // Explicit thinkingOptionId: null clears the Role's incompatible default without dropping roleSlug/model.
+  const clearedExternal = roleThreadParams(
+    {
+      id: 7,
+      method: "thread/start",
+      params: {
+        roleSlug: baseRole.slug,
+        model: encodeHarnessPluginRoute({ harnessId: "pi", model: { id: "orchestrator-neon" } }),
+        thinkingOptionId: null,
+      },
+    },
+    {
+      roleSlug: baseRole.slug,
+      model: encodeHarnessPluginRoute({ harnessId: "pi", model: { id: "orchestrator-neon" } }),
+      thinkingOptionId: null,
+    },
+    baseRole,
+  );
+  expect(clearedExternal).not.toHaveProperty("thinkingOptionId");
+  expect(decodeHarnessPluginRoute(clearedExternal.model)).toEqual({
+    harnessId: "pi",
+    model: { id: "orchestrator-neon" },
+  });
+
+  const clearedCodex = roleThreadParams(
+    {
+      id: 8,
+      method: "thread/start",
+      params: {
+        roleSlug: baseRole.slug,
+        model: { id: "o1-mini" },
+        thinkingOptionId: null,
+      },
+    },
+    {
+      roleSlug: baseRole.slug,
+      model: { id: "o1-mini" },
+      thinkingOptionId: null,
+    },
+    { ...baseRole, harnessId: harnessIdSchema.parse("codex"), model: "gpt-5.4" },
+  );
+  expect(clearedCodex).toMatchObject({ roleSlug: baseRole.slug, model: { id: "o1-mini" } });
+  expect(clearedCodex).not.toHaveProperty("thinkingOptionId");
+  expect(clearedCodex).not.toHaveProperty("config");
 });
 
 it("seeds default Roles with the preferred lastHarness when available, falling back to the first ready adapter", async () => {

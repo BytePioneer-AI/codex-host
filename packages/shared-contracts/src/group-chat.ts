@@ -147,6 +147,12 @@ export const groupProjectlessWorkspaceSchema = z.object({
   outputDirectory: nonblankString,
 });
 
+export const groupPendingWakeSchema = z.object({
+  memberId: groupMemberIdSchema,
+  triggerSeq: positiveInteger.optional(),
+  hop: nonnegativeInteger,
+});
+
 export const groupRoomRemoteHostSchema = z.object({
   hostId: nonblankString,
   displayName: nonblankString,
@@ -189,6 +195,7 @@ const groupRoomObjectSchema = z
     createdAt: timestamp,
     updatedAt: timestamp,
     members: z.array(groupMemberSchema),
+    pendingWakes: z.array(groupPendingWakeSchema).optional(),
     remote: groupRoomRemoteHostSchema.optional(),
   })
   .superRefine(({ members, unmentionedPolicy, unmentionedMemberId }, context) => {
@@ -247,6 +254,7 @@ export const groupMessageSchema = z.object({
   senderThreadId: hostThreadIdSchema.optional(),
   sourceTurnId: nonblankString.optional(),
   replyToSeq: positiveInteger.optional(),
+  triggerSeq: positiveInteger.optional(),
   content: z.string(),
   attachments: z.array(groupAttachmentSchema).max(12).optional(),
   mentionedMemberIds: z.array(groupMemberIdSchema),
@@ -280,6 +288,7 @@ export const GROUPS_GET_METHOD = "codexhost/groups/get";
 export const GROUPS_CREATE_METHOD = "codexhost/groups/create";
 export const GROUPS_UPDATE_METHOD = "codexhost/groups/update";
 export const GROUPS_STOP_METHOD = "codexhost/groups/stop";
+export const GROUPS_CANCEL_WAKE_METHOD = "codexhost/groups/wake/cancel";
 export const GROUPS_DELETE_METHOD = "codexhost/groups/delete";
 export const GROUPS_ADD_MEMBER_METHOD = "codexhost/groups/member/add";
 export const GROUPS_UPDATE_MEMBER_METHOD = "codexhost/groups/member/update";
@@ -362,6 +371,15 @@ export const groupsUpdateParamsSchema = z
 export const groupsUpdateResultSchema = groupsCreateResultSchema;
 export const groupsStopParamsSchema = z.strictObject(roomIdentity);
 export const groupsStopResultSchema = z.object({
+  room: groupRoomSchema,
+  clearedPendingMemberIds: z.array(groupMemberIdSchema),
+});
+export const groupsCancelWakeParamsSchema = z.strictObject({
+  ...roomIdentity,
+  memberId: groupMemberIdSchema.optional(),
+  memberIds: z.array(groupMemberIdSchema).max(200).optional(),
+});
+export const groupsCancelWakeResultSchema = z.object({
   room: groupRoomSchema,
   clearedPendingMemberIds: z.array(groupMemberIdSchema),
 });
@@ -584,6 +602,7 @@ export type GroupMemberHandle = z.infer<typeof groupMemberHandleSchema>;
 export type GroupUnmentionedPolicy = z.infer<typeof groupUnmentionedPolicySchema>;
 export type GroupMemberStatus = z.infer<typeof groupMemberStatusSchema>;
 export type GroupMember = z.infer<typeof groupMemberSchema>;
+export type GroupPendingWake = z.infer<typeof groupPendingWakeSchema>;
 export type GroupProjectlessWorkspace = z.infer<typeof groupProjectlessWorkspaceSchema>;
 export type GroupRoomRemoteHost = z.infer<typeof groupRoomRemoteHostSchema>;
 export type GroupRoom = z.infer<typeof groupRoomSchema>;
@@ -641,6 +660,8 @@ export type GroupsUpdateParams = z.infer<typeof groupsUpdateParamsSchema>;
 export type GroupsUpdateResult = z.infer<typeof groupsUpdateResultSchema>;
 export type GroupsStopParams = z.infer<typeof groupsStopParamsSchema>;
 export type GroupsStopResult = z.infer<typeof groupsStopResultSchema>;
+export type GroupsCancelWakeParams = z.infer<typeof groupsCancelWakeParamsSchema>;
+export type GroupsCancelWakeResult = z.infer<typeof groupsCancelWakeResultSchema>;
 export type GroupsDeleteParams = z.infer<typeof groupsDeleteParamsSchema>;
 export type GroupsDeleteResult = z.infer<typeof groupsDeleteResultSchema>;
 export type GroupsAddMemberParams = z.infer<typeof groupsAddMemberParamsSchema>;

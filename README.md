@@ -49,12 +49,12 @@
 
 <table>
 <tr>
-<td width="160" align="center"><a href="https://vibeapi.cc/sign-up?aff=AOYp"><img src="docs/imgs/sponsors/vibeapi.jpg" alt="VibeAPI" width="145" /></a></td>
-<td>Thanks to <b>VibeAPI</b> for sponsoring CodexHost! Built for developers and teams, VibeAPI provides unified access to Codex, Claude, and leading AI models with a traceable self-managed account pool, 99.9% SLA, 95%+ cache hit rate, 24/7 human support, and enterprise invoicing. <a href="https://vibeapi.cc/sign-up?aff=AOYp">Learn more about VibeAPI →</a></td>
+<td width="160" align="center"><a href="https://ext-stats.chost.dev/go/vibeapi?src=en"><img src="docs/imgs/sponsors/vibeapi.jpg" alt="VibeAPI" width="145" /></a></td>
+<td>Thanks to <b>VibeAPI</b> for sponsoring CodexHost! Built for developers and teams, VibeAPI provides unified access to Codex, Claude, and leading AI models with a traceable self-managed account pool, 99.9% SLA, 95%+ cache hit rate, 24/7 human support, and enterprise invoicing. <a href="https://ext-stats.chost.dev/go/vibeapi?src=en">Learn more about VibeAPI →</a></td>
 </tr>
 <tr>
-<td width="160" align="center"><a href="https://mtnapi.com/r/chosde"><img src="docs/imgs/sponsors/mtnapi.png" alt="Mountains API" width="145" /></a></td>
-<td>Thanks to <b>Mountains API</b> for sponsoring CodexHost! Try Mountains API to access ChatGPT models at lower prices. Check in daily to earn credits, and look out for occasional top-up deals. Sign up now and submit a support ticket to claim 1.00 in API credit! <a href="https://mtnapi.com/r/chosde">Sign up for Mountains API →</a></td>
+<td width="160" align="center"><a href="https://ext-stats.chost.dev/go/mtnapi?src=en"><img src="docs/imgs/sponsors/mtnapi.png" alt="Mountains API" width="145" /></a></td>
+<td>Thanks to <b>Mountains API</b> for sponsoring CodexHost! Try Mountains API to access ChatGPT models at lower prices. Check in daily to earn credits, and look out for occasional top-up deals. Sign up now and submit a support ticket to claim 1.00 in API credit! <a href="https://ext-stats.chost.dev/go/mtnapi?src=en">Sign up for Mountains API →</a></td>
 </tr>
 </table>
 
@@ -509,6 +509,14 @@ Thanks to the [LINUX DO](https://linux.do/) community, [Paseo](https://github.co
     <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=bytepioneer-ai/codex-host&type=date&legend=top-left" />
   </picture>
 </a>
+
+## Code Signing Policy
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- **Team roles**: Repository maintainers of [`BytePioneer-AI/codex-host`](https://github.com/BytePioneer-AI/codex-host) act as committers and reviewers; release signing requests in SignPath require manual approval by the project maintainer (`BytePioneer-AI`).
+- **Scope & build integrity**: Windows executables built from this repository and the Windows Inno Setup installers are signed exclusively on GitHub-hosted Actions runners from public repository builds—never on local developer machines.
+- **Privacy**: CodexHost is local-first and does not collect telemetry or transfer user data to third-party servers. See [Privacy Policy](docs/PRIVACY.md).
 
 ## License
 

@@ -224,6 +224,17 @@ describe("Group Chat contracts", () => {
       { room: { ...room, relayPaused: true }, clearedPendingMemberIds: [memberId] },
     ],
     [
+      "wake/cancel",
+      contracts.GROUPS_CANCEL_WAKE_METHOD,
+      contracts.groupsCancelWakeParamsSchema,
+      { roomId, memberId, memberIds: [memberId] },
+      contracts.groupsCancelWakeResultSchema,
+      {
+        room: { ...room, pendingWakes: [{ memberId, triggerSeq: 2, hop: 0 }] },
+        clearedPendingMemberIds: [memberId],
+      },
+    ],
+    [
       "delete",
       contracts.GROUPS_DELETE_METHOD,
       contracts.groupsDeleteParamsSchema,

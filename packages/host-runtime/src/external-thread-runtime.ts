@@ -25,6 +25,7 @@ import {
 } from "@codexhost/protocol-core";
 import { HarnessOutputChannel } from "@codexhost/harness-adapter";
 import {
+  catalogModelForRef,
   hostTurnIdSchema,
   sameHarnessModelRef,
   type HarnessId,
@@ -1519,14 +1520,19 @@ export class ExternalThreadRuntime {
     }
     const model = await normalizeStoredModelRef(saved.model, catalog, record.harnessId, adapter);
     const unmatchedStoredModel = model === undefined;
+    const migrated = !sameHarnessModelRef(model, saved.model);
+    const catalogModel = migrated ? catalogModelForRef(catalog, model) : undefined;
+    const thinkingOptionId =
+      saved.thinkingOptionId ??
+      (catalogModel && adapter.recoverStoredThinkingOption?.(saved.model, catalogModel));
     const selection: ExternalConfigurationSelection = model
-      ? { ...saved, model }
+      ? { ...saved, model, ...(thinkingOptionId ? { thinkingOptionId } : {}) }
       : {
           ...(saved.permissionModeId ? { permissionModeId: saved.permissionModeId } : {}),
         };
     return {
       selection,
-      migrated: !sameHarnessModelRef(model, saved.model),
+      migrated,
       unmatchedStoredModel,
       catalogUnavailable: false,
     };

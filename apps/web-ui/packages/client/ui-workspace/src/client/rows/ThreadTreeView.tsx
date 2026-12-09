@@ -15,9 +15,12 @@ import { deriveThreadForest, type SessionNode } from "../tree.ts";
 import {
   THREAD_CHILDREN_INITIAL_LIMIT,
   THREAD_CHILDREN_PAGE_SIZE,
+  THREAD_CHILDREN_REMOTE_PAGE_SIZE,
   threadChildrenWindow,
+  unloadedThreadDescendantCount,
   visibleThreadRowKeys,
   visibleThreadRows,
+  type ThreadChildrenLoadState,
 } from "../thread-tree.ts";
 import { hasExplicitTreeStyle, type ThreadTreeCollapseStyle } from "../workspace-preferences.ts";
 import { collectHiddenGroupMemberIds } from "./sidebar-window.ts";
@@ -37,7 +40,15 @@ const ThreadTreeContext = createContext<{
     parentId: string,
     children: readonly SessionNode[],
   ) => { rows: readonly SessionNode[]; hiddenCount: number };
-  showMoreChildren: (parentId: string) => void;
+  childrenLoadState: (parentId: string) => ThreadChildrenLoadState;
+  showMoreChildren: (
+    parentId: string,
+    options?: {
+      readonly localHiddenCount?: number;
+      readonly loadedDirectChildrenCount?: number;
+      readonly needsServerFetch?: boolean;
+    },
+  ) => void;
   toggle: (id: string, expanded: boolean, occurrence?: string) => void;
   markCompletionsRead: (sessionIds: Iterable<SessionId>) => void;
   collapseStyle: ThreadTreeCollapseStyle;
@@ -58,6 +69,7 @@ const ThreadTreeContext = createContext<{
   rowKeys: (roots, keyOf = DEFAULT_ROW_KEY_OF) =>
     visibleThreadRowKeys(roots, EMPTY_EXPANSION, keyOf),
   childWindow: (_parentId, children) => threadChildrenWindow(children),
+  childrenLoadState: () => "idle",
   showMoreChildren: () => {},
   toggle: () => {},
   markCompletionsRead: () => {},
@@ -194,12 +206,40 @@ export function ThreadTreeViewProvider({
     navigationSeen.current = current;
     if (!isSidebarSelection(current)) reveal(current);
   }, [current, isSidebarSelection, reveal, revealedId, targets]);
-  const showMoreChildren = useCallback((parentId: string) => {
-    setChildLimits((prev) => ({
-      ...prev,
-      [parentId]: (prev[parentId] ?? THREAD_CHILDREN_INITIAL_LIMIT) + THREAD_CHILDREN_PAGE_SIZE,
-    }));
-  }, []);
+  const childrenLoadState = useCallback(
+    (parentId: string): ThreadChildrenLoadState =>
+      list.parentChildrenHistory?.[parentId as SessionId] ?? "idle",
+    [list.parentChildrenHistory],
+  );
+  const showMoreChildren = useCallback(
+    (
+      parentId: string,
+      options?: {
+        readonly localHiddenCount?: number;
+        readonly loadedDirectChildrenCount?: number;
+        readonly needsServerFetch?: boolean;
+      },
+    ) => {
+      const needsServerFetch =
+        options?.needsServerFetch === true || (options?.localHiddenCount ?? 1) === 0;
+      if (needsServerFetch) {
+        const loadedDirect = options?.loadedDirectChildrenCount ?? 0;
+        setChildLimits((prev) => ({
+          ...prev,
+          [parentId]:
+            Math.max(prev[parentId] ?? THREAD_CHILDREN_INITIAL_LIMIT, loadedDirect) +
+            THREAD_CHILDREN_REMOTE_PAGE_SIZE,
+        }));
+        browser.loadMoreChildren?.(parentId as SessionId, THREAD_CHILDREN_REMOTE_PAGE_SIZE);
+        return;
+      }
+      setChildLimits((prev) => ({
+        ...prev,
+        [parentId]: (prev[parentId] ?? THREAD_CHILDREN_INITIAL_LIMIT) + THREAD_CHILDREN_PAGE_SIZE,
+      }));
+    },
+    [browser.loadMoreChildren],
+  );
   const resetChildLimitsFor = useCallback(
     (id: string) => {
       const descendants = targets.get(id as SessionId)?.node.tree?.descendantIds ?? [];
@@ -219,8 +259,21 @@ export function ThreadTreeViewProvider({
       defaultChildLimit: THREAD_CHILDREN_INITIAL_LIMIT,
       currentId: current,
       revealId: revealedId,
+      hasMoreChildren: (node: {
+        readonly id: string;
+        readonly serverDescendantCount?: number | undefined;
+        readonly tree?:
+          | {
+              readonly descendantCount: number;
+              readonly unarchivedDescendantCount?: number | undefined;
+            }
+          | undefined;
+      }) => {
+        const state = childrenLoadState(node.id);
+        return state === "loading" || (state !== "done" && unloadedThreadDescendantCount(node) > 0);
+      },
     }),
-    [childLimits, current, revealedId],
+    [childLimits, childrenLoadState, current, revealedId],
   );
   const value = useMemo(
     () => ({
@@ -238,9 +291,24 @@ export function ThreadTreeViewProvider({
           childLimits[parentId] ?? THREAD_CHILDREN_INITIAL_LIMIT,
           windowOptions,
         ),
+      childrenLoadState,
       showMoreChildren,
       toggle: (id: string, expanded: boolean, occurrence?: string) => {
-        if (!expanded) resetChildLimitsFor(id);
+        if (!expanded) {
+          resetChildLimitsFor(id);
+        } else {
+          const targetNode = targets.get(id as SessionId)?.node;
+          const loadState = childrenLoadState(id);
+          if (
+            targetNode !== undefined &&
+            (targetNode.tree?.children.length ?? 0) === 0 &&
+            unloadedThreadDescendantCount(targetNode) > 0 &&
+            loadState !== "done" &&
+            loadState !== "loading"
+          ) {
+            browser.loadMoreChildren?.(id as SessionId, THREAD_CHILDREN_REMOTE_PAGE_SIZE);
+          }
+        }
         actions.setThreadsExpanded([id], expanded);
         if (expanded && occurrence !== undefined && !explicitlyChosen)
           setPromptOccurrence(occurrence);
@@ -260,12 +328,14 @@ export function ThreadTreeViewProvider({
     [
       browser.t,
       browser.markCompletionsRead,
+      browser.loadMoreChildren,
       browser.prewarmSession,
       browser.cancelPrewarmSession,
       actions,
       forest,
       expansion,
       childLimits,
+      childrenLoadState,
       windowOptions,
       showMoreChildren,
       resetChildLimitsFor,

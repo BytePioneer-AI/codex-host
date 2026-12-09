@@ -10,6 +10,8 @@ import { z } from "zod";
 import {
   DROPPED_FOLDER_RESOLVE_METHOD,
   harnessConfigurationStateSchema,
+  harnessInspectParamsSchema,
+  harnessModelRefFromKey,
   hostThreadIdSchema,
   REMOTE_PEER_HOST_ID_PREFIX,
   remotePeerColorSchema,
@@ -32,6 +34,7 @@ import {
   type SkillsListResult,
 } from "@codexhost/shared-contracts";
 import { permissionCommand } from "./ch-harness-commands.ts";
+import type { ModelSelection } from "./ch-harness-catalog.ts";
 import { ChInteractions } from "./ch-interactions.ts";
 import { ChThreadHistory } from "./ch-thread-history.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
@@ -91,17 +94,30 @@ import {
   type RemoteWorkspaceHost,
 } from "./remote-workspaces.ts";
 import {
+  REMOTE_CHILDREN_MAX_PAGE_SIZE,
+  REMOTE_CHILDREN_PAGE_SIZE,
   REMOTE_LIST_PAGE_SIZE,
   REMOTE_WORKSPACE_PAGE_SIZE,
+  encodeRemoteChildrenCursor,
   encodeRemoteGlobalCursor,
   encodeRemoteWorkspaceCursor,
   parseRemoteListCursor,
   selectRemoteHeadPage,
   selectRemoteSlicePage,
 } from "./remote-session-list.ts";
+import {
+  collectThreadTreeDescendants,
+  computeThreadTreeDescendantCounts,
+  type ThreadTreeCountNode,
+} from "./thread-tree-counts.ts";
+import type { WebGroupsSidebarVisibility } from "./groups.ts";
 
 const PREFIX = "web-remote:";
 const PEER_CATALOG_REFRESH_MIN_INTERVAL_MS = 600;
+/** The Host reports an `expectedRevision` mismatch for Harness preferences with this JSON-RPC code. */
+const PREFERENCE_REVISION_CONFLICT_CODE = -32091;
+/** A Peer preference write is retried once past the edit that invalidated the read revision. */
+const PEER_PREFERENCE_WRITE_ATTEMPTS = 2;
 const PEER_CATALOG_REFRESH_MAX_COOLDOWN_MS = 10_000;
 const hostsSchema = z.array(
   z.object({
@@ -176,6 +192,14 @@ function hasNonTextContentPart(content: unknown): boolean {
       (part) =>
         typeof part !== "object" || part === null || (part as { type?: unknown }).type !== "text",
     )
+  );
+}
+
+/** A Peer rejected the write because another edit advanced the revision read for it. */
+function isPreferenceRevisionConflict(error: unknown): boolean {
+  return (
+    error instanceof RpcError &&
+    (error.details as { hostCode?: unknown }).hostCode === PREFERENCE_REVISION_CONFLICT_CODE
   );
 }
 
@@ -294,6 +318,7 @@ export class RemoteSessions {
   private pinWrites = 0;
   private discoveryUnavailable = false;
   private closed = false;
+  private hiddenGroupVisibilityProvider?: () => WebGroupsSidebarVisibility;
   private readonly timer: NodeJS.Timeout;
   private readonly idleViewTimer: NodeJS.Timeout;
   private readonly peerHandlers: {
@@ -608,6 +633,9 @@ export class RemoteSessions {
   peerClient(hostId: string): PeerAttachmentEndpoint | undefined {
     return this.peerEndpoint(hostId);
   }
+  setHiddenGroupVisibilityProvider(provider: () => WebGroupsSidebarVisibility): void {
+    this.hiddenGroupVisibilityProvider = provider;
+  }
   private draftOnline(hostId: string): boolean {
     const host = this.hosts.get(hostId);
     if (host !== undefined) return host.online;
@@ -745,8 +773,45 @@ export class RemoteSessions {
   }
   private draftCatalogLoader(draft: RemoteProjectDraft): () => Promise<RemoteDraftCatalog> {
     const peerSource = this.peers?.source(draft.target.hostId);
-    if (peerSource) return () => peerSource.catalog.models();
+    // The Web UI patches favorites on the local Host, so a Peer draft must not offer them;
+    // the Peer's saved defaults still apply.
+    if (peerSource)
+      return async () => ({
+        ...(await peerSource.catalog.models()),
+        preferencesAvailable: false,
+      });
     return () => loadCatalog(draft.target, (op) => this.invoke(op));
+  }
+  /** Persist a Peer draft's Harness/Model as that Peer's new-thread default; the saved choice
+   * replaces the whole per-Harness entry, so an existing permission mode is carried over. A failed
+   * read aborts the write instead of replacing that entry without its permission mode, and a write
+   * rejected by a concurrent edit retries from the newer revision instead of overwriting it. */
+  private async rememberPeerSelection(
+    peerSource: PeerThreadSource,
+    selection: ModelSelection,
+  ): Promise<void> {
+    const { provider, model, reasoningEffort } = selection;
+    const preferences = peerSource.preferences;
+    for (let attempt = 0; ; attempt++) {
+      const { revision, configuration } = await preferences.readForWrite(provider);
+      try {
+        await preferences.remember(
+          provider,
+          {
+            model: harnessModelRefFromKey(model),
+            thinkingOptionId: reasoningEffort,
+            ...(configuration?.permissionModeId
+              ? { permissionModeId: configuration.permissionModeId }
+              : {}),
+          },
+          revision,
+        );
+        return;
+      } catch (error) {
+        if (attempt + 1 >= PEER_PREFERENCE_WRITE_ATTEMPTS || !isPreferenceRevisionConflict(error))
+          throw error;
+      }
+    }
   }
   private async invoke(
     operation: RemoteSessionOperation,
@@ -1264,6 +1329,12 @@ export class RemoteSessions {
     } else if (entry.hadPeerTreeParent) {
       entries.push(["threadTreeParent", null]);
     }
+    if ("threadTreeDescendantCount" in nextSummary.projections.values) {
+      entries.push([
+        "threadTreeDescendantCount",
+        nextSummary.projections.values.threadTreeDescendantCount,
+      ]);
+    }
     return entries;
   }
   private captureCatalogFingerprints(projections: Record<string, unknown>): Map<string, string> {
@@ -1277,6 +1348,7 @@ export class RemoteSessions {
       "attachmentInput",
       "imageLimits",
       "threadTreeParent",
+      "threadTreeDescendantCount",
     ]) {
       if (Object.hasOwn(projections, key)) {
         fingerprints.set(key, JSON.stringify(projections[key]) ?? "undefined");
@@ -1417,7 +1489,9 @@ export class RemoteSessions {
           const cachedNames = new Map<string, string>(
             cachedPlugins?.map((plugin) => [plugin.id, plugin.name]),
           );
-          let published = false;
+          const beforeCounts = this.computeDescendantCounts();
+          const beforeById = new Map<string, string | undefined>();
+          const updatedEntries: Array<[string, Entry]> = [];
           for (const row of partial.rows) {
             const id = remoteSessionId(host.hostId, row.id);
             const harnessId = partial.harnessIds.get(row.id);
@@ -1428,7 +1502,10 @@ export class RemoteSessions {
                 }
               : undefined;
             const previous = this.entries.get(id);
-            const beforeSummary = previous ? JSON.stringify(this.summary(id, previous)) : undefined;
+            beforeById.set(
+              id,
+              previous ? JSON.stringify(this.summary(id, previous, beforeCounts)) : undefined,
+            );
             if (previous && host.epoch && previous.epoch && previous.epoch !== host.epoch) {
               this.clearPending(id);
               this.retireView(previous, source);
@@ -1463,8 +1540,13 @@ export class RemoteSessions {
               if (current.peerTreeParent !== null) current.hadPeerTreeParent = true;
             }
             this.entries.set(id, current);
-            const nextSummary = this.summary(id, current);
-            if (beforeSummary !== JSON.stringify(nextSummary)) {
+            updatedEntries.push([id, current]);
+          }
+          const descendantCounts = this.computeDescendantCounts();
+          let published = false;
+          for (const [id, current] of updatedEntries) {
+            const nextSummary = this.summary(id, current, descendantCounts);
+            if (beforeById.get(id) !== JSON.stringify(nextSummary)) {
               this.syncPeerCatalogProjections(id, current, nextSummary);
               this.events.emit("api-session/added", nextSummary);
               published = true;
@@ -1521,6 +1603,7 @@ export class RemoteSessions {
           ...(peerTreeParent !== undefined ? { peerTreeParent } : {}),
         });
       }
+      const beforeCounts = this.computeDescendantCounts();
       const restoredMissingEntries = new Set<string>();
       if (listed.unarchivedIds) {
         for (const threadId of listed.unarchivedIds) {
@@ -1575,9 +1658,14 @@ export class RemoteSessions {
           this.events.emit("api-session/removed", id);
         }
       }
+      const beforeSummaries = new Map<string, string | undefined>();
+      const updatedFound: Array<[string, Entry]> = [];
       for (const [id, entry] of found) {
         const previous = this.entries.get(id);
-        const beforeSummary = previous ? JSON.stringify(this.summary(id, previous)) : undefined;
+        beforeSummaries.set(
+          id,
+          previous ? JSON.stringify(this.summary(id, previous, beforeCounts)) : undefined,
+        );
         if (previous && host.epoch && previous.epoch && previous.epoch !== host.epoch) {
           this.clearPending(id);
           this.retireView(previous, source);
@@ -1606,12 +1694,7 @@ export class RemoteSessions {
         }
         this.entries.set(id, current);
         delete current.createdEpoch;
-        const nextSummary = this.summary(id, current);
-        const summaryChanged = beforeSummary !== JSON.stringify(nextSummary);
-        this.syncPeerCatalogProjections(id, current, nextSummary);
-        if (summaryChanged) {
-          this.events.emit("api-session/added", nextSummary);
-        }
+        updatedFound.push([id, current]);
         if (current.row.status.type === "active" && !current.archived) {
           if (
             !current.view?.log.hasFollowers &&
@@ -1631,12 +1714,21 @@ export class RemoteSessions {
           }
         }
       }
-      this.drainPeerInteractionBootstrap();
       if (pinRevision === this.pinRevision) {
         this.peerPinnedIds.set(host.hostId, [...listed.pinnedIds]);
       }
       this.syncArchives();
       this.syncPins();
+      const afterCounts = this.computeDescendantCounts();
+      for (const [id, current] of updatedFound) {
+        const nextSummary = this.summary(id, current, afterCounts);
+        const summaryChanged = beforeSummaries.get(id) !== JSON.stringify(nextSummary);
+        this.syncPeerCatalogProjections(id, current, nextSummary);
+        if (summaryChanged) {
+          this.events.emit("api-session/added", nextSummary);
+        }
+      }
+      this.drainPeerInteractionBootstrap();
       if (listed.treeStale) {
         this.syncedPeerSources.delete(host.hostId);
         this.schedulePeerCatalogRetry(host.hostId);
@@ -2032,6 +2124,42 @@ export class RemoteSessions {
     }
     return ancestors;
   }
+  private buildCountNodes(): ThreadTreeCountNode[] {
+    const pinned = new Set(this.workspaces?.pinnedSessionIds() ?? this.syncPins());
+    const nodes: ThreadTreeCountNode[] = [];
+    for (const [id, entry] of this.entries) {
+      if (!entry.peerOwnershipAvailable) continue;
+      let parentId: string | null = null;
+      if (entry.peerTreeParent) {
+        const parentEntry = this.entries.get(entry.peerTreeParent);
+        if (
+          parentEntry?.peerOwnershipAvailable &&
+          parentEntry.identity.hostId === entry.identity.hostId
+        ) {
+          parentId = entry.peerTreeParent;
+        }
+      }
+      nodes.push({
+        id,
+        parentId,
+        archived: entry.archived === true,
+        pinned: pinned.has(id),
+        subagent: Boolean(entry.row.parentThreadId),
+      });
+    }
+    return nodes;
+  }
+  private computeDescendantCounts(): Map<string, number> {
+    const visibility = this.hiddenGroupVisibilityProvider?.();
+    return computeThreadTreeDescendantCounts(this.buildCountNodes(), {
+      ...(visibility !== undefined
+        ? {
+            hiddenGroupMemberIds: visibility.hiddenIds,
+            visibleGroupMemberIds: visibility.visibleIds,
+          }
+        : {}),
+    });
+  }
   private orderedRemoteIds(
     includeArchived: boolean,
     workspaceFilter?: {
@@ -2077,12 +2205,14 @@ export class RemoteSessions {
       sessionId?: unknown;
       cursor?: unknown;
       workspaceId?: unknown;
+      parentSessionId?: unknown;
+      limit?: unknown;
       includeArchived?: unknown;
     }>(args);
     if (request.sessionId !== undefined) {
       const id = request.sessionId;
       if (typeof id !== "string" || !id.startsWith(PREFIX)) return next();
-      if (request.cursor !== undefined)
+      if (request.cursor !== undefined || request.parentSessionId !== undefined)
         throw new RpcError("session/list-invalid", "Invalid direct-link identity.");
       const draft = this.drafts.get(id);
       if (draft && !draft.canonicalId)
@@ -2110,6 +2240,102 @@ export class RemoteSessions {
     const parsedCursor = rawCursor === undefined ? undefined : parseRemoteListCursor(rawCursor);
     const workspaceId = typeof request.workspaceId === "string" ? request.workspaceId : undefined;
 
+    // 0. Per-parent descendant pagination (`parentSessionId`).
+    if (request.parentSessionId !== undefined) {
+      if (
+        typeof request.parentSessionId !== "string" ||
+        request.parentSessionId.length === 0 ||
+        request.workspaceId !== undefined
+      ) {
+        throw new RpcError("session/list-invalid", "Invalid parentSessionId request.");
+      }
+      if (request.includeArchived !== undefined && typeof request.includeArchived !== "boolean") {
+        throw new RpcError("session/list-invalid", "includeArchived must be a boolean.");
+      }
+      if (request.cursor !== undefined && typeof request.cursor !== "string") {
+        throw new RpcError("session/list-invalid", "cursor must be a string.");
+      }
+      if (
+        request.limit !== undefined &&
+        (typeof request.limit !== "number" ||
+          !Number.isSafeInteger(request.limit) ||
+          request.limit <= 0)
+      ) {
+        throw new RpcError("session/list-invalid", "limit must be a positive integer.");
+      }
+      if (!request.parentSessionId.startsWith(PREFIX)) return next();
+      const draft = this.drafts.get(request.parentSessionId);
+      const canonicalParentId = draft?.canonicalId ?? request.parentSessionId;
+      if (canonicalParentId.startsWith(`${PREFIX}draft-`)) {
+        return { items: [], archivedSessionIds: this.syncArchives(), nextCursor: null };
+      }
+      remoteSessionIdentity(canonicalParentId);
+      let offset = 0;
+      if (rawCursor !== undefined) {
+        if (
+          parsedCursor?.kind !== "children" ||
+          parsedCursor.parentSessionId !== canonicalParentId ||
+          parsedCursor.includeArchived !== includeArchived
+        ) {
+          throw new RpcError(
+            "session/list-invalid",
+            "Invalid session list cursor or archive scope.",
+          );
+        }
+        offset = parsedCursor.offset;
+      }
+      const pageSize = Math.min(
+        typeof request.limit === "number" ? request.limit : REMOTE_CHILDREN_PAGE_SIZE,
+        REMOTE_CHILDREN_MAX_PAGE_SIZE,
+      );
+      const visibility = this.hiddenGroupVisibilityProvider?.();
+      const descendantIds = collectThreadTreeDescendants(
+        this.buildCountNodes(),
+        canonicalParentId,
+        {
+          includeArchived,
+          ...(visibility !== undefined
+            ? {
+                hiddenGroupMemberIds: visibility.hiddenIds,
+                visibleGroupMemberIds: visibility.visibleIds,
+              }
+            : {}),
+        },
+      );
+      descendantIds.sort((left, right) => {
+        const leftEntry = this.entries.get(left);
+        const rightEntry = this.entries.get(right);
+        const diff =
+          (rightEntry ? threadRecencyMs(rightEntry.row) : 0) -
+          (leftEntry ? threadRecencyMs(leftEntry.row) : 0);
+        return diff !== 0 ? diff : left.localeCompare(right);
+      });
+      const page = selectRemoteSlicePage({
+        orderedIds: descendantIds,
+        offset,
+        pageSize,
+        ancestorsOf: (id) => this.remoteAncestors(id),
+      });
+      const counts = this.computeDescendantCounts();
+      const items = page.ids
+        .map((id) => {
+          const entry = this.entries.get(id);
+          return entry ? this.summary(id, entry, counts) : undefined;
+        })
+        .filter((item): item is ReturnType<RemoteSessions["summary"]> => item !== undefined);
+      return {
+        items,
+        archivedSessionIds: this.syncArchives(),
+        nextCursor: page.hasMore
+          ? encodeRemoteChildrenCursor({
+              parentSessionId: canonicalParentId,
+              includeArchived,
+              offset: page.nextOffset,
+            })
+          : null,
+      };
+    }
+
     // 1. Remote workspace pagination (`workspaceId` starts with `remote-workspace:`).
     if (workspaceId !== undefined && workspaceId.startsWith("remote-workspace:")) {
       if (request.cursor === undefined || typeof request.cursor !== "string") {
@@ -2117,6 +2343,9 @@ export class RemoteSessions {
       }
       if (request.includeArchived !== undefined && typeof request.includeArchived !== "boolean") {
         throw new RpcError("session/list-invalid", "includeArchived must be a boolean.");
+      }
+      if (parsedCursor?.kind === "children") {
+        throw new RpcError("session/list-invalid", "Invalid session list cursor or archive scope.");
       }
       let offset = 0;
       if (parsedCursor?.kind === "workspace") {
@@ -2150,12 +2379,13 @@ export class RemoteSessions {
               .filter((d) => !d.canonicalId && bySession.get(d.id) === workspaceId)
               .map((d) => this.draftSummary(d))
           : [];
+      const counts = this.computeDescendantCounts();
       const items = [
         ...draftItems,
         ...page.ids
           .map((id) => {
             const entry = this.entries.get(id);
-            return entry ? this.summary(id, entry) : undefined;
+            return entry ? this.summary(id, entry, counts) : undefined;
           })
           .filter((item): item is ReturnType<RemoteSessions["summary"]> => item !== undefined),
       ];
@@ -2207,7 +2437,7 @@ export class RemoteSessions {
 
     // 2. Local workspace pagination: unwrap any composite cursor and never append remote items.
     if (workspaceId !== undefined) {
-      if (parsedCursor?.kind === "workspace") {
+      if (parsedCursor?.kind === "workspace" || parsedCursor?.kind === "children") {
         throw new RpcError("session/list-invalid", "Invalid session list cursor or archive scope.");
       }
       if (parsedCursor?.kind === "global") {
@@ -2224,7 +2454,7 @@ export class RemoteSessions {
 
     // 3. Global continuation (`cursor` present, no `workspaceId`).
     if (request.cursor !== undefined) {
-      if (parsedCursor?.kind === "workspace") {
+      if (parsedCursor?.kind === "workspace" || parsedCursor?.kind === "children") {
         throw new RpcError("session/list-invalid", "Invalid session list cursor or archive scope.");
       }
       if (parsedCursor?.kind === "global") {
@@ -2242,10 +2472,11 @@ export class RemoteSessions {
           pageSize: REMOTE_LIST_PAGE_SIZE,
           ancestorsOf: (id) => this.remoteAncestors(id),
         });
+        const counts = this.computeDescendantCounts();
         const remoteItems = page.ids
           .map((id) => {
             const entry = this.entries.get(id);
-            return entry ? this.summary(id, entry) : undefined;
+            return entry ? this.summary(id, entry, counts) : undefined;
           })
           .filter((item): item is ReturnType<RemoteSessions["summary"]> => item !== undefined);
         const localNextCursor = local.nextCursor ?? null;
@@ -2284,10 +2515,11 @@ export class RemoteSessions {
       workspaceIdOf: (id) => bySession.get(id),
       ancestorsOf: (id) => this.remoteAncestors(id),
     });
+    const counts = this.computeDescendantCounts();
     const remoteItems = head.ids
       .map((id) => {
         const entry = this.entries.get(id);
-        return entry ? this.summary(id, entry) : undefined;
+        return entry ? this.summary(id, entry, counts) : undefined;
       })
       .filter((item): item is ReturnType<RemoteSessions["summary"]> => item !== undefined);
     if (!head.hasMore) {
@@ -2393,7 +2625,7 @@ export class RemoteSessions {
     this.peerPinnedIds.set(hostId, next);
     return true;
   }
-  private summary(id: string, entry: Entry) {
+  private summary(id: string, entry: Entry, descendantCounts?: ReadonlyMap<string, number>) {
     const attachmentsSupported =
       entry.online && this.peerAttachmentsSupported(entry.identity.hostId);
     const workspaceFilesSupported =
@@ -2409,6 +2641,9 @@ export class RemoteSessions {
       (entry.row.modelProvider !== "codexhost" ? { id: "codex", name: "Codex" } : undefined);
     const host = this.hosts.get(entry.identity.hostId);
     const role = threadRoleSnapshotSchema.safeParse(entry.row.roleSnapshot);
+    const threadTreeDescendantCount = entry.peerOwnershipAvailable
+      ? ((descendantCounts ?? this.computeDescendantCounts()).get(id) ?? 0)
+      : undefined;
     return {
       sessionId: id,
       cwd: "",
@@ -2437,6 +2672,7 @@ export class RemoteSessions {
             : entry.hadPeerTreeParent
               ? { threadTreeParent: null }
               : {}),
+          ...(threadTreeDescendantCount !== undefined ? { threadTreeDescendantCount } : {}),
           threadReference: this.reference(entry),
           nativeConnection: { state: entry.online ? "connected" : "reconnecting" },
           nativeDiscovery,
@@ -2902,6 +3138,7 @@ export class RemoteSessions {
             [
               "threadReference",
               "threadTreeParent",
+              "threadTreeDescendantCount",
               "title",
               "nativeConnection",
               "nativeDiscovery",
@@ -2950,10 +3187,19 @@ export class RemoteSessions {
         requireCurrent();
         // The Peer event stream owns connection state; history uses a separate HTTP request.
         if (current.peerReadingKey === readingKey && !this.closed) {
+          const code = error instanceof RpcError ? error.code : "remote/read-failed";
+          console.warn(
+            "[remote-sessions] peer history read failed:",
+            current.identity.hostId,
+            code,
+            error instanceof RpcError
+              ? error.details
+              : { errorType: error instanceof Error ? error.name : typeof error },
+          );
           if (error instanceof RpcError && error.code === "remote/connection-changed")
             this.clearPending(id);
           current.historyError = {
-            code: error instanceof RpcError ? error.code : "remote/read-failed",
+            code,
             message: error instanceof Error ? error.message : String(error),
           };
           current.view?.log.setProjection("remoteHistoryError", current.historyError);
@@ -2998,29 +3244,64 @@ export class RemoteSessions {
       throw error;
     }
   }
+  private isArchiveDeletedReply(reply: unknown): boolean {
+    return (
+      typeof reply === "object" &&
+      reply !== null &&
+      "deleted" in reply &&
+      (reply as { deleted?: unknown }).deleted === true
+    );
+  }
+  private forgetDeletedPeerThread(
+    hostId: string,
+    threadId: string,
+    source?: PeerThreadSource,
+  ): boolean {
+    const id = remoteSessionId(hostId, threadId);
+    const existing = this.entries.get(id);
+    if (existing) {
+      if (existing.view) {
+        this.unfollowedSince.delete(existing.view);
+        existing.view.retire();
+      }
+      this.entries.delete(id);
+    }
+    const peerSource = source ?? this.peers?.source(hostId);
+    peerSource?.discard(threadId);
+    peerSource?.forgetDeleted(threadId);
+    const removedArchived = this.peerArchivedIds.get(hostId)?.delete(threadId) ?? false;
+    if (this.dropPeerPinnedThreads(hostId, [threadId])) this.syncPins();
+    this.events.emit("api-session/removed", id);
+    return removedArchived;
+  }
   private async archivePeer(
     source: PeerThreadSource,
     hostId: string,
     threadId: string,
     epoch: string,
     archived: boolean,
-  ): Promise<void> {
+  ): Promise<{ deletedRoot: boolean }> {
     const peerArchived = this.peerArchivedIds.get(hostId) ?? new Set<string>();
     const updated: string[] = [];
+    const deleted: string[] = [];
     const setMemberArchived = async (memberId: string) => {
-      await this.invoke({
+      const reply = await this.invoke({
         kind: "archive",
         hostId,
         threadId: memberId,
         epoch,
         archived,
       });
-      updated.push(memberId);
+      if (archived && this.isArchiveDeletedReply(reply)) {
+        deleted.push(memberId);
+      } else {
+        updated.push(memberId);
+      }
     };
     try {
       await source.tree.archive(threadId, archived, peerArchived, setMemberArchived);
     } catch (error) {
-      if (updated.length === 0 && isMethodUnavailableError(error)) {
+      if (updated.length === 0 && deleted.length === 0 && isMethodUnavailableError(error)) {
         await setMemberArchived(threadId);
       } else {
         throw error;
@@ -3034,11 +3315,17 @@ export class RemoteSessions {
         if (memberEntry) memberEntry.archived = archived;
       }
       this.peerArchivedIds.set(hostId, peerArchived);
-      if (updated.length > 0) {
+      for (const memberId of deleted) {
+        this.forgetDeletedPeerThread(hostId, memberId, source);
+      }
+      if (updated.length > 0 || deleted.length > 0) {
         this.syncArchives();
-        if (archived && this.dropPeerPinnedThreads(hostId, updated)) this.syncPins();
+        if (archived && updated.length > 0 && this.dropPeerPinnedThreads(hostId, updated)) {
+          this.syncPins();
+        }
       }
     }
+    return { deletedRoot: deleted.includes(threadId) };
   }
   private loadQueue(id: string, entry: Entry): void {
     const { view, epoch } = entry;
@@ -3377,8 +3664,59 @@ export class RemoteSessions {
     throw new RpcError("remote/offline", "Remote peer catalog is unavailable");
   }
 
+  private requirePeerSource(hostId: string): PeerThreadSource {
+    if (this.closed) throw new RpcError("remote/offline", "Remote session gateway is closed");
+    if (!hostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX)) {
+      throw new RpcError("remote/offline", "Remote peer is offline.");
+    }
+    const peer = this.peerEndpoint(hostId);
+    if (peer !== undefined && peer.state !== "connected") {
+      throw new RpcError("remote/offline", "Remote peer is offline.");
+    }
+    const host = this.hosts.get(hostId);
+    if (peer === undefined && host !== undefined && !host.online) {
+      throw new RpcError("remote/offline", "Remote peer is offline.");
+    }
+    const source = this.peers?.source(hostId);
+    if (!source) {
+      throw new RpcError("remote/offline", "Remote peer is offline.");
+    }
+    return source;
+  }
+
   install(rpc: RpcRegistry, streams: StreamRegistry): void {
     rpc.routeSessions(async (method, args, next) => {
+      if (method === "session/modelCatalog") {
+        const catalogReq = requestOf<{
+          hostId?: unknown;
+          refresh?: unknown;
+          harnessId?: unknown;
+        }>(args);
+        if (catalogReq.hostId !== undefined) {
+          if (typeof catalogReq.hostId !== "string" || catalogReq.hostId.trim().length === 0) {
+            throw new RpcError("remote/invalid-request", "Invalid remote hostId.");
+          }
+          if (catalogReq.hostId === "local") return next();
+          const source = this.requirePeerSource(catalogReq.hostId);
+          return source.catalog.models(
+            catalogReq.refresh === true,
+            typeof catalogReq.harnessId === "string" ? catalogReq.harnessId : undefined,
+          );
+        }
+      }
+      if (method === "codexhost/harness/inspect" && args.hostId !== undefined) {
+        const rawHostId = args.hostId;
+        if (typeof rawHostId !== "string" || rawHostId.trim().length === 0) {
+          throw new RpcError("harness/invalid", "Invalid Harness inspection request");
+        }
+        const { hostId: _omitted, ...rest } = args;
+        const params = harnessInspectParamsSchema.safeParse(rest);
+        if (!params.success) {
+          throw new RpcError("harness/invalid", "Invalid Harness inspection request");
+        }
+        const source = this.requirePeerSource(rawHostId);
+        return source.catalog.inspect(params.data.harnessId, params.data.cwd, params.data.refresh);
+      }
       if (method === "session/create") {
         const request = requestOf<{ workspaceId?: string; cwd?: string; sessionId?: string }>(args);
         if (
@@ -3466,6 +3804,28 @@ export class RemoteSessions {
             for (const sink of this.controls)
               for (const [key, value] of Object.entries(summary.projections.values))
                 sink.push({ type: "projection", sessionId: id, key, value, seq: 0 });
+            // Same as local drafts: a Peer draft's choice becomes that Peer's new-thread default.
+            // Saved on the Peer itself so each remote Host keeps its own last Harness and Model.
+            const selection = draft.selection;
+            const peerSource = selection && this.peers?.source(draft.target.hostId);
+            if (peerSource && selection) {
+              try {
+                await this.rememberPeerSelection(peerSource, selection);
+                // Drafts cache the catalog they first read. Invalidate every draft for this Peer
+                // after saving, then refresh browsers because the Peer's preference events stay
+                // on its isolated hub.
+                for (const peerDraft of this.drafts.values()) {
+                  if (peerDraft.target.hostId === draft.target.hostId)
+                    peerDraft.invalidateCatalog();
+                }
+                this.events.emit("codexhost/preferences-changed");
+              } catch {
+                this.events.emit(
+                  "codexhost/preferences-error",
+                  "New session defaults could not be saved.",
+                );
+              }
+            }
             return {};
           }
           case "workspace/deleteSession":
@@ -4109,17 +4469,28 @@ export class RemoteSessions {
     }
     const peerSource =
       operation.kind === "archive" ? this.peers?.source(entry.identity.hostId) : undefined;
+    const usedArchivePeer = Boolean(
+      operation.kind === "archive" && peerSource && request.scope !== "single",
+    );
+    let deletedArchiveRoot = false;
     try {
       if (operation.kind === "archive" && peerSource && request.scope !== "single") {
-        await this.archivePeer(
+        ({ deletedRoot: deletedArchiveRoot } = await this.archivePeer(
           peerSource,
           entry.identity.hostId,
           entry.identity.threadId,
           entry.epoch,
           operation.archived,
-        );
+        ));
       } else {
-        await this.invoke(operation);
+        const reply = await this.invoke(operation);
+        if (
+          operation.kind === "archive" &&
+          operation.archived &&
+          this.isArchiveDeletedReply(reply)
+        ) {
+          deletedArchiveRoot = true;
+        }
       }
     } finally {
       if (operation.kind === "archive") {
@@ -4132,6 +4503,16 @@ export class RemoteSessions {
       }
     }
     if (operation.kind === "archive") {
+      if (deletedArchiveRoot) {
+        if (!usedArchivePeer) {
+          this.forgetDeletedPeerThread(entry.identity.hostId, entry.identity.threadId, peerSource);
+        }
+        const archivedSessionIds = this.syncArchives();
+        if (method === "workspace/archiveSession" || method === "workspace/unarchiveSession") {
+          return { archivedSessionIds };
+        }
+        return { accepted: true };
+      }
       // Keep the confirmed row for undo even after it leaves the active catalog.
       entry.archived = operation.archived;
       if (peerSource) {

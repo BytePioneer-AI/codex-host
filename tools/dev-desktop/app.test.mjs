@@ -13,6 +13,7 @@ import {
   parseAppArguments,
   runDevelopmentApp,
   stopRunningShellAndWeb,
+  webUiWatcherInvocation,
 } from "./app.mjs";
 import { npmBuildInvocation, validateDevelopmentArtifacts } from "./run.mjs";
 import { identifyStopTarget } from "./stop-processes.mjs";
@@ -93,25 +94,33 @@ describe("development desktop shell start (app)", () => {
       buildWeb: true,
       buildShell: true,
       onboarding: true,
+      watch: true,
       help: false,
     });
-    expect(parseAppArguments(["--no-build", "--no-onboarding", "--keep-host"])).toEqual({
+    expect(
+      parseAppArguments(["--no-build", "--no-onboarding", "--no-watch", "--keep-host"]),
+    ).toEqual({
       buildWeb: false,
       buildShell: false,
       onboarding: false,
+      watch: false,
       help: false,
       "keep-host": true,
     });
-    expect(parseAppArguments(["--shell-only", "--onboarding", "--restart-host"])).toEqual({
+    expect(
+      parseAppArguments(["--shell-only", "--onboarding", "--watch", "--restart-host"]),
+    ).toEqual({
       buildWeb: false,
       buildShell: true,
       onboarding: true,
+      watch: true,
       help: false,
       "restart-host": true,
     });
     expect(parseAppArguments(["--help"]).help).toBe(true);
     expect(appUsage()).toContain("npm start app");
     expect(appUsage()).toContain("--shell-only");
+    expect(appUsage()).toContain("--no-watch");
 
     for (const [args, message] of [
       [["--no-build", "--no-build"], "may only be provided once"],
@@ -119,6 +128,10 @@ describe("development desktop shell start (app)", () => {
       [["--no-build", "--shell-only"], "mutually exclusive"],
       [["--shell-only", "--no-build"], "mutually exclusive"],
       [["--onboarding", "--no-onboarding"], "may only be provided once"],
+      [["--watch", "--watch"], "may only be provided once"],
+      [["--no-watch", "--no-watch"], "may only be provided once"],
+      [["--watch", "--no-watch"], "mutually exclusive"],
+      [["--no-watch", "--watch"], "mutually exclusive"],
       [["--restart-host", "--keep-host"], "mutually exclusive"],
       [["--unknown"], "unknown option"],
     ]) {
@@ -183,7 +196,7 @@ describe("development desktop shell start (app)", () => {
     });
 
     expect(code).toBe(0);
-    expect(calls).toHaveLength(3);
+    expect(calls).toHaveLength(4);
     expect(calls[0]).toMatchObject({
       command: nodePath,
       args: ["/fixture/npm-cli.js", "run", "build:web"],
@@ -196,10 +209,16 @@ describe("development desktop shell start (app)", () => {
       command: artifacts.launcher,
       args: ["app", "--onboarding"],
     });
+    expect(calls[3]).toMatchObject({
+      command: nodePath,
+      args: ["--import", "tsx", path.join(root, "apps/web-ui/scripts/build.ts"), "--watch"],
+      options: expect.objectContaining({ cwd: root, stdio: "inherit" }),
+    });
     const launchEnv = calls[2].options.env;
     expect(launchEnv.CODEXHOST_HOST_NODE_PATH).toBe(nodePath);
     expect(launchEnv.CODEXHOST_HOST_RUNTIME_PATH).toBe(artifacts.hostRuntime);
     expect(launchEnv.CODEXHOST_DESKTOP_SHELL_PATH).toBe(artifacts.shell);
+    expect(launchEnv.CODEXHOST_DEV_WEB_UI).toBe(path.join(root, "apps", "web-ui"));
     expect(launchEnv.CODEXHOST_DATA_DIR).toBe(environment.CODEXHOST_DATA_DIR);
     expect(launchEnv.HTTPS_PROXY).toBe(environment.HTTPS_PROXY);
     for (const removed of [
@@ -218,6 +237,114 @@ describe("development desktop shell start (app)", () => {
       }),
     );
     expect(stopExisting).toHaveBeenCalledOnce();
+  });
+
+  it("supports --no-watch by clearing CODEXHOST_DEV_WEB_UI and skipping the watcher", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const root = temporaryDirectory();
+    const nodePath = path.join(root, "node");
+    const artifacts = materializeAppArtifacts(root, "darwin", nodePath);
+    const calls = [];
+    const spawnImplementation = vi.fn((command, args, options) => {
+      calls.push({ command, args, options });
+      return exitingChild(0);
+    });
+
+    const code = await runDevelopmentApp({
+      arguments_: ["--no-build", "--no-watch"],
+      root,
+      platform: "darwin",
+      nodePath,
+      environment: { CODEXHOST_DEV_WEB_UI: "/stale/apps/web-ui" },
+      spawnImplementation,
+      npmBuildInvocation,
+      validateArtifacts: validateDevelopmentArtifacts,
+      nodeVersionSupported: () => true,
+      runChild: runChildStub,
+      stopExisting: async () => {},
+      restartHost: async () => {},
+    });
+
+    expect(code).toBe(0);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
+      command: artifacts.launcher,
+      args: ["app", "--onboarding"],
+    });
+    expect(calls[0].options.env).not.toHaveProperty("CODEXHOST_DEV_WEB_UI");
+  });
+
+  it("starts the Web UI watcher with --no-build and forwards termination cleanly", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const root = temporaryDirectory();
+    const nodePath = path.join(root, "node");
+    const artifacts = materializeAppArtifacts(root, "darwin", nodePath);
+    const watcher = new EventEmitter();
+    watcher.kill = vi.fn((signal) => queueMicrotask(() => watcher.emit("exit", null, signal)));
+    const spawnImplementation = vi
+      .fn()
+      .mockImplementationOnce(() => exitingChild(0))
+      .mockImplementationOnce(() => watcher);
+
+    const pending = runDevelopmentApp({
+      arguments_: ["--no-build", "--no-onboarding"],
+      root,
+      platform: "darwin",
+      nodePath,
+      environment: {},
+      spawnImplementation,
+      npmBuildInvocation,
+      validateArtifacts: validateDevelopmentArtifacts,
+      nodeVersionSupported: () => true,
+      runChild: runChildStub,
+      stopExisting: async () => {},
+      restartHost: async () => {},
+    });
+
+    await vi.waitFor(() => expect(spawnImplementation).toHaveBeenCalledTimes(2));
+    expect(spawnImplementation).toHaveBeenNthCalledWith(
+      1,
+      artifacts.launcher,
+      ["app"],
+      expect.objectContaining({
+        env: expect.objectContaining({ CODEXHOST_DEV_WEB_UI: path.join(root, "apps", "web-ui") }),
+      }),
+    );
+    expect(spawnImplementation).toHaveBeenNthCalledWith(
+      2,
+      nodePath,
+      webUiWatcherInvocation(root, nodePath).arguments,
+      expect.objectContaining({ cwd: root, stdio: "inherit" }),
+    );
+    process.emit("SIGINT");
+    await expect(pending).resolves.toBe(0);
+    expect(watcher.kill).toHaveBeenCalledWith("SIGINT");
+  });
+
+  it("does not start the watcher when the app launcher exits non-zero", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const root = temporaryDirectory();
+    const nodePath = path.join(root, "node");
+    materializeAppArtifacts(root, "darwin", nodePath);
+    const spawnImplementation = vi.fn(() => exitingChild(2));
+
+    const code = await runDevelopmentApp({
+      arguments_: ["--no-build"],
+      root,
+      platform: "darwin",
+      nodePath,
+      environment: {},
+      spawnImplementation,
+      npmBuildInvocation,
+      validateArtifacts: validateDevelopmentArtifacts,
+      nodeVersionSupported: () => true,
+      runChild: runChildStub,
+      stopExisting: async () => {},
+      restartHost: async () => {},
+    });
+
+    expect(code).toBe(2);
+    expect(spawnImplementation).toHaveBeenCalledOnce();
   });
 
   it("supports --shell-only and --no-onboarding without rebuilding Web", async () => {
@@ -251,6 +378,7 @@ describe("development desktop shell start (app)", () => {
     expect(calls).toEqual([
       { command: nodePath, args: ["/npm-cli.js", "run", "build:shell"] },
       { command: artifacts.launcher, args: ["app"] },
+      { command: nodePath, args: webUiWatcherInvocation(root, nodePath).arguments },
     ]);
   });
 
@@ -371,7 +499,13 @@ describe("development desktop shell start (app)", () => {
       command: artifacts.launcher,
       arguments: ["app"],
     });
-    const env = appLauncherEnvironment({ NODE_OPTIONS: "--max-old-space-size=4096" }, artifacts);
+    const env = appLauncherEnvironment(
+      { NODE_OPTIONS: "--max-old-space-size=4096", CODEXHOST_DEV_WEB_UI: "/stale/web-ui" },
+      artifacts,
+    );
     expect(env.NODE_OPTIONS).toBe("--max-old-space-size=4096 --disable-warning=UNDICI-EHPA");
+    expect(env).not.toHaveProperty("CODEXHOST_DEV_WEB_UI");
+    const watchedEnv = appLauncherEnvironment({}, artifacts, { devWebUi: "/repo/apps/web-ui" });
+    expect(watchedEnv.CODEXHOST_DEV_WEB_UI).toBe("/repo/apps/web-ui");
   });
 });

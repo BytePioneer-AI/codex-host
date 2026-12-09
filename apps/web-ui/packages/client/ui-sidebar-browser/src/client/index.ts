@@ -30,6 +30,7 @@ export type {
   BrowserFrame,
   BrowserFrameState,
   BrowserLoadError,
+  BrowserPortForwardInfo,
   BrowserSandboxControl,
 } from "./browser/BrowserFrame.ts";
 export type { BrowserPage, BrowserPageFactory, BrowserPageOptions } from "./browser/BrowserPage.ts";
@@ -162,6 +163,7 @@ export function apply(ctx: Context): void {
           `${String(sessionId)}:${options.tabId}`,
           t("remote.input"),
           direct,
+          String(sessionId),
         ),
     );
   } else

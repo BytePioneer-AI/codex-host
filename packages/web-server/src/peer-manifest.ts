@@ -65,6 +65,7 @@ export interface PeerEndpointOptions {
   groupLeaderMode?: boolean;
   groupSharedMemoryMaxBytes?: boolean;
   selfUpdate?: boolean;
+  portForward?: boolean;
   nodeId?: string | undefined;
   peerNodes?: Record<string, string> | undefined;
   getShareOrigins?: () => Promise<readonly c.RemotePeerShareOrigin[]>;
@@ -95,6 +96,7 @@ export async function peerEndpoint(
       ...(options?.groupLeaderMode ? { groupLeaderMode: 1 } : {}),
       ...(options?.groupSharedMemoryMaxBytes ? { groupSharedMemoryMaxBytes: 1 } : {}),
       ...(options?.selfUpdate ? { selfUpdate: 1 } : {}),
+      ...(options?.portForward ? { portForward: 1 } : {}),
     };
     return c.remotePeerManifestSchema.parse({
       version,

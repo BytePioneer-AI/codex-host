@@ -10,6 +10,14 @@ export interface BrowserLoadError {
   readonly disconnected?: boolean;
 }
 
+/** Local loopback port-forward metadata when rendering a remote Peer service in a native iframe. */
+export interface BrowserPortForwardInfo {
+  readonly localUrl: string;
+  readonly localPort: number;
+  readonly remotePort: number;
+  readonly remapped: boolean;
+}
+
 /** State consumed by common browser chrome, without DOM or carrier identifiers. */
 export interface BrowserFrameState {
   readonly target: BrowserTarget | undefined;
@@ -20,6 +28,10 @@ export interface BrowserFrameState {
   readonly error: BrowserLoadError | undefined;
   /** Undefined when this provider does not expose a sandbox control. */
   readonly sandboxEnabled: boolean | undefined;
+  /** Real URL opened by the external-open action when it differs from `target.url`. */
+  readonly externalUrl?: string;
+  /** Present while the page renders natively via a locally forwarded remote Peer port. */
+  readonly portForward?: BrowserPortForwardInfo;
 }
 
 /** Optional iframe policy control, not an Electron process-sandbox switch. */
@@ -39,6 +51,8 @@ export interface BrowserFrame extends HostObservable<BrowserFrameState> {
   goForward(): void;
   /** Reload the current address without creating a new history entry. */
   reload(): void;
+  /** Leave local port-forward iframe mode and reload the current target via server-side stream. */
+  switchToStream?(): void;
   /** @returns after the page, listeners and pending initialization have been released; repeated calls join disposal. */
   dispose(): Promise<void>;
 }

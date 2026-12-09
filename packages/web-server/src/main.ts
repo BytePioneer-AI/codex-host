@@ -94,7 +94,16 @@ import {
   DESKTOP_SCREENSHOT_PATH,
 } from "@codexhost/shared-contracts/desktop-screenshot";
 import { DesktopScreenshots } from "./desktop-screenshot.ts";
-import { SIDEBAR_BROWSER_PATH } from "@codexhost/shared-contracts/sidebar-browser";
+import {
+  SIDEBAR_BROWSER_FORWARD_PATH,
+  SIDEBAR_BROWSER_PATH,
+} from "@codexhost/shared-contracts/sidebar-browser";
+import { PeerPortForwardClient, serveSidebarBrowserForward } from "./peer-port-forward-client.ts";
+import {
+  createCodexHostInternalPortsCollector,
+  PEER_PORT_FORWARD_PATH,
+  PeerPortForwardServer,
+} from "./peer-port-forward-server.ts";
 import { SidebarBrowserDirect, sidebarDirectStunUrls } from "./sidebar-browser-direct.ts";
 import { SidebarBrowser } from "./sidebar-browser.ts";
 import { registerMisc } from "./misc.ts";
@@ -681,11 +690,42 @@ const remoteSessions = new RemoteSessions(
   peerManager,
   peerAttachments,
 );
+const bridgePort = (() => {
+  const parsed = peerDelegationBridge?.descriptor.endpoint
+    ? URL.parse(peerDelegationBridge.descriptor.endpoint)
+    : null;
+  const port = parsed?.port ? Number.parseInt(parsed.port, 10) : 0;
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : undefined;
+})();
+const collectStaticInternalPorts = createCodexHostInternalPortsCollector({
+  dataDirectory: displayDirectory,
+  extraPorts: () => [
+    listeningPort,
+    ...(bridgePort === undefined ? [] : [bridgePort]),
+    ...peerManager.managedLoopbackPorts(),
+  ],
+});
+const peerPortForwardClient = new PeerPortForwardClient({
+  isPortReserved: (port) => collectStaticInternalPorts().has(port),
+});
+const peerPortForwardServer = new PeerPortForwardServer({
+  getBlockedPorts: () => {
+    const ports = collectStaticInternalPorts();
+    for (const port of peerPortForwardClient.boundLocalPorts()) ports.add(port);
+    return ports;
+  },
+});
 peerManager.onChange = (hostId) => {
   remoteSessions.hostsChanged(hostId);
 };
+const previousPeerOnConnection = peerManager.onConnection;
+peerManager.onConnection = (hostId, online) => {
+  if (!online) peerPortForwardClient.closePeer(hostId);
+  previousPeerOnConnection?.(hostId, online);
+};
 peerManager.onPeerRemoved = (hostId) => {
   workspaces.removeRemoteHostOrder(hostId);
+  peerPortForwardClient.closePeer(hostId);
 };
 remoteSessions.install(rpc, streams);
 const remoteWorkspaceFiles = new RemotePeerWorkspaceFiles(remoteSessions);
@@ -1074,6 +1114,7 @@ const server = createWebServer((request, response) => {
             groupLeaderMode: true,
             groupSharedMemoryMaxBytes: true,
             selfUpdate: Boolean(chHost.realtime),
+            portForward: auth !== undefined,
             nodeId: peerManager.selfNodeId(),
             peerNodes: peerManager.peerNodes(),
             getShareOrigins: async () =>
@@ -1114,6 +1155,15 @@ const server = createWebServer((request, response) => {
       }
       if (pathname === DESKTOP_SCREENSHOT_PATH) {
         await desktopScreenshots.serve(request, response);
+        return;
+      }
+      if (pathname === SIDEBAR_BROWSER_FORWARD_PATH) {
+        await serveSidebarBrowserForward(request, response, {
+          resolveDraftHostId: (id) => remoteSessions.resolveDraftCanonicalId(id).hostId,
+          getPeerClient: (hostId) => peerManager.client(hostId),
+          forwardClient: peerPortForwardClient,
+          isRelaySocket: trust.relaySockets.has(request.socket),
+        });
         return;
       }
       if (pathname === DESKTOP_SCREENSHOT_DISPLAYS_PATH) {
@@ -1382,6 +1432,10 @@ server.on("upgrade", (request, socket, head) => {
     sidebarBrowser.upgrade(request, socket, head, trust, auth);
     return;
   }
+  if (path === PEER_PORT_FORWARD_PATH) {
+    peerPortForwardServer.upgrade(request, socket, head, auth);
+    return;
+  }
   const upgradeCredential = auth?.admitUpgrade(request, socket);
   if (auth !== undefined && upgradeCredential === undefined) return;
   const upgradeLocal =
@@ -1486,6 +1540,8 @@ function shutdown(exitCode = 0): Promise<void> {
       stopHarnessAccountsChanged?.();
       webTelemetry.close();
       await peerDelegationBridge?.close();
+      peerPortForwardClient.close();
+      peerPortForwardServer.close();
       peerManager.close();
       relay.close();
       shellReload?.close();

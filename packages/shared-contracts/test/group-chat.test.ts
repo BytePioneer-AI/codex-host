@@ -224,6 +224,17 @@ describe("Group Chat contracts", () => {
       { room: { ...room, relayPaused: true }, clearedPendingMemberIds: [memberId] },
     ],
     [
+      "wake/cancel",
+      contracts.GROUPS_CANCEL_WAKE_METHOD,
+      contracts.groupsCancelWakeParamsSchema,
+      { roomId, memberId, memberIds: [memberId] },
+      contracts.groupsCancelWakeResultSchema,
+      {
+        room: { ...room, pendingWakes: [{ memberId, triggerSeq: 2, hop: 0 }] },
+        clearedPendingMemberIds: [memberId],
+      },
+    ],
+    [
       "delete",
       contracts.GROUPS_DELETE_METHOD,
       contracts.groupsDeleteParamsSchema,
@@ -262,6 +273,29 @@ describe("Group Chat contracts", () => {
       { roomId, memberId, threadId: "thread-2", redeliverFrom: 1, note: "Replacement" },
       contracts.groupsRebindMemberResultSchema,
       { room, member, previousThreadId: "thread-1", awakened: true },
+    ],
+    [
+      "member/reset",
+      contracts.GROUPS_RESET_MEMBER_METHOD,
+      contracts.groupsResetMemberParamsSchema,
+      { roomId, memberId },
+      contracts.groupsResetMemberResultSchema,
+      { room, member: { ...member, showInSidebar: false }, previousThreadId: "thread-1" },
+    ],
+    [
+      "members/reset",
+      contracts.GROUPS_RESET_MEMBERS_METHOD,
+      contracts.groupsResetMembersParamsSchema,
+      { roomId },
+      contracts.groupsResetMembersResultSchema,
+      {
+        room,
+        reset: [{ memberId, displayName: "Reviewer" }],
+        skipped: [{ memberId, displayName: "Reviewer", reason: "Turn is still running" }],
+        failed: [
+          { memberId, displayName: "Reviewer", message: "Failed to reset the member session." },
+        ],
+      },
     ],
     [
       "message/post",
@@ -485,7 +519,7 @@ describe("Group Chat contracts", () => {
     }
   });
 
-  it("validates CLI list, CLI rebind, and system notice schemas", () => {
+  it("validates CLI list, CLI rebind, CLI reset, and system notice schemas", () => {
     expect(contracts.groupCliListParamsSchema.parse({})).toEqual({});
     expect(contracts.groupCliListParamsSchema.parse({ threadId: "thread-1" })).toEqual({
       threadId: "thread-1",
@@ -539,6 +573,41 @@ describe("Group Chat contracts", () => {
       { roomId, memberId, threadId: "thread-2", extra: true },
     ]) {
       expect(contracts.groupCliRebindMemberParamsSchema.safeParse(bad).success).toBe(false);
+    }
+
+    expect(
+      contracts.groupCliResetMemberParamsSchema.parse({ roomId, memberHandle: "reviewer" }),
+    ).toEqual({
+      roomId,
+      memberHandle: "reviewer",
+    });
+    expect(contracts.groupCliResetMemberParamsSchema.parse({ roomId, memberId })).toEqual({
+      roomId,
+      memberId,
+    });
+    for (const bad of [
+      { roomId },
+      { roomId, memberId, memberHandle: "reviewer" },
+      { roomId, memberId, threadId: "thread-2" },
+    ]) {
+      expect(contracts.groupCliResetMemberParamsSchema.safeParse(bad).success).toBe(false);
+    }
+    const resetEntry = { memberId, displayName: "Reviewer" };
+    expect(
+      contracts.groupsResetMembersResultSchema.parse({
+        room,
+        reset: [resetEntry],
+        skipped: [],
+        failed: [],
+      }),
+    ).toEqual({ room, reset: [resetEntry], skipped: [], failed: [] });
+    for (const bad of [
+      { room, reset: [{ memberId }], skipped: [], failed: [] },
+      { room, reset: [], skipped: [resetEntry], failed: [] },
+      { room, reset: [], skipped: [], failed: [resetEntry] },
+      { room, reset: [], skipped: [], failed: [{ ...resetEntry, reason: "busy" }] },
+    ]) {
+      expect(contracts.groupsResetMembersResultSchema.safeParse(bad).success).toBe(false);
     }
 
     const maxNotice = "x".repeat(contracts.GROUP_NOTICE_MAX_LENGTH);

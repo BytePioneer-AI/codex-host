@@ -43,6 +43,7 @@
 .body {
   padding: 8px 14px 12px 0;
   font: var(--dsw-font-markdown-code-block);
+  font-variant-ligatures: none;
   overflow-x: auto;
   overflow-y: hidden;
 }

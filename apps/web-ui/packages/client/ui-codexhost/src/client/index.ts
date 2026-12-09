@@ -174,6 +174,7 @@ import {
   ShellZoomController,
 } from "./shell-zoom.ts";
 import { ShellZoomRow, type ShellZoomFace } from "./ShellZoomRow.tsx";
+import { installMenuCommands } from "./menu-commands.ts";
 import { ImportPage, type ImportPageFace } from "./ImportPage.tsx";
 import { HostSettingsSection, type HostSettingsSectionFace } from "./HostSettingsSection.tsx";
 import { SettingsLauncher, type SettingsLauncherFace } from "./SettingsLauncher.tsx";
@@ -409,6 +410,12 @@ export function apply(ctx: ClientContext): void {
       );
     });
   }
+  ctx.inject(["shortcuts"], (scope) => {
+    scope.effect(
+      () => installMenuCommands(window, (commandId) => scope.shortcuts.invokeCommand(commandId)),
+      "ui-codexhost: shell menu commands",
+    );
+  });
   ctx.provide("chatMessageEditing", sentMessageEditApi);
   ctx.provide("chatFileMentions", chatFileMentions);
   ctx.provide("queueMessageEditing", queueMessageEditApi);

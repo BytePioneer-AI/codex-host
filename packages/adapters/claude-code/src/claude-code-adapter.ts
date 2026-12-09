@@ -112,6 +112,7 @@ import {
 import { claudeTranscriptItemId } from "./item-identity.js";
 import { readClaudeTranscript } from "./claude-transcript.js";
 import { readClaudeQueuedCommand } from "./claude-queued-command.js";
+import { withCloseFailureDetail } from "./close-diagnostics.js";
 import {
   CLAUDE_DEFAULT_MODEL_REF,
   claudeModelValue,
@@ -128,6 +129,7 @@ import {
   type ClaudePermissionMode,
 } from "./permission-modes.js";
 import { ClaudeSdkModelInspector, ClaudeSdkTransport } from "./sdk-transport.js";
+import { DEFAULT_WINDOWS_CLOSE_TIMEOUT_MS } from "./process-fence.js";
 import {
   CLAUDE_DEFAULT_THINKING_OPTION_ID,
   CLAUDE_THINKING_OPTIONS,
@@ -343,6 +345,10 @@ function parseClaudeHarnessCommand(
   }
   return { ok: true, value: { id: "claude.compact", text: customInstructions } };
 }
+/**
+ * Unix closes converge on signals; Windows `taskkill /T /F` on a loaded machine needs far longer
+ * than 7s and still has to fit the Host ExternalThreadIdleRelease 60s budget.
+ */
 const DEFAULT_CLOSE_TIMEOUT_MS = 7_000;
 const DEFAULT_CANCEL_TIMEOUT_MS = 2_000;
 const DEFAULT_TOOL_OUTPUT_LIMIT = 64_000;
@@ -707,6 +713,7 @@ class ClaudeHarnessSession implements HarnessSession {
   readonly #channel = new HarnessOutputChannel<HarnessOutput>();
   readonly #cancelTimeoutMs: number;
   readonly #closeTimeoutMs: number;
+  readonly #closeBudgetMs: number;
   readonly #createTransport: ClaudeAdapterDependencies["createTransport"];
   readonly #bypassPermissionsAvailable: boolean;
   readonly #cwd: string;
@@ -792,6 +799,8 @@ class ClaudeHarnessSession implements HarnessSession {
       modelCatalog: () => HarnessModelCatalog | undefined;
       toolOutputLimit: number;
       cancelTimeoutMs: number;
+      /** Shutdown budget: wider than the wait for transcript writes on Windows. */
+      closeBudgetMs: number;
       continuationQuiescenceMs: number;
       /** Native requests already in the transcript, replayed for Host usage metering. */
       usageHistory: {
@@ -824,6 +833,7 @@ class ClaudeHarnessSession implements HarnessSession {
     this.#readSessionMessages = dependencies.readSessionMessages;
     this.#cancelTimeoutMs = options.cancelTimeoutMs;
     this.#closeTimeoutMs = closeTimeoutMs;
+    this.#closeBudgetMs = options.closeBudgetMs;
     this.#onClosed = onClosed;
     this.#onPlanLimitObserved = onPlanLimitObserved;
     this.#openMode = options.openMode;
@@ -1932,9 +1942,23 @@ class ClaudeHarnessSession implements HarnessSession {
       this.#clearContinuationQuiescence();
     }
     const failures: unknown[] = [];
+    // Windows closes are one bounded budget with a little headroom over the Transport's own, so the
+    // Transport's specific failure surfaces instead of a generic timeout here. Per-stage guards
+    // would multiply 45s past the Host ExternalThreadIdleRelease 60s budget; Unix keeps its backstop.
+    // Proportional headroom: a fixed 2s would swamp an explicit short timeout while still giving the
+    // default Windows budget room for the Transport's own failure to surface instead of a generic one.
+    const settleDeadline =
+      process.platform === "win32"
+        ? Date.now() + this.#closeBudgetMs + Math.min(2_000, this.#closeBudgetMs)
+        : null;
     const settle = async (task: Promise<unknown> | undefined): Promise<void> => {
       if (!task) return;
-      const timeout = rejectAfter(this.#closeTimeoutMs * 4, "Claude Code Session close timed out");
+      const timeout = rejectAfter(
+        settleDeadline === null
+          ? this.#closeBudgetMs * 4
+          : Math.max(1, settleDeadline - Date.now()),
+        "Claude Code Session close timed out",
+      );
       try {
         await Promise.race([task, timeout.promise]);
       } catch (error) {
@@ -1963,7 +1987,12 @@ class ClaudeHarnessSession implements HarnessSession {
       this.#channel.end();
     }
     if (failures.length > 0)
-      throw new AggregateError(failures, "Claude Code Session could not stop safely");
+      throw new AggregateError(
+        failures,
+        // The summary stays first for Host diagnostics and existing callers; the concrete reason
+        // follows it so a blocked Thread reports why shutdown could not be confirmed.
+        withCloseFailureDetail("Claude Code Session could not stop safely", failures),
+      );
     this.#phase = "closed";
     this.#onClosed();
   }
@@ -3541,6 +3570,7 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
   };
   readonly #cancelTimeoutMs: number;
   readonly #closeTimeoutMs: number;
+  readonly #closeBudgetMs: number;
   readonly #dependencies: ClaudeAdapterDependencies;
   readonly #environment: NodeJS.ProcessEnv;
   readonly #importIndex: ClaudeSessionImportIndex;
@@ -3580,7 +3610,13 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
     this.#importIndex = new ClaudeSessionImportIndex(environment);
     this.usageStatistics = createClaudeUsageStatistics(environment);
     this.#pendingSessions = new ClaudePendingSessions(environment);
+    // An explicit timeout stays authoritative; only the platform default differs. Windows needs the
+    // longer budget for `taskkill` alone, so it applies to Session/Transport shutdown and not to
+    // transcript reads or inspector waits, which the same value also bounds.
     this.#closeTimeoutMs = options.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS;
+    this.#closeBudgetMs =
+      options.closeTimeoutMs ??
+      (process.platform === "win32" ? DEFAULT_WINDOWS_CLOSE_TIMEOUT_MS : DEFAULT_CLOSE_TIMEOUT_MS);
     this.#cancelTimeoutMs = options.cancelTimeoutMs ?? DEFAULT_CANCEL_TIMEOUT_MS;
     if (!Number.isSafeInteger(this.#cancelTimeoutMs) || this.#cancelTimeoutMs <= 0) {
       throw new RangeError("Claude Code cancel timeout must be a positive safe integer");
@@ -3624,7 +3660,7 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
           ...input,
           ...(options.command ? { command: options.command } : {}),
           environment: input.environment ?? options.environment ?? process.env,
-          closeTimeoutMs: this.#closeTimeoutMs,
+          closeTimeoutMs: this.#closeBudgetMs,
           abortTimeoutMs: this.#cancelTimeoutMs,
         }),
       deleteSession: ({ cwd, sessionId }) => deleteClaudeSession(sessionId, { dir: cwd }),
@@ -4131,6 +4167,7 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
         },
         toolOutputLimit: this.#toolOutputLimit,
         cancelTimeoutMs: this.#cancelTimeoutMs,
+        closeBudgetMs: this.#closeBudgetMs,
         continuationQuiescenceMs: this.#continuationQuiescenceMs,
       },
     );

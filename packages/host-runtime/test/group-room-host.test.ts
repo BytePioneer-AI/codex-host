@@ -44,13 +44,18 @@ import {
   groupsReadMemoryResultSchema,
   groupsReadMessagesResultSchema,
   groupsRebindMemberResultSchema,
+  groupsResetMemberResultSchema,
+  groupsResetMembersResultSchema,
   groupsStopResultSchema,
   groupsUpdateMemberResultSchema,
   groupsUpdateMemoryResultSchema,
   groupsUpdateResultSchema,
   harnessCommandDescriptorSchema,
   harnessIdSchema,
+  harnessModelRefSchema,
   harnessPermissionModeCatalogSchema,
+  harnessPermissionModeIdSchema,
+  harnessThinkingOptionIdSchema,
   hostItemIdSchema,
   hostThreadIdSchema,
   hostTurnIdSchema,
@@ -71,6 +76,7 @@ import {
   startWithDelegationWorktree,
 } from "../src/delegation-worktree.js";
 import { codexhostDataDirectory } from "../src/external-clients.js";
+import type { NewGroupThread } from "../src/group-room-members.js";
 import { GroupWakeSuperseded, readOfficialGroupFinal } from "../src/group-native-turns.js";
 import {
   GroupRoomHost,
@@ -1219,6 +1225,389 @@ it("rebinds a member seat while preserving identity, clearing old queued wakes, 
     threadId: reviewer!.threadId,
   });
   expect("error" in removedMemberResult).toBe(true);
+});
+
+it("resets member sessions in place: keeps seat identity, sidebar choice, cursor and queued wake, re-injects rules and memory, and rejects busy or broken seats before creating a Thread", async () => {
+  const { fixture, call } = await setup();
+  const piHarnessId = harnessIdSchema.parse("pi");
+  const role = rolesSaveResultSchema.parse(
+    await call(ROLES_SAVE_METHOD, {
+      slug: "reviewer",
+      name: "Reviewer",
+      description: "Checks diffs",
+      instructions: "Review carefully",
+      harnessId: "pi",
+      avatar: "builtin:reviewer-otter",
+      accentColor: "sage",
+    }),
+  ).role;
+  const officialTurns = new Map<string, string>();
+  const hostBusy = new Set<string>();
+  const runningSeats = new Set<string>();
+  const brokenSeats = new Set<string>();
+  const knownThreads = new Set<ReturnType<typeof hostThreadIdSchema.parse>>();
+  const created: NewGroupThread[] = [];
+  const inspected: string[] = [];
+  const delivered: Array<{ threadId: string; context: string; turnId: string }> = [];
+  let holdTurnOn: string | null = null;
+  let gateCreate: Promise<void> | null = null;
+  let gateInspect: Promise<void> | null = null;
+  let seq = 0;
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async (slug) => (slug === role.slug ? role : null),
+    getThread: async (threadId) =>
+      knownThreads.has(threadId) ? { threadId, harnessId: harnessIdSchema.parse("pi") } : null,
+    createThread: async (input) => {
+      const threadId = hostThreadIdSchema.parse(`thread-reset-${++seq}`);
+      created.push(input);
+      knownThreads.add(threadId);
+      if (gateCreate) await gateCreate;
+      return { threadId };
+    },
+    startTurn: async (threadId, context, claimWake) => {
+      if (!claimWake()) return null;
+      const turnId = `reset-turn-${++seq}`;
+      delivered.push({ threadId, context, turnId });
+      if (holdTurnOn !== threadId) {
+        queueMicrotask(() => host.turnCompleted(threadId, turnId, () => `ack ${turnId}`));
+      }
+      return turnId;
+    },
+    activeTurn: (threadId) => officialTurns.get(threadId),
+    memberConfig: {
+      inspectThread: async (member) => {
+        inspected.push(member.threadId);
+        if (brokenSeats.has(member.threadId)) {
+          if (gateInspect) await gateInspect;
+          return { error: "Session file is corrupted" };
+        }
+        return {
+          cwd: "/reviewer/custom",
+          effectiveModel: harnessModelRefSchema.parse({
+            id: "fake-model-v1",
+            serviceTier: "priority",
+          }),
+          effectiveThinkingOptionId: harnessThinkingOptionIdSchema.parse("high"),
+          effectivePermissionModeId: harnessPermissionModeIdSchema.parse("edit"),
+          running: runningSeats.has(member.threadId),
+        };
+      },
+      inspectHarness: async () => {
+        throw new Error("Session reset does not inspect Harnesses");
+      },
+      isBusy: (threadId) => hostBusy.has(threadId),
+      selectModel: async () => {
+        throw new Error("Session reset does not select Models");
+      },
+      selectThinking: async () => {
+        throw new Error("Session reset does not select thinking");
+      },
+      selectPermissionMode: async () => {
+        throw new Error("Session reset does not select Permission Modes");
+      },
+    },
+    changed: () => undefined,
+    diagnose: () => undefined,
+  });
+
+  try {
+    const mention = (name: string, memberId: string) =>
+      formatGroupMemberMentionLink(name, memberId);
+    const roomContents = async (roomId: string) =>
+      (await host.get({ roomId })).messages.map((message) => message.content);
+    // A reply shows up only after its flight finished committing, so waiting on it also waits
+    // for the seat to be idle again.
+    const replied = (roomId: string, turnId: string) =>
+      vi.waitFor(async () => expect(await roomContents(roomId)).toContain(`ack ${turnId}`));
+    const { room } = await host.create({
+      defaultCwd: "/synthetic",
+      members: [
+        { kind: "role", roleSlug: role.slug },
+        { kind: "harness", harnessId: piHarnessId, handle: "peer" },
+      ],
+    });
+    const [reviewer, peer] = room.members;
+    const reviewerThread = reviewer!.threadId;
+    // The reviewer Thread also holds a seat in a second room.
+    const { room: shadowRoom } = await host.create({
+      defaultCwd: "/synthetic",
+      members: [{ kind: "existing", threadId: reviewerThread, handle: "shadow" }],
+    });
+    const shadow = shadowRoom.members[0]!;
+    await host.updateMemory({
+      roomId: room.roomId,
+      content: "Durable decision",
+      expectedVersion: 0,
+    });
+
+    // First wake injects the rules and memory v1, and the seat records both versions.
+    await host.post({
+      roomId: room.roomId,
+      content: `${mention("Reviewer", reviewer!.memberId)} first task`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+    expect(delivered[0]?.context).toContain("<roster>\n");
+    expect(delivered[0]?.context).toContain('<memory version="1">\nDurable decision\n</memory>');
+    await replied(room.roomId, delivered[0]!.turnId);
+
+    const seat = async () =>
+      (await host.get({ roomId: room.roomId })).room!.members.find(
+        (member) => member.memberId === reviewer!.memberId,
+      )!;
+    const createdBeforeGuards = created.length;
+    const expectBusy = async (target: { memberId?: string } | { memberHandle: string }) => {
+      await expect(host.resetMember({ roomId: room.roomId, ...target })).rejects.toMatchObject({
+        code: "THREAD_BUSY",
+      });
+      expect(created).toHaveLength(createdBeforeGuards);
+      expect((await seat()).threadId).toBe(reviewerThread);
+    };
+
+    // An official active Turn, a Host-reported busy Thread, and a Turn that only the inspection
+    // under the pause reports each reject before a Thread is created.
+    officialTurns.set(reviewerThread, "turn-official");
+    await expectBusy({ memberHandle: "reviewer" });
+    officialTurns.delete(reviewerThread);
+    hostBusy.add(reviewerThread);
+    await expectBusy({ memberHandle: "reviewer" });
+    hostBusy.delete(reviewerThread);
+    expect(inspected).not.toContain(reviewerThread);
+    runningSeats.add(reviewerThread);
+    await expectBusy({ memberHandle: "reviewer" });
+    runningSeats.delete(reviewerThread);
+    expect(inspected).toContain(reviewerThread);
+
+    // A group flight the Host does not report as an active Turn is still busy.
+    holdTurnOn = reviewerThread;
+    await host.post({
+      roomId: room.roomId,
+      content: `${mention("Reviewer", reviewer!.memberId)} held task`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(2));
+    await expectBusy({ memberId: reviewer!.memberId });
+    holdTurnOn = null;
+    host.turnCompleted(reviewerThread, delivered[1]!.turnId, () => `ack ${delivered[1]!.turnId}`);
+    await replied(room.roomId, delivered[1]!.turnId);
+
+    // Queue wakes for both rooms on the reviewer Thread, then reset the seat of the first room.
+    officialTurns.set(reviewerThread, "turn-official");
+    await host.post({
+      roomId: room.roomId,
+      content: `${mention("Reviewer", reviewer!.memberId)} second task`,
+    });
+    await host.post({
+      roomId: shadowRoom.roomId,
+      content: `${mention("shadow", shadow.memberId)} shadow task`,
+    });
+    officialTurns.delete(reviewerThread);
+    expect(delivered).toHaveLength(2);
+    const beforeReset = await seat();
+    expect(beforeReset).toMatchObject({ lastRosterVersion: 1, lastMemoryVersion: 1 });
+    const rosterVersionBefore = (await host.get({ roomId: room.roomId })).room!.rosterVersion;
+    const gate = Promise.withResolvers<void>();
+    gateCreate = gate.promise;
+    const resetting = host.resetMember({ roomId: room.roomId, memberId: reviewer!.memberId });
+    await vi.waitFor(() => expect(created).toHaveLength(createdBeforeGuards + 1));
+
+    // While the new Thread is being created, the old Thread stays paused for every room.
+    await host.post({
+      roomId: shadowRoom.roomId,
+      content: `${mention("shadow", shadow.memberId)} shadow follow-up`,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(delivered).toHaveLength(2);
+    gate.resolve();
+    gateCreate = null;
+
+    const result = groupsResetMemberResultSchema.parse(await resetting);
+    expect(result).toMatchObject({
+      previousThreadId: reviewerThread,
+      room: { roomId: room.roomId, rosterVersion: rosterVersionBefore + 1, memoryVersion: 1 },
+      member: {
+        memberId: reviewer!.memberId,
+        handle: reviewer!.handle,
+        displayName: reviewer!.displayName,
+        roleSlug: role.slug,
+        showInSidebar: false,
+        lastDeliveredSeq: beforeReset.lastDeliveredSeq,
+        lastRosterVersion: 0,
+        lastMemoryVersion: 0,
+      },
+    });
+    expect(result.member.threadId).not.toBe(reviewerThread);
+    expect(created.at(-1)).toEqual({
+      harnessId: "pi",
+      cwd: "/reviewer/custom",
+      title: "Reviewer",
+      role,
+      model: "fake-model-v1~fast",
+      thinkingOptionId: "high",
+      permissionModeId: "edit",
+    });
+    expect(await seat()).toEqual(result.member);
+
+    // The queued wake moved to the new Thread and is a first wake again: rules and memory are
+    // injected, earlier context is not repeated, and no handoff summary was produced for it.
+    await vi.waitFor(() => expect(delivered).toHaveLength(4));
+    const migrated = delivered.find((entry) => entry.threadId === result.member.threadId)!;
+    expect(migrated.context).toContain("<roster>\n");
+    expect(migrated.context).toContain('<memory version="1">\nDurable decision\n</memory>');
+    expect(migrated.context).toContain("second task");
+    for (const earlier of ["first task", "held task", "ack reset-turn"]) {
+      expect(migrated.context).not.toContain(earlier);
+    }
+    expect(created).toHaveLength(createdBeforeGuards + 1);
+
+    // The paused second room resumes on the old Thread, which keeps its seat there.
+    const resumed = delivered.filter((entry) => entry.threadId === reviewerThread).slice(2);
+    expect(resumed.map((entry) => entry.context)).toEqual([expect.stringContaining("shadow task")]);
+    expect(resumed[0]?.context).toContain("shadow follow-up");
+    expect(resumed[0]?.context).not.toContain("second task");
+    const shadowAfter = (await host.get({ roomId: shadowRoom.roomId })).room!.members[0]!;
+    expect(shadowAfter).toMatchObject({ threadId: reviewerThread, lastRosterVersion: 1 });
+
+    // A broken session fails as reported: no fallback to room defaults and no Thread created.
+    brokenSeats.add(peer!.threadId);
+    await expect(
+      host.resetMember({ roomId: room.roomId, memberHandle: "peer" }),
+    ).rejects.toMatchObject({
+      code: "DELEGATION_FAILED",
+      message: "Session file is corrupted",
+    });
+    expect(created).toHaveLength(createdBeforeGuards + 1);
+    brokenSeats.delete(peer!.threadId);
+
+    // Unknown seats, removed seats and unknown rooms are rejected before anything is created.
+    for (const target of [
+      { roomId: room.roomId, memberId: "385fb23e-8beb-49eb-b450-23e76ec013c5" },
+      { roomId: room.roomId, memberHandle: "nobody" },
+      { roomId: "746485d4-46a0-4ec6-b15f-c2fa5dec3030", memberId: reviewer!.memberId },
+    ]) {
+      await expect(host.resetMember(target)).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+    }
+    await host.removeMember({ roomId: room.roomId, memberId: peer!.memberId });
+    await expect(
+      host.resetMember({ roomId: room.roomId, memberId: peer!.memberId }),
+    ).rejects.toMatchObject({
+      code: "INVALID_ARGUMENT",
+      message: "Cannot rebind a removed group member",
+    });
+    await expect(
+      host.resetMember({ roomId: room.roomId, memberHandle: "peer" }),
+    ).rejects.toMatchObject({
+      code: "INVALID_ARGUMENT",
+      message: "Unknown group handle @peer",
+    });
+    expect(created).toHaveLength(createdBeforeGuards + 1);
+
+    // When the moved seat cannot be persisted, the created Thread is reported and the seat stays.
+    vi.spyOn(fixture.mappingStore, "saveGroupRoom").mockRejectedValueOnce(
+      new Error("Synthetic saveGroupRoom failure"),
+    );
+    const failure = (await host
+      .resetMember({ roomId: room.roomId, memberId: reviewer!.memberId })
+      .catch((error: unknown) => error)) as DelegationControlError;
+    expect(failure).toBeInstanceOf(DelegationControlError);
+    expect(failure).toMatchObject({
+      code: "DELEGATION_FAILED",
+      message: "Synthetic saveGroupRoom failure",
+    });
+    const reportedThreads = failure.details?.createdThreads as Array<{
+      memberIndex: number;
+      displayName: string;
+      threadId: string;
+    }>;
+    expect(reportedThreads).toEqual([
+      { memberIndex: 0, displayName: reviewer!.displayName, threadId: expect.any(String) },
+    ]);
+    expect(reportedThreads[0]!.threadId).not.toBe(result.member.threadId);
+    expect(created).toHaveLength(createdBeforeGuards + 2);
+    expect((await seat()).threadId).toBe(result.member.threadId);
+
+    // Room-wide reset walks the seats in order: running members are skipped, other failures are
+    // reported, removed members are left alone, and the result carries the latest room snapshot.
+    const { room: batchRoom } = await host.create({
+      defaultCwd: "/synthetic",
+      members: [
+        { kind: "harness", harnessId: piHarnessId, handle: "idle" },
+        { kind: "harness", harnessId: piHarnessId, handle: "busy" },
+        { kind: "harness", harnessId: piHarnessId, handle: "broken" },
+        { kind: "harness", harnessId: piHarnessId, handle: "gone" },
+      ],
+    });
+    const [idle, busy, broken, gone] = batchRoom.members;
+    await host.updateMember({
+      roomId: batchRoom.roomId,
+      memberId: idle!.memberId,
+      showInSidebar: true,
+    });
+    await host.removeMember({ roomId: batchRoom.roomId, memberId: gone!.memberId });
+    officialTurns.set(busy!.threadId, "turn-official");
+    brokenSeats.add(broken!.threadId);
+    const createdBeforeBatch = created.length;
+    const batchGate = Promise.withResolvers<void>();
+    const tailGate = Promise.withResolvers<void>();
+    gateCreate = batchGate.promise;
+    gateInspect = tailGate.promise;
+    const batchResetting = host.resetMembers({ roomId: batchRoom.roomId });
+    await vi.waitFor(() => expect(created).toHaveLength(createdBeforeBatch + 1));
+    const inspectedBatchSeats = () =>
+      inspected.filter((threadId) =>
+        batchRoom.members.some((member) => member.threadId === threadId),
+      );
+    expect(inspectedBatchSeats()).toEqual([idle!.threadId]);
+    batchGate.resolve();
+    // Hold the trailing broken seat mid-inspection and change room metadata while the batch is
+    // still running, so a batch that returned the last success snapshot would miss this write.
+    await vi.waitFor(() =>
+      expect(inspectedBatchSeats()).toEqual([idle!.threadId, broken!.threadId]),
+    );
+    const tailSnapshot = (await fixture.mappingStore.getGroupRoom(batchRoom.roomId))!;
+    await fixture.mappingStore.saveGroupRoom({
+      ...tailSnapshot,
+      title: "Concurrent tail write",
+    });
+    tailGate.resolve();
+    gateInspect = null;
+    gateCreate = null;
+
+    const batch = groupsResetMembersResultSchema.parse(await batchResetting);
+    expect(batch.reset).toEqual([{ memberId: idle!.memberId, displayName: idle!.displayName }]);
+    expect(batch.skipped).toEqual([
+      {
+        memberId: busy!.memberId,
+        displayName: busy!.displayName,
+        reason: expect.stringContaining("Turn is still running"),
+      },
+    ]);
+    expect(batch.failed).toEqual([
+      {
+        memberId: broken!.memberId,
+        displayName: broken!.displayName,
+        message: "Session file is corrupted",
+      },
+    ]);
+    expect(inspectedBatchSeats()).toEqual([idle!.threadId, broken!.threadId]);
+    expect(created).toHaveLength(createdBeforeBatch + 1);
+    expect(batch.room.members.find((member) => member.memberId === idle!.memberId)).toMatchObject({
+      handle: "idle",
+      showInSidebar: true,
+      lastRosterVersion: 0,
+      threadId: expect.stringContaining("thread-reset-"),
+    });
+    expect(
+      batch.room.members.find((member) => member.memberId === idle!.memberId)?.threadId,
+    ).not.toBe(idle!.threadId);
+    // The trailing skip/failure happens after the last success, so the batch must surface the
+    // metadata write that landed during it rather than the last reset snapshot.
+    expect(batch.room.title).toBe("Concurrent tail write");
+    expect(batch.room).toEqual((await host.get({ roomId: batchRoom.roomId })).room);
+    officialTurns.delete(busy!.threadId);
+    brokenSeats.delete(broken!.threadId);
+  } finally {
+    host.close();
+  }
 });
 
 it("appends system notices without waking members, changing humanEpoch/relayPaused, or cancelling queued relays", async () => {
@@ -8003,4 +8392,162 @@ it("records triggerSeq on agent replies without setting replyToSeq so annotation
   const reply = messages.find((m) => m.senderType === "agent")!;
   expect(reply.triggerSeq).toBe(posted.message.seq);
   expect(reply.replyToSeq).toBeUndefined();
+});
+
+it("exposes live pendingWakes on get/list without persisting them, emits drain notifications, delivers prior replies incrementally, and supports targeted memberId/memberIds/room cancelWake", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+  const threadA = hostThreadIdSchema.parse("thread-pending-a");
+  const threadB = hostThreadIdSchema.parse("thread-pending-b");
+  const threadC = hostThreadIdSchema.parse("thread-pending-c");
+  const activeTurns = new Map<string, string>();
+  const changedRooms: string[] = [];
+  const startedTurns: Array<{ threadId: string; context: string }> = [];
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    createThread: async () => {
+      throw new Error("unexpected createThread");
+    },
+    getThread: async (threadId) =>
+      threadId === threadA || threadId === threadB || threadId === threadC
+        ? { threadId, harnessId: harnessIdSchema.parse("pi") }
+        : null,
+    startTurn: async (threadId, context, claimWake) => {
+      if (!claimWake()) return null;
+      startedTurns.push({ threadId, context });
+      const turnId = `turn-${startedTurns.length}`;
+      activeTurns.set(threadId, turnId);
+      return turnId;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId) ?? null,
+    changed: (roomId) => {
+      changedRooms.push(roomId);
+    },
+    diagnose: () => {},
+  });
+
+  try {
+    const { room } = await host.create({
+      title: "Pending Exposure Room",
+      defaultCwd: "/synthetic",
+      members: [
+        { kind: "existing", threadId: threadA, handle: "alpha", displayName: "Alpha" },
+        { kind: "existing", threadId: threadB, handle: "beta", displayName: "Beta" },
+        { kind: "existing", threadId: threadC, handle: "gamma", displayName: "Gamma" },
+      ],
+    });
+    const [alpha, beta, gamma] = room.members;
+
+    // Hold all three busy so wakes stay in #pending.
+    activeTurns.set(threadA, "busy-a");
+    activeTurns.set(threadB, "busy-b");
+    activeTurns.set(threadC, "busy-c");
+    changedRooms.length = 0;
+
+    const posted = await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", alpha!.memberId)} ${formatGroupMemberMentionLink("Beta", beta!.memberId)} ${formatGroupMemberMentionLink("Gamma", gamma!.memberId)} check queue`,
+    });
+    expect(posted.room.pendingWakes).toEqual([
+      { memberId: alpha!.memberId, triggerSeq: posted.message.seq, hop: 0 },
+      { memberId: beta!.memberId, triggerSeq: posted.message.seq, hop: 0 },
+      { memberId: gamma!.memberId, triggerSeq: posted.message.seq, hop: 0 },
+    ]);
+
+    // Pending change notifications coalesce cleanly.
+    await Promise.resolve();
+    expect(changedRooms.filter((id) => id === room.roomId).length).toBeGreaterThanOrEqual(1);
+
+    // get() and list() expose pendingWakes, while persisted MappingStore remains clean.
+    const got = await host.get({ roomId: room.roomId });
+    expect(got.room?.pendingWakes).toHaveLength(3);
+    const listed = await host.list();
+    expect(listed.rooms.find((item) => item.roomId === room.roomId)?.pendingWakes).toHaveLength(3);
+    const stored = await fixture.mappingStore.getGroupRoom(room.roomId);
+    expect(stored?.pendingWakes).toBeUndefined();
+
+    // Passing empty memberIds does not clear any pending wake.
+    const emptyCancel = await host.cancelWake({ roomId: room.roomId, memberIds: [] });
+    expect(emptyCancel.clearedPendingMemberIds).toEqual([]);
+    expect(emptyCancel.room.pendingWakes).toHaveLength(3);
+
+    // Targeted memberIds cancels only Beta and Gamma while leaving Alpha queued.
+    changedRooms.length = 0;
+    const cancelledSubset = await host.cancelWake({
+      roomId: room.roomId,
+      memberIds: [beta!.memberId, gamma!.memberId],
+    });
+    expect(cancelledSubset.clearedPendingMemberIds.sort()).toEqual(
+      [beta!.memberId, gamma!.memberId].sort(),
+    );
+    expect(cancelledSubset.room.pendingWakes).toEqual([
+      { memberId: alpha!.memberId, triggerSeq: posted.message.seq, hop: 0 },
+    ]);
+    expect(changedRooms).toContain(room.roomId);
+
+    // Releasing Alpha drains its wake and emits a change notification when lastDeliveredSeq advances.
+    changedRooms.length = 0;
+    activeTurns.delete(threadA);
+    host.threadIdle(threadA);
+    await vi.waitFor(async () => {
+      const after = await host.get({ roomId: room.roomId });
+      const alphaAfter = after.room?.members.find((m) => m.memberId === alpha!.memberId);
+      expect(alphaAfter?.lastDeliveredSeq).toBe(posted.message.seq);
+      expect(after.room?.pendingWakes).toBeUndefined();
+    });
+    expect(changedRooms).toContain(room.roomId);
+
+    // Re-queue all three, cancel single memberId, then cancel remaining room wakes.
+    activeTurns.set(threadA, "busy-a-2");
+    activeTurns.set(threadB, "busy-b-2");
+    activeTurns.set(threadC, "busy-c-2");
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", alpha!.memberId)} ${formatGroupMemberMentionLink("Beta", beta!.memberId)} ${formatGroupMemberMentionLink("Gamma", gamma!.memberId)} round 2`,
+    });
+    const cancelledOne = await host.cancelWake({
+      roomId: room.roomId,
+      memberId: beta!.memberId,
+    });
+    expect(cancelledOne.clearedPendingMemberIds).toEqual([beta!.memberId]);
+    expect(cancelledOne.room.pendingWakes?.map((wake) => wake.memberId)).toEqual([
+      alpha!.memberId,
+      gamma!.memberId,
+    ]);
+
+    const cancelledAll = await host.cancelWake({ roomId: room.roomId });
+    expect(cancelledAll.clearedPendingMemberIds.sort()).toEqual(
+      [alpha!.memberId, gamma!.memberId].sort(),
+    );
+    expect(cancelledAll.room.pendingWakes).toBeUndefined();
+
+    // Mixed 1 idle (Gamma, no active turn or flight) + 1 busy (Beta): post() only projects Beta in pendingWakes.
+    activeTurns.set(threadB, "busy-b-3");
+    activeTurns.delete(threadC);
+    const mixedPost = await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Gamma", gamma!.memberId)} ${formatGroupMemberMentionLink("Beta", beta!.memberId)} mixed wake`,
+    });
+    expect(mixedPost.awakenedMemberIds.sort()).toEqual([beta!.memberId, gamma!.memberId].sort());
+    expect(mixedPost.room.pendingWakes).toEqual([
+      { memberId: beta!.memberId, triggerSeq: mixedPost.message.seq, hop: 0 },
+    ]);
+    await vi.waitFor(async () => {
+      const afterMixed = await host.get({ roomId: room.roomId });
+      const gammaAfter = afterMixed.room?.members.find((m) => m.memberId === gamma!.memberId);
+      expect(gammaAfter?.lastDeliveredSeq).toBe(mixedPost.message.seq);
+    });
+    await Promise.resolve();
+
+    // Deleting a room with pending wakes emits changed() once without duplicate microtask notifications.
+    changedRooms.length = 0;
+    await host.delete({ roomId: room.roomId });
+    await Promise.resolve();
+    expect(changedRooms.filter((id) => id === room.roomId)).toHaveLength(1);
+  } finally {
+    host.close();
+  }
 });

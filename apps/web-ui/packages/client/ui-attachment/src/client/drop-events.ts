@@ -3,7 +3,7 @@ import type {
   ComposerAttachmentsProps,
   DroppedDirectories,
 } from "@deepseek-ai/dsh-client-ui-conversation/client";
-import { modalSelector } from "@deepseek-ai/dsh-client-ui-primitives";
+import { topModal } from "@deepseek-ai/dsh-client-ui-primitives";
 
 /** Directory entries must be read synchronously while the drop payload is available. */
 function droppedDirectories(
@@ -84,9 +84,7 @@ function pointPane(document: Document, event: DragEvent): Element | null {
 }
 
 function foregroundModal(document: Document): Element | undefined {
-  return [...document.querySelectorAll(modalSelector)]
-    .filter((element) => !isElementHidden(element))
-    .at(-1);
+  return topModal(document);
 }
 
 function isRoutableTarget(target: DropTarget, foreground: Element | undefined): boolean {

@@ -1,6 +1,7 @@
 import type { JsonRpcRequest } from "@codexhost/protocol-core";
 import {
   GROUPS_ADD_MEMBER_METHOD,
+  GROUPS_CANCEL_WAKE_METHOD,
   GROUPS_CREATE_METHOD,
   GROUPS_DELETE_METHOD,
   GROUPS_GET_METHOD,
@@ -12,12 +13,15 @@ import {
   GROUPS_READ_MESSAGES_METHOD,
   GROUPS_REBIND_MEMBER_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_RESET_MEMBER_METHOD,
+  GROUPS_RESET_MEMBERS_METHOD,
   GROUPS_STOP_METHOD,
   GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
   groupsAddMemberParamsSchema,
+  groupsCancelWakeParamsSchema,
   groupsCreateParamsSchema,
   groupsDeleteParamsSchema,
   groupsGetParamsSchema,
@@ -29,6 +33,8 @@ import {
   groupsReadMessagesParamsSchema,
   groupsRebindMemberParamsSchema,
   groupsRemoveMemberParamsSchema,
+  groupsResetMemberParamsSchema,
+  groupsResetMembersParamsSchema,
   groupsStopParamsSchema,
   groupsUpdateMemberConfigParamsSchema,
   groupsUpdateMemberParamsSchema,
@@ -47,11 +53,14 @@ export type GroupRoomRpc = Pick<
   | "create"
   | "update"
   | "stop"
+  | "cancelWake"
   | "delete"
   | "addMember"
   | "removeMember"
   | "updateMember"
   | "rebindMember"
+  | "resetMember"
+  | "resetMembers"
   | "post"
   | "read"
   | "readMemory"
@@ -83,6 +92,9 @@ const handlers = {
     groups.update(params),
   ),
   [GROUPS_STOP_METHOD]: endpoint(groupsStopParamsSchema, (groups, params) => groups.stop(params)),
+  [GROUPS_CANCEL_WAKE_METHOD]: endpoint(groupsCancelWakeParamsSchema, (groups, params) =>
+    groups.cancelWake(params),
+  ),
   [GROUPS_DELETE_METHOD]: endpoint(groupsDeleteParamsSchema, (groups, params) =>
     groups.delete(params),
   ),
@@ -97,6 +109,12 @@ const handlers = {
   ),
   [GROUPS_REBIND_MEMBER_METHOD]: endpoint(groupsRebindMemberParamsSchema, (groups, params) =>
     groups.rebindMember(params),
+  ),
+  [GROUPS_RESET_MEMBER_METHOD]: endpoint(groupsResetMemberParamsSchema, (groups, params) =>
+    groups.resetMember(params),
+  ),
+  [GROUPS_RESET_MEMBERS_METHOD]: endpoint(groupsResetMembersParamsSchema, (groups, params) =>
+    groups.resetMembers(params),
   ),
   [GROUPS_POST_MESSAGE_METHOD]: endpoint(groupsPostMessageParamsSchema, (groups, params) =>
     groups.post(params),

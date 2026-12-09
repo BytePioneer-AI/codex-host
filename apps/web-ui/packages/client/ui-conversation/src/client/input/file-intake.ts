@@ -7,7 +7,7 @@
  * inert subtree, behind the foreground modal dialog or menu, or outside an
  * active Group Chat surface is never addressed.
  */
-import { modalSelector } from "@deepseek-ai/dsh-client-ui-primitives";
+import { topModal } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ComposerFileIntake, ComposerFileIntakeTarget } from "../contract/slots.ts";
 
 /** Controls that own their own paste; the document-level route never takes it from them. */
@@ -81,9 +81,7 @@ export function createComposerFileIntake(): ComposerFileIntake {
   let uninstall: (() => void) | undefined;
 
   const addressable = (document: Document, origin: Element | null): ComposerFileIntakeTarget[] => {
-    const foreground = [...document.querySelectorAll(modalSelector)]
-      .filter((element) => !isElementHidden(element))
-      .at(-1);
+    const foreground = topModal(document);
     return [...targets].filter(
       (target) =>
         target.card.isConnected &&

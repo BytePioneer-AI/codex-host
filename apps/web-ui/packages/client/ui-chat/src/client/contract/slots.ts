@@ -405,6 +405,7 @@ export interface ChatViewInjected {
   /** Resolve product-specific message links without exposing their protocols to Chat. */
   resolveLink?: MarkdownLinkResolver | undefined;
   openFile: (path: string, options?: OpenFileOptions) => Promise<void>;
+  retryOpen?: (() => void) | undefined;
   loadOlder: () => void;
   /** Jump loader: page history back through seq; resolves when the window covers it. */
   loadThrough: (seq: SessionSeq) => Promise<void>;

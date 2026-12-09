@@ -128,6 +128,12 @@ function __codexhostDesktopShellInit(config) {
     });
   }
 
+  window.__codexhostShortcutRecording = Object.freeze({
+    set: async (active) => {
+      await invoke("shortcut_recording_set", { active: Boolean(active) });
+    },
+  });
+
   window.__codexhostZoom = Object.freeze({
     getState: () => currentZoomState,
     refresh: () => syncZoomFromShell(),
@@ -265,6 +271,18 @@ function __codexhostDesktopShellInit(config) {
         await invoke("open_codex_desktop");
       },
     });
+
+    // Native macOS menu bar selections are routed into the Web UI's shortcut
+    // registry through this dispatcher. The menu only exists while the Web page
+    // is interactive, so no pending-command queue is needed.
+    window.__codexhostDispatchMenuCommand = (commandId) => {
+      if (typeof commandId !== "string" || commandId.length === 0 || commandId.length > 128) return;
+      try {
+        window.dispatchEvent(
+          new CustomEvent("codexhost:menu-command", { detail: { command: commandId } }),
+        );
+      } catch {}
+    };
 
     const downloadListeners = new Set();
     const pendingDownloadEvents = [];

@@ -58,6 +58,7 @@ fn main() {
                 "window_zoom_get",
                 "window_zoom_step",
                 "window_zoom_set",
+                "shortcut_recording_set",
                 "notification_get_state",
                 "notification_request_permission",
                 "notification_set_enabled",

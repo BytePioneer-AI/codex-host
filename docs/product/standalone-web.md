@@ -238,13 +238,13 @@ Web 按内容寻址快照的 runtime 路径（或 `--ch-host-runtime` 覆盖值�
 
 ### 前端开发热更新
 
-`npm start web` 默认开启前端热更新。在上述构建与 Host 保留/重启处理完成后，才启动 Web UI 监听构建（`apps/web-ui/scripts/build.ts --watch`）和 Web 服务，避免监听构建日志打断交互提问；Web 服务以 `--dev-web-ui <apps/web-ui>` 直接读取工作树的前端产物，而不是发行目录中的副本。修改前端源码后无须重启 Host 或 Web：
+`npm start web` 与 `npm start app` 默认开启前端热更新。在上述构建与 Host 保留/重启处理完成后，才启动 Web UI 监听构建（`apps/web-ui/scripts/build.ts --watch`），避免监听构建日志打断交互提问；Web 服务以 `--dev-web-ui <apps/web-ui>`（或源码开发模式下由桌面壳透传的 `CODEXHOST_DEV_WEB_UI`）直接读取工作树的前端产物，而不是发行目录中的副本。修改前端源码后无须重启 Host、Web 或桌面壳：
 
 - `packages/*/*` 下的客户端插件（如 `ui-chat`、`ui-sidebar`）由 tsdown 增量重建，服务端轮询各插件的 `lib/client.js`，内容变化时经 `/plugins/events` SSE 推送 `rebuilt`，已打开的页面就地替换该插件，不刷新页面。被替换插件及依赖它的插件的 React 状态会重置；会话、工作区与连接保持。
 - 静态链接进页面外壳的包（如 `ui-primitives`、`store`、`ui-slots`）及 `apps/web` 由 Vite 监听重建，服务端检测到 `index.html` 变化后推送 `shell`，页面整页刷新。
-- 内容未变的重写（例如监听启动时的首次构建）不会触发替换。CodexHost 设置页（`renderer-extension`）、Web 服务与 Host 代码的修改仍需重新执行 `npm start web`。
+- 内容未变的重写（例如监听启动时的首次构建）不会触发替换。CodexHost 设置页（`renderer-extension`）、Web 服务与 Host 代码的修改仍需重新执行 `npm start web` 或 `npm start app`。
 
-浏览器侧沿用上游 `@deepseek-ai/dsh-client-hmr` 插件与 Client Modules 的替换逻辑；服务侧检测与推送由 `packages/web-server/src/web-hmr.ts` 实现。该插件只在 `--dev-web-ui` 时加入插件组合，发行包不包含。任一进程退出都会停止另一个。`npm start web -- --no-watch` 关闭监听构建和热更新，改为读取发行目录中的前端产物；显式 `--watch` 保持兼容，与 `--no-watch` 互斥。两种模式均可与 `--no-build`、`--port` 组合使用；`--no-build` 仅跳过初始完整构建，不关闭监听构建。直接运行打包发行入口不会默认开启热更新。
+浏览器侧沿用上游 `@deepseek-ai/dsh-client-hmr` 插件与 Client Modules 的替换逻辑；服务侧检测与推送由 `packages/web-server/src/web-hmr.ts` 实现。该插件只在 `--dev-web-ui` / `CODEXHOST_DEV_WEB_UI` 启用时加入插件组合，发行包不包含。`npm start web` 中任一进程退出都会停止另一个；`npm start app` 在桌面壳拉起后于前台运行监听构建，按 `Ctrl-C` 可停止监听，`npm stop` 或再次执行 `npm start app` 会连同桌面壳、监听构建与后台 Web 一并清理。`--no-watch` 关闭监听构建和热更新，改为读取发行目录中的前端产物；显式 `--watch` 保持兼容，与 `--no-watch` 互斥。两种模式均可与 `--no-build`（以及 `app` 的 `--shell-only`、`--no-onboarding`，或 `web` 的 `--port`）组合使用；`--no-build` 仅跳过初始构建，不关闭监听构建。直接运行打包发行入口不会默认开启热更新。
 
 `build:web` 编译当前工作树的 CH 包并调用已有插件构建器，构建原生 Launcher，随后编译前端和打包。插件输入为 `packages/host-runtime/dist/plugins`，不是已安装的 CH.app 或另一个仓库。用量统计专用插件不作为聊天 Harness；官方 Codex 使用共享 Host 的官方后台。
 
@@ -348,7 +348,7 @@ AppFrame 容器宽度小于 640px 时，左侧栏以覆盖会话的抽屉呈现�
 
 ## GUI / Web 共享偏好
 
-Web 的主题、字号、语言、工作详情密度、链接打开方式、忙碌时 Enter 行为与开发者工具开关保存在各浏览器的 localStorage。本机和远程访问使用相同规则：首次沿用 Web 服务中已有的对应界面偏好，随后独立保存，不写回服务器的 `settings.json`。同一浏览器、同一来源（协议、域名和端口）的标签页同步更新；不同浏览器或不同访问地址各自保存，清除网站数据会清除这些偏好。服务器仍提供设置 schema 和默认值，首屏主题与字号直接读取本地保存值。
+Web 的主题、字号、界面字体、代码字体、语言、工作详情密度、链接打开方式、忙碌时 Enter 行为与开发者工具开关保存在各浏览器的 localStorage。界面字体与代码字体在「设置 → 外观与显示 → 排版与缩放」中独立设置，各接受单个本机字体族名（留空恢复默认字体栈，非法输入会被拒绝），分别覆盖界面/侧栏/正文与行内代码/代码块字体并保留原有 CJK 与未安装字体回退，不影响交互式终端的字体与单元格宽度计算。本机和远程访问使用相同规则：首次沿用 Web 服务中已有的对应界面偏好，随后独立保存，不写回服务器的 `settings.json`。同一浏览器、同一来源（协议、域名和端口）的标签页同步更新；不同浏览器或不同访问地址各自保存，清除网站数据会清除这些偏好。服务器仍提供设置 schema 和默认值，首屏主题、字号与自定义字体直接读取本地保存值，运行时由 `ThemePresenter` 同步更新。
 
 共享模式下，空闲释放策略、模型收藏、新会话默认 Harness / Model / Thinking / Permission Mode 由共享 Host 持久化到 `$CODEXHOST_DATA_DIR/harness-preferences-v1.json`（默认 `~/.codexhost/harness-preferences-v1.json`）。Host 是唯一写入者；Renderer 与 Web 通过 `codexhost/harness/preferences/get|patch` 读取快照或提交修改，不直接写文件。写入串行合并、原子替换，只有成功保存后的值才作为确认状态；写入失败保留上次有效值。新会话默认配置仅用于之后创建的草稿，按实时 Harness 目录校验，不改动已存在会话。草稿创建或主动切换 Harness 时固定有效权限（包括原生默认权限）；提交和上传时将这份配置直接传给目标来源，不重新读取或保存全局默认值。并发上传的来源准备按草稿串行执行。
 

@@ -7,27 +7,80 @@ import { focusWithoutRing } from "./focus.ts";
 /** Dialog and menu elements whose document order determines foreground shortcut ownership. */
 export const modalSelector = '[role="dialog"][aria-modal="true"], [role="menu"], [data-menu-popup]';
 
+function isModalShown(element: HTMLElement): boolean {
+  if (element.closest("[hidden], [inert]") !== null) return false;
+  if (element.hasAttribute("popover")) {
+    try {
+      if (!element.matches(":popover-open")) return false;
+    } catch {
+      // Browsers without Popover API support cannot have an open native popover.
+      return false;
+    }
+  }
+  const view = element.ownerDocument.defaultView;
+  if (view !== null) {
+    for (
+      let current: HTMLElement | null = element;
+      current !== null;
+      current = current.parentElement
+    ) {
+      const style = view.getComputedStyle(current);
+      if (
+        style.display === "none" ||
+        style.visibility === "hidden" ||
+        style.visibility === "collapse"
+      )
+        return false;
+    }
+  }
+  return element.checkVisibility?.() ?? element.getClientRects().length > 0;
+}
+
+/**
+ * Return shown modal elements in document order, optionally filtering a cached candidate list.
+ * @param document - product document whose modals own keyboard input.
+ * @param candidates - live query result or a cached list revalidated by the caller.
+ */
+export function foregroundModals(
+  document: Document,
+  candidates: Iterable<HTMLElement> = document.querySelectorAll<HTMLElement>(modalSelector),
+): HTMLElement[] {
+  return [...candidates].filter(isModalShown);
+}
+
+/** Return the shown modal that currently owns foreground keyboard input. */
+export function topModal(document: Document): HTMLElement | undefined {
+  return foregroundModals(document).at(-1);
+}
+
 const layers = new WeakMap<Document, { element: HTMLElement; close: () => void }[]>();
 
 /**
  * Request closure of the foreground registered modal using its current onClose callback.
  * A newer menu or unregistered dialog blocks dismissal of the modal behind it.
+ * The registered layer is resolved from the shown foreground element, so a hidden
+ * layer (e.g. a drawer fading out) does not swallow the close command.
  * @param document - product document whose modal owns the close command.
  */
 export function closeTopModal(document: Document): void {
-  const top = layers.get(document)?.at(-1);
-  if (top === undefined) return;
-  const foreground = [...document.querySelectorAll(modalSelector)].at(-1);
-  if (foreground === top.element) top.close();
+  const foreground = topModal(document);
+  if (foreground === undefined) return;
+  const stack = layers.get(document);
+  if (stack === undefined) return;
+  const layer = [...stack].reverse().find((entry) => entry.element === foreground);
+  layer?.close();
 }
 /**
- * Whether an anchor belongs behind the current modal and must yield keyboard input.
+ * Whether an anchor belongs behind the current shown modal and must yield keyboard input.
+ * Hidden registered layers are ignored so a layer mid-dismiss does not block focus.
  * @param anchor - local control owning the input handler.
- * @returns true when another modal owns the foreground.
+ * @returns true when another shown modal owns the foreground.
  */
 export function isBehindModal(anchor: HTMLElement | null): boolean {
   if (anchor === null) return false;
-  const top = layers.get(anchor.ownerDocument)?.at(-1);
+  const stack = layers.get(anchor.ownerDocument);
+  if (stack === undefined) return false;
+  const top = [...stack].reverse().find((layer) => isModalShown(layer.element));
   return top !== undefined && !top.element.contains(anchor);
 }
 

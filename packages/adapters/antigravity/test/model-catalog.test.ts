@@ -5,6 +5,7 @@ import {
   parseAntigravityAcpModelCatalog,
   parseAntigravityModels,
   readAcpEffectiveModelState,
+  recoverAntigravityStoredThinkingOption,
   resolveAntigravityAcpModelSelection,
   splitAntigravityModelAndEffort,
 } from "../src/model-catalog.js";
@@ -49,7 +50,7 @@ describe("Antigravity model catalog", () => {
     });
     expect(catalog.defaultThinkingOptionId).toBe("xhigh");
   });
-  it("groups colon-delimited remote effort variants and leaves single-variant colon IDs unsplit", () => {
+  it("groups colon- and @-delimited remote effort variants and leaves single-variant IDs unsplit", () => {
     const catalog = parseAntigravityModels(
       [
         "1-3/gemini-4-neon:xhigh\tGemini 4 Neon · 150agy (XHigh)",
@@ -85,6 +86,39 @@ describe("Antigravity model catalog", () => {
     expect(antigravityModelArguments({ id: "1-3/gemini-4-neon" }, "high")).toEqual([
       "--model",
       "1-3/gemini-4-neon",
+      "--effort",
+      "high",
+    ]);
+
+    const atCatalog = parseAntigravityModels(
+      [
+        "gemini-4-hydrogen@low\tGemini 4 Hydrogen (Low)",
+        "gemini-4-hydrogen@medium\tGemini 4 Hydrogen (Medium)",
+        "gemini-4-hydrogen@high\tGemini 4 Hydrogen (High)",
+        "single-at@medium\tSingle AT (Medium)",
+      ].join("\n"),
+    );
+    expect(atCatalog.models[0]).toMatchObject({
+      ref: { id: "gemini-4-hydrogen" },
+      label: "Gemini 4 Hydrogen",
+      supportedThinkingOptionIds: ["low", "medium", "high"],
+    });
+    expect(atCatalog.models[1]).toEqual({
+      ref: { id: "single-at@medium" },
+      label: "Single AT (Medium)",
+      resolvedModelLabel: "Single AT (Medium)",
+    });
+    expect(splitAntigravityModelAndEffort("gemini-4-hydrogen@high")).toEqual({
+      modelRef: { id: "gemini-4-hydrogen" },
+      effort: "high",
+    });
+    expect(antigravityModelArguments({ id: "gemini-4-hydrogen@high" }, "high")).toEqual([
+      "--model",
+      "gemini-4-hydrogen@high",
+    ]);
+    expect(antigravityModelArguments({ id: "gemini-4-hydrogen" }, "high")).toEqual([
+      "--model",
+      "gemini-4-hydrogen",
       "--effort",
       "high",
     ]);
@@ -262,6 +296,50 @@ describe("Antigravity model catalog", () => {
     expect(
       resolveAntigravityAcpModelSelection(groupedOptions, available, "1-3/missing:high"),
     ).toBeUndefined();
+
+    const atGroupedOptions = [
+      { value: "gemini-4-hydrogen-·-150agy", name: "Gemini 4 Hydrogen · 150agy" },
+      { value: "1-3/baked-at@high", name: "Baked AT (High)" },
+      { value: "1-3/baked-at@low", name: "Baked AT (Low)" },
+    ];
+    const atAvailable = [
+      { modelId: "1-3/gemini-4-hydrogen@low", name: "Gemini 4 Hydrogen · 150agy (Low)" },
+      { modelId: "1-3/gemini-4-hydrogen@high", name: "Gemini 4 Hydrogen · 150agy (High)" },
+    ];
+    expect(
+      resolveAntigravityAcpModelSelection(
+        atGroupedOptions,
+        atAvailable,
+        "1-3/gemini-4-hydrogen@low",
+      ),
+    ).toEqual({
+      targetValue: "gemini-4-hydrogen-·-150agy",
+      impliedThinking: "low",
+      bakedInThinking: false,
+    });
+    expect(
+      resolveAntigravityAcpModelSelection(
+        atGroupedOptions,
+        atAvailable,
+        "1-3/gemini-4-hydrogen",
+        "high",
+      ),
+    ).toEqual({
+      targetValue: "gemini-4-hydrogen-·-150agy",
+      bakedInThinking: false,
+    });
+    expect(
+      resolveAntigravityAcpModelSelection(atGroupedOptions, [], "1-3/baked-at", "high"),
+    ).toEqual({
+      targetValue: "1-3/baked-at@high",
+      bakedInThinking: true,
+    });
+    expect(
+      resolveAntigravityAcpModelSelection(atGroupedOptions, [], "1-3/baked-at@high", "low"),
+    ).toEqual({
+      targetValue: "1-3/baked-at@low",
+      bakedInThinking: true,
+    });
   });
   it("preserves base model IDs ending in effort words when resolving ACP options", () => {
     const bakedOptions = [
@@ -1089,6 +1167,28 @@ describe("Antigravity model catalog", () => {
         "xhigh",
       ),
     ).toBeUndefined();
+
+    const soleAtChoices = [{ value: "1-3/sole-at@medium", name: "Sole AT (Medium)" }];
+    const soleAtAvailable = [{ modelId: "1-3/sole-at@medium", name: "Sole AT (Medium)" }];
+    expect(
+      resolveAntigravityAcpModelSelection(
+        soleAtChoices,
+        soleAtAvailable,
+        "1-3/sole-at@medium",
+        "xhigh",
+      ),
+    ).toEqual({
+      targetValue: "1-3/sole-at@medium",
+      bakedInThinking: false,
+    });
+    expect(
+      resolveAntigravityAcpModelSelection(
+        soleAtChoices,
+        [...soleAtAvailable, { modelId: "1-3/sole-at@low", name: "Sole AT (Low)" }],
+        "1-3/sole-at@medium",
+        "xhigh",
+      ),
+    ).toBeUndefined();
   });
 
   it("normalizes stored Antigravity model refs across effort suffixes, ACP slugs, and unambiguous route-group renames", () => {
@@ -1102,6 +1202,8 @@ describe("Antigravity model catalog", () => {
         "1-1/claude-opus-4-6:xhigh\tClaude Opus 4.6 · Group A (XHigh)",
         "1-2/claude-opus-4-6:high\tClaude Opus 4.6 · Group B (High)",
         "1-2/claude-opus-4-6:xhigh\tClaude Opus 4.6 · Group B (XHigh)",
+        "gemini-4-hydrogen@low\tGemini 4 Hydrogen (Low)",
+        "gemini-4-hydrogen@high\tGemini 4 Hydrogen (High)",
       ].join("\n"),
     );
 
@@ -1111,6 +1213,9 @@ describe("Antigravity model catalog", () => {
     expect(
       normalizeAntigravityStoredModelRef({ id: "auto/gemini-3.8-flash:high" }, catalog),
     ).toEqual({ id: "auto/gemini-3.8-flash" });
+    expect(normalizeAntigravityStoredModelRef({ id: "gemini-4-hydrogen@low" }, catalog)).toEqual({
+      id: "gemini-4-hydrogen",
+    });
     expect(
       normalizeAntigravityStoredModelRef({ id: "gemini-3.8-flash-·-routing-group" }, catalog),
     ).toEqual({ id: "auto/gemini-3.8-flash" });
@@ -1129,6 +1234,25 @@ describe("Antigravity model catalog", () => {
     expect(
       normalizeAntigravityStoredModelRef({ id: "1-3/gemini-4-neon:high" }, catalog),
     ).toBeUndefined();
+  });
+
+  it.each([
+    ["native-high", undefined],
+    ["native-high-·-route-high", undefined],
+    ["auto/native-high@low", "low"],
+    ["auto/native-high:high", "high"],
+    ["auto/native-high-xhigh", "xhigh"],
+    ["auto/native-high@medium", undefined],
+  ] as const)("recovers only a supported effort removed from %s", (id, expected) => {
+    const catalog = parseAntigravityModels(
+      ["Low", "High", "XHigh"]
+        .map((effort) => `auto/native-high:${effort.toLowerCase()}\tNative High (${effort})`)
+        .join("\n"),
+    );
+    const stored = { id };
+    const model = catalog.models[0]!;
+    expect(normalizeAntigravityStoredModelRef(stored, catalog)).toEqual(model.ref);
+    expect(recoverAntigravityStoredThinkingOption(stored, model)).toBe(expected);
   });
 
   it("rejects empty model catalogs", () =>

@@ -6,6 +6,7 @@ import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import type { ModelCatalog } from "@deepseek-ai/dsh-api-remotes/client";
 import {
   GROUPS_ADD_MEMBER_METHOD,
+  GROUPS_CANCEL_WAKE_METHOD,
   GROUPS_CREATE_METHOD,
   GROUPS_DELETE_METHOD,
   GROUPS_GET_METHOD,
@@ -17,6 +18,8 @@ import {
   GROUPS_READ_MESSAGES_METHOD,
   GROUPS_REBIND_MEMBER_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_RESET_MEMBER_METHOD,
+  GROUPS_RESET_MEMBERS_METHOD,
   GROUPS_STOP_METHOD,
   GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
@@ -29,6 +32,8 @@ import {
   type GroupAttachment,
   type GroupsAddMemberParams,
   type GroupsAddMemberResult,
+  type GroupsCancelWakeParams,
+  type GroupsCancelWakeResult,
   type GroupsCreateParams,
   type GroupsCreateResult,
   type GroupsDeleteParams,
@@ -51,6 +56,9 @@ import {
   type GroupsRebindMemberResult,
   type GroupsRemoveMemberParams,
   type GroupsRemoveMemberResult,
+  type GroupsResetMemberParams,
+  type GroupsResetMemberResult,
+  type GroupsResetMembersResult,
   type GroupsStopParams,
   type GroupsStopResult,
   type GroupsUpdateMemberConfigParams,
@@ -314,6 +322,9 @@ export const groupsApi = {
   stop(params: GroupsStopParams): Promise<GroupsStopResult> {
     return groupCall<GroupsStopResult>(GROUPS_STOP_METHOD, params, READ_CALL_OPTIONS);
   },
+  cancelWake(params: GroupsCancelWakeParams): Promise<GroupsCancelWakeResult> {
+    return groupCall<GroupsCancelWakeResult>(GROUPS_CANCEL_WAKE_METHOD, params, READ_CALL_OPTIONS);
+  },
   delete(params: GroupsDeleteParams): Promise<GroupsDeleteResult> {
     return groupCall<GroupsDeleteResult>(GROUPS_DELETE_METHOD, params);
   },
@@ -328,6 +339,12 @@ export const groupsApi = {
   },
   rebindMember(params: GroupsRebindMemberParams): Promise<GroupsRebindMemberResult> {
     return groupCall<GroupsRebindMemberResult>(GROUPS_REBIND_MEMBER_METHOD, params);
+  },
+  resetMember(params: GroupsResetMemberParams): Promise<GroupsResetMemberResult> {
+    return groupCall<GroupsResetMemberResult>(GROUPS_RESET_MEMBER_METHOD, params);
+  },
+  resetMembers(roomId: string): Promise<GroupsResetMembersResult> {
+    return groupCall<GroupsResetMembersResult>(GROUPS_RESET_MEMBERS_METHOD, { roomId });
   },
   postMessage(params: GroupsPostMessageParams): Promise<GroupsPostMessageResult> {
     return groupCall<GroupsPostMessageResult>(GROUPS_POST_MESSAGE_METHOD, params);

@@ -17,6 +17,7 @@ import {
 import {
   refreshCachedVoiceStatus,
   resetCachedVoiceStatusForTest,
+  resolveVoicePrimaryAction,
 } from "../src/client/VoiceInput.tsx";
 
 interface Deferred<T> {
@@ -1147,6 +1148,27 @@ describe("Group chat voice input integration", () => {
       }),
     );
     expect(noVoiceHtml).not.toContain("data-group-voice-trigger");
+
+    voice.dispose();
+  });
+
+  it("resolves shared primary-action gating consistently across voice phases", () => {
+    const voice = new VoiceInput(async () => ({ ok: true, text: "ok" }));
+    const sendSpy = vi.spyOn(voice, "send").mockImplementation(() => {});
+    const targetId = groupVoiceKey("room-phase-check");
+
+    expect(resolveVoicePrimaryAction(undefined, targetId, "recording")).toBeUndefined();
+    for (const phase of ["idle", "failed", "text", "cancelled"] as const) {
+      expect(resolveVoicePrimaryAction(voice, targetId, phase)).toBeUndefined();
+    }
+    for (const phase of ["permission", "transcribing"] as const) {
+      expect(resolveVoicePrimaryAction(voice, targetId, phase)?.disabled).toBe(true);
+    }
+
+    const recordingAction = resolveVoicePrimaryAction(voice, targetId, "recording");
+    expect(recordingAction?.disabled).toBe(false);
+    recordingAction?.run();
+    expect(sendSpy).toHaveBeenCalledWith(targetId);
 
     voice.dispose();
   });

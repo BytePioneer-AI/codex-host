@@ -4,18 +4,20 @@
 
 ## 1. 契约与能力
 
-- [x] 1.1 `shared-contracts`：`remotePeerCreateWorkspaceParamsSchema` 支持 `projectless` + 可选 `prompt`/`title`，`path` 变为可选，并校验「路径与无项目互斥」。验证：schema 单元测试覆盖三种合法请求与冲突请求。
-- [x] 1.2 `shared-contracts`：`remotePeerCapabilitiesSchema` 增加 `projectlessWorkspaces`；`remotePeerSummarySchema` 增加 `supportsProjectlessWorkspaces`。验证：类型与 schema 校验通过。
+- [x] 1.1 `shared-contracts`：`remotePeerCapabilitiesSchema` 增加 `projectlessWorkspaces`，`remotePeerSummarySchema` 增加 `supportsProjectlessWorkspaces`。
+- [x] 1.2 `shared-contracts`：`startSelected` 的 `cwd` 改为可选并新增 `projectlessWorkspace: { prompt }`；`inspectHarness` 的 `cwd` 改为可选。
 
-## 2. Peer 端点与透传
+## 2. Hub 远端草稿
 
-- [x] 2.1 `peer-manifest.ts`：manifest 声明 `projectlessWorkspaces: 1`；`workspaces` POST 在 `projectless` 时调用 `allocateProjectlessWorkspace` 并以分配目录创建工作区。验证：端点单测覆盖无项目分配与分配失败。
-- [x] 2.2 `peer-host-client.ts`：`createWorkspace` 透传 `projectless`/`prompt`；摘要投影 `supportsProjectlessWorkspaces`。验证：host-client 单测或摘要解析测试。
+- [x] 2.1 `remote-sessions.ts`：`remoteWorkspaceId(hostId, null)` 在 Peer 声明能力时解析为无项目目标；未声明时以 `remote/unsupported` 拒绝；首次发送后不写入远端项目归属。验证：`remote-workspaces.test.ts` 覆盖旧版拒绝、首次发送参数与会话归入未归类。
+- [x] 2.2 `remote-project-draft.ts`：无项目草稿的首次发送携带首条消息作为 `projectlessWorkspace.prompt`，目录加载不带 `cwd`。
+- [x] 2.3 `peer-host-client.ts`：`thread/start` 透传 `cwd` 或 `projectlessWorkspace`，二者必须恰好其一，Peer 未声明能力时拒绝；摘要投影 `supportsProjectlessWorkspaces`。
+- [x] 2.4 `desktop-control`：Desktop 远程连接收到无项目创建时拒绝。
 
 ## 3. Web 弹窗
 
-- [x] 3.1 `RemoteWorkspaceDialog`：已连接且支持无项目的 Peer 提供「不带文件夹开始」，提交时走无项目创建；`create-workspace-model` 与文案随改。验证：聚焦的 model/dialog 测试覆盖门控与提交分支。
+- [x] 3.1 `RemoteWorkspaceDialog`：已连接且支持该能力的 Peer 提供「不选文件夹直接开始」，选中后隐藏名称输入，提交时打开该 Peer 的无项目草稿；入口补齐 `:focus-visible` 焦点环与 `pointer: coarse` 下 44px 触控热区。验证：人工检查能力门控、无路径提交与提交后进入新草稿（不写页面组件测试）。
 
 ## 4. 构建
 
-- [x] 4.1 运行受影响包的聚焦 vitest 与 `npx tsc -b`。验证：相关测试通过、类型无错。
+- [x] 4.1 `npx tsc -b packages/shared-contracts packages/desktop-control packages/web-server` 与 `remote-workspaces` / `remote-sessions` / `peer-host-manager` 聚焦测试通过。

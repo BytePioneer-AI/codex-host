@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { remoteWorkspaceGroups } from "../src/remote-workspaces.ts";
-import { RemoteSessions, remoteSessionId } from "../src/remote-sessions.ts";
+import {
+  RemoteSessions,
+  remoteSessionId,
+  type RemotePeerProvider,
+} from "../src/remote-sessions.ts";
 import { RemoteProjectDraft } from "../src/remote-project-draft.ts";
 import { type RemoteSessionOperation } from "@codexhost/shared-contracts";
 import { Workspaces } from "../src/workspaces.ts";
@@ -705,4 +709,101 @@ it("PeerHostManager invokes onPeerRemoved only on permanent remove, not disable"
       .displayOrder?.includes(rem.workspaceId),
     false,
   );
+});
+
+it("starts a peer Thread without a project and lets the peer allocate its directory", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "remote-projectless-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const workspaces = new Workspaces(new DataDir(dir), dir);
+  const hostId = "remote-peer:studio";
+  const host = {
+    hostId,
+    online: true,
+    epoch: "one",
+    projects: [{ id: "repo", name: "Repo", path: "/remote/repo", threadIds: [] }],
+  };
+  const thread = {
+    id: "scratch-thread",
+    cwd: "/Users/me/Documents/Codex/2026-12-08/tidy-the-notes",
+    createdAt: 1,
+    updatedAt: 1,
+    modelProvider: "openai",
+    status: { type: "idle" },
+  };
+  let capabilities: { projectlessWorkspaces?: 1 } = {};
+  const starts: RemoteSessionOperation[] = [];
+  const remote: RemoteSessions = new RemoteSessions(
+    new EventHub("projectless"),
+    async (op) => {
+      if (op.kind === "hosts") return [host];
+      if (op.kind === "list") return { data: [], nextCursor: null };
+      if (op.kind === "projectHarnesses") return [];
+      if (op.kind === "inspectHarness")
+        return {
+          status: "ready",
+          catalog: { models: [{ ref: { id: "native" }, label: "Native" }], thinkingOptions: [] },
+          capabilities: {
+            configuration: {
+              selectModel: true,
+              selectThinkingOption: false,
+              selectPermissionMode: false,
+              permissionModeScope: "live",
+            },
+            history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
+          },
+        };
+      if (op.kind === "startSelected") {
+        starts.push(op);
+        return { thread };
+      }
+      if (op.kind === "prompt") return {};
+      throw new Error(`unexpected operation ${op.kind}`);
+    },
+    workspaces,
+    {
+      source: () => undefined,
+      client: (id) =>
+        id === hostId
+          ? ({
+              state: "connected",
+              manifest: { capabilities },
+            } as unknown as NonNullable<ReturnType<NonNullable<RemotePeerProvider["client"]>>>)
+          : undefined,
+    },
+  );
+  t.after(() => remote.close());
+  const rpc = new RpcRegistry();
+  for (const method of ["session/create", "session/prompt"])
+    rpc.register(method, () => {
+      throw new Error("local fallback");
+    });
+  remote.install(rpc, new StreamRegistry());
+  await remote.refresh();
+  const workspaceId = remoteWorkspaceId(hostId, null);
+  const create = () => rpc.dispatch("session/create", { args: { request: { workspaceId } } });
+
+  // A peer that predates projectless starts is refused instead of guessing a directory.
+  const refused = await create();
+  assert.ok(!refused.ok);
+  assert.equal(refused.error.code, "remote/unsupported");
+
+  capabilities = { projectlessWorkspaces: 1 };
+  const opened = await create();
+  assert.ok(opened.ok, JSON.stringify(opened));
+  const draftId = (opened.value as { sessionId: string }).sessionId;
+  const sent = await rpc.dispatch("session/prompt", {
+    args: { request: { sessionId: draftId, content: [{ type: "text", text: "tidy the notes" }] } },
+  });
+  assert.ok(sent.ok, JSON.stringify(sent));
+
+  // The first send carries only the naming hint; no project path and no project assignment.
+  assert.equal(starts.length, 1);
+  const [start] = starts;
+  assert.ok(start?.kind === "startSelected");
+  assert.equal(start.cwd, undefined);
+  assert.deepEqual(start.projectlessWorkspace, { prompt: "tidy the notes" });
+  const sessionId = remoteSessionId(hostId, thread.id);
+  assert.equal(workspaces.remoteProjectId(sessionId), undefined);
+  const ungrouped = workspaces.list().find((w) => w.workspaceId === workspaceId);
+  assert.ok(ungrouped?.sessionIds.includes(sessionId));
 });

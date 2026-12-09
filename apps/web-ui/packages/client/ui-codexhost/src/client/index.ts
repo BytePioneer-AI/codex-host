@@ -20,6 +20,7 @@ import {
   GROUPS_CHANGED_EVENT,
   REMOTE_PEERS_CHANGED_EVENT,
   type AgentRole,
+  remotePeerWorkspaceId,
 } from "@codexhost/shared-contracts";
 import { registerHarnessDiscovery } from "./harness-discovery.tsx";
 import { registerSkillLibrary } from "./skill-library.tsx";
@@ -1528,6 +1529,13 @@ export function apply(ctx: ClientContext): void {
               }
             : {}),
           startLocalSession: (workspaceId) => ctx.uiWorkspace.startSession(workspaceId),
+          startRemoteProjectlessSession: async (hostId) => {
+            // The host's ungrouped workspace may not be listed yet, so open the draft by its ID.
+            const sessionId = await ctx.sessions.create({
+              workspaceId: remotePeerWorkspaceId(hostId, null) as WorkspaceId,
+            });
+            ctx.uiWorkspace.openSession(sessionId);
+          },
         }),
       },
       RemoteWorkspaceDialog,

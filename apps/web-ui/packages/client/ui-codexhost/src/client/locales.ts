@@ -861,7 +861,7 @@ export const en = {
   "createWorkspace.creating": "Creating…",
   "createWorkspace.startWithoutFolder": "Start without a folder",
   "createWorkspace.projectlessSelected":
-    "Start a new chat without a folder. The remote device will pick a workspace for you.",
+    "Start a chat without a folder. The remote device makes a working folder when you send the first message and keeps it out of your project list.",
   "createWorkspace.chooseFolderInstead": "Choose a folder instead",
   "createWorkspace.submitProjectless": "Start chat",
   "createWorkspace.switchHost": "Switch host",
@@ -2676,7 +2676,8 @@ export const zh: Record<ImportLocaleKey, string> = {
   "createWorkspace.submit": "创建工作区",
   "createWorkspace.creating": "创建中…",
   "createWorkspace.startWithoutFolder": "不选文件夹直接开始",
-  "createWorkspace.projectlessSelected": "不选文件夹，直接开始新对话，由远端设备分配工作目录。",
+  "createWorkspace.projectlessSelected":
+    "不选文件夹，直接开始对话。发出第一条消息时，远端设备会自己建一个工作目录，不会加进项目列表。",
   "createWorkspace.chooseFolderInstead": "改为选择文件夹",
   "createWorkspace.submitProjectless": "开始对话",
   "createWorkspace.switchHost": "切换目标主机",

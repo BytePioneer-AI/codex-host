@@ -110,6 +110,8 @@ export interface RemoteWorkspaceDialogFace {
   readonly listLocalDirectory?: (path?: string, signal?: AbortSignal) => Promise<DirectoryListing>;
   readonly createLocalDirectory?: (path: string, name: string) => Promise<string>;
   readonly startLocalSession?: (workspaceId: WorkspaceId) => void;
+  /** Open a no-project draft on a remote peer; its first send lets the peer allocate a directory. */
+  readonly startRemoteProjectlessSession?: (hostId: string) => Promise<void>;
 }
 
 type Props = PropsRuntime<"shell.overlay"> &
@@ -142,6 +144,7 @@ export function RemoteWorkspaceDialog({
   listLocalDirectory,
   createLocalDirectory,
   startLocalSession,
+  startRemoteProjectlessSession,
   t,
 }: Props): ReactNode {
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
@@ -268,7 +271,10 @@ export function RemoteWorkspaceDialog({
   const isRemotePeerConnected =
     activePeer !== null && activePeer.enabled && activePeer.state === "connected";
   const canStartProjectless =
-    !isLocal && isRemotePeerConnected && activePeer?.supportsProjectlessWorkspaces === true;
+    startRemoteProjectlessSession !== undefined &&
+    !isLocal &&
+    isRemotePeerConnected &&
+    activePeer?.supportsProjectlessWorkspaces === true;
   const isWaitingForInitialPeer = !isLocal && activePeer === null && peersLoading;
   const isRemotePeerOffline = !isLocal && !isWaitingForInitialPeer && !isRemotePeerConnected;
   const canBrowseActiveHost = isLocal ? listLocalDirectory !== undefined : isRemotePeerConnected;
@@ -416,12 +422,10 @@ export function RemoteWorkspaceDialog({
 
       if (activePeer === null) return;
       if (projectless) {
-        await remotePeersApi.createWorkspace({
-          peerId: activePeer.peerId,
-          projectless: true,
-          ...(customTitle !== "" ? { title: customTitle, prompt: customTitle } : {}),
-        });
-        dispatchRemotePeersUpdated();
+        if (!canStartProjectless || startRemoteProjectlessSession === undefined) return;
+        // No project is registered: the draft opens now and the peer allocates its directory
+        // when the first message starts the Thread.
+        await startRemoteProjectlessSession(activePeer.hostId);
         controller.close();
         return;
       }
@@ -591,43 +595,45 @@ export function RemoteWorkspaceDialog({
       </div>
 
       <div className={css.body}>
-        <div className={css.nameFieldGroup}>
-          <label htmlFor={nameInputId} className={css.srOnly}>
-            {t("createWorkspace.nameLabel")}
-          </label>
-          <div className={clsx(css.nameInputBox, localNameConflict && css.nameInputBoxError)}>
-            <span className={css.nameInputIconSlot} aria-hidden="true">
-              <IconFolderCloseRegular size={16} />
-            </span>
-            <input
-              id={nameInputId}
-              type="text"
-              className={css.nameInput}
-              data-modal-autofocus=""
-              value={nameDraft}
-              disabled={submitting}
-              maxLength={255}
-              placeholder={namePlaceholder}
-              onChange={(event) => {
-                setNameDraft(event.target.value);
-                setSubmitError(null);
-                setSectionMoveErrorToast(false);
-              }}
-              onCompositionStart={() => {
-                nameComposingRef.current = true;
-              }}
-              onCompositionEnd={() => {
-                nameComposingRef.current = false;
-              }}
-              onKeyDown={handleNameKeyDown}
-            />
+        {!projectless && (
+          <div className={css.nameFieldGroup}>
+            <label htmlFor={nameInputId} className={css.srOnly}>
+              {t("createWorkspace.nameLabel")}
+            </label>
+            <div className={clsx(css.nameInputBox, localNameConflict && css.nameInputBoxError)}>
+              <span className={css.nameInputIconSlot} aria-hidden="true">
+                <IconFolderCloseRegular size={16} />
+              </span>
+              <input
+                id={nameInputId}
+                type="text"
+                className={css.nameInput}
+                data-modal-autofocus=""
+                value={nameDraft}
+                disabled={submitting}
+                maxLength={255}
+                placeholder={namePlaceholder}
+                onChange={(event) => {
+                  setNameDraft(event.target.value);
+                  setSubmitError(null);
+                  setSectionMoveErrorToast(false);
+                }}
+                onCompositionStart={() => {
+                  nameComposingRef.current = true;
+                }}
+                onCompositionEnd={() => {
+                  nameComposingRef.current = false;
+                }}
+                onKeyDown={handleNameKeyDown}
+              />
+            </div>
+            {localNameConflict && (
+              <p className={css.fieldError} role="alert">
+                {t("createWorkspace.error.duplicateName", { name: nameDraft.trim() })}
+              </p>
+            )}
           </div>
-          {localNameConflict && (
-            <p className={css.fieldError} role="alert">
-              {t("createWorkspace.error.duplicateName", { name: nameDraft.trim() })}
-            </p>
-          )}
-        </div>
+        )}
 
         <div className={css.sourceSection}>
           <div className={css.sectionLabel}>{t("createWorkspace.sourceFolder")}</div>

@@ -1196,13 +1196,8 @@ export class PeerHostClient {
     );
   }
 
-  createWorkspace({
-    path,
-    title,
-    projectless,
-    prompt,
-  }: Pick<c.RemotePeerCreateWorkspaceParams, "path" | "title" | "projectless" | "prompt">) {
-    return this.workspace("POST", { path, title, projectless, prompt });
+  createWorkspace({ path, title }: Pick<c.RemotePeerCreateWorkspaceParams, "path" | "title">) {
+    return this.workspace("POST", { path, title });
   }
 
   renameWorkspace({
@@ -1313,8 +1308,17 @@ export class PeerHostClient {
       case "create":
         return rpc("thread/start", { cwd: op.cwd, historyMode: "paginated" });
       case "startSelected": {
+        if ((op.cwd === undefined) === (op.projectlessWorkspace === undefined))
+          throw new RpcError("remote/invalid-request", "Choose a remote project or no project.");
+        if (op.projectlessWorkspace && this.manifest?.capabilities?.projectlessWorkspaces !== 1)
+          throw new RpcError(
+            "remote/unsupported",
+            "Update CodexHost on the remote peer to start without a project.",
+          );
         const result = (await rpc("thread/start", {
-          cwd: op.cwd,
+          ...(op.cwd !== undefined
+            ? { cwd: op.cwd }
+            : { projectlessWorkspace: op.projectlessWorkspace }),
           historyMode: "paginated",
           model: op.model,
           ...(op.serviceTier ? { serviceTier: op.serviceTier } : {}),

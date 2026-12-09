@@ -7,6 +7,7 @@ import {
   harnessModelRefFromKey,
   harnessModelRefKey,
   harnessPluginRouteSchema,
+  REMOTE_PROJECTLESS_PROMPT_HINT_MAX_LENGTH,
   type RemoteSessionOperation,
 } from "@codexhost/shared-contracts";
 import { groupOf } from "./harnesses.ts";
@@ -41,7 +42,13 @@ export async function loadCatalog(target: Target, call: Call): Promise<RemoteDra
     providers.map(async ({ id, name }) => {
       try {
         const inspection = harnessInspectionSchema.parse(
-          await call({ kind: "inspectHarness", ...target, harnessId: id }),
+          await call({
+            kind: "inspectHarness",
+            hostId,
+            epoch,
+            ...(target.cwd ? { cwd: target.cwd } : {}),
+            harnessId: id,
+          }),
         );
         if (inspection.status === "ready" && inspection.catalog.models[0]) {
           return {
@@ -71,7 +78,11 @@ export async function loadCatalog(target: Target, call: Call): Promise<RemoteDra
   };
 }
 
-/** An unsubmitted composer. Only the confirmed native ID is persisted by the workspace store. */
+/**
+ * An unsubmitted composer. Only the confirmed native ID is persisted by the workspace store.
+ * A `null` project means no project: `target.cwd` is empty and the first send asks the remote
+ * Host to allocate its own directory, which it does not register as a project.
+ */
 export class RemoteProjectDraft {
   readonly id = "web-remote:draft-" + randomUUID();
   readonly createdAt = Date.now();
@@ -85,7 +96,7 @@ export class RemoteProjectDraft {
   uploadScope?: string;
   constructor(
     readonly workspaceId: string,
-    readonly projectId: string,
+    readonly projectId: string | null,
     readonly target: Target,
     readonly displayName: string,
   ) {}
@@ -135,7 +146,10 @@ export class RemoteProjectDraft {
     };
     this.selectedHarnessName = group.name;
   }
-  async startOperation(load: RemoteDraftCatalogLoader): Promise<RemoteSessionOperation> {
+  async startOperation(
+    load: RemoteDraftCatalogLoader,
+    promptHint = "",
+  ): Promise<RemoteSessionOperation> {
     const selection: ModelSelection | undefined =
       this.selection ?? (await this.catalog(load)).default;
     if (!selection) {
@@ -143,7 +157,19 @@ export class RemoteProjectDraft {
     }
     const { provider, model, reasoningEffort } = selection;
     const ref = harnessModelRefFromKey(model);
-    const base = { kind: "startSelected" as const, ...this.target, harnessId: provider };
+    const { cwd, ...host } = this.target;
+    const base = {
+      kind: "startSelected" as const,
+      ...host,
+      ...(this.projectId === null
+        ? {
+            projectlessWorkspace: {
+              prompt: promptHint.slice(0, REMOTE_PROJECTLESS_PROMPT_HINT_MAX_LENGTH),
+            },
+          }
+        : { cwd }),
+      harnessId: provider,
+    };
     if (provider !== "codex")
       return {
         ...base,

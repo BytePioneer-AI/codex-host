@@ -4,7 +4,6 @@ import { mkdir, readdir, realpath, stat } from "node:fs/promises";
 import { resolve, dirname, join, isAbsolute } from "node:path";
 import { ZodError } from "zod";
 import * as c from "@codexhost/shared-contracts";
-import { allocateProjectlessWorkspace } from "@codexhost/host-runtime";
 import type { Workspaces } from "./workspaces.ts";
 import type { RpcRegistry } from "./transport.ts";
 
@@ -183,20 +182,11 @@ export async function peerEndpoint(
     let title: string | undefined;
     try {
       if (method === "POST") {
-        const p = c.remotePeerCreateWorkspaceBodySchema.parse(body);
-        let canonicalPath: string;
-        if (p.projectless === true) {
-          try {
-            const allocated = await allocateProjectlessWorkspace(process.env, p.prompt ?? "");
-            canonicalPath = allocated.cwd;
-          } catch {
-            throw new PeerEndpointError(400, "Projectless workspace could not be allocated");
-          }
-        } else if (p.path !== undefined && isAbsolute(p.path)) {
-          canonicalPath = await realpath(resolve(p.path));
-        } else {
+        const p = c.remotePeerCreateWorkspaceParamsSchema.omit({ peerId: true }).parse(body);
+        if (!isAbsolute(p.path)) {
           throw new PeerEndpointError(400, "Workspace path must be absolute");
         }
+        const canonicalPath = await realpath(resolve(p.path));
         const created = await rpc.dispatch("workspace/create", { args: { path: canonicalPath } });
         if (!created.ok) throw new PeerEndpointError(400, "Workspace mutation failed");
         const workspace = workspaces.byPath(canonicalPath);

@@ -5667,6 +5667,7 @@ describe("Antigravity idle wake Turns", () => {
     const dbPath = nativeBoundaries.nativeConversationDbPath(required(transport.sessionId), home);
     let dbClosed = false;
     let writer: ReturnType<typeof spawn> | undefined;
+    let writerClose: Promise<void> | undefined;
     try {
       db.exec("PRAGMA journal_mode = WAL");
       db.exec("ALTER TABLE steps ADD COLUMN metadata BLOB");
@@ -5729,6 +5730,10 @@ describe("Antigravity idle wake Turns", () => {
         ],
         { stdio: ["pipe", "pipe", "inherit"] },
       );
+      writerClose = new Promise<void>((resolve) => {
+        writer?.once("close", () => resolve());
+        writer?.once("error", () => resolve());
+      });
       await new Promise<void>((resolve, reject) => {
         writer?.once("error", reject);
         writer?.once("exit", (code) =>
@@ -5756,8 +5761,16 @@ describe("Antigravity idle wake Turns", () => {
       await session.close();
       await adapter.close();
     } finally {
-      writer?.stdin?.end();
-      writer?.kill();
+      if (writer) {
+        writer.stdin?.end();
+        const killTimer = setTimeout(() => writer?.kill(), 2_000);
+        killTimer.unref();
+        try {
+          await writerClose;
+        } finally {
+          clearTimeout(killTimer);
+        }
+      }
       if (!dbClosed) db.close();
     }
   });

@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { createWebUsageStatisticsSource, webServerCall } from "../src/web-usage-statistics-source.js";
+import {
+  createWebUsageStatisticsSource,
+  webServerCall,
+} from "../src/web-usage-statistics-source.js";
 
 describe("web usage statistics transport", () => {
   it("sends a request when randomUUID is unavailable", async () => {

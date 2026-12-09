@@ -145,7 +145,9 @@ function sumRows<T extends Totals>(rows: readonly T[], key: (row: T) => string):
 }
 
 /** The union of the top sessions by cost and by tokens, as one Host ranks its own. */
-function mergeSessions(machines: readonly (readonly UsageStatisticsSession[])[]): UsageStatisticsSession[] {
+function mergeSessions(
+  machines: readonly (readonly UsageStatisticsSession[])[],
+): UsageStatisticsSession[] {
   const unique = machines.flatMap((sessions) =>
     uniqueBy(sessions, (session) => `${session.harness}\u0000${session.sessionId}`),
   );

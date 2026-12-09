@@ -43,6 +43,13 @@ describe("KimiAdapter account probe", () => {
     return home;
   }
 
+  /** The adapter merges `process.env` in: drop any developer API key so the native file is read. */
+  const nativeOnly = (home: string): NodeJS.ProcessEnv => ({
+    KIMI_CODE_HOME: home,
+    KIMI_CODE_API_KEY: undefined,
+    KIMI_API_KEY: undefined,
+  });
+
   afterEach(async () => {
     vi.unstubAllGlobals();
     await Promise.all(homes.splice(0).map((home) => rm(home, { recursive: true, force: true })));
@@ -52,7 +59,7 @@ describe("KimiAdapter account probe", () => {
     const home = await expiredHome();
     const fetch = fakeKimi();
     vi.stubGlobal("fetch", fetch);
-    const adapter = new KimiAdapter({ environment: { KIMI_CODE_HOME: home } });
+    const adapter = new KimiAdapter({ environment: nativeOnly(home) });
 
     await expect(adapter.inspectAccount()).resolves.toMatchObject({ label: "Moon" });
     expect(fetch).toHaveBeenCalledTimes(2);
@@ -67,7 +74,7 @@ describe("KimiAdapter account probe", () => {
     const stored = await readFile(credentialFile(home), "utf8");
     const fetch = fakeKimi();
     vi.stubGlobal("fetch", fetch);
-    const adapter = new KimiAdapter({ environment: { KIMI_CODE_HOME: home } });
+    const adapter = new KimiAdapter({ environment: nativeOnly(home) });
 
     await expect(adapter.inspectAccount({ allowCredentialRefresh: false })).resolves.toBeNull();
     expect(fetch).toHaveBeenCalledOnce();

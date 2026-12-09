@@ -135,6 +135,63 @@ describe("QuotaFloatingOrb notification refresh", () => {
     expect(calls).toEqual([CREDENTIAL_ENABLED, READ_ONLY]);
   });
 
+  it("replays an ordinary poll deferred behind a notification read with its own permission", async () => {
+    const held = Promise.withResolvers<typeof accountResult>();
+    await mount((read) => (read === 2 ? held.promise : Promise.resolve(accountResult)));
+    expect(calls).toEqual([CREDENTIAL_ENABLED]);
+
+    // The notification read is still running when the 12-minute poll is due.
+    await act(async () => {
+      notify?.();
+      await settleFetch();
+    });
+    expect(calls).toEqual([CREDENTIAL_ENABLED, READ_ONLY]);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
+      await settleFetch();
+    });
+    expect(calls).toEqual([CREDENTIAL_ENABLED, READ_ONLY]);
+
+    // The poll is a plain read: deferring it behind the notification read must not make it read-only.
+    await act(async () => {
+      held.resolve(accountResult);
+      await settleFetch();
+    });
+    expect(calls).toEqual([CREDENTIAL_ENABLED, READ_ONLY, CREDENTIAL_ENABLED]);
+  });
+
+  it("keeps a deferred ordinary poll credential-enabled when a notification lands on it", async () => {
+    const held = Promise.withResolvers<typeof accountResult>();
+    await mount((read) => (read === 2 ? held.promise : Promise.resolve(accountResult)));
+    expect(calls).toEqual([CREDENTIAL_ENABLED]);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
+      await settleFetch();
+    });
+    expect(calls).toEqual([CREDENTIAL_ENABLED, CREDENTIAL_ENABLED]);
+
+    // The next poll is due while that read still runs, and then the Host cache changes twice.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
+      await settleFetch();
+    });
+    for (let notification = 0; notification < 2; notification += 1) {
+      await act(async () => {
+        notify?.();
+        await settleFetch();
+      });
+    }
+    expect(calls).toEqual([CREDENTIAL_ENABLED, CREDENTIAL_ENABLED]);
+
+    // One replay serves them all, and it is the poll's read: it may still refresh credentials.
+    await act(async () => {
+      held.resolve(accountResult);
+      await settleFetch();
+    });
+    expect(calls).toEqual([CREDENTIAL_ENABLED, CREDENTIAL_ENABLED, CREDENTIAL_ENABLED]);
+  });
+
   it("re-reads once without credentials when the settings page closes over a pending notification", async () => {
     await mount(async () => accountResult);
     expect(calls).toEqual([CREDENTIAL_ENABLED]);

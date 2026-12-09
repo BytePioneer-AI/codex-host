@@ -399,6 +399,7 @@ export function WebExtensionsSection({
   const [selectedRef, setSelectedRef] = useState<SelectedRef | null>(null);
   const [pendingStarInstall, setPendingStarInstall] = useState<PendingStarInstall | null>(null);
   const [starBackfillCount, setStarBackfillCount] = useState(0);
+  const starBackfillShownRef = useRef(false);
 
   const [pendingById, setPendingById] = useState<ReadonlyMap<string, ExtensionPendingAction>>(
     () => new Map(),
@@ -455,7 +456,14 @@ export function WebExtensionsSection({
     return () => controller.abort();
   }, [transport]);
 
+  // A standalone plugin page unmounts the card but keeps this section; once the card was seen,
+  // leaving the list consumes it so coming back does not show it again.
+  useEffect(() => {
+    if (selectedPage !== null && starBackfillShownRef.current) setStarBackfillCount(0);
+  }, [selectedPage]);
+
   const handleStarBackfillShown = useCallback(() => {
+    starBackfillShownRef.current = true;
     const record = async () => {
       // The write is idempotent; retry a dropped connection a few times so the card stays one-time.
       for (const delay of STAR_BACKFILL_SHOWN_RETRY_MS) {

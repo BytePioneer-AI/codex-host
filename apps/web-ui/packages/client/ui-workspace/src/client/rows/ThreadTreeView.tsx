@@ -13,10 +13,7 @@ import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { WorkspaceBrowserProps } from "../contract/slots.ts";
 import { deriveThreadForest, type SessionNode } from "../tree.ts";
 import {
-  THREAD_CHILDREN_INITIAL_LIMIT,
-  THREAD_CHILDREN_PAGE_SIZE,
   THREAD_CHILDREN_REMOTE_PAGE_SIZE,
-  threadChildrenWindow,
   unloadedThreadDescendantCount,
   visibleThreadRowKeys,
   visibleThreadRows,
@@ -36,19 +33,8 @@ const ThreadTreeContext = createContext<{
   expansion: Readonly<Record<string, boolean>>;
   rows: (roots: readonly SessionNode[]) => SessionNode[];
   rowKeys: (roots: readonly SessionNode[], keyOf?: (id: string) => string) => string[];
-  childWindow: (
-    parentId: string,
-    children: readonly SessionNode[],
-  ) => { rows: readonly SessionNode[]; hiddenCount: number };
   childrenLoadState: (parentId: string) => ThreadChildrenLoadState;
-  showMoreChildren: (
-    parentId: string,
-    options?: {
-      readonly localHiddenCount?: number;
-      readonly loadedDirectChildrenCount?: number;
-      readonly needsServerFetch?: boolean;
-    },
-  ) => void;
+  showMoreChildren: (parentId: string) => void;
   toggle: (id: string, expanded: boolean, occurrence?: string) => void;
   markCompletionsRead: (sessionIds: Iterable<SessionId>) => void;
   collapseStyle: ThreadTreeCollapseStyle;
@@ -68,7 +54,6 @@ const ThreadTreeContext = createContext<{
   rows: (roots) => visibleThreadRows(roots, EMPTY_EXPANSION),
   rowKeys: (roots, keyOf = DEFAULT_ROW_KEY_OF) =>
     visibleThreadRowKeys(roots, EMPTY_EXPANSION, keyOf),
-  childWindow: (_parentId, children) => threadChildrenWindow(children),
   childrenLoadState: () => "idle",
   showMoreChildren: () => {},
   toggle: () => {},
@@ -111,7 +96,6 @@ export function ThreadTreeViewProvider({
   // Only direct fold controls supply an occurrence; reveals and restored folds never do.
   const [promptOccurrence, setPromptOccurrence] = useState<string>();
   const dismissStylePrompt = useCallback(() => setPromptOccurrence(undefined), []);
-  const [childLimits, setChildLimits] = useState<Readonly<Record<string, number>>>({});
   const [revealedId, setRevealedId] = useState<SessionId | undefined>(undefined);
   const list = useSessions((state) => state);
   const pinnedSessionIds = useWorkspaces((state) => state.pinnedSessionIds);
@@ -212,53 +196,15 @@ export function ThreadTreeViewProvider({
     [list.parentChildrenHistory],
   );
   const showMoreChildren = useCallback(
-    (
-      parentId: string,
-      options?: {
-        readonly localHiddenCount?: number;
-        readonly loadedDirectChildrenCount?: number;
-        readonly needsServerFetch?: boolean;
-      },
-    ) => {
-      const needsServerFetch =
-        options?.needsServerFetch === true || (options?.localHiddenCount ?? 1) === 0;
-      if (needsServerFetch) {
-        const loadedDirect = options?.loadedDirectChildrenCount ?? 0;
-        setChildLimits((prev) => ({
-          ...prev,
-          [parentId]:
-            Math.max(prev[parentId] ?? THREAD_CHILDREN_INITIAL_LIMIT, loadedDirect) +
-            THREAD_CHILDREN_REMOTE_PAGE_SIZE,
-        }));
-        browser.loadMoreChildren?.(parentId as SessionId, THREAD_CHILDREN_REMOTE_PAGE_SIZE);
-        return;
-      }
-      setChildLimits((prev) => ({
-        ...prev,
-        [parentId]: (prev[parentId] ?? THREAD_CHILDREN_INITIAL_LIMIT) + THREAD_CHILDREN_PAGE_SIZE,
-      }));
+    (parentId: string) => {
+      // Every loaded child already renders; the control only fetches further
+      // server pages for descendants the initial list window did not deliver.
+      void browser.loadMoreChildren?.(parentId as SessionId, THREAD_CHILDREN_REMOTE_PAGE_SIZE);
     },
     [browser.loadMoreChildren],
   );
-  const resetChildLimitsFor = useCallback(
-    (id: string) => {
-      const descendants = targets.get(id as SessionId)?.node.tree?.descendantIds ?? [];
-      setChildLimits((prev) => {
-        const toDelete = [id, ...descendants].filter((key) => key in prev);
-        if (toDelete.length === 0) return prev;
-        const next = { ...prev };
-        for (const key of toDelete) delete next[key];
-        return next;
-      });
-    },
-    [targets],
-  );
   const windowOptions = useMemo(
     () => ({
-      childLimits,
-      defaultChildLimit: THREAD_CHILDREN_INITIAL_LIMIT,
-      currentId: current,
-      revealId: revealedId,
       hasMoreChildren: (node: {
         readonly id: string;
         readonly serverDescendantCount?: number | undefined;
@@ -273,30 +219,22 @@ export function ThreadTreeViewProvider({
         return state === "loading" || (state !== "done" && unloadedThreadDescendantCount(node) > 0);
       },
     }),
-    [childLimits, childrenLoadState, current, revealedId],
+    [childrenLoadState],
   );
   const value = useMemo(
     () => ({
       t: browser.t,
       forest,
       expansion,
-      rows: (roots: readonly SessionNode[]) => visibleThreadRows(roots, expansion, windowOptions),
+      rows: (roots: readonly SessionNode[]) => visibleThreadRows(roots, expansion),
       rowKeys: (
         roots: readonly SessionNode[],
         keyOf: (id: string) => string = DEFAULT_ROW_KEY_OF,
       ) => visibleThreadRowKeys(roots, expansion, keyOf, windowOptions),
-      childWindow: (parentId: string, children: readonly SessionNode[]) =>
-        threadChildrenWindow(
-          children,
-          childLimits[parentId] ?? THREAD_CHILDREN_INITIAL_LIMIT,
-          windowOptions,
-        ),
       childrenLoadState,
       showMoreChildren,
       toggle: (id: string, expanded: boolean, occurrence?: string) => {
-        if (!expanded) {
-          resetChildLimitsFor(id);
-        } else {
+        if (expanded) {
           const targetNode = targets.get(id as SessionId)?.node;
           const loadState = childrenLoadState(id);
           if (
@@ -334,11 +272,9 @@ export function ThreadTreeViewProvider({
       actions,
       forest,
       expansion,
-      childLimits,
       childrenLoadState,
       windowOptions,
       showMoreChildren,
-      resetChildLimitsFor,
       targets,
       reveal,
       selectSidebarRow,

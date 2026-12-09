@@ -114,10 +114,6 @@ export function buildThreadTree<T extends ThreadTreeRow>(
   return roots;
 }
 
-/** Default visible direct children per expanded parent before showing "Show more". */
-export const THREAD_CHILDREN_INITIAL_LIMIT = 5;
-/** Additional direct children revealed per "Show more" click. */
-export const THREAD_CHILDREN_PAGE_SIZE = 20;
 /** Bounded batch size requested from the server when local loaded children are exhausted. */
 export const THREAD_CHILDREN_REMOTE_PAGE_SIZE = 25;
 
@@ -177,16 +173,16 @@ export function threadChildrenMoreInfo(
         }
       | undefined;
   },
-  localHiddenCount: number,
   loadState: ThreadChildrenLoadState = "idle",
 ): ThreadChildrenMoreInfo {
+  // Every locally loaded child renders; the control only covers server-unloaded descendants.
   const unloadedCount = loadState === "done" ? 0 : unloadedThreadDescendantCount(node);
-  const loading = localHiddenCount === 0 && loadState === "loading";
-  const retry = localHiddenCount === 0 && loadState === "retry" && unloadedCount > 0;
-  const needsServerFetch = localHiddenCount === 0 && unloadedCount > 0;
-  const remainingCount = localHiddenCount + unloadedCount;
+  const loading = loadState === "loading";
+  const retry = loadState === "retry" && unloadedCount > 0;
+  const needsServerFetch = unloadedCount > 0;
+  const remainingCount = unloadedCount;
   return {
-    visible: localHiddenCount > 0 || unloadedCount > 0 || loading,
+    visible: unloadedCount > 0 || loading,
     remainingCount,
     unloadedCount,
     needsServerFetch,
@@ -195,14 +191,7 @@ export function threadChildrenMoreInfo(
   };
 }
 
-export interface ThreadChildrenWindowOptions {
-  readonly currentId?: string | undefined;
-  readonly revealId?: string | undefined;
-}
-
-export interface VisibleThreadRowsOptions extends ThreadChildrenWindowOptions {
-  readonly childLimits?: Readonly<Record<string, number>> | undefined;
-  readonly defaultChildLimit?: number | undefined;
+export interface VisibleThreadRowsOptions {
   readonly hasMoreChildren?:
     | ((node: {
         readonly id: string;
@@ -217,54 +206,6 @@ export interface VisibleThreadRowsOptions extends ThreadChildrenWindowOptions {
     | undefined;
 }
 
-interface ThreadWindowChild {
-  id: string;
-  running?: boolean;
-  runningSubagentCount?: number;
-  pendingInteraction?: string;
-  tree?: {
-    descendantIds?: readonly string[];
-    activity?: { running: number; pendingInteraction: number };
-  };
-}
-
-function isAlwaysVisibleChild(child: ThreadWindowChild): boolean {
-  return (
-    Boolean(child.running) ||
-    (child.runningSubagentCount ?? 0) > 0 ||
-    child.pendingInteraction !== undefined ||
-    Boolean(child.tree?.activity?.running) ||
-    Boolean(child.tree?.activity?.pendingInteraction)
-  );
-}
-
-function isTargetChild(child: ThreadWindowChild, currentId?: string, revealId?: string): boolean {
-  if (currentId === undefined && revealId === undefined) return false;
-  return (
-    child.id === currentId ||
-    child.id === revealId ||
-    child.tree?.descendantIds?.some((id) => id === currentId || id === revealId) === true
-  );
-}
-
-/**
- * Presentation window for one expanded parent's direct children:
- * keeps active subtrees (running / pending interaction) and the current or
- * revealed target visible in place while capping ordinary siblings to `limit`.
- */
-export function threadChildrenWindow<T extends ThreadWindowChild>(
-  children: readonly T[],
-  limit = THREAD_CHILDREN_INITIAL_LIMIT,
-  options?: ThreadChildrenWindowOptions,
-): { rows: readonly T[]; hiddenCount: number } {
-  let ordinary = 0;
-  const rows = children.filter((child) => {
-    if (isAlwaysVisibleChild(child)) return true;
-    return ordinary++ < limit || isTargetChild(child, options?.currentId, options?.revealId);
-  });
-  return { rows, hiddenCount: children.length - rows.length };
-}
-
 /** Row key for an expanded parent's "Show more children" control, matching its tree prefix for keyboard navigation. */
 export function threadChildrenOverflowKey(parentId: string, parentRowKey: string): string {
   const prefix = parentRowKey.startsWith("linked:")
@@ -275,7 +216,7 @@ export function threadChildrenOverflowKey(parentId: string, parentRowKey: string
   return `${prefix}overflow-children:${parentId}`;
 }
 
-/** Preorder rows for one browser's explicit expansion state and optional per-parent child window. */
+/** Preorder rows for one browser's explicit expansion state; every loaded child renders. */
 export function visibleThreadRows<
   T extends {
     id: string;
@@ -284,30 +225,20 @@ export function visibleThreadRows<
     pendingInteraction?: string;
     tree?: ThreadTreeInfo<T>;
   },
->(
-  roots: readonly T[],
-  expansion: Readonly<Record<string, boolean>>,
-  options?: VisibleThreadRowsOptions,
-): T[] {
-  const windowed = options?.defaultChildLimit !== undefined || options?.childLimits !== undefined;
-  const fallbackLimit = options?.defaultChildLimit ?? THREAD_CHILDREN_INITIAL_LIMIT;
+>(roots: readonly T[], expansion: Readonly<Record<string, boolean>>): T[] {
   const result: T[] = [];
   const stack = [...roots].reverse();
   for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
     result.push(node);
     if (expansion[node.id]) {
-      const children = node.tree?.children ?? [];
-      const shown = windowed
-        ? threadChildrenWindow(children, options?.childLimits?.[node.id] ?? fallbackLimit, options)
-            .rows
-        : children;
-      stack.push(...[...shown].reverse());
+      stack.push(...[...(node.tree?.children ?? [])].reverse());
     }
   }
   return result;
 }
 
 /** Preorder DOM row keys for expanded trees, including inline "Show more" child controls. */
+/** Preorder DOM row keys for expanded trees, including inline "Show more" child controls for server-unloaded descendants. */
 export function visibleThreadRowKeys<
   T extends {
     id: string;
@@ -323,8 +254,6 @@ export function visibleThreadRowKeys<
   keyOf: (id: string) => string,
   options?: VisibleThreadRowsOptions,
 ): string[] {
-  const windowed = options?.defaultChildLimit !== undefined || options?.childLimits !== undefined;
-  const fallbackLimit = options?.defaultChildLimit ?? THREAD_CHILDREN_INITIAL_LIMIT;
   const keys: string[] = [];
   const visit = (nodes: readonly T[]): void => {
     for (const node of nodes) {
@@ -334,18 +263,8 @@ export function visibleThreadRowKeys<
       const children = node.tree?.children ?? [];
       const moreOnServer = options?.hasMoreChildren?.(node) === true;
       if (children.length === 0 && !moreOnServer) continue;
-      if (!windowed) {
-        visit(children);
-        if (moreOnServer) keys.push(threadChildrenOverflowKey(node.id, rowKey));
-        continue;
-      }
-      const { rows, hiddenCount } = threadChildrenWindow(
-        children,
-        options?.childLimits?.[node.id] ?? fallbackLimit,
-        options,
-      );
-      visit(rows);
-      if (hiddenCount > 0 || moreOnServer) keys.push(threadChildrenOverflowKey(node.id, rowKey));
+      visit(children);
+      if (moreOnServer) keys.push(threadChildrenOverflowKey(node.id, rowKey));
     }
   };
   visit(roots);

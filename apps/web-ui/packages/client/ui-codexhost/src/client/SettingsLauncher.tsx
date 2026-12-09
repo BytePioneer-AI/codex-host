@@ -169,6 +169,7 @@ async function fetchCliUpdates(
 
 export function SettingsLauncher({
   wide,
+  inline,
   settingsOpen,
   settingsShortcut,
   openSettings,
@@ -348,7 +349,7 @@ export function SettingsLauncher({
     margin: 12,
   });
 
-  const showInlineCliHint = wide && !prefs.cliUpdatesMuted && cliUpdates.length > 0;
+  const showInlineCliHint = wide && !inline && !prefs.cliUpdatesMuted && cliUpdates.length > 0;
   const cliSummary = cliUpdates
     .map((item) => `${item.harnessName} ${item.currentVersion} → ${item.latestVersion}`)
     .join(" · ");

@@ -370,6 +370,13 @@ export function SidebarRoot({
               </button>
             );
           })()}
+        {/* Phone drawer: the settings seat rides the logo row as a compact
+            icon trigger, freeing the foot row entirely. */}
+        {wide && phoneSidebar !== null && (
+          <div className={css.logoSettings}>
+            {renderSlot("sidebar.settings", { wide, inline: true })}
+          </div>
+        )}
         {!darwinDesktop && toggle}
       </div>
 
@@ -513,7 +520,9 @@ export function SidebarRoot({
       {/* Footer actions stack above Settings in both sidebar widths. */}
       <div className={css.footArea}>
         <div className={css.footerActions}>{renderSlot("sidebar.footer.action", { wide })}</div>
-        <div className={css.settingsArea}>{renderSlot("sidebar.settings", { wide })}</div>
+        {!(wide && phoneSidebar !== null) && (
+          <div className={css.settingsArea}>{renderSlot("sidebar.settings", { wide })}</div>
+        )}
       </div>
     </div>
   );

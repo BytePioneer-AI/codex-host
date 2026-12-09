@@ -189,6 +189,8 @@ function buildModelCatalog(harnesses: readonly DesktopHarnessOption[]): ModelCat
           id: model.id,
           name: model.label,
           ...(model.description !== undefined ? { description: model.description } : {}),
+          ...(model.fastModel !== undefined ? { fastModel: model.fastModel } : {}),
+          ...(model.ultrafastModel !== undefined ? { ultrafastModel: model.ultrafastModel } : {}),
           ...(efforts.length > 0
             ? {
                 reasoning: {

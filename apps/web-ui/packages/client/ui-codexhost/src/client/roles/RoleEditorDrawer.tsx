@@ -374,22 +374,28 @@ export function RoleEditorDrawer({
   const showThinking = thinkingEfforts.length > 0 || thinkingOptionId.length > 0;
   const supportedSpeeds =
     baseModelKey.length > 0 && !modelUnavailable ? roleModelSpeedOptions(selectedModel) : [];
+  // A saved speed the catalog no longer offers stays visible, marked unavailable, so the
+  // Role is never rewritten silently and Standard remains a way back.
+  const savedSpeedUnsupported = speed !== "standard" && !supportedSpeeds.includes(speed);
   const speedOptions: RoleModelSpeed[] = [
     "standard",
     ...supportedSpeeds,
-    ...(speed !== "standard" && !supportedSpeeds.includes(speed) ? [speed] : []),
+    ...(savedSpeedUnsupported ? [speed] : []),
   ];
   const harnessSupportsSpeed = baseModels.some(
     (candidate) => roleModelSpeedOptions(candidate).length > 0,
   );
-  const speedDisabledHint =
-    speedOptions.length > 1
-      ? undefined
+  const speedHint =
+    supportedSpeeds.length > 0
+      ? savedSpeedUnsupported
+        ? "editor.speedSavedUnsupported"
+        : undefined
       : !harnessSupportsSpeed
         ? "editor.speedHarnessUnsupported"
         : baseModelKey.length === 0
           ? "editor.speedNeedsModel"
           : "editor.speedUnsupported";
+  const speedLocked = supportedSpeeds.length === 0 && !savedSpeedUnsupported;
 
   if (!open || target === null) return null;
 
@@ -889,19 +895,21 @@ export function RoleEditorDrawer({
                     <SelectField<RoleModelSpeed>
                       id={speedSelectId}
                       value={speed}
-                      disabled={saving || speedDisabledHint !== undefined}
+                      disabled={saving || speedLocked}
                       options={speedOptions.map((option) => ({
                         value: option,
                         label:
                           option === "standard"
                             ? t("editor.speedStandard")
-                            : roleModelSpeedLabel(option),
+                            : supportedSpeeds.includes(option)
+                              ? roleModelSpeedLabel(option)
+                              : t("editor.speedUnavailable", {
+                                  speed: roleModelSpeedLabel(option),
+                                }),
                       }))}
                       onChange={handleSpeedChange}
                     />
-                    {speedDisabledHint !== undefined && (
-                      <p className={css.hint}>{t(speedDisabledHint)}</p>
-                    )}
+                    {speedHint !== undefined && <p className={css.hint}>{t(speedHint)}</p>}
                   </div>
                 </div>
               </section>

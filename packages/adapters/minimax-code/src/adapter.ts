@@ -2,6 +2,7 @@ import { realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import type {
   HarnessAdapter,
+  HarnessAuthCapability,
   HarnessResult,
   HarnessSession,
   HarnessSubagentCapability,
@@ -16,6 +17,7 @@ import {
   type HarnessInstallationState,
 } from "@codexhost/shared-contracts";
 import { AcpTransport } from "./acp-transport.js";
+import { createMiniMaxAuth, type MiniMaxAuthController, type MiniMaxSpawnLogin } from "./auth.js";
 import { capabilities, Configuration } from "./configuration.js";
 import { readHistory, validateSessionRef } from "./history.js";
 import { cliVersion, dataRoot, resolveMiniMaxCode } from "./installation.js";
@@ -56,9 +58,16 @@ async function verifiedCli(
   return version;
 }
 
+export interface MiniMaxCodeAdapterOptions {
+  readonly authSlotsDir?: string;
+  readonly spawnLogin?: MiniMaxSpawnLogin;
+}
+
 export class MiniMaxCodeAdapter implements HarnessAdapter {
   readonly harnessId = HARNESS_ID;
   readonly liveCommandCatalog = true;
+  readonly auth: HarnessAuthCapability;
+  readonly #auth: MiniMaxAuthController;
   readonly #sessions = new Set<MiniMaxSession>();
   readonly #inspections = new Set<AcpTransport>();
   #availability: { cwd: string; checkedAt: number } | undefined;
@@ -67,7 +76,19 @@ export class MiniMaxCodeAdapter implements HarnessAdapter {
   constructor(
     readonly environment: NodeJS.ProcessEnv,
     readonly launchCommand?: string,
-  ) {}
+    options: MiniMaxCodeAdapterOptions = {},
+  ) {
+    this.#auth = createMiniMaxAuth({
+      ...(options.authSlotsDir ? { authSlotsDir: options.authSlotsDir } : {}),
+      environment: this.environment,
+      resolveInvocation: () => resolveMiniMaxCode(this.environment, this.launchCommand),
+      ...(options.spawnLogin ? { spawnLogin: options.spawnLogin } : {}),
+      onAuthChanged: () => {
+        this.#availability = undefined;
+      },
+    });
+    this.auth = this.#auth;
+  }
 
   async installation(action: "check" | "update"): Promise<HarnessInstallationState> {
     if (action === "update")
@@ -99,8 +120,9 @@ export class MiniMaxCodeAdapter implements HarnessAdapter {
         Date.now() - this.#availability.checkedAt < AVAILABILITY_TTL_MS
       )
         return this.#available();
-      const invocation = resolveMiniMaxCode(this.environment, this.launchCommand);
-      const version = await verifiedCli(invocation, this.environment, cwd);
+      const env = await this.#auth.resolveEnvironment(this.environment);
+      const invocation = resolveMiniMaxCode(env, this.launchCommand);
+      const version = await verifiedCli(invocation, env, cwd);
       this.#requireOpen();
       if (availabilityOnly) {
         this.#availability = { cwd, checkedAt: Date.now() };
@@ -109,7 +131,7 @@ export class MiniMaxCodeAdapter implements HarnessAdapter {
       transport = new AcpTransport(
         invocation,
         cwd,
-        this.environment,
+        env,
         {
           sessionUpdate: () => {},
           requestPermission: () => ({ outcome: { outcome: "cancelled" } }),
@@ -223,7 +245,7 @@ export class MiniMaxCodeAdapter implements HarnessAdapter {
           "unattended-full-access requires MiniMax Code's bypassPermissions mode",
         );
       }
-      const env = { ...this.environment, ...input.environment };
+      const env = await this.#auth.resolveEnvironment(this.environment, input.environment);
       const cwd = workspace(input.cwd);
       const root = dataRoot(env, cwd);
       if (input.kind === "resume") validateSessionRef(input.nativeRef, root);
@@ -250,10 +272,10 @@ export class MiniMaxCodeAdapter implements HarnessAdapter {
 
   async close(): Promise<void> {
     this.#closed = true;
-    await Promise.all(
-      [...this.#sessions]
-        .map((session) => session.close())
-        .concat([...this.#inspections].map((transport) => transport.close())),
-    );
+    await Promise.all([
+      Promise.resolve(this.#auth.dispose?.()),
+      ...[...this.#sessions].map((session) => session.close()),
+      ...[...this.#inspections].map((transport) => transport.close()),
+    ]);
   }
 }

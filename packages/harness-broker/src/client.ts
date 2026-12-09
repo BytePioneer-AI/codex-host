@@ -9,6 +9,7 @@ import {
   HarnessOutputChannel,
   parseHostUsage,
   type HarnessAdapter,
+  type HarnessAuthCapability,
   type HarnessCommandAccepted,
   type HarnessCommandCapability,
   type HarnessCommandInvocation,
@@ -46,6 +47,9 @@ import {
   type HarnessId,
   harnessAccountSnapshotSchema,
   type HarnessAccountSnapshot,
+  harnessAuthStatusSchema,
+  type HarnessAuthParams,
+  type HarnessAuthStatus,
   accountCreditsSnapshotSchema,
   type AccountCreditsSnapshot,
   harnessInspectionSchema,
@@ -224,6 +228,8 @@ class HarnessNotInstalledError extends Error {}
 const BROKER_NOT_RUNNING_CODES = new Set(["ENOENT", "ECONNREFUSED"]);
 const BROKER_START_TIMEOUT_MS = 15_000;
 const BROKER_START_POLL_MS = 250;
+/** Longer timeout for mutating auth RPCs (e.g. macOS Keychain first-time unlock prompts). */
+const BROKER_AUTH_MUTATION_TIMEOUT_MS = 60_000;
 
 function classifyConnectFailure(error: unknown): Error {
   if (error instanceof BrokerNotRunningError) return error;
@@ -405,7 +411,11 @@ class BrokerConnection {
     this.close();
   }
 
-  async request(method: HarnessBrokerMethod, params: unknown): Promise<unknown> {
+  async request(
+    method: HarnessBrokerMethod,
+    params: unknown,
+    timeoutMs = HARNESS_BROKER_REQUEST_TIMEOUT_MS,
+  ): Promise<unknown> {
     if (this.#closed) throw new Error("Aqua Harness broker connection is closed");
     if (this.#pending.size >= HARNESS_BROKER_MAX_PENDING_REQUESTS) {
       throw new Error("Aqua Harness broker request limit exceeded");
@@ -416,7 +426,7 @@ class BrokerConnection {
       const timeout = setTimeout(() => {
         this.#pending.delete(id);
         reject(new Error(`Aqua Harness broker ${method} timed out`));
-      }, HARNESS_BROKER_REQUEST_TIMEOUT_MS);
+      }, timeoutMs);
       this.#pending.set(id, { resolve, reject, timeout });
     });
     try {
@@ -776,6 +786,7 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
   readonly commandCatalog?: HarnessCommandCatalog;
   readonly liveCommandCatalog?: boolean;
   readonly harnessId: HarnessId;
+  readonly auth?: HarnessAuthCapability;
   readonly sessionImport?: HarnessSessionImportCapability;
   readonly credits?: () => AccountCreditsSnapshot | null;
   readonly refreshCredits?: () => Promise<AccountCreditsSnapshot | null>;
@@ -832,6 +843,8 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
       refreshNativeCredits?: boolean;
       /** Enable only when the plugin implements native Session import in its broker. */
       sessionImport?: boolean;
+      /** Enable when the plugin exposes unified in-app auth in its broker. */
+      auth?: boolean;
       forwardDelegationEnvironment?: boolean;
       descriptorPath?: string;
       environment?: NodeJS.ProcessEnv;
@@ -850,6 +863,29 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
     } = {},
   ) {
     this.harnessId = harnessPluginIdSchema.parse(input.harnessId ?? "claude-code");
+    if (input.auth) {
+      this.auth = {
+        handle: async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+          const idempotent = params.action === "status" || params.action === "loginStatus";
+          const timeoutMs = idempotent
+            ? HARNESS_BROKER_REQUEST_TIMEOUT_MS
+            : BROKER_AUTH_MUTATION_TIMEOUT_MS;
+          const value = await this.#request("adapter.auth.handle", params, idempotent, timeoutMs);
+          const status = harnessAuthStatusSchema.parse(value);
+          if (
+            params.action === "switchAccount" ||
+            params.action === "logout" ||
+            status.activeLogin?.state === "succeeded" ||
+            ((params.action === "loginStart" || params.action === "loginSubmit") &&
+              !status.activeLogin &&
+              status.authenticated)
+          ) {
+            this.#credits = null;
+          }
+          return status;
+        },
+      };
+    }
     if (input.sessionImport) {
       this.sessionImport = createBrokerSessionImportCapability({
         harnessId: this.harnessId,
@@ -920,6 +956,20 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
       return harnessAccountSnapshotSchema.nullable().parse(value);
     } catch {
       return null;
+    }
+  }
+
+  async inspectAccounts(
+    input: InspectHarnessAccountInput = {},
+  ): Promise<readonly HarnessAccountSnapshot[]> {
+    if (this.#closed) return [];
+    try {
+      const value = await this.#request("adapter.inspectAccounts", { ...input }, true);
+      if (!Array.isArray(value)) return [];
+      return value.map((entry) => harnessAccountSnapshotSchema.parse(entry));
+    } catch {
+      const account = await this.inspectAccount(input);
+      return account ? [account] : [];
     }
   }
 
@@ -1035,11 +1085,12 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
     method: HarnessBrokerMethod,
     params: unknown,
     idempotent = false,
+    timeoutMs?: number,
   ): Promise<unknown> {
     for (let attempt = 0; ; attempt += 1) {
       const connection = await this.#connect();
       try {
-        return await connection.request(method, params);
+        return await connection.request(method, params, timeoutMs);
       } catch (error) {
         const retryable =
           error instanceof BrokerRetiringError ||

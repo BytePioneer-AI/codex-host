@@ -17,6 +17,8 @@ export const harnessBrokerMethodSchema = z.enum([
   "adapter.inspect",
   "adapter.normalizeStoredModelRef",
   "adapter.inspectAccount",
+  "adapter.inspectAccounts",
+  "adapter.auth.handle",
   "adapter.credits",
   "adapter.open",
   "adapter.sessionImport.list",

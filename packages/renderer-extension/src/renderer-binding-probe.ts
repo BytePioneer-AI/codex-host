@@ -3794,6 +3794,12 @@ export function installRendererBindingProbe(
         ...(confirmedVersion === undefined ? {} : { confirmedVersion }),
       });
     },
+    async harnessAuth(hostId, params) {
+      const client = isHarnessDirectoryUnsupported(hostId) ? null : modelClientForHost(hostId);
+      if (!client?.harnessAuth)
+        throw new Error("Harness authentication is unavailable on this Host");
+      return client.harnessAuth(params);
+    },
     async refreshCodex(hostId) {
       await refreshCodexForHost(hostId, true);
     },

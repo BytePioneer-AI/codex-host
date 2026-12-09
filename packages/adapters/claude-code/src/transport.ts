@@ -404,6 +404,7 @@ export interface ClaudeModelInspector {
 
 export interface ClaudeModelInspectorFactoryInput {
   cwd: string;
+  environment?: NodeJS.ProcessEnv;
 }
 
 export interface ClaudeAdapterDependencies {

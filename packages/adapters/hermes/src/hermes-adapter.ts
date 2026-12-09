@@ -2,12 +2,14 @@ import { HERMES_COMMAND_CATALOG } from "./hermes-commands.js";
 import { createHash } from "node:crypto";
 import type {
   HarnessAdapter,
+  HarnessAuthCapability,
   HarnessError,
   HarnessInspection,
   HarnessResult,
   HarnessSession,
   HarnessSessionImportCandidate,
   HarnessSessionImportSource,
+  HarnessSolsticeCapability,
   InspectHarnessInput,
   OpenSessionInput,
 } from "@codexhost/harness-adapter";
@@ -34,6 +36,8 @@ import { normalizeStoredHermesModelRef } from "./hermes-models.js";
 import { hermesGatewayThinkingOptions } from "./gateway-session-transport.js";
 import type { HarnessUsageStatisticsCapability } from "@codexhost/harness-adapter";
 import { createHermesUsageStatistics } from "./usage-statistics.js";
+import { createHermesAuthCapability } from "./auth.js";
+import { createHermesSolsticeCapability } from "./solstice.js";
 import {
   gatewayCapabilities,
   gatewayPermissionModes,
@@ -75,10 +79,37 @@ export class HermesAdapter implements HarnessAdapter {
   #gatewayProbes = new Map<string, Promise<HermesPythonRuntime | null>>();
   #openingNativeIds = new Set<string>();
   readonly usageStatistics: HarnessUsageStatisticsCapability;
+  readonly auth: HarnessAuthCapability;
+  readonly solstice: HarnessSolsticeCapability;
+  readonly #disposeSolstice: () => void;
   constructor(options: HermesAdapterOptions = {}) {
     this.#options = options;
     // Read-only over Hermes' own state database for global usage statistics; no CLI is started.
     this.usageStatistics = createHermesUsageStatistics(options.environment ?? process.env);
+    const onAuthMutated = () => {
+      this.#invalidateRuntimeCaches();
+    };
+    const solsticeCapability = createHermesSolsticeCapability({
+      ...(options.command ? { command: options.command } : {}),
+      ...(options.environment ? { environment: options.environment } : {}),
+      onMutated: onAuthMutated,
+    });
+    this.solstice = solsticeCapability;
+    this.#disposeSolstice = solsticeCapability.dispose;
+    this.auth = createHermesAuthCapability({
+      ...(options.command ? { command: options.command } : {}),
+      ...(options.environment ? { environment: options.environment } : {}),
+      onMutated: onAuthMutated,
+    });
+  }
+
+  #invalidateRuntimeCaches(): void {
+    this.#inspectionCache = null;
+    this.#inspectionCacheScope = null;
+    this.#lastInventory = null;
+    this.#inventoryRead = null;
+    this.#gatewayProbes.clear();
+    void this.#gatewayPool.drain();
   }
 
   async inspect(input: InspectHarnessInput = {}): Promise<HarnessInspection> {
@@ -119,10 +150,11 @@ export class HermesAdapter implements HarnessAdapter {
       ...(this.#options.command ? { command: this.#options.command } : {}),
       ...(this.#options.environment ? { environment: this.#options.environment } : {}),
     });
-    this.#inventoryRead = readHermesModelInventory(executable, 20_000, {
+    const read = readHermesModelInventory(executable, 20_000, {
       ...(this.#options.environment ? { environment: this.#options.environment } : {}),
     })
       .then((inventory) => {
+        if (this.#inventoryRead !== read) return inventory;
         if (inventory.configured === false) {
           this.#lastInventory = null;
           this.#inspectionCache = null;
@@ -139,9 +171,12 @@ export class HermesAdapter implements HarnessAdapter {
         throw error;
       })
       .finally(() => {
-        this.#inventoryRead = null;
+        if (this.#inventoryRead === read) {
+          this.#inventoryRead = null;
+        }
       });
-    return this.#inventoryRead;
+    this.#inventoryRead = read;
+    return read;
   }
 
   async #gatewayModelSelection(
@@ -318,8 +353,12 @@ export class HermesAdapter implements HarnessAdapter {
   async close(): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
+    this.#disposeSolstice();
+    await this.auth.dispose?.();
     this.#inspectionCache = null;
+    this.#inspectionCacheScope = null;
     this.#lastInventory = null;
+    this.#inventoryRead = null;
     this.#gatewayProbes.clear();
     const readers = [...this.#importReads];
     for (const [controller] of readers) controller.abort();

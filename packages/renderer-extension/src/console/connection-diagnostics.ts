@@ -1,6 +1,7 @@
 import {
   harnessIdSchema,
   type CodexhostError,
+  type HarnessAuthParams,
   type HarnessPluginDescriptor,
 } from "@codexhost/shared-contracts";
 import type { RendererAgentAvailability } from "../agent-selection-state.js";
@@ -152,10 +153,20 @@ export function createConsoleConnectionDiagnostics(
   let started = false;
   const installation = client.installation?.bind(client);
   const codexInstallation = client.codexInstallation?.bind(client);
+  const harnessAuth = client.harnessAuth?.bind(client);
   return {
     get installationCache() {
       return getInstallationCache?.();
     },
+    ...(harnessAuth
+      ? {
+          harnessAuth: async (hostId: string, params: HarnessAuthParams) => {
+            if (hostId !== "local")
+              throw new Error("Web console authentication only supports the local Host");
+            return harnessAuth(params);
+          },
+        }
+      : {}),
     ...(installation
       ? {
           installation: async (

@@ -13,6 +13,7 @@ export function createHarnessAdapter(context: HarnessPluginContext): HarnessAdap
     return new BrokeredHarnessAdapter({
       sessionImport: true,
       accountCredits: false,
+      auth: true,
       harnessId: "cursor-cli",
       forwardDelegationEnvironment: true,
       commandCatalog: CURSOR_COMMAND_CATALOG,
@@ -29,11 +30,17 @@ export function createHarnessAdapter(context: HarnessPluginContext): HarnessAdap
     });
   }
   const environment = { ...context.environment };
-  return Object.assign(new CursorAdapter({ environment }), {
-    installation: createCursorInstallation(environment),
-    install: createHarnessInstaller(environment, {
-      posix: "https://cursor.com/install",
-      windows: "https://cursor.com/install?win32=true",
+  return Object.assign(
+    new CursorAdapter({
+      environment,
+      ...(context.authSlotsDir ? { authSlotsDir: context.authSlotsDir } : {}),
     }),
-  });
+    {
+      installation: createCursorInstallation(environment),
+      install: createHarnessInstaller(environment, {
+        posix: "https://cursor.com/install",
+        windows: "https://cursor.com/install?win32=true",
+      }),
+    },
+  );
 }

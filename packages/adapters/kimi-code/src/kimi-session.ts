@@ -227,6 +227,10 @@ export class KimiSession implements HarnessSession {
     return this.#usage ? { ...this.#usage } : null;
   }
 
+  get hasActiveTurn(): boolean {
+    return this.#activeTurn !== null;
+  }
+
   async refreshUsage(): Promise<void> {
     await this.#refreshUsage();
   }

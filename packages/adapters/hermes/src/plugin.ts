@@ -1,8 +1,7 @@
 import type { HarnessPluginContext } from "@codexhost/harness-adapter/plugin";
 
-import { createHarnessInstaller } from "@codexhost/harness-discovery";
 import { HermesAdapter } from "./hermes-adapter.js";
-import { createHermesInstallation } from "./installation.js";
+import { createHermesInstallation, createHermesInstaller } from "./installation.js";
 
 export const HERMES_COMMAND_ENV = "CODEXHOST_HERMES_COMMAND";
 
@@ -15,10 +14,7 @@ export function createHarnessAdapter(context: HarnessPluginContext): HermesAdapt
     }),
     {
       installation: createHermesInstallation(environment, environment[HERMES_COMMAND_ENV]),
-      install: createHarnessInstaller(environment, {
-        posix: "https://hermes-agent.nousresearch.com/install.sh",
-        windows: "https://hermes-agent.nousresearch.com/install.ps1",
-      }),
+      install: createHermesInstaller(environment),
     },
   );
 }

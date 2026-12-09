@@ -12,6 +12,7 @@ export function createHarnessAdapter(context: HarnessPluginContext): GrokAdapter
     new GrokAdapter({
       ...(environment[GROK_COMMAND_ENV] ? { command: environment[GROK_COMMAND_ENV] } : {}),
       environment,
+      ...(context.authSlotsDir ? { authSlotsDir: context.authSlotsDir } : {}),
     }),
     {
       installation: createGrokInstallation(environment, environment[GROK_COMMAND_ENV]),

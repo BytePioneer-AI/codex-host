@@ -21,6 +21,7 @@ import {
   mergeLiveHarnessCommands,
   validateHostApprovalResponse,
   type HarnessAdapter,
+  type HarnessAuthCapability,
   type HarnessCommandAccepted,
   type HarnessCommandCapability,
   type HarnessCommandInvocation,
@@ -141,6 +142,8 @@ import {
   type GrokModelState,
 } from "./grok-models.js";
 import { fetchGrokAccount, fetchGrokCredits, type GrokCreditsSnapshot } from "./grok-credits.js";
+import { GrokAuthCapability } from "./auth.js";
+import { resolveGrokExecutable } from "./command.js";
 import type { HarnessAccountSnapshot } from "@codexhost/shared-contracts";
 import {
   combineUsage,
@@ -163,6 +166,8 @@ export interface GrokAdapterOptions {
   commandTimeoutMs?: number;
   closeTimeoutMs?: number;
   toolOutputLimit?: number;
+  authSlotsDir?: string;
+  loginTimeoutMs?: number;
 }
 
 export interface GrokAdapterDependencies {
@@ -768,6 +773,10 @@ class GrokHarnessSession implements HarnessSession {
               retryable: true,
             },
           };
+  }
+
+  get hasActiveTurn(): boolean {
+    return this.#active !== null;
   }
 
   close(): Promise<void> {
@@ -1582,16 +1591,17 @@ class GrokHarnessSession implements HarnessSession {
 export class GrokAdapter implements HarnessAdapter {
   readonly normalizeStoredModelRef = normalizeStoredGrokModelRef;
   readonly credentialExport = {
-    read: () =>
+    read: async () =>
       this.#closePromise
-        ? Promise.resolve([])
-        : readGrokCredentials(this.#environment ?? process.env),
+        ? []
+        : readGrokCredentials((await this.#effectiveEnvironment()) ?? process.env),
   };
   readonly commandCatalog = grokCommandCatalog;
   readonly liveCommandCatalog = true;
   readonly harnessId: HarnessId = grokHarnessId;
   readonly sessionImport: GrokSessionImport;
   readonly usageStatistics: ReturnType<typeof createGrokUsageStatistics>;
+  readonly auth: HarnessAuthCapability;
   readonly subagents: HarnessSubagentCapability = {
     readSnapshot: async (input) => {
       if (input.parent.harnessId !== this.harnessId || input.nativeSubagentId.trim().length === 0) {
@@ -1631,6 +1641,7 @@ export class GrokAdapter implements HarnessAdapter {
       }
     },
   };
+  readonly #authCapability: GrokAuthCapability;
   readonly #closeTimeoutMs: number;
   readonly #dependencies: GrokAdapterDependencies;
   readonly #environment: NodeJS.ProcessEnv | undefined;
@@ -1646,6 +1657,7 @@ export class GrokAdapter implements HarnessAdapter {
   #closePromise: Promise<void> | null = null;
   #credits: GrokCreditsSnapshot | null = null;
   #creditsRefresh: Promise<GrokCreditsSnapshot | null> | null = null;
+  #creditsGeneration = 0;
   readonly #accountAbort = new AbortController();
 
   constructor(options: GrokAdapterOptions = {}, dependencies?: GrokAdapterDependencies) {
@@ -1669,12 +1681,66 @@ export class GrokAdapter implements HarnessAdapter {
               ? { environment: this.#environment }
               : {},
         ));
+    this.#authCapability = new GrokAuthCapability({
+      environment: () => ({ ...process.env, ...this.#environment }),
+      ...(options.authSlotsDir ? { authSlotsDir: options.authSlotsDir } : {}),
+      ...(options.loginTimeoutMs ? { loginTimeoutMs: options.loginTimeoutMs } : {}),
+      resolveExecutable: (environment) =>
+        resolveGrokExecutable({
+          ...(options.command ? { command: options.command } : {}),
+          environment,
+        }),
+      prepareForAuthMutation: () => this.#prepareForAuthMutation(),
+      invalidateAfterAuthMutation: () => this.#invalidateAfterAuthMutation(),
+    });
+    this.auth = this.#authCapability;
+  }
+
+  async #effectiveEnvironment(
+    overrides?: NodeJS.ProcessEnv,
+  ): Promise<NodeJS.ProcessEnv | undefined> {
+    const overlay = await this.#authCapability.resolveRuntimeOverlay();
+    if (!overlay.apiKey && !overlay.suppressEnvApiKeys) {
+      return overrides ?? this.#environment;
+    }
+    const merged: NodeJS.ProcessEnv = {
+      ...process.env,
+      ...this.#environment,
+      ...overrides,
+    };
+    if (overlay.apiKey) {
+      merged.XAI_API_KEY = overlay.apiKey;
+      merged.GROK_API_KEY = undefined;
+      merged.GROK_TOKEN = undefined;
+    } else if (overlay.suppressEnvApiKeys) {
+      merged.XAI_API_KEY = undefined;
+      merged.GROK_API_KEY = undefined;
+      merged.GROK_TOKEN = undefined;
+    }
+    return merged;
+  }
+
+  async #prepareForAuthMutation(): Promise<void> {
+    const idleSessions = [...this.#sessions].filter((session) => !session.hasActiveTurn);
+    for (const session of idleSessions) {
+      this.#sessions.delete(session);
+      await session.close().catch(() => undefined);
+    }
+  }
+
+  #invalidateAfterAuthMutation(): void {
+    this.#credits = null;
+    this.#creditsRefresh = null;
+    this.#creditsGeneration++;
+    this.#inspectionCache.clear();
+    this.#inspectionGeneration++;
   }
 
   async inspectAccount(): Promise<HarnessAccountSnapshot | null> {
     if (this.#closePromise) return null;
+    const effectiveEnv = await this.#effectiveEnvironment();
     const account = await (this.#dependencies.fetchAccount ?? fetchGrokAccount)({
-      ...(this.#environment ? { environment: this.#environment } : {}),
+      ...(effectiveEnv ? { environment: effectiveEnv } : {}),
       signal: this.#accountAbort.signal,
     });
     // The account overview reports the shared plan cap. Product breakdowns
@@ -1692,10 +1758,13 @@ export class GrokAdapter implements HarnessAdapter {
   refreshCredits(): Promise<GrokCreditsSnapshot | null> {
     if (this.#closePromise) return Promise.resolve(this.#credits);
     if (this.#creditsRefresh) return this.#creditsRefresh;
-    this.#creditsRefresh = this.#loadCredits().finally(() => {
-      this.#creditsRefresh = null;
+    const task = this.#loadCredits().finally(() => {
+      if (this.#creditsRefresh === task) {
+        this.#creditsRefresh = null;
+      }
     });
-    return this.#creditsRefresh;
+    this.#creditsRefresh = task;
+    return task;
   }
 
   #scheduleCreditsRefresh(): void {
@@ -1703,11 +1772,13 @@ export class GrokAdapter implements HarnessAdapter {
   }
 
   async #loadCredits(): Promise<GrokCreditsSnapshot | null> {
+    const generation = this.#creditsGeneration;
     try {
-      const snapshot = await this.#fetchCredits(
-        this.#environment ? { environment: this.#environment } : {},
-      );
-      if (snapshot) this.#credits = snapshot;
+      const effectiveEnv = await this.#effectiveEnvironment();
+      const snapshot = await this.#fetchCredits(effectiveEnv ? { environment: effectiveEnv } : {});
+      if (snapshot && generation === this.#creditsGeneration && !this.#closePromise) {
+        this.#credits = snapshot;
+      }
     } catch {
       // Credits are optional account telemetry; keep the last good snapshot.
     }
@@ -1731,7 +1802,8 @@ export class GrokAdapter implements HarnessAdapter {
     const startedAt = Date.now();
     let stage = "spawn";
     try {
-      transport = this.#createTransport(cwd, () => undefined);
+      const effectiveEnv = await this.#effectiveEnvironment();
+      transport = this.#createTransport(cwd, () => undefined, effectiveEnv);
       stage = "startup";
       const initialize = await transport.inspect();
       stage = "model-catalog";
@@ -1812,10 +1884,11 @@ export class GrokAdapter implements HarnessAdapter {
       };
     }
     let session: GrokHarnessSession | null = null;
+    const effectiveEnv = await this.#effectiveEnvironment(input.environment);
     const transport = this.#createTransport(
       cwd,
       (error) => session?.handleTransportFault(error),
-      input.environment,
+      effectiveEnv,
     );
     let sourceConfiguration:
       | {
@@ -2073,8 +2146,13 @@ export class GrokAdapter implements HarnessAdapter {
   close(): Promise<void> {
     if (!this.#closePromise) {
       this.#accountAbort.abort();
+      this.#credits = null;
+      this.#creditsRefresh = null;
+      this.#creditsGeneration++;
       this.#inspectionCache.clear();
+      this.#inspectionGeneration++;
       this.#closePromise = Promise.all([
+        Promise.resolve(this.auth.dispose?.()),
         this.sessionImport.close(),
         ...[...this.#sessions].map((session) => session.close()),
       ]).then(() => undefined);

@@ -14,7 +14,12 @@ export async function readGrokCredentials(
   )
     return [];
   try {
-    const home = environment.GROK_HOME ?? path.join(environment.HOME ?? os.homedir(), ".grok");
+    const home =
+      environment.GROK_HOME?.trim() ||
+      path.join(
+        environment.HOME?.trim() || environment.USERPROFILE?.trim() || os.homedir(),
+        ".grok",
+      );
     const auth = JSON.parse(await readFile(path.join(home, "auth.json"), "utf8"));
     const client = "b1a00492-073a-47ea-816f-4c329264a828";
     const entry = auth[`https://auth.x.ai::${client}`] ?? auth["https://auth.x.ai"];

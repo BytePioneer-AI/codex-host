@@ -12,6 +12,7 @@ export function createHarnessAdapter(context: HarnessPluginContext) {
     return new BrokeredHarnessAdapter({
       sessionImport: true,
       accountCredits: false,
+      auth: true,
       harnessId: "codebuddy",
       forwardDelegationEnvironment: true,
       commandCatalog: CODEBUDDY_COMMAND_CATALOG,
@@ -22,8 +23,14 @@ export function createHarnessAdapter(context: HarnessPluginContext) {
     });
   }
   const environment = { ...context.environment };
-  return Object.assign(new CodeBuddyAdapter({ environment }), {
-    installation: createCodeBuddyInstallation(environment),
-    install: createHarnessInstaller(environment, { npm: "@tencent-ai/codebuddy-code" }),
-  });
+  return Object.assign(
+    new CodeBuddyAdapter({
+      environment,
+      ...(context.authSlotsDir ? { authSlotsDir: context.authSlotsDir } : {}),
+    }),
+    {
+      installation: createCodeBuddyInstallation(environment),
+      install: createHarnessInstaller(environment, { npm: "@tencent-ai/codebuddy-code" }),
+    },
+  );
 }

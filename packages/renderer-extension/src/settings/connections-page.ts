@@ -1,10 +1,13 @@
-import type {
-  CodexInstallationState,
-  CodexStatusResult,
-  CodexhostError,
-  HarnessInstallationState,
-  HarnessLaunchSettings,
-  HarnessPluginDescriptor,
+import {
+  harnessIdSchema,
+  type CodexInstallationState,
+  type CodexStatusResult,
+  type CodexhostError,
+  type HarnessAuthParams,
+  type HarnessAuthStatus,
+  type HarnessInstallationState,
+  type HarnessLaunchSettings,
+  type HarnessPluginDescriptor,
 } from "@codexhost/shared-contracts";
 
 import {
@@ -41,6 +44,7 @@ import { harnessInstallStore } from "./harness-install-store.js";
 import { harnessHasInstallCommands } from "./harness-installation-guides.js";
 import { createHarnessInstallationPanel } from "./harness-installation-panel.js";
 import { createHarnessLaunchControls } from "./harness-launch-controls.js";
+import { mountHarnessAuthPanel, type HarnessAuthPanelHandle } from "./harness-auth.js";
 import { createRendererSettingsIcon } from "./icons.js";
 import type { RendererSettingsMessages } from "./localization.js";
 
@@ -94,6 +98,7 @@ export interface RendererConnectionDiagnostics {
     confirmedVersion?: string,
   ): Promise<CodexInstallationState>;
   readonly installationCache?: CliInstallationCache | undefined;
+  harnessAuth?(hostId: string, params: HarnessAuthParams): Promise<HarnessAuthStatus>;
   getLaunchSettings?(hostId: string, agent: ExternalRendererAgent): Promise<HarnessLaunchSettings>;
   setLaunchSettings?(
     hostId: string,
@@ -329,6 +334,7 @@ function inspectorRenderSignature(
     Boolean(item.agentSnapshot?.agent) &&
     Boolean(plugin?.launchCommand) &&
     Boolean(diagnostics?.getLaunchSettings && diagnostics?.setLaunchSettings);
+  const hasAuthPanel = shouldMountHarnessAuthPanel(item, diagnostics);
   return JSON.stringify([
     hostId,
     item.key,
@@ -344,8 +350,25 @@ function inspectorRenderSignature(
     plugin?.installation ?? null,
     Boolean(item.openWebUi),
     hasLaunchControls,
+    hasAuthPanel,
     item.error ? diagnosticText(hostId, item) : "",
   ]);
+}
+
+function shouldMountHarnessAuthPanel(
+  item: ConnectionListItem,
+  diagnostics: RendererConnectionDiagnostics | null,
+): boolean {
+  if (!item.agentSnapshot || !diagnostics?.harnessAuth) return false;
+  if (item.agentSnapshot.availability === "notInstalled") return false;
+  if (item.error) {
+    return (
+      item.error.code === "authenticationRequired" ||
+      item.error.code === "configurationRequired" ||
+      item.error.code === "credentialAccessRequired"
+    );
+  }
+  return item.agentSnapshot.availability === "ready";
 }
 
 function renderConnectionInspector(
@@ -356,6 +379,7 @@ function renderConnectionInspector(
   messages: RendererSettingsMessages,
   diagnostics: RendererConnectionDiagnostics | null,
   existingLaunchControls: HTMLElement | null,
+  authPanelElement: HTMLElement | null,
   refresh: () => void,
   codexVersionPanel?: CodexEngineVersionPanel,
   refreshCodex?: () => void,
@@ -479,7 +503,14 @@ function renderConnectionInspector(
     const issueNote = document.createElement("p");
     issueNote.className = "settings-connection-issue-note";
     issueNote.textContent = messages.connectionIssueDescription;
-    body.append(summary, logHeader, log, actions, issueNote);
+    body.append(summary);
+    if (
+      authPanelElement &&
+      (needsLogin || needsConfiguration || item.error.code === "credentialAccessRequired")
+    ) {
+      body.append(authPanelElement);
+    }
+    body.append(logHeader, log, actions, issueNote);
   } else {
     const status = document.createElement("div");
     status.className = "settings-connection-state-summary";
@@ -494,6 +525,9 @@ function renderConnectionInspector(
           : messages.connectionUnavailableDescription;
     status.append(title, description);
     if (!item.agentSnapshot || item.availability !== "ready") body.append(status);
+    if (authPanelElement && item.agentSnapshot?.availability === "ready") {
+      body.append(authPanelElement);
+    }
     if (item.openWebUi) {
       const open = document.createElement("button");
       open.type = "button";
@@ -676,9 +710,22 @@ export function createConnectionsSettingsPage(
       let selectedHostId: string | null = null;
       let renderedHostId: string | null = null;
       let selectedItemKey: string | null = null;
-      // Background availability updates must not discard a path draft or an in-flight save.
+      // Background availability updates must not discard a path draft, an in-flight save,
+      // or an active OAuth / device-code sign-in panel.
       let launchControls: { hostId: string; itemKey: string; element: HTMLElement | null } | null =
         null;
+      let authPanel: {
+        hostId: string;
+        itemKey: string;
+        handle: HarnessAuthPanelHandle;
+        controller: AbortController;
+      } | null = null;
+      const disposeAuthPanel = (): void => {
+        if (!authPanel) return;
+        authPanel.handle.dispose();
+        authPanel.controller.abort();
+        authPanel = null;
+      };
       let renderedInspector: { signature: string; versionElement: HTMLElement | null } | null =
         null;
       const hostNames = new Map<string, string>();
@@ -915,6 +962,52 @@ export function createConnectionsSettingsPage(
           launchControls?.hostId === hostId && launchControls.itemKey === item.key
             ? launchControls.element
             : null;
+        let authPanelElement: HTMLElement | null = null;
+        if (shouldMountHarnessAuthPanel(item, currentDiagnostics) && item.agentSnapshot) {
+          const parsedHarnessId = harnessIdSchema.safeParse(item.agentSnapshot.agent);
+          if (parsedHarnessId.success) {
+            if (authPanel?.hostId === hostId && authPanel.itemKey === item.key) {
+              authPanelElement = authPanel.handle.element;
+            } else {
+              disposeAuthPanel();
+              const panelController = new AbortController();
+              const authFn = currentDiagnostics?.harnessAuth?.bind(currentDiagnostics);
+              const handle = mountHarnessAuthPanel(
+                inspector,
+                panelController.signal,
+                () =>
+                  authFn
+                    ? {
+                        harnessAuth: (params) => authFn(hostId, params),
+                      }
+                    : null,
+                messages.harnessAuth,
+                {
+                  hostId,
+                  harnessId: parsedHarnessId.data,
+                  harnessName: item.name,
+                  ...(item.agentSnapshot.plugin ? { plugin: item.agentSnapshot.plugin } : {}),
+                  compact: true,
+                  onAuthChanged: () => {
+                    void currentDiagnostics?.refresh(hostId, "retry").catch(() => undefined);
+                  },
+                },
+              );
+              authPanel = {
+                hostId,
+                itemKey: item.key,
+                handle,
+                controller: panelController,
+              };
+              authPanelElement = handle.element;
+              void handle.refresh();
+            }
+          } else {
+            disposeAuthPanel();
+          }
+        } else {
+          disposeAuthPanel();
+        }
         const element = renderConnectionInspector(
           document,
           inspector,
@@ -923,6 +1016,7 @@ export function createConnectionsSettingsPage(
           messages,
           currentDiagnostics,
           existing,
+          authPanelElement,
           runRefresh,
           codexVersionPanel,
           () => {
@@ -1373,6 +1467,7 @@ export function createConnectionsSettingsPage(
       if (!diagnostics) {
         refresh.disabled = true;
         return () => {
+          disposeAuthPanel();
           cancelRender();
           hostScroller.dispose();
           unsubscribeGroup();
@@ -1382,6 +1477,7 @@ export function createConnectionsSettingsPage(
       const unsubscribe = diagnostics.subscribe(scheduleRender);
       const unsubscribeInstalls = installs?.subscribe(scheduleRender);
       return () => {
+        disposeAuthPanel();
         cancelRender();
         hostScroller.dispose();
         unsubscribeInstalls?.();

@@ -80,10 +80,13 @@ export class HarnessAvailabilityCache {
   readonly #entries = new Map<string, CachedAvailabilityEntry & { probed?: true }>();
   /** Latest probe per Harness and cwd; only it may write the cache. */
   readonly #probes = new Map<string, ProbeRun>();
+  readonly #generations = new Map<string, number>();
   readonly #listeners = new Set<(harnessId: string) => void>();
   readonly #waitingForSlot: Array<() => void> = [];
   #activeProbes = 0;
   #loadPromise: Promise<void> | undefined;
+  #loaded = false;
+  readonly #invalidatedBeforeLoad = new Set<string>();
   #flushTimer: ReturnType<typeof setTimeout> | undefined;
   #writeChain: Promise<void> = Promise.resolve();
 
@@ -103,6 +106,19 @@ export class HarnessAvailabilityCache {
     };
   }
 
+  /** Drops any cached answer and cancels cache writes from in-flight probes for `harnessId`. */
+  invalidate(harnessId: string): void {
+    this.#generations.set(harnessId, (this.#generations.get(harnessId) ?? 0) + 1);
+    this.#forget(harnessId);
+    const prefix = `${harnessId}\u0000`;
+    for (const key of [...this.#probes.keys()]) {
+      if (key.startsWith(prefix)) this.#probes.delete(key);
+    }
+    if (!this.#loaded) {
+      this.#invalidatedBeforeLoad.add(harnessId);
+    }
+  }
+
   /**
    * Answers one availability inspection. A cached answer is served at once and, once the
    * cooldown has passed, revalidated in the background with an Adapter refresh. A probe
@@ -111,6 +127,7 @@ export class HarnessAvailabilityCache {
    */
   async inspect(request: AvailabilityRequest, probe: AvailabilityProbe): Promise<unknown> {
     const { harnessId, cwd } = request;
+    const startGeneration = this.#generations.get(harnessId) ?? 0;
     const key = `${harnessId}\u0000${cwd ?? ""}`;
     const force = request.refresh === true || request.credentialAccess !== undefined;
     let refresh = request.refresh === true;
@@ -120,13 +137,13 @@ export class HarnessAvailabilityCache {
       refresh = this.#entries.has(harnessId);
       if (cached) {
         if (!cached.fresh && !this.#probes.has(key))
-          this.#startProbe(key, request, () => probe(true));
+          this.#startProbe(key, request, startGeneration, () => probe(true));
         return cached.inspection;
       }
     }
     const run =
       (force ? undefined : this.#probes.get(key)) ??
-      this.#startProbe(key, request, () => probe(refresh));
+      this.#startProbe(key, request, startGeneration, () => probe(refresh));
     const outcome = await Promise.race([run.result, run.overdue.then(() => OVERDUE)]);
     if (outcome !== OVERDUE) return outcome;
     return {
@@ -152,12 +169,19 @@ export class HarnessAvailabilityCache {
     return { inspection: structuredClone(entry.inspection), fresh };
   }
 
-  #startProbe(key: string, request: AvailabilityRequest, call: () => Promise<unknown>): ProbeRun {
+  #startProbe(
+    key: string,
+    request: AvailabilityRequest,
+    generation: number,
+    call: () => Promise<unknown>,
+  ): ProbeRun {
     const { harnessId } = request;
     const cacheable = request.cwd === undefined;
     const overdue = Promise.withResolvers<void>();
     let overdueReported = false;
-    const isCurrent = () => this.#probes.get(key) === run;
+    const isActiveGeneration = () => (this.#generations.get(harnessId) ?? 0) === generation;
+    const isRegistered = () => this.#probes.get(key) === run;
+    const isCurrent = () => isRegistered() && isActiveGeneration();
     const result = (async () => {
       const release = await this.#acquireSlot();
       // An overdue probe returns its slot so it cannot hold back other Harnesses.
@@ -182,13 +206,13 @@ export class HarnessAvailabilityCache {
       } finally {
         clearTimeout(timer);
         release();
-        if (isCurrent()) this.#probes.delete(key);
+        if (isRegistered()) this.#probes.delete(key);
       }
     })();
     // Background callers observe failures through the change notification.
     result.catch(() => undefined);
     const run: ProbeRun = { result, overdue: overdue.promise };
-    this.#probes.set(key, run);
+    if (isActiveGeneration()) this.#probes.set(key, run);
     return run;
   }
 
@@ -275,6 +299,7 @@ export class HarnessAvailabilityCache {
         }
         const parsedInspection = harnessInspectionSchema.safeParse(entry.inspection);
         if (!parsedInspection.success || !isDurable(parsedInspection.data)) continue;
+        if (this.#invalidatedBeforeLoad.has(harnessId)) continue;
         this.#entries.set(harnessId, {
           updatedAtMs: entry.updatedAtMs,
           inspection: parsedInspection.data,
@@ -282,6 +307,12 @@ export class HarnessAvailabilityCache {
       }
     } catch {
       /* Missing, unreadable, or corrupt cache falls back cleanly to live inspection. */
+    } finally {
+      this.#loaded = true;
+      if (this.#invalidatedBeforeLoad.size > 0) {
+        this.#invalidatedBeforeLoad.clear();
+        this.#scheduleFlush();
+      }
     }
   }
 

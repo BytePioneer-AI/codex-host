@@ -8,6 +8,7 @@ export function createHarnessAdapter(context: HarnessPluginContext): QwenCodeAda
   const environment = { ...context.environment };
   return new QwenCodeAdapter({
     ...(environment[QWEN_CODE_COMMAND_ENV] ? { command: environment[QWEN_CODE_COMMAND_ENV] } : {}),
+    ...(context.authSlotsDir ? { authSlotsDir: context.authSlotsDir } : {}),
     environment,
   });
 }

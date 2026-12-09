@@ -84,6 +84,7 @@ import {
   type KiroTransportEvent,
 } from "./acp-transport.js";
 import { KiroExecutableError, resolveKiroExecutable } from "./command.js";
+import { KiroAuthController, type KiroAuthDependencies } from "./auth.js";
 import { KIRO_COMMAND_CATALOG, formatKiroCommandResult } from "./commands.js";
 import {
   KIRO_LIVE_COMMAND_ID_PREFIX,
@@ -172,6 +173,8 @@ export interface KiroAdapterOptions {
   environment?: NodeJS.ProcessEnv | undefined;
   commandTimeoutMs?: number | undefined;
   closeTimeoutMs?: number | undefined;
+  authSlotsDir?: string | undefined;
+  authDependencies?: KiroAuthDependencies | undefined;
 }
 
 export interface KiroAdapterDependencies {
@@ -232,6 +235,7 @@ export class KiroAdapter implements HarnessAdapter {
   readonly commandCatalog = KIRO_COMMAND_CATALOG;
   readonly liveCommandCatalog = true;
   readonly sessionImport: KiroSessionImport;
+  readonly auth: KiroAuthController;
 
   readonly #options: KiroAdapterOptions;
   readonly #deps: KiroAdapterDependencies;
@@ -247,6 +251,21 @@ export class KiroAdapter implements HarnessAdapter {
     this.#options = options;
     this.#deps = deps;
     this.sessionImport = new KiroSessionImport({ ...process.env, ...options.environment });
+    this.auth = new KiroAuthController({
+      baseEnvironment: { ...process.env, ...options.environment },
+      command: options.command,
+      authSlotsDir: options.authSlotsDir,
+      dependencies: options.authDependencies,
+      hasActiveTurn: () => [...this.#sessions].some((session) => session.hasActiveTurn),
+      closeIdleSessions: async () => {
+        const sessions = [...this.#sessions];
+        await Promise.all(sessions.map((session) => session.close()));
+      },
+      onAuthChanged: () => {
+        this.#inspectionCache.clear();
+        this.#inspectionInFlight.clear();
+      },
+    });
   }
 
   async inspect(input: InspectHarnessInput = {}): Promise<HarnessInspection> {
@@ -304,13 +323,14 @@ export class KiroAdapter implements HarnessAdapter {
   }
 
   async #inspectCwd(cwd: string): Promise<HarnessInspection> {
+    const effectiveEnvironment = await this.auth.ensureEnvironmentLoaded();
     try {
       if (this.#deps.inspectInstallation) {
         this.#deps.inspectInstallation();
       } else {
         resolveKiroExecutable({
           ...(this.#options.command ? { command: this.#options.command } : {}),
-          environment: this.#options.environment ?? process.env,
+          environment: effectiveEnvironment,
         });
       }
     } catch (error) {
@@ -326,7 +346,10 @@ export class KiroAdapter implements HarnessAdapter {
       }
     }
 
-    const transport = this.#createTransport(cwd);
+    const transport = this.#createTransport(
+      cwd,
+      this.#options.authSlotsDir || this.#options.environment ? effectiveEnvironment : undefined,
+    );
     try {
       const initialize = await transport.inspect();
       const modelCatalog =
@@ -389,7 +412,11 @@ export class KiroAdapter implements HarnessAdapter {
       };
     }
 
-    const environment = { ...this.#options.environment, ...input.environment };
+    const effectiveEnvironment = await this.auth.ensureEnvironmentLoaded();
+    const environment =
+      this.#options.authSlotsDir || this.#options.environment
+        ? { ...effectiveEnvironment, ...(input.environment ?? {}) }
+        : { ...(this.#options.environment ?? {}), ...(input.environment ?? {}) };
     let session: KiroSession | undefined;
     const usage = new KiroUsage();
     const transport = this.#createTransport(
@@ -629,6 +656,7 @@ export class KiroAdapter implements HarnessAdapter {
   async close(): Promise<void> {
     try {
       await Promise.all([
+        this.auth.dispose(),
         this.sessionImport.close(),
         ...this.#inspectionTasks,
         ...[...this.#sessions].map((session) => session.close()),
@@ -779,6 +807,10 @@ export class KiroSession implements HarnessSession {
       list: async () => ({ ok: true, value: this.#liveCommandCatalog() }),
       execute: async (cmd: HarnessCommandInvocation) => this.#executeHarnessCommand(cmd),
     };
+  }
+
+  get hasActiveTurn(): boolean {
+    return this.#activeTurnId !== null;
   }
 
   observeUsage(event: Extract<KiroTransportEvent, { type: "usage" }>): void {

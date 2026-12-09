@@ -269,6 +269,15 @@ export class KimiAcpTransport {
     return { initialize, authReady };
   }
 
+  async logout(): Promise<void> {
+    await this.#ensureInitialized();
+    const connection = this.#connection;
+    if (!connection) {
+      throw new KimiTransportError("unavailable", "Kimi ACP is unavailable");
+    }
+    await withTimeout(connection.extMethod("logout", {}), this.#commandTimeoutMs, "Kimi logout");
+  }
+
   async openSession(input: {
     kind: "create" | "resume" | "load" | "fork";
     sessionId?: string;
@@ -533,9 +542,13 @@ export class KimiAcpTransport {
     }
 
     const invocation = kimiInvocation(executable, this.#options.environment);
+    const mergedEnv: NodeJS.ProcessEnv = { ...process.env, ...this.#options.environment };
+    for (const [key, value] of Object.entries(mergedEnv)) {
+      if (value === undefined) delete mergedEnv[key];
+    }
     const child = spawn(invocation.command, invocation.arguments, {
       cwd: this.#options.cwd,
-      env: { ...process.env, ...this.#options.environment },
+      env: mergedEnv,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
       windowsVerbatimArguments: invocation.windowsVerbatimArguments,

@@ -27,6 +27,7 @@ import {
   type CredentialOtherLogin,
 } from "@codexhost/shared-contracts";
 import { findPiCliEntry, findPiPackageDirectory, resolvePiExecutable } from "./command.js";
+import { resolvePiAgentDir } from "./pi-agent-dir.js";
 
 type LockBackend = {
   withLock<T>(fn: (current: string | undefined) => { result: T; next?: string }): T;
@@ -184,7 +185,7 @@ export function createPiCredentialImports(
   } = {},
 ): HarnessCredentialImports {
   const env = { ...process.env, ...options.environment };
-  const agentDir = env.PI_CODING_AGENT_DIR ?? path.join(env.HOME ?? os.homedir(), ".pi/agent");
+  const agentDir = resolvePiAgentDir(env);
   const authPath = path.join(agentDir, "auth.json");
   const extensionsDir = path.join(agentDir, "extensions");
   const saveAuth = (auth: Record<string, unknown>) =>

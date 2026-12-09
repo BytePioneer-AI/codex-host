@@ -33,6 +33,8 @@ export interface HarnessPluginContext {
   readonly launchCommand?: string;
   readonly platform: string;
   readonly managedRemoteHost: boolean;
+  /** Host-local root directory for saved Account slot snapshots (`<dataDir>/auth-slots`). */
+  readonly authSlotsDir?: string;
   readonly brokerDescriptorPath?: string;
   readonly openLocalUrl?: (url: string) => Promise<void>;
   /** Opens a background page in the local Desktop browser; owner must close it. */

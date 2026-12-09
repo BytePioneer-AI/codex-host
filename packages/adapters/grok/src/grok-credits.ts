@@ -62,11 +62,15 @@ function nonNegativeCentValue(value: unknown): number | undefined {
   return amount;
 }
 
+export function resolveGrokHome(environment: NodeJS.ProcessEnv = process.env): string {
+  const explicit = environment.GROK_HOME?.trim();
+  if (explicit) return explicit;
+  const home = environment.HOME?.trim() || environment.USERPROFILE?.trim() || os.homedir();
+  return path.join(home, ".grok");
+}
+
 function grokHome(environment: NodeJS.ProcessEnv): string {
-  return (
-    environment.GROK_HOME ??
-    path.join(environment.HOME ?? environment.USERPROFILE ?? os.homedir(), ".grok")
-  );
+  return resolveGrokHome(environment);
 }
 
 function periodTypeFrom(value: unknown): GrokCreditsSnapshot["periodType"] {

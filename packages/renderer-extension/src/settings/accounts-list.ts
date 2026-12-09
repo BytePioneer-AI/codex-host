@@ -283,6 +283,7 @@ export function renderHarnessAccountRows(
   importAction?: HTMLElement | null,
   hideEmails = false,
   plugin?: HarnessPluginDescriptor,
+  manageAction?: HTMLElement | null,
 ): HTMLTableRowElement[] {
   const row = document.createElement("tr");
   row.className = "settings-account-row";
@@ -317,7 +318,7 @@ export function renderHarnessAccountRows(
       )
     : renderAccountBalance(document, messages, account.balance);
   personCell.title = messages.accountNativeManagementHint.replace("{harness}", account.harnessName);
-  appendAccountExtras(personCell, [importAction]);
+  appendAccountExtras(personCell, [importAction, manageAction]);
   const continuationRows = usage.continuationCells.map((cells) => {
     const continuation = document.createElement("tr");
     continuation.className = "settings-account-row settings-account-quota-continuation-row";

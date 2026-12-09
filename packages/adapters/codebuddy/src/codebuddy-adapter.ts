@@ -2,6 +2,7 @@ import { createCodeBuddyUsageStatistics } from "./usage-statistics.js";
 import { stat } from "node:fs/promises";
 import type {
   HarnessAdapter,
+  HarnessAuthCapability,
   HarnessInspection,
   HarnessResult,
   HarnessSession,
@@ -37,9 +38,11 @@ import { CodeBuddySession, type CodeBuddyHistoryReader } from "./session.js";
 import { readCodeBuddyChild } from "./subagent-history.js";
 import type { HarnessSubagentCapability } from "@codexhost/harness-adapter";
 import { CODEBUDDY_COMMAND_CATALOG, nativeCommandsEnabled } from "./slash-commands.js";
+import { createCodeBuddyAuth, type CodeBuddyAuthController } from "./auth.js";
 
 export interface CodeBuddyAdapterOptions {
   environment?: NodeJS.ProcessEnv;
+  authSlotsDir?: string;
   clientFactory?: CodeBuddyClientFactory;
   readHistory?: CodeBuddyHistoryReader;
   profile?: CodeBuddyRuntimeProfile;
@@ -49,6 +52,8 @@ export interface CodeBuddyAdapterOptions {
 export class CodeBuddyAdapter implements HarnessAdapter {
   readonly normalizeStoredModelRef = normalizeStoredCodeBuddyModelRef;
   readonly harnessId;
+  readonly auth?: HarnessAuthCapability;
+  readonly #auth?: CodeBuddyAuthController;
   readonly commandCatalog?: HarnessCommandCatalog;
   readonly liveCommandCatalog = true;
   readonly sessionImport: CodeBuddySessionImport;
@@ -96,6 +101,16 @@ export class CodeBuddyAdapter implements HarnessAdapter {
       if (commandCatalog) this.commandCatalog = commandCatalog;
     }
     this.#environment = { ...(options.environment ?? process.env) };
+    if (this.#profile.harnessId === CODEBUDDY_RUNTIME_PROFILE.harnessId) {
+      this.#auth = createCodeBuddyAuth({
+        ...(options.authSlotsDir ? { authSlotsDir: options.authSlotsDir } : {}),
+        environment: this.#environment,
+        onAuthChanged: () => {
+          this.#cache.clear();
+        },
+      });
+      this.auth = this.#auth;
+    }
     this.sessionImport = new CodeBuddySessionImport(this.#environment, this.#profile);
     this.usageStatistics = createCodeBuddyUsageStatistics(this.#environment, this.#profile);
     this.#invocation = options.invocationFactory ?? codeBuddyInvocation;
@@ -121,10 +136,13 @@ export class CodeBuddyAdapter implements HarnessAdapter {
       if (this.#closed) throw new CodeBuddyError("invalidState", "Adapter is closed");
       if (!(await stat(cwd)).isDirectory())
         throw new CodeBuddyError("invalidRequest", "Working directory is not a directory");
+      const environment = this.#auth
+        ? await this.#auth.resolveEnvironment(this.#environment)
+        : this.#environment;
       // Protocol-only disposable Session: no prompt, transcript or user Session is persisted.
       client = this.#factory({
         cwd,
-        environment: this.#environment,
+        environment,
         ephemeral: true,
         handlers: {
           update: () => {},
@@ -181,6 +199,9 @@ export class CodeBuddyAdapter implements HarnessAdapter {
       if (this.#closed)
         throw new CodeBuddyError("invalidState", "Adapter closed while opening Session");
       if (input.kind === "resume") validateNativeRef(input.nativeRef, this.#profile);
+      const sessionEnvironment = this.#auth
+        ? await this.#auth.resolveEnvironment(this.#environment, input.environment)
+        : { ...this.#environment, ...input.environment };
       if (input.kind === "fork" || input.kind === "rollbackLastTurn") {
         const capabilities = capabilitiesForProfile(this.#profile).history;
         if (
@@ -215,7 +236,7 @@ export class CodeBuddyAdapter implements HarnessAdapter {
         const derivation = deriveCodeBuddySession({
           input,
           sourceCwd,
-          environment: { ...this.#environment, ...input.environment },
+          environment: sessionEnvironment,
           factory: this.#factory,
           invocationFactory: this.#invocation,
           profile: this.#profile,
@@ -233,7 +254,7 @@ export class CodeBuddyAdapter implements HarnessAdapter {
         throw new CodeBuddyError("invalidState", "Adapter closed while opening Session");
       session = new CodeBuddySession(
         input,
-        { ...this.#environment, ...input.environment },
+        sessionEnvironment,
         this.#factory,
         this.options.readHistory,
         () => {

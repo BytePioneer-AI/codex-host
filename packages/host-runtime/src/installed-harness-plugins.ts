@@ -17,21 +17,19 @@ export function installedHarnessPluginOptions(
 ): { pluginRoots: readonly string[]; pluginContext: HarnessPluginContext } {
   const opener = managedRemoteHost ? undefined : createLauncherUrlOpener(environment);
   const openLocalPage = managedRemoteHost ? undefined : createLocalPageOpener(environment);
+  const dataDirectory = environment.CODEXHOST_DATA_DIR
+    ? path.resolve(environment.CODEXHOST_DATA_DIR)
+    : path.join(os.homedir(), ".codexhost");
   return {
     pluginRoots: [
       path.join(path.dirname(fileURLToPath(hostRuntimeUrl)), "plugins"),
-      environment[HARNESS_PLUGIN_DIRECTORY_ENV] ??
-        path.join(
-          environment.CODEXHOST_DATA_DIR
-            ? path.resolve(environment.CODEXHOST_DATA_DIR)
-            : path.join(os.homedir(), ".codexhost"),
-          "plugins",
-        ),
+      environment[HARNESS_PLUGIN_DIRECTORY_ENV] ?? path.join(dataDirectory, "plugins"),
     ],
     pluginContext: {
       environment,
       platform: process.platform,
       managedRemoteHost,
+      authSlotsDir: path.join(dataDirectory, "auth-slots"),
       ...(opener ? { openLocalUrl: (url: string) => opener(new URL(url)) } : {}),
       ...(openLocalPage ? { openLocalPage } : {}),
     },

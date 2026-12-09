@@ -76,16 +76,21 @@ export function registerThreadReferenceAction(ctx: Context): void {
       },
     };
   };
-  ctx.slots.inject("sidebar.workspaces.session.menu.item", () =>
-    ctx.slots.register(
-      {
-        name: "sidebar.workspaces.session.menu.item",
-        id: "codexhost.reference-current-draft",
-        order: 360,
-        locale: "workspace",
-        inject: (): ReferenceSessionInjected => ({ prepareDraftReference }),
-      },
-      ReferenceSessionMenuItem,
-    ),
-  );
+  for (const slotName of [
+    "sidebar.workspaces.session.menu.item",
+    "workspace.session.menu.item",
+  ] as const) {
+    ctx.slots.inject(slotName, () =>
+      ctx.slots.register(
+        {
+          name: slotName,
+          id: "codexhost.reference-current-draft",
+          order: 360,
+          locale: "workspace",
+          inject: (): ReferenceSessionInjected => ({ prepareDraftReference }),
+        },
+        ReferenceSessionMenuItem,
+      ),
+    );
+  }
 }

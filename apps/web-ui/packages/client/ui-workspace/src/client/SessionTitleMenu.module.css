@@ -1,0 +1,74 @@
+/* Ghost "..." trigger for the Session menu, left of the conversation title.
+   Always visible on both phone and desktop; the 44px touch floor is kept
+   through the expanded hit area on coarse pointers. */
+.trigger {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin-inline-end: 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 9999px;
+  corner-shape: round;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  opacity: 0.68;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    transform 140ms cubic-bezier(0.25, 0.1, 0.25, 1),
+    opacity 140ms ease,
+    background-color 140ms ease;
+}
+
+.trigger:hover,
+.trigger:focus-visible,
+.trigger[aria-expanded="true"] {
+  opacity: 1;
+}
+
+.trigger:hover {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 9%, transparent);
+}
+
+.trigger:active {
+  transform: scale(0.92);
+}
+
+.trigger:focus-visible {
+  outline: 2px solid var(--dsw-alias-label-primary);
+  outline-offset: -2px;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .trigger::after {
+    content: "";
+    position: absolute;
+    inset: -8px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .trigger {
+    transition: none;
+  }
+
+  .trigger:active {
+    transform: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .trigger {
+    color: ButtonText;
+  }
+
+  .trigger:focus-visible {
+    outline-color: Highlight;
+  }
+}

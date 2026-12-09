@@ -432,7 +432,7 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
         )}
         <ConnectionIndicator
           state={
-            wide && !inline && desktopUpdate.presentation?.phase !== "installing"
+            wide && desktopUpdate.presentation?.phase !== "installing"
               ? connectionIndicator
               : undefined
           }

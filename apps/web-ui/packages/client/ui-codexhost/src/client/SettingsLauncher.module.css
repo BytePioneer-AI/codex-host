@@ -44,6 +44,14 @@
   padding: 0;
 }
 
+/* DESIGN.md touch floor: 44px on coarse pointers, both in the rail and in
+   the phone drawer logo row (the 42px default sits under the floor). */
+@media (hover: none), (pointer: coarse) {
+  .trigger {
+    height: 44px;
+  }
+}
+
 .icon {
   position: relative;
   display: inline-flex;

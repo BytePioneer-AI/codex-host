@@ -1101,7 +1101,11 @@ export class ClaudeSdkTransport implements ClaudeTurnTransport {
     input: Record<string, unknown>,
     options: Parameters<CanUseTool>[2],
   ): Promise<PermissionResult> {
-    const sink = this.#interactionSink();
+    const agentId =
+      typeof options.agentID === "string" && options.agentID.length > 0
+        ? options.agentID
+        : undefined;
+    const sink = this.#interactionSink(agentId === undefined);
     const validToolName = boundedDisplayText(toolName, APPROVAL_TITLE_MAX_LENGTH);
     if (
       this.#closing ||
@@ -1119,10 +1123,6 @@ export class ClaudeSdkTransport implements ClaudeTurnTransport {
       );
     }
 
-    const agentId =
-      typeof options.agentID === "string" && options.agentID.length > 0
-        ? options.agentID
-        : undefined;
     this.#interactionOrdinal += 1;
     const requestId = `claude-${toolName === "AskUserQuestion" ? "question" : "approval"}-${this.#interactionOrdinal}`;
     let request: ClaudeInteractionRequest | null;
@@ -1186,14 +1186,23 @@ export class ClaudeSdkTransport implements ClaudeTurnTransport {
   }
 
   /**
-   * Where Interaction lifecycle events go: the active Turn, else the held Turn's idle
-   * Segments. Without either there is no Host Turn that could answer a request.
+   * Where Interaction lifecycle events go: the active Turn, the held Turn's idle Segments, or
+   * the autonomous Segment's Turn. A Root request on a pending autonomous Segment starts that
+   * Turn once the request is accepted; without any owning Turn there is nothing that can answer.
    */
-  #interactionSink(): ((event: ClaudeTurnEvent) => void) | null {
+  #interactionSink(allowStartAutonomous = false): ((event: ClaudeTurnEvent) => void) | null {
     const active = this.#active;
     if (active) return (event) => active.onEvent(event);
     const idle = this.#idleHandler;
     if (this.#idleLive && idle) return (event) => idle.onEvent(event);
+    const autonomous = this.#autonomous;
+    const autonomousHandler = this.#autonomousTurnHandler;
+    if (autonomous && autonomousHandler && (autonomous.live || allowStartAutonomous)) {
+      return (event) => {
+        if (!autonomous.live) this.#startAutonomousTurn(autonomous, autonomousHandler);
+        autonomousHandler.onEvent(event);
+      };
+    }
     return null;
   }
 
@@ -1632,6 +1641,7 @@ export class ClaudeSdkTransport implements ClaudeTurnTransport {
           }
         }
         if (interpreted.terminal) {
+          this.#closeInteractions("root", "superseded");
           // Clear first: settling the Turn may hold it and switch this stream to idle-live.
           this.#autonomous = null;
           if (!autonomous.live) this.#startAutonomousTurn(autonomous, handler);
@@ -1646,6 +1656,7 @@ export class ClaudeSdkTransport implements ClaudeTurnTransport {
       this.#rejectPendingSteers();
       this.#rootToolCalls.clear();
       this.#active = null;
+      this.#autonomous = null;
       active?.reject(error);
     }
   }

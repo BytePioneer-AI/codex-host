@@ -39,6 +39,8 @@ declare module "@deepseek-ai/cordis" {
     }): void;
     "codexhost/display-settings-changed"(): void;
     "codexhost/harness-inspection-changed"(): void;
+    /** A Harness Account snapshot was refreshed on the Host; re-read it without forcing a probe. */
+    "codexhost/harness/accounts/changed"(payload?: { harnessId?: string }): void;
     "codexhost/preferences-error"(message: string): void;
     "codexhost/notification"(message: {
       kind: "turn" | "approval" | "question" | "error" | "test";
@@ -61,6 +63,7 @@ export const API_REMOTE_FORWARDED_EVENTS = [
   { event: "codexhost/remote-peers/ssh/authPrompt", mode: "emit" },
   { event: "codexhost/display-settings-changed", mode: "emit" },
   { event: "codexhost/harness-inspection-changed", mode: "emit" },
+  { event: "codexhost/harness/accounts/changed", mode: "emit" },
   { event: "codexhost/preferences-error", mode: "emit" },
   { event: "codexhost/notification", mode: "emit" },
   { event: "agent-preset/selected", mode: "emit" },

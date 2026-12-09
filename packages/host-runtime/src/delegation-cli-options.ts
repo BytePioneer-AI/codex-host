@@ -11,6 +11,11 @@ const FREE_TEXT_OPTIONS: ReadonlySet<string> = new Set([
 ]);
 /** Valueless boolean flags that never consume the next positional or option argument. */
 const BOOLEAN_SWITCH_OPTIONS: ReadonlySet<string> = new Set(["--interrupt", "--notice", "--clear"]);
+/** Boolean options that are `true` alone and take `true`/`false` only when that word follows. */
+const BOOLEAN_VALUE_OR_SWITCH_OPTIONS: ReadonlySet<string> = new Set([
+  "--refresh",
+  "--refresh-account",
+]);
 /** Options that may be given more than once; every value is kept in order. */
 const REPEATABLE_OPTIONS: ReadonlySet<string> = new Set(["--ref"]);
 
@@ -29,6 +34,7 @@ export interface DelegationCliArguments {
 export function consumesNextArgument(argument: string, next: string | undefined): boolean {
   if (!argument.startsWith("--") || argument.includes("=")) return false;
   if (BOOLEAN_SWITCH_OPTIONS.has(argument)) return false;
+  if (BOOLEAN_VALUE_OR_SWITCH_OPTIONS.has(argument)) return next === "true" || next === "false";
   if (FREE_TEXT_OPTIONS.has(argument)) return true;
   return next !== undefined && !next.startsWith("--");
 }
@@ -70,8 +76,10 @@ export function parseDelegationArguments(
   const repeated = new Map<string, string[]>();
   for (let index = 0; index < arguments_.length; index += 1) {
     const argument = arguments_[index];
-    if (!argument) continue;
+    if (argument === undefined) continue;
     if (!argument.startsWith("--")) {
+      // "" stays: a command rejects an explicitly empty target instead of reading it as none,
+      // which for an optional target means every target.
       positionals.push(argument);
       continue;
     }
@@ -83,6 +91,11 @@ export function parseDelegationArguments(
     if (separator !== -1) {
       optionValue = argument.slice(separator + 1);
     } else if (BOOLEAN_SWITCH_OPTIONS.has(name)) {
+      optionValue = "true";
+    } else if (
+      BOOLEAN_VALUE_OR_SWITCH_OPTIONS.has(name) &&
+      !consumesNextArgument(argument, arguments_[index + 1])
+    ) {
       optionValue = "true";
     } else if (consumesNextArgument(argument, arguments_[index + 1])) {
       optionValue = arguments_[index + 1];

@@ -51,6 +51,8 @@ import css from "./QuotaFloatingOrb.module.css";
 export interface QuotaFloatingOrbFace {
   connection: Pick<ConnectionHandle, "state">;
   openSection: (id: string) => void;
+  /** Subscribe to Host notifications that a Harness Account cache was refreshed. */
+  subscribeHarnessAccountsChanged: (listener: () => void) => () => void;
 }
 
 type QuotaFloatingOrbProps = PropsLocale<"codexhostImport"> & QuotaFloatingOrbFace;
@@ -118,6 +120,7 @@ async function fetchAccountQuotas(
   locale: string,
   labels: OpsQuotaPeriodLabels,
   refresh: boolean,
+  allowCredentialRefresh: boolean,
 ): Promise<AccountQuotaFetchOutcome> {
   const gate = createConcurrencyGate(QUOTA_INSPECT_CONCURRENCY);
   const [codexSettled, sourcesSettled] = await Promise.allSettled([
@@ -166,7 +169,12 @@ async function fetchAccountQuotas(
           gate(async () => {
             if (signal.aborted) throw signal.reason ?? new DOMException("Aborted", "AbortError");
             return runWithTimeout(signal, (timeoutSignal) =>
-              opsStripApi.inspectHarnessAccount(source.harnessId, timeoutSignal, refresh),
+              opsStripApi.inspectHarnessAccount(
+                source.harnessId,
+                timeoutSignal,
+                refresh,
+                allowCredentialRefresh,
+              ),
             );
           }),
         ),
@@ -228,7 +236,12 @@ function accountHeadingDetail(
   return account.plan;
 }
 
-export function QuotaFloatingOrb({ connection, openSection, t }: QuotaFloatingOrbProps) {
+export function QuotaFloatingOrb({
+  connection,
+  openSection,
+  subscribeHarnessAccountsChanged,
+  t,
+}: QuotaFloatingOrbProps) {
   const connected =
     useSyncExternalStore(connection.state.subscribe, connection.state.getSnapshot) === "connected";
   const settingsOpen = useSyncExternalStore(
@@ -270,6 +283,7 @@ export function QuotaFloatingOrb({ connection, openSection, t }: QuotaFloatingOr
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const activeControllerRef = useRef<AbortController | null>(null);
+  const refreshInFlightRef = useRef(false);
   const connectedRef = useRef(connected);
   connectedRef.current = connected;
   const viewportRef = useRef(viewport);
@@ -281,6 +295,10 @@ export function QuotaFloatingOrb({ connection, openSection, t }: QuotaFloatingOr
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const suppressNextClickRef = useRef(false);
+  /** A read put off until the running one settles or the page can show it again. */
+  const deferredReadRef = useRef<{ readonly allowCredentialRefresh: boolean } | null>(null);
+  const subscribeHarnessAccountsChangedRef = useRef(subscribeHarnessAccountsChanged);
+  subscribeHarnessAccountsChangedRef.current = subscribeHarnessAccountsChanged;
 
   const cancelRetreat = useCallback(() => {
     if (retreatTimerRef.current !== null) {
@@ -297,14 +315,35 @@ export function QuotaFloatingOrb({ connection, openSection, t }: QuotaFloatingOr
     }, HOVER_RETREAT_DELAY_MS);
   }, [cancelRetreat]);
 
+  const deferRead = useCallback((allowCredentialRefresh: boolean): void => {
+    // One replay serves every deferred read, so it may refresh credentials only when one of
+    // them may: a notification never may, an ordinary read keeps its own permission.
+    deferredReadRef.current = {
+      allowCredentialRefresh:
+        (deferredReadRef.current?.allowCredentialRefresh ?? false) || allowCredentialRefresh,
+    };
+  }, []);
+
   const runFetch = useCallback(
-    (options?: { readonly refresh?: boolean }) => {
+    (options?: { readonly refresh?: boolean; readonly allowCredentialRefresh?: boolean }) => {
       if (!connectedRef.current || opsPreferencesStore.getSnapshot().quotaOrbHidden) return;
+      if (refreshInFlightRef.current && options?.refresh !== true) {
+        // A read that lands while another is running is replayed once after it finishes.
+        deferRead(options?.allowCredentialRefresh !== false);
+        return;
+      }
       activeControllerRef.current?.abort();
       const controller = new AbortController();
       activeControllerRef.current = controller;
+      refreshInFlightRef.current = true;
       setRefreshing(true);
-      void fetchAccountQuotas(controller.signal, locale, periodLabels, options?.refresh === true)
+      void fetchAccountQuotas(
+        controller.signal,
+        locale,
+        periodLabels,
+        options?.refresh === true,
+        options?.allowCredentialRefresh !== false,
+      )
         .then((outcome) => {
           if (controller.signal.aborted) return;
           if (outcome.codexOk && outcome.harnessOk) {
@@ -316,13 +355,15 @@ export function QuotaFloatingOrb({ connection, openSection, t }: QuotaFloatingOr
         .finally(() => {
           if (activeControllerRef.current === controller) {
             activeControllerRef.current = null;
+            refreshInFlightRef.current = false;
             setRefreshing(false);
           } else if (activeControllerRef.current === null) {
+            refreshInFlightRef.current = false;
             setRefreshing(false);
           }
         });
     },
-    [locale, periodLabels],
+    [locale, periodLabels, deferRead],
   );
 
   useEffect(() => {
@@ -337,6 +378,7 @@ export function QuotaFloatingOrb({ connection, openSection, t }: QuotaFloatingOr
     if (!connected || prefs.quotaOrbHidden) {
       activeControllerRef.current?.abort();
       activeControllerRef.current = null;
+      refreshInFlightRef.current = false;
       setRefreshing(false);
       return;
     }
@@ -350,6 +392,13 @@ export function QuotaFloatingOrb({ connection, openSection, t }: QuotaFloatingOr
     }, REFRESH_INTERVAL_MS);
     const onVisibilityChange = (): void => {
       if (document.visibilityState !== "visible" || settingsOpenStore.getSnapshot()) return;
+      const deferred = deferredReadRef.current;
+      if (deferred) {
+        // A read was put off while the page could not show it; run it now.
+        deferredReadRef.current = null;
+        runFetch({ refresh: false, allowCredentialRefresh: deferred.allowCredentialRefresh });
+        return;
+      }
       if (Date.now() - lastFetchedAtRef.current >= REFRESH_INTERVAL_MS) {
         runFetch();
       }
@@ -361,9 +410,36 @@ export function QuotaFloatingOrb({ connection, openSection, t }: QuotaFloatingOr
       document.removeEventListener("visibilitychange", onVisibilityChange);
       activeControllerRef.current?.abort();
       activeControllerRef.current = null;
+      refreshInFlightRef.current = false;
       setRefreshing(false);
     };
   }, [connected, prefs.quotaOrbHidden, runFetch]);
+
+  useEffect(() => {
+    // The Host already refreshed its cache: read it back, never ask for another probe.
+    return subscribeHarnessAccountsChangedRef.current(() => {
+      if (
+        connectedRef.current &&
+        !opsPreferencesStore.getSnapshot().quotaOrbHidden &&
+        !settingsOpenStore.getSnapshot() &&
+        document.visibilityState === "visible"
+      ) {
+        runFetch({ refresh: false, allowCredentialRefresh: false });
+        return;
+      }
+      // Deferred like every other read while the settings page is open; its closing effect
+      // or the next visible poll runs it, so neither has to read twice.
+      deferRead(false);
+    });
+  }, [runFetch, deferRead]);
+
+  useEffect(() => {
+    const deferred = deferredReadRef.current;
+    if (refreshing || !deferred) return;
+    if (document.visibilityState !== "visible" || settingsOpenStore.getSnapshot()) return;
+    deferredReadRef.current = null;
+    runFetch({ refresh: false, allowCredentialRefresh: deferred.allowCredentialRefresh });
+  }, [refreshing, runFetch]);
 
   useEffect(() => {
     return subscribeLiveQuota((entry) => {
@@ -381,7 +457,13 @@ export function QuotaFloatingOrb({ connection, openSection, t }: QuotaFloatingOr
       return;
     }
     if (wasOpen && connected && !prefs.quotaOrbHidden && document.visibilityState === "visible") {
-      runFetch();
+      const deferred = deferredReadRef.current;
+      deferredReadRef.current = null;
+      runFetch(
+        deferred
+          ? { refresh: false, allowCredentialRefresh: deferred.allowCredentialRefresh }
+          : undefined,
+      );
     }
   }, [connected, prefs.quotaOrbHidden, runFetch, settingsOpen]);
 

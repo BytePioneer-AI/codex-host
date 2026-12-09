@@ -89,6 +89,46 @@ describe("Kimi Code account usage", () => {
     }
   });
 
+  it("never refreshes or writes native credentials when credential refresh is disabled", async () => {
+    // An expired token and a rejected request each ask for a refresh; both must stay unused.
+    const now = Date.parse("2026-09-01T00:00:00.000Z");
+    const readAuthFile = vi.fn(async () =>
+      JSON.stringify({
+        access_token: "expired",
+        refresh_token: "native-refresh",
+        expires_at: now / 1000 - 10,
+      }),
+    );
+    const writeAuthFile = vi.fn(async () => undefined);
+    const fetch = vi.fn(async (url: string, init: RequestInit) => {
+      if (url !== KIMI_USAGES_ENDPOINT)
+        return new Response(
+          JSON.stringify({ access_token: "refreshed", refresh_token: "rotated", expires_in: 900 }),
+        );
+      return new Headers(init.headers).get("authorization") === "Bearer refreshed"
+        ? new Response(JSON.stringify(payload))
+        : new Response(null, { status: 401 });
+    });
+    await expect(
+      fetchKimiAccount({
+        environment: {},
+        readAuthFile,
+        writeAuthFile,
+        fetch,
+        now,
+        allowCredentialRefresh: false,
+      }),
+    ).resolves.toBeNull();
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledWith(
+      KIMI_USAGES_ENDPOINT,
+      expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: "Bearer expired" }),
+      }),
+    );
+    expect(writeAuthFile).not.toHaveBeenCalled();
+  });
+
   it("retries a rejected native token once, but does not refresh an explicit API key", async () => {
     const now = Date.parse("2026-09-01T00:00:00.000Z");
     const readAuthFile = vi.fn(async () =>

@@ -20,6 +20,19 @@ interface Activity {
   closeConfirmed: boolean;
 }
 
+/** Why a Thread is not idle, in `list()` precedence order. */
+type ReleaseBlocker =
+  "closeFailed" | "closing" | "running" | "persistence" | "identity" | "operation" | "background";
+
+export interface ReleaseIdleResult {
+  readonly released: Array<{ readonly threadId: string; readonly harnessId: string }>;
+  readonly skipped: Array<{
+    readonly threadId: string;
+    readonly harnessId: string;
+    readonly reason: LoadedSession["reason"];
+  }>;
+}
+
 /** Host-only coordination. Native background work is judged by `canRelease` (via `HarnessSession.hasBackgroundWork`). */
 export class ExternalThreadIdleRelease {
   readonly #activity = new WeakMap<ExternalThread, Activity>();
@@ -176,49 +189,52 @@ export class ExternalThreadIdleRelease {
     return this.options.threads().flatMap<LoadedSession>((thread) => {
       const activity = this.#activity.get(thread);
       const inactiveMs = Math.max(0, now - (activity?.lastActivity ?? now));
+      const blocker = this.#releaseBlocker(thread, activity);
       let state: LoadedSession["state"] = "idle";
       let reason: LoadedSession["reason"] = "none";
-      if (activity?.closeFailed) {
-        state = "failed";
-        reason = "closeFailed";
-      } else if (this.#closing.has(thread.id)) {
-        state = "closing";
-      } else if (thread.running || thread.activeTurnId || thread.admittingTurnId) {
-        state = "running";
-        reason = "operation";
-      } else if (thread.persistenceError || activity?.outputFailed) {
-        state = "blocked";
-        reason = "persistence";
-      } else if (
-        thread.record.subagent ||
-        thread.record.state !== "ready" ||
-        !thread.record.nativeSessionRef
-      ) {
-        // Keep the Host Thread for failed-Turn history and retries after the native process exits.
-        if (
-          thread.session.failedStartupReleased &&
-          !thread.record.subagent &&
-          !thread.record.nativeSessionRef &&
-          thread.record.failedTurns?.length &&
-          !this.#operations.has(thread.id) &&
-          this.options.canRelease(thread)
-        )
-          return [];
-        state = "blocked";
-        reason = "identity";
-      } else if (this.#operations.has(thread.id)) {
-        state = "busy";
-        reason = "operation";
-      } else if (!this.options.canRelease(thread)) {
-        state = "busy";
-        reason = "background";
-      } else if (!this.#settings.enabled) {
-        reason = "disabled";
-      } else if (
-        inactiveMs < this.#settings.timeoutMinutes * 60_000 &&
-        !overCapIds.has(thread.id)
-      ) {
-        reason = "timeout";
+      switch (blocker) {
+        case "closeFailed":
+          state = "failed";
+          reason = "closeFailed";
+          break;
+        case "closing":
+          state = "closing";
+          break;
+        case "running":
+          state = "running";
+          reason = "operation";
+          break;
+        case "persistence":
+          state = "blocked";
+          reason = "persistence";
+          break;
+        case "identity":
+          // Keep the Host Thread for failed-Turn history and retries after the native process exits.
+          if (
+            thread.session.failedStartupReleased &&
+            !thread.record.subagent &&
+            !thread.record.nativeSessionRef &&
+            thread.record.failedTurns?.length &&
+            !this.#operations.has(thread.id) &&
+            this.options.canRelease(thread)
+          )
+            return [];
+          state = "blocked";
+          reason = "identity";
+          break;
+        case "operation":
+        case "background":
+          state = "busy";
+          reason = blocker;
+          break;
+        default:
+          if (!this.#settings.enabled) reason = "disabled";
+          else if (
+            inactiveMs < this.#settings.timeoutMinutes * 60_000 &&
+            !overCapIds.has(thread.id)
+          ) {
+            reason = "timeout";
+          }
       }
       return {
         threadId: thread.id,
@@ -236,32 +252,61 @@ export class ExternalThreadIdleRelease {
   }
 
   /**
-   * Safety gate for both timeout expiration and per-Harness LRU soft-cap eviction.
-   * Explicit `enabled: false` disables all automatic release.
+   * Safety gate for timeout expiration, per-Harness LRU soft-cap eviction, and explicit release.
+   * Explicit `enabled: false` disables automatic release only: `requireEnabled: false` drops that
+   * single preference check and keeps every other gate.
    */
-  #canEvictWhenIdle(thread: ExternalThread): Activity | undefined {
+  #canEvictWhenIdle(
+    thread: ExternalThread,
+    options?: { requireEnabled?: boolean },
+  ): Activity | undefined {
+    if (this.#releaseSkipReason(thread, options?.requireEnabled ?? true)) return undefined;
+    return this.#activity.get(thread);
+  }
+
+  /**
+   * The `list()` reason a Thread cannot release its Native Session now; `undefined` when it can.
+   * `requireEnabled: false` is the explicit-release view, which drops only the `disabled` reason.
+   */
+  #releaseSkipReason(
+    thread: ExternalThread,
+    requireEnabled: boolean,
+  ): LoadedSession["reason"] | undefined {
     const state = this.#activity.get(thread);
+    if (this.#stopped || (requireEnabled && !this.#settings.enabled)) return "disabled";
+    // Without an activity clock a Thread reads as never idle, as `list()` reports it.
+    if (!state) return "timeout";
+    // A Thread another instance replaced is no longer this instance's to release.
+    if (this.options.get(thread.id) !== thread) return "operation";
+    const blocker = this.#releaseBlocker(thread, state);
+    switch (blocker) {
+      case undefined:
+        return undefined;
+      case "closing":
+      case "running":
+        return "operation";
+      default:
+        return blocker;
+    }
+  }
+
+  #releaseBlocker(
+    thread: ExternalThread,
+    activity: Activity | undefined,
+  ): ReleaseBlocker | undefined {
+    if (activity?.closeFailed) return "closeFailed";
+    if (this.#closing.has(thread.id)) return "closing";
+    if (thread.running || thread.activeTurnId || thread.admittingTurnId) return "running";
+    if (thread.persistenceError || activity?.outputFailed) return "persistence";
     if (
-      this.#stopped ||
-      !this.#settings.enabled ||
-      !state ||
-      state.outputFailed ||
-      state.closeFailed ||
-      this.options.get(thread.id) !== thread ||
-      this.#closing.has(thread.id) ||
-      this.#operations.has(thread.id) ||
       thread.record.subagent ||
       thread.record.state !== "ready" ||
-      !thread.record.nativeSessionRef ||
-      thread.persistenceError ||
-      thread.running ||
-      thread.activeTurnId ||
-      thread.admittingTurnId ||
-      !this.options.canRelease(thread)
-    ) {
-      return undefined;
-    }
-    return state;
+      !thread.record.nativeSessionRef
+    )
+      return "identity";
+    if (this.#operations.has(thread.id)) return "operation";
+    if (!this.options.canRelease(thread)) return "background";
+    return undefined;
   }
 
   #collectOverCapThreadIds(selfId?: string): Set<string> {
@@ -332,6 +377,84 @@ export class ExternalThreadIdleRelease {
       this.#pending.add(task);
       void task.finally(() => this.#pending.delete(task));
     }
+  }
+
+  /**
+   * Explicit release of every idle Thread, optionally for one Harness. It ignores the `enabled`
+   * preference and the timeout, and keeps every other gate plus the per-Thread request queue, so a
+   * working Session is reported in `skipped` with its live `list()` reason instead of being closed.
+   */
+  async releaseIdle(options?: { readonly harnessId?: string }): Promise<ReleaseIdleResult> {
+    const released: ReleaseIdleResult["released"] = [];
+    const skipped: ReleaseIdleResult["skipped"] = [];
+    if (this.#stopped) return { released, skipped };
+    const snapshot = this.options.threads();
+    // Report in Thread order rather than in the order the queued closes settle.
+    const position = new Map<string, number>(
+      snapshot.map((thread, index) => [thread.id, index] as const),
+    );
+    const tasks: Array<Promise<void>> = [];
+    for (const thread of snapshot) {
+      if (options?.harnessId !== undefined && thread.harnessId !== options.harnessId) continue;
+      const skip = (reason: LoadedSession["reason"]): void => {
+        skipped.push({ threadId: thread.id, harnessId: thread.harnessId, reason });
+      };
+      // A concurrent scan or release already owns this Thread's close.
+      if (this.#scheduled.has(thread.id)) {
+        skip(this.#releaseSkipReason(thread, false) ?? "operation");
+        continue;
+      }
+      const blocked = this.#releaseSkipReason(thread, false);
+      if (blocked) {
+        skip(blocked);
+        continue;
+      }
+      this.#scheduled.add(thread.id);
+      const task = this.options.queue
+        .run(thread.id, async () => {
+          // Requests and state may have changed while this candidate was queued.
+          const reason = this.#releaseSkipReason(thread, false);
+          if (reason) return skip(reason);
+          if (thread.session.readBackgroundWork) {
+            let background: boolean;
+            try {
+              background = await thread.session.readBackgroundWork();
+            } catch (error) {
+              // Without a native answer the Session is held as if it were still working.
+              this.options.diagnose(error);
+              return skip("background");
+            }
+            if (background) return skip("background");
+            const changed = this.#releaseSkipReason(thread, false);
+            if (changed) return skip(changed);
+          }
+          const closing = this.#close(thread);
+          this.#closing.set(thread.id, closing);
+          try {
+            await closing;
+          } finally {
+            this.#closing.delete(thread.id);
+          }
+          // `#close` reports its own failure; the Thread leaves the registry only once closed.
+          if (this.#activity.get(thread)?.closeFailed || this.options.get(thread.id) === thread)
+            return skip("closeFailed");
+          released.push({ threadId: thread.id, harnessId: thread.harnessId });
+        })
+        .catch((error: unknown) => {
+          this.options.diagnose(error);
+          skip(this.#releaseSkipReason(thread, false) ?? "closeFailed");
+        })
+        .finally(() => this.#scheduled.delete(thread.id));
+      this.#pending.add(task);
+      void task.finally(() => this.#pending.delete(task));
+      tasks.push(task);
+    }
+    await Promise.all(tasks);
+    const byPosition = (a: { threadId: string }, b: { threadId: string }) =>
+      (position.get(a.threadId) ?? 0) - (position.get(b.threadId) ?? 0);
+    released.sort(byPosition);
+    skipped.sort(byPosition);
+    return { released, skipped };
   }
 
   async #close(thread: ExternalThread): Promise<void> {

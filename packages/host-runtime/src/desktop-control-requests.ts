@@ -59,6 +59,9 @@ import {
   PRODUCT_TELEMETRY_SET_METHOD,
   RELEASE_ANNOUNCEMENT_GET_METHOD,
   RELEASE_ANNOUNCEMENT_ACKNOWLEDGE_METHOD,
+  SESSIONS_RECYCLE_METHOD,
+  sessionsRecycleParamsSchema,
+  sessionsRecycleResultSchema,
   USAGE_STATISTICS_METHOD,
   usageStatisticsParamsSchema,
   type HarnessModelCatalog,
@@ -66,9 +69,12 @@ import {
   type HarnessPluginDescriptor,
   type HarnessPreferenceSnapshot,
   type LoadedSession,
+  type SessionsRecycleParams,
+  type SessionsRecycleResult,
 } from "@codexhost/shared-contracts";
 
 import { storedPreferenceModelMigration } from "./stored-harness-preferences.js";
+import { DelegationControlError } from "./delegation-types.js";
 import { handleRoleRequest, isRoleMethod } from "./roles-host.js";
 import { extensionGitHubStars } from "./extension-github-stars.js";
 import { githubStar } from "./github-star.js";
@@ -127,7 +133,9 @@ export interface DesktopControlRequestHost {
   inspectHarnessAccount(
     adapter: HarnessAdapter,
     refresh?: boolean,
+    allowCredentialRefresh?: boolean,
   ): Promise<HarnessAccountInspectResult>;
+  recycleSessions(params: SessionsRecycleParams): Promise<SessionsRecycleResult>;
   readonly releaseAnnouncement: HostReleaseAnnouncement | undefined;
   readonly productTelemetry: HostProductTelemetry | undefined;
   roles: RoleStore;
@@ -367,6 +375,35 @@ export class DesktopControlRequests {
       await this.#host.writeJson(rpcEnvelope(request, { result: this.#host.listLoadedSessions() }));
       return true;
     }
+    if (request.method === SESSIONS_RECYCLE_METHOD) {
+      this.#host.dispatchReply(request, async () => {
+        const params = sessionsRecycleParamsSchema.safeParse(request.params ?? {});
+        if (!params.success) {
+          await this.#host.writeJson(rpcError(request, -32602, "Invalid session recycle params"));
+          return;
+        }
+        await this.#host.waitForPlugins();
+        try {
+          const result = sessionsRecycleResultSchema.parse(
+            await this.#host.recycleSessions(params.data),
+          );
+          await this.#host.writeJson(
+            rpcEnvelope(request, { result: jsonValueSchema.parse(result) }),
+          );
+        } catch (error) {
+          await this.#host.writeJson(
+            rpcError(
+              request,
+              error instanceof DelegationControlError && error.code === "HARNESS_NOT_FOUND"
+                ? -32077
+                : -32000,
+              errorMessage(error),
+            ),
+          );
+        }
+      });
+      return true;
+    }
     if (request.method === IDLE_RELEASE_SETTINGS_METHOD) {
       const parsed = idleReleaseSettingsSchema.safeParse(request.params);
       if (!parsed.success) {
@@ -510,7 +547,11 @@ export class DesktopControlRequests {
           return;
         }
         const result = harnessAccountInspectResultSchema.parse(
-          await this.#host.inspectHarnessAccount(adapter, params.data.refresh === true),
+          await this.#host.inspectHarnessAccount(
+            adapter,
+            params.data.refresh === true,
+            params.data.allowCredentialRefresh,
+          ),
         );
         await this.#host.writeJson(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
       });
@@ -528,7 +569,11 @@ export class DesktopControlRequests {
         await this.#host.waitForPlugins();
         const inspections = await Promise.all(
           [...this.#host.externalAdapters.values()].map((adapter) =>
-            this.#host.inspectHarnessAccount(adapter, params.data.refresh === true),
+            this.#host.inspectHarnessAccount(
+              adapter,
+              params.data.refresh === true,
+              params.data.allowCredentialRefresh,
+            ),
           ),
         );
         const result = harnessAccountListResultSchema.parse({

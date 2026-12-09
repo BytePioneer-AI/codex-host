@@ -9,6 +9,7 @@ import {
   peerWatchNudgeParamsSchema,
   type PeerDelegationHostsResult,
   type PeerDelegationOperation,
+  type SessionsRecycleResult,
 } from "@codexhost/shared-contracts";
 import { ClientChannelRequestError } from "./client-channel-error.js";
 
@@ -23,10 +24,13 @@ import {
   type DelegationThreadListResult,
   type DelegationThreadSnapshot,
   type DelegationWatchApi,
+  type HarnessAccountCliListInput,
+  type HarnessAccountCliListResult,
   type HarnessInspectInput,
   type HarnessInspectResult,
   type HarnessListInput,
   type HarnessListResult,
+  type HarnessRecycleInput,
   type PersistedDelegationLookup,
   type ThreadAnswerInput,
   type ThreadAnswerResult,
@@ -619,6 +623,52 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
       [...this.#registrations],
       "Harness discovery requires exactly one active Host Runtime session",
     ).listHarnesses(localInput);
+  }
+
+  /** Both maintenance operations act on this Host's own Sessions; a remote Host is rejected. */
+  #localHarnessApi(
+    operation: string,
+    input: { hostId?: string } | undefined,
+  ): DelegationControlApi {
+    if (isRemoteHostId(input?.hostId)) {
+      throw new DelegationControlError(
+        "UNSUPPORTED",
+        `Harness ${operation} runs on the local Host only; remote Hosts are not supported`,
+      );
+    }
+    return (
+      this.#harnessCatalog ??
+      only(
+        [...this.#registrations],
+        `Harness ${operation} requires exactly one active Host Runtime session`,
+      )
+    );
+  }
+
+  async recycleHarness(input: HarnessRecycleInput = {}): Promise<SessionsRecycleResult> {
+    const api = this.#localHarnessApi("recycle", input);
+    if (!api.recycleHarness) {
+      throw new DelegationControlError(
+        "UNSUPPORTED",
+        "This Host Runtime does not support recycling idle Sessions",
+      );
+    }
+    const { hostId: _hostId, ...rest } = input;
+    return api.recycleHarness(rest);
+  }
+
+  async listHarnessAccounts(
+    input: HarnessAccountCliListInput = {},
+  ): Promise<HarnessAccountCliListResult> {
+    const api = this.#localHarnessApi("account list", input);
+    if (!api.listHarnessAccounts) {
+      throw new DelegationControlError(
+        "UNSUPPORTED",
+        "This Host Runtime does not support listing Harness Accounts",
+      );
+    }
+    const { hostId: _hostId, ...rest } = input;
+    return api.listHarnessAccounts(rest);
   }
 
   async start(input: DelegationStartInput): Promise<DelegationStartResult> {

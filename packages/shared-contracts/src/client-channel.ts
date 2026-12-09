@@ -2,6 +2,7 @@ import { jsonObjectSchema } from "./json-value.js";
 import { z } from "zod";
 import { harnessModelRefSchema, harnessThinkingOptionIdSchema } from "./harness-models.js";
 import { harnessPermissionModeIdSchema } from "./harness-permission-modes.js";
+import { harnessIdSchema } from "./ids.js";
 import {
   HOST_EXTENSION_MANAGEMENT_METHODS,
   hostExtensionRevisionSchema,
@@ -74,6 +75,7 @@ export const THREAD_SECTION_CAPABILITY = "threadSectionsV1";
 export const GROUP_ROOMS_CAPABILITY = "groupRoomsV1";
 export const AGENT_ROLES_CAPABILITY = "agentRolesV1";
 export const GROUP_TURN_NOTIFICATIONS_CAPABILITY = "groupTurnNotificationsV1";
+export const HARNESS_ACCOUNTS_CHANGED_CAPABILITY = "harnessAccountsChangedV1";
 const threadSectionName = z.string().trim().min(1);
 const threadSectionId = z.string().min(1);
 const threadSectionAppearance = z.object({
@@ -344,6 +346,11 @@ export const clientChannelEventSchema = z.discriminatedUnion("type", [
     type: z.literal("harness-inspection-changed"),
     cursor: clientChannelCursorSchema,
     harnessId: z.string().min(1),
+  }),
+  z.object({
+    type: z.literal("harness-accounts-changed"),
+    cursor: clientChannelCursorSchema,
+    harnessId: harnessIdSchema.optional(),
   }),
   z.object({ type: z.literal("display-settings-changed"), cursor: clientChannelCursorSchema }),
   z.object({ type: z.literal("sections-changed"), cursor: clientChannelCursorSchema }),

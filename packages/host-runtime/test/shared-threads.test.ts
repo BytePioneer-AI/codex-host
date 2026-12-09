@@ -1,14 +1,22 @@
 import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import type { ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import { MappingStore } from "@codexhost/mapping-store";
-import { harnessIdSchema } from "@codexhost/shared-contracts";
+import {
+  HARNESS_ACCOUNTS_CHANGED_METHOD,
+  SESSIONS_RECYCLE_METHOD,
+  harnessIdSchema,
+  type ClientChannelEvent,
+  type HarnessAccountSnapshot,
+} from "@codexhost/shared-contracts";
 import type { JsonObject } from "@codexhost/protocol-core";
 import { AppServerHost } from "../src/app-server-host.js";
 import type { DelegationControlRegistration } from "../src/delegation-types.js";
+import { HarnessAccountInspectionCache } from "../src/harness-accounts.js";
 import { SharedThreadOwner } from "../src/shared-thread-owner.js";
 import {
   SharedThreadBridge,
@@ -22,6 +30,7 @@ import {
 } from "../src/remote-app-server.js";
 import {
   createFixture,
+  FakeOfficialProcess,
   JsonLineCollector,
   startExternalThread,
   startPiThread,
@@ -40,7 +49,7 @@ function session(adapter: FakeHarnessAdapter) {
   return value;
 }
 
-function setup() {
+function setup(options: { accountInspections?: HarnessAccountInspectionCache } = {}) {
   const directory = mkdtempSync(path.join(tmpdir(), "shared-threads-"));
   const owner = new SharedThreadOwner();
   const adapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
@@ -61,6 +70,7 @@ function setup() {
     diagnosticOutput,
     mappingStore: store,
     externalAdapters: new Map([["pi", adapter]]),
+    ...(options.accountInspections ? { accountInspections: options.accountInspections } : {}),
   });
   const running = host.run();
   cleanup.push(async () => {
@@ -107,7 +117,7 @@ function setup() {
 }
 
 async function rpc(
-  front: ReturnType<typeof createFixture>,
+  front: { desktopInput: PassThrough; collector: JsonLineCollector },
   id: number,
   method: string,
   params: JsonObject,
@@ -115,6 +125,75 @@ async function rpc(
   writeRequest(front.desktopInput, { id, method, params });
   return front.collector.waitFor((message) => message.id === id);
 }
+
+/** A Desktop viewer built outside `createFixture`, which cannot share the owner's Account cache. */
+function cacheSharingViewer(input: {
+  accountInspections: HarnessAccountInspectionCache;
+  sharedThreads: SharedThreadBridge;
+}) {
+  const directory = mkdtempSync(path.join(tmpdir(), "shared-cache-viewer-"));
+  const desktopInput = new PassThrough();
+  const desktopOutput = new PassThrough();
+  const official = new FakeOfficialProcess();
+  const startup = Promise.withResolvers<undefined>();
+  const host = new AppServerHost({
+    stockCodexPath: "/synthetic/codex",
+    arguments: ["app-server"],
+    desktopInput,
+    desktopOutput,
+    diagnosticOutput: new PassThrough(),
+    mappingStore: new MappingStore({ directory }),
+    environment: {
+      HOME: directory,
+      CODEX_HOME: path.join(directory, ".codex"),
+      CODEXHOST_DATA_DIR: directory,
+    },
+    externalAdapters: new Map([["pi", new FakeHarnessAdapter(harnessIdSchema.parse("pi"))]]),
+    spawnOfficial: vi.fn(() => {
+      startup.resolve(undefined);
+      return official as unknown as ChildProcessWithoutNullStreams;
+    }) as unknown as typeof spawn,
+    officialCloseTimeoutMs: 50,
+    accountInspections: input.accountInspections,
+    sharedThreads: input.sharedThreads,
+  });
+  const collector = new JsonLineCollector(desktopOutput);
+  const requests = new JsonLineCollector(official.stdin);
+  official.stdin.on("data", () => {
+    for (const request of requests.messages.splice(0)) {
+      official.stdout.write(
+        `${JSON.stringify({
+          id: request.id,
+          result: { data: [], nextCursor: null, backwardsCursor: null },
+        })}\n`,
+      );
+    }
+  });
+  const running = host.run();
+  cleanup.push(async () => {
+    host.close();
+    await running;
+    rmSync(directory, { recursive: true, force: true });
+  });
+  return {
+    host,
+    collector,
+    desktopInput,
+    ready: startup.promise.then(
+      () => new Promise<undefined>((resolve) => setImmediate(resolve, undefined)),
+    ),
+  };
+}
+
+const accountChanges = (host: AppServerHost) => {
+  const events: ClientChannelEvent[] = [];
+  host.clientEvents.subscribe((event) => {
+    if (event.type === "harness-accounts-changed") events.push(event);
+  });
+  return events;
+};
+const accountNotifications = (collector: JsonLineCollector) =>
+  collector.messages.filter((message) => message.method === HARNESS_ACCOUNTS_CHANGED_METHOD);
 
 describe("shared external Threads", () => {
   it.each(["submit", "discard"])(
@@ -630,5 +709,112 @@ describe("shared external Threads", () => {
     expect(read).not.toHaveProperty("error");
     session(inprocAdapter).succeedTurn();
     await desktop.collector.waitFor((m) => m.method === "turn/completed");
+  });
+
+  it("delegates the session recycle from a Desktop viewer to the shared owner", async () => {
+    const { front, adapter } = setup();
+    const desktop = front(true);
+    const threadId = await startExternalThread(desktop, "codexhost/pi-native", 1, {
+      codexhostPrewarm: true,
+    });
+    const close = vi.spyOn(session(adapter), "close");
+
+    expect(await rpc(desktop, 60, SESSIONS_RECYCLE_METHOD, {})).toMatchObject({
+      result: {
+        released: [],
+        skipped: [],
+        prewarmsSkipped: [],
+        prewarmsDiscarded: [{ threadId, harnessId: "pi" }],
+        harnesses: [{ harnessId: "pi", status: "recycled", prewarmsDiscardedCount: 1 }],
+      },
+    });
+    expect(close).toHaveBeenCalledOnce();
+    expect(desktop.adapter.sessions).toHaveLength(0);
+    expect(await rpc(desktop, 61, "thread/list", {})).toMatchObject({ result: { data: [] } });
+    expect(await rpc(desktop, 62, SESSIONS_RECYCLE_METHOD, { harnessId: "unknown" })).toMatchObject(
+      { error: { code: -32077 } },
+    );
+  });
+
+  const account: HarnessAccountSnapshot = {
+    email: "person@example.com",
+    plan: "max",
+    credits: { usedPercent: 25, periodType: "five_hour" },
+  };
+  const forcedRefresh = {
+    id: 1,
+    method: "codexhost/harness/accounts/inspect",
+    params: { harnessId: "pi", refresh: true },
+  };
+
+  it("delivers one account change to a Desktop viewer that shares the owner's Account cache", async () => {
+    const accountInspections = new HarnessAccountInspectionCache();
+    const { host: owner, owner: shared, adapter } = setup({ accountInspections });
+    const inspectAccount = vi.fn(async () => account);
+    Object.assign(adapter, { inspectAccount });
+    const desktop = cacheSharingViewer({
+      accountInspections,
+      sharedThreads: new SharedThreadBridge({
+        connect: async () => shared.connect(),
+        delegateCreates: true,
+        ownsNativeSections: true,
+        diagnose: () => undefined,
+      }),
+    });
+    const ownerChanges = accountChanges(owner);
+    const viewerChanges = accountChanges(desktop.host);
+    await desktop.ready;
+
+    writeRequest(shared.input, forcedRefresh);
+    await vi.waitFor(() => expect(accountNotifications(desktop.collector)).toHaveLength(1));
+    expect(accountNotifications(desktop.collector)).toEqual([
+      { method: HARNESS_ACCOUNTS_CHANGED_METHOD, params: { harnessId: "pi" } },
+    ]);
+    // The re-read a client does after the notification reuses the shared snapshot and stays silent.
+    expect(
+      await rpc(desktop, 10, "codexhost/harness/accounts/inspect", { harnessId: "pi" }),
+    ).toMatchObject({ result: { harnessId: "pi", account } });
+    expect(accountNotifications(desktop.collector)).toHaveLength(1);
+    expect(ownerChanges).toMatchObject([{ harnessId: "pi" }]);
+    expect(viewerChanges).toMatchObject([{ harnessId: "pi" }]);
+    expect(inspectAccount).toHaveBeenCalledOnce();
+    expect(inspectAccount).toHaveBeenLastCalledWith({ refresh: true });
+  });
+
+  it("forwards one account change to a Desktop viewer with a private Account cache and drops its stale snapshot", async () => {
+    const { front, host: owner, owner: shared, adapter } = setup();
+    Object.assign(adapter, { inspectAccount: vi.fn(async () => account) });
+    const desktop = front(false);
+    const fresh: HarnessAccountSnapshot = {
+      ...account,
+      credits: { usedPercent: 75, periodType: "five_hour" },
+    };
+    const viewerReads = vi.fn(async () => fresh);
+    Object.assign(desktop.adapter, { inspectAccount: viewerReads });
+    const ownerChanges = accountChanges(owner);
+    const viewerChanges = accountChanges(desktop.host);
+    const read = { harnessId: "pi" };
+
+    // The viewer's private cache holds a snapshot read from its own Harness.
+    expect(await rpc(desktop, 10, "codexhost/harness/accounts/inspect", read)).toMatchObject({
+      result: { account: fresh },
+    });
+    expect(await rpc(desktop, 11, "codexhost/harness/accounts/inspect", read)).toMatchObject({
+      result: { account: fresh },
+    });
+    expect(viewerReads).toHaveBeenCalledOnce();
+
+    writeRequest(shared.input, forcedRefresh);
+    await vi.waitFor(() => expect(viewerChanges).toHaveLength(1));
+    // The next read goes native again: the stale private snapshot was dropped.
+    expect(await rpc(desktop, 12, "codexhost/harness/accounts/inspect", read)).toMatchObject({
+      result: { account: fresh },
+    });
+    expect(viewerReads).toHaveBeenCalledTimes(2);
+    expect(accountNotifications(desktop.collector)).toEqual([
+      { method: HARNESS_ACCOUNTS_CHANGED_METHOD, params: { harnessId: "pi" } },
+    ]);
+    expect(ownerChanges).toMatchObject([{ harnessId: "pi" }]);
+    expect(viewerChanges).toMatchObject([{ harnessId: "pi" }]);
   });
 });

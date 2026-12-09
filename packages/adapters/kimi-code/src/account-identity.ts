@@ -214,9 +214,11 @@ export interface FetchKimiAccountInput {
   fetch?: FetchLike;
   signal?: AbortSignal;
   now?: number;
+  /** Refresh an expired native token and write it back. Defaults to true. */
+  allowCredentialRefresh?: boolean;
 }
 
-/** Read-only coding-plan quota. Refreshes the native file; does not start `kimi`. */
+/** Read-only coding-plan quota. Refreshes the native file only when allowed; never starts `kimi`. */
 export async function fetchKimiAccount(
   input: FetchKimiAccountInput = {},
 ): Promise<HarnessAccountSnapshot | null> {
@@ -226,6 +228,7 @@ export async function fetchKimiAccount(
     const readAuthFile = input.readAuthFile ?? ((filePath) => readFile(filePath, "utf8"));
     const writeAuthFile = input.writeAuthFile ?? defaultWriteAuthFile;
     const fetchImpl = input.fetch ?? fetch;
+    const allowCredentialRefresh = input.allowCredentialRefresh !== false;
     const requestSignal = () =>
       input.signal
         ? AbortSignal.any([input.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)])
@@ -235,7 +238,7 @@ export async function fetchKimiAccount(
     const stored = fromEnv ? undefined : await readNativeCredentials(filePath, readAuthFile);
     let token = fromEnv ?? stored?.credentials.access_token;
     if (!token) return null;
-    if (stored && !accessTokenFresh(stored.credentials, now)) {
+    if (stored && allowCredentialRefresh && !accessTokenFresh(stored.credentials, now)) {
       token =
         (await refreshNativeCredentials(
           environment,
@@ -254,7 +257,7 @@ export async function fetchKimiAccount(
         signal: requestSignal(),
       });
     let response = await requestUsages(token);
-    if (response.status === 401 && stored?.credentials.refresh_token) {
+    if (response.status === 401 && allowCredentialRefresh && stored?.credentials.refresh_token) {
       const refreshed = await refreshNativeCredentials(
         environment,
         stored,

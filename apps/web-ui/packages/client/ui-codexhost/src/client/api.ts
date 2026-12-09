@@ -190,11 +190,20 @@ export const opsStripApi = {
         "Harness account sources failed",
       ),
     ),
-  inspectHarnessAccount: async (harnessId: string, signal: AbortSignal, refresh?: boolean) =>
+  inspectHarnessAccount: async (
+    harnessId: string,
+    signal: AbortSignal,
+    refresh?: boolean,
+    allowCredentialRefresh?: boolean,
+  ) =>
     harnessAccountInspectResultSchema.parse(
       await callHostRpc(
         "codexhost/harness/accounts/inspect",
-        refresh ? { harnessId, refresh: true } : { harnessId },
+        {
+          harnessId,
+          ...(refresh ? { refresh: true } : {}),
+          ...(allowCredentialRefresh === false ? { allowCredentialRefresh: false } : {}),
+        },
         signal,
         "Harness account inspect failed",
       ),

@@ -583,6 +583,11 @@ describe("AppServerHost official forwarding", () => {
   });
 });
 
+/** What the installed plugin last received in `inspectAccount`; see the plugin test below. */
+function pluginAccountInput(location: string): unknown {
+  return JSON.parse(readFileSync(path.join(location, "account-input"), "utf8"));
+}
+
 describe("AppServerHost installed Harness plugins", () => {
   // A cold plugin import has a 10s per-plugin loader budget; RPC checks remain 2s.
   it("discovers an unknown plugin, serves its descriptor, routes a Thread, and closes it", async () => {
@@ -612,7 +617,10 @@ describe("AppServerHost installed Harness plugins", () => {
       let accountInspections = 0;
       export function createHarnessAdapter() {
         const adapter = new FakeHarnessAdapter("sample-agent");
-        adapter.inspectAccount = async () => ({ email: "sample@example.com", credits: { usedPercent: ++accountInspections, periodType: "weekly" } });
+        adapter.inspectAccount = async (input) => {
+          writeFileSync(new URL("account-input", import.meta.url), JSON.stringify(input ?? null));
+          return { email: "sample@example.com", credits: { usedPercent: ++accountInspections, periodType: "weekly" } };
+        };
         const close = adapter.close.bind(adapter);
         adapter.close = async () => { await close(); writeFileSync(new URL("closed", import.meta.url), "yes"); };
         return adapter;
@@ -655,6 +663,9 @@ describe("AppServerHost installed Harness plugins", () => {
           },
         },
       });
+      // The plugin runs out of process, so the input it received reaches the test through a file.
+      // An ordinary read still arrives without the flag: an older plugin sees the request it knows.
+      expect(pluginAccountInput(location)).toBeNull();
       writeRequest(fixture.desktopInput, {
         id: 902,
         method: "codexhost/harness/inspect",
@@ -690,6 +701,60 @@ describe("AppServerHost installed Harness plugins", () => {
           harnessId: "sample-agent",
           account: { credits: { usedPercent: 2 } },
         },
+      });
+      expect(pluginAccountInput(location)).toEqual({ refresh: true });
+      // A notification re-read consumes the snapshot the forced refresh just published, so the
+      // plugin is not asked again...
+      writeRequest(fixture.desktopInput, {
+        id: 910,
+        method: "codexhost/harness/accounts/inspect",
+        params: { harnessId: "sample-agent", allowCredentialRefresh: false },
+      });
+      expect(await fixture.collector.waitFor((message) => requestId(message, 910))).toMatchObject({
+        result: {
+          harnessId: "sample-agent",
+          account: { credits: { usedPercent: 2 } },
+        },
+      });
+      expect(pluginAccountInput(location)).toEqual({ refresh: true });
+      // ...while a forced read-only probe, as the maintenance CLI sends, does reach the plugin.
+      writeRequest(fixture.desktopInput, {
+        id: 911,
+        method: "codexhost/harness/accounts/inspect",
+        params: { harnessId: "sample-agent", refresh: true, allowCredentialRefresh: false },
+      });
+      expect(await fixture.collector.waitFor((message) => requestId(message, 911))).toMatchObject({
+        result: {
+          harnessId: "sample-agent",
+          account: { credits: { usedPercent: 3 } },
+        },
+      });
+      expect(pluginAccountInput(location)).toEqual({
+        refresh: true,
+        allowCredentialRefresh: false,
+      });
+      // The aggregate list route hands the same flag to the plugin.
+      writeRequest(fixture.desktopInput, {
+        id: 912,
+        method: "codexhost/harness/accounts/list",
+        params: { refresh: true, allowCredentialRefresh: false },
+      });
+      expect(await fixture.collector.waitFor((message) => requestId(message, 912))).toMatchObject({
+        result: {
+          accounts: [{ harnessId: "sample-agent", credits: { usedPercent: 4 } }],
+        },
+      });
+      expect(pluginAccountInput(location)).toEqual({
+        refresh: true,
+        allowCredentialRefresh: false,
+      });
+      // The maintenance CLI probes through the same cache and never allows a credential refresh.
+      expect(
+        await fixture.host.listHarnessAccounts({ harnessId: "sample-agent", refresh: true }),
+      ).toMatchObject({ accounts: [{ account: { credits: { usedPercent: 5 } } }] });
+      expect(pluginAccountInput(location)).toEqual({
+        refresh: true,
+        allowCredentialRefresh: false,
       });
       writeRequest(fixture.desktopInput, {
         id: 906,

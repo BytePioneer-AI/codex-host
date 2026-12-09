@@ -247,10 +247,14 @@ import {
   CREDENTIAL_IMPORTS_METHOD,
   credentialImportsParamsSchema,
   credentialImportsResultSchema,
+  HARNESS_ACCOUNTS_CHANGED_METHOD,
+  harnessAccountsChangedSchema,
   type CredentialImportsRequest,
   type CredentialImportsResult,
+  type HarnessAccountsChanged,
 } from "@codexhost/shared-contracts";
 
+export { HARNESS_ACCOUNTS_CHANGED_METHOD };
 export const HARNESS_ACCOUNT_SOURCES_METHOD = "codexhost/harness/accounts/sources";
 export const HARNESS_ACCOUNT_INSPECT_METHOD = "codexhost/harness/accounts/inspect";
 export const HARNESS_WEB_UI_OPEN_METHOD = "codexhost/harness/web-ui/open";
@@ -473,6 +477,7 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   listCodexAccounts(): Promise<CodexAccountListResult>;
   refreshCodexAccounts(): Promise<CodexAccountListResult>;
   subscribeCodexAccounts?(listener: (state: CodexAccountChanged) => void): () => void;
+  subscribeHarnessAccounts?(listener: (event: HarnessAccountsChanged) => void): () => void;
   /** Send a strictly allowlisted Group Chat, Role, thread/list, thread/tree/read, model/list, or config/read JSON-RPC request. */
   sendDesktopSurfaceRequest?<T = unknown>(
     method: string,
@@ -487,14 +492,22 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   subscribeRolesChanged?(listener: () => void): () => void;
 }
 
-export function createThreadUsageSubscriptionRelay(): {
-  connect(client: Pick<RendererModelClient, "subscribeThreadUsage"> | null): void;
-  subscribe(listener: (update: ThreadUsageInspection) => void): () => void;
+/**
+ * One notification subscription shared by every listener of a Host method. It follows the client
+ * `connect` answers with: a Host that replaces its connection retires the old callback, so the
+ * listeners are subscribed again and a page that stays open keeps receiving notifications. A
+ * listener attaches to the connected client at once; no later request is needed to start it.
+ */
+function createClientSubscriptionRelay<Client, Event>(
+  subscribe: (client: Client, listener: (event: Event) => void) => (() => void) | null,
+): {
+  connect(client: Client | null): void;
+  subscribe(listener: (event: Event) => void): () => void;
   dispose(): void;
 } {
-  const listeners = new Set<(update: ThreadUsageInspection) => void>();
+  const listeners = new Set<(event: Event) => void>();
   let removeNotificationCallback: (() => void) | null = null;
-  let connectedClient: Pick<RendererModelClient, "subscribeThreadUsage"> | null = null;
+  let connectedClient: Client | null = null;
   let generation = 0;
   const disconnect = (): void => {
     generation += 1;
@@ -502,25 +515,28 @@ export function createThreadUsageSubscriptionRelay(): {
     removeNotificationCallback = null;
     connectedClient = null;
   };
+  const attach = (): void => {
+    if (!connectedClient || listeners.size === 0 || removeNotificationCallback) return;
+    const subscriptionGeneration = generation;
+    try {
+      removeNotificationCallback = subscribe(connectedClient, (event) => {
+        if (subscriptionGeneration !== generation) return;
+        for (const listener of listeners) listener(event);
+      });
+    } catch {
+      disconnect();
+    }
+  };
   return {
     connect(client) {
       if (client === connectedClient && removeNotificationCallback) return;
       disconnect();
-      if (!client || listeners.size === 0) return;
       connectedClient = client;
-      const subscriptionGeneration = generation;
-      try {
-        removeNotificationCallback =
-          client.subscribeThreadUsage?.((update) => {
-            if (subscriptionGeneration !== generation) return;
-            for (const listener of listeners) listener(update);
-          }) ?? null;
-      } catch {
-        disconnect();
-      }
+      attach();
     },
     subscribe(listener) {
       listeners.add(listener);
+      attach();
       return () => {
         listeners.delete(listener);
         if (listeners.size > 0) return;
@@ -532,6 +548,28 @@ export function createThreadUsageSubscriptionRelay(): {
       listeners.clear();
     },
   };
+}
+
+export function createThreadUsageSubscriptionRelay(): {
+  connect(client: Pick<RendererModelClient, "subscribeThreadUsage"> | null): void;
+  subscribe(listener: (update: ThreadUsageInspection) => void): () => void;
+  dispose(): void;
+} {
+  return createClientSubscriptionRelay<
+    Pick<RendererModelClient, "subscribeThreadUsage">,
+    ThreadUsageInspection
+  >((client, listener) => client.subscribeThreadUsage?.(listener) ?? null);
+}
+
+export function createHarnessAccountsSubscriptionRelay(): {
+  connect(client: Pick<RendererModelClient, "subscribeHarnessAccounts"> | null): void;
+  subscribe(listener: (event: HarnessAccountsChanged) => void): () => void;
+  dispose(): void;
+} {
+  return createClientSubscriptionRelay<
+    Pick<RendererModelClient, "subscribeHarnessAccounts">,
+    HarnessAccountsChanged
+  >((client, listener) => client.subscribeHarnessAccounts?.(listener) ?? null);
 }
 
 export function createRendererModelClient(
@@ -1325,6 +1363,21 @@ export function createRendererModelClient(
         const state = codexAccountChangedSchema.safeParse(notification.params);
         if (state.success) listener(state.data);
       });
+    },
+    subscribeHarnessAccounts(listener: (event: HarnessAccountsChanged) => void): () => void {
+      const notifications = notificationTarget(source);
+      if (!notifications?.addNotificationCallback) {
+        throw new Error("Renderer Harness Account notification callback is unavailable");
+      }
+      return notifications.addNotificationCallback(
+        HARNESS_ACCOUNTS_CHANGED_METHOD,
+        (notification) => {
+          if (!isRecord(notification) || notification.method !== HARNESS_ACCOUNTS_CHANGED_METHOD)
+            return;
+          const event = harnessAccountsChangedSchema.safeParse(notification.params);
+          if (event.success) listener(event.data);
+        },
+      );
     },
     async sendDesktopSurfaceRequest<T = unknown>(
       method: string,

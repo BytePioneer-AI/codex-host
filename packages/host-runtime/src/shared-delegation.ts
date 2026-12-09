@@ -15,6 +15,8 @@ export const SHARED_DELEGATION_METHOD = "codexhost/shared-threads/delegation";
 const operations = [
   "listHarnesses",
   "inspect",
+  "recycleHarness",
+  "listHarnessAccounts",
   "start",
   "send",
   "cancel",
@@ -129,6 +131,9 @@ export function sharedDelegationRegistration(
     listHarnesses: (input) => call("listHarnesses", input),
     inspect: (input) =>
       input.harnessId === "codex" ? local.inspect(input) : call("inspect", input),
+    // The shared owner holds the external Sessions and the shared Account cache.
+    recycleHarness: (input) => call("recycleHarness", input),
+    listHarnessAccounts: (input) => call("listHarnessAccounts", input),
     start: async (input) =>
       input.harnessId === "codex" ||
       (input.parentThreadId !== undefined && (await local.ownsThread(input.parentThreadId)))

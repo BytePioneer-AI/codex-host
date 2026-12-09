@@ -1,6 +1,11 @@
 import { FakeHarnessAdapter, FakeHarnessSession } from "@codexhost/harness-adapter/testing";
 import type { StoredThreadRecordV1 } from "@codexhost/mapping-store";
-import { harnessIdSchema, hostThreadIdSchema, hostTurnIdSchema } from "@codexhost/shared-contracts";
+import {
+  harnessIdSchema,
+  hostThreadIdSchema,
+  hostTurnIdSchema,
+  type LoadedSession,
+} from "@codexhost/shared-contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DesktopRequestQueue } from "../src/desktop-request-queue.js";
 import type { ExternalThreadRepository } from "../src/external-thread-repository.js";
@@ -15,8 +20,11 @@ function deferred() {
   return { promise, resolve };
 }
 
-async function fixture() {
+async function fixture(options: { otherHarness?: boolean } = {}) {
   const adapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+  const otherAdapter = options.otherHarness
+    ? new FakeHarnessAdapter(harnessIdSchema.parse("antigravity"))
+    : undefined;
   const opened = await adapter.open({ kind: "create", cwd: "/synthetic" });
   if (!opened.ok) throw new Error(opened.error.message);
   const session = opened.value;
@@ -50,8 +58,10 @@ async function fixture() {
   const canRelease = vi.fn(() => true);
   const diagnose = vi.fn();
   const onClosed = vi.fn(async () => undefined);
+  const adapters = new Map([["pi", adapter]]);
+  if (otherAdapter) adapters.set("antigravity", otherAdapter);
   const runtime = new ExternalThreadRuntime({
-    adapters: new Map([["pi", adapter]]),
+    adapters,
     repository,
     consumeOutputs: async (thread) => {
       for await (const output of thread.session.outputs) void output;
@@ -77,8 +87,34 @@ async function fixture() {
       : nativeOpen(input),
   );
   const idle = runtime.idleRelease;
-  return { runtime, thread, id, idle, close, open, queue, diagnose, canRelease, onClosed };
+  // A second idle Session of another Harness, registered after the first one.
+  const other = otherAdapter
+    ? await (async () => {
+        const openedOther = await otherAdapter.open({ kind: "create", cwd: "/synthetic" });
+        if (!openedOther.ok) throw new Error(openedOther.error.message);
+        const otherId = hostThreadIdSchema.parse("other-idle-thread");
+        const otherRecord = {
+          ...record,
+          hostThreadId: otherId,
+          createRequestId: "create-other-idle",
+          harnessId: otherAdapter.harnessId,
+          nativeSessionRef: openedOther.value.initialState.nativeRef,
+          transportModelId: "codexhost/antigravity-native",
+          title: "Other",
+        } as StoredThreadRecordV1;
+        const otherThread = runtime.register({
+          record: otherRecord,
+          session: openedOther.value,
+          sessionId: otherId,
+          thread: { id: otherId },
+          turns: [],
+        });
+        return { id: otherId, thread: otherThread, close: vi.spyOn(openedOther.value, "close") };
+      })()
+    : undefined;
+  return { runtime, thread, id, idle, close, open, queue, diagnose, canRelease, onClosed, other };
 }
+type Fixture = Awaited<ReturnType<typeof fixture>>;
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -737,5 +773,279 @@ describe("external Thread idle release", () => {
     expect(agySessions[9]!.close).not.toHaveBeenCalled();
 
     runtime.idleRelease.stop();
+  });
+
+  it("releases idle Sessions on demand while automatic release is off, limited to one Harness", async () => {
+    const f = await fixture({ otherHarness: true });
+    const other = f.other;
+    if (!other) throw new Error("Missing second Harness");
+    f.idle.configure({ enabled: false, timeoutMinutes: 30 });
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    f.idle.check();
+    await f.queue.drain();
+    expect(f.close).not.toHaveBeenCalled();
+    expect(other.close).not.toHaveBeenCalled();
+
+    expect(await f.idle.releaseIdle({ harnessId: f.thread.harnessId })).toEqual({
+      released: [{ threadId: f.id, harnessId: "pi" }],
+      skipped: [],
+    });
+    expect(f.close).toHaveBeenCalledTimes(1);
+    expect(f.runtime.get(f.id)).toBeUndefined();
+    expect(other.close).not.toHaveBeenCalled();
+    expect(f.runtime.get(other.id)).toBe(other.thread);
+
+    // The automatic path stays off: the remaining Session closes only when asked again.
+    await vi.advanceTimersByTimeAsync(31 * MINUTE);
+    f.idle.check();
+    await f.queue.drain();
+    expect(other.close).not.toHaveBeenCalled();
+    expect(await f.idle.releaseIdle()).toEqual({
+      released: [{ threadId: other.id, harnessId: "antigravity" }],
+      skipped: [],
+    });
+    expect(f.runtime.values()).toHaveLength(0);
+    f.idle.stop();
+  });
+
+  it.each<{
+    label: string;
+    reason: LoadedSession["reason"];
+    block: (f: Fixture) => void | Promise<void>;
+    diagnosed?: boolean;
+  }>([
+    {
+      label: "a running Turn",
+      reason: "operation",
+      block: (f) => {
+        f.thread.running = true;
+      },
+    },
+    {
+      label: "an active Turn",
+      reason: "operation",
+      block: (f) => {
+        f.thread.activeTurnId = hostTurnIdSchema.parse("active-turn");
+      },
+    },
+    {
+      label: "a Turn being admitted",
+      reason: "operation",
+      block: (f) => {
+        f.thread.admittingTurnId = hostTurnIdSchema.parse("admitted-turn");
+      },
+    },
+    {
+      label: "an in-flight Host operation",
+      reason: "operation",
+      block: (f) => {
+        void f.idle.runOperation(f.id, () => new Promise<undefined>(() => undefined));
+      },
+    },
+    {
+      label: "native background work",
+      reason: "background",
+      block: (f) => {
+        f.canRelease.mockReturnValue(false);
+      },
+    },
+    {
+      label: "background work reported by the native read",
+      reason: "background",
+      block: (f) => {
+        Object.assign(f.thread.session, { readBackgroundWork: async () => true });
+      },
+    },
+    {
+      label: "a failing native background read",
+      reason: "background",
+      diagnosed: true,
+      block: (f) => {
+        Object.assign(f.thread.session, {
+          readBackgroundWork: async () => {
+            throw new Error("native background read failed");
+          },
+        });
+      },
+    },
+    {
+      label: "a Turn that starts during the native background read",
+      reason: "operation",
+      block: (f) => {
+        Object.assign(f.thread.session, {
+          readBackgroundWork: async () => {
+            f.thread.running = true;
+            return false;
+          },
+        });
+      },
+    },
+    {
+      label: "a subagent",
+      reason: "identity",
+      block: (f) => {
+        f.thread.record = { ...f.thread.record, subagent: {} } as StoredThreadRecordV1;
+      },
+    },
+    {
+      label: "a draft without persisted identity",
+      reason: "identity",
+      block: (f) => {
+        f.thread.record = { ...f.thread.record, state: "creating" } as StoredThreadRecordV1;
+      },
+    },
+    {
+      label: "a persistence failure",
+      reason: "persistence",
+      block: (f) => {
+        f.thread.persistenceError = new Error("Store failed");
+      },
+    },
+    {
+      label: "a failed output",
+      reason: "persistence",
+      block: (f) => {
+        f.idle.outputFailed(f.thread);
+      },
+    },
+  ])(
+    "keeps a Session with $label open and reports skipped/$reason",
+    async ({ block, reason, diagnosed }) => {
+      const f = await fixture();
+      await block(f);
+      expect(await f.idle.releaseIdle()).toEqual({
+        released: [],
+        skipped: [{ threadId: f.id, harnessId: "pi", reason }],
+      });
+      expect(f.close).not.toHaveBeenCalled();
+      expect(f.runtime.get(f.id)).toBe(f.thread);
+      expect(f.diagnose).toHaveBeenCalledTimes(diagnosed ? 1 : 0);
+      f.idle.stop();
+    },
+  );
+
+  it("closes an idle Session once when two explicit releases overlap, and drains afterwards", async () => {
+    const f = await fixture();
+    const gate = deferred();
+    f.close.mockImplementation(async () => {
+      await gate.promise;
+      await FakeHarnessSession.prototype.close.call(f.thread.session);
+    });
+    const first = f.idle.releaseIdle();
+    const second = f.idle.releaseIdle();
+    gate.resolve();
+    expect(await first).toEqual({
+      released: [{ threadId: f.id, harnessId: "pi" }],
+      skipped: [],
+    });
+    expect(await second).toEqual({
+      released: [],
+      skipped: [{ threadId: f.id, harnessId: "pi", reason: "operation" }],
+    });
+    expect(f.close).toHaveBeenCalledTimes(1);
+    expect(f.runtime.get(f.id)).toBeUndefined();
+    await f.idle.drain();
+    expect(vi.getTimerCount()).toBe(0);
+    f.idle.stop();
+  });
+
+  it("reports a failed close as skipped/closeFailed, keeps its Thread, and still releases the other idle Sessions", async () => {
+    const f = await fixture({ otherHarness: true });
+    const other = f.other;
+    if (!other) throw new Error("Missing second Harness");
+    f.close.mockRejectedValue(new Error("close failed"));
+
+    expect(await f.idle.releaseIdle()).toEqual({
+      released: [{ threadId: other.id, harnessId: "antigravity" }],
+      skipped: [{ threadId: f.id, harnessId: "pi", reason: "closeFailed" }],
+    });
+    expect(f.runtime.get(f.id)).toBe(f.thread);
+    expect(f.runtime.get(other.id)).toBeUndefined();
+    expect(f.close).toHaveBeenCalledTimes(1);
+    expect(other.close).toHaveBeenCalledTimes(1);
+    expect(f.idle.list()).toMatchObject([
+      { threadId: f.id, state: "failed", reason: "closeFailed" },
+    ]);
+    expect(f.diagnose).toHaveBeenCalled();
+    f.idle.stop();
+  });
+
+  it("keeps list() blocker precedence: running over persistence, identity, operation and background", async () => {
+    const f = await fixture();
+    f.canRelease.mockReturnValue(false);
+    expect(f.idle.list()[0]).toMatchObject({ state: "busy", reason: "background" });
+
+    const gate = deferred();
+    void f.idle.runOperation(f.id, () => gate.promise, { touch: false });
+    expect(f.idle.list()[0]).toMatchObject({ state: "busy", reason: "operation" });
+
+    f.thread.record = { ...f.thread.record, state: "creating" } as StoredThreadRecordV1;
+    expect(f.idle.list()[0]).toMatchObject({ state: "blocked", reason: "identity" });
+
+    f.thread.persistenceError = new Error("Store failed");
+    expect(f.idle.list()[0]).toMatchObject({ state: "blocked", reason: "persistence" });
+
+    f.thread.running = true;
+    expect(f.idle.list()[0]).toMatchObject({ state: "running", reason: "operation" });
+    gate.resolve();
+    f.idle.stop();
+  });
+
+  it("ranks closing above a Turn that starts during the close, and a failed close above every later blocker", async () => {
+    const closing = await fixture();
+    const gate = deferred();
+    closing.close.mockImplementation(() => gate.promise);
+    closing.thread.outputTask = Promise.resolve();
+    const releasing = closing.idle.releaseIdle();
+    await vi.advanceTimersByTimeAsync(0);
+    closing.thread.running = true;
+    expect(closing.idle.list()[0]).toMatchObject({ state: "closing", reason: "none" });
+    gate.resolve();
+    await releasing;
+    expect(closing.idle.list()).toEqual([]);
+    closing.idle.stop();
+
+    const failed = await fixture();
+    failed.close.mockRejectedValue(new Error("close failed"));
+    await failed.idle.releaseIdle();
+    failed.thread.running = true;
+    failed.thread.persistenceError = new Error("Store failed later");
+    failed.canRelease.mockReturnValue(false);
+    expect(failed.idle.list()[0]).toMatchObject({ state: "failed", reason: "closeFailed" });
+    failed.idle.stop();
+  });
+
+  it("hides a failed-startup Thread from list() only while it keeps failed-Turn history and nothing else holds it", async () => {
+    const f = await fixture();
+    Object.assign(f.thread.session, { failedStartupReleased: true });
+    const failedTurns = [
+      { hostTurnId: hostTurnIdSchema.parse("failed-turn"), error: "executionFailed" as const },
+    ];
+    const withoutIdentity = {
+      ...f.thread.record,
+      nativeSessionRef: undefined,
+      failedTurns,
+    } as StoredThreadRecordV1;
+    f.thread.record = withoutIdentity;
+    expect(f.idle.list()).toEqual([]);
+
+    // Without history there is nothing to keep for retries.
+    f.thread.record = { ...f.thread.record, failedTurns: [] } as StoredThreadRecordV1;
+    expect(f.idle.list()[0]).toMatchObject({ state: "blocked", reason: "identity" });
+
+    f.thread.record = withoutIdentity;
+    f.canRelease.mockReturnValue(false);
+    expect(f.idle.list()[0]).toMatchObject({ state: "blocked", reason: "identity" });
+    f.canRelease.mockReturnValue(true);
+
+    const gate = deferred();
+    const operation = f.idle.runOperation(f.id, () => gate.promise, { touch: false });
+    expect(f.idle.list()[0]).toMatchObject({ state: "blocked", reason: "identity" });
+    gate.resolve();
+    await operation;
+
+    Object.assign(f.thread.session, { failedStartupReleased: false });
+    expect(f.idle.list()[0]).toMatchObject({ state: "blocked", reason: "identity" });
+    f.idle.stop();
   });
 });

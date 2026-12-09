@@ -277,6 +277,91 @@ describe("Harness Account cache invalidation and change notification", () => {
     expect(inspectAccount).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps a credential-disabled null out of the default cache bucket", async () => {
+    const inspectAccount = vi.fn(async (input?: { allowCredentialRefresh?: boolean }) =>
+      input?.allowCredentialRefresh === false ? null : snapshot,
+    );
+    const native = Object.assign(adapter("kimi-code"), { inspectAccount });
+    const cache = new HarnessAccountInspectionCache();
+
+    expect(
+      (await cache.inspect(native, [], false, { allowCredentialRefresh: false })).account,
+    ).toBeNull();
+    expect(
+      (await cache.inspect(native, [], false, { allowCredentialRefresh: false })).account,
+    ).toBeNull();
+    expect(inspectAccount).toHaveBeenCalledOnce();
+    expect(inspectAccount).toHaveBeenLastCalledWith({ allowCredentialRefresh: false });
+    expect((await cache.inspect(native, [])).account).toEqual(snapshot);
+    expect(inspectAccount).toHaveBeenCalledTimes(2);
+    expect(inspectAccount).toHaveBeenLastCalledWith();
+  });
+
+  it("keeps a forced maintenance null out of the default cache bucket", async () => {
+    const listener = vi.fn();
+    const inspectAccount = vi.fn(async (input?: { allowCredentialRefresh?: boolean }) =>
+      input?.allowCredentialRefresh === false ? null : snapshot,
+    );
+    const native = Object.assign(adapter("kimi-code"), { inspectAccount });
+    const cache = new HarnessAccountInspectionCache();
+    cache.subscribe(listener);
+
+    // The maintenance CLI found no quota: an expired token it may not refresh answers 401.
+    expect(
+      (await cache.inspect(native, [], true, { allowCredentialRefresh: false })).account,
+    ).toBeNull();
+    expect(listener).toHaveBeenCalledOnce();
+
+    // The settings page still probes for itself instead of inheriting that null.
+    expect((await cache.inspect(native, [])).account).toEqual(snapshot);
+    expect(inspectAccount).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["one Harness", "every Harness"] as const)(
+    "starts a fresh read-only flight after invalidate() of %s",
+    async (scope) => {
+      let answer: HarnessAccountSnapshot | null = null;
+      const inspectAccount = vi.fn(async (): Promise<HarnessAccountSnapshot | null> => answer);
+      const native = Object.assign(adapter("kimi-code"), { inspectAccount });
+      const cache = new HarnessAccountInspectionCache();
+
+      await cache.inspect(native, [], false, { allowCredentialRefresh: false });
+      answer = snapshot;
+      // The read-only null is a valid cached answer until something drops it.
+      expect(
+        (await cache.inspect(native, [], false, { allowCredentialRefresh: false })).account,
+      ).toBeNull();
+
+      if (scope === "one Harness") cache.invalidate(native.harnessId);
+      else cache.invalidate();
+      expect(
+        (await cache.inspect(native, [], false, { allowCredentialRefresh: false })).account,
+      ).toEqual(snapshot);
+      expect(inspectAccount).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("publishes a credential-enabled forced snapshot to the read-only bucket without an older flight overwriting it", async () => {
+    const oldRead = Promise.withResolvers<HarnessAccountSnapshot | null>();
+    const inspectAccount = vi.fn(async (input?: { allowCredentialRefresh?: boolean }) => {
+      if (input?.allowCredentialRefresh === false) return oldRead.promise;
+      return snapshot;
+    });
+    const native = Object.assign(adapter("kimi-code"), { inspectAccount });
+    const cache = new HarnessAccountInspectionCache();
+
+    const old = cache.inspect(native, [], false, { allowCredentialRefresh: false });
+    await vi.waitFor(() => expect(inspectAccount).toHaveBeenCalledOnce());
+    await expect(cache.inspect(native, [], true)).resolves.toMatchObject({ account: snapshot });
+
+    oldRead.resolve(null);
+    expect((await old).account).toBeNull();
+    expect(
+      (await cache.inspect(native, [], false, { allowCredentialRefresh: false })).account,
+    ).toEqual(snapshot);
+    expect(inspectAccount).toHaveBeenCalledTimes(2);
+  });
+
   it("notifies once per forced refresh only: never for a cache fill, a cache hit, or the re-read a notification triggers", async () => {
     let version = 0;
     const native = Object.assign(adapter("pi"), {

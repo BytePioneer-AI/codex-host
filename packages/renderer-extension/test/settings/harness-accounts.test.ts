@@ -53,6 +53,18 @@ function forced(read: Request[]): Request[] {
   );
 }
 
+/** The same read when it is a silent notification re-read: no credential refresh. */
+function silent(read: Request[]): Request[] {
+  return read.map((request) =>
+    request.method === "sources"
+      ? request
+      : {
+          method: request.method,
+          params: { ...request.params, allowCredentialRefresh: false },
+        },
+  );
+}
+
 const reads: Record<"progressive" | "aggregate", Request[]> = {
   progressive: [
     { method: "sources", params: {} },
@@ -140,7 +152,7 @@ describe("Harness Account silent re-read", () => {
 
       host.release(held, "changed");
       await reading;
-      expect(host.requests.slice(sent)).toEqual(read);
+      expect(host.requests.slice(sent)).toEqual(silent(read));
       expect(rows(accounts)).toEqual(["pi:changed", "sample-agent:changed"]);
       expect(accounts.refreshing).toBe(false);
     },
@@ -159,7 +171,7 @@ describe("Harness Account silent re-read", () => {
       const sent = host.requests.length;
 
       await accounts.refresh(false, { silent: true });
-      expect(host.requests.slice(sent)).toEqual(failed);
+      expect(host.requests.slice(sent)).toEqual(silent(failed));
       expect(rows(accounts)).toEqual(["pi:cached", "sample-agent:cached"]);
       expect(accounts.refreshing).toBe(false);
 
@@ -231,7 +243,10 @@ describe("Harness Account silent re-read", () => {
     host.release(manual, "probed");
     await refreshing;
     await settle();
-    expect(host.requests.slice(sent)).toEqual([...forced(reads.progressive), ...reads.progressive]);
+    expect(host.requests.slice(sent)).toEqual([
+      ...forced(reads.progressive),
+      ...silent(reads.progressive),
+    ]);
     expect(rows(accounts)).toEqual(["pi:cached", "sample-agent:cached"]);
     expect(accounts.refreshing).toBe(false);
   });

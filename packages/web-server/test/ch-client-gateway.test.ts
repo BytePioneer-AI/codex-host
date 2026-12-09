@@ -14,6 +14,7 @@ import {
   GITHUB_STAR_STATUS_METHOD,
   GROUP_ROOMS_CAPABILITY,
   GROUP_TURN_NOTIFICATIONS_CAPABILITY,
+  HARNESS_ACCOUNTS_CHANGED_CAPABILITY,
   HOST_EXTENSIONS_RPC,
   HOST_EXTENSION_ASSETS_PREFIX,
   HOST_EXTENSION_UPLOAD_PATH,
@@ -21,6 +22,7 @@ import {
   PEER_WATCH_NUDGE_METHOD,
   THREAD_SECTION_CAPABILITY,
   clientChannelEventSchema,
+  harnessIdSchema,
 } from "@codexhost/shared-contracts";
 import { FakeChChannel, startFakeChChannel } from "./support/ch-channel.ts";
 import { startFakeChDebugger } from "./support/ch-host.ts";
@@ -524,6 +526,67 @@ it("gates group-turn-notification behind groupTurnNotificationsV1 independently 
     changed,
   ]);
   assert.deepEqual(capableFrames.slice(1), [groupsEvent, notificationEvent, changed]);
+});
+
+it("gates harness-accounts-changed behind harnessAccountsChangedV1", async (t) => {
+  const host = new FakeChChannel();
+  const server = createServer((request, response) => {
+    void serveChClientGateway(host, request, response);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const controller = new AbortController();
+  t.after(() => {
+    controller.abort();
+    server.closeAllConnections();
+    server.close();
+  });
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/ch/v1/events`;
+  const options = { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5_000)]) };
+  const [legacy, capable] = await Promise.all([
+    fetch(url, options),
+    fetch(`${url}?${HARNESS_ACCOUNTS_CHANGED_CAPABILITY}=1`, options),
+  ]);
+  const cursor = { epoch: host.epoch, sequence: ++host.sequence };
+  const event = {
+    type: "harness-accounts-changed" as const,
+    cursor,
+    harnessId: harnessIdSchema.parse("pi"),
+  };
+  for (const listener of host.listeners) listener(event);
+  host.changed("shared", "thread/name/updated");
+  const changed = {
+    type: "changed",
+    cursor: { epoch: host.epoch, sequence: cursor.sequence + 1 },
+    threadId: "shared",
+    method: "thread/name/updated",
+  };
+
+  async function readThree(response: Response) {
+    assert.equal(response.status, 200);
+    const reader = defined(response.body).pipeThrough(new TextDecoderStream()).getReader();
+    try {
+      let text = "";
+      while (text.split("\n").length <= 3) {
+        const next = await reader.read();
+        assert.equal(next.done, false);
+        text += next.value;
+      }
+      return text
+        .trim()
+        .split("\n")
+        .map((line) => clientChannelEventSchema.parse(JSON.parse(line)));
+    } finally {
+      await reader.cancel();
+    }
+  }
+
+  const [legacyFrames, capableFrames] = await Promise.all([readThree(legacy), readThree(capable)]);
+  assert.deepEqual(legacyFrames.slice(1), [
+    { type: "hello", version: 1, reset: true, cursor },
+    changed,
+  ]);
+  assert.deepEqual(capableFrames.slice(1), [event, changed]);
 });
 
 it("preserves numeric Host errors on every native client operation", async (t) => {

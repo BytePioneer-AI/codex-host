@@ -14,8 +14,10 @@ import { decodeExternalTransportSelection } from "@codexhost/protocol-core";
 import {
   GROUP_ROOMS_CAPABILITY,
   GROUP_TURN_NOTIFICATIONS_CAPABILITY,
+  HARNESS_ACCOUNTS_CHANGED_CAPABILITY,
   THREAD_STEER_STRICT_TARGET_PARAM,
   clientChannelEventSchema,
+  harnessIdSchema,
   clientThreadSnapshotSchema,
   harnessModelRefIdSchema,
   harnessPermissionModeIdSchema,
@@ -1392,6 +1394,62 @@ describe("public authenticated owner channel", () => {
     expect((await v037Replay.next()).value).toEqual(groupsEvent);
     expect((await v037Replay.next()).value).toEqual(foldedNotification);
     expect((await v037Replay.next()).value).toEqual(changed);
+  });
+
+  it("delivers harness-accounts-changed only to clients that advertise harnessAccountsChangedV1", async () => {
+    const { fixture, server } = await setup();
+    const hub = fixture.host.clientEvents;
+    const controller = new AbortController();
+    cleanup.push(() => controller.abort());
+    async function* streamEvents(capabilities: readonly string[]) {
+      const url = new URL(`http://127.0.0.1:${server.descriptor.port}/v1/events`);
+      for (const capability of capabilities) url.searchParams.set(capability, "1");
+      const response = await fetch(url, {
+        headers: { authorization: `Bearer ${server.descriptor.token}` },
+        signal: controller.signal,
+      });
+      assert.equal(response.status, 200);
+      assert.ok(response.body);
+      const decoder = new TextDecoder();
+      let buffer = "";
+      for await (const chunk of response.body) {
+        buffer += decoder.decode(chunk, { stream: true });
+        let newline: number;
+        while ((newline = buffer.indexOf("\n")) !== -1) {
+          const line = buffer.slice(0, newline);
+          buffer = buffer.slice(newline + 1);
+          if (line) yield clientChannelEventSchema.parse(JSON.parse(line));
+        }
+      }
+    }
+
+    const legacy = streamEvents([]);
+    const capable = streamEvents([HARNESS_ACCOUNTS_CHANGED_CAPABILITY]);
+    const legacyHello = (await legacy.next()).value;
+    const capableHello = (await capable.next()).value;
+    assert.ok(legacyHello?.type === "hello");
+    assert.ok(capableHello?.type === "hello");
+
+    hub.harnessAccountsChanged(harnessIdSchema.parse("pi"));
+    const accountsCursor = hub.cursor;
+    const accountsEvent = {
+      type: "harness-accounts-changed",
+      cursor: accountsCursor,
+      harnessId: "pi",
+    };
+    hub.changed("a", "thread/name/updated");
+    const changed = {
+      type: "changed",
+      cursor: hub.cursor,
+      threadId: "a",
+      method: "thread/name/updated",
+    };
+    const folded = { type: "hello", version: 1, cursor: accountsCursor, reset: true };
+
+    expect((await legacy.next()).value).toEqual(folded);
+    expect((await legacy.next()).value).toEqual(changed);
+    expect((await capable.next()).value).toEqual(accountsEvent);
+    expect((await capable.next()).value).toEqual(changed);
   });
 
   it("rediscovers a restarted owner and emits a new epoch/reset without replaying writes", async () => {

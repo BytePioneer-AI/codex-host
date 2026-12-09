@@ -29,6 +29,10 @@ export const zh = {
   "load.failed.reason": "页面加载失败：{description}",
   "load.disconnected": "与 CodexHost 的连接已断开，正在重连…",
   "remote.input": "网页输入",
+  "forward.local": "已直连本机 :{remotePort}",
+  "forward.active": "已直连至本机 127.0.0.1:{localPort}",
+  "forward.remapped": "远端 :{remotePort} 已映射至本机 127.0.0.1:{localPort}",
+  "forward.switchToStream": "切回画面流",
 } satisfies Record<string, string>;
 
 /** Browser dictionary key union. */
@@ -67,6 +71,10 @@ export const en = {
   "load.failed.reason": "Page load failed: {description}",
   "load.disconnected": "Lost the connection to CodexHost; reconnecting…",
   "remote.input": "Web page input",
+  "forward.local": "Direct local :{remotePort}",
+  "forward.active": "Connected via local 127.0.0.1:{localPort}",
+  "forward.remapped": "Forwarded remote :{remotePort} to 127.0.0.1:{localPort}",
+  "forward.switchToStream": "Use stream",
 } satisfies Record<SidebarBrowserKey, string>;
 
 declare module "@deepseek-ai/dsh-client-ui-slots" {

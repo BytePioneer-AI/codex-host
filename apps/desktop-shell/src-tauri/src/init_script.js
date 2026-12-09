@@ -8,6 +8,8 @@ function __codexhostDesktopShellInit(config) {
     loading,
     isWindows,
     isMacos,
+    supportsSidebarBrowser,
+    sidebarBrowserVersion,
     zoomLadder,
     initialZoomPercent,
     bootId,
@@ -351,6 +353,86 @@ function __codexhostDesktopShellInit(config) {
         };
       },
     });
+
+    if (supportsSidebarBrowser) {
+      const sidebarBrowserListeners = new Set();
+      const normalizeSidebarBounds = (bounds) => ({
+        x: Number(bounds?.x ?? 0),
+        y: Number(bounds?.y ?? 0),
+        width: Number(bounds?.width ?? 0),
+        height: Number(bounds?.height ?? 0),
+        visible: Boolean(bounds?.visible),
+        viewportWidth:
+          typeof bounds?.viewportWidth === "number" && Number.isFinite(bounds.viewportWidth)
+            ? bounds.viewportWidth
+            : window.innerWidth,
+        viewportHeight:
+          typeof bounds?.viewportHeight === "number" && Number.isFinite(bounds.viewportHeight)
+            ? bounds.viewportHeight
+            : window.innerHeight,
+      });
+
+      const dispatchSidebarBrowserEvent = (payload) => {
+        if (!payload || typeof payload !== "object" || typeof payload.tabId !== "string") return;
+        try {
+          window.dispatchEvent(
+            new CustomEvent("codexhost:sidebar-browser-state", { detail: payload }),
+          );
+        } catch {}
+        for (const listener of [...sidebarBrowserListeners]) {
+          try {
+            listener(payload);
+          } catch {}
+        }
+      };
+
+      window.__codexhostDispatchSidebarBrowserEvent = dispatchSidebarBrowserEvent;
+      window.__codexhostShell = Object.freeze({
+        sidebarBrowser: Object.freeze({
+          version:
+            typeof sidebarBrowserVersion === "number" && Number.isFinite(sidebarBrowserVersion)
+              ? sidebarBrowserVersion
+              : 1,
+          ensure: async (tabId, bounds, url) => {
+            await invoke("sidebar_browser_ensure", {
+              tabId: String(tabId ?? ""),
+              bounds: normalizeSidebarBounds(bounds),
+              url: typeof url === "string" && url.length > 0 ? url : null,
+            });
+          },
+          navigate: async (tabId, url) => {
+            await invoke("sidebar_browser_navigate", {
+              tabId: String(tabId ?? ""),
+              url: String(url ?? ""),
+            });
+          },
+          setBounds: async (tabId, bounds) => {
+            await invoke("sidebar_browser_set_bounds", {
+              tabId: String(tabId ?? ""),
+              bounds: normalizeSidebarBounds(bounds),
+            });
+          },
+          navAction: async (tabId, action) => {
+            await invoke("sidebar_browser_nav_action", {
+              tabId: String(tabId ?? ""),
+              action: String(action ?? ""),
+            });
+          },
+          close: async (tabId) => {
+            await invoke("sidebar_browser_close", {
+              tabId: String(tabId ?? ""),
+            });
+          },
+          subscribe: (listener) => {
+            if (typeof listener !== "function") return () => {};
+            sidebarBrowserListeners.add(listener);
+            return () => {
+              sidebarBrowserListeners.delete(listener);
+            };
+          },
+        }),
+      });
+    }
 
     // Absolute paths of folders dropped from the desktop, for a loopback Web
     // page only (its Host runs on this machine). The Host checks each path.

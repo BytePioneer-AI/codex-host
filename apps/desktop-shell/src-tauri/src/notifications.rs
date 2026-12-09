@@ -521,8 +521,8 @@ pub(crate) fn dispatch_notification_click(
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         crate::set_visible(&handle, true);
-        if let Some(window) = handle.get_webview_window(crate::MAIN) {
-            let _ = window.eval(click_dispatch_script(&payload));
+        if let Some(webview) = handle.get_webview(crate::MAIN) {
+            let _ = webview.eval(click_dispatch_script(&payload));
         }
     });
 }

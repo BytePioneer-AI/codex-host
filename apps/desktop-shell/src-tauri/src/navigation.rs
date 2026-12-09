@@ -225,6 +225,8 @@ pub(crate) fn initialization_script(initial_zoom_percent: u16, boot_id: &str) ->
         "loading": LOADING,
         "isWindows": cfg!(target_os = "windows"),
         "isMacos": cfg!(target_os = "macos"),
+        "supportsSidebarBrowser": crate::sidebar_webview::is_supported_platform(),
+        "sidebarBrowserVersion": crate::sidebar_webview::SIDEBAR_BROWSER_BRIDGE_VERSION,
         "zoomLadder": ZOOM_LADDER,
         "initialZoomPercent": initial_zoom_percent,
         "bootId": boot_id,
@@ -535,8 +537,12 @@ mod tests {
         assert!(
             script.contains("\"zoomLadder\":[50,67,75,80,90,100,110,125,150,175,200]")
                 && script.contains("\"initialZoomPercent\":125")
-                && script.contains("\"bootId\":\"boot-test-1\""),
-            "zoom ladder, initial zoom percent, and bootId must be injected from Rust"
+                && script.contains("\"bootId\":\"boot-test-1\"")
+                && script.contains("\"sidebarBrowserVersion\":1")
+                && script.contains("sidebar_browser_ensure")
+                && script.contains("sidebar_browser_set_bounds")
+                && script.contains("__codexhostDispatchSidebarBrowserEvent"),
+            "zoom ladder, initial zoom percent, bootId, and sidebarBrowser bridge must be injected from Rust"
         );
     }
 }

@@ -641,6 +641,8 @@ export const remotePeerCapabilitiesSchema = z.object({
   groupSharedMemoryMaxBytes: z.literal(1).optional(),
   /** GET/POST /api/peer/v1/update are available for authenticated remote self-update. */
   selfUpdate: z.literal(1).optional(),
+  /** WS /api/peer/v1/port-forward is available for controlled loopback TCP forwarding. */
+  portForward: z.literal(1).optional(),
 });
 export type RemotePeerCapabilities = z.infer<typeof remotePeerCapabilitiesSchema>;
 

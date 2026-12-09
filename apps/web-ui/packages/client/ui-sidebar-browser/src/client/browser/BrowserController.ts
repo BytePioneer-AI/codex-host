@@ -158,6 +158,15 @@ export class BrowserController implements HostObservable<BrowserControllerState>
       });
   }
 
+  /** Leave local port-forward iframe mode and fall back to server-side stream rendering. */
+  switchToStream(): void {
+    const fallback = this.page.frame.switchToStream;
+    if (fallback !== undefined)
+      this.command(() => {
+        fallback.call(this.page.frame);
+      });
+  }
+
   /**
    * Apply the optional embedding-sandbox control; unsupported providers remain unchanged.
    * @param enabled - whether to enforce the provider's embedding sandbox.
@@ -245,6 +254,8 @@ export interface BrowserInjected {
   reload(tabId: TabId): void;
   /** @param tabId - owning tab. @param enabled - provider's optional sandbox control. */
   setSandbox(tabId: TabId, enabled: boolean): void;
+  /** @param tabId - owning tab leaving native port-forward mode for stream rendering. */
+  switchToStream(tabId: TabId): void;
 }
 
 /**
@@ -323,6 +334,9 @@ export function createBrowserControllers(
     },
     setSandbox: (id, enabled) => {
       controller(id)?.setSandbox(enabled);
+    },
+    switchToStream: (id) => {
+      controller(id)?.switchToStream();
     },
   };
 }

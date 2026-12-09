@@ -575,9 +575,14 @@ export function piRpcProcessCommand(
       throw new PiRpcFaultError("unavailable", message(error));
     }
   }
-  const quote = (value: string): string =>
+  const quoteCommand = (value: string): string =>
     `"${value.replaceAll('"', '""').replaceAll("%", '"^%"')}"`;
-  const commandLine = [command, ...arguments_].map(quote).join(" ");
+  const quoteArgument = (value: string): string =>
+    `"${value
+      .replace(/(\\*)"/gu, '$1$1""')
+      .replace(/(\\*)%/gu, '$1$1"^%"')
+      .replace(/(\\+)$/u, "$1$1")}"`;
+  const commandLine = [quoteCommand(command), ...arguments_.map(quoteArgument)].join(" ");
   return {
     command: options.environment?.ComSpec ?? options.environment?.COMSPEC ?? "cmd.exe",
     arguments: ["/d", "/v:off", "/s", "/c", `"${commandLine}"`],

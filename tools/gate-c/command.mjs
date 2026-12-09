@@ -27,9 +27,18 @@ export function resolvePiCommand({ configuredCommand, env = process.env } = {}) 
   return { command: "pi", prefixArgs: [], source: "path" };
 }
 
+// On a `cmd /c` line `%%` is not an escape, so `%` is caret-escaped outside the
+// quotes. Arguments also get the backslashes in front of each quote doubled, as
+// their program splits them by CommandLineToArgvW rules.
+function quoteCmdCommand(value) {
+  return `"${value.replaceAll('"', '""').replaceAll("%", '"^%"')}"`;
+}
+
 function quoteCmdArgument(value) {
-  const escaped = value.replaceAll("%", "%%").replaceAll('"', '""');
-  return `"${escaped}"`;
+  return `"${value
+    .replace(/(\\*)"/gu, '$1$1""')
+    .replace(/(\\*)%/gu, '$1$1"^%"')
+    .replace(/(\\+)$/u, "$1$1")}"`;
 }
 
 export function buildPiInvocation({ configuredCommand, env, rpcArgs = [] } = {}) {
@@ -68,7 +77,9 @@ export function prepareSpawn(invocation, { platform = process.platform, env = pr
   }
 
   const commandInterpreter = env.ComSpec ?? env.COMSPEC ?? "cmd.exe";
-  const commandLine = [command, ...invocation.args].map(quoteCmdArgument).join(" ");
+  const commandLine = [quoteCmdCommand(command), ...invocation.args.map(quoteCmdArgument)].join(
+    " ",
+  );
   return {
     command: commandInterpreter,
     args: ["/d", "/v:off", "/s", "/c", `"${commandLine}"`],

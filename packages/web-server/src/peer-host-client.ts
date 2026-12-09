@@ -860,6 +860,7 @@ export class PeerHostClient {
           [c.GROUP_ROOMS_CAPABILITY]: "1",
           [c.AGENT_ROLES_CAPABILITY]: "1",
           [c.GROUP_TURN_NOTIFICATIONS_CAPABILITY]: "1",
+          [c.HARNESS_ACCOUNTS_CHANGED_CAPABILITY]: "1",
         });
         if (this.cursor) {
           query.set("epoch", this.cursor.epoch);

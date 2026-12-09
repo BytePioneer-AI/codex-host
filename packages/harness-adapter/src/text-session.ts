@@ -78,6 +78,8 @@ export type HarnessResult<T> = { ok: true; value: T } | { ok: false; error: Harn
 
 export interface InspectHarnessAccountInput {
   refresh?: boolean;
+  /** Adapters may refresh native credentials for telemetry; maintenance routes set this false. */
+  allowCredentialRefresh?: boolean;
 }
 
 export interface InspectHarnessInput {

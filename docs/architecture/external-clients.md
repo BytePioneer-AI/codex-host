@@ -89,10 +89,23 @@ Rarely needed: debugging only. Exports the full Thread to a JSON file and return
 
 所有格式只返回 `{threadId, harnessId, path, bytes, turns, complete}`，`text` 为键值行，不返回会话正文。`turns` 是数量；`complete=false` 表示会话仍在运行，文件是导出时的快照，而非原生历史完整性的保证。同一操作也提供给 HTTP `POST /v1/thread/export`（`threadId`、可选 `out`）和 MCP `thread_export(thread, out?)`；文件路径均位于接收请求的 Host，HTTP/MCP 的相对路径相对该 Host 的 cwd。不能跨远程 Host 导出；返回与其他非读取操作相同的错误。
 
+### Harness 账号与空闲会话回收
+
+两条维护路由只作用于接收请求的本机 Host，仅 CLI 与 HTTP 提供，MCP 没有对应工具；参数不是约定的 `harnessId` / 布尔值时返回 `INVALID_ARGUMENT`，带远程 `hostId` 时返回 `UNSUPPORTED`，未知的 Harness 被拒绝。
+
+| CLI                                                                       | HTTP                        | 权限范围   | 参数                               |
+| ------------------------------------------------------------------------- | --------------------------- | ---------- | ---------------------------------- |
+| `codexhost harness account list [<harness>] [--refresh [true\|false]]`    | `POST /v1/harness/accounts` | `read`     | 可选 `harnessId`、`refresh`        |
+| `codexhost harness recycle [<harness>] [--refresh-account [true\|false]]` | `POST /v1/harness/recycle`  | `dispatch` | 可选 `harnessId`、`refreshAccount` |
+
+`harness account list` 只读：返回每个支持账号遥测的外部 Harness 的 `inspectAccount()` 快照（`{harnessId, harnessName, account, accounts?}`），不改变、切换或登录任何账号，也不写回凭据（账号探测不刷新原生令牌）；官方 Codex 账号不在此列，仍走既有官方账号入口。省略 `--refresh`（或 `--refresh false`）复用 Host 按 Harness 缓存 15 秒的结果，缓存缺失或过期时重新读取原生账号状态，但不发通知。`--refresh`（或 `--refresh true`）绕过 Host 缓存、保存新快照，并通过 `codexhost/harness/accounts/changed` 通知已连接的 Desktop 与 Web 重新读取（这些补读同样不刷新原生凭据）；只有支持强制探测的 Adapter 会绕过自身冷却，其余按原生状态返回。
+
+`harness recycle` 立即关闭一个或全部外部 Harness 的空闲 Session（省略 `<harness>` 才作用于全部，显式传入的空标识被拒绝），忽略空闲释放的开关与超时，其余安全守卫照常生效：运行中、后台、待审批、关闭中和子代理 Session 保留并连同原因列入 `skipped`，未认领的预热草稿先于空闲 Session 丢弃。返回 `{released, skipped, prewarmsDiscarded, prewarmsSkipped, harnesses[]}`；每个 Harness 的 `status` 为 `recycled`（扫描已执行，无论是否有可回收对象）、`skipped` 或 `failed`（附 `reason`）。官方 `codex` 永不在此回收，固定报告 `skipped`（`unsupported`）。`--refresh-account` 在回收后对所涉 Harness 执行与 `harness account list --refresh` 相同的强制刷新，结果附在 `accounts[]`。`compact` 保留完整的 Session 列表（`released`、`skipped`、`prewarmsDiscarded`、`prewarmsSkipped`、`harnesses` 与 JSON 相同），仅把 `accounts[]` 条目精简为 `{harnessId, harnessName, account}`（`account` 为一行摘要）；`text` 才按 Harness 逐行汇总计数：预热已跳过的 Session 不重复计入 `skipped`，随后被空闲扫描释放的预热只计入 `released`。
+
 ## 登记与认证
 
 - `codexhost client add <name> [--scope read|dispatch]` 生成 `chc_` 开头的随机令牌并只输出一次；`client list` 列出名称、登记时间与权限范围；`client set <name> --scope read|dispatch` 修改权限范围，令牌不变，下一次请求生效；`client remove` 立即吊销。
-- 权限范围在执行前由外部监听的路由统一检查，HTTP 与 MCP 工具走同一处。`read` 只能使用 `host info`、`project list`、`harness list`、`harness inspect`、`thread read`、`thread file`、`thread wait`、`thread watches`、`thread list` 与事件（`/v1/events`、`/v1/events/poll`）；其余路由（`delegate start`、`thread send`、`answer`、`export`、`cancel`、`watch`、`unwatch`，以及以后新增的路由）需要 `dispatch`，`read` 客户端调用时返回 `FORBIDDEN`，不改变任何 Thread。
+- 权限范围在执行前由外部监听的路由统一检查，HTTP 与 MCP 工具走同一处。`read` 只能使用 `host info`、`project list`、`harness list`、`harness inspect`、`harness account list`、`thread read`、`thread file`、`thread wait`、`thread watches`、`thread list` 与事件（`/v1/events`、`/v1/events/poll`）；其余路由（`delegate start`、`thread send`、`answer`、`export`、`cancel`、`watch`、`unwatch`、`harness recycle`，以及以后新增的路由）需要 `dispatch`，`read` 客户端调用时返回 `FORBIDDEN`，不改变任何 Thread。
 - `client add` 默认 `dispatch`；权限范围出现之前登记的客户端与自动认证的 `local-cli` 都按 `dispatch` 处理。
 - 登记保存在 `<数据目录>/external-clients.json`（默认 `~/.codexhost`，仅当前用户可读写），只存加盐 SHA-256 摘要。CLI 直接编辑该文件，因此 Runtime 未运行时也能登记；Runtime 按文件修改时间重读，删除在下一次请求生效。
 - 名称只允许小写字母、数字和连字符，同时用作事件日志的目录名；`local-cli` 保留给自动认证的本机 CLI。

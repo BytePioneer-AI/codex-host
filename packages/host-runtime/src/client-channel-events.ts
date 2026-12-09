@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
-import type { ClientChannelCursor, ClientChannelEvent } from "@codexhost/shared-contracts";
+import type {
+  ClientChannelCursor,
+  ClientChannelEvent,
+  HarnessId,
+} from "@codexhost/shared-contracts";
 
 export type TurnNotificationClassification =
   | { readonly kind: "none" }
@@ -93,6 +97,13 @@ export class ClientChannelEvents {
       type: "harness-inspection-changed",
       cursor: { epoch: this.epoch, sequence: ++this.sequence },
       harnessId,
+    });
+  }
+  harnessAccountsChanged(harnessId?: HarnessId): void {
+    this.publish({
+      type: "harness-accounts-changed",
+      cursor: { epoch: this.epoch, sequence: ++this.sequence },
+      ...(harnessId !== undefined ? { harnessId } : {}),
     });
   }
   displaySettingsChanged(): void {

@@ -9,6 +9,7 @@ import type {
   HarnessResult,
   HarnessSession,
   HarnessSessionState,
+  InspectHarnessAccountInput,
   InspectHarnessInput,
   OpenSessionInput,
 } from "@codexhost/harness-adapter";
@@ -185,9 +186,12 @@ export class KimiAdapter implements HarnessAdapter {
     });
   }
 
-  async inspectAccount() {
+  async inspectAccount(input?: InspectHarnessAccountInput) {
     if (this.#closed) return null;
-    return fetchKimiAccount({ environment: { ...process.env, ...this.#options.environment } });
+    return fetchKimiAccount({
+      environment: { ...process.env, ...this.#options.environment },
+      allowCredentialRefresh: input?.allowCredentialRefresh !== false,
+    });
   }
 
   #createTransport(options: KimiAcpTransportOptions): KimiAcpTransportLike {

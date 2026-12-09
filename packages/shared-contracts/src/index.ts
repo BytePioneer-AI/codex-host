@@ -62,6 +62,21 @@ export {
   type LoadedSession,
 } from "./loaded-sessions.js";
 export {
+  SESSIONS_RECYCLE_METHOD,
+  sessionRecycleHarnessOutcomeSchema,
+  sessionRecycleSkippedThreadSchema,
+  sessionRecycleStatusSchema,
+  sessionRecycleThreadEntrySchema,
+  sessionsRecycleParamsSchema,
+  sessionsRecycleResultSchema,
+  type SessionRecycleHarnessOutcome,
+  type SessionRecycleSkippedThread,
+  type SessionRecycleStatus,
+  type SessionRecycleThreadEntry,
+  type SessionsRecycleParams,
+  type SessionsRecycleResult,
+} from "./session-recycle.js";
+export {
   THREAD_MANUAL_COMPACTION_STARTED_METHOD,
   threadManualCompactionStartedSchema,
   type ThreadManualCompactionStarted,
@@ -77,6 +92,8 @@ export {
   harnessAccountInspectResultSchema,
   harnessAccountListParamsSchema,
   harnessAccountListResultSchema,
+  HARNESS_ACCOUNTS_CHANGED_METHOD,
+  harnessAccountsChangedSchema,
 } from "./harness-accounts.js";
 export type {
   AccountBalanceSnapshot,
@@ -87,6 +104,7 @@ export type {
   HarnessAccountInspectResult,
   HarnessAccountListParams,
   HarnessAccountListResult,
+  HarnessAccountsChanged,
 } from "./harness-accounts.js";
 
 export {

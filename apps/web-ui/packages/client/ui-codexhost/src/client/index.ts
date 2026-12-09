@@ -18,6 +18,7 @@ import type { WorkspaceId } from "@deepseek-ai/dsh-api-workspace-controller/clie
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
 import {
   GROUPS_CHANGED_EVENT,
+  HARNESS_ACCOUNTS_CHANGED_METHOD,
   REMOTE_PEERS_CHANGED_EVENT,
   type AgentRole,
 } from "@codexhost/shared-contracts";
@@ -1437,6 +1438,8 @@ export function apply(ctx: ClientContext): void {
           inject: (): QuotaFloatingOrbFace => ({
             connection: scope.get("connection") as ConnectionHandle,
             openSection: (id) => scope.settingsNavigation.openSection(id),
+            subscribeHarnessAccountsChanged: (listener) =>
+              scope.remote.$on(HARNESS_ACCOUNTS_CHANGED_METHOD, listener),
           }),
         },
         QuotaFloatingOrb,

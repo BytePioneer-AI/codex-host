@@ -1,4 +1,8 @@
-import type { HarnessModelRef } from "@codexhost/shared-contracts";
+import type {
+  HarnessAccountInspectResult,
+  HarnessModelRef,
+  SessionsRecycleResult,
+} from "@codexhost/shared-contracts";
 
 import type { DelegationCliCommand } from "./delegation-cli-help.js";
 import { formatDelegationModel } from "./delegation-model-argument.js";
@@ -6,6 +10,7 @@ import {
   type DelegationStartResult,
   type DelegationThreadListResult,
   type DelegationThreadSnapshot,
+  type HarnessAccountCliListResult,
   type HarnessInspectResult,
   type ThreadAnswerResult,
   type ThreadCancelResult,
@@ -24,6 +29,29 @@ function targetLink(identifier: string, hostId?: string): string {
 }
 
 export type DelegationCliFormat = "json" | "compact" | "text";
+
+/** One readable Account line: unavailable, or the email (else label) with the plan. */
+export function accountSummary(account: HarnessAccountInspectResult["account"]): string {
+  if (!account) return "unavailable";
+  return [
+    account.email ?? account.label ?? "signed in",
+    account.plan ? `plan ${account.plan}` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function accountRow(inspection: HarnessAccountInspectResult): {
+  harnessId: string;
+  harnessName: string;
+  account: string;
+} {
+  return {
+    harnessId: inspection.harnessId,
+    harnessName: inspection.harnessName,
+    account: accountSummary(inspection.account),
+  };
+}
 
 function threadLink(threadId: string, hostId?: string): string {
   return hostId && hostId !== "local"
@@ -161,6 +189,14 @@ export function compactDelegationOutput(
       return body;
     case "harness inspect":
       return inspectOutput(body as HarnessInspectResult);
+    case "harness recycle": {
+      const result = body as SessionsRecycleResult;
+      return result.accounts ? { ...result, accounts: result.accounts.map(accountRow) } : result;
+    }
+    case "harness account list": {
+      const result = body as HarnessAccountCliListResult;
+      return { accounts: result.accounts.map(accountRow) };
+    }
     case "delegate start": {
       const result = body as DelegationStartResult;
       const effective = result.configuration?.effective;

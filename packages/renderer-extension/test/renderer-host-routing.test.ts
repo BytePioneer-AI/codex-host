@@ -1,5 +1,9 @@
 import { installRendererDraftPrewarmPolicyDirect } from "@codexhost/desktop-control";
-import { harnessIdSchema, hostThreadIdSchema } from "@codexhost/shared-contracts";
+import {
+  HARNESS_ACCOUNTS_CHANGED_METHOD,
+  harnessIdSchema,
+  hostThreadIdSchema,
+} from "@codexhost/shared-contracts";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import { installCurrentRendererAdapter } from "../src/versioned-renderer-adapter.js";
 
@@ -139,6 +143,58 @@ it.each(["local", remoteId])(
     }
   },
 );
+
+it("keeps an open Accounts page notified after the Host replaces its connection", async () => {
+  const { adapter, managers, local } = await setup("local");
+  try {
+    const connection = () => {
+      let notify: ((notification: unknown) => void) | undefined;
+      const remove = vi.fn();
+      const addNotificationCallback = vi.fn(
+        (methods: string | readonly string[], listener: (notification: unknown) => void) => {
+          if (methods !== HARNESS_ACCOUNTS_CHANGED_METHOD) return () => undefined;
+          notify = listener;
+          return remove;
+        },
+      );
+      return {
+        addNotificationCallback,
+        remove,
+        manager: { ...local, requestClient: { ...local.requestClient }, addNotificationCallback },
+        push() {
+          notify?.({ method: HARNESS_ACCOUNTS_CHANGED_METHOD, params: { harnessId: "pi" } });
+        },
+      };
+    };
+    const previous = connection();
+    const current = connection();
+    managers.set("local", previous.manager);
+    const listener = vi.fn();
+    const unsubscribe = adapter.modelControl?.subscribeHarnessAccounts?.(listener);
+    assert(unsubscribe);
+    previous.push();
+    expect(listener).toHaveBeenCalledWith({ harnessId: "pi" });
+
+    // Same Host ID, new manager: the next request resolves the replaced connection.
+    managers.set("local", current.manager);
+    expect(adapter.modelControl?.currentHostId?.()).toBe("local");
+    expect(previous.remove).toHaveBeenCalledOnce();
+    current.push();
+    expect(listener).toHaveBeenCalledTimes(2);
+    previous.push();
+    expect(listener).toHaveBeenCalledTimes(2);
+
+    unsubscribe();
+    expect(current.remove).toHaveBeenCalledOnce();
+
+    // The adapter owns the subscription: disposing it releases a listener the page left behind.
+    assert(adapter.modelControl?.subscribeHarnessAccounts?.(listener));
+    adapter.dispose();
+    expect(current.remove).toHaveBeenCalledTimes(2);
+  } finally {
+    adapter.dispose();
+  }
+});
 
 it("resolves each Composer independently when local and remote editors coexist", async () => {
   const { adapter, editors, fiber, managers } = await setup("local");

@@ -50,6 +50,7 @@ const READ_ROUTES = new Set([
   "/v1/project/list",
   "/v1/harness/list",
   "/v1/harness/inspect",
+  "/v1/harness/accounts",
   "/v1/thread/read",
   GROUP_CLI_LIST,
   GROUP_CLI_READ,

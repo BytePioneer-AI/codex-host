@@ -845,3 +845,43 @@ it("starts a peer Thread without a project and lets the peer allocate its direct
     !remoteSessionOperationSchema.safeParse({ ...start, cwd: "/Users/me/Documents" }).success,
   );
 });
+
+it("preserves a discovered peer Thread's projectless identity across Hubs", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "remote-discovery-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const workspaces = new Workspaces(new DataDir(dir), dir);
+  const hostId = "remote-peer:studio";
+  const thread = {
+    id: "scratch-thread",
+    cwd: "/docs/Codex/scratch",
+    workspaceKind: "projectless",
+    modelProvider: "external",
+    createdAt: 1,
+    updatedAt: 1,
+    status: { type: "idle" },
+  };
+  const host = {
+    hostId,
+    online: true,
+    epoch: "one",
+    projects: [{ id: "docs", name: "Docs", path: "/docs", threadIds: [] as string[] }],
+  };
+  const remote = new RemoteSessions(
+    new EventHub("discovery"),
+    async (op) => {
+      if (op.kind === "hosts") return [host];
+      if (op.kind === "list") return { data: [thread], nextCursor: null };
+      throw new Error(`unexpected operation ${op.kind}`);
+    },
+    workspaces,
+  );
+  t.after(() => remote.close());
+  await remote.refresh();
+  const sessionId = remoteSessionId(hostId, thread.id);
+  assert.ok(
+    workspaces
+      .list()
+      .find((w) => w.workspaceId === remoteWorkspaceId(hostId, null))
+      ?.sessionIds.includes(sessionId),
+  );
+});

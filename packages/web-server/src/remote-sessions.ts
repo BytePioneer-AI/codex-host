@@ -2092,7 +2092,12 @@ export class RemoteSessions {
         sessionId,
         ...entry.identity,
         cwd: entry.row.cwd,
-        projectId: this.workspaces?.remoteProjectId(sessionId),
+        projectId:
+          this.workspaces?.remoteProjectId(sessionId) !== undefined
+            ? this.workspaces.remoteProjectId(sessionId)
+            : entry.row.workspaceKind === "projectless" && !entry.row.projectId
+              ? null
+              : undefined,
       })),
       ...[...this.drafts.values()]
         .filter((d) => !d.canonicalId)

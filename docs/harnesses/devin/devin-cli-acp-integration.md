@@ -14,8 +14,10 @@ and permission requests. Devin-specific translation remains inside
 `@codexhost/adapter-devin`. For the explicit ACP authentication handshake, the
 plugin reads `CODEXHOST_DEVIN_API_KEY`, then `DEVIN_API_KEY`, or the
 `windsurf_api_key` field in Devin's `credentials.toml` under
-`${XDG_DATA_HOME:-~/.local/share}/devin`. It passes that key to the local Devin
-process without copying it to Host storage or implicitly opening browser login.
+`${XDG_DATA_HOME:-~/.local/share}/devin` (`%APPDATA%\devin` on Windows). It
+passes that key to the local Devin process without copying it to Host storage
+or implicitly opening browser login. The same key is also sent to Devin's own
+API server (`api_server_url`) for the read-only [account quota](#account-quota) query.
 
 `devin acp` (CLI `3000.10.31`) reports `protocolVersion: 1` with
 `agentCapabilities.loadSession: true`, image prompt support, and session
@@ -63,6 +65,47 @@ catalog (385 entries when tested) and the permission modes `accept-edits`,
   reflects the native `cognition.ai/isLocked` meta flag when present. Each page
   uses the transport request timeout, and Adapter close terminates in-flight
   probes, including initialization, before returning.
+
+## Account quota
+
+`inspectAccount()` and the `credits()` / `refreshCredits()` cache report the
+plan's daily and weekly quota without starting the CLI or a Turn. The adapter
+makes the same Connect RPC that Devin CLI uses for `/usage` and
+`devin auth status`:
+`POST {api_server_url}/exa.seat_management_pb.SeatManagementService/GetUserStatus`
+with Connect JSON (`Content-Type: application/json`,
+`Connect-Protocol-Version: 1`). The body is
+`{ metadata: { apiKey, ideName, ideVersion, extensionName, extensionVersion, locale } }`
+and identifies the client as `codexhost`. The server rejects metadata that
+omits these identity fields, and it also returns `400 invalid_argument` for an
+invalid key.
+
+- Only the stored `devin auth login` (`windsurf_api_key` with its
+  `api_server_url`) is used. When `CODEXHOST_DEVIN_API_KEY`, `DEVIN_API_KEY` or
+  the CLI's own `WINDSURF_API_KEY` is set, Sessions may bill another account,
+  so no quota is reported. `api_server_url` must be HTTPS without userinfo. Its
+  path is kept, redirects are refused, and the key is sent nowhere else.
+- `userStatus.planStatus.planInfo.billingStrategy` must be
+  `BILLING_STRATEGY_QUOTA`. Credits and ACU billing (legacy Windsurf credits,
+  Devin Enterprise) have no percentage here and report nothing.
+- `dailyQuotaRemainingPercent` / `weeklyQuotaRemainingPercent` (0–100) and
+  `dailyQuotaResetAtUnix` / `weeklyQuotaResetAtUnix` (int64 strings, Unix
+  seconds) become used percentages. Daily is the primary window, labeled
+  `Daily limit` (`日额度`) with `periodType: "unknown"` because the shared period enum has no
+  daily value. Weekly uses `periodType: "weekly"`. Windows flagged by
+  `hideDailyQuota` / `hideWeeklyQuota` (for example the Max plan's daily
+  window) are omitted, matching the CLI.
+- proto3 JSON omits zero, so an exhausted window arrives with only its reset
+  time. It is reported as 100% used. A window with neither field is absent.
+- `userStatus.email` and `planInfo.planName` provide the identity and plan.
+- HTTP 4xx other than 429 yields null. Network errors, timeouts, 429, 5xx and
+  malformed bodies keep the cached value. Background refreshes are coalesced
+  and rate limited to once per minute per login, and a changed or removed login
+  drops the previous value.
+
+Field names come from the `exa.codeium_common_pb` descriptors embedded in the
+Devin CLI 3000.16.16 binary. The live response was checked on Windows for a Pro
+quota plan.
 
 ## Thinking configuration
 
@@ -223,11 +266,9 @@ pseudonymize IDs consistently while retaining field names, types and ordering.
 
 - Desktop discovery, icons and installation links use the dynamic plugin
   catalog and shared route. There is no Devin-specific Host or Renderer branch.
-- Steering, speed selection, usage/account reporting,
+- Steering, speed selection, session/request usage reporting,
   native session deletion wiring and subagent transcript browsing are
-  not advertised. `devin auth status` exposes identity and plan but no valid
-  usage percentage, so no `inspectAccount()` credits are fabricated. Image
-  prompt input is outside the current Host text contract.
+  not advertised. Image prompt input is outside the current Host text contract.
 - Devin-specific extensions outside identity/tool metadata and the negotiated
   native history path (slash commands, embedded context payloads) are not surfaced.
 - Background `purpose: "availability"` inspection uses only initialization,

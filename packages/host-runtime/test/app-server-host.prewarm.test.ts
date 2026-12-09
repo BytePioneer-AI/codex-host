@@ -19,6 +19,7 @@ import {
   startExternalThread,
   startPiTurn,
   stopFixture,
+  turnEvent,
   writeRequest,
 } from "./app-server-host-fixture.js";
 
@@ -528,6 +529,66 @@ describe("external Thread prewarm lifecycle", () => {
       expect(abandonedExecute).not.toHaveBeenCalled();
       expect(startedThreads(f, abandoned)).toEqual([]);
       expect(await list(f, 62)).toEqual([claimed]);
+    } finally {
+      await stopFixture(f);
+    }
+  });
+
+  it("recycles an idle Session after a rejected close and keeps expanded diagnostics out of the RPC error", async () => {
+    const f = createFixture();
+    try {
+      const threadId = await startExternalThread(f, "codexhost/pi-native");
+      const session = firstSession(f);
+      const failure = new AggregateError(
+        [Object.assign(new Error("native close failure"), { kind: "processExited" })],
+        "close failed",
+        { cause: new Error("native cleanup pending") },
+      );
+      const close = vi
+        .spyOn(session, "close")
+        .mockRejectedValueOnce(failure)
+        .mockRejectedValueOnce(failure);
+      const open = vi.spyOn(f.adapter, "open");
+
+      expect(await recycle(f)).toMatchObject({
+        result: { released: [], skipped: [{ threadId, harnessId: "pi", reason: "closeFailed" }] },
+      });
+      writeRequest(f.desktopInput, {
+        id: 61,
+        method: "turn/start",
+        params: { threadId, input: [{ type: "text", text: "retry" }] },
+      });
+      const reply = await f.collector.waitFor((message) => message.id === 61);
+      expect(reply.error).toEqual({
+        code: -32075,
+        message:
+          "External Session shutdown could not be confirmed. Retry to confirm release after the current shutdown attempt settles. If the Session stays blocked, stop any residual Harness processes and restart the codexhost Host.",
+      });
+      expect(close).toHaveBeenCalledTimes(2);
+      expect(open).not.toHaveBeenCalled();
+      expect(f.diagnosticOutput.read()?.toString()).toContain(
+        "codexhost Host Runtime: close failed | cause: native cleanup pending | errors[0]: native close failure | kind=processExited",
+      );
+
+      expect(await recycle(f, {}, 62)).toMatchObject({
+        result: { released: [{ threadId, harnessId: "pi" }], skipped: [] },
+      });
+      expect(close).toHaveBeenCalledTimes(3);
+      expect(open).not.toHaveBeenCalled();
+
+      const restored = new FakeHarnessSession(
+        f.adapter.harnessId,
+        f.adapter.catalog,
+        undefined,
+        session.initialState.nativeRef,
+      );
+      open.mockResolvedValueOnce({ ok: true, value: restored });
+      const turnId = await startPiTurn(f, threadId, 63);
+      expect(open).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ kind: "resume", nativeRef: session.initialState.nativeRef }),
+      );
+      restored.succeedTurn();
+      await f.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
     } finally {
       await stopFixture(f);
     }

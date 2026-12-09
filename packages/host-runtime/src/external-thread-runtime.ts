@@ -590,6 +590,11 @@ export class ExternalThreadRuntime {
     return this.#lifecycle.run(threadId, async () => {
       // Idle release may already own the Session. New idle releases are excluded by busy().
       await this.idleRelease.waitForClose(threadId);
+      const thread = this.#threads.get(threadId);
+      const failure = thread && this.idleRelease.failure(thread);
+      if (thread && failure && !(await this.idleRelease.retryFailedRelease(thread))) {
+        throw new ExternalSessionReleaseError(undefined, failure);
+      }
       return operation();
     });
   }
@@ -886,11 +891,7 @@ export class ExternalThreadRuntime {
 
   async #locate(threadId: string): Promise<ExternalThreadLocation> {
     const loaded = this.#threads.get(threadId);
-    if (loaded && !this.idleRelease.retireConfirmedRelease(loaded)) {
-      const failure = this.idleRelease.failure(loaded);
-      if (failure) return { kind: "error", error: { code: -32075, message: failure } };
-      return { kind: "external", record: loaded.record, thread: loaded };
-    }
+    if (loaded) return { kind: "external", record: loaded.record, thread: loaded };
     let record: StoredThreadRecordV1 | null;
     try {
       record = await this.#repository.find(threadId);
@@ -1339,8 +1340,6 @@ export class ExternalThreadRuntime {
         message: "External Session changed during recovery; retry the request",
       };
     }
-    const failure = this.idleRelease.failure(thread);
-    if (failure) return { code: -32075, message: failure };
     if (thread.sessionUnavailable && this.#idleForRestore(thread)) {
       const revived = await this.#reviveIdleSession(thread, options);
       if (revived) return revived;

@@ -1,0 +1,219 @@
+import { sanitizeDiagnosticTail } from "@codexhost/harness-adapter";
+
+const MAX_DEPTH = 5;
+const MAX_LINE_LENGTH = 4_096;
+const MAX_FIELD_LENGTH = 400;
+const MAX_BUFFER_BYTES = 64 * 1024;
+const DETAIL_KEYS = [
+  "phase",
+  "stage",
+  "kind",
+  "code",
+  "exitCode",
+  "signal",
+  "killed",
+  "stderr",
+  "diagnostic",
+];
+const CREDENTIAL_KIND = String.raw`(?:api[-_]?key|(?:(?:access|auth|refresh)[-_]?)?token|password|secret|authorization|auth|credentials?)`;
+const CREDENTIAL_NAME = String.raw`(?:[\w-]*[-_])?${CREDENTIAL_KIND}`;
+const CREDENTIAL_VALUE = String.raw`(?:Bearer\s+)?(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)`;
+// Try the unbounded name and scheme patterns only at the start of a token.
+const FLAG_ARGUMENT = String.raw`(?=[\w-]*--)[\w-]*[-_]${CREDENTIAL_KIND}(?:=|\s+)`;
+const CREDENTIAL_ARGUMENT = String.raw`((?<![\w-])(?:${FLAG_ARGUMENT}|${CREDENTIAL_NAME}\s*[:=]\s*)|["']${CREDENTIAL_NAME}["']\s*:\s*)${CREDENTIAL_VALUE}`;
+const SENSITIVE_ARGUMENT = new RegExp(CREDENTIAL_ARGUMENT, "giu");
+// Consume punctuation before the first possible scheme while keeping credential assignments first.
+const URL_SCHEME = String.raw`(?<![a-z\d+.-])(?:[+\d.-]|(?<=\w)[a-z])*(\b(?!${CREDENTIAL_NAME}:)[a-z][a-z\d+.-]*://)`;
+const DIAGNOSTIC_TOKEN = new RegExp(`${CREDENTIAL_ARGUMENT}|${URL_SCHEME}`, "giu");
+const URL_QUOTES = new Set(["'", '"', "`"]);
+const URL_HOST_START = /[^/?#@\s<>'"`(),;:]/u;
+const QUOTE_END_FOLLOWERS = new Set([",", ";", ")", "]", "}"]);
+
+function redactUrlParameters(parameters: string): string {
+  return parameters.replace(/(^[?#]|&)([^&]*)/gu, (_, separator: string, parameter: string) => {
+    const name = /^[\w.-]+=/u.exec(parameter)?.[0] ?? "";
+    return `${separator}${name}[redacted]`;
+  });
+}
+
+function redactPlainText(text: string): string {
+  return sanitizeDiagnosticTail(text.replace(SENSITIVE_ARGUMENT, "$1[redacted]"));
+}
+
+function redactUrl(url: string, redactAuthority = false): string {
+  return url.replace(
+    /^([a-z][a-z\d+.-]*:\/\/)([^/?#]*)([^?#]*)(\?[^#]*)?(#.*)?$/iu,
+    (_, scheme: string, authority: string, path: string, query = "", fragment = "") => {
+      const host = redactAuthority
+        ? "[redacted]"
+        : redactPlainText(authority.slice(authority.lastIndexOf("@") + 1));
+      return (
+        scheme +
+        host +
+        redactPlainText(path) +
+        redactUrlParameters(query) +
+        redactUrlParameters(fragment)
+      );
+    },
+  );
+}
+
+interface WrappedUrlScan {
+  readonly end: number;
+  readonly redactAuthority: boolean;
+}
+
+function findWrappedUserinfoEnd(
+  text: string,
+  authorityStart: number,
+  closingQuote: string,
+): WrappedUrlScan {
+  let atEnd = -1;
+  let firstQuote = -1;
+  let colonSeen = false;
+  let hasNonPortColon = false;
+  const isBracketedHost = text[authorityStart] === "[";
+  for (let i = authorityStart; i < text.length; i += 1) {
+    const ch = text[i]!;
+    if (/\s/u.test(ch) || ch === "/" || ch === "?" || ch === "#" || ch === "<" || ch === ">") {
+      break;
+    }
+    if (ch === closingQuote) {
+      const next = text[i + 1];
+      if (next === undefined) break;
+      const isColonObjectOrQuote = next === ":" && /[\s'"`{[]/u.test(text[i + 2] ?? "");
+      if (atEnd !== -1 && (QUOTE_END_FOLLOWERS.has(next) || isColonObjectOrQuote)) {
+        break;
+      }
+      if (firstQuote === -1) firstQuote = i;
+    } else if (ch === "@" && i + 1 < text.length && URL_HOST_START.test(text[i + 1]!)) {
+      atEnd = i + 1;
+    } else if (firstQuote === -1 && !isBracketedHost) {
+      if (ch === ":") {
+        colonSeen = true;
+      } else if (colonSeen && (ch < "0" || ch > "9")) {
+        hasNonPortColon = true;
+      }
+    }
+  }
+  if (atEnd === -1) return { end: authorityStart, redactAuthority: hasNonPortColon };
+  if (firstQuote !== -1) {
+    SENSITIVE_ARGUMENT.lastIndex = 0;
+    const match = SENSITIVE_ARGUMENT.exec(text.slice(firstQuote, atEnd));
+    if (match) {
+      const limit = firstQuote + match.index;
+      const boundary = text.lastIndexOf("@", limit - 1);
+      if (
+        boundary >= authorityStart &&
+        boundary + 1 < limit &&
+        URL_HOST_START.test(text[boundary + 1]!)
+      ) {
+        return { end: boundary + 1, redactAuthority: false };
+      }
+      return { end: authorityStart, redactAuthority: hasNonPortColon };
+    }
+  }
+  return { end: atEnd, redactAuthority: false };
+}
+
+function scanUrlEnd(text: string, start: number, authorityStart: number): WrappedUrlScan {
+  const closingQuote = start > 0 && URL_QUOTES.has(text[start - 1]!) ? text[start - 1] : undefined;
+  const userinfo = closingQuote
+    ? findWrappedUserinfoEnd(text, authorityStart, closingQuote)
+    : { end: authorityStart, redactAuthority: false };
+  let end = userinfo.end;
+  while (end < text.length) {
+    const ch = text[end]!;
+    if (/\s/u.test(ch) || ch === "<" || ch === ">" || ch === closingQuote) break;
+    end += 1;
+  }
+  return { end, redactAuthority: userinfo.redactAuthority };
+}
+
+function redactDiagnostic(text: string): string {
+  let redacted = "";
+  let offset = 0;
+  DIAGNOSTIC_TOKEN.lastIndex = 0;
+  for (
+    let match = DIAGNOSTIC_TOKEN.exec(text);
+    match !== null;
+    match = DIAGNOSTIC_TOKEN.exec(text)
+  ) {
+    const start = match.index;
+    const [matched, argument, urlScheme] = match;
+    if (urlScheme) {
+      const authorityStart = start + matched.length;
+      const urlStart = authorityStart - urlScheme.length;
+      const { end, redactAuthority } = scanUrlEnd(text, urlStart, authorityStart);
+      redacted += sanitizeDiagnosticTail(text.slice(offset, urlStart));
+      redacted += redactUrl(text.slice(urlStart, end), redactAuthority);
+      offset = end;
+      DIAGNOSTIC_TOKEN.lastIndex = end;
+    } else {
+      redacted += sanitizeDiagnosticTail(text.slice(offset, start));
+      redacted += `${argument}[redacted]`;
+      offset = start + matched.length;
+    }
+  }
+  return redacted + sanitizeDiagnosticTail(text.slice(offset));
+}
+
+function diagnosticValue(value: unknown): string {
+  const isBuffer = Buffer.isBuffer(value);
+  if (isBuffer && value.length > MAX_BUFFER_BYTES) return "[diagnostic buffer exceeds 64 KiB]";
+  const raw = isBuffer ? value.toString("utf8") : value;
+  if (typeof raw !== "string") {
+    return typeof raw === "number" || typeof raw === "boolean" ? String(raw) : "";
+  }
+  const redacted = redactDiagnostic(
+    raw.replace(/\x1B\[[0-?]*[ -/]*[@-~]/gu, "").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " "),
+  );
+  const normalized = redacted.replace(/\s+/gu, " ").trim();
+  const text = isBuffer ? normalized.slice(-MAX_LINE_LENGTH).trimStart() : normalized;
+  return text.length <= MAX_FIELD_LENGTH ? text : `${text.slice(0, MAX_FIELD_LENGTH - 1)}…`;
+}
+
+export function formatHostDiagnostic(error: unknown, context?: string): string {
+  const seen = new WeakSet<object>();
+  const prefix = context ? `${diagnosticValue(context)}: ` : "";
+  let line = "";
+  const append = (part: string): void => {
+    const text = line ? ` | ${part}` : part;
+    const remaining = MAX_LINE_LENGTH - line.length;
+    if (remaining > 0) line += text.length <= remaining ? text : `${text.slice(0, remaining - 1)}…`;
+  };
+
+  const visit = (value: unknown, label: string, depth: number): void => {
+    if (line.length >= MAX_LINE_LENGTH) return;
+    if (depth > MAX_DEPTH) return append(`${label}[depth limit]`);
+    if (typeof value !== "object" || value === null) {
+      append(
+        `${label}${diagnosticValue(value) || (typeof value === "string" ? "[empty]" : typeof value)}`,
+      );
+      return;
+    }
+    if (seen.has(value)) return append(`${label}[already reported]`);
+    seen.add(value);
+    try {
+      const details = value as Record<string, unknown>;
+      append(
+        `${label}${diagnosticValue(details.message) || diagnosticValue(details.name) || "[error object]"}`,
+      );
+      for (const key of DETAIL_KEYS) {
+        const detail = diagnosticValue(details[key]);
+        if (detail) append(`${key}=${detail}`);
+      }
+      if (details.cause !== undefined) visit(details.cause, "cause: ", depth + 1);
+      if (value instanceof AggregateError && Array.isArray(details.errors)) {
+        for (let i = 0; i < details.errors.length && line.length < MAX_LINE_LENGTH; i++) {
+          visit(details.errors[i], `errors[${i}]: `, depth + 1);
+        }
+      }
+    } catch {
+      append(`${label}[could not read error details]`);
+    }
+  };
+
+  visit(error, prefix, 0);
+  return line;
+}

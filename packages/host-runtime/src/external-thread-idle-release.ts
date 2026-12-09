@@ -11,13 +11,15 @@ import type { DesktopRequestQueue } from "./desktop-request-queue.js";
 const CHECK_INTERVAL_MS = 60_000;
 const CLOSE_TIMEOUT_MS = 60_000;
 const CLOSE_FAILURE =
-  "External Session shutdown could not be confirmed. Retry after shutdown completes. If the Session stays blocked, stop any residual Harness processes and restart the codexhost Host.";
+  "External Session shutdown could not be confirmed. Retry to confirm release after the current shutdown attempt settles. If the Session stays blocked, stop any residual Harness processes and restart the codexhost Host.";
 
 interface Activity {
   lastActivity: number;
   outputFailed: boolean;
   closeFailed: boolean;
   closeConfirmed: boolean;
+  // Retained through output drain and cleanup, even after the native close settles.
+  closingSession: Promise<void> | undefined;
 }
 
 /** Why a Thread is not idle, in `list()` precedence order. */
@@ -37,7 +39,7 @@ export interface ReleaseIdleResult {
 export class ExternalThreadIdleRelease {
   readonly #activity = new WeakMap<ExternalThread, Activity>();
   readonly #operations = new Map<string, number>();
-  readonly #closing = new Map<string, Promise<void>>();
+  readonly #closing = new Map<string, Promise<boolean>>();
   readonly #pending = new Set<Promise<unknown>>();
   readonly #scheduled = new Set<string>();
   /** Nothing is released until the Host applies the saved or default preference. */
@@ -80,6 +82,7 @@ export class ExternalThreadIdleRelease {
         outputFailed: false,
         closeFailed: false,
         closeConfirmed: false,
+        closingSession: undefined,
       });
   }
 
@@ -105,7 +108,7 @@ export class ExternalThreadIdleRelease {
   }
 
   /** Called from the Thread's serialized lifecycle after waiting for the bounded close. */
-  retireConfirmedRelease(thread: ExternalThread): boolean {
+  #retireConfirmedRelease(thread: ExternalThread): boolean {
     const state = this.#activity.get(thread);
     if (
       !state?.closeFailed ||
@@ -117,6 +120,22 @@ export class ExternalThreadIdleRelease {
     }
     this.options.remove(thread.id);
     return true;
+  }
+
+  async retryFailedRelease(thread: ExternalThread): Promise<boolean> {
+    const state = this.#activity.get(thread);
+    if (this.#stopped || !state?.closeFailed || this.options.get(thread.id) !== thread)
+      return false;
+    // The bounded wait can end before the native close, output drain, or cleanup settles.
+    if (state.closingSession || this.#closing.has(thread.id)) return false;
+    if (state.closeConfirmed) return this.#retireConfirmedRelease(thread);
+    return this.#startClose(thread, state);
+  }
+
+  async closeForShutdown(thread: ExternalThread): Promise<void> {
+    const state = this.#activity.get(thread);
+    if (state?.closingSession) return state.closingSession;
+    if (!state?.closeConfirmed) await thread.session.close();
   }
 
   #hasPersistedIdentity(thread: ExternalThread, state: Activity): boolean {
@@ -254,7 +273,7 @@ export class ExternalThreadIdleRelease {
   /**
    * Safety gate for timeout expiration, per-Harness LRU soft-cap eviction, and explicit release.
    * Explicit `enabled: false` disables automatic release only: `requireEnabled: false` drops that
-   * single preference check and keeps every other gate.
+   * preference check. Failed closes are handled separately by explicit release.
    */
   #canEvictWhenIdle(
     thread: ExternalThread,
@@ -266,7 +285,7 @@ export class ExternalThreadIdleRelease {
 
   /**
    * The `list()` reason a Thread cannot release its Native Session now; `undefined` when it can.
-   * `requireEnabled: false` is the explicit-release view, which drops only the `disabled` reason.
+   * Explicit release can also finish an earlier failed close once its attempt has settled.
    */
   #releaseSkipReason(
     thread: ExternalThread,
@@ -279,6 +298,18 @@ export class ExternalThreadIdleRelease {
     // A Thread another instance replaced is no longer this instance's to release.
     if (this.options.get(thread.id) !== thread) return "operation";
     const blocker = this.#releaseBlocker(thread, state);
+    if (
+      !requireEnabled &&
+      blocker === "closeFailed" &&
+      !state.closingSession &&
+      !this.#closing.has(thread.id) &&
+      !this.#operations.has(thread.id) &&
+      !thread.running &&
+      !thread.activeTurnId &&
+      !thread.admittingTurnId
+    ) {
+      return undefined;
+    }
     switch (blocker) {
       case undefined:
         return undefined;
@@ -364,13 +395,8 @@ export class ExternalThreadIdleRelease {
             if (await thread.session.readBackgroundWork()) return;
             if (!this.#eligible(thread)) return;
           }
-          const closing = this.#close(thread);
-          this.#closing.set(thread.id, closing);
-          try {
-            await closing;
-          } finally {
-            this.#closing.delete(thread.id);
-          }
+          const state = this.#activity.get(thread);
+          if (state) await this.#startClose(thread, state);
         })
         .catch(this.options.diagnose)
         .finally(() => this.#scheduled.delete(thread.id));
@@ -382,7 +408,7 @@ export class ExternalThreadIdleRelease {
   /**
    * Explicit release of every idle Thread, optionally for one Harness. It ignores the `enabled`
    * preference and the timeout, and keeps every other gate plus the per-Thread request queue, so a
-   * working Session is reported in `skipped` with its live `list()` reason instead of being closed.
+   * working Session is reported in `skipped`. A failed close can be confirmed again here.
    */
   async releaseIdle(options?: { readonly harnessId?: string }): Promise<ReleaseIdleResult> {
     const released: ReleaseIdleResult["released"] = [];
@@ -415,7 +441,9 @@ export class ExternalThreadIdleRelease {
           // Requests and state may have changed while this candidate was queued.
           const reason = this.#releaseSkipReason(thread, false);
           if (reason) return skip(reason);
-          if (thread.session.readBackgroundWork) {
+          const state = this.#activity.get(thread);
+          if (!state) return skip("timeout");
+          if (!state.closeFailed && thread.session.readBackgroundWork) {
             let background: boolean;
             try {
               background = await thread.session.readBackgroundWork();
@@ -428,16 +456,10 @@ export class ExternalThreadIdleRelease {
             const changed = this.#releaseSkipReason(thread, false);
             if (changed) return skip(changed);
           }
-          const closing = this.#close(thread);
-          this.#closing.set(thread.id, closing);
-          try {
-            await closing;
-          } finally {
-            this.#closing.delete(thread.id);
-          }
-          // `#close` reports its own failure; the Thread leaves the registry only once closed.
-          if (this.#activity.get(thread)?.closeFailed || this.options.get(thread.id) === thread)
-            return skip("closeFailed");
+          const didRelease = state.closeFailed
+            ? await this.retryFailedRelease(thread)
+            : await this.#startClose(thread, state);
+          if (!didRelease) return skip("closeFailed");
           released.push({ threadId: thread.id, harnessId: thread.harnessId });
         })
         .catch((error: unknown) => {
@@ -457,17 +479,34 @@ export class ExternalThreadIdleRelease {
     return { released, skipped };
   }
 
-  async #close(thread: ExternalThread): Promise<void> {
-    const state = this.#activity.get(thread);
-    if (!state) return;
+  #startClose(thread: ExternalThread, state: Activity): Promise<boolean> {
+    const closing = this.#close(thread, state).finally(() => {
+      this.#closing.delete(thread.id);
+      this.#pending.delete(closing);
+    });
+    this.#closing.set(thread.id, closing);
+    this.#pending.add(closing);
+    return closing;
+  }
+
+  async #close(thread: ExternalThread, state: Activity): Promise<boolean> {
     let timeout: NodeJS.Timeout | undefined;
     // Late completion records proof without changing which instance owns the Thread.
-    const closed = Promise.resolve().then(async () => {
-      await thread.session.close();
-      await thread.outputTask;
-      await this.options.onClosed?.(thread);
-      state.closeConfirmed = true;
-    });
+    const closingSession = Promise.resolve().then(() => thread.session.close());
+    state.closingSession = closingSession;
+    const closed = closingSession
+      .then(async () => {
+        await thread.outputTask;
+        await this.options.onClosed?.(thread);
+        state.closeConfirmed = true;
+      })
+      .catch((error: unknown) => {
+        state.closeFailed = true;
+        this.options.diagnose(error);
+      })
+      .finally(() => {
+        state.closingSession = undefined;
+      });
     try {
       await Promise.race([
         closed,
@@ -479,14 +518,17 @@ export class ExternalThreadIdleRelease {
           timeout.unref();
         }),
       ]);
+      if (!state.closeConfirmed) return false;
       if (!this.#hasPersistedIdentity(thread, state)) {
         throw new Error("Session release could not confirm persisted history and identity");
       }
       if (this.options.get(thread.id) !== thread) throw new Error("Session changed during release");
       this.options.remove(thread.id);
+      return true;
     } catch (error) {
       state.closeFailed = true;
       this.options.diagnose(error);
+      return false;
     } finally {
       if (timeout) clearTimeout(timeout);
     }

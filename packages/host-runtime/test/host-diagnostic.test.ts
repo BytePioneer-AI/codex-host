@@ -307,11 +307,11 @@ describe("Host diagnostic formatting", () => {
     ],
     [
       'https://example.invalid/a;token="secret with space"/path?email=private-value#trace=private-trace',
-      "https://example.invalid/a;token=[redacted]?email=[redacted]#trace=[redacted]",
+      "https://example.invalid/a;token=[redacted]/path?email=[redacted]#trace=[redacted]",
     ],
     [
       'https://example.invalid/a;token="secret with space"&field=x?email=private-value#trace=private-trace',
-      "https://example.invalid/a;token=[redacted]?email=[redacted]#trace=[redacted]",
+      "https://example.invalid/a;token=[redacted]&field=x?email=[redacted]#trace=[redacted]",
     ],
     [
       'https://example.invalid/a;token="secret"?mode=fast,password="query secret"#trace=private-trace',

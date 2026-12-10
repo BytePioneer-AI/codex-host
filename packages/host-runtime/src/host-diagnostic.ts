@@ -37,6 +37,11 @@ const URL_ADJACENT_SCHEME = /(?:Bearer|Basic|Token)\s+/iuy;
 const URL_QUOTES = new Set(["'", '"', "`"]);
 const URL_HOST_START = /[^/?#@\s<>'"`(),;:]/u;
 const QUOTE_END_FOLLOWERS = new Set([",", ";", ")", "]", "}"]);
+// Ends a value the scan hid so the plain-text passes keep the URL text that follows it. Sanitized
+// text cannot contain a tab, and it is removed before the URL leaves the scan.
+const HIDDEN_VALUE = "[redacted]\t";
+// Locates the next URL scheme after a hidden quoted value.
+const URL_NEXT_SCHEME = new RegExp(URL_SCHEME, "gu");
 
 function redactUrlParameters(parameters: string): string {
   return parameters.replace(/(^[?#]|&)([^&]*)/gu, (_, separator: string, parameter: string) => {
@@ -187,24 +192,38 @@ function redactDiagnosticUrl(
     // Keep the diagnostic boundary unless the URL continues into parameters or past the field.
     if (adjacentStart === -1 && (pathField || parameterField)) adjacentStart = i;
     // A `;`/`,` field inside the parameters ends the URL unless its quoted value is followed by
-    // more of the URL. Assignments and unquoted scheme values that span whitespace always end it.
+    // more of the URL. Values without a complete quoted span that start past the whitespace
+    // boundary always end it.
     if (
       (parameterField && quotedEnd === undefined) ||
-      valueStart > end ||
+      (valueStart > end && quotedEnd === undefined) ||
       (hasScheme && quotedEnd === undefined)
     ) {
       if (adjacentStart === -1) adjacentStart = i;
       break;
     }
-    if (quotedEnd !== undefined && (pathField || parameterField || spansWhitespace)) {
-      // Hide URL punctuation inside the quoted value before parsing URL components.
-      url += text.slice(offset, valueStart) + "[redacted]";
+    if (quotedEnd !== undefined) {
+      // Hide the quoted value before parsing URL components, so its punctuation cannot split
+      // parameters and the text after its closing quote stays part of the URL.
+      url += text.slice(offset, valueStart) + HIDDEN_VALUE;
       offset = quotedEnd;
       i = quotedEnd - 1;
       const resumes = continuesAfterQuote(text, quotedEnd);
       // The same URL resumes after the value unless a terminator closes it.
       if (parameterField && !resumes) break;
       if (spansWhitespace && resumes) end = scanUrlEnd(text, quotedEnd, closingQuote);
+      // Another URL that follows the value in the path is a token of its own. A scheme inside
+      // this URL's query or fragment stays part of it so that its value remains hidden.
+      URL_NEXT_SCHEME.lastIndex = quotedEnd;
+      const nextScheme = URL_NEXT_SCHEME.exec(text);
+      if (
+        !inParameters &&
+        nextScheme &&
+        nextScheme.index < end &&
+        !/[?#]/u.test(text.slice(quotedEnd, nextScheme.index))
+      ) {
+        end = nextScheme.index;
+      }
       if (parameterField) adjacentStart = -1;
     }
   }
@@ -223,7 +242,7 @@ function redactDiagnosticUrl(
     url: redactUrl(
       url + text.slice(offset, end),
       Boolean(closingQuote && userinfo.redactAuthority),
-    ),
+    ).replaceAll("\t", ""),
     end,
   };
 }

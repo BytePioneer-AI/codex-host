@@ -209,9 +209,16 @@ export class WebAssets {
       const packed = existsSync(pluginsJsonPath)
         ? (JSON.parse(readFileSync(pluginsJsonPath, "utf8")) as PackedPlugin[])
         : [];
+      const unifiedBuiltins = existsSync(join(this.distRoot, "asset-integrity.json"));
+      const hasExternalPlugins = (options.externalPlugins?.length ?? 0) > 0;
       const wanted = new Set(options.plugins);
       const records = packed
-        .filter((plugin) => wanted.size === 0 || wanted.has(plugin.id))
+        .filter((plugin) => {
+          if (unifiedBuiltins) {
+            return hasExternalPlugins && plugin.id === "@deepseek-ai/dsh-client-modules";
+          }
+          return wanted.size === 0 || wanted.has(plugin.id);
+        })
         .map((plugin) => {
           const dir = join(this.distRoot, "plugins", plugin.dir);
           const clientPath = join(dir, "client.js");
@@ -239,8 +246,13 @@ export class WebAssets {
       options.plugins,
       EXTERNAL_CLIENT_PLATFORM_MODULES,
     );
+    const unifiedBuiltins = existsSync(join(this.distRoot, "asset-integrity.json"));
+    const hasExternalPlugins = (options.externalPlugins?.length ?? 0) > 0;
     const records: PluginRecord[] = [];
     for (const id of options.plugins) {
+      if (unifiedBuiltins) {
+        if (!hasExternalPlugins || id !== "@deepseek-ai/dsh-client-modules") continue;
+      }
       const dir = packages.get(id);
       if (dir === undefined) throw new Error(`web-assets: unknown client package ${id}`);
       const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as {

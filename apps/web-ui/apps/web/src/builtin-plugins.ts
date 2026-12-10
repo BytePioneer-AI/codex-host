@@ -31,6 +31,7 @@ import * as uiLayout from "@deepseek-ai/dsh-client-ui-layout/client";
 import * as uiSession from "@deepseek-ai/dsh-client-ui-session/client";
 import * as clientResources from "@deepseek-ai/dsh-client-resources/client";
 import * as uiSidebar from "@deepseek-ai/dsh-client-ui-sidebar/client";
+import * as uiSidebarRight from "@deepseek-ai/dsh-client-ui-sidebar-right/client";
 import * as uiWorkspace from "@deepseek-ai/dsh-client-ui-workspace/client";
 import * as uiBrandOfficial from "@deepseek-ai/dsh-client-ui-brand-official/client";
 import * as uiConversation from "@deepseek-ai/dsh-client-ui-conversation/client";
@@ -63,6 +64,7 @@ export const BUILTIN_PLUGINS: BuiltinPluginRoster = {
     { id: "@deepseek-ai/dsh-client-ui-session", module: uiSession },
     { id: "@deepseek-ai/dsh-client-resources", module: clientResources },
     { id: "@deepseek-ai/dsh-client-ui-sidebar", module: uiSidebar },
+    { id: "@deepseek-ai/dsh-client-ui-sidebar-right", module: uiSidebarRight },
     { id: "@deepseek-ai/dsh-client-ui-workspace", module: uiWorkspace },
     { id: "@deepseek-ai/dsh-client-ui-brand-official", module: uiBrandOfficial },
     { id: "@deepseek-ai/dsh-client-ui-conversation", module: uiConversation },
@@ -89,10 +91,6 @@ export const BUILTIN_PLUGINS: BuiltinPluginRoster = {
     {
       id: "@deepseek-ai/dsh-client-ui-directory-picker-browse",
       load: () => import("@deepseek-ai/dsh-client-ui-directory-picker-browse/client"),
-    },
-    {
-      id: "@deepseek-ai/dsh-client-ui-sidebar-right",
-      load: () => import("@deepseek-ai/dsh-client-ui-sidebar-right/client"),
     },
     {
       id: "@deepseek-ai/dsh-client-ui-subagent",

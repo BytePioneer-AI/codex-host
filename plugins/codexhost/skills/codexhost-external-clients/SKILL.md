@@ -17,7 +17,7 @@ Requires Codex Desktop or `codexhost web` with external listening enabled.
 
 ```bash
 codexhost client add my-bot                 # prints chc_... once; default dispatch
-codexhost client add my-bot --scope read
+codexhost client set my-bot --scope read
 codexhost client set my-bot --scope dispatch
 codexhost client list
 codexhost client remove my-bot
@@ -93,7 +93,7 @@ Long-poll:
 curl -X POST http://127.0.0.1:4398/v1/events/poll \
   -H "Authorization: Bearer chc_your_token_here" \
   -H "Content-Type: application/json" \
-  -d '{"after": "<cursor>"}'
+  -d '{"after": <cursor>, "timeoutMs": 60000}'
 ```
 
 CLI:

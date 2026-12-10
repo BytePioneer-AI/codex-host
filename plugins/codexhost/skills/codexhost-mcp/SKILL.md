@@ -18,7 +18,8 @@ HTTP/MCP always require an explicit Bearer client token. Same-user CLI auto-cred
 ```bash
 codexhost client add claude-desktop          # prints chc_... once; default scope dispatch
 codexhost client list
-codexhost client set claude-desktop --scope read|dispatch
+codexhost client set claude-desktop --scope read
+codexhost client set claude-desktop --scope dispatch
 codexhost client remove claude-desktop
 ```
 
@@ -59,7 +60,9 @@ Cloud Custom Connectors cannot reach `127.0.0.1`. Put this in local `claude_desk
 
 ### This plugin's `.mcp.json`
 
-The CodexHost plugin ships the same `mcp-remote` shape. Replace `REPLACE_WITH_CODEXHOST_CLIENT_TOKEN` in `plugins/codexhost/.mcp.json` (or override `CODEXHOST_AUTH` in the client) after `codexhost client add`.
+The CodexHost plugin ships the same `mcp-remote` shape: args use `Authorization:${CODEXHOST_AUTH}`, and `env.CODEXHOST_AUTH` defaults to `Bearer REPLACE_WITH_CODEXHOST_CLIENT_TOKEN`.
+
+After a marketplace install (`claude plugin install codexhost@codexhost`), Claude Code loads a copy from its plugin cache (`~/.claude/plugins/cache/...`, or `$CLAUDE_CODE_PLUGIN_CACHE_DIR` when set)—editing the source-tree `plugins/codexhost/.mcp.json` does not change that copy. Configure the installed copy: replace the placeholder in the cached `.mcp.json`, or set/override `CODEXHOST_AUTH` (`Bearer <token>`) for the MCP process, then reload the plugin (`/reload-plugins` or a new session).
 
 ### Other HTTP MCP clients
 

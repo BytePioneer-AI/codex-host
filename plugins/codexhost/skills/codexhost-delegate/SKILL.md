@@ -45,7 +45,7 @@ codexhost delegate start \
 
 | Flag | Meaning |
 | --- | --- |
-| `--cwd` | Working directory (required for HTTP/MCP; CLI can use process cwd) |
+| `--cwd` | Working directory. Required for HTTP/MCP. In a plain terminal without `--worktree`, pass `--cwd "$PWD"`—the CLI does not send process cwd otherwise, and same-user `client:local-cli` calls are rejected for a missing cwd. With `--worktree`, the CLI uses process cwd when `--cwd` is omitted. |
 | `--worktree <branch>` | Create an isolated Git worktree for the task |
 | `--base <ref>` | Worktree base ref (only with `--worktree`; default current HEAD) |
 | `--watch true` | Register a completion watch / event |

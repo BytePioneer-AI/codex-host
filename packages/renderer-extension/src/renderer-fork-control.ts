@@ -319,6 +319,24 @@ export function rendererForkTargetFromControl(control: HTMLElement): RendererFor
   );
 }
 
+function hasDedicatedForkMenuOwner(ancestors: readonly Record<string, unknown>[]): boolean {
+  for (const fiber of ancestors) {
+    const props = fiber.memoizedProps;
+    if (
+      isRecord(props) &&
+      typeof props.onFork === "function" &&
+      "forkDisabled" in props &&
+      "forkLabel" in props &&
+      "isForking" in props &&
+      !("copyText" in props) &&
+      !("reportEntityType" in props)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function isForkMenuTriggerButton(button: HTMLButtonElement): boolean {
   const annotation = button.closest<HTMLElement>(`[${RESPONSE_CONVERSATION_ATTRIBUTE}]`);
   const turnElement = button.closest<HTMLElement>(`[${TURN_KEY_ATTRIBUTE}]`);
@@ -337,10 +355,10 @@ function isForkMenuTriggerButton(button: HTMLButtonElement): boolean {
   if (!hasMenuPopup) return false;
 
   const expected = { threadId: threadId.data, turnId: turnId.data };
-  return (
-    resolveForkIdentity(collectForkOwnerEvidence(directForkAncestors(fiber)), expected) !== null ||
-    resolveForkIdentity(collectForkOwnerEvidence(committedReactAncestors(fiber)), expected) !== null
-  );
+  const matches = (ancestors: readonly Record<string, unknown>[]): boolean =>
+    hasDedicatedForkMenuOwner(ancestors) &&
+    resolveForkIdentity(collectForkOwnerEvidence(ancestors), expected) !== null;
+  return matches(directForkAncestors(fiber)) || matches(committedReactAncestors(fiber));
 }
 
 export function inspectRendererForkContract(

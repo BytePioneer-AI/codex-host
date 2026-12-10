@@ -139,7 +139,8 @@ import {
   installDesktopSurfacesLifecycle,
   type DesktopSurfacesLifecycleControl,
 } from "./desktop-surfaces-lifecycle.js";
-import type { PickerRoleOption } from "./renderer-agent-picker.js";
+import type { PickerRoleOption, PickerSettingsEntry } from "./renderer-agent-picker.js";
+import { rendererSettingsMessages } from "./settings/localization.js";
 import { installRendererSidebarThreadState } from "./renderer-sidebar-thread-state.js";
 import { createRendererUsageStatisticsSource } from "./renderer-usage-statistics-source.js";
 import { createRendererSkillLibrary, type RendererSkillContext } from "./renderer-skill-library.js";
@@ -1196,12 +1197,45 @@ export function installRendererBindingProbe(
       widgets.syncLocale();
       desktopSurfaces?.setLocale(settingsLifecycle.locale);
       void refreshPickerRoles();
+      applyPickerSettingsEntry();
       for (const mounted of mountedByComposer.values()) renderMounted(mounted);
     },
     onOpenChange(open) {
       if (open) desktopSurfaces?.close();
     },
+    onUpdateStateChange() {
+      applyPickerSettingsEntry();
+    },
   });
+  const buildPickerSettingsEntry = (): PickerSettingsEntry => {
+    const messages = rendererSettingsMessages(settingsLifecycle.locale);
+    const { updateAvailable, updateReadyVersion, latestVersion } = settingsLifecycle.updateState;
+    const updateLabel = updateAvailable
+      ? updateReadyVersion
+        ? messages.updateReadyTooltip.replace("{version}", updateReadyVersion)
+        : latestVersion
+          ? messages.updateFallbackVersionAvailable.replace("{version}", latestVersion)
+          : messages.updateAvailable
+      : null;
+    return {
+      label: messages.settingsButtonTitle,
+      updateLabel,
+      onOpen: () => {
+        desktopSurfaces?.close();
+        settingsLifecycle.openSettings(updateAvailable ? "updates" : undefined);
+      },
+    };
+  };
+  const applyPickerSettingsEntry = (control?: ComposerAgentControl): void => {
+    const entry = buildPickerSettingsEntry();
+    if (control) {
+      control.picker.setSettingsEntry?.(entry);
+      return;
+    }
+    for (const mounted of mountedByComposer.values()) {
+      mounted.control.picker.setSettingsEntry?.(entry);
+    }
+  };
   const applyPickerRoles = (control?: ComposerAgentControl): void => {
     const onSelectRole = (roleSlug: string): void => {
       void desktopSurfaces?.startRoleThread(roleSlug).catch((error: unknown) => {
@@ -4093,6 +4127,7 @@ export function installRendererBindingProbe(
       },
     );
     applyPickerRoles(control);
+    applyPickerSettingsEntry(control);
     if (cachedPickerRoles.length === 0) void refreshPickerRoles();
     if (!pendingDefaultPreferences.has(state.composerId)) {
       pendingDefaultPreferences.set(

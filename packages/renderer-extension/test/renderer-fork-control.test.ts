@@ -588,10 +588,24 @@ describe("Renderer external Thread Fork control", () => {
       },
       return: null,
     };
+    const actionRowOwner = {
+      type: () => null,
+      memoizedProps: {
+        onFork,
+        copyText: "reply",
+        reportEntityType: "thread",
+      },
+      return: replyOwner,
+    };
     const menuOwner = {
       type: () => null,
-      memoizedProps: { onFork },
-      return: replyOwner,
+      memoizedProps: {
+        onFork,
+        forkDisabled: false,
+        forkLabel: "Branch in new chat",
+        isForking: false,
+      },
+      return: actionRowOwner,
     };
     const annotation = {
       getAttribute: (name: string) =>
@@ -630,7 +644,7 @@ describe("Renderer external Thread Fork control", () => {
       {
         type: "button",
         memoizedProps: { "aria-haspopup": "menu" },
-        return: replyOwner,
+        return: actionRowOwner,
       },
     );
     const moreActionsTrigger = makeButton(

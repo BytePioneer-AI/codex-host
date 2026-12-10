@@ -2,7 +2,7 @@
 
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { CodeBlock, FOLD_LINE_THRESHOLD, FOLD_PREVIEW_LINES } from "../src/markdown/CodeBlock.tsx";
 import {
   HIGHLIGHT_HTML_CACHE_MAX_ENTRIES,
@@ -15,6 +15,7 @@ import {
   getHighlightLinesCacheStats,
   highlightLines,
   highlightToHtml,
+  preloadGrammar,
   resetHighlightHtmlCache,
 } from "../src/markdown/highlight.ts";
 import {
@@ -36,6 +37,10 @@ function makeLines(count: number, prefix = "const line"): string {
 }
 
 describe("highlight budget guard and bounded HTML LRU", () => {
+  beforeAll(async () => {
+    expect(await preloadGrammar("ts")).toBe(true);
+  });
+
   beforeEach(() => {
     resetHighlightHtmlCache();
   });
@@ -205,6 +210,10 @@ describe("CodeBlock folding, clipboard contract, and streaming protection", () =
   let host: HTMLDivElement;
   let root: Root;
   let clipboardWrite: ReturnType<typeof vi.fn>;
+
+  beforeAll(async () => {
+    expect(await preloadGrammar("ts")).toBe(true);
+  });
 
   beforeEach(() => {
     resetHighlightHtmlCache();

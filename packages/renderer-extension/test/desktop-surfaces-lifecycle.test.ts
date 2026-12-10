@@ -781,4 +781,87 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       lifecycle.dispose();
     }
   });
+
+  it("mounts the Roles button in Codex 26.1204 single-column sidebar footer and opens the Roles surface", () => {
+    document.body.innerHTML = "";
+    const titlebar = document.createElement("header");
+    titlebar.setAttribute("data-app-shell-titlebar", "true");
+    titlebar.getBoundingClientRect = () => rect(0, 0, 1440, 44);
+
+    const aside = document.createElement("aside");
+    aside.setAttribute("data-app-shell-left-panel-appearance", "default");
+    aside.getBoundingClientRect = () => rect(0, 0, 290, 900);
+
+    const navRoot = document.createElement("div");
+    navRoot.setAttribute("data-sidebar-navigation-root", "true");
+    navRoot.getBoundingClientRect = () => rect(0, 0, 290, 900);
+
+    const contentsWrap = document.createElement("div");
+    contentsWrap.style.display = "contents";
+
+    const nav = document.createElement("nav");
+    nav.setAttribute("role", "navigation");
+    nav.getBoundingClientRect = () => rect(0, 0, 290, 820);
+    const sidebarScroll = document.createElement("div");
+    sidebarScroll.setAttribute("data-app-action-sidebar-scroll", "");
+    sidebarScroll.getBoundingClientRect = () => rect(0, 120, 290, 700);
+    nav.append(sidebarScroll);
+
+    const footer = document.createElement("div");
+    footer.getBoundingClientRect = () => rect(0, 820, 290, 80);
+    const toolbarRow = document.createElement("div");
+    toolbarRow.getBoundingClientRect = () => rect(0, 820, 290, 44);
+    const profileButton = document.createElement("button");
+    profileButton.setAttribute("aria-haspopup", "menu");
+    const iconGroup = document.createElement("div");
+    iconGroup.getBoundingClientRect = () => rect(210, 824, 72, 36);
+    const usageButton = document.createElement("button");
+    usageButton.setAttribute("data-uniform", "true");
+    const settingsAnchor = document.createElement("div");
+    settingsAnchor.setAttribute("data-codexhost-settings-trigger", "navigation-rail");
+    iconGroup.append(usageButton, settingsAnchor);
+    toolbarRow.append(profileButton, iconGroup);
+    footer.append(toolbarRow);
+
+    contentsWrap.append(nav, footer);
+    navRoot.append(contentsWrap);
+    aside.append(navRoot);
+
+    const main = document.createElement("main");
+    main.setAttribute("data-app-shell-main-surface", "default");
+    main.getBoundingClientRect = () => rect(290, 44, 1150, 856);
+    document.body.append(titlebar, aside, main);
+
+    const mountSpy = vi.fn(() => ({ unmount: vi.fn() }));
+    window.__codexhostDesktopSurfacesV1 = {
+      mount: mountSpy,
+      mountGroupsSidebar: () => ({ unmount: vi.fn() }),
+    };
+
+    const lifecycle = installDesktopSurfacesLifecycle(window, {
+      getClient: () => null,
+      getLocale: () => "zh-CN",
+      getWorkspaceRoots: () => [],
+      openThread: async () => {},
+    });
+
+    try {
+      const rolesTrigger = iconGroup.querySelector<HTMLElement>(`[${ROLES_TRIGGER_ATTRIBUTE}]`);
+      expect(rolesTrigger).not.toBeNull();
+      expect(rolesTrigger?.nextElementSibling).toBe(settingsAnchor);
+      expect(rolesTrigger?.getAttribute("data-codexhost-mount-surface")).toBe("sidebar-footer");
+      expect(rolesTrigger?.style.flexShrink).toBe("0");
+
+      rolesTrigger!.querySelector("button")!.click();
+      expect(lifecycle.activeKind).toBe("roles");
+      expect(mountSpy).toHaveBeenCalledTimes(1);
+      const rolesHost = document.querySelector<HTMLElement>(
+        `[${DESKTOP_SURFACE_HOST_ATTRIBUTE}="roles"]`,
+      );
+      expect(rolesHost?.style.left).toBe("290px");
+      expect(rolesHost?.style.top).toBe("44px");
+    } finally {
+      lifecycle.dispose();
+    }
+  });
 });

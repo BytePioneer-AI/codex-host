@@ -3,16 +3,23 @@
  *
  * Bridges same-origin browser requests to the active page's E2EE Mux session
  * over a MessageChannel:
- *  - `/api/*` and `/plugins/*`: always routed over the E2EE HTTP Mux tunnel.
- *  - Versioned static assets: if `cdnBaseUrl` is configured, tries
- *    `<cdnBaseUrl>/<appVersion><path>` first and caches in `CacheStorage`
- *    under `codexhost-v2-assets-<appVersion>`; on 404/error or unset CDN,
- *    transparently falls back to the E2EE HTTP Mux tunnel and caches locally.
- *  - Shell assets (`/`, `/boot.js`, `/crypto.js`, `/mux.js`, `/styles.css`, `/sw.js`)
- *    always stay served from the fixed origin so reloads never white-screen.
+ *  - `/api/*`, `/plugins/events`, `/__codexhost_app_index__`, and
+ *    `/__codexhost_asset_integrity__`: always routed over the E2EE HTTP Mux tunnel.
+ *  - Content-hashed `/assets/*` and rev-pinned `/plugins/*`: cached across version
+ *    bumps and multi-host switches in a bounded Content-Addressed Storage (CAS)
+ *    cache (`codexhost-v2-cas-v1`, <= 200 entries with LRU eviction).
+ *  - Direct static / CDN acceleration: for hashed `/assets/*` where `cdnBaseUrl`
+ *    (or same-origin static mirror) is configured AND an E2EE-authenticated
+ *    `sha256-...` SRI digest exists, fetches directly over HTTPS, verifies
+ *    `crypto.subtle.digest("SHA-256", bytes)` strictly, and transparently falls
+ *    back to the E2EE tunnel on any mismatch, 404, or network error.
+ *  - Large (> 32 KiB) and event-stream responses stream incrementally through
+ *    `ReadableStream` (with streaming `DecompressionStream("gzip")` when gzipped).
  */
 
-const CACHE_PREFIX = "codexhost-v2-assets-";
+const CAS_CACHE_NAME = "codexhost-v2-cas-v1";
+const LEGACY_CACHE_PREFIX = "codexhost-v2-assets-";
+const MAX_CAS_ENTRIES = 200;
 const SHELL_PATHS = new Set(["/sw.js", "/boot.js", "/crypto.js", "/mux.js", "/styles.css"]);
 const SUPPORTS_GZIP_DECOMPRESS = typeof DecompressionStream === "function";
 const HOP_BY_HOP_HEADERS = new Set([
@@ -33,6 +40,8 @@ let tunnelPort = null;
 let appVersion = "";
 let cdnBaseUrl = "";
 let nextReqId = 1;
+const assetIntegrity = new Map();
+const casAccessOrder = new Map();
 const pendingRequests = new Map();
 const activeStreams = new Map();
 const tunnelWaiters = [];
@@ -58,12 +67,85 @@ function waitForTunnelPort(timeoutMs = 2000) {
   });
 }
 
+function normalizeCdnBaseUrl(raw) {
+  if (typeof raw !== "string") return "";
+  return raw.trim().replace(/\/+$/, "");
+}
+
+function base64ToBytes(b64) {
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+function bytesToBase64(bytes) {
+  let binary = "";
+  for (let i = 0; i < bytes.byteLength; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+function constantTimeEqual(a, b) {
+  if (a.byteLength !== b.byteLength) return false;
+  let diff = 0;
+  for (let i = 0; i < a.byteLength; i += 1) {
+    diff |= a[i] ^ b[i];
+  }
+  return diff === 0;
+}
+
+function parseSha256Sri(integrity) {
+  if (typeof integrity !== "string") return null;
+  for (const token of integrity.trim().split(/\s+/)) {
+    if (!token.startsWith("sha256-")) continue;
+    const raw = token.slice(7);
+    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(raw)) continue;
+    try {
+      const decoded = base64ToBytes(raw);
+      if (decoded.byteLength === 32) {
+        return `sha256-${bytesToBase64(decoded)}`;
+      }
+    } catch {
+      // Ignore malformed base64.
+    }
+  }
+  return null;
+}
+
+function applyIntegrityMap(rawMap, replace = false) {
+  if (replace) {
+    assetIntegrity.clear();
+  }
+  if (!rawMap || typeof rawMap !== "object") return;
+  for (const [rawPath, rawSri] of Object.entries(rawMap)) {
+    if (typeof rawPath !== "string" || !rawPath.startsWith("/")) continue;
+    const sri = parseSha256Sri(rawSri);
+    if (sri) {
+      assetIntegrity.set(rawPath, sri);
+    }
+  }
+}
+
+async function verifySha256Sri(arrayBuffer, expectedSri) {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) return false;
+  const normalized = parseSha256Sri(expectedSri);
+  if (!normalized) return false;
+  const expectedBytes = base64ToBytes(normalized.slice(7));
+  const actualDigest = new Uint8Array(await subtle.digest("SHA-256", arrayBuffer));
+  return constantTimeEqual(actualDigest, expectedBytes);
+}
+
 self.addEventListener("install", () => {
   self.skipWaiting();
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil(Promise.all([self.clients.claim(), pruneLegacyCaches()]));
 });
 
 self.addEventListener("message", (event) => {
@@ -81,8 +163,8 @@ self.addEventListener("message", (event) => {
     }
     tunnelPort = event.ports[0];
     appVersion = typeof data.appVersion === "string" ? data.appVersion : "unknown";
-    cdnBaseUrl =
-      typeof data.cdnBaseUrl === "string" ? data.cdnBaseUrl.trim().replace(/\/+$/, "") : "";
+    cdnBaseUrl = normalizeCdnBaseUrl(data.cdnBaseUrl);
+    applyIntegrityMap(data.assetIntegrity, true);
 
     tunnelPort.onmessage = (portEvent) => {
       const msg = portEvent.data;
@@ -167,9 +249,28 @@ self.addEventListener("message", (event) => {
     tunnelPort.start();
     resolveTunnelWaiters();
 
-    event.waitUntil(pruneOldCaches(appVersion));
+    event.waitUntil(pruneLegacyCaches());
     if (event.source && typeof event.source.postMessage === "function") {
       event.source.postMessage({ type: "TUNNEL_BOUND", appVersion, cdnBaseUrl });
+    }
+    return;
+  }
+
+  if (data.type === "SET_INTEGRITY") {
+    applyIntegrityMap(data.assetIntegrity, false);
+    if (typeof data.cdnBaseUrl === "string" && data.cdnBaseUrl.trim()) {
+      cdnBaseUrl = normalizeCdnBaseUrl(data.cdnBaseUrl);
+    }
+    if (event.source && typeof event.source.postMessage === "function") {
+      event.source.postMessage({ type: "INTEGRITY_UPDATED", count: assetIntegrity.size });
+    }
+    return;
+  }
+
+  if (data.type === "SET_CDN_BASE_URL") {
+    const next = normalizeCdnBaseUrl(data.cdnBaseUrl);
+    if (next) {
+      cdnBaseUrl = next;
     }
     return;
   }
@@ -186,6 +287,7 @@ self.addEventListener("message", (event) => {
     }
     appVersion = "";
     cdnBaseUrl = "";
+    assetIntegrity.clear();
   }
 });
 
@@ -204,19 +306,50 @@ function failPending(err) {
   activeStreams.clear();
 }
 
-async function pruneOldCaches(activeVersion) {
-  if (!activeVersion) return;
-  const keepName = `${CACHE_PREFIX}${activeVersion}`;
+async function pruneLegacyCaches() {
   try {
     const keys = await caches.keys();
     await Promise.all(
       keys
-        .filter((name) => name.startsWith(CACHE_PREFIX) && name !== keepName)
+        .filter((name) => name.startsWith(LEGACY_CACHE_PREFIX))
         .map((name) => caches.delete(name)),
     );
   } catch {
-    // Cache cleanup is best-effort.
+    // Legacy cache cleanup is best-effort.
   }
+}
+
+function touchCasEntry(keyUrl) {
+  casAccessOrder.delete(keyUrl);
+  casAccessOrder.set(keyUrl, Date.now());
+}
+
+async function putCasEntry(cache, cacheKey, response) {
+  const keyUrl = cacheKey.url;
+  await cache.put(cacheKey, response);
+  touchCasEntry(keyUrl);
+  const existingKeys = await cache.keys();
+  if (existingKeys.length <= MAX_CAS_ENTRIES) return;
+  const excess = existingKeys.length - MAX_CAS_ENTRIES;
+  // Evict least-recently-used entries (entries never touched in this SW lifetime have rank 0).
+  const ranked = existingKeys
+    .map((req, index) => ({
+      req,
+      touched: casAccessOrder.get(req.url) ?? 0,
+      index,
+    }))
+    .sort((a, b) => a.touched - b.touched || a.index - b.index);
+  for (let i = 0; i < excess; i += 1) {
+    const victim = ranked[i].req;
+    casAccessOrder.delete(victim.url);
+    await cache.delete(victim);
+  }
+}
+
+function isCasEligiblePath(url) {
+  if (url.pathname.startsWith("/assets/")) return true;
+  if (url.pathname.startsWith("/plugins/") && Boolean(url.searchParams.get("rev"))) return true;
+  return false;
 }
 
 function isDynamicPath(pathname) {
@@ -240,12 +373,15 @@ function getHeaderIgnoreCase(rawHeaders, name) {
   return "";
 }
 
+function isGzipEncoded(rawHeaders) {
+  return getHeaderIgnoreCase(rawHeaders, "content-encoding").trim().toLowerCase() === "gzip";
+}
+
 async function maybeDecompressGzip(bodyBuf, rawHeaders) {
   if (!SUPPORTS_GZIP_DECOMPRESS || !bodyBuf || bodyBuf.byteLength === 0) {
     return bodyBuf;
   }
-  const encoding = getHeaderIgnoreCase(rawHeaders, "content-encoding").trim().toLowerCase();
-  if (encoding !== "gzip") {
+  if (!isGzipEncoded(rawHeaders)) {
     return bodyBuf;
   }
   const stream = new Blob([bodyBuf]).stream().pipeThrough(new DecompressionStream("gzip"));
@@ -331,7 +467,11 @@ async function fetchViaTunnel(request, overridePath = null) {
     "x-codexhost-asset-source": "tunnel",
   });
   if (reply.streaming && reply.stream) {
-    return new Response(NULL_BODY_STATUSES.has(status) ? null : reply.stream, { status, headers });
+    let bodyStream = NULL_BODY_STATUSES.has(status) ? null : reply.stream;
+    if (bodyStream && isGzipEncoded(reply.headers) && SUPPORTS_GZIP_DECOMPRESS) {
+      bodyStream = bodyStream.pipeThrough(new DecompressionStream("gzip"));
+    }
+    return new Response(bodyStream, { status, headers });
   }
   const body = NULL_BODY_STATUSES.has(status)
     ? null
@@ -339,20 +479,37 @@ async function fetchViaTunnel(request, overridePath = null) {
   return new Response(body, { status, headers });
 }
 
-async function fetchVersionedStatic(request, targetPath, options = {}) {
-  const allowCache = options.allowTunnelCache !== false;
-  const allowCdn = options.allowCdn !== false;
-  const cacheName = `${CACHE_PREFIX}${appVersion || "unknown"}`;
-  const cacheKey = new Request(new URL(targetPath, self.location.origin).toString(), {
-    method: "GET",
-  });
+function buildDirectAssetUrl(pathname) {
+  if (!cdnBaseUrl) return null;
+  try {
+    const resolvedBase = new URL(cdnBaseUrl, self.location.origin).toString().replace(/\/+$/, "");
+    const versionPrefix = appVersion ? `/${encodeURIComponent(appVersion)}` : "";
+    const directUrl = `${resolvedBase}${versionPrefix}${pathname}`;
+    const parsed = new URL(directUrl, self.location.origin);
+    return {
+      url: parsed.toString(),
+      sameOrigin: parsed.origin === self.location.origin,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function fetchStaticAsset(request, targetPath, options = {}) {
+  const parsedTarget = new URL(targetPath, self.location.origin);
+  const isGet = request.method === "GET";
+  const casEligible = isGet && isCasEligiblePath(parsedTarget);
+  const allowDirect =
+    isGet && options.allowDirect !== false && parsedTarget.pathname.startsWith("/assets/");
+  const cacheKey = new Request(parsedTarget.toString(), { method: "GET" });
 
   let cache = null;
-  if (allowCache) {
+  if (casEligible) {
     try {
-      cache = await caches.open(cacheName);
+      cache = await caches.open(CAS_CACHE_NAME);
       const cached = await cache.match(cacheKey);
       if (cached) {
+        touchCasEntry(cacheKey.url);
         return cached;
       }
     } catch {
@@ -360,44 +517,59 @@ async function fetchVersionedStatic(request, targetPath, options = {}) {
     }
   }
 
-  // 1. Try versioned CDN first when configured and eligible.
-  if (allowCdn && cdnBaseUrl && appVersion) {
-    const parsedTarget = new URL(targetPath, self.location.origin);
-    const cdnPath = parsedTarget.pathname === "/" ? "/index.html" : parsedTarget.pathname;
-    const cdnUrl = `${cdnBaseUrl}/${encodeURIComponent(appVersion)}${cdnPath}`;
+  // 1. Try SRI-verified direct HTTPS fetch when CDN / static mirror is configured
+  //    AND an E2EE-authenticated SHA-256 digest exists for this path.
+  const expectedSri = allowDirect ? assetIntegrity.get(parsedTarget.pathname) : null;
+  const directTarget = expectedSri ? buildDirectAssetUrl(parsedTarget.pathname) : null;
+  if (directTarget && expectedSri) {
     try {
-      const cdnRes = await fetch(cdnUrl, {
-        mode: "cors",
+      const directRes = await fetch(directTarget.url, {
+        mode: directTarget.sameOrigin ? "same-origin" : "cors",
         credentials: "omit",
         cache: "force-cache",
       });
-      if (cdnRes.ok) {
-        const buf = await cdnRes.arrayBuffer();
-        const headers = new Headers();
-        const contentType = cdnRes.headers.get("content-type");
-        if (contentType) headers.set("content-type", contentType);
-        const cacheControl = cdnRes.headers.get("cache-control");
-        if (cacheControl) headers.set("cache-control", cacheControl);
-        headers.set("x-codexhost-asset-source", "cdn");
+      if (directRes.ok) {
+        const buf = await directRes.arrayBuffer();
+        const verified = await verifySha256Sri(buf, expectedSri);
+        if (verified) {
+          const headers = new Headers();
+          const contentType = directRes.headers.get("content-type");
+          if (contentType) headers.set("content-type", contentType);
+          const cacheControl = directRes.headers.get("cache-control");
+          if (cacheControl) headers.set("cache-control", cacheControl);
+          headers.set("x-codexhost-asset-source", "cdn");
+          headers.set("x-codexhost-sri-verified", "sha256");
 
-        const cleanRes = new Response(buf, { status: cdnRes.status, headers });
-        if (cache && cdnRes.status === 200) {
-          cache.put(cacheKey, cleanRes.clone()).catch(() => {});
+          const cleanRes = new Response(buf, { status: directRes.status, headers });
+          if (cache && directRes.status === 200) {
+            putCasEntry(cache, cacheKey, cleanRes.clone()).catch(() => {});
+          }
+          return cleanRes;
         }
-        return cleanRes;
+        console.warn(
+          "[relay-v2 sw] SHA-256 SRI mismatch on direct asset fetch; falling back to E2EE tunnel:",
+          parsedTarget.pathname,
+        );
       }
-      // 404 or non-ok falls through transparently to E2EE tunnel.
+      // Non-OK (e.g. 404) or SRI mismatch falls through transparently to E2EE tunnel.
     } catch {
-      // Network or CORS failure falls through transparently to E2EE tunnel.
+      // Network or CORS error falls through transparently to E2EE tunnel.
     }
   }
 
   // 2. Fallback to E2EE HTTP Mux tunnel from the user's computer.
   const tunnelRes = await fetchViaTunnel(request, targetPath);
-  if (allowCache && cache && tunnelRes.status === 200) {
+  if (isGet && tunnelRes.status === 200) {
     const cacheControl = (tunnelRes.headers.get("cache-control") || "").toLowerCase();
-    if (!cacheControl.includes("no-store")) {
-      cache.put(cacheKey, tunnelRes.clone()).catch(() => {});
+    const shouldCache =
+      !cacheControl.includes("no-store") && (casEligible || cacheControl.includes("immutable"));
+    if (shouldCache) {
+      try {
+        const targetCache = cache || (await caches.open(CAS_CACHE_NAME));
+        putCasEntry(targetCache, cacheKey, tunnelRes.clone()).catch(() => {});
+      } catch {
+        // Cache write is best-effort.
+      }
     }
   }
   return tunnelRes;
@@ -437,14 +609,13 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Special internal path used by boot.js to fetch the target version's app index HTML.
-  // Keep tunnel index uncached so host-injected plugin revision scripts stay fresh.
+  // Root-of-trust internal paths used by boot.js always traverse the E2EE tunnel uncached.
   if (url.pathname === "/__codexhost_app_index__") {
-    event.respondWith(
-      fetchVersionedStatic(event.request, "/index.html", {
-        allowTunnelCache: Boolean(cdnBaseUrl),
-      }),
-    );
+    event.respondWith(fetchViaTunnel(event.request, "/index.html"));
+    return;
+  }
+  if (url.pathname === "/__codexhost_asset_integrity__") {
+    event.respondWith(fetchViaTunnel(event.request, "/__codexhost_asset_integrity__"));
     return;
   }
 
@@ -462,18 +633,18 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Non-GET requests always go over the E2EE tunnel.
+  // Non-GET/HEAD requests always go over the E2EE tunnel.
   if (event.request.method !== "GET" && event.request.method !== "HEAD") {
     event.respondWith(fetchViaTunnel(event.request));
     return;
   }
 
-  // Static versioned assets & rev-pinned plugin bundles: CDN (non-plugin) -> CacheStorage -> E2EE tunnel.
+  // Static assets & rev-pinned plugin bundles: CAS -> SRI-verified direct HTTPS -> E2EE tunnel.
   const targetPath = `${url.pathname}${url.search}`;
   const isPluginBundle = url.pathname.startsWith("/plugins/");
   event.respondWith(
-    fetchVersionedStatic(event.request, targetPath, {
-      allowCdn: !isPluginBundle,
+    fetchStaticAsset(event.request, targetPath, {
+      allowDirect: !isPluginBundle,
     }).catch(
       (err) =>
         new Response(err.message || "Asset unavailable", {

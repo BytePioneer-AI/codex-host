@@ -1,9 +1,30 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { compressResponse } from "./compression.ts";
-import type { AssetResponse } from "./web-assets.ts";
+import { acceptedEncodings, compressResponse } from "./compression.ts";
+import type { AssetResponse, PrecompressedAssets } from "./web-assets.ts";
 
 export const IMMUTABLE_CACHE = "public, max-age=31536000, immutable";
+
+function selectPrecompressed(
+  precompressed: PrecompressedAssets | undefined,
+  acceptEncoding: string | undefined,
+): { encoding: "br" | "gzip"; body: Buffer } | undefined {
+  if (precompressed === undefined) return undefined;
+  for (const encoding of acceptedEncodings(acceptEncoding)) {
+    const candidate = precompressed[encoding];
+    if (candidate === undefined) continue;
+    if (Buffer.isBuffer(candidate)) {
+      return { encoding, body: candidate };
+    }
+    try {
+      return { encoding, body: readFileSync(candidate) };
+    } catch {
+      // Fall through to next encoding or runtime compression if sibling disappeared.
+    }
+  }
+  return undefined;
+}
 
 export async function sendAsset(
   request: IncomingMessage,
@@ -34,6 +55,21 @@ export async function sendAsset(
       return;
     }
     cacheKey = `sha256:${hash}`;
+  }
+  const precompressed = selectPrecompressed(
+    asset.precompressed,
+    request.headers["accept-encoding"],
+  );
+  if (precompressed !== undefined) {
+    response
+      .writeHead(200, {
+        "content-type": asset.contentType,
+        ...headers,
+        vary: "Accept-Encoding",
+        "content-encoding": precompressed.encoding,
+      })
+      .end(precompressed.body);
+    return;
   }
   const compressed = await compressResponse(
     asset.body,

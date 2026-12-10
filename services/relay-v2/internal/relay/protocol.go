@@ -69,7 +69,8 @@ type IncomingMessage struct {
 
 // PairedMessage notifies a client that the host accepted pairing and binary forwarding starts.
 type PairedMessage struct {
-	Type string `json:"type"`
+	Type       string `json:"type"`
+	CDNBaseURL string `json:"cdnBaseUrl,omitempty"`
 }
 
 // DrainMessage notifies active control and paired sockets that the relay is shutting down.

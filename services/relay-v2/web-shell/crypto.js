@@ -231,6 +231,7 @@ export class E2eeChannel {
     this._recvKey = recvKey;
     this._nextSendSeq = initialSendSeq;
     this._lastRecvSeq = initialLastRecvSeq;
+    this._lastSeenRecvSeq = initialLastRecvSeq;
   }
 
   get nextSendSeq() {
@@ -253,6 +254,38 @@ export class E2eeChannel {
     return frame;
   }
 
+  /**
+   * Synchronously validate frame header and strictly monotonic sequence number, then
+   * dispatch AES-GCM decryption immediately so multiple frames can decrypt concurrently
+   * while callers await the returned promises in arrival order.
+   */
+  beginDecryptFrame(frame) {
+    const bytes = frame instanceof Uint8Array ? frame : new Uint8Array(frame);
+    if (bytes.byteLength < 1 + 8 + AES_GCM_TAG_LEN) {
+      throw new Error("Encrypted mux frame too short");
+    }
+    if (bytes[0] !== PACKET_ENCRYPTED_MUX) {
+      throw new Error(`Unexpected packet type: 0x${bytes[0].toString(16)}`);
+    }
+    const seq = decodeUint64BE(bytes, 1);
+    const watermark =
+      this._lastSeenRecvSeq > this._lastRecvSeq ? this._lastSeenRecvSeq : this._lastRecvSeq;
+    if (seq <= watermark) {
+      throw new Error(
+        `Replay or out-of-order frame rejected (seq=${seq.toString()}, last=${watermark.toString()})`,
+      );
+    }
+    this._lastSeenRecvSeq = seq;
+    const ciphertext = bytes.subarray(9);
+    const promise = aesGcmDecrypt(this._recvKey, seq, ciphertext).then((plaintext) => {
+      if (seq > this._lastRecvSeq) {
+        this._lastRecvSeq = seq;
+      }
+      return { seq, plaintext };
+    });
+    return { seq, promise };
+  }
+
   async decryptFrame(frame) {
     const bytes = frame instanceof Uint8Array ? frame : new Uint8Array(frame);
     if (bytes.byteLength < 1 + 8 + AES_GCM_TAG_LEN) {
@@ -271,6 +304,9 @@ export class E2eeChannel {
     const plaintext = await aesGcmDecrypt(this._recvKey, seq, ciphertext);
     // Advance watermark only after AEAD authentication succeeds.
     this._lastRecvSeq = seq;
+    if (seq > this._lastSeenRecvSeq) {
+      this._lastSeenRecvSeq = seq;
+    }
     return { seq, plaintext };
   }
 }
@@ -457,4 +493,173 @@ export function decodeMuxFrame(bytes) {
   const streamId = view.getUint32(1, false);
   const payload = arr.subarray(5);
   return { type, streamId, payload };
+}
+
+/* =========================== SHA-256 SRI Helpers =========================== */
+
+function bytesToBase64(bytes) {
+  let binary = "";
+  for (let i = 0; i < bytes.byteLength; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(b64) {
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+/**
+ * Extract and validate a `sha256-<base64>` token from a Subresource Integrity string.
+ * Returns the canonical `sha256-<base64>` string or `null` if none is valid.
+ */
+export function parseSha256Sri(integrity) {
+  if (typeof integrity !== "string") return null;
+  for (const token of integrity.trim().split(/\s+/)) {
+    if (!token.startsWith("sha256-")) continue;
+    const raw = token.slice(7);
+    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(raw)) continue;
+    try {
+      const decoded = base64ToBytes(raw);
+      if (decoded.byteLength === 32) {
+        return `sha256-${bytesToBase64(decoded)}`;
+      }
+    } catch {
+      // Ignore malformed base64 tokens.
+    }
+  }
+  return null;
+}
+
+/**
+ * Compute a `sha256-<base64>` Subresource Integrity digest for the given bytes.
+ */
+export async function computeSha256Sri(input) {
+  const bytes =
+    input instanceof Uint8Array
+      ? input
+      : input instanceof ArrayBuffer
+        ? new Uint8Array(input)
+        : new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+  const digest = await getCrypto().subtle.digest("SHA-256", bytes);
+  return `sha256-${bytesToBase64(new Uint8Array(digest))}`;
+}
+
+/**
+ * Strictly verify bytes against an expected `sha256-<base64>` SRI digest.
+ */
+export async function verifySha256Sri(input, expectedSri) {
+  const normalized = parseSha256Sri(expectedSri);
+  if (!normalized) return false;
+  const expectedBytes = base64ToBytes(normalized.slice(7));
+  const bytes =
+    input instanceof Uint8Array
+      ? input
+      : input instanceof ArrayBuffer
+        ? new Uint8Array(input)
+        : new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+  const actualDigest = new Uint8Array(await getCrypto().subtle.digest("SHA-256", bytes));
+  return constantTimeEqual(actualDigest, expectedBytes);
+}
+
+/**
+ * Normalize an asset reference (`./assets/x.js`, `/assets/x.js`) to its canonical pathname.
+ * Returns `null` for external origins or unsupported schemes.
+ */
+export function normalizeAssetPath(rawPath) {
+  if (typeof rawPath !== "string") return null;
+  const trimmed = rawPath.trim();
+  if (!trimmed || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed, "https://local.invalid/");
+    if (parsed.origin !== "https://local.invalid") return null;
+    return parsed.pathname;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Parse `<script integrity="sha256-...">` and `<link integrity="sha256-...">` tags
+ * from a tunneled HTML document into a `{ [pathname]: "sha256-..." }` map.
+ */
+export function extractHtmlIntegrityMap(html) {
+  const map = {};
+  if (typeof html !== "string" || !html) return map;
+  const tagRegex = /<(script|link)\b([^>]*?)>/gi;
+  const attrRegex = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>\x60]+))/g;
+  let tagMatch;
+  while ((tagMatch = tagRegex.exec(html)) !== null) {
+    const tagName = tagMatch[1].toLowerCase();
+    const attrsRaw = tagMatch[2];
+    const attrs = {};
+    let attrMatch;
+    attrRegex.lastIndex = 0;
+    while ((attrMatch = attrRegex.exec(attrsRaw)) !== null) {
+      const name = attrMatch[1].toLowerCase();
+      attrs[name] = attrMatch[2] ?? attrMatch[3] ?? attrMatch[4] ?? "";
+    }
+    const targetRef = tagName === "script" ? attrs.src : attrs.href;
+    const sri = parseSha256Sri(attrs.integrity);
+    const normalizedPath = normalizeAssetPath(targetRef);
+    if (normalizedPath && sri) {
+      map[normalizedPath] = sri;
+    }
+  }
+  return map;
+}
+
+/**
+ * Merge and sanitize one or more `{ [path]: "sha256-..." }` SRI maps.
+ */
+export function mergeIntegrityMaps(...maps) {
+  const merged = {};
+  for (const source of maps) {
+    if (!source || typeof source !== "object") continue;
+    for (const [rawPath, rawSri] of Object.entries(source)) {
+      const normalizedPath = normalizeAssetPath(rawPath);
+      const sri = parseSha256Sri(rawSri);
+      if (normalizedPath && sri) {
+        merged[normalizedPath] = sri;
+      }
+    }
+  }
+  return merged;
+}
+
+/**
+ * Fetch an asset directly over HTTPS and verify its SHA-256 SRI digest strictly.
+ * On any mismatch, non-OK HTTP status, or error, discards the direct response and
+ * transparently falls back to `fallbackFetch`.
+ */
+export async function fetchWithSriFallback({
+  directUrl,
+  expectedSri,
+  directFetch,
+  fallbackFetch,
+  onMismatch = () => {},
+}) {
+  const normalizedSri = parseSha256Sri(expectedSri);
+  if (directUrl && normalizedSri && typeof directFetch === "function") {
+    try {
+      const directRes = await directFetch(directUrl);
+      if (directRes && directRes.ok) {
+        const buf = await directRes.arrayBuffer();
+        const verified = await verifySha256Sri(buf, normalizedSri);
+        if (verified) {
+          return { source: "direct", verified: true, response: directRes, body: buf };
+        }
+        onMismatch({ directUrl, expectedSri: normalizedSri });
+      }
+    } catch {
+      // Network/CORS failure falls through transparently to E2EE tunnel fallback.
+    }
+  }
+  const fallbackRes = await fallbackFetch();
+  return { source: "tunnel", verified: false, response: fallbackRes, body: null };
 }

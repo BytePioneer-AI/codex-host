@@ -220,7 +220,10 @@ func (s *Server) relayPair(hostID string, client, host *wsConn) {
 		host.CloseRaw()
 	}()
 
-	if err := client.WriteJSON(PairedMessage{Type: "paired"}); err != nil {
+	if err := client.WriteJSON(PairedMessage{
+		Type:       "paired",
+		CDNBaseURL: s.cfg.CDNBaseURL,
+	}); err != nil {
 		host.CloseWithCode(websocket.CloseGoingAway, "client_closed")
 		return
 	}

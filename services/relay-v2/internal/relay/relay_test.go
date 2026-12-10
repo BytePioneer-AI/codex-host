@@ -381,6 +381,73 @@ func TestPairingBinaryForwardingAndFrameLimits(t *testing.T) {
 	expectCloseCode(t, acceptConn, websocket.CloseMessageTooBig)
 }
 
+func TestPairedCarriesCDNBaseURL(t *testing.T) {
+	t.Run("configured", func(t *testing.T) {
+		const cdnURL = "https://cdn.example.com/static"
+		env := startTestRelay(t, Config{
+			Open:       true,
+			CDNBaseURL: cdnURL,
+		})
+		if env.srv.upgrader.ReadBufferSize != 65536 || env.srv.upgrader.WriteBufferSize != 65536 {
+			t.Fatalf("expected 65536 WS buffers, got read=%d write=%d",
+				env.srv.upgrader.ReadBufferSize, env.srv.upgrader.WriteBufferSize)
+		}
+		id := newTestHostIdentity(t)
+		hostCtrl, _ := registerHost(t, env, id, "")
+		defer hostCtrl.Close()
+
+		clientConn := dialWS(t, env.baseWS+"/v2/connect/"+id.hostID)
+		defer clientConn.Close()
+
+		var incoming IncomingMessage
+		if err := hostCtrl.ReadJSON(&incoming); err != nil {
+			t.Fatalf("read incoming: %v", err)
+		}
+		acceptConn := dialWS(t, env.baseWS+"/v2/accept/"+id.hostID+"/"+incoming.PairToken)
+		defer acceptConn.Close()
+
+		mt, raw, err := clientConn.ReadMessage()
+		if err != nil {
+			t.Fatalf("read paired: %v", err)
+		}
+		if mt != websocket.TextMessage {
+			t.Fatalf("expected text paired frame, got %d", mt)
+		}
+		var paired PairedMessage
+		if err := json.Unmarshal(raw, &paired); err != nil {
+			t.Fatalf("unmarshal paired: %v (%q)", err, string(raw))
+		}
+		if paired.Type != "paired" || paired.CDNBaseURL != cdnURL {
+			t.Fatalf("unexpected paired message: %+v (raw=%s)", paired, string(raw))
+		}
+	})
+
+	t.Run("omitted-when-empty", func(t *testing.T) {
+		env := startTestRelay(t, Config{Open: true})
+		id := newTestHostIdentity(t)
+		hostCtrl, _ := registerHost(t, env, id, "")
+		defer hostCtrl.Close()
+
+		clientConn := dialWS(t, env.baseWS+"/v2/connect/"+id.hostID)
+		defer clientConn.Close()
+
+		var incoming IncomingMessage
+		if err := hostCtrl.ReadJSON(&incoming); err != nil {
+			t.Fatalf("read incoming: %v", err)
+		}
+		acceptConn := dialWS(t, env.baseWS+"/v2/accept/"+id.hostID+"/"+incoming.PairToken)
+		defer acceptConn.Close()
+
+		_, raw, err := clientConn.ReadMessage()
+		if err != nil {
+			t.Fatalf("read paired: %v", err)
+		}
+		if strings.Contains(string(raw), "cdnBaseUrl") {
+			t.Fatalf("expected cdnBaseUrl to be omitted when empty, got %s", string(raw))
+		}
+	})
+}
+
 func TestHostCustomCloseCodePropagation4401(t *testing.T) {
 	env := startTestRelay(t, Config{Open: true})
 	id := newTestHostIdentity(t)

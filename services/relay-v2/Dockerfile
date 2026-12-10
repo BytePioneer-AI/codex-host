@@ -7,6 +7,9 @@ RUN go mod download
 
 COPY cmd ./cmd
 COPY internal ./internal
+COPY webshell_embed.go ./
+COPY web-shell/embedded/index.html ./web-shell/embedded/index.html
+COPY web-shell/sw.js ./web-shell/sw.js
 
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64

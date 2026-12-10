@@ -25,7 +25,10 @@ export interface WatchRebindParticipant {
     handoffId: string,
   ): Promise<ItemStatus>;
   /** Take over snapshot records whose owner exited during the initial startup scan. */
-  adoptForReplay?(items: readonly WatchRebindItem[]): Promise<void>;
+  adoptForReplay?(
+    items: readonly WatchRebindItem[],
+    intent?: Pick<WatchRebindIntent, "sourceThreadId" | "targetThreadId">,
+  ): Promise<void>;
   releaseSource?(sourceThreadId: string): void;
 }
 
@@ -44,6 +47,19 @@ const intentSchema = z.object({
 });
 
 export type WatchRebindIntent = z.infer<typeof intentSchema>;
+
+/** A subscription that was consumed or no longer matches the snapshot cannot be rebound. */
+export class WatchRebindConflict extends Error {}
+
+const RETRYABLE_FAILURE = "WATCH_REBIND_RETRYABLE";
+const RETRY_DELAY_MS = 5_000;
+
+interface PendingApplication {
+  intent: WatchRebindIntent;
+  release: () => void;
+  attempt?: Promise<WatchRebindIntent["results"]>;
+  timer?: ReturnType<typeof setTimeout>;
+}
 
 function subscriptionKey(item: {
   provider?: string | undefined;
@@ -80,6 +96,8 @@ function tryFileLock(file: string): (() => void) | undefined {
 export class WatchRebindCoordinator {
   readonly #directory: string | undefined;
   readonly #participants = new Map<string, WatchRebindParticipant>();
+  readonly #pending = new Map<string, PendingApplication>();
+  #closed = false;
   readonly #claims = new Set<string>();
   readonly #memory = new Map<string, WatchRebindIntent>();
 
@@ -181,22 +199,25 @@ export class WatchRebindCoordinator {
         if (error instanceof WatchRebindBusy) continue;
         throw error;
       }
+      let applying = false;
       try {
         const intent = await this.read(entry.handoffId);
         if (!intent || !unfinished(intent)) continue;
         for (const participant of this.#participants.values()) {
           await participant.adoptForReplay?.(
             intent.items.filter((item) => item.provider === participant.providerId),
+            intent,
           );
         }
         if (intent.phase === "preparing") {
           intent.phase = "aborted";
           await this.#save(intent);
         } else {
-          await this.#apply(intent);
+          applying = true;
+          await this.#startApplication(intent, release);
         }
       } finally {
-        release();
+        if (!applying) release();
       }
     }
   }
@@ -206,14 +227,6 @@ export class WatchRebindCoordinator {
     checkOwnership?: (items: readonly WatchRebindItem[]) => Promise<void>,
   ) {
     const release = await this.#claim(sourceThreadId);
-    const cleanup = () => {
-      try {
-        for (const participant of this.#participants.values())
-          participant.releaseSource?.(sourceThreadId);
-      } finally {
-        release();
-      }
-    };
     try {
       for await (const prior of this.#openIntents()) {
         if (prior.sourceThreadId === sourceThreadId) throw new WatchRebindBusy();
@@ -239,6 +252,7 @@ export class WatchRebindCoordinator {
       };
       await this.#save(intent);
       let closed = false;
+      let applying = false;
       return {
         handoffId: intent.handoffId,
         items: structuredClone(items),
@@ -257,17 +271,8 @@ export class WatchRebindCoordinator {
         apply: async () => {
           if (closed || intent.phase !== "target_created")
             throw new Error("Watch handoff target has not been confirmed");
-          try {
-            return await this.#apply(intent);
-          } catch (error) {
-            // A checkpoint can fail after a participant has durably changed its subscriber.
-            const progress = structuredClone(intent.results);
-            progress.watchRebindFailures.push({
-              code: "INTENT_WRITE_FAILED",
-              message: `Could not checkpoint watch handoff ${intent.handoffId}: ${String(error)}`,
-            });
-            return progress;
-          }
+          applying = true;
+          return this.#startApplication(intent, release);
         },
         close: async () => {
           if (closed) return;
@@ -278,13 +283,71 @@ export class WatchRebindCoordinator {
               await this.#save(intent);
             }
           } finally {
-            cleanup();
+            if (!applying) this.#releaseSource(sourceThreadId, release);
           }
         },
       };
     } catch (error) {
-      cleanup();
+      this.#releaseSource(sourceThreadId, release);
       throw error;
+    }
+  }
+
+  #releaseSource(sourceThreadId: string, release: () => void) {
+    try {
+      for (const participant of this.#participants.values())
+        participant.releaseSource?.(sourceThreadId);
+    } finally {
+      release();
+    }
+  }
+
+  #startApplication(intent: WatchRebindIntent, release: () => void) {
+    this.#pending.set(intent.handoffId, { intent, release });
+    return this.resume(intent.handoffId);
+  }
+
+  /** Retry this Runtime's confirmed target. Concurrent retries share one application. */
+  async resume(handoffId: string): Promise<WatchRebindIntent["results"]> {
+    const pending = this.#pending.get(handoffId);
+    if (!pending) {
+      const intent = await this.read(handoffId);
+      if (intent?.phase === "completed") return intent.results;
+      throw new Error("No pending watch handoff owned by this Runtime: " + handoffId);
+    }
+    if (pending.attempt) return pending.attempt;
+    clearTimeout(pending.timer);
+    pending.attempt = this.#apply(pending.intent)
+      .catch((error: unknown) => {
+        const progress = structuredClone(pending.intent.results);
+        progress.watchRebindFailures.push({
+          code: "INTENT_WRITE_FAILED",
+          message: `Could not checkpoint watch handoff ${handoffId}: ${String(error)}`,
+        });
+        return progress;
+      })
+      .finally(() => {
+        delete pending.attempt;
+        if (pending.intent.phase === "completed" || this.#closed) {
+          this.#finish(pending);
+        } else {
+          pending.timer = setTimeout(() => void this.resume(handoffId), RETRY_DELAY_MS);
+          pending.timer.unref();
+        }
+      });
+    return pending.attempt;
+  }
+
+  #finish(pending: PendingApplication) {
+    clearTimeout(pending.timer);
+    this.#pending.delete(pending.intent.handoffId);
+    this.#releaseSource(pending.intent.sourceThreadId, pending.release);
+  }
+
+  close() {
+    this.#closed = true;
+    for (const pending of this.#pending.values()) {
+      if (!pending.attempt) this.#finish(pending);
     }
   }
 
@@ -294,6 +357,9 @@ export class WatchRebindCoordinator {
       throw new Error("Missing or invalid watch handoff target");
     intent.phase = "applying";
     await this.#save(intent);
+    results.watchRebindFailures = results.watchRebindFailures.filter(
+      (failure) => failure.code !== RETRYABLE_FAILURE,
+    );
     const done = new Set(
       [...results.reboundWatches, ...results.inFlightWatches, ...results.watchRebindFailures].map(
         subscriptionKey,
@@ -305,7 +371,8 @@ export class WatchRebindCoordinator {
       const identity = { id, provider, kind, threadId, ...(hostId ? { hostId } : {}) };
       try {
         const participant = this.#participants.get(provider);
-        if (!participant) throw new Error("Unknown watch rebind provider: " + provider);
+        if (!participant)
+          throw new WatchRebindConflict("Unknown watch rebind provider: " + provider);
         const status = await participant.applyItem(item, sourceThreadId, targetThreadId, handoffId);
         if (status === "inFlight") {
           results.inFlightWatches.push({
@@ -318,6 +385,7 @@ export class WatchRebindCoordinator {
       } catch (error) {
         results.watchRebindFailures.push({
           ...identity,
+          ...(error instanceof WatchRebindConflict ? {} : { code: RETRYABLE_FAILURE }),
           message:
             (error instanceof Error ? error.message : String(error)).trim() ||
             "Watch rebind failed",
@@ -325,8 +393,10 @@ export class WatchRebindCoordinator {
       }
       await this.#save(intent);
     }
-    intent.phase = "completed";
-    await this.#save(intent);
+    if (!results.watchRebindFailures.some((failure) => failure.code === RETRYABLE_FAILURE)) {
+      await this.#save({ ...intent, phase: "completed" });
+      intent.phase = "completed";
+    }
     return structuredClone(results);
   }
 }

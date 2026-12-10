@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -212,6 +212,139 @@ describe("delegation watch handoff", () => {
       service.close();
     }
   });
+
+  it("keeps pending deliveries held after a checkpoint failure and resumes the original handoff", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "watch-checkpoint-"));
+    const store = memoryStore([pending("a"), pending("b")]);
+    const api = runtime();
+    const service = new DelegationWatchService(api, { store, pollIntervalMs: 50 });
+    const coordinator = new WatchRebindCoordinator(directory);
+    coordinator.register(service);
+    try {
+      await service.ready();
+      const handoff = await coordinator.begin("old");
+      const journal = path.join(directory, "handoff-intents", handoff.handoffId + ".json");
+      await handoff.targetCreated("new");
+      store.save.mockImplementationOnce(async (record) => {
+        store.records.set(record.id, structuredClone(record));
+        // Make only the next atomic journal replacement fail.
+        await rename(journal, journal + ".before");
+        await mkdir(journal);
+      });
+      expect(await handoff.apply()).toMatchObject({
+        reboundWatches: [{ id: "a" }],
+        watchRebindFailures: [{ code: "INTENT_WRITE_FAILED" }],
+      });
+      await handoff.close();
+      await rm(journal, { recursive: true });
+      await rename(journal + ".before", journal);
+      expect((await coordinator.read(handoff.handoffId))?.phase).toBe("applying");
+      await vi.advanceTimersByTimeAsync(150);
+      expect(api.send.mock.calls.map(([input]) => input.threadId)).not.toContain("old");
+      await expect(coordinator.begin("old")).rejects.toThrow(/busy/i);
+      await Promise.all([
+        coordinator.resume(handoff.handoffId),
+        coordinator.resume(handoff.handoffId),
+      ]);
+      expect(await coordinator.read(handoff.handoffId)).toMatchObject({
+        phase: "completed",
+        results: { reboundWatches: [{ id: "a" }, { id: "b" }], watchRebindFailures: [] },
+      });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(api.send.mock.calls.map(([input]) => input.threadId)).toEqual(["new"]);
+      expect(
+        parseThreadWatchNotice(api.send.mock.calls[0]![0].message)?.map((n) => n.threadId),
+      ).toEqual(["a", "b"]);
+      await (await coordinator.begin("old")).close();
+    } finally {
+      service.close();
+      coordinator.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["restart", "automatic retry"])(
+    "keeps a failed replay write protected until %s succeeds",
+    async (recovery) => {
+      const directory = await mkdtemp(path.join(os.tmpdir(), "watch-replay-write-"));
+      const handoffId = "d37c968e-3e17-47b1-885a-78b10e436996";
+      const intents = path.join(directory, "handoff-intents");
+      await mkdir(intents);
+      const item = (id: string) => ({
+        id,
+        threadId: id,
+        provider: "thread-watch",
+        kind: "watch",
+        previousState: "pendingDelivery",
+      });
+      await writeFile(
+        path.join(intents, handoffId + ".json"),
+        JSON.stringify({
+          formatVersion: 1,
+          handoffId,
+          sourceThreadId: "old",
+          targetThreadId: "new",
+          phase: "target_created",
+          items: [item("consumed"), item("pending")],
+          results: { reboundWatches: [], inFlightWatches: [], watchRebindFailures: [] },
+        }),
+      );
+      const store = memoryStore([pending("pending")]);
+      const api = runtime();
+      const restart = () => {
+        const coordinator = new WatchRebindCoordinator(directory);
+        const service = new DelegationWatchService(api, {
+          store,
+          pollIntervalMs: 50,
+          recoverRebind: () => coordinator.recover(),
+        });
+        coordinator.register(service);
+        return { coordinator, service };
+      };
+      store.save.mockRejectedValueOnce(new Error("watch volume unavailable"));
+      let host = restart();
+      try {
+        await host.service.ready();
+        expect(await host.coordinator.read(handoffId)).toMatchObject({
+          phase: "applying",
+          results: {
+            watchRebindFailures: [
+              { id: "consumed" },
+              { id: "pending", code: "WATCH_REBIND_RETRYABLE" },
+            ],
+          },
+        });
+        await vi.advanceTimersByTimeAsync(150);
+        expect(api.send).not.toHaveBeenCalled();
+        expect(store.records.get("pending")?.notifyThreadId).toBe("old");
+        if (recovery === "restart") {
+          host.service.close();
+          host.coordinator.close();
+          host = restart();
+          await host.service.ready();
+        } else {
+          await vi.advanceTimersByTimeAsync(5_000);
+          await vi.waitFor(async () => {
+            expect((await host.coordinator.read(handoffId))?.phase).toBe("completed");
+          });
+        }
+        expect(await host.coordinator.read(handoffId)).toMatchObject({
+          phase: "completed",
+          results: {
+            reboundWatches: [{ id: "pending", status: "rebound" }],
+            watchRebindFailures: [{ id: "consumed" }],
+          },
+        });
+        await vi.advanceTimersByTimeAsync(150);
+        expect(api.send.mock.calls.map(([input]) => input.threadId)).toEqual(["new"]);
+        expect(store.records.size).toBe(0);
+      } finally {
+        host.service.close();
+        host.coordinator.close();
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("holds a sent mailbox's promised watch through a failed write and a retry", async () => {
     const mail = mailbox("message", "recipient", true);

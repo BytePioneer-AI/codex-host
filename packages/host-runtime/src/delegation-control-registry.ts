@@ -218,6 +218,11 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
     });
   }
 
+  async resumeWatchRebind(handoffId: string) {
+    await this.#watchService.ready();
+    return this.#watchRebind.resume(handoffId);
+  }
+
   readWatchRebind(handoffId: string) {
     return this.#watchRebind.read(handoffId);
   }
@@ -1084,6 +1089,7 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
   /** Stops watching in this process; stored watches resume in the next Runtime. */
   close(): void {
     this.#watchService.close();
+    this.#watchRebind.close();
   }
 
   async list(input: ThreadListInput): Promise<DelegationThreadListResult> {

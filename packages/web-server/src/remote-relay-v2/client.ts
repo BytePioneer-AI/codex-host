@@ -2,8 +2,14 @@ import { sign } from "node:crypto";
 import { WebSocket, type RawData } from "ws";
 import type { relayIdentity } from "../remote-relay/identity.ts";
 import { attachRelayV2Bridge, type RelayV2BridgeHandle } from "./bridge.ts";
-import { completeServerHandshake, RELAY_V2_MAX_FRAME_BYTES } from "./crypto.ts";
-import { buildRelayV2WsUrl, createRelayV2WsOptions } from "./links.ts";
+import {
+  completeServerHandshake,
+  createResumeReject,
+  PACKET_RESUME_HELLO,
+  parseResumeHello,
+  RELAY_V2_MAX_FRAME_BYTES,
+} from "./crypto.ts";
+import { buildRelayV2WsUrl, createRelayV2WsOptions, fetchRelayV2Info } from "./links.ts";
 
 const CHALLENGE_TIMEOUT_MS = 10_000;
 const REGISTER_TIMEOUT_MS = 10_000;
@@ -11,9 +17,13 @@ const CLIENT_HELLO_TIMEOUT_MS = 15_000;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 25_000;
 const INITIAL_BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 10_000;
+const STANDBY_INITIAL_BACKOFF_MS = 250;
+const STANDBY_MAX_BACKOFF_MS = 10_000;
+const DEFAULT_STANDBY_POOL_SIZE = 2;
 const DEFAULT_MAX_ACTIVE_PAIRS = 32;
 
 const CLOSE_UNAUTHORIZED = 4401;
+const CLOSE_NOT_FOUND = 4404;
 const CLOSE_REPLACED = 4409;
 
 export type RelayV2ConnectingReason = "unreachable" | "draining";
@@ -39,6 +49,9 @@ export interface ConnectRelayV2Options {
   stopped(reason: RelayV2StopReason): void;
   heartbeatTimeoutMs?: number | undefined;
   maxActivePairs?: number | undefined;
+  standbyPoolSize?: number | undefined;
+  resumeGraceMs?: number | undefined;
+  replayRingMaxBytes?: number | undefined;
 }
 
 export interface RelayV2ClientHandle {
@@ -56,40 +69,78 @@ export function buildRelayV2RegisterSignBytes(hostId: string, nonce: string): Bu
   return Buffer.from(`codexhost-relay-v2\nregister\n${hostId}\n${nonce}`, "utf8");
 }
 
+export function buildRelayV2StandbySignBytes(hostId: string, nonce: string): Buffer {
+  return Buffer.from(`codexhost-relay-v2\nstandby\n${hostId}\n${nonce}`, "utf8");
+}
+
 /**
  * Connects this computer to a Relay v2 server (`/v2/host`), authenticates with its Ed25519
- * identity, accepts paired `/v2/accept/{hostId}/{pairToken}` sockets, performs 1-RTT E2EE
- * handshakes, and bridges each authenticated session to the local HTTP/WS server.
+ * identity, maintains pre-warmed `/v2/standby/{hostId}` sockets when supported, accepts paired
+ * `/v2/accept/{hostId}/{pairToken}` sockets, performs 1-RTT E2EE handshakes or 60s session
+ * resumptions (`0x04 ResumeHello`), and bridges each authenticated session locally.
  */
 export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHandle {
   const hostWsUrl = buildRelayV2WsUrl(options.relayUrl, "/v2/host");
   const maxActivePairs = options.maxActivePairs ?? DEFAULT_MAX_ACTIVE_PAIRS;
   const activeBridges = new Set<RelayV2BridgeHandle>();
+  const bridgesBySessionId = new Map<string, RelayV2BridgeHandle>();
   const pendingAccepts = new Set<WebSocket>();
+  const standbySockets = new Set<WebSocket>();
 
   let closed = false;
   let backoff = INITIAL_BACKOFF_MS;
   let retryTimer: NodeJS.Timeout | undefined;
   let disposeAttempt: (() => void) | undefined;
+  let controlGeneration = 0;
+  let standbyEnabled = false;
+  let standbyTarget = 0;
+  let standbyBackoffMs = STANDBY_INITIAL_BACKOFF_MS;
+  let standbyRetryTimer: NodeJS.Timeout | undefined;
 
-  const openAcceptSocket = (pairToken: string): void => {
-    if (closed) return;
-    if (activeBridges.size + pendingAccepts.size >= maxActivePairs) return;
+  const attachedBridgeCount = (): number => {
+    let count = 0;
+    for (const bridge of activeBridges) {
+      if (!bridge.isDetached) count += 1;
+    }
+    return count;
+  };
 
-    const acceptUrl = buildRelayV2WsUrl(
-      options.relayUrl,
-      `/v2/accept/${encodeURIComponent(options.identity.id)}/${encodeURIComponent(pairToken)}`,
-    );
-    const acceptWs = new WebSocket(
-      acceptUrl,
-      createRelayV2WsOptions(acceptUrl, {
-        pin: options.pin,
-        maxPayload: RELAY_V2_MAX_FRAME_BYTES,
-      }),
-    );
+  const evictOldestDetachedBridge = (): boolean => {
+    let oldest: RelayV2BridgeHandle | undefined;
+    for (const bridge of activeBridges) {
+      if (!bridge.isDetached) continue;
+      if (!oldest || bridge.detachedAt < oldest.detachedAt) {
+        oldest = bridge;
+      }
+    }
+    if (!oldest) return false;
+    oldest.close(1000, "evicted");
+    return true;
+  };
+
+  const clearStandbyPool = (): void => {
+    standbyEnabled = false;
+    standbyTarget = 0;
+    standbyBackoffMs = STANDBY_INITIAL_BACKOFF_MS;
+    if (standbyRetryTimer !== undefined) {
+      clearTimeout(standbyRetryTimer);
+      standbyRetryTimer = undefined;
+    }
+    for (const ws of [...standbySockets]) {
+      try {
+        ws.terminate();
+      } catch {
+        // ignore
+      }
+    }
+    standbySockets.clear();
+  };
+
+  const attachHandshakeHandler = (acceptWs: WebSocket): void => {
     pendingAccepts.add(acceptWs);
 
     let handshakeDone = false;
+    let resumeAttempted = false;
     const handshakeTimer = setTimeout(() => {
       if (handshakeDone) return;
       handshakeDone = true;
@@ -123,12 +174,73 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
           const parsed = JSON.parse(rawDataToBuffer(data).toString("utf8")) as { type?: unknown };
           if (parsed?.type === "drain") return;
         } catch {
-          // Unexpected text before ClientHello.
+          // Unexpected text before ClientHello / ResumeHello.
         }
         handshakeDone = true;
         finishHandshakeCleanup();
         acceptWs.off("message", onHandshakeMessage);
         acceptWs.close(4400, "expected binary ClientHello");
+        return;
+      }
+
+      const rawBuf = rawDataToBuffer(data);
+
+      // 0x04 ResumeHello fast path: bind new WebSocket to existing TunnelBridge within 60s grace.
+      if (rawBuf.length > 0 && rawBuf[0] === PACKET_RESUME_HELLO) {
+        if (resumeAttempted) {
+          handshakeDone = true;
+          finishHandshakeCleanup();
+          acceptWs.off("message", onHandshakeMessage);
+          acceptWs.close(CLOSE_UNAUTHORIZED, "duplicate resume attempt");
+          return;
+        }
+        resumeAttempted = true;
+
+        let parsedResume: ReturnType<typeof parseResumeHello>;
+        try {
+          parsedResume = parseResumeHello(rawBuf);
+        } catch {
+          if (acceptWs.readyState === WebSocket.OPEN) {
+            acceptWs.send(createResumeReject("format"), { binary: true });
+          }
+          return;
+        }
+
+        const existingBridge = bridgesBySessionId.get(parsedResume.tunnelSessionId);
+        if (!existingBridge) {
+          if (acceptWs.readyState === WebSocket.OPEN) {
+            acceptWs.send(createResumeReject("unknown"), { binary: true });
+          }
+          return;
+        }
+
+        const validPsks = new Set(options.getPskCandidates().filter((v) => v.length > 0));
+        if (!validPsks.has(existingBridge.authToken)) {
+          existingBridge.close(CLOSE_UNAUTHORIZED, "token revoked");
+          if (acceptWs.readyState === WebSocket.OPEN) {
+            acceptWs.send(createResumeReject("auth"), { binary: true });
+          }
+          return;
+        }
+
+        const resumeResult = existingBridge.tryResume({
+          ws: acceptWs,
+          lastRecvSeq: parsedResume.lastRecvSeq,
+          clientNonce: parsedResume.clientNonce,
+          proof: parsedResume.proof,
+        });
+        if (resumeResult.ok) {
+          handshakeDone = true;
+          finishHandshakeCleanup();
+          acceptWs.off("message", onHandshakeMessage);
+          return;
+        }
+
+        // Rejected (invalid HMAC / expired / ring overflow): send 0x06 ResumeReject and allow
+        // transparent fallback to a fresh 0x01 ClientHello on this same WebSocket.
+        if (acceptWs.readyState === WebSocket.OPEN) {
+          acceptWs.send(resumeResult.resumeRejectFrame, { binary: true });
+        }
         return;
       }
 
@@ -140,9 +252,11 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
       let serverHelloFrame: Buffer;
       let matchedPsk: string;
       let cipher: ReturnType<typeof completeServerHandshake>["cipher"];
+      let resumeKey: Buffer;
+      let tunnelSessionId: string;
       try {
         const result = completeServerHandshake({
-          clientHelloFrame: rawDataToBuffer(data),
+          clientHelloFrame: rawBuf,
           hostId: options.identity.id,
           pskCandidates: candidates,
           appVersion: options.appVersion,
@@ -151,12 +265,17 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
         serverHelloFrame = result.serverHelloFrame;
         matchedPsk = result.matchedPsk;
         cipher = result.cipher;
+        resumeKey = result.resumeKey;
+        tunnelSessionId = result.tunnelSessionId;
       } catch {
         acceptWs.close(CLOSE_UNAUTHORIZED, "unauthorized");
         return;
       }
 
       if (acceptWs.readyState !== WebSocket.OPEN) return;
+      if (activeBridges.size >= maxActivePairs) {
+        evictOldestDetachedBridge();
+      }
       acceptWs.send(serverHelloFrame, { binary: true }, (err) => {
         if (err) {
           acceptWs.terminate();
@@ -169,14 +288,189 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
         cipher,
         localPort: options.localPort,
         authToken: matchedPsk,
+        tunnelSessionId,
+        resumeKey,
+        resumeGraceMs: options.resumeGraceMs,
+        replayRingMaxBytes: options.replayRingMaxBytes,
         onClose: () => {
           activeBridges.delete(bridge);
+          if (bridgesBySessionId.get(tunnelSessionId) === bridge) {
+            bridgesBySessionId.delete(tunnelSessionId);
+          }
         },
       });
       activeBridges.add(bridge);
+      bridgesBySessionId.set(tunnelSessionId, bridge);
     };
 
     acceptWs.on("message", onHandshakeMessage);
+  };
+
+  const scheduleStandbyReplenish = (gen: number, immediate = false): void => {
+    if (closed || !standbyEnabled || gen !== controlGeneration) return;
+    if (standbyRetryTimer !== undefined) {
+      if (!immediate) return;
+      clearTimeout(standbyRetryTimer);
+      standbyRetryTimer = undefined;
+    }
+    const delayMs = immediate ? 0 : Math.round(standbyBackoffMs * (0.5 + Math.random() * 0.5));
+    if (!immediate) {
+      standbyBackoffMs = Math.min(standbyBackoffMs * 2, STANDBY_MAX_BACKOFF_MS);
+    }
+    standbyRetryTimer = setTimeout(() => {
+      standbyRetryTimer = undefined;
+      ensureStandbyPool(gen);
+    }, delayMs);
+    standbyRetryTimer.unref();
+  };
+
+  const openStandbySocket = (gen: number): void => {
+    if (closed || !standbyEnabled || gen !== controlGeneration) return;
+    if (standbySockets.size >= standbyTarget) return;
+    if (attachedBridgeCount() + pendingAccepts.size + standbySockets.size >= maxActivePairs) return;
+
+    const standbyUrl = buildRelayV2WsUrl(
+      options.relayUrl,
+      `/v2/standby/${encodeURIComponent(options.identity.id)}`,
+    );
+    const ws = new WebSocket(
+      standbyUrl,
+      createRelayV2WsOptions(standbyUrl, {
+        pin: options.pin,
+        maxPayload: RELAY_V2_MAX_FRAME_BYTES,
+      }),
+    );
+    standbySockets.add(ws);
+
+    let settled = false;
+    let ready = false;
+    let draining = false;
+    const authTimer = setTimeout(() => {
+      if (!ready && !settled) {
+        ws.terminate();
+      }
+    }, REGISTER_TIMEOUT_MS);
+    authTimer.unref();
+
+    const detachStandbyListeners = (): void => {
+      clearTimeout(authTimer);
+      ws.off("message", onStandbyMessage);
+      ws.off("close", onStandbyClose);
+      ws.off("error", onStandbyError);
+    };
+
+    const onStandbyClose = (code: number): void => {
+      if (settled) return;
+      settled = true;
+      detachStandbyListeners();
+      standbySockets.delete(ws);
+      if (
+        closed ||
+        draining ||
+        gen !== controlGeneration ||
+        code === CLOSE_UNAUTHORIZED ||
+        code === CLOSE_NOT_FOUND ||
+        code === CLOSE_REPLACED
+      ) {
+        return;
+      }
+      scheduleStandbyReplenish(gen, false);
+    };
+
+    const onStandbyError = (): void => {
+      if (settled) return;
+      ws.terminate();
+    };
+
+    const onStandbyMessage = (data: RawData, isBinary: boolean): void => {
+      if (settled || closed || gen !== controlGeneration) {
+        ws.terminate();
+        return;
+      }
+      if (isBinary) {
+        ws.close(4400, "unexpected binary on idle standby");
+        return;
+      }
+      let msg: Record<string, unknown>;
+      try {
+        const parsed = JSON.parse(rawDataToBuffer(data).toString("utf8"));
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+        msg = parsed as Record<string, unknown>;
+      } catch {
+        return;
+      }
+
+      if (msg.type === "challenge" && !ready) {
+        const nonce = msg.nonce;
+        if (typeof nonce !== "string" || nonce.length === 0 || nonce.length > 256) {
+          ws.terminate();
+          return;
+        }
+        const hostId = options.identity.id;
+        const signature = sign(
+          null,
+          buildRelayV2StandbySignBytes(hostId, nonce),
+          options.identity.privateKey,
+        ).toString("base64url");
+        ws.send(JSON.stringify({ type: "standby", hostId, signature }));
+        return;
+      }
+
+      if (msg.type === "standby_ready" && !ready) {
+        ready = true;
+        clearTimeout(authTimer);
+        standbyBackoffMs = STANDBY_INITIAL_BACKOFF_MS;
+        return;
+      }
+
+      if (msg.type === "paired" && ready) {
+        settled = true;
+        detachStandbyListeners();
+        standbySockets.delete(ws);
+        attachHandshakeHandler(ws);
+        ensureStandbyPool(gen);
+        return;
+      }
+
+      if (msg.type === "drain") {
+        draining = true;
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.close(1000, "draining");
+        }
+      }
+    };
+
+    ws.on("message", onStandbyMessage);
+    ws.once("close", onStandbyClose);
+    ws.on("error", onStandbyError);
+  };
+
+  const ensureStandbyPool = (gen: number): void => {
+    if (closed || !standbyEnabled || gen !== controlGeneration) return;
+    while (
+      standbySockets.size < standbyTarget &&
+      attachedBridgeCount() + pendingAccepts.size + standbySockets.size < maxActivePairs
+    ) {
+      openStandbySocket(gen);
+    }
+  };
+
+  const openAcceptSocket = (pairToken: string): void => {
+    if (closed) return;
+    if (attachedBridgeCount() + pendingAccepts.size >= maxActivePairs) return;
+
+    const acceptUrl = buildRelayV2WsUrl(
+      options.relayUrl,
+      `/v2/accept/${encodeURIComponent(options.identity.id)}/${encodeURIComponent(pairToken)}`,
+    );
+    const acceptWs = new WebSocket(
+      acceptUrl,
+      createRelayV2WsOptions(acceptUrl, {
+        pin: options.pin,
+        maxPayload: RELAY_V2_MAX_FRAME_BYTES,
+      }),
+    );
+    attachHandshakeHandler(acceptWs);
   };
 
   const attempt = (connectingReason?: RelayV2ConnectingReason): void => {
@@ -236,10 +530,16 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
       retryTimer.unref();
     };
 
+    const attemptGeneration = ++controlGeneration;
+    clearStandbyPool();
+
     const finish = (stopReason?: RelayV2StopReason): void => {
       if (finished) return;
       finished = true;
       clearTimers();
+      if (attemptGeneration === controlGeneration) {
+        clearStandbyPool();
+      }
       if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
         ws.terminate();
       }
@@ -258,6 +558,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
     disposeAttempt = () => {
       finished = true;
       clearTimers();
+      clearStandbyPool();
       ws.terminate();
     };
 
@@ -348,7 +649,30 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
           typeof message.hostId === "string" && message.hostId.length > 0
             ? message.hostId
             : options.identity.id;
+        const rawStandbyCap = message.standbyPoolSize;
+        const serverStandbyCap =
+          typeof rawStandbyCap === "number" && Number.isInteger(rawStandbyCap) && rawStandbyCap > 0
+            ? Math.min(2, rawStandbyCap)
+            : undefined;
         options.registered({ hostId: registeredHostId, heartbeatIntervalMs });
+
+        // Query /v2/info asynchronously to detect "standby-pool" feature support.
+        void fetchRelayV2Info(options.relayUrl, { pin: options.pin }).then((info) => {
+          if (closed || finished || attemptGeneration !== controlGeneration) return;
+          if (!info?.features.includes("standby-pool")) return;
+          const desired = options.standbyPoolSize ?? serverStandbyCap ?? DEFAULT_STANDBY_POOL_SIZE;
+          if (desired <= 0) return;
+          standbyEnabled = true;
+          standbyTarget = Math.max(1, Math.min(2, Math.floor(desired)));
+          ensureStandbyPool(attemptGeneration);
+        });
+        return;
+      }
+
+      if (type === "replenish_standby" && registered) {
+        if (standbyEnabled && attemptGeneration === controlGeneration) {
+          ensureStandbyPool(attemptGeneration);
+        }
         return;
       }
 
@@ -368,6 +692,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
             : INITIAL_BACKOFF_MS;
         draining = true;
         backoff = INITIAL_BACKOFF_MS;
+        clearStandbyPool();
         options.connecting("draining");
         if (ws.readyState === WebSocket.OPEN) {
           ws.close(1000, "draining");
@@ -398,16 +723,19 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
     close(): void {
       if (closed) return;
       closed = true;
+      controlGeneration += 1;
       if (retryTimer !== undefined) {
         clearTimeout(retryTimer);
         retryTimer = undefined;
       }
+      clearStandbyPool();
       disposeAttempt?.();
       disposeAttempt = undefined;
       for (const acceptWs of [...pendingAccepts]) acceptWs.terminate();
       pendingAccepts.clear();
       for (const bridge of [...activeBridges]) bridge.close(1001, "host closing");
       activeBridges.clear();
+      bridgesBySessionId.clear();
     },
     revokeInvalidSessions(): void {
       const valid = new Set(options.getPskCandidates().filter((v) => v.length > 0));
@@ -415,6 +743,9 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
         if (!valid.has(bridge.authToken)) {
           bridge.close(CLOSE_UNAUTHORIZED, "token revoked");
           activeBridges.delete(bridge);
+          if (bridge.tunnelSessionId) {
+            bridgesBySessionId.delete(bridge.tunnelSessionId);
+          }
         }
       }
     },

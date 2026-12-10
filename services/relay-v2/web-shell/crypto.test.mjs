@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import nodeCrypto from "node:crypto";
 import { describe, it } from "node:test";
 import {
+  MUX_ACK,
   MUX_HTTP_REQ_BODY,
   MUX_HTTP_REQ_END,
   MUX_HTTP_REQ_HEAD,
@@ -17,24 +18,41 @@ import {
   MUX_WS_TEXT,
   PACKET_CLIENT_HELLO,
   PACKET_ENCRYPTED_MUX,
+  PACKET_RESUME_HELLO,
+  PACKET_RESUME_OK,
+  PACKET_RESUME_REJECT,
   PACKET_SERVER_HELLO,
+  ReplayRingBuffer,
   acceptClientHandshake,
+  bytesToBase64Url,
   computeSha256Sri,
   createClientHandshake,
+  createResumeHello,
+  createResumeOk,
+  createResumeReject,
+  decodeAckPayload,
   decodeMuxFrame,
+  decodePingAckPayload,
+  encodeAckPayload,
   encodeMuxFrame,
+  encodePongAckPayload,
+  encodeUint64BE,
   extractHtmlIntegrityMap,
   fetchWithSriFallback,
   mergeIntegrityMaps,
+  parseAndVerifyResumeOk,
+  parseResumeHello,
   parseSha256Sri,
   utf8Decode,
   utf8Encode,
+  verifyResumeHelloProof,
   verifySha256Sri,
 } from "./crypto.js";
 import {
   CLOSE_CODE_BAD_REQUEST,
   CLOSE_CODE_OFFLINE,
   CLOSE_CODE_UNAUTHORIZED,
+  RECONNECT_DELAYS_MS,
   RelayV2MuxSession,
   buildRelayConnectWsUrl,
   buildRelayInfoUrl,
@@ -191,6 +209,175 @@ describe("Relay v2 WebCrypto E2EE primitives", () => {
     decipher.setAuthTag(tag);
     const plain = Buffer.concat([decipher.update(ct), decipher.final()]).toString("utf8");
     assert.equal(plain, "hello-node-crypto");
+  });
+
+  it("interoperates byte-for-byte with Node.js node:crypto for ResumeHello and ResumeOk HMACs", async () => {
+    const clientHs = await createClientHandshake({ hostId, psk });
+    const clientHello = Buffer.from(clientHs.clientHello);
+    const clientPub = clientHello.subarray(1, 66);
+    const clientNonce = clientHello.subarray(66, 82);
+
+    const pskBuf = Buffer.from(psk, "utf8");
+    const serverEcdh = nodeCrypto.createECDH("prime256v1");
+    serverEcdh.generateKeys();
+    const serverPub = serverEcdh.getPublicKey(null, "uncompressed");
+    const serverNonce = nodeCrypto.randomBytes(16);
+    const shared = serverEcdh.computeSecret(clientPub);
+
+    // 96-byte HKDF expansion: keyC2H (0..32), keyH2C (32..64), resumeKey (64..96)
+    const okm = Buffer.from(
+      nodeCrypto.hkdfSync(
+        "sha256",
+        Buffer.concat([shared, pskBuf]),
+        Buffer.concat([clientNonce, serverNonce]),
+        Buffer.from(`ch-v2-session|${hostId}`, "utf8"),
+        96,
+      ),
+    );
+    const keyH2C = okm.subarray(32, 64);
+    const nodeResumeKey = okm.subarray(64, 96);
+    const tunnelSessionId = nodeCrypto.randomBytes(16).toString("base64url");
+
+    const serverProof = nodeCrypto
+      .createHmac("sha256", pskBuf)
+      .update(
+        Buffer.concat([
+          Buffer.from("ch-v2-h2c|", "utf8"),
+          Buffer.from(hostId, "utf8"),
+          Buffer.from("|", "utf8"),
+          clientPub,
+          Buffer.from("|", "utf8"),
+          serverPub,
+          Buffer.from("|", "utf8"),
+          clientNonce,
+          Buffer.from("|", "utf8"),
+          serverNonce,
+        ]),
+      )
+      .digest();
+
+    const seq0 = Buffer.alloc(8);
+    const iv0 = Buffer.concat([Buffer.alloc(4), seq0]);
+    const metaJson = Buffer.from(
+      JSON.stringify({ protocol: 2, appVersion: "1.3.0-node", hostId, tunnelSessionId }),
+      "utf8",
+    );
+    const cipher0 = nodeCrypto.createCipheriv("aes-256-gcm", keyH2C, iv0);
+    cipher0.setAAD(seq0);
+    const encMeta = Buffer.concat([
+      cipher0.update(metaJson),
+      cipher0.final(),
+      cipher0.getAuthTag(),
+    ]);
+    const metaLen = Buffer.alloc(2);
+    metaLen.writeUInt16BE(encMeta.length, 0);
+    const serverHello = Buffer.concat([
+      Buffer.from([PACKET_SERVER_HELLO]),
+      serverPub,
+      serverNonce,
+      serverProof,
+      metaLen,
+      encMeta,
+    ]);
+
+    const { meta, resumeKey } = await clientHs.finish(serverHello);
+    assert.equal(meta.tunnelSessionId, tunnelSessionId);
+
+    // Browser WebCrypto produces 0x04 ResumeHello -> verify with Node.js node:crypto HMAC.
+    const clientLastRecvSeq = 42n;
+    const resumeHello = await createResumeHello({
+      resumeKey,
+      tunnelSessionId,
+      lastRecvSeq: clientLastRecvSeq,
+    });
+    assert.equal(resumeHello.frame[0], PACKET_RESUME_HELLO);
+    const parsedHello = parseResumeHello(resumeHello.frame);
+    assert.equal(parsedHello.tunnelSessionId, tunnelSessionId);
+    assert.equal(parsedHello.lastRecvSeq, clientLastRecvSeq);
+
+    const seqBe = Buffer.alloc(8);
+    seqBe.writeBigUInt64BE(clientLastRecvSeq, 0);
+    const expectedNodeC2HProof = nodeCrypto
+      .createHmac("sha256", nodeResumeKey)
+      .update(
+        Buffer.concat([
+          Buffer.from("codexhost-relay-v2-resume-c2h|", "utf8"),
+          Buffer.from(tunnelSessionId, "utf8"),
+          Buffer.from("|", "utf8"),
+          seqBe,
+          Buffer.from("|", "utf8"),
+          Buffer.from(parsedHello.clientNonce),
+        ]),
+      )
+      .digest();
+    assert.equal(
+      nodeCrypto.timingSafeEqual(Buffer.from(parsedHello.proof), expectedNodeC2HProof),
+      true,
+    );
+
+    // Node.js produces 0x05 ResumeOk -> verify with Browser WebCrypto parseAndVerifyResumeOk.
+    const hostLastRecvSeq = 17n;
+    const hostSeqBe = Buffer.alloc(8);
+    hostSeqBe.writeBigUInt64BE(hostLastRecvSeq, 0);
+    const nodeH2CProof = nodeCrypto
+      .createHmac("sha256", nodeResumeKey)
+      .update(
+        Buffer.concat([
+          Buffer.from("codexhost-relay-v2-resume-h2c|", "utf8"),
+          Buffer.from(tunnelSessionId, "utf8"),
+          Buffer.from("|", "utf8"),
+          seqBe,
+          Buffer.from("|", "utf8"),
+          hostSeqBe,
+          Buffer.from("|", "utf8"),
+          Buffer.from(parsedHello.clientNonce),
+        ]),
+      )
+      .digest();
+    const resumeOkFrame = Buffer.concat([
+      Buffer.from([PACKET_RESUME_OK]),
+      Buffer.from(
+        JSON.stringify({
+          hostLastRecvSeq: hostLastRecvSeq.toString(),
+          proof: nodeH2CProof.toString("base64url"),
+        }),
+        "utf8",
+      ),
+    ]);
+
+    const verifiedOk = await parseAndVerifyResumeOk({
+      frame: resumeOkFrame,
+      resumeKey,
+      tunnelSessionId,
+      clientLastRecvSeq,
+      clientNonce: resumeHello.clientNonce,
+    });
+    assert.equal(verifiedOk.hostLastRecvSeq, hostLastRecvSeq);
+
+    // Tampered ResumeOk proof must be rejected with AUTH_FAILED.
+    const tamperedOk = Buffer.concat([
+      Buffer.from([PACKET_RESUME_OK]),
+      Buffer.from(
+        JSON.stringify({
+          hostLastRecvSeq: hostLastRecvSeq.toString(),
+          proof: bytesToBase64Url(
+            Uint8Array.from(nodeH2CProof, (b, idx) => (idx === 0 ? b ^ 0xff : b)),
+          ),
+        }),
+        "utf8",
+      ),
+    ]);
+    await assert.rejects(
+      () =>
+        parseAndVerifyResumeOk({
+          frame: tamperedOk,
+          resumeKey,
+          tunnelSessionId,
+          clientLastRecvSeq,
+          clientNonce: resumeHello.clientNonce,
+        }),
+      (err) => err.code === "AUTH_FAILED",
+    );
   });
 
   it("rejects wrong PSK on both host and client proof verification", async () => {
@@ -753,6 +940,337 @@ describe("Relay v2 URL builders and Mux session manager", () => {
       subtle.decrypt = origDecrypt;
       session.close();
     }
+  });
+
+  it("resumes E2EE session across dropped WS with 0ms reconnect, missed-frame replay, and zero inner WS teardown", async () => {
+    assert.equal(RECONNECT_DELAYS_MS[0], 0);
+
+    const hostId = "resume-host-01";
+    const psk = "secret-psk-resume";
+    const tunnelSessionId = bytesToBase64Url(nodeCrypto.randomBytes(16));
+
+    let serverChannel = null;
+    let serverResumeKey = null;
+    const serverOutboundRing = new ReplayRingBuffer(256 * 1024);
+    let serverLastRecvSeq = 0n;
+    let activeMockWs = null;
+    let connectCount = 0;
+    let resumeHelloCount = 0;
+    const receivedOnServer = [];
+
+    async function serverEncryptAndBuffer(plainMux, sendNow) {
+      const { seq, frame } = await serverChannel.encryptFrameWithSeq(plainMux);
+      serverOutboundRing.push(seq, frame);
+      if (sendNow && activeMockWs && activeMockWs.readyState === 1) {
+        activeMockWs.onmessage?.({
+          data: frame.buffer.slice(frame.byteOffset, frame.byteOffset + frame.byteLength),
+        });
+      }
+      return frame;
+    }
+
+    class ResumableMockWs {
+      constructor() {
+        connectCount += 1;
+        this.readyState = 0;
+        this.binaryType = "arraybuffer";
+        activeMockWs = this;
+        queueMicrotask(() => {
+          this.readyState = 1;
+          this.onopen?.({});
+          this.onmessage?.({ data: JSON.stringify({ type: "paired" }) });
+        });
+      }
+
+      send(data) {
+        const bytes = new Uint8Array(data);
+        if (bytes[0] === PACKET_CLIENT_HELLO) {
+          void acceptClientHandshake({
+            hostId,
+            psk,
+            clientHello: bytes,
+            meta: { protocol: 2, appVersion: "0.15.0", hostId, tunnelSessionId },
+          }).then(({ serverHello, channel, resumeKey }) => {
+            serverChannel = channel;
+            serverResumeKey = resumeKey;
+            this.onmessage?.({
+              data: serverHello.buffer.slice(
+                serverHello.byteOffset,
+                serverHello.byteOffset + serverHello.byteLength,
+              ),
+            });
+          });
+          return;
+        }
+        if (bytes[0] === PACKET_RESUME_HELLO) {
+          resumeHelloCount += 1;
+          const hello = parseResumeHello(bytes);
+          void verifyResumeHelloProof({
+            resumeKey: serverResumeKey,
+            tunnelSessionId: hello.tunnelSessionId,
+            lastRecvSeq: hello.lastRecvSeq,
+            clientNonce: hello.clientNonce,
+            proof: hello.proof,
+          }).then(async (valid) => {
+            if (!valid || hello.tunnelSessionId !== tunnelSessionId) {
+              const rej = createResumeReject("auth");
+              this.onmessage?.({
+                data: rej.buffer.slice(rej.byteOffset, rej.byteOffset + rej.byteLength),
+              });
+              return;
+            }
+            const replay = serverOutboundRing.getReplayFrames(hello.lastRecvSeq);
+            if (!replay.ok) {
+              const rej = createResumeReject("overflow");
+              this.onmessage?.({
+                data: rej.buffer.slice(rej.byteOffset, rej.byteOffset + rej.byteLength),
+              });
+              return;
+            }
+            const okFrame = await createResumeOk({
+              resumeKey: serverResumeKey,
+              tunnelSessionId,
+              clientLastRecvSeq: hello.lastRecvSeq,
+              hostLastRecvSeq: serverLastRecvSeq,
+              clientNonce: hello.clientNonce,
+            });
+            this.onmessage?.({
+              data: okFrame.buffer.slice(
+                okFrame.byteOffset,
+                okFrame.byteOffset + okFrame.byteLength,
+              ),
+            });
+            for (const pkt of replay.frames) {
+              this.onmessage?.({
+                data: pkt.buffer.slice(pkt.byteOffset, pkt.byteOffset + pkt.byteLength),
+              });
+            }
+          });
+          return;
+        }
+        if (bytes[0] === PACKET_ENCRYPTED_MUX && serverChannel) {
+          void serverChannel.decryptFrame(bytes).then(async ({ seq, plaintext }) => {
+            serverLastRecvSeq = seq;
+            const frame = decodeMuxFrame(plaintext);
+            if (frame.type === MUX_ACK) {
+              serverOutboundRing.ack(decodeAckPayload(frame.payload));
+            } else if (frame.type === MUX_WS_OPEN) {
+              await serverEncryptAndBuffer(
+                encodeMuxFrame(MUX_WS_OPEN_OK, frame.streamId, { protocol: "mux.v1" }),
+                true,
+              );
+            } else if (frame.type === MUX_WS_TEXT) {
+              const text = utf8Decode(frame.payload);
+              receivedOnServer.push(text);
+              await serverEncryptAndBuffer(
+                encodeMuxFrame(MUX_WS_TEXT, frame.streamId, `reply:${text}`),
+                true,
+              );
+            } else if (frame.type === MUX_PING) {
+              const pingAck = decodePingAckPayload(frame.payload);
+              if (pingAck) {
+                serverOutboundRing.ack(pingAck.lastRecvSeq);
+                await serverEncryptAndBuffer(
+                  encodeMuxFrame(
+                    MUX_PONG,
+                    frame.streamId,
+                    encodePongAckPayload(serverLastRecvSeq, pingAck.token),
+                  ),
+                  true,
+                );
+              }
+            }
+          });
+        }
+      }
+
+      close(code = 1000, reason = "") {
+        this.readyState = 3;
+        this.onclose?.({ code, reason });
+      }
+    }
+
+    const stateEvents = [];
+    const session = new RelayV2MuxSession({
+      relayUrl: "https://relay.example.test",
+      hostId,
+      key: psk,
+      WebSocketImpl: ResumableMockWs,
+      onStateChange: (ev) => stateEvents.push(ev),
+    });
+
+    session.start();
+    await session.waitUntilReady(3000);
+    assert.equal(connectCount, 1);
+
+    let wsClosedCount = 0;
+    const receivedMessages = [];
+    let wsHandle;
+    await new Promise((resolve) => {
+      wsHandle = session.openWebSocket({
+        path: "/api/remote.mux",
+        protocols: ["mux.v1"],
+        onOpen: () => resolve(),
+        onMessage: (msg) => receivedMessages.push(msg),
+        onClose: () => {
+          wsClosedCount += 1;
+        },
+      });
+    });
+
+    await wsHandle.sendText("before-drop");
+    await new Promise((r) => setTimeout(r, 25));
+    assert.deepEqual(receivedMessages, ["reply:before-drop"]);
+
+    // Drop the outer WebSocket abruptly; queue 2 server frames AND 1 client frame while detached!
+    const droppedWs = activeMockWs;
+    activeMockWs = null;
+    await serverEncryptAndBuffer(
+      encodeMuxFrame(MUX_WS_TEXT, wsHandle.streamId, "missed-server-1"),
+      false,
+    );
+    await serverEncryptAndBuffer(
+      encodeMuxFrame(MUX_WS_TEXT, wsHandle.streamId, "missed-server-2"),
+      false,
+    );
+
+    const dropAt = performance.now();
+    droppedWs.readyState = 3;
+    droppedWs.onclose?.({ code: 1006, reason: "network dropped" });
+
+    // Send a client message right during the disconnected grace window.
+    void wsHandle.sendText("during-drop");
+
+    // Wait for automatic 0 ms reconnect + ResumeOk + missed-frame replay.
+    const deadline = Date.now() + 2000;
+    while (receivedMessages.length < 4 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    const resumeElapsedMs = performance.now() - dropAt;
+
+    assert.equal(wsClosedCount, 0, "inner WebSocket stream MUST NOT close on seamless resume");
+    assert.equal(resumeHelloCount, 1, "expected 0x04 ResumeHello on reconnect");
+    assert.equal(connectCount, 2);
+    assert.ok(
+      stateEvents.some((ev) => ev.state === "ready" && ev.resumed === true),
+      "expected ready event with resumed=true",
+    );
+    assert.deepEqual(receivedMessages, [
+      "reply:before-drop",
+      "missed-server-1",
+      "missed-server-2",
+      "reply:during-drop",
+    ]);
+    assert.deepEqual(receivedOnServer, ["before-drop", "during-drop"]);
+    assert.ok(
+      resumeElapsedMs < 500,
+      `expected fast 0ms reconnect resume, took ${resumeElapsedMs}ms`,
+    );
+
+    // Active foreground probeLiveness returns true when healthy and recovers when half-open!
+    assert.equal(await session.probeLiveness({ timeoutMs: 200 }), true);
+
+    // Simulate half-open silent socket (drop all sends without firing onclose).
+    const silentWs = activeMockWs;
+    silentWs.send = () => {};
+    const probeAlive = await session.probeLiveness({ timeoutMs: 60 });
+    assert.equal(probeAlive, false);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(resumeHelloCount, 2, "half-open probe timeout must trigger ResumeHello reconnect");
+    assert.equal(wsClosedCount, 0, "inner WS stream still alive after half-open probe recovery");
+
+    session.close();
+  });
+
+  it("falls back cleanly to full ClientHello handshake on 0x06 ResumeReject", async () => {
+    const hostId = "reject-host-01";
+    const psk = "secret-psk-reject";
+    let fullHandshakeCount = 0;
+    let resumeRejectCount = 0;
+    let activeWs = null;
+
+    class RejectingMockWs {
+      constructor() {
+        this.readyState = 0;
+        this.binaryType = "arraybuffer";
+        activeWs = this;
+        queueMicrotask(() => {
+          this.readyState = 1;
+          this.onopen?.({});
+          this.onmessage?.({ data: JSON.stringify({ type: "paired" }) });
+        });
+      }
+
+      send(data) {
+        const bytes = new Uint8Array(data);
+        if (bytes[0] === PACKET_RESUME_HELLO) {
+          resumeRejectCount += 1;
+          const rej = createResumeReject("expired");
+          assert.equal(rej[0], PACKET_RESUME_REJECT);
+          this.onmessage?.({
+            data: rej.buffer.slice(rej.byteOffset, rej.byteOffset + rej.byteLength),
+          });
+          return;
+        }
+        if (bytes[0] === PACKET_CLIENT_HELLO) {
+          fullHandshakeCount += 1;
+          void acceptClientHandshake({
+            hostId,
+            psk,
+            clientHello: bytes,
+            meta: {
+              protocol: 2,
+              appVersion: "0.15.0",
+              hostId,
+              tunnelSessionId: `sess-${fullHandshakeCount}`,
+            },
+          }).then(({ serverHello }) => {
+            this.onmessage?.({
+              data: serverHello.buffer.slice(
+                serverHello.byteOffset,
+                serverHello.byteOffset + serverHello.byteLength,
+              ),
+            });
+          });
+        }
+      }
+
+      close(code = 1000, reason = "") {
+        this.readyState = 3;
+        this.onclose?.({ code, reason });
+      }
+    }
+
+    const readyEvents = [];
+    const session = new RelayV2MuxSession({
+      relayUrl: "https://relay.example.test",
+      hostId,
+      key: psk,
+      WebSocketImpl: RejectingMockWs,
+      onStateChange: (ev) => {
+        if (ev.state === "ready") readyEvents.push(ev);
+      },
+    });
+
+    session.start();
+    await session.waitUntilReady(3000);
+    assert.equal(fullHandshakeCount, 1);
+
+    // Drop outer WS -> browser tries ResumeHello -> gets ResumeReject -> transparently falls back
+    // to fresh P-256 ClientHello on the same socket and reaches ready(resumed=false)!
+    activeWs.readyState = 3;
+    activeWs.onclose?.({ code: 1006, reason: "dropped" });
+
+    const deadline = Date.now() + 2000;
+    while (readyEvents.length < 2 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+
+    assert.equal(resumeRejectCount, 1);
+    assert.equal(fullHandshakeCount, 2);
+    assert.equal(readyEvents[1].resumed, false);
+    assert.equal(readyEvents[1].meta.tunnelSessionId, "sess-2");
+    session.close();
   });
 });
 

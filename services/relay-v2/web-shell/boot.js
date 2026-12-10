@@ -778,7 +778,15 @@ async function registerAndBindServiceWorker(
       void bindToWorker(nextController);
     }
   };
+  const onWorkerMessage = (event) => {
+    if (unbound || !event.data || event.data.type !== "SW_NEED_BIND") return;
+    const target = event.source || navigator.serviceWorker.controller || activeWorker || worker;
+    if (target) {
+      void bindToWorker(target);
+    }
+  };
   navigator.serviceWorker.addEventListener("controllerchange", onControllerChange);
+  navigator.serviceWorker.addEventListener("message", onWorkerMessage);
 
   await bindToWorker(navigator.serviceWorker.controller || worker);
 
@@ -828,6 +836,7 @@ async function registerAndBindServiceWorker(
   const unbind = () => {
     unbound = true;
     navigator.serviceWorker.removeEventListener("controllerchange", onControllerChange);
+    navigator.serviceWorker.removeEventListener("message", onWorkerMessage);
     for (const cancel of activeCancels.values()) {
       try {
         cancel();
@@ -1413,6 +1422,20 @@ class ShellApp {
     window.addEventListener("hashchange", () => {
       this._consumeLocationHash();
     });
+    const probeForeground = () => {
+      void this.session?.probeLiveness();
+    };
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") {
+        probeForeground();
+      }
+    });
+    window.addEventListener("pageshow", (event) => {
+      if (event.persisted || document.visibilityState === "visible") {
+        probeForeground();
+      }
+    });
+    window.addEventListener("online", probeForeground);
     if (this._consumeLocationHash()) {
       return;
     }
@@ -1537,6 +1560,7 @@ class ShellApp {
       const appVersion = String(ev.meta?.appVersion || "dev");
       if (typeof ev.pairedCdnBaseUrl === "string" && ev.pairedCdnBaseUrl) {
         this.cdnBaseUrl = ev.pairedCdnBaseUrl;
+        this.swBridge?.setCdnBaseUrl(this.cdnBaseUrl);
       }
 
       upsertHost({
@@ -1544,6 +1568,12 @@ class ShellApp {
         lastConnectedAt: Date.now(),
         lastAppVersion: appVersion,
       });
+
+      // Seamless 60s E2EE session continuity: keep the bound Service Worker, active inner
+      // streams, and mounted SPA completely intact without unbinding/rebinding or reloading.
+      if (ev.resumed && (this.appMounted || this.swBridge)) {
+        return;
+      }
 
       if (!this.appMounted) {
         this.view = {

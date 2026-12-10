@@ -12,6 +12,9 @@ import {
 export const PACKET_CLIENT_HELLO = 0x01;
 export const PACKET_SERVER_HELLO = 0x02;
 export const PACKET_ENCRYPTED_MUX = 0x03;
+export const PACKET_RESUME_HELLO = 0x04;
+export const PACKET_RESUME_OK = 0x05;
+export const PACKET_RESUME_REJECT = 0x06;
 
 export const MUX_HTTP_REQ_HEAD = 0x10;
 export const MUX_HTTP_REQ_BODY = 0x11;
@@ -27,9 +30,15 @@ export const MUX_WS_BINARY = 0x23;
 export const MUX_WS_CLOSE = 0x24;
 export const MUX_PING = 0x30;
 export const MUX_PONG = 0x31;
+export const MUX_ACK = 0x32;
 
 export const MUX_MAX_CHUNK_BYTES = 64 * 1024;
 export const RELAY_V2_MAX_FRAME_BYTES = 256 * 1024;
+export const RELAY_V2_REPLAY_RING_BYTES = 256 * 1024;
+export const RELAY_V2_RESUME_GRACE_MS = 60_000;
+
+const PING_ACK_MAGIC = Buffer.from("PGAK", "ascii");
+const PONG_ACK_MAGIC = Buffer.from("POAK", "ascii");
 
 const P256_UNCOMPRESSED_KEY_BYTES = 65;
 const NONCE_BYTES = 16;
@@ -60,7 +69,10 @@ export interface ServerHelloMeta {
   appVersion: string;
   hostId: string;
   peerId?: string | undefined;
+  tunnelSessionId?: string | undefined;
 }
+
+export type ResumeRejectReason = "unknown" | "expired" | "overflow" | "auth" | "format";
 
 export type MuxHeaders = Record<string, string | string[]>;
 
@@ -95,7 +107,8 @@ export type MuxFrame =
   | { type: typeof MUX_WS_BINARY; streamId: number; data: Buffer }
   | { type: typeof MUX_WS_CLOSE; streamId: number; code: number; reason: string }
   | { type: typeof MUX_PING; streamId: number; payload: Buffer }
-  | { type: typeof MUX_PONG; streamId: number; payload: Buffer };
+  | { type: typeof MUX_PONG; streamId: number; payload: Buffer }
+  | { type: typeof MUX_ACK; streamId: number; lastRecvSeq: bigint };
 
 function encodeSeqBe(seq: bigint): Buffer {
   if (seq < 0n || seq > MAX_UINT64) {
@@ -185,15 +198,16 @@ export function deriveSessionKeys(options: {
   hostId: string;
   clientNonce: Buffer;
   serverNonce: Buffer;
-}): { keyC2H: Buffer; keyH2C: Buffer } {
+}): { keyC2H: Buffer; keyH2C: Buffer; resumeKey: Buffer } {
   const pskBytes = Buffer.from(options.psk, "utf8");
   const ikm = Buffer.concat([options.sharedSecret, pskBytes]);
   const salt = Buffer.concat([options.clientNonce, options.serverNonce]);
   const info = Buffer.from(`ch-v2-session|${options.hostId}`, "utf8");
-  const derived = Buffer.from(hkdfSync("sha256", ikm, salt, info, AES_KEY_BYTES * 2));
+  const derived = Buffer.from(hkdfSync("sha256", ikm, salt, info, AES_KEY_BYTES * 3));
   return {
     keyC2H: Buffer.from(derived.subarray(0, AES_KEY_BYTES)),
     keyH2C: Buffer.from(derived.subarray(AES_KEY_BYTES, AES_KEY_BYTES * 2)),
+    resumeKey: Buffer.from(derived.subarray(AES_KEY_BYTES * 2, AES_KEY_BYTES * 3)),
   };
 }
 
@@ -226,7 +240,7 @@ export class RelayV2Cipher {
     return this.nextRecvSeq;
   }
 
-  encrypt(plaintext: Buffer): Buffer {
+  encryptWithSeq(plaintext: Buffer): { seq: bigint; packet: Buffer } {
     const seq = this.nextSendSeq;
     if (seq > MAX_UINT64) {
       throw new RelayV2CryptoError("overflow", "Send sequence exhausted");
@@ -237,7 +251,11 @@ export class RelayV2Cipher {
     out.writeBigUInt64BE(seq, 1);
     encrypted.copy(out, 1 + SEQ_BYTES);
     this.nextSendSeq = seq + 1n;
-    return out;
+    return { seq, packet: out };
+  }
+
+  encrypt(plaintext: Buffer): Buffer {
+    return this.encryptWithSeq(plaintext).packet;
   }
 
   decrypt(frame: Buffer): Buffer {
@@ -263,6 +281,10 @@ export class RelayV2Cipher {
     const plaintext = decryptAesGcm(this.recvKey, seq, frame.subarray(1 + SEQ_BYTES));
     this.nextRecvSeq = seq + 1n;
     return plaintext;
+  }
+
+  encryptMuxFrameWithSeq(frame: MuxFrame): { seq: bigint; packet: Buffer } {
+    return this.encryptWithSeq(encodeMuxFrame(frame));
   }
 
   encryptMuxFrame(frame: MuxFrame): Buffer {
@@ -369,12 +391,15 @@ export function completeServerHandshake(options: {
   pskCandidates: readonly string[];
   appVersion: string;
   peerId?: string | undefined;
+  tunnelSessionId?: string | undefined;
   serverNonce?: Buffer;
 }): {
   serverHelloFrame: Buffer;
   matchedPsk: string;
   meta: ServerHelloMeta;
   cipher: RelayV2Cipher;
+  resumeKey: Buffer;
+  tunnelSessionId: string;
 } {
   const hello = parseClientHello(options.clientHelloFrame);
   const matchedPsk = verifyClientHelloProof(hello, options.hostId, options.pskCandidates);
@@ -399,7 +424,7 @@ export function completeServerHandshake(options: {
     throw new RelayV2CryptoError("format", "Server nonce must be 16 bytes");
   }
 
-  const { keyC2H, keyH2C } = deriveSessionKeys({
+  const { keyC2H, keyH2C, resumeKey } = deriveSessionKeys({
     sharedSecret,
     psk: matchedPsk,
     hostId: options.hostId,
@@ -416,10 +441,12 @@ export function completeServerHandshake(options: {
     serverNonce,
   );
 
+  const tunnelSessionId = options.tunnelSessionId ?? randomBytes(16).toString("base64url");
   const meta: ServerHelloMeta = {
     protocol: 2,
     appVersion: options.appVersion,
     hostId: options.hostId,
+    tunnelSessionId,
     ...(options.peerId !== undefined ? { peerId: options.peerId } : {}),
   };
   const encryptedMeta = encryptAesGcm(keyH2C, 0n, Buffer.from(JSON.stringify(meta), "utf8"));
@@ -445,7 +472,7 @@ export function completeServerHandshake(options: {
     initialRecvSeq: 1n,
   });
 
-  return { serverHelloFrame, matchedPsk, meta, cipher };
+  return { serverHelloFrame, matchedPsk, meta, cipher, resumeKey, tunnelSessionId };
 }
 
 export function parseServerHello(frame: Buffer): {
@@ -491,6 +518,7 @@ export function completeClientHandshake(options: {
 }): {
   meta: ServerHelloMeta;
   cipher: RelayV2Cipher;
+  resumeKey: Buffer;
 } {
   const hello = parseServerHello(options.serverHelloFrame);
   const expectedServerProof = computeServerProof(
@@ -515,7 +543,7 @@ export function completeClientHandshake(options: {
     throw new RelayV2CryptoError("format", "Invalid server P-256 public key");
   }
 
-  const { keyC2H, keyH2C } = deriveSessionKeys({
+  const { keyC2H, keyH2C, resumeKey } = deriveSessionKeys({
     sharedSecret,
     psk: options.psk,
     hostId: options.hostId,
@@ -549,6 +577,9 @@ export function completeClientHandshake(options: {
     appVersion: record.appVersion,
     hostId: record.hostId,
     ...(typeof record.peerId === "string" ? { peerId: record.peerId } : {}),
+    ...(typeof record.tunnelSessionId === "string" && record.tunnelSessionId.length > 0
+      ? { tunnelSessionId: record.tunnelSessionId }
+      : {}),
   };
 
   const cipher = new RelayV2Cipher({
@@ -558,7 +589,335 @@ export function completeClientHandshake(options: {
     initialRecvSeq: 1n,
   });
 
-  return { meta, cipher };
+  return { meta, cipher, resumeKey };
+}
+
+function parseUint64Field(raw: unknown, label: string): bigint {
+  if (typeof raw === "number") {
+    if (!Number.isInteger(raw) || raw < 0 || !Number.isSafeInteger(raw)) {
+      throw new RelayV2CryptoError("format", `Invalid uint64 ${label}`);
+    }
+    return BigInt(raw);
+  }
+  if (typeof raw === "string" && /^\d+$/u.test(raw)) {
+    const value = BigInt(raw);
+    if (value < 0n || value > MAX_UINT64) {
+      throw new RelayV2CryptoError("overflow", `uint64 ${label} out of range`);
+    }
+    return value;
+  }
+  throw new RelayV2CryptoError("format", `Invalid uint64 ${label}`);
+}
+
+function decodeBase64UrlFixed(raw: unknown, expectedBytes: number, label: string): Buffer {
+  if (typeof raw !== "string" || raw.length === 0 || !/^[A-Za-z0-9_-]+$/u.test(raw)) {
+    throw new RelayV2CryptoError("format", `Invalid base64url ${label}`);
+  }
+  const buf = Buffer.from(raw, "base64url");
+  if (buf.length !== expectedBytes) {
+    throw new RelayV2CryptoError("format", `Unexpected ${label} length`);
+  }
+  return buf;
+}
+
+export function computeResumeClientProof(
+  resumeKey: Buffer,
+  tunnelSessionId: string,
+  lastRecvSeq: bigint,
+  clientNonce: Buffer,
+): Buffer {
+  return createHmac("sha256", resumeKey)
+    .update(Buffer.from("codexhost-relay-v2-resume-c2h|", "utf8"))
+    .update(Buffer.from(tunnelSessionId, "utf8"))
+    .update(Buffer.from("|", "utf8"))
+    .update(encodeSeqBe(lastRecvSeq))
+    .update(Buffer.from("|", "utf8"))
+    .update(clientNonce)
+    .digest();
+}
+
+export function computeResumeServerProof(
+  resumeKey: Buffer,
+  tunnelSessionId: string,
+  clientLastRecvSeq: bigint,
+  hostLastRecvSeq: bigint,
+  clientNonce: Buffer,
+): Buffer {
+  return createHmac("sha256", resumeKey)
+    .update(Buffer.from("codexhost-relay-v2-resume-h2c|", "utf8"))
+    .update(Buffer.from(tunnelSessionId, "utf8"))
+    .update(Buffer.from("|", "utf8"))
+    .update(encodeSeqBe(clientLastRecvSeq))
+    .update(Buffer.from("|", "utf8"))
+    .update(encodeSeqBe(hostLastRecvSeq))
+    .update(Buffer.from("|", "utf8"))
+    .update(clientNonce)
+    .digest();
+}
+
+export function createResumeHello(options: {
+  resumeKey: Buffer;
+  tunnelSessionId: string;
+  lastRecvSeq: bigint;
+  clientNonce?: Buffer;
+}): { frame: Buffer; clientNonce: Buffer; proof: Buffer } {
+  const clientNonce = options.clientNonce
+    ? Buffer.from(options.clientNonce)
+    : randomBytes(NONCE_BYTES);
+  if (clientNonce.length !== NONCE_BYTES) {
+    throw new RelayV2CryptoError("format", "Resume clientNonce must be 16 bytes");
+  }
+  const proof = computeResumeClientProof(
+    options.resumeKey,
+    options.tunnelSessionId,
+    options.lastRecvSeq,
+    clientNonce,
+  );
+  const payload = Buffer.from(
+    JSON.stringify({
+      tunnelSessionId: options.tunnelSessionId,
+      lastRecvSeq: options.lastRecvSeq.toString(),
+      clientNonce: clientNonce.toString("base64url"),
+      proof: proof.toString("base64url"),
+    }),
+    "utf8",
+  );
+  return {
+    frame: Buffer.concat([Buffer.from([PACKET_RESUME_HELLO]), payload]),
+    clientNonce,
+    proof,
+  };
+}
+
+export function parseResumeHello(frame: Buffer): {
+  tunnelSessionId: string;
+  lastRecvSeq: bigint;
+  clientNonce: Buffer;
+  proof: Buffer;
+} {
+  if (frame.length < 3 || frame[0] !== PACKET_RESUME_HELLO) {
+    throw new RelayV2CryptoError("format", "Invalid ResumeHello packet");
+  }
+  const obj = parseJsonObject(frame.subarray(1), "ResumeHello");
+  if (
+    typeof obj.tunnelSessionId !== "string" ||
+    obj.tunnelSessionId.length === 0 ||
+    obj.tunnelSessionId.length > 64
+  ) {
+    throw new RelayV2CryptoError("format", "ResumeHello missing valid tunnelSessionId");
+  }
+  const lastRecvSeq = parseUint64Field(obj.lastRecvSeq, "lastRecvSeq");
+  const clientNonce = decodeBase64UrlFixed(obj.clientNonce, NONCE_BYTES, "clientNonce");
+  const proof = decodeBase64UrlFixed(obj.proof, PROOF_BYTES, "proof");
+  return {
+    tunnelSessionId: obj.tunnelSessionId,
+    lastRecvSeq,
+    clientNonce,
+    proof,
+  };
+}
+
+export function verifyResumeHelloProof(options: {
+  resumeKey: Buffer;
+  tunnelSessionId: string;
+  lastRecvSeq: bigint;
+  clientNonce: Buffer;
+  proof: Buffer;
+}): boolean {
+  if (options.proof.length !== PROOF_BYTES || options.clientNonce.length !== NONCE_BYTES) {
+    return false;
+  }
+  const expected = computeResumeClientProof(
+    options.resumeKey,
+    options.tunnelSessionId,
+    options.lastRecvSeq,
+    options.clientNonce,
+  );
+  return expected.length === options.proof.length && timingSafeEqual(expected, options.proof);
+}
+
+export function createResumeOk(options: {
+  resumeKey: Buffer;
+  tunnelSessionId: string;
+  clientLastRecvSeq: bigint;
+  hostLastRecvSeq: bigint;
+  clientNonce: Buffer;
+}): Buffer {
+  const proof = computeResumeServerProof(
+    options.resumeKey,
+    options.tunnelSessionId,
+    options.clientLastRecvSeq,
+    options.hostLastRecvSeq,
+    options.clientNonce,
+  );
+  const payload = Buffer.from(
+    JSON.stringify({
+      hostLastRecvSeq: options.hostLastRecvSeq.toString(),
+      proof: proof.toString("base64url"),
+    }),
+    "utf8",
+  );
+  return Buffer.concat([Buffer.from([PACKET_RESUME_OK]), payload]);
+}
+
+export function parseAndVerifyResumeOk(options: {
+  frame: Buffer;
+  resumeKey: Buffer;
+  tunnelSessionId: string;
+  clientLastRecvSeq: bigint;
+  clientNonce: Buffer;
+}): { hostLastRecvSeq: bigint } {
+  if (options.frame.length < 3 || options.frame[0] !== PACKET_RESUME_OK) {
+    throw new RelayV2CryptoError("format", "Invalid ResumeOk packet");
+  }
+  const obj = parseJsonObject(options.frame.subarray(1), "ResumeOk");
+  const hostLastRecvSeq = parseUint64Field(obj.hostLastRecvSeq, "hostLastRecvSeq");
+  const proof = decodeBase64UrlFixed(obj.proof, PROOF_BYTES, "proof");
+  const expected = computeResumeServerProof(
+    options.resumeKey,
+    options.tunnelSessionId,
+    options.clientLastRecvSeq,
+    hostLastRecvSeq,
+    options.clientNonce,
+  );
+  if (expected.length !== proof.length || !timingSafeEqual(expected, proof)) {
+    throw new RelayV2CryptoError("auth", "Invalid ResumeOk HMAC proof");
+  }
+  return { hostLastRecvSeq };
+}
+
+export function createResumeReject(reason: ResumeRejectReason): Buffer {
+  const payload = Buffer.from(JSON.stringify({ reason }), "utf8");
+  return Buffer.concat([Buffer.from([PACKET_RESUME_REJECT]), payload]);
+}
+
+export function parseResumeReject(frame: Buffer): { reason: ResumeRejectReason } {
+  if (frame.length < 3 || frame[0] !== PACKET_RESUME_REJECT) {
+    throw new RelayV2CryptoError("format", "Invalid ResumeReject packet");
+  }
+  const obj = parseJsonObject(frame.subarray(1), "ResumeReject");
+  const raw = obj.reason;
+  const reason: ResumeRejectReason =
+    raw === "unknown" ||
+    raw === "expired" ||
+    raw === "overflow" ||
+    raw === "auth" ||
+    raw === "format"
+      ? raw
+      : "unknown";
+  return { reason };
+}
+
+export function encodePingAckPayload(lastRecvSeq: bigint, token: Buffer): Buffer {
+  return Buffer.concat([PING_ACK_MAGIC, encodeSeqBe(lastRecvSeq), token]);
+}
+
+export function decodePingAckPayload(
+  payload: Buffer,
+): { lastRecvSeq: bigint; token: Buffer } | undefined {
+  if (payload.length < PING_ACK_MAGIC.length + SEQ_BYTES) return undefined;
+  if (!payload.subarray(0, PING_ACK_MAGIC.length).equals(PING_ACK_MAGIC)) return undefined;
+  const lastRecvSeq = payload.readBigUInt64BE(PING_ACK_MAGIC.length);
+  const token = Buffer.from(payload.subarray(PING_ACK_MAGIC.length + SEQ_BYTES));
+  return { lastRecvSeq, token };
+}
+
+export function encodePongAckPayload(lastRecvSeq: bigint, token: Buffer): Buffer {
+  return Buffer.concat([PONG_ACK_MAGIC, encodeSeqBe(lastRecvSeq), token]);
+}
+
+export function decodePongAckPayload(
+  payload: Buffer,
+): { lastRecvSeq: bigint; token: Buffer } | undefined {
+  if (payload.length < PONG_ACK_MAGIC.length + SEQ_BYTES) return undefined;
+  if (!payload.subarray(0, PONG_ACK_MAGIC.length).equals(PONG_ACK_MAGIC)) return undefined;
+  const lastRecvSeq = payload.readBigUInt64BE(PONG_ACK_MAGIC.length);
+  const token = Buffer.from(payload.subarray(PONG_ACK_MAGIC.length + SEQ_BYTES));
+  return { lastRecvSeq, token };
+}
+
+export class RelayV2ReplayRing {
+  private readonly maxBytes: number;
+  private readonly entries: Array<{ seq: bigint; packet: Buffer }> = [];
+  private totalBytes = 0;
+  private lastSentSeq = 0n;
+  private ackedSeq = 0n;
+  private evictedUpToSeq = 0n;
+
+  constructor(maxBytes = RELAY_V2_REPLAY_RING_BYTES) {
+    this.maxBytes = Math.max(0, maxBytes);
+  }
+
+  get bufferedBytes(): number {
+    return this.totalBytes;
+  }
+
+  get bufferedCount(): number {
+    return this.entries.length;
+  }
+
+  get lastSentSequence(): bigint {
+    return this.lastSentSeq;
+  }
+
+  get ackedSequence(): bigint {
+    return this.ackedSeq;
+  }
+
+  get evictedUpToSequence(): bigint {
+    return this.evictedUpToSeq;
+  }
+
+  push(seq: bigint, packet: Buffer): void {
+    this.lastSentSeq = seq;
+    const len = packet.length;
+    if (len > this.maxBytes) {
+      this.entries.length = 0;
+      this.totalBytes = 0;
+      if (seq > this.evictedUpToSeq) this.evictedUpToSeq = seq;
+      return;
+    }
+    this.entries.push({ seq, packet });
+    this.totalBytes += len;
+    while (this.totalBytes > this.maxBytes && this.entries.length > 0) {
+      const evicted = this.entries.shift()!;
+      this.totalBytes -= evicted.packet.length;
+      if (evicted.seq > this.evictedUpToSeq) {
+        this.evictedUpToSeq = evicted.seq;
+      }
+    }
+  }
+
+  ack(peerLastRecvSeq: bigint): void {
+    if (peerLastRecvSeq > this.ackedSeq) {
+      this.ackedSeq = peerLastRecvSeq;
+    }
+    while (this.entries.length > 0 && this.entries[0]!.seq <= peerLastRecvSeq) {
+      const removed = this.entries.shift()!;
+      this.totalBytes -= removed.packet.length;
+    }
+  }
+
+  getReplayFrames(
+    peerLastRecvSeq: bigint,
+  ): { ok: true; frames: Buffer[] } | { ok: false; reason: "overflow" } {
+    if (peerLastRecvSeq > this.lastSentSeq || peerLastRecvSeq < this.evictedUpToSeq) {
+      return { ok: false, reason: "overflow" };
+    }
+    this.ack(peerLastRecvSeq);
+    return {
+      ok: true,
+      frames: this.entries.map((entry) => entry.packet),
+    };
+  }
+
+  clear(): void {
+    this.entries.length = 0;
+    this.totalBytes = 0;
+    this.lastSentSeq = 0n;
+    this.ackedSeq = 0n;
+    this.evictedUpToSeq = 0n;
+  }
 }
 
 function normalizeDecodedHeaders(raw: unknown): MuxHeaders {
@@ -671,6 +1030,8 @@ export function encodeMuxFrame(frame: MuxFrame): Buffer {
     case MUX_PING:
     case MUX_PONG:
       return encodeMuxHeader(frame.type, frame.streamId, frame.payload);
+    case MUX_ACK:
+      return encodeMuxHeader(frame.type, frame.streamId, encodeSeqBe(frame.lastRecvSeq));
   }
 }
 
@@ -778,6 +1139,11 @@ export function decodeMuxFrame(buf: Buffer): MuxFrame {
       return { type, streamId, payload: Buffer.from(payload) };
     case MUX_PONG:
       return { type, streamId, payload: Buffer.from(payload) };
+    case MUX_ACK:
+      if (payload.length !== SEQ_BYTES) {
+        throw new RelayV2CryptoError("format", "MUX_ACK payload must be 8 bytes");
+      }
+      return { type, streamId, lastRecvSeq: payload.readBigUInt64BE(0) };
     default:
       throw new RelayV2CryptoError("format", `Unknown mux frame type 0x${type.toString(16)}`);
   }

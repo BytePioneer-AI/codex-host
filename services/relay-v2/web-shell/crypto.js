@@ -10,6 +10,9 @@
 export const PACKET_CLIENT_HELLO = 0x01;
 export const PACKET_SERVER_HELLO = 0x02;
 export const PACKET_ENCRYPTED_MUX = 0x03;
+export const PACKET_RESUME_HELLO = 0x04;
+export const PACKET_RESUME_OK = 0x05;
+export const PACKET_RESUME_REJECT = 0x06;
 
 export const MUX_HTTP_REQ_HEAD = 0x10;
 export const MUX_HTTP_REQ_BODY = 0x11;
@@ -27,6 +30,7 @@ export const MUX_WS_CLOSE = 0x24;
 
 export const MUX_PING = 0x30;
 export const MUX_PONG = 0x31;
+export const MUX_ACK = 0x32;
 
 export const P256_UNCOMPRESSED_KEY_LEN = 65;
 export const NONCE_LEN = 16;
@@ -34,6 +38,12 @@ export const PROOF_LEN = 32;
 export const AES_GCM_NONCE_LEN = 12;
 export const AES_GCM_TAG_LEN = 16;
 export const MAX_HTTP_BODY_CHUNK = 64 * 1024;
+export const MAX_REPLAY_RING_BYTES = 256 * 1024;
+export const RESUME_GRACE_MS = 60_000;
+
+const PING_ACK_MAGIC = new Uint8Array([0x50, 0x47, 0x41, 0x4b]); // "PGAK"
+const PONG_ACK_MAGIC = new Uint8Array([0x50, 0x4f, 0x41, 0x4b]); // "POAK"
+const MAX_UINT64_VALUE = 0xffffffffffffffffn;
 
 const CLIENT_HELLO_LEN = 1 + P256_UNCOMPRESSED_KEY_LEN + NONCE_LEN + PROOF_LEN;
 const SERVER_HELLO_HEADER_LEN = 1 + P256_UNCOMPRESSED_KEY_LEN + NONCE_LEN + PROOF_LEN + 2;
@@ -102,15 +112,14 @@ export function buildGcmNonce(seqBytes) {
   return nonce;
 }
 
-async function hmacSha256(keyBytes, message) {
+async function hmacSha256(keyOrBytes, message) {
   const subtle = getCrypto().subtle;
-  const hmacKey = await subtle.importKey(
-    "raw",
-    keyBytes,
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
+  const hmacKey =
+    keyOrBytes instanceof Uint8Array || ArrayBuffer.isView(keyOrBytes)
+      ? await subtle.importKey("raw", keyOrBytes, { name: "HMAC", hash: "SHA-256" }, false, [
+          "sign",
+        ])
+      : keyOrBytes;
   const sig = await subtle.sign("HMAC", hmacKey, message);
   return new Uint8Array(sig);
 }
@@ -186,16 +195,21 @@ export async function deriveSessionKeys(sharedSecret, pskBytes, clientNonce, ser
 
   const hkdfKey = await subtle.importKey("raw", ikm, "HKDF", false, ["deriveBits"]);
   const okm = new Uint8Array(
-    await subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt, info }, hkdfKey, 64 * 8),
+    await subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt, info }, hkdfKey, 96 * 8),
   );
   const keyC2HBytes = okm.subarray(0, 32);
   const keyH2CBytes = okm.subarray(32, 64);
+  const resumeKeyBytes = okm.subarray(64, 96);
 
-  const [keyC2H, keyH2C] = await Promise.all([
+  const [keyC2H, keyH2C, resumeKey] = await Promise.all([
     subtle.importKey("raw", keyC2HBytes, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]),
     subtle.importKey("raw", keyH2CBytes, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]),
+    subtle.importKey("raw", resumeKeyBytes, { name: "HMAC", hash: "SHA-256" }, false, [
+      "sign",
+      "verify",
+    ]),
   ]);
-  return { keyC2H, keyH2C };
+  return { keyC2H, keyH2C, resumeKey };
 }
 
 export async function aesGcmEncrypt(aesKey, seq, plaintext) {
@@ -242,7 +256,7 @@ export class E2eeChannel {
     return this._lastRecvSeq;
   }
 
-  async encryptFrame(plaintext) {
+  async encryptFrameWithSeq(plaintext) {
     const seq = this._nextSendSeq;
     this._nextSendSeq = seq + 1n;
     const seqBytes = encodeUint64BE(seq);
@@ -251,7 +265,25 @@ export class E2eeChannel {
     frame[0] = PACKET_ENCRYPTED_MUX;
     frame.set(seqBytes, 1);
     frame.set(ciphertext, 9);
+    return { seq, frame };
+  }
+
+  async encryptFrame(plaintext) {
+    const { frame } = await this.encryptFrameWithSeq(plaintext);
     return frame;
+  }
+
+  commitRecvSeq(seq) {
+    if (seq > this._lastRecvSeq) {
+      this._lastRecvSeq = seq;
+    }
+    if (seq > this._lastSeenRecvSeq) {
+      this._lastSeenRecvSeq = seq;
+    }
+  }
+
+  resetSeenToCommitted() {
+    this._lastSeenRecvSeq = this._lastRecvSeq;
   }
 
   /**
@@ -259,7 +291,8 @@ export class E2eeChannel {
    * dispatch AES-GCM decryption immediately so multiple frames can decrypt concurrently
    * while callers await the returned promises in arrival order.
    */
-  beginDecryptFrame(frame) {
+  beginDecryptFrame(frame, options = {}) {
+    const deferCommit = Boolean(options?.deferCommit);
     const bytes = frame instanceof Uint8Array ? frame : new Uint8Array(frame);
     if (bytes.byteLength < 1 + 8 + AES_GCM_TAG_LEN) {
       throw new Error("Encrypted mux frame too short");
@@ -278,7 +311,7 @@ export class E2eeChannel {
     this._lastSeenRecvSeq = seq;
     const ciphertext = bytes.subarray(9);
     const promise = aesGcmDecrypt(this._recvKey, seq, ciphertext).then((plaintext) => {
-      if (seq > this._lastRecvSeq) {
+      if (!deferCommit && seq > this._lastRecvSeq) {
         this._lastRecvSeq = seq;
       }
       return { seq, plaintext };
@@ -371,7 +404,7 @@ export async function createClientHandshake({ hostId, psk }) {
     }
 
     const sharedSecret = await deriveSharedSecret(privateKey, serverPub);
-    const { keyC2H, keyH2C } = await deriveSessionKeys(
+    const { keyC2H, keyH2C, resumeKey } = await deriveSessionKeys(
       sharedSecret,
       pskBytes,
       clientNonce,
@@ -381,7 +414,7 @@ export async function createClientHandshake({ hostId, psk }) {
     const metaBytes = await aesGcmDecrypt(keyH2C, 0n, encryptedMeta);
     const meta = JSON.parse(utf8Decode(metaBytes));
     const channel = new E2eeChannel(keyC2H, keyH2C, 1n, 0n);
-    return { meta, channel };
+    return { meta, channel, resumeKey };
   }
 
   return { clientHello, finish };
@@ -416,7 +449,7 @@ export async function acceptClientHandshake({ hostId, psk, clientHello, meta }) 
   c.getRandomValues(serverNonce);
 
   const sharedSecret = await deriveSharedSecret(privateKey, clientPub);
-  const { keyC2H, keyH2C } = await deriveSessionKeys(
+  const { keyC2H, keyH2C, resumeKey } = await deriveSessionKeys(
     sharedSecret,
     pskBytes,
     clientNonce,
@@ -453,7 +486,369 @@ export async function acceptClientHandshake({ hostId, psk, clientHello, meta }) 
   serverHello.set(encryptedMeta, offset);
 
   const channel = new E2eeChannel(keyH2C, keyC2H, 1n, 0n);
-  return { serverHello, channel };
+  return { serverHello, channel, resumeKey };
+}
+
+/* ==================== 60s E2EE Session Continuity Primitives ==================== */
+
+export function bytesToBase64Url(bytes) {
+  return bytesToBase64(bytes).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+}
+
+export function base64UrlToBytes(b64u) {
+  if (typeof b64u !== "string" || b64u.length === 0 || !/^[A-Za-z0-9_-]+$/.test(b64u)) {
+    throw new Error("Invalid base64url string");
+  }
+  const padLen = (4 - (b64u.length % 4)) % 4;
+  const b64 = b64u.replaceAll("-", "+").replaceAll("_", "/") + "=".repeat(padLen);
+  return base64ToBytes(b64);
+}
+
+function parseResumeUint64(raw, label) {
+  if (typeof raw === "number") {
+    if (!Number.isInteger(raw) || raw < 0 || !Number.isSafeInteger(raw)) {
+      throw new Error(`Invalid uint64 ${label}`);
+    }
+    return BigInt(raw);
+  }
+  if (typeof raw === "string" && /^\d+$/.test(raw)) {
+    const value = BigInt(raw);
+    if (value < 0n || value > MAX_UINT64_VALUE) {
+      throw new RangeError(`uint64 ${label} out of range`);
+    }
+    return value;
+  }
+  throw new Error(`Invalid uint64 ${label}`);
+}
+
+export async function computeResumeClientProof(
+  resumeKey,
+  tunnelSessionId,
+  lastRecvSeq,
+  clientNonce,
+) {
+  const msg = concatBytes(
+    utf8Encode("codexhost-relay-v2-resume-c2h|"),
+    utf8Encode(tunnelSessionId),
+    utf8Encode("|"),
+    encodeUint64BE(lastRecvSeq),
+    utf8Encode("|"),
+    clientNonce,
+  );
+  return hmacSha256(resumeKey, msg);
+}
+
+export async function computeResumeServerProof(
+  resumeKey,
+  tunnelSessionId,
+  clientLastRecvSeq,
+  hostLastRecvSeq,
+  clientNonce,
+) {
+  const msg = concatBytes(
+    utf8Encode("codexhost-relay-v2-resume-h2c|"),
+    utf8Encode(tunnelSessionId),
+    utf8Encode("|"),
+    encodeUint64BE(clientLastRecvSeq),
+    utf8Encode("|"),
+    encodeUint64BE(hostLastRecvSeq),
+    utf8Encode("|"),
+    clientNonce,
+  );
+  return hmacSha256(resumeKey, msg);
+}
+
+export async function createResumeHello({
+  resumeKey,
+  tunnelSessionId,
+  lastRecvSeq,
+  clientNonce = null,
+}) {
+  const c = getCrypto();
+  const nonce = clientNonce ? new Uint8Array(clientNonce) : new Uint8Array(NONCE_LEN);
+  if (!clientNonce) {
+    c.getRandomValues(nonce);
+  }
+  if (nonce.byteLength !== NONCE_LEN) {
+    throw new Error("Resume clientNonce must be 16 bytes");
+  }
+  const seq = typeof lastRecvSeq === "bigint" ? lastRecvSeq : BigInt(lastRecvSeq);
+  const proof = await computeResumeClientProof(resumeKey, tunnelSessionId, seq, nonce);
+  const payload = utf8Encode(
+    JSON.stringify({
+      tunnelSessionId,
+      lastRecvSeq: seq.toString(),
+      clientNonce: bytesToBase64Url(nonce),
+      proof: bytesToBase64Url(proof),
+    }),
+  );
+  const frame = new Uint8Array(1 + payload.byteLength);
+  frame[0] = PACKET_RESUME_HELLO;
+  frame.set(payload, 1);
+  return { frame, clientNonce: nonce, proof };
+}
+
+export function parseResumeHello(input) {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  if (bytes.byteLength < 3 || bytes[0] !== PACKET_RESUME_HELLO) {
+    throw new Error("Invalid ResumeHello packet");
+  }
+  const obj = JSON.parse(utf8Decode(bytes.subarray(1)));
+  if (
+    !obj ||
+    typeof obj !== "object" ||
+    typeof obj.tunnelSessionId !== "string" ||
+    obj.tunnelSessionId.length === 0 ||
+    obj.tunnelSessionId.length > 64
+  ) {
+    throw new Error("ResumeHello missing valid tunnelSessionId");
+  }
+  const lastRecvSeq = parseResumeUint64(obj.lastRecvSeq, "lastRecvSeq");
+  const clientNonce = base64UrlToBytes(obj.clientNonce);
+  if (clientNonce.byteLength !== NONCE_LEN) {
+    throw new Error("ResumeHello invalid clientNonce length");
+  }
+  const proof = base64UrlToBytes(obj.proof);
+  if (proof.byteLength !== PROOF_LEN) {
+    throw new Error("ResumeHello invalid proof length");
+  }
+  return {
+    tunnelSessionId: obj.tunnelSessionId,
+    lastRecvSeq,
+    clientNonce,
+    proof,
+  };
+}
+
+export async function verifyResumeHelloProof({
+  resumeKey,
+  tunnelSessionId,
+  lastRecvSeq,
+  clientNonce,
+  proof,
+}) {
+  if (proof.byteLength !== PROOF_LEN || clientNonce.byteLength !== NONCE_LEN) {
+    return false;
+  }
+  const expected = await computeResumeClientProof(
+    resumeKey,
+    tunnelSessionId,
+    lastRecvSeq,
+    clientNonce,
+  );
+  return constantTimeEqual(expected, proof);
+}
+
+export async function createResumeOk({
+  resumeKey,
+  tunnelSessionId,
+  clientLastRecvSeq,
+  hostLastRecvSeq,
+  clientNonce,
+}) {
+  const hostSeq = typeof hostLastRecvSeq === "bigint" ? hostLastRecvSeq : BigInt(hostLastRecvSeq);
+  const proof = await computeResumeServerProof(
+    resumeKey,
+    tunnelSessionId,
+    clientLastRecvSeq,
+    hostSeq,
+    clientNonce,
+  );
+  const payload = utf8Encode(
+    JSON.stringify({
+      hostLastRecvSeq: hostSeq.toString(),
+      proof: bytesToBase64Url(proof),
+    }),
+  );
+  const frame = new Uint8Array(1 + payload.byteLength);
+  frame[0] = PACKET_RESUME_OK;
+  frame.set(payload, 1);
+  return frame;
+}
+
+export async function parseAndVerifyResumeOk({
+  frame,
+  resumeKey,
+  tunnelSessionId,
+  clientLastRecvSeq,
+  clientNonce,
+}) {
+  const bytes = frame instanceof Uint8Array ? frame : new Uint8Array(frame);
+  if (bytes.byteLength < 3 || bytes[0] !== PACKET_RESUME_OK) {
+    throw new Error("Invalid ResumeOk packet");
+  }
+  const obj = JSON.parse(utf8Decode(bytes.subarray(1)));
+  if (!obj || typeof obj !== "object") {
+    throw new Error("ResumeOk payload must be an object");
+  }
+  const hostLastRecvSeq = parseResumeUint64(obj.hostLastRecvSeq, "hostLastRecvSeq");
+  const proof = base64UrlToBytes(obj.proof);
+  if (proof.byteLength !== PROOF_LEN) {
+    throw new Error("ResumeOk invalid proof length");
+  }
+  const expected = await computeResumeServerProof(
+    resumeKey,
+    tunnelSessionId,
+    clientLastRecvSeq,
+    hostLastRecvSeq,
+    clientNonce,
+  );
+  if (!constantTimeEqual(expected, proof)) {
+    const err = new Error("ResumeOk HMAC proof mismatch");
+    err.code = "AUTH_FAILED";
+    throw err;
+  }
+  return { hostLastRecvSeq };
+}
+
+export function createResumeReject(reason = "unknown") {
+  const payload = utf8Encode(JSON.stringify({ reason }));
+  const frame = new Uint8Array(1 + payload.byteLength);
+  frame[0] = PACKET_RESUME_REJECT;
+  frame.set(payload, 1);
+  return frame;
+}
+
+export function parseResumeReject(input) {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  if (bytes.byteLength < 3 || bytes[0] !== PACKET_RESUME_REJECT) {
+    throw new Error("Invalid ResumeReject packet");
+  }
+  try {
+    const obj = JSON.parse(utf8Decode(bytes.subarray(1)));
+    const reason = typeof obj?.reason === "string" ? obj.reason : "unknown";
+    return { reason };
+  } catch {
+    return { reason: "unknown" };
+  }
+}
+
+export function encodeAckPayload(lastRecvSeq) {
+  return encodeUint64BE(lastRecvSeq);
+}
+
+export function decodeAckPayload(payload) {
+  const arr = payload instanceof Uint8Array ? payload : new Uint8Array(payload);
+  if (arr.byteLength !== 8) {
+    throw new Error("MUX_ACK payload must be 8 bytes");
+  }
+  return decodeUint64BE(arr, 0);
+}
+
+function hasMagicPrefix(bytes, magic) {
+  if (bytes.byteLength < magic.byteLength + 8) return false;
+  for (let i = 0; i < magic.byteLength; i += 1) {
+    if (bytes[i] !== magic[i]) return false;
+  }
+  return true;
+}
+
+export function encodePingAckPayload(lastRecvSeq, token) {
+  const tokenBytes = token instanceof Uint8Array ? token : new Uint8Array(token);
+  return concatBytes(PING_ACK_MAGIC, encodeUint64BE(lastRecvSeq), tokenBytes);
+}
+
+export function decodePingAckPayload(payload) {
+  const arr = payload instanceof Uint8Array ? payload : new Uint8Array(payload);
+  if (!hasMagicPrefix(arr, PING_ACK_MAGIC)) return null;
+  return {
+    lastRecvSeq: decodeUint64BE(arr, 4),
+    token: arr.slice(12),
+  };
+}
+
+export function encodePongAckPayload(lastRecvSeq, token) {
+  const tokenBytes = token instanceof Uint8Array ? token : new Uint8Array(token);
+  return concatBytes(PONG_ACK_MAGIC, encodeUint64BE(lastRecvSeq), tokenBytes);
+}
+
+export function decodePongAckPayload(payload) {
+  const arr = payload instanceof Uint8Array ? payload : new Uint8Array(payload);
+  if (!hasMagicPrefix(arr, PONG_ACK_MAGIC)) return null;
+  return {
+    lastRecvSeq: decodeUint64BE(arr, 4),
+    token: arr.slice(12),
+  };
+}
+
+export class ReplayRingBuffer {
+  constructor(maxBytes = MAX_REPLAY_RING_BYTES) {
+    this._maxBytes = Math.max(0, maxBytes);
+    this._entries = [];
+    this._totalBytes = 0;
+    this._lastSentSeq = 0n;
+    this._ackedSeq = 0n;
+    this._evictedUpToSeq = 0n;
+  }
+
+  get bufferedBytes() {
+    return this._totalBytes;
+  }
+
+  get bufferedCount() {
+    return this._entries.length;
+  }
+
+  get lastSentSeq() {
+    return this._lastSentSeq;
+  }
+
+  get ackedSeq() {
+    return this._ackedSeq;
+  }
+
+  get evictedUpToSeq() {
+    return this._evictedUpToSeq;
+  }
+
+  push(seq, packet) {
+    const bytes = packet instanceof Uint8Array ? packet : new Uint8Array(packet);
+    this._lastSentSeq = seq;
+    if (bytes.byteLength > this._maxBytes) {
+      this._entries.length = 0;
+      this._totalBytes = 0;
+      if (seq > this._evictedUpToSeq) this._evictedUpToSeq = seq;
+      return;
+    }
+    this._entries.push({ seq, packet: bytes });
+    this._totalBytes += bytes.byteLength;
+    while (this._totalBytes > this._maxBytes && this._entries.length > 0) {
+      const evicted = this._entries.shift();
+      this._totalBytes -= evicted.packet.byteLength;
+      if (evicted.seq > this._evictedUpToSeq) {
+        this._evictedUpToSeq = evicted.seq;
+      }
+    }
+  }
+
+  ack(peerLastRecvSeq) {
+    if (peerLastRecvSeq > this._ackedSeq) {
+      this._ackedSeq = peerLastRecvSeq;
+    }
+    while (this._entries.length > 0 && this._entries[0].seq <= peerLastRecvSeq) {
+      const removed = this._entries.shift();
+      this._totalBytes -= removed.packet.byteLength;
+    }
+  }
+
+  getReplayFrames(peerLastRecvSeq) {
+    if (peerLastRecvSeq > this._lastSentSeq || peerLastRecvSeq < this._evictedUpToSeq) {
+      return { ok: false, reason: "overflow" };
+    }
+    this.ack(peerLastRecvSeq);
+    return {
+      ok: true,
+      frames: this._entries.map((entry) => entry.packet),
+    };
+  }
+
+  clear() {
+    this._entries.length = 0;
+    this._totalBytes = 0;
+    this._lastSentSeq = 0n;
+    this._ackedSeq = 0n;
+    this._evictedUpToSeq = 0n;
+  }
 }
 
 /**

@@ -18,13 +18,14 @@ const (
 
 // Protocol limits and timing defaults.
 const (
-	MaxFrameBytes         = 256 * 1024 // 256 KiB per binary frame
-	MaxControlFrameBytes  = 16 * 1024  // 16 KiB per control JSON message
-	DefaultMaxConns       = 2048
-	DefaultMaxClientsHost = 32
-	MaxMissedPongs        = 2 // disconnect on the 3rd missed pong
-	DrainRetryAfterMs     = 1000
-	AccessKeyPrefix       = "chrv2_"
+	MaxFrameBytes            = 256 * 1024 // 256 KiB per binary frame
+	MaxControlFrameBytes     = 16 * 1024  // 16 KiB per control JSON message
+	DefaultMaxConns          = 2048
+	DefaultMaxClientsHost    = 32
+	DefaultMaxStandbyPerHost = 2
+	MaxMissedPongs           = 2 // disconnect on the 3rd missed pong
+	DrainRetryAfterMs        = 1000
+	AccessKeyPrefix          = "chrv2_"
 )
 
 // InfoResponse is returned by GET /v2/info.
@@ -59,6 +60,26 @@ type RegisteredMessage struct {
 	Type                string `json:"type"`
 	HostID              string `json:"hostId"`
 	HeartbeatIntervalMs int64  `json:"heartbeatIntervalMs"`
+	StandbyPoolSize     int    `json:"standbyPoolSize,omitempty"`
+}
+
+// StandbyAuthMessage authenticates a pre-warmed standby socket on /v2/standby/{hostId}.
+type StandbyAuthMessage struct {
+	Type      string `json:"type"`
+	HostID    string `json:"hostId"`
+	Signature string `json:"signature"`
+}
+
+// StandbyReadyMessage confirms that a standby socket has been added to the host's pool.
+type StandbyReadyMessage struct {
+	Type string `json:"type"`
+}
+
+// ReplenishStandbyMessage asks the host control channel to refill its standby pool.
+type ReplenishStandbyMessage struct {
+	Type      string `json:"type"`
+	Available int    `json:"available"`
+	Target    int    `json:"target"`
 }
 
 // IncomingMessage notifies a host of a pending client waiting to pair.

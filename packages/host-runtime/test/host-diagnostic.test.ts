@@ -263,6 +263,105 @@ describe("Host diagnostic formatting", () => {
     expect(formatHostDiagnostic(input)).toBe(expected);
   });
 
+  it.each([
+    ['/a;token="secret"?email=private-value#trace=private-trace', "/a;token=[redacted]"],
+    ["/a;token=secret?email=private-value#trace=private-trace", "/a;token=[redacted]"],
+    ["/a,token=secret?email=private-value#trace=private-trace", "/a,token=[redacted]"],
+    [";token=secret?email=private-value#trace=private-trace", ";token=[redacted]"],
+    ['/a;token="secret with space"?email=private-value#trace=private-trace', "/a;token=[redacted]"],
+    [
+      '/a;token="secret with space";auth="more with space"?email=private-value#trace=private-trace',
+      "/a;token=[redacted];auth=[redacted]",
+    ],
+    [
+      '/a,token="secret with space",auth="more with space"?email=private-value#trace=private-trace',
+      "/a,token=[redacted],auth=[redacted]",
+    ],
+    [
+      '/a;token="secret with space";mode=fast?email=private-value#trace=private-trace',
+      "/a;token=[redacted];mode=fast",
+    ],
+  ])("redacts the URL after an inline credential in %s", (suffix, expectedPath) => {
+    const url = "https://example.invalid";
+    expect(formatHostDiagnostic(`${url}${suffix}`)).toBe(
+      `${url}${expectedPath}?email=[redacted]#trace=[redacted]`,
+    );
+  });
+
+  it.each([
+    [
+      'https://example.invalid/a;token="secret"?auth="query secret"#trace=private-trace',
+      "https://example.invalid/a;token=[redacted]?auth=[redacted]#trace=[redacted]",
+    ],
+    [
+      'https://example.invalid/a,token=secret?auth="query secret"&email=private-value#trace=private-trace',
+      "https://example.invalid/a,token=[redacted]?auth=[redacted]&email=[redacted]#trace=[redacted]",
+    ],
+    [
+      'https://example.invalid/path?token="query secret"&email=private-value#trace=private-trace',
+      "https://example.invalid/path?token=[redacted]&email=[redacted]#trace=[redacted]",
+    ],
+    [
+      'https://example.invalid/a?auth=Basic "query secret"#trace=private-trace',
+      "https://example.invalid/a?auth=[redacted]#trace=[redacted]",
+    ],
+    [
+      'https://example.invalid/a;token="secret with space"/path?email=private-value#trace=private-trace',
+      "https://example.invalid/a;token=[redacted]?email=[redacted]#trace=[redacted]",
+    ],
+    [
+      'https://example.invalid/a;token="secret with space"&field=x?email=private-value#trace=private-trace',
+      "https://example.invalid/a;token=[redacted]?email=[redacted]#trace=[redacted]",
+    ],
+    [
+      'https://example.invalid/a;token="secret"?mode=fast,password="query secret"#trace=private-trace',
+      "https://example.invalid/a;token=[redacted]?mode=[redacted]#trace=[redacted]",
+    ],
+    [
+      'https://example.invalid/a;token="secret"?mode=fast;password="query secret"#trace=private-trace',
+      "https://example.invalid/a;token=[redacted]?mode=[redacted]#trace=[redacted]",
+    ],
+    [
+      'https://example.invalid/a;token="secret"?mode=fast,password="query secret"&email=private-value#trace=private-trace',
+      "https://example.invalid/a;token=[redacted]?mode=[redacted]&email=[redacted]#trace=[redacted]",
+    ],
+    [
+      'https://example.invalid/a;token="secret"?mode=fast,password="x"#trace=private-trace',
+      "https://example.invalid/a;token=[redacted]?mode=[redacted]#trace=[redacted]",
+    ],
+    [
+      "https://example.invalid/a;token=\"secret\"?mode=fast,password='x'#trace=private-trace",
+      "https://example.invalid/a;token=[redacted]?mode=[redacted]#trace=[redacted]",
+    ],
+    [
+      'https://example.invalid/a;token="secret"?mode=fast;password="x"#trace=private-trace',
+      "https://example.invalid/a;token=[redacted]?mode=[redacted]#trace=[redacted]",
+    ],
+  ])("keeps the URL context across a quoted value with whitespace in %s", (input, expected) => {
+    expect(formatHostDiagnostic(input)).toBe(expected);
+  });
+
+  it.each([
+    [
+      `call('https://example.invalid/a;token="secret?inside#quote with space"#trace=private-trace') state=closed`,
+      "call('https://example.invalid/a;token=[redacted]#trace=[redacted]') state=closed",
+    ],
+    [
+      'https://example.invalid/a;token="secret";auth="more with space"?email=private-value state=closed',
+      "https://example.invalid/a;token=[redacted];auth=[redacted]?email=[redacted] state=closed",
+    ],
+    [
+      'https://example.invalid/a;token="secret"?email=private-value#trace=private-trace,Authorization: Basic abc123== state=closed',
+      "https://example.invalid/a;token=[redacted]?email=[redacted]#trace=[redacted],Authorization: [redacted] state=closed",
+    ],
+    [
+      'connect (https://example.invalid/path?token="secret with space") code=ECONNREFUSED',
+      "connect (https://example.invalid/path?token=[redacted]) code=ECONNREFUSED",
+    ],
+  ])("keeps the diagnostic boundary after the URL in %s", (input, expected) => {
+    expect(formatHostDiagnostic(input)).toBe(expected);
+  });
+
   it("redacts repeated query parameters in a 64 KiB buffer", () => {
     const prefix = "https://example.invalid?token=x";
     const repetitions = Math.floor((65536 - prefix.length) / 8);

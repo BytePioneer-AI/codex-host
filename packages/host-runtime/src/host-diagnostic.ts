@@ -67,17 +67,16 @@ function redactUrl(url: string, redactAuthority = false): string {
   );
 }
 
-interface WrappedUrlScan {
+interface WrappedUserinfo {
   readonly end: number;
   readonly redactAuthority: boolean;
-  readonly userinfoEnd?: number;
 }
 
 function findWrappedUserinfoEnd(
   text: string,
   authorityStart: number,
   closingQuote: string | undefined,
-): WrappedUrlScan {
+): WrappedUserinfo {
   let atEnd = -1;
   let firstQuote = -1;
   let colonSeen = false;
@@ -126,39 +125,107 @@ function findWrappedUserinfoEnd(
   return { end: atEnd, redactAuthority: false };
 }
 
-function scanUrlEnd(text: string, start: number, authorityStart: number): WrappedUrlScan {
-  const closingQuote = start > 0 && URL_QUOTES.has(text[start - 1]!) ? text[start - 1] : undefined;
-  const userinfo = findWrappedUserinfoEnd(text, authorityStart, closingQuote);
-  const userinfoEnd = userinfo.end;
-  let end = userinfoEnd;
+function scanUrlEnd(text: string, start: number, closingQuote: string | undefined): number {
+  let end = start;
   while (end < text.length) {
     const ch = text[end]!;
     if (/\s/u.test(ch) || ch === "<" || ch === ">" || ch === closingQuote) break;
     end += 1;
   }
-  return { end, redactAuthority: closingQuote ? userinfo.redactAuthority : false, userinfoEnd };
+  return end;
 }
 
-function findUrlAdjacentSeparator(
+// A quoted value spans the whitespace that ends the URL scan; the same URL resumes after it
+// unless whitespace, a wrapper quote or bracket, or an angle bracket closes the URL.
+function continuesAfterQuote(text: string, quotedEnd: number): boolean {
+  const follower = text[quotedEnd];
+  return follower !== undefined && !URL_QUOTES.has(follower) && !/[\s<>()[\]{}]/u.test(follower);
+}
+
+interface QuotedSpan {
+  readonly start: number;
+  readonly end: number;
+}
+
+function redactDiagnosticUrl(
   text: string,
-  userinfoEnd: number,
-  end: number,
-  crossingQuotedStart: number,
-): number {
-  for (let i = userinfoEnd; i < end; i += 1) {
-    const separator = text[i];
-    if (!separator || !",;?&#/".includes(separator)) continue;
+  urlStart: number,
+  authorityStart: number,
+  quotedSpans: readonly QuotedSpan[],
+  quotedIndex: number,
+): { url: string; end: number } {
+  const closingQuote = URL_QUOTES.has(text[urlStart - 1]!) ? text[urlStart - 1] : undefined;
+  const userinfo = findWrappedUserinfoEnd(text, authorityStart, closingQuote);
+  let end = scanUrlEnd(text, userinfo.end, closingQuote);
+  let adjacentStart = -1;
+  let inParameters = false;
+  let offset = urlStart;
+  let url = "";
+  for (let i = userinfo.end; i < end; i += 1) {
+    const separator = text[i]!;
+    if (separator === "?" || separator === "#") {
+      inParameters = true;
+      adjacentStart = -1;
+    }
+    if (!",;?&#/".includes(separator)) continue;
     const start = i + 1;
     URL_ADJACENT_ASSIGNMENT.lastIndex = start;
     const assignment = URL_ADJACENT_ASSIGNMENT.exec(text);
     if (!assignment) continue;
     const valueStart = start + assignment[0].length;
     if (valueStart >= text.length || /[\s,;]/u.test(text[valueStart]!)) continue;
-    if (separator === "," || separator === ";" || valueStart > end) return i;
+    while (quotedSpans[quotedIndex] && quotedSpans[quotedIndex]!.end <= start) {
+      quotedIndex += 1;
+    }
+    const quoted = quotedSpans[quotedIndex];
+    const quotedEnd = quoted?.start === start ? quoted.end : undefined;
     URL_ADJACENT_SCHEME.lastIndex = valueStart;
-    if (URL_ADJACENT_SCHEME.test(text) || crossingQuotedStart === start) return i;
+    const hasScheme = URL_ADJACENT_SCHEME.test(text);
+    const pathField = !inParameters && (separator === "," || separator === ";");
+    const parameterField = inParameters && (separator === "," || separator === ";");
+    const spansWhitespace = quotedEnd !== undefined && quotedEnd > end;
+    // Keep the diagnostic boundary unless the URL continues into parameters or past the field.
+    if (adjacentStart === -1 && (pathField || parameterField)) adjacentStart = i;
+    // A `;`/`,` field inside the parameters ends the URL unless its quoted value is followed by
+    // more of the URL. Assignments and unquoted scheme values that span whitespace always end it.
+    if (
+      (parameterField && quotedEnd === undefined) ||
+      valueStart > end ||
+      (hasScheme && quotedEnd === undefined)
+    ) {
+      if (adjacentStart === -1) adjacentStart = i;
+      break;
+    }
+    if (quotedEnd !== undefined && (pathField || parameterField || spansWhitespace)) {
+      // Hide URL punctuation inside the quoted value before parsing URL components.
+      url += text.slice(offset, valueStart) + "[redacted]";
+      offset = quotedEnd;
+      i = quotedEnd - 1;
+      const resumes = continuesAfterQuote(text, quotedEnd);
+      // The same URL resumes after the value unless a terminator closes it.
+      if (parameterField && !resumes) break;
+      if (spansWhitespace && resumes) end = scanUrlEnd(text, quotedEnd, closingQuote);
+      if (parameterField) adjacentStart = -1;
+    }
   }
-  return -1;
+  if (adjacentStart !== -1) {
+    end = adjacentStart;
+    url = "";
+    offset = urlStart;
+  } else {
+    while (quotedSpans[quotedIndex] && quotedSpans[quotedIndex]!.end <= end) {
+      quotedIndex += 1;
+    }
+    const quoted = quotedSpans[quotedIndex];
+    if (quoted && quoted.start < end) end = quoted.end;
+  }
+  return {
+    url: redactUrl(
+      url + text.slice(offset, end),
+      Boolean(closingQuote && userinfo.redactAuthority),
+    ),
+    end,
+  };
 }
 
 function redactDiagnostic(text: string): string {
@@ -180,24 +247,17 @@ function redactDiagnostic(text: string): string {
     if (urlScheme) {
       const authorityStart = start + matched.length;
       const urlStart = authorityStart - urlScheme.length;
-      const scanned = scanUrlEnd(text, urlStart, authorityStart);
-      let end = scanned.end;
-      while (quotedIndex < quotedSpans.length && quotedSpans[quotedIndex]!.end <= end) {
+      while (quotedSpans[quotedIndex] && quotedSpans[quotedIndex]!.end <= urlStart) {
         quotedIndex += 1;
       }
-      const quoted = quotedSpans[quotedIndex];
-      const crossingQuotedStart = quoted && quoted.end > scanned.end ? quoted.start : -1;
-      // Keep complete quoted values and the original @host boundary until redaction.
-      if (quoted && quoted.start < end) end = quoted.end;
-      redacted += sanitizeDiagnosticTail(text.slice(offset, urlStart));
-      const adjacentSeparator = findUrlAdjacentSeparator(
+      const { url, end } = redactDiagnosticUrl(
         text,
-        scanned.userinfoEnd ?? authorityStart,
-        scanned.end,
-        crossingQuotedStart,
+        urlStart,
+        authorityStart,
+        quotedSpans,
+        quotedIndex,
       );
-      if (adjacentSeparator !== -1) end = adjacentSeparator;
-      redacted += redactUrl(text.slice(urlStart, end), scanned.redactAuthority);
+      redacted += sanitizeDiagnosticTail(text.slice(offset, urlStart)) + url;
       offset = end;
       DIAGNOSTIC_TOKEN.lastIndex = end;
     } else {

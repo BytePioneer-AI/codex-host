@@ -1418,7 +1418,12 @@ const server = createWebServer((request, response) => {
   });
 });
 
-const relay = new RemoteRelay(data, accessTokens !== undefined, server, trust);
+const relay = new RemoteRelay(data, accessTokens !== undefined, server, trust, undefined, {
+  localPort: () => listeningPort,
+  appVersion: SERVER_VERSION,
+  peerId: localPeerNodeId,
+  accessTokens,
+});
 registerRelayRpc(rpc, accessTokens, relay);
 if (background) registerRelayPairRpc(rpc, accessTokens, relay);
 if (serviceOptions.relayEnabled) relay.start();

@@ -1,6 +1,6 @@
 import type * as c from "@codexhost/shared-contracts";
 import type { PeerHostClient } from "./peer-host-client.ts";
-import { isSshPeerRecord, parsePeerUrl } from "./peer-host-store.ts";
+import { isRelayV2PeerRecord, isSshPeerRecord, parsePeerUrl } from "./peer-host-store.ts";
 
 type PeerShare = { origin: string; token: string; name: string };
 type PairingIssue = { error: string; status?: "failed" | "skipped" };
@@ -22,6 +22,7 @@ export function collectPeerShareOrigins(
   for (const kind of SELF_ORIGIN_KINDS) {
     for (const entry of urls) {
       if (entry.kind !== kind) continue;
+      if (entry.kind === "relay" && entry.url.includes("#v=2&")) continue;
       try {
         const { origin } = parsePeerUrl(entry.url);
         if (!origins.has(origin)) origins.set(origin, { origin, kind });
@@ -61,10 +62,10 @@ function resolveIntroducedPeerShare(
 ): PeerShare | PairingIssue {
   const { origin, token, name } = peer.record;
   const candidates = peer.manifest?.shareOrigins ?? [];
-  const ssh = isSshPeerRecord(peer.record);
+  const tunneled = isSshPeerRecord(peer.record) || isRelayV2PeerRecord(peer.record);
   if (preferredOrigin !== undefined) {
     if (
-      (!ssh && preferredOrigin === origin) ||
+      (!tunneled && preferredOrigin === origin) ||
       candidates.some((c) => c.origin === preferredOrigin)
     ) {
       return { origin: preferredOrigin, token, name };
@@ -73,7 +74,7 @@ function resolveIntroducedPeerShare(
       error: "The requested address is not a shareable address of the introduced Host",
     };
   }
-  if (!ssh) return { origin, token, name };
+  if (!tunneled) return { origin, token, name };
   const advertised = candidates[0];
   return advertised
     ? { origin: advertised.origin, token, name }

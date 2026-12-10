@@ -1,5 +1,5 @@
 /** Load General Settings rows only when Settings → General is rendered. */
-import { lazy, Suspense, type ComponentProps, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type ComponentProps, type ReactNode } from "react";
 import type {
   CodexDesktopRow,
   GroupChatsVisibilityRow,
@@ -10,6 +10,8 @@ import type {
   VoiceSettingsRow,
   WallpaperRow,
 } from "./GeneralSettingsRows.tsx";
+import type { WallpaperController } from "./wallpaper.ts";
+import { isLazyWallpaperController, type WallpaperHandle } from "./wallpaper-loader.ts";
 
 const loadGeneralSettingsRows = () => import("./GeneralSettingsRows.tsx");
 
@@ -62,10 +64,43 @@ export function LazyPwaInstallRow(props: ComponentProps<typeof PwaInstallRow>): 
   );
 }
 
-export function LazyWallpaperRow(props: ComponentProps<typeof WallpaperRow>): ReactNode {
+export type LazyWallpaperRowProps = Omit<ComponentProps<typeof WallpaperRow>, "wallpaper"> & {
+  readonly wallpaper: WallpaperHandle;
+};
+
+export function LazyWallpaperRow({ wallpaper, ...rest }: LazyWallpaperRowProps): ReactNode {
+  const [resolved, setResolved] = useState<WallpaperController | undefined>(() =>
+    isLazyWallpaperController(wallpaper) ? wallpaper.peek() : wallpaper,
+  );
+
+  useEffect(() => {
+    if (!isLazyWallpaperController(wallpaper)) {
+      setResolved(wallpaper);
+      return;
+    }
+    const existing = wallpaper.peek();
+    if (existing !== undefined) {
+      setResolved(existing);
+      return;
+    }
+    let alive = true;
+    void loadGeneralSettingsRows();
+    void wallpaper.load().then(
+      (loaded) => {
+        if (alive && loaded !== null) setResolved(loaded);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, [wallpaper]);
+
+  if (resolved === undefined) return null;
+
   return (
     <Suspense fallback={null}>
-      <LoadedWallpaperRow {...props} />
+      <LoadedWallpaperRow {...rest} wallpaper={resolved} />
     </Suspense>
   );
 }

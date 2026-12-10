@@ -25,7 +25,9 @@ import {
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
-  ROLES_LIST_METHOD,
+} from "@codexhost/shared-contracts/group-chat";
+import { ROLES_LIST_METHOD } from "@codexhost/shared-contracts/roles";
+import {
   harnessInspectionSchema,
   type AgentRole,
   type HarnessPermissionMode,

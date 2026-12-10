@@ -31,7 +31,7 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { WorkspaceId } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
-import { resolveRemotePeerColor } from "@codexhost/shared-contracts";
+import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
 import { remotePeersApi } from "./api.ts";
 import type { RemotePeerSummaryWithSsh } from "./ssh-peer-contracts.ts";
 import {

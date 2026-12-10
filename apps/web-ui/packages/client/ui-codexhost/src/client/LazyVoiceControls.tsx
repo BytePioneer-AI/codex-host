@@ -156,6 +156,8 @@ export function LazyVoiceInputButton({
             aria-label={t("voice.label")}
             disabled={locked}
             onMouseDown={keepDesktopFocus}
+            onPointerEnter={() => voice.preload?.()}
+            onFocus={() => voice.preload?.()}
             onClick={() => void voice.start(sessionId)}
           >
             <IconMicrophoneOutlineMedium size={16} />

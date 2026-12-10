@@ -8,13 +8,13 @@ import type {
   SaveAgentRoleInput,
 } from "@codexhost/shared-contracts";
 import {
-  isKnownHarnessDefaultModel,
   ROLES_CATALOG_METHOD,
   ROLES_DELETE_METHOD,
   ROLES_LIKE_METHOD,
   ROLES_LIST_METHOD,
   ROLES_SAVE_METHOD,
-} from "@codexhost/shared-contracts";
+} from "@codexhost/shared-contracts/roles";
+import { isKnownHarnessDefaultModel } from "@codexhost/shared-contracts";
 import type { ModelCatalog, ModelProviderGroup } from "@deepseek-ai/dsh-api-remotes/client";
 import type {
   SessionId,

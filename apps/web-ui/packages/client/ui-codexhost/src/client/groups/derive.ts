@@ -12,9 +12,8 @@ import {
   GROUP_MEMORY_MAX_KB,
   GROUP_MEMORY_MIN_KB,
   MAX_GROUP_AGENT_HOPS,
-  type GroupMember,
-  type GroupRoom,
-} from "@codexhost/shared-contracts";
+} from "@codexhost/shared-contracts/group-chat";
+import type { GroupMember, GroupRoom } from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   collectHiddenGroupThreadIds,

@@ -1,17 +1,20 @@
 /** Shared presentation, capability badge, filtering, version, and safety helpers for Host extensions UI. */
 import {
-  HOST_EXTENSION_CATALOG_SCREENSHOT_PATH,
   HOST_EXTENSION_FEATURED_LIMIT,
   HOST_EXTENSION_MARKETPLACE_SORT_MODES,
+  isHostExtensionCompatibleWithHost,
+  rankHostExtensionCatalogEntries,
+  selectFeaturedHostExtensions,
+  type HostExtensionMarketplaceSortMode,
+} from "@codexhost/shared-contracts/constants";
+import {
+  HOST_EXTENSION_CATALOG_SCREENSHOT_PATH,
   compareExtensionVersions,
   hostExtensionCapabilities,
   hostExtensionGitHubSourceSchema,
   hostExtensionTargets,
-  isHostExtensionCompatibleWithHost,
-  rankHostExtensionCatalogEntries,
   resolveDesktopExtensionSlots,
   resolveLocalizedExtensionText,
-  selectFeaturedHostExtensions,
   type DesktopExtensionCategory,
   type DesktopExtensionSettingField,
   type HostExtensionCapabilities,
@@ -20,7 +23,6 @@ import {
   type HostExtensionInstallation,
   type HostExtensionListItem,
   type HostExtensionManifestV2,
-  type HostExtensionMarketplaceSortMode,
   type HostExtensionOperationStatus,
   type HostExtensionTarget,
   type HostExtensionsListResult,

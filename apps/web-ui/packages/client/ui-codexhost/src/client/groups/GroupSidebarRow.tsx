@@ -16,7 +16,8 @@ import {
   type StateDotState,
   usePhoneSidebar,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { resolveRemotePeerColor, type GroupRoom } from "@codexhost/shared-contracts";
+import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
+import type { GroupRoom } from "@codexhost/shared-contracts";
 import type { GroupStore } from "./store.ts";
 import { deriveRoomActivity, formatGroupRelativeTime } from "./derive.ts";
 import { GroupAvatarStack } from "./GroupAvatarStack.tsx";

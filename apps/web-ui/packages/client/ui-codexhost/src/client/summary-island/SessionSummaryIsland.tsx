@@ -23,7 +23,7 @@ import type {
   PropsRuntime,
 } from "@deepseek-ai/dsh-client-ui-slots";
 import type {} from "@deepseek-ai/dsh-client-ui-conversation/client";
-import type { GitWorkbenchStore } from "../git/git-store.ts";
+import type { GitSummaryStoreLike } from "../git/git-store-loader.ts";
 import type { FloatingSummaryIslandLabels } from "./FloatingSummaryIsland.tsx";
 import { LazyFloatingSummaryIsland } from "./LazyFloatingSummaryIsland.tsx";
 import { SummaryIslandToggleButton } from "./SummaryIslandToggleButton.tsx";
@@ -120,7 +120,7 @@ export function createSessionSummaryIslandController(): SessionSummaryIslandCont
 }
 
 export interface SessionSummaryIslandInjected {
-  readonly gitStore: GitWorkbenchStore;
+  readonly gitStore: GitSummaryStoreLike;
   readonly controller: SessionSummaryIslandController;
   readonly rightSidebarExpanded: HostObservable<boolean>;
   readonly openGitChanges: (sessionId: SessionId) => void;

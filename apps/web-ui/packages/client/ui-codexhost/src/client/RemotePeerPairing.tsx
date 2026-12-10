@@ -9,15 +9,15 @@ import {
   type SelectFieldOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
-import {
-  resolveRemotePeerColor,
-  type RemotePeerPairingReport,
-  type RemotePeerPairingStatus,
-  type RemotePeerPairingStep,
-  type RemotePeerShareOriginKind,
-  type RemotePeerSyncLink,
-  type RemotePeerSyncLinkMode,
-  type WebNetworkAccessUrl,
+import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
+import type {
+  RemotePeerPairingReport,
+  RemotePeerPairingStatus,
+  RemotePeerPairingStep,
+  RemotePeerShareOriginKind,
+  RemotePeerSyncLink,
+  RemotePeerSyncLinkMode,
+  WebNetworkAccessUrl,
 } from "@codexhost/shared-contracts";
 import { ApiError } from "./api.ts";
 import { useConnectDevicesAdapter } from "./connect-devices-host-adapter.ts";

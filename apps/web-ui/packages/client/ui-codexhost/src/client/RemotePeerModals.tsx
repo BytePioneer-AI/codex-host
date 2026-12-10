@@ -14,12 +14,14 @@ import {
   REMOTE_PEER_COLORS,
   remotePeerWorkspaceId,
   resolveRemotePeerColor,
-  type RemotePeerAddParams,
   type RemotePeerColor,
-  type RemotePeerPairingReport,
-  type RemotePeerTestParams,
-  type RemotePeerTestResult,
-  type RemotePeerUpdateParams,
+} from "@codexhost/shared-contracts/remote-peers";
+import type {
+  RemotePeerAddParams,
+  RemotePeerPairingReport,
+  RemotePeerTestParams,
+  RemotePeerTestResult,
+  RemotePeerUpdateParams,
 } from "@codexhost/shared-contracts";
 import { ApiError } from "./api.ts";
 import { useConnectDevicesAdapter } from "./connect-devices-host-adapter.ts";

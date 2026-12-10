@@ -4,8 +4,10 @@
 import {
   REMOTE_PEERS_METHODS,
   REMOTE_PEERS_SSH_AUTH_PROMPT_EVENT,
-  remotePeerSummarySchema,
   type RemotePeerColor,
+} from "@codexhost/shared-contracts/remote-peers";
+import {
+  remotePeerSummarySchema,
   type RemotePeerSshAuthMode,
   type RemotePeerSshAuthPrompt,
   type RemotePeerSshConnectParams,

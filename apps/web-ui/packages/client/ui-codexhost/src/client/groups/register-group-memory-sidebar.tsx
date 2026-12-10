@@ -9,7 +9,7 @@ import { lazy, Suspense, useCallback, useSyncExternalStore, type ReactNode } fro
 import type { Context as ClientContext } from "@deepseek-ai/cordis";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar-right/client";
-import { GROUP_MEMORY_MAX_BYTES } from "@codexhost/shared-contracts";
+import { GROUP_MEMORY_MAX_BYTES } from "@codexhost/shared-contracts/group-chat";
 import { IconSparkleRegular } from "@deepseek-ai/dsh-client-ui-primitives";
 import { canConfigureGroupSharedMemoryMaxBytes } from "./derive.ts";
 const LoadedGroupSharedMemoryView = lazy(async () => ({

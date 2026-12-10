@@ -1,6 +1,7 @@
 import { expectedWebPaths, isWebResource, webBuildCommand } from "./web-resources.mjs";
 import { spawn } from "node:child_process";
 import { chmod, copyFile, lstat, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -21,14 +22,21 @@ import { parseReleaseArguments, releaseUsage } from "./targets.mjs";
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 const runtimeLicenses = [
   {
-    packageName: "@github/copilot-sdk",
+    packageName: "@microsoft/copilot-sdk",
     license: "MIT",
-    source: "scripts/release/licenses/copilot-sdk-1.0.25-MIT.txt",
+    source: "scripts/release/licenses/copilot-sdk-2.0.11-MIT.txt",
     output: "Copilot-SDK-LICENSE.txt",
   },
   { packageName: "koffi", license: "MIT", source: "LICENSE.txt", output: "Koffi-LICENSE.txt" },
   {
+    packageName: "lossless-json",
+    license: "MIT",
+    source: "LICENSE.md",
+    output: "lossless-json-LICENSE.md",
+  },
+  {
     packageName: "vscode-jsonrpc",
+    parentPackageName: "@microsoft/copilot-sdk",
     license: "MIT",
     source: "License.txt",
     output: "VSCode-JSONRPC-LICENSE.txt",
@@ -242,6 +250,22 @@ export function resolveRuntimeLicenseSource(root, dependency) {
   return path.resolve(root, dependency.source);
 }
 
+function resolveRuntimeDependencyRoot(root, dependency) {
+  const hoisted = path.join(root, "node_modules", dependency.packageName);
+  if (existsSync(path.join(hoisted, "package.json"))) return hoisted;
+  if (dependency.parentPackageName) {
+    const nested = path.join(
+      root,
+      "node_modules",
+      dependency.parentPackageName,
+      "node_modules",
+      dependency.packageName,
+    );
+    if (existsSync(path.join(nested, "package.json"))) return nested;
+  }
+  return hoisted;
+}
+
 export async function writeThirdPartyNotices(root, payloadRoot) {
   const licensesDirectory = path.join(payloadRoot, "licenses");
   await mkdir(licensesDirectory, { recursive: true });
@@ -253,7 +277,7 @@ export async function writeThirdPartyNotices(root, payloadRoot) {
     "",
   ];
   for (const dependency of runtimeLicenses) {
-    const dependencyRoot = path.join(root, "node_modules", dependency.packageName);
+    const dependencyRoot = resolveRuntimeDependencyRoot(root, dependency);
     const manifest = packageManifest(
       JSON.parse(await readFile(path.join(dependencyRoot, "package.json"), "utf8")),
       dependency.packageName,
@@ -331,6 +355,7 @@ export function expectedPayloadPaths(target) {
     "licenses/Node.js-LICENSE.txt",
     "licenses/Copilot-SDK-LICENSE.txt",
     "licenses/Koffi-LICENSE.txt",
+    "licenses/lossless-json-LICENSE.md",
     "licenses/VSCode-JSONRPC-LICENSE.txt",
     "licenses/Agent-Client-Protocol-SDK-LICENSE.txt",
     "licenses/Anthropic-SDK-LICENSE.txt",

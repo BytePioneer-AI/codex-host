@@ -122,10 +122,10 @@ describe("release Payload", () => {
       const paths = await validatePayload({ payloadRoot: root, target, root: "/repo/source" });
       expect(paths).toEqual(expectedPayloadPaths(target));
       expect(paths).toHaveLength(
-        39 + preinstalledHarnessPluginPaths().length + expectedWebPaths(target).length,
+        40 + preinstalledHarnessPluginPaths().length + expectedWebPaths(target).length,
       );
       expect(expectedPayloadPaths(releaseTarget("windows-x64"))).toHaveLength(
-        38 +
+        39 +
           preinstalledHarnessPluginPaths().length +
           expectedWebPaths(releaseTarget("windows-x64")).length,
       );
@@ -158,7 +158,7 @@ describe("release Payload", () => {
       );
       const linuxPaths = expectedPayloadPaths(releaseTarget("linux-arm64"));
       expect(linuxPaths).toHaveLength(
-        34 +
+        35 +
           preinstalledHarnessPluginPaths().length +
           expectedWebPaths(releaseTarget("linux-arm64")).length,
       );
@@ -247,6 +247,10 @@ describe("release Payload", () => {
           "Qoder Product Service Terms",
         );
       }
+      expect(notice).toContain("@microsoft/copilot-sdk");
+      expect(notice).toContain("licenses/Copilot-SDK-LICENSE.txt");
+      expect(notice).toContain("licenses/lossless-json-LICENSE.md");
+      expect(notice).toContain("licenses/VSCode-JSONRPC-LICENSE.txt");
       expect(notice).toContain("@qoder-ai/qoder-agent-sdk");
       expect(notice).toContain("@qodercn-ai/qodercn-agent-sdk");
       expect(notice).toContain("@opencode-ai/sdk");

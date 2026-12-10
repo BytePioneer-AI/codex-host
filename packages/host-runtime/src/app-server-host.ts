@@ -1346,6 +1346,11 @@ export class AppServerHost {
   /** External Threads with a pending or successful `thread/started` write. */
   readonly #announcedExternalThreadIds = new Set<string>();
   readonly #announcedOfficialThreadIds = new Set<string>();
+  /** Official Role Threads started in memory whose first Turn has not written a rollout yet. */
+  readonly #unmaterializedOfficialRoleThreads = new Map<
+    string,
+    { generation: number; result: JsonObject }
+  >();
   readonly #activeConfigurationSelects = new Map<string, number>();
   readonly #externalQueue = new ExternalThreadQueue();
   readonly #queuedTurnStarts = new Map<
@@ -3786,8 +3791,56 @@ export class AppServerHost {
             },
           });
       }
+      if (
+        request.method === "thread/resume" &&
+        isRecord(request.params) &&
+        typeof request.params.threadId === "string"
+      ) {
+        const threadId = request.params.threadId;
+        const cached = this.#unmaterializedOfficialRoleThreads.get(threadId);
+        if (cached) {
+          if (cached.generation !== this.#officialRuntimeScope.owner.generation) {
+            this.#unmaterializedOfficialRoleThreads.delete(threadId);
+          } else {
+            const resumed = await this.#requestOfficial(
+              "thread/resume",
+              request.params as JsonObject,
+            );
+            if (!isRecord(resumed.error)) {
+              this.#unmaterializedOfficialRoleThreads.delete(threadId);
+              await this.#writer.json(rpcEnvelope(request, { result: resumed.result ?? null }));
+              this.#markDesktopRequestAnswered(request.id);
+              return;
+            }
+            if (
+              typeof resumed.error.message === "string" &&
+              /no rollout found/i.test(resumed.error.message)
+            ) {
+              const fallbackResult: JsonObject = {
+                ...cached.result,
+                ...(cached.result.initialTurnsPage === undefined ? { initialTurnsPage: null } : {}),
+                ...(cached.result.turnsBackwardsCursor === undefined
+                  ? { turnsBackwardsCursor: null }
+                  : {}),
+                ...(cached.result.itemsBackwardsCursor === undefined
+                  ? { itemsBackwardsCursor: null }
+                  : {}),
+              };
+              await this.#writer.json(rpcEnvelope(request, { result: fallbackResult }));
+              this.#markDesktopRequestAnswered(request.id);
+              return;
+            }
+            await this.#writer.json(rpcEnvelope(request, { error: resumed.error as JsonObject }));
+            this.#markDesktopRequestAnswered(request.id);
+            return;
+          }
+        }
+      }
       if (request.method === "turn/start") {
         this.#options.productTelemetry?.recordHarness("codex");
+        if (isRecord(request.params) && typeof request.params.threadId === "string") {
+          this.#unmaterializedOfficialRoleThreads.delete(request.params.threadId);
+        }
       }
       if (
         (request.method === "turn/start" ||
@@ -3815,8 +3868,10 @@ export class AppServerHost {
         request.method === "thread/delete" &&
         isRecord(request.params) &&
         typeof request.params.threadId === "string"
-      )
+      ) {
+        this.#unmaterializedOfficialRoleThreads.delete(request.params.threadId);
         this.#pendingOfficialDeletes.set(request.id, request.params.threadId);
+      }
       await this.#officialRuntime.sendFrame(frame);
       this.#markDesktopRequestAnswered(request.id);
     } catch (error) {
@@ -4957,9 +5012,21 @@ export class AppServerHost {
       await cleanupRequest.catch((cleanup: unknown) => this.#diagnose(cleanup));
       throw error;
     }
-    const reply = rpcEnvelope(request, {
-      result: { ...result, thread: { ...thread, roleSnapshot: snapshot } },
-    });
+    const projectedResult: JsonObject = {
+      ...result,
+      thread: {
+        ...thread,
+        roleSnapshot: snapshot,
+        turns: Array.isArray(thread.turns) ? thread.turns : [],
+      },
+    };
+    if (origin !== "client") {
+      this.#unmaterializedOfficialRoleThreads.set(thread.id, {
+        generation: this.#officialRuntimeScope.owner.generation,
+        result: projectedResult,
+      });
+    }
+    const reply = rpcEnvelope(request, { result: projectedResult });
     this.#routeObservationTracker.bindOfficialResponse(reply);
     await this.#writer.json(reply);
   }
@@ -8866,7 +8933,14 @@ export class AppServerHost {
         );
         // Draft prewarms remain provisional even when the Harness already has
         // an identity. Only user submission may publish them to Desktop history.
-        if (record.state === "ready") await this.#notifyExternalThreadStarted(thread);
+        // Role Threads with deferred native identity are already visible in thread/list
+        // via pendingInjectedText and must announce thread/started immediately.
+        if (
+          !prewarm &&
+          (record.state === "ready" || (record.pendingInjectedText?.length ?? 0) > 0)
+        ) {
+          await this.#notifyExternalThreadStarted(thread);
+        }
       } catch {
         this.#externalRuntime.remove(record.hostThreadId);
         this.#routeObservationTracker.forgetThread(record.hostThreadId);

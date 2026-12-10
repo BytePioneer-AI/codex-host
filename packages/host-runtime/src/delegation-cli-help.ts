@@ -117,6 +117,10 @@ Answer one pending Question request reported by thread read in pendingQuestions,
 Read pendingQuestions[].request for the original prompts and option labels. Reply interpretation, cancellation, and invalid-input behavior belong to the existing handler, just as for Desktop. Do not assume a rejected reply can be retried; read the Thread again.
 QUESTION_NOT_PENDING means the interaction ID is unknown, already answered by the user or another caller, cancelled, expired, or from a finished Turn or retired Runtime.
 The reply is submitted to the existing request handler, and the same Question closes in Desktop. The receipt means the answer was accepted, not that the delegated work succeeded: read or wait for the outcome.`,
+  "thread watch-all": `codexhost thread watch-all <thread>... [--notify <lead>] [--host <hostId>] [--turn <thread>=<turnId>] [--request-id <id>] [--timeout-ms <n>] [--format json|compact|text]
+Watch 1 to 64 fixed members. A settled registration returns the summary immediately. Otherwise the receiver gets one summary on all completed, first exceptional outcome, or timeout. Repeat --turn to pin individual members. Reuse request-id with the same receiver and members to retry.`,
+  "thread unwatch-all": `codexhost thread unwatch-all <watchSetId> [--notify <lead>] [--format json|compact|text]
+Revoke the authenticated receiver's watch set. inFlight means a summary is already being sent.`,
   "thread watch": `codexhost thread watch <thread> [--host <hostId>] [--notify <thread>] [--timeout-ms <n>] [--format json|compact|text]
 Ask the Host to notify one local Thread or local external client, once, when the watched Thread stops or waits for an answer. Returns immediately; no waiting or polling by the caller is needed, and the caller may end its Turn. Accepts thread://<id>?hostId=<encoded-host-id> or --host <remote-peer:id> for paired Peers (Desktop SSH hosts are not supported).
 --notify defaults to the calling Thread when it is identified (CODEXHOST_THREAD_ID, or CODEX_THREAD_ID in native Codex); for an external client it defaults to the client, and the notification becomes an event in its log (see codexhost events). Otherwise it is required. --notify must target a local Thread or local client. delegate start reports the caller as its parent.
@@ -176,6 +180,8 @@ export const DELEGATION_HELP = `usage:
   codexhost thread answer <thread> --interaction <id> --answers-file <file>
   codexhost thread watch <thread>
   codexhost thread unwatch --notify <thread> [<thread>]
+  codexhost thread watch-all <thread>... [--notify <lead>]
+  codexhost thread unwatch-all <watchSetId> [--notify <lead>]
   codexhost thread watches
   codexhost thread list
   codexhost group list [--thread <threadId>]

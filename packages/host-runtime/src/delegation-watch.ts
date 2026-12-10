@@ -158,7 +158,7 @@ function errorCode(error: unknown): string | undefined {
  *   report a timed-out start whose native Turn was accepted, so a retry could
  *   deliver the notification twice.
  */
-function deliveryFailure(error: unknown): "permanent" | "rejected" | "unknown" {
+export function deliveryFailure(error: unknown): "permanent" | "rejected" | "unknown" {
   if (!(error instanceof DelegationControlError)) return "unknown";
   if (error.code === "THREAD_NOT_FOUND" || error.details?.readOnly === true) return "permanent";
   if (error.code === "THREAD_BUSY" || error.details?.notStarted === true) return "rejected";
@@ -1160,6 +1160,23 @@ export class DelegationWatchService {
       throw new DelegationControlError("INVALID_ARGUMENT", "A Thread cannot watch itself");
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0)
       throw new DelegationControlError("INVALID_ARGUMENT", "timeoutMs must be a positive integer");
+    await this.checkLocalReceiver(notifyThreadId);
+  }
+
+  async sendWatchSetNotice(threadId: string, message: string) {
+    await this.#ready;
+    if (
+      this.#cancelling.has(threadId) ||
+      this.#watches.some((w) => w.notifyThreadId === threadId && w.state === "pendingDelivery")
+    )
+      throw new DelegationControlError(
+        "THREAD_BUSY",
+        "Receiver has pending notifications or mailbox messages",
+      );
+    return this.#api.send({ threadId, message, [AUTOMATIC_THREAD_DELIVERY]: true });
+  }
+
+  async checkLocalReceiver(notifyThreadId: string) {
     const client = originClientName(notifyThreadId);
     if (client === undefined) {
       await this.#api.read({ threadId: notifyThreadId, view: "result" });

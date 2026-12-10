@@ -1,3 +1,6 @@
+import { boundDelegationToken } from "../src/bearer-token.js";
+import { ExternalClientRegistry } from "../src/external-clients.js";
+import { startExternalClientServer } from "../src/external-client-server.js";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -934,4 +937,161 @@ describe("cross-host thread watch", () => {
     expect(appended[0]?.events.map((e) => e.threadId)).toEqual(["remote-1"]);
     expect(appended[1]?.events.map((e) => e.threadId)).toEqual(["remote-2"]);
   });
+});
+
+it("registers and revokes a fixed roster through the CLI, isolated from single watches", async () => {
+  const threads = new Map(["lead", "a", "b"].map((id) => [id, snapshot(id, "running")]));
+  const registry = new DelegationControlRegistry();
+  registry.register(createLocalRegistration({ threads, activeNativeThreadIds: () => ["lead"] }));
+  const server = await startDelegationControlServer({
+    token: "secret",
+    api: registry,
+    watchApi: registry,
+  });
+  const env = {
+    CODEXHOST_RUNTIME_ENDPOINT: server.endpoint,
+    CODEXHOST_RUNTIME_TOKEN: "secret",
+    CODEX_THREAD_ID: "lead",
+  };
+  try {
+    const cmd = [
+      "thread",
+      "watch-all",
+      "a",
+      "b",
+      "--notify",
+      "lead",
+      "--turn",
+      "a=first",
+      "--turn",
+      "b=turn-1",
+      "--request-id",
+      "key",
+    ];
+    const response = await runCli(cmd, env);
+    expect(response.code, response.stderr).toBe(0);
+    const set = JSON.parse(response.stdout);
+    expect(set).toMatchObject({
+      members: [
+        { threadId: "a", state: "verifying" },
+        { threadId: "b", state: "running" },
+      ],
+    });
+    expect(JSON.parse((await runCli([...cmd, "--format", "compact"], env)).stdout)).toMatchObject({
+      watchSetId: set.watchSetId,
+      notify: "codex://threads/lead",
+    });
+    await registry.watch({ threadId: "a", notifyThreadId: "lead", timeoutMs: 10000 });
+    expect(
+      (await registry.unwatch({ threadId: "a", notifyThreadId: "lead" })).removed,
+    ).toHaveLength(1);
+    const post = async (token: string, body: object) =>
+      (
+        await fetch(server.endpoint + "/v1/thread/watch-set", {
+          method: "POST",
+          headers: { authorization: "Bearer " + token },
+          body: JSON.stringify(body),
+        })
+      ).json();
+    expect(
+      await post("secret", { watchSetId: set.watchSetId, callerThreadId: "lead" }),
+    ).toMatchObject({ deliveryState: "watching" });
+    expect(
+      await post(boundDelegationToken("secret", "other"), {
+        watchSetId: set.watchSetId,
+        notifyThreadId: "lead",
+        callerThreadId: "lead",
+      }),
+    ).toMatchObject({ error: { code: "FORBIDDEN" } });
+    await registry.watch({ threadId: "a", notifyThreadId: "lead", timeoutMs: 10000 });
+    expect(
+      JSON.parse((await runCli(["thread", "unwatch-all", set.watchSetId], env)).stdout),
+    ).toMatchObject({ removed: true, inFlight: false });
+    expect((await registry.watches()).watches).toHaveLength(1);
+  } finally {
+    registry.close();
+    await server.close();
+  }
+});
+
+it("authenticates MCP set tools, read-only snapshots and client cancellation events", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "watch-set-client-"));
+  const clients = new ExternalClientRegistry(path.join(directory, "clients.json"));
+  const { token } = await clients.add("agent");
+  const stranger = await clients.add("other", "read");
+  const events = new ClientEventLog({
+    directory: path.join(directory, "events"),
+    retentionDays: 1,
+  });
+  const registry = new DelegationControlRegistry({
+    clientEvents: events,
+    watchOptions: { pollIntervalMs: 10 },
+  });
+  const registration = createLocalRegistration({
+    threads: new Map([["a", snapshot("a", "running")]]),
+  });
+  registration.cancel = async () => ({
+    threadId: "a",
+    turnId: "turn-1",
+    harnessId: "pi",
+    cancelled: true,
+  });
+  registry.register(registration);
+  const route = externalClientRouter({ api: registry, watchApi: registry, events });
+  const server = await startExternalClientServer({
+    clients,
+    port: 0,
+    descriptorPath: path.join(directory, "endpoint.json"),
+    route,
+    streams: { "/mcp": externalClientMcp(route) },
+  });
+  const tool = async (name: string, args: object, bearer = token) => {
+    const response = await fetch(server.endpoint + "/mcp", {
+      method: "POST",
+      headers: { authorization: "Bearer " + bearer, "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name, arguments: args },
+      }),
+    });
+    const { result } = await response.json();
+    return result.isError ? JSON.parse(result.content[0].text) : result.structuredContent;
+  };
+  try {
+    const input = { members: [{ threadId: "a" }] };
+    const { watchSetId } = await tool("thread_watch_all", input);
+    await clients.setScope("agent", "read");
+    expect(await tool("thread_watch_set", { watchSetId })).toMatchObject({
+      deliveryState: "watching",
+      notifyThreadId: "client:agent",
+    });
+    expect(await tool("thread_unwatch_all", { watchSetId })).toMatchObject({
+      error: { code: "FORBIDDEN" },
+    });
+    expect(await tool("thread_watch_all", input)).toMatchObject({ error: { code: "FORBIDDEN" } });
+    expect(await tool("thread_watch_set", { watchSetId }, stranger.token)).toMatchObject({
+      error: { code: "FORBIDDEN" },
+    });
+    await clients.setScope("agent", "dispatch");
+    const second = await tool("thread_watch_all", input);
+    expect(await tool("thread_unwatch_all", { watchSetId: second.watchSetId })).toMatchObject({
+      removed: true,
+    });
+    await registry.cancel({ threadId: "a" });
+    await waitFor(async () => (await events.read("agent", 0)).events.length > 0);
+    expect((await events.read("agent", 0)).events).toMatchObject([
+      {
+        type: "watch-all",
+        watchSetId,
+        reason: "memberCancelled",
+        members: [{ state: "cancelled" }],
+      },
+    ]);
+  } finally {
+    registry.close();
+    await server.close();
+    await rm(directory, { recursive: true, force: true });
+  }
 });

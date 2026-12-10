@@ -1,3 +1,4 @@
+import type { ThreadWatchAllNotice } from "@codexhost/shared-contracts";
 import { EventEmitter } from "node:events";
 import { mkdir, open, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -11,7 +12,7 @@ const DAY_MS = 24 * 60 * 60_000;
 const SEGMENT = /^(\d{4}-\d{2}-\d{2})\.jsonl$/u;
 
 /** What an external client learns when a watched Thread stops: state and links, never content. */
-export interface ClientEvent {
+interface WatchEvent {
   /** Increases within a client's log; use it as the cursor. */
   id: number;
   time: string;
@@ -28,7 +29,9 @@ export interface ClientEvent {
   note?: string;
 }
 
-export type NewClientEvent = Omit<ClientEvent, "id" | "time">;
+export type NewClientEvent =
+  Omit<WatchEvent, "id" | "time"> | ({ type: "watch-all" } & ThreadWatchAllNotice);
+export type ClientEvent = NewClientEvent & { id: number; time: string };
 
 export interface ClientEventPage {
   events: ClientEvent[];
@@ -52,7 +55,10 @@ function dayOf(time: number): string {
 function parseEvent(line: string): ClientEvent | undefined {
   try {
     const value = JSON.parse(line) as Partial<ClientEvent>;
-    return Number.isSafeInteger(value.id) && typeof value.threadId === "string"
+    return Number.isSafeInteger(value.id) &&
+      (value.type === "watch-all"
+        ? typeof value.watchSetId === "string" && Array.isArray(value.members)
+        : "threadId" in value && typeof value.threadId === "string")
       ? (value as ClientEvent)
       : undefined;
   } catch {
@@ -82,7 +88,18 @@ export class ClientEventLog {
     this.#signals.setMaxListeners(0);
   }
 
+  readonly #pendingWrites = new Map<string, Promise<unknown>>();
   async append(client: string, events: readonly NewClientEvent[]): Promise<ClientEvent[]> {
+    const previous = this.#pendingWrites.get(client) ?? Promise.resolve();
+    const task = previous.catch(() => undefined).then(() => this.#append(client, events));
+    this.#pendingWrites.set(client, task);
+    try {
+      return await task;
+    } finally {
+      if (this.#pendingWrites.get(client) === task) this.#pendingWrites.delete(client);
+    }
+  }
+  async #append(client: string, events: readonly NewClientEvent[]): Promise<ClientEvent[]> {
     if (events.length === 0) return [];
     const directory = this.#clientDirectory(client);
     await mkdir(directory, { recursive: true, mode: 0o700 });

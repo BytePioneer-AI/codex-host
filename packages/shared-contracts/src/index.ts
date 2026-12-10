@@ -732,3 +732,14 @@ export {
 export { desktopProjectDefinitions, desktopProjectPathKey } from "./desktop-project-definitions.js";
 
 export * from "./harness-enablement.js";
+
+export {
+  THREAD_WATCH_ALL_MEMBER_STATES,
+  THREAD_WATCH_ALL_SETTLE_REASONS,
+  threadWatchAllMemberSchema,
+  formatThreadWatchAllNotice,
+  parseThreadWatchAllNotice,
+  type ThreadWatchAllNotice,
+  type ThreadMemberObservation,
+  type ThreadWatchAllSettleReason,
+} from "./thread-watch-all-notice.js";

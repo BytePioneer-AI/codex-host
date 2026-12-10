@@ -1,0 +1,630 @@
+import { randomUUID } from "node:crypto";
+import { formatThreadWatchAllNotice, type ThreadWatchAllNotice } from "@codexhost/shared-contracts";
+import {
+  DEFAULT_WATCH_TIMEOUT_MS,
+  DelegationControlError,
+  type DelegationThreadSnapshot,
+  type ThreadWatchAllInput,
+  type WatchSetLookup,
+} from "./delegation-types.js";
+import type { DelegationWatchSetStore, PersistedWatchSet } from "./delegation-watch-set-store.js";
+import {
+  evaluateThreadMember,
+  memberKey,
+  normalizeWatchSetMembers,
+  settlement,
+  type WatchSetMember,
+} from "./delegation-watch-set-observation.js";
+import { deliveryFailure } from "./delegation-watch.js";
+import { originClientName } from "./external-client-origin.js";
+
+export type WatchSetSnapshot = PersistedWatchSet & { completedCount: number };
+export type WatchSetListener = (snapshot: WatchSetSnapshot | undefined) => void;
+type SetOptions = {
+  store?: DelegationWatchSetStore;
+  read(member: WatchSetMember): Promise<DelegationThreadSnapshot>;
+  checkReceiver(id: string): Promise<void>;
+  send(id: string, message: string): Promise<unknown>;
+  append?(client: string, notice: ThreadWatchAllNotice): Promise<unknown>;
+  diagnose?(error: unknown): void;
+  pollMs?: number;
+  retentionMs?: number;
+};
+export interface RebindWatchSetsInput {
+  fromNotifyThreadId: string;
+  toNotifyThreadId: string;
+  watchSetIds?: string[];
+  callerThreadId?: string;
+}
+interface Observation {
+  key: string;
+  generation: number;
+  member: WatchSetMember;
+}
+interface Entry {
+  observations: Map<string, Observation>;
+  finalize?: () => Promise<void>;
+  record: PersistedWatchSet;
+  registering?: "checking" | "rereading";
+  reads: Set<string>;
+  generations: Map<string, number>;
+  listeners: Set<WatchSetListener>;
+  expiresAt?: number;
+  restoreGraceUntil?: number;
+}
+const deliveryWindow = 6 * 60 * 60_000;
+const snapshot = (record: PersistedWatchSet): WatchSetSnapshot =>
+  structuredClone({
+    ...record,
+    completedCount: record.members.filter((member) => member.state === "completed").length,
+  });
+const roster = (members: WatchSetMember[]) =>
+  JSON.stringify(
+    members.map((member) => JSON.stringify([memberKey(member), member.requestedTurnId])).sort(),
+  );
+const forbidden = () =>
+  new DelegationControlError("FORBIDDEN", "The watch set is unavailable to this receiver");
+
+export class DelegationWatchSetService {
+  readonly #sets = new Map<string, Entry>();
+  readonly #registering = new Map<string, { roster: string; result: Promise<WatchSetSnapshot> }>();
+  readonly #held = new Map<string, number>();
+  readonly #ready: Promise<void>;
+  #writes: Promise<unknown> = Promise.resolve();
+  #timer: ReturnType<typeof setTimeout> | undefined;
+  #closed = false;
+
+  constructor(private readonly options: SetOptions) {
+    this.#ready = this.#restore();
+    void this.#ready.catch((entry) => this.options.diagnose?.(entry));
+  }
+  #entry(record: PersistedWatchSet, registering = false): Entry {
+    const entry: Entry = {
+      record,
+      ...(registering ? { registering: "checking" as const } : {}),
+      reads: new Set(),
+      observations: new Map(),
+      generations: new Map(),
+      listeners: new Set(),
+    };
+    this.#sets.set(record.watchSetId, entry);
+    return entry;
+  }
+  async #restore() {
+    const records = (await this.options.store?.adopt()) ?? [];
+    for (const record of records) {
+      if (this.#closed) return;
+      const entry = this.#entry(record);
+      entry.restoreGraceUntil = Date.now() + 5 * 60_000;
+      if (record.deliveryState === "inFlight")
+        await this.#commit(entry, {
+          ...record,
+          deliveryState: "deliveryUnknown",
+          deliveryError: "Runtime stopped during delivery",
+        });
+    }
+    this.nudge();
+  }
+  #serial<T>(fn: () => Promise<T>): Promise<T> {
+    const task = this.#writes.then(fn);
+    this.#writes = task.catch(() => undefined);
+    return task;
+  }
+  async #commit(entry: Entry, record: PersistedWatchSet) {
+    const next = { ...record, revision: entry.record.revision + 1 };
+    if (["delivered", "settled", "revoked"].includes(next.deliveryState)) {
+      await this.options.store?.remove(next.watchSetId);
+      entry.expiresAt = Date.now() + (this.options.retentionMs ?? 300_000);
+    } else await this.options.store?.save(next);
+    this.#publish(entry, next);
+  }
+  #publish(entry: Entry, next: PersistedWatchSet) {
+    const changedOwner = next.notifyThreadId !== entry.record.notifyThreadId;
+    entry.record = next;
+    for (const listener of entry.listeners) {
+      try {
+        listener(changedOwner ? undefined : snapshot(next));
+      } catch (err) {
+        this.options.diagnose?.(err);
+      }
+    }
+    if (changedOwner) entry.listeners.clear();
+  }
+  #owned(input: WatchSetLookup) {
+    const entry = this.#sets.get(input.watchSetId);
+    if (
+      !entry ||
+      entry.registering ||
+      entry.record.notifyThreadId !== input.notifyThreadId ||
+      (entry.expiresAt !== undefined && entry.expiresAt <= Date.now())
+    )
+      throw forbidden();
+    return entry;
+  }
+  async getWatchSetSnapshot(input: WatchSetLookup) {
+    await this.#ready;
+    return snapshot(this.#owned(input).record);
+  }
+  async listWatchSetSnapshots(notifyThreadId: string) {
+    await this.#ready;
+    return [...this.#sets.values()]
+      .filter(
+        (entry) =>
+          !entry.registering &&
+          entry.record.notifyThreadId === notifyThreadId &&
+          (entry.expiresAt === undefined || entry.expiresAt > Date.now()),
+      )
+      .map((entry) => snapshot(entry.record));
+  }
+  async subscribeWatchSet(input: WatchSetLookup, listener: WatchSetListener) {
+    await this.#ready;
+    const entry = this.#owned(input);
+    entry.listeners.add(listener);
+    return () => {
+      entry.listeners.delete(listener);
+    };
+  }
+  async watchAll(input: ThreadWatchAllInput): Promise<WatchSetSnapshot> {
+    await this.#ready;
+    if (this.#closed) throw new DelegationControlError("INTERNAL_ERROR", "Host Runtime is closing");
+    const { requestId, notifyThreadId } = input;
+    if (typeof notifyThreadId !== "string" || !notifyThreadId.trim())
+      throw new DelegationControlError("INVALID_ARGUMENT", "A receiver is required");
+    const timeoutMs = input.timeoutMs === undefined ? DEFAULT_WATCH_TIMEOUT_MS : input.timeoutMs;
+    if (
+      !Number.isSafeInteger(timeoutMs) ||
+      timeoutMs <= 0 ||
+      !Number.isSafeInteger(Date.now() + timeoutMs)
+    )
+      throw new DelegationControlError("INVALID_ARGUMENT", "Invalid timeoutMs");
+    if (requestId !== undefined && (typeof requestId !== "string" || !requestId.trim()))
+      throw new DelegationControlError("INVALID_ARGUMENT", "Invalid requestId");
+    const members = normalizeWatchSetMembers(input);
+    const key = JSON.stringify([notifyThreadId, requestId]);
+    const signature = roster(members);
+    // Reserve the request key in the same queue as receiver migration. Reads run outside it.
+    const registration = await this.#serial(async () => {
+      if (requestId) {
+        const pending = this.#registering.get(key);
+        const existing = [...this.#sets.values()].find(
+          (entry) =>
+            entry.record.notifyThreadId === notifyThreadId &&
+            entry.record.requestId === requestId &&
+            (entry.expiresAt === undefined || entry.expiresAt > Date.now()),
+        );
+        if (
+          (pending && pending.roster !== signature) ||
+          (existing && roster(existing.record.members) !== signature)
+        )
+          throw new DelegationControlError("CONFLICT", "requestId already names another watch set");
+        if (pending) return { result: pending.result };
+        if (existing) return { result: Promise.resolve(snapshot(existing.record)) };
+      }
+      const result = this.#register(input, members, timeoutMs);
+      if (requestId) this.#registering.set(key, { roster: signature, result });
+      if (requestId)
+        void result.finally(() => this.#registering.delete(key)).catch(() => undefined);
+      return { result };
+    });
+    return registration.result;
+  }
+  async #register(input: ThreadWatchAllInput, members: WatchSetMember[], timeoutMs: number) {
+    const record: PersistedWatchSet = {
+      watchSetId: randomUUID(),
+      notifyThreadId: input.notifyThreadId,
+      ...(input.requestId ? { requestId: input.requestId } : {}),
+      revision: 1,
+      members,
+      deadline: Date.now() + timeoutMs,
+      deliveryState: "watching",
+    };
+    const entry = this.#entry(record, true);
+    try {
+      await this.options.checkReceiver(input.notifyThreadId);
+      await Promise.all(
+        members.map(async (member) => {
+          try {
+            await this.options.read(member);
+          } catch (error) {
+            if (
+              error instanceof DelegationControlError &&
+              ["THREAD_NOT_FOUND", "RUNTIME_UNREACHABLE"].includes(error.code)
+            )
+              return;
+            throw error;
+          }
+        }),
+      );
+      await this.#serial(async () => {
+        await this.options.store?.save(entry.record);
+        entry.registering = "rereading";
+      });
+      const observations = await Promise.all(
+        entry.record.members.map((member) => this.#observe(entry, member)),
+      );
+      await this.#serial(async () => {
+        let next = entry.record.members;
+        for (const item of observations)
+          if (item && this.#current(entry, item))
+            next = next.map((member) => (memberKey(member) === item.key ? item.member : member));
+        await this.#assess(entry, next, true);
+        delete entry.registering;
+      });
+      this.nudge();
+      return snapshot(entry.record);
+    } catch (err) {
+      this.#sets.delete(record.watchSetId);
+      await this.#serial(async () => {
+        await this.options.store?.remove(record.watchSetId);
+      });
+      throw err;
+    }
+  }
+  async #observe(entry: Entry, member: WatchSetMember) {
+    const key = memberKey(member),
+      generation = entry.generations.get(key) ?? 0;
+    if (this.#held.has(key) || member.state === "completed" || member.state === "cancelled") return;
+    let observation: WatchSetMember;
+    try {
+      observation = evaluateThreadMember(
+        member,
+        await this.options.read(member),
+        new Date().toISOString(),
+      );
+    } catch (error) {
+      if (
+        entry.registering &&
+        error instanceof DelegationControlError &&
+        (error.code === "FORBIDDEN" || error.code === "UNAUTHORIZED")
+      )
+        throw error;
+      if (
+        entry.restoreGraceUntil !== undefined &&
+        Date.now() < entry.restoreGraceUntil &&
+        !member.hostId
+      )
+        return;
+      const failure = error instanceof DelegationControlError ? error : undefined;
+      const state =
+        failure?.code === "THREAD_NOT_FOUND"
+          ? "notFound"
+          : failure?.details?.timedOut === true
+            ? "timedOut"
+            : "unreadable";
+      observation = {
+        ...member,
+        state,
+        lastObservedAt: new Date().toISOString(),
+        note: error instanceof Error ? error.message : String(error),
+      };
+    }
+    return { key, generation, member: observation };
+  }
+  #current(entry: Entry, item: { key: string; generation: number }) {
+    return (
+      !this.#closed &&
+      entry.record.deliveryState === "watching" &&
+      !this.#held.has(item.key) &&
+      item.generation === (entry.generations.get(item.key) ?? 0)
+    );
+  }
+  async #assess(entry: Entry, members: WatchSetMember[], initial = false) {
+    const held = members.some((member) => this.#held.has(memberKey(member)));
+    const reason = settlement(members, held ? Infinity : entry.record.deadline);
+    await this.#commit(entry, {
+      ...entry.record,
+      members,
+      ...(reason
+        ? {
+            reason,
+            deliveryState: initial ? "settled" : "pendingDelivery",
+            deliveryDeadline: Date.now() + deliveryWindow,
+          }
+        : {}),
+    });
+    if (reason && !initial) this.nudge();
+  }
+  #schedule(delay: number) {
+    if (this.#closed || this.#timer || !this.#sets.size) return;
+    this.#timer = setTimeout(() => {
+      this.#timer = undefined;
+      this.#tick();
+    }, delay);
+    this.#timer.unref();
+  }
+  nudge(threadId?: string, hostId?: string) {
+    if (
+      (threadId || hostId) &&
+      ![...this.#sets.values()].some(
+        ({ record }) =>
+          (record.deliveryState === "pendingDelivery" &&
+            !hostId &&
+            record.notifyThreadId === threadId) ||
+          (record.deliveryState === "watching" &&
+            record.members.some(
+              (member) => member.hostId === hostId && (!threadId || member.threadId === threadId),
+            )),
+      )
+    )
+      return;
+    if (this.#timer) clearTimeout(this.#timer);
+    this.#timer = undefined;
+    this.#schedule(0);
+  }
+  #tick() {
+    let active = false;
+    for (const [id, entry] of this.#sets) {
+      if (entry.expiresAt !== undefined && entry.expiresAt <= Date.now()) {
+        this.#sets.delete(id);
+        continue;
+      }
+      if (entry.registering) continue;
+      if (entry.finalize) {
+        active = true;
+        void this.#serial(async () => {
+          await entry.finalize?.();
+        }).catch((err) => this.options.diagnose?.(err));
+        continue;
+      }
+      if (entry.expiresAt !== undefined) active = true;
+      if (entry.record.deliveryState === "pendingDelivery") {
+        active = true;
+        void this.#deliver(entry).catch((error) => this.options.diagnose?.(error));
+      } else if (entry.record.deliveryState === "watching") {
+        active = true;
+        if (
+          entry.record.members.some((member) => member.state === "cancelled") ||
+          (Date.now() >= entry.record.deadline &&
+            !entry.record.members.some((member) => this.#held.has(memberKey(member))))
+        ) {
+          void this.#serial(async () => {
+            if (entry.record.deliveryState === "watching")
+              await this.#assess(entry, entry.record.members);
+          }).catch((err) => this.options.diagnose?.(err));
+          continue;
+        }
+        for (const member of entry.record.members) {
+          const key = memberKey(member);
+          if (entry.reads.has(key) || this.#held.has(key) || member.state === "completed") continue;
+          entry.reads.add(key);
+          void this.#observe(entry, member)
+            .then((item) => {
+              if (!item) return;
+              const scheduled = entry.observations.size > 0;
+              entry.observations.set(key, item);
+              if (!scheduled)
+                return this.#serial(async () => {
+                  const observed = new Map(
+                    [...entry.observations].filter(([, update]) => this.#current(entry, update)),
+                  );
+                  entry.observations.clear();
+                  if (observed.size)
+                    await this.#assess(
+                      entry,
+                      entry.record.members.map(
+                        (old) => observed.get(memberKey(old))?.member ?? old,
+                      ),
+                    );
+                });
+            })
+            .catch((err) => this.options.diagnose?.(err))
+            .finally(() => entry.reads.delete(key));
+        }
+      }
+    }
+    if (active) this.#schedule(this.options.pollMs ?? 2000);
+  }
+  async #deliver(entry: Entry) {
+    if (
+      entry.restoreGraceUntil !== undefined &&
+      Date.now() < Math.min(entry.restoreGraceUntil, entry.record.deliveryDeadline ?? 0) &&
+      originClientName(entry.record.notifyThreadId) === undefined
+    ) {
+      try {
+        await this.options.checkReceiver(entry.record.notifyThreadId);
+      } catch {
+        return;
+      }
+      delete entry.restoreGraceUntil;
+    }
+    const sending = await this.#serial(async () => {
+      if (
+        this.#closed ||
+        entry.record.deliveryState !== "pendingDelivery" ||
+        entry.record.members.some((member) => this.#held.has(memberKey(member)))
+      )
+        return;
+      if (Date.now() >= (entry.record.deliveryDeadline ?? 0)) {
+        await this.#commit(entry, {
+          ...entry.record,
+          deliveryState: "undeliverable",
+          deliveryError: "Delivery window expired",
+        });
+        return;
+      }
+      await this.#commit(entry, { ...entry.record, deliveryState: "inFlight" });
+      return snapshot(entry.record);
+    });
+    if (!sending || this.#closed) return;
+    const notice: ThreadWatchAllNotice = {
+      watchSetId: sending.watchSetId,
+      reason: sending.reason!,
+      completedCount: sending.completedCount,
+      members: sending.members.map(({ requestedTurnId, ...member }) => ({
+        ...member,
+        ...(!member.turnId && requestedTurnId ? { turnId: requestedTurnId } : {}),
+      })),
+    };
+    let deliveryState: PersistedWatchSet["deliveryState"] = "delivered";
+    let deliveryError: string | undefined;
+    try {
+      const client = originClientName(sending.notifyThreadId);
+      if (client === undefined)
+        await this.options.send(sending.notifyThreadId, formatThreadWatchAllNotice(notice));
+      else if (this.options.append) await this.options.append(client, notice);
+      else throw new Error("Client event sink unavailable");
+    } catch (err) {
+      const failure = deliveryFailure(err);
+      if (failure === "rejected") deliveryState = "pendingDelivery";
+      else {
+        deliveryState = failure === "permanent" ? "undeliverable" : "deliveryUnknown";
+        deliveryError = err instanceof Error ? err.message : String(err);
+      }
+    }
+    if (this.#closed) return;
+    // Retry the receipt write independently of sending. The durable inFlight marker covers a crash.
+    entry.finalize = async () => {
+      await this.#commit(entry, {
+        ...entry.record,
+        deliveryState,
+        ...(deliveryError ? { deliveryError } : {}),
+      });
+      delete entry.finalize;
+    };
+    try {
+      await this.#serial(async () => {
+        await entry.finalize?.();
+      });
+    } finally {
+      this.#schedule(this.options.pollMs ?? 2000);
+    }
+  }
+  async unwatchAll(input: WatchSetLookup) {
+    await this.#ready;
+    return this.#serial(async () => {
+      const entry = this.#owned(input),
+        state = entry.record.deliveryState;
+      const removed = ["watching", "pendingDelivery", "deliveryUnknown", "undeliverable"].includes(
+        state,
+      );
+      if (removed) await this.#commit(entry, { ...entry.record, deliveryState: "revoked" });
+      return { watchSetId: input.watchSetId, inFlight: state === "inFlight", removed };
+    });
+  }
+  async rebindNotifyThread(input: RebindWatchSetsInput) {
+    await this.#ready;
+    await this.options.checkReceiver(input.toNotifyThreadId);
+    return this.#serial(async () => {
+      const entries = input.watchSetIds
+        ? [...new Set(input.watchSetIds)].map((watchSetId) =>
+            this.#owned({ watchSetId, notifyThreadId: input.fromNotifyThreadId }),
+          )
+        : [...this.#sets.values()].filter(
+            (entry) =>
+              !entry.registering && entry.record.notifyThreadId === input.fromNotifyThreadId,
+          );
+      const movable = entries.filter((entry) =>
+        ["watching", "pendingDelivery"].includes(entry.record.deliveryState),
+      );
+      for (const { record } of movable) {
+        if (
+          record.members.some(
+            (member) => !member.hostId && member.threadId === input.toNotifyThreadId,
+          )
+        )
+          throw new DelegationControlError("INVALID_ARGUMENT", "A Thread cannot watch itself");
+        if (
+          record.requestId &&
+          [...this.#sets.values()].some(
+            (entry) =>
+              entry !== this.#sets.get(record.watchSetId) &&
+              entry.record.notifyThreadId === input.toNotifyThreadId &&
+              entry.record.requestId === record.requestId,
+          )
+        )
+          throw new DelegationControlError("CONFLICT", "requestId already belongs to destination");
+      }
+      const saved: { entry: Entry; next: PersistedWatchSet }[] = [];
+      try {
+        for (const entry of movable) {
+          const next = {
+            ...entry.record,
+            notifyThreadId: input.toNotifyThreadId,
+            revision: entry.record.revision + 1,
+          };
+          await this.options.store?.save(next);
+          saved.push({ entry, next });
+        }
+      } catch (error) {
+        // Readers and listeners still see the original owners until every save succeeds.
+        for (const change of saved) {
+          try {
+            await this.options.store?.save(change.entry.record);
+          } catch (rollbackError) {
+            this.#publish(change.entry, change.next);
+            this.options.diagnose?.(rollbackError);
+          }
+        }
+        throw error;
+      }
+      for (const { entry, next } of saved) this.#publish(entry, next);
+      this.nudge();
+      return {
+        moved: movable.map((entry) => entry.record.watchSetId),
+        inFlight: entries
+          .filter((entry) => entry.record.deliveryState === "inFlight")
+          .map((entry) => entry.record.watchSetId),
+      };
+    });
+  }
+  async holdTarget<T>(
+    threadId: string,
+    hostId: string | undefined,
+    operation: () => Promise<T>,
+    cancelled?: (result: T) => { turnId: string | null } | undefined,
+  ) {
+    const key = memberKey({ threadId, hostId });
+    this.#held.set(key, (this.#held.get(key) ?? 0) + 1);
+    try {
+      await this.#ready.catch(() => undefined);
+      for (const entry of this.#sets.values())
+        if (
+          entry.record.deliveryState === "watching" &&
+          entry.record.members.some((member) => memberKey(member) === key)
+        )
+          entry.generations.set(key, (entry.generations.get(key) ?? 0) + 1);
+      const result = await operation(),
+        stopped = cancelled?.(result);
+      if (stopped)
+        await this.#serial(async () => {
+          for (const entry of this.#sets.values()) {
+            if (entry.record.deliveryState !== "watching") continue;
+            const matches = (member: WatchSetMember) =>
+              memberKey(member) === key &&
+              member.state !== "completed" &&
+              (!member.requestedTurnId || member.requestedTurnId === stopped.turnId);
+            if (!entry.record.members.some(matches)) continue;
+            const members = entry.record.members.map((member) =>
+              matches(member)
+                ? {
+                    ...member,
+                    state: "cancelled" as const,
+                    lastObservedAt: new Date().toISOString(),
+                  }
+                : member,
+            );
+            try {
+              if (entry.registering === "checking") entry.record = { ...entry.record, members };
+              else if (entry.registering === "rereading")
+                await this.#commit(entry, { ...entry.record, members });
+              else await this.#assess(entry, members);
+            } catch (error) {
+              // The native cancellation has already succeeded. Keep its result for the next write.
+              entry.record = { ...entry.record, members };
+              this.options.diagnose?.(error);
+            }
+          }
+        });
+      return result;
+    } finally {
+      const count = this.#held.get(key)! - 1;
+      if (count) this.#held.set(key, count);
+      else this.#held.delete(key);
+      this.nudge();
+    }
+  }
+  close() {
+    this.#closed = true;
+    clearTimeout(this.#timer);
+  }
+}

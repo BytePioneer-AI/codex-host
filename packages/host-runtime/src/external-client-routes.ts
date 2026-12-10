@@ -57,6 +57,7 @@ const READ_ROUTES = new Set([
   GROUP_CLI_MEMORY_READ,
   "/v1/thread/file",
   "/v1/thread/wait",
+  "/v1/thread/watch-set",
   "/v1/thread/watches",
   "/v1/thread/list",
   "/v1/events/poll",
@@ -132,6 +133,15 @@ function forClient(
   const { callerThreadId, ...withoutCaller } = rawBody;
   void callerThreadId;
   let body = withHttpDefaults(route, withoutCaller);
+  if (["/v1/thread/watch-set", "/v1/thread/watch-all", "/v1/thread/unwatch-all"].includes(route)) {
+    const owner = clientOrigin(client);
+    if (body.notifyThreadId !== undefined && body.notifyThreadId !== owner)
+      throw new DelegationControlError(
+        "FORBIDDEN",
+        "Watch sets belong to the authenticated client",
+      );
+    return { ...body, notifyThreadId: owner };
+  }
   if (route === "/v1/delegate/start" || route === "/v1/thread/send") body = withWatch(body);
   if (route === "/v1/delegate/start")
     return { ...body, parentThreadId: ownOrigin(client, body.parentThreadId, "parentThreadId") };

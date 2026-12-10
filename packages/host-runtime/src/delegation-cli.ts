@@ -7,6 +7,7 @@ import type { Readable, Writable } from "node:stream";
 import { delegationCliHelp, type DelegationCliCommand } from "./delegation-cli-help.js";
 import {
   parseDelegationArguments,
+  watchSetTurns,
   parseDelegationRoleSlug,
   parseDelegationTurnRange,
   type DelegationCliArguments,
@@ -317,7 +318,10 @@ export async function runDelegationCli(input: {
       );
       return 0;
     }
-    const parsed = parseDelegationArguments(group === "events" ? input.arguments.slice(1) : rest);
+    const parsed = parseDelegationArguments(
+      group === "events" ? input.arguments.slice(1) : rest,
+      group === "thread" && command === "watch-all" ? ["--turn"] : [],
+    );
     const format = value(parsed, "--format") ?? "json";
     if (format !== "json" && format !== "compact" && format !== "text") {
       throw new DelegationControlError(
@@ -988,6 +992,63 @@ export async function runDelegationCli(input: {
             interactionId,
             result: questionReply(source, answersFile),
           },
+          ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+        }),
+      );
+      return 0;
+    }
+    if (group === "thread" && (command === "watch-all" || command === "unwatch-all")) {
+      const register = command === "watch-all";
+      rejectUnknown(
+        parsed,
+        register ? ["--notify", "--host", "--turn", "--timeout-ms", "--request-id"] : ["--notify"],
+      );
+      const caller = callerThreadId(environment);
+      const external = await usesExternalClient(environment);
+      const notify = value(parsed, "--notify") ?? (external ? undefined : caller);
+      const body: Record<string, unknown> = {
+        ...(notify ? { notifyThreadId: normalizeNotifyTarget(notify) } : {}),
+        ...(caller ? { callerThreadId: normalizeThreadId(caller) } : {}),
+      };
+      if (register) {
+        if (!parsed.positionals.length || parsed.positionals.length > 64)
+          throw new DelegationControlError(
+            "INVALID_ARGUMENT",
+            "watch-all requires 1 to 64 members",
+          );
+        const target = (id: string) =>
+          resolveThreadTarget(id, value(parsed, "--host"), { allowNonPeerRemote: false });
+        const key = (m: { hostId?: string; threadId: string }) =>
+          JSON.stringify([m.hostId ?? "local", m.threadId]);
+        const members = parsed.positionals.map(target);
+        const turns = new Map<string, string>();
+        for (const item of watchSetTurns(parsed)) {
+          const k = key(target(item.thread));
+          if (!members.some((m) => key(m) === k) || (turns.has(k) && turns.get(k) !== item.turnId))
+            throw new DelegationControlError(
+              "INVALID_ARGUMENT",
+              "--turn must identify a listed member and a unique Turn",
+            );
+          turns.set(k, item.turnId);
+        }
+        body.members = members.map((m) => ({
+          ...m,
+          ...(turns.has(key(m)) ? { turnId: turns.get(key(m)) } : {}),
+        }));
+        if (value(parsed, "--request-id")) body.requestId = value(parsed, "--request-id");
+        if (value(parsed, "--timeout-ms"))
+          body.timeoutMs = positiveInteger(value(parsed, "--timeout-ms"), "--timeout-ms");
+      } else {
+        if (parsed.positionals.length !== 1 || !parsed.positionals[0])
+          throw new DelegationControlError("INVALID_ARGUMENT", "unwatch-all requires a watchSetId");
+        body.watchSetId = parsed.positionals[0];
+      }
+      writeResult(
+        register ? "thread watch-all" : "thread unwatch-all",
+        await requestRuntime({
+          environment,
+          path: "/v1/thread/" + command,
+          body,
           ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
         }),
       );

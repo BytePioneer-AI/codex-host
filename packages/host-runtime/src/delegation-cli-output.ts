@@ -1,3 +1,4 @@
+import type { WatchSetSnapshot } from "./delegation-watch-set.js";
 import type {
   HarnessAccountInspectResult,
   HarnessModelRef,
@@ -250,6 +251,19 @@ export function compactDelegationOutput(
         turn: result.turnId,
         harnessId: result.harnessId,
         status: result.status,
+      };
+    }
+    case "thread unwatch-all":
+      return body;
+    case "thread watch-all": {
+      const { notifyThreadId, members, ...rest } = body as WatchSetSnapshot;
+      return {
+        ...rest,
+        notify: targetLink(notifyThreadId),
+        members: members.map(({ threadId, hostId, ...m }) => ({
+          thread: threadLink(threadId, hostId),
+          ...m,
+        })),
       };
     }
     case "thread watch": {

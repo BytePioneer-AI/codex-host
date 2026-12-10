@@ -1,3 +1,4 @@
+import type { WatchSetSnapshot } from "./delegation-watch-set.js";
 import type { ThreadExportInput, ThreadExportResult } from "./delegation-thread-export.js";
 import type { DelegationWorktree } from "./delegation-worktree.js";
 import type { GroupCliApi } from "./group-cli.js";
@@ -485,7 +486,24 @@ export interface ThreadUnwatchResult {
  * DelegationControlApi so Host sessions keep implementing only the per-Thread
  * operations.
  */
+export interface ThreadWatchAllInput {
+  members: { threadId: string; hostId?: string; turnId?: string }[];
+  notifyThreadId: string;
+  callerThreadId?: string;
+  requestId?: string;
+  timeoutMs?: number;
+}
+export interface WatchSetLookup {
+  watchSetId: string;
+  notifyThreadId: string;
+  callerThreadId?: string;
+}
 export interface DelegationWatchApi {
+  watchAll?(input: ThreadWatchAllInput): Promise<WatchSetSnapshot>;
+  unwatchAll?(
+    input: WatchSetLookup,
+  ): Promise<{ watchSetId: string; inFlight: boolean; removed: boolean }>;
+  getWatchSetSnapshot?(input: WatchSetLookup): Promise<WatchSetSnapshot>;
   watch(input: ThreadWatchInput): Promise<ThreadWatchResult>;
   watches(): Promise<ThreadWatchListResult>;
   unwatch(input: ThreadUnwatchInput): Promise<ThreadUnwatchResult>;

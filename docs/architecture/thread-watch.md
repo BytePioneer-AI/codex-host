@@ -144,3 +144,13 @@ EOF
 - 原生 Codex 的 `thread/read` 只有返回“Thread 不存在”类错误时才报告 `notFound`；其他读取错误按读取失败处理，持续 60 秒才报告 `unreadable`。
 - 忙碌判断统一为 `running || 存在待处理的调整方向`。它同时作用于普通 `thread read`/`wait`/`send` 和委派状态，避免停止后重发的空档被读成 `interrupted`。
 - 异常退出依赖 Adapter 契约：进程或协议故障时 Adapter 先以失败终结活跃 Turn。`thread read` 在 Harness 已死、无法刷新原生历史时，返回 Host 已投影的终态 Turn，因此这类失败会以 `failed` 被及时通知，而不是等到超时。
+
+## 固定名单集合监听
+
+`codexhost thread watch-all A B --notify LEAD --request-id review` 登记 1 至 64 个成员。成员可以是本机 Thread 或配对 Peer 的会话链接，`--host` 可指定共同 Host。同 Host 同 ID 只计一票。重复的 `--turn <thread>=<turnId>` 可为不同成员绑定指定 Turn；未绑定时观察 Thread 当前状态。绑定 Turn 尚不可见时状态为 `verifying`。默认期限 29 分钟，可用 `--timeout-ms` 调整。
+
+Host 验证接收者和全体成员可读后保存整份名单，再读取全员状态。此时若全员已完成、有人失败、被中断、等待回答或出现其他结算条件，命令同步返回完整摘要，`deliveryState=settled`，接收者不会再被唤醒。其余集合在最后一名完成、第一名出现异常、主动取消被接受或总期限届满时结算一次。其他成员继续执行。摘要含 `watchSetId`、原因、成功完成数，以及每名成员的会话链接、状态和最后观测时间。待答问题带 Turn 和 interaction ID。只有 `completed` 计入成功完成数。
+
+待送摘要保存在数据目录的 `delegation-watch-sets/`。接收 Thread 正忙或有待送信箱内容时在六小时窗口内重试，空闲事件可提前唤醒投递。外部客户端接收一条结构化事件。重启会接管已退出进程的记录；尚未发送的摘要可继续投递。Host 在发送前持久化 `inFlight`，若在此阶段退出或收到未知发送结果，保留 `deliveryUnknown` 供查询。成功送达后删除活跃文件。内存保留已送达、同步结算和撤销的快照五分钟；同一接收者在记录保留期间使用同一 request ID 和名单会返回同一集合，修改名单会返回 `CONFLICT`。
+
+`codexhost thread unwatch-all <watchSetId> [--notify <lead>]` 由接收者撤销集合；若响应 `inFlight: true`，发送已开始。普通 `thread unwatch` 独立处理单路记录。接收者可通过 `POST /v1/thread/watch-set` 读取带 revision 的快照。Host 内部订阅按接收者授权；迁移接收者时旧订阅收到失效信号，新接收者可补拉。迁移跳过在途投递。

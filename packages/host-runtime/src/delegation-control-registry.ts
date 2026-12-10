@@ -1,3 +1,13 @@
+import {
+  DelegationWatchSetService,
+  type RebindWatchSetsInput,
+  type WatchSetListener,
+} from "./delegation-watch-set.js";
+import {
+  normalizeWatchSetMembers,
+  type WatchSetMember,
+} from "./delegation-watch-set-observation.js";
+import type { DelegationWatchSetStore } from "./delegation-watch-set-store.js";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
@@ -15,6 +25,7 @@ import { ClientChannelRequestError } from "./client-channel-error.js";
 
 import {
   getCallerAuthContext,
+  attachCallerAuthContext,
   DelegationControlError,
   type DelegationCallerAuthContext,
   type DelegationControlApi,
@@ -45,6 +56,8 @@ import {
   type ThreadWaitInput,
   type ThreadUnwatchInput,
   type ThreadWatchInput,
+  type ThreadWatchAllInput,
+  type WatchSetLookup,
 } from "./delegation-types.js";
 import {
   isMergedListCursor,
@@ -146,6 +159,7 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
   #registrationGeneration = 0;
   #harnessCatalog: DelegationControlRegistration | undefined;
   // Watches sit above the sessions so either end may belong to any registered session.
+  readonly #watchSets: DelegationWatchSetService;
   readonly #watchService: DelegationWatchService;
 
   readonly #diagnose: ((error: unknown) => void) | undefined;
@@ -167,6 +181,7 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
       remotePeer?: RemotePeerDelegationClient;
       peerStartStore?: PeerStartIdempotencyStore;
       remoteWaitPollIntervalsMs?: readonly number[];
+      watchSetStore?: DelegationWatchSetStore;
       watchStore?: DelegationWatchStore;
       watchOptions?: {
         pollIntervalMs?: number;
@@ -194,6 +209,22 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
       ...(options.diagnose ? { diagnose: options.diagnose } : {}),
       ...(options.watchStore ? { store: options.watchStore } : {}),
       ...(options.clientEvents ? { clientEvents: options.clientEvents } : {}),
+    });
+    this.#watchSets = new DelegationWatchSetService({
+      ...(options.watchSetStore ? { store: options.watchSetStore } : {}),
+      ...(options.watchOptions?.pollIntervalMs
+        ? { pollMs: options.watchOptions.pollIntervalMs }
+        : {}),
+      ...(options.diagnose ? { diagnose: options.diagnose } : {}),
+      ...(options.clientEvents
+        ? {
+            append: (client, notice) =>
+              options.clientEvents!.append(client, [{ type: "watch-all", ...notice }]),
+          }
+        : {}),
+      read: (m) => this.#readWatchSetMember(m),
+      checkReceiver: (id) => this.#watchService.checkLocalReceiver(id),
+      send: (id, message) => this.#watchService.sendWatchSetNotice(id, message),
     });
   }
 
@@ -510,11 +541,12 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
     hostId: string,
     threadId: string,
     callOptions?: RemotePeerCallOptions,
+    view: Pick<ThreadReadInput, "view" | "to"> = { view: "result" },
   ): Promise<DelegationThreadSnapshot> {
     const snapshot = await this.#callRemotePeerVerified<DelegationThreadSnapshot>(
       hostId,
       "read",
-      { threadId, view: "result" },
+      { threadId, ...view },
       callOptions,
     );
     if (!snapshot || typeof snapshot !== "object" || snapshot.threadId !== threadId) {
@@ -530,6 +562,7 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
   nudgeRemoteWatch(hostId: string, threadId?: string): void {
     if (!isRemotePeerHostId(hostId)) return;
     this.#watchService.nudge(threadId, hostId);
+    this.#watchSets.nudge(threadId, hostId);
   }
 
   /** Handle an internal Peer watch nudge arriving over the local Client Channel. */
@@ -572,9 +605,10 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
     this.#registrations.add(registration);
     this.#registrationGeneration += 1;
     if (options.harnessCatalog) this.#harnessCatalog = registration;
-    const unsubscribeIdle = registration.onThreadIdle?.((threadId) =>
-      this.#watchService.nudge(threadId),
-    );
+    const unsubscribeIdle = registration.onThreadIdle?.((threadId) => {
+      this.#watchService.nudge(threadId);
+      this.#watchSets.nudge(threadId);
+    });
     return () => {
       unsubscribeIdle?.();
       if (this.#registrations.delete(registration)) this.#registrationGeneration += 1;
@@ -790,38 +824,47 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
         };
       };
       return local.interrupt
-        ? this.#watchService.holdNotifications(local.threadId, sendRemote, hostId)
+        ? this.#watchSets.holdTarget(local.threadId, hostId, () =>
+            this.#watchService.holdNotifications(local.threadId, sendRemote, hostId),
+          )
         : sendRemote();
     }
     const registration = await this.#registrationForThread(local.threadId);
     const send = sameSshHost ? { ...local, sourceHostId: hostId } : local;
     if (!local.interrupt) return registration.send(send);
     // `interrupt` tells the registration this send may go ahead of queued follow-ups.
-    return this.#watchService.holdNotifications(local.threadId, () =>
-      interruptAndSend(registration, send),
+    return this.#watchSets.holdTarget(local.threadId, undefined, () =>
+      this.#watchService.holdNotifications(local.threadId, () =>
+        interruptAndSend(registration, send),
+      ),
     );
   }
 
   async cancel(input: ThreadCancelInput): Promise<ThreadCancelResult> {
     const authContext = getCallerAuthContext(input);
     const { hostId, callerThreadId, ...local } = input;
-    if (isRemoteHostId(hostId)) {
-      await this.#verifyRemoteCaller(authContext, callerThreadId, hostId);
-      return this.#watchService.cancel(
-        local.threadId,
-        async () => {
-          const result = await this.#callRemotePeerVerified<ThreadCancelResult>(
-            hostId,
-            "cancel",
-            local,
-          );
-          return { ...result, hostId };
-        },
-        hostId,
-      );
-    }
-    return this.#watchService.cancel(local.threadId, async () =>
-      (await this.#registrationForThread(local.threadId)).cancel(local),
+    const remote = isRemoteHostId(hostId);
+    if (remote) await this.#verifyRemoteCaller(authContext, callerThreadId, hostId);
+    return this.#watchService.cancel(
+      local.threadId,
+      () =>
+        this.#watchSets.holdTarget(
+          local.threadId,
+          remote ? hostId : undefined,
+          async () => {
+            if (remote) {
+              const result = await this.#callRemotePeerVerified<ThreadCancelResult>(
+                hostId,
+                "cancel",
+                local,
+              );
+              return { ...result, hostId };
+            }
+            return (await this.#registrationForThread(local.threadId)).cancel(local);
+          },
+          (result) => (result.cancelled ? result : undefined),
+        ),
+      hostId,
     );
   }
 
@@ -1035,6 +1078,100 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
     return this.#watchService.watch({ ...rest, notifyThreadId });
   }
 
+  async #readWatchSetMember(m: WatchSetMember) {
+    const signal = m.hostId ? AbortSignal.timeout(8000) : undefined;
+    const read = (view: ThreadReadInput["view"], to?: number) => {
+      const range = { view, ...(to !== undefined ? { to } : {}) };
+      if (!m.hostId || !signal) return this.read({ threadId: m.threadId, ...range });
+      return raceWithAbort(
+        this.#readRemotePeerVerified(m.hostId, m.threadId, { signal, timeoutMs: 8000 }, range),
+        signal,
+      );
+    };
+    let page = await read("result");
+    if (!m.requestedTurnId || page.turn?.turnId === m.requestedTurnId) return page;
+    page = await read("messages");
+    while (!page.turns?.some((t) => t.turnId === m.requestedTurnId) && page.from && page.from > 1) {
+      const to = page.from - 1;
+      page = await read("messages", to);
+      if (page.from && page.from > to)
+        throw new DelegationControlError("INTERNAL_ERROR", "Invalid Turn history range");
+    }
+    return page;
+  }
+
+  async #watchSetReceiver(
+    input: { notifyThreadId?: string; callerThreadId?: string },
+    requireOwner: boolean,
+  ) {
+    const auth = getCallerAuthContext(input);
+    const requested =
+      input.notifyThreadId === undefined
+        ? undefined
+        : parseThreadReferenceInput(input.notifyThreadId);
+    if (requested && (isRemoteHostId(requested.hostId) || isPeerOrigin(requested.threadId)))
+      throw new DelegationControlError("UNSUPPORTED", "Watch set receiver must be local");
+    let owner = auth?.kind === "external-client" ? clientOrigin(auth.client) : auth?.boundThreadId;
+    if (requireOwner && auth?.kind === "agent" && !owner) {
+      const { ids } = await this.#collectActiveNativeThreadIds();
+      if (ids.size === 1 && input.callerThreadId && ids.has(input.callerThreadId))
+        owner = [...ids][0];
+    }
+    if (
+      (requireOwner || auth?.kind === "external-client") &&
+      (!owner || (requested && requested.threadId !== owner))
+    )
+      throw new DelegationControlError("FORBIDDEN", "Verified watch set receiver is required");
+    const id = requested?.threadId ?? owner;
+    if (!id) throw new DelegationControlError("INVALID_ARGUMENT", "notifyThreadId is required");
+    return id;
+  }
+  async watchAll(input: ThreadWatchAllInput) {
+    const notifyThreadId = await this.#watchSetReceiver(input, false);
+    const normalized = { ...input, notifyThreadId };
+    const hosts = new Set(normalizeWatchSetMembers(normalized).map((m) => m.hostId));
+    for (const host of hosts)
+      if (host)
+        await this.#verifyRemoteCaller(getCallerAuthContext(input), input.callerThreadId, host);
+    return this.#watchSets.watchAll(normalized);
+  }
+  async getWatchSetSnapshot(input: WatchSetLookup) {
+    return this.#watchSets.getWatchSetSnapshot({
+      ...input,
+      notifyThreadId: await this.#watchSetReceiver(input, true),
+    });
+  }
+  async listWatchSetSnapshots(input: { notifyThreadId: string; callerThreadId?: string }) {
+    return this.#watchSets.listWatchSetSnapshots(await this.#watchSetReceiver(input, true));
+  }
+  async subscribeWatchSet(input: WatchSetLookup, listener: WatchSetListener) {
+    return this.#watchSets.subscribeWatchSet(
+      { ...input, notifyThreadId: await this.#watchSetReceiver(input, true) },
+      listener,
+    );
+  }
+  async rebindNotifyThread(input: RebindWatchSetsInput) {
+    const from = attachCallerAuthContext(
+      {
+        notifyThreadId: input.fromNotifyThreadId,
+        ...(input.callerThreadId ? { callerThreadId: input.callerThreadId } : {}),
+      },
+      getCallerAuthContext(input),
+    );
+    const fromNotifyThreadId = await this.#watchSetReceiver(from, true);
+    const toNotifyThreadId = await this.#watchSetReceiver(
+      { notifyThreadId: input.toNotifyThreadId },
+      false,
+    );
+    return this.#watchSets.rebindNotifyThread({ ...input, fromNotifyThreadId, toNotifyThreadId });
+  }
+  async unwatchAll(input: WatchSetLookup) {
+    return this.#watchSets.unwatchAll({
+      ...input,
+      notifyThreadId: await this.#watchSetReceiver(input, true),
+    });
+  }
+
   async watches() {
     return this.#watchService.watches();
   }
@@ -1058,6 +1195,7 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
 
   /** Stops watching in this process; stored watches resume in the next Runtime. */
   close(): void {
+    this.#watchSets.close();
     this.#watchService.close();
   }
 

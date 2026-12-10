@@ -19,6 +19,8 @@ import {
   type ThreadReadInput,
   type ThreadWaitInput,
   type ThreadUnwatchInput,
+  type ThreadWatchAllInput,
+  type WatchSetLookup,
   type ThreadWatchInput,
 } from "./delegation-types.js";
 import { verifyDelegationBearerToken } from "./bearer-token.js";
@@ -449,6 +451,23 @@ export async function routeDelegationRequest(
       return handlers.api.answer(
         attachCallerAuth(normalized, callerAuth) as unknown as ThreadAnswerInput,
       );
+    }
+    case "/v1/thread/watch-all": {
+      if (!handlers.watchApi?.watchAll)
+        throw new DelegationControlError("UNSUPPORTED", "Runtime does not support watch sets");
+      return handlers.watchApi.watchAll(
+        attachCallerAuth(body, callerAuth) as unknown as ThreadWatchAllInput,
+      );
+    }
+    case "/v1/thread/unwatch-all":
+    case "/v1/thread/watch-set": {
+      if (typeof body.watchSetId !== "string" || !body.watchSetId.trim())
+        throw new DelegationControlError("INVALID_ARGUMENT", "watchSetId is required");
+      const method = route === "/v1/thread/watch-set" ? "getWatchSetSnapshot" : "unwatchAll";
+      const api = handlers.watchApi;
+      if (!api?.[method])
+        throw new DelegationControlError("UNSUPPORTED", "Runtime does not support watch sets");
+      return api[method]!(attachCallerAuth(body, callerAuth) as unknown as WatchSetLookup);
     }
     case "/v1/thread/watch": {
       const normalized = normalizeThreadTargetBody(body);

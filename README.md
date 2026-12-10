@@ -492,6 +492,31 @@ npm run start:app   # Launch standalone Desktop
 
 ---
 
+## Agent skills / plugin marketplace
+
+CodexHost ships an agent-agnostic skills marketplace so coding agents can learn the Host CLI, multi-agent delegation, MCP, and external client HTTP/events APIs.
+
+Generic marketplace (Codex and other `.agents` clients):
+
+- Manifest: [`.agents/plugins/marketplace.json`](.agents/plugins/marketplace.json)
+- Plugin: [`plugins/codexhost/`](plugins/codexhost/) (skills under `plugins/codexhost/skills/`)
+
+Claude Code:
+
+```bash
+claude plugin marketplace add BytePioneer-AI/codex-host
+claude plugin install codexhost@codexhost
+```
+
+Codex:
+
+```bash
+codex plugin marketplace add BytePioneer-AI/codex-host
+codex plugin add codexhost@codexhost
+```
+
+After install, replace `REPLACE_WITH_CODEXHOST_CLIENT_TOKEN` in `plugins/codexhost/.mcp.json` (or set `CODEXHOST_AUTH`) once you have run `codexhost client add <name>`, and keep Codex Desktop or `codexhost web` running before using MCP or orchestration commands.
+
 ## Acknowledgements & Contributors
 
 Thanks to the [LINUX DO](https://linux.do/) community, [Paseo](https://github.com/getpaseo/paseo) (multi-harness architecture inspiration), [DSH (DeepSeek Harness)](https://github.com/deepseek-ai/deepseek-harness) (Web UI foundation), and everyone contributing to CodexHost.

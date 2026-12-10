@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "codexhost": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "mcp-remote",
+        "http://127.0.0.1:4398/mcp",
+        "--header",
+        "Authorization:${CODEXHOST_AUTH}"
+      ],
+      "env": {
+        "CODEXHOST_AUTH": "Bearer REPLACE_WITH_CODEXHOST_CLIENT_TOKEN"
+      }
+    }
+  }
+}

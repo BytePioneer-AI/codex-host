@@ -1,0 +1,20 @@
+{
+  "name": "codexhost",
+  "interface": {
+    "displayName": "CodexHost"
+  },
+  "plugins": [
+    {
+      "name": "codexhost",
+      "source": {
+        "source": "local",
+        "path": "./plugins/codexhost"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

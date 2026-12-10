@@ -1,0 +1,39 @@
+{
+  "name": "codexhost",
+  "version": "0.41.0",
+  "description": "Agent skills for CodexHost: local CLI, multi-agent delegation, MCP tools, and external client HTTP/events.",
+  "author": {
+    "name": "BytePioneer-AI",
+    "url": "https://github.com/BytePioneer-AI"
+  },
+  "homepage": "https://chost.dev/en",
+  "repository": "https://github.com/BytePioneer-AI/codex-host",
+  "license": "LGPL-3.0-only",
+  "keywords": ["codexhost", "multi-agent", "delegation", "mcp", "cli", "harness"],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "CodexHost",
+    "shortDescription": "Host CLI, MCP & delegation",
+    "longDescription": "CodexHost runs many coding agents as independent Threads in one Host. This plugin teaches agents how to use the local `codexhost` CLI, delegate work to installed Harnesses (with optional Git worktrees and completion watches), connect to the Streamable HTTP MCP at http://127.0.0.1:4398/mcp, and call the matching localhost HTTP/events API with a named client token. Keep Codex Desktop or `codexhost web` running before orchestration commands; the Host does not auto-start from those subcommands.",
+    "developerName": "BytePioneer-AI",
+    "category": "Productivity",
+    "capabilities": [
+      "List installed Harnesses and models",
+      "Delegate tasks via CLI or MCP",
+      "Steer, interrupt, and read live Threads",
+      "Isolate work in Git worktrees",
+      "Connect MCP and HTTP external clients"
+    ],
+    "websiteURL": "https://chost.dev/en",
+    "privacyPolicyURL": "https://github.com/BytePioneer-AI/codex-host/blob/main/docs/PRIVACY.md",
+    "defaultPrompt": [
+      "List ready CodexHost harnesses for this machine.",
+      "Delegate this failing test to another agent in a worktree.",
+      "Set up CodexHost MCP with a client token."
+    ],
+    "brandColor": "#082e59",
+    "composerIcon": "./assets/composer-icon.png",
+    "logo": "./assets/logo.png"
+  }
+}

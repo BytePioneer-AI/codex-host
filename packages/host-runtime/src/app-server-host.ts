@@ -427,6 +427,7 @@ import { ClientChannelEvents } from "./client-channel-events.js";
 import { ClientChannelHost, prepareClientNativeThreadStart } from "./client-channel-host.js";
 import {
   ExternalTurnProjection,
+  hasOpenDetachedCommands,
   hasOpenDetachedItems,
   projectedTurn,
   waitForTurnResponse,
@@ -1711,7 +1712,7 @@ export class AppServerHost {
         onClosed: (thread) => this.#resolveThreadInteractions(thread),
         canRelease: (thread) =>
           !this.#hasRunningSubagents(thread.id) &&
-          !hasOpenDetachedItems(thread) &&
+          !hasOpenDetachedCommands(thread) &&
           !thread.session.hasBackgroundWork?.() &&
           !this.#externalSteering.hasPending(thread.id) &&
           !this.#pendingExternalCommandRequests.has(thread.id) &&
@@ -6068,7 +6069,7 @@ export class AppServerHost {
     const thread = this.#externalRuntime.get(threadId);
     return thread
       ? {
-          running: thread.running || hasOpenDetachedItems(thread),
+          running: thread.running || hasOpenDetachedCommands(thread),
           hasSubmittedTurn:
             !thread.unsubmittedPrewarm &&
             (thread.activeTurnId !== null || thread.projectedTerminalTurnId !== null),
@@ -6862,7 +6863,7 @@ export class AppServerHost {
       turns: [],
       sessionId: thread.sessionId,
       running:
-        thread.running || hasOpenDetachedItems(thread) || this.#hasRunningSubagents(thread.id),
+        thread.running || hasOpenDetachedCommands(thread) || this.#hasRunningSubagents(thread.id),
     });
     thread.record = record;
     thread.thread = { ...thread.thread, ...projected, turns: thread.thread.turns ?? [] };
@@ -11000,7 +11001,7 @@ export class AppServerHost {
           } else if (
             !thread.record.subagent &&
             !this.#hasRunningSubagents(thread.id) &&
-            !hasOpenDetachedItems(thread) &&
+            !hasOpenDetachedCommands(thread) &&
             isRecord(thread.thread.status) &&
             thread.thread.status.type === "active"
           ) {
@@ -11081,7 +11082,7 @@ export class AppServerHost {
           !thread.running &&
           !thread.activeTurnId &&
           !this.#hasRunningSubagents(thread.id) &&
-          !hasOpenDetachedItems(thread)
+          !hasOpenDetachedCommands(thread)
         ) {
           this.#notifyThreadIdle(thread.id);
         }
@@ -11133,7 +11134,7 @@ export class AppServerHost {
         !thread.running &&
         !thread.activeTurnId &&
         !this.#hasRunningSubagents(thread.id) &&
-        !hasOpenDetachedItems(thread)
+        !hasOpenDetachedCommands(thread)
       ) {
         this.#notifyThreadIdle(thread.id);
       }
@@ -11338,7 +11339,7 @@ export class AppServerHost {
         !thread.running &&
         !thread.activeTurnId &&
         !this.#hasRunningSubagents(thread.id) &&
-        !hasOpenDetachedItems(thread)
+        !hasOpenDetachedCommands(thread)
       ) {
         await this.#setThreadStatus(thread, { type: "idle" });
       }
@@ -11528,7 +11529,7 @@ export class AppServerHost {
     // Failure projection can register running Subagents from the Item ledger.
     if (!this.#hasRunningSubagents(thread.id)) return;
     await this.#retireRunningSubagents(thread);
-    if (!thread.running && !thread.activeTurnId && !hasOpenDetachedItems(thread)) {
+    if (!thread.running && !thread.activeTurnId && !hasOpenDetachedCommands(thread)) {
       await this.#setThreadStatus(thread, { type: "idle" });
     }
   }

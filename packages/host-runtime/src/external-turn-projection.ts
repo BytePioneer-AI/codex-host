@@ -168,6 +168,13 @@ export function hasOpenDetachedItems(thread: ExternalThread): boolean {
   return false;
 }
 
+export function hasOpenDetachedCommands(thread: ExternalThread): boolean {
+  for (const { projector } of thread.projectedTurns.values()) {
+    if (projector.hasOpenDetachedCommands) return true;
+  }
+  return false;
+}
+
 export async function waitForTurnResponse(
   thread: ExternalThread,
   turnId: HostTurnId,
@@ -476,7 +483,7 @@ export class ExternalTurnProjection {
       if (turn?.id === event.turnId) this.#host.onTurnCompleted?.(thread, turn);
       await this.#host.setThreadStatus(
         thread,
-        this.#host.hasRunningSubagents(thread.id) || hasOpenDetachedItems(thread)
+        this.#host.hasRunningSubagents(thread.id) || hasOpenDetachedCommands(thread)
           ? { type: "active", activeFlags: [] }
           : { type: "idle" },
       );
@@ -491,11 +498,11 @@ export class ExternalTurnProjection {
         }
       }
     } else if (
-      (event.type === "item.completed" || event.type === "interaction.closed") &&
+      event.type === "item.completed" &&
       projection.projector.completed &&
       !thread.running &&
       !thread.activeTurnId &&
-      !hasOpenDetachedItems(thread) &&
+      !hasOpenDetachedCommands(thread) &&
       !this.#host.hasRunningSubagents(thread.id) &&
       isJsonObject(thread.thread.status) &&
       thread.thread.status.type === "active"

@@ -5,6 +5,7 @@ import type { JsonObject } from "@codexhost/protocol-core";
 import type { FakeHarnessSession } from "@codexhost/harness-adapter/testing";
 import {
   harnessIdSchema,
+  hostItemIdSchema,
   hostThreadIdSchema,
   hostTurnIdSchema,
   type HostItemId,
@@ -308,6 +309,53 @@ describe("AppServerHost background terminals", () => {
       );
       expect(itemCompletedIndex).toBeGreaterThanOrEqual(0);
       expect(idleIndex).toBeGreaterThan(itemCompletedIndex);
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
+
+  it("returns thread/status to idle when only a detached ask_question or pending interaction remains after turn.completed", async () => {
+    const fixture = createFixture();
+    try {
+      const threadId = await startPiThread(fixture);
+      const turnId = hostTurnIdSchema.parse(await startPiTurn(fixture, threadId, 2));
+      const session = fixture.adapter.sessions[0];
+      if (!session) throw new Error("Fake Pi Session was not opened");
+
+      const questionItemId = hostItemIdSchema.parse("ask-question-1");
+      session.emitEvent({
+        type: "item.started",
+        turnId,
+        item: {
+          type: "toolExecution",
+          itemId: questionItemId,
+          toolName: "ask_question",
+          arguments: { questions: [{ question: "Continue?" }] },
+        },
+      });
+      session.emitEvent({ type: "item.detached", turnId, itemId: questionItemId });
+      session.appendText("waiting for your answer");
+      session.succeedTurn();
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
+
+      writeRequest(fixture.desktopInput, {
+        id: 3,
+        method: "thread/read",
+        params: { threadId, includeTurns: true },
+      });
+      const readResponse = await fixture.collector.waitFor((message) => requestId(message, 3));
+      const statusMessages = fixture.collector.messages.filter(
+        (message) =>
+          message.method === "thread/status/changed" &&
+          (message.params as JsonObject | undefined)?.threadId === threadId,
+      );
+      expect(statusMessages.at(-1)?.params).toMatchObject({
+        threadId,
+        status: { type: "idle" },
+      });
+      expect(readResponse).toMatchObject({
+        result: { thread: { status: { type: "idle" } } },
+      });
     } finally {
       await stopFixture(fixture);
     }

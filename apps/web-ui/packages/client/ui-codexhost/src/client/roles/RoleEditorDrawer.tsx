@@ -955,9 +955,7 @@ export function RoleEditorDrawer({
                     <SelectField
                       id={permissionSelectId}
                       value={permissionModeId}
-                      disabled={
-                        saving || (!Array.isArray(permissionModes) && permissionModeId === "")
-                      }
+                      disabled={saving || (!permissionModes?.length && permissionModeId === "")}
                       invalid={permissionModeUnavailable}
                       options={[
                         { value: "", label: t("editor.permissionDefault") },

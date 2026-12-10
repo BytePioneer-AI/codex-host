@@ -15,7 +15,24 @@ import { RelayV2MuxSession, buildRelayInfoUrl } from "./mux.js";
 const STORAGE_KEY = "codexhost.relayV2.hosts.v1";
 const LANG_STORAGE_KEY = "codexhost.relayV2.lang";
 const STREAM_BODY_THRESHOLD = 32 * 1024;
+const SUPPORTS_GZIP_DECOMPRESS = typeof DecompressionStream === "function";
 const NativeWebSocket = globalThis.WebSocket;
+const NativeFetch =
+  typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null;
+const NativeEventSource = globalThis.EventSource;
+const NO_SW_HOP_BY_HOP = new Set([
+  "connection",
+  "keep-alive",
+  "proxy-authenticate",
+  "proxy-authorization",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+  "content-encoding",
+  "content-length",
+]);
+const NO_SW_NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
 
 const I18N = {
   zh: {
@@ -42,6 +59,9 @@ const I18N = {
       "这台电脑可能已重新生成访问令牌。请回到电脑的「连接设备」重新扫码或粘贴新链接。",
     statusErrorTitle: "无法建立连接",
     statusErrorDesc: "请检查中转地址与网络状态后重试。",
+    statusNoSwTitle: "当前浏览器禁用了 Service Worker",
+    statusNoSwDesc:
+      "当前浏览器（如 iOS 无痕模式、微信/夸克/Chrome 等内置内核）禁用了 Service Worker，且该自建中转未配置静态资源镜像。请改用系统 Safari 普通模式或桌面浏览器打开此链接。",
     btnRetryNow: "立即重试",
     btnSwitchHost: "切换电脑",
     btnConnect: "连接",
@@ -101,6 +121,9 @@ const I18N = {
       "The computer may have regenerated its access token. Scan a fresh QR code in Connect Devices.",
     statusErrorTitle: "Unable to connect",
     statusErrorDesc: "Check the relay address and network connection, then try again.",
+    statusNoSwTitle: "Browser restricts tunnel mode",
+    statusNoSwDesc:
+      "This browser (such as iOS Private Browsing or an iOS third-party/in-app browser) disables Service Worker, and this self-hosted relay has no static asset CDN configured. Open this link in standard Safari or a desktop browser.",
     btnRetryNow: "Retry now",
     btnSwitchHost: "Switch computer",
     btnConnect: "Connect",
@@ -758,10 +781,381 @@ async function fetchAssetIntegrityManifest() {
 }
 
 /**
+ * Install transparent same-origin `fetch` and `EventSource` proxies over the active E2EE Mux
+ * session for environments where Service Worker is unavailable (e.g., iOS Private Browsing,
+ * iOS Chrome/Quark/WeChat WKWebView) while static JS/CSS load directly from CDN with SRI.
+ */
+function shouldProxySameOriginPath(pathname, method) {
+  if (method !== "GET" && method !== "HEAD") return true;
+  return (
+    pathname === "/__codexhost_app_index__" ||
+    pathname === "/__codexhost_asset_integrity__" ||
+    pathname === "/api" ||
+    pathname.startsWith("/api/") ||
+    pathname === "/plugins" ||
+    pathname.startsWith("/plugins/") ||
+    pathname === "/extensions" ||
+    pathname.startsWith("/role-avatars/") ||
+    pathname.startsWith("/harness-icons/")
+  );
+}
+
+function getHeaderIgnoreCase(rawHeaders, name) {
+  if (!rawHeaders || typeof rawHeaders !== "object") return "";
+  const target = name.toLowerCase();
+  for (const [k, v] of Object.entries(rawHeaders)) {
+    if (k.toLowerCase() === target) {
+      return Array.isArray(v) ? String(v[0] ?? "") : v == null ? "" : String(v);
+    }
+  }
+  return "";
+}
+
+function buildNoSwHeaders(rawHeaders, extra = {}) {
+  const headers = new Headers();
+  if (rawHeaders && typeof rawHeaders === "object") {
+    for (const [key, value] of Object.entries(rawHeaders)) {
+      if (NO_SW_HOP_BY_HOP.has(key.toLowerCase())) continue;
+      if (Array.isArray(value)) {
+        for (const item of value) headers.append(key, String(item));
+      } else if (value !== undefined && value !== null) {
+        headers.set(key, String(value));
+      }
+    }
+  }
+  for (const [k, v] of Object.entries(extra)) headers.set(k, v);
+  return headers;
+}
+
+function fetchOverSessionNoSw(session, urlObj, reqInit, reqObj) {
+  const method = (reqInit?.method || reqObj?.method || "GET").toUpperCase();
+  const rawPathname = urlObj.pathname;
+  const path =
+    rawPathname === "/__codexhost_app_index__"
+      ? "/index.html"
+      : rawPathname === "/__codexhost_asset_integrity__"
+        ? "/asset-integrity.json"
+        : `${rawPathname}${urlObj.search}`;
+
+  const reqHeaders = {};
+  const mergedHeaders = new Headers(reqObj?.headers || undefined);
+  if (reqInit?.headers) {
+    new Headers(reqInit.headers).forEach((val, key) => mergedHeaders.set(key, val));
+  }
+  mergedHeaders.forEach((value, key) => {
+    if (!NO_SW_HOP_BY_HOP.has(key.toLowerCase())) reqHeaders[key] = value;
+  });
+  const isEventStream =
+    getHeaderIgnoreCase(reqHeaders, "accept").toLowerCase().includes("text/event-stream") ||
+    rawPathname.endsWith("/events");
+  if (
+    SUPPORTS_GZIP_DECOMPRESS &&
+    !isEventStream &&
+    !getHeaderIgnoreCase(reqHeaders, "accept-encoding") &&
+    !getHeaderIgnoreCase(reqHeaders, "range")
+  ) {
+    reqHeaders["accept-encoding"] = "gzip";
+  }
+
+  const readBody = async () => {
+    if (method === "GET" || method === "HEAD") return null;
+    if (reqInit && reqInit.body !== undefined && reqInit.body !== null) {
+      return new Uint8Array(await new Response(reqInit.body).arrayBuffer());
+    }
+    if (reqObj) {
+      return new Uint8Array(await reqObj.clone().arrayBuffer());
+    }
+    return null;
+  };
+
+  return readBody().then(
+    (bodyBytes) =>
+      new Promise((resolve, reject) => {
+        let settled = false;
+        let streamController = null;
+        let cancelStream = () => {};
+        const signal = reqInit?.signal || reqObj?.signal || null;
+
+        cancelStream = session.openHttpStream({
+          method,
+          path,
+          headers: reqHeaders,
+          body: bodyBytes,
+          signal,
+          onHead(head) {
+            if (settled) return;
+            settled = true;
+            const status = typeof head.status === "number" ? head.status : 200;
+            const headers = buildNoSwHeaders(head.headers, {
+              "x-codexhost-asset-source": "tunnel",
+            });
+            if (NO_SW_NULL_BODY_STATUSES.has(status)) {
+              resolve(new Response(null, { status, headers }));
+              return;
+            }
+            const rawStream = new ReadableStream({
+              start(controller) {
+                streamController = controller;
+              },
+              cancel() {
+                streamController = null;
+                cancelStream();
+              },
+            });
+            const isGz =
+              SUPPORTS_GZIP_DECOMPRESS &&
+              getHeaderIgnoreCase(head.headers, "content-encoding").trim().toLowerCase() === "gzip";
+            const outStream = isGz
+              ? rawStream.pipeThrough(new DecompressionStream("gzip"))
+              : rawStream;
+            resolve(new Response(outStream, { status, headers }));
+          },
+          onChunk(chunk) {
+            if (streamController) {
+              try {
+                streamController.enqueue(chunk);
+              } catch {
+                streamController = null;
+              }
+            }
+          },
+          onEnd() {
+            if (streamController) {
+              const c = streamController;
+              streamController = null;
+              try {
+                c.close();
+              } catch {
+                // ignore
+              }
+            }
+          },
+          onError(err) {
+            if (!settled) {
+              settled = true;
+              reject(err);
+              return;
+            }
+            if (streamController) {
+              const c = streamController;
+              streamController = null;
+              try {
+                c.error(err);
+              } catch {
+                // ignore
+              }
+            }
+          },
+        });
+      }),
+  );
+}
+
+function installNoSwHttpProxy(getSession) {
+  if (globalThis.__CODEXHOST_NO_SW_PROXY_INSTALLED__) return;
+  globalThis.__CODEXHOST_NO_SW_PROXY_INSTALLED__ = true;
+
+  if (NativeFetch) {
+    globalThis.fetch = function ProxiedFetch(input, init) {
+      const reqObj = typeof Request !== "undefined" && input instanceof Request ? input : null;
+      const rawUrl = reqObj ? reqObj.url : String(input);
+      let parsed;
+      try {
+        parsed = new URL(rawUrl, window.location.href);
+      } catch {
+        return NativeFetch(input, init);
+      }
+      const method = (init?.method || reqObj?.method || "GET").toUpperCase();
+      if (
+        parsed.origin !== window.location.origin ||
+        !shouldProxySameOriginPath(parsed.pathname, method)
+      ) {
+        return NativeFetch(input, init);
+      }
+      const session = getSession();
+      if (!session) {
+        return Promise.resolve(
+          new Response("Remote host tunnel is not connected.", {
+            status: 503,
+            headers: { "content-type": "text/plain; charset=utf-8" },
+          }),
+        );
+      }
+      return fetchOverSessionNoSw(session, parsed, init, reqObj);
+    };
+  }
+
+  class TunnelEventSource extends EventTarget {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    static CLOSED = 2;
+
+    constructor(url, init) {
+      super();
+      this.CONNECTING = 0;
+      this.OPEN = 1;
+      this.CLOSED = 2;
+      const parsed = new URL(String(url), window.location.href);
+      this.url = parsed.toString();
+      this.withCredentials = Boolean(init?.withCredentials);
+      this.readyState = 0;
+      this.onopen = null;
+      this.onmessage = null;
+      this.onerror = null;
+      this._closed = false;
+      this._abort = null;
+      this._reconnectTimer = null;
+      this._lastEventId = "";
+      this._start(parsed);
+    }
+
+    _emit(type, ev) {
+      const handler = this[`on${type}`];
+      if (typeof handler === "function") {
+        try {
+          handler.call(this, ev);
+        } catch {
+          // ignore listener errors
+        }
+      }
+      this.dispatchEvent(ev);
+    }
+
+    async _start(parsed) {
+      if (this._closed) return;
+      const session = getSession();
+      if (!session) {
+        this._scheduleReconnect(parsed);
+        return;
+      }
+      const controller = new AbortController();
+      this._abort = controller;
+      try {
+        const headers = { accept: "text/event-stream" };
+        if (this._lastEventId) headers["last-event-id"] = this._lastEventId;
+        const res = await fetchOverSessionNoSw(
+          session,
+          parsed,
+          { method: "GET", headers, signal: controller.signal },
+          null,
+        );
+        if (this._closed) return;
+        if (!res.ok || !res.body) {
+          throw new Error(`EventSource HTTP ${res.status}`);
+        }
+        this.readyState = 1;
+        this._emit("open", new Event("open"));
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = "";
+        let eventName = "message";
+        let dataLines = [];
+        const flushEvent = () => {
+          if (dataLines.length === 0) {
+            eventName = "message";
+            return;
+          }
+          const data = dataLines.join("\n");
+          const ev = new MessageEvent(eventName, {
+            data,
+            origin: parsed.origin,
+            lastEventId: this._lastEventId,
+          });
+          dataLines = [];
+          const targetName = eventName;
+          eventName = "message";
+          if (targetName === "message") {
+            this._emit("message", ev);
+          } else {
+            this.dispatchEvent(ev);
+          }
+        };
+        while (!this._closed) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          let nl;
+          while ((nl = buf.indexOf("\n")) >= 0) {
+            let line = buf.slice(0, nl);
+            buf = buf.slice(nl + 1);
+            if (line.endsWith("\r")) line = line.slice(0, -1);
+            if (line === "") {
+              flushEvent();
+              continue;
+            }
+            if (line.startsWith(":")) continue;
+            const colon = line.indexOf(":");
+            const field = colon >= 0 ? line.slice(0, colon) : line;
+            let val = colon >= 0 ? line.slice(colon + 1) : "";
+            if (val.startsWith(" ")) val = val.slice(1);
+            if (field === "event") eventName = val || "message";
+            else if (field === "data") dataLines.push(val);
+            else if (field === "id" && !val.includes("\0")) this._lastEventId = val;
+          }
+        }
+        if (!this._closed) this._scheduleReconnect(parsed);
+      } catch {
+        if (!this._closed) this._scheduleReconnect(parsed);
+      }
+    }
+
+    _scheduleReconnect(parsed) {
+      if (this._closed) return;
+      this.readyState = 0;
+      this._emit("error", new Event("error"));
+      if (this._reconnectTimer !== null) clearTimeout(this._reconnectTimer);
+      this._reconnectTimer = setTimeout(() => {
+        this._reconnectTimer = null;
+        void this._start(parsed);
+      }, 2000);
+    }
+
+    close() {
+      this._closed = true;
+      this.readyState = 2;
+      if (this._reconnectTimer !== null) {
+        clearTimeout(this._reconnectTimer);
+        this._reconnectTimer = null;
+      }
+      if (this._abort) {
+        try {
+          this._abort.abort();
+        } catch {
+          // ignore
+        }
+        this._abort = null;
+      }
+    }
+  }
+
+  globalThis.EventSource = function ProxiedEventSource(url, init) {
+    const parsed = new URL(String(url), window.location.href);
+    if (parsed.origin === window.location.origin) {
+      return new TunnelEventSource(url, init);
+    }
+    if (NativeEventSource) {
+      return new NativeEventSource(url, init);
+    }
+    return new TunnelEventSource(url, init);
+  };
+  globalThis.EventSource.CONNECTING = 0;
+  globalThis.EventSource.OPEN = 1;
+  globalThis.EventSource.CLOSED = 2;
+}
+
+/**
  * Fetch the version-matched target index.html (always via E2EE tunnel as SRI root of trust)
  * and boot it cleanly inside the current document without tearing down the live E2EE session.
  */
-async function mountTargetWebApp({ setIntegrity } = {}) {
+function rewriteAssetAttrForCdn(rawVal, assetCdnPrefix) {
+  if (!assetCdnPrefix || !rawVal) return rawVal;
+  if (/^(?:https?:|data:|blob:|\/\/)/i.test(rawVal)) return rawVal;
+  const normalized = rawVal.replace(/^\.\//, "/");
+  if (!normalized.startsWith("/")) return rawVal;
+  return `${assetCdnPrefix}${normalized}`;
+}
+
+async function mountTargetWebApp({ setIntegrity, assetCdnPrefix = "" } = {}) {
   const [res, manifestIntegrity] = await Promise.all([
     fetch("/__codexhost_app_index__", { cache: "no-store" }),
     fetchAssetIntegrityManifest(),
@@ -769,7 +1163,7 @@ async function mountTargetWebApp({ setIntegrity } = {}) {
   if (!res.ok) {
     throw new Error(`Failed to load application shell (HTTP ${res.status})`);
   }
-  const source = res.headers.get("x-codexhost-asset-source") || "tunnel";
+  const source = assetCdnPrefix ? "cdn" : res.headers.get("x-codexhost-asset-source") || "tunnel";
   const html = await res.text();
 
   const htmlIntegrity = extractHtmlIntegrityMap(html);
@@ -788,6 +1182,13 @@ async function mountTargetWebApp({ setIntegrity } = {}) {
   const headNodes = parsed.head.querySelectorAll('link, style, meta[name="theme-color"]');
   for (const node of headNodes) {
     const clone = document.importNode(node, true);
+    if (assetCdnPrefix && clone.nodeName === "LINK") {
+      const href = clone.getAttribute("href");
+      if (href) {
+        clone.setAttribute("href", rewriteAssetAttrForCdn(href, assetCdnPrefix));
+        if (!clone.hasAttribute("crossorigin")) clone.setAttribute("crossorigin", "anonymous");
+      }
+    }
     document.head.appendChild(clone);
   }
 
@@ -845,7 +1246,14 @@ async function mountTargetWebApp({ setIntegrity } = {}) {
   for (const oldScript of scriptsToRun) {
     const nextScript = document.createElement("script");
     for (const attr of Array.from(oldScript.attributes)) {
-      nextScript.setAttribute(attr.name, attr.value);
+      const val =
+        assetCdnPrefix && attr.name === "src"
+          ? rewriteAssetAttrForCdn(attr.value, assetCdnPrefix)
+          : attr.value;
+      nextScript.setAttribute(attr.name, val);
+    }
+    if (assetCdnPrefix && nextScript.src && !nextScript.hasAttribute("crossorigin")) {
+      nextScript.setAttribute("crossorigin", "anonymous");
     }
     if (!oldScript.src) {
       nextScript.textContent = oldScript.textContent;
@@ -1051,11 +1459,42 @@ class ShellApp {
           this.swBridge.unbind();
           this.swBridge = null;
         }
-        this.swBridge = await registerAndBindServiceWorker(session, {
-          appVersion,
-          cdnBaseUrl: this.cdnBaseUrl,
-        });
+        let swUnavailable = !("serviceWorker" in navigator);
+        if (!swUnavailable) {
+          try {
+            this.swBridge = await registerAndBindServiceWorker(session, {
+              appVersion,
+              cdnBaseUrl: this.cdnBaseUrl,
+            });
+          } catch {
+            swUnavailable = true;
+          }
+        }
         if (this.session !== session) return;
+
+        if (swUnavailable) {
+          if (!this.cdnBaseUrl && this.activeProfile?.relayUrl) {
+            const info = await fetchRelayInfo(this.activeProfile.relayUrl);
+            if (this.session !== session) return;
+            if (info.cdnBaseUrl) this.cdnBaseUrl = info.cdnBaseUrl;
+          }
+          if (!this.cdnBaseUrl) {
+            this.view = { kind: "error", reason: "sw-unsupported", message: "" };
+            this.render();
+            return;
+          }
+          installNoSwHttpProxy(() => this.session);
+          if (!this.appMounted) {
+            const resolvedCdnBase = new URL(this.cdnBaseUrl, window.location.origin)
+              .toString()
+              .replace(/\/+$/, "");
+            const assetCdnPrefix = `${resolvedCdnBase}/${encodeURIComponent(appVersion)}`;
+            const { source } = await mountTargetWebApp({ assetCdnPrefix });
+            this.assetSource = source;
+            this.appMounted = true;
+          }
+          return;
+        }
 
         if (!this.appMounted) {
           const { source } = await mountTargetWebApp({
@@ -1139,6 +1578,7 @@ class ShellApp {
     if (this.view.kind === "draining") return t("statusDrainingDesc", { sec });
     if (this.view.kind === "reconnecting") return t("statusReconnectingDesc", { sec });
     if (this.view.reason === "too-many") return t("statusTooManyDesc", { sec });
+    if (this.view.reason === "sw-unsupported") return t("statusNoSwDesc");
     return this.view.message || t("statusErrorDesc");
   }
 
@@ -1317,9 +1757,11 @@ class ShellApp {
           ? t("statusDrainingTitle")
           : this.view.reason === "too-many"
             ? t("statusTooManyTitle")
-            : kind === "reconnecting"
-              ? t("statusReconnectingTitle")
-              : t("statusErrorTitle");
+            : this.view.reason === "sw-unsupported"
+              ? t("statusNoSwTitle")
+              : kind === "reconnecting"
+                ? t("statusReconnectingTitle")
+                : t("statusErrorTitle");
 
     const desc = isAuth ? t("statusAuthDesc") : this._statusDescText();
     const toneClass = isAuth || kind === "error" ? "tone-error" : "tone-warn";

@@ -806,6 +806,128 @@ function __codexhostDesktopShellInit(config) {
     );
   }
 
+  if (!isEmbeddedPage) {
+    const redacted = "[redacted]";
+    const stripControls = (value) => value.replace(/[\p{Cc}\p{Cs}]/gu, "");
+    const limitField = (value) => Array.from(stripControls(value)).slice(0, 2048).join("");
+    const sanitizeUrl = (value) => {
+      if (typeof value !== "string" || !value) return "";
+      if (value.length > 16384) return redacted;
+      try {
+        const url = new URL(value, document.baseURI);
+        if (url.protocol === "http:" || url.protocol === "https:") {
+          return limitField(url.origin + url.pathname);
+        }
+      } catch {}
+      return redacted;
+    };
+    const sanitizeText = (value) => {
+      if (typeof value !== "string") return "";
+      if (value.length > 16384) return redacted;
+      const clean = stripControls(value)
+        .split(/\s+/)
+        .map((word) => {
+          const slash = word.indexOf("//");
+          if (slash !== -1) {
+            const match = word.slice(0, slash).match(/^([(\[{"']*)(https?:)$/i);
+            return match ? match[1] + sanitizeUrl(word.slice(match[1].length)) : redacted;
+          }
+          return word.split(/[?#]/, 1)[0];
+        })
+        .join(" ");
+      const credentialCheck = clean.replace(/\s/g, "").toLowerCase();
+      if (/token(?:=|%3d)|bearer/i.test(credentialCheck)) return redacted;
+      return limitField(clean);
+    };
+
+    const maxReports = 10;
+    let reports = 0;
+    const mounted = () => Boolean(document.getElementById("root")?.firstChild);
+    const observer = new MutationObserver(() => {
+      if (mounted()) stopReporting();
+    });
+    const stopReporting = () => {
+      observer.disconnect();
+      window.removeEventListener("error", onStartupError, true);
+      window.removeEventListener("unhandledrejection", onStartupRejection);
+    };
+    const position = (value) =>
+      Number.isInteger(value) && value > 0 && value <= 0xffffffff ? value : null;
+    const report = (kind, readDetails) => {
+      if (mounted() || reports >= maxReports) {
+        stopReporting();
+        return;
+      }
+      if (++reports === maxReports) stopReporting();
+      try {
+        const { source, message, stack, line, column } = readDetails();
+        const request = invoke("startup_diagnostic_report", {
+          diagnostic: {
+            kind,
+            page: sanitizeUrl(location.href),
+            source: sanitizeUrl(source),
+            message: sanitizeText(message),
+            stack: sanitizeText(stack),
+            line: position(line),
+            column: position(column),
+          },
+        });
+        if (!request) throw new Error("Desktop IPC unavailable");
+        request.catch(() => console.warn("Desktop startup diagnostic could not be reported"));
+      } catch {
+        console.warn("Desktop startup diagnostic could not be reported");
+      }
+    };
+    const onStartupError = (event) => {
+      if (event instanceof ErrorEvent) {
+        report("error", () => ({
+          source: event.filename,
+          message: event.message,
+          stack: event.error?.stack,
+          line: event.lineno,
+          column: event.colno,
+        }));
+      } else if (event.target instanceof Element) {
+        report("resource-error", () => ({
+          source: event.target.getAttribute("src") || event.target.getAttribute("href"),
+          message: "Startup resource failed to load",
+        }));
+      }
+    };
+    const onStartupRejection = (event) => {
+      report("unhandled-rejection", () => ({
+        message: typeof event.reason === "string" ? event.reason : event.reason?.message,
+        stack: event.reason?.stack,
+      }));
+    };
+    if (!mounted()) {
+      window.addEventListener("error", onStartupError, true);
+      window.addEventListener("unhandledrejection", onStartupRejection);
+      observer.observe(document, { childList: true, subtree: true });
+    }
+
+    void (async () => {
+      try {
+        const worker = navigator.serviceWorker;
+        if (typeof worker?.getRegistrations === "function") {
+          const registrations = await worker.getRegistrations();
+          await Promise.allSettled(
+            registrations.map(async (registration) => registration.unregister()),
+          );
+        } else {
+          const registration = await worker?.getRegistration?.("./");
+          await registration?.unregister();
+        }
+      } catch {}
+    })();
+
+    void (async () => {
+      try {
+        await window.caches?.delete?.("codexhost-shell-v1");
+      } catch {}
+    })();
+  }
+
   const INTERACTIVE_SELECTOR = [
     "button",
     "a",
@@ -903,11 +1025,8 @@ function __codexhostDesktopShellInit(config) {
       .catch(() => {});
   };
 
-  // The webview's default menu is a browser's (Back, Reload, Inspect), which
-  // has no place in an app window. Menus the page builds itself have already
-  // called preventDefault by the time this bubbles up; of the rest, keep only
-  // the text-editing menu over fields and the Copy / Look Up menu over a
-  // selection.
+  // Preserve page-owned menus and native editing/selection actions. The macOS
+  // background menu reloads the main page without restarting services.
   window.addEventListener("contextmenu", (event) => {
     if (event.defaultPrevented) return;
     const target = event.target instanceof Element ? event.target : null;
@@ -917,6 +1036,12 @@ function __codexhostDesktopShellInit(config) {
     const selection = window.getSelection?.();
     if (selection && !selection.isCollapsed && selection.toString().trim() !== "") return;
     event.preventDefault();
+    if (
+      isMacos &&
+      !target?.closest("a, button, select, img, video, audio, canvas, iframe, object, embed")
+    ) {
+      invoke("show_page_menu", { x: event.clientX, y: event.clientY })?.catch?.(() => {});
+    }
   });
 
   if (isWindows || isMacos) {

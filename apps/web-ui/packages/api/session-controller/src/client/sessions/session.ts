@@ -33,6 +33,7 @@ import type {
 import type {
   BeginSubmissionInput,
   PendingSubmissionRetirement,
+  PromptOptions,
   SessionFace,
   SubmissionHandle,
 } from "../contract/session.ts";
@@ -369,21 +370,24 @@ export class Session implements SessionFace {
   }
 
   /**
-   * Send (queue/steer passed through 1:1); failures land in the snapshot's promptError.
+   * Send (queue/steer passed through 1:1); failures land in the snapshot's promptError
+   * unless suppressed by `options.suppressError`.
    * @param content - text, browser-owned temporary image uploads, and staged-file receipts.
    * @param mode - queue appends after the current turn; steer interrupts it.
    * @param signal - optional caller cancellation for the complete admission round-trip.
    * @param requestId - identity from {@link beginSubmission}; a failed identified prompt retires its echo.
-   * @returns the prompt result (also mirrored into promptError on failure).
+   * @param options - optional delivery controls.
+   * @returns the prompt result (also mirrored into promptError on unsuppressed failure).
    */
   async prompt(
     content: PromptContentPart[],
     mode: "queue" | "steer",
     signal?: AbortSignal,
     requestId?: SessionRequestId,
+    options?: PromptOptions,
   ): Promise<RemoteResult<SessionPromptValue>> {
     if (this.submissionTarget !== undefined)
-      return this.submissionTarget.prompt(content, mode, signal, requestId);
+      return this.submissionTarget.prompt(content, mode, signal, requestId, options);
     const submittedRequestId = requestId ?? (randomUUID() as SessionRequestId);
     this.promptError = null;
     this.lastAgentError = null;
@@ -465,7 +469,9 @@ export class Session implements SessionFace {
         result = { ok: true, value: { accepted: true } };
       if (!result.ok) {
         if (requestId !== undefined) owner.retireFailedSubmission(requestId);
-        owner.promptError = { op: "send", error: result.error, requestId: submittedRequestId };
+        if (!options?.suppressError?.(result.error)) {
+          owner.promptError = { op: "send", error: result.error, requestId: submittedRequestId };
+        }
         owner.notifier.markDirty();
         return result;
       }

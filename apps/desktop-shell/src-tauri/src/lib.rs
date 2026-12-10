@@ -1,3 +1,4 @@
+mod context_menu;
 mod download;
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 mod drop_paths;
@@ -13,6 +14,7 @@ mod notifications;
 mod preview_window;
 mod readiness;
 mod sidebar_webview;
+mod startup_log;
 mod tray;
 mod visibility;
 mod web_content_recovery;
@@ -912,6 +914,24 @@ fn require_live_web_window(webview: &tauri::Webview, shell: &Shell) -> Result<()
     authorize_web_command(&view.page, view.last_login.as_ref(), &current_url)
 }
 
+#[tauri::command]
+async fn startup_diagnostic_report(
+    webview: tauri::Webview,
+    shell: State<'_, Shell>,
+    diagnostic: startup_log::Diagnostic,
+) -> Result<(), String> {
+    require_live_web_window(&webview, &shell)?;
+    let data_dir = shell.launcher.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || startup_log::record(&data_dir, diagnostic))
+        .await
+        .map_err(|_| "Desktop startup log task failed".to_owned())?
+        .map_err(|error| {
+            let message = format!("Desktop startup log write failed: {:?}", error.kind());
+            eprintln!("{message}");
+            message
+        })
+}
+
 fn require_live_web_login_url(webview: &tauri::Webview, shell: &Shell) -> Result<Url, String> {
     if webview.label() != MAIN {
         return Err("Downloads are only available from the main window".into());
@@ -1293,11 +1313,13 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             window_close,
             window_set_theme,
             window_chrome_state,
+            context_menu::show_page_menu,
             window_visibility_get,
             window_zoom_get,
             window_zoom_step,
             window_zoom_set,
             shortcut_recording_set,
+            startup_diagnostic_report,
             notification_get_state,
             notification_request_permission,
             notification_set_enabled,
@@ -1483,6 +1505,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 })
                 .on_download(download::handler)
                 .build()?;
+            context_menu::install(&window)?;
             // With Tauri's `unstable` multi-webview feature enabled, the initial
             // webview is built as a child webview and skips initial undecorated
             // resize subclassing on Windows; explicitly re-applying resizable
@@ -1629,6 +1652,37 @@ mod tests {
         permission_response,
     };
     use crate::navigation::LOADING;
+
+    #[test]
+    fn declares_startup_diagnostics_for_the_main_web_window() {
+        let capabilities: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/startup-diagnostics.json")).unwrap();
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+
+        assert_eq!(capabilities["webviews"], serde_json::json!([crate::MAIN]));
+        assert_eq!(
+            capabilities["permissions"],
+            serde_json::json!(["allow-startup-diagnostic-report"])
+        );
+        assert_eq!(capabilities["local"], serde_json::json!(false));
+        assert_eq!(
+            capabilities["remote"]["urls"],
+            serde_json::json!(["http://127.0.0.1:*/*", "http://localhost:*/*"])
+        );
+        assert!(
+            config["app"]["security"]["capabilities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item == "startup-diagnostics"),
+            "tauri.conf.json must enable the startup-diagnostics capability"
+        );
+        assert!(
+            include_str!("../build.rs").contains("\"startup_diagnostic_report\""),
+            "the command must be listed for the generated permission"
+        );
+    }
 
     #[test]
     fn desktop_shell_user_agent_keeps_platform_and_shell_token() {

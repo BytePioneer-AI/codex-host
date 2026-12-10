@@ -45,7 +45,9 @@ const WEB_LAYOUT_CSS = `.settings-page { background: transparent; overflow: visi
 interface WebSettingsMountOptions {
   locale: string;
   colorScheme: "light" | "dark";
-  subscribeInspectionChanged?: (listener: (harnessId?: string) => void) => () => void;
+  subscribeInspectionChanged?: (
+    listener: (harnessId?: string, directoryChanged?: boolean) => void,
+  ) => () => void;
   installationCache?: CliInstallationCache;
 }
 

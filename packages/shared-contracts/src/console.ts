@@ -1,3 +1,7 @@
+import {
+  HARNESS_ENABLEMENT_GET_METHOD,
+  HARNESS_ENABLEMENT_SET_METHOD,
+} from "./harness-enablement.js";
 import { z } from "zod";
 
 /** A validated, visible project announcement; disabled documents become null. */
@@ -37,6 +41,8 @@ export const CONSOLE_HOST_METHODS = Object.freeze([
   "codexhost/runtime/status",
   "codexhost/remote/ssh-setup",
   "codexhost/harness/plugins/list",
+  HARNESS_ENABLEMENT_GET_METHOD,
+  HARNESS_ENABLEMENT_SET_METHOD,
   "codexhost/harness/display-settings/capabilities",
   "codexhost/harness/display-settings/get",
   "codexhost/harness/display-settings/set",

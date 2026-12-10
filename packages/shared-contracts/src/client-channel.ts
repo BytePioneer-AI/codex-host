@@ -1,3 +1,7 @@
+import {
+  HARNESS_ENABLEMENT_GET_METHOD,
+  HARNESS_ENABLEMENT_SET_METHOD,
+} from "./harness-enablement.js";
 import { jsonObjectSchema } from "./json-value.js";
 import { z } from "zod";
 import { harnessModelRefSchema, harnessThinkingOptionIdSchema } from "./harness-models.js";
@@ -55,6 +59,8 @@ import {
   EXTENSION_STAR_BACKFILL_GET_METHOD,
   EXTENSION_STAR_BACKFILL_SET_METHOD,
   GITHUB_STAR_ADD_METHOD,
+  GITHUB_STAR_PROMPT_ACTION_METHOD,
+  GITHUB_STAR_PROMPT_GET_METHOD,
   GITHUB_STAR_STATUS_METHOD,
 } from "./github-star.js";
 import {
@@ -205,6 +211,8 @@ export const CLIENT_CHANNEL_METHODS = [
   CLIENT_THREAD_SECTION_MUTATIONS.delete.method,
   "codexhost/thread/pins/set",
   "codexhost/harness/plugins/list",
+  HARNESS_ENABLEMENT_GET_METHOD,
+  HARNESS_ENABLEMENT_SET_METHOD,
   "codexhost/harness/inspect",
   "codexhost/thread/inspect",
   "codexhost/thread/usage/inspect",
@@ -223,6 +231,8 @@ export const CLIENT_CHANNEL_METHODS = [
   // Host settings shared across Desktop and Web.
   GITHUB_STAR_STATUS_METHOD,
   GITHUB_STAR_ADD_METHOD,
+  GITHUB_STAR_PROMPT_GET_METHOD,
+  GITHUB_STAR_PROMPT_ACTION_METHOD,
   EXTENSION_AUTO_STAR_GET_METHOD,
   EXTENSION_AUTO_STAR_SET_METHOD,
   EXTENSION_STAR_BACKFILL_GET_METHOD,
@@ -352,6 +362,7 @@ export const clientChannelEventSchema = z.discriminatedUnion("type", [
     type: z.literal("harness-inspection-changed"),
     cursor: clientChannelCursorSchema,
     harnessId: z.string().min(1),
+    directoryChanged: z.boolean().optional(),
   }),
   z.object({
     type: z.literal("harness-accounts-changed"),
@@ -494,6 +505,8 @@ function normalizedDiffChangeKind(value: unknown): "add" | "update" | "delete" {
   return "update";
 }
 
+const DIFF_HUNK_HEADER = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/u;
+
 /** Measure full unified-diff line counts and UTF-8 content bytes before truncating a `fileChange` diff. */
 export function measureTruncatedDiffStats(
   unifiedDiff: string,
@@ -506,10 +519,21 @@ export function measureTruncatedDiffStats(
   let newBytes = 0;
   let oldLineCount = 0;
   let newLineCount = 0;
+  // Lines still to come in the current hunk, from its `@@` header. The `---`
+  // and `+++` file headers only come before a hunk: inside one, `--- x` is the
+  // removed line `-- x` and `+++i` the added line `++i`.
+  let oldLeft = 0;
+  let newLeft = 0;
   for (const line of unifiedDiff.split("\n")) {
+    const hunk = DIFF_HUNK_HEADER.exec(line);
+    if (hunk) {
+      oldLeft = Number(hunk[1] ?? 1);
+      newLeft = Number(hunk[2] ?? 1);
+      continue;
+    }
+    const inHunk = oldLeft > 0 || newLeft > 0;
     if (
-      line.startsWith("---") ||
-      line.startsWith("+++") ||
+      (!inHunk && (line.startsWith("---") || line.startsWith("+++"))) ||
       line.startsWith("@@") ||
       line.startsWith("diff ") ||
       line.startsWith("index ") ||
@@ -518,6 +542,7 @@ export function measureTruncatedDiffStats(
       continue;
     if (line.startsWith("+")) {
       added += 1;
+      newLeft -= 1;
       if (kind !== "delete") {
         if (newLineCount > 0) newBytes += 1;
         newBytes += utf8ByteLength(line, 1);
@@ -525,12 +550,15 @@ export function measureTruncatedDiffStats(
       }
     } else if (line.startsWith("-")) {
       removed += 1;
+      oldLeft -= 1;
       if (kind !== "add") {
         if (oldLineCount > 0) oldBytes += 1;
         oldBytes += utf8ByteLength(line, 1);
         oldLineCount += 1;
       }
     } else if (line.startsWith(" ")) {
+      oldLeft -= 1;
+      newLeft -= 1;
       const length = utf8ByteLength(line, 1);
       if (kind !== "add") {
         if (oldLineCount > 0) oldBytes += 1;

@@ -11,6 +11,8 @@ export const AVAILABILITY_INSPECT_CONCURRENCY = 4;
 export const AVAILABILITY_REVALIDATION_COOLDOWN_MS = 5_000;
 export const DEFAULT_AVAILABILITY_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
 const DEFAULT_FLUSH_DELAY_MS = 100;
+// A declared budget above the 32-bit timer limit would fire at once instead of waiting.
+const MAX_PROBE_TIMEOUT_MS = 2_147_483_647;
 
 /** One Adapter availability call; `refresh` asks the Adapter to bypass its own caches. */
 export type AvailabilityProbe = (refresh: boolean) => Promise<unknown>;
@@ -182,8 +184,8 @@ export class HarnessAvailabilityCache {
     const cacheable = request.cwd === undefined;
     const timeoutMs =
       declaredTimeoutMs !== undefined && Number.isFinite(declaredTimeoutMs) && declaredTimeoutMs > 0
-        ? Math.min(declaredTimeoutMs, this.#timeoutLimitMs ?? Infinity)
-        : (this.#timeoutLimitMs ?? AVAILABILITY_INSPECT_TIMEOUT_MS);
+        ? Math.min(declaredTimeoutMs, this.#timeoutLimitMs ?? Infinity, MAX_PROBE_TIMEOUT_MS)
+        : Math.min(this.#timeoutLimitMs ?? AVAILABILITY_INSPECT_TIMEOUT_MS, MAX_PROBE_TIMEOUT_MS);
     const overdue = Promise.withResolvers<void>();
     let overdueReported = false;
     const isLatest = () => this.#probes.get(key) === run;

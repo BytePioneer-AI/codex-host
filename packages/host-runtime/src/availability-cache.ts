@@ -80,6 +80,7 @@ export class HarnessAvailabilityCache {
   readonly #entries = new Map<string, CachedAvailabilityEntry & { probed?: true }>();
   /** Latest probe per Harness and cwd; only it may write the cache. */
   readonly #probes = new Map<string, ProbeRun>();
+  readonly #generations = new Map<string, number>();
   readonly #listeners = new Set<(harnessId: string) => void>();
   readonly #waitingForSlot: Array<() => void> = [];
   #activeProbes = 0;
@@ -111,22 +112,25 @@ export class HarnessAvailabilityCache {
    */
   async inspect(request: AvailabilityRequest, probe: AvailabilityProbe): Promise<unknown> {
     const { harnessId, cwd } = request;
+    const generation = this.#generations.get(harnessId);
+    const isAdmitted = () => this.#generations.get(harnessId) === generation;
     const key = `${harnessId}\u0000${cwd ?? ""}`;
     const force = request.refresh === true || request.credentialAccess !== undefined;
     let refresh = request.refresh === true;
     if (cwd === undefined && !force) {
       const cached = await this.get(harnessId);
+      if (!isAdmitted()) throw new Error("Harness availability check was invalidated");
       // An expired answer means the Adapter's own cache may be just as stale.
       refresh = this.#entries.has(harnessId);
       if (cached) {
         if (!cached.fresh && !this.#probes.has(key))
-          this.#startProbe(key, request, () => probe(true));
+          this.#startProbe(key, request, () => probe(true), isAdmitted);
         return cached.inspection;
       }
     }
     const run =
       (force ? undefined : this.#probes.get(key)) ??
-      this.#startProbe(key, request, () => probe(refresh));
+      this.#startProbe(key, request, () => probe(refresh), isAdmitted);
     const outcome = await Promise.race([run.result, run.overdue.then(() => OVERDUE)]);
     if (outcome !== OVERDUE) return outcome;
     return {
@@ -152,12 +156,27 @@ export class HarnessAvailabilityCache {
     return { inspection: structuredClone(entry.inspection), fresh };
   }
 
-  #startProbe(key: string, request: AvailabilityRequest, call: () => Promise<unknown>): ProbeRun {
+  async invalidate(harnessId: string): Promise<void> {
+    this.#generations.set(harnessId, (this.#generations.get(harnessId) ?? 0) + 1);
+    for (const key of this.#probes.keys()) {
+      if (key.startsWith(`${harnessId}\u0000`)) this.#probes.delete(key);
+    }
+    await this.#ensureLoaded();
+    this.#forget(harnessId);
+  }
+
+  #startProbe(
+    key: string,
+    request: AvailabilityRequest,
+    call: () => Promise<unknown>,
+    isAdmitted: () => boolean,
+  ): ProbeRun {
     const { harnessId } = request;
     const cacheable = request.cwd === undefined;
     const overdue = Promise.withResolvers<void>();
     let overdueReported = false;
-    const isCurrent = () => this.#probes.get(key) === run;
+    const isLatest = () => this.#probes.get(key) === run;
+    const isCurrent = () => isAdmitted() && isLatest();
     const result = (async () => {
       const release = await this.#acquireSlot();
       // An overdue probe returns its slot so it cannot hold back other Harnesses.
@@ -168,7 +187,9 @@ export class HarnessAvailabilityCache {
       }, this.#timeoutMs);
       timer.unref?.();
       try {
+        if (!isAdmitted()) throw new Error("Harness availability check was invalidated");
         const value = await call();
+        if (!isAdmitted()) throw new Error("Harness availability check was invalidated");
         if (cacheable && isCurrent()) {
           const changed = await this.set(harnessId, value, isCurrent);
           // Callers that already received a timeout learn about the late answer.
@@ -182,7 +203,7 @@ export class HarnessAvailabilityCache {
       } finally {
         clearTimeout(timer);
         release();
-        if (isCurrent()) this.#probes.delete(key);
+        if (isLatest()) this.#probes.delete(key);
       }
     })();
     // Background callers observe failures through the change notification.

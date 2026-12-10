@@ -35,7 +35,16 @@ function environmentValue(environment: NodeJS.ProcessEnv, name: string): string 
 }
 
 function quoteWindowsCmdArgument(value: string): string {
-  return `"${value.replaceAll("%", "%%").replaceAll('"', '""')}"`;
+  return `"${value.replaceAll('"', '""').replaceAll("%", '"^%"')}"`;
+}
+
+// For an argument the shim passes on: its program splits arguments by
+// CommandLineToArgvW rules, where backslashes in front of a quote escape it.
+function quoteWindowsProgramArgument(value: string): string {
+  return `"${value
+    .replace(/(\\*)"/gu, '$1$1""')
+    .replace(/(\\*)%/gu, '$1$1"^%"')
+    .replace(/(\\+)$/u, "$1$1")}"`;
 }
 
 function resolveWindowsSystem32Executable(
@@ -255,7 +264,10 @@ export function deepSeekProcessInvocation(
   if (platform !== "win32" || ![".cmd", ".bat"].includes(extension)) {
     return { command, arguments: arguments_, windowsVerbatimArguments: false };
   }
-  const commandLine = [command, ...arguments_].map(quoteWindowsCmdArgument).join(" ");
+  const commandLine = [
+    quoteWindowsCmdArgument(command),
+    ...arguments_.map(quoteWindowsProgramArgument),
+  ].join(" ");
   return {
     command: environmentValue(environment, "ComSpec") ?? "cmd.exe",
     arguments: ["/d", "/v:off", "/s", "/c", `"${commandLine}"`],

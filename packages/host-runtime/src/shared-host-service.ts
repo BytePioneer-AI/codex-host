@@ -177,6 +177,7 @@ export async function runSharedHostService(
           desktopOutput: owner.output,
           diagnosticOutput: process.stderr,
           externalOnly: true,
+          harnessEnablementWritable: true,
           desktopConnected: () => desktops.size > 0,
           mappingStore: store,
           closeMappingStoreOnExit: false,
@@ -271,7 +272,8 @@ export async function runSharedHostService(
               clientEvents: host.clientEvents,
               handleConsoleRequest: (method, params) =>
                 (method.startsWith("codexhost/update/") ||
-                method.startsWith("codexhost/extensions/")
+                method.startsWith("codexhost/extensions/") ||
+                method.startsWith("codexhost/harness/enablement/")
                   ? host
                   : ([...desktops].at(-1) ?? host)
                 ).handleConsoleRequest(method, params),

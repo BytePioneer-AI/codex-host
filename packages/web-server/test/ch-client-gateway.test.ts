@@ -13,6 +13,8 @@ import {
   EXTENSION_STAR_BACKFILL_GET_METHOD,
   EXTENSION_STAR_BACKFILL_SET_METHOD,
   GITHUB_STAR_ADD_METHOD,
+  GITHUB_STAR_PROMPT_ACTION_METHOD,
+  GITHUB_STAR_PROMPT_GET_METHOD,
   GITHUB_STAR_STATUS_METHOD,
   GROUP_ROOMS_CAPABILITY,
   GROUP_TURN_NOTIFICATIONS_CAPABILITY,
@@ -62,6 +64,8 @@ it(
       if (
         method === GITHUB_STAR_STATUS_METHOD ||
         method === GITHUB_STAR_ADD_METHOD ||
+        method === GITHUB_STAR_PROMPT_GET_METHOD ||
+        method === GITHUB_STAR_PROMPT_ACTION_METHOD ||
         method === EXTENSION_STAR_BACKFILL_GET_METHOD ||
         method === EXTENSION_STAR_BACKFILL_SET_METHOD
       ) {
@@ -70,6 +74,8 @@ it(
           return Promise.resolve({ show: true, count: 2 });
         if (method === EXTENSION_STAR_BACKFILL_SET_METHOD)
           return Promise.resolve({ status: "done", starred: 2 });
+        if (method === GITHUB_STAR_PROMPT_GET_METHOD || method === GITHUB_STAR_PROMPT_ACTION_METHOD)
+          return Promise.resolve({ ghAvailable: true, starred: false, showCard: true });
         assert.deepEqual(params, {});
         return Promise.resolve({ ghAvailable: true, starred: method === GITHUB_STAR_ADD_METHOD });
       }
@@ -176,6 +182,12 @@ it(
     for (const [method, params, hidden] of [
       [EXTENSION_STAR_BACKFILL_GET_METHOD, {}, { show: false, count: 0 }],
       [EXTENSION_STAR_BACKFILL_SET_METHOD, { action: "star" }, { status: "failed", starred: 0 }],
+      [GITHUB_STAR_PROMPT_GET_METHOD, {}, { ghAvailable: false, starred: false, showCard: false }],
+      [
+        GITHUB_STAR_PROMPT_ACTION_METHOD,
+        { action: "dismiss" },
+        { ghAvailable: false, starred: false, showCard: false },
+      ],
     ] as const) {
       const remoteReply = await fetch(`${origin}/api/ch/v1/rpc`, {
         method: "POST",
@@ -764,4 +776,50 @@ it("denies localOwner for remote credentials and unauthenticated loopback revers
     isLocalOwnerRequest(relayed, plainTrust, true, { credential: LOCAL_CREDENTIAL, local: true }),
     false,
   );
+});
+
+it("allows enablement reads and guards mutations at the Web gateway", async (t) => {
+  const host = new FakeChChannel();
+  const flags = { authenticated: false, safeMode: false };
+  let hostWritable = true;
+  t.mock.method(host, "request", async (method: string) => {
+    return method.endsWith("/get")
+      ? {
+          writable: hostWritable,
+          harnesses: [{ plugin: { id: "fake", name: "Fake", version: "1.0.0" }, enabled: true }],
+        }
+      : { enabled: false };
+  });
+  const server = createServer((request, response) => {
+    void serveChClientGateway(host, request, response, flags);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/ch/v1/rpc`;
+  const send = (action: "get" | "set") =>
+    fetch(url, {
+      method: "POST",
+      body: JSON.stringify({
+        method: `codexhost/harness/enablement/${action}`,
+        params: action === "get" ? {} : { harnessId: "fake", enabled: false },
+      }),
+    });
+  for (const [authenticated, safeMode, writable] of [
+    [false, false, true],
+    [true, true, true],
+    [true, false, false],
+    [true, false, true],
+  ]) {
+    Object.assign(flags, { authenticated, safeMode });
+    hostWritable = writable;
+    const { result } = await (await send("get")).json();
+    assert.equal(result.writable, authenticated && !safeMode && writable);
+    assert.equal(result.harnesses[0].plugin.id, "fake");
+    if (!authenticated || safeMode) assert.equal((await send("set")).status, 403);
+  }
+  assert.deepEqual(await (await send("set")).json(), { result: { enabled: false } });
 });

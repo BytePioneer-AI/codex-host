@@ -36,6 +36,9 @@ export interface DesktopHarnessOption {
               readonly isDefault?: boolean | undefined;
             }[]
           | undefined;
+        /** Selection keys of the speed variants this Model advertises. */
+        readonly fastModel?: string | undefined;
+        readonly ultrafastModel?: string | undefined;
       }[]
     | undefined;
 }

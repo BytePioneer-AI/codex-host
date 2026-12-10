@@ -7,7 +7,11 @@
  *   (`main[data-app-shell-main-surface]`), leaving Codex's left rail and Thread sidebar visible
  *   and interactive.
  */
-import { harnessModelRefKey, type HostThreadId } from "@codexhost/shared-contracts";
+import {
+  harnessModelRefKey,
+  sameHarnessModelRef,
+  type HostThreadId,
+} from "@codexhost/shared-contracts";
 import {
   HARNESS_PREFERENCES_UPDATED_EVENT,
   rendererHarnessPreferenceStatus,
@@ -63,6 +67,9 @@ interface DesktopHarnessModelItem {
   isDefault?: boolean | undefined;
   supportsThinking?: boolean | undefined;
   thinkingOptions?: { id: string; label: string; isDefault?: boolean | undefined }[] | undefined;
+  /** Selection keys of the speed variants this Model advertises. */
+  fastModel?: string | undefined;
+  ultrafastModel?: string | undefined;
 }
 
 interface DesktopHarnessItem {
@@ -860,6 +867,9 @@ export function installDesktopSurfacesLifecycle(
                   item: { id: string; label: string; isDefault?: boolean } | null,
                 ): item is { id: string; label: string; isDefault?: boolean } => item !== null,
               );
+            const serviceTiers: unknown[] = Array.isArray(row.serviceTiers)
+              ? row.serviceTiers.map((tier: unknown) => (tier as { id?: unknown } | null)?.id)
+              : [];
             models.push({
               id,
               label,
@@ -868,6 +878,12 @@ export function installDesktopSurfacesLifecycle(
                 : {}),
               ...(row.isDefault === true ? { isDefault: true } : {}),
               ...(thinkingOptions.length > 0 ? { supportsThinking: true, thinkingOptions } : {}),
+              ...(serviceTiers.includes("priority")
+                ? { fastModel: harnessModelRefKey({ id, serviceTier: "priority" }) }
+                : {}),
+              ...(serviceTiers.includes("ultrafast")
+                ? { ultrafastModel: harnessModelRefKey({ id, serviceTier: "ultrafast" }) }
+                : {}),
             });
           }
           const configRaw = await withTimeout(
@@ -946,6 +962,7 @@ export function installDesktopSurfacesLifecycle(
                   const defaultKey = catalog.defaultModel
                     ? harnessModelRefKey(catalog.defaultModel)
                     : undefined;
+                  const refs = catalog.models.map(({ ref }) => ref);
                   entry.models = catalog.models.map((model) => {
                     const key = harnessModelRefKey(model.ref);
                     const supportedIds =
@@ -961,10 +978,20 @@ export function installDesktopSurfacesLifecycle(
                         label: o.label,
                         ...(o.id === catalog.defaultThinkingOptionId ? { isDefault: true } : {}),
                       }));
+                    const ultrafastRef =
+                      model.ref.serviceTier === undefined
+                        ? refs.find((ref) =>
+                            sameHarnessModelRef(ref, { ...model.ref, serviceTier: "ultrafast" }),
+                          )
+                        : undefined;
                     return {
                       id: key,
                       label: model.label,
                       ...(key === defaultKey ? { isDefault: true } : {}),
+                      ...(model.fastModel
+                        ? { fastModel: harnessModelRefKey(model.fastModel) }
+                        : {}),
+                      ...(ultrafastRef ? { ultrafastModel: harnessModelRefKey(ultrafastRef) } : {}),
                       ...(thinkingOptions.length > 0
                         ? { supportsThinking: true, thinkingOptions }
                         : {}),

@@ -1194,6 +1194,7 @@ it("prefers authoritative serverDescendantCount over truncated loaded counts and
   assert.equal(showRoot.tree?.unarchivedDescendantCount, 8);
   assert.equal(unloadedThreadDescendantCount(showRoot), 2);
   assert.equal(effectiveThreadDescendantCount(showRoot), 13);
+  assert.equal(effectiveThreadDescendantCount(showRoot, "done"), 11);
   assert.deepEqual(threadChildrenMoreInfo(showRoot, 0, "idle"), {
     visible: true,
     remainingCount: 2,
@@ -1202,4 +1203,30 @@ it("prefers authoritative serverDescendantCount over truncated loaded counts and
     loading: false,
     retry: false,
   });
+});
+
+it("uses the current recursive tree for the collapsed count after the last descendant page", () => {
+  const parent = row("root");
+  parent.projectionValues = { ...parent.projectionValues, threadTreeDescendantCount: 5 };
+  const child = row("child", "root");
+  const grandchild = row("grandchild", "child");
+  const orphan = row("orphan", "missing-parent");
+  const list = catalog(parent, child, grandchild, orphan);
+  const forest = deriveThreadForest(list, state, new Map());
+  const root = forest.find((node) => node.id === parent.id)!;
+
+  assert.deepEqual(new Set(forest.map((node) => node.id)), new Set([parent.id, orphan.id]));
+  assert.equal(effectiveThreadDescendantCount(root, "retry"), 5);
+  assert.equal(effectiveThreadDescendantCount(root, "done"), 2);
+  assert.equal(threadChildrenMoreInfo(root, 0, "done").visible, false);
+  assert.equal(threadChildrenMoreInfo(root, 1, "done").remainingCount, 1);
+  assert.equal(effectiveThreadDescendantCount(root, "idle"), 5);
+
+  const recoveredParent = row("missing-parent", "root");
+  const updated = deriveThreadForest(
+    catalog(parent, child, grandchild, orphan, recoveredParent),
+    state,
+    new Map(),
+  );
+  assert.equal(effectiveThreadDescendantCount(updated[0]!, "done"), 4);
 });

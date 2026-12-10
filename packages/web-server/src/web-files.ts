@@ -80,13 +80,30 @@ function safeName(name = "attachment"): string {
   return result || "attachment";
 }
 
+export const WEB_FILE_RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
+export const DEFAULT_MAX_WEB_FILE_RECEIPTS = 4_096;
+
+export interface WebFilesOptions {
+  readonly now?: () => number;
+  readonly maxReceipts?: number;
+}
+
 export class WebFiles {
   readonly directory: string;
   private readonly receipts = new Map<string, Receipt>();
+  private readonly now: () => number;
+  private readonly maxReceipts: number;
   constructor(
     data: DataDir,
     private readonly images = new WebImages(data),
+    options?: WebFilesOptions,
   ) {
+    this.now = options?.now ?? Date.now;
+    const maxReceipts = options?.maxReceipts ?? DEFAULT_MAX_WEB_FILE_RECEIPTS;
+    if (!Number.isSafeInteger(maxReceipts) || maxReceipts < 1) {
+      throw new RangeError("maxReceipts must be a positive safe integer");
+    }
+    this.maxReceipts = maxReceipts;
     const path = data.path("attachments", "files");
     mkdirSync(path, { recursive: true, mode: 0o700 });
     if (lstatSync(path).isSymbolicLink())
@@ -98,8 +115,23 @@ export class WebFiles {
       throw new Error("Invalid Web file directory");
   }
   private prune(): void {
+    const current = this.now();
     for (const [id, receipt] of this.receipts)
-      if (receipt.expiresAt <= Date.now()) this.receipts.delete(id);
+      if (receipt.expiresAt <= current) this.receipts.delete(id);
+  }
+  private issueReceipt(receipt: Omit<Receipt, "expiresAt">): string {
+    this.prune();
+    while (this.receipts.size >= this.maxReceipts) {
+      const oldest = this.receipts.keys().next().value;
+      if (oldest === undefined) break;
+      this.receipts.delete(oldest);
+    }
+    const receiptId = randomUUID();
+    this.receipts.set(receiptId, {
+      ...receipt,
+      expiresAt: this.now() + WEB_FILE_RECEIPT_TTL_MS,
+    });
+    return receiptId;
   }
   async upload(
     sessionId: string,
@@ -124,14 +156,12 @@ export class WebFiles {
         name: name || `image.${image.leaf.split(".").at(-1)}`,
         bytes: length,
       };
-      const receiptId = randomUUID();
-      this.receipts.set(receiptId, {
+      const receiptId = this.issueReceipt({
         sessionId,
         path,
         file,
         image: image.ref,
         hash: image.leaf.slice(0, 64),
-        expiresAt: Date.now() + 60 * 60 * 1000,
       });
       return { receiptId, file };
     }
@@ -170,13 +200,11 @@ export class WebFiles {
       }
       const file = this.reference(path);
       if (!file) throw new Error("Stored file unavailable");
-      const receiptId = randomUUID();
-      this.receipts.set(receiptId, {
+      const receiptId = this.issueReceipt({
         sessionId,
         hash,
         path,
         file,
-        expiresAt: Date.now() + 60 * 60 * 1000,
       });
       // `file` stays the receipt `reference()` returns. The path is only named
       // on this response so the uploader can open the existing preview.
@@ -223,14 +251,12 @@ export class WebFiles {
         name: name || `image.${image.leaf.split(".").at(-1)}`,
         bytes: image.ref.bytes,
       };
-      const receiptId = randomUUID();
-      this.receipts.set(receiptId, {
+      const receiptId = this.issueReceipt({
         sessionId,
         path: canonical,
         file,
         image: image.ref,
         hash: image.leaf.slice(0, 64),
-        expiresAt: Date.now() + 60 * 60 * 1000,
       });
       return { kind: "image", receiptId, file, image: image.ref };
     }
@@ -239,13 +265,11 @@ export class WebFiles {
     const hash = basename(dirname(resolve(path)));
     const canonical = join(this.directory, hash, file.name);
     await this.verify(canonical, hash, file.bytes);
-    const receiptId = randomUUID();
-    this.receipts.set(receiptId, {
+    const receiptId = this.issueReceipt({
       sessionId,
       hash,
       path: canonical,
       file,
-      expiresAt: Date.now() + 60 * 60 * 1000,
     });
     return { kind: "file", receiptId, file };
   }

@@ -354,6 +354,11 @@ export interface RendererSettingsMessages {
   readonly connectionStatusInstalling: string;
   readonly connectionStatusUpdating: string;
   readonly connectionStatusUnsupported: string;
+  readonly connectionStatusDisabled: string;
+  readonly connectionEnablementLabel: string;
+  readonly connectionEnablementRestart: string;
+  readonly connectionEnablementError: string;
+  readonly connectionEnablementReadOnly: string;
   readonly connectionComponent: string;
   readonly connectionStatus: string;
   readonly connectionHostsScrollLeft: string;
@@ -678,6 +683,11 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   connectionStatusInstalling: "Installing",
   connectionStatusUpdating: "Updating",
   connectionStatusUnsupported: "Unsupported",
+  connectionStatusDisabled: "Disabled",
+  connectionEnablementLabel: "Enable {name}",
+  connectionEnablementRestart: "Restart the Host to release the loaded Harness.",
+  connectionEnablementError: "Could not save Harness enablement.",
+  connectionEnablementReadOnly: "Harness enablement is read-only on this Host.",
   connectionComponent: "Component",
   connectionStatus: "Status",
   connectionHostsScrollLeft: "Show previous Hosts",
@@ -1040,6 +1050,11 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   connectionStatusInstalling: "安装中",
   connectionStatusUpdating: "更新中",
   connectionStatusUnsupported: "不支持",
+  connectionStatusDisabled: "已禁用",
+  connectionEnablementLabel: "启用 {name}",
+  connectionEnablementRestart: "重启主机后释放已加载的 Harness。",
+  connectionEnablementError: "无法保存 Harness 启用设置。",
+  connectionEnablementReadOnly: "此主机的 Harness 启用设置为只读。",
   connectionComponent: "组件",
   connectionStatus: "状态",
   connectionHostsScrollLeft: "查看前面的 Host",

@@ -777,3 +777,49 @@ it("denies localOwner for remote credentials and unauthenticated loopback revers
     false,
   );
 });
+
+it("allows enablement reads and guards mutations at the Web gateway", async (t) => {
+  const host = new FakeChChannel();
+  const flags = { authenticated: false, safeMode: false };
+  let hostWritable = true;
+  t.mock.method(host, "request", async (method: string) => {
+    return method.endsWith("/get")
+      ? {
+          writable: hostWritable,
+          harnesses: [{ plugin: { id: "fake", name: "Fake", version: "1.0.0" }, enabled: true }],
+        }
+      : { enabled: false };
+  });
+  const server = createServer((request, response) => {
+    void serveChClientGateway(host, request, response, flags);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/ch/v1/rpc`;
+  const send = (action: "get" | "set") =>
+    fetch(url, {
+      method: "POST",
+      body: JSON.stringify({
+        method: `codexhost/harness/enablement/${action}`,
+        params: action === "get" ? {} : { harnessId: "fake", enabled: false },
+      }),
+    });
+  for (const [authenticated, safeMode, writable] of [
+    [false, false, true],
+    [true, true, true],
+    [true, false, false],
+    [true, false, true],
+  ]) {
+    Object.assign(flags, { authenticated, safeMode });
+    hostWritable = writable;
+    const { result } = await (await send("get")).json();
+    assert.equal(result.writable, authenticated && !safeMode && writable);
+    assert.equal(result.harnesses[0].plugin.id, "fake");
+    if (!authenticated || safeMode) assert.equal((await send("set")).status, 403);
+  }
+  assert.deepEqual(await (await send("set")).json(), { result: { enabled: false } });
+});

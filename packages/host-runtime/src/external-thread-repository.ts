@@ -144,6 +144,12 @@ export interface ExternalThreadStore extends GroupRoomStore {
   close(): Promise<void>;
 }
 
+export interface PendingTurnIdentityHint {
+  hostTurnId: HostTurnId;
+  afterHostTurnId?: HostTurnId;
+  timing?: { startedAtMs: number; completedAtMs: number };
+}
+
 export interface AlignedExternalSnapshot {
   record: StoredThreadRecordV1;
   turns: JsonObject[];
@@ -703,7 +709,10 @@ export class ExternalThreadRepository {
     record: StoredThreadRecordV1,
     snapshot: HostThreadSnapshot,
     failures = record.failedTurns ?? [],
-    options?: { preserveUpdatedAt?: boolean },
+    options?: {
+      preserveUpdatedAt?: boolean;
+      pendingIdentityTurns?: readonly PendingTurnIdentityHint[];
+    },
   ): Promise<AlignedExternalSnapshot> {
     const nativeSessionRef = record.nativeSessionRef;
     // Some Harnesses establish their native identity only on the first Turn.
@@ -758,10 +767,32 @@ export class ExternalThreadRepository {
     for (const mapping of record.turnMappings) {
       mappingsByNative.set(nativeTurnKey(mapping.nativeTurnRef), mapping.hostTurnId);
     }
-    const orderedMappings = snapshot.turns.map((turn) => ({
-      hostTurnId:
-        mappingsByNative.get(nativeTurnKey(turn.nativeTurnRef)) ??
-        hostTurnIdSchema.parse(randomUUID()),
+    const resolvedHostTurnIds: (HostTurnId | undefined)[] = snapshot.turns.map((turn) =>
+      mappingsByNative.get(nativeTurnKey(turn.nativeTurnRef)),
+    );
+    const pendingTimings = new Map<HostTurnId, { startedAtMs: number; completedAtMs: number }>();
+    if (options?.pendingIdentityTurns?.length) {
+      for (const pending of options.pendingIdentityTurns) {
+        if (mappedHostTurns.has(pending.hostTurnId)) continue;
+        let searchStart = 0;
+        if (pending.afterHostTurnId !== undefined) {
+          const anchorIndex = resolvedHostTurnIds.indexOf(pending.afterHostTurnId);
+          if (anchorIndex < 0) continue;
+          searchStart = anchorIndex + 1;
+        }
+        for (let index = searchStart; index < snapshot.turns.length; index += 1) {
+          // Autonomous Turns carry empty input and must not claim or block a user Turn's pending identity.
+          if (snapshot.turns[index]?.input.length === 0) continue;
+          if (resolvedHostTurnIds[index] !== undefined) break;
+          resolvedHostTurnIds[index] = pending.hostTurnId;
+          mappedHostTurns.add(pending.hostTurnId);
+          if (pending.timing) pendingTimings.set(pending.hostTurnId, pending.timing);
+          break;
+        }
+      }
+    }
+    const orderedMappings = snapshot.turns.map((turn, index) => ({
+      hostTurnId: resolvedHostTurnIds[index] ?? hostTurnIdSchema.parse(randomUUID()),
       nativeTurnRef: turn.nativeTurnRef,
       ...(turn.checkpoint ? { nativeCheckpointRef: turn.checkpoint } : {}),
     }));
@@ -779,21 +810,24 @@ export class ExternalThreadRepository {
           })
         : await this.store.reconcileTurnMappings(record.hostThreadId, orderedMappings)
       : record;
-    const nextRecord = await this.#syncTurnTimes(reconciled, snapshot);
+    const nextRecord = await this.#syncTurnTimes(reconciled, snapshot, pendingTimings);
     return this.#projectSnapshot(nextRecord, snapshot, undefined, failures);
   }
 
   async #syncTurnTimes(
     record: StoredThreadRecordV1,
     snapshot: HostThreadSnapshot,
+    fallbackTimings?: ReadonlyMap<HostTurnId, { startedAtMs: number; completedAtMs: number }>,
   ): Promise<StoredThreadRecordV1> {
     if (!this.store.saveTurnTimes) return record;
     const updates: Record<HostTurnId, StoredTurnTimingV1> = {};
     for (const [index, turn] of snapshot.turns.entries()) {
       const mapping = record.turnMappings[index];
       if (!mapping) continue;
-      const timing = normalizeTurnTiming(turn);
       const existing = record.turnTimes?.[mapping.hostTurnId];
+      const timing =
+        normalizeTurnTiming(turn) ??
+        (!existing ? normalizeTurnTiming(fallbackTimings?.get(mapping.hostTurnId)) : undefined);
       if (
         timing &&
         (timing.startedAtMs !== existing?.startedAtMs ||

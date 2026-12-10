@@ -19,7 +19,7 @@ HTTP/MCP always require an explicit Bearer client token. Same-user CLI auto-cred
 codexhost client add codexhost-mcp --scope read
 ```
 
-Save the printed token in a safe place; it is shown only once. The `read` scope can inspect, list, and wait. Grant `dispatch` using `codexhost client set codexhost-mcp --scope dispatch` only if the client needs to start, send, cancel, or watch work. When the client no longer needs access, revoke its token with `codexhost client remove codexhost-mcp`.
+Save the printed token in a safe place; it is shown only once. The `read` scope can inspect, list, and wait. Grant `dispatch` using `codexhost client set codexhost-mcp --scope dispatch` only if the client needs to start, send, cancel, or watch work, answer a pending question (`thread_answer`), or export a thread (`thread_export`). When the client no longer needs access, revoke its token with `codexhost client remove codexhost-mcp`.
 
 ## 2. Configure the client explicitly
 

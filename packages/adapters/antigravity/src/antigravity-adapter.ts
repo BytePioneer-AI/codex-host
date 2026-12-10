@@ -433,6 +433,7 @@ export class AntigravitySession implements HarnessSession {
   readonly #commandsStateWaiters = new Set<() => void>();
   // Null means a raw count increase alone cannot identify the next prompt.
   #confirmedCount: number | null = null;
+  #lastTurnCompletedAtMs: number | undefined;
   readonly #confirmedCheckpoints = new Set<string>();
   #active: ActiveTurn | undefined;
   #wakes: AntigravityWakeObserver | undefined;
@@ -1732,7 +1733,9 @@ export class AntigravitySession implements HarnessSession {
       }
       if (hasLatestError || !result) throw latestError;
       if (turn.steered) mayWriteInput = true;
+      const previousCompletedAtMs = this.#lastTurnCompletedAtMs;
       const completedAtMs = Date.now();
+      this.#lastTurnCompletedAtMs = Math.max(previousCompletedAtMs ?? 0, completedAtMs);
       if (!this.#isCurrent(turn)) return;
       outcome =
         turn.cancelled || result.stopReason === "cancelled"
@@ -1758,6 +1761,7 @@ export class AntigravitySession implements HarnessSession {
             {
               expectedInputs: turn.expectedInputs ?? 1,
               latestSubmittedAtMs: turn.lastSubmittedAtMs ?? submittedAtMs,
+              ...(previousCompletedAtMs !== undefined ? { previousCompletedAtMs } : {}),
             },
           )
         : null;
@@ -1813,7 +1817,9 @@ export class AntigravitySession implements HarnessSession {
         };
       if (confirmedCheckpoint && outcome.checkpoint)
         this.#confirmedCheckpoints.add(confirmedCheckpoint);
-      this.#finish(turn, outcome, nativeTurnRef);
+      this.#finish(turn, outcome, nativeTurnRef, {
+        preservePendingIdentity: !catalogCommand && mayWriteInput,
+      });
     }
   }
   #isCurrent(turn: ActiveTurn): boolean {
@@ -2025,7 +2031,12 @@ export class AntigravitySession implements HarnessSession {
       });
     }
   }
-  #finish(turn: ActiveTurn, outcome: TurnOutcome, nativeTurnRef?: NativeTurnRef): void {
+  #finish(
+    turn: ActiveTurn,
+    outcome: TurnOutcome,
+    nativeTurnRef?: NativeTurnRef,
+    options?: { preservePendingIdentity?: boolean },
+  ): void {
     if (!this.#isCurrent(turn)) return;
     if (turn.compactionTimer) {
       clearTimeout(turn.compactionTimer);
@@ -2073,14 +2084,25 @@ export class AntigravitySession implements HarnessSession {
     }
     turn.ended = true;
     this.#active = undefined;
+    const hasSubstantiveOutput =
+      turn.hasToolCalls === true ||
+      turn.emittedCompactions.size > 0 ||
+      turn.replyItems.some((item) => item.text.trim().length > 0);
+    const identityPending =
+      !nativeTurnRef &&
+      outcome.status === "succeeded" &&
+      options?.preservePendingIdentity === true &&
+      hasSubstantiveOutput;
     this.#emit({
       type: "turn.completed",
       turnId: turn.turnId,
       ...(nativeTurnRef
         ? { nativeTurnRef }
-        : outcome.status === "succeeded"
-          ? { ephemeral: true as const }
-          : {}),
+        : identityPending
+          ? { identityPending: true as const }
+          : outcome.status === "succeeded"
+            ? { ephemeral: true as const }
+            : {}),
       outcome,
     });
     if (this.#postPromptWake && !this.#closed && !this.#faulted) this.#wakes?.observe();

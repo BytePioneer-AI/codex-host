@@ -369,6 +369,12 @@ export class ExternalTurnProjection {
           await this.#host.retainFailedTurn(thread, event, turn);
         if (event.outcome.status === "succeeded")
           await this.#host.captureCompletedPreview(thread, turn);
+        if (event.identityPending && !event.nativeTurnRef && event.outcome.status === "succeeded") {
+          const pending = thread.pendingIdentityTurns.find(
+            (entry) => entry.hostTurnId === event.turnId,
+          );
+          if (pending) pending.turn = turn;
+        }
         thread.turns.push(turn);
         thread.projectedTerminalTurnId = event.turnId;
       }

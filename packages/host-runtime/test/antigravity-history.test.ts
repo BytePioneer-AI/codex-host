@@ -22,7 +22,7 @@ import {
   userStep,
 } from "../../../tests/fixtures/antigravity/native-history-fixture.js";
 import { createExternalThreadRecordInput } from "../src/external-thread-repository.js";
-import { createFixture, stopFixture } from "./app-server-host-fixture.js";
+import { createFixture, requestId, stopFixture, writeRequest } from "./app-server-host-fixture.js";
 
 function protoField(field: number, value: string | Buffer): Buffer {
   const body = typeof value === "string" ? Buffer.from(value) : value;
@@ -408,5 +408,209 @@ it("returns and saves each confirmed configuration for queued cold agy selection
     modelGate.resolve(undefined);
     thinkingGate.resolve(undefined);
     await stopFixture(fixture);
+  }
+});
+
+it("retains a succeeded Antigravity reply when native SQLite commit lags, then reconciles once without duplicates", async () => {
+  const home = mkdtempSync(path.join(tmpdir(), "codexhost-agy-1948-reconcile-"));
+  const sessionId = "22222222-2222-4222-8222-222222222222";
+  const environment = { HOME: home, USERPROFILE: home };
+  const db = await createNativeHistoryDatabase(home, sessionId);
+  let pendingCommit: (() => void) | undefined;
+  let stepIndex = 0;
+  let promptIndex = 0;
+  const adapter = new AntigravityAdapter({
+    environment,
+    createTransport: (): AntigravityAcpTransportLike => ({
+      sessionId,
+      isClosed: false,
+      skipPermissions: false,
+      initialize: async () => ({ protocolVersion: 1, agentCapabilities: {} }),
+      openSession: async () => ({ opened: { sessionId } }),
+      setSessionEventHandler: () => {},
+      setSessionInteractionHandler: () => {},
+      setMode: async () => {},
+      setConfigOption: async () => [],
+      prompt: async ([part], handler) => {
+        if (part?.type !== "text") throw new Error("Expected a text prompt");
+        const index = promptIndex++;
+        const reply = `Reply for turn ${index}`;
+        const commitNow = () => {
+          db.exec("BEGIN");
+          userStep(db, stepIndex++, part.text, `run-${index}`);
+          answerStep(db, stepIndex++, reply, `run-${index}`);
+          db.exec("COMMIT");
+        };
+        if (index === 0) {
+          commitNow();
+        } else if (index === 1) {
+          // Simulate a long / watch wake turn whose native SQLite write is not yet visible
+          // during observeNativeTurnCount's bounded probe window.
+          pendingCommit = commitNow;
+        } else {
+          // Next turn starts right away; both the delayed turn and this turn commit together.
+          pendingCommit?.();
+          pendingCommit = undefined;
+          commitNow();
+        }
+        handler.onEvent({ type: "agent.text", text: reply });
+        return { stopReason: "end_turn" };
+      },
+      steer: async () => ({ stopReason: "end_turn" }),
+      cancel: async () => {},
+      closeSession: async () => {},
+      close: async () => {},
+    }),
+  });
+  const fixture = createFixture({
+    environment,
+    mappingStoreDirectory: home,
+    additionalAdapters: new Map([["antigravity", adapter]]),
+  });
+  try {
+    await fixture.ready;
+    const { hostThreadId: threadId } = await fixture.mappingStore.createProvisional(
+      createExternalThreadRecordInput({
+        harnessId: adapter.harnessId,
+        cwd: home,
+        transportModelId: encodeHarnessPluginRoute(
+          harnessPluginRouteSchema.parse({ harnessId: adapter.harnessId }),
+        ),
+        ephemeral: false,
+        historyMode: "paginated",
+      }),
+    );
+    const nativeSessionRef = nativeSessionRefSchema.parse({
+      harnessId: adapter.harnessId,
+      nativeSessionId: sessionId,
+      formatVersion: 1,
+    });
+    await fixture.mappingStore.commitReady({
+      hostThreadId: threadId,
+      nativeSessionRef,
+    });
+    expect(await fixture.host.handleClientRequest("thread/resume", { threadId })).toHaveProperty(
+      "result",
+    );
+
+    const runTurn = async (text: string) => {
+      const offset = fixture.collector.messages.length;
+      const started = await fixture.host.handleClientRequest("turn/start", {
+        threadId,
+        input: [{ type: "text", text }],
+      });
+      expect(started).toHaveProperty("result");
+      const turnId = ((started.result as { turn: { id: string } }) ?? {}).turn.id;
+      await vi.waitFor(
+        () =>
+          expect(fixture.collector.messages.slice(offset)).toEqual(
+            expect.arrayContaining([expect.objectContaining({ method: "turn/completed" })]),
+          ),
+        { timeout: HOST_WAIT_TIMEOUT_MS },
+      );
+      const completed = fixture.collector.messages
+        .slice(offset)
+        .find(({ method }) => method === "turn/completed");
+      return { turnId, completed };
+    };
+
+    const turn0 = await runTurn("Initial prompt");
+    expect(turn0.completed).toMatchObject({
+      params: { turn: { status: "completed", error: null } },
+    });
+
+    const turn1 = await runTurn("[Watch notification] child completed");
+    expect(turn1.completed).toMatchObject({
+      params: {
+        turn: {
+          id: turn1.turnId,
+          status: "completed",
+          error: null,
+          items: expect.arrayContaining([
+            expect.objectContaining({ type: "agentMessage", text: "Reply for turn 1" }),
+          ]),
+        },
+      },
+    });
+
+    // Even before SQLite commits turn-1, thread/turns/list must retain the live reply (not drop it as ephemeral).
+    expect(
+      await fixture.host.handleClientRequest("thread/turns/list", {
+        threadId,
+        sortDirection: "asc",
+        itemsView: "full",
+      }),
+    ).toMatchObject({
+      result: {
+        data: [
+          { id: turn0.turnId },
+          {
+            id: turn1.turnId,
+            status: "completed",
+            items: expect.arrayContaining([
+              expect.objectContaining({ type: "agentMessage", text: "Reply for turn 1" }),
+            ]),
+          },
+        ],
+      },
+    });
+
+    // Rollback while turn-1 is still unmapped in native SQLite must refuse instead of rolling back turn-0.
+    writeRequest(fixture.desktopInput, {
+      id: 901,
+      method: "thread/rollback",
+      params: { threadId, numTurns: 1 },
+    });
+    expect(await fixture.collector.waitFor((message) => requestId(message, 901))).toMatchObject({
+      error: { code: -32080 },
+    });
+
+    // A subsequent turn runs and both delayed turn-1 and turn-2 commit to SQLite.
+    const turn2 = await runTurn("Follow-up after watch");
+    expect(turn2.completed).toMatchObject({
+      params: { turn: { status: "completed", error: null } },
+    });
+
+    // Resuming / listing reconciles turn-1 to its original hostTurnId with no duplicates.
+    expect(await fixture.host.handleClientRequest("thread/resume", { threadId })).toHaveProperty(
+      "result",
+    );
+    const listed = await fixture.host.handleClientRequest("thread/turns/list", {
+      threadId,
+      sortDirection: "asc",
+      itemsView: "full",
+    });
+    expect(listed).toMatchObject({
+      result: {
+        data: [
+          { id: turn0.turnId, status: "completed" },
+          {
+            id: turn1.turnId,
+            status: "completed",
+            items: expect.arrayContaining([
+              expect.objectContaining({ type: "agentMessage", text: "Reply for turn 1" }),
+            ]),
+          },
+          { id: turn2.turnId, status: "completed" },
+        ],
+      },
+    });
+    const saved = await fixture.mappingStore.getThread(threadId);
+    expect(saved?.failedTurns ?? []).toEqual([]);
+    expect(
+      saved?.turnMappings.map(({ hostTurnId, nativeTurnRef, nativeCheckpointRef }) => [
+        hostTurnId,
+        nativeTurnRef.nativeTurnKey,
+        nativeCheckpointRef?.checkpointId,
+      ]),
+    ).toEqual([
+      [turn0.turnId, "turn-0", "turn-0"],
+      [turn1.turnId, "turn-1", "turn-1"],
+      [turn2.turnId, "turn-2", "turn-2"],
+    ]);
+  } finally {
+    await stopFixture(fixture);
+    db.close();
+    rmSync(home, { recursive: true, force: true });
   }
 });

@@ -3809,7 +3809,7 @@ describe("Antigravity foreground native commits", () => {
   });
 
   it.each(["no write", "unreadable"])(
-    "does not fabricate an identity for success with %s",
+    "does not fabricate an identity or drop substantive output as ephemeral for success with %s",
     async (mode) => {
       const { outputs, transport, db } = await setup();
       try {
@@ -3823,7 +3823,7 @@ describe("Antigravity foreground native commits", () => {
         expect(terminal(outputs)).toEqual({
           type: "turn.completed",
           turnId: "t1",
-          ephemeral: true,
+          identityPending: true,
           outcome: { status: "succeeded" },
         });
       } finally {
@@ -3831,6 +3831,35 @@ describe("Antigravity foreground native commits", () => {
       }
     },
   );
+
+  it("keeps explicit local slash commands ephemeral when they do not write a native user Turn", async () => {
+    const { session, outputs, transport, db } = await setup();
+    try {
+      userStep(db, 0, "hello", "prompt");
+      stampStep(db, 0, Date.now());
+      transport.result.resolve({ stopReason: "end_turn" });
+      await completed(outputs, "t1");
+
+      transport.result = deferred();
+      const executed = await session.commands.execute({
+        turnId: turnId("t-compact"),
+        commandId: "antigravity.compact",
+      });
+      expect(executed).toEqual({ ok: true, value: { turnId: "t-compact" } });
+      await vi.waitFor(() => expect(transport.prompt).toHaveBeenCalledTimes(2));
+      required(transport.handler).onEvent({ type: "agent.text", text: "Compacted" });
+      transport.result.resolve({ stopReason: "end_turn" });
+      await completed(outputs, "t-compact");
+      expect(terminal(outputs, "t-compact")).toEqual({
+        type: "turn.completed",
+        turnId: "t-compact",
+        ephemeral: true,
+        outcome: { status: "succeeded" },
+      });
+    } finally {
+      db.close();
+    }
+  });
 
   it.each(["cancel", "close", "fault"])(
     "settles only once on %s during the commit wait",

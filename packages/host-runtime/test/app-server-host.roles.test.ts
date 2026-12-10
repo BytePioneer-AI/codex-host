@@ -200,6 +200,28 @@ it("creates a native Codex Role Thread with hidden instructions and rewrites a p
       result: { thread: { roleSnapshot: { ...snapshot, slug: "reviewer" } } },
     });
 
+    const resumingBeforeFirstTurn = call("thread/resume", {
+      threadId: "codex-role-thread",
+    });
+    const resumeBeforeTurn = await readJsonLine(fixture.official.stdin);
+    expect(resumeBeforeTurn).toMatchObject({
+      method: "thread/resume",
+      params: { threadId: "codex-role-thread" },
+    });
+    writeRequest(fixture.official.stdout, {
+      id: requiredMessageId(resumeBeforeTurn),
+      error: { code: -32600, message: "no rollout found for thread id codex-role-thread" },
+    });
+    expect(await resumingBeforeFirstTurn).toMatchObject({
+      result: {
+        thread: {
+          id: "codex-role-thread",
+          turns: [],
+          roleSnapshot: { ...snapshot, slug: "reviewer" },
+        },
+      },
+    });
+
     const steering = call("turn/start", {
       threadId: "another-codex-thread",
       input: [

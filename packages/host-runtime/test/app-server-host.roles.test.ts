@@ -18,6 +18,7 @@ import { runDelegationCli } from "../src/delegation-cli.js";
 import { startDelegationControlServer } from "../src/delegation-control-server.js";
 import type { DelegationControlRegistration } from "../src/delegation-types.js";
 import { roleThreadParams } from "../src/role-threads.js";
+import { SharedThreadBridge } from "../src/shared-thread-bridge.js";
 import {
   createFixture,
   readJsonLine,
@@ -153,7 +154,93 @@ it("serves Role CRUD and injects the creation-time Role only on an external Thre
   }
 });
 
-it("creates a native Codex Role Thread with hidden instructions and rewrites a parent Role mention without leaking its prompt", async () => {
+it.each([
+  { desktopThinking: undefined, expectedThinking: "high" },
+  { desktopThinking: "off", expectedThinking: "off" },
+])(
+  "uses the external Desktop draft's confirmed settings with thinking $desktopThinking",
+  async ({ desktopThinking, expectedThinking }) => {
+    const fixture = createFixture();
+    const call = client(fixture);
+    try {
+      await fixture.ready;
+      const { role } = rolesSaveResultSchema.parse(
+        (
+          await call(ROLES_SAVE_METHOD, {
+            ...input,
+            model: "fake-model-v1.secondary",
+            thinkingOptionId: "low",
+          })
+        ).result,
+      );
+      const reply = await call("thread/start", {
+        model: encodeHarnessPluginRoute({
+          harnessId: "pi",
+          model: { id: input.model },
+          ...(desktopThinking ? { thinkingOptionId: desktopThinking } : {}),
+        }),
+        cwd: "/synthetic",
+        config: { codexhostRoleSlug: role.slug, model_reasoning_effort: "low" },
+      });
+      expect(reply).toMatchObject({
+        result: { thread: { roleSnapshot: { ...snapshot, slug: role.slug } } },
+      });
+      expect(fixture.adapter.sessions[0]?.initialState).toMatchObject({
+        effectiveModel: { id: input.model },
+        effectiveThinkingOptionId: expectedThinking,
+      });
+    } finally {
+      await stopFixture(fixture);
+    }
+  },
+);
+
+it("keeps an external Desktop role's default Thinking when the shared Host owns creation", async () => {
+  const owner = createFixture();
+  const bridge = new SharedThreadBridge({
+    delegateCreates: true,
+    diagnose: () => undefined,
+    connect: async () => ({
+      request: async (method, params) =>
+        (await owner.host.handleClientRequest(method, params)) as JsonObject,
+      respond: async () => undefined,
+      subscribe: () => () => undefined,
+      close: () => undefined,
+      closed: new Promise<void>(() => {}),
+    }),
+  });
+  const desktop = createFixture({ sharedThreads: bridge });
+  try {
+    await Promise.all([owner.ready, desktop.ready]);
+    const desktopCall = client(desktop);
+    const configured = {
+      ...input,
+      slug: "reviewer",
+      model: "fake-model-v1.secondary",
+      thinkingOptionId: "low",
+    };
+    await client(owner)(ROLES_SAVE_METHOD, configured);
+    await desktopCall(ROLES_SAVE_METHOD, configured);
+    const result = await desktopCall("thread/start", {
+      model: encodeHarnessPluginRoute({ harnessId: "pi", model: { id: input.model } }),
+      cwd: "/synthetic",
+      config: { codexhostRoleSlug: configured.slug, model_reasoning_effort: "low" },
+    });
+    expect(result).toMatchObject({
+      result: { thread: { roleSnapshot: { ...snapshot, slug: configured.slug } } },
+    });
+    expect(desktop.adapter.sessions).toHaveLength(0);
+    expect(owner.adapter.sessions[0]?.initialState).toMatchObject({
+      effectiveModel: { id: input.model },
+      effectiveThinkingOptionId: "high",
+    });
+  } finally {
+    await stopFixture(desktop);
+    await stopFixture(owner);
+  }
+});
+
+it("creates a native Codex Role Thread from a Desktop draft with hidden instructions and rewrites a parent Role mention without leaking its prompt", async () => {
   const fixture = createFixture();
   const call = client(fixture);
   try {
@@ -173,14 +260,15 @@ it("creates a native Codex Role Thread with hidden instructions and rewrites a p
       ...input,
       slug: "reviewer",
       harnessId: "codex",
-      model: "role-model",
+      model: "role-model~fast",
       thinkingOptionId: "medium",
     });
     const starting = call("thread/start", {
-      roleSlug: "reviewer",
-      cwd: "/synthetic",
-      model: "override-model",
-      thinkingOptionId: "low",
+      request: {
+        cwd: "/synthetic",
+        model: "override-model",
+        config: { codexhostRoleSlug: "reviewer", model_reasoning_effort: "low" },
+      },
     });
     const start = await readJsonLine(fixture.official.stdin);
     expect(start).toMatchObject({
@@ -192,6 +280,7 @@ it("creates a native Codex Role Thread with hidden instructions and rewrites a p
       },
     });
     expect(start.params).not.toHaveProperty("roleSlug");
+    expect(start.params).not.toHaveProperty("config.codexhostRoleSlug");
     writeRequest(fixture.official.stdout, {
       id: requiredMessageId(start),
       result: { thread: { id: "codex-role-thread", cwd: "/synthetic" } },
@@ -199,6 +288,27 @@ it("creates a native Codex Role Thread with hidden instructions and rewrites a p
     expect(await starting).toMatchObject({
       result: { thread: { roleSnapshot: { ...snapshot, slug: "reviewer" } } },
     });
+    for (const [index, selection] of [{ model: "native-default-thinking" }, {}].entries()) {
+      const creating = call("thread/start", {
+        cwd: "/synthetic",
+        ...selection,
+        config: { codexhostRoleSlug: "reviewer" },
+      });
+      const request = await readJsonLine(fixture.official.stdin);
+      expect(request.params).toEqual({
+        cwd: "/synthetic",
+        ...selection,
+        config: {},
+        developerInstructions: envelope,
+      });
+      writeRequest(fixture.official.stdout, {
+        id: requiredMessageId(request),
+        result: { thread: { id: `native-default-${index}`, cwd: "/synthetic" } },
+      });
+      expect(await creating).toMatchObject({
+        result: { thread: { roleSnapshot: { ...snapshot, slug: "reviewer" } } },
+      });
+    }
 
     const steering = call("turn/start", {
       threadId: "another-codex-thread",

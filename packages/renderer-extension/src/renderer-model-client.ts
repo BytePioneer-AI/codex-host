@@ -51,7 +51,6 @@ import {
   ROLES_LIKE_METHOD,
   ROLES_LIST_METHOD,
   ROLES_SAVE_METHOD,
-  roleSlugSchema,
   hostExtensionsRpcSchemas,
   type HostExtensionsRpcParams,
   type HostExtensionsRpcResult,
@@ -505,11 +504,6 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
     method: string,
     params?: Record<string, unknown>,
   ): Promise<T>;
-  /** Start a new Thread bound to a saved Role (official Codex or external Harness). */
-  startRoleThread?(input: {
-    readonly roleSlug: string;
-    readonly cwd?: string | undefined;
-  }): Promise<{ readonly threadId: HostThreadId }>;
   subscribeGroupsChanged?(listener: (params: { roomId?: string }) => void): () => void;
   subscribeRolesChanged?(listener: () => void): () => void;
 }
@@ -1461,21 +1455,6 @@ export function createRendererModelClient(
         throw new Error(`Unsupported Desktop surface method: ${method}`);
       }
       return (await manager.sendRequest(method, params)) as T;
-    },
-    async startRoleThread(input: {
-      readonly roleSlug: string;
-      readonly cwd?: string | undefined;
-    }): Promise<{ readonly threadId: HostThreadId }> {
-      const roleSlug = roleSlugSchema.parse(input.roleSlug);
-      const cwd =
-        typeof input.cwd === "string" && input.cwd.trim().length > 0 ? input.cwd.trim() : undefined;
-      const result = await manager.sendRequest("thread/start", {
-        roleSlug,
-        ...(cwd !== undefined ? { cwd } : {}),
-      });
-      const thread = isRecord(result) && isRecord(result.thread) ? result.thread : null;
-      const threadId = hostThreadIdSchema.parse(thread?.id);
-      return { threadId };
     },
     subscribeGroupsChanged(listener: (params: { roomId?: string }) => void): () => void {
       const notifications = notificationTarget(source);

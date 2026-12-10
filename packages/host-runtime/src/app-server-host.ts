@@ -3172,7 +3172,7 @@ export class AppServerHost {
   ): Promise<void> {
     if (this.#closeRequested) return;
     // Desktop's extension create wraps the ordinary thread/start parameters.
-    // Only unwrap an explicit external carrier; native extensions stay byte-transparent.
+    // Unwrap only creations owned by CodexHost.
     if (
       request.method === "thread/start" &&
       isRecord(request.params) &&
@@ -3185,7 +3185,12 @@ export class AppServerHost {
       };
       try {
         const route = decodeCreateRoute(nested);
-        if (request.params.request.roleSlug !== undefined || (route && route.harnessId !== "codex"))
+        const { roleSlug, config } = request.params.request;
+        if (
+          roleSlug !== undefined ||
+          (isRecord(config) && Object.hasOwn(config, "codexhostRoleSlug")) ||
+          (route && route.harnessId !== "codex")
+        )
           request = nested;
       } catch (error) {
         await this.#writer.json(rpcError(request, -32602, errorMessage(error)));
@@ -3350,8 +3355,16 @@ export class AppServerHost {
       return;
     }
     let role: AgentRole | undefined;
+    let externalDesktopRoleParams: JsonObject | undefined;
     if (request.method === "thread/start" && isRecord(request.params)) {
-      const params = request.params as JsonObject;
+      let params = request.params as JsonObject;
+      const config = params.config;
+      // Desktop forwards the draft binding through its native creation config.
+      const fromDesktopDraft = isRecord(config) && Object.hasOwn(config, "codexhostRoleSlug");
+      if (fromDesktopDraft) {
+        const { codexhostRoleSlug, ...nativeConfig } = config;
+        params = { ...params, config: nativeConfig, roleSlug: codexhostRoleSlug ?? null };
+      }
       if (params.roleSlug !== undefined) {
         const slug = roleSlugSchema.safeParse(params.roleSlug);
         if (!slug.success) {
@@ -3364,7 +3377,23 @@ export class AppServerHost {
           return;
         }
         try {
-          request.params = roleThreadParams(request, params, role);
+          if (fromDesktopDraft) {
+            const route = decodeCreateRoute(request);
+            if ((route?.harnessId ?? "codex") !== role.harnessId) {
+              await this.#writer.json(
+                rpcError(request, -32078, `Role '${slug.data}' uses a different Harness`),
+              );
+              return;
+            }
+            if (role.harnessId !== "codex") {
+              // The shared owner interprets the original draft selection.
+              externalDesktopRoleParams = request.params as JsonObject;
+            }
+            // Desktop already resolved the draft configuration, including native defaults.
+            request.params = params;
+          } else {
+            request.params = roleThreadParams(request, params, role);
+          }
         } catch (error) {
           await this.#writer.json(rpcError(request, -32602, errorMessage(error)));
           return;
@@ -3393,7 +3422,11 @@ export class AppServerHost {
                 (await this.#hasLocalNativeThread(threadId))
               );
             })
-          : await shared.route(request);
+          : await shared.route(
+              externalDesktopRoleParams
+                ? { id: request.id, method: request.method, params: externalDesktopRoleParams }
+                : request,
+            );
         if (reply) {
           await this.#writer.json(reply);
           return;

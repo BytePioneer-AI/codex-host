@@ -138,6 +138,7 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       getLocale: () => "en-US",
       getWorkspaceRoots: () => [],
       openThread: async () => {},
+      openRoleDraft: async () => {},
     });
     try {
       vi.useFakeTimers();
@@ -272,6 +273,7 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       getLocale: () => "en-US",
       getWorkspaceRoots: () => [],
       openThread: async () => {},
+      openRoleDraft: async () => {},
     });
     try {
       // Attempt 1: listHarnessPlugins fails -> only Codex is returned and result is NOT cached.
@@ -385,13 +387,14 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
 
     const onBeforeOpen = vi.fn();
     const openThread = vi.fn(async () => undefined);
-    const startRoleThread = vi.fn(async () => ({ threadId: "thread-role-99" }));
+    const openRoleDraft = vi.fn<
+      Parameters<typeof installDesktopSurfacesLifecycle>[1]["openRoleDraft"]
+    >(async () => undefined);
     const sendDesktopSurfaceRequest = vi.fn(async () => ({ rooms: [] }));
     const lifecycle = installDesktopSurfacesLifecycle(window, {
       getClient: () =>
         ({
           sendDesktopSurfaceRequest,
-          startRoleThread,
           subscribeGroupsChanged: () => () => {},
           listHarnessPlugins: async () => ({ plugins: [] }),
         }) as unknown as ReturnType<
@@ -400,6 +403,7 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       getLocale: () => "zh-CN",
       getWorkspaceRoots: () => ["/repo/a"],
       openThread,
+      openRoleDraft,
       onBeforeOpen,
     });
 
@@ -466,11 +470,46 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
     );
     expect(Number(modalHost?.style.zIndex)).toBeGreaterThan(60);
 
-    // Starting a Role thread calls client.startRoleThread, closes the surface, and opens the new Thread.
-    await lifecycle.startRoleThread("reviewer");
-    expect(startRoleThread).toHaveBeenCalledWith({ roleSlug: "reviewer", cwd: "/repo/a" });
-    expect(openThread).toHaveBeenCalledWith("thread-role-99", expect.any(AbortSignal));
+    const reviewer = {
+      slug: "reviewer",
+      name: "Reviewer",
+      harnessId: "codex",
+      avatar: "builtin:reviewer-otter",
+      accentColor: "sage",
+      instructions: "Review this change.",
+      description: "",
+      updatedAt: "2026-12-10T00:00:00.000Z",
+    } as const satisfies Parameters<typeof lifecycle.openRoleDraft>[0];
+    await capturedAdapter!.openRoleDraft(reviewer);
+    expect(openRoleDraft).toHaveBeenCalledWith(reviewer, expect.any(AbortSignal));
+    expect(openThread).not.toHaveBeenCalled();
     expect(lifecycle.activeKind).toBeNull();
+
+    const externalRole = { ...reviewer, harnessId: "antigravity" };
+    await lifecycle.openRoleDraft(externalRole);
+    expect(openRoleDraft).toHaveBeenLastCalledWith(externalRole, expect.any(AbortSignal));
+    expect(openThread).not.toHaveBeenCalled();
+    expect(lifecycle.activeKind).toBeNull();
+    const finishing = Promise.withResolvers<void>();
+    openRoleDraft.mockImplementationOnce(async (_role, signal) => {
+      await finishing.promise;
+      signal.throwIfAborted();
+    });
+    const canceled = expect(lifecycle.openRoleDraft(reviewer)).rejects.toMatchObject({
+      name: "AbortError",
+    });
+    const latest = lifecycle.openRoleDraft(externalRole);
+    expect(openRoleDraft).toHaveBeenLastCalledWith(
+      reviewer,
+      expect.objectContaining({ aborted: true }),
+    );
+    finishing.resolve();
+    await canceled;
+    await latest;
+    expect(openRoleDraft).toHaveBeenLastCalledWith(
+      externalRole,
+      expect.objectContaining({ aborted: false }),
+    );
 
     // Jumping to a native member thread shows the return banner, and clicking it reopens the room.
     capturedAdapter!.onOpenGroup?.("room-9");
@@ -553,6 +592,7 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       getLocale: () => "en-US",
       getWorkspaceRoots: () => [],
       openThread: vi.fn(async () => undefined),
+      openRoleDraft: async () => {},
     });
 
     const received: Array<{ roomId?: string }> = [];
@@ -651,6 +691,7 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       getLocale: () => "en-US",
       getWorkspaceRoots: () => [],
       openThread: async () => {},
+      openRoleDraft: async () => {},
     });
     try {
       lifecycle.syncLocalHostClient();
@@ -768,6 +809,7 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       getLocale: () => "zh-CN",
       getWorkspaceRoots: () => [],
       openThread: async () => {},
+      openRoleDraft: async () => {},
     });
 
     try {

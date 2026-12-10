@@ -10,6 +10,7 @@
 import {
   harnessModelRefKey,
   sameHarnessModelRef,
+  type AgentRole,
   type HostThreadId,
 } from "@codexhost/shared-contracts";
 import {
@@ -115,7 +116,7 @@ interface DesktopSurfacesAdapter {
   subscribeHarnessCatalog(listener: DesktopHarnessCatalogListener): () => void;
   getWorkspaceRoots(): readonly string[];
   openNativeThread(threadId: string, returnTarget?: DesktopGroupReturnTarget): Promise<void>;
-  startRoleThread(roleSlug: string): Promise<void>;
+  openRoleDraft(role: AgentRole): Promise<void>;
   onOpenGroup?(roomId: string): void;
   onOpenGroupModal?(): void;
   onRolesUpdated?(): void;
@@ -159,6 +160,7 @@ export interface DesktopSurfacesLifecycleOptions {
   getLocale(): RendererSettingsLocale;
   getWorkspaceRoots(): readonly string[];
   openThread(threadId: HostThreadId, signal: AbortSignal): Promise<void>;
+  openRoleDraft(role: AgentRole, signal: AbortSignal): Promise<void>;
   onBeforeOpen?(): void;
   onRolesUpdated?(): void;
 }
@@ -166,7 +168,7 @@ export interface DesktopSurfacesLifecycleOptions {
 export interface DesktopSurfacesLifecycleControl {
   readonly activeKind: DesktopSurfaceKind | null;
   open(kind: DesktopSurfaceKind, roomId?: string): boolean;
-  startRoleThread(roleSlug: string): Promise<void>;
+  openRoleDraft(role: AgentRole): Promise<void>;
   close(): void;
   setLocale(locale: RendererSettingsLocale): void;
   refresh(): boolean;
@@ -416,7 +418,7 @@ export function installDesktopSurfacesLifecycle(
         return null;
       },
       open: () => false,
-      startRoleThread: async () => undefined,
+      openRoleDraft: async () => undefined,
       close: () => {},
       setLocale: () => {},
       refresh: () => false,
@@ -435,6 +437,7 @@ export function installDesktopSurfacesLifecycle(
   let returnBannerEl: HTMLElement | null = null;
   let returnTarget: DesktopGroupReturnTarget | null = null;
   let openThreadController: AbortController | null = null;
+  let roleOpeningSettled: Promise<void> | undefined;
   let observedResizeTargets: HTMLElement[] = [];
   let mainResizeObserver: ResizeObserver | null = null;
   let disposed = false;
@@ -1081,32 +1084,30 @@ export function installDesktopSurfacesLifecycle(
     }
   };
 
-  const resolveDefaultCwd = async (): Promise<string | undefined> => {
-    const roots = options.getWorkspaceRoots();
-    const firstRoot = roots.find((r) => typeof r === "string" && r.trim().length > 0)?.trim();
-    if (firstRoot) return firstRoot;
-    try {
-      const threads = await listThreads();
-      const firstCwd = threads.find((t) => t.cwd.trim().length > 0)?.cwd.trim();
-      if (firstCwd) return firstCwd;
-    } catch {
-      // Fall back to Host default cwd.
-    }
-    return undefined;
-  };
-
-  const startRoleThread = async (roleSlug: string): Promise<void> => {
-    const client = options.getClient();
-    if (!client?.startRoleThread) {
-      throw new Error("Role Thread creation is unavailable on the local Host");
-    }
-    const cwd = await resolveDefaultCwd();
-    const { threadId } = await client.startRoleThread({ roleSlug, cwd });
-    close();
-    removeReturnBanner();
+  const openRoleDraft = async (role: AgentRole): Promise<void> => {
     openThreadController?.abort();
     openThreadController = new AbortController();
-    await options.openThread(threadId, openThreadController.signal);
+    const { signal } = openThreadController;
+    const previous = roleOpeningSettled;
+    const opening = (async () => {
+      // A superseding selection waits for the canceled draft switch to release its state.
+      if (previous) await previous;
+      signal.throwIfAborted();
+      await options.openRoleDraft(role, signal);
+      signal.throwIfAborted();
+      close();
+      removeReturnBanner();
+    })();
+    const settled = opening.then(
+      () => undefined,
+      () => undefined,
+    );
+    roleOpeningSettled = settled;
+    try {
+      await opening;
+    } finally {
+      if (roleOpeningSettled === settled) roleOpeningSettled = undefined;
+    }
   };
 
   // Single stable adapter object shared by the embedded sidebar `群聊` list and Main pane surfaces
@@ -1241,7 +1242,7 @@ export function installDesktopSurfacesLifecycle(
       openThreadController = new AbortController();
       await options.openThread(threadId as HostThreadId, openThreadController.signal);
     },
-    startRoleThread,
+    openRoleDraft,
     onOpenGroup(roomId) {
       open("groups", roomId);
     },
@@ -1362,7 +1363,7 @@ export function installDesktopSurfacesLifecycle(
       return activeKind;
     },
     open,
-    startRoleThread,
+    openRoleDraft,
     close,
     setLocale(nextLocale: RendererSettingsLocale): void {
       if (nextLocale === locale) return;

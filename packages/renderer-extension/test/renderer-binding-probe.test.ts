@@ -1757,6 +1757,7 @@ describe("Renderer Composer DOM behavior", () => {
 
   it("persists explicit configuration selections only for a new-Thread draft", () => {
     expect(shouldPersistNewThreadConfigurationSelection("draft")).toBe(true);
+    expect(shouldPersistNewThreadConfigurationSelection("draft", true)).toBe(false);
     expect(shouldPersistNewThreadConfigurationSelection("locked")).toBe(false);
   });
 

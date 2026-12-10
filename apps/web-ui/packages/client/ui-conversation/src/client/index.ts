@@ -28,7 +28,7 @@ export type {
   NodeReference,
   RenderEntry,
 } from "./contract/groups.ts";
-export { ConversationController } from "./service.ts";
+export { ConversationController, STAGED_UPLOAD_REFRESH_MS } from "./service.ts";
 export type { IConversation, SplitWorkspacePaneSummary, SplitWorkspaceSummary } from "./service.ts";
 export type {
   ConversationContextReader,

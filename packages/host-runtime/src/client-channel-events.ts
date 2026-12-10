@@ -92,11 +92,12 @@ export class ClientChannelEvents {
       ...(cwd ? { cwd } : {}),
     });
   }
-  harnessInspectionChanged(harnessId: string): void {
+  harnessInspectionChanged(harnessId: string, directoryChanged?: boolean): void {
     this.publish({
       type: "harness-inspection-changed",
       cursor: { epoch: this.epoch, sequence: ++this.sequence },
       harnessId,
+      ...(directoryChanged === undefined ? {} : { directoryChanged }),
     });
   }
   harnessAccountsChanged(harnessId?: HarnessId): void {

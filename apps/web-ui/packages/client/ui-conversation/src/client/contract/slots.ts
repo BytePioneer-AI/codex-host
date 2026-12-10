@@ -110,6 +110,8 @@ export type DraftFileUpload =
       readonly file: FileAttachmentRef;
       /** Stored path from the upload response. Not part of the receipt identity. */
       readonly nativePath?: string;
+      /** Client wall-clock timestamp (ms) when this staged receipt became ready. */
+      readonly stagedAt?: number;
     }
   | { readonly status: "error"; readonly message: string; readonly transport: boolean };
 

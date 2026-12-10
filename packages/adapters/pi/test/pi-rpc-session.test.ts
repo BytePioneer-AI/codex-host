@@ -58,6 +58,7 @@ type Scenario =
   | "interaction-cancel"
   | "malformed-interaction"
   | "malformed-catalog"
+  | "per-model-thinking"
   | "malformed-thinking"
   | "unsupported-thinking"
   | "stats-full"
@@ -458,16 +459,41 @@ class FakePiRpcProcess extends EventEmitter {
         models:
           this.#scenario === "malformed-catalog"
             ? [{ id: "missing-provider", reasoning: true }]
-            : [
-                {
-                  provider: "synthetic-provider",
-                  id: "synthetic-model",
-                  baseUrl: "https://private.invalid",
-                  apiKey: "secret",
-                  reasoning: true,
-                },
-                { provider: "other/provider", id: "family/model", reasoning: false },
-              ],
+            : this.#scenario === "per-model-thinking"
+              ? [
+                  {
+                    provider: "synthetic-provider",
+                    id: "synthetic-model",
+                    baseUrl: "https://private.invalid",
+                    apiKey: "secret",
+                    reasoning: true,
+                    thinkingLevelMap: {
+                      off: "none",
+                      minimal: null,
+                      low: "low",
+                      medium: null,
+                      high: "high",
+                      xhigh: "xhigh",
+                      max: null,
+                    },
+                  },
+                  {
+                    provider: "other/provider",
+                    id: "family/model",
+                    reasoning: false,
+                    thinkingLevelMap: { low: "low", high: "high" },
+                  },
+                ]
+              : [
+                  {
+                    provider: "synthetic-provider",
+                    id: "synthetic-model",
+                    baseUrl: "https://private.invalid",
+                    apiKey: "secret",
+                    reasoning: true,
+                  },
+                  { provider: "other/provider", id: "family/model", reasoning: false },
+                ],
       });
       return;
     }
@@ -3264,6 +3290,22 @@ describe("Pi RPC Turn aggregation", () => {
       modelId: "family/model",
       modelReasoning: true,
     });
+    await rpc.close();
+  });
+
+  it("normalizes per-Model thinkingLevelMap from get_available_models without leaking raw maps", async () => {
+    const rpc = session("per-model-thinking");
+    await rpc.start();
+
+    await expect(rpc.getAvailableModels()).resolves.toEqual([
+      {
+        provider: "synthetic-provider",
+        id: "synthetic-model",
+        reasoning: true,
+        supportedThinkingOptionIds: ["off", "low", "high", "xhigh"],
+      },
+      { provider: "other/provider", id: "family/model", reasoning: false },
+    ]);
     await rpc.close();
   });
 

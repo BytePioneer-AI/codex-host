@@ -41,7 +41,11 @@ import {
   parsePiStateContextUsage,
   type PiUsageObservation,
 } from "./pi-usage.js";
-import type { PiNativeModel, PiNativeModelRef } from "./pi-model-catalog.js";
+import {
+  resolvePiThinkingOptionIdsFromMap,
+  type PiNativeModel,
+  type PiNativeModelRef,
+} from "./pi-model-catalog.js";
 import { verifyPiSessionCwd } from "./pi-session-file.js";
 import { isWindowsUncDirectory, piUncNodeInvocation } from "./pi-unc-launch.js";
 import { PiContentStream, PiContentStreamConflictError } from "./pi-content-stream.js";
@@ -429,10 +433,14 @@ function parseAvailableModels(response: Record<string, unknown>): PiNativeModel[
         "Pi RPC catalog contains a Model without reasoning capability",
       );
     }
+    const supportedThinkingOptionIds = model.reasoning
+      ? resolvePiThinkingOptionIdsFromMap(model.thinkingLevelMap)
+      : undefined;
     return {
       ...parsed,
       reasoning: model.reasoning,
       ...(typeof model.api === "string" ? { api: model.api } : {}),
+      ...(supportedThinkingOptionIds !== undefined ? { supportedThinkingOptionIds } : {}),
     };
   });
 }

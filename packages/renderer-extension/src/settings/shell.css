@@ -692,6 +692,10 @@
   background: var(--settings-surface);
 }
 
+.settings-connection-row[data-connection-disabled="true"] .settings-connection-row__identity {
+  opacity: 0.65;
+}
+
 .settings-connection-row__identity,
 .settings-connection-inspector__identity {
   display: inline-flex;
@@ -1099,7 +1103,7 @@
 @container settings-connections (max-width: 520px) {
   .settings-connection-table-header,
   .settings-connection-row {
-    grid-template-columns: minmax(96px, 1fr) auto auto;
+    grid-template-columns: minmax(0, 1fr) auto auto;
     gap: 6px;
   }
 

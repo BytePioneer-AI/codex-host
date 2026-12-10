@@ -21,7 +21,9 @@ export interface WebSettingsPages {
     options: {
       locale: string;
       colorScheme: "light" | "dark";
-      subscribeInspectionChanged?: (listener: (harnessId?: string) => void) => () => void;
+      subscribeInspectionChanged?: (
+        listener: (harnessId?: string, directoryChanged?: boolean) => void,
+      ) => () => void;
       installationCache?: CliInstallationCache;
     },
   ): () => void;

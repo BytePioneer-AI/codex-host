@@ -114,7 +114,9 @@ export function mountRendererSettingsTrigger(
   button.style.cursor = available ? "pointer" : "not-allowed";
   button.style.opacity = available ? "1" : "0.5";
   button.style.outlineOffset = "2px";
-  button.append(createRendererSettingsBrandGlyph(22));
+  const glyph = createRendererSettingsBrandGlyph(22, ownerDocument);
+  const glyphRing = glyph.querySelector("path");
+  button.append(glyph);
 
   const updateBadge = ownerDocument.createElement("span");
   updateBadge.setAttribute("aria-hidden", "true");
@@ -209,6 +211,15 @@ export function mountRendererSettingsTrigger(
     setMountMode(mode) {
       root.setAttribute("data-codexhost-mount-surface", mode);
       tooltip.setPlacement(tooltipPlacementForMode(mode));
+      const isFooter = mode === "sidebar-footer";
+      const glyphSize = isFooter ? "28" : mode === "sidebar-header" ? "20" : "22";
+      glyph.setAttribute("width", glyphSize);
+      glyph.setAttribute("height", glyphSize);
+      glyphRing?.setAttribute("stroke-width", isFooter ? "2.6" : "3.2");
+      updateBadge.style.top = isFooter ? "4px" : "5px";
+      updateBadge.style.right = isFooter ? "4px" : "5px";
+      updateBadge.style.width = isFooter ? "7px" : "8px";
+      updateBadge.style.height = isFooter ? "7px" : "8px";
     },
     dispose() {
       tooltip.dispose();

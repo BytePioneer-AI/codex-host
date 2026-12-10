@@ -3061,6 +3061,55 @@ describe("ACP interaction round trips", () => {
     );
   });
 
+  it.each([
+    { delivered: false, outcome: "failed" },
+    { delivered: true, outcome: "succeeded" },
+  ])(
+    "stops a prompt whose pending ask_question form never arrives (delivered: $delivered)",
+    async ({ delivered, outcome }) => {
+      const { adapter, transports } = fixture({ questionDeliveryTimeoutMs: 20 });
+      const { session, outputs } = await sessionOf(
+        await adapter.open({ kind: "create", cwd: process.cwd() }),
+      );
+      const transport = await start(session, transports);
+      const args = { questions: [{ question: "Which color?", options: ["red", "blue"] }] };
+      transport.handler?.onEvent({
+        type: "tool.call",
+        toolCallId: "question-tool",
+        name: "ask_question",
+        args,
+        rawInput: args,
+        status: "in_progress",
+      });
+      transport.handler?.onEvent({
+        type: "tool.update",
+        toolCallId: "question-tool",
+        rawInput: args,
+        status: "pending",
+      });
+      if (delivered)
+        void required(transport.handler).onElicitation({
+          mode: "form",
+          sessionId: required(transport.sessionId),
+          toolCallId: "question-tool",
+          message: "The agent has a question.",
+          requestedSchema: { type: "object", properties: {} },
+        });
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(transport.cancel).toHaveBeenCalledTimes(delivered ? 0 : 1);
+      transport.result.resolve({ stopReason: delivered ? "end_turn" : "cancelled" });
+      await completed(outputs);
+      const terminal = events(outputs).find((event) => event.type === "turn.completed");
+      expect(terminal).toMatchObject({ outcome: { status: outcome } });
+      if (!delivered)
+        expect(terminal).toMatchObject({
+          outcome: {
+            error: { code: "nativeFailure", message: expect.stringContaining("Which color?") },
+          },
+        });
+    },
+  );
+
   it("cancels a permission callback that arrives after its Turn completes", async () => {
     const { adapter, transports } = fixture();
     const { session, outputs } = await sessionOf(

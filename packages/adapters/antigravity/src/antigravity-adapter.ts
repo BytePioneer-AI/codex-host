@@ -130,6 +130,11 @@ import {
   type AntigravityQuotaSnapshot,
 } from "./quota.js";
 import { readNativeDbFingerprint } from "./native-db-fingerprint.js";
+import {
+  ANTIGRAVITY_QUESTION_DELIVERY_TIMEOUT_MS,
+  AntigravityQuestionDeliveryWatch,
+  questionDeliveryError,
+} from "./question-delivery.js";
 import { rollbackAntigravityLastTurn } from "./rollback.js";
 import { AntigravitySessionImport } from "./session-import.js";
 import * as skillDiscovery from "./skill-discovery.js";
@@ -171,6 +176,7 @@ export interface AntigravityAdapterOptions {
   detachedToolCallIdleTtlMs?: number;
   turnCleanupWaitMs?: number;
   emptyModelCatalogRetryDelayMs?: number;
+  questionDeliveryTimeoutMs?: number;
   createTransport?: (options: AntigravityAcpTransportOptions) => AntigravityAcpTransportLike;
 }
 function findModelConfigOption(
@@ -380,6 +386,8 @@ interface ActiveTurn {
   compactionLastSyncAtMs?: number | undefined;
   readonly emittedCompactions: Set<number>;
   tracker?: AntigravityToolTracker;
+  questionDelivery?: AntigravityQuestionDeliveryWatch;
+  questionDeliveryError?: HarnessError;
   detachedToolCallIds: Map<string, DetachedToolCallActivity>;
   replyBoundaries?: AntigravityReplyBoundaries;
   readonly replyItems: HostAgentMessageItem[];
@@ -1665,6 +1673,13 @@ export class AntigravitySession implements HarnessSession {
         turn.promptPhase = "returned";
         recordPromptWindow();
       };
+      const questionDeliveryTimeoutMs =
+        this.#options.adapter.questionDeliveryTimeoutMs ?? ANTIGRAVITY_QUESTION_DELIVERY_TIMEOUT_MS;
+      turn.questionDelivery = new AntigravityQuestionDeliveryWatch(
+        questionDeliveryTimeoutMs,
+        (toolCallId) =>
+          void this.#questionNotDelivered(turn, toolCallId, questionDeliveryTimeoutMs),
+      );
       const initialPrompt = transport.prompt(parts, {
         onResponse: responded,
         onEvent: (event) => {
@@ -1687,6 +1702,7 @@ export class AntigravitySession implements HarnessSession {
             turn.hasToolCalls = true;
             turn.firstOutputAtMs ??= Date.now();
             this.#handleToolEvent(turn, event);
+            if (turn.promptPhase === "submitted") turn.questionDelivery?.observe(event);
           } else {
             if (!this.#isCurrent(turn) || turn.cancelled) return;
             this.#sessionEvent(event);
@@ -1801,6 +1817,12 @@ export class AntigravitySession implements HarnessSession {
       this.#usage?.endTurn();
       await this.#promptWindowWrites;
     }
+    if (turn.questionDeliveryError && !turn.cancelled)
+      outcome = {
+        status: "failed",
+        error: turn.questionDeliveryError,
+        ...(outcome.checkpoint && { checkpoint: outcome.checkpoint }),
+      };
     if (turn.cancelled && outcome.status === "succeeded")
       outcome = { ...outcome, status: "cancelled" };
     if (this.#isCurrent(turn)) {
@@ -2027,6 +2049,7 @@ export class AntigravitySession implements HarnessSession {
   }
   #finish(turn: ActiveTurn, outcome: TurnOutcome, nativeTurnRef?: NativeTurnRef): void {
     if (!this.#isCurrent(turn)) return;
+    turn.questionDelivery?.stop();
     if (turn.compactionTimer) {
       clearTimeout(turn.compactionTimer);
       turn.compactionTimer = undefined;
@@ -2166,6 +2189,7 @@ export class AntigravitySession implements HarnessSession {
     )
       return Promise.resolve({ action: "cancel" });
     if (toolCallId !== undefined) {
+      turn.questionDelivery?.delivered(toolCallId);
       const detached = turn.detachedToolCallIds.get(toolCallId);
       if (detached) detached.lastUpdatedAtMs = Date.now();
     }
@@ -2202,6 +2226,33 @@ export class AntigravitySession implements HarnessSession {
       });
       this.#channel.emit({ kind: "interaction", interaction: projected.interaction });
     });
+  }
+  /** Stops a prompt that agy left blocked on an ask_question form it never sent. */
+  async #questionNotDelivered(
+    turn: ActiveTurn,
+    toolCallId: string,
+    timeoutMs: number,
+  ): Promise<void> {
+    if (
+      !this.#isCurrent(turn) ||
+      turn.cancelled ||
+      turn.promptPhase !== "submitted" ||
+      turn.questionDeliveryError
+    )
+      return;
+    turn.questionDeliveryError = questionDeliveryError(
+      turn.tracker?.rawToolInput(toolCallId),
+      timeoutMs,
+    );
+    try {
+      await this.#transport?.cancel();
+    } catch (error) {
+      this.handleTransportFault(
+        new AntigravityTransportError("unavailable", "Native cancellation could not be confirmed", {
+          cause: error,
+        }),
+      );
+    }
   }
   #sessionQuestion(request: CreateElicitationRequest): Promise<CreateElicitationResponse> {
     const toolCallId =

@@ -40,6 +40,7 @@ The Adapter declares `clientCapabilities.elicitation: { form: {} }` during ACP i
 
 - Single-choice (`oneOf` / `enum`), multi-select (`type: "array"`), free-text (`<key>_other`), and text/password fields are projected into `HostQuestionInteraction` (honoring `required` when listed and keeping unlisted fields optional) and bound to the active `ask_question` `toolExecution` item when present.
 - User answers map back to `{ action: "accept", content }`; Turn cancellation or explicit dismissal maps to `{ action: "cancel" }`.
+- `agy` marks the `ask_question` tool `pending` and sends `elicitation/create` immediately afterwards. `agy 1.5.27` stops at `pending` and never sends the form, with or without the elicitation capability, so `session/prompt` blocks indefinitely. If a foreground prompt's `ask_question` stays `pending` for 15 seconds without a form, the Adapter sends native `session/cancel` and fails the Turn with `nativeFailure`. The error message includes the question text so the user can answer in chat. An `ask_question` that has already received its form, or that belongs to a prompt that has already returned, is not affected.
 
 ## Validation
 

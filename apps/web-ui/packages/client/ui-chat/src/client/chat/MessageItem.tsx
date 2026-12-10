@@ -407,6 +407,7 @@ function UserStyleBubble({
               >
                 <div
                   ref={collapse.contentRef}
+                  data-chat-search-text
                   className={
                     collapse.collapsed
                       ? `${css.bubbleContent} ${css.bubbleContentCollapsed}`

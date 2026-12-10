@@ -1,0 +1,105 @@
+.slot {
+  position: sticky;
+  top: 8px;
+  height: 0;
+  z-index: 8;
+  pointer-events: none;
+  align-self: stretch;
+}
+
+.panel {
+  position: absolute;
+  right: 16px;
+  pointer-events: auto;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 16px;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-base);
+  box-shadow: 0 6px 24px rgb(0 0 0 / 10%);
+}
+
+.panel {
+  width: min(360px, calc(100vw - 64px));
+  overflow: hidden;
+}
+
+.query,
+.results {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+}
+
+.query {
+  border-bottom: 1px solid var(--dsw-alias-border-l2);
+}
+
+.query input {
+  width: 0;
+  flex: 1;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 14px;
+}
+
+.query svg,
+.results svg {
+  width: 16px;
+  height: 16px;
+}
+
+.slot button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+  font-size: 20px;
+}
+
+.slot button:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.slot button:focus-visible {
+  outline: 2px solid var(--dsw-alias-link);
+  outline-offset: 1px;
+}
+
+.slot button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.results {
+  gap: 4px;
+  padding-block: 4px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.results span {
+  flex: 1;
+  text-align: right;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+:global(::highlight(codexhost-chat-search)) {
+  background-color: #ffe082;
+  color: #242015;
+}
+
+:global(::highlight(codexhost-chat-search-active)) {
+  background-color: #ff9e45;
+  color: #24180e;
+}

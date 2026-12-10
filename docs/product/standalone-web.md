@@ -2,6 +2,12 @@
 
 Web 与 Codex Desktop 在同一仓库开发，浏览器通过 `packages/web-server` 的独立 Node 服务访问。默认 `codexhost` 会话来源按需启动或连接独立的本地 CH 后台，复用 CH 的 Thread 目录、创建、读取和操作；Web 网关不直接读写 Mapping Store、不为外部 Threads 启动第二份 Adapter，也不登记 Desktop 进程所有权。主列表同时展示本机原生 Codex Threads 和共享外部 Harness Threads，不按原生会话的 Model Provider 排除会话。原生 Codex 保留原始 Thread ID，通过共享 Host 使用 Desktop 相同的官方 app-server；外部 Harness 继续由共享后台的外部 Thread 运行时执行。Web 与 PWA 共用响应式界面；桌面端另有基于 Tauri v2 的独立原生桌面壳（`apps/desktop-shell/src-tauri`，与官方 Codex Desktop 共用同一本机 Host 与 Web 服务，并按规范化数据目录单实例运行），Android 提供免应用商店的轻量原生 APK 壳（`apps/android-shell/`），iOS 继续使用 Safari「添加到主屏幕」独立窗口。
 
+### 聊天内搜索
+
+CodexHost 窗口与 Web 聊天页可通过 `⌘F` / `Ctrl+F` 搜索当前聊天的用户消息与助手回复。搜索不区分大小写，按字面匹配；工具输出和思考过程不计入结果。搜索栏显示当前结果及总数，支持上下按钮、`Enter` / `Shift+Enter` 和 `⌘G` / `Ctrl+G` 切换，`Escape` 关闭并返回原先的焦点。
+
+搜索通过现有历史分页加载当前聊天的早期消息。历史读取期间显示搜索进度；读取未完成时明确标记历史不完整，可重试，不将局部计数当作最终总数。跳转会展开命中的折叠用户消息、回复及代码块，并滚动过程组等内部区域使匹配文本可见；关闭搜索清除高亮。主聊天与侧栏子会话同时显示时，快捷键作用于焦点所在的聊天；焦点位于聊天以外时使用主聊天。
+
 ### 本机原生 Codex 会话
 
 原生 Codex 自动化的有效 heartbeat 回执在聊天中显示可读正文：优先保留回执外的说明，否则显示 `message` 内容。协议包装在流式接收时暂缓展示，完成后统一解析；原始 Thread 记录保持不变。此规则仅用于原生 Codex 的最终回复，不影响其他 Harness、用户消息、代码示例或格式不完整的已结束回复，也不改变系统通知和调度器的决策。

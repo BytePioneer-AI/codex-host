@@ -66,6 +66,7 @@ const EXPLICIT_EXTERNAL_THREAD_METHODS = new Set([
   "thread/resume",
   "thread/revert",
   "thread/rollback",
+  "thread/searchOccurrences",
   "thread/section/move",
   "thread/turns/list",
   "thread/unarchive",
@@ -180,6 +181,15 @@ export interface DesktopThreadRoutingHost {
     request: JsonRpcRequest,
     cold: Extract<ExternalThreadColdRead, { kind: "cold" }>,
     params: JsonObject,
+  ): Promise<void>;
+  searchExternalThreadOccurrences(
+    request: JsonRpcRequest,
+    thread: ExternalThread,
+    historyFresh: boolean,
+  ): Promise<void>;
+  searchColdExternalThreadOccurrences(
+    request: JsonRpcRequest,
+    cold: Extract<ExternalThreadColdRead, { kind: "cold" }>,
   ): Promise<void>;
   startExternalTurn(request: JsonRpcRequest, thread: ExternalThread): Promise<void>;
   steerExternalTurn(request: JsonRpcRequest, thread: ExternalThread): Promise<void>;
@@ -606,6 +616,54 @@ export class DesktopThreadRouting {
           resolution.thread,
           params,
           resolution.historyFresh,
+        );
+        return true;
+      }
+    }
+    if (request.method === "thread/searchOccurrences") {
+      const params = routingParams(request);
+      if (typeof params.threadId === "string") {
+        const cold = await this.#host.readColdExternalThread(params.threadId);
+        if (await this.#host.writeResolutionError(request, cold)) {
+          return true;
+        }
+        if (cold.kind === "cold") {
+          this.#host.dispatchReply(
+            request,
+            () => this.#host.searchColdExternalThreadOccurrences(request, cold),
+            params.threadId,
+          );
+          return true;
+        }
+        if (cold.kind === "loaded") {
+          this.#host.dispatchReply(
+            request,
+            () => this.#host.searchExternalThreadOccurrences(request, cold.thread, false),
+            params.threadId,
+          );
+          return true;
+        }
+        if (cold.kind === "official") {
+          return false;
+        }
+      }
+      const resolution =
+        typeof params.threadId === "string"
+          ? await this.#host.resolveExternalThread(params.threadId)
+          : ({ kind: "official" } as const);
+      if (await this.#host.writeResolutionError(request, resolution)) {
+        return true;
+      }
+      if (resolution.kind === "external") {
+        this.#host.dispatchReply(
+          request,
+          () =>
+            this.#host.searchExternalThreadOccurrences(
+              request,
+              resolution.thread,
+              resolution.historyFresh,
+            ),
+          resolution.thread.id,
         );
         return true;
       }

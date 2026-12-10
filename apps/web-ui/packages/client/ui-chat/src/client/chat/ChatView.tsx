@@ -56,6 +56,7 @@ import { ChatMarkdown } from "./ChatMarkdown.tsx";
 import { HandoffDivider } from "./HandoffDivider.tsx";
 import { HandoffModal } from "./HandoffModal.tsx";
 import { useNearViewport } from "./near-viewport.ts";
+import { ChatSearch } from "./ChatSearch.tsx";
 import css from "./ChatView.module.css";
 
 declare module "@deepseek-ai/dsh-session-projection/types" {
@@ -559,6 +560,7 @@ export function ChatView({
     viewRequest?.view === "chat"
       ? parseAnnotatedNodeKey(annotationToReveal?.anchor?.answerKey)
       : undefined;
+  const [searchRevealNodeKey, setSearchRevealNodeKey] = useState<string | undefined>();
   const [revealRetry, setRevealRetry] = useState(0);
   const revealRetryRef = useRef<{ request: typeof viewRequest; attempts: number }>({
     request: null,
@@ -596,7 +598,27 @@ export function ChatView({
   ]);
 
   return (
-    <div className={css.frame}>
+    <div className={css.frame} data-chat-search-owner>
+      <ChatSearch
+        key={sessionId}
+        sessionId={sessionId}
+        column={scroll.columnRef}
+        useChat={useChat}
+        hasMore={hasMore}
+        loadingOlder={loadingOlder}
+        historyReady={openState === "open"}
+        loadThrough={loadThrough}
+        reveal={(match) => setSearchRevealNodeKey(match?.nodeKey)}
+        land={(match) => {
+          scroll.navigateToTurn({
+            turn: match.turn,
+            prompt: "",
+            response: "",
+            anchor: { kind: "loaded", key: match.nodeKey },
+          });
+        }}
+        t={t}
+      />
       {scroll.initialized && (
         <TurnNavigator
           items={railItems}
@@ -671,7 +693,7 @@ export function ChatView({
                 entries={visibleEntries}
                 pendingInputs={pendingInputs}
                 lastInputTurn={lastInputTurn}
-                revealNodeKey={revealNodeKey}
+                revealNodeKey={searchRevealNodeKey ?? revealNodeKey}
                 nodeStore={nodeStore}
                 useChatGroup={useChatGroup}
                 useChatNode={useChatNode}

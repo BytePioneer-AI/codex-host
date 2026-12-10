@@ -106,7 +106,7 @@ export {
   selectedText,
 } from "./response-selection.ts";
 export type { ResponseAnnotationAnchor } from "./response-selection.ts";
-export { projectUserText, type UserTextReferences } from "./user-text.tsx";
+export { projectUserText, projectUserPlainText, type UserTextReferences } from "./user-text.tsx";
 
 /* ==================== Settings Form ==================== */
 
@@ -186,7 +186,7 @@ export type {
   MarkdownPathImages,
   MarkdownResponseAnnotations,
 } from "./markdown/MarkdownText.tsx";
-export { extractMarkdownPlainText } from "./markdown/plain-text.ts";
+export { extractMarkdownPlainText, extractMarkdownSearchText } from "./markdown/plain-text.ts";
 export type { MarkdownPlainTextMode, MarkdownPlainTextOptions } from "./markdown/plain-text.ts";
 
 /* ==================== Brand, Avatars & Icons ==================== */

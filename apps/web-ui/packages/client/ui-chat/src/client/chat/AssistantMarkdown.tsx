@@ -156,17 +156,18 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
     switch (block.kind) {
       case "text":
         rendered.push(
-          <MarkdownText
-            key={i}
-            text={block.text}
-            streaming={streaming}
-            breaks
-            labels={labels}
-            fileMentions={mentions}
-            fileCitations={fileCitations}
-            pathImages={pathImages}
-            responseAnnotations={responseAnnotations}
-          />,
+          <div key={i} data-chat-search-text>
+            <MarkdownText
+              text={block.text}
+              streaming={streaming}
+              breaks
+              labels={labels}
+              fileMentions={mentions}
+              fileCitations={fileCitations}
+              pathImages={pathImages}
+              responseAnnotations={responseAnnotations}
+            />
+          </div>,
         );
         break;
       case "reasoning":

@@ -975,7 +975,13 @@ function MarkdownImage({
     resolved === undefined
       ? imageSource(destination, pathImages)
       : { src: resolved, cacheBustable: true };
-  if (source === undefined) return <span className={css.imageAlt}>{alt}</span>;
+  if (source === undefined) {
+    return (
+      <span className={css.imageAlt} data-chat-search-ignore>
+        {alt}
+      </span>
+    );
+  }
   return (
     <LoadedMarkdownImage
       key={source.src}
@@ -1033,7 +1039,7 @@ function LoadedMarkdownImage({
   }, [effectiveSrc]);
   if (status === "failed")
     return (
-      <span className={css.imageAlt}>
+      <span className={css.imageAlt} data-chat-search-ignore>
         {preview === undefined ? "" : `${preview.labels.failed} · `}
         {alt || destination}
       </span>
@@ -1171,7 +1177,11 @@ function renderFootnoteReference(
   context.footnoteCounts.set(id, (seen ?? 0) + 1);
   // The in-page anchor fails the protocol allowlist, so only the numbered
   // superscript renders (matching the replaced pipeline's unwrapped link).
-  return <sup key={key}>{String(context.footnoteOrder.indexOf(id) + 1)}</sup>;
+  return (
+    <sup key={key} data-chat-search-ignore>
+      {String(context.footnoteOrder.indexOf(id) + 1)}
+    </sup>
+  );
 }
 
 /**
@@ -1199,7 +1209,7 @@ export function renderFootnoteSection(context: MarkdownRenderContext): ReactNode
       "paragraph" in entry ? (
         <p key={`p-${index}`}>
           {entry.paragraph}
-          {entry === tail && <> {backrefs}</>}
+          {entry === tail && <span data-chat-search-ignore> {backrefs}</span>}
         </p>
       ) : (
         entry.element
@@ -1207,7 +1217,13 @@ export function renderFootnoteSection(context: MarkdownRenderContext): ReactNode
     );
     // Without a trailing paragraph the back-references join the block list
     // itself (and pick up the wrap newlines), as in the replaced pipeline.
-    if (tail === undefined || !("paragraph" in tail)) body.push(...backrefs);
+    if (tail === undefined || !("paragraph" in tail)) {
+      body.push(
+        <span key="backrefs" data-chat-search-ignore>
+          {backrefs}
+        </span>,
+      );
+    }
     items.push(
       <li key={id} id={`user-content-fn-${normalizeUri(id.toLowerCase())}`}>
         {wrapBlockChildren(body, true)}
@@ -1217,7 +1233,7 @@ export function renderFootnoteSection(context: MarkdownRenderContext): ReactNode
   if (items.length === 0) return null;
   return (
     <section key="footnotes" data-footnotes className="footnotes">
-      <h2 id="footnote-label" className="sr-only">
+      <h2 id="footnote-label" className="sr-only" data-chat-search-ignore>
         {context.labels.footnotes}
       </h2>
       <ol>{items}</ol>

@@ -279,6 +279,10 @@ import {
   listExternalItems,
   listExternalTurns,
 } from "./external-thread-history.js";
+import {
+  ExternalThreadSearchRequestError,
+  searchExternalThreadOccurrences,
+} from "./external-thread-search.js";
 import { executeExternalThreadRollback } from "./external-thread-rollback.js";
 import {
   createExternalThreadRecordInput,
@@ -2199,6 +2203,10 @@ export class AppServerHost {
         this.#listExternalHistory(request, thread, params, historyFresh),
       listColdExternalHistory: (request, cold, params) =>
         this.#listColdExternalHistory(request, cold, params),
+      searchExternalThreadOccurrences: (request, thread, historyFresh) =>
+        this.#searchExternalThreadOccurrences(request, thread, historyFresh),
+      searchColdExternalThreadOccurrences: (request, cold) =>
+        this.#searchColdExternalThreadOccurrences(request, cold),
       startExternalTurn: (request, thread) => this.#startExternalTurn(request, thread),
       steerExternalTurn: (request, thread) => this.#steerExternalTurn(request, thread),
       interruptExternalTurn: (request, thread, requestedTurnId) =>
@@ -9366,6 +9374,57 @@ export class AppServerHost {
           error instanceof ExternalHistoryRequestError
             ? error.message
             : "External Thread history projection failed",
+        ),
+      );
+    }
+  }
+
+  async #searchColdExternalThreadOccurrences(
+    request: JsonRpcRequest,
+    cold: Extract<ExternalThreadColdRead, { kind: "cold" }>,
+  ): Promise<void> {
+    await this.#writeExternalThreadSearchResult(
+      request,
+      cold.record.hostThreadId,
+      ownTurns(cold.record, cold.turns),
+    );
+  }
+
+  async #searchExternalThreadOccurrences(
+    request: JsonRpcRequest,
+    thread: ExternalThread,
+    historyFresh: boolean,
+  ): Promise<void> {
+    if (!thread.running && !thread.admittingTurnId && !historyFresh) {
+      const refreshed = await this.#refreshExternalThread(thread);
+      if (refreshed) {
+        await this.#writer.json(rpcError(request, refreshed.code, refreshed.message));
+        return;
+      }
+    }
+    await this.#writeExternalThreadSearchResult(
+      request,
+      thread.id,
+      this.#externalHistoryTurns(thread),
+    );
+  }
+
+  async #writeExternalThreadSearchResult(
+    request: JsonRpcRequest,
+    threadId: string,
+    turns: readonly JsonObject[],
+  ): Promise<void> {
+    try {
+      const result = searchExternalThreadOccurrences(threadId, turns, requestObject(request));
+      await this.#writer.json(rpcEnvelope(request, { result }));
+    } catch (error: unknown) {
+      await this.#writer.json(
+        rpcError(
+          request,
+          error instanceof ExternalThreadSearchRequestError ? -32602 : -32076,
+          error instanceof ExternalThreadSearchRequestError
+            ? error.message
+            : "External Thread search failed",
         ),
       );
     }

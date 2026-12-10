@@ -33,6 +33,8 @@ import { RemoteRelay } from "../src/remote-relay/state.ts";
 import {
   completeClientHandshake,
   createClientHello,
+  createResumeHello,
+  MUX_ACK,
   MUX_HTTP_REQ_BODY,
   MUX_HTTP_REQ_END,
   MUX_HTTP_REQ_HEAD,
@@ -48,10 +50,19 @@ import {
   MUX_WS_OPEN,
   MUX_WS_OPEN_OK,
   MUX_WS_TEXT,
+  PACKET_RESUME_OK,
+  PACKET_RESUME_REJECT,
+  parseAndVerifyResumeOk,
+  parseResumeReject,
   type MuxFrame,
   type RelayV2Cipher,
 } from "../src/remote-relay-v2/crypto.ts";
-import { buildRelayV2RegisterSignBytes } from "../src/remote-relay-v2/client.ts";
+import {
+  buildRelayV2RegisterSignBytes,
+  buildRelayV2StandbySignBytes,
+  connectRelayV2,
+} from "../src/remote-relay-v2/client.ts";
+import { RelayV2MuxSession } from "../../../services/relay-v2/web-shell/mux.js";
 import { buildRelayV2WsUrl, parseRelayV2SetupLink } from "../src/remote-relay-v2/links.ts";
 import { DataDir } from "../src/store.ts";
 import { EventHub, RpcRegistry } from "../src/transport.ts";
@@ -69,12 +80,47 @@ function rawToBuffer(data: RawData): Buffer {
  */
 async function startMockRelayV2(
   t: TestContext,
-  options: { accessKey?: string; basePath?: string; heartbeatIntervalMs?: number } = {},
+  options: {
+    accessKey?: string;
+    basePath?: string;
+    heartbeatIntervalMs?: number;
+    standbyPool?: boolean;
+  } = {},
 ) {
   const basePath = (options.basePath ?? "").replace(/\/+$/u, "");
-  const hosts = new Map<string, WebSocket>();
+  const hosts = new Map<string, { ws: WebSocket; pubKey: ReturnType<typeof createPublicKey> }>();
+  const standbyPools = new Map<string, WebSocket[]>();
   const pendingPairs = new Map<string, { hostId: string; clientWs: WebSocket }>();
   const registrations: Array<{ hostId: string; appVersion: string; accessKey?: string }> = [];
+  let standbyPairCount = 0;
+  let incomingCount = 0;
+
+  const forwardPair = (clientWs: WebSocket, hostWs: WebSocket, notifyHostPaired: boolean) => {
+    const forward = (src: WebSocket, dst: WebSocket) => {
+      src.on("message", (data, isBinary) => {
+        if (dst.readyState !== WebSocket.OPEN) return;
+        if (!isBinary) {
+          src.close(4400, "binary only");
+          dst.close(4400, "binary only");
+          return;
+        }
+        dst.send(rawToBuffer(data), { binary: true });
+      });
+      src.once("close", (code, reason) => {
+        if (dst.readyState === WebSocket.OPEN || dst.readyState === WebSocket.CONNECTING) {
+          const safeCode = code >= 1000 && code !== 1005 && code !== 1006 ? code : 1000;
+          dst.close(safeCode, reason.toString("utf8"));
+        }
+      });
+    };
+    forward(clientWs, hostWs);
+    forward(hostWs, clientWs);
+    if (notifyHostPaired) {
+      hostWs.send(JSON.stringify({ type: "paired" }));
+    }
+    clientWs.send(JSON.stringify({ type: "paired" }));
+  };
+
   const server = createServer((req, res) => {
     const path = (req.url ?? "/").split("?")[0];
     if (path === `${basePath}/healthz`) {
@@ -86,7 +132,7 @@ async function startMockRelayV2(
         JSON.stringify({
           protocol: 2,
           version: "0.1.0",
-          features: ["e2ee", "drain"],
+          features: options.standbyPool ? ["e2ee", "drain", "standby-pool"] : ["e2ee", "drain"],
           accessKeyRequired: Boolean(options.accessKey),
           cdnBaseUrl: "",
           regions: [],
@@ -138,11 +184,11 @@ async function startMockRelayV2(
             return;
           }
           const prev = hosts.get(hostId);
-          if (prev && prev !== ws) {
-            prev.close(4409, "replaced");
+          if (prev && prev.ws !== ws) {
+            prev.ws.close(4409, "replaced");
           }
           registeredHostId = hostId;
-          hosts.set(hostId, ws);
+          hosts.set(hostId, { ws, pubKey });
           registrations.push({
             hostId,
             appVersion: String(msg.appVersion ?? ""),
@@ -153,14 +199,65 @@ async function startMockRelayV2(
               type: "registered",
               hostId,
               heartbeatIntervalMs: options.heartbeatIntervalMs ?? 25_000,
+              ...(options.standbyPool ? { standbyPoolSize: 2 } : {}),
             }),
           );
         });
         ws.once("close", () => {
-          if (registeredHostId && hosts.get(registeredHostId) === ws) {
+          if (registeredHostId && hosts.get(registeredHostId)?.ws === ws) {
             hosts.delete(registeredHostId);
+            const pool = standbyPools.get(registeredHostId);
+            standbyPools.delete(registeredHostId);
+            for (const sb of pool ?? []) sb.close(1001, "host_offline");
           }
         });
+      });
+      return;
+    }
+
+    const standbyPrefix = `${basePath}/v2/standby/`;
+    if (options.standbyPool && pathname.startsWith(standbyPrefix)) {
+      const hostId = decodeURIComponent(pathname.slice(standbyPrefix.length));
+      wss.handleUpgrade(req, socket, head, (standbyWs) => {
+        const hostEntry = hosts.get(hostId);
+        if (!hostEntry || hostEntry.ws.readyState !== WebSocket.OPEN) {
+          standbyWs.close(4404, "offline");
+          return;
+        }
+        const nonce = randomBytes(32).toString("base64url");
+        standbyWs.send(JSON.stringify({ type: "challenge", nonce }));
+        const onAuth = (data: RawData, isBinary: boolean) => {
+          if (isBinary) {
+            standbyWs.close(4400, "expected text");
+            return;
+          }
+          standbyWs.off("message", onAuth);
+          const msg = JSON.parse(rawToBuffer(data).toString("utf8")) as Record<string, unknown>;
+          const sig = Buffer.from(String(msg.signature ?? ""), "base64url");
+          const ok =
+            msg.type === "standby" &&
+            msg.hostId === hostId &&
+            verify(null, buildRelayV2StandbySignBytes(hostId, nonce), hostEntry.pubKey, sig);
+          if (!ok) {
+            standbyWs.close(4401, "invalid standby sig");
+            return;
+          }
+          const pool = standbyPools.get(hostId) ?? [];
+          if (pool.length >= 2) {
+            standbyWs.close(4429, "standby_pool_full");
+            return;
+          }
+          standbyWs.send(JSON.stringify({ type: "standby_ready" }));
+          pool.push(standbyWs);
+          standbyPools.set(hostId, pool);
+          standbyWs.once("close", () => {
+            const list = standbyPools.get(hostId);
+            if (!list) return;
+            const idx = list.indexOf(standbyWs);
+            if (idx >= 0) list.splice(idx, 1);
+          });
+        };
+        standbyWs.on("message", onAuth);
       });
       return;
     }
@@ -169,15 +266,27 @@ async function startMockRelayV2(
     if (pathname.startsWith(connectPrefix)) {
       const hostId = decodeURIComponent(pathname.slice(connectPrefix.length));
       wss.handleUpgrade(req, socket, head, (clientWs) => {
-        const hostWs = hosts.get(hostId);
-        if (!hostWs || hostWs.readyState !== WebSocket.OPEN) {
+        const hostEntry = hosts.get(hostId);
+        if (!hostEntry || hostEntry.ws.readyState !== WebSocket.OPEN) {
           clientWs.close(4404, "offline");
           return;
         }
+        const pool = standbyPools.get(hostId);
+        while (pool && pool.length > 0) {
+          const standbyWs = pool.shift()!;
+          if (standbyWs.readyState !== WebSocket.OPEN) continue;
+          standbyPairCount += 1;
+          hostEntry.ws.send(
+            JSON.stringify({ type: "replenish_standby", available: pool.length, target: 2 }),
+          );
+          forwardPair(clientWs, standbyWs, true);
+          return;
+        }
+        incomingCount += 1;
         const pairToken = randomBytes(24).toString("base64url");
         pendingPairs.set(pairToken, { hostId, clientWs });
         clientWs.once("close", () => pendingPairs.delete(pairToken));
-        hostWs.send(JSON.stringify({ type: "incoming", pairToken }));
+        hostEntry.ws.send(JSON.stringify({ type: "incoming", pairToken }));
       });
       return;
     }
@@ -200,26 +309,7 @@ async function startMockRelayV2(
           acceptWs.close(1001, "client gone");
           return;
         }
-        const forward = (src: WebSocket, dst: WebSocket) => {
-          src.on("message", (data, isBinary) => {
-            if (dst.readyState !== WebSocket.OPEN) return;
-            if (!isBinary) {
-              src.close(4400, "binary only");
-              dst.close(4400, "binary only");
-              return;
-            }
-            dst.send(rawToBuffer(data), { binary: true });
-          });
-          src.once("close", (code, reason) => {
-            if (dst.readyState === WebSocket.OPEN || dst.readyState === WebSocket.CONNECTING) {
-              const safeCode = code >= 1000 && code !== 1005 && code !== 1006 ? code : 1000;
-              dst.close(safeCode, reason.toString("utf8"));
-            }
-          });
-        };
-        forward(clientWs, acceptWs);
-        forward(acceptWs, clientWs);
-        clientWs.send(JSON.stringify({ type: "paired" }));
+        forwardPair(clientWs, acceptWs, false);
       });
       return;
     }
@@ -242,10 +332,13 @@ async function startMockRelayV2(
     baseUrl,
     hosts,
     registrations,
+    getStandbyPairCount: () => standbyPairCount,
+    getIncomingCount: () => incomingCount,
+    standbyCount: (hostId: string) => (standbyPools.get(hostId) ?? []).length,
     drainAll(retryAfterMs = 150) {
-      for (const ws of hosts.values()) {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: "drain", retryAfterMs }));
+      for (const entry of hosts.values()) {
+        if (entry.ws.readyState === WebSocket.OPEN) {
+          entry.ws.send(JSON.stringify({ type: "drain", retryAfterMs }));
         }
       }
     },
@@ -260,6 +353,8 @@ async function openDirectE2eeClient(options: {
 }): Promise<{
   ws: WebSocket;
   cipher: RelayV2Cipher;
+  resumeKey: Buffer;
+  tunnelSessionId: string | undefined;
   appVersion: string;
   sendMux(frame: MuxFrame): void;
   nextMux(timeoutMs?: number): Promise<MuxFrame>;
@@ -270,7 +365,7 @@ async function openDirectE2eeClient(options: {
   });
   const hello = createClientHello({ hostId: options.hostId, psk: options.psk });
 
-  const { cipher, meta } = await new Promise<ReturnType<typeof completeClientHandshake>>(
+  const { cipher, meta, resumeKey } = await new Promise<ReturnType<typeof completeClientHandshake>>(
     (resolve, reject) => {
       let paired = false;
       const cleanup = () => {
@@ -331,6 +426,8 @@ async function openDirectE2eeClient(options: {
   return {
     ws,
     cipher,
+    resumeKey,
+    tunnelSessionId: meta.tunnelSessionId,
     appVersion: meta.appVersion,
     sendMux(frame) {
       ws.send(cipher.encryptMuxFrame(frame), { binary: true });
@@ -842,4 +939,484 @@ it("defaults self-hosted Relay v2 web entry to the self-hosted relay URL instead
     }),
     "http://127.0.0.1:18443",
   );
+});
+
+it("maintains standby accept pool, reuses loopback keep-alive sockets, and resumes 60s E2EE sessions with zero dropped inner WS streams", async (t) => {
+  const relayServer = await startMockRelayV2(t, { standbyPool: true });
+  const data = createTempData(t, "relay-v2-continuity-");
+  const id = relayIdentity(data);
+  const psk = "ch_continuity_psk_0123456789abcdef";
+
+  const seenSockets = new Set<unknown>();
+  const backendSockets: WebSocket[] = [];
+  let backendWsCloseCount = 0;
+
+  const backend = createServer((req, res) => {
+    seenSockets.add(req.socket);
+    res
+      .writeHead(200, { "content-type": "application/json", connection: "keep-alive" })
+      .end(JSON.stringify({ ok: true, url: req.url }));
+  });
+  const backendWss = new WebSocketServer({ noServer: true, perMessageDeflate: false });
+  backend.on("upgrade", (req, socket, head) => {
+    backendWss.handleUpgrade(req, socket, head, (ws) => {
+      backendSockets.push(ws);
+      ws.on("message", (payload) => {
+        ws.send(`echo:${rawToBuffer(payload).toString("utf8")}`);
+      });
+      ws.once("close", () => {
+        backendWsCloseCount += 1;
+      });
+    });
+  });
+
+  backend.listen(0, "127.0.0.1");
+  await once(backend, "listening");
+  const backendPort = (backend.address() as { port: number }).port;
+  t.after(() => {
+    for (const c of backendWss.clients) c.terminate();
+    backendWss.close();
+    backend.close();
+  });
+
+  let isRegistered = false;
+  const hostClient = connectRelayV2({
+    relayUrl: relayServer.baseUrl,
+    identity: id,
+    appVersion: "1.5.0-continuity",
+    localPort: () => backendPort,
+    getPskCandidates: () => [psk],
+    connecting: () => {},
+    registered: () => {
+      isRegistered = true;
+    },
+    stopped: () => {},
+    resumeGraceMs: 60_000,
+  });
+  t.after(() => hostClient.close());
+
+  await until(() => isRegistered && relayServer.standbyCount(id.id) === 2);
+  assert.equal(relayServer.standbyCount(id.id), 2);
+
+  // 1) Initial client pairs instantly via pre-warmed standby socket (0 incoming dials) & pool refills to 2.
+  const pairStart = performance.now();
+  const client = await openDirectE2eeClient({
+    relayUrl: relayServer.baseUrl,
+    hostId: id.id,
+    psk,
+  });
+  const initialPairMs = performance.now() - pairStart;
+  assert.equal(relayServer.getStandbyPairCount(), 1);
+  assert.equal(relayServer.getIncomingCount(), 0);
+  assert.ok(client.tunnelSessionId && client.tunnelSessionId.length >= 20);
+  await until(() => relayServer.standbyCount(id.id) === 2);
+
+  // 2) Loopback keep-alive: 5 sequential tunneled HTTP requests reuse the same local TCP socket.
+  for (let i = 1; i <= 5; i += 1) {
+    client.sendMux({
+      type: MUX_HTTP_REQ_HEAD,
+      streamId: i,
+      head: { method: "GET", path: `/api/ping-${String(i)}`, headers: {}, hasBody: false },
+    });
+    assert.equal((await client.nextMux()).type, MUX_HTTP_RES_HEAD);
+    assert.equal((await client.nextMux()).type, MUX_HTTP_RES_BODY);
+    assert.equal((await client.nextMux()).type, MUX_HTTP_RES_END);
+  }
+  assert.equal(seenSockets.size, 1, "expected http.Agent({ keepAlive: true }) to reuse 1 socket");
+
+  // 3) Open an inner /api/remote.mux WebSocket stream over the E2EE tunnel.
+  client.sendMux({
+    type: MUX_WS_OPEN,
+    streamId: 50,
+    open: { path: "/api/remote.mux", protocols: [] },
+  });
+  assert.equal((await client.nextMux()).type, MUX_WS_OPEN_OK);
+  client.sendMux({ type: MUX_WS_TEXT, streamId: 50, text: "msg-before-drop" });
+  const beforeReply = await client.nextMux();
+  assert.equal(beforeReply.type, MUX_WS_TEXT);
+  assert.equal(beforeReply.text, "echo:msg-before-drop");
+  assert.equal(backendSockets.length, 1);
+
+  // Record client's last received sequence, then abruptly terminate the outer WebSocket!
+  const lastRecvSeqBeforeDrop = client.cipher.expectedRecvSequence - 1n;
+  client.ws.terminate();
+  await new Promise((r) => setTimeout(r, 40));
+
+  // Inner local WebSocket MUST remain open during the 60s grace window!
+  assert.equal(backendWsCloseCount, 0);
+  assert.equal(backendSockets[0]!.readyState, WebSocket.OPEN);
+
+  // Push two messages from the local backend WHILE the outer WebSocket is completely dropped.
+  backendSockets[0]!.send("missed-while-detached-1");
+  backendSockets[0]!.send("missed-while-detached-2");
+  await new Promise((r) => setTimeout(r, 30));
+
+  // 4) Reconnect on a fresh outer WS (paired via standby pool!) and send 0x04 ResumeHello.
+  const resumeStart = performance.now();
+  const resumedWs = new WebSocket(buildRelayV2WsUrl(relayServer.baseUrl, `/v2/connect/${id.id}`), {
+    perMessageDeflate: false,
+  });
+  t.after(() => resumedWs.terminate());
+
+  const resumeHello = createResumeHello({
+    resumeKey: client.resumeKey,
+    tunnelSessionId: client.tunnelSessionId,
+    lastRecvSeq: lastRecvSeqBeforeDrop,
+  });
+
+  const replayedFrames: MuxFrame[] = [];
+  const resumeOk = await new Promise<{ hostLastRecvSeq: bigint }>((resolve, reject) => {
+    let paired = false;
+    let gotResumeOk = false;
+    const onMessage = (data: RawData, isBinary: boolean) => {
+      if (!paired) {
+        const msg = JSON.parse(rawToBuffer(data).toString("utf8")) as { type?: string };
+        if (msg.type === "paired") {
+          paired = true;
+          resumedWs.send(resumeHello.frame, { binary: true });
+        }
+        return;
+      }
+      if (!isBinary) return;
+      const buf = rawToBuffer(data);
+      if (!gotResumeOk) {
+        if (buf[0] !== PACKET_RESUME_OK) {
+          reject(new Error(`expected 0x05 ResumeOk, got 0x${buf[0]?.toString(16)}`));
+          return;
+        }
+        try {
+          const verified = parseAndVerifyResumeOk({
+            frame: buf,
+            resumeKey: client.resumeKey,
+            tunnelSessionId: client.tunnelSessionId!,
+            clientLastRecvSeq: lastRecvSeqBeforeDrop,
+            clientNonce: resumeHello.clientNonce,
+          });
+          gotResumeOk = true;
+          resolve(verified);
+        } catch (err) {
+          reject(err);
+        }
+        return;
+      }
+      const decoded = client.cipher.decryptMuxFrame(buf);
+      if (decoded.type !== MUX_ACK) {
+        replayedFrames.push(decoded);
+      }
+    };
+    resumedWs.on("message", onMessage);
+    resumedWs.once("error", reject);
+  });
+  const resumeElapsedMs = performance.now() - resumeStart;
+
+  assert.equal(relayServer.getStandbyPairCount(), 2);
+  assert.equal(relayServer.getIncomingCount(), 0);
+  assert.ok(resumeOk.hostLastRecvSeq > 0n);
+
+  // Wait for both replayed server-pushed frames to arrive on the resumed socket.
+  await until(() => replayedFrames.length >= 2);
+  assert.equal(replayedFrames[0]!.type, MUX_WS_TEXT);
+  assert.equal(replayedFrames[0]!.text, "missed-while-detached-1");
+  assert.equal(replayedFrames[1]!.type, MUX_WS_TEXT);
+  assert.equal(replayedFrames[1]!.text, "missed-while-detached-2");
+
+  // Continue sending on the EXACT SAME inner WebSocket stream (streamId 50)!
+  resumedWs.send(
+    client.cipher.encryptMuxFrame({ type: MUX_WS_TEXT, streamId: 50, text: "msg-after-resume" }),
+    { binary: true },
+  );
+  await until(() => replayedFrames.length >= 3);
+  assert.equal(replayedFrames[2]!.type, MUX_WS_TEXT);
+  assert.equal(replayedFrames[2]!.text, "echo:msg-after-resume");
+  assert.equal(backendWsCloseCount, 0, "inner local WS stream must survive resume with 0 drops");
+
+  // Clean teardown closes standby sockets cleanly.
+  hostClient.close();
+  await until(() => relayServer.standbyCount(id.id) === 0);
+  assert.ok(initialPairMs < 2000 && resumeElapsedMs < 2000);
+});
+
+it("returns 0x06 ResumeReject on invalid HMAC, ring overflow, and expired grace with transparent fallback to ClientHello", async (t) => {
+  const relayServer = await startMockRelayV2(t, { standbyPool: true });
+  const data = createTempData(t, "relay-v2-reject-");
+  const id = relayIdentity(data);
+  const psk = "ch_reject_test_psk_0123456789abcdef";
+
+  const backendSockets: WebSocket[] = [];
+  let backendClosed = 0;
+  const backend = createServer((_req, res) => {
+    res.writeHead(200, { "content-type": "text/plain" }).end("fresh-ok");
+  });
+  const backendWss = new WebSocketServer({ noServer: true, perMessageDeflate: false });
+  backend.on("upgrade", (req, socket, head) => {
+    backendWss.handleUpgrade(req, socket, head, (ws) => {
+      backendSockets.push(ws);
+      ws.once("close", () => {
+        backendClosed += 1;
+      });
+    });
+  });
+  backend.listen(0, "127.0.0.1");
+  await once(backend, "listening");
+  const backendPort = (backend.address() as { port: number }).port;
+  t.after(() => {
+    for (const c of backendWss.clients) c.terminate();
+    backendWss.close();
+    backend.close();
+  });
+
+  let registered = false;
+  const hostClient = connectRelayV2({
+    relayUrl: relayServer.baseUrl,
+    identity: id,
+    appVersion: "1.5.0-reject",
+    localPort: () => backendPort,
+    getPskCandidates: () => [psk],
+    connecting: () => {},
+    registered: () => {
+      registered = true;
+    },
+    stopped: () => {},
+    resumeGraceMs: 120,
+    replayRingMaxBytes: 512,
+  });
+  t.after(() => hostClient.close());
+  await until(() => registered && relayServer.standbyCount(id.id) === 2);
+
+  async function attemptResumeThenFallback(resumeFrame: Buffer): Promise<{
+    rejectReason: string;
+    fallbackAppVersion: string;
+    fallbackTunnelSessionId: string | undefined;
+  }> {
+    const ws = new WebSocket(buildRelayV2WsUrl(relayServer.baseUrl, `/v2/connect/${id.id}`), {
+      perMessageDeflate: false,
+    });
+    t.after(() => ws.terminate());
+    const freshHello = createClientHello({ hostId: id.id, psk });
+
+    return await new Promise((resolve, reject) => {
+      let stage: "pair" | "resume" | "fallback" = "pair";
+      let rejectReason = "";
+      ws.on("message", (raw, isBinary) => {
+        if (stage === "pair") {
+          const msg = JSON.parse(rawToBuffer(raw).toString("utf8")) as { type?: string };
+          if (msg.type === "paired") {
+            stage = "resume";
+            ws.send(resumeFrame, { binary: true });
+          }
+          return;
+        }
+        if (!isBinary) return;
+        const buf = rawToBuffer(raw);
+        if (stage === "resume") {
+          if (buf[0] !== PACKET_RESUME_REJECT) {
+            reject(new Error(`expected 0x06 ResumeReject, got 0x${buf[0]?.toString(16)}`));
+            return;
+          }
+          rejectReason = parseResumeReject(buf).reason;
+          stage = "fallback";
+          ws.send(freshHello.frame, { binary: true });
+          return;
+        }
+        try {
+          const res = completeClientHandshake({
+            serverHelloFrame: buf,
+            hostId: id.id,
+            psk,
+            ecdh: freshHello.ecdh,
+            clientPub: freshHello.clientPub,
+            clientNonce: freshHello.clientNonce,
+          });
+          resolve({
+            rejectReason,
+            fallbackAppVersion: res.meta.appVersion,
+            fallbackTunnelSessionId: res.meta.tunnelSessionId,
+          });
+        } catch (err) {
+          reject(err);
+        }
+      });
+      ws.once("error", reject);
+    });
+  }
+
+  // Case 1: Invalid HMAC -> ResumeReject("auth") + clean fallback to ClientHello, without killing original bridge.
+  const c1 = await openDirectE2eeClient({ relayUrl: relayServer.baseUrl, hostId: id.id, psk });
+  t.after(() => c1.close());
+  c1.sendMux({ type: MUX_WS_OPEN, streamId: 1, open: { path: "/api/remote.mux", protocols: [] } });
+  assert.equal((await c1.nextMux()).type, MUX_WS_OPEN_OK);
+  const badHmacResume = createResumeHello({
+    resumeKey: randomBytes(32), // wrong HMAC key!
+    tunnelSessionId: c1.tunnelSessionId!,
+    lastRecvSeq: 1n,
+  });
+  const authReject = await attemptResumeThenFallback(badHmacResume.frame);
+  assert.equal(authReject.rejectReason, "auth");
+  assert.equal(authReject.fallbackAppVersion, "1.5.0-reject");
+  assert.equal(backendClosed, 0, "invalid HMAC must not disrupt the genuine existing session");
+
+  // Case 2: Replay ring overflow -> ResumeReject("overflow") + clean fallback to ClientHello.
+  const c1LastRecv = c1.cipher.expectedRecvSequence - 1n;
+  c1.ws.terminate();
+  await new Promise((r) => setTimeout(r, 20));
+  // Push 4 x 256-byte frames (> 512-byte ring limit) while detached.
+  for (let i = 0; i < 4; i += 1) {
+    backendSockets[0]!.send("x".repeat(256));
+  }
+  await new Promise((r) => setTimeout(r, 20));
+  const overflowResume = createResumeHello({
+    resumeKey: c1.resumeKey,
+    tunnelSessionId: c1.tunnelSessionId!,
+    lastRecvSeq: c1LastRecv,
+  });
+  const overflowReject = await attemptResumeThenFallback(overflowResume.frame);
+  assert.equal(overflowReject.rejectReason, "overflow");
+  assert.equal(overflowReject.fallbackAppVersion, "1.5.0-reject");
+
+  // Case 3: Expired grace window (> 120 ms) -> bridge evicted, ResumeReject("unknown") + fallback to ClientHello.
+  const c2 = await openDirectE2eeClient({ relayUrl: relayServer.baseUrl, hostId: id.id, psk });
+  t.after(() => c2.close());
+  c2.sendMux({ type: MUX_WS_OPEN, streamId: 2, open: { path: "/api/remote.mux", protocols: [] } });
+  assert.equal((await c2.nextMux()).type, MUX_WS_OPEN_OK);
+  const c2LastRecv = c2.cipher.expectedRecvSequence - 1n;
+  c2.ws.terminate();
+  // Wait beyond the 120ms configured grace window.
+  await new Promise((r) => setTimeout(r, 180));
+  const expiredResume = createResumeHello({
+    resumeKey: c2.resumeKey,
+    tunnelSessionId: c2.tunnelSessionId!,
+    lastRecvSeq: c2LastRecv,
+  });
+  const expiredReject = await attemptResumeThenFallback(expiredResume.frame);
+  assert.equal(expiredReject.rejectReason, "unknown");
+  assert.equal(expiredReject.fallbackAppVersion, "1.5.0-reject");
+  assert.notEqual(expiredReject.fallbackTunnelSessionId, c2.tunnelSessionId);
+});
+
+it("runs real WebShell RelayV2MuxSession end-to-end against Node connectRelayV2 across standby pairing, drop-resume, and probeLiveness", async (t) => {
+  const relayServer = await startMockRelayV2(t, { standbyPool: true });
+  const data = createTempData(t, "relay-v2-e2e-webshell-");
+  const id = relayIdentity(data);
+  const psk = "ch_webshell_e2e_psk_0123456789abcdef";
+
+  const backendSockets: WebSocket[] = [];
+  let backendWsClosed = 0;
+  const backend = createServer((req, res) => {
+    res
+      .writeHead(200, { "content-type": "application/json" })
+      .end(JSON.stringify({ ok: true, path: req.url }));
+  });
+  const backendWss = new WebSocketServer({ noServer: true, perMessageDeflate: false });
+  backend.on("upgrade", (req, socket, head) => {
+    backendWss.handleUpgrade(req, socket, head, (ws) => {
+      backendSockets.push(ws);
+      ws.on("message", (payload) => {
+        ws.send(`ws-echo:${rawToBuffer(payload).toString("utf8")}`);
+      });
+      ws.once("close", () => {
+        backendWsClosed += 1;
+      });
+    });
+  });
+  backend.listen(0, "127.0.0.1");
+  await once(backend, "listening");
+  const backendPort = (backend.address() as { port: number }).port;
+  t.after(() => {
+    for (const c of backendWss.clients) c.terminate();
+    backendWss.close();
+    backend.close();
+  });
+
+  let hostReady = false;
+  const hostClient = connectRelayV2({
+    relayUrl: relayServer.baseUrl,
+    identity: id,
+    appVersion: "1.5.0-e2e",
+    localPort: () => backendPort,
+    getPskCandidates: () => [psk],
+    connecting: () => {},
+    registered: () => {
+      hostReady = true;
+    },
+    stopped: () => {},
+    resumeGraceMs: 60_000,
+  });
+  t.after(() => hostClient.close());
+  await until(() => hostReady && relayServer.standbyCount(id.id) === 2);
+
+  // Use Node's native browser-compatible WebSocket wrapped lightly so the test can drop sockets.
+  const openedSockets: Array<InstanceType<typeof globalThis.WebSocket>> = [];
+  class TrackedBrowserWs extends globalThis.WebSocket {
+    constructor(url: string) {
+      super(url);
+      openedSockets.push(this);
+    }
+  }
+
+  const readyEvents: Array<{ resumed?: boolean }> = [];
+  const muxSession = new RelayV2MuxSession({
+    relayUrl: relayServer.baseUrl,
+    hostId: id.id,
+    key: psk,
+    WebSocketImpl: TrackedBrowserWs,
+    onStateChange: (ev: { state: string; resumed?: boolean }) => {
+      if (ev.state === "ready") readyEvents.push({ resumed: ev.resumed });
+    },
+  });
+  t.after(() => muxSession.close());
+
+  const initialStart = performance.now();
+  muxSession.start();
+  const meta = await muxSession.waitUntilReady(5_000);
+  const initialConnectMs = performance.now() - initialStart;
+  assert.equal(meta.appVersion, "1.5.0-e2e");
+  assert.equal(readyEvents[0]?.resumed, false);
+  assert.equal(relayServer.getStandbyPairCount(), 1);
+  assert.equal(relayServer.getIncomingCount(), 0);
+  await until(() => relayServer.standbyCount(id.id) === 2);
+
+  // Open an inner /api/remote.mux WebSocket via the real browser RelayV2MuxSession.
+  const received: string[] = [];
+  let clientWsClosed = 0;
+  let innerWs!: ReturnType<typeof muxSession.openWebSocket>;
+  await new Promise<void>((resolve) => {
+    innerWs = muxSession.openWebSocket({
+      path: "/api/remote.mux",
+      protocols: [],
+      onOpen: () => resolve(),
+      onMessage: (data: string) => received.push(data),
+      onClose: () => {
+        clientWsClosed += 1;
+      },
+    });
+  });
+  await innerWs.sendText("hello-1");
+  await until(() => received.length === 1);
+  assert.equal(received[0], "ws-echo:hello-1");
+
+  // Active foreground liveness probe against real Node host bridge (PGAK -> POAK).
+  assert.equal(await muxSession.probeLiveness({ timeoutMs: 500 }), true);
+
+  // Drop the browser's outer WebSocket abruptly; backend pushes a message during disconnect.
+  const dropStart = performance.now();
+  openedSockets[0]!.close(1000, "simulated network switch");
+  await new Promise((r) => setTimeout(r, 15));
+  backendSockets[0]!.send("backend-push-while-reconnecting");
+  void innerWs.sendText("hello-during-reconnect");
+
+  // Wait for 0ms reconnect -> standby pair -> ResumeHello -> ResumeOk + full bidirectional replay.
+  await until(() => readyEvents.length >= 2 && received.length >= 3);
+  const resumeLatencyMs = performance.now() - dropStart;
+
+  assert.equal(readyEvents[1]?.resumed, true);
+  assert.equal(relayServer.getStandbyPairCount(), 2);
+  assert.equal(relayServer.getIncomingCount(), 0);
+  assert.equal(clientWsClosed, 0, "browser inner WS must not close across ResumeOk");
+  assert.equal(backendWsClosed, 0, "host local WS must not close across ResumeOk");
+  assert.deepEqual(received, [
+    "ws-echo:hello-1",
+    "backend-push-while-reconnecting",
+    "ws-echo:hello-during-reconnect",
+  ]);
+  assert.ok(initialConnectMs < 2000 && resumeLatencyMs < 2000);
 });

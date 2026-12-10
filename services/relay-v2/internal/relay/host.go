@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"net"
@@ -14,9 +15,11 @@ import (
 
 type hostSession struct {
 	hostID     string
+	publicKey  ed25519.PublicKey
 	appVersion string
 	region     string
 	conn       *wsConn
+	standby    []*standbySlot
 	done       chan struct{}
 	closeDone  sync.Once
 }
@@ -99,6 +102,7 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 
 	session := &hostSession{
 		hostID:     reg.HostID,
+		publicKey:  ed25519.PublicKey(append([]byte(nil), pubKey...)),
 		appVersion: reg.AppVersion,
 		region:     reg.Region,
 		conn:       conn,
@@ -106,6 +110,7 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var replaced *hostSession
+	var replacedStandby []*standbySlot
 	s.mu.Lock()
 	if s.draining {
 		s.mu.Unlock()
@@ -115,18 +120,26 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 	}
 	if prev, exists := s.hosts[reg.HostID]; exists {
 		replaced = prev
+		replacedStandby = prev.standby
+		prev.standby = nil
 	}
 	s.hosts[reg.HostID] = session
 	s.mu.Unlock()
 
 	if replaced != nil {
 		replaced.conn.CloseWithCode(CloseReplaced, "replaced")
+		for _, slot := range replacedStandby {
+			slot.conn.CloseWithCode(CloseReplaced, "replaced")
+		}
 	}
 
 	defer func() {
 		session.markDone()
 		var orphaned []*pendingPair
+		var orphanedStandby []*standbySlot
 		s.mu.Lock()
+		orphanedStandby = session.standby
+		session.standby = nil
 		if s.hosts[session.hostID] == session {
 			delete(s.hosts, session.hostID)
 			for token, p := range s.pendingPairs {
@@ -140,12 +153,16 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 		for _, p := range orphaned {
 			p.cancelOffline()
 		}
+		for _, slot := range orphanedStandby {
+			slot.conn.CloseWithCode(websocket.CloseGoingAway, "host_offline")
+		}
 	}()
 
 	if err := conn.WriteJSON(RegisteredMessage{
 		Type:                "registered",
 		HostID:              session.hostID,
 		HeartbeatIntervalMs: s.cfg.HeartbeatInterval.Milliseconds(),
+		StandbyPoolSize:     s.cfg.MaxStandbyPerHost,
 	}); err != nil {
 		return
 	}

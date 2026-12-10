@@ -25,6 +25,7 @@ type Config struct {
 	TLSSelfSigned     bool
 	MaxConns          int
 	MaxClientsPerHost int
+	MaxStandbyPerHost int
 
 	// Timing parameters; zero values default to protocol specifications.
 	RegisterTimeout   time.Duration
@@ -42,6 +43,7 @@ func DefaultConfig() Config {
 		DataDir:           "./data",
 		MaxConns:          DefaultMaxConns,
 		MaxClientsPerHost: DefaultMaxClientsHost,
+		MaxStandbyPerHost: DefaultMaxStandbyPerHost,
 		RegisterTimeout:   10 * time.Second,
 		HeartbeatInterval: 25 * time.Second,
 		PairTimeout:       10 * time.Second,
@@ -61,6 +63,9 @@ func (c *Config) normalize() {
 	}
 	if c.MaxClientsPerHost <= 0 {
 		c.MaxClientsPerHost = def.MaxClientsPerHost
+	}
+	if c.MaxStandbyPerHost <= 0 {
+		c.MaxStandbyPerHost = def.MaxStandbyPerHost
 	}
 	if c.RegisterTimeout <= 0 {
 		c.RegisterTimeout = def.RegisterTimeout

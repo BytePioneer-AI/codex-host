@@ -5,8 +5,16 @@ import {
   completeClientHandshake,
   completeServerHandshake,
   createClientHello,
+  createResumeHello,
+  createResumeOk,
+  createResumeReject,
   decodeMuxFrame,
+  decodePingAckPayload,
+  decodePongAckPayload,
   encodeMuxFrame,
+  encodePingAckPayload,
+  encodePongAckPayload,
+  MUX_ACK,
   MUX_HTTP_REQ_BODY,
   MUX_HTTP_REQ_END,
   MUX_HTTP_REQ_HEAD,
@@ -24,13 +32,26 @@ import {
   MUX_WS_TEXT,
   PACKET_CLIENT_HELLO,
   PACKET_ENCRYPTED_MUX,
+  PACKET_RESUME_HELLO,
+  PACKET_RESUME_OK,
+  PACKET_RESUME_REJECT,
   PACKET_SERVER_HELLO,
+  parseAndVerifyResumeOk,
   parseClientHello,
+  parseResumeHello,
+  parseResumeReject,
   parseServerHello,
   RelayV2CryptoError,
+  RelayV2ReplayRing,
   splitMuxChunks,
+  verifyResumeHelloProof,
   type MuxFrame,
 } from "../src/remote-relay-v2/crypto.ts";
+import {
+  createClientHandshake as webCreateClientHandshake,
+  createResumeHello as webCreateResumeHello,
+  parseAndVerifyResumeOk as webParseAndVerifyResumeOk,
+} from "../../../services/relay-v2/web-shell/crypto.js";
 
 const HOST_ID = "abcdefghijklmnopqrstuvwxyz";
 const VALID_PSK = "ch_secret_token_0123456789abcdef";
@@ -227,6 +248,7 @@ it("encodes and decodes all Mux frame types and splits payloads into <= 64 KiB c
     { type: MUX_WS_CLOSE, streamId: 3, code: 1000, reason: "bye" },
     { type: MUX_PING, streamId: 0, payload: Buffer.from([0, 0, 0, 0, 1, 2, 3, 4]) },
     { type: MUX_PONG, streamId: 0, payload: Buffer.from([0, 0, 0, 0, 1, 2, 3, 4]) },
+    { type: MUX_ACK, streamId: 0, lastRecvSeq: 123456789n },
   ];
 
   for (const frame of frames) {
@@ -272,4 +294,127 @@ it("encodes and decodes all Mux frame types and splits payloads into <= 64 KiB c
     assert.ok(chunk.length <= MUX_MAX_CHUNK_BYTES);
   }
   assert.deepEqual(Buffer.concat(chunks), large);
+});
+
+it("verifies ResumeHello/ResumeOk HMACs cross-language between Node and WebCrypto and enforces replay ring bounds", async () => {
+  // 1) Cross-language WebCrypto client <-> Node server full handshake + ResumeHello/ResumeOk HMACs.
+  const webClient = await webCreateClientHandshake({ hostId: HOST_ID, psk: VALID_PSK });
+  const nodeServer = completeServerHandshake({
+    clientHelloFrame: Buffer.from(webClient.clientHello),
+    hostId: HOST_ID,
+    pskCandidates: [VALID_PSK],
+    appVersion: "1.5.0",
+  });
+  assert.ok(nodeServer.tunnelSessionId.length >= 20);
+  assert.equal(nodeServer.meta.tunnelSessionId, nodeServer.tunnelSessionId);
+
+  const webFinished = await webClient.finish(nodeServer.serverHelloFrame);
+  assert.equal(webFinished.meta.tunnelSessionId, nodeServer.tunnelSessionId);
+
+  const webResume = await webCreateResumeHello({
+    resumeKey: webFinished.resumeKey,
+    tunnelSessionId: nodeServer.tunnelSessionId,
+    lastRecvSeq: 9n,
+  });
+  assert.equal(webResume.frame[0], PACKET_RESUME_HELLO);
+
+  const parsedOnNode = parseResumeHello(Buffer.from(webResume.frame));
+  assert.equal(parsedOnNode.tunnelSessionId, nodeServer.tunnelSessionId);
+  assert.equal(parsedOnNode.lastRecvSeq, 9n);
+  assert.equal(
+    verifyResumeHelloProof({
+      resumeKey: nodeServer.resumeKey,
+      tunnelSessionId: parsedOnNode.tunnelSessionId,
+      lastRecvSeq: parsedOnNode.lastRecvSeq,
+      clientNonce: parsedOnNode.clientNonce,
+      proof: parsedOnNode.proof,
+    }),
+    true,
+  );
+
+  // Tampered proof fails constant-time HMAC verification.
+  const badProof = Buffer.from(parsedOnNode.proof);
+  badProof[0]! ^= 0x80;
+  assert.equal(
+    verifyResumeHelloProof({
+      resumeKey: nodeServer.resumeKey,
+      tunnelSessionId: parsedOnNode.tunnelSessionId,
+      lastRecvSeq: parsedOnNode.lastRecvSeq,
+      clientNonce: parsedOnNode.clientNonce,
+      proof: badProof,
+    }),
+    false,
+  );
+
+  // Node ResumeOk verifies under Browser WebCrypto.
+  const nodeResumeOk = createResumeOk({
+    resumeKey: nodeServer.resumeKey,
+    tunnelSessionId: nodeServer.tunnelSessionId,
+    clientLastRecvSeq: 9n,
+    hostLastRecvSeq: 5n,
+    clientNonce: parsedOnNode.clientNonce,
+  });
+  assert.equal(nodeResumeOk[0], PACKET_RESUME_OK);
+  const webVerifiedOk = await webParseAndVerifyResumeOk({
+    frame: nodeResumeOk,
+    resumeKey: webFinished.resumeKey,
+    tunnelSessionId: nodeServer.tunnelSessionId,
+    clientLastRecvSeq: 9n,
+    clientNonce: webResume.clientNonce,
+  });
+  assert.equal(webVerifiedOk.hostLastRecvSeq, 5n);
+
+  // Node symmetric createResumeHello / parseAndVerifyResumeOk / createResumeReject round-trip.
+  const nodeResume = createResumeHello({
+    resumeKey: nodeServer.resumeKey,
+    tunnelSessionId: nodeServer.tunnelSessionId,
+    lastRecvSeq: 3n,
+  });
+  const nodeOk2 = createResumeOk({
+    resumeKey: nodeServer.resumeKey,
+    tunnelSessionId: nodeServer.tunnelSessionId,
+    clientLastRecvSeq: 3n,
+    hostLastRecvSeq: 7n,
+    clientNonce: nodeResume.clientNonce,
+  });
+  assert.deepEqual(
+    parseAndVerifyResumeOk({
+      frame: nodeOk2,
+      resumeKey: nodeServer.resumeKey,
+      tunnelSessionId: nodeServer.tunnelSessionId,
+      clientLastRecvSeq: 3n,
+      clientNonce: nodeResume.clientNonce,
+    }),
+    { hostLastRecvSeq: 7n },
+  );
+  const rejectFrame = createResumeReject("overflow");
+  assert.equal(rejectFrame[0], PACKET_RESUME_REJECT);
+  assert.deepEqual(parseResumeReject(rejectFrame), { reason: "overflow" });
+
+  // 2) Piggybacked PING/PONG ACK codec preserves distinct PGAK/POAK tags.
+  const token = randomBytes(8);
+  const pingPayload = encodePingAckPayload(11n, token);
+  assert.deepEqual(decodePingAckPayload(pingPayload), { lastRecvSeq: 11n, token });
+  assert.equal(decodePongAckPayload(pingPayload), undefined);
+  const pongPayload = encodePongAckPayload(22n, token);
+  assert.deepEqual(decodePongAckPayload(pongPayload), { lastRecvSeq: 22n, token });
+  assert.equal(decodePingAckPayload(pongPayload), undefined);
+
+  // 3) Bounded replay ring buffer ack pruning & overflow detection.
+  const ring = new RelayV2ReplayRing(100);
+  ring.push(1n, Buffer.alloc(40, 1));
+  ring.push(2n, Buffer.alloc(40, 2));
+  assert.equal(ring.bufferedBytes, 80);
+  const replayFrom1 = ring.getReplayFrames(1n);
+  assert.equal(replayFrom1.ok, true);
+  assert.equal(replayFrom1.frames.length, 1);
+
+  // Overflow: push 3rd & 4th packets without acking seq 2 -> evicts seq 2.
+  ring.push(3n, Buffer.alloc(40, 3));
+  ring.push(4n, Buffer.alloc(40, 4));
+  assert.equal(ring.evictedUpToSequence, 2n);
+  assert.deepEqual(ring.getReplayFrames(1n), { ok: false, reason: "overflow" });
+  const replayFrom2 = ring.getReplayFrames(2n);
+  assert.equal(replayFrom2.ok, true);
+  assert.equal(replayFrom2.frames.length, 2);
 });

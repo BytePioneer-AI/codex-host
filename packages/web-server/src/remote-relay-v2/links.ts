@@ -1,4 +1,6 @@
 import { createHash, timingSafeEqual, X509Certificate } from "node:crypto";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
 import { connect as tlsConnect } from "node:tls";
 import type { ClientOptions } from "ws";
@@ -177,4 +179,153 @@ export function createRelayV2WsOptions(
       return socket;
     },
   };
+}
+
+export interface RelayV2ServerInfo {
+  protocol?: number | undefined;
+  version?: string | undefined;
+  features: string[];
+  cdnBaseUrl?: string | undefined;
+}
+
+export function buildRelayV2InfoUrl(baseUrl: string): string {
+  const normalized = normalizeRelayV2BaseUrl(baseUrl);
+  const url = new URL(normalized);
+  if (url.protocol === "wss:") url.protocol = "https:";
+  else if (url.protocol === "ws:") url.protocol = "http:";
+  const basePath = url.pathname.replace(/\/+$/u, "");
+  url.pathname = `${basePath}/v2/info`;
+  url.search = "";
+  url.hash = "";
+  return url.href;
+}
+
+/**
+ * Best-effort HTTP(S) query to `<relayUrl>/v2/info`, enforcing SPKI pin verification when `pin`
+ * is provided for self-signed TLS servers. Returns `undefined` on any network/parse error.
+ */
+export function fetchRelayV2Info(
+  relayUrl: string,
+  options: { pin?: string | undefined; timeoutMs?: number | undefined } = {},
+): Promise<RelayV2ServerInfo | undefined> {
+  let parsed: URL;
+  try {
+    parsed = new URL(buildRelayV2InfoUrl(relayUrl));
+  } catch {
+    return Promise.resolve(undefined);
+  }
+  const timeoutMs = options.timeoutMs ?? 4_000;
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value: RelayV2ServerInfo | undefined): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+
+    let expectedPin: string | undefined;
+    if (options.pin && parsed.protocol === "https:") {
+      try {
+        expectedPin = webRelayPinSchema.parse(options.pin);
+      } catch {
+        finish(undefined);
+        return;
+      }
+    }
+
+    const req =
+      parsed.protocol === "https:"
+        ? httpsRequest(parsed, {
+            method: "GET",
+            headers: { accept: "application/json" },
+            ...(expectedPin
+              ? {
+                  rejectUnauthorized: false,
+                  createConnection: () => {
+                    const bareHost =
+                      parsed.hostname.startsWith("[") && parsed.hostname.endsWith("]")
+                        ? parsed.hostname.slice(1, -1)
+                        : parsed.hostname;
+                    const port = Number(parsed.port || "443");
+                    const socket = tlsConnect({
+                      host: bareHost,
+                      port,
+                      servername: isIP(bareHost) === 0 ? bareHost : undefined,
+                      rejectUnauthorized: false,
+                      ALPNProtocols: ["http/1.1"],
+                    });
+                    socket.once("secureConnect", () => {
+                      try {
+                        const peerCert = socket.getPeerCertificate(true);
+                        if (!peerCert?.raw || peerCert.raw.length === 0) {
+                          socket.destroy(new Error("Relay v2 peer presented no TLS certificate"));
+                          return;
+                        }
+                        if (!verifyPeerSpkiPin(computeSpkiPin(peerCert.raw), expectedPin)) {
+                          socket.destroy(new Error("Relay v2 TLS certificate SPKI pin mismatch"));
+                        }
+                      } catch (error) {
+                        socket.destroy(error instanceof Error ? error : new Error(String(error)));
+                      }
+                    });
+                    return socket;
+                  },
+                }
+              : {}),
+          })
+        : httpRequest(parsed, {
+            method: "GET",
+            headers: { accept: "application/json" },
+          });
+
+    const timer = setTimeout(() => {
+      req.destroy();
+      finish(undefined);
+    }, timeoutMs);
+    timer.unref();
+
+    req.on("error", () => finish(undefined));
+    req.on("response", (res) => {
+      if ((res.statusCode ?? 0) < 200 || (res.statusCode ?? 0) >= 300) {
+        res.resume();
+        finish(undefined);
+        return;
+      }
+      const chunks: Buffer[] = [];
+      let total = 0;
+      res.on("data", (chunk: Buffer) => {
+        total += chunk.length;
+        if (total > 64 * 1024) {
+          res.destroy();
+          finish(undefined);
+          return;
+        }
+        chunks.push(chunk);
+      });
+      res.on("end", () => {
+        try {
+          const parsedJson = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<
+            string,
+            unknown
+          >;
+          const features = Array.isArray(parsedJson.features)
+            ? parsedJson.features.filter((f): f is string => typeof f === "string")
+            : [];
+          finish({
+            protocol: typeof parsedJson.protocol === "number" ? parsedJson.protocol : undefined,
+            version: typeof parsedJson.version === "string" ? parsedJson.version : undefined,
+            features,
+            cdnBaseUrl:
+              typeof parsedJson.cdnBaseUrl === "string" ? parsedJson.cdnBaseUrl : undefined,
+          });
+        } catch {
+          finish(undefined);
+        }
+      });
+      res.on("error", () => finish(undefined));
+    });
+    req.end();
+  });
 }

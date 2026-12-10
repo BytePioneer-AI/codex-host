@@ -78,6 +78,28 @@ func TestVerifyRegisterSignature(t *testing.T) {
 	}
 }
 
+func TestVerifyStandbySignature(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	hostID := DeriveHostID(pub)
+	nonce := "standby-nonce-value"
+	sig := ed25519.Sign(priv, StandbySigningPayload(hostID, nonce))
+
+	if !VerifyStandbySignature(hostID, nonce, pub, sig) {
+		t.Fatal("expected valid standby signature to verify")
+	}
+	if VerifyStandbySignature(hostID, "wrong-nonce", pub, sig) {
+		t.Fatal("expected wrong nonce to fail standby verification")
+	}
+	// Register signature must NOT be accepted for standby (domain separation).
+	regSig := ed25519.Sign(priv, RegistrationSigningPayload(hostID, nonce))
+	if VerifyStandbySignature(hostID, nonce, pub, regSig) {
+		t.Fatal("expected register signature to fail standby domain separation")
+	}
+}
+
 func TestAccessKeyPersistenceAndPermissions(t *testing.T) {
 	dir := t.TempDir()
 	key1, err := LoadOrCreateAccessKey(dir)

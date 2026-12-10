@@ -408,8 +408,27 @@ function buildSanitizedHeaders(rawHeaders, extra = {}) {
   return headers;
 }
 
-async function fetchViaTunnel(request, overridePath = null) {
+async function requestTunnelRebind(clientId) {
+  try {
+    if (clientId) {
+      const client = await self.clients.get(clientId);
+      if (client) {
+        client.postMessage({ type: "SW_NEED_BIND" });
+        return;
+      }
+    }
+    const allClients = await self.clients.matchAll({ type: "window" });
+    for (const client of allClients) {
+      client.postMessage({ type: "SW_NEED_BIND" });
+    }
+  } catch {
+    // Best-effort rebind hint after idle SW restart.
+  }
+}
+
+async function fetchViaTunnel(request, overridePath = null, clientId = "") {
   if (!tunnelPort) {
+    void requestTunnelRebind(clientId);
     await waitForTunnelPort(2000);
   }
   if (!tunnelPort) {
@@ -597,7 +616,7 @@ self.addEventListener("fetch", (event) => {
   if (!tunnelPort) {
     if (isDynamicPath(url.pathname)) {
       event.respondWith(
-        fetchViaTunnel(event.request).catch(
+        fetchViaTunnel(event.request, null, event.clientId).catch(
           (err) =>
             new Response(JSON.stringify({ error: err.message || "Tunnel unavailable" }), {
               status: 503,

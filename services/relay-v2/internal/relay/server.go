@@ -152,6 +152,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		s.handleAccept(w, r, parts[0], parts[1])
 		return
+	case strings.HasPrefix(p, "/v2/standby/"):
+		hostID := strings.TrimPrefix(p, "/v2/standby/")
+		if hostID == "" || strings.Contains(hostID, "/") {
+			http.NotFound(w, r)
+			return
+		}
+		s.handleStandby(w, r, hostID)
+		return
 	case p == "/v2" || strings.HasPrefix(p, "/v2/"):
 		http.NotFound(w, r)
 		return
@@ -196,7 +204,7 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 	resp := InfoResponse{
 		Protocol:          ProtocolVersion,
 		Version:           Version,
-		Features:          []string{"e2ee", "drain", "web-shell"},
+		Features:          []string{"e2ee", "drain", "web-shell", "standby-pool"},
 		AccessKeyRequired: s.accessKeyRequired,
 		CDNBaseURL:        s.cfg.CDNBaseURL,
 		Regions:           []string{},
@@ -443,6 +451,9 @@ func (s *Server) Drain(ctx context.Context) {
 	var sockets []*wsConn
 	for _, h := range s.hosts {
 		sockets = append(sockets, h.conn)
+		for _, slot := range h.standby {
+			sockets = append(sockets, slot.conn)
+		}
 	}
 	pendingList := make([]*pendingPair, 0, len(s.pendingPairs))
 	for _, p := range s.pendingPairs {
@@ -483,6 +494,9 @@ func (s *Server) Drain(ctx context.Context) {
 	var remaining []*wsConn
 	for _, h := range s.hosts {
 		remaining = append(remaining, h.conn)
+		for _, slot := range h.standby {
+			remaining = append(remaining, slot.conn)
+		}
 	}
 	for _, p := range s.pendingPairs {
 		remaining = append(remaining, p.client)

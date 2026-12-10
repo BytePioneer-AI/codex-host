@@ -1,6 +1,17 @@
-import { request as httpRequest, type ClientRequest, type IncomingMessage } from "node:http";
+import {
+  Agent as HttpAgent,
+  request as httpRequest,
+  type ClientRequest,
+  type IncomingMessage,
+} from "node:http";
 import { WebSocket, type RawData } from "ws";
 import {
+  createResumeOk,
+  createResumeReject,
+  decodePingAckPayload,
+  decodePongAckPayload,
+  encodePongAckPayload,
+  MUX_ACK,
   MUX_HTTP_REQ_BODY,
   MUX_HTTP_REQ_END,
   MUX_HTTP_REQ_HEAD,
@@ -17,11 +28,16 @@ import {
   MUX_WS_OPEN_OK,
   MUX_WS_TEXT,
   RELAY_V2_MAX_FRAME_BYTES,
+  RELAY_V2_REPLAY_RING_BYTES,
+  RELAY_V2_RESUME_GRACE_MS,
   RelayV2Cipher,
   RelayV2CryptoError,
+  RelayV2ReplayRing,
   splitMuxChunks,
+  verifyResumeHelloProof,
   type MuxFrame,
   type MuxHeaders,
+  type ResumeRejectReason,
 } from "./crypto.ts";
 
 const DEFAULT_MAX_CONCURRENT_STREAMS = 128;
@@ -30,6 +46,14 @@ const WS_LOW_WATER_MARK = 512 * 1024;
 const MAX_PENDING_WS_FRAMES = 64;
 const MAX_MUX_FRAME_PAYLOAD = RELAY_V2_MAX_FRAME_BYTES - 64;
 const HTTP_METHOD_PATTERN = /^[A-Z]{1,16}$/;
+const ACK_BATCH_FRAMES = 16;
+const ACK_BATCH_BYTES = 64 * 1024;
+const ACK_COALESCE_MS = 250;
+
+const loopbackHttpAgent = new HttpAgent({
+  keepAlive: true,
+  maxSockets: 64,
+});
 
 const HOP_BY_HOP_HEADERS = new Set([
   "connection",
@@ -149,56 +173,177 @@ export interface RelayV2BridgeOptions {
   cipher: RelayV2Cipher;
   localPort: () => number | undefined;
   authToken: string;
+  tunnelSessionId?: string | undefined;
+  resumeKey?: Buffer | undefined;
+  resumeGraceMs?: number | undefined;
+  replayRingMaxBytes?: number | undefined;
   maxConcurrentStreams?: number | undefined;
   onDrain?: ((retryAfterMs: number) => void) | undefined;
+  onDetach?: (() => void) | undefined;
   onClose?: (() => void) | undefined;
 }
 
+export type RelayV2BridgeResumeResult =
+  | { ok: true; hostLastRecvSeq: bigint; replayedCount: number }
+  | { ok: false; reason: ResumeRejectReason; resumeRejectFrame: Buffer };
+
 export interface RelayV2BridgeHandle {
   readonly authToken: string;
+  readonly tunnelSessionId?: string | undefined;
+  readonly isDetached: boolean;
+  readonly detachedAt: number;
   activeStreamCount(): number;
+  tryResume(options: {
+    ws: WebSocket;
+    lastRecvSeq: bigint;
+    clientNonce: Buffer;
+    proof: Buffer;
+  }): RelayV2BridgeResumeResult;
   close(code?: number, reason?: string): void;
 }
 
 /**
  * Bridges one authenticated Relay v2 E2EE WebSocket session to the local HTTP/WS server on
- * `127.0.0.1:<localPort>`, preserving local Bearer token authentication and non-local trust.
+ * `127.0.0.1:<localPort>`, preserving local Bearer token authentication, loopback keep-alive
+ * reuse, and 60-second E2EE session continuity across outer transport drops.
  */
 export function attachRelayV2Bridge(options: RelayV2BridgeOptions): RelayV2BridgeHandle {
-  const { ws, cipher, authToken } = options;
+  const { cipher, authToken, tunnelSessionId, resumeKey } = options;
   const maxConcurrentStreams = options.maxConcurrentStreams ?? DEFAULT_MAX_CONCURRENT_STREAMS;
+  const resumeGraceMs = options.resumeGraceMs ?? RELAY_V2_RESUME_GRACE_MS;
+  const replayRingMaxBytes = options.replayRingMaxBytes ?? RELAY_V2_REPLAY_RING_BYTES;
+  const canResume = Boolean(tunnelSessionId && resumeKey && resumeGraceMs > 0);
+  const outboundRing = new RelayV2ReplayRing(replayRingMaxBytes);
   const httpStreams = new Map<number, ActiveHttpStream>();
   const wsStreams = new Map<number, ActiveWsStream>();
+
+  let currentWs: WebSocket | null = null;
+  let detachCurrentListeners: (() => void) | undefined;
+  let detached = false;
+  let detachedAt = 0;
+  let graceTimer: NodeJS.Timeout | undefined;
+  let peerSupportsAck = false;
+  let lastAckedRecvSeq = 0n;
+  let unackedRecvFrames = 0;
+  let unackedRecvBytes = 0;
+  let ackTimer: NodeJS.Timeout | undefined;
   let closed = false;
   let drainWaiters: Array<() => void> = [];
 
   const activeCount = (): number => httpStreams.size + wsStreams.size;
+  const currentLastRecvSeq = (): bigint => cipher.expectedRecvSequence - 1n;
+
+  const isBackpressured = (): boolean => {
+    if (currentWs) {
+      return currentWs.bufferedAmount > WS_HIGH_WATER_MARK;
+    }
+    if (canResume && replayRingMaxBytes > 0) {
+      return outboundRing.bufferedBytes >= Math.floor(replayRingMaxBytes * 0.75);
+    }
+    return false;
+  };
 
   const flushDrainWaiters = (): void => {
-    if (ws.bufferedAmount > WS_LOW_WATER_MARK) return;
+    if (currentWs && currentWs.bufferedAmount > WS_LOW_WATER_MARK) return;
+    if (
+      !currentWs &&
+      canResume &&
+      outboundRing.bufferedBytes >= Math.floor(replayRingMaxBytes * 0.5)
+    ) {
+      return;
+    }
     const callbacks = drainWaiters;
     drainWaiters = [];
     for (const cb of callbacks) cb();
   };
 
+  const clearAckTimer = (): void => {
+    if (ackTimer !== undefined) {
+      clearTimeout(ackTimer);
+      ackTimer = undefined;
+    }
+  };
+
+  const clearGraceTimer = (): void => {
+    if (graceTimer !== undefined) {
+      clearTimeout(graceTimer);
+      graceTimer = undefined;
+    }
+  };
+
   const sendMux = (frame: MuxFrame, onSent?: () => void): boolean => {
-    if (closed || ws.readyState !== WebSocket.OPEN) return false;
+    if (closed) return false;
+    const targetWs = currentWs;
+    const isWsOpen = targetWs !== null && targetWs.readyState === WebSocket.OPEN;
+    if (!isWsOpen && !canResume) return false;
+
+    let seq: bigint;
     let encrypted: Buffer;
     try {
-      encrypted = cipher.encryptMuxFrame(frame);
+      const res = cipher.encryptMuxFrameWithSeq(frame);
+      seq = res.seq;
+      encrypted = res.packet;
     } catch {
       teardown(4400, "encryption error");
       return false;
     }
-    ws.send(encrypted, { binary: true }, (err) => {
+    if (canResume) {
+      outboundRing.push(seq, encrypted);
+    }
+    if (!isWsOpen) {
+      return true;
+    }
+    targetWs.send(encrypted, { binary: true }, (err) => {
       if (err) {
-        teardown();
+        handleTransportDrop(targetWs);
         return;
       }
-      flushDrainWaiters();
+      if (currentWs === targetWs) {
+        flushDrainWaiters();
+      }
       onSent?.();
     });
     return true;
+  };
+
+  const flushAck = (): void => {
+    clearAckTimer();
+    if (
+      closed ||
+      detached ||
+      !currentWs ||
+      currentWs.readyState !== WebSocket.OPEN ||
+      !peerSupportsAck
+    ) {
+      return;
+    }
+    const seq = currentLastRecvSeq();
+    if (seq <= lastAckedRecvSeq) {
+      unackedRecvFrames = 0;
+      unackedRecvBytes = 0;
+      return;
+    }
+    lastAckedRecvSeq = seq;
+    unackedRecvFrames = 0;
+    unackedRecvBytes = 0;
+    sendMux({ type: MUX_ACK, streamId: 0, lastRecvSeq: seq });
+  };
+
+  const scheduleAck = (frameBytes: number): void => {
+    if (!peerSupportsAck || closed || detached) return;
+    unackedRecvFrames += 1;
+    unackedRecvBytes += frameBytes;
+    if (unackedRecvFrames >= ACK_BATCH_FRAMES || unackedRecvBytes >= ACK_BATCH_BYTES) {
+      flushAck();
+      return;
+    }
+    if (ackTimer === undefined) {
+      ackTimer = setTimeout(() => {
+        ackTimer = undefined;
+        flushAck();
+      }, ACK_COALESCE_MS);
+      ackTimer.unref();
+    }
   };
 
   const sendStreamRst = (streamId: number, message: string): void => {
@@ -227,18 +372,53 @@ export function attachRelayV2Bridge(options: RelayV2BridgeOptions): RelayV2Bridg
   const teardown = (closeCode?: number, closeReason?: string): void => {
     if (closed) return;
     closed = true;
+    clearGraceTimer();
+    clearAckTimer();
+    detachCurrentListeners?.();
+    detachCurrentListeners = undefined;
+    const wsToClose = currentWs;
+    currentWs = null;
+    detached = false;
+    detachedAt = 0;
+    outboundRing.clear();
     for (const streamId of [...httpStreams.keys()]) cleanupHttpStream(streamId);
     for (const streamId of [...wsStreams.keys()]) cleanupWsStream(streamId);
     drainWaiters = [];
-    if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+    if (
+      wsToClose &&
+      (wsToClose.readyState === WebSocket.OPEN || wsToClose.readyState === WebSocket.CONNECTING)
+    ) {
       try {
-        if (closeCode !== undefined) ws.close(closeCode, closeReason ?? "");
-        else ws.close();
+        if (closeCode !== undefined) wsToClose.close(closeCode, closeReason ?? "");
+        else wsToClose.close();
       } catch {
-        ws.terminate();
+        wsToClose.terminate();
       }
     }
     options.onClose?.();
+  };
+
+  const handleTransportDrop = (targetWs: WebSocket, closeCode?: number): void => {
+    if (closed || currentWs !== targetWs) return;
+    detachCurrentListeners?.();
+    detachCurrentListeners = undefined;
+    currentWs = null;
+    clearAckTimer();
+
+    if (!canResume || closeCode === 4401) {
+      teardown(closeCode);
+      return;
+    }
+
+    detached = true;
+    detachedAt = Date.now();
+    clearGraceTimer();
+    graceTimer = setTimeout(() => {
+      graceTimer = undefined;
+      teardown(1000, "resume grace expired");
+    }, resumeGraceMs);
+    graceTimer.unref();
+    options.onDetach?.();
   };
 
   const handleHttpReqHead = (
@@ -275,6 +455,7 @@ export function attachRelayV2Bridge(options: RelayV2BridgeOptions): RelayV2Bridg
       method,
       path: head.path,
       headers,
+      agent: loopbackHttpAgent,
     });
     const entry: ActiveHttpStream = {
       req,
@@ -319,7 +500,7 @@ export function attachRelayV2Bridge(options: RelayV2BridgeOptions): RelayV2Bridg
             return;
           }
         }
-        if (!paused && ws.bufferedAmount > WS_HIGH_WATER_MARK) {
+        if (!paused && isBackpressured()) {
           paused = true;
           res.pause();
           drainWaiters.push(() => {
@@ -517,10 +698,40 @@ export function attachRelayV2Bridge(options: RelayV2BridgeOptions): RelayV2Bridg
         }
         return;
       }
-      case MUX_PING:
-        sendMux({ type: MUX_PONG, streamId: frame.streamId, payload: frame.payload });
+      case MUX_PING: {
+        const pingAck = decodePingAckPayload(frame.payload);
+        if (pingAck) {
+          peerSupportsAck = true;
+          outboundRing.ack(pingAck.lastRecvSeq);
+          flushDrainWaiters();
+          const recvSeq = currentLastRecvSeq();
+          lastAckedRecvSeq = recvSeq;
+          unackedRecvFrames = 0;
+          unackedRecvBytes = 0;
+          sendMux({
+            type: MUX_PONG,
+            streamId: frame.streamId,
+            payload: encodePongAckPayload(recvSeq, pingAck.token),
+          });
+        } else {
+          sendMux({ type: MUX_PONG, streamId: frame.streamId, payload: frame.payload });
+        }
         return;
-      case MUX_PONG:
+      }
+      case MUX_PONG: {
+        const pongAck = decodePongAckPayload(frame.payload);
+        if (pongAck) {
+          peerSupportsAck = true;
+          outboundRing.ack(pongAck.lastRecvSeq);
+          flushDrainWaiters();
+        }
+        return;
+      }
+      case MUX_ACK:
+        peerSupportsAck = true;
+        outboundRing.ack(frame.lastRecvSeq);
+        flushDrainWaiters();
+        return;
       case MUX_HTTP_RES_HEAD:
       case MUX_HTTP_RES_BODY:
       case MUX_HTTP_RES_END:
@@ -529,46 +740,150 @@ export function attachRelayV2Bridge(options: RelayV2BridgeOptions): RelayV2Bridg
     }
   };
 
-  ws.on("message", (data: RawData, isBinary: boolean) => {
-    if (closed) return;
-    if (!isBinary) {
-      try {
-        const parsed = JSON.parse(rawDataToBuffer(data).toString("utf8")) as {
-          type?: unknown;
-          retryAfterMs?: unknown;
-        };
-        if (parsed?.type === "drain") {
-          const retryAfterMs =
-            typeof parsed.retryAfterMs === "number" && Number.isFinite(parsed.retryAfterMs)
-              ? parsed.retryAfterMs
-              : 1000;
-          options.onDrain?.(retryAfterMs);
-          return;
+  const attachTransport = (targetWs: WebSocket): void => {
+    detachCurrentListeners?.();
+    currentWs = targetWs;
+    detached = false;
+    detachedAt = 0;
+
+    const onMessage = (data: RawData, isBinary: boolean): void => {
+      if (closed || currentWs !== targetWs) return;
+      if (!isBinary) {
+        try {
+          const parsed = JSON.parse(rawDataToBuffer(data).toString("utf8")) as {
+            type?: unknown;
+            retryAfterMs?: unknown;
+          };
+          if (parsed?.type === "drain") {
+            const retryAfterMs =
+              typeof parsed.retryAfterMs === "number" && Number.isFinite(parsed.retryAfterMs)
+                ? parsed.retryAfterMs
+                : 1000;
+            options.onDrain?.(retryAfterMs);
+            return;
+          }
+        } catch {
+          // Non-control text frame on binary paired socket.
         }
-      } catch {
-        // Non-control text frame on binary paired socket.
+        teardown(4400, "unexpected text frame");
+        return;
       }
-      teardown(4400, "unexpected text frame");
-      return;
-    }
 
-    let frame: MuxFrame;
-    try {
-      frame = cipher.decryptMuxFrame(rawDataToBuffer(data));
-    } catch (error) {
-      const code = error instanceof RelayV2CryptoError && error.code === "auth" ? 4401 : 4400;
-      teardown(code, error instanceof Error ? error.message.slice(0, 120) : "decrypt error");
-      return;
-    }
-    handleMuxFrame(frame);
-  });
+      const rawBuf = rawDataToBuffer(data);
+      let frame: MuxFrame;
+      try {
+        frame = cipher.decryptMuxFrame(rawBuf);
+      } catch (error) {
+        const code = error instanceof RelayV2CryptoError && error.code === "auth" ? 4401 : 4400;
+        teardown(code, error instanceof Error ? error.message.slice(0, 120) : "decrypt error");
+        return;
+      }
+      handleMuxFrame(frame);
+      if (frame.type !== MUX_ACK && frame.type !== MUX_PING && frame.type !== MUX_PONG) {
+        scheduleAck(rawBuf.length);
+      }
+    };
 
-  ws.once("close", () => teardown());
-  ws.on("error", () => teardown());
+    const onClose = (code: number): void => {
+      handleTransportDrop(targetWs, code);
+    };
+
+    const onError = (): void => {
+      handleTransportDrop(targetWs);
+    };
+
+    targetWs.on("message", onMessage);
+    targetWs.once("close", onClose);
+    targetWs.on("error", onError);
+    detachCurrentListeners = () => {
+      targetWs.off("message", onMessage);
+      targetWs.off("close", onClose);
+      targetWs.off("error", onError);
+    };
+  };
+
+  attachTransport(options.ws);
 
   return {
     authToken,
+    ...(tunnelSessionId !== undefined ? { tunnelSessionId } : {}),
+    get isDetached(): boolean {
+      return detached;
+    },
+    get detachedAt(): number {
+      return detachedAt;
+    },
     activeStreamCount: activeCount,
+    tryResume(resumeOpts): RelayV2BridgeResumeResult {
+      if (closed || !canResume || !tunnelSessionId || !resumeKey) {
+        return { ok: false, reason: "expired", resumeRejectFrame: createResumeReject("expired") };
+      }
+      if (
+        !verifyResumeHelloProof({
+          resumeKey,
+          tunnelSessionId,
+          lastRecvSeq: resumeOpts.lastRecvSeq,
+          clientNonce: resumeOpts.clientNonce,
+          proof: resumeOpts.proof,
+        })
+      ) {
+        return { ok: false, reason: "auth", resumeRejectFrame: createResumeReject("auth") };
+      }
+      if (detached && detachedAt > 0 && Date.now() - detachedAt > resumeGraceMs) {
+        teardown(1000, "resume grace expired");
+        return { ok: false, reason: "expired", resumeRejectFrame: createResumeReject("expired") };
+      }
+
+      const replay = outboundRing.getReplayFrames(resumeOpts.lastRecvSeq);
+      if (!replay.ok) {
+        teardown(1000, "replay ring overflow");
+        return { ok: false, reason: "overflow", resumeRejectFrame: createResumeReject("overflow") };
+      }
+
+      clearGraceTimer();
+      clearAckTimer();
+
+      const oldWs = currentWs;
+      detachCurrentListeners?.();
+      detachCurrentListeners = undefined;
+      currentWs = null;
+      if (oldWs && oldWs !== resumeOpts.ws) {
+        try {
+          oldWs.terminate();
+        } catch {
+          // ignore stale socket teardown errors
+        }
+      }
+
+      const hostLastRecvSeq = currentLastRecvSeq();
+      peerSupportsAck = true;
+      lastAckedRecvSeq = hostLastRecvSeq;
+      unackedRecvFrames = 0;
+      unackedRecvBytes = 0;
+
+      const resumeOkFrame = createResumeOk({
+        resumeKey,
+        tunnelSessionId,
+        clientLastRecvSeq: resumeOpts.lastRecvSeq,
+        hostLastRecvSeq,
+        clientNonce: resumeOpts.clientNonce,
+      });
+
+      const targetWs = resumeOpts.ws;
+      attachTransport(targetWs);
+
+      targetWs.send(resumeOkFrame, { binary: true }, (err) => {
+        if (err) handleTransportDrop(targetWs);
+      });
+      for (const packet of replay.frames) {
+        targetWs.send(packet, { binary: true }, (err) => {
+          if (err) handleTransportDrop(targetWs);
+        });
+      }
+      flushDrainWaiters();
+
+      return { ok: true, hostLastRecvSeq, replayedCount: replay.frames.length };
+    },
     close: (code?: number, reason?: string) => teardown(code, reason),
   };
 }

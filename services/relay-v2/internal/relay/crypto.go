@@ -49,6 +49,19 @@ func VerifyRegisterSignature(hostID, nonce string, publicKey, signature []byte) 
 	return ed25519.Verify(ed25519.PublicKey(publicKey), RegistrationSigningPayload(hostID, nonce), signature)
 }
 
+// StandbySigningPayload builds the exact byte sequence signed by a host on /v2/standby/{hostId}.
+func StandbySigningPayload(hostID, nonce string) []byte {
+	return []byte("codexhost-relay-v2\nstandby\n" + hostID + "\n" + nonce)
+}
+
+// VerifyStandbySignature verifies an Ed25519 standby challenge signature against the host's registered key.
+func VerifyStandbySignature(hostID, nonce string, publicKey, signature []byte) bool {
+	if len(publicKey) != ed25519.PublicKeySize || len(signature) != ed25519.SignatureSize {
+		return false
+	}
+	return ed25519.Verify(ed25519.PublicKey(publicKey), StandbySigningPayload(hostID, nonce), signature)
+}
+
 // ConstantTimeAccessKeyMatch checks provided against expected in constant time.
 func ConstantTimeAccessKeyMatch(provided, expected string) bool {
 	if len(expected) == 0 {

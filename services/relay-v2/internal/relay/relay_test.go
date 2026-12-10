@@ -1117,3 +1117,322 @@ func TestConcurrent100PairsNoRaceNoLeak(t *testing.T) {
 	}
 	t.Fatalf("possible goroutine leak: baseline=%d final=%d", baseGoroutines, runtime.NumGoroutine())
 }
+
+func openStandbySocket(t *testing.T, env *testRelayEnv, id testHostIdentity) *websocket.Conn {
+	t.Helper()
+	conn := dialWS(t, env.baseWS+"/v2/standby/"+id.hostID)
+
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	var ch ChallengeMessage
+	if err := conn.ReadJSON(&ch); err != nil {
+		_ = conn.Close()
+		t.Fatalf("read standby challenge: %v", err)
+	}
+	if ch.Type != "challenge" || len(ch.Nonce) < 40 {
+		_ = conn.Close()
+		t.Fatalf("unexpected standby challenge: %+v", ch)
+	}
+
+	sig := ed25519.Sign(id.priv, StandbySigningPayload(id.hostID, ch.Nonce))
+	if err := conn.WriteJSON(StandbyAuthMessage{
+		Type:      "standby",
+		HostID:    id.hostID,
+		Signature: base64.RawURLEncoding.EncodeToString(sig),
+	}); err != nil {
+		_ = conn.Close()
+		t.Fatalf("write standby auth: %v", err)
+	}
+
+	var ready StandbyReadyMessage
+	if err := conn.ReadJSON(&ready); err != nil {
+		_ = conn.Close()
+		t.Fatalf("read standby_ready: %v", err)
+	}
+	_ = conn.SetReadDeadline(time.Time{})
+	if ready.Type != "standby_ready" {
+		_ = conn.Close()
+		t.Fatalf("unexpected standby_ready: %+v", ready)
+	}
+	return conn
+}
+
+func TestStandbyPoolInstantPairingReplenishAndFallback(t *testing.T) {
+	env := startTestRelay(t, Config{
+		Open:              true,
+		CDNBaseURL:        "https://cdn.example.com",
+		MaxStandbyPerHost: 2,
+	})
+
+	// /v2/info must advertise "standby-pool".
+	resp, err := http.Get(env.baseHTTP + "/v2/info")
+	if err != nil {
+		t.Fatalf("GET /v2/info: %v", err)
+	}
+	var info InfoResponse
+	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+		_ = resp.Body.Close()
+		t.Fatalf("decode /v2/info: %v", err)
+	}
+	_ = resp.Body.Close()
+	hasStandbyFeature := false
+	for _, f := range info.Features {
+		if f == "standby-pool" {
+			hasStandbyFeature = true
+			break
+		}
+	}
+	if !hasStandbyFeature {
+		t.Fatalf("expected standby-pool in /v2/info features, got %v", info.Features)
+	}
+
+	id := newTestHostIdentity(t)
+
+	// Standby for offline host -> 4404.
+	offlineStandby := dialWS(t, env.baseWS+"/v2/standby/"+id.hostID)
+	defer offlineStandby.Close()
+	expectCloseCode(t, offlineStandby, CloseNotFound)
+
+	hostCtrl, reg := registerHost(t, env, id, "")
+	defer hostCtrl.Close()
+	if reg.StandbyPoolSize != 2 {
+		t.Fatalf("expected standbyPoolSize=2 in registered message, got %d", reg.StandbyPoolSize)
+	}
+
+	// Bad standby signature -> 4401.
+	badStandby := dialWS(t, env.baseWS+"/v2/standby/"+id.hostID)
+	defer badStandby.Close()
+	var ch ChallengeMessage
+	if err := badStandby.ReadJSON(&ch); err != nil {
+		t.Fatalf("read challenge: %v", err)
+	}
+	_ = badStandby.WriteJSON(StandbyAuthMessage{
+		Type:      "standby",
+		HostID:    id.hostID,
+		Signature: base64.RawURLEncoding.EncodeToString(make([]byte, ed25519.SignatureSize)),
+	})
+	expectCloseCode(t, badStandby, CloseUnauthorized)
+
+	// Pre-warm 2 standby sockets.
+	sb1 := openStandbySocket(t, env, id)
+	defer sb1.Close()
+	sb2 := openStandbySocket(t, env, id)
+	defer sb2.Close()
+
+	// 3rd standby socket exceeds cap -> 4429.
+	sb3 := dialWS(t, env.baseWS+"/v2/standby/"+id.hostID)
+	defer sb3.Close()
+	expectCloseCode(t, sb3, CloseTooMany)
+
+	// Incoming client pairs immediately with sb1 without waiting for /v2/accept.
+	pairStart := time.Now()
+	c1 := dialWS(t, env.baseWS+"/v2/connect/"+id.hostID)
+	defer c1.Close()
+
+	_ = c1.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var clientPaired PairedMessage
+	if err := c1.ReadJSON(&clientPaired); err != nil {
+		t.Fatalf("read paired on client: %v", err)
+	}
+	pairLatency := time.Since(pairStart)
+	_ = c1.SetReadDeadline(time.Time{})
+	if clientPaired.Type != "paired" || clientPaired.CDNBaseURL != "https://cdn.example.com" {
+		t.Fatalf("unexpected client paired: %+v", clientPaired)
+	}
+
+	_ = sb1.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var hostPaired PairedMessage
+	if err := sb1.ReadJSON(&hostPaired); err != nil {
+		t.Fatalf("read paired on standby host: %v", err)
+	}
+	_ = sb1.SetReadDeadline(time.Time{})
+	if hostPaired.Type != "paired" {
+		t.Fatalf("unexpected standby host paired: %+v", hostPaired)
+	}
+	t.Logf("standby in-memory pair latency: %v", pairLatency)
+
+	// Host control channel receives asynchronous replenish_standby (NOT incoming).
+	_ = hostCtrl.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var replenish ReplenishStandbyMessage
+	if err := hostCtrl.ReadJSON(&replenish); err != nil {
+		t.Fatalf("read replenish_standby: %v", err)
+	}
+	_ = hostCtrl.SetReadDeadline(time.Time{})
+	if replenish.Type != "replenish_standby" || replenish.Available != 1 || replenish.Target != 2 {
+		t.Fatalf("unexpected replenish_standby: %+v", replenish)
+	}
+
+	// Bidirectional encrypted binary frames flow seamlessly across standby pair.
+	msgC2H := []byte{0x04, 0xaa, 0xbb, 0xcc}
+	if err := c1.WriteMessage(websocket.BinaryMessage, msgC2H); err != nil {
+		t.Fatalf("c1 write: %v", err)
+	}
+	mt, gotC2H, err := sb1.ReadMessage()
+	if err != nil || mt != websocket.BinaryMessage || !bytes.Equal(gotC2H, msgC2H) {
+		t.Fatalf("sb1 read mismatch: mt=%d data=%x err=%v", mt, gotC2H, err)
+	}
+	msgH2C := []byte{0x05, 0xdd, 0xee, 0xff}
+	if err := sb1.WriteMessage(websocket.BinaryMessage, msgH2C); err != nil {
+		t.Fatalf("sb1 write: %v", err)
+	}
+	mt, gotH2C, err := c1.ReadMessage()
+	if err != nil || mt != websocket.BinaryMessage || !bytes.Equal(gotH2C, msgH2C) {
+		t.Fatalf("c1 read mismatch: mt=%d data=%x err=%v", mt, gotH2C, err)
+	}
+
+	// Consume 2nd standby socket (sb2).
+	c2 := dialWS(t, env.baseWS+"/v2/connect/"+id.hostID)
+	defer c2.Close()
+	if err := c2.ReadJSON(&clientPaired); err != nil {
+		t.Fatalf("c2 read paired: %v", err)
+	}
+	if err := sb2.ReadJSON(&hostPaired); err != nil {
+		t.Fatalf("sb2 read paired: %v", err)
+	}
+	var replenish2 ReplenishStandbyMessage
+	if err := hostCtrl.ReadJSON(&replenish2); err != nil {
+		t.Fatalf("read 2nd replenish_standby: %v", err)
+	}
+	if replenish2.Type != "replenish_standby" || replenish2.Available != 0 {
+		t.Fatalf("unexpected 2nd replenish_standby: %+v", replenish2)
+	}
+
+	// Pool is now empty: 3rd client transparently falls back to incoming + /v2/accept.
+	c3, a3 := pairHostAndClient(t, env, hostCtrl, id.hostID)
+	defer c3.Close()
+	defer a3.Close()
+	if err := a3.WriteMessage(websocket.BinaryMessage, []byte("fallback-ok")); err != nil {
+		t.Fatalf("a3 write: %v", err)
+	}
+	mt, data, err := c3.ReadMessage()
+	if err != nil || mt != websocket.BinaryMessage || string(data) != "fallback-ok" {
+		t.Fatalf("fallback pair mismatch: mt=%d data=%q err=%v", mt, string(data), err)
+	}
+}
+
+func TestStandbyPoolCleanupOnDisconnectReplaceDrainAndHeartbeat(t *testing.T) {
+	t.Run("disconnect-and-replace-cleanup", func(t *testing.T) {
+		env := startTestRelay(t, Config{Open: true})
+		id := newTestHostIdentity(t)
+
+		hostA, _ := registerHost(t, env, id, "")
+		defer hostA.Close()
+		sbA := openStandbySocket(t, env, id)
+		defer sbA.Close()
+
+		// Replacing hostA with hostB must close hostA's idle standby socket with 4409.
+		hostB, _ := registerHost(t, env, id, "")
+		defer hostB.Close()
+		expectCloseCode(t, hostA, CloseReplaced)
+		expectCloseCode(t, sbA, CloseReplaced)
+
+		// Opening standby on hostB then closing hostB must close hostB's standby cleanly.
+		sbB := openStandbySocket(t, env, id)
+		defer sbB.Close()
+		_ = hostB.Close()
+		expectCloseCode(t, sbB, websocket.CloseGoingAway)
+
+		deadline := time.Now().Add(2 * time.Second)
+		for env.srv.ActiveConns() != 0 && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if got := env.srv.ActiveConns(); got != 0 {
+			t.Fatalf("expected 0 active conns after host disconnect, got %d", got)
+		}
+	})
+
+	t.Run("drain-notifies-and-closes-idle-standby", func(t *testing.T) {
+		env := startTestRelay(t, Config{
+			Open:             true,
+			DrainGracePeriod: 300 * time.Millisecond,
+		})
+		id := newTestHostIdentity(t)
+
+		hostCtrl, _ := registerHost(t, env, id, "")
+		defer hostCtrl.Close()
+		sb := openStandbySocket(t, env, id)
+		defer sb.Close()
+
+		drainDone := make(chan struct{})
+		go func() {
+			defer close(drainDone)
+			env.srv.Drain(context.Background())
+		}()
+
+		_ = sb.SetReadDeadline(time.Now().Add(2 * time.Second))
+		var dm DrainMessage
+		if err := sb.ReadJSON(&dm); err != nil {
+			t.Fatalf("standby read drain: %v", err)
+		}
+		if dm.Type != "drain" || dm.RetryAfterMs != DrainRetryAfterMs {
+			t.Fatalf("unexpected standby drain message: %+v", dm)
+		}
+		_ = sb.Close()
+		_ = hostCtrl.Close()
+
+		select {
+		case <-drainDone:
+		case <-time.After(2 * time.Second):
+			t.Fatal("Drain did not complete with idle standby sockets")
+		}
+		if got := env.srv.ActiveConns(); got != 0 {
+			t.Fatalf("expected 0 active conns after drain, got %d", got)
+		}
+	})
+
+	t.Run("idle-standby-heartbeat-eviction", func(t *testing.T) {
+		env := startTestRelay(t, Config{
+			Open:              true,
+			HeartbeatInterval: 40 * time.Millisecond,
+			MaxStandbyPerHost: 1,
+		})
+		id := newTestHostIdentity(t)
+
+		hostCtrl, _ := registerHost(t, env, id, "")
+		defer hostCtrl.Close()
+		// Keep hostCtrl alive by draining control frames (pong handled automatically).
+		go func() {
+			for {
+				if _, _, err := hostCtrl.ReadMessage(); err != nil {
+					return
+				}
+			}
+		}()
+
+		sb := openStandbySocket(t, env, id)
+		defer sb.Close()
+		// Drop all pings on standby socket -> server must evict it after 3 missed pongs.
+		sb.SetPingHandler(func(string) error { return nil })
+		expectCloseCode(t, sb, CloseTimeout)
+
+		// Slot must now be free so a replacement standby socket succeeds.
+		sb2 := openStandbySocket(t, env, id)
+		defer sb2.Close()
+	})
+
+	t.Run("standby-first-frame-timeout", func(t *testing.T) {
+		env := startTestRelay(t, Config{
+			Open:              true,
+			FirstFrameTimeout: 120 * time.Millisecond,
+		})
+		id := newTestHostIdentity(t)
+
+		hostCtrl, _ := registerHost(t, env, id, "")
+		defer hostCtrl.Close()
+		sb := openStandbySocket(t, env, id)
+		defer sb.Close()
+
+		c := dialWS(t, env.baseWS+"/v2/connect/"+id.hostID)
+		defer c.Close()
+
+		var p PairedMessage
+		if err := c.ReadJSON(&p); err != nil {
+			t.Fatalf("client read paired: %v", err)
+		}
+		if err := sb.ReadJSON(&p); err != nil {
+			t.Fatalf("standby read paired: %v", err)
+		}
+		// Neither side sends a host binary frame -> both close with 4408.
+		expectCloseCode(t, c, CloseTimeout)
+		expectCloseCode(t, sb, CloseTimeout)
+	})
+}

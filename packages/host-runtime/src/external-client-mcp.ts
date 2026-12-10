@@ -403,7 +403,7 @@ const TOOLS: Tool[] = [
           },
         },
         requestId: string("Idempotency key for this receiver"),
-        timeoutMs: integer("Positive timeout in milliseconds"),
+        timeoutMs: { ...integer("Positive timeout in milliseconds"), minimum: 1 },
       },
       required: ["members"],
     },

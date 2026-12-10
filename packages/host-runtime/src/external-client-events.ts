@@ -102,35 +102,42 @@ export class ClientEventLog {
   async #append(client: string, events: readonly NewClientEvent[]): Promise<ClientEvent[]> {
     if (events.length === 0) return [];
     const directory = this.#clientDirectory(client);
-    await mkdir(directory, { recursive: true, mode: 0o700 });
-    const now = this.#now();
-    let last = this.#lastIds.get(client) ?? (await this.#lastId(client));
-    const written = events.map((event) => {
-      last = Math.max(now * 1_000, last + 1);
-      return { id: last, time: new Date(now).toISOString(), ...event };
-    });
-    const file = path.join(directory, `${dayOf(now)}.jsonl`);
-    const text = written.map((event) => `${JSON.stringify(event)}\n`).join("");
-    const handle = await open(file, "a+", 0o600);
+    let appendStarted = false;
     try {
-      // A line cut short by a crash must not swallow the next event.
-      const { size } = await handle.stat();
-      let separator = "";
-      if (size > 0) {
-        const last = Buffer.alloc(1);
-        await handle.read(last, 0, 1, size - 1);
-        if (last.toString("utf8") !== "\n") separator = "\n";
+      await mkdir(directory, { recursive: true, mode: 0o700 });
+      const now = this.#now();
+      let last = this.#lastIds.get(client) ?? (await this.#lastId(client));
+      const written = events.map((event) => {
+        last = Math.max(now * 1_000, last + 1);
+        return { id: last, time: new Date(now).toISOString(), ...event };
+      });
+      const file = path.join(directory, `${dayOf(now)}.jsonl`);
+      const text = written.map((event) => `${JSON.stringify(event)}\n`).join("");
+      const handle = await open(file, "a+", 0o600);
+      try {
+        // A line cut short by a crash must not swallow the next event.
+        const { size } = await handle.stat();
+        let separator = "";
+        if (size > 0) {
+          const last = Buffer.alloc(1);
+          await handle.read(last, 0, 1, size - 1);
+          if (last.toString("utf8") !== "\n") separator = "\n";
+        }
+        appendStarted = true;
+        await handle.appendFile(`${separator}${text}`);
+        // Durable before it counts as delivered.
+        await handle.sync();
+      } finally {
+        await handle.close();
       }
-      await handle.appendFile(`${separator}${text}`);
-      // Durable before it counts as delivered.
-      await handle.sync();
-    } finally {
-      await handle.close();
+      this.#lastIds.set(client, last);
+      await this.#prune(client);
+      this.#signals.emit(client);
+      return written;
+    } catch (error) {
+      if (appendStarted) throw error;
+      throw new DelegationControlError("INTERNAL_ERROR", String(error), { notStarted: true });
     }
-    this.#lastIds.set(client, last);
-    await this.#prune(client);
-    this.#signals.emit(client);
-    return written;
   }
 
   /** Events after the cursor, oldest first. `after` 0 reads from the oldest retained event. */

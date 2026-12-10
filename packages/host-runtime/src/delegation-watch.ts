@@ -1167,7 +1167,12 @@ export class DelegationWatchService {
     await this.#ready;
     if (
       this.#cancelling.has(threadId) ||
-      this.#watches.some((w) => w.notifyThreadId === threadId && w.state === "pendingDelivery")
+      this.#watches.some(
+        (w) =>
+          w.notifyThreadId === threadId &&
+          this.#deliverable(w) &&
+          (w.delivering || w.deliveryDeadline === undefined || Date.now() < w.deliveryDeadline),
+      )
     )
       throw new DelegationControlError(
         "THREAD_BUSY",

@@ -1,7 +1,9 @@
 import { randomBytes } from "node:crypto";
-import { link, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { renameSync } from "node:fs";
+import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import lockfile from "proper-lockfile";
 import { z } from "zod";
 import {
   THREAD_WATCH_ALL_SETTLE_REASONS,
@@ -46,7 +48,8 @@ const recordSchema = z
 export type PersistedWatchSet = z.infer<typeof recordSchema>;
 export interface DelegationWatchSetStore {
   adopt(): Promise<PersistedWatchSet[]>;
-  save(record: PersistedWatchSet): Promise<void>;
+  /** Initial registration checks its deadline immediately before atomic publication. */
+  save(record: PersistedWatchSet, beforePublish?: () => void): Promise<void>;
   remove(id: string): Promise<void>;
 }
 const fileSchema = z.object({
@@ -87,8 +90,7 @@ function ownerAlive(owner: Owner, self: Owner): boolean {
 /**
  * One file per watch, owned by the Runtime process that wrote it. Several
  * Runtimes may share the data directory; each writes only its own records, and
- * a starting Runtime adopts records whose owner has exited. Adoption claims a
- * record with an atomic rename, so only one Runtime takes it over.
+ * a starting Runtime checks ownership and publishes its claim under a per-record lock.
  */
 export class FileDelegationWatchSetStore implements DelegationWatchSetStore {
   readonly #directory: string;
@@ -126,66 +128,83 @@ export class FileDelegationWatchSetStore implements DelegationWatchSetStore {
     return adopted;
   }
 
-  async save(watch: PersistedWatchSet): Promise<void> {
+  async save(watch: PersistedWatchSet, beforePublish?: () => void): Promise<void> {
     await mkdir(this.#directory, { recursive: true, mode: 0o700 });
-    await this.#writeOwned(this.#recordPath(watch.watchSetId), watch);
+    await this.#writeOwned(this.#recordPath(watch.watchSetId), watch, beforePublish);
   }
 
-  async #writeOwned(target: string, watchSet: PersistedWatchSet) {
+  async #writeOwned(target: string, watchSet: PersistedWatchSet, beforePublish?: () => void) {
     const file: WatchSetFile = { formatVersion: 1, owner: this.#owner, watchSet };
     const temporary = `${target}.${randomBytes(6).toString("hex")}.tmp`;
     try {
       await writeFile(temporary, `${JSON.stringify(file)}\n`, { mode: 0o600, flag: "wx" });
-      await rename(temporary, target);
-    } finally {
+      if (beforePublish) {
+        // Publish in the same event-loop turn as the deadline check.
+        beforePublish();
+        renameSync(temporary, target);
+      } else await rename(temporary, target);
+    } catch (error) {
       await rm(temporary, { force: true });
+      throw error;
     }
   }
 
   async remove(id: string): Promise<void> {
-    await rm(this.#recordPath(id), { force: true });
+    const canonical = this.#recordPath(id);
+    try {
+      const release = await this.#lock(canonical);
+      try {
+        await rm(canonical, { force: true });
+      } finally {
+        await release();
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
   }
 
   async #adoptFile(name: string): Promise<PersistedWatchSet | undefined> {
     const source = path.join(this.#directory, name);
-    let text: string;
-    let parsed: WatchSetFile;
+    const canonical = path.join(this.#directory, name.split(CLAIM_MARKER)[0]!);
+    const release = await this.#lock(canonical);
     try {
-      text = await readFile(source, "utf8");
-      parsed = parseWatchSetFile(text);
-      if (name.split(CLAIM_MARKER)[0] !== parsed.watchSet.watchSetId + RECORD_SUFFIX)
-        throw new Error("Watch set identifier does not match record name");
+      const text = await readFile(source, "utf8");
+      let parsed: WatchSetFile;
+      try {
+        parsed = parseWatchSetFile(text);
+        if (this.#recordPath(parsed.watchSet.watchSetId) !== canonical)
+          throw new Error("Watch set identifier does not match record name");
+      } catch (error) {
+        await rename(source, source + "." + Date.now() + ".invalid");
+        throw error;
+      }
+      if (source === canonical && ownerAlive(parsed.owner, this.#owner)) return;
+      if (source !== canonical) {
+        // Legacy orphan claims must never overwrite a newer canonical record.
+        try {
+          await readFile(canonical);
+          await rm(source);
+          return;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+        await rename(source, canonical);
+      }
+      await this.#writeOwned(canonical, parsed.watchSet);
+      return parsed.watchSet;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-      await rename(source, `${source}.${Date.now()}.invalid`).catch(() => undefined);
-      throw new Error(`Set aside unreadable watch record ${name}: ${String(error)}`);
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    } finally {
+      await release();
     }
-    if (name.endsWith(RECORD_SUFFIX) && ownerAlive(parsed.owner, this.#owner)) return undefined;
-    // Unique per adopter, so two stores in one process never share a claim.
-    const claim = `${this.#recordPath(parsed.watchSet.watchSetId)}${CLAIM_MARKER}${this.#owner.pid}.${randomBytes(4).toString("hex")}`;
-    try {
-      await rename(source, claim);
-    } catch (error) {
-      // Another Runtime claimed it first.
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-      throw error;
-    }
-    // Between the read and the rename another Runtime may have adopted the
-    // record and saved it again under its own owner. The rename then took that
-    // live record, so hand it back instead of adopting it a second time. `link`
-    // does not replace a record its owner has written since.
-    if ((await readFile(claim, "utf8").catch(() => undefined)) !== text) {
-      await link(claim, source).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== "EEXIST") throw error;
-      });
-      await rm(claim, { force: true });
-      return undefined;
-    }
-    // Publish the newly owned claim in one rename. A crash leaves a claim or a
-    // canonical record, never an old claim that can later resurrect a delivered set.
-    await this.#writeOwned(claim, parsed.watchSet);
-    await rename(claim, this.#recordPath(parsed.watchSet.watchSetId));
-    return parsed.watchSet;
+  }
+
+  #lock(canonical: string) {
+    return lockfile.lock(canonical, {
+      realpath: false,
+      lockfilePath: canonical + ".lock",
+      retries: { retries: 30, minTimeout: 50, maxTimeout: 500 },
+    });
   }
 
   #recordPath(id: string): string {

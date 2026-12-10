@@ -922,3 +922,105 @@ it.each(["receiver", "member"] as const)(
     }
   },
 );
+
+it("rejects registration while its initial save is pending and cleans up a late write", async () => {
+  const h = harness();
+  const save = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  h.save.mockImplementationOnce(async (record) => {
+    entered.resolve();
+    await save.promise;
+    h.data.set(record.watchSetId, record);
+  });
+  const registration = Promise.allSettled([
+    h.service.watchAll({ notifyThreadId: "lead", members: [{ threadId: "a" }], timeoutMs: 10 }),
+  ]);
+  await entered.promise;
+  await tick(10);
+  try {
+    expect(await Promise.race([registration, Promise.resolve("pending")])).toMatchObject([
+      { status: "rejected", reason: { details: { timedOut: true } } },
+    ]);
+  } finally {
+    save.resolve();
+  }
+  await tick();
+  expect(await h.options.store.adopt()).toEqual([]);
+  expect(await h.service.listWatchSetSnapshots("lead")).toEqual([]);
+  expect(h.send.mock.calls).toEqual([]);
+});
+
+it.each(["registration", "poll"] as const)(
+  "ignores completion evidence outside the %s deadline",
+  async (phase) => {
+    const h = harness(100);
+    const late = Promise.withResolvers<DelegationThreadSnapshot>();
+    if (phase === "registration")
+      h.read.mockResolvedValueOnce(state("a", "completed")).mockReturnValueOnce(late.promise);
+    const result = h.service.watchAll({
+      notifyThreadId: "lead",
+      members: [{ threadId: "a" }],
+      timeoutMs: 10,
+    });
+    if (phase === "poll") {
+      await result;
+      h.read.mockReturnValueOnce(late.promise);
+    }
+    await tick(11);
+    late.resolve(state("a", "completed"));
+    await tick(100);
+    const row = await h.service.getWatchSetSnapshot(lookup((await result).watchSetId));
+    expect(row.reason).toBe("watchTimedOut");
+  },
+);
+
+it("keeps an uncertain delivery queryable while retrying its recovery write", async () => {
+  const h = harness();
+  const a = await h.watch("a");
+  const b = await h.watch("b");
+  h.service.close();
+  h.data.set(a.watchSetId, {
+    ...a,
+    deliveryState: "inFlight",
+    reason: "allCompleted",
+    deliveryDeadline: Date.now() + 1000,
+  });
+  h.save.mockRejectedValueOnce(new Error("disk full"));
+  const diagnose = vi.fn();
+  const restored = new DelegationWatchSetService({ ...h.options, diagnose });
+  try {
+    expect(await restored.getWatchSetSnapshot(lookup(b.watchSetId))).toMatchObject({
+      deliveryState: "watching",
+    });
+    expect(await restored.getWatchSetSnapshot(lookup(a.watchSetId))).toMatchObject({
+      deliveryState: "deliveryUnknown",
+    });
+    expect(diagnose).toHaveBeenCalled();
+    await tick();
+    expect(h.data.get(a.watchSetId)?.deliveryState).toBe("deliveryUnknown");
+    expect(h.send.mock.calls).toEqual([]);
+  } finally {
+    restored.close();
+  }
+});
+
+it("rejects an unauthorized preflight and defers the observation deadline while a member is held", async () => {
+  const h = harness();
+  h.read.mockRejectedValueOnce(new DelegationControlError("FORBIDDEN", "denied"));
+  await expect(h.watch("a")).rejects.toMatchObject({ code: "FORBIDDEN" });
+  expect(h.data.size).toBe(0);
+  h.read.mockRejectedValueOnce(new DelegationControlError("RUNTIME_UNREACHABLE", "offline"));
+  const result = await h.service.watchAll({
+    notifyThreadId: "lead",
+    members: [{ threadId: "a" }],
+    timeoutMs: 10,
+  });
+  await h.service.holdTarget("a", undefined, async () => {
+    await tick(40);
+    expect(await h.service.getWatchSetSnapshot(result)).toMatchObject({
+      deliveryState: "watching",
+    });
+  });
+  await tick();
+  expect(await h.service.getWatchSetSnapshot(result)).toMatchObject({ reason: "watchTimedOut" });
+});

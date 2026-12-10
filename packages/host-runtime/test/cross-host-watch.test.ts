@@ -1046,11 +1046,105 @@ it("registers and revokes a fixed roster through the CLI, isolated from single w
         callerThreadId: "lead",
       }),
     ).toMatchObject({ error: { code: "FORBIDDEN" } });
+    expect(
+      await post("secret", {
+        watchSetId: set.watchSetId,
+        notifyThreadId: "lead",
+        callerThreadId: "inactive",
+      }),
+    ).toMatchObject({ error: { code: "FORBIDDEN" } });
+    expect(await post("secret", { watchSetId: set.watchSetId })).toMatchObject({
+      error: { code: "FORBIDDEN" },
+    });
     await registry.watch({ threadId: "a", notifyThreadId: "lead", timeoutMs: 10000 });
     expect(
       JSON.parse((await runCli(["thread", "unwatch-all", set.watchSetId], env)).stdout),
     ).toMatchObject({ removed: true, inFlight: false });
     expect((await registry.watches()).watches).toHaveLength(1);
+  } finally {
+    registry.close();
+    await server.close();
+  }
+});
+
+it("requires bound receiver identities when two native Threads share a Runtime token", async () => {
+  const owners = ["lead", "other"];
+  const threads = new Map([...owners, "child"].map((id) => [id, snapshot(id, "running")]));
+  const registry = new DelegationControlRegistry();
+  registry.register(createLocalRegistration({ threads, activeNativeThreadIds: () => owners }));
+  const server = await startDelegationControlServer({
+    token: "shared",
+    api: registry,
+    watchApi: registry,
+  });
+  const post = async (route: string, token: string, body: object) =>
+    (
+      await fetch(server.endpoint + "/v1/thread/" + route, {
+        method: "POST",
+        headers: { authorization: "Bearer " + token },
+        body: JSON.stringify(body),
+      })
+    ).json();
+  const members = [{ threadId: "child" }];
+  const forbidden = { error: { code: "FORBIDDEN" } };
+  try {
+    for (const notifyThreadId of owners) {
+      const token = boundDelegationToken("shared", notifyThreadId);
+      const successor = owners.find((id) => id !== notifyThreadId)!;
+      const other = boundDelegationToken("shared", successor);
+      const receiver = { notifyThreadId, callerThreadId: notifyThreadId };
+      const register = { ...receiver, members, requestId: notifyThreadId };
+      const set = await post("watch-all", token, register);
+      expect(set).toMatchObject({ notifyThreadId, deliveryState: "watching" });
+      const lookup = { ...receiver, watchSetId: set.watchSetId };
+      for (const denied of ["shared", other]) {
+        expect(await post("watch-all", denied, { ...receiver, members })).toMatchObject(forbidden);
+        expect(await post("watch-all", denied, register)).toMatchObject(forbidden);
+        expect(await post("watch-set", denied, lookup)).toMatchObject(forbidden);
+        expect(await post("unwatch-all", denied, lookup)).toMatchObject(forbidden);
+      }
+      const shared = { kind: "agent" as const };
+      await expect(
+        registry.listWatchSetSnapshots(attachCallerAuthContext({ ...receiver }, shared)),
+      ).rejects.toMatchObject(forbidden.error);
+      await expect(
+        registry.subscribeWatchSet(attachCallerAuthContext({ ...lookup }, shared), vi.fn()),
+      ).rejects.toMatchObject(forbidden.error);
+      const move = {
+        fromNotifyThreadId: notifyThreadId,
+        toNotifyThreadId: successor,
+        watchSetIds: [set.watchSetId],
+        callerThreadId: notifyThreadId,
+      };
+      await expect(
+        registry.rebindNotifyThread(attachCallerAuthContext(move, shared)),
+      ).rejects.toMatchObject(forbidden.error);
+      expect(await post("watch-all", token, register)).toMatchObject({
+        watchSetId: set.watchSetId,
+      });
+      expect(await post("watch-set", token, lookup)).toMatchObject({ notifyThreadId });
+      const ownerAuth = { kind: "agent" as const, boundThreadId: notifyThreadId };
+      const successorAuth = { kind: "agent" as const, boundThreadId: successor };
+      await expect(
+        registry.rebindNotifyThread(attachCallerAuthContext({ ...move }, successorAuth)),
+      ).rejects.toMatchObject(forbidden.error);
+      const listener = vi.fn();
+      await registry.subscribeWatchSet(attachCallerAuthContext({ ...lookup }, ownerAuth), listener);
+      await registry.rebindNotifyThread(attachCallerAuthContext({ ...move }, ownerAuth));
+      expect(listener).toHaveBeenCalledWith(undefined);
+      expect(await post("watch-set", token, lookup)).toMatchObject(forbidden);
+      await registry.rebindNotifyThread(
+        attachCallerAuthContext(
+          {
+            fromNotifyThreadId: successor,
+            toNotifyThreadId: notifyThreadId,
+            watchSetIds: [set.watchSetId],
+          },
+          successorAuth,
+        ),
+      );
+      expect(await post("unwatch-all", token, lookup)).toMatchObject({ removed: true });
+    }
   } finally {
     registry.close();
     await server.close();
@@ -1185,6 +1279,121 @@ it("requires the authenticated receiver before joining a keyed registration or r
     expect(await register("lead")).toEqual(result);
   } finally {
     resume.resolve();
+    registry.close();
+  }
+});
+
+it("polls only the history tail for unseen Turns and finds newly appended Turns", async () => {
+  vi.useFakeTimers();
+  const threads = new Map(["a", "lead"].map((id) => [id, snapshot(id, "running")]));
+  const runtime = createLocalRegistration({ threads });
+  let total = 300;
+  const ranges: number[] = [];
+  runtime.read = async (input) => {
+    const current = threads.get(input.threadId)!;
+    if (input.view !== "messages") return current;
+    const to = input.to ?? total,
+      from = Math.max(1, to - 9);
+    ranges.push(to);
+    return {
+      ...current,
+      totalTurns: total,
+      from,
+      to,
+      turns: Array.from({ length: to - from + 1 }, (_, i) => ({
+        turnNumber: to - i,
+        turnId: String(to - i),
+        status: "completed",
+        messages: [],
+      })),
+    };
+  };
+  const registry = new DelegationControlRegistry({ watchOptions: { pollIntervalMs: 20 } });
+  registry.register(runtime);
+  try {
+    const result = await registry.watchAll({
+      notifyThreadId: "lead",
+      members: [{ threadId: "a", turnId: "301" }],
+    });
+    expect(result.members[0]?.state).toBe("pending");
+    expect(ranges.filter((to) => to === 10)).toHaveLength(1);
+    ranges.length = 0;
+    await vi.advanceTimersByTimeAsync(41);
+    expect(new Set(ranges)).toEqual(new Set([300]));
+    total = 302;
+    await vi.advanceTimersByTimeAsync(41);
+    expect(
+      await registry.getWatchSetSnapshot(
+        attachCallerAuthContext(
+          { watchSetId: result.watchSetId, notifyThreadId: "lead" },
+          { kind: "agent", boundThreadId: "lead" },
+        ),
+      ),
+    ).toMatchObject({ reason: "allCompleted" });
+  } finally {
+    registry.close();
+    vi.useRealTimers();
+  }
+});
+
+it("runs cancel and interrupt while watch set adoption is pending and reconciles the cancel", async () => {
+  const restored =
+    Promise.withResolvers<import("../src/delegation-watch-set-store.js").PersistedWatchSet[]>();
+  const registry = new DelegationControlRegistry({
+    watchSetStore: { adopt: () => restored.promise, save: async () => {}, remove: async () => {} },
+  });
+  const runtime = createLocalRegistration({
+    threads: new Map(["a", "b", "lead"].map((id) => [id, snapshot(id, "running")])),
+  });
+  runtime.cancel = async ({ threadId }) => ({
+    threadId,
+    turnId: "turn-1",
+    harnessId: "pi",
+    cancelled: true,
+  });
+  runtime.wait = async ({ threadId }) => ({
+    ...snapshot(threadId, "interrupted"),
+    timedOut: false,
+  });
+  registry.register(runtime);
+  try {
+    const actions = Promise.all([
+      registry.cancel({ threadId: "a" }),
+      registry.send({ threadId: "b", message: "continue", interrupt: true }),
+    ]);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(await Promise.race([actions, Promise.resolve("blocked")])).toMatchObject([
+      { cancelled: true },
+      { threadId: "b", status: "running" },
+    ]);
+    restored.resolve([
+      {
+        watchSetId: "set",
+        revision: 1,
+        notifyThreadId: "lead",
+        members: ["a", "b"].map((threadId) => ({
+          threadId,
+          label: threadId,
+          state: "running",
+          lastObservedAt: null,
+        })),
+        deadline: Date.now() + 1000,
+        deliveryState: "watching",
+      },
+    ]);
+    expect(
+      await registry.getWatchSetSnapshot(
+        attachCallerAuthContext(
+          { watchSetId: "set", notifyThreadId: "lead" },
+          { kind: "agent", boundThreadId: "lead" },
+        ),
+      ),
+    ).toMatchObject({
+      reason: "memberCancelled",
+      members: [{ state: "cancelled" }, { state: "running" }],
+    });
+  } finally {
+    restored.resolve([]);
     registry.close();
   }
 });

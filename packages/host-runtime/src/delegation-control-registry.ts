@@ -2,6 +2,7 @@ import {
   DelegationWatchSetService,
   type RebindWatchSetsInput,
   type WatchSetListener,
+  type WatchSetHistoryCursor,
 } from "./delegation-watch-set.js";
 import {
   normalizeWatchSetMembers,
@@ -223,7 +224,7 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
               options.clientEvents!.append(client, [{ type: "watch-all", ...notice }]),
           }
         : {}),
-      read: (m) => this.#readWatchSetMember(m),
+      read: (m, cursor) => this.#readWatchSetMember(m, cursor),
       checkReceiver: (id) => this.#watchService.checkLocalReceiver(id),
       send: (id, message) => this.#watchService.sendWatchSetNotice(id, message),
     });
@@ -542,7 +543,7 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
     hostId: string,
     threadId: string,
     callOptions?: RemotePeerCallOptions,
-    view: Pick<ThreadReadInput, "view" | "to"> = { view: "result" },
+    view: Pick<ThreadReadInput, "view" | "from" | "to"> = { view: "result" },
   ): Promise<DelegationThreadSnapshot> {
     const snapshot = await this.#callRemotePeerVerified<DelegationThreadSnapshot>(
       hostId,
@@ -1079,10 +1080,14 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
     return this.#watchService.watch({ ...rest, notifyThreadId });
   }
 
-  async #readWatchSetMember(m: WatchSetMember) {
+  async #readWatchSetMember(m: WatchSetMember, cursor?: WatchSetHistoryCursor) {
     const signal = m.hostId ? AbortSignal.timeout(8000) : undefined;
-    const read = (view: ThreadReadInput["view"], to?: number) => {
-      const range = { view, ...(to !== undefined ? { to } : {}) };
+    const read = (view: ThreadReadInput["view"], to?: number, from?: number) => {
+      const range = {
+        view,
+        ...(from !== undefined ? { from } : {}),
+        ...(to !== undefined ? { to } : {}),
+      };
       if (!m.hostId || !signal) return this.read({ threadId: m.threadId, ...range });
       return raceWithAbort(
         this.#readRemotePeerVerified(m.hostId, m.threadId, { signal, timeoutMs: 8000 }, range),
@@ -1091,13 +1096,29 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
     };
     let page = await read("result");
     if (!m.requestedTurnId || page.turn?.turnId === m.requestedTurnId) return page;
+    if (cursor?.turnNumber) {
+      page = await read("messages", cursor.turnNumber, cursor.turnNumber);
+      if (page.turns?.some((turn) => turn.turnId === m.requestedTurnId)) return page;
+      delete cursor.turnNumber;
+      delete cursor.scannedTo;
+    }
     page = await read("messages");
-    while (!page.turns?.some((t) => t.turnId === m.requestedTurnId) && page.from && page.from > 1) {
+    const end = page.to ?? 0;
+    const scanned = cursor?.scannedTo ?? 0;
+    const floor = scanned <= end ? scanned : 0;
+    while (true) {
+      const found = page.turns?.find((turn) => turn.turnId === m.requestedTurnId);
+      if (found) {
+        if (cursor) cursor.turnNumber = found.turnNumber;
+        break;
+      }
+      if (!page.from || page.from <= floor + 1) break;
       const to = page.from - 1;
       page = await read("messages", to);
       if (page.from && page.from > to)
         throw new DelegationControlError("INTERNAL_ERROR", "Invalid Turn history range");
     }
+    if (cursor) cursor.scannedTo = end;
     return page;
   }
 
@@ -1113,16 +1134,21 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
     if (requested && (isRemoteHostId(requested.hostId) || isPeerOrigin(requested.threadId)))
       throw new DelegationControlError("UNSUPPORTED", "Watch set receiver must be local");
     let owner = auth?.kind === "external-client" ? clientOrigin(auth.client) : auth?.boundThreadId;
-    if (requireOwner && auth?.kind === "agent" && !owner) {
+    if (auth?.kind === "agent" && !owner) {
       const { ids } = await this.#collectActiveNativeThreadIds();
-      if (ids.size === 1 && input.callerThreadId && ids.has(input.callerThreadId))
-        owner = [...ids][0];
+      if (ids.size === 1) {
+        const [active] = ids;
+        if (input.callerThreadId === active) owner = active;
+      }
     }
     if (
-      (requireOwner || auth?.kind === "external-client") &&
+      (requireOwner || auth !== undefined) &&
       (!owner || (requested && requested.threadId !== owner))
     )
-      throw new DelegationControlError("FORBIDDEN", "Verified watch set receiver is required");
+      throw new DelegationControlError(
+        "FORBIDDEN",
+        "A verified watch set receiver is required. When multiple native Threads are active, use a token bound to the receiver.",
+      );
     const id = requested?.threadId ?? owner;
     if (!id) throw new DelegationControlError("INVALID_ARGUMENT", "notifyThreadId is required");
     return id;

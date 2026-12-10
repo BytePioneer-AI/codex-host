@@ -65,7 +65,7 @@ export function formatThreadWatchAllNotice(notice: ThreadWatchAllNotice): string
 }
 
 export function parseThreadWatchAllNotice(text: string): ThreadWatchAllNotice | undefined {
-  const [header = "", ...lines] = text.trim().split(/\r?\n/u);
+  const [header = "", ...lines] = text.split(/\r?\n/u);
   const match =
     /^\[codexhost thread watch-all\] watchSetId=([\w-]+) reason=(\w+) completed=(\d+)\/(\d+)$/u.exec(
       header,
@@ -79,7 +79,7 @@ export function parseThreadWatchAllNotice(text: string): ThreadWatchAllNotice | 
   try {
     for (const line of lines) {
       const row =
-        /^- \[([^\]\[\n]+)\]\(thread:\/\/([^\s()<>"?#/]+)(?:\?hostId=([^&#()\s]+))?\): (\w+) (\{.*\})$/u.exec(
+        /^- \[([^\]\[\r\n]+)\]\(thread:\/\/([^\s()<>"?#/]+)(?:\?hostId=([^&#()\s]+))?\): (\w+) (\{[^\r\n]*\})$/u.exec(
           line,
         );
       if (!row) return undefined;
@@ -110,7 +110,7 @@ export function parseThreadWatchAllNotice(text: string): ThreadWatchAllNotice | 
   const completedCount = members.filter((m) => m.state === "completed").length;
   if (
     completedCount !== Number(match[3]) ||
-    (reason.data === "allCompleted") !== (completedCount === members.length)
+    (reason.data === "allCompleted" && completedCount !== members.length)
   )
     return undefined;
   if (

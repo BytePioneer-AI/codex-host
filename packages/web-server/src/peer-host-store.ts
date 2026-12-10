@@ -8,13 +8,16 @@ import {
   remotePeerColorSchema,
   remotePeerIdSchema,
   remotePeerNodeIdSchema,
+  remotePeerRelayV2ConfigSchema,
   remotePeerSshConfigSchema,
   remotePeerTransportKindSchema,
   type RemotePeerAddParams,
   type RemotePeerColor,
+  type RemotePeerRelayV2Config,
   type RemotePeerSshConfig,
   type RemotePeerTransportKind,
 } from "@codexhost/shared-contracts";
+import { normalizeRelayV2BaseUrl, parseRelayV2PeerLink } from "./remote-relay-v2/links.ts";
 
 export interface PeerRecord {
   peerId: string;
@@ -29,6 +32,7 @@ export interface PeerRecord {
   ssh?: RemotePeerSshConfig | undefined;
   sshKeyPath?: string | undefined;
   sshIntroduced?: true | undefined;
+  relayV2?: RemotePeerRelayV2Config | undefined;
   createdAt: string;
   updatedAt: string;
 }
@@ -45,6 +49,7 @@ const peerRecordSchema = z.object({
   ssh: remotePeerSshConfigSchema.optional(),
   sshKeyPath: z.string().min(1).max(1024).optional(),
   sshIntroduced: z.literal(true).optional(),
+  relayV2: remotePeerRelayV2ConfigSchema.optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -57,6 +62,24 @@ export function isSshPeerRecord(
     record.ssh !== undefined ||
     record.origin.toLowerCase().startsWith("ssh://")
   );
+}
+
+export function isRelayV2PeerRecord(
+  record: Pick<PeerRecord, "transportKind" | "relayV2" | "origin">,
+): boolean {
+  return (
+    record.transportKind === "relay-v2" ||
+    record.relayV2 !== undefined ||
+    record.origin.toLowerCase().startsWith("relay-v2://")
+  );
+}
+
+export function formatRelayV2PeerOrigin(config: RemotePeerRelayV2Config): string {
+  const normalized = normalizeRelayV2BaseUrl(config.relayUrl);
+  const url = new URL(normalized);
+  const hostPort = url.port ? `${url.hostname}:${url.port}` : url.hostname;
+  const basePath = url.pathname.replace(/\/+$/u, "");
+  return `relay-v2://${config.hostId}@${hostPort}${basePath}`;
 }
 
 export function formatSshPeerOrigin(
@@ -96,6 +119,13 @@ function sanitizePeerRecordForPersistence(record: PeerRecord): PeerRecord {
   }
   if (record.sshKeyPath !== undefined) persisted.sshKeyPath = record.sshKeyPath;
   if (record.sshIntroduced) persisted.sshIntroduced = true;
+  if (record.relayV2 !== undefined) {
+    persisted.relayV2 = {
+      relayUrl: record.relayV2.relayUrl,
+      hostId: record.relayV2.hostId,
+      ...(record.relayV2.pin !== undefined ? { pin: record.relayV2.pin } : {}),
+    };
+  }
   return persisted;
 }
 
@@ -234,6 +264,9 @@ export function classifyPeerTransport(origin: string): {
   if (origin.toLowerCase().startsWith("ssh://")) {
     return { transportKind: "ssh", encrypted: true };
   }
+  if (origin.toLowerCase().startsWith("relay-v2://")) {
+    return { transportKind: "relay-v2", encrypted: true };
+  }
   const url = URL.parse(origin);
   if (!url) return { transportKind: "custom", encrypted: false };
   const h = url.hostname.toLowerCase();
@@ -263,12 +296,61 @@ export function parsePeerUrl(raw: string, options: ParseConnectionLinkOptions = 
   return url;
 }
 
+function validateRelayV2UrlPolicy(relayUrl: string, options: ParseConnectionLinkOptions): void {
+  const normalized = new URL(normalizeRelayV2BaseUrl(relayUrl));
+  if (normalized.protocol === "wss:") normalized.protocol = "https:";
+  else if (normalized.protocol === "ws:") normalized.protocol = "http:";
+  parsePeerUrl(normalized.href, options);
+}
+
 export function parseConnectionLink(
-  input: string | Pick<RemotePeerAddParams, "connectionUrl" | "origin" | "token">,
+  input:
+    | string
+    | (Pick<RemotePeerAddParams, "connectionUrl" | "origin" | "token"> & {
+        relayV2?: RemotePeerRelayV2Config | undefined;
+      }),
   options: ParseConnectionLinkOptions = {},
-) {
+): {
+  origin: string;
+  token: string;
+  transportKind: RemotePeerTransportKind;
+  encrypted: boolean;
+  relayV2?: RemotePeerRelayV2Config | undefined;
+} {
   const p = typeof input === "string" ? { connectionUrl: input } : input;
-  const url = parsePeerUrl(p.connectionUrl ?? p.origin ?? "", options);
+  if (p.relayV2 !== undefined) {
+    validateRelayV2UrlPolicy(p.relayV2.relayUrl, options);
+    const token = p.token;
+    if (!token || token.length > 2048 || /\s/u.test(token)) throw Error("Invalid peer token");
+    const relayV2 = remotePeerRelayV2ConfigSchema.parse(p.relayV2);
+    return {
+      origin: formatRelayV2PeerOrigin(relayV2),
+      token,
+      transportKind: "relay-v2",
+      encrypted: true,
+      relayV2,
+    };
+  }
+  const rawLink = p.connectionUrl ?? p.origin ?? "";
+  const parsedRelayV2 = parseRelayV2PeerLink(rawLink);
+  if (parsedRelayV2 !== undefined) {
+    validateRelayV2UrlPolicy(parsedRelayV2.relayUrl, options);
+    const token = p.token ?? parsedRelayV2.key;
+    if (!token || token.length > 2048 || /\s/u.test(token)) throw Error("Invalid peer token");
+    const relayV2: RemotePeerRelayV2Config = remotePeerRelayV2ConfigSchema.parse({
+      relayUrl: parsedRelayV2.relayUrl,
+      hostId: parsedRelayV2.hostId,
+      ...(parsedRelayV2.pin !== undefined ? { pin: parsedRelayV2.pin } : {}),
+    });
+    return {
+      origin: formatRelayV2PeerOrigin(relayV2),
+      token,
+      transportKind: "relay-v2",
+      encrypted: true,
+      relayV2,
+    };
+  }
+  const url = parsePeerUrl(rawLink, options);
   const token =
     p.token ?? new URLSearchParams(url.hash.slice(1)).get("token") ?? url.searchParams.get("token");
   if (!token || token.length > 2048 || /\s/u.test(token)) throw Error("Invalid peer token");

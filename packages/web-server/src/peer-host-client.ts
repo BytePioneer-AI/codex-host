@@ -7,6 +7,7 @@ import { aborted } from "node:util";
 import type { PeerChTransport } from "./peer-ch-host-client.ts";
 import {
   classifyPeerTransport,
+  isRelayV2PeerRecord,
   isSshPeerRecord,
   parsePeerUrl,
   PeerHostPolicyError,
@@ -69,10 +70,14 @@ function resolvePeerHttpOrigin(
   record: PeerRecord,
   managedLoopbackPort?: () => number | undefined,
 ): string {
-  if (!isSshPeerRecord(record)) return record.origin;
+  const isRelayV2 = isRelayV2PeerRecord(record);
+  if (!isSshPeerRecord(record) && !isRelayV2) return record.origin;
   const port = managedLoopbackPort?.();
   if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new RpcError("remote/offline", "SSH tunnel is not connected");
+    throw new RpcError(
+      "remote/offline",
+      isRelayV2 ? "Relay v2 tunnel is not connected" : "SSH tunnel is not connected",
+    );
   }
   return `http://127.0.0.1:${String(port)}`;
 }
@@ -244,7 +249,7 @@ async function pinnedPeerGetJson(
   let url: URL;
   let proxy: URL | undefined;
   let pinnedLookup: ReturnType<typeof createPinnedLookup> | undefined;
-  if (isSshPeerRecord(record)) {
+  if (isSshPeerRecord(record) || isRelayV2PeerRecord(record)) {
     const targetOrigin = resolvePeerHttpOrigin(record, options.managedLoopbackPort);
     url = new URL(targetOrigin + path);
     if (!isManagedLoopbackTarget(url, options.managedLoopbackPort)) {
@@ -537,7 +542,9 @@ export class PeerHostClient {
     const { peerId, name, color, origin, enabled, createdAt, updatedAt } = this.record;
     const { encrypted, transportKind } = isSshPeerRecord(this.record)
       ? { encrypted: true, transportKind: "ssh" as const }
-      : classifyPeerTransport(origin);
+      : isRelayV2PeerRecord(this.record)
+        ? { encrypted: true, transportKind: "relay-v2" as const }
+        : classifyPeerTransport(origin);
     const sshSummary: c.RemotePeerSshSummary | undefined = this.record.ssh
       ? {
           host: this.record.ssh.host,
@@ -585,6 +592,7 @@ export class PeerHostClient {
       encrypted,
       transportKind,
       ...(sshSummary !== undefined ? { ssh: sshSummary } : {}),
+      ...(this.record.relayV2 !== undefined ? { relayV2: this.record.relayV2 } : {}),
       version,
       platform,
       hostname,

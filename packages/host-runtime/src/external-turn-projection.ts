@@ -161,6 +161,20 @@ export function projectedTurn(thread: ExternalThread, turnId: HostTurnId): Proje
   return projection;
 }
 
+export function hasOpenDetachedItems(thread: ExternalThread): boolean {
+  for (const { projector } of thread.projectedTurns.values()) {
+    if (projector.hasOpenDetachedItems) return true;
+  }
+  return false;
+}
+
+export function hasOpenDetachedCommands(thread: ExternalThread): boolean {
+  for (const { projector } of thread.projectedTurns.values()) {
+    if (projector.hasOpenDetachedCommands) return true;
+  }
+  return false;
+}
+
 export async function waitForTurnResponse(
   thread: ExternalThread,
   turnId: HostTurnId,
@@ -444,6 +458,14 @@ export class ExternalTurnProjection {
       )
         thread.projectedTurns.delete(event.turnId);
     }
+    if (
+      event.type === "interaction.closed" &&
+      projection.projector.completed &&
+      !projection.projector.hasOpenDetachedItems &&
+      event.turnId !== thread.projectedTerminalTurnId
+    ) {
+      thread.projectedTurns.delete(event.turnId);
+    }
     for (const message of result.messages) {
       const params = message.params;
       if (
@@ -461,7 +483,7 @@ export class ExternalTurnProjection {
       if (turn?.id === event.turnId) this.#host.onTurnCompleted?.(thread, turn);
       await this.#host.setThreadStatus(
         thread,
-        this.#host.hasRunningSubagents(thread.id)
+        this.#host.hasRunningSubagents(thread.id) || hasOpenDetachedCommands(thread)
           ? { type: "active", activeFlags: [] }
           : { type: "idle" },
       );
@@ -474,6 +496,21 @@ export class ExternalTurnProjection {
           if (this.#host.queue.pause(thread.id, reason))
             await this.#host.publishExternalQueue(thread.id);
         }
+      }
+    } else if (
+      event.type === "item.completed" &&
+      projection.projector.completed &&
+      !thread.running &&
+      !thread.activeTurnId &&
+      !hasOpenDetachedCommands(thread) &&
+      !this.#host.hasRunningSubagents(thread.id) &&
+      isJsonObject(thread.thread.status) &&
+      thread.thread.status.type === "active"
+    ) {
+      await this.#host.setThreadStatus(thread, { type: "idle" });
+      const lastTurn = thread.turns.at(-1);
+      if (thread.projectedTerminalTurnId === lastTurn?.id && lastTurn?.status === "completed") {
+        void this.#host.startNextQueuedExternalTurn(thread);
       }
     }
   }

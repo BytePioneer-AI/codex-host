@@ -45,7 +45,7 @@ codexhost delegate start \
 
 | Flag | Meaning |
 | --- | --- |
-| `--cwd` | Working directory. Required for HTTP/MCP. In a plain terminal without `--worktree`, pass `--cwd "$PWD"`—the CLI does not send process cwd otherwise, and same-user `client:local-cli` calls are rejected for a missing cwd. With `--worktree`, the CLI uses process cwd when `--cwd` is omitted. |
+| `--cwd` | Working directory. Required for HTTP/MCP. In a plain terminal without `--worktree`, pass `--cwd "$PWD"`—the CLI does not send process cwd otherwise, and same-user `client:local-cli` calls are rejected for a missing cwd. On the local Host with `--worktree`, the CLI uses process cwd when `--cwd` is omitted; remote Hosts (`--host remote-peer:<id>`) always need an explicit remote absolute `--cwd`, even with `--worktree`. |
 | `--worktree <branch>` | Create an isolated Git worktree for the task |
 | `--base <ref>` | Worktree base ref (only with `--worktree`; default current HEAD) |
 | `--watch true` | Register a completion watch / event |
@@ -70,7 +70,7 @@ codexhost thread cancel <thread-id>
 Rules that matter in practice:
 
 - `--steer` and `--interrupt` are mutually exclusive.
-- `--steer` mid-turn nudges without cancelling; success means accepted input, not that the turn already finished the new instruction.
+- `--steer` mid-turn: when the Harness supports native steering, the in-progress turn takes the input without interruption; otherwise the Host stops the current turn and starts a new turn with that input (which can interrupt running work). Success means accepted input, not that the new instruction is done.
 - `--interrupt` cancels the active turn, waits for idle (shared ~30s budget), then sends once.
 - `thread read --view result` is the latest turn summary; `messages` is paginated turn pairs (max 50 per request).
 - Success exit code `0` with JSON/text on stdout does not mean the agent task itself succeeded—check thread/turn status in the payload.
@@ -81,4 +81,4 @@ Rules that matter in practice:
 codexhost thread watches --format text
 ```
 
-Use `--watch true` (and optional timeout) on `delegate start` / `thread send` when a parent Thread or named client should be notified on completion. For MCP/HTTP equivalents and mailbox delivery, see `codexhost-mcp` / `codexhost-external-clients`.
+Use `--watch true` (and optional timeout) on `delegate start` / `thread send` when a parent Thread or named client should be notified on completion. The default watch deadline is about 29 minutes (`1740000` ms); after that the watch reports `timedOut` and stops. For longer tasks, pass a longer timeout or re-register the watch after a timeout to still get the completion notice. For MCP/HTTP equivalents and mailbox delivery, see `codexhost-mcp` / `codexhost-external-clients`.

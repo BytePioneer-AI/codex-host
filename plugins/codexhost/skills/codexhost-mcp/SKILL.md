@@ -20,10 +20,15 @@ codexhost client add claude-desktop          # prints chc_... once; default scop
 codexhost client list
 codexhost client set claude-desktop --scope read
 codexhost client set claude-desktop --scope dispatch
-codexhost client remove claude-desktop
 ```
 
 Names: lowercase letters, digits, and `-` only. `local-cli` is reserved. `read` can inspect/list/wait; start/send/cancel/watch need `dispatch`.
+
+Revoke a token later (do this only after you no longer need it for the wiring steps below):
+
+```bash
+codexhost client remove claude-desktop
+```
 
 ## 2. Wire the client
 

@@ -3,6 +3,8 @@ package relay
 import (
 	"context"
 	"encoding/json"
+	"io/fs"
+	"mime"
 	"net/http"
 	"os"
 	"path"
@@ -212,6 +214,30 @@ func (s *Server) handleWebShell(w http.ResponseWriter, r *http.Request) {
 				http.ServeFile(w, r, indexFile)
 				return
 			}
+		}
+	}
+
+	if s.cfg.EmbeddedWebFS != nil {
+		clean := path.Clean("/" + r.URL.Path)
+		rel := strings.TrimPrefix(clean, "/")
+		if rel == "" {
+			rel = "index.html"
+		}
+		data, err := fs.ReadFile(s.cfg.EmbeddedWebFS, rel)
+		if err != nil {
+			rel = "index.html"
+			data, err = fs.ReadFile(s.cfg.EmbeddedWebFS, rel)
+		}
+		if err == nil {
+			if ct := mime.TypeByExtension(path.Ext(rel)); ct != "" {
+				w.Header().Set("Content-Type", ct)
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusOK)
+			if r.Method == http.MethodGet {
+				_, _ = w.Write(data)
+			}
+			return
 		}
 	}
 

@@ -3,6 +3,7 @@ package relay
 import (
 	"crypto/tls"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/url"
 	"strings"
@@ -18,6 +19,7 @@ type Config struct {
 	PublicURL         string
 	CDNBaseURL        string
 	WebDir            string
+	EmbeddedWebFS     fs.FS
 	TLSCert           string
 	TLSKey            string
 	TLSSelfSigned     bool

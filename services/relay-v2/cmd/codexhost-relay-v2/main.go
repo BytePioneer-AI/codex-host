@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	relayv2 "github.com/BytePioneer-AI/codex-host/services/relay-v2"
 	"github.com/BytePioneer-AI/codex-host/services/relay-v2/internal/relay"
 )
 
@@ -72,6 +73,7 @@ func runLink(args []string, stdout, stderr io.Writer) error {
 
 func runServe(args []string, stdout, stderr io.Writer) error {
 	cfg := relay.DefaultConfig()
+	cfg.EmbeddedWebFS = relayv2.WebShellFS()
 	var showVersion bool
 
 	fs := flag.NewFlagSet("codexhost-relay-v2", flag.ContinueOnError)

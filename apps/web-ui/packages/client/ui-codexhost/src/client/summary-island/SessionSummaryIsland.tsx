@@ -15,6 +15,11 @@ import {
   type ReactNode,
 } from "react";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
+import type {
+  SessionListState,
+  SessionSummary,
+} from "@deepseek-ai/dsh-api-session-controller/client";
+import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type {
   HostObservable,
@@ -31,10 +36,11 @@ import {
   buildSummaryIslandSections,
   computeSummaryIslandLayout,
   deriveGitChangesSummary,
-  deriveSessionActiveSubsessions,
   resolveSummaryIslandState,
   summaryIslandPreferenceStore,
   type SummaryIslandLayout,
+  type SummaryIslandSubsessionItem,
+  type SummaryIslandSubsessionStatus,
 } from "./model.ts";
 import { useGitSummaryStatus } from "./useGitSummaryStatus.ts";
 
@@ -130,9 +136,208 @@ export interface SessionSummaryIslandInjected {
 const SESSION_SECTION_ORDER = ["changes", "subsessions"] as const;
 const noopUnsubscribe = (): void => {};
 
+interface DescendantDescriptor {
+  readonly id: SessionId;
+  readonly title: string;
+  readonly running: boolean;
+  readonly updatedAt: number;
+}
+
+const EMPTY_DESCENDANTS: readonly DescendantDescriptor[] = Object.freeze([]);
+const EMPTY_ACTIVE_SUBSESSIONS: readonly SummaryIslandSubsessionItem[] = Object.freeze([]);
+
+function sessionHostIdOf(summary: SessionSummary): string {
+  return (
+    summary.projectionValues?.threadReference?.hostId ??
+    summary.projectionValues?.remoteHost?.hostId ??
+    "local"
+  );
+}
+
+function sessionTitleOf(summary: SessionSummary): string {
+  const displayTitle = summary.displayTitle?.trim();
+  if (displayTitle) return displayTitle;
+  const title = summary.title?.trim();
+  if (title) return title;
+  return String(summary.id);
+}
+
+function isDescendantSummary(
+  candidate: SessionSummary,
+  rootSessionId: SessionId,
+  rootHostId: string,
+  byId: SessionListState["byId"],
+): boolean {
+  if (candidate.id === rootSessionId) return false;
+  if (sessionHostIdOf(candidate) !== rootHostId) return false;
+  const visited = new Set<string>([candidate.id]);
+  let cursor: SessionSummary | undefined = candidate;
+  while (cursor !== undefined) {
+    let parentId: string | null = null;
+    if (cursor.origin === "subagent") {
+      parentId = cursor.parentId ?? null;
+    } else {
+      const raw = cursor.projectionValues?.threadTreeParent ?? null;
+      parentId = typeof raw === "string" && raw.length > 0 ? raw : null;
+    }
+    if (parentId === null || visited.has(parentId)) return false;
+    if (parentId === rootSessionId) return true;
+    visited.add(parentId);
+    const parentSummary = byId[parentId as SessionId];
+    if (parentSummary === undefined) return false;
+    if (sessionHostIdOf(parentSummary) !== rootHostId) return false;
+    cursor = parentSummary;
+  }
+  return false;
+}
+
+function selectSessionDescendants(
+  sessionList: SessionListState,
+  rootSessionId: SessionId | undefined,
+): readonly DescendantDescriptor[] {
+  if (rootSessionId === undefined) return EMPTY_DESCENDANTS;
+  const byId = sessionList.byId;
+  const rootSummary = byId[rootSessionId];
+  const rootHostId = rootSummary === undefined ? "local" : sessionHostIdOf(rootSummary);
+  let descendants: DescendantDescriptor[] | undefined;
+  for (const key in byId) {
+    const summary = byId[key as SessionId];
+    if (summary === undefined || summary.id === rootSessionId) continue;
+    // Fast skip: ignore non-subagent rows with no thread-tree parent before walking lineage.
+    if (
+      summary.origin !== "subagent" &&
+      (summary.projectionValues?.threadTreeParent == null ||
+        summary.projectionValues.threadTreeParent === "")
+    ) {
+      continue;
+    }
+    if (!isDescendantSummary(summary, rootSessionId, rootHostId, byId)) continue;
+    descendants ??= [];
+    descendants.push({
+      id: summary.id,
+      title: sessionTitleOf(summary),
+      running: summary.running ?? false,
+      updatedAt: summary.updatedAt,
+    });
+  }
+  return descendants ?? EMPTY_DESCENDANTS;
+}
+
+function sameDescendantDescriptors(
+  left: readonly DescendantDescriptor[],
+  right: readonly DescendantDescriptor[],
+): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    const a = left[i]!;
+    const b = right[i]!;
+    if (
+      a.id !== b.id ||
+      a.title !== b.title ||
+      a.running !== b.running ||
+      a.updatedAt !== b.updatedAt
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+const ACTIVE_SUBSESSION_RANK: Record<SummaryIslandSubsessionStatus, number> = {
+  needsYou: 0,
+  running: 1,
+};
+
+function selectActiveSubsessionsForDescendants(
+  descendants: readonly DescendantDescriptor[],
+  statuses: SessionStatusSnapshot,
+): readonly SummaryIslandSubsessionItem[] {
+  if (descendants.length === 0) return EMPTY_ACTIVE_SUBSESSIONS;
+  const active: SummaryIslandSubsessionItem[] = [];
+  for (const desc of descendants) {
+    const live = statuses.get(desc.id);
+    const kind = live?.pendingInteraction?.kind;
+    let status: SummaryIslandSubsessionStatus | null = null;
+    if (kind === "approval" || kind === "plan-review" || kind === "question") {
+      status = "needsYou";
+    } else if (live?.running ?? desc.running) {
+      status = "running";
+    }
+    if (status === null) continue;
+    active.push({
+      threadId: desc.id,
+      title: desc.title,
+      status,
+      updatedAt: desc.updatedAt,
+    });
+  }
+  if (active.length === 0) return EMPTY_ACTIVE_SUBSESSIONS;
+  active.sort(
+    (left, right) =>
+      ACTIVE_SUBSESSION_RANK[left.status] - ACTIVE_SUBSESSION_RANK[right.status] ||
+      right.updatedAt - left.updatedAt ||
+      String(left.threadId).localeCompare(String(right.threadId)),
+  );
+  return active;
+}
+
+function sameActiveSubsessions(
+  left: readonly SummaryIslandSubsessionItem[],
+  right: readonly SummaryIslandSubsessionItem[],
+): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    const a = left[i]!;
+    const b = right[i]!;
+    if (
+      a.threadId !== b.threadId ||
+      a.title !== b.title ||
+      a.status !== b.status ||
+      a.updatedAt !== b.updatedAt
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function isRemoteSessionSummary(sessionId: SessionId, remoteHostId: string | undefined): boolean {
   if (remoteHostId !== undefined && remoteHostId !== "local") return true;
   return String(sessionId).startsWith("web-remote:");
+}
+
+function useSessionSummarySlice(
+  sessionId: SessionId | undefined,
+  useSessions: SessionToggleProps["useSessions"],
+  useSessionStatus: SessionToggleProps["useSessionStatus"],
+): {
+  readonly summaryCwd: string | undefined;
+  readonly isRemote: boolean;
+  readonly activeSubsessions: readonly SummaryIslandSubsessionItem[];
+} {
+  const summaryCwd = useSessions((s) =>
+    sessionId === undefined ? undefined : s.byId[sessionId]?.cwd,
+  );
+  const remoteHostId = useSessions((s) =>
+    sessionId === undefined ? undefined : s.byId[sessionId]?.projectionValues?.remoteHost?.hostId,
+  );
+  const descendants = useSessions(
+    useCallback((s: SessionListState) => selectSessionDescendants(s, sessionId), [sessionId]),
+    sameDescendantDescriptors,
+  );
+  const activeSubsessions = useSessionStatus(
+    useCallback(
+      (statuses: SessionStatusSnapshot) =>
+        selectActiveSubsessionsForDescendants(descendants, statuses),
+      [descendants],
+    ),
+    sameActiveSubsessions,
+  );
+  const isRemote =
+    sessionId === undefined ? false : isRemoteSessionSummary(sessionId, remoteHostId);
+  return { summaryCwd, isRemote, activeSubsessions };
 }
 
 type SessionToggleProps = PropsRuntime<"conversation.session.header.utilities"> &
@@ -151,10 +356,11 @@ export function SessionSummaryIslandToggle({
 }: SessionToggleProps): ReactNode {
   const sessionBlank = useSession((s) => s.blank);
   const running = useSession((s) => s.running);
-  const sessionList = useSessions((s) => s);
-  const sessionStatuses = useSessionStatus((s) => s);
-  const summary = sessionList.byId[sessionId];
-  const isRemote = isRemoteSessionSummary(sessionId, summary?.projectionValues?.remoteHost?.hostId);
+  const { summaryCwd, isRemote, activeSubsessions } = useSessionSummarySlice(
+    sessionId,
+    useSessions,
+    useSessionStatus,
+  );
 
   const isRightExpanded = useSyncExternalStore(
     useCallback((listener) => rightSidebarExpanded.subscribe(listener), [rightSidebarExpanded]),
@@ -199,27 +405,13 @@ export function SessionSummaryIslandToggle({
 
   const sections = useMemo(() => {
     if (!eligible) return [];
-    const activeSubsessions = deriveSessionActiveSubsessions(
-      sessionId,
-      sessionList,
-      sessionStatuses,
-    );
-    const changes = isRemote ? null : deriveGitChangesSummary(gitState, changeCount, summary?.cwd);
+    const changes = isRemote ? null : deriveGitChangesSummary(gitState, changeCount, summaryCwd);
     return buildSummaryIslandSections({
       order: SESSION_SECTION_ORDER,
       changes,
       subsessions: activeSubsessions,
     });
-  }, [
-    eligible,
-    sessionId,
-    sessionList,
-    sessionStatuses,
-    isRemote,
-    gitState,
-    changeCount,
-    summary?.cwd,
-  ]);
+  }, [eligible, activeSubsessions, isRemote, gitState, changeCount, summaryCwd]);
 
   const handleToggle = useCallback(() => {
     if (paneLayout.mode === "overlay") {
@@ -262,13 +454,11 @@ export function SessionFloatingSummaryIsland({
 }: SessionOverlayProps): ReactNode {
   const probeRef = useRef<HTMLSpanElement | null>(null);
   const running = useSession((s) => s.running) ?? false;
-  const sessionList = useSessions((s) => s);
-  const sessionStatuses = useSessionStatus((s) => s);
-  const summary = sessionId === undefined ? undefined : sessionList.byId[sessionId];
-  const isRemote =
-    sessionId === undefined
-      ? false
-      : isRemoteSessionSummary(sessionId, summary?.projectionValues?.remoteHost?.hostId);
+  const { summaryCwd, isRemote, activeSubsessions } = useSessionSummarySlice(
+    sessionId,
+    useSessions,
+    useSessionStatus,
+  );
 
   useEffect(() => {
     if (sessionId === undefined) return;
@@ -372,27 +562,13 @@ export function SessionFloatingSummaryIsland({
 
   const sections = useMemo(() => {
     if (!eligible || sessionId === undefined) return [];
-    const activeSubsessions = deriveSessionActiveSubsessions(
-      sessionId,
-      sessionList,
-      sessionStatuses,
-    );
-    const changes = isRemote ? null : deriveGitChangesSummary(gitState, changeCount, summary?.cwd);
+    const changes = isRemote ? null : deriveGitChangesSummary(gitState, changeCount, summaryCwd);
     return buildSummaryIslandSections({
       order: SESSION_SECTION_ORDER,
       changes,
       subsessions: activeSubsessions,
     });
-  }, [
-    eligible,
-    sessionId,
-    sessionList,
-    sessionStatuses,
-    isRemote,
-    gitState,
-    changeCount,
-    summary?.cwd,
-  ]);
+  }, [eligible, sessionId, activeSubsessions, isRemote, gitState, changeCount, summaryCwd]);
 
   const islandState = resolveSummaryIslandState(
     paneLayout,

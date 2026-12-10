@@ -68,7 +68,7 @@ it("keeps a local project move across refresh and reconnect until its official m
     ok: true,
     value: { sectionId: "b" },
   });
-  const moved = [sections[0], { ...sections[1], workspaceIds: [two, one] }, sections[2]];
+  const moved = [sections[0], { ...sections[1], workspaceIds: [one, two] }, sections[2]];
   assert.deepEqual(frames.at(-1), moved);
   assert.deepEqual(first.workspaces.get(one)?.sessionIds, ["conversation"]);
   await first.move({ workspaceId: one, sectionId: "b" });
@@ -95,6 +95,23 @@ it("keeps a local project move across refresh and reconnect until its official m
   assert.deepEqual(next.at(-1)?.[2]?.workspaceIds, [one, two]);
 });
 
+it("preserves the order of project placements saved before moves went to the front", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "project-section-legacy-order-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  new DataDir(root).writeJson("workspaces.json", {
+    items: [],
+    archivedSessionIds: [],
+    pinnedSessionIds: [],
+    projectSectionOverrides: { [one]: { official: "a", target: "b" } },
+  });
+  const { refresh, follow, move } = setup(root);
+  refresh({ a: ["one"], b: ["two"] });
+  const frames = await follow();
+  assert.deepEqual(frames[0]?.[1]?.workspaceIds, [two, one]);
+  await move({ workspaceId: one, sectionId: "b" });
+  assert.equal(frames.length, 1);
+});
+
 it("keeps project overrides and session reorders independent of the official project baseline", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "project-section-session-reorder-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -108,7 +125,7 @@ it("keeps project overrides and session reorders independent of the official pro
   assert.equal((await move({ workspaceId: one, sectionId: "b" })).ok, true);
   assert.deepEqual(frames.at(-1), [
     initial[0],
-    { ...initial[1], workspaceIds: [two, one] },
+    { ...initial[1], workspaceIds: [one, two] },
     initial[2],
   ]);
 
@@ -118,7 +135,7 @@ it("keeps project overrides and session reorders independent of the official pro
   assert.equal(workspaces.applyThreadSectionMove(reordered, undefined, "extra-thread"), true);
   assert.deepEqual(frames.at(-1), [
     reordered[0],
-    { ...reordered[1], workspaceIds: [two, one] },
+    { ...reordered[1], workspaceIds: [one, two] },
     reordered[2],
   ]);
 
@@ -167,7 +184,7 @@ it("rejects missing destinations and non-native workspaces, and never publishes 
   assert.deepEqual(workspaces.get(one)?.sessionIds, ["conversation"]);
   await move({ workspaceId: two, sectionId: "c" });
   await move({ workspaceId: one, sectionId: "c" });
-  assert.deepEqual(frames.at(-1)?.[2]?.workspaceIds, [two, one]);
+  assert.deepEqual(frames.at(-1)?.[2]?.workspaceIds, [one, two]);
 });
 
 it("keeps the last confirmed project section through partial Desktop reads", async (t) => {

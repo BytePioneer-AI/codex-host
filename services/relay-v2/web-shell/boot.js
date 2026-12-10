@@ -37,44 +37,63 @@ const NO_SW_NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
 
 const I18N = {
   zh: {
-    brandSub: "端到端加密远程访问",
-    langToggle: "EN",
+    trustBadge: "端到端加密",
     stepRelay: "连接中转节点",
     stepHandshake: "端到端加密握手",
     stepLoad: "加载匹配版本界面",
-    statusConnecting: "正在连接中转服务器…",
-    statusHandshaking: "正在完成安全握手…",
-    statusLoadingCdn: "正在从 CDN 加载 v{version} 界面…",
-    statusLoadingTunnel: "正在通过加密隧道加载 v{version} 界面…",
+    stepDoneRelay: "已连接",
+    stepDoneHandshake: "已验证",
+    statusConnecting: "正在连接中转节点…",
+    statusHandshaking: "正在完成加密握手…",
+    statusLoadingCdn: "正在加载 v{version} 界面…",
+    statusLoadingTunnel: "正在通过隧道加载 v{version} 界面…",
     statusLoadingGeneric: "正在加载界面…",
     statusOfflineTitle: "电脑当前离线",
-    statusOfflineDesc: "正在等待目标电脑上线，{sec} 秒后自动重连。请确认电脑已开机并开启了中转。",
-    statusDrainingTitle: "中转节点正在维护重启",
-    statusDrainingDesc: "正在自动切换连接，预计 {sec} 秒后恢复。",
-    statusReconnectingTitle: "连接已中断，正在重连",
-    statusReconnectingDesc: "网络波动或隧道断开，{sec} 秒后自动重试。",
-    statusTooManyTitle: "该电脑的远程连接数已满",
-    statusTooManyDesc: "请先关闭其他设备上多余的页面，{sec} 秒后自动重试。",
+    statusOfflineDesc: "等待目标电脑上线，{sec} 秒后自动重连。",
+    statusDrainingTitle: "中转节点维护中",
+    statusDrainingDesc: "正在迁移连接，预计 {sec} 秒后恢复。",
+    statusReconnectingTitle: "连接已中断",
+    statusReconnectingDesc: "隧道已断开，{sec} 秒后自动重试。",
+    statusTooManyTitle: "远程连接数已满",
+    statusTooManyDesc: "连接名额已满，{sec} 秒后自动重试。",
     statusAuthTitle: "访问密钥无效或已更新",
-    statusAuthDesc:
-      "这台电脑可能已重新生成访问令牌。请回到电脑的「连接设备」重新扫码或粘贴新链接。",
+    statusAuthDesc: "目标电脑可能已更新令牌，请重新配对。",
     statusErrorTitle: "无法建立连接",
-    statusErrorDesc: "请检查中转地址与网络状态后重试。",
-    statusNoSwTitle: "当前浏览器禁用了 Service Worker",
-    statusNoSwDesc:
-      "当前浏览器（如 iOS 无痕模式、微信/夸克/Chrome 等内置内核）禁用了 Service Worker，且该自建中转未配置静态资源镜像。请改用系统 Safari 普通模式或桌面浏览器打开此链接。",
+    statusErrorDesc: "请检查中转地址与网络后重试。",
+    statusNoSwTitle: "浏览器不支持隧道模式",
+    statusNoSwDesc: "当前浏览器禁用了 Service Worker，且该中转未配置静态资源 CDN。",
+    badgeAutoRetry: "自动重试",
+    badgeActionReq: "需重新配对",
+    badgeBrowserLimit: "浏览器受限",
+    badgeConnFailed: "连接失败",
+    diagComputer: "目标电脑",
+    diagRelay: "中转节点",
+    diagHostId: "电脑 ID",
+    diagStatus: "状态代码",
+    recoveryTitle: "排查建议",
+    recOffline: "确认电脑已唤醒且 CodexHost 运行中|检查「设置 → 连接设备」在线状态",
+    recAuth: "打开「设置 → 连接设备」扫码|或切换电脑粘贴新链接",
+    recNoSw: "改用 Safari 普通模式或桌面浏览器|或为中转配置静态资源 CDN",
+    recTooMany: "关闭其他设备多余远程标签页|释放后将自动重连",
+    recTransient: "保持页面打开将自动重连|或点击「立即重试」",
+    recError: "确认网络可访问上方中转|重试或切换其他电脑",
     btnRetryNow: "立即重试",
     btnSwitchHost: "切换电脑",
     btnConnect: "连接",
     btnRemove: "移除",
     btnAddHost: "添加电脑",
+    btnClose: "收起",
     btnCancel: "取消",
     hostsTitle: "已保存的电脑",
-    hostsEmptyTitle: "准备远程连接你的电脑",
-    hostsEmptyDesc:
-      "在电脑端 CodexHost 打开「设置 → 连接设备」，启用新一代中转并扫描二维码即可秒开。",
-    manualToggle: "手动粘贴链接或输入参数",
-    pasteLinkLabel: "粘贴远程访问链接",
+    hostsEmptyTitle: "连接你的电脑",
+    hostsEmptyDesc: "通过端到端加密隧道，在浏览器中访问桌面端 CodexHost。",
+    guideStep1Prefix: "在电脑端 CodexHost 打开",
+    guideStep1Path: "设置 → 连接设备",
+    guideStep2: "启用 Relay v2 生成配对二维码",
+    guideStep3: "用本设备扫码，或在下方粘贴访问链接",
+    manualToggle: "粘贴访问链接或手动配置",
+    manualHeading: "手动添加电脑",
+    pasteLinkLabel: "粘贴远程访问链接（自动识别下方参数）",
     pasteLinkPlaceholder: "https://app.chost.dev/#v=2&relay=...&host=...&key=...",
     relayLabel: "中转地址",
     relayPlaceholder: "https://relay.chost.dev",
@@ -86,76 +105,107 @@ const I18N = {
     namePlaceholder: "例如 办公室 Mac Studio",
     manualSubmit: "保存并连接",
     invalidForm: "请填写有效的中转地址、电脑 ID 与访问密钥。",
-    parsedHint: "已从链接自动识别连接参数",
-    lastSeen: "上次版本 v{version}",
+    parsedHint: "已识别参数 · {target}",
+    timeJustNow: "刚刚",
+    timeMinAgo: "{n} 分钟前",
+    timeHourAgo: "{n} 小时前",
+    timeDayAgo: "{n} 天前",
     neverConnected: "尚未连接",
-    sourceCdn: "CDN 极速加载",
-    sourceTunnel: "安全隧道回退",
-    bannerReconnecting: "连接已断开，正在重连电脑…",
-    bannerOffline: "电脑离线，正在等待上线…",
-    bannerAuthError: "访问密钥失效，请重新扫码。",
+    sourceCdn: "CDN 加速",
+    sourceTunnel: "加密隧道",
+    bannerReconnecting: "连接已断开，正在重连…",
+    bannerOffline: "电脑离线，等待上线…",
+    bannerAuthError: "密钥失效，请重新扫码",
     bannerRetry: "重试",
     bannerSwitch: "切换电脑",
-    securityNote: "密钥仅保存在当前浏览器本地，中转节点仅转发密文。",
+    securityNote: "密钥仅保存在本机浏览器，中转仅转发密文。",
   },
   en: {
-    brandSub: "End-to-end encrypted remote access",
-    langToggle: "中文",
+    trustBadge: "E2EE",
     stepRelay: "Connect to relay",
-    stepHandshake: "Encrypted handshake",
+    stepHandshake: "End-to-end encrypted handshake",
     stepLoad: "Load version-matched UI",
-    statusConnecting: "Connecting to relay server…",
+    stepDoneRelay: "Connected",
+    stepDoneHandshake: "Verified",
+    statusConnecting: "Connecting to relay…",
     statusHandshaking: "Completing encrypted handshake…",
-    statusLoadingCdn: "Loading UI v{version} from CDN…",
-    statusLoadingTunnel: "Loading UI v{version} via encrypted tunnel…",
+    statusLoadingCdn: "Loading v{version} interface…",
+    statusLoadingTunnel: "Loading v{version} via tunnel…",
     statusLoadingGeneric: "Loading interface…",
     statusOfflineTitle: "Computer is offline",
     statusOfflineDesc: "Waiting for your computer to come online. Retrying in {sec}s.",
-    statusDrainingTitle: "Relay node restarting",
-    statusDrainingDesc: "Reconnecting automatically in {sec}s.",
+    statusDrainingTitle: "Relay restarting",
+    statusDrainingDesc: "Migrating tunnel session. Reconnecting in {sec}s.",
     statusReconnectingTitle: "Connection interrupted",
-    statusReconnectingDesc: "Reconnecting automatically in {sec}s.",
-    statusTooManyTitle: "Too many active sessions",
-    statusTooManyDesc: "Close unused tabs on other devices. Retrying in {sec}s.",
+    statusReconnectingDesc: "Tunnel dropped. Retrying in {sec}s.",
+    statusTooManyTitle: "Session limit reached",
+    statusTooManyDesc: "All session slots are in use. Retrying in {sec}s.",
     statusAuthTitle: "Access key rejected",
-    statusAuthDesc:
-      "The computer may have regenerated its access token. Scan a fresh QR code in Connect Devices.",
+    statusAuthDesc: "This computer may have rotated its token. Re-pair to reconnect.",
     statusErrorTitle: "Unable to connect",
-    statusErrorDesc: "Check the relay address and network connection, then try again.",
+    statusErrorDesc: "Verify the relay URL and network, then retry.",
     statusNoSwTitle: "Browser restricts tunnel mode",
-    statusNoSwDesc:
-      "This browser (such as iOS Private Browsing or an iOS third-party/in-app browser) disables Service Worker, and this self-hosted relay has no static asset CDN configured. Open this link in standard Safari or a desktop browser.",
+    statusNoSwDesc: "Service Worker is disabled and this relay has no static asset CDN.",
+    badgeAutoRetry: "Auto-retry",
+    badgeActionReq: "Action required",
+    badgeBrowserLimit: "Browser limit",
+    badgeConnFailed: "Failed",
+    diagComputer: "Computer",
+    diagRelay: "Relay node",
+    diagHostId: "Host ID",
+    diagStatus: "Status",
+    recoveryTitle: "Next steps",
+    recOffline:
+      "Confirm the computer is awake and CodexHost is running|Check Relay v2 in Settings → Connect Devices",
+    recAuth:
+      "Open Settings → Connect Devices on the desktop|Scan the fresh QR code or paste the new link",
+    recNoSw:
+      "Open in standard Safari or a desktop browser|Configure a static asset CDN on self-hosted relays",
+    recTooMany: "Close unused remote tabs on other devices|This tab reconnects once a slot opens",
+    recTransient:
+      "Keep this tab open for automatic retry|Select Retry now to reconnect immediately",
+    recError:
+      "Confirm your network reaches the relay above|Retry now or switch to another computer",
     btnRetryNow: "Retry now",
     btnSwitchHost: "Switch computer",
     btnConnect: "Connect",
     btnRemove: "Remove",
     btnAddHost: "Add computer",
+    btnClose: "Close",
     btnCancel: "Cancel",
     hostsTitle: "Saved computers",
     hostsEmptyTitle: "Connect to your computer",
     hostsEmptyDesc:
-      "Open Settings -> Connect Devices on CodexHost, enable Relay v2, and scan the QR code to open instantly.",
-    manualToggle: "Paste link or enter manually",
-    pasteLinkLabel: "Paste remote access link",
+      "Access desktop CodexHost from any browser over an end-to-end encrypted tunnel.",
+    guideStep1Prefix: "On desktop CodexHost, open",
+    guideStep1Path: "Settings → Connect Devices",
+    guideStep2: "Enable Relay v2 to generate a pairing QR code",
+    guideStep3: "Scan the QR code, or paste the access link below",
+    manualToggle: "Paste link or configure manually",
+    manualHeading: "Connect manually",
+    pasteLinkLabel: "Paste remote access link (auto-fills below)",
     pasteLinkPlaceholder: "https://app.chost.dev/#v=2&relay=...&host=...&key=...",
     relayLabel: "Relay URL",
     relayPlaceholder: "https://relay.chost.dev",
     hostLabel: "Computer ID",
     hostPlaceholder: "e.g. abcdef123456...",
     keyLabel: "Access key",
-    keyPlaceholder: "Paste key or auto-filled from link",
+    keyPlaceholder: "Paste key or auto-filled",
     nameLabel: "Label (optional)",
     namePlaceholder: "e.g. Office Mac Studio",
-    manualSubmit: "Save & Connect",
+    manualSubmit: "Save & connect",
     invalidForm: "Enter a valid relay URL, computer ID, and access key.",
-    parsedHint: "Connection fields parsed from link",
-    lastSeen: "Last version v{version}",
-    neverConnected: "Not connected yet",
+    parsedHint: "Parsed · {target}",
+    timeJustNow: "Just now",
+    timeMinAgo: "{n}m ago",
+    timeHourAgo: "{n}h ago",
+    timeDayAgo: "{n}d ago",
+    neverConnected: "Not connected",
     sourceCdn: "CDN",
     sourceTunnel: "E2EE tunnel",
-    bannerReconnecting: "Connection lost. Reconnecting…",
-    bannerOffline: "Computer offline. Waiting…",
-    bannerAuthError: "Access key invalid. Please re-scan.",
+    bannerReconnecting: "Connection lost — reconnecting…",
+    bannerOffline: "Computer offline — waiting…",
+    bannerAuthError: "Key invalid — re-scan required",
     bannerRetry: "Retry",
     bannerSwitch: "Switch",
     securityNote: "Keys stay in this browser. The relay only forwards ciphertext.",
@@ -1331,6 +1381,7 @@ class ShellApp {
     this.retryCountdownTimer = null;
     this.retryRemainingSec = 0;
     this.showManualForm = false;
+    this.showKey = false;
     this.formError = "";
     this.parsedFromLink = false;
     this.formState = { paste: "", relayUrl: "", hostId: "", key: "", pin: "", label: "" };
@@ -1651,53 +1702,9 @@ class ShellApp {
           : t("bannerReconnecting");
     const isError = mode === "auth-error";
     const shadow = this.bannerHost.shadowRoot;
-    shadow.innerHTML = `
-      <style>
-        .bar {
-          position: fixed;
-          top: max(12px, env(safe-area-inset-top));
-          left: 50%;
-          transform: translateX(-50%);
-          z-index: 2147483646;
-          display: flex;
-          align-items: center;
-          gap: 10px;
-          max-width: calc(100vw - 24px);
-          padding: 8px 12px;
-          border-radius: 10px;
-          background: rgba(27, 27, 28, 0.94);
-          color: #f5f6f7;
-          border: 1px solid rgba(255, 255, 255, 0.12);
-          box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
-          font: 500 13px/18px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-          backdrop-filter: blur(10px);
-        }
-        .dot {
-          width: 8px;
-          height: 8px;
-          border-radius: 50%;
-          flex: none;
-          background: ${isError ? "#f25a5a" : "#f59e0b"};
-        }
-        button {
-          border: 1px solid rgba(255, 255, 255, 0.18);
-          background: rgba(255, 255, 255, 0.08);
-          color: #fff;
-          border-radius: 7px;
-          padding: 4px 10px;
-          font: 500 12px/18px inherit;
-          cursor: pointer;
-          white-space: nowrap;
-        }
-        button:hover { background: rgba(255, 255, 255, 0.16); }
-      </style>
-      <div class="bar" role="status">
-        <span class="dot"></span>
-        <span>${escapeHtml(text)}</span>
-        ${!isError ? `<button type="button" id="retry">${escapeHtml(t("bannerRetry"))}</button>` : ""}
-        <button type="button" id="switch">${escapeHtml(t("bannerSwitch"))}</button>
-      </div>
-    `;
+    const dot = isError ? "#dc2626" : "#d97706";
+    const dotDark = isError ? "#f46666" : "#f7ad31";
+    shadow.innerHTML = `<style>:host{color-scheme:light dark;--bg:rgba(255,255,255,.9);--fg:#0f1115;--bd:rgba(15,17,21,.11);--pri:#0f1115;--pfg:#fff;--dot:${dot}}@media (prefers-color-scheme:dark){:host{--bg:rgba(27,27,30,.9);--fg:#f4f5f7;--bd:rgba(255,255,255,.14);--pri:#f4f5f7;--pfg:#0f1115;--dot:${dotDark}}}.bar{position:fixed;top:max(12px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);z-index:2147483646;display:inline-flex;align-items:center;gap:10px;max-width:calc(100vw - 24px);padding:7px 10px 7px 13px;border-radius:999px;background:var(--bg);color:var(--fg);box-shadow:0 0 0 1px var(--bd),0 10px 26px -6px rgba(0,0,0,.22);font:500 12.5px/18px -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI","PingFang SC",sans-serif;-webkit-font-smoothing:antialiased;backdrop-filter:blur(18px) saturate(160%);-webkit-backdrop-filter:blur(18px) saturate(160%)}.dot{width:7px;height:7px;border-radius:50%;flex:none;background:var(--dot);${!isError ? "animation:p 1.6s ease-in-out infinite;" : ""}}.msg{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.sep{width:1px;height:14px;background:var(--bd);flex:none}.act{display:inline-flex;gap:5px;flex:none}button{height:26px;border:1px solid var(--bd);background:color-mix(in srgb,var(--fg) 5%,transparent);color:var(--fg);border-radius:999px;padding:0 10px;font-family:inherit;font-size:12px;line-height:16px;font-weight:500;cursor:pointer;white-space:nowrap;touch-action:manipulation;user-select:none;-webkit-user-select:none}button.primary{border-color:transparent;background:var(--pri);color:var(--pfg)}button:active{transform:scale(.96)}button:focus-visible{outline:2px solid #3669d9;outline-offset:1px}@media (hover:hover) and (pointer:fine){button:hover{background:color-mix(in srgb,var(--fg) 10%,transparent)}button.primary:hover{opacity:.88}}@media (prefers-reduced-transparency:reduce){.bar{background:#fff;backdrop-filter:none;-webkit-backdrop-filter:none}}@media (prefers-reduced-transparency:reduce) and (prefers-color-scheme:dark){.bar{background:#1b1b1e}}@media (prefers-reduced-motion:reduce){.dot{animation:none}}@keyframes p{0%,100%{opacity:1}50%{opacity:.4}}</style><div class="bar" role="status"><span class="dot" aria-hidden="true"></span><span class="msg">${escapeHtml(text)}</span><span class="sep" aria-hidden="true"></span><span class="act">${!isError ? `<button type="button" class="primary" id="retry">${escapeHtml(t("bannerRetry"))}</button>` : ""}<button type="button" class="${isError ? "primary" : ""}" id="switch">${escapeHtml(t("bannerSwitch"))}</button></span></div>`;
     shadow.getElementById("retry")?.addEventListener("click", () => this.session?.retryNow());
     shadow.getElementById("switch")?.addEventListener("click", () => this.switchHost());
   }
@@ -1714,27 +1721,23 @@ class ShellApp {
           : this._renderStatusView();
 
     this.root.innerHTML = `
-      <main class="shell-stage">
-        <header class="shell-topbar">
+      <main class="stage">
+        <header class="topbar">
           <div class="brand">
-            <span class="brand-mark" aria-hidden="true">${BRAND_SVG}</span>
-            <div class="brand-copy">
-              <span class="brand-name">CodexHost</span>
-              <span class="brand-sub">${escapeHtml(t("brandSub"))}</span>
-            </div>
+            <span class="mark" aria-hidden="true">${BRAND_SVG}</span>
+            <span class="bname">CodexHost</span>
+            <span class="pill ok"><span class="tdot" aria-hidden="true"></span><span>${escapeHtml(t("trustBadge"))}</span></span>
           </div>
-          <button type="button" class="ghost-btn lang-btn" data-action="toggle-lang">
-            ${escapeHtml(t("langToggle"))}
+          <button type="button" class="ltoggle" data-action="toggle-lang" aria-label="Language">
+            <span class="lseg ${currentLang === "zh" ? "on" : ""}">中文</span>
+            <span class="lseg ${currentLang === "en" ? "on" : ""}">EN</span>
           </button>
         </header>
 
-        <section class="card" aria-live="polite">
-          ${bodyHtml}
-        </section>
+        <section class="panel" aria-live="polite">${bodyHtml}</section>
 
-        <footer class="shell-footer">
-          <span class="lock-icon" aria-hidden="true">${LOCK_SVG}</span>
-          <span>${escapeHtml(t("securityNote"))}</span>
+        <footer class="foot">
+          <p><span class="ficon" aria-hidden="true">${LOCK_SVG}</span>${escapeHtml(t("securityNote"))}</p>
         </footer>
       </main>
     `;
@@ -1747,6 +1750,10 @@ class ShellApp {
     const step = this.view.step;
     const relayDone = step === "handshake" || step === "load";
     const handshakeDone = step === "load";
+    const stepIndex = step === "load" ? 3 : step === "handshake" ? 2 : 1;
+    const progress = step === "load" ? 0.88 : step === "handshake" ? 0.62 : 0.28;
+    const relayHost = formatRelayHost(profile?.relayUrl || "");
+    const hostName = profile?.label || shortHostLabel(profile?.hostId);
 
     const headline =
       step === "relay"
@@ -1759,90 +1766,125 @@ class ShellApp {
               : t("statusLoadingTunnel", { version: this.view.version })
             : t("statusLoadingGeneric");
 
+    const loadTag =
+      step === "load"
+        ? {
+            label: this.view.hasCdn ? t("sourceCdn") : t("sourceTunnel"),
+            kind: this.view.hasCdn ? "cdn" : "tunnel",
+          }
+        : null;
+
     return `
-      <div class="state-head">
-        <div class="spinner-ring" aria-hidden="true"></div>
-        <div class="state-head-copy">
-          <h1 class="card-title">${escapeHtml(headline)}</h1>
-          <p class="card-meta tabular">
-            ${escapeHtml(profile?.label || shortHostLabel(profile?.hostId))}
+      <div class="phead shead">
+        <div class="emblem acc" aria-hidden="true">${SPINNER_SVG}</div>
+        <div class="scopy">
+          <h1 class="ptitle">${escapeHtml(headline)}</h1>
+          <p class="pmeta tabular">
+            <span class="mhost">${escapeHtml(hostName)}</span>
             <span class="sep" aria-hidden="true">/</span>
-            ${escapeHtml(formatRelayHost(profile?.relayUrl || ""))}
+            <span class="mrel mono">${escapeHtml(relayHost)}</span>
           </p>
         </div>
       </div>
 
-      <ol class="steps" aria-label="Connection progress">
-        ${renderStep(t("stepRelay"), relayDone ? "done" : "active")}
-        ${renderStep(t("stepHandshake"), handshakeDone ? "done" : step === "handshake" ? "active" : "pending")}
-        ${renderStep(
-          this.view.version ? `${t("stepLoad")} (v${this.view.version})` : t("stepLoad"),
-          step === "load" ? "active" : "pending",
-          step === "load" ? (this.view.hasCdn ? t("sourceCdn") : t("sourceTunnel")) : "",
-        )}
-      </ol>
+      <div class="rail" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(progress * 100)}">
+        <div class="rfill" style="--p:${progress}"></div>
+      </div>
 
-      <div class="card-actions">
-        <button type="button" class="secondary-btn" data-action="switch-host">
-          ${escapeHtml(t("btnSwitchHost"))}
-        </button>
+      <div class="pbody">
+        <ol class="steps" aria-label="Connection progress">
+          ${renderStep(t("stepRelay"), relayHost, relayDone ? "ok" : "on", relayDone ? { label: t("stepDoneRelay"), kind: "done" } : null)}
+          ${renderStep(t("stepHandshake"), step === "handshake" || handshakeDone ? "P-256 ECDH · AES-256-GCM" : "", handshakeDone ? "ok" : step === "handshake" ? "on" : "wait", handshakeDone ? { label: t("stepDoneHandshake"), kind: "done" } : null)}
+          ${renderStep(t("stepLoad"), this.view.version ? `v${this.view.version}` : "", step === "load" ? "on" : "wait", loadTag)}
+        </ol>
+      </div>
+
+      <div class="pfoot">
+        <div class="facts">
+          <button type="button" class="btn sec sm" data-action="switch-host">${escapeHtml(t("btnSwitchHost"))}</button>
+        </div>
+        <span class="fhint">${stepIndex} / 3</span>
       </div>
     `;
   }
 
   _renderStatusView() {
     const profile = this.activeProfile;
-    const kind = this.view.kind;
+    const { kind, reason } = this.view;
     const isAuth = kind === "auth-error";
-    const isOffline = kind === "offline";
-    const isDraining = kind === "draining";
-
-    const title = isAuth
-      ? t("statusAuthTitle")
-      : isOffline
-        ? t("statusOfflineTitle")
-        : isDraining
-          ? t("statusDrainingTitle")
-          : this.view.reason === "too-many"
-            ? t("statusTooManyTitle")
-            : this.view.reason === "sw-unsupported"
-              ? t("statusNoSwTitle")
+    const key = isAuth
+      ? "auth"
+      : reason === "sw-unsupported"
+        ? "noSw"
+        : kind === "offline"
+          ? "offline"
+          : kind === "draining"
+            ? "draining"
+            : reason === "too-many"
+              ? "tooMany"
               : kind === "reconnecting"
-                ? t("statusReconnectingTitle")
-                : t("statusErrorTitle");
+                ? "reconnecting"
+                : "error";
 
+    const [titleKey, badgeKey, baseCode, iconSvg, recKey] = STATUS_SPECS[key];
+    const diagCode = key === "error" && reason === "boot-failed" ? "SHELL_BOOT_ERROR" : baseCode;
     const desc = isAuth ? t("statusAuthDesc") : this._statusDescText();
-    const toneClass = isAuth || kind === "error" ? "tone-error" : "tone-warn";
+    const tone = isAuth || kind === "error" ? "err" : "warn";
+    const hostName = profile?.label || shortHostLabel(profile?.hostId);
+    const relayHost = formatRelayHost(profile?.relayUrl || "");
+    const hostIdText = truncateHostId(profile?.hostId || "");
+
+    const rows = [
+      [t("diagComputer"), escapeHtml(hostName)],
+      [t("diagRelay"), `<span class="mono">${escapeHtml(relayHost || "—")}</span>`],
+      ...(hostIdText
+        ? [[t("diagHostId"), `<span class="mono">${escapeHtml(hostIdText)}</span>`]]
+        : []),
+      [t("diagStatus"), `<span class="tag mono ${tone}">${escapeHtml(diagCode)}</span>`],
+    ];
 
     return `
-      <div class="state-head">
-        <div class="status-badge ${toneClass}" aria-hidden="true">
-          ${isAuth ? KEY_OFF_SVG : isOffline ? CLOUD_OFF_SVG : ALERT_SVG}
-        </div>
-        <div class="state-head-copy">
-          <h1 class="card-title">${escapeHtml(title)}</h1>
-          <p class="card-meta tabular">
-            ${escapeHtml(profile?.label || shortHostLabel(profile?.hostId))}
+      <div class="phead shead compact">
+        <div class="emblem ${tone}" aria-hidden="true">${iconSvg}</div>
+        <div class="scopy">
+          <div class="stop">
+            <h1 class="ptitle">${escapeHtml(t(titleKey))}</h1>
+            <span class="pill ${tone}">${escapeHtml(t(badgeKey))}</span>
+          </div>
+          <p class="pmeta tabular">
+            <span class="mhost">${escapeHtml(hostName)}</span>
             <span class="sep" aria-hidden="true">/</span>
-            ${escapeHtml(formatRelayHost(profile?.relayUrl || ""))}
+            <span class="mrel mono">${escapeHtml(relayHost)}</span>
           </p>
         </div>
       </div>
 
-      <p class="state-desc tabular" data-retry-desc>${escapeHtml(desc)}</p>
+      <div class="pbody">
+        <p class="desc tabular" data-retry-desc>${escapeHtml(desc)}</p>
 
-      <div class="card-actions">
-        ${
-          !isAuth
-            ? `<button type="button" class="primary-btn" data-action="retry-now">
-                 ${RETRY_SVG}
-                 <span>${escapeHtml(t("btnRetryNow"))}</span>
-               </button>`
-            : ""
-        }
-        <button type="button" class="${isAuth ? "primary-btn" : "secondary-btn"}" data-action="switch-host">
-          ${escapeHtml(t("btnSwitchHost"))}
-        </button>
+        <dl class="diag">
+          ${rows.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${v}</dd>`).join("")}
+        </dl>
+
+        <div class="rec">
+          <p class="rtitle">${escapeHtml(t("recoveryTitle"))}</p>
+          <ul>
+            ${t(recKey)
+              .split("|")
+              .map(
+                (line) =>
+                  `<li><span class="rdot" aria-hidden="true"></span><span>${escapeHtml(line)}</span></li>`,
+              )
+              .join("")}
+          </ul>
+        </div>
+      </div>
+
+      <div class="pfoot">
+        <div class="facts split">
+          ${!isAuth ? `<button type="button" class="btn pri" data-action="retry-now">${RETRY_SVG}<span>${escapeHtml(t("btnRetryNow"))}</span></button>` : ""}
+          <button type="button" class="btn ${isAuth ? "pri" : "sec"}" data-action="switch-host">${escapeHtml(t("btnSwitchHost"))}</button>
+        </div>
       </div>
     `;
   }
@@ -1853,136 +1895,119 @@ class ShellApp {
     const listSection =
       hosts.length > 0
         ? `
-          <div class="section-head">
-            <h1 class="card-title">${escapeHtml(t("hostsTitle"))}</h1>
-            <button type="button" class="ghost-btn" data-action="toggle-manual">
-              ${escapeHtml(this.showManualForm ? t("btnCancel") : t("btnAddHost"))}
+          <div class="phead compact">
+            <div class="tgroup">
+              <h1 class="ptitle">${escapeHtml(t("hostsTitle"))}</h1>
+              <span class="cnt">${hosts.length}</span>
+            </div>
+            <button type="button" class="btn ghost" data-action="toggle-manual">
+              ${this.showManualForm ? "" : PLUS_SVG}<span>${escapeHtml(this.showManualForm ? t("btnClose") : t("btnAddHost"))}</span>
             </button>
           </div>
-          <ul class="host-list">
+          <ul class="hosts">
             ${hosts
-              .map(
-                (host, idx) => `
-              <li class="host-item">
-                <div class="host-main">
-                  <div class="host-title-row">
-                    <span class="host-icon" aria-hidden="true">${COMPUTER_SVG}</span>
-                    <span class="host-name">${escapeHtml(host.label || shortHostLabel(host.hostId))}</span>
-                  </div>
-                  <div class="host-meta tabular">
-                    <span>${escapeHtml(formatRelayHost(host.relayUrl))}</span>
-                    <span class="sep" aria-hidden="true">/</span>
-                    <span>${escapeHtml(host.lastAppVersion ? t("lastSeen", { version: host.lastAppVersion }) : t("neverConnected"))}</span>
+              .map((host, idx) => {
+                const name = host.label || shortHostLabel(host.hostId);
+                const seen = host.lastConnectedAt
+                  ? formatRelativeTime(host.lastConnectedAt)
+                  : t("neverConnected");
+                return `
+              <li>
+                <div class="hid">
+                  <span class="emblem sm" aria-hidden="true">${COMPUTER_SVG}</span>
+                  <div class="hmain">
+                    <div class="htrow">
+                      <span class="hname">${escapeHtml(name)}</span>
+                      ${host.lastAppVersion ? `<span class="tag mono">v${escapeHtml(host.lastAppVersion)}</span>` : ""}
+                    </div>
+                    <div class="hmeta tabular">
+                      <span class="hrel mono">${escapeHtml(formatRelayHost(host.relayUrl))}</span>
+                      <span class="sep" aria-hidden="true">/</span>
+                      <span class="hseen">${escapeHtml(seen)}</span>
+                    </div>
                   </div>
                 </div>
-                <div class="host-actions">
-                  <button type="button" class="primary-btn compact-btn" data-action="connect-host" data-idx="${idx}">
-                    ${escapeHtml(t("btnConnect"))}
-                  </button>
-                  <button type="button" class="icon-btn" data-action="remove-host" data-idx="${idx}" aria-label="${escapeHtml(t("btnRemove"))}" title="${escapeHtml(t("btnRemove"))}">
-                    ${TRASH_SVG}
-                  </button>
+                <div class="hact">
+                  <button type="button" class="btn pri sm" data-action="connect-host" data-idx="${idx}">${escapeHtml(t("btnConnect"))}</button>
+                  <button type="button" class="btn ico" data-action="remove-host" data-idx="${idx}" aria-label="${escapeAttr(t("btnRemove"))}" title="${escapeAttr(t("btnRemove"))}">${TRASH_SVG}</button>
                 </div>
-              </li>`,
-              )
+              </li>`;
+              })
               .join("")}
           </ul>
         `
         : `
-          <div class="empty-hero">
-            <div class="empty-icon" aria-hidden="true">${COMPUTER_SVG}</div>
-            <h1 class="card-title">${escapeHtml(t("hostsEmptyTitle"))}</h1>
-            <p class="state-desc">${escapeHtml(t("hostsEmptyDesc"))}</p>
+          <div class="empty">
+            <div class="shead">
+              <div class="emblem lg" aria-hidden="true">${COMPUTER_SVG}</div>
+              <div class="scopy">
+                <h1 class="ptitle">${escapeHtml(t("hostsEmptyTitle"))}</h1>
+                <p class="desc">${escapeHtml(t("hostsEmptyDesc"))}</p>
+              </div>
+            </div>
+
+            <ol class="guide">
+              <li><span class="gnum" aria-hidden="true">1</span><span class="gtxt">${escapeHtml(t("guideStep1Prefix"))} <span class="path">${escapeHtml(t("guideStep1Path"))}</span></span></li>
+              <li><span class="gnum" aria-hidden="true">2</span><span class="gtxt">${escapeHtml(t("guideStep2"))}</span></li>
+              <li><span class="gnum" aria-hidden="true">3</span><span class="gtxt">${escapeHtml(t("guideStep3"))}</span></li>
+            </ol>
+
+            ${!this.showManualForm ? `<button type="button" class="btn pri full" data-action="toggle-manual">${LINK_SVG}<span>${escapeHtml(t("manualToggle"))}</span></button>` : ""}
           </div>
-          ${
-            !this.showManualForm
-              ? `<div class="card-actions">
-                   <button type="button" class="secondary-btn full-btn" data-action="toggle-manual">
-                     ${escapeHtml(t("manualToggle"))}
-                   </button>
-                 </div>`
-              : ""
-          }
         `;
+
+    const parsedTarget =
+      this.parsedFromLink && this.formState.relayUrl
+        ? `${this.formState.label || shortHostLabel(this.formState.hostId)} / ${formatRelayHost(this.formState.relayUrl)}`
+        : "";
 
     const manualForm = this.showManualForm
       ? `
-        <form class="manual-form" data-manual-form>
-          <label class="field">
-            <span class="field-label">${escapeHtml(t("pasteLinkLabel"))}</span>
-            <input
-              type="text"
-              name="paste"
-              class="input"
-              value="${escapeAttr(this.formState.paste)}"
-              placeholder="${escapeAttr(t("pasteLinkPlaceholder"))}"
-              autocomplete="off"
-              autocapitalize="none"
-              spellcheck="false"
-            />
+        <form class="manual" data-manual-form>
+          <h2 class="mhead">${escapeHtml(t("manualHeading"))}</h2>
+
+          <label class="fld">
+            <span class="flbl">${escapeHtml(t("pasteLinkLabel"))}</span>
+            <div class="iwrap">
+              <span class="ilead" aria-hidden="true">${LINK_SVG}</span>
+              <input type="text" name="paste" class="inp lead" value="${escapeAttr(this.formState.paste)}" placeholder="${escapeAttr(t("pasteLinkPlaceholder"))}" ${NO_AUTO} enterkeyhint="next" />
+            </div>
           </label>
-          ${this.parsedFromLink ? `<p class="parsed-hint">${CHECK_SVG}<span>${escapeHtml(t("parsedHint"))}</span></p>` : ""}
-          <div class="field-grid">
-            <label class="field">
-              <span class="field-label">${escapeHtml(t("relayLabel"))}</span>
-              <input
-                type="url"
-                name="relayUrl"
-                class="input"
-                value="${escapeAttr(this.formState.relayUrl)}"
-                placeholder="${escapeAttr(t("relayPlaceholder"))}"
-                autocomplete="off"
-                autocapitalize="none"
-                spellcheck="false"
-                required
-              />
+
+          ${this.parsedFromLink ? `<div class="banner ok" role="status"><span class="bico" aria-hidden="true">${CHECK_SVG}</span><span class="ptxt">${escapeHtml(t("parsedHint", { target: parsedTarget }))}</span></div>` : ""}
+
+          <div class="fdiv" aria-hidden="true"></div>
+
+          <div class="fgrid">
+            <label class="fld">
+              <span class="flbl">${escapeHtml(t("relayLabel"))}</span>
+              <input type="url" name="relayUrl" class="inp" value="${escapeAttr(this.formState.relayUrl)}" placeholder="${escapeAttr(t("relayPlaceholder"))}" ${NO_AUTO} required />
             </label>
-            <label class="field">
-              <span class="field-label">${escapeHtml(t("hostLabel"))}</span>
-              <input
-                type="text"
-                name="hostId"
-                class="input mono"
-                value="${escapeAttr(this.formState.hostId)}"
-                placeholder="${escapeAttr(t("hostPlaceholder"))}"
-                autocomplete="off"
-                autocapitalize="none"
-                spellcheck="false"
-                required
-              />
+            <label class="fld">
+              <span class="flbl">${escapeHtml(t("hostLabel"))}</span>
+              <input type="text" name="hostId" class="inp mono" value="${escapeAttr(this.formState.hostId)}" placeholder="${escapeAttr(t("hostPlaceholder"))}" ${NO_AUTO} required />
             </label>
           </div>
-          <div class="field-grid">
-            <label class="field">
-              <span class="field-label">${escapeHtml(t("keyLabel"))}</span>
-              <input
-                type="password"
-                name="key"
-                class="input mono"
-                value="${escapeAttr(this.formState.key)}"
-                placeholder="${escapeAttr(t("keyPlaceholder"))}"
-                autocomplete="off"
-                required
-              />
+
+          <div class="fgrid">
+            <label class="fld">
+              <span class="flbl">${escapeHtml(t("keyLabel"))}</span>
+              <div class="iwrap">
+                <input type="${this.showKey ? "text" : "password"}" name="key" class="inp mono trail" value="${escapeAttr(this.formState.key)}" placeholder="${escapeAttr(t("keyPlaceholder"))}" ${NO_AUTO} required />
+                <button type="button" class="itrail" data-action="toggle-key-visibility" aria-label="${escapeAttr(t("keyLabel"))}" aria-pressed="${this.showKey ? "true" : "false"}">${this.showKey ? EYE_OFF_SVG : EYE_SVG}</button>
+              </div>
             </label>
-            <label class="field">
-              <span class="field-label">${escapeHtml(t("nameLabel"))}</span>
-              <input
-                type="text"
-                name="label"
-                class="input"
-                value="${escapeAttr(this.formState.label)}"
-                placeholder="${escapeAttr(t("namePlaceholder"))}"
-                autocomplete="off"
-              />
+            <label class="fld">
+              <span class="flbl">${escapeHtml(t("nameLabel"))}</span>
+              <input type="text" name="label" class="inp" value="${escapeAttr(this.formState.label)}" placeholder="${escapeAttr(t("namePlaceholder"))}" autocomplete="off" enterkeyhint="go" />
             </label>
           </div>
-          ${this.formError ? `<p class="form-error" role="alert">${escapeHtml(this.formError)}</p>` : ""}
-          <div class="card-actions">
-            <button type="submit" class="primary-btn">${escapeHtml(t("manualSubmit"))}</button>
-            <button type="button" class="secondary-btn" data-action="toggle-manual">
-              ${escapeHtml(t("btnCancel"))}
-            </button>
+
+          ${this.formError ? `<p class="banner err" role="alert"><span class="bico" aria-hidden="true">${ALERT_SM_SVG}</span><span>${escapeHtml(this.formError)}</span></p>` : ""}
+
+          <div class="mact">
+            <button type="button" class="btn sec" data-action="toggle-manual">${escapeHtml(t("btnCancel"))}</button>
+            <button type="submit" class="btn pri">${escapeHtml(t("manualSubmit"))}</button>
           </div>
         </form>
       `
@@ -1994,90 +2019,75 @@ class ShellApp {
   _wireEvents() {
     if (!this.root) return;
 
-    this.root.querySelector('[data-action="toggle-lang"]')?.addEventListener("click", () => {
-      currentLang = currentLang === "zh" ? "en" : "zh";
-      try {
-        localStorage.setItem(LANG_STORAGE_KEY, currentLang);
-      } catch {
-        // ignore
-      }
-      this.render();
-    });
-
-    this.root.querySelector('[data-action="retry-now"]')?.addEventListener("click", () => {
-      this.session?.retryNow();
-    });
-
-    this.root.querySelector('[data-action="switch-host"]')?.addEventListener("click", () => {
-      this.switchHost();
-    });
-
-    this.root.querySelectorAll('[data-action="toggle-manual"]').forEach((btn) => {
-      btn.addEventListener("click", () => {
+    this.root.onclick = (event) => {
+      const btn = event.target?.closest?.("[data-action]");
+      if (!btn || !this.root.contains(btn)) return;
+      const action = btn.getAttribute("data-action");
+      if (action === "toggle-lang") {
+        currentLang = currentLang === "zh" ? "en" : "zh";
+        try {
+          localStorage.setItem(LANG_STORAGE_KEY, currentLang);
+        } catch {
+          // ignore
+        }
+        this.render();
+      } else if (action === "retry-now") {
+        this.session?.retryNow();
+      } else if (action === "switch-host") {
+        this.switchHost();
+      } else if (action === "toggle-manual") {
         this.showManualForm = !this.showManualForm;
+        this.showKey = false;
         this.formError = "";
         this.parsedFromLink = false;
         this.render();
-      });
-    });
-
-    this.root.querySelectorAll('[data-action="connect-host"]').forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const idx = Number(btn.getAttribute("data-idx"));
-        const hosts = loadSavedHosts();
-        if (hosts[idx]) this.connect(hosts[idx]);
-      });
-    });
-
-    this.root.querySelectorAll('[data-action="remove-host"]').forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const idx = Number(btn.getAttribute("data-idx"));
-        const hosts = loadSavedHosts();
-        if (hosts[idx]) {
-          removeHost(hosts[idx].hostId, hosts[idx].relayUrl);
+      } else if (action === "connect-host" || action === "remove-host") {
+        const host = loadSavedHosts()[Number(btn.getAttribute("data-idx"))];
+        if (!host) return;
+        if (action === "connect-host") {
+          this.connect(host);
+        } else {
+          removeHost(host.hostId, host.relayUrl);
           this.render();
         }
-      });
-    });
+      } else if (action === "toggle-key-visibility") {
+        this.showKey = !this.showKey;
+        const keyInput = this.root.querySelector('input[name="key"]');
+        if (keyInput) keyInput.type = this.showKey ? "text" : "password";
+        btn.setAttribute("aria-pressed", String(this.showKey));
+        btn.innerHTML = this.showKey ? EYE_OFF_SVG : EYE_SVG;
+      }
+    };
 
     const form = this.root.querySelector("[data-manual-form]");
     if (form) {
-      const pasteInput = form.querySelector('input[name="paste"]');
-      const relayInput = form.querySelector('input[name="relayUrl"]');
-      const hostInput = form.querySelector('input[name="hostId"]');
-      const keyInput = form.querySelector('input[name="key"]');
-      const labelInput = form.querySelector('input[name="label"]');
-
-      pasteInput?.addEventListener("input", () => {
-        const raw = pasteInput.value;
-        this.formState.paste = raw;
-        const parsed = parseFragmentProfile(raw);
+      form.addEventListener("input", (event) => {
+        const target = event.target;
+        const name = target?.name;
+        if (!name || !(name in this.formState)) return;
+        this.formState[name] = target.value;
+        if (name !== "paste") return;
+        const parsed = parseFragmentProfile(target.value);
         if (parsed) {
-          this.formState.relayUrl = parsed.relayUrl;
-          this.formState.hostId = parsed.hostId;
-          this.formState.key = parsed.key;
-          this.formState.pin = parsed.pin;
-          if (parsed.label) this.formState.label = parsed.label;
+          Object.assign(this.formState, {
+            relayUrl: parsed.relayUrl,
+            hostId: parsed.hostId,
+            key: parsed.key,
+            pin: parsed.pin,
+            ...(parsed.label ? { label: parsed.label } : {}),
+          });
           this.parsedFromLink = true;
           this.formError = "";
-          if (relayInput) relayInput.value = parsed.relayUrl;
-          if (hostInput) hostInput.value = parsed.hostId;
-          if (keyInput) keyInput.value = parsed.key;
-          if (labelInput && parsed.label) labelInput.value = parsed.label;
+          this.render();
+        } else if (this.parsedFromLink) {
+          this.parsedFromLink = false;
           this.render();
         }
       });
 
-      for (const [input, field] of [
-        [relayInput, "relayUrl"],
-        [hostInput, "hostId"],
-        [keyInput, "key"],
-        [labelInput, "label"],
-      ]) {
-        input?.addEventListener("input", () => {
-          this.formState[field] = input.value;
-        });
-      }
+      form.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" && event.isComposing) event.preventDefault();
+      });
 
       form.addEventListener("submit", (event) => {
         event.preventDefault();
@@ -2089,8 +2099,7 @@ class ShellApp {
 
         let validUrl = false;
         try {
-          const u = new URL(relayUrl);
-          validUrl = ["https:", "http:", "wss:", "ws:"].includes(u.protocol);
+          validUrl = ["https:", "http:", "wss:", "ws:"].includes(new URL(relayUrl).protocol);
         } catch {
           validUrl = false;
         }
@@ -2103,7 +2112,9 @@ class ShellApp {
 
         const saved = upsertHost({ relayUrl, hostId, key, pin, label });
         this.showManualForm = false;
+        this.showKey = false;
         this.formError = "";
+        this.parsedFromLink = false;
         this.formState = { paste: "", relayUrl: "", hostId: "", key: "", pin: "", label: "" };
         this.connect(saved);
       });
@@ -2111,15 +2122,32 @@ class ShellApp {
   }
 }
 
-function renderStep(label, status, tag = "") {
-  const icon = status === "done" ? CHECK_SVG : status === "active" ? DOT_SVG : CIRCLE_SVG;
-  return `
-    <li class="step step-${status}">
-      <span class="step-icon" aria-hidden="true">${icon}</span>
-      <span class="step-label">${escapeHtml(label)}</span>
-      ${tag ? `<span class="step-tag">${escapeHtml(tag)}</span>` : ""}
-    </li>
-  `;
+function formatRelativeTime(ts) {
+  const diffSec = Math.max(0, Math.floor((Date.now() - Number(ts)) / 1000));
+  if (!Number.isFinite(diffSec) || diffSec < 60) return t("timeJustNow");
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return t("timeMinAgo", { n: mins });
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return t("timeHourAgo", { n: hours });
+  const days = Math.floor(hours / 24);
+  return t("timeDayAgo", { n: days });
+}
+
+function truncateHostId(hostId) {
+  if (!hostId) return "";
+  if (hostId.length <= 16) return hostId;
+  return `${hostId.slice(0, 8)}…${hostId.slice(-6)}`;
+}
+
+function renderStep(label, detail, status, tag = null) {
+  const nodeInner =
+    status === "ok" ? CHECK_SM_SVG : status === "on" ? '<span class="pulse"></span>' : "";
+  const tagHtml = tag
+    ? tag.kind === "done"
+      ? `<span class="sdone">${escapeHtml(tag.label)}</span>`
+      : `<span class="pill ${tag.kind === "cdn" ? "acc" : "ok"}">${tag.kind === "cdn" ? BOLT_SVG : SHIELD_SVG}<span>${escapeHtml(tag.label)}</span></span>`
+    : "";
+  return `<li class="s-${status}"><span class="snode" aria-hidden="true">${nodeInner}</span><div class="srow"><div class="stxt"><span class="slbl">${escapeHtml(label)}</span>${detail ? `<span class="sdet mono">${escapeHtml(detail)}</span>` : ""}</div>${tagHtml}</div></li>`;
 }
 
 function escapeHtml(str) {
@@ -2134,18 +2162,71 @@ function escapeAttr(str) {
   return escapeHtml(str).replaceAll("'", "&#39;");
 }
 
-/* Monochrome crisp inline SVG icons (per DESIGN.md) */
-const BRAND_SVG = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2.5"/><path d="M8 20h8M12 16v4"/><path d="M8.5 9.5l2 2-2 2M12.5 13.5h3"/></svg>`;
-const LOCK_SVG = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>`;
-const CHECK_SVG = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>`;
-const DOT_SVG = `<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><circle cx="8" cy="8" r="3.5"/></svg>`;
-const CIRCLE_SVG = `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="8" cy="8" r="4.5"/></svg>`;
-const COMPUTER_SVG = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>`;
-const TRASH_SVG = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-13M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3"/></svg>`;
-const RETRY_SVG = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>`;
-const CLOUD_OFF_SVG = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 2l20 20"/><path d="M9.5 5.6A6 6 0 0 1 18 11h.5a3.5 3.5 0 0 1 2.2 6.2"/><path d="M6.3 6.3A5.5 5.5 0 0 0 5 10.5 4 4 0 0 0 6 18h10"/></svg>`;
-const KEY_OFF_SVG = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="M10.85 12.15L19 4M18 5l2 2M15 8l2 2"/></svg>`;
-const ALERT_SVG = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v4M12 16h.01"/></svg>`;
+/* Monochrome crisp inline SVG icons (consistent stroke weight) */
+const svgIcon = (d, s = 18, w = 1.8) =>
+  `<svg viewBox="0 0 24 24" width="${s}" height="${s}" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const BRAND_SVG = svgIcon(
+  '<rect x="3" y="4" width="18" height="12" rx="2.5"/><path d="M8 20h8M12 16v4M8.5 9.5l2 2-2 2M12.5 13.5h3"/>',
+  17,
+);
+const SPINNER_SVG = `<svg class="spin-arc" viewBox="0 0 24 24" width="20" height="20" fill="none"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-opacity="0.2" stroke-width="2.2"/><path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>`;
+const P_CHECK = '<path d="M5 12.5l4.5 4.5L19 7.5"/>';
+const P_ALERT = '<circle cx="12" cy="12" r="9"/><path d="M12 8v4M12 16h.01"/>';
+const P_SHIELD = '<path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3z"/>';
+const LOCK_SVG = svgIcon(
+  '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+  13,
+);
+const CHECK_SVG = svgIcon(P_CHECK, 14, 2.2);
+const CHECK_SM_SVG = svgIcon(P_CHECK, 12, 2.6);
+const COMPUTER_SVG = svgIcon(
+  '<rect x="3" y="4" width="18" height="12" rx="2.2"/><path d="M8 20h8M12 16v4"/>',
+  18,
+  1.75,
+);
+const PLUS_SVG = svgIcon('<path d="M12 5v14M5 12h14"/>', 14, 2);
+const LINK_SVG = svgIcon(
+  '<path d="M10 13a5 5 0 0 0 7.07 0l2.83-2.83a5 5 0 0 0-7.07-7.07L11.2 4.7M14 11a5 5 0 0 0-7.07 0L4.1 13.83a5 5 0 0 0 7.07 7.07l1.6-1.6"/>',
+  14,
+);
+const TRASH_SVG = svgIcon(
+  '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-13M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3"/>',
+  15,
+);
+const RETRY_SVG = svgIcon('<path d="M21 12a9 9 0 1 1-2.64-6.36L21 8M21 3v5h-5"/>', 14, 1.9);
+const CLOUD_OFF_SVG = svgIcon(
+  '<path d="M2 2l20 20M9.5 5.6A6 6 0 0 1 18 11h.5a3.5 3.5 0 0 1 2.2 6.2M6.3 6.3A5.5 5.5 0 0 0 5 10.5 4 4 0 0 0 6 18h10"/>',
+  19,
+);
+const KEY_OFF_SVG = svgIcon(
+  '<circle cx="8" cy="15" r="4"/><path d="M10.85 12.15L19 4M18 5l2 2M15 8l2 2"/>',
+  19,
+);
+const SHIELD_OFF_SVG = svgIcon(`${P_SHIELD}<path d="M12 9v4M12 16h.01"/>`, 19);
+const ALERT_SVG = svgIcon(P_ALERT, 19);
+const ALERT_SM_SVG = svgIcon(P_ALERT, 15);
+const BOLT_SVG = svgIcon('<path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/>', 11, 2);
+const SHIELD_SVG = svgIcon(P_SHIELD, 11, 2);
+const P_EYE = '<path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"/>';
+const EYE_SVG = svgIcon(`${P_EYE}<circle cx="12" cy="12" r="3"/>`, 15);
+const EYE_OFF_SVG = svgIcon(`${P_EYE}<path d="M3 3l18 18"/>`, 15);
+
+const NO_AUTO = 'autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"';
+const STATUS_SPECS = {
+  auth: ["statusAuthTitle", "badgeActionReq", "AUTH_KEY_REJECTED", KEY_OFF_SVG, "recAuth"],
+  noSw: ["statusNoSwTitle", "badgeBrowserLimit", "SW_UNAVAILABLE", SHIELD_OFF_SVG, "recNoSw"],
+  offline: ["statusOfflineTitle", "badgeAutoRetry", "HOST_OFFLINE", CLOUD_OFF_SVG, "recOffline"],
+  draining: ["statusDrainingTitle", "badgeAutoRetry", "RELAY_DRAINING", ALERT_SVG, "recTransient"],
+  tooMany: ["statusTooManyTitle", "badgeAutoRetry", "SESSION_LIMIT", ALERT_SVG, "recTooMany"],
+  reconnecting: [
+    "statusReconnectingTitle",
+    "badgeAutoRetry",
+    "TUNNEL_RECONNECTING",
+    ALERT_SVG,
+    "recTransient",
+  ],
+  error: ["statusErrorTitle", "badgeConnFailed", "CONNECTION_ERROR", ALERT_SVG, "recError"],
+};
 
 if (typeof document !== "undefined" && document.getElementById("shell-root")) {
   const app = new ShellApp();

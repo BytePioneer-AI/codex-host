@@ -45,15 +45,16 @@ function useVisitedRows({
   const visits = useVisits((value) => value);
   const list = useSessions((value) => value);
   const archived = useWorkspaces((value) => value.archivedSessionIds);
+  const archivedSet = new Set(archived);
   const statuses = useSessionStatus((value) => value);
   return visits.flatMap((visit) => {
     const summary = list.byId[visit.sessionId];
-    if (summary === undefined || summary.blank || archived.includes(visit.sessionId)) return [];
+    if (summary === undefined || summary.blank || archivedSet.has(visit.sessionId)) return [];
     return [
       {
         visit,
         summary,
-        statuses: sessionStatuses(sessionActivity(summary, list, statuses), t),
+        statuses: sessionStatuses(sessionActivity(summary, list, statuses, archivedSet), t),
       },
     ];
   });

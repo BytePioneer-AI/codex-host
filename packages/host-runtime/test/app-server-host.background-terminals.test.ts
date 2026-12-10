@@ -361,6 +361,86 @@ describe("AppServerHost background terminals", () => {
     }
   });
 
+  it("starts a queued follow-up added via thread/queue/add while a detached command keeps the Thread active", async () => {
+    const fixture = createFixture();
+    try {
+      const threadId = await startPiThread(fixture);
+      const command = await startDetachedTurn(fixture, threadId, 2);
+
+      writeRequest(fixture.desktopInput, {
+        id: 3,
+        method: "thread/queue/add",
+        params: {
+          threadId,
+          input: [{ type: "text", text: "follow-up while detached command runs" }],
+        },
+      });
+      const addResponse = await fixture.collector.waitFor((message) => requestId(message, 3));
+      expect(addResponse).not.toHaveProperty("error");
+
+      const nextTurnStarted = await fixture.collector.waitFor(
+        (message) =>
+          message.method === "turn/started" &&
+          (message.params as JsonObject | undefined)?.threadId === threadId &&
+          ((message.params as JsonObject | undefined)?.turn as JsonObject | undefined)?.id !==
+            command.turnId,
+        1_500,
+      );
+      const nextTurnId = ((nextTurnStarted.params as JsonObject).turn as JsonObject).id as string;
+      command.session.appendText("queued follow-up ran");
+      command.session.succeedTurn();
+      await fixture.collector.waitFor((message) =>
+        turnEvent(message, "turn/completed", nextTurnId),
+      );
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
+
+  it("preserves active status across model selection during an open detached command and emits idle when settled", async () => {
+    const fixture = createFixture();
+    try {
+      const threadId = await startPiThread(fixture);
+      const command = await startDetachedTurn(fixture, threadId, 2);
+      const targetModel =
+        fixture.adapter.catalog.models[1]?.ref ?? fixture.adapter.catalog.models[0]?.ref;
+      if (!targetModel) throw new Error("Fake Pi adapter catalog has no models");
+
+      writeRequest(fixture.desktopInput, {
+        id: 3,
+        method: "codexhost/thread/model/select",
+        params: { threadId, model: targetModel as unknown as JsonObject },
+      });
+      const selectResponse = await fixture.collector.waitFor((message) => requestId(message, 3));
+      expect(selectResponse).not.toHaveProperty("error");
+
+      writeRequest(fixture.desktopInput, {
+        id: 4,
+        method: "thread/read",
+        params: { threadId, includeTurns: false },
+      });
+      const readResponse = await fixture.collector.waitFor((message) => requestId(message, 4));
+      expect(readResponse).toMatchObject({
+        result: { thread: { status: { type: "active" } } },
+      });
+
+      const beforeSettle = fixture.collector.messages.length;
+      settle(command);
+      await completedItem(fixture, command.itemId);
+      await fixture.collector.waitFor(
+        (message) =>
+          fixture.collector.messages.indexOf(message) >= beforeSettle &&
+          message.method === "thread/status/changed" &&
+          (message.params as JsonObject | undefined)?.threadId === threadId &&
+          ((message.params as JsonObject | undefined)?.status as JsonObject | undefined)?.type ===
+            "idle",
+        1_500,
+      );
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
+
   it("keeps a Session with native background work from idle release", async () => {
     const fixture = createFixture();
     try {

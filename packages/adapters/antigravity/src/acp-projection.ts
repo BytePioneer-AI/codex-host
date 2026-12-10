@@ -68,7 +68,8 @@ function bodyText(content: unknown): string {
     .join("\n");
 }
 
-function isDaemonToolInput(args: unknown): boolean {
+function isDaemonToolInput(args: unknown, depth = 0): boolean {
+  if (depth > 8) return false;
   let raw: Record<string, unknown>;
   if (typeof args === "string") {
     try {
@@ -81,7 +82,7 @@ function isDaemonToolInput(args: unknown): boolean {
   }
   if (raw.IsDaemon === true || raw.isDaemon === true) return true;
   for (const wrapper of ["input", "arguments", "params", "parameters"] as const) {
-    if (raw[wrapper] !== undefined && isDaemonToolInput(raw[wrapper])) return true;
+    if (raw[wrapper] !== undefined && isDaemonToolInput(raw[wrapper], depth + 1)) return true;
   }
   return false;
 }

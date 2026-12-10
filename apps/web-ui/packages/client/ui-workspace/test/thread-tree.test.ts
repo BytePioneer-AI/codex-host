@@ -1299,4 +1299,26 @@ it("suppresses parent completed status while an unarchived delegated child is ru
   const cycleForest = deriveThreadForest(catalog(cycleA, cycleB, selfLoop), state, cycleStatuses);
   assert.equal(cycleForest.find((node) => node.id === id("cycle-a"))?.completed, true);
   assert.equal(cycleForest.find((node) => node.id === id("self-loop"))?.completed, true);
+
+  // An unarchived running grandchild under an archived intermediate child still suppresses parent completed.
+  const gp = row("gp");
+  const archivedMid = { ...row("archived-mid", "gp"), running: false };
+  const liveGrandchild = { ...row("live-grandchild", "archived-mid"), running: true };
+  const deepStatuses = new Map([
+    [id("gp"), { running: false, completionUnread: true, pendingInteraction: undefined }],
+    [
+      id("archived-mid"),
+      { running: false, completionUnread: false, pendingInteraction: undefined },
+    ],
+    [
+      id("live-grandchild"),
+      { running: true, completionUnread: false, pendingInteraction: undefined },
+    ],
+  ]);
+  const deepForest = deriveThreadForest(
+    catalog(gp, archivedMid, liveGrandchild),
+    { ...state, archivedSessionIds: [id("archived-mid")] },
+    deepStatuses,
+  );
+  assert.equal(deepForest.find((node) => node.id === id("gp"))?.completed, false);
 });

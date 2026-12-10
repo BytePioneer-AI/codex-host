@@ -518,10 +518,10 @@ function hasRunningDelegatedChild(
     const child = stack.pop()!;
     if (visited.has(child.id)) continue;
     visited.add(child.id);
-    if (archived?.has(child.id)) continue;
     if (
-      (statuses.get(child.id)?.running ?? child.running) === true ||
-      runningChildCount(list, child.id, statuses) > 0
+      !archived?.has(child.id) &&
+      ((statuses.get(child.id)?.running ?? child.running) === true ||
+        runningChildCount(list, child.id, statuses) > 0)
     ) {
       return true;
     }

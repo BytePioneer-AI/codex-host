@@ -5539,7 +5539,7 @@ export class AppServerHost {
       ...(sharedThreads ? { sharedThreads } : {}),
       runtimeFor: (threadId) => {
         const thread = this.#externalRuntime.get(threadId);
-        return thread ? { running: thread.running } : null;
+        return thread ? { running: this.#threadStatusActive(thread) } : null;
       },
       requestOfficialPage: async (params) =>
         officialThreadListPageFromResponse(await this.#requestOfficial("thread/list", params)),
@@ -6063,13 +6063,19 @@ export class AppServerHost {
     };
   }
 
+  #threadStatusActive(thread: ExternalThread): boolean {
+    return (
+      thread.running || hasOpenDetachedCommands(thread) || this.#hasRunningSubagents(thread.id)
+    );
+  }
+
   #listRuntimeState(threadId: string): ExternalThreadListRuntimeState | null {
     const subagentStatus = this.#subagentThreadStatuses.get(threadId);
     if (subagentStatus) return { running: subagentStatus === "active" };
     const thread = this.#externalRuntime.get(threadId);
     return thread
       ? {
-          running: thread.running || hasOpenDetachedCommands(thread),
+          running: this.#threadStatusActive(thread),
           hasSubmittedTurn:
             !thread.unsubmittedPrewarm &&
             (thread.activeTurnId !== null || thread.projectedTerminalTurnId !== null),
@@ -6862,8 +6868,7 @@ export class AppServerHost {
       record,
       turns: [],
       sessionId: thread.sessionId,
-      running:
-        thread.running || hasOpenDetachedCommands(thread) || this.#hasRunningSubagents(thread.id),
+      running: this.#threadStatusActive(thread),
     });
     thread.record = record;
     thread.thread = { ...thread.thread, ...projected, turns: thread.thread.turns ?? [] };
@@ -8154,7 +8159,7 @@ export class AppServerHost {
           record: { ...thread.record, transportModelId },
           turns: thread.turns,
           sessionId: thread.sessionId,
-          running: thread.running,
+          running: this.#threadStatusActive(thread),
         });
         // Resume restores the saved selection, so an unsaved change must not
         // be reported as a completed selection.
@@ -8178,7 +8183,7 @@ export class AppServerHost {
           record: thread.record,
           turns: thread.turns,
           sessionId: thread.sessionId,
-          running: thread.running,
+          running: this.#threadStatusActive(thread),
         });
         await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(projected) }));
         this.clientEvents.changed(thread.id, "thread/settings/updated");
@@ -8319,7 +8324,7 @@ export class AppServerHost {
               record: { ...thread.record, transportModelId: liveTransportModelId },
               turns: thread.turns,
               sessionId: thread.sessionId,
-              running: thread.running,
+              running: this.#threadStatusActive(thread),
             });
           }
         }
@@ -8473,7 +8478,7 @@ export class AppServerHost {
               record: { ...thread.record, transportModelId: liveTransportModelId },
               turns: thread.turns,
               sessionId: thread.sessionId,
-              running: thread.running,
+              running: this.#threadStatusActive(thread),
             });
           }
         }
@@ -8590,7 +8595,7 @@ export class AppServerHost {
             record: { ...thread.record, transportModelId: liveTransportModelId },
             turns: thread.turns,
             sessionId: thread.sessionId,
-            running: thread.running,
+            running: this.#threadStatusActive(thread),
           });
         }
         return;
@@ -8637,7 +8642,7 @@ export class AppServerHost {
           record: thread.record,
           turns: thread.turns,
           sessionId: thread.sessionId,
-          running: thread.running,
+          running: this.#threadStatusActive(thread),
         });
       }
       return;
@@ -8672,7 +8677,7 @@ export class AppServerHost {
       record: thread.record,
       turns: thread.turns,
       sessionId: thread.sessionId,
-      running: thread.running,
+      running: this.#threadStatusActive(thread),
     });
   }
 
@@ -10132,8 +10137,8 @@ export class AppServerHost {
         if (
           thread.projectedTerminalTurnId === lastTurn?.id &&
           lastTurn?.status === "completed" &&
-          isRecord(thread.thread.status) &&
-          thread.thread.status.type === "idle"
+          !this.#externalThreadBusy(thread) &&
+          !this.#pendingExternalCommandRequests.has(thread.id)
         )
           void this.#startNextQueuedExternalTurn(thread);
         return;

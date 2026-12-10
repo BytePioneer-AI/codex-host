@@ -2,7 +2,7 @@ import type { HostExtensionInstallation } from "@codexhost/shared-contracts";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import type { MainPanelId } from "@deepseek-ai/dsh-client-ui-layout/client";
 import { subscribeHostExtensionEvents } from "./host-extensions-events.ts";
-import { hasHostCatalogUpdate } from "./web-extensions-helpers.ts";
+import { hasHostCatalogUpdate } from "./host-extension-update-check.ts";
 import {
   hostExtensionsApi,
   isHostExtensionAuthDisabledError,

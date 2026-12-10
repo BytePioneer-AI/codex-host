@@ -1,0 +1,51 @@
+/* Header Toggle Button (28px Round Ghost) for the Floating Summary Island. */
+
+.toggleBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  corner-shape: round;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  transition:
+    background-color 180ms ease,
+    color 180ms ease,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.toggleBtn:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.toggleBtn:active {
+  transform: scale(0.92);
+}
+
+.toggleBtnActive {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 7.5%, transparent);
+  color: var(--dsw-alias-label-primary);
+}
+
+:global(body[data-ds-dark-theme]) .toggleBtnActive {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 13%, transparent);
+}
+
+.toggleBtn:focus-visible {
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toggleBtn {
+    transition: none;
+    animation: none;
+  }
+}

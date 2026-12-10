@@ -24,11 +24,9 @@ import type {
 } from "@deepseek-ai/dsh-client-ui-slots";
 import type {} from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type { GitWorkbenchStore } from "../git/git-store.ts";
-import {
-  FloatingSummaryIsland,
-  SummaryIslandToggleButton,
-  type FloatingSummaryIslandLabels,
-} from "./FloatingSummaryIsland.tsx";
+import type { FloatingSummaryIslandLabels } from "./FloatingSummaryIsland.tsx";
+import { LazyFloatingSummaryIsland } from "./LazyFloatingSummaryIsland.tsx";
+import { SummaryIslandToggleButton } from "./SummaryIslandToggleButton.tsx";
 import {
   buildSummaryIslandSections,
   computeSummaryIslandLayout,
@@ -451,7 +449,7 @@ export function SessionFloatingSummaryIsland({
     <>
       <span ref={probeRef} hidden />
       {eligible && sections.length > 0 && (
-        <FloatingSummaryIsland
+        <LazyFloatingSummaryIsland
           open={islandState.open}
           mode={paneLayout.mode}
           sections={sections}

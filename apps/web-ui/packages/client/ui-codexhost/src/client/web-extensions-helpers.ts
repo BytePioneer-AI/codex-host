@@ -374,13 +374,8 @@ export function selectFeaturedCatalogEntries(
   return selectFeaturedHostExtensions(entries, { host, limit });
 }
 
-export function hasHostCatalogUpdate(
-  installed: HostExtensionListItem | undefined,
-  catalogEntry: HostExtensionCatalogEntry | undefined,
-): boolean {
-  if (!installed || installed.state !== "valid" || !catalogEntry) return false;
-  return compareExtensionVersions(catalogEntry.version, installed.manifest.version) > 0;
-}
+import { hasHostCatalogUpdate } from "./host-extension-update-check.ts";
+export { hasHostCatalogUpdate };
 
 export function needsAttention(item: HostExtensionListItem): boolean {
   return (

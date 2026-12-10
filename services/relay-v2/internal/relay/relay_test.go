@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -9,14 +10,18 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -274,6 +279,243 @@ func TestHealthzInfoAndWebShell(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(htmlBody), "CodexHost Relay v2") {
 		t.Fatalf("unexpected fallback HTML: status=%d body=%q", resp.StatusCode, string(htmlBody))
+	}
+}
+
+type nonWalkableCountingFS struct {
+	files map[string][]byte
+	opens atomic.Int64
+}
+
+func (f *nonWalkableCountingFS) Open(name string) (fs.File, error) {
+	f.opens.Add(1)
+	data, ok := f.files[name]
+	if !ok {
+		return nil, fs.ErrNotExist
+	}
+	return fstest.MapFS{name: &fstest.MapFile{Data: data}}.Open(name)
+}
+
+func mustGunzip(t *testing.T, compressed []byte) []byte {
+	t.Helper()
+	r, err := gzip.NewReader(bytes.NewReader(compressed))
+	if err != nil {
+		t.Fatalf("gzip.NewReader: %v", err)
+	}
+	defer r.Close()
+	out, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatalf("gunzip read: %v", err)
+	}
+	return out
+}
+
+func TestEmbeddedWebShellPrecompressedGzipAndETag304(t *testing.T) {
+	indexHTML := []byte("<!doctype html><html><head><title>Relay Shell</title></head><body>" +
+		strings.Repeat("<section class=\"shell-card\">CodexHost Relay v2 E2EE Boot Shell</section>\n", 80) +
+		"</body></html>")
+	swJS := []byte("// CodexHost Relay v2 Service Worker\n" +
+		strings.Repeat("const cacheEntry = 'codexhost-v2-cas-v1-preload-entry';\n", 60))
+
+	var expectedBestBuf bytes.Buffer
+	gzBest, err := gzip.NewWriterLevel(&expectedBestBuf, gzip.BestCompression)
+	if err != nil {
+		t.Fatalf("gzip.NewWriterLevel: %v", err)
+	}
+	if _, err := gzBest.Write(indexHTML); err != nil {
+		t.Fatalf("gzip write: %v", err)
+	}
+	if err := gzBest.Close(); err != nil {
+		t.Fatalf("gzip close: %v", err)
+	}
+	expectedBest := expectedBestBuf.Bytes()
+
+	shellFS := &nonWalkableCountingFS{
+		files: map[string][]byte{
+			"index.html": indexHTML,
+			"sw.js":      swJS,
+		},
+	}
+	env := startTestRelay(t, Config{
+		Open:          true,
+		EmbeddedWebFS: shellFS,
+	})
+	opensAfterStartup := shellFS.opens.Load()
+
+	// Use DisableCompression so Go's Transport preserves raw Content-Encoding and body bytes.
+	client := &http.Client{
+		Transport: &http.Transport{DisableCompression: true},
+	}
+	t.Cleanup(client.CloseIdleConnections)
+
+	doReq := func(method, reqPath string, headers map[string]string) (*http.Response, []byte) {
+		t.Helper()
+		req, err := http.NewRequest(method, env.baseHTTP+reqPath, nil)
+		if err != nil {
+			t.Fatalf("NewRequest(%s %s): %v", method, reqPath, err)
+		}
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, reqPath, err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil {
+			t.Fatalf("read body %s %s: %v", method, reqPath, err)
+		}
+		return resp, body
+	}
+
+	// 1. GET / serves startup-cached gzip.BestCompression bytes without re-reading EmbeddedWebFS.
+	resp, gzBody := doReq(http.MethodGet, "/", map[string]string{"Accept-Encoding": "br, gzip"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /: status=%d", resp.StatusCode)
+	}
+	if resp.Header.Get("Content-Encoding") != "gzip" {
+		t.Fatalf("GET /: expected Content-Encoding=gzip, got %q", resp.Header.Get("Content-Encoding"))
+	}
+	if resp.Header.Get("Vary") != "Accept-Encoding" {
+		t.Fatalf("GET /: expected Vary=Accept-Encoding, got %q", resp.Header.Get("Vary"))
+	}
+	if resp.Header.Get("Cache-Control") != "no-cache" {
+		t.Fatalf("GET /: expected Cache-Control=no-cache, got %q", resp.Header.Get("Cache-Control"))
+	}
+	indexETag := resp.Header.Get("ETag")
+	if !strings.HasPrefix(indexETag, `"`) || !strings.HasSuffix(indexETag, `"`) {
+		t.Fatalf("GET /: unexpected ETag %q", indexETag)
+	}
+	if !bytes.Equal(gzBody, expectedBest) {
+		t.Fatalf("GET /: expected pre-cached gzip.BestCompression bytes (%dB), got %dB", len(expectedBest), len(gzBody))
+	}
+	if !bytes.Equal(mustGunzip(t, gzBody), indexHTML) {
+		t.Fatalf("GET /: decompressed body mismatch")
+	}
+	if got := shellFS.opens.Load(); got != opensAfterStartup {
+		t.Fatalf("GET /: expected 0 FS opens after startup preload, got delta %d", got-opensAfterStartup)
+	}
+
+	// 2. Conditional GET / with matching ETag returns 304 Not Modified with empty body.
+	resp304, body304 := doReq(http.MethodGet, "/", map[string]string{
+		"Accept-Encoding": "gzip",
+		"If-None-Match":   indexETag,
+	})
+	if resp304.StatusCode != http.StatusNotModified {
+		t.Fatalf("GET / conditional: expected 304, got %d", resp304.StatusCode)
+	}
+	if resp304.Header.Get("ETag") != indexETag || resp304.Header.Get("Vary") != "Accept-Encoding" {
+		t.Fatalf("GET / conditional: unexpected headers etag=%q vary=%q", resp304.Header.Get("ETag"), resp304.Header.Get("Vary"))
+	}
+	if len(body304) != 0 {
+		t.Fatalf("GET / conditional: expected empty body, got %dB", len(body304))
+	}
+
+	// 3. HEAD / reports compressed Content-Length and no body.
+	headResp, headBody := doReq(http.MethodHead, "/", map[string]string{"Accept-Encoding": "gzip"})
+	if headResp.StatusCode != http.StatusOK || headResp.Header.Get("Content-Encoding") != "gzip" {
+		t.Fatalf("HEAD /: unexpected status=%d encoding=%q", headResp.StatusCode, headResp.Header.Get("Content-Encoding"))
+	}
+	if headResp.Header.Get("Content-Length") != strconv.Itoa(len(expectedBest)) || len(headBody) != 0 {
+		t.Fatalf("HEAD /: unexpected content-length=%q body=%dB", headResp.Header.Get("Content-Length"), len(headBody))
+	}
+
+	// 4. Identity / rejected gzip serves raw bytes with identical ETag and no Content-Encoding.
+	rawResp, rawBody := doReq(http.MethodGet, "/", map[string]string{"Accept-Encoding": "gzip;q=0"})
+	if rawResp.StatusCode != http.StatusOK || rawResp.Header.Get("Content-Encoding") != "" {
+		t.Fatalf("GET / identity: status=%d encoding=%q", rawResp.StatusCode, rawResp.Header.Get("Content-Encoding"))
+	}
+	if rawResp.Header.Get("ETag") != indexETag || !bytes.Equal(rawBody, indexHTML) {
+		t.Fatalf("GET / identity: etag or body mismatch")
+	}
+
+	// 5. GET /sw.js serves pre-compressed gzip and validates 304 Not Modified without FS opens.
+	swResp, swGz := doReq(http.MethodGet, "/sw.js", map[string]string{"Accept-Encoding": "gzip"})
+	if swResp.StatusCode != http.StatusOK || swResp.Header.Get("Content-Encoding") != "gzip" {
+		t.Fatalf("GET /sw.js: status=%d encoding=%q", swResp.StatusCode, swResp.Header.Get("Content-Encoding"))
+	}
+	if swResp.Header.Get("Cache-Control") != "no-cache" || !bytes.Equal(mustGunzip(t, swGz), swJS) {
+		t.Fatalf("GET /sw.js: unexpected cache-control or body")
+	}
+	swETag := swResp.Header.Get("ETag")
+	if swETag == "" || swETag == indexETag {
+		t.Fatalf("GET /sw.js: unexpected ETag %q", swETag)
+	}
+	sw304, sw304Body := doReq(http.MethodGet, "/sw.js", map[string]string{
+		"Accept-Encoding": "gzip",
+		"If-None-Match":   swETag,
+	})
+	if sw304.StatusCode != http.StatusNotModified || len(sw304Body) != 0 {
+		t.Fatalf("GET /sw.js conditional: status=%d body=%dB", sw304.StatusCode, len(sw304Body))
+	}
+	if got := shellFS.opens.Load(); got != opensAfterStartup {
+		t.Fatalf("GET /sw.js: expected 0 FS opens after startup preload, got delta %d", got-opensAfterStartup)
+	}
+
+	// 6. Unknown SPA routes fall back to cached index.html without racing across concurrent callers.
+	var wg sync.WaitGroup
+	errCh := make(chan error, 16)
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			target := "/pair/route-" + strconv.Itoa(idx)
+			req, err := http.NewRequest(http.MethodGet, env.baseHTTP+target, nil)
+			if err != nil {
+				errCh <- err
+				return
+			}
+			req.Header.Set("Accept-Encoding", "gzip")
+			r, err := client.Do(req)
+			if err != nil {
+				errCh <- err
+				return
+			}
+			b, err := io.ReadAll(r.Body)
+			_ = r.Body.Close()
+			if err != nil {
+				errCh <- err
+				return
+			}
+			if r.StatusCode != http.StatusOK || r.Header.Get("ETag") != indexETag || !bytes.Equal(b, expectedBest) {
+				errCh <- errors.New("unexpected SPA fallback response")
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("concurrent SPA fallback failed: %v", err)
+	}
+
+	// 7. Walkable embedded FS (fstest.MapFS) preloads additional static assets with standard caching.
+	walkableEnv := startTestRelay(t, Config{
+		Open: true,
+		EmbeddedWebFS: fstest.MapFS{
+			"index.html": &fstest.MapFile{Data: indexHTML},
+			"app.js":     &fstest.MapFile{Data: swJS},
+		},
+	})
+	req, err := http.NewRequest(http.MethodGet, walkableEnv.baseHTTP+"/app.js", nil)
+	if err != nil {
+		t.Fatalf("NewRequest /app.js: %v", err)
+	}
+	req.Header.Set("Accept-Encoding", "gzip")
+	appResp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("GET /app.js: %v", err)
+	}
+	appBody, _ := io.ReadAll(appResp.Body)
+	_ = appResp.Body.Close()
+	if appResp.StatusCode != http.StatusOK || appResp.Header.Get("Content-Encoding") != "gzip" {
+		t.Fatalf("GET /app.js: status=%d encoding=%q", appResp.StatusCode, appResp.Header.Get("Content-Encoding"))
+	}
+	if appResp.Header.Get("Cache-Control") != "public, max-age=300, stale-while-revalidate=86400" {
+		t.Fatalf("GET /app.js: unexpected Cache-Control %q", appResp.Header.Get("Cache-Control"))
+	}
+	if !bytes.Equal(mustGunzip(t, appBody), swJS) {
+		t.Fatalf("GET /app.js: decompressed body mismatch")
 	}
 }
 

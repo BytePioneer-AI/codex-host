@@ -137,6 +137,158 @@ describe("Host diagnostic formatting", () => {
 
   it.each([
     [
+      "connect https://example.invalid;Authorization: Basic hunter2 pass",
+      "connect https://example.invalid;Authorization: [redacted] pass",
+    ],
+    [
+      "connect https://example.invalid?fixture;Authorization: Basic abc-123_xyz",
+      "connect https://example.invalid?[redacted];Authorization: [redacted]",
+    ],
+    [
+      "connect https://example.invalid;token: hunter2 pass",
+      "connect https://example.invalid;token: [redacted] pass",
+    ],
+    [
+      "connect https://example.invalid:8443/path,Authorization: Bearer hunter2 pass",
+      "connect https://example.invalid:8443/path,Authorization: [redacted] pass",
+    ],
+    [
+      "connect https://example.invalid/path?mode=fast#cursor=last;Authorization: Token probe-value; state=closed",
+      "connect https://example.invalid/path?mode=[redacted]#cursor=[redacted];Authorization: [redacted]; state=closed",
+    ],
+    [
+      "connect https://user:pass@example.invalid:8443/path;api_key=hunter2 pass",
+      "connect https://example.invalid:8443/path;api_key=[redacted] pass",
+    ],
+    [
+      "connect https://example.invalid/path,password=hunter2 pass",
+      "connect https://example.invalid/path,password=[redacted] pass",
+    ],
+    [
+      'connect https://example.invalid?mode=fast,password="hunter2, pass" state=closed',
+      "connect https://example.invalid?mode=[redacted],password=[redacted] state=closed",
+    ],
+    [
+      "connect https://example.invalid#cursor=last;token='hunter2; pass' state=closed",
+      "connect https://example.invalid#cursor=[redacted];token=[redacted] state=closed",
+    ],
+    [
+      '{"url":"https://example.invalid;Authorization: Basic probe-value","ok":false}',
+      '{"url":"https://example.invalid;Authorization: [redacted],"ok":false}',
+    ],
+    [
+      "connect https://example.invalid/path;token=fixture@example.invalid",
+      "connect https://example.invalid/path;token=[redacted]",
+    ],
+  ])("redacts a credential adjacent to the URL in %s", (input, expected) => {
+    expect(formatHostDiagnostic(new Error(input))).toBe(expected);
+  });
+
+  it.each(
+    [";", ",", "?", "&", "#", "/"].flatMap((separator) =>
+      [
+        "Authorization: Basic probe-value",
+        "token: probe-value",
+        '"Authorization": Basic probe-value',
+        '"token": probe-value',
+        "--token probe-value",
+      ].map((credential) => [separator, credential]),
+    ),
+  )("redacts a URL-adjacent credential after %s: %s", (separator, credential) => {
+    const line = formatHostDiagnostic(`connect https://example.invalid${separator}${credential}`);
+    expect(line).not.toContain("probe-value");
+    expect(line).toContain("[redacted]");
+  });
+
+  it.each([
+    ["&Authorization: Basic probe-value", "&Authorization: [redacted]"],
+    [
+      "https://example.invalid?token=abc&Authorization=Basic probe-value",
+      "https://example.invalid?token=[redacted]&Authorization=[redacted]",
+    ],
+    [
+      'https://example.invalid?x=1&token="a"&auth="hello world"',
+      "https://example.invalid?x=[redacted]&token=[redacted]&auth=[redacted]",
+    ],
+    [
+      "https://example.invalid?Authorization=Basic probe-value",
+      "https://example.invalid?Authorization=[redacted]",
+    ],
+    [
+      "https://example.invalid?x=1&token=abc&view=full",
+      "https://example.invalid?x=[redacted]&token=[redacted]&view=[redacted]",
+    ],
+    [
+      "https://example.invalid?token=abc&view=full",
+      "https://example.invalid?token=[redacted]&view=[redacted]",
+    ],
+    ["https://demo-user;token=demo-value@example.invalid", "https://example.invalid"],
+    ["https://demo-user,token=demo-value@example.invalid", "https://example.invalid"],
+    [
+      "https://example.invalid;token=demo-value@example.invalid/a?x=1",
+      "https://example.invalid/a?x=[redacted]",
+    ],
+    ["https://demo-user:pass@example.invalid/a?x=1", "https://example.invalid/a?x=[redacted]"],
+    ["'https://demo-user;token=demo-value@example.invalid'", "'https://example.invalid'"],
+    ["https://demo-user;token=demo-value@[::1]:8443/a?x=1", "https://[::1]:8443/a?x=[redacted]"],
+    [
+      "connect https://example.invalid;Authorization: Basic probe-value state=closed",
+      "connect https://example.invalid;Authorization: [redacted] state=closed",
+    ],
+    [
+      "connect (https://example.invalid;token=probe-value) code=ECONNREFUSED",
+      "connect (https://example.invalid;token=[redacted] code=ECONNREFUSED",
+    ],
+    [
+      "connect https://example.invalid;token=probe-value {state:closed}",
+      "connect https://example.invalid;token=[redacted] {state:closed}",
+    ],
+    [
+      "connect https://example.invalid;Authorization: Basic probe-value token=second-value",
+      "connect https://example.invalid;Authorization: [redacted] token=[redacted]",
+    ],
+    [
+      "connect https://example.invalid;Authorization: Token probe-value state=closed",
+      "connect https://example.invalid;Authorization: [redacted] state=closed",
+    ],
+    [
+      "connect https://example.invalid;Authorization: Basic abc123== state=closed",
+      "connect https://example.invalid;Authorization: [redacted] state=closed",
+    ],
+    [
+      "connect https://example.invalid;token=abc== state=closed",
+      "connect https://example.invalid;token=[redacted] state=closed",
+    ],
+  ])("preserves URL and diagnostic boundaries in %s", (input, expected) => {
+    expect(formatHostDiagnostic(input)).toBe(expected);
+  });
+
+  it("redacts repeated query parameters in a 64 KiB buffer", () => {
+    const prefix = "https://example.invalid?token=x";
+    const repetitions = Math.floor((65536 - prefix.length) / 8);
+    const padding = "x".repeat(65536 - prefix.length - repetitions * 8);
+    const stderr = Buffer.from(prefix + padding + "&token=x".repeat(repetitions));
+    const expected = (
+      "https://example.invalid?token=[redacted]" + "&token=[redacted]".repeat(repetitions)
+    )
+      .slice(-400)
+      .trimStart();
+    expect(stderr).toHaveLength(65536);
+    expect(formatHostDiagnostic(Object.assign(new Error("close failed"), { stderr }))).toBe(
+      `close failed | stderr=${expected}`,
+    );
+  });
+
+  it("keeps ordinary URL punctuation and masks query and fragment values", () => {
+    expect(
+      formatHostDiagnostic(
+        "https://user:pass@example.invalid:8443/a;b,c?mode=fast&view=full#cursor=last",
+      ),
+    ).toBe("https://example.invalid:8443/a;b,c?mode=[redacted]&view=[redacted]#cursor=[redacted]");
+  });
+
+  it.each([
+    [
       `https://synthetic-user:p,;)'"ass@example.invalid/path?mode=fast&view=full#cursor=last&bare`,
       "https://example.invalid/path?mode=[redacted]&view=[redacted]#cursor=[redacted]&[redacted]",
     ],

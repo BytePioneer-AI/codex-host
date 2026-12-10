@@ -32,6 +32,8 @@ const QUOTED_SENSITIVE_ARGUMENT = new RegExp(
 // Consume punctuation before the first possible scheme while keeping credential assignments first.
 const URL_SCHEME = String.raw`(?<![a-z\d+.-])(?:[+\d.-]|(?<=\w)[a-z])*(\b(?!${CREDENTIAL_NAME}:)[a-z][a-z\d+.-]*://)`;
 const DIAGNOSTIC_TOKEN = new RegExp(`${CREDENTIAL_ARGUMENT}|${URL_SCHEME}`, "giu");
+const URL_ADJACENT_ASSIGNMENT = new RegExp(CREDENTIAL_ASSIGNMENT, "iuy");
+const URL_ADJACENT_SCHEME = /(?:Bearer|Basic|Token)\s+/iuy;
 const URL_QUOTES = new Set(["'", '"', "`"]);
 const URL_HOST_START = /[^/?#@\s<>'"`(),;:]/u;
 const QUOTE_END_FOLLOWERS = new Set([",", ";", ")", "]", "}"]);
@@ -68,12 +70,13 @@ function redactUrl(url: string, redactAuthority = false): string {
 interface WrappedUrlScan {
   readonly end: number;
   readonly redactAuthority: boolean;
+  readonly userinfoEnd?: number;
 }
 
 function findWrappedUserinfoEnd(
   text: string,
   authorityStart: number,
-  closingQuote: string,
+  closingQuote: string | undefined,
 ): WrappedUrlScan {
   let atEnd = -1;
   let firstQuote = -1;
@@ -125,16 +128,37 @@ function findWrappedUserinfoEnd(
 
 function scanUrlEnd(text: string, start: number, authorityStart: number): WrappedUrlScan {
   const closingQuote = start > 0 && URL_QUOTES.has(text[start - 1]!) ? text[start - 1] : undefined;
-  const userinfo = closingQuote
-    ? findWrappedUserinfoEnd(text, authorityStart, closingQuote)
-    : { end: authorityStart, redactAuthority: false };
-  let end = userinfo.end;
+  const userinfo = findWrappedUserinfoEnd(text, authorityStart, closingQuote);
+  const userinfoEnd = userinfo.end;
+  let end = userinfoEnd;
   while (end < text.length) {
     const ch = text[end]!;
     if (/\s/u.test(ch) || ch === "<" || ch === ">" || ch === closingQuote) break;
     end += 1;
   }
-  return { end, redactAuthority: userinfo.redactAuthority };
+  return { end, redactAuthority: closingQuote ? userinfo.redactAuthority : false, userinfoEnd };
+}
+
+function findUrlAdjacentSeparator(
+  text: string,
+  userinfoEnd: number,
+  end: number,
+  crossingQuotedStart: number,
+): number {
+  for (let i = userinfoEnd; i < end; i += 1) {
+    const separator = text[i];
+    if (!separator || !",;?&#/".includes(separator)) continue;
+    const start = i + 1;
+    URL_ADJACENT_ASSIGNMENT.lastIndex = start;
+    const assignment = URL_ADJACENT_ASSIGNMENT.exec(text);
+    if (!assignment) continue;
+    const valueStart = start + assignment[0].length;
+    if (valueStart >= text.length || /[\s,;]/u.test(text[valueStart]!)) continue;
+    if (separator === "," || separator === ";" || valueStart > end) return i;
+    URL_ADJACENT_SCHEME.lastIndex = valueStart;
+    if (URL_ADJACENT_SCHEME.test(text) || crossingQuotedStart === start) return i;
+  }
+  return -1;
 }
 
 function redactDiagnostic(text: string): string {
@@ -162,9 +186,17 @@ function redactDiagnostic(text: string): string {
         quotedIndex += 1;
       }
       const quoted = quotedSpans[quotedIndex];
+      const crossingQuotedStart = quoted && quoted.end > scanned.end ? quoted.start : -1;
       // Keep complete quoted values and the original @host boundary until redaction.
       if (quoted && quoted.start < end) end = quoted.end;
       redacted += sanitizeDiagnosticTail(text.slice(offset, urlStart));
+      const adjacentSeparator = findUrlAdjacentSeparator(
+        text,
+        scanned.userinfoEnd ?? authorityStart,
+        scanned.end,
+        crossingQuotedStart,
+      );
+      if (adjacentSeparator !== -1) end = adjacentSeparator;
       redacted += redactUrl(text.slice(urlStart, end), scanned.redactAuthority);
       offset = end;
       DIAGNOSTIC_TOKEN.lastIndex = end;

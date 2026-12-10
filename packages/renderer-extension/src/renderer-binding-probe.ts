@@ -3400,8 +3400,13 @@ export function installRendererBindingProbe(
           });
         }
         roleBinding.nativeSettings?.restore();
-        applyDraftAgentCarrier(composer, controller.get(composer).agent);
-        renderMounted(mounted);
+        const agent = controller.get(composer).agent;
+        applyDraftAgentCarrier(composer, agent);
+        if (agent !== "codex" && mounted.modelView.status === "loading") {
+          void loadExternalCatalog(mounted, "allow");
+        } else {
+          renderMounted(mounted);
+        }
       }
       throw error;
     }

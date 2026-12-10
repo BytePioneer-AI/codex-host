@@ -48,6 +48,7 @@ const testState = vi.hoisted(() => ({
   renderedModelViews: [] as RendererModelControlView[],
   selectAgent: null as null | Parameters<typeof RendererComposerDom.mountComposerAgentControl>[4],
   selectRole: null as null | ((roleSlug: string) => void),
+  showSwitchFailure: vi.fn(),
   refreshModels: null as null | (() => void),
   selectPermissionMode: null as null | ((permissionModeId: string) => void),
   renderedPermissionMode: null as
@@ -90,7 +91,7 @@ vi.mock("../src/renderer-composer-dom.js", async (importOriginal) => {
         root: { isConnected: true, remove: vi.fn() },
         picker: {
           root: { isConnected: true },
-          showSwitchFailure: vi.fn(),
+          showSwitchFailure: testState.showSwitchFailure,
           setRoles: (roles: readonly unknown[], select: (roleSlug: string) => void) => {
             testState.selectRole = roles.length ? select : null;
           },
@@ -2619,7 +2620,11 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
 
   /** A probe on one local Host whose Model client reports background availability changes. */
   async function installChangeNotifyingProbe(
-    inspect: (request: { harnessId: string; refresh?: boolean }) => Promise<unknown>,
+    inspect: (request: {
+      harnessId: string;
+      refresh?: boolean;
+      purpose?: string;
+    }) => Promise<unknown>,
     overrides: {
       listHarnessPlugins?: typeof listHarnessPlugins;
       getHarnessEnablement?: () => Promise<unknown>;
@@ -2666,6 +2671,23 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
       notifyChanged: (directoryChanged?: boolean, harnessId = "claude-code") =>
         notifyChanged?.(harnessId, directoryChanged),
     };
+  }
+
+  function prepareLocalRoleDraft(
+    selectRole: (draftId: string, role: { slug: string } | null) => void = () => {},
+  ) {
+    testState.modelTarget = ["default", "client-new-thread:role"];
+    Object.assign(testState.editor, { focus: () => {} });
+    Object.assign(testState.composer, {
+      __reactFiber$draft: {
+        memoizedProps: { value: { navigationType: "PUSH", location: { pathname: "/" } } },
+      },
+    });
+    const route = { policy: { hostId: "local", scopedCreation: true, selectRole } };
+    Object.assign(window, {
+      document,
+      __codexhostHostRoutingV1: { forComposer: () => route, forHost: () => route },
+    });
   }
 
   it("rebuilds the Host execution directory and discards inspections for a disabled Harness", async () => {
@@ -2737,20 +2759,7 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
         listHarnessPlugins: async () => ({ plugins: enabled ? [plugin] : [] }),
         sendDesktopSurfaceRequest: async () => ({ roles: [role] }),
       },
-      () => {
-        testState.modelTarget = ["default", "client-new-thread:role"];
-        Object.assign(testState.editor, { focus: () => {} });
-        Object.assign(testState.composer, {
-          __reactFiber$draft: {
-            memoizedProps: { value: { navigationType: "PUSH", location: { pathname: "/" } } },
-          },
-        });
-        const route = { policy: { hostId: "local", scopedCreation: true, selectRole: () => {} } };
-        Object.assign(window, {
-          document,
-          __codexhostHostRoutingV1: { forComposer: () => route, forHost: () => route },
-        });
-      },
+      prepareLocalRoleDraft,
     );
     await vi.waitFor(() => {
       expect(availability()).toBe("ready");
@@ -2774,6 +2783,52 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
     enabled = true;
     notifyChanged(true);
     await vi.waitFor(expectRoleConfiguration);
+  });
+
+  it("loads the restored Role's catalog when a replacement invalidates its pending inspection", async () => {
+    const plugin = { id: "claude-code", name: "Claude Code", version: "1" };
+    const role = {
+      slug: "reviewer",
+      name: "Reviewer",
+      harnessId: plugin.id,
+      model: "role-model",
+      avatar: "builtin:reviewer-otter",
+    };
+    const replacement = { ...role, slug: "broken", name: "Broken" };
+    const inspection = readyInspection(role.model);
+    const pending = Promise.withResolvers<ReturnType<typeof readyInspection>>();
+    const initialCatalog = vi.fn(() => pending.promise);
+    const { availability } = await installChangeNotifyingProbe(
+      async ({ purpose }) => {
+        if (purpose !== "availability" && initialCatalog.mock.calls.length === 0)
+          return initialCatalog();
+        return inspection;
+      },
+      {
+        listHarnessPlugins: async () => ({ plugins: [plugin] }),
+        sendDesktopSurfaceRequest: async () => ({ roles: [role, replacement] }),
+      },
+      () =>
+        prepareLocalRoleDraft((_draftId, selected) => {
+          if (selected?.slug === replacement.slug) throw new Error("Draft routing is unavailable");
+        }),
+    );
+    await vi.waitFor(() => {
+      expect(availability()).toBe("ready");
+      expect(testState.selectRole).not.toBeNull();
+    });
+    testState.selectRole?.(role.slug);
+    await vi.waitFor(() => expect(initialCatalog).toHaveBeenCalledOnce());
+    expect(testState.renderedModelViews.at(-1)?.status).toBe("loading");
+    testState.selectRole?.(replacement.slug);
+    await vi.waitFor(() => expect(testState.showSwitchFailure).toHaveBeenCalledOnce());
+    pending.resolve(inspection);
+    await vi.waitFor(() =>
+      expect(testState.renderedModelViews.at(-1)).toMatchObject({
+        status: "ready",
+        selected: { id: role.model },
+      }),
+    );
   });
 
   it("queues directory changes independently on a replacement connection", async () => {

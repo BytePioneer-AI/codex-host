@@ -168,7 +168,6 @@ import {
   harnessWebUiOpenResultSchema,
   harnessModelSelectionStateSchema,
   hostThreadIdSchema,
-  type HostThreadId,
   threadInspectionParamsSchema,
   threadInspectionSchema,
   threadCommandExecuteParamsSchema,

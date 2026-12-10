@@ -1065,15 +1065,15 @@ export function installCurrentRendererAdapter(): {
         return agent === "codex" || rejectDraftSwitch("draft-identity-unavailable");
       const draftKey = target[1];
       const binding = findScopedDraftModelBinding(composer, draftKey);
+      const deferred = deferredDraftCarriers.get(draftKey);
       if (!binding || !route.policy.scopedCreation) {
         return (
-          (agent === "codex" && !draftModels.has(draftKey)) ||
+          (agent === "codex" && !draftModels.has(draftKey) && deferred === undefined) ||
           rejectDraftSwitch(binding ? "scoped-creation-unavailable" : "draft-writer-unverified")
         );
       }
       if (carrier && route.policy.requiresCreationMode && !binding.creationModes?.length)
         return rejectDraftSwitch("draft-submit-mode-unverified");
-      const deferred = deferredDraftCarriers.get(draftKey);
       const previous = deferred ?? draftModels.model(draftKey);
       // Register before changing the native draft. The role binding also marks the
       // committed mode after the switch, and again at submission.
@@ -1125,6 +1125,7 @@ export function installCurrentRendererAdapter(): {
     dispose() {
       if (disposed) return;
       disposed = true;
+      deferredDraftCarriers.clear();
       draftModels.dispose();
       window.removeEventListener(
         "codexhost:draft-prewarm-policy-changed",

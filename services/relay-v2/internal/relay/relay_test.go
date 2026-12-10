@@ -1,0 +1,810 @@
+package relay
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+type testRelayEnv struct {
+	srv      *Server
+	httpSrv  *http.Server
+	baseHTTP string
+	baseWS   string
+}
+
+func startTestRelay(t *testing.T, cfg Config) *testRelayEnv {
+	t.Helper()
+	if cfg.DataDir == "" && !cfg.Open && cfg.AccessKey == "" {
+		cfg.DataDir = t.TempDir()
+	}
+	srv, err := NewServer(cfg)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	httpSrv := &http.Server{Handler: srv}
+	go func() {
+		_ = httpSrv.Serve(ln)
+	}()
+
+	addr := ln.Addr().String()
+	env := &testRelayEnv{
+		srv:      srv,
+		httpSrv:  httpSrv,
+		baseHTTP: "http://" + addr,
+		baseWS:   "ws://" + addr,
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		srv.Drain(ctx)
+		_ = httpSrv.Shutdown(ctx)
+	})
+	return env
+}
+
+type testHostIdentity struct {
+	pub    ed25519.PublicKey
+	priv   ed25519.PrivateKey
+	hostID string
+}
+
+func newTestHostIdentity(t *testing.T) testHostIdentity {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("ed25519.GenerateKey: %v", err)
+	}
+	return testHostIdentity{
+		pub:    pub,
+		priv:   priv,
+		hostID: DeriveHostID(pub),
+	}
+}
+
+func dialWS(t *testing.T, rawURL string) *websocket.Conn {
+	t.Helper()
+	conn, resp, err := websocket.DefaultDialer.Dial(rawURL, nil)
+	if err != nil {
+		status := 0
+		if resp != nil {
+			status = resp.StatusCode
+		}
+		t.Fatalf("dial %s failed (status=%d): %v", rawURL, status, err)
+	}
+	return conn
+}
+
+func registerHost(t *testing.T, env *testRelayEnv, id testHostIdentity, accessKey string) (*websocket.Conn, RegisteredMessage) {
+	t.Helper()
+	conn := dialWS(t, env.baseWS+"/v2/host")
+
+	var challenge ChallengeMessage
+	if err := conn.ReadJSON(&challenge); err != nil {
+		_ = conn.Close()
+		t.Fatalf("read challenge: %v", err)
+	}
+	if challenge.Type != "challenge" || len(challenge.Nonce) < 40 {
+		_ = conn.Close()
+		t.Fatalf("unexpected challenge: %+v", challenge)
+	}
+
+	sig := ed25519.Sign(id.priv, RegistrationSigningPayload(id.hostID, challenge.Nonce))
+	reg := RegisterMessage{
+		Type:       "register",
+		HostID:     id.hostID,
+		PublicKey:  base64.RawURLEncoding.EncodeToString(id.pub),
+		Signature:  base64.RawURLEncoding.EncodeToString(sig),
+		AccessKey:  accessKey,
+		AppVersion: "1.2.3",
+	}
+	if err := conn.WriteJSON(reg); err != nil {
+		_ = conn.Close()
+		t.Fatalf("write register: %v", err)
+	}
+
+	var registered RegisteredMessage
+	if err := conn.ReadJSON(&registered); err != nil {
+		_ = conn.Close()
+		t.Fatalf("read registered: %v", err)
+	}
+	if registered.Type != "registered" || registered.HostID != id.hostID {
+		_ = conn.Close()
+		t.Fatalf("unexpected registered message: %+v", registered)
+	}
+	return conn, registered
+}
+
+func expectCloseCode(t *testing.T, conn *websocket.Conn, want int) {
+	t.Helper()
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	_, _, err := conn.ReadMessage()
+	if err == nil {
+		t.Fatalf("expected close code %d, but read succeeded", want)
+	}
+	var ce *websocket.CloseError
+	if !errors.As(err, &ce) {
+		t.Fatalf("expected CloseError(%d), got %T: %v", want, err, err)
+	}
+	if ce.Code != want {
+		t.Fatalf("expected close code %d, got %d (%q)", want, ce.Code, ce.Text)
+	}
+}
+
+func pairHostAndClient(t *testing.T, env *testRelayEnv, hostCtrl *websocket.Conn, hostID string) (clientConn, acceptConn *websocket.Conn) {
+	t.Helper()
+	clientConn = dialWS(t, env.baseWS+"/v2/connect/"+hostID)
+
+	_ = hostCtrl.SetReadDeadline(time.Now().Add(3 * time.Second))
+	var incoming IncomingMessage
+	if err := hostCtrl.ReadJSON(&incoming); err != nil {
+		_ = clientConn.Close()
+		t.Fatalf("read incoming on host control: %v", err)
+	}
+	_ = hostCtrl.SetReadDeadline(time.Time{})
+	if incoming.Type != "incoming" || incoming.PairToken == "" {
+		_ = clientConn.Close()
+		t.Fatalf("unexpected incoming: %+v", incoming)
+	}
+
+	acceptConn = dialWS(t, env.baseWS+"/v2/accept/"+hostID+"/"+incoming.PairToken)
+
+	_ = clientConn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	var paired PairedMessage
+	if err := clientConn.ReadJSON(&paired); err != nil {
+		_ = clientConn.Close()
+		_ = acceptConn.Close()
+		t.Fatalf("read paired on client: %v", err)
+	}
+	_ = clientConn.SetReadDeadline(time.Time{})
+	if paired.Type != "paired" {
+		_ = clientConn.Close()
+		_ = acceptConn.Close()
+		t.Fatalf("unexpected paired: %+v", paired)
+	}
+	return clientConn, acceptConn
+}
+
+func TestHealthzInfoAndWebShell(t *testing.T) {
+	webDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(webDir, "index.html"), []byte("<html>spa-index</html>"), 0o644); err != nil {
+		t.Fatalf("write index: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(webDir, "app.js"), []byte("console.log('ok')"), 0o644); err != nil {
+		t.Fatalf("write app.js: %v", err)
+	}
+
+	env := startTestRelay(t, Config{
+		CDNBaseURL: "https://cdn.example.com",
+		WebDir:     webDir,
+	})
+
+	// /healthz
+	resp, err := http.Get(env.baseHTTP + "/healthz")
+	if err != nil {
+		t.Fatalf("GET /healthz: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(body) != "ok" {
+		t.Fatalf("unexpected /healthz: status=%d body=%q", resp.StatusCode, string(body))
+	}
+
+	// /v2/info
+	resp, err = http.Get(env.baseHTTP + "/v2/info")
+	if err != nil {
+		t.Fatalf("GET /v2/info: %v", err)
+	}
+	rawInfo, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("unexpected /v2/info status: %d", resp.StatusCode)
+	}
+	if resp.Header.Get("Access-Control-Allow-Origin") != "*" {
+		t.Fatalf("expected CORS header on /v2/info")
+	}
+	if !strings.Contains(string(rawInfo), `"regions":[]`) {
+		t.Fatalf("expected empty JSON array regions in /v2/info, got %s", string(rawInfo))
+	}
+	var info InfoResponse
+	if err := json.Unmarshal(rawInfo, &info); err != nil {
+		t.Fatalf("decode /v2/info: %v", err)
+	}
+	if info.Protocol != 2 || !info.AccessKeyRequired || info.CDNBaseURL != "https://cdn.example.com" {
+		t.Fatalf("unexpected /v2/info payload: %+v", info)
+	}
+
+	// Static file + SPA fallback + unknown /v2/* 404.
+	resp, err = http.Get(env.baseHTTP + "/app.js")
+	if err != nil {
+		t.Fatalf("GET /app.js: %v", err)
+	}
+	jsBody, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(jsBody) != "console.log('ok')" {
+		t.Fatalf("unexpected /app.js: status=%d body=%q", resp.StatusCode, string(jsBody))
+	}
+
+	resp, err = http.Get(env.baseHTTP + "/some/spa/route")
+	if err != nil {
+		t.Fatalf("GET SPA route: %v", err)
+	}
+	spaBody, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(spaBody) != "<html>spa-index</html>" {
+		t.Fatalf("unexpected SPA fallback: status=%d body=%q", resp.StatusCode, string(spaBody))
+	}
+
+	resp, err = http.Get(env.baseHTTP + "/v2/does-not-exist")
+	if err != nil {
+		t.Fatalf("GET /v2/does-not-exist: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown /v2 path, got %d", resp.StatusCode)
+	}
+
+	// Fallback HTML when WebDir is empty.
+	openEnv := startTestRelay(t, Config{Open: true})
+	resp, err = http.Get(openEnv.baseHTTP + "/")
+	if err != nil {
+		t.Fatalf("GET fallback /: %v", err)
+	}
+	htmlBody, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(htmlBody), "CodexHost Relay v2") {
+		t.Fatalf("unexpected fallback HTML: status=%d body=%q", resp.StatusCode, string(htmlBody))
+	}
+}
+
+func TestHostRegisterAuthAndTimeout(t *testing.T) {
+	env := startTestRelay(t, Config{
+		AccessKey:       "chrv2_secret_test_key",
+		RegisterTimeout: 150 * time.Millisecond,
+	})
+	id := newTestHostIdentity(t)
+
+	t.Run("bad-signature-4401", func(t *testing.T) {
+		conn := dialWS(t, env.baseWS+"/v2/host")
+		defer conn.Close()
+		var ch ChallengeMessage
+		if err := conn.ReadJSON(&ch); err != nil {
+			t.Fatalf("read challenge: %v", err)
+		}
+		badSig := make([]byte, ed25519.SignatureSize)
+		_ = conn.WriteJSON(RegisterMessage{
+			Type:      "register",
+			HostID:    id.hostID,
+			PublicKey: base64.RawURLEncoding.EncodeToString(id.pub),
+			Signature: base64.RawURLEncoding.EncodeToString(badSig),
+			AccessKey: "chrv2_secret_test_key",
+		})
+		expectCloseCode(t, conn, CloseUnauthorized)
+	})
+
+	t.Run("bad-access-key-4401", func(t *testing.T) {
+		conn := dialWS(t, env.baseWS+"/v2/host")
+		defer conn.Close()
+		var ch ChallengeMessage
+		if err := conn.ReadJSON(&ch); err != nil {
+			t.Fatalf("read challenge: %v", err)
+		}
+		sig := ed25519.Sign(id.priv, RegistrationSigningPayload(id.hostID, ch.Nonce))
+		_ = conn.WriteJSON(RegisterMessage{
+			Type:      "register",
+			HostID:    id.hostID,
+			PublicKey: base64.RawURLEncoding.EncodeToString(id.pub),
+			Signature: base64.RawURLEncoding.EncodeToString(sig),
+			AccessKey: "chrv2_wrong_key",
+		})
+		expectCloseCode(t, conn, CloseUnauthorized)
+	})
+
+	t.Run("register-timeout-4408", func(t *testing.T) {
+		conn := dialWS(t, env.baseWS+"/v2/host")
+		defer conn.Close()
+		var ch ChallengeMessage
+		if err := conn.ReadJSON(&ch); err != nil {
+			t.Fatalf("read challenge: %v", err)
+		}
+		expectCloseCode(t, conn, CloseTimeout)
+	})
+}
+
+func TestPairingBinaryForwardingAndFrameLimits(t *testing.T) {
+	env := startTestRelay(t, Config{Open: true})
+	id := newTestHostIdentity(t)
+
+	hostCtrl, _ := registerHost(t, env, id, "")
+	defer hostCtrl.Close()
+
+	clientConn, acceptConn := pairHostAndClient(t, env, hostCtrl, id.hostID)
+	defer clientConn.Close()
+	defer acceptConn.Close()
+
+	// Test small, 64 KiB, and 200 KiB bidirectional binary frames.
+	sizes := []int{64, 64 * 1024, 200 * 1024}
+	for _, size := range sizes {
+		c2h := make([]byte, size)
+		_, _ = rand.Read(c2h)
+		if err := clientConn.WriteMessage(websocket.BinaryMessage, c2h); err != nil {
+			t.Fatalf("client write (%dB): %v", size, err)
+		}
+		mt, gotC2H, err := acceptConn.ReadMessage()
+		if err != nil {
+			t.Fatalf("host read (%dB): %v", size, err)
+		}
+		if mt != websocket.BinaryMessage || !bytes.Equal(gotC2H, c2h) {
+			t.Fatalf("c2h payload mismatch for %dB (mt=%d)", size, mt)
+		}
+
+		h2c := make([]byte, size)
+		_, _ = rand.Read(h2c)
+		if err := acceptConn.WriteMessage(websocket.BinaryMessage, h2c); err != nil {
+			t.Fatalf("host write (%dB): %v", size, err)
+		}
+		mt, gotH2C, err := clientConn.ReadMessage()
+		if err != nil {
+			t.Fatalf("client read (%dB): %v", size, err)
+		}
+		if mt != websocket.BinaryMessage || !bytes.Equal(gotH2C, h2c) {
+			t.Fatalf("h2c payload mismatch for %dB (mt=%d)", size, mt)
+		}
+	}
+
+	// Exceeding 256 KiB must reject and close both sides with 1009 (CloseMessageTooBig).
+	oversized := make([]byte, MaxFrameBytes+1)
+	if err := clientConn.WriteMessage(websocket.BinaryMessage, oversized); err != nil {
+		t.Fatalf("client write oversized: %v", err)
+	}
+	expectCloseCode(t, clientConn, websocket.CloseMessageTooBig)
+	expectCloseCode(t, acceptConn, websocket.CloseMessageTooBig)
+}
+
+func TestHostCustomCloseCodePropagation4401(t *testing.T) {
+	env := startTestRelay(t, Config{Open: true})
+	id := newTestHostIdentity(t)
+
+	hostCtrl, _ := registerHost(t, env, id, "")
+	defer hostCtrl.Close()
+
+	clientConn, acceptConn := pairHostAndClient(t, env, hostCtrl, id.hostID)
+	defer clientConn.Close()
+	defer acceptConn.Close()
+
+	// Simulate host rejecting an invalid E2EE ClientHello with close code 4401.
+	_ = acceptConn.WriteControl(
+		websocket.CloseMessage,
+		websocket.FormatCloseMessage(CloseUnauthorized, "invalid_psk_proof"),
+		time.Now().Add(time.Second),
+	)
+	_ = acceptConn.Close()
+
+	expectCloseCode(t, clientConn, CloseUnauthorized)
+}
+
+func TestOfflineHostAndUnknownPairToken4404(t *testing.T) {
+	env := startTestRelay(t, Config{Open: true})
+
+	clientConn := dialWS(t, env.baseWS+"/v2/connect/offlinehost000000000000000")
+	defer clientConn.Close()
+	expectCloseCode(t, clientConn, CloseNotFound)
+
+	acceptConn := dialWS(t, env.baseWS+"/v2/accept/offlinehost000000000000000/nonexistenttoken")
+	defer acceptConn.Close()
+	expectCloseCode(t, acceptConn, CloseNotFound)
+}
+
+func TestDuplicateHostReplacement4409(t *testing.T) {
+	env := startTestRelay(t, Config{Open: true})
+	id := newTestHostIdentity(t)
+
+	hostA, _ := registerHost(t, env, id, "")
+	defer hostA.Close()
+
+	hostB, _ := registerHost(t, env, id, "")
+	defer hostB.Close()
+
+	expectCloseCode(t, hostA, CloseReplaced)
+
+	// New client must route to hostB.
+	clientConn, acceptConn := pairHostAndClient(t, env, hostB, id.hostID)
+	defer clientConn.Close()
+	defer acceptConn.Close()
+
+	if err := acceptConn.WriteMessage(websocket.BinaryMessage, []byte("hello-from-B")); err != nil {
+		t.Fatalf("hostB write: %v", err)
+	}
+	mt, data, err := clientConn.ReadMessage()
+	if err != nil || mt != websocket.BinaryMessage || string(data) != "hello-from-B" {
+		t.Fatalf("client read failed: mt=%d data=%q err=%v", mt, string(data), err)
+	}
+}
+
+func TestMaxClientsPerHost4429(t *testing.T) {
+	env := startTestRelay(t, Config{
+		Open:              true,
+		MaxClientsPerHost: 2,
+	})
+	id := newTestHostIdentity(t)
+
+	hostCtrl, _ := registerHost(t, env, id, "")
+	defer hostCtrl.Close()
+
+	c1, a1 := pairHostAndClient(t, env, hostCtrl, id.hostID)
+	c2, a2 := pairHostAndClient(t, env, hostCtrl, id.hostID)
+	defer c2.Close()
+	defer a2.Close()
+
+	// 3rd client hits per-host cap -> 4429.
+	c3 := dialWS(t, env.baseWS+"/v2/connect/"+id.hostID)
+	defer c3.Close()
+	expectCloseCode(t, c3, CloseTooMany)
+
+	// Close 1st pair; slot frees up and 4th client succeeds.
+	_ = c1.Close()
+	_ = a1.Close()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		env.srv.mu.Lock()
+		count := env.srv.hostPairCounts[id.hostID]
+		env.srv.mu.Unlock()
+		if count < 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("hostPairCounts did not release slot in time (count=%d)", count)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	c4, a4 := pairHostAndClient(t, env, hostCtrl, id.hostID)
+	defer c4.Close()
+	defer a4.Close()
+}
+
+func TestAcceptTimeoutAndFirstFrameTimeout(t *testing.T) {
+	env := startTestRelay(t, Config{
+		Open:              true,
+		PairTimeout:       150 * time.Millisecond,
+		FirstFrameTimeout: 150 * time.Millisecond,
+	})
+	id := newTestHostIdentity(t)
+
+	hostCtrl, _ := registerHost(t, env, id, "")
+	defer hostCtrl.Close()
+
+	t.Run("accept-timeout-4408-and-late-accept-4404", func(t *testing.T) {
+		clientConn := dialWS(t, env.baseWS+"/v2/connect/"+id.hostID)
+		defer clientConn.Close()
+
+		var incoming IncomingMessage
+		if err := hostCtrl.ReadJSON(&incoming); err != nil {
+			t.Fatalf("read incoming: %v", err)
+		}
+		// Host ignores incoming; client times out with 4408.
+		expectCloseCode(t, clientConn, CloseTimeout)
+
+		// Late host accept with expired token gets 4404.
+		lateAccept := dialWS(t, env.baseWS+"/v2/accept/"+id.hostID+"/"+incoming.PairToken)
+		defer lateAccept.Close()
+		expectCloseCode(t, lateAccept, CloseNotFound)
+	})
+
+	t.Run("first-frame-timeout-4408", func(t *testing.T) {
+		clientConn, acceptConn := pairHostAndClient(t, env, hostCtrl, id.hostID)
+		defer clientConn.Close()
+		defer acceptConn.Close()
+
+		// Neither side sends a host binary frame; both close with 4408.
+		expectCloseCode(t, clientConn, CloseTimeout)
+		expectCloseCode(t, acceptConn, CloseTimeout)
+	})
+}
+
+func TestIllegalTextFrameClosesBoth4400(t *testing.T) {
+	env := startTestRelay(t, Config{Open: true})
+	id := newTestHostIdentity(t)
+
+	hostCtrl, _ := registerHost(t, env, id, "")
+	defer hostCtrl.Close()
+
+	t.Run("client-sends-text", func(t *testing.T) {
+		clientConn, acceptConn := pairHostAndClient(t, env, hostCtrl, id.hostID)
+		defer clientConn.Close()
+		defer acceptConn.Close()
+
+		if err := clientConn.WriteMessage(websocket.TextMessage, []byte("not-allowed")); err != nil {
+			t.Fatalf("write text: %v", err)
+		}
+		expectCloseCode(t, clientConn, CloseBadRequest)
+		expectCloseCode(t, acceptConn, CloseBadRequest)
+	})
+
+	t.Run("host-sends-text", func(t *testing.T) {
+		clientConn, acceptConn := pairHostAndClient(t, env, hostCtrl, id.hostID)
+		defer clientConn.Close()
+		defer acceptConn.Close()
+
+		if err := acceptConn.WriteMessage(websocket.TextMessage, []byte("not-allowed")); err != nil {
+			t.Fatalf("write text: %v", err)
+		}
+		expectCloseCode(t, clientConn, CloseBadRequest)
+		expectCloseCode(t, acceptConn, CloseBadRequest)
+	})
+}
+
+func TestHeartbeatTwoMissedPongsToleratedThirdCloses(t *testing.T) {
+	env := startTestRelay(t, Config{
+		Open:              true,
+		HeartbeatInterval: 45 * time.Millisecond,
+	})
+	id := newTestHostIdentity(t)
+
+	hostCtrl, reg := registerHost(t, env, id, "")
+	defer hostCtrl.Close()
+	if reg.HeartbeatIntervalMs != 45 {
+		t.Fatalf("expected heartbeatIntervalMs=45, got %d", reg.HeartbeatIntervalMs)
+	}
+
+	// Drop pings #1 and #2, reply to ping #3 (proving 2 missed pongs are tolerated),
+	// then stop replying to pings #4, #5, #6 -> server must disconnect on 3rd miss.
+	pingsSeen := 0
+	var mu sync.Mutex
+	hostCtrl.SetPingHandler(func(appData string) error {
+		mu.Lock()
+		pingsSeen++
+		n := pingsSeen
+		mu.Unlock()
+		if n == 3 {
+			return hostCtrl.WriteControl(websocket.PongMessage, []byte(appData), time.Now().Add(time.Second))
+		}
+		return nil // intentionally drop pong
+	})
+
+	expectCloseCode(t, hostCtrl, CloseTimeout)
+
+	mu.Lock()
+	totalPings := pingsSeen
+	mu.Unlock()
+	if totalPings < 6 {
+		t.Fatalf("expected at least 6 pings (2 missed + 1 answered + 3 missed), got %d", totalPings)
+	}
+}
+
+func TestGracefulDrainNotifiesAndRejectsWith503(t *testing.T) {
+	env := startTestRelay(t, Config{
+		Open:             true,
+		DrainGracePeriod: 500 * time.Millisecond,
+	})
+	id := newTestHostIdentity(t)
+
+	hostCtrl, _ := registerHost(t, env, id, "")
+	defer hostCtrl.Close()
+
+	clientConn, acceptConn := pairHostAndClient(t, env, hostCtrl, id.hostID)
+	defer clientConn.Close()
+	defer acceptConn.Close()
+
+	// Complete first binary frame so pair is in steady state.
+	if err := acceptConn.WriteMessage(websocket.BinaryMessage, []byte{0x02, 0x01}); err != nil {
+		t.Fatalf("write initial binary: %v", err)
+	}
+	if _, _, err := clientConn.ReadMessage(); err != nil {
+		t.Fatalf("read initial binary: %v", err)
+	}
+
+	drainDone := make(chan struct{})
+	go func() {
+		defer close(drainDone)
+		env.srv.Drain(context.Background())
+	}()
+
+	// Verify all three sockets receive {"type":"drain","retryAfterMs":1000}.
+	checkDrain := func(name string, conn *websocket.Conn) {
+		t.Helper()
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		mt, data, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("%s read drain: %v", name, err)
+		}
+		if mt != websocket.TextMessage {
+			t.Fatalf("%s expected text drain frame, got %d", name, mt)
+		}
+		var dm DrainMessage
+		if err := json.Unmarshal(data, &dm); err != nil {
+			t.Fatalf("%s unmarshal drain: %v (%q)", name, err, string(data))
+		}
+		if dm.Type != "drain" || dm.RetryAfterMs != DrainRetryAfterMs {
+			t.Fatalf("%s unexpected drain message: %+v", name, dm)
+		}
+	}
+
+	checkDrain("hostCtrl", hostCtrl)
+	checkDrain("clientConn", clientConn)
+	checkDrain("acceptConn", acceptConn)
+
+	// New HTTP and WS endpoints must return 503 while draining.
+	for _, endpoint := range []string{"/healthz", "/v2/info", "/v2/host", "/v2/connect/" + id.hostID} {
+		resp, err := http.Get(env.baseHTTP + endpoint)
+		if err != nil {
+			t.Fatalf("GET %s while draining: %v", endpoint, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("expected 503 for %s while draining, got %d", endpoint, resp.StatusCode)
+		}
+	}
+
+	// Wait for drain to finish cleanly after grace window.
+	select {
+	case <-drainDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Drain did not complete within expected window")
+	}
+
+	if got := env.srv.ActiveConns(); got != 0 {
+		t.Fatalf("expected 0 active conns after drain, got %d", got)
+	}
+}
+
+func TestConcurrent100PairsNoRaceNoLeak(t *testing.T) {
+	const numPairs = 100
+
+	env := startTestRelay(t, Config{
+		Open:              true,
+		MaxConns:          512,
+		MaxClientsPerHost: 128,
+	})
+	id := newTestHostIdentity(t)
+
+	hostCtrl, _ := registerHost(t, env, id, "")
+	defer hostCtrl.Close()
+
+	// Settle runtime goroutines before measuring baseline.
+	runtime.GC()
+	time.Sleep(50 * time.Millisecond)
+	baseGoroutines := runtime.NumGoroutine()
+
+	// Dispatch incoming pair tokens to accept goroutines on the host side.
+	var acceptWG sync.WaitGroup
+	ctrlStop := make(chan struct{})
+	go func() {
+		defer close(ctrlStop)
+		for {
+			var inc IncomingMessage
+			if err := hostCtrl.ReadJSON(&inc); err != nil {
+				return
+			}
+			if inc.Type != "incoming" {
+				continue
+			}
+			acceptWG.Add(1)
+			go func(token string) {
+				defer acceptWG.Done()
+				conn, _, err := websocket.DefaultDialer.Dial(env.baseWS+"/v2/accept/"+id.hostID+"/"+token, nil)
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				// Echo one binary message back to client.
+				mt, data, err := conn.ReadMessage()
+				if err != nil || mt != websocket.BinaryMessage {
+					return
+				}
+				_ = conn.WriteMessage(websocket.BinaryMessage, data)
+				_ = conn.WriteControl(
+					websocket.CloseMessage,
+					websocket.FormatCloseMessage(websocket.CloseNormalClosure, "done"),
+					time.Now().Add(time.Second),
+				)
+			}(inc.PairToken)
+		}
+	}()
+
+	errCh := make(chan error, numPairs)
+	var clientWG sync.WaitGroup
+	for i := 0; i < numPairs; i++ {
+		clientWG.Add(1)
+		go func(idx int) {
+			defer clientWG.Done()
+			conn, _, err := websocket.DefaultDialer.Dial(env.baseWS+"/v2/connect/"+id.hostID, nil)
+			if err != nil {
+				errCh <- err
+				return
+			}
+			defer conn.Close()
+
+			var paired PairedMessage
+			if err := conn.ReadJSON(&paired); err != nil {
+				errCh <- err
+				return
+			}
+			if paired.Type != "paired" {
+				errCh <- errors.New("expected paired message")
+				return
+			}
+
+			payload := make([]byte, 4096)
+			_, _ = rand.Read(payload)
+			if err := conn.WriteMessage(websocket.BinaryMessage, payload); err != nil {
+				errCh <- err
+				return
+			}
+			mt, echoed, err := conn.ReadMessage()
+			if err != nil {
+				errCh <- err
+				return
+			}
+			if mt != websocket.BinaryMessage || !bytes.Equal(echoed, payload) {
+				errCh <- errors.New("echo payload mismatch")
+				return
+			}
+			_ = conn.WriteControl(
+				websocket.CloseMessage,
+				websocket.FormatCloseMessage(websocket.CloseNormalClosure, "done"),
+				time.Now().Add(time.Second),
+			)
+		}(i)
+	}
+
+	clientWG.Wait()
+	acceptWG.Wait()
+	close(errCh)
+
+	for err := range errCh {
+		t.Fatalf("concurrent pair error: %v", err)
+	}
+
+	// Wait for pair sockets to finish cleanup (hostCtrl still accounts for 1 active conn).
+	deadline := time.Now().Add(3 * time.Second)
+	for env.srv.ActiveConns() != 1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := env.srv.ActiveConns(); got != 1 {
+		t.Fatalf("expected only host control conn (1) remaining, got %d", got)
+	}
+
+	_ = hostCtrl.Close()
+	<-ctrlStop
+
+	deadline = time.Now().Add(3 * time.Second)
+	for env.srv.ActiveConns() != 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := env.srv.ActiveConns(); got != 0 {
+		t.Fatalf("expected 0 active conns after host close, got %d", got)
+	}
+
+	// Verify no goroutine leak after 100 concurrent pairs.
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		runtime.GC()
+		if runtime.NumGoroutine() <= baseGoroutines+10 {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("possible goroutine leak: baseline=%d final=%d", baseGoroutines, runtime.NumGoroutine())
+}

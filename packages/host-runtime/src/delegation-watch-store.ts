@@ -29,7 +29,7 @@ export interface PersistedWatch extends ThreadWatchEntry {
   harnessId?: string;
   refs?: string[];
   /** Mailbox message: watch the Turn that delivers it, notifying this Thread. */
-  watchAfterDelivery?: { notifyThreadId: string; timeoutMs: number };
+  watchAfterDelivery?: { notifyThreadId: string; timeoutMs: number; deadline?: number };
 }
 
 export function activeWatchSubscriber(watch: PersistedWatch): string | undefined {
@@ -49,9 +49,10 @@ export function activeWatchSubscriber(watch: PersistedWatch): string | undefined
 
 export interface DelegationWatchStore {
   readonly directory?: string;
+  hasRecord?(id: string): Promise<boolean>;
   assertSourceOwned?(sourceThreadId: string, ownedIds: ReadonlySet<string>): Promise<void>;
   /** Takes over the records of Runtimes that have exited and returns them. */
-  adopt(ids?: ReadonlySet<string>): Promise<PersistedWatch[]>;
+  adopt(ids?: ReadonlySet<string>, reserved?: ReadonlySet<string>): Promise<PersistedWatch[]>;
   save(watch: PersistedWatch): Promise<void>;
   remove(id: string): Promise<void>;
 }
@@ -155,7 +156,8 @@ function parseWatchFile(text: string): WatchFile {
     !optionalString(watch.from) ||
     (watch.watchAfterDelivery !== undefined &&
       (typeof watch.watchAfterDelivery?.notifyThreadId !== "string" ||
-        !Number.isSafeInteger(watch.watchAfterDelivery.timeoutMs)))
+        !Number.isSafeInteger(watch.watchAfterDelivery.timeoutMs) ||
+        !optionalNumber(watch.watchAfterDelivery.deadline)))
   ) {
     throw new Error("unrecognized watch record");
   }
@@ -187,13 +189,16 @@ export class FileDelegationWatchStore implements DelegationWatchStore {
     }
   }
 
-  async adopt(ids?: ReadonlySet<string>): Promise<PersistedWatch[]> {
+  async adopt(
+    ids?: ReadonlySet<string>,
+    reserved?: ReadonlySet<string>,
+  ): Promise<PersistedWatch[]> {
     const names = await this.#recordNames();
     const adopted: PersistedWatch[] = [];
     for (const name of names) {
       const match = RECORD_NAME.exec(name);
       const id = match?.[1];
-      if (!id || (ids && !ids.has(id))) continue;
+      if (!id || reserved?.has(id) || (ids && !ids.has(id))) continue;
       // A claim left by an adopter that exited before finishing is adopted again.
       if (match[2] && processAlive(Number(match[2]))) continue;
       const watch = await this.#adoptFile(name, id).catch((error: unknown) => {
@@ -204,6 +209,10 @@ export class FileDelegationWatchStore implements DelegationWatchStore {
       if (watch) adopted.push(watch);
     }
     return adopted;
+  }
+
+  async hasRecord(id: string): Promise<boolean> {
+    return (await this.#recordNames()).some((name) => RECORD_NAME.exec(name)?.[1] === id);
   }
 
   async assertSourceOwned(sourceThreadId: string, ownedIds: ReadonlySet<string>): Promise<void> {
@@ -235,8 +244,9 @@ export class FileDelegationWatchStore implements DelegationWatchStore {
     try {
       await writeFile(temporary, `${JSON.stringify(file)}\n`, { mode: 0o600, flag: "wx" });
       await rename(temporary, target);
-    } finally {
-      await rm(temporary, { force: true });
+    } catch (error) {
+      await rm(temporary, { force: true }).catch(this.#diagnose);
+      throw error;
     }
   }
 
@@ -246,14 +256,16 @@ export class FileDelegationWatchStore implements DelegationWatchStore {
 
   async #adoptFile(name: string, id: string): Promise<PersistedWatch | undefined> {
     const source = path.join(this.directory, name);
-    let text: string;
+    const text = await readFile(source, "utf8").catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return undefined;
+      throw error;
+    });
+    if (text === undefined) return undefined;
     let parsed: WatchFile;
     try {
-      text = await readFile(source, "utf8");
       parsed = parseWatchFile(text);
       if (parsed.watch.id !== id) throw new Error("watch ID does not match its filename");
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
       await rename(source, `${source}.${Date.now()}.invalid`).catch(() => undefined);
       throw new Error(`Set aside unreadable watch record ${name}: ${String(error)}`);
     }

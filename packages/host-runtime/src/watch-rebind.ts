@@ -17,7 +17,7 @@ export type WatchRebindItem = z.infer<typeof itemSchema>;
 type ItemStatus = "rebound" | "alreadyRebound" | "inFlight";
 export interface WatchRebindParticipant {
   readonly providerId: string;
-  snapshotForSource(sourceThreadId: string): WatchRebindItem[];
+  snapshotForSource(sourceThreadId: string, handoffId?: string): WatchRebindItem[];
   applyItem(
     item: WatchRebindItem,
     sourceThreadId: string,
@@ -27,9 +27,10 @@ export interface WatchRebindParticipant {
   /** Take over snapshot records whose owner exited during the initial startup scan. */
   adoptForReplay?(
     items: readonly WatchRebindItem[],
-    intent?: Pick<WatchRebindIntent, "sourceThreadId" | "targetThreadId">,
+    intent?: Pick<WatchRebindIntent, "handoffId" | "sourceThreadId" | "targetThreadId">,
   ): Promise<void>;
-  releaseSource?(sourceThreadId: string): void;
+  protectReplay?(handoffId: string, intent?: WatchRebindIntent): void;
+  releaseSource?(sourceThreadId: string, handoffId?: string): void;
 }
 
 const intentSchema = z.object({
@@ -88,7 +89,8 @@ function tryFileLock(file: string): (() => void) | undefined {
     return () => db.close();
   } catch (error) {
     db.close();
-    if ((error as { errcode?: number }).errcode === 5) return undefined;
+    const primary = ((error as { errcode?: number }).errcode ?? 0) & 0xff;
+    if (primary === 5 || primary === 6) return undefined;
     throw error;
   }
 }
@@ -97,11 +99,20 @@ export class WatchRebindCoordinator {
   readonly #directory: string | undefined;
   readonly #participants = new Map<string, WatchRebindParticipant>();
   readonly #pending = new Map<string, PendingApplication>();
+  readonly #abort = new AbortController();
+  readonly #deferred = new Map<string, string | undefined>();
+  #recoveryTimer: ReturnType<typeof setTimeout> | undefined;
   #closed = false;
   readonly #claims = new Set<string>();
   readonly #memory = new Map<string, WatchRebindIntent>();
 
-  constructor(watchesDir?: string) {
+  constructor(
+    watchesDir?: string,
+    private readonly options: {
+      diagnose?: (error: unknown) => void;
+      validateTarget?: (target: string) => Promise<void>;
+    } = {},
+  ) {
     this.#directory = watchesDir && path.join(watchesDir, "handoff-intents");
   }
 
@@ -112,12 +123,16 @@ export class WatchRebindCoordinator {
   }
 
   async restoreUnderLock(restore: () => Promise<void>) {
+    this.#checkOpen();
     if (!this.#directory) return restore();
     await mkdir(this.#directory, { recursive: true, mode: 0o700 });
     const file = path.join(this.#directory, "adoption.lock");
     let release;
-    while (!(release = tryFileLock(file))) await delay(50);
+    while (!(release = tryFileLock(file))) {
+      await delay(50, undefined, { signal: this.#abort.signal, ref: false });
+    }
     try {
+      this.#checkOpen();
       await restore();
     } finally {
       release();
@@ -139,8 +154,10 @@ export class WatchRebindCoordinator {
         const key = createHash("sha256").update(source).digest("hex");
         unlock = tryFileLock(path.join(this.#directory, key + ".lock"));
         if (!unlock) throw new WatchRebindBusy();
+        this.#checkOpen();
       }
     } catch (error) {
+      unlock?.();
       this.#claims.delete(source);
       throw error;
     }
@@ -161,8 +178,9 @@ export class WatchRebindCoordinator {
       await writeFile(temp, JSON.stringify(intent), { flag: "wx", mode: 0o600 });
       if (intent.phase === "completed") this.#checkOpen();
       await rename(temp, file);
-    } finally {
-      await rm(temp, { force: true });
+    } catch (error) {
+      await rm(temp, { force: true }).catch(this.options.diagnose ?? (() => {}));
+      throw error;
     }
   }
 
@@ -182,63 +200,132 @@ export class WatchRebindCoordinator {
     }
   }
 
-  async *#openIntents() {
-    if (!this.#directory) {
-      for (const intent of this.#memory.values())
-        if (unfinished(intent)) yield structuredClone(intent);
+  async #intentIds() {
+    if (!this.#directory) return [...this.#memory.keys()];
+    return (await readdir(this.#directory))
+      .filter((file) => file.endsWith(".json"))
+      .map((file) => file.slice(0, -5));
+  }
+
+  #retryRecovery() {
+    if (this.#closed || this.#recoveryTimer) return;
+    this.#recoveryTimer = setTimeout(() => {
+      this.#recoveryTimer = undefined;
+      void this.restoreUnderLock(() => this.recover()).catch((error) => {
+        if (!this.#closed) {
+          this.options.diagnose?.(error);
+          this.#retryRecovery();
+        }
+      });
+    }, RETRY_DELAY_MS);
+    this.#recoveryTimer.unref();
+  }
+
+  #protect(id: string, intent?: WatchRebindIntent) {
+    this.#deferred.set(id, intent?.sourceThreadId);
+    for (const participant of this.#participants.values()) participant.protectReplay?.(id, intent);
+  }
+
+  #releaseHold(id: string, source = this.#deferred.get(id)) {
+    for (const participant of this.#participants.values()) {
+      if (source || participant.protectReplay) participant.releaseSource?.(source ?? id, id);
+    }
+    this.#deferred.delete(id);
+  }
+
+  async recover(reservation?: { provider: string; ids: Set<string> }) {
+    let ids;
+    try {
+      ids = await this.#intentIds();
+    } catch (error) {
+      this.#protect("unreadable-directory");
+      this.options.diagnose?.(error);
+      this.#retryRecovery();
       return;
     }
-    const files = await readdir(this.#directory);
-    for (const file of files) {
-      if (!file.endsWith(".json")) continue;
-      const intent = await this.read(file.slice(0, -5));
-      if (intent && unfinished(intent)) yield intent;
+    for (const id of ids) {
+      if (this.#closed) return;
+      const pending = this.#pending.get(id);
+      if (pending) {
+        this.#reserveWatches(pending.intent, reservation);
+        continue;
+      }
+      let entry: WatchRebindIntent | undefined;
+      let release;
+      try {
+        entry = await this.read(id);
+        if (!entry || !unfinished(entry)) {
+          if (this.#deferred.has(id)) this.#releaseHold(id);
+          continue;
+        }
+        release = await this.#claim(entry.sourceThreadId);
+        const intent = await this.read(id);
+        if (!intent || !unfinished(intent)) {
+          this.#releaseHold(id);
+          continue;
+        }
+        if (intent.phase === "preparing") {
+          await this.#adopt(intent);
+          await this.#save({ ...intent, phase: "aborted" });
+          this.#releaseHold(id, intent.sourceThreadId);
+        } else {
+          this.#reserveWatches(intent, reservation);
+          this.#protect(id, intent);
+          this.#deferred.delete(id);
+          const application = this.#startApplication(intent, release, true);
+          release = undefined;
+          await application;
+        }
+      } catch (error) {
+        if (this.#closed) return;
+        if (entry) this.#reserveWatches(entry, reservation);
+        this.#protect(id, entry);
+        if (!(error instanceof WatchRebindBusy))
+          this.options.diagnose?.(new Error(`Could not recover handoff ${id}: ${String(error)}`));
+        this.#retryRecovery();
+      } finally {
+        release?.();
+      }
+    }
+    for (const id of this.#deferred.keys()) if (!ids.includes(id)) this.#releaseHold(id);
+  }
+
+  async #adopt(intent: WatchRebindIntent) {
+    for (const participant of this.#participants.values()) {
+      await participant.adoptForReplay?.(
+        intent.items.filter((item) => item.provider === participant.providerId),
+        intent,
+      );
     }
   }
 
-  async recover() {
-    for await (const entry of this.#openIntents()) {
-      let release;
-      try {
-        release = await this.#claim(entry.sourceThreadId);
-      } catch (error) {
-        if (error instanceof WatchRebindBusy) continue;
-        throw error;
+  #reserveWatches(intent: WatchRebindIntent, reservation?: { provider: string; ids: Set<string> }) {
+    if (reservation)
+      for (const item of intent.items) {
+        if (item.provider === reservation.provider) reservation.ids.add(item.id);
       }
-      let applying = false;
-      try {
-        const intent = await this.read(entry.handoffId);
-        if (!intent || !unfinished(intent)) continue;
-        for (const participant of this.#participants.values()) {
-          await participant.adoptForReplay?.(
-            intent.items.filter((item) => item.provider === participant.providerId),
-            intent,
-          );
-        }
-        if (intent.phase === "preparing") {
-          intent.phase = "aborted";
-          await this.#save(intent);
-        } else {
-          applying = true;
-          await this.#startApplication(intent, release);
-        }
-      } finally {
-        if (!applying) release();
-      }
-    }
   }
 
   async begin(
     sourceThreadId: string,
     checkOwnership?: (items: readonly WatchRebindItem[]) => Promise<void>,
   ) {
+    const handoffId = randomUUID();
     const release = await this.#claim(sourceThreadId);
+    let snapshotStarted = false;
     try {
-      for await (const prior of this.#openIntents()) {
-        if (prior.sourceThreadId === sourceThreadId) throw new WatchRebindBusy();
+      for (const id of await this.#intentIds()) {
+        const prior = await this.read(id);
+        if (!prior || !unfinished(prior)) continue;
+        if (prior.targetThreadId === sourceThreadId) throw new WatchRebindBusy();
+        if (prior.sourceThreadId !== sourceThreadId) continue;
+        if (prior.phase !== "preparing") throw new WatchRebindBusy();
+        await this.#save({ ...prior, phase: "aborted" });
+        this.#releaseHold(id);
       }
+      snapshotStarted = true;
       const items = [...this.#participants.values()].flatMap((participant) =>
-        participant.snapshotForSource(sourceThreadId).map((raw) => {
+        participant.snapshotForSource(sourceThreadId, handoffId).map((raw) => {
           const item = itemSchema.parse(raw);
           if (item.provider !== participant.providerId)
             throw new Error("Watch snapshot provider mismatch");
@@ -250,7 +337,7 @@ export class WatchRebindCoordinator {
       await checkOwnership?.(items);
       const intent: WatchRebindIntent = {
         formatVersion: 1,
-        handoffId: randomUUID(),
+        handoffId,
         sourceThreadId,
         phase: "preparing",
         items,
@@ -289,32 +376,36 @@ export class WatchRebindCoordinator {
               await this.#save(intent);
             }
           } finally {
-            if (!applying) this.#releaseSource(sourceThreadId, release);
+            if (!applying) this.#releaseSource(sourceThreadId, handoffId, release);
           }
         },
       };
     } catch (error) {
-      this.#releaseSource(sourceThreadId, release);
+      if (snapshotStarted) this.#releaseSource(sourceThreadId, handoffId, release);
+      else release();
       throw error;
     }
   }
 
-  #releaseSource(sourceThreadId: string, release: () => void) {
+  #releaseSource(sourceThreadId: string, handoffId: string, release: () => void) {
     try {
-      for (const participant of this.#participants.values())
-        participant.releaseSource?.(sourceThreadId);
+      this.#releaseHold(handoffId, sourceThreadId);
     } finally {
       release();
     }
   }
 
-  #startApplication(intent: WatchRebindIntent, release: () => void) {
+  #startApplication(intent: WatchRebindIntent, release: () => void, replay = false) {
     this.#pending.set(intent.handoffId, { intent, release });
-    return this.resume(intent.handoffId);
+    return this.#attempt(intent.handoffId, replay);
   }
 
   /** Retry this Runtime's confirmed target. Concurrent retries share one application. */
   async resume(handoffId: string): Promise<WatchRebindIntent["results"]> {
+    return this.#attempt(handoffId, true);
+  }
+
+  async #attempt(handoffId: string, replay: boolean): Promise<WatchRebindIntent["results"]> {
     const pending = this.#pending.get(handoffId);
     if (!pending) {
       const intent = await this.read(handoffId);
@@ -323,7 +414,7 @@ export class WatchRebindCoordinator {
     }
     if (pending.attempt) return pending.attempt;
     clearTimeout(pending.timer);
-    pending.attempt = this.#apply(pending.intent)
+    pending.attempt = this.#apply(pending.intent, replay)
       .catch((error: unknown) => {
         const progress = structuredClone(pending.intent.results);
         progress.watchRebindFailures.push({
@@ -350,18 +441,21 @@ export class WatchRebindCoordinator {
     clearTimeout(pending.timer);
     this.#pending.delete(pending.intent.handoffId);
     if (this.#closed) pending.release();
-    else this.#releaseSource(pending.intent.sourceThreadId, pending.release);
+    else
+      this.#releaseSource(pending.intent.sourceThreadId, pending.intent.handoffId, pending.release);
   }
 
   close() {
     this.#closed = true;
+    this.#abort.abort();
+    clearTimeout(this.#recoveryTimer);
     for (const pending of this.#pending.values()) {
       clearTimeout(pending.timer);
       if (!pending.attempt) this.#finish(pending);
     }
   }
 
-  async #apply(intent: WatchRebindIntent) {
+  async #apply(intent: WatchRebindIntent, replay: boolean) {
     this.#checkOpen();
     const { targetThreadId, sourceThreadId, handoffId, results } = intent;
     if (!targetThreadId || targetThreadId === sourceThreadId)
@@ -376,12 +470,22 @@ export class WatchRebindCoordinator {
         subscriptionKey,
       ),
     );
+    let targetError: Error | undefined;
+    if (replay) {
+      await this.#adopt(intent);
+      try {
+        await this.options.validateTarget?.(targetThreadId);
+      } catch (error) {
+        targetError = error instanceof Error ? error : new Error(String(error));
+      }
+    }
     for (const item of intent.items) {
       this.#checkOpen();
       if (done.has(subscriptionKey(item))) continue;
       const { id, provider, kind, threadId, hostId } = item;
       const identity = { id, provider, kind, threadId, ...(hostId ? { hostId } : {}) };
       try {
+        if (targetError && !item.inFlight) throw targetError;
         const participant = this.#participants.get(provider);
         if (!participant)
           throw new WatchRebindConflict("Unknown watch rebind provider: " + provider);

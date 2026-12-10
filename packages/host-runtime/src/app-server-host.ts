@@ -2173,6 +2173,7 @@ export class AppServerHost {
         this.#desktopRequests.run(undefined, () => this.#handleSessionImport(request)),
     });
     this.#threadRouting = new DesktopThreadRouting({
+      watchRebindV1: Boolean(this.#options.watchRebindRegistry),
       writeJson: (value) => this.#writer.json(value),
       dispatchReply: (request, run, threadId) => this.#dispatchDesktopReply(request, run, threadId),
       routeCallbacks: this.#options,
@@ -9149,7 +9150,7 @@ export class AppServerHost {
       return { ...execution, result };
     } finally {
       releaseGroupHandoffGuard();
-      await watches?.close();
+      await watches?.close().catch((error: unknown) => this.#diagnose(error));
     }
   }
 

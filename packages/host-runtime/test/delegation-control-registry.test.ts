@@ -142,6 +142,60 @@ describe("DelegationControlRegistry", () => {
     }
   });
 
+  it("keeps a temporarily unreadable target protected and records deletion on retry", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "watch-target-"));
+    const watch = {
+      id: "child",
+      threadId: "child",
+      notifyThreadId: "source",
+      state: "watching" as const,
+      registeredAt: new Date().toISOString(),
+      timeoutMs: 60000,
+      deadline: Date.now() + 60000,
+    };
+    const store = {
+      directory,
+      adopt: async () => [structuredClone(watch)],
+      save: async () => {},
+      remove: async () => {},
+    };
+    const first = new DelegationControlRegistry({ watchStore: store });
+    let restarted: DelegationControlRegistry | undefined;
+    try {
+      const handoff = await first.beginWatchRebind("source");
+      await handoff.targetCreated("target");
+      await handoff.close();
+      first.close();
+      restarted = new DelegationControlRegistry({ watchStore: store });
+      const target = registration("target");
+      vi.mocked(target.read)
+        .mockRejectedValueOnce(new DelegationControlError("RUNTIME_UNREACHABLE", "offline"))
+        .mockRejectedValueOnce(new DelegationControlError("THREAD_NOT_FOUND", "deleted"));
+      restarted.register(target);
+      await expect(restarted.beginWatchRebind("target")).rejects.toThrow(/busy/i);
+      expect(await restarted.readWatchRebind(handoff.handoffId)).toMatchObject({
+        phase: "applying",
+        results: { watchRebindFailures: [{ id: "child", code: "WATCH_REBIND_RETRYABLE" }] },
+      });
+      await restarted.resumeWatchRebind(handoff.handoffId);
+      expect(await restarted.readWatchRebind(handoff.handoffId)).toMatchObject({
+        phase: "completed",
+        results: {
+          reboundWatches: [],
+          watchRebindFailures: [
+            { id: "child", message: expect.stringContaining("target target no longer exists") },
+          ],
+        },
+      });
+      expect((await restarted.watches()).watches).toMatchObject([{ notifyThreadId: "source" }]);
+      await (await restarted.beginWatchRebind("target")).close();
+    } finally {
+      first.close();
+      restarted?.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it.each(["target_created", "applying"])(
     "recovers an exited owner in %s before delivering adopted watches",
     async (phase) => {

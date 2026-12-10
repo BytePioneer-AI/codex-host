@@ -77,6 +77,7 @@ type ExternalLocation = Extract<ExternalThreadLocation, { kind: "external" }>;
 
 /** The Host state and Thread handlers that Desktop Thread routing dispatches to. */
 export interface DesktopThreadRoutingHost {
+  readonly watchRebindV1: boolean;
   writeJson(value: JsonValue): Promise<void>;
   /** Detaches `run` so it answers `request`, keeping the Host's failure fallback. */
   dispatchReply(request: JsonRpcRequest, run: () => Promise<void>, threadId?: string): void;
@@ -245,7 +246,9 @@ export class DesktopThreadRouting {
       return true;
     }
     if (request.method === THREAD_HANDOFF_CAPABILITIES_METHOD) {
-      await this.#host.writeJson(rpcEnvelope(request, { result: { watchRebindV1: true } }));
+      await this.#host.writeJson(
+        rpcEnvelope(request, { result: { watchRebindV1: this.#host.watchRebindV1 } }),
+      );
       return true;
     }
     if (request.method === THREAD_HANDOFF_METHOD) {

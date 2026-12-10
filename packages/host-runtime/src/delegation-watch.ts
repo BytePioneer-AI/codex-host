@@ -73,7 +73,10 @@ const MAILBOX_HEADER =
 
 interface Watch extends PersistedWatch {
   /** Delivery is held until the handoff releases its snapshot. */
-  rebindSource?: string;
+  rebindHolds?: Set<string>;
+  adopted?: boolean;
+  restoring?: boolean;
+  sendStarted?: boolean;
   /** A failed receipt checkpoint is retried while the mail waits for release. */
   receiptWritePending?: boolean;
   /** Invalidates reads that overlapped an internal stop-and-resend operation. */
@@ -288,10 +291,12 @@ export class DelegationWatchService implements WatchRebindParticipant {
   readonly #ready: Promise<void>;
   readonly #watches: Watch[] = [];
   readonly #rebindHolds = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
+  readonly #unknownIntents = new Set<string>();
   readonly #cancelling = new Map<string, number>();
   readonly #inFlightRemoteTargets = new Map<string, Promise<void>>();
   readonly #closeAbort = new AbortController();
   #writes: Promise<void> = Promise.resolve();
+  #restoreTimer: ReturnType<typeof setTimeout> | undefined;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #timerFireAt: number | undefined;
   #ticking = false;
@@ -311,7 +316,9 @@ export class DelegationWatchService implements WatchRebindParticipant {
       diagnose?: (error: unknown) => void;
       store?: DelegationWatchStore;
       recoverRebind?: (participant: WatchRebindParticipant) => Promise<void>;
-      restoreUnderLock?: (restore: () => Promise<void>) => Promise<void>;
+      restoreUnderLock?: (
+        restore: (reserved?: ReadonlySet<string>) => Promise<void>,
+      ) => Promise<void>;
       clientEvents?: ClientEventSink;
       restoreGraceMs?: number;
     } = {},
@@ -327,47 +334,44 @@ export class DelegationWatchService implements WatchRebindParticipant {
     this.#store = options.store;
     this.#clientEvents = options.clientEvents;
     this.#restoreGraceMs = options.restoreGraceMs ?? DEFAULT_RESTORE_GRACE_MS;
-    const restore = async () => {
-      if (this.#store) {
-        try {
-          const records = await this.#store.adopt();
-          if (this.#closed) return;
-          for (const record of records) this.#watches.push({ ...record });
-        } catch (error) {
-          if (options.recoverRebind) throw error;
-          this.#diagnose(error);
-        }
-      }
+    const restore = async (reserved?: ReadonlySet<string>) => {
+      const records = await this.#store?.adopt(undefined, reserved);
       if (this.#closed) return;
-      this.#startup = "recovering";
-      try {
-        await options.recoverRebind?.(this);
-      } finally {
-        this.#startup = "restoring";
+      for (const record of records ?? []) {
+        if (!this.#watches.some((watch) => watch.id === record.id)) this.#addAdopted(record);
       }
+      this.#startup = "recovering";
+      await options.recoverRebind?.(this);
       this.#resumeAdopted();
       await this.#writes;
     };
-    this.#ready = Promise.resolve()
-      .then(() => (options.restoreUnderLock ? options.restoreUnderLock(restore) : restore()))
-      .then(() => {
-        this.#startup = "ready";
-        this.#schedule();
-      });
-    void this.#ready.catch(this.#diagnose);
+    const attempt = async () => {
+      try {
+        if (options.restoreUnderLock) await options.restoreUnderLock(restore);
+        else await restore();
+      } catch (error) {
+        if (this.#closed) return;
+        this.#diagnose(error);
+        this.#restoreTimer = setTimeout(() => void attempt(), 5000);
+        this.#restoreTimer.unref();
+      }
+      this.#startup = "ready";
+      this.#schedule();
+    };
+    this.#ready = Promise.resolve().then(attempt);
   }
 
   ready(): Promise<void> {
     return this.#ready;
   }
 
-  snapshotForSource(sourceThreadId: string): WatchRebindItem[] {
+  snapshotForSource(sourceThreadId: string, handoffId = sourceThreadId): WatchRebindItem[] {
     const items: WatchRebindItem[] = [];
     for (const watch of this.#watches) {
       if (activeWatchSubscriber(watch) !== sourceThreadId) continue;
       const mail = watch.message !== undefined;
-      const inFlight = !mail && watch.delivering;
-      if (!inFlight) this.#holdForRebind(watch, sourceThreadId);
+      const inFlight = !mail && watch.sendStarted;
+      if (!inFlight) this.#holdForRebind(watch, handoffId);
       items.push({
         id: watch.id,
         provider: this.providerId,
@@ -382,29 +386,53 @@ export class DelegationWatchService implements WatchRebindParticipant {
     return items;
   }
 
-  #holdForRebind(watch: Watch, sourceThreadId: string) {
-    if (!this.#rebindHolds.has(sourceThreadId))
-      this.#rebindHolds.set(sourceThreadId, Promise.withResolvers<void>());
-    watch.rebindSource = sourceThreadId;
+  #holdForRebind(watch: Watch, handoffId: string) {
+    if (!this.#rebindHolds.has(handoffId))
+      this.#rebindHolds.set(handoffId, Promise.withResolvers<void>());
+    (watch.rebindHolds ??= new Set()).add(handoffId);
   }
 
-  releaseSource(sourceThreadId: string): void {
-    const hold = this.#rebindHolds.get(sourceThreadId);
-    if (!hold) return;
-    this.#rebindHolds.delete(sourceThreadId);
-    for (const watch of this.#watches) {
-      if (watch.rebindSource !== sourceThreadId) continue;
-      delete watch.rebindSource;
+  #addAdopted(record: PersistedWatch) {
+    const watch = { ...record, adopted: true, restoring: true };
+    if (activeWatchSubscriber(watch)) {
+      for (const id of this.#unknownIntents) this.#holdForRebind(watch, id);
     }
+    this.#watches.push(watch);
+    return watch;
+  }
+
+  protectReplay(handoffId: string, intent?: WatchRebindIntent) {
+    if (intent) this.#unknownIntents.delete(handoffId);
+    else this.#unknownIntents.add(handoffId);
+    const ids =
+      intent &&
+      new Set(
+        intent.items
+          .filter((item) => item.provider === this.providerId && !item.inFlight)
+          .map((item) => item.id),
+      );
+    for (const watch of this.#watches) {
+      if ((ids ? ids.has(watch.id) : watch.adopted) && activeWatchSubscriber(watch))
+        this.#holdForRebind(watch, handoffId);
+      else watch.rebindHolds?.delete(handoffId);
+    }
+  }
+
+  releaseSource(sourceThreadId: string, handoffId = sourceThreadId): void {
+    this.#unknownIntents.delete(handoffId);
+    const hold = this.#rebindHolds.get(handoffId);
+    if (!hold) return;
+    this.#rebindHolds.delete(handoffId);
+    for (const watch of this.#watches) watch.rebindHolds?.delete(handoffId);
     hold.resolve();
     this.#requestImmediateTick();
   }
 
   async adoptForReplay(
     items: readonly WatchRebindItem[],
-    intent?: Pick<WatchRebindIntent, "sourceThreadId" | "targetThreadId">,
+    intent?: Pick<WatchRebindIntent, "handoffId" | "sourceThreadId" | "targetThreadId">,
   ): Promise<void> {
-    if (this.#startup !== "recovering" || !this.#store || this.#closed) return;
+    if ((!intent && this.#startup !== "recovering") || !this.#store || this.#closed) return;
     const missing = new Set(
       items.filter((item) => item.provider === this.providerId).map((item) => item.id),
     );
@@ -414,7 +442,14 @@ export class DelegationWatchService implements WatchRebindParticipant {
       const records = await this.#store.adopt(missing);
       if (this.#closed) throw new Error("Host Runtime is closing");
       for (const record of records) {
-        if (missing.delete(record.id)) this.#watches.push({ ...record });
+        if (missing.delete(record.id)) {
+          const watch = this.#addAdopted(record);
+          if (intent) this.#holdForRebind(watch, intent.handoffId);
+          if (this.#startup === "ready") {
+            this.#resumeAdopted([watch]);
+            this.#schedule();
+          }
+        }
       }
     }
     if (intent?.targetThreadId) {
@@ -425,7 +460,7 @@ export class DelegationWatchService implements WatchRebindParticipant {
           ids.has(watch.id) &&
           (subscriber === intent.sourceThreadId || subscriber === intent.targetThreadId)
         )
-          this.#holdForRebind(watch, intent.sourceThreadId);
+          this.#holdForRebind(watch, intent.handoffId);
       }
     }
   }
@@ -443,6 +478,8 @@ export class DelegationWatchService implements WatchRebindParticipant {
     return this.#enqueue(async () => {
       if (this.#closed) throw new Error("Host Runtime is closing");
       const watch = this.#watches.find((record) => record.id === item.id);
+      if (!watch && (await this.#store?.hasRecord?.(item.id)))
+        throw new Error(`Watch ${item.id} is awaiting adoption from its owner`);
       if (
         !watch ||
         watch.threadId !== item.threadId ||
@@ -450,7 +487,8 @@ export class DelegationWatchService implements WatchRebindParticipant {
         // A confirmed mail keeps its ID when it becomes a watch. Replay can see the receipt
         // if the snapshot overlapped the write of that watch.
         ((watch.message === undefined ? "watch" : "watchAfterDelivery") !== item.kind &&
-          !(watch.mailDelivered && item.kind === "watch"))
+          !(watch.mailDelivered && item.kind === "watch") &&
+          !(watch.message === undefined && item.kind === "watchAfterDelivery"))
       ) {
         throw new WatchRebindConflict(`Watch ${item.id} no longer matches the handoff snapshot`);
       }
@@ -458,7 +496,7 @@ export class DelegationWatchService implements WatchRebindParticipant {
       if (subscription?.notifyThreadId === targetThreadId) return "alreadyRebound";
       if (!subscription || activeWatchSubscriber(watch) !== sourceThreadId)
         throw new WatchRebindConflict(`Watch ${item.id} no longer notifies ${sourceThreadId}`);
-      if (watch.message === undefined && watch.delivering) return "inFlight";
+      if (watch.message === undefined && watch.sendStarted) return "inFlight";
       const record = persisted(watch);
       if (record.watchAfterDelivery) {
         record.watchAfterDelivery = {
@@ -700,10 +738,13 @@ export class DelegationWatchService implements WatchRebindParticipant {
     const candidates = new Set(this.#watches);
     for (const watch of candidates) {
       if (threadId !== undefined && watch.threadId !== threadId) continue;
-      let hold;
-      while ((hold = this.#rebindHolds.get(notifyThreadId))) {
-        await hold.promise;
-        // A delivered mailbox may have registered its promised watch during the wait.
+      while (
+        watch.rebindHolds?.size &&
+        activeWatchSubscriber(watch) === notifyThreadId &&
+        this.#watches.includes(watch) &&
+        !this.#closed
+      ) {
+        await Promise.all([...watch.rebindHolds].map((id) => this.#rebindHolds.get(id)?.promise));
         for (const current of this.#watches) candidates.add(current);
       }
       if (!this.#watches.includes(watch)) continue;
@@ -713,21 +754,31 @@ export class DelegationWatchService implements WatchRebindParticipant {
         : watch.notifyThreadId === notifyThreadId;
       if (!notifies) continue;
       if (mail) {
-        // Dropped before the write, so a delivery finishing meanwhile, even one already being
-        // sent, does not register it; the message itself is still delivered.
-        const promised = watch.watchAfterDelivery;
-        delete watch.watchAfterDelivery;
         try {
-          await this.#persist(watch, true);
+          const cleared = await this.#enqueue(async () => {
+            if (
+              !this.#watches.includes(watch) ||
+              watch.watchAfterDelivery?.notifyThreadId !== notifyThreadId
+            )
+              return false;
+            const next = persisted(watch);
+            delete next.watchAfterDelivery;
+            await this.#store?.save(next);
+            delete watch.watchAfterDelivery;
+            return true;
+          });
+          if (!cleared) {
+            for (const current of this.#watches) candidates.add(current);
+            continue;
+          }
         } catch (error) {
-          if (promised) watch.watchAfterDelivery ??= promised;
           throw new DelegationControlError(
             "INTERNAL_ERROR",
             `Could not update mailbox watch: ${errorMessage(error)}`,
           );
         }
         removed.push({ threadId: watch.threadId, state: "afterDelivery" });
-      } else if (watch.delivering) {
+      } else if (watch.sendStarted) {
         inFlight.push({ threadId: watch.threadId });
       } else {
         // Taken out before the write, so an observation, delivery or second unwatch meanwhile
@@ -843,6 +894,7 @@ export class DelegationWatchService implements WatchRebindParticipant {
   /** Stops work in this process. Stored watches stay on disk for the next Runtime. */
   close(): void {
     this.#closed = true;
+    clearTimeout(this.#restoreTimer);
     this.#nudgePending = false;
     for (const hold of this.#rebindHolds.values()) hold.resolve();
     this.#rebindHolds.clear();
@@ -853,12 +905,22 @@ export class DelegationWatchService implements WatchRebindParticipant {
     this.#watches.length = 0;
   }
 
-  #resumeAdopted(): void {
+  #resumeAdopted(records = this.#watches): void {
     if (this.#closed) return;
     const now = Date.now();
     const graceUntil = now + this.#restoreGraceMs;
-    for (const watch of this.#watches) {
+    for (const watch of records) {
+      if (!watch.restoring) continue;
+      delete watch.restoring;
       const { delivering, state } = watch;
+      if (
+        watch.mailDelivered &&
+        watch.watchAfterDelivery &&
+        watch.watchAfterDelivery.deadline === undefined
+      ) {
+        watch.watchAfterDelivery.deadline = now + watch.watchAfterDelivery.timeoutMs;
+        watch.receiptWritePending = true;
+      }
       // The send may or may not have started a Turn before the restart; deliver again.
       delete watch.delivering;
       if (watch.state === "watching") {
@@ -966,13 +1028,10 @@ export class DelegationWatchService implements WatchRebindParticipant {
     const dueRemoteTargets = new Map<string, { hostId: string; threadId: string }>();
     for (const watch of [...this.#watches]) {
       if (this.#closed) return;
+      if (watch.restoring) continue;
       if (watch.mailDelivered) {
         if (watch.receiptWritePending) await this.#checkpointDeliveredMail(watch);
-        if (!watch.receiptWritePending && !watch.rebindSource && !this.#closed) {
-          const promise = watch.watchAfterDelivery;
-          if (promise) await this.#watchDelivered(watch.threadId, promise, watch);
-          else this.#remove(watch);
-        }
+        if (!watch.receiptWritePending) await this.#finishReceipt(watch);
         continue;
       }
       if (watch.state !== "watching") continue;
@@ -1246,6 +1305,12 @@ export class DelegationWatchService implements WatchRebindParticipant {
     for (const watch of pending) watch.delivering = true;
     // Recorded before sending, so a restart during the send delivers again instead of losing it.
     await Promise.all(pending.map((watch) => this.#persist(watch)));
+    for (const watch of pending) {
+      if (watch.notifyThreadId !== notifyThreadId || !this.#deliverable(watch)) {
+        delete watch.delivering;
+        void this.#persist(watch);
+      }
+    }
     pending = this.#expirePending(
       pending.filter(
         (watch) => watch.notifyThreadId === notifyThreadId && this.#deliverable(watch),
@@ -1253,6 +1318,7 @@ export class DelegationWatchService implements WatchRebindParticipant {
     );
     if (pending.length === 0) return;
     try {
+      for (const watch of pending) watch.sendStarted = true;
       await this.#api.send({
         [AUTOMATIC_THREAD_DELIVERY]: true,
         threadId: notifyThreadId,
@@ -1261,24 +1327,11 @@ export class DelegationWatchService implements WatchRebindParticipant {
           remote: this.#remoteUnreadableGraceMs,
         }),
       });
-      for (const watch of pending) {
-        if (watch.watchAfterDelivery && watch.rebindSource) {
-          watch.mailDelivered = true;
-          delete watch.delivering;
-          await this.#checkpointDeliveredMail(watch);
-          continue;
-        }
-        if (watch.watchAfterDelivery) {
-          const promise = watch.watchAfterDelivery;
-          delete watch.watchAfterDelivery;
-          await this.#watchDelivered(notifyThreadId, promise, watch);
-        }
-        this.#remove(watch);
-      }
     } catch (error) {
       const failure = deliveryFailure(error);
       const message = error instanceof Error ? error.message : String(error);
       for (const watch of pending) {
+        delete watch.sendStarted;
         delete watch.delivering;
         // A rejected send is retried and never treated as delivered.
         if (failure !== "rejected" || Date.now() >= (watch.deliveryDeadline ?? 0)) {
@@ -1291,6 +1344,17 @@ export class DelegationWatchService implements WatchRebindParticipant {
         void this.#persist(watch);
       }
       this.#trimUndeliverable();
+      return;
+    }
+    const acknowledgedAt = Date.now();
+    for (const watch of pending) {
+      if (watch.watchAfterDelivery) {
+        watch.mailDelivered = true;
+        watch.watchAfterDelivery.deadline = acknowledgedAt + watch.watchAfterDelivery.timeoutMs;
+        delete watch.delivering;
+        await this.#checkpointDeliveredMail(watch);
+        if (!watch.receiptWritePending) await this.#finishReceipt(watch);
+      } else this.#remove(watch);
     }
   }
 
@@ -1313,6 +1377,7 @@ export class DelegationWatchService implements WatchRebindParticipant {
     for (const watch of pending) {
       delete watch.deliverGraceUntil;
       watch.delivering = true;
+      watch.sendStarted = true;
     }
     try {
       if (!this.#clientEvents) throw new Error("This Runtime keeps no client events");
@@ -1339,6 +1404,7 @@ export class DelegationWatchService implements WatchRebindParticipant {
     } catch (error) {
       this.#diagnose(error);
       for (const watch of pending) {
+        delete watch.sendStarted;
         delete watch.delivering;
         if (Date.now() < (watch.deliveryDeadline ?? 0)) continue;
         watch.state = "undeliverable";
@@ -1403,7 +1469,6 @@ export class DelegationWatchService implements WatchRebindParticipant {
   async #watchDelivered(
     threadId: string,
     { notifyThreadId, timeoutMs }: { notifyThreadId: string; timeoutMs: number },
-    mail?: Watch,
   ): Promise<ThreadWatchResult> {
     const result: ThreadWatchResult = {
       threadId,
@@ -1412,15 +1477,11 @@ export class DelegationWatchService implements WatchRebindParticipant {
       status: "running",
       timeoutMs,
     };
-    const deliveredMail = mail?.mailDelivered ? mail : undefined;
     const existing = this.#watching(threadId, notifyThreadId);
-    if (existing) {
-      if (deliveredMail) this.#remove(deliveredMail);
-      return { ...result, timeoutMs: existing.timeoutMs };
-    }
+    if (existing) return { ...result, timeoutMs: existing.timeoutMs };
     const now = Date.now();
     const watch: Watch = {
-      id: deliveredMail?.id ?? randomUUID(),
+      id: randomUUID(),
       threadId,
       notifyThreadId,
       state: "watching",
@@ -1428,20 +1489,36 @@ export class DelegationWatchService implements WatchRebindParticipant {
       timeoutMs,
       deadline: now + timeoutMs,
     };
-    if (!mail) {
-      await this.#add(watch, "Could not persist Thread watch");
-      return result;
-    }
-    if (this.#closed) {
-      // Delivery already started a Turn before shutdown; save the promised watch for the next Runtime.
-      await this.#write((store) => store.save(persisted(watch)));
-      return result;
-    }
-    if (deliveredMail) this.#watches.splice(this.#watches.indexOf(deliveredMail), 1, watch);
-    else this.#watches.push(watch);
-    await this.#persist(watch);
-    this.#schedule();
+    await this.#add(watch, "Could not persist Thread watch");
     return result;
+  }
+
+  async #finishReceipt(mail: Watch) {
+    await this.#enqueue(async () => {
+      const index = this.#watches.indexOf(mail);
+      if (index < 0 || mail.rebindHolds?.size || this.#closed) return;
+      const promise = mail.watchAfterDelivery;
+      if (!promise || this.#watching(mail.threadId, promise.notifyThreadId)) {
+        await this.#store?.remove(mail.id);
+        if (!this.#closed) this.#watches.splice(this.#watches.indexOf(mail), 1);
+        return;
+      }
+      const deadline = promise.deadline ?? Date.now() + promise.timeoutMs;
+      const watch: Watch = {
+        id: mail.id,
+        threadId: mail.threadId,
+        notifyThreadId: promise.notifyThreadId,
+        state: "watching",
+        registeredAt: new Date(deadline - promise.timeoutMs).toISOString(),
+        timeoutMs: promise.timeoutMs,
+        deadline,
+      };
+      await this.#store?.save(persisted(watch));
+      if (this.#closed) return;
+      if (mail.rebindHolds) watch.rebindHolds = mail.rebindHolds;
+      if (mail.adopted) watch.adopted = true;
+      this.#watches.splice(this.#watches.indexOf(mail), 1, watch);
+    }).catch(() => {});
   }
 
   #watching(threadId: string, notifyThreadId: string, hostId?: string): Watch | undefined {
@@ -1540,7 +1617,8 @@ export class DelegationWatchService implements WatchRebindParticipant {
     return (
       !this.#closed &&
       !watch.mailDelivered &&
-      (watch.rebindSource === undefined || watch.message !== undefined) &&
+      !watch.restoring &&
+      (!watch.rebindHolds?.size || watch.message !== undefined) &&
       this.#watches.includes(watch) &&
       watch.state === "pendingDelivery" &&
       !this.#cancelling.has(targetKey(watch.hostId, watch.threadId))

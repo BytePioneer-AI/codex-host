@@ -1,6 +1,8 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import fs, { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+import { DatabaseSync } from "node:sqlite";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -84,6 +86,100 @@ function runtime() {
 describe("delegation watch handoff", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
+
+  it.each([517, 6])("cancels adoption lock contention with SQLite code %i", async (errcode) => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "watch-lock-"));
+    const coord = new WatchRebindCoordinator(directory);
+    const waiting = Promise.withResolvers<void>();
+    const restore = vi.fn(async () => {});
+    const busy = vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(() => {
+      waiting.resolve();
+      throw Object.assign(new Error("locked"), { errcode });
+    });
+    try {
+      const outcome = coord.restoreUnderLock(restore).catch((error: Error) => error);
+      await waiting.promise;
+      coord.close();
+      await expect(outcome).resolves.toMatchObject({ name: "AbortError" });
+      busy.mockRestore();
+      const next = new WatchRebindCoordinator(directory);
+      await next.restoreUnderLock(async () => {});
+      expect(restore).not.toHaveBeenCalled();
+      next.close();
+    } finally {
+      busy.mockRestore();
+      coord.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("retains a committed intent when temporary file removal is unavailable", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "watch-rename-"));
+    const coord = new WatchRebindCoordinator(directory);
+    const fault = vi.spyOn(fs, "rm").mockRejectedValue(new Error("temporary file cleanup failed"));
+    syncBuiltinESMExports();
+    try {
+      const transaction = await coord.begin("old");
+      expect((await coord.read(transaction.handoffId))?.phase).toBe("preparing");
+      await transaction.close();
+      expect((await coord.read(transaction.handoffId))?.phase).toBe("aborted");
+    } finally {
+      fault.mockRestore();
+      syncBuiltinESMExports();
+      coord.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("retries startup reads and holds only possible members of an unreadable intent", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "watch-unreadable-"));
+    const intents = path.join(directory, "handoff-intents");
+    const file = path.join(intents, "d37c968e-3e17-47b1-885a-78b10e436996.json");
+    await mkdir(intents);
+    await writeFile(file, "{");
+    const api = runtime();
+    const store = memoryStore([pending("inherited")]);
+    vi.spyOn(store, "adopt").mockRejectedValueOnce(new Error("volume unavailable"));
+    const diagnose = vi.fn();
+    const coord = new WatchRebindCoordinator(directory, { diagnose });
+    const service = new DelegationWatchService(api, {
+      store,
+      diagnose,
+      pollIntervalMs: 100,
+      recoverRebind: () => coord.recover(),
+    });
+    coord.register(service);
+    try {
+      await service.ready();
+      await service.watch({ threadId: "fresh", notifyThreadId: "other", timeoutMs: 60000 });
+      api.completed.add("fresh");
+      await vi.advanceTimersByTimeAsync(5100);
+      await vi.waitFor(() =>
+        expect(diagnose.mock.calls.map(([reason]) => String(reason)).join(" ")).toContain(
+          path.basename(file, ".json"),
+        ),
+      );
+      expect(api.send.mock.calls.map(([input]) => input.threadId)).toEqual(["other"]);
+      await service.watch({ threadId: "fresh2", notifyThreadId: "other", timeoutMs: 60000 });
+      api.completed.add("fresh2");
+      await vi.advanceTimersByTimeAsync(200);
+      expect(api.send.mock.calls.map(([input]) => input.threadId)).toEqual(["other", "other"]);
+      await rm(file);
+      await vi.advanceTimersByTimeAsync(5100);
+      await vi.waitFor(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+        expect(api.send.mock.calls.map(([input]) => input.threadId)).toEqual([
+          "other",
+          "other",
+          "old",
+        ]);
+      });
+    } finally {
+      coord.close();
+      service.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
 
   it("rebinds the mixed snapshot and preserves identities, outcomes and mailbox destinations", async () => {
     const flight = pending("sent");
@@ -193,7 +289,7 @@ describe("delegation watch handoff", () => {
       expect(events.append).toHaveBeenCalledWith("dashboard", [
         expect.objectContaining({ threadId: client.threadId }),
       ]);
-      expect([...store.records.values()]).toEqual([
+      expect([...store.records.values()].sort((a, b) => a.id.localeCompare(b.id))).toEqual([
         history,
         expect.objectContaining({
           threadId: "recipient",
@@ -243,6 +339,7 @@ describe("delegation watch handoff", () => {
       await vi.advanceTimersByTimeAsync(150);
       expect(api.send.mock.calls.map(([input]) => input.threadId)).not.toContain("old");
       await expect(coordinator.begin("old")).rejects.toThrow(/busy/i);
+      await expect(coordinator.begin("new")).rejects.toThrow(/busy/i);
       await Promise.all([
         coordinator.resume(handoff.handoffId),
         coordinator.resume(handoff.handoffId),
@@ -355,6 +452,7 @@ describe("delegation watch handoff", () => {
     const finish = Promise.withResolvers<void>();
     const api = runtime();
     const recovery = new WatchRebindCoordinator(directory);
+    vi.spyOn(registry, "read").mockImplementation((input) => api.read(input));
     let service: DelegationWatchService | undefined;
     try {
       const handoff = await registry.beginWatchRebind("old");
@@ -483,11 +581,21 @@ describe("delegation watch handoff", () => {
       expect(api.send.mock.calls.map(([input]) => input.threadId)).toEqual(["recipient"]);
       const [item] = service.snapshotForSource("old");
       expect(item).toMatchObject({ id: mail.id, kind: "watchAfterDelivery" });
+      const deadline = Date.now() + mail.watchAfterDelivery!.timeoutMs;
+      store.save.mockRejectedValueOnce(new Error("receipt checkpoint unavailable"));
       sent.resolve();
       await vi.advanceTimersByTimeAsync(0);
+      expect(store.records.get(mail.id)?.mailDelivered).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(api.send.mock.calls.map(([input]) => input.threadId)).toEqual(["recipient"]);
       store.save.mockRejectedValueOnce(new Error("disk full"));
       await expect(service.applyItem(item!, "old", "new", "handoff")).rejects.toThrow("disk full");
-      expect(store.records.get(mail.id)).toEqual({ ...mail, mailDelivered: true });
+      expect(store.records.get(mail.id)).toEqual({
+        ...mail,
+        mailDelivered: true,
+        watchAfterDelivery: { ...mail.watchAfterDelivery, deadline },
+      });
+      await vi.advanceTimersByTimeAsync(1000);
       await expect(service.applyItem(item!, "old", "new", "handoff")).resolves.toBe("rebound");
       service.releaseSource("old");
       await vi.advanceTimersByTimeAsync(100);
@@ -496,11 +604,39 @@ describe("delegation watch handoff", () => {
           state: "watching",
           threadId: "recipient",
           notifyThreadId: "new",
+          deadline,
         }),
       ]);
       expect(api.send).toHaveBeenCalledTimes(1);
     } finally {
       sent.resolve();
+      service.close();
+    }
+  });
+
+  it("migrates a notification while the pre-send checkpoint is pending", async () => {
+    const store = memoryStore([pending("child")]);
+    const api = runtime();
+    const service = new DelegationWatchService(api, { store, pollIntervalMs: 100 });
+    const gate = Promise.withResolvers<void>();
+    try {
+      await service.ready();
+      store.save.mockImplementationOnce(async () => gate.promise);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(api.send).not.toHaveBeenCalled();
+      const [item] = service.snapshotForSource("old", "first");
+      expect(item?.inFlight).toBeUndefined();
+      service.snapshotForSource("old", "second");
+      service.releaseSource("old", "second");
+      gate.resolve();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(api.send).not.toHaveBeenCalled();
+      await expect(service.applyItem(item!, "old", "new", "handoff")).resolves.toBe("rebound");
+      service.releaseSource("old", "first");
+      await vi.advanceTimersByTimeAsync(100);
+      expect(api.send.mock.calls.map(([input]) => input.threadId)).toEqual(["new"]);
+    } finally {
+      gate.resolve();
       service.close();
     }
   });
@@ -612,6 +748,46 @@ describe("delegation watch handoff", () => {
     },
   );
 
+  it("serializes unwatch and materialization of a delivered receipt across write failures", async () => {
+    const mail = mailbox("receipt", "child", true);
+    mail.mailDelivered = true;
+    mail.watchAfterDelivery!.deadline = Date.now() + mail.watchAfterDelivery!.timeoutMs;
+    const store = memoryStore([mail]);
+    const api = runtime();
+    const service = new DelegationWatchService(api, { store, pollIntervalMs: 100 });
+    const writing = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    try {
+      await service.ready();
+      store.save.mockImplementationOnce(async () => {
+        writing.resolve();
+        await finish.promise;
+        throw new Error("cannot clear promise");
+      });
+      const removal = expect(service.unwatch({ notifyThreadId: "old" })).rejects.toThrow(
+        "cannot clear promise",
+      );
+      await writing.promise;
+      await vi.advanceTimersByTimeAsync(100);
+      store.save.mockRejectedValueOnce(new Error("cannot materialize receipt"));
+      finish.resolve();
+      await removal;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(store.records.get(mail.id)).toEqual(mail);
+      expect((await service.watches()).watches).toMatchObject([{ message: "receipt" }]);
+      await expect(service.unwatch({ notifyThreadId: "old" })).resolves.toMatchObject({
+        removed: [{ state: "afterDelivery" }],
+      });
+      expect(store.records.get(mail.id)?.watchAfterDelivery).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(store.records.size).toBe(0);
+      expect(api.send).not.toHaveBeenCalled();
+    } finally {
+      finish.resolve();
+      service.close();
+    }
+  });
+
   it("unwatches the promised watch materialized when a mailbox handoff aborts", async () => {
     const store = memoryStore([mailbox("mail", "recipient", true)]);
     const api = runtime();
@@ -632,6 +808,91 @@ describe("delegation watch handoff", () => {
       expect([...store.records.values()]).toEqual([]);
     } finally {
       service.close();
+    }
+  });
+
+  it("takes over applying only after both the source lock and the live watch owner are gone", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "watch-takeover-"));
+    const processOwner = spawn(process.execPath, ["-e", "process.stdin.resume()"], {
+      stdio: ["pipe", "ignore", "ignore"],
+    });
+    const exited = once(processOwner, "exit");
+    const owner = new WatchRebindCoordinator(directory);
+    const contender = new WatchRebindCoordinator(directory);
+    const api = runtime();
+    const store = new FileDelegationWatchStore(directory);
+    let service: DelegationWatchService | undefined;
+    try {
+      const recordOwner = {
+        pid: processOwner.pid,
+        boot: Math.round(Date.now() / 1000 - os.uptime()),
+      };
+      await writeFile(
+        path.join(directory, "child.json"),
+        JSON.stringify({ formatVersion: 1, owner: recordOwner, watch: pending("child") }),
+      );
+      owner.register({
+        providerId: "thread-watch",
+        snapshotForSource: () =>
+          ["child", "deleted"].map((id) => ({
+            id,
+            threadId: id,
+            provider: "thread-watch",
+            kind: "watch",
+            previousState: "pendingDelivery",
+          })),
+        applyItem: async () => {
+          throw new Error("owner is stopping");
+        },
+      });
+      const transaction = await owner.begin("old");
+      await transaction.targetCreated("new");
+      await transaction.apply();
+      service = new DelegationWatchService(api, {
+        store,
+        pollIntervalMs: 100,
+        recoverRebind: () => contender.recover(),
+        restoreUnderLock: (restore) => contender.restoreUnderLock(restore),
+      });
+      contender.register(service);
+      await service.ready();
+      expect((await contender.read(transaction.handoffId))?.phase).toBe("applying");
+      owner.close();
+      await vi.advanceTimersByTimeAsync(5000);
+      await vi.waitFor(async () => {
+        expect((await contender.read(transaction.handoffId))?.results.watchRebindFailures).toEqual([
+          expect.objectContaining({
+            id: "child",
+            code: "WATCH_REBIND_RETRYABLE",
+            message: expect.stringContaining("adoption"),
+          }),
+          expect.objectContaining({
+            id: "deleted",
+            message: expect.stringContaining("no longer matches"),
+          }),
+        ]);
+      });
+      expect(api.send).not.toHaveBeenCalled();
+      processOwner.stdin.end();
+      await exited;
+      await vi.advanceTimersByTimeAsync(5100);
+      await vi.waitFor(async () =>
+        expect(await contender.read(transaction.handoffId)).toMatchObject({
+          phase: "completed",
+          results: { reboundWatches: [{ id: "child" }], watchRebindFailures: [{ id: "deleted" }] },
+        }),
+      );
+      await vi.waitFor(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+        expect(api.send.mock.calls.map(([input]) => input.threadId)).toEqual(["new"]);
+      });
+    } finally {
+      processOwner.stdin.end();
+      await exited;
+      service?.close();
+      owner.close();
+      contender.close();
+      await rm(directory, { recursive: true, force: true });
     }
   });
 
@@ -733,9 +994,9 @@ describe("delegation watch handoff", () => {
       },
       recoverRebind: async (participant) => {
         expect(locked).toBe(true);
-        expect(participant.snapshotForSource("old")).toMatchObject([
-          { id: "flight", inFlight: true },
-        ]);
+        const snapshot = participant.snapshotForSource("old", "startup");
+        expect(snapshot.map(({ id, inFlight }) => [id, inFlight])).toEqual([["flight", undefined]]);
+        participant.releaseSource?.("old", "startup");
         const item = {
           id: "applied",
           threadId: "applied",

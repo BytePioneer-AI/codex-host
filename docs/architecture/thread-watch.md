@@ -117,7 +117,7 @@ EOF
 - 状态为 `watching`、`pendingDelivery`（已观察到结果、等前任空闲）和 `undeliverable` 的都删除。再给出被观察 Thread 时只删这一对。
 - 别人发给前任的信箱消息保留，与 `thread cancel` 的规则相同。前任自己用 `--mailbox --watch true` 发出、尚未送达的消息（包括正在发送的）照常送达，只去掉送达后通知前任的那项登记，结果中记为 `afterDelivery`。
 - 已开始发送的通知撤不回，列在 `inFlight` 中，按原规则送达后清理。
-- 摘除在落盘前先从内存去掉该 watch（信箱消息则先去掉送达后登记），等待落盘期间的观察、投递和重复摘除都不会再保存或发送它；落盘失败时恢复原状并报错。
+- 普通 watch 摘除后立即停止投递，落盘失败时恢复原状并报错。信箱消息在清除后续登记成功落盘后才更新内存，已送达的收据随后清理。
 - `--notify` 必须写明，CLI 不用调用方补全，防止接任者误删自己的 watch。外部客户端通过 HTTP 省略 `notifyThreadId` 时删除通知自己的 watch，MCP `thread_unwatch` 只删除通知调用客户端的 watch。
 
 手动更换通知对象时可先 `thread unwatch --notify <前任>`，再按需取消前任，最后对接手的每个子会话 `thread watch <子会话> --notify <接任者>` 并检查每次返回值：`alreadyTerminal` 先读取并处理结果，`alreadyNeedsInput` 先处理待回答问题（这两种情况都不会注册 watch，也不会再发通知）。
@@ -135,7 +135,11 @@ EOF
 
 文件存储将意图原子写入 `delegation-watches/handoff-intents/<handoffId>.json`。同一源 Thread 的排他认领覆盖快照、建目标和应用迁移。若匹配的活跃记录归其他 Runtime 持有，Host 在建目标前报告冲突。
 
-重启时先接管已退出进程的 watch，再处理意图。`preparing` 表示尚未确认可用的目标，恢复时记为 `aborted`。`target_created` 和 `applying` 按已确认的目标及订阅 ID 重放，已持久化结果的条目跳过，已指向目标的条目记为 `alreadyRebound`。处理后才清除普通 watch 的投递中标志并启动后台调度。订阅迁移幂等；若 Host 退出前已经开始发送通知，消息沿用原有的重启投递语义。
+启动时先扫描未完成的意图，在源 Thread 锁内接管对应的 watch 并尝试重放。`preparing` 表示尚未确认可用的目标，恢复时记为 `aborted`。`target_created` 和 `applying` 按已确认的目标及订阅 ID 重放，已持久化结果的条目跳过，已指向目标的条目记为 `alreadyRebound`。首次重放尝试后，Runtime 接管其余已退出进程的 watch，恢复后台调度。
+
+锁仍由其他 Runtime 持有、目标暂时不可读或写盘失败时，后台会重试，期间仅保护相关订阅，无关通知照常投递。意图无法解析时记录诊断，暂缓可能属于该意图的接管记录；本次启动后新建的订阅仍可投递。确认目标已删除时，尚未迁移的条目保留原去向并记录失败原因。
+
+信箱在正文确认送达时固定后续 watch 的绝对期限，等待交接与重启均计入观察时间。旧版收据缺少绝对期限时，从首次恢复该收据的时间计算。订阅迁移幂等；若 Host 退出前已经开始发送通知，消息沿用原有的重启投递语义。
 
 Registry 通过构造参数 `watchRebindParticipants` 接入其他订阅来源。每个 participant 提供稳定的 provider ID、源 Thread 的订阅快照，以及按 ID 核验通知对象的应用方法。意图、排他和重放由 Registry 共用。
 

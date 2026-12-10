@@ -1,3 +1,6 @@
+import { mkdir, mkdtemp, rename, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import type { JsonObject } from "@codexhost/protocol-core";
 import {
   GROUPS_CREATE_METHOD,
@@ -111,6 +114,43 @@ it("holds the source through target creation, preserves historical and legacy ha
   ]);
 });
 
+it("preserves the boundary RPC error when abort persistence fails and permits the next handoff", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "handoff-abort-"));
+  cleanups.push(() => rm(directory, { force: true, recursive: true }));
+  const { fixture, registry, call } = watchFixture({
+    directory,
+    adopt: async () => [],
+    save: async () => {},
+    remove: async () => {},
+  });
+  const sourceThreadId = await startPiThread(fixture);
+  await completePiTurn(fixture, sourceThreadId, 2);
+  const begin = registry.beginWatchRebind.bind(registry);
+  const intents = path.join(directory, "handoff-intents");
+  let failedId: string | undefined;
+  vi.spyOn(registry, "beginWatchRebind").mockImplementationOnce(async (source) => {
+    const transaction = await begin(source);
+    failedId = transaction.handoffId;
+    const file = path.join(intents, failedId + ".json");
+    await rename(file, file + ".offline");
+    await mkdir(file);
+    return transaction;
+  });
+  const params = { sourceThreadId, targetHarnessId: "pi", rebindWatches: true };
+  await expect(
+    fixture.host.handleClientRequest(THREAD_HANDOFF_METHOD, {
+      ...params,
+      lastTurnId: "missing",
+    }),
+  ).resolves.toMatchObject({ error: { code: -32080 } });
+  const file = path.join(intents, failedId + ".json");
+  await rm(file, { recursive: true });
+  await rename(file + ".offline", file);
+  expect((await registry.readWatchRebind(failedId!))?.phase).toBe("preparing");
+  await expect(call(THREAD_HANDOFF_METHOD, params)).resolves.toHaveProperty("threadId");
+  expect((await registry.readWatchRebind(failedId!))?.phase).toBe("aborted");
+});
+
 it("returns group and per-watch persistence failures alongside the new target and successful rebinds", async () => {
   let failWatch: string | undefined;
   const { fixture, registry, call, watch } = watchFixture({
@@ -200,7 +240,7 @@ it.each([true, false])(
     const unsupported = { error: { code: -32601, message: "older shared Host" } };
     await expect(probe("shared")).resolves.toEqual(unsupported);
     await expect(probe("local")).resolves.toEqual(
-      delegateCreates ? unsupported : { result: { watchRebindV1: true } },
+      delegateCreates ? unsupported : { result: { watchRebindV1: false } },
     );
   },
 );

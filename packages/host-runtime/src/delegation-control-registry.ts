@@ -53,7 +53,11 @@ import {
 } from "./delegation-thread-list-merge.js";
 import { withinCwdPrefix } from "./delegation-thread-list-details.js";
 import { DelegationWatchService, type ClientEventSink } from "./delegation-watch.js";
-import { WatchRebindCoordinator, type WatchRebindParticipant } from "./watch-rebind.js";
+import {
+  WatchRebindConflict,
+  WatchRebindCoordinator,
+  type WatchRebindParticipant,
+} from "./watch-rebind.js";
 import type { DelegationWatchStore } from "./delegation-watch-store.js";
 import { clientOrigin, isPeerOrigin, isSyntheticOrigin } from "./external-client-origin.js";
 import { interruptAndSend } from "./delegation-interrupt-send.js";
@@ -192,13 +196,31 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
     this.#refs = options.refs;
     this.#environment = options.environment;
     this.#watchStore = options.watchStore;
-    this.#watchRebind = new WatchRebindCoordinator(options.watchStore?.directory);
+    this.#watchRebind = new WatchRebindCoordinator(options.watchStore?.directory, {
+      ...(options.diagnose ? { diagnose: options.diagnose } : {}),
+      validateTarget: async (threadId) => {
+        try {
+          await this.read({ threadId, view: "result" });
+        } catch (error) {
+          if (error instanceof DelegationControlError && error.code === "THREAD_NOT_FOUND")
+            throw new WatchRebindConflict(`Handoff target ${threadId} no longer exists`);
+          throw error;
+        }
+      },
+    });
     for (const participant of options.watchRebindParticipants ?? [])
       this.#watchRebind.register(participant);
     this.#watchService = new DelegationWatchService(this, {
       ...(options.watchOptions ?? {}),
-      restoreUnderLock: (restore) => this.#watchRebind.restoreUnderLock(restore),
-      recoverRebind: () => this.#watchRebind.recover(),
+      restoreUnderLock: (restore) =>
+        this.#watchRebind.restoreUnderLock(async () => {
+          const reserved = new Set<string>();
+          await this.#watchRebind.recover({
+            provider: this.#watchService.providerId,
+            ids: reserved,
+          });
+          await restore(reserved);
+        }),
       readRemote: (hostId, threadId, callOptions) =>
         this.#readRemotePeerVerified(hostId, threadId, callOptions),
       ...(options.diagnose ? { diagnose: options.diagnose } : {}),

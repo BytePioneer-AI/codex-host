@@ -136,8 +136,9 @@ describe("fixed one-shot watch sets", () => {
     expect(h.send.mock.calls).toEqual([]);
   });
   it("holds a stale observation across cancellation and records the accepted cancel", async () => {
-    const h = harness(),
-      r = await h.watch("a");
+    const h = harness();
+    h.threads.set("a", state("a", "running", "first"));
+    const r = await h.watch("a");
     const late = Promise.withResolvers<DelegationThreadSnapshot>();
     h.read.mockReturnValueOnce(late.promise);
     await tick(1);
@@ -151,12 +152,12 @@ describe("fixed one-shot watch sets", () => {
     late.resolve(state("a", "completed"));
     await tick();
     expect(h.send.mock.calls).toEqual([]);
-    cancel.resolve({ turnId: "t" });
+    cancel.resolve({ turnId: "second" });
     await held;
     await tick();
     expect(await h.service.getWatchSetSnapshot(lookup(r.watchSetId))).toMatchObject({
       reason: "memberCancelled",
-      members: [{ state: "cancelled" }],
+      members: [{ state: "cancelled", turnId: "second" }],
     });
     expect(h.send.mock.calls).toHaveLength(1);
   });
@@ -624,6 +625,61 @@ it("reports a pinned local Turn missing from restored history as interrupted", a
   } finally {
     restored.close();
   }
+});
+
+it("rereads a preflight-completed Peer after a crash before the registration reread", async () => {
+  const h = harness();
+  const hostId = "remote-peer:other";
+  const saved = Promise.withResolvers<void>();
+  h.threads.set(hostId + "child", state("child", "completed", "first"));
+  h.save.mockImplementationOnce((record) => {
+    h.data.set(record.watchSetId, structuredClone(record));
+    saved.resolve();
+    // The record is durable, but the registering process never resumes after this write.
+    return new Promise<void>(() => {});
+  });
+  void h.service.watchAll({ notifyThreadId: "lead", members: [{ threadId: "child", hostId }] });
+  await saved.promise;
+  h.service.close();
+
+  h.threads.set(hostId + "child", state("child", "failed", "second"));
+  const restored = new DelegationWatchSetService(h.options);
+  try {
+    await tick();
+    expect(h.send.mock.calls).toHaveLength(1);
+    expect(parseThreadWatchAllNotice(h.send.mock.calls[0]![1])).toMatchObject({
+      reason: "memberFailed",
+      completedCount: 0,
+      members: [{ threadId: "child", hostId, state: "failed", turnId: "second" }],
+    });
+  } finally {
+    restored.close();
+  }
+});
+
+it("accepts cancellation of a preflight-completed member during the registration reread", async () => {
+  const h = harness();
+  const rereading = Promise.withResolvers<void>();
+  const late = Promise.withResolvers<DelegationThreadSnapshot>();
+  h.read.mockResolvedValueOnce(state("a", "completed", "first")).mockImplementationOnce(() => {
+    rereading.resolve();
+    return late.promise;
+  });
+  const registration = h.watch("a");
+  await rereading.promise;
+  await h.service.holdTarget(
+    "a",
+    undefined,
+    async () => ({ turnId: "second" }),
+    (result) => result,
+  );
+  late.resolve(state("a", "completed", "first"));
+  expect(await registration).toMatchObject({
+    deliveryState: "settled",
+    reason: "memberCancelled",
+    completedCount: 0,
+    members: [{ state: "cancelled" }],
+  });
 });
 
 it("counts a previously completed member when another reread fails before its 25ms reread returns", async () => {

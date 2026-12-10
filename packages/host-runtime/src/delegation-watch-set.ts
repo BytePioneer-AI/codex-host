@@ -242,16 +242,10 @@ export class DelegationWatchSetService {
     try {
       const checked = await this.#checkRegistration(entry);
       await this.#serial(async () => {
-        entry.record.members = entry.record.members.map((member, index) => {
-          const observation = checked[index];
-          return member.state !== "cancelled" && observation && this.#current(entry, observation)
-            ? observation.member
-            : member;
-        });
         await this.options.store?.save(entry.record);
         entry.registering = "rereading";
       });
-      await this.#rereadRegistration(entry);
+      await this.#rereadRegistration(entry, checked);
       this.nudge();
       return snapshot(entry.record);
     } catch (err) {
@@ -303,7 +297,7 @@ export class DelegationWatchSetService {
     }
   }
 
-  async #rereadRegistration(entry: Entry) {
+  async #rereadRegistration(entry: Entry, checked: readonly (Observation | undefined)[]) {
     const done = Promise.withResolvers<void>();
     const observations = new Map<string, Observation>();
     let outstanding = entry.record.members.length;
@@ -327,7 +321,11 @@ export class DelegationWatchSetService {
           );
           if (!reason || reason === "allCompleted") return;
         }
-        const members = entry.record.members.map((member, index) => fresh[index] ?? member);
+        const members = entry.record.members.map((member, index) => {
+          if (fresh[index]) return fresh[index];
+          const observation = checked[index];
+          return observation && this.#current(entry, observation) ? observation.member : member;
+        });
         collecting = false;
         await this.#assess(entry, members, true);
         delete entry.registering;
@@ -720,6 +718,7 @@ export class DelegationWatchSetService {
                 ? {
                     ...member,
                     state: "cancelled" as const,
+                    turnId: stopped.turnId ?? member.turnId,
                     lastObservedAt: new Date().toISOString(),
                   }
                 : member,

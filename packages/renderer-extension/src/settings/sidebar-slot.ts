@@ -2,6 +2,9 @@ const NAVIGATION_RAIL_SELECTOR = "nav[data-app-navigation-rail]";
 const RAIL_DESTINATION_SELECTOR = "[data-sidebar-destination]";
 const SIDEBAR_NAVIGATION_ROOT_SELECTOR = "[data-sidebar-navigation-root]";
 const SIDEBAR_SCROLL_SELECTOR = "[data-app-action-sidebar-scroll]";
+const TITLEBAR_SELECTOR = "header[data-app-shell-titlebar]";
+const TITLEBAR_END_SLOT_SELECTOR = '[data-app-shell-header-slot="end"]';
+const TITLEBAR_FOCUS_MAIN_SELECTOR = '[data-app-shell-focus-area="main"]';
 const FLOATING_LEFT_PANEL_SELECTOR = "aside[data-app-shell-floating-left-panel]";
 const DOCKED_LEFT_PANEL_SELECTOR =
   "aside[data-app-shell-left-panel-appearance]:not([data-app-shell-floating-left-panel])";
@@ -12,7 +15,7 @@ const CODEXHOST_TRIGGER_SELECTOR =
   "[data-codexhost-settings-trigger], [data-codexhost-roles-trigger], [data-codexhost-groups-trigger]";
 
 export type SidebarActionMountMode =
-  "rail" | "sidebar-nav-list" | "sidebar-footer" | "sidebar-header";
+  "rail" | "titlebar-end" | "sidebar-nav-list" | "sidebar-footer" | "sidebar-header";
 
 export interface SidebarActionInsertionPoint {
   readonly parent: HTMLElement;
@@ -212,10 +215,55 @@ function pickVisibleNavigationRoots(ownerDocument: Document): HTMLElement[] {
   return roots;
 }
 
+export function findTitlebarEndInsertionPoint(
+  ownerDocument: Document,
+): SidebarActionInsertionPoint | null {
+  for (const titlebar of ownerDocument.querySelectorAll<HTMLElement>(TITLEBAR_SELECTOR)) {
+    if (!isVisibleBox(titlebar) || titlebar.closest(INACTIVE_PAGE_SELECTOR)) continue;
+    const endSlot = titlebar.querySelector<HTMLElement>(TITLEBAR_END_SLOT_SELECTOR);
+    if (!endSlot || isHiddenWithin(endSlot, titlebar)) continue;
+
+    const focusMain = endSlot.querySelector<HTMLElement>(TITLEBAR_FOCUS_MAIN_SELECTOR);
+    let container: HTMLElement | null =
+      focusMain && !isHiddenWithin(focusMain, endSlot) ? focusMain : null;
+
+    if (!container) {
+      const controlGroup = endSlot.querySelector<HTMLElement>("[data-control-group]");
+      if (
+        controlGroup?.parentElement &&
+        endSlot.contains(controlGroup.parentElement) &&
+        !isHiddenWithin(controlGroup.parentElement, endSlot)
+      ) {
+        container = controlGroup.parentElement;
+      }
+    }
+
+    if (!container) {
+      const nativeButton = [...endSlot.querySelectorAll("button")].find(
+        (button) => isNativeControlButton(button) && !isHiddenWithin(button, endSlot),
+      );
+      if (nativeButton?.parentElement && endSlot.contains(nativeButton.parentElement)) {
+        container = nativeButton.parentElement;
+      }
+    }
+
+    if (!container) continue;
+
+    let before: ChildNode | null = container.firstChild;
+    while (before instanceof Element && before.matches(CODEXHOST_TRIGGER_SELECTOR)) {
+      before = before.nextSibling;
+    }
+    return { parent: container, before, mode: "titlebar-end" };
+  }
+  return null;
+}
+
 export function countSingleColumnInsertionPoints(ownerDocument: Document): number {
-  return pickVisibleNavigationRoots(ownerDocument).filter(
+  const sidebarCount = pickVisibleNavigationRoots(ownerDocument).filter(
     (root) => findSingleColumnInsertionPoint(root) !== null,
   ).length;
+  if (sidebarCount > 0) return sidebarCount;
+  return findTitlebarEndInsertionPoint(ownerDocument) !== null ? 1 : 0;
 }
 
 function isHiddenWithin(element: Element, boundary: Element): boolean {
@@ -264,6 +312,9 @@ export function findSidebarActionInsertionPoint(
     const slot = findRailInsertionPoint(rail);
     if (slot) return slot;
   }
+
+  const titlebarSlot = findTitlebarEndInsertionPoint(ownerDocument);
+  if (titlebarSlot) return titlebarSlot;
 
   for (const navRoot of pickVisibleNavigationRoots(ownerDocument)) {
     const slot = findSingleColumnInsertionPoint(navRoot);

@@ -844,4 +844,75 @@ describe("Renderer Settings lifecycle", () => {
       lifecycle.dispose();
     }
   });
+
+  it("mounts the Settings [C] CH pill in the top-right titlebar end slot even when the sidebar collapses, and switches cleanly to rail mode", async () => {
+    const actualTrigger = await vi.importActual<typeof import("../src/settings/trigger.js")>(
+      "../src/settings/trigger.js",
+    );
+    const dom = mountSingleColumnSidebarDom();
+    const endSlot = document.createElement("div");
+    endSlot.setAttribute("data-app-shell-header-slot", "end");
+    const focusMain = document.createElement("div");
+    focusMain.setAttribute("data-app-shell-focus-area", "main");
+    const controlGroup = document.createElement("div");
+    controlGroup.setAttribute("data-control-group", "");
+    const tabsBtn = document.createElement("button");
+    tabsBtn.type = "button";
+    tabsBtn.setAttribute("aria-label", "Show tabs");
+    controlGroup.append(tabsBtn);
+    focusMain.append(controlGroup);
+    endSlot.append(focusMain);
+    dom.titlebar.append(endSlot);
+
+    const onOpen = vi.fn();
+    const trigger = actualTrigger.installRendererSettingsRailTrigger({
+      available: true,
+      onOpen,
+      ownerDocument: document,
+    });
+
+    try {
+      expect(trigger.root).not.toBeNull();
+      expect(trigger.root?.parentElement).toBe(focusMain);
+      expect(trigger.root?.nextSibling).toBe(controlGroup);
+      expect(trigger.root?.getAttribute("data-codexhost-mount-surface")).toBe("titlebar-end");
+      expect(trigger.root?.querySelector("button")?.textContent).toBe("CH");
+
+      // Repeated refresh keeps exact position with zero churn.
+      expect(trigger.refresh()).toBe(true);
+      expect(trigger.root?.nextSibling).toBe(controlGroup);
+
+      // Update dot and click opening Updates work in titlebar-end mode.
+      trigger.setUpdateAvailable(true);
+      trigger.setUpdateReadyVersion?.("0.9.5");
+      expect(trigger.root?.hasAttribute("data-update-ready")).toBe(true);
+      trigger.root?.querySelector("button")?.click();
+      expect(onOpen).toHaveBeenCalledWith(expect.any(HTMLButtonElement), "updates");
+
+      // Collapsing the sidebar keeps the titlebar pill mounted and inspectable.
+      dom.aside.setAttribute("hidden", "");
+      dom.navRoot.getBoundingClientRect = () => rect(0, 0, 0, 0);
+      expect(trigger.refresh()).toBe(true);
+      expect(trigger.root?.parentElement).toBe(focusMain);
+      expect(actualTrigger.inspectRendererSettingsContract(document).insertionPointCount).toBe(1);
+
+      // Restoring legacy 2-column rail switches back to icon-only rail mode.
+      const rail = document.createElement("nav");
+      rail.setAttribute("data-app-navigation-rail", "true");
+      rail.getBoundingClientRect = () => rect(0, 44, 56, 856);
+      const column = document.createElement("div");
+      const dest = document.createElement("button");
+      dest.setAttribute("data-sidebar-destination", "builtin:home");
+      column.append(dest);
+      rail.append(column);
+      document.body.prepend(rail);
+
+      expect(trigger.refresh()).toBe(true);
+      expect(trigger.root?.parentElement).toBe(column);
+      expect(trigger.root?.getAttribute("data-codexhost-mount-surface")).toBe("rail");
+      expect(trigger.root?.querySelector("button")?.textContent).toBe("");
+    } finally {
+      trigger.dispose();
+    }
+  });
 });

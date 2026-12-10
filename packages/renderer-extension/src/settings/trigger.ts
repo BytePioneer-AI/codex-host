@@ -25,8 +25,17 @@ const RAIL_ICON_HOVER_COLOR =
 const RAIL_ICON_HOVER_BACKGROUND =
   "var(--color-background-secondary-ghost-hover, light-dark(rgba(26, 28, 31, 0.06), rgba(255, 255, 255, 0.09)))";
 const RAIL_ICON_FOCUS_RING = "2px solid var(--color-border-focus, light-dark(#0b75d1, #66aaf9))";
+const TITLEBAR_PILL_COLOR = "var(--color-text-primary, light-dark(#1f2328, #f0f2f5))";
+const TITLEBAR_PILL_BACKGROUND =
+  "var(--color-background-secondary-ghost-hover, light-dark(rgba(26, 28, 31, 0.045), rgba(255, 255, 255, 0.07)))";
+const TITLEBAR_PILL_HOVER_BACKGROUND =
+  "var(--color-background-secondary-ghost-active, light-dark(rgba(26, 28, 31, 0.095), rgba(255, 255, 255, 0.14)))";
+const TITLEBAR_PILL_BORDER =
+  "1px solid var(--color-border-default, light-dark(rgba(26, 28, 31, 0.11), rgba(255, 255, 255, 0.14)))";
 const UPDATE_BADGE_RING =
   "0 0 0 1.5px var(--color-background-sidebar, var(--color-background-default, light-dark(#f7f7f8, #191919)))";
+const TITLEBAR_UPDATE_BADGE_RING =
+  "0 0 0 1.5px var(--color-background-default, light-dark(#ffffff, #191919))";
 
 export interface RendererSettingsTriggerControl {
   root: HTMLElement;
@@ -55,7 +64,7 @@ export interface RendererSettingsContractInspection {
 
 function tooltipPlacementForMode(mode: SidebarActionMountMode): RendererRailTooltipPlacement {
   if (mode === "sidebar-footer") return "top";
-  if (mode === "sidebar-header") return "bottom";
+  if (mode === "sidebar-header" || mode === "titlebar-end") return "bottom";
   return "right";
 }
 
@@ -118,6 +127,17 @@ export function mountRendererSettingsTrigger(
   const glyphRing = glyph.querySelector("path");
   button.append(glyph);
 
+  const pillLabel = ownerDocument.createElement("span");
+  pillLabel.textContent = "CH";
+  pillLabel.setAttribute("aria-hidden", "true");
+  pillLabel.style.fontFamily =
+    '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif';
+  pillLabel.style.fontSize = "12px";
+  pillLabel.style.fontWeight = "600";
+  pillLabel.style.letterSpacing = "0.02em";
+  pillLabel.style.lineHeight = "1";
+  pillLabel.style.userSelect = "none";
+
   const updateBadge = ownerDocument.createElement("span");
   updateBadge.setAttribute("aria-hidden", "true");
   updateBadge.style.position = "absolute";
@@ -153,9 +173,17 @@ export function mountRendererSettingsTrigger(
 
   let selected = false;
   let hovered = false;
+  let mountMode: SidebarActionMountMode = "rail";
   // Mirrors native rail destinations: selected and hovered share one treatment.
   const renderEmphasis = (): void => {
     const emphasized = selected || (hovered && !button.disabled);
+    if (mountMode === "titlebar-end") {
+      button.style.background = emphasized
+        ? TITLEBAR_PILL_HOVER_BACKGROUND
+        : TITLEBAR_PILL_BACKGROUND;
+      button.style.color = TITLEBAR_PILL_COLOR;
+      return;
+    }
     button.style.background = emphasized ? RAIL_ICON_HOVER_BACKGROUND : "transparent";
     button.style.color = emphasized ? RAIL_ICON_HOVER_COLOR : RAIL_ICON_COLOR;
   };
@@ -209,17 +237,52 @@ export function mountRendererSettingsTrigger(
       renderEmphasis();
     },
     setMountMode(mode) {
+      mountMode = mode;
       root.setAttribute("data-codexhost-mount-surface", mode);
       tooltip.setPlacement(tooltipPlacementForMode(mode));
+      const isTitlebar = mode === "titlebar-end";
       const isFooter = mode === "sidebar-footer";
-      const glyphSize = isFooter ? "28" : mode === "sidebar-header" ? "20" : "22";
+
+      root.style.pointerEvents = isTitlebar ? "auto" : "";
+      root.style.setProperty("-webkit-app-region", isTitlebar ? "no-drag" : "");
+      button.style.pointerEvents = isTitlebar ? "auto" : "";
+      button.style.setProperty("-webkit-app-region", isTitlebar ? "no-drag" : "");
+      button.style.boxSizing = "border-box";
+      button.style.width = isTitlebar ? "auto" : "36px";
+      button.style.height = isTitlebar ? "28px" : "36px";
+      button.style.padding = isTitlebar ? "0 9px 0 7px" : "0";
+      button.style.gap = isTitlebar ? "5px" : "0";
+      button.style.border = isTitlebar ? TITLEBAR_PILL_BORDER : "0";
+      button.style.borderRadius = isTitlebar ? "999px" : "12.5px";
+      if (isTitlebar) {
+        button.style.removeProperty("corner-shape");
+      } else {
+        button.style.setProperty("corner-shape", "superellipse(1.5)");
+      }
+
+      const glyphSize = isTitlebar
+        ? "18"
+        : isFooter
+          ? "28"
+          : mode === "sidebar-header"
+            ? "20"
+            : "22";
       glyph.setAttribute("width", glyphSize);
       glyph.setAttribute("height", glyphSize);
-      glyphRing?.setAttribute("stroke-width", isFooter ? "2.6" : "3.2");
-      updateBadge.style.top = isFooter ? "4px" : "5px";
-      updateBadge.style.right = isFooter ? "4px" : "5px";
-      updateBadge.style.width = isFooter ? "7px" : "8px";
-      updateBadge.style.height = isFooter ? "7px" : "8px";
+      glyphRing?.setAttribute("stroke-width", isFooter ? "2.6" : isTitlebar ? "3.1" : "3.2");
+
+      if (isTitlebar) {
+        if (pillLabel.parentElement !== button) button.insertBefore(pillLabel, updateBadge);
+      } else {
+        pillLabel.remove();
+      }
+
+      updateBadge.style.top = isTitlebar ? "-1px" : isFooter ? "4px" : "5px";
+      updateBadge.style.right = isTitlebar ? "-1px" : isFooter ? "4px" : "5px";
+      updateBadge.style.width = isTitlebar || isFooter ? "7px" : "8px";
+      updateBadge.style.height = isTitlebar || isFooter ? "7px" : "8px";
+      updateBadge.style.boxShadow = isTitlebar ? TITLEBAR_UPDATE_BADGE_RING : UPDATE_BADGE_RING;
+      renderEmphasis();
     },
     dispose() {
       tooltip.dispose();
@@ -271,7 +334,7 @@ export function installRendererSettingsRailTrigger(options: {
     trigger.setMountMode?.(insertionPoint.mode);
     if (
       trigger.root.parentElement !== insertionPoint.parent ||
-      trigger.root.nextSibling !== insertionPoint.before
+      (insertionPoint.before !== trigger.root && trigger.root.nextSibling !== insertionPoint.before)
     ) {
       insertionPoint.parent.insertBefore(trigger.root, insertionPoint.before);
     }

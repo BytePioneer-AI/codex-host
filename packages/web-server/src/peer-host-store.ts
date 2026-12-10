@@ -14,10 +14,16 @@ import {
   type RemotePeerAddParams,
   type RemotePeerColor,
   type RemotePeerRelayV2Config,
+  type RemotePeerShareOrigin,
   type RemotePeerSshConfig,
   type RemotePeerTransportKind,
 } from "@codexhost/shared-contracts";
-import { normalizeRelayV2BaseUrl, parseRelayV2PeerLink } from "./remote-relay-v2/links.ts";
+import {
+  formatRelayV2AccessUrl,
+  normalizeRelayV2BaseUrl,
+  OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
+  parseRelayV2PeerLink,
+} from "./remote-relay-v2/links.ts";
 
 export interface PeerRecord {
   peerId: string;
@@ -296,11 +302,102 @@ export function parsePeerUrl(raw: string, options: ParseConnectionLinkOptions = 
   return url;
 }
 
-function validateRelayV2UrlPolicy(relayUrl: string, options: ParseConnectionLinkOptions): void {
+export function validateRelayV2UrlPolicy(
+  relayUrl: string,
+  options: ParseConnectionLinkOptions = {},
+): void {
   const normalized = new URL(normalizeRelayV2BaseUrl(relayUrl));
   if (normalized.protocol === "wss:") normalized.protocol = "https:";
   else if (normalized.protocol === "ws:") normalized.protocol = "http:";
   parsePeerUrl(normalized.href, options);
+}
+
+/**
+ * Normalize a Relay v2 URL (`#v=2&relay=...&host=...[&pin=...]`) into a secret-free
+ * `RemotePeerShareOrigin` while enforcing SSRF/loopback host policies on both relay and entry URLs.
+ * Returns `undefined` when `rawUrl` is not a Relay v2 link.
+ */
+export function normalizeRelayV2ShareOrigin(
+  rawUrl: string,
+  options: ParseConnectionLinkOptions = {},
+): RemotePeerShareOrigin | undefined {
+  const parsed = parseRelayV2PeerLink(rawUrl);
+  if (parsed === undefined) return undefined;
+  validateRelayV2UrlPolicy(parsed.relayUrl, options);
+  parsePeerUrl(parsed.webEntryOrigin, options);
+  const relayV2 = remotePeerRelayV2ConfigSchema.parse({
+    relayUrl: parsed.relayUrl,
+    hostId: parsed.hostId,
+    ...(parsed.pin !== undefined ? { pin: parsed.pin } : {}),
+  });
+  const origin = formatRelayV2AccessUrl({
+    webEntryUrl: parsed.webEntryOrigin,
+    relayUrl: relayV2.relayUrl,
+    hostId: relayV2.hostId,
+    pin: relayV2.pin,
+  });
+  return { origin, kind: "relay", relayV2 };
+}
+
+/**
+ * Validate a Relay v2 `RemotePeerShareOrigin` advertised by a remote peer manifest.
+ * Rejects any entry carrying embedded access keys or failing SSRF/host policy checks.
+ */
+export function validateRelayV2ShareOrigin(
+  entry: RemotePeerShareOrigin,
+  options: ParseConnectionLinkOptions = {},
+): RemotePeerShareOrigin | undefined {
+  if (entry.kind !== "relay") return undefined;
+  const parsed = parseRelayV2PeerLink(entry.origin);
+  if (parsed !== undefined) {
+    if (parsed.key !== undefined) return undefined;
+    validateRelayV2UrlPolicy(parsed.relayUrl, options);
+    parsePeerUrl(parsed.webEntryOrigin, options);
+    const relayV2 = remotePeerRelayV2ConfigSchema.parse({
+      relayUrl: parsed.relayUrl,
+      hostId: parsed.hostId,
+      ...(parsed.pin !== undefined ? { pin: parsed.pin } : {}),
+    });
+    if (entry.relayV2 !== undefined) {
+      const advertised = remotePeerRelayV2ConfigSchema.parse(entry.relayV2);
+      if (
+        normalizeRelayV2BaseUrl(advertised.relayUrl) !== relayV2.relayUrl ||
+        advertised.hostId !== relayV2.hostId ||
+        advertised.pin !== relayV2.pin
+      ) {
+        return undefined;
+      }
+    }
+    return {
+      origin: formatRelayV2AccessUrl({
+        webEntryUrl: parsed.webEntryOrigin,
+        relayUrl: relayV2.relayUrl,
+        hostId: relayV2.hostId,
+        pin: relayV2.pin,
+      }),
+      kind: "relay",
+      relayV2,
+    };
+  }
+  if (entry.relayV2 !== undefined) {
+    const relayV2 = remotePeerRelayV2ConfigSchema.parse({
+      relayUrl: normalizeRelayV2BaseUrl(entry.relayV2.relayUrl),
+      hostId: entry.relayV2.hostId,
+      ...(entry.relayV2.pin !== undefined ? { pin: entry.relayV2.pin } : {}),
+    });
+    validateRelayV2UrlPolicy(relayV2.relayUrl, options);
+    return {
+      origin: formatRelayV2AccessUrl({
+        webEntryUrl: OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
+        relayUrl: relayV2.relayUrl,
+        hostId: relayV2.hostId,
+        pin: relayV2.pin,
+      }),
+      kind: "relay",
+      relayV2,
+    };
+  }
+  return undefined;
 }
 
 export function parseConnectionLink(

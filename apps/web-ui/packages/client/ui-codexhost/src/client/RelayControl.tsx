@@ -2,6 +2,7 @@ import { useId, useState, type ReactNode } from "react";
 import {
   Button,
   IconCheckCircleOutlineRegular,
+  IconRightUpOutlineRegular,
   SegmentedControl,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
@@ -39,6 +40,8 @@ export function RelayControl({
   busy,
   onChange,
   onRefresh,
+  onOpenV2Migration,
+  v2MigrationPeerHint,
   t,
 }: {
   kind: WebRelayKind;
@@ -48,6 +51,8 @@ export function RelayControl({
   busy: boolean;
   onChange(enabled: boolean, settings?: WebRelaySetSettings): void;
   onRefresh(): void;
+  onOpenV2Migration?: (() => void) | undefined;
+  v2MigrationPeerHint?: string | undefined;
   t: PropsLocale<"codexhostImport">["t"];
 }): ReactNode {
   const current = kind === relay.kind;
@@ -478,16 +483,55 @@ export function RelayControl({
             </div>
           </form>
         ) : (
-          <div className={css.actions}>
-            {!usable && (
-              <Button variant="outline" disabled={busy} onClick={onRefresh}>
-                {t("connectDevices.refresh")}
+          <>
+            <div className={css.actions}>
+              {!usable && (
+                <Button variant="outline" disabled={busy} onClick={onRefresh}>
+                  {t("connectDevices.refresh")}
+                </Button>
+              )}
+              <Button variant="outline" disabled={busy} onClick={() => onChange(false, { kind })}>
+                {t("connectDevices.relay.disable")}
               </Button>
-            )}
-            <Button variant="outline" disabled={busy} onClick={() => onChange(false, { kind })}>
-              {t("connectDevices.relay.disable")}
-            </Button>
-          </div>
+            </div>
+            {current &&
+              relay.enabled &&
+              !isV2 &&
+              state.status === "connected" &&
+              onOpenV2Migration !== undefined && (
+                <div className={css.v2UpgradeCard} data-relay-v2-upgrade-card="">
+                  <div className={css.v2UpgradeHeader}>
+                    <svg
+                      width={15}
+                      height={15}
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.8"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      className={css.v2UpgradeIcon}
+                      aria-hidden="true"
+                    >
+                      <path d="M13 2L4 14h7l-1 8 10-12h-7l0-8z" />
+                    </svg>
+                    <span>{t("connectDevices.relay.v2Upgrade.title")}</span>
+                  </div>
+                  <p className={css.v2UpgradeDescription}>
+                    {t("connectDevices.relay.v2Upgrade.description")}
+                  </p>
+                  {v2MigrationPeerHint !== undefined && (
+                    <p className={css.v2UpgradePeerNote}>{v2MigrationPeerHint}</p>
+                  )}
+                  <div className={css.v2UpgradeActions}>
+                    <Button variant="outline" size="sm" disabled={busy} onClick={onOpenV2Migration}>
+                      <span>{t("connectDevices.relay.v2Upgrade.cta")}</span>
+                      <IconRightUpOutlineRegular size={13} />
+                    </Button>
+                  </div>
+                </div>
+              )}
+          </>
         )}
       </div>
     </div>

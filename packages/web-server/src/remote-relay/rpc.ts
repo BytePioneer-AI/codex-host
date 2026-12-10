@@ -5,6 +5,8 @@ import type { AccessTokenStore } from "../access-tokens.ts";
 import { LOCAL_CREDENTIAL } from "../auth.ts";
 import { RpcError, type RpcRegistry } from "../transport.ts";
 import {
+  RELAY_MIGRATE_TO_V2_METHOD,
+  relayMigrateToV2ParamsSchema,
   webRelayHostSchema,
   webRelayKindSchema,
   webRelayNameSchema,
@@ -12,6 +14,8 @@ import {
   webRelayProtocolSchema,
   webRelayUrlSchema,
 } from "@codexhost/shared-contracts";
+import { peerManagerForRpc, type PeerHostManager } from "../peer-host-manager.ts";
+import { runRelayV2Migration, type RelayV2MigrationRunOptions } from "./migration.ts";
 import type { RemoteRelay } from "./state.ts";
 import { relayHost, relayV2Url } from "./settings.ts";
 import { parseRelayV2SetupLink } from "../remote-relay-v2/links.ts";
@@ -45,6 +49,10 @@ export function registerRelayRpc(
   rpc: RpcRegistry,
   tokens: AccessTokenStore | undefined,
   relay: RemoteRelay,
+  options?: {
+    peerManager?: PeerHostManager | undefined;
+    migrationOptions?: Omit<RelayV2MigrationRunOptions, "signal" | "fromRelay"> | undefined;
+  },
 ): void {
   rpc.register("codexhost/relaySet", (args) => {
     managedAccessTokens(tokens);
@@ -111,6 +119,25 @@ export function registerRelayRpc(
       },
     );
     return relay.state;
+  });
+
+  rpc.register(RELAY_MIGRATE_TO_V2_METHOD, async (args, context) => {
+    const store = managedAccessTokens(tokens);
+    const parsed = relayMigrateToV2ParamsSchema
+      .refine(
+        (value) =>
+          (value.relayUrl === undefined && value.link === undefined) || value.kind !== "official",
+        {
+          message: "A Relay v2 URL or setup link can only be set for the self-hosted relay",
+        },
+      )
+      .parse(args ?? {});
+    const peerManager = options?.peerManager ?? peerManagerForRpc(rpc);
+    return runRelayV2Migration(relay, store, peerManager, parsed, {
+      ...options?.migrationOptions,
+      signal: context.signal,
+      fromRelay: context.relay === true,
+    });
   });
 }
 

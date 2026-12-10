@@ -52,7 +52,7 @@ describe("shared-contracts browser bundle", () => {
           'export { formatDelegationMentionLink, stripDelegationMentions, harnessCommandReferences, roleDelegationMentionPath } from "@codexhost/shared-contracts/mentions";',
           'export { formatSkillReference, skillReferences, SKILL_REFERENCE_SOURCE } from "@codexhost/shared-contracts/skill-reference";',
           'export { BUILTIN_ROLE_AVATAR_IDS, ROLES_LIST_METHOD, materializedCatalogAvatar } from "@codexhost/shared-contracts/roles";',
-          'export { REMOTE_PEER_COLORS, resolveRemotePeerColor, peerIdFromRemoteHostId, formatRemotePeerVersion } from "@codexhost/shared-contracts/remote-peers";',
+          'export { REMOTE_PEER_COLORS, resolveRemotePeerColor, peerIdFromRemoteHostId, formatRemotePeerVersion, RELAY_MIGRATE_TO_V2_METHOD, RELAY_MIGRATION_PROGRESS_EVENT, RELAY_V2_READY_EVENT } from "@codexhost/shared-contracts/remote-peers";',
           'export { parseGroupContextMessage, splitGroupMentionSegments, GROUPS_LIST_METHOD } from "@codexhost/shared-contracts/group-chat";',
         ].join("\n"),
         loader: "ts",

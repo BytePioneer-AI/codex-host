@@ -68,6 +68,8 @@ export function ConnectionCard({
   onEnable,
   onRelay,
   onRefresh,
+  onOpenV2Migration,
+  v2MigrationPeerHint,
   t,
 }: {
   data: WebAccessState;
@@ -76,6 +78,8 @@ export function ConnectionCard({
   onEnable: (method: "direct" | "https") => void;
   onRelay: (enabled: boolean, settings?: WebRelaySetSettings) => void;
   onRefresh: () => void;
+  onOpenV2Migration?: (() => void) | undefined;
+  v2MigrationPeerHint?: string | undefined;
   t: Translate;
 }): ReactNode {
   const adapter = useConnectDevicesAdapter();
@@ -346,6 +350,8 @@ export function ConnectionCard({
               busy={busy}
               onChange={onRelay}
               onRefresh={onRefresh}
+              onOpenV2Migration={onOpenV2Migration}
+              v2MigrationPeerHint={v2MigrationPeerHint}
               t={t}
             />
           )}

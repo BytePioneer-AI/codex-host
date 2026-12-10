@@ -17,6 +17,8 @@ import {
   webAutostartStateSchema,
   webRelayStateSchema,
   webServeResultSchema,
+  type RelayMigrateToV2Params,
+  type RelayMigrateToV2Result,
   type RemotePeerAddParams,
   type RemotePeerEnableRelayParams,
   type RemotePeerEnableRelayResult,
@@ -81,6 +83,7 @@ export interface ConnectDevicesAccessTokenApi {
   autostart(enabled: boolean): Promise<WebAutostartState>;
   serve(enabled: boolean): Promise<WebServeResult>;
   relay(enabled: boolean, settings?: WebRelaySetSettings): Promise<WebRelayState>;
+  migrateToV2?(params?: RelayMigrateToV2Params): Promise<RelayMigrateToV2Result>;
 }
 
 export interface ConnectDevicesRemotePeersApi {

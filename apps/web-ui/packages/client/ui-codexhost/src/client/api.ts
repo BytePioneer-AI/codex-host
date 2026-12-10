@@ -3,6 +3,7 @@ import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import {
   DELEGATION_HOST_HARNESSES_METHOD,
   DELEGATION_REMOTE_HOSTS_METHOD,
+  RELAY_MIGRATE_TO_V2_METHOD,
   REMOTE_PEERS_METHODS,
 } from "@codexhost/shared-contracts/remote-peers";
 import {
@@ -40,6 +41,8 @@ import type {
   HarnessSessionListResult,
   ReleaseAnnouncementGetParams,
   ReleaseAnnouncementGetResult,
+  RelayMigrateToV2Params,
+  RelayMigrateToV2Result,
   RemotePeerAddParams,
   RemotePeerCreateDirResult,
   RemotePeerCreateWorkspaceParams,
@@ -579,6 +582,11 @@ export async function copyText(text: string): Promise<void> {
 export const accessTokenApi = {
   relay: async (enabled: boolean, settings?: WebRelaySetSettings): Promise<WebRelayState> =>
     call<WebRelayState>("codexhost/relaySet", { enabled, ...compactRelaySettings(settings) }),
+  migrateToV2: async (params: RelayMigrateToV2Params = {}): Promise<RelayMigrateToV2Result> =>
+    call<RelayMigrateToV2Result>(
+      RELAY_MIGRATE_TO_V2_METHOD,
+      params as unknown as Record<string, unknown>,
+    ),
   lan: (enabled: boolean) => call<{ changed: boolean }>("codexhost/lanSet", { enabled }),
   autostart: async (enabled: boolean): Promise<WebBackgroundState["autostart"]> =>
     call<WebBackgroundState["autostart"]>("codexhost/autostartSet", { enabled }),

@@ -17,7 +17,11 @@ import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { WorkspaceId } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
 import { GROUPS_CHANGED_EVENT } from "@codexhost/shared-contracts/group-chat";
-import { REMOTE_PEERS_CHANGED_EVENT } from "@codexhost/shared-contracts/remote-peers";
+import {
+  RELAY_MIGRATION_PROGRESS_EVENT,
+  RELAY_V2_READY_EVENT,
+  REMOTE_PEERS_CHANGED_EVENT,
+} from "@codexhost/shared-contracts/remote-peers";
 import { HARNESS_ACCOUNTS_CHANGED_METHOD } from "@codexhost/shared-contracts/constants";
 import type { AgentRole } from "@codexhost/shared-contracts";
 import { registerHarnessDiscovery } from "./harness-discovery.tsx";
@@ -101,6 +105,13 @@ import type {} from "@deepseek-ai/dsh-api-session-controller/client";
 import { SessionHarnessIcon, SessionRoleBadge } from "./SessionHarnessIcon.tsx";
 import { NativeGoalBar } from "./NativeGoalBar.tsx";
 import { HostConnectionStatus } from "./HostConnectionStatus.tsx";
+import { RelayMigrationBanner } from "./RelayMigrationBanner.tsx";
+import {
+  dispatchRelayMigrationProgress,
+  dispatchRelayV2Ready,
+  parseRelayMigrationProgressPayload,
+  parseRelayV2ReadyPayload,
+} from "./relay-migration-events.ts";
 import { SessionOpeningNotice } from "./SessionOpeningNotice.tsx";
 import { LazyHostUsageDock } from "./LazyHostUsageDock.tsx";
 import type {
@@ -1559,6 +1570,22 @@ export function apply(ctx: ClientContext): void {
   );
   ctx.effect(
     () =>
+      ctx.remote.$on(RELAY_MIGRATION_PROGRESS_EVENT, (payload) => {
+        const parsed = parseRelayMigrationProgressPayload(payload);
+        if (parsed !== null) dispatchRelayMigrationProgress(parsed);
+      }),
+    "ui-codexhost: relay v2 migration progress",
+  );
+  ctx.effect(
+    () =>
+      ctx.remote.$on(RELAY_V2_READY_EVENT, (payload) => {
+        const parsed = parseRelayV2ReadyPayload(payload);
+        if (parsed !== null) dispatchRelayV2Ready(parsed);
+      }),
+    "ui-codexhost: relay v2 ready notification",
+  );
+  ctx.effect(
+    () =>
       ctx.remote.$on(REMOTE_PEER_SSH_AUTH_PROMPT_EVENT, (payload) => {
         const parsed = parseSshAuthPromptEvent(payload);
         if (parsed !== null) {
@@ -1759,6 +1786,16 @@ export function apply(ctx: ClientContext): void {
     ),
   );
 
+  ctx.slots.inject("conversation.header.notice", () =>
+    ctx.slots.register(
+      {
+        name: "conversation.header.notice",
+        id: "codexhost.relay-migration-banner",
+        locale: NS,
+      },
+      RelayMigrationBanner,
+    ),
+  );
   ctx.slots.inject("conversation.header.notice", () =>
     ctx.slots.register(
       {

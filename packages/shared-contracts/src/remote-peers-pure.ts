@@ -234,3 +234,92 @@ export function remotePeerHarnessPresentationPath(peerId: string): string {
 
 export const DELEGATION_REMOTE_HOSTS_METHOD = "codexhost/delegation/remoteHosts";
 export const DELEGATION_HOST_HARNESSES_METHOD = "codexhost/delegation/hostHarnesses";
+
+export const RELAY_MIGRATE_TO_V2_METHOD = "codexhost/relay/migrateToV2";
+export const RELAY_MIGRATION_PROGRESS_EVENT = "codexhost/relay/migrationProgress";
+export const RELAY_V2_READY_EVENT = "codexhost/relay/v2Ready";
+
+export const RELAY_V2_MIGRATION_PEER_READINESS = [
+  "online-v2-ready",
+  "online-needs-upgrade",
+  "offline-skipped",
+] as const;
+export type RelayV2MigrationPeerReadiness = (typeof RELAY_V2_MIGRATION_PEER_READINESS)[number];
+
+export const RELAY_V2_MIGRATION_STEP_PHASES = [
+  "inspecting",
+  "upgrading-peers",
+  "establishing-v2",
+  "verifying-and-committing",
+  "completed",
+  "failed",
+] as const;
+export type RelayV2MigrationStepPhase = (typeof RELAY_V2_MIGRATION_STEP_PHASES)[number];
+
+export interface RelayV2MigrationPeerInspection {
+  peerId: string;
+  name: string;
+  transportKind: "relay" | "relay-v2" | "tailscale" | "lan" | "ssh" | "custom";
+  state: "connected" | "connecting" | "auth-error" | "offline" | "disabled";
+  version?: string | undefined;
+  readiness: RelayV2MigrationPeerReadiness;
+  supportsSelfUpdate?: boolean | undefined;
+  pairedBack?: boolean | undefined;
+  usesLegacyRelayV1?: boolean | undefined;
+  reason?: string | undefined;
+}
+
+export interface RelayV2MigrationPeerOutcome {
+  peerId: string;
+  name: string;
+  previousVersion?: string | undefined;
+  updatedVersion?: string | undefined;
+  localToPeerMigrated?: boolean | undefined;
+  peerToLocalMigrated?: boolean | undefined;
+  relayV2Url?: string | undefined;
+  reason?: string | undefined;
+  error?: string | undefined;
+}
+
+export interface RelayMigrateToV2Params {
+  dryRun?: boolean | undefined;
+  upgradePeers?: boolean | undefined;
+  switchRemotePeers?: boolean | undefined;
+  confirmRunningTasks?: boolean | undefined;
+  kind?: "official" | "self-hosted" | undefined;
+  relayUrl?: string | undefined;
+  link?: string | undefined;
+  accessKey?: string | undefined;
+  pin?: string | undefined;
+  webEntryUrl?: string | undefined;
+  v1GraceMs?: number | undefined;
+}
+
+export interface RelayMigrateToV2Result {
+  status: "inspected" | "migrated" | "partial" | "rolled-back";
+  localV2Url?: string | undefined;
+  localV2ShareUrl?: string | undefined;
+  localRelayUrl?: string | undefined;
+  localHostId?: string | undefined;
+  localPin?: string | undefined;
+  inspectedPeers: RelayV2MigrationPeerInspection[];
+  upgradedPeers: RelayV2MigrationPeerOutcome[];
+  migratedPeers: RelayV2MigrationPeerOutcome[];
+  skippedOfflinePeers: RelayV2MigrationPeerOutcome[];
+  failedPeers: RelayV2MigrationPeerOutcome[];
+  error?: string | undefined;
+}
+
+export interface RelayV2MigrationProgressEvent {
+  phase: RelayV2MigrationStepPhase;
+  detail?: string | undefined;
+  completedPeers?: number | undefined;
+  totalPeers?: number | undefined;
+}
+
+export interface RelayV2ReadyEvent {
+  entryUrl: string;
+  relayUrl: string;
+  hostId: string;
+  pin?: string | undefined;
+}

@@ -122,6 +122,7 @@ import { harnessIconStyles } from "./harness-icon-styles.ts";
 import { Settings } from "./settings.ts";
 import { formatWebStartup } from "./startup-display.ts";
 import { DataDir } from "./store.ts";
+import { StateVectorTracker, stateVectorKeysForRealtimeEvent } from "./state-vector.ts";
 import { EventHub, RpcRegistry, StreamRegistry } from "./transport.ts";
 import type { SessionListTiming } from "./session-list-timing.ts";
 import { WebAssets, type WebAssetOptions } from "./web-assets.ts";
@@ -334,9 +335,10 @@ const accessTokens =
     : new AccessTokenStore(data, values.token === undefined ? {} : { token: values.token });
 const connections = new CredentialConnections();
 const auth = accessTokens && new AccessAuth(accessTokens, trust, connections);
-const rpc = new RpcRegistry();
+const stateVector = new StateVectorTracker();
+const rpc = new RpcRegistry(stateVector);
 const streams = new StreamRegistry();
-const events = new EventHub(homedir());
+const events = new EventHub(homedir(), stateVector);
 const displayDirectory = resolve(
   values["ch-data"] ??
     (values["ch-control-directory"]
@@ -491,7 +493,9 @@ const extensions = new WebUiExtensions(data, {
   },
   apply: async (externalPlugins, changedId) => {
     if (pluginRuntime === undefined) throw new Error("The Web plugin runtime is unavailable");
-    return pluginRuntime.update(externalPlugins, changedId);
+    const result = await pluginRuntime.update(externalPlugins, changedId);
+    stateVector.bump("extensionsRev");
+    return result;
   },
 });
 await extensions.cleanup();
@@ -580,6 +584,20 @@ const stopHarnessAccountsChanged = chHost.realtime?.subscribe((event) => {
     HARNESS_ACCOUNTS_CHANGED_METHOD,
     event.harnessId === undefined ? {} : { harnessId: event.harnessId },
   );
+});
+let stateVectorRealtimeInitialized = false;
+const stopStateVectorRealtime = chHost.realtime?.subscribe((event) => {
+  if (event.type === "hello") {
+    if (stateVectorRealtimeInitialized) stateVector.bumpAll();
+    stateVectorRealtimeInitialized = true;
+    return;
+  }
+  if (event.type === "connection") {
+    if (event.online) stateVector.bumpAll();
+    return;
+  }
+  const keys = stateVectorKeysForRealtimeEvent(event);
+  if (keys.length > 0) stateVector.bumpMany(keys);
 });
 async function resolvePeerEpoch(): Promise<string | undefined> {
   if (peerEpoch !== undefined || !chHost.realtime) return peerEpoch;
@@ -725,6 +743,7 @@ peerManager.onChange = (hostId) => {
   if (hostId !== undefined && peerManager.client(hostId)?.record.enabled !== true) {
     peerPortForwardClient.closePeer(hostId);
   }
+  stateVector.bumpMany(["catalogRev", "workspaceRev"]);
   remoteSessions.hostsChanged(hostId);
 };
 const previousPeerOnConnection = peerManager.onConnection;
@@ -735,6 +754,7 @@ peerManager.onConnection = (hostId, online) => {
 peerManager.onPeerRemoved = (hostId) => {
   workspaces.removeRemoteHostOrder(hostId);
   peerPortForwardClient.closePeer(hostId);
+  stateVector.bumpMany(["catalogRev", "workspaceRev"]);
 };
 remoteSessions.install(rpc, streams);
 const remoteWorkspaceFiles = new RemotePeerWorkspaceFiles(remoteSessions);
@@ -1552,6 +1572,8 @@ function shutdown(exitCode = 0): Promise<void> {
     try {
       stopEpoch?.();
       stopHarnessAccountsChanged?.();
+      stopStateVectorRealtime?.();
+      streams.close();
       webTelemetry.close();
       await peerDelegationBridge?.close();
       peerPortForwardClient.close();

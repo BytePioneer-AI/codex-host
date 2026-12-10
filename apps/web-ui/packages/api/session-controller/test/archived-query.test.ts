@@ -1021,3 +1021,51 @@ it("paginates unloaded descendants via loadMoreChildren, skips head-overlapping 
     await manager.dispose();
   }
 });
+
+it.each(["head refresh", "archive scope change", "reconnect"] as const)(
+  "restarts child pagination after %s and ignores the old last page",
+  async (reset) => {
+    const { manager, list } = fixture();
+    const oldLastPage = Promise.withResolvers<RemoteResult<SessionListValue>>();
+    const previousChild = SessionId("previous-child");
+    const recoveredChild = SessionId("recovered-child");
+    try {
+      await manager.refreshList();
+      list.mockResolvedValueOnce(paged([row(ordinary), row(previousChild)], "child-cursor"));
+      await manager.loadMoreChildren(ordinary);
+      list.mockReturnValueOnce(oldLastPage.promise);
+      const pending = manager.loadMoreChildren(ordinary);
+      expect(list).toHaveBeenLastCalledWith({
+        parentSessionId: ordinary,
+        cursor: "child-cursor",
+        includeArchived: false,
+        limit: 25,
+      });
+
+      const includeArchived = reset === "archive scope change";
+      if (includeArchived) await manager.setIncludeArchived(true);
+      else {
+        if (reset === "reconnect") manager.handleConnected();
+        await manager.refreshList();
+      }
+      expect(manager.getListSnapshot().parentChildrenHistory[ordinary]).toBeUndefined();
+
+      list.mockResolvedValueOnce(paged([row(ordinary), row(recoveredChild)], null));
+      await manager.loadMoreChildren(ordinary);
+      expect(list).toHaveBeenLastCalledWith({
+        parentSessionId: ordinary,
+        includeArchived,
+        limit: 25,
+      });
+      oldLastPage.resolve(paged([row(ordinary), row(deleted)], null));
+      await pending;
+      expect(ids(manager)).toEqual(expect.arrayContaining([ordinary, recoveredChild]));
+      expect(ids(manager)).not.toContain(deleted);
+      expect(ids(manager).filter((id) => id === ordinary)).toHaveLength(1);
+      expect(manager.getListSnapshot().parentChildrenHistory[ordinary]).toBe("done");
+    } finally {
+      oldLastPage.resolve(paged([], null));
+      await manager.dispose();
+    }
+  },
+);

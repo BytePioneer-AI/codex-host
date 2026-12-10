@@ -36,6 +36,14 @@ describe("extractMarkdownSearchText", () => {
     expect(extractMarkdownPlainText(citation)).toBe("/tmp/a");
   });
 
+  it("keeps settled citation markers visible inside links", () => {
+    const marker = ':codex-file-citation{path="/tmp/a" purpose="needle"}';
+    expect(extractMarkdownSearchText(`[${marker}](https://example.com) needle`, false)).toBe(
+      `${marker} needle`,
+    );
+    expect(extractMarkdownSearchText(marker, false)).toBe("/tmp/a");
+  });
+
   it.each([false, true])(
     "projects referenced footnotes in display order (streaming: %s)",
     (streaming) => {

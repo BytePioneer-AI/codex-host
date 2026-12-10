@@ -55,7 +55,7 @@ function formulaText(value: string, display: boolean): string {
   return text(renderTexToReact(value, display));
 }
 
-function inlineText(node: MarkdownNode, search?: SearchProjection): string {
+function inlineText(node: MarkdownNode, search?: SearchProjection, inLink = false): string {
   switch (node.type) {
     case "text":
     case "inlineCode":
@@ -83,11 +83,21 @@ function inlineText(node: MarkdownNode, search?: SearchProjection): string {
     // A file citation contributes the path it cites: the projection keeps the
     // referenced file name even where no opener exists.
     case "codexFileCitation":
-      return search?.streaming
+      return search !== undefined && (search.streaming || inLink || !node.path?.trim())
         ? fileCitationMarker({ path: node.path ?? "", purpose: node.purpose })
         : (node.path ?? "");
     default:
-      return node.children?.map((child) => inlineText(child, search)).join("") ?? "";
+      return (
+        node.children
+          ?.map((child) =>
+            inlineText(
+              child,
+              search,
+              inLink || node.type === "link" || node.type === "linkReference",
+            ),
+          )
+          .join("") ?? ""
+      );
   }
 }
 

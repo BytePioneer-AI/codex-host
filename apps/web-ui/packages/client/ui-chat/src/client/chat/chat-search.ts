@@ -6,6 +6,7 @@ import {
   parseAnnotatedMessage,
   parseGroupContextMessage,
   splitAnnotatedMessage,
+  splitGroupMentionSegments,
 } from "@codexhost/shared-contracts";
 import type { ChatNode } from "../contract/chat-nodes.ts";
 import type { ChatSnapshot } from "../contract/snapshot.ts";
@@ -40,30 +41,32 @@ function messageText(node: ChatNode): string {
   }
   let text = "";
   if (node.kind === "user" || node.kind === "steering") {
-    text = node.data.content
-      .flatMap((part) => {
-        if (part.type !== "text") {
-          return [];
-        }
-        const group = parseGroupContextMessage(part.text);
-        if (group) {
-          return [
-            group.messages
-              .map((entry) => {
-                const split = splitAnnotatedMessage(entry.content);
-                if (split.annotations.length > 0) {
-                  return split.body.trim();
-                }
-                const parsed = parseAnnotatedMessage(entry.content);
-                return parsed.annotations.length > 0 ? parsed.body : entry.content;
-              })
-              .join(" "),
-          ];
-        }
-        return [parseAnnotatedMessage(part.text).body];
-      })
+    const raw = node.data.content
+      .flatMap((part) => (part.type === "text" ? [part.text] : []))
       .join("");
-    text = projectUserPlainText(text, node.data.referenceLabels, node.data.skillNames);
+    const group = parseGroupContextMessage(raw);
+    if (group) {
+      text = group.messages
+        .map((entry) => {
+          const split = splitAnnotatedMessage(entry.content);
+          const parsed = parseAnnotatedMessage(entry.content);
+          const body =
+            split.annotations.length > 0
+              ? split.body.trim()
+              : parsed.annotations.length > 0
+                ? parsed.body
+                : entry.content;
+          return splitGroupMentionSegments(body)
+            .map((segment) => (segment.kind === "mention" ? `@${segment.label}` : segment.text))
+            .join("");
+        })
+        .join(" ");
+    } else {
+      const body = node.data.content
+        .flatMap((part) => (part.type === "text" ? [parseAnnotatedMessage(part.text).body] : []))
+        .join("");
+      text = projectUserPlainText(body, node.data.referenceLabels, node.data.skillNames);
+    }
   } else if (node.kind === "assistant-step") {
     text = node.data.blocks
       .flatMap((block) =>

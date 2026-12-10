@@ -92,8 +92,8 @@ export function ChatSearch({
       setSelected(matches[(index + direction + matches.length) % matches.length]!);
     }
   };
-  const controls = useRef({ show, close, move });
-  controls.current = { show, close, move };
+  const controls = useRef({ show, close });
+  controls.current = { show, close };
 
   useEffect(() => {
     if (open) {
@@ -134,10 +134,6 @@ export function ChatSearch({
         event.preventDefault();
         event.stopImmediatePropagation();
         controls.current.close();
-      } else if (open && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "g") {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        controls.current.move(event.shiftKey ? -1 : 1);
       }
     };
     window.addEventListener("keydown", onKeyDown, true);

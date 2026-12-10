@@ -8,7 +8,6 @@
   "plugins": [
     {
       "name": "codexhost",
-      "displayName": "CodexHost",
       "source": "./plugins/codexhost",
       "description": "Skills and MCP for CodexHost CLI, multi-agent delegation, and localhost Host APIs.",
       "category": "development",

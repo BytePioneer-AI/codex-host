@@ -71,3 +71,5 @@ export {
   readPluginFile,
   readPluginIcon,
 } from "./plugin-files.js";
+
+export { HarnessEnablementStore } from "./harness-enablement.js";

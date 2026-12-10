@@ -9,7 +9,10 @@ import {
   type ComposerAgentControl,
 } from "../src/renderer-composer-dom.js";
 import { NATIVE_COMPOSER_REQUEST_ATTRIBUTES } from "../src/renderer-composer-request.js";
-import { findNativeFitControlWrapper } from "../src/renderer-native-fit-wrapper.js";
+import {
+  findNativeFitControlGroup,
+  findNativeFitControlWrapper,
+} from "../src/renderer-native-fit-wrapper.js";
 import {
   FIT_WRAPPER_MODE_ATTRIBUTE,
   FIT_WRAPPER_SIZER_ATTRIBUTE,
@@ -1108,6 +1111,359 @@ describe("Composer native fit-control wrapper handling", () => {
     expect(control.usage?.root.nextElementSibling).toBe(control.modelPicker.root);
     expect(control.harnessCommands.root.parentElement).toBe(trailingActions);
     expect(control.harnessCommands.root.nextElementSibling).toBe(control.usage!.root);
+
+    disposeComposerAgentControl(control);
+  });
+
+  it.each([
+    {
+      label: "direct bare Permissions button without Model fit-wrapper",
+      wrapInDisplayContents: false,
+      withModelFit: false,
+    },
+    {
+      label: "direct bare Permissions button with Model fit-wrapper",
+      wrapInDisplayContents: false,
+      withModelFit: true,
+    },
+    {
+      label: "bare Permissions button inside display:contents wrapper without Model fit-wrapper",
+      wrapInDisplayContents: true,
+      withModelFit: false,
+    },
+  ])(
+    "escapes Desktop's leading min-w-min fit-group around a bare Permissions button ($label)",
+    ({ wrapInDisplayContents, withModelFit }) => {
+      const composer = document.createElement("div");
+      composer.setAttribute("data-codex-composer-root", "");
+
+      const footerRow = document.createElement("div");
+      footerRow.style.display = "flex";
+
+      const leadingContents = document.createElement("div");
+      leadingContents.style.display = "contents";
+      const addContext = document.createElement("button");
+      addContext.type = "button";
+      addContext.textContent = "+";
+
+      const nativePermissionButton = document.createElement("button");
+      nativePermissionButton.type = "button";
+      nativePermissionButton.setAttribute("aria-haspopup", "menu");
+      nativePermissionButton.setAttribute("data-composer-navigation-target", "permissions");
+      attachPermissionFiber(nativePermissionButton);
+
+      let permissionEntry: HTMLElement = nativePermissionButton;
+      if (wrapInDisplayContents) {
+        const actionWrapper = document.createElement("div");
+        actionWrapper.style.display = "contents";
+        actionWrapper.append(nativePermissionButton);
+        permissionEntry = actionWrapper;
+      }
+
+      const planPill = document.createElement("button");
+      planPill.type = "button";
+      planPill.textContent = "Plan";
+      const { groupOuter, groupInner } = createNativeFitGroup([permissionEntry, planPill], {
+        flexGrow: "2",
+      });
+      leadingContents.append(addContext, groupOuter);
+
+      const trailingControls = document.createElement("div");
+      trailingControls.style.display = "contents";
+
+      let modelFit: FitWrapperFixture | null = null;
+      if (withModelFit) {
+        const nativeModelButton = document.createElement("button");
+        nativeModelButton.type = "button";
+        nativeModelButton.setAttribute("aria-haspopup", "menu");
+        nativeModelButton.setAttribute("data-composer-navigation-target", "reasoning");
+        attachModelFiber(nativeModelButton);
+        modelFit = createNativeFitWrapper("GPT-5.3 Codex · High", nativeModelButton);
+        trailingControls.append(modelFit.wrapper);
+      }
+
+      const footerControls = document.createElement("div");
+      footerControls.style.display = "contents";
+      const trailingActions = document.createElement("div");
+      trailingActions.style.display = "flex";
+      const voiceButton = document.createElement("button");
+      voiceButton.type = "button";
+      voiceButton.setAttribute("aria-label", "Dictate");
+      const sendWrapper = document.createElement("div");
+      const sendButton = document.createElement("button");
+      sendButton.type = "submit";
+      sendButton.setAttribute("aria-label", "Send");
+      sendWrapper.append(sendButton);
+      trailingActions.append(voiceButton, sendWrapper);
+      footerControls.append(trailingActions);
+      trailingControls.append(footerControls);
+
+      footerRow.append(leadingContents, trailingControls);
+      composer.append(footerRow);
+      document.body.append(composer);
+
+      expect(findNativeFitControlWrapper(nativePermissionButton, composer)).toBeNull();
+      expect(findNativeFitControlGroup(nativePermissionButton, composer)).toEqual({
+        group: groupOuter,
+        groupGrows: true,
+      });
+
+      const control = mountComposerAgentControl(
+        composer,
+        `composer-bare-fit-group-${wrapInDisplayContents ? "contents" : "direct"}-${withModelFit ? "model" : "nomodel"}`,
+        sendButton,
+        ["codex", "claude-code"],
+        vi.fn(),
+        vi.fn(),
+        vi.fn(),
+        vi.fn(),
+        vi.fn(),
+        vi.fn(),
+        vi.fn(),
+      );
+
+      renderComposerAgentControl(
+        control,
+        { agent: "claude-code", phase: "ready" },
+        "ready",
+        false,
+        {},
+        { status: "ready" },
+        { status: "ready" },
+        { totalTokens: 12_000 },
+        { usedPercent: 18, periodType: "five_hour" },
+      );
+
+      // Leading controls (including Credits green ring) escape groupOuter so they
+      // cannot bloat min-w-min and trigger a horizontal composer scrollbar.
+      expect(control.credits.root.parentElement).toBe(leadingContents);
+      expect(control.permissionModePicker.root.parentElement).toBe(leadingContents);
+      expect(control.composerIndicators.root.parentElement).toBe(leadingContents);
+      expect(groupOuter.contains(control.credits.root)).toBe(false);
+      expect(groupOuter.contains(control.permissionModePicker.root)).toBe(false);
+      expect(groupOuter.contains(control.composerIndicators.root)).toBe(false);
+      expect(control.credits.root.nextElementSibling).toBe(control.permissionModePicker.root);
+      expect(control.permissionModePicker.root.nextElementSibling).toBe(
+        control.composerIndicators.root,
+      );
+      expect(control.composerIndicators.root.nextElementSibling).toBe(groupOuter);
+
+      // Native bare button is hidden while Desktop's fit-group and Plan pill remain untouched.
+      expect(nativePermissionButton.hidden).toBe(true);
+      expect(groupOuter.hidden).toBe(false);
+      expect(groupOuter.hasAttribute(FIT_WRAPPER_MODE_ATTRIBUTE)).toBe(false);
+      expect(groupInner.hidden).toBe(false);
+      expect(planPill.parentElement).toBe(groupInner);
+      expect(planPill.hidden).toBe(false);
+
+      // Shrinkable trailing controls still escape FooterActions even when Model has no fit-wrapper.
+      expect(control.picker.root.parentElement).toBe(trailingActions);
+      expect(control.picker.root.nextElementSibling).toBe(voiceButton);
+      expect(trailingActions.contains(control.modelPicker.root)).toBe(false);
+      expect(trailingActions.contains(control.usage!.root)).toBe(false);
+      expect(trailingActions.contains(control.harnessCommands.root)).toBe(false);
+      expect(control.usage!.root.nextElementSibling).toBe(control.modelPicker.root);
+      expect(control.harnessCommands.root.nextElementSibling).toBe(control.usage!.root);
+      if (modelFit) {
+        expect(control.modelPicker.root.parentElement).toBe(trailingControls);
+        expect(control.modelPicker.root.nextElementSibling).toBe(footerControls);
+      } else {
+        expect(control.modelPicker.root.parentElement).toBe(footerControls);
+        expect(control.modelPicker.root.nextElementSibling).toBe(trailingActions);
+      }
+
+      // Idle external pass must emit zero probe mutations and perform zero style flushes.
+      const styleSpy = vi.spyOn(window, "getComputedStyle");
+      const idleMutations = collectProbeMutations(composer, () => {
+        reconcileComposerNativeControls(control, true, true);
+      });
+      expect(idleMutations).toEqual([]);
+      expect(styleSpy).not.toHaveBeenCalled();
+
+      // Switching back to Codex restores the bare button while keeping Credits outside groupOuter.
+      reconcileComposerNativeControls(control, false, false);
+      expect(nativePermissionButton.hidden).toBe(false);
+      expect(control.credits.root.parentElement).toBe(leadingContents);
+      expect(groupOuter.contains(control.credits.root)).toBe(false);
+
+      styleSpy.mockClear();
+      const idleCodexMutations = collectProbeMutations(composer, () => {
+        reconcileComposerNativeControls(control, false, false);
+      });
+      expect(idleCodexMutations).toEqual([]);
+      expect(styleSpy).not.toHaveBeenCalled();
+      styleSpy.mockRestore();
+
+      disposeComposerAgentControl(control);
+    },
+  );
+
+  it("revalidates cached bare fit-group on structural mutations, flex-grow changes, and fit-wrapper upgrade", () => {
+    const composer = document.createElement("div");
+    composer.setAttribute("data-codex-composer-root", "");
+
+    const footerRow = document.createElement("div");
+    footerRow.style.display = "flex";
+
+    const leadingContents = document.createElement("div");
+    leadingContents.style.display = "contents";
+    const nativePermissionButton = document.createElement("button");
+    nativePermissionButton.type = "button";
+    nativePermissionButton.setAttribute("aria-haspopup", "menu");
+    nativePermissionButton.setAttribute("data-composer-navigation-target", "permissions");
+    attachPermissionFiber(nativePermissionButton);
+    const { groupOuter, groupInner } = createNativeFitGroup([nativePermissionButton], {
+      flexGrow: "0",
+    });
+    const extraOuterChild = document.createElement("div");
+    groupOuter.append(extraOuterChild);
+    leadingContents.append(groupOuter);
+
+    const trailingActions = document.createElement("div");
+    trailingActions.style.display = "flex";
+    const sendButton = document.createElement("button");
+    sendButton.type = "submit";
+    sendButton.setAttribute("aria-label", "Send");
+    trailingActions.append(sendButton);
+
+    footerRow.append(leadingContents, trailingActions);
+    composer.append(footerRow);
+    document.body.append(composer);
+
+    const control = mountComposerAgentControl(
+      composer,
+      "composer-bare-fit-group-revalidation",
+      sendButton,
+      ["codex", "claude-code"],
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+    );
+
+    reconcileComposerNativeControls(control, true, true);
+    expect(control.permissionModePicker.root.parentElement).toBe(groupInner);
+    expect(control.modelPicker.root.parentElement).toBe(trailingActions);
+
+    // Idle miss stays style-read-free.
+    const styleSpy = vi.spyOn(window, "getComputedStyle");
+    reconcileComposerNativeControls(control, true, true);
+    expect(styleSpy).not.toHaveBeenCalled();
+    styleSpy.mockRestore();
+
+    // 1. Removing the extra outer child turns the cached miss into a matched bare fit-group.
+    extraOuterChild.remove();
+    reconcileComposerNativeControls(control, true, true);
+    expect(control.permissionModePicker.root.parentElement).toBe(leadingContents);
+    expect(control.composerIndicators.root.nextElementSibling).toBe(groupOuter);
+    expect(control.modelPicker.root.parentElement).toBe(trailingActions);
+
+    // 2. Mutating flex-grow from 0 to 2 invalidates groupGrows and escapes Model out of trailingActions.
+    groupOuter.style.flexGrow = "2";
+    reconcileComposerNativeControls(control, true, true);
+    expect(control.modelPicker.root.parentElement).toBe(footerRow);
+    expect(control.modelPicker.root.nextElementSibling).toBe(trailingActions);
+
+    // 3. Replacing the outer div around the same inner flex container updates the anchor.
+    const replacementOuter = document.createElement("div");
+    replacementOuter.style.minWidth = "min-content";
+    replacementOuter.style.flexGrow = "2";
+    groupOuter.replaceWith(replacementOuter);
+    replacementOuter.append(groupInner);
+    reconcileComposerNativeControls(control, true, true);
+    expect(control.composerIndicators.root.nextElementSibling).toBe(replacementOuter);
+
+    // 4. Upgrading the bare button into a full <span> fit-wrapper inside groupInner seamlessly switches to fitWrapper.
+    const upgradedFit = createNativeFitWrapper("Default permissions", nativePermissionButton);
+    groupInner.append(upgradedFit.wrapper);
+    reconcileComposerNativeControls(control, true, true);
+    expect(upgradedFit.wrapper.getAttribute(FIT_WRAPPER_MODE_ATTRIBUTE)).toBe("hidden");
+    expect(control.composerIndicators.root.nextElementSibling).toBe(replacementOuter);
+
+    // 5. Downgrading from a <span> fit-wrapper back to a bare button inside the SAME groupOuter > groupInner
+    // keeps controls escaped outside replacementOuter and handles flex-grow 2 -> 0 transitions cleanly.
+    upgradedFit.wrapper.replaceWith(nativePermissionButton);
+    reconcileComposerNativeControls(control, true, true);
+    expect(control.permissionModePicker.root.parentElement).toBe(leadingContents);
+    expect(control.composerIndicators.root.nextElementSibling).toBe(replacementOuter);
+    expect(control.modelPicker.root.parentElement).toBe(footerRow);
+
+    replacementOuter.style.flexGrow = "0";
+    reconcileComposerNativeControls(control, true, true);
+    expect(control.modelPicker.root.parentElement).toBe(trailingActions);
+    expect(control.modelPicker.root.nextElementSibling).toBe(control.picker.root);
+
+    // 6. Unwrapping back to a bare button directly inside leadingContents restores cleanly with zero idle style reads.
+    replacementOuter.replaceWith(nativePermissionButton);
+    reconcileComposerNativeControls(control, true, true);
+    expect(control.permissionModePicker.root.parentElement).toBe(leadingContents);
+    expect(control.composerIndicators.root.nextElementSibling).toBe(nativePermissionButton);
+    expect(control.modelPicker.root.parentElement).toBe(trailingActions);
+
+    const finalStyleSpy = vi.spyOn(window, "getComputedStyle");
+    expect(
+      collectProbeMutations(composer, () => reconcileComposerNativeControls(control, true, true)),
+    ).toEqual([]);
+    expect(finalStyleSpy).not.toHaveBeenCalled();
+    finalStyleSpy.mockRestore();
+
+    disposeComposerAgentControl(control);
+  });
+
+  it("rejects an overlapping bare Permissions fit-group that contains trailing actions without MutationObserver churn", () => {
+    const composer = document.createElement("div");
+    composer.setAttribute("data-codex-composer-root", "");
+
+    const nativePermissionButton = document.createElement("button");
+    nativePermissionButton.type = "button";
+    nativePermissionButton.setAttribute("aria-haspopup", "menu");
+    nativePermissionButton.setAttribute("data-composer-navigation-target", "permissions");
+    attachPermissionFiber(nativePermissionButton);
+
+    const trailingActions = document.createElement("div");
+    trailingActions.style.display = "flex";
+    const sendButton = document.createElement("button");
+    sendButton.type = "submit";
+    sendButton.setAttribute("aria-label", "Send");
+    trailingActions.append(sendButton);
+
+    const { groupOuter } = createNativeFitGroup([nativePermissionButton, trailingActions], {
+      flexGrow: "2",
+    });
+    const footerRow = document.createElement("div");
+    footerRow.style.display = "flex";
+    footerRow.append(groupOuter);
+    composer.append(footerRow);
+    document.body.append(composer);
+
+    const control = mountComposerAgentControl(
+      composer,
+      "composer-bare-fit-overlap",
+      sendButton,
+      ["codex", "claude-code"],
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+    );
+
+    reconcileComposerNativeControls(control, true, true);
+    expect(control.composerIndicators.root.nextElementSibling).toBe(groupOuter);
+    expect(control.modelPicker.root.parentElement).toBe(trailingActions);
+    expect(control.modelPicker.root.nextElementSibling).toBe(control.picker.root);
+
+    const styleSpy = vi.spyOn(window, "getComputedStyle");
+    expect(
+      collectProbeMutations(composer, () => reconcileComposerNativeControls(control, true, true)),
+    ).toEqual([]);
+    expect(styleSpy).not.toHaveBeenCalled();
+    styleSpy.mockRestore();
 
     disposeComposerAgentControl(control);
   });

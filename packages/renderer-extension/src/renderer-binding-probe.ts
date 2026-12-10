@@ -184,6 +184,26 @@ import type {
   RendererConnectionSnapshot,
 } from "./settings/pages.js";
 
+export async function openLocalDesktopThread(
+  threadId: HostThreadId,
+  signal: AbortSignal,
+  openNative: (threadId: string, signal: AbortSignal) => Promise<void> = (id, abortSignal) =>
+    openCodexThread(id, abortSignal, window),
+  openFallback: (
+    threadId: HostThreadId,
+    options: { hostId: string; signal: AbortSignal },
+  ) => Promise<void> = openRendererThread,
+): Promise<void> {
+  signal.throwIfAborted();
+  try {
+    await openNative(threadId, signal);
+    return;
+  } catch (error) {
+    if (signal.aborted) throw error;
+  }
+  await openFallback(threadId, { hostId: "local", signal });
+}
+
 const EMPTY_PLUGINS: readonly HarnessPluginDescriptor[] = [];
 type HarnessAvailability = Partial<Record<ExternalRendererAgent, RendererAgentAvailability>>;
 type HarnessAvailabilityErrors = Partial<Record<ExternalRendererAgent, CodexhostError | undefined>>;
@@ -1184,7 +1204,13 @@ export function installRendererBindingProbe(
   });
   const applyPickerRoles = (control?: ComposerAgentControl): void => {
     const onSelectRole = (roleSlug: string): void => {
-      void desktopSurfaces?.startRoleThread(roleSlug).catch(() => undefined);
+      void desktopSurfaces?.startRoleThread(roleSlug).catch((error: unknown) => {
+        if (error instanceof Error && error.name === "AbortError") return;
+        console.error(
+          "codexhost Role Thread start failed",
+          error instanceof Error ? error.message : String(error),
+        );
+      });
     };
     const onManageRoles = (): void => {
       desktopSurfaces?.open("roles");
@@ -1312,7 +1338,7 @@ export function installRendererBindingProbe(
     getClient: () => modelClientForHost("local"),
     getLocale: () => settingsLifecycle.locale,
     getWorkspaceRoots: () => [...draftWorkspaces.values()],
-    openThread: (threadId, signal) => openRendererThread(threadId, { hostId: "local", signal }),
+    openThread: (threadId, signal) => openLocalDesktopThread(threadId, signal),
     onBeforeOpen: () => settingsLifecycle.close(),
     onRolesUpdated: () => {
       void refreshPickerRoles();

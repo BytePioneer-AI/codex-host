@@ -12,15 +12,17 @@ import { createPortal } from "react-dom";
 import clsx from "clsx";
 import {
   BUILTIN_ROLE_AVATAR_IDS,
+  type RoleAccentColor,
+  type SaveRoleAvatar,
+} from "@codexhost/shared-contracts/roles";
+import {
   harnessIdSchema,
   harnessThinkingOptionIdSchema,
   roleAccentColorSchema,
   roleModelToSelectionKey,
   selectionKeyToRoleModel,
   type AgentRole,
-  type RoleAccentColor,
   type SaveAgentRoleInput,
-  type SaveRoleAvatar,
 } from "@codexhost/shared-contracts";
 import type { ModelProviderGroup } from "@deepseek-ai/dsh-api-remotes/client";
 import {

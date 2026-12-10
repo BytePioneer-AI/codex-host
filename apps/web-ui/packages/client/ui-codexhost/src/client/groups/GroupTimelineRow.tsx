@@ -12,10 +12,12 @@ import clsx from "clsx";
 import {
   GROUP_MEMBER_MENTION_ALL_TARGET,
   splitGroupMentionSegments,
-  type GroupAttachment,
-  type GroupMember,
-  type GroupMessage,
-  type ResponseAnnotation,
+} from "@codexhost/shared-contracts/group-chat";
+import type {
+  GroupAttachment,
+  GroupMember,
+  GroupMessage,
+  ResponseAnnotation,
 } from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {

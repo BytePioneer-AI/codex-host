@@ -18,7 +18,6 @@ import type { ComposerBlocks } from "@deepseek-ai/dsh-client-ui-conversation/cli
 import {
   VOICE_LEVEL_BARS,
   type VoiceComposerActions,
-  type VoiceInput,
   type VoiceInputState,
 } from "./voice-input.ts";
 import {
@@ -37,6 +36,7 @@ import {
   VOICE_SHORTCUT_KEYS,
   VoiceTray,
   type CachedVoiceStatus,
+  type VoiceInputLike,
   type VoicePrimaryAction,
 } from "./voice-status-store.ts";
 import css from "./VoiceInput.module.css";
@@ -60,16 +60,16 @@ export {
 };
 
 export interface VoiceInputFace {
-  voice: VoiceInput;
+  voice: VoiceInputLike;
   blocks: ComposerBlocks;
   tray: VoiceTray;
 }
 export interface VoiceActivityFace {
-  voice: VoiceInput;
+  voice: VoiceInputLike;
   tray: VoiceTray;
 }
 export interface VoiceFace {
-  voice: VoiceInput;
+  voice: VoiceInputLike;
 }
 type Locale = PropsLocale<"codexhostImport">;
 
@@ -259,7 +259,7 @@ export function VoiceRecorder({
   layout,
   t,
 }: Locale & {
-  voice: VoiceInput;
+  voice: VoiceInputLike;
   sessionId: string;
   state: VoiceInputState;
   locked: boolean;
@@ -387,7 +387,7 @@ export function VoiceComposerTrigger({
   stacked,
   t = fallbackVoiceTranslate,
 }: {
-  readonly voice: VoiceInput;
+  readonly voice: VoiceInputLike;
   readonly targetId: string;
   readonly actions: VoiceComposerActions;
   readonly locked: boolean;
@@ -436,6 +436,8 @@ export function VoiceComposerTrigger({
             data-group-voice-trigger=""
             disabled={locked}
             onMouseDown={keepDesktopFocus}
+            onPointerEnter={() => voice.preload?.()}
+            onFocus={() => voice.preload?.()}
             onClick={() => void voice.start(targetId)}
           >
             <IconMicrophoneOutlineMedium size={16} />
@@ -453,7 +455,7 @@ export function VoiceComposerStrip({
   locked,
   t = fallbackVoiceTranslate,
 }: {
-  readonly voice: VoiceInput;
+  readonly voice: VoiceInputLike;
   readonly targetId: string;
   readonly locked: boolean;
   readonly t?: TranslateNS<"codexhostImport"> | undefined;
@@ -478,7 +480,7 @@ export function VoiceNoticePanel({
   sessionId,
   t = fallbackVoiceTranslate,
 }: {
-  readonly voice: VoiceInput;
+  readonly voice: VoiceInputLike;
   readonly sessionId: string;
   readonly t?: TranslateNS<"codexhostImport"> | undefined;
 }) {

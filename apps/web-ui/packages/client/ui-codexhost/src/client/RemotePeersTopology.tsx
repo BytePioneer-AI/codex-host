@@ -10,7 +10,10 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
-import { resolveRemotePeerColor, type RemotePeerColor } from "@codexhost/shared-contracts";
+import {
+  resolveRemotePeerColor,
+  type RemotePeerColor,
+} from "@codexhost/shared-contracts/remote-peers";
 import {
   detectFallbackHostPlatform,
   hostPlatformLabel,

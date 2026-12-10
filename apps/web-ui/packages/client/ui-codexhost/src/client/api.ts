@@ -1,6 +1,11 @@
 /** Thin client for the CodexHost server's `codexhost/*` RPC methods. */
 import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import {
+  DELEGATION_HOST_HARNESSES_METHOD,
+  DELEGATION_REMOTE_HOSTS_METHOD,
+  REMOTE_PEERS_METHODS,
+} from "@codexhost/shared-contracts/remote-peers";
+import {
   DROPPED_FOLDER_RESOLVE_METHOD,
   droppedFolderResolveParamsSchema,
   droppedFolderResolveResultSchema,
@@ -9,8 +14,6 @@ import {
   codexAccountUsageResultSchema,
   CODEX_INSTALLATION_METHOD,
   codexInstallationStateSchema,
-  DELEGATION_HOST_HARNESSES_METHOD,
-  DELEGATION_REMOTE_HOSTS_METHOD,
   GITHUB_STAR_ADD_METHOD,
   GITHUB_STAR_PROMPT_ACTION_METHOD,
   GITHUB_STAR_PROMPT_GET_METHOD,
@@ -27,7 +30,6 @@ import {
   harnessSessionImportResultSchema,
   RELEASE_ANNOUNCEMENT_ACKNOWLEDGE_METHOD,
   RELEASE_ANNOUNCEMENT_GET_METHOD,
-  REMOTE_PEERS_METHODS,
   releaseAnnouncementAcknowledgeParamsSchema,
   releaseAnnouncementGetParamsSchema,
   releaseAnnouncementGetResultSchema,

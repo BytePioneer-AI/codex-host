@@ -12,10 +12,8 @@ import { createPortal } from "react-dom";
 import type { ConnectionHandle } from "@deepseek-ai/dsh-client-connection/client";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import { useDismissOnOutsidePointer } from "@deepseek-ai/dsh-client-ui-primitives";
-import {
-  formatAccountCreditsCompactCountdown,
-  type HarnessAccountInspectResult,
-} from "@codexhost/shared-contracts";
+import { formatAccountCreditsCompactCountdown } from "@codexhost/shared-contracts/constants";
+import type { HarnessAccountInspectResult } from "@codexhost/shared-contracts";
 import { opsStripApi } from "./api.ts";
 import { publishOrbLiveQuota, subscribeLiveQuota } from "./live-quota-store.ts";
 import {

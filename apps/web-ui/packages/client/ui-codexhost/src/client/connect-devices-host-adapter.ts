@@ -6,8 +6,8 @@
  * rendering the exact same `ConnectDevicesSection` React tree.
  */
 import { createContext, createElement, useContext, type ReactNode } from "react";
+import { REMOTE_PEERS_METHODS } from "@codexhost/shared-contracts/remote-peers";
 import {
-  REMOTE_PEERS_METHODS,
   remotePeerEnableRelayResultSchema,
   remotePeerPairingReportSchema,
   remotePeerRemoveResultSchema,

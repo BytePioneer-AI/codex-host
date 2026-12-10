@@ -9,8 +9,8 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
+import { ROLE_LIKES_MAX_PER_ROLE } from "@codexhost/shared-contracts/roles";
 import {
-  ROLE_LIKES_MAX_PER_ROLE,
   roleModelToSelectionKey,
   type AgentRole,
   type LocalizedRoleText,

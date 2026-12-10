@@ -1,10 +1,10 @@
-import {
-  groupAccountCreditsWindows,
-  type AccountBalanceSnapshot,
-  type AccountCreditsSnapshot,
-  type CodexAccountSummary,
-  type CodexAccountUsageResult,
-  type HarnessAccountInspectResult,
+import { groupAccountCreditsWindows } from "@codexhost/shared-contracts/constants";
+import type {
+  AccountBalanceSnapshot,
+  AccountCreditsSnapshot,
+  CodexAccountSummary,
+  CodexAccountUsageResult,
+  HarnessAccountInspectResult,
 } from "@codexhost/shared-contracts";
 import type { QuotaOrbEdge, QuotaOrbPosition } from "./ops-preferences-store.ts";
 

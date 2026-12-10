@@ -16,12 +16,9 @@ import type {} from "@deepseek-ai/dsh-client-ui-workspace/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { WorkspaceId } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
-import {
-  GROUPS_CHANGED_EVENT,
-  HARNESS_ACCOUNTS_CHANGED_METHOD,
-  REMOTE_PEERS_CHANGED_EVENT,
-  type AgentRole,
-} from "@codexhost/shared-contracts";
+import { GROUPS_CHANGED_EVENT } from "@codexhost/shared-contracts/group-chat";
+import { REMOTE_PEERS_CHANGED_EVENT } from "@codexhost/shared-contracts/remote-peers";
+import { HARNESS_ACCOUNTS_CHANGED_METHOD, type AgentRole } from "@codexhost/shared-contracts";
 import { registerHarnessDiscovery } from "./harness-discovery.tsx";
 import { registerSkillLibrary } from "./skill-library.tsx";
 import { registerThreadReferenceDiscovery } from "./thread-reference-discovery.ts";
@@ -29,7 +26,7 @@ import { registerDroppedFolders } from "./dropped-folders.ts";
 import { registerThreadReferenceAction } from "./thread-reference-action.ts";
 import { registerSplitPaneSidebarAction } from "./split-pane-action.tsx";
 import { GIT_TAB_KIND, registerGitSidebar } from "./git/register-git-sidebar.ts";
-import { GitWorkbenchStore } from "./git/git-store.ts";
+import { LazyGitWorkbenchStore } from "./git/git-store-loader.ts";
 import {
   createSessionSummaryIslandController,
   SessionFloatingSummaryIsland,
@@ -41,7 +38,7 @@ import type { RolesPageFace } from "./roles/RolesPage.tsx";
 import { LazyRolesPage } from "./roles/LazyRolesPage.tsx";
 import { registerRoleMentionDiscovery } from "./roles/role-mention-discovery.tsx";
 import { en as rolesEn, zh as rolesZh, type RolesLocaleKey } from "./roles/locales.ts";
-import { GroupStore } from "./groups/store.ts";
+import { GroupStoreCore } from "./groups/store-core.ts";
 import { startGroupListRecovery } from "./groups/recovery.ts";
 import type { GroupChatPageFace } from "./groups/GroupChatPage.tsx";
 import { LazyGroupChatPage } from "./groups/LazyGroupChatPage.tsx";
@@ -76,10 +73,12 @@ import {
   type DesktopScreenshotFace,
 } from "./DesktopScreenshotButton.tsx";
 import { LazyDesktopScreenshotPreview } from "./LazyDesktopScreenshotPreview.tsx";
-import { groupVoiceKey, roomIdFromGroupVoiceKey, VoiceInput } from "./voice-input.ts";
+import { LazyVoiceInput } from "./voice-input-loader.ts";
 import {
+  groupVoiceKey,
   refreshCachedVoiceStatus,
   retainVoiceStatusWatchers,
+  roomIdFromGroupVoiceKey,
   VoiceTray,
 } from "./voice-status-store.ts";
 import type { VoiceActivityFace, VoiceFace, VoiceInputFace } from "./VoiceInput.tsx";
@@ -87,11 +86,14 @@ import { LazyVoiceActivity, LazyVoiceInputButton, LazyVoiceNotice } from "./Lazy
 import { ImportIcon } from "./ImportIcon.tsx";
 import { registerMediaPreview } from "./MediaPreview.tsx";
 import { chatFileMentions } from "./file-mentions.ts";
-import { DocumentDownloadAction, type DocumentDownloadActionFace } from "./DocumentDownload.tsx";
-import { DocumentOpenWith, type DocumentOpenWithFace } from "./DocumentOpenWith.tsx";
-import type { DownloadTrayFace } from "./DownloadTray.tsx";
-import { LazyDownloadTray } from "./LazyDownloadTray.tsx";
-import { WorkspaceDownloadManager } from "./workspace-downloads.ts";
+import {
+  LazyDocumentDownloadAction,
+  LazyDocumentOpenWith,
+  type LazyDocumentDownloadActionFace,
+  type LazyDocumentOpenWithFace,
+} from "./LazyDocumentActions.tsx";
+import { LazyDownloadTray, type LazyDownloadTrayFace } from "./LazyDownloadTray.tsx";
+import { LazyWorkspaceDownloadManager } from "./workspace-downloads-loader.ts";
 import { RemoteAccessAction, type RemoteAccessActionFace } from "./RemoteAccessAction.tsx";
 import { watchLocalRemoteAccessShortcut } from "./local-web-access.ts";
 import type {} from "@deepseek-ai/dsh-api-session-controller/client";
@@ -156,8 +158,7 @@ import {
 import type {} from "@deepseek-ai/dsh-client-web";
 import type { PwaInstallFace } from "./PwaInstallRow.tsx";
 import { getShellNotificationBridge, isNativeShell } from "./shell-notifications.ts";
-import { WallpaperController } from "./wallpaper.ts";
-import type { WallpaperFace } from "./WallpaperRow.tsx";
+import { LazyWallpaperController, type WallpaperHandle } from "./wallpaper-loader.ts";
 import {
   formatZoomShortcutHint,
   getShellZoomBridge,
@@ -306,7 +307,7 @@ export function apply(ctx: ClientContext): void {
   );
   const t = ctx.locale.bind(NS);
   registerMediaPreview(ctx);
-  const downloads = new WorkspaceDownloadManager();
+  const downloads = new LazyWorkspaceDownloadManager();
   ctx.effect(() => () => downloads.dispose(), "ui-codexhost: workspace downloads");
   ctx.slots.inject("shell.overlay", () =>
     ctx.slots.register(
@@ -314,7 +315,7 @@ export function apply(ctx: ClientContext): void {
         name: "shell.overlay",
         id: "codexhost.download-tray",
         locale: NS,
-        inject: (): DownloadTrayFace => ({ downloads }),
+        inject: (): LazyDownloadTrayFace => ({ downloads }),
       },
       LazyDownloadTray,
     ),
@@ -325,7 +326,7 @@ export function apply(ctx: ClientContext): void {
         name: "sidebar.right.tab.document.actions",
         id: "codexhost-open-with",
         locale: NS,
-        inject: (): DocumentOpenWithFace => ({
+        inject: (): LazyDocumentOpenWithFace => ({
           downloads,
           listApplications: (path, signal) =>
             ctx.remote.session.workspacePathApplications({ path }, signal),
@@ -336,7 +337,7 @@ export function apply(ctx: ClientContext): void {
             }),
         }),
       },
-      DocumentOpenWith,
+      LazyDocumentOpenWith,
     ),
   );
   ctx.slots.inject("sidebar.right.tab.document.unpreviewable", () =>
@@ -345,9 +346,9 @@ export function apply(ctx: ClientContext): void {
         name: "sidebar.right.tab.document.unpreviewable",
         id: "codexhost-download-action",
         locale: NS,
-        inject: (): DocumentDownloadActionFace => ({ downloads }),
+        inject: (): LazyDocumentDownloadActionFace => ({ downloads }),
       },
-      DocumentDownloadAction,
+      LazyDocumentDownloadAction,
     ),
   );
   const installation = ctx.get("pwaInstall");
@@ -365,7 +366,7 @@ export function apply(ctx: ClientContext): void {
       ),
     );
   }
-  const wallpaper = new WallpaperController();
+  const wallpaper = new LazyWallpaperController();
   ctx.effect(() => () => wallpaper.dispose(), "ui-codexhost: wallpaper");
   ctx.slots.inject("settings.general.item", () =>
     ctx.slots.register(
@@ -374,7 +375,7 @@ export function apply(ctx: ClientContext): void {
         id: "codexhost.wallpaper",
         order: 10.5,
         locale: NS,
-        inject: (): WallpaperFace => ({ wallpaper }),
+        inject: (): { readonly wallpaper: WallpaperHandle } => ({ wallpaper }),
       },
       LazyWallpaperRow,
     ),
@@ -420,8 +421,8 @@ export function apply(ctx: ClientContext): void {
   ctx.provide("chatFileMentions", chatFileMentions);
   ctx.provide("queueMessageEditing", queueMessageEditApi);
   ctx.provide("chatTurnDiffs", turnDiffsApi);
-  let activeGroupStore: GroupStore | undefined;
-  const voice = new VoiceInput(voiceApi.transcribe, {
+  let activeGroupStore: GroupStoreCore | undefined;
+  const voice = new LazyVoiceInput(voiceApi.transcribe, {
     retainSession: (sessionId) => {
       if (roomIdFromGroupVoiceKey(sessionId) !== undefined) return undefined;
       const id = sessionId as SessionId;
@@ -564,7 +565,7 @@ export function apply(ctx: ClientContext): void {
       }
     },
   });
-  const gitStore = new GitWorkbenchStore();
+  const gitStore = new LazyGitWorkbenchStore();
   ctx.effect(() => () => gitStore.dispose(), "ui-codexhost: git workbench store");
   ctx.inject(["conversation", "uiSession"], registerThreadReferenceAction);
   ctx.inject(["conversation", "uiSession", "layout"], registerSplitPaneSidebarAction);
@@ -770,7 +771,7 @@ export function apply(ctx: ClientContext): void {
   });
   ctx.inject(["uiSession", "modelDirectories"], (scope) => {
     const { roles, harnessCatalog } = scope.modelDirectories;
-    const groupStore = new GroupStore({
+    const groupStore = new GroupStoreCore({
       selectGroupPanel: () => {
         scope.layout.selectPanel(GROUP_CHAT_PANEL_ID);
       },

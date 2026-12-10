@@ -17,6 +17,9 @@ import {
   USAGE_STATISTICS_METHOD,
   SKILLS_LIST_METHOD,
   THREAD_HANDOFF_METHOD,
+  THREAD_QUESTIONS_PENDING_METHOD,
+  threadQuestionsPendingResultSchema,
+  type ThreadQuestionsUpdatedParams,
 } from "@codexhost/shared-contracts";
 import {
   storedSectionPlacementV1Schema,
@@ -409,6 +412,28 @@ export class SharedThreadBridge {
     return entries;
   }
 
+  async pendingSharedQuestions(): Promise<readonly ThreadQuestionsUpdatedParams[]> {
+    let peer: SharedThreadPeer | null;
+    try {
+      peer = await this.#connect();
+    } catch (error) {
+      this.options.diagnose(error);
+      return [];
+    }
+    if (!peer) return [];
+    try {
+      const reply = await peer.request(THREAD_QUESTIONS_PENDING_METHOD, {});
+      if (reply.error !== undefined) return [];
+      const parsed = threadQuestionsPendingResultSchema.safeParse(reply.result);
+      if (!parsed.success) return [];
+      for (const entry of parsed.data.threads) this.#known.add(entry.threadId);
+      return parsed.data.threads;
+    } catch (error) {
+      this.options.diagnose(error);
+      return [];
+    }
+  }
+
   handlesControl(method: string): boolean {
     return (
       this.options.delegateCreates &&
@@ -419,6 +444,7 @@ export class SharedThreadBridge {
         USAGE_STATISTICS_METHOD,
         SKILLS_LIST_METHOD,
         THREAD_HANDOFF_METHOD,
+        THREAD_QUESTIONS_PENDING_METHOD,
       ].some((value) => value === method)
     );
   }

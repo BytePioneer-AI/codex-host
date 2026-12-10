@@ -897,6 +897,7 @@ export function externalThreadValue(input: {
   turns: JsonObject[];
   sessionId: string;
   running?: boolean;
+  activeFlags?: readonly ("waitingOnApproval" | "waitingOnUserInput")[];
   loaded?: boolean;
   placement?: StoredSectionPlacementV1;
 }): JsonObject {
@@ -938,7 +939,7 @@ export function externalThreadValue(input: {
       input.loaded === false
         ? { type: "notLoaded" }
         : input.running
-          ? { type: "active", activeFlags: [] }
+          ? { type: "active", activeFlags: input.activeFlags ? [...input.activeFlags] : [] }
           : { type: "idle" },
     turns: input.turns,
     preview: previewText,

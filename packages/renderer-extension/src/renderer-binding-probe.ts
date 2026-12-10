@@ -4,6 +4,7 @@ import {
 } from "./renderer-harness-preferences.js";
 import { createRemoteConnectionsControl } from "./remote-connections-control.js";
 import { installRendererQuestions } from "./renderer-questions.js";
+import { installRendererQuestionAlerts } from "./renderer-question-alerts.js";
 import {
   readNativeManagerThreadRunning,
   readRendererThreadRunning,
@@ -1435,6 +1436,7 @@ export function installRendererBindingProbe(
   };
 
   let questions: ReturnType<typeof installRendererQuestions> | null = null;
+  let questionAlerts: ReturnType<typeof installRendererQuestionAlerts> | null = null;
   const notifySubmission = (composer: Element, trigger: SubmissionTrigger): void => {
     const mounted = mountedByComposer.get(composer);
     if (mounted) pendingDefaultPreferences.set(controller.get(mounted.composer).composerId, false);
@@ -4452,6 +4454,7 @@ export function installRendererBindingProbe(
       }
     }
     sidebarAgentIcons.refresh();
+    questionAlerts?.refresh();
     reconcileHarnessAvailabilityHost();
     void loadCodexAccounts();
     void refreshHarnessAvailability();
@@ -4480,6 +4483,7 @@ export function installRendererBindingProbe(
       reconcileHarnessAvailabilityHost();
       void loadCodexAccounts();
       sidebarAgentIcons.refresh();
+      questionAlerts?.refresh();
       void refreshHarnessAvailabilityForHost("local");
       void refreshHarnessAvailability();
     }
@@ -4680,7 +4684,7 @@ export function installRendererBindingProbe(
       (mounted) => isMountedComposer(mounted.composer) && mounted.control.root.isConnected,
     );
 
-  questions = installRendererQuestions(window, () => {
+  const readVisibleExternalComposer = () => {
     const visible = connectedComposers().filter(
       (mounted) =>
         controller.get(mounted.composer).agent !== "codex" &&
@@ -4693,20 +4697,41 @@ export function installRendererBindingProbe(
       ? threadIdFromComposerModelTarget(findComposerModelTarget(mounted.composer))
       : null;
     const hostId = mounted?.hostId;
-    const route = hostId ? window.__codexhostHostRoutingV1?.forHost(hostId) : null;
-    return mounted && threadId && hostId && route
+    return mounted && threadId && hostId ? { mounted, hostId, threadId } : null;
+  };
+
+  questions = installRendererQuestions(window, () => {
+    const visible = readVisibleExternalComposer();
+    const route = visible ? window.__codexhostHostRoutingV1?.forHost(visible.hostId) : null;
+    return visible && route
       ? {
-          hostId,
-          threadId,
-          composer: mounted.composer,
+          hostId: visible.hostId,
+          threadId: visible.threadId,
+          composer: visible.mounted.composer,
           route: route.manager,
-          ...(controller.isSubmissionPending(mounted.composer) ||
-          readNativeManagerThreadRunning(route.manager, threadId) === true
+          ...(controller.isSubmissionPending(visible.mounted.composer) ||
+          readNativeManagerThreadRunning(route.manager, visible.threadId) === true
             ? { active: true }
             : {}),
-          isThreadRunning: () => readRendererThreadRunning(window, route.manager, hostId, threadId),
+          isThreadRunning: () =>
+            readRendererThreadRunning(window, route.manager, visible.hostId, visible.threadId),
         }
       : null;
+  });
+
+  questionAlerts = installRendererQuestionAlerts({
+    ownerWindow: window,
+    readRouting: () => window.__codexhostHostRoutingV1,
+    readActiveThread: () => {
+      const visible = readVisibleExternalComposer();
+      return visible ? { hostId: visible.hostId, threadId: visible.threadId } : null;
+    },
+    onThreadQuestionsUpdated: (hostId, threadId) => {
+      const visible = readVisibleExternalComposer();
+      if (visible?.hostId === hostId && visible.threadId === threadId) {
+        questions?.notifyActivity?.();
+      }
+    },
   });
 
   const treeRelay = createDesktopTreeRelay(
@@ -4877,6 +4902,7 @@ export function installRendererBindingProbe(
       nativeDraftWorkspaces.clear();
       activeAvailabilityHostId = "local";
       sidebarAgentIcons.refresh();
+      questionAlerts?.refresh();
       void refreshHarnessAvailabilityForHost("local");
       reconcileHarnessAvailabilityHost();
       void loadCodexAccounts();
@@ -4917,6 +4943,7 @@ export function installRendererBindingProbe(
       customRoleAvatarInFlight.clear();
       window.removeEventListener(HARNESS_PREFERENCES_UPDATED_EVENT, onPreferencesChanged);
       questions?.dispose();
+      questionAlerts?.dispose();
       usageNotificationDispose();
       adapterDispose?.();
       adapterDispose = null;

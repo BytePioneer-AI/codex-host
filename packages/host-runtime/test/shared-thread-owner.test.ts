@@ -5,7 +5,12 @@ import {
   parseJsonFrame,
   readLfFrames,
 } from "@codexhost/protocol-core";
-import { THREAD_TREE_SNAPSHOT_METHOD, THREAD_TREE_WATCH_METHOD } from "@codexhost/shared-contracts";
+import {
+  THREAD_QUESTIONS_PENDING_METHOD,
+  THREAD_QUESTIONS_UPDATED_METHOD,
+  THREAD_TREE_SNAPSHOT_METHOD,
+  THREAD_TREE_WATCH_METHOD,
+} from "@codexhost/shared-contracts";
 import { describe, expect, it, vi } from "vitest";
 import { SharedThreadBridge } from "../src/shared-thread-bridge.js";
 import { SharedThreadOwner } from "../src/shared-thread-owner.js";
@@ -183,5 +188,90 @@ describe("shared Thread owner lifetime", () => {
       { encoding: "utf8", timeout: 10_000 },
     );
     expect(JSON.parse(output)).toEqual({ retained: 0 });
+  });
+
+  it("routes pending question hydration through delegating and non-delegating shared bridges and fans out updates", async () => {
+    const { owner, dispose } = fixture();
+    const delegated = new SharedThreadBridge({
+      connect: async () => owner.connect(),
+      delegateCreates: true,
+      diagnose: (error) => {
+        throw error;
+      },
+    });
+    const direct = new SharedThreadBridge({
+      connect: async () => owner.connect(),
+      delegateCreates: false,
+      diagnose: (error) => {
+        throw error;
+      },
+    });
+    const peerSnapshot = {
+      threads: [
+        {
+          threadId: "thread-peer",
+          threadTitle: "Peer Thread",
+          questions: [{ interactionId: "q-1", turnId: "turn-1", questionCount: 2 }],
+        },
+      ],
+    };
+    let replyUnsupported = false;
+    const serve = async () => {
+      for await (const frame of readLfFrames(owner.input)) {
+        const request = jsonRpcRequestSchema.parse(parseJsonFrame(frame));
+        if (request.method === THREAD_QUESTIONS_PENDING_METHOD) {
+          owner.output.write(
+            encodeJsonFrame(
+              replyUnsupported
+                ? { id: request.id, error: { code: -32601, message: "Method not found" } }
+                : { id: request.id, result: peerSnapshot },
+            ),
+          );
+        }
+      }
+    };
+    const serving = serve();
+    const viewer = owner.connect();
+    const received = vi.fn();
+    viewer.subscribe(received);
+    try {
+      expect(delegated.handlesControl(THREAD_QUESTIONS_PENDING_METHOD)).toBe(true);
+      expect(direct.handlesControl(THREAD_QUESTIONS_PENDING_METHOD)).toBe(false);
+
+      // Delegating bridge routes pending requests directly to the SharedThreadOwner.
+      const routed = await delegated.route({
+        id: 42,
+        method: THREAD_QUESTIONS_PENDING_METHOD,
+        params: {},
+      });
+      expect(routed).toEqual({ id: 42, result: peerSnapshot });
+
+      // Non-delegating bridge leaves route() to local handling and exposes pendingSharedQuestions() for merging.
+      expect(
+        await direct.route({
+          id: 43,
+          method: THREAD_QUESTIONS_PENDING_METHOD,
+          params: {},
+        }),
+      ).toBeNull();
+      expect(await direct.pendingSharedQuestions()).toEqual(peerSnapshot.threads);
+
+      // Older peers returning -32601 degrade cleanly to empty list.
+      replyUnsupported = true;
+      expect(await direct.pendingSharedQuestions()).toEqual([]);
+
+      const notification = {
+        method: THREAD_QUESTIONS_UPDATED_METHOD,
+        params: peerSnapshot.threads[0],
+      };
+      owner.output.write(`${JSON.stringify(notification)}\n`);
+      await vi.waitFor(() => expect(received).toHaveBeenCalledWith(notification));
+    } finally {
+      viewer.close();
+      delegated.close();
+      direct.close();
+      dispose();
+      await serving;
+    }
   });
 });

@@ -113,4 +113,5 @@ node tools/repo-loop-preflight.mjs --mark-issue <number> --updated-at <iso> \
   - **🟡 黄灯 / 🔴 红灯项**：按编号列出，每条 2–3 句白话写清「是什么事、当前进展、**我的推荐建议与理由**」，让用户可以直接回一句“全按建议”或“1 关、2 改 xx”完成批量拍板；**涉及 UI/交互改动时，统一把 PR 原图或隔离实测截图下载/保存到本会话 `scratch/` 目录并用本地绝对路径贴图给用户看**（不直接贴原始 GitHub 图片外链）。
 - **发版累计提醒**：若预检输出 `releaseReminder.shouldRemind` 为 `true`（默认距上一个正式版 tag 攒满 6 个用户可见改动，可通过 `--release-threshold` 调整），在简报末尾加 1 句提醒（如“📦 距 `v0.29.2` 已攒 N 个改动，需要现在发新版吗？”）；**绝不自动发版**，等用户明确说“发”再走 `codexhost-release`。
 - **累计待拍板总览**：若 `summary.pendingUserPrCount` 或 `summary.pendingUserIssueCount` 大于 0，在简报末尾加 1 句汇总提示（如“📋 当前累计待拍板：N 个 PR、M 个 Issue”）；用户随时要求集中批复时，可直接执行 `node tools/repo-loop-preflight.mjs --pending` 一键拉取当前仍开放的全部待拍板清单。
+- **沉淀共性坑到 [LESSONS.md](../../../LESSONS.md)**：巡检或审查中遇到跨文件、单测易漏且高复现的共性坑时，先记入本地 `.codexhost/loop/LESSONS_CANDIDATES.md`；攒够 3–5 条或发版前汇总给用户把关，经确认后提极简 `docs:` PR 补入 [LESSONS.md](../../../LESSONS.md)，并顺手清理已被 lint/CI 自动化覆盖的旧条目。
 - 清理本轮创建的临时 `git worktree`，等待用户批复或下一轮唤醒。

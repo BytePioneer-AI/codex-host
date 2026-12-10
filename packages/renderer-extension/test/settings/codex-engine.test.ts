@@ -16,6 +16,10 @@ import {
   type RendererConnectionSnapshot,
 } from "../../src/settings/connections-page.js";
 import { RendererSettingsPageScope } from "../../src/settings/core.js";
+import {
+  createRendererSettingsIcon,
+  isRendererSettingsIconName,
+} from "../../src/settings/icons.js";
 import { rendererSettingsMessages } from "../../src/settings/localization.js";
 
 function mountConnectionsPage(
@@ -188,6 +192,19 @@ describe("Settings → Agents pinned Codex engine row and inspector", () => {
       expect(rows[0]?.draggable).toBe(false);
       expect(rows[0]?.querySelector(".settings-connection-row__handle")).toBeNull();
       expect(rows[0]?.querySelector(".settings-connection-row__group-toggle")).toBeNull();
+      expect(isRendererSettingsIconName("pin")).toBe(true);
+      expect(isRendererSettingsIconName("pin-filled")).toBe(true);
+      expect(createRendererSettingsIcon("pin", 15).querySelectorAll("path").length).toBeGreaterThan(
+        0,
+      );
+      expect(
+        createRendererSettingsIcon("pin-filled", 15).querySelector('path[fill="currentColor"]'),
+      ).not.toBeNull();
+      expect(
+        rows[2]?.querySelector(
+          '.settings-connection-row__group-toggle[aria-pressed="true"] svg[data-settings-icon="pin-filled"]',
+        ),
+      ).not.toBeNull();
 
       // Wait for version check to enable Update all (1) for npm Codex CLI.
       await vi.waitFor(() => {

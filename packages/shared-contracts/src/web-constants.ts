@@ -57,6 +57,7 @@ export const NATIVE_CODEX_GOAL_MAX_OBJECTIVE_CHARS = 4_000;
 export const THREAD_SECTION_CAPABILITY = "threadSectionsV1";
 export const GROUP_ROOMS_CAPABILITY = "groupRoomsV1";
 export const AGENT_ROLES_CAPABILITY = "agentRolesV1";
+export const LIVE_DELTA_CAPABILITY = "liveDeltaV1";
 
 export const DROPPED_FOLDER_RESOLVE_METHOD = "codexhost/droppedFolders/resolve";
 export const CODEX_INSTALLATION_METHOD = "codexhost/codex/installation";

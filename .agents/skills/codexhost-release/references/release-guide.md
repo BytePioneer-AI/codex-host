@@ -37,13 +37,18 @@ git pull --ff-only
 npm run release:prepare -- <version>
 ```
 
-该命令同步以下四个文件：
+该命令同步以下版本文件，并在 `updated=` 中列出实际有变动的路径：
 
 ```text
 package.json
 package-lock.json
 Cargo.toml
 Cargo.lock
+apps/desktop-shell/src-tauri/Cargo.toml
+apps/desktop-shell/src-tauri/Cargo.lock
+apps/desktop-shell/src-tauri/tauri.conf.json
+plugins/codexhost/.claude-plugin/plugin.json
+plugins/codexhost/.codex-plugin/plugin.json
 ```
 
 3. 检查版本文件 diff（默认走远端 CI 门禁时不在本地跑全套 `npm run check`；仅在用户明确选择 `skip_ci=true` 跳过远端 CI 时才在本地执行 `npm run check` 兜底）：
@@ -54,10 +59,11 @@ git diff
 
 若因 `skip_ci=true` 执行本地 `npm run check` 时被已有的、与本次版本无关的问题阻断，必须报告问题，不要顺手修改无关文件。
 
-4. 提交并推送版本变更：
+4. 核对暂存区，仅提交本次版本变更（以下为完整仓库的暂存示例）：
 
 ```powershell
-git add package.json package-lock.json Cargo.toml Cargo.lock
+git add -- package.json package-lock.json Cargo.toml Cargo.lock apps/desktop-shell/src-tauri/Cargo.toml apps/desktop-shell/src-tauri/Cargo.lock apps/desktop-shell/src-tauri/tauri.conf.json plugins/codexhost/.claude-plugin/plugin.json plugins/codexhost/.codex-plugin/plugin.json
+git diff --cached --name-only
 git commit -m "chore: prepare v<version>"
 git push origin main
 ```

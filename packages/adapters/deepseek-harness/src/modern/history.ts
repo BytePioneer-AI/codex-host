@@ -1465,24 +1465,7 @@ function validateTurnReason(value: unknown): void {
       return;
     case "error":
       exactKeys(value, ["kind", "error"]);
-      if (!isRecord(value.error)) fail("Modern history Turn error is malformed");
-      requiredOptionalKeys(
-        value.error,
-        ["message", "code"],
-        ["status", "providerRetryAfterMs", "requestId"],
-      );
-      if (typeof value.error.message !== "string" || typeof value.error.code !== "string") {
-        fail("Modern history Turn error is malformed");
-      }
-      if (value.error.status !== undefined) {
-        nonNegativeInteger(value.error.status, "Turn error status");
-      }
-      if (value.error.providerRetryAfterMs !== undefined) {
-        nonNegativeInteger(value.error.providerRetryAfterMs, "Turn error providerRetryAfterMs");
-      }
-      if (value.error.requestId !== undefined) {
-        requiredString(value.error.requestId, "Turn error requestId");
-      }
+      validateLlmFailure(value.error, "Turn error");
       return;
     default:
       fail("Modern history contains an unknown required Turn outcome");

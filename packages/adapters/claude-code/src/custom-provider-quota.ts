@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -26,6 +27,29 @@ export interface ClaudeCustomProviderConfig {
   readonly baseUrl: string;
   readonly apiKey: string;
   readonly hostLabel: string;
+}
+
+export type ClaudeCustomProviderAccountsProbeResult =
+  | { readonly status: "unconfigured"; readonly accounts: readonly [] }
+  | {
+      readonly status: "ready";
+      readonly accounts: readonly HarnessAccountSnapshot[];
+      readonly providerIdentity?: string;
+    }
+  | {
+      readonly status: "empty";
+      readonly accounts: readonly [];
+      readonly providerIdentity?: string;
+    }
+  | {
+      readonly status: "transientError";
+      readonly accounts: readonly [];
+      readonly providerIdentity?: string;
+    };
+
+function customProviderIdentity(config: ClaudeCustomProviderConfig): string {
+  const origin = customProviderEndpoint(config.baseUrl, "/") ?? config.baseUrl;
+  return createHash("sha256").update(`${origin}\0${config.apiKey}`).digest("hex");
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -319,12 +343,16 @@ export function projectCustomProviderKeyQuota(
   return parsed.success ? parsed.data : null;
 }
 
+type FetchJsonResult =
+  | { readonly ok: true; readonly payload: unknown }
+  | { readonly ok: false; readonly transient: boolean };
+
 async function fetchJson(
   url: string,
   apiKey: string,
   fetchImpl: typeof fetch,
   signal: AbortSignal,
-): Promise<unknown | null> {
+): Promise<FetchJsonResult> {
   const response = await fetchImpl(url, {
     headers: {
       Authorization: `Bearer ${apiKey}`,
@@ -335,9 +363,16 @@ async function fetchJson(
   });
   if (!response.ok) {
     void response.body?.cancel().catch(() => undefined);
-    return null;
+    const transient = response.status === 408 || response.status === 429 || response.status >= 500;
+    return { ok: false, transient };
   }
-  return await response.json();
+  try {
+    return { ok: true, payload: await response.json() };
+  } catch (error) {
+    // Only JSON parse errors (e.g. HTML or non-JSON 200 bodies on unsupported
+    // proxies) are non-transient; dropped streams / socket resets throw non-SyntaxError.
+    return { ok: false, transient: signal.aborted || !(error instanceof SyntaxError) };
+  }
 }
 
 async function withTimeout<T>(
@@ -373,6 +408,91 @@ async function withTimeout<T>(
 }
 
 /**
+ * Probe read-only account quota from a configured non-official Claude
+ * Provider's own origin while distinguishing unconfigured providers, confirmed
+ * empty responses, and transient failures (timeouts, network errors, 408/429/5xx).
+ * Never sends credentials to official Anthropic endpoints or across redirects.
+ */
+export async function probeClaudeCustomProviderAccounts(
+  input: {
+    environment?: NodeJS.ProcessEnv;
+    signal?: AbortSignal;
+    fetch?: typeof fetch;
+    readConfig?: (signal?: AbortSignal) => Promise<ClaudeCustomProviderConfig | null>;
+  } = {},
+): Promise<ClaudeCustomProviderAccountsProbeResult> {
+  const callerSignal = input.signal;
+  if (callerSignal?.aborted) return { status: "transientError", accounts: [] };
+  const deadline = Date.now() + REQUEST_TIMEOUT_MS;
+  const remainingMs = () => Math.max(0, deadline - Date.now());
+  const environment = input.environment ?? process.env;
+  let config: ClaudeCustomProviderConfig | null;
+  try {
+    config = await withTimeout(callerSignal, remainingMs(), (signal) =>
+      input.readConfig
+        ? input.readConfig(signal)
+        : readClaudeCustomProviderConfig(environment, signal),
+    );
+  } catch {
+    return { status: "transientError", accounts: [] };
+  }
+  if (callerSignal?.aborted) return { status: "transientError", accounts: [] };
+  if (!config) return { status: "unconfigured", accounts: [] };
+
+  const providerIdentity = customProviderIdentity(config);
+  const fetchImpl = input.fetch ?? fetch;
+  let transientFailure = false;
+
+  const seatsUrl = customProviderEndpoint(config.baseUrl, SEAT_QUOTA_PATH);
+  const seatsBudget = Math.min(SEAT_QUOTA_TIMEOUT_MS, remainingMs());
+  if (seatsUrl) {
+    if (seatsBudget <= 0) {
+      transientFailure = true;
+    } else {
+      const seatsResult = await withTimeout(callerSignal, seatsBudget, (signal) =>
+        fetchJson(seatsUrl, config.apiKey, fetchImpl, signal),
+      ).catch((): FetchJsonResult => ({ ok: false, transient: true }));
+      if (callerSignal?.aborted) {
+        return { status: "transientError", accounts: [], providerIdentity };
+      }
+      if (seatsResult.ok) {
+        const seats = projectCustomProviderSeatQuota(seatsResult.payload, config.hostLabel);
+        if (seats.length > 0) return { status: "ready", accounts: seats, providerIdentity };
+      } else if (seatsResult.transient) {
+        transientFailure = true;
+      }
+    }
+  }
+
+  const quotaUrl = customProviderEndpoint(config.baseUrl, KEY_QUOTA_PATH);
+  const quotaBudget = remainingMs();
+  if (quotaUrl && !callerSignal?.aborted) {
+    if (quotaBudget <= 0) {
+      transientFailure = true;
+    } else {
+      const quotaResult = await withTimeout(callerSignal, quotaBudget, (signal) =>
+        fetchJson(quotaUrl, config.apiKey, fetchImpl, signal),
+      ).catch((): FetchJsonResult => ({ ok: false, transient: true }));
+      if (callerSignal?.aborted) {
+        return { status: "transientError", accounts: [], providerIdentity };
+      }
+      if (quotaResult.ok) {
+        const account = projectCustomProviderKeyQuota(quotaResult.payload, config.hostLabel);
+        if (account) return { status: "ready", accounts: [account], providerIdentity };
+      } else if (quotaResult.transient) {
+        transientFailure = true;
+      }
+    }
+  }
+
+  return {
+    status: transientFailure ? "transientError" : "empty",
+    accounts: [],
+    providerIdentity,
+  };
+}
+
+/**
  * Fetch read-only account quota from a configured non-official Claude Provider's
  * own origin. Never sends credentials to official Anthropic endpoints or across
  * HTTP redirects. Every failure yields an empty list.
@@ -385,41 +505,6 @@ export async function fetchClaudeCustomProviderAccounts(
     readConfig?: (signal?: AbortSignal) => Promise<ClaudeCustomProviderConfig | null>;
   } = {},
 ): Promise<HarnessAccountSnapshot[]> {
-  try {
-    const callerSignal = input.signal;
-    callerSignal?.throwIfAborted();
-    const deadline = Date.now() + REQUEST_TIMEOUT_MS;
-    const remainingMs = () => Math.max(0, deadline - Date.now());
-    const environment = input.environment ?? process.env;
-    const config = await withTimeout(callerSignal, remainingMs(), (signal) =>
-      input.readConfig
-        ? input.readConfig(signal)
-        : readClaudeCustomProviderConfig(environment, signal),
-    );
-    if (!config || callerSignal?.aborted) return [];
-
-    const fetchImpl = input.fetch ?? fetch;
-    const seatsUrl = customProviderEndpoint(config.baseUrl, SEAT_QUOTA_PATH);
-    const seatsBudget = Math.min(SEAT_QUOTA_TIMEOUT_MS, remainingMs());
-    if (seatsUrl && seatsBudget > 0) {
-      const seatsPayload = await withTimeout(callerSignal, seatsBudget, (signal) =>
-        fetchJson(seatsUrl, config.apiKey, fetchImpl, signal),
-      ).catch(() => null);
-      if (callerSignal?.aborted) return [];
-      const seats = projectCustomProviderSeatQuota(seatsPayload, config.hostLabel);
-      if (seats.length > 0) return seats;
-    }
-
-    const quotaUrl = customProviderEndpoint(config.baseUrl, KEY_QUOTA_PATH);
-    const quotaBudget = remainingMs();
-    if (!quotaUrl || quotaBudget <= 0 || callerSignal?.aborted) return [];
-    const quotaPayload = await withTimeout(callerSignal, quotaBudget, (signal) =>
-      fetchJson(quotaUrl, config.apiKey, fetchImpl, signal),
-    ).catch(() => null);
-    if (callerSignal?.aborted) return [];
-    const account = projectCustomProviderKeyQuota(quotaPayload, config.hostLabel);
-    return account ? [account] : [];
-  } catch {
-    return [];
-  }
+  const result = await probeClaudeCustomProviderAccounts(input);
+  return [...result.accounts];
 }

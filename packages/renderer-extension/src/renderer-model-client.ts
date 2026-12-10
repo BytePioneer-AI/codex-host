@@ -90,6 +90,13 @@ import {
   HARNESS_DISPLAY_CHANGED_METHOD,
   HARNESS_INSPECTION_CHANGED_METHOD,
   harnessInspectionChangedParamsSchema,
+  HARNESS_ENABLEMENT_GET_METHOD,
+  HARNESS_ENABLEMENT_SET_METHOD,
+  harnessEnablementGetResultSchema,
+  harnessEnablementSetParamsSchema,
+  harnessEnablementSetResultSchema,
+  type HarnessEnablementGetResult,
+  type HarnessEnablementSetResult,
   HARNESS_DISPLAY_CAPABILITIES_METHOD,
   harnessDisplayCapabilitiesSchema,
   HARNESS_DISPLAY_SET_METHOD,
@@ -360,7 +367,14 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   getHarnessDisplayCapabilities?(): Promise<{ events: boolean }>;
   subscribeHarnessDisplaySettings?(listener: () => void): () => void;
   /** Background availability revalidation changed this Harness's cached inspection. */
-  subscribeHarnessInspectionChanged?(listener: (harnessId: string) => void): () => void;
+  subscribeHarnessInspectionChanged?(
+    listener: (harnessId: string, directoryChanged?: boolean) => void,
+  ): () => void;
+  getHarnessEnablement?(): Promise<HarnessEnablementGetResult | undefined>;
+  setHarnessEnablement?(input: {
+    harnessId: string;
+    enabled: boolean;
+  }): Promise<HarnessEnablementSetResult | undefined>;
   getHarnessDisplaySettings?(): Promise<HarnessDisplaySettings>;
   setHarnessDisplaySettings?(input: HarnessDisplaySet): Promise<HarnessDisplaySettings>;
   getHarnessLaunchSettings?(input: HarnessLaunchSettingsGet): Promise<HarnessLaunchSettings>;
@@ -826,14 +840,42 @@ export function createRendererModelClient(
         ) ?? (() => {})
       );
     },
-    subscribeHarnessInspectionChanged(listener: (harnessId: string) => void) {
+    async getHarnessEnablement() {
+      try {
+        return harnessEnablementGetResultSchema.parse(
+          await manager.sendRequest(HARNESS_ENABLEMENT_GET_METHOD, {}),
+        );
+      } catch (error) {
+        if (!(error instanceof RendererMethodUnavailableError)) throw error;
+        return undefined;
+      }
+    },
+    async setHarnessEnablement(input: { harnessId: string; enabled: boolean }) {
+      try {
+        return harnessEnablementSetResultSchema.parse(
+          await manager.sendRequest(
+            HARNESS_ENABLEMENT_SET_METHOD,
+            harnessEnablementSetParamsSchema.parse(input),
+          ),
+        );
+      } catch (error) {
+        if (!(error instanceof RendererMethodUnavailableError)) throw error;
+        return undefined;
+      }
+    },
+    subscribeHarnessInspectionChanged(
+      listener: (harnessId: string, directoryChanged?: boolean) => void,
+    ) {
       return (
         notificationTarget(source)?.addNotificationCallback?.(
           HARNESS_INSPECTION_CHANGED_METHOD,
           (value) => {
             if (!isRecord(value) || value.method !== HARNESS_INSPECTION_CHANGED_METHOD) return;
             const parsed = harnessInspectionChangedParamsSchema.safeParse(value.params);
-            if (parsed.success) listener(parsed.data.harnessId);
+            if (!parsed.success) return;
+            const { harnessId, directoryChanged } = parsed.data;
+            if (directoryChanged === undefined) listener(harnessId);
+            else listener(harnessId, directoryChanged);
           },
         ) ?? (() => {})
       );

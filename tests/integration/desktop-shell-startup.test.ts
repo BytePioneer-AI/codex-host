@@ -84,6 +84,7 @@ interface Harness {
 
 interface HarnessOptions {
   readonly url: string;
+  readonly isMacos?: boolean;
   readonly serviceWorker?: "registrations" | "fallback" | "rejecting" | "absent";
   readonly cacheFailure?: boolean;
   readonly invoke?: "resolve" | "reject" | "throw";
@@ -184,7 +185,9 @@ function createHarness(options: HarnessOptions): Harness {
     document.getElementById("root")?.appendChild(document.createElement("span"));
   }
 
-  window.eval(`${SHELL_SCRIPT}\n__codexhostDesktopShellInit(${JSON.stringify(CONFIG)});\n`);
+  window.eval(
+    `${SHELL_SCRIPT}\n__codexhostDesktopShellInit(${JSON.stringify({ ...CONFIG, isMacos: options.isMacos ?? false })});\n`,
+  );
 
   return {
     window,
@@ -415,3 +418,26 @@ describe("desktop shell startup script", () => {
     },
   );
 });
+
+it.each([
+  [true, "div", false, false, true],
+  [true, "input", false, false, false],
+  [true, "button", false, false, false],
+  [true, "div", true, false, false],
+  [true, "div", false, true, false],
+  [false, "div", false, false, false],
+])(
+  "routes the shell context menu (mac=%s, tag=%s, pageMenu=%s, selected=%s)",
+  (isMacos, tag, pageMenu, selected, opensPageMenu) => {
+    const harness = createHarness({ url: MAIN_PAGE, isMacos: Boolean(isMacos) });
+    harness.window.eval(`(() => {
+      const target = document.createElement(${JSON.stringify(tag)});
+      target.textContent = "fixture";
+      document.body.appendChild(target);
+      if (${pageMenu}) target.addEventListener("contextmenu", event => event.preventDefault());
+      if (${selected}) window.getSelection().selectAllChildren(target);
+      target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 100, clientY: 120 }));
+    })()`);
+    expect(harness.invokeCalls.includes("show_page_menu")).toBe(opensPageMenu);
+  },
+);

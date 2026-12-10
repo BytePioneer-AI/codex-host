@@ -17,7 +17,8 @@ export interface SubscribeHostExtensionEventsOptions {
   readonly document?: Document | undefined;
   readonly onExtensionsChanged?: (revision: number) => void;
   readonly onThreadTreeChanged?: (() => void) | undefined;
-  readonly onHarnessInspectionChanged?: ((harnessId: string) => void) | undefined;
+  readonly onHarnessInspectionChanged?:
+    ((harnessId: string, directoryChanged?: boolean) => void) | undefined;
   readonly onReconnect?: (() => void) | undefined;
 }
 
@@ -26,7 +27,11 @@ type EventListener = Omit<SubscribeHostExtensionEventsOptions, "document">;
 type BroadcastPayload =
   | { readonly type: "extensions-changed"; readonly revision: number }
   | { readonly type: "thread-tree-changed" }
-  | { readonly type: "harness-inspection-changed"; readonly harnessId: string }
+  | {
+      readonly type: "harness-inspection-changed";
+      readonly harnessId: string;
+      readonly directoryChanged?: boolean;
+    }
   | { readonly type: "reconnect" };
 
 const THREAD_TREE_EVENT_PATTERN =
@@ -126,11 +131,16 @@ function createSharedEventStream(
     }
   };
 
-  const emitHarnessInspectionChanged = (harnessId: string, propagate: boolean): void => {
+  const emitHarnessInspectionChanged = (
+    harnessId: string,
+    propagate: boolean,
+    directoryChanged?: boolean,
+  ): void => {
     if (disposed) return;
     for (const listener of [...listeners]) {
       try {
-        listener.onHarnessInspectionChanged?.(harnessId);
+        if (directoryChanged === undefined) listener.onHarnessInspectionChanged?.(harnessId);
+        else listener.onHarnessInspectionChanged?.(harnessId, directoryChanged);
       } catch {
         // Isolate subscriber errors.
       }
@@ -140,6 +150,7 @@ function createSharedEventStream(
         channel.postMessage({
           type: "harness-inspection-changed",
           harnessId,
+          ...(directoryChanged === undefined ? {} : { directoryChanged }),
         } satisfies BroadcastPayload);
       } catch {
         // Ignore closed-channel races during teardown.
@@ -228,7 +239,7 @@ function createSharedEventStream(
                 if (event.type === "extensions-changed") {
                   emitExtensionsChanged(event.revision, true);
                 } else if (event.type === "harness-inspection-changed") {
-                  emitHarnessInspectionChanged(event.harnessId, true);
+                  emitHarnessInspectionChanged(event.harnessId, true, event.directoryChanged);
                 } else if (
                   event.type === "changed" &&
                   THREAD_TREE_EVENT_PATTERN.test(event.method)
@@ -312,7 +323,11 @@ function createSharedEventStream(
       payload.type === "harness-inspection-changed" &&
       typeof payload.harnessId === "string"
     ) {
-      emitHarnessInspectionChanged(payload.harnessId, false);
+      emitHarnessInspectionChanged(
+        payload.harnessId,
+        false,
+        typeof payload.directoryChanged === "boolean" ? payload.directoryChanged : undefined,
+      );
     } else if (payload.type === "reconnect") {
       emitReconnect(false);
     }

@@ -301,7 +301,8 @@ export class ExternalThreadIdleRelease {
     if (
       thread.record.subagent ||
       thread.record.state !== "ready" ||
-      !thread.record.nativeSessionRef
+      !thread.record.nativeSessionRef ||
+      (thread.pendingIdentityTurns?.length ?? 0) > 0
     )
       return "identity";
     if (this.#operations.has(thread.id)) return "operation";

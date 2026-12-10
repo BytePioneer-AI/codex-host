@@ -1,12 +1,18 @@
 import { mkdtempSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { OpenSessionInput, HostThreadSnapshot } from "@codexhost/harness-adapter";
+import type {
+  HarnessAdapter,
+  OpenSessionInput,
+  HostThreadSnapshot,
+} from "@codexhost/harness-adapter";
 import { FakeHarnessAdapter, FakeHarnessSession } from "@codexhost/harness-adapter/testing";
 import { MappingStore } from "@codexhost/mapping-store";
 import {
   decodeExternalTransportSelection,
   encodeExternalTransportSelection,
+  type ExternalHarnessId,
   type JsonObject,
 } from "@codexhost/protocol-core";
 import {
@@ -15,9 +21,16 @@ import {
   harnessModelRefSchema,
   harnessThinkingOptionIdSchema,
   hostThreadIdSchema,
+  hostTurnIdSchema,
   jsonObjectSchema,
+  nativeCheckpointRefSchema,
+  nativeSessionRefSchema,
+  nativeTurnRefSchema,
 } from "@codexhost/shared-contracts";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { executeExternalThreadFork } from "../src/external-thread-fork.js";
+import { ExternalThreadRepository } from "../src/external-thread-repository.js";
+import { ExternalThreadRuntime } from "../src/external-thread-runtime.js";
 import {
   closeFixture,
   completePiTurn,
@@ -294,6 +307,183 @@ describe("External selected Model persistence", () => {
     } finally {
       if (reopened) await closeFixture(reopened);
       await stopFixture(fixture);
+    }
+  });
+});
+
+describe("External Fork with pendingIdentityTurns", () => {
+  async function createForkFixture(mappedCount: number) {
+    const directory = mkdtempSync(path.join(os.tmpdir(), "codexhost-fork-pending-"));
+    const store = new MappingStore({ directory });
+    const repository = new ExternalThreadRepository(store);
+    await repository.initialize();
+    const harnessId = harnessIdSchema.parse("pi");
+    const adapter = new FakeHarnessAdapter(harnessId);
+    const adapters = new Map<ExternalHarnessId, HarnessAdapter>([["pi", adapter]]);
+    const runtime = new ExternalThreadRuntime({
+      adapters,
+      repository,
+      consumeOutputs: async () => undefined,
+      diagnose: () => undefined,
+    });
+    const sourceId = hostThreadIdSchema.parse("source");
+    const opened = await adapter.open({ kind: "create", cwd: "/synthetic" });
+    if (!opened.ok || !opened.value.initialState.nativeRef) {
+      throw new Error("Failed to open source FakeHarnessSession");
+    }
+    const session = opened.value;
+    const nativeRef = session.initialState.nativeRef;
+    const history: HostThreadSnapshot = {
+      turns: Array.from({ length: mappedCount }, (_, index) => ({
+        nativeTurnRef: nativeTurnRefSchema.parse({
+          ...nativeRef,
+          nativeTurnKey: `turn-${index}`,
+        }),
+        checkpoint: nativeCheckpointRefSchema.parse({
+          ...nativeRef,
+          checkpointId: `checkpoint-${index}`,
+        }),
+        input: [{ type: "text", text: `prompt ${index}` }],
+        items: [],
+        outcome: { status: "succeeded" },
+      })),
+    };
+    vi.spyOn(session, "readSnapshot").mockResolvedValue({ ok: true, value: history });
+    vi.spyOn(session, "persistedSnapshot").mockReturnValue(history);
+    await store.createProvisional({
+      hostThreadId: sourceId,
+      createRequestId: "create-source",
+      harnessId,
+      cwd: "/synthetic",
+      transportModelId: "codexhost/pi-native",
+      ephemeral: false,
+      historyMode: "paginated",
+    });
+    const record = await store.commitReady({
+      hostThreadId: sourceId,
+      nativeSessionRef: nativeRef,
+      turnMappings: history.turns.map((turn, index) => ({
+        hostTurnId: hostTurnIdSchema.parse(`t-${index}`),
+        nativeTurnRef: turn.nativeTurnRef,
+        nativeCheckpointRef: turn.checkpoint,
+      })),
+    });
+    const source = runtime.register({
+      record,
+      session,
+      sessionId: sourceId,
+      thread: { id: sourceId },
+      turns: [],
+    });
+    const openSpy = vi.spyOn(adapter, "open");
+    return {
+      source,
+      openSpy,
+      fork: (extra: Partial<Parameters<typeof executeExternalThreadFork>[0]["fork"]> = {}) =>
+        executeExternalThreadFork({
+          source,
+          fork: { threadId: sourceId, excludeTurns: false, ...extra },
+          adapters,
+          repository,
+          runtime,
+        }),
+      async close() {
+        await Promise.all(runtime.values().map((thread) => thread.session.close()));
+        runtime.clear();
+        await repository.close();
+        await rm(directory, { recursive: true, force: true });
+      },
+    };
+  }
+
+  it("refuses default and attached forks when unconfirmed pending turns exist, including before any mapped turn", async () => {
+    const tailFixture = await createForkFixture(1);
+    const emptyFixture = await createForkFixture(0);
+    try {
+      const pendingTail = hostTurnIdSchema.parse("p-tail");
+      tailFixture.source.pendingIdentityTurns.push({
+        hostTurnId: pendingTail,
+        afterHostTurnId: hostTurnIdSchema.parse("t-0"),
+        turn: { id: pendingTail, status: "completed", items: [] },
+      });
+      await expect(tailFixture.fork()).resolves.toMatchObject({
+        ok: false,
+        error: { code: -32080 },
+      });
+      expect(tailFixture.openSpy).not.toHaveBeenCalled();
+
+      const pendingFirst = hostTurnIdSchema.parse("p-first");
+      emptyFixture.source.pendingIdentityTurns.push({
+        hostTurnId: pendingFirst,
+        turn: { id: pendingFirst, status: "completed", items: [] },
+      });
+      await expect(emptyFixture.fork({ attachToSource: true })).resolves.toMatchObject({
+        ok: false,
+        error: { code: -32080 },
+      });
+      expect(emptyFixture.openSpy).not.toHaveBeenCalled();
+    } finally {
+      await tailFixture.close();
+      await emptyFixture.close();
+    }
+  });
+
+  it("rejects explicit boundaries at or after a pending turn, while allowing boundaries strictly earlier", async () => {
+    const midFixture = await createForkFixture(2);
+    const tailFixture = await createForkFixture(2);
+    try {
+      const pendingMid = hostTurnIdSchema.parse("p-mid");
+      // Visible order: [t-0, p-mid, t-1]
+      midFixture.source.pendingIdentityTurns.push({
+        hostTurnId: pendingMid,
+        afterHostTurnId: hostTurnIdSchema.parse("t-0"),
+        turn: { id: pendingMid, status: "completed", items: [] },
+      });
+      await expect(midFixture.fork({ lastTurnId: pendingMid })).resolves.toMatchObject({
+        ok: false,
+        error: { code: -32080 },
+      });
+      await expect(midFixture.fork({ beforeTurnId: pendingMid })).resolves.toMatchObject({
+        ok: false,
+        error: { code: -32080 },
+      });
+      await expect(
+        midFixture.fork({ lastTurnId: hostTurnIdSchema.parse("t-1") }),
+      ).resolves.toMatchObject({ ok: false, error: { code: -32080 } });
+      await expect(
+        midFixture.fork({ beforeTurnId: hostTurnIdSchema.parse("t-1") }),
+      ).resolves.toMatchObject({ ok: false, error: { code: -32080 } });
+      expect(midFixture.openSpy).not.toHaveBeenCalled();
+      // Forking through t-0 is strictly earlier than p-mid and must still succeed.
+      await expect(
+        midFixture.fork({ lastTurnId: hostTurnIdSchema.parse("t-0") }),
+      ).resolves.toMatchObject({
+        ok: true,
+        derived: { record: { forkSource: { hostTurnId: "t-0" } } },
+      });
+
+      const pendingTail = hostTurnIdSchema.parse("p-tail");
+      // Visible order: [t-0, t-1, p-tail]
+      tailFixture.source.pendingIdentityTurns.push({
+        hostTurnId: pendingTail,
+        afterHostTurnId: hostTurnIdSchema.parse("t-1"),
+        turn: { id: pendingTail, status: "completed", items: [] },
+      });
+      await expect(
+        tailFixture.fork({ lastTurnId: hostTurnIdSchema.parse("t-1") }),
+      ).resolves.toMatchObject({
+        ok: true,
+        derived: { record: { forkSource: { hostTurnId: "t-1" } } },
+      });
+      await expect(
+        tailFixture.fork({ beforeTurnId: hostTurnIdSchema.parse("t-1") }),
+      ).resolves.toMatchObject({
+        ok: true,
+        derived: { record: { forkSource: { hostTurnId: "t-0" } } },
+      });
+    } finally {
+      await midFixture.close();
+      await tailFixture.close();
     }
   });
 });

@@ -712,3 +712,58 @@ it("still replaces eventSource on 0-delta resume when transient assistant chunks
     await session.dispose();
   }
 });
+
+it("suppresses promptError when options.suppressError returns true, while still retiring the failed echo and forwarding across handoff", async () => {
+  const { session: draft, prompt: draftPrompt } = fixture(SessionId("draft-suppress"));
+  const { session: canonical, prompt: canonicalPrompt } = fixture(SessionId("canonical-suppress"));
+  const fileNotStaged = new RemoteError(
+    "session/attachment-invalid",
+    "File was not uploaded for this session.",
+    { reason: "FILE_NOT_STAGED" },
+  );
+  canonicalPrompt
+    .mockResolvedValueOnce({ ok: false, error: fileNotStaged })
+    .mockResolvedValueOnce({ ok: false, error: fileNotStaged });
+  draftPrompt.mockResolvedValueOnce({ ok: false, error: fileNotStaged });
+
+  const retired: unknown[] = [];
+  const first = canonical.beginSubmission({
+    mode: "queue",
+    text,
+    attachments: [],
+    onRetire: (result) => retired.push(result),
+  });
+  const firstResult = await canonical.prompt(content, "queue", undefined, first.requestId, {
+    suppressError: (error) =>
+      error.code === "session/attachment-invalid" && error.details.reason === "FILE_NOT_STAGED",
+  });
+  expect(firstResult.ok).toBe(false);
+  expect(canonical.getSnapshot().pendingSubmissions).toEqual([]);
+  expect(retired).toEqual([{ reason: "failed" }]);
+  expect(canonical.getSnapshot().promptError).toBeNull();
+
+  // When suppressError returns false, promptError is populated normally.
+  const second = canonical.beginSubmission({ mode: "queue", text, attachments: [] });
+  await canonical.prompt(content, "queue", undefined, second.requestId, {
+    suppressError: () => false,
+  });
+  expect(canonical.getSnapshot().promptError).toMatchObject({
+    op: "send",
+    requestId: second.requestId,
+    error: { code: "session/attachment-invalid", details: { reason: "FILE_NOT_STAGED" } },
+  });
+
+  // Handoff forwards options.suppressError to the canonical target.
+  canonicalPrompt.mockResolvedValueOnce({ ok: false, error: fileNotStaged });
+  const handed = draft.beginSubmission({ mode: "queue", text, attachments: [] });
+  draft.handoffSubmissions(canonical);
+  await draft.prompt(content, "queue", undefined, handed.requestId, {
+    suppressError: (error) =>
+      error.code === "session/attachment-invalid" && error.details.reason === "FILE_NOT_STAGED",
+  });
+  expect(canonical.getSnapshot().promptError).toBeNull();
+  expect(draftPrompt).not.toHaveBeenCalled();
+
+  await draft.dispose();
+  await canonical.dispose();
+});

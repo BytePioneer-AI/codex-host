@@ -638,6 +638,8 @@ export interface TurnCompletedEvent {
   nativeTurnRef?: NativeTurnRef;
   /** Native operation completed without a history Turn; project without persisting an identity. */
   ephemeral?: true;
+  /** Native Turn likely committed asynchronously; retain live output and reconcile on next history read. */
+  identityPending?: true;
   outcome: TurnOutcome;
 }
 

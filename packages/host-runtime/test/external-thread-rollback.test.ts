@@ -184,3 +184,125 @@ describe.each(["last-Turn", "Fork-derived"] as const)("%s rollback preparation",
     }
   });
 });
+
+describe("External rollback with pendingIdentityTurns", () => {
+  it("refuses multi-turn rollback when an unconfirmed Turn sits inside the undone suffix, while allowing a safe tail rollback", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "codexhost-rollback-pending-"));
+    const store = new MappingStore({ directory });
+    const repository = new ExternalThreadRepository(store);
+    const adapter = new FakeHarnessAdapter(harnessId);
+    const adapters = new Map<ExternalHarnessId, HarnessAdapter>([["pi", adapter]]);
+    const runtime = new ExternalThreadRuntime({
+      adapters,
+      repository,
+      consumeOutputs: async () => undefined,
+      diagnose: () => undefined,
+    });
+    const candidateRef = nativeSessionRefSchema.parse({
+      harnessId,
+      nativeSessionId: "candidate-after-t2",
+      formatVersion: 1,
+    });
+    const candidate = new FakeHarnessSession(
+      harnessId,
+      adapter.catalog,
+      undefined,
+      candidateRef,
+      snapshot(candidateRef.nativeSessionId, 2),
+    );
+    try {
+      await repository.initialize();
+      const parentId = hostThreadIdSchema.parse("parent");
+      const targetId = hostThreadIdSchema.parse("target");
+      for (const id of [parentId, targetId]) {
+        const nativeRef = nativeSessionRefSchema.parse({
+          harnessId,
+          nativeSessionId: `${id}-session`,
+          formatVersion: 1,
+        });
+        const history = snapshot(nativeRef.nativeSessionId, 3);
+        await store.createProvisional({
+          hostThreadId: id,
+          createRequestId: `create-${id}`,
+          harnessId,
+          cwd: "/synthetic",
+          transportModelId: "codexhost/pi-native",
+          ephemeral: false,
+          historyMode: "paginated",
+          ...(id === targetId
+            ? {
+                forkSource: {
+                  hostThreadId: parentId,
+                  hostTurnId: hostTurnIdSchema.parse("parent-turn-2"),
+                },
+              }
+            : {}),
+        });
+        const record = await store.commitReady({
+          hostThreadId: id,
+          nativeSessionRef: nativeRef,
+          turnMappings: history.turns.map((turn, index) => ({
+            hostTurnId: hostTurnIdSchema.parse(`${id}-turn-${index}`),
+            nativeTurnRef: turn.nativeTurnRef,
+            nativeCheckpointRef: turn.checkpoint,
+          })),
+        });
+        const session = new FakeHarnessSession(
+          harnessId,
+          adapter.catalog,
+          undefined,
+          nativeRef,
+          history,
+          true,
+          "/synthetic",
+          true,
+          undefined,
+          null,
+          undefined,
+          undefined,
+          true,
+        );
+        runtime.register({ record, session, sessionId: id, thread: { id }, turns: [] });
+      }
+      const target = runtime.get(targetId);
+      if (!target) throw new Error("Missing target Thread");
+      const pendingTurnId = hostTurnIdSchema.parse("target-pending-mid");
+      target.pendingIdentityTurns.push({
+        hostTurnId: pendingTurnId,
+        afterHostTurnId: hostTurnIdSchema.parse("target-turn-1"),
+        turn: { id: pendingTurnId, status: "completed", items: [] },
+      });
+
+      const openSpy = vi.spyOn(adapter, "open").mockResolvedValue({ ok: true, value: candidate });
+
+      // Displayed turns after refresh: [target-turn-0, target-turn-1, target-pending-mid, target-turn-2].
+      // Rolling back 2 turns crosses target-pending-mid and would over-rollback native turn-1.
+      const multi = await executeExternalThreadRollback({
+        derived: target,
+        rollback: { threadId: target.id, numTurns: 2 },
+        adapters,
+        repository,
+        runtime,
+      });
+      expect(multi).toMatchObject({ ok: false, error: { code: -32080 } });
+      expect(openSpy).not.toHaveBeenCalled();
+
+      // Rolling back only the confirmed last turn (target-turn-2) does not touch target-pending-mid.
+      const single = await executeExternalThreadRollback({
+        derived: target,
+        rollback: { threadId: target.id, numTurns: 1 },
+        adapters,
+        repository,
+        runtime,
+      });
+      expect(single).toMatchObject({ ok: true });
+      expect(openSpy).toHaveBeenCalledOnce();
+    } finally {
+      await candidate.close();
+      await Promise.all(runtime.values().map((thread) => thread.session.close()));
+      runtime.clear();
+      await repository.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});

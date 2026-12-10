@@ -3,12 +3,13 @@
  * Shares one live DesktopStores instance across the Codex Thread sidebar (`群聊` section)
  * and the Main conversation pane (`GroupChatPage`, `GroupOverlays`, `RolesPage`).
  */
-import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import clsx from "clsx";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   IconChevronDownOutlineRegular,
+  IconCloseOutlineRegular,
   IconPlusOutlineRegular,
   PortalContainerProvider,
   Toast,
@@ -51,6 +52,9 @@ import css from "./DesktopSurfaces.module.css";
 declare const __DESKTOP_SURFACES_CSS__: string;
 
 const GROUP_PANEL_ID = "codexhost-group-chat";
+// Open dialogs, menus, and popovers own Escape; a page-level Escape must wait until they close.
+const OVERLAY_SELECTOR =
+  'dialog[open], [role="dialog"][aria-modal="true"], [role="menu"], [data-menu-popup]';
 
 function createTranslator<K extends string>(
   enTable: Readonly<Record<K, string>>,
@@ -340,9 +344,36 @@ function DesktopRolesApp({
     }),
     [adapter],
   );
+  const shellRef = useRef<HTMLDivElement>(null);
+
+  // Match the CodexHost Settings page: Escape returns to the native page unless an overlay
+  // in this surface (editor drawer, modal, menu, popover) or in Codex itself handles it first.
+  useEffect(() => {
+    const shell = shellRef.current;
+    if (!shell) return;
+    const doc = shell.ownerDocument;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      const root = shell.getRootNode() as ParentNode;
+      if (root.querySelector(OVERLAY_SELECTOR) || doc.querySelector(OVERLAY_SELECTOR)) return;
+      event.preventDefault();
+      adapter.onClose?.();
+    };
+    doc.addEventListener("keydown", onKeyDown, true);
+    return () => doc.removeEventListener("keydown", onKeyDown, true);
+  }, [adapter]);
 
   return (
-    <div className={css.shell}>
+    <div ref={shellRef} className={clsx(css.shell, css.rolesShell)}>
+      <button
+        type="button"
+        className={css.rolesClose}
+        aria-label={t("editor.close")}
+        title={t("editor.close")}
+        onClick={() => adapter.onClose?.()}
+      >
+        <IconCloseOutlineRegular size={18} />
+      </button>
       <div className={css.rolesScroll}>
         <RolesPage
           rolesStore={stores.rolesStore}
@@ -707,9 +738,6 @@ const runtime: DesktopSurfacesRuntime = {
         )}
       </PortalContainerProvider>,
     );
-
-    const OVERLAY_SELECTOR =
-      'dialog[open], [role="dialog"][aria-modal="true"], [role="menu"], [data-menu-popup]';
 
     return {
       hasOpenOverlay(): boolean {

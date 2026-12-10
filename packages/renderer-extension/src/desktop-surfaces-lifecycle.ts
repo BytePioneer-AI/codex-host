@@ -2,7 +2,8 @@
  * Codex Desktop lifecycle for single-source React Group Chats & Roles surfaces.
  * - Embeds the collapsible `群聊` section directly inside Codex Desktop's Thread sidebar
  *   (`[data-app-action-sidebar-scroll]`), matching Web parity.
- * - Mounts a native-matched `角色` icon button on Codex Desktop's left navigation rail.
+ * - Mounts a native-matched `角色` entry on Codex Desktop's left navigation rail or single-column
+ *   sidebar navigation list.
  * - Renders Roles, Group Chat, and Group Modals strictly inside the Main conversation pane
  *   (`main[data-app-shell-main-surface]`), leaving Codex's left rail and Thread sidebar visible
  *   and interactive.
@@ -21,7 +22,7 @@ import {
 } from "./renderer-rail-tooltip.js";
 import type { RendererSettingsLocale } from "./settings/localization.js";
 import {
-  findSidebarActionInsertionPoint,
+  findSidebarNavListInsertionPoint,
   type SidebarActionMountMode,
 } from "./settings/sidebar-slot.js";
 
@@ -46,6 +47,8 @@ const INACTIVE_PAGE_ALLOW_ARIA_HIDDEN_SELECTOR =
 const RAIL_DESTINATION_SELECTOR = "[data-sidebar-destination]";
 const RAIL_ICON_COLOR =
   "var(--color-text-secondary-ghost, light-dark(rgba(26, 28, 31, 0.56), rgba(255, 255, 255, 0.62)))";
+const NAV_LIST_ITEM_COLOR =
+  "var(--color-text-primary, light-dark(rgba(15, 17, 21, 0.8), rgba(255, 255, 255, 0.82)))";
 const RAIL_ICON_HOVER_COLOR =
   "var(--color-text-secondary-ghost-hover, light-dark(#1a1c1f, #f5f5f5))";
 const RAIL_ICON_HOVER_BACKGROUND =
@@ -274,6 +277,8 @@ function createRolesSvgIcon(doc: Document): SVGSVGElement {
   svg.setAttribute("stroke-linecap", "round");
   svg.setAttribute("stroke-linejoin", "round");
   svg.setAttribute("aria-hidden", "true");
+  svg.style.display = "block";
+  svg.style.flexShrink = "0";
   const c = doc.createElementNS(ns, "circle");
   c.setAttribute("cx", "9");
   c.setAttribute("cy", "7");
@@ -322,6 +327,7 @@ function createRolesRailTrigger(
   doc: Document,
   label: string,
   onClick: () => void,
+  initialMode: SidebarActionMountMode = "rail",
 ): RailTriggerHandle {
   const root = doc.createElement("div");
   root.setAttribute(ROLES_TRIGGER_ATTRIBUTE, "roles");
@@ -340,28 +346,90 @@ function createRolesRailTrigger(
   button.style.justifyContent = "center";
   button.style.flex = "0 0 auto";
   button.style.flexShrink = "0";
-  button.style.width = "36px";
-  button.style.height = "36px";
-  button.style.padding = "0";
+  button.style.boxSizing = "border-box";
+  button.style.minWidth = "0";
   button.style.border = "0";
-  button.style.borderRadius = "12.5px";
-  button.style.setProperty("corner-shape", "superellipse(1.5)");
   button.style.background = "transparent";
   button.style.color = RAIL_ICON_COLOR;
   button.style.cursor = "pointer";
   button.style.outlineOffset = "2px";
-  button.append(createRolesSvgIcon(doc));
-  root.append(button);
-  const tooltip = mountRendererRailTooltip(button, label);
 
+  const icon = createRolesSvgIcon(doc);
+  const labelEl = doc.createElement("span");
+  labelEl.textContent = label;
+  labelEl.style.overflow = "hidden";
+  labelEl.style.textOverflow = "ellipsis";
+  labelEl.style.whiteSpace = "nowrap";
+  labelEl.style.minWidth = "0";
+  labelEl.style.lineHeight = "20px";
+
+  button.append(icon);
+  root.append(button);
+
+  let currentLabel = label;
+  let currentMode: SidebarActionMountMode | null = null;
+  let tooltip: ReturnType<typeof mountRendererRailTooltip> | null = null;
   let selected = false;
   let hovered = false;
+
   const renderEmphasis = (): void => {
     const emphasized = selected || hovered;
+    const idleColor = currentMode === "sidebar-nav-list" ? NAV_LIST_ITEM_COLOR : RAIL_ICON_COLOR;
     button.style.background = emphasized ? RAIL_ICON_HOVER_BACKGROUND : "transparent";
-    button.style.color = emphasized ? RAIL_ICON_HOVER_COLOR : RAIL_ICON_COLOR;
+    button.style.color = emphasized ? RAIL_ICON_HOVER_COLOR : idleColor;
     button.setAttribute("aria-pressed", String(selected));
   };
+
+  const applyMountMode = (mode: SidebarActionMountMode): void => {
+    if (mode === currentMode) return;
+    currentMode = mode;
+    const isNavList = mode === "sidebar-nav-list";
+    root.setAttribute("data-codexhost-mount-surface", mode);
+    root.style.width = isNavList ? "100%" : "";
+    root.style.justifyContent = isNavList ? "flex-start" : "center";
+
+    button.style.display = isNavList ? "flex" : "inline-flex";
+    button.style.justifyContent = isNavList ? "flex-start" : "center";
+    button.style.flex = isNavList ? "1 1 auto" : "0 0 auto";
+    button.style.width = isNavList ? "100%" : "36px";
+    button.style.height = isNavList ? "30px" : "36px";
+    button.style.padding = isNavList ? "5px 8px" : "0";
+    button.style.gap = isNavList ? "8px" : "0";
+    button.style.borderRadius = isNavList ? "10px" : "12.5px";
+    button.style.fontSize = isNavList ? "13px" : "";
+    button.style.fontWeight = isNavList ? "430" : "";
+    button.style.fontFamily = isNavList ? "inherit" : "";
+    button.style.lineHeight = isNavList ? "20px" : "";
+    button.style.textAlign = isNavList ? "left" : "";
+    if (isNavList) {
+      button.style.removeProperty("corner-shape");
+    } else {
+      button.style.setProperty("corner-shape", "superellipse(1.5)");
+    }
+
+    const iconSize = isNavList ? "16" : "19";
+    icon.setAttribute("width", iconSize);
+    icon.setAttribute("height", iconSize);
+    icon.style.width = `${iconSize}px`;
+    icon.style.height = `${iconSize}px`;
+
+    if (isNavList) {
+      if (labelEl.parentElement !== button) button.append(labelEl);
+      tooltip?.dispose();
+      tooltip = null;
+    } else {
+      labelEl.remove();
+      if (!tooltip) {
+        tooltip = mountRendererRailTooltip(button, currentLabel, tooltipPlacementForMode(mode));
+      } else {
+        tooltip.setPlacement(tooltipPlacementForMode(mode));
+      }
+    }
+    renderEmphasis();
+  };
+
+  applyMountMode(initialMode);
+
   const onEnter = (): void => {
     hovered = true;
     renderEmphasis();
@@ -391,15 +459,17 @@ function createRolesRailTrigger(
       renderEmphasis();
     },
     setLabel(nextLabel: string): void {
+      currentLabel = nextLabel;
       button.setAttribute("aria-label", nextLabel);
-      tooltip.setLabel(nextLabel);
+      labelEl.textContent = nextLabel;
+      tooltip?.setLabel(nextLabel);
     },
     setMountMode(mode: SidebarActionMountMode): void {
-      root.setAttribute("data-codexhost-mount-surface", mode);
-      tooltip.setPlacement(tooltipPlacementForMode(mode));
+      applyMountMode(mode);
     },
     dispose(): void {
-      tooltip.dispose();
+      tooltip?.dispose();
+      tooltip = null;
       button.removeEventListener("pointerenter", onEnter);
       button.removeEventListener("pointerleave", onLeave);
       button.removeEventListener("focus", onFocus);
@@ -1327,25 +1397,33 @@ export function installDesktopSurfacesLifecycle(
 
   const refresh = (): boolean => {
     if (disposed) return false;
-    const insertionPoint = findSidebarActionInsertionPoint(doc);
+    const insertionPoint = findSidebarNavListInsertionPoint(doc);
     let mountedAny = false;
     if (insertionPoint) {
       const labels = desktopLabels(locale);
       if (!rolesTrigger) {
-        rolesTrigger = createRolesRailTrigger(doc, labels.roles, () => open("roles"));
+        rolesTrigger = createRolesRailTrigger(
+          doc,
+          labels.roles,
+          () => open("roles"),
+          insertionPoint.mode,
+        );
       }
       rolesTrigger.setMountMode(insertionPoint.mode);
-      const settingsAnchor = insertionPoint.parent.querySelector(
-        "[data-codexhost-settings-trigger]",
-      );
+      const settingsAnchor =
+        insertionPoint.mode === "sidebar-nav-list"
+          ? null
+          : insertionPoint.parent.querySelector("[data-codexhost-settings-trigger]");
       const desiredBefore =
         settingsAnchor && settingsAnchor.parentElement === insertionPoint.parent
           ? settingsAnchor
           : insertionPoint.before;
-      if (
+      const needsMove =
         rolesTrigger.root.parentElement !== insertionPoint.parent ||
-        (desiredBefore !== null && rolesTrigger.root.nextSibling !== desiredBefore)
-      ) {
+        (desiredBefore !== null
+          ? desiredBefore !== rolesTrigger.root && rolesTrigger.root.nextSibling !== desiredBefore
+          : insertionPoint.mode === "sidebar-nav-list" && rolesTrigger.root.nextSibling !== null);
+      if (needsMove) {
         insertionPoint.parent.insertBefore(rolesTrigger.root, desiredBefore);
       }
       mountedAny = true;

@@ -845,11 +845,29 @@ describe("Renderer Settings lifecycle", () => {
     }
   });
 
-  it("mounts the Settings [C] CH pill in the top-right titlebar end slot even when the sidebar collapses, and switches cleanly to rail mode", async () => {
+  it("mounts the Settings [C] CH pill to the left of main titlebar right actions, falls back to end slot when absent, and switches cleanly to rail mode", async () => {
     const actualTrigger = await vi.importActual<typeof import("../src/settings/trigger.js")>(
       "../src/settings/trigger.js",
     );
     const dom = mountSingleColumnSidebarDom();
+
+    const mainTitlebar = document.createElement("div");
+    mainTitlebar.setAttribute("data-app-shell-main-titlebar", "true");
+    const headerToolbar = document.createElement("div");
+    headerToolbar.setAttribute("data-app-shell-header-toolbar", "true");
+    const titleSpan = document.createElement("div");
+    titleSpan.textContent = "Chat title";
+    const rightActions = document.createElement("div");
+    const actionsGroup = document.createElement("div");
+    actionsGroup.setAttribute("data-control-group", "");
+    const moreBtn = document.createElement("button");
+    moreBtn.type = "button";
+    moreBtn.setAttribute("aria-label", "Chat actions");
+    actionsGroup.append(moreBtn);
+    rightActions.append(actionsGroup);
+    headerToolbar.append(titleSpan, rightActions);
+    mainTitlebar.append(headerToolbar);
+
     const endSlot = document.createElement("div");
     endSlot.setAttribute("data-app-shell-header-slot", "end");
     const focusMain = document.createElement("div");
@@ -862,7 +880,7 @@ describe("Renderer Settings lifecycle", () => {
     controlGroup.append(tabsBtn);
     focusMain.append(controlGroup);
     endSlot.append(focusMain);
-    dom.titlebar.append(endSlot);
+    dom.titlebar.append(mainTitlebar, endSlot);
 
     const onOpen = vi.fn();
     const trigger = actualTrigger.installRendererSettingsRailTrigger({
@@ -872,15 +890,16 @@ describe("Renderer Settings lifecycle", () => {
     });
 
     try {
+      // Mounted immediately to the left of the conversation `...` / Share action group.
       expect(trigger.root).not.toBeNull();
-      expect(trigger.root?.parentElement).toBe(focusMain);
-      expect(trigger.root?.nextSibling).toBe(controlGroup);
+      expect(trigger.root?.parentElement).toBe(rightActions);
+      expect(trigger.root?.nextSibling).toBe(actionsGroup);
       expect(trigger.root?.getAttribute("data-codexhost-mount-surface")).toBe("titlebar-end");
       expect(trigger.root?.querySelector("button")?.textContent).toBe("CH");
 
       // Repeated refresh keeps exact position with zero churn.
       expect(trigger.refresh()).toBe(true);
-      expect(trigger.root?.nextSibling).toBe(controlGroup);
+      expect(trigger.root?.nextSibling).toBe(actionsGroup);
 
       // Update dot and click opening Updates work in titlebar-end mode.
       trigger.setUpdateAvailable(true);
@@ -889,11 +908,14 @@ describe("Renderer Settings lifecycle", () => {
       trigger.root?.querySelector("button")?.click();
       expect(onOpen).toHaveBeenCalledWith(expect.any(HTMLButtonElement), "updates");
 
-      // Collapsing the sidebar keeps the titlebar pill mounted and inspectable.
+      // On pages without main-titlebar right actions (e.g. New Chat), falls back to end slot,
+      // and stays mounted even when the sidebar collapses.
+      actionsGroup.remove();
       dom.aside.setAttribute("hidden", "");
       dom.navRoot.getBoundingClientRect = () => rect(0, 0, 0, 0);
       expect(trigger.refresh()).toBe(true);
       expect(trigger.root?.parentElement).toBe(focusMain);
+      expect(trigger.root?.nextSibling).toBe(controlGroup);
       expect(actualTrigger.inspectRendererSettingsContract(document).insertionPointCount).toBe(1);
 
       // Restoring legacy 2-column rail switches back to icon-only rail mode.

@@ -3,6 +3,8 @@ const RAIL_DESTINATION_SELECTOR = "[data-sidebar-destination]";
 const SIDEBAR_NAVIGATION_ROOT_SELECTOR = "[data-sidebar-navigation-root]";
 const SIDEBAR_SCROLL_SELECTOR = "[data-app-action-sidebar-scroll]";
 const TITLEBAR_SELECTOR = "header[data-app-shell-titlebar]";
+const TITLEBAR_MAIN_SELECTOR = "[data-app-shell-main-titlebar]";
+const TITLEBAR_TOOLBAR_SELECTOR = "[data-app-shell-header-toolbar]";
 const TITLEBAR_END_SLOT_SELECTOR = '[data-app-shell-header-slot="end"]';
 const TITLEBAR_FOCUS_MAIN_SELECTOR = '[data-app-shell-focus-area="main"]';
 const FLOATING_LEFT_PANEL_SELECTOR = "aside[data-app-shell-floating-left-panel]";
@@ -215,11 +217,57 @@ function pickVisibleNavigationRoots(ownerDocument: Document): HTMLElement[] {
   return roots;
 }
 
+function firstNonCodexhostChild(container: HTMLElement): ChildNode | null {
+  let before: ChildNode | null = container.firstChild;
+  while (before instanceof Element && before.matches(CODEXHOST_TRIGGER_SELECTOR)) {
+    before = before.nextSibling;
+  }
+  return before;
+}
+
+function findMainTitlebarActionsContainer(titlebar: HTMLElement): HTMLElement | null {
+  const mainTitlebar = titlebar.querySelector<HTMLElement>(TITLEBAR_MAIN_SELECTOR);
+  if (!mainTitlebar || isHiddenWithin(mainTitlebar, titlebar)) return null;
+  const toolbar = mainTitlebar.querySelector<HTMLElement>(TITLEBAR_TOOLBAR_SELECTOR);
+  if (!toolbar || isHiddenWithin(toolbar, mainTitlebar)) return null;
+
+  // Locate the trailing right-side action container inside the main header toolbar so the
+  // Settings pill sits immediately to the left of the native `...` / Share / Summary controls.
+  const controlGroups = [...toolbar.querySelectorAll<HTMLElement>("[data-control-group]")].filter(
+    (group) =>
+      !group.closest(CODEXHOST_TRIGGER_SELECTOR) &&
+      !isHiddenWithin(group, toolbar) &&
+      [...group.querySelectorAll("button")].some(
+        (button) => isNativeControlButton(button) && !isHiddenWithin(button, group),
+      ),
+  );
+  const firstGroup = controlGroups[0];
+  if (firstGroup) {
+    let parent = firstGroup.parentElement;
+    if (parent && parent !== toolbar && toolbar.contains(parent)) {
+      return parent;
+    }
+    return toolbar;
+  }
+
+  return null;
+}
+
 export function findTitlebarEndInsertionPoint(
   ownerDocument: Document,
 ): SidebarActionInsertionPoint | null {
   for (const titlebar of ownerDocument.querySelectorAll<HTMLElement>(TITLEBAR_SELECTOR)) {
     if (!isVisibleBox(titlebar) || titlebar.closest(INACTIVE_PAGE_SELECTOR)) continue;
+
+    const actionsContainer = findMainTitlebarActionsContainer(titlebar);
+    if (actionsContainer) {
+      return {
+        parent: actionsContainer,
+        before: firstNonCodexhostChild(actionsContainer),
+        mode: "titlebar-end",
+      };
+    }
+
     const endSlot = titlebar.querySelector<HTMLElement>(TITLEBAR_END_SLOT_SELECTOR);
     if (!endSlot || isHiddenWithin(endSlot, titlebar)) continue;
 
@@ -249,11 +297,7 @@ export function findTitlebarEndInsertionPoint(
 
     if (!container) continue;
 
-    let before: ChildNode | null = container.firstChild;
-    while (before instanceof Element && before.matches(CODEXHOST_TRIGGER_SELECTOR)) {
-      before = before.nextSibling;
-    }
-    return { parent: container, before, mode: "titlebar-end" };
+    return { parent: container, before: firstNonCodexhostChild(container), mode: "titlebar-end" };
   }
   return null;
 }

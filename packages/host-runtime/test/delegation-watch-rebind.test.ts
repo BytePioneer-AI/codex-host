@@ -6,6 +6,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseThreadWatchNotice } from "@codexhost/shared-contracts";
 import type { DelegationThreadSnapshot, ThreadSendInput } from "../src/delegation-types.js";
+import { DelegationControlRegistry } from "../src/delegation-control-registry.js";
 import { DelegationWatchService } from "../src/delegation-watch.js";
 import { FileDelegationWatchStore, type PersistedWatch } from "../src/delegation-watch-store.js";
 import { WatchRebindCoordinator } from "../src/watch-rebind.js";
@@ -346,6 +347,125 @@ describe("delegation watch handoff", () => {
     },
   );
 
+  it("stops an in-flight retry before shutdown can turn the second pending delivery into a conflict", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "watch-retry-close-"));
+    const store = { ...memoryStore([pending("a"), pending("b")]), directory };
+    const registry = new DelegationControlRegistry({ watchStore: store });
+    const saving = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const api = runtime();
+    const recovery = new WatchRebindCoordinator(directory);
+    let service: DelegationWatchService | undefined;
+    try {
+      const handoff = await registry.beginWatchRebind("old");
+      await handoff.targetCreated("new");
+      store.save
+        .mockRejectedValueOnce(new Error("offline"))
+        .mockRejectedValueOnce(new Error("offline"));
+      expect((await handoff.apply()).watchRebindFailures).toHaveLength(2);
+      await handoff.close();
+      const save = store.save.getMockImplementation()!;
+      store.save.mockImplementationOnce(async (record) => {
+        saving.resolve();
+        await finish.promise;
+        await save(record);
+      });
+      const retry = registry.resumeWatchRebind(handoff.handoffId);
+      await saving.promise;
+      registry.close();
+      finish.resolve();
+      await retry;
+      expect(await registry.readWatchRebind(handoff.handoffId)).toMatchObject({
+        phase: "applying",
+      });
+      expect(store.records.get("b")?.notifyThreadId).toBe("old");
+      service = new DelegationWatchService(api, {
+        store,
+        pollIntervalMs: 50,
+        recoverRebind: () => recovery.recover(),
+      });
+      recovery.register(service);
+      await service.ready();
+      expect(await recovery.read(handoff.handoffId)).toMatchObject({
+        phase: "completed",
+        results: { watchRebindFailures: [] },
+      });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(api.send.mock.calls.map(([input]) => input.threadId)).toEqual(["new"]);
+      expect(
+        parseThreadWatchNotice(api.send.mock.calls[0]![0].message)?.map((n) => n.threadId),
+      ).toEqual(["a", "b"]);
+    } finally {
+      finish.resolve();
+      registry.close();
+      recovery.close();
+      service?.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("delivers unrelated notifications while a sent mailbox waits for rebind, then fulfills its watch after restart", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "mailbox-rebind-"));
+    const mail = mailbox("mail", "recipient", true);
+    const store = memoryStore([mail, record("other-child", { notifyThreadId: "other-lead" })]);
+    const save = store.save.getMockImplementation()!;
+    let diskFault = true;
+    store.save.mockImplementation(async (record) => {
+      if (
+        diskFault &&
+        record.id === mail.id &&
+        (record.watchAfterDelivery?.notifyThreadId === "new" || record.notifyThreadId === "new")
+      )
+        throw new Error("rebind write unavailable");
+      await save(record);
+    });
+    const api = runtime();
+    const start = () => {
+      const coord = new WatchRebindCoordinator(directory);
+      const service = new DelegationWatchService(api, {
+        store,
+        pollIntervalMs: 50,
+        restoreUnderLock: (restore) => coord.restoreUnderLock(restore),
+        recoverRebind: () => coord.recover(),
+      });
+      coord.register(service);
+      return { coord, service };
+    };
+    let host = start();
+    try {
+      await host.service.ready();
+      const handoff = await host.coord.begin("old");
+      await handoff.targetCreated("new");
+      expect((await handoff.apply()).watchRebindFailures).toHaveLength(1);
+      await handoff.close();
+      await vi.advanceTimersByTimeAsync(50);
+      const recipients = () => api.send.mock.calls.map(([input]) => input.threadId);
+      expect(recipients()).toEqual(["recipient"]);
+      api.completed.add("other-child");
+      await vi.advanceTimersByTimeAsync(150);
+      expect(recipients()).toEqual(["recipient", "other-lead"]);
+      host.coord.close();
+      host.service.close();
+      host = start();
+      await host.service.ready();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(recipients()).toEqual(["recipient", "other-lead"]);
+      diskFault = false;
+      await host.coord.resume(handoff.handoffId);
+      api.completed.add("recipient");
+      await vi.advanceTimersByTimeAsync(200);
+      expect(recipients()).toEqual(["recipient", "other-lead", "new"]);
+      expect(parseThreadWatchNotice(api.send.mock.calls.at(-1)![0].message)).toMatchObject([
+        { threadId: "recipient" },
+      ]);
+      expect(store.records.size).toBe(0);
+    } finally {
+      host.coord.close();
+      host.service.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it("holds a sent mailbox's promised watch through a failed write and a retry", async () => {
     const mail = mailbox("message", "recipient", true);
     const store = memoryStore([mail]);
@@ -367,7 +487,7 @@ describe("delegation watch handoff", () => {
       await vi.advanceTimersByTimeAsync(0);
       store.save.mockRejectedValueOnce(new Error("disk full"));
       await expect(service.applyItem(item!, "old", "new", "handoff")).rejects.toThrow("disk full");
-      expect(store.records.get(mail.id)).toEqual({ ...mail, delivering: true });
+      expect(store.records.get(mail.id)).toEqual({ ...mail, mailDelivered: true });
       await expect(service.applyItem(item!, "old", "new", "handoff")).resolves.toBe("rebound");
       service.releaseSource("old");
       await vi.advanceTimersByTimeAsync(100);

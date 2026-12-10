@@ -19,6 +19,8 @@ export interface PersistedWatch extends ThreadWatchEntry {
   deliveryDeadline?: number;
   /** A send was started and its outcome was not recorded; deliver again after a restart. */
   delivering?: boolean;
+  /** The mailbox body was acknowledged; only its promised watch remains to be registered. */
+  mailDelivered?: true;
   /** Why an `interrupted` outcome was decided after a restart, for the notification. */
   restartNote?: string;
   /** Last observed title, used as the notification link label. */
@@ -35,6 +37,7 @@ export function activeWatchSubscriber(watch: PersistedWatch): string | undefined
     watch.state === "undeliverable" ||
     (watch.state === "pendingDelivery" &&
       !watch.delivering &&
+      !watch.mailDelivered &&
       watch.deliveryDeadline !== undefined &&
       Date.now() >= watch.deliveryDeadline)
   )
@@ -141,6 +144,8 @@ function parseWatchFile(text: string): WatchFile {
     !Number.isFinite(watch.deadline) ||
     !optionalNumber(watch.deliveryDeadline) ||
     (watch.delivering !== undefined && typeof watch.delivering !== "boolean") ||
+    (watch.mailDelivered !== undefined &&
+      (watch.mailDelivered !== true || typeof watch.message !== "string")) ||
     !optionalString(watch.restartNote) ||
     !optionalString(watch.title) ||
     !optionalString(watch.harnessId) ||

@@ -1088,8 +1088,8 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
 
   /** Stops watching in this process; stored watches resume in the next Runtime. */
   close(): void {
-    this.#watchService.close();
     this.#watchRebind.close();
+    this.#watchService.close();
   }
 
   async list(input: ThreadListInput): Promise<DelegationThreadListResult> {

@@ -124,7 +124,12 @@ export class WatchRebindCoordinator {
     }
   }
 
+  #checkOpen() {
+    if (this.#closed) throw new Error("Host Runtime is closing");
+  }
+
   async #claim(source: string) {
+    this.#checkOpen();
     if (this.#claims.has(source)) throw new WatchRebindBusy();
     this.#claims.add(source);
     let unlock: (() => void) | undefined;
@@ -154,6 +159,7 @@ export class WatchRebindCoordinator {
     const temp = file + "." + randomUUID() + ".tmp";
     try {
       await writeFile(temp, JSON.stringify(intent), { flag: "wx", mode: 0o600 });
+      if (intent.phase === "completed") this.#checkOpen();
       await rename(temp, file);
     } finally {
       await rm(temp, { force: true });
@@ -321,8 +327,10 @@ export class WatchRebindCoordinator {
       .catch((error: unknown) => {
         const progress = structuredClone(pending.intent.results);
         progress.watchRebindFailures.push({
-          code: "INTENT_WRITE_FAILED",
-          message: `Could not checkpoint watch handoff ${handoffId}: ${String(error)}`,
+          code: this.#closed ? "WATCH_REBIND_INTERRUPTED" : "INTENT_WRITE_FAILED",
+          message: this.#closed
+            ? "Host Runtime is closing; the watch handoff will resume on startup"
+            : `Could not checkpoint watch handoff ${handoffId}: ${String(error)}`,
         });
         return progress;
       })
@@ -341,17 +349,20 @@ export class WatchRebindCoordinator {
   #finish(pending: PendingApplication) {
     clearTimeout(pending.timer);
     this.#pending.delete(pending.intent.handoffId);
-    this.#releaseSource(pending.intent.sourceThreadId, pending.release);
+    if (this.#closed) pending.release();
+    else this.#releaseSource(pending.intent.sourceThreadId, pending.release);
   }
 
   close() {
     this.#closed = true;
     for (const pending of this.#pending.values()) {
+      clearTimeout(pending.timer);
       if (!pending.attempt) this.#finish(pending);
     }
   }
 
   async #apply(intent: WatchRebindIntent) {
+    this.#checkOpen();
     const { targetThreadId, sourceThreadId, handoffId, results } = intent;
     if (!targetThreadId || targetThreadId === sourceThreadId)
       throw new Error("Missing or invalid watch handoff target");
@@ -366,6 +377,7 @@ export class WatchRebindCoordinator {
       ),
     );
     for (const item of intent.items) {
+      this.#checkOpen();
       if (done.has(subscriptionKey(item))) continue;
       const { id, provider, kind, threadId, hostId } = item;
       const identity = { id, provider, kind, threadId, ...(hostId ? { hostId } : {}) };
@@ -374,6 +386,7 @@ export class WatchRebindCoordinator {
         if (!participant)
           throw new WatchRebindConflict("Unknown watch rebind provider: " + provider);
         const status = await participant.applyItem(item, sourceThreadId, targetThreadId, handoffId);
+        this.#checkOpen();
         if (status === "inFlight") {
           results.inFlightWatches.push({
             ...identity,
@@ -383,6 +396,7 @@ export class WatchRebindCoordinator {
           results.reboundWatches.push({ ...identity, previousState: item.previousState, status });
         }
       } catch (error) {
+        this.#checkOpen();
         results.watchRebindFailures.push({
           ...identity,
           ...(error instanceof WatchRebindConflict ? {} : { code: RETRYABLE_FAILURE }),
@@ -393,6 +407,7 @@ export class WatchRebindCoordinator {
       }
       await this.#save(intent);
     }
+    this.#checkOpen();
     if (!results.watchRebindFailures.some((failure) => failure.code === RETRYABLE_FAILURE)) {
       await this.#save({ ...intent, phase: "completed" });
       intent.phase = "completed";

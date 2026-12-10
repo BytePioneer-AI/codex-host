@@ -74,6 +74,8 @@ const MAILBOX_HEADER =
 interface Watch extends PersistedWatch {
   /** Delivery is held until the handoff releases its snapshot. */
   rebindSource?: string;
+  /** A failed receipt checkpoint is retried while the mail waits for release. */
+  receiptWritePending?: boolean;
   /** Invalidates reads that overlapped an internal stop-and-resend operation. */
   observationGeneration?: number;
   unreadableSince?: number;
@@ -117,6 +119,7 @@ function persisted(watch: Watch): PersistedWatch {
     deadline,
     deliveryDeadline,
     delivering,
+    mailDelivered,
     restartNote,
     title,
     harnessId,
@@ -140,6 +143,7 @@ function persisted(watch: Watch): PersistedWatch {
     ...(reason ? { reason } : {}),
     ...(deliveryDeadline !== undefined ? { deliveryDeadline } : {}),
     ...(delivering ? { delivering } : {}),
+    ...(mailDelivered ? { mailDelivered } : {}),
     ...(restartNote ? { restartNote } : {}),
     ...(title ? { title } : {}),
     ...(harnessId ? { harnessId } : {}),
@@ -437,12 +441,16 @@ export class DelegationWatchService implements WatchRebindParticipant {
     if (item.inFlight) return "inFlight";
     // Startup recovery runs before scheduling. A live handoff holds the record from its snapshot.
     return this.#enqueue(async () => {
+      if (this.#closed) throw new Error("Host Runtime is closing");
       const watch = this.#watches.find((record) => record.id === item.id);
       if (
         !watch ||
         watch.threadId !== item.threadId ||
         watch.hostId !== item.hostId ||
-        (watch.message === undefined ? "watch" : "watchAfterDelivery") !== item.kind
+        // A confirmed mail keeps its ID when it becomes a watch. Replay can see the receipt
+        // if the snapshot overlapped the write of that watch.
+        ((watch.message === undefined ? "watch" : "watchAfterDelivery") !== item.kind &&
+          !(watch.mailDelivered && item.kind === "watch"))
       ) {
         throw new WatchRebindConflict(`Watch ${item.id} no longer matches the handoff snapshot`);
       }
@@ -555,7 +563,10 @@ export class DelegationWatchService implements WatchRebindParticipant {
     const waiting =
       this.#cancelling.has(threadId) ||
       this.#watches.some(
-        (pending) => pending.state === "pendingDelivery" && pending.notifyThreadId === threadId,
+        (pending) =>
+          pending.state === "pendingDelivery" &&
+          !pending.mailDelivered &&
+          pending.notifyThreadId === threadId,
       );
     if (!waiting) {
       try {
@@ -861,7 +872,11 @@ export class DelegationWatchService implements WatchRebindParticipant {
           watch.crossedRestart = true;
         }
       }
-      if (watch.state === "pendingDelivery" && now >= (watch.deliveryDeadline ?? 0)) {
+      if (
+        watch.state === "pendingDelivery" &&
+        !watch.mailDelivered &&
+        now >= (watch.deliveryDeadline ?? 0)
+      ) {
         watch.state = "undeliverable";
         watch.reason = "The delivery window ended while the Host Runtime was stopped";
       }
@@ -951,6 +966,15 @@ export class DelegationWatchService implements WatchRebindParticipant {
     const dueRemoteTargets = new Map<string, { hostId: string; threadId: string }>();
     for (const watch of [...this.#watches]) {
       if (this.#closed) return;
+      if (watch.mailDelivered) {
+        if (watch.receiptWritePending) await this.#checkpointDeliveredMail(watch);
+        if (!watch.receiptWritePending && !watch.rebindSource && !this.#closed) {
+          const promise = watch.watchAfterDelivery;
+          if (promise) await this.#watchDelivered(watch.threadId, promise, watch);
+          else this.#remove(watch);
+        }
+        continue;
+      }
       if (watch.state !== "watching") continue;
       const key = targetKey(watch.hostId, watch.threadId);
       if (this.#cancelling.has(key)) continue;
@@ -1237,21 +1261,20 @@ export class DelegationWatchService implements WatchRebindParticipant {
           remote: this.#remoteUnreadableGraceMs,
         }),
       });
-      // Registered before the messages are removed, so a restart cannot drop a promised watch.
       for (const watch of pending) {
-        if (!watch.watchAfterDelivery) continue;
-        while (watch.rebindSource !== undefined) {
-          const hold = this.#rebindHolds.get(watch.rebindSource);
-          if (!hold) break;
-          await hold.promise;
-          if (this.#closed) return;
+        if (watch.watchAfterDelivery && watch.rebindSource) {
+          watch.mailDelivered = true;
+          delete watch.delivering;
+          await this.#checkpointDeliveredMail(watch);
+          continue;
         }
-        const promise = watch.watchAfterDelivery;
-        if (!promise) continue;
-        delete watch.watchAfterDelivery;
-        await this.#watchDelivered(notifyThreadId, promise, false);
+        if (watch.watchAfterDelivery) {
+          const promise = watch.watchAfterDelivery;
+          delete watch.watchAfterDelivery;
+          await this.#watchDelivered(notifyThreadId, promise, watch);
+        }
+        this.#remove(watch);
       }
-      for (const watch of pending) this.#remove(watch);
     } catch (error) {
       const failure = deliveryFailure(error);
       const message = error instanceof Error ? error.message : String(error);
@@ -1268,6 +1291,17 @@ export class DelegationWatchService implements WatchRebindParticipant {
         void this.#persist(watch);
       }
       this.#trimUndeliverable();
+    }
+  }
+
+  async #checkpointDeliveredMail(mail: Watch) {
+    try {
+      // A send may return after close; the next owner still needs the receipt.
+      await this.#write((store) => store.save(persisted(mail)), true);
+      delete mail.receiptWritePending;
+    } catch {
+      // The write queue diagnoses the error. Keep the acknowledged body out of send retries.
+      mail.receiptWritePending = true;
     }
   }
 
@@ -1369,7 +1403,7 @@ export class DelegationWatchService implements WatchRebindParticipant {
   async #watchDelivered(
     threadId: string,
     { notifyThreadId, timeoutMs }: { notifyThreadId: string; timeoutMs: number },
-    required = true,
+    mail?: Watch,
   ): Promise<ThreadWatchResult> {
     const result: ThreadWatchResult = {
       threadId,
@@ -1378,11 +1412,15 @@ export class DelegationWatchService implements WatchRebindParticipant {
       status: "running",
       timeoutMs,
     };
+    const deliveredMail = mail?.mailDelivered ? mail : undefined;
     const existing = this.#watching(threadId, notifyThreadId);
-    if (existing) return { ...result, timeoutMs: existing.timeoutMs };
+    if (existing) {
+      if (deliveredMail) this.#remove(deliveredMail);
+      return { ...result, timeoutMs: existing.timeoutMs };
+    }
     const now = Date.now();
     const watch: Watch = {
-      id: randomUUID(),
+      id: deliveredMail?.id ?? randomUUID(),
       threadId,
       notifyThreadId,
       state: "watching",
@@ -1390,7 +1428,7 @@ export class DelegationWatchService implements WatchRebindParticipant {
       timeoutMs,
       deadline: now + timeoutMs,
     };
-    if (required) {
+    if (!mail) {
       await this.#add(watch, "Could not persist Thread watch");
       return result;
     }
@@ -1399,7 +1437,8 @@ export class DelegationWatchService implements WatchRebindParticipant {
       await this.#write((store) => store.save(persisted(watch)));
       return result;
     }
-    this.#watches.push(watch);
+    if (deliveredMail) this.#watches.splice(this.#watches.indexOf(deliveredMail), 1, watch);
+    else this.#watches.push(watch);
     await this.#persist(watch);
     this.#schedule();
     return result;
@@ -1448,6 +1487,7 @@ export class DelegationWatchService implements WatchRebindParticipant {
     const queued = this.#watches.filter(
       (entry) =>
         entry.state === "pendingDelivery" &&
+        !entry.mailDelivered &&
         entry.notifyThreadId === threadId &&
         entry.message !== undefined,
     );
@@ -1499,6 +1539,7 @@ export class DelegationWatchService implements WatchRebindParticipant {
   #deliverable(watch: Watch): boolean {
     return (
       !this.#closed &&
+      !watch.mailDelivered &&
       (watch.rebindSource === undefined || watch.message !== undefined) &&
       this.#watches.includes(watch) &&
       watch.state === "pendingDelivery" &&

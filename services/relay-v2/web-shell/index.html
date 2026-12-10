@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
+    />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="CodexHost" />
+    <meta name="theme-color" content="#f5f6f7" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#151517" media="(prefers-color-scheme: dark)" />
+    <meta name="referrer" content="no-referrer" />
+    <title>CodexHost</title>
+    <link id="shell-styles" rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div id="shell-root">
+      <main class="shell-stage">
+        <header class="shell-topbar">
+          <div class="brand">
+            <span class="brand-mark" aria-hidden="true">
+              <svg
+                viewBox="0 0 24 24"
+                width="20"
+                height="20"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <rect x="3" y="4" width="18" height="12" rx="2.5" />
+                <path d="M8 20h8M12 16v4" />
+                <path d="M8.5 9.5l2 2-2 2M12.5 13.5h3" />
+              </svg>
+            </span>
+            <div class="brand-copy">
+              <span class="brand-name">CodexHost</span>
+              <span class="brand-sub">Encrypted Remote Access</span>
+            </div>
+          </div>
+        </header>
+        <section class="card" aria-live="polite">
+          <div class="state-head">
+            <div class="spinner-ring" aria-hidden="true"></div>
+            <div class="state-head-copy">
+              <h1 class="card-title">Initializing…</h1>
+              <p class="card-meta">Preparing secure connection</p>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+    <script type="module" src="./boot.js"></script>
+  </body>
+</html>

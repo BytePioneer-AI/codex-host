@@ -356,6 +356,40 @@ export const en = {
   "connectDevices.relay.inUse": "In use",
   "connectDevices.relay.closeFirst":
     "Turn off the active relay before switching or changing its control address.",
+  "connectDevices.relay.protocolLabel": "Relay mode",
+  "connectDevices.relay.protocolV2": "Fast Relay v2",
+  "connectDevices.relay.protocolV1": "Legacy v1",
+  "connectDevices.relay.protocolV2Desc":
+    "Instant setup with no certificate wait. Ready to scan immediately.",
+  "connectDevices.relay.protocolV1Desc": "Legacy subdomain mode with automatic TLS certificate.",
+  "connectDevices.relay.v2Hint":
+    "Ready across networks with no phone app needed. Scan the QR code or open the link below.",
+  "connectDevices.relay.v2Off":
+    "Instant remote access through the official relay. Only encrypted traffic is forwarded.",
+  "connectDevices.relay.v2Connecting": "Connecting to relay…",
+  "connectDevices.relay.draining": "Relay server is restarting. Reconnecting automatically.",
+  "connectDevices.relay.unauthorized":
+    "Access key was rejected by the relay server. Check your key and try again.",
+  "connectDevices.relay.openLink": "Open remote access link",
+  "connectDevices.selfRelay.v2Off":
+    "Connect through your own single-binary relay server. Works on any port, IP, or reverse proxy without wildcard DNS.",
+  "connectDevices.selfRelay.v2Url": "Relay URL or pairing link",
+  "connectDevices.selfRelay.v2UrlHint":
+    "Paste the link from codexhost-relay-v2 link, or enter any https:// / http:// address with optional port or path.",
+  "connectDevices.selfRelay.v2InvalidUrl":
+    "Enter a valid relay URL starting with https:// or http:// (port and path allowed).",
+  "connectDevices.selfRelay.v2LinkParsed": "Access key and settings parsed from link.",
+  "connectDevices.selfRelay.v2AccessKey": "Access key (optional)",
+  "connectDevices.selfRelay.v2AccessKeyPlaceholder": "chrv2_… (leave blank if relay is open)",
+  "connectDevices.selfRelay.v2AccessKeySaved": "Saved — leave blank to keep current key",
+  "connectDevices.selfRelay.v2Pin": "Certificate fingerprint (optional)",
+  "connectDevices.selfRelay.v2PinHint":
+    "Only needed for IP addresses using a self-signed certificate (43-character pin).",
+  "connectDevices.selfRelay.v2InvalidPin": "Enter a valid 43-character certificate fingerprint.",
+  "connectDevices.selfRelay.v2HelpStart":
+    "Download or build codexhost-relay-v2 on any server (no wildcard DNS or port 443 required):",
+  "connectDevices.selfRelay.v2HelpLink": "Print the ready-to-paste pairing link:",
+  "connectDevices.selfRelay.v2HelpConnect": "Paste the printed link above and click Enable relay.",
   "connectDevices.selfRelay.title": "Self-hosted encrypted relay",
   "connectDevices.selfRelay.summary": "Your server and domain · No phone app needed",
   "connectDevices.selfRelay.off":
@@ -1776,6 +1810,35 @@ export const zh: Record<ImportLocaleKey, string> = {
   "connectDevices.qrLabel": "登录二维码",
   "connectDevices.relay.inUse": "当前使用",
   "connectDevices.relay.closeFirst": "请先关闭当前中转，再切换中转或修改控制地址。",
+  "connectDevices.relay.protocolLabel": "中转模式",
+  "connectDevices.relay.protocolV2": "轻量中转 v2（推荐）",
+  "connectDevices.relay.protocolV1": "兼容旧版 v1",
+  "connectDevices.relay.protocolV2Desc": "免证书秒连，开启即可扫码打开。",
+  "connectDevices.relay.protocolV1Desc": "旧版独立子域名与自动证书模式。",
+  "connectDevices.relay.v2Hint": "已就绪，手机扫码或点击下方链接即可跨网秒开。",
+  "connectDevices.relay.v2Off": "官方轻量中转，免证书即开即用，只转发加密内容。",
+  "connectDevices.relay.v2Connecting": "正在连接中转…",
+  "connectDevices.relay.draining": "中转服务器正在重启，正在自动重连。",
+  "connectDevices.relay.unauthorized": "中转服务器拒绝了访问密钥，请检查密钥后重试。",
+  "connectDevices.relay.openLink": "打开远程访问链接",
+  "connectDevices.selfRelay.v2Off":
+    "使用自建单二进制中转服务器，支持任意端口、路径或 IP，无需泛解析域名与证书申请。",
+  "connectDevices.selfRelay.v2Url": "中转地址或配对链接",
+  "connectDevices.selfRelay.v2UrlHint":
+    "可直接粘贴 codexhost-relay-v2 link 输出的完整链接，或手填带端口/路径的 https:// 或 http:// 地址。",
+  "connectDevices.selfRelay.v2InvalidUrl":
+    "请输入有效的 https:// 或 http:// 中转地址（支持端口、IP 与路径前缀）。",
+  "connectDevices.selfRelay.v2LinkParsed": "已自动识别链接中的密钥与配置。",
+  "connectDevices.selfRelay.v2AccessKey": "访问密钥（可选）",
+  "connectDevices.selfRelay.v2AccessKeyPlaceholder": "chrv2_…（公开中转可留空）",
+  "connectDevices.selfRelay.v2AccessKeySaved": "已保存，留空保持当前密钥",
+  "connectDevices.selfRelay.v2Pin": "证书指纹（可选）",
+  "connectDevices.selfRelay.v2PinHint": "仅在使用 IP + 自签证书时需要（43 位指纹）。",
+  "connectDevices.selfRelay.v2InvalidPin": "请输入有效的 43 位证书指纹。",
+  "connectDevices.selfRelay.v2HelpStart":
+    "在任意服务器上运行单个 codexhost-relay-v2 二进制（无需泛解析域名或独占 443 端口）：",
+  "connectDevices.selfRelay.v2HelpLink": "生成可直接粘贴的配对链接：",
+  "connectDevices.selfRelay.v2HelpConnect": "将输出的链接粘贴到上方输入框，点击「启用中转」即可。",
   "connectDevices.selfRelay.title": "自建加密中转",
   "connectDevices.selfRelay.summary": "自己的服务器和域名 · 手机无需安装应用",
   "connectDevices.selfRelay.off": "通过自己的服务器中转，和官方中转一样只转发加密内容。",

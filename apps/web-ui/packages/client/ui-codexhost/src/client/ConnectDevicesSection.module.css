@@ -652,6 +652,46 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-width: 0;
+}
+.protocolSwitchRow {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.protocolControl {
+  width: min(320px, 100%);
+}
+.relayAccessLink {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-decoration: none;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-ligatures: none;
+  transition:
+    border-color 0.14s ease,
+    background 0.14s ease;
+}
+.relayAccessLink:hover {
+  border-color: var(--dsw-alias-label-secondary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+.relayAccessLink:focus-visible {
+  outline: 2px solid var(--dsw-alias-label-secondary);
+  outline-offset: 3px;
+}
+.relayAccessLinkText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.relayAccessLink svg {
+  flex: none;
+  color: var(--dsw-alias-label-secondary);
 }
 .relayFields,
 .relayField {
@@ -800,6 +840,12 @@
   }
   .tabs {
     width: 100%;
+  }
+  .protocolControl {
+    width: 100%;
+  }
+  .input {
+    font-size: 16px;
   }
   .methodBar {
     padding: 14px 16px;

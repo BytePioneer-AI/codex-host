@@ -79,6 +79,7 @@ import {
 
 import type { RestoredQueuedMessage } from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type { DesktopScreenshotProgress } from "./desktop-screenshot.ts";
+import { compactRelaySettings, type WebRelaySetSettings } from "./relay-v2-link.ts";
 import {
   parseRemotePeerListResultWithSsh,
   parseRemotePeerSummaryWithSsh,
@@ -567,11 +568,10 @@ export async function copyText(text: string): Promise<void> {
 }
 
 export const accessTokenApi = {
-  relay: async (
-    enabled: boolean,
-    settings?: { name?: string; invite?: string; kind?: "official" | "self-hosted"; host?: string },
-  ) =>
-    webRelayStateSchema.parse(await call<unknown>("codexhost/relaySet", { enabled, ...settings })),
+  relay: async (enabled: boolean, settings?: WebRelaySetSettings) =>
+    webRelayStateSchema.parse(
+      await call<unknown>("codexhost/relaySet", { enabled, ...compactRelaySettings(settings) }),
+    ),
   lan: (enabled: boolean) => call<{ changed: boolean }>("codexhost/lanSet", { enabled }),
   autostart: async (enabled: boolean) =>
     webAutostartStateSchema.parse(await call<unknown>("codexhost/autostartSet", { enabled })),

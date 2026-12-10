@@ -39,6 +39,7 @@ import {
 import { accessTokenApi, ApiError, copyText, readWebAccessAuth, remotePeersApi } from "./api.ts";
 import { runWithTokenRenewal, signOut } from "./auth-watch.ts";
 import { resubmitNotifications } from "./notifications.ts";
+import { compactRelaySettings, type WebRelaySetSettings } from "./relay-v2-link.ts";
 import {
   parseRemotePeerListResultWithSsh,
   parseRemotePeerSummaryWithSsh,
@@ -79,10 +80,7 @@ export interface ConnectDevicesAccessTokenApi {
   lan(enabled: boolean): Promise<{ changed: boolean }>;
   autostart(enabled: boolean): Promise<WebAutostartState>;
   serve(enabled: boolean): Promise<WebServeResult>;
-  relay(
-    enabled: boolean,
-    settings?: { name?: string; invite?: string; kind?: "official" | "self-hosted"; host?: string },
-  ): Promise<WebRelayState>;
+  relay(enabled: boolean, settings?: WebRelaySetSettings): Promise<WebRelayState>;
 }
 
 export interface ConnectDevicesRemotePeersApi {
@@ -202,7 +200,9 @@ export function createDesktopConnectDevicesHostAdapter(
       serve: async (enabled: boolean) =>
         webServeResultSchema.parse(await call("codexhost/tailscaleServeSet", { enabled })),
       relay: async (enabled, settings) =>
-        webRelayStateSchema.parse(await call("codexhost/relaySet", { enabled, ...settings })),
+        webRelayStateSchema.parse(
+          await call("codexhost/relaySet", { enabled, ...compactRelaySettings(settings) }),
+        ),
     },
     remotePeers: {
       list: async (options) =>

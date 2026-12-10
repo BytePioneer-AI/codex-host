@@ -3862,6 +3862,46 @@ it("drops pre-stop claimed human wakes on THREAD_BUSY and re-checks relay budget
   }
 });
 
+it("records the members each message was routed to when it was posted", async () => {
+  const { call, create, post, read } = await setup();
+  const created = await create(
+    [
+      { kind: "harness", harnessId: "pi", handle: "lead", displayName: "Lead" },
+      { kind: "harness", harnessId: "pi", handle: "eng", displayName: "Eng" },
+      { kind: "harness", harnessId: "pi", handle: "qa", displayName: "QA" },
+    ],
+    { leaderMemberIndex: 0 },
+  );
+  const {
+    roomId,
+    members: [lead, eng, qa],
+  } = created;
+  const recipients = async () => (await read(roomId)).at(-1)?.recipientMemberIds;
+
+  await post(roomId, "unaddressed request");
+  expect(await recipients()).toEqual([lead!.memberId]);
+
+  // A message addressed to a muted member is not routed to the default member.
+  await call(GROUPS_UPDATE_MEMBER_METHOD, {
+    roomId,
+    memberId: qa!.memberId,
+    status: "muted",
+  });
+  await post(roomId, `${formatGroupMemberMentionLink("QA", qa!.memberId)} muted target`);
+  expect(await recipients()).toEqual([]);
+
+  // last_speaker routes only to the last speaker, never to everyone.
+  await call(GROUPS_UPDATE_METHOD, {
+    roomId,
+    unmentionedMemberId: null,
+    unmentionedPolicy: "last_speaker",
+  });
+  await post(roomId, "nobody has spoken yet");
+  expect(await recipients()).toEqual([]);
+  await post(roomId, `${formatGroupMemberMentionLink("Eng", eng!.memberId)} targeted`);
+  expect(await recipients()).toEqual([eng!.memberId]);
+});
+
 it("enforces optional leader mode: leader dispatches teammates, non-leaders can only wake leader, and switching/clearing works", async () => {
   const { fixture, call, create, post, read, started, answer } = await setup();
   const created = await create(

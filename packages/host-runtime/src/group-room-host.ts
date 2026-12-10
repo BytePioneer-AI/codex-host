@@ -2223,6 +2223,7 @@ export class GroupRoomHost {
               ? active.filter((m) => m.memberId === room.lastSpeakerMemberId)
               : [];
     }
+    const recipientMemberIds = targets.map((m) => m.memberId);
     if (sender) {
       if (hasGroupNoReplyDirective(content)) {
         targets = [];
@@ -2289,6 +2290,7 @@ export class GroupRoomHost {
       content,
       ...(input.attachments?.length ? { attachments: input.attachments } : {}),
       mentionedMemberIds: mentioned.map((m) => m.memberId),
+      recipientMemberIds,
       hopCount: hop,
       ...(mentionAll ? { mentionAll: true } : {}),
       ...(input.replyToSeq !== undefined ? { replyToSeq: input.replyToSeq } : {}),

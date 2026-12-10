@@ -117,13 +117,14 @@ function routedToMember(
 ): boolean {
   const leaderId = activeLeaderId(room);
   if (leaderId === undefined || leaderId === member.memberId) return true;
-  if (msg.seq === triggerSeq) return true;
-  if (msg.mentionAll === true || msg.mentionedMemberIds.includes(member.memberId)) return true;
-  // Unaddressed user messages follow the room's unmentioned routing.
-  if (msg.senderType !== "user" || msg.mentionedMemberIds.length > 0) return false;
-  return room.unmentionedMemberId !== undefined
-    ? room.unmentionedMemberId === member.memberId
-    : room.unmentionedPolicy !== "none";
+  // Messages posted before recipients were recorded keep full-room delivery.
+  if (msg.recipientMemberIds === undefined) return true;
+  return (
+    msg.seq === triggerSeq ||
+    msg.mentionAll === true ||
+    msg.mentionedMemberIds.includes(member.memberId) ||
+    msg.recipientMemberIds.includes(member.memberId)
+  );
 }
 
 function rulesBlock(

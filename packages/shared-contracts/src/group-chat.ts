@@ -259,6 +259,8 @@ export const groupMessageSchema = z.object({
   attachments: z.array(groupAttachmentSchema).max(12).optional(),
   mentionedMemberIds: z.array(groupMemberIdSchema),
   mentionAll: z.boolean().optional(),
+  /** Members the Host routed this message to when it was posted; absent on older messages. */
+  recipientMemberIds: z.array(groupMemberIdSchema).optional(),
   hopCount: nonnegativeInteger,
   durationMs: nonnegativeInteger.optional(),
   createdAt: timestamp,

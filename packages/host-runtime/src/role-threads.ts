@@ -37,24 +37,34 @@ export function roleThreadParams(
 ): JsonObject {
   const route = decodeCreateRoute(request);
   const externalRoute = route && route.harnessId !== "codex" ? route : undefined;
+  const codexRoleRoute =
+    route && route.harnessId === "codex" && route.roleSlug !== undefined ? route : undefined;
   const hasExplicitModel =
+    !codexRoleRoute &&
     params.model !== undefined &&
     params.model !== null &&
     (typeof params.model !== "string" || params.model.trim().length > 0);
   const harnessId =
     externalRoute?.harnessId ??
-    (typeof params.harnessId === "string"
-      ? params.harnessId
-      : hasExplicitModel
-        ? "codex"
-        : role.harnessId);
+    (codexRoleRoute
+      ? "codex"
+      : typeof params.harnessId === "string"
+        ? params.harnessId
+        : hasExplicitModel
+          ? "codex"
+          : role.harnessId);
   const sameHarness = harnessId === role.harnessId;
-  const model =
-    (externalRoute ? undefined : params.model) ?? (sameHarness ? role.model : undefined);
-  const config =
+  const rawConfig =
     params.config && typeof params.config === "object" && !Array.isArray(params.config)
       ? params.config
-      : {};
+      : undefined;
+  const strippedConfigModel =
+    rawConfig !== undefined &&
+    typeof rawConfig.model === "string" &&
+    rawConfig.model.startsWith("codexhost/");
+  const config: JsonObject = strippedConfigModel
+    ? Object.fromEntries(Object.entries(rawConfig).filter(([key]) => key !== "model"))
+    : (rawConfig ?? {});
   const thinkingCleared = params.thinkingOptionId === null;
   const explicitThinking = thinkingCleared
     ? undefined
@@ -62,26 +72,49 @@ export function roleThreadParams(
   const thinking = thinkingCleared
     ? undefined
     : (explicitThinking ?? (sameHarness ? role.thinkingOptionId : undefined));
-  const { harnessId: _harness, thinkingOptionId: _thinking, ...nativeParams } = params;
+  const { harnessId: _harness, thinkingOptionId: _thinking, ...restParams } = params;
+  const nativeParams: JsonObject = strippedConfigModel
+    ? Object.keys(config).length > 0
+      ? { ...restParams, config }
+      : Object.fromEntries(Object.entries(restParams).filter(([key]) => key !== "config"))
+    : restParams;
   if (harnessId === "codex") {
+    const baseNativeParams: JsonObject = codexRoleRoute
+      ? Object.fromEntries(Object.entries(nativeParams).filter(([key]) => key !== "model"))
+      : nativeParams;
     let codexModelFields: JsonObject = {};
-    if (typeof model === "string") {
-      const ref = parseRoleModelRef(model);
+    if (codexRoleRoute?.model) {
       codexModelFields = {
-        model: ref.id,
-        ...(ref.serviceTier === undefined ? {} : { serviceTier: ref.serviceTier }),
+        model: codexRoleRoute.model.id,
+        ...(codexRoleRoute.model.serviceTier === undefined
+          ? {}
+          : { serviceTier: codexRoleRoute.model.serviceTier }),
       };
-    } else if (model !== undefined) {
-      codexModelFields = { model };
+    } else {
+      const model =
+        (codexRoleRoute || externalRoute ? undefined : params.model) ??
+        (sameHarness ? role.model : undefined);
+      if (typeof model === "string") {
+        const ref = parseRoleModelRef(model);
+        codexModelFields = {
+          model: ref.id,
+          ...(ref.serviceTier === undefined ? {} : { serviceTier: ref.serviceTier }),
+        };
+      } else if (model !== undefined) {
+        codexModelFields = { model };
+      }
     }
     return {
-      ...nativeParams,
+      ...baseNativeParams,
       ...codexModelFields,
       ...(thinking === undefined
         ? {}
         : { config: { ...config, model_reasoning_effort: thinking } }),
     };
   }
+  const model =
+    (codexRoleRoute || externalRoute ? undefined : params.model) ??
+    (sameHarness ? role.model : undefined);
   const selectedModel =
     externalRoute?.model ??
     (model === undefined
@@ -101,7 +134,6 @@ export function roleThreadParams(
       ...(externalRoute?.permissionModeId
         ? { permissionModeId: externalRoute.permissionModeId }
         : {}),
-      ...(externalRoute?.prewarm ? { prewarm: true } : {}),
     }),
   };
 }

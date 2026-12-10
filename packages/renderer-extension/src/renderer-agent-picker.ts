@@ -127,6 +127,8 @@ export interface RendererAgentPickerControl {
     onSelectRole: (roleSlug: string) => void,
     onManageRoles?: () => void,
   ): void;
+  setActiveRole?(roleSlug: string | null): void;
+  hasRoles?(): boolean;
   setSettingsEntry?(entry: PickerSettingsEntry | null): void;
   setSpinnerActive?(active: boolean): void;
   setBoundHandoff(agent: RendererAgent | null, showSameHandoff: boolean): void;
@@ -193,6 +195,7 @@ export function rendererAgentPickerView(
   availability: AgentAvailability = {},
   plugin?: HarnessPluginDescriptor,
   handoffAvailable = false,
+  hasRoles = false,
 ): RendererAgentPickerView {
   const boundHandoff = state.phase === "locked" && handoffAvailable;
   const optionDisabled = Object.fromEntries(
@@ -224,7 +227,7 @@ export function rendererAgentPickerView(
     triggerDisabled:
       switching ||
       (state.phase === "locked" && !handoffAvailable) ||
-      (state.phase === "draft" && agents.length < 2 && state.agent === "codex"),
+      (state.phase === "draft" && agents.length < 2 && state.agent === "codex" && !hasRoles),
     nativeModelHidden: switching || state.agent !== "codex",
     optionDisabled,
     downloadVisible,
@@ -837,8 +840,21 @@ export function mountRendererAgentPicker(
   let currentRoles: readonly PickerRoleOption[] = [];
   let currentSelectRole: ((roleSlug: string) => void) | null = null;
   let currentManageRoles: (() => void) | undefined;
+  let activeRoleSlug: string | null = null;
+  const roleButtons = new Map<string, { button: HTMLButtonElement; check: HTMLElement }>();
+
+  const syncRoleSelectionState = (): void => {
+    for (const [slug, item] of roleButtons) {
+      const selected = activeRoleSlug === slug;
+      item.button.setAttribute("aria-checked", String(selected));
+      item.button.setAttribute("aria-pressed", String(selected));
+      item.button.style.background = selected ? "rgba(127, 127, 127, 0.16)" : "transparent";
+      item.check.style.visibility = selected ? "visible" : "hidden";
+    }
+  };
 
   const renderRolesSection = (): void => {
+    roleButtons.clear();
     const visible =
       boundHandoffAgent === null && currentRoles.length > 0 && currentSelectRole !== null;
     rolesSection.hidden = !visible;
@@ -884,7 +900,7 @@ export function mountRendererAgentPicker(
     for (const role of currentRoles) {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.setAttribute("role", "menuitem");
+      btn.setAttribute("role", "menuitemradio");
       btn.setAttribute("data-codexhost-picker-role", role.slug);
       btn.style.display = "flex";
       btn.style.alignItems = "center";
@@ -899,12 +915,17 @@ export function mountRendererAgentPicker(
       btn.style.font = "500 12.5px/1 system-ui, sans-serif";
       btn.style.textAlign = "left";
       btn.style.cursor = "pointer";
-      btn.addEventListener("pointerenter", () => {
-        btn.style.background = "rgba(127, 127, 127, 0.12)";
-      });
-      btn.addEventListener("pointerleave", () => {
-        btn.style.background = "transparent";
-      });
+      const updateRoleHighlight = (active: boolean): void => {
+        const selected = btn.getAttribute("aria-checked") === "true";
+        btn.style.background =
+          selected || (active && !btn.disabled)
+            ? `rgba(127, 127, 127, ${selected ? "0.16" : "0.12"})`
+            : "transparent";
+      };
+      btn.addEventListener("pointerenter", () => updateRoleHighlight(true));
+      btn.addEventListener("pointerleave", () => updateRoleHighlight(false));
+      btn.addEventListener("focus", () => updateRoleHighlight(true));
+      btn.addEventListener("blur", () => updateRoleHighlight(false));
 
       const avatarSrc = resolveAvatar?.(role.avatar) ?? "";
       if (avatarSrc) {
@@ -951,13 +972,26 @@ export function mountRendererAgentPicker(
       harnessTag.style.flex = "none";
       btn.append(harnessTag);
 
+      const check = document.createElement("span");
+      check.textContent = "\u2713";
+      check.setAttribute("aria-hidden", "true");
+      check.style.width = "14px";
+      check.style.flex = "none";
+      check.style.textAlign = "center";
+      check.style.visibility = "hidden";
+      btn.append(check);
+
       btn.addEventListener("click", () => {
+        const selected = btn.getAttribute("aria-checked") === "true";
         close();
-        currentSelectRole?.(role.slug);
+        trigger.focus();
+        if (!selected) currentSelectRole?.(role.slug);
       });
+      roleButtons.set(role.slug, { button: btn, check });
       nodes.push(btn);
     }
     rolesSection.replaceChildren(...nodes);
+    syncRoleSelectionState();
   };
 
   const settingsSection = document.createElement("div");
@@ -1163,6 +1197,14 @@ export function mountRendererAgentPicker(
       currentManageRoles = onManageRoles;
       renderRolesSection();
     },
+    setActiveRole(roleSlug) {
+      if (activeRoleSlug === roleSlug) return;
+      activeRoleSlug = roleSlug;
+      syncRoleSelectionState();
+    },
+    hasRoles() {
+      return currentRoles.length > 0;
+    },
     setSettingsEntry(entry) {
       currentSettingsEntry = entry;
       renderSettingsEntry();
@@ -1225,6 +1267,7 @@ export function renderRendererAgentPicker(
     availability,
     plugin,
     effectiveHandoff,
+    Boolean(role) || (control.hasRoles?.() ?? false),
   );
   const boundHandoff = state.phase === "locked" && effectiveHandoff;
   const hasOtherReady =
@@ -1232,6 +1275,8 @@ export function renderRendererAgentPicker(
     control.agents.some((agent) => agent !== state.agent && !(view.optionDisabled[agent] ?? true));
   control.updateAvailability(availability);
   control.setBoundHandoff(boundHandoff ? state.agent : null, boundHandoff && !hasOtherReady);
+  const activeDraftRole = state.phase === "draft" && role !== undefined;
+  control.setActiveRole?.(activeDraftRole ? role.slug : null);
   const iconKey = role
     ? JSON.stringify([state.agent, role.slug, role.avatar, role.accentColor, role.avatarUrl])
     : state.agent;
@@ -1282,7 +1327,7 @@ export function renderRendererAgentPicker(
   for (const agent of control.agents) {
     const option = control.options[agent];
     if (!option) continue;
-    const selected = agent === state.agent;
+    const selected = agent === state.agent && !activeDraftRole;
     const externalAgent = agent !== "codex" ? (agent as ExternalRendererAgent) : null;
     const showInstall = externalAgent !== null && view.downloadVisible[externalAgent] === true;
     const showError = externalAgent !== null && view.errorVisible[externalAgent] === true;

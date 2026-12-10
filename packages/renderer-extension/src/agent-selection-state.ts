@@ -2,6 +2,7 @@ import type {
   HarnessModelRef,
   HarnessPermissionModeId,
   HarnessThinkingOptionId,
+  RoleSlug,
 } from "@codexhost/shared-contracts";
 
 /** External IDs come from the target Host's plugin directory. */
@@ -25,6 +26,7 @@ export interface DraftComposerState {
   agent: RendererAgent;
   phase: ComposerAgentPhase;
   composerId: string;
+  roleSlug?: RoleSlug;
   configurationByAgent?: Record<string, AgentConfiguration>;
 }
 type MutableComposerState = DraftComposerState;
@@ -38,7 +40,7 @@ export interface DraftAgentControllerOptions {
   defaultAgent?: RendererAgent;
 }
 export interface DraftAgentSwitchOperations {
-  applyAgent(agent: RendererAgent): boolean;
+  applyAgent(agent: RendererAgent, roleSlug?: RoleSlug): boolean;
   clearPrewarm(): Promise<void>;
 }
 function defaultIdFactory(sequence: number): string {
@@ -175,6 +177,7 @@ export class DraftAgentController<Composer extends object> {
     this.#pendingSubmissions.delete(state);
     state.agent = agent;
     state.phase = "locked";
+    delete state.roleSlug;
     if (agent !== "codex") {
       state.configurationByAgent = {
         ...state.configurationByAgent,
@@ -185,6 +188,15 @@ export class DraftAgentController<Composer extends object> {
         },
       };
     }
+    return state;
+  }
+  roleSlug(composer: Composer): RoleSlug | undefined {
+    return this.#state(composer).roleSlug;
+  }
+  setRoleSlug(composer: Composer, roleSlug?: RoleSlug): Readonly<DraftComposerState> {
+    const state = this.#state(composer);
+    if (roleSlug) state.roleSlug = roleSlug;
+    else delete state.roleSlug;
     return state;
   }
   clearConfiguration(composer: Composer): void {
@@ -215,9 +227,14 @@ export class DraftAgentController<Composer extends object> {
   setExternalModel(
     composer: Composer,
     agent: ExternalRendererAgent,
-    model: HarnessModelRef,
+    model?: HarnessModelRef,
   ): Readonly<DraftComposerState> {
-    return this.#configure(composer, agent, { model });
+    const state = this.#configure(composer, agent, {});
+    const configuration = state.configurationByAgent?.[agent];
+    if (!configuration) return state;
+    if (model) configuration.model = model;
+    else delete configuration.model;
+    return state;
   }
   setExternalThinkingOption(
     composer: Composer,
@@ -288,23 +305,30 @@ export class DraftAgentController<Composer extends object> {
     composer: Composer,
     nextAgent: RendererAgent,
     operations: DraftAgentSwitchOperations,
+    nextRoleSlug?: RoleSlug,
   ): Promise<boolean> {
     const state = this.#state(composer);
     if (!this.#enabledAgents.has(nextAgent)) return false;
     if (state.phase !== "draft" || this.#switching.has(state)) return false;
-    if (state.agent === nextAgent) return true;
+    if (state.agent === nextAgent && state.roleSlug === nextRoleSlug) return true;
     this.#pendingSubmissions.delete(state);
     this.#switching.add(state);
+    const apply = (agent: RendererAgent, roleSlug?: RoleSlug): boolean =>
+      roleSlug === undefined
+        ? operations.applyAgent(agent)
+        : operations.applyAgent(agent, roleSlug);
     try {
-      if (!operations.applyAgent(nextAgent)) return false;
+      if (!apply(nextAgent, nextRoleSlug)) return false;
       try {
         await operations.clearPrewarm();
       } catch (error) {
-        if (!operations.applyAgent(state.agent))
+        if (!apply(state.agent, state.roleSlug))
           throw new Error("Draft Agent switch could not restore the prior Agent", { cause: error });
         return false;
       }
       state.agent = nextAgent;
+      if (nextRoleSlug) state.roleSlug = nextRoleSlug;
+      else delete state.roleSlug;
       return true;
     } finally {
       this.#switching.delete(state);

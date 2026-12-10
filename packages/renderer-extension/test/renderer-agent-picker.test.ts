@@ -470,4 +470,86 @@ describe("Renderer Agent picker presentation", () => {
       control.dispose();
     }
   });
+
+  it("marks the active draft Role as checked and allows switching back to its plain Agent", () => {
+    const onSelect = vi.fn();
+    const onSelectRole = vi.fn();
+    const control = mountRendererAgentPicker(
+      "composer-draft-role",
+      ["codex", "pi"],
+      onSelect,
+      () => {},
+    );
+    document.body.append(control.root);
+    try {
+      control.setRoles?.(
+        [
+          {
+            slug: "reviewer",
+            name: "代码审查官",
+            harnessId: "codex",
+            avatar: "builtin:reviewer-otter",
+          },
+          {
+            slug: "builder",
+            name: "构建助手",
+            harnessId: "pi",
+            avatar: "builtin:builder-otter",
+          },
+        ],
+        onSelectRole,
+      );
+      renderRendererAgentPicker(
+        control,
+        { agent: "codex", phase: "draft" },
+        "ready",
+        false,
+        { pi: "ready" },
+        null,
+        false,
+        false,
+        {
+          slug: "reviewer",
+          name: "代码审查官",
+          avatar: "builtin:reviewer-otter",
+          accentColor: "mist",
+        },
+      );
+      const reviewerBtn = control.menu.querySelector<HTMLButtonElement>(
+        '[data-codexhost-picker-role="reviewer"]',
+      );
+      const builderBtn = control.menu.querySelector<HTMLButtonElement>(
+        '[data-codexhost-picker-role="builder"]',
+      );
+      const codexBtn = control.options.codex?.button;
+      expect(reviewerBtn?.getAttribute("aria-checked")).toBe("true");
+      expect(builderBtn?.getAttribute("aria-checked")).toBe("false");
+      expect(codexBtn?.getAttribute("aria-checked")).toBe("false");
+      expect(codexBtn?.getAttribute("aria-pressed")).toBe("false");
+      expect(
+        control.iconSlot.querySelector("[data-codexhost-sidebar-role-avatar='reviewer']"),
+      ).not.toBeNull();
+
+      // Clicking the already-selected Role does not re-trigger selection.
+      reviewerBtn?.click();
+      expect(onSelectRole).not.toHaveBeenCalled();
+
+      // Clicking another Role invokes onSelectRole.
+      builderBtn?.click();
+      expect(onSelectRole).toHaveBeenCalledExactlyOnceWith("builder");
+
+      // Clicking plain Codex while a Codex Role is active still fires onSelect("codex").
+      codexBtn?.click();
+      expect(onSelect).toHaveBeenCalledExactlyOnceWith("codex");
+
+      // Clearing the draft Role returns selection state to plain Codex.
+      renderRendererAgentPicker(control, { agent: "codex", phase: "draft" }, "ready", false, {
+        pi: "ready",
+      });
+      expect(reviewerBtn?.getAttribute("aria-checked")).toBe("false");
+      expect(codexBtn?.getAttribute("aria-checked")).toBe("true");
+    } finally {
+      control.dispose();
+    }
+  });
 });

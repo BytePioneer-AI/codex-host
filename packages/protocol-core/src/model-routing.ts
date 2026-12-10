@@ -10,6 +10,7 @@ import {
   type HarnessPermissionModeId,
   type HarnessThinkingOptionId,
   type JsonRpcRequest,
+  type RoleSlug,
 } from "@codexhost/shared-contracts";
 
 export const PI_NATIVE_TRANSPORT_MODEL_ID = "codexhost/pi-native";
@@ -68,6 +69,7 @@ export interface CreateRoute {
   model?: HarnessModelRef;
   thinkingOptionId?: HarnessThinkingOptionId;
   permissionModeId?: HarnessPermissionModeId;
+  roleSlug?: RoleSlug;
   prewarm?: true;
 }
 
@@ -430,12 +432,13 @@ export function decodeCreateRoute(request: JsonRpcRequest): CreateRoute | null {
     const { prewarm, ...selection } = pluginRoute;
     return {
       harnessId: pluginRoute.harnessId,
-      routeMode: "native",
+      ...(pluginRoute.harnessId === "codex" ? {} : { routeMode: "native" as const }),
       transportModelId: prewarm ? encodeHarnessPluginRoute(selection) : request.params.model,
       ...(prewarm ? { prewarm } : {}),
       ...(pluginRoute.model ? { model: pluginRoute.model } : {}),
       ...(pluginRoute.thinkingOptionId ? { thinkingOptionId: pluginRoute.thinkingOptionId } : {}),
       ...(pluginRoute.permissionModeId ? { permissionModeId: pluginRoute.permissionModeId } : {}),
+      ...(pluginRoute.roleSlug ? { roleSlug: pluginRoute.roleSlug } : {}),
     };
   }
 

@@ -11,6 +11,8 @@ mod desktop_lifecycle;
 #[cfg(unix)]
 mod desktop_lifecycle_storage;
 mod desktop_path_overrides;
+#[cfg(any(target_os = "windows", test))]
+mod desktop_proxy;
 mod desktop_shell;
 mod host_service;
 mod installation_layout;
@@ -1207,7 +1209,7 @@ fn host_chain_failure_message(outcome: HostChainWaitOutcome) -> Option<&'static 
 fn supervise_desktop(
     installation: &DesktopInstallation,
     options: &ResolvedLaunchOptions,
-    desktop_arguments: &[OsString],
+    proxy_arguments: &[OsString],
     environment: &ManagedDesktopEnvironment,
     control: &RuntimeControl,
     descriptor_path: &Path,
@@ -1220,8 +1222,11 @@ fn supervise_desktop(
         startup_trace("launching Codex Desktop");
         DesktopLaunchMode::DirectExecutable
     };
-    let desktop_arguments =
-        desktop_path_overrides::launch_arguments(desktop_arguments, &environment.variables);
+    let desktop_arguments = desktop_proxy::append_to_launch_arguments(
+        &control.renderer_cdp_arguments,
+        &environment.variables,
+        proxy_arguments,
+    );
     let mut desktop = launch_desktop_with_removed_environment(
         installation,
         &options.shim,
@@ -1719,6 +1724,8 @@ fn launch_gui(
         }
     };
 
+    // An existing controlled Desktop keeps its settings. Validate before any recovery can stop a process.
+    let proxy_arguments = desktop_proxy::from_environment()?;
     let mut launch_state = WindowsLaunchAttemptState::new(windows_direct, &installation);
     if !windows_direct && launch_state.spawn_windows_direct {
         startup_trace("Codex Desktop owl runtime detected; using WindowsDirect spawn");
@@ -1787,7 +1794,7 @@ fn launch_gui(
         let result = supervise_desktop(
             &installation,
             &options,
-            &control.renderer_cdp_arguments,
+            &proxy_arguments,
             &environment,
             &control,
             &descriptor_path,

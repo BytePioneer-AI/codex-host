@@ -411,6 +411,21 @@ describe("tool normalization", () => {
     assert.deepEqual(texts, { path: "f", oldText: "keep\nold", newText: "keep\nnew" });
     assert.equal(diffTexts({ path: "n", kind: "add", unifiedDiff: "+x" }).oldText, null);
   });
+
+  it("keeps hunk lines that start with --- or +++", () => {
+    // Only the lines before the `@@` header name the files. Inside the hunk,
+    // `---n;` removes the line `--n;` and `+++n;` adds the line `++n;`.
+    const texts = diffTexts({
+      path: "f.c",
+      kind: "update",
+      unifiedDiff: "--- a/f.c\n+++ b/f.c\n@@ -1,2 +1,2 @@\n int n = 0;\n---n;\n+++n;",
+    });
+    assert.deepEqual(texts, {
+      path: "f.c",
+      oldText: "int n = 0;\n--n;",
+      newText: "int n = 0;\n++n;",
+    });
+  });
 });
 
 describe("tool output cap", () => {

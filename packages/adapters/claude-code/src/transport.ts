@@ -9,6 +9,7 @@ import type {
 } from "@codexhost/shared-contracts";
 
 import type { ClaudeSlashCommandSnapshot } from "./slash-commands.js";
+import type { ClaudeCustomProviderAccountsProbeResult } from "./custom-provider-quota.js";
 import type { ClaudeNativeFileChange } from "./file-change.js";
 import type { ClaudeModelInspectionSnapshot } from "./model-catalog.js";
 import type { ClaudePermissionMode } from "./permission-modes.js";
@@ -418,7 +419,15 @@ export interface ClaudeAdapterDependencies {
     sourceSessionId: string;
   }): Promise<{ sessionId: string }>;
   getSessionInfo(input: { sessionId: string }): Promise<{ cwd?: string } | undefined>;
+  /**
+   * Legacy custom-Provider account hook retained for compatibility; when both
+   * hooks are supplied, `inspectCustomProviderAccounts` takes precedence over
+   * `probeCustomProviderAccounts`.
+   */
   inspectCustomProviderAccounts?(signal?: AbortSignal): Promise<readonly HarnessAccountSnapshot[]>;
+  probeCustomProviderAccounts?(
+    signal?: AbortSignal,
+  ): Promise<ClaudeCustomProviderAccountsProbeResult>;
   inspectInstallation(): void;
   /** Null means the native transcript is absent, not a successfully read empty history. */
   readSessionMessages(input: { cwd: string; sessionId: string }): Promise<unknown[] | null>;

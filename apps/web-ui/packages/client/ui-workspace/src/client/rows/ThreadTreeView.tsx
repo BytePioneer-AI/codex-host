@@ -270,7 +270,7 @@ export function ThreadTreeViewProvider({
           | undefined;
       }) => {
         const state = childrenLoadState(node.id);
-        return state === "loading" || (state !== "done" && unloadedThreadDescendantCount(node) > 0);
+        return state === "loading" || unloadedThreadDescendantCount(node, state) > 0;
       },
     }),
     [childLimits, childrenLoadState, current, revealedId],
@@ -302,8 +302,7 @@ export function ThreadTreeViewProvider({
           if (
             targetNode !== undefined &&
             (targetNode.tree?.children.length ?? 0) === 0 &&
-            unloadedThreadDescendantCount(targetNode) > 0 &&
-            loadState !== "done" &&
+            unloadedThreadDescendantCount(targetNode, loadState) > 0 &&
             loadState !== "loading"
           ) {
             browser.loadMoreChildren?.(id as SessionId, THREAD_CHILDREN_REMOTE_PAGE_SIZE);

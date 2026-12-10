@@ -36,6 +36,10 @@ import {
   installRendererSettingsRailTrigger,
   type RendererSettingsRailTriggerControl,
 } from "./settings/trigger.js";
+import {
+  installRendererGitHubStarSidebarCard,
+  type RendererGitHubStarSidebarCardControl,
+} from "./settings/github-star-sidebar-card.js";
 
 const UPDATE_CHECK_TIMEOUT_MS = 5_000;
 const ANNOUNCEMENT_CHECK_TIMEOUT_MS = 20_000;
@@ -82,6 +86,7 @@ export function installRendererSettingsLifecycle(
   let shell: RendererSettingsShell | null = null;
   let pluginPages: RendererSettingsPluginPagesSource | null = null;
   let trigger: RendererSettingsRailTriggerControl | null = null;
+  let starSidebarCard: RendererGitHubStarSidebarCardControl | null = null;
   let localeRequest: Promise<void> | null = null;
   let checkedUpdateClient: RendererUpdateClient | null = null;
   let retryUpdateClient: RendererUpdateClient | null = null;
@@ -317,6 +322,7 @@ export function installRendererSettingsLifecycle(
     shell = null;
     pluginPages = null;
     const mounted = mount();
+    starSidebarCard?.setMessages(rendererSettingsMessages(locale));
     options.onLocaleChange?.(locale);
 
     if (reopen) {
@@ -510,6 +516,11 @@ export function installRendererSettingsLifecycle(
   };
 
   mount();
+  starSidebarCard = installRendererGitHubStarSidebarCard({
+    ownerWindow,
+    getClient: () => options.getUpdateClient?.() ?? null,
+    messages: rendererSettingsMessages(locale),
+  });
   void refreshLocale();
   refreshUpdateIndicator();
   checkReleaseAnnouncement();
@@ -523,6 +534,7 @@ export function installRendererSettingsLifecycle(
     },
     refresh() {
       const refreshed = trigger?.refresh() ?? false;
+      starSidebarCard?.refresh();
       refreshUpdateIndicator();
       checkReleaseAnnouncement();
       return refreshed;
@@ -539,6 +551,8 @@ export function installRendererSettingsLifecycle(
       clearUpdatePeriodicRefresh();
       activeAnnouncementDialog?.dispose();
       activeAnnouncementDialog = null;
+      starSidebarCard?.dispose();
+      starSidebarCard = null;
       trigger?.dispose();
       shell?.dispose();
       pluginPages?.dispose?.();

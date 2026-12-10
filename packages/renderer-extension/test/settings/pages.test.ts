@@ -56,8 +56,9 @@ class FakeElement {
   className = "";
   readonly classList = {
     add: (...tokens: string[]) => {
-      const classes = this.className.split(/\s+/u).filter(Boolean);
-      this.className = [...new Set([...classes, ...tokens])].join(" ");
+      this.className = [
+        ...new Set([...this.className.split(/\s+/).filter(Boolean), ...tokens]),
+      ].join(" ");
     },
   };
   hidden = false;
@@ -3841,6 +3842,7 @@ describe("Renderer Updates page", () => {
     expect(pageEl.children.indexOf(controls)).toBeLessThan(pageEl.children.indexOf(starBanner));
     expect(pageEl.children.indexOf(starBanner)).toBeLessThan(pageEl.children.indexOf(notesSection));
     expect(visibleText(starBanner)).toContain("如果 CodexHost 帮到了你，请在 GitHub 点个 Star");
+    expect(elementWithClass(starBanner, "settings-github-star-svg").tagName).toBe("svg");
     const starLink = descendants(starBanner).find(({ tagName }) => tagName === "a");
     expect(starLink).toMatchObject({
       href: "https://github.com/BytePioneer-AI/codex-host",

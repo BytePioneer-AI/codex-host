@@ -16,6 +16,10 @@ import {
 import { AccessTokenStore } from "../src/access-tokens.ts";
 import { AccessAuth, CredentialConnections, LOCAL_CREDENTIAL } from "../src/auth.ts";
 import { readServiceOptions } from "../src/background-service.ts";
+import {
+  OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
+  relayV2WebEntryUrl,
+} from "../src/remote-relay/settings.ts";
 import { PeerHostManager } from "../src/peer-host-manager.ts";
 import { PeerHostStore, parseConnectionLink } from "../src/peer-host-store.ts";
 import { isLocalConnection, RequestTrust } from "../src/request-trust.ts";
@@ -815,4 +819,27 @@ it("connects cross-computer Peer over Relay v2 via managedLoopbackPort end-to-en
   const [wsMsg] = await once(ws, "message");
   assert.equal(rawToBuffer(wsMsg as RawData).toString("utf8"), "ws-ok:hello-peer-ws");
   ws.close();
+});
+
+it("defaults self-hosted Relay v2 web entry to the self-hosted relay URL instead of the official entry", () => {
+  assert.equal(
+    relayV2WebEntryUrl({ relayKind: "official", relayProtocol: "v2" }),
+    OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
+  );
+  assert.equal(
+    relayV2WebEntryUrl({
+      relayKind: "self-hosted",
+      relayProtocol: "v2",
+      relayV2Url: "wss://relay.example.com:8443/",
+    }),
+    "https://relay.example.com:8443",
+  );
+  assert.equal(
+    relayV2WebEntryUrl({
+      relayKind: "self-hosted",
+      relayProtocol: "v2",
+      relayV2Url: "http://127.0.0.1:18443/",
+    }),
+    "http://127.0.0.1:18443",
+  );
 });

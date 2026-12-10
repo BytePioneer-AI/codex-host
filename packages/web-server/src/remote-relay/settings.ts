@@ -37,6 +37,13 @@ export function relayV2Url(settings: RelaySettings): string | undefined {
   return relayKind(settings) === "official" ? OFFICIAL_RELAY_V2_URL : settings.relayV2Url;
 }
 
-export function relayV2WebEntryUrl(settings: Pick<RelaySettings, "relayV2WebEntryUrl">): string {
-  return settings.relayV2WebEntryUrl ?? OFFICIAL_RELAY_V2_WEB_ENTRY_URL;
+export function relayV2WebEntryUrl(settings: RelaySettings): string {
+  if (settings.relayV2WebEntryUrl) return settings.relayV2WebEntryUrl;
+  if (relayKind(settings) === "self-hosted" && settings.relayV2Url) {
+    return settings.relayV2Url
+      .replace(/^wss:/i, "https:")
+      .replace(/^ws:/i, "http:")
+      .replace(/\/+$/, "");
+  }
+  return OFFICIAL_RELAY_V2_WEB_ENTRY_URL;
 }

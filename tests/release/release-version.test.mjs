@@ -12,6 +12,11 @@ import {
   validateReleaseVersion,
 } from "../../scripts/release/prepare-version.mjs";
 
+const pluginManifests = [
+  "plugins/codexhost/.claude-plugin/plugin.json",
+  "plugins/codexhost/.codex-plugin/plugin.json",
+];
+
 async function createRepositoryFixture() {
   const root = await mkdtemp(path.join(os.tmpdir(), "codexhost-release-version-"));
   await writeFile(
@@ -48,6 +53,11 @@ async function createRepositoryFixture() {
     `[package]\nname = "codexhost-example"\nversion.workspace = true\nedition.workspace = true\n`,
   );
   await writeFile(path.join(root, "crates/example/src/lib.rs"), "pub fn example() {}\n");
+  for (const manifest of pluginManifests) {
+    const filePath = path.join(root, manifest);
+    await mkdir(path.dirname(filePath), { recursive: true });
+    await writeFile(filePath, '{\n  "name": "codexhost",\n  "version": "0.0.0"\n}\n');
+  }
   return root;
 }
 
@@ -89,7 +99,13 @@ describe("release version preparation", () => {
       try {
         const prepared = await prepareReleaseVersion({ root, version: "0.2.0-beta.1" });
         expect(prepared).toEqual({
-          changedFiles: ["package.json", "package-lock.json", "Cargo.toml", "Cargo.lock"],
+          changedFiles: [
+            "package.json",
+            "package-lock.json",
+            "Cargo.toml",
+            "Cargo.lock",
+            ...pluginManifests,
+          ],
           tag: "v0.2.0-beta.1",
           version: "0.2.0-beta.1",
         });
@@ -104,6 +120,12 @@ describe("release version preparation", () => {
         expect(lockfile.packages["packages/example"].version).toBe("0.0.0");
         expect(cargoManifest).toContain('version = "0.2.0-beta.1"');
         expect(cargoLock).toContain('version = "0.2.0-beta.1"');
+        for (const manifest of pluginManifests) {
+          expect(await readJson(path.join(root, manifest))).toEqual({
+            name: "codexhost",
+            version: "0.2.0-beta.1",
+          });
+        }
         await expect(prepareReleaseVersion({ root, version: "0.2.0-beta.1" })).resolves.toEqual({
           changedFiles: [],
           tag: "v0.2.0-beta.1",
@@ -178,6 +200,7 @@ describe("release version preparation", () => {
           "apps/desktop-shell/src-tauri/Cargo.toml",
           "apps/desktop-shell/src-tauri/Cargo.lock",
           "apps/desktop-shell/src-tauri/tauri.conf.json",
+          ...pluginManifests,
         ]);
         expect(await readFile(path.join(shellDir, "Cargo.toml"), "utf8")).toContain(
           'version = "0.25.0"',

@@ -5,6 +5,7 @@ import {
   applyIndexInjections,
   installBrowserPolyfills,
 } from "@deepseek-ai/dsh-client-web";
+import { BUILTIN_PLUGINS } from "./builtin-plugins.ts";
 
 installBrowserPolyfills();
 
@@ -28,7 +29,7 @@ const reportFailure = (reason: unknown): void => {
 try {
   const el = document.getElementById("root");
   if (el === null) throw new Error("web app: missing #root");
-  const entry = new AppWebEntry(el);
+  const entry = new AppWebEntry(el, { builtins: BUILTIN_PLUGINS });
   if (desktop !== undefined) {
     const gate = (globalThis as { __DSH_BOOT_READY__?: PromiseWithResolvers<void> })
       .__DSH_BOOT_READY__;

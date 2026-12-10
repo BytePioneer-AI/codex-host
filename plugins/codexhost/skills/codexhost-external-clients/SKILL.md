@@ -44,7 +44,7 @@ Same-user interactive CLI can skip named tokens via `cli-credentials.json`. HTTP
 | `/v1/harness/inspect` | `harnessId` |
 | `/v1/project/list` | optional `query`, `offset`, `limit`, `refresh` |
 | `/v1/host/info` | optional `refresh` |
-| `/v1/delegate/start` | `harness`, `task`, absolute `cwd`; optional `taskName`, `worktree`, `base`, `watch`, `watchTimeoutMs`, `model`, … |
+| `/v1/delegate/start` | `harness`, `task`, absolute `cwd`; optional `taskName`, `worktree`, `base`, `watch`, `watchTimeoutMs`, `model` (Model Ref object, e.g. `{"id":"…"}`, not a CLI string), … |
 | `/v1/thread/send` | `threadId`, `message`; optional `steer`, `interrupt`, `mailbox`, `watch` |
 | `/v1/thread/read` | `threadId`; optional `view` (`result`\|`messages`), `from`, `to` |
 | `/v1/thread/wait` | `threadId`; optional `timeoutMs`, `view` |

@@ -17,6 +17,7 @@ import {
   canConfigureGroupSharedMemoryMaxBytes,
   canToggleMemberSidebarVisibility,
   createRoomMemoryMaxBytesCoordinator,
+  deriveSessionGroupPrefixes,
   deriveSidebarGroupRooms,
   groupMemoryMaxBytesToKb,
   isGroupMemberVisibleInSidebar,
@@ -138,32 +139,16 @@ describe("SessionGroupPrefix", () => {
     expect(htmlB).toContain('title="Design Sync"');
   });
 
-  it("marks former seats and gives current membership priority even when its prefix is hidden", () => {
+  it("omits prefix for removed members, hidden sidebar setting, empty titles, and standalone threads", () => {
     const roomWithRemoved = makeRoom("room-1", "Shared Name", [
       { memberId: "m-removed", threadId: "thread-1", status: "removed" },
-      { memberId: "m-rebound", threadId: "thread-2", formerThreadIds: ["thread-1", "thread-1"] },
     ]);
     const roomActive = makeRoom("room-2", "Shared Name", [
       { memberId: "m-active", threadId: "thread-1", status: "active" },
     ]);
-    const roomRebound = makeRoom("room-3", "Shared Name", [
-      {
-        memberId: "m-rebound",
-        threadId: "thread-3",
-        status: "removed",
-        formerThreadIds: ["thread-1"],
-      },
-    ]);
     const emptyTitleRoom = makeRoom("room-empty", "", [
       { memberId: "m-empty", threadId: "thread-empty" },
     ]);
-    const renderPrefix = (rooms: GroupRoom[], id: string, showInSidebar = true) =>
-      renderToStaticMarkup(
-        createElement(SessionGroupPrefix, {
-          sessionId: SessionId(id),
-          groupStore: makeGroupStore(rooms, showInSidebar),
-        }),
-      );
 
     expect(
       resolveSessionGroupPrefixRoom([roomWithRemoved, roomActive], SessionId("thread-1"), true)
@@ -174,30 +159,74 @@ describe("SessionGroupPrefix", () => {
     ).toBeNull();
     expect(resolveSessionGroupPrefixRoom([roomActive], SessionId("thread-1"), false)).toBeNull();
 
-    const formerRooms = [roomWithRemoved, roomRebound];
-    const formerHtml = renderPrefix(formerRooms, "thread-1");
-    const carriers = formerHtml.match(/<span\b[^>]*>/gu) ?? [];
-    expect(carriers).toHaveLength(3);
-    for (const [roomId, memberId] of [
-      ["room-1", "m-removed"],
-      ["room-1", "m-rebound"],
-      ["room-3", "m-rebound"],
-    ]) {
-      const carrier = carriers.find(
-        (tag) =>
-          tag.includes(`data-former-group-room-id="${roomId}"`) &&
-          tag.includes(`data-former-group-member-id="${memberId}"`),
-      );
-      expect(carrier).toContain(" hidden");
-      expect(carrier).toContain('aria-hidden="true"');
+    const hiddenStore = makeGroupStore([roomActive], false);
+    expect(
+      renderToStaticMarkup(
+        createElement(SessionGroupPrefix, {
+          sessionId: SessionId("thread-1"),
+          groupStore: hiddenStore,
+        }),
+      ),
+    ).toBe("");
+
+    const emptyTitleStore = makeGroupStore([emptyTitleRoom], true);
+    expect(
+      renderToStaticMarkup(
+        createElement(SessionGroupPrefix, {
+          sessionId: SessionId("thread-empty"),
+          groupStore: emptyTitleStore,
+        }),
+      ),
+    ).toBe("");
+
+    const visibleStore = makeGroupStore([roomActive], true);
+    expect(
+      renderToStaticMarkup(
+        createElement(SessionGroupPrefix, {
+          sessionId: SessionId("standalone-thread"),
+          groupStore: visibleStore,
+        }),
+      ),
+    ).toBe("");
+  });
+});
+
+describe("deriveSessionGroupPrefixes", () => {
+  it("keeps each former seat once, including the last and earlier threads of removed seats", () => {
+    const rooms = [
+      makeRoom("room-a", "Shared name", [
+        { memberId: "seat-1", threadId: "former", status: "removed" },
+        { memberId: "seat-2", threadId: "current", formerThreadIds: ["former", "former"] },
+      ]),
+      makeRoom("room-b", "Shared name", [
+        { memberId: "seat-2", threadId: "last", status: "removed", formerThreadIds: ["former"] },
+      ]),
+    ];
+    for (const showInSidebar of [true, false]) {
+      const prefixes = deriveSessionGroupPrefixes(rooms, showInSidebar);
+      expect(prefixes.get("former")).toEqual({
+        formerSeats: [
+          { roomId: "room-a", memberId: "seat-1" },
+          { roomId: "room-a", memberId: "seat-2" },
+          { roomId: "room-b", memberId: "seat-2" },
+        ],
+      });
+      expect(prefixes.get("last")).toEqual({
+        formerSeats: [{ roomId: "room-b", memberId: "seat-2" }],
+      });
     }
-    expect(renderPrefix(formerRooms, "thread-1", false)).toBe(formerHtml);
-    const currentHtml = renderPrefix([...formerRooms, roomActive], "thread-1");
-    expect(currentHtml).toContain('data-group-room-id="room-2"');
-    expect(currentHtml).not.toContain("data-former-");
-    expect(renderPrefix([roomActive, ...formerRooms], "thread-1", false)).toBe("");
-    expect(renderPrefix([emptyTitleRoom], "thread-empty")).toBe("");
-    expect(renderPrefix([roomActive], "standalone-thread")).toBe("");
+  });
+
+  it("gives a current seat priority even when its room title is empty or its prefix is hidden", () => {
+    const rooms = [
+      makeRoom("old", "Old room", [{ memberId: "seat-1", threadId: "thread", status: "removed" }]),
+      makeRoom("current", "", [{ memberId: "seat-2", threadId: "thread" }]),
+    ];
+    expect(deriveSessionGroupPrefixes(rooms, true).get("thread")).toEqual({
+      roomId: "current",
+      title: "",
+    });
+    expect(deriveSessionGroupPrefixes(rooms, false).has("thread")).toBe(false);
   });
 });
 

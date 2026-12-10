@@ -35,8 +35,21 @@ export const MAX_GROUP_AGENT_HOPS = 200;
 export const GROUP_NOTICE_MAX_LENGTH = 2_000;
 const MAX_FORMER_THREAD_IDS_PER_SEAT = 32;
 
-export function normalizeGroupFormerThreadIds(ids: HostThreadId[]): HostThreadId[] {
-  return [...new Set(ids)].slice(-MAX_FORMER_THREAD_IDS_PER_SEAT);
+export function normalizeGroupFormerThreadIds(ids: readonly HostThreadId[]): HostThreadId[] {
+  const recent = new Set<HostThreadId>();
+  for (let i = ids.length - 1; i >= 0 && recent.size < MAX_FORMER_THREAD_IDS_PER_SEAT; i--) {
+    recent.add(ids[i]!);
+  }
+  return [...recent].reverse();
+}
+
+export function formerThreadIdsAfterRebind(
+  member: GroupMember,
+  targetThreadId: string,
+): HostThreadId[] {
+  return normalizeGroupFormerThreadIds(
+    [...(member.formerThreadIds ?? []), member.threadId].filter((id) => id !== targetThreadId),
+  );
 }
 
 let cachedUtf8Encoder: TextEncoder | null | undefined;

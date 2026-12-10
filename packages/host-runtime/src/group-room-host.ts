@@ -7,11 +7,11 @@ import {
   GROUP_NOTICE_MAX_LENGTH,
   encodeGroupMaxAgentHops,
   formatRoleModel,
+  formerThreadIdsAfterRebind,
   groupUtf8ByteLength,
   hasGroupNoReplyDirective,
   isGroupNoReply,
   maskGroupMentionCode,
-  normalizeGroupFormerThreadIds,
   resolveGroupMaxAgentHops,
   resolveGroupMemoryMaxBytes,
   splitGroupMentionSegments,
@@ -272,9 +272,7 @@ function replaceSeatThread(
   member: GroupMember,
   target: Pick<GroupMember, "threadId" | "harnessId">,
 ): void {
-  member.formerThreadIds = normalizeGroupFormerThreadIds(
-    [...(member.formerThreadIds ?? []), member.threadId].filter((id) => id !== target.threadId),
-  );
+  member.formerThreadIds = formerThreadIdsAfterRebind(member, target.threadId);
   member.threadId = target.threadId;
   member.harnessId = target.harnessId;
   member.lastRosterVersion = 0;

@@ -117,12 +117,12 @@ describe("Group Chat contracts", () => {
   });
 
   it("keeps the last 32 distinct former threads per seat in order", () => {
-    const threads = Array.from({ length: 35 }, (_, i) => `former-${i}`);
+    const threads = Array.from({ length: 33 }, (_, i) => `former-${i}`);
     const parsed = contracts.groupMemberSchema.parse({
       ...member,
-      formerThreadIds: [...threads, threads[3], threads[10]],
+      formerThreadIds: [...threads, threads[0]],
     });
-    expect(parsed.formerThreadIds).toEqual(threads.slice(3));
+    expect(parsed.formerThreadIds).toEqual([...threads.slice(2), threads[0]]);
   });
 
   it("keeps pinned default member forward-compatible with v0.34.0 rooms and normalizes legacy reads", () => {

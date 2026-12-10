@@ -10,6 +10,7 @@ import type {
   SidebarGroupListStatus,
   SidebarGroupRoomItem,
 } from "@deepseek-ai/dsh-client-ui-workspace/client";
+import { formerThreadIdsAfterRebind } from "@codexhost/shared-contracts";
 import type {
   GroupMessage,
   GroupRoom,
@@ -1007,6 +1008,7 @@ export class GroupStore {
             changed = true;
             return {
               ...member,
+              formerThreadIds: formerThreadIdsAfterRebind(member, targetThreadId),
               threadId: targetThreadId,
               ...(targetHarnessId !== undefined ? { harnessId: targetHarnessId } : {}),
             };

@@ -58,6 +58,7 @@ import {
   type HarnessPreferenceSnapshot,
 } from "@codexhost/shared-contracts";
 import type { SharedThreadBridge } from "./shared-thread-bridge.js";
+import { claimDirectDesktopInput, getDirectDesktopOutput } from "./shared-thread-owner.js";
 import { SHARED_THREAD_LIST_METHOD, SHARED_THREAD_OWNERSHIP_METHOD } from "./shared-thread-peer.js";
 import {
   isConsoleHostMethod,
@@ -259,6 +260,7 @@ import {
   type HostTurnId,
   type SessionsRecycleParams,
   type SessionsRecycleResult,
+  type ThreadOwnership,
 } from "@codexhost/shared-contracts";
 import { executeExternalThreadFork } from "./external-thread-fork.js";
 import { executeThreadHandoff } from "./thread-handoff-executor.js";
@@ -1083,10 +1085,13 @@ function turnProjectionGate(): TurnProjectionGate {
   return { promise, resolve };
 }
 
+const EMPTY_DIRECT_FRAME = Buffer.alloc(0);
+
 class OrderedWriter {
   /** Backpressured writes share one close listener instead of one per pending frame. */
   readonly #closeWaiters = new Set<(error: Error) => void>();
   #closeListenerAttached = false;
+  readonly #directOutput: ((message: JsonObject) => boolean) | null;
   readonly #onStreamClose = (): void => {
     this.#closeListenerAttached = false;
     const error =
@@ -1099,7 +1104,9 @@ class OrderedWriter {
     private readonly stream: Writable,
     /** Returns true for a message it consumed instead of the stream. */
     private readonly intercept: (value: JsonValue) => boolean = () => false,
-  ) {}
+  ) {
+    this.#directOutput = getDirectDesktopOutput(stream);
+  }
 
   async frame(frame: Buffer<ArrayBufferLike>): Promise<void> {
     await this.write(Buffer.concat([frame, Buffer.from("\n")]));
@@ -1107,6 +1114,9 @@ class OrderedWriter {
 
   async json(value: JsonValue): Promise<void> {
     if (this.intercept(value)) return;
+    if (this.#directOutput && isRecord(value) && this.#directOutput(value)) {
+      return;
+    }
     // Writable owns ordering and backpressure, including unawaited shared notifications.
     await this.write(encodeJsonFrame(value));
   }
@@ -1367,6 +1377,7 @@ export class AppServerHost {
   #memberHarnessInspector: CachedMemberHarnessInspector | undefined;
   #drainActiveWorkOnInputEnd = false;
   #desktopInputEnded = false;
+  readonly #directDesktopInput: AsyncIterable<JsonObject> | null;
 
   constructor(options: AppServerHostOptions) {
     this.#options = {
@@ -1375,6 +1386,7 @@ export class AppServerHost {
       diagnosticOutput: process.stderr,
       ...options,
     };
+    this.#directDesktopInput = claimDirectDesktopInput(this.#options.desktopInput);
     this.#accountInspections = options.accountInspections ?? new HarnessAccountInspectionCache();
     this.#externalSteering = new ExternalTurnSteering(options.externalSteerTimeoutMs, {
       sharedHarnessDisabled: (thread) => this.#sharedHarnessDisabled(thread.harnessId),
@@ -1472,6 +1484,8 @@ export class AppServerHost {
           () => this.#readColdExternalThread(threadId),
           { touch: false },
         ),
+      refreshExternalThread: (thread) =>
+        this.#refreshExternalThread(thread, { preserveUpdatedAt: true }),
       clientHistoryTurns: (thread) => this.#externalHistoryTurns(thread, true),
       queueSnapshot: (threadId) => this.#externalQueue.snapshot(threadId),
       readThreadHandoff: (threadId) => this.#repository.getThreadHandoff(threadId),
@@ -1702,6 +1716,8 @@ export class AppServerHost {
       repository: this.#repository,
       consumeOutputs: (thread) => this.#consumeHarnessOutputs(thread),
       onWorkspace: (cwd) => this.#skills?.prepare(cwd),
+      onHistoryHydrated: (threadId) =>
+        this.clientEvents.changed(threadId, "thread/history/hydrated"),
       diagnose: (error) => this.#diagnose(error),
       subagentRunning: (threadId) => this.#subagentThreadStatuses.get(threadId) === "active",
       hasRunningDescendants: (threadId) => this.#hasRunningSubagents(threadId),
@@ -1816,6 +1832,38 @@ export class AppServerHost {
       pendingQuestions: (threadId) => this.#pendingDelegationQuestions(threadId),
     });
     options.sharedThreads?.setLocalOwnershipProbe((threadId) => this.#hasLocalThread(threadId));
+    const sharedStoreOwner = options.sharedExternalStoreOwner;
+    if (sharedStoreOwner && options.sharedThreads) {
+      options.sharedThreads.setDirectOwnershipLookup(async (threadIds, includeRoleSnapshots) => {
+        if (sharedStoreOwner.isClosed()) return null;
+        const entries = new Map<string, ThreadOwnership>();
+        for (const threadId of threadIds) {
+          const parsedThreadId = hostThreadIdSchema.safeParse(threadId);
+          if (!parsedThreadId.success) continue;
+          const record = await this.#repository.findSummary(threadId);
+          if (record) {
+            entries.set(threadId, {
+              threadId: parsedThreadId.data,
+              owner: "external",
+              harnessId: record.harnessId,
+              ...(includeRoleSnapshots && record.roleSnapshot
+                ? { roleSnapshot: record.roleSnapshot }
+                : {}),
+            });
+          } else if (includeRoleSnapshots) {
+            const roleSnapshot = await this.#repository.getOfficialRoleSnapshot(threadId);
+            if (roleSnapshot) {
+              entries.set(threadId, {
+                threadId: parsedThreadId.data,
+                owner: "codex",
+                roleSnapshot,
+              });
+            }
+          }
+        }
+        return entries;
+      });
+    }
     const maintenanceOperation = <T>(run: () => Promise<T>): Promise<T> =>
       options.runtimeMaintenance ? options.runtimeMaintenance.operation(run) : run();
     const groupProxy = options.sharedThreads?.options.delegateCreates
@@ -2008,8 +2056,8 @@ export class AppServerHost {
       outputFailed: (thread) => this.#externalRuntime.idleRelease.outputFailed(thread),
       submitPrewarm: (thread) => this.#externalRuntime.submitPrewarm(thread),
       notifyExternalThreadStarted: (thread) => this.#notifyExternalThreadStarted(thread),
-      persistTerminalIdentity: (thread, event, timing) =>
-        this.#externalRuntime.persistTerminalIdentity(thread, event, timing),
+      persistTerminalIdentity: (thread, event, timing, preview) =>
+        this.#externalRuntime.persistTerminalIdentity(thread, event, timing, preview),
       retainFailedTurn: (...args) => this.#externalRuntime.retainFailedTurn(...args),
       captureCompletedPreview: (thread, turn) =>
         this.#externalRuntime.captureCompletedPreview(thread, turn),
@@ -2177,7 +2225,7 @@ export class AppServerHost {
       routeObservationTracker: this.#routeObservationTracker,
       pendingOfficialTurnStarts: this.#pendingOfficialTurnStarts,
       locateExternalThread: (threadId) => this.#locateExternalThread(threadId),
-      resolveExternalThread: (threadId) => this.#resolveExternalThread(threadId),
+      resolveExternalThread: (threadId, options) => this.#resolveExternalThread(threadId, options),
       replayExternalSteer: (request, threadId) => this.#replayExternalSteer(request, threadId),
       readColdExternalThread: (threadId) => this.#readColdExternalThread(threadId),
       writeResolutionError: (request, resolution) =>
@@ -3031,9 +3079,23 @@ export class AppServerHost {
     }
   }
 
-  async #forwardDesktop(): Promise<void> {
+  async *#incomingDesktopMessages(): AsyncGenerator<{
+    parsed: JsonValue;
+    frame: Buffer<ArrayBufferLike> | null;
+  }> {
+    if (this.#directDesktopInput) {
+      for await (const parsed of this.#directDesktopInput) {
+        yield { parsed, frame: null };
+      }
+      return;
+    }
     for await (const frame of readLfFrames(this.#options.desktopInput)) {
-      const parsed = parseJsonFrame(frame);
+      yield { parsed: parseJsonFrame(frame), frame };
+    }
+  }
+
+  async #forwardDesktop(): Promise<void> {
+    for await (const { parsed, frame: rawFrame } of this.#incomingDesktopMessages()) {
       try {
         if (await this.#options.sharedThreads?.respond(parsed)) continue;
       } catch (error) {
@@ -3049,6 +3111,9 @@ export class AppServerHost {
       if (await this.#questions.handleDesktopResponse(parsed, this.#options.externalOnly === true))
         continue;
       if (isRecord(parsed) && isHostQuestionRequestId(parsed.id)) continue;
+      const frame =
+        rawFrame ??
+        (this.#options.externalOnly ? EMPTY_DIRECT_FRAME : Buffer.from(JSON.stringify(parsed)));
       const requestResult = jsonRpcRequestSchema.safeParse(parsed);
       if (!requestResult.success) {
         await this.#forwardOfficialNonRequest(parsed, frame).catch(() => {
@@ -7530,7 +7595,7 @@ export class AppServerHost {
           if (includeRoleSnapshots) {
             const sharedEntry = sharedDetails?.get(threadId);
             if (sharedEntry?.owner === "external") return sharedEntry;
-            const record = await this.#repository.find(threadId);
+            const record = await this.#repository.findSummary(threadId);
             if (record) {
               return {
                 threadId,
@@ -7552,7 +7617,7 @@ export class AppServerHost {
           const sharedHarness = shared?.get(threadId);
           if (sharedHarness)
             return { threadId, owner: "external" as const, harnessId: sharedHarness };
-          const record = await this.#repository.find(threadId);
+          const record = await this.#repository.findSummary(threadId);
           return record
             ? { threadId, owner: "external" as const, harnessId: record.harnessId }
             : { threadId, owner: "codex" as const };
@@ -8888,11 +8953,14 @@ export class AppServerHost {
     return location;
   }
 
-  async #resolveExternalThread(threadId: string): Promise<ExternalThreadResolution> {
+  async #resolveExternalThread(
+    threadId: string,
+    options?: { skipInitialSnapshot?: boolean },
+  ): Promise<ExternalThreadResolution> {
     const location = await this.#locateExternalThread(threadId);
     if (location.kind !== "external") return location;
     await this.#waitForPlugins();
-    return this.#externalRuntime.resolve(threadId);
+    return this.#externalRuntime.resolve(threadId, options);
   }
 
   async #readColdExternalThread(threadId: string): Promise<ExternalThreadColdRead> {
@@ -10818,7 +10886,7 @@ export class AppServerHost {
       if (thread.admittingTurnId === turnId) thread.admittingTurnId = null;
       thread.running = true;
       thread.activeTurnId = turnId;
-      await this.#releaseInjectedText(thread, turnId, injected);
+      void this.#releaseInjectedText(thread, turnId, injected);
       return { turnId, turn: projection.projector.pendingTurn(), gate };
     } catch (error) {
       restoreExecutionHost();

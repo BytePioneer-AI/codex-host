@@ -51,8 +51,25 @@ export const remotePeerIdSchema = z.string().regex(REMOTE_PEER_ID_PATTERN);
 export const remotePeerNodeIdSchema = z.string().regex(REMOTE_PEER_ID_PATTERN);
 export const remotePeerHostIdSchema = z.string().regex(/^remote-peer:[a-zA-Z0-9_-]{1,64}$/u);
 
-export const remotePeerTransportKindSchema = z.enum(["relay", "tailscale", "lan", "ssh", "custom"]);
+export const remotePeerTransportKindSchema = z.enum([
+  "relay",
+  "relay-v2",
+  "tailscale",
+  "lan",
+  "ssh",
+  "custom",
+]);
 export type RemotePeerTransportKind = z.infer<typeof remotePeerTransportKindSchema>;
+
+export const remotePeerRelayV2ConfigSchema = z.object({
+  relayUrl: z.string().trim().min(1).max(1024),
+  hostId: z.string().regex(/^[a-z2-7]{26}$/),
+  pin: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{43}$/)
+    .optional(),
+});
+export type RemotePeerRelayV2Config = z.infer<typeof remotePeerRelayV2ConfigSchema>;
 
 export const remotePeerSshAuthModeSchema = z.enum(["auto", "key", "password"]);
 export type RemotePeerSshAuthMode = z.infer<typeof remotePeerSshAuthModeSchema>;
@@ -228,6 +245,7 @@ export const remotePeerSummarySchema = z.object({
   transportKind: remotePeerTransportKindSchema,
   shareOrigins: z.array(remotePeerShareOriginSchema).max(16).optional(),
   ssh: remotePeerSshSummarySchema.optional(),
+  relayV2: remotePeerRelayV2ConfigSchema.optional(),
   encrypted: z.boolean(),
   enabled: z.boolean(),
   state: remotePeerStateSchema,

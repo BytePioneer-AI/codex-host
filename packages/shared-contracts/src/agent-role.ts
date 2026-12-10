@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { harnessPermissionModeIdSchema } from "./harness-permission-modes.js";
 import { harnessIdSchema, harnessThinkingOptionIdSchema } from "./ids.js";
 
 export const roleSlugSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/u);
@@ -114,6 +115,11 @@ export const agentRoleSchema = roleIdentitySchema.extend({
   harnessId: harnessIdSchema,
   model: roleModelSchema.optional(),
   thinkingOptionId: harnessThinkingOptionIdSchema.optional(),
+  /**
+   * Local default Permission Mode for new Group Chat members created from this Role. The Host
+   * keeps it outside the Role Markdown file, so a shared file or a catalog entry cannot set it.
+   */
+  permissionModeId: harnessPermissionModeIdSchema.optional(),
   instructions: z.string(),
   updatedAt: z.iso.datetime(),
 });

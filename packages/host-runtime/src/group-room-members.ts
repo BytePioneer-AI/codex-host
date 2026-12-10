@@ -125,6 +125,8 @@ export async function planGroupMember(
       harnessId = role.harnessId;
     } else harnessId = input.harnessId;
     const title = input.displayName ?? role?.name ?? harnessId;
+    // A Role member uses the Role's local default unless the request picks a mode.
+    const permissionModeId = input.permissionModeId ?? role?.permissionModeId;
     thread = { threadId: hostThreadIdSchema.parse(memberId), harnessId };
     start = () =>
       startWithDelegationWorktree(
@@ -149,7 +151,7 @@ export async function planGroupMember(
             role,
             model: input.model ?? role?.model,
             thinkingOptionId: input.thinkingOptionId ?? role?.thinkingOptionId,
-            ...(input.permissionModeId ? { permissionModeId: input.permissionModeId } : {}),
+            ...(permissionModeId ? { permissionModeId } : {}),
             ...(room.projectlessWorkspace
               ? { projectlessWorkspace: room.projectlessWorkspace }
               : {}),

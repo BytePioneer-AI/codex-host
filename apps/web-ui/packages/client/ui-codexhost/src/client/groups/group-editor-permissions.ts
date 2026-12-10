@@ -8,6 +8,8 @@ export interface GroupEditorPermissionDraft {
   readonly harnessId?: string | undefined;
   readonly permissionModeId?: HarnessPermissionModeId | undefined;
   readonly permissionTouched?: boolean | undefined;
+  /** The Role's local default. The Host applies it when the member has no explicit mode. */
+  readonly rolePermissionModeId?: HarnessPermissionModeId | undefined;
 }
 
 const KNOWN_DANGEROUS_PERMISSION_MODE_IDS = new Set<string>([
@@ -37,9 +39,17 @@ export function findHighestPermissionModeId(
   return modes.find((mode) => isDangerousPermissionMode(mode))?.id;
 }
 
+/** The mode a new member starts with: the explicit choice, else the Role's local default. */
+export function effectivePermissionModeId(
+  draft: GroupEditorPermissionDraft,
+): HarnessPermissionModeId | undefined {
+  return draft.permissionModeId ?? (draft.kind === "role" ? draft.rolePermissionModeId : undefined);
+}
+
 /**
  * Apply the default highest permission mode to non-existing drafts whose permission
- * has not been manually modified by the user. Returns the original array when nothing changes.
+ * has not been manually modified by the user and that have no Role default.
+ * Returns the original array when nothing changes.
  */
 export function reconcileDefaultHighestPermissionModes<T extends GroupEditorPermissionDraft>(
   drafts: readonly T[],
@@ -47,7 +57,12 @@ export function reconcileDefaultHighestPermissionModes<T extends GroupEditorPerm
 ): readonly T[] {
   let changed = false;
   const next = drafts.map((draft) => {
-    if (draft.kind === "existing" || draft.permissionTouched === true || !draft.harnessId) {
+    if (
+      draft.kind === "existing" ||
+      draft.permissionTouched === true ||
+      draft.rolePermissionModeId !== undefined ||
+      !draft.harnessId
+    ) {
       return draft;
     }
     const modes = permissionModes.get(draft.harnessId);

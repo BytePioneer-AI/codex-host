@@ -15,6 +15,13 @@ import {
   type SaveAgentRoleInput,
 } from "@codexhost/shared-contracts";
 import { codexhostDataDirectory } from "./external-clients.js";
+import {
+  ROLE_PERMISSION_MODES_FILE,
+  readRolePermissionModes,
+  rolePermissionModeFor,
+  updateRolePermissionModes,
+  type RolePermissionModes,
+} from "./role-permission-modes.js";
 
 const CUSTOM_ROLE_AVATAR_MAX_BYTES = 2 * 1024 * 1024;
 const CUSTOM_ROLE_AVATAR_DIR = "role-avatars";
@@ -495,6 +502,7 @@ async function atomicWrite(file: string, text: string): Promise<void> {
 export class RoleStore {
   readonly #directory: string;
   readonly #avatarsDirectory: string;
+  readonly #permissionModesFile: string;
   #initialization: Promise<void> | undefined;
 
   constructor(
@@ -508,6 +516,7 @@ export class RoleStore {
     const home = options.codexhostHome ?? codexhostDataDirectory(process.env);
     this.#directory = join(home, "roles");
     this.#avatarsDirectory = join(home, CUSTOM_ROLE_AVATAR_DIR);
+    this.#permissionModesFile = join(home, ROLE_PERMISSION_MODES_FILE);
   }
 
   get directory(): string {
@@ -555,6 +564,10 @@ export class RoleStore {
   }
 
   async #parseFile(file: string, slug: string): Promise<AgentRole> {
+    return (await this.#parseFileText(file, slug)).role;
+  }
+
+  async #parseFileText(file: string, slug: string): Promise<{ role: AgentRole; text: string }> {
     const handle = await open(file, "r");
     try {
       const info = await handle.stat();
@@ -567,21 +580,35 @@ export class RoleStore {
       if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
         throw new Error("Role frontmatter must be a YAML mapping");
       }
-      return agentRoleSchema.parse({
+      // The Permission Mode is local state; a value in a (possibly shared) file is ignored.
+      const fields: Record<string, unknown> = { ...metadata };
+      delete fields.permissionModeId;
+      const role = agentRoleSchema.parse({
         updatedAt: info.mtime.toISOString(),
-        ...metadata,
+        ...fields,
         slug,
         instructions: text.slice(header[0].length),
       });
+      return { role, text };
     } finally {
       await handle.close();
     }
   }
 
-  async #read(slug: string): Promise<AgentRole | null> {
+  #readPermissionModes(): Promise<RolePermissionModes> {
+    return readRolePermissionModes(this.#permissionModesFile, this.options.diagnose);
+  }
+
+  async #read(slug: string, permissionModes?: RolePermissionModes): Promise<AgentRole | null> {
     const file = this.#path(slug);
     try {
-      return await this.#parseFile(file, slug);
+      const { role, text } = await this.#parseFileText(file, slug);
+      const permissionModeId = rolePermissionModeFor(
+        permissionModes ?? (await this.#readPermissionModes()),
+        slug,
+        text,
+      );
+      return permissionModeId ? { ...role, permissionModeId } : role;
     } catch (error) {
       if (!missing(error)) this.options.diagnose?.(`${file}: ${String(error)}`);
       return null;
@@ -742,15 +769,22 @@ export class RoleStore {
     return dispose;
   }
 
-  async #write({ slug, instructions, ...metadata }: AgentRole): Promise<void> {
-    await atomicWrite(
-      this.#path(slug),
-      `---\n${stringify(metadata, { lineWidth: 0 })}---\n\n${instructions}`,
+  async #write({ slug, instructions, permissionModeId, ...metadata }: AgentRole): Promise<void> {
+    const text = `---\n${stringify(metadata, { lineWidth: 0 })}---\n\n${instructions}`;
+    await atomicWrite(this.#path(slug), text);
+    // Call only while holding the directory lock.
+    const permissionModes = updateRolePermissionModes(
+      await this.#readPermissionModes(),
+      slug,
+      permissionModeId ? { permissionModeId, roleFileText: text } : undefined,
     );
+    if (permissionModes !== undefined)
+      await atomicWrite(this.#permissionModesFile, permissionModes);
   }
 
   async list(locale?: string): Promise<AgentRole[]> {
     await this.#initialize(locale);
+    const permissionModes = await this.#readPermissionModes();
     const roles: AgentRole[] = [];
     for (const entry of (await readdir(this.#directory, { withFileTypes: true })).sort((a, b) =>
       a.name.localeCompare(b.name),
@@ -761,7 +795,7 @@ export class RoleStore {
         this.options.diagnose?.(`${entry.name}: Invalid Role slug`);
         continue;
       }
-      const role = await this.#read(slug.data);
+      const role = await this.#read(slug.data, permissionModes);
       if (role) roles.push(role);
     }
     return roles;
@@ -797,13 +831,23 @@ export class RoleStore {
   async delete(slug: string): Promise<boolean> {
     slug = roleSlugSchema.parse(slug);
     await this.#initialize();
-    return unlink(this.#path(slug)).then(
+    const deleted = await unlink(this.#path(slug)).then(
       () => true,
       (error: unknown) => {
         if (missing(error)) return false;
         throw error;
       },
     );
+    await this.#locked(async () => {
+      const permissionModes = updateRolePermissionModes(
+        await this.#readPermissionModes(),
+        slug,
+        undefined,
+      );
+      if (permissionModes !== undefined)
+        await atomicWrite(this.#permissionModesFile, permissionModes);
+    });
+    return deleted;
   }
 
   /**

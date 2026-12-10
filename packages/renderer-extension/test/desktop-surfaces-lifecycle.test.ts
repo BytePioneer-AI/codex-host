@@ -75,7 +75,14 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
     const ready = {
       status: "ready",
       catalog: {
-        models: [{ ref: { id: "example-model" }, label: "Example model" }],
+        models: [
+          {
+            ref: { id: "example-model" },
+            label: "Example model",
+            fastModel: { id: "example-model-fast" },
+          },
+          { ref: { id: "example-model", serviceTier: "ultrafast" }, label: "Example · Ultrafast" },
+        ],
         thinkingOptions: [],
       },
     } as const;
@@ -159,7 +166,17 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       expect(resolved).toBe(false);
       expect(latestItems.filter((item) => item.installed !== false)).toMatchObject([
         { id: "codex" },
-        { id: "claude-code", models: [{ id: "example-model" }] },
+        {
+          id: "claude-code",
+          models: [
+            {
+              id: "example-model",
+              fastModel: "example-model-fast",
+              ultrafastModel: "example-model\u001fultrafast",
+            },
+            { id: "example-model\u001fultrafast" },
+          ],
+        },
       ]);
 
       inspection.resolve(ready);
@@ -612,7 +629,12 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       if (method === "model/list") {
         return {
           data: [
-            { model: "gpt-5.4", displayName: "GPT-5.4", isDefault: true },
+            {
+              model: "gpt-5.4",
+              displayName: "GPT-5.4",
+              isDefault: true,
+              serviceTiers: [{ id: "priority" }, { id: "ultrafast" }],
+            },
             { model: "o3", displayName: "o3", isDefault: false },
           ],
         };
@@ -637,6 +659,11 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       const codex = items.find((item) => item.id === "codex");
       expect(codex?.models?.find((m) => m.isDefault)?.id).toBe("o3");
       expect(codex?.models?.find((m) => m.id === "gpt-5.4")?.isDefault).toBeUndefined();
+      expect(codex?.models?.find((m) => m.id === "gpt-5.4")).toMatchObject({
+        fastModel: "gpt-5.4\u001fpriority",
+        ultrafastModel: "gpt-5.4\u001fultrafast",
+      });
+      expect(codex?.models?.find((m) => m.id === "o3")?.fastModel).toBeUndefined();
 
       // Switch to a client where config/read fails; fallback to model/list isDefault.
       client = {

@@ -1,6 +1,6 @@
 <!doctype html>
 <!-- prettier-ignore -->
-<html lang="en"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" /><meta name="apple-mobile-web-app-capable" content="yes" /><meta name="apple-mobile-web-app-status-bar-style" content="default" /><meta name="apple-mobile-web-app-title" content="CodexHost" /><meta name="theme-color" content="#f5f6f7" media="(prefers-color-scheme: light)" /><meta name="theme-color" content="#151517" media="(prefers-color-scheme: dark)" /><meta name="referrer" content="no-referrer" /><title>CodexHost</title><style id="shell-styles">:root{color-scheme:light dark;--bg-page:#f5f6f7;--bg-card:#ffffff;--bg-subtle:#f9fafb;--bg-input:#ffffff;--bg-hover:#f1f3f5;--border-1:#e5e7eb;--border-2:#d4d8df;--label-1:#151517;--label-2:#545557;--label-3:#7f8287;--accent:#4176e6;--accent-hover:#3566d1;--accent-soft:rgba(65,118,230,0.1);--success:#16a34a;--success-soft:rgba(22,163,74,0.12);--warn:#d97706;--warn-soft:rgba(217,119,6,0.12);--danger:#dc2626;--danger-soft:rgba(220,38,38,0.1);--shadow-card:0 1px 2px rgba(15,17,21,0.04),0 8px 24px rgba(15,17,21,0.06);--radius-card:16px;--radius-control:10px}@media (prefers-color-scheme:dark){:root{--bg-page:#151517;--bg-card:#1b1b1c;--bg-subtle:#232324;--bg-input:#232324;--bg-hover:#2c2c2e;--border-1:#2c2c2e;--border-2:#3b3c3f;--label-1:#f5f6f7;--label-2:#adb2b8;--label-3:#81858c;--accent:#5686fe;--accent-hover:#6d98ff;--accent-soft:rgba(86,134,254,0.16);--success:#4ed17e;--success-soft:rgba(78,209,126,0.14);--warn:#f7ad31;--warn-soft:rgba(247,173,49,0.14);--danger:#f25a5a;--danger-soft:rgba(242,90,90,0.14);--shadow-card:0 2px 6px rgba(0,0,0,0.3),0 12px 32px rgba(0,0,0,0.35)}}*,*::before,*::after{box-sizing:border-box}html,body{margin:0;padding:0;min-height:100%;background:var(--bg-page);color:var(--label-1);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}#shell-root{position:fixed;inset:0;z-index:2147483645;overflow-y:auto;background:var(--bg-page);min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:max(20px,env(safe-area-inset-top)) 16px max(24px,env(safe-area-inset-bottom))}#shell-root[hidden]{display:none !important}.shell-stage{width:100%;max-width:460px;display:flex;flex-direction:column;gap:16px;min-width:0}.shell-topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 2px}.brand{display:flex;align-items:center;gap:10px;min-width:0}.brand-mark{width:36px;height:36px;border-radius:10px;background:var(--bg-card);border:1px solid var(--border-1);display:inline-flex;align-items:center;justify-content:center;color:var(--label-1);flex:none;box-shadow:0 1px 2px rgba(0,0,0,0.04)}.brand-copy{display:flex;flex-direction:column;gap:1px;min-width:0}.brand-name{font-size:15px;line-height:20px;font-weight:600;letter-spacing:-0.01em;color:var(--label-1)}.brand-sub{font-size:12px;line-height:16px;color:var(--label-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.card{background:var(--bg-card);border:1px solid var(--border-1);border-radius:var(--radius-card);padding:22px;box-shadow:var(--shadow-card);display:flex;flex-direction:column;gap:18px;min-width:0}.section-head{display:flex;align-items:center;justify-content:space-between;gap:12px}.state-head{display:flex;align-items:flex-start;gap:14px;min-width:0}.state-head-copy{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}.card-title{margin:0;font-size:16px;line-height:23px;font-weight:600;letter-spacing:-0.015em;color:var(--label-1)}.card-meta{margin:0;font-size:12.5px;line-height:18px;color:var(--label-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.sep{margin:0 5px;opacity:0.55}.state-desc{margin:0;font-size:13.5px;line-height:21px;color:var(--label-2);overflow-wrap:anywhere}.tabular{font-variant-numeric:tabular-nums}.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-variant-ligatures:none}.spinner-ring{width:34px;height:34px;border-radius:50%;border:2.5px solid var(--border-1);border-top-color:var(--accent);flex:none;animation:spin 0.85s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}.status-badge{width:38px;height:38px;border-radius:11px;display:inline-flex;align-items:center;justify-content:center;flex:none}.tone-warn{background:var(--warn-soft);color:var(--warn)}.tone-error{background:var(--danger-soft);color:var(--danger)}.steps{list-style:none;margin:0;padding:12px 14px;border-radius:12px;background:var(--bg-subtle);border:1px solid var(--border-1);display:flex;flex-direction:column;gap:10px}.step{display:flex;align-items:center;gap:10px;font-size:13px;line-height:19px;min-width:0}.step-icon{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;flex:none}.step-done{color:var(--label-2)}.step-done .step-icon{color:var(--success)}.step-active{color:var(--label-1);font-weight:500}.step-active .step-icon{color:var(--accent)}.step-pending{color:var(--label-3)}.step-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.step-tag{font-size:11px;line-height:16px;font-weight:500;padding:2px 7px;border-radius:999px;background:var(--accent-soft);color:var(--accent);white-space:nowrap}.host-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}.host-item{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;border:1px solid var(--border-1);border-radius:12px;background:var(--bg-subtle);min-width:0}.host-main{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}.host-title-row{display:flex;align-items:center;gap:7px;min-width:0}.host-icon{display:inline-flex;color:var(--label-2);flex:none}.host-name{font-size:14px;line-height:20px;font-weight:500;color:var(--label-1);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.host-meta{font-size:12px;line-height:17px;color:var(--label-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.host-actions{display:flex;align-items:center;gap:6px;flex:none}.empty-hero{display:flex;flex-direction:column;align-items:flex-start;gap:8px}.empty-icon{width:40px;height:40px;border-radius:11px;background:var(--bg-subtle);border:1px solid var(--border-1);color:var(--label-2);display:inline-flex;align-items:center;justify-content:center;margin-bottom:2px}.manual-form{display:flex;flex-direction:column;gap:12px;padding-top:14px;border-top:1px solid var(--border-1)}.field-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.field{display:flex;flex-direction:column;gap:5px;min-width:0}.field-label{font-size:12px;line-height:17px;font-weight:500;color:var(--label-2)}.input{width:100%;min-width:0;height:38px;padding:0 11px;border:1px solid var(--border-2);border-radius:var(--radius-control);background:var(--bg-input);color:var(--label-1);font:inherit;font-size:13.5px;transition:border-color 0.14s ease,box-shadow 0.14s ease}.input:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}.parsed-hint{margin:0;display:inline-flex;align-items:center;gap:6px;font-size:12px;line-height:18px;color:var(--success)}.form-error{margin:0;font-size:12.5px;line-height:18px;color:var(--danger)}.card-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.primary-btn,.secondary-btn,.ghost-btn,.icon-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;border-radius:var(--radius-control);font:500 13.5px/20px inherit;cursor:pointer;transition:background 0.14s ease,border-color 0.14s ease,opacity 0.14s ease;white-space:nowrap}.primary-btn{height:38px;padding:0 16px;border:1px solid transparent;background:var(--accent);color:#ffffff}.primary-btn:hover{background:var(--accent-hover)}.secondary-btn{height:38px;padding:0 14px;border:1px solid var(--border-2);background:var(--bg-subtle);color:var(--label-1)}.secondary-btn:hover{background:var(--bg-hover)}.ghost-btn{height:32px;padding:0 10px;border:1px solid var(--border-1);background:var(--bg-card);color:var(--label-2);font-size:12.5px}.ghost-btn:hover{background:var(--bg-hover);color:var(--label-1)}.compact-btn{height:34px;padding:0 12px;font-size:13px}.full-btn{width:100%}.icon-btn{width:34px;height:34px;padding:0;border:1px solid var(--border-1);background:var(--bg-card);color:var(--label-3)}.icon-btn:hover{color:var(--danger);border-color:var(--danger-soft);background:var(--danger-soft)}.primary-btn:focus-visible,.secondary-btn:focus-visible,.ghost-btn:focus-visible,.icon-btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.shell-footer{display:flex;align-items:center;justify-content:center;gap:6px;font-size:12px;line-height:17px;color:var(--label-3);text-align:center;padding:0 8px}.lock-icon{display:inline-flex;flex:none}@media (max-width:480px){.card{padding:18px}.field-grid{grid-template-columns:1fr}.input{font-size:16px}.host-item{flex-direction:column;align-items:stretch;gap:10px}.host-actions{justify-content:flex-end}}@media (pointer:coarse){.primary-btn,.secondary-btn,.compact-btn{min-height:44px}.icon-btn{min-width:44px;min-height:44px}.ghost-btn{min-height:38px}}</style></head><body><div id="shell-root"><main class="shell-stage"><header class="shell-topbar"><div class="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" ><rect x="3" y="4" width="18" height="12" rx="2.5" /><path d="M8 20h8M12 16v4" /><path d="M8.5 9.5l2 2-2 2M12.5 13.5h3" /></svg></span><div class="brand-copy"><span class="brand-name">CodexHost</span><span class="brand-sub">Encrypted Remote Access</span></div></div></header><section class="card" aria-live="polite"><div class="state-head"><div class="spinner-ring" aria-hidden="true"></div><div class="state-head-copy"><h1 class="card-title">Initializing…</h1><p class="card-meta">Preparing secure connection</p></div></div></section></main></div><script type="module">
+<html lang="en"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" /><meta name="color-scheme" content="light dark" /><meta name="apple-mobile-web-app-capable" content="yes" /><meta name="apple-mobile-web-app-status-bar-style" content="default" /><meta name="apple-mobile-web-app-title" content="CodexHost" /><meta name="theme-color" content="#f5f6f7" media="(prefers-color-scheme: light)" /><meta name="theme-color" content="#111113" media="(prefers-color-scheme: dark)" /><meta name="referrer" content="no-referrer" /><title>CodexHost</title><style id="shell-styles">:root{color-scheme:light dark;--bg:#f5f6f7;--surf:#ffffff;--sub:#f8f9fb;--bh:rgba(15,17,21,0.065);--bs:rgba(15,17,21,0.095);--bc:rgba(15,17,21,0.145);--t1:#0f1115;--t2:#4b5057;--t3:#61666b;--pbg:#0f1115;--pfg:#ffffff;--acc:#3669d9;--ok:#15803d;--warn:#b45309;--err:#dc2626;--sh:0 0 0 1px var(--bh),0 1px 2px rgba(15,17,21,0.04),0 12px 32px -8px rgba(15,17,21,0.07);--ease:cubic-bezier(0.25,1,0.5,1)}@media (prefers-color-scheme:dark){:root{--bg:#111113;--surf:#18181b;--sub:#1f1f23;--bh:rgba(255,255,255,0.06);--bs:rgba(255,255,255,0.09);--bc:rgba(255,255,255,0.14);--t1:#f4f5f7;--t2:#b4b9c2;--t3:#8c929c;--pbg:#f4f5f7;--pfg:#0f1115;--acc:#6896ff;--ok:#4ed17e;--warn:#f7ad31;--err:#f46666;--sh:0 0 0 1px var(--bs),inset 0 1px 0 rgba(255,255,255,0.05),0 18px 40px -12px rgba(0,0,0,0.55)}}*,*::before,*::after{box-sizing:border-box}html{-webkit-tap-highlight-color:transparent;-webkit-text-size-adjust:100%;overscroll-behavior:none;scrollbar-color:var(--bc) transparent}html,body{margin:0;padding:0;min-height:100%;background:var(--bg);color:var(--t1);font:400 14px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}::selection{background:color-mix(in srgb,var(--acc) 18%,transparent);color:var(--t1)}button,input{font-family:inherit}button{touch-action:manipulation;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}h1,h2,p,ul,ol,dl,dd{margin:0}ul,ol{list-style:none;padding:0}.tabular{font-variant-numeric:tabular-nums}.mono{font-family:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace;font-variant-ligatures:none}.stage,.panel,.pbody,.hmain,.empty,.scopy,.guide,.manual,.fld,.stxt,.rec,.rec ul{display:flex;flex-direction:column;min-width:0}.topbar,.brand,.phead,.tgroup,.pfoot,.facts,.hosts li,.hid,.htrow,.hmeta,.hact,.stop,.mact{display:flex;align-items:center;min-width:0}.mark,.emblem,.gnum,.snode,.lseg,.cnt,.itrail{display:inline-flex;align-items:center;justify-content:center;flex:none}.mrel,.hrel,.hname,.slbl,.sdet,.ptxt,.diag dd{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}#shell-root{position:fixed;inset:0;z-index:2147483645;overflow-y:auto;overscroll-behavior:contain;background-color:var(--bg);background-image:radial-gradient( 680px 360px at 50% -60px,color-mix(in srgb,var(--acc) 7%,transparent),transparent 72% );min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:max(28px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(28px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}#shell-root[hidden]{display:none !important}.stage{width:100%;max-width:540px;gap:14px}.topbar{justify-content:space-between;gap:12px;min-height:32px;padding:0 2px}.brand{gap:9px}.mark{width:28px;height:28px;border-radius:7px;background:var(--surf);border:1px solid var(--bs)}.bname{font-size:14.5px;line-height:20px;font-weight:600;letter-spacing:-0.02em;white-space:nowrap}.pill{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 8px;border-radius:999px;border:1px solid transparent;font-size:11.5px;line-height:16px;font-weight:500;white-space:nowrap;flex:none}.tdot{width:6px;height:6px;border-radius:50%;background:var(--ok);flex:none}.spacer{width:72px;height:28px;flex:none}.ltoggle{display:inline-flex;align-items:center;padding:2px;border-radius:8px;border:1px solid var(--bs);background:var(--sub);cursor:pointer;gap:1px;flex:none;transition:border-color 140ms var(--ease),transform 100ms var(--ease)}.lseg{min-width:32px;height:24px;padding:0 7px;border-radius:6px;font-size:11.5px;font-weight:500;color:var(--t3)}.lseg.on{background:var(--surf);color:var(--t1);box-shadow:0 0 0 1px var(--bh),0 1px 2px rgba(0,0,0,0.06)}.panel{background:var(--surf);border-radius:14px;box-shadow:var(--sh);overflow:hidden}.phead{padding:20px 22px 18px;justify-content:space-between;gap:14px}.phead.compact{padding:16px 22px;border-bottom:1px solid var(--bh)}.tgroup{gap:8px}.ptitle{font-size:16px;line-height:22px;font-weight:600;letter-spacing:-0.02em;text-wrap:balance}.cnt{min-width:20px;height:20px;padding:0 6px;border-radius:999px;background:var(--sub);border:1px solid var(--bs);color:var(--t2);font-size:11.5px;font-weight:500;font-variant-numeric:tabular-nums}.pmeta{font-size:12.5px;line-height:18px;color:var(--t3);display:flex;align-items:center;flex-wrap:wrap;gap:0 6px;min-width:0}.mhost{color:var(--t2);font-weight:500;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.sep{opacity:0.45;flex:none}.pbody{padding:18px 22px 20px;gap:16px}.pfoot{padding:14px 22px;background:var(--sub);border-top:1px solid var(--bh);justify-content:space-between;gap:12px}.facts{gap:8px;flex-wrap:wrap}.fhint{font-size:12px;color:var(--t3);font-variant-numeric:tabular-nums;white-space:nowrap}.hosts li{justify-content:space-between;gap:14px;padding:14px 22px;border-bottom:1px solid var(--bh);transition:background-color 140ms var(--ease)}.hosts li:last-child{border-bottom:none}.hid{gap:12px;flex:1}.emblem{width:38px;height:38px;border-radius:10px;border:1px solid var(--bs)}.emblem.sm{width:34px;height:34px;border-radius:9px;background:var(--sub);color:var(--t2)}.emblem.lg{width:40px;height:40px;background:var(--sub);color:var(--t1)}.hmain{gap:3px;flex:1}.htrow{gap:7px}.hname{font-size:14px;line-height:20px;font-weight:500;letter-spacing:-0.01em}.tag{display:inline-flex;align-items:center;padding:1px 6px;border-radius:5px;border:1px solid var(--bs);background:var(--sub);color:var(--t2);font-size:11px;line-height:16px;font-weight:500;flex:none}.hmeta{gap:6px;font-size:12px;line-height:17px;color:var(--t3)}.hseen{white-space:nowrap;flex:none}.hact{gap:6px;flex:none}.empty{padding:24px 22px 22px;gap:18px}.shead{display:flex;align-items:flex-start;justify-content:flex-start;gap:14px}.scopy{gap:3px;flex:1}.stop{justify-content:space-between;gap:10px}.desc{font-size:13.5px;line-height:21px;color:var(--t2);overflow-wrap:anywhere}.guide{padding:14px 16px;border-radius:10px;background:var(--sub);border:1px solid var(--bs);gap:11px}.guide li{display:flex;align-items:flex-start;gap:11px;font-size:13px;line-height:19px;color:var(--t2)}.gnum{width:20px;height:20px;border-radius:6px;background:var(--surf);border:1px solid var(--bc);color:var(--t1);font-size:11px;font-weight:600;font-variant-numeric:tabular-nums;margin-top:0.5px}.gtxt{flex:1;min-width:0}.path{display:inline-block;padding:0 5px;border-radius:5px;background:var(--surf);border:1px solid var(--bs);color:var(--t1);font-size:12px;line-height:18px;font-weight:500}.manual{background:var(--sub);border-top:1px solid var(--bh);padding:18px 22px 20px;gap:14px}.mhead{font-size:13.5px;line-height:20px;font-weight:600;letter-spacing:-0.01em}.fld{gap:5px}.flbl{font-size:12px;font-weight:500;color:var(--t2)}.iwrap{position:relative;display:flex;align-items:center;min-width:0}.ilead{position:absolute;left:10px;display:inline-flex;color:var(--t3);pointer-events:none}.inp{width:100%;min-width:0;height:36px;padding:0 11px;border:1px solid var(--bc);border-radius:8px;background:var(--surf);color:var(--t1);caret-color:var(--acc);font-size:13px;line-height:20px;transition:border-color 140ms var(--ease),box-shadow 140ms var(--ease)}.inp.lead{padding-left:32px}.inp.trail{padding-right:36px}.inp::placeholder{color:var(--t3);opacity:0.85}.inp:focus{outline:none;border-color:var(--acc);box-shadow:0 0 0 3px color-mix(in srgb,var(--acc) 22%,transparent)}.itrail{position:absolute;right:3px;width:30px;height:30px;border:none;border-radius:6px;background:transparent;color:var(--t3);cursor:pointer}.itrail:focus-visible{outline:2px solid var(--acc);outline-offset:1px}.banner{display:flex;align-items:center;gap:8px;padding:8px 11px;border-radius:8px;border:1px solid transparent;font-size:12px;line-height:17px;font-weight:500;min-width:0}.banner.err{align-items:flex-start;font-weight:400;font-size:12.5px;line-height:18px}.bico{display:inline-flex;flex:none}.fdiv{height:1px;background:var(--bh);margin:2px 0}.fgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 12px}.mact{justify-content:flex-end;gap:8px;padding-top:4px}.spin{animation:spin 0.9s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}.rail{position:relative;height:2.5px;width:100%;background:var(--bh);overflow:hidden}.rfill{position:relative;height:100%;width:100%;transform-origin:left center;transform:scaleX(var(--p,0.25));background:var(--acc);transition:transform 360ms cubic-bezier(0.16,1,0.3,1);overflow:hidden}.rfill::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,transparent,rgba(255,255,255,0.45),transparent);transform:translateX(-100%);animation:shim 1.6s var(--ease) infinite}.rfill.ind{width:40%;transform:none;animation:glide 1.5s var(--ease) infinite}.rfill.ind::after{display:none}@keyframes shim{to{transform:translateX(100%)}}@keyframes glide{0%{transform:translateX(-100%)}100%{transform:translateX(300%)}}.steps{padding:2px 0}.steps li{position:relative;display:flex;align-items:flex-start;gap:12px;padding-bottom:18px;min-width:0}.steps li:last-child{padding-bottom:0}.steps li:not(:last-child)::before{content:"";position:absolute;left:9.5px;top:22px;bottom:2px;width:1px;background:var(--bs)}.steps li.s-ok:not(:last-child)::before{background:color-mix(in srgb,var(--ok) 28%,transparent)}.snode{width:20px;height:20px;border-radius:50%;margin-top:0.5px;border:1.5px solid var(--bc);background:var(--surf);color:var(--t3)}.s-ok .snode{border-color:color-mix(in srgb,var(--ok) 28%,transparent);background:color-mix(in srgb,var(--ok) 11%,transparent);color:var(--ok)}.s-on .snode{border-color:var(--acc);background:color-mix(in srgb,var(--acc) 12%,transparent);color:var(--acc)}.pulse{width:7px;height:7px;border-radius:50%;background:var(--acc);animation:pulse 1.6s ease-in-out infinite}@keyframes pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:0.45;transform:scale(0.8)}}.srow{flex:1;min-width:0;display:flex;align-items:flex-start;justify-content:space-between;gap:10px}.stxt{gap:2px;flex:1}.slbl{font-size:13.5px;line-height:20px;color:var(--t3)}.s-ok .slbl{color:var(--t2)}.s-on .slbl{color:var(--t1);font-weight:500}.sdet{font-size:11.5px;line-height:16px;color:var(--t3)}.sdone{font-size:11.5px;line-height:20px;color:var(--t3);white-space:nowrap;flex:none}.diag{border-radius:10px;background:var(--sub);border:1px solid var(--bs);overflow:hidden;display:grid;grid-template-columns:minmax(96px,auto) minmax(0,1fr)}.diag dt,.diag dd{padding:8px 13px;font-size:12px;line-height:18px;border-bottom:1px solid var(--bh)}.diag dt:nth-last-of-type(1),.diag dd:nth-last-of-type(1){border-bottom:none}.diag dt{color:var(--t3);font-weight:500;white-space:nowrap}.diag dd{color:var(--t1);text-align:right}.rec{gap:7px}.rtitle{font-size:12px;font-weight:600;color:var(--t2)}.rec ul{gap:5px}.rec li{display:flex;align-items:flex-start;gap:8px;font-size:12.5px;line-height:19px;color:var(--t2)}.rdot{width:4.5px;height:4.5px;border-radius:50%;background:var(--t3);margin-top:7.5px;flex:none}.acc{--tone:var(--acc)}.ok{--tone:var(--ok)}.warn{--tone:var(--warn)}.err{--tone:var(--err)}.acc,.ok,.warn,.err{color:var(--tone);background:color-mix(in srgb,var(--tone) 11%,transparent);border-color:color-mix(in srgb,var(--tone) 25%,transparent)}.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:36px;padding:0 14px;border-radius:8px;border:1px solid transparent;font-size:13px;line-height:18px;font-weight:500;cursor:pointer;white-space:nowrap;flex:none;transition:background-color 130ms var(--ease),border-color 130ms var(--ease),color 130ms var(--ease),transform 100ms var(--ease)}.btn.pri{background:var(--pbg);color:var(--pfg)}.btn.pri:active{transform:scale(0.98);opacity:0.88}.btn.sec{padding:0 13px;border-color:var(--bc);background:var(--surf);color:var(--t1)}.btn.sec:active,.btn.ghost:active{background:var(--sub);transform:scale(0.98)}.btn.ghost{height:30px;padding:0 10px;border-color:var(--bs);background:var(--surf);color:var(--t2);font-size:12.5px}.btn.sm{height:32px;padding:0 12px;font-size:12.5px}.btn.full{width:100%}.btn.ico{width:32px;height:32px;padding:0;background:transparent;color:var(--t3)}.btn.ico:active{background:color-mix(in srgb,var(--err) 11%,transparent);color:var(--err);transform:scale(0.95)}.btn:focus-visible,.ltoggle:focus-visible{outline:2px solid var(--acc);outline-offset:2px}@media (hover:hover) and (pointer:fine){.hosts li:hover,.btn.sec:hover,.btn.ghost:hover,.itrail:hover{background:var(--sub)}.btn.pri:hover{background:color-mix(in srgb,var(--pbg) 86%,var(--pfg))}.btn.sec:hover{border-color:var(--t3)}.btn.ghost:hover{border-color:var(--bc);color:var(--t1)}.btn.ico:hover{color:var(--err);border-color:color-mix(in srgb,var(--err) 25%,transparent);background:color-mix(in srgb,var(--err) 10%,transparent)}.ltoggle:hover{border-color:var(--bc)}.itrail:hover{color:var(--t1)}}.foot{text-align:center;padding:2px 10px;font-size:12px;line-height:18px;color:var(--t3)}.ficon{display:inline-flex;vertical-align:-2px;margin-right:5px}@media (max-width:520px){#shell-root{justify-content:flex-start;padding-top:max(20px,env(safe-area-inset-top));padding-bottom:max(24px,env(safe-area-inset-bottom))}.phead,.pbody,.pfoot,.manual,.empty,.hosts li{padding-left:16px;padding-right:16px}.fgrid{grid-template-columns:1fr}.inp{height:42px;font-size:16px}.itrail{width:36px;height:36px}.hosts li{flex-direction:column;align-items:stretch;gap:11px}.hact{justify-content:flex-end;padding-left:46px;gap:8px}.hact .btn.sm{min-width:112px;height:38px}.hact .btn.ico{width:38px;height:38px;border-color:var(--bs);background:var(--sub)}.stop{flex-wrap:wrap;gap:6px}.facts.split{width:100%}.facts.split .btn,.mact .btn{flex:1}.mact{flex-direction:row-reverse}.diag{grid-template-columns:minmax(80px,auto) minmax(0,1fr)}.diag dt,.diag dd{padding:8px 11px}.mhost{max-width:160px}}@media (pointer:coarse){.inp{font-size:16px;min-height:44px}.btn{min-height:44px}.btn.ico{min-width:44px;min-height:44px}.btn.ghost{min-height:38px;padding:0 12px}.lseg{min-height:28px;min-width:34px}}@media (prefers-reduced-motion:reduce){.spin{animation-duration:3.2s}.rfill::after,.pulse{animation:none}.rfill.ind{animation:none;width:28%}.btn,.ltoggle,.rfill{transition-duration:0.01ms !important}}@media (prefers-contrast:more){:root{--bh:color-mix(in srgb,var(--t1) 22%,transparent);--bs:color-mix(in srgb,var(--t1) 32%,transparent);--bc:color-mix(in srgb,var(--t1) 45%,transparent)}}</style></head><body><div id="shell-root"><main class="stage"><header class="topbar"><div class="brand"><span class="mark" aria-hidden="true" ><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" ><rect x="3" y="4" width="18" height="12" rx="2.5" /><path d="M8 20h8M12 16v4M8.5 9.5l2 2-2 2M12.5 13.5h3" /></svg ></span><span class="bname">CodexHost</span><span class="pill ok" ><span class="tdot" aria-hidden="true"></span><span>E2EE</span></span ></div><div class="spacer" aria-hidden="true"></div></header><section class="panel" aria-live="polite"><div class="phead shead"><div class="emblem acc" aria-hidden="true"><svg class="spin" viewBox="0 0 24 24" width="20" height="20" fill="none"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-opacity="0.2" stroke-width="2.2" /><path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" /></svg></div><div class="scopy"><h1 class="ptitle">Initializing…</h1><p class="pmeta">Preparing secure connection</p></div></div><div class="rail" role="progressbar" aria-label="Connection progress"><div class="rfill ind"></div></div><div class="pbody"><ol class="steps" aria-label="Connection progress"><li class="s-on"><span class="snode" aria-hidden="true"><span class="pulse"></span></span><div class="srow"><div class="stxt"><span class="slbl">Connect to relay</span></div></div></li><li class="s-wait"><span class="snode" aria-hidden="true"></span><div class="srow"><div class="stxt"><span class="slbl">End-to-end encrypted handshake</span></div></div></li><li class="s-wait"><span class="snode" aria-hidden="true"></span><div class="srow"><div class="stxt"><span class="slbl">Load version-matched UI</span></div></div></li></ol></div></section><footer class="foot"><p><span class="ficon" aria-hidden="true" ><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" ><rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /></svg></span >Keys stay in this browser. The relay only forwards ciphertext. </p></footer></main></div><script type="module">
 const PACKET_CLIENT_HELLO = 0x01;
 const PACKET_SERVER_HELLO = 0x02;
 const PACKET_ENCRYPTED_MUX = 0x03;
@@ -1315,44 +1315,63 @@ const NO_SW_HOP_BY_HOP = new Set([
 const NO_SW_NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
 const I18N = {
 zh: {
-brandSub: "端到端加密远程访问",
-langToggle: "EN",
+trustBadge: "端到端加密",
 stepRelay: "连接中转节点",
 stepHandshake: "端到端加密握手",
 stepLoad: "加载匹配版本界面",
-statusConnecting: "正在连接中转服务器…",
-statusHandshaking: "正在完成安全握手…",
-statusLoadingCdn: "正在从 CDN 加载 v{version} 界面…",
-statusLoadingTunnel: "正在通过加密隧道加载 v{version} 界面…",
+stepDoneRelay: "已连接",
+stepDoneHandshake: "已验证",
+statusConnecting: "正在连接中转节点…",
+statusHandshaking: "正在完成加密握手…",
+statusLoadingCdn: "正在加载 v{version} 界面…",
+statusLoadingTunnel: "正在通过隧道加载 v{version} 界面…",
 statusLoadingGeneric: "正在加载界面…",
 statusOfflineTitle: "电脑当前离线",
-statusOfflineDesc: "正在等待目标电脑上线，{sec} 秒后自动重连。请确认电脑已开机并开启了中转。",
-statusDrainingTitle: "中转节点正在维护重启",
-statusDrainingDesc: "正在自动切换连接，预计 {sec} 秒后恢复。",
-statusReconnectingTitle: "连接已中断，正在重连",
-statusReconnectingDesc: "网络波动或隧道断开，{sec} 秒后自动重试。",
-statusTooManyTitle: "该电脑的远程连接数已满",
-statusTooManyDesc: "请先关闭其他设备上多余的页面，{sec} 秒后自动重试。",
+statusOfflineDesc: "等待目标电脑上线，{sec} 秒后自动重连。",
+statusDrainingTitle: "中转节点维护中",
+statusDrainingDesc: "正在迁移连接，预计 {sec} 秒后恢复。",
+statusReconnectingTitle: "连接已中断",
+statusReconnectingDesc: "隧道已断开，{sec} 秒后自动重试。",
+statusTooManyTitle: "远程连接数已满",
+statusTooManyDesc: "连接名额已满，{sec} 秒后自动重试。",
 statusAuthTitle: "访问密钥无效或已更新",
-statusAuthDesc:
-"这台电脑可能已重新生成访问令牌。请回到电脑的「连接设备」重新扫码或粘贴新链接。",
+statusAuthDesc: "目标电脑可能已更新令牌，请重新配对。",
 statusErrorTitle: "无法建立连接",
-statusErrorDesc: "请检查中转地址与网络状态后重试。",
-statusNoSwTitle: "当前浏览器禁用了 Service Worker",
-statusNoSwDesc:
-"当前浏览器（如 iOS 无痕模式、微信/夸克/Chrome 等内置内核）禁用了 Service Worker，且该自建中转未配置静态资源镜像。请改用系统 Safari 普通模式或桌面浏览器打开此链接。",
+statusErrorDesc: "请检查中转地址与网络后重试。",
+statusNoSwTitle: "浏览器不支持隧道模式",
+statusNoSwDesc: "当前浏览器禁用了 Service Worker，且该中转未配置静态资源 CDN。",
+badgeAutoRetry: "自动重试",
+badgeActionReq: "需重新配对",
+badgeBrowserLimit: "浏览器受限",
+badgeConnFailed: "连接失败",
+diagComputer: "目标电脑",
+diagRelay: "中转节点",
+diagHostId: "电脑 ID",
+diagStatus: "状态代码",
+recoveryTitle: "排查建议",
+recOffline: "确认电脑已唤醒且 CodexHost 运行中|检查「设置 → 连接设备」在线状态",
+recAuth: "打开「设置 → 连接设备」扫码|或切换电脑粘贴新链接",
+recNoSw: "改用 Safari 普通模式或桌面浏览器|或为中转配置静态资源 CDN",
+recTooMany: "关闭其他设备多余远程标签页|释放后将自动重连",
+recTransient: "保持页面打开将自动重连|或点击「立即重试」",
+recError: "确认网络可访问上方中转|重试或切换其他电脑",
 btnRetryNow: "立即重试",
 btnSwitchHost: "切换电脑",
 btnConnect: "连接",
 btnRemove: "移除",
 btnAddHost: "添加电脑",
+btnClose: "收起",
 btnCancel: "取消",
 hostsTitle: "已保存的电脑",
-hostsEmptyTitle: "准备远程连接你的电脑",
-hostsEmptyDesc:
-"在电脑端 CodexHost 打开「设置 → 连接设备」，启用新一代中转并扫描二维码即可秒开。",
-manualToggle: "手动粘贴链接或输入参数",
-pasteLinkLabel: "粘贴远程访问链接",
+hostsEmptyTitle: "连接你的电脑",
+hostsEmptyDesc: "通过端到端加密隧道，在浏览器中访问桌面端 CodexHost。",
+guideStep1Prefix: "在电脑端 CodexHost 打开",
+guideStep1Path: "设置 → 连接设备",
+guideStep2: "启用 Relay v2 生成配对二维码",
+guideStep3: "用本设备扫码，或在下方粘贴访问链接",
+manualToggle: "粘贴访问链接或手动配置",
+manualHeading: "手动添加电脑",
+pasteLinkLabel: "粘贴远程访问链接（自动识别下方参数）",
 pasteLinkPlaceholder: "https://app.chost.dev/#v=2&relay=...&host=...&key=...",
 relayLabel: "中转地址",
 relayPlaceholder: "https://relay.chost.dev",
@@ -1364,76 +1383,107 @@ nameLabel: "备注名称（可选）",
 namePlaceholder: "例如 办公室 Mac Studio",
 manualSubmit: "保存并连接",
 invalidForm: "请填写有效的中转地址、电脑 ID 与访问密钥。",
-parsedHint: "已从链接自动识别连接参数",
-lastSeen: "上次版本 v{version}",
+parsedHint: "已识别参数 · {target}",
+timeJustNow: "刚刚",
+timeMinAgo: "{n} 分钟前",
+timeHourAgo: "{n} 小时前",
+timeDayAgo: "{n} 天前",
 neverConnected: "尚未连接",
-sourceCdn: "CDN 极速加载",
-sourceTunnel: "安全隧道回退",
-bannerReconnecting: "连接已断开，正在重连电脑…",
-bannerOffline: "电脑离线，正在等待上线…",
-bannerAuthError: "访问密钥失效，请重新扫码。",
+sourceCdn: "CDN 加速",
+sourceTunnel: "加密隧道",
+bannerReconnecting: "连接已断开，正在重连…",
+bannerOffline: "电脑离线，等待上线…",
+bannerAuthError: "密钥失效，请重新扫码",
 bannerRetry: "重试",
 bannerSwitch: "切换电脑",
-securityNote: "密钥仅保存在当前浏览器本地，中转节点仅转发密文。",
+securityNote: "密钥仅保存在本机浏览器，中转仅转发密文。",
 },
 en: {
-brandSub: "End-to-end encrypted remote access",
-langToggle: "中文",
+trustBadge: "E2EE",
 stepRelay: "Connect to relay",
-stepHandshake: "Encrypted handshake",
+stepHandshake: "End-to-end encrypted handshake",
 stepLoad: "Load version-matched UI",
-statusConnecting: "Connecting to relay server…",
+stepDoneRelay: "Connected",
+stepDoneHandshake: "Verified",
+statusConnecting: "Connecting to relay…",
 statusHandshaking: "Completing encrypted handshake…",
-statusLoadingCdn: "Loading UI v{version} from CDN…",
-statusLoadingTunnel: "Loading UI v{version} via encrypted tunnel…",
+statusLoadingCdn: "Loading v{version} interface…",
+statusLoadingTunnel: "Loading v{version} via tunnel…",
 statusLoadingGeneric: "Loading interface…",
 statusOfflineTitle: "Computer is offline",
 statusOfflineDesc: "Waiting for your computer to come online. Retrying in {sec}s.",
-statusDrainingTitle: "Relay node restarting",
-statusDrainingDesc: "Reconnecting automatically in {sec}s.",
+statusDrainingTitle: "Relay restarting",
+statusDrainingDesc: "Migrating tunnel session. Reconnecting in {sec}s.",
 statusReconnectingTitle: "Connection interrupted",
-statusReconnectingDesc: "Reconnecting automatically in {sec}s.",
-statusTooManyTitle: "Too many active sessions",
-statusTooManyDesc: "Close unused tabs on other devices. Retrying in {sec}s.",
+statusReconnectingDesc: "Tunnel dropped. Retrying in {sec}s.",
+statusTooManyTitle: "Session limit reached",
+statusTooManyDesc: "All session slots are in use. Retrying in {sec}s.",
 statusAuthTitle: "Access key rejected",
-statusAuthDesc:
-"The computer may have regenerated its access token. Scan a fresh QR code in Connect Devices.",
+statusAuthDesc: "This computer may have rotated its token. Re-pair to reconnect.",
 statusErrorTitle: "Unable to connect",
-statusErrorDesc: "Check the relay address and network connection, then try again.",
+statusErrorDesc: "Verify the relay URL and network, then retry.",
 statusNoSwTitle: "Browser restricts tunnel mode",
-statusNoSwDesc:
-"This browser (such as iOS Private Browsing or an iOS third-party/in-app browser) disables Service Worker, and this self-hosted relay has no static asset CDN configured. Open this link in standard Safari or a desktop browser.",
+statusNoSwDesc: "Service Worker is disabled and this relay has no static asset CDN.",
+badgeAutoRetry: "Auto-retry",
+badgeActionReq: "Action required",
+badgeBrowserLimit: "Browser limit",
+badgeConnFailed: "Failed",
+diagComputer: "Computer",
+diagRelay: "Relay node",
+diagHostId: "Host ID",
+diagStatus: "Status",
+recoveryTitle: "Next steps",
+recOffline:
+"Confirm the computer is awake and CodexHost is running|Check Relay v2 in Settings → Connect Devices",
+recAuth:
+"Open Settings → Connect Devices on the desktop|Scan the fresh QR code or paste the new link",
+recNoSw:
+"Open in standard Safari or a desktop browser|Configure a static asset CDN on self-hosted relays",
+recTooMany: "Close unused remote tabs on other devices|This tab reconnects once a slot opens",
+recTransient:
+"Keep this tab open for automatic retry|Select Retry now to reconnect immediately",
+recError:
+"Confirm your network reaches the relay above|Retry now or switch to another computer",
 btnRetryNow: "Retry now",
 btnSwitchHost: "Switch computer",
 btnConnect: "Connect",
 btnRemove: "Remove",
 btnAddHost: "Add computer",
+btnClose: "Close",
 btnCancel: "Cancel",
 hostsTitle: "Saved computers",
 hostsEmptyTitle: "Connect to your computer",
 hostsEmptyDesc:
-"Open Settings -> Connect Devices on CodexHost, enable Relay v2, and scan the QR code to open instantly.",
-manualToggle: "Paste link or enter manually",
-pasteLinkLabel: "Paste remote access link",
+"Access desktop CodexHost from any browser over an end-to-end encrypted tunnel.",
+guideStep1Prefix: "On desktop CodexHost, open",
+guideStep1Path: "Settings → Connect Devices",
+guideStep2: "Enable Relay v2 to generate a pairing QR code",
+guideStep3: "Scan the QR code, or paste the access link below",
+manualToggle: "Paste link or configure manually",
+manualHeading: "Connect manually",
+pasteLinkLabel: "Paste remote access link (auto-fills below)",
 pasteLinkPlaceholder: "https://app.chost.dev/#v=2&relay=...&host=...&key=...",
 relayLabel: "Relay URL",
 relayPlaceholder: "https://relay.chost.dev",
 hostLabel: "Computer ID",
 hostPlaceholder: "e.g. abcdef123456...",
 keyLabel: "Access key",
-keyPlaceholder: "Paste key or auto-filled from link",
+keyPlaceholder: "Paste key or auto-filled",
 nameLabel: "Label (optional)",
 namePlaceholder: "e.g. Office Mac Studio",
-manualSubmit: "Save & Connect",
+manualSubmit: "Save & connect",
 invalidForm: "Enter a valid relay URL, computer ID, and access key.",
-parsedHint: "Connection fields parsed from link",
-lastSeen: "Last version v{version}",
-neverConnected: "Not connected yet",
+parsedHint: "Parsed · {target}",
+timeJustNow: "Just now",
+timeMinAgo: "{n}m ago",
+timeHourAgo: "{n}h ago",
+timeDayAgo: "{n}d ago",
+neverConnected: "Not connected",
 sourceCdn: "CDN",
 sourceTunnel: "E2EE tunnel",
-bannerReconnecting: "Connection lost. Reconnecting…",
-bannerOffline: "Computer offline. Waiting…",
-bannerAuthError: "Access key invalid. Please re-scan.",
+bannerReconnecting: "Connection lost — reconnecting…",
+bannerOffline: "Computer offline — waiting…",
+bannerAuthError: "Key invalid — re-scan required",
 bannerRetry: "Retry",
 bannerSwitch: "Switch",
 securityNote: "Keys stay in this browser. The relay only forwards ciphertext.",
@@ -2478,6 +2528,7 @@ this._infoFallbackStarted = false;
 this.retryCountdownTimer = null;
 this.retryRemainingSec = 0;
 this.showManualForm = false;
+this.showKey = false;
 this.formError = "";
 this.parsedFromLink = false;
 this.formState = { paste: "", relayUrl: "", hostId: "", key: "", pin: "", label: "" };
@@ -2769,53 +2820,9 @@ mode === "offline"
 : t("bannerReconnecting");
 const isError = mode === "auth-error";
 const shadow = this.bannerHost.shadowRoot;
-shadow.innerHTML = `
-<style>
-.bar {
-position: fixed;
-top: max(12px, env(safe-area-inset-top));
-left: 50%;
-transform: translateX(-50%);
-z-index: 2147483646;
-display: flex;
-align-items: center;
-gap: 10px;
-max-width: calc(100vw - 24px);
-padding: 8px 12px;
-border-radius: 10px;
-background: rgba(27, 27, 28, 0.94);
-color: #f5f6f7;
-border: 1px solid rgba(255, 255, 255, 0.12);
-box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
-font: 500 13px/18px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-backdrop-filter: blur(10px);
-}
-.dot {
-width: 8px;
-height: 8px;
-border-radius: 50%;
-flex: none;
-background: ${isError ? "#f25a5a" : "#f59e0b"};
-}
-button {
-border: 1px solid rgba(255, 255, 255, 0.18);
-background: rgba(255, 255, 255, 0.08);
-color: #fff;
-border-radius: 7px;
-padding: 4px 10px;
-font: 500 12px/18px inherit;
-cursor: pointer;
-white-space: nowrap;
-}
-button:hover { background: rgba(255, 255, 255, 0.16); }
-</style>
-<div class="bar" role="status">
-<span class="dot"></span>
-<span>${escapeHtml(text)}</span>
-${!isError ? `<button type="button" id="retry">${escapeHtml(t("bannerRetry"))}</button>` : ""}
-<button type="button" id="switch">${escapeHtml(t("bannerSwitch"))}</button>
-</div>
-`;
+const dot = isError ? "#dc2626" : "#d97706";
+const dotDark = isError ? "#f46666" : "#f7ad31";
+shadow.innerHTML = `<style>:host{color-scheme:light dark;--bg:rgba(255,255,255,.9);--fg:#0f1115;--bd:rgba(15,17,21,.11);--pri:#0f1115;--pfg:#fff;--dot:${dot}}@media (prefers-color-scheme:dark){:host{--bg:rgba(27,27,30,.9);--fg:#f4f5f7;--bd:rgba(255,255,255,.14);--pri:#f4f5f7;--pfg:#0f1115;--dot:${dotDark}}}.bar{position:fixed;top:max(12px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);z-index:2147483646;display:inline-flex;align-items:center;gap:10px;max-width:calc(100vw - 24px);padding:7px 10px 7px 13px;border-radius:999px;background:var(--bg);color:var(--fg);box-shadow:0 0 0 1px var(--bd),0 10px 26px -6px rgba(0,0,0,.22);font:500 12.5px/18px -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI","PingFang SC",sans-serif;-webkit-font-smoothing:antialiased;backdrop-filter:blur(18px) saturate(160%);-webkit-backdrop-filter:blur(18px) saturate(160%)}.dot{width:7px;height:7px;border-radius:50%;flex:none;background:var(--dot);${!isError ? "animation:p 1.6s ease-in-out infinite;" : ""}}.msg{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.sep{width:1px;height:14px;background:var(--bd);flex:none}.act{display:inline-flex;gap:5px;flex:none}button{height:26px;border:1px solid var(--bd);background:color-mix(in srgb,var(--fg) 5%,transparent);color:var(--fg);border-radius:999px;padding:0 10px;font-family:inherit;font-size:12px;line-height:16px;font-weight:500;cursor:pointer;white-space:nowrap;touch-action:manipulation;user-select:none;-webkit-user-select:none}button.primary{border-color:transparent;background:var(--pri);color:var(--pfg)}button:active{transform:scale(.96)}button:focus-visible{outline:2px solid #3669d9;outline-offset:1px}@media (hover:hover) and (pointer:fine){button:hover{background:color-mix(in srgb,var(--fg) 10%,transparent)}button.primary:hover{opacity:.88}}@media (prefers-reduced-transparency:reduce){.bar{background:#fff;backdrop-filter:none;-webkit-backdrop-filter:none}}@media (prefers-reduced-transparency:reduce) and (prefers-color-scheme:dark){.bar{background:#1b1b1e}}@media (prefers-reduced-motion:reduce){.dot{animation:none}}@keyframes p{0%,100%{opacity:1}50%{opacity:.4}}</style><div class="bar" role="status"><span class="dot" aria-hidden="true"></span><span class="msg">${escapeHtml(text)}</span><span class="sep" aria-hidden="true"></span><span class="act">${!isError ? `<button type="button" class="primary" id="retry">${escapeHtml(t("bannerRetry"))}</button>` : ""}<button type="button" class="${isError ? "primary" : ""}" id="switch">${escapeHtml(t("bannerSwitch"))}</button></span></div>`;
 shadow.getElementById("retry")?.addEventListener("click", () => this.session?.retryNow());
 shadow.getElementById("switch")?.addEventListener("click", () => this.switchHost());
 }
@@ -2829,25 +2836,21 @@ this.view.kind === "hosts"
 ? this._renderConnectingView()
 : this._renderStatusView();
 this.root.innerHTML = `
-<main class="shell-stage">
-<header class="shell-topbar">
+<main class="stage">
+<header class="topbar">
 <div class="brand">
-<span class="brand-mark" aria-hidden="true">${BRAND_SVG}</span>
-<div class="brand-copy">
-<span class="brand-name">CodexHost</span>
-<span class="brand-sub">${escapeHtml(t("brandSub"))}</span>
+<span class="mark" aria-hidden="true">${BRAND_SVG}</span>
+<span class="bname">CodexHost</span>
+<span class="pill ok"><span class="tdot" aria-hidden="true"></span><span>${escapeHtml(t("trustBadge"))}</span></span>
 </div>
-</div>
-<button type="button" class="ghost-btn lang-btn" data-action="toggle-lang">
-${escapeHtml(t("langToggle"))}
+<button type="button" class="ltoggle" data-action="toggle-lang" aria-label="Language">
+<span class="lseg ${currentLang === "zh" ? "on" : ""}">中文</span>
+<span class="lseg ${currentLang === "en" ? "on" : ""}">EN</span>
 </button>
 </header>
-<section class="card" aria-live="polite">
-${bodyHtml}
-</section>
-<footer class="shell-footer">
-<span class="lock-icon" aria-hidden="true">${LOCK_SVG}</span>
-<span>${escapeHtml(t("securityNote"))}</span>
+<section class="panel" aria-live="polite">${bodyHtml}</section>
+<footer class="foot">
+<p><span class="ficon" aria-hidden="true">${LOCK_SVG}</span>${escapeHtml(t("securityNote"))}</p>
 </footer>
 </main>
 `;
@@ -2858,6 +2861,10 @@ const profile = this.activeProfile;
 const step = this.view.step;
 const relayDone = step === "handshake" || step === "load";
 const handshakeDone = step === "load";
+const stepIndex = step === "load" ? 3 : step === "handshake" ? 2 : 1;
+const progress = step === "load" ? 0.88 : step === "handshake" ? 0.62 : 0.28;
+const relayHost = formatRelayHost(profile?.relayUrl || "");
+const hostName = profile?.label || shortHostLabel(profile?.hostId);
 const headline =
 step === "relay"
 ? t("statusConnecting")
@@ -2868,82 +2875,113 @@ step === "relay"
 ? t("statusLoadingCdn", { version: this.view.version })
 : t("statusLoadingTunnel", { version: this.view.version })
 : t("statusLoadingGeneric");
+const loadTag =
+step === "load"
+? {
+label: this.view.hasCdn ? t("sourceCdn") : t("sourceTunnel"),
+kind: this.view.hasCdn ? "cdn" : "tunnel",
+}
+: null;
 return `
-<div class="state-head">
-<div class="spinner-ring" aria-hidden="true"></div>
-<div class="state-head-copy">
-<h1 class="card-title">${escapeHtml(headline)}</h1>
-<p class="card-meta tabular">
-${escapeHtml(profile?.label || shortHostLabel(profile?.hostId))}
+<div class="phead shead">
+<div class="emblem acc" aria-hidden="true">${SPINNER_SVG}</div>
+<div class="scopy">
+<h1 class="ptitle">${escapeHtml(headline)}</h1>
+<p class="pmeta tabular">
+<span class="mhost">${escapeHtml(hostName)}</span>
 <span class="sep" aria-hidden="true">/</span>
-${escapeHtml(formatRelayHost(profile?.relayUrl || ""))}
+<span class="mrel mono">${escapeHtml(relayHost)}</span>
 </p>
 </div>
 </div>
+<div class="rail" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(progress * 100)}">
+<div class="rfill" style="--p:${progress}"></div>
+</div>
+<div class="pbody">
 <ol class="steps" aria-label="Connection progress">
-${renderStep(t("stepRelay"), relayDone ? "done" : "active")}
-${renderStep(t("stepHandshake"), handshakeDone ? "done" : step === "handshake" ? "active" : "pending")}
-${renderStep(
-this.view.version ? `${t("stepLoad")} (v${this.view.version})` : t("stepLoad"),
-step === "load" ? "active" : "pending",
-step === "load" ? (this.view.hasCdn ? t("sourceCdn") : t("sourceTunnel")) : "",
-)}
+${renderStep(t("stepRelay"), relayHost, relayDone ? "ok" : "on", relayDone ? { label: t("stepDoneRelay"), kind: "done" } : null)}
+${renderStep(t("stepHandshake"), step === "handshake" || handshakeDone ? "P-256 ECDH · AES-256-GCM" : "", handshakeDone ? "ok" : step === "handshake" ? "on" : "wait", handshakeDone ? { label: t("stepDoneHandshake"), kind: "done" } : null)}
+${renderStep(t("stepLoad"), this.view.version ? `v${this.view.version}` : "", step === "load" ? "on" : "wait", loadTag)}
 </ol>
-<div class="card-actions">
-<button type="button" class="secondary-btn" data-action="switch-host">
-${escapeHtml(t("btnSwitchHost"))}
-</button>
+</div>
+<div class="pfoot">
+<div class="facts">
+<button type="button" class="btn sec sm" data-action="switch-host">${escapeHtml(t("btnSwitchHost"))}</button>
+</div>
+<span class="fhint">${stepIndex} / 3</span>
 </div>
 `;
 }
 _renderStatusView() {
 const profile = this.activeProfile;
-const kind = this.view.kind;
+const { kind, reason } = this.view;
 const isAuth = kind === "auth-error";
-const isOffline = kind === "offline";
-const isDraining = kind === "draining";
-const title = isAuth
-? t("statusAuthTitle")
-: isOffline
-? t("statusOfflineTitle")
-: isDraining
-? t("statusDrainingTitle")
-: this.view.reason === "too-many"
-? t("statusTooManyTitle")
-: this.view.reason === "sw-unsupported"
-? t("statusNoSwTitle")
+const key = isAuth
+? "auth"
+: reason === "sw-unsupported"
+? "noSw"
+: kind === "offline"
+? "offline"
+: kind === "draining"
+? "draining"
+: reason === "too-many"
+? "tooMany"
 : kind === "reconnecting"
-? t("statusReconnectingTitle")
-: t("statusErrorTitle");
+? "reconnecting"
+: "error";
+const [titleKey, badgeKey, baseCode, iconSvg, recKey] = STATUS_SPECS[key];
+const diagCode = key === "error" && reason === "boot-failed" ? "SHELL_BOOT_ERROR" : baseCode;
 const desc = isAuth ? t("statusAuthDesc") : this._statusDescText();
-const toneClass = isAuth || kind === "error" ? "tone-error" : "tone-warn";
+const tone = isAuth || kind === "error" ? "err" : "warn";
+const hostName = profile?.label || shortHostLabel(profile?.hostId);
+const relayHost = formatRelayHost(profile?.relayUrl || "");
+const hostIdText = truncateHostId(profile?.hostId || "");
+const rows = [
+[t("diagComputer"), escapeHtml(hostName)],
+[t("diagRelay"), `<span class="mono">${escapeHtml(relayHost || "—")}</span>`],
+...(hostIdText
+? [[t("diagHostId"), `<span class="mono">${escapeHtml(hostIdText)}</span>`]]
+: []),
+[t("diagStatus"), `<span class="tag mono ${tone}">${escapeHtml(diagCode)}</span>`],
+];
 return `
-<div class="state-head">
-<div class="status-badge ${toneClass}" aria-hidden="true">
-${isAuth ? KEY_OFF_SVG : isOffline ? CLOUD_OFF_SVG : ALERT_SVG}
+<div class="phead shead compact">
+<div class="emblem ${tone}" aria-hidden="true">${iconSvg}</div>
+<div class="scopy">
+<div class="stop">
+<h1 class="ptitle">${escapeHtml(t(titleKey))}</h1>
+<span class="pill ${tone}">${escapeHtml(t(badgeKey))}</span>
 </div>
-<div class="state-head-copy">
-<h1 class="card-title">${escapeHtml(title)}</h1>
-<p class="card-meta tabular">
-${escapeHtml(profile?.label || shortHostLabel(profile?.hostId))}
+<p class="pmeta tabular">
+<span class="mhost">${escapeHtml(hostName)}</span>
 <span class="sep" aria-hidden="true">/</span>
-${escapeHtml(formatRelayHost(profile?.relayUrl || ""))}
+<span class="mrel mono">${escapeHtml(relayHost)}</span>
 </p>
 </div>
 </div>
-<p class="state-desc tabular" data-retry-desc>${escapeHtml(desc)}</p>
-<div class="card-actions">
-${
-!isAuth
-? `<button type="button" class="primary-btn" data-action="retry-now">
-${RETRY_SVG}
-<span>${escapeHtml(t("btnRetryNow"))}</span>
-</button>`
-: ""
-}
-<button type="button" class="${isAuth ? "primary-btn" : "secondary-btn"}" data-action="switch-host">
-${escapeHtml(t("btnSwitchHost"))}
-</button>
+<div class="pbody">
+<p class="desc tabular" data-retry-desc>${escapeHtml(desc)}</p>
+<dl class="diag">
+${rows.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${v}</dd>`).join("")}
+</dl>
+<div class="rec">
+<p class="rtitle">${escapeHtml(t("recoveryTitle"))}</p>
+<ul>
+${t(recKey)
+.split("|")
+.map(
+(line) =>
+`<li><span class="rdot" aria-hidden="true"></span><span>${escapeHtml(line)}</span></li>`,
+)
+.join("")}
+</ul>
+</div>
+</div>
+<div class="pfoot">
+<div class="facts split">
+${!isAuth ? `<button type="button" class="btn pri" data-action="retry-now">${RETRY_SVG}<span>${escapeHtml(t("btnRetryNow"))}</span></button>` : ""}
+<button type="button" class="btn ${isAuth ? "pri" : "sec"}" data-action="switch-host">${escapeHtml(t("btnSwitchHost"))}</button>
+</div>
 </div>
 `;
 }
@@ -2952,135 +2990,108 @@ const hosts = loadSavedHosts();
 const listSection =
 hosts.length > 0
 ? `
-<div class="section-head">
-<h1 class="card-title">${escapeHtml(t("hostsTitle"))}</h1>
-<button type="button" class="ghost-btn" data-action="toggle-manual">
-${escapeHtml(this.showManualForm ? t("btnCancel") : t("btnAddHost"))}
+<div class="phead compact">
+<div class="tgroup">
+<h1 class="ptitle">${escapeHtml(t("hostsTitle"))}</h1>
+<span class="cnt">${hosts.length}</span>
+</div>
+<button type="button" class="btn ghost" data-action="toggle-manual">
+${this.showManualForm ? "" : PLUS_SVG}<span>${escapeHtml(this.showManualForm ? t("btnClose") : t("btnAddHost"))}</span>
 </button>
 </div>
-<ul class="host-list">
+<ul class="hosts">
 ${hosts
-.map(
-(host, idx) => `
-<li class="host-item">
-<div class="host-main">
-<div class="host-title-row">
-<span class="host-icon" aria-hidden="true">${COMPUTER_SVG}</span>
-<span class="host-name">${escapeHtml(host.label || shortHostLabel(host.hostId))}</span>
+.map((host, idx) => {
+const name = host.label || shortHostLabel(host.hostId);
+const seen = host.lastConnectedAt
+? formatRelativeTime(host.lastConnectedAt)
+: t("neverConnected");
+return `
+<li>
+<div class="hid">
+<span class="emblem sm" aria-hidden="true">${COMPUTER_SVG}</span>
+<div class="hmain">
+<div class="htrow">
+<span class="hname">${escapeHtml(name)}</span>
+${host.lastAppVersion ? `<span class="tag mono">v${escapeHtml(host.lastAppVersion)}</span>` : ""}
 </div>
-<div class="host-meta tabular">
-<span>${escapeHtml(formatRelayHost(host.relayUrl))}</span>
+<div class="hmeta tabular">
+<span class="hrel mono">${escapeHtml(formatRelayHost(host.relayUrl))}</span>
 <span class="sep" aria-hidden="true">/</span>
-<span>${escapeHtml(host.lastAppVersion ? t("lastSeen", { version: host.lastAppVersion }) : t("neverConnected"))}</span>
+<span class="hseen">${escapeHtml(seen)}</span>
 </div>
 </div>
-<div class="host-actions">
-<button type="button" class="primary-btn compact-btn" data-action="connect-host" data-idx="${idx}">
-${escapeHtml(t("btnConnect"))}
-</button>
-<button type="button" class="icon-btn" data-action="remove-host" data-idx="${idx}" aria-label="${escapeHtml(t("btnRemove"))}" title="${escapeHtml(t("btnRemove"))}">
-${TRASH_SVG}
-</button>
 </div>
-</li>`,
-)
+<div class="hact">
+<button type="button" class="btn pri sm" data-action="connect-host" data-idx="${idx}">${escapeHtml(t("btnConnect"))}</button>
+<button type="button" class="btn ico" data-action="remove-host" data-idx="${idx}" aria-label="${escapeAttr(t("btnRemove"))}" title="${escapeAttr(t("btnRemove"))}">${TRASH_SVG}</button>
+</div>
+</li>`;
+})
 .join("")}
 </ul>
 `
 : `
-<div class="empty-hero">
-<div class="empty-icon" aria-hidden="true">${COMPUTER_SVG}</div>
-<h1 class="card-title">${escapeHtml(t("hostsEmptyTitle"))}</h1>
-<p class="state-desc">${escapeHtml(t("hostsEmptyDesc"))}</p>
+<div class="empty">
+<div class="shead">
+<div class="emblem lg" aria-hidden="true">${COMPUTER_SVG}</div>
+<div class="scopy">
+<h1 class="ptitle">${escapeHtml(t("hostsEmptyTitle"))}</h1>
+<p class="desc">${escapeHtml(t("hostsEmptyDesc"))}</p>
 </div>
-${
-!this.showManualForm
-? `<div class="card-actions">
-<button type="button" class="secondary-btn full-btn" data-action="toggle-manual">
-${escapeHtml(t("manualToggle"))}
-</button>
-</div>`
-: ""
-}
+</div>
+<ol class="guide">
+<li><span class="gnum" aria-hidden="true">1</span><span class="gtxt">${escapeHtml(t("guideStep1Prefix"))} <span class="path">${escapeHtml(t("guideStep1Path"))}</span></span></li>
+<li><span class="gnum" aria-hidden="true">2</span><span class="gtxt">${escapeHtml(t("guideStep2"))}</span></li>
+<li><span class="gnum" aria-hidden="true">3</span><span class="gtxt">${escapeHtml(t("guideStep3"))}</span></li>
+</ol>
+${!this.showManualForm ? `<button type="button" class="btn pri full" data-action="toggle-manual">${LINK_SVG}<span>${escapeHtml(t("manualToggle"))}</span></button>` : ""}
+</div>
 `;
+const parsedTarget =
+this.parsedFromLink && this.formState.relayUrl
+? `${this.formState.label || shortHostLabel(this.formState.hostId)} / ${formatRelayHost(this.formState.relayUrl)}`
+: "";
 const manualForm = this.showManualForm
 ? `
-<form class="manual-form" data-manual-form>
-<label class="field">
-<span class="field-label">${escapeHtml(t("pasteLinkLabel"))}</span>
-<input
-type="text"
-name="paste"
-class="input"
-value="${escapeAttr(this.formState.paste)}"
-placeholder="${escapeAttr(t("pasteLinkPlaceholder"))}"
-autocomplete="off"
-autocapitalize="none"
-spellcheck="false"
-/>
+<form class="manual" data-manual-form>
+<h2 class="mhead">${escapeHtml(t("manualHeading"))}</h2>
+<label class="fld">
+<span class="flbl">${escapeHtml(t("pasteLinkLabel"))}</span>
+<div class="iwrap">
+<span class="ilead" aria-hidden="true">${LINK_SVG}</span>
+<input type="text" name="paste" class="inp lead" value="${escapeAttr(this.formState.paste)}" placeholder="${escapeAttr(t("pasteLinkPlaceholder"))}" ${NO_AUTO} enterkeyhint="next" />
+</div>
 </label>
-${this.parsedFromLink ? `<p class="parsed-hint">${CHECK_SVG}<span>${escapeHtml(t("parsedHint"))}</span></p>` : ""}
-<div class="field-grid">
-<label class="field">
-<span class="field-label">${escapeHtml(t("relayLabel"))}</span>
-<input
-type="url"
-name="relayUrl"
-class="input"
-value="${escapeAttr(this.formState.relayUrl)}"
-placeholder="${escapeAttr(t("relayPlaceholder"))}"
-autocomplete="off"
-autocapitalize="none"
-spellcheck="false"
-required
-/>
+${this.parsedFromLink ? `<div class="banner ok" role="status"><span class="bico" aria-hidden="true">${CHECK_SVG}</span><span class="ptxt">${escapeHtml(t("parsedHint", { target: parsedTarget }))}</span></div>` : ""}
+<div class="fdiv" aria-hidden="true"></div>
+<div class="fgrid">
+<label class="fld">
+<span class="flbl">${escapeHtml(t("relayLabel"))}</span>
+<input type="url" name="relayUrl" class="inp" value="${escapeAttr(this.formState.relayUrl)}" placeholder="${escapeAttr(t("relayPlaceholder"))}" ${NO_AUTO} required />
 </label>
-<label class="field">
-<span class="field-label">${escapeHtml(t("hostLabel"))}</span>
-<input
-type="text"
-name="hostId"
-class="input mono"
-value="${escapeAttr(this.formState.hostId)}"
-placeholder="${escapeAttr(t("hostPlaceholder"))}"
-autocomplete="off"
-autocapitalize="none"
-spellcheck="false"
-required
-/>
+<label class="fld">
+<span class="flbl">${escapeHtml(t("hostLabel"))}</span>
+<input type="text" name="hostId" class="inp mono" value="${escapeAttr(this.formState.hostId)}" placeholder="${escapeAttr(t("hostPlaceholder"))}" ${NO_AUTO} required />
 </label>
 </div>
-<div class="field-grid">
-<label class="field">
-<span class="field-label">${escapeHtml(t("keyLabel"))}</span>
-<input
-type="password"
-name="key"
-class="input mono"
-value="${escapeAttr(this.formState.key)}"
-placeholder="${escapeAttr(t("keyPlaceholder"))}"
-autocomplete="off"
-required
-/>
+<div class="fgrid">
+<label class="fld">
+<span class="flbl">${escapeHtml(t("keyLabel"))}</span>
+<div class="iwrap">
+<input type="${this.showKey ? "text" : "password"}" name="key" class="inp mono trail" value="${escapeAttr(this.formState.key)}" placeholder="${escapeAttr(t("keyPlaceholder"))}" ${NO_AUTO} required />
+<button type="button" class="itrail" data-action="toggle-key-visibility" aria-label="${escapeAttr(t("keyLabel"))}" aria-pressed="${this.showKey ? "true" : "false"}">${this.showKey ? EYE_OFF_SVG : EYE_SVG}</button>
+</div>
 </label>
-<label class="field">
-<span class="field-label">${escapeHtml(t("nameLabel"))}</span>
-<input
-type="text"
-name="label"
-class="input"
-value="${escapeAttr(this.formState.label)}"
-placeholder="${escapeAttr(t("namePlaceholder"))}"
-autocomplete="off"
-/>
+<label class="fld">
+<span class="flbl">${escapeHtml(t("nameLabel"))}</span>
+<input type="text" name="label" class="inp" value="${escapeAttr(this.formState.label)}" placeholder="${escapeAttr(t("namePlaceholder"))}" autocomplete="off" enterkeyhint="go" />
 </label>
 </div>
-${this.formError ? `<p class="form-error" role="alert">${escapeHtml(this.formError)}</p>` : ""}
-<div class="card-actions">
-<button type="submit" class="primary-btn">${escapeHtml(t("manualSubmit"))}</button>
-<button type="button" class="secondary-btn" data-action="toggle-manual">
-${escapeHtml(t("btnCancel"))}
-</button>
+${this.formError ? `<p class="banner err" role="alert"><span class="bico" aria-hidden="true">${ALERT_SM_SVG}</span><span>${escapeHtml(this.formError)}</span></p>` : ""}
+<div class="mact">
+<button type="button" class="btn sec" data-action="toggle-manual">${escapeHtml(t("btnCancel"))}</button>
+<button type="submit" class="btn pri">${escapeHtml(t("manualSubmit"))}</button>
 </div>
 </form>
 `
@@ -3089,81 +3100,72 @@ return `${listSection}${manualForm}`;
 }
 _wireEvents() {
 if (!this.root) return;
-this.root.querySelector('[data-action="toggle-lang"]')?.addEventListener("click", () => {
+this.root.onclick = (event) => {
+const btn = event.target?.closest?.("[data-action]");
+if (!btn || !this.root.contains(btn)) return;
+const action = btn.getAttribute("data-action");
+if (action === "toggle-lang") {
 currentLang = currentLang === "zh" ? "en" : "zh";
 try {
 localStorage.setItem(LANG_STORAGE_KEY, currentLang);
 } catch {
 }
 this.render();
-});
-this.root.querySelector('[data-action="retry-now"]')?.addEventListener("click", () => {
+} else if (action === "retry-now") {
 this.session?.retryNow();
-});
-this.root.querySelector('[data-action="switch-host"]')?.addEventListener("click", () => {
+} else if (action === "switch-host") {
 this.switchHost();
-});
-this.root.querySelectorAll('[data-action="toggle-manual"]').forEach((btn) => {
-btn.addEventListener("click", () => {
+} else if (action === "toggle-manual") {
 this.showManualForm = !this.showManualForm;
+this.showKey = false;
 this.formError = "";
 this.parsedFromLink = false;
 this.render();
-});
-});
-this.root.querySelectorAll('[data-action="connect-host"]').forEach((btn) => {
-btn.addEventListener("click", () => {
-const idx = Number(btn.getAttribute("data-idx"));
-const hosts = loadSavedHosts();
-if (hosts[idx]) this.connect(hosts[idx]);
-});
-});
-this.root.querySelectorAll('[data-action="remove-host"]').forEach((btn) => {
-btn.addEventListener("click", () => {
-const idx = Number(btn.getAttribute("data-idx"));
-const hosts = loadSavedHosts();
-if (hosts[idx]) {
-removeHost(hosts[idx].hostId, hosts[idx].relayUrl);
+} else if (action === "connect-host" || action === "remove-host") {
+const host = loadSavedHosts()[Number(btn.getAttribute("data-idx"))];
+if (!host) return;
+if (action === "connect-host") {
+this.connect(host);
+} else {
+removeHost(host.hostId, host.relayUrl);
 this.render();
 }
-});
-});
+} else if (action === "toggle-key-visibility") {
+this.showKey = !this.showKey;
+const keyInput = this.root.querySelector('input[name="key"]');
+if (keyInput) keyInput.type = this.showKey ? "text" : "password";
+btn.setAttribute("aria-pressed", String(this.showKey));
+btn.innerHTML = this.showKey ? EYE_OFF_SVG : EYE_SVG;
+}
+};
 const form = this.root.querySelector("[data-manual-form]");
 if (form) {
-const pasteInput = form.querySelector('input[name="paste"]');
-const relayInput = form.querySelector('input[name="relayUrl"]');
-const hostInput = form.querySelector('input[name="hostId"]');
-const keyInput = form.querySelector('input[name="key"]');
-const labelInput = form.querySelector('input[name="label"]');
-pasteInput?.addEventListener("input", () => {
-const raw = pasteInput.value;
-this.formState.paste = raw;
-const parsed = parseFragmentProfile(raw);
+form.addEventListener("input", (event) => {
+const target = event.target;
+const name = target?.name;
+if (!name || !(name in this.formState)) return;
+this.formState[name] = target.value;
+if (name !== "paste") return;
+const parsed = parseFragmentProfile(target.value);
 if (parsed) {
-this.formState.relayUrl = parsed.relayUrl;
-this.formState.hostId = parsed.hostId;
-this.formState.key = parsed.key;
-this.formState.pin = parsed.pin;
-if (parsed.label) this.formState.label = parsed.label;
+Object.assign(this.formState, {
+relayUrl: parsed.relayUrl,
+hostId: parsed.hostId,
+key: parsed.key,
+pin: parsed.pin,
+...(parsed.label ? { label: parsed.label } : {}),
+});
 this.parsedFromLink = true;
 this.formError = "";
-if (relayInput) relayInput.value = parsed.relayUrl;
-if (hostInput) hostInput.value = parsed.hostId;
-if (keyInput) keyInput.value = parsed.key;
-if (labelInput && parsed.label) labelInput.value = parsed.label;
+this.render();
+} else if (this.parsedFromLink) {
+this.parsedFromLink = false;
 this.render();
 }
 });
-for (const [input, field] of [
-[relayInput, "relayUrl"],
-[hostInput, "hostId"],
-[keyInput, "key"],
-[labelInput, "label"],
-]) {
-input?.addEventListener("input", () => {
-this.formState[field] = input.value;
+form.addEventListener("keydown", (event) => {
+if (event.key === "Enter" && event.isComposing) event.preventDefault();
 });
-}
 form.addEventListener("submit", (event) => {
 event.preventDefault();
 const relayUrl = this.formState.relayUrl.trim();
@@ -3173,8 +3175,7 @@ const label = this.formState.label.trim();
 const pin = this.formState.pin.trim();
 let validUrl = false;
 try {
-const u = new URL(relayUrl);
-validUrl = ["https:", "http:", "wss:", "ws:"].includes(u.protocol);
+validUrl = ["https:", "http:", "wss:", "ws:"].includes(new URL(relayUrl).protocol);
 } catch {
 validUrl = false;
 }
@@ -3185,22 +3186,39 @@ return;
 }
 const saved = upsertHost({ relayUrl, hostId, key, pin, label });
 this.showManualForm = false;
+this.showKey = false;
 this.formError = "";
+this.parsedFromLink = false;
 this.formState = { paste: "", relayUrl: "", hostId: "", key: "", pin: "", label: "" };
 this.connect(saved);
 });
 }
 }
 }
-function renderStep(label, status, tag = "") {
-const icon = status === "done" ? CHECK_SVG : status === "active" ? DOT_SVG : CIRCLE_SVG;
-return `
-<li class="step step-${status}">
-<span class="step-icon" aria-hidden="true">${icon}</span>
-<span class="step-label">${escapeHtml(label)}</span>
-${tag ? `<span class="step-tag">${escapeHtml(tag)}</span>` : ""}
-</li>
-`;
+function formatRelativeTime(ts) {
+const diffSec = Math.max(0, Math.floor((Date.now() - Number(ts)) / 1000));
+if (!Number.isFinite(diffSec) || diffSec < 60) return t("timeJustNow");
+const mins = Math.floor(diffSec / 60);
+if (mins < 60) return t("timeMinAgo", { n: mins });
+const hours = Math.floor(mins / 60);
+if (hours < 24) return t("timeHourAgo", { n: hours });
+const days = Math.floor(hours / 24);
+return t("timeDayAgo", { n: days });
+}
+function truncateHostId(hostId) {
+if (!hostId) return "";
+if (hostId.length <= 16) return hostId;
+return `${hostId.slice(0, 8)}…${hostId.slice(-6)}`;
+}
+function renderStep(label, detail, status, tag = null) {
+const nodeInner =
+status === "ok" ? CHECK_SM_SVG : status === "on" ? '<span class="pulse"></span>' : "";
+const tagHtml = tag
+? tag.kind === "done"
+? `<span class="sdone">${escapeHtml(tag.label)}</span>`
+: `<span class="pill ${tag.kind === "cdn" ? "acc" : "ok"}">${tag.kind === "cdn" ? BOLT_SVG : SHIELD_SVG}<span>${escapeHtml(tag.label)}</span></span>`
+: "";
+return `<li class="s-${status}"><span class="snode" aria-hidden="true">${nodeInner}</span><div class="srow"><div class="stxt"><span class="slbl">${escapeHtml(label)}</span>${detail ? `<span class="sdet mono">${escapeHtml(detail)}</span>` : ""}</div>${tagHtml}</div></li>`;
 }
 function escapeHtml(str) {
 return String(str)
@@ -3212,17 +3230,69 @@ return String(str)
 function escapeAttr(str) {
 return escapeHtml(str).replaceAll("'", "&#39;");
 }
-const BRAND_SVG = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2.5"/><path d="M8 20h8M12 16v4"/><path d="M8.5 9.5l2 2-2 2M12.5 13.5h3"/></svg>`;
-const LOCK_SVG = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>`;
-const CHECK_SVG = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>`;
-const DOT_SVG = `<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><circle cx="8" cy="8" r="3.5"/></svg>`;
-const CIRCLE_SVG = `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="8" cy="8" r="4.5"/></svg>`;
-const COMPUTER_SVG = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>`;
-const TRASH_SVG = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-13M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3"/></svg>`;
-const RETRY_SVG = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>`;
-const CLOUD_OFF_SVG = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 2l20 20"/><path d="M9.5 5.6A6 6 0 0 1 18 11h.5a3.5 3.5 0 0 1 2.2 6.2"/><path d="M6.3 6.3A5.5 5.5 0 0 0 5 10.5 4 4 0 0 0 6 18h10"/></svg>`;
-const KEY_OFF_SVG = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="M10.85 12.15L19 4M18 5l2 2M15 8l2 2"/></svg>`;
-const ALERT_SVG = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v4M12 16h.01"/></svg>`;
+const svgIcon = (d, s = 18, w = 1.8) =>
+`<svg viewBox="0 0 24 24" width="${s}" height="${s}" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const BRAND_SVG = svgIcon(
+'<rect x="3" y="4" width="18" height="12" rx="2.5"/><path d="M8 20h8M12 16v4M8.5 9.5l2 2-2 2M12.5 13.5h3"/>',
+17,
+);
+const SPINNER_SVG = `<svg class="spin-arc" viewBox="0 0 24 24" width="20" height="20" fill="none"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-opacity="0.2" stroke-width="2.2"/><path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>`;
+const P_CHECK = '<path d="M5 12.5l4.5 4.5L19 7.5"/>';
+const P_ALERT = '<circle cx="12" cy="12" r="9"/><path d="M12 8v4M12 16h.01"/>';
+const P_SHIELD = '<path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3z"/>';
+const LOCK_SVG = svgIcon(
+'<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+13,
+);
+const CHECK_SVG = svgIcon(P_CHECK, 14, 2.2);
+const CHECK_SM_SVG = svgIcon(P_CHECK, 12, 2.6);
+const COMPUTER_SVG = svgIcon(
+'<rect x="3" y="4" width="18" height="12" rx="2.2"/><path d="M8 20h8M12 16v4"/>',
+18,
+1.75,
+);
+const PLUS_SVG = svgIcon('<path d="M12 5v14M5 12h14"/>', 14, 2);
+const LINK_SVG = svgIcon(
+'<path d="M10 13a5 5 0 0 0 7.07 0l2.83-2.83a5 5 0 0 0-7.07-7.07L11.2 4.7M14 11a5 5 0 0 0-7.07 0L4.1 13.83a5 5 0 0 0 7.07 7.07l1.6-1.6"/>',
+14,
+);
+const TRASH_SVG = svgIcon(
+'<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-13M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3"/>',
+15,
+);
+const RETRY_SVG = svgIcon('<path d="M21 12a9 9 0 1 1-2.64-6.36L21 8M21 3v5h-5"/>', 14, 1.9);
+const CLOUD_OFF_SVG = svgIcon(
+'<path d="M2 2l20 20M9.5 5.6A6 6 0 0 1 18 11h.5a3.5 3.5 0 0 1 2.2 6.2M6.3 6.3A5.5 5.5 0 0 0 5 10.5 4 4 0 0 0 6 18h10"/>',
+19,
+);
+const KEY_OFF_SVG = svgIcon(
+'<circle cx="8" cy="15" r="4"/><path d="M10.85 12.15L19 4M18 5l2 2M15 8l2 2"/>',
+19,
+);
+const SHIELD_OFF_SVG = svgIcon(`${P_SHIELD}<path d="M12 9v4M12 16h.01"/>`, 19);
+const ALERT_SVG = svgIcon(P_ALERT, 19);
+const ALERT_SM_SVG = svgIcon(P_ALERT, 15);
+const BOLT_SVG = svgIcon('<path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/>', 11, 2);
+const SHIELD_SVG = svgIcon(P_SHIELD, 11, 2);
+const P_EYE = '<path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"/>';
+const EYE_SVG = svgIcon(`${P_EYE}<circle cx="12" cy="12" r="3"/>`, 15);
+const EYE_OFF_SVG = svgIcon(`${P_EYE}<path d="M3 3l18 18"/>`, 15);
+const NO_AUTO = 'autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"';
+const STATUS_SPECS = {
+auth: ["statusAuthTitle", "badgeActionReq", "AUTH_KEY_REJECTED", KEY_OFF_SVG, "recAuth"],
+noSw: ["statusNoSwTitle", "badgeBrowserLimit", "SW_UNAVAILABLE", SHIELD_OFF_SVG, "recNoSw"],
+offline: ["statusOfflineTitle", "badgeAutoRetry", "HOST_OFFLINE", CLOUD_OFF_SVG, "recOffline"],
+draining: ["statusDrainingTitle", "badgeAutoRetry", "RELAY_DRAINING", ALERT_SVG, "recTransient"],
+tooMany: ["statusTooManyTitle", "badgeAutoRetry", "SESSION_LIMIT", ALERT_SVG, "recTooMany"],
+reconnecting: [
+"statusReconnectingTitle",
+"badgeAutoRetry",
+"TUNNEL_RECONNECTING",
+ALERT_SVG,
+"recTransient",
+],
+error: ["statusErrorTitle", "badgeConnFailed", "CONNECTION_ERROR", ALERT_SVG, "recError"],
+};
 if (typeof document !== "undefined" && document.getElementById("shell-root")) {
 const app = new ShellApp();
 app.init();

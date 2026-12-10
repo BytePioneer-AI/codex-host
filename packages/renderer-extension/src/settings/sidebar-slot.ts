@@ -11,7 +11,8 @@ const INACTIVE_PAGE_SELECTOR =
 const CODEXHOST_TRIGGER_SELECTOR =
   "[data-codexhost-settings-trigger], [data-codexhost-roles-trigger], [data-codexhost-groups-trigger]";
 
-export type SidebarActionMountMode = "rail" | "sidebar-footer" | "sidebar-header";
+export type SidebarActionMountMode =
+  "rail" | "sidebar-nav-list" | "sidebar-footer" | "sidebar-header";
 
 export interface SidebarActionInsertionPoint {
   readonly parent: HTMLElement;
@@ -217,6 +218,44 @@ export function countSingleColumnInsertionPoints(ownerDocument: Document): numbe
   ).length;
 }
 
+function isHiddenWithin(element: Element, boundary: Element): boolean {
+  if (element.closest(INACTIVE_PAGE_SELECTOR)) return true;
+  let current: Element | null = element;
+  while (current) {
+    if (isExplicitlyHidden(current)) return true;
+    if (current === boundary) break;
+    current = current.parentElement;
+  }
+  return false;
+}
+
+function findNavListInsertionPoint(navRoot: HTMLElement): SidebarActionInsertionPoint | null {
+  if (!isVisibleBox(navRoot) || navRoot.closest(INACTIVE_PAGE_SELECTOR)) return null;
+  for (const scroll of navRoot.querySelectorAll<HTMLElement>(SIDEBAR_SCROLL_SELECTOR)) {
+    if (isHiddenWithin(scroll, navRoot)) continue;
+    const destinations = [
+      ...scroll.querySelectorAll<HTMLElement>(RAIL_DESTINATION_SELECTOR),
+    ].filter(
+      (element) => !element.closest(CODEXHOST_TRIGGER_SELECTOR) && !isHiddenWithin(element, scroll),
+    );
+    if (destinations.length === 0) continue;
+    const parent = destinations[0]!.parentElement;
+    if (!parent || !scroll.contains(parent)) continue;
+    let lastDestination = destinations[0]!;
+    for (const destination of destinations) {
+      if (destination.parentElement === parent) {
+        lastDestination = destination;
+      }
+    }
+    let before: ChildNode | null = lastDestination.nextSibling;
+    while (before instanceof Element && before.matches(CODEXHOST_TRIGGER_SELECTOR)) {
+      before = before.nextSibling;
+    }
+    return { parent, before, mode: "sidebar-nav-list" };
+  }
+  return null;
+}
+
 export function findSidebarActionInsertionPoint(
   ownerDocument: Document,
 ): SidebarActionInsertionPoint | null {
@@ -228,6 +267,23 @@ export function findSidebarActionInsertionPoint(
 
   for (const navRoot of pickVisibleNavigationRoots(ownerDocument)) {
     const slot = findSingleColumnInsertionPoint(navRoot);
+    if (slot) return slot;
+  }
+
+  return null;
+}
+
+export function findSidebarNavListInsertionPoint(
+  ownerDocument: Document,
+): SidebarActionInsertionPoint | null {
+  for (const rail of ownerDocument.querySelectorAll<HTMLElement>(NAVIGATION_RAIL_SELECTOR)) {
+    if (!isVisibleBox(rail) || rail.closest(INACTIVE_PAGE_SELECTOR)) continue;
+    const slot = findRailInsertionPoint(rail);
+    if (slot) return slot;
+  }
+
+  for (const navRoot of pickVisibleNavigationRoots(ownerDocument)) {
+    const slot = findNavListInsertionPoint(navRoot) ?? findSingleColumnInsertionPoint(navRoot);
     if (slot) return slot;
   }
 

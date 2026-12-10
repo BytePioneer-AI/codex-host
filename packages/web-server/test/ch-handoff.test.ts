@@ -219,6 +219,7 @@ it("hands off at latest or exact atSeq boundary and forwards target harness/mode
     sessionId: source.id,
     atSeq: oldEnd,
     targetHarnessId: "pi",
+    targetRoleSlug: "reviewer",
     rebindGroupMembers: false,
   });
   assert.equal(cut.sessionId, "handoff-2");
@@ -227,6 +228,7 @@ it("hands off at latest or exact atSeq boundary and forwards target harness/mode
     sourceThreadId: source.id,
     lastTurnId: "native-0",
     targetHarnessId: "pi",
+    targetRoleSlug: "reviewer",
     rebindGroupMembers: false,
   });
 
@@ -344,6 +346,14 @@ it("rejects drafts, invalid params, empty histories, and retired views without c
   });
   assert.equal(badRebindFlagRes.ok, false);
   assert.equal(badRebindFlagRes.error.code, "session/handoff-invalid");
+
+  const badRoleRes = await populatedRpc.dispatch("session/handoff", {
+    args: {
+      request: { sessionId: populated.source.id, targetHarnessId: "pi", targetRoleSlug: " " },
+    },
+  });
+  assert.equal(badRoleRes.ok, false);
+  assert.equal(badRoleRes.error.code, "session/handoff-invalid");
 
   const badExpectedMemberRes = await populatedRpc.dispatch("session/handoff", {
     args: {

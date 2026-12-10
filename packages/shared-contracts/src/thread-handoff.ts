@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { roleSlugSchema } from "./agent-role.js";
 import { harnessIdSchema, hostThreadIdSchema, hostTurnIdSchema } from "./ids.js";
 
 const nonBlankTextSchema = z.string().refine((value) => value.trim().length > 0, {
@@ -30,6 +31,12 @@ export const threadHandoffParamsSchema = z
       .max(128)
       .regex(/^[A-Za-z0-9._~-]+$/u, "Thinking option ID must use transport-safe characters")
       .optional(),
+    /**
+     * Hand off to a configured Role. The Host reads the Role and uses its Harness, Model,
+     * Thinking option, instructions, and identity. `targetHarnessId` must equal the Role's
+     * Harness; explicit `targetModel` / `targetThinkingOptionId` still take precedence.
+     */
+    targetRoleSlug: roleSlugSchema.optional(),
     rebindGroupMembers: z.boolean().optional(),
     expectedGroupMember: threadHandoffExpectedGroupMemberSchema.optional(),
   })

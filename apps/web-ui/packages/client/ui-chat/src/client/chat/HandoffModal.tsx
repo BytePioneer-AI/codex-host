@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import type { AgentRole } from "@codexhost/shared-contracts";
 import type { ModelCatalog, ModelProviderGroup } from "@deepseek-ai/dsh-api-remotes/client";
 import {
   Button,
@@ -6,6 +7,9 @@ import {
   Input,
   Modal,
   rankByName,
+  RoleAvatar,
+  RoleBadgeGlyph,
+  SegmentedControl,
   StateDot,
   Switch,
 } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -26,6 +30,8 @@ export interface HandoffModalProps {
   readonly groupBindingsState?: ChatHandoffGroupBindingsState | undefined;
   readonly loadGroupBindings?: (() => Promise<readonly ChatHandoffGroupBinding[]>) | undefined;
   readonly loadModelCatalog: () => Promise<ModelCatalog>;
+  /** Configured Roles offered as targets; the Role tab is hidden when omitted or empty. */
+  readonly loadRoles?: (() => Promise<readonly AgentRole[]>) | undefined;
   readonly onSubmit: (input: ChatHandoffInput) => Promise<void>;
   readonly onClose: () => void;
   readonly t: ChatViewSlotProps["t"];
@@ -98,7 +104,23 @@ function pickInitialHarness(
   return groups.find((group) => group.id !== currentHarnessId) ?? groups[0];
 }
 
-/** Modal picker for choosing the target Harness and Model for context handoff. */
+type HandoffTargetKind = "agent" | "role";
+
+type RolesState =
+  | { readonly status: "loading" }
+  | { readonly status: "ready"; readonly roles: readonly AgentRole[] }
+  | { readonly status: "error"; readonly message: string };
+
+function harnessNameOf(catalog: ModelCatalog | null, harnessId: string): string {
+  return (
+    catalog?.groups.find((group) => group.id === harnessId)?.name ??
+    catalog?.failures?.find((item) => item.id === harnessId)?.name ??
+    catalog?.notInstalled?.find((item) => item.id === harnessId)?.name ??
+    harnessId
+  );
+}
+
+/** Modal picker for choosing the target Harness and Model, or a configured Role, for context handoff. */
 export function HandoffModal({
   open,
   atSeq,
@@ -107,10 +129,12 @@ export function HandoffModal({
   groupBindingsState,
   loadGroupBindings,
   loadModelCatalog,
+  loadRoles,
   onSubmit,
   onClose,
   t,
 }: HandoffModalProps) {
+  const targetKindId = useId();
   const [catalog, setCatalog] = useState<ModelCatalog | null>(null);
   const [catalogStatus, setCatalogStatus] = useState<"idle" | "loading" | "ready" | "error">(
     "idle",
@@ -125,6 +149,31 @@ export function HandoffModal({
   );
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [targetKind, setTargetKind] = useState<HandoffTargetKind>("agent");
+  const [rolesState, setRolesState] = useState<RolesState>({ status: "loading" });
+  const [selectedRoleSlug, setSelectedRoleSlug] = useState<string | null>(null);
+
+  const refreshRoles = useCallback(() => {
+    if (loadRoles === undefined) return () => {};
+    let active = true;
+    setRolesState({ status: "loading" });
+    void loadRoles().then(
+      (roles) => {
+        if (active) setRolesState({ status: "ready", roles });
+      },
+      (error: unknown) => {
+        if (active) {
+          setRolesState({
+            status: "error",
+            message: error instanceof Error ? error.message : String(error),
+          });
+        }
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [loadRoles]);
 
   const loadCatalog = useCallback(() => {
     let active = true;
@@ -210,18 +259,22 @@ export function HandoffModal({
     setSubmitError(null);
     setModelQuery("");
     setRebindGroupMembers(true);
+    setTargetKind("agent");
+    setSelectedRoleSlug(null);
     const initial = latestGroupBindingsStateRef.current;
     setResolvedGroupState(initial);
     const cancelCatalog = loadCatalog();
+    const cancelRoles = refreshRoles();
     const cancelGroupBindings =
       initial.status !== "ready" ? refreshGroupBindingsRef.current() : undefined;
     return () => {
       cancelCatalog();
+      cancelRoles();
       cancelGroupBindings?.();
       groupBindingsSeqRef.current++;
       syncedGroupSignatureRef.current = null;
     };
-  }, [open, loadCatalog]);
+  }, [open, loadCatalog, refreshRoles]);
 
   useEffect(() => {
     if (!open) return;
@@ -257,6 +310,27 @@ export function HandoffModal({
     setSubmitError(null);
   };
 
+  const availableHarnessIds = useMemo(
+    () => new Set(catalog?.groups.map((group) => group.id) ?? []),
+    [catalog],
+  );
+  const roles = rolesState.status === "ready" ? rolesState.roles : [];
+  const showRoleTab =
+    loadRoles !== undefined && (rolesState.status !== "ready" || rolesState.roles.length > 0);
+  const roleMode = showRoleTab && targetKind === "role";
+  const selectedRole =
+    roleMode && catalogStatus === "ready"
+      ? roles.find(
+          (role) => role.slug === selectedRoleSlug && availableHarnessIds.has(role.harnessId),
+        )
+      : undefined;
+
+  const selectRole = (role: AgentRole) => {
+    if (submitting || !availableHarnessIds.has(role.harnessId)) return;
+    setSelectedRoleSlug(role.slug);
+    setSubmitError(null);
+  };
+
   const showGroupRebindToggle =
     resolvedGroupState.status !== "ready" || resolvedGroupState.bindings.length > 0;
   const groupBindingsLabel = useMemo(
@@ -269,20 +343,10 @@ export function HandoffModal({
     [resolvedGroupState],
   );
 
-  const handleConfirm = () => {
-    if (submitting || selectedHarnessId === null) return;
-    const thinkingOptionId = defaultThinkingForSelection(catalog, selectedGroup, selectedModelId);
-    const normalizedTargetModel =
-      selectedModelId === undefined || selectedModelId === "harness" ? undefined : selectedModelId;
+  const submit = (input: ChatHandoffInput) => {
     setSubmitting(true);
     setSubmitError(null);
-    void onSubmit({
-      ...(atSeq === undefined ? {} : { atSeq }),
-      targetHarnessId: selectedHarnessId,
-      ...(normalizedTargetModel === undefined ? {} : { targetModel: normalizedTargetModel }),
-      ...(thinkingOptionId === undefined ? {} : { targetThinkingOptionId: thinkingOptionId }),
-      rebindGroupMembers,
-    }).then(
+    void onSubmit(input).then(
       () => {
         setSubmitting(false);
         onClose();
@@ -294,7 +358,36 @@ export function HandoffModal({
     );
   };
 
-  const canConfirm = !submitting && catalogStatus === "ready" && selectedHarnessId !== null;
+  const handleConfirm = () => {
+    if (submitting) return;
+    if (roleMode) {
+      if (selectedRole === undefined) return;
+      // The Host applies the Role's Model and Thinking option; Group seats keep their own Role.
+      submit({
+        ...(atSeq === undefined ? {} : { atSeq }),
+        targetHarnessId: selectedRole.harnessId,
+        targetRoleSlug: selectedRole.slug,
+        rebindGroupMembers: false,
+      });
+      return;
+    }
+    if (selectedHarnessId === null) return;
+    const thinkingOptionId = defaultThinkingForSelection(catalog, selectedGroup, selectedModelId);
+    const normalizedTargetModel =
+      selectedModelId === undefined || selectedModelId === "harness" ? undefined : selectedModelId;
+    submit({
+      ...(atSeq === undefined ? {} : { atSeq }),
+      targetHarnessId: selectedHarnessId,
+      ...(normalizedTargetModel === undefined ? {} : { targetModel: normalizedTargetModel }),
+      ...(thinkingOptionId === undefined ? {} : { targetThinkingOptionId: thinkingOptionId }),
+      rebindGroupMembers,
+    });
+  };
+
+  const canConfirm =
+    !submitting &&
+    catalogStatus === "ready" &&
+    (roleMode ? selectedRole !== undefined : selectedHarnessId !== null);
 
   return (
     <Modal
@@ -355,8 +448,105 @@ export function HandoffModal({
           <div className={css.empty}>{t("handoff.modal.noHarnesses")}</div>
         )}
 
-        {harnesses.length > 0 && (
-          <>
+        {showRoleTab && catalog !== null && (
+          <SegmentedControl<HandoffTargetKind>
+            id={targetKindId}
+            label={t("handoff.modal.targetKind")}
+            value={targetKind}
+            disabled={submitting}
+            options={[
+              { value: "agent", label: t("handoff.modal.targetKindAgent") },
+              { value: "role", label: t("handoff.modal.targetKindRole") },
+            ]}
+            onChange={(value) => {
+              setTargetKind(value);
+              setSubmitError(null);
+            }}
+          />
+        )}
+
+        {roleMode && catalog !== null && (
+          <div
+            id={`${targetKindId}-role-panel`}
+            role="tabpanel"
+            aria-labelledby={`${targetKindId}-role`}
+            className={css.section}
+          >
+            {rolesState.status === "loading" && (
+              <div className={css.status} role="status">
+                <StateDot state="ongoing" />
+                <span>{t("handoff.modal.loadingRoles")}</span>
+              </div>
+            )}
+            {rolesState.status === "error" && (
+              <div className={css.errorBox} role="alert">
+                <span className={css.errorText}>
+                  {t("handoff.modal.rolesError", { message: rolesState.message })}
+                </span>
+                <Button variant="outline" size="sm" onClick={() => void refreshRoles()}>
+                  {t("retry")}
+                </Button>
+              </div>
+            )}
+            {rolesState.status === "ready" && (
+              <div
+                className={css.modelList}
+                role="radiogroup"
+                aria-label={t("handoff.modal.targetKindRole")}
+              >
+                {rolesState.roles.map((role) => {
+                  const available = availableHarnessIds.has(role.harnessId);
+                  const selected = available && role.slug === selectedRole?.slug;
+                  const harnessName = harnessNameOf(catalog, role.harnessId);
+                  return (
+                    <button
+                      key={role.slug}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      data-selected={selected || undefined}
+                      data-handoff-role={role.slug}
+                      disabled={submitting || !available}
+                      className={css.modelOption}
+                      onClick={() => selectRole(role)}
+                    >
+                      <RoleAvatar
+                        avatar={role.avatar}
+                        accentColor={role.accentColor}
+                        size={28}
+                        fallback={<RoleBadgeGlyph size={16} />}
+                      />
+                      <span className={css.modelInfo}>
+                        <span className={css.modelName}>{role.name}</span>
+                        <span className={css.modelDesc}>
+                          {available
+                            ? harnessName
+                            : t("handoff.modal.roleHarnessUnavailable", { harness: harnessName })}
+                        </span>
+                      </span>
+                      {selected && <IconCheckOutlineRegular size={14} className={css.checkIcon} />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {showGroupRebindToggle && (
+              <span className={css.groupRebindDesc}>{t("handoff.modal.roleKeepsGroupSeat")}</span>
+            )}
+          </div>
+        )}
+
+        {!roleMode && harnesses.length > 0 && (
+          <div
+            className={css.sections}
+            {...(showRoleTab
+              ? {
+                  id: `${targetKindId}-agent-panel`,
+                  role: "tabpanel",
+                  "aria-labelledby": `${targetKindId}-agent`,
+                }
+              : {})}
+          >
             {showGroupRebindToggle && (
               <div className={css.groupRebindRow} data-handoff-group-rebind="">
                 <div className={css.groupRebindText}>
@@ -490,7 +680,7 @@ export function HandoffModal({
                 )}
               </div>
             )}
-          </>
+          </div>
         )}
 
         {submitError !== null && (

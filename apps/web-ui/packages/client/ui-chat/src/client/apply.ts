@@ -395,6 +395,10 @@ export function apply(ctx: Context): void {
                   return response.value;
                 }
               : undefined,
+            loadHandoffRoles:
+              canHandoff && chatHandoff.loadRoles !== undefined
+                ? () => chatHandoff.loadRoles!()
+                : undefined,
             handoffGroupBindings: canHandoff
               ? () =>
                   chatHandoff.groupMemberships?.(sessionId) ?? {
@@ -412,6 +416,7 @@ export function apply(ctx: Context): void {
                   targetHarnessId,
                   targetModel,
                   targetThinkingOptionId,
+                  targetRoleSlug,
                   rebindGroupMembers,
                 }) => {
                   const result = await chatHandoff.handoff({
@@ -420,6 +425,7 @@ export function apply(ctx: Context): void {
                     targetHarnessId,
                     ...(targetModel === undefined ? {} : { targetModel }),
                     ...(targetThinkingOptionId === undefined ? {} : { targetThinkingOptionId }),
+                    ...(targetRoleSlug === undefined ? {} : { targetRoleSlug }),
                     ...(rebindGroupMembers === undefined ? {} : { rebindGroupMembers }),
                   });
                   chatHandoff.onHandoffCompleted?.(sessionId, result);

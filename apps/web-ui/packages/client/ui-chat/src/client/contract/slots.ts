@@ -2,6 +2,7 @@
 import type { ReactNode } from "react";
 import type { MessageId } from "@deepseek-ai/dsh-llm/brand";
 import type {
+  AgentRole,
   ResponseAnnotation,
   ThreadHandoffExpectedGroupMember,
   ThreadHandoffGroupRebindFailure,
@@ -235,6 +236,8 @@ export interface ChatHandoffInput {
   readonly targetHarnessId: string;
   readonly targetModel?: string;
   readonly targetThinkingOptionId?: string;
+  /** Configured Role to hand off to; the Host applies its Harness, Model, and instructions. */
+  readonly targetRoleSlug?: string;
   readonly rebindGroupMembers?: boolean;
   readonly expectedGroupMember?: ThreadHandoffExpectedGroupMember;
 }
@@ -288,6 +291,8 @@ declare module "@deepseek-ai/cordis" {
       handoff(request: ChatHandoffRequest): Promise<ChatHandoffResult>;
       groupMemberships?(sessionId: string): ChatHandoffGroupBindingsState;
       loadGroupMemberships?(sessionId: string): Promise<readonly ChatHandoffGroupBinding[]>;
+      /** Configured Roles that can be handoff targets. */
+      loadRoles?(): Promise<readonly AgentRole[]>;
       onHandoffCompleted?(sourceSessionId: string, result: ChatHandoffResult): void;
     };
     chatHandoffLauncher: ChatHandoffLauncher;
@@ -421,6 +426,7 @@ export interface ChatViewInjected {
   loadHandoffGroupBindings?: (() => Promise<readonly ChatHandoffGroupBinding[]>) | undefined;
   clearHandoffRequest: (seq: number) => void;
   loadModelCatalog?: (() => Promise<ModelCatalog>) | undefined;
+  loadHandoffRoles?: (() => Promise<readonly AgentRole[]>) | undefined;
   editMessage?: ((seq: number, text: string) => Promise<SentMessageEditReceipt>) | undefined;
   loadTurnDiffs?: ((turn: number, path?: string) => Promise<readonly DiffHunk[]>) | undefined;
   fileMentions: (owner: TurnTailOwnerProps) => MarkdownFileMentions | undefined;

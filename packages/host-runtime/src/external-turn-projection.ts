@@ -175,7 +175,10 @@ export interface ExternalTurnProjectionHost {
     ExternalThreadRepository,
     "getDelegationByChild" | "setDelegationStatus"
   >;
-  readonly steering: Pick<ExternalTurnSteering, "hasPending" | "terminal">;
+  readonly steering: Pick<
+    ExternalTurnSteering,
+    "hasPending" | "finishPendingAdmission" | "terminal"
+  >;
   onTurnCompleted?(thread: ExternalThread, turn: JsonObject): void;
   onThreadCompacted?(thread: ExternalThread): void;
   readonly queue: Pick<ExternalThreadQueue, "pause">;
@@ -372,6 +375,7 @@ export class ExternalTurnProjection {
       thread.historyHydrated = false;
       thread.running = false;
       thread.activeTurnId = null;
+      this.#host.steering.finishPendingAdmission(thread.id, event.turnId, event.outcome);
       // Before any completion message, so a client acting on it reads the touched record.
       if (!ephemeralTurn) await this.#host.touchThread(thread);
       // Detached Items (native background commands) and idle background output

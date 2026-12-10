@@ -58,6 +58,14 @@ plugins/
 
 服务端装配的 owner 也可以通过公共 Loader 的 `enabledIds` 提供显式启用集合，替代读取这些根目录的 `enabled.json`；该集合不是浏览器参数，不写回 external 配置。此路径仍复用公共发现、校验、超时、工厂调用和 Registry 关闭机制。
 
+用户可在 Agents / Connections 中停用已获执行许可且 ID 唯一的外部 Session 插件。偏好以 `{ "version": 1, "disabledIds": [...] }` 原子写入 `${CODEXHOST_DATA_DIR}/harness-enablement.json`。用户设置只能否决插件根目录 `enabled.json` 中的执行许可。文件缺失时沿用根目录许可，文件无效时停止加载外部 Session 插件并显示设置错误。只读统计插件仍按根目录许可加载。
+
+启动时，Host 从 Manifest 读取设置页需要的插件信息，并在导入、创建 Adapter、预热或探测前跳过已停用的插件。运行中停用会保存设置、立即从活动目录移除 Adapter 并清除可用性与安装检查缓存。已加载的模块保留到 Host 重启，已启动的工作可继续。重新启用时再次验证执行许可，复用已加载的 Adapter，或按需加载启动时跳过的插件。Host 在活动目录变化后通知客户端刷新。共享 Host 的 Session 所有者处理写入，Web 的无认证与安全模式仅提供读取。
+
+执行目录变更后，Host 清理旧的检查缓存并广播带 `directoryChanged: true` 的 `codexhost/harness/inspection/changed` 通知及 Client Channel 事件。客户端据此重新读取 `codexhost/harness/plugins/list`。设置接口与现有执行目录的请求和结果独立。
+
+Desktop、Web 和在线 Console 的 Connections 页面合并这两个目录。已禁用的 Harness 置灰排在列表底部，显示 Manifest 中的名称和图标，并退出分组拖拽。禁用时停止可用性与版本检查，隐藏安装、更新和启动操作。可写 Host 在右侧 Inspector 正文内提供单个启用/禁用开关。已加载的 Harness 停用后显示重启释放提示，只读 Host 与无效设置显示相应提示。插件根目录的 `enabled.json` 执行许可独立保存。
+
 启用许可与运行时所有权是两个条件。公共 Manifest、配置和通用描述可以使用 `codex` ID；Desktop / CH Host 加载器和 Registry 只使用 `external` 范围，在模块导入、工厂和预取之前排除 `codex`。`onlyIds`、`enabled.json` 或显式启用集合都不能扩大这个范围，也没有第二个执行范围。范围由服务端装配决定，不由浏览器请求或插件自行声明。
 
 Desktop / CH 的公开插件目录、外部 Harness 路由、Broker 和会话导入仍拒绝 `codex`。GUI 原生 Codex 不注册成 external Thread，也不通过这个执行插件创建、恢复或操作会话；是否共用进程不改变这些边界。

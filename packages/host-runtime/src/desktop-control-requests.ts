@@ -1,3 +1,10 @@
+import {
+  HARNESS_ENABLEMENT_GET_METHOD,
+  HARNESS_ENABLEMENT_SET_METHOD,
+  harnessEnablementGetParamsSchema,
+  harnessEnablementSetParamsSchema,
+} from "@codexhost/shared-contracts";
+import { HarnessEnablementError, type HarnessEnablement } from "./harness-enablement.js";
 import type { HarnessAdapter } from "@codexhost/harness-adapter";
 import {
   HarnessPreferenceConflict,
@@ -127,6 +134,7 @@ export interface DesktopControlRequestHost {
   inspectCodexModels(): Promise<HarnessModelCatalog | undefined>;
   readonly displaySettings: HarnessDisplaySettingsStore;
   readonly launchSettings: HarnessLaunchSettingsStore;
+  readonly enablement: HarnessEnablement;
   readonly modelPrices: ModelPriceCatalog;
   readonly usageStatistics: UsageStatistics | undefined;
   readonly externalAdapters: ReadonlyMap<ExternalHarnessId, HarnessAdapter>;
@@ -775,6 +783,42 @@ export class DesktopControlRequests {
               request,
               -32602,
               "Could not read or save launch settings. Use an existing absolute installation directory on this Host, without arguments, and check configuration permissions.",
+            ),
+          );
+        }
+      });
+      return true;
+    }
+    if (
+      request.method === HARNESS_ENABLEMENT_GET_METHOD ||
+      request.method === HARNESS_ENABLEMENT_SET_METHOD
+    ) {
+      this.#host.dispatchReply(request, async () => {
+        try {
+          let result;
+          if (request.method === HARNESS_ENABLEMENT_GET_METHOD) {
+            if (!harnessEnablementGetParamsSchema.safeParse(request.params ?? {}).success)
+              throw new HarnessEnablementError(-32602, "Invalid Harness enablement request");
+            result = await this.#host.enablement.get();
+          } else {
+            const parsed = harnessEnablementSetParamsSchema.safeParse(request.params);
+            if (!parsed.success)
+              throw new HarnessEnablementError(-32602, "Invalid Harness enablement request");
+            await this.#host.waitForPlugins();
+            result = await this.#host.enablement.set(parsed.data.harnessId, parsed.data.enabled);
+          }
+          await this.#host.writeJson(
+            rpcEnvelope(request, { result: jsonValueSchema.parse(result) }),
+          );
+        } catch (error) {
+          if (!(error instanceof HarnessEnablementError)) this.#host.diagnose(error);
+          await this.#host.writeJson(
+            rpcError(
+              request,
+              error instanceof HarnessEnablementError ? error.code : -32077,
+              error instanceof HarnessEnablementError
+                ? error.message
+                : "Could not change Harness enablement",
             ),
           );
         }

@@ -30,6 +30,8 @@ export interface PackGroupContextOptions {
   readonly forceRules?: boolean | undefined;
   readonly activities?: readonly GroupMemberActivity[] | undefined;
   readonly supersededBySelfSeq?: number | undefined;
+  /** Message that woke this member; always delivered even when leader-mode filtering applies. */
+  readonly triggerSeq?: number | undefined;
 }
 
 const bytes = (text: string) => Buffer.byteLength(text, "utf8");
@@ -82,13 +84,46 @@ function leaderRuleSentence(
   if (leader.status === "muted") {
     return (
       `Leader mode: ${leader.displayName} is the group leader (muted). ` +
-      `Report concisely without @mentioning teammates; @mentioning the leader will not wake them while muted.`
+      `Report concisely without @mentioning teammates; @mentioning the leader will not wake them while muted. ` +
+      addressedOnlySentence(room)
     );
   }
   return (
     `Leader mode: ${leader.displayName} is the group leader. Focus on your assigned task and report concisely; ` +
-    `only @mention @${leader.displayName} if follow-up coordination is needed—do not @mention other teammates.`
+    `only @mention @${leader.displayName} if follow-up coordination is needed—do not @mention other teammates. ` +
+    addressedOnlySentence(room)
   );
+}
+
+function addressedOnlySentence(room: GroupRoom): string {
+  return `You only receive messages addressed to you; run "$CODEXHOST_CLI_PATH" group read ${room.roomId} if you need the rest of the room.`;
+}
+
+function activeLeaderId(room: GroupRoom): string | undefined {
+  const leaderId = room.leaderMemberId;
+  if (leaderId === undefined) return undefined;
+  return room.members.some((m) => m.memberId === leaderId && m.status !== "removed")
+    ? leaderId
+    : undefined;
+}
+
+// Leader mode keeps worker context to the messages routed to that worker, so leader
+// coordination and other workers' reports do not accumulate in every member's context.
+function routedToMember(
+  room: GroupRoom,
+  member: GroupMember,
+  msg: GroupMessage,
+  triggerSeq: number | undefined,
+): boolean {
+  const leaderId = activeLeaderId(room);
+  if (leaderId === undefined || leaderId === member.memberId) return true;
+  if (msg.seq === triggerSeq) return true;
+  if (msg.mentionAll === true || msg.mentionedMemberIds.includes(member.memberId)) return true;
+  // Unaddressed user messages follow the room's unmentioned routing.
+  if (msg.senderType !== "user" || msg.mentionedMemberIds.length > 0) return false;
+  return room.unmentionedMemberId !== undefined
+    ? room.unmentionedMemberId === member.memberId
+    : room.unmentionedPolicy !== "none";
 }
 
 function rulesBlock(
@@ -847,7 +882,8 @@ export function packGroupContextWithImages(
       msg.seq > member.lastDeliveredSeq &&
       msg.senderThreadId !== member.threadId &&
       msg.senderMemberId !== member.memberId &&
-      msg.senderType !== "system",
+      msg.senderType !== "system" &&
+      routedToMember(room, member, msg, options?.triggerSeq),
   );
   const packed: string[] = [];
   const packedMessages: GroupMessage[] = [];

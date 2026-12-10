@@ -2713,6 +2713,7 @@ export class GroupRoomHost {
           forceRules: compacted,
           activities: this.#roomActivities(activeRoom),
           ...(supersededBySelfSeq !== undefined ? { supersededBySelfSeq } : {}),
+          ...(wake.triggerSeq !== undefined ? { triggerSeq: wake.triggerSeq } : {}),
         });
         const needsMetadataSync = compacted || activeMember.lastRosterVersion === 0;
         if (packed.unreadMessageCount === 0 && !needsMetadataSync) {

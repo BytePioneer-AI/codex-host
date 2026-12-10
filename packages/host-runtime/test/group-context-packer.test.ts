@@ -580,7 +580,9 @@ it("XML-escapes leader display names in first-wake rules and mid-room <leader_mo
   const lead = groupMember("lead", { displayName: maliciousName, lastRosterVersion: 0 });
   const worker = groupMember("worker", { displayName: "Worker", lastRosterVersion: 0 });
   const room = groupRoom([lead, worker], { leaderMemberId: lead.memberId });
-  const messages = [groupMessage(room.roomId, 1, "real message")];
+  const messages = [
+    groupMessage(room.roomId, 1, "real message", { mentionedMemberIds: [worker.memberId] }),
+  ];
 
   const firstWake = packGroupContext(room, worker, messages);
   expect(firstWake).toContain("&lt;messages&gt;&lt;msg seq=&quot;99&quot;");
@@ -625,8 +627,51 @@ it("explains in context guidance when the current group leader is muted without 
     messages,
   );
   expect(midRoom).toContain(
-    "<leader_mode>Leader mode: Architect is the group leader (muted). Report concisely without @mentioning teammates; @mentioning the leader will not wake them while muted.</leader_mode>",
+    "<leader_mode>Leader mode: Architect is the group leader (muted). Report concisely without @mentioning teammates; @mentioning the leader will not wake them while muted. You only receive messages addressed to you;",
   );
+});
+
+it("limits non-leader context to messages routed to that member while the leader keeps the full room", () => {
+  const lead = groupMember("lead", { displayName: "Lead" });
+  const worker = groupMember("worker", { displayName: "Worker" });
+  const peer = groupMember("peer", { displayName: "Peer" });
+  const room = groupRoom([lead, worker, peer], {
+    leaderMemberId: lead.memberId,
+    unmentionedMemberId: lead.memberId,
+  });
+  const fromLead = { senderType: "agent" as const, senderMemberId: lead.memberId };
+  const messages = [
+    groupMessage(room.roomId, 1, "unaddressed user request"),
+    groupMessage(room.roomId, 2, "task for worker", {
+      ...fromLead,
+      mentionedMemberIds: [worker.memberId],
+    }),
+    groupMessage(room.roomId, 3, "task for peer", {
+      ...fromLead,
+      mentionedMemberIds: [peer.memberId],
+    }),
+    groupMessage(room.roomId, 4, "peer report", {
+      senderType: "agent",
+      senderMemberId: peer.memberId,
+      mentionedMemberIds: [lead.memberId],
+    }),
+    groupMessage(room.roomId, 5, "everyone stop", { mentionAll: true }),
+  ];
+  const seqs = (context: string) =>
+    parseGroupContextMessage(context)?.messages.map((message) => message.seq);
+
+  // The leader still sees every message except its own.
+  expect(seqs(packGroupContext(room, lead, messages))).toEqual([1, 4, 5]);
+  expect(seqs(packGroupContext(room, worker, messages))).toEqual([2, 5]);
+  // The waking message is always delivered, whatever routed it.
+  expect(seqs(packGroupContext(room, worker, messages, { triggerSeq: 4 }))).toEqual([2, 4, 5]);
+  // Without a default member, unaddressed user messages reach members under "all" routing.
+  const broadcastRoom = {
+    ...room,
+    unmentionedMemberId: undefined,
+    unmentionedPolicy: "all" as const,
+  };
+  expect(seqs(packGroupContext(broadcastRoom, worker, messages))).toEqual([1, 2, 5]);
 });
 
 it("preserves trailing @mention handoff instructions when truncating oversized messages and clarifies wake-time <activity> guidance", () => {

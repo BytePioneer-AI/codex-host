@@ -6,10 +6,10 @@
  * ({@link ./platform.ts}, the single source of truth with the tsdown client
  * externals).
  *
- * Heavy barrel modules (`ui-primitives` and `ui-dockkit`) are loaded lazily via
- * {@link loadStaticModules} only when an external dynamic plugin needs the
- * runtime module table, so the static built-in Vite graph retains full
- * tree-shaking on first paint.
+ * The full `ui-primitives` and `ui-dockkit` namespace bridge is isolated behind
+ * {@link loadExternalUiBridge} and loaded dynamically ONLY when external
+ * third-party DSH plugins require the CJS module table, so Vite retains full
+ * tree-shaking of `ui-primitives` inside the Tier-0 entry chunk.
  */
 import * as React from "react";
 import * as ReactJsxRuntime from "react/jsx-runtime";
@@ -19,6 +19,12 @@ import * as Cordis from "@deepseek-ai/cordis";
 import * as ClientStore from "@deepseek-ai/dsh-client-store";
 import * as UiSlots from "@deepseek-ai/dsh-client-ui-slots";
 import type { PlatformModule } from "./platform.ts";
+
+/** Dedicated dynamic loader for the external-plugin full UI namespace bridge. */
+export interface ExternalUiBridge {
+  readonly uiPrimitives: unknown;
+  readonly uiDockkit: unknown;
+}
 
 let cachedFullTable: Record<PlatformModule, unknown> | undefined;
 let loadingFullTable: Promise<Record<PlatformModule, unknown>> | undefined;
@@ -36,6 +42,21 @@ function baseStaticModules(): Record<string, unknown> {
 }
 
 /**
+ * Dynamically load the full `@deepseek-ai/dsh-client-ui-primitives` and
+ * `@deepseek-ai/dsh-client-ui-dockkit` namespace bridge for external CJS plugins.
+ * In unified Vite builds, `apps/web/vite.config.ts` routes this bridge into its
+ * own dedicated lazy chunk (`external-ui-bridge`) so the Tier-0 entry graph
+ * never sees a wildcard namespace import of stateless icon barrels.
+ */
+async function loadExternalUiBridge(): Promise<ExternalUiBridge> {
+  const [uiPrimitives, uiDockkit] = await Promise.all([
+    import("@deepseek-ai/dsh-client-ui-primitives"),
+    import("@deepseek-ai/dsh-client-ui-dockkit"),
+  ]);
+  return { uiPrimitives, uiDockkit };
+}
+
+/**
  * Lazily populate and return the full platform-singleton table handed to the
  * dynamic module loader when external third-party DSH plugins are active.
  * @returns module specifier → exported entity (one entry per platform word).
@@ -43,10 +64,7 @@ function baseStaticModules(): Record<string, unknown> {
 export async function loadStaticModules(): Promise<Record<PlatformModule, unknown>> {
   if (cachedFullTable !== undefined) return { ...cachedFullTable };
   if (loadingFullTable === undefined) {
-    loadingFullTable = Promise.all([
-      import("@deepseek-ai/dsh-client-ui-primitives"),
-      import("@deepseek-ai/dsh-client-ui-dockkit"),
-    ]).then(([UiPrimitives, UiDockkit]) => {
+    loadingFullTable = loadExternalUiBridge().then(({ uiPrimitives, uiDockkit }) => {
       const table = {
         react: React,
         "react/jsx-runtime": ReactJsxRuntime,
@@ -55,8 +73,8 @@ export async function loadStaticModules(): Promise<Record<PlatformModule, unknow
         "@deepseek-ai/cordis": Cordis,
         "@deepseek-ai/dsh-client-store": ClientStore,
         "@deepseek-ai/dsh-client-ui-slots": UiSlots,
-        "@deepseek-ai/dsh-client-ui-primitives": UiPrimitives,
-        "@deepseek-ai/dsh-client-ui-dockkit": UiDockkit,
+        "@deepseek-ai/dsh-client-ui-primitives": uiPrimitives,
+        "@deepseek-ai/dsh-client-ui-dockkit": uiDockkit,
       } satisfies Record<PlatformModule, unknown>;
       cachedFullTable = table;
       return table;

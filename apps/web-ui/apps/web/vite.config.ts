@@ -19,6 +19,27 @@ const STANDALONE_ERROR =
   "For client-plugin HMR, run `pnpm run dev:web`, which starts `dsh web` and the rebuild watchers together.";
 const DEFAULT_CLIENT_TITLE = "DSH Local Build";
 
+const EXTERNAL_BRIDGE_QUERY = "?dsh-external-bridge";
+/**
+ * Stateless pure-JSX icon and artwork modules re-exported by `ui-primitives`.
+ * Routing these through `?dsh-external-bridge` inside the external-plugin CJS
+ * namespace bridge gives Rollup an independent module id for external plugins
+ * while unlocking full tree-shaking of `ui-primitives` inside the Tier-0 entry
+ * chunk; all stateful/React-Context modules stay shared by exact identity.
+ */
+const STATELESS_PRIMITIVES_BRIDGE_EXPORTS: ReadonlySet<string> = new Set([
+  "./icons/index.tsx",
+  "./icons/file-diff.tsx",
+  "./icons/bell.tsx",
+  "./icons/settings-nav.tsx",
+  "./FishLogo.tsx",
+  "./LinkIcon.tsx",
+  "./PermissionIcon.tsx",
+  "./ReferenceIcon.tsx",
+  "./plugin-artwork.tsx",
+  "./guide-artwork.tsx",
+]);
+
 /** Escape build-time text before placing it in the HTML title element. */
 function escapeHtmlText(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -35,26 +56,66 @@ function clientDocumentTitle(): Plugin {
   };
 }
 
-/** Keep the redistribution license beside the bundled brand font. */
-function brandFontLicense(): Plugin {
-  return {
-    name: "dsh-brand-font-license",
-    async generateBundle() {
-      this.emitFile({
-        type: "asset",
-        fileName: "assets/fonts/Montserrat-OFL.txt",
-        source: await readFile(src("../../packages/client/ui-theme/src/styles/Montserrat-OFL.txt")),
-      });
-    },
-  };
-}
-
 /** Fail before a Vite dev or preview server can expose the boot-manifest-free shell. */
 function rejectStandaloneServe(): Plugin {
   return {
     name: "dsh-reject-standalone-web-serve",
     config(_config, env) {
       if (env.command === "serve") throw new Error(STANDALONE_ERROR);
+    },
+  };
+}
+
+/**
+ * Isolate the external-plugin full `@deepseek-ai/dsh-client-ui-primitives`
+ * namespace bridge requested by `packages/client/web/src/seed.ts` into its own
+ * dynamic chunk so stateless icon/artwork barrels inside `index-*.js` remain
+ * 100% tree-shakeable while React Contexts and stateful singletons remain
+ * shared across host and external CJS plugins.
+ */
+function isolateExternalUiPrimitivesBridge(): Plugin {
+  const bridgeEntries = new Set<string>();
+  return {
+    name: "dsh-isolate-external-ui-primitives-bridge",
+    enforce: "pre",
+    async resolveId(source, importer) {
+      if (
+        source === "@deepseek-ai/dsh-client-ui-primitives" &&
+        importer !== undefined &&
+        importer.replaceAll("\\", "/").endsWith("/packages/client/web/src/seed.ts")
+      ) {
+        const resolved = await this.resolve(source, importer, { skipSelf: true });
+        if (resolved === null) return null;
+        const canonicalEntry = resolved.id.split("?")[0]!;
+        bridgeEntries.add(canonicalEntry.replaceAll("\\", "/"));
+        return `${canonicalEntry}${EXTERNAL_BRIDGE_QUERY}`;
+      }
+      if (source.endsWith(EXTERNAL_BRIDGE_QUERY)) {
+        const clean = source.slice(0, -EXTERNAL_BRIDGE_QUERY.length);
+        const cleanImporter = importer?.endsWith(EXTERNAL_BRIDGE_QUERY)
+          ? importer.slice(0, -EXTERNAL_BRIDGE_QUERY.length)
+          : importer;
+        const resolved = await this.resolve(clean, cleanImporter, { skipSelf: true });
+        if (resolved === null) return null;
+        return `${resolved.id.split("?")[0]}${EXTERNAL_BRIDGE_QUERY}`;
+      }
+      return null;
+    },
+    load(id) {
+      if (!id.endsWith(EXTERNAL_BRIDGE_QUERY)) return null;
+      const filePath = id.slice(0, -EXTERNAL_BRIDGE_QUERY.length);
+      this.addWatchFile(filePath);
+      const source = readFileSync(filePath, "utf8");
+      if (!bridgeEntries.has(filePath.replaceAll("\\", "/"))) {
+        return source;
+      }
+      return source.replace(
+        /(from\s+)(["'])(\.[^"']+)\2/gu,
+        (match, prefix: string, quote: string, spec: string) =>
+          STATELESS_PRIMITIVES_BRIDGE_EXPORTS.has(spec)
+            ? `${prefix}${quote}${spec}${EXTERNAL_BRIDGE_QUERY}${quote}`
+            : match,
+      );
     },
   };
 }
@@ -190,11 +251,17 @@ function workspaceClientEsmAliases(): Alias[] {
   return aliases;
 }
 
-/** Resolve single canonical KaTeX installation to prevent duplicate copies via mermaid. */
+/**
+ * Resolve single canonical KaTeX installation to prevent duplicate copies via mermaid,
+ * and route `micromark-extension-math` directly to its syntax-only entry so the unused
+ * `mathHtml` export (`lib/html.js`, which statically imports `katex`) never links KaTeX
+ * into the eager `markdown` chunk.
+ */
 function katexDedupeAliases(): Alias[] {
   const rootKatexMjs = resolve(REPO_ROOT, "node_modules/katex/dist/katex.mjs");
   const rootKatexMinCss = resolve(REPO_ROOT, "node_modules/katex/dist/katex.min.css");
   const rootKatexCss = resolve(REPO_ROOT, "node_modules/katex/dist/katex.css");
+  const mathSyntaxOnly = resolve(REPO_ROOT, "node_modules/micromark-extension-math/lib/syntax.js");
   const aliases: Alias[] = [];
   if (existsSync(rootKatexMjs)) {
     aliases.push({ find: /^katex$/, replacement: rootKatexMjs });
@@ -204,6 +271,9 @@ function katexDedupeAliases(): Alias[] {
   }
   if (existsSync(rootKatexCss)) {
     aliases.push({ find: /^katex\/dist\/katex\.css$/, replacement: rootKatexCss });
+  }
+  if (existsSync(mathSyntaxOnly)) {
+    aliases.push({ find: /^micromark-extension-math$/, replacement: mathSyntaxOnly });
   }
   return aliases;
 }
@@ -223,6 +293,47 @@ function npmPackageOf(id: string): string | undefined {
   if (first === undefined || first.startsWith(".")) return undefined;
   if (first.startsWith("@")) return second === undefined ? undefined : `${first}/${second}`;
   return first;
+}
+
+/** Assign split bilingual locale modules into Tier-0 core vs deferred feature chunks. */
+function localeChunkOf(id: string): string | undefined {
+  const normalized = id.replaceAll("\\", "/");
+  const match = /\?dsh-locale=(zh|en)(?:&|$)/u.exec(normalized);
+  if (match !== null) {
+    const lang = match[1]!;
+    if (normalized.includes("&tier=deferred")) return `locale-settings-${lang}`;
+    if (normalized.includes("/packages/client/ui-codexhost/src/client/groups/")) {
+      return `locale-groups-${lang}`;
+    }
+    if (normalized.includes("/packages/client/ui-codexhost/src/client/roles/")) {
+      return `locale-roles-${lang}`;
+    }
+    if (normalized.includes("/packages/client/ui-codexhost/src/client/git/")) {
+      return `locale-git-${lang}`;
+    }
+    if (
+      normalized.includes("/packages/client/ui-sidebar-files/") ||
+      normalized.includes("/packages/client/ui-sidebar-documentpreview/") ||
+      normalized.includes("/packages/client/ui-sidebar-terminal/") ||
+      normalized.includes("/packages/client/ui-sidebar-browser/")
+    ) {
+      return `locale-sidebar-${lang}`;
+    }
+    if (
+      normalized.includes("/packages/client/ui-sidebar-right/") ||
+      normalized.includes("/packages/client/ui-settings-general/") ||
+      normalized.includes("/packages/client/ui-shortcuts/") ||
+      normalized.includes("/packages/client/ui-subagent/") ||
+      normalized.includes("/packages/client/ui-plan/") ||
+      normalized.includes("/packages/client/ui-plugin-manager/")
+    ) {
+      return `locale-deferred-${lang}`;
+    }
+    return `locale-${lang}`;
+  }
+  if (normalized.endsWith("/packages/client/locale/src/locales/zh.ts")) return "locale-zh";
+  if (normalized.endsWith("/packages/client/locale/src/locales/en.ts")) return "locale-en";
+  return undefined;
 }
 
 const REACT_CORE_PACKAGES: ReadonlySet<string> = new Set(["react", "react-dom", "scheduler"]);
@@ -247,7 +358,7 @@ export default defineConfig({
   plugins: [
     rejectStandaloneServe(),
     clientDocumentTitle(),
-    brandFontLicense(),
+    isolateExternalUiPrimitivesBridge(),
     stripLegacyKatexFonts(),
     splitBilingualLocales(),
     react(),
@@ -282,24 +393,15 @@ export default defineConfig({
           return isFont ? "assets/fonts/[name]-[hash][extname]" : "assets/[name]-[hash][extname]";
         },
         manualChunks(id: string): string | undefined {
-          if (
-            id.includes("?dsh-locale=zh") ||
-            id.endsWith("/packages/client/locale/src/locales/zh.ts")
-          ) {
-            return "locale-zh";
-          }
-          if (
-            id.includes("?dsh-locale=en") ||
-            id.endsWith("/packages/client/locale/src/locales/en.ts")
-          ) {
-            return "locale-en";
-          }
+          const localeChunk = localeChunkOf(id);
+          if (localeChunk !== undefined) return localeChunk;
           const pkg = npmPackageOf(id);
           if (pkg === undefined) return undefined;
           if (REACT_CORE_PACKAGES.has(pkg)) return "react";
           if (MARKDOWN_PACKAGES.has(pkg)) return "markdown";
-          // Keep katex, shiki, @shikijs/*, mermaid, lexical, fortune-sheet, pdfjs-dist,
-          // and xterm unassigned so dynamic imports split cleanly into lazy chunks.
+          if (pkg === "katex") return "katex";
+          // Keep external-ui-bridge, shiki, @shikijs/*, mermaid, lexical, fortune-sheet,
+          // pdfjs-dist, and xterm unassigned so dynamic imports split cleanly into lazy chunks.
           return undefined;
         },
       },
@@ -320,6 +422,12 @@ export default defineConfig({
     alias: [
       { find: /^node:module$/, replacement: src("./src/node-module-stub.ts") },
       { find: /^bowser$/, replacement: src("./src/bowser-stub.ts") },
+      {
+        find: /^lodash$/,
+        replacement: src(
+          "../../packages/client/ui-sidebar-documentpreview/src/client/excel/lodash-compat.ts",
+        ),
+      },
       ...katexDedupeAliases(),
       ...workspaceClientEsmAliases(),
     ],

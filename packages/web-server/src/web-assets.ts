@@ -81,9 +81,16 @@ export interface WebAssetOptions {
   title: string;
 }
 
+export interface PrecompressedAssets {
+  br?: string | Buffer;
+  gzip?: string | Buffer;
+}
+
 export interface AssetResponse {
   body: Buffer;
   contentType: string;
+  /** Optional build-time pre-compressed variants (file path on disk or raw bytes). */
+  precompressed?: PrecompressedAssets;
 }
 
 /** Map every workspace package name to its directory. */
@@ -198,9 +205,10 @@ export class WebAssets {
   constructor(private readonly options: WebAssetOptions) {
     if (options.packedRoot !== undefined) {
       this.distRoot = resolve(options.packedRoot);
-      const packed = JSON.parse(
-        readFileSync(join(this.distRoot, "plugins.json"), "utf8"),
-      ) as PackedPlugin[];
+      const pluginsJsonPath = join(this.distRoot, "plugins.json");
+      const packed = existsSync(pluginsJsonPath)
+        ? (JSON.parse(readFileSync(pluginsJsonPath, "utf8")) as PackedPlugin[])
+        : [];
       const wanted = new Set(options.plugins);
       const records = packed
         .filter((plugin) => wanted.size === 0 || wanted.has(plugin.id))
@@ -248,9 +256,10 @@ export class WebAssets {
         options.buildRoot ? resolve(options.buildRoot, relative(options.repoRoot, dir)) : dir,
         rel,
       );
+      if (!existsSync(clientPath)) continue;
       records.push({ id, dir, clientPath, manifest });
     }
-    const present = new Set(records.map((record) => record.id));
+    const present = new Set([...options.plugins, ...records.map((record) => record.id)]);
     const missing: string[] = [];
     const isClientPlugin = (name: string): boolean => {
       const dir = packages.get(name);
@@ -288,7 +297,7 @@ export class WebAssets {
   }
 
   private composeRecords(builtins: PluginRecord[]): PluginRecord[] {
-    const selectedIds = new Set(builtins.map((record) => record.id));
+    const selectedIds = new Set([...this.options.plugins, ...builtins.map((record) => record.id)]);
     for (const plugin of this.options.externalPlugins ?? []) {
       if (selectedIds.has(plugin.id))
         throw new Error(`web-assets: duplicate browser plugin ${plugin.id}`);
@@ -310,8 +319,9 @@ export class WebAssets {
       if (ids.has(id)) throw new Error(`web-assets: duplicate browser plugin ${id}`);
       ids.add(id);
     }
+    const available = new Set<string>([...ids, ...this.options.plugins]);
     const external = selected.map(readExternalClientAssets);
-    checkExternalClientDependencies(external, ids);
+    checkExternalClientDependencies(external, available);
     for (const plugin of external)
       checkClientRuntimeVersions(plugin.id, plugin.requirements, this.runtimeVersions);
     return [
@@ -453,9 +463,11 @@ export class WebAssets {
 
   /** Static file from the Vite shell output. */
   dist(pathname: string): AssetResponse | undefined {
+    const effectivePathname =
+      pathname === "/__codexhost_asset_integrity__" ? "/asset-integrity.json" : pathname;
     let decoded: string;
     try {
-      decoded = decodeURIComponent(pathname);
+      decoded = decodeURIComponent(effectivePathname);
     } catch {
       return undefined;
     }
@@ -466,7 +478,24 @@ export class WebAssets {
     if (fromRoot === ".." || fromRoot.startsWith(`..${sep}`) || isAbsolute(fromRoot))
       return undefined;
     if (!existsSync(target) || !statSync(target).isFile()) return undefined;
-    return { body: readFileSync(target), contentType: contentTypeOf(target) };
+    let precompressed: PrecompressedAssets | undefined;
+    if (!target.endsWith(".br") && !target.endsWith(".gz")) {
+      const brPath = `${target}.br`;
+      const gzPath = `${target}.gz`;
+      const hasBr = existsSync(brPath) && statSync(brPath).isFile();
+      const hasGz = existsSync(gzPath) && statSync(gzPath).isFile();
+      if (hasBr || hasGz) {
+        precompressed = {
+          ...(hasBr ? { br: brPath } : {}),
+          ...(hasGz ? { gzip: gzPath } : {}),
+        };
+      }
+    }
+    return {
+      body: readFileSync(target),
+      contentType: contentTypeOf(target),
+      ...(precompressed ? { precompressed } : {}),
+    };
   }
 }
 

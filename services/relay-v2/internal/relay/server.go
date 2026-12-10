@@ -75,8 +75,8 @@ func NewServer(cfg Config) (*Server, error) {
 		accessKey:         accessKey,
 		accessKeyRequired: required,
 		upgrader: websocket.Upgrader{
-			ReadBufferSize:  4096,
-			WriteBufferSize: 4096,
+			ReadBufferSize:  65536,
+			WriteBufferSize: 65536,
 			WriteBufferPool: &sync.Pool{},
 			CheckOrigin: func(*http.Request) bool {
 				return true

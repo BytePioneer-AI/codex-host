@@ -9,10 +9,12 @@
  *  5. Install same-origin `WebSocket` proxy over E2EE `WS_*` frames and mount the version-matched Web UI.
  */
 
+import { extractHtmlIntegrityMap, mergeIntegrityMaps } from "./crypto.js";
 import { RelayV2MuxSession, buildRelayInfoUrl } from "./mux.js";
 
 const STORAGE_KEY = "codexhost.relayV2.hosts.v1";
 const LANG_STORAGE_KEY = "codexhost.relayV2.lang";
+const STREAM_BODY_THRESHOLD = 32 * 1024;
 const NativeWebSocket = globalThis.WebSocket;
 
 const I18N = {
@@ -452,7 +454,10 @@ const earlySwRegisterPromise =
 /**
  * Register `sw.js` and bind a MessageChannel bridging HTTP fetches to `session`.
  */
-async function registerAndBindServiceWorker(session, { appVersion, cdnBaseUrl }) {
+async function registerAndBindServiceWorker(
+  session,
+  { appVersion, cdnBaseUrl = "", assetIntegrity = {} },
+) {
   if (!("serviceWorker" in navigator)) {
     throw new Error("Service Worker is required for Relay v2 remote access");
   }
@@ -483,6 +488,9 @@ async function registerAndBindServiceWorker(session, { appVersion, cdnBaseUrl })
   }
 
   let currentPort = null;
+  let activeWorker = null;
+  let currentCdnBaseUrl = cdnBaseUrl || "";
+  let currentAssetIntegrity = mergeIntegrityMaps(assetIntegrity);
   const activeCancels = new Map();
   let unbound = false;
 
@@ -501,8 +509,25 @@ async function registerAndBindServiceWorker(session, { appVersion, cdnBaseUrl })
     return false;
   };
 
+  const parseContentLength = (rawHeaders) => {
+    if (!rawHeaders || typeof rawHeaders !== "object") return -1;
+    for (const [k, v] of Object.entries(rawHeaders)) {
+      if (k.toLowerCase() === "content-length") {
+        const value = Number(Array.isArray(v) ? v[0] : v);
+        return Number.isFinite(value) && value >= 0 ? value : -1;
+      }
+    }
+    return -1;
+  };
+
+  const toTransferBuffer = (chunk) =>
+    chunk.byteOffset === 0 && chunk.byteLength === chunk.buffer.byteLength
+      ? chunk.buffer
+      : chunk.buffer.slice(chunk.byteOffset, chunk.byteOffset + chunk.byteLength);
+
   const bindToWorker = async (targetWorker) => {
     if (unbound || !targetWorker) return;
+    activeWorker = targetWorker;
     if (currentPort) {
       try {
         currentPort.close();
@@ -535,6 +560,21 @@ async function registerAndBindServiceWorker(session, { appVersion, cdnBaseUrl })
       const chunks = [];
       let totalLen = 0;
 
+      const startStreaming = () => {
+        if (streaming) return;
+        streaming = true;
+        pagePort.postMessage({
+          type: "RES_STREAM_HEAD",
+          id: msg.id,
+          status,
+          headers: resHeaders,
+        });
+        for (const buffered of chunks.splice(0)) {
+          const buf = toTransferBuffer(buffered);
+          pagePort.postMessage({ type: "RES_STREAM_CHUNK", id: msg.id, chunk: buf }, [buf]);
+        }
+      };
+
       const cancel = session.openHttpStream({
         method: msg.method,
         path: msg.path,
@@ -543,23 +583,23 @@ async function registerAndBindServiceWorker(session, { appVersion, cdnBaseUrl })
         onHead(head) {
           status = head.status;
           resHeaders = head.headers;
-          if (isStreamingContentType(resHeaders)) {
-            streaming = true;
-            pagePort.postMessage({
-              type: "RES_STREAM_HEAD",
-              id: msg.id,
-              status,
-              headers: resHeaders,
-            });
+          if (
+            isStreamingContentType(resHeaders) ||
+            parseContentLength(resHeaders) > STREAM_BODY_THRESHOLD
+          ) {
+            startStreaming();
           }
         },
         onChunk(chunk) {
           if (streaming) {
-            const buf = chunk.buffer.slice(chunk.byteOffset, chunk.byteOffset + chunk.byteLength);
+            const buf = toTransferBuffer(chunk);
             pagePort.postMessage({ type: "RES_STREAM_CHUNK", id: msg.id, chunk: buf }, [buf]);
-          } else {
-            chunks.push(chunk);
-            totalLen += chunk.byteLength;
+            return;
+          }
+          chunks.push(chunk);
+          totalLen += chunk.byteLength;
+          if (totalLen > STREAM_BODY_THRESHOLD) {
+            startStreaming();
           }
         },
         onEnd() {
@@ -612,7 +652,8 @@ async function registerAndBindServiceWorker(session, { appVersion, cdnBaseUrl })
         {
           type: "BIND_TUNNEL",
           appVersion,
-          cdnBaseUrl,
+          cdnBaseUrl: currentCdnBaseUrl,
+          assetIntegrity: currentAssetIntegrity,
         },
         [channel.port2],
       );
@@ -634,7 +675,50 @@ async function registerAndBindServiceWorker(session, { appVersion, cdnBaseUrl })
 
   await bindToWorker(navigator.serviceWorker.controller || worker);
 
-  return () => {
+  const setIntegrity = async (integrityMap) => {
+    if (unbound) return;
+    currentAssetIntegrity = mergeIntegrityMaps(currentAssetIntegrity, integrityMap);
+    const target = navigator.serviceWorker.controller || activeWorker || worker;
+    if (!target || Object.keys(currentAssetIntegrity).length === 0) return;
+    await new Promise((resolve) => {
+      const onMsg = (ev) => {
+        if (ev.data && ev.data.type === "INTEGRITY_UPDATED") {
+          navigator.serviceWorker.removeEventListener("message", onMsg);
+          resolve();
+        }
+      };
+      navigator.serviceWorker.addEventListener("message", onMsg);
+      try {
+        target.postMessage({
+          type: "SET_INTEGRITY",
+          assetIntegrity: currentAssetIntegrity,
+        });
+      } catch {
+        navigator.serviceWorker.removeEventListener("message", onMsg);
+        resolve();
+        return;
+      }
+      setTimeout(() => {
+        navigator.serviceWorker.removeEventListener("message", onMsg);
+        resolve();
+      }, 250);
+    });
+  };
+
+  const setCdnBaseUrl = (nextCdnBaseUrl) => {
+    if (unbound) return;
+    const trimmed = typeof nextCdnBaseUrl === "string" ? nextCdnBaseUrl.trim() : "";
+    if (!trimmed || trimmed === currentCdnBaseUrl) return;
+    currentCdnBaseUrl = trimmed;
+    const target = navigator.serviceWorker.controller || activeWorker || worker;
+    try {
+      target?.postMessage({ type: "SET_CDN_BASE_URL", cdnBaseUrl: currentCdnBaseUrl });
+    } catch {
+      // ignore
+    }
+  };
+
+  const unbind = () => {
     unbound = true;
     navigator.serviceWorker.removeEventListener("controllerchange", onControllerChange);
     for (const cancel of activeCancels.values()) {
@@ -648,24 +732,51 @@ async function registerAndBindServiceWorker(session, { appVersion, cdnBaseUrl })
     try {
       currentPort?.close();
       currentPort = null;
-      (navigator.serviceWorker.controller || worker)?.postMessage({ type: "UNBIND_TUNNEL" });
+      (navigator.serviceWorker.controller || activeWorker || worker)?.postMessage({
+        type: "UNBIND_TUNNEL",
+      });
     } catch {
       // ignore
     }
   };
+
+  return { unbind, setIntegrity, setCdnBaseUrl };
 }
 
 /**
- * Fetch the version-matched target index.html (via SW: CDN first -> E2EE tunnel fallback)
+ * Fetch `/asset-integrity.json` over the E2EE tunnel (best-effort, fail-safe on 404 in dev builds).
+ */
+async function fetchAssetIntegrityManifest() {
+  try {
+    const res = await fetch("/__codexhost_asset_integrity__", { cache: "no-store" });
+    if (!res.ok) return {};
+    const parsed = await res.json();
+    return mergeIntegrityMaps(parsed);
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Fetch the version-matched target index.html (always via E2EE tunnel as SRI root of trust)
  * and boot it cleanly inside the current document without tearing down the live E2EE session.
  */
-async function mountTargetWebApp() {
-  const res = await fetch("/__codexhost_app_index__", { cache: "no-store" });
+async function mountTargetWebApp({ setIntegrity } = {}) {
+  const [res, manifestIntegrity] = await Promise.all([
+    fetch("/__codexhost_app_index__", { cache: "no-store" }),
+    fetchAssetIntegrityManifest(),
+  ]);
   if (!res.ok) {
     throw new Error(`Failed to load application shell (HTTP ${res.status})`);
   }
   const source = res.headers.get("x-codexhost-asset-source") || "tunnel";
   const html = await res.text();
+
+  const htmlIntegrity = extractHtmlIntegrityMap(html);
+  const mergedIntegrity = mergeIntegrityMaps(htmlIntegrity, manifestIntegrity);
+  if (typeof setIntegrity === "function" && Object.keys(mergedIntegrity).length > 0) {
+    await setIntegrity(mergedIntegrity);
+  }
 
   const parsed = new DOMParser().parseFromString(html, "text/html");
 
@@ -709,7 +820,10 @@ async function mountTargetWebApp() {
       fallbackTimer = null;
     }
     const shellStyles = document.getElementById("shell-styles");
-    if (shellStyles) shellStyles.disabled = true;
+    if (shellStyles) {
+      shellStyles.disabled = true;
+      if (shellStyles.sheet) shellStyles.sheet.disabled = true;
+    }
     const shellRoot = document.getElementById("shell-root");
     if (shellRoot) {
       shellRoot.hidden = true;
@@ -766,11 +880,12 @@ async function mountTargetWebApp() {
 class ShellApp {
   constructor() {
     this.session = null;
-    this.unbindSw = null;
+    this.swBridge = null;
     this.activeProfile = null;
     this.appMounted = false;
     this.cdnBaseUrl = "";
     this.assetSource = "";
+    this._infoFallbackStarted = false;
     this.retryCountdownTimer = null;
     this.retryRemainingSec = 0;
     this.showManualForm = false;
@@ -833,9 +948,9 @@ class ShellApp {
       this.session.close();
       this.session = null;
     }
-    if (this.unbindSw) {
-      this.unbindSw();
-      this.unbindSw = null;
+    if (this.swBridge) {
+      this.swBridge.unbind();
+      this.swBridge = null;
     }
     if (this.appMounted) {
       // Cleanest reset once a target SPA has already executed its module graph.
@@ -856,10 +971,9 @@ class ShellApp {
     this.activeProfile = profile;
     this.cdnBaseUrl = "";
     this.assetSource = "";
+    this._infoFallbackStarted = false;
     this.view = { kind: "connecting", step: "relay", version: profile.lastAppVersion || "" };
     this.render();
-
-    const infoPromise = fetchRelayInfo(profile.relayUrl);
 
     const session = new RelayV2MuxSession({
       relayUrl: profile.relayUrl,
@@ -867,13 +981,13 @@ class ShellApp {
       key: profile.key,
       pin: profile.pin || "",
       WebSocketImpl: NativeWebSocket,
-      onStateChange: (ev) => this._onSessionState(session, ev, infoPromise),
+      onStateChange: (ev) => this._onSessionState(session, ev),
     });
     this.session = session;
     session.start();
   }
 
-  async _onSessionState(session, ev, infoPromise) {
+  async _onSessionState(session, ev) {
     if (this.session !== session) return;
 
     if (ev.state === "connecting") {
@@ -889,6 +1003,17 @@ class ShellApp {
 
     if (ev.state === "handshaking") {
       this._stopCountdown();
+      if (typeof ev.pairedCdnBaseUrl === "string" && ev.pairedCdnBaseUrl) {
+        this.cdnBaseUrl = ev.pairedCdnBaseUrl;
+      } else if (!this._infoFallbackStarted && this.activeProfile?.relayUrl) {
+        // Non-blocking fallback for older relays that do not include cdnBaseUrl in `paired`.
+        this._infoFallbackStarted = true;
+        void fetchRelayInfo(this.activeProfile.relayUrl).then((info) => {
+          if (this.session !== session || this.cdnBaseUrl || !info.cdnBaseUrl) return;
+          this.cdnBaseUrl = info.cdnBaseUrl;
+          this.swBridge?.setCdnBaseUrl(info.cdnBaseUrl);
+        });
+      }
       if (!this.appMounted) {
         this.view = { kind: "connecting", step: "handshake", version: "" };
         this.render();
@@ -901,9 +1026,9 @@ class ShellApp {
       this._updateRuntimeBanner(null);
 
       const appVersion = String(ev.meta?.appVersion || "dev");
-      const info = await infoPromise;
-      if (this.session !== session) return;
-      this.cdnBaseUrl = info.cdnBaseUrl || "";
+      if (typeof ev.pairedCdnBaseUrl === "string" && ev.pairedCdnBaseUrl) {
+        this.cdnBaseUrl = ev.pairedCdnBaseUrl;
+      }
 
       upsertHost({
         ...this.activeProfile,
@@ -922,18 +1047,20 @@ class ShellApp {
       }
 
       try {
-        if (this.unbindSw) {
-          this.unbindSw();
-          this.unbindSw = null;
+        if (this.swBridge) {
+          this.swBridge.unbind();
+          this.swBridge = null;
         }
-        this.unbindSw = await registerAndBindServiceWorker(session, {
+        this.swBridge = await registerAndBindServiceWorker(session, {
           appVersion,
           cdnBaseUrl: this.cdnBaseUrl,
         });
         if (this.session !== session) return;
 
         if (!this.appMounted) {
-          const { source } = await mountTargetWebApp();
+          const { source } = await mountTargetWebApp({
+            setIntegrity: (map) => this.swBridge?.setIntegrity(map),
+          });
           this.assetSource = source;
           this.appMounted = true;
         }

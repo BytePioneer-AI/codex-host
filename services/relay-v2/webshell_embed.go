@@ -5,14 +5,25 @@ import (
 	"io/fs"
 )
 
-//go:embed web-shell/index.html web-shell/styles.css web-shell/boot.js web-shell/crypto.js web-shell/mux.js web-shell/sw.js
+//go:embed web-shell/embedded/index.html web-shell/sw.js
 var embeddedWebShell embed.FS
 
-// WebShellFS returns the embedded fixed-origin E2EE web shell assets rooted at web-shell/.
-func WebShellFS() fs.FS {
-	sub, err := fs.Sub(embeddedWebShell, "web-shell")
-	if err != nil {
-		panic(err)
+type webShellFS struct{}
+
+func (webShellFS) Open(name string) (fs.File, error) {
+	switch name {
+	case "index.html":
+		return embeddedWebShell.Open("web-shell/embedded/index.html")
+	case "sw.js":
+		return embeddedWebShell.Open("web-shell/sw.js")
+	default:
+		return nil, fs.ErrNotExist
 	}
-	return sub
+}
+
+// WebShellFS returns the embedded fixed-origin E2EE web shell assets:
+// single-document inlined `index.html` and standalone `sw.js`.
+// Regenerate `web-shell/embedded/index.html` via `node services/relay-v2/web-shell/build-inline.mjs`.
+func WebShellFS() fs.FS {
+	return webShellFS{}
 }

@@ -92,6 +92,7 @@ export class RelayV2MuxSession {
 
     this.state = "idle";
     this.meta = null;
+    this.pairedCdnBaseUrl = "";
     this._ws = null;
     this._channel = null;
     this._closedByUser = false;
@@ -210,6 +211,7 @@ export class RelayV2MuxSession {
     }
 
     this._setState("connecting", { attempt: this._reconnectAttempt });
+    this.pairedCdnBaseUrl = "";
     const ws = new this._WebSocket(wsUrl);
     ws.binaryType = "arraybuffer";
     this._ws = ws;
@@ -217,6 +219,27 @@ export class RelayV2MuxSession {
     let phase = "pairing"; // pairing -> handshaking -> ready
     let finishHandshake = null;
     let drainDelayMs = null;
+    let pendingSequentialFrames = 0;
+
+    const handleRecvError = (err) => {
+      if (this._ws !== ws) return;
+      if (err && err.code === "AUTH_FAILED") {
+        this._setState("auth-error", { message: err.message });
+        this._rejectReadyWaiters(err);
+        try {
+          ws.close(CLOSE_CODE_UNAUTHORIZED, "auth failed");
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      this._failAllStreams(err);
+      try {
+        ws.close(CLOSE_CODE_BAD_REQUEST, "protocol error");
+      } catch {
+        // ignore
+      }
+    };
 
     const armHandshakeTimeout = () => {
       if (this._handshakeTimer) clearTimeout(this._handshakeTimer);
@@ -249,7 +272,9 @@ export class RelayV2MuxSession {
         }
         if (msg.type === "paired" && phase === "pairing") {
           phase = "handshaking";
-          this._setState("handshaking");
+          const pairedCdnBaseUrl = typeof msg.cdnBaseUrl === "string" ? msg.cdnBaseUrl.trim() : "";
+          this.pairedCdnBaseUrl = pairedCdnBaseUrl;
+          this._setState("handshaking", { pairedCdnBaseUrl });
           armHandshakeTimeout();
           createClientHandshake({ hostId: this.hostId, psk: this.key })
             .then(({ clientHello, finish }) => {
@@ -274,25 +299,72 @@ export class RelayV2MuxSession {
         return;
       }
 
-      // Binary frame
-      const bytesPromise =
+      // Binary frame: extract raw bytes synchronously when available (ArrayBuffer / TypedArray).
+      const rawBytes =
         data instanceof ArrayBuffer
-          ? Promise.resolve(new Uint8Array(data))
+          ? new Uint8Array(data)
           : ArrayBuffer.isView(data)
-            ? Promise.resolve(new Uint8Array(data.buffer, data.byteOffset, data.byteLength))
-            : typeof Blob !== "undefined" && data instanceof Blob
-              ? data.arrayBuffer().then((buf) => new Uint8Array(buf))
-              : Promise.reject(new Error("Unsupported WebSocket binary frame type"));
+            ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+            : null;
+
+      // Fast path in steady state: validate monotonic seq and start AES-GCM decryption
+      // immediately in parallel, awaiting results on `_recvChain` to preserve arrival order.
+      if (
+        phase === "ready" &&
+        this._channel &&
+        rawBytes !== null &&
+        pendingSequentialFrames === 0
+      ) {
+        let decryptPromise;
+        try {
+          decryptPromise = this._channel.beginDecryptFrame(rawBytes).promise;
+        } catch (err) {
+          decryptPromise = Promise.reject(err);
+        }
+        // Prevent unhandled rejection if a later frame fails before earlier frames resolve.
+        decryptPromise.catch(() => {});
+
+        this._recvChain = this._recvChain
+          .then(() => decryptPromise)
+          .then(({ plaintext }) => {
+            if (this._ws !== ws) return;
+            this._handleMuxFrame(decodeMuxFrame(plaintext));
+          })
+          .catch(handleRecvError);
+        return;
+      }
+
+      // Fallback sequential path for ServerHello handshake, Blob frames, or frames arriving
+      // while a previous sequential frame is still draining.
+      const bytesPromise =
+        rawBytes !== null
+          ? Promise.resolve(rawBytes)
+          : typeof Blob !== "undefined" && data instanceof Blob
+            ? data.arrayBuffer().then((buf) => new Uint8Array(buf))
+            : Promise.reject(new Error("Unsupported WebSocket binary frame type"));
+
+      pendingSequentialFrames += 1;
+      let releasedSequential = false;
+      const releaseSequential = () => {
+        if (!releasedSequential) {
+          releasedSequential = true;
+          pendingSequentialFrames -= 1;
+        }
+      };
 
       this._recvChain = this._recvChain
         .then(() => bytesPromise)
         .then(async (bytes) => {
-          if (this._ws !== ws) return;
+          if (this._ws !== ws) {
+            releaseSequential();
+            return;
+          }
           if (phase === "handshaking") {
             if (!finishHandshake) {
               throw new Error("Received ServerHello before ClientHello finished");
             }
             const { meta, channel } = await finishHandshake(bytes);
+            releaseSequential();
             if (this._ws !== ws) return;
             if (this._handshakeTimer) {
               clearTimeout(this._handshakeTimer);
@@ -303,33 +375,23 @@ export class RelayV2MuxSession {
             this.meta = meta;
             this._reconnectAttempt = 0;
             this._onMeta(meta);
-            this._setState("ready", { meta });
+            this._setState("ready", { meta, pairedCdnBaseUrl: this.pairedCdnBaseUrl });
             this._resolveReadyWaiters(meta);
             return;
           }
           if (phase === "ready" && this._channel) {
-            const { plaintext } = await this._channel.decryptFrame(bytes);
+            const { promise } = this._channel.beginDecryptFrame(bytes);
+            releaseSequential();
+            const { plaintext } = await promise;
+            if (this._ws !== ws) return;
             this._handleMuxFrame(decodeMuxFrame(plaintext));
-          }
-        })
-        .catch((err) => {
-          if (this._ws !== ws) return;
-          if (err && err.code === "AUTH_FAILED") {
-            this._setState("auth-error", { message: err.message });
-            this._rejectReadyWaiters(err);
-            try {
-              ws.close(CLOSE_CODE_UNAUTHORIZED, "auth failed");
-            } catch {
-              // ignore
-            }
             return;
           }
-          this._failAllStreams(err);
-          try {
-            ws.close(CLOSE_CODE_BAD_REQUEST, "protocol error");
-          } catch {
-            // ignore
-          }
+          releaseSequential();
+        })
+        .catch((err) => {
+          releaseSequential();
+          handleRecvError(err);
         });
     };
 

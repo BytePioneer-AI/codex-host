@@ -19,13 +19,20 @@ import {
   PACKET_ENCRYPTED_MUX,
   PACKET_SERVER_HELLO,
   acceptClientHandshake,
+  computeSha256Sri,
   createClientHandshake,
   decodeMuxFrame,
   encodeMuxFrame,
+  extractHtmlIntegrityMap,
+  fetchWithSriFallback,
+  mergeIntegrityMaps,
+  parseSha256Sri,
   utf8Decode,
   utf8Encode,
+  verifySha256Sri,
 } from "./crypto.js";
 import {
+  CLOSE_CODE_BAD_REQUEST,
   CLOSE_CODE_OFFLINE,
   CLOSE_CODE_UNAUTHORIZED,
   RelayV2MuxSession,
@@ -524,5 +531,356 @@ describe("Relay v2 URL builders and Mux session manager", () => {
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(drainSession.state, "draining");
     drainSession.close();
+  });
+
+  it("propagates paired.cdnBaseUrl without waiting on /v2/info and handles omission cleanly", async () => {
+    const hostId = "cdn-host-01";
+    const psk = "secret-psk-cdn";
+
+    async function runWithPairedPayload(pairedPayload) {
+      const events = [];
+      let serverChannel = null;
+
+      class PairedWs {
+        constructor() {
+          this.readyState = 0;
+          this.binaryType = "arraybuffer";
+          queueMicrotask(() => {
+            this.readyState = 1;
+            this.onopen?.({});
+            this.onmessage?.({ data: JSON.stringify(pairedPayload) });
+          });
+        }
+        send(data) {
+          if (!serverChannel) {
+            void acceptClientHandshake({
+              hostId,
+              psk,
+              clientHello: new Uint8Array(data),
+              meta: { protocol: 2, appVersion: "0.14.0", hostId },
+            }).then(({ serverHello, channel }) => {
+              serverChannel = channel;
+              this.onmessage?.({
+                data: serverHello.buffer.slice(
+                  serverHello.byteOffset,
+                  serverHello.byteOffset + serverHello.byteLength,
+                ),
+              });
+            });
+          }
+        }
+        close(code = 1000, reason = "") {
+          this.readyState = 3;
+          this.onclose?.({ code, reason });
+        }
+      }
+
+      const session = new RelayV2MuxSession({
+        relayUrl: "https://relay.example.test",
+        hostId,
+        key: psk,
+        WebSocketImpl: PairedWs,
+        onStateChange: (ev) => events.push(ev),
+      });
+      session.start();
+      await session.waitUntilReady(3000);
+      const pairedCdn = session.pairedCdnBaseUrl;
+      session.close();
+      return { pairedCdn, events };
+    }
+
+    const withCdn = await runWithPairedPayload({
+      type: "paired",
+      cdnBaseUrl: " https://cdn.example.test/releases ",
+    });
+    assert.equal(withCdn.pairedCdn, "https://cdn.example.test/releases");
+    assert.equal(
+      withCdn.events.find((e) => e.state === "handshaking")?.pairedCdnBaseUrl,
+      "https://cdn.example.test/releases",
+    );
+    assert.equal(
+      withCdn.events.find((e) => e.state === "ready")?.pairedCdnBaseUrl,
+      "https://cdn.example.test/releases",
+    );
+
+    const withoutCdn = await runWithPairedPayload({ type: "paired" });
+    assert.equal(withoutCdn.pairedCdn, "");
+    assert.equal(withoutCdn.events.find((e) => e.state === "ready")?.pairedCdnBaseUrl, "");
+  });
+
+  it("decrypts burst frames concurrently while delivering them strictly in arrival order", async () => {
+    const hostId = "parallel-host-01";
+    const psk = "secret-psk-parallel";
+    let serverChannel = null;
+    let capturedWs = null;
+
+    class BurstWs {
+      constructor() {
+        capturedWs = this;
+        this.readyState = 0;
+        this.binaryType = "arraybuffer";
+        queueMicrotask(() => {
+          this.readyState = 1;
+          this.onopen?.({});
+          this.onmessage?.({ data: JSON.stringify({ type: "paired" }) });
+        });
+      }
+      send(data) {
+        if (!serverChannel) {
+          void acceptClientHandshake({
+            hostId,
+            psk,
+            clientHello: new Uint8Array(data),
+            meta: { protocol: 2, appVersion: "0.14.0", hostId },
+          }).then(({ serverHello, channel }) => {
+            serverChannel = channel;
+            this.onmessage?.({
+              data: serverHello.buffer.slice(
+                serverHello.byteOffset,
+                serverHello.byteOffset + serverHello.byteLength,
+              ),
+            });
+          });
+        }
+      }
+      close(code = 1000, reason = "") {
+        this.readyState = 3;
+        this.onclose?.({ code, reason });
+      }
+    }
+
+    const session = new RelayV2MuxSession({
+      relayUrl: "https://relay.example.test",
+      hostId,
+      key: psk,
+      WebSocketImpl: BurstWs,
+    });
+    session.start();
+    await session.waitUntilReady(3000);
+
+    // Pre-encrypt a 5-frame HTTP response burst (HEAD + 3 BODY chunks + END).
+    const streamId = 1;
+    const frames = [];
+    for (const plain of [
+      encodeMuxFrame(MUX_HTTP_RES_HEAD, streamId, {
+        status: 200,
+        headers: { "content-type": "text/plain" },
+      }),
+      encodeMuxFrame(MUX_HTTP_RES_BODY, streamId, utf8Encode("chunk-1|")),
+      encodeMuxFrame(MUX_HTTP_RES_BODY, streamId, utf8Encode("chunk-2|")),
+      encodeMuxFrame(MUX_HTTP_RES_BODY, streamId, utf8Encode("chunk-3")),
+      encodeMuxFrame(MUX_HTTP_RES_END, streamId),
+    ]) {
+      frames.push(await serverChannel.encryptFrame(plain));
+    }
+
+    // Wrap crypto.subtle.decrypt so earlier frames resolve slower than later frames,
+    // proving both concurrent dispatch (maxInFlight > 1) and arrival-order delivery.
+    const subtle = globalThis.crypto.subtle;
+    const origDecrypt = subtle.decrypt.bind(subtle);
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let callIndex = 0;
+    const delaysMs = [45, 30, 15, 5, 0];
+    subtle.decrypt = async function patchedDecrypt(algorithm, key, data) {
+      const idx = callIndex++;
+      inFlight += 1;
+      if (inFlight > maxInFlight) maxInFlight = inFlight;
+      try {
+        const delay = delaysMs[idx] ?? 0;
+        if (delay > 0) {
+          await new Promise((r) => setTimeout(r, delay));
+        }
+        return await origDecrypt(algorithm, key, data);
+      } finally {
+        inFlight -= 1;
+      }
+    };
+
+    try {
+      const delivered = [];
+      let doneResolve;
+      const donePromise = new Promise((resolve) => {
+        doneResolve = resolve;
+      });
+      session.openHttpStream({
+        method: "GET",
+        path: "/assets/burst.js",
+        onHead: (head) => delivered.push(`head:${head.status}`),
+        onChunk: (chunk) => delivered.push(utf8Decode(chunk)),
+        onEnd: () => {
+          delivered.push("end");
+          doneResolve();
+        },
+        onError: (err) => {
+          throw err;
+        },
+      });
+      // Let openHttpStream allocate streamId=1 before delivering burst.
+      await new Promise((r) => setTimeout(r, 10));
+
+      // Deliver all 5 encrypted frames synchronously back-to-back.
+      for (const frame of frames) {
+        capturedWs.onmessage?.({
+          data: frame.buffer.slice(frame.byteOffset, frame.byteOffset + frame.byteLength),
+        });
+      }
+
+      await donePromise;
+      assert.ok(
+        maxInFlight >= 4,
+        `expected concurrent decrypt dispatch, got maxInFlight=${maxInFlight}`,
+      );
+      assert.deepEqual(delivered, ["head:200", "chunk-1|", "chunk-2|", "chunk-3", "end"]);
+
+      // Replaying an earlier frame in steady state must reject and close the socket with 4400.
+      let closedCode = null;
+      const origClose = capturedWs.close.bind(capturedWs);
+      capturedWs.close = (code, reason) => {
+        closedCode = code;
+        origClose(code, reason);
+      };
+      const replayFrame = frames[0];
+      capturedWs.onmessage?.({
+        data: replayFrame.buffer.slice(
+          replayFrame.byteOffset,
+          replayFrame.byteOffset + replayFrame.byteLength,
+        ),
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(closedCode, CLOSE_CODE_BAD_REQUEST);
+    } finally {
+      subtle.decrypt = origDecrypt;
+      session.close();
+    }
+  });
+});
+
+describe("Relay v2 SHA-256 SRI verification and E2EE fallback", () => {
+  it("computes, parses, and strictly verifies SHA-256 SRI digests", async () => {
+    const payload = utf8Encode("export const app = 'authentic';");
+    const sri = await computeSha256Sri(payload);
+    assert.match(sri, /^sha256-[A-Za-z0-9+/]+=*$/);
+    assert.equal(parseSha256Sri(`sha384-ignored ${sri}`), sri);
+    assert.equal(await verifySha256Sri(payload, sri), true);
+
+    // Tampering a single bit must fail verification.
+    const tampered = payload.slice();
+    tampered[0] ^= 0x01;
+    assert.equal(await verifySha256Sri(tampered, sri), false);
+
+    // Malformed, empty, or non-sha256 SRI values must never pass.
+    assert.equal(await verifySha256Sri(payload, ""), false);
+    assert.equal(await verifySha256Sri(payload, "sha256-not-valid-length"), false);
+    assert.equal(await verifySha256Sri(payload, "sha512-AAAA"), false);
+  });
+
+  it("extracts and merges SRI digests from tunneled HTML and asset-integrity.json", async () => {
+    const jsSri = await computeSha256Sri(utf8Encode("console.log('entry');"));
+    const cssSri = await computeSha256Sri(utf8Encode("body{margin:0}"));
+    const chunkSri = await computeSha256Sri(utf8Encode("export default 42;"));
+    const html = `<!doctype html><html><head>
+      <link rel="stylesheet" href="./assets/index-aaa.css" integrity="${cssSri}">
+      <link rel="modulepreload" integrity="${chunkSri}" href="/assets/chunk-bbb.js">
+      <link rel="stylesheet" href="https://evil.example/a.css" integrity="${cssSri}">
+      <script type="module" crossorigin src="/assets/index-aaa.js" integrity="${jsSri}"></script>
+    </head><body></body></html>`;
+
+    const fromHtml = extractHtmlIntegrityMap(html);
+    assert.deepEqual(fromHtml, {
+      "/assets/index-aaa.css": cssSri,
+      "/assets/chunk-bbb.js": chunkSri,
+      "/assets/index-aaa.js": jsSri,
+    });
+
+    const lazySri = await computeSha256Sri(utf8Encode("export const lazy = true;"));
+    const merged = mergeIntegrityMaps(fromHtml, {
+      "/assets/lazy-ccc.js": lazySri,
+      "https://external.example/x.js": lazySri,
+      "/assets/bad.js": "sha256-invalid",
+    });
+    assert.deepEqual(merged, {
+      "/assets/index-aaa.css": cssSri,
+      "/assets/chunk-bbb.js": chunkSri,
+      "/assets/index-aaa.js": jsSri,
+      "/assets/lazy-ccc.js": lazySri,
+    });
+  });
+
+  it("accepts verified direct static fetches and transparently falls back to E2EE on tamper, 404, or missing SRI", async () => {
+    const authenticBytes = utf8Encode("export const version = 'v1';");
+    const tamperedBytes = utf8Encode("export const version = 'evil';");
+    const expectedSri = await computeSha256Sri(authenticBytes);
+
+    const makeResponse = (bytes, status = 200) => ({
+      ok: status >= 200 && status < 300,
+      status,
+      async arrayBuffer() {
+        return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+      },
+    });
+
+    // 1. Authentic CDN bytes match SHA-256 -> served directly without hitting E2EE fallback.
+    let fallbackCalled = 0;
+    const directOk = await fetchWithSriFallback({
+      directUrl: "https://cdn.example.test/0.14.0/assets/app.js",
+      expectedSri,
+      directFetch: async () => makeResponse(authenticBytes, 200),
+      fallbackFetch: async () => {
+        fallbackCalled += 1;
+        return makeResponse(authenticBytes, 200);
+      },
+    });
+    assert.equal(directOk.source, "direct");
+    assert.equal(directOk.verified, true);
+    assert.equal(utf8Decode(new Uint8Array(directOk.body)), "export const version = 'v1';");
+    assert.equal(fallbackCalled, 0);
+
+    // 2. Tampered CDN bytes fail SHA-256 -> discarded, mismatch logged, transparently falls back to E2EE tunnel.
+    let mismatchEvents = 0;
+    const tamperedFallback = await fetchWithSriFallback({
+      directUrl: "https://cdn.example.test/0.14.0/assets/app.js",
+      expectedSri,
+      directFetch: async () => makeResponse(tamperedBytes, 200),
+      fallbackFetch: async () => makeResponse(authenticBytes, 200),
+      onMismatch: () => {
+        mismatchEvents += 1;
+      },
+    });
+    assert.equal(mismatchEvents, 1);
+    assert.equal(tamperedFallback.source, "tunnel");
+    assert.equal(tamperedFallback.verified, false);
+    assert.equal(
+      utf8Decode(new Uint8Array(await tamperedFallback.response.arrayBuffer())),
+      "export const version = 'v1';",
+    );
+
+    // 3. 404 from CDN -> transparently falls back to E2EE tunnel without mismatch warning.
+    let mismatchOn404 = 0;
+    const notFoundFallback = await fetchWithSriFallback({
+      directUrl: "https://cdn.example.test/0.14.0/assets/app.js",
+      expectedSri,
+      directFetch: async () => makeResponse(new Uint8Array(0), 404),
+      fallbackFetch: async () => makeResponse(authenticBytes, 200),
+      onMismatch: () => {
+        mismatchOn404 += 1;
+      },
+    });
+    assert.equal(mismatchOn404, 0);
+    assert.equal(notFoundFallback.source, "tunnel");
+
+    // 4. Missing expected SRI (e.g. dev build) -> skips directFetch entirely and goes straight to E2EE tunnel.
+    let directCalledWithoutSri = 0;
+    const noSriFallback = await fetchWithSriFallback({
+      directUrl: "https://cdn.example.test/0.14.0/assets/app.js",
+      expectedSri: null,
+      directFetch: async () => {
+        directCalledWithoutSri += 1;
+        return makeResponse(authenticBytes, 200);
+      },
+      fallbackFetch: async () => makeResponse(authenticBytes, 200),
+    });
+    assert.equal(directCalledWithoutSri, 0);
+    assert.equal(noSriFallback.source, "tunnel");
   });
 });

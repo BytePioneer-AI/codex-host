@@ -17,6 +17,7 @@ import {
 } from "../src/delegation-control-server.js";
 import {
   DelegationControlError,
+  attachCallerAuthContext,
   type DelegationControlRegistration,
   type DelegationThreadSnapshot,
 } from "../src/delegation-types.js";
@@ -1093,5 +1094,55 @@ it("authenticates MCP set tools, read-only snapshots and client cancellation eve
     registry.close();
     await server.close();
     await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it("requires the authenticated receiver before joining a keyed registration or reading its retained result", async () => {
+  const threads = new Map([
+    ["lead", snapshot("lead", "running")],
+    ["child", snapshot("child", "completed")],
+  ]);
+  const runtime = createLocalRegistration({ threads });
+  const entered = Promise.withResolvers<void>(),
+    resume = Promise.withResolvers<void>();
+  const read = runtime.read.bind(runtime);
+  runtime.read = async (input) => {
+    if (input.threadId === "child") {
+      entered.resolve();
+      await resume.promise;
+    }
+    return read(input);
+  };
+  const registry = new DelegationControlRegistry();
+  registry.register(runtime);
+  const register = (boundThreadId: string) =>
+    registry.watchAll(
+      attachCallerAuthContext(
+        { notifyThreadId: "lead", requestId: "key", members: [{ threadId: "child" }] },
+        { kind: "agent", boundThreadId },
+      ),
+    );
+  try {
+    const owner = register("lead");
+    await entered.promise;
+    const duplicate = register("lead");
+    const denied = register("other").then(
+      () => "returned a snapshot",
+      (error) => error.code,
+    );
+    // Allow the authorization check to finish while the owner's member read is suspended.
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(await Promise.race([denied, Promise.resolve("joined pending registration")])).toBe(
+      "FORBIDDEN",
+    );
+    resume.resolve();
+    const result = await owner;
+    expect(result.deliveryState).toBe("settled");
+    expect(await duplicate).toEqual(result);
+    await expect(register("other")).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(await register("lead")).toEqual(result);
+  } finally {
+    resume.resolve();
+    registry.close();
   }
 });

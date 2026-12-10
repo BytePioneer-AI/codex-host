@@ -1127,7 +1127,7 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
     return id;
   }
   async watchAll(input: ThreadWatchAllInput) {
-    const notifyThreadId = await this.#watchSetReceiver(input, false);
+    const notifyThreadId = await this.#watchSetReceiver(input, input.requestId !== undefined);
     const normalized = { ...input, notifyThreadId };
     const hosts = new Set(normalizeWatchSetMembers(normalized).map((m) => m.hostId));
     for (const host of hosts)

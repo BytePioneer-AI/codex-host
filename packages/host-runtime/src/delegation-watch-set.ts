@@ -51,6 +51,8 @@ interface Entry {
   listeners: Set<WatchSetListener>;
   expiresAt?: number;
   restoreGraceUntil?: number;
+  restoredRunning?: Set<string>;
+  onInitialCancel?: () => void;
 }
 const deliveryWindow = 6 * 60 * 60_000;
 const snapshot = (record: PersistedWatchSet): WatchSetSnapshot =>
@@ -96,6 +98,13 @@ export class DelegationWatchSetService {
       if (this.#closed) return;
       const entry = this.#entry(record);
       entry.restoreGraceUntil = Date.now() + 5 * 60_000;
+      if (record.deliveryState === "watching") {
+        entry.restoredRunning = new Set(
+          record.members
+            .filter((member) => !member.hostId && member.state === "running")
+            .map(memberKey),
+        );
+      }
       if (record.deliveryState === "inFlight")
         await this.#commit(entry, {
           ...record,
@@ -239,17 +248,7 @@ export class DelegationWatchSetService {
         await this.options.store?.save(entry.record);
         entry.registering = "rereading";
       });
-      const observations = await Promise.all(
-        entry.record.members.map((member) => this.#observe(entry, member)),
-      );
-      await this.#serial(async () => {
-        let next = entry.record.members;
-        for (const item of observations)
-          if (item && this.#current(entry, item))
-            next = next.map((member) => (memberKey(member) === item.key ? item.member : member));
-        await this.#assess(entry, next, true);
-        delete entry.registering;
-      });
+      await this.#rereadRegistration(entry);
       this.nudge();
       return snapshot(entry.record);
     } catch (err) {
@@ -258,6 +257,61 @@ export class DelegationWatchSetService {
         await this.options.store?.remove(record.watchSetId);
       });
       throw err;
+    }
+  }
+
+  async #rereadRegistration(entry: Entry) {
+    const done = Promise.withResolvers<void>();
+    const observations = new Map<string, Observation>();
+    let outstanding = entry.record.members.length;
+    let collecting = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    // Recheck generations under the same lock as cancellation before committing a summary.
+    const check = () => {
+      void this.#serial(async () => {
+        if (!collecting) return;
+        const members = entry.record.members.map((member) => {
+          const observation = observations.get(memberKey(member));
+          return observation && this.#current(entry, observation) ? observation.member : member;
+        });
+        if (outstanding && !settlement(members, entry.record.deadline)) return;
+        collecting = false;
+        await this.#assess(entry, members, true);
+        delete entry.registering;
+        done.resolve();
+      }).catch(done.reject);
+    };
+    const deadline = () => {
+      const remaining = entry.record.deadline - Date.now();
+      if (remaining <= 0) check();
+      else timer = setTimeout(deadline, Math.min(remaining, 2_147_483_647)).unref();
+    };
+    entry.onInitialCancel = check;
+    try {
+      deadline();
+      for (const member of entry.record.members) {
+        void this.#observe(entry, member).then(
+          (item) => {
+            if (!collecting) return;
+            if (item && Date.now() < entry.record.deadline) observations.set(item.key, item);
+            outstanding--;
+            check();
+          },
+          (error) => {
+            if (collecting) {
+              collecting = false;
+              done.reject(error);
+            }
+          },
+        );
+      }
+      check();
+      await done.promise;
+    } finally {
+      collecting = false;
+      clearTimeout(timer);
+      delete entry.onInitialCancel;
     }
   }
   async #observe(entry: Entry, member: WatchSetMember) {
@@ -298,6 +352,16 @@ export class DelegationWatchSetService {
         note: error instanceof Error ? error.message : String(error),
       };
     }
+    if (
+      entry.restoredRunning?.has(key) &&
+      ["completed", "failed", "interrupted", "notFound"].includes(observation.state)
+    ) {
+      observation = {
+        ...observation,
+        state: "interrupted",
+        note: `The Host Runtime restarted while this local Thread was running; its first observation after restart was ${observation.state}.`,
+      };
+    }
     return { key, generation, member: observation };
   }
   #current(entry: Entry, item: { key: string; generation: number }) {
@@ -310,7 +374,7 @@ export class DelegationWatchSetService {
   }
   async #assess(entry: Entry, members: WatchSetMember[], initial = false) {
     const held = members.some((member) => this.#held.has(memberKey(member)));
-    const reason = settlement(members, held ? Infinity : entry.record.deadline);
+    const reason = settlement(members, !initial && held ? Infinity : entry.record.deadline);
     await this.#commit(entry, {
       ...entry.record,
       members,
@@ -398,13 +462,18 @@ export class DelegationWatchSetService {
                     [...entry.observations].filter(([, update]) => this.#current(entry, update)),
                   );
                   entry.observations.clear();
-                  if (observed.size)
+                  if (observed.size) {
                     await this.#assess(
                       entry,
                       entry.record.members.map(
                         (old) => observed.get(memberKey(old))?.member ?? old,
                       ),
                     );
+                    for (const item of observed.values()) {
+                      if (item.member.state !== "verifying")
+                        entry.restoredRunning?.delete(item.key);
+                    }
+                  }
                 });
             })
             .catch((err) => this.options.diagnose?.(err))
@@ -613,6 +682,7 @@ export class DelegationWatchSetService {
               entry.record = { ...entry.record, members };
               this.options.diagnose?.(error);
             }
+            entry.onInitialCancel?.();
           }
         });
       return result;

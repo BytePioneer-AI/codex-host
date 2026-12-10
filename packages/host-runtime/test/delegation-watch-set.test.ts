@@ -436,6 +436,12 @@ it("persists an accepted cancel while the post-save registration read is still i
     started.resolve();
     return late.promise;
   });
+  const allowRemoval = Promise.withResolvers<void>();
+  const remove = h.options.store.remove;
+  h.options.store.remove = async (id) => {
+    await allowRemoval.promise;
+    await remove(id);
+  };
   const registration = h.watch("a");
   await started.promise;
   await h.service.holdTarget(
@@ -445,6 +451,140 @@ it("persists an accepted cancel while the post-save registration read is still i
     (r) => r,
   );
   expect([...h.data.values()][0]?.members[0]?.state).toBe("cancelled");
-  late.resolve(state("a", "completed"));
+  allowRemoval.resolve();
   expect(await registration).toMatchObject({ deliveryState: "settled", reason: "memberCancelled" });
+  expect(h.data.size).toBe(0);
+  late.resolve(state("a", "completed"));
 });
+
+it("distinguishes interrupted local work from completed and remote members after adoption", async () => {
+  const h = harness();
+  const peer = "remote-peer:other";
+  h.threads.set("done", state("done", "completed"));
+  await h.service.watchAll({
+    notifyThreadId: "lead",
+    members: [{ threadId: "done" }, { threadId: "child" }, { threadId: "child", hostId: peer }],
+  });
+  h.service.close();
+  h.threads.set("child", state("child", "completed", "reopened-turn"));
+  h.threads.set(peer + "child", state("child", "completed"));
+  const restored = new DelegationWatchSetService(h.options);
+  try {
+    await tick(100);
+    expect(h.send.mock.calls).toHaveLength(1);
+    expect(parseThreadWatchAllNotice(h.send.mock.calls[0]![1])).toMatchObject({
+      reason: "memberInterrupted",
+      completedCount: 2,
+      members: [
+        { threadId: "done", state: "completed" },
+        { threadId: "child", state: "interrupted", note: expect.stringMatching(/restart/i) },
+        { threadId: "child", hostId: peer, state: "completed" },
+      ],
+    });
+  } finally {
+    restored.close();
+  }
+});
+
+it("accepts a later completion after a restored local Turn has been observed running", async () => {
+  const h = harness();
+  await h.watch("a");
+  h.service.close();
+  const restored = new DelegationWatchSetService(h.options);
+  try {
+    await tick();
+    expect(h.send.mock.calls).toHaveLength(0);
+    h.threads.set("a", state("a", "completed"));
+    await tick(100);
+    expect(parseThreadWatchAllNotice(h.send.mock.calls[0]![1])?.reason).toBe("allCompleted");
+  } finally {
+    restored.close();
+  }
+});
+
+it.each(["deadline", "failed", "needsInput", "cancelled"] as const)(
+  "finishes the registering reread on %s while a member read is stuck",
+  async (stop) => {
+    const h = harness();
+    const late = Promise.withResolvers<DelegationThreadSnapshot>();
+    const input = {
+      notifyThreadId: "lead",
+      requestId: "req",
+      members: ["a", "b", "c"].map((threadId) => ({ threadId })),
+      timeoutMs: 50,
+    };
+    let saved = false;
+    const saving = Promise.withResolvers<void>();
+    const saveStarted = Promise.withResolvers<void>();
+    h.save.mockImplementation(async (r) => {
+      saveStarted.resolve();
+      await saving.promise;
+      h.data.set(r.watchSetId, structuredClone(r));
+      saved = true;
+    });
+    h.read.mockImplementation(async ({ threadId }) => {
+      if (!saved) return state(threadId);
+      if (threadId === "c") return late.promise;
+      if (threadId === "a") return state(threadId, "completed");
+      if (stop === "needsInput")
+        return {
+          ...state(threadId),
+          pendingQuestions: [{ turnId: "t", interactionId: "q" } as never],
+        };
+      return state(threadId, stop === "failed" ? "failed" : "running");
+    });
+    const responses = Promise.all([h.service.watchAll(input), h.service.watchAll(input)]);
+    await saveStarted.promise;
+    await tick(20);
+    saving.resolve();
+    await tick(0);
+    if (stop === "cancelled")
+      await h.service.holdTarget(
+        "b",
+        undefined,
+        async () => ({ turnId: "t" }),
+        (r) => r,
+      );
+    if (stop === "deadline") {
+      await tick(29);
+      expect(await Promise.race([responses, Promise.resolve("pending")])).toBe("pending");
+      await tick(1);
+    } else await tick(0);
+    const reason = {
+      deadline: "watchTimedOut",
+      failed: "memberFailed",
+      needsInput: "memberNeedsInput",
+      cancelled: "memberCancelled",
+    }[stop];
+    try {
+      const summary = {
+        deliveryState: "settled",
+        reason,
+        completedCount: 1,
+        members: [
+          { threadId: "a", state: "completed" },
+          {
+            threadId: "b",
+            state: stop === "deadline" ? "running" : stop,
+            ...(stop === "needsInput" ? { interactionId: "q", turnId: "t" } : {}),
+          },
+          { threadId: "c", state: "pending" },
+        ],
+      };
+      expect(await Promise.race([responses, Promise.resolve("pending")])).toMatchObject([
+        summary,
+        summary,
+      ]);
+      const [first, retry] = await responses;
+      expect(retry).toEqual(first);
+      late.resolve(state("c", "failed"));
+      await tick(100);
+      expect(await h.service.getWatchSetSnapshot(lookup(first.watchSetId))).toEqual(first);
+      expect(h.data.size).toBe(0);
+      expect(h.send.mock.calls).toHaveLength(0);
+    } finally {
+      late.resolve(state("c", "failed"));
+      h.service.close();
+    }
+  },
+);

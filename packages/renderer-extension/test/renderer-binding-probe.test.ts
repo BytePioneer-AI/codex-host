@@ -7,9 +7,11 @@ import {
   harnessPermissionModeIdSchema,
   harnessThinkingOptionIdSchema,
   hostThreadIdSchema,
+  roleSlugSchema,
   decodeHarnessPluginRoute,
 } from "@codexhost/shared-contracts";
 import { describe, expect, it, vi } from "vitest";
+import { DraftAgentController } from "../src/agent-selection-state.js";
 import { modelSelectionForAgent } from "../src/versioned-renderer-adapter.js";
 
 import {
@@ -1901,5 +1903,97 @@ describe("Renderer Composer DOM behavior", () => {
       ),
     ).rejects.toMatchObject({ name: "AbortError" });
     expect(opened).toEqual([]);
+  });
+
+  it("encodes draft Role carriers for both official Codex and external Harnesses and switches Role state cleanly", async () => {
+    const reviewer = roleSlugSchema.parse("reviewer");
+    const builder = roleSlugSchema.parse("builder");
+    const model = harnessModelRefSchema.parse({ id: "pi-model-v1.fast", serviceTier: "priority" });
+    const high = harnessThinkingOptionIdSchema.parse("high");
+    const permission = harnessPermissionModeIdSchema.parse("auto");
+
+    expect(modelSelectionForAgent(null, "medium", "codex")).toBeNull();
+    const codexRoleSelection = modelSelectionForAgent(
+      null,
+      "medium",
+      "codex",
+      undefined,
+      undefined,
+      undefined,
+      reviewer,
+    );
+    expect(decodeHarnessPluginRoute(codexRoleSelection?.model)).toEqual({
+      harnessId: "codex",
+      roleSlug: reviewer,
+    });
+    const externalRoleSelection = modelSelectionForAgent(
+      null,
+      "medium",
+      "pi",
+      model,
+      high,
+      permission,
+      builder,
+    );
+    expect(decodeHarnessPluginRoute(externalRoleSelection?.model)).toEqual({
+      harnessId: "pi",
+      model,
+      thinkingOptionId: high,
+      permissionModeId: permission,
+      roleSlug: builder,
+    });
+
+    const controller = new DraftAgentController({ enabledAgents: ["codex", "pi"] });
+    const composer = {};
+    const applied: Array<[string, string | undefined]> = [];
+    const clearPrewarm = vi.fn(async () => undefined);
+    const ops = {
+      applyAgent: (agent: string, roleSlug?: string) => {
+        applied.push([agent, roleSlug]);
+        return true;
+      },
+      clearPrewarm,
+    };
+
+    // Plain Codex -> Codex Role
+    expect(await controller.switchAgent(composer, "codex", ops, reviewer)).toBe(true);
+    expect(controller.get(composer)).toMatchObject({ agent: "codex", roleSlug: reviewer });
+    expect(applied.at(-1)).toEqual(["codex", reviewer]);
+
+    // Codex Role -> Pi Role
+    expect(await controller.switchAgent(composer, "pi", ops, builder)).toBe(true);
+    expect(controller.get(composer)).toMatchObject({ agent: "pi", roleSlug: builder });
+
+    // Pi Role -> another Pi Role (same harnessId, different roleSlug)
+    expect(await controller.switchAgent(composer, "pi", ops, reviewer)).toBe(true);
+    expect(controller.get(composer)).toMatchObject({ agent: "pi", roleSlug: reviewer });
+
+    // Pi Role -> plain Pi clears roleSlug
+    expect(await controller.switchAgent(composer, "pi", ops, undefined)).toBe(true);
+    expect(controller.get(composer).agent).toBe("pi");
+    expect(controller.roleSlug(composer)).toBeUndefined();
+
+    // Failed prewarm clear rolls back both agent and roleSlug
+    await controller.switchAgent(composer, "codex", ops, reviewer);
+    expect(
+      await controller.switchAgent(
+        composer,
+        "pi",
+        {
+          applyAgent: ops.applyAgent,
+          clearPrewarm: async () => {
+            throw new Error("prewarm failed");
+          },
+        },
+        builder,
+      ),
+    ).toBe(false);
+    expect(controller.get(composer)).toMatchObject({ agent: "codex", roleSlug: reviewer });
+    expect(applied.at(-1)).toEqual(["codex", reviewer]);
+
+    // Restoring a locked conversation clears draft roleSlug
+    controller.restore(composer, "codex");
+    expect(controller.roleSlug(composer)).toBeUndefined();
+    expect(controller.get(composer).phase).toBe("locked");
   });
 });

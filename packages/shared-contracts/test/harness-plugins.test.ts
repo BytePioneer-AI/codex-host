@@ -169,10 +169,39 @@ describe("versioned browser-safe Harness route", () => {
       model: { id: "opaque-model_1" },
       thinkingOptionId: "high",
       permissionModeId: "ask-first",
+      roleSlug: "reviewer",
     });
     expect(decodeHarnessPluginRoute(encodeHarnessPluginRoute(route))).toEqual(route);
     const minimal = harnessPluginRouteSchema.parse({ harnessId: "unknown.plugin" });
     expect(decodeHarnessPluginRoute(encodeHarnessPluginRoute(minimal))).toEqual(minimal);
+    const codexRole = harnessPluginRouteSchema.parse({
+      harnessId: "codex",
+      model: { id: "gpt-5.4" },
+      roleSlug: "reviewer",
+    });
+    expect(decodeHarnessPluginRoute(encodeHarnessPluginRoute(codexRole))).toEqual(codexRole);
+    const codexRoleMinimal = harnessPluginRouteSchema.parse({
+      harnessId: "codex",
+      roleSlug: "reviewer",
+    });
+    expect(decodeHarnessPluginRoute(encodeHarnessPluginRoute(codexRoleMinimal))).toEqual(
+      codexRoleMinimal,
+    );
+    expect(
+      harnessPluginRouteSchema.safeParse({ harnessId: "codex", model: { id: "gpt-5.4" } }).success,
+    ).toBe(false);
+    // Canonical schema order places `roleSlug` before `prewarm`.
+    const withPrewarm = harnessPluginRouteSchema.parse({
+      harnessId: "unknown.plugin",
+      roleSlug: "reviewer",
+      prewarm: true,
+    });
+    const encoded = encodeHarnessPluginRoute(withPrewarm);
+    const decodedJson = Buffer.from(
+      encoded.slice(HARNESS_PLUGIN_ROUTE_PREFIX.length),
+      "hex",
+    ).toString("utf8");
+    expect(decodedJson).toBe('{"harnessId":"unknown.plugin","roleSlug":"reviewer","prewarm":true}');
   });
 
   it.each([undefined, null, 1, "gpt-5", "codexhost/pi-native"])(

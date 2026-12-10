@@ -139,9 +139,7 @@ export type ThreadHandoffExecutionResult =
 
 export interface ExecuteThreadHandoffInput {
   params: ThreadHandoffParams;
-  watchSnapshot?: NonNullable<BuildThreadHandoffInput["watchSnapshot"]>;
-  /** Called once the target and its handoff context are durable, before reporting success. */
-  onTargetCreated?: (targetThreadId: string) => Promise<void>;
+  beginWatchRebind?: () => Promise<NonNullable<BuildThreadHandoffInput["watchSnapshot"]>>;
   adapters: ReadonlyMap<ExternalHarnessId, HarnessAdapter>;
   repository: ExternalThreadRepository;
   runtime: ExternalThreadRuntime;
@@ -281,6 +279,19 @@ export async function executeThreadHandoff(
   }
 
   const targetHarnessLabel = input.harnessLabel(targetHarnessId);
+  let watchSnapshot: BuildThreadHandoffInput["watchSnapshot"];
+  const latest = turns.at(-1);
+  if (
+    input.beginWatchRebind &&
+    latest?.status === "completed" &&
+    (params.lastTurnId === undefined || params.lastTurnId === latest.id)
+  ) {
+    try {
+      watchSnapshot = await input.beginWatchRebind();
+    } catch (error) {
+      return { ok: false, error: { code: -32000, message: errorMessage(error) } };
+    }
+  }
   const built = buildThreadHandoffPackage({
     sourceThreadId: params.sourceThreadId,
     sourceHarnessId,
@@ -293,8 +304,8 @@ export async function executeThreadHandoff(
     ...(title ? { title } : {}),
     turns,
     ...(params.lastTurnId ? { lastTurnId: params.lastTurnId } : {}),
+    ...(watchSnapshot ? { watchSnapshot } : {}),
     latestPlan,
-    ...(input.watchSnapshot ? { watchSnapshot: input.watchSnapshot } : {}),
   });
   if (!built.ok) {
     return { ok: false, error: { code: built.code, message: built.message } };
@@ -313,7 +324,6 @@ export async function executeThreadHandoff(
       sourceThreadId: params.sourceThreadId,
       repository,
       requestOfficial: input.requestOfficial,
-      onTargetCreated: input.onTargetCreated,
       ...(input.diagnose ? { diagnose: input.diagnose } : {}),
     });
   }
@@ -341,12 +351,10 @@ export async function executeThreadHandoff(
     runtime,
     environment,
     registerExternalThread: input.registerExternalThread,
-    onTargetCreated: input.onTargetCreated,
   });
 }
 
 async function createOfficialHandoffTarget(input: {
-  onTargetCreated: ExecuteThreadHandoffInput["onTargetCreated"];
   cwd: string;
   title?: string;
   targetModelRef?: HarnessModelRef;
@@ -434,8 +442,6 @@ async function createOfficialHandoffTarget(input: {
     if (input.roleSnapshot) {
       await input.repository.saveOfficialRoleSnapshot(parsedTargetId, input.roleSnapshot);
     }
-    const result = threadHandoffResultSchema.parse({ threadId: parsedTargetId, handoff: metadata });
-    await input.onTargetCreated?.(parsedTargetId);
     if (input.title) {
       await input
         .requestOfficial("thread/name/set", { threadId: newThreadId, name: input.title })
@@ -451,7 +457,7 @@ async function createOfficialHandoffTarget(input: {
     };
     return {
       ok: true,
-      result,
+      result: threadHandoffResultSchema.parse({ threadId: parsedTargetId, handoff: metadata }),
       officialStartedThread,
       officialStartedResult,
     };
@@ -482,14 +488,13 @@ async function createOfficialHandoffTarget(input: {
       ok: false,
       error: {
         code: -32081,
-        message: `Codex handoff failed: ${errorMessage(error)}`,
+        message: `Codex handoff context injection failed: ${errorMessage(error)}`,
       },
     };
   }
 }
 
 async function createExternalHandoffTarget(input: {
-  onTargetCreated: ExecuteThreadHandoffInput["onTargetCreated"];
   adapter: HarnessAdapter;
   targetHarnessId: ExternalHarnessId;
   cwd: string;
@@ -594,13 +599,15 @@ async function createExternalHandoffTarget(input: {
           ? { requestedThinkingOptionId: input.targetThinkingOptionId }
           : {}),
       });
-      const result = threadHandoffResultSchema.parse({
-        threadId: record.hostThreadId,
-        handoff: metadata,
-      });
-      await input.onTargetCreated?.(record.hostThreadId);
-      return { ok: true as const, result, externalStartedThread: thread };
-    } catch (error) {
+      return {
+        ok: true as const,
+        result: threadHandoffResultSchema.parse({
+          threadId: record.hostThreadId,
+          handoff: metadata,
+        }),
+        externalStartedThread: thread,
+      };
+    } catch {
       runtime.remove(record.hostThreadId);
       await session.close().catch(() => undefined);
       await repository.removeThreadHandoff(record.hostThreadId).catch(() => undefined);
@@ -611,10 +618,7 @@ async function createExternalHandoffTarget(input: {
       }
       return {
         ok: false as const,
-        error: {
-          code: -32081,
-          message: `External handoff could not be persisted: ${errorMessage(error)}`,
-        },
+        error: { code: -32081, message: "External handoff could not be persisted" },
       };
     }
   });

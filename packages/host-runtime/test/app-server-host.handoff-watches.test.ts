@@ -1,6 +1,3 @@
-import { mkdir, mkdtemp, rename, rm } from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
 import type { JsonObject } from "@codexhost/protocol-core";
 import {
   GROUPS_CREATE_METHOD,
@@ -64,9 +61,23 @@ it("holds the source through target creation, preserves historical and legacy ha
   const first = await completePiTurn(fixture, sourceThreadId, 2);
   await completePiTurn(fixture, sourceThreadId, 3);
   const child = await watch(sourceThreadId, 4);
+  await expect(call(THREAD_HANDOFF_CAPABILITIES_METHOD, { sourceThreadId })).resolves.toEqual({
+    watchRebindV1: true,
+  });
   const params = { sourceThreadId, targetHarnessId: "pi", rebindGroupMembers: false };
 
   const official = fixture.official;
+  const begin = registry.beginWatchRebind.bind(registry);
+  vi.spyOn(registry, "beginWatchRebind").mockImplementationOnce(async (source) => {
+    const guard = await begin(source);
+    return {
+      ...guard,
+      release: () => {
+        guard.release();
+        throw new Error("release failed");
+      },
+    };
+  });
   const pending = fixture.host.handleClientRequest(THREAD_HANDOFF_METHOD, {
     ...params,
     targetHarnessId: "codex",
@@ -78,7 +89,7 @@ it("holds the source through target creation, preserves historical and legacy ha
     /busy/i,
   );
 
-  for (const flags of [{}, { rebindWatches: false }]) {
+  for (const flags of [{}, { rebindWatches: false }, { rebindWatches: true }]) {
     const raw = await call(THREAD_HANDOFF_METHOD, { ...params, lastTurnId: first, ...flags });
     expect(Object.keys(raw as JsonObject).sort()).toEqual(["handoff", "threadId"]);
     const { handoff } = threadHandoffResultSchema.parse(raw);
@@ -104,51 +115,14 @@ it("holds the source through target creation, preserves historical and legacy ha
   });
 
   const result = threadHandoffResultSchema.parse(
-    await call(THREAD_HANDOFF_METHOD, { ...params, lastTurnId: first, rebindWatches: true }),
+    await call(THREAD_HANDOFF_METHOD, { ...params, rebindWatches: true }),
   );
   expect(result.reboundWatches).toMatchObject([{ threadId: child, status: "rebound" }]);
-  expect(result.handoff.boundaryTurnNumber).toBe(1);
+  expect(result.handoff.boundaryTurnNumber).toBe(2);
   expect(result.handoff.preview).toContain(child);
   expect((await registry.watches()).watches).toMatchObject([
     { threadId: child, notifyThreadId: result.threadId },
   ]);
-});
-
-it("preserves the boundary RPC error when abort persistence fails and permits the next handoff", async () => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "handoff-abort-"));
-  cleanups.push(() => rm(directory, { force: true, recursive: true }));
-  const { fixture, registry, call } = watchFixture({
-    directory,
-    adopt: async () => [],
-    save: async () => {},
-    remove: async () => {},
-  });
-  const sourceThreadId = await startPiThread(fixture);
-  await completePiTurn(fixture, sourceThreadId, 2);
-  const begin = registry.beginWatchRebind.bind(registry);
-  const intents = path.join(directory, "handoff-intents");
-  let failedId: string | undefined;
-  vi.spyOn(registry, "beginWatchRebind").mockImplementationOnce(async (source) => {
-    const transaction = await begin(source);
-    failedId = transaction.handoffId;
-    const file = path.join(intents, failedId + ".json");
-    await rename(file, file + ".offline");
-    await mkdir(file);
-    return transaction;
-  });
-  const params = { sourceThreadId, targetHarnessId: "pi", rebindWatches: true };
-  await expect(
-    fixture.host.handleClientRequest(THREAD_HANDOFF_METHOD, {
-      ...params,
-      lastTurnId: "missing",
-    }),
-  ).resolves.toMatchObject({ error: { code: -32080 } });
-  const file = path.join(intents, failedId + ".json");
-  await rm(file, { recursive: true });
-  await rename(file + ".offline", file);
-  expect((await registry.readWatchRebind(failedId!))?.phase).toBe("preparing");
-  await expect(call(THREAD_HANDOFF_METHOD, params)).resolves.toHaveProperty("threadId");
-  expect((await registry.readWatchRebind(failedId!))?.phase).toBe("aborted");
 });
 
 it("returns group and per-watch persistence failures alongside the new target and successful rebinds", async () => {
@@ -171,8 +145,8 @@ it("returns group and per-watch persistence failures alongside the new target an
   );
   const sourceThreadId = room.members[0]!.threadId;
   await completePiTurn(fixture, sourceThreadId, 1);
-  const goodWatch = await watch(sourceThreadId, 2);
-  failWatch = await watch(sourceThreadId, 4);
+  failWatch = await watch(sourceThreadId, 2);
+  const goodWatch = await watch(sourceThreadId, 4);
 
   vi.spyOn(fixture.mappingStore, "saveGroupRoom").mockRejectedValueOnce(
     new Error("room write failed"),

@@ -14,15 +14,15 @@
 
 ## 活跃 watch 承接
 
-`rebindWatches: true` 承接源 Thread 在交接时持有的活跃订阅。轮次切点只决定历史上下文，订阅快照取自当前 Host。省略此参数或传 `false` 时，现有 watch 继续通知源 Thread，返回值省略 watch 清单。
+`rebindWatches: true` 承接源 Thread 在交接时持有的活跃订阅。仅在交接点位于源 Thread 的最新轮次时迁移。历史切点保留源 Thread 的活跃订阅。省略此参数或传 `false` 时，现有 watch 继续通知源 Thread，返回值省略 watch 清单。
 
 Web 网关收到显式布尔值时，用同一源 Thread 路由调用只读方法 `codexhost/thread/handoff/capabilities`。确认 `watchRebindV1: true` 后可发送新字段。旧 Host 缺少该能力时，显式开启会在创建目标前报错，显式关闭会省略新字段。未提供参数的客户端按原协议直接交接。
 
-Host 在创建目标前独占源 Thread，记录拟承接的订阅 ID，并把带 `handoffId` 的摘要计入上下文字节预算。另一笔同源承接在创建目标前返回冲突。目标上下文就绪后，群席位与 watch 分别执行重绑。已建目标的结果可以同时包含成功项和失败项：
+Host 在当前 Runtime 中为源 Thread 设置内存守卫，拟承接订阅的摘要计入上下文字节预算。另一笔同源承接在创建目标前返回冲突。目标上下文就绪后，群席位与 watch 分别执行重绑。已建目标的结果可以同时包含成功项和失败项：
 
-- `reboundWatches` 含订阅标识、观察对象、原状态，以及本次改写的 `rebound` 或重放确认的 `alreadyRebound`。
+- `reboundWatches` 含订阅标识、观察对象、原状态，以及成功改写的状态 `rebound`。
 - `inFlightWatches` 记录已经向源 Thread 发起投递的普通通知。
-- `watchRebindFailures` 记录条件冲突或写入失败等原因。可用上下文里的 `handoffId` 通过 Registry 的 `readWatchRebind` 核对目标和逐项记录。
+- `watchRebindFailures` 记录条件冲突或写入失败等原因。
 
 订阅范围、信箱承诺和重启时序见[异步 Thread 观察](thread-watch.md#交接承接)。
 

@@ -40,16 +40,13 @@ export interface BuildThreadHandoffInput {
   turns: readonly JsonObject[];
   lastTurnId?: string;
   latestPlan?: TodoPlan | null;
-  watchSnapshot?: {
-    handoffId: string;
-    items: readonly {
-      threadId: string;
-      previousState: string;
-      kind: string;
-      hostId?: string | undefined;
-      outcome?: string | undefined;
-    }[];
-  };
+  watchSnapshot?: readonly {
+    threadId: string;
+    previousState: string;
+    kind: string;
+    hostId?: string | undefined;
+    outcome?: string | undefined;
+  }[];
   createdAtMs?: number;
 }
 
@@ -292,22 +289,12 @@ function formatPlanSection(
   return body ? `${heading}${body}` : "";
 }
 
-function formatWatchSnapshot(snapshot: BuildThreadHandoffInput["watchSnapshot"]): string | null {
-  if (!snapshot) return "";
-  const { handoffId, items } = snapshot;
-  const counts = new Map<string, number>();
-  for (const { previousState } of items) {
-    counts.set(previousState, (counts.get(previousState) ?? 0) + 1);
-  }
-  let section = [
-    "## Watch snapshot (proposed takeover at handoff)",
-    `Handoff ID: ${JSON.stringify(handoffId)}`,
-    `State counts: ${JSON.stringify(Object.fromEntries(counts))}`,
-    `Entries: ${items.length}. Current state: "$CODEXHOST_CLI_PATH" thread watches --format text`,
-  ].join("\n");
+function formatWatchSnapshot(items: BuildThreadHandoffInput["watchSnapshot"]): string {
+  if (!items?.length) return "";
+  let section = `## Watch snapshot (proposed takeover at handoff)
+Entries: ${items.length}`;
   let bytes = utf8ByteLength(section);
   const omission = (remaining: number) => (remaining ? `\n${remaining} omitted` : "");
-  if (bytes + utf8ByteLength(omission(items.length)) > MAX_WATCH_SNAPSHOT_BYTES) return null;
   let shown = 0;
   for (const { threadId, previousState, kind, hostId, outcome } of items) {
     const row = `\n${JSON.stringify({ threadId, previousState, kind, hostId, outcome })}`;
@@ -646,13 +633,6 @@ export function buildThreadHandoffPackage(
 
   const wrapperBytes = utf8ByteLength(OPEN_TAG) + utf8ByteLength(CLOSE_TAG);
   const watchSection = formatWatchSnapshot(input.watchSnapshot);
-  if (watchSection === null) {
-    return {
-      ok: false,
-      code: -32602,
-      message: "Watch handoff ID and state counts exceed the snapshot budget",
-    };
-  }
   const maxHeaderBytes = MAX_HANDOFF_BYTES - wrapperBytes - MIN_TURN_SECTION_BYTES;
   let headerBlock = formatHeader(input, boundaryTurnNumber, totalTurns, watchSection);
   if (watchSection) {

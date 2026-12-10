@@ -9044,25 +9044,20 @@ export class AppServerHost {
     }
     let watches: Awaited<ReturnType<DelegationControlRegistry["beginWatchRebind"]>> | undefined;
     try {
-      if (params.rebindWatches === true) {
-        const registry = this.#options.watchRebindRegistry;
-        if (!registry) {
-          return {
-            ok: false,
-            error: { code: -32000, message: "Watch rebind registry is unavailable" },
-          };
-        }
-        try {
-          watches = await registry.beginWatchRebind(params.sourceThreadId);
-        } catch (error) {
-          return { ok: false, error: { code: -32000, message: errorMessage(error) } };
-        }
+      const registry = this.#options.watchRebindRegistry;
+      if (params.rebindWatches && !registry) {
+        return {
+          ok: false,
+          error: { code: -32000, message: "Watch rebind registry is unavailable" },
+        };
       }
       const execution = await executeThreadHandoff({
-        ...(watches
+        ...(params.rebindWatches && registry
           ? {
-              watchSnapshot: { handoffId: watches.handoffId, items: watches.items },
-              onTargetCreated: watches.targetCreated,
+              beginWatchRebind: async () => {
+                watches = await registry.beginWatchRebind(params.sourceThreadId);
+                return watches.items;
+              },
             }
           : {}),
         params,
@@ -9138,7 +9133,7 @@ export class AppServerHost {
       }
       if (watches) {
         try {
-          result = { ...result, ...(await watches.apply()) };
+          result = { ...result, ...(await watches.apply(result.threadId)) };
         } catch (error) {
           this.#diagnose(error);
           result = {
@@ -9149,8 +9144,13 @@ export class AppServerHost {
       }
       return { ...execution, result };
     } finally {
-      releaseGroupHandoffGuard();
-      await watches?.close().catch((error: unknown) => this.#diagnose(error));
+      for (const release of [watches?.release, releaseGroupHandoffGuard]) {
+        try {
+          await release?.();
+        } catch (error) {
+          this.#diagnose(error);
+        }
+      }
     }
   }
 

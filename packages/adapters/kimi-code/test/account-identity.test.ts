@@ -43,6 +43,57 @@ describe("Kimi Code account usage", () => {
     expect(projectKimiUsages({ usage: { limit: 0, used: 0 } })).toBeNull();
   });
 
+  it("projects monthly and one five-hour allowance from the plural response", () => {
+    const snapshot = projectKimiUsages({
+      limits: [
+        {
+          window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" },
+          detail: { limit: "100", used: "7", remaining: "93", resetTime: "2026-12-08T20:00:10Z" },
+        },
+      ],
+      usages: {
+        limit_5h: { used_ratio: 0.0747, reset_time: "2026-12-08T20:00:09Z" },
+        limit_month_total: { used_ratio: 0.006, reset_time: "2027-01-08T00:00:00Z" },
+        limit_month_code: { used_ratio: 0.9, reset_time: "2027-01-08T00:00:00Z" },
+      },
+    });
+
+    expect(snapshot?.credits).toMatchObject({
+      usedPercent: 0.6,
+      periodType: "monthly",
+      resetsAt: "2027-01-08T00:00:00Z",
+      productUsage: [{ periodType: "five_hour", resetsAt: "2026-12-08T20:00:10Z" }],
+    });
+    expect(snapshot?.credits?.productUsage?.[0]?.usagePercent).toBeCloseTo(7);
+  });
+
+  it.each([
+    {
+      limits: [
+        { window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" }, detail: { limit: 10, used: 0 } },
+      ],
+    },
+    { usages: { limit_5h: { used_ratio: 0 } } },
+  ])("keeps a standalone, unused five-hour allowance", (response) => {
+    expect(projectKimiUsages(response)?.credits).toEqual({
+      periodType: "five_hour",
+      usedPercent: 0,
+    });
+  });
+
+  it("falls back to the code monthly allowance without inventing an invalid window", () => {
+    expect(
+      projectKimiUsages({
+        usages: {
+          limit_month_total: { used_ratio: -1 },
+          limit_month_code: { used_ratio: 1.05 },
+          limit_5h: { used_ratio: "invalid" },
+        },
+      })?.credits,
+    ).toEqual({ periodType: "monthly", usedPercent: 100 });
+    expect(projectKimiUsages({ usages: { limit_5h: { used_ratio: -1 } } })).toBeNull();
+  });
+
   it("refreshes an expired native credential file privately and preserves native metadata", async () => {
     const home = await mkdtemp(join(tmpdir(), "codexhost-kimi-account-"));
     const directory = join(home, "credentials");

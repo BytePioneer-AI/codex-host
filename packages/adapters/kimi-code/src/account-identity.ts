@@ -81,6 +81,25 @@ function usageShare(detail: unknown): { usedPercent: number; resetsAt?: string }
   return { usedPercent: Math.min(100, (used / limit) * 100), ...(resetsAt ? { resetsAt } : {}) };
 }
 
+function ratioShare(detail: unknown): ReturnType<typeof usageShare> {
+  if (!isRecord(detail)) return undefined;
+  const ratio = quantity(detail.used_ratio);
+  if (ratio === undefined || ratio < 0) return undefined;
+  const resetsAt =
+    typeof detail.reset_time === "string" && detail.reset_time ? detail.reset_time : undefined;
+  return { usedPercent: Math.min(100, ratio * 100), ...(resetsAt ? { resetsAt } : {}) };
+}
+
+function fiveHourLimit(limits: unknown): ReturnType<typeof usageShare> {
+  if (!Array.isArray(limits)) return undefined;
+  for (const entry of limits) {
+    if (!isRecord(entry) || !isFiveHourWindow(entry.window)) continue;
+    const share = usageShare(entry.detail);
+    if (share) return share;
+  }
+  return undefined;
+}
+
 function membershipPlan(user: unknown): string | undefined {
   if (!isRecord(user) || !isRecord(user.membership) || typeof user.membership.level !== "string")
     return undefined;
@@ -106,27 +125,29 @@ function accessTokenFresh(credentials: NativeCredentials, now: number): boolean 
 export function projectKimiUsages(payload: unknown): HarnessAccountSnapshot | null {
   if (!isRecord(payload)) return null;
   const weekly = usageShare(payload.usage);
-  if (!weekly) return null;
-  const productUsage = (Array.isArray(payload.limits) ? payload.limits : []).flatMap((entry) => {
-    if (!isRecord(entry)) return [];
-    const share = usageShare(entry.detail);
-    if (!share || !isFiveHourWindow(entry.window)) return [];
-    return [
+  const usages = isRecord(payload.usages) ? payload.usages : undefined;
+  const monthly = ratioShare(usages?.limit_month_total) ?? ratioShare(usages?.limit_month_code);
+  // Preserve the reported window detail when both fields describe the same five-hour allowance.
+  const fiveHour = fiveHourLimit(payload.limits) ?? ratioShare(usages?.limit_5h);
+  const primary = weekly ?? monthly ?? fiveHour;
+  if (!primary) return null;
+
+  const credits: AccountCreditsSnapshot = {
+    ...primary,
+    periodType: weekly ? "weekly" : monthly ? "monthly" : "five_hour",
+  };
+  if ((weekly || monthly) && fiveHour) {
+    const { usedPercent, ...window } = fiveHour;
+    credits.productUsage = [
       {
         product: "Kimi Code · 5-hour window",
-        periodType: "five_hour" as const,
+        periodType: "five_hour",
         scope: { id: "kimi-code", label: "Kimi Code" },
-        usagePercent: share.usedPercent,
-        ...(share.resetsAt ? { resetsAt: share.resetsAt } : {}),
+        usagePercent: usedPercent,
+        ...window,
       },
     ];
-  });
-  const credits: AccountCreditsSnapshot = {
-    usedPercent: weekly.usedPercent,
-    periodType: "weekly",
-    ...(weekly.resetsAt ? { resetsAt: weekly.resetsAt } : {}),
-    ...(productUsage.length ? { productUsage } : {}),
-  };
+  }
   const plan = membershipPlan(payload.user);
   const label = nickname(payload.user);
   const parsed = harnessAccountSnapshotSchema.safeParse({

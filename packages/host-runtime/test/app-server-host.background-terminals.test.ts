@@ -361,7 +361,7 @@ describe("AppServerHost background terminals", () => {
     }
   });
 
-  it("starts a queued follow-up added via thread/queue/add while a detached command keeps the Thread active", async () => {
+  it("queues a follow-up added via thread/queue/add while a detached command is active and starts it once settled", async () => {
     const fixture = createFixture();
     try {
       const threadId = await startPiThread(fixture);
@@ -377,6 +377,20 @@ describe("AppServerHost background terminals", () => {
       });
       const addResponse = await fixture.collector.waitFor((message) => requestId(message, 3));
       expect(addResponse).not.toHaveProperty("error");
+
+      // While the detached command keeps the Thread active, the follow-up stays queued.
+      expect((await fixture.host.clientSnapshot(threadId)).queue).toMatchObject({
+        items: [
+          expect.objectContaining({
+            input: [{ type: "text", text: "follow-up while detached command runs" }],
+          }),
+        ],
+        pausedReason: null,
+      });
+
+      // Settling the last detached command returns the Thread to idle and starts the queued Turn.
+      settle(command);
+      await completedItem(fixture, command.itemId);
 
       const nextTurnStarted = await fixture.collector.waitFor(
         (message) =>

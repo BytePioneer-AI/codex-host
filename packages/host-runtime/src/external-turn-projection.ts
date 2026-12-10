@@ -508,6 +508,10 @@ export class ExternalTurnProjection {
       thread.thread.status.type === "active"
     ) {
       await this.#host.setThreadStatus(thread, { type: "idle" });
+      const lastTurn = thread.turns.at(-1);
+      if (thread.projectedTerminalTurnId === lastTurn?.id && lastTurn?.status === "completed") {
+        void this.#host.startNextQueuedExternalTurn(thread);
+      }
     }
   }
 

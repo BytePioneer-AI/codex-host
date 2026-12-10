@@ -10137,8 +10137,8 @@ export class AppServerHost {
         if (
           thread.projectedTerminalTurnId === lastTurn?.id &&
           lastTurn?.status === "completed" &&
-          !this.#externalThreadBusy(thread) &&
-          !this.#pendingExternalCommandRequests.has(thread.id)
+          isRecord(thread.thread.status) &&
+          thread.thread.status.type === "idle"
         )
           void this.#startNextQueuedExternalTurn(thread);
         return;

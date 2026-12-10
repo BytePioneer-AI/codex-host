@@ -515,7 +515,7 @@ codex plugin marketplace add BytePioneer-AI/codex-host
 codex plugin add codexhost@codexhost
 ```
 
-After install, replace `REPLACE_WITH_CODEXHOST_CLIENT_TOKEN` in `plugins/codexhost/.mcp.json` (or set `CODEXHOST_AUTH`) once you have run `codexhost client add <name>`, and keep Codex Desktop or `codexhost web` running before using MCP or orchestration commands.
+Installing the plugin adds skills only; it does not start or configure an MCP server. To connect a client, follow the [optional MCP setup](plugins/codexhost/skills/codexhost-mcp/SKILL.md). Keep Codex Desktop or `codexhost web` running before using MCP or orchestration commands.
 
 ## Acknowledgements & Contributors
 

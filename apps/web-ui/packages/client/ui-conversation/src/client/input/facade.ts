@@ -61,7 +61,10 @@ import { SubmitMachine } from "./machine.ts";
 import { resolveDraftInput, snapshotDraft } from "../draft.ts";
 import { DraftEditorRuntime } from "./editor/runtime.ts";
 import type { EditorProjection } from "./editor/projection.ts";
-import { composeAnnotatedMessage, type ResponseAnnotation } from "@codexhost/shared-contracts";
+import {
+  composeAnnotatedMessage,
+  type ResponseAnnotation,
+} from "@codexhost/shared-contracts/annotations";
 
 /** Popup face the shell needs (dismissal only; typed structurally to avoid a value import). */
 export interface PopupDismissFace {

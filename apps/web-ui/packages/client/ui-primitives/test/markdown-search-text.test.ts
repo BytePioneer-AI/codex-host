@@ -26,6 +26,16 @@ describe("extractMarkdownSearchText", () => {
     expect(extractMarkdownSearchText("before $x+1$ after", false)).toBe("before x+1 after");
   });
 
+  it("matches rendered formulas for normalized code language names", () => {
+    expect(extractMarkdownSearchText("```math!\n\\frac{a}{b}\n```", false)).not.toContain("frac");
+  });
+
+  it("keeps streaming citation markers visible without changing summary text", () => {
+    const citation = ':codex-file-citation{path="/tmp/a" purpose="needle"}';
+    expect(extractMarkdownSearchText(citation, true)).toBe(citation);
+    expect(extractMarkdownPlainText(citation)).toBe("/tmp/a");
+  });
+
   it.each([false, true])(
     "projects referenced footnotes in display order (streaming: %s)",
     (streaming) => {

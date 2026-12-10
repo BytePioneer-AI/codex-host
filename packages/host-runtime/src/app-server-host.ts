@@ -9396,7 +9396,7 @@ export class AppServerHost {
     historyFresh: boolean,
   ): Promise<void> {
     if (!thread.running && !thread.admittingTurnId && !historyFresh) {
-      const refreshed = await this.#refreshExternalThread(thread);
+      const refreshed = await this.#refreshExternalThread(thread, { preserveUpdatedAt: true });
       if (refreshed) {
         await this.#writer.json(rpcError(request, refreshed.code, refreshed.message));
         return;
@@ -9405,7 +9405,7 @@ export class AppServerHost {
     await this.#writeExternalThreadSearchResult(
       request,
       thread.id,
-      this.#externalHistoryTurns(thread),
+      this.#externalHistoryTurns(thread, true),
     );
   }
 

@@ -8,6 +8,7 @@
 
 import { parseGfm, parseGfmWithMath } from "./parse.ts";
 import { renderTexToReact } from "./katex.tsx";
+import { fileCitationMarker } from "./annotation-directives.ts";
 import { isValidElement, type ReactNode } from "react";
 
 /** Amount of parsed Markdown content returned by the extractor. */
@@ -26,6 +27,7 @@ interface MarkdownNode {
   alt?: string;
   /** Harness file citations carry the path they cite. */
   path?: string;
+  purpose?: string;
   lang?: string;
   children?: MarkdownNode[];
 }
@@ -59,7 +61,9 @@ function inlineText(node: MarkdownNode, search?: SearchProjection): string {
     case "inlineCode":
       return node.value ?? "";
     case "code":
-      return search !== undefined && !search.streaming && node.lang === "math"
+      return search !== undefined &&
+        !search.streaming &&
+        /^[\w-]+/u.exec(node.lang ?? "")?.[0] === "math"
         ? formulaText(`${node.value ?? ""}\n`, true)
         : (node.value ?? "");
     case "math":
@@ -79,7 +83,9 @@ function inlineText(node: MarkdownNode, search?: SearchProjection): string {
     // A file citation contributes the path it cites: the projection keeps the
     // referenced file name even where no opener exists.
     case "codexFileCitation":
-      return node.path ?? "";
+      return search?.streaming
+        ? fileCitationMarker({ path: node.path ?? "", purpose: node.purpose })
+        : (node.path ?? "");
     default:
       return node.children?.map((child) => inlineText(child, search)).join("") ?? "";
   }

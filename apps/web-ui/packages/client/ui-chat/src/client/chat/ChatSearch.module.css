@@ -19,7 +19,7 @@
 }
 
 .panel {
-  width: min(360px, calc(100vw - 64px));
+  width: min(360px, calc(100% - 32px));
   overflow: hidden;
 }
 
@@ -81,6 +81,17 @@
   cursor: default;
 }
 
+@media (pointer: coarse) {
+  .query input {
+    font-size: 16px;
+  }
+
+  .slot button {
+    width: 44px;
+    height: 44px;
+  }
+}
+
 .results {
   gap: 4px;
   padding-block: 4px;
@@ -95,11 +106,11 @@
 }
 
 :global(::highlight(codexhost-chat-search)) {
-  background-color: #ffe082;
-  color: #242015;
+  background-color: var(--dsw-specific-search-match-bg);
+  color: var(--dsw-specific-search-match-fg);
 }
 
 :global(::highlight(codexhost-chat-search-active)) {
-  background-color: #ff9e45;
-  color: #24180e;
+  background-color: var(--dsw-specific-search-active-bg);
+  color: var(--dsw-specific-search-active-fg);
 }

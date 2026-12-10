@@ -24,7 +24,7 @@ import type * as Md from "mdast";
 import type {} from "mdast-util-math";
 import { normalizeUri } from "micromark-util-sanitize-uri";
 import type { CodeToolbarLabels } from "../CodeToolbar.tsx";
-import type { CodexFileCitationNode } from "./annotation-directives.ts";
+import { fileCitationMarker } from "./annotation-directives.ts";
 import { CodeBlock } from "./CodeBlock.tsx";
 import { MermaidBlock, type MermaidLabels } from "./MermaidBlock.tsx";
 import { parseFileLink } from "./file-link.ts";
@@ -907,16 +907,6 @@ function MarkdownFileLink({
       }
     />
   );
-}
-
-/** Rebuild the raw marker of an unresolvable file citation, preserving the data. */
-function fileCitationMarker(node: CodexFileCitationNode): string {
-  const path = node.path.replaceAll('"', '\\"');
-  const attributes =
-    node.purpose === undefined
-      ? `path="${path}"`
-      : `path="${path}" purpose="${node.purpose.replaceAll('"', '\\"')}"`;
-  return `:codex-file-citation{${attributes}}`;
 }
 
 /**

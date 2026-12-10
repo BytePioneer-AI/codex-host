@@ -34,6 +34,16 @@ export interface CodexFileCitationNode {
   position?: Text["position"];
 }
 
+/** Rebuild the marker used when a citation has no file opener. */
+export function fileCitationMarker(node: Pick<CodexFileCitationNode, "path" | "purpose">): string {
+  const path = node.path.replaceAll('"', '\\"');
+  const attributes =
+    node.purpose === undefined
+      ? `path="${path}"`
+      : `path="${path}" purpose="${node.purpose.replaceAll('"', '\\"')}"`;
+  return `:codex-file-citation{${attributes}}`;
+}
+
 declare module "mdast" {
   interface PhrasingContentMap {
     codexAnnotation: CodexAnnotationNode;

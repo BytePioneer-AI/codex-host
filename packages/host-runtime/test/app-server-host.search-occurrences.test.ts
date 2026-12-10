@@ -23,6 +23,15 @@ describe("AppServerHost external Thread occurrence search", () => {
         throw new Error("Fake Pi Session was not opened");
       }
       await fixture.collector.waitFor((message) => turnEvent(message, "turn/started", turnId));
+      writeRequest(fixture.desktopInput, {
+        id: 5,
+        method: "thread/searchOccurrences",
+        params: { threadId, searchTerm: "synthetic" },
+      });
+      const runningSearch = await fixture.collector.waitFor((message) => requestId(message, 5));
+      expect(runningSearch).toMatchObject({
+        result: { data: [{ snippet: "synthetic", turnId }], nextCursor: null },
+      });
       session.appendText("needle needle");
       session.succeedTurn();
       await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));

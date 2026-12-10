@@ -2,7 +2,11 @@ import {
   extractMarkdownSearchText,
   projectUserPlainText,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { parseAnnotatedMessage } from "@codexhost/shared-contracts";
+import {
+  parseAnnotatedMessage,
+  parseGroupContextMessage,
+  splitAnnotatedMessage,
+} from "@codexhost/shared-contracts";
 import type { ChatNode } from "../contract/chat-nodes.ts";
 import type { ChatSnapshot } from "../contract/snapshot.ts";
 
@@ -37,7 +41,27 @@ function messageText(node: ChatNode): string {
   let text = "";
   if (node.kind === "user" || node.kind === "steering") {
     text = node.data.content
-      .flatMap((part) => (part.type === "text" ? [parseAnnotatedMessage(part.text).body] : []))
+      .flatMap((part) => {
+        if (part.type !== "text") {
+          return [];
+        }
+        const group = parseGroupContextMessage(part.text);
+        if (group) {
+          return [
+            group.messages
+              .map((entry) => {
+                const split = splitAnnotatedMessage(entry.content);
+                if (split.annotations.length > 0) {
+                  return split.body.trim();
+                }
+                const parsed = parseAnnotatedMessage(entry.content);
+                return parsed.annotations.length > 0 ? parsed.body : entry.content;
+              })
+              .join(" "),
+          ];
+        }
+        return [parseAnnotatedMessage(part.text).body];
+      })
       .join("");
     text = projectUserPlainText(text, node.data.referenceLabels, node.data.skillNames);
   } else if (node.kind === "assistant-step") {
@@ -174,7 +198,9 @@ export function searchMessageRanges(row: HTMLElement, query: string): readonly R
 /** Route global find keys to the conversation containing focus, or the visible main chat. */
 export function searchShortcutOwner(target: EventTarget | null): Element | null {
   const element = target instanceof Element ? target : document.activeElement;
-  if (element?.closest('[role="dialog"], dialog, .xterm, [inert]')) {
+  if (
+    element?.closest('[role="dialog"], dialog, [role="menu"], [role="listbox"], .xterm, [inert]')
+  ) {
     return null;
   }
   const focused =
@@ -182,6 +208,9 @@ export function searchShortcutOwner(target: EventTarget | null): Element | null 
     element?.closest("[data-conversation-content]")?.querySelector("[data-chat-search-owner]");
   if (focused !== null && focused !== undefined) {
     return focused.getClientRects().length > 0 ? focused : null;
+  }
+  if (element?.closest("[data-sidebar-right-panel]")) {
+    return null;
   }
   return (
     Array.from(document.querySelectorAll("[data-chat-search-owner]")).find(
@@ -193,6 +222,11 @@ export function searchShortcutOwner(target: EventTarget | null): Element | null 
 /** Reveal existing disclosures before computing occurrence ordinals from their full text. */
 export function revealSearchRow(row: HTMLElement): boolean {
   let revealing = false;
+  const group = row.querySelector<HTMLElement>('[data-group-context-closed="true"]');
+  if (group) {
+    group.dispatchEvent(new Event("codexhost:search-reveal"));
+    revealing = true;
+  }
   for (let parent: HTMLElement | null = row; parent !== null; parent = parent.parentElement) {
     if (parent.hasAttribute("hidden")) {
       parent.dispatchEvent(new Event("beforematch"));
@@ -201,7 +235,7 @@ export function revealSearchRow(row: HTMLElement): boolean {
   }
   for (const content of row.querySelectorAll<HTMLElement>("[data-chat-search-text]")) {
     if (content.closest('[data-user-bubble-collapsed="true"]')) {
-      content.dispatchEvent(new Event("codexhost:search-reveal"));
+      content.dispatchEvent(new Event("codexhost:search-reveal", { bubbles: true }));
       revealing = true;
     }
     for (const details of content.querySelectorAll("details:not([open])")) {

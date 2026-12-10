@@ -1,5 +1,5 @@
 /** Display-only projection of a `<codexhost_group>` wake message inside a member's own Thread. */
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   parseAnnotatedMessage,
   splitAnnotatedMessage,
@@ -95,7 +95,11 @@ function renderEntryContent(
       {(senderPrefix !== undefined || hasBody) && (
         <div>
           {senderPrefix}
-          {hasBody && <span className={textClassName}>{renderGroupMentions(body)}</span>}
+          {hasBody && (
+            <span className={textClassName} data-chat-search-text>
+              {renderGroupMentions(body)}
+            </span>
+          )}
         </div>
       )}
     </>
@@ -110,12 +114,24 @@ export function GroupContextMessage({
   readonly t: ChatViewSlotProps["t"];
 }): ReactNode {
   const [contextOpen, setContextOpen] = useState(false);
+  const cardRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const card = cardRef.current;
+    const reveal = () => setContextOpen(true);
+    card?.addEventListener("codexhost:search-reveal", reveal);
+    return () => card?.removeEventListener("codexhost:search-reveal", reveal);
+  }, []);
   const labels = useMemo(() => annotationLabels(t), [t]);
   const lastEntry = context.messages.at(-1);
   const earlierEntries = context.messages.slice(0, -1);
 
   return (
-    <div className={css.card} data-group-context-message>
+    <div
+      ref={cardRef}
+      className={css.card}
+      data-group-context-message
+      data-group-context-closed={(earlierEntries.length > 0 && !contextOpen) || undefined}
+    >
       <div className={css.header}>
         <span className={css.badge}>
           <GroupIcon />

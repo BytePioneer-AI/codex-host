@@ -3,6 +3,8 @@ import { SessionSeq } from "@deepseek-ai/dsh-session/types";
 import {
   IconChevronDownOutlineRegular,
   IconChevronUpOutlineRegular,
+  IconCloseOutlineRegular,
+  IconRefreshOutlineRegular,
   IconSearchOutlineMedium,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ChatViewSlotProps } from "../contract/slots.ts";
@@ -111,11 +113,24 @@ export function ChatSearch({
       ) {
         return;
       }
-      if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "f") {
+      if (
+        event.metaKey !== event.ctrlKey &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === "f"
+      ) {
         event.preventDefault();
-        event.stopImmediatePropagation();
+        event.stopPropagation();
         controls.current.show();
-      } else if (open && event.key === "Escape") {
+      } else if (
+        open &&
+        event.key === "Escape" &&
+        !Array.from(
+          document.querySelectorAll(
+            '[role="menu"], [role="listbox"], [role="dialog"], dialog[open]',
+          ),
+        ).some((element) => element.getClientRects().length > 0)
+      ) {
         event.preventDefault();
         event.stopImmediatePropagation();
         controls.current.close();
@@ -164,7 +179,7 @@ export function ChatSearch({
       const row = Array.from(rows ?? []).find(
         (item) =>
           item.dataset.chatNodeKey === active.nodeKey &&
-          item.querySelector("[data-chat-search-text]"),
+          item.querySelector("[data-chat-search-text], [data-group-context-message]"),
       );
       if (row !== undefined) {
         const revealing = revealSearchRow(row);
@@ -261,7 +276,7 @@ export function ChatSearch({
               }}
             />
             <button type="button" onClick={close} aria-label={t("chat.search.close")}>
-              ×
+              <IconCloseOutlineRegular />
             </button>
           </div>
           <div className={css.results}>
@@ -290,13 +305,13 @@ export function ChatSearch({
                     ? t("chat.search.partial", { count: matches.length })
                     : t("chat.search.count", { current: index + 1, total: matches.length })}
             </span>
-            {hasMore && !busy && (
+            {term !== "" && hasMore && !busy && (
               <button
                 type="button"
                 onClick={() => setRetry((value) => value + 1)}
                 aria-label={t("chat.retryOlder")}
               >
-                ↻
+                <IconRefreshOutlineRegular />
               </button>
             )}
           </div>

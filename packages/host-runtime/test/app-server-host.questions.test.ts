@@ -591,4 +591,29 @@ describe("shared multi-select Questions", () => {
     const nextTurnId = await startPiTurn(question.fixture, question.threadId);
     expect(typeof nextTurnId).toBe("string");
   });
+
+  it("returns accepted to in-process clients and cancels expired questions even when Desktop stdout has ended", async () => {
+    const answered = await setup();
+    const snapshot = await answered.fixture.host.clientSnapshot(answered.threadId);
+    const pending = snapshot.interactions[0];
+    if (!pending) throw new Error("Expected pending shared question in client snapshot");
+    answered.fixture.desktopOutput.end();
+    const reply = await answered.fixture.host.respondClient({
+      epoch: answered.fixture.host.clientEvents.epoch,
+      requestId: pending.requestId,
+      threadId: answered.threadId,
+      result: { answers: { platform: { answers: ["macOS"] } } },
+    });
+    expect(reply).toEqual({ resolved: true });
+    expect(answered.session.interactionResponses).toHaveLength(1);
+    expect(answered.session.interactionResponses[0]?.response).toMatchObject({
+      answers: { platform: ["mac"] },
+      cancelled: false,
+    });
+
+    const expired = await setup({ expiresInMs: 250 });
+    expired.fixture.desktopOutput.end();
+    await vi.waitFor(() => expect(expired.session.interactionResponses).toHaveLength(1));
+    expect(expired.session.interactionResponses[0]?.response).toMatchObject({ cancelled: true });
+  });
 });

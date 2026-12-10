@@ -510,9 +510,10 @@ describe("renderer-question-alerts", () => {
     });
     env.sidebar.append(row);
 
-    let mode: "fail" | "pending" | "empty" = "fail";
+    let mode: "fail" | "invalid" | "pending" | "empty" = "fail";
     const sendRequest = vi.fn(async () => {
       if (mode === "fail") throw new Error("App server starting");
+      if (mode === "invalid") return { threads: null };
       if (mode === "pending") {
         return {
           threads: [
@@ -537,15 +538,15 @@ describe("renderer-question-alerts", () => {
     expect(sendRequest).toHaveBeenCalledTimes(1);
     expect(row.querySelector(`[${SIDEBAR_QUESTION_INDICATOR_ATTRIBUTE}]`)).toBeNull();
 
-    // First bounded retry fires automatically after 1s; still failing stays unhydrated.
+    // First bounded retry fires automatically after 1s; malformed snapshot also enters bounded retry.
+    mode = "invalid";
     await vi.advanceTimersByTimeAsync(1_000);
     expect(sendRequest).toHaveBeenCalledTimes(2);
     expect(row.querySelector(`[${SIDEBAR_QUESTION_INDICATOR_ATTRIBUTE}]`)).toBeNull();
 
-    // Transient failure recovers on refresh() once Host is ready.
+    // Second bounded retry fires automatically after 3s once Host returns a valid snapshot.
     mode = "pending";
-    control.refresh();
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(3_000);
     expect(sendRequest).toHaveBeenCalledTimes(3);
     expect(row.querySelector(`[${SIDEBAR_QUESTION_INDICATOR_ATTRIBUTE}]`)).not.toBeNull();
 

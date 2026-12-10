@@ -215,18 +215,23 @@ describe("shared Thread owner lifetime", () => {
         },
       ],
     };
-    let replyUnsupported = false;
+    let replyMode: "ok" | "unsupported" | "transientError" | "invalid" = "ok";
     const serve = async () => {
       for await (const frame of readLfFrames(owner.input)) {
         const request = jsonRpcRequestSchema.parse(parseJsonFrame(frame));
         if (request.method === THREAD_QUESTIONS_PENDING_METHOD) {
-          owner.output.write(
-            encodeJsonFrame(
-              replyUnsupported
-                ? { id: request.id, error: { code: -32601, message: "Method not found" } }
-                : { id: request.id, result: peerSnapshot },
-            ),
-          );
+          const response =
+            replyMode === "unsupported"
+              ? { id: request.id, error: { code: -32601, message: "Method not found" } }
+              : replyMode === "transientError"
+                ? {
+                    id: request.id,
+                    error: { code: -32000, message: "Peer temporarily unavailable" },
+                  }
+                : replyMode === "invalid"
+                  ? { id: request.id, result: { threads: null } }
+                  : { id: request.id, result: peerSnapshot };
+          owner.output.write(encodeJsonFrame(response));
         }
       }
     };
@@ -257,8 +262,16 @@ describe("shared Thread owner lifetime", () => {
       expect(await direct.pendingSharedQuestions()).toEqual(peerSnapshot.threads);
 
       // Older peers returning -32601 degrade cleanly to empty list.
-      replyUnsupported = true;
+      replyMode = "unsupported";
       expect(await direct.pendingSharedQuestions()).toEqual([]);
+
+      // Transient peer errors and invalid snapshots propagate so Renderer hydration retries.
+      replyMode = "transientError";
+      await expect(direct.pendingSharedQuestions()).rejects.toThrow("Peer temporarily unavailable");
+      replyMode = "invalid";
+      await expect(direct.pendingSharedQuestions()).rejects.toThrow(
+        "Invalid shared pending Questions snapshot",
+      );
 
       const notification = {
         method: THREAD_QUESTIONS_UPDATED_METHOD,

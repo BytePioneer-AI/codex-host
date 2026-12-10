@@ -413,25 +413,21 @@ export class SharedThreadBridge {
   }
 
   async pendingSharedQuestions(): Promise<readonly ThreadQuestionsUpdatedParams[]> {
-    let peer: SharedThreadPeer | null;
-    try {
-      peer = await this.#connect();
-    } catch (error) {
-      this.options.diagnose(error);
-      return [];
-    }
+    const peer = await this.#connect();
     if (!peer) return [];
-    try {
-      const reply = await peer.request(THREAD_QUESTIONS_PENDING_METHOD, {});
-      if (reply.error !== undefined) return [];
-      const parsed = threadQuestionsPendingResultSchema.safeParse(reply.result);
-      if (!parsed.success) return [];
-      for (const entry of parsed.data.threads) this.#known.add(entry.threadId);
-      return parsed.data.threads;
-    } catch (error) {
-      this.options.diagnose(error);
-      return [];
+    const reply = await peer.request(THREAD_QUESTIONS_PENDING_METHOD, {});
+    if (reply.error !== undefined) {
+      if (object(reply.error) && reply.error.code === -32601) return [];
+      const message =
+        object(reply.error) && typeof reply.error.message === "string"
+          ? reply.error.message
+          : "Shared pending Questions request failed";
+      throw new Error(message);
     }
+    const parsed = threadQuestionsPendingResultSchema.safeParse(reply.result);
+    if (!parsed.success) throw new Error("Invalid shared pending Questions snapshot");
+    for (const entry of parsed.data.threads) this.#known.add(entry.threadId);
+    return parsed.data.threads;
   }
 
   handlesControl(method: string): boolean {

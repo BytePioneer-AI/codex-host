@@ -322,10 +322,11 @@ export function installRendererQuestionAlerts(
 ): RendererQuestionAlertsControl {
   const { ownerWindow, readRouting, readActiveThread, onThreadQuestionsUpdated } = options;
   const resolveRowThreadId = options.resolveRowThreadId ?? threadIdFromSidebarRowElement;
-  const doc = ownerWindow.document;
+  const doc = ownerWindow.document ?? globalThis.document;
 
   let disposed = false;
   let syncFrame: number | null = null;
+  let observer: MutationObserver | null = null;
   let notificationsPromise: Promise<NativeDesktopNotificationService | null> | undefined;
   let resolvedNotifications: NativeDesktopNotificationService | null = null;
 
@@ -378,6 +379,7 @@ export function installRendererQuestionAlerts(
   };
 
   const isActiveFocusedThread = (hostId: string, threadId: string): boolean => {
+    if (!doc) return false;
     if (doc.visibilityState === "hidden") return false;
     if (typeof doc.hasFocus === "function" && !doc.hasFocus()) return false;
     const active = readActiveThread?.();
@@ -385,6 +387,7 @@ export function installRendererQuestionAlerts(
   };
 
   const readSidebarTitle = (hostId: string, threadId: string): string | undefined => {
+    if (!doc) return undefined;
     for (const row of doc.querySelectorAll<HTMLElement>(SIDEBAR_THREAD_ROW_SELECTOR)) {
       if (row.getAttribute(SIDEBAR_THREAD_HOST_ID_ATTRIBUTE) !== hostId) continue;
       if (resolveRowThreadId(row) !== threadId) continue;
@@ -493,12 +496,45 @@ export function installRendererQuestionAlerts(
       .catch(() => undefined);
   };
 
+  const isOwnIndicatorNode = (node: Node): boolean =>
+    node instanceof Element && node.hasAttribute(SIDEBAR_QUESTION_INDICATOR_ATTRIBUTE);
+
+  const syncObserverState = (): void => {
+    const needed = !disposed && (pendingByThreadKey.size > 0 || decoratedRows.size > 0);
+    if (needed && !observer && doc?.documentElement && typeof MutationObserver === "function") {
+      observer = new MutationObserver((mutations) => {
+        if (disposed || (pendingByThreadKey.size === 0 && decoratedRows.size === 0)) return;
+        for (const mutation of mutations) {
+          if (
+            mutation.type === "childList" &&
+            (mutation.addedNodes.length > 0 || mutation.removedNodes.length > 0) &&
+            [...mutation.addedNodes, ...mutation.removedNodes].every(isOwnIndicatorNode)
+          ) {
+            continue;
+          }
+          const target =
+            mutation.target instanceof Element ? mutation.target : mutation.target.parentElement;
+          if (target?.closest(TRANSCRIPT_MUTATION_CONTAINERS)) continue;
+          scheduleSidebarSync();
+          return;
+        }
+      });
+      observer.observe(doc.documentElement, { childList: true, subtree: true });
+    } else if (!needed && observer) {
+      observer.disconnect();
+      observer = null;
+    }
+  };
+
   const syncSidebarIndicators = (): void => {
     if (disposed) return;
     for (const row of [...decoratedRows]) {
       if (!row.isConnected) decoratedRows.delete(row);
     }
-    if (pendingByThreadKey.size === 0 && decoratedRows.size === 0) return;
+    if (!doc || (pendingByThreadKey.size === 0 && decoratedRows.size === 0)) {
+      syncObserverState();
+      return;
+    }
 
     const copy = questionAlertCopy(doc);
     const matchedRows = new Set<HTMLElement>();
@@ -521,6 +557,7 @@ export function installRendererQuestionAlerts(
         decoratedRows.delete(row);
       }
     }
+    syncObserverState();
   };
 
   const scheduleSidebarSync = (): void => {
@@ -652,6 +689,19 @@ export function installRendererQuestionAlerts(
     applyThreadQuestions(hostId, parsed.data, { notify: true, live: true });
   };
 
+  const scheduleHydrationRetry = (hostId: string, state: HostSubscriptionState): void => {
+    state.hydrated = false;
+    const delayMs = HYDRATION_RETRY_DELAYS_MS[state.retryAttempt];
+    if (delayMs !== undefined) {
+      state.retryAttempt += 1;
+      state.retryTimer = ownerWindow.setTimeout(() => {
+        state.retryTimer = null;
+        if (disposed || hostStates.get(hostId) !== state) return;
+        hydrateHost(hostId, state);
+      }, delayMs);
+    }
+  };
+
   const hydrateHost = (hostId: string, state: HostSubscriptionState): void => {
     if (disposed) return;
     const manager = state.route.manager;
@@ -680,7 +730,10 @@ export function installRendererQuestionAlerts(
           if (!current || current !== state || current.hydrationGeneration !== generation) return;
           current.hydrating = false;
           const parsed = threadQuestionsPendingResultSchema.safeParse(raw);
-          if (!parsed.success) return;
+          if (!parsed.success) {
+            scheduleHydrationRetry(hostId, current);
+            return;
+          }
           current.hydrated = true;
           current.retryAttempt = 0;
           const liveUpdated = current.liveUpdatedThreads;
@@ -716,16 +769,7 @@ export function installRendererQuestionAlerts(
             current.hydrated = true;
             return;
           }
-          current.hydrated = false;
-          const delayMs = HYDRATION_RETRY_DELAYS_MS[current.retryAttempt];
-          if (delayMs !== undefined) {
-            current.retryAttempt += 1;
-            current.retryTimer = ownerWindow.setTimeout(() => {
-              current.retryTimer = null;
-              if (disposed || hostStates.get(hostId) !== current) return;
-              hydrateHost(hostId, current);
-            }, delayMs);
-          }
+          scheduleHydrationRetry(hostId, current);
         },
       );
   };
@@ -874,30 +918,6 @@ export function installRendererQuestionAlerts(
     syncHosts({ retryUnhydrated: true });
   };
 
-  const isOwnIndicatorNode = (node: Node): boolean =>
-    node instanceof Element && node.hasAttribute(SIDEBAR_QUESTION_INDICATOR_ATTRIBUTE);
-
-  const observer = new MutationObserver((mutations) => {
-    if (disposed || (pendingByThreadKey.size === 0 && decoratedRows.size === 0)) return;
-    for (const mutation of mutations) {
-      if (
-        mutation.type === "childList" &&
-        (mutation.addedNodes.length > 0 || mutation.removedNodes.length > 0) &&
-        [...mutation.addedNodes, ...mutation.removedNodes].every(isOwnIndicatorNode)
-      ) {
-        continue;
-      }
-      const target =
-        mutation.target instanceof Element ? mutation.target : mutation.target.parentElement;
-      if (target?.closest(TRANSCRIPT_MUTATION_CONTAINERS)) continue;
-      scheduleSidebarSync();
-      return;
-    }
-  });
-
-  if (doc.documentElement) {
-    observer.observe(doc.documentElement, { childList: true, subtree: true });
-  }
   ownerWindow.addEventListener("message", onWindowMessage);
   ownerWindow.addEventListener("codexhost:draft-prewarm-policy-changed", onRouteChanged);
   syncHosts();
@@ -915,7 +935,8 @@ export function installRendererQuestionAlerts(
         ownerWindow.cancelAnimationFrame(syncFrame);
         syncFrame = null;
       }
-      observer.disconnect();
+      observer?.disconnect();
+      observer = null;
       ownerWindow.removeEventListener("message", onWindowMessage);
       ownerWindow.removeEventListener("codexhost:draft-prewarm-policy-changed", onRouteChanged);
       for (const state of hostStates.values()) {

@@ -11584,26 +11584,33 @@ export class AppServerHost {
   async #notifySharedQuestionsChanged(thread: ExternalThread, syncStatus = true): Promise<void> {
     this.clientEvents.changed(thread.id, THREAD_QUESTIONS_UPDATED_METHOD);
     const payload = this.#sharedQuestionsUpdatedPayload(thread);
-    await this.#writer.json({
-      method: THREAD_QUESTIONS_UPDATED_METHOD,
-      params: jsonValueSchema.parse(payload),
-    });
-    if (!syncStatus || (!thread.running && !this.#hasRunningSubagents(thread.id))) return;
-    const nextFlags: ExternalThreadActiveFlag[] =
-      payload.questions.length > 0 ? ["waitingOnUserInput"] : [];
-    const currentStatus = thread.thread.status;
-    const currentFlags =
-      isRecord(currentStatus) &&
-      currentStatus.type === "active" &&
-      Array.isArray(currentStatus.activeFlags)
-        ? currentStatus.activeFlags
-        : null;
-    if (
-      !currentFlags ||
-      currentFlags.length !== nextFlags.length ||
-      currentFlags.some((flag, index) => flag !== nextFlags[index])
-    ) {
-      await this.#setThreadStatus(thread, { type: "active", activeFlags: nextFlags });
+    try {
+      await this.#writer.json({
+        method: THREAD_QUESTIONS_UPDATED_METHOD,
+        params: jsonValueSchema.parse(payload),
+      });
+      if (!syncStatus || (!thread.running && !this.#hasRunningSubagents(thread.id))) return;
+      // Recompute flags after awaiting writer backpressure so an expired/retired question
+      // cannot re-apply a stale waitingOnUserInput flag.
+      const nextFlags = this.#activeFlagsForThread(thread);
+      const currentStatus = thread.thread.status;
+      const currentFlags =
+        isRecord(currentStatus) &&
+        currentStatus.type === "active" &&
+        Array.isArray(currentStatus.activeFlags)
+          ? currentStatus.activeFlags
+          : null;
+      if (
+        !currentFlags ||
+        currentFlags.length !== nextFlags.length ||
+        currentFlags.some((flag, index) => flag !== nextFlags[index])
+      ) {
+        await this.#setThreadStatus(thread, { type: "active", activeFlags: nextFlags });
+      }
+    } catch (error) {
+      // Desktop alert/status delivery is best-effort and must not fail accepted answers
+      // or block expiry cancellation when the Desktop stdout stream has closed.
+      this.#diagnose(error);
     }
   }
 
@@ -11623,11 +11630,19 @@ export class AppServerHost {
       }
     }
     if (this.#options.sharedThreads) {
-      for (const peerEntry of await this.#options.sharedThreads.pendingSharedQuestions()) {
-        if (peerEntry.questions.length > 0 && !seenThreadIds.has(peerEntry.threadId)) {
-          threads.push(peerEntry);
-          seenThreadIds.add(peerEntry.threadId);
+      try {
+        for (const peerEntry of await this.#options.sharedThreads.pendingSharedQuestions()) {
+          if (peerEntry.questions.length > 0 && !seenThreadIds.has(peerEntry.threadId)) {
+            threads.push(peerEntry);
+            seenThreadIds.add(peerEntry.threadId);
+          }
         }
+      } catch (error) {
+        this.#diagnose(error);
+        await this.#writer.json(
+          rpcError(request, -32081, "Shared pending Questions snapshot is unavailable"),
+        );
+        return;
       }
     }
     await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse({ threads }) }));

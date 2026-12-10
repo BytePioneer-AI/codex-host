@@ -206,6 +206,7 @@ export async function prepareReleaseVersion({ version, root = repositoryRoot }) 
       return { name, filePath, source, next };
     }),
   );
+
   const manifest = parseJson(packageSource, "package.json");
   const lockfile = parseJson(lockSource, "package-lock.json");
 

@@ -781,9 +781,9 @@ export class ExternalThreadRepository {
           searchStart = anchorIndex + 1;
         }
         for (let index = searchStart; index < snapshot.turns.length; index += 1) {
-          if (resolvedHostTurnIds[index] !== undefined) break;
-          // Autonomous Turns carry empty input and must not claim a user Turn's pending identity.
+          // Autonomous Turns carry empty input and must not claim or block a user Turn's pending identity.
           if (snapshot.turns[index]?.input.length === 0) continue;
+          if (resolvedHostTurnIds[index] !== undefined) break;
           resolvedHostTurnIds[index] = pending.hostTurnId;
           mappedHostTurns.add(pending.hostTurnId);
           if (pending.timing) pendingTimings.set(pending.hostTurnId, pending.timing);

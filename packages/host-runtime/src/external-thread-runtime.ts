@@ -1469,17 +1469,21 @@ export class ExternalThreadRuntime {
     if (thread.pendingIdentityTurns.length === 0) return turns;
     const mappedIds = new Set<string>(record.turnMappings.map(({ hostTurnId }) => hostTurnId));
     const remaining: PendingIdentityTurn[] = [];
-    let tailAnchor: HostTurnId | undefined = record.turnMappings.at(-1)?.hostTurnId;
+    const insertedAfter = new Map<string | undefined, string>();
     let overlaid = turns;
     for (const pending of thread.pendingIdentityTurns) {
       if (mappedIds.has(pending.hostTurnId)) continue;
-      if (pending.afterHostTurnId === tailAnchor && pending.turn) {
-        remaining.push(pending);
-        if (!overlaid.some(({ id }) => id === pending.hostTurnId)) {
-          overlaid = overlaid === turns ? [...turns, pending.turn] : [...overlaid, pending.turn];
-        }
-        tailAnchor = pending.hostTurnId;
+      remaining.push(pending);
+      if (!pending.turn || overlaid.some(({ id }) => id === pending.hostTurnId)) continue;
+      if (overlaid === turns) overlaid = [...turns];
+      const anchor = insertedAfter.get(pending.afterHostTurnId) ?? pending.afterHostTurnId;
+      const boundary = anchor === undefined ? -1 : overlaid.findIndex(({ id }) => id === anchor);
+      if (anchor === undefined || boundary >= 0) {
+        overlaid.splice(boundary + 1, 0, pending.turn);
+      } else {
+        overlaid.push(pending.turn);
       }
+      insertedAfter.set(pending.afterHostTurnId, pending.hostTurnId);
     }
     thread.pendingIdentityTurns = remaining;
     return overlaid;

@@ -162,9 +162,11 @@ export function textDelegationOutput(
     return accountLines(body as { accounts: HarnessAccountInspectResult[] }).join("\n");
   const compact = compactDelegationOutput(command, body, view);
   if (command === "thread watches") {
-    const { watches } = compact as { watches: unknown[] };
+    const { watches, watchSets = [] } = compact as { watches: unknown[]; watchSets?: unknown[] };
     // Watch metadata is kept on one physical line; Thread bodies use snapshotText verbatim.
-    return watches.map((watch) => fields(watch).map(singleLine).join("   ")).join("\n");
+    return [...watches, ...watchSets]
+      .map((watch) => fields(watch).map(singleLine).join("   "))
+      .join("\n");
   }
   return fields(compact).join("\n");
 }

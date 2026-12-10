@@ -53,6 +53,11 @@ function pick(args: Arguments, names: readonly string[]): Arguments {
 }
 
 /** Each tool is one delegation route; parameters and results match the CLI's JSON. */
+const setLookup: Tool["inputSchema"] = {
+  type: "object",
+  properties: { watchSetId: string("Watch set identifier") },
+  required: ["watchSetId"],
+};
 const TOOLS: Tool[] = [
   {
     name: "host_list",
@@ -415,11 +420,7 @@ const TOOLS: Tool[] = [
   {
     name: "thread_unwatch_all",
     description: "Revoke an owned watch set. An in-flight summary may still arrive.",
-    inputSchema: {
-      type: "object",
-      properties: { watchSetId: string("Watch set identifier") },
-      required: ["watchSetId"],
-    },
+    inputSchema: setLookup,
     call: (args) => ({
       route: "/v1/thread/unwatch-all",
       body: { watchSetId: text(args, "watchSetId", true) },
@@ -428,11 +429,7 @@ const TOOLS: Tool[] = [
   {
     name: "thread_watch_set",
     description: "Read this client's current or recently settled watch set snapshot.",
-    inputSchema: {
-      type: "object",
-      properties: { watchSetId: string("Watch set identifier") },
-      required: ["watchSetId"],
-    },
+    inputSchema: setLookup,
     call: (args) => ({
       route: "/v1/thread/watch-set",
       body: { watchSetId: text(args, "watchSetId", true) },

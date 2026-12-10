@@ -1,3 +1,4 @@
+import { cliCredentialsPath } from "../src/cli-credentials.js";
 import { boundDelegationToken } from "../src/bearer-token.js";
 import { ExternalClientRegistry } from "../src/external-clients.js";
 import { startExternalClientServer } from "../src/external-client-server.js";
@@ -6,11 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  PEER_WATCH_NUDGE_METHOD,
-  parseThreadWatchNotice,
-  parseThreadWatchAllNotice,
-} from "@codexhost/shared-contracts";
+import { PEER_WATCH_NUDGE_METHOD, parseThreadWatchNotice } from "@codexhost/shared-contracts";
 import { ClientChannelEvents } from "../src/client-channel-events.js";
 import { startClientChannelServer } from "../src/client-channel-server.js";
 import { runDelegationCli } from "../src/delegation-cli.js";
@@ -424,10 +421,8 @@ describe("cross-host thread watch", () => {
       late.resolve(snapshot("child", "running"));
       await vi.advanceTimersByTimeAsync(5);
       expect(sent).toHaveLength(1);
-      expect(parseThreadWatchAllNotice(sent[0]!.message)).toMatchObject({
-        reason: "allCompleted",
-        members: [{ threadId: "child", hostId, state: "completed" }],
-      });
+      expect(sent[0]!.message).toContain("allCompleted");
+      expect(sent[0]!.message).toContain("(thread://child?hostId=remote-peer%3Apeer-b): completed");
     } finally {
       registry.close();
       vi.useRealTimers();
@@ -1054,7 +1049,7 @@ it("registers and revokes a fixed roster through the CLI, isolated from single w
       }),
     ).toMatchObject({ error: { code: "FORBIDDEN" } });
     expect(await post("secret", { watchSetId: set.watchSetId })).toMatchObject({
-      error: { code: "FORBIDDEN" },
+      error: { code: "INVALID_ARGUMENT" },
     });
     await registry.watch({ threadId: "a", notifyThreadId: "lead", timeoutMs: 10000 });
     expect(
@@ -1067,93 +1062,65 @@ it("registers and revokes a fixed roster through the CLI, isolated from single w
   }
 });
 
-it("requires bound receiver identities when two native Threads share a Runtime token", async () => {
-  const owners = ["lead", "other"];
-  const threads = new Map([...owners, "child"].map((id) => [id, snapshot(id, "running")]));
-  const registry = new DelegationControlRegistry();
-  registry.register(createLocalRegistration({ threads, activeNativeThreadIds: () => owners }));
-  const server = await startDelegationControlServer({
-    token: "shared",
-    api: registry,
-    watchApi: registry,
-  });
-  const post = async (route: string, token: string, body: object) =>
-    (
-      await fetch(server.endpoint + "/v1/thread/" + route, {
-        method: "POST",
-        headers: { authorization: "Bearer " + token },
-        body: JSON.stringify(body),
-      })
-    ).json();
-  const members = [{ threadId: "child" }];
-  const forbidden = { error: { code: "FORBIDDEN" } };
-  try {
-    for (const notifyThreadId of owners) {
-      const token = boundDelegationToken("shared", notifyThreadId);
-      const successor = owners.find((id) => id !== notifyThreadId)!;
-      const other = boundDelegationToken("shared", successor);
-      const receiver = { notifyThreadId, callerThreadId: notifyThreadId };
-      const register = { ...receiver, members, requestId: notifyThreadId };
-      const set = await post("watch-all", token, register);
-      expect(set).toMatchObject({ notifyThreadId, deliveryState: "watching" });
-      const lookup = { ...receiver, watchSetId: set.watchSetId };
-      for (const denied of ["shared", other]) {
-        expect(await post("watch-all", denied, { ...receiver, members })).toMatchObject(forbidden);
-        expect(await post("watch-all", denied, register)).toMatchObject(forbidden);
-        expect(await post("watch-set", denied, lookup)).toMatchObject(forbidden);
-        expect(await post("unwatch-all", denied, lookup)).toMatchObject(forbidden);
-      }
-      const shared = { kind: "agent" as const };
-      await expect(
-        registry.listWatchSetSnapshots(attachCallerAuthContext({ ...receiver }, shared)),
-      ).rejects.toMatchObject(forbidden.error);
-      await expect(
-        registry.subscribeWatchSet(attachCallerAuthContext({ ...lookup }, shared), vi.fn()),
-      ).rejects.toMatchObject(forbidden.error);
-      const move = {
-        fromNotifyThreadId: notifyThreadId,
-        toNotifyThreadId: successor,
-        watchSetIds: [set.watchSetId],
-        callerThreadId: notifyThreadId,
-      };
-      await expect(
-        registry.rebindNotifyThread(attachCallerAuthContext(move, shared)),
-      ).rejects.toMatchObject(forbidden.error);
-      expect(await post("watch-all", token, register)).toMatchObject({
-        watchSetId: set.watchSetId,
-      });
-      expect(await post("watch-set", token, lookup)).toMatchObject({ notifyThreadId });
-      const ownerAuth = { kind: "agent" as const, boundThreadId: notifyThreadId };
-      const successorAuth = { kind: "agent" as const, boundThreadId: successor };
-      await expect(
-        registry.rebindNotifyThread(attachCallerAuthContext({ ...move }, successorAuth)),
-      ).rejects.toMatchObject(forbidden.error);
-      const listener = vi.fn();
-      await registry.subscribeWatchSet(attachCallerAuthContext({ ...lookup }, ownerAuth), listener);
-      await registry.rebindNotifyThread(attachCallerAuthContext({ ...move }, ownerAuth));
-      expect(listener).toHaveBeenCalledWith(undefined);
-      expect(await post("watch-set", token, lookup)).toMatchObject(forbidden);
-      await registry.rebindNotifyThread(
+it.each([["lead", "other", "third"], []])(
+  "allows a shared native or terminal credential to register and revoke",
+  async (...owners) => {
+    const registry = new DelegationControlRegistry({ clientEvents: { append: async () => [] } });
+    registry.register(
+      createLocalRegistration({
+        threads: new Map(["lead", "child", "other"].map((id) => [id, snapshot(id, "running")])),
+        activeNativeThreadIds: () => owners,
+      }),
+    );
+    const server = await startDelegationControlServer({
+      token: "shared",
+      api: registry,
+      watchApi: registry,
+    });
+    const env = {
+      CODEXHOST_RUNTIME_ENDPOINT: server.endpoint,
+      CODEXHOST_RUNTIME_TOKEN: "shared",
+      ...(owners.length ? { CODEX_THREAD_ID: "lead" } : {}),
+    };
+    try {
+      const registered = await runCli(
+        ["thread", "watch-all", "child", "--notify", "lead", "--request-id", "batch"],
+        env,
+      );
+      expect(registered.code, registered.stderr).toBe(0);
+      const { watchSetId } = JSON.parse(registered.stdout);
+      const clientSet = await registry.watchAll(
         attachCallerAuthContext(
-          {
-            fromNotifyThreadId: successor,
-            toNotifyThreadId: notifyThreadId,
-            watchSetIds: [set.watchSetId],
-          },
-          successorAuth,
+          { notifyThreadId: "client:bot", members: [{ threadId: "child" }] },
+          { kind: "external-client", client: "bot" },
         ),
       );
-      expect(await post("unwatch-all", token, lookup)).toMatchObject({ removed: true });
+      await registry.watchAll({ notifyThreadId: "other", members: [{ threadId: "child" }] });
+      const list = await runCli(["thread", "watches"], env);
+      expect(list.code, list.stderr).toBe(0);
+      expect(
+        (JSON.parse(list.stdout).watchSets ?? []).map((s: { watchSetId: string }) => s.watchSetId),
+      ).toEqual(owners.length ? [watchSetId] : []);
+      for (const route of ["watch-set", "unwatch-all"]) {
+        const response = await fetch(server.endpoint + "/v1/thread/" + route, {
+          method: "POST",
+          headers: { authorization: "Bearer shared" },
+          body: JSON.stringify({ watchSetId: clientSet.watchSetId, notifyThreadId: "client:bot" }),
+        });
+        expect(await response.json()).toMatchObject({ error: { code: "FORBIDDEN" } });
+      }
+      const removed = await runCli(["thread", "unwatch-all", watchSetId, "--notify", "lead"], env);
+      expect(JSON.parse(removed.stdout)).toMatchObject({ removed: true });
+    } finally {
+      registry.close();
+      await server.close();
     }
-  } finally {
-    registry.close();
-    await server.close();
-  }
-});
-
+  },
+);
 it("authenticates MCP set tools, read-only snapshots and client cancellation events", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "watch-set-client-"));
-  const clients = new ExternalClientRegistry(path.join(directory, "clients.json"));
+  const localToken = "chc_" + "a".repeat(43);
+  const clients = new ExternalClientRegistry(path.join(directory, "clients.json"), localToken);
   const { token } = await clients.add("agent");
   const stranger = await clients.add("other", "read");
   const events = new ClientEventLog({
@@ -1165,7 +1132,7 @@ it("authenticates MCP set tools, read-only snapshots and client cancellation eve
     watchOptions: { pollIntervalMs: 10 },
   });
   const registration = createLocalRegistration({
-    threads: new Map([["a", snapshot("a", "running")]]),
+    threads: new Map(["a", "lead"].map((id) => [id, snapshot(id, "running")])),
   });
   registration.cancel = async () => ({
     threadId: "a",
@@ -1180,6 +1147,10 @@ it("authenticates MCP set tools, read-only snapshots and client cancellation eve
     port: 0,
     descriptorPath: path.join(directory, "endpoint.json"),
     route,
+    cliCredentials: {
+      path: cliCredentialsPath({ CODEXHOST_DATA_DIR: directory }),
+      token: localToken,
+    },
     streams: { "/mcp": externalClientMcp(route) },
   });
   const tool = async (name: string, args: object, bearer = token) => {
@@ -1197,6 +1168,16 @@ it("authenticates MCP set tools, read-only snapshots and client cancellation eve
     return result.isError ? JSON.parse(result.content[0].text) : result.structuredContent;
   };
   try {
+    const env = { CODEXHOST_DATA_DIR: directory };
+    const local = await runCli(
+      ["thread", "watch-all", "a", "--request-id", "batch", "--notify", "lead"],
+      env,
+    );
+    expect(local.code, local.stderr).toBe(0);
+    const id = JSON.parse(local.stdout).watchSetId;
+    expect(
+      JSON.parse((await runCli(["thread", "unwatch-all", id, "--notify", "lead"], env)).stdout),
+    ).toMatchObject({ removed: true });
     const input = { members: [{ threadId: "a" }] };
     const { watchSetId } = await tool("thread_watch_all", input);
     await clients.setScope("agent", "read");
@@ -1208,6 +1189,7 @@ it("authenticates MCP set tools, read-only snapshots and client cancellation eve
       error: { code: "FORBIDDEN" },
     });
     expect(await tool("thread_watch_all", input)).toMatchObject({ error: { code: "FORBIDDEN" } });
+    expect((await tool("thread_watches", {}, stranger.token)).watchSets ?? []).toEqual([]);
     expect(await tool("thread_watch_set", { watchSetId }, stranger.token)).toMatchObject({
       error: { code: "FORBIDDEN" },
     });
@@ -1311,6 +1293,13 @@ it("polls only the history tail for unseen Turns and finds newly appended Turns"
   const registry = new DelegationControlRegistry({ watchOptions: { pollIntervalMs: 20 } });
   registry.register(runtime);
   try {
+    const current = await registry.watchAll({
+      notifyThreadId: "lead",
+      members: [{ threadId: "a", turnId: "turn-1" }],
+    });
+    await vi.advanceTimersByTimeAsync(41);
+    expect(ranges).toEqual([]);
+    await registry.unwatchAll({ notifyThreadId: "lead", watchSetId: current.watchSetId });
     const result = await registry.watchAll({
       notifyThreadId: "lead",
       members: [{ threadId: "a", turnId: "301" }],

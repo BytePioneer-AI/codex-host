@@ -488,7 +488,7 @@ export async function routeDelegationRequest(
       );
     }
     case "/v1/thread/watches":
-      return watchApi(handlers.watchApi).watches();
+      return watchApi(handlers.watchApi).watches(attachCallerAuth(body, callerAuth));
     case "/v1/thread/unwatch": {
       const normalized = body.threadId === undefined ? body : normalizeThreadTargetBody(body);
       if (isRemoteHostId(normalized.hostId as string | undefined)) {

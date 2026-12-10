@@ -137,7 +137,7 @@ EOF
 - 跨机 watch 采用 **Peer 实时事件 `nudge` 唤醒 + 低频轮询兜底**：发起方 `web-server` 订阅每个配对 Peer 的实时事件流，收到相关状态/完成/提问/删除事件或重连 `hello` 时，经本机私有回环通道向 `host-runtime` 发送内部 `codexhost/peer/watch-nudge`（该内部方法在 `/api/ch/v1/rpc` 网关返回 `403` 禁止外部调用），立即清除对应远端 watch 的兜底等待门限触发观察；若事件丢失或网络抖动，由 12 秒兜底轮询可靠补读。远端观察带独立 8 秒单次读取超时且与本机观察、通知投递异步解耦，慢/离线 Peer 不会阻塞本机 watch 与通知送达；远端 `unreadable` 宽限为 90 秒。
 - 服务由 `DelegationControlRegistry` 持有，位于各 Host 会话之上，因此两端可以属于不同的 Host 会话。本机与远端 Peer 的 `thread cancel` 与 `thread send --interrupt` 都经此入口按 `(hostId, threadId)` 联动：取消结果未定时暂停该目标的通知投递，接受后删除其 watch，否则恢复投递；`--interrupt` 期间保留 watch 并抑制瞬态中断。
 - watch 持久保存在 `<数据目录>/delegation-watches/`（默认 `~/.codexhost`），每个 watch 一个仅当前用户可读写的记录，只含 Thread 标识（远端含可选 `hostId`）、状态、期限与原因；信箱消息同样一条一个记录，另含消息原文和发件方，送达后删除。Runtime 重启后恢复观察与投递，调用方无需重新注册；期限按绝对时间计算，停机时间计入。
-- 多个 Runtime 进程可共用数据目录（例如 Desktop 与远程监听同时运行）。每个进程只写自己的记录；启动时接管已退出进程（或上次开机遗留）的记录，以原子重命名认领，同一记录只被一个进程接管。
+- 多个 Runtime 进程可共用数据目录（例如 Desktop 与远程监听同时运行）。每个进程只写自己的记录；启动时接管已退出进程（或上次开机遗留）的记录，在每条记录的文件锁内检查所有者并原子写入新所有者。文件读取失败时保留原件，后续接管可重试。已读取但无法解析的记录移至 `.invalid`，更高格式版本留给支持该版本的 Runtime。
 - 恢复后的本机 watch 最多等待 5 分钟让持有 Thread 的会话重新注册：这期间读取失败不计入 60 秒 `unreadable` 宽限，也不报告 `notFound` 或 `timedOut`；待投递通知要等本机被通知 Thread 可读后再发送。
 - Host Runtime 重启会结束它持有的本机 Harness 进程，正在运行的本机 Turn 随之中断。之后读取时它可能显示为已完成（有的 Harness 恢复后还会换一个 Turn 标识），也可能根本无法重新打开。因此，重启前处于观察中的**本机** watch，恢复后第一次成功读取若已是终态，或宽限结束后仍报告 Thread 不存在，都按 `interrupted` 通知并说明原因；原因随记录保存，再次重启也不丢失。**远端 Peer watch** 不受发起方重启影响，重启恢复后直接观察并如实报告远端 Thread 的真实状态（如 `completed`），不会误标为 `interrupted`。
 - 发送前先把通知记为“投递中”。Runtime 在发送途中退出时，恢复后再投一次，因此重启可能重复通知，但不会丢失。运行期间“投递结果未知”仍标记为 `undeliverable`，不重试。
@@ -149,10 +149,12 @@ EOF
 
 `codexhost thread watch-all A B --notify LEAD --request-id review` 登记 1 至 64 个成员。成员可以是本机 Thread 或配对 Peer 的会话链接，`--host` 可指定共同 Host。同 Host 同 ID 只计一票。重复的 `--turn <thread>=<turnId>` 可为不同成员绑定指定 Turn；未绑定时观察 Thread 当前状态。绑定 Turn 尚不可见时状态为 `pending`。默认期限 29 分钟，可用 `--timeout-ms` 调整。
 
-Host 先验证接收者并预读全体成员。接收者检查失败或成员授权失败会拒绝登记。成员暂时不可达或尚未找到时，允许保存整份名单，再复读全员判断状态。预检与首次保存共用登记期限。此时若全员已完成、有人失败、被中断、等待回答或出现其他结算条件，命令同步返回完整摘要，`deliveryState=settled`，接收者不会再被唤醒。其余集合在最后一名完成、第一名出现异常、主动取消被接受或总期限届满时结算一次。其他成员继续执行。摘要含 `watchSetId`、原因、成功完成数，以及每名成员的会话链接、状态和最后观测时间。待答问题带 Turn 和 interaction ID。只有 `completed` 计入成功完成数。
+Host 先检查接收者，再预读成员。接收者读取失败、名单无效、成员鉴权失败或其他预检错误都会拒绝登记。成员预读返回 `THREAD_NOT_FOUND` 或 `RUNTIME_UNREACHABLE` 时仍保存名单。预检与首次原子写入共用登记期限。保存后再读取成员，只有这次读取在期限内返回的状态才计入首次结算。
 
-本机成员每 2 秒轮询，配对 Peer 成员每 12 秒兜底轮询；Peer 的状态事件会立即唤醒对应成员。瞬时读取失败或单次读取超时会继续观察，成功读取后清零该成员的失败计时。本机连续不可读满 60 秒、Peer 满 90 秒后，下一次失败读取以 `memberUnreadable` 结算。登记复读以期限内返回的观测决定结算原因，摘要可展示预检状态。常规观察期间，取消或中断重发会暂停对应成员。暂停期间暂缓总期限结算，已接受的匹配取消按 `memberCancelled` 结算。解除暂停时若总期限已过且没有先前结算原因，按 `watchTimedOut` 结算。
+全员完成、首个异常（失败、中断、待答、找不到或持续不可读）、匹配的主动取消或总期限届满都会结算。若登记时已结算，命令同步返回 `settled`，接收者无需再接收通知。登记后结算时，接收者只收到一次汇总，其余成员继续运行。只有 `completed` 计入完成数。
 
-待送摘要保存在数据目录的 `delegation-watch-sets/`。接收 Thread 正忙或有待送信箱内容时在六小时窗口内重试，空闲事件可提前唤醒投递。外部客户端接收一条结构化事件。重启会接管已退出进程的记录；尚未发送的摘要可继续投递。Host 在发送前持久化 `inFlight`，若在此阶段退出或收到未知发送结果，保留 `deliveryUnknown` 供查询。成功送达后删除活跃文件。内存保留已送达、同步结算和撤销的快照五分钟；同一接收者在记录保留期间使用同一 request ID 和名单会返回同一集合，修改名单会返回 `CONFLICT`。
+集合与普通 watch 共享本机 2 秒轮询、Peer 12 秒轮询与事件唤醒。远端最多同时读取 8 个目标。本机连续不可读满 60 秒、Peer 满 90 秒后，下一次读取失败以 `memberUnreadable` 结算。取消或中断重发时暂停对应成员，舍弃跨越暂停的读取结果。暂停期间其余成员继续观察，总期限暂缓结算。接受的匹配取消以 `memberCancelled` 结算。解除暂停后，已超期的集合以 `watchTimedOut` 结算。
 
-`codexhost thread unwatch-all <watchSetId> [--notify <lead>]` 由接收者撤销集合；若响应 `inFlight: true`，发送已开始。普通 `thread unwatch` 独立处理单路记录。接收者可通过 `POST /v1/thread/watch-set` 读取带 revision 的快照。Host 内部订阅按接收者授权；迁移接收者时旧订阅收到失效信号，新接收者可补拉。迁移跳过在途投递。
+集合记录独立存于 `delegation-watch-sets/`。同一接收 Thread 的待送摘要、普通 watch 通知与信箱消息可合并为一个 Turn。接收者忙时在六小时窗口内重试。外部客户端收到一条结构化事件。重启时接管已退出进程的记录；恢复发现 `inFlight` 或发送结果不确定时保留 `deliveryUnknown` 供查询。送达、同步结算和撤销后删除文件，并保留五分钟内存快照。同一接收者在记录保留期间以相同 `--request-id` 和名单重试，可取回同一集合；更换名单返回 `CONFLICT`。
+
+`thread watches` 的 `watchSets` 列出当前接收者的活跃集合及尚待处理的投递结果。原生 Codex 使用共享凭据时按调用 Thread 筛选，缺少调用方身份时列表省略集合。具名客户端只能查看自己接收的集合；本机终端的 `local-cli` 凭据还可查看真实本机 Thread 接收的集合。`thread unwatch-all <watchSetId> [--notify <lead>]` 撤销指定集合，返回 `inFlight: true` 表示摘要已进入投递。普通 `thread unwatch` 只处理单路监听。接收者可通过 `POST /v1/thread/watch-set` 按 ID 读取快照。

@@ -12,7 +12,7 @@ import {
   type DelegationThreadSnapshot,
   type DelegationThreadStatus,
 } from "../src/delegation-types.js";
-import { DelegationWatchSetService } from "../src/delegation-watch-set.js";
+import { watchSetRecord } from "../src/delegation-watch-set.js";
 import { DelegationWatchService } from "../src/delegation-watch.js";
 import { ClientEventLog, type NewClientEvent } from "../src/external-client-events.js";
 import { externalClientEventStream, externalClientRouter } from "../src/external-client-routes.js";
@@ -63,20 +63,22 @@ describe("client event log", () => {
     async (stage) => {
       const log = new ClientEventLog({ directory, retentionDays: 7 });
       let completed = false;
-      const service = new DelegationWatchSetService({
-        pollMs: 20,
-        checkReceiver: async () => {},
-        send: async () => {},
-        read: async ({ threadId }) => ({
-          threadId,
-          harnessId: "pi",
-          status: completed ? "completed" : "running",
-          turn: null,
-          progress: [],
-          result: { availability: "pending" },
-        }),
-        append: (client, notice) => log.append(client, [{ type: "watch-all", ...notice }]),
-      });
+      const service = new DelegationWatchService(
+        {
+          send: async () => {
+            throw new Error("unexpected send");
+          },
+          read: async ({ threadId }) => ({
+            threadId,
+            harnessId: "pi",
+            status: completed ? "completed" : "running",
+            turn: null,
+            progress: [],
+            result: { availability: "pending" },
+          }),
+        },
+        { pollIntervalMs: 20, clientEvents: log },
+      );
       const clientPath = path.join(directory, "bot");
       const probe = await open(path.join(directory, "probe"), "w");
       const prototype = Object.getPrototypeOf(probe) as typeof probe;
@@ -85,10 +87,11 @@ describe("client event log", () => {
       try {
         if (stage === "mkdir") await writeFile(clientPath, "occupied");
         else write.mockRejectedValueOnce(new Error("append outcome unknown"));
-        const result = await service.watchAll({
+        const input = {
           notifyThreadId: "client:bot",
           members: [{ threadId: "a" }],
-        });
+        };
+        const result = await service.watchAll(watchSetRecord(input));
         const query = () => service.getWatchSetSnapshot(result);
         completed = true;
         if (stage === "mkdir") {

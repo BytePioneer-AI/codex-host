@@ -15,7 +15,7 @@ import type {
   ExternalClientRouter,
   ExternalClientStreamHandler,
 } from "./external-client-server.js";
-import type { ExternalClientRegistry } from "./external-clients.js";
+import { LOCAL_CLI_CLIENT_NAME, type ExternalClientRegistry } from "./external-clients.js";
 import type { HostInventory } from "./host-inventory.js";
 import { GROUP_CLI_LIST, GROUP_CLI_MEMORY_READ, GROUP_CLI_READ } from "./group-cli.js";
 
@@ -134,6 +134,8 @@ function forClient(
   void callerThreadId;
   let body = withHttpDefaults(route, withoutCaller);
   if (["/v1/thread/watch-set", "/v1/thread/watch-all", "/v1/thread/unwatch-all"].includes(route)) {
+    if (client === LOCAL_CLI_CLIENT_NAME)
+      return { ...body, notifyThreadId: ownOrigin(client, body.notifyThreadId, "notifyThreadId") };
     const owner = clientOrigin(client);
     if (body.notifyThreadId !== undefined && body.notifyThreadId !== owner)
       throw new DelegationControlError(

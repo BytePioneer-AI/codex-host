@@ -292,6 +292,7 @@ export function compactDelegationOutput(
     case "thread watches": {
       const result = body as ThreadWatchListResult;
       return {
+        ...(result.watchSets ? { watchSets: result.watchSets } : {}),
         watches: result.watches.map(
           ({
             hostId,

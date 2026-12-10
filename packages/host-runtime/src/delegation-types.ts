@@ -129,6 +129,8 @@ export interface DelegationThreadSnapshot {
     text?: string;
     message?: string;
   };
+  /** Status of the requested historical Turns in the same read as the current Turn. */
+  matchedTurns?: { turnId: string; status: DelegationThreadStatus }[];
   turns?: DelegationMessageTurn[];
   totalTurns?: number;
   /** Inclusive absolute Turn numbers; null when the range contains no Turns. */
@@ -306,6 +308,8 @@ export interface ThreadReadInput {
   /** Explicit Desktop Host identity; never inferred from the Thread ID. */
   hostId?: string;
   threadId: string;
+  /** Additional Turn statuses requested by a watch observation. */
+  watchTurnIds?: string[];
   view: "result" | "messages";
   from?: number;
   to?: number;
@@ -456,6 +460,7 @@ export interface ThreadWatchEntry {
 
 export interface ThreadWatchListResult {
   watches: ThreadWatchEntry[];
+  watchSets?: WatchSetSnapshot[];
 }
 
 /** `thread unwatch`: stop notifying a Thread, for example when a successor takes over its work. */
@@ -505,7 +510,7 @@ export interface DelegationWatchApi {
   ): Promise<{ watchSetId: string; inFlight: boolean; removed: boolean }>;
   getWatchSetSnapshot?(input: WatchSetLookup): Promise<WatchSetSnapshot>;
   watch(input: ThreadWatchInput): Promise<ThreadWatchResult>;
-  watches(): Promise<ThreadWatchListResult>;
+  watches(input?: { callerThreadId?: string }): Promise<ThreadWatchListResult>;
   unwatch(input: ThreadUnwatchInput): Promise<ThreadUnwatchResult>;
   mail(input: ThreadMailInput): Promise<ThreadSendResult | ThreadSendMailboxResult>;
 }

@@ -5378,10 +5378,8 @@ export class AppServerHost {
     const source = await this.#readFullOfficialDelegationThread(input.threadId);
     applyHistory(source.turns.slice(-5));
     const snapshot = projectDelegationThreadSnapshot({
+      ...input,
       ...source,
-      view: input.view,
-      ...(input.from !== undefined ? { from: input.from } : {}),
-      ...(input.to !== undefined ? { to: input.to } : {}),
     });
     const delegation = await this.#repository.getDelegationByChild(
       hostThreadIdSchema.parse(input.threadId),

@@ -1,4 +1,4 @@
-import type { ThreadWatchAllNotice } from "@codexhost/shared-contracts";
+import type { setNotice } from "./delegation-watch-set.js";
 import { EventEmitter } from "node:events";
 import { mkdir, open, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -30,7 +30,7 @@ interface WatchEvent {
 }
 
 export type NewClientEvent =
-  Omit<WatchEvent, "id" | "time"> | ({ type: "watch-all" } & ThreadWatchAllNotice);
+  Omit<WatchEvent, "id" | "time"> | ({ type: "watch-all" } & ReturnType<typeof setNotice>);
 export type ClientEvent = NewClientEvent & { id: number; time: string };
 
 export interface ClientEventPage {
@@ -88,18 +88,7 @@ export class ClientEventLog {
     this.#signals.setMaxListeners(0);
   }
 
-  readonly #pendingWrites = new Map<string, Promise<unknown>>();
   async append(client: string, events: readonly NewClientEvent[]): Promise<ClientEvent[]> {
-    const previous = this.#pendingWrites.get(client) ?? Promise.resolve();
-    const task = previous.catch(() => undefined).then(() => this.#append(client, events));
-    this.#pendingWrites.set(client, task);
-    try {
-      return await task;
-    } finally {
-      if (this.#pendingWrites.get(client) === task) this.#pendingWrites.delete(client);
-    }
-  }
-  async #append(client: string, events: readonly NewClientEvent[]): Promise<ClientEvent[]> {
     if (events.length === 0) return [];
     const directory = this.#clientDirectory(client);
     let appendStarted = false;

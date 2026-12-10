@@ -56,12 +56,20 @@ it("keeps single and set files separate and gives a dead owner's set to one adop
       expect((await stat(sets)).mode & 0o777).toBe(0o700);
     }
     const old = JSON.parse(await readFile(file, "utf8"));
+    const originalOwner = { ...old.owner };
     old.owner.boot = 1;
     await writeFile(file, JSON.stringify(old));
     expect(
       (await Promise.all([store.adopt(), new FileDelegationWatchSetStore(sets).adopt()])).flat(),
     ).toEqual([r]);
     expect(await readdir(sets)).toEqual(["a.json"]);
+    const adopted = JSON.parse(await readFile(file, "utf8"));
+    expect(adopted).toEqual({
+      formatVersion: 1,
+      owner: { pid: process.pid, boot: expect.any(Number) },
+      watchSet: r,
+    });
+    expect(Math.abs(adopted.owner.boot - originalOwner.boot)).toBeLessThanOrEqual(1);
     // Hold a read of the old owner while revocation competes for the same record.
     await writeFile(file, JSON.stringify(old));
     const entered = Promise.withResolvers<void>();
@@ -90,6 +98,9 @@ it("preserves a record on a read I/O error and quarantines confirmed invalid con
   const diagnose = vi.fn();
   const store = new FileDelegationWatchSetStore(directory, diagnose);
   try {
+    await writeFile(file, JSON.stringify({ formatVersion: 2 }));
+    expect(await store.adopt()).toEqual([]);
+    expect(await readdir(directory)).toEqual(["a.json"]);
     await writeFile(file, "{");
     vi.mocked(readFile).mockRejectedValueOnce(
       Object.assign(new Error("too many open files"), { code: "EMFILE" }),

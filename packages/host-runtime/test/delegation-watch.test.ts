@@ -880,30 +880,3 @@ describe("DelegationWatchService", () => {
     await expect(service.watches()).resolves.toEqual({ watches: [] });
   });
 });
-
-it("allows a watch set summary past a held target and respects a held receiver", async () => {
-  vi.useFakeTimers();
-  const fake = runtime({ child: { status: "running" }, lead: { status: "running" } });
-  const service = new DelegationWatchService(fake, { pollIntervalMs: POLL_MS });
-  try {
-    await service.watch({ threadId: "child", notifyThreadId: "lead", timeoutMs: 60_000 });
-    fake.update("child", { status: "completed" });
-    fake.sendFailures.push(busy());
-    await vi.advanceTimersByTimeAsync(POLL_MS);
-    await expect(service.sendWatchSetNotice("lead", "summary")).rejects.toMatchObject({
-      code: "THREAD_BUSY",
-    });
-    await service.holdNotifications("child", async () => {
-      await service.holdNotifications("lead", async () => {
-        await expect(service.sendWatchSetNotice("lead", "summary")).rejects.toMatchObject({
-          code: "THREAD_BUSY",
-        });
-      });
-      await service.sendWatchSetNotice("lead", "summary");
-    });
-    expect(fake.sent.map((s) => s.message)).toEqual(["summary"]);
-  } finally {
-    await service.close();
-    vi.useRealTimers();
-  }
-});

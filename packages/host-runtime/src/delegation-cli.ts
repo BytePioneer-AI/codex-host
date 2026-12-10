@@ -997,142 +997,109 @@ export async function runDelegationCli(input: {
       );
       return 0;
     }
-    if (group === "thread" && (command === "watch-all" || command === "unwatch-all")) {
-      const register = command === "watch-all";
+    if (
+      group === "thread" &&
+      (command === "watch" ||
+        command === "unwatch" ||
+        command === "watch-all" ||
+        command === "unwatch-all")
+    ) {
+      const register = command === "watch" || command === "watch-all";
+      const batch = command === "watch-all" || command === "unwatch-all";
       rejectUnknown(
         parsed,
-        register ? ["--notify", "--host", "--turn", "--timeout-ms", "--request-id"] : ["--notify"],
+        register
+          ? ["--notify", "--host", "--timeout-ms", ...(batch ? ["--request-id", "--turn"] : [])]
+          : ["--notify"],
       );
       const caller = callerThreadId(environment);
       const external = await usesExternalClient(environment);
-      const notify = value(parsed, "--notify") ?? (external ? undefined : caller);
-      const body: Record<string, unknown> = {
-        ...(notify ? { notifyThreadId: normalizeNotifyTarget(notify) } : {}),
-        ...(caller ? { callerThreadId: normalizeThreadId(caller) } : {}),
-      };
-      if (register) {
-        if (!parsed.positionals.length || parsed.positionals.length > 64)
-          throw new DelegationControlError(
-            "INVALID_ARGUMENT",
-            "watch-all requires 1 to 64 members",
-          );
-        const target = (id: string) =>
-          resolveThreadTarget(id, value(parsed, "--host"), { allowNonPeerRemote: false });
-        const key = (m: { hostId?: string; threadId: string }) =>
-          JSON.stringify([m.hostId ?? "local", m.threadId]);
-        const members = parsed.positionals.map(target);
-        const turns = new Map<string, string>();
-        for (const item of watchSetTurns(parsed)) {
-          const k = key(target(item.thread));
-          if (!members.some((m) => key(m) === k) || (turns.has(k) && turns.get(k) !== item.turnId))
-            throw new DelegationControlError(
-              "INVALID_ARGUMENT",
-              "--turn must identify a listed member and a unique Turn",
-            );
-          turns.set(k, item.turnId);
-        }
-        body.members = members.map((m) => ({
-          ...m,
-          ...(turns.has(key(m)) ? { turnId: turns.get(key(m)) } : {}),
-        }));
-        if (value(parsed, "--request-id")) body.requestId = value(parsed, "--request-id");
-        if (value(parsed, "--timeout-ms"))
-          body.timeoutMs = positiveInteger(value(parsed, "--timeout-ms"), "--timeout-ms");
-      } else {
-        if (parsed.positionals.length !== 1 || !parsed.positionals[0])
-          throw new DelegationControlError("INVALID_ARGUMENT", "unwatch-all requires a watchSetId");
-        body.watchSetId = parsed.positionals[0];
-      }
-      writeResult(
-        register ? "thread watch-all" : "thread unwatch-all",
-        await requestRuntime({
-          environment,
-          path: "/v1/thread/" + command,
-          body,
-          ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
-        }),
-      );
-      return 0;
-    }
-    if (group === "thread" && command === "watch") {
-      rejectUnknown(parsed, ["--host", "--notify", "--timeout-ms"]);
-      if (parsed.positionals.length !== 1)
-        throw new DelegationControlError(
-          "INVALID_ARGUMENT",
-          "thread watch requires one Thread identifier",
-        );
-      const rawThread = parsed.positionals[0];
-      if (!rawThread)
-        throw new DelegationControlError("INVALID_ARGUMENT", "Thread identifier is required");
-      const target = resolveThreadTarget(rawThread, value(parsed, "--host"), {
-        allowNonPeerRemote: true,
-      });
-      if (isRemoteHostId(target.hostId) && !isRemotePeerHostId(target.hostId))
-        throw new DelegationControlError(
-          "UNSUPPORTED",
-          "Cross-host thread watch is only supported for paired remote-peer:<id> Hosts",
-        );
-      const caller = callerThreadId(environment);
-      const notifyThread = value(parsed, "--notify") ?? caller;
-      // An external client is notified itself; the Runtime fills that in.
-      const external = await usesExternalClient(environment);
-      if (!notifyThread && !external)
+      const notify =
+        value(parsed, "--notify") ??
+        (command === "unwatch" || (batch && external) ? undefined : caller);
+      if (!notify && (!external || command === "unwatch"))
         throw new DelegationControlError(
           "INVALID_ARGUMENT",
           "--notify <thread> is required when the caller Thread is unknown; delegate start reports it as parent",
         );
+      const body: Record<string, unknown> = {
+        ...(notify ? { notifyThreadId: normalizeNotifyTarget(notify) } : {}),
+        ...(batch && caller ? { callerThreadId: normalizeThreadId(caller) } : {}),
+      };
+      if (register) {
+        const members = parsed.positionals.map((id) =>
+          resolveThreadTarget(id, value(parsed, "--host"), { allowNonPeerRemote: true }),
+        );
+        if (members.some((m) => isRemoteHostId(m.hostId) && !isRemotePeerHostId(m.hostId)))
+          throw new DelegationControlError(
+            "UNSUPPORTED",
+            "Cross-host thread watch is only supported for paired remote-peer:<id> Hosts",
+          );
+        if (!batch) {
+          if (members.length !== 1)
+            throw new DelegationControlError(
+              "INVALID_ARGUMENT",
+              "thread watch requires one Thread identifier",
+            );
+          Object.assign(body, members[0], { timeoutMs: DEFAULT_WATCH_TIMEOUT_MS });
+          if (isRemoteHostId(members[0]?.hostId) && caller)
+            body.callerThreadId = normalizeThreadId(caller);
+        } else {
+          const key = (m: { hostId?: string; threadId: string }) =>
+            JSON.stringify([m.hostId ?? "local", m.threadId]);
+
+          const turns = new Map<string, string>();
+          for (const item of watchSetTurns(parsed)) {
+            const k = key(
+              resolveThreadTarget(item.thread, value(parsed, "--host"), {
+                allowNonPeerRemote: false,
+              }),
+            );
+            if (
+              !members.some((m) => key(m) === k) ||
+              (turns.has(k) && turns.get(k) !== item.turnId)
+            )
+              throw new DelegationControlError(
+                "INVALID_ARGUMENT",
+                "--turn must identify a listed member and a unique Turn",
+              );
+            turns.set(k, item.turnId);
+          }
+          body.members = members.map((m) => ({
+            ...m,
+            ...(turns.has(key(m)) ? { turnId: turns.get(key(m)) } : {}),
+          }));
+          if (value(parsed, "--request-id")) body.requestId = value(parsed, "--request-id");
+        }
+        if (value(parsed, "--timeout-ms"))
+          body.timeoutMs = positiveInteger(value(parsed, "--timeout-ms"), "--timeout-ms");
+      } else if (batch) {
+        if (parsed.positionals.length !== 1 || !parsed.positionals[0])
+          throw new DelegationControlError("INVALID_ARGUMENT", "unwatch-all requires a watchSetId");
+        body.watchSetId = parsed.positionals[0];
+      } else {
+        if (parsed.positionals.length > 1)
+          throw new DelegationControlError(
+            "INVALID_ARGUMENT",
+            "thread unwatch accepts at most one Thread identifier",
+          );
+        const id = parsed.positionals[0];
+        if (id) {
+          const target = resolveThreadTarget(id, undefined, { allowNonPeerRemote: true });
+          if (isRemoteHostId(target.hostId))
+            throw new DelegationControlError(
+              "UNSUPPORTED",
+              "Cross-host thread unwatch is not supported yet",
+            );
+          body.threadId = target.threadId;
+        }
+      }
       writeResult(
-        "thread watch",
+        `thread ${command}`,
         await requestRuntime({
           environment,
-          path: "/v1/thread/watch",
-          body: {
-            ...target,
-            ...(isRemoteHostId(target.hostId) && caller
-              ? { callerThreadId: normalizeThreadId(caller) }
-              : {}),
-            ...(notifyThread ? { notifyThreadId: normalizeNotifyTarget(notifyThread) } : {}),
-            timeoutMs: value(parsed, "--timeout-ms")
-              ? positiveInteger(value(parsed, "--timeout-ms"), "--timeout-ms")
-              : DEFAULT_WATCH_TIMEOUT_MS,
-          },
-          ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
-        }),
-      );
-      return 0;
-    }
-    if (group === "thread" && command === "unwatch") {
-      rejectUnknown(parsed, ["--notify"]);
-      if (parsed.positionals.length > 1)
-        throw new DelegationControlError(
-          "INVALID_ARGUMENT",
-          "thread unwatch accepts at most one Thread identifier",
-        );
-      const notifyThread = value(parsed, "--notify");
-      // Never defaults to the caller: a successor removing its predecessor's watches names it.
-      if (!notifyThread)
-        throw new DelegationControlError(
-          "INVALID_ARGUMENT",
-          "--notify <thread> is required: the Thread whose notifications are removed",
-        );
-      const rawThread = parsed.positionals[0];
-      const target = rawThread
-        ? resolveThreadTarget(rawThread, undefined, { allowNonPeerRemote: true })
-        : undefined;
-      if (isRemoteHostId(target?.hostId))
-        throw new DelegationControlError(
-          "UNSUPPORTED",
-          "Cross-host thread unwatch is not supported yet",
-        );
-      writeResult(
-        "thread unwatch",
-        await requestRuntime({
-          environment,
-          path: "/v1/thread/unwatch",
-          body: {
-            notifyThreadId: normalizeNotifyTarget(notifyThread),
-            ...(target ? { threadId: target.threadId } : {}),
-          },
+          path: "/v1/thread/" + command,
+          body,
           ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
         }),
       );
@@ -1145,12 +1112,13 @@ export async function runDelegationCli(input: {
           "INVALID_ARGUMENT",
           "thread watches accepts no positional arguments",
         );
+      const caller = callerThreadId(environment);
       writeResult(
         "thread watches",
         await requestRuntime({
           environment,
           path: "/v1/thread/watches",
-          body: {},
+          body: caller ? { callerThreadId: normalizeThreadId(caller) } : {},
           ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
         }),
       );

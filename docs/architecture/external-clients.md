@@ -213,8 +213,8 @@ CLI 用 `codexhost thread file <thread> --path <文件> --offset <位置> --limi
 
 | HTTP POST | MCP | 权限与参数 |
 | --- | --- | --- |
-| `/v1/thread/watch-all` | `thread_watch_all` | dispatch；`members: [{threadId, hostId?, turnId?}]`，可选 `requestId`、`timeoutMs` |
+| `/v1/thread/watch-all` | `thread_watch_all` | dispatch；`members: [{threadId, hostId?, turnId?}]`，可选 `requestId`、正整数 `timeoutMs` |
 | `/v1/thread/watch-set` | `thread_watch_set` | read 或 dispatch；`watchSetId` |
 | `/v1/thread/unwatch-all` | `thread_unwatch_all` | dispatch；`watchSetId` |
 
-认证客户端是集合接收者。其他客户端即使持有集合 ID 也无法读取或撤销；HTTP 显式指定其他接收者返回 `FORBIDDEN`。注册时已结算的结果直接返回；异步结算由现有 SSE / `events_poll` 送出一条 `type: "watch-all"` 事件，包含 `watchSetId`、`reason`、`completedCount` 和全体成员的状态、观测时间及必要的问题标识。生命周期与恢复规则见[固定名单集合监听](thread-watch.md#固定名单集合监听)。
+具名客户端只能登记、查看和撤销自己接收的集合。`thread_watches` 的 `watchSets` 也限于该客户端。本机终端自动发现的 `local-cli` 凭据可显式指定本机 Thread 为接收者，省略时由 `client:local-cli` 接收。注册时已结算的结果直接返回；异步结算由现有 SSE / `events_poll` 送出一条 `type: "watch-all"` 事件，包含 `watchSetId`、`reason`、`completedCount` 和全体成员的状态、观测时间及必要的问题标识。生命周期与恢复规则见[固定名单集合监听](thread-watch.md#固定名单集合监听)。

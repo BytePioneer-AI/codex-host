@@ -138,12 +138,3 @@ export const packageMetadata = {
     updateManager.name,
   ],
 } as const;
-
-export {
-  DelegationWatchSetService,
-  type RebindWatchSetsInput,
-  type WatchSetListener,
-  type WatchSetSnapshot,
-} from "./delegation-watch-set.js";
-export { evaluateThreadMember, type WatchSetMember } from "./delegation-watch-set-observation.js";
-export type { ThreadWatchAllInput, WatchSetLookup } from "./delegation-types.js";

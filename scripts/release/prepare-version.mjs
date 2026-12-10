@@ -147,6 +147,10 @@ async function synchronizeCargoLock(root, version) {
 const DESKTOP_SHELL_CARGO_TOML = "apps/desktop-shell/src-tauri/Cargo.toml";
 const DESKTOP_SHELL_CARGO_LOCK = "apps/desktop-shell/src-tauri/Cargo.lock";
 const DESKTOP_SHELL_TAURI_CONF = "apps/desktop-shell/src-tauri/tauri.conf.json";
+const AGENT_PLUGIN_MANIFESTS = [
+  "plugins/codexhost/.claude-plugin/plugin.json",
+  "plugins/codexhost/.codex-plugin/plugin.json",
+];
 
 function lockfilePackageNames(source) {
   const names = new Set();
@@ -186,6 +190,22 @@ export async function prepareReleaseVersion({ version, root = repositoryRoot }) 
     hasDesktopShell ? readFile(shellLockPath, "utf8") : Promise.resolve(null),
     hasDesktopShell ? readFile(shellTauriConfPath, "utf8") : Promise.resolve(null),
   ]);
+  const pluginManifests = await Promise.all(
+    AGENT_PLUGIN_MANIFESTS.map(async (name) => {
+      const filePath = path.join(root, name);
+      const source = await readFile(filePath, "utf8");
+      const manifest = parseJson(source, name);
+      const versionLine = /^(  "version": )"[^"\r\n]*"/mu;
+      const next = source.replace(versionLine, `$1"${releaseVersion}"`);
+      if (
+        typeof manifest.version !== "string" ||
+        parseJson(next, name).version !== releaseVersion
+      ) {
+        throw new Error(`${name} must define a top-level version`);
+      }
+      return { name, filePath, source, next };
+    }),
+  );
   const manifest = parseJson(packageSource, "package.json");
   const lockfile = parseJson(lockSource, "package-lock.json");
 
@@ -244,12 +264,16 @@ export async function prepareReleaseVersion({ version, root = repositoryRoot }) 
         await writeFile(shellLockPath, nextShellLockSource, "utf8");
       }
     }
+    for (const { filePath, source, next } of pluginManifests) {
+      if (next !== source) await writeFile(filePath, next, "utf8");
+    }
   } catch (error) {
     await Promise.all([
       writeFile(packagePath, packageSource, "utf8"),
       writeFile(lockPath, lockSource, "utf8"),
       writeFile(cargoManifestPath, cargoManifestSource, "utf8"),
       writeFile(cargoLockPath, cargoLockSource, "utf8"),
+      ...pluginManifests.map(({ filePath, source }) => writeFile(filePath, source, "utf8")),
       ...(hasDesktopShell
         ? [
             writeFile(shellCargoPath, shellCargoSource, "utf8"),
@@ -259,7 +283,7 @@ export async function prepareReleaseVersion({ version, root = repositoryRoot }) 
         : []),
     ]);
     throw new Error(
-      `failed to synchronize Cargo.lock: ${error instanceof Error ? error.message : error}`,
+      `failed to prepare release files: ${error instanceof Error ? error.message : error}`,
       { cause: error },
     );
   }
@@ -280,6 +304,7 @@ export async function prepareReleaseVersion({ version, root = repositoryRoot }) 
     ...(hasDesktopShell && nextShellTauriConfSource !== shellTauriConfSource
       ? [DESKTOP_SHELL_TAURI_CONF]
       : []),
+    ...pluginManifests.filter(({ source, next }) => source !== next).map(({ name }) => name),
   ];
 
   return { changedFiles, tag: `v${releaseVersion}`, version: releaseVersion };

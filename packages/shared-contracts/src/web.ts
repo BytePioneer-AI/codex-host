@@ -1,6 +1,27 @@
 import { z } from "zod";
 
 export const WEB_ACTIVE_TURN_PROJECTION = "codexhostActiveTurnId";
+export const WEB_WAITING_ON_SCHEDULE_PROJECTION = "codexhostWaitingOnSchedule";
+
+/** Active status flag indicating a Turn is only parked waiting on a native schedule timer. */
+export const THREAD_ACTIVE_FLAG_WAITING_ON_SCHEDULE = "waitingOnSchedule" as const;
+
+export function isThreadWaitingOnSchedule(
+  status: { type?: unknown; activeFlags?: unknown } | null | undefined,
+): boolean {
+  return (
+    status?.type === "active" &&
+    Array.isArray(status.activeFlags) &&
+    status.activeFlags.includes(THREAD_ACTIVE_FLAG_WAITING_ON_SCHEDULE)
+  );
+}
+
+/** True when a Thread is actively executing work (not merely parked on a background schedule). */
+export function isThreadActivelyRunning(
+  status: { type?: unknown; activeFlags?: unknown } | null | undefined,
+): boolean {
+  return status?.type === "active" && !isThreadWaitingOnSchedule(status);
+}
 
 /** Chat-only whole-value projections owned by the addressed session/follow stream. */
 export const WEB_FOLLOW_PROJECTION_KEYS: ReadonlySet<string> = new Set([

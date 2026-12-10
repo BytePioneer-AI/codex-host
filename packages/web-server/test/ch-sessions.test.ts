@@ -7,9 +7,11 @@ import { setImmediate as immediate } from "node:timers/promises";
 import {
   CLIENT_THREAD_SECTION_MUTATIONS,
   NATIVE_CODEX_GOAL_METHOD,
+  THREAD_ACTIVE_FLAG_WAITING_ON_SCHEDULE,
   THREAD_ARCHIVE_CONFIRM_METHOD,
   THREAD_SECTION_CAPABILITY,
   THREAD_STEER_STRICT_TARGET_FIELD,
+  WEB_WAITING_ON_SCHEDULE_PROJECTION,
   clientWorkspaceSnapshotSchema,
   decodeHarnessPluginRoute,
   type ClientThreadSectionMutationResult,
@@ -3022,4 +3024,65 @@ it("keeps a Thread created during an in-flight catalog read for its first histor
     ),
     "an external Thread created after the snapshot must not be removed by it",
   );
+});
+
+it("treats waitingOnSchedule Threads as not actively running while exposing the waiting projection", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-waiting-schedule-"));
+  const host = new FakeChHost();
+  const thread = host.add("agy-timer-thread", root);
+  thread.status = { type: "active", activeFlags: [THREAD_ACTIVE_FLAG_WAITING_ON_SCHEDULE] };
+  const events = new EventHub(root);
+  const emitted = t.mock.method(events, "emit");
+  const statusEvents = () =>
+    emitted.mock.calls
+      .filter((call) => call.arguments[0] === "api-session/status")
+      .map((call) => [call.arguments[1], call.arguments[2]]);
+  const sessions = new ChSessions(host, new Workspaces(new DataDir(root), root), events);
+  t.after(async () => {
+    await sessions.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const rpc = new RpcRegistry();
+  sessions.register(rpc, new StreamRegistry());
+
+  const listed = await rpc.dispatch("session/list", { args: {} });
+  assert.ok(listed.ok);
+  const row = (
+    listed.value as {
+      items: Array<{
+        sessionId: string;
+        running: boolean;
+        projections: { values: Record<string, unknown> };
+      }>;
+    }
+  ).items.find((entry) => entry.sessionId === "agy-timer-thread");
+  assert.ok(row);
+  assert.equal(row.running, false);
+  assert.equal(row.projections.values[WEB_WAITING_ON_SCHEDULE_PROJECTION], true);
+
+  const projections = await rpc.dispatch("session/projections", {
+    args: { request: { sessionId: "agy-timer-thread" } },
+  });
+  assert.ok(projections.ok);
+  assert.equal(
+    (projections.value as { values: Record<string, unknown> }).values[
+      WEB_WAITING_ON_SCHEDULE_PROJECTION
+    ],
+    true,
+  );
+  assert.deepEqual(statusEvents().at(-1), ["agy-timer-thread", false]);
+
+  // Once timer fires, activeFlags clears -> actively running again.
+  thread.status = { type: "active", activeFlags: [] };
+  const refreshed = await rpc.dispatch("session/projections", {
+    args: { request: { sessionId: "agy-timer-thread" } },
+  });
+  assert.ok(refreshed.ok);
+  assert.equal(
+    (refreshed.value as { values: Record<string, unknown> }).values[
+      WEB_WAITING_ON_SCHEDULE_PROJECTION
+    ],
+    false,
+  );
+  assert.deepEqual(statusEvents().at(-1), ["agy-timer-thread", true]);
 });

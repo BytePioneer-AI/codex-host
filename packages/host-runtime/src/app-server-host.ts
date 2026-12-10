@@ -236,6 +236,7 @@ import {
   threadSteeringInspectParamsSchema,
   threadSteeringInspectResultSchema,
   threadSteeringContextSchema,
+  THREAD_ACTIVE_FLAG_WAITING_ON_SCHEDULE,
   THREAD_QUEUE_START_IF_EMPTY_PARAM,
   THREAD_STEERING_CONTEXT_PARAM,
   THREAD_STEER_DELIVERY_PARAM,
@@ -309,6 +310,7 @@ import {
 import { ExternalSessionReleaseError } from "./external-thread-lifecycle.js";
 import {
   ExternalSteerError,
+  ExternalSteerNotTakenError,
   ExternalSteerOutcomeUnknownError,
   ExternalTurnSteering,
   type ExternalSteerStarted,
@@ -1767,8 +1769,14 @@ export class AppServerHost {
           undefined,
           automaticDelivery,
         ),
-      steerExternalTurn: (thread, text, sourceHostId, automaticDelivery) =>
-        this.#steerDelegatedExternalTurn(thread, text, sourceHostId, automaticDelivery),
+      steerExternalTurn: (thread, text, sourceHostId, automaticDelivery, steerOptions) =>
+        this.#steerDelegatedExternalTurn(
+          thread,
+          text,
+          sourceHostId,
+          automaticDelivery,
+          steerOptions,
+        ),
       notifyThreadStarted: (thread) => this.#notifyExternalThreadStarted(thread),
       notifyTreeChanged: (threadId) =>
         this.clientEvents.changed(threadId, "codexhost/thread/tree/changed"),
@@ -4360,6 +4368,10 @@ export class AppServerHost {
     for (const listener of this.#threadIdleListeners) listener(threadId);
   }
 
+  #notifyThreadWatchDeliverable(threadId: string): void {
+    for (const listener of this.#threadIdleListeners) listener(threadId);
+  }
+
   async #canHandleDelegationStart(input: DelegationStartInput): Promise<boolean> {
     if (input.parentThreadId) return this.#ownsDelegationThread(input.parentThreadId);
     const externalActive = this.#externalRuntime.values().some((thread) => thread.running);
@@ -5536,7 +5548,12 @@ export class AppServerHost {
       ...(sharedThreads ? { sharedThreads } : {}),
       runtimeFor: (threadId) => {
         const thread = this.#externalRuntime.get(threadId);
-        return thread ? { running: thread.running } : null;
+        return thread
+          ? {
+              running: thread.running,
+              ...(thread.waitingOnSchedule ? { waitingOnSchedule: true } : {}),
+            }
+          : null;
       },
       requestOfficialPage: async (params) =>
         officialThreadListPageFromResponse(await this.#requestOfficial("thread/list", params)),
@@ -6067,6 +6084,7 @@ export class AppServerHost {
     return thread
       ? {
           running: thread.running,
+          ...(thread.waitingOnSchedule ? { waitingOnSchedule: true } : {}),
           hasSubmittedTurn:
             !thread.unsubmittedPrewarm &&
             (thread.activeTurnId !== null || thread.projectedTerminalTurnId !== null),
@@ -6860,6 +6878,7 @@ export class AppServerHost {
       turns: [],
       sessionId: thread.sessionId,
       running: thread.running,
+      ...(thread.waitingOnSchedule ? { waitingOnSchedule: true } : {}),
     });
     thread.record = record;
     thread.thread = { ...thread.thread, ...projected, turns: thread.thread.turns ?? [] };
@@ -9926,10 +9945,73 @@ export class AppServerHost {
       return;
     }
     if (this.#externalThreadBusy(thread) || this.#pendingExternalCommandRequests.has(thread.id)) {
-      await this.#writer.json(
-        rpcError(request, -32072, "External Thread already has an active Turn"),
-      );
-      return;
+      const canWakeScheduleWait =
+        !queueRequested &&
+        thread.waitingOnSchedule &&
+        thread.running &&
+        thread.activeTurnId !== null &&
+        thread.admittingTurnId === null &&
+        !this.#externalSteering.hasPending(thread.id) &&
+        !this.#pendingExternalCommandRequests.has(thread.id) &&
+        !(thread.session.commands && isExternalCommandCandidate(text));
+      if (canWakeScheduleWait && thread.activeTurnId) {
+        try {
+          const started = await this.#externalSteering.run(
+            thread,
+            {
+              expectedTurnId: thread.activeTurnId,
+              input: params.input,
+              [THREAD_STEER_DELIVERY_PARAM]: "activeTurn",
+              ...(typeof params.clientUserMessageId === "string"
+                ? { clientUserMessageId: params.clientUserMessageId }
+                : {}),
+            },
+            (replacementText, assertActive) =>
+              this.#beginExternalInputTurn(
+                thread,
+                replacementText,
+                assertActive,
+                typeof params.clientUserMessageId === "string"
+                  ? params.clientUserMessageId
+                  : undefined,
+                clientRequest,
+                threadReferenceSourceHost(params),
+              ),
+            (input) => this.#insertExternalInput(thread, input),
+          );
+          try {
+            await this.#writer.json(
+              rpcEnvelope(request, {
+                result: { turn: { id: started.turnId, status: "inProgress", items: [] } },
+              }),
+            );
+          } finally {
+            started.gate.resolve();
+          }
+          return;
+        } catch (error) {
+          // If the waiting Turn ended during the race, fall through to start a fresh Turn.
+          if (!(
+            error instanceof ExternalSteerNotTakenError &&
+            !this.#externalThreadBusy(thread) &&
+            !this.#pendingExternalCommandRequests.has(thread.id)
+          )) {
+            await this.#writer.json(
+              rpcError(
+                request,
+                error instanceof ExternalSteerError ? error.code : -32072,
+                errorMessage(error),
+              ),
+            );
+            return;
+          }
+        }
+      } else {
+        await this.#writer.json(
+          rpcError(request, -32072, "External Thread already has an active Turn"),
+        );
+        return;
+      }
     }
     try {
       const started = await this.#beginExternalInputTurn(
@@ -10342,6 +10424,7 @@ export class AppServerHost {
     text: string,
     sourceHostId?: string,
     automaticDelivery = false,
+    options?: { activeTurnOnly?: boolean },
   ): Promise<string> {
     if (
       (await this.#sharedHarnessDisabled(thread.harnessId)) ||
@@ -10355,7 +10438,11 @@ export class AppServerHost {
     try {
       const started = await this.#externalSteering.run(
         thread,
-        { expectedTurnId: thread.activeTurnId, input: [{ type: "text", text }] },
+        {
+          expectedTurnId: thread.activeTurnId,
+          input: [{ type: "text", text }],
+          ...(options?.activeTurnOnly ? { [THREAD_STEER_DELIVERY_PARAM]: "activeTurn" } : {}),
+        },
         (replacementText, assertActive) =>
           this.#beginExternalInputTurn(
             thread,
@@ -10371,6 +10458,11 @@ export class AppServerHost {
       started.gate.resolve();
       return started.turnId;
     } catch (error) {
+      // When waking a Turn parked on a schedule timer, never cancel the timer; report
+      // unaccepted native steer as THREAD_BUSY so watch delivery retries safely.
+      if (options?.activeTurnOnly && error instanceof ExternalSteerNotTakenError) {
+        throw new DelegationControlError("THREAD_BUSY", error.message, { notStarted: true });
+      }
       // The public send contract keeps `notStarted` only when the input was proven not taken.
       if (error instanceof ExternalSteerError) {
         throw new DelegationControlError(
@@ -11166,6 +11258,23 @@ export class AppServerHost {
           },
         },
       };
+    }
+    if (event.type === "turn.activity.changed") {
+      if (
+        this.#externalRuntime.get(thread.id) !== thread ||
+        !thread.running ||
+        thread.activeTurnId !== event.turnId
+      )
+        return;
+      const waiting = event.activity === "waitingOnSchedule";
+      if (thread.waitingOnSchedule === waiting) return;
+      thread.waitingOnSchedule = waiting;
+      await this.#setThreadStatus(thread, {
+        type: "active",
+        activeFlags: waiting ? [THREAD_ACTIVE_FLAG_WAITING_ON_SCHEDULE] : [],
+      });
+      if (waiting) this.#notifyThreadWatchDeliverable(thread.id);
+      return;
     }
     if (event.type === "session.title.changed") {
       if (
@@ -12033,6 +12142,7 @@ export class AppServerHost {
   }
 
   async #setThreadStatus(thread: ExternalThread, status: ExternalThreadStatus): Promise<void> {
+    if (status.type === "idle") thread.waitingOnSchedule = false;
     thread.thread.status = status;
     await this.#writer.json({
       method: "thread/status/changed",

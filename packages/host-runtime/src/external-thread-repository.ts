@@ -27,6 +27,7 @@ import {
 } from "@codexhost/mapping-store";
 import type { JsonObject, TodoPlan } from "@codexhost/protocol-core";
 import {
+  THREAD_ACTIVE_FLAG_WAITING_ON_SCHEDULE,
   THREAD_STEER_STRICT_TARGET_FIELD,
   hostThreadIdSchema,
   hostTurnIdSchema,
@@ -931,6 +932,7 @@ export function externalThreadValue(input: {
   turns: JsonObject[];
   sessionId: string;
   running?: boolean;
+  waitingOnSchedule?: boolean;
   loaded?: boolean;
   placement?: StoredSectionPlacementV1;
 }): JsonObject {
@@ -972,7 +974,10 @@ export function externalThreadValue(input: {
       input.loaded === false
         ? { type: "notLoaded" }
         : input.running
-          ? { type: "active", activeFlags: [] }
+          ? {
+              type: "active",
+              activeFlags: input.waitingOnSchedule ? [THREAD_ACTIVE_FLAG_WAITING_ON_SCHEDULE] : [],
+            }
           : { type: "idle" },
     turns: input.turns,
     preview: previewText,

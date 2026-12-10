@@ -174,7 +174,7 @@
       ),
     [data-chat-group-key]
   )
-  ~ .running
+  ~ :is(.running, .waitingSchedule)
   > .runningDivider {
   display: block;
 }
@@ -232,6 +232,28 @@
   .runningIconMotion {
     animation: runningIconSway 1.6s ease-in-out infinite;
   }
+}
+
+.waitingSchedule {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  --dsh-chat-flow-gap: 12px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: calc(var(--dsh-content-font-size, 14px) - 2px);
+  line-height: calc(22px + var(--dsh-content-font-delta, 0px));
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.waitingScheduleIcon {
+  flex: none;
+  width: calc(15px + var(--dsh-content-font-delta, 0px));
+  height: calc(15px + var(--dsh-content-font-delta, 0px));
+}
+
+.waitingScheduleText {
+  min-width: 0;
 }
 
 .openError {

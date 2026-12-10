@@ -10,6 +10,7 @@ import {
   type HostInteractionId,
   type HostItemId,
   type HostTurnId,
+  type THREAD_ACTIVE_FLAG_WAITING_ON_SCHEDULE,
 } from "@codexhost/shared-contracts";
 
 import type { ExternalThread, ExternalThreadRuntime } from "./external-thread-runtime.js";
@@ -22,7 +23,9 @@ export interface ProjectedTurn {
   startedAtMs?: number;
 }
 
-export type ExternalThreadStatus = { type: "active"; activeFlags: [] } | { type: "idle" };
+export type ExternalThreadActiveFlag = typeof THREAD_ACTIVE_FLAG_WAITING_ON_SCHEDULE;
+export type ExternalThreadStatus =
+  { type: "active"; activeFlags: ExternalThreadActiveFlag[] } | { type: "idle" };
 export type LiveFailedTurn = { failure: FailedTurn; items: JsonObject[]; error?: JsonObject };
 
 function isJsonObject(value: unknown): value is JsonObject {
@@ -344,6 +347,7 @@ export class ExternalTurnProjection {
       thread.thread.recencyAt = updatedAt;
     }
     if (event.type === "turn.started") {
+      thread.waitingOnSchedule = false;
       if (thread.clientCommand && !ephemeralTurn)
         thread.clientCommand.subsequentTurnId ??= event.turnId;
       // A successor Turn ends the attribution window of every earlier Turn.
@@ -380,6 +384,7 @@ export class ExternalTurnProjection {
       }
       thread.historyHydrated = false;
       thread.running = false;
+      thread.waitingOnSchedule = false;
       thread.activeTurnId = null;
       this.#host.steering.finishPendingAdmission(thread.id, event.turnId, event.outcome);
       // Before any completion message, so a client acting on it reads the touched record.

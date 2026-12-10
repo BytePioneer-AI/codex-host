@@ -18,7 +18,10 @@ import {
   WEB_ACTIVE_TURN_PROJECTION,
   WEB_FOLLOW_PROJECTION_KEYS,
   WEB_HANDOFF_PROJECTION,
+  WEB_WAITING_ON_SCHEDULE_PROJECTION,
   catalogModelForRef,
+  isThreadActivelyRunning,
+  isThreadWaitingOnSchedule,
   clientThreadSectionsSchema,
   type ClientThreadSections,
   clientThreadSectionMoveSchema,
@@ -1006,6 +1009,7 @@ export class ChSessions {
       row.cwd,
       threadRecencyMs(row),
       row.status.type,
+      isThreadWaitingOnSchedule(row.status),
       row.parentThreadId ?? null,
       this.tree.parent(row.id),
       descendantCounts?.get(row.id) ?? 0,
@@ -1029,6 +1033,7 @@ export class ChSessions {
       archiveForkParent: this.archiveForkParent(row),
       codexhostImportSource: row.codexhostImportSource ?? null,
       roleSnapshot: this.roleSnapshotOf(row),
+      [WEB_WAITING_ON_SCHEDULE_PROJECTION]: isThreadWaitingOnSchedule(row.status),
     };
   }
   private publishDroppedCatalog(
@@ -1386,7 +1391,7 @@ export class ChSessions {
     // History and running state must converge even when a live status notification
     // was missed. Use the Host status, not the last Turn's completion state.
     if (!this.closed)
-      this.events.emit("api-session/status", id, view.thread.status.type === "active");
+      this.events.emit("api-session/status", id, isThreadActivelyRunning(view.thread.status));
     return view;
   }
   private loadUsage(view: ChThreadHistory, force: boolean): void {
@@ -1539,12 +1544,13 @@ export class ChSessions {
       roleSnapshot: this.roleSnapshotOf(row),
       harnessIdentity: { id: harnessId, name: await this.catalog.name(harnessId) },
       sessionListMetadata: { blank: false, lastPromptAt: threadRecencyMs(row) },
+      [WEB_WAITING_ON_SCHEDULE_PROJECTION]: isThreadWaitingOnSchedule(row.status),
     };
     return {
       sessionId: row.id,
       cwd: row.cwd,
       updatedAt: threadRecencyMs(row),
-      running: row.status.type === "active",
+      running: isThreadActivelyRunning(row.status),
       blank: false,
       agentAvailable: true,
       ...(row.parentThreadId ? { parentSessionId: row.parentThreadId, origin: "subagent" } : {}),

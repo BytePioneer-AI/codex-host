@@ -47,6 +47,7 @@ import {
   REMOTE_PEER_FILE_PROXY_PATH,
   REMOTE_PEER_HOST_ID_PREFIX,
   WEB_HANDOFF_PROJECTION,
+  WEB_WAITING_ON_SCHEDULE_PROJECTION,
   type ThreadHandoffMetadata,
 } from "@codexhost/shared-contracts";
 import { fileMediaUrl, resolveWorkspacePath } from "@deepseek-ai/dsh-util-workspace-path";
@@ -67,6 +68,8 @@ declare module "@deepseek-ai/dsh-session-projection/types" {
     nativeConnection: { state: "connected" | "reconnecting"; message?: string } | null;
     /** Cross-Harness context handoff provenance for derived Threads. */
     codexhostHandoff: ThreadHandoffMetadata | null;
+    /** Active Turn is parked waiting on a native background schedule timer. */
+    [WEB_WAITING_ON_SCHEDULE_PROJECTION]: boolean;
   }
 }
 
@@ -342,6 +345,7 @@ export function ChatView({
   const carrier = useSyncExternalStore(connection.state.subscribe, connection.state.getSnapshot);
   const recoveryLasting = useSustainedRecovery(carrier !== "connected");
   const compacting = useProjection("compacting");
+  const waitingOnSchedule = useProjection(WEB_WAITING_ON_SCHEDULE_PROJECTION) === true;
   const handoffMeta = useProjection(WEB_HANDOFF_PROJECTION);
   const pendingHandoffRequest = useHandoffRequest((request) => request);
   const [handoffTarget, setHandoffTarget] = useState<{
@@ -709,6 +713,29 @@ export function ChatView({
                 stale={statusUnconfirmed}
                 t={t}
               />
+            )}
+            {!showRunningStatus && waitingOnSchedule && openState === "open" && (
+              <div className={css.waitingSchedule} role="status" data-chat-waiting-schedule>
+                <span className={css.runningDivider} aria-hidden="true" />
+                <span className={css.runningContent}>
+                  <svg
+                    className={css.waitingScheduleIcon}
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    aria-hidden="true"
+                  >
+                    <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.4" />
+                    <path
+                      d="M8 4.8V8.2L10.3 9.6"
+                      stroke="currentColor"
+                      strokeWidth="1.4"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                  <span className={css.waitingScheduleText}>{t("chat.waitingOnSchedule")}</span>
+                </span>
+              </div>
             )}
             {openState === "loading" && order.length > 0 && (
               <div className={css.syncing} role="status" data-history-syncing>

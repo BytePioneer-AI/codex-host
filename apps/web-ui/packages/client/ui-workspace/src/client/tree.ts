@@ -18,6 +18,7 @@ import {
   type ThreadReference,
 } from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
 
+import { WEB_WAITING_ON_SCHEDULE_PROJECTION } from "@codexhost/shared-contracts";
 import { buildThreadTree, pruneThreadTree, type ThreadTreeInfo } from "./thread-tree.ts";
 
 /** Only the shared external catalog advertises this capability; absence is unsupported. */
@@ -27,6 +28,7 @@ declare module "@deepseek-ai/dsh-session-projection/types" {
     threadTreeParent: string | null;
     threadTreeDescendantCount?: number | null;
     archiveForkParent: string | null;
+    [WEB_WAITING_ON_SCHEDULE_PROJECTION]?: boolean;
     remoteHost: {
       hostId: string;
       displayName: string;
@@ -79,6 +81,8 @@ export interface SessionNode {
   /** A Session-scoped UI consumer is awaiting this user. */
   pendingInteraction?: SessionPendingInteractionStatus;
   running: boolean;
+  /** Active Turn is parked waiting on a background schedule timer rather than generating. */
+  waitingOnSchedule?: boolean;
   /** Running direct children in the loaded subagent catalog. */
   runningSubagentCount: number;
   /** Finished running while not selected and not yet opened (the green "done" reminder dot). */
@@ -125,6 +129,8 @@ export interface SearchResultNode {
   /** A Session-scoped UI consumer is awaiting this user. */
   pendingInteraction?: SessionPendingInteractionStatus;
   running: boolean;
+  /** Active Turn is parked waiting on a background schedule timer rather than generating. */
+  waitingOnSchedule?: boolean;
   /** Running direct children in the loaded subagent catalog. */
   runningSubagentCount: number;
   /** Finished running while not selected and not yet opened (the green "done" reminder dot). */
@@ -478,16 +484,23 @@ export function sessionActivity(
   summary: SessionSummary,
   list: SessionListState,
   statuses: SessionStatuses,
-): Pick<SessionNode, "pendingInteraction" | "running" | "runningSubagentCount" | "completed"> {
+): Pick<
+  SessionNode,
+  "pendingInteraction" | "running" | "waitingOnSchedule" | "runningSubagentCount" | "completed"
+> {
   const status = statuses.get(summary.id);
   const pendingInteraction = visiblePendingKind(status?.pendingInteraction?.kind);
   const running = status?.running ?? summary.running;
+  const waitingOnSchedule =
+    !running && summary.projectionValues?.[WEB_WAITING_ON_SCHEDULE_PROJECTION] === true;
   const runningSubagentCount = runningChildCount(list, summary.id, statuses);
   return {
     running,
+    ...(waitingOnSchedule ? { waitingOnSchedule: true } : {}),
     runningSubagentCount,
     completed:
       !running &&
+      !waitingOnSchedule &&
       runningSubagentCount === 0 &&
       status?.pendingInteraction === undefined &&
       status?.completionUnread === true,
@@ -836,6 +849,9 @@ export function deriveSearchResults(
       const match = contentBySession.get(summary.id);
       const status = statuses.get(summary.id);
       const pendingInteraction = visiblePendingKind(status?.pendingInteraction?.kind);
+      const running = status?.running ?? summary.running;
+      const waitingOnSchedule =
+        !running && summary.projectionValues?.[WEB_WAITING_ON_SCHEDULE_PROJECTION] === true;
       const parentId = threadTreeParentOf(summary, list);
       return {
         id: summary.id,
@@ -847,10 +863,11 @@ export function deriveSearchResults(
               parentTitle: list.byId[SessionId(parentId)]?.title ?? "",
             }),
         remote: summary.projectionValues?.remoteHost ?? undefined,
-        running: status?.running ?? summary.running,
+        running,
+        ...(waitingOnSchedule ? { waitingOnSchedule: true } : {}),
         runningSubagentCount: runningChildCount(list, summary.id, statuses),
         ...(pendingInteraction === undefined ? {} : { pendingInteraction }),
-        completed: status?.completionUnread === true,
+        completed: !running && !waitingOnSchedule && status?.completionUnread === true,
         archived: archived.has(summary.id),
         ...(match === undefined ? {} : { snippet: match.snippet }),
       };

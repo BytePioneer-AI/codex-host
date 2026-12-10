@@ -376,6 +376,35 @@ describe("tool lifecycle and file changes", () => {
       outcome: { status: "failed" },
     });
   });
+  it("projects schedule calls as toolExecution instead of commandExecution", () => {
+    const { tools, events } = tracker();
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "sched-1",
+      name: "schedule",
+      title: "Run schedule",
+      kind: "other",
+      status: "in_progress",
+      rawInput: { DurationSeconds: 10, Prompt: "timer fired" },
+    });
+    expect(events[0]).toMatchObject({
+      type: "item.started",
+      item: {
+        type: "toolExecution",
+        toolName: "schedule",
+        arguments: { DurationSeconds: 10, Prompt: "timer fired" },
+      },
+    });
+    tools.handleToolEvent({
+      type: "tool.update",
+      toolCallId: "sched-1",
+      status: "completed",
+    });
+    expect(tools.completedSnapshots()[0]?.item).toMatchObject({
+      type: "toolExecution",
+      toolName: "schedule",
+    });
+  });
   it("projects ask_question as an active toolExecution item and exposes itemId + raw input for elicitation", () => {
     const { tools, events } = tracker();
     tools.handleToolEvent({

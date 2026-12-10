@@ -3,6 +3,7 @@ import { realpath } from "node:fs/promises";
 import path from "node:path";
 import type { JsonObject, JsonRpcRequest, JsonValue } from "@codexhost/protocol-core";
 import {
+  THREAD_ACTIVE_FLAG_WAITING_ON_SCHEDULE,
   THREAD_TREE_MAX_NODES,
   THREAD_TREE_SNAPSHOT_METHOD,
   THREAD_TREE_UNWATCH_METHOD,
@@ -134,7 +135,12 @@ function officialStatus(status: unknown): ThreadTreeStatus {
   if (status.type === "idle") return "idle";
   if (status.type !== "active") return "unknown";
   return Array.isArray(status.activeFlags) &&
-    status.activeFlags.some((flag) => flag === "waitingOnApproval" || flag === "waitingOnUserInput")
+    status.activeFlags.some(
+      (flag) =>
+        flag === "waitingOnApproval" ||
+        flag === "waitingOnUserInput" ||
+        flag === THREAD_ACTIVE_FLAG_WAITING_ON_SCHEDULE,
+    )
     ? "waiting"
     : "running";
 }

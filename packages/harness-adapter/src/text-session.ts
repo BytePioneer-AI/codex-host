@@ -577,6 +577,15 @@ export interface TurnStartedEvent {
   turnId: HostTurnId;
 }
 
+/** Whether an active Turn is executing work or parked waiting on a native background schedule. */
+export type HostTurnActivity = "running" | "waitingOnSchedule";
+
+export interface TurnActivityChangedEvent {
+  type: "turn.activity.changed";
+  turnId: HostTurnId;
+  activity: HostTurnActivity;
+}
+
 export interface AutonomousTurnStartedEvent {
   type: "turn.autonomous.started";
   turnId: HostTurnId;
@@ -666,6 +675,7 @@ export type HostEvent =
   | SubagentStateChangedEvent
   | SubagentTranscriptChangedEvent
   | TurnStartedEvent
+  | TurnActivityChangedEvent
   | AutonomousTurnStartedEvent
   | AutonomousTurnCompletedEvent
   | ItemStartedEvent

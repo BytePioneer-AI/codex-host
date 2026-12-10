@@ -3,8 +3,14 @@ import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import type { JsonObject } from "@codexhost/protocol-core";
 import type { HarnessSession, HostCommand } from "@codexhost/harness-adapter";
-import { harnessIdSchema, hostThreadIdSchema } from "@codexhost/shared-contracts";
+import {
+  THREAD_ACTIVE_FLAG_WAITING_ON_SCHEDULE,
+  harnessIdSchema,
+  hostThreadIdSchema,
+  hostTurnIdSchema,
+} from "@codexhost/shared-contracts";
 import type { DelegationControlApi } from "../src/delegation-types.js";
+import { DelegationWatchService } from "../src/delegation-watch.js";
 import { startDelegationControlServer } from "../src/delegation-control-server.js";
 import { runDelegationCli } from "../src/delegation-cli.js";
 import { OfficialRuntimeScope } from "../src/codex-runtime/official-runtime-scope.js";
@@ -909,6 +915,106 @@ describe("Delegation steering through CLI and Host", () => {
         status: "completed",
       });
     } finally {
+      await stopFixture(fixture);
+    }
+  });
+
+  it("exposes waitingOnSchedule status, routes plain turn/start via native steer, and wakes DelegationWatchService delivery without cancelling the timer Turn", async () => {
+    let api: DelegationControlApi | undefined;
+    let onThreadIdle: ((listener: (threadId: string) => void) => () => void) | undefined;
+    const fixture = createFixture({
+      onDelegationApi: (value, registration) => {
+        api = value;
+        onThreadIdle = registration?.onThreadIdle;
+        return undefined;
+      },
+    });
+    fixture.adapter.supportsSteer = true;
+    const parentThreadId = await startPiThread(fixture);
+    const parentTurnId = hostTurnIdSchema.parse(await startPiTurn(fixture, parentThreadId));
+    if (!api) throw new Error("Missing Delegation API");
+    const child = await api.start({
+      harnessId: "pi",
+      task: "child task",
+      cwd: "/synthetic",
+      parentThreadId,
+    });
+    const childThreadId = child.threadId;
+    const childTurnId = hostTurnIdSchema.parse(child.turnId);
+    const parentSession = fixture.adapter.sessions[0];
+    const childSession = fixture.adapter.sessions[1];
+    if (!parentSession || !childSession) throw new Error("Missing Sessions");
+
+    const watchService = new DelegationWatchService(api, { pollIntervalMs: 50 });
+    const unsubIdle = onThreadIdle?.((id) => watchService.nudge(id));
+    try {
+      // Register a watch on childThreadId to notify parentThreadId.
+      const watched = await watchService.watch({
+        threadId: childThreadId,
+        notifyThreadId: parentThreadId,
+        timeoutMs: 60_000,
+      });
+      expect(watched.state).toBe("watching");
+
+      // Parent enters waitingOnSchedule -> emits thread/status/changed with activeFlags: ["waitingOnSchedule"].
+      parentSession.emitEvent({
+        type: "turn.activity.changed",
+        turnId: parentTurnId,
+        activity: "waitingOnSchedule",
+      });
+      await expect(
+        fixture.collector.waitFor(
+          (message) =>
+            method(message, "thread/status/changed") &&
+            messageParams(message).threadId === parentThreadId &&
+            Array.isArray((messageParams(message).status as JsonObject | undefined)?.activeFlags) &&
+            (
+              (messageParams(message).status as { activeFlags: string[] }).activeFlags ?? []
+            ).includes(THREAD_ACTIVE_FLAG_WAITING_ON_SCHEDULE),
+        ),
+      ).resolves.toMatchObject({
+        params: {
+          threadId: parentThreadId,
+          status: { type: "active", activeFlags: [THREAD_ACTIVE_FLAG_WAITING_ON_SCHEDULE] },
+        },
+      });
+
+      // Plain turn/start from Web UI / Desktop succeeds via native activeTurn steer without cancelling.
+      fixture.desktopInput.write(
+        `${JSON.stringify({
+          id: "plain-start-during-wait",
+          method: "turn/start",
+          params: {
+            threadId: parentThreadId,
+            input: [{ type: "text", text: "user follow-up during timer wait" }],
+          },
+        })}\n`,
+      );
+      await expect(
+        fixture.collector.waitFor((message) => message.id === "plain-start-during-wait"),
+      ).resolves.toMatchObject({
+        result: { turn: { id: parentTurnId, status: "inProgress" } },
+      });
+      expect(parentSession.steers).toHaveLength(1);
+      expect(parentSession.cancellations).toHaveLength(0);
+
+      // Child finishes -> DelegationWatchService delivers immediately to waitingOnSchedule parent via native steer!
+      childSession.emitEvent({
+        type: "turn.completed",
+        turnId: childTurnId,
+        outcome: { status: "succeeded" },
+      });
+      await vi.waitFor(() => {
+        expect(parentSession.steers).toHaveLength(2);
+      });
+      expect(parentSession.steers[1]).toMatchObject({
+        turnId: parentTurnId,
+        input: [{ type: "text", text: expect.stringContaining(childThreadId) }],
+      });
+      expect(parentSession.cancellations).toHaveLength(0);
+    } finally {
+      unsubIdle?.();
+      await watchService.close();
       await stopFixture(fixture);
     }
   });

@@ -22,6 +22,7 @@ import {
   AntigravityAdapter,
   AntigravitySession,
   DETACHED_TOOL_CALL_IDLE_TTL_MS,
+  SCHEDULE_WAIT_QUIESCENCE_MS,
   normalizeAntigravityError,
 } from "../src/antigravity-adapter.js";
 import {
@@ -6280,5 +6281,149 @@ describe("native session titles", () => {
     expect(
       events(outputs).filter((event) => event.type === "session.title.changed").length,
     ).toBeLessThanOrEqual(1);
+  });
+});
+
+describe("schedule timer waiting activity", () => {
+  it("emits waitingOnSchedule when parked solely on a one-shot schedule timer, exits on steer/fire, and re-enters if schedule remains open", async () => {
+    const { adapter, transports } = fixture();
+    const { session, outputs } = await sessionOf(
+      await adapter.open({ kind: "create", cwd: process.cwd() }),
+    );
+    const id = turnId("t-sched-wait");
+    const started = await session.execute({
+      type: "turn.start",
+      turnId: id,
+      input: [{ type: "text", text: "set a 10s timer" }],
+    });
+    expect(started.ok).toBe(true);
+    const transport = await vi.waitFor(() => {
+      const t = transports[0];
+      if (!t?.handler) throw new Error("waiting for prompt handler");
+      return t;
+    });
+    // Step 1: LLM calls schedule(DurationSeconds: 10)
+    transport.eventHandler?.({ type: "usage.context", used: 1000, size: 100_000 });
+    transport.handler!.onEvent({
+      type: "tool.call",
+      toolCallId: "sched-1",
+      name: "schedule",
+      title: "Run schedule",
+      kind: "other",
+      status: "in_progress",
+      rawInput: { DurationSeconds: 10, Prompt: "timer fired" },
+    });
+    await new Promise((r) => setTimeout(r, SCHEDULE_WAIT_QUIESCENCE_MS + 40));
+    // Still awaiting the post-schedule model reply (no usage_update yet).
+    expect(events(outputs).filter((e) => e.type === "turn.activity.changed")).toEqual([]);
+
+    // Step 2: Model replies and ends inference with usage_update -> enters waitingOnSchedule.
+    transport.handler!.onEvent({ type: "agent.text", text: "Scheduled 10s timer." });
+    transport.eventHandler?.({ type: "usage.context", used: 1100, size: 100_000 });
+    await vi.waitFor(() => {
+      expect(events(outputs).filter((e) => e.type === "turn.activity.changed")).toEqual([
+        { type: "turn.activity.changed", turnId: id, activity: "waitingOnSchedule" },
+      ]);
+    });
+
+    // Steer during wait immediately exits waitingOnSchedule, then re-enters after steer reply.
+    const steered = await session.execute({
+      type: "turn.steer",
+      turnId: id,
+      input: [{ type: "text", text: "quick check" }],
+    });
+    expect(steered.ok).toBe(true);
+    expect(events(outputs).filter((e) => e.type === "turn.activity.changed")).toEqual([
+      { type: "turn.activity.changed", turnId: id, activity: "waitingOnSchedule" },
+      { type: "turn.activity.changed", turnId: id, activity: "running" },
+    ]);
+    // Prompt #1 resolves on steer; model answers steer while sched-1 stays open.
+    transport.result.resolve({ stopReason: "end_turn" });
+    transport.handler!.onEvent({ type: "agent.text", text: "STEER_OK" });
+    transport.eventHandler?.({ type: "usage.context", used: 1200, size: 100_000 });
+    await vi.waitFor(() => {
+      expect(events(outputs).filter((e) => e.type === "turn.activity.changed")).toHaveLength(3);
+    });
+    expect(events(outputs).filter((e) => e.type === "turn.activity.changed")[2]).toEqual({
+      type: "turn.activity.changed",
+      turnId: id,
+      activity: "waitingOnSchedule",
+    });
+
+    // Timer fires -> sched-1 completes -> immediately returns to running.
+    transport.handler!.onEvent({
+      type: "tool.update",
+      toolCallId: "sched-1",
+      name: "schedule",
+      status: "completed",
+    });
+    await vi.waitFor(() => {
+      expect(events(outputs).filter((e) => e.type === "turn.activity.changed")).toHaveLength(4);
+    });
+    expect(events(outputs).filter((e) => e.type === "turn.activity.changed")[3]).toEqual({
+      type: "turn.activity.changed",
+      turnId: id,
+      activity: "running",
+    });
+    transport.handler!.onEvent({ type: "agent.text", text: "TIMER_DONE" });
+    transport.steerResults[0]!.resolve({ stopReason: "end_turn" });
+    await completed(outputs);
+    await session.close();
+  });
+
+  it("does not enter waitingOnSchedule for IsDaemon schedules or when another non-schedule tool is in progress", async () => {
+    const { adapter, transports } = fixture();
+    const { session, outputs } = await sessionOf(
+      await adapter.open({ kind: "create", cwd: process.cwd() }),
+    );
+    const id = turnId("t-sched-nonblocking");
+    await session.execute({
+      type: "turn.start",
+      turnId: id,
+      input: [{ type: "text", text: "daemon + tool" }],
+    });
+    const transport = await vi.waitFor(() => {
+      const t = transports[0];
+      if (!t?.handler) throw new Error("waiting for prompt handler");
+      return t;
+    });
+    // Daemon schedule does not park the Turn.
+    transport.handler!.onEvent({
+      type: "tool.call",
+      toolCallId: "daemon-1",
+      name: "schedule",
+      kind: "other",
+      status: "in_progress",
+      rawInput: { CronExpression: "0 0 1 1 *", IsDaemon: true, Prompt: "daemon" },
+    });
+    transport.handler!.onEvent({ type: "agent.text", text: "DAEMON_SET" });
+    transport.eventHandler?.({ type: "usage.context", used: 1000, size: 100_000 });
+    await new Promise((r) => setTimeout(r, SCHEDULE_WAIT_QUIESCENCE_MS + 40));
+    expect(events(outputs).filter((e) => e.type === "turn.activity.changed")).toEqual([]);
+
+    // One-shot schedule alongside another open tool also stays actively running.
+    transport.handler!.onEvent({
+      type: "tool.call",
+      toolCallId: "sched-2",
+      name: "schedule",
+      kind: "other",
+      status: "in_progress",
+      rawInput: { DurationSeconds: 10, Prompt: "timer" },
+    });
+    transport.handler!.onEvent({
+      type: "tool.call",
+      toolCallId: "read-1",
+      name: "read_file",
+      kind: "read",
+      status: "in_progress",
+      rawInput: { Path: "/tmp/a" },
+    });
+    transport.eventHandler?.({ type: "usage.context", used: 1100, size: 100_000 });
+    await new Promise((r) => setTimeout(r, SCHEDULE_WAIT_QUIESCENCE_MS + 40));
+    expect(events(outputs).filter((e) => e.type === "turn.activity.changed")).toEqual([]);
+
+    transport.result.resolve({ stopReason: "end_turn" });
+    await completed(outputs);
+    await session.close();
   });
 });

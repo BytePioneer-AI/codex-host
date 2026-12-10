@@ -518,7 +518,12 @@ function SessionHoverContent({
   // On archived rows the archived line already says the session is inactive,
   // so resting statuses (idle/completed) drop; live activity still shows.
   const statuses = sessionStatuses(node, t).filter(
-    (status) => !(node.archived && (status.state === "done" || status.state === "idle")),
+    (status) =>
+      !(
+        node.archived &&
+        status.icon === undefined &&
+        (status.state === "done" || status.state === "idle")
+      ),
   );
   const remoteColor =
     node.remote !== undefined
@@ -752,7 +757,8 @@ export const SessionNodeItem = memo(
     const selected = node.id === currentId;
     const statuses = sessionStatuses(node, t);
     const primaryStatus = statuses[0];
-    const showStatus = !row.archived && primaryStatus.state !== "idle";
+    const showStatus =
+      !row.archived && (primaryStatus.state !== "idle" || primaryStatus.icon !== undefined);
     const remoteColor =
       row.remote !== undefined
         ? resolveRemotePeerColor(row.remote.hostId, row.remote.color)

@@ -1,4 +1,8 @@
-import type { ClientThreadSnapshot, ExtensionActivitySnapshot } from "@codexhost/shared-contracts";
+import {
+  isThreadWaitingOnSchedule,
+  type ClientThreadSnapshot,
+  type ExtensionActivitySnapshot,
+} from "@codexhost/shared-contracts";
 import type { ClientChannelEvents } from "./client-channel-events.js";
 
 type Notification = ExtensionActivitySnapshot["notifications"][number];
@@ -307,8 +311,10 @@ export class ExtensionActivity {
               return;
             }
             const before = this.#entries.get(id);
+            const waitingOnSchedule = isThreadWaitingOnSchedule(snapshot.thread.status);
             const running =
-              Boolean(snapshot.activeTurnId) || snapshot.thread.status.type === "active";
+              !waitingOnSchedule &&
+              (Boolean(snapshot.activeTurnId) || snapshot.thread.status.type === "active");
             const waiting = snapshot.interactions.length > 0;
             const hadDeferredCompletion =
               !request.startedNewTurn &&

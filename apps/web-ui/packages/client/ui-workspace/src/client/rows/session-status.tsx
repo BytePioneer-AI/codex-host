@@ -10,11 +10,15 @@ interface SessionStatus {
   state: StateDotState;
   label: string;
   trailingLabel?: string;
+  icon?: "timer";
 }
 
 /** Pending interaction is primary; live activity outranks completion reminders. */
 export function sessionStatuses(
-  node: Pick<SessionNode, "pendingInteraction" | "running" | "runningSubagentCount" | "completed">,
+  node: Pick<
+    SessionNode,
+    "pendingInteraction" | "running" | "waitingOnSchedule" | "runningSubagentCount" | "completed"
+  >,
   t: RowTranslate,
 ): readonly [SessionStatus, ...SessionStatus[]] {
   const subagents: SessionStatus | undefined =
@@ -63,6 +67,8 @@ export function sessionStatuses(
     return subagents === undefined ? [primary] : [primary, subagents];
   }
   if (subagents !== undefined) return [subagents];
+  if (node.waitingOnSchedule)
+    return [{ state: "idle", label: t("status.waitingSchedule"), icon: "timer" }];
   if (node.completed) return [{ state: "done", label: t("status.completed") }];
   return [{ state: "idle", label: t("status.idle") }];
 }
@@ -79,7 +85,31 @@ export function SessionStatusDots({
 }) {
   return (
     <>
-      <StateDot state={statuses[0].state} size={statuses[0].state === "ongoing" ? 16 : undefined} />
+      {statuses[0].icon === "timer" ? (
+        <svg
+          width="14"
+          height="14"
+          viewBox="0 0 16 16"
+          fill="none"
+          aria-hidden="true"
+          data-session-status="waiting-schedule"
+          style={{ color: "var(--dsw-alias-label-tertiary)", flexShrink: 0 }}
+        >
+          <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.4" />
+          <path
+            d="M8 4.8V8.2L10.3 9.6"
+            stroke="currentColor"
+            strokeWidth="1.4"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      ) : (
+        <StateDot
+          state={statuses[0].state}
+          size={statuses[0].state === "ongoing" ? 16 : undefined}
+        />
+      )}
       {statuses.map((status) => (
         <span className={css.visuallyHidden} key={status.label}>
           {status.label}

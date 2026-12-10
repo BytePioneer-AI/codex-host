@@ -203,6 +203,7 @@ export class HarnessDelegationCoordinator {
     text: string,
     sourceHostId?: string,
     automaticDelivery?: boolean,
+    options?: { activeTurnOnly?: boolean },
   ) => Promise<string>;
   readonly #notifyThreadStarted: (thread: JsonObject) => Promise<void>;
   readonly #notifyTreeChanged: (threadId: string) => void;
@@ -257,6 +258,7 @@ export class HarnessDelegationCoordinator {
       text: string,
       sourceHostId?: string,
       automaticDelivery?: boolean,
+      options?: { activeTurnOnly?: boolean },
     ): Promise<string>;
     notifyThreadStarted(thread: JsonObject): Promise<void>;
     notifyTreeChanged(threadId: string): void;
@@ -645,7 +647,14 @@ export class HarnessDelegationCoordinator {
       });
     }
     if (this.#externalThreadBusy(thread) || thread.activeTurnId) {
-      if (!input.steer) {
+      const canWakeScheduleWait =
+        !input.steer &&
+        thread.waitingOnSchedule &&
+        thread.running &&
+        thread.activeTurnId !== null &&
+        thread.admittingTurnId === null &&
+        !this.#externalQueueWaiting(thread);
+      if (!input.steer && !canWakeScheduleWait) {
         throw new DelegationControlError("THREAD_BUSY", "Thread already has an active Turn");
       }
       const turnId = await this.#steerExternalTurn(
@@ -653,6 +662,7 @@ export class HarnessDelegationCoordinator {
         input.message,
         input.sourceHostId,
         Boolean(input[AUTOMATIC_THREAD_DELIVERY]),
+        canWakeScheduleWait ? { activeTurnOnly: true } : undefined,
       );
       return this.#turnResult(thread.id, turnId, thread.harnessId);
     }

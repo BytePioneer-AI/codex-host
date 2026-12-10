@@ -136,6 +136,7 @@ import * as skillDiscovery from "./skill-discovery.js";
 import { ANTIGRAVITY_COMMAND_CATALOG, parseAndFormatAntigravityCommand } from "./slash-commands.js";
 import { AntigravitySubagents, readNativeSubagentStatus } from "./subagents.js";
 import { readSubagentTranscript } from "./subagent-transcript.js";
+import { compactToolName } from "./tool-projection.js";
 import { antigravityHome, createAntigravityUsageStatistics } from "./usage-statistics.js";
 
 const harnessId = harnessIdSchema.parse("antigravity");
@@ -147,6 +148,17 @@ export const EMPTY_MODEL_CATALOG_RETRY_DELAY_MS = 400;
 const QUOTA_BACKOFF_MAX_EXPONENT = 4;
 const QUOTA_SEVERE_ERROR_PATTERN = /\b(?:429|403)\b|RESOURCE_EXHAUSTED|PERMISSION_DENIED/iu;
 const COMPACTION_SYNC_DEBOUNCE_MS = 120;
+export const SCHEDULE_WAIT_QUIESCENCE_MS = 150;
+
+function isBlockingScheduleTool(name: string, args: unknown): boolean {
+  if (compactToolName(name) !== "schedule") return false;
+  const input =
+    args !== null && typeof args === "object" && !Array.isArray(args)
+      ? (args as Record<string, unknown>)
+      : null;
+  // Daemon cron schedules resolve session/prompt immediately and do not park the Turn.
+  return input?.IsDaemon !== true;
+}
 
 export const antigravitySessionCapabilities: HarnessSessionCapabilities = {
   configuration: {
@@ -379,6 +391,10 @@ interface ActiveTurn {
   compactionTimer?: ReturnType<typeof setTimeout> | undefined;
   compactionLastSyncAtMs?: number | undefined;
   readonly emittedCompactions: Set<number>;
+  readonly openScheduleToolIds: Set<string>;
+  readonly openOtherToolIds: Set<string>;
+  waitingOnSchedule: boolean;
+  scheduleWaitTimer?: ReturnType<typeof setTimeout> | undefined;
   tracker?: AntigravityToolTracker;
   detachedToolCallIds: Map<string, DetachedToolCallActivity>;
   replyBoundaries?: AntigravityReplyBoundaries;
@@ -1048,6 +1064,7 @@ export class AntigravitySession implements HarnessSession {
           void this.refreshUsage();
           this.#scheduleTurnCompactionSync(this.#active);
           this.#scheduleUsageRetry();
+          this.#armScheduleWaitCheck(this.#active);
         }
         break;
       }
@@ -1313,6 +1330,8 @@ export class AntigravitySession implements HarnessSession {
             return err("invalidRequest", "Turn is not active");
           if (!turn.cancelled) {
             turn.cancelled = true;
+            this.#clearScheduleWait(turn);
+            this.#setTurnWaitingOnSchedule(turn, false);
             turn.accounting.abort();
             this.#closeInteractions("cancelled", turn);
             try {
@@ -1380,6 +1399,9 @@ export class AntigravitySession implements HarnessSession {
         accounting: new AbortController(),
         detachedToolCallIds: new Map(),
         emittedCompactions: new Set(),
+        openScheduleToolIds: new Set(),
+        openOtherToolIds: new Set(),
+        waitingOnSchedule: false,
         replyItems: [],
         openReplies: new Set(),
         replyCursor: 0,
@@ -1432,6 +1454,8 @@ export class AntigravitySession implements HarnessSession {
       // Absorb eager rejections until #runTurn drains the chain in order.
       void steered.catch(() => undefined);
       this.#closeInteractions("cancelled", turn);
+      this.#clearScheduleWait(turn);
+      this.#setTurnWaitingOnSchedule(turn, false);
       this.#syncReplyBoundaries(turn);
       this.#completeText(turn, { status: "succeeded" }, true);
       turn.steered = true;
@@ -1659,6 +1683,7 @@ export class AntigravitySession implements HarnessSession {
       const responded = () => {
         if (turn.promptPhase === "returned") return;
         turn.promptPhase = "returned";
+        this.#clearScheduleWait(turn);
         recordPromptWindow();
       };
       const initialPrompt = transport.prompt(parts, {
@@ -1666,6 +1691,8 @@ export class AntigravitySession implements HarnessSession {
         onEvent: (event) => {
           if (event.type === "agent.text" || event.type === "agent.thought") {
             if (!this.#isCurrent(turn) || turn.cancelled) return;
+            this.#clearScheduleWait(turn);
+            this.#setTurnWaitingOnSchedule(turn, false);
             turn.firstOutputAtMs ??= Date.now();
             this.#appendText(
               turn,
@@ -1691,6 +1718,8 @@ export class AntigravitySession implements HarnessSession {
         onPermission: (request) => {
           const owner = this.#toolOwners.get(request.toolCall.toolCallId);
           if (owner && owner !== turn) return this.#permission(owner, request);
+          this.#clearScheduleWait(turn);
+          this.#setTurnWaitingOnSchedule(turn, false);
           turn.hasToolCalls = true;
           return this.#permission(turn, request);
         },
@@ -1699,6 +1728,8 @@ export class AntigravitySession implements HarnessSession {
             const owner = this.#toolOwners.get(request.toolCallId);
             if (owner && owner !== turn) return this.#question(owner, request);
           }
+          this.#clearScheduleWait(turn);
+          this.#setTurnWaitingOnSchedule(turn, false);
           turn.hasToolCalls = true;
           return this.#question(turn, request);
         },
@@ -1842,10 +1873,34 @@ export class AntigravitySession implements HarnessSession {
     this.#settledToolCallIds.delete(event.toolCallId);
     this.#toolOwners.set(event.toolCallId, turn);
     turn.hasToolCalls = true;
-    if (event.status === "completed" || event.status === "failed")
-      this.#closeInteractions("cancelled", turn, false, event.toolCallId);
+    const isTerminal = event.status === "completed" || event.status === "failed";
+    if (!turn.ended) {
+      this.#clearScheduleWait(turn);
+      if (isTerminal) {
+        const wasOpenSchedule = turn.openScheduleToolIds.delete(event.toolCallId);
+        turn.openOtherToolIds.delete(event.toolCallId);
+        if (wasOpenSchedule && turn.waitingOnSchedule) {
+          this.#setTurnWaitingOnSchedule(turn, false);
+        }
+      } else {
+        const toolName = event.name ?? event.title ?? "";
+        const toolArgs =
+          event.args ?? event.rawInput ?? turn.tracker.rawToolInput(event.toolCallId);
+        if (
+          turn.openScheduleToolIds.has(event.toolCallId) ||
+          isBlockingScheduleTool(toolName, toolArgs)
+        ) {
+          turn.openScheduleToolIds.add(event.toolCallId);
+          turn.openOtherToolIds.delete(event.toolCallId);
+        } else {
+          turn.openOtherToolIds.add(event.toolCallId);
+        }
+        this.#setTurnWaitingOnSchedule(turn, false);
+      }
+    }
+    if (isTerminal) this.#closeInteractions("cancelled", turn, false, event.toolCallId);
     turn.tracker.handleToolEvent(event);
-    if (event.status === "completed" || event.status === "failed") {
+    if (isTerminal) {
       turn.detachedToolCallIds.delete(event.toolCallId);
       this.#toolOwners.delete(event.toolCallId);
       this.#markToolSettled(event.toolCallId);
@@ -1853,6 +1908,61 @@ export class AntigravitySession implements HarnessSession {
       const detached = turn.detachedToolCallIds.get(event.toolCallId);
       if (detached) detached.lastUpdatedAtMs = Date.now();
     }
+  }
+  #hasPendingInteraction(turn: ActiveTurn): boolean {
+    for (const pending of this.#pending.values()) {
+      if (pending.owner === turn) return true;
+    }
+    return false;
+  }
+  #clearScheduleWait(turn: ActiveTurn): void {
+    if (turn.scheduleWaitTimer) {
+      clearTimeout(turn.scheduleWaitTimer);
+      turn.scheduleWaitTimer = undefined;
+    }
+  }
+  #setTurnWaitingOnSchedule(turn: ActiveTurn, waiting: boolean): void {
+    if (turn.waitingOnSchedule === waiting) return;
+    turn.waitingOnSchedule = waiting;
+    if (!this.#isCurrent(turn)) return;
+    this.#emit({
+      type: "turn.activity.changed",
+      turnId: turn.turnId,
+      activity: waiting ? "waitingOnSchedule" : "running",
+    });
+  }
+  #armScheduleWaitCheck(turn: ActiveTurn): void {
+    this.#clearScheduleWait(turn);
+    if (
+      !this.#isCurrent(turn) ||
+      turn.cancelled ||
+      turn.promptPhase !== "submitted" ||
+      turn.waitingOnSchedule ||
+      turn.openScheduleToolIds.size === 0 ||
+      turn.openOtherToolIds.size > 0 ||
+      this.#hasPendingInteraction(turn)
+    ) {
+      return;
+    }
+    // agy emits usage_update at the end of every LLM inference step; follow-up tool_call
+    // notifications arrive immediately (~5-10ms) afterward. Quiescence confirms the model
+    // finished its reply and is now parked solely on the open schedule timer.
+    turn.scheduleWaitTimer = setTimeout(() => {
+      turn.scheduleWaitTimer = undefined;
+      if (
+        !this.#isCurrent(turn) ||
+        turn.cancelled ||
+        turn.promptPhase !== "submitted" ||
+        turn.openScheduleToolIds.size === 0 ||
+        turn.openOtherToolIds.size > 0 ||
+        this.#hasPendingInteraction(turn)
+      ) {
+        return;
+      }
+      this.#syncReplyBoundaries(turn);
+      this.#setTurnWaitingOnSchedule(turn, true);
+    }, SCHEDULE_WAIT_QUIESCENCE_MS);
+    turn.scheduleWaitTimer.unref?.();
   }
   #appendText(turn: ActiveTurn, type: "agentMessage" | "reasoning", text: string): void {
     if (!text) return;
@@ -2033,6 +2143,8 @@ export class AntigravitySession implements HarnessSession {
     options?: { preservePendingIdentity?: boolean },
   ): void {
     if (!this.#isCurrent(turn)) return;
+    this.#clearScheduleWait(turn);
+    turn.waitingOnSchedule = false;
     if (turn.compactionTimer) {
       clearTimeout(turn.compactionTimer);
       turn.compactionTimer = undefined;

@@ -85,6 +85,8 @@ export interface ExternalThread {
   historicalPlans: ReadonlyMap<string, TodoPlan>;
   historyHydrated: boolean;
   running: boolean;
+  /** Active Turn is parked solely waiting on a native background schedule timer. */
+  waitingOnSchedule: boolean;
   activeTurnId: HostTurnId | null;
   /** Foreground Turn or command start awaiting Harness admission; not yet an active Turn. */
   admittingTurnId: HostTurnId | null;
@@ -712,6 +714,7 @@ export class ExternalThreadRuntime {
       historicalPlans: input.historicalPlans ?? new Map(),
       historyHydrated: true,
       running,
+      waitingOnSchedule: false,
       activeTurnId: null,
       admittingTurnId: null,
       autonomousTurnSequence: 0,

@@ -9,6 +9,7 @@
  */
 import {
   harnessModelRefKey,
+  isThreadActivelyRunning,
   sameHarnessModelRef,
   type HostThreadId,
 } from "@codexhost/shared-contracts";
@@ -734,7 +735,7 @@ export function installDesktopSurfacesLifecycle(
             title,
             cwd,
             updatedAt: normalizeTimestampMs(row.updatedAt ?? row.createdAt),
-            running: status?.type === "active",
+            running: isThreadActivelyRunning(status),
             ...(parentThreadId !== undefined ? { parentThreadId } : {}),
             ...(pendingInteractionKind !== undefined ? { pendingInteractionKind } : {}),
             ...(failed ? { failed: true } : {}),

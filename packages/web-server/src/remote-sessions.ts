@@ -29,6 +29,9 @@ import {
   REMOTE_CONTROLLER_REQUEST_MAX_BYTES,
   REMOTE_IDENTITY_MAX_LENGTH,
   WEB_FOLLOW_PROJECTION_KEYS,
+  WEB_WAITING_ON_SCHEDULE_PROJECTION,
+  isThreadActivelyRunning,
+  isThreadWaitingOnSchedule,
   webToolOutputReferenceSchema,
   webTurnDiffsRequestSchema,
   type HarnessCommandCatalog,
@@ -2702,7 +2705,7 @@ export class RemoteSessions {
       sessionId: id,
       cwd: "",
       updatedAt: threadRecencyMs(entry.row),
-      running: entry.online && entry.row.status.type === "active",
+      running: entry.online && isThreadActivelyRunning(entry.row.status),
       blank: false,
       agentAvailable: entry.online,
       projections: {
@@ -2710,6 +2713,8 @@ export class RemoteSessions {
         asOfSeq: 0,
         values: {
           title: threadListTitle({ ...entry.row, id: entry.identity.threadId }),
+          [WEB_WAITING_ON_SCHEDULE_PROJECTION]:
+            entry.online && isThreadWaitingOnSchedule(entry.row.status),
           remoteHost: {
             ...entry.identity,
             displayName: remoteHostDisplayName(host ?? { hostId: entry.identity.hostId }),

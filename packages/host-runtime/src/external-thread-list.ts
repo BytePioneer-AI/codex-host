@@ -11,6 +11,7 @@ import { externalThreadValue } from "./external-thread-repository.js";
 
 export interface ExternalThreadListRuntimeState {
   running: boolean;
+  waitingOnSchedule?: boolean;
   /** Submitted work remains visible while the Harness is establishing its native identity. */
   hasSubmittedTurn?: boolean;
 }
@@ -273,7 +274,12 @@ function externalListProjector(
       record,
       turns: [],
       sessionId,
-      ...(runtime ? { running: runtime.running } : { loaded: false }),
+      ...(runtime
+        ? {
+            running: runtime.running,
+            ...(runtime.waitingOnSchedule ? { waitingOnSchedule: true } : {}),
+          }
+        : { loaded: false }),
       ...(placement ? { placement } : {}),
     });
     return { ...entry, thread };

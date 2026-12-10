@@ -3,7 +3,9 @@ import { createHash } from "node:crypto";
 import {
   REASONING_TRANSCRIPT_COMMAND,
   WEB_ACTIVE_TURN_PROJECTION,
+  WEB_WAITING_ON_SCHEDULE_PROJECTION,
   clientItemTruncationSchema,
+  isThreadWaitingOnSchedule,
   measureTruncatedDiffStats,
   webToolOutputPreviews,
   type THREAD_STEER_STRICT_TARGET_FIELD,
@@ -75,7 +77,7 @@ export interface ChThread {
   createdAt: number;
   updatedAt: number;
   recencyAt?: number | null | undefined;
-  status: { type: string };
+  status: { type: string; activeFlags?: readonly string[] };
   turns: ChTurn[];
   historyMode?: "legacy" | "paginated";
   parentThreadId?: string | null;
@@ -811,6 +813,10 @@ export class ChThreadView {
         : thread.status.type === "active"
           ? (thread.turns.findLast((turn) => !finished(turn.status))?.id ?? null)
           : null,
+    );
+    this.log.setProjection(
+      WEB_WAITING_ON_SCHEDULE_PROJECTION,
+      isThreadWaitingOnSchedule(thread.status),
     );
     this.log.setProjection("codexhostToolOutput", Object.fromEntries(this.liveOutput));
     this.publishMessageTimes();

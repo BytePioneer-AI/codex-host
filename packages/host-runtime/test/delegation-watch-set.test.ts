@@ -402,31 +402,42 @@ it("retries a refused start on receiver idle and does not wake it for a refused 
   expect(h.send.mock.calls).toHaveLength(2);
 });
 
-it("includes a cancellation accepted during the registration reads in the synchronous result", async () => {
-  const h = harness(),
-    started = Promise.withResolvers<void>(),
-    read = Promise.withResolvers<DelegationThreadSnapshot>();
-  h.read.mockImplementationOnce(() => {
-    started.resolve();
-    return read.promise;
-  });
-  const registering = h.watch("a");
-  await started.promise;
-  await h.service.holdTarget(
-    "a",
-    undefined,
-    async () => ({ turnId: "t" }),
-    (r) => r,
-  );
-  read.resolve(state("a", "completed"));
-  expect(await registering).toMatchObject({
-    deliveryState: "settled",
-    reason: "memberCancelled",
-    members: [{ state: "cancelled" }],
-  });
-  await tick();
-  expect(h.send.mock.calls).toEqual([]);
-});
+it.each(["receiver check", "member read"] as const)(
+  "includes a cancellation accepted during the registration %s in the synchronous result",
+  async (stage) => {
+    const h = harness(),
+      started = Promise.withResolvers<void>(),
+      read = Promise.withResolvers<DelegationThreadSnapshot>();
+    h.threads.set("a", state("a", "completed"));
+    if (stage === "receiver check") {
+      vi.spyOn(h.options, "checkReceiver").mockImplementationOnce(async () => {
+        started.resolve();
+        await read.promise;
+      });
+    } else {
+      h.read.mockImplementationOnce(() => {
+        started.resolve();
+        return read.promise;
+      });
+    }
+    const registering = h.watch("a");
+    await started.promise;
+    await h.service.holdTarget(
+      "a",
+      undefined,
+      async () => ({ turnId: "t" }),
+      (r) => r,
+    );
+    read.resolve(state("a", "completed"));
+    expect(await registering).toMatchObject({
+      deliveryState: "settled",
+      reason: "memberCancelled",
+      members: [{ state: "cancelled" }],
+    });
+    await tick();
+    expect(h.send.mock.calls).toEqual([]);
+  },
+);
 
 it("persists an accepted cancel while the post-save registration read is still in flight", async () => {
   const h = harness(),
@@ -568,7 +579,7 @@ it.each(["deadline", "failed", "needsInput", "cancelled"] as const)(
             state: stop === "deadline" ? "running" : stop,
             ...(stop === "needsInput" ? { interactionId: "q", turnId: "t" } : {}),
           },
-          { threadId: "c", state: "pending" },
+          { threadId: "c", state: "running", turnId: "t" },
         ],
       };
       expect(await Promise.race([responses, Promise.resolve("pending")])).toMatchObject([
@@ -584,6 +595,128 @@ it.each(["deadline", "failed", "needsInput", "cancelled"] as const)(
       expect(h.send.mock.calls).toHaveLength(0);
     } finally {
       late.resolve(state("c", "failed"));
+      h.service.close();
+    }
+  },
+);
+
+it("reports a pinned local Turn missing from restored history as interrupted", async () => {
+  const h = harness();
+  const registered = await h.service.watchAll({
+    members: [{ threadId: "child", turnId: "t" }],
+    notifyThreadId: "lead",
+  });
+  expect(registered.members[0]).toMatchObject({ state: "running", turnId: "t" });
+  h.service.close();
+  h.threads.set("child", {
+    ...state("child", "completed", "replacement"),
+    turns: [{ turnId: "replacement", status: "completed", turnNumber: 1, messages: [] }],
+  });
+  const restored = new DelegationWatchSetService(h.options);
+  try {
+    await tick();
+    expect(h.send.mock.calls).toHaveLength(1);
+    expect(parseThreadWatchAllNotice(h.send.mock.calls[0]![1])).toMatchObject({
+      reason: "memberInterrupted",
+      completedCount: 0,
+      members: [{ state: "interrupted", turnId: "t", note: expect.stringMatching(/restart/i) }],
+    });
+  } finally {
+    restored.close();
+  }
+});
+
+it("counts a previously completed member when another reread fails before its 25ms reread returns", async () => {
+  const h = harness();
+  h.threads.set("done", state("done", "completed"));
+  const rereading = Promise.withResolvers<void>();
+  h.save.mockImplementationOnce(async (record) => {
+    h.data.set(record.watchSetId, structuredClone(record));
+    h.read.mockImplementation(async ({ threadId }) => {
+      if (threadId === "done") {
+        rereading.resolve();
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        return state(threadId, "completed");
+      }
+      return state(threadId, "failed");
+    });
+  });
+  const registration = h.watch("worker", "done");
+  await rereading.promise;
+  await tick(0);
+  expect(await Promise.race([registration, Promise.resolve("still waiting")])).toMatchObject({
+    deliveryState: "settled",
+    reason: "memberFailed",
+    completedCount: 1,
+    members: [
+      { state: "failed" },
+      { state: "completed", turnId: "t", lastObservedAt: expect.any(String) },
+    ],
+  });
+  await tick(25);
+  expect(h.send.mock.calls).toHaveLength(0);
+});
+
+it("uses a fresh reread when a Thread started another Turn during registration", async () => {
+  const h = harness();
+  h.threads.set("a", state("a", "completed", "old"));
+  h.save.mockImplementationOnce(async (record) => {
+    h.data.set(record.watchSetId, structuredClone(record));
+    h.threads.set("a", state("a", "running", "new"));
+  });
+  expect(await h.watch("a")).toMatchObject({
+    deliveryState: "watching",
+    completedCount: 0,
+    members: [{ state: "running", turnId: "new" }],
+  });
+});
+
+it.each(["receiver", "member"] as const)(
+  "times out a stuck first %s check and releases the request ID",
+  async (stage) => {
+    const h = harness();
+    const late = Promise.withResolvers<void>();
+    if (stage === "receiver")
+      vi.spyOn(h.options, "checkReceiver").mockImplementationOnce(() => late.promise);
+    else
+      h.read.mockImplementationOnce(async () => {
+        await late.promise;
+        return state("a", "failed");
+      });
+    const input = {
+      notifyThreadId: "lead",
+      members: [{ threadId: "a" }],
+      requestId: "request",
+      timeoutMs: 20,
+    };
+    const results = Promise.allSettled([h.service.watchAll(input), h.service.watchAll(input)]);
+    try {
+      await tick(19);
+      expect(await Promise.race([results, Promise.resolve("pending")])).toBe("pending");
+      await tick(1);
+      const rejection = {
+        status: "rejected",
+        reason: expect.objectContaining({
+          code: "RUNTIME_UNREACHABLE",
+          details: { timedOut: true },
+        }),
+      };
+      expect(await Promise.race([results, Promise.resolve("pending")])).toMatchObject([
+        rejection,
+        rejection,
+      ]);
+      expect(await h.service.listWatchSetSnapshots("lead")).toEqual([]);
+      expect(h.data.size).toBe(0);
+      h.threads.set("a", state("a", "completed"));
+      const retry = await h.service.watchAll(input);
+      expect(retry).toMatchObject({ deliveryState: "settled", reason: "allCompleted" });
+      late.resolve();
+      await tick(100);
+      expect(await h.service.listWatchSetSnapshots("lead")).toEqual([retry]);
+      expect(h.data.size).toBe(0);
+      expect(h.send.mock.calls).toHaveLength(0);
+    } finally {
+      late.resolve();
       h.service.close();
     }
   },

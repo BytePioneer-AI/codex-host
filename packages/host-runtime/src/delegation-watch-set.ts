@@ -67,6 +67,17 @@ const roster = (members: WatchSetMember[]) =>
 const forbidden = () =>
   new DelegationControlError("FORBIDDEN", "The watch set is unavailable to this receiver");
 
+function onDeadline(deadline: number, callback: () => void) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const schedule = () => {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) callback();
+    else timer = setTimeout(schedule, Math.min(remaining, 2_147_483_647)).unref();
+  };
+  schedule();
+  return () => clearTimeout(timer);
+}
+
 export class DelegationWatchSetService {
   readonly #sets = new Map<string, Entry>();
   readonly #registering = new Map<string, { roster: string; result: Promise<WatchSetSnapshot> }>();
@@ -229,22 +240,14 @@ export class DelegationWatchSetService {
     };
     const entry = this.#entry(record, true);
     try {
-      await this.options.checkReceiver(input.notifyThreadId);
-      await Promise.all(
-        members.map(async (member) => {
-          try {
-            await this.options.read(member);
-          } catch (error) {
-            if (
-              error instanceof DelegationControlError &&
-              ["THREAD_NOT_FOUND", "RUNTIME_UNREACHABLE"].includes(error.code)
-            )
-              return;
-            throw error;
-          }
-        }),
-      );
+      const checked = await this.#checkRegistration(entry);
       await this.#serial(async () => {
+        entry.record.members = entry.record.members.map((member, index) => {
+          const observation = checked[index];
+          return member.state !== "cancelled" && observation && this.#current(entry, observation)
+            ? observation.member
+            : member;
+        });
         await this.options.store?.save(entry.record);
         entry.registering = "rereading";
       });
@@ -260,36 +263,80 @@ export class DelegationWatchSetService {
     }
   }
 
+  async #checkRegistration(entry: Entry) {
+    const { deadline, notifyThreadId, members } = entry.record;
+    const expired = Promise.withResolvers<never>();
+    const timeout = () =>
+      new DelegationControlError("RUNTIME_UNREACHABLE", "Watch set registration checks timed out", {
+        timedOut: true,
+      });
+    const clearDeadline = onDeadline(deadline, () => expired.reject(timeout()));
+    try {
+      await Promise.race([expired.promise, this.options.checkReceiver(notifyThreadId)]);
+      if (Date.now() >= deadline) throw timeout();
+      const reads = members.map(async (member) => {
+        const key = memberKey(member);
+        const generation = entry.generations.get(key) ?? 0;
+        const held = this.#held.has(key);
+        try {
+          const target = await this.options.read(member);
+          if (!held)
+            return {
+              key,
+              generation,
+              member: evaluateThreadMember(member, target, new Date().toISOString()),
+            };
+        } catch (error) {
+          if (
+            error instanceof DelegationControlError &&
+            ["THREAD_NOT_FOUND", "RUNTIME_UNREACHABLE"].includes(error.code)
+          )
+            return;
+          throw error;
+        }
+      });
+      const observations = await Promise.race([expired.promise, Promise.all(reads)]);
+      if (Date.now() >= deadline) throw timeout();
+      return observations;
+    } finally {
+      clearDeadline();
+    }
+  }
+
   async #rereadRegistration(entry: Entry) {
     const done = Promise.withResolvers<void>();
     const observations = new Map<string, Observation>();
     let outstanding = entry.record.members.length;
     let collecting = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
 
     // Recheck generations under the same lock as cancellation before committing a summary.
     const check = () => {
       void this.#serial(async () => {
         if (!collecting) return;
-        const members = entry.record.members.map((member) => {
+        const fresh = entry.record.members.map((member) => {
+          if (member.state === "cancelled") return member;
           const observation = observations.get(memberKey(member));
-          return observation && this.#current(entry, observation) ? observation.member : member;
+          if (observation && this.#current(entry, observation)) return observation.member;
         });
-        if (outstanding && !settlement(members, entry.record.deadline)) return;
+        // Unfinished rereads contribute their last checked state to the summary.
+        // Only a fresh exceptional outcome or cancellation ends the reread early.
+        if (outstanding && Date.now() < entry.record.deadline) {
+          const reason = settlement(
+            fresh.filter((member) => member !== undefined),
+            Infinity,
+          );
+          if (!reason || reason === "allCompleted") return;
+        }
+        const members = entry.record.members.map((member, index) => fresh[index] ?? member);
         collecting = false;
         await this.#assess(entry, members, true);
         delete entry.registering;
         done.resolve();
       }).catch(done.reject);
     };
-    const deadline = () => {
-      const remaining = entry.record.deadline - Date.now();
-      if (remaining <= 0) check();
-      else timer = setTimeout(deadline, Math.min(remaining, 2_147_483_647)).unref();
-    };
     entry.onInitialCancel = check;
+    const clearDeadline = onDeadline(entry.record.deadline, check);
     try {
-      deadline();
       for (const member of entry.record.members) {
         void this.#observe(entry, member).then(
           (item) => {
@@ -310,14 +357,14 @@ export class DelegationWatchSetService {
       await done.promise;
     } finally {
       collecting = false;
-      clearTimeout(timer);
+      clearDeadline();
       delete entry.onInitialCancel;
     }
   }
   async #observe(entry: Entry, member: WatchSetMember) {
     const key = memberKey(member),
       generation = entry.generations.get(key) ?? 0;
-    if (this.#held.has(key) || member.state === "completed" || member.state === "cancelled") return;
+    if (this.#held.has(key) || member.state === "cancelled") return;
     let observation: WatchSetMember;
     try {
       observation = evaluateThreadMember(
@@ -352,14 +399,19 @@ export class DelegationWatchSetService {
         note: error instanceof Error ? error.message : String(error),
       };
     }
+    const missingTurn = member.requestedTurnId !== undefined && observation.state === "verifying";
     if (
       entry.restoredRunning?.has(key) &&
-      ["completed", "failed", "interrupted", "notFound"].includes(observation.state)
+      (missingTurn ||
+        ["completed", "failed", "interrupted", "notFound"].includes(observation.state))
     ) {
       observation = {
         ...observation,
         state: "interrupted",
-        note: `The Host Runtime restarted while this local Thread was running; its first observation after restart was ${observation.state}.`,
+        ...(missingTurn ? { turnId: member.requestedTurnId } : {}),
+        note: missingTurn
+          ? `The running Turn ${member.requestedTurnId} was missing from local Thread history after the Host Runtime restarted.`
+          : `The Host Runtime restarted while this local Thread was running; its first observation after restart was ${observation.state}.`,
       };
     }
     return { key, generation, member: observation };

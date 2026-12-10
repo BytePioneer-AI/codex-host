@@ -111,31 +111,23 @@ export function installRendererHostRpcRouting(
   // still issues each creation call; the selected carrier is applied to that call.
   const externalDrafts = new Map<string, { model: string; owner: RendererHostRoutePolicy }>();
   const selectedModels = new Map<string, string>();
-  const pluginRoutePrefix = "codexhost/plugin-v1@";
-  const decodePluginRoute = (carrier: string): Record<string, unknown> | null => {
-    if (!carrier.startsWith(pluginRoutePrefix)) return null;
-    const hex = carrier.slice(pluginRoutePrefix.length);
-    if (!/^(?:[a-f0-9]{2})+$/u.test(hex)) return null;
+  const prewarmCarrier = (carrier: string): string | null => {
+    const prefix = "codexhost/plugin-v1@";
+    if (!carrier.startsWith(prefix)) return null;
     try {
-      const bytes = Uint8Array.from(hex.matchAll(/../gu), ([byte]) => Number.parseInt(byte, 16));
-      const route: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-      return isRecord(route) ? route : null;
+      const json = carrier
+        .slice(prefix.length)
+        .replace(/[a-f0-9]{2}/gu, (byte) => String.fromCharCode(Number.parseInt(byte, 16)));
+      const route: unknown = JSON.parse(json);
+      if (!isRecord(route)) return null;
+      // Schema order keeps the encoding canonical: `prewarm` is its last field.
+      const payload = [...JSON.stringify({ ...route, prewarm: true })]
+        .map((character) => character.charCodeAt(0).toString(16).padStart(2, "0"))
+        .join("");
+      return `${prefix}${payload}`;
     } catch {
       return null;
     }
-  };
-  const encodePluginRoute = (route: Record<string, unknown>): string => {
-    const payload = Array.from(new TextEncoder().encode(JSON.stringify(route)), (byte) =>
-      byte.toString(16).padStart(2, "0"),
-    ).join("");
-    return `${pluginRoutePrefix}${payload}`;
-  };
-  const prewarmCarrier = (carrier: string): string | null => {
-    const route = decodePluginRoute(carrier);
-    if (!route || route.harnessId === "codex") return null;
-    const { roleSlug: _roleSlug, prewarm: _prewarm, ...rest } = route;
-    // Schema order keeps the encoding canonical: `prewarm` is its last field.
-    return encodePluginRoute({ ...rest, prewarm: true });
   };
   // The draft's workspace reaches the Host only through its prewarm. Publish it
   // so the Composer can ask for that workspace's live Harness commands.
@@ -174,22 +166,6 @@ export function installRendererHostRpcRouting(
     if (path[0] === "startConversation") {
       const draftId = isRecord(options) ? options.clientThreadId : null;
       model = typeof draftId === "string" ? (externalDrafts.get(draftId)?.model ?? null) : null;
-      if (model && nativeModel && !nativeModel.startsWith("codexhost/")) {
-        const route = decodePluginRoute(model);
-        if (
-          route &&
-          route.harnessId === "codex" &&
-          typeof route.roleSlug === "string" &&
-          route.model === undefined
-        ) {
-          // Preserve the user's native Codex model choice in canonical schema key order.
-          model = encodePluginRoute({
-            harnessId: "codex",
-            model: { id: nativeModel },
-            roleSlug: route.roleSlug,
-          });
-        }
-      }
     } else if (path[0] === "prewarmConversation") {
       // Desktop prewarms only local drafts; the pool is keyed by workspace, not Model.
       if (input.ephemeral !== true) publishDraftWorkspace("local", input.cwd);

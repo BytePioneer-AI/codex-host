@@ -19,7 +19,6 @@ import {
   harnessPermissionModeIdSchema,
   harnessThinkingOptionIdSchema,
   hostThreadIdSchema,
-  roleSlugSchema,
   type ExternalThreadForkParams,
   type GitHubStarPromptActionParams,
   type ThreadHandoffParams,
@@ -27,7 +26,6 @@ import {
   type HarnessPermissionModeId,
   type HarnessThinkingOptionId,
   type HostThreadId,
-  type RoleSlug,
   type ThreadCommandExecuteParams,
   type HarnessCommandsInspectParams,
   type ThreadCommandsInspectParams,
@@ -699,25 +697,14 @@ export function modelSelectionForAgent(
   model?: HarnessModelRef,
   thinkingOptionId?: HarnessThinkingOptionId,
   permissionModeId?: HarnessPermissionModeId,
-  roleSlug?: RoleSlug,
 ): ModelPowerSelection | null {
-  if (agent === "codex") {
-    if (!roleSlug) return officialSelection;
-    return {
-      model: encodeHarnessPluginRoute({
-        harnessId: "codex",
-        roleSlug: roleSlugSchema.parse(roleSlug),
-      }),
-      reasoningEffort,
-    };
-  }
+  if (agent === "codex") return officialSelection;
   return {
     model: encodeHarnessPluginRoute({
       harnessId: harnessIdSchema.parse(agent),
       ...(model ? { model } : {}),
       ...(thinkingOptionId ? { thinkingOptionId } : {}),
       ...(permissionModeId ? { permissionModeId } : {}),
-      ...(roleSlug ? { roleSlug: roleSlugSchema.parse(roleSlug) } : {}),
     }),
     reasoningEffort,
   };
@@ -732,7 +719,6 @@ export function installCurrentRendererAdapter(): {
     thinkingOptionId?: HarnessThinkingOptionId,
     permissionModeId?: HarnessPermissionModeId,
     composer?: Element,
-    roleSlug?: RoleSlug,
   ): boolean;
   canOpenHandoff(composer: Element, hostId?: string | null): boolean;
   openHandoff(composer: Element, targetHarnessId?: string, anchor?: HTMLElement): boolean;
@@ -1032,7 +1018,6 @@ export function installCurrentRendererAdapter(): {
   });
 
   const selectedPolicies = new Map<string, RendererDraftPrewarmPolicy>();
-  const draftPolicyCarriers = new Map<string, string | null>();
   const draftModels = createScopedDraftModelWriter();
   const handleRoutingPolicyChange = (): void => {
     currentRequestRoute();
@@ -1047,7 +1032,6 @@ export function installCurrentRendererAdapter(): {
     thinkingOptionId?: HarnessThinkingOptionId,
     permissionModeId?: HarnessPermissionModeId,
     composer?: Element,
-    roleSlug?: RoleSlug,
   ): boolean => {
     if (disposed || (composer && isOrbitComposer(composer))) return false;
     const selection = modelSelectionForAgent(
@@ -1057,7 +1041,6 @@ export function installCurrentRendererAdapter(): {
       model,
       thinkingOptionId,
       permissionModeId,
-      roleSlug,
     );
     const carrier = selection?.model;
     if (carrier !== null && carrier !== undefined && typeof carrier !== "string") return false;
@@ -1071,26 +1054,22 @@ export function installCurrentRendererAdapter(): {
       const target = composer ? findComposerModelTarget(composer) : null;
       if (target?.[0] === "conversation") return true;
       if (target?.[0] !== "default" || typeof target[1] !== "string" || !composer)
-        return (agent === "codex" && !roleSlug) || rejectDraftSwitch("draft-identity-unavailable");
+        return agent === "codex" || rejectDraftSwitch("draft-identity-unavailable");
       const draftKey = target[1];
       const binding = findScopedDraftModelBinding(composer, draftKey);
       if (!binding || !route.policy.scopedCreation) {
         return (
-          (agent === "codex" && !roleSlug && !draftModels.has(draftKey)) ||
+          (agent === "codex" && !draftModels.has(draftKey)) ||
           rejectDraftSwitch(binding ? "scoped-creation-unavailable" : "draft-writer-unverified")
         );
       }
       if (carrier && route.policy.requiresCreationMode && !binding.creationModes?.length)
         return rejectDraftSwitch("draft-submit-mode-unverified");
       // The draft write may synchronously render a new creation mode.
-      // For Codex Role drafts, register the Role carrier on the route policy while keeping
-      // Codex's native draft modelSettings untouched so the native Model/Reasoning picker stays usable.
-      const previous = draftPolicyCarriers.get(draftKey) ?? draftModels.model(draftKey);
-      const nextCarrier = carrier ?? null;
-      const draftModelCarrier = agent === "codex" ? null : nextCarrier;
-      const policyChanged = route.policy.select(nextCarrier, draftKey, binding.creationModes);
+      const previous = draftModels.model(draftKey);
+      const policyChanged = route.policy.select(carrier ?? null, draftKey, binding.creationModes);
       try {
-        draftModels.apply(draftKey, binding, draftModelCarrier);
+        draftModels.apply(draftKey, binding, carrier ?? null);
       } catch (error) {
         // The draft keeps its previous model, so its selection must name that model again.
         try {
@@ -1100,8 +1079,6 @@ export function installCurrentRendererAdapter(): {
         }
         throw error;
       }
-      if (nextCarrier === null) draftPolicyCarriers.delete(draftKey);
-      else draftPolicyCarriers.set(draftKey, nextCarrier);
       if (policyChanged) {
         modelUpdates += 1;
         liveStatus.modelUpdates = modelUpdates;
@@ -1144,7 +1121,6 @@ export function installCurrentRendererAdapter(): {
         () => idleReleaseSync.dispose(),
         () => preferencesSync.dispose(),
       ];
-      draftPolicyCarriers.clear();
       selectedPolicies.clear();
       for (const cleanup of cleanups) {
         try {

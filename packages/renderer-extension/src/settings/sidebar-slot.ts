@@ -243,7 +243,7 @@ function findMainTitlebarActionsContainer(titlebar: HTMLElement): HTMLElement | 
   );
   const firstGroup = controlGroups[0];
   if (firstGroup) {
-    let parent = firstGroup.parentElement;
+    const parent = firstGroup.parentElement;
     if (parent && parent !== toolbar && toolbar.contains(parent)) {
       return parent;
     }

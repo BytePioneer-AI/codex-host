@@ -1,6 +1,5 @@
 import { z } from "zod";
 
-import { roleSlugSchema } from "./agent-role.js";
 import { harnessModelRefSchema, harnessThinkingOptionIdSchema } from "./harness-models.js";
 import { harnessPermissionModeIdSchema } from "./harness-permission-modes.js";
 import { harnessPluginIdSchema } from "./harness-plugins.js";
@@ -10,20 +9,15 @@ export const HARNESS_PLUGIN_ROUTE_PREFIX = "codexhost/plugin-v1@";
 
 export const harnessPluginRouteSchema = z
   .object({
-    harnessId: z.union([harnessPluginIdSchema, z.literal("codex")]),
+    harnessId: harnessPluginIdSchema,
     model: harnessModelRefSchema.optional(),
     thinkingOptionId: harnessThinkingOptionIdSchema.optional(),
     permissionModeId: harnessPermissionModeIdSchema.optional(),
-    roleSlug: roleSlugSchema.optional(),
     /** A draft prewarm create: stays unsubmitted until the user's first Turn.
      * Desktop forwards only the Model of a main-process prewarm to thread/start. */
     prewarm: z.literal(true).optional(),
   })
-  .strict()
-  .refine(
-    (route) => route.harnessId !== "codex" || route.roleSlug !== undefined,
-    "Official Codex plugin route requires a Role slug",
-  );
+  .strict();
 export type HarnessPluginRoute = z.infer<typeof harnessPluginRouteSchema>;
 
 export function encodeHarnessPluginRoute(route: HarnessPluginRoute): string {

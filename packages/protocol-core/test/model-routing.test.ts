@@ -80,58 +80,6 @@ describe("external Harness transport model routing", () => {
     });
   });
 
-  it("decodes optional roleSlug for both external and official Codex plugin routes", () => {
-    const externalModel = encodeExternalTransportSelection("sample-agent", {
-      model: harnessModelRefSchema.parse({ id: "opaque-model" }),
-      thinkingOptionId: harnessThinkingOptionIdSchema.parse("high"),
-      roleSlug: "reviewer",
-    });
-    expect(
-      decodeCreateRoute({ id: 21, method: "thread/start", params: { model: externalModel } }),
-    ).toEqual({
-      harnessId: "sample-agent",
-      routeMode: "native",
-      transportModelId: externalModel,
-      model: { id: "opaque-model" },
-      thinkingOptionId: "high",
-      roleSlug: "reviewer",
-    });
-
-    const codexRoleModel = encodeHarnessPluginRoute(
-      harnessPluginRouteSchema.parse({
-        harnessId: "codex",
-        model: { id: "gpt-5.4" },
-        roleSlug: "reviewer",
-      }),
-    );
-    expect(
-      decodeCreateRoute({ id: 22, method: "thread/start", params: { model: codexRoleModel } }),
-    ).toEqual({
-      harnessId: "codex",
-      transportModelId: codexRoleModel,
-      model: { id: "gpt-5.4" },
-      roleSlug: "reviewer",
-    });
-
-    const codexRoleWithoutModel = encodeHarnessPluginRoute(
-      harnessPluginRouteSchema.parse({
-        harnessId: "codex",
-        roleSlug: "reviewer",
-      }),
-    );
-    expect(
-      decodeCreateRoute({
-        id: 23,
-        method: "thread/start",
-        params: { model: codexRoleWithoutModel },
-      }),
-    ).toEqual({
-      harnessId: "codex",
-      transportModelId: codexRoleWithoutModel,
-      roleSlug: "reviewer",
-    });
-  });
-
   it.each(["pi", "claude-code", "deepseek-harness", "opencode", "grok", "omp", "antigravity"])(
     "also accepts the shared codec for transitional identity %s",
     (harnessId) => {

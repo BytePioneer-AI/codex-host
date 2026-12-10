@@ -3193,10 +3193,7 @@ export class AppServerHost {
       };
       try {
         const route = decodeCreateRoute(nested);
-        if (
-          request.params.request.roleSlug !== undefined ||
-          (route && (route.harnessId !== "codex" || route.roleSlug !== undefined))
-        )
+        if (request.params.request.roleSlug !== undefined || (route && route.harnessId !== "codex"))
           request = nested;
       } catch (error) {
         await this.#writer.json(rpcError(request, -32602, errorMessage(error)));
@@ -3363,23 +3360,8 @@ export class AppServerHost {
     let role: AgentRole | undefined;
     if (request.method === "thread/start" && isRecord(request.params)) {
       const params = request.params as JsonObject;
-      let decodedRoute: ReturnType<typeof decodeCreateRoute>;
-      try {
-        decodedRoute = decodeCreateRoute(request);
-      } catch (error) {
-        await this.#writer.json(rpcError(request, -32602, errorMessage(error)));
-        return;
-      }
-      const isPrewarm =
-        params[EXTERNAL_THREAD_PREWARM_PARAM] === true || decodedRoute?.prewarm === true;
-      const rawRoleSlug =
-        params.roleSlug !== undefined
-          ? params.roleSlug
-          : isPrewarm
-            ? undefined
-            : decodedRoute?.roleSlug;
-      if (!isPrewarm && rawRoleSlug !== undefined) {
-        const slug = roleSlugSchema.safeParse(rawRoleSlug);
+      if (params.roleSlug !== undefined) {
+        const slug = roleSlugSchema.safeParse(params.roleSlug);
         if (!slug.success) {
           await this.#writer.json(rpcError(request, -32602, "Invalid Role slug"));
           return;

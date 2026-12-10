@@ -243,8 +243,8 @@ it.each(["local", remoteId])(
       expect(adapter.modelControl?.currentHostId?.()).toBe(hostId);
       expect(forComposer).toHaveBeenCalledTimes(1);
       expect(hostIdForComposer).not.toHaveBeenCalled();
-      // The local group preference subscription revalidates its own Host route.
-      expect(forHost.mock.calls).toEqual(hostId === "local" ? [["local"]] : [["local"], ["local"]]);
+      // The local settings owner and the Harness order sync (Composer's Host) each revalidate.
+      expect(forHost.mock.calls).toEqual(hostId === "local" ? [["local"]] : [["local"], [hostId]]);
 
       managers.delete(hostId);
       expect(adapter.modelControl?.currentHostId?.()).toBe(hostId);

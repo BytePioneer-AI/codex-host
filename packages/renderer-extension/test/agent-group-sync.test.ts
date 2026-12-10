@@ -260,6 +260,53 @@ describe("event-driven Harness display synchronization", () => {
     expect(old.listeners.size).toBe(0);
     stop();
   });
+  it("keeps a separate order for each Host and migrates legacy order only locally", async () => {
+    vi.useFakeTimers();
+    const local = eventHost();
+    const remote = eventHost();
+    const hosts = { local, "ssh:devbox": remote };
+    let hostId: keyof typeof hosts = "local";
+    const store = createAgentGroupPreferenceStore({
+      getItem: () => JSON.stringify([{ agent: "grok", section: "main" }]),
+    });
+    const stop = startAgentGroupSync(store, () => hosts[hostId], {
+      migrateLegacy: true,
+      hostId: () => hostId,
+    });
+    await settle();
+    const catalog = [
+      { id: "grok", name: "Grok" },
+      { id: "pi", name: "Pi" },
+    ];
+    expect(store.list(undefined, catalog).map(({ agent }) => agent)).toEqual(["grok", "pi"]);
+
+    hostId = "ssh:devbox";
+    stop.connect();
+    expect(store.list(undefined, catalog).map(({ agent }) => agent)).toEqual(["pi", "grok"]);
+    await settle();
+    expect(remote.setHarnessDisplaySettings).not.toHaveBeenCalled();
+    expect(store.list(new Set(["grok"]), catalog)).toEqual([
+      { agent: "pi", section: "main" },
+      { agent: "grok", section: "more" },
+    ]);
+    store.moveAgent("pi", "more", null, catalog);
+    await settle();
+    expect(store.sectionOf("pi")).toBe("more");
+
+    hostId = "local";
+    stop.connect();
+    expect(store.sectionOf("pi")).toBe("main");
+    expect(store.list(undefined, catalog)[0]?.agent).toBe("grok");
+    await settle();
+    expect((await local.getHarnessDisplaySettings()).entries).toEqual([
+      { agent: "grok", section: "main" },
+    ]);
+    expect((await remote.getHarnessDisplaySettings()).entries).toEqual([
+      { agent: "grok", section: "auto" },
+      { agent: "pi", section: "more" },
+    ]);
+    stop();
+  });
   it("uses explicit unsupported capability as a legacy fallback", async () => {
     vi.useFakeTimers();
     const client = eventHost();

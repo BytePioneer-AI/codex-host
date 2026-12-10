@@ -338,8 +338,15 @@ export function installRendererSettingsRailTrigger(options: {
     ) {
       insertionPoint.parent.insertBefore(trigger.root, insertionPoint.before);
     }
-    trigger.root.style.marginRight =
-      insertionPoint.mode === "titlebar-end" && insertionPoint.before === null ? "10px" : "";
+    const pinnedToTitlebar =
+      insertionPoint.mode === "titlebar-end" &&
+      insertionPoint.parent.matches("header[data-app-shell-titlebar]");
+    trigger.root.style.position = pinnedToTitlebar ? "absolute" : "";
+    trigger.root.style.top = pinnedToTitlebar ? "0" : "";
+    trigger.root.style.right = pinnedToTitlebar ? "12px" : "";
+    trigger.root.style.height = pinnedToTitlebar ? "100%" : "";
+    trigger.root.style.zIndex = pinnedToTitlebar ? "2" : "";
+    trigger.root.style.marginRight = "";
     return true;
   };
 

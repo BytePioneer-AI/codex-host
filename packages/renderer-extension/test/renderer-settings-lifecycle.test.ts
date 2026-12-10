@@ -918,15 +918,16 @@ describe("Renderer Settings lifecycle", () => {
       expect(trigger.root?.nextSibling).toBe(controlGroup);
       expect(actualTrigger.inspectRendererSettingsContract(document).insertionPointCount).toBe(1);
 
-      // On pages with an empty titlebar end slot (e.g. Automations / Plugins), stays in titlebar-end
-      // instead of falling back to the sidebar footer.
+      // On pages where the titlebar end slot is offset down (e.g. Automations / Spaces / Plugins),
+      // pins directly to the top-right strip of the titlebar instead of overlapping page buttons.
       endSlot.innerHTML =
         '<div aria-hidden="true"></div><div><div class="inline-flex"></div></div>';
-      const emptyTrack = endSlot.querySelector<HTMLElement>(".inline-flex")!;
+      endSlot.getBoundingClientRect = () => rect(1330, 46, 70, 46);
       expect(trigger.refresh()).toBe(true);
-      expect(trigger.root?.parentElement).toBe(emptyTrack);
+      expect(trigger.root?.parentElement).toBe(dom.titlebar);
       expect(trigger.root?.getAttribute("data-codexhost-mount-surface")).toBe("titlebar-end");
-      expect(trigger.root?.style.marginRight).toBe("10px");
+      expect(trigger.root?.style.position).toBe("absolute");
+      expect(trigger.root?.style.right).toBe("12px");
 
       // Restoring legacy 2-column rail switches back to icon-only rail mode.
       const rail = document.createElement("nav");

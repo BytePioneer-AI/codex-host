@@ -258,9 +258,14 @@ export function findTitlebarEndInsertionPoint(
 ): SidebarActionInsertionPoint | null {
   for (const titlebar of ownerDocument.querySelectorAll<HTMLElement>(TITLEBAR_SELECTOR)) {
     if (!isVisibleBox(titlebar) || titlebar.closest(INACTIVE_PAGE_SELECTOR)) continue;
+    const titlebarTop = titlebar.getBoundingClientRect().top;
+    const isInTopStrip = (element: HTMLElement): boolean => {
+      const bounds = element.getBoundingClientRect();
+      return (bounds.width === 0 && bounds.height === 0) || bounds.top <= titlebarTop + 20;
+    };
 
     const actionsContainer = findMainTitlebarActionsContainer(titlebar);
-    if (actionsContainer) {
+    if (actionsContainer && isInTopStrip(actionsContainer)) {
       return {
         parent: actionsContainer,
         before: firstNonCodexhostChild(actionsContainer),
@@ -269,51 +274,46 @@ export function findTitlebarEndInsertionPoint(
     }
 
     const endSlot = titlebar.querySelector<HTMLElement>(TITLEBAR_END_SLOT_SELECTOR);
-    if (!endSlot || isHiddenWithin(endSlot, titlebar)) continue;
+    if (endSlot && !isHiddenWithin(endSlot, titlebar) && isInTopStrip(endSlot)) {
+      const focusMain = endSlot.querySelector<HTMLElement>(TITLEBAR_FOCUS_MAIN_SELECTOR);
+      let container: HTMLElement | null =
+        focusMain && !isHiddenWithin(focusMain, endSlot) ? focusMain : null;
 
-    const focusMain = endSlot.querySelector<HTMLElement>(TITLEBAR_FOCUS_MAIN_SELECTOR);
-    let container: HTMLElement | null =
-      focusMain && !isHiddenWithin(focusMain, endSlot) ? focusMain : null;
+      if (!container) {
+        const controlGroup = endSlot.querySelector<HTMLElement>("[data-control-group]");
+        if (
+          controlGroup?.parentElement &&
+          endSlot.contains(controlGroup.parentElement) &&
+          !isHiddenWithin(controlGroup.parentElement, endSlot)
+        ) {
+          container = controlGroup.parentElement;
+        }
+      }
 
-    if (!container) {
-      const controlGroup = endSlot.querySelector<HTMLElement>("[data-control-group]");
-      if (
-        controlGroup?.parentElement &&
-        endSlot.contains(controlGroup.parentElement) &&
-        !isHiddenWithin(controlGroup.parentElement, endSlot)
-      ) {
-        container = controlGroup.parentElement;
+      if (!container) {
+        const nativeButton = [...endSlot.querySelectorAll("button")].find(
+          (button) => isNativeControlButton(button) && !isHiddenWithin(button, endSlot),
+        );
+        if (nativeButton?.parentElement && endSlot.contains(nativeButton.parentElement)) {
+          container = nativeButton.parentElement;
+        }
+      }
+
+      if (container && isInTopStrip(container)) {
+        return {
+          parent: container,
+          before: firstNonCodexhostChild(container),
+          mode: "titlebar-end",
+        };
       }
     }
 
-    if (!container) {
-      const nativeButton = [...endSlot.querySelectorAll("button")].find(
-        (button) => isNativeControlButton(button) && !isHiddenWithin(button, endSlot),
-      );
-      if (nativeButton?.parentElement && endSlot.contains(nativeButton.parentElement)) {
-        container = nativeButton.parentElement;
-      }
+    // Pages such as Automations, Spaces, and Plugins offset their inner header down by
+    // `--app-shell-page-header-offset` (leaving the top titlebar strip empty). Pin directly
+    // to the top-right edge of the titlebar so the pill never overlaps page-level buttons.
+    if (endSlot) {
+      return { parent: titlebar, before: null, mode: "titlebar-end" };
     }
-
-    if (!container) {
-      // Pages like Automations / Plugins / Spaces render an empty titlebar end slot whose
-      // visible flex track sits after the aria-hidden grid spacer.
-      const visibleSlotChild = [...endSlot.children].find(
-        (child): child is HTMLElement => child instanceof HTMLElement && !isExplicitlyHidden(child),
-      );
-      const innerTrack =
-        visibleSlotChild &&
-        visibleSlotChild.firstElementChild instanceof HTMLElement &&
-        !isExplicitlyHidden(visibleSlotChild.firstElementChild) &&
-        !visibleSlotChild.firstElementChild.matches(CODEXHOST_TRIGGER_SELECTOR)
-          ? visibleSlotChild.firstElementChild
-          : visibleSlotChild;
-      if (innerTrack) container = innerTrack;
-    }
-
-    if (!container) continue;
-
-    return { parent: container, before: firstNonCodexhostChild(container), mode: "titlebar-end" };
   }
   return null;
 }

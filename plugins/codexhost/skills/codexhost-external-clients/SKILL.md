@@ -16,12 +16,11 @@ Requires Codex Desktop or `codexhost web` with external listening enabled.
 ## Tokens and scopes
 
 ```bash
-codexhost client add my-bot                 # prints chc_... once; default dispatch
-codexhost client set my-bot --scope read
-codexhost client set my-bot --scope dispatch
+codexhost client add my-bot --scope read    # prints chc_... once
 codexhost client list
-codexhost client remove my-bot
 ```
+
+If this client needs dispatch operations, grant them explicitly with `codexhost client set my-bot --scope dispatch`.
 
 Send on every HTTP request:
 
@@ -33,6 +32,12 @@ Content-Type: application/json
 `read` may call info/list/inspect/read/wait/watches/events. `dispatch` is required for delegate/send/cancel/watch/unwatch/export/recycle. Registration lives in `$CODEXHOST_DATA_DIR/external-clients.json` (default `~/.codexhost`).
 
 Same-user interactive CLI can skip named tokens via `cli-credentials.json`. HTTP and MCP never skip auth.
+
+Only when this client no longer needs access, revoke its token:
+
+```bash
+codexhost client remove my-bot
+```
 
 ## Action endpoints
 

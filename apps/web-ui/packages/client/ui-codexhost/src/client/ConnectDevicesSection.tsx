@@ -37,27 +37,19 @@ import {
 } from "./RemotePeersPanel.tsx";
 import css from "./ConnectDevicesSection.module.css";
 
-export type ConnectDevicesTab = "share" | "peers";
+import {
+  getConnectDevicesTab,
+  setConnectDevicesTab,
+  subscribeConnectDevicesTab,
+  type ConnectDevicesTab,
+} from "./connect-devices-tab.ts";
 
-let activeConnectDevicesTab: ConnectDevicesTab = "share";
-const connectDevicesTabListeners = new Set<() => void>();
-
-export function setConnectDevicesTab(tab: ConnectDevicesTab): void {
-  if (activeConnectDevicesTab === tab) return;
-  activeConnectDevicesTab = tab;
-  for (const listener of connectDevicesTabListeners) listener();
-}
-
-export function subscribeConnectDevicesTab(listener: () => void): () => void {
-  connectDevicesTabListeners.add(listener);
-  return () => {
-    connectDevicesTabListeners.delete(listener);
-  };
-}
-
-export function getConnectDevicesTab(): ConnectDevicesTab {
-  return activeConnectDevicesTab;
-}
+export {
+  getConnectDevicesTab,
+  setConnectDevicesTab,
+  subscribeConnectDevicesTab,
+  type ConnectDevicesTab,
+};
 
 type Translate = PropsLocale<"codexhostImport">["t"];
 type ConfirmKind = "regenerate" | "stop" | "signOut";

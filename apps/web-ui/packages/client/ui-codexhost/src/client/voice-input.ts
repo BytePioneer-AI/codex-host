@@ -4,7 +4,8 @@ import type {
   VoiceTranscribeResult,
 } from "@codexhost/shared-contracts";
 import { isNativeShell } from "./shell-notifications.ts";
-import { convertAudioBlobToPcm16Wav, isWavMimeType } from "./voice-wav.ts";
+
+const WAV_MIME_PATTERN = /^audio\/(?:x-)?wav(?:;|$)/i;
 
 /** Cursor or end-of-draft range captured before asynchronous transcription. */
 export interface VoiceInsertionSpan {
@@ -659,10 +660,13 @@ export class VoiceInput {
     }, SLOW_TRANSCRIPTION_MS);
     try {
       const rawAudio = entry.audio;
-      const audioToUpload =
-        this.audioFormat === "wav" && !isWavMimeType(rawAudio.type)
-          ? await (this.options.prepareWavAudio ?? convertAudioBlobToPcm16Wav)(rawAudio, 16000)
-          : rawAudio;
+      let audioToUpload = rawAudio;
+      if (this.audioFormat === "wav" && !WAV_MIME_PATTERN.test(rawAudio.type)) {
+        const prepareWav =
+          this.options.prepareWavAudio ??
+          (await import("./voice-wav.ts")).convertAudioBlobToPcm16Wav;
+        audioToUpload = await prepareWav(rawAudio, 16000);
+      }
       if (
         generation !== entry.generation ||
         this.entries.get(sessionId) !== entry ||

@@ -1,6 +1,3 @@
-import type { Context as ClientContext } from "@deepseek-ai/cordis";
-import type {} from "@deepseek-ai/dsh-client-locale/client";
-import type {} from "@deepseek-ai/dsh-client-ui-theme/client";
 import {
   HOST_EXTENSION_PAGE_API_VERSION,
   type DesktopExtensionDispose,
@@ -10,29 +7,14 @@ import {
   type HostExtensionRuntimeEntry,
   type JsonObject,
 } from "@codexhost/shared-contracts";
-import type { HostSettingsSource } from "../HostSettingsSection.tsx";
+import type { HostSettingsSource } from "../host-settings-loader.ts";
 import { toExtensionLocale } from "../web-extensions-helpers.ts";
 import { isHostExtensionRevisionConflictError } from "../web-native-extension-management-api.ts";
 import { cloneJsonObject, resolveHostExtensionAssetUrl } from "./api.ts";
+import { webExtensionAppearance, type SurfaceAppearance } from "./appearance.ts";
 import { webNativeExtensionRpcClient, type WebNativeExtensionRpcClient } from "./rpc.ts";
 
-interface SurfaceAppearance {
-  readonly locale: HostSettingsSource<string>;
-  readonly colorScheme: HostSettingsSource<HostExtensionPageColorScheme>;
-}
-
-export function webExtensionAppearance(ctx: ClientContext): SurfaceAppearance {
-  return {
-    locale: {
-      get: () => ctx.locale.getLocale().active,
-      subscribe: (listener) => ctx.locale.subscribe(listener),
-    },
-    colorScheme: {
-      get: () => ctx.theme.getTheme().active.colorScheme,
-      subscribe: (listener) => ctx.on("theme/change", listener),
-    },
-  };
-}
+export { webExtensionAppearance, type SurfaceAppearance };
 
 /** One generation of a `page` or `widget`, with shared API and lifetime. */
 export function createWebExtensionSurface({

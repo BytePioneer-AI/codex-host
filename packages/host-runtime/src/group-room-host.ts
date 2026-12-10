@@ -11,6 +11,7 @@ import {
   hasGroupNoReplyDirective,
   isGroupNoReply,
   maskGroupMentionCode,
+  normalizeGroupFormerThreadIds,
   resolveGroupMaxAgentHops,
   resolveGroupMemoryMaxBytes,
   splitGroupMentionSegments,
@@ -265,6 +266,19 @@ export function sanitizeGroupFailureReason(
     .slice(0, maxLength - 1)
     .join("")
     .trimEnd()}…`;
+}
+
+function replaceSeatThread(
+  member: GroupMember,
+  target: Pick<GroupMember, "threadId" | "harnessId">,
+): void {
+  member.formerThreadIds = normalizeGroupFormerThreadIds(
+    [...(member.formerThreadIds ?? []), member.threadId].filter((id) => id !== target.threadId),
+  );
+  member.threadId = target.threadId;
+  member.harnessId = target.harnessId;
+  member.lastRosterVersion = 0;
+  member.lastMemoryVersion = 0;
 }
 
 function formatMemberFailureNotice(displayName: string, rawReason: string | undefined): string {
@@ -1747,10 +1761,7 @@ export class GroupRoomHost {
                 }
               }
             }
-            member.threadId = input.targetThread.threadId;
-            member.harnessId = input.targetThread.harnessId;
-            member.lastRosterVersion = 0;
-            member.lastMemoryVersion = 0;
+            replaceSeatThread(member, input.targetThread);
             member.lastDeliveredSeq = nextDeliveredSeq;
             room.rosterVersion++;
             validateGroupRoster(room);
@@ -1883,11 +1894,8 @@ export class GroupRoomHost {
   ): Promise<GroupsRebindMemberResult> {
     const { roomId } = room;
     const previousThreadId = member.threadId;
-    member.threadId = target.threadId;
-    member.harnessId = target.harnessId;
+    replaceSeatThread(member, target);
     if (options.preserveSidebarVisibility !== true) member.showInSidebar = true;
-    member.lastRosterVersion = 0;
-    member.lastMemoryVersion = 0;
     if (options.keepCursor !== true) {
       member.lastDeliveredSeq =
         options.redeliverFrom !== undefined ? options.redeliverFrom - 1 : room.lastSeq;

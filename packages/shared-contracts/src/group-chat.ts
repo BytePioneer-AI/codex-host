@@ -12,7 +12,12 @@ import {
   harnessPermissionModeCatalogSchema,
   harnessPermissionModeIdSchema,
 } from "./harness-permission-modes.js";
-import { harnessIdSchema, harnessThinkingOptionIdSchema, hostThreadIdSchema } from "./ids.js";
+import {
+  harnessIdSchema,
+  harnessThinkingOptionIdSchema,
+  hostThreadIdSchema,
+  type HostThreadId,
+} from "./ids.js";
 
 export const GROUP_CONTEXT_MAX_BYTES = 16_384;
 export const GROUP_SINGLE_MESSAGE_MAX_BYTES = 4_096;
@@ -28,6 +33,11 @@ export const DEFAULT_GROUP_MAX_AGENT_HOPS = 10;
 export const LEGACY_MAX_GROUP_AGENT_HOPS = 20;
 export const MAX_GROUP_AGENT_HOPS = 200;
 export const GROUP_NOTICE_MAX_LENGTH = 2_000;
+const MAX_FORMER_THREAD_IDS_PER_SEAT = 32;
+
+export function normalizeGroupFormerThreadIds(ids: HostThreadId[]): HostThreadId[] {
+  return [...new Set(ids)].slice(-MAX_FORMER_THREAD_IDS_PER_SEAT);
+}
 
 let cachedUtf8Encoder: TextEncoder | null | undefined;
 export function groupUtf8ByteLength(text: string): number {
@@ -126,6 +136,11 @@ const optionalMemberEdits = {
 export const groupMemberSchema = z.object({
   memberId: groupMemberIdSchema,
   threadId: hostThreadIdSchema,
+  formerThreadIds: z
+    .array(hostThreadIdSchema)
+    .transform(normalizeGroupFormerThreadIds)
+    .default([])
+    .optional(),
   handle: groupMemberHandleSchema,
   displayName: nonblankString,
   note: z.string().optional(),

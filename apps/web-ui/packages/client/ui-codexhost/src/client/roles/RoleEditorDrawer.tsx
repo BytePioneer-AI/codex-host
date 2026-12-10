@@ -17,7 +17,9 @@ import {
 } from "@codexhost/shared-contracts/roles";
 import {
   harnessIdSchema,
+  harnessPermissionModeIdSchema,
   harnessThinkingOptionIdSchema,
+  localizeHarnessPresentation,
   roleAccentColorSchema,
   roleModelToSelectionKey,
   selectionKeyToRoleModel,
@@ -39,6 +41,7 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { SelectField } from "../SelectField.tsx";
+import { useGroupMemberPermissionModes } from "../groups/use-group-member-permission-modes.ts";
 import { RoleBadgeCard } from "./RoleBadgeCard.tsx";
 import { RoleHarnessIcon } from "./RoleHarnessIcon.tsx";
 import { RolePromptPopover } from "./RolePromptPopover.tsx";
@@ -153,6 +156,7 @@ function sameRoleContent(left: AgentRole, right: AgentRole): boolean {
     left.harnessId === right.harnessId &&
     (left.model ?? "") === (right.model ?? "") &&
     (left.thinkingOptionId ?? "") === (right.thinkingOptionId ?? "") &&
+    (left.permissionModeId ?? "") === (right.permissionModeId ?? "") &&
     left.avatar === right.avatar &&
     left.accentColor === right.accentColor &&
     left.instructions === right.instructions
@@ -165,6 +169,7 @@ interface RoleFormValues {
   readonly harnessId: string;
   readonly model: string;
   readonly thinkingOptionId: string;
+  readonly permissionModeId: string;
   readonly avatar: SaveRoleAvatar;
   readonly accentColor: RoleAccentColor;
   readonly instructions: string;
@@ -177,6 +182,7 @@ function formMatchesRole(role: AgentRole, form: RoleFormValues): boolean {
     role.harnessId === form.harnessId &&
     toEditorModelKey(role.model) === form.model &&
     (role.thinkingOptionId ?? "") === form.thinkingOptionId &&
+    (role.permissionModeId ?? "") === form.permissionModeId &&
     role.avatar === form.avatar &&
     role.accentColor === form.accentColor &&
     role.instructions === form.instructions
@@ -208,6 +214,7 @@ export function RoleEditorDrawer({
   const modelSelectId = useId();
   const thinkingSelectId = useId();
   const speedSelectId = useId();
+  const permissionSelectId = useId();
   const instructionsInputId = useId();
 
   const [name, setName] = useState("");
@@ -215,6 +222,7 @@ export function RoleEditorDrawer({
   const [harnessId, setHarnessId] = useState(defaultHarnessId);
   const [model, setModel] = useState("");
   const [thinkingOptionId, setThinkingOptionId] = useState("");
+  const [permissionModeId, setPermissionModeId] = useState("");
   const [avatar, setAvatar] = useState<SaveRoleAvatar>(defaultAvatar());
   const [customAvatar, setCustomAvatar] = useState<SaveRoleAvatar | null>(null);
   const [accentColor, setAccentColor] = useState<RoleAccentColor>("stone");
@@ -237,6 +245,7 @@ export function RoleEditorDrawer({
     setHarnessId(role.harnessId);
     setModel(toEditorModelKey(role.model));
     setThinkingOptionId(role.thinkingOptionId ?? "");
+    setPermissionModeId(role.permissionModeId ?? "");
     setAvatar(role.avatar);
     setCustomAvatar(role.avatar.startsWith("custom:") ? role.avatar : null);
     setAccentColor(role.accentColor);
@@ -276,6 +285,7 @@ export function RoleEditorDrawer({
     setHarnessId(seed?.harnessId ?? defaultHarnessIdRef.current);
     setModel(toEditorModelKey(seed?.model));
     setThinkingOptionId(seed?.thinkingOptionId ?? "");
+    setPermissionModeId(seed?.permissionModeId ?? "");
     setAvatar(seededAvatar);
     setCustomAvatar(
       seededAvatar.startsWith("custom:") || seededAvatar.startsWith("catalog:")
@@ -308,6 +318,7 @@ export function RoleEditorDrawer({
       harnessId,
       model,
       thinkingOptionId,
+      permissionModeId,
       avatar,
       accentColor,
       instructions,
@@ -326,6 +337,7 @@ export function RoleEditorDrawer({
     harnessId,
     model,
     thinkingOptionId,
+    permissionModeId,
     avatar,
     accentColor,
     instructions,
@@ -400,6 +412,24 @@ export function RoleEditorDrawer({
           ? "editor.speedNeedsModel"
           : "editor.speedUnsupported";
   const speedLocked = supportedSpeeds.length === 0 && !savedSpeedUnsupported;
+  // Same catalog the new-group dialog uses: the Harness's declared Permission Modes.
+  const { permissionModes: permissionModesByHarness } = useGroupMemberPermissionModes(
+    "",
+    open && harnessId.length > 0 ? [harnessId] : [],
+  );
+  const permissionModes = permissionModesByHarness.get(harnessId);
+  const permissionModeUnavailable =
+    permissionModeId.length > 0 &&
+    Array.isArray(permissionModes) &&
+    !permissionModes.some(({ id }) => id === permissionModeId);
+  const permissionHint =
+    permissionModes === null
+      ? "editor.permissionLoadFailed"
+      : permissionModeUnavailable
+        ? "editor.permissionSavedUnavailable"
+        : permissionModes?.length === 0
+          ? "editor.permissionHarnessUnsupported"
+          : "editor.permissionHint";
 
   if (!open || target === null) return null;
 
@@ -441,6 +471,7 @@ export function RoleEditorDrawer({
     setHarnessError(null);
     setModel("");
     setThinkingOptionId("");
+    setPermissionModeId("");
   };
 
   const handleModelChange = (nextModelId: string) => {
@@ -520,6 +551,10 @@ export function RoleEditorDrawer({
         trimmedThinking.length > 0
           ? harnessThinkingOptionIdSchema.parse(trimmedThinking)
           : undefined;
+      const parsedPermission =
+        permissionModeId.length > 0
+          ? harnessPermissionModeIdSchema.parse(permissionModeId)
+          : undefined;
       const payload: SaveAgentRoleInput = {
         ...(isEdit && !externallyDeleted ? { slug: target.role.slug } : {}),
         name: trimmedName,
@@ -527,6 +562,7 @@ export function RoleEditorDrawer({
         harnessId: parsedHarness.data,
         ...(trimmedModel.length > 0 ? { model: selectionKeyToRoleModel(trimmedModel) } : {}),
         ...(parsedThinking !== undefined ? { thinkingOptionId: parsedThinking } : {}),
+        ...(parsedPermission !== undefined ? { permissionModeId: parsedPermission } : {}),
         avatar,
         accentColor,
         instructions,
@@ -936,6 +972,48 @@ export function RoleEditorDrawer({
                       onChange={handleSpeedChange}
                     />
                     {speedHint !== undefined && <p className={css.hint}>{t(speedHint)}</p>}
+                  </div>
+
+                  <div className={css.field}>
+                    <label htmlFor={permissionSelectId} className={css.label}>
+                      {t("editor.permission")}
+                    </label>
+                    <SelectField
+                      id={permissionSelectId}
+                      value={permissionModeId}
+                      disabled={
+                        saving || (!Array.isArray(permissionModes) && permissionModeId === "")
+                      }
+                      invalid={permissionModeUnavailable}
+                      options={[
+                        { value: "", label: t("editor.permissionDefault") },
+                        ...(permissionModeId.length > 0 &&
+                        !(permissionModes ?? []).some(({ id }) => id === permissionModeId)
+                          ? [
+                              {
+                                value: permissionModeId,
+                                // Before the modes load, show the saved ID without a verdict.
+                                label: permissionModeUnavailable
+                                  ? t("editor.permissionUnavailable", { mode: permissionModeId })
+                                  : permissionModeId,
+                              },
+                            ]
+                          : []),
+                        ...(permissionModes ?? []).map((mode) => {
+                          const { label, description } = localizeHarnessPresentation(
+                            mode,
+                            document.documentElement.lang || "en",
+                          );
+                          return {
+                            value: mode.id,
+                            label,
+                            ...(description !== undefined ? { description } : {}),
+                          };
+                        }),
+                      ]}
+                      onChange={setPermissionModeId}
+                    />
+                    <p className={css.hint}>{t(permissionHint)}</p>
                   </div>
                 </div>
               </section>

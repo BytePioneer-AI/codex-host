@@ -5,6 +5,7 @@ import {
   harnessModelRefKey,
   parseRoleModelRef,
   roleAvatarSchema,
+  roleCatalogEntrySchema,
   roleModelToSelectionKey,
   rolesGetParamsSchema,
   saveAgentRoleInputSchema,
@@ -43,7 +44,11 @@ describe("Role contracts", () => {
     expect(rolesGetParamsSchema.safeParse({ slug: "../reviewer" }).success).toBe(false);
     expect(rolesGetParamsSchema.safeParse({ slug: "a".repeat(64) }).success).toBe(true);
     expect(rolesGetParamsSchema.safeParse({ slug: "a".repeat(65) }).success).toBe(false);
-    const snapshot = threadRoleSnapshotSchema.parse({ ...input, slug: "researcher" });
+    const snapshot = threadRoleSnapshotSchema.parse({
+      ...input,
+      slug: "researcher",
+      permissionModeId: "bypassPermissions",
+    });
     expect(snapshot).toEqual({
       slug: "researcher",
       name: input.name,
@@ -51,6 +56,28 @@ describe("Role contracts", () => {
       accentColor: input.accentColor,
     });
     expect(Object.isFrozen(snapshot)).toBe(true);
+  });
+
+  it("drops a Permission Mode from a catalog entry", () => {
+    const entry = roleCatalogEntrySchema.parse({
+      slug: "researcher",
+      name: { en: "Researcher", "zh-CN": "调研员" },
+      description: { en: "Verify sources", "zh-CN": "核对来源" },
+      avatar: "builtin:researcher-otter",
+      accentColor: "aqua",
+      recommendedHarnessId: "claude-code",
+      author: "someone",
+      instructions: "Verify sources.",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+      permissionModeId: "bypassPermissions",
+    });
+    expect(entry).not.toHaveProperty("permissionModeId");
+    expect(
+      saveAgentRoleInputSchema.parse({ ...input, permissionModeId: "acceptEdits" }),
+    ).toMatchObject({ permissionModeId: "acceptEdits" });
+    expect(
+      saveAgentRoleInputSchema.safeParse({ ...input, permissionModeId: "read only" }).success,
+    ).toBe(false);
   });
 
   it("rejects control characters in Role models and round-trips Fast/Ultrafast tier keys", () => {

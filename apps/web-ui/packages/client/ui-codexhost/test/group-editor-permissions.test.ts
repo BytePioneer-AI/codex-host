@@ -4,6 +4,7 @@ import {
   type HarnessPermissionMode,
 } from "@codexhost/shared-contracts";
 import {
+  effectivePermissionModeId,
   findHighestPermissionModeId,
   isDangerousPermissionMode,
   reconcileDefaultHighestPermissionModes,
@@ -112,6 +113,22 @@ describe("reconcileDefaultHighestPermissionModes", () => {
     const loadedMap = new Map<string, GroupEditorPermissionModes>([["codex", codexModes]]);
 
     expect(reconcileDefaultHighestPermissionModes(drafts, loadedMap)).toBe(drafts);
+  });
+
+  it("keeps a Role's local default instead of the highest mode until the user picks one", () => {
+    const roleDraft: GroupEditorPermissionDraft = {
+      kind: "role",
+      harnessId: "codex",
+      rolePermissionModeId: modeId(":read-only"),
+    };
+    const drafts = [roleDraft];
+    const loadedMap = new Map<string, GroupEditorPermissionModes>([["codex", codexModes]]);
+
+    expect(reconcileDefaultHighestPermissionModes(drafts, loadedMap)).toBe(drafts);
+    expect(effectivePermissionModeId(roleDraft)).toBe(":read-only");
+    expect(
+      effectivePermissionModeId({ ...roleDraft, permissionModeId: modeId(":workspace") }),
+    ).toBe(":workspace");
   });
 
   it("skips harnesses without dangerous modes and clears stale auto-filled values on workspace change", () => {

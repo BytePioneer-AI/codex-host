@@ -351,6 +351,7 @@ export function RolesPage({
         harnessId: role.harnessId,
         ...(role.model === undefined ? {} : { model: role.model }),
         ...(role.thinkingOptionId === undefined ? {} : { thinkingOptionId: role.thinkingOptionId }),
+        ...(role.permissionModeId === undefined ? {} : { permissionModeId: role.permissionModeId }),
         avatar: role.avatar,
         accentColor: role.accentColor,
         instructions: role.instructions,
@@ -378,13 +379,16 @@ export function RolesPage({
         ...(existing?.thinkingOptionId === undefined
           ? {}
           : { thinkingOptionId: existing.thinkingOptionId }),
+        // Never carry a Permission Mode into catalog instructions: the save clears it.
         instructions: entry.instructions,
       });
       setPreviewEntry(null);
       setNotice(
         existing === undefined
           ? t("catalog.installedNotice", { name })
-          : t("catalog.updatedNotice", { name }),
+          : existing.permissionModeId !== undefined
+            ? t("catalog.updatedPermissionResetNotice", { name })
+            : t("catalog.updatedNotice", { name }),
       );
     } catch (error: unknown) {
       setActionError(t("catalog.installFailed", { message: messageOf(error) }));

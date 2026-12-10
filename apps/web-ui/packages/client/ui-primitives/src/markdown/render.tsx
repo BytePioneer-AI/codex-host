@@ -40,7 +40,7 @@ import {
   withLeadingGlyph,
 } from "./MarkdownAnchor.tsx";
 import { HoverCard } from "../HoverCard.tsx";
-import { responseAnnotationIndex } from "@codexhost/shared-contracts";
+import { responseAnnotationIndex } from "@codexhost/shared-contracts/annotations";
 import { ResponseAnnotationLabel } from "../ResponseAnnotation.tsx";
 import type { ResponseAnnotationLabels, ResponseAnnotationView } from "../ResponseAnnotation.tsx";
 import { ImageLightbox } from "../ImageLightbox.tsx";

@@ -1,19 +1,8 @@
 /** Platform-neutral assembly of generated Host Remote contributions. */
 
 import type { Context } from "@deepseek-ai/cordis";
-import userQuestionsRemote from "@deepseek-ai/dsh-user-questions/remote";
-import commandsRemote from "@deepseek-ai/dsh-commands/remote";
-import settingsControllerRemote from "@deepseek-ai/dsh-api-settings-controller/remote";
-import officeToPdfRemote from "@deepseek-ai/dsh-office-to-pdf/remote";
-import llmRemote from "@deepseek-ai/dsh-llm/remote";
-import permissionPresetsRemote from "@deepseek-ai/dsh-permission-presets/remote";
-import fileUploadsRemote from "@deepseek-ai/dsh-client-file-upload/remote";
-import subagentsRemote from "@deepseek-ai/dsh-subagent/remote";
-import sessionRemote from "@deepseek-ai/dsh-api-session-controller/remote";
-import workspaceRemote from "@deepseek-ai/dsh-api-workspace-controller/remote";
-import terminalRemote from "@deepseek-ai/dsh-api-terminal-controller/remote";
-import workspaceFilesRemote from "@deepseek-ai/dsh-api-workspace-files/remote";
 import type { ClientRemote } from "@deepseek-ai/dsh-api-gateway/client";
+import { EAGER_CLIENT_REMOTE_CONTRIBUTIONS } from "./descriptors.ts";
 
 export type { ClientRemote } from "@deepseek-ai/dsh-api-gateway/client";
 export type {} from "@deepseek-ai/dsh-user-questions/remote";
@@ -118,20 +107,7 @@ export const inject = ["remote"];
 export async function apply(ctx: Context): Promise<() => Promise<void>> {
   const disposers: Array<() => Promise<void>> = [];
   try {
-    for (const contribution of [
-      commandsRemote,
-      settingsControllerRemote,
-      llmRemote,
-      fileUploadsRemote,
-      permissionPresetsRemote,
-      subagentsRemote,
-      sessionRemote,
-      workspaceRemote,
-      workspaceFilesRemote,
-      terminalRemote,
-      officeToPdfRemote,
-      userQuestionsRemote,
-    ]) {
+    for (const contribution of EAGER_CLIENT_REMOTE_CONTRIBUTIONS) {
       disposers.push(await ctx.remote.$mount(contribution));
     }
   } catch (error) {

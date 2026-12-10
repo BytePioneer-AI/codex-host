@@ -1,6 +1,8 @@
 {
   "name": "codexhost",
-  "description": "Agent skills and MCP access for CodexHost multi-agent Host workflows",
+  "metadata": {
+    "description": "Agent skills and optional MCP setup for CodexHost"
+  },
   "owner": {
     "name": "BytePioneer-AI",
     "url": "https://github.com/BytePioneer-AI"

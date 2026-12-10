@@ -58,6 +58,7 @@ fn main() {
                 "window_close",
                 "window_set_theme",
                 "window_chrome_state",
+                "show_page_menu",
                 "window_visibility_get",
                 "window_zoom_get",
                 "window_zoom_step",

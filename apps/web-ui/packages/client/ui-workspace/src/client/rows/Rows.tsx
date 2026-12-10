@@ -722,6 +722,7 @@ export const SessionNodeItem = memo(
     const {
       expansion,
       toggle,
+      childrenLoadState,
       markCompletionsRead,
       collapseStyle,
       prewarmSession,
@@ -730,7 +731,7 @@ export const SessionNodeItem = memo(
     const childGroupId = useThreadChildGroup();
     const tree = node.tree;
     const depth = tree?.depth ?? 0;
-    const descendantCount = effectiveThreadDescendantCount(node);
+    const descendantCount = effectiveThreadDescendantCount(node, childrenLoadState(node.id));
     const treeActivity = tree?.activity ?? EMPTY_TREE_ACTIVITY;
     const markChildThreadsRead =
       !row.archived && tree !== undefined && tree.activity.completed > 0
@@ -1126,6 +1127,7 @@ export const SessionNodeItem = memo(
         {!expanded && collapseStyle === "summary" && (
           <ThreadTreeSummary
             node={node}
+            count={descendantCount}
             title={title}
             toggle={() => toggle(node.id, true, childGroupId)}
             t={t}

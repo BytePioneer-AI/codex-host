@@ -12,13 +12,14 @@ import type {
 import {
   HARNESS_PLUGIN_API_VERSION,
   HARNESS_PLUGIN_LIMIT,
-  harnessPluginDescriptorSchema,
   isHarnessPluginInScope,
+  harnessPluginDescriptorSchema,
   type HarnessPluginDescriptor,
   type HarnessPluginScope,
 } from "@codexhost/shared-contracts";
 
 import {
+  HarnessEnablementStore,
   discoverHarnessPlugins,
   pluginResourcePath,
   readPluginIcon,
@@ -53,6 +54,7 @@ export interface LoadHarnessPluginsOptions {
   scope?: HarnessPluginScope;
   /** Server-owned explicit enablement instead of enabled.json, still bounded by scope. */
   enabledIds?: ReadonlySet<string>;
+  registry?: HarnessPluginRegistry;
   /** Local, persisted entrypoints; requested only for opted-in plugins. */
   launchCommandForPlugin?: (id: string) => Promise<string | undefined>;
   /** Prevent conflicts with explicitly injected Adapters, e.g. test fixtures. */
@@ -262,26 +264,15 @@ class PluginLoadTimeout extends Error {}
 class PluginLoadCancelled extends Error {}
 class PluginLaunchSettingsUnreadable extends Error {}
 
-/** Discover all manifests before importing any module, so duplicate IDs never win a race. */
-export async function loadHarnessPlugins(
-  options: LoadHarnessPluginsOptions,
-): Promise<HarnessPluginRegistry> {
-  const timeoutMs = options.loadTimeoutMs ?? 10_000;
-  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60_000) {
-    throw new Error("Plugin load timeout must be between 1 and 60000 milliseconds");
-  }
+export async function discoverLoadableHarnessPlugins(
+  options: Pick<
+    LoadHarnessPluginsOptions,
+    "roots" | "scope" | "enabledIds" | "reservedIds" | "onlyIds" | "sessionPlugins"
+  >,
+  diagnose: (diagnostic: HarnessPluginDiagnostic) => void = () => undefined,
+): Promise<InstalledHarnessPlugin[]> {
   if (options.roots.length > 8) throw new Error("Too many Harness plugin roots");
   const scope = options.scope ?? "external";
-  const registry = new HarnessPluginRegistry(scope);
-  // Diagnostics contain stable codes and public identity only, never module errors,
-  // filesystem paths, configuration values, or credentials supplied by plugins.
-  const diagnose = (diagnostic: HarnessPluginDiagnostic): void => {
-    try {
-      options.diagnose?.(diagnostic);
-    } catch {
-      /* Diagnostics cannot change loading. */
-    }
-  };
   const { plugins: candidates, enabledIds } = await discoverHarnessPlugins(
     options.roots,
     (code) => diagnose({ code }),
@@ -295,7 +286,7 @@ export async function loadHarnessPlugins(
   }
   if (candidates.length > HARNESS_PLUGIN_LIMIT) {
     diagnose({ code: "invalidRoot" });
-    return registry;
+    return [];
   }
   const conflicted = new Set<string>();
   const pending: Candidate[] = [];
@@ -313,6 +304,39 @@ export async function loadHarnessPlugins(
     }
     pending.push(candidate);
   }
+  return pending;
+}
+
+/** Discover all manifests before importing any module, so duplicate IDs never win a race. */
+export async function loadHarnessPlugins(
+  options: LoadHarnessPluginsOptions,
+): Promise<HarnessPluginRegistry> {
+  const timeoutMs = options.loadTimeoutMs ?? 10_000;
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60_000) {
+    throw new Error("Plugin load timeout must be between 1 and 60000 milliseconds");
+  }
+  const scope = options.scope ?? options.registry?.scope ?? "external";
+  const registry = options.registry ?? new HarnessPluginRegistry(scope);
+  if (registry.scope !== scope) throw new Error("Plugin registry scope mismatch");
+  // Diagnostics contain stable codes and public identity only, never module errors,
+  // filesystem paths, configuration values, or credentials supplied by plugins.
+  const diagnose = (diagnostic: HarnessPluginDiagnostic): void => {
+    try {
+      options.diagnose?.(diagnostic);
+    } catch {
+      /* Diagnostics cannot change loading. */
+    }
+  };
+  const candidates = await discoverLoadableHarnessPlugins({ ...options, scope }, diagnose);
+  const existing = new Set(registry.list().map(({ id }) => id));
+  const store = new HarnessEnablementStore(options.context.environment);
+  const preferences = await store.read().catch(() => null);
+  const disabled = new Set(preferences?.disabledIds);
+  const pending = candidates.filter(
+    ({ manifest }) =>
+      !existing.has(manifest.id) &&
+      (manifest.kind === "usage" || (preferences !== null && !disabled.has(manifest.id))),
+  );
   // Each plugin gets a full import/factory budget. Four workers overlap a slow
   // neighbor without shrinking later plugins to whatever time remains.
   // Filesystem discovery and synchronous plugin execution are not preemptible.

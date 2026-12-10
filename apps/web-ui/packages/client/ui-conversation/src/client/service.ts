@@ -182,6 +182,21 @@ function nextPaint(): Promise<void> {
   });
 }
 
+/** Re-upload ready local-file drafts before prompt admission once their staged receipt approaches expiry (covers legacy 1h peers). */
+export const STAGED_UPLOAD_REFRESH_MS = 45 * 60 * 1000;
+
+function isFileNotStagedError(error: {
+  readonly code: string;
+  readonly details?: unknown;
+}): boolean {
+  return (
+    error.code === "session/attachment-invalid" &&
+    typeof error.details === "object" &&
+    error.details !== null &&
+    (error.details as { readonly reason?: unknown }).reason === "FILE_NOT_STAGED"
+  );
+}
+
 /** Scope-addressed conversation service (root singleton, provided as `conversation`). */
 export class ConversationController extends Service implements IConversation {
   /** The per-session input machine registry (SessionInputResolver face). */
@@ -210,6 +225,7 @@ export class ConversationController extends Service implements IConversation {
   private readonly foregroundRetried = new Set<DraftAttachmentId>();
   private activeFileUploads = 0;
   private readonly maxConcurrentFileUploads: number;
+  private readonly now: () => number;
   /** Observable maximum split pane capacity for the active conversation workspace. */
   readonly splitMaxPanes?: ObservableSnapshot<number> | undefined;
   /** Observable visible split panes for the active conversation workspace. */
@@ -231,6 +247,7 @@ export class ConversationController extends Service implements IConversation {
       input: SessionInputResolver;
       blocks: ComposerBlocks;
       maxConcurrentFileUploads: number;
+      now?: () => number;
       openSessionInSplit?: (sessionId: SessionId, side?: "split-left" | "split-right") => void;
       splitMaxPanes?: ObservableSnapshot<number>;
       splitWorkspace?: ObservableSnapshot<SplitWorkspaceSummary>;
@@ -241,6 +258,7 @@ export class ConversationController extends Service implements IConversation {
     this.input = config.input;
     this.blocks = config.blocks;
     this.maxConcurrentFileUploads = config.maxConcurrentFileUploads;
+    this.now = config.now ?? Date.now;
     this.onOpenSessionInSplit = config.openSessionInSplit;
     this.splitMaxPanes = config.splitMaxPanes;
     this.splitWorkspace = config.splitWorkspace;
@@ -364,45 +382,79 @@ export class ConversationController extends Service implements IConversation {
         const result = await session.prompt(content, mode, signal);
         return result.ok ? { kind: "success" } : { kind: "error" };
       }
-      let finishRetirement: ((retirement: PendingSubmissionRetirement) => void) | undefined;
-      const retirement =
-        attachments.length === 0
-          ? undefined
-          : new Promise<PendingSubmissionRetirement>((resolve) => {
-              finishRetirement = resolve;
-            });
-      const submission = session.beginSubmission({
-        mode,
-        text,
-        attachments: pendingAttachments,
-        onObserved: (observedAttachments) => {
-          this.aliasObservedAttachments(session.sessionId, attachments, observedAttachments);
-        },
-        onRetire: (settlement) => {
-          this.settleSubmittedAttachments(session.sessionId, attachments, settlement);
-          finishRetirement?.(settlement);
-        },
-      });
-      onRequestId?.(submission.requestId);
-      let content: Parameters<SessionFace["prompt"]>[0];
-      try {
-        await nextPaint();
-        const uploaded = await serializeAttachments();
-        content = [...uploaded, ...(text === "" ? [] : [{ type: "text" as const, text }])];
-      } catch (error) {
-        submission.abandon();
-        throw error;
+      const canAutoReuploadAll =
+        attachments.length > 0 && attachments.every((attachment) => "file" in attachment);
+      const runAttempt = async (
+        isRetry: boolean,
+      ): Promise<{ readonly outcome: SubmitOutcome; readonly shouldRetry: boolean }> => {
+        let finishRetirement: ((retirement: PendingSubmissionRetirement) => void) | undefined;
+        const retirement =
+          attachments.length === 0
+            ? undefined
+            : new Promise<PendingSubmissionRetirement>((resolve) => {
+                finishRetirement = resolve;
+              });
+        const submission = session.beginSubmission({
+          mode,
+          text,
+          attachments: pendingAttachments,
+          onObserved: (observedAttachments) => {
+            this.aliasObservedAttachments(session.sessionId, attachments, observedAttachments);
+          },
+          onRetire: (settlement) => {
+            this.settleSubmittedAttachments(session.sessionId, attachments, settlement);
+            finishRetirement?.(settlement);
+          },
+        });
+        onRequestId?.(submission.requestId);
+        let content: Parameters<SessionFace["prompt"]>[0];
+        try {
+          if (!isRetry) await nextPaint();
+          const uploaded = isRetry
+            ? await this.reuploadDraftAttachments(attachmentIds, session.sessionId)
+            : await serializeAttachments();
+          content = [...uploaded, ...(text === "" ? [] : [{ type: "text" as const, text }])];
+        } catch (error) {
+          submission.abandon();
+          throw error;
+        }
+        // Suppress promptError on the first FILE_NOT_STAGED failure when every attachment holds a
+        // local File so transparent re-upload avoids flashing an error toast before retry succeeds.
+        const result = await session.prompt(
+          content,
+          mode,
+          signal,
+          submission.requestId,
+          !isRetry && canAutoReuploadAll
+            ? { suppressError: (error) => isFileNotStagedError(error) }
+            : undefined,
+        );
+        if (!result.ok) {
+          if (isFileNotStagedError(result.error)) {
+            if (!isRetry && canAutoReuploadAll && !signal?.aborted) {
+              return { outcome: { kind: "error" }, shouldRetry: true };
+            }
+            this.markUnrecoverableAttachmentsNotStaged(attachments);
+          }
+          return { outcome: { kind: "error" }, shouldRetry: false };
+        }
+        if (retirement !== undefined && (await retirement).reason !== "observed")
+          return { outcome: { kind: "error" }, shouldRetry: false };
+        if (result.value.queueStartUnconfirmed)
+          return {
+            outcome: {
+              kind: "success",
+              text: this.ctx.locale.bind(NS)("queue.remoteStartUnconfirmed"),
+            },
+            shouldRetry: false,
+          };
+        return { outcome: { kind: "success" }, shouldRetry: false };
+      };
+      const first = await runAttempt(false);
+      if (first.shouldRetry) {
+        return (await runAttempt(true)).outcome;
       }
-      const result = await session.prompt(content, mode, signal, submission.requestId);
-      if (!result.ok) return { kind: "error" };
-      if (retirement !== undefined && (await retirement).reason !== "observed")
-        return { kind: "error" };
-      if (result.value.queueStartUnconfirmed)
-        return {
-          kind: "success",
-          text: this.ctx.locale.bind(NS)("queue.remoteStartUnconfirmed"),
-        };
-      return { kind: "success" };
+      return first.outcome;
     } finally {
       reference?.release();
     }
@@ -445,6 +497,7 @@ export class ConversationController extends Service implements IConversation {
     sessionId: SessionId,
     staged: readonly (RestoredQueuedAttachment & { readonly imageFile?: File })[],
   ): readonly ComposerAttachment[] {
+    const stagedAt = this.now();
     const readyUploads: Array<
       readonly [DraftAttachmentId, Extract<DraftFileUpload, { status: "ready" }>]
     > = [];
@@ -474,7 +527,7 @@ export class ConversationController extends Service implements IConversation {
       this.uploadSessions.set(attachment.id, sessionId);
       readyUploads.push([
         attachment.id,
-        { status: "ready", receiptId: entry.receiptId, file: entry.file },
+        { status: "ready", receiptId: entry.receiptId, file: entry.file, stagedAt },
       ]);
       attachments.push(attachment);
     }
@@ -606,6 +659,7 @@ export class ConversationController extends Service implements IConversation {
                 ...(result.value.nativePath === undefined
                   ? {}
                   : { nativePath: result.value.nativePath }),
+                stagedAt: this.now(),
               }
             : { status: "error", message: result.error.message, transport: false };
         });
@@ -674,6 +728,9 @@ export class ConversationController extends Service implements IConversation {
       );
     }
     await this.waitForUploads(attachmentIds);
+    if (this.refreshStaleDraftUploads(attachments)) {
+      await this.waitForUploads(attachmentIds);
+    }
     const uploads = this.fileUploads.getSnapshot();
     return {
       attachments: attachments.map((attachment) => ({
@@ -682,6 +739,72 @@ export class ConversationController extends Service implements IConversation {
           .receiptId,
       })),
     };
+  }
+
+  private refreshStaleDraftUploads(attachments: readonly ComposerAttachment[]): boolean {
+    const currentTime = this.now();
+    const uploads = this.fileUploads.getSnapshot();
+    const started = new Set<DraftAttachmentId>();
+    for (const attachment of attachments) {
+      if (started.has(attachment.id) || !("file" in attachment)) continue;
+      const upload = uploads[attachment.id];
+      if (
+        upload?.status !== "ready" ||
+        upload.stagedAt === undefined ||
+        currentTime - upload.stagedAt < STAGED_UPLOAD_REFRESH_MS
+      ) {
+        continue;
+      }
+      const sessionId = this.uploadSessions.get(attachment.id);
+      if (sessionId === undefined) continue;
+      this.beginFileUpload(sessionId, attachment);
+      started.add(attachment.id);
+    }
+    return started.size > 0;
+  }
+
+  private async reuploadDraftAttachments(
+    attachmentIds: readonly DraftAttachmentId[],
+    fallbackSessionId: SessionId,
+  ): Promise<Parameters<SessionFace["prompt"]>[0]> {
+    const attachments = this.resolveDraftAttachments(attachmentIds);
+    if (attachments.length !== attachmentIds.length) {
+      throw new Error(
+        "conversation.sendSession: one or more draft attachments are no longer available",
+      );
+    }
+    const started = new Set<DraftAttachmentId>();
+    for (const attachment of attachments) {
+      if (started.has(attachment.id)) continue;
+      if (!("file" in attachment)) {
+        throw new Error(
+          "conversation.sendSession: cannot re-upload draft attachment without a local file",
+        );
+      }
+      this.beginFileUpload(this.uploadSessions.get(attachment.id) ?? fallbackSessionId, attachment);
+      started.add(attachment.id);
+    }
+    await this.waitForUploads(attachmentIds);
+    const uploads = this.fileUploads.getSnapshot();
+    return attachments.map((attachment) => ({
+      type: "file" as const,
+      receiptId: (uploads[attachment.id] as Extract<DraftFileUpload, { status: "ready" }>)
+        .receiptId,
+    }));
+  }
+
+  private markUnrecoverableAttachmentsNotStaged(attachments: readonly ComposerAttachment[]): void {
+    const unrecoverableIds = attachments
+      .filter((attachment) => !("file" in attachment) && this.draftAttachments.has(attachment.id))
+      .map((attachment) => attachment.id);
+    if (unrecoverableIds.length === 0) return;
+    const message = this.ctx.locale.bind(NS)("file.notStaged");
+    this.fileUploads.update((draft) => {
+      for (const id of unrecoverableIds) {
+        if (!(id in draft)) continue;
+        draft[id] = { status: "error", message, transport: false };
+      }
+    });
   }
 
   /**

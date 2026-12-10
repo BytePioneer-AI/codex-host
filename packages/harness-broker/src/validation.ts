@@ -307,7 +307,10 @@ const eventKeys = new Map<string, ReadonlySet<string>>([
   ["item.detached", new Set(["type", "turnId", "itemId"])],
   ["item.background.started", new Set(["type", "turnId", "item"])],
   ["interaction.closed", new Set(["type", "interactionId", "turnId", "reason"])],
-  ["turn.completed", new Set(["type", "turnId", "nativeTurnRef", "outcome"])],
+  [
+    "turn.completed",
+    new Set(["type", "turnId", "nativeTurnRef", "ephemeral", "identityPending", "outcome"]),
+  ],
   ["session.faulted", new Set(["type", "error"])],
 ]);
 const interactionKeys = new Map<string, ReadonlySet<string>>([
@@ -507,6 +510,11 @@ export const harnessOutputSchema = z.custom<HarnessOutput>((value) => {
       return (
         hostTurnIdSchema.safeParse(event.turnId).success &&
         usageRequestTimingSchema.safeParse(event.timing).success
+      );
+    if (event.type === "turn.completed")
+      return (
+        (event.ephemeral === undefined || event.ephemeral === true) &&
+        (event.identityPending === undefined || event.identityPending === true)
       );
     return true;
   }

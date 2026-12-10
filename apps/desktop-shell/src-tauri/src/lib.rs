@@ -1,3 +1,4 @@
+mod context_menu;
 mod download;
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 mod drop_paths;
@@ -1312,6 +1313,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             window_close,
             window_set_theme,
             window_chrome_state,
+            context_menu::show_page_menu,
             window_visibility_get,
             window_zoom_get,
             window_zoom_step,
@@ -1503,6 +1505,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 })
                 .on_download(download::handler)
                 .build()?;
+            context_menu::install(&window)?;
             // With Tauri's `unstable` multi-webview feature enabled, the initial
             // webview is built as a child webview and skips initial undecorated
             // resize subclassing on Windows; explicitly re-applying resizable

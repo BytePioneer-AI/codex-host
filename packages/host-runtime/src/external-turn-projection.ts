@@ -175,7 +175,10 @@ export interface ExternalTurnProjectionHost {
     ExternalThreadRepository,
     "getDelegationByChild" | "setDelegationStatus"
   >;
-  readonly steering: Pick<ExternalTurnSteering, "hasPending" | "terminal">;
+  readonly steering: Pick<
+    ExternalTurnSteering,
+    "hasPending" | "finishPendingAdmission" | "terminal"
+  >;
   onTurnCompleted?(thread: ExternalThread, turn: JsonObject): void;
   onThreadCompacted?(thread: ExternalThread): void;
   readonly queue: Pick<ExternalThreadQueue, "pause">;
@@ -366,12 +369,19 @@ export class ExternalTurnProjection {
           await this.#host.retainFailedTurn(thread, event, turn);
         if (event.outcome.status === "succeeded")
           await this.#host.captureCompletedPreview(thread, turn);
+        if (event.identityPending && !event.nativeTurnRef && event.outcome.status === "succeeded") {
+          const pending = thread.pendingIdentityTurns.find(
+            (entry) => entry.hostTurnId === event.turnId,
+          );
+          if (pending) pending.turn = turn;
+        }
         thread.turns.push(turn);
         thread.projectedTerminalTurnId = event.turnId;
       }
       thread.historyHydrated = false;
       thread.running = false;
       thread.activeTurnId = null;
+      this.#host.steering.finishPendingAdmission(thread.id, event.turnId, event.outcome);
       // Before any completion message, so a client acting on it reads the touched record.
       if (!ephemeralTurn) await this.#host.touchThread(thread);
       // Detached Items (native background commands) and idle background output
@@ -415,12 +425,17 @@ export class ExternalTurnProjection {
       const existing = thread.turns[index];
       if (existing) {
         // A stale cache may still contain native-only Items from an earlier read.
-        thread.turns[index] = this.#host.foldSettledItem(
+        const updated = this.#host.foldSettledItem(
           thread,
           existing,
           projection.projector,
           result.settledWireItemId ?? event.snapshot.item.itemId,
         );
+        thread.turns[index] = updated;
+        const pending = thread.pendingIdentityTurns.find(
+          (entry) => entry.hostTurnId === event.turnId,
+        );
+        if (pending) pending.turn = updated;
         thread.historyHydrated = false;
       }
       if (

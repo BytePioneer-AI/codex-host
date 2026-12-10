@@ -895,6 +895,15 @@ describe("external Thread idle release", () => {
       },
     },
     {
+      label: "pending Turn identities awaiting reconciliation",
+      reason: "identity",
+      block: (f) => {
+        f.thread.pendingIdentityTurns.push({
+          hostTurnId: hostTurnIdSchema.parse("pending-turn"),
+        });
+      },
+    },
+    {
       label: "a persistence failure",
       reason: "persistence",
       block: (f) => {

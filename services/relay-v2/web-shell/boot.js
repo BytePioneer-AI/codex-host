@@ -1397,6 +1397,8 @@ class ShellApp {
     globalThis.__CODEXHOST_RELAY_V2__ = {
       disconnect: () => this.switchHost(),
       switchHost: () => this.switchHost(),
+      getCurrentHostName: () =>
+        this.activeProfile?.label?.trim() || shortHostLabel(this.activeProfile?.hostId || ""),
       getState: () => ({
         mounted: this.appMounted,
         sessionState: this.session?.state || "idle",

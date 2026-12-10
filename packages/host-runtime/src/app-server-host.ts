@@ -3808,7 +3808,7 @@ export class AppServerHost {
             );
             if (!isRecord(resumed.error)) {
               this.#unmaterializedOfficialRoleThreads.delete(threadId);
-              await this.#writer.json(rpcEnvelope(request, resumed));
+              await this.#writer.json(rpcEnvelope(request, { result: resumed.result ?? null }));
               this.#markDesktopRequestAnswered(request.id);
               return;
             }

@@ -1620,6 +1620,7 @@ export function installRendererBindingProbe(
     if (!isMountedComposer(mounted.composer)) return;
     restorePendingDraftPreference(mounted);
     const hostId = mounted.hostId;
+    const previousPicker = mounted.control.picker;
     mounted.control.setPlugins(
       hostId
         ? (hostHarnessAvailabilityState(hostId).plugins ?? EMPTY_PLUGINS).map(
@@ -1627,6 +1628,10 @@ export function installRendererBindingProbe(
           )
         : EMPTY_PLUGINS,
     );
+    if (mounted.control.picker !== previousPicker) {
+      applyPickerRoles(mounted.control);
+      applyPickerSettingsEntry(mounted.control);
+    }
     const accounts = composerCodexAccounts(mounted.composer);
     const currentCodexAccount = accounts?.accounts.find(
       ({ accountId }) => accountId === accounts.readyAccountId,

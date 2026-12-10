@@ -225,6 +225,38 @@ it("creates a native Codex Role Thread with hidden instructions and rewrites a p
       },
     });
 
+    const resumeSuccessId = "desktop-resume-success-1";
+    writeRequest(fixture.desktopInput, {
+      id: resumeSuccessId,
+      method: "thread/resume",
+      params: { threadId: "codex-role-thread" },
+    });
+    const resumeSucceeded = await readJsonLine(fixture.official.stdin);
+    expect(resumeSucceeded).toMatchObject({
+      method: "thread/resume",
+      params: { threadId: "codex-role-thread" },
+    });
+    const brokerResumeId = requiredMessageId(resumeSucceeded);
+    expect(brokerResumeId).not.toBe(resumeSuccessId);
+    const resumedResult = {
+      thread: {
+        id: "codex-role-thread",
+        turns: [{ id: "turn-1" }],
+      },
+      initialTurnsPage: null,
+    };
+    writeRequest(fixture.official.stdout, {
+      id: brokerResumeId,
+      result: resumedResult,
+    });
+    const resumeSuccessReply = await fixture.collector.waitFor(
+      (message) => message.id === resumeSuccessId || message.id === brokerResumeId,
+    );
+    expect(resumeSuccessReply).toEqual({
+      id: resumeSuccessId,
+      result: resumedResult,
+    });
+
     const steering = call("turn/start", {
       threadId: "another-codex-thread",
       input: [

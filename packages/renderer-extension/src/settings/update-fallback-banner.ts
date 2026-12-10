@@ -78,7 +78,10 @@ const BANNER_STYLES = `
   border-radius: 8px;
   background: transparent;
   color: inherit;
-  font: 500 12.5px/1.35 inherit;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.35;
   text-align: left;
   cursor: pointer;
   transition: background-color 140ms ease;

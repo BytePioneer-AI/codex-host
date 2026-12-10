@@ -1175,18 +1175,24 @@ function SessionTree({
               }
               workspaceDropCommitted.current = false;
             },
-            touch: {
-              start: () => {
-                beginWorkspaceDrag(workspaceId);
-              },
-              move: (clientX: number, clientY: number) => {
-                moveTouchWorkspaceDrag(workspaceId, clientX, clientY);
-              },
-              finish: (clientX: number, clientY: number) => {
-                finishTouchWorkspaceDrag(workspaceId, clientX, clientY);
-              },
-              cancel: cancelTouchWorkspaceDrag,
-            },
+            // A sectioned Workspace keeps mouse dragging for moving between
+            // sections; touch dragging only reorders and has no valid drop there.
+            ...(sectioned
+              ? {}
+              : {
+                  touch: {
+                    start: () => {
+                      beginWorkspaceDrag(workspaceId);
+                    },
+                    move: (clientX: number, clientY: number) => {
+                      moveTouchWorkspaceDrag(workspaceId, clientX, clientY);
+                    },
+                    finish: (clientX: number, clientY: number) => {
+                      finishTouchWorkspaceDrag(workspaceId, clientX, clientY);
+                    },
+                    cancel: cancelTouchWorkspaceDrag,
+                  },
+                }),
           };
     const hoverWorkspace =
       workspaceId === undefined || !compatibleDrag

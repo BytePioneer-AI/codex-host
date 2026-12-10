@@ -259,6 +259,10 @@ describe("Host diagnostic formatting", () => {
       "connect https://example.invalid;token=abc== state=closed",
       "connect https://example.invalid;token=[redacted] state=closed",
     ],
+    [
+      'connect https://example.invalid;token= "probe-value" state=closed',
+      "connect https://example.invalid;token= [redacted] state=closed",
+    ],
   ])("preserves URL and diagnostic boundaries in %s", (input, expected) => {
     expect(formatHostDiagnostic(input)).toBe(expected);
   });
@@ -280,6 +284,10 @@ describe("Host diagnostic formatting", () => {
     [
       '/a;token="secret with space";mode=fast?email=private-value#trace=private-trace',
       "/a;token=[redacted];mode=fast",
+    ],
+    [
+      '/a;token="secret with space";auth= "more with space"?email=private-value#trace=private-trace',
+      "/a;token=[redacted];auth= [redacted]",
     ],
   ])("redacts the URL after an inline credential in %s", (suffix, expectedPath) => {
     const url = "https://example.invalid";
@@ -483,6 +491,22 @@ describe("Host diagnostic formatting", () => {
       "connect https://example.invalid/path'",
     ],
     ["'https://example.invalid/path' and 'other'", "'https://example.invalid/path' and 'other'"],
+    [
+      'https://example.invalid/path?token="a&inner=secret"&ok=1',
+      "https://example.invalid/path?token=[redacted]&ok=[redacted]",
+    ],
+    [
+      'https://u1.invalid/a;token="three four",https://demo-user:demo-pass@host2.invalid/x?y=1',
+      "https://u1.invalid/a;token=[redacted],https://host2.invalid/x?y=[redacted]",
+    ],
+    [
+      'https://u1.invalid/a;token="secret",https://demo-user:demo-pass@host2.invalid/x?y=1',
+      "https://u1.invalid/a;token=[redacted],https://host2.invalid/x?y=[redacted]",
+    ],
+    [
+      'https://example.invalid/a;token="a b"?next=https://nested.invalid/y',
+      "https://example.invalid/a;token=[redacted]?next=[redacted]",
+    ],
     ["api_key=https://example.invalid/synthetic-secret?mode=fast", "api_key=[redacted]"],
   ])("redacts credentials and URL values in %s", (input, expected) => {
     expect(formatHostDiagnostic(new Error(input))).toBe(expected);

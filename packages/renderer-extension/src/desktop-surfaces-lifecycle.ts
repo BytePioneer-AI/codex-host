@@ -15,8 +15,15 @@ import {
   writeRendererHarnessPreferences,
 } from "./renderer-harness-preferences.js";
 import type { RendererModelClient } from "./renderer-model-client.js";
-import { mountRendererRailTooltip } from "./renderer-rail-tooltip.js";
+import {
+  mountRendererRailTooltip,
+  type RendererRailTooltipPlacement,
+} from "./renderer-rail-tooltip.js";
 import type { RendererSettingsLocale } from "./settings/localization.js";
+import {
+  findSidebarActionInsertionPoint,
+  type SidebarActionMountMode,
+} from "./settings/sidebar-slot.js";
 
 export const ROLES_TRIGGER_ATTRIBUTE = "data-codexhost-roles-trigger";
 export const SIDEBAR_GROUPS_HOST_ATTRIBUTE = "data-codexhost-sidebar-groups-host";
@@ -37,10 +44,13 @@ const INACTIVE_PAGE_SELECTOR =
 const INACTIVE_PAGE_ALLOW_ARIA_HIDDEN_SELECTOR =
   '[data-app-shell-active-page="false"], [hidden], [inert]';
 const RAIL_DESTINATION_SELECTOR = "[data-sidebar-destination]";
-const RAIL_ICON_COLOR = "var(--color-text-secondary-ghost, rgba(26, 28, 31, 0.5))";
-const RAIL_ICON_HOVER_COLOR = "var(--color-text-secondary-ghost-hover, #1a1c1f)";
+const RAIL_ICON_COLOR =
+  "var(--color-text-secondary-ghost, light-dark(rgba(26, 28, 31, 0.56), rgba(255, 255, 255, 0.62)))";
+const RAIL_ICON_HOVER_COLOR =
+  "var(--color-text-secondary-ghost-hover, light-dark(#1a1c1f, #f5f5f5))";
 const RAIL_ICON_HOVER_BACKGROUND =
-  "var(--color-background-secondary-ghost-hover, rgba(26, 28, 31, 0.05))";
+  "var(--color-background-secondary-ghost-hover, light-dark(rgba(26, 28, 31, 0.06), rgba(255, 255, 255, 0.09)))";
+const RAIL_ICON_FOCUS_RING = "2px solid var(--color-border-focus, light-dark(#0b75d1, #66aaf9))";
 
 type DesktopSurfaceKind = "groups" | "roles" | "group-modal";
 
@@ -172,17 +182,10 @@ function isVisible(element: Element): boolean {
   return bounds.width > 0 && bounds.height > 0;
 }
 
-function hasDestination(element: Element): boolean {
-  return (
-    element.matches(RAIL_DESTINATION_SELECTOR) ||
-    element.querySelector(RAIL_DESTINATION_SELECTOR) !== null
-  );
-}
-
-function findRailColumn(doc: Document): HTMLElement | null {
-  const rail = doc.querySelector<HTMLElement>(NAVIGATION_RAIL_SELECTOR);
-  if (!rail || !isVisible(rail)) return null;
-  return ([...rail.children].find(hasDestination) as HTMLElement | undefined) ?? null;
+function tooltipPlacementForMode(mode: SidebarActionMountMode): RendererRailTooltipPlacement {
+  if (mode === "sidebar-footer") return "top";
+  if (mode === "sidebar-header") return "bottom";
+  return "right";
 }
 
 function pickVisibleElement(
@@ -311,6 +314,7 @@ interface RailTriggerHandle {
   readonly root: HTMLElement;
   setSelected(selected: boolean): void;
   setLabel(label: string): void;
+  setMountMode(mode: SidebarActionMountMode): void;
   dispose(): void;
 }
 
@@ -325,6 +329,7 @@ function createRolesRailTrigger(
   root.style.alignItems = "center";
   root.style.justifyContent = "center";
   root.style.flex = "0 0 auto";
+  root.style.flexShrink = "0";
 
   const button = doc.createElement("button");
   button.type = "button";
@@ -333,6 +338,8 @@ function createRolesRailTrigger(
   button.style.display = "inline-flex";
   button.style.alignItems = "center";
   button.style.justifyContent = "center";
+  button.style.flex = "0 0 auto";
+  button.style.flexShrink = "0";
   button.style.width = "36px";
   button.style.height = "36px";
   button.style.padding = "0";
@@ -363,8 +370,18 @@ function createRolesRailTrigger(
     hovered = false;
     renderEmphasis();
   };
+  const onFocus = (): void => {
+    if (button.matches(":focus-visible")) {
+      button.style.outline = RAIL_ICON_FOCUS_RING;
+    }
+  };
+  const onBlur = (): void => {
+    button.style.outline = "";
+  };
   button.addEventListener("pointerenter", onEnter);
   button.addEventListener("pointerleave", onLeave);
+  button.addEventListener("focus", onFocus);
+  button.addEventListener("blur", onBlur);
   button.addEventListener("click", onClick);
 
   return {
@@ -377,10 +394,16 @@ function createRolesRailTrigger(
       button.setAttribute("aria-label", nextLabel);
       tooltip.setLabel(nextLabel);
     },
+    setMountMode(mode: SidebarActionMountMode): void {
+      root.setAttribute("data-codexhost-mount-surface", mode);
+      tooltip.setPlacement(tooltipPlacementForMode(mode));
+    },
     dispose(): void {
       tooltip.dispose();
       button.removeEventListener("pointerenter", onEnter);
       button.removeEventListener("pointerleave", onLeave);
+      button.removeEventListener("focus", onFocus);
+      button.removeEventListener("blur", onBlur);
       button.removeEventListener("click", onClick);
       root.remove();
     },
@@ -1304,22 +1327,30 @@ export function installDesktopSurfacesLifecycle(
 
   const refresh = (): boolean => {
     if (disposed) return false;
-    const column = findRailColumn(doc);
+    const insertionPoint = findSidebarActionInsertionPoint(doc);
     let mountedAny = false;
-    if (column) {
+    if (insertionPoint) {
       const labels = desktopLabels(locale);
       if (!rolesTrigger) {
         rolesTrigger = createRolesRailTrigger(doc, labels.roles, () => open("roles"));
       }
-      const settingsAnchor = column.querySelector("[data-codexhost-settings-trigger]");
-      if (rolesTrigger.root.parentElement !== column) {
-        if (settingsAnchor && settingsAnchor.parentElement === column) {
-          column.insertBefore(rolesTrigger.root, settingsAnchor);
-        } else {
-          column.append(rolesTrigger.root);
-        }
+      rolesTrigger.setMountMode(insertionPoint.mode);
+      const settingsAnchor = insertionPoint.parent.querySelector(
+        "[data-codexhost-settings-trigger]",
+      );
+      const desiredBefore =
+        settingsAnchor && settingsAnchor.parentElement === insertionPoint.parent
+          ? settingsAnchor
+          : insertionPoint.before;
+      if (
+        rolesTrigger.root.parentElement !== insertionPoint.parent ||
+        (desiredBefore !== null && rolesTrigger.root.nextSibling !== desiredBefore)
+      ) {
+        insertionPoint.parent.insertBefore(rolesTrigger.root, desiredBefore);
       }
       mountedAny = true;
+    } else {
+      rolesTrigger?.root.remove();
     }
     ensureSidebarGroupsMounted();
     syncLocalHostClient();

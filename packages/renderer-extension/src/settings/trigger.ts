@@ -1,18 +1,32 @@
-import { mountRendererRailTooltip } from "../renderer-rail-tooltip.js";
+import {
+  mountRendererRailTooltip,
+  type RendererRailTooltipPlacement,
+} from "../renderer-rail-tooltip.js";
 import { createRendererSettingsBrandGlyph } from "./icons.js";
 import {
   DEFAULT_RENDERER_SETTINGS_MESSAGES,
   type RendererSettingsMessages,
 } from "./localization.js";
+import {
+  countSingleColumnInsertionPoints,
+  findRailInsertionPoint,
+  findSidebarActionInsertionPoint,
+  isVisibleBox,
+  type SidebarActionMountMode,
+} from "./sidebar-slot.js";
 
 export const SETTINGS_TRIGGER_ATTRIBUTE = "data-codexhost-settings-trigger";
 const SETTINGS_RAIL_SELECTOR = "nav[data-app-navigation-rail]";
-const SETTINGS_RAIL_DESTINATION_SELECTOR = "[data-sidebar-destination]";
 const UPDATE_ACCENT = "#3b82f6";
-const RAIL_ICON_COLOR = "var(--color-text-secondary-ghost, rgba(26, 28, 31, 0.5))";
-const RAIL_ICON_HOVER_COLOR = "var(--color-text-secondary-ghost-hover, #1a1c1f)";
+const RAIL_ICON_COLOR =
+  "var(--color-text-secondary-ghost, light-dark(rgba(26, 28, 31, 0.56), rgba(255, 255, 255, 0.62)))";
+const RAIL_ICON_HOVER_COLOR =
+  "var(--color-text-secondary-ghost-hover, light-dark(#1a1c1f, #f5f5f5))";
 const RAIL_ICON_HOVER_BACKGROUND =
-  "var(--color-background-secondary-ghost-hover, rgba(26, 28, 31, 0.05))";
+  "var(--color-background-secondary-ghost-hover, light-dark(rgba(26, 28, 31, 0.06), rgba(255, 255, 255, 0.09)))";
+const RAIL_ICON_FOCUS_RING = "2px solid var(--color-border-focus, light-dark(#0b75d1, #66aaf9))";
+const UPDATE_BADGE_RING =
+  "0 0 0 1.5px var(--color-background-sidebar, var(--color-background-default, light-dark(#f7f7f8, #191919)))";
 
 export interface RendererSettingsTriggerControl {
   root: HTMLElement;
@@ -20,6 +34,7 @@ export interface RendererSettingsTriggerControl {
   setUpdateAvailable(available: boolean): void;
   setUpdateReadyVersion?(version: string | null): void;
   setSelected(selected: boolean): void;
+  setMountMode?(mode: SidebarActionMountMode): void;
   dispose(): void;
 }
 
@@ -32,57 +47,34 @@ export interface RendererSettingsRailTriggerControl {
   dispose(): void;
 }
 
-interface RendererSettingsRailInsertionPoint {
-  parent: HTMLElement;
-  before: ChildNode | null;
-}
-
 export interface RendererSettingsContractInspection {
   railCount: number;
   visibleRailCount: number;
   insertionPointCount: number;
 }
 
-function isVisible(element: Element): boolean {
-  const bounds = element.getBoundingClientRect();
-  return bounds.width > 0 && bounds.height > 0;
-}
-
-function hasDestination(element: Element): boolean {
-  return (
-    element.matches(SETTINGS_RAIL_DESTINATION_SELECTOR) ||
-    element.querySelector(SETTINGS_RAIL_DESTINATION_SELECTOR) !== null
-  );
-}
-
-/**
- * Append to the scrolling destination column, after More and pinned plugins.
- * Stay outside the native plugin drag/reorder container. The column remains
- * available even when Codex omits the empty plugin list and its divider.
- */
-function findRailInsertionPoint(rail: HTMLElement): RendererSettingsRailInsertionPoint | null {
-  const column = [...rail.children].find(hasDestination) as HTMLElement | undefined;
-  return column ? { parent: column, before: null } : null;
+function tooltipPlacementForMode(mode: SidebarActionMountMode): RendererRailTooltipPlacement {
+  if (mode === "sidebar-footer") return "top";
+  if (mode === "sidebar-header") return "bottom";
+  return "right";
 }
 
 export function inspectRendererSettingsContract(
   ownerDocument: Document = document,
 ): RendererSettingsContractInspection {
   const rails = [...ownerDocument.querySelectorAll<HTMLElement>(SETTINGS_RAIL_SELECTOR)];
-  const visibleRails = rails.filter(isVisible);
+  const visibleRails = rails.filter(isVisibleBox);
+  const railInsertionPoints = visibleRails.filter(
+    (rail) => findRailInsertionPoint(rail) !== null,
+  ).length;
   return {
     railCount: rails.length,
     visibleRailCount: visibleRails.length,
-    insertionPointCount: visibleRails.filter((rail) => findRailInsertionPoint(rail) !== null)
-      .length,
+    insertionPointCount:
+      railInsertionPoints > 0
+        ? railInsertionPoints
+        : countSingleColumnInsertionPoints(ownerDocument),
   };
-}
-
-function findRendererSettingsRailInsertionPoint(
-  ownerDocument: Document,
-): RendererSettingsRailInsertionPoint | null {
-  const rail = ownerDocument.querySelector<HTMLElement>(SETTINGS_RAIL_SELECTOR);
-  return rail && isVisible(rail) ? findRailInsertionPoint(rail) : null;
 }
 
 export function mountRendererSettingsTrigger(
@@ -98,6 +90,7 @@ export function mountRendererSettingsTrigger(
   root.style.alignItems = "center";
   root.style.justifyContent = "center";
   root.style.flex = "0 0 auto";
+  root.style.flexShrink = "0";
 
   // Matches the rail's native 36px ghost icon buttons and their color tokens.
   const button = ownerDocument.createElement("button");
@@ -108,6 +101,8 @@ export function mountRendererSettingsTrigger(
   button.style.display = "inline-flex";
   button.style.alignItems = "center";
   button.style.justifyContent = "center";
+  button.style.flex = "0 0 auto";
+  button.style.flexShrink = "0";
   button.style.width = "36px";
   button.style.height = "36px";
   button.style.padding = "0";
@@ -129,8 +124,10 @@ export function mountRendererSettingsTrigger(
   updateBadge.style.width = "8px";
   updateBadge.style.height = "8px";
   updateBadge.style.borderRadius = "50%";
-  // One accent that reads on both light and dark rails; the tooltip carries the wording.
+  // One accent that reads on both light and dark sidebars; the tooltip carries the wording.
   updateBadge.style.background = UPDATE_ACCENT;
+  updateBadge.style.boxShadow = UPDATE_BADGE_RING;
+  updateBadge.style.pointerEvents = "none";
   updateBadge.style.display = "none";
   button.append(updateBadge);
   root.append(button);
@@ -168,6 +165,14 @@ export function mountRendererSettingsTrigger(
     hovered = false;
     renderEmphasis();
   };
+  const onFocus = (): void => {
+    if (button.matches(":focus-visible")) {
+      button.style.outline = RAIL_ICON_FOCUS_RING;
+    }
+  };
+  const onBlur = (): void => {
+    button.style.outline = "";
+  };
   const onClick = (event: MouseEvent): void => {
     event.stopPropagation();
     if (button.disabled) return;
@@ -176,6 +181,8 @@ export function mountRendererSettingsTrigger(
   };
   button.addEventListener("pointerenter", onPointerEnter);
   button.addEventListener("pointerleave", onPointerLeave);
+  button.addEventListener("focus", onFocus);
+  button.addEventListener("blur", onBlur);
   button.addEventListener("click", onClick);
 
   return {
@@ -199,10 +206,16 @@ export function mountRendererSettingsTrigger(
       else button.removeAttribute("aria-current");
       renderEmphasis();
     },
+    setMountMode(mode) {
+      root.setAttribute("data-codexhost-mount-surface", mode);
+      tooltip.setPlacement(tooltipPlacementForMode(mode));
+    },
     dispose() {
       tooltip.dispose();
       button.removeEventListener("pointerenter", onPointerEnter);
       button.removeEventListener("pointerleave", onPointerLeave);
+      button.removeEventListener("focus", onFocus);
+      button.removeEventListener("blur", onBlur);
       button.removeEventListener("click", onClick);
       root.remove();
     },
@@ -224,7 +237,7 @@ export function installRendererSettingsRailTrigger(options: {
 
   const refresh = (): boolean => {
     if (disposed) return false;
-    const insertionPoint = findRendererSettingsRailInsertionPoint(ownerDocument);
+    const insertionPoint = findSidebarActionInsertionPoint(ownerDocument);
     if (!insertionPoint) {
       trigger?.root.remove();
       return false;
@@ -244,6 +257,7 @@ export function installRendererSettingsRailTrigger(options: {
       trigger.setUpdateReadyVersion?.(updateReadyVersion);
       trigger.setSelected(selected);
     }
+    trigger.setMountMode?.(insertionPoint.mode);
     if (
       trigger.root.parentElement !== insertionPoint.parent ||
       trigger.root.nextSibling !== insertionPoint.before

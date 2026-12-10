@@ -443,6 +443,11 @@ export interface RendererSettingsMessages {
   readonly updateAvailable: string;
   readonly updateReadyTooltip: string;
   readonly updateReadyDetail: string;
+  readonly updateFallbackBannerLabel: string;
+  readonly updateFallbackTitle: string;
+  readonly updateFallbackVersionAvailable: string;
+  readonly updateFallbackOpenUpdates: string;
+  readonly updateFallbackDismiss: string;
   readonly updateBackgroundDownloading: string;
   readonly updateBackgroundFailedTitle: string;
   readonly updateBackgroundFailedHint: string;
@@ -779,6 +784,11 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   updateAvailable: "A new version is available.",
   updateReadyTooltip: "Restart to update to v{version}",
   updateReadyDetail: "v{version} is downloaded and verified. Restart to apply.",
+  updateFallbackBannerLabel: "CodexHost update available",
+  updateFallbackTitle: "CodexHost update available",
+  updateFallbackVersionAvailable: "CodexHost v{version} is available",
+  updateFallbackOpenUpdates: "Update",
+  updateFallbackDismiss: "Dismiss update notice",
   updateBackgroundDownloading: "Downloading v{version} in the background...",
   updateBackgroundFailedTitle: "New version v{version} found, but background download failed.",
   updateBackgroundFailedHint:
@@ -1127,6 +1137,11 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   updateAvailable: "有新版本可用。",
   updateReadyTooltip: "重启以更新到 v{version}",
   updateReadyDetail: "v{version} 已在后台下载并校验完成，点击重启即可应用更新。",
+  updateFallbackBannerLabel: "CodexHost 更新提示",
+  updateFallbackTitle: "CodexHost 有新版本",
+  updateFallbackVersionAvailable: "有新版本 v{version}",
+  updateFallbackOpenUpdates: "查看更新",
+  updateFallbackDismiss: "关闭更新提示",
   updateBackgroundDownloading: "正在后台下载 v{version}...",
   updateBackgroundFailedTitle: "已发现新版本 v{version}，后台自动下载失败",
   updateBackgroundFailedHint:

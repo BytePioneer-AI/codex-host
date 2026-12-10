@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { harnessIdSchema } from "@codexhost/shared-contracts";
 import { hostThreadIdSchema, type UpdateCheckResult } from "@codexhost/shared-contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -5,18 +6,24 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const triggerRefresh = vi.fn(() => true);
 const triggerSetUpdateAvailable = vi.fn();
 const triggerSetUpdateReadyVersion = vi.fn();
+const shellOpenSettings = vi.fn(() => true);
+const shellNavigateToPage = vi.fn(() => true);
 const shellClose = vi.fn();
 
 vi.mock("../src/codex-locale-adapter.js", () => ({
   readCodexLocaleSettings: vi.fn(async () => ({ preferredLocale: "en" })),
 }));
 
-vi.mock("../src/settings/localization.js", () => ({
-  rendererSettingsMessages: vi.fn(() => ({})),
-  resolveRendererSettingsLocale: vi.fn((languageTags: readonly string[]) =>
-    languageTags[0]?.toLowerCase().startsWith("zh") ? "zh-CN" : "en",
-  ),
-}));
+vi.mock("../src/settings/localization.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/settings/localization.js")>();
+  return {
+    ...actual,
+    rendererSettingsMessages: vi.fn(actual.rendererSettingsMessages),
+    resolveRendererSettingsLocale: vi.fn((languageTags: readonly string[]) =>
+      languageTags[0]?.toLowerCase().startsWith("zh") ? "zh-CN" : "en",
+    ),
+  };
+});
 
 vi.mock("../src/settings/pages.js", () => ({
   createDefaultRendererSettingsPages: vi.fn(() => []),
@@ -27,13 +34,15 @@ vi.mock("../src/settings/shell.js", () => ({
     supported: true,
     open: false,
     activePageId: undefined,
-    openSettings: vi.fn(),
+    openSettings: shellOpenSettings,
+    navigateToPage: shellNavigateToPage,
     close: shellClose,
     dispose: vi.fn(),
   })),
 }));
 
 vi.mock("../src/settings/trigger.js", () => ({
+  SETTINGS_TRIGGER_ATTRIBUTE: "data-codexhost-settings-trigger",
   installRendererSettingsRailTrigger: vi.fn(() => ({
     root: null,
     refresh: triggerRefresh,
@@ -46,7 +55,9 @@ vi.mock("../src/settings/trigger.js", () => ({
 
 import { installRendererSettingsLifecycle } from "../src/renderer-settings-lifecycle.js";
 import { createDefaultRendererSettingsPages } from "../src/settings/pages.js";
+import { attachRendererSettingsRailPage } from "../src/settings/rail-page.js";
 import { installRendererSettingsShell } from "../src/settings/shell.js";
+import { UPDATE_FALLBACK_BANNER_ATTRIBUTE } from "../src/settings/update-fallback-banner.js";
 
 function failedUpdateCheck(): UpdateCheckResult {
   return {
@@ -72,6 +83,10 @@ describe("Renderer Settings lifecycle", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.clearAllMocks();
+    vi.unstubAllGlobals();
+    triggerRefresh.mockReturnValue(true);
+    document.body.innerHTML = "";
+    document.head.innerHTML = "";
   });
 
   it("notifies consumers when the resolved Codex locale changes", async () => {
@@ -533,5 +548,300 @@ describe("Renderer Settings lifecycle", () => {
     expect(listHostExtensions).toHaveBeenCalledTimes(3);
 
     lifecycle.dispose();
+  });
+
+  function rect(l: number, t: number, w: number, h: number): DOMRect {
+    return {
+      left: l,
+      top: t,
+      right: l + w,
+      bottom: t + h,
+      width: w,
+      height: h,
+      x: l,
+      y: t,
+      toJSON() {},
+    } as DOMRect;
+  }
+
+  function mountSingleColumnSidebarDom() {
+    document.body.innerHTML = "";
+    const titlebar = document.createElement("header");
+    titlebar.setAttribute("data-app-shell-titlebar", "true");
+    titlebar.getBoundingClientRect = () => rect(0, 0, 1400, 44);
+
+    const aside = document.createElement("aside");
+    aside.setAttribute("data-app-shell-left-panel-appearance", "default");
+    let sidebarWidth = 280;
+    aside.getBoundingClientRect = () => rect(0, 0, sidebarWidth, 900);
+
+    const navRoot = document.createElement("div");
+    navRoot.setAttribute("data-sidebar-navigation-root", "true");
+    navRoot.getBoundingClientRect = () => rect(0, 0, sidebarWidth, 900);
+
+    const contentsWrapper = document.createElement("div");
+    contentsWrapper.style.display = "contents";
+
+    const nav = document.createElement("nav");
+    nav.setAttribute("role", "navigation");
+    nav.getBoundingClientRect = () => rect(0, 0, sidebarWidth, 820);
+
+    const homeDestination = document.createElement("button");
+    homeDestination.setAttribute("data-sidebar-destination", "builtin:home");
+    homeDestination.setAttribute("aria-current", "page");
+
+    const scroll = document.createElement("div");
+    scroll.setAttribute("data-app-action-sidebar-scroll", "");
+    const threadRow = document.createElement("button");
+    threadRow.setAttribute("data-app-action-sidebar-thread-row", "thread-1");
+    threadRow.textContent = "Thread 1";
+    scroll.append(threadRow);
+
+    const newThreadButton = document.createElement("button");
+    newThreadButton.type = "button";
+    newThreadButton.textContent = "New thread";
+
+    nav.append(newThreadButton, homeDestination, scroll);
+
+    const footer = document.createElement("div");
+    footer.getBoundingClientRect = () => rect(0, 820, sidebarWidth, 80);
+    const toolbarRow = document.createElement("div");
+    toolbarRow.getBoundingClientRect = () => rect(0, 820, sidebarWidth, 44);
+    const profileButton = document.createElement("button");
+    profileButton.type = "button";
+    profileButton.setAttribute("aria-haspopup", "menu");
+    profileButton.textContent = "Profile";
+    const iconGroup = document.createElement("div");
+    iconGroup.getBoundingClientRect = () => rect(236, 824, 36, 36);
+    const usageButton = document.createElement("button");
+    usageButton.type = "button";
+    usageButton.setAttribute("data-uniform", "true");
+    iconGroup.append(usageButton);
+    toolbarRow.append(profileButton, iconGroup);
+    footer.append(toolbarRow);
+
+    contentsWrapper.append(nav, footer);
+    navRoot.append(contentsWrapper);
+    aside.append(navRoot);
+
+    const main = document.createElement("main");
+    main.setAttribute("data-app-shell-main-surface", "default");
+    main.getBoundingClientRect = () => rect(sidebarWidth, 44, 1400 - sidebarWidth, 856);
+
+    document.body.append(titlebar, aside, main);
+    return {
+      titlebar,
+      aside,
+      navRoot,
+      nav,
+      homeDestination,
+      threadRow,
+      newThreadButton,
+      footer,
+      iconGroup,
+      usageButton,
+      main,
+      setSidebarWidth(next: number) {
+        sidebarWidth = next;
+      },
+    };
+  }
+
+  it("mounts the Settings button in Codex 26.1204 single-column sidebar, shows update dot, and switches cleanly with rail mode", async () => {
+    const actualTrigger = await vi.importActual<typeof import("../src/settings/trigger.js")>(
+      "../src/settings/trigger.js",
+    );
+    const { aside, iconGroup, usageButton } = mountSingleColumnSidebarDom();
+
+    expect(actualTrigger.inspectRendererSettingsContract(document)).toEqual({
+      railCount: 0,
+      visibleRailCount: 0,
+      insertionPointCount: 1,
+    });
+
+    const onOpen = vi.fn();
+    const control = actualTrigger.installRendererSettingsRailTrigger({
+      available: true,
+      onOpen,
+      ownerDocument: document,
+    });
+
+    try {
+      expect(control.root).not.toBeNull();
+      expect(control.root?.parentElement).toBe(iconGroup);
+      expect(control.root?.previousElementSibling).toBe(usageButton);
+      expect(control.root?.getAttribute("data-codexhost-mount-surface")).toBe("sidebar-footer");
+      expect(control.root?.style.flexShrink).toBe("0");
+
+      // Update badge lights up and clicking opens the Updates page.
+      control.setUpdateAvailable(true);
+      control.setUpdateReadyVersion?.("0.9.0");
+      expect(control.root?.hasAttribute("data-update-available")).toBe(true);
+      expect(control.root?.hasAttribute("data-update-ready")).toBe(true);
+      const button = control.root!.querySelector("button")!;
+      const dot = button.querySelector("span")!;
+      expect(dot.style.display).toBe("block");
+
+      button.click();
+      expect(onOpen).toHaveBeenCalledWith(button, "updates");
+
+      // Switching back to a visible navigation rail relocates the same trigger into the rail.
+      const rail = document.createElement("nav");
+      rail.setAttribute("data-app-navigation-rail", "true");
+      rail.getBoundingClientRect = () => rect(0, 44, 52, 856);
+      const railColumn = document.createElement("div");
+      const railDest = document.createElement("button");
+      railDest.setAttribute("data-sidebar-destination", "builtin:home");
+      railColumn.append(railDest);
+      rail.append(railColumn);
+      aside.prepend(rail);
+
+      expect(actualTrigger.inspectRendererSettingsContract(document)).toEqual({
+        railCount: 1,
+        visibleRailCount: 1,
+        insertionPointCount: 1,
+      });
+      expect(control.refresh()).toBe(true);
+      expect(control.root?.parentElement).toBe(railColumn);
+      expect(control.root?.getAttribute("data-codexhost-mount-surface")).toBe("rail");
+
+      // Hiding the rail switches back to the single-column footer container.
+      rail.getBoundingClientRect = () => rect(0, 0, 0, 0);
+      expect(control.refresh()).toBe(true);
+      expect(control.root?.parentElement).toBe(iconGroup);
+      expect(control.root?.getAttribute("data-codexhost-mount-surface")).toBe("sidebar-footer");
+    } finally {
+      control.dispose();
+    }
+  });
+
+  it("aligns the settings page to the docked single-column sidebar, tracks resizes, and closes on sidebar clicks", () => {
+    const resizeCallbacks: Array<() => void> = [];
+    class FakeResizeObserver {
+      constructor(cb: () => void) {
+        resizeCallbacks.push(cb);
+      }
+      observe() {}
+      disconnect() {}
+    }
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+
+    const { aside, threadRow, newThreadButton, iconGroup, setSidebarWidth } =
+      mountSingleColumnSidebarDom();
+    const triggerWrap = document.createElement("div");
+    triggerWrap.setAttribute("data-codexhost-settings-trigger", "navigation-rail");
+    const triggerButton = document.createElement("button");
+    triggerWrap.append(triggerButton);
+    iconGroup.append(triggerWrap);
+
+    const surface = document.createElement("section");
+    const onNavigateAway = vi.fn();
+    const railPage = attachRendererSettingsRailPage({
+      ownerDocument: document,
+      surface,
+      onNavigateAway,
+    });
+
+    try {
+      expect(surface.style.getPropertyValue("--codexhost-settings-rail-right")).toBe("280px");
+      expect(surface.style.getPropertyValue("--codexhost-settings-rail-top")).toBe("44px");
+      expect(aside.hasAttribute("data-codexhost-settings-open")).toBe(true);
+
+      // Dragging the docked sidebar updates the left edge of the settings page.
+      setSidebarWidth(348);
+      resizeCallbacks.at(-1)?.();
+      expect(surface.style.getPropertyValue("--codexhost-settings-rail-right")).toBe("348px");
+
+      // Clicking CodexHost's own trigger inside the sidebar does not dismiss Settings.
+      triggerButton.click();
+      expect(onNavigateAway).not.toHaveBeenCalled();
+
+      // Clicking a native thread row or sidebar button dismisses Settings.
+      threadRow.click();
+      expect(onNavigateAway).toHaveBeenCalledTimes(1);
+
+      newThreadButton.click();
+      expect(onNavigateAway).toHaveBeenCalledTimes(2);
+    } finally {
+      railPage.dispose();
+    }
+    expect(aside.hasAttribute("data-codexhost-settings-open")).toBe(false);
+  });
+
+  it("mounts a restrained Shadow DOM fallback update banner when sidebar trigger mount fails and removes it on recovery, open, or dismiss", async () => {
+    vi.useFakeTimers();
+    triggerRefresh.mockReturnValue(false);
+    const onUpdateStateChange = vi.fn();
+    const clients = {
+      current: updateClient(async () => ({
+        ...failedUpdateCheck(),
+        latestVersion: "0.9.0",
+        updateAvailable: true,
+        installationAvailable: true,
+        stagedVersion: "0.9.0",
+        backgroundPhase: "ready",
+        error: null,
+      })),
+    };
+
+    const lifecycle = installRendererSettingsLifecycle(window, {
+      getUpdateClient: () => clients.current,
+      onUpdateStateChange,
+    });
+
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(onUpdateStateChange).toHaveBeenLastCalledWith({
+        updateAvailable: true,
+        updateReadyVersion: "0.9.0",
+        latestVersion: "0.9.0",
+      });
+      expect(lifecycle.updateState).toEqual({
+        updateAvailable: true,
+        updateReadyVersion: "0.9.0",
+        latestVersion: "0.9.0",
+      });
+
+      const host = document.querySelector<HTMLElement>(`[${UPDATE_FALLBACK_BANNER_ATTRIBUTE}]`);
+      expect(host).not.toBeNull();
+      expect(host?.shadowRoot).not.toBeNull();
+      const openBtn = host!.shadowRoot!.querySelector<HTMLButtonElement>(
+        "[data-codexhost-update-fallback-open]",
+      );
+      expect(openBtn?.textContent).toContain("0.9.0");
+
+      // Clicking the banner opens Settings directly to the Updates page.
+      openBtn?.click();
+      expect(shellOpenSettings).toHaveBeenCalledWith(undefined, "updates");
+
+      // Opening Settings hides the fallback banner; closing brings it back while still unmounted.
+      const shellOptions = vi.mocked(installRendererSettingsShell).mock.calls.at(-1)?.[3];
+      shellOptions?.onOpenChange?.(true);
+      expect(document.querySelector(`[${UPDATE_FALLBACK_BANNER_ATTRIBUTE}]`)).toBeNull();
+      shellOptions?.onOpenChange?.(false);
+      expect(document.querySelector(`[${UPDATE_FALLBACK_BANNER_ATTRIBUTE}]`)).not.toBeNull();
+
+      // Recovering the sidebar trigger immediately removes the fallback banner.
+      triggerRefresh.mockReturnValue(true);
+      expect(lifecycle.refresh()).toBe(true);
+      expect(document.querySelector(`[${UPDATE_FALLBACK_BANNER_ATTRIBUTE}]`)).toBeNull();
+
+      // Losing the sidebar trigger again shows it; dismissing hides it for the rest of the session.
+      triggerRefresh.mockReturnValue(false);
+      expect(lifecycle.refresh()).toBe(false);
+      const remounted = document.querySelector<HTMLElement>(
+        `[${UPDATE_FALLBACK_BANNER_ATTRIBUTE}]`,
+      );
+      expect(remounted).not.toBeNull();
+      remounted!
+        .shadowRoot!.querySelector<HTMLButtonElement>("[data-codexhost-update-fallback-close]")
+        ?.click();
+      expect(document.querySelector(`[${UPDATE_FALLBACK_BANNER_ATTRIBUTE}]`)).toBeNull();
+
+      lifecycle.refresh();
+      expect(document.querySelector(`[${UPDATE_FALLBACK_BANNER_ATTRIBUTE}]`)).toBeNull();
+    } finally {
+      lifecycle.dispose();
+    }
   });
 });

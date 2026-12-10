@@ -8749,7 +8749,14 @@ export class AppServerHost {
         );
         // Draft prewarms remain provisional even when the Harness already has
         // an identity. Only user submission may publish them to Desktop history.
-        if (record.state === "ready") await this.#notifyExternalThreadStarted(thread);
+        // Role Threads with deferred native identity are already visible in thread/list
+        // via pendingInjectedText and must announce thread/started immediately.
+        if (
+          !prewarm &&
+          (record.state === "ready" || (record.pendingInjectedText?.length ?? 0) > 0)
+        ) {
+          await this.#notifyExternalThreadStarted(thread);
+        }
       } catch {
         this.#externalRuntime.remove(record.hostThreadId);
         this.#routeObservationTracker.forgetThread(record.hostThreadId);

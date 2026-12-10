@@ -382,6 +382,30 @@ it.each([
   },
 );
 
+it("rereads a recovered Peer when a nudged in-flight read times out after grace", async () => {
+  const h = harness(2000);
+  const hostId = "remote-peer:other";
+  const timeout = new DelegationControlError("RUNTIME_UNREACHABLE", "timeout", { timedOut: true });
+  h.read.mockRejectedValue(timeout);
+  await h.service.watchAll({ notifyThreadId: "lead", members: [{ threadId: "a", hostId }] });
+
+  await tick(83_999);
+  const stale = Promise.withResolvers<DelegationThreadSnapshot>();
+  h.read.mockReturnValueOnce(stale.promise).mockResolvedValue(state("a", "completed"));
+  // The 84s fallback read spans the end of the 90s unreadable window.
+  await tick(6_002);
+  h.service.nudge("a", hostId);
+  await tick(1);
+  stale.reject(timeout);
+  await tick(5);
+
+  expect(h.send.mock.calls).toHaveLength(1);
+  expect(parseThreadWatchAllNotice(h.send.mock.calls[0]![1])).toMatchObject({
+    reason: "allCompleted",
+    members: [{ threadId: "a", hostId, state: "completed" }],
+  });
+});
+
 it("settles at the set deadline when a remote read timeout is still inside its grace period", async () => {
   const h = harness(2000);
   h.read.mockRejectedValue(

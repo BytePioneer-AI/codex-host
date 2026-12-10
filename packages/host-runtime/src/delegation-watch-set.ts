@@ -430,6 +430,8 @@ export class DelegationWatchSetService {
           ? (this.options.remoteUnreadableGraceMs ?? REMOTE_UNREADABLE_GRACE_MS)
           : (this.options.unreadableGraceMs ?? UNREADABLE_GRACE_MS);
         if (now >= entry.record.deadline || now - since < grace) return;
+        // A Peer nudge cleared this read's gate. Let the requested reread decide the outcome.
+        if (member.hostId && !entry.nextRemoteReadAt.has(key)) return;
       }
       observation = {
         ...member,

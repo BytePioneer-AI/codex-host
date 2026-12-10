@@ -247,6 +247,24 @@ export async function executeExternalThreadRollback(input: {
   }
   const refreshError = await runtime.refresh(derived);
   if (refreshError) return { ok: false, error: refreshError };
+  if (rollback.numTurns >= 1 && derived.pendingIdentityTurns.length > 0) {
+    const pendingIds = new Set<string>(
+      derived.pendingIdentityTurns.map(({ hostTurnId }) => hostTurnId),
+    );
+    if (
+      derived.turns
+        .slice(-rollback.numTurns)
+        .some((turn) => typeof turn.id === "string" && pendingIds.has(turn.id))
+    ) {
+      return {
+        ok: false,
+        error: {
+          code: -32080,
+          message: "External rollback includes a Turn without a confirmed Native identity",
+        },
+      };
+    }
+  }
   const displayedLastTurn = derived.turns.at(-1);
   if (
     displayedLastTurn &&

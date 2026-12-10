@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -60,6 +61,17 @@ type Server struct {
 
 	activeConns atomic.Int64
 	wg          sync.WaitGroup
+
+	embeddedMu    sync.RWMutex
+	embeddedCache map[string]*cachedEmbeddedAsset
+}
+
+type cachedEmbeddedAsset struct {
+	contentType  string
+	cacheControl string
+	etag         string
+	raw          []byte
+	gzip         []byte
 }
 
 // NewServer creates a Relay v2 Server from cfg.
@@ -86,6 +98,7 @@ func NewServer(cfg Config) (*Server, error) {
 		hostPairCounts: make(map[string]int),
 		pendingPairs:   make(map[string]*pendingPair),
 		activePairs:    make(map[*activePair]struct{}),
+		embeddedCache:  preloadEmbeddedAssets(cfg.EmbeddedWebFS),
 	}, nil
 }
 
@@ -227,13 +240,12 @@ func (s *Server) handleWebShell(w http.ResponseWriter, r *http.Request) {
 		if rel == "" {
 			rel = "index.html"
 		}
-		data, err := fs.ReadFile(s.cfg.EmbeddedWebFS, rel)
-		if err != nil {
-			rel = "index.html"
-			data, err = fs.ReadFile(s.cfg.EmbeddedWebFS, rel)
+		asset, ok := s.embeddedAsset(rel)
+		if !ok && rel != "index.html" {
+			asset, ok = s.embeddedAsset("index.html")
 		}
-		if err == nil {
-			serveStaticBytes(w, r, rel, data)
+		if ok {
+			serveCachedAsset(w, r, asset)
 			return
 		}
 	}
@@ -255,35 +267,126 @@ func isCompressibleShellExt(ext string) bool {
 	}
 }
 
-func serveStaticBytes(w http.ResponseWriter, r *http.Request, rel string, data []byte) {
-	if ct := mime.TypeByExtension(path.Ext(rel)); ct != "" {
-		w.Header().Set("Content-Type", ct)
-	}
+func buildCachedEmbeddedAsset(rel string, data []byte) *cachedEmbeddedAsset {
 	sum := sha256.Sum256(data)
 	etag := `"` + hex.EncodeToString(sum[:8]) + `"`
-	w.Header().Set("ETag", etag)
-	w.Header().Set("Vary", "Accept-Encoding")
+	cacheControl := "public, max-age=300, stale-while-revalidate=86400"
 	if rel == "sw.js" || rel == "index.html" {
-		w.Header().Set("Cache-Control", "no-cache")
-	} else {
-		w.Header().Set("Cache-Control", "public, max-age=300, stale-while-revalidate=86400")
+		cacheControl = "no-cache"
 	}
-	if match := r.Header.Get("If-None-Match"); match != "" && (match == "*" || strings.Contains(match, etag)) {
+	var gzBytes []byte
+	if len(data) >= 512 && isCompressibleShellExt(path.Ext(rel)) {
+		var buf bytes.Buffer
+		if gz, err := gzip.NewWriterLevel(&buf, gzip.BestCompression); err == nil {
+			if _, wErr := gz.Write(data); wErr == nil && gz.Close() == nil && buf.Len() < len(data) {
+				gzBytes = buf.Bytes()
+			}
+		}
+	}
+	return &cachedEmbeddedAsset{
+		contentType:  mime.TypeByExtension(path.Ext(rel)),
+		cacheControl: cacheControl,
+		etag:         etag,
+		raw:          data,
+		gzip:         gzBytes,
+	}
+}
+
+func preloadEmbeddedAssets(fsys fs.FS) map[string]*cachedEmbeddedAsset {
+	if fsys == nil {
+		return nil
+	}
+	cache := make(map[string]*cachedEmbeddedAsset)
+	_ = fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || p == "." {
+			return nil
+		}
+		if data, readErr := fs.ReadFile(fsys, p); readErr == nil {
+			cache[p] = buildCachedEmbeddedAsset(p, data)
+		}
+		return nil
+	})
+	// Custom embedded FS wrappers (such as webShellFS) may expose known entrypoints
+	// without supporting directory listing on ".".
+	for _, rel := range []string{"index.html", "sw.js"} {
+		if _, exists := cache[rel]; exists {
+			continue
+		}
+		if data, err := fs.ReadFile(fsys, rel); err == nil {
+			cache[rel] = buildCachedEmbeddedAsset(rel, data)
+		}
+	}
+	return cache
+}
+
+func (s *Server) embeddedAsset(rel string) (*cachedEmbeddedAsset, bool) {
+	s.embeddedMu.RLock()
+	asset, ok := s.embeddedCache[rel]
+	s.embeddedMu.RUnlock()
+	if ok {
+		return asset, true
+	}
+	if s.cfg.EmbeddedWebFS == nil {
+		return nil, false
+	}
+	data, err := fs.ReadFile(s.cfg.EmbeddedWebFS, rel)
+	if err != nil {
+		return nil, false
+	}
+	built := buildCachedEmbeddedAsset(rel, data)
+	s.embeddedMu.Lock()
+	if existing, exists := s.embeddedCache[rel]; exists {
+		s.embeddedMu.Unlock()
+		return existing, true
+	}
+	if s.embeddedCache == nil {
+		s.embeddedCache = make(map[string]*cachedEmbeddedAsset)
+	}
+	s.embeddedCache[rel] = built
+	s.embeddedMu.Unlock()
+	return built, true
+}
+
+func acceptsGzip(header string) bool {
+	for _, part := range strings.Split(header, ",") {
+		fields := strings.Split(part, ";")
+		if strings.ToLower(strings.TrimSpace(fields[0])) != "gzip" {
+			continue
+		}
+		rejected := false
+		for _, param := range fields[1:] {
+			kv := strings.SplitN(strings.TrimSpace(param), "=", 2)
+			if len(kv) == 2 && strings.ToLower(strings.TrimSpace(kv[0])) == "q" {
+				if q, err := strconv.ParseFloat(strings.TrimSpace(kv[1]), 64); err == nil && q <= 0 {
+					rejected = true
+				}
+			}
+		}
+		if !rejected {
+			return true
+		}
+	}
+	return false
+}
+
+func serveCachedAsset(w http.ResponseWriter, r *http.Request, asset *cachedEmbeddedAsset) {
+	if asset.contentType != "" {
+		w.Header().Set("Content-Type", asset.contentType)
+	}
+	w.Header().Set("ETag", asset.etag)
+	w.Header().Set("Vary", "Accept-Encoding")
+	w.Header().Set("Cache-Control", asset.cacheControl)
+	if match := r.Header.Get("If-None-Match"); match != "" && (match == "*" || strings.Contains(match, asset.etag)) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
 
-	body := data
-	if len(data) >= 512 && isCompressibleShellExt(path.Ext(rel)) && strings.Contains(strings.ToLower(r.Header.Get("Accept-Encoding")), "gzip") {
-		var buf bytes.Buffer
-		gz, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
-		if err == nil {
-			if _, wErr := gz.Write(data); wErr == nil && gz.Close() == nil && buf.Len() < len(data) {
-				w.Header().Set("Content-Encoding", "gzip")
-				body = buf.Bytes()
-			}
-		}
+	body := asset.raw
+	if len(asset.gzip) > 0 && acceptsGzip(r.Header.Get("Accept-Encoding")) {
+		w.Header().Set("Content-Encoding", "gzip")
+		body = asset.gzip
 	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(http.StatusOK)
 	if r.Method == http.MethodGet {
 		_, _ = w.Write(body)

@@ -23,6 +23,7 @@ import {
   readFileSync,
   statSync,
   writeFileSync,
+  type BigIntStats,
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { BOOT_RECOVERY_SCRIPT } from "./boot-recovery.ts";
@@ -81,16 +82,36 @@ export interface WebAssetOptions {
   title: string;
 }
 
+export interface PrecompressedFile {
+  path: string;
+  size: number;
+  mtimeNs: bigint;
+}
+
 export interface PrecompressedAssets {
-  br?: string | Buffer;
-  gzip?: string | Buffer;
+  br?: string | Buffer | PrecompressedFile;
+  gzip?: string | Buffer | PrecompressedFile;
 }
 
 export interface AssetResponse {
-  body: Buffer;
+  /** Uncompressed bytes; disk-backed assets load lazily when accessed. */
+  readonly body: Buffer;
   contentType: string;
-  /** Optional build-time pre-compressed variants (file path on disk or raw bytes). */
+  /** On-disk path when this asset is backed by a static file. */
+  filePath?: string;
+  /** Pre-computed weak validator token (unquoted) shared across encodings. */
+  etag?: string;
+  /** Optional build-time pre-compressed variants (file descriptor, path on disk, or raw bytes). */
   precompressed?: PrecompressedAssets;
+}
+
+function statFile(path: string): BigIntStats | undefined {
+  try {
+    const st = statSync(path, { bigint: true });
+    return st.isFile() ? st : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Map every workspace package name to its directory. */
@@ -489,24 +510,38 @@ export class WebAssets {
     const fromRoot = relative(this.distRoot, target);
     if (fromRoot === ".." || fromRoot.startsWith(`..${sep}`) || isAbsolute(fromRoot))
       return undefined;
-    if (!existsSync(target) || !statSync(target).isFile()) return undefined;
+    const targetStat = statFile(target);
+    if (targetStat === undefined) return undefined;
     let precompressed: PrecompressedAssets | undefined;
     if (!target.endsWith(".br") && !target.endsWith(".gz")) {
       const brPath = `${target}.br`;
       const gzPath = `${target}.gz`;
-      const hasBr = existsSync(brPath) && statSync(brPath).isFile();
-      const hasGz = existsSync(gzPath) && statSync(gzPath).isFile();
-      if (hasBr || hasGz) {
+      const brStat = statFile(brPath);
+      const gzStat = statFile(gzPath);
+      if (brStat !== undefined || gzStat !== undefined) {
         precompressed = {
-          ...(hasBr ? { br: brPath } : {}),
-          ...(hasGz ? { gzip: gzPath } : {}),
+          ...(brStat !== undefined
+            ? { br: { path: brPath, size: Number(brStat.size), mtimeNs: brStat.mtimeNs } }
+            : {}),
+          ...(gzStat !== undefined
+            ? { gzip: { path: gzPath, size: Number(gzStat.size), mtimeNs: gzStat.mtimeNs } }
+            : {}),
         };
       }
     }
+    const etag = `${targetStat.size.toString(16)}-${targetStat.mtimeNs.toString(16)}${
+      targetStat.ino !== 0n ? `-${targetStat.ino.toString(16)}` : ""
+    }`;
+    let cachedBody: Buffer | undefined;
     return {
-      body: readFileSync(target),
+      get body(): Buffer {
+        if (cachedBody === undefined) cachedBody = readFileSync(target);
+        return cachedBody;
+      },
       contentType: contentTypeOf(target),
-      ...(precompressed ? { precompressed } : {}),
+      filePath: target,
+      etag,
+      ...(precompressed !== undefined ? { precompressed } : {}),
     };
   }
 }

@@ -30,7 +30,7 @@ import { MermaidBlock, type MermaidLabels } from "./MermaidBlock.tsx";
 import { parseFileLink } from "./file-link.ts";
 import { linkContextMenuProps } from "./link-context-menu.ts";
 import { freshImageUrl, nextImageLoad } from "./image-load.ts";
-import { renderTexToReact } from "./katex.tsx";
+import { LazyKatexMath } from "./lazy-katex.tsx";
 import { LinkIconMedium, classifyLinkPath } from "../LinkIcon.tsx";
 import { useMarkdownDelegate } from "./MarkdownDelegate.tsx";
 import {
@@ -530,9 +530,9 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
     case "code":
       return renderCode(node, key, context);
     case "math":
-      return <Fragment key={key}>{renderTexToReact(node.value, true)}</Fragment>;
+      return <LazyKatexMath key={key} value={node.value} displayMode={true} />;
     case "inlineMath":
-      return <Fragment key={key}>{renderTexToReact(node.value, false)}</Fragment>;
+      return <LazyKatexMath key={key} value={node.value} displayMode={false} />;
     case "list":
       return renderList(node, key, context);
     case "listItem":
@@ -606,7 +606,7 @@ function renderCode(node: Md.Code, key: Key, context: MarkdownRenderContext): Re
   if (!context.streaming && lang === "math") {
     // ```math fences render as display TeX once settled (rehype-katex parity);
     // its text extraction saw the code block's trailing newline.
-    return <Fragment key={key}>{renderTexToReact(`${node.value}\n`, true)}</Fragment>;
+    return <LazyKatexMath key={key} value={`${node.value}\n`} displayMode={true} />;
   }
   const source = (
     <MarkdownCodeBlock

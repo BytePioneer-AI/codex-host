@@ -369,6 +369,12 @@ export class ExternalTurnProjection {
           await this.#host.retainFailedTurn(thread, event, turn);
         if (event.outcome.status === "succeeded")
           await this.#host.captureCompletedPreview(thread, turn);
+        if (event.identityPending && !event.nativeTurnRef && event.outcome.status === "succeeded") {
+          const pending = thread.pendingIdentityTurns.find(
+            (entry) => entry.hostTurnId === event.turnId,
+          );
+          if (pending) pending.turn = turn;
+        }
         thread.turns.push(turn);
         thread.projectedTerminalTurnId = event.turnId;
       }
@@ -419,12 +425,17 @@ export class ExternalTurnProjection {
       const existing = thread.turns[index];
       if (existing) {
         // A stale cache may still contain native-only Items from an earlier read.
-        thread.turns[index] = this.#host.foldSettledItem(
+        const updated = this.#host.foldSettledItem(
           thread,
           existing,
           projection.projector,
           result.settledWireItemId ?? event.snapshot.item.itemId,
         );
+        thread.turns[index] = updated;
+        const pending = thread.pendingIdentityTurns.find(
+          (entry) => entry.hostTurnId === event.turnId,
+        );
+        if (pending) pending.turn = updated;
         thread.historyHydrated = false;
       }
       if (

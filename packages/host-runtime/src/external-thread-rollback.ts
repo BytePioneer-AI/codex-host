@@ -249,7 +249,7 @@ export async function executeExternalThreadRollback(input: {
   if (refreshError) return { ok: false, error: refreshError };
   const displayedLastTurn = derived.turns.at(-1);
   if (
-    displayedLastTurn?.status === "failed" &&
+    displayedLastTurn &&
     displayedLastTurn.id !== derived.record.turnMappings.at(-1)?.hostTurnId
   ) {
     return {

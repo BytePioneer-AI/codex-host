@@ -242,6 +242,77 @@ describe("AppServerHost background terminals", () => {
     }
   });
 
+  it("keeps thread/status active while detached commands are open after turn.completed and returns to idle when settled", async () => {
+    const fixture = createFixture();
+    try {
+      const threadId = await startPiThread(fixture);
+      const turnId = hostTurnIdSchema.parse(await startPiTurn(fixture, threadId, 2));
+      const session = fixture.adapter.sessions[0];
+      if (!session) throw new Error("Fake Pi Session was not opened");
+
+      const firstItemId = session.startCommandExecution("sleep 100");
+      const secondItemId = session.startCommandExecution("sleep 200");
+      session.detachItem(firstItemId);
+      session.detachItem(secondItemId);
+      session.appendText("running in background");
+      session.succeedTurn();
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
+
+      const statusMessages = () =>
+        fixture.collector.messages.filter(
+          (message) =>
+            message.method === "thread/status/changed" &&
+            (message.params as JsonObject | undefined)?.threadId === threadId,
+        );
+
+      // Flush queued notifications after turn/completed via a synchronous read.
+      await readHistory(fixture, threadId, 3);
+      expect(statusMessages().at(-1)?.params).toMatchObject({
+        threadId,
+        status: { type: "active" },
+      });
+
+      // Settling only the first detached item must keep the Thread active.
+      settle({ session, turnId, itemId: firstItemId });
+      await completedItem(fixture, firstItemId);
+      await readHistory(fixture, threadId, 4);
+      expect(statusMessages().at(-1)?.params).toMatchObject({
+        threadId,
+        status: { type: "active" },
+      });
+
+      // Settling the last detached item must return the Thread to idle after item/completed.
+      const beforeLastIdle = fixture.collector.messages.length;
+      settle({ session, turnId, itemId: secondItemId });
+      await completedItem(fixture, secondItemId);
+      await fixture.collector.waitFor(
+        (message) =>
+          message.method === "thread/status/changed" &&
+          (message.params as JsonObject | undefined)?.threadId === threadId &&
+          ((message.params as JsonObject | undefined)?.status as JsonObject | undefined)?.type ===
+            "idle",
+      );
+      const tail = fixture.collector.messages.slice(beforeLastIdle);
+      const itemCompletedIndex = tail.findIndex(
+        (message) =>
+          message.method === "item/completed" &&
+          ((message.params as JsonObject | undefined)?.item as JsonObject | undefined)?.id ===
+            secondItemId,
+      );
+      const idleIndex = tail.findIndex(
+        (message) =>
+          message.method === "thread/status/changed" &&
+          (message.params as JsonObject | undefined)?.threadId === threadId &&
+          ((message.params as JsonObject | undefined)?.status as JsonObject | undefined)?.type ===
+            "idle",
+      );
+      expect(itemCompletedIndex).toBeGreaterThanOrEqual(0);
+      expect(idleIndex).toBeGreaterThan(itemCompletedIndex);
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
+
   it("keeps a Session with native background work from idle release", async () => {
     const fixture = createFixture();
     try {

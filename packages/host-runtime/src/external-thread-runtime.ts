@@ -610,6 +610,8 @@ export class ExternalThreadRuntime {
       return false;
     if (thread.session.hasBackgroundWork?.()) return false;
     if (this.#hasRunningDescendants(thread.id)) return false;
+    if ([...thread.projectedTurns.values()].some(({ projector }) => projector.hasOpenDetachedItems))
+      return false;
     return true;
   }
 
@@ -1409,11 +1411,17 @@ export class ExternalThreadRuntime {
           }
           thread.turns = turns;
           thread.historyHydrated = thread.pendingIdentityTurns.length === 0;
+          const activeStatus =
+            thread.running ||
+            this.#hasRunningDescendants(thread.id) ||
+            [...thread.projectedTurns.values()].some(
+              ({ projector }) => projector.hasOpenDetachedItems,
+            );
           thread.thread = externalThreadValue({
             record: aligned.record,
             turns,
             sessionId: thread.sessionId,
-            running: thread.running,
+            running: activeStatus,
           });
         });
       } catch {

@@ -427,6 +427,7 @@ import { ClientChannelEvents } from "./client-channel-events.js";
 import { ClientChannelHost, prepareClientNativeThreadStart } from "./client-channel-host.js";
 import {
   ExternalTurnProjection,
+  hasOpenDetachedItems,
   projectedTurn,
   waitForTurnResponse,
   type ExternalThreadStatus,
@@ -1710,6 +1711,7 @@ export class AppServerHost {
         onClosed: (thread) => this.#resolveThreadInteractions(thread),
         canRelease: (thread) =>
           !this.#hasRunningSubagents(thread.id) &&
+          !hasOpenDetachedItems(thread) &&
           !thread.session.hasBackgroundWork?.() &&
           !this.#externalSteering.hasPending(thread.id) &&
           !this.#pendingExternalCommandRequests.has(thread.id) &&
@@ -6066,7 +6068,7 @@ export class AppServerHost {
     const thread = this.#externalRuntime.get(threadId);
     return thread
       ? {
-          running: thread.running,
+          running: thread.running || hasOpenDetachedItems(thread),
           hasSubmittedTurn:
             !thread.unsubmittedPrewarm &&
             (thread.activeTurnId !== null || thread.projectedTerminalTurnId !== null),
@@ -6859,7 +6861,8 @@ export class AppServerHost {
       record,
       turns: [],
       sessionId: thread.sessionId,
-      running: thread.running,
+      running:
+        thread.running || hasOpenDetachedItems(thread) || this.#hasRunningSubagents(thread.id),
     });
     thread.record = record;
     thread.thread = { ...thread.thread, ...projected, turns: thread.thread.turns ?? [] };
@@ -10953,19 +10956,28 @@ export class AppServerHost {
         new Error("External Harness output ended before replacement"),
       );
       const needsSettlement = thread.running || thread.activeTurnId !== null;
-      // A readonly Subagent can outlive the Turn without ever ending its own
-      // output stream. Retire it when the parent stream ends, even if the Turn settled.
-      if (!this.#closeRequested && (needsSettlement || this.#hasRunningSubagents(thread.id))) {
-        if (needsSettlement) {
-          // Retire Subagents before projecting failure so the parent can go idle.
-          await this.#retireRunningSubagents(thread);
+      const openDetached = hasOpenDetachedItems(thread);
+      // A readonly Subagent or detached Item can outlive the Turn without ever
+      // ending its own output stream. Settle both when the parent stream ends.
+      if (
+        !this.#closeRequested &&
+        (needsSettlement || openDetached || this.#hasRunningSubagents(thread.id))
+      ) {
+        if (needsSettlement || openDetached) {
+          if (needsSettlement) {
+            // Retire Subagents before projecting failure so the parent can go idle.
+            await this.#retireRunningSubagents(thread);
+          }
           // A Session that died (for example a Harness subagent that was killed
-          // natively) can end its output stream without a terminal Turn event.
-          // Without settling here the Thread stays busy forever and every later
-          // submission fails with "External Thread already has an active Turn".
+          // natively) can end its output stream without a terminal Turn or detached
+          // Item event. Without settling here the Thread stays busy/active forever.
           await settleExternalOutputFailure(
             thread,
-            new Error("External Harness output ended before the active Turn settled"),
+            new Error(
+              needsSettlement
+                ? "External Harness output ended before the active Turn settled"
+                : "External Harness output ended before detached work settled",
+            ),
             (output) => this.#projectHarnessOutput(thread, output),
             (failure) => this.#diagnose(failure),
           );
@@ -10988,10 +11000,11 @@ export class AppServerHost {
           } else if (
             !thread.record.subagent &&
             !this.#hasRunningSubagents(thread.id) &&
+            !hasOpenDetachedItems(thread) &&
             isRecord(thread.thread.status) &&
             thread.thread.status.type === "active"
           ) {
-            // The Turn projection may have kept the Thread active for a since-retired Subagent.
+            // The Turn projection may have kept the Thread active for a since-retired Subagent or detached Item.
             await this.#setThreadStatus(thread, { type: "idle" });
           }
         }
@@ -11034,6 +11047,7 @@ export class AppServerHost {
         );
         return;
       }
+      const foregroundActive = thread.running || thread.activeTurnId !== null;
       if (!turn) {
         // A concurrent native-history read may already have installed this Turn.
         const installed = this.#externalRuntime.findInstalledAutonomousTurn(thread, event.snapshot);
@@ -11042,7 +11056,11 @@ export class AppServerHost {
             ? installed.id
             : undefined;
         if (installed && installedTurnId !== undefined) {
-          this.clientEvents.changed(thread.id, "turn/completed", installedTurnId);
+          if (foregroundActive) {
+            this.clientEvents.changed(thread.id, "item/completed");
+          } else {
+            this.clientEvents.changed(thread.id, "turn/completed", installedTurnId);
+          }
           if (installed.status === "completed") {
             const delegation = await this.#repository.getDelegationByChild(thread.id);
             if (!delegation) this.#recordStarCompletedTurn();
@@ -11056,35 +11074,48 @@ export class AppServerHost {
                 : undefined,
             extractGroupTurnCompletion(installed),
           );
-        } else {
+        } else if (!foregroundActive) {
           this.clientEvents.changed(thread.id, "turn/completed");
         }
-        if (!thread.running && !thread.activeTurnId) this.#notifyThreadIdle(thread.id);
+        if (
+          !thread.running &&
+          !thread.activeTurnId &&
+          !this.#hasRunningSubagents(thread.id) &&
+          !hasOpenDetachedItems(thread)
+        ) {
+          this.#notifyThreadIdle(thread.id);
+        }
         return;
       }
       const threadId = thread.id;
       const turnId = hostTurnIdSchema.parse(turn.id);
       const items = Array.isArray(turn.items) ? turn.items : [];
       await this.#notifyExternalThreadStarted(thread.thread);
-      await this.#writer.json({
-        method: "turn/started",
-        params: {
-          threadId,
-          turn: {
-            ...turn,
-            items: items.filter((item) => isRecord(item) && item.type === "userMessage"),
-            status: "inProgress",
-            completedAt: null,
-            durationMs: null,
+      if (foregroundActive) {
+        // Do not emit turn/started or turn/completed while a foreground Turn is active,
+        // or clients prematurely clear running state before the foreground Turn finishes.
+        this.clientEvents.changed(threadId, "item/completed");
+      } else {
+        await this.#writer.json({
+          method: "turn/started",
+          params: {
+            threadId,
+            turn: {
+              ...turn,
+              items: items.filter((item) => isRecord(item) && item.type === "userMessage"),
+              status: "inProgress",
+              completedAt: null,
+              durationMs: null,
+            },
           },
-        },
-      });
-      for (const item of items) {
-        if (isRecord(item) && item.type === "userMessage") continue;
-        await this.#writer.json({ method: "item/started", params: { threadId, turnId, item } });
-        await this.#writer.json({ method: "item/completed", params: { threadId, turnId, item } });
+        });
+        for (const item of items) {
+          if (isRecord(item) && item.type === "userMessage") continue;
+          await this.#writer.json({ method: "item/started", params: { threadId, turnId, item } });
+          await this.#writer.json({ method: "item/completed", params: { threadId, turnId, item } });
+        }
+        await this.#writer.json({ method: "turn/completed", params: { threadId, turn } });
       }
-      await this.#writer.json({ method: "turn/completed", params: { threadId, turn } });
       if (turn.status === "completed") {
         const delegation = await this.#repository.getDelegationByChild(threadId);
         if (!delegation) this.#recordStarCompletedTurn();
@@ -11098,7 +11129,14 @@ export class AppServerHost {
             : undefined,
         extractGroupTurnCompletion(turn),
       );
-      if (!thread.running && !thread.activeTurnId) this.#notifyThreadIdle(thread.id);
+      if (
+        !thread.running &&
+        !thread.activeTurnId &&
+        !this.#hasRunningSubagents(thread.id) &&
+        !hasOpenDetachedItems(thread)
+      ) {
+        this.#notifyThreadIdle(thread.id);
+      }
       return;
     }
     if (thread.sessionUnavailable && "turnId" in event) {
@@ -11296,7 +11334,12 @@ export class AppServerHost {
       const status = event.status === "pending" || event.status === "running" ? "active" : "idle";
       this.#trackRunningSubagent(thread.id, record.hostThreadId, status);
       await this.#setSubagentThreadStatus(record.hostThreadId, status);
-      if (!thread.running && !thread.activeTurnId && !this.#hasRunningSubagents(thread.id)) {
+      if (
+        !thread.running &&
+        !thread.activeTurnId &&
+        !this.#hasRunningSubagents(thread.id) &&
+        !hasOpenDetachedItems(thread)
+      ) {
         await this.#setThreadStatus(thread, { type: "idle" });
       }
       return;
@@ -11485,7 +11528,7 @@ export class AppServerHost {
     // Failure projection can register running Subagents from the Item ledger.
     if (!this.#hasRunningSubagents(thread.id)) return;
     await this.#retireRunningSubagents(thread);
-    if (!thread.running && !thread.activeTurnId) {
+    if (!thread.running && !thread.activeTurnId && !hasOpenDetachedItems(thread)) {
       await this.#setThreadStatus(thread, { type: "idle" });
     }
   }

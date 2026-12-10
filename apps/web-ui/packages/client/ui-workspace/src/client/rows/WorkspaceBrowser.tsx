@@ -504,6 +504,18 @@ function EmptySessions({
   );
 }
 
+function statusesWithoutPendingUnread(
+  statuses: SessionStatuses,
+  pendingSelectedId: SessionId | undefined,
+): SessionStatuses {
+  if (pendingSelectedId === undefined) return statuses;
+  const current = statuses.get(pendingSelectedId);
+  if (current?.completionUnread !== true) return statuses;
+  const next = new Map(statuses);
+  next.set(pendingSelectedId, { ...current, completionUnread: false });
+  return next;
+}
+
 /** The wide-only scrolling session tree. */
 function SessionTree({
   list,
@@ -570,7 +582,11 @@ function SessionTree({
   const threadView = useThreadTreeView();
   const phoneSidebar = usePhoneSidebar();
   const panelActive = usePanelInfo((info) => info.activePanelId !== null);
-  const statuses = useSessionStatus((s) => s);
+  const rawStatuses = useSessionStatus((s) => s);
+  const statuses = useMemo(
+    () => statusesWithoutPendingUnread(rawStatuses, pendingSelectedId),
+    [rawStatuses, pendingSelectedId],
+  );
   const current =
     pendingSelectedId ??
     (panelActive
@@ -1928,7 +1944,11 @@ function FlatList({
     setLimit: (limit: number) => void;
   }) {
   const panelActive = usePanelInfo((info) => info.activePanelId !== null);
-  const statuses = useSessionStatus((s) => s);
+  const rawStatuses = useSessionStatus((s) => s);
+  const statuses = useMemo(
+    () => statusesWithoutPendingUnread(rawStatuses, pendingSelectedId),
+    [rawStatuses, pendingSelectedId],
+  );
   const threadView = useThreadTreeView();
   const hiddenGroupMemberIds = useMemo(
     () =>
@@ -2514,7 +2534,7 @@ function WorkspaceBrowserContent({
   const addShortcut = shortcuts.find((row) => row.id === "workspace.add");
   const shortcutState = useWorkspaceShortcuts((state) => state);
   const panelActive = usePanelInfo((info) => info.activePanelId !== null);
-  const statuses = useSessionStatus((s) => s);
+  const rawStatuses = useSessionStatus((s) => s);
   const nativeThreadIds = useNativeThreads((ids) => ids);
   const groupRooms = useGroupRooms((rooms) => rooms);
   const groupListStatus = useGroupListStatus((status) => status);
@@ -2580,6 +2600,17 @@ function WorkspaceBrowserContent({
     !archivedSessionIds.includes(pendingSelected.id)
       ? pendingSelected.id
       : undefined;
+  const statuses = useMemo(
+    () => statusesWithoutPendingUnread(rawStatuses, pendingSelectedId),
+    [rawStatuses, pendingSelectedId],
+  );
+  const acknowledgeCompletionsRead = markCompletionsRead ?? threadView.markCompletionsRead;
+  useEffect(() => {
+    if (pendingSelectedId === undefined) return;
+    if (rawStatuses.get(pendingSelectedId)?.completionUnread === true) {
+      acknowledgeCompletionsRead([pendingSelectedId]);
+    }
+  }, [acknowledgeCompletionsRead, pendingSelectedId, rawStatuses]);
   const prevMainSessionRef = useRef(mainSessionId);
   const prevPanelActiveRef = useRef(panelActive);
   useEffect(() => {
@@ -2638,6 +2669,7 @@ function WorkspaceBrowserContent({
         return;
       }
       threadView.selectSidebarRow(sessionId);
+      acknowledgeCompletionsRead([sessionId]);
       if (
         options?.split === true ||
         typeof requestAnimationFrame !== "function" ||
@@ -2659,6 +2691,7 @@ function WorkspaceBrowserContent({
       });
     },
     [
+      acknowledgeCompletionsRead,
       archivedSessionIds,
       cancelPendingOpen,
       mainSessionId,

@@ -120,7 +120,24 @@ EOF
 - 摘除在落盘前先从内存去掉该 watch（信箱消息则先去掉送达后登记），等待落盘期间的观察、投递和重复摘除都不会再保存或发送它；落盘失败时恢复原状并报错。
 - `--notify` 必须写明，CLI 不用调用方补全，防止接任者误删自己的 watch。外部客户端通过 HTTP 省略 `notifyThreadId` 时删除通知自己的 watch，MCP `thread_unwatch` 只删除通知调用客户端的 watch。
 
-交接时先 `thread unwatch --notify <前任>`，再按需取消前任，最后对接手的每个子会话 `thread watch <子会话> --notify <接任者>` 并检查每次返回值：`alreadyTerminal` 先读取并处理结果，`alreadyNeedsInput` 先处理待回答问题（这两种情况都不会注册 watch，也不会再发通知）。
+手动更换通知对象时可先 `thread unwatch --notify <前任>`，再按需取消前任，最后对接手的每个子会话 `thread watch <子会话> --notify <接任者>` 并检查每次返回值：`alreadyTerminal` 先读取并处理结果，`alreadyNeedsInput` 先处理待回答问题（这两种情况都不会注册 watch，也不会再发通知）。
+
+## 交接承接
+
+[跨 Harness 上下文交接](cross-harness-handoff.md#活跃-watch-承接) 显式开启 `rebindWatches` 后，按订阅原 ID 和通知对象做条件更新：
+
+| 交接时的记录 | 去向 |
+| --- | --- |
+| 通知源 Thread 的 `watching` 或仍可投递的 `pendingDelivery` | 改为通知目标 Thread，保留观察对象、绝对期限、待送达的结果、问题和 Turn ID。 |
+| 已对源 Thread 开始投递的普通通知 | 单列为 `inFlight`，由原投递路径处理。 |
+| 邮件的 `watchAfterDelivery.notifyThreadId` 为源 Thread | 更新嵌套的通知对象，发件人、收件人、正文和观察期限随邮件保留。 |
+| 普通信箱邮件、`undeliverable` 历史记录 | 保留原去向。 |
+
+文件存储将意图原子写入 `delegation-watches/handoff-intents/<handoffId>.json`。同一源 Thread 的排他认领覆盖快照、建目标和应用迁移。若匹配的活跃记录归其他 Runtime 持有，Host 在建目标前报告冲突。
+
+重启时先接管已退出进程的 watch，再处理意图。`preparing` 表示尚未确认可用的目标，恢复时记为 `aborted`。`target_created` 和 `applying` 按已确认的目标及订阅 ID 重放，已持久化结果的条目跳过，已指向目标的条目记为 `alreadyRebound`。处理后才清除普通 watch 的投递中标志并启动后台调度。订阅迁移幂等；若 Host 退出前已经开始发送通知，消息沿用原有的重启投递语义。
+
+Registry 通过构造参数 `watchRebindParticipants` 接入其他订阅来源。每个 participant 提供稳定的 provider ID、源 Thread 的订阅快照，以及按 ID 核验通知对象的应用方法。意图、排他和重放由 Registry 共用。
 
 ## 被通知 Thread 的确定
 

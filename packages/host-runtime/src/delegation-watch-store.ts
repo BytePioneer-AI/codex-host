@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { peerIdFromRemoteHostId } from "@codexhost/shared-contracts";
 
+import { isSyntheticOrigin } from "./external-client-origin.js";
 import type { ThreadWatchEntry, ThreadWatchOutcome } from "./delegation-types.js";
 
 /**
@@ -29,9 +30,25 @@ export interface PersistedWatch extends ThreadWatchEntry {
   watchAfterDelivery?: { notifyThreadId: string; timeoutMs: number };
 }
 
+export function activeWatchSubscriber(watch: PersistedWatch): string | undefined {
+  if (
+    watch.state === "undeliverable" ||
+    (watch.state === "pendingDelivery" &&
+      !watch.delivering &&
+      watch.deliveryDeadline !== undefined &&
+      Date.now() >= watch.deliveryDeadline)
+  )
+    return undefined;
+  const subscriber =
+    watch.message === undefined ? watch.notifyThreadId : watch.watchAfterDelivery?.notifyThreadId;
+  return isSyntheticOrigin(subscriber) ? undefined : subscriber;
+}
+
 export interface DelegationWatchStore {
+  readonly directory?: string;
+  assertSourceOwned?(sourceThreadId: string, ownedIds: ReadonlySet<string>): Promise<void>;
   /** Takes over the records of Runtimes that have exited and returns them. */
-  adopt(): Promise<PersistedWatch[]>;
+  adopt(ids?: ReadonlySet<string>): Promise<PersistedWatch[]>;
   save(watch: PersistedWatch): Promise<void>;
   remove(id: string): Promise<void>;
 }
@@ -50,6 +67,7 @@ interface WatchFile {
 
 const RECORD_SUFFIX = ".json";
 const CLAIM_MARKER = ".claim-";
+const RECORD_NAME = /^(.+)\.json(?:\.claim-(\d+)(?:\.[a-f0-9]+)?)?$/u;
 const BOOT_TOLERANCE_SECONDS = 5;
 const WATCH_ID = /^[A-Za-z0-9-]{1,64}$/u;
 const STATES = new Set(["watching", "pendingDelivery", "undeliverable"]);
@@ -146,32 +164,35 @@ function parseWatchFile(text: string): WatchFile {
  * record with an atomic rename, so only one Runtime takes it over.
  */
 export class FileDelegationWatchStore implements DelegationWatchStore {
-  readonly #directory: string;
+  readonly directory: string;
   readonly #diagnose: (error: unknown) => void;
   readonly #owner = currentOwner();
 
   constructor(directory: string, diagnose: (error: unknown) => void = () => undefined) {
-    this.#directory = directory;
+    this.directory = directory;
     this.#diagnose = diagnose;
   }
 
-  async adopt(): Promise<PersistedWatch[]> {
-    let names: string[];
+  async #recordNames(): Promise<string[]> {
     try {
-      names = await readdir(this.#directory);
+      return await readdir(this.directory);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
       throw error;
     }
+  }
+
+  async adopt(ids?: ReadonlySet<string>): Promise<PersistedWatch[]> {
+    const names = await this.#recordNames();
     const adopted: PersistedWatch[] = [];
     for (const name of names) {
-      const claimAt = name.indexOf(CLAIM_MARKER);
-      const isRecord = claimAt < 0 && name.endsWith(RECORD_SUFFIX);
+      const match = RECORD_NAME.exec(name);
+      const id = match?.[1];
+      if (!id || (ids && !ids.has(id))) continue;
       // A claim left by an adopter that exited before finishing is adopted again.
-      const claimer =
-        claimAt >= 0 ? Number(name.slice(claimAt + CLAIM_MARKER.length).split(".")[0]) : NaN;
-      if (!isRecord && !(Number.isSafeInteger(claimer) && !processAlive(claimer))) continue;
-      const watch = await this.#adoptFile(name).catch((error: unknown) => {
+      if (match[2] && processAlive(Number(match[2]))) continue;
+      const watch = await this.#adoptFile(name, id).catch((error: unknown) => {
+        if (ids) throw error;
         this.#diagnose(error);
         return undefined;
       });
@@ -180,8 +201,29 @@ export class FileDelegationWatchStore implements DelegationWatchStore {
     return adopted;
   }
 
+  async assertSourceOwned(sourceThreadId: string, ownedIds: ReadonlySet<string>): Promise<void> {
+    for (const name of await this.#recordNames()) {
+      if (!RECORD_NAME.test(name)) continue;
+      let record: WatchFile;
+      try {
+        record = parseWatchFile(await readFile(path.join(this.directory, name), "utf8"));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+        throw error;
+      }
+      if (
+        activeWatchSubscriber(record.watch) === sourceThreadId &&
+        !ownedIds.has(record.watch.id)
+      ) {
+        throw new Error(
+          `Watch ${record.watch.id} notifying ${sourceThreadId} is not owned by this Runtime`,
+        );
+      }
+    }
+  }
+
   async save(watch: PersistedWatch): Promise<void> {
-    await mkdir(this.#directory, { recursive: true, mode: 0o700 });
+    await mkdir(this.directory, { recursive: true, mode: 0o700 });
     const file: WatchFile = { formatVersion: 1, owner: this.#owner, watch };
     const target = this.#recordPath(watch.id);
     const temporary = `${target}.${randomBytes(6).toString("hex")}.tmp`;
@@ -197,13 +239,14 @@ export class FileDelegationWatchStore implements DelegationWatchStore {
     await rm(this.#recordPath(id), { force: true });
   }
 
-  async #adoptFile(name: string): Promise<PersistedWatch | undefined> {
-    const source = path.join(this.#directory, name);
+  async #adoptFile(name: string, id: string): Promise<PersistedWatch | undefined> {
+    const source = path.join(this.directory, name);
     let text: string;
     let parsed: WatchFile;
     try {
       text = await readFile(source, "utf8");
       parsed = parseWatchFile(text);
+      if (parsed.watch.id !== id) throw new Error("watch ID does not match its filename");
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
       await rename(source, `${source}.${Date.now()}.invalid`).catch(() => undefined);
@@ -236,6 +279,6 @@ export class FileDelegationWatchStore implements DelegationWatchStore {
   }
 
   #recordPath(id: string): string {
-    return path.join(this.#directory, `${id}${RECORD_SUFFIX}`);
+    return path.join(this.directory, `${id}${RECORD_SUFFIX}`);
   }
 }

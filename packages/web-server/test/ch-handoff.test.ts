@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
 import {
+  THREAD_HANDOFF_CAPABILITIES_METHOD,
   THREAD_HANDOFF_METHOD,
   WEB_HANDOFF_PROJECTION,
   harnessIdSchema,
@@ -12,6 +13,7 @@ import {
   type ThreadHandoffGroupRebindFailure,
   type ThreadHandoffMetadata,
   type ThreadHandoffReboundGroup,
+  type ThreadHandoffResult,
 } from "@codexhost/shared-contracts";
 import type { ChHostClient } from "../src/ch-host-client.ts";
 import { ChSessions } from "../src/ch-sessions.ts";
@@ -21,6 +23,7 @@ import type { WireEvent } from "../src/session-log.ts";
 import { DataDir } from "../src/store.ts";
 import {
   EventHub,
+  RpcError,
   RpcRegistry,
   StreamRegistry,
   type StreamHandler,
@@ -51,7 +54,26 @@ function sampleMetadata(
   });
 }
 
-function fixture(t: TestContext, count = 6) {
+const watchIdentity = {
+  id: "w1",
+  provider: "delegation",
+  kind: "thread",
+  threadId: "child",
+  hostId: "remote-peer:test",
+};
+const watchResults = {
+  reboundWatches: [
+    { ...watchIdentity, previousState: "watching", status: "rebound" },
+    { ...watchIdentity, id: "w2", previousState: "pendingDelivery", status: "alreadyRebound" },
+  ],
+  inFlightWatches: [{ ...watchIdentity, id: "w3", reason: "Delivery in progress" }],
+  watchRebindFailures: [
+    { ...watchIdentity, id: "w4", code: "STORE_BUSY", message: "Store busy" },
+    { message: "Provider unavailable" },
+  ],
+} satisfies Pick<ThreadHandoffResult, "reboundWatches" | "inFlightWatches" | "watchRebindFailures">;
+
+function fixture(t: TestContext, count = 6, watchCapability?: () => unknown) {
   const root = mkdtempSync(join(tmpdir(), "ch-handoff-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const host = new FakeChHost();
@@ -63,6 +85,11 @@ function fixture(t: TestContext, count = 6) {
   let handoffCount = 0;
   const baseRequest = host.request.bind(host);
   host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === THREAD_HANDOFF_CAPABILITIES_METHOD) {
+      host.requests.push({ method, params: structuredClone(params) });
+      if (watchCapability) return watchCapability() as T;
+      throw new RpcError("host/rejected", "Client method is not available", { hostCode: -32601 });
+    }
     if (method === THREAD_HANDOFF_METHOD) {
       host.requests.push({ method, params: structuredClone(params) });
       handoffCount += 1;
@@ -107,6 +134,8 @@ function fixture(t: TestContext, count = 6) {
         handoff: meta,
         ...(reboundGroups ? { reboundGroups } : {}),
         ...(groupRebindFailures ? { groupRebindFailures } : {}),
+        ...(params.rebindWatches === true ? watchResults : {}),
+        ...(params.rebindWatches === false ? { reboundWatches: [] } : {}),
       } as T;
     }
     const result = await baseRequest<T>(method, params);
@@ -232,6 +261,84 @@ it("hands off at latest or exact atSeq boundary and forwards target harness/mode
 
   const list = await call<{ items: Array<{ sessionId: string }> }>("session/list");
   assert.ok(list.items.some((row) => row.sessionId === "handoff-1"));
+  assert.ok(!host.requests.some((r) => r.method === THREAD_HANDOFF_CAPABILITIES_METHOD));
+});
+
+it("negotiates watch rebinding for the source Thread and preserves watch outcomes", async (t) => {
+  const { host, source, makeSessions } = fixture(t, 2, () => ({ watchRebindV1: true }));
+  const { call } = makeSessions();
+  for (const rebindWatches of [true, false]) {
+    const request = { sessionId: source.id, targetHarnessId: "pi", rebindWatches };
+    const result = await call<Omit<ThreadHandoffResult, "threadId"> & { sessionId: string }>(
+      "session/handoff",
+      request,
+    );
+    assert.ok(result.sessionId && result.sessionId !== source.id);
+    assert.deepEqual(result.reboundWatches, rebindWatches ? watchResults.reboundWatches : []);
+    assert.deepEqual(
+      result.inFlightWatches,
+      rebindWatches ? watchResults.inFlightWatches : undefined,
+    );
+    assert.deepEqual(
+      result.watchRebindFailures,
+      rebindWatches ? watchResults.watchRebindFailures : undefined,
+    );
+    assert.deepEqual(
+      host.requests.filter((r) =>
+        [THREAD_HANDOFF_CAPABILITIES_METHOD, THREAD_HANDOFF_METHOD].includes(r.method),
+      ),
+      [
+        { method: THREAD_HANDOFF_CAPABILITIES_METHOD, params: { sourceThreadId: source.id } },
+        {
+          method: THREAD_HANDOFF_METHOD,
+          params: {
+            sourceThreadId: source.id,
+            lastTurnId: "native-1",
+            targetHarnessId: "pi",
+            rebindWatches,
+          },
+        },
+      ],
+    );
+    host.requests.length = 0;
+  }
+});
+
+it("blocks requested watch rebinding and omits an explicit false for unsupported Hosts", async (t) => {
+  for (const capability of [undefined, () => ({ watchRebindV1: false })]) {
+    const { host, source, makeSessions } = fixture(t, 2, capability);
+    const { rpc, call } = makeSessions();
+    const request = { sessionId: source.id, targetHarnessId: "pi" };
+    const result = await rpc.dispatch("session/handoff", {
+      args: { request: { ...request, rebindWatches: true } },
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.error.code, "session/handoff-unavailable");
+    assert.match(result.error.message, /does not support watch rebinding/i);
+    assert.ok(!host.requests.some((r) => r.method === THREAD_HANDOFF_METHOD));
+    const created = await call<{ sessionId: string }>("session/handoff", {
+      ...request,
+      rebindWatches: false,
+    });
+    assert.equal(created.sessionId, "handoff-1");
+    assert.deepEqual(host.requests.find((r) => r.method === THREAD_HANDOFF_METHOD)?.params, {
+      sourceThreadId: source.id,
+      lastTurnId: "native-1",
+      targetHarnessId: "pi",
+    });
+  }
+});
+
+it("stops before handoff when capability discovery fails", async (t) => {
+  const { host, source, makeSessions } = fixture(t, 2, () => {
+    throw new RpcError("host/disconnected", "Connection lost");
+  });
+  const result = await makeSessions().rpc.dispatch("session/handoff", {
+    args: { request: { sessionId: source.id, targetHarnessId: "pi", rebindWatches: false } },
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, "host/disconnected");
+  assert.ok(!host.requests.some((r) => r.method === THREAD_HANDOFF_METHOD));
 });
 
 it("exposes codexhostHandoff projection immediately and after a fresh server reload", async (t) => {
@@ -344,6 +451,15 @@ it("rejects drafts, invalid params, empty histories, and retired views without c
   });
   assert.equal(badRebindFlagRes.ok, false);
   assert.equal(badRebindFlagRes.error.code, "session/handoff-invalid");
+
+  const badWatchFlag = await populatedRpc.dispatch("session/handoff", {
+    args: {
+      request: { sessionId: populated.source.id, targetHarnessId: "codex", rebindWatches: "false" },
+    },
+  });
+  assert.equal(badWatchFlag.ok, false);
+  assert.equal(badWatchFlag.error.code, "session/handoff-invalid");
+  assert.ok(!populated.host.requests.some((r) => r.method === THREAD_HANDOFF_CAPABILITIES_METHOD));
 
   const badExpectedMemberRes = await populatedRpc.dispatch("session/handoff", {
     args: {

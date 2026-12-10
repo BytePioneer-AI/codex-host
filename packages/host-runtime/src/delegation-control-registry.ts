@@ -53,6 +53,7 @@ import {
 } from "./delegation-thread-list-merge.js";
 import { withinCwdPrefix } from "./delegation-thread-list-details.js";
 import { DelegationWatchService, type ClientEventSink } from "./delegation-watch.js";
+import { WatchRebindCoordinator, type WatchRebindParticipant } from "./watch-rebind.js";
 import type { DelegationWatchStore } from "./delegation-watch-store.js";
 import { clientOrigin, isPeerOrigin, isSyntheticOrigin } from "./external-client-origin.js";
 import { interruptAndSend } from "./delegation-interrupt-send.js";
@@ -146,6 +147,8 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
   #registrationGeneration = 0;
   #harnessCatalog: DelegationControlRegistration | undefined;
   // Watches sit above the sessions so either end may belong to any registered session.
+  readonly #watchRebind: WatchRebindCoordinator;
+  readonly #watchStore: DelegationWatchStore | undefined;
   readonly #watchService: DelegationWatchService;
 
   readonly #diagnose: ((error: unknown) => void) | undefined;
@@ -168,6 +171,7 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
       peerStartStore?: PeerStartIdempotencyStore;
       remoteWaitPollIntervalsMs?: readonly number[];
       watchStore?: DelegationWatchStore;
+      watchRebindParticipants?: readonly WatchRebindParticipant[];
       watchOptions?: {
         pollIntervalMs?: number;
         remotePollIntervalMs?: number;
@@ -187,14 +191,35 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
     this.#remoteWaitPollIntervalsMs = options.remoteWaitPollIntervalsMs;
     this.#refs = options.refs;
     this.#environment = options.environment;
+    this.#watchStore = options.watchStore;
+    this.#watchRebind = new WatchRebindCoordinator(options.watchStore?.directory);
+    for (const participant of options.watchRebindParticipants ?? [])
+      this.#watchRebind.register(participant);
     this.#watchService = new DelegationWatchService(this, {
       ...(options.watchOptions ?? {}),
+      restoreUnderLock: (restore) => this.#watchRebind.restoreUnderLock(restore),
+      recoverRebind: () => this.#watchRebind.recover(),
       readRemote: (hostId, threadId, callOptions) =>
         this.#readRemotePeerVerified(hostId, threadId, callOptions),
       ...(options.diagnose ? { diagnose: options.diagnose } : {}),
       ...(options.watchStore ? { store: options.watchStore } : {}),
       ...(options.clientEvents ? { clientEvents: options.clientEvents } : {}),
     });
+    this.#watchRebind.register(this.#watchService);
+  }
+
+  async beginWatchRebind(sourceThreadId: string) {
+    await this.#watchService.ready();
+    return this.#watchRebind.begin(sourceThreadId, async (items) => {
+      const ownedIds = items
+        .filter((item) => item.provider === this.#watchService.providerId)
+        .map((item) => item.id);
+      await this.#watchStore?.assertSourceOwned?.(sourceThreadId, new Set(ownedIds));
+    });
+  }
+
+  readWatchRebind(handoffId: string) {
+    return this.#watchRebind.read(handoffId);
   }
 
   /** Record the inbound remote-delegation hop depth for a locally executing Thread. */

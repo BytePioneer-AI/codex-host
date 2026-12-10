@@ -1,3 +1,9 @@
+import { spawnSync } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { FileDelegationWatchStore } from "../src/delegation-watch-store.js";
+import { WatchRebindCoordinator, type WatchRebindParticipant } from "../src/watch-rebind.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DelegationControlRegistry } from "../src/delegation-control-registry.js";
@@ -83,6 +89,159 @@ function registration(threadId: string): DelegationControlRegistration {
 }
 
 describe("DelegationControlRegistry", () => {
+  it("registers collection watches alongside ordinary watches and excludes a competing handoff", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "watch-rebind-"));
+    let subscriber = "source";
+    const participant: WatchRebindParticipant = {
+      providerId: "collection-watch",
+      snapshotForSource: (source) =>
+        subscriber === source
+          ? [
+              {
+                provider: "collection-watch",
+                kind: "collection",
+                id: "group-1",
+                threadId: "child",
+                previousState: "watching",
+              },
+            ]
+          : [],
+      applyItem: async (_item, source, target) => {
+        expect(subscriber).toBe(source);
+        subscriber = target;
+        return "rebound";
+      },
+    };
+    const registry = new DelegationControlRegistry({
+      watchStore: new FileDelegationWatchStore(directory),
+      watchRebindParticipants: [participant],
+    });
+    const contender = new WatchRebindCoordinator(directory);
+    try {
+      const first = await registry.beginWatchRebind("source");
+      try {
+        await contender.recover();
+        await expect(contender.begin("source")).rejects.toThrow(/busy/i);
+        expect((await registry.readWatchRebind(first.handoffId))?.phase).toBe("preparing");
+        await first.targetCreated("target");
+        expect(await first.apply()).toMatchObject({
+          reboundWatches: [{ id: "group-1", kind: "collection", status: "rebound" }],
+          watchRebindFailures: [],
+          inFlightWatches: [],
+        });
+        expect(subscriber).toBe("target");
+      } finally {
+        await first.close();
+      }
+      const next = await registry.beginWatchRebind("source");
+      expect(next.items).toEqual([]);
+      await next.close();
+    } finally {
+      registry.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["target_created", "applying"])(
+    "recovers an exited owner in %s before delivering adopted watches",
+    async (phase) => {
+      const directory = await mkdtemp(path.join(tmpdir(), "watch-rebind-restart-"));
+      for (const id of ["a", "b"]) {
+        const watch: PersistedWatch = {
+          id,
+          threadId: "child-" + id,
+          notifyThreadId: "source",
+          state: "pendingDelivery",
+          outcome: "needsInput",
+          interactionId: "q-" + id,
+          timeoutMs: 10000,
+          deadline: Date.now() + 10000,
+          registeredAt: new Date().toISOString(),
+          deliveryDeadline: Date.now() + 60000,
+        };
+        await writeFile(
+          path.join(directory, id + ".json"),
+          JSON.stringify({
+            formatVersion: 1,
+            owner: { pid: 1, boot: 0 },
+            watch,
+          }),
+        );
+      }
+      // The applying crash lands between the first watch write and its journal checkpoint.
+      const crash = spawnSync(
+        process.execPath,
+        [
+          "--import",
+          "tsx",
+          "--input-type=module",
+          "-e",
+          `
+      import { writeSync } from "node:fs";
+      import { DelegationControlRegistry } from "./packages/host-runtime/src/delegation-control-registry.ts";
+      import { FileDelegationWatchStore } from "./packages/host-runtime/src/delegation-watch-store.ts";
+      class CrashOnRebindStore extends FileDelegationWatchStore {
+        async save(record) {
+          await super.save(record);
+          if (record.notifyThreadId === "target") process.exit(17);
+        }
+      }
+      const registry = new DelegationControlRegistry({watchStore: new CrashOnRebindStore(process.argv[1])});
+      const unconfirmed = await registry.beginWatchRebind("other-source");
+      const handoff = await registry.beginWatchRebind("source");
+      await handoff.targetCreated("target");
+      writeSync(1, JSON.stringify([unconfirmed.handoffId, handoff.handoffId]));
+      if (process.argv[2] === "target_created") process.exit(17);
+      await handoff.apply();
+    `,
+          directory,
+          phase,
+        ],
+        { encoding: "utf8", timeout: 10000, cwd: path.resolve(import.meta.dirname, "../../..") },
+      );
+      let registry: DelegationControlRegistry | undefined;
+      try {
+        expect(crash.status, crash.stderr).toBe(17);
+        const [unconfirmed, confirmed] = JSON.parse(crash.stdout) as [string, string];
+        registry = new DelegationControlRegistry({
+          watchStore: new FileDelegationWatchStore(directory),
+          watchOptions: { pollIntervalMs: 10 },
+        });
+        const target = registration("target");
+        const source = registration("source");
+        registry.register(target);
+        registry.register(source);
+        await registry.watches();
+        expect(await registry.readWatchRebind(unconfirmed)).toMatchObject({ phase: "aborted" });
+        expect(await registry.readWatchRebind(confirmed)).toMatchObject({
+          phase: "completed",
+          targetThreadId: "target",
+          results: {
+            reboundWatches: [
+              expect.objectContaining({
+                status: phase === "applying" ? "alreadyRebound" : "rebound",
+              }),
+              expect.objectContaining({ status: "rebound" }),
+            ],
+            inFlightWatches: [],
+            watchRebindFailures: [],
+          },
+        });
+        await vi.waitFor(async () => expect((await registry!.watches()).watches).toEqual([]));
+        expect(target.send).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            threadId: "target",
+            message: expect.stringContaining("q-a"),
+          }),
+        );
+        expect(vi.mocked(target.send).mock.calls[0]?.[0].message).toContain("q-b");
+        expect(source.send).not.toHaveBeenCalled();
+      } finally {
+        registry?.close();
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+  );
   it("uses only the calling Thread's execution identity for same-Host reads", async () => {
     const caller = registration("caller");
     caller.executionHostId = (id) => (id === "caller" ? "ssh:mac" : undefined);

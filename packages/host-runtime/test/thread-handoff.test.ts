@@ -23,11 +23,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppServerHost } from "../src/app-server-host.js";
 import { ClientChannelEvents } from "../src/client-channel-events.js";
 import { ClientChannelHost } from "../src/client-channel-host.js";
+import { ExternalThreadRepository } from "../src/external-thread-repository.js";
+import { ExternalThreadRuntime } from "../src/external-thread-runtime.js";
 import { withInjectedText } from "../src/external-thread-side-chat.js";
 import { SHARED_SECTIONS_WATCH_METHOD } from "../src/external-thread-sections.js";
 import { SharedThreadBridge } from "../src/shared-thread-bridge.js";
 import type { SharedThreadPeer } from "../src/shared-thread-peer.js";
 import { SharedThreadOwner } from "../src/shared-thread-owner.js";
+import { executeThreadHandoff } from "../src/thread-handoff-executor.js";
 import {
   MAX_HANDOFF_BYTES,
   buildThreadHandoffPackage,
@@ -233,6 +236,67 @@ describe("thread-handoff packer", () => {
     expect(metadata.includedTurnNumbers.length + metadata.omittedTurns).toBe(36);
   });
 
+  it("budgets the watch snapshot in UTF-8 while retaining the boundary conclusion and preview", () => {
+    const localItems = Array.from({ length: 400 }, (_, i) => ({
+      threadId: `子任务🚀-${i}`,
+      previousState: i < 395 ? "watching" : "pendingDelivery",
+      kind: "watch",
+      message: "private mailbox contents",
+    }));
+    const peerItems = [
+      {
+        threadId: "shared-child",
+        kind: "watch",
+        previousState: "watching",
+        hostId: "remote-peer:a",
+      },
+      {
+        threadId: "shared-child",
+        kind: "watch",
+        previousState: "pendingDelivery",
+        hostId: "remote-peer:b",
+        outcome: "needsInput",
+      },
+    ];
+    const items = [...peerItems, ...localItems];
+    const built = buildThreadHandoffPackage({
+      sourceThreadId: "source",
+      sourceHarnessId: harnessIdSchema.parse("pi"),
+      targetHarnessId: harnessIdSchema.parse("codex"),
+      cwd: `/work/${"目录🚀/".repeat(4_000)}`,
+      turns: [
+        makeTurn(1, "initial request".repeat(600), "first reply"),
+        makeTurn(2, "继续".repeat(4_000), `${"结果".repeat(4_000)}-CONCLUSION`),
+      ],
+      watchSnapshot: { handoffId: "handoff-123", items },
+    });
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    const { contextText, metadata } = built.value;
+    const snapshot =
+      contextText.split("\n\n").find((section) => section.startsWith("## Watch snapshot")) ?? "";
+    expect(snapshot).toContain("handoff-123");
+    expect(snapshot).toContain("proposed takeover at handoff");
+    expect(snapshot).toContain('State counts: {"watching":396,"pendingDelivery":6}');
+    expect(snapshot).toContain("子任务🚀-0");
+    expect(snapshot).not.toContain("子任务🚀-395");
+    expect(snapshot).not.toContain("private mailbox contents");
+    const shown = snapshot
+      .split("\n")
+      .filter((line) => line.startsWith("{"))
+      .map((line) => JSON.parse(line));
+    expect(shown.slice(0, 2)).toEqual(peerItems);
+    expect(snapshot).toContain(`${items.length - shown.length} omitted`);
+    expect(Buffer.byteLength(snapshot)).toBeLessThanOrEqual(2_000);
+    expect(Buffer.byteLength(contextText)).toBeLessThanOrEqual(MAX_HANDOFF_BYTES);
+    expect(contextText).toContain("initial request");
+    expect(contextText).toContain("继续");
+    expect(contextText).toContain("-CONCLUSION");
+    expect(contextText.endsWith("\n</handoff_context>")).toBe(true);
+    expect(metadata.preview).toBe(contextText);
+    expect(metadata.includedTurnNumbers).toEqual([1, 2]);
+  });
+
   it("cuts cleanly at lastTurnId and rejects missing or in-progress boundaries", () => {
     const turns = [
       makeTurn(1, "Step one", "Done one"),
@@ -377,22 +441,37 @@ describe("thread-handoff packer", () => {
       expect(builtHeavy.value.contextText).toContain("MUST-KEEP-CONCLUSION");
     }
 
-    // Oversized header (e.g., extreme cwd length) leaves no room for turn content:
-    // includedTurnNumbers must not falsely claim dropped turns were included.
-    const builtHugeHeader = buildThreadHandoffPackage({
+    const hugeHeaderInput = {
       sourceThreadId: "huge-header",
       sourceHarnessId: harnessIdSchema.parse("pi"),
       targetHarnessId: harnessIdSchema.parse("codex"),
       cwd: `/${"p".repeat(16_000)}`,
       turns: [makeTurn(1, "First request", "First reply"), makeTurn(2, "Second", "Second reply")],
       createdAtMs: 20,
-    });
+    };
+    const builtHugeHeader = buildThreadHandoffPackage(hugeHeaderInput);
     expect(builtHugeHeader.ok).toBe(true);
     if (builtHugeHeader.ok) {
       const { contextText, metadata } = builtHugeHeader.value;
       expect(utf8ByteLength(contextText)).toBeLessThanOrEqual(MAX_HANDOFF_BYTES);
+      expect(contextText).not.toContain("Turns: 2 completed");
       expect(metadata.includedTurnNumbers).toEqual([]);
       expect(metadata.omittedTurns).toBe(2);
+    }
+
+    const withSnapshot = buildThreadHandoffPackage({
+      ...hugeHeaderInput,
+      watchSnapshot: { handoffId: "huge-header-snapshot", items: [] },
+    });
+    expect(withSnapshot.ok).toBe(true);
+    if (withSnapshot.ok) {
+      const { contextText, metadata } = withSnapshot.value;
+      expect(utf8ByteLength(contextText)).toBeLessThanOrEqual(MAX_HANDOFF_BYTES);
+      expect(contextText).toContain("huge-header-snapshot");
+      expect(contextText).toContain("First request");
+      expect(contextText).toContain("Second reply");
+      expect(metadata.includedTurnNumbers).toEqual([1, 2]);
+      expect(metadata.omittedTurns).toBe(0);
     }
 
     // Schema alignment: targetModel up to 1024 chars is accepted by both params and metadata schemas.
@@ -450,6 +529,96 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
   afterEach(async () => {
     for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
   });
+
+  it.each(["codex", "pi"])(
+    "rolls back the new %s target when its creation hook rejects",
+    async (target) => {
+      const directory = mkdtempSync(path.join(tmpdir(), "handoff-hook-"));
+      const repository = new ExternalThreadRepository(new MappingStore({ directory }));
+      cleanups.push(() => rmSync(directory, { recursive: true, force: true }));
+      cleanups.push(() => repository.close());
+      await repository.initialize();
+      const adapters = new Map([["pi", new FakeHarnessAdapter(harnessIdSchema.parse("pi"))]]);
+      const runtime = new ExternalThreadRuntime({
+        adapters,
+        repository,
+        diagnose: () => {},
+        consumeOutputs: async () => {},
+      });
+      const officialTargets = new Set<string>();
+      const renamed: string[] = [];
+      let injectedItems: unknown;
+      let createdId: string | undefined;
+      let previewAtHook: string | undefined;
+      let contextAtHook: unknown;
+      const result = await executeThreadHandoff({
+        params: threadHandoffParamsSchema.parse({ sourceThreadId: "src", targetHarnessId: target }),
+        watchSnapshot: { handoffId: "hook-snapshot", items: [] },
+        adapters,
+        repository,
+        runtime,
+        environment: {},
+        harnessLabel: (id) => id,
+        locateExternalThread: async () => ({ kind: "official" }),
+        resolveExternalThread: async () => ({ kind: "official" }),
+        refreshExternalThread: async () => null,
+        externalHistoryTurns: () => [],
+        registerExternalThread: (input) => runtime.register(input),
+        requestOfficial: async (method, params) => {
+          switch (method) {
+            case "thread/read":
+              return {
+                result: {
+                  thread: { name: "Source title", cwd: directory, turns: [makeTurn(1, "q", "a")] },
+                },
+              };
+            case "thread/start":
+              officialTargets.add("new-target");
+              return { result: { thread: { id: "new-target" } } };
+            case "thread/inject_items":
+              injectedItems = params.items;
+              return { result: {} };
+            case "thread/name/set":
+              renamed.push(String(params.threadId));
+              return { result: {} };
+            case "thread/delete":
+              officialTargets.delete(String(params.threadId));
+              return { result: {} };
+            default:
+              throw new Error(`Unexpected method ${method}`);
+          }
+        },
+        onTargetCreated: async (id) => {
+          createdId = id;
+          previewAtHook = (await repository.getThreadHandoff(id))?.preview;
+          contextAtHook =
+            target === "codex" ? injectedItems : (await repository.find(id))?.pendingInjectedText;
+          throw new Error("cannot record target");
+        },
+      });
+      expect(createdId).toBeTruthy();
+      expect(result).toMatchObject({
+        ok: false,
+        error: { message: expect.stringContaining("cannot record target") },
+      });
+      expect(previewAtHook).toContain("hook-snapshot");
+      expect(contextAtHook).toEqual(
+        target === "codex"
+          ? [
+              {
+                type: "message",
+                role: "user",
+                content: [{ type: "input_text", text: previewAtHook }],
+              },
+            ]
+          : [previewAtHook],
+      );
+      expect(officialTargets.size).toBe(0);
+      expect(renamed).toEqual([]);
+      expect(await repository.find(createdId!)).toBeNull();
+      expect(await repository.getThreadHandoff(createdId!)).toBeNull();
+    },
+  );
 
   function attachOfficialResponder(
     official: ReturnType<typeof createFixture>["official"],

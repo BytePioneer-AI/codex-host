@@ -224,7 +224,7 @@ import {
   threadInspectionParamsSchema,
   threadInspectionSchema,
   threadHandoffParamsSchema,
-  type ThreadHandoffResult,
+  type ThreadHandoffParams,
   threadModelSelectParamsSchema,
   threadUsageInspectionParamsSchema,
   threadUsageInspectionSchema,
@@ -261,6 +261,7 @@ import {
   type SessionsRecycleResult,
 } from "@codexhost/shared-contracts";
 import { executeExternalThreadFork } from "./external-thread-fork.js";
+import type { DelegationControlRegistry } from "./delegation-control-registry.js";
 import { executeThreadHandoff } from "./thread-handoff-executor.js";
 import {
   holdInjectedItems,
@@ -624,6 +625,7 @@ export interface AppServerHostOptions {
   consoleOpener?: HostConsoleOpener;
   webOpener?: HostWebOpener;
   desktopShellOpener?: HostDesktopShellOpener;
+  watchRebindRegistry?: Pick<DelegationControlRegistry, "beginWatchRebind">;
   onDelegationApi?: (api: DelegationControlRegistration) => (() => void) | undefined;
   /** Shared by all Hosts of one runtime; defaults to the bundled snapshot only. */
   modelPrices?: ModelPriceCatalog;
@@ -8986,39 +8988,83 @@ export class AppServerHost {
       await this.#writer.json(rpcError(request, -32602, "Thread handoff request is invalid"));
       return;
     }
+    const execution = await this.#executeHandoff(parsed.data);
+    if (!execution.ok) {
+      await this.#writer.json(rpcError(request, execution.error.code, execution.error.message));
+      return;
+    }
+    await this.#writer.json(
+      rpcEnvelope(request, { result: jsonValueSchema.parse(execution.result) }),
+    );
+    this.clientEvents.changed(execution.result.threadId, "codexhost/thread/tree/changed");
+    if (execution.externalStartedThread) {
+      await this.#notifyExternalThreadStarted(execution.externalStartedThread);
+    } else if (execution.officialStartedThread) {
+      if (execution.officialStartedResult) {
+        this.#client.observeNativeThreadStarted(execution.officialStartedResult);
+      }
+      this.clientEvents.changed(execution.result.threadId, "thread/start");
+      if (this.#options.externalOnly) {
+        await this.#writer.json({
+          method: "thread/started",
+          emittedAtMs: Date.now(),
+          params: { thread: { ...execution.officialStartedThread, turns: [] } },
+        });
+      }
+    }
+  }
+
+  async #executeHandoff(params: ThreadHandoffParams): ReturnType<typeof executeThreadHandoff> {
     await this.#waitForPlugins();
     const shouldRebindGroups =
-      parsed.data.rebindGroupMembers !== false &&
-      !this.#options.sharedThreads?.options.delegateCreates;
+      params.rebindGroupMembers !== false && !this.#options.sharedThreads?.options.delegateCreates;
     // Older clients (<= v0.35.1) parse `codexhost/thread/handoff` results with `.strict()`,
     // accepting only `{ threadId, handoff }`. Still rebind group seats by default and emit
     // `GROUPS_CHANGED_EVENT`, but only include the new result fields when the caller opted in
     // via the new request parameters.
     const clientSupportsGroupRebindResult =
-      parsed.data.rebindGroupMembers !== undefined || parsed.data.expectedGroupMember !== undefined;
+      params.rebindGroupMembers !== undefined || params.expectedGroupMember !== undefined;
     let releaseGroupHandoffGuard: () => void = () => {};
     if (
       !this.#options.sharedThreads?.options.delegateCreates &&
-      (shouldRebindGroups || parsed.data.expectedGroupMember !== undefined)
+      (shouldRebindGroups || params.expectedGroupMember !== undefined)
     ) {
       try {
         releaseGroupHandoffGuard = await this.#groups.beginGroupHandoffGuard({
-          sourceThreadId: parsed.data.sourceThreadId,
-          expectedGroupMember: parsed.data.expectedGroupMember,
+          sourceThreadId: params.sourceThreadId,
+          expectedGroupMember: params.expectedGroupMember,
           rebindGroupMembers: shouldRebindGroups,
         });
       } catch (error) {
         const rawMessage = error instanceof Error ? error.message : String(error);
         const message = rawMessage.trim() || "Group member handoff precondition failed";
-        await this.#writer.json(rpcError(request, -32000, message));
-        return;
+        return { ok: false, error: { code: -32000, message } };
       }
     }
-    let execution: Awaited<ReturnType<typeof executeThreadHandoff>>;
-    let result: ThreadHandoffResult;
+    let watches: Awaited<ReturnType<DelegationControlRegistry["beginWatchRebind"]>> | undefined;
     try {
-      execution = await executeThreadHandoff({
-        params: parsed.data,
+      if (params.rebindWatches === true) {
+        const registry = this.#options.watchRebindRegistry;
+        if (!registry) {
+          return {
+            ok: false,
+            error: { code: -32000, message: "Watch rebind registry is unavailable" },
+          };
+        }
+        try {
+          watches = await registry.beginWatchRebind(params.sourceThreadId);
+        } catch (error) {
+          return { ok: false, error: { code: -32000, message: errorMessage(error) } };
+        }
+      }
+      const execution = await executeThreadHandoff({
+        ...(watches
+          ? {
+              watchSnapshot: { handoffId: watches.handoffId, items: watches.items },
+              onTargetCreated: watches.targetCreated,
+            }
+          : {}),
+        params,
         adapters: this.#externalAdapters,
         repository: this.#repository,
         runtime: this.#externalRuntime,
@@ -9033,20 +9079,17 @@ export class AppServerHost {
         requestOfficial: (method, params) => this.#requestOfficial(method, params),
         diagnose: (error) => this.#diagnose(error),
       });
-      if (!execution.ok) {
-        await this.#writer.json(rpcError(request, execution.error.code, execution.error.message));
-        return;
-      }
-      result = execution.result;
+      if (!execution.ok) return execution;
+      let result = execution.result;
       if (shouldRebindGroups) {
         try {
           const rebindOutcome = await this.#groups.rebindThreadsForHandoff({
-            sourceThreadId: parsed.data.sourceThreadId,
+            sourceThreadId: params.sourceThreadId,
             targetThread: {
               threadId: execution.result.threadId,
               harnessId: execution.result.handoff.targetHarnessId,
             },
-            expectedGroupMember: parsed.data.expectedGroupMember,
+            expectedGroupMember: params.expectedGroupMember,
           });
           if (
             clientSupportsGroupRebindResult &&
@@ -9078,10 +9121,10 @@ export class AppServerHost {
               ...execution.result,
               groupRebindFailures: [
                 {
-                  ...(parsed.data.expectedGroupMember
+                  ...(params.expectedGroupMember
                     ? {
-                        roomId: parsed.data.expectedGroupMember.roomId,
-                        memberId: parsed.data.expectedGroupMember.memberId,
+                        roomId: params.expectedGroupMember.roomId,
+                        memberId: params.expectedGroupMember.memberId,
                       }
                     : {}),
                   message:
@@ -9092,25 +9135,21 @@ export class AppServerHost {
           }
         }
       }
+      if (watches) {
+        try {
+          result = { ...result, ...(await watches.apply()) };
+        } catch (error) {
+          this.#diagnose(error);
+          result = {
+            ...result,
+            watchRebindFailures: [{ message: errorMessage(error).trim() || "Watch rebind failed" }],
+          };
+        }
+      }
+      return { ...execution, result };
     } finally {
       releaseGroupHandoffGuard();
-    }
-    await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
-    this.clientEvents.changed(execution.result.threadId, "codexhost/thread/tree/changed");
-    if (execution.externalStartedThread) {
-      await this.#notifyExternalThreadStarted(execution.externalStartedThread);
-    } else if (execution.officialStartedThread) {
-      if (execution.officialStartedResult) {
-        this.#client.observeNativeThreadStarted(execution.officialStartedResult);
-      }
-      this.clientEvents.changed(execution.result.threadId, "thread/start");
-      if (this.#options.externalOnly) {
-        await this.#writer.json({
-          method: "thread/started",
-          emittedAtMs: Date.now(),
-          params: { thread: { ...execution.officialStartedThread, turns: [] } },
-        });
-      }
+      await watches?.close();
     }
   }
 

@@ -16,6 +16,7 @@ import {
   SESSIONS_RECYCLE_METHOD,
   USAGE_STATISTICS_METHOD,
   SKILLS_LIST_METHOD,
+  THREAD_HANDOFF_CAPABILITIES_METHOD,
   THREAD_HANDOFF_METHOD,
 } from "@codexhost/shared-contracts";
 import {
@@ -419,6 +420,7 @@ export class SharedThreadBridge {
         USAGE_STATISTICS_METHOD,
         SKILLS_LIST_METHOD,
         THREAD_HANDOFF_METHOD,
+        THREAD_HANDOFF_CAPABILITIES_METHOD,
       ].some((value) => value === method)
     );
   }
@@ -482,7 +484,9 @@ export class SharedThreadBridge {
     const routedThreadId =
       typeof params.threadId === "string"
         ? params.threadId
-        : request.method === THREAD_HANDOFF_METHOD && typeof params.sourceThreadId === "string"
+        : (request.method === THREAD_HANDOFF_METHOD ||
+              request.method === THREAD_HANDOFF_CAPABILITIES_METHOD) &&
+            typeof params.sourceThreadId === "string"
           ? params.sourceThreadId
           : null;
     if (!shared && routedThreadId !== null) {

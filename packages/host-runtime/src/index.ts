@@ -45,6 +45,7 @@ export type {
   RemoteAppServerWebSocketListener,
 } from "./remote-app-server.js";
 export { runDelegationCli, DELEGATION_HELP } from "./delegation-cli.js";
+export type { WatchRebindItem, WatchRebindParticipant } from "./watch-rebind.js";
 export { DelegationControlRegistry } from "./delegation-control-registry.js";
 export { createRemotePeerDelegationClient } from "./remote-peer-delegation.js";
 export type { RemotePeerDelegationClient } from "./remote-peer-delegation.js";

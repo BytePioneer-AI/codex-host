@@ -20,6 +20,7 @@ import {
 } from "@codexhost/protocol-core";
 import {
   THREAD_ARCHIVE_CONFIRM_METHOD,
+  THREAD_HANDOFF_CAPABILITIES_METHOD,
   THREAD_HANDOFF_METHOD,
   THREAD_QUESTIONS_LIST_METHOD,
   THREAD_QUESTION_RESPOND_METHOD,
@@ -241,6 +242,10 @@ export class DesktopThreadRouting {
     }
     if (request.method === "codexhost/thread/fork") {
       await this.#host.forkExternalThreadFromRenderer(request);
+      return true;
+    }
+    if (request.method === THREAD_HANDOFF_CAPABILITIES_METHOD) {
+      await this.#host.writeJson(rpcEnvelope(request, { result: { watchRebindV1: true } }));
       return true;
     }
     if (request.method === THREAD_HANDOFF_METHOD) {

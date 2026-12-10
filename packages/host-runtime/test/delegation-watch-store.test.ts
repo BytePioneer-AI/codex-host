@@ -107,6 +107,36 @@ describe("FileDelegationWatchStore", () => {
     },
   );
 
+  it("rejects active source subscriptions missing from the Runtime snapshot", async () => {
+    const store = new FileDelegationWatchStore(directory);
+    expect(store.directory).toBe(directory);
+    const owned = new Set(["mine"]);
+    await store.assertSourceOwned("parent", owned);
+    const entries = [
+      watch("mine"),
+      watch("historical", { state: "undeliverable" }),
+      watch("expired", { state: "pendingDelivery", deliveryDeadline: Date.now() }),
+      watch("mail", { state: "pendingDelivery", message: "inbox", notifyThreadId: "parent" }),
+      watch("other", { notifyThreadId: "elsewhere" }),
+    ];
+    for (const r of entries) await store.save(r);
+    await expect(store.assertSourceOwned("parent", owned)).resolves.toBeUndefined();
+    const foreign = watch("foreign", {
+      message: "body",
+      threadId: "recipient",
+      notifyThreadId: "recipient",
+      state: "pendingDelivery",
+      watchAfterDelivery: { notifyThreadId: "parent", timeoutMs: 100 },
+    });
+    await store.save(foreign);
+    await expect(store.assertSourceOwned("parent", owned)).rejects.toThrow(/foreign.*parent/);
+    owned.add("foreign");
+    await store.save(
+      watch("sending", { state: "pendingDelivery", deliveryDeadline: 0, delivering: true }),
+    );
+    await expect(store.assertSourceOwned("parent", owned)).rejects.toThrow(/sending.*parent/);
+  });
+
   it("treats an owner from an earlier boot as exited even if its pid is in use", async () => {
     await mkdir(directory, { recursive: true });
     await writeForeign(

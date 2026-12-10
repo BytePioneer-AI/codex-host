@@ -525,6 +525,125 @@ export class RelayV2MuxSession {
   }
 
   /**
+   * Open a streaming HTTP request over the E2EE Mux tunnel.
+   * Delivers `onHead`, `onChunk`, `onEnd`, and `onError` incrementally so infinite
+   * streams (SSE `text/event-stream`, NDJSON `application/x-ndjson`) work in real time.
+   * Returns a `cancel()` function that aborts the remote stream with `MUX_STREAM_RST`.
+   */
+  openHttpStream({
+    method = "GET",
+    path = "/",
+    headers = {},
+    body = null,
+    signal = null,
+    onHead = () => {},
+    onChunk = () => {},
+    onEnd = () => {},
+    onError = () => {},
+  }) {
+    let closed = false;
+    let streamId = null;
+
+    const cleanup = () => {
+      if (signal) signal.removeEventListener("abort", onAbort);
+    };
+
+    const fail = (err) => {
+      if (closed) return;
+      closed = true;
+      if (streamId !== null) this._httpStreams.delete(streamId);
+      cleanup();
+      onError(err);
+    };
+
+    const cancel = () => {
+      if (closed) return;
+      closed = true;
+      cleanup();
+      if (streamId !== null) {
+        const id = streamId;
+        this._httpStreams.delete(id);
+        void this._sendMuxFrame(MUX_STREAM_RST, id, { message: "aborted" }).catch(() => {});
+      }
+    };
+
+    const onAbort = () => {
+      cancel();
+      onError(new DOMException("Aborted", "AbortError"));
+    };
+
+    if (signal) {
+      if (signal.aborted) {
+        queueMicrotask(() => onError(new DOMException("Aborted", "AbortError")));
+        return cancel;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+
+    const bodyBytes =
+      body == null
+        ? null
+        : body instanceof Uint8Array
+          ? body
+          : body instanceof ArrayBuffer
+            ? new Uint8Array(body)
+            : typeof body === "string"
+              ? utf8Encode(body)
+              : new Uint8Array(body);
+    const hasBody = bodyBytes !== null && bodyBytes.byteLength > 0;
+
+    void this.waitUntilReady()
+      .then(async () => {
+        if (closed) return;
+        streamId = this._allocStreamId();
+        this._httpStreams.set(streamId, {
+          onHead(head) {
+            if (closed) return;
+            const status = typeof head.status === "number" ? head.status : 200;
+            const resHeaders = head.headers && typeof head.headers === "object" ? head.headers : {};
+            onHead({ status, headers: resHeaders });
+          },
+          onChunk(chunk) {
+            if (closed) return;
+            onChunk(chunk.slice());
+          },
+          onEnd() {
+            if (closed) return;
+            closed = true;
+            cleanup();
+            onEnd();
+          },
+          fail,
+        });
+
+        await this._sendMuxFrame(MUX_HTTP_REQ_HEAD, streamId, {
+          method,
+          path,
+          headers,
+          hasBody,
+        });
+        if (hasBody) {
+          for (let offset = 0; offset < bodyBytes.byteLength; offset += MAX_HTTP_BODY_CHUNK) {
+            if (closed) return;
+            const slice = bodyBytes.subarray(
+              offset,
+              Math.min(offset + MAX_HTTP_BODY_CHUNK, bodyBytes.byteLength),
+            );
+            await this._sendMuxFrame(MUX_HTTP_REQ_BODY, streamId, slice);
+          }
+        }
+        if (!closed) {
+          await this._sendMuxFrame(MUX_HTTP_REQ_END, streamId);
+        }
+      })
+      .catch((err) => {
+        fail(err);
+      });
+
+    return cancel;
+  }
+
+  /**
    * Perform an HTTP request over the E2EE Mux tunnel.
    * Returns `{ status, headers, body: Uint8Array }`.
    */

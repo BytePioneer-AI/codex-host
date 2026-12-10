@@ -441,6 +441,15 @@ async function fetchRelayInfo(relayUrl) {
 }
 
 /**
+ * Kick off Service Worker registration immediately so it downloads & activates
+ * in parallel with the E2EE WebSocket handshake rather than sequentially after.
+ */
+const earlySwRegisterPromise =
+  typeof navigator !== "undefined" && "serviceWorker" in navigator
+    ? navigator.serviceWorker.register("./sw.js", { scope: "./" }).catch(() => null)
+    : null;
+
+/**
  * Register `sw.js` and bind a MessageChannel bridging HTTP fetches to `session`.
  */
 async function registerAndBindServiceWorker(session, { appVersion, cdnBaseUrl }) {
@@ -448,7 +457,9 @@ async function registerAndBindServiceWorker(session, { appVersion, cdnBaseUrl })
     throw new Error("Service Worker is required for Relay v2 remote access");
   }
 
-  const registration = await navigator.serviceWorker.register("./sw.js", { scope: "./" });
+  const registration =
+    (await earlySwRegisterPromise) ||
+    (await navigator.serviceWorker.register("./sw.js", { scope: "./" }));
   const readyReg = await navigator.serviceWorker.ready;
   const worker =
     readyReg.active || registration.active || registration.installing || registration.waiting;
@@ -471,68 +482,172 @@ async function registerAndBindServiceWorker(session, { appVersion, cdnBaseUrl })
     });
   }
 
-  const channel = new MessageChannel();
-  const pagePort = channel.port1;
-  pagePort.onmessage = async (event) => {
-    const msg = event.data;
-    if (!msg || msg.type !== "HTTP_REQ") return;
-    try {
-      const res = await session.fetchOverMux({
+  let currentPort = null;
+  const activeCancels = new Map();
+  let unbound = false;
+
+  const isStreamingContentType = (rawHeaders) => {
+    if (!rawHeaders || typeof rawHeaders !== "object") return false;
+    for (const [k, v] of Object.entries(rawHeaders)) {
+      if (k.toLowerCase() === "content-type") {
+        const ct = String(Array.isArray(v) ? v[0] : v).toLowerCase();
+        return (
+          ct.includes("text/event-stream") ||
+          ct.includes("application/x-ndjson") ||
+          ct.includes("multipart/x-mixed-replace")
+        );
+      }
+    }
+    return false;
+  };
+
+  const bindToWorker = async (targetWorker) => {
+    if (unbound || !targetWorker) return;
+    if (currentPort) {
+      try {
+        currentPort.close();
+      } catch {
+        // ignore
+      }
+      currentPort = null;
+    }
+
+    const channel = new MessageChannel();
+    const pagePort = channel.port1;
+    currentPort = pagePort;
+
+    pagePort.onmessage = (event) => {
+      const msg = event.data;
+      if (!msg || typeof msg !== "object") return;
+      if (msg.type === "HTTP_ABORT" && typeof msg.id === "number") {
+        const cancel = activeCancels.get(msg.id);
+        if (cancel) {
+          activeCancels.delete(msg.id);
+          cancel();
+        }
+        return;
+      }
+      if (msg.type !== "HTTP_REQ") return;
+
+      let streaming = false;
+      let status = 200;
+      let resHeaders = {};
+      const chunks = [];
+      let totalLen = 0;
+
+      const cancel = session.openHttpStream({
         method: msg.method,
         path: msg.path,
         headers: msg.headers,
         body: msg.body ? new Uint8Array(msg.body) : null,
-      });
-      const buf = res.body.buffer.slice(
-        res.body.byteOffset,
-        res.body.byteOffset + res.body.byteLength,
-      );
-      pagePort.postMessage(
-        {
-          id: msg.id,
-          ok: true,
-          status: res.status,
-          headers: res.headers,
-          body: buf,
+        onHead(head) {
+          status = head.status;
+          resHeaders = head.headers;
+          if (isStreamingContentType(resHeaders)) {
+            streaming = true;
+            pagePort.postMessage({
+              type: "RES_STREAM_HEAD",
+              id: msg.id,
+              status,
+              headers: resHeaders,
+            });
+          }
         },
-        [buf],
-      );
-    } catch (err) {
-      pagePort.postMessage({
-        id: msg.id,
-        ok: false,
-        error: err && err.message ? err.message : String(err),
+        onChunk(chunk) {
+          if (streaming) {
+            const buf = chunk.buffer.slice(chunk.byteOffset, chunk.byteOffset + chunk.byteLength);
+            pagePort.postMessage({ type: "RES_STREAM_CHUNK", id: msg.id, chunk: buf }, [buf]);
+          } else {
+            chunks.push(chunk);
+            totalLen += chunk.byteLength;
+          }
+        },
+        onEnd() {
+          activeCancels.delete(msg.id);
+          if (streaming) {
+            pagePort.postMessage({ type: "RES_STREAM_END", id: msg.id });
+            return;
+          }
+          const merged = new Uint8Array(totalLen);
+          let offset = 0;
+          for (const part of chunks) {
+            merged.set(part, offset);
+            offset += part.byteLength;
+          }
+          const buf = merged.buffer;
+          pagePort.postMessage(
+            {
+              id: msg.id,
+              ok: true,
+              status,
+              headers: resHeaders,
+              body: buf,
+            },
+            [buf],
+          );
+        },
+        onError(err) {
+          activeCancels.delete(msg.id);
+          const errorText = err && err.message ? err.message : String(err);
+          if (streaming) {
+            pagePort.postMessage({ type: "RES_STREAM_ERR", id: msg.id, error: errorText });
+          } else {
+            pagePort.postMessage({ id: msg.id, ok: false, error: errorText });
+          }
+        },
       });
-    }
-  };
-  pagePort.start();
+      activeCancels.set(msg.id, cancel);
+    };
+    pagePort.start();
 
-  const target = navigator.serviceWorker.controller || worker;
-  await new Promise((resolve) => {
-    const onMsg = (ev) => {
-      if (ev.data && ev.data.type === "TUNNEL_BOUND") {
+    await new Promise((resolve) => {
+      const onMsg = (ev) => {
+        if (ev.data && ev.data.type === "TUNNEL_BOUND") {
+          navigator.serviceWorker.removeEventListener("message", onMsg);
+          resolve();
+        }
+      };
+      navigator.serviceWorker.addEventListener("message", onMsg);
+      targetWorker.postMessage(
+        {
+          type: "BIND_TUNNEL",
+          appVersion,
+          cdnBaseUrl,
+        },
+        [channel.port2],
+      );
+      setTimeout(() => {
         navigator.serviceWorker.removeEventListener("message", onMsg);
         resolve();
-      }
-    };
-    navigator.serviceWorker.addEventListener("message", onMsg);
-    target.postMessage(
-      {
-        type: "BIND_TUNNEL",
-        appVersion,
-        cdnBaseUrl,
-      },
-      [channel.port2],
-    );
-    setTimeout(() => {
-      navigator.serviceWorker.removeEventListener("message", onMsg);
-      resolve();
-    }, 1000);
-  });
+      }, 1000);
+    });
+  };
+
+  const onControllerChange = () => {
+    if (unbound) return;
+    const nextController = navigator.serviceWorker.controller;
+    if (nextController) {
+      void bindToWorker(nextController);
+    }
+  };
+  navigator.serviceWorker.addEventListener("controllerchange", onControllerChange);
+
+  await bindToWorker(navigator.serviceWorker.controller || worker);
 
   return () => {
+    unbound = true;
+    navigator.serviceWorker.removeEventListener("controllerchange", onControllerChange);
+    for (const cancel of activeCancels.values()) {
+      try {
+        cancel();
+      } catch {
+        // ignore
+      }
+    }
+    activeCancels.clear();
     try {
-      pagePort.close();
+      currentPort?.close();
+      currentPort = null;
       (navigator.serviceWorker.controller || worker)?.postMessage({ type: "UNBIND_TUNNEL" });
     } catch {
       // ignore
@@ -554,29 +669,23 @@ async function mountTargetWebApp() {
 
   const parsed = new DOMParser().parseFromString(html, "text/html");
 
-  // Disable shell stylesheet so the real app controls all theme & layout tokens cleanly.
-  const shellStyles = document.getElementById("shell-styles");
-  if (shellStyles) shellStyles.disabled = true;
-
-  const shellRoot = document.getElementById("shell-root");
-  if (shellRoot) {
-    shellRoot.hidden = true;
-    shellRoot.setAttribute("aria-hidden", "true");
-  }
-
   if (parsed.title) {
     document.title = parsed.title;
   }
 
-  // Copy stylesheets, icons, and manifests from target head.
+  // Copy stylesheets, modulepreloads, icons, and manifests from target head.
   const headNodes = parsed.head.querySelectorAll('link, style, meta[name="theme-color"]');
   for (const node of headNodes) {
     const clone = document.importNode(node, true);
     document.head.appendChild(clone);
   }
 
-  // Mount target body containers (excluding scripts, which must be re-created to execute).
+  // Mount target body containers while keeping #shell-root visible as an overlay until the
+  // target SPA renders into #root, avoiding a blank white/black screen during bundle download.
   const scriptsToRun = [];
+  for (const headScript of Array.from(parsed.head.querySelectorAll("script"))) {
+    scriptsToRun.push(headScript);
+  }
   for (const child of Array.from(parsed.body.childNodes)) {
     if (child.nodeName === "SCRIPT") {
       scriptsToRun.push(child);
@@ -584,10 +693,41 @@ async function mountTargetWebApp() {
       document.body.appendChild(document.importNode(child, true));
     }
   }
-  for (const headScript of Array.from(parsed.head.querySelectorAll("script"))) {
-    scriptsToRun.push(headScript);
+
+  let dismissed = false;
+  let observer = null;
+  let fallbackTimer = null;
+  const dismissShellOverlay = () => {
+    if (dismissed) return;
+    dismissed = true;
+    if (observer) {
+      observer.disconnect();
+      observer = null;
+    }
+    if (fallbackTimer !== null) {
+      clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    }
+    const shellStyles = document.getElementById("shell-styles");
+    if (shellStyles) shellStyles.disabled = true;
+    const shellRoot = document.getElementById("shell-root");
+    if (shellRoot) {
+      shellRoot.hidden = true;
+      shellRoot.setAttribute("aria-hidden", "true");
+    }
+  };
+
+  const appRoot = document.getElementById("root");
+  if (appRoot && typeof MutationObserver === "function") {
+    observer = new MutationObserver(() => {
+      if (appRoot.childElementCount > 0 || (appRoot.textContent || "").trim().length > 0) {
+        dismissShellOverlay();
+      }
+    });
+    observer.observe(appRoot, { childList: true, subtree: true });
   }
 
+  const externalScripts = [];
   for (const oldScript of scriptsToRun) {
     const nextScript = document.createElement("script");
     for (const attr of Array.from(oldScript.attributes)) {
@@ -595,8 +735,27 @@ async function mountTargetWebApp() {
     }
     if (!oldScript.src) {
       nextScript.textContent = oldScript.textContent;
+    } else {
+      externalScripts.push(
+        new Promise((resolve) => {
+          nextScript.addEventListener("load", () => resolve(true), { once: true });
+          nextScript.addEventListener("error", () => resolve(false), { once: true });
+        }),
+      );
     }
     document.body.appendChild(nextScript);
+  }
+
+  if (externalScripts.length > 0) {
+    void Promise.all(externalScripts).then(() => {
+      // Once all entry scripts finish executing, dismiss the overlay shortly even if the app
+      // rendered outside #root or showed its own boot fallback.
+      if (!dismissed) {
+        fallbackTimer = setTimeout(dismissShellOverlay, 300);
+      }
+    });
+  } else {
+    dismissShellOverlay();
   }
 
   return { source };

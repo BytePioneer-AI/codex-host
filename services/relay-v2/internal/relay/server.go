@@ -1,7 +1,11 @@
 package relay
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io/fs"
 	"mime"
@@ -229,14 +233,7 @@ func (s *Server) handleWebShell(w http.ResponseWriter, r *http.Request) {
 			data, err = fs.ReadFile(s.cfg.EmbeddedWebFS, rel)
 		}
 		if err == nil {
-			if ct := mime.TypeByExtension(path.Ext(rel)); ct != "" {
-				w.Header().Set("Content-Type", ct)
-			}
-			w.Header().Set("Cache-Control", "no-store")
-			w.WriteHeader(http.StatusOK)
-			if r.Method == http.MethodGet {
-				_, _ = w.Write(data)
-			}
+			serveStaticBytes(w, r, rel, data)
 			return
 		}
 	}
@@ -246,6 +243,50 @@ func (s *Server) handleWebShell(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	if r.Method == http.MethodGet {
 		_, _ = w.Write([]byte(fallbackShellHTML))
+	}
+}
+
+func isCompressibleShellExt(ext string) bool {
+	switch strings.ToLower(ext) {
+	case ".html", ".js", ".mjs", ".css", ".json", ".svg", ".txt", ".webmanifest":
+		return true
+	default:
+		return false
+	}
+}
+
+func serveStaticBytes(w http.ResponseWriter, r *http.Request, rel string, data []byte) {
+	if ct := mime.TypeByExtension(path.Ext(rel)); ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
+	sum := sha256.Sum256(data)
+	etag := `"` + hex.EncodeToString(sum[:8]) + `"`
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Vary", "Accept-Encoding")
+	if rel == "sw.js" || rel == "index.html" {
+		w.Header().Set("Cache-Control", "no-cache")
+	} else {
+		w.Header().Set("Cache-Control", "public, max-age=300, stale-while-revalidate=86400")
+	}
+	if match := r.Header.Get("If-None-Match"); match != "" && (match == "*" || strings.Contains(match, etag)) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+
+	body := data
+	if len(data) >= 512 && isCompressibleShellExt(path.Ext(rel)) && strings.Contains(strings.ToLower(r.Header.Get("Accept-Encoding")), "gzip") {
+		var buf bytes.Buffer
+		gz, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+		if err == nil {
+			if _, wErr := gz.Write(data); wErr == nil && gz.Close() == nil && buf.Len() < len(data) {
+				w.Header().Set("Content-Encoding", "gzip")
+				body = buf.Bytes()
+			}
+		}
+	}
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodGet {
+		_, _ = w.Write(body)
 	}
 }
 

@@ -74,6 +74,11 @@ body {
 }
 
 #shell-root {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483645;
+  overflow-y: auto;
+  background: var(--bg-page);
   min-height: 100dvh;
   display: flex;
   flex-direction: column;
@@ -83,7 +88,7 @@ body {
 }
 
 #shell-root[hidden] {
-  display: none;
+  display: none !important;
 }
 
 .shell-stage {

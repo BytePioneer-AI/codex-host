@@ -1,9 +1,6 @@
 /** Minimal catalog update check for sidebar badge polling without pulling Marketplace UI helpers. */
-import {
-  compareExtensionVersions,
-  type HostExtensionCatalogEntry,
-  type HostExtensionListItem,
-} from "@codexhost/shared-contracts";
+import { compareExtensionVersions } from "@codexhost/shared-contracts/constants";
+import type { HostExtensionCatalogEntry, HostExtensionListItem } from "@codexhost/shared-contracts";
 
 export function hasHostCatalogUpdate(
   installed: HostExtensionListItem | undefined,

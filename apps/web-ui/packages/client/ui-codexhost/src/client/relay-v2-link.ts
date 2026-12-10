@@ -1,9 +1,25 @@
-import {
-  webRelayPinSchema,
-  webRelayUrlSchema,
-  type WebRelayKind,
-  type WebRelayProtocol,
-} from "@codexhost/shared-contracts";
+import type { WebRelayKind, WebRelayProtocol } from "@codexhost/shared-contracts";
+
+const RELAY_V2_PIN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+
+function parseRelayV2Url(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > 1024) return null;
+  try {
+    const parsed = new URL(trimmed);
+    const validProtocol =
+      parsed.protocol === "https:" ||
+      parsed.protocol === "http:" ||
+      parsed.protocol === "wss:" ||
+      parsed.protocol === "ws:";
+    if (!validProtocol || parsed.hostname.length === 0 || parsed.username || parsed.password) {
+      return null;
+    }
+    return trimmed;
+  } catch {
+    return null;
+  }
+}
 
 export interface WebRelaySetSettings {
   protocol?: WebRelayProtocol;
@@ -44,8 +60,8 @@ export function parseRelayV2Input(raw: string): ParsedRelayV2Link | null {
   const basePart = (hashIndex >= 0 ? trimmed.slice(0, hashIndex) : trimmed).trim();
   const fragmentPart = hashIndex >= 0 ? trimmed.slice(hashIndex + 1).trim() : "";
 
-  const urlCheck = webRelayUrlSchema.safeParse(basePart);
-  if (!urlCheck.success) return null;
+  const validUrl = parseRelayV2Url(basePart);
+  if (validUrl === null) return null;
 
   let accessKey: string | undefined;
   let pin: string | undefined;
@@ -59,14 +75,14 @@ export function parseRelayV2Input(raw: string): ParsedRelayV2Link | null {
       accessKey = rawKey;
       parsedFromFragment = true;
     }
-    if (rawPin.length > 0 && webRelayPinSchema.safeParse(rawPin).success) {
+    if (rawPin.length > 0 && RELAY_V2_PIN_PATTERN.test(rawPin)) {
       pin = rawPin;
       parsedFromFragment = true;
     }
   }
 
   return {
-    relayUrl: urlCheck.data.replace(/\/+$/, ""),
+    relayUrl: validUrl.replace(/\/+$/, ""),
     ...(accessKey !== undefined ? { accessKey } : {}),
     ...(pin !== undefined ? { pin } : {}),
     parsedFromFragment,

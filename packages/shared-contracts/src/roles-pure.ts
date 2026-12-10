@@ -92,3 +92,22 @@ export const ROLE_CATALOG_ASSET_BASE_URLS = [
 export const ROLE_CATALOG_SUBMIT_URL =
   "https://github.com/BytePioneer-AI/codexhost-extensions-registry/issues/new?template=submit-role.yml";
 export const ROLE_CATALOG_STATS_URL = "https://ext-stats.chost.dev";
+
+const ROLE_MODEL_TIER_SUFFIX = /~(fast|ultrafast)$/u;
+
+/** Convert a persisted Role model string (`id`, `id~fast`, or `id~ultrafast`) to the UI `ModelSelection` key. */
+export function roleModelToSelectionKey(model: string): string {
+  if (typeof model !== "string" || model.length === 0 || model.length > 512) {
+    throw new RangeError("Role model must be a non-empty string up to 512 characters");
+  }
+  if (/\p{Cc}/u.test(model)) {
+    throw new RangeError("Role model must not contain control characters");
+  }
+  const match = ROLE_MODEL_TIER_SUFFIX.exec(model);
+  if (match && match.index > 0) {
+    const id = model.slice(0, match.index);
+    const tier = match[1] === "fast" ? "priority" : "ultrafast";
+    return `${id}\u001f${tier}`;
+  }
+  return model;
+}

@@ -50,6 +50,90 @@ export type WebConnectDevicesAllowedMethod = (typeof WEB_CONNECT_DEVICES_ALLOWED
 export const THREAD_HANDOFF_METHOD = "codexhost/thread/handoff";
 export const WEB_HANDOFF_PROJECTION = "codexhostHandoff";
 
+/** Notification that the Host refreshed an external Harness Account cache; re-read it without `refresh`. */
+export const HARNESS_ACCOUNTS_CHANGED_METHOD = "codexhost/harness/accounts/changed";
+export const NATIVE_CODEX_GOAL_MAX_OBJECTIVE_CHARS = 4_000;
+
+export const THREAD_SECTION_CAPABILITY = "threadSectionsV1";
+export const GROUP_ROOMS_CAPABILITY = "groupRoomsV1";
+export const AGENT_ROLES_CAPABILITY = "agentRolesV1";
+
+export const DROPPED_FOLDER_RESOLVE_METHOD = "codexhost/droppedFolders/resolve";
+export const CODEX_INSTALLATION_METHOD = "codexhost/codex/installation";
+export const HARNESS_INSTALLATION_METHOD = "codexhost/harness/installation";
+export const GITHUB_STAR_ADD_METHOD = "codexhost/githubStar/star";
+export const GITHUB_STAR_PROMPT_GET_METHOD = "codexhost/githubStar/prompt/get";
+export const GITHUB_STAR_PROMPT_ACTION_METHOD = "codexhost/githubStar/prompt/action";
+export const RELEASE_ANNOUNCEMENT_GET_METHOD = "codexhost/announcement/get";
+export const RELEASE_ANNOUNCEMENT_ACKNOWLEDGE_METHOD = "codexhost/announcement/acknowledge";
+export const VOICE_CONFIG_GET_METHOD = "codexhost/voice/config/get";
+export const VOICE_CONFIG_SET_METHOD = "codexhost/voice/config/set";
+
+export const EXTENSION_AUTO_STAR_GET_METHOD = "codexhost/githubStar/extensions/get";
+export const EXTENSION_AUTO_STAR_SET_METHOD = "codexhost/githubStar/extensions/set";
+export const EXTENSION_STAR_BACKFILL_GET_METHOD = "codexhost/githubStar/extensions/backfill/get";
+export const EXTENSION_STAR_BACKFILL_SET_METHOD = "codexhost/githubStar/extensions/backfill/set";
+
+export const HOST_EXTENSION_UPLOAD_PATH = "/api/extensions/upload";
+export const HOST_EXTENSIONS_RPC = {
+  list: "codexhost/extensions/list",
+  snapshot: "codexhost/extensions/snapshot",
+  catalog: "codexhost/extensions/catalog",
+  catalogIcon: "codexhost/extensions/catalogIcon",
+  catalogScreenshot: "codexhost/extensions/catalogScreenshot",
+  like: "codexhost/extensions/like",
+  install: "codexhost/extensions/install",
+  update: "codexhost/extensions/update",
+  enable: "codexhost/extensions/enable",
+  disable: "codexhost/extensions/disable",
+  uninstall: "codexhost/extensions/uninstall",
+  recover: "codexhost/extensions/recover",
+  asset: "codexhost/extensions/asset",
+  settingsGet: "codexhost/extensions/settings/get",
+  settingsSet: "codexhost/extensions/settings/set",
+  backendInvoke: "codexhost/extensions/backend/invoke",
+  threadTree: "codexhost/extensions/threadTree",
+} as const;
+
+const extensionSemverPattern =
+  /^v?(0|[1-9]\d*)(?:\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?)?(?:-([\da-z-]+(?:\.[\da-z-]+)*))?(?:\+[\da-z-]+(?:\.[\da-z-]+)*)?$/iu;
+const compareOrdered = <T extends string | bigint>(a: T, b: T) => (a < b ? -1 : a > b ? 1 : 0);
+
+/** Compare numeric versions and SemVer prereleases; returns null when either version is non-semver. */
+export function tryCompareExtensionVersions(a: string, b: string): number | null {
+  const left = extensionSemverPattern.exec(a.trim());
+  const right = extensionSemverPattern.exec(b.trim());
+  if (!left || !right) return null;
+  for (const index of [1, 2, 3]) {
+    const result = compareOrdered(BigInt(left[index] ?? "0"), BigInt(right[index] ?? "0"));
+    if (result) return result;
+  }
+  const preA = left[4]?.split(".");
+  const preB = right[4]?.split(".");
+  if (!preA || !preB) return compareOrdered(BigInt(!preA), BigInt(!preB));
+  for (const [index, x] of preA.entries()) {
+    const y = preB[index];
+    if (y === undefined) return 1;
+    const numX = /^\d+$/u.test(x);
+    const numY = /^\d+$/u.test(y);
+    const result =
+      numX && numY
+        ? compareOrdered(BigInt(x), BigInt(y))
+        : numX !== numY
+          ? numX
+            ? -1
+            : 1
+          : compareOrdered(x, y);
+    if (result) return result;
+  }
+  return compareOrdered(BigInt(preA.length), BigInt(preB.length));
+}
+
+/** Compare numeric versions and SemVer prereleases; unknown formats don't signal an update. */
+export function compareExtensionVersions(a: string, b: string): number {
+  return tryCompareExtensionVersions(a, b) ?? 0;
+}
+
 export interface WebToolOutputReference {
   sessionId: string;
   epoch: string;

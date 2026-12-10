@@ -9,9 +9,8 @@ import {
   AGENT_ROLES_CAPABILITY,
   GROUP_ROOMS_CAPABILITY,
   THREAD_SECTION_CAPABILITY,
-  clientChannelEventSchema,
-  type ClientChannelCursor,
-} from "@codexhost/shared-contracts";
+} from "@codexhost/shared-contracts/constants";
+import type { ClientChannelCursor } from "@codexhost/shared-contracts";
 
 export interface SubscribeHostExtensionEventsOptions {
   readonly document?: Document | undefined;
@@ -232,21 +231,44 @@ function createSharedEventStream(
           buffer = buffer.slice(newlineIndex + 1);
           if (line.length > 0) {
             try {
-              const parsed = clientChannelEventSchema.safeParse(JSON.parse(line));
-              if (parsed.success) {
-                const event = parsed.data;
-                cursor = event.cursor;
-                if (event.type === "extensions-changed") {
-                  emitExtensionsChanged(event.revision, true);
-                } else if (event.type === "harness-inspection-changed") {
-                  emitHarnessInspectionChanged(event.harnessId, true, event.directoryChanged);
-                } else if (
-                  event.type === "changed" &&
-                  THREAD_TREE_EVENT_PATTERN.test(event.method)
+              const raw: unknown = JSON.parse(line);
+              if (
+                typeof raw === "object" &&
+                raw !== null &&
+                typeof (raw as { cursor?: unknown }).cursor === "object" &&
+                (raw as { cursor?: unknown }).cursor !== null
+              ) {
+                const rawCursor = (raw as { cursor: Record<string, unknown> }).cursor;
+                if (
+                  typeof rawCursor.epoch === "string" &&
+                  typeof rawCursor.sequence === "number" &&
+                  Number.isInteger(rawCursor.sequence) &&
+                  rawCursor.sequence >= 0
                 ) {
-                  emitThreadTreeChanged(true);
-                } else if (event.type === "hello" && event.reset) {
-                  emitReconnect(true);
+                  cursor = { epoch: rawCursor.epoch, sequence: rawCursor.sequence };
+                  const event = raw as Record<string, unknown>;
+                  if (event.type === "extensions-changed" && typeof event.revision === "number") {
+                    emitExtensionsChanged(event.revision, true);
+                  } else if (
+                    event.type === "harness-inspection-changed" &&
+                    typeof event.harnessId === "string"
+                  ) {
+                    emitHarnessInspectionChanged(
+                      event.harnessId,
+                      true,
+                      typeof event.directoryChanged === "boolean"
+                        ? event.directoryChanged
+                        : undefined,
+                    );
+                  } else if (
+                    event.type === "changed" &&
+                    typeof event.method === "string" &&
+                    THREAD_TREE_EVENT_PATTERN.test(event.method)
+                  ) {
+                    emitThreadTreeChanged(true);
+                  } else if (event.type === "hello" && event.reset === true) {
+                    emitReconnect(true);
+                  }
                 }
               }
             } catch {

@@ -6,18 +6,17 @@ import {
   REMOTE_PEERS_SSH_AUTH_PROMPT_EVENT,
   type RemotePeerColor,
 } from "@codexhost/shared-contracts/remote-peers";
-import {
-  remotePeerSummarySchema,
-  type RemotePeerSshAuthMode,
-  type RemotePeerSshAuthPrompt,
-  type RemotePeerSshConnectParams,
-  type RemotePeerSshInstallResult,
-  type RemotePeerSshRespondAuthParams,
-  type RemotePeerSshSummary,
-  type RemotePeerSshTestResult,
-  type RemotePeerSummary,
-  type RemotePeerTransportKind,
-  type SshConfigHostEntry,
+import type {
+  RemotePeerSshAuthMode,
+  RemotePeerSshAuthPrompt,
+  RemotePeerSshConnectParams,
+  RemotePeerSshInstallResult,
+  RemotePeerSshRespondAuthParams,
+  RemotePeerSshSummary,
+  RemotePeerSshTestResult,
+  RemotePeerSummary,
+  RemotePeerTransportKind,
+  SshConfigHostEntry,
 } from "@codexhost/shared-contracts";
 
 export const REMOTE_PEER_SSH_METHODS = {
@@ -231,13 +230,17 @@ function parseSshSummary(value: unknown): RemotePeerSshSummary | undefined {
  * metadata even before `@codexhost/shared-contracts` adds the SSH enum value.
  */
 export function parseRemotePeerSummaryWithSsh(value: unknown): RemotePeerSummaryWithSsh {
-  if (!isRecord(value)) {
+  if (
+    !isRecord(value) ||
+    typeof value.id !== "string" ||
+    typeof value.name !== "string" ||
+    typeof value.origin !== "string"
+  ) {
     throw new TypeError("Invalid remote peer summary");
   }
   const isSsh = value.transportKind === "ssh";
   const ssh = parseSshSummary(value.ssh);
-  const baseCandidate = isSsh ? { ...value, transportKind: "custom" } : value;
-  const parsed = remotePeerSummarySchema.parse(baseCandidate);
+  const parsed = value as unknown as RemotePeerSummary;
   return {
     ...parsed,
     transportKind: isSsh ? "ssh" : parsed.transportKind,

@@ -18,7 +18,8 @@ import type { WorkspaceId } from "@deepseek-ai/dsh-api-workspace-controller/clie
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
 import { GROUPS_CHANGED_EVENT } from "@codexhost/shared-contracts/group-chat";
 import { REMOTE_PEERS_CHANGED_EVENT } from "@codexhost/shared-contracts/remote-peers";
-import { HARNESS_ACCOUNTS_CHANGED_METHOD, type AgentRole } from "@codexhost/shared-contracts";
+import { HARNESS_ACCOUNTS_CHANGED_METHOD } from "@codexhost/shared-contracts/constants";
+import type { AgentRole } from "@codexhost/shared-contracts";
 import { registerHarnessDiscovery } from "./harness-discovery.tsx";
 import { registerSkillLibrary } from "./skill-library.tsx";
 import { registerThreadReferenceDiscovery } from "./thread-reference-discovery.ts";

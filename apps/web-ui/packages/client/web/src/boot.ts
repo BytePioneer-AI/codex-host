@@ -358,8 +358,16 @@ export class AppWebEntry {
       const externalGraph = filterExternalBootGraph(win.__DSH_BOOT__, new Set(externalIds));
       if (externalGraph === undefined) return;
 
+      const hasPreloadedClientModules =
+        win.__ModuleLoader__ !== undefined &&
+        win.__ModuleLoader__.mode === "queue" &&
+        win.__ModuleLoader__.pendingQueue.some(
+          (registration) =>
+            registration.id === "@deepseek-ai/dsh-client-modules" ||
+            registration.id === "@deepseek-ai/dsh-client-modules/client.js",
+        );
       let modules: ClientModuleSystem;
-      if (win.__ModuleLoader__ !== undefined && win.__ModuleLoader__.mode === "queue") {
+      if (hasPreloadedClientModules && win.__ModuleLoader__ !== undefined) {
         modules = win.__ModuleLoader__.create({
           boot: externalGraph,
           staticModules,
@@ -378,7 +386,14 @@ export class AppWebEntry {
       this.modules = modules;
       this.manifest = modules.manifest;
       staticInternal.setFallback(modules);
-      await modules.entries.start(ctx.loader, modules.manifest);
+      await modules.entries.start(ctx.loader, {
+        rev: modules.manifest.rev,
+        modules: [],
+        plugins: [],
+      });
+      if (this.disposed) return;
+      await modules.entries.sync(externalGraph);
+      if (this.disposed) return;
       const failures = modules.entries.state.getSnapshot().failures;
       for (const failure of failures) {
         console.warn(

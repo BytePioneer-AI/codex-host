@@ -78,11 +78,15 @@ Constraints:
 
 - `cwd` on HTTP `delegate/start` must be an absolute path.
 - `steer` and `interrupt` cannot both be true; `mailbox` cannot combine with either.
-- `watch: true` registers completion observation (default ~29 minutes unless `watchTimeoutMs` is set).
+- `watch: true` requests completion observation (default ~29 minutes unless `watchTimeoutMs` is set).
 
 ## Completion events
 
-With `watch: true`, terminal Thread outcomes append to the client's durable event log (default retention 7 days).
+Check `watch.state` in the response before waiting for an event:
+
+- `watching`: terminal Thread outcomes append to the client's durable event log (default retention 7 days).
+- `alreadyTerminal`: read the result from `/v1/thread/read`; no event will arrive.
+- `notRegistered`: retry via `/v1/thread/watch` or read the existing Thread. Do not submit the task again.
 
 SSE (preferred for bots):
 

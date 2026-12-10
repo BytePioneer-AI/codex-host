@@ -12,9 +12,9 @@ const projects = ["one", "two"].map((id) => ({ id, name: "Same", rootPaths: [] }
 const one = nativeProjectWorkspaceId("one");
 const two = nativeProjectWorkspaceId("two");
 
-function setup(root: string) {
+function setup(root: string, nativeProjects = projects) {
   const workspaces = new Workspaces(new DataDir(root), root);
-  workspaces.syncNativeProjects(projects, new Map([["conversation", "one"]]), {}, new Map());
+  workspaces.syncNativeProjects(nativeProjects, new Map([["conversation", "one"]]), {}, new Map());
   const rpc = new RpcRegistry();
   let follow!: StreamHandler;
   class Streams extends StreamRegistry {
@@ -27,7 +27,7 @@ function setup(root: string) {
   return {
     workspaces,
     refresh: (placement: Record<string, string[]>, visible = sections) =>
-      workspaces.setReferenceThreadSections(visible, projects, placement),
+      workspaces.setReferenceThreadSections(visible, nativeProjects, placement),
     move: (request: object) =>
       rpc.dispatch("workspace/moveWorkspaceToSection", { args: { request } }),
     follow: async () => {
@@ -110,6 +110,45 @@ it("preserves the order of project placements saved before moves went to the fro
   assert.deepEqual(frames[0]?.[1]?.workspaceIds, [two, one]);
   await move({ workspaceId: one, sectionId: "b" });
   assert.equal(frames.length, 1);
+});
+
+it("persists custom section order independently of project placement and prepends later arrivals", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "project-section-order-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const three = nativeProjectWorkspaceId("three");
+  const nativeProjects = [...projects, { id: "three", name: "Third", rootPaths: [] }];
+  const official = { a: ["one", "two"], b: ["three"] };
+  const first = setup(root, nativeProjects);
+  first.refresh(official);
+  const frames = await first.follow();
+  const order = () => frames.at(-1)?.[0]?.workspaceIds;
+  assert.equal(
+    (await first.move({ workspaceId: one, sectionId: "a", beforeWorkspaceId: null })).ok,
+    true,
+  );
+  assert.deepEqual(order(), [two, one]);
+  for (const request of [
+    { workspaceId: one, sectionId: "a", beforeWorkspaceId: three },
+    { workspaceId: three, sectionId: "a", beforeWorkspaceId: two },
+    { workspaceId: one, sectionId: null, beforeWorkspaceId: null },
+  ])
+    assert.equal((await first.move(request)).ok, false);
+  assert.equal(frames.length, 2);
+  assert.deepEqual(
+    first.workspaces.list().map(({ workspaceId }) => workspaceId),
+    [one, two, three],
+  );
+
+  first.refresh(official);
+  const restarted = setup(root, nativeProjects);
+  restarted.refresh(official);
+  const afterRestart = await restarted.follow();
+  assert.deepEqual(afterRestart[0]?.[0]?.workspaceIds, [two, one]);
+  await restarted.move({ workspaceId: three, sectionId: "a" });
+  assert.deepEqual(afterRestart.at(-1)?.[0]?.workspaceIds, [three, two, one]);
+  await restarted.move({ workspaceId: one, sectionId: "b" });
+  await restarted.move({ workspaceId: one, sectionId: "a" });
+  assert.deepEqual(afterRestart.at(-1)?.[0]?.workspaceIds, [three, one, two]);
 });
 
 it("keeps project overrides and session reorders independent of the official project baseline", async (t) => {

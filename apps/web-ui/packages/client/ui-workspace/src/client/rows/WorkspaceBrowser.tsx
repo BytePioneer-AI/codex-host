@@ -791,6 +791,17 @@ function SessionTree({
         : computeWorkspaceParents(allWorkspaces, nestWorkspaces, nativeSectionOf, pinnedWorkspaces),
     [allWorkspaces, nestWorkspaces, nativeSectionOf, parents, pinnedWorkspaces, workspaces],
   );
+  const sectionOrders = useMemo(
+    () =>
+      new Map(
+        nativeSections.map(({ id, workspaceIds }) => [
+          id,
+          (workspaceIds ?? []).filter((workspaceId) => sectionProjects.has(workspaceId)),
+        ]),
+      ),
+    [nativeSections, sectionProjects],
+  );
+  const workspaceReorderContext = { sectionOf, sectionOrders, parents: reorderParents };
   const expandedGroups = useMemo(() => {
     const ancestorKeys = new Set<string | undefined>(parents.values());
     return [...workspaces.map((workspace) => workspace.workspaceId), UNGROUPED_KEY].filter(
@@ -877,11 +888,22 @@ function SessionTree({
     if (workspaceDropCommitted.current) return;
     workspaceDropCommitted.current = true;
     setWorkspaceDrag(null);
-    const resolved = resolveWorkspaceDropAnchor(allWorkspaces, activeDrag.workspaceId, over, {
-      sectionOf,
-      parents: reorderParents,
-    });
+    const resolved = resolveWorkspaceDropAnchor(
+      allWorkspaces,
+      activeDrag.workspaceId,
+      over,
+      workspaceReorderContext,
+    );
     if (resolved === null) return;
+    if (resolved.sectionId !== undefined) {
+      setSectionMoveError(false);
+      moveWorkspaceToSection?.(
+        activeDrag.workspaceId,
+        resolved.sectionId,
+        (resolved.beforeWorkspaceId as WorkspaceId | undefined) ?? null,
+      ).catch(() => setSectionMoveError(true));
+      return;
+    }
     insertWorkspaceBefore(
       activeDrag.workspaceId,
       resolved.beforeWorkspaceId as WorkspaceId | undefined,
@@ -901,8 +923,16 @@ function SessionTree({
       if (siblings === undefined) children.set(parent, [group]);
       else siblings.push(group);
     }
+    const sectionRanks = new Map<string, number>();
+    for (const ids of sectionOrders.values())
+      ids.forEach((id, index) => sectionRanks.set(id, index));
+    for (const [parent, siblings] of children) {
+      if (parent === undefined || !nativeSectionOf.has(parent)) continue;
+      const rank = (id: string) => sectionRanks.get(id) ?? Number.MAX_SAFE_INTEGER;
+      siblings.sort((a, b) => rank(a.key) - rank(b.key));
+    }
     return children;
-  }, [groups, parents]);
+  }, [groups, nativeSectionOf, parents, sectionOrders]);
   const rootGroups = childrenByParent.get(undefined) ?? [];
   // Root ancestor of every rendered group: in tree mode the Workspace holding
   // the current Session may sit under folders, and revealing it must not
@@ -1027,10 +1057,12 @@ function SessionTree({
     const sectioned = sectionOf.has(group.key);
     const compatibleDrag =
       workspaceDrag !== null &&
-      canReorderWorkspaces(allWorkspaces, workspaceDrag.workspaceId, workspaceId, {
-        sectionOf,
-        parents: reorderParents,
-      });
+      canReorderWorkspaces(
+        allWorkspaces,
+        workspaceDrag.workspaceId,
+        workspaceId,
+        workspaceReorderContext,
+      );
     const isRecentGroup = workspaceId === undefined;
     const recentWindow =
       isRecentGroup && group.expanded
@@ -1115,7 +1147,7 @@ function SessionTree({
               setWorkspaceDrag({ workspaceId, over: null });
             },
             end: () => {
-              if (workspaceDrag?.over !== null && workspaceDrag?.over !== undefined) {
+              if (!sectioned && workspaceDrag?.over) {
                 commitWorkspaceDrag(workspaceDrag, workspaceDrag.over);
               } else {
                 setWorkspaceDrag(null);

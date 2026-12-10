@@ -24,11 +24,11 @@ export interface WatchRebindParticipant {
     targetThreadId: string,
     handoffId: string,
   ): Promise<ItemStatus>;
-  /** Take over snapshot records whose owner exited during the initial startup scan. */
+  /** Adopt available records and report snapshot items still held by another Runtime. */
   adoptForReplay?(
     items: readonly WatchRebindItem[],
     intent?: Pick<WatchRebindIntent, "handoffId" | "sourceThreadId" | "targetThreadId">,
-  ): Promise<void>;
+  ): Promise<readonly WatchRebindItem[]> | Promise<void>;
   protectReplay?(handoffId: string, intent?: WatchRebindIntent): void;
   releaseSource?(sourceThreadId: string, handoffId?: string): void;
 }
@@ -265,8 +265,7 @@ export class WatchRebindCoordinator {
           continue;
         }
         if (intent.phase === "preparing") {
-          await this.#adopt(intent);
-          await this.#save({ ...intent, phase: "aborted" });
+          await this.#abortPreparing(intent);
           this.#releaseHold(id, intent.sourceThreadId);
         } else {
           this.#reserveWatches(intent, reservation);
@@ -291,12 +290,25 @@ export class WatchRebindCoordinator {
   }
 
   async #adopt(intent: WatchRebindIntent) {
+    const awaitingOwner: WatchRebindItem[] = [];
     for (const participant of this.#participants.values()) {
-      await participant.adoptForReplay?.(
+      const pending = await participant.adoptForReplay?.(
         intent.items.filter((item) => item.provider === participant.providerId),
         intent,
       );
+      if (pending) awaitingOwner.push(...pending);
     }
+    return awaitingOwner;
+  }
+
+  async #abortPreparing(intent: WatchRebindIntent) {
+    const pending = await this.#adopt(intent);
+    this.#checkOpen();
+    if (pending.length)
+      throw new Error(
+        `Reserved watches awaiting adoption: ${pending.map((item) => item.id).join(", ")}`,
+      );
+    await this.#save({ ...intent, phase: "aborted" });
   }
 
   #reserveWatches(intent: WatchRebindIntent, reservation?: { provider: string; ids: Set<string> }) {
@@ -313,6 +325,7 @@ export class WatchRebindCoordinator {
     const handoffId = randomUUID();
     const release = await this.#claim(sourceThreadId);
     let snapshotStarted = false;
+    const aborted: string[] = [];
     try {
       for (const id of await this.#intentIds()) {
         const prior = await this.read(id);
@@ -320,8 +333,14 @@ export class WatchRebindCoordinator {
         if (prior.targetThreadId === sourceThreadId) throw new WatchRebindBusy();
         if (prior.sourceThreadId !== sourceThreadId) continue;
         if (prior.phase !== "preparing") throw new WatchRebindBusy();
-        await this.#save({ ...prior, phase: "aborted" });
-        this.#releaseHold(id);
+        this.#protect(id, prior);
+        try {
+          await this.#abortPreparing(prior);
+          aborted.push(id);
+        } catch (error) {
+          this.#retryRecovery();
+          throw error;
+        }
       }
       snapshotStarted = true;
       const items = [...this.#participants.values()].flatMap((participant) =>
@@ -384,6 +403,8 @@ export class WatchRebindCoordinator {
       if (snapshotStarted) this.#releaseSource(sourceThreadId, handoffId, release);
       else release();
       throw error;
+    } finally {
+      for (const id of aborted) this.#releaseHold(id, sourceThreadId);
     }
   }
 
@@ -470,9 +491,9 @@ export class WatchRebindCoordinator {
         subscriptionKey,
       ),
     );
+    const awaitingOwner = new Set(replay ? (await this.#adopt(intent)).map(subscriptionKey) : []);
     let targetError: Error | undefined;
     if (replay) {
-      await this.#adopt(intent);
       try {
         await this.options.validateTarget?.(targetThreadId);
       } catch (error) {
@@ -481,10 +502,13 @@ export class WatchRebindCoordinator {
     }
     for (const item of intent.items) {
       this.#checkOpen();
-      if (done.has(subscriptionKey(item))) continue;
+      const key = subscriptionKey(item);
+      const waiting = awaitingOwner.has(key);
+      if (!waiting && done.has(key)) continue;
       const { id, provider, kind, threadId, hostId } = item;
       const identity = { id, provider, kind, threadId, ...(hostId ? { hostId } : {}) };
       try {
+        if (waiting) throw new Error(`Watch ${id} is awaiting adoption from its owner`);
         if (targetError && !item.inFlight) throw targetError;
         const participant = this.#participants.get(provider);
         if (!participant)

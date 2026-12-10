@@ -1,9 +1,17 @@
-import { spawnSync } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { spawn, spawnSync } from "node:child_process";
+import fs, { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { syncBuiltinESMExports } from "node:module";
+import { DatabaseSync } from "node:sqlite";
+import { tmpdir, uptime } from "node:os";
 import path from "node:path";
 import { FileDelegationWatchStore } from "../src/delegation-watch-store.js";
-import { WatchRebindCoordinator, type WatchRebindParticipant } from "../src/watch-rebind.js";
+import {
+  WatchRebindCoordinator,
+  type WatchRebindIntent,
+  type WatchRebindParticipant,
+} from "../src/watch-rebind.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DelegationControlRegistry } from "../src/delegation-control-registry.js";
@@ -86,6 +94,70 @@ function registration(threadId: string): DelegationControlRegistration {
     })),
     list: vi.fn(async () => ({ threads: [], nextCursor: null })),
   };
+}
+
+function replayRegistry(directory: string) {
+  const registry = new DelegationControlRegistry({
+    watchStore: new FileDelegationWatchStore(directory),
+    watchOptions: { pollIntervalMs: 10 },
+  });
+  const source = registration("source");
+  const target = registration("target");
+  registry.register(source);
+  registry.register(target);
+  return { registry, source, target };
+}
+
+async function seedIntent(
+  directory: string,
+  ids: string[],
+  pid = 1,
+  configure?: (intent: WatchRebindIntent) => void,
+) {
+  const intent: WatchRebindIntent = {
+    formatVersion: 1,
+    handoffId: randomUUID(),
+    sourceThreadId: "source",
+    targetThreadId: "target",
+    phase: "applying",
+    items: ids.map((id) => ({
+      id,
+      provider: "thread-watch",
+      kind: "watch",
+      threadId: "child-" + id,
+      previousState: "pendingDelivery",
+    })),
+    results: { reboundWatches: [], inFlightWatches: [], watchRebindFailures: [] },
+  };
+  configure?.(intent);
+  const intents = path.join(directory, "handoff-intents");
+  await mkdir(intents);
+  await writeFile(path.join(intents, intent.handoffId + ".json"), JSON.stringify(intent));
+  for (const item of intent.items) {
+    const watch: PersistedWatch = {
+      id: item.id,
+      threadId: item.threadId,
+      notifyThreadId: intent.results.reboundWatches.some((r) => r.id === item.id)
+        ? "target"
+        : "source",
+      state: "pendingDelivery",
+      outcome: "completed",
+      registeredAt: new Date().toISOString(),
+      timeoutMs: 60000,
+      deadline: Date.now() + 60000,
+      deliveryDeadline: Date.now() + 60000,
+      ...(item.inFlight ? { delivering: true } : {}),
+    };
+    await writeFile(
+      path.join(directory, item.id + ".json"),
+      JSON.stringify({
+        formatVersion: 1,
+        owner: { pid, boot: pid === 1 ? 0 : Math.round(Date.now() / 1000 - uptime()) },
+        watch,
+      }),
+    );
+  }
+  return intent;
 }
 
 describe("DelegationControlRegistry", () => {
@@ -192,6 +264,162 @@ describe("DelegationControlRegistry", () => {
     } finally {
       first.close();
       restarted?.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps a claimed watch when reading the next reserved record fails", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "watch-partial-adoption-"));
+    const intent = await seedIntent(directory, ["a", "b"]);
+    const read = fs.readFile.bind(fs);
+    let first: string | undefined;
+    let fault = false;
+    const reads = vi.spyOn(fs, "readFile").mockImplementation(async (file, options) => {
+      if ([path.join(directory, "a.json"), path.join(directory, "b.json")].includes(String(file))) {
+        first ??= String(file);
+        if (!fault && first !== String(file)) {
+          fault = true;
+          throw Object.assign(new Error("read failed"), { code: "EIO" });
+        }
+      }
+      return read(file, options);
+    });
+    syncBuiltinESMExports();
+    const { registry, target } = replayRegistry(directory);
+    try {
+      await registry.watches();
+      expect(fault).toBe(true);
+      expect(JSON.parse(await read(first!, "utf8")).owner.pid).toBe(process.pid);
+      await registry.resumeWatchRebind(intent.handoffId);
+      expect(await registry.readWatchRebind(intent.handoffId)).toMatchObject({
+        phase: "completed",
+        results: { reboundWatches: [{ id: "a" }, { id: "b" }], watchRebindFailures: [] },
+      });
+      await vi.waitFor(() =>
+        expect(target.send).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            threadId: "target",
+            message: expect.stringContaining("child-a"),
+          }),
+        ),
+      );
+      expect(vi.mocked(target.send).mock.calls[0]![0].message).toContain("child-b");
+    } finally {
+      reads.mockRestore();
+      syncBuiltinESMExports();
+      registry.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("waits for reserved inFlight and checkpointed records before completing replay", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "watch-checkpoint-owner-"));
+    const owner = spawn(process.execPath, ["-e", "process.stdin.resume()"], {
+      stdio: ["pipe", "ignore", "ignore"],
+    });
+    const exited = once(owner, "exit");
+    let registry: DelegationControlRegistry | undefined;
+    try {
+      const intent = await seedIntent(directory, ["flight", "moved"], owner.pid, (intent) => {
+        intent.items[0]!.inFlight = true;
+        intent.results.reboundWatches.push({ ...intent.items[1]!, status: "rebound" });
+      });
+      const host = replayRegistry(directory);
+      registry = host.registry;
+      await registry.watches();
+      expect(await registry.readWatchRebind(intent.handoffId)).toMatchObject({
+        phase: "applying",
+        results: {
+          reboundWatches: intent.results.reboundWatches,
+          watchRebindFailures: ["flight", "moved"].map((id) => ({
+            id,
+            code: "WATCH_REBIND_RETRYABLE",
+          })),
+        },
+      });
+      owner.stdin.end();
+      await exited;
+      await registry.resumeWatchRebind(intent.handoffId);
+      expect(await registry.readWatchRebind(intent.handoffId)).toMatchObject({
+        phase: "completed",
+        results: {
+          reboundWatches: intent.results.reboundWatches,
+          inFlightWatches: [{ id: "flight" }],
+          watchRebindFailures: [],
+        },
+      });
+      await vi.waitFor(() => {
+        expect(host.source.send).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            threadId: "source",
+            message: expect.stringContaining("child-flight"),
+          }),
+        );
+        expect(host.target.send).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            threadId: "target",
+            message: expect.stringContaining("child-moved"),
+          }),
+        );
+      });
+    } finally {
+      owner.stdin.end();
+      await exited;
+      registry?.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("takes over reserved preparing records before a same-source begin can abort their intent", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "watch-preparing-owner-"));
+    const owner = spawn(process.execPath, ["-e", "process.stdin.resume()"], {
+      stdio: ["pipe", "ignore", "ignore"],
+    });
+    const exited = once(owner, "exit");
+    let registry: DelegationControlRegistry | undefined;
+    let lock: DatabaseSync | undefined;
+    try {
+      const intent = await seedIntent(directory, ["child"], owner.pid, (intent) => {
+        intent.phase = "preparing";
+        delete intent.targetThreadId;
+      });
+      const key = createHash("sha256").update(intent.sourceThreadId).digest("hex");
+      lock = new DatabaseSync(path.join(directory, "handoff-intents", key + ".lock"));
+      lock.exec("BEGIN IMMEDIATE");
+      const host = replayRegistry(directory);
+      registry = host.registry;
+      expect((await registry.watches()).watches).toEqual([]);
+      lock.close();
+      lock = undefined;
+      await expect(registry.beginWatchRebind("source")).rejects.toThrow(
+        /awaiting adoption.*child/i,
+      );
+      expect((await registry.readWatchRebind(intent.handoffId))?.phase).toBe("preparing");
+      owner.stdin.end();
+      await exited;
+      const next = await registry.beginWatchRebind("source");
+      try {
+        expect(next.items.map((item) => item.id)).toEqual(["child"]);
+        expect((await registry.readWatchRebind(intent.handoffId))?.phase).toBe("aborted");
+        await next.targetCreated("target");
+        expect((await next.apply()).reboundWatches).toMatchObject([{ id: "child" }]);
+      } finally {
+        await next.close();
+      }
+      await vi.waitFor(() =>
+        expect(host.target.send).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            threadId: "target",
+            message: expect.stringContaining("child-child"),
+          }),
+        ),
+      );
+      expect(host.source.send).not.toHaveBeenCalled();
+    } finally {
+      lock?.close();
+      owner.stdin.end();
+      await exited;
+      registry?.close();
       await rm(directory, { recursive: true, force: true });
     }
   });

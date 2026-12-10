@@ -431,25 +431,27 @@ export class DelegationWatchService implements WatchRebindParticipant {
   async adoptForReplay(
     items: readonly WatchRebindItem[],
     intent?: Pick<WatchRebindIntent, "handoffId" | "sourceThreadId" | "targetThreadId">,
-  ): Promise<void> {
-    if ((!intent && this.#startup !== "recovering") || !this.#store || this.#closed) return;
+  ): Promise<WatchRebindItem[]> {
+    if ((!intent && this.#startup !== "recovering") || !this.#store || this.#closed) return [];
     const missing = new Set(
       items.filter((item) => item.provider === this.providerId).map((item) => item.id),
     );
     for (const watch of this.#watches) missing.delete(watch.id);
-    if (missing.size) {
-      // The previous owner may have exited after the initial scan, including for completed journal items.
-      const records = await this.#store.adopt(missing);
+    const awaitingOwner = new Set<string>();
+    for (const id of missing) {
+      // Install each claimed record before the next fallible disk operation.
+      const records = await this.#store.adopt(new Set([id]));
       if (this.#closed) throw new Error("Host Runtime is closing");
-      for (const record of records) {
-        if (missing.delete(record.id)) {
-          const watch = this.#addAdopted(record);
-          if (intent) this.#holdForRebind(watch, intent.handoffId);
-          if (this.#startup === "ready") {
-            this.#resumeAdopted([watch]);
-            this.#schedule();
-          }
-        }
+      const record = records.find((record) => record.id === id);
+      if (!record) {
+        if (await this.#store.hasRecord?.(id)) awaitingOwner.add(id);
+        continue;
+      }
+      const watch = this.#addAdopted(record);
+      if (intent) this.#holdForRebind(watch, intent.handoffId);
+      if (this.#startup === "ready") {
+        this.#resumeAdopted([watch]);
+        this.#schedule();
       }
     }
     if (intent?.targetThreadId) {
@@ -463,6 +465,7 @@ export class DelegationWatchService implements WatchRebindParticipant {
           this.#holdForRebind(watch, intent.handoffId);
       }
     }
+    return items.filter((item) => awaitingOwner.has(item.id));
   }
 
   async applyItem(

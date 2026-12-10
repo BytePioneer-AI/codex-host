@@ -738,9 +738,8 @@ export class SessionManager {
           }
           if (cursor === undefined && this.listMutations === mutations) {
             this.headRefreshRevision += 1;
-            for (const [id, page] of this.parentChildrenHistory) {
-              if (!page.pending) this.parentChildrenHistory.delete(id);
-            }
+            // Replies from pages started before this refresh cannot complete the new catalog.
+            this.parentChildrenHistory = new Map();
           }
         } else reportError(result.error);
       } catch (error) {

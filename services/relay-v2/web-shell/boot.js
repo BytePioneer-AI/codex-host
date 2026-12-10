@@ -13,6 +13,7 @@ import { extractHtmlIntegrityMap, mergeIntegrityMaps } from "./crypto.js";
 import { RelayV2MuxSession, buildRelayInfoUrl } from "./mux.js";
 
 const STORAGE_KEY = "codexhost.relayV2.hosts.v1";
+const ACTIVE_HOST_KEY = "codexhost.relayV2.activeHost.v1";
 const LANG_STORAGE_KEY = "codexhost.relayV2.lang";
 const STREAM_BODY_THRESHOLD = 32 * 1024;
 const SUPPORTS_GZIP_DECOMPRESS = typeof DecompressionStream === "function";
@@ -264,9 +265,42 @@ function upsertHost(profile) {
   return entry;
 }
 
+function loadActiveHostRef() {
+  try {
+    const raw = localStorage.getItem(ACTIVE_HOST_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.hostId === "string" && typeof parsed.relayUrl === "string") {
+      return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function saveActiveHostRef(profile) {
+  try {
+    if (!profile) {
+      localStorage.removeItem(ACTIVE_HOST_KEY);
+      return;
+    }
+    localStorage.setItem(
+      ACTIVE_HOST_KEY,
+      JSON.stringify({ hostId: profile.hostId, relayUrl: profile.relayUrl }),
+    );
+  } catch {
+    // ignore
+  }
+}
+
 function removeHost(hostId, relayUrl) {
   const hosts = loadSavedHosts().filter((h) => !(h.hostId === hostId && h.relayUrl === relayUrl));
   saveHosts(hosts);
+  const active = loadActiveHostRef();
+  if (active && active.hostId === hostId && active.relayUrl === relayUrl) {
+    saveActiveHostRef(null);
+  }
   return hosts;
 }
 
@@ -1330,6 +1364,18 @@ class ShellApp {
       return;
     }
 
+    const activeRef = loadActiveHostRef();
+    if (activeRef) {
+      const saved = loadSavedHosts().find(
+        (h) => h.hostId === activeRef.hostId && h.relayUrl === activeRef.relayUrl,
+      );
+      if (saved) {
+        this.connect(saved);
+        return;
+      }
+      saveActiveHostRef(null);
+    }
+
     this.view = { kind: "hosts" };
     this.render();
   }
@@ -1352,6 +1398,7 @@ class ShellApp {
 
   switchHost() {
     this._stopCountdown();
+    saveActiveHostRef(null);
     if (this.session) {
       this.session.close();
       this.session = null;
@@ -1377,6 +1424,7 @@ class ShellApp {
       this.session = null;
     }
     this.activeProfile = profile;
+    saveActiveHostRef(profile);
     this.cdnBaseUrl = "";
     this.assetSource = "";
     this._infoFallbackStarted = false;

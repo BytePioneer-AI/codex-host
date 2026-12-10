@@ -1292,6 +1292,7 @@ return handle;
 }
 }
 const STORAGE_KEY = "codexhost.relayV2.hosts.v1";
+const ACTIVE_HOST_KEY = "codexhost.relayV2.activeHost.v1";
 const LANG_STORAGE_KEY = "codexhost.relayV2.lang";
 const STREAM_BODY_THRESHOLD = 32 * 1024;
 const SUPPORTS_GZIP_DECOMPRESS = typeof DecompressionStream === "function";
@@ -1527,9 +1528,38 @@ hosts.unshift(entry);
 saveHosts(hosts.slice(0, 20));
 return entry;
 }
+function loadActiveHostRef() {
+try {
+const raw = localStorage.getItem(ACTIVE_HOST_KEY);
+if (!raw) return null;
+const parsed = JSON.parse(raw);
+if (parsed && typeof parsed.hostId === "string" && typeof parsed.relayUrl === "string") {
+return parsed;
+}
+} catch {
+}
+return null;
+}
+function saveActiveHostRef(profile) {
+try {
+if (!profile) {
+localStorage.removeItem(ACTIVE_HOST_KEY);
+return;
+}
+localStorage.setItem(
+ACTIVE_HOST_KEY,
+JSON.stringify({ hostId: profile.hostId, relayUrl: profile.relayUrl }),
+);
+} catch {
+}
+}
 function removeHost(hostId, relayUrl) {
 const hosts = loadSavedHosts().filter((h) => !(h.hostId === hostId && h.relayUrl === relayUrl));
 saveHosts(hosts);
+const active = loadActiveHostRef();
+if (active && active.hostId === hostId && active.relayUrl === relayUrl) {
+saveActiveHostRef(null);
+}
 return hosts;
 }
 function shortHostLabel(hostId) {
@@ -2477,6 +2507,17 @@ this._consumeLocationHash();
 if (this._consumeLocationHash()) {
 return;
 }
+const activeRef = loadActiveHostRef();
+if (activeRef) {
+const saved = loadSavedHosts().find(
+(h) => h.hostId === activeRef.hostId && h.relayUrl === activeRef.relayUrl,
+);
+if (saved) {
+this.connect(saved);
+return;
+}
+saveActiveHostRef(null);
+}
 this.view = { kind: "hosts" };
 this.render();
 }
@@ -2495,6 +2536,7 @@ return true;
 }
 switchHost() {
 this._stopCountdown();
+saveActiveHostRef(null);
 if (this.session) {
 this.session.close();
 this.session = null;
@@ -2518,6 +2560,7 @@ this.session.close();
 this.session = null;
 }
 this.activeProfile = profile;
+saveActiveHostRef(profile);
 this.cdnBaseUrl = "";
 this.assetSource = "";
 this._infoFallbackStarted = false;

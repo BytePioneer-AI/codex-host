@@ -432,4 +432,32 @@ describe("delegation watch handoff", () => {
       service.close();
     }
   });
+
+  it("triggers an immediate tick on release when a watch was registered during an initially empty hold", async () => {
+    const store = memoryStore([]);
+    const api = runtime();
+    const service = new DelegationWatchService(api, { store, pollIntervalMs: 10_000 });
+    try {
+      const hold = await service.beginWatchRebind("old");
+      expect(hold.items).toEqual([]);
+      await service.watch({ threadId: "child", notifyThreadId: "old", timeoutMs: 60_000 });
+      api.completed.add("child");
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(api.send).not.toHaveBeenCalled();
+
+      expect(await hold.apply("new")).toMatchObject({
+        reboundWatches: [
+          { threadId: "child", previousState: "pendingDelivery", status: "rebound" },
+        ],
+        inFlightWatches: [],
+        watchRebindFailures: [],
+      });
+      hold.release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(api.send).toHaveBeenCalledTimes(1);
+      expect(api.send.mock.calls[0]?.[0]).toMatchObject({ threadId: "new" });
+    } finally {
+      service.close();
+    }
+  });
 });

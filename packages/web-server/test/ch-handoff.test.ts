@@ -64,7 +64,7 @@ const watchIdentity = {
 const watchResults = {
   reboundWatches: [
     { ...watchIdentity, previousState: "watching", status: "rebound" },
-    { ...watchIdentity, id: "w2", previousState: "pendingDelivery", status: "alreadyRebound" },
+    { ...watchIdentity, id: "w2", previousState: "pendingDelivery", status: "rebound" },
   ],
   inFlightWatches: [{ ...watchIdentity, id: "w3", reason: "Delivery in progress" }],
   watchRebindFailures: [

@@ -356,6 +356,7 @@ export class DelegationWatchService {
       .map(({ identity }) => ({ ...identity, reason: "Notification send already started" }));
     const inFlightIds = new Set(inFlightWatches.map((item) => item.id));
     const hold = Promise.withResolvers<void>();
+    let needsImmediateTick = subscriptions.length > 0;
     this.#rebindHolds.set(source, hold);
     return {
       items: subscriptions
@@ -369,7 +370,9 @@ export class DelegationWatchService {
         if (this.#rebindHolds.get(source) !== hold) return;
         this.#rebindHolds.delete(source);
         hold.resolve();
-        if (subscriptions.length) this.#requestImmediateTick();
+        if (needsImmediateTick || this.#handoffSubscriptions(source).length > 0) {
+          this.#requestImmediateTick();
+        }
       },
       apply: (target: string) =>
         this.#enqueue(async () => {
@@ -388,6 +391,7 @@ export class DelegationWatchService {
               await this.#store?.save(record);
               subscriber.notifyThreadId = target;
               reboundWatches.push({ ...identity, previousState, status: "rebound" });
+              needsImmediateTick = true;
             } catch (error) {
               watchRebindFailures.push({
                 ...identity,

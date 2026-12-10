@@ -71,7 +71,7 @@ const watchIdentitySchema = z.object({
 
 export const threadHandoffReboundWatchSchema = watchIdentitySchema.extend({
   previousState: nonBlankTextSchema,
-  status: z.enum(["rebound", "alreadyRebound"]),
+  status: z.enum(["rebound"]),
 });
 export type ThreadHandoffReboundWatch = z.infer<typeof threadHandoffReboundWatchSchema>;
 

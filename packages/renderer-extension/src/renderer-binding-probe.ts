@@ -1215,7 +1215,12 @@ export function installRendererBindingProbe(
   });
   const buildPickerSettingsEntry = (): PickerSettingsEntry => {
     const messages = rendererSettingsMessages(settingsLifecycle.locale);
-    const { updateAvailable, updateReadyVersion, latestVersion } = settingsLifecycle.updateState;
+    const { updateAvailable, updateReadyVersion, latestVersion } =
+      settingsLifecycle.updateState ?? {
+        updateAvailable: false,
+        updateReadyVersion: null,
+        latestVersion: null,
+      };
     const updateLabel = updateAvailable
       ? updateReadyVersion
         ? messages.updateReadyTooltip.replace("{version}", updateReadyVersion)
@@ -1228,7 +1233,7 @@ export function installRendererBindingProbe(
       updateLabel,
       onOpen: () => {
         desktopSurfaces?.close();
-        settingsLifecycle.openSettings(updateAvailable ? "updates" : undefined);
+        settingsLifecycle.openSettings?.(updateAvailable ? "updates" : undefined);
       },
     };
   };
@@ -2045,6 +2050,18 @@ export function installRendererBindingProbe(
     }
   };
 
+  const invokeApplyAdapterAgent = (
+    agent: RendererAgent,
+    model: HarnessModelRef | undefined,
+    thinkingOptionId: HarnessThinkingOptionId | undefined,
+    permissionModeId: HarnessPermissionModeId | undefined,
+    composer: Element,
+    roleSlug: RoleSlug | undefined,
+  ): boolean | undefined =>
+    roleSlug === undefined
+      ? applyAdapterAgent?.(agent, model, thinkingOptionId, permissionModeId, composer)
+      : applyAdapterAgent?.(agent, model, thinkingOptionId, permissionModeId, composer, roleSlug);
+
   const applyDraftAgentCarrier = (
     composer: Element,
     agent: RendererAgent,
@@ -2088,7 +2105,14 @@ export function installRendererBindingProbe(
       return true;
     }
     const applied =
-      applyAdapterAgent?.(agent, model, thinkingOptionId, permissionModeId, composer, roleSlug) ??
+      invokeApplyAdapterAgent(
+        agent,
+        model,
+        thinkingOptionId,
+        permissionModeId,
+        composer,
+        roleSlug,
+      ) ??
       (agent === "codex" && !roleSlug);
     if (mounted) {
       clearHostAppliedDraftKeys(mounted.hostId, mounted);
@@ -2111,7 +2135,7 @@ export function installRendererBindingProbe(
     return applyComposerModelWrite(
       mounted.modelTarget,
       () =>
-        applyAdapterAgent?.(
+        invokeApplyAdapterAgent(
           agent,
           model,
           thinkingOptionId,

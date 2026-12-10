@@ -195,7 +195,7 @@ export async function prepareReleaseVersion({ version, root = repositoryRoot }) 
       const filePath = path.join(root, name);
       const source = await readFile(filePath, "utf8");
       const manifest = parseJson(source, name);
-      const versionLine = /^(  "version": )"[^"\r\n]*"/mu;
+      const versionLine = /^( {2}"version": )"[^"\r\n]*"/mu;
       const next = source.replace(versionLine, `$1"${releaseVersion}"`);
       if (
         typeof manifest.version !== "string" ||

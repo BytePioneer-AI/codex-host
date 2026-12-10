@@ -116,6 +116,10 @@ it("registers the primary Remote Control Host as the catalog for its attached se
     expect(host.mappingStore).toBe(state.store);
     expect(host.officialRuntimeScope).toBe(state.scope);
   }
+  const [primary, connection] = state.hosts.map((host) => host.remoteControlGroupRooms);
+  expect(primary?.primary).toBe(true);
+  expect(connection?.primary).toBe(false);
+  expect(connection?.locks).toBe(primary?.locks);
   expect(state.lists[0]).toHaveBeenCalledExactlyOnceWith({ limit: 2, sort: "created-desc" });
   expect(state.lists[1]).not.toHaveBeenCalled();
   expect(state.result?.threads.map((entry) => entry.threadId)).toEqual(["native"]);

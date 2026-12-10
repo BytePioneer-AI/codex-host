@@ -612,6 +612,8 @@ export interface AppServerHostOptions {
   /** Read the independent Host's veto before admitting work on retained SSH Sessions. */
   sharedHarnessEnablement?: HarnessEnablementStore;
   mappingStore?: ExternalThreadStore;
+  /** Remote Control connections write to the primary Host's room files in the same process. */
+  remoteControlGroupRooms?: { locks: Map<string, Promise<unknown>>; primary: boolean };
   /** Defaults to true. A listener that shares one store across sessions owns closing it. */
   closeMappingStoreOnExit?: boolean;
   spawnOfficial?: typeof spawn;
@@ -1905,6 +1907,7 @@ export class AppServerHost {
       : undefined;
     this.#groups = new GroupRoomHost({
       store: this.#repository,
+      roomLocks: options.remoteControlGroupRooms?.locks,
       environment: this.#options.environment ?? process.env,
       allocateDefaultCwd: (prompt) =>
         allocateProjectlessWorkspace(this.#options.environment ?? process.env, prompt),
@@ -2610,6 +2613,12 @@ export class AppServerHost {
           .catch((closeError: unknown) => this.#diagnose(closeError));
       }
     }
+    const seatBackfill =
+      !this.#closeRequested &&
+      this.#options.sharedThreads?.options.delegateCreates !== true &&
+      this.#options.remoteControlGroupRooms?.primary !== false
+        ? this.#groups.backfillFormerSeatThreads().catch((error) => this.#diagnose(error))
+        : undefined;
     if (!this.#closeRequested && !this.#options.hostExtensions) void this.hostExtensions?.start();
     // Load statistics plugins before native subscription negotiation; Session plugins continue
     // independently and must not hold up the official initialization.
@@ -2723,6 +2732,7 @@ export class AppServerHost {
       this.#externalPrewarms.clear();
       this.#pendingOfficialTurnStarts.clear();
       this.#routeObservationTracker.clear();
+      await seatBackfill;
       this.#unregisterDelegationApi?.();
       this.#unregisterDelegationApi = undefined;
       this.#unsubscribeOfficialState?.();

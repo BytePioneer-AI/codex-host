@@ -316,6 +316,8 @@ export class SessionInputShell implements SessionInput {
   private persistDraft: ((draft: DraftSnapshot) => void) | undefined;
   private persistDraftTimer: ReturnType<typeof setTimeout> | undefined;
   private pendingPersistDraft: DraftSnapshot | undefined;
+  private deferredFlushSeq = 0;
+  private deferredFlushScheduled = false;
   private removeUnloadFlush: (() => void) | undefined;
   private deferredTriggerTrack = false;
   /** The mounted composer's file-picker opener (scoped pick-files event target). */
@@ -462,6 +464,8 @@ export class SessionInputShell implements SessionInput {
     const draft = this.draftSnapshot;
     this.lastPublishedDraft = draft;
     this.clearPersistTimer();
+    this.deferredFlushSeq += 1;
+    this.deferredFlushScheduled = false;
     this.pendingPersistDraft = undefined;
     this.draftWriter?.(draft);
   }
@@ -469,10 +473,33 @@ export class SessionInputShell implements SessionInput {
   /** Flush any pending debounced draft write synchronously. */
   flushDraftPersistence(): void {
     this.clearPersistTimer();
+    this.deferredFlushSeq += 1;
+    this.deferredFlushScheduled = false;
     const pending = this.pendingPersistDraft;
     if (pending === undefined) return;
     this.pendingPersistDraft = undefined;
     this.draftWriter?.(pending);
+  }
+
+  /**
+   * Coalesce rapid Enter/commit draft persistence flushes into one deferred microtask
+   * write while keeping pagehide/beforeunload synchronous safety armed.
+   */
+  private scheduleDeferredDraftFlush(): void {
+    if (this.pendingPersistDraft === undefined || this.draftWriter === undefined) return;
+    if (this.persistDraftTimer !== undefined) {
+      clearTimeout(this.persistDraftTimer);
+      this.persistDraftTimer = undefined;
+    }
+    this.armUnloadFlush();
+    if (this.deferredFlushScheduled) return;
+    this.deferredFlushScheduled = true;
+    const seq = this.deferredFlushSeq;
+    queueMicrotask(() => {
+      if (seq !== this.deferredFlushSeq) return;
+      this.deferredFlushScheduled = false;
+      this.flushDraftPersistence();
+    });
   }
 
   private scheduleDraftPersistence(draft: DraftSnapshot): void {
@@ -964,7 +991,7 @@ export class SessionInputShell implements SessionInput {
         .inputTriggers?.()
         ?.track(this.projection.detectText, 0, { tier: "frozen" }, this.rev);
     }
-    this.flushDraftPersistence();
+    this.scheduleDeferredDraftFlush();
   }
 
   /**
@@ -1328,7 +1355,7 @@ export class SessionInputShell implements SessionInput {
       return null;
     });
     this.draftEditor.clearHistory();
-    this.flushDraftPersistence();
+    this.scheduleDeferredDraftFlush();
   }
 
   private retainFlight(): () => void {

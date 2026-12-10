@@ -39,7 +39,7 @@ import {
   transcribeVoice,
   voiceStatus,
 } from "./voice-transcription.js";
-import type { ClientChannelEvents } from "./client-channel-events.js";
+import { ItemDeltaOffsetTracker, type ClientChannelEvents } from "./client-channel-events.js";
 import { ClientChannelRequestError } from "./client-channel-error.js";
 import { ClientCommandReceipts } from "./client-command-receipts.js";
 import { compactClientSnapshot } from "./client-snapshot-compaction.js";
@@ -153,6 +153,7 @@ export interface ClientChannelHostDependencies {
   locateExternalThread(threadId: string): Promise<ExternalThreadLocation>;
   loadedThread(threadId: string): ExternalThread | undefined;
   readColdExternalThread?(threadId: string): Promise<ExternalThreadColdRead>;
+  refreshExternalThread?(thread: ExternalThread): Promise<unknown>;
   /** History served to clients, including the live snapshot of a non-ephemeral active Turn. */
   clientHistoryTurns(thread: ExternalThread): JsonObject[];
   queueSnapshot(threadId: string): ExternalThreadQueueSnapshot;
@@ -185,6 +186,7 @@ export class ClientChannelHost {
   readonly #titles: NativeThreadTitles | undefined;
   readonly #clientOwnedThreads = new Set<string>();
   readonly #clientReceipts = new ClientCommandReceipts();
+  readonly #deltaTracker = new ItemDeltaOffsetTracker();
 
   constructor(host: ClientChannelHostDependencies) {
     this.#host = host;
@@ -209,6 +211,7 @@ export class ClientChannelHost {
       if (typeof id !== "string") return;
       if (value.method === "thread/deleted") {
         this.#clientOwnedThreads.delete(id);
+        this.#deltaTracker.clearThread(id);
         this.clientEvents.changed(id, value.method);
         return;
       }
@@ -227,6 +230,7 @@ export class ClientChannelHost {
             : undefined;
         if (turnId !== undefined) this.clientEvents.changed(id, value.method, turnId);
         else this.clientEvents.changed(id, value.method);
+        this.#deltaTracker.observe(id, value.method, params as JsonObject, this.clientEvents);
       }
     }
   }
@@ -623,6 +627,9 @@ export class ClientChannelHost {
       thread = this.#host.loadedThread(threadId);
     }
     if (!thread) throw new Error("Thread is not owned by this local Host");
+    if (!thread.historyHydrated && !thread.running && !thread.admittingTurnId) {
+      await this.#host.refreshExternalThread?.(thread);
+    }
     const handoff = (await this.#host.readThreadHandoff?.(threadId)) ?? undefined;
     // Keep section changes that arrive during the placement read replayable.
     const cursor = this.clientEvents.cursor;

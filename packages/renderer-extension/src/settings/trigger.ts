@@ -338,6 +338,8 @@ export function installRendererSettingsRailTrigger(options: {
     ) {
       insertionPoint.parent.insertBefore(trigger.root, insertionPoint.before);
     }
+    trigger.root.style.marginRight =
+      insertionPoint.mode === "titlebar-end" && insertionPoint.before === null ? "10px" : "";
     return true;
   };
 

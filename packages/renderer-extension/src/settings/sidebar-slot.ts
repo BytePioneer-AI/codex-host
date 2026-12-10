@@ -295,6 +295,22 @@ export function findTitlebarEndInsertionPoint(
       }
     }
 
+    if (!container) {
+      // Pages like Automations / Plugins / Spaces render an empty titlebar end slot whose
+      // visible flex track sits after the aria-hidden grid spacer.
+      const visibleSlotChild = [...endSlot.children].find(
+        (child): child is HTMLElement => child instanceof HTMLElement && !isExplicitlyHidden(child),
+      );
+      const innerTrack =
+        visibleSlotChild &&
+        visibleSlotChild.firstElementChild instanceof HTMLElement &&
+        !isExplicitlyHidden(visibleSlotChild.firstElementChild) &&
+        !visibleSlotChild.firstElementChild.matches(CODEXHOST_TRIGGER_SELECTOR)
+          ? visibleSlotChild.firstElementChild
+          : visibleSlotChild;
+      if (innerTrack) container = innerTrack;
+    }
+
     if (!container) continue;
 
     return { parent: container, before: firstNonCodexhostChild(container), mode: "titlebar-end" };

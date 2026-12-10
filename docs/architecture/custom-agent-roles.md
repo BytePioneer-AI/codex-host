@@ -20,6 +20,7 @@
   # 审查官准则
   ...
   ```
+- **模型速度**：`model` 可带速度后缀，`gpt-5.4~fast` 对应 Codex 原生 `/fast`（`serviceTier: "priority"`），`~ultrafast` 对应 Ultrafast；Harness 通过 `fastModel` 声明非分级的 Fast 变体时，直接保存该变体的模型 ID。角色编辑器在「思考强度」旁提供「速度」选择：只有所选模型在目录中声明了 Fast 或 Ultrafast 变体时才可选，否则置灰并说明原因（Harness 没有任何支持快速模式的模型、尚未选择具体模型、所选模型不支持）；切换到不支持当前速度的模型时回到「标准」；已保存的速度若不在当前目录能力内（例如手写 `~fast` 或模型下线），保留该值并标记「不可用」、显示原因，用户可手动改回「标准」，编辑器不会静默改写。Web 目录与 Desktop 目录（Codex `model/list` 的 `serviceTiers` 与插件目录的 `fastModel` / Ultrafast 引用）提供相同的 `fastModel` / `ultrafastModel` 字段。速度与思考强度相互独立，随 `model` 一起在 `thread/start`、群聊成员与委派创建时生效。
 - **原子写入与容错**：`packages/host-runtime/src/role-store.ts` 以临时文件加 `rename` 原子写入，跳过格式损坏的单个文件并在诊断日志记录原因，不阻塞其余角色读取。
 - **目录监听与热刷新**：Host 启动时通过 `RoleStore.watch` 监听 `<codexhost-data-dir>/roles/` 目录中的非隐藏 `.md` 文件变更（防抖 120ms，忽略 `.write.lock`、`.initialized.json`、`.catalog-cache.json`、`.likes.json` 与 `.tmp` 临时文件），在磁盘增删改或 Host RPC 保存/删除角色后广播 `codexhost/roles/changed`（Client Channel `roles-changed` 事件与 JSON-RPC 通知），Web Server 透传至 `EventHub`，Desktop `renderer-extension` 同步刷新角色画廊与选择器。
 - **一次性内置播种**：目录首次初始化时写入 `.initialized.json` 并按当前语言环境（`zh*` 中文，其余英文）播种 3 个可自由编辑和删除的内置角色（`lead` 总控工程师 / Lead Engineer、`reviewer` 代码审查员 / Code Reviewer、`frontend-designer` 前端设计师 / Frontend Designer）；后续删除或修改不会重新复活。

@@ -38,6 +38,7 @@ import {
   type ProductTelemetrySignalParams,
   type TelemetryHarness,
   type TelemetryRemoteAccessChannel,
+  type TelemetryStarPromptEvent,
   type TelemetrySurface,
   type TelemetryUiLanguage,
 } from "@codexhost/shared-contracts";
@@ -52,6 +53,7 @@ const MAX_STATE_FILE_BYTES = 64 * 1024;
 const MAX_STARTUP_FILE_BYTES = 256 * 1024;
 const INITIAL_FLUSH_DELAY_MS = 15_000;
 const DELTA_FLUSH_DELAY_MS = 45_000;
+const URGENT_FLUSH_DELAY_MS = 50;
 const ROLLOVER_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 3_000;
 const DISABLED_ENV_VALUES = /^(?:0|false|off|no|none)$/iu;
@@ -94,6 +96,8 @@ interface PersistedTelemetryFile {
   sentHarnesses?: string[] | undefined;
   sentRemoteAccess?: string[] | undefined;
   sentRemoteAny?: boolean | undefined;
+  /** Lifetime deduplication set for sidebar Star card funnel events (never reset daily). */
+  sentStarPromptEvents?: string[] | undefined;
 }
 
 export function isProductTelemetryMethod(method: string): boolean {
@@ -289,9 +293,12 @@ export class HostProductTelemetry {
   readonly #surfaces = new Set<TelemetrySurface>();
   readonly #harnesses = new Set<TelemetryHarness>();
   readonly #remoteAccess = new Set<TelemetryRemoteAccessChannel>();
+  readonly #starPromptEvents = new Set<TelemetryStarPromptEvent>();
 
   #loaded: Promise<PersistedTelemetryFile> | undefined;
   #flushTimer: NodeJS.Timeout | undefined;
+  #flushDueAt = Number.POSITIVE_INFINITY;
+  #flushAgainAfterInFlight = false;
   #rolloverTimer: NodeJS.Timeout | undefined;
   #inFlight: Promise<boolean> | undefined;
   #abortController = new AbortController();
@@ -343,6 +350,8 @@ export class HostProductTelemetry {
 
   close(): void {
     this.#closed = true;
+    this.#flushDueAt = Number.POSITIVE_INFINITY;
+    this.#flushAgainAfterInFlight = false;
     if (this.#flushTimer) {
       clearTimeout(this.#flushTimer);
       this.#flushTimer = undefined;
@@ -373,6 +382,22 @@ export class HostProductTelemetry {
     }
   }
 
+  recordStarPromptEvent(event: TelemetryStarPromptEvent): void {
+    if (this.#closed) return;
+    if (!this.#starPromptEvents.has(event)) {
+      this.#starPromptEvents.add(event);
+      const delayMs =
+        event === "shown"
+          ? this.#deltaDelayMs
+          : Math.min(this.#deltaDelayMs, URGENT_FLUSH_DELAY_MS);
+      if (this.#inFlight && event !== "shown") {
+        this.#flushAgainAfterInFlight = true;
+      } else {
+        this.#scheduleFlush(delayMs);
+      }
+    }
+  }
+
   recordSignal(signal: ProductTelemetrySignalParams): void {
     if (this.#closed) return;
     this.#ensureCurrentDay();
@@ -392,6 +417,12 @@ export class HostProductTelemetry {
     for (const r of signal.remoteAccess ?? []) {
       if (!this.#remoteAccess.has(r)) {
         this.#remoteAccess.add(r);
+        changed = true;
+      }
+    }
+    for (const e of signal.starPromptEvents ?? []) {
+      if (!this.#starPromptEvents.has(e)) {
+        this.#starPromptEvents.add(e);
         changed = true;
       }
     }
@@ -425,9 +456,17 @@ export class HostProductTelemetry {
   }
 
   #scheduleFlush(delayMs: number): void {
-    if (this.#closed || this.#flushTimer) return;
+    if (this.#closed) return;
+    const dueAt = Date.now() + Math.max(0, delayMs);
+    if (this.#flushTimer) {
+      if (dueAt >= this.#flushDueAt) return;
+      clearTimeout(this.#flushTimer);
+      this.#flushTimer = undefined;
+    }
+    this.#flushDueAt = dueAt;
     this.#flushTimer = setTimeout(() => {
       this.#flushTimer = undefined;
+      this.#flushDueAt = Number.POSITIVE_INFINITY;
       void this.flushNow();
     }, delayMs);
     this.#flushTimer.unref();
@@ -438,6 +477,10 @@ export class HostProductTelemetry {
     if (this.#inFlight) return this.#inFlight;
     const run = this.#doFlush().finally(() => {
       if (this.#inFlight === run) this.#inFlight = undefined;
+      if (this.#flushAgainAfterInFlight && !this.#closed) {
+        this.#flushAgainAfterInFlight = false;
+        this.#scheduleFlush(Math.min(this.#deltaDelayMs, URGENT_FLUSH_DELAY_MS));
+      }
     });
     this.#inFlight = run;
     return run;
@@ -482,6 +525,7 @@ export class HostProductTelemetry {
     const sentSurfaces = new Set(sameDay ? (state.sentSurfaces ?? []) : []);
     const sentHarnesses = new Set(sameDay ? (state.sentHarnesses ?? []) : []);
     const sentRemoteAccess = new Set(sameDay ? (state.sentRemoteAccess ?? []) : []);
+    const sentStarPromptEvents = new Set(state.sentStarPromptEvents ?? []);
 
     const isNewInstall = state.firstSeenDay === undefined;
     const isDailyActive = state.lastDailyDay !== today;
@@ -495,6 +539,9 @@ export class HostProductTelemetry {
     const deltaHarnesses = [...this.#harnesses].filter((h) => !sentHarnesses.has(h)).sort();
     const deltaRemoteAccess = [...this.#remoteAccess]
       .filter((r) => !sentRemoteAccess.has(r))
+      .sort();
+    const deltaStarPromptEvents = [...this.#starPromptEvents]
+      .filter((e) => !sentStarPromptEvents.has(e))
       .sort();
     const isRemoteAny = this.#remoteAccess.size > 0 && !(sameDay && state.sentRemoteAny);
 
@@ -521,6 +568,7 @@ export class HostProductTelemetry {
       ...(deltaSurfaces.length > 0 ? { surfaces: deltaSurfaces } : {}),
       ...(deltaHarnesses.length > 0 ? { harnesses: deltaHarnesses } : {}),
       ...(deltaRemoteAccess.length > 0 ? { remoteAccess: deltaRemoteAccess } : {}),
+      ...(deltaStarPromptEvents.length > 0 ? { starPromptEvents: deltaStarPromptEvents } : {}),
     };
 
     if (Object.keys(rawPayload).length === 0) return false;
@@ -557,6 +605,7 @@ export class HostProductTelemetry {
     for (const s of deltaSurfaces) sentSurfaces.add(s);
     for (const h of deltaHarnesses) sentHarnesses.add(h);
     for (const r of deltaRemoteAccess) sentRemoteAccess.add(r);
+    for (const e of deltaStarPromptEvents) sentStarPromptEvents.add(e);
 
     const updated: PersistedTelemetryFile = {
       version: 1,
@@ -577,6 +626,8 @@ export class HostProductTelemetry {
       sentHarnesses: [...sentHarnesses].sort(),
       sentRemoteAccess: [...sentRemoteAccess].sort(),
       sentRemoteAny: (sameDay && state.sentRemoteAny) || isRemoteAny || undefined,
+      sentStarPromptEvents:
+        sentStarPromptEvents.size > 0 ? [...sentStarPromptEvents].sort() : undefined,
     };
 
     try {
@@ -621,6 +672,7 @@ export class HostProductTelemetry {
               sentHarnesses: stringList(doc.sentHarnesses),
               sentRemoteAccess: stringList(doc.sentRemoteAccess),
               sentRemoteAny: doc.sentRemoteAny === true ? true : undefined,
+              sentStarPromptEvents: stringList(doc.sentStarPromptEvents),
             };
           }
         }

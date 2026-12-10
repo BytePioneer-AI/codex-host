@@ -17,6 +17,8 @@ vi.mock("../../src/settings/icons.js", () => ({
   isRendererSettingsIconName: () => true,
 }));
 
+import { createConsoleConnectionDiagnostics } from "../../src/console/connection-diagnostics.js";
+import type { RendererModelClient } from "../../src/renderer-model-client.js";
 import { RendererSettingsPageScope } from "../../src/settings/core.js";
 import type { CodexSshConnection } from "../../src/codex-ssh-adapter.js";
 import type { RemoteConnectionsControl } from "../../src/remote-connections-control.js";
@@ -51,9 +53,21 @@ class FakeElement {
   readonly children: unknown[] = [];
   readonly dataset: Record<string, string> = {};
   readonly attributes = new Map<string, string>();
-  readonly style: Record<string, string> = {};
+  readonly style: Record<string, unknown> = {
+    setProperty: (name: string, value: string) => {
+      this.style[name] = value;
+    },
+  };
   readonly #listeners = new Map<string, (event?: unknown) => void>();
   className = "";
+  readonly classList = {
+    add: (...tokens: string[]) => {
+      this.className = [
+        ...new Set([...this.className.split(/\s+/).filter(Boolean), ...tokens]),
+      ].join(" ");
+    },
+    contains: (token: string) => this.className.split(/\s+/u).includes(token),
+  };
   hidden = false;
   href = "";
   rel = "";
@@ -64,6 +78,7 @@ class FakeElement {
   value = "";
   tabIndex = 0;
   disabled = false;
+  checked = false;
   focused = false;
   open = false;
   parent: FakeElement | undefined;
@@ -174,6 +189,10 @@ class FakeElement {
 
   setAttribute(name: string, value: string): void {
     this.attributes.set(name, value);
+  }
+
+  removeAttribute(name: string): void {
+    this.attributes.delete(name);
   }
 }
 
@@ -3835,6 +3854,7 @@ describe("Renderer Updates page", () => {
     expect(pageEl.children.indexOf(controls)).toBeLessThan(pageEl.children.indexOf(starBanner));
     expect(pageEl.children.indexOf(starBanner)).toBeLessThan(pageEl.children.indexOf(notesSection));
     expect(visibleText(starBanner)).toContain("如果 CodexHost 帮到了你，请在 GitHub 点个 Star");
+    expect(elementWithClass(starBanner, "settings-github-star-svg").tagName).toBe("svg");
     const starLink = descendants(starBanner).find(({ tagName }) => tagName === "a");
     expect(starLink).toMatchObject({
       href: "https://github.com/BytePioneer-AI/codex-host",
@@ -3852,4 +3872,144 @@ describe("Renderer Updates page", () => {
     cleanup?.();
     scope.dispose();
   });
+});
+
+it("recovers the Inspector switch and groups disabled Agents below the active list", async () => {
+  const claude = pluginDescriptor("claude-code");
+  const pi = pluginDescriptor("pi");
+  let enabled = true;
+  let inventoryAvailable = false;
+  let directoryAvailable = true;
+  let loadingAdapter = false;
+  let writeFails = true;
+  let notify: ((id?: string, directoryChanged?: boolean) => void) | undefined;
+  const diagnostics = createConsoleConnectionDiagnostics(
+    {
+      listHarnessPlugins: async () => {
+        if (!directoryAvailable) throw new Error("Directory unavailable after enabling");
+        return { plugins: enabled && !loadingAdapter ? [claude, pi] : [pi] };
+      },
+      getHarnessEnablement: async () => {
+        if (!inventoryAvailable) throw new Error("Temporary RPC failure");
+        return {
+          writable: true,
+          harnesses: [
+            { plugin: claude, enabled, ...(!enabled ? { restartToRelease: true } : {}) },
+            { plugin: pi, enabled: true },
+          ],
+        };
+      },
+      setHarnessEnablement: async (input: { enabled: boolean }) => {
+        if (writeFails) throw new Error("Write failed");
+        enabled = input.enabled;
+        return { enabled };
+      },
+      inspectCodexStatus: async () => ({ status: "ready", version: "1.0.0" }),
+      inspectHarness: async () => ({
+        status: "notInstalled",
+        error: { code: "notInstalled", message: "Missing CLI", retryable: false },
+      }),
+    } as RendererModelClient,
+    (listener) => {
+      notify = listener;
+      return () => {};
+    },
+  );
+  const groups = createAgentGroupPreferenceStore(null);
+  groups.setSyncStatus("ready");
+  const page = createConnectionsSettingsPage(
+    rendererSettingsMessages("en"),
+    () => diagnostics,
+    groups,
+  );
+  const content = new FakeDocument().createElement("main");
+  const scope = new RendererSettingsPageScope();
+  const cleanup = page.mount({
+    content: content as unknown as HTMLElement,
+    signal: scope.signal,
+    runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
+  });
+  const row = (agent: string) =>
+    descendants(content).find(({ dataset }) => dataset.connectionItem === agent);
+  const switches = (parent: FakeElement) =>
+    descendants(parent).filter((element) => element.getAttribute("role") === "switch");
+  const inspector = () => elementWithClass(content, "settings-connection-inspector");
+  try {
+    await vi.waitFor(() => expect(row("claude-code")).toBeDefined());
+    row("claude-code")?.dispatch("click", { target: null });
+    expect(switches(inspector())).toEqual([]);
+
+    inventoryAvailable = true;
+    notify?.("pi", true);
+    await vi.waitFor(() => expect(switches(inspector())).toHaveLength(1));
+    const control = switches(inspector())[0]!;
+    expect(switches(elementWithClass(inspector(), "settings-connection-inspector__body"))).toEqual([
+      control,
+    ]);
+    expect(switches(content)).toEqual([control]);
+
+    control.checked = false;
+    control.dispatch("change");
+    await vi.waitFor(() =>
+      expect(visibleText(inspector())).toContain("Could not save Harness enablement."),
+    );
+    expect(switches(inspector())[0]?.checked).toBe(true);
+    expect(visibleText(elementWithClass(content, "settings-connection-rows"))).not.toContain(
+      "Could not save",
+    );
+
+    writeFails = false;
+    inventoryAvailable = false;
+    control.checked = false;
+    control.dispatch("change");
+    await vi.waitFor(() => expect(row("claude-code")?.dataset.connectionDisabled).toBe("true"));
+    const rows = elementWithClass(content, "settings-connection-rows");
+    expect(rows.children.at(-1)).toBe(row("claude-code"));
+    row("codex")?.dispatch("click", { target: null });
+    expect(row("claude-code")?.dataset.connectionSelected).toBe("false");
+    expect(row("claude-code")?.tabIndex).toBe(0);
+    expect(row("claude-code")?.getAttribute("draggable")).not.toBe("true");
+    row("claude-code")?.dispatch("keydown", {
+      key: "Enter",
+      target: row("claude-code"),
+      preventDefault() {},
+    });
+    expect(switches(inspector())[0]?.checked).toBe(false);
+    inventoryAvailable = true;
+    notify?.("claude-code", true);
+    await vi.waitFor(() =>
+      expect(visibleText(inspector())).toContain("Restart the Host to release the loaded Harness."),
+    );
+    expect(visibleText(inspector())).toContain("Restart the Host to release the loaded Harness.");
+    expect(switches(inspector())[0]?.checked).toBe(false);
+
+    const disabledControl = switches(inspector())[0]!;
+    directoryAvailable = false;
+    disabledControl.checked = true;
+    disabledControl.dispatch("change");
+    await vi.waitFor(() =>
+      expect(diagnostics.snapshot().hosts[0]?.directoryError).toBe(
+        "Directory unavailable after enabling",
+      ),
+    );
+    expect(row("claude-code")?.dataset.connectionDisabled).toBe("true");
+    expect(switches(inspector())).toHaveLength(1);
+    directoryAvailable = true;
+    loadingAdapter = true;
+    notify?.("claude-code", true);
+    await vi.waitFor(() => expect(diagnostics.snapshot().hosts[0]?.directoryError).toBeUndefined());
+    expect(diagnostics.snapshot().hosts[0]?.agents.map(({ agent }) => agent)).toEqual(["pi"]);
+    expect(row("claude-code")).toBeDefined();
+    expect(switches(inspector())[0]?.checked).toBe(true);
+    loadingAdapter = false;
+    notify?.("claude-code", true);
+    await vi.waitFor(() =>
+      expect(diagnostics.snapshot().hosts[0]?.agents[0]?.availability).toBe("notInstalled"),
+    );
+    expect(row("claude-code")?.dataset.connectionDisabled).toBe("false");
+    expect(switches(inspector())[0]?.checked).toBe(true);
+  } finally {
+    cleanup?.();
+    scope.dispose();
+  }
 });

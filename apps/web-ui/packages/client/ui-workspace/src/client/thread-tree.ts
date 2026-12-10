@@ -132,8 +132,7 @@ export interface ThreadChildrenMoreInfo {
   readonly retry: boolean;
 }
 
-/** Number of server-reported unarchived descendants not yet loaded in the browser's session list. */
-export function unloadedThreadDescendantCount(node: {
+interface ThreadDescendantCounts {
   readonly serverDescendantCount?: number | undefined;
   readonly tree?:
     | {
@@ -141,7 +140,14 @@ export function unloadedThreadDescendantCount(node: {
         readonly unarchivedDescendantCount?: number | undefined;
       }
     | undefined;
-}): number {
+}
+
+/** Number of unarchived descendants still expected by this browser's session list. */
+export function unloadedThreadDescendantCount(
+  node: ThreadDescendantCounts,
+  loadState: ThreadChildrenLoadState = "idle",
+): number {
+  if (loadState === "done") return 0;
   const loadedUnarchived = node.tree?.unarchivedDescendantCount ?? node.tree?.descendantCount ?? 0;
   const server =
     typeof node.serverDescendantCount === "number" &&
@@ -152,35 +158,21 @@ export function unloadedThreadDescendantCount(node: {
   return Math.max(0, server - loadedUnarchived);
 }
 
-/** Authoritative descendant count: loaded descendants plus any remaining unloaded unarchived descendants. */
-export function effectiveThreadDescendantCount(node: {
-  readonly serverDescendantCount?: number | undefined;
-  readonly tree?:
-    | {
-        readonly descendantCount: number;
-        readonly unarchivedDescendantCount?: number | undefined;
-      }
-    | undefined;
-}): number {
-  const loaded = node.tree?.descendantCount ?? 0;
-  return loaded + unloadedThreadDescendantCount(node);
+/** Use the live display tree after the last page. Until then, include the server's estimate. */
+export function effectiveThreadDescendantCount(
+  node: ThreadDescendantCounts,
+  loadState: ThreadChildrenLoadState = "idle",
+): number {
+  return (node.tree?.descendantCount ?? 0) + unloadedThreadDescendantCount(node, loadState);
 }
 
 /** Derive overflow-button visibility, remaining count, and local-vs-server pagination state. */
 export function threadChildrenMoreInfo(
-  node: {
-    readonly serverDescendantCount?: number | undefined;
-    readonly tree?:
-      | {
-          readonly descendantCount: number;
-          readonly unarchivedDescendantCount?: number | undefined;
-        }
-      | undefined;
-  },
+  node: ThreadDescendantCounts,
   localHiddenCount: number,
   loadState: ThreadChildrenLoadState = "idle",
 ): ThreadChildrenMoreInfo {
-  const unloadedCount = loadState === "done" ? 0 : unloadedThreadDescendantCount(node);
+  const unloadedCount = unloadedThreadDescendantCount(node, loadState);
   const loading = localHiddenCount === 0 && loadState === "loading";
   const retry = localHiddenCount === 0 && loadState === "retry" && unloadedCount > 0;
   const needsServerFetch = localHiddenCount === 0 && unloadedCount > 0;

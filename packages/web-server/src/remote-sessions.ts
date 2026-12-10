@@ -554,9 +554,7 @@ export class RemoteSessions {
     this.clearPeerInteractions(hostId);
     const host = this.hosts.get(hostId);
     if (host) host.online = false;
-    for (const entry of this.entries.values()) {
-      if (entry.identity.hostId === hostId) this.offline(entry);
-    }
+    this.offlineEntries((entry) => entry.identity.hostId === hostId);
     this.publishDraftSummaries(hostId);
     this.syncGroups();
   }
@@ -569,19 +567,34 @@ export class RemoteSessions {
     this.peerTreeRetryAttempts.delete(hostId);
     const hostEpoch = this.hosts.get(hostId)?.epoch;
     let epochChanged = hostEpoch !== undefined && hostEpoch !== epoch;
+    const resetEntries: Array<[string, Entry]> = [];
     for (const [id, entry] of this.entries) {
-      if (entry.identity.hostId !== hostId) continue;
-      if (entry.epoch && entry.epoch !== epoch) {
-        epochChanged = true;
-        const beforeSummary = JSON.stringify(this.summary(id, entry));
+      if (entry.identity.hostId === hostId && entry.epoch && entry.epoch !== epoch) {
+        resetEntries.push([id, entry]);
+      }
+    }
+    if (resetEntries.length > 0) {
+      epochChanged = true;
+      const hasPeerOwnership = resetEntries.some(([, entry]) => entry.peerOwnershipAvailable);
+      const beforeCounts = hasPeerOwnership ? this.computeDescendantCounts() : undefined;
+      const beforeSummaries = new Map<string, string>(
+        resetEntries.map(([id, entry]) => [
+          id,
+          JSON.stringify(this.summary(id, entry, beforeCounts)),
+        ]),
+      );
+      for (const [id, entry] of resetEntries) {
         this.clearPending(id);
         this.retireView(entry);
         delete entry.controls;
         delete entry.peerInspected;
         delete entry.peerTreeParent;
         entry.epoch = epoch;
-        const afterSummary = this.summary(id, entry);
-        if (JSON.stringify(afterSummary) !== beforeSummary) {
+      }
+      const afterCounts = hasPeerOwnership ? this.computeDescendantCounts() : undefined;
+      for (const [id, entry] of resetEntries) {
+        const afterSummary = this.summary(id, entry, afterCounts);
+        if (JSON.stringify(afterSummary) !== beforeSummaries.get(id)) {
           this.syncPeerCatalogProjections(id, entry, afterSummary);
           this.events.emit("api-session/added", afterSummary);
         }
@@ -1097,7 +1110,7 @@ export class RemoteSessions {
         );
       this.discoveryUnavailable = true;
       for (const hostId of this.peerInteractions.keys()) this.clearPeerInteractions(hostId);
-      for (const entry of this.entries.values()) this.offline(entry);
+      this.offlineEntries(() => true);
       for (const host of this.hosts.values()) host.online = false;
       this.syncedPeerSources.clear();
       this.publishDraftSummaries();
@@ -1124,9 +1137,13 @@ export class RemoteSessions {
       }
     }
     if (metadataChangedHostIds.size > 0) {
+      let descendantCounts: ReadonlyMap<string, number> | undefined;
       for (const [id, entry] of this.entries) {
         if (!metadataChangedHostIds.has(entry.identity.hostId)) continue;
-        const nextSummary = this.summary(id, entry);
+        if (descendantCounts === undefined && entry.peerOwnershipAvailable) {
+          descendantCounts = this.computeDescendantCounts();
+        }
+        const nextSummary = this.summary(id, entry, descendantCounts);
         entry.view?.log.setProjection("remoteHost", nextSummary.projections.values.remoteHost);
         this.events.emit("api-session/added", nextSummary);
       }
@@ -1202,8 +1219,7 @@ export class RemoteSessions {
     for (const hostId of this.peerInteractions.keys()) {
       if (!present.has(hostId)) this.clearPeerInteractions(hostId);
     }
-    for (const entry of this.entries.values())
-      if (!present.has(entry.identity.hostId)) this.offline(entry);
+    this.offlineEntries((entry) => !present.has(entry.identity.hostId));
     // Publish updated host states and manifest project folders immediately instead of
     // leaving the UI on a stale `connecting` placeholder while multi-page catalog reads run.
     this.syncGroups();
@@ -1311,8 +1327,7 @@ export class RemoteSessions {
             this.syncArchives();
           } catch {
             host.online = false;
-            for (const entry of this.entries.values())
-              if (entry.identity.hostId === host.hostId) this.offline(entry);
+            this.offlineEntries((entry) => entry.identity.hostId === host.hostId);
           }
           this.syncGroups();
         }),
@@ -1494,12 +1509,16 @@ export class RemoteSessions {
         const names = new Map<string, string>(
           currentPlugins.map((plugin) => [plugin.id, plugin.name]),
         );
+        let descendantCounts: ReadonlyMap<string, number> | undefined;
         for (const [id, entry] of this.entries) {
           if (entry.identity.hostId !== host.hostId || !entry.peerHarnessIdentity) continue;
           const resolvedName = names.get(entry.peerHarnessIdentity.id);
           if (!resolvedName || resolvedName === entry.peerHarnessIdentity.name) continue;
           entry.peerHarnessIdentity = { id: entry.peerHarnessIdentity.id, name: resolvedName };
-          const nextSummary = this.summary(id, entry);
+          if (descendantCounts === undefined && entry.peerOwnershipAvailable) {
+            descendantCounts = this.computeDescendantCounts();
+          }
+          const nextSummary = this.summary(id, entry, descendantCounts);
           entry.view?.log.setProjection("harnessIdentity", entry.peerHarnessIdentity);
           this.events.emit("api-session/added", nextSummary);
         }
@@ -1653,14 +1672,13 @@ export class RemoteSessions {
         }
       }
       this.peerArchivedIds.set(host.hostId, nextArchivedIds);
+      const restoredToEmit: Array<[string, Entry]> = [];
       for (const [id, entry] of this.entries) {
         if (entry.identity.hostId === host.hostId && !found.has(id) && !entry.archived) {
           if (listed.unarchivedIds?.has(entry.identity.threadId)) {
             if (restoredMissingEntries.has(id) || !entry.online) {
               entry.online = true;
-              const nextSummary = this.summary(id, entry);
-              this.syncPeerCatalogProjections(id, entry, nextSummary);
-              this.events.emit("api-session/added", nextSummary);
+              restoredToEmit.push([id, entry]);
             }
             continue;
           }
@@ -1671,9 +1689,7 @@ export class RemoteSessions {
           ) {
             if (!entry.online && entry.createdEpoch === host.epoch) {
               entry.online = true;
-              const nextSummary = this.summary(id, entry);
-              this.syncPeerCatalogProjections(id, entry, nextSummary);
-              this.events.emit("api-session/added", nextSummary);
+              restoredToEmit.push([id, entry]);
             }
             continue;
           }
@@ -1682,6 +1698,16 @@ export class RemoteSessions {
           source.discard(entry.identity.threadId);
           entry.view?.log.reconnectFollowers();
           this.events.emit("api-session/removed", id);
+        }
+      }
+      if (restoredToEmit.length > 0) {
+        const restoredCounts = restoredToEmit.some(([, entry]) => entry.peerOwnershipAvailable)
+          ? this.computeDescendantCounts()
+          : undefined;
+        for (const [id, entry] of restoredToEmit) {
+          const nextSummary = this.summary(id, entry, restoredCounts);
+          this.syncPeerCatalogProjections(id, entry, nextSummary);
+          this.events.emit("api-session/added", nextSummary);
         }
       }
       const beforeSummaries = new Map<string, string | undefined>();
@@ -1788,9 +1814,7 @@ export class RemoteSessions {
       }
       this.clearPeerInteractions(host.hostId);
       host.online = false;
-      for (const entry of this.entries.values()) {
-        if (entry.identity.hostId === host.hostId) this.offline(entry);
-      }
+      this.offlineEntries((entry) => entry.identity.hostId === host.hostId);
       this.publishDraftSummaries(host.hostId);
       return "failed";
     } finally {
@@ -2714,7 +2738,21 @@ export class RemoteSessions {
       },
     };
   }
-  private offline(entry: Entry): void {
+  private offlineEntries(predicate: (entry: Entry) => boolean): void {
+    let descendantCounts: ReadonlyMap<string, number> | undefined;
+    for (const entry of this.entries.values()) {
+      if (!predicate(entry)) continue;
+      if (
+        descendantCounts === undefined &&
+        entry.peerOwnershipAvailable &&
+        ((entry.online && !this.closed) || entry.view !== undefined)
+      ) {
+        descendantCounts = this.computeDescendantCounts();
+      }
+      this.offline(entry, descendantCounts);
+    }
+  }
+  private offline(entry: Entry, descendantCounts?: ReadonlyMap<string, number>): void {
     const changed = entry.online;
     entry.online = false;
     if (entry.identity.hostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX)) {
@@ -2729,10 +2767,13 @@ export class RemoteSessions {
     this.clearPending(id);
     entry.view?.log.setProjection("nativeInteractionError", null);
     entry.view?.log.setProjection("nativePermissions", null);
-    const summary = this.summary(id, entry);
-    if (changed && !this.closed) this.events.emit("api-session/added", summary);
-    entry.view?.log.setProjection("remoteHost", summary.projections.values.remoteHost);
-    entry.view?.log.setProjection("attachmentInput", summary.projections.values.attachmentInput);
+    const shouldEmit = changed && !this.closed;
+    if (shouldEmit || entry.view) {
+      const summary = this.summary(id, entry, descendantCounts);
+      if (shouldEmit) this.events.emit("api-session/added", summary);
+      entry.view?.log.setProjection("remoteHost", summary.projections.values.remoteHost);
+      entry.view?.log.setProjection("attachmentInput", summary.projections.values.attachmentInput);
+    }
     entry.view?.log.setProjection("nativeConnection", {
       state: "reconnecting",
       message: entry.identity.hostId.startsWith("remote-peer:")

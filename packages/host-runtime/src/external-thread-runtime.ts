@@ -1280,17 +1280,12 @@ export class ExternalThreadRuntime {
         } finally {
           if (session) {
             leaseOwnedByRelease = true;
-            try {
-              await this.#lifecycle.release(threadId, session, Promise.resolve(), () =>
-                lease.release(),
-              );
-            } catch (releaseError) {
-              if (settledForCaller || this.#ephemeralRestoreGate.closed) {
-                this.#diagnose(releaseError);
-              } else {
-                throw releaseError;
-              }
-            }
+            await this.#lifecycle
+              .release(threadId, session, Promise.resolve(), () => lease.release())
+              .catch((error: unknown) => {
+                if (!settledForCaller && !this.#ephemeralRestoreGate.closed) throw error;
+                this.#diagnose(error);
+              });
           } else {
             lease.release();
           }

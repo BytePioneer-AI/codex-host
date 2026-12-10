@@ -332,7 +332,7 @@ describe("DeepSeek executable helpers", () => {
     ).toEqual({
       command: "custom-cmd.exe",
       windowsVerbatimArguments: true,
-      arguments: ["/d", "/v:off", "/s", "/c", '""dsh.cmd" "web" "a b" "100%%" "a""b""'],
+      arguments: ["/d", "/v:off", "/s", "/c", '""dsh.cmd" "web" "a b" "100"^%"" "a""b""'],
     });
     expect(deepSeekProcessInvocation("dsh.bat", [], {}, "win32").command).toBe("cmd.exe");
     expect(deepSeekProcessInvocation("dsh.exe", args, {}, "win32")).toEqual({

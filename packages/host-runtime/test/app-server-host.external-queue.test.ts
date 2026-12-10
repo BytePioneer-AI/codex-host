@@ -6,6 +6,7 @@ import type {
   TurnStartCommand,
 } from "@codexhost/harness-adapter";
 import { FakeHarnessAdapter, FakeHarnessSession } from "@codexhost/harness-adapter/testing";
+import { HarnessEnablementStore } from "@codexhost/harness-plugin-files";
 import type { JsonObject } from "@codexhost/protocol-core";
 import { harnessIdSchema } from "@codexhost/shared-contracts";
 
@@ -41,6 +42,114 @@ async function restartWithUnloadedPiThread() {
 }
 
 describe("External Thread follow-up queue", () => {
+  it.each(["alone", "later", "write"])("restores queue head (%s)", async (phase) => {
+    const sharedHarnessEnablement = new HarnessEnablementStore();
+    const enabled = { version: 1 as const, disabledIds: [] };
+    const read = vi.spyOn(sharedHarnessEnablement, "read").mockResolvedValue(enabled);
+    const fixture = createFixture({ sharedHarnessEnablement });
+    const checking = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<typeof enabled>();
+    const startedTerminalWrite = Promise.withResolvers<void>();
+    const finishTerminalWrite = Promise.withResolvers<void>();
+    const withLater = phase === "later";
+    const holdTerminal = phase === "write";
+    try {
+      const threadId = await startPiThread(fixture);
+      const turnId = await startPiTurn(fixture, threadId);
+      const session = fixture.adapter.sessions[0];
+      if (!session) throw new Error("Fake Session was not opened");
+      const queued = await fixture.host.handleClientRequest("thread/queue/add", {
+        threadId,
+        input: text("Queue head"),
+        clientUserMessageId: "head",
+      });
+      expect(queued).toMatchObject({
+        result: { queuedSubmission: { clientUserMessageId: "head" } },
+      });
+      if (withLater) {
+        const later = await fixture.host.handleClientRequest("thread/queue/add", {
+          threadId,
+          input: text("Later follow-up"),
+          clientUserMessageId: "later",
+        });
+        expect(later).toMatchObject({
+          result: { queuedSubmission: { clientUserMessageId: "later" } },
+        });
+      }
+
+      read.mockImplementationOnce(() => {
+        checking.resolve();
+        return release.promise;
+      });
+      writeRequest(fixture.desktopInput, {
+        id: 12,
+        method: "turn/steer",
+        params: {
+          threadId,
+          expectedTurnId: turnId,
+          input: text("Queue head"),
+          clientUserMessageId: "head",
+        },
+      });
+      await checking.promise;
+      if (holdTerminal) {
+        const touch = fixture.mappingStore.touch.bind(fixture.mappingStore);
+        vi.spyOn(fixture.mappingStore, "touch").mockImplementationOnce(async (id) => {
+          startedTerminalWrite.resolve();
+          await finishTerminalWrite.promise;
+          return touch(id);
+        });
+      }
+      session.succeedTurn();
+      if (holdTerminal) {
+        await startedTerminalWrite.promise;
+        release.resolve(enabled);
+      }
+      await expect(
+        fixture.collector.waitFor((message) => requestId(message, 12)),
+      ).resolves.toMatchObject({
+        error: { code: -32074, message: "External steering target is no longer active" },
+      });
+      if (holdTerminal) {
+        expect((await fixture.host.clientSnapshot(threadId)).queue).toMatchObject({
+          pausedReason: null,
+          items: [{ clientUserMessageId: "head" }],
+        });
+        expect(
+          fixture.collector.messages.some((message) =>
+            turnEvent(message, "turn/completed", turnId),
+          ),
+        ).toBe(false);
+        finishTerminalWrite.resolve();
+      }
+      const queuedStart = await fixture.collector.waitFor(
+        (message) =>
+          method(message, "item/started") &&
+          (messageParams(message).item as JsonObject).type === "userMessage",
+      );
+      expect(queuedStart).toMatchObject({
+        params: { item: { clientId: "head", content: text("Queue head") } },
+      });
+      const terminal = await fixture.collector.waitFor((message) =>
+        turnEvent(message, "turn/completed", turnId),
+      );
+      expect(fixture.collector.messages.indexOf(queuedStart)).toBeGreaterThan(
+        fixture.collector.messages.indexOf(terminal),
+      );
+      await vi.waitFor(async () => {
+        const queue = (await fixture.host.clientSnapshot(threadId)).queue;
+        expect(queue?.pausedReason).toBeNull();
+        expect(queue?.items.map(({ clientUserMessageId }) => clientUserMessageId)).toEqual(
+          withLater ? ["later"] : [],
+        );
+      });
+    } finally {
+      release.resolve(enabled);
+      finishTerminalWrite.resolve();
+      await stopFixture(fixture);
+    }
+  });
+
   it("automatically starts Web input admitted to an empty idle queue", async () => {
     const fixture = createFixture();
     try {

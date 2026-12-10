@@ -13,6 +13,11 @@ import {
   EXTENSION_STAR_BACKFILL_GET_METHOD,
   EXTENSION_STAR_BACKFILL_SET_METHOD,
   GITHUB_STAR_ADD_METHOD,
+  GITHUB_STAR_PROMPT_ACTION_METHOD,
+  GITHUB_STAR_PROMPT_GET_METHOD,
+  HARNESS_ENABLEMENT_GET_METHOD,
+  HARNESS_ENABLEMENT_SET_METHOD,
+  harnessEnablementGetResultSchema,
   GITHUB_STAR_STATUS_METHOD,
   THREAD_SECTION_CAPABILITY,
   isHostExtensionManagementMethod,
@@ -193,6 +198,14 @@ export async function serveChClientGateway(
         return;
       }
       if (
+        (input.method === GITHUB_STAR_PROMPT_GET_METHOD ||
+          input.method === GITHUB_STAR_PROMPT_ACTION_METHOD) &&
+        !localOwner
+      ) {
+        await reply(200, { result: { ghAvailable: false, starred: false, showCard: false } });
+        return;
+      }
+      if (
         (input.method === EXTENSION_AUTO_STAR_GET_METHOD ||
           input.method === EXTENSION_AUTO_STAR_SET_METHOD) &&
         !localOwner
@@ -226,6 +239,17 @@ export async function serveChClientGateway(
         });
         return;
       }
+      if (input.method === HARNESS_ENABLEMENT_SET_METHOD && (!authenticated || safeMode)) {
+        await reply(403, {
+          error: {
+            code: -32000,
+            message: safeMode
+              ? "Harness enablement is read-only in safe mode."
+              : "Authentication must be enabled to change Harness enablement.",
+          },
+        });
+        return;
+      }
       if ((!authenticated || safeMode) && isHostExtensionManagementMethod(input.method)) {
         await reply(403, {
           error: {
@@ -237,9 +261,15 @@ export async function serveChClientGateway(
         });
         return;
       }
-      await reply(200, {
-        result: await channel.request(input.method, input.params as Record<string, unknown>),
-      });
+      const result = await channel.request(input.method, input.params as Record<string, unknown>);
+      if (input.method === HARNESS_ENABLEMENT_GET_METHOD) {
+        const inventory = harnessEnablementGetResultSchema.parse(result);
+        await reply(200, {
+          result: { ...inventory, writable: inventory.writable && authenticated && !safeMode },
+        });
+        return;
+      }
+      await reply(200, { result });
     } else await reply(404, { error: { code: -32601, message: "Not found" } });
   } catch (error) {
     if (response.headersSent) {

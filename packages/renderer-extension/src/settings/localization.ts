@@ -354,6 +354,11 @@ export interface RendererSettingsMessages {
   readonly connectionStatusInstalling: string;
   readonly connectionStatusUpdating: string;
   readonly connectionStatusUnsupported: string;
+  readonly connectionStatusDisabled: string;
+  readonly connectionEnablementLabel: string;
+  readonly connectionEnablementRestart: string;
+  readonly connectionEnablementError: string;
+  readonly connectionEnablementReadOnly: string;
   readonly connectionComponent: string;
   readonly connectionStatus: string;
   readonly connectionHostsScrollLeft: string;
@@ -492,6 +497,12 @@ export interface RendererSettingsMessages {
   readonly githubStar: string;
   readonly githubStarred: string;
   readonly githubStarring: string;
+  readonly githubStarWithGhTooltip: string;
+  readonly githubStarInBrowserTooltip: string;
+  readonly githubStarCardLabel: string;
+  readonly githubStarCardBody: string;
+  readonly githubStarCardThanks: string;
+  readonly githubStarCardClose: string;
   readonly macosSigningTitle: string;
   readonly macosSigningDescription: string;
   readonly macosSigningStatusEnabled: string;
@@ -667,6 +678,11 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   connectionStatusInstalling: "Installing",
   connectionStatusUpdating: "Updating",
   connectionStatusUnsupported: "Unsupported",
+  connectionStatusDisabled: "Disabled",
+  connectionEnablementLabel: "Enable {name}",
+  connectionEnablementRestart: "Restart the Host to release the loaded Harness.",
+  connectionEnablementError: "Could not save Harness enablement.",
+  connectionEnablementReadOnly: "Harness enablement is read-only on this Host.",
   connectionComponent: "Component",
   connectionStatus: "Status",
   connectionHostsScrollLeft: "Show previous Hosts",
@@ -831,6 +847,13 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   githubStar: "Star",
   githubStarred: "Starred",
   githubStarring: "Starring…",
+  githubStarWithGhTooltip:
+    "Stars BytePioneer-AI/codex-host via your local GitHub CLI, without opening a browser",
+  githubStarInBrowserTooltip: "Opens BytePioneer-AI/codex-host on GitHub in your browser",
+  githubStarCardLabel: "Support CodexHost on GitHub",
+  githubStarCardBody: "Enjoying CodexHost? A GitHub star helps more developers find it.",
+  githubStarCardThanks: "Thanks for starring CodexHost!",
+  githubStarCardClose: "Dismiss",
   macosSigningTitle: "Keep macOS permissions after updates",
   macosSigningDescription:
     "Avoid re-granting notification or microphone permissions on updates (verified once on this Mac).",
@@ -1017,6 +1040,11 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   connectionStatusInstalling: "安装中",
   connectionStatusUpdating: "更新中",
   connectionStatusUnsupported: "不支持",
+  connectionStatusDisabled: "已禁用",
+  connectionEnablementLabel: "启用 {name}",
+  connectionEnablementRestart: "重启主机后释放已加载的 Harness。",
+  connectionEnablementError: "无法保存 Harness 启用设置。",
+  connectionEnablementReadOnly: "此主机的 Harness 启用设置为只读。",
   connectionComponent: "组件",
   connectionStatus: "状态",
   connectionHostsScrollLeft: "查看前面的 Host",
@@ -1167,6 +1195,12 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   githubStar: "Star",
   githubStarred: "已 Star",
   githubStarring: "正在 Star…",
+  githubStarWithGhTooltip: "通过本机 GitHub CLI 直接点 Star，不打开浏览器",
+  githubStarInBrowserTooltip: "在浏览器中打开 GitHub 上的 BytePioneer-AI/codex-host",
+  githubStarCardLabel: "在 GitHub 支持 CodexHost",
+  githubStarCardBody: "CodexHost 用着顺手吗？点个 Star 支持一下开源吧。",
+  githubStarCardThanks: "感谢你的 Star 支持！",
+  githubStarCardClose: "关闭",
   macosSigningTitle: "更新后保留系统权限",
   macosSigningDescription: "避免每次更新后重新授予通知、麦克风等权限（仅需本机验证一次）。",
   macosSigningStatusEnabled: "已开启",

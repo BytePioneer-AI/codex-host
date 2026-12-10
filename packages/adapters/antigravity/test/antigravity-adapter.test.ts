@@ -3832,7 +3832,51 @@ describe("Antigravity foreground native commits", () => {
     },
   );
 
-  it("keeps explicit local slash commands ephemeral when they do not write a native user Turn", async () => {
+  it.each([
+    ["help", "catalog"],
+    ["compact", "catalog"],
+    ["help", "turn.start"],
+    ["compact", "turn.start"],
+  ] as const)(
+    "keeps /%s from %s ephemeral when it does not write a native user Turn",
+    async (commandName, entry) => {
+      const { session, outputs, transport, db } = await setup();
+      try {
+        userStep(db, 0, "hello", "prompt");
+        stampStep(db, 0, Date.now());
+        transport.result.resolve({ stopReason: "end_turn" });
+        await completed(outputs, "t1");
+
+        transport.result = deferred();
+        const executed =
+          entry === "catalog"
+            ? await session.commands.execute({
+                turnId: turnId("t-local"),
+                commandId: `antigravity.${commandName}`,
+              })
+            : await session.execute({
+                type: "turn.start",
+                turnId: turnId("t-local"),
+                input: [{ type: "text", text: `/${commandName}` }],
+              });
+        expect(executed).toEqual({ ok: true, value: { turnId: "t-local" } });
+        await vi.waitFor(() => expect(transport.prompt).toHaveBeenCalledTimes(2));
+        required(transport.handler).onEvent({ type: "agent.text", text: "Local command output" });
+        transport.result.resolve({ stopReason: "end_turn" });
+        await completed(outputs, "t-local");
+        expect(terminal(outputs, "t-local")).toEqual({
+          type: "turn.completed",
+          turnId: "t-local",
+          ephemeral: true,
+          outcome: { status: "succeeded" },
+        });
+      } finally {
+        db.close();
+      }
+    },
+  );
+
+  it("preserves identityPending for conversational catalog commands when native commit lags", async () => {
     const { session, outputs, transport, db } = await setup();
     try {
       userStep(db, 0, "hello", "prompt");
@@ -3842,18 +3886,19 @@ describe("Antigravity foreground native commits", () => {
 
       transport.result = deferred();
       const executed = await session.commands.execute({
-        turnId: turnId("t-compact"),
-        commandId: "antigravity.compact",
+        turnId: turnId("t-plan"),
+        commandId: "antigravity.plan",
+        arguments: { text: "outline" },
       });
-      expect(executed).toEqual({ ok: true, value: { turnId: "t-compact" } });
+      expect(executed).toEqual({ ok: true, value: { turnId: "t-plan" } });
       await vi.waitFor(() => expect(transport.prompt).toHaveBeenCalledTimes(2));
-      required(transport.handler).onEvent({ type: "agent.text", text: "Compacted" });
+      required(transport.handler).onEvent({ type: "agent.text", text: "Planned outline" });
       transport.result.resolve({ stopReason: "end_turn" });
-      await completed(outputs, "t-compact");
-      expect(terminal(outputs, "t-compact")).toEqual({
+      await completed(outputs, "t-plan");
+      expect(terminal(outputs, "t-plan")).toEqual({
         type: "turn.completed",
-        turnId: "t-compact",
-        ephemeral: true,
+        turnId: "t-plan",
+        identityPending: true,
         outcome: { status: "succeeded" },
       });
     } finally {

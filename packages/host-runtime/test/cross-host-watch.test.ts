@@ -6,7 +6,11 @@ import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { PEER_WATCH_NUDGE_METHOD, parseThreadWatchNotice } from "@codexhost/shared-contracts";
+import {
+  PEER_WATCH_NUDGE_METHOD,
+  parseThreadWatchNotice,
+  parseThreadWatchAllNotice,
+} from "@codexhost/shared-contracts";
 import { ClientChannelEvents } from "../src/client-channel-events.js";
 import { startClientChannelServer } from "../src/client-channel-server.js";
 import { runDelegationCli } from "../src/delegation-cli.js";
@@ -390,6 +394,44 @@ describe("cross-host thread watch", () => {
       interactionId: "q-42",
       deepLink: remoteLink2,
     });
+  });
+
+  it("observes a watch set again when a Peer nudge arrives during an in-flight read", async () => {
+    vi.useFakeTimers();
+    const hostId = "remote-peer:peer-b";
+    const read = vi.fn(async () => snapshot("child", "running"));
+    const sent: Array<{ threadId: string; message: string }> = [];
+    const registry = new DelegationControlRegistry({
+      remotePeer: { listHosts: async () => ({ hosts: [] }), call: async () => read() },
+    });
+    registry.register(
+      createLocalRegistration({
+        threads: new Map([["lead", snapshot("lead", "completed")]]),
+        sent,
+      }),
+    );
+    try {
+      await registry.watchAll({ notifyThreadId: "lead", members: [{ threadId: "child", hostId }] });
+      const late = Promise.withResolvers<DelegationThreadSnapshot>();
+      read
+        .mockImplementationOnce(() => late.promise)
+        .mockResolvedValue(snapshot("child", "completed"));
+      registry.nudgeRemoteWatch(hostId, "child");
+      await vi.advanceTimersByTimeAsync(1);
+      registry.nudgeRemoteWatch(hostId, "child");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sent).toHaveLength(0);
+      late.resolve(snapshot("child", "running"));
+      await vi.advanceTimersByTimeAsync(5);
+      expect(sent).toHaveLength(1);
+      expect(parseThreadWatchAllNotice(sent[0]!.message)).toMatchObject({
+        reason: "allCompleted",
+        members: [{ threadId: "child", hostId, state: "completed" }],
+      });
+    } finally {
+      registry.close();
+      vi.useRealTimers();
+    }
   });
 
   it("coordinates remote cancel and send --interrupt with remote watches", async () => {
@@ -974,7 +1016,7 @@ it("registers and revokes a fixed roster through the CLI, isolated from single w
     const set = JSON.parse(response.stdout);
     expect(set).toMatchObject({
       members: [
-        { threadId: "a", state: "verifying" },
+        { threadId: "a", state: "pending" },
         { threadId: "b", state: "running" },
       ],
     });

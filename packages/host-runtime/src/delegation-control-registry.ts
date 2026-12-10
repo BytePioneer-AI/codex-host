@@ -211,6 +211,7 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
       ...(options.clientEvents ? { clientEvents: options.clientEvents } : {}),
     });
     this.#watchSets = new DelegationWatchSetService({
+      ...options.watchOptions,
       ...(options.watchSetStore ? { store: options.watchSetStore } : {}),
       ...(options.watchOptions?.pollIntervalMs
         ? { pollMs: options.watchOptions.pollIntervalMs }

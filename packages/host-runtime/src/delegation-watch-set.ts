@@ -15,7 +15,13 @@ import {
   settlement,
   type WatchSetMember,
 } from "./delegation-watch-set-observation.js";
-import { deliveryFailure } from "./delegation-watch.js";
+import {
+  DEFAULT_POLL_INTERVAL_MS,
+  DEFAULT_REMOTE_POLL_INTERVAL_MS,
+  UNREADABLE_GRACE_MS,
+  REMOTE_UNREADABLE_GRACE_MS,
+  deliveryFailure,
+} from "./delegation-watch.js";
 import { originClientName } from "./external-client-origin.js";
 
 export type WatchSetSnapshot = PersistedWatchSet & { completedCount: number };
@@ -28,6 +34,9 @@ type SetOptions = {
   append?(client: string, notice: ThreadWatchAllNotice): Promise<unknown>;
   diagnose?(error: unknown): void;
   pollMs?: number;
+  remotePollIntervalMs?: number;
+  unreadableGraceMs?: number;
+  remoteUnreadableGraceMs?: number;
   retentionMs?: number;
 };
 export interface RebindWatchSetsInput {
@@ -51,7 +60,9 @@ interface Entry {
   listeners: Set<WatchSetListener>;
   expiresAt?: number;
   restoreGraceUntil?: number;
-  restoredRunning?: Set<string>;
+  restoredLocalStates?: Map<string, WatchSetMember["state"]>;
+  unreadableSince: Map<string, number>;
+  nextRemoteReadAt: Map<string, number>;
   onInitialCancel?: () => void;
 }
 const deliveryWindow = 6 * 60 * 60_000;
@@ -97,6 +108,8 @@ export class DelegationWatchSetService {
       ...(registering ? { registering: "checking" as const } : {}),
       reads: new Set(),
       observations: new Map(),
+      unreadableSince: new Map(),
+      nextRemoteReadAt: new Map(),
       generations: new Map(),
       listeners: new Set(),
     };
@@ -110,10 +123,10 @@ export class DelegationWatchSetService {
       const entry = this.#entry(record);
       entry.restoreGraceUntil = Date.now() + 5 * 60_000;
       if (record.deliveryState === "watching") {
-        entry.restoredRunning = new Set(
+        entry.restoredLocalStates = new Map(
           record.members
-            .filter((member) => !member.hostId && member.state === "running")
-            .map(memberKey),
+            .filter((member) => !member.hostId)
+            .map((member) => [memberKey(member), member.state]),
         );
       }
       if (record.deliveryState === "inFlight")
@@ -284,8 +297,15 @@ export class DelegationWatchSetService {
           if (
             error instanceof DelegationControlError &&
             ["THREAD_NOT_FOUND", "RUNTIME_UNREACHABLE"].includes(error.code)
-          )
+          ) {
+            if (
+              error.code === "RUNTIME_UNREACHABLE" &&
+              !held &&
+              this.#current(entry, { key, generation })
+            )
+              entry.unreadableSince.set(key, Date.now());
             return;
+          }
           throw error;
         }
       });
@@ -314,17 +334,24 @@ export class DelegationWatchSetService {
         });
         // Unfinished rereads contribute their last checked state to the summary.
         // Only a fresh exceptional outcome or cancellation ends the reread early.
-        if (outstanding && Date.now() < entry.record.deadline) {
-          const reason = settlement(
-            fresh.filter((member) => member !== undefined),
-            Infinity,
-          );
-          if (!reason || reason === "allCompleted") return;
-        }
+        const reason = settlement(
+          fresh.filter((member) => member !== undefined),
+          Infinity,
+        );
+        const freshException = reason !== undefined && reason !== "allCompleted";
+        if (outstanding && Date.now() < entry.record.deadline && !freshException) return;
         const members = entry.record.members.map((member, index) => {
           if (fresh[index]) return fresh[index];
+          // A failed reread still needs observation even if preflight saw a terminal Turn.
           const observation = checked[index];
-          return observation && this.#current(entry, observation) ? observation.member : member;
+          if (!observation || !this.#current(entry, observation)) return member;
+          if (
+            !freshException &&
+            entry.unreadableSince.has(observation.key) &&
+            settlement([observation.member], Infinity)
+          )
+            return member;
+          return observation.member;
         });
         collecting = false;
         await this.#assess(entry, members, true);
@@ -364,12 +391,21 @@ export class DelegationWatchSetService {
       generation = entry.generations.get(key) ?? 0;
     if (this.#held.has(key) || member.state === "cancelled") return;
     let observation: WatchSetMember;
+    let missingTurn = false;
+    const restoredRunning = entry.restoredLocalStates?.get(key) === "running";
+    if (member.hostId) entry.nextRemoteReadAt.set(key, Infinity);
     try {
-      observation = evaluateThreadMember(
-        member,
-        await this.options.read(member),
-        new Date().toISOString(),
-      );
+      const target = await this.options.read(member);
+      if (!this.#current(entry, { key, generation })) return;
+      entry.unreadableSince.delete(key);
+      observation = evaluateThreadMember(member, target, new Date().toISOString());
+      if (restoredRunning && member.requestedTurnId) {
+        const id = member.requestedTurnId;
+        missingTurn =
+          target.turn?.turnId !== id &&
+          !target.turns?.some((turn) => turn.turnId === id) &&
+          !target.pendingQuestions?.some((question) => question.turnId === id);
+      }
     } catch (error) {
       if (
         entry.registering &&
@@ -377,29 +413,41 @@ export class DelegationWatchSetService {
         (error.code === "FORBIDDEN" || error.code === "UNAUTHORIZED")
       )
         throw error;
+      if (!this.#current(entry, { key, generation })) return;
       if (
         entry.restoreGraceUntil !== undefined &&
         Date.now() < entry.restoreGraceUntil &&
-        !member.hostId
+        entry.restoredLocalStates?.has(key)
       )
         return;
       const failure = error instanceof DelegationControlError ? error : undefined;
-      const state =
-        failure?.code === "THREAD_NOT_FOUND"
-          ? "notFound"
-          : failure?.details?.timedOut === true
-            ? "timedOut"
-            : "unreadable";
+      const missing = failure?.code === "THREAD_NOT_FOUND";
+      if (!missing) {
+        const now = Date.now();
+        const since = entry.unreadableSince.get(key) ?? now;
+        entry.unreadableSince.set(key, since);
+        const grace = member.hostId
+          ? (this.options.remoteUnreadableGraceMs ?? REMOTE_UNREADABLE_GRACE_MS)
+          : (this.options.unreadableGraceMs ?? UNREADABLE_GRACE_MS);
+        if (now >= entry.record.deadline || now - since < grace) return;
+      }
       observation = {
         ...member,
-        state,
+        state: missing ? "notFound" : "unreadable",
         lastObservedAt: new Date().toISOString(),
         note: error instanceof Error ? error.message : String(error),
       };
+    } finally {
+      // A nudge during the read removes the gate and requests another observation.
+      if (member.hostId && entry.nextRemoteReadAt.has(key)) {
+        entry.nextRemoteReadAt.set(
+          key,
+          Date.now() + (this.options.remotePollIntervalMs ?? DEFAULT_REMOTE_POLL_INTERVAL_MS),
+        );
+      }
     }
-    const missingTurn = member.requestedTurnId !== undefined && observation.state === "verifying";
     if (
-      entry.restoredRunning?.has(key) &&
+      restoredRunning &&
       (missingTurn ||
         ["completed", "failed", "interrupted", "notFound"].includes(observation.state))
     ) {
@@ -447,20 +495,24 @@ export class DelegationWatchSetService {
     this.#timer.unref();
   }
   nudge(threadId?: string, hostId?: string) {
-    if (
-      (threadId || hostId) &&
-      ![...this.#sets.values()].some(
-        ({ record }) =>
-          (record.deliveryState === "pendingDelivery" &&
-            !hostId &&
-            record.notifyThreadId === threadId) ||
-          (record.deliveryState === "watching" &&
-            record.members.some(
-              (member) => member.hostId === hostId && (!threadId || member.threadId === threadId),
-            )),
-      )
-    )
-      return;
+    if (threadId || hostId) {
+      let relevant = false;
+      for (const entry of this.#sets.values()) {
+        if (
+          entry.record.deliveryState === "pendingDelivery" &&
+          !hostId &&
+          entry.record.notifyThreadId === threadId
+        )
+          relevant = true;
+        if (entry.record.deliveryState !== "watching") continue;
+        for (const member of entry.record.members) {
+          if (member.hostId !== hostId || (threadId && member.threadId !== threadId)) continue;
+          if (hostId) entry.nextRemoteReadAt.delete(memberKey(member));
+          relevant = true;
+        }
+      }
+      if (!relevant) return;
+    }
     if (this.#timer) clearTimeout(this.#timer);
     this.#timer = undefined;
     this.#schedule(0);
@@ -500,6 +552,7 @@ export class DelegationWatchSetService {
         for (const member of entry.record.members) {
           const key = memberKey(member);
           if (entry.reads.has(key) || this.#held.has(key) || member.state === "completed") continue;
+          if (member.hostId && (entry.nextRemoteReadAt.get(key) ?? 0) > Date.now()) continue;
           entry.reads.add(key);
           void this.#observe(entry, member)
             .then((item) => {
@@ -520,18 +573,25 @@ export class DelegationWatchSetService {
                       ),
                     );
                     for (const item of observed.values()) {
-                      if (item.member.state !== "verifying")
-                        entry.restoredRunning?.delete(item.key);
+                      entry.restoredLocalStates?.delete(item.key);
                     }
                   }
                 });
             })
             .catch((err) => this.options.diagnose?.(err))
-            .finally(() => entry.reads.delete(key));
+            .finally(() => {
+              entry.reads.delete(key);
+              if (
+                member.hostId &&
+                entry.record.deliveryState === "watching" &&
+                !entry.nextRemoteReadAt.has(key)
+              )
+                this.nudge();
+            });
         }
       }
     }
-    if (active) this.#schedule(this.options.pollMs ?? 2000);
+    if (active) this.#schedule(this.options.pollMs ?? DEFAULT_POLL_INTERVAL_MS);
   }
   async #deliver(entry: Entry) {
     if (
@@ -605,7 +665,7 @@ export class DelegationWatchSetService {
         await entry.finalize?.();
       });
     } finally {
-      this.#schedule(this.options.pollMs ?? 2000);
+      this.#schedule(this.options.pollMs ?? DEFAULT_POLL_INTERVAL_MS);
     }
   }
   async unwatchAll(input: WatchSetLookup) {

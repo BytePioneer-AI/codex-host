@@ -24,7 +24,7 @@ function state(
     result: { availability: "pending" },
   };
 }
-function harness() {
+function harness(pollMs = 20) {
   const data = new Map<string, PersistedWatchSet>();
   const threads = new Map<string, DelegationThreadSnapshot>();
   const read = vi.fn(
@@ -50,7 +50,7 @@ function harness() {
     checkReceiver: async (id: string) => {
       if (id === "missing") throw new Error("missing receiver");
     },
-    pollMs: 20,
+    pollMs,
     retentionMs: 300,
   };
   const service = new DelegationWatchSetService(options);
@@ -314,20 +314,141 @@ describe("fixed one-shot watch sets", () => {
   });
 });
 
-it.each([
-  [new DelegationControlError("THREAD_NOT_FOUND", "gone"), "memberNotFound", "notFound"],
-  [new DelegationControlError("RUNTIME_UNREACHABLE", "offline"), "memberUnreadable", "unreadable"],
-  [
-    new DelegationControlError("RUNTIME_UNREACHABLE", "timeout", { timedOut: true }),
-    "memberTimedOut",
-    "timedOut",
-  ],
-] as const)("preserves the member observation for %s", async (error, reason, state) => {
+it("settles a missing member immediately", async () => {
   const h = harness();
-  h.read.mockRejectedValue(error);
+  h.read.mockRejectedValue(new DelegationControlError("THREAD_NOT_FOUND", "gone"));
   const r = await h.watch("a");
-  expect(r).toMatchObject({ reason, deliveryState: "settled", members: [{ state }] });
+  expect(r).toMatchObject({
+    reason: "memberNotFound",
+    deliveryState: "settled",
+    members: [{ state: "notFound" }],
+  });
   expect(h.data.size).toBe(0);
+});
+
+it.each([
+  { hostId: undefined, grace: 60_000, error: new Error("temporarily offline") },
+  {
+    hostId: "remote-peer:other",
+    grace: 90_000,
+    error: new DelegationControlError("RUNTIME_UNREACHABLE", "read timed out", { timedOut: true }),
+  },
+])(
+  "waits for continuous read failures for $grace ms and resets on recovery",
+  async ({ hostId, grace, error }) => {
+    const h = harness(2000);
+    let offline = true;
+    h.read.mockResolvedValueOnce(state("a", "completed")).mockImplementation(async (member) => {
+      if (member.threadId === "healthy") return state("healthy");
+      if (offline) throw error;
+      return state("a", "running", "recovered");
+    });
+    const r = await h.service.watchAll({
+      notifyThreadId: "lead",
+      members: [{ threadId: "a", ...(hostId ? { hostId } : {}) }, { threadId: "healthy" }],
+    });
+    expect(r.deliveryState).toBe("watching");
+    const current = () => h.service.getWatchSetSnapshot(lookup(r.watchSetId));
+    await tick(grace - 5000);
+    offline = false;
+    h.service.nudge("a", hostId);
+    await tick(0);
+    expect(await current()).toMatchObject({
+      deliveryState: "watching",
+      members: [
+        { state: "running", turnId: "recovered" },
+        { threadId: "healthy", state: "running" },
+      ],
+    });
+
+    await tick(1000);
+    offline = true;
+    h.service.nudge("a", hostId);
+    await tick(grace - 1);
+    h.service.nudge("a", hostId);
+    await tick(0);
+    expect((await current()).deliveryState).toBe("watching");
+    await tick(1);
+    h.service.nudge("a", hostId);
+    await tick(2);
+    expect(await current()).toMatchObject({
+      reason: "memberUnreadable",
+      members: [
+        { state: "unreadable", note: error.message },
+        { threadId: "healthy", state: "running" },
+      ],
+    });
+    expect(h.send.mock.calls).toHaveLength(1);
+  },
+);
+
+it("settles at the set deadline when a remote read timeout is still inside its grace period", async () => {
+  const h = harness(2000);
+  h.read.mockRejectedValue(
+    new DelegationControlError("RUNTIME_UNREACHABLE", "timeout", { timedOut: true }),
+  );
+  const r = await h.service.watchAll({
+    notifyThreadId: "lead",
+    members: [{ threadId: "a", hostId: "remote-peer:other" }],
+    timeoutMs: 14_000,
+  });
+  expect(r.deliveryState).toBe("watching");
+  await tick(14_002);
+  expect(await h.service.getWatchSetSnapshot(lookup(r.watchSetId))).toMatchObject({
+    reason: "watchTimedOut",
+  });
+});
+
+it("keeps creating Threads and unseen requested Turns pending", async () => {
+  const h = harness();
+  h.threads.set("starting", state("starting", "creating"));
+  expect(
+    (
+      await h.service.watchAll({
+        notifyThreadId: "lead",
+        members: [{ threadId: "starting" }, { threadId: "a", turnId: "future" }],
+      })
+    ).members,
+  ).toMatchObject([{ state: "pending" }, { state: "pending" }]);
+});
+
+it("polls local members every 2s, Peers every 12s, and wakes only the nudged remote target", async () => {
+  const h = harness(2000);
+  const peer = "remote-peer:one",
+    other = "remote-peer:two";
+  await h.service.watchAll({
+    notifyThreadId: "lead",
+    members: [
+      { threadId: "a" },
+      { threadId: "a", hostId: peer },
+      { threadId: "b", hostId: peer },
+      { threadId: "a", hostId: other },
+    ],
+  });
+  const targets = () => h.read.mock.calls.map(([m]) => [m.hostId ?? "local", m.threadId]);
+  const peers = () => targets().filter(([host]) => host !== "local");
+  h.read.mockClear();
+  await tick(0);
+  expect(peers()).toEqual([]);
+  h.read.mockClear();
+  await tick(2000);
+  expect(targets()).toEqual([["local", "a"]]);
+  await tick(9999);
+  expect(peers()).toEqual([]);
+  await tick(1);
+  expect(peers()).toEqual([
+    [peer, "a"],
+    [peer, "b"],
+    [other, "a"],
+  ]);
+  h.read.mockClear();
+  h.service.nudge("a", peer);
+  await tick(0);
+  expect(peers()).toEqual([[peer, "a"]]);
+  h.read.mockClear();
+  h.service.nudge(undefined, other);
+  await tick(0);
+  expect(peers()).toEqual([[other, "a"]]);
 });
 
 it("keeps running members in the overall timeout summary", async () => {

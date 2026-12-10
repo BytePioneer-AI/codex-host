@@ -42,9 +42,9 @@ export { DEFAULT_WATCH_TIMEOUT_MS };
 export const MAX_MAILBOX_MESSAGES_PER_THREAD = 50;
 /** Maximum total UTF-8 bytes of pending mailbox messages kept for one recipient Thread. */
 export const MAX_MAILBOX_BYTES_PER_THREAD = 256 * 1024;
-const DEFAULT_POLL_INTERVAL_MS = 2_000;
+export const DEFAULT_POLL_INTERVAL_MS = 2_000;
 /** Fallback poll interval for remote Peer watches when real-time nudges are missed. */
-const DEFAULT_REMOTE_POLL_INTERVAL_MS = 12_000;
+export const DEFAULT_REMOTE_POLL_INTERVAL_MS = 12_000;
 /** Per-read timeout for remote Peer watch observations so slow Peers never stall local work. */
 const DEFAULT_REMOTE_READ_TIMEOUT_MS = 8_000;
 /** Maximum concurrent in-flight remote observations across Peers. */
@@ -53,8 +53,8 @@ const MAX_CONCURRENT_REMOTE_READS = 8;
 const DELIVERY_WINDOW_MS = 6 * 60 * 60_000;
 const MAX_UNDELIVERABLE_ENTRIES = 50;
 /** Reads failing for this long are reported instead of waiting for the timeout. */
-const UNREADABLE_GRACE_MS = 60_000;
-const REMOTE_UNREADABLE_GRACE_MS = 90_000;
+export const UNREADABLE_GRACE_MS = 60_000;
+export const REMOTE_UNREADABLE_GRACE_MS = 90_000;
 /** After a restart, how long restored watches wait for their Host sessions to register again. */
 const DEFAULT_RESTORE_GRACE_MS = 5 * 60_000;
 const MAILBOX_HEADER =

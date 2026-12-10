@@ -79,7 +79,7 @@ export function evaluateThreadMember(
     };
   return {
     ...observation,
-    state: status === "running" ? "running" : status === "creating" ? "pending" : "verifying",
+    state: status === "running" ? "running" : "pending",
   };
 }
 

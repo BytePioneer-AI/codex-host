@@ -7,6 +7,7 @@ import {
   hostThreadIdSchema,
   nativeSessionRefSchema,
   threadHandoffMetadataSchema,
+  threadHandoffReturnMetadataSchema,
   type NativeSessionRef,
   type ThreadHandoffMetadata,
 } from "@codexhost/shared-contracts";
@@ -115,6 +116,102 @@ describe("Mapping Store thread handoffs", () => {
       second.getThreadHandoff(hostThreadIdSchema.parse("unknown-thread")),
     ).resolves.toBeNull();
     await second.close();
+  });
+
+  it("preserves creation order, providers and independent return history across restarts", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "codexhost-handback-"));
+    temporaryDirectories.push(directory);
+    const store = await openStore(directory, "first");
+    const origin = hostThreadIdSchema.parse("origin");
+    const middle = hostThreadIdSchema.parse("middle");
+    const last = hostThreadIdSchema.parse("last");
+    const first = sampleHandoff({ sourceThreadId: origin });
+    const link = {
+      sourceThreadId: middle,
+      targetThreadId: last,
+      provider: "test-baton",
+      createdAtMs: first.createdAtMs,
+    };
+    const handback = threadHandoffReturnMetadataSchema.parse({
+      sourceThreadId: last,
+      sourceHarnessId: piHarness,
+      targetHarnessId: codexHarness,
+      includedTurns: 3,
+      omittedTurns: 0,
+      preview: "Recent progress",
+      createdAtMs: first.createdAtMs,
+    });
+    await store.saveThreadHandoff(middle, first);
+    await store.linkThreadHandoff(link);
+    await expect(
+      store.saveThreadHandoffReturn(middle, handback, async () => {
+        throw new Error("Injection failed");
+      }),
+    ).rejects.toThrow("Injection failed");
+    expect(await store.getThreadHandoffReturn(middle)).toBeNull();
+    expect(await readdir(path.join(directory, "handoffs"))).toEqual(
+      expect.not.arrayContaining([expect.stringMatching(/\.tmp-/u)]),
+    );
+    await store.saveThreadHandoffReturn(middle, handback);
+    await store.saveThreadHandoff(origin, sampleHandoff({ sourceThreadId: middle }));
+    await store.saveThreadHandoffReturn(middle, { ...handback, preview: "Later progress" });
+    await store.close();
+
+    const reopened = await openStore(directory, "second");
+    const links = await reopened.listHandoffLinks();
+    expect(links.map(({ kind, targetThreadId }) => [kind, targetThreadId])).toEqual([
+      ["handoff", middle],
+      ["handoff", last],
+      ["return", middle],
+      ["handoff", origin],
+      ["return", middle],
+    ]);
+    expect(links[1]).toMatchObject(link);
+    expect(links[0]).not.toHaveProperty("provider");
+    expect(await reopened.getThreadHandoff(middle)).toEqual(first);
+    expect(await reopened.getThreadHandoffReturn(middle)).toEqual({
+      ...handback,
+      preview: "Later progress",
+    });
+    await reopened.close();
+  });
+
+  it("keeps one source per target and permits only its registering provider to remove it", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "codexhost-handback-"));
+    temporaryDirectories.push(directory);
+    const store = await openStore(directory, "test");
+    const source = hostThreadIdSchema.parse("source");
+    const target = await createExternalThread(store, "target");
+    const next = hostThreadIdSchema.parse("next");
+    const link = {
+      sourceThreadId: source,
+      targetThreadId: target,
+      provider: "test-baton",
+      createdAtMs: 42,
+    };
+    await Promise.all([
+      store.linkThreadHandoff(link),
+      store.linkThreadHandoff({ ...link, createdAtMs: 50 }),
+      store.linkThreadHandoff({ ...link, provider: "other" }),
+    ]);
+    await expect(store.linkThreadHandoff({ ...link, sourceThreadId: next })).rejects.toMatchObject({
+      code: "MAPPING_CONFLICT",
+    });
+    await expect(
+      store.unlinkThreadHandoff({ targetThreadId: target, provider: "other" }),
+    ).rejects.toMatchObject({ code: "MAPPING_CONFLICT" });
+    expect(await store.listHandoffLinks()).toEqual([{ kind: "handoff", ...link }]);
+    await store.unlinkThreadHandoff(link);
+    expect(await store.listHandoffLinks()).toEqual([]);
+    await store.saveThreadHandoff(target, sampleHandoff({ sourceThreadId: source }));
+    await store.linkThreadHandoff(link);
+    await expect(store.unlinkThreadHandoff(link)).rejects.toMatchObject({
+      code: "MAPPING_CONFLICT",
+    });
+    await store.linkThreadHandoff({ ...link, sourceThreadId: target, targetThreadId: next });
+    await store.removeThread(target);
+    expect(await store.listHandoffLinks()).toEqual([]);
+    await store.close();
   });
 
   it("removes handoff metadata when an external Thread is deleted or removed explicitly", async () => {

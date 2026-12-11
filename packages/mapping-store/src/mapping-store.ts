@@ -29,6 +29,9 @@ import {
   type HostTurnId,
   type NativeSessionRef,
   type ThreadHandoffMetadata,
+  type ThreadHandoffReturnMetadata,
+  type ThreadHandoffLinkParams,
+  type ThreadHandoffUnlinkParams,
 } from "@codexhost/shared-contracts";
 
 import {
@@ -85,29 +88,10 @@ import {
   type LockRecord,
 } from "./lock-file.js";
 
-export type MappingStoreErrorCode =
-  | "STORE_LOCKED"
-  | "STORE_NOT_INITIALIZED"
-  | "THREAD_NOT_FOUND"
-  | "DELEGATION_NOT_FOUND"
-  | "DUPLICATE_THREAD_ID"
-  | "DUPLICATE_DELEGATION_ID"
-  | "DUPLICATE_CREATE_REQUEST"
-  | "DUPLICATE_NATIVE_SESSION"
-  | "MAPPING_CONFLICT"
-  | "INVALID_RECORD"
-  | "IO_ERROR";
+import { MappingStoreError } from "./mapping-store-error.js";
+import { ThreadHandoffLinks } from "./thread-handoff-links.js";
 
-export class MappingStoreError extends Error {
-  constructor(
-    readonly code: MappingStoreErrorCode,
-    message: string,
-    options?: ErrorOptions,
-  ) {
-    super(message, options);
-    this.name = "MappingStoreError";
-  }
-}
+export { MappingStoreError, type MappingStoreErrorCode } from "./mapping-store-error.js";
 
 export interface MappingStoreOptions {
   directory: string;
@@ -395,6 +379,7 @@ export class MappingStore {
   readonly #inflightHostTurns = new Map<HostTurnId, HostThreadId>();
   readonly #inflightNativeTurns = new Map<string, HostTurnId>();
   #sectionPlacements: StoredSectionPlacementV1[] = [];
+  readonly #handoffLinks: ThreadHandoffLinks;
   #threadHandoffs = new Map<HostThreadId, ThreadHandoffMetadata>();
   #supersededSessions: StoredSupersededSessionV1[] = [];
   readonly #threadWriteTails = new Map<HostThreadId, Promise<void>>();
@@ -407,6 +392,10 @@ export class MappingStore {
     this.#delegationsDirectory = path.join(this.#directory, "delegations");
     this.#groupRooms = new GroupRooms(path.join(this.#directory, "groups"), options.diagnose);
     this.#handoffsDirectory = path.join(this.#directory, "handoffs");
+    this.#handoffLinks = new ThreadHandoffLinks(
+      path.join(this.#handoffsDirectory, "links.json"),
+      () => this.#threadHandoffs,
+    );
     this.#backupsDirectory = path.join(this.#directory, "backups");
     this.#quarantineDirectory = path.join(this.#directory, "quarantine");
     this.#sectionsDirectory = path.join(this.#directory, "sections");
@@ -561,6 +550,7 @@ export class MappingStore {
         ).catch(() => undefined);
         this.#threadHandoffs = new Map();
       }
+      await this.#handoffLinks.load(this.#quarantineDirectory);
       try {
         this.#supersededSessions = await readSupersededSessionsFile(this.#supersededSessionsPath);
       } catch {
@@ -1625,7 +1615,54 @@ export class MappingStore {
     return this.#enqueue(() => this.#groupRooms.writeMemory(roomId, content));
   }
 
-  /** Lists all persisted handoff relationships (official Codex and External Harness Targets). */
+  async listHandoffLinks() {
+    this.#requireInitialized();
+    return this.#handoffLinks.list();
+  }
+
+  async linkThreadHandoff(params: ThreadHandoffLinkParams): Promise<void> {
+    this.#requireInitialized();
+    await this.#enqueue(() => this.#handoffLinks.link(params, this.#now().getTime()));
+  }
+
+  async unlinkThreadHandoff(params: ThreadHandoffUnlinkParams): Promise<void> {
+    this.#requireInitialized();
+    await this.#enqueue(() => this.#handoffLinks.unlink(params));
+  }
+
+  async getThreadHandoffReturn(targetThreadId: HostThreadId) {
+    this.#requireInitialized();
+    return this.#handoffLinks.latestReturn(targetThreadId);
+  }
+
+  async saveThreadHandoffReturn(
+    targetThreadId: HostThreadId,
+    handback: ThreadHandoffReturnMetadata,
+    beforeCommit?: () => Promise<void>,
+  ): Promise<void> {
+    this.#requireInitialized();
+    await this.#enqueue(() =>
+      this.#handoffLinks.saveReturn(targetThreadId, handback, beforeCommit),
+    );
+  }
+
+  /** Drop incoming and outgoing records for a deleted official or external Thread. */
+  async removeHandoffLinksForThread(threadId: HostThreadId): Promise<void> {
+    this.#requireInitialized();
+    await this.#enqueue(async () => {
+      await this.#handoffLinks.forget(threadId);
+      const remaining = new Map(
+        [...this.#threadHandoffs].filter(
+          ([id, entry]) => id !== threadId && entry.sourceThreadId !== threadId,
+        ),
+      );
+      if (remaining.size !== this.#threadHandoffs.size) {
+        this.#threadHandoffs = await writeThreadHandoffsFile(this.#threadHandoffsPath, remaining);
+      }
+    });
+  }
+
+  /** Lists native handoff metadata for both official Codex and external targets. */
   async listThreadHandoffs(): Promise<StoredThreadHandoffV1[]> {
     this.#requireInitialized();
     return [...this.#threadHandoffs.entries()].map(([targetThreadId, handoff]) => ({
@@ -1649,6 +1686,12 @@ export class MappingStore {
     this.#requireInitialized();
     let result: ThreadHandoffMetadata | undefined;
     await this.#enqueue(async () => {
+      if (this.#handoffLinks.hasPluginLink(targetThreadId)) {
+        throw new MappingStoreError(
+          "MAPPING_CONFLICT",
+          "A plugin already registered a handoff to this Thread",
+        );
+      }
       const next = new Map(this.#threadHandoffs);
       next.set(targetThreadId, cloneRecord(handoff));
       try {
@@ -1693,6 +1736,7 @@ export class MappingStore {
       }
       await this.#remove(hostThreadId);
     });
+    await this.removeHandoffLinksForThread(hostThreadId);
   }
 
   /** Native Sessions that an existing or former Thread of this Harness moved on from. */
@@ -1734,6 +1778,7 @@ export class MappingStore {
   async removeThread(hostThreadId: HostThreadId): Promise<void> {
     this.#requireInitialized();
     await this.#enqueueThread(hostThreadId, () => this.#remove(hostThreadId));
+    await this.removeHandoffLinksForThread(hostThreadId);
   }
 
   async #remove(hostThreadId: HostThreadId): Promise<void> {
@@ -1754,18 +1799,6 @@ export class MappingStore {
     this.#summariesSnapshot = null;
     this.#hasTurnMappings.delete(hostThreadId);
     this.#turnMappingsCache.delete(hostThreadId);
-    if (this.#threadHandoffs.has(hostThreadId)) {
-      await this.#enqueue(async () => {
-        if (!this.#threadHandoffs.has(hostThreadId)) return;
-        const next = new Map(this.#threadHandoffs);
-        next.delete(hostThreadId);
-        try {
-          this.#threadHandoffs = await writeThreadHandoffsFile(this.#threadHandoffsPath, next);
-        } catch {
-          // Retain the in-memory entry when disk persistence fails so removal can be retried.
-        }
-      });
-    }
   }
 
   async close(): Promise<void> {

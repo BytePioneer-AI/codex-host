@@ -53,14 +53,9 @@ export function parseThreadHandoffs(value: unknown): StoredThreadHandoffV1[] {
 export async function readThreadHandoffsFile(
   file: string,
 ): Promise<Map<HostThreadId, ThreadHandoffMetadata>> {
-  let text: string;
-  try {
-    text = await readFile(file, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") return new Map();
-    throw error;
-  }
-  const entries = parseThreadHandoffs(JSON.parse(text));
+  const value = await readHandoffFile(file);
+  if (value === undefined) return new Map();
+  const entries = parseThreadHandoffs(value);
   return new Map(entries.map(({ targetThreadId, handoff }) => [targetThreadId, handoff] as const));
 }
 
@@ -72,19 +67,35 @@ export async function writeThreadHandoffsFile(
     ([targetThreadId, handoff]) => ({ targetThreadId, handoff }),
   );
   const parsed = parseThreadHandoffs({ formatVersion: 1, handoffs: list });
+  await writeHandoffFile(file, { formatVersion: 1, handoffs: parsed });
+  return new Map(parsed.map(({ targetThreadId, handoff }) => [targetThreadId, handoff] as const));
+}
+
+export async function readHandoffFile(file: string): Promise<unknown> {
+  try {
+    return JSON.parse(await readFile(file, "utf8"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+export async function writeHandoffFile(
+  file: string,
+  value: unknown,
+  beforeCommit?: () => Promise<void>,
+): Promise<void> {
   const temp = `${file}.tmp-${randomUUID()}`;
   let handle: FileHandle | null = null;
   try {
     handle = await open(temp, "wx", constants.S_IRUSR | constants.S_IWUSR);
-    await handle.writeFile(
-      `${JSON.stringify({ formatVersion: 1, handoffs: parsed }, null, 2)}\n`,
-      "utf8",
-    );
+    await handle.writeFile(`${JSON.stringify(value, null, 2)}\n`, "utf8");
     await handle.sync();
     await handle.close();
     handle = null;
+    // Prepare and sync the complete file before injecting into an existing Thread.
+    await beforeCommit?.();
     await rename(temp, file);
-    return new Map(parsed.map(({ targetThreadId, handoff }) => [targetThreadId, handoff] as const));
   } catch (error) {
     await handle?.close().catch(() => undefined);
     await rm(temp, { force: true }).catch(() => undefined);

@@ -1,39 +1,74 @@
 ---
 title: Self-Hosted Relay
-description: Deploy an end-to-end encrypted Relay v2 server on your own domain or bare IP with Docker Compose or a single Go binary.
+description: Deploy an end-to-end encrypted Relay v2 server on your own domain or bare IP using a prebuilt 8 MB static Go binary—zero Docker, zero Go, zero git clone.
 ---
 
 # Self-Hosted Relay
 
 For everyday mobile access, the built-in **Official encrypted relay** or **Tailscale** under **Remote access** works out of the box without any server setup.
 
-When you want to run the relay on your own server, use **Relay v2 (Go, recommended)**:
+When you want to run the relay on your own server, use **Relay v2 (prebuilt single Go binary, recommended)**:
 
-- **Zero wildcard DNS or port 443 lock-in**: No `*.example.com` wildcard record, no exclusive port 443, and no Node.js required.
-- **Flexible deployment**: Run behind an existing Nginx, Caddy, or Cloudflare setup—or directly on a **bare IP** with a self-signed certificate and SPKI pin.
+- **Zero dependencies**: Download one ~8 MB static binary—**no Docker, no Go toolchain, no `git clone`**, and no Node.js required.
+- **Zero wildcard DNS or port 443 lock-in**: No `*.example.com` wildcard record and no exclusive port 443. Run behind an existing Nginx, Caddy, or Cloudflare setup—or directly on a **bare IP** with a self-signed certificate and SPKI pin.
 - **Tiny footprint**: Runs at ~**20–30 MB RSS**, easily fitting on small 256–512 MB VPS instances.
 - **End-to-end encrypted (E2EE)**: The relay only forwards ciphertext and never has access to your keys, messages, or code.
 - **Protected by default**: Automatically generates and persists a `chrv2_` access key so strangers cannot register on your server (unless you explicitly pass `--open`).
+
+## Step 1: Download the static binary
+
+SSH into your Linux server and download the latest prebuilt binary (prefix with `sudo` if not running as root):
+
+```bash
+# x86_64 (amd64); ARM64 servers replace amd64 with arm64
+curl -fsSL https://github.com/BytePioneer-AI/codex-host/releases/latest/download/codexhost-relay-v2-linux-amd64 -o /usr/local/bin/codexhost-relay-v2
+chmod +x /usr/local/bin/codexhost-relay-v2
+```
+
+Then choose **Path A** (with a domain) or **Path B** (bare IP).
 
 ## Path A: With a Domain (Behind Nginx / Caddy / Cloudflare)
 
 Ideal if you already have a domain and a reverse proxy sharing port 443.
 
-### 1. Start the Relay v2 container
+### 1. Run as a systemd service
 
-SSH into your Linux server (with Git and Docker Compose installed):
+Replace `relay.example.com` with your domain to install and start the background service (auto-starts on reboot):
 
 ```bash
-git clone https://github.com/BytePioneer-AI/codex-host.git /opt/codexhost
-cd /opt/codexhost/services/relay-v2
-docker compose up -d --build
+cat <<'EOF' > /etc/systemd/system/codexhost-relay-v2.service
+[Unit]
+Description=CodexHost Relay v2
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+StateDirectory=codexhost-relay-v2
+ExecStart=/usr/local/bin/codexhost-relay-v2 --listen 127.0.0.1:8080 --data-dir /var/lib/codexhost-relay-v2 --public-url https://relay.example.com
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl daemon-reload
+systemctl enable --now codexhost-relay-v2
 ```
 
-By default, it binds to `127.0.0.1:8080` (configurable via `RELAY_BIND` and `RELAY_PORT`) and persists the generated access key in the `relay-v2-data` volume.
+For quick foreground testing, you can also run it directly:
+
+```bash
+codexhost-relay-v2 \
+  --listen 127.0.0.1:8080 \
+  --data-dir /var/lib/codexhost-relay-v2 \
+  --public-url https://relay.example.com
+```
 
 ### 2. Configure your reverse proxy
 
-Forward `/` and the WebSocket paths (`/v2/host`, `/v2/connect/*`, `/v2/accept/*`, `/v2/standby/*`) to `127.0.0.1:8080` (replace `relay.example.com` with your domain):
+Forward `/` and the WebSocket paths (`/v2/host`, `/v2/connect/*`, `/v2/accept/*`, `/v2/standby/*`) to `127.0.0.1:8080`:
 
 **Nginx:**
 
@@ -72,26 +107,47 @@ relay.example.com {
 ### 3. Print your pairing link
 
 ```bash
-docker compose run --rm relay link \
-  --data-dir /data \
+codexhost-relay-v2 link \
+  --data-dir /var/lib/codexhost-relay-v2 \
   --public-url https://relay.example.com
 ```
 
 Copy the printed `https://relay.example.com#accessKey=chrv2_...` link.
 
-## Path B: Bare IP (No Domain)
+## Path B: Bare IP (No Domain, Self-Signed TLS + SPKI Pin)
 
-If you do not have a domain, use the standalone `compose.self-signed.yaml` template to run directly on your server's IP and a non-443 port (TCP `18443` by default):
+If you do not have a domain, run directly on your server's IP and a non-443 port (TCP `18443` by default):
 
 1. Open **TCP port 18443** in your server firewall and cloud security group.
-2. Start the relay and print the pairing link (replace `<your-server-ip>` with your public IP):
+2. Create and start the `systemd` service (automatically generates and persists a self-signed TLS certificate and access key):
 
 ```bash
-git clone https://github.com/BytePioneer-AI/codex-host.git /opt/codexhost
-cd /opt/codexhost/services/relay-v2
-docker compose -f compose.self-signed.yaml up -d --build
-docker compose -f compose.self-signed.yaml run --rm relay link \
-  --data-dir /data \
+cat <<'EOF' > /etc/systemd/system/codexhost-relay-v2.service
+[Unit]
+Description=CodexHost Relay v2 (Self-Signed TLS)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+StateDirectory=codexhost-relay-v2
+ExecStart=/usr/local/bin/codexhost-relay-v2 --listen :18443 --data-dir /var/lib/codexhost-relay-v2 --tls-self-signed
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl daemon-reload
+systemctl enable --now codexhost-relay-v2
+```
+
+3. Print the pairing link with its certificate fingerprint (`pin`) (replace `<your-server-ip>` with your public IP):
+
+```bash
+codexhost-relay-v2 link \
+  --data-dir /var/lib/codexhost-relay-v2 \
   --tls-self-signed \
   --public-url https://<your-server-ip>:18443
 ```
@@ -107,10 +163,51 @@ Bare-IP mode works without a separate static CDN. On your phone's first visit, a
 3. Paste the `https://...#accessKey=...` link into **Relay URL or pairing link** (the URL, access key, and optional certificate fingerprint are parsed automatically).
 4. Click **Enable relay**. Your computer connects immediately—scan the QR code or open the link on your phone.
 
-## Access protection & advanced options
+## Access protection, upgrades & advanced options
 
-- **Access key**: A `chrv2_` key is generated automatically and saved under `/data/access-key` (`0600`), preventing unauthorized hosts from registering. Only pass `--open` on an isolated private network or behind external auth.
-- **More options**: For building the standalone Go binary, setting `--cdn-base-url`, tuning connection limits (`--max-conns` / `--max-clients-per-host`), and graceful drain restarts, see [self-hosted-relay.md](https://github.com/BytePioneer-AI/codex-host/blob/main/docs/product/self-hosted-relay.md).
+- **Access key**: A `chrv2_` key is generated automatically and saved under `/var/lib/codexhost-relay-v2/access-key` (`0600`), preventing unauthorized hosts from registering. Only pass `--open` on an isolated private network or behind external auth.
+- **Upgrading**: Re-run the `curl` download from Step 1 to replace `/usr/local/bin/codexhost-relay-v2`, then run `systemctl restart codexhost-relay-v2`. Your existing access key and certificate are preserved.
+- **More options**: For setting `--cdn-base-url`, tuning connection limits (`--max-conns` / `--max-clients-per-host`), and graceful drain restarts, see [self-hosted-relay.md](https://github.com/BytePioneer-AI/codex-host/blob/main/docs/product/self-hosted-relay.md).
+
+<details>
+<summary>Alternative: Deploy with Docker Compose</summary>
+
+If you prefer containers, the repository includes a minimal scratch `Dockerfile` and two Compose templates (binds `127.0.0.1:8080` by default and persists state in the `relay-v2-data` volume):
+
+```bash
+git clone https://github.com/BytePioneer-AI/codex-host.git /opt/codexhost
+cd /opt/codexhost/services/relay-v2
+
+# Path A: With a domain (behind Nginx / Caddy)
+docker compose up -d --build
+docker compose run --rm relay link \
+  --data-dir /data \
+  --public-url https://relay.example.com
+
+# Path B: Bare IP (open TCP 18443 first)
+docker compose -f compose.self-signed.yaml up -d --build
+docker compose -f compose.self-signed.yaml run --rm relay link \
+  --data-dir /data \
+  --tls-self-signed \
+  --public-url https://<your-server-ip>:18443
+```
+
+</details>
+
+<details>
+<summary>Alternative: Build from source (go build)</summary>
+
+Requires Go 1.24+:
+
+```bash
+git clone https://github.com/BytePioneer-AI/codex-host.git /opt/codexhost
+cd /opt/codexhost/services/relay-v2
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+  go build -trimpath -ldflags="-s -w" \
+  -o /usr/local/bin/codexhost-relay-v2 ./cmd/codexhost-relay-v2
+```
+
+</details>
 
 <details>
 <summary>Legacy Relay v1 (Node.js TLS passthrough)</summary>

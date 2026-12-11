@@ -461,15 +461,60 @@ jobs:
           path: apps/android-shell/codexhost-${{ needs.prepare.outputs.version }}-android.apk
           if-no-files-found: error
 
+  relay-v2-binaries:
+    name: Build Relay v2 Linux binaries
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' &&
+      needs.prepare.outputs.npm_tag != 'test'
+    needs: [prepare]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout immutable release commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.prepare.outputs.commit_sha }}
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: services/relay-v2/go.mod
+          cache-dependency-path: services/relay-v2/go.sum
+
+      - name: Build static Relay v2 Linux binaries
+        working-directory: services/relay-v2
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
+            -ldflags="-s -w -X github.com/BytePioneer-AI/codex-host/services/relay-v2/internal/relay.Version=${VERSION}" \
+            -o dist/codexhost-relay-v2-linux-amd64 ./cmd/codexhost-relay-v2
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath \
+            -ldflags="-s -w -X github.com/BytePioneer-AI/codex-host/services/relay-v2/internal/relay.Version=${VERSION}" \
+            -o dist/codexhost-relay-v2-linux-arm64 ./cmd/codexhost-relay-v2
+
+      - name: Upload Relay v2 binaries
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: codexhost-relay-v2-binaries
+          path: |
+            services/relay-v2/dist/codexhost-relay-v2-linux-amd64
+            services/relay-v2/dist/codexhost-relay-v2-linux-arm64
+          if-no-files-found: error
+          retention-days: 7
+
   publish-release:
     name: Publish GitHub Release
     if: >-
       !cancelled() && needs.prepare.result == 'success' && needs.package.result == 'success' &&
-      needs.android-apk.result == 'success' &&
+      needs.android-apk.result == 'success' && needs.relay-v2-binaries.result == 'success' &&
       needs.prepare.outputs.npm_tag != 'test' &&
       (needs.publish-npm.result == 'success' ||
       (github.event_name == 'workflow_dispatch' && inputs.skip_npm && needs.publish-npm.result == 'skipped'))
-    needs: [prepare, package, android-apk, publish-npm]
+    needs: [prepare, package, android-apk, relay-v2-binaries, publish-npm]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -541,6 +586,8 @@ jobs:
             "codexhost-${VERSION}-linux-x64.tar.gz"
             "codexhost-${VERSION}-linux-arm64.tar.gz"
             "codexhost-${VERSION}-android.apk"
+            "codexhost-relay-v2-linux-amd64"
+            "codexhost-relay-v2-linux-arm64"
           )
           files=()
           for name in "${expected[@]}"; do

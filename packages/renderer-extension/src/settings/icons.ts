@@ -30,6 +30,7 @@ import LayoutGrid from "lucide/dist/esm/icons/layout-grid.mjs";
 import Link from "lucide/dist/esm/icons/link.mjs";
 import Network from "lucide/dist/esm/icons/network.mjs";
 import Palette from "lucide/dist/esm/icons/palette.mjs";
+import Pin from "lucide/dist/esm/icons/pin.mjs";
 import Play from "lucide/dist/esm/icons/play.mjs";
 import Plug from "lucide/dist/esm/icons/plug.mjs";
 import PlugZap from "lucide/dist/esm/icons/plug-zap.mjs";
@@ -95,6 +96,8 @@ export const RENDERER_SETTINGS_ICON_NAMES = [
   "chevron-down",
   "chevron-up",
   "grip-vertical",
+  "pin",
+  "pin-filled",
   "undo",
   "ticket",
   "trash",
@@ -178,6 +181,17 @@ const iconNodes = {
   "chevron-down": ChevronDown,
   "chevron-up": ChevronUp,
   "grip-vertical": GripVertical,
+  pin: Pin,
+  "pin-filled": [
+    ["path", { d: "M12 17v5" }],
+    [
+      "path",
+      {
+        fill: "currentColor",
+        d: "M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z",
+      },
+    ],
+  ],
   undo: RotateCcw,
   ticket: Ticket,
   trash: Trash,
@@ -245,6 +259,7 @@ export function createRendererSettingsIcon(name: RendererSettingsIconName, size 
     "aria-hidden": "true",
     focusable: "false",
   });
+  icon.setAttribute("data-settings-icon", name);
   icon.classList.add("codexhost-settings-icon");
   return icon;
 }

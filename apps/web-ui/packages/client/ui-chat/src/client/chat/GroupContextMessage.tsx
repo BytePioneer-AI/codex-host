@@ -3,11 +3,13 @@ import { useMemo, useState, type ReactNode } from "react";
 import {
   parseAnnotatedMessage,
   splitAnnotatedMessage,
-  splitGroupMentionSegments,
   type ParsedAnnotatedMessage,
+} from "@codexhost/shared-contracts/annotations";
+import {
+  splitGroupMentionSegments,
   type ParsedGroupContextEntry,
   type ParsedGroupContextMessage,
-} from "@codexhost/shared-contracts";
+} from "@codexhost/shared-contracts/group-chat";
 import {
   IconChevronDownOutlineRegular,
   ResponseAnnotationChip,

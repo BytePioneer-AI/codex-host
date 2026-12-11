@@ -11,8 +11,14 @@ import { installBrowserPolyfills } from "./browser-polyfills.ts";
 installBrowserPolyfills();
 
 export { installBrowserPolyfills } from "./browser-polyfills.ts";
-export { AppWebEntry, type BootSeams } from "./boot.ts";
+export {
+  AppWebEntry,
+  type BootSeams,
+  type BuiltinLazyPlugin,
+  type BuiltinPluginRoster,
+  type BuiltinStaticPlugin,
+} from "./boot.ts";
 export type { PwaInstall } from "./pwa-install.ts";
-export { getStaticModules } from "./seed.ts";
+export { getStaticModules, loadStaticModules } from "./seed.ts";
 export { PLATFORM_MODULES, PRELOADED_CLIENT_EXTERNALS, type PlatformModule } from "./platform.ts";
 export { applyIndexInjections } from "./apply-injections.ts";

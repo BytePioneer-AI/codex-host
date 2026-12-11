@@ -47,8 +47,8 @@ import {
   REMOTE_PEER_FILE_PROXY_PATH,
   REMOTE_PEER_HOST_ID_PREFIX,
   WEB_HANDOFF_PROJECTION,
-  type ThreadHandoffMetadata,
-} from "@codexhost/shared-contracts";
+} from "@codexhost/shared-contracts/constants";
+import type { ThreadHandoffMetadata } from "@codexhost/shared-contracts";
 import { fileMediaUrl, resolveWorkspacePath } from "@deepseek-ai/dsh-util-workspace-path";
 import { useSentMessageEditing } from "./SentMessageEditor.tsx";
 import { SelectionActions } from "./SelectionActions.tsx";

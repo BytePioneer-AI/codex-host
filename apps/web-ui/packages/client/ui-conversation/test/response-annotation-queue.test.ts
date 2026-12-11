@@ -1,5 +1,5 @@
 import type { Context } from "@deepseek-ai/cordis";
-import { composeAnnotatedMessage } from "@codexhost/shared-contracts";
+import { composeAnnotatedMessage } from "@codexhost/shared-contracts/annotations";
 import { describe, expect, it } from "vitest";
 import { SessionInputShell } from "../src/client/input/facade.ts";
 import { restoreQueuedTextAndAnnotations } from "../src/client/queue/edit-queue.ts";

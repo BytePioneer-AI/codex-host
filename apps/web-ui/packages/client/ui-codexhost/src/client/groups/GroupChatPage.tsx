@@ -13,11 +13,13 @@ import clsx from "clsx";
 import {
   resolveGroupMemoryMaxBytes,
   stripGroupMentionLinks,
-  type AgentRole,
-  type GroupCreateMemberInput,
-  type GroupMessage,
-  type GroupRoom,
-  type GroupsUpdateParams,
+} from "@codexhost/shared-contracts/group-chat";
+import type {
+  AgentRole,
+  GroupCreateMemberInput,
+  GroupMessage,
+  GroupRoom,
+  GroupsUpdateParams,
 } from "@codexhost/shared-contracts";
 import type { ModelCatalog } from "@deepseek-ai/dsh-api-remotes/client";
 import type {
@@ -31,7 +33,7 @@ import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/c
 import type { HostObservable, PropsLocale, TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { Button, IconWarningOutlineRegular, StateDot } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { RolesPageCatalogState, RolesPageStoreState } from "../roles/RolesPage.tsx";
-import type { GitWorkbenchStore } from "../git/git-store.ts";
+import type { GitSummaryStoreLike } from "../git/git-store-loader.ts";
 import {
   FloatingSummaryIsland,
   type FloatingSummaryIslandLabels,
@@ -45,7 +47,7 @@ import {
   type SummaryIslandLayout,
 } from "../summary-island/model.ts";
 import { useGitSummaryStatus } from "../summary-island/useGitSummaryStatus.ts";
-import type { VoiceInput } from "../voice-input.ts";
+import type { VoiceInputLike } from "../voice-status-store.ts";
 import {
   canAccessGroupSharedMemory,
   canConfigureGroupSharedMemoryMaxBytes,
@@ -98,6 +100,7 @@ import {
   toggleSenderFilter,
   type GroupSenderFilterOption,
 } from "./sender-filter.ts";
+import { ensureGroupChatRuntime } from "./chat-runtime.ts";
 import type { GroupStore } from "./store.ts";
 import css from "./GroupChatPage.module.css";
 
@@ -128,11 +131,11 @@ export interface GroupChatPageFace {
   readonly workspaceSidebarExpanded?: HostObservable<boolean> | undefined;
   readonly openWorkspaceSidebar?: ((mode?: "toggle" | "files") => Promise<void> | void) | undefined;
   readonly openWorkspaceGit?: (() => Promise<void> | void) | undefined;
-  readonly gitStore?: GitWorkbenchStore | undefined;
+  readonly gitStore?: GitSummaryStoreLike | undefined;
   readonly sharedMemoryActive?: HostObservable<boolean> | undefined;
   readonly openSharedMemory?: ((roomId: string) => Promise<boolean> | boolean) | undefined;
   readonly hideLocalFileActions?: boolean | undefined;
-  readonly voice?: VoiceInput | undefined;
+  readonly voice?: VoiceInputLike | undefined;
   readonly voiceT?: TranslateNS<"codexhostImport"> | undefined;
 }
 
@@ -208,6 +211,7 @@ export function GroupChatPage({
   voiceT,
   t,
 }: GroupChatPageProps): ReactNode {
+  ensureGroupChatRuntime(groupStore);
   const subscribeGroupStore = useCallback(
     (fn: () => void) => groupStore.store.subscribe(fn),
     [groupStore],

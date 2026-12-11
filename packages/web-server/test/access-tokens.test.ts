@@ -9,7 +9,12 @@ import { it, type TestContext } from "node:test";
 import { AccessTokenStore } from "../src/access-tokens.ts";
 import { CredentialConnections, FailedSignInLimit } from "../src/auth.ts";
 import { PushNotifier } from "../src/push.ts";
-import { isLocalConnection, RequestTrust } from "../src/request-trust.ts";
+import {
+  isLocalConnection,
+  RELAY_V2_BRIDGE_HEADER,
+  relayV2BridgeHeaderValue,
+  RequestTrust,
+} from "../src/request-trust.ts";
 import { DataDir } from "../src/store.ts";
 import { RpcRegistry } from "../src/transport.ts";
 
@@ -207,6 +212,20 @@ it("admits internet peers only through a relay, a configured proxy or a public U
     origin: "https://a",
   });
   assert.equal(lanOnly.admitsPeer(relayed), true);
+  const relayedV2 = request(
+    { [RELAY_V2_BRIDGE_HEADER]: relayV2BridgeHeaderValue() },
+    { remoteAddress: "127.0.0.1" },
+  );
+  assert.equal(lanOnly.isRelay(relayedV2), true);
+  assert.equal(lanOnly.admitsPeer(relayedV2), true);
+  for (const address of ["203.0.113.7", undefined]) {
+    const spoofed = request(
+      { [RELAY_V2_BRIDGE_HEADER]: relayV2BridgeHeaderValue() },
+      { remoteAddress: address },
+    );
+    assert.equal(lanOnly.isRelay(spoofed), false, String(address));
+    assert.equal(lanOnly.admitsPeer(spoofed), false, String(address));
+  }
   const opened = new RequestTrust(undefined, { internetPeers: true });
   assert.equal(opened.admitsPeer(from("203.0.113.7")), true);
 });

@@ -3,11 +3,11 @@ import type { ReactNode } from "react";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import {
   parseAnnotatedMessage,
-  parseGroupContextMessage,
-  parseThreadWatchNotice,
   responseAnnotationsOf,
-} from "@codexhost/shared-contracts";
-import type { ResponseAnnotation } from "@codexhost/shared-contracts";
+  type ResponseAnnotation,
+} from "@codexhost/shared-contracts/annotations";
+import { parseGroupContextMessage } from "@codexhost/shared-contracts/group-chat";
+import { parseThreadWatchNotice } from "@codexhost/shared-contracts/constants";
 import { ResponseAnnotationChip } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ResponseAnnotationLabels } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {

@@ -1,5 +1,8 @@
 import { TextNode, type LexicalEditor } from "lexical";
-import { skillReferences, SKILL_REFERENCE_SOURCE } from "@codexhost/shared-contracts";
+import {
+  skillReferences,
+  SKILL_REFERENCE_SOURCE,
+} from "@codexhost/shared-contracts/skill-reference";
 import { ReferenceChipNode } from "./chip-node.tsx";
 
 /** Derive chips from text on typing, paste and draft restoration alike. */

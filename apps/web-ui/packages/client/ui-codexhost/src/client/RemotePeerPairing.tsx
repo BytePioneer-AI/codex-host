@@ -9,15 +9,15 @@ import {
   type SelectFieldOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
-import {
-  resolveRemotePeerColor,
-  type RemotePeerPairingReport,
-  type RemotePeerPairingStatus,
-  type RemotePeerPairingStep,
-  type RemotePeerShareOriginKind,
-  type RemotePeerSyncLink,
-  type RemotePeerSyncLinkMode,
-  type WebNetworkAccessUrl,
+import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
+import type {
+  RemotePeerPairingReport,
+  RemotePeerPairingStatus,
+  RemotePeerPairingStep,
+  RemotePeerShareOriginKind,
+  RemotePeerSyncLink,
+  RemotePeerSyncLinkMode,
+  WebNetworkAccessUrl,
 } from "@codexhost/shared-contracts";
 import { ApiError } from "./api.ts";
 import { useConnectDevicesAdapter } from "./connect-devices-host-adapter.ts";
@@ -50,6 +50,7 @@ type Translate = RemotePeersTranslate;
 
 export const TRANSPORT_LABEL: Record<RemotePeerTransportKindWithSsh, Parameters<Translate>[0]> = {
   relay: "remotePeers.transport.relay",
+  "relay-v2": "remotePeers.transport.relayV2",
   tailscale: "remotePeers.transport.tailscale",
   lan: "remotePeers.transport.lan",
   custom: "remotePeers.transport.custom",
@@ -98,8 +99,53 @@ function tryParseUrl(origin: string): URL | undefined {
   }
 }
 
+function parseRelayV2ShareUrl(raw: string):
+  | {
+      origin: string;
+      relayUrl: string;
+      relayHost: string;
+      hostId: string;
+      pin?: string;
+    }
+  | undefined {
+  const parsed = tryParseUrl(raw);
+  if (!parsed || !parsed.hash || parsed.hash.length <= 1) return undefined;
+  const params = new URLSearchParams(parsed.hash.slice(1));
+  if (params.get("v") !== "2") return undefined;
+  const relayUrl = params.get("relay")?.trim();
+  const hostId = params.get("host")?.trim();
+  const pin = params.get("pin")?.trim() || undefined;
+  if (!relayUrl || !hostId) return undefined;
+  const relayParsed = tryParseUrl(relayUrl);
+  if (!relayParsed) return undefined;
+  const cleanParams = new URLSearchParams();
+  cleanParams.set("v", "2");
+  cleanParams.set("relay", relayUrl.replace(/\/+$/u, ""));
+  cleanParams.set("host", hostId);
+  if (pin) cleanParams.set("pin", pin);
+  const basePath = parsed.pathname.replace(/\/+$/u, "");
+  return {
+    origin: `${parsed.origin}${basePath}/#${cleanParams.toString()}`,
+    relayUrl: relayUrl.replace(/\/+$/u, ""),
+    relayHost: relayParsed.host,
+    hostId,
+    ...(pin ? { pin } : {}),
+  };
+}
+
 function shareOriginKindLabel(option: ShareableOriginOption): Parameters<Translate>[0] {
   if (option.kind !== "relay") return ORIGIN_KIND_LABEL[option.kind];
+  const v2 = parseRelayV2ShareUrl(option.origin);
+  if (v2 !== undefined) {
+    return v2.relayHost === "ws.chost.dev"
+      ? "remotePeers.pairing.selfKind.officialRelayV2"
+      : "remotePeers.pairing.selfKind.customRelayV2";
+  }
+  if (option.origin.startsWith("relay-v2://")) {
+    return option.origin.includes("@ws.chost.dev")
+      ? "remotePeers.pairing.selfKind.officialRelayV2"
+      : "remotePeers.pairing.selfKind.customRelayV2";
+  }
   return tryParseUrl(option.origin)?.hostname.endsWith(".r.chost.dev")
     ? "remotePeers.pairing.selfKind.officialRelay"
     : "remotePeers.pairing.selfKind.customRelay";
@@ -121,6 +167,21 @@ export function extractShareableSelfOrigins(
   for (const kind of SHAREABLE_KIND_ORDER) {
     for (const entry of urls) {
       if (entry.kind !== kind) continue;
+      if (kind === "relay") {
+        const v2 = parseRelayV2ShareUrl(entry.url);
+        if (v2 !== undefined) {
+          const dedupeKey = `relay-v2://${v2.hostId}@${v2.relayHost}`;
+          if (!seen.has(dedupeKey)) {
+            seen.add(dedupeKey);
+            result.push({
+              origin: v2.origin,
+              kind: "relay",
+              hostLabel: `${v2.relayHost} · ${v2.hostId.slice(0, 8)}`,
+            });
+          }
+          continue;
+        }
+      }
       try {
         const parsed = new URL(entry.url);
         if (parsed.protocol !== "http:" && parsed.protocol !== "https:") continue;
@@ -180,12 +241,48 @@ export function useShareableSelfOrigins(): SelfShareOriginsState {
 
 function peerShareOptions(peer: RemotePeerSummaryWithSsh): ShareableOriginOption[] {
   const options = new Map<string, ShareableOriginOption>();
-  for (const { origin, kind } of peer.shareOrigins ?? []) {
+  let hasRelayV2Share = false;
+  for (const { origin, kind, relayV2 } of peer.shareOrigins ?? []) {
+    if (kind === "relay") {
+      const v2 = parseRelayV2ShareUrl(origin);
+      if (v2 !== undefined) {
+        hasRelayV2Share = true;
+        if (!options.has(v2.origin)) {
+          options.set(v2.origin, {
+            origin: v2.origin,
+            kind: "relay",
+            hostLabel: `${v2.relayHost} · ${v2.hostId.slice(0, 8)}`,
+          });
+        }
+        continue;
+      }
+      if (relayV2 !== undefined) {
+        hasRelayV2Share = true;
+        const relayParsed = tryParseUrl(relayV2.relayUrl);
+        if (relayParsed && !options.has(origin)) {
+          options.set(origin, {
+            origin,
+            kind: "relay",
+            hostLabel: `${relayParsed.host} · ${relayV2.hostId.slice(0, 8)}`,
+          });
+        }
+        continue;
+      }
+    }
     const parsed = tryParseUrl(origin);
     if (!parsed || options.has(origin)) continue;
     options.set(origin, { origin, kind, hostLabel: parsed.host });
   }
-  if (!isSshPeer(peer) && !options.has(peer.origin)) {
+  if (peer.transportKind === "relay-v2" && !hasRelayV2Share && peer.relayV2 !== undefined) {
+    const relayParsed = tryParseUrl(peer.relayV2.relayUrl);
+    if (relayParsed && !options.has(peer.origin)) {
+      options.set(peer.origin, {
+        origin: peer.origin,
+        kind: "relay",
+        hostLabel: `${relayParsed.host} · ${peer.relayV2.hostId.slice(0, 8)}`,
+      });
+    }
+  } else if (!isSshPeer(peer) && peer.transportKind !== "relay-v2" && !options.has(peer.origin)) {
     const parsed = tryParseUrl(peer.origin);
     if (parsed) {
       const { transportKind } = peer;

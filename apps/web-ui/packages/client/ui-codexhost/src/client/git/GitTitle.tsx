@@ -2,11 +2,11 @@
 import { useCallback, useSyncExternalStore, type ReactNode } from "react";
 import type { PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import { GitBranchIcon } from "./GitIcon.tsx";
-import type { GitWorkbenchStore } from "./git-store.ts";
+import type { GitStoreHandle } from "./git-store-loader.ts";
 import css from "./GitTitle.module.css";
 
 export interface GitTitleInjected {
-  readonly store: GitWorkbenchStore;
+  readonly store: GitStoreHandle;
 }
 
 export type GitTitleProps = PropsRuntime<"sidebar.right.pane.tab.title"> & GitTitleInjected;

@@ -1,6 +1,7 @@
 /** Independent content-to-terminal records keep concurrent browser writes disjoint. */
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { WebTerminalId } from "../types.ts";
+import { scopeTerminalStoragePrefix } from "./relay-v2-scope.ts";
 
 const PREFIX = "dsh.terminal.binding.v1.";
 
@@ -70,6 +71,6 @@ export class TerminalBindings {
   }
 
   private key(sessionId: SessionId, contentId: string): string {
-    return PREFIX + JSON.stringify([sessionId, contentId]);
+    return scopeTerminalStoragePrefix(PREFIX) + JSON.stringify([sessionId, contentId]);
   }
 }

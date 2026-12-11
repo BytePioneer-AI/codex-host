@@ -1,8 +1,66 @@
 # 自建中转
 
-给自己的 codexhost Web 搭一个中转，手机不用装 App。中转只转发加密字节，手机的 TLS 在电脑上解开；控制地址的证书由中转自动申请和续期。完整参数见 [Relay README](../../packages/remote-relay/README.md)。
+给自己的 codexhost Web 搭一个中转，手机不用装 App。中转只转发加密字节，不解密业务数据。
 
-自建中转需要自己的域名，不支持只用 IP。没有域名时，推荐用 [Tailscale](web-remote-access.md#tailscale-https推荐) 或官方中转；能接受 Cloudflare 看到内容时，也可以用 [Cloudflare Tunnel](web-remote-access.md#cloudflare-tunnel)。
+codexhost 当前支持两代自建中转：
+- **Relay v2（推荐，Go 静态单二进制）**：无需 Node.js、无需通配域名 `*.example.com`、无需独占 443 端口；可直接挂在现有 Nginx/Caddy、Cloudflare 或 NAT 非 443 端口后，内置固定入口端到端加密（E2EE）网页壳，256–512 MB 内存的小型服务器即可流畅运行。
+- **Relay v1（兼容旧版，Node.js TLS 透传）**：需要独立域名与通配解析并独占公网 443，由电脑自行申请公网 TLS 证书；适合兼容尚未升级的旧客户端。
+
+## Relay v2 部署（Go 单二进制，推荐）
+
+源码位于 `services/relay-v2/`（独立 `go.mod`，内嵌 `web-shell/`）。
+
+### 1. 编译或使用 Docker
+
+```sh
+# 本地编译当前平台单二进制（或加 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 交叉编译）
+cd services/relay-v2
+go build -trimpath -ldflags="-s -w" -o codexhost-relay-v2 ./cmd/codexhost-relay-v2
+```
+
+或使用多阶段最小镜像 `services/relay-v2/Dockerfile` 构建非 root 容器。
+
+### 2. 启动与获取配对链接
+
+**场景 A：挂在现有 Nginx / Caddy / Cloudflare 后（任意端口，无需独占 443）**
+
+```sh
+./codexhost-relay-v2 \
+  --listen 127.0.0.1:8080 \
+  --data-dir /var/lib/codexhost-relay-v2 \
+  --public-url https://relay.example.com
+```
+
+反向代理只需将 `/` 与 WebSocket 路径（`/v2/host`、`/v2/connect/*`、`/v2/accept/*`）转发到 `127.0.0.1:8080`；`/healthz` 可用于健康检查，`/v2/info` 返回协议信息。
+
+**场景 B：纯 IP 无域名（自签证书 + SPKI Pin）**
+
+```sh
+./codexhost-relay-v2 \
+  --listen :18443 \
+  --data-dir /var/lib/codexhost-relay-v2 \
+  --tls-self-signed
+```
+
+**生成配对链接并填入电脑端：**
+
+```sh
+./codexhost-relay-v2 link --data-dir /var/lib/codexhost-relay-v2 --public-url https://relay.example.com
+```
+
+命令会打印 `https://relay.example.com#accessKey=chrv2_...`（自签模式附带 `&pin=...`）。在电脑端打开「设置 → 连接设备 → 自建加密中转 → 轻量中转 v2」，直接粘贴该链接即可自动拆分地址、访问密钥与证书指纹并立即连接；电脑不再需要申请公网 TLS 证书。
+
+- **访问保护**：默认自动生成并持久化 `chrv2_` 访问密钥（`0600` 权限）；仅在完全内网或由外部网关控制准入时才使用 `--open`。
+- **静态前端与按版本 CDN**：二进制默认内置 E2EE 引导壳；可通过 `--cdn-base-url` 指定按电脑版本号托管的前端静态资源基址（找不到对应版本时自动回退经加密隧道从电脑拉取并缓存），也可通过 `--web-dir` 覆盖内置目录。
+- **优雅重启（Drain）**：发送 `SIGTERM` / `SIGINT` 时，中转会先向在线电脑与客户端广播 `drain` 通知并拒收新连接（`503`），等待客户端平滑重连后再退出。
+
+---
+
+## Relay v1 部署（兼容旧版，Node.js TLS 透传）
+
+完整参数见 [Relay README](../../packages/remote-relay/README.md)。
+
+Relay v1 需要自己的域名，不支持只用 IP。没有域名时，推荐用 Relay v2、[Tailscale](web-remote-access.md#tailscale-https推荐) 或官方中转；能接受 Cloudflare 看到内容时，也可以用 [Cloudflare Tunnel](web-remote-access.md#cloudflare-tunnel)。
 
 ## 部署
 

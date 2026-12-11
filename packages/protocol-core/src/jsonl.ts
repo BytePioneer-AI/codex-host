@@ -46,12 +46,62 @@ export async function* readLfFrames(
   }
 }
 
+/**
+ * ECMA-262 `JSON.parse` can only produce values outside `jsonValueSchema` when
+ * a numeric literal overflows IEEE-754 (`±Infinity`) or an object has an own
+ * `"__proto__"` property. Validate parsed trees directly with zero allocations
+ * on typical depths, falling back to an explicit stack for deeply nested inputs.
+ */
+function isSafeParsedJson(value: unknown, depth = 0): boolean {
+  if (typeof value === "number") return Number.isFinite(value);
+  if (value === null || typeof value !== "object") return true;
+  if (depth >= 128) return isSafeParsedJsonIterative(value);
+  if (Array.isArray(value)) {
+    for (let index = 0; index < value.length; index += 1) {
+      if (!isSafeParsedJson(value[index], depth + 1)) return false;
+    }
+    return true;
+  }
+  for (const key in value) {
+    if (key === "__proto__") return false;
+    if (!isSafeParsedJson((value as Record<string, unknown>)[key], depth + 1)) return false;
+  }
+  return true;
+}
+
+function isSafeParsedJsonIterative(root: object): boolean {
+  const stack: unknown[] = [root];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (typeof current === "number") {
+      if (!Number.isFinite(current)) return false;
+      continue;
+    }
+    if (current === null || typeof current !== "object") continue;
+    if (Array.isArray(current)) {
+      for (let index = current.length - 1; index >= 0; index -= 1) {
+        stack.push(current[index]);
+      }
+      continue;
+    }
+    for (const key in current) {
+      if (key === "__proto__") return false;
+      stack.push((current as Record<string, unknown>)[key]);
+    }
+  }
+  return true;
+}
+
 export function parseJsonFrame(frame: Buffer<ArrayBufferLike>): JsonValue {
   if (frame.length === 0) {
     throw new Error("Protocol stream contained an empty JSONL frame");
   }
   try {
-    return jsonValueSchema.parse(JSON.parse(decoder.decode(frame)));
+    const parsed: unknown = JSON.parse(decoder.decode(frame));
+    if (!isSafeParsedJson(parsed)) {
+      throw new Error("Protocol stream contained invalid JSONL");
+    }
+    return parsed as JsonValue;
   } catch {
     throw new Error("Protocol stream contained invalid JSONL");
   }

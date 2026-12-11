@@ -95,10 +95,24 @@ describe("SessionInputShell draft persistence debouncing and IME trigger deferra
     expect(writer2).toHaveBeenCalledTimes(1);
     expect(writer2).toHaveBeenLastCalledWith({ text: "before pagehide", references: [] });
 
-    // Submit clears the draft and flushes the empty draft immediately.
+    // Submit clears the draft and coalesces draft persistence into a single deferred microtask write.
+    const callsBeforeSubmit = writer2.mock.calls.length;
     shell.setDraft("send me");
     shell.submit("queue");
+    expect(writer2).toHaveBeenCalledTimes(callsBeforeSubmit);
+    await Promise.resolve();
+    expect(writer2).toHaveBeenCalledTimes(callsBeforeSubmit + 1);
     expect(writer2).toHaveBeenLastCalledWith({ text: "", references: [] });
+
+    // An immediate pagehide before the microtask still flushes the cleared draft synchronously.
+    shell.setDraft("send before unload");
+    shell.submit("queue");
+    expect(writer2).toHaveBeenCalledTimes(callsBeforeSubmit + 1);
+    window.dispatchEvent(new Event("pagehide"));
+    expect(writer2).toHaveBeenCalledTimes(callsBeforeSubmit + 2);
+    expect(writer2).toHaveBeenLastCalledWith({ text: "", references: [] });
+    await Promise.resolve();
+    expect(writer2).toHaveBeenCalledTimes(callsBeforeSubmit + 2);
 
     // Dispose flushes any pending draft write before teardown.
     shell.setDraft("before dispose");

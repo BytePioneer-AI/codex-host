@@ -37,9 +37,6 @@ import {
 import { ConversationViewRegistry } from "./view-registry.ts";
 import { ConversationGroupRegistry } from "./group-registry.ts";
 
-/** Coalescing window for high-frequency live-chunk UI notifications when visible. */
-export const LIVE_STREAM_COALESCE_MS = 40;
-
 const SHELL_WINDOW_HIDDEN_EVENT = "codexhost:window-hidden-change";
 
 function isShellWindowHidden(event?: Event): boolean {
@@ -199,27 +196,27 @@ class BoundConversation implements ConversationBinding {
     if (this.disposed || this.timer !== undefined || this.frame !== undefined) return;
     this.detachVisibilityListeners();
     this.deferredWhileHidden = false;
-    this.timer = setTimeout(() => {
-      this.timer = undefined;
-      if (this.disposed) return;
-      if (isWindowHidden()) {
-        this.deferWhileHidden();
-        return;
-      }
-      if (typeof requestAnimationFrame === "function") {
-        this.frame = requestAnimationFrame(() => {
-          this.frame = undefined;
-          if (this.disposed) return;
-          if (isWindowHidden()) {
-            this.deferWhileHidden();
-            return;
-          }
-          this.flush();
-        });
-      } else {
+    if (typeof requestAnimationFrame === "function") {
+      this.frame = requestAnimationFrame(() => {
+        this.frame = undefined;
+        if (this.disposed) return;
+        if (isWindowHidden()) {
+          this.deferWhileHidden();
+          return;
+        }
         this.flush();
-      }
-    }, LIVE_STREAM_COALESCE_MS);
+      });
+    } else {
+      this.timer = setTimeout(() => {
+        this.timer = undefined;
+        if (this.disposed) return;
+        if (isWindowHidden()) {
+          this.deferWhileHidden();
+          return;
+        }
+        this.flush();
+      }, 0);
+    }
   }
 
   private deferWhileHidden(): void {

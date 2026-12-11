@@ -256,3 +256,100 @@ it("reports already accepted input if the connection drops before start confirma
   expect(await submitNativeQueuedInput(request, params)).toMatchObject({ error: { code: -32095 } });
   expect(request).toHaveBeenCalledTimes(4);
 });
+
+it("collapses an idle empty-queue subscribed thread send into a single direct turn/start RPC", async () => {
+  const native = fixture();
+  const request = vi.fn<(method: string, input: JsonObject) => Promise<NativeClientReply>>(
+    async (method, input) => {
+      if (method === "thread/resume") {
+        return {
+          result: {
+            thread: { id: params.threadId, modelProvider: "openai", status: { type: "idle" } },
+          },
+        };
+      }
+      if (method === "thread/read") {
+        return {
+          result: {
+            thread: {
+              id: params.threadId,
+              cwd: "/repo",
+              modelProvider: "openai",
+              createdAt: 1,
+              updatedAt: 1,
+              status: { type: "idle" },
+            },
+          },
+        };
+      }
+      if (method === "thread/turns/list") return { result: { data: [], nextCursor: null } };
+      if (method === "thread/queue/list") return { result: { data: [], nextCursor: null } };
+      if (method === "turn/start") return started;
+      return native(method, input);
+    },
+  );
+  const channel = new NativeClientChannel({
+    events: new ClientChannelEvents(),
+    request,
+    respond: async () => {},
+  });
+
+  // Snapshot subscribes the thread and confirms idle status + empty queue.
+  await channel.snapshot(params.threadId, {}, { includeQueue: true });
+  request.mockClear();
+
+  expect(await channel.request("turn/start", params)).toEqual(started);
+  expect(request.mock.calls).toEqual([
+    [
+      "turn/start",
+      {
+        threadId: params.threadId,
+        clientUserMessageId: params.clientUserMessageId,
+        input: params.input,
+      },
+    ],
+  ]);
+
+  // Immediately after turn/start, status is active so a second queued send uses the queue path.
+  request.mockClear();
+  request.mockImplementation(async (method, input) => {
+    if (method === "thread/read") {
+      return { result: { thread: { id: params.threadId, status: { type: "active" } } } };
+    }
+    return native(method, input);
+  });
+  expect(await channel.request("turn/start", params)).toEqual(added);
+  expect(request.mock.calls.map(([method]) => method)).toEqual(["thread/read", "thread/queue/add"]);
+});
+
+it("falls back to the queue path if direct turn/start is rejected as busy, but never retries timeouts", async () => {
+  const native = fixture({ status: "active" });
+  const busyRequest = vi.fn<(method: string, input: JsonObject) => Promise<NativeClientReply>>(
+    async (method, input) => {
+      if (method === "turn/start") {
+        return {
+          error: { code: -32600, message: "thread already has an active or pending turn" },
+        };
+      }
+      return native(method, input);
+    },
+  );
+  const onBusyFallback = vi.fn();
+  expect(
+    await submitNativeQueuedInput(busyRequest, params, { knownIdleEmpty: true, onBusyFallback }),
+  ).toEqual(added);
+  expect(onBusyFallback).toHaveBeenCalledOnce();
+  expect(busyRequest.mock.calls.map(([method]) => method)).toEqual([
+    "turn/start",
+    "thread/read",
+    "thread/queue/add",
+  ]);
+
+  const timeoutRequest = vi.fn<(method: string, input: JsonObject) => Promise<NativeClientReply>>(
+    async () => ({ error: { code: -32093, message: "Timeout" } }),
+  );
+  expect(await submitNativeQueuedInput(timeoutRequest, params, { knownIdleEmpty: true })).toEqual({
+    error: { code: -32093, message: "Timeout" },
+  });
+  expect(timeoutRequest).toHaveBeenCalledTimes(1);
+});

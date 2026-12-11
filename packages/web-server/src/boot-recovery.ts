@@ -207,6 +207,12 @@ export const BOOT_RECOVERY_SCRIPT = `(() => {
     if (!target || target.tagName !== "SCRIPT") return false;
     const raw = target.getAttribute?.("src") || target.src;
     if (!raw) return false;
+    if (
+      target.getAttribute?.("data-codexhost-boot-script") === "1" ||
+      target.dataset?.codexhostBootScript === "1"
+    ) {
+      return true;
+    }
     try {
       const url = new URL(raw, document.baseURI || location.href);
       if (url.origin !== location.origin) return false;

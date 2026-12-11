@@ -22,9 +22,9 @@ import {
   sharedCliInstallationCache,
   summarizeCachedCliUpdates,
 } from "./cli-installation-cache.ts";
-import { preloadHostSettings } from "./HostSettingsSection.tsx";
+import { preloadHostSettings } from "./host-settings-loader.ts";
 import { opsPreferencesStore, setCliUpdatesMuted } from "./ops-preferences-store.ts";
-import type { OpsCliUpdate } from "./ops-strip-model.ts";
+import type { OpsCliUpdate } from "./cli-update-summary.ts";
 import { RoleHarnessIcon } from "./roles/RoleHarnessIcon.tsx";
 import { setSettingsOpen } from "./settings-open-store.ts";
 import { setHostUpdateAvailable } from "./update-badge-store.ts";

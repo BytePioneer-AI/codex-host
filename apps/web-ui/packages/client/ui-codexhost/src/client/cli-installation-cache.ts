@@ -4,7 +4,7 @@ import {
   summarizeCliUpdates,
   type HarnessCliCheckInput,
   type OpsCliUpdate,
-} from "./ops-strip-model.ts";
+} from "./cli-update-summary.ts";
 
 /** Matches the sidebar CLI update polling window so cached results stay reusable across jumps. */
 export const CLI_INSTALLATION_CACHE_TTL_MS = 12 * 60_000;

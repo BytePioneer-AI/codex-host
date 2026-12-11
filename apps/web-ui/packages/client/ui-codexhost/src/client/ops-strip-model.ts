@@ -1,13 +1,10 @@
-import {
-  groupAccountCreditsWindows,
-  type AccountBalanceSnapshot,
-  type AccountCreditsSnapshot,
-  type CodexAccountSummary,
-  type CodexAccountUsageResult,
-  type CodexInstallationState,
-  type HarnessAccountInspectResult,
-  type HarnessInstallationState,
-  type HarnessPluginDescriptor,
+import { groupAccountCreditsWindows } from "@codexhost/shared-contracts/constants";
+import type {
+  AccountBalanceSnapshot,
+  AccountCreditsSnapshot,
+  CodexAccountSummary,
+  CodexAccountUsageResult,
+  HarnessAccountInspectResult,
 } from "@codexhost/shared-contracts";
 import type { QuotaOrbEdge, QuotaOrbPosition } from "./ops-preferences-store.ts";
 
@@ -41,14 +38,19 @@ export interface OpsAccountQuota {
   readonly balance?: AccountBalanceSnapshot;
 }
 
-export interface OpsCliUpdate {
-  readonly harnessId: string;
-  readonly harnessName: string;
-  readonly currentVersion: string;
-  readonly latestVersion: string;
-  readonly canUpdate: boolean;
-  readonly versionKind: "cli" | "application";
-}
+import {
+  codexInstallationToCliCheckInput,
+  summarizeCliUpdates,
+  type HarnessCliCheckInput,
+  type OpsCliUpdate,
+} from "./cli-update-summary.ts";
+
+export {
+  codexInstallationToCliCheckInput,
+  summarizeCliUpdates,
+  type HarnessCliCheckInput,
+  type OpsCliUpdate,
+};
 
 export interface OpsStripSnapshot {
   readonly accounts: readonly OpsAccountQuota[];
@@ -75,11 +77,6 @@ export interface OpsQuotaPeriodLabels {
 export interface CodexAccountQuotaInput {
   readonly account: CodexAccountSummary;
   readonly usage: CodexAccountUsageResult;
-}
-
-export interface HarnessCliCheckInput {
-  readonly plugin: Pick<HarnessPluginDescriptor, "id" | "name">;
-  readonly state: HarnessInstallationState;
 }
 
 export function remainingPercent(usedPercent: number): number {
@@ -540,45 +537,6 @@ export function mergeLiveQuotaCredits(
     windows,
   };
   return sortAccountQuotas([...previous, created]);
-}
-
-export function codexInstallationToCliCheckInput(
-  state: CodexInstallationState,
-): HarnessCliCheckInput | null {
-  if (state.status.status === "notInstalled" || !state.currentVersion) return null;
-  const autoUpdatable = state.source === "cli" && state.installChannel === "npm" && state.canUpdate;
-  return {
-    plugin: { id: "codex", name: "Codex" },
-    state: {
-      currentVersion: state.currentVersion,
-      latestVersion: state.latestVersion,
-      ...(state.latestVersionKind ? { latestVersionKind: state.latestVersionKind } : {}),
-      updateAvailable: state.updateAvailable,
-      canUpdate: autoUpdatable,
-      versionKind: state.source === "desktop" ? "application" : "cli",
-    },
-  };
-}
-
-export function summarizeCliUpdates(checks: readonly HarnessCliCheckInput[]): OpsCliUpdate[] {
-  return checks
-    .filter(
-      ({ state }) =>
-        state.updateAvailable &&
-        state.canUpdate &&
-        state.versionKind !== "application" &&
-        state.latestVersion.trim().length > 0 &&
-        state.latestVersion.toLowerCase() !== "unknown",
-    )
-    .map(({ plugin, state }) => ({
-      harnessId: plugin.id,
-      harnessName: plugin.name,
-      currentVersion: state.currentVersion,
-      latestVersion: state.latestVersion,
-      canUpdate: state.canUpdate,
-      versionKind: state.versionKind ?? "cli",
-    }))
-    .sort((left, right) => left.harnessName.localeCompare(right.harnessName));
 }
 
 export const QUOTA_POPOVER_MAX_HEIGHT = 440;

@@ -15,7 +15,7 @@ import type { ChatNode } from "../../ui-chat/src/client/contract/chat-nodes.ts";
 import { assistantDefinition } from "../../ui-chat/src/client/conversation-nodes/assistant.ts";
 import { chatViewDefinition } from "../../ui-chat/src/client/conversation-nodes/chat-snapshot-builder.ts";
 import { ConversationNodeAssembler } from "../src/client/conversation/assembler.ts";
-import { LIVE_STREAM_COALESCE_MS, UiConversation } from "../src/client/conversation/assembly.ts";
+import { UiConversation } from "../src/client/conversation/assembly.ts";
 
 it.each([
   { path: "live frames", baselineSize: 0 },
@@ -99,6 +99,10 @@ it.each([
   const live = reply();
   expect(live.text.length).toBe(expected.length);
   expect(live).toMatchObject({ text: expected, status: "running" });
+
+  // Active same-block text deltas coalesce in-place rather than growing maps/match arrays linearly.
+  const internalInputs = (assembler as unknown as { inputs: Map<number, unknown> }).inputs;
+  expect(internalInputs.size).toBeLessThanOrEqual(5);
 
   assembler.prepend(
     [
@@ -273,7 +277,7 @@ describe("UiConversation live-chunk coalescing and hidden-window deferral", () =
     };
   }
 
-  it("coalesces bursts of live chunks within the time window and flushes immediately on settlement", async () => {
+  it("coalesces bursts of live chunks within a single animation frame and flushes immediately on settlement", async () => {
     vi.useFakeTimers();
     const frames: FrameRequestCallback[] = [];
     vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
@@ -290,24 +294,19 @@ describe("UiConversation live-chunk coalescing and hidden-window deferral", () =
       h.pushChunk(", ");
       h.pushChunk("world");
 
-      // Nothing published yet while within the coalescing window.
+      // Single-layer rAF scheduled immediately (no extra 40ms timer delay); burst coalesces into 1 frame.
+      expect(frames).toHaveLength(1);
       expect(h.notifications).not.toHaveBeenCalled();
       expect(h.currentReply()).toBeUndefined();
 
-      vi.advanceTimersByTime(LIVE_STREAM_COALESCE_MS - 1);
-      expect(h.notifications).not.toHaveBeenCalled();
-
-      // At LIVE_STREAM_COALESCE_MS, a single paint-aligned rAF flushes the entire burst once.
-      vi.advanceTimersByTime(1);
-      expect(frames).toHaveLength(1);
-      expect(h.notifications).not.toHaveBeenCalled();
       frames.shift()!(16);
       expect(h.notifications).toHaveBeenCalledTimes(1);
       expect(h.currentReply()).toEqual({ status: "running", text: "Hello, world" });
 
       // A subsequent burst followed immediately by a durable settlement flushes synchronously
-      // without waiting for the coalescing timer or rAF.
+      // without waiting for the pending rAF.
       h.pushChunk("!");
+      expect(frames).toHaveLength(1);
       expect(h.notifications).toHaveBeenCalledTimes(1);
 
       const messageSeq = SessionSeq(3);
@@ -344,9 +343,28 @@ describe("UiConversation live-chunk coalescing and hidden-window deferral", () =
       expect(h.notifications).toHaveBeenCalledTimes(2);
       expect(h.currentReply()).toEqual({ status: "settled", text: "Hello, world!" });
 
-      // Cancelled pending timer must not trigger an extra redundant notification later.
-      vi.advanceTimersByTime(LIVE_STREAM_COALESCE_MS * 3);
+      // Cancelled pending frame must not trigger an extra redundant notification later.
+      frames.shift()?.(32);
+      vi.advanceTimersByTime(100);
       expect(h.notifications).toHaveBeenCalledTimes(2);
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it("falls back to setTimeout(fn, 0) coalescing when requestAnimationFrame is unavailable", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("requestAnimationFrame", undefined);
+
+    const h = createConversationHarness();
+    try {
+      h.pushChunk("Node ");
+      h.pushChunk("fallback");
+      expect(h.notifications).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(0);
+      expect(h.notifications).toHaveBeenCalledTimes(1);
+      expect(h.currentReply()).toEqual({ status: "running", text: "Node fallback" });
     } finally {
       await h.dispose();
     }
@@ -431,7 +449,7 @@ describe("UiConversation live-chunk coalescing and hidden-window deferral", () =
     expect(winListeners.size).toBe(0);
   });
 
-  it("defers a mid-flight 40ms/rAF flush if the window hides before paint and ignores callbacks after dispose", async () => {
+  it("defers a mid-flight rAF flush if the window hides before paint and ignores callbacks after dispose", async () => {
     vi.useFakeTimers();
     let docHidden = false;
     const docListeners = new Set<() => void>();
@@ -466,12 +484,12 @@ describe("UiConversation live-chunk coalescing and hidden-window deferral", () =
 
     const h = createConversationHarness();
     try {
-      // Case 1: window hides while the 40ms timer is pending -> timer transitions to hidden deferral.
+      // Case 1: window hides while rAF is pending -> rAF defers instead of flushing.
       h.pushChunk("alpha");
+      expect(frames).toHaveLength(1);
       docHidden = true;
-      vi.advanceTimersByTime(LIVE_STREAM_COALESCE_MS);
+      frames.shift()!(16);
       expect(h.notifications).not.toHaveBeenCalled();
-      expect(frames).toHaveLength(0);
       expect(docListeners.size).toBe(1);
 
       docHidden = false;
@@ -479,29 +497,14 @@ describe("UiConversation live-chunk coalescing and hidden-window deferral", () =
       expect(h.notifications).toHaveBeenCalledTimes(1);
       expect(h.currentReply()).toEqual({ status: "running", text: "alpha" });
 
-      // Case 2: window hides after timer fired while rAF is pending -> rAF defers instead of flushing.
-      h.pushChunk(" beta");
-      vi.advanceTimersByTime(LIVE_STREAM_COALESCE_MS);
-      expect(frames).toHaveLength(1);
-      docHidden = true;
-      frames.shift()!(16);
-      expect(h.notifications).toHaveBeenCalledTimes(1);
-      expect(docListeners.size).toBe(1);
-
-      docHidden = false;
-      for (const listener of [...docListeners]) listener();
-      expect(h.notifications).toHaveBeenCalledTimes(2);
-      expect(h.currentReply()).toEqual({ status: "running", text: "alpha beta" });
-
-      // Case 3: dispose while an rAF callback is queued -> late callback neither flushes nor attaches listeners.
+      // Case 2: dispose while an rAF callback is queued -> late callback neither flushes nor attaches listeners.
       h.pushChunk(" gamma");
-      vi.advanceTimersByTime(LIVE_STREAM_COALESCE_MS);
       expect(frames).toHaveLength(1);
       const staleFrame = frames.shift()!;
       await h.dispose();
       docHidden = true;
       staleFrame(32);
-      expect(h.notifications).toHaveBeenCalledTimes(2);
+      expect(h.notifications).toHaveBeenCalledTimes(1);
       expect(docListeners.size).toBe(0);
       expect(winListeners.size).toBe(0);
     } finally {

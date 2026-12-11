@@ -112,6 +112,14 @@ export class ChatViewport {
   private liveAnchor: LiveReadingAnchor | null = null;
   private widthResizeLock: { readonly anchor: LiveReadingAnchor; expiresAt: number } | null = null;
   private liveAnchorTimer: number | null = null;
+  /** Per-element overflow-y scrollability cache, cleared on resize/detach. */
+  private overflowScrollable = new WeakMap<HTMLElement, boolean>();
+  /** Per-target scrollable ancestor chain cache to avoid repeated getComputedStyle walks on wheel/touchmove. */
+  private scrollableAncestorsCache: {
+    readonly target: Element;
+    readonly scroller: HTMLElement;
+    readonly ancestors: readonly HTMLElement[];
+  } | null = null;
   private readerIntentActive = false;
   private readerIntentDeadline = 0;
 
@@ -145,6 +153,7 @@ export class ChatViewport {
     if (canObserve) {
       this.observer = new ResizeObserver(() => {
         if (this.elements !== elements) return;
+        this.clearScrollableAncestorCache();
         const widthChanged = this.recordLayoutWidths();
         this.syncViewportWidth();
         this.invalidate();
@@ -181,7 +190,47 @@ export class ChatViewport {
     this.touchY = null;
     this.viewportWidth = null;
     this.lastLayoutWidth = null;
+    this.clearScrollableAncestorCache();
     this.observation = { top: 0, floor: null, landing: null };
+  }
+
+  private clearScrollableAncestorCache(): void {
+    this.scrollableAncestorsCache = null;
+    this.overflowScrollable = new WeakMap();
+  }
+
+  private isOverflowYScrollable(node: HTMLElement): boolean {
+    const cached = this.overflowScrollable.get(node);
+    if (cached !== undefined) return cached;
+    const scrollable = /auto|scroll/.test(getComputedStyle(node).overflowY);
+    this.overflowScrollable.set(node, scrollable);
+    return scrollable;
+  }
+
+  private scrollableAncestorsFor(target: Element, scroller: HTMLElement): readonly HTMLElement[] {
+    const cached = this.scrollableAncestorsCache;
+    if (cached !== null && cached.target === target && cached.scroller === scroller) {
+      let valid = true;
+      for (let i = 0; i < cached.ancestors.length; i += 1) {
+        if (!cached.ancestors[i]!.isConnected) {
+          valid = false;
+          break;
+        }
+      }
+      if (valid) return cached.ancestors;
+    }
+    const ancestors: HTMLElement[] = [];
+    for (
+      let node: Element | null = target;
+      node !== null && node !== scroller;
+      node = node.parentElement
+    ) {
+      if (node instanceof HTMLElement && this.isOverflowYScrollable(node)) {
+        ancestors.push(node);
+      }
+    }
+    this.scrollableAncestorsCache = { target, scroller, ancestors };
+    return ancestors;
   }
 
   private applyViewportWidth(width: number): void {
@@ -928,7 +977,7 @@ export class ChatViewport {
     const preserveRubberBand = target <= 0 && metrics.top < 0;
     const top = Math.max(0, Math.min(metrics.floor, target));
     if (!preserveRubberBand && top !== metrics.top) this.elements.scroller.scrollTop = top;
-    const actual = preserveRubberBand ? metrics.top : this.elements.scroller.scrollTop;
+    const actual = preserveRubberBand ? metrics.top : top;
     const clampedBottom = target > metrics.floor + 0.5;
     const landing: ViewportLanding = {
       metrics: { ...metrics, top: actual },
@@ -1100,6 +1149,7 @@ export class ChatViewport {
   private readonly onIntent = (event: Event): void => {
     if (event.type === "touchend" || event.type === "touchcancel") {
       this.touchY = null;
+      this.scrollableAncestorsCache = null;
       return;
     }
     const isWheel = event instanceof WheelEvent;
@@ -1148,17 +1198,11 @@ export class ChatViewport {
     if (event instanceof PointerEvent && event.pointerType === "touch") return;
     // Inner scrollports (tool/code panels and multi-line composer editors) own
     // gestures in directions where they still have remaining scroll room.
-    if (event.target instanceof Element) {
-      for (
-        let node: Element | null = event.target;
-        node && node !== this.elements?.scroller;
-        node = node.parentElement
-      ) {
-        if (
-          node instanceof HTMLElement &&
-          node.scrollHeight > node.clientHeight &&
-          /auto|scroll/.test(getComputedStyle(node).overflowY)
-        ) {
+    if (event.target instanceof Element && this.elements !== null) {
+      const ancestors = this.scrollableAncestorsFor(event.target, this.elements.scroller);
+      for (let i = 0; i < ancestors.length; i += 1) {
+        const node = ancestors[i]!;
+        if (node.scrollHeight > node.clientHeight) {
           if (isWheel) {
             const canScrollUp = event.deltaY < 0 && node.scrollTop > 0;
             const canScrollDown =

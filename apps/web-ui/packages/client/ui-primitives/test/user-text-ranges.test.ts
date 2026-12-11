@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { harnessCommandMentionPath } from "@codexhost/shared-contracts";
+import { harnessCommandMentionPath } from "@codexhost/shared-contracts/mentions";
 import { brandString } from "@deepseek-ai/dsh-brand";
 import type { SessionId } from "@deepseek-ai/dsh-session";
 import { formatSessionReferenceMention } from "../../../context/session-reference/src/uri.ts";

@@ -367,9 +367,9 @@ Web 右栏读取未加载的原生 Subagent 时，只有声明 `subagents.suppor
 
 `npm run build:typescript` 在 TypeScript 编译后执行 `npm run build:plugins`，按发行清单生成 Host 的相邻插件目录。`npm start` 沿用这个构建路径；`--no-build` 需要之前已生成插件产物。根目录普通发行构建包含预装插件，核心 Host 自身则不依赖这些 Adapter 包。
 
-[`build-plugin.mjs`](../../packages/harness-adapter/scripts/build-plugin.mjs) 将每个插件入口及其经审查的 JavaScript 运行依赖分别打成 `plugin.mjs`，并复制 Manifest 和图标；不打包原生 Harness 可执行文件或登录态。[`harness-plugins.mjs`](../../scripts/release/harness-plugins.mjs) 负责发行集合编排、文件清单与启用配置。构建输出是可重建的产物目录，不应指向用户插件目录。
+[`build-plugin.mjs`](../../packages/harness-adapter/scripts/build-plugin.mjs) 提供两种构建形态：独立插件通过 `buildHarnessPlugin` 打成自包含的单文件 `plugin.mjs`；发行预装集合通过 `buildSharedHarnessPlugins` 以多入口 ESM 代码分割（`splitting: true` + `minify`）将各插件的公共运行依赖（如 `zod`、`@agentclientprotocol/sdk` 等）提取到相邻 `_shared/*.mjs`，同时各自保留 `<id>/plugin.mjs`、Manifest 和图标，不打包原生 Harness 可执行文件或登录态。[`harness-plugins.mjs`](../../scripts/release/harness-plugins.mjs) 负责发行集合编排、共享块引用闭包校验与启用配置。构建输出是可重建的产物目录，不应指向用户插件目录；单独复制或搬移预装插件时必须一并携带 `_shared/` 目录。
 
-Host release Bundle 不再包含 Adapter 或 Harness SDK；Bundle 审计拒绝它们重新泄漏进核心。npm 和 Installer 的文件白名单包含每个插件的入口、Manifest、图标及根目录启用文件，现有第三方许可声明继续随发行版交付。
+`_shared` 仅在显式标记为共享块根的预装/打包插件根目录保留为共享模块目录（加载前在 `importGate` 内复核无符号链接逃逸）；用户自定义插件根目录保持既有发现规则，允许普通目录名与 Manifest ID 不同（包括名为 `_shared` 且含有效 `manifest.json` 的普通插件目录）。Host release Bundle 不包含 Adapter 或 Harness SDK；Bundle 审计拒绝它们泄漏进核心。npm 和 Installer 的文件白名单包含每个插件的入口、Manifest、图标、根目录启用文件以及经入口静态/动态导入闭包核验的 `_shared/*.mjs`（拒绝缺失或孤立文件），现有第三方许可声明继续随发行版交付。
 
 DeepSeek 插件通过自身的 HTTP/WebSocket 实现连接受支持的本机 DSH，不打包 DSH CLI。Legacy 专用的 `@deepseek-ai/dsh-apiproxy`、`@deepseek-ai/dsh-session` SDK 及其打包项已移除；只有 V0/V3 `settings/describe` 权限解析使用的 `schemastery` 也随这两个 profile 移除，插件运行依赖只剩 `diff`、`ws` 和 `zod`。V4 profile 和 Assistant 流解析属于插件，不进入 Host 或 Renderer；V4 的 `developer/message`、surface 引用和 Fork closer 也不会泄漏到公共契约。
 

@@ -195,7 +195,7 @@ export function RelatedThreadsHeaderAction({
       setCoords({ top, left });
     };
     updatePosition();
-    const onPointerDown = (event: MouseEvent) => {
+    const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (
         target &&
@@ -209,11 +209,11 @@ export function RelatedThreadsHeaderAction({
       if (event.key === "Escape") setOpen(false);
     };
     window.addEventListener("resize", updatePosition);
-    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("pointerdown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("resize", updatePosition);
-      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     };
   }, [open]);
@@ -228,10 +228,10 @@ export function RelatedThreadsHeaderAction({
   if (
     totalCount === 0 &&
     !open &&
-    subagents.status === "ready" &&
-    sidechats.status === "ready" &&
     subagents.nextCursor === null &&
-    sidechats.nextCursor === null
+    sidechats.nextCursor === null &&
+    subagents.status !== "error" &&
+    sidechats.status !== "error"
   ) {
     return null;
   }
@@ -258,7 +258,7 @@ export function RelatedThreadsHeaderAction({
         onClick={() => setOpen((prev) => !prev)}
       >
         <IconAgentPresetOutlineRegular size={13} />
-        <span>{t("header.button.label")}</span>
+        <span className={css.triggerLabel}>{t("header.button.label")}</span>
         <span className={css.countBadge}>{totalCount}</span>
         {hasRunning ? <span className={css.runningDot} /> : null}
         <IconChevronDownOutlineRegular size={12} />

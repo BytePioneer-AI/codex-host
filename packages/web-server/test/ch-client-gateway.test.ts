@@ -24,6 +24,7 @@ import {
   HOST_EXTENSION_UPLOAD_PATH,
   PEER_DELEGATION_CHANNEL_METHOD,
   PEER_WATCH_NUDGE_METHOD,
+  RELATED_THREADS_CHANGED_CAPABILITY,
   RELATED_THREADS_HOST_READ_METHOD,
   THREAD_SECTION_CAPABILITY,
   clientChannelEventSchema,
@@ -598,6 +599,69 @@ it("gates harness-accounts-changed behind harnessAccountsChangedV1", async (t) =
     type: "harness-accounts-changed" as const,
     cursor,
     harnessId: harnessIdSchema.parse("pi"),
+  };
+  for (const listener of host.listeners) listener(event);
+  host.changed("shared", "thread/name/updated");
+  const changed = {
+    type: "changed",
+    cursor: { epoch: host.epoch, sequence: cursor.sequence + 1 },
+    threadId: "shared",
+    method: "thread/name/updated",
+  };
+
+  async function readThree(response: Response) {
+    assert.equal(response.status, 200);
+    const reader = defined(response.body).pipeThrough(new TextDecoderStream()).getReader();
+    try {
+      let text = "";
+      while (text.split("\n").length <= 3) {
+        const next = await reader.read();
+        assert.equal(next.done, false);
+        text += next.value;
+      }
+      return text
+        .trim()
+        .split("\n")
+        .map((line) => clientChannelEventSchema.parse(JSON.parse(line)));
+    } finally {
+      await reader.cancel();
+    }
+  }
+
+  const [legacyFrames, capableFrames] = await Promise.all([readThree(legacy), readThree(capable)]);
+  assert.deepEqual(legacyFrames.slice(1), [
+    { type: "hello", version: 1, reset: true, cursor },
+    changed,
+  ]);
+  assert.deepEqual(capableFrames.slice(1), [event, changed]);
+});
+
+it("gates related-threads-changed behind relatedThreadsChangedV1", async (t) => {
+  const host = new FakeChChannel();
+  const server = createServer((request, response) => {
+    void serveChClientGateway(host, request, response);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const controller = new AbortController();
+  t.after(() => {
+    controller.abort();
+    server.closeAllConnections();
+    server.close();
+  });
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/ch/v1/events`;
+  const options = { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5_000)]) };
+  const [legacy, capable] = await Promise.all([
+    fetch(url, options),
+    fetch(`${url}?${RELATED_THREADS_CHANGED_CAPABILITY}=1`, options),
+  ]);
+  const cursor = { epoch: host.epoch, sequence: ++host.sequence };
+  const event = {
+    type: "related-threads-changed" as const,
+    cursor,
+    parentId: "parent-1",
+    kind: "subagent" as const,
+    childId: "child-1",
   };
   for (const listener of host.listeners) listener(event);
   host.changed("shared", "thread/name/updated");

@@ -134,14 +134,17 @@ function observedInputs(
 
 type PendingInput = PendingSubmission | InboxState["next-step"][number];
 
-type ChatNodeListProps = Omit<ComponentProps<typeof ChatNodeSeat>, "nodeKey" | "groupPart"> & {
+export type ChatNodeListProps = Omit<
+  ComponentProps<typeof ChatNodeSeat>,
+  "nodeKey" | "groupPart"
+> & {
   readonly entries: readonly RenderEntry[];
   readonly useChatGroup: ChatViewSlotProps["useChatGroup"];
   readonly pendingInputs: readonly PendingInput[];
   readonly lastInputTurn: number | undefined;
 };
 
-const ChatNodeList = memo(function ChatNodeList({
+export const ChatNodeList = memo(function ChatNodeList({
   entries,
   useChatGroup,
   pendingInputs,

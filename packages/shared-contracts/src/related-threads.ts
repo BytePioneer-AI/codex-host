@@ -1,12 +1,13 @@
 import { z } from "zod";
-
-export const RELATED_THREADS_LIST_METHOD = "codexhost/relatedThreads/list" as const;
-export const RELATED_THREADS_READ_METHOD = "codexhost/relatedThreads/read" as const;
-export const RELATED_THREADS_FOLLOW_METHOD = "codexhost/relatedThreads/follow" as const;
-export const RELATED_THREADS_HOST_READ_METHOD = "codexhost/relatedThreads/hostRead" as const;
-
-export const RELATED_THREAD_HIDDEN_ERROR_CODE = "session/related-thread-hidden" as const;
-export const RELATED_THREAD_IMAGE_PATH = "/api/codexhost/related-threads/image" as const;
+export {
+  RELATED_THREADS_CHANGED_EVENT,
+  RELATED_THREADS_FOLLOW_METHOD,
+  RELATED_THREADS_HOST_READ_METHOD,
+  RELATED_THREADS_LIST_METHOD,
+  RELATED_THREADS_READ_METHOD,
+  RELATED_THREAD_HIDDEN_ERROR_CODE,
+  RELATED_THREAD_IMAGE_PATH,
+} from "./web-constants.js";
 
 export const relatedThreadBodyUnavailableReasonSchema = z.enum([
   "cold-read-unsupported",
@@ -18,6 +19,13 @@ export type RelatedThreadBodyUnavailableReason = z.infer<
 
 export const relatedThreadKindSchema = z.enum(["subagent", "sidechat"]);
 export type RelatedThreadKind = z.infer<typeof relatedThreadKindSchema>;
+
+export const relatedThreadsChangedEventSchema = z.object({
+  parentId: z.string().min(1).optional(),
+  kind: relatedThreadKindSchema.optional(),
+  childId: z.string().min(1).optional(),
+});
+export type RelatedThreadsChangedEvent = z.infer<typeof relatedThreadsChangedEventSchema>;
 
 export const relatedThreadStatusSchema = z.enum([
   "running",
@@ -161,6 +169,28 @@ export const relatedThreadItemSchema = z.discriminatedUnion("type", [
 ]);
 export type RelatedThreadItem = z.infer<typeof relatedThreadItemSchema>;
 
+export const relatedThreadProjectedImageLocationSchema = z.object({
+  itemId: z.string(),
+  index: z.number().int().min(0).optional(),
+});
+export type RelatedThreadProjectedImageLocation = z.infer<
+  typeof relatedThreadProjectedImageLocationSchema
+>;
+
+export const relatedThreadProjectedTurnSchema = z.object({
+  events: z.array(z.unknown()),
+  turnTime: z
+    .object({
+      start: z.number().nullable(),
+      end: z.number().nullable(),
+    })
+    .optional(),
+  turnChanges: z.array(z.unknown()).optional(),
+  images: z.record(z.string(), relatedThreadImageSchema).optional(),
+  imageLocations: z.record(z.string(), relatedThreadProjectedImageLocationSchema).optional(),
+});
+export type RelatedThreadProjectedTurn = z.infer<typeof relatedThreadProjectedTurnSchema>;
+
 export const relatedThreadTurnSchema = z.object({
   id: z.string(),
   status: z.string(),
@@ -168,6 +198,7 @@ export const relatedThreadTurnSchema = z.object({
   completedAt: z.number().finite().optional(),
   errorMessage: z.string().nullable().optional(),
   items: z.array(relatedThreadItemSchema),
+  projected: relatedThreadProjectedTurnSchema.optional(),
 });
 export type RelatedThreadTurn = z.infer<typeof relatedThreadTurnSchema>;
 

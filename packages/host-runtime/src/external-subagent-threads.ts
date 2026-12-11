@@ -16,6 +16,14 @@ import { hostThreadIdSchema, type NativeSessionRef } from "@codexhost/shared-con
 import { withoutInjectedText } from "./external-thread-side-chat.js";
 import { normalizeTurnTiming, type ExternalThreadStore } from "./external-thread-repository.js";
 
+const GENERIC_SUBAGENT_TOOL_TITLES = new Set(["invoke_subagent", "send_message"]);
+
+function isGenericSubagentToolTitle(title: string | null | undefined): boolean {
+  if (typeof title !== "string") return true;
+  const trimmed = title.trim();
+  return trimmed.length === 0 || GENERIC_SUBAGENT_TOOL_TITLES.has(trimmed.toLowerCase());
+}
+
 function childCreateRequest(
   parent: Pick<StoredThreadRecordV1, "hostThreadId" | "harnessId">,
   nativeRef: NativeSessionRef,
@@ -129,12 +137,21 @@ function subagentMaterializer(
       if (matched) existing = await store.getThread(matched.hostThreadId);
     }
     if (existing?.state === "ready") {
-      if (existing.nativeSessionRef?.nativeSessionId === nativeRef.nativeSessionId) return existing;
+      const upgraded =
+        existing.nativeSessionRef?.nativeSessionId === nativeRef.nativeSessionId &&
+        isGenericSubagentToolTitle(existing.title) &&
+        !isGenericSubagentToolTitle(child.description) &&
+        child.description.trim().length > 0
+          ? await store
+              .setTitle(existing.hostThreadId, child.description.trim())
+              .catch(() => existing)
+          : existing;
+      if (upgraded.nativeSessionRef?.nativeSessionId === nativeRef.nativeSessionId) return upgraded;
       if (!previousRef) throw new Error("Subagent belongs to a different Native Session");
       // Only children retained in a validated rollback Snapshot are rebound. Native
       // Session IDs remain part of ordinary lookup, so later reused IDs cannot
       // accidentally select children removed by a previous rollback.
-      return rebind(existing, parent);
+      return rebind(upgraded, parent);
     }
 
     // MappingStore atomically deduplicates overlapping live/history creation.

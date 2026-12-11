@@ -454,7 +454,6 @@ export class SharedThreadBridge {
         USAGE_STATISTICS_METHOD,
         SKILLS_LIST_METHOD,
         THREAD_HANDOFF_METHOD,
-        RELATED_THREADS_HOST_READ_METHOD,
       ].some((value) => value === method)
     );
   }

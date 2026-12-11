@@ -12,6 +12,7 @@ import {
   GROUP_TURN_NOTIFICATIONS_CAPABILITY,
   HARNESS_ACCOUNTS_CHANGED_CAPABILITY,
   LIVE_DELTA_CAPABILITY,
+  RELATED_THREADS_CHANGED_CAPABILITY,
   THREAD_SECTION_CAPABILITY,
   jsonRpcErrorSchema,
   type ClientChannelDescriptor,
@@ -163,6 +164,7 @@ export class HostClientChannel {
       url.searchParams.set(AGENT_ROLES_CAPABILITY, "1");
       url.searchParams.set(GROUP_TURN_NOTIFICATIONS_CAPABILITY, "1");
       url.searchParams.set(HARNESS_ACCOUNTS_CHANGED_CAPABILITY, "1");
+      url.searchParams.set(RELATED_THREADS_CHANGED_CAPABILITY, "1");
       url.searchParams.set(LIVE_DELTA_CAPABILITY, "1");
       if (this.cursor) {
         url.searchParams.set("epoch", this.cursor.epoch);

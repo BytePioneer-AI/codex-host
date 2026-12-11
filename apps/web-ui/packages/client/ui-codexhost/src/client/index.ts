@@ -22,8 +22,15 @@ import {
   RELAY_V2_READY_EVENT,
   REMOTE_PEERS_CHANGED_EVENT,
 } from "@codexhost/shared-contracts/remote-peers";
-import { HARNESS_ACCOUNTS_CHANGED_METHOD } from "@codexhost/shared-contracts/constants";
-import type { AgentRole, RelatedThreadTarget } from "@codexhost/shared-contracts";
+import {
+  HARNESS_ACCOUNTS_CHANGED_METHOD,
+  RELATED_THREADS_CHANGED_EVENT,
+} from "@codexhost/shared-contracts/constants";
+import type {
+  AgentRole,
+  RelatedThreadsChangedEvent,
+  RelatedThreadTarget,
+} from "@codexhost/shared-contracts";
 import { registerHarnessDiscovery } from "./harness-discovery.tsx";
 import { registerSkillLibrary } from "./skill-library.tsx";
 import { registerThreadReferenceDiscovery } from "./thread-reference-discovery.ts";
@@ -98,7 +105,11 @@ import {
   navigateRelatedLink,
   parseRelatedDeepLink,
 } from "./related-threads/related-threads-deeplink.ts";
-import { RELATED_THREADS_LOCALE_NS } from "./related-threads/related-threads-locales.ts";
+import {
+  en as relatedThreadsEn,
+  RELATED_THREADS_LOCALE_NS,
+  zh as relatedThreadsZh,
+} from "./related-threads/related-threads-locales.ts";
 import { RelatedThreadsStore } from "./related-threads/related-threads-store.ts";
 import { chatFileMentions } from "./file-mentions.ts";
 import {
@@ -590,6 +601,14 @@ export function apply(ctx: ClientContext): void {
   const gitStore = new LazyGitWorkbenchStore();
   ctx.effect(() => () => gitStore.dispose(), "ui-codexhost: git workbench store");
   const relatedStore = new RelatedThreadsStore();
+  ctx.effect(
+    () =>
+      ctx.locale.register(RELATED_THREADS_LOCALE_NS, {
+        zh: relatedThreadsZh,
+        en: relatedThreadsEn,
+      }),
+    "ui-codexhost: related-threads early dictionaries",
+  );
   const relatedLifetime = new AbortController();
   ctx.effect(
     () => () => {
@@ -604,6 +623,29 @@ export function apply(ctx: ClientContext): void {
         relatedStore.handleReconnect();
       }),
     "ui-codexhost: refresh related-threads on reconnect",
+  );
+  ctx.effect(
+    () =>
+      ctx.remote.$on(RELATED_THREADS_CHANGED_EVENT, (raw) => {
+        const record =
+          typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : undefined;
+        const payload: RelatedThreadsChangedEvent | undefined =
+          record === undefined
+            ? undefined
+            : {
+                ...(typeof record.parentId === "string" && record.parentId.length > 0
+                  ? { parentId: record.parentId }
+                  : {}),
+                ...(record.kind === "subagent" || record.kind === "sidechat"
+                  ? { kind: record.kind }
+                  : {}),
+                ...(typeof record.childId === "string" && record.childId.length > 0
+                  ? { childId: record.childId }
+                  : {}),
+              };
+        relatedStore.handleServerChanged(payload);
+      }),
+    "ui-codexhost: refresh related-threads on host changes",
   );
   let relatedController: RelatedThreadsController | undefined;
   let pendingRelatedAside: { target: RelatedThreadTarget; navigation: AbortSignal } | undefined;
@@ -625,6 +667,7 @@ export function apply(ctx: ClientContext): void {
   const navigateRelated = (
     input: string | RelatedThreadTarget,
     navigation = ctx.layout.beginNavigation(),
+    onUnavailable?: () => void,
   ): void => {
     void navigateRelatedLink(input, AbortSignal.any([navigation, relatedLifetime.signal]), {
       openSession: (id) => face.openSession(id),
@@ -647,6 +690,7 @@ export function apply(ctx: ClientContext): void {
             return;
           }
         }
+        onUnavailable?.();
         showRelatedUnavailable(offline);
       },
     });
@@ -664,12 +708,12 @@ export function apply(ctx: ClientContext): void {
     if (typeof scope.uiWorkspace.setRelatedThreadRedirect === "function") {
       scope.effect(
         () =>
-          scope.uiWorkspace.setRelatedThreadRedirect?.((outcome, navigation) => {
+          scope.uiWorkspace.setRelatedThreadRedirect?.((outcome, navigation, onUnavailable) => {
             if (outcome.kind === "unavailable") {
               showRelatedUnavailable(false);
               return;
             }
-            navigateRelated(outcome, navigation);
+            navigateRelated(outcome, navigation, onUnavailable);
           }) ?? (() => {}),
         "ui-codexhost: hidden related-thread navigation redirect",
       );

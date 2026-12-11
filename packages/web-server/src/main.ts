@@ -576,6 +576,7 @@ workspaces.register(
 sessions.register(rpc, streams);
 const relatedThreads = new RelatedThreadsService({
   host: chHost,
+  events,
   resolveAlias: (id) => sessions.resolveCanonicalId(id),
   harnessName: (harnessId) => sessions.harnessDisplayName(harnessId),
   isHostOnline: () => sessions.isHostOnline(),

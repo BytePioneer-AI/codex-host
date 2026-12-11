@@ -997,6 +997,10 @@ export class ExternalThreadRuntime {
         options?.readOnlyProjection
           ? this.#repository.projectStoredSnapshot(record, snapshot)
           : this.#repository.alignSnapshot(record, snapshot, failures, { preserveUpdatedAt: true });
+      // Read-only projection must never trigger a release retry on a pending close.
+      if (options?.readOnlyProjection && this.#lifecycle.isReleasing(threadId)) {
+        return { kind: "unsupported" };
+      }
       const initial = await this.#withLifecycle(
         threadId,
         async (): Promise<ExternalThreadColdRead | { kind: "ephemeral-needed" }> => {

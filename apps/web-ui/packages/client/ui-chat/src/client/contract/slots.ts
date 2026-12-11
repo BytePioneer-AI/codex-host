@@ -299,8 +299,33 @@ declare module "@deepseek-ai/dsh-session-projection/types" {
   }
 }
 
+/** Owner props for the read-only transcript slot (`conversation.chat.readonly`). */
+export interface ReadOnlyChatOwnerProps {
+  /** Synthetic non-session identifier for React keying and isolated scope identity. */
+  readonly readOnlyId: string;
+  /** Monotonic DSH SessionEvent[] transcript (projected via ChThreadView). */
+  readonly events: readonly import("@deepseek-ai/dsh-session/types").SessionEvent[];
+  /** Whether the underlying related Thread is actively running. */
+  readonly running: boolean;
+  readonly cwd?: string | undefined;
+  readonly turnTimes?: Readonly<
+    Record<string, { readonly start: number | null; readonly end: number | null }>
+  >;
+  readonly turnChanges?: Readonly<Record<string, readonly unknown[]>>;
+  readonly loadImage: MessageImageLoader;
+  readonly topBanner?: ReactNode;
+  readonly hasOlder?: boolean;
+  readonly loadingOlder?: boolean;
+  readonly loadOlderLabel?: string;
+  readonly loadingOlderLabel?: string;
+  readonly onLoadOlder?: () => void;
+  readonly empty?: ReactNode;
+}
+
 /** Stable owner currency delivered to a keyed Chat renderer. */
 export interface ChatNodeOwnerProps {
+  /** Read-only transcript mode: suppresses turn-tail extensions and assistant write actions. */
+  readOnly?: boolean;
   /** Renderer-owned Node portion selected by the grouping Definition. */
   groupPart?: string;
   cwd?: string | undefined;
@@ -497,6 +522,16 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
       kind: "list";
       scope: "session";
       owner: AssistantActionOwnerProps;
+    };
+    /**
+     * Read-only chat transcript renderer reusing the main conversation's
+     * ChatNodeList, ProcessGroup folding, Markdown, attachments, and tool views
+     * without registering a real Session or rendering any write controls.
+     */
+    "conversation.chat.readonly": {
+      kind: "single";
+      scope: "session";
+      owner: ReadOnlyChatOwnerProps;
     };
     /**
      * Frame-wide quota notice chain. The Chat-owned host in `shell.overlay`

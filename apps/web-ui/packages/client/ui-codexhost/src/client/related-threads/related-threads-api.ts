@@ -3,13 +3,15 @@ import {
   RELATED_THREADS_FOLLOW_METHOD,
   RELATED_THREADS_LIST_METHOD,
   RELATED_THREADS_READ_METHOD,
-  type RelatedThreadFollowFrame,
-  type RelatedThreadFollowRequest,
-  type RelatedThreadListRequest,
-  type RelatedThreadListResponse,
-  type RelatedThreadProbeResponse,
-  type RelatedThreadReadRequest,
-  type RelatedThreadReadResponse,
+} from "@codexhost/shared-contracts/constants";
+import type {
+  RelatedThreadFollowFrame,
+  RelatedThreadFollowRequest,
+  RelatedThreadListRequest,
+  RelatedThreadListResponse,
+  RelatedThreadProbeResponse,
+  RelatedThreadReadRequest,
+  RelatedThreadReadResponse,
 } from "@codexhost/shared-contracts";
 
 export const RELATED_PARENT_UNAVAILABLE = "related-thread/parent-unavailable";
@@ -116,7 +118,11 @@ export function probeHiddenRelatedThread(
 }
 
 function resolveMuxWebSocketUrl(): string {
-  const url = new URL("api/remote.mux", window.location.href);
+  const globals = globalThis as { __DSH_TRANSPORT__?: { streamBaseUrl?: string } };
+  const base =
+    globals.__DSH_TRANSPORT__?.streamBaseUrl ??
+    (typeof document !== "undefined" ? document.baseURI : window.location.href);
+  const url = new URL("api/remote.mux", base);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   return url.toString();
 }

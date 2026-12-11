@@ -300,4 +300,141 @@ describe("OMP session files", () => {
       completedAtMs: Date.parse("2026-11-20T10:00:08.000Z"),
     });
   });
+
+  it("projects persisted async task delegations with final wait state as subagentDelegation items", () => {
+    const snapshot = mapOmpSnapshot(
+      {
+        entries: [
+          {
+            type: "message",
+            id: "u1",
+            parentId: null,
+            message: { role: "user", content: [{ type: "text", text: "analyze repo" }] },
+          },
+          {
+            type: "message",
+            id: "a1",
+            parentId: "u1",
+            message: {
+              role: "assistant",
+              content: [
+                {
+                  type: "toolCall",
+                  id: "call-task-1",
+                  name: "task",
+                  arguments: {
+                    tasks: [
+                      {
+                        agent: "scout",
+                        name: "ProjectAnalysis",
+                        task: "Analyze the repository architecture",
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          },
+          {
+            type: "message",
+            id: "tr-task-1",
+            parentId: "a1",
+            message: {
+              role: "toolResult",
+              toolCallId: "call-task-1",
+              toolName: "task",
+              isError: false,
+              content: [{ type: "text", text: "Spawned agent ProjectAnalysis" }],
+              details: {
+                async: { state: "running", jobId: "ProjectAnalysis", type: "task" },
+                results: [],
+                progress: [
+                  {
+                    index: 0,
+                    id: "ProjectAnalysis",
+                    agent: "scout",
+                    status: "pending",
+                    assignment: "Analyze the repository architecture",
+                  },
+                ],
+              },
+            },
+          },
+          {
+            type: "message",
+            id: "a2",
+            parentId: "tr-task-1",
+            message: {
+              role: "assistant",
+              content: [{ type: "toolCall", id: "call-wait-1", name: "wait", arguments: {} }],
+            },
+          },
+          {
+            type: "message",
+            id: "tr-wait-1",
+            parentId: "a2",
+            message: {
+              role: "toolResult",
+              toolCallId: "call-wait-1",
+              toolName: "wait",
+              isError: false,
+              content: [{ type: "text", text: "## Completed (1)" }],
+              details: {
+                op: "wait",
+                jobs: [
+                  {
+                    id: "ProjectAnalysis",
+                    type: "task",
+                    status: "completed",
+                    resolvedModelIdentity: "openai-codex/gpt-6-luna",
+                    resolvedThinkingLevel: "medium",
+                  },
+                ],
+              },
+            },
+          },
+          {
+            type: "message",
+            id: "a3",
+            parentId: "tr-wait-1",
+            message: {
+              role: "assistant",
+              stopReason: "stop",
+              content: [{ type: "text", text: "Done." }],
+            },
+          },
+        ],
+        leafId: "a3",
+      },
+      { sessionId: "omp-session", model: null },
+    );
+
+    const items = snapshot.turns[0]?.items ?? [];
+    expect(items).toContainEqual({
+      item: {
+        type: "subagentDelegation",
+        itemId: "omp-item-v1-a1-subagent-0-0",
+        operation: "spawn",
+        prompt: "Analyze the repository architecture",
+        subagents: [
+          {
+            subagentId: "ProjectAnalysis",
+            nativeSubagentId: "ProjectAnalysis",
+            description: "scout delegation",
+            role: "scout",
+            model: "openai-codex/gpt-6-luna",
+            reasoningEffort: "medium",
+            background: true,
+            status: "completed",
+          },
+        ],
+      },
+      outcome: { status: "succeeded" },
+    });
+    expect(
+      items.some(
+        ({ item }) => item.type === "commandExecution" && item.command.startsWith("task "),
+      ),
+    ).toBe(false);
+  });
 });

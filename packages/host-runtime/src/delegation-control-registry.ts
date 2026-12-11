@@ -582,7 +582,12 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
     this.#registrationGeneration += 1;
     if (options.harnessCatalog) this.#harnessCatalog = registration;
     registration.setTurnNotificationFilter?.((threadId, turnId, status) =>
-      this.#watchService.suppressesTurnNotification(threadId, turnId, status),
+      this.#watchService.suppressesTurnNotification(
+        threadId,
+        turnId,
+        status,
+        registration.notifyTurn,
+      ),
     );
     const unsubscribeIdle = registration.onThreadIdle?.((threadId) => {
       this.#watchService.nudge(threadId);

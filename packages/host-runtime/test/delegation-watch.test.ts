@@ -748,6 +748,10 @@ describe("DelegationWatchService", () => {
     const fake = runtime({ child: { status: "running" }, parent: { status: "completed" } });
     const service = new DelegationWatchService(fake, { pollIntervalMs: POLL_MS });
     await service.watch({ threadId: "child", notifyThreadId: "parent", timeoutMs: 60_000 });
+    const notify = vi.fn();
+    expect(service.suppressesTurnNotification("child", "turn-child", "completed", notify)).toBe(
+      true,
+    );
     fake.update("child", { status: "completed" });
     fake.sendFailures.push(
       new DelegationControlError("DELEGATION_FAILED", "Thread is read-only", { readOnly: true }),
@@ -759,6 +763,51 @@ describe("DelegationWatchService", () => {
     // Nothing left to poll or retry.
     expect(vi.getTimerCount()).toBe(0);
     expect(fake.sent).toEqual([]);
+    expect(notify.mock.calls).toEqual([["child", "turn-child", "completed"]]);
+  });
+
+  it.each(["before retry", "while rejected", "while unknown"])(
+    "handles a suppressed turn when delivery expires %s",
+    async (when) => {
+      const fake = runtime({ child: { status: "running" }, parent: { status: "completed" } });
+      const service = new DelegationWatchService(fake, { pollIntervalMs: POLL_MS });
+      const notify = vi.fn();
+      const expire = () => vi.setSystemTime(Date.now() + 6 * 60 * 60_000);
+      await service.watch({ threadId: "child", notifyThreadId: "parent", timeoutMs: 60_000 });
+      expect(service.suppressesTurnNotification("child", "turn-child", "failed", notify)).toBe(
+        true,
+      );
+      fake.update("child", { status: "failed" });
+      fake.send.mockImplementationOnce(async () => {
+        if (when !== "before retry") expire();
+        if (when === "while unknown") throw new Error("Lost acknowledgement");
+        throw busy();
+      });
+      await vi.advanceTimersByTimeAsync(POLL_MS);
+      if (when === "before retry") expire();
+      await vi.advanceTimersByTimeAsync(POLL_MS * 2);
+      expect(fake.send).toHaveBeenCalledOnce();
+      expect(notify.mock.calls).toEqual(
+        when === "while unknown" ? [] : [["child", "turn-child", "failed"]],
+      );
+    },
+  );
+
+  it("keeps the original notification visible when fallback capacity is exhausted", async () => {
+    const fake = runtime({ child: { status: "running" }, parent: { status: "completed" } });
+    const service = new DelegationWatchService(fake, { pollIntervalMs: POLL_MS });
+    const notify = vi.fn();
+    await service.watch({ threadId: "child", notifyThreadId: "parent", timeoutMs: 60_000 });
+    const turns = Array.from({ length: 1024 }, (_, index) => `turn-${index}`);
+    const suppressed = turns.filter((turn) =>
+      service.suppressesTurnNotification("child", turn, "completed", notify),
+    );
+    expect(suppressed.length).toBeGreaterThan(0);
+    expect(suppressed.length).toBeLessThan(turns.length);
+    fake.update("child", { status: "completed" });
+    fake.sendFailures.push(new DelegationControlError("THREAD_NOT_FOUND", "Missing receiver"));
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(notify.mock.calls.map(([, turn]) => turn)).toEqual(suppressed);
   });
 
   it("reports a watched Thread that was deleted", async () => {

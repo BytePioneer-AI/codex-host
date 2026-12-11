@@ -344,6 +344,9 @@ export const clientWorkspaceSnapshotSchema = z.object({
 });
 export type ClientWorkspaceSnapshot = z.infer<typeof clientWorkspaceSnapshotSchema>;
 const record = z.record(z.string(), z.unknown());
+/** Notification-only changed event for a completedTurn whose watch could not be delivered. */
+export const TURN_NOTIFICATION_METHOD = "codexhost/turn/notification";
+
 export const clientChannelCursorSchema = z.object({
   epoch: z.string().uuid(),
   sequence: z.number().int().nonnegative(),

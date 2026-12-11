@@ -1,4 +1,5 @@
 import type { HostClientUpdate } from "@codexhost/desktop-control";
+import { TURN_NOTIFICATION_METHOD } from "@codexhost/shared-contracts";
 import type { ChHostClient } from "./ch-host-client.ts";
 import type { PushMessage, PushNotifier } from "./push.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
@@ -86,6 +87,8 @@ export class ChPushNotifications {
         if (event.groupNotificationPending === true || event.groupNotificationSuppressed === true) {
           return;
         }
+      } else if (event.method === TURN_NOTIFICATION_METHOD) {
+        if (!event.completedTurn) return;
       } else if (!INTERACTION_METHODS.has(event.method)) {
         return;
       }
@@ -122,6 +125,7 @@ export class ChPushNotifications {
     const messages: Array<{ key: string; message: PushMessage; roomId?: string }> = [];
     if (
       event.type === "group-turn-notification" ||
+      event.method === TURN_NOTIFICATION_METHOD ||
       (event.method === "turn/completed" && !event.delegationNotificationSuppressed)
     ) {
       // Older Hosts only invalidate the snapshot. Its Turn page is newest first.
@@ -153,7 +157,7 @@ export class ChPushNotifications {
         });
       }
     }
-    if (event.type === "changed") {
+    if (event.type === "changed" && event.method !== TURN_NOTIFICATION_METHOD) {
       for (const pending of snapshot.interactions)
         messages.push({
           key: JSON.stringify([

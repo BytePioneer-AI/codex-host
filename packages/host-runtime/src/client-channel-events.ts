@@ -3,6 +3,7 @@ import { reasoningPreviewItemId, type JsonObject } from "@codexhost/protocol-cor
 import {
   hostItemIdSchema,
   REASONING_TRANSCRIPT_COMMAND,
+  TURN_NOTIFICATION_METHOD,
   type ClientChannelCursor,
   type ClientChannelEvent,
   type HarnessId,
@@ -113,10 +114,12 @@ export class ClientChannelEvents {
     turnId?: string,
     turnStatus?: unknown,
   ): void {
-    const completedTurnId = method === "turn/completed" ? turnId : undefined;
-    const classification = completedTurnId
-      ? this.turnNotificationClassifier?.(threadId, completedTurnId, turnStatus)
-      : undefined;
+    const completedTurnId =
+      method === "turn/completed" || method === TURN_NOTIFICATION_METHOD ? turnId : undefined;
+    const classification =
+      method === "turn/completed" && turnId
+        ? this.turnNotificationClassifier?.(threadId, turnId, turnStatus)
+        : undefined;
     const event: Extract<ClientChannelEvent, { type: "changed" }> = {
       type: "changed",
       cursor: { epoch: this.epoch, sequence: ++this.sequence },

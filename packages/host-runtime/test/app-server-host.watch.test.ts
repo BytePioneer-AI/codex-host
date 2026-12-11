@@ -70,7 +70,10 @@ describe("watch delivery on Host idle events", () => {
       const afterRegistration = messages.length;
       const completions: ClientChannelEvent[] = [];
       fixture.host.clientEvents.subscribe((event) => {
-        if (event.type === "changed" && event.method === "turn/completed")
+        if (
+          event.type === "changed" &&
+          ["turn/completed", "codexhost/turn/notification"].includes(event.method)
+        )
           completions.push(clientChannelEventSchema.parse(event));
       });
       if (target === "Subagent") {
@@ -106,6 +109,30 @@ describe("watch delivery on Host idle events", () => {
             delegationNotificationSuppressed: true,
           }),
         );
+      } else {
+        // The subagent can receive a watch registration but cannot accept a new Turn.
+        await registry.watch({ threadId: parentId, notifyThreadId: watchedId, timeoutMs: 60_000 });
+        session.failTurn({ code: "nativeFailure", message: "Task failed", retryable: false });
+        await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
+        await vi.advanceTimersByTimeAsync(15_001);
+        await vi.waitFor(async () =>
+          expect((await registry.watches()).watches).toContainEqual(
+            expect.objectContaining({
+              threadId: parentId,
+              state: "undeliverable",
+              reason: "Thread is read-only",
+            }),
+          ),
+        );
+        expect(
+          completions.filter((e) => e.type === "changed" && e.threadId === parentId),
+        ).toMatchObject([
+          { method: "turn/completed", delegationNotificationSuppressed: true },
+          {
+            method: "codexhost/turn/notification",
+            completedTurn: { id: turnId, status: "failed" },
+          },
+        ]);
       }
     } finally {
       registry.close();

@@ -70,10 +70,15 @@ export function watchSetSuppressesTurn(
   if (isSyntheticOrigin(record.notifyThreadId)) return false;
   const watching = record.deliveryState === "watching" && record.deadline > now;
   const pending =
-    record.deliveryState === "inFlight" ||
-    (record.deliveryState === "pendingDelivery" && (record.deliveryDeadline ?? 0) > now);
+    record.deliveryState === "pendingDelivery" && (record.deliveryDeadline ?? 0) > now;
   if (record.notifyThreadId === threadId) return status === "completed" && (watching || pending);
-  if (!watching && !pending && record.deliveryState !== "delivered") return false;
+  if (
+    !watching &&
+    !pending &&
+    record.deliveryState !== "inFlight" &&
+    record.deliveryState !== "delivered"
+  )
+    return false;
   return record.members.some((member) => {
     if (member.hostId || member.threadId !== threadId) return false;
     if (member.state === "pending" || member.state === "running")

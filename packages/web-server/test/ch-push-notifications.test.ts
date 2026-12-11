@@ -85,6 +85,29 @@ it("reports failures, ignores interrupted turns and deduplicates terminal invali
   );
 });
 
+it("delivers restored notifications once per original turn", async (t) => {
+  const f = fixture();
+  t.after(() => f.notifications.close());
+  const emit = (method: string, status: string) =>
+    f.emit({
+      type: "changed",
+      cursor: { epoch: f.host.epoch, sequence: ++f.host.sequence },
+      threadId: f.row.id,
+      method,
+      completedTurn: { id: status, status },
+    });
+  for (const status of ["failed", "completed"]) emit("codexhost/turn/notification", status);
+  await delay(0);
+  assert.deepEqual(
+    f.messages.map(({ kind }) => kind),
+    ["error", "turn"],
+  );
+  emit("turn/completed", "failed");
+  emit("codexhost/turn/notification", "completed");
+  await delay(0);
+  assert.equal(f.messages.length, 2);
+});
+
 it("reports the parent's failure if a suppressed success overtakes its snapshot read", async (t) => {
   const f = fixture();
   t.after(() => f.notifications.close());

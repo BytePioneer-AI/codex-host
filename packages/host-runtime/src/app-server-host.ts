@@ -472,6 +472,7 @@ import {
 } from "./codex-runtime/native-thread-controls.js";
 import {
   clientProjectlessWorkspaceSchema,
+  TURN_NOTIFICATION_METHOD,
   type ClientSnapshotOptions,
   type ClientThreadSnapshot,
   type ClientChannelResponse,
@@ -2085,6 +2086,8 @@ export class AppServerHost {
         setTurnNotificationFilter: (filter) => {
           suppressDelegationNotification = filter;
         },
+        notifyTurn: (threadId, turnId, status) =>
+          this.clientEvents.changed(threadId, TURN_NOTIFICATION_METHOD, turnId, status),
       },
       options.externalOnly ? options.sharedThreads : undefined,
     );

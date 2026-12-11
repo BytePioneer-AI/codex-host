@@ -407,4 +407,79 @@ describe("watch delivery through native Codex resume", () => {
       await stopFixture(fixture);
     }
   });
+
+  it("probes active watched official Threads with includeTurns:false and only reads full history when terminal", async () => {
+    const registry = new DelegationControlRegistry({
+      clientEvents: { append: async () => undefined },
+      watchOptions: { pollIntervalMs: 40 },
+    });
+    const fixture = createFixture({
+      onDelegationApi: (api) => registry.register(api),
+    });
+    let active = true;
+    const readParams: Array<{ threadId: string; includeTurns?: boolean }> = [];
+    const lines = createInterface({ input: fixture.official.stdin });
+    lines.on("line", (line) => {
+      const req = JSON.parse(line);
+      if (req.method !== "thread/read") return;
+      readParams.push({
+        threadId: String(req.params.threadId),
+        includeTurns: req.params.includeTurns as boolean | undefined,
+      });
+      fixture.official.stdout.write(
+        JSON.stringify({
+          id: req.id,
+          result: {
+            thread: {
+              id: req.params.threadId,
+              status: active ? { type: "active", activeFlags: [] } : { type: "idle" },
+              turns: req.params.includeTurns
+                ? [{ id: "t-1", status: active ? "inProgress" : "completed", items: [] }]
+                : [],
+            },
+          },
+        }) + "\n",
+      );
+    });
+    try {
+      await fixture.ready;
+      const auth = { kind: "external-client" as const, client: "lead" };
+      await registry.watch(
+        attachCallerAuthContext(
+          { threadId: "official-child", notifyThreadId: "client:lead", timeoutMs: 60_000 },
+          auth,
+        ),
+      );
+      readParams.length = 0;
+      // Wait for at least two active fallback probes: must use includeTurns:false only.
+      await vi.waitFor(
+        () => {
+          const lightReads = readParams.filter(
+            (p) => p.threadId === "official-child" && p.includeTurns === false,
+          );
+          expect(lightReads.length).toBeGreaterThanOrEqual(2);
+        },
+        { timeout: 1000 },
+      );
+      expect(
+        readParams.filter((p) => p.threadId === "official-child" && p.includeTurns === true),
+      ).toHaveLength(0);
+
+      // Once terminal, the probe falls through to includeTurns:true to read the final outcome.
+      active = false;
+      await vi.waitFor(
+        () => {
+          const fullReads = readParams.filter(
+            (p) => p.threadId === "official-child" && p.includeTurns === true,
+          );
+          expect(fullReads.length).toBeGreaterThanOrEqual(1);
+        },
+        { timeout: 1000 },
+      );
+    } finally {
+      registry.close();
+      lines.close();
+      await stopFixture(fixture);
+    }
+  });
 });

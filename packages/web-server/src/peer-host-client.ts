@@ -30,7 +30,7 @@ import { RpcError } from "./transport.ts";
 import { CUSTOM_ROLE_AVATAR_FILE } from "./role-avatars-http.ts";
 
 export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 45_000;
-export const DEFAULT_MANIFEST_REFRESH_INTERVAL_MS = 30_000;
+export const DEFAULT_MANIFEST_REFRESH_INTERVAL_MS = 300_000;
 export const DEFAULT_MAX_RECONNECT_DELAY_MS = 10_000;
 export const REMOTE_GROUPS_LIST_TIMEOUT_MS = 7_000;
 

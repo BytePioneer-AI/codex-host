@@ -1223,6 +1223,7 @@ export class RemoteSessions {
     // Publish updated host states and manifest project folders immediately instead of
     // leaving the UI on a stale `connecting` placeholder while multi-page catalog reads run.
     this.syncGroups();
+    let hostsSynced = false;
     await Promise.all(
       hosts
         .filter((host) => {
@@ -1241,7 +1242,7 @@ export class RemoteSessions {
           const peerSource = this.peers?.source(host.hostId);
           if (peerSource) {
             const outcome = await this.listPeerHost(host, peerSource, archiveRevision, pinRevision);
-            this.syncGroups();
+            hostsSynced = true;
             const lookup = peerLookups.get(host.hostId);
             if (lookup) {
               peerLookups.delete(host.hostId);
@@ -1329,10 +1330,10 @@ export class RemoteSessions {
             host.online = false;
             this.offlineEntries((entry) => entry.identity.hostId === host.hostId);
           }
-          this.syncGroups();
+          hostsSynced = true;
         }),
     );
-    this.syncGroups();
+    if (hostsSynced) this.syncGroups();
   }
   private reserveRetiredProjectionSeq(entry: Entry): number | undefined {
     if (entry.view || entry.viewOrigin === undefined) return undefined;
@@ -1436,23 +1437,33 @@ export class RemoteSessions {
     }
   }
   private replayPeerControlProjections(sink: StreamSink): void {
+    let descendantCounts: ReadonlyMap<string, number> | undefined;
     for (const [id, entry] of this.entries) {
       if (sink.closed) break;
       if (!entry.identity.hostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX)) continue;
       if (entry.view) {
+        if (descendantCounts === undefined && entry.peerOwnershipAvailable) {
+          descendantCounts = this.computeDescendantCounts();
+        }
         const seq = Math.max(entry.view.log.lastSeq, 0);
         for (const [key, value] of this.peerCatalogProjectionEntries(
           entry,
-          this.summary(id, entry),
+          this.summary(id, entry, descendantCounts),
         )) {
           sink.push({ type: "projection", sessionId: id, key, value, seq });
         }
         continue;
       }
       if (entry.viewOrigin === undefined) continue;
+      if (descendantCounts === undefined && entry.peerOwnershipAvailable) {
+        descendantCounts = this.computeDescendantCounts();
+      }
       const seq = this.reserveRetiredProjectionSeq(entry);
       if (seq === undefined) continue;
-      const entries = this.peerCatalogProjectionEntries(entry, this.summary(id, entry));
+      const entries = this.peerCatalogProjectionEntries(
+        entry,
+        this.summary(id, entry, descendantCounts),
+      );
       const fingerprints = entry.retiredCatalogProjections ?? new Map<string, string>();
       for (const [key, value] of entries) {
         fingerprints.set(key, JSON.stringify(value) ?? "undefined");
@@ -1534,9 +1545,10 @@ export class RemoteSessions {
           const cachedNames = new Map<string, string>(
             cachedPlugins?.map((plugin) => [plugin.id, plugin.name]),
           );
-          const beforeCounts = this.computeDescendantCounts();
+          let beforeCounts: ReadonlyMap<string, number> | undefined;
           const beforeById = new Map<string, string | undefined>();
           const updatedEntries: Array<[string, Entry]> = [];
+          let treeEdgesChanged = false;
           for (const row of partial.rows) {
             const id = remoteSessionId(host.hostId, row.id);
             const harnessId = partial.harnessIds.get(row.id);
@@ -1547,10 +1559,16 @@ export class RemoteSessions {
                 }
               : undefined;
             const previous = this.entries.get(id);
-            beforeById.set(
-              id,
-              previous ? JSON.stringify(this.summary(id, previous, beforeCounts)) : undefined,
-            );
+            if (previous) {
+              if (beforeCounts === undefined && previous.peerOwnershipAvailable) {
+                beforeCounts = this.computeDescendantCounts();
+              }
+              beforeById.set(id, JSON.stringify(this.summary(id, previous, beforeCounts)));
+            } else {
+              beforeById.set(id, undefined);
+            }
+            const previousParent = previous?.peerTreeParent;
+            const previousArchived = previous?.archived;
             if (previous && host.epoch && previous.epoch && previous.epoch !== host.epoch) {
               this.clearPending(id);
               this.retireView(previous, source);
@@ -1584,10 +1602,21 @@ export class RemoteSessions {
                   : null;
               if (current.peerTreeParent !== null) current.hadPeerTreeParent = true;
             }
+            if (
+              previous === undefined ||
+              previousParent !== current.peerTreeParent ||
+              previousArchived !== current.archived
+            ) {
+              treeEdgesChanged = true;
+            }
             this.entries.set(id, current);
             updatedEntries.push([id, current]);
           }
-          const descendantCounts = this.computeDescendantCounts();
+          const descendantCounts = !partial.ownershipAvailable
+            ? beforeCounts
+            : treeEdgesChanged || beforeCounts === undefined
+              ? this.computeDescendantCounts()
+              : beforeCounts;
           let published = false;
           for (const [id, current] of updatedEntries) {
             const nextSummary = this.summary(id, current, descendantCounts);

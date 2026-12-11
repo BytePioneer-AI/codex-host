@@ -145,6 +145,8 @@ export interface DshWebBackend {
 
 /** Remote namespaces this context mounts; every other `/api` route stays with Web. */
 const NAMESPACES: readonly string[] = ["workspaceFiles", "officeToPdf", "terminal"];
+/** Upper bound on cached per-Session terminal contexts to prevent unbounded growth. */
+const MAX_AGENT_LIFETIMES = 64;
 
 /** An ended uplink for output-only in-process callers. */
 function emptyUplink(): AsyncIterable<unknown> {
@@ -230,11 +232,34 @@ export async function createDshWebBackend(options: DshWebBackendOptions): Promis
     // Terminal methods take a DSH Agent, but use only its identity, session
     // directory, execution providers, and lifetime. One small adapter per local
     // Session supplies exactly those; no Agent runtime is mounted.
+    const disposeAgentLifetime = (id: string, lifetime: Context): void => {
+      agentLifetimes.delete(id);
+      void lifetime.fiber.dispose().catch(() => undefined);
+    };
     const agentFor = (sessionId: string): SessionAgent | undefined => {
       const cwd = options.threadWorkspace(sessionId);
-      if (cwd === undefined) return undefined;
+      if (cwd === undefined) {
+        const stale = agentLifetimes.get(sessionId);
+        if (stale !== undefined) disposeAgentLifetime(sessionId, stale);
+        return undefined;
+      }
       let lifetime = agentLifetimes.get(sessionId);
-      if (lifetime === undefined) {
+      if (lifetime !== undefined) {
+        agentLifetimes.delete(sessionId);
+        agentLifetimes.set(sessionId, lifetime);
+      } else {
+        if (agentLifetimes.size >= MAX_AGENT_LIFETIMES) {
+          for (const [candidateId, candidate] of [...agentLifetimes]) {
+            if (options.threadWorkspace(candidateId) === undefined) {
+              disposeAgentLifetime(candidateId, candidate);
+            }
+          }
+          while (agentLifetimes.size >= MAX_AGENT_LIFETIMES) {
+            const oldest = agentLifetimes.entries().next().value;
+            if (oldest === undefined) break;
+            disposeAgentLifetime(oldest[0], oldest[1]);
+          }
+        }
         lifetime = new Context();
         const port: SubprocessPort = {
           terminalEnvironment: (signal) => subprocess.terminalEnvironment(signal),
@@ -298,7 +323,9 @@ export async function createDshWebBackend(options: DshWebBackendOptions): Promis
     loadPlugins: (options) => mountWebPlugins(ctx, options),
     close: async (): Promise<void> => {
       await ctx.fiber.dispose().catch(() => undefined);
-      for (const lifetime of agentLifetimes.values()) await lifetime.fiber.dispose();
+      const lifetimes = [...agentLifetimes.values()];
+      agentLifetimes.clear();
+      for (const lifetime of lifetimes) await lifetime.fiber.dispose().catch(() => undefined);
     },
   };
 }

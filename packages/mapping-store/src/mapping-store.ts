@@ -347,6 +347,25 @@ export class MappingStore {
   readonly #backupsDirectory: string;
   readonly #delegationsDirectory: string;
   readonly #groupRooms: GroupRooms;
+  #officialRoleSnapshotsCache:
+    | {
+        readonly dirIno: bigint;
+        readonly dirMtimeNs: bigint;
+        readonly dirCtimeNs: bigint;
+        readonly files: Map<
+          string,
+          {
+            readonly ino: bigint;
+            readonly size: bigint;
+            readonly mtimeNs: bigint;
+            readonly ctimeNs: bigint;
+            readonly threadId: string;
+            readonly snapshot: ThreadRoleSnapshot | null;
+          }
+        >;
+        readonly snapshots: Map<string, ThreadRoleSnapshot>;
+      }
+    | undefined;
   readonly #handoffsDirectory: string;
   readonly #beforeReplace: MappingStoreOptions["beforeReplace"];
   readonly #directory: string;
@@ -1370,20 +1389,52 @@ export class MappingStore {
     await mkdir(path.dirname(file), { recursive: true });
     // Publish exclusively, with no replace path for an existing snapshot.
     await createLockFile(file, `${JSON.stringify(threadRoleSnapshotSchema.parse(snapshot))}\n`);
+    this.#officialRoleSnapshotsCache = undefined;
   }
 
   async removeOfficialRoleSnapshot(threadId: string): Promise<void> {
     this.#requireInitialized();
     await rm(this.#officialRoleSnapshotPath(threadId), { force: true });
+    this.#officialRoleSnapshotsCache = undefined;
   }
 
   async listOfficialRoleSnapshots(): Promise<Map<string, ThreadRoleSnapshot>> {
     this.#requireInitialized();
     const directory = path.join(this.#directory, "official-role-snapshots");
+    const dirInfo = await stat(directory, { bigint: true }).catch(
+      (error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return null;
+        throw error;
+      },
+    );
+    if (dirInfo === null) {
+      this.#officialRoleSnapshotsCache = undefined;
+      return new Map();
+    }
+    const previousCache = this.#officialRoleSnapshotsCache;
+    if (
+      previousCache !== undefined &&
+      previousCache.dirIno === dirInfo.ino &&
+      previousCache.dirMtimeNs === dirInfo.mtimeNs &&
+      previousCache.dirCtimeNs === dirInfo.ctimeNs
+    ) {
+      return new Map(previousCache.snapshots);
+    }
     const entries = await readdir(directory).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return [] as string[];
       throw error;
     });
+    const nextFiles = new Map<
+      string,
+      {
+        readonly ino: bigint;
+        readonly size: bigint;
+        readonly mtimeNs: bigint;
+        readonly ctimeNs: bigint;
+        readonly threadId: string;
+        readonly snapshot: ThreadRoleSnapshot | null;
+      }
+    >();
     const snapshots = new Map<string, ThreadRoleSnapshot>();
     await Promise.all(
       entries
@@ -1396,16 +1447,54 @@ export class MappingStore {
             return;
           }
           const file = path.join(directory, entry);
+          const fileStat = await stat(file, { bigint: true }).catch(() => null);
+          if (fileStat === null || !fileStat.isFile()) return;
+          const cachedFile = previousCache?.files.get(entry);
+          if (
+            cachedFile !== undefined &&
+            cachedFile.ino === fileStat.ino &&
+            cachedFile.size === fileStat.size &&
+            cachedFile.mtimeNs === fileStat.mtimeNs &&
+            cachedFile.ctimeNs === fileStat.ctimeNs
+          ) {
+            nextFiles.set(entry, cachedFile);
+            if (cachedFile.snapshot !== null) snapshots.set(threadId, cachedFile.snapshot);
+            return;
+          }
           const text = await readFile(file, "utf8").catch(() => null);
           if (text === null) return;
           try {
-            snapshots.set(threadId, threadRoleSnapshotSchema.parse(JSON.parse(text)));
+            const parsed = threadRoleSnapshotSchema.parse(JSON.parse(text));
+            nextFiles.set(entry, {
+              ino: fileStat.ino,
+              size: fileStat.size,
+              mtimeNs: fileStat.mtimeNs,
+              ctimeNs: fileStat.ctimeNs,
+              threadId,
+              snapshot: parsed,
+            });
+            snapshots.set(threadId, parsed);
           } catch (error) {
+            nextFiles.set(entry, {
+              ino: fileStat.ino,
+              size: fileStat.size,
+              mtimeNs: fileStat.mtimeNs,
+              ctimeNs: fileStat.ctimeNs,
+              threadId,
+              snapshot: null,
+            });
             this.#diagnose?.(`${file}: ${String(error)}`);
           }
         }),
     );
-    return snapshots;
+    this.#officialRoleSnapshotsCache = {
+      dirIno: dirInfo.ino,
+      dirMtimeNs: dirInfo.mtimeNs,
+      dirCtimeNs: dirInfo.ctimeNs,
+      files: nextFiles,
+      snapshots,
+    };
+    return new Map(snapshots);
   }
 
   async listGroupRooms(): Promise<GroupRoom[]> {

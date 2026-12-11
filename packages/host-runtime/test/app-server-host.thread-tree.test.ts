@@ -498,3 +498,40 @@ it("serves handoffs and nodes through codexhost/extensions/threadTree for Web ex
     archived: false,
   });
 });
+
+it("drains multi-wave official tree reads without re-querying ThreadPins per wave", async () => {
+  const fixture = createFixture();
+  cleanup.push(() => stopFixture(fixture));
+  await fixture.ready;
+  const states: Record<string, JsonObject> = { parent: { type: "idle" } };
+  for (let i = 0; i < 40; i++) {
+    const childId = `official-wave-${i}`;
+    states[childId] = { type: "idle" };
+    await fixture.mappingStore.createDelegation({
+      delegationId: hostThreadIdSchema.parse(`del-wave-${i}`),
+      parentHostThreadId: hostThreadIdSchema.parse("parent"),
+      childHostThreadId: hostThreadIdSchema.parse(childId),
+      sourceHarnessId: harnessIdSchema.parse("codex"),
+      targetHarnessId: harnessIdSchema.parse("codex"),
+      taskDigest: "a".repeat(64),
+    });
+  }
+  const native = nativePins([], states);
+  writeRequest(fixture.desktopInput, { id: 980, method: THREAD_TREE_WATCH_METHOD, params: {} });
+  const initial = threadTreeWatchResultSchema.parse(
+    (await fixture.collector.waitFor((m) => m.id === 980)).result,
+  );
+  await vi.waitFor(
+    () => {
+      const readCount = native.mock.calls.filter(([method]) => method === "thread/read").length;
+      expect(readCount).toBe(41);
+    },
+    { timeout: 3000 },
+  );
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  const pinSectionReads = native.mock.calls.filter(
+    ([method]) => method === "threadSection/list",
+  ).length;
+  expect(pinSectionReads).toBe(1);
+  expect(initial.subscriptionId).toBeTruthy();
+});

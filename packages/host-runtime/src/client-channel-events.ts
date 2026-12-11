@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { bumpSectionMutationEpoch } from "./external-thread-sections.js";
 import type {
   ClientChannelCursor,
   ClientChannelEvent,
@@ -80,6 +81,7 @@ export class ClientChannelEvents {
     });
   }
   sectionsChanged(): void {
+    bumpSectionMutationEpoch();
     this.publish({
       type: "sections-changed",
       cursor: { epoch: this.epoch, sequence: ++this.sequence },

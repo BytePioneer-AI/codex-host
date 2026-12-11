@@ -1,6 +1,18 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { Writable } from "node:stream";
 
 import { parseJsonFrame, type JsonObject } from "@codexhost/protocol-core";
+
+const officialStatusProbeContext = new AsyncLocalStorage<boolean>();
+
+/**
+ * Mark an ongoing watch observation as a lightweight status probe: `OfficialRuntimeClient`
+ * first checks `thread/read` with `includeTurns: false` and skips fetching full conversation
+ * history while the official Thread is still actively running without pending user input.
+ */
+export function runInOfficialStatusProbe<T>(operation: () => Promise<T>): Promise<T> {
+  return officialStatusProbeContext.run(true, operation);
+}
 
 import type { OfficialAppServerConnection } from "../official-app-server-connection.js";
 import { NativeAsyncQuestions } from "../native-async-questions.js";
@@ -258,12 +270,62 @@ export class OfficialRuntimeClient {
   }
 
   request(method: string, params: JsonObject, beforeSend?: () => void): Promise<JsonObject> {
+    const dispatch = (): Promise<JsonObject> => {
+      if (
+        officialStatusProbeContext.getStore() === true &&
+        method === "thread/read" &&
+        params.includeTurns === true
+      ) {
+        return this.#probeOfficialThreadRead(params, beforeSend);
+      }
+      return this.#session.request(method, params, beforeSend);
+    };
     if (this.#refreshBeforeRequests) {
       const refreshing = this.#scope.refreshBeforeRequest();
-      if (refreshing)
-        return refreshing.then(() => this.#session.request(method, params, beforeSend));
+      if (refreshing) return refreshing.then(dispatch);
     }
-    return this.#session.request(method, params, beforeSend);
+    return dispatch();
+  }
+
+  async #probeOfficialThreadRead(params: JsonObject, beforeSend?: () => void): Promise<JsonObject> {
+    const lightReply = await this.#session.request(
+      "thread/read",
+      { ...params, includeTurns: false },
+      beforeSend,
+    );
+    const result =
+      typeof lightReply.result === "object" &&
+      lightReply.result !== null &&
+      !Array.isArray(lightReply.result)
+        ? (lightReply.result as JsonObject)
+        : undefined;
+    const thread =
+      result &&
+      typeof result.thread === "object" &&
+      result.thread !== null &&
+      !Array.isArray(result.thread)
+        ? (result.thread as JsonObject)
+        : undefined;
+    const status =
+      thread &&
+      typeof thread.status === "object" &&
+      thread.status !== null &&
+      !Array.isArray(thread.status)
+        ? (thread.status as JsonObject)
+        : undefined;
+    const activeFlags = Array.isArray(status?.activeFlags) ? status.activeFlags : [];
+    const threadId = typeof params.threadId === "string" ? params.threadId : undefined;
+    const hasPendingAsyncQuestion =
+      threadId !== undefined && this.#scope.asyncQuestions.pendingThreadIds("").includes(threadId);
+    if (
+      status?.type === "active" &&
+      !activeFlags.includes("waitingOnUserInput") &&
+      !hasPendingAsyncQuestion
+    ) {
+      return lightReply;
+    }
+    // Thread reached a terminal or interactive state: fetch full turns to read the outcome.
+    return this.#session.request("thread/read", params, beforeSend);
   }
   send(value: JsonObject): Promise<void> {
     if (this.#closed) return Promise.reject(new Error("Official Codex is unavailable"));

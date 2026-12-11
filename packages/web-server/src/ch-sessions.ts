@@ -225,6 +225,7 @@ export class ChSessions {
   private catalogReadAt = -Infinity;
   private timer?: NodeJS.Timeout;
   private idleViewTimer?: NodeJS.Timeout;
+  private stopClientCountWatch: (() => void) | undefined;
   private closed = false;
   private readonly realtime: ChRealtime | undefined;
   private readonly skills: WebSkills;
@@ -938,6 +939,10 @@ export class ChSessions {
       if (this.workspaces.usesNativeProjects) return;
       const references: Array<{ sessionId: string; cwd: string; title?: string }> = [];
       const rootTitles = projectRootTitles(projects.projects);
+      const knownProjectRoots = new Set<string>();
+      for (const project of projects.projects) {
+        for (const rootPath of project.rootPaths) knownProjectRoots.add(rootPath);
+      }
       const projectless = new Set(projects.projectless.filter((id) => !projects.assignments[id]));
       for (const row of this.rows.values()) {
         if (row.workspaceKind === "projectless" && !row.projectId && !projects.assignments[row.id])
@@ -951,8 +956,7 @@ export class ChSessions {
           // Only the project's first root keeps the native project name; other
           // roots fall back to their folder name so titles never duplicate.
           // Conflicting titles fall back to the full path, matching Workspaces.
-          const project = projects.projects.find((project) => project.rootPaths.includes(root));
-          const title = project === undefined ? undefined : rootTitles.get(resolve(root));
+          const title = knownProjectRoots.has(root) ? rootTitles.get(resolve(root)) : undefined;
           references.push({
             sessionId: row.id,
             cwd: root,
@@ -992,7 +996,7 @@ export class ChSessions {
     return harnessId === "codex" &&
       !row.parentThreadId &&
       typeof row.forkedFromId === "string" &&
-      !this.workspaces.pinnedSessionIds().includes(row.id)
+      !this.workspaces.isPinnedSession(row.id)
       ? row.forkedFromId
       : null;
   }
@@ -1963,7 +1967,7 @@ export class ChSessions {
       this.closed ||
       !this.workspaces.hasThreadSection(sectionId) ||
       this.workspaces.isArchived(threadId) ||
-      this.workspaces.pinnedSessionIds().includes(threadId)
+      this.workspaces.isPinnedSession(threadId)
     )
       return;
     try {
@@ -2446,7 +2450,7 @@ export class ChSessions {
         !this.threads.hasHarness(id) ||
         this.rows.get(id)?.parentThreadId ||
         this.workspaces.isArchived(id) ||
-        this.workspaces.pinnedSessionIds().includes(id) ||
+        this.workspaces.isPinnedSession(id) ||
         (sectionId !== null && !this.workspaces.hasThreadSection(sectionId))
       )
         throw new RpcError(
@@ -3484,18 +3488,25 @@ export class ChSessions {
           values: globalProjectionValues(baseline.values),
         };
       }
+      const wasIdle = !this.hasActiveClients();
       this.controls.add(sink);
       sink.onClose(() => this.controls.delete(sink));
+      if (wasIdle) this.syncIfStaleOnClientConnect();
       sink.push({ type: "baseline", value: { projections } });
       // Dropped views stay out of `baseline` so `ProjectionStore.seed` does not
       // clear non-catalog global projections; replay current catalog values as
       // live frames above the retired sequence watermark instead.
-      for (const id of this.threads.droppedViewIds()) {
+      const droppedIds = this.threads.droppedViewIds();
+      const droppedDescendantCounts =
+        droppedIds.length > 0 ? this.computeDescendantCounts() : undefined;
+      for (const id of droppedIds) {
         if (sink.closed) break;
         const row = this.rows.get(id);
         const seq = row ? this.threads.reserveDroppedProjectionSeq(id) : undefined;
         if (!row || seq === undefined) continue;
-        for (const [key, value] of Object.entries(this.catalogProjections(row)))
+        for (const [key, value] of Object.entries(
+          this.catalogProjections(row, droppedDescendantCounts),
+        ))
           sink.push({ type: "projection", sessionId: id, key, value, seq });
       }
     });
@@ -3605,21 +3616,15 @@ export class ChSessions {
       poll.unref();
       sink.onClose(() => clearInterval(poll));
     });
+    let previousEventClients = this.events.clientCount;
+    this.stopClientCountWatch = this.events.onClientCountChange((count) => {
+      const becameActive = previousEventClients === 0 && count > 0;
+      previousEventClients = count;
+      if (becameActive) this.syncIfStaleOnClientConnect();
+    });
     this.timer = setInterval(() => {
-      if (this.closed || this.refreshing || (this.realtime && !this.hostOnline)) return;
-      if (!this.realtime || Date.now() - this.catalogReadAt >= 60_000) {
-        void this.refresh().catch(() => undefined);
-      } else {
-        this.refreshing = this.syncWorkspace()
-          .then(() => {
-            if (!this.closed) void this.pins.refresh().catch(() => undefined);
-            return undefined;
-          })
-          .finally(() => {
-            this.refreshing = undefined;
-          });
-        void this.refreshing.catch(() => undefined);
-      }
+      if (!this.hasActiveClients()) return;
+      this.runPeriodicSync();
     }, 10000);
     this.timer.unref();
     this.idleViewTimer = setInterval(() => {
@@ -3983,7 +3988,37 @@ export class ChSessions {
     void limit;
     throw new RpcError("host/import-explicit", "CH imports must be explicitly selected.");
   }
+  private hasActiveClients(): boolean {
+    return this.events.clientCount > 0 || this.controls.size > 0 || this.threads.hasFollowers();
+  }
+
+  private syncIfStaleOnClientConnect(): void {
+    if (this.catalogReadAt === -Infinity) return;
+    if (Date.now() - this.catalogReadAt >= 10_000) {
+      this.runPeriodicSync();
+    }
+  }
+
+  private runPeriodicSync(): void {
+    if (this.closed || this.refreshing || (this.realtime && !this.hostOnline)) return;
+    if (!this.realtime || Date.now() - this.catalogReadAt >= 60_000) {
+      void this.refresh().catch(() => undefined);
+    } else {
+      this.refreshing = this.syncWorkspace()
+        .then(() => {
+          if (!this.closed) void this.pins.refresh().catch(() => undefined);
+          return undefined;
+        })
+        .finally(() => {
+          this.refreshing = undefined;
+        });
+      void this.refreshing.catch(() => undefined);
+    }
+  }
+
   async close(): Promise<void> {
+    this.stopClientCountWatch?.();
+    this.stopClientCountWatch = undefined;
     this.catalog.close();
     this.fileReferences.close();
     this.skills.close();

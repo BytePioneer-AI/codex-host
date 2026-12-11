@@ -7,9 +7,30 @@ import { z } from "zod";
 
 const exec = promisify(execFile);
 const STATUS_TIMEOUT_MS = 3_000;
+const CACHE_TTL_MS = 60_000;
 const LOOPBACK_TARGETS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 /** The macOS app does not always install a `tailscale` command on PATH. */
 const CLI_CANDIDATES = ["tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"];
+
+interface CachedTailscaleEntry {
+  readonly state: WebTailscaleState;
+  readonly expiresAt: number;
+}
+const serveCache = new Map<number, CachedTailscaleEntry>();
+const serveInFlight = new Map<number, Promise<WebTailscaleState>>();
+const stateCache = new Map<number, CachedTailscaleEntry>();
+const stateInFlight = new Map<number, Promise<WebTailscaleState>>();
+
+/** Clear cached Tailscale CLI diagnostics so the next check spawns fresh commands. */
+export function invalidateTailscaleCache(port?: number): void {
+  if (port === undefined) {
+    serveCache.clear();
+    stateCache.clear();
+  } else {
+    serveCache.delete(port);
+    stateCache.delete(port);
+  }
+}
 const statusSchema = z.object({
   BackendState: z.string(),
   Self: z
@@ -85,36 +106,57 @@ function failure(error: unknown): WebTailscaleState {
 export async function tailscaleServeState(
   port: number,
   candidates: readonly string[] = CLI_CANDIDATES,
+  options?: { forceRefresh?: boolean },
 ): Promise<WebTailscaleState> {
-  try {
-    const status = serveStatusSchema.parse(
-      await readJson(["serve", "status", "--json"], candidates),
-    );
-    let occupied: string | undefined;
-    for (const [hostPort, web] of Object.entries(status?.Web ?? {})) {
-      const separator = hostPort.lastIndexOf(":");
-      const servePort = hostPort.slice(separator + 1);
-      const root = web.Handlers?.["/"];
-      if (root === undefined) continue;
-      if (status?.TCP?.[servePort]?.HTTPS === true && forwardsTo(root.Proxy, port)) {
-        const host = hostPort.slice(0, separator);
-        return {
-          status: "serving",
-          url: servePort === "443" ? `https://${host}/` : `https://${host}:${servePort}/`,
-          funnel: status.AllowFunnel?.[hostPort] === true,
-        };
+  const useCache = candidates === CLI_CANDIDATES;
+  if (useCache && !options?.forceRefresh) {
+    const cached = serveCache.get(port);
+    if (cached !== undefined && cached.expiresAt > Date.now()) return cached.state;
+    const inFlight = serveInFlight.get(port);
+    if (inFlight !== undefined) return inFlight;
+  }
+  const runProbe = async (): Promise<WebTailscaleState> => {
+    try {
+      const status = serveStatusSchema.parse(
+        await readJson(["serve", "status", "--json"], candidates),
+      );
+      let occupied: string | undefined;
+      for (const [hostPort, web] of Object.entries(status?.Web ?? {})) {
+        const separator = hostPort.lastIndexOf(":");
+        const servePort = hostPort.slice(separator + 1);
+        const root = web.Handlers?.["/"];
+        if (root === undefined) continue;
+        if (status?.TCP?.[servePort]?.HTTPS === true && forwardsTo(root.Proxy, port)) {
+          const host = hostPort.slice(0, separator);
+          return {
+            status: "serving",
+            url: servePort === "443" ? `https://${host}/` : `https://${host}:${servePort}/`,
+            funnel: status.AllowFunnel?.[hostPort] === true,
+          };
+        }
+        if (servePort === "443") {
+          occupied = root.Proxy ?? root.Path ?? root.Text ?? JSON.stringify(root);
+        }
       }
-      if (servePort === "443") {
-        occupied = root.Proxy ?? root.Path ?? root.Text ?? JSON.stringify(root);
-      }
+      if (occupied !== undefined) return { status: "occupied", target: occupied };
+      return {
+        status: "not-serving",
+        command: `tailscale serve --bg http://127.0.0.1:${String(port)}`,
+      };
+    } catch (error) {
+      return failure(error);
     }
-    if (occupied !== undefined) return { status: "occupied", target: occupied };
-    return {
-      status: "not-serving",
-      command: `tailscale serve --bg http://127.0.0.1:${String(port)}`,
-    };
-  } catch (error) {
-    return failure(error);
+  };
+  if (!useCache) return runProbe();
+  const task = runProbe().then((state) => {
+    serveCache.set(port, { state, expiresAt: Date.now() + CACHE_TTL_MS });
+    return state;
+  });
+  serveInFlight.set(port, task);
+  try {
+    return await task;
+  } finally {
+    if (serveInFlight.get(port) === task) serveInFlight.delete(port);
   }
 }
 
@@ -123,7 +165,8 @@ export async function setTailscaleServe(
   port: number,
   enabled: boolean,
 ): Promise<{ state: WebTailscaleState; error?: string }> {
-  const before = await tailscaleState(port);
+  invalidateTailscaleCache(port);
+  const before = await tailscaleState(port, CLI_CANDIDATES, { forceRefresh: true });
   if (enabled ? before.status !== "not-serving" : before.status !== "serving") {
     return { state: before, error: "Tailscale status changed; no configuration was modified." };
   }
@@ -139,7 +182,8 @@ export async function setTailscaleServe(
   } catch (cause) {
     error = (cause as Error).message;
   }
-  const state = await tailscaleState(port);
+  invalidateTailscaleCache(port);
+  const state = await tailscaleState(port, CLI_CANDIDATES, { forceRefresh: true });
   // A successful CLI exit does not mean HTTPS provisioning wrote the configuration.
   const applied = enabled
     ? state.status === "serving"
@@ -155,18 +199,39 @@ export async function setTailscaleServe(
 export async function tailscaleState(
   port: number,
   candidates: readonly string[] = CLI_CANDIDATES,
+  options?: { forceRefresh?: boolean },
 ): Promise<WebTailscaleState> {
+  const useCache = candidates === CLI_CANDIDATES;
+  if (useCache && !options?.forceRefresh) {
+    const cached = stateCache.get(port);
+    if (cached !== undefined && cached.expiresAt > Date.now()) return cached.state;
+    const inFlight = stateInFlight.get(port);
+    if (inFlight !== undefined) return inFlight;
+  }
+  const runProbe = async (): Promise<WebTailscaleState> => {
+    try {
+      const [raw, serve] = await Promise.all([
+        readJson(["status", "--json"], candidates),
+        tailscaleServeState(port, candidates, options),
+      ]);
+      const status = statusSchema.parse(raw);
+      if (status.BackendState === "NeedsLogin") return { status: "not-logged-in" };
+      if (status.BackendState !== "Running") return { status: "not-running" };
+      if (status.Self?.CapMap?.https === undefined) return { status: "https-disabled" };
+      return serve;
+    } catch (error) {
+      return failure(error);
+    }
+  };
+  if (!useCache) return runProbe();
+  const task = runProbe().then((state) => {
+    stateCache.set(port, { state, expiresAt: Date.now() + CACHE_TTL_MS });
+    return state;
+  });
+  stateInFlight.set(port, task);
   try {
-    const [raw, serve] = await Promise.all([
-      readJson(["status", "--json"], candidates),
-      tailscaleServeState(port, candidates),
-    ]);
-    const status = statusSchema.parse(raw);
-    if (status.BackendState === "NeedsLogin") return { status: "not-logged-in" };
-    if (status.BackendState !== "Running") return { status: "not-running" };
-    if (status.Self?.CapMap?.https === undefined) return { status: "https-disabled" };
-    return serve;
-  } catch (error) {
-    return failure(error);
+    return await task;
+  } finally {
+    if (stateInFlight.get(port) === task) stateInFlight.delete(port);
   }
 }

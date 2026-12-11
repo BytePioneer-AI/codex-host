@@ -43,6 +43,7 @@ import type { NewClientEvent } from "./external-client-events.js";
 import { clientOrigin, isPeerOrigin, originClientName } from "./external-client-origin.js";
 import { isValidClientName, LOCAL_CLI_CLIENT_NAME } from "./external-clients.js";
 import { raceWithAbort, remoteThreadLink } from "./remote-peer-delegation.js";
+import { runInOfficialStatusProbe } from "./codex-runtime/official-runtime-scope.js";
 
 /** Where notifications for an external client go instead of a new Turn. */
 export interface ClientEventSink {
@@ -61,7 +62,8 @@ export { DEFAULT_WATCH_TIMEOUT_MS };
 export const MAX_MAILBOX_MESSAGES_PER_THREAD = 50;
 /** Maximum total UTF-8 bytes of pending mailbox messages kept for one recipient Thread. */
 export const MAX_MAILBOX_BYTES_PER_THREAD = 256 * 1024;
-const DEFAULT_POLL_INTERVAL_MS = 2_000;
+/** Fallback poll interval for local watches; real-time idle events nudge immediately. */
+const DEFAULT_POLL_INTERVAL_MS = 15_000;
 /** Fallback poll interval for remote Peer watches when real-time nudges are missed. */
 const DEFAULT_REMOTE_POLL_INTERVAL_MS = 12_000;
 /** Per-read timeout for remote Peer watch observations so slow Peers never stall local work. */
@@ -415,7 +417,10 @@ export class DelegationWatchService {
           this.#readTarget(row.hostId, row.threadId, observationRange([row]), signal),
           signal,
         );
-        if (row.nudgeEpoch === epoch) row.nextObserveAt = Date.now() + this.#remotePollIntervalMs;
+        if (row.nudgeEpoch === epoch) {
+          row.nextObserveAt =
+            Date.now() + (row.hostId ? this.#remotePollIntervalMs : this.#pollIntervalMs);
+        }
       };
       await Promise.race([Promise.all(rows.map(reread)), barrier.initial!.promise]);
       if (this.#closed) throw expired;
@@ -556,7 +561,8 @@ export class DelegationWatchService {
         registeredAt: new Date(now).toISOString(),
         timeoutMs: input.timeoutMs,
         deadline: now + input.timeoutMs,
-        ...(hostId ? { nextObserveAt: now + this.#remotePollIntervalMs, nudgeEpoch: 0 } : {}),
+        nextObserveAt: now + (hostId ? this.#remotePollIntervalMs : this.#pollIntervalMs),
+        nudgeEpoch: 0,
         ...(target.title ? { title: target.title } : {}),
       },
       "Could not persist Thread watch",
@@ -830,12 +836,17 @@ export class DelegationWatchService {
       if (w.state === "undeliverable") continue;
       const all = !normalizedHostId && !threadId;
       const target = w.hostId === normalizedHostId && (!threadId || w.threadId === threadId);
-      if (w.hostId && w.state === "watching" && (all || target)) {
+      if (w.state === "watching" && (all || target)) {
         w.nextObserveAt = 0;
         w.nudgeEpoch = (w.nudgeEpoch ?? 0) + 1;
         relevant = true;
-      } else if (!normalizedHostId && (all || target || w.notifyThreadId === threadId))
+      } else if (
+        !normalizedHostId &&
+        w.state === "pendingDelivery" &&
+        (all || w.notifyThreadId === threadId)
+      ) {
         relevant = true;
+      }
     }
     if (!relevant) return;
     this.#schedule(0);
@@ -913,14 +924,10 @@ export class DelegationWatchService {
       if (watch.state === "undeliverable" || watch.barrier?.initial) continue;
       let delay = this.#pollIntervalMs;
       const held = this.#held(watch);
-      if (
-        watch.state === "watching" &&
-        watch.hostId &&
-        !held &&
-        (!watch.member || watch.deadline > now)
-      ) {
+      if (watch.state === "watching" && !held && (!watch.member || watch.deadline > now)) {
+        const pollMs = watch.hostId ? this.#remotePollIntervalMs : this.#pollIntervalMs;
         delay = this.#inFlightTargets.has(targetKey(watch.hostId, watch.threadId))
-          ? this.#remotePollIntervalMs
+          ? pollMs
           : Math.max(0, Math.min(watch.nextObserveAt ?? now, watch.deadline) - now);
       }
       if (watch.member && watch.deadline > now) delay = Math.min(delay, watch.deadline - now);
@@ -947,12 +954,13 @@ export class DelegationWatchService {
     }
     this.#timerFireAt = fireAt;
     this.#timer = setTimeout(() => {
+      const scheduledAt = this.#timerFireAt;
       this.#ticking = true;
       this.#nudgePending = false;
       this.#timer = undefined;
       this.#timerFireAt = undefined;
       // A background loop must never take the Host Runtime down with it.
-      void this.#tick()
+      void this.#tick(scheduledAt)
         .catch((error: unknown) => this.#diagnose(error))
         .finally(() => {
           this.#ticking = false;
@@ -964,8 +972,9 @@ export class DelegationWatchService {
     this.#timer.unref?.();
   }
 
-  async #tick(): Promise<void> {
+  async #tick(scheduledAt?: number): Promise<void> {
     const now = Date.now();
+    const observeNow = Math.max(now, scheduledAt ?? now);
     for (const barrier of this.#sets.values()) {
       if (
         !barrier.initial &&
@@ -995,17 +1004,26 @@ export class DelegationWatchService {
     const local: Promise<unknown>[] = [];
     for (const [key, rows] of targets) {
       const first = rows[0]!;
-      if (first.hostId && rows.every((w) => (w.nextObserveAt ?? 0) > now && w.deadline > now))
-        continue;
+      if (rows.every((w) => (w.nextObserveAt ?? 0) > observeNow && w.deadline > now)) continue;
       const background = !!first.hostId || rows.some((row) => row.barrier);
-      const read = this.#readTarget(first.hostId, first.threadId, observationRange(rows));
+      const range = observationRange(rows);
+      const probeStatus = !first.hostId && !range.watchTurnIds?.length;
+      const read = this.#readTarget(
+        first.hostId,
+        first.threadId,
+        range,
+        this.#closeAbort.signal,
+        probeStatus,
+      );
       this.#inFlightTargets.add(key);
       const done = Promise.all(
         rows.map(async (row) => {
           const epoch = row.nudgeEpoch;
           const changed = await this.#observeRow(row, read);
-          if (row.hostId && epoch === row.nudgeEpoch)
-            row.nextObserveAt = Date.now() + this.#remotePollIntervalMs;
+          if (epoch === row.nudgeEpoch) {
+            row.nextObserveAt =
+              now + (row.hostId ? this.#remotePollIntervalMs : this.#pollIntervalMs);
+          }
           if (background && (changed || row.nudgeEpoch !== epoch)) this.#schedule(0);
         }),
       )
@@ -1033,11 +1051,16 @@ export class DelegationWatchService {
     threadId: string,
     range: ReadRange = { view: "result" },
     parentSignal = this.#closeAbort.signal,
+    probeStatus = false,
   ): Promise<DelegationThreadSnapshot> {
     while (hostId && this.#remoteReads.size >= MAX_CONCURRENT_REMOTE_READS)
       await raceWithAbort(Promise.race(this.#remoteReads), parentSignal);
     parentSignal.throwIfAborted();
-    if (!hostId) return this.#api.read({ threadId, ...range });
+    if (!hostId) {
+      return probeStatus
+        ? runInOfficialStatusProbe(() => this.#api.read({ threadId, ...range }))
+        : this.#api.read({ threadId, ...range });
+    }
     const slot = Promise.withResolvers<void>();
     this.#remoteReads.add(slot.promise);
     const controller = new AbortController();
@@ -1375,6 +1398,8 @@ export class DelegationWatchService {
       registeredAt: new Date(now).toISOString(),
       timeoutMs,
       deadline: now + timeoutMs,
+      nextObserveAt: now + this.#pollIntervalMs,
+      nudgeEpoch: 0,
     };
     if (required) {
       await this.#add(watch, "Could not persist Thread watch");

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type { JsonObject, JsonValue } from "@codexhost/protocol-core";
@@ -41,8 +42,20 @@ import { isNativeThreadActivityMethod } from "./native-thread-idle-release.js";
 export type NativeClientReply =
   { result: JsonValue } | { error: { code: number; message: string } };
 
+const readOnlyActivitySnapshotContext = new AsyncLocalStorage<boolean>();
+
+/**
+ * Mark an activity-monitoring snapshot read as strictly read-only so NativeClientChannel
+ * inspects state via `thread/read` + `thread/turns/list` without issuing `thread/resume`
+ * and pinning cold official Threads into `codex app-server` memory.
+ */
+export function runInReadOnlyActivitySnapshot<T>(operation: () => Promise<T>): Promise<T> {
+  return readOnlyActivitySnapshotContext.run(true, operation);
+}
+
 export interface NativeSnapshotExtras {
   readonly includeQueue?: boolean | undefined;
+  readonly readOnly?: boolean | undefined;
   readonly handoff?: Promise<ThreadHandoffMetadata | undefined> | undefined;
   readonly roleSnapshot?: Promise<ThreadRoleSnapshot | undefined> | undefined;
   readonly clientIdForTurn?: ((turnId: string) => string | undefined) | undefined;
@@ -1189,14 +1202,17 @@ export class NativeClientChannel {
         throw new ClientChannelRequestError(-32094, "Host generation changed; refresh the Thread");
     };
     try {
+      const readOnly =
+        extras?.readOnly === true || readOnlyActivitySnapshotContext.getStore() === true;
       let nativeSendError: string | undefined;
       const unconfirmed = this.#unconfirmedModes.get(threadId);
       let modeRecovered = false;
       let beforeFirstTurn = false;
       if (
-        !this.#resumedThreads.has(threadId) ||
-        unconfirmed?.canRead ||
-        (!this.#collaborationModes.has(threadId) && !unconfirmed)
+        !readOnly &&
+        (!this.#resumedThreads.has(threadId) ||
+          unconfirmed?.canRead ||
+          (!this.#collaborationModes.has(threadId) && !unconfirmed))
       ) {
         const params = { threadId, excludeTurns: true };
         const resumed = unconfirmed?.canRead
@@ -1265,7 +1281,7 @@ export class NativeClientChannel {
           sortDirection: "desc",
           itemsView: "full",
         }),
-        extras?.includeQueue
+        !readOnly && extras?.includeQueue
           ? nativeSendError
             ? Promise.resolve<NativeClientReply>({ result: { data: [] } })
             : this.#request("thread/queue/list", { threadId })

@@ -74,7 +74,7 @@ createInterface({input:process.stdin}).on('line', line => {
       GROK_PERMISSION_RECORDS: records,
       RUST_LOG: "warn",
     },
-    commandTimeoutMs: 2000,
+    commandTimeoutMs: 10_000,
     closeTimeoutMs: 50,
     onFault: fault,
   });

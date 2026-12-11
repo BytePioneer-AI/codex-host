@@ -487,7 +487,12 @@ export async function closeFixture(fixture: ReturnType<typeof createFixture>): P
 
 export async function stopFixture(fixture: ReturnType<typeof createFixture>): Promise<void> {
   await closeFixture(fixture);
-  rmSync(fixture.mappingStoreDirectory, { recursive: true, force: true });
+  rmSync(fixture.mappingStoreDirectory, {
+    recursive: true,
+    force: true,
+    maxRetries: 10,
+    retryDelay: 100,
+  });
 }
 
 export async function bindOfficialThread(

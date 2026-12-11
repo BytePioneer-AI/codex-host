@@ -276,6 +276,7 @@ export class ThreadTreeWatch {
   #pushInFlight = false;
   #dirty = false;
   #structureDirty = true;
+  #structureEpoch = 0;
   #cachedStructure:
     | {
         readonly external: Map<string, StoredThreadSummaryV1>;
@@ -503,6 +504,7 @@ export class ThreadTreeWatch {
   }
 
   changed(): void {
+    this.#structureEpoch += 1;
     this.#structureDirty = true;
     this.#schedulePush();
   }
@@ -559,6 +561,7 @@ export class ThreadTreeWatch {
         this.#cachedStructure.bounded,
       );
     }
+    const structureEpoch = this.#structureEpoch;
     const [{ parents: rawParents, delegations: rawDelegations }, records, storedHandoffs] =
       await Promise.all([
         this.options.tree.readWithDelegations(),
@@ -681,7 +684,7 @@ export class ThreadTreeWatch {
           this.options.events.changed(id, "codexhost/thread/tree/changed");
       });
     }
-    if (!onDemand) {
+    if (!onDemand && this.#structureEpoch === structureEpoch) {
       this.#cachedStructure = { external, bounded };
       this.#structureDirty = false;
     }
@@ -772,8 +775,12 @@ export class ThreadTreeWatch {
     const updatedAtMs =
       normalizeTimestampMs(thread.updatedAt) ?? normalizeTimestampMs(thread.createdAt);
     const attachedToThreadId = attachedThreadSource(thread);
+    const newlyConfirmedSource =
+      before === undefined &&
+      [...this.#official.values()].some((entry) => entry.attachedToThreadId === id);
     const edgeChanged =
-      attachedToThreadId !== undefined && before?.attachedToThreadId !== attachedToThreadId;
+      newlyConfirmedSource ||
+      (attachedToThreadId !== undefined && before?.attachedToThreadId !== attachedToThreadId);
     this.#official.set(id, {
       ...(typeof thread.name === "string" ? { title: thread.name } : {}),
       ...(archived === undefined ? {} : { archived }),
@@ -816,17 +823,20 @@ export class ThreadTreeWatch {
     }
     const drainWave = async (
       wave: string[],
-    ): Promise<{ failed: boolean; updated: boolean; edgeChanged: boolean }> => {
+    ): Promise<{ failed: boolean; updated: boolean; edgeChanged: boolean; exhausted: boolean }> => {
+      if (wave.length === 0) {
+        return { failed: false, updated: false, edgeChanged: false, exhausted: false };
+      }
       let failed = false;
       let updated = false;
       let edgeChanged = false;
       const count = Math.max(0, INITIAL_READ_CONCURRENCY - this.#readsInFlight);
       if (count === 0) {
-        if (!allowEmptySubscriptions && wave.length > 0 && this.#subscriptions.size > 0) {
+        if (!allowEmptySubscriptions && this.#subscriptions.size > 0) {
           this.#enqueueOfficialReads(wave);
           this.#rescanOnReadSlot = true;
         }
-        return { failed: false, updated: false, edgeChanged: false };
+        return { failed: false, updated: false, edgeChanged: false, exhausted: true };
       }
       await Promise.all(
         Array.from({ length: Math.min(count, wave.length) }, async () => {
@@ -874,7 +884,7 @@ export class ThreadTreeWatch {
           }
         }),
       );
-      return { failed, updated, edgeChanged };
+      return { failed, updated, edgeChanged, exhausted: false };
     };
 
     const first = await drainWave(initialWave);
@@ -882,8 +892,11 @@ export class ThreadTreeWatch {
       if (first.edgeChanged) this.changed();
       else if (first.updated) this.#notifyMetadataChanged();
     }
-    if (allowEmptySubscriptions || first.failed) {
-      if (this.#rescanOnReadSlot && this.#readsInFlight === 0) {
+    if (allowEmptySubscriptions || first.failed || first.exhausted) {
+      if (
+        (this.#rescanOnReadSlot || generation !== this.#officialGeneration) &&
+        this.#readsInFlight === 0
+      ) {
         this.#rescanOnReadSlot = false;
         this.changed();
       }
@@ -911,7 +924,7 @@ export class ThreadTreeWatch {
       const result = await drainWave(nextWave);
       if (result.updated) totalUpdated = true;
       if (result.edgeChanged) totalEdgeChanged = true;
-      if (result.failed) break;
+      if (result.failed || result.exhausted) break;
     }
     if (this.#subscriptions.size > 0 && generation === this.#officialGeneration) {
       if (totalEdgeChanged) this.changed();

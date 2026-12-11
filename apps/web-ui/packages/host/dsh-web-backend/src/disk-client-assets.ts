@@ -416,6 +416,9 @@ export class DiskBackedClientAssets implements ClientAssets {
     });
     this.scriptCache.clear();
     this.composed = this.compose();
+    // Disk-backed builtins do not keep previous file snapshots in memory, so drop stale
+    // immutable combo descriptors once a builtin changes on disk.
+    this.previousCombos.clear();
     for (const listener of this.rebuildListeners) {
       try {
         listener(id, hashed.rev);
@@ -549,14 +552,42 @@ export class DiskBackedClientAssets implements ClientAssets {
       const bytes = this.readEntryBytes(ref);
       if (bytes === undefined) return undefined;
       const prepared = prepareSource(ref.id, "client.js", bytes);
-      const authored =
-        ref.builtin !== undefined ? readSourceMapFile(ref.builtin.clientPath) : undefined;
       let section = identitySectionMap(prepared.source, prepared.fallbackSource);
-      if (authored !== undefined) {
-        try {
-          section = comboSectionMap(ref.id, authored);
-        } catch {
-          // Keep identity fallback when authored map has invalid URLs.
+      if (ref.builtin !== undefined) {
+        const authored = readSourceMapFile(ref.builtin.clientPath);
+        if (authored !== undefined) {
+          try {
+            section = comboSectionMap(ref.id, authored);
+          } catch {
+            // Keep identity fallback when authored map has invalid URLs.
+          }
+        }
+      } else {
+        const externalMap = this.externalClients?.readBundle(
+          `http://x${comboUrl([ref.id], ref.rev, true)}`,
+        )?.body;
+        if (externalMap !== undefined) {
+          try {
+            const parsed: unknown = JSON.parse(externalMap.toString("utf8"));
+            const firstSection =
+              typeof parsed === "object" &&
+              parsed !== null &&
+              Array.isArray((parsed as { sections?: unknown }).sections)
+                ? ((parsed as { sections: Array<{ map?: unknown }> }).sections[0]?.map as
+                    Record<string, unknown> | undefined)
+                : undefined;
+            if (
+              firstSection !== undefined &&
+              firstSection.version === 3 &&
+              Array.isArray(firstSection.sources) &&
+              Array.isArray(firstSection.names) &&
+              typeof firstSection.mappings === "string"
+            ) {
+              section = firstSection;
+            }
+          } catch {
+            // Keep identity fallback when external map cannot be parsed.
+          }
         }
       }
       sections.push({ offset: { line, column: 0 }, map: section });

@@ -1223,7 +1223,6 @@ export class RemoteSessions {
     // Publish updated host states and manifest project folders immediately instead of
     // leaving the UI on a stale `connecting` placeholder while multi-page catalog reads run.
     this.syncGroups();
-    let hostsSynced = false;
     await Promise.all(
       hosts
         .filter((host) => {
@@ -1242,7 +1241,7 @@ export class RemoteSessions {
           const peerSource = this.peers?.source(host.hostId);
           if (peerSource) {
             const outcome = await this.listPeerHost(host, peerSource, archiveRevision, pinRevision);
-            hostsSynced = true;
+            this.syncGroups();
             const lookup = peerLookups.get(host.hostId);
             if (lookup) {
               peerLookups.delete(host.hostId);
@@ -1330,10 +1329,9 @@ export class RemoteSessions {
             host.online = false;
             this.offlineEntries((entry) => entry.identity.hostId === host.hostId);
           }
-          hostsSynced = true;
+          this.syncGroups();
         }),
     );
-    if (hostsSynced) this.syncGroups();
   }
   private reserveRetiredProjectionSeq(entry: Entry): number | undefined {
     if (entry.view || entry.viewOrigin === undefined) return undefined;

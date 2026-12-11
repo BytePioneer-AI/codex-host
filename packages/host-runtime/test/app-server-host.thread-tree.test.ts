@@ -535,3 +535,54 @@ it("drains multi-wave official tree reads without re-querying ThreadPins per wav
   expect(pinSectionReads).toBe(1);
   expect(initial.subscriptionId).toBeTruthy();
 });
+
+it("does not starve the event loop when a second watch arrives while all official read slots are occupied", async () => {
+  const fixture = createFixture();
+  cleanup.push(() => stopFixture(fixture));
+  await fixture.ready;
+  for (let i = 0; i < 8; i++) {
+    await fixture.mappingStore.createDelegation({
+      delegationId: hostThreadIdSchema.parse(`del-slot-${i}`),
+      parentHostThreadId: hostThreadIdSchema.parse("parent-slot"),
+      childHostThreadId: hostThreadIdSchema.parse(`official-slot-${i}`),
+      sourceHarnessId: harnessIdSchema.parse("codex"),
+      targetHarnessId: harnessIdSchema.parse("codex"),
+      taskDigest: "b".repeat(64),
+    });
+  }
+  const readIds = new Set<string>();
+  vi.spyOn(OfficialRuntimeClient.prototype, "request").mockImplementation(
+    async (method, params) => {
+      if (method === "threadSection/list")
+        return {
+          result: { data: [{ id: PINNED, name: "Pinned", appearance: null }], nextCursor: null },
+        };
+      if (method === "thread/list") return { result: { data: [], nextCursor: null } };
+      if (method === "thread/read") {
+        const id = String(params.threadId);
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        readIds.add(id);
+        return { result: { thread: { id, section: null, status: { type: "idle" } } } };
+      }
+      return { result: {} };
+    },
+  );
+
+  writeRequest(fixture.desktopInput, { id: 981, method: THREAD_TREE_WATCH_METHOD, params: {} });
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  writeRequest(fixture.desktopInput, { id: 982, method: THREAD_TREE_WATCH_METHOD, params: {} });
+
+  const [first, second] = await Promise.all([
+    fixture.collector.waitFor((m) => m.id === 981, 3000),
+    fixture.collector.waitFor((m) => m.id === 982, 3000),
+  ]);
+  expect(threadTreeWatchResultSchema.parse(first.result).subscriptionId).toBeTruthy();
+  expect(threadTreeWatchResultSchema.parse(second.result).subscriptionId).toBeTruthy();
+
+  await vi.waitFor(
+    () => {
+      expect(readIds.size).toBe(9);
+    },
+    { timeout: 3000 },
+  );
+});

@@ -232,6 +232,10 @@ export async function createDshWebBackend(options: DshWebBackendOptions): Promis
     // Terminal methods take a DSH Agent, but use only its identity, session
     // directory, execution providers, and lifetime. One small adapter per local
     // Session supplies exactly those; no Agent runtime is mounted.
+    let terminalController: { list(sessionId: string): readonly unknown[] } | undefined;
+    const spawningTerminals = new Map<string, number>();
+    const hasLiveTerminals = (id: string): boolean =>
+      (terminalController?.list(id).length ?? 0) > 0 || (spawningTerminals.get(id) ?? 0) > 0;
     const disposeAgentLifetime = (id: string, lifetime: Context): void => {
       agentLifetimes.delete(id);
       void lifetime.fiber.dispose().catch(() => undefined);
@@ -240,7 +244,9 @@ export async function createDshWebBackend(options: DshWebBackendOptions): Promis
       const cwd = options.threadWorkspace(sessionId);
       if (cwd === undefined) {
         const stale = agentLifetimes.get(sessionId);
-        if (stale !== undefined) disposeAgentLifetime(sessionId, stale);
+        if (stale !== undefined && !hasLiveTerminals(sessionId)) {
+          disposeAgentLifetime(sessionId, stale);
+        }
         return undefined;
       }
       let lifetime = agentLifetimes.get(sessionId);
@@ -250,14 +256,17 @@ export async function createDshWebBackend(options: DshWebBackendOptions): Promis
       } else {
         if (agentLifetimes.size >= MAX_AGENT_LIFETIMES) {
           for (const [candidateId, candidate] of [...agentLifetimes]) {
-            if (options.threadWorkspace(candidateId) === undefined) {
+            if (
+              options.threadWorkspace(candidateId) === undefined &&
+              !hasLiveTerminals(candidateId)
+            ) {
               disposeAgentLifetime(candidateId, candidate);
             }
           }
-          while (agentLifetimes.size >= MAX_AGENT_LIFETIMES) {
-            const oldest = agentLifetimes.entries().next().value;
-            if (oldest === undefined) break;
-            disposeAgentLifetime(oldest[0], oldest[1]);
+          for (const [candidateId, candidate] of [...agentLifetimes]) {
+            if (agentLifetimes.size < MAX_AGENT_LIFETIMES) break;
+            if (hasLiveTerminals(candidateId)) continue;
+            disposeAgentLifetime(candidateId, candidate);
           }
         }
         lifetime = new Context();
@@ -265,7 +274,16 @@ export async function createDshWebBackend(options: DshWebBackendOptions): Promis
           terminalEnvironment: (signal) => subprocess.terminalEnvironment(signal),
           resolveExecutable: (path, environment, signal) =>
             subprocess.resolveExecutable(path, environment, signal),
-          spawnTerminal: (spec) => subprocess.spawnTerminal(spec),
+          spawnTerminal: async (spec) => {
+            spawningTerminals.set(sessionId, (spawningTerminals.get(sessionId) ?? 0) + 1);
+            try {
+              return await subprocess.spawnTerminal(spec);
+            } finally {
+              const remaining = (spawningTerminals.get(sessionId) ?? 1) - 1;
+              if (remaining <= 0) spawningTerminals.delete(sessionId);
+              else spawningTerminals.set(sessionId, remaining);
+            }
+          },
         };
         lifetime.provide("subprocess", port);
         lifetime.provide("sandboxPolicy", sandboxPolicy);
@@ -282,6 +300,8 @@ export async function createDshWebBackend(options: DshWebBackendOptions): Promis
       resolve: agentFor,
     });
     await ctx.plugin(TerminalController);
+    terminalController = ctx.get("terminalController") as
+      { list(sessionId: string): readonly unknown[] } | undefined;
     // Register the generated Host descriptors so the gateway never derives wire
     // field names from bundled JavaScript parameter names.
     ctx.typert.register(WorkspaceFilesTypert);

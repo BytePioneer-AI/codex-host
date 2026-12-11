@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
+import type * as Werift from "werift";
 import type { RTCPeerConnection, RTCDataChannel } from "werift";
 
-type WeriftModule = typeof import("werift");
+type WeriftModule = typeof Werift;
 let weriftPromise: Promise<WeriftModule> | undefined;
 function loadWerift(): Promise<WeriftModule> {
   return (weriftPromise ??= import("werift").catch((error) => {

@@ -316,10 +316,11 @@ export class OfficialRuntimeClient {
     const activeFlags = Array.isArray(status?.activeFlags) ? status.activeFlags : [];
     const threadId = typeof params.threadId === "string" ? params.threadId : undefined;
     const hasPendingAsyncQuestion =
-      threadId !== undefined && this.#scope.asyncQuestions.pendingThreadIds("").includes(threadId);
+      threadId !== undefined && this.#scope.asyncQuestions.pending(threadId, "").length > 0;
     if (
       status?.type === "active" &&
       !activeFlags.includes("waitingOnUserInput") &&
+      !activeFlags.includes("waitingOnApproval") &&
       !hasPendingAsyncQuestion
     ) {
       return lightReply;

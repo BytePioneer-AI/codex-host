@@ -1436,6 +1436,7 @@ export class MappingStore {
       }
     >();
     const snapshots = new Map<string, ThreadRoleSnapshot>();
+    let ioFailed = false;
     await Promise.all(
       entries
         .filter((entry) => entry.endsWith(".json"))
@@ -1447,7 +1448,12 @@ export class MappingStore {
             return;
           }
           const file = path.join(directory, entry);
-          const fileStat = await stat(file, { bigint: true }).catch(() => null);
+          const fileStat = await stat(file, { bigint: true }).catch(
+            (error: NodeJS.ErrnoException) => {
+              if (error.code !== "ENOENT") ioFailed = true;
+              return null;
+            },
+          );
           if (fileStat === null || !fileStat.isFile()) return;
           const cachedFile = previousCache?.files.get(entry);
           if (
@@ -1461,7 +1467,10 @@ export class MappingStore {
             if (cachedFile.snapshot !== null) snapshots.set(threadId, cachedFile.snapshot);
             return;
           }
-          const text = await readFile(file, "utf8").catch(() => null);
+          const text = await readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
+            if (error.code !== "ENOENT") ioFailed = true;
+            return null;
+          });
           if (text === null) return;
           try {
             const parsed = threadRoleSnapshotSchema.parse(JSON.parse(text));
@@ -1487,13 +1496,15 @@ export class MappingStore {
           }
         }),
     );
-    this.#officialRoleSnapshotsCache = {
-      dirIno: dirInfo.ino,
-      dirMtimeNs: dirInfo.mtimeNs,
-      dirCtimeNs: dirInfo.ctimeNs,
-      files: nextFiles,
-      snapshots,
-    };
+    if (!ioFailed) {
+      this.#officialRoleSnapshotsCache = {
+        dirIno: dirInfo.ino,
+        dirMtimeNs: dirInfo.mtimeNs,
+        dirCtimeNs: dirInfo.ctimeNs,
+        files: nextFiles,
+        snapshots,
+      };
+    }
     return new Map(snapshots);
   }
 

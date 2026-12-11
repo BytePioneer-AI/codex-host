@@ -238,7 +238,6 @@ export class ChInteractions {
     }
     this.sessionEpochs.delete(sessionId);
     this.sessionEpochs.set(sessionId, epoch);
-    this.pruneSessionTracking();
     const message = snapshot.thread.nativeInteractionError ?? snapshot.thread.nativeSendError;
     if (typeof message === "string") this.error(sessionId, message);
     else if (!snapshot.interactions.length) this.error(sessionId, null);
@@ -292,6 +291,7 @@ export class ChInteractions {
         () => {},
       );
     }
+    this.pruneSessionTracking();
   }
   hasPending(sessionId: string): boolean {
     for (const value of this.pending.values()) {

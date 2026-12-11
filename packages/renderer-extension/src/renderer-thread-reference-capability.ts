@@ -12,7 +12,11 @@ export function restoreThreadReferenceCapability(
   isCurrent: () => boolean,
   messages: RendererMessageTarget | null = null,
 ): RendererModelClient {
-  if (record(manager) && manager.kind === "main-process-rpc") {
+  if (
+    record(messages) &&
+    record(messages.electronBridge) &&
+    typeof messages.electronBridge.sendMessageFromView === "function"
+  ) {
     return restoreRpcThreadReferenceCapability(client, messages, isCurrent);
   }
   if (!record(manager) || !record(manager.storage)) return client;
@@ -31,7 +35,11 @@ export function restoreThreadReferenceCapability(
   };
   const inspectThread: RendererModelClient["inspectThread"] = async (input) => {
     const key = `thread-reference-capability:${input.threadId}`;
-    if (!isCurrent() || checked.has(input.threadId) || !isMissing(key)) {
+    if (
+      !isCurrent() ||
+      (checked.has(input.threadId) && input.includeReferenceCapability !== true) ||
+      !isMissing(key)
+    ) {
       return inspect(input);
     }
     checked.add(input.threadId);

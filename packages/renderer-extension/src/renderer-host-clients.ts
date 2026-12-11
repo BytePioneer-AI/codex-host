@@ -10,6 +10,7 @@ import {
   HARNESS_INSPECTION_CHANGED_METHOD,
   ROLES_CHANGED_EVENT,
   SKILLS_CHANGED_METHOD,
+  hostThreadIdSchema,
 } from "@codexhost/shared-contracts";
 import {
   createRendererModelClient,
@@ -151,6 +152,33 @@ export function createRendererHostClients(
     );
     entries.set(route.hostId, { route, client, cleanups });
     try {
+      if (route.hostId === "local") {
+        const unsubscribe = target.addNotificationCallback?.(
+          "mcpServer/startupStatus/updated",
+          (notification) => {
+            if (!notification || typeof notification !== "object" || !("params" in notification))
+              return;
+            const { params } = notification;
+            if (
+              !params ||
+              typeof params !== "object" ||
+              !("name" in params) ||
+              params.name !== "codex_app" ||
+              !("status" in params) ||
+              params.status !== "ready" ||
+              !("threadId" in params)
+            )
+              return;
+            const threadId = hostThreadIdSchema.safeParse(params.threadId);
+            if (threadId.success) {
+              void client
+                .inspectThread({ threadId: threadId.data, includeReferenceCapability: true })
+                .catch(() => undefined);
+            }
+          },
+        );
+        if (unsubscribe) cleanups.add(unsubscribe);
+      }
       for (const install of [
         () => installRendererExternalQueue(target),
         () =>

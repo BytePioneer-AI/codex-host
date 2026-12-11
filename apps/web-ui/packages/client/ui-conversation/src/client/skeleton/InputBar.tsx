@@ -461,7 +461,7 @@ export const InputBar = memo(function InputBar({
   // refused as a whole batch, announced immediately, and never enters the
   // rail. Only images have projected size/count limits. Ordinary files upload
   // verbatim as soon as they are picked, without size/count/total quotas.
-  // Shown Session, read when a Host folder lookup settles after the user may have switched away.
+  // Shown Session, checked when asynchronous composer actions settle.
   const shownSessionRef = useRef(sessionId);
   shownSessionRef.current = sessionId;
   const intakeFiles = useCallback(
@@ -725,6 +725,7 @@ export const InputBar = memo(function InputBar({
         void resumeInterruptedTurn(resumableTurnId)
           .catch((error: unknown) => {
             console.warn("Could not resume interrupted task", error);
+            if (shownSessionRef.current !== sessionId) return;
             const code = error instanceof Error && "code" in error ? error.code : undefined;
             if (code === "session/turn-changed") {
               showToast(t("error.resumeTurnChanged"));

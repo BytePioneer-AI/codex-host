@@ -79,9 +79,11 @@ import {
   encodeCompactRelayV2Fragment,
   extractDownloadFilename,
   fetchOverSessionNoSw,
+  inferHostPlatform,
   installFileUploadHook,
   installNoSwDomProxies,
   isFixedOriginShellLink,
+  normalizeRemotePlatform,
   parseFragmentProfile,
   parsePasteInput,
   parseSrcsetCandidates,
@@ -4703,13 +4705,14 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
       await app._onSessionState(app.session, {
         state: "ready",
         resumed: true,
-        meta: { appVersion: "2.0.0", hostName: "Mac-Studio.local" },
+        meta: { appVersion: "2.0.0", hostName: "Mac-Studio.local", platform: "darwin" },
       });
       assert.equal(bridge.getCurrentHostName(), "Mac-Studio");
       let savedHosts = JSON.parse(store.get("codexhost.relayV2.hosts.v1"));
       assert.equal(savedHosts.length, 1);
       assert.equal(savedHosts[0].label, "Mac-Studio");
       assert.equal(savedHosts[0].customLabel, false);
+      assert.equal(savedHosts[0].platform, "mac");
 
       // Inline rename persists customLabel: true and updates getCurrentHostName() immediately.
       const renamed = app.renameSavedHost(
@@ -4719,20 +4722,33 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
       );
       assert.equal(renamed.label, "Office Mac Studio");
       assert.equal(renamed.customLabel, true);
+      assert.equal(renamed.platform, "mac");
       assert.equal(bridge.getCurrentHostName(), "Office Mac Studio");
       savedHosts = JSON.parse(store.get("codexhost.relayV2.hosts.v1"));
       assert.equal(savedHosts[0].label, "Office Mac Studio");
       assert.equal(savedHosts[0].customLabel, true);
 
-      // Even if a future ServerHello reports another hostName, customLabel is never overwritten.
+      // Even if a future ServerHello reports another hostName and updated platform, customLabel is never overwritten
+      // while platform persists cleanly.
       await app._onSessionState(app.session, {
         state: "ready",
         resumed: true,
-        meta: { appVersion: "2.0.1", hostName: "Different-Name" },
+        meta: { appVersion: "2.0.1", hostName: "Different-Name", platform: "win32" },
       });
       assert.equal(bridge.getCurrentHostName(), "Office Mac Studio");
       savedHosts = JSON.parse(store.get("codexhost.relayV2.hosts.v1"));
       assert.equal(savedHosts[0].label, "Office Mac Studio");
+      assert.equal(savedHosts[0].customLabel, true);
+      assert.equal(savedHosts[0].platform, "windows");
+
+      // Restore mac platform for subsequent assertions.
+      await app._onSessionState(app.session, {
+        state: "ready",
+        resumed: true,
+        meta: { appVersion: "2.0.2", platform: "darwin" },
+      });
+      savedHosts = JSON.parse(store.get("codexhost.relayV2.hosts.v1"));
+      assert.equal(savedHosts[0].platform, "mac");
       assert.equal(savedHosts[0].customLabel, true);
 
       // switchHost preserves saved hosts while clearing active ref.
@@ -4777,6 +4793,8 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
       assert.match(fakeRoot.innerHTML, /data-action="prompt-delete"/);
       assert.doesNotMatch(fakeRoot.innerHTML, /ws\.chost\.dev/);
       assert.match(fakeRoot.innerHTML, /relay\.lab\.internal/);
+      assert.match(fakeRoot.innerHTML, /data-os="mac"/);
+      assert.match(fakeRoot.innerHTML, /data-os="linux"/);
 
       // Direct renameHost helper validates non-empty input and updates persisted entry.
       assert.equal(renameHost("9zxy1234567890abcd", "https://relay.lab.internal", "   "), null);
@@ -4804,6 +4822,34 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
       if (prevDoc === undefined) delete globalThis.document;
       else globalThis.document = prevDoc;
     }
+  });
+
+  it("normalizes ServerHello OS platforms and infers mac/windows/linux/unknown fallbacks for legacy hosts", () => {
+    assert.equal(normalizeRemotePlatform("darwin"), "mac");
+    assert.equal(normalizeRemotePlatform("win32"), "windows");
+    assert.equal(normalizeRemotePlatform("linux"), "linux");
+    assert.equal(normalizeRemotePlatform("mac"), "mac");
+    assert.equal(normalizeRemotePlatform("windows"), "windows");
+    assert.equal(normalizeRemotePlatform("freebsd"), "");
+    assert.equal(normalizeRemotePlatform(undefined), "");
+
+    // Explicit platform always wins over label text.
+    assert.equal(inferHostPlatform({ platform: "windows", label: "Ubuntu Server" }), "windows");
+    assert.equal(inferHostPlatform({ platform: "darwin", label: "DESKTOP-WIN11" }), "mac");
+    assert.equal(inferHostPlatform({ platform: "linux", label: "MacBook Pro" }), "linux");
+
+    // Heuristic fallbacks when platform is absent (e.g. hosts <= 0.43.1).
+    assert.equal(inferHostPlatform({ label: "Office Mac Studio" }), "mac");
+    assert.equal(inferHostPlatform({ label: "AlexdeMacBook-Pro" }), "mac");
+    assert.equal(inferHostPlatform({ label: "iMac 24" }), "mac");
+    assert.equal(inferHostPlatform({ label: "Windows Workstation" }), "windows");
+    assert.equal(inferHostPlatform({ label: "DESKTOP-9K2L8M" }), "windows");
+    assert.equal(inferHostPlatform({ label: "ThinkPad X1" }), "windows");
+    assert.equal(inferHostPlatform({ label: "Ubuntu Production Server" }), "linux");
+    assert.equal(inferHostPlatform({ label: "Self-hosted Edge Node" }), "linux");
+    assert.equal(inferHostPlatform({ label: "vm-build-01" }), "linux");
+    assert.equal(inferHostPlatform({ label: "Home Desk" }), "unknown");
+    assert.equal(inferHostPlatform({}), "unknown");
   });
 
   it("decodes compact #2.<64c> links, bare 2.<64c> codes, self-hosted &r/&p/&n, and legacy #v=2 links", () => {

@@ -10,6 +10,7 @@ import {
   parseResumeHello,
   RELAY_V2_MAX_FRAME_BYTES,
   sanitizeRelayHostName,
+  sanitizeRelayPlatform,
 } from "./crypto.ts";
 import { buildRelayV2WsUrl, createRelayV2WsOptions, fetchRelayV2Info } from "./links.ts";
 
@@ -43,6 +44,7 @@ export interface ConnectRelayV2Options {
   pin?: string | undefined;
   appVersion: string;
   hostName?: string | undefined;
+  platform?: string | undefined;
   region?: string | undefined;
   peerId?: string | undefined;
   localPort: () => number | undefined;
@@ -96,6 +98,7 @@ function resolveRelayHostName(override?: string): string | undefined {
 export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHandle {
   const hostWsUrl = buildRelayV2WsUrl(options.relayUrl, "/v2/host");
   const resolvedHostName = resolveRelayHostName(options.hostName);
+  const resolvedPlatform = sanitizeRelayPlatform(options.platform ?? process.platform);
   const maxActivePairs = options.maxActivePairs ?? DEFAULT_MAX_ACTIVE_PAIRS;
   const activeBridges = new Set<RelayV2BridgeHandle>();
   const bridgesBySessionId = new Map<string, RelayV2BridgeHandle>();
@@ -276,6 +279,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
           pskCandidates: candidates,
           appVersion: options.appVersion,
           hostName: resolvedHostName,
+          platform: resolvedPlatform,
           peerId: options.peerId,
         });
         serverHelloFrame = result.serverHelloFrame;

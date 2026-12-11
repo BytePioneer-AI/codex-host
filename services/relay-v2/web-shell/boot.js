@@ -714,6 +714,8 @@ function upsertHost(profile) {
   const label = rawLabel || existing?.label || shortHostLabel(profile.hostId);
   const customLabel =
     typeof profile.customLabel === "boolean" ? profile.customLabel : Boolean(existing?.customLabel);
+  const platform =
+    normalizeRemotePlatform(profile.platform) || normalizeRemotePlatform(existing?.platform);
   const entry = {
     hostId: profile.hostId,
     relayUrl: profile.relayUrl,
@@ -723,6 +725,7 @@ function upsertHost(profile) {
     customLabel,
     lastConnectedAt: profile.lastConnectedAt ?? existing?.lastConnectedAt ?? null,
     lastAppVersion: profile.lastAppVersion ?? existing?.lastAppVersion ?? "",
+    ...(platform ? { platform } : {}),
   };
   if (idx >= 0) {
     hosts.splice(idx, 1);
@@ -809,16 +812,31 @@ function formatRelayHost(relayUrl) {
   }
 }
 
-function inferDeviceKind(label, official) {
-  const text = String(label || "");
-  if (/macbook|laptop|notebook|thinkpad|surface|air\b/i.test(text)) return "laptop";
-  if (
-    !official ||
-    /server|linux|ubuntu|debian|centos|rack|vps|cloud|node|lab|nas|box/i.test(text)
-  ) {
-    return "server";
+export function normalizeRemotePlatform(raw) {
+  if (raw === "darwin" || raw === "mac") return "mac";
+  if (raw === "win32" || raw === "windows") return "windows";
+  if (raw === "linux") return "linux";
+  return "";
+}
+
+export function inferHostPlatform(profile) {
+  const explicit = normalizeRemotePlatform(profile?.platform);
+  if (explicit) return explicit;
+  const text = String(profile?.label || "");
+  if (/\bmac(?:book|studio|mini|pro|air)?\b|imac|darwin|macos|macbook|deMac/i.test(text)) {
+    return "mac";
   }
-  return "desktop";
+  if (/\bwin(?:dows|10|11)?\b|^win-|^desktop-|surface|thinkpad/i.test(text)) {
+    return "windows";
+  }
+  if (
+    /linux|ubuntu|debian|centos|fedora|arch|alpine|rocky|alma|vps|server|cloud|rack|nas|^vm-|node\b/i.test(
+      text,
+    )
+  ) {
+    return "linux";
+  }
+  return "unknown";
 }
 
 function maskAccessKey(key) {
@@ -5792,6 +5810,14 @@ export class ShellApp {
         };
       }
 
+      const remotePlatform = normalizeRemotePlatform(ev.meta?.platform);
+      if (remotePlatform && this.activeProfile) {
+        this.activeProfile = {
+          ...this.activeProfile,
+          platform: remotePlatform,
+        };
+      }
+
       if (this.activeProfile?.ephemeral) {
         this.activeProfile = {
           ...this.activeProfile,
@@ -6702,7 +6728,13 @@ export class ShellApp {
   _renderHostsList(hosts) {
     const countMode = hosts.length === 1 ? "1" : hosts.length === 2 ? "2" : "many";
     const bodyMod =
-      hosts.length === 1 ? " body--hosts-1" : hosts.length === 2 ? " body--hosts-2" : "";
+      hosts.length === 1
+        ? " body--hosts-1"
+        : hosts.length === 2
+          ? " body--hosts-2"
+          : hosts.length === 4
+            ? " body--hosts-4"
+            : "";
 
     const cardsHtml = hosts
       .map((host, idx) => {
@@ -6715,7 +6747,7 @@ export class ShellApp {
         const seen = host.lastConnectedAt
           ? formatRelativeTime(host.lastConnectedAt)
           : t("neverConnected");
-        const deviceKind = inferDeviceKind(name, official);
+        const platform = inferHostPlatform(host);
 
         const headHtml = isEditing
           ? `
@@ -6754,7 +6786,7 @@ export class ShellApp {
         return `
           <div class="c-card" role="listitem" tabindex="${isEditing || isConfirmDelete ? "-1" : "0"}" data-host-card data-idx="${idx}" data-editing="${isEditing}" data-confirm-delete="${isConfirmDelete}">
             <div class="c-card-top">
-              <span class="icon-tile ${official ? "icon-tile--official" : "icon-tile--selfhosted"}" aria-hidden="true">${deviceIconSvg(deviceKind)}</span>
+              <span class="icon-tile icon-tile--os icon-tile--os-${platform}" data-os="${platform}" aria-hidden="true">${osIconSvg(platform)}</span>
               <span class="c-card-top-r">
                 <button type="button" class="icon-action icon-action--delete${isConfirmDelete ? " is-active" : ""}" data-action="${isConfirmDelete ? "cancel-delete" : "prompt-delete"}" data-idx="${idx}" aria-label="${escapeAttr(t("deleteAria"))}" title="${escapeAttr(t("deleteAria"))}">${TRASH_SVG}</button>
                 ${isConfirmDelete ? "" : `<span aria-hidden="true">${ARROW_RIGHT_SVG}</span>`}
@@ -7601,14 +7633,17 @@ function escapeAttr(str) {
   return escapeHtml(str).replaceAll("'", "&#39;");
 }
 
-function deviceIconSvg(kind) {
-  if (kind === "laptop") {
-    return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="11" rx="2"/><path d="M2.5 19h19"/></svg>';
+function osIconSvg(platform) {
+  if (platform === "mac") {
+    return '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16.52 12.63c-.02-2.06 1.68-3.05 1.76-3.1-.96-1.4-2.45-1.59-2.98-1.61-1.26-.13-2.47.74-3.11.74-.64 0-1.63-.72-2.69-.7-1.38.02-2.66.8-3.37 2.04-1.44 2.5-.37 6.2 1.03 8.23.69.99 1.51 2.11 2.59 2.07 1.04-.04 1.43-.67 2.69-.67 1.25 0 1.61.67 2.7.65 1.12-.02 1.82-1.01 2.5-2.01.79-1.15 1.12-2.27 1.13-2.33-.02-.01-2.23-.86-2.25-3.31zM14.47 6.46c.57-.69.96-1.65.85-2.61-.82.03-1.82.55-2.41 1.24-.53.61-.99 1.59-.87 2.53.92.07 1.86-.47 2.43-1.16z"/></svg>';
   }
-  if (kind === "server") {
-    return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4.5" width="16" height="6" rx="1.6"/><rect x="4" y="13.5" width="16" height="6" rx="1.6"/><circle cx="7.5" cy="7.5" r="0.8" fill="currentColor" stroke="none"/><circle cx="7.5" cy="16.5" r="0.8" fill="currentColor" stroke="none"/></svg>';
+  if (platform === "windows") {
+    return '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="4.5" y="4.5" width="6.85" height="6.85" rx="0.9"/><rect x="12.65" y="4.5" width="6.85" height="6.85" rx="0.9"/><rect x="4.5" y="12.65" width="6.85" height="6.85" rx="0.9"/><rect x="12.65" y="12.65" width="6.85" height="6.85" rx="0.9"/></svg>';
   }
-  return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="11.5" rx="2.2"/><path d="M8.5 19.5h7"/><path d="M12 16v3.5"/></svg>';
+  if (platform === "linux") {
+    return '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M12 3.3c2.3 0 3.6 1.6 3.6 3.7 0 1-.3 1.8-.6 2.4 1.9 1.2 3.7 3.6 3.8 5.9.05.9-.7 1.2-1.3.8-.4-.3-.8-.8-1.1-1.2-.1 1.6-.7 3-1.6 3.9.9.2 1.7.7 1.6 1.3-.1.5-.9.6-2 .5-.8-.1-1.4-.4-1.8-.7-.4.05-.8.05-1.2 0-.4.3-1 .6-1.8.7-1.1.1-1.9 0-2-.5-.1-.6.7-1.1 1.6-1.3-.9-.9-1.5-2.3-1.6-3.9-.3.4-.7.9-1.1 1.2-.6.4-1.35.1-1.3-.8.1-2.3 1.9-4.7 3.8-5.9-.3-.6-.6-1.4-.6-2.4 0-2.1 1.3-3.7 3.6-3.7Zm0 7.2c-1.8 0-2.8 1.7-2.8 3.8 0 2.2 1.1 3.6 2.8 3.6s2.8-1.4 2.8-3.6c0-2.1-1-3.8-2.8-3.8Zm-1.35-4.5a.72.72 0 1 0 .01 1.44.72.72 0 0 0-.01-1.44Zm2.7 0a.72.72 0 1 0 .01 1.44.72.72 0 0 0-.01-1.44Zm-2.45 2.15c.5-.35 1.7-.35 2.2 0-.4.6-.75.95-1.1.95s-.7-.35-1.1-.95Z"/></svg>';
+  }
+  return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="11.5" rx="2.2"/><path d="M8.5 19.5h7"/><path d="M12 16v3.5"/></svg>';
 }
 
 const OTTER_SVG =

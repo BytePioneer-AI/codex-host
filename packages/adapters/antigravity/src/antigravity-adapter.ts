@@ -1596,6 +1596,9 @@ export class AntigravitySession implements HarnessSession {
               effectiveModel: matched.model.ref,
               ...(availableThinkingOptions ? { availableThinkingOptions } : {}),
             };
+            if (!availableThinkingOptions) {
+              delete nextState.availableThinkingOptions;
+            }
             if (matched.impliedThinking) {
               nextState.effectiveThinkingOptionId = matched.impliedThinking;
             } else if (modelChanged) {

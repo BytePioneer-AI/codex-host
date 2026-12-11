@@ -26,14 +26,16 @@ export class ThreadTree {
   ) {}
 
   async readWithDelegations(): Promise<ThreadTreeRead> {
-    const delegations = await this.repository.listDelegations();
+    const delegations = (await this.repository.listDelegations()).filter(
+      (entry) => !isSyntheticOrigin(entry.parentHostThreadId),
+    );
     const pinned = new Set(
       delegations.length ? await runInCachedPinRead(() => this.pinnedThreadIds()) : [],
     );
     const parents: Array<[string, string]> = [];
     const metadata: Array<[string, ThreadTreeDelegation]> = [];
     for (const entry of delegations) {
-      if (pinned.has(entry.childHostThreadId) || isSyntheticOrigin(entry.parentHostThreadId)) {
+      if (pinned.has(entry.childHostThreadId)) {
         continue;
       }
       parents.push([entry.childHostThreadId, entry.parentHostThreadId]);

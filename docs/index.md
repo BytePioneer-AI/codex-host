@@ -209,6 +209,7 @@
 | [`operations/remote-thread-read.md`](operations/remote-thread-read.md) | 通过现有 Desktop 远程连接跨 Harness 读取会话；包含部署要求、分页、响应大小与超时限制。 |
 | [`operations/host-runtime-log.md`](operations/host-runtime-log.md) | Host Runtime 日志的位置、内容与边界，以及 Web／Host 会话目录性能日志的按需开关和 Server-Timing；排查崩溃或慢查询时阅读。 |
 | [`operations/codexhost-console.md`](operations/codexhost-console.md) | 本地控制台的静默随启、故障救援弹出、页面功能、停止服务、`app` / `launch-prefs` 命令、诊断、安全与更新边界；排查启动失败或维护控制台时阅读。 |
+| [`operations/environment-variables.md`](operations/environment-variables.md) | 面向用户与运维/自托管部署的 `CODEXHOST_*` 环境变量参考、默认值及 UI/持久化替代项；查阅或新增环境变量前阅读。 |
 | [`NOTICE.md`](NOTICE.md) | Web 控制台打开或刷新时读取的项目公告，含显示开关、标题、类型与正文；默认关闭，发布规则见控制台文档。 |
 | [`operations/repository-maintenance.md`](operations/repository-maintenance.md) | PR 标签、CI 评论和发布前检查自动化；修改仓库自动化时阅读。 |
 

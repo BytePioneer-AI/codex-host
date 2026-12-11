@@ -156,7 +156,7 @@ import {
   serveRoleAvatarUpload,
 } from "./role-avatars-http.ts";
 import { registerVoiceStatus, serveVoiceTranscription } from "./voice-http.ts";
-import { defaultWebDataDirectory } from "./data-paths.ts";
+import { defaultWebDataDirectory, resolveWebBundledPluginSource } from "./data-paths.ts";
 import { snapshotPackagedHost } from "./packaged-host.ts";
 import {
   publicAccessUrl,
@@ -222,7 +222,7 @@ const { values } = parseArgs({
       type: "string",
       default: process.env.CODEXHOST_WEB_DATA,
     },
-    adapters: { type: "string", default: process.env.CODEXHOST_ADAPTERS },
+    adapters: { type: "string" },
     harness: { type: "string", default: process.env.CODEXHOST_HARNESSES },
     workspace: {
       type: "string",
@@ -371,7 +371,7 @@ const packagedHost =
   PACKED && !values["ch-cdp"] && !values["ch-host-runtime"]
     ? await snapshotPackagedHost(DISTRIBUTION_ROOT, displayDirectory)
     : DISTRIBUTION_ROOT;
-const pluginSource = resolve(values["ch-plugins"] ?? values.adapters ?? defaultAdapterRoots());
+const pluginSource = resolveWebBundledPluginSource(values, defaultAdapterRoots());
 const launcher = resolve(
   values["ch-launcher"] ??
     (PACKED

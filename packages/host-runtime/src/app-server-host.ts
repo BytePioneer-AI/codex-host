@@ -518,7 +518,7 @@ import {
   officialThreadSections,
   listAllOfficialRows,
 } from "./external-thread-sections.js";
-import { PINNED_THREAD_SECTION_ID, ThreadPins } from "./external-thread-pins.js";
+import { externalPinIds, PINNED_THREAD_SECTION_ID, ThreadPins } from "./external-thread-pins.js";
 import { ThreadTree } from "./thread-tree.js";
 import { ThreadTreeWatch } from "./thread-tree-watch.js";
 import {
@@ -948,11 +948,11 @@ export function officialEnvironment(source: NodeJS.ProcessEnv): NodeJS.ProcessEn
     "CODEX_CLI_PATH",
     "CODEXHOST_HOST_NODE_PATH",
     "CODEXHOST_DATA_DIR",
-    // Retired setting still exported by older remote SSH profile blocks.
+    // Strip retired CODEXHOST_DEFAULT_AGENT from legacy managed SSH login profiles;
+    // removable once managed SSH profiles are regenerated without it.
     "CODEXHOST_DEFAULT_AGENT",
     "CODEXHOST_HOST_RUNTIME_PATH",
     "CODEXHOST_PI_COMMAND",
-    "CODEXHOST_ENABLE_CLAUDE_CODE",
     "CODEXHOST_CLAUDE_COMMAND",
     "CODEXHOST_OPENCODE_COMMAND",
     "CODEXHOST_STOCK_CODEX_PATH",
@@ -1661,7 +1661,20 @@ export class AppServerHost {
       { onPinsChanged: () => this.#treeWatch?.changed() },
     );
     this.#threadTree = new ThreadTree(this.#repository, () =>
-      this.#runSectionOperation(() => this.#threadPins.list()),
+      this.#runSectionOperation(async () => {
+        try {
+          return await this.#threadPins.list();
+        } catch (error) {
+          if (!(error instanceof OfficialAdmissionError) || error.code !== "unavailable")
+            throw error;
+          // An absent native runtime must not hide External Threads or their durable pins.
+          const [records, placements] = await Promise.all([
+            this.#repository.listSummaries(),
+            this.#repository.listSectionPlacements(),
+          ]);
+          return externalPinIds(records, placements);
+        }
+      }),
     );
     this.#treeWatch = new ThreadTreeWatch({
       codexHome: this.#officialRuntimeScope.permanentHome,

@@ -135,7 +135,6 @@ function fixture(t: TestContext, count = 6, watchCapability?: () => unknown) {
         ...(reboundGroups ? { reboundGroups } : {}),
         ...(groupRebindFailures ? { groupRebindFailures } : {}),
         ...(params.rebindWatches === true ? watchResults : {}),
-        ...(params.rebindWatches === false ? { reboundWatches: [] } : {}),
       } as T;
     }
     const result = await baseRequest<T>(method, params);
@@ -274,7 +273,15 @@ it("negotiates watch rebinding for the source Thread and preserves watch outcome
       request,
     );
     assert.ok(result.sessionId && result.sessionId !== source.id);
-    assert.deepEqual(result.reboundWatches, rebindWatches ? watchResults.reboundWatches : []);
+    assert.deepEqual(
+      result.reboundWatches,
+      rebindWatches ? watchResults.reboundWatches : undefined,
+    );
+    if (!rebindWatches) {
+      assert.equal("reboundWatches" in result, false);
+      assert.equal("inFlightWatches" in result, false);
+      assert.equal("watchRebindFailures" in result, false);
+    }
     assert.deepEqual(
       result.inFlightWatches,
       rebindWatches ? watchResults.inFlightWatches : undefined,

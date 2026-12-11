@@ -22,7 +22,7 @@ Host 在当前 Runtime 中为源 Thread 设置内存守卫，拟承接订阅的�
 
 - `reboundWatches` 含订阅标识、观察对象、原状态，以及成功改写的状态 `rebound`。
 - 集合条目使用 `provider: "thread-watch"`、`kind: "watchSet"`、集合 ID 和成员数 `memberCount`。交接摘要按集合展示，整个交接包上限为 16,000 个 UTF-8 字节。
-- `inFlightWatches` 记录已经进入投递的集合和已经向源 Thread 发起投递的单路通知。
+- `inFlightWatches` 记录已经向源 Thread 发起投递的单路通知，以及已开始发送或缺少投递行的 `inFlight` 集合；尚处于发送前写盘中的集合仍按待投递迁移。
 - `watchRebindFailures` 记录条件冲突或写入失败等原因。
 
 订阅范围、信箱承诺和重启时序见[异步 Thread 观察](thread-watch.md#交接承接)。

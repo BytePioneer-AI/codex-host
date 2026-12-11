@@ -539,11 +539,15 @@ export class DelegationWatchService {
 
   #handoffSubscriptions(source: string) {
     if (isSyntheticOrigin(source)) return [];
+    const deliveryRows = new Map<Barrier, Watch>();
     const singles = this.#watches.flatMap((watch) => {
+      if (watch.barrier) {
+        if (!watch.member) deliveryRows.set(watch.barrier, watch);
+        return [];
+      }
       const mail = watch.message !== undefined;
       const subscriber = mail ? watch.watchAfterDelivery : watch;
-      if (watch.barrier || subscriber?.notifyThreadId !== source || watch.state === "undeliverable")
-        return [];
+      if (subscriber?.notifyThreadId !== source || watch.state === "undeliverable") return [];
       if (
         watch.state === "pendingDelivery" &&
         !watch.sendStarted &&
@@ -572,7 +576,7 @@ export class DelegationWatchService {
       const { record } = barrier;
       if (barrier.initial || record.notifyThreadId !== source) return [];
       const state = record.deliveryState;
-      const deliveryRow = this.#watches.find((row) => row.barrier === barrier && !row.member);
+      const deliveryRow = deliveryRows.get(barrier);
       const inFlight = state === "inFlight" && (!deliveryRow || !!deliveryRow.sendStarted);
       const pending = state === "pendingDelivery" || (state === "inFlight" && !inFlight);
       if (
@@ -653,13 +657,29 @@ export class DelegationWatchService {
               this.#closeAbort.signal.throwIfAborted();
               if ("barrier" in item) {
                 const { barrier } = item;
+                const expired = () =>
+                  (barrier.record.deliveryState === "pendingDelivery" ||
+                    barrier.record.deliveryState === "inFlight") &&
+                  Date.now() >= (barrier.record.deliveryDeadline ?? Infinity);
+                if (expired()) continue;
                 const nextRecord = structuredClone(barrier.record);
                 nextRecord.notifyThreadId = target;
                 if (nextRecord.deliveryState === "inFlight")
                   nextRecord.deliveryState = "pendingDelivery";
-                await this.#setStore?.save(nextRecord, () =>
-                  this.#closeAbort.signal.throwIfAborted(),
-                );
+                let expiredBeforePublish = false;
+                try {
+                  await this.#setStore?.save(nextRecord, () => {
+                    this.#closeAbort.signal.throwIfAborted();
+                    if (expired()) {
+                      expiredBeforePublish = true;
+                      throw new Error("Watch set delivery window expired");
+                    }
+                  });
+                } catch (error) {
+                  if (expiredBeforePublish) continue;
+                  throw error;
+                }
+                if (expired()) continue;
                 barrier.record.notifyThreadId = target;
                 if (barrier.record.deliveryState === "inFlight")
                   barrier.record.deliveryState = "pendingDelivery";
@@ -672,9 +692,11 @@ export class DelegationWatchService {
                   if (!row.member) row.threadId = target;
                 }
               } else {
+                if (!this.#watches.includes(item.watch)) continue;
                 const record = persisted(item.watch);
                 (record.watchAfterDelivery ?? record).notifyThreadId = target;
                 await this.#store?.save(record);
+                if (!this.#watches.includes(item.watch)) continue;
                 item.subscriber.notifyThreadId = target;
               }
               reboundWatches.push({ ...identity, previousState, status: "rebound" });

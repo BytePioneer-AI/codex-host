@@ -820,4 +820,63 @@ describe("delegation watch handoff", () => {
       service.close();
     }
   });
+
+  it("skips publishing a watch-all set that expires while rebind persistence is paused", async () => {
+    const api = runtime();
+    const records = new Map<string, PersistedWatchSet>();
+    const saveStarted = Promise.withResolvers<void>();
+    const releaseSave = Promise.withResolvers<void>();
+    const setStore = {
+      adopt: async () => [],
+      save: async (r: PersistedWatchSet, beforePublish?: () => void) => {
+        if (r.notifyThreadId === "new") {
+          saveStarted.resolve();
+          await releaseSave.promise;
+        }
+        beforePublish?.();
+        records.set(r.watchSetId, structuredClone(r));
+      },
+      remove: async (id: string) => {
+        records.delete(id);
+      },
+    };
+    const service = new DelegationWatchService(api, { setStore, pollIntervalMs: 100 });
+    const set = watchSetRecord({ notifyThreadId: "old", members: [{ threadId: "a" }] });
+    try {
+      await service.watchAll(set);
+      const gate = Promise.withResolvers<void>();
+      const blocking = service.holdNotifications("old", () => gate.promise);
+      api.completed.add("a");
+      service.nudge();
+      await vi.advanceTimersByTimeAsync(2);
+
+      const hold = await service.beginWatchRebind("old");
+      gate.resolve();
+      await blocking;
+      const applying = hold.apply("new");
+      await saveStarted.promise;
+
+      const deadline = records.get(set.watchSetId)?.deliveryDeadline;
+      expect(deadline).toBeDefined();
+      vi.setSystemTime(deadline!);
+      releaseSave.resolve();
+      const result = await applying;
+      expect(result).toEqual({
+        reboundWatches: [],
+        inFlightWatches: [],
+        watchRebindFailures: [],
+      });
+      expect(records.get(set.watchSetId)).toMatchObject({ notifyThreadId: "old" });
+      expect(
+        await service.getWatchSetSnapshot({ notifyThreadId: "old", watchSetId: set.watchSetId }),
+      ).toMatchObject({ notifyThreadId: "old" });
+      await expect(
+        service.getWatchSetSnapshot({ notifyThreadId: "new", watchSetId: set.watchSetId }),
+      ).rejects.toMatchObject({ code: "FORBIDDEN" });
+      hold.release();
+    } finally {
+      releaseSave.resolve();
+      service.close();
+    }
+  });
 });

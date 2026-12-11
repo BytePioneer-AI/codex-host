@@ -24,6 +24,7 @@ import {
   clientThreadSectionMoveSchema,
   desktopProjectPathKey,
   clientThreadSectionMutationResultSchema,
+  webThreadMarkdownRequestSchema,
   webTurnDiffsRequestSchema,
   webToolOutputReferenceSchema,
   encodeHarnessPluginRoute,
@@ -65,6 +66,7 @@ import {
 } from "./ch-project-groups.ts";
 import { projectRootTitles } from "./workspaces.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
+import { readThreadMarkdown } from "./ch-thread-markdown.ts";
 import { threadRecencyMs } from "./ch-thread-time.ts";
 import { ChThreadHistory } from "./ch-thread-history.ts";
 import { WebThreadStates, type UsageLoad } from "./web-thread-state.ts";
@@ -2505,6 +2507,15 @@ export class ChSessions {
           view.turnDiffsAsync(turn, path),
         ),
       };
+    });
+    rpc.register("codexhost/threadMarkdown", async (args) => {
+      const parsed = webThreadMarkdownRequestSchema.safeParse(requestOf(args));
+      if (!parsed.success)
+        throw new RpcError("session/markdown-invalid", "Invalid Thread Markdown request.");
+      const id = this.id(parsed.data.sessionId);
+      if (this.drafts.has(id)) return { markdown: "", turnCount: 0 };
+      await this.readOwnership(id);
+      return readThreadMarkdown(this.host, id);
     });
     rpc.register("codexhost/editMessage", async (args) => {
       const request = requestOf<{ sessionId: string; atSeq: number; text: string }>(args);

@@ -4,14 +4,19 @@
  * on idle when a wallpaper may exist, on cross-tab wallpaper storage updates,
  * or immediately when Settings → General renders `WallpaperRow`.
  */
+import { scopeRelayV2StorageKey } from "@deepseek-ai/dsh-client-store";
 import type { WallpaperController } from "./wallpaper.ts";
 
 const WALLPAPER_META_STORAGE_KEY = "codexhost.web.wallpaper-meta.v1";
 
+function wallpaperMetaStorageKey(): string {
+  return scopeRelayV2StorageKey(WALLPAPER_META_STORAGE_KEY);
+}
+
 function readWallpaperMetaPresence(): boolean | null {
   try {
     if (typeof localStorage === "undefined") return null;
-    const raw = localStorage.getItem(WALLPAPER_META_STORAGE_KEY);
+    const raw = localStorage.getItem(wallpaperMetaStorageKey());
     if (!raw) return null;
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== "object" || parsed === null) return null;
@@ -103,7 +108,7 @@ export class LazyWallpaperController {
   }
 
   private readonly handleStorageEvent = (event: StorageEvent): void => {
-    if (this.disposed || event.key !== WALLPAPER_META_STORAGE_KEY) return;
+    if (this.disposed || event.key !== wallpaperMetaStorageKey()) return;
     if (readWallpaperMetaPresence() === true) {
       void this.load().catch(() => {});
     }

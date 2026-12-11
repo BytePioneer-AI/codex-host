@@ -1,9 +1,15 @@
 /** Validated current-layout snapshots; undo history belongs to the live window. */
+import { scopeRelayV2StorageKey } from "@deepseek-ai/dsh-client-store";
 import { EMPTY_HISTORY, type LayoutState } from "@deepseek-ai/dsh-client-ui-dockkit";
 import type { SurfaceState } from "./stores.ts";
 
 /** Persistence namespace shared by scoped stores and startup discovery. */
 export const sidebarPersistence = "dsh.sidebar-right.v1";
+
+/** Return the active persistence prefix, scoped by Relay v2 `hostId` when connected via Relay v2. */
+export function sidebarPersistencePrefix(): string {
+  return scopeRelayV2StorageKey(sidebarPersistence);
+}
 
 const PANE_ID = /^(?:pane|float)[1-9][0-9]*$/u;
 const SPLIT_ID = /^split[1-9][0-9]*$/u;
@@ -288,7 +294,7 @@ export function readSidebarLayout(sessionId: string): SurfaceState | undefined {
   if (typeof localStorage === "undefined") return undefined;
   let raw: string | null;
   try {
-    raw = localStorage.getItem(`${sidebarPersistence}.${sessionId}`);
+    raw = localStorage.getItem(`${sidebarPersistencePrefix()}.${sessionId}`);
   } catch (_storageUnavailable) {
     return undefined;
   }
@@ -319,7 +325,7 @@ export function writeSidebarLayout(sessionId: string, surface: SurfaceState): vo
   if (typeof localStorage === "undefined") return;
   const saved = { bySession: { [sessionId]: { layout: surface.layout, minted: surface.minted } } };
   try {
-    localStorage.setItem(`${sidebarPersistence}.${sessionId}`, JSON.stringify(saved));
+    localStorage.setItem(`${sidebarPersistencePrefix()}.${sessionId}`, JSON.stringify(saved));
   } catch (error) {
     console.error("Sidebar layout persistence failed:", error);
   }
@@ -332,7 +338,7 @@ export function writeSidebarLayout(sessionId: string, surface: SurfaceState): vo
 export function clearSidebarLayout(sessionId: string): void {
   if (typeof localStorage === "undefined") return;
   try {
-    localStorage.removeItem(`${sidebarPersistence}.${sessionId}`);
+    localStorage.removeItem(`${sidebarPersistencePrefix()}.${sessionId}`);
   } catch (_storageUnavailable) {
     /* The invalid layout is still excluded from this window. */
   }

@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import type { CodexhostRelayV2Global } from "@deepseek-ai/dsh-client-store";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar/client";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import { Tooltip } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -10,15 +11,10 @@ interface AndroidHostSwitcherBridge {
   registerMounted?: () => void;
 }
 
-interface RelayV2HostSwitcherBridge {
-  switchHost?: () => void;
-  getCurrentHostName?: () => string;
-}
-
 declare global {
   interface Window {
     __codexhostAndroidHostSwitcher?: AndroidHostSwitcherBridge;
-    __CODEXHOST_RELAY_V2__?: RelayV2HostSwitcherBridge;
+    __CODEXHOST_RELAY_V2__?: CodexhostRelayV2Global;
   }
 }
 

@@ -2,7 +2,11 @@
  * Shared client store for Multi-Harness Group Chat rooms, messages, modal overlays,
  * and lightweight `returnToGroupRoomId` navigation memory.
  */
-import { createSnapshotStore, type SnapshotStore } from "@deepseek-ai/dsh-client-store";
+import {
+  createSnapshotStore,
+  scopeRelayV2StorageKey,
+  type SnapshotStore,
+} from "@deepseek-ai/dsh-client-store";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
@@ -50,7 +54,8 @@ const REPLY_SUPPRESS_GRACE_MS = 15_000;
 function clearPersistedRoomComposerDraft(roomId: string): void {
   try {
     if (typeof localStorage === "undefined") return;
-    const raw = localStorage.getItem(COMPOSER_DRAFTS_STORAGE_KEY);
+    const key = scopeRelayV2StorageKey(COMPOSER_DRAFTS_STORAGE_KEY);
+    const raw = localStorage.getItem(key);
     if (!raw) return;
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return;
@@ -58,9 +63,9 @@ function clearPersistedRoomComposerDraft(roomId: string): void {
     if (!Object.hasOwn(record, roomId)) return;
     delete record[roomId];
     if (Object.keys(record).length === 0) {
-      localStorage.removeItem(COMPOSER_DRAFTS_STORAGE_KEY);
+      localStorage.removeItem(key);
     } else {
-      localStorage.setItem(COMPOSER_DRAFTS_STORAGE_KEY, JSON.stringify(record));
+      localStorage.setItem(key, JSON.stringify(record));
     }
   } catch {
     /* ignore storage quota or private mode errors */
@@ -90,7 +95,7 @@ function writePersistedShowInSidebar(visible: boolean): void {
 function readPersistedLastReadSeq(): Record<string, number> {
   try {
     if (typeof window === "undefined") return {};
-    const raw = window.localStorage.getItem(LAST_READ_STORAGE_KEY);
+    const raw = window.localStorage.getItem(scopeRelayV2StorageKey(LAST_READ_STORAGE_KEY));
     if (!raw) return {};
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
@@ -109,7 +114,7 @@ function readPersistedLastReadSeq(): Record<string, number> {
 function writePersistedLastReadSeq(map: Readonly<Record<string, number>>): void {
   try {
     if (typeof window === "undefined") return;
-    window.localStorage.setItem(LAST_READ_STORAGE_KEY, JSON.stringify(map));
+    window.localStorage.setItem(scopeRelayV2StorageKey(LAST_READ_STORAGE_KEY), JSON.stringify(map));
   } catch {
     /* ignore storage quota or private mode errors */
   }

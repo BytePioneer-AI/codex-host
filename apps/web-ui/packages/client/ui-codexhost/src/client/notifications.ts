@@ -1,4 +1,5 @@
 /** Unified notifications driver: native-shell bridge first, with Web Push fallback for browsers/PWAs. */
+import { isRelayV2Active, isRelayV2NoSw } from "@deepseek-ai/dsh-client-store";
 import { pushApi } from "./api.ts";
 import {
   getShellNotificationBridge,
@@ -28,6 +29,25 @@ function urlBase64ToBytes(value: string): Uint8Array<ArrayBuffer> {
   const bytes = new Uint8Array(new ArrayBuffer(raw.length));
   for (let index = 0; index < raw.length; index += 1) bytes[index] = raw.charCodeAt(index);
   return bytes;
+}
+
+/** Compare an existing PushSubscription's `applicationServerKey` against the active host's VAPID key. */
+export function vapidKeysMatch(
+  existingKey: ArrayBuffer | ArrayBufferView | null | undefined,
+  expectedKey: Uint8Array,
+): boolean {
+  if (existingKey === null || existingKey === undefined) return false;
+  const actual =
+    existingKey instanceof ArrayBuffer
+      ? new Uint8Array(existingKey)
+      : ArrayBuffer.isView(existingKey)
+        ? new Uint8Array(existingKey.buffer, existingKey.byteOffset, existingKey.byteLength)
+        : null;
+  if (actual === null || actual.byteLength !== expectedKey.byteLength) return false;
+  for (let index = 0; index < actual.byteLength; index += 1) {
+    if (actual[index] !== expectedKey[index]) return false;
+  }
+  return true;
 }
 
 export function isIosBrowserTab(targetWindow?: Window): boolean {
@@ -99,18 +119,39 @@ export async function notificationState(targetWindow?: Window): Promise<Notifica
   if (win.Notification.permission === "denied") return "denied";
   const existing = await win.navigator.serviceWorker.getRegistration("./");
   const subscription = await existing?.pushManager.getSubscription();
-  return subscription === null || subscription === undefined ? "off" : "on";
+  if (subscription === null || subscription === undefined) return "off";
+  if (isRelayV2Active()) {
+    try {
+      const { publicKey } = await pushApi.config();
+      if (
+        !vapidKeysMatch(subscription.options?.applicationServerKey, urlBase64ToBytes(publicKey))
+      ) {
+        return "off";
+      }
+    } catch {
+      // Transient config fetch failures should not flip an active notification toggle off.
+    }
+  }
+  return "on";
 }
 
 async function subscribeAndReport(win: Window): Promise<void> {
   const worker = await registration(win);
   await win.navigator.serviceWorker.ready;
+  const { publicKey } = await pushApi.config();
+  const expectedKey = urlBase64ToBytes(publicKey);
   let subscription = await worker.pushManager.getSubscription();
+  if (
+    subscription !== null &&
+    !vapidKeysMatch(subscription.options?.applicationServerKey, expectedKey)
+  ) {
+    await subscription.unsubscribe().catch(() => false);
+    subscription = null;
+  }
   if (subscription === null) {
-    const { publicKey } = await pushApi.config();
     subscription = await worker.pushManager.subscribe({
       userVisibleOnly: true,
-      applicationServerKey: urlBase64ToBytes(publicKey),
+      applicationServerKey: expectedKey,
     });
   }
   await pushApi.subscribe(subscription.toJSON());
@@ -199,6 +240,7 @@ export function ensureServiceWorker(targetWindow?: Window): void {
     }
     return;
   }
+  if (isRelayV2NoSw()) return;
   void registration(win).catch(() => undefined);
 }
 

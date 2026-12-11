@@ -2,7 +2,7 @@
 import { createSnapshotStore, type ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { TabId, TabRecord } from "@deepseek-ai/dsh-client-ui-dockkit";
-import { readSidebarLayout, sidebarPersistence } from "./persistence.ts";
+import { readSidebarLayout, sidebarPersistencePrefix } from "./persistence.ts";
 
 /** One open occurrence; resource recovery belongs to its kind's provider. */
 export interface SidebarRightOpenTab {
@@ -26,9 +26,10 @@ export class SidebarTabInventory {
       const keys = Array.from({ length: localStorage.length }, (_, index) =>
         localStorage.key(index),
       );
+      const prefix = `${sidebarPersistencePrefix()}.`;
       for (const key of keys) {
-        if (key === null || !key.startsWith(`${sidebarPersistence}.`)) continue;
-        const sessionId = key.slice(sidebarPersistence.length + 1) as SessionId;
+        if (key === null || !key.startsWith(prefix)) continue;
+        const sessionId = key.slice(prefix.length) as SessionId;
         const saved = readSidebarLayout(sessionId);
         if (saved !== undefined)
           this.sessions.set(

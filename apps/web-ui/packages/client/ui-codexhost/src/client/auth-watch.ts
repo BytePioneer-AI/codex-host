@@ -6,7 +6,7 @@
  * leaves the page: an unreachable server keeps the current content and connection status.
  */
 import type { ConnectionHandle } from "@deepseek-ai/dsh-client-connection/client";
-import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
+import { createSnapshotStore, getRelayV2Global } from "@deepseek-ai/dsh-client-store";
 import { disableNotifications, isShellNotificationMode } from "./notifications.ts";
 
 const PROBE_INTERVAL_MS = 5_000;
@@ -99,6 +99,13 @@ export function watchAuthentication(state: ConnectionHandle["state"]): () => voi
     if (request !== current || !canProbe()) return;
     clearTimeout(timer);
     if (unauthorized) {
+      const relayV2 = getRelayV2Global();
+      if (typeof relayV2?.signOut === "function") {
+        request = undefined;
+        window.dispatchEvent(new Event("codexhost:sign-out"));
+        await relayV2.signOut();
+        return;
+      }
       await clearCachedAppShell();
       if (request !== current) return;
       request = undefined;
@@ -157,6 +164,15 @@ export function watchAuthentication(state: ConnectionHandle["state"]): () => voi
 export async function signOut(): Promise<void> {
   if (!isShellNotificationMode()) {
     await disableNotifications().catch(() => undefined);
+  }
+  const relayV2 = getRelayV2Global();
+  if (typeof relayV2?.signOut === "function") {
+    await fetch("api/auth/logout", { method: "POST", credentials: "same-origin" }).catch(
+      () => undefined,
+    );
+    window.dispatchEvent(new Event("codexhost:sign-out"));
+    await relayV2.signOut();
+    return;
   }
   const response = await fetch("api/auth/logout", { method: "POST", credentials: "same-origin" });
   if (!response.ok) throw new Error(`HTTP ${String(response.status)}`);

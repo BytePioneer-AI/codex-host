@@ -1,4 +1,5 @@
 /** Thin client for the CodexHost server's `codexhost/*` RPC methods. */
+import { getRelayV2Global } from "@deepseek-ai/dsh-client-store";
 import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import {
   DELEGATION_HOST_HARNESSES_METHOD,
@@ -593,8 +594,22 @@ export const accessTokenApi = {
   serve: async (enabled: boolean): Promise<{ state: WebTailscaleState; error?: string }> =>
     call<{ state: WebTailscaleState; error?: string }>("codexhost/tailscaleServeSet", { enabled }),
   get: async (): Promise<WebAccessState> => call<WebAccessState>("codexhost/accessTokenGet", {}),
-  regenerate: async (): Promise<WebAccessState> =>
-    call<WebAccessState>("codexhost/accessTokenRegenerate", {}),
+  regenerate: async (): Promise<WebAccessState> => {
+    const next = await call<WebAccessState>("codexhost/accessTokenRegenerate", {});
+    const relayV2 = getRelayV2Global();
+    if (
+      typeof next.secret === "string" &&
+      next.secret.length > 0 &&
+      typeof relayV2?.updateCurrentHostKey === "function"
+    ) {
+      try {
+        await relayV2.updateCurrentHostKey(next.secret);
+      } catch {
+        // Best-effort sync so rotated token state still propagates to the UI.
+      }
+    }
+    return next;
+  },
 };
 
 export const pushApi = {

@@ -39,11 +39,15 @@
     0 0 0 0.5px rgba(27, 94, 168, 0.18), 0 2px 6px -2px rgba(27, 94, 168, 0.1),
     inset 0 1px 0 rgba(255, 255, 255, 0.88);
 
-  --os-linux-fg: #8c5616;
-  --os-linux-bg: linear-gradient(180deg, #fdfaf5 0%, #f5eee2 100%);
+  --os-linux-fg: #1a1d24;
+  --os-linux-bg: linear-gradient(180deg, #ffffff 0%, #f1f3f6 100%);
   --os-linux-ring:
-    0 0 0 0.5px rgba(140, 86, 22, 0.18), 0 2px 6px -2px rgba(140, 86, 22, 0.1),
-    inset 0 1px 0 rgba(255, 255, 255, 0.88);
+    0 0 0 0.5px rgba(15, 23, 42, 0.12), 0 2px 6px -2px rgba(15, 23, 42, 0.09),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  --os-linux-tux-backdrop: none;
+  --os-linux-tux-stroke: none;
+  --os-linux-tux-stroke-width: 0;
+  --os-linux-tux-body: currentColor;
 
   --os-unknown-fg: var(--text-secondary);
   --os-unknown-bg: linear-gradient(180deg, #fafbfc 0%, #eff2f5 100%);
@@ -134,15 +138,19 @@
       0 0 0 0.5px rgba(107, 178, 250, 0.24), 0 2px 8px -2px rgba(0, 0, 0, 0.42),
       inset 0 0.5px 0 rgba(190, 224, 255, 0.14);
 
-    --os-linux-fg: #e6b35c;
+    --os-linux-fg: #eef1f6;
     --os-linux-bg: linear-gradient(
       180deg,
-      rgba(230, 179, 92, 0.16) 0%,
-      rgba(230, 179, 92, 0.07) 100%
+      rgba(255, 255, 255, 0.11) 0%,
+      rgba(255, 255, 255, 0.045) 100%
     );
     --os-linux-ring:
-      0 0 0 0.5px rgba(230, 179, 92, 0.24), 0 2px 8px -2px rgba(0, 0, 0, 0.42),
-      inset 0 0.5px 0 rgba(255, 232, 185, 0.14);
+      0 0 0 0.5px rgba(255, 255, 255, 0.15), 0 2px 8px -2px rgba(0, 0, 0, 0.45),
+      inset 0 0.5px 0 rgba(255, 255, 255, 0.16);
+    --os-linux-tux-backdrop: currentColor;
+    --os-linux-tux-stroke: color-mix(in srgb, currentColor 65%, transparent);
+    --os-linux-tux-stroke-width: 0.95;
+    --os-linux-tux-body: #2c2c34;
 
     --os-unknown-fg: var(--text-secondary);
     --os-unknown-bg: linear-gradient(
@@ -228,15 +236,19 @@
     0 0 0 0.5px rgba(107, 178, 250, 0.24), 0 2px 8px -2px rgba(0, 0, 0, 0.42),
     inset 0 0.5px 0 rgba(190, 224, 255, 0.14);
 
-  --os-linux-fg: #e6b35c;
+  --os-linux-fg: #eef1f6;
   --os-linux-bg: linear-gradient(
     180deg,
-    rgba(230, 179, 92, 0.16) 0%,
-    rgba(230, 179, 92, 0.07) 100%
+    rgba(255, 255, 255, 0.11) 0%,
+    rgba(255, 255, 255, 0.045) 100%
   );
   --os-linux-ring:
-    0 0 0 0.5px rgba(230, 179, 92, 0.24), 0 2px 8px -2px rgba(0, 0, 0, 0.42),
-    inset 0 0.5px 0 rgba(255, 232, 185, 0.14);
+    0 0 0 0.5px rgba(255, 255, 255, 0.15), 0 2px 8px -2px rgba(0, 0, 0, 0.45),
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.16);
+  --os-linux-tux-backdrop: currentColor;
+  --os-linux-tux-stroke: color-mix(in srgb, currentColor 65%, transparent);
+  --os-linux-tux-stroke-width: 0.95;
+  --os-linux-tux-body: #2c2c34;
 
   --os-unknown-fg: var(--text-secondary);
   --os-unknown-bg: linear-gradient(
@@ -957,8 +969,18 @@ code,
 }
 
 .icon-tile--os-linux svg {
-  width: 22px;
-  height: 22px;
+  width: 21px;
+  height: 21px;
+}
+
+.icon-tile--os-linux .linux-tux-backdrop {
+  fill: var(--os-linux-tux-backdrop);
+  stroke: var(--os-linux-tux-stroke);
+  stroke-width: var(--os-linux-tux-stroke-width);
+}
+
+.icon-tile--os-linux .linux-tux-body {
+  fill: var(--os-linux-tux-body);
 }
 
 .c-card-top-r {

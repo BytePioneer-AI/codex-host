@@ -524,6 +524,14 @@ function useSlidingTabIndicator(
         const observer = new ResizeObserver(() => {
           const resized = measure();
           if (resized.width <= 0) return;
+          const current = prevByPaneRef.current.get(paneId);
+          if (
+            current !== undefined &&
+            Math.abs(current.left - resized.left) <= 0.5 &&
+            Math.abs(current.width - resized.width) <= 0.5
+          ) {
+            return;
+          }
           prevByPaneRef.current.set(paneId, resized);
           strip.dataset.dshTabIndicator = "snap";
           strip.style.setProperty("--dsh-tab-x", `${resized.left}px`);

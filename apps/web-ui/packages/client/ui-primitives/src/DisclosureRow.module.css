@@ -139,7 +139,7 @@ button.leading {
   min-height: 0;
   min-width: 0;
   overflow: visible;
-  transform: translateY(0);
+  transform: none;
   transition: transform var(--dsw-duration-normal) var(--dsw-ease-out);
 }
 

@@ -131,6 +131,7 @@ export class PeerHostManager {
   private peerRealtimeCleanups = new Map<string, () => void>();
   private peerGroupCleanups = new Map<string, () => void>();
   private groupChangeListeners = new Set<(event: { hostId: string; roomId?: string }) => void>();
+  private roleChangeListeners = new Set<(event: { hostId: string }) => void>();
   private readonly allowLoopback: boolean;
   private readonly localNodeId: string | undefined;
   private readonly streamIdleTimeoutMs: number | undefined;
@@ -406,8 +407,11 @@ export class PeerHostManager {
               hostId: next.hostId,
               ...(event.roomId !== undefined ? { roomId: event.roomId } : {}),
             });
+          } else if (event.type === "roles-changed") {
+            this.emitRoleChange({ hostId: next.hostId });
           } else if (event.type === "hello") {
             this.emitGroupChange({ hostId: next.hostId });
+            this.emitRoleChange({ hostId: next.hostId });
           }
         }),
       );
@@ -433,6 +437,19 @@ export class PeerHostManager {
     this.groupChangeListeners.add(listener);
     return () => {
       this.groupChangeListeners.delete(listener);
+    };
+  }
+
+  private emitRoleChange(event: { hostId: string }): void {
+    for (const listener of this.roleChangeListeners) {
+      listener(event);
+    }
+  }
+
+  onRolesChange(listener: (event: { hostId: string }) => void): () => void {
+    this.roleChangeListeners.add(listener);
+    return () => {
+      this.roleChangeListeners.delete(listener);
     };
   }
 
@@ -1746,6 +1763,7 @@ export class PeerHostManager {
     for (const stop of this.peerGroupCleanups.values()) stop();
     this.peerGroupCleanups.clear();
     this.groupChangeListeners.clear();
+    this.roleChangeListeners.clear();
     for (const s of this.sources.values()) s.close();
     this.sources.clear();
     this.peerHosts.clear();

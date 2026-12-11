@@ -1312,6 +1312,8 @@ export class PeerHostClient {
           cwd: op.cwd,
           historyMode: "paginated",
           model: op.model,
+          ...(op.roleSlug ? { roleSlug: op.roleSlug } : {}),
+          ...(op.thinkingOptionId === null ? { thinkingOptionId: null } : {}),
           ...(op.permissionModeId ? { permissions: op.permissionModeId } : {}),
           ...(op.serviceTier ? { serviceTier: op.serviceTier } : {}),
           ...(op.reasoningEffort ? { config: { model_reasoning_effort: op.reasoningEffort } } : {}),

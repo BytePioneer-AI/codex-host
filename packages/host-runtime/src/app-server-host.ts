@@ -280,6 +280,7 @@ import {
   externalSourceModel,
   injectOfficialHandoff,
 } from "./thread-handoff-executor.js";
+import { relatedRelationFromNativeThread } from "./native-client-channel.js";
 import { nativeHandoffTurnTimes } from "./native-handoff-turn-times.js";
 import { ThreadHandoffReturns, returnMethods } from "./thread-handoff-return.js";
 import type { ReturnHistory, HandoffChild } from "./thread-handoff-return-package.js";
@@ -9764,29 +9765,61 @@ export class AppServerHost {
   }
 
   async #handoffChildren(threadId: HostThreadId): Promise<HandoffChild[]> {
-    const delegations = await this.#repository.listDelegations(threadId);
-    const children: HandoffChild[] = [];
-    for (const { childHostThreadId, targetHarnessId, status } of delegations) {
-      const pending = this.#threadHasInteractions(childHostThreadId);
-      const live = this.#externalRuntime.get(childHostThreadId);
-      const current = live
-        ? this.#externalThreadBusy(live)
-        : this.#hasLiveActiveOfficialTurn(childHostThreadId);
-      if (!pending && !current && status !== "running") continue;
-      const snapshot = await this.#delegationCoordinator.read({
-        threadId: childHostThreadId,
-        view: "result",
+    const children = new Map<string, HandoffChild>();
+    const add = (id: string, title: string | undefined, harnessId: string, waiting = false) => {
+      children.set(id, {
+        threadId: id,
+        title: title || id,
+        harnessId,
+        status: waiting || this.#threadHasInteractions(id) ? "waiting" : "running",
       });
-      const waiting = pending || Boolean(snapshot.pendingQuestions?.length);
-      if (snapshot.status === "running" || waiting)
-        children.push({
-          threadId: childHostThreadId,
-          title: snapshot.title || childHostThreadId,
-          harnessId: targetHarnessId,
-          status: waiting ? "waiting" : "running",
-        });
+    };
+
+    for (const {
+      childHostThreadId: id,
+      targetHarnessId,
+      status,
+    } of await this.#repository.listDelegations(threadId)) {
+      const live = this.#externalRuntime.get(id);
+      const active = live ? this.#externalThreadBusy(live) : this.#hasLiveActiveOfficialTurn(id);
+      if (!active && !this.#threadHasInteractions(id) && status !== "running") continue;
+      const current = await this.#delegationCoordinator.read({ threadId: id, view: "result" });
+      if (
+        current.status === "running" ||
+        current.pendingQuestions?.length ||
+        this.#threadHasInteractions(id)
+      )
+        add(id, current.title, targetHarnessId, Boolean(current.pendingQuestions?.length));
     }
-    return children;
+
+    // Native subagents and attached Side Chats can run independently of a CLI delegation.
+    for (const id of this.#runningSubagentsByParent.get(threadId) ?? []) {
+      const record = await this.#repository.find(id);
+      if (record && !record.ephemeral) add(id, record.title, record.harnessId);
+    }
+    for (const child of this.#externalRuntime.values()) {
+      if (
+        child.record.attachedToThreadId === threadId &&
+        !child.record.ephemeral &&
+        (this.#externalThreadBusy(child) || this.#threadHasInteractions(child.id))
+      )
+        add(child.id, child.record.title, child.harnessId);
+    }
+    for (const id of new Set([
+      ...this.#officialRuntimeScope.owner.activeThreadIds,
+      ...this.#client.pendingNativeInteractionThreadIds(),
+    ])) {
+      if (children.has(id) || id === threadId) continue;
+      const thread = await this.#readLocalNativeThread(id);
+      if (!thread || relatedRelationFromNativeThread(thread)?.parentId !== threadId) continue;
+      const flags = isRecord(thread.status) ? thread.status.activeFlags : null;
+      const waiting =
+        Array.isArray(flags) &&
+        (flags.includes("waitingOnApproval") || flags.includes("waitingOnUserInput"));
+      if (officialThreadBusy(thread) || waiting || this.#threadHasInteractions(id))
+        add(id, typeof thread.name === "string" ? thread.name : undefined, "codex", waiting);
+    }
+    return [...children.values()];
   }
 
   async #handoffThread(request: JsonRpcRequest): Promise<void> {

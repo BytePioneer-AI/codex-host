@@ -136,8 +136,11 @@ function displayPath(filePath: string, cwd: string): string {
   return trimmed;
 }
 
-function extractUserText(items: readonly JsonObject[]): string {
+type UserTextFilter = (text: string, messageIndex: number) => string;
+
+function extractUserText(items: readonly JsonObject[], filter?: UserTextFilter): string {
   const blocks: string[] = [];
+  let messageIndex = 0;
   for (const item of items) {
     if (item.type !== "userMessage" || !Array.isArray(item.content)) continue;
     const text = item.content
@@ -150,7 +153,11 @@ function extractUserText(items: readonly JsonObject[]): string {
       )
       .join("\n")
       .trim();
-    if (text) blocks.push(text);
+    if (text) {
+      const kept = filter ? filter(text, messageIndex) : text;
+      if (kept) blocks.push(kept);
+    }
+    messageIndex++;
   }
   return blocks.join("\n\n");
 }
@@ -229,7 +236,12 @@ function extractTurnPlanText(items: readonly JsonObject[]): string | undefined {
   return undefined;
 }
 
-export function extractTurn(turn: JsonObject, turnNumber: number, cwd: string): ExtractedTurn {
+export function extractTurn(
+  turn: JsonObject,
+  turnNumber: number,
+  cwd: string,
+  filterUserText?: UserTextFilter,
+): ExtractedTurn {
   const items = Array.isArray(turn.items)
     ? turn.items.filter((item): item is JsonObject => isRecord(item))
     : [];
@@ -237,7 +249,7 @@ export function extractTurn(turn: JsonObject, turnNumber: number, cwd: string): 
     id: typeof turn.id === "string" && turn.id.length > 0 ? turn.id : undefined,
     turnNumber,
     completed: turn.status === "completed",
-    userText: extractUserText(items),
+    userText: extractUserText(items, filterUserText),
     assistantText: extractAssistantText(items),
     activities: extractTurnActivities(items, cwd),
     planText: extractTurnPlanText(items),

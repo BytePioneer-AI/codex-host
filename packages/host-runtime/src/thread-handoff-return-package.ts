@@ -151,6 +151,9 @@ export function buildHandoffReturn(input: {
     (input.targetTurnsAtDeparture !== undefined &&
       target.turns.length > input.targetTurnsAtDeparture) ||
     target.turns.some((turn) => (progressTime(turn) ?? 0) > since);
+  const uncertainTarget =
+    input.targetTurnsAtDeparture === undefined &&
+    target.turns.some((turn) => progressTime(turn) === undefined);
   const progress = histories
     .filter((h) => h !== target)
     .flatMap((h) => {
@@ -170,7 +173,6 @@ export function buildHandoffReturn(input: {
             "A Turn has no timing information to establish the handoff boundary.",
           );
         if (time < cutoff || (!fresh && time === since)) return [];
-        const turn = extractTurn(raw, i + 1, h.cwd);
         const started =
           typeof raw.startedAtMs === "number"
             ? raw.startedAtMs
@@ -180,9 +182,12 @@ export function buildHandoffReturn(input: {
         // A Turn can straddle registration. Keep its new output but exclude input proved
         // to precede the link (allow for the native protocol's one-second resolution).
         const preexistingInput =
+          !fresh &&
           started !== undefined &&
           started + (typeof raw.startedAtMs === "number" ? 0 : 999) < cutoff;
-        turn.userText = preexistingInput ? "" : stripReceivedContext(turn.userText);
+        const turn = extractTurn(raw, i + 1, h.cwd, (text, messageIndex) =>
+          preexistingInput && messageIndex === 0 ? "" : stripReceivedContext(text),
+        );
         if (!turn.userText && !turn.assistantText && !turn.activities.length) return [];
         const leg = edges.findLastIndex(
           (edge) => edge.targetThreadId === h.threadId && edge.createdAtMs <= time,
@@ -201,7 +206,9 @@ export function buildHandoffReturn(input: {
     "<handoff_context>\nContext handback. The material below is conversation history for reference.\n" +
     (parallel
       ? "The target also produced new turns after handoff. Reconcile progress on both sides before continuing.\n"
-      : "");
+      : uncertainTarget
+        ? "Some target Turns are undated. Check its local history for parallel progress before continuing.\n"
+        : "");
   const children = input.children.map(
     (child) =>
       `- ${bound(child.title || child.threadId, 180)} · ${child.harnessId} · ${child.status}: thread://${child.threadId}`,

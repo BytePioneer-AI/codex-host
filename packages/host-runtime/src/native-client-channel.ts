@@ -135,7 +135,7 @@ function availableDecisions(params: Record<string, unknown>): string[] {
   return params.availableDecisions.filter((value): value is string => typeof value === "string");
 }
 
-function relatedRelationFromNativeThread(
+export function relatedRelationFromNativeThread(
   thread: Record<string, unknown>,
 ): { parentId: string; kind: "subagent" | "sidechat" } | undefined {
   if (thread.ephemeral === true) return undefined;

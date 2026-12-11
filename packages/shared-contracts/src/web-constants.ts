@@ -57,7 +57,6 @@ export const THREAD_HANDOFF_RETURN_PREVIEW_METHOD = "codexhost/thread/handoff/re
 export const THREAD_HANDOFF_LINK_METHOD = "codexhost/thread/handoff/link";
 export const THREAD_HANDOFF_UNLINK_METHOD = "codexhost/thread/handoff/unlink";
 export const THREAD_HANDOFF_CHAIN_METHOD = "codexhost/thread/handoff/chain";
-export const WEB_HANDOFF_RETURN_PROJECTION = "codexhostHandoffReturn";
 export const WEB_HANDOFF_PROJECTION = "codexhostHandoff";
 
 /** Notification that the Host refreshed an external Harness Account cache; re-read it without `refresh`. */

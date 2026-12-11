@@ -15,7 +15,6 @@ export {
   THREAD_HANDOFF_UNLINK_METHOD,
   THREAD_HANDOFF_CHAIN_METHOD,
   WEB_HANDOFF_PROJECTION,
-  WEB_HANDOFF_RETURN_PROJECTION,
 } from "./web-constants.js";
 
 export const threadHandoffExpectedGroupMemberSchema = z

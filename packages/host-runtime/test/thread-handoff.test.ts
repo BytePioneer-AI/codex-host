@@ -1,5 +1,5 @@
-import type { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { execFileSync, type spawn } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -708,9 +708,30 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
     const o = "handoff-origin",
       n = "handoff-successor";
     const cutoff = Date.now() - 4000;
+    const cwd = mkdtempSync(path.join(fixture.mappingStoreDirectory, "work-"));
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
+    git("init", "--quiet", "-b", "draft");
+    writeFileSync(path.join(cwd, "notes.txt"), "Initial draft\n");
+    git("add", "--", "notes.txt");
+    git(
+      "-c",
+      "user.name=Example",
+      "-c",
+      "user.email=test@example.invalid",
+      "-c",
+      "commit.gpgsign=false",
+      "-c",
+      "core.hooksPath=",
+      "commit",
+      "--quiet",
+      "-m",
+      "Initial draft",
+    );
+    writeFileSync(path.join(cwd, "notes.txt"), "Initial draft\nReview notes\n");
     const native = (id: string, time: number) => ({
       id,
-      cwd: "/synthetic",
+      cwd,
       status: { type: "idle" },
       turns: [
         {
@@ -750,9 +771,27 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
         })
       ).result,
     ).toEqual({});
+    state.threads.set("review-child", {
+      ...native("review-child", cutoff),
+      name: "Independent review",
+      attachedToThreadId: n,
+      status: { type: "active", activeFlags: [] },
+    });
+    fixture.official.stdout.write(
+      JSON.stringify({
+        method: "turn/started",
+        params: {
+          threadId: "review-child",
+          turn: { id: "review-turn", status: "inProgress", items: [] },
+        },
+      }) + "\n",
+    );
     const params = { sourceThreadId: n, targetThreadId: o };
     const preview = await callDesktop(fixture, 2, THREAD_HANDOFF_RETURN_PREVIEW_METHOD, params);
     expect(preview.error).toBeUndefined();
+    expect(
+      (preview.result as { handoffReturn: { preview: string } }).handoffReturn.preview,
+    ).toContain("Independent review · codex · running: thread://review-child");
     expect(preview.result).toMatchObject({ legCount: 1, lastTurnId: "turn-1" });
     const stale = await callDesktop(fixture, 3, THREAD_HANDOFF_RETURN_METHOD, {
       ...params,
@@ -781,6 +820,10 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
     const success = results.find((r) => r.result);
     expect(results.filter((r) => r.error)).toHaveLength(1);
     const result = threadHandoffReturnResultSchema.parse(success?.result);
+    expect(result.handoffReturn.preview).toContain("Branch: draft");
+    expect(result.handoffReturn.preview).toContain("HEAD: " + git("rev-parse", "HEAD"));
+    expect(result.handoffReturn.preview).toContain("M notes.txt");
+    expect(result.handoffReturn.preview).toContain("1 insertion");
     expect(result.handoffReturn.preview).toContain("New progress");
     expect(state.injected).toEqual([
       {

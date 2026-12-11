@@ -133,7 +133,13 @@ export class ThreadHandoffReturns {
     const histories = [target];
     // A chain can outgrow the 32-member public view. Read it in full without waking all
     // Harnesses at once, or forwarding progress from a partial component.
-    for (const id of ids) histories.push(await this.host.history(id, departure.createdAtMs));
+    for (const id of ids) {
+      const firstReceipt = edges.find(
+        (edge) => edge.kind === "handoff" && edge.targetThreadId === id,
+      );
+      const cutoff = Math.max(departure.createdAtMs, firstReceipt?.createdAtMs ?? 0);
+      histories.push(await this.host.history(id, cutoff));
+    }
     const source = histories.find((h) => h.threadId === params.sourceThreadId)!;
     const [children, workspace, rooms, forward] = await Promise.all([
       this.host.children(source.threadId),

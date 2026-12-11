@@ -8,50 +8,117 @@ codexhost 当前支持两代自建中转：
 
 ## Relay v2 部署（Go 单二进制，推荐）
 
-源码位于 `services/relay-v2/`（独立 `go.mod`，内嵌 `web-shell/`）。
+源码位于 `services/relay-v2/`（独立 `go.mod`，内嵌 `web-shell/`），内存占用约 20–30 MB RSS，内置多阶段最小镜像 `services/relay-v2/Dockerfile`（`FROM scratch`，非 root 用户 `65532:65532` 运行，数据持久化在 `/data`）。
 
-### 1. 编译或使用 Docker
+### 方式一：Docker Compose 部署（推荐）
+
+先拉取源码并进入 `services/relay-v2/`：
+
+```sh
+git clone https://github.com/BytePioneer-AI/codex-host.git /opt/codexhost
+cd /opt/codexhost/services/relay-v2
+```
+
+**场景 A：有域名，挂在现有 Nginx / Caddy / Cloudflare 后（无需独占 443）**
+
+使用 [`compose.yaml`](../../services/relay-v2/compose.yaml)，默认仅绑定本机 `127.0.0.1:8080`（可通过 `RELAY_BIND` / `RELAY_PORT` 环境变量调整）并将密钥持久化在 `relay-v2-data` 命名卷中：
+
+```sh
+docker compose up -d --build
+```
+
+配置反向代理，将 `/` 与 WebSocket 路径（`/v2/host`、`/v2/connect/*`、`/v2/accept/*`、`/v2/standby/*`）转发到 `127.0.0.1:8080`；`/healthz` 可用于健康检查，`/v2/info` 返回协议信息。
+
+最小 Nginx 示例：
+
+```nginx
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    '' close;
+}
+
+server {
+    listen 443 ssl;
+    server_name relay.example.com;
+    ssl_certificate /path/to/fullchain.pem;
+    ssl_certificate_key /path/to/privkey.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+    }
+}
+```
+
+最小 Caddy 示例（自动签发 HTTPS 证书并原生支持 WebSocket）：
+
+```text
+relay.example.com {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+生成配对链接：
+
+```sh
+docker compose run --rm relay link \
+  --data-dir /data \
+  --public-url https://relay.example.com
+```
+
+**场景 B：纯 IP 无域名（自签证书 + SPKI Pin）**
+
+使用独立模板 [`compose.self-signed.yaml`](../../services/relay-v2/compose.self-signed.yaml)（默认监听并映射 TCP `18443`，可通过 `RELAY_PORT` 调整），在防火墙和云安全组放行对应端口：
+
+```sh
+docker compose -f compose.self-signed.yaml up -d --build
+docker compose -f compose.self-signed.yaml run --rm relay link \
+  --data-dir /data \
+  --tls-self-signed \
+  --public-url https://<your-server-ip>:18443
+```
+
+> 纯 IP 自签模式无需额外静态 CDN 即可开箱即用：当手机浏览器在自签证书来源下无法启用 Service Worker 时，内置引导壳会自动切换为纯加密隧道（No-SW）模式，通过端到端加密隧道直接拉取前端资源；首次访问在浏览器确认信任自签证书即可。
+
+### 方式二：Go 单二进制直接运行
 
 ```sh
 # 本地编译当前平台单二进制（或加 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 交叉编译）
 cd services/relay-v2
 go build -trimpath -ldflags="-s -w" -o codexhost-relay-v2 ./cmd/codexhost-relay-v2
-```
 
-或使用多阶段最小镜像 `services/relay-v2/Dockerfile` 构建非 root 容器。
-
-### 2. 启动与获取配对链接
-
-**场景 A：挂在现有 Nginx / Caddy / Cloudflare 后（任意端口，无需独占 443）**
-
-```sh
+# 场景 A：挂在反向代理后
 ./codexhost-relay-v2 \
   --listen 127.0.0.1:8080 \
   --data-dir /var/lib/codexhost-relay-v2 \
   --public-url https://relay.example.com
-```
 
-反向代理只需将 `/` 与 WebSocket 路径（`/v2/host`、`/v2/connect/*`、`/v2/accept/*`）转发到 `127.0.0.1:8080`；`/healthz` 可用于健康检查，`/v2/info` 返回协议信息。
-
-**场景 B：纯 IP 无域名（自签证书 + SPKI Pin）**
-
-```sh
+# 场景 B：纯 IP 自签 TLS
 ./codexhost-relay-v2 \
   --listen :18443 \
   --data-dir /var/lib/codexhost-relay-v2 \
   --tls-self-signed
+
+# 打印配对链接（自签模式追加 --tls-self-signed）
+./codexhost-relay-v2 link \
+  --data-dir /var/lib/codexhost-relay-v2 \
+  --public-url https://relay.example.com
 ```
 
-**生成配对链接并填入电脑端：**
+### 在电脑端填入配对链接
 
-```sh
-./codexhost-relay-v2 link --data-dir /var/lib/codexhost-relay-v2 --public-url https://relay.example.com
-```
+`link` 命令会打印 `https://relay.example.com#accessKey=chrv2_...`（自签模式附带 `&pin=...`）。在电脑端打开「远程访问」（或「设置 → 远程访问」），选择 **「自建加密中转」**，中转模式保持 **「远程访问 v2（推荐）」**，把该链接直接粘贴到 **「中转地址或配对链接」**（系统会自动拆分地址、访问密钥与证书指纹），点击 **「启用中转」** 即可立即连接；电脑不再需要申请公网 TLS 证书。
 
-命令会打印 `https://relay.example.com#accessKey=chrv2_...`（自签模式附带 `&pin=...`）。在电脑端打开「设置 → 连接设备 → 自建加密中转 → 轻量中转 v2」，直接粘贴该链接即可自动拆分地址、访问密钥与证书指纹并立即连接；电脑不再需要申请公网 TLS 证书。
+### 访问保护与运维说明
 
-- **访问保护**：默认自动生成并持久化 `chrv2_` 访问密钥（`0600` 权限）；仅在完全内网或由外部网关控制准入时才使用 `--open`。
-- **静态前端与按版本 CDN**：二进制默认内置 E2EE 引导壳；可通过 `--cdn-base-url` 指定按电脑版本号托管的前端静态资源基址（找不到对应版本时自动回退经加密隧道从电脑拉取并缓存），也可通过 `--web-dir` 覆盖内置目录。
+- **访问保护**：默认自动生成并持久化 `chrv2_` 访问密钥（`/data/access-key`，`0600` 权限），未经授权的电脑无法注册；仅在完全内网或由外部网关控制准入时才使用 `--open`。如将 Docker 命名卷改为宿主机目录挂载，需确保该目录对 UID/GID `65532` 可写。
+- **静态前端与按版本 CDN**：二进制默认内置 E2EE 引导壳；可通过 `--cdn-base-url` 指定按电脑版本号托管的前端静态资源基址（找不到对应版本、未配置 CDN 或浏览器处于自签 No-SW 模式时，自动回退经加密隧道从电脑拉取），也可通过 `--web-dir` 覆盖内置目录。
+- **连接限额**：可通过 `--max-conns` 限制总 WebSocket 连接数、通过 `--max-clients-per-host` 限制单台电脑的并发客户端数。
 - **优雅重启（Drain）**：发送 `SIGTERM` / `SIGINT` 时，中转会先向在线电脑与客户端广播 `drain` 通知并拒收新连接（`503`），等待客户端平滑重连后再退出。
 
 ---

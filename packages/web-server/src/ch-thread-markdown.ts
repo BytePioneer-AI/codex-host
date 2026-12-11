@@ -1,6 +1,7 @@
 /** Format a full CH Thread conversation into clean Markdown for clipboard export. */
 import { basename } from "node:path";
 import type { WebThreadMarkdownResult } from "@codexhost/shared-contracts";
+import { externalImportHistoryItems } from "./ch-external-import-history.ts";
 import type { ChHostClient } from "./ch-host-client.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
 import type { ChItem, ChThread, ChTurn } from "./ch-thread-view.ts";
@@ -9,6 +10,19 @@ import { RpcError } from "./transport.ts";
 
 const MARKDOWN_PAGE_LIMIT = 50;
 const MAX_MARKDOWN_PAGES = 200;
+const IMPORTED_TURN = /^external-import-turn-\d+$/u;
+const IMPORTED_TOOL_CALL =
+  /^\[external_agent_tool_call: [^\]\n]+\]\n[\s\S]*\n\[\/external_agent_tool_call\]$/u;
+const IMPORTED_TOOL_RESULT =
+  /^\[external_agent_tool_result\]\n(?:[\s\S]*\n)?\[\/external_agent_tool_result\]$/u;
+
+function isImportedToolCompatItem(turn: ChTurn, item: ChItem): boolean {
+  if (turn.status !== "completed" || !IMPORTED_TURN.test(turn.id)) return false;
+  if (item.type !== "agentMessage" || item.phase != null || typeof item.text !== "string") {
+    return false;
+  }
+  return IMPORTED_TOOL_CALL.test(item.text) || IMPORTED_TOOL_RESULT.test(item.text);
+}
 
 interface TurnsPage {
   data: ChTurn[];
@@ -144,7 +158,8 @@ export function formatThreadAsMarkdown(
   for (const turn of turns) {
     const startCount = rawEntries.length;
     let assistantSegment: ChItem[] = [];
-    for (const item of turn.items) {
+    for (const item of externalImportHistoryItems(turn, turn.items)) {
+      if (isImportedToolCompatItem(turn, item)) continue;
       if (item.type === "userMessage") {
         flushAssistantSegment(assistantSegment, rawEntries);
         assistantSegment = [];

@@ -224,3 +224,65 @@ it("falls back to thread/read with includeTurns when thread/turns/list is unavai
     ["thread/read", "thread/turns/list", "thread/read"],
   );
 });
+
+it("cleans converted external-import turns while preserving literal markers in ordinary turns", () => {
+  const call =
+    "[external_agent_tool_call: Bash]\ndescription: Show help\ncommand: example --help\n[/external_agent_tool_call]";
+  const result = "[external_agent_tool_result]\nUsage: example\n[/external_agent_tool_result]";
+  const instruction =
+    "[codexhost delegation] The user mentioned @Hermes (Harness `hermes`). Use the codexhost-delegation skill to delegate this request to that Harness with `delegate start --harness <id>` through the executable in CODEXHOST_CLI_PATH, instead of doing the task yourself.";
+  const importedItems: ChTurn["items"] = [
+    {
+      id: "u-imp",
+      type: "userMessage",
+      content: [{ type: "text", text: `@Hermes 请总结改动\n\n${instruction}` }],
+    },
+    { id: "a-call-1", type: "agentMessage", text: call, phase: null },
+    { id: "a-res-1", type: "agentMessage", text: result, phase: null },
+    // Unpaired adjacent calls/results left as legacy agentMessages by externalImportHistoryItems.
+    { id: "a-call-2", type: "agentMessage", text: call, phase: null },
+    { id: "a-call-3", type: "agentMessage", text: call, phase: null },
+    { id: "a-res-2", type: "agentMessage", text: result, phase: null },
+    { id: "a-res-3", type: "agentMessage", text: result, phase: null },
+    { id: "a-final", type: "agentMessage", text: "已完成总结。", phase: null },
+    { id: "a-notice", type: "agentMessage", text: "<EXTERNAL SESSION IMPORTED>", phase: null },
+  ];
+
+  const imported = formatThreadAsMarkdown({ name: "导入会话", preview: "" }, [
+    {
+      id: "external-import-turn-2",
+      status: "completed",
+      items: importedItems,
+    },
+  ]);
+  assert.equal(imported.turnCount, 1);
+  assert.equal(
+    imported.markdown,
+    "# 导入会话\n\n## User\n\n@Hermes 请总结改动\n\n## Assistant\n\n已完成总结。",
+  );
+
+  // Ordinary turns must retain literal strings without global stripping.
+  const ordinary = formatThreadAsMarkdown({ name: "普通会话", preview: "" }, [
+    {
+      id: "ordinary-turn",
+      status: "completed",
+      items: [
+        {
+          id: "u-ord",
+          type: "userMessage",
+          content: [{ type: "text", text: "解释一下导入格式" }],
+        },
+        { id: "a-ord-1", type: "agentMessage", text: call, phase: null },
+        {
+          id: "a-ord-2",
+          type: "agentMessage",
+          text: "<EXTERNAL SESSION IMPORTED>",
+          phase: null,
+        },
+      ],
+    },
+  ]);
+  assert.equal(ordinary.turnCount, 1);
+  assert.ok(ordinary.markdown.includes("[external_agent_tool_call: Bash]"));
+  assert.ok(ordinary.markdown.includes("<EXTERNAL SESSION IMPORTED>"));
+});

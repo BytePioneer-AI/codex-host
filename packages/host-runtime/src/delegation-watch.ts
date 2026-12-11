@@ -280,6 +280,7 @@ export class DelegationWatchService {
   readonly #watches: Watch[] = [];
   readonly #deliveredWatchTurns = new Set<string>();
   readonly #suppressedTurns: SuppressedWatchTurns;
+  readonly #handoffNotices = new Map<string, Watch>();
   readonly #cancelling = new Map<string, number>();
   readonly #inFlightTargets = new Set<string>();
   readonly #closeAbort = new AbortController();
@@ -585,6 +586,57 @@ export class DelegationWatchService {
     return { ...result, state: "watching" };
   }
 
+  async handoffNotifications(
+    sourceId: string,
+    targetId: string,
+    runningChildIds: readonly string[],
+  ): Promise<void> {
+    await this.#ready;
+    if (this.#closed) throw new DelegationControlError("INTERNAL_ERROR", "Host Runtime is closing");
+    this.#removeHandoffNotice(this.#handoffNotices.get(targetId));
+    this.#removeHandoffNotice(this.#handoffNotices.get(sourceId));
+    const message = `这个任务已交回 [主对话](thread://${targetId})，之后被唤醒时只回复：已交回。`;
+    try {
+      this.#assertMailboxCapacity(sourceId, message);
+      const now = Date.now();
+      const notice: Watch = {
+        id: randomUUID(),
+        threadId: sourceId,
+        notifyThreadId: sourceId,
+        from: targetId,
+        state: "pendingDelivery",
+        registeredAt: new Date(now).toISOString(),
+        deadline: now,
+        timeoutMs: 0,
+        message,
+        handoffNotice: true,
+      };
+      this.#handoffNotices.set(sourceId, notice);
+      void this.#enqueue(() => this.#store?.save(persisted(notice)));
+    } catch (error) {
+      this.#diagnose(error);
+    }
+    await Promise.all(
+      runningChildIds.map((threadId) => {
+        const previous = this.#watching(threadId, sourceId);
+        if (!previous) return;
+        const remaining = previous.deadline - Date.now();
+        if (remaining > 0)
+          return this.#watchDelivered(threadId, {
+            notifyThreadId: targetId,
+            timeoutMs: remaining,
+          }).catch(this.#diagnose);
+      }),
+    );
+    await this.#writes;
+  }
+
+  #removeHandoffNotice(notice: Watch | undefined): void {
+    if (!notice || this.#handoffNotices.get(notice.threadId) !== notice) return;
+    this.#handoffNotices.delete(notice.threadId);
+    void this.#enqueue(() => this.#store?.remove(notice.id));
+  }
+
   /**
    * `thread send --mailbox`: send now when the Thread is free and nothing is waiting for it;
    * otherwise keep the message until the Thread is free, then deliver everything waiting for it,
@@ -615,6 +667,7 @@ export class DelegationWatchService {
     }
     // Messages already waiting go first, and so does an interrupt between its stop and resend.
     const waiting =
+      this.#handoffNotices.has(threadId) ||
       this.#cancelling.has(threadId) ||
       this.#watches.some(
         (pending) => pending.state === "pendingDelivery" && pending.notifyThreadId === threadId,
@@ -672,7 +725,7 @@ export class DelegationWatchService {
 
   async watches(receiver?: string): Promise<ThreadWatchListResult> {
     await this.#ready;
-    const watches = this.#watches.filter((w) => !w.barrier);
+    const watches = [...this.#watches.filter((w) => !w.barrier), ...this.#handoffNotices.values()];
     const targets = new Map(watches.map((w) => [targetKey(w.hostId, w.threadId), w]));
     const snapshots = new Map(
       await Promise.all(
@@ -698,7 +751,10 @@ export class DelegationWatchService {
     return {
       ...(watchSets.length ? { watchSets } : {}),
       watches: watches
-        .filter((watch) => this.#watches.includes(watch))
+        .filter(
+          (watch) =>
+            this.#watches.includes(watch) || watch === this.#handoffNotices.get(watch.threadId),
+        )
         .map((w) => {
           const page = snapshots.get(targetKey(w.hostId, w.threadId)),
             taskName = page?.title || w.title;
@@ -935,6 +991,7 @@ export class DelegationWatchService {
     this.#watches.length = 0;
     this.#deliveredWatchTurns.clear();
     this.#suppressedTurns.clear();
+    this.#handoffNotices.clear();
   }
 
   async #restore() {
@@ -975,7 +1032,10 @@ export class DelegationWatchService {
       } else if (sending) void this.#persist(watch);
     };
     await Promise.all([
-      adopt(this.#store, (r) => resume({ ...r })),
+      adopt(this.#store, (r) => {
+        if (r.handoffNotice) this.#handoffNotices.set(r.threadId, r);
+        else resume({ ...r });
+      }),
       adopt(this.#setStore, (record) => {
         const barrier = { record };
         if (record.deliveryState === "watching") {
@@ -1332,15 +1392,18 @@ export class DelegationWatchService {
     if (pending.length === 0) return;
     try {
       if (client !== undefined) await this.#deliverToClient(client, pending);
-      else
+      else {
+        const notice = this.#handoffNotices.get(notifyThreadId);
         await this.#api.send({
           [AUTOMATIC_THREAD_DELIVERY]: true,
           threadId: notifyThreadId,
-          message: deliveryText(pending, {
+          message: deliveryText(notice ? [notice, ...pending] : pending, {
             local: this.#unreadableGraceMs,
             remote: this.#remoteUnreadableGraceMs,
           }),
         });
+        this.#removeHandoffNotice(notice);
+      }
       // Registered before the messages are removed, so a restart cannot drop a promised watch.
       for (const { watchAfterDelivery } of pending) {
         if (!watchAfterDelivery) continue;
@@ -1564,6 +1627,8 @@ export class DelegationWatchService {
       ...queued.filter((entry) => entry.delivering),
       ...this.#expirePending(queued.filter((entry) => !entry.delivering)),
     ];
+    const notice = this.#handoffNotices.get(threadId);
+    if (notice) active.push(notice);
     const messageBytes = Buffer.byteLength(message, "utf8");
     const currentMessages = active.length;
     if (currentMessages >= MAX_MAILBOX_MESSAGES_PER_THREAD) {

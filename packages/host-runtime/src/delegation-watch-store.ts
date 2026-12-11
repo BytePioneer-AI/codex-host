@@ -27,6 +27,8 @@ export interface PersistedWatch extends ThreadWatchEntry {
   refs?: string[];
   /** Mailbox message: watch the Turn that delivers it, notifying this Thread. */
   watchAfterDelivery?: { notifyThreadId: string; timeoutMs: number };
+  /** Delivered with the next mailbox or watch wake. It cannot start a Turn on its own. */
+  handoffNotice?: true;
 }
 
 export type DelegationWatchStore = RecordStore<PersistedWatch>;
@@ -56,6 +58,7 @@ const watchSchema = entrySchema.extend({
   harnessId: optionalText,
   refs: z.array(z.string()).optional(),
   watchAfterDelivery: z.object({ notifyThreadId: z.string(), timeoutMs: z.int() }).optional(),
+  handoffNotice: z.literal(true).optional(),
 });
 // The persisted projection excludes transient observer and barrier state.
 export const persistedWatch = (value: unknown) => watchSchema.parse(value) as PersistedWatch;

@@ -89,6 +89,68 @@ describe("DelegationWatchService across a Host Runtime restart", () => {
     vi.useRealTimers();
   });
 
+  it("copies only the current child's watch and attaches a handback note to a later wake", async () => {
+    const store = memoryStore();
+    const fake = runtime({
+      child: { status: "running" },
+      other: { status: "running" },
+      source: { status: "completed" },
+      target: { status: "completed" },
+    });
+    const watches = service(fake, store);
+    try {
+      await watches.watch({ threadId: "child", notifyThreadId: "source", timeoutMs: 60_000 });
+      await watches.watch({ threadId: "other", notifyThreadId: "source", timeoutMs: 60_000 });
+      await vi.advanceTimersByTimeAsync(500);
+      await watches.handoffNotifications("source", "target", ["child"]);
+      await watches.handoffNotifications("source", "target", ["child"]);
+      const copies = [...store.records.values()].filter((w) => w.notifyThreadId === "target");
+      expect(copies.map((w) => [w.threadId, w.deadline - Date.now()])).toEqual([["child", 59_500]]);
+      await vi.advanceTimersByTimeAsync(POLL_MS);
+      expect(fake.sent).toEqual([]);
+
+      fake.update("child", { status: "completed" });
+      await vi.advanceTimersByTimeAsync(POLL_MS);
+      expect(fake.sent.map((m) => m.threadId).sort()).toEqual(["source", "target"]);
+      const source = fake.sent.find((m) => m.threadId === "source")!;
+      expect(source.message).toContain("thread://target");
+      expect(source.message.match(/只回复：已交回/g)).toHaveLength(1);
+      expect(fake.sent.find((m) => m.threadId === "target")?.message).not.toContain("只回复");
+    } finally {
+      watches.close();
+    }
+  });
+
+  it("persists a passive handback note without waking the old owner and clears it on return", async () => {
+    const store = memoryStore();
+    const fake = runtime({ old: { status: "completed" }, current: { status: "completed" } });
+    const first = service(fake, store);
+    await first.handoffNotifications("old", "current", []);
+    first.close();
+    const next = service(fake, store);
+    try {
+      expect((await next.watches()).watches).toMatchObject([
+        {
+          threadId: "old",
+          state: "pendingDelivery",
+          message: expect.stringContaining("thread://current"),
+        },
+      ]);
+      next.nudge();
+      await vi.advanceTimersByTimeAsync(7 * 60 * 60_000);
+      expect(fake.sent).toEqual([]);
+      await next.handoffNotifications("current", "old", []);
+      await next.mail({ threadId: "old", message: "continue" });
+      expect(fake.sent.map((m) => m.message)).toEqual(["continue"]);
+      await next.mail({ threadId: "current", message: "status" });
+      await vi.advanceTimersByTimeAsync(POLL_MS);
+      expect(fake.sent[1]?.message).toContain("thread://old");
+      expect(fake.sent[1]?.message).toContain("status");
+    } finally {
+      next.close();
+    }
+  });
+
   it("removes a superseded watching record from memory and storage even during observation", async () => {
     const store = memoryStore();
     const pending: Record<string, DelegationPendingQuestion[]> = {};

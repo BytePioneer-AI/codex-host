@@ -409,11 +409,15 @@ export class ConversationController extends Service implements IConversation {
         onRequestId?.(submission.requestId);
         let content: Parameters<SessionFace["prompt"]>[0];
         try {
-          if (!isRetry) await nextPaint();
-          const uploaded = isRetry
-            ? await this.reuploadDraftAttachments(attachmentIds, session.sessionId)
-            : await serializeAttachments();
-          content = [...uploaded, ...(text === "" ? [] : [{ type: "text" as const, text }])];
+          if (attachmentIds.length === 0) {
+            content = text === "" ? [] : [{ type: "text" as const, text }];
+          } else {
+            if (!isRetry) await nextPaint();
+            const uploaded = isRetry
+              ? await this.reuploadDraftAttachments(attachmentIds, session.sessionId)
+              : await serializeAttachments();
+            content = [...uploaded, ...(text === "" ? [] : [{ type: "text" as const, text }])];
+          }
         } catch (error) {
           submission.abandon();
           throw error;

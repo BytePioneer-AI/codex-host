@@ -68,7 +68,8 @@ async function setup(
   });
   const rpc = new RpcRegistry();
   sessions.register(rpc, new StreamRegistry());
-  const list = () => rpc.dispatch("session/list", { args: {} });
+  const list = (request?: Record<string, unknown>) =>
+    rpc.dispatch("session/list", { args: request ? { request } : {} });
   assert.ok((await list()).ok);
   await tick(100);
   host.requests.length = 0;
@@ -106,10 +107,15 @@ it("keeps project and pin synchronization without rescanning the event catalog e
   assert.deepEqual(b.workspaces.pinnedSessionIds(), ["thread"]);
 
   b.host.add("missed-notification", join(b.root, "c"));
-  for (let i = 0; i < 4; i++) await b.tick(10_000);
-  assert.equal(b.directoryReads().length, 0);
-  await b.tick(10_000);
-  assert.equal(b.directoryReads().length, 1, "an unarchived catalog check remains every minute");
+  for (let i = 0; i < 6; i++) await b.tick(10_000);
+  assert.equal(
+    b.directoryReads().length,
+    0,
+    "realtime catalog relies on ChRealtime invalidations instead of unconditional 60s full listAll() polling",
+  );
+  // Explicit refresh still reconciles against the Host on demand.
+  assert.ok((await b.list({ refresh: true })).ok);
+  assert.equal(b.directoryReads().length, 1);
   assert.ok(b.workspaces.ownerOf("missed-notification"));
 });
 
@@ -242,7 +248,7 @@ it("waits for native pins before publishing a complete first-page result", async
     return [];
   };
   b.row.name = "Updated";
-  const full = b.list();
+  const full = b.list({ refresh: true });
   await settle();
   assert.equal(emitted.length, 0);
   release();
@@ -250,7 +256,7 @@ it("waits for native pins before publishing a complete first-page result", async
   assert.equal(emitted.length, 1);
 });
 
-it("pauses periodic 10s/60s polling when zero Web clients are connected and syncs on first connect", async (t) => {
+it("pauses periodic polling when zero Web clients are connected and syncs on first connect", async (t) => {
   const b = await setup(t, new FakeChChannel(), { attachClient: false });
   const projectCalls: number[] = [];
   const originalProjects = b.host.projects.bind(b.host);
@@ -258,15 +264,38 @@ it("pauses periodic 10s/60s polling when zero Web clients are connected and sync
     projectCalls.push(ids.length);
     return originalProjects(ids);
   };
-  b.host.add("added-while-idle", join(b.root, "idle"));
+  b.host.projectSnapshot.projects.push({ id: "b", name: "B", rootPaths: [join(b.root, "b")] });
+  b.host.projectSnapshot.assignments.thread = "b";
 
   for (let i = 0; i < 7; i++) await b.tick(10_000);
   assert.equal(projectCalls.length, 0, "no periodic project sync runs with 0 clients");
-  assert.equal(b.directoryReads().length, 0, "no 60s catalog refresh runs with 0 clients");
+  assert.equal(b.directoryReads().length, 0, "no catalog refresh runs with 0 clients");
 
   const disconnect = b.connectClient();
   t.after(disconnect);
   await settle();
-  assert.equal(b.directoryReads().length, 1, "first client connect triggers stale catalog refresh");
-  assert.ok(b.workspaces.ownerOf("added-while-idle"));
+  assert.equal(projectCalls.length, 1, "first client connect triggers stale workspace/pin sync");
+  assert.equal(
+    b.directoryReads().length,
+    0,
+    "realtime catalog keeps avoiding unconditional full listAll() polling on reconnect",
+  );
+  assert.equal(b.workspaces.ownerOf("thread")?.title, "B");
+});
+
+it("pauses legacy periodic catalog polling with zero Web clients and refreshes on first connect", async (t) => {
+  const legacy = await setup(t, new FakeChHost(), { attachClient: false });
+  legacy.host.add("added-while-idle", join(legacy.root, "idle"));
+  for (let i = 0; i < 2; i++) await legacy.tick(10_000);
+  assert.equal(legacy.directoryReads().length, 0, "no legacy catalog poll runs with 0 clients");
+
+  const disconnectLegacy = legacy.connectClient();
+  t.after(disconnectLegacy);
+  await settle();
+  assert.equal(
+    legacy.directoryReads().length,
+    1,
+    "first client connect triggers stale legacy catalog refresh",
+  );
+  assert.ok(legacy.workspaces.ownerOf("added-while-idle"));
 });

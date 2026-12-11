@@ -145,3 +145,68 @@ it("ends a stalled handshake at its deadline and does not retry after close", as
   expect(canceled).toBe(true);
   expect(paths).toEqual(["/v1/events"]);
 });
+
+it("requests liveDeltaV1=1 and routes item-delta only to opt-in subscribers while tolerating non-advancing sequences", async () => {
+  const { channel, hello } = await fixture();
+  const subscriptions: URL[] = [];
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  vi.stubGlobal("fetch", async (input: string | URL) => {
+    const url = new URL(input);
+    expect(url.pathname).toBe("/v1/events");
+    subscriptions.push(url);
+    return new Response(
+      new ReadableStream({
+        start(streamController) {
+          controller = streamController;
+          streamController.enqueue(encode(hello(5)));
+        },
+      }),
+    );
+  });
+
+  const legacyUpdates: HostClientUpdate[] = [];
+  const liveDeltaUpdates: HostClientUpdate[] = [];
+  const offLegacy = channel.subscribe((update) => legacyUpdates.push(update));
+  const offLive = channel.subscribe((update) => liveDeltaUpdates.push(update), undefined, {
+    liveDelta: true,
+  });
+  cleanup.push(offLegacy, offLive);
+
+  await channel.start();
+  expect(subscriptions).toHaveLength(1);
+  expect(subscriptions[0]?.searchParams.get("liveDeltaV1")).toBe("1");
+
+  const epoch = hello(5).cursor.epoch;
+  // High-frequency item-delta bypasses the 512-entry history ring by reusing the current sequence.
+  const sameSeqDelta = {
+    type: "item-delta" as const,
+    cursor: { epoch, sequence: 5 },
+    threadId: "thread-1",
+    turnId: "turn-1",
+    itemId: "msg-1",
+    kind: "text" as const,
+    offset: 0,
+    delta: "Hello",
+  };
+  const nextChanged = {
+    type: "changed" as const,
+    cursor: { epoch, sequence: 6 },
+    threadId: "thread-1",
+    method: "turn/completed",
+  };
+  controller.enqueue(encode(sameSeqDelta));
+  controller.enqueue(encode(nextChanged));
+
+  await vi.waitFor(() => {
+    expect(legacyUpdates.some((u) => u.type === "changed" && u.method === "turn/completed")).toBe(
+      true,
+    );
+  });
+
+  expect(legacyUpdates.filter((u) => u.type === "item-delta")).toEqual([]);
+  expect(liveDeltaUpdates.filter((u) => u.type === "item-delta")).toEqual([sameSeqDelta]);
+  expect(liveDeltaUpdates.some((u) => u.type === "changed" && u.method === "turn/completed")).toBe(
+    true,
+  );
+  controller.close();
+});

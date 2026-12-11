@@ -5,10 +5,25 @@
  * Local access is stricter: any sign of forwarding makes a request non-local, even from a trusted
  * proxy, because a tunnel ending on the loopback interface is not this computer.
  */
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { isIP, type Socket } from "node:net";
 import type { IncomingMessage } from "node:http";
 
 import { isLocalNetworkAddress, isSharedAddressSpace } from "./network-urls.ts";
+
+/**
+ * Internal loopback header set by the in-process Relay v2 bridge on its local HTTP/WS requests.
+ * Paired with a per-process 256-bit random token and accepted only on loopback sockets so
+ * remote clients or other local processes cannot forge relay trust.
+ */
+export const RELAY_V2_BRIDGE_HEADER = "x-codexhost-relay-bridge";
+
+const RELAY_V2_BRIDGE_SECRET = randomBytes(32).toString("base64url");
+const RELAY_V2_BRIDGE_SECRET_BYTES = Buffer.from(RELAY_V2_BRIDGE_SECRET, "utf8");
+
+export function relayV2BridgeHeaderValue(): string {
+  return RELAY_V2_BRIDGE_SECRET;
+}
 
 /** Shown to a browser on the public internet that reached a server not opened to it. */
 export const INTERNET_PEER_REFUSED = [
@@ -56,7 +71,8 @@ export function isLocalConnection(request: IncomingMessage): boolean {
   const address = normalizedAddress(request.socket.remoteAddress);
   if (!isLoopbackAddress(address)) return false;
   const forwarded = Object.keys(request.headers).some(
-    (name) => name === "forwarded" || name.startsWith("x-forwarded-"),
+    (name) =>
+      name === "forwarded" || name.startsWith("x-forwarded-") || name === RELAY_V2_BRIDGE_HEADER,
   );
   if (forwarded) return false;
   try {
@@ -84,11 +100,25 @@ export class RequestTrust {
     }
   >();
 
+  /** Whether this request arrived through a Relay v1 TLS socket or the in-process Relay v2 bridge. */
+  isRelay(request: IncomingMessage): boolean {
+    if (this.relaySockets.has(request.socket)) return true;
+    const address = normalizedAddress(request.socket.remoteAddress);
+    if (!isLoopbackAddress(address)) return false;
+    const token = request.headers[RELAY_V2_BRIDGE_HEADER];
+    if (typeof token !== "string") return false;
+    const candidate = Buffer.from(token, "utf8");
+    return (
+      candidate.length === RELAY_V2_BRIDGE_SECRET_BYTES.length &&
+      timingSafeEqual(candidate, RELAY_V2_BRIDGE_SECRET_BYTES)
+    );
+  }
+
   /** Direct ICE is useful only when the existing connection goes through an intermediary. */
   offersSidebarDirect(request: IncomingMessage): boolean {
     if (isLocalConnection(request)) return false;
     const address = normalizedAddress(request.socket.remoteAddress);
-    if (this.relaySockets.has(request.socket) || this.proxies.has(address)) return true;
+    if (this.isRelay(request) || this.proxies.has(address)) return true;
     if (!isLoopbackAddress(address)) return false;
     const client = normalizedAddress(lastHeaderValue(request.headers["x-forwarded-for"]));
     const family = isIP(client);
@@ -141,9 +171,9 @@ export class RequestTrust {
    * public internet only when a public URL is configured.
    */
   admitsPeer(request: IncomingMessage): boolean {
-    if (this.internetPeers || this.relaySockets.has(request.socket)) return true;
-    // An unknown peer address fails closed. The relay, the only in-process handoff, is admitted
-    // above because it registers its sockets before handing them over.
+    if (this.internetPeers || this.isRelay(request)) return true;
+    // An unknown peer address fails closed. Relay connections (Relay v1 sockets and the in-process
+    // Relay v2 loopback bridge) are admitted above via isRelay().
     const address = normalizedAddress(request.socket.remoteAddress);
     if (this.proxies.has(address) || isLocalNetworkAddress(address)) return true;
     // 100.64.0.0/10 is shared with carrier-grade NAT: a peer there is a Tailscale peer only when it
@@ -176,7 +206,7 @@ export class RequestTrust {
 
   /** Whether the browser reached this server over HTTPS, as far as can be trusted. */
   secure(request: IncomingMessage): boolean {
-    if (this.relaySockets.has(request.socket)) return true;
+    if (this.isRelay(request)) return true;
     return (
       this.fromTrustedProxy(request) &&
       lastHeaderValue(request.headers["x-forwarded-proto"]) === "https"

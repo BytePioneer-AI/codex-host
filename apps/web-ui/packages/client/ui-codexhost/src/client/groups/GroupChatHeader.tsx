@@ -11,12 +11,8 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import {
-  resolveRemotePeerColor,
-  type GroupMember,
-  type GroupRoom,
-  type GroupsResetMembersResult,
-} from "@codexhost/shared-contracts";
+import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
+import type { GroupMember, GroupRoom, GroupsResetMembersResult } from "@codexhost/shared-contracts";
 import type { ModelCatalog } from "@deepseek-ai/dsh-api-remotes/client";
 import type { SessionId, SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";

@@ -2,8 +2,13 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import { RemoteError } from "@deepseek-ai/dsh-typert-protocol";
 import { RemoteStream } from "../src/client/remote-stream.ts";
-import { RemoteStreamCarrierError } from "../src/client/stream-client.ts";
-import { StreamHeartbeat } from "../src/client/stream-heartbeat.ts";
+import { RemoteStreamCarrierError, RemoteStreamMuxClient } from "../src/client/stream-client.ts";
+import {
+  adaptiveRestoreTimeoutMs,
+  adaptiveStandbyDelayMs,
+  INITIAL_EWMA_RTT_MS,
+  StreamHeartbeat,
+} from "../src/client/stream-heartbeat.ts";
 
 // The event connection still reports a healthy generation while the separate
 // stream carrier fails. Reconnection must not require an event-channel reset.
@@ -13,6 +18,82 @@ const online = {
     subscribe: () => () => {},
   },
 } as unknown as ConstructorParameters<typeof RemoteStream>[0];
+
+class FakeWebSocket extends EventTarget {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSING = 2;
+  static readonly CLOSED = 3;
+
+  readonly CONNECTING = 0;
+  readonly OPEN = 1;
+  readonly CLOSING = 2;
+  readonly CLOSED = 3;
+
+  readyState = FakeWebSocket.CONNECTING;
+  readonly sent: string[] = [];
+  closeCalls: Array<{ code?: number; reason?: string }> = [];
+
+  constructor(readonly url: string) {
+    super();
+    FakeWebSocket.instances.push(this);
+  }
+
+  static instances: FakeWebSocket[] = [];
+
+  open(): void {
+    if (this.readyState !== FakeWebSocket.CONNECTING) return;
+    this.readyState = FakeWebSocket.OPEN;
+    this.dispatchEvent(new Event("open"));
+  }
+
+  receive(payload: unknown): void {
+    if (this.readyState !== FakeWebSocket.OPEN) return;
+    this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(payload) }));
+  }
+
+  send(data: string): void {
+    if (this.readyState !== FakeWebSocket.OPEN) throw new Error("socket not open");
+    this.sent.push(data);
+  }
+
+  close(code?: number, reason?: string): void {
+    if (this.readyState === FakeWebSocket.CLOSED) return;
+    this.closeCalls.push({
+      ...(code === undefined ? {} : { code }),
+      ...(reason === undefined ? {} : { reason }),
+    });
+    this.readyState = FakeWebSocket.CLOSED;
+    const event = Object.assign(new Event("close"), {
+      code: code ?? 1000,
+      reason: reason ?? "",
+      wasClean: true,
+    });
+    this.dispatchEvent(event);
+  }
+}
+
+function installFakeBrowser(t: { after(fn: () => void): void }) {
+  FakeWebSocket.instances = [];
+  const originalWebSocket = globalThis.WebSocket;
+  const originalDocument = globalThis.document;
+  (globalThis as Record<string, unknown>).WebSocket = FakeWebSocket;
+  (globalThis as Record<string, unknown>).document = {
+    baseURI: "https://remote.example/",
+    visibilityState: "visible",
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  t.after(() => {
+    (globalThis as Record<string, unknown>).WebSocket = originalWebSocket;
+    if (originalDocument === undefined) {
+      delete (globalThis as Record<string, unknown>).document;
+    } else {
+      (globalThis as Record<string, unknown>).document = originalDocument;
+    }
+    FakeWebSocket.instances = [];
+  });
+}
 
 it("keeps retrying carrier failures until an authoritative stream can reopen", async () => {
   let attempts = 0;
@@ -69,30 +150,257 @@ it("does not retry a business failure as a network failure", async () => {
   await stream.dispose();
 });
 
-it("gives foreground restoration probes a 6s default budget for multi-hop Relay links", (t) => {
+it("pipelines RemoteStream reopen on connecting without waiting for $events generation or 100ms timer", async () => {
+  let state: "connected" | "connecting" | "disconnected" = "disconnected";
+  const stateListeners = new Set<() => void>();
+  const connection = {
+    generation: {
+      getSnapshot: () => undefined,
+      subscribe: () => () => {},
+    },
+    state: {
+      getSnapshot: () => state,
+      subscribe: (listener: () => void) => {
+        stateListeners.add(listener);
+        return () => stateListeners.delete(listener);
+      },
+    },
+  } as unknown as ConstructorParameters<typeof RemoteStream>[0];
+
+  let attempts = 0;
+  const reopened = Promise.withResolvers<number>();
+  const stream = new RemoteStream<string>(connection, {
+    name: "pipelined session follow",
+    open: async function* () {
+      attempts += 1;
+      if (attempts === 1) throw new RemoteStreamCarrierError("socket dropped");
+      reopened.resolve(Date.now());
+      yield "resumed-snapshot";
+    },
+    ended: () => new Error("unexpected end"),
+  });
+
+  const reader = stream[Symbol.asyncIterator]();
+  const nextPromise = reader.next();
+  // While offline (`disconnected`), the stream stays parked after attempt 1.
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(attempts, 1);
+
+  // As soon as reconnect starts (`connecting`), reopen happens immediately without waiting
+  // for `generation` (i.e. `$events` `ready`) or a 100ms delay.
+  const startedConnectingAt = Date.now();
+  state = "connecting";
+  for (const listener of stateListeners) listener();
+
+  const reopenedAt = await reopened.promise;
+  assert.ok(
+    reopenedAt - startedConnectingAt < 50,
+    `expected immediate pipelined reopen, got ${String(reopenedAt - startedConnectingAt)}ms`,
+  );
+  const item = await nextPromise;
+  assert.equal(item.value.value, "resumed-snapshot");
+  await stream.dispose();
+});
+
+it("tracks EWMA RTT and scales adaptive restore timeout & standby delay", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const sent: string[] = [];
   let failed = 0;
+  let standbyRequests = 0;
   const heartbeat = new StreamHeartbeat(
     (id) => sent.push(id),
     () => {
       failed += 1;
     },
+    {
+      onStandbyNeeded: () => {
+        standbyRequests += 1;
+      },
+    },
   );
   t.after(() => heartbeat.stop());
 
-  heartbeat.probe();
+  // Initial EWMA RTT is 150ms -> restore timeout clamp(450, 600, 1500) = 600ms,
+  // standby delay clamp(225, 250, 600) = 250ms.
+  assert.equal(heartbeat.rttMs, INITIAL_EWMA_RTT_MS);
+  assert.equal(heartbeat.getRestoreTimeoutMs(), 600);
+  assert.equal(heartbeat.getStandbyDelayMs(), 250);
+
+  // Short hidden (< 10s): standby triggers at 250ms if pong has not arrived.
+  heartbeat.probe({ hiddenMs: 3_000 });
   assert.equal(sent.length, 1);
+  t.mock.timers.tick(249);
+  assert.equal(standbyRequests, 0);
+  t.mock.timers.tick(1);
+  assert.equal(standbyRequests, 1);
 
-  // A 4s cross-border Relay round-trip must succeed without falsely dropping the WebSocket.
-  t.mock.timers.tick(4_000);
-  assert.equal(failed, 0);
+  // Pong arrives at 400ms -> EWMA updates toward 400ms and timeout does not fire.
+  t.mock.timers.tick(150);
   heartbeat.received(sent[0]);
+  assert.equal(failed, 0);
+  assert.ok(heartbeat.rttMs > INITIAL_EWMA_RTT_MS);
+  assert.equal(heartbeat.getRestoreTimeoutMs(), adaptiveRestoreTimeoutMs(heartbeat.rttMs));
+  assert.equal(heartbeat.getStandbyDelayMs(), adaptiveStandbyDelayMs(heartbeat.rttMs));
 
-  heartbeat.probe();
-  assert.equal(sent.length, 2);
-  t.mock.timers.tick(5_999);
+  // Long hidden (> 10s): standby triggers immediately (0ms), and silent socket fails at adaptive timeout (<= 1500ms).
+  heartbeat.probe({ hiddenMs: 15_000 });
+  assert.equal(standbyRequests, 2);
+  const budget = heartbeat.getRestoreTimeoutMs();
+  assert.ok(budget >= 600 && budget <= 1_500);
+  t.mock.timers.tick(budget - 1);
   assert.equal(failed, 0);
   t.mock.timers.tick(1);
   assert.equal(failed, 1);
+});
+
+it("recovers half-open TCP via parallel standby race in < 600ms with 0 leaked sockets", async (t) => {
+  installFakeBrowser(t);
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+
+  const client = new RemoteStreamMuxClient();
+  t.after(() => client.close());
+  client.start();
+
+  assert.equal(FakeWebSocket.instances.length, 1);
+  const stale = FakeWebSocket.instances[0]!;
+  stale.open();
+
+  const eventsAbort = new AbortController();
+  const followAbort = new AbortController();
+  const eventsIter = client
+    .open("$events", { args: {} }, eventsAbort.signal)
+    [Symbol.asyncIterator]();
+  const followIter = client
+    .open("session/follow", { args: { resume: { epoch: "e1", cursor: 5 } } }, followAbort.signal)
+    [Symbol.asyncIterator]();
+  const eventsRead = eventsIter.next();
+  const followRead = followIter.next();
+  await Promise.resolve();
+  await Promise.resolve();
+
+  // Half-open TCP: stale socket receives ping but never answers pong.
+  const startedAt = Date.now();
+  assert.equal(client.probe({ hiddenMs: 12_000 }), true);
+
+  // Parallel standby socket launches immediately after hidden > 10s.
+  assert.equal(FakeWebSocket.instances.length, 2);
+  const standby = FakeWebSocket.instances[1]!;
+
+  // Standby completes handshake in 120ms (< 600ms vs 6,000ms legacy blind wait).
+  t.mock.timers.tick(120);
+  standby.open();
+  const recoveredMs = Date.now() - startedAt;
+  assert.ok(recoveredMs < 600, `expected standby recovery < 600ms, got ${String(recoveredMs)}ms`);
+
+  // Losing half-open socket is closed cleanly; old streams receive retryable carrier error.
+  assert.equal(stale.readyState, FakeWebSocket.CLOSED);
+  await assert.rejects(eventsRead, (err) => err instanceof RemoteStreamCarrierError);
+  await assert.rejects(followRead, (err) => err instanceof RemoteStreamCarrierError);
+
+  // ConnectionController's immediate disconnect() + reconnect() adopts standby without opening a 3rd socket.
+  client.disconnect();
+  client.reconnect();
+  assert.equal(FakeWebSocket.instances.length, 2);
+  assert.equal(standby.readyState, FakeWebSocket.OPEN);
+
+  // Pipelined `$events` and `session/follow` both open immediately on the promoted standby socket.
+  const reopenedEvents = client
+    .open("$events", { args: {} }, new AbortController().signal)
+    [Symbol.asyncIterator]();
+  const reopenedFollow = client
+    .open(
+      "session/follow",
+      { args: { resume: { epoch: "e1", cursor: 5 } } },
+      new AbortController().signal,
+    )
+    [Symbol.asyncIterator]();
+  const nextReady = reopenedEvents.next();
+  const nextFollow = reopenedFollow.next();
+  await Promise.resolve();
+  await Promise.resolve();
+
+  const openedEndpoints = standby.sent.map(
+    (raw) => (JSON.parse(raw) as { endpoint?: string }).endpoint,
+  );
+  assert.deepEqual(openedEndpoints, ["$events", "session/follow"]);
+
+  // Verify `$events` `ready` strips `stateVector` before forwarding to `remote-events.ts`.
+  const eventsStreamId = (JSON.parse(standby.sent[0]!) as { streamId: string }).streamId;
+  const followStreamId = (JSON.parse(standby.sent[1]!) as { streamId: string }).streamId;
+  standby.receive({
+    type: "item",
+    streamId: eventsStreamId,
+    value: {
+      type: "ready",
+      clientId: "client-2",
+      host: { home: "/Users/test" },
+      stateVector: {
+        catalogRev: 1,
+        workspaceRev: 2,
+        settingsRev: 3,
+        modelsRev: 4,
+        extensionsRev: 5,
+        groupsRev: 6,
+        permissionsRev: 7,
+      },
+    },
+  });
+  standby.receive({ type: "item", streamId: followStreamId, value: { type: "snapshot" } });
+
+  const readyItem = await nextReady;
+  assert.deepEqual(readyItem.value, {
+    type: "ready",
+    clientId: "client-2",
+    host: { home: "/Users/test" },
+  });
+  assert.deepEqual((await nextFollow).value, { type: "snapshot" });
+
+  await client.close();
+  // Zero leaked sockets: every created WebSocket is CLOSED.
+  assert.equal(
+    FakeWebSocket.instances.filter((ws) => ws.readyState !== FakeWebSocket.CLOSED).length,
+    0,
+  );
+});
+
+it("closes losing standby socket cleanly when primary answers pong first and caps connect at 4s", async (t) => {
+  installFakeBrowser(t);
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+
+  const client = new RemoteStreamMuxClient();
+  t.after(() => client.close());
+  client.start();
+
+  const primary = FakeWebSocket.instances[0]!;
+  primary.open();
+
+  assert.equal(client.probe({ hiddenMs: 15_000 }), true);
+  assert.equal(FakeWebSocket.instances.length, 2);
+  const standby = FakeWebSocket.instances[1]!;
+
+  // Primary answers ping before standby opens.
+  const ping = JSON.parse(primary.sent[0]!) as { type: string; streamId: string };
+  assert.equal(ping.type, "ping");
+  t.mock.timers.tick(50);
+  primary.receive({ type: "pong", streamId: ping.streamId });
+
+  assert.equal(standby.readyState, FakeWebSocket.CLOSED);
+  assert.equal(primary.readyState, FakeWebSocket.OPEN);
+
+  // Verify 4,000ms single WebSocket connect timeout cap on a blackholed reconnect attempt.
+  client.reconnect();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(FakeWebSocket.instances.length, 3);
+  const blackholed = FakeWebSocket.instances[2]!;
+  t.mock.timers.tick(3_999);
+  assert.equal(blackholed.readyState, FakeWebSocket.CONNECTING);
+  t.mock.timers.tick(1);
+  assert.equal(blackholed.readyState, FakeWebSocket.CLOSED);
+
+  await client.close();
+  assert.equal(
+    FakeWebSocket.instances.filter((ws) => ws.readyState !== FakeWebSocket.CLOSED).length,
+    0,
+  );
 });

@@ -6,7 +6,8 @@ import type { JsonObject } from "@codexhost/protocol-core";
 
 const IMPORT_INDEX_FILE = "external_agent_session_imports.json";
 const IMPORT_INDEX_MAX_BYTES = 32 * 1024 * 1024;
-const IMPORT_INDEX_CACHE_MAX_ENTRIES = 16;
+const IMPORT_INDEX_MAX_BYTES_BIGINT = BigInt(IMPORT_INDEX_MAX_BYTES);
+const MAX_CACHED_IMPORT_INDEXES = 64;
 const CLAUDE_PROJECTS_SEGMENT = `${path.sep}.claude${path.sep}projects${path.sep}`;
 
 /** Official Thread ID → seconds when Codex imported the Harness Native Session as that Thread. */
@@ -30,7 +31,7 @@ const importIndexCache = new Map<string, CachedImportIndex>();
 
 function setCachedImportIndex(filePath: string, entry: CachedImportIndex): void {
   importIndexCache.delete(filePath);
-  while (importIndexCache.size >= IMPORT_INDEX_CACHE_MAX_ENTRIES) {
+  while (importIndexCache.size >= MAX_CACHED_IMPORT_INDEXES) {
     const oldest = importIndexCache.keys().next().value;
     if (oldest === undefined) break;
     importIndexCache.delete(oldest);
@@ -71,8 +72,14 @@ async function readImportIndex(codexHome: string): Promise<readonly ImportRecord
   const filePath = path.resolve(codexHome, IMPORT_INDEX_FILE);
   try {
     const current = await stat(filePath, { bigint: true });
-    if (!current.isFile() || current.size > BigInt(IMPORT_INDEX_MAX_BYTES)) {
-      importIndexCache.delete(filePath);
+    if (!current.isFile() || current.size > IMPORT_INDEX_MAX_BYTES_BIGINT) {
+      setCachedImportIndex(filePath, {
+        ino: current.ino,
+        size: current.size,
+        mtimeNs: current.mtimeNs,
+        ctimeNs: current.ctimeNs,
+        records: [],
+      });
       return [];
     }
     const cached = importIndexCache.get(filePath);
@@ -90,11 +97,23 @@ async function readImportIndex(codexHome: string): Promise<readonly ImportRecord
     const handle = await open(filePath, "r");
     try {
       const info = await handle.stat({ bigint: true });
-      if (!info.isFile() || info.size > BigInt(IMPORT_INDEX_MAX_BYTES)) {
-        importIndexCache.delete(filePath);
+      if (!info.isFile() || info.size > IMPORT_INDEX_MAX_BYTES_BIGINT) {
+        setCachedImportIndex(filePath, {
+          ino: info.ino,
+          size: info.size,
+          mtimeNs: info.mtimeNs,
+          ctimeNs: info.ctimeNs,
+          records: [],
+        });
         return [];
       }
-      const records = importRecords(JSON.parse(await handle.readFile("utf8")));
+      const raw = await handle.readFile("utf8");
+      let records: ImportRecord[] = [];
+      try {
+        records = importRecords(JSON.parse(raw));
+      } catch {
+        records = [];
+      }
       setCachedImportIndex(filePath, {
         ino: info.ino,
         size: info.size,

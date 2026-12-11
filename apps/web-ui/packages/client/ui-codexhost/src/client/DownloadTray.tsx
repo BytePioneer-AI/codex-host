@@ -76,6 +76,10 @@ function errorSubtitle(item: DownloadItem, t: TranslateFn): string {
       return t("file.download.error.upgradeRequired");
     case "remote_unavailable":
       return t("file.download.error.remoteUnavailable");
+    case "too_large":
+      return item.errorDetail
+        ? t("file.download.error.tooLarge", { limit: item.errorDetail })
+        : t("file.download.error.tooLargeGeneric");
     case "http_error":
       return item.httpStatus !== undefined
         ? t("file.download.error.http", { status: String(item.httpStatus) })

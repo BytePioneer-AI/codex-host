@@ -244,7 +244,7 @@ it("keeps confirmed archive membership through stale live pages and incomplete i
     }
     return result;
   };
-  const stale = f.list();
+  const stale = f.list({ refresh: true });
   await ready.promise;
   host.archivedIds.add("native-0");
   host.changed("native-0", "thread/archived");

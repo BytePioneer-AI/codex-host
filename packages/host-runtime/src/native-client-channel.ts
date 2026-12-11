@@ -13,7 +13,7 @@ import {
   type ThreadRoleSnapshot,
 } from "@codexhost/shared-contracts";
 
-import type { ClientChannelEvents } from "./client-channel-events.js";
+import { ItemDeltaOffsetTracker, type ClientChannelEvents } from "./client-channel-events.js";
 import { ClientChannelRequestError } from "./client-channel-error.js";
 import { compactClientSnapshot } from "./client-snapshot-compaction.js";
 import {
@@ -457,7 +457,10 @@ export class NativeClientChannel {
   readonly #settingsListeners = new Set<(value: JsonValue) => void>();
   readonly #changingMode = new Set<string>();
   readonly #sending = new Map<string, number>();
+  readonly #knownRuntimeStatus = new Map<string, string>();
+  readonly #knownQueueEmpty = new Set<string>();
   readonly #items = new NativeClientItems();
+  readonly #deltaTracker = new ItemDeltaOffsetTracker();
   readonly #asyncQuestions: NativeAsyncQuestions;
   readonly #ownsAsyncQuestions: boolean;
   readonly #pending = new Map<string, PendingNativeInteraction>();
@@ -503,6 +506,20 @@ export class NativeClientChannel {
         }
       }
       if (value.method === "thread/started") this.#startedThreads.add(threadId);
+      if (
+        value.method === "thread/status/changed" &&
+        isRecord(params.status) &&
+        typeof params.status.type === "string"
+      ) {
+        this.#knownRuntimeStatus.set(threadId, params.status.type);
+      }
+      if (value.method.startsWith("thread/queue/")) {
+        if (Array.isArray(params.data) && params.data.length === 0) {
+          this.#knownQueueEmpty.add(threadId);
+        } else {
+          this.#knownQueueEmpty.delete(threadId);
+        }
+      }
       const statusUnloaded =
         value.method === "thread/status/changed" &&
         isRecord(params.status) &&
@@ -513,9 +530,16 @@ export class NativeClientChannel {
         this.#resumedThreads.delete(threadId);
         this.#startedThreads.delete(threadId);
         this.#configuration.delete(threadId);
+        this.#knownRuntimeStatus.delete(threadId);
+        this.#knownQueueEmpty.delete(threadId);
+        this.#deltaTracker.clearThread(threadId);
       }
       const endedTurn =
         value.method === "turn/completed" && isRecord(params.turn) ? params.turn.id : undefined;
+      if (value.method === "turn/completed") {
+        // Wait for an explicit idle status/read before treating the Thread as idle again.
+        this.#knownRuntimeStatus.delete(threadId);
+      }
       let clearedPending = false;
       if (value.method === "thread/closed" || typeof endedTurn === "string") {
         for (const pending of this.#pending.values()) {
@@ -530,6 +554,7 @@ export class NativeClientChannel {
         }
       }
       if (value.method === "turn/started") {
+        this.#knownRuntimeStatus.set(threadId, "active");
         this.#interactionErrors.delete(threadId);
         const pending = this.#unconfirmedModes.get(threadId);
         if (pending) pending.firstTurn = "started";
@@ -544,6 +569,7 @@ export class NativeClientChannel {
         } else {
           this.#host.events.changed(threadId, value.method);
         }
+        this.#deltaTracker.observe(threadId, value.method, params, this.#host.events);
       }
       if (clearedPending) this.#host.events.changed(threadId, "serverRequest/resolved");
       if (asyncQuestionsChanged)
@@ -597,6 +623,9 @@ export class NativeClientChannel {
     this.#collaborationModes.delete(threadId);
     this.#unconfirmedModes.delete(threadId);
     this.#interactionErrors.delete(threadId);
+    this.#knownRuntimeStatus.delete(threadId);
+    this.#knownQueueEmpty.delete(threadId);
+    this.#deltaTracker.clearThread(threadId);
     for (const pending of this.#pending.values()) {
       if (pending.threadId === threadId) this.#deletePending(pending.requestId);
     }
@@ -625,13 +654,38 @@ export class NativeClientChannel {
       this.noteThread(thread.id);
       if (opensThread) this.#resumedThreads.add(thread.id);
       if (method === "thread/start") this.#startedThreads.add(thread.id);
+      if (isRecord(thread.status) && typeof thread.status.type === "string") {
+        this.#knownRuntimeStatus.set(thread.id, thread.status.type);
+      }
     }
     if (threadId) {
       this.noteThread(threadId);
       if (method === "thread/resume") this.#resumedThreads.add(threadId);
+      if (method === "thread/queue/list") {
+        if (Array.isArray(result.data) && result.data.length === 0) {
+          this.#knownQueueEmpty.add(threadId);
+        } else {
+          this.#knownQueueEmpty.delete(threadId);
+        }
+      } else if (
+        method === "thread/queue/add" ||
+        method === "thread/queue/update" ||
+        method === "thread/queue/delete" ||
+        method === "thread/queue/reorder" ||
+        method === "thread/queue/start" ||
+        method === "codexhost/thread/queue/send-now"
+      ) {
+        this.#knownQueueEmpty.delete(threadId);
+      }
+      if (method === "turn/start" || method === "thread/queue/start") {
+        this.#knownRuntimeStatus.set(threadId, "active");
+      }
       if (method === "thread/archive" || method === "thread/unsubscribe") {
         this.#resumedThreads.delete(threadId);
         this.#startedThreads.delete(threadId);
+        this.#knownRuntimeStatus.delete(threadId);
+        this.#knownQueueEmpty.delete(threadId);
+        this.#deltaTracker.clearThread(threadId);
         if (method === "thread/unsubscribe") {
           this.#configuration.delete(threadId);
           this.#collaborationModes.delete(threadId);
@@ -830,15 +884,12 @@ export class NativeClientChannel {
         }),
       };
     }
+    const alreadySubscribed = threadId !== undefined && this.#resumedThreads.has(threadId);
     const inheritForkModel =
       method === "thread/fork" &&
       canInheritOfficialForkModel(params) &&
       this.#knownThreads.has(params.threadId);
-    if (
-      threadId &&
-      (RESUME_BEFORE.has(method) || inheritForkModel) &&
-      !this.#resumedThreads.has(threadId)
-    ) {
+    if (threadId && (RESUME_BEFORE.has(method) || inheritForkModel) && !alreadySubscribed) {
       const resumed = await this.#host.request("thread/resume", { threadId, excludeTurns: true });
       if (generation !== this.#generationToken) return stale();
       this.observeResponse("thread/resume", { threadId }, resumed);
@@ -856,12 +907,26 @@ export class NativeClientChannel {
       );
     }
     if (method === "turn/start" && params.delivery === "queue") {
+      const knownIdleEmpty =
+        alreadySubscribed &&
+        threadId !== undefined &&
+        this.#knownRuntimeStatus.get(threadId) === "idle" &&
+        this.#knownQueueEmpty.has(threadId) &&
+        (this.#sending.get(threadId) ?? 0) <= 1;
       return submitNativeQueuedInput(
         (method, params) =>
           generation === this.#generationToken
             ? this.#dispatchRequest(method, params)
             : Promise.resolve(stale()),
         params,
+        {
+          knownIdleEmpty,
+          onBusyFallback: () => {
+            if (!threadId) return;
+            this.#knownRuntimeStatus.delete(threadId);
+            this.#knownQueueEmpty.delete(threadId);
+          },
+        },
       );
     }
     const approveForMe =
@@ -1428,6 +1493,9 @@ export class NativeClientChannel {
     this.#resumedThreads.delete(threadId);
     this.#startedThreads.delete(threadId);
     this.#configuration.delete(threadId);
+    this.#knownRuntimeStatus.delete(threadId);
+    this.#knownQueueEmpty.delete(threadId);
+    this.#deltaTracker.clearThread(threadId);
   }
 
   resetGeneration(): void {
@@ -1443,8 +1511,11 @@ export class NativeClientChannel {
     this.#configuration.clear();
     this.#collaborationModes.clear();
     this.#unconfirmedModes.clear();
+    this.#knownRuntimeStatus.clear();
+    this.#knownQueueEmpty.clear();
     for (const listener of this.#settingsListeners) listener(null);
     this.#items.clear();
+    this.#deltaTracker.clear();
     if (this.#ownsAsyncQuestions) this.#asyncQuestions.clear();
     for (const threadId of threads) this.#host.events.changed(threadId, "thread/status/changed");
   }

@@ -92,7 +92,10 @@ export interface DesktopThreadRoutingHost {
     { threadId: string; completedTurnIds: Set<string> }
   >;
   locateExternalThread(threadId: string): Promise<ExternalThreadLocation>;
-  resolveExternalThread(threadId: string): Promise<ExternalThreadResolution>;
+  resolveExternalThread(
+    threadId: string,
+    options?: { skipInitialSnapshot?: boolean },
+  ): Promise<ExternalThreadResolution>;
   replayExternalSteer(request: JsonRpcRequest, threadId: string): Promise<boolean>;
   readColdExternalThread(threadId: string): Promise<ExternalThreadColdRead>;
   /** Answers the request when the Thread could not be resolved; returns whether it did. */
@@ -624,7 +627,7 @@ export class DesktopThreadRouting {
       }
       const resolution =
         typeof threadId === "string"
-          ? await this.#host.resolveExternalThread(threadId)
+          ? await this.#host.resolveExternalThread(threadId, { skipInitialSnapshot: true })
           : ({ kind: "official" } as const);
       if (typeof threadId === "string") {
         this.#host.routeCallbacks.onRequestRoute?.(

@@ -66,6 +66,7 @@ export interface PeerEndpointOptions {
   groupSharedMemoryMaxBytes?: boolean;
   selfUpdate?: boolean;
   portForward?: boolean;
+  relayV2?: boolean;
   nodeId?: string | undefined;
   peerNodes?: Record<string, string> | undefined;
   getShareOrigins?: () => Promise<readonly c.RemotePeerShareOrigin[]>;
@@ -83,6 +84,10 @@ export async function peerEndpoint(
 ) {
   const manifest = (shareOrigins?: readonly c.RemotePeerShareOrigin[]) => {
     if (!epoch) throw new PeerEndpointError(503, "Host realtime channel is not ready");
+    const advertiseRelayV2 =
+      options?.relayV2 === true ||
+      (options?.relayV2 !== false &&
+        (options?.getShareOrigins !== undefined || options?.peerPairing === true));
     const capabilities: c.RemotePeerCapabilities = {
       ...(options?.attachments ? { attachments: 1 } : {}),
       ...(options?.groupAttachments ? { groupAttachments: 1 } : {}),
@@ -97,6 +102,7 @@ export async function peerEndpoint(
       ...(options?.groupSharedMemoryMaxBytes ? { groupSharedMemoryMaxBytes: 1 } : {}),
       ...(options?.selfUpdate ? { selfUpdate: 1 } : {}),
       ...(options?.portForward ? { portForward: 1 } : {}),
+      ...(advertiseRelayV2 ? { relayV2: 1 } : {}),
     };
     return c.remotePeerManifestSchema.parse({
       version,

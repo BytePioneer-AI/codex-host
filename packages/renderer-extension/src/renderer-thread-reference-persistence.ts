@@ -34,15 +34,17 @@ export function restoreRpcThreadReferenceCapability(
       const timer = setTimeout(() => finish(false), SYNC_TIMEOUT_MS);
       messages.addEventListener("message", listener);
       try {
-        Promise.resolve(
-          send.call(bridge, { type: "persisted-atom-sync-request", responsePriority: "critical" }),
-        ).catch(() => finish(false));
+        // This listener reads the inline state message directly from the window.
+        Promise.resolve(send.call(bridge, { type: "persisted-atom-sync-request" })).catch(() =>
+          finish(false),
+        );
       } catch {
         finish(false);
       }
     });
   const inspectThread: RendererModelClient["inspectThread"] = async (input) => {
-    if (!isCurrent() || checked.has(input.threadId)) return inspect(input);
+    if (!isCurrent() || (checked.has(input.threadId) && input.includeReferenceCapability !== true))
+      return inspect(input);
     // Reserve before the asynchronous snapshot so concurrent inspections cannot poll.
     checked.add(input.threadId);
     const key = `thread-reference-capability:${input.threadId}`;

@@ -7449,6 +7449,12 @@ export class AppServerHost {
               threadId: params.data.threadId,
               includeTurns: false,
             }),
+          listDesktopMcpTools: () =>
+            this.#officialRuntime.request("mcpServerStatus/list", {
+              threadId: params.data.threadId,
+              serverName: "codex_app",
+              detail: "toolsAndAuthOnly",
+            }),
         }));
       const inspection = threadInspectionSchema.parse({
         owner: "codex",

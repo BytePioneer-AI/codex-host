@@ -54,11 +54,13 @@ import {
   deriveMemberRuntimeStatus,
   deriveRoomDelegatedThreads,
   deriveRoomNeedsYou,
+  isMemberHostOffline,
   isRemoteGroupPeerOffline,
   visibleRoomMembers,
 } from "./derive.ts";
 import { resolveGroupWorkspaceSessionId } from "./open-file.ts";
 import { GroupChatHeader } from "./GroupChatHeader.tsx";
+import { GroupInteractionTray } from "./GroupInteractionTray.tsx";
 import { GroupMemoryModal } from "./GroupMemoryModal.tsx";
 import type {
   GroupMemberHandoffSubmitInput,
@@ -102,6 +104,7 @@ import {
 } from "./sender-filter.ts";
 import { ensureGroupChatRuntime } from "./chat-runtime.ts";
 import type { GroupStore } from "./store.ts";
+import { useRemotePeers } from "./use-remote-peers.ts";
 import css from "./GroupChatPage.module.css";
 
 export interface GroupChatPageFace {
@@ -929,6 +932,11 @@ export function GroupChatPage({
 
   const remotePeerOffline =
     room === undefined ? false : isRemoteGroupPeerOffline(room, workspacesSnapshot);
+  const {
+    byHostId: remotePeersByHostId,
+    reconnectingPeerIds,
+    reconnectPeer,
+  } = useRemotePeers(workspacesSnapshot, { enabled: isPanelActive && room !== undefined });
 
   const pendingDeliveries = useMemo(
     () =>
@@ -1026,10 +1034,21 @@ export function GroupChatPage({
       recentlyAwakenedMemberIds,
     });
     if (evaluation.shouldQueue) return;
+    if (
+      room.remote === undefined &&
+      evaluation.target.members.length > 0 &&
+      evaluation.target.members.every((member) =>
+        isMemberHostOffline(member, room, workspacesSnapshot, remotePeersByHostId),
+      )
+    ) {
+      return;
+    }
     void dispatchQueuedItem(room.roomId, head.id);
   }, [
     room,
     remotePeerOffline,
+    workspacesSnapshot,
+    remotePeersByHostId,
     stoppingRoomId,
     queueSnapshot,
     sessionList,
@@ -1538,8 +1557,12 @@ export function GroupChatPage({
         : liveMeta.needsYouMemberIds.filter((id) => selectedSenderIds.has(id))
       : [],
   );
-  const topNeedsYouItems =
-    timelineVisible && followingTail
+  // GroupInteractionTray renders interactive approval/plan-review/question cards directly
+  // above the composer for all pending members; keep the legacy banner hidden when the tray owns them.
+  const hasInlineInteractionTray = needsYouItems.length > 0;
+  const topNeedsYouItems = hasInlineInteractionTray
+    ? []
+    : timelineVisible && followingTail
       ? needsYouItems.filter((item) => !liveNeedsYouMemberIds.has(item.member.memberId))
       : needsYouItems;
 
@@ -1563,6 +1586,10 @@ export function GroupChatPage({
             sessionStatuses={sessionStatuses}
             groupStore={groupStore}
             harnessLabelOf={harnessLabelOf}
+            workspacesSnapshot={workspacesSnapshot}
+            peersByHostId={remotePeersByHostId}
+            reconnectingPeerIds={reconnectingPeerIds}
+            onReconnectPeer={reconnectPeer}
             remotePeerOffline={remotePeerOffline}
             onOpenAddMember={handleOpenAddMember}
             loadModelCatalog={loadModelCatalog}
@@ -1668,6 +1695,8 @@ export function GroupChatPage({
                 liveObserver={liveObserver}
                 hasLiveEntries={hasLiveEntries}
                 harnessLabelOf={harnessLabelOf}
+                workspacesSnapshot={workspacesSnapshot}
+                peersByHostId={remotePeersByHostId}
                 cwdOfThread={cwdOfThread}
                 groupStore={groupStore}
                 revealAnnotationRequest={
@@ -1688,9 +1717,24 @@ export function GroupChatPage({
               />
             )}
 
+            {hasInlineInteractionTray && (
+              <GroupInteractionTray
+                room={room}
+                items={needsYouItems}
+                sessionStatuses={sessionStatuses}
+                workspacesSnapshot={workspacesSnapshot}
+                peersByHostId={remotePeersByHostId}
+                harnessLabelOf={harnessLabelOf}
+                onJumpThread={handleJumpThread}
+                t={t}
+              />
+            )}
+
             <GroupComposer
               key={room.roomId}
               room={room}
+              workspacesSnapshot={workspacesSnapshot}
+              peersByHostId={remotePeersByHostId}
               draftStore={groupStore.composerDrafts}
               leaderMemberId={
                 state.pendingLeaderByRoom[room.roomId] !== undefined
@@ -1711,6 +1755,8 @@ export function GroupChatPage({
                   dispatching={queueSnapshot.dispatching}
                   paused={queueSnapshot.paused}
                   remotePeerOffline={remotePeerOffline}
+                  workspacesSnapshot={workspacesSnapshot}
+                  peersByHostId={remotePeersByHostId}
                   editingId={queueSnapshot.editingId}
                   cancellingMemberIds={cancellingMemberIds}
                   sessionList={sessionList}

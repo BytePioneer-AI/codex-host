@@ -13,6 +13,7 @@ import {
   GROUP_MEMBER_MENTION_ALL_TARGET,
   splitGroupMentionSegments,
 } from "@codexhost/shared-contracts/group-chat";
+import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
 import type {
   GroupAttachment,
   GroupMember,
@@ -63,6 +64,9 @@ import css from "./GroupChatPage.module.css";
 export interface GroupTimelineMemberVisual {
   readonly displayName: string;
   readonly harnessId: string;
+  readonly hostId?: string | undefined;
+  readonly hostDisplayName?: string | undefined;
+  readonly hostColor?: string | undefined;
   readonly roleSlug?: string | undefined;
   readonly roleSnapshot?: GroupMember["roleSnapshot"] | undefined;
   readonly accent: string;
@@ -107,6 +111,7 @@ export interface GroupTimelineRowProps {
   readonly replyToExcerpt: string | undefined;
   readonly defaultCwd: string;
   readonly isRemoteRoom: boolean;
+  readonly isRemoteSender?: boolean | undefined;
   readonly remoteAttachments?: boolean | undefined;
   readonly remoteFilePreview: boolean;
   readonly remoteProxySessionId: string | undefined;
@@ -150,6 +155,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
   replyToExcerpt,
   defaultCwd,
   isRemoteRoom,
+  isRemoteSender,
   remoteAttachments = false,
   remoteFilePreview,
   remoteProxySessionId,
@@ -213,9 +219,15 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
     const systemText = hopLimitMatch
       ? t("timeline.hopLimitReached", { hops: hopLimitMatch[1] ?? "" })
       : msg.content;
+    const isErrorSystem =
+      /^(?:Could not deliver|Delivery failed|Failed to deliver|Remote host )/iu.test(
+        msg.content.trim(),
+      );
     return (
       <div className={css.systemRow} data-group-msg-seq={msg.seq}>
-        <span className={css.systemPill}>{systemText}</span>
+        <span className={clsx(css.systemPill, isErrorSystem && css.systemPillError)}>
+          {systemText}
+        </span>
       </div>
     );
   }
@@ -404,6 +416,10 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
   const displayName = memberVisual?.displayName ?? msg.senderName ?? "Agent";
   const harnessId = memberVisual?.harnessId ?? "codex";
   const accent = memberVisual?.accent ?? fallbackAccent;
+  const senderHostId = memberVisual?.hostId ?? msg.senderHostId;
+  const showSenderHostBadge =
+    !isRemoteRoom && senderHostId !== undefined && memberVisual?.hostDisplayName !== undefined;
+  const effectiveRemoteSender = isRemoteSender ?? (isRemoteRoom || senderHostId !== undefined);
   const answerKey = groupAnswerKey(msg.seq);
 
   return (
@@ -413,15 +429,26 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
       data-group-msg-seq={msg.seq}
     >
       <div className={css.agentAvatarCol}>
-        <MemberAvatar member={avatarMember} size={28} />
+        <MemberAvatar member={avatarMember} hostId={senderHostId} size={28} />
       </div>
       <div className={css.agentCard}>
         <div className={css.agentHeader}>
           <span className={css.agentName}>{displayName}</span>
           <span className={css.agentHarnessBadge}>
-            <RoleHarnessIcon harnessId={harnessId} size={11} />
+            <RoleHarnessIcon harnessId={harnessId} hostId={senderHostId} size={11} />
             <span>{harnessLabel}</span>
           </span>
+          {showSenderHostBadge && senderHostId !== undefined && (
+            <span
+              className={clsx(css.remoteHostPill, css.memberHostTag)}
+              data-color={resolveRemotePeerColor(senderHostId, memberVisual?.hostColor)}
+              data-group-msg-host={senderHostId}
+              title={memberVisual?.hostDisplayName}
+            >
+              <span className={css.remoteHostPillDot} aria-hidden="true" />
+              <span className={css.remoteHostPillName}>{memberVisual?.hostDisplayName}</span>
+            </span>
+          )}
           {clock && <span className={css.msgTime}>· {clock}</span>}
           {(msg.durationMs !== undefined || resolvedThreadId !== undefined) && (
             <span className={css.msgWorkMeta}>
@@ -462,9 +489,13 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
           <AgentMessageMarkdown
             content={msg.content}
             defaultCwd={defaultCwd}
-            isRemoteRoom={isRemoteRoom}
+            isRemoteRoom={effectiveRemoteSender}
             remoteFilePreview={remoteFilePreview}
-            remoteProxySessionId={remoteProxySessionId}
+            remoteProxySessionId={
+              effectiveRemoteSender
+                ? (resolvedThreadId ?? remoteProxySessionId)
+                : remoteProxySessionId
+            }
             threadId={resolvedThreadId}
             cwd={messageCwd}
             canOpenFiles={canOpenFiles}

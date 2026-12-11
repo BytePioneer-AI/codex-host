@@ -89,6 +89,11 @@ export function setGroupRpcTransport(transport: GroupRpcTransport | undefined): 
   customTransport = transport;
 }
 
+/** Whether a custom non-HTTP Group Chat RPC transport is installed. */
+export function hasCustomGroupRpcTransport(): boolean {
+  return customTransport !== undefined;
+}
+
 /** Enable or disable HTTP attachment uploads (disabled in hosts without Web upload routes). */
 export function setGroupAttachmentsEnabled(enabled: boolean): void {
   attachmentsUploadEnabled = enabled;

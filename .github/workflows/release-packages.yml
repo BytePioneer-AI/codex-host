@@ -123,6 +123,7 @@ jobs:
       # Skip rust-toolchain.toml component installs (rustfmt/clippy); they conflict with the
       # runner-provided toolchain on Linux ARM64 and the release build does not need them.
       RUSTUP_TOOLCHAIN: 1.97.1
+      NODE_OPTIONS: --max-old-space-size=4096
       SIGNPATH_ORGANIZATION_ID: dbf57498-fa81-4e2e-b059-cc7e8cf83a55
       SIGNPATH_PROJECT_SLUG: codex-host
       SIGNPATH_ARTIFACT_CONFIG_SLUG: windows-pe-zip
@@ -189,14 +190,10 @@ jobs:
 
       - name: Build installer package
         if: runner.os != 'Linux' && (runner.os != 'Windows' || env.SIGNPATH_RELEASE_SIGNING_POLICY == '')
-        env:
-          NODE_OPTIONS: --max-old-space-size=4096
         run: npm run release:package -- --target ${{ matrix.target }}
 
       - name: Prepare Windows payload for SignPath
         if: runner.os == 'Windows' && env.SIGNPATH_RELEASE_SIGNING_POLICY != ''
-        env:
-          NODE_OPTIONS: --max-old-space-size=4096
         run: npm run release:package -- --target ${{ matrix.target }} --prepare-only
 
       - name: Stage Windows executables for SignPath

@@ -52,6 +52,8 @@ const ZH_LABELS: OpsQuotaPeriodLabels = {
   sevenDay: "7 天额度",
   sevenDayShort: "7 天",
   sevenDayCompact: "7 天",
+  daily: "日额度",
+  dailyShort: "日额度",
   weekly: "周额度",
   weeklyShort: "周额度",
   weeklyCompact: "周",
@@ -469,6 +471,34 @@ describe("ops-strip-model", () => {
     expect(formatOrbPairLabels(enCodex!, selectOrbWindowPair(enCodex!)!)).toEqual({
       outer: "5h",
       inner: "7d",
+    });
+  });
+
+  it("shows daily before weekly within a group even when weekly is primary", () => {
+    const scope = { id: "shared", label: "Shared" };
+    const [account] = summarizeAccountQuotas({
+      locale: "en-US",
+      labels: LABELS,
+      codexAccounts: [],
+      harnessInspections: [
+        {
+          harnessId: "example",
+          harnessName: "Example",
+          account: {
+            credits: {
+              scope,
+              periodType: "weekly",
+              usedPercent: 80,
+              productUsage: [{ product: "Daily", scope, periodType: "daily", usagePercent: 25 }],
+            },
+          },
+        },
+      ],
+    });
+
+    expect(account && selectOrbWindowPair(account)).toMatchObject({
+      outer: { label: "Daily" },
+      inner: { label: "Weekly" },
     });
   });
 

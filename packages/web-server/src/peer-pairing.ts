@@ -1,8 +1,24 @@
 import type * as c from "@codexhost/shared-contracts";
 import type { PeerHostClient } from "./peer-host-client.ts";
-import { isSshPeerRecord, parsePeerUrl } from "./peer-host-store.ts";
+import {
+  formatRelayV2PeerOrigin,
+  isRelayV2PeerRecord,
+  isSshPeerRecord,
+  normalizeRelayV2ShareOrigin,
+  parsePeerUrl,
+} from "./peer-host-store.ts";
+import {
+  formatRelayV2AccessUrl,
+  OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
+  parseRelayV2PeerLink,
+} from "./remote-relay-v2/links.ts";
 
-type PeerShare = { origin: string; token: string; name: string };
+type PeerShare = {
+  origin: string;
+  token: string;
+  name: string;
+  relayV2?: c.RemotePeerRelayV2Config | undefined;
+};
 type PairingIssue = { error: string; status?: "failed" | "skipped" };
 
 export type ResolvePeerSelfShare = (preferredOrigin?: string) => Promise<PeerShare | PairingIssue>;
@@ -17,13 +33,27 @@ const SELF_ORIGIN_KINDS = [
 
 export function collectPeerShareOrigins(
   urls: readonly c.WebNetworkAccessUrl[],
+  options: { allowLoopback?: boolean } = {},
 ): c.RemotePeerShareOrigin[] {
   const origins = new Map<string, c.RemotePeerShareOrigin>();
   for (const kind of SELF_ORIGIN_KINDS) {
     for (const entry of urls) {
       if (entry.kind !== kind) continue;
+      if (entry.kind === "relay") {
+        try {
+          const v2Share = normalizeRelayV2ShareOrigin(entry.url, options);
+          if (v2Share?.relayV2 !== undefined) {
+            const key = formatRelayV2PeerOrigin(v2Share.relayV2);
+            if (!origins.has(key)) origins.set(key, v2Share);
+            continue;
+          }
+        } catch {
+          // Reject malformed or policy-blocked Relay v2 links without falling back to bare origin.
+          continue;
+        }
+      }
       try {
-        const { origin } = parsePeerUrl(entry.url);
+        const { origin } = parsePeerUrl(entry.url, options);
         if (!origins.has(origin)) origins.set(origin, { origin, kind });
       } catch {
         // Ignore invalid or non-shareable URLs.
@@ -33,26 +63,79 @@ export function collectPeerShareOrigins(
   return [...origins.values()];
 }
 
+function matchesShareOrigin(
+  advertised: c.RemotePeerShareOrigin,
+  requested: string,
+  allowLoopback = true,
+): boolean {
+  if (advertised.origin === requested) return true;
+  if (advertised.relayV2 !== undefined) {
+    if (formatRelayV2PeerOrigin(advertised.relayV2) === requested) return true;
+    try {
+      const normalized = normalizeRelayV2ShareOrigin(requested, { allowLoopback });
+      if (
+        normalized?.relayV2 !== undefined &&
+        formatRelayV2PeerOrigin(normalized.relayV2) ===
+          formatRelayV2PeerOrigin(advertised.relayV2) &&
+        normalized.relayV2.pin === advertised.relayV2.pin
+      ) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
+    return false;
+  }
+  try {
+    return parsePeerUrl(requested, { allowLoopback }).origin === advertised.origin;
+  } catch {
+    return false;
+  }
+}
+
 export function resolvePeerSelfOrigin(
   urls: readonly c.WebNetworkAccessUrl[],
   preferredOrigin: string | undefined,
   loopbackFallback?: string,
-): { origin: string } | { error: string } {
-  const origins = collectPeerShareOrigins(urls).map(({ origin }) => origin);
-  if (origins.length === 0 && loopbackFallback !== undefined) origins.push(loopbackFallback);
+  options: { allowLoopback?: boolean } = {},
+): { origin: string; relayV2?: c.RemotePeerRelayV2Config | undefined } | { error: string } {
+  const collected = collectPeerShareOrigins(urls, options);
+  const entries: c.RemotePeerShareOrigin[] = [...collected];
+  if (entries.length === 0 && loopbackFallback !== undefined) {
+    entries.push({ origin: loopbackFallback, kind: "lan" });
+  }
   if (preferredOrigin !== undefined) {
-    try {
-      const origin = parsePeerUrl(preferredOrigin, { allowLoopback: true }).origin;
-      if (origins.includes(origin)) return { origin };
-    } catch {
-      // Reject invalid or unadvertised origins without echoing them.
+    const matched = entries.find((entry) => matchesShareOrigin(entry, preferredOrigin, true));
+    if (matched !== undefined) {
+      return matched.relayV2 !== undefined
+        ? { origin: matched.origin, relayV2: matched.relayV2 }
+        : { origin: matched.origin };
     }
     return { error: "The requested address is not a shareable address of this Host" };
   }
-  const origin = origins[0];
-  return origin === undefined
-    ? { error: "This Host has no shareable network address" }
-    : { origin };
+  const first = entries[0];
+  if (first === undefined) {
+    return { error: "This Host has no shareable network address" };
+  }
+  return first.relayV2 !== undefined
+    ? { origin: first.origin, relayV2: first.relayV2 }
+    : { origin: first.origin };
+}
+
+function synthesizePeerRelayV2Share(
+  peer: PeerHostClient,
+): { origin: string; relayV2: c.RemotePeerRelayV2Config } | undefined {
+  const relayV2 = peer.record.relayV2;
+  if (!relayV2) return undefined;
+  return {
+    origin: formatRelayV2AccessUrl({
+      webEntryUrl: OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
+      relayUrl: relayV2.relayUrl,
+      hostId: relayV2.hostId,
+      pin: relayV2.pin,
+    }),
+    relayV2,
+  };
 }
 
 function resolveIntroducedPeerShare(
@@ -61,27 +144,60 @@ function resolveIntroducedPeerShare(
 ): PeerShare | PairingIssue {
   const { origin, token, name } = peer.record;
   const candidates = peer.manifest?.shareOrigins ?? [];
-  const ssh = isSshPeerRecord(peer.record);
+  const isSsh = isSshPeerRecord(peer.record);
+  const isRelayV2 = isRelayV2PeerRecord(peer.record);
+  const tunneled = isSsh || isRelayV2;
   if (preferredOrigin !== undefined) {
-    if (
-      (!ssh && preferredOrigin === origin) ||
-      candidates.some((c) => c.origin === preferredOrigin)
-    ) {
+    if (!tunneled && preferredOrigin === origin) {
       return { origin: preferredOrigin, token, name };
+    }
+    const matched = candidates.find((candidate) => matchesShareOrigin(candidate, preferredOrigin));
+    if (matched !== undefined) {
+      return {
+        origin: matched.origin,
+        token,
+        name,
+        ...(matched.relayV2 !== undefined ? { relayV2: matched.relayV2 } : {}),
+      };
+    }
+    if (isRelayV2) {
+      const synthesized = synthesizePeerRelayV2Share(peer);
+      if (
+        synthesized !== undefined &&
+        (preferredOrigin === origin ||
+          matchesShareOrigin(
+            { origin: synthesized.origin, kind: "relay", relayV2: synthesized.relayV2 },
+            preferredOrigin,
+          ))
+      ) {
+        return { origin: synthesized.origin, token, name, relayV2: synthesized.relayV2 };
+      }
     }
     return {
       error: "The requested address is not a shareable address of the introduced Host",
     };
   }
-  if (!ssh) return { origin, token, name };
+  if (!tunneled) return { origin, token, name };
   const advertised = candidates[0];
-  return advertised
-    ? { origin: advertised.origin, token, name }
-    : {
-        status: "skipped",
-        error:
-          "SSH host has no shareable network address (enable Relay, Tailscale, Public URL, or LAN access on that host to allow incoming connections)",
-      };
+  if (advertised !== undefined) {
+    return {
+      origin: advertised.origin,
+      token,
+      name,
+      ...(advertised.relayV2 !== undefined ? { relayV2: advertised.relayV2 } : {}),
+    };
+  }
+  if (isRelayV2) {
+    const synthesized = synthesizePeerRelayV2Share(peer);
+    if (synthesized !== undefined) {
+      return { origin: synthesized.origin, token, name, relayV2: synthesized.relayV2 };
+    }
+  }
+  return {
+    status: "skipped",
+    error:
+      "SSH host has no shareable network address (enable Relay, Tailscale, Public URL, or LAN access on that host to allow incoming connections)",
+  };
 }
 
 const PAIRING_CONCURRENCY = 8;
@@ -429,12 +545,39 @@ export async function syncPeerMesh(
           ? options.localNodeId
           : (introduced.manifest?.nodeId ?? introduced.record.nodeId);
       const color = introduced === "local" ? undefined : introduced.record.color;
+      let shareRelayV2 = share.relayV2;
+      if (
+        shareRelayV2 === undefined &&
+        (share.origin.includes("#v=2&") || share.origin.includes("#2."))
+      ) {
+        try {
+          const parsed = parseRelayV2PeerLink(share.origin);
+          if (parsed !== undefined) {
+            shareRelayV2 = {
+              relayUrl: parsed.relayUrl,
+              hostId: parsed.hostId,
+              ...(parsed.pin !== undefined ? { pin: parsed.pin } : {}),
+            };
+          }
+        } catch {
+          // Let target reject invalid link.
+        }
+      }
+      if (shareRelayV2 !== undefined && target.manifest?.capabilities?.relayV2 !== 1) {
+        results[i] = {
+          ...step,
+          status: "skipped",
+          error: "Remote peer needs an update to accept Relay v2 links",
+        };
+        return;
+      }
       try {
         const { status } = await target.introduce(
           {
             origin: share.origin,
             token: share.token,
             name: share.name,
+            ...(shareRelayV2 !== undefined ? { relayV2: shareRelayV2 } : {}),
             ...(color !== undefined ? { color } : {}),
             ...(nodeId !== undefined ? { expectedNodeId: nodeId } : {}),
           },

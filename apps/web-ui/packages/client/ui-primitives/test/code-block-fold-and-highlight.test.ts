@@ -2,12 +2,14 @@
 
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { CodeBlock, FOLD_LINE_THRESHOLD, FOLD_PREVIEW_LINES } from "../src/markdown/CodeBlock.tsx";
 import {
   HIGHLIGHT_HTML_CACHE_MAX_ENTRIES,
+  HIGHLIGHT_LINES_CACHE_MAX_BYTES,
   HIGHLIGHT_LINES_CACHE_MAX_ENTRIES,
   HighlightHtmlCache,
+  HighlightLinesCache,
   MAX_HIGHLIGHT_CHARS,
   MAX_HIGHLIGHT_LINES,
   StreamingHighlightSession,
@@ -15,6 +17,7 @@ import {
   getHighlightLinesCacheStats,
   highlightLines,
   highlightToHtml,
+  preloadGrammar,
   resetHighlightHtmlCache,
 } from "../src/markdown/highlight.ts";
 import {
@@ -36,6 +39,10 @@ function makeLines(count: number, prefix = "const line"): string {
 }
 
 describe("highlight budget guard and bounded HTML LRU", () => {
+  beforeAll(async () => {
+    expect(await preloadGrammar("ts")).toBe(true);
+  });
+
   beforeEach(() => {
     resetHighlightHtmlCache();
   });
@@ -107,6 +114,25 @@ describe("highlight budget guard and bounded HTML LRU", () => {
     byBytes.set("huge", "x".repeat(40)); // (4 + 40) * 2 = 88 > 64 -> skipped
     expect(byBytes.get("huge")).toBeUndefined();
     expect(byBytes.size).toBe(2);
+
+    // HighlightLinesCache enforces both LRU order and byte budget.
+    expect(HIGHLIGHT_LINES_CACHE_MAX_BYTES).toBe(16 * 1024 * 1024);
+    const sampleLine = [[{ text: "const x = 1;", style: { color: "var(--shiki-token-keyword)" } }]];
+    const probeLines = new HighlightLinesCache(10, 1024 * 1024);
+    probeLines.set("l1", sampleLine);
+    const oneLineBytes = probeLines.bytes;
+    expect(oneLineBytes).toBeGreaterThan(0);
+
+    const boundedLines = new HighlightLinesCache(10, oneLineBytes * 2);
+    boundedLines.set("l1", sampleLine);
+    boundedLines.set("l2", sampleLine);
+    expect(boundedLines.get("l1")).toBe(sampleLine);
+    boundedLines.set("l3", sampleLine);
+    expect(boundedLines.size).toBe(2);
+    expect(boundedLines.bytes).toBeLessThanOrEqual(oneLineBytes * 2);
+    expect(boundedLines.get("l1")).toBe(sampleLine);
+    expect(boundedLines.get("l2")).toBeUndefined();
+    expect(boundedLines.get("l3")).toBe(sampleLine);
   });
 
   it("caches highlightLines and renderTexToReact with bounded 200-entry LRUs and gates MermaidBlock on IntersectionObserver", async () => {
@@ -205,6 +231,10 @@ describe("CodeBlock folding, clipboard contract, and streaming protection", () =
   let host: HTMLDivElement;
   let root: Root;
   let clipboardWrite: ReturnType<typeof vi.fn>;
+
+  beforeAll(async () => {
+    expect(await preloadGrammar("ts")).toBe(true);
+  });
 
   beforeEach(() => {
     resetHighlightHtmlCache();

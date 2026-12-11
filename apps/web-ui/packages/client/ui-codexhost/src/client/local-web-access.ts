@@ -10,6 +10,23 @@ const LOCAL_ACCESS_RETRY_MAX_MS = 30_000;
 const LOCAL_ACCESS_MAX_PROBE_ATTEMPTS = 5;
 
 export type LocalWebAccessProbe = "allowed" | "denied" | "transient";
+type DetailedLocalWebAccessProbe = LocalWebAccessProbe | "denied-remote";
+
+/**
+ * Whether a URL hostname targets the local loopback interface.
+ * Remote (non-loopback) clients can never satisfy `local: true` on `/api/auth/status`,
+ * so checking locally avoids firing `/api/auth/status` on startup and foreground returns.
+ */
+export function isLoopbackHostname(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase();
+  if (normalized === "localhost" || normalized === "[::1]" || normalized === "::1") return true;
+  const parts = normalized.split(".");
+  return (
+    parts.length === 4 &&
+    parts[0] === "127" &&
+    parts.every((part) => /^\d{1,3}$/u.test(part) && Number(part) <= 255)
+  );
+}
 
 /**
  * Classify a non-2xx `api/auth/status` status for the local remote-access shortcut.
@@ -22,15 +39,9 @@ function failedStatusProbe(status: number): "denied" | "transient" {
   return "denied";
 }
 
-/**
- * One `api/auth/status` read for the local remote-access shortcut.
- * `isLocalWebAccess` folds a non-success response into "not allowed", so a blip
- * would skip the shortcut for the rest of this long-lived settings scope.
- * A thrown fetch (except abort) or a retryable status (5xx, 408, 429) stays
- * retryable. Deterministic 4xx is a deny. A 2xx body is allowed only when the
- * session is authenticated and local — the same rule as `isLocalWebAccess`.
- */
-export async function probeLocalWebAccess(signal: AbortSignal): Promise<LocalWebAccessProbe> {
+async function probeLocalWebAccessDetailed(
+  signal: AbortSignal,
+): Promise<DetailedLocalWebAccessProbe> {
   let response: Response;
   try {
     response = await fetch("api/auth/status", {
@@ -45,7 +56,9 @@ export async function probeLocalWebAccess(signal: AbortSignal): Promise<LocalWeb
   if (!response.ok) return failedStatusProbe(response.status);
   try {
     const status = (await response.json()) as { authenticated?: unknown; local?: unknown };
-    return status.authenticated === true && status.local === true ? "allowed" : "denied";
+    if (status.authenticated === true && status.local === true) return "allowed";
+    if (status.authenticated === true && status.local === false) return "denied-remote";
+    return "denied";
   } catch (error) {
     if (signal.aborted) throw error;
     return "transient";
@@ -53,17 +66,35 @@ export async function probeLocalWebAccess(signal: AbortSignal): Promise<LocalWeb
 }
 
 /**
- * Register the shortcut once local access is confirmed. Transient failures back
- * off from 1s to 30s, for at most `LOCAL_ACCESS_MAX_PROBE_ATTEMPTS` probes in a
- * round (the first probe plus scheduled retries). After that cap, timer polling
- * stops until an `online` event or a visible `visibilitychange` starts a fresh
- * round. A definitive deny does not poll. Coming online or returning to the tab
- * re-checks, because collapsing the sidebar does not re-run this effect. After a
- * successful registration the online and visibility listeners are removed.
+ * One `api/auth/status` read for the local remote-access shortcut.
+ * `isLocalWebAccess` folds a non-success response into "not allowed", so a blip
+ * would skip the shortcut for the rest of this long-lived settings scope.
+ * A thrown fetch (except abort) or a retryable status (5xx, 408, 429) stays
+ * retryable. Deterministic 4xx is a deny. A 2xx body is allowed only when the
+ * session is authenticated and local — the same rule as `isLocalWebAccess`.
+ */
+export async function probeLocalWebAccess(signal: AbortSignal): Promise<LocalWebAccessProbe> {
+  const result = await probeLocalWebAccessDetailed(signal);
+  return result === "denied-remote" ? "denied" : result;
+}
+
+/**
+ * Register the shortcut once local access is confirmed. Remote (non-loopback)
+ * origins skip probing and foreground listeners completely. Transient failures
+ * on loopback origins back off from 1s to 30s, for at most
+ * `LOCAL_ACCESS_MAX_PROBE_ATTEMPTS` probes in a round. After that cap, timer
+ * polling stops until an `online` event or a visible `visibilitychange` starts
+ * a fresh round. An authenticated non-local reply or successful registration
+ * removes the online and visibility listeners permanently.
  * @param register - inject the shortcut. Called at most once.
  * @returns dispose timers, listeners, the abort controller, and the injection.
  */
 export function watchLocalRemoteAccessShortcut(register: () => () => void): () => void {
+  const hostname = typeof window !== "undefined" ? window.location?.hostname : undefined;
+  if (typeof hostname === "string" && hostname.length > 0 && !isLoopbackHostname(hostname)) {
+    return () => {};
+  }
+
   const controller = new AbortController();
   let disposeRegistration: (() => void) | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -100,7 +131,7 @@ export function watchLocalRemoteAccessShortcut(register: () => () => void): () =
     if (stopped || controller.signal.aborted || disposeRegistration !== undefined) return;
     const current = ++generation;
     const attemptsUsed = ++probeAttempts;
-    void probeLocalWebAccess(controller.signal)
+    void probeLocalWebAccessDetailed(controller.signal)
       .then((result) => {
         if (
           stopped ||
@@ -113,6 +144,11 @@ export function watchLocalRemoteAccessShortcut(register: () => () => void): () =
         if (result === "allowed") {
           clearRetry();
           disposeRegistration = register();
+          detachRecheckListeners();
+          return;
+        }
+        if (result === "denied-remote") {
+          clearRetry();
           detachRecheckListeners();
           return;
         }

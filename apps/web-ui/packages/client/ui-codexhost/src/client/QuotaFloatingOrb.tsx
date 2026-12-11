@@ -12,10 +12,8 @@ import { createPortal } from "react-dom";
 import type { ConnectionHandle } from "@deepseek-ai/dsh-client-connection/client";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import { useDismissOnOutsidePointer } from "@deepseek-ai/dsh-client-ui-primitives";
-import {
-  formatAccountCreditsCompactCountdown,
-  type HarnessAccountInspectResult,
-} from "@codexhost/shared-contracts";
+import { formatAccountCreditsCompactCountdown } from "@codexhost/shared-contracts/constants";
+import type { HarnessAccountInspectResult } from "@codexhost/shared-contracts";
 import { opsStripApi } from "./api.ts";
 import { publishOrbLiveQuota, subscribeLiveQuota } from "./live-quota-store.ts";
 import {
@@ -46,6 +44,7 @@ import {
 } from "./ops-strip-model.ts";
 import { RoleHarnessIcon } from "./roles/RoleHarnessIcon.tsx";
 import { settingsOpenStore } from "./settings-open-store.ts";
+import { QuotaOrbButton } from "./QuotaOrbButton.tsx";
 import css from "./QuotaFloatingOrb.module.css";
 
 export interface QuotaFloatingOrbFace {
@@ -63,7 +62,6 @@ const QUOTA_INSPECT_CONCURRENCY = 2;
 const RPC_TIMEOUT_MS = 12_000;
 const HOVER_RETREAT_DELAY_MS = 80;
 const DRAG_THRESHOLD_PX = 6;
-const RING_RADIUS = 12.2;
 
 async function runWithTimeout<T>(
   signal: AbortSignal,
@@ -257,12 +255,16 @@ export function QuotaFloatingOrb({
     () => ({
       fiveHour: t("usage.plan.fiveHour"),
       fiveHourShort: t("usage.plan.fiveHour.short"),
+      fiveHourCompact: t("opsStrip.period.fiveHour"),
       sevenDay: t("usage.plan.sevenDay"),
       sevenDayShort: t("usage.plan.sevenDay.short"),
+      sevenDayCompact: t("opsStrip.period.sevenDay"),
       weekly: t("usage.plan.weekly"),
       weeklyShort: t("usage.plan.weekly.short"),
+      weeklyCompact: t("opsStrip.period.weekly"),
       monthly: t("usage.plan.monthly"),
       monthlyShort: t("usage.plan.monthly.short"),
+      monthlyCompact: t("opsStrip.period.monthly"),
       fallback: t("usage.group.quota"),
     }),
     [t],
@@ -542,7 +544,6 @@ export function QuotaFloatingOrb({
     (dockMode === "tucked" || dockMode === "compact") &&
     (anchor.edge === "top" || anchor.edge === "bottom");
   const displayedOrbs = isMobile && popoverOpen ? [primary] : visible;
-  const showValue = dockMode === "expanded";
   const showOverflow =
     overflowCount > 0 &&
     (dockMode === "expanded" || dockMode === "compact" || dockMode === "floating");
@@ -669,6 +670,9 @@ export function QuotaFloatingOrb({
   };
 
   const halfOrb = ORB_SIZE_PX / 2;
+  // Keep expanded labels inside the viewport even when the orb is floating near the middle.
+  const expansionSpace = anchor.alignX === "end" ? anchor.cx : viewport.width - anchor.cx;
+  const availableReadout = Math.max(0, expansionSpace - halfOrb - 24);
   const anchorStyle: CSSProperties =
     dragging && dragCenter
       ? {
@@ -744,6 +748,11 @@ export function QuotaFloatingOrb({
         <div
           ref={dockRef}
           className={css.dock}
+          style={
+            {
+              "--orb-available-readout": `${availableReadout}px`,
+            } as CSSProperties
+          }
           data-quota-orb="dock"
           data-state={isRevealed ? "revealed" : "tucked"}
           data-mode={dockMode}
@@ -766,60 +775,16 @@ export function QuotaFloatingOrb({
         >
           <div className={css.dockSurface}>
             <div className={css.orbList}>
-              {displayedOrbs.map((account, index) => {
-                const tightest = account.tightest;
-                const tone = tightest?.tone ?? "normal";
-                const remaining = tightest?.remainingPercent ?? 100;
-                const arcLength = remaining <= 0 ? 0 : Math.max(2.5, remaining);
-                const valueText = tightest
-                  ? formatCompactPercent(remaining)
-                  : account.balance
-                    ? formatCompactBalance(account.balance, locale)
-                    : "";
-                return (
-                  <button
-                    key={account.id}
-                    type="button"
-                    className={css.orbRow}
-                    data-quota-orb-button={account.harnessId}
-                    data-tone={tone}
-                    tabIndex={settingsOpen ? -1 : undefined}
-                    aria-haspopup="dialog"
-                    aria-expanded={popoverOpen}
-                    aria-label={`${account.harnessName} ${t("usage.quota.remaining")} ${valueText}`}
-                    style={
-                      {
-                        "--orb-item-tone": toneCssVar(tone),
-                        "--orb-item-index": index,
-                      } as CSSProperties
-                    }
-                    onClick={handleOrbClick}
-                  >
-                    <span className={css.orbGauge} aria-hidden="true">
-                      <svg className={css.orbRing} viewBox="0 0 28 28">
-                        <circle className={css.orbRingTrack} cx="14" cy="14" r={RING_RADIUS} />
-                        {tightest && arcLength > 0 ? (
-                          <circle
-                            className={css.orbRingArc}
-                            cx="14"
-                            cy="14"
-                            r={RING_RADIUS}
-                            pathLength="100"
-                            strokeDasharray={`${arcLength} 100`}
-                            transform="rotate(-90 14 14)"
-                          />
-                        ) : null}
-                      </svg>
-                      <span className={css.orbIcon}>
-                        <RoleHarnessIcon harnessId={account.harnessId} size={15} />
-                      </span>
-                    </span>
-                    <span className={css.orbValueSlot} aria-hidden={!showValue}>
-                      <span className={css.orbValue}>{valueText}</span>
-                    </span>
-                  </button>
-                );
-              })}
+              {displayedOrbs.map((account) => (
+                <QuotaOrbButton
+                  key={account.id}
+                  account={account}
+                  t={t}
+                  settingsOpen={settingsOpen}
+                  popoverOpen={popoverOpen}
+                  onClick={handleOrbClick}
+                />
+              ))}
             </div>
 
             {showOverflow ? (

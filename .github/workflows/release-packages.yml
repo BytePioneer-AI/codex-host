@@ -123,6 +123,7 @@ jobs:
       # Skip rust-toolchain.toml component installs (rustfmt/clippy); they conflict with the
       # runner-provided toolchain on Linux ARM64 and the release build does not need them.
       RUSTUP_TOOLCHAIN: 1.97.1
+      NODE_OPTIONS: --max-old-space-size=4096
       SIGNPATH_ORGANIZATION_ID: dbf57498-fa81-4e2e-b059-cc7e8cf83a55
       SIGNPATH_PROJECT_SLUG: codex-host
       SIGNPATH_ARTIFACT_CONFIG_SLUG: windows-pe-zip
@@ -460,15 +461,148 @@ jobs:
           path: apps/android-shell/codexhost-${{ needs.prepare.outputs.version }}-android.apk
           if-no-files-found: error
 
+  relay-v2-binaries:
+    name: Build Relay v2 Linux binaries
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' &&
+      needs.prepare.outputs.npm_tag != 'test'
+    needs: [prepare]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout immutable release commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.prepare.outputs.commit_sha }}
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: services/relay-v2/go.mod
+          cache-dependency-path: services/relay-v2/go.sum
+
+      - name: Build static Relay v2 Linux binaries
+        working-directory: services/relay-v2
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
+            -ldflags="-s -w -X github.com/BytePioneer-AI/codex-host/services/relay-v2/internal/relay.Version=${VERSION}" \
+            -o dist/codexhost-relay-v2-linux-amd64 ./cmd/codexhost-relay-v2
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath \
+            -ldflags="-s -w -X github.com/BytePioneer-AI/codex-host/services/relay-v2/internal/relay.Version=${VERSION}" \
+            -o dist/codexhost-relay-v2-linux-arm64 ./cmd/codexhost-relay-v2
+
+      - name: Upload Relay v2 binaries
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: codexhost-relay-v2-binaries
+          path: |
+            services/relay-v2/dist/codexhost-relay-v2-linux-amd64
+            services/relay-v2/dist/codexhost-relay-v2-linux-arm64
+          if-no-files-found: error
+          retention-days: 7
+
+  sync-relay-v2-cdn:
+    name: Sync Relay v2 Web UI CDN
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' && needs.package.result == 'success' &&
+      needs.prepare.outputs.npm_tag != 'test'
+    needs: [prepare, package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check Relay v2 CDN secrets
+        id: check
+        env:
+          CDN_HOST: ${{ secrets.RELAY_V2_CDN_SSH_HOST }}
+          CDN_HOST_KEY: ${{ secrets.RELAY_V2_CDN_SSH_HOST_KEY }}
+          CDN_SSH_KEY: ${{ secrets.RELAY_V2_CDN_SSH_KEY }}
+        run: |
+          if [[ -n "$CDN_HOST" && -n "$CDN_HOST_KEY" && -n "$CDN_SSH_KEY" ]]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "Relay v2 CDN secrets are not configured; skipping official CDN sync."
+          fi
+
+      - name: Download Linux release archive
+        if: steps.check.outputs.configured == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: codexhost-linux-x64
+          path: release-linux-x64
+
+      - name: Upload versioned Web UI assets to official Relay v2 CDN
+        if: steps.check.outputs.configured == 'true'
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          CDN_HOST: ${{ secrets.RELAY_V2_CDN_SSH_HOST }}
+          CDN_HOST_KEY: ${{ secrets.RELAY_V2_CDN_SSH_HOST_KEY }}
+          CDN_SSH_KEY: ${{ secrets.RELAY_V2_CDN_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          ARCHIVE="$(find release-linux-x64 -type f -name "codexhost-${VERSION}-linux-x64.tar.gz" | head -n 1)"
+          if [[ -z "$ARCHIVE" || ! -s "$ARCHIVE" ]]; then
+            echo "expected codexhost-${VERSION}-linux-x64.tar.gz in release-linux-x64" >&2
+            exit 1
+          fi
+
+          EXTRACT_DIR="${RUNNER_TEMP}/relay-v2-cdn-extract"
+          KEY_FILE="${RUNNER_TEMP}/relay-v2-cdn-key"
+          KNOWN_HOSTS_FILE="${RUNNER_TEMP}/relay-v2-cdn-known-hosts"
+          trap 'rm -rf "$EXTRACT_DIR" "$KEY_FILE" "$KNOWN_HOSTS_FILE"' EXIT
+
+          mkdir -p "$EXTRACT_DIR"
+          tar -xzf "$ARCHIVE" -C "$EXTRACT_DIR"
+
+          INTEGRITY_FILE="$(find "$EXTRACT_DIR" -type f -path "*/app/web/asset-integrity.json" | head -n 1)"
+          if [[ -z "$INTEGRITY_FILE" ]]; then
+            echo "expected */app/web/asset-integrity.json inside ${ARCHIVE}" >&2
+            exit 1
+          fi
+          WEB_DIR="$(dirname "$INTEGRITY_FILE")"
+          if [[ ! -s "${WEB_DIR}/index.html" ]]; then
+            echo "expected index.html alongside asset-integrity.json in ${WEB_DIR}" >&2
+            exit 1
+          fi
+
+          install -m 0600 /dev/null "$KEY_FILE"
+          printf '%s\n' "$CDN_SSH_KEY" > "$KEY_FILE"
+          install -m 0600 /dev/null "$KNOWN_HOSTS_FILE"
+          printf '%s\n' "$CDN_HOST_KEY" > "$KNOWN_HOSTS_FILE"
+
+          tar -czf - -C "$WEB_DIR" . | ssh \
+            -i "$KEY_FILE" \
+            -o BatchMode=yes \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$KNOWN_HOSTS_FILE" \
+            -o ConnectTimeout=15 \
+            "cdn-sync@${CDN_HOST}" \
+            "$VERSION"
+
+          HTTP_CODE="$(curl -sS --max-time 15 -o /dev/null -w "%{http_code}" "https://app.chost.dev/cdn/${VERSION}/asset-integrity.json")"
+          if [[ "$HTTP_CODE" != "200" ]]; then
+            echo "expected HTTP 200 for https://app.chost.dev/cdn/${VERSION}/asset-integrity.json, got ${HTTP_CODE}" >&2
+            exit 1
+          fi
+          echo "Verified https://app.chost.dev/cdn/${VERSION}/asset-integrity.json (HTTP 200)"
+
   publish-release:
     name: Publish GitHub Release
     if: >-
       !cancelled() && needs.prepare.result == 'success' && needs.package.result == 'success' &&
-      needs.android-apk.result == 'success' &&
+      needs.android-apk.result == 'success' && needs.relay-v2-binaries.result == 'success' &&
       needs.prepare.outputs.npm_tag != 'test' &&
       (needs.publish-npm.result == 'success' ||
       (github.event_name == 'workflow_dispatch' && inputs.skip_npm && needs.publish-npm.result == 'skipped'))
-    needs: [prepare, package, android-apk, publish-npm]
+    needs: [prepare, package, android-apk, relay-v2-binaries, publish-npm]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -540,6 +674,8 @@ jobs:
             "codexhost-${VERSION}-linux-x64.tar.gz"
             "codexhost-${VERSION}-linux-arm64.tar.gz"
             "codexhost-${VERSION}-android.apk"
+            "codexhost-relay-v2-linux-amd64"
+            "codexhost-relay-v2-linux-arm64"
           )
           files=()
           for name in "${expected[@]}"; do

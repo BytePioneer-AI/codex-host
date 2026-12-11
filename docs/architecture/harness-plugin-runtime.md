@@ -58,6 +58,14 @@ plugins/
 
 服务端装配的 owner 也可以通过公共 Loader 的 `enabledIds` 提供显式启用集合，替代读取这些根目录的 `enabled.json`；该集合不是浏览器参数，不写回 external 配置。此路径仍复用公共发现、校验、超时、工厂调用和 Registry 关闭机制。
 
+用户可在 Agents / Connections 中停用已获执行许可且 ID 唯一的外部 Session 插件。偏好以 `{ "version": 1, "disabledIds": [...] }` 原子写入 `${CODEXHOST_DATA_DIR}/harness-enablement.json`。用户设置只能否决插件根目录 `enabled.json` 中的执行许可。文件缺失时沿用根目录许可，文件无效时停止加载外部 Session 插件并显示设置错误。只读统计插件仍按根目录许可加载。
+
+启动时，Host 从 Manifest 读取设置页需要的插件信息，并在导入、创建 Adapter、预热或探测前跳过已停用的插件。运行中停用会保存设置、立即从活动目录移除 Adapter 并清除可用性与安装检查缓存。已加载的模块保留到 Host 重启，已启动的工作可继续。重新启用时再次验证执行许可，复用已加载的 Adapter，或按需加载启动时跳过的插件。Host 在活动目录变化后通知客户端刷新。共享 Host 的 Session 所有者处理写入，Web 的无认证与安全模式仅提供读取。
+
+执行目录变更后，Host 清理旧的检查缓存并广播带 `directoryChanged: true` 的 `codexhost/harness/inspection/changed` 通知及 Client Channel 事件。客户端据此重新读取 `codexhost/harness/plugins/list`。设置接口与现有执行目录的请求和结果独立。
+
+Desktop、Web 和在线 Console 的 Connections 页面合并这两个目录。已禁用的 Harness 置灰排在列表底部，显示 Manifest 中的名称和图标，并退出分组拖拽。禁用时停止可用性与版本检查，隐藏安装、更新和启动操作。可写 Host 在右侧 Inspector 正文内提供单个启用/禁用开关。已加载的 Harness 停用后显示重启释放提示，只读 Host 与无效设置显示相应提示。插件根目录的 `enabled.json` 执行许可独立保存。
+
 启用许可与运行时所有权是两个条件。公共 Manifest、配置和通用描述可以使用 `codex` ID；Desktop / CH Host 加载器和 Registry 只使用 `external` 范围，在模块导入、工厂和预取之前排除 `codex`。`onlyIds`、`enabled.json` 或显式启用集合都不能扩大这个范围，也没有第二个执行范围。范围由服务端装配决定，不由浏览器请求或插件自行声明。
 
 Desktop / CH 的公开插件目录、外部 Harness 路由、Broker 和会话导入仍拒绝 `codex`。GUI 原生 Codex 不注册成 external Thread，也不通过这个执行插件创建、恢复或操作会话；是否共用进程不改变这些边界。
@@ -253,7 +261,7 @@ Mapping Store 使用 `store.lock` 限制同一目录只有一个写入实例。W
 
 首次提交消息或执行原生命令时，Host 先提交已知身份再执行；真实原生自主 Turn 也会接管预热。如果首个 Turn 事件先于 Native Session 身份到达，Host 会先发 `thread/started`，再转发 Turn 事件。后续原生状态事件仍提交身份，但不重复公告，也不改变 Host Thread ID。首轮已提交但原生身份尚未就绪的当前运行时 Thread 会进入目录与会话列表，包括初始化失败后保留的首轮。挂靠 Side Chat 不发 `thread/started`；删除成功才清除公告记录，归档和闲置卸载均保留。普通非预热 Thread 的创建行为不变。
 
-Host 在现有每 Thread 请求队列内裁决接管与释放：Turn、原生命令、配置选择、恢复等操作接管后，迟到清理返回 `discarded: false`，不关闭 Session；普通空 Thread 也不能被此接口删除。未接管且没有活动工作或历史的预热先关闭 Session、等待输出结束，再移除 Host 映射；重复清理无副作用，关闭报告失败时保留映射并阻止继续使用这个未确认关闭的预热。该标记只是当前 Host 的内存所有权，不把预分配身份持久化为原生历史。
+Host 在现有每 Thread 请求队列内裁决接管与释放：Turn、原生命令、恢复、Fork/回退等操作接管预热后，迟到清理返回 `discarded: false`，不关闭 Session；普通空 Thread 也不能被此接口删除。草稿上的配置选择（`model/select`、`thinking/select`、`permission-mode/select`）在关闭中或故障时受保护，但不撤回预热租约，切换配置后的未提交预热仍可按显式清理或 2 分钟未提交草稿空闲策略回收。未接管且没有活动工作或历史的预热先关闭 Session、等待输出结束，再移除 Host 映射；重复清理无副作用，关闭报告失败时保留映射并阻止继续使用这个未确认关闭的预热。按 2 分钟空闲策略回收的未提交预热会在内存中保留轻量蓝图（Host Thread ID 与已选 Model / Thinking / Permission Mode，不占子进程也不留存盘记录）；客户端继续使用该 ID 检查、配置或提交首条 Turn 时，Host 保持只读检查不拉起进程，并在需要执行时按原 ID 与已选配置平滑重建，保证首条 Turn 不失败。该标记只是当前 Host 的内存所有权，不把预分配身份持久化为原生历史。
 
 清理是尽力发送的维护请求，传输已断开时不重放用户操作，也不因界面断开而取消已经接管的远程工作。清理成功不是其他独立会话得以创建的前提：Claude Code 的 Broker 按预留的原生写入身份隔离会话，见 [Aqua Broker](../platforms/macos/native-aqua-broker.md)。旧 Host/Broker 需要一并更新才能获得完整修复。
 
@@ -330,7 +338,7 @@ Desktop 使用同一浏览器安全的解析函数展示菜单、当前选择和
 
 支持配置选择的 Adapter 不因已有活动 Turn 而拒绝 `model.select` / `thinking.select`；通过原生配置接口执行，或更新供下一次原生调用使用的配置。生效时机由 Harness 决定，Host 不承诺当前 Turn 中途换模型，也不统一排队到 Turn 结束。原生拒绝仍作为失败返回，配置成功后发布已确认的 `session.state.changed`。
 
-第二个 Turn、历史变更、关闭/故障和 Permission Mode 的既有约束不变。Antigravity 按会话串行处理配置选择；冷态首个 Model 选择以新 Model 打开会话，不重放已被替换的旧 Model 或 Thinking。如果打开已经在进行，选择等待打开结果，期间不发布中间配置。Model 和 Thinking 以 ACP `session/set_config_option` 的响应为准。已经完成的请求仍按原生 `transcript.jsonl` 每条 `PLANNER_RESPONSE` 记录的实际 `model` 计费。
+第二个 Turn、历史变更、关闭/故障和 Permission Mode 的既有约束不变。Antigravity 按会话串行处理配置选择；冷态会话在已有可用模型目录缓存时先按缓存目录校验 Model / Thinking 选择而不提前拉起原生进程，无缓存目录（或目标 Model 不在缓存目录中）时仍按实时原生 ACP 会话校验，不把未校验选项盲目记为已生效状态。冷态首个 Model 选择在打开会话时以新 Model 打开，不重放已被替换的旧 Model 或 Thinking；显式选择的 Thinking 同样在首轮 `initialize()` 发首个 prompt 前严格应用与校验，不支持时明确报错而不静默跳过。如果打开已经在进行，选择等待打开结果，期间不发布中间配置。Model 和 Thinking 以 ACP `session/set_config_option` 的响应为准。已经完成的请求仍按原生 `transcript.jsonl` 每条 `PLANNER_RESPONSE` 记录的实际 `model` 计费。
 
 Host 按 Thread 串行处理配置 RPC（包括观察确认状态和写入映射）。切换 Model 后，映射保存当前确认的 Thinking；原生未报告 Thinking 时清除旧值。Model 或 Thinking 已生效但映射写入失败时，RPC 返回错误，不承诺重启后能恢复这次选择。
 
@@ -345,6 +353,9 @@ Host 按 Thread 串行处理配置 RPC（包括观察确认状态和写入映射
 ## 无状态冷读历史
 
 `HarnessAdapter.readSnapshot?(input)` 是可选的无状态只读入口，允许支持本地历史解析的 Adapter（当前包括 Pi、OMP、Antigravity、Claude Code）直接从原生历史文件/数据库投影 `HostThreadSnapshot`，无需 `open({ kind: "resume" })` 或拉起 Harness 子进程；Broker 通过 `adapter.readSnapshot` 转发该方法，未实现时返回 `unsupported`。Host 在 `thread/read`、`thread/turns/list`、`thread/items/list`、`ClientChannelHost.clientSnapshot` 以及委派 `/v1/thread/read`、`exportThread` 中对未加载（或已故障空闲）的外部 Thread 优先走冷读（未运行的 Subagent Thread 同样优先走 `adapter.subagents.readSnapshot` 无状态冷读，不常驻 `ReadonlySnapshotSession`），且只读路径不重置已加载会话的 `idleRelease` 空闲计时器、不因补齐历史 Turn 映射或迁移 `transportModelId` 而改写 `updatedAt`。当 Adapter 返回 `unsupported` 时：委派 `/v1/thread/read` 与 `exportThread` 走受并发上限约束的临时恢复-读取-释放回退（经 `ExternalThreadLifecycle.release()` 确认关闭，不注册进常驻 `#threads`）；Desktop/Web 交互式读取（`thread/read`、`thread/turns/list`、`clientSnapshot`）则回退到热恢复以便复用会话。父会话空闲释放时同步回收其已加载的子 Agent 会话。冷读返回 `persistentPlan: true` 的快照在 `thread/read` 时同样重放 `turn/plan/updated`，挂靠 Side Chat 仍按 `ownTurns` 裁剪父会话历史。
+
+Web 右栏读取未加载的原生 Subagent 时，只有声明 `subagents.supportsAvailableOnly: true` 的 Adapter 才会收到 `readSnapshot({ ..., availableOnly: true })`。无论子任务是否仍在运行，Adapter 都只能读取已有的父进程或持久化记录；若需新建、恢复进程或写入状态，必须返回 `unsupported`，右栏仅显示摘要。旧版插件和未声明此能力的 Broker 不会被调用。子任务尚未映射的尾部 Turn 按子 Thread 和 Native Turn 身份在内存中生成稳定 ID；后续常规读取沿用相同 ID，已有 Host ID 不变。此规则不适用于 Side Chat 的继承边界。
+
 
 ## 共享 ACP 积木
 

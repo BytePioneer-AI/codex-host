@@ -5,17 +5,19 @@ import path from "node:path";
 import type { HostThreadSnapshot, HostTurnSnapshot } from "@codexhost/harness-adapter";
 import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import { MappingStore } from "@codexhost/mapping-store";
-import { decodeThreadListRequest } from "@codexhost/protocol-core";
+import { decodeThreadListRequest, type JsonObject } from "@codexhost/protocol-core";
 import {
   harnessIdSchema,
   hostItemIdSchema,
   hostThreadIdSchema,
+  hostTurnIdSchema,
   nativeSessionRefSchema,
   nativeTurnRefSchema,
   type NativeSessionRef,
 } from "@codexhost/shared-contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { listExternalTurns } from "../src/external-thread-history.js";
 import { listExternalThreadMetadata } from "../src/external-thread-list.js";
 import { ExternalThreadRepository } from "../src/external-thread-repository.js";
 import { ExternalThreadRuntime } from "../src/external-thread-runtime.js";
@@ -92,6 +94,168 @@ afterEach(async () => {
 });
 
 describe("External native child identity", () => {
+  it.each(["unopened", "legacy prefix", "running", "unproven adapter"] as const)(
+    "pages a %s subagent without opening it or persisting identities",
+    async (state) => {
+      const { repository, store, parent } = await fixture();
+      const snapshot = { turns: [turn(sourceRef, "first"), turn(sourceRef, "second")] };
+      const readSnapshot = vi.fn(async () => ({ ok: true as const, value: snapshot }));
+      const adapter = Object.assign(new FakeHarnessAdapter(harnessId), {
+        subagents: {
+          ...(state === "unproven adapter" ? {} : { supportsAvailableOnly: true as const }),
+          readSnapshot,
+        },
+      });
+      const runtime = new ExternalThreadRuntime({
+        adapters: new Map([["antigravity", adapter]]),
+        repository,
+        subagentRunning: () => state === "running" || state === "unproven adapter",
+        consumeOutputs: async () => undefined,
+        diagnose: () => undefined,
+      });
+      try {
+        await repository.alignSnapshot(parent, {
+          turns: [turn(sourceRef, "spawn", ["child", "sibling"])],
+        });
+        const children = (await repository.list()).filter(({ subagent }) => subagent);
+        const child = children.find(({ subagent }) => subagent?.nativeSubagentId === "child")!;
+        const sibling = children.find(({ subagent }) => subagent?.nativeSubagentId === "sibling")!;
+        if (state === "legacy prefix") {
+          await store.reconcileTurnMappings(child.hostThreadId, [
+            {
+              hostTurnId: hostTurnIdSchema.parse("existing-host-turn"),
+              nativeTurnRef: snapshot.turns[0]!.nativeTurnRef,
+            },
+          ]);
+        }
+        const before = await repository.find(child.hostThreadId);
+        const scoped = () => runtime.readCold(child.hostThreadId, { readOnlyProjection: true });
+        const head = await scoped();
+        if (state === "unproven adapter") {
+          expect(head.kind).toBe("unsupported");
+          expect(readSnapshot).not.toHaveBeenCalled();
+          return;
+        }
+        if (head.kind !== "cold") throw new Error(`No child history: ${head.kind}`);
+        const firstPage = listExternalTurns(head.turns, { sortDirection: "desc", limit: 1 });
+        const next = await scoped();
+        if (next.kind !== "cold") throw new Error(`No child history: ${next.kind}`);
+        const older = listExternalTurns(next.turns, {
+          sortDirection: "desc",
+          limit: 1,
+          cursor: firstPage.nextCursor,
+        });
+        const ids = head.turns.map(({ id }) => id);
+        expect(firstPage.data.map(({ id }) => id)).toEqual([ids[1]]);
+        expect(older.data.map(({ id }) => id)).toEqual([ids[0]]);
+        expect(new Set(ids).size).toBe(2);
+        if (state === "legacy prefix") expect(ids[0]).toBe("existing-host-turn");
+        expect(await repository.find(child.hostThreadId)).toEqual(before);
+        expect(adapter.sessions).toHaveLength(0);
+        expect(runtime.get(child.hostThreadId)).toBeUndefined();
+        expect(readSnapshot).toHaveBeenCalledWith({
+          parent: sourceRef,
+          nativeSubagentId: "child",
+          cwd: parent.cwd,
+          availableOnly: true,
+        });
+        const other = await runtime.readCold(sibling.hostThreadId, { readOnlyProjection: true });
+        expect(other.kind === "cold" && other.turns.every(({ id }) => !ids.includes(id))).toBe(
+          true,
+        );
+        const ordinary = await repository.alignSnapshot(before!, snapshot);
+        expect(ordinary.record.turnMappings.map(({ hostTurnId }) => hostTurnId)).toEqual(ids);
+      } finally {
+        await adapter.close();
+        await repository.close();
+      }
+    },
+  );
+
+  it("requires valid native refs and current nested ownership before rendering a cold child snapshot", async () => {
+    const { repository, parent } = await fixture();
+    try {
+      await repository.alignSnapshot(parent, { turns: [turn(sourceRef, "spawn", ["child"])] });
+      const child = (await repository.list()).find(({ subagent }) => subagent)!;
+      const first = turn(sourceRef, "first");
+      for (const invalid of [
+        { ...first, nativeTurnRef: { ...first.nativeTurnRef, nativeTurnKey: "" } },
+        { ...first, checkpoint: { ...sourceRef, checkpointId: "" } },
+      ]) {
+        expect(await repository.projectStoredSnapshot(child, { turns: [invalid] })).toBeNull();
+      }
+      const snapshot = {
+        turns: [turn(sourceRef, "nested", ["grandchild", "unopened-grandchild"])],
+      };
+      const item = snapshot.turns[0]!.items[0]!.item;
+      if (item.type !== "subagentDelegation") throw new Error("Missing delegation item");
+      const grandchild = item.subagents[0]!;
+      item.subagents.push({
+        subagentId: "call-only",
+        description: "Never started",
+        background: false,
+        status: "failed",
+      });
+      const id = (await repository.materializeSubagent(child, grandchild))!.hostThreadId;
+      const original = await repository.find(child.hostThreadId);
+      const read = () => repository.projectStoredSnapshot(child, snapshot);
+      const card = async () =>
+        ((await read())?.turns[0]?.items as JsonObject[] | undefined)?.find(
+          (item) => item.type === "collabAgentToolCall",
+        );
+      const verified = await card();
+      expect(verified?.receiverThreadIds).toEqual([id]);
+      expect(verified?.agentsStates).toEqual({ [id]: { status: "completed", message: null } });
+      grandchild.nativeSubagentId = "not-materialized";
+      expect(await read()).toBeNull();
+      delete grandchild.nativeSubagentId;
+      const unlinked = await card();
+      expect(unlinked?.receiverThreadIds).toEqual([]);
+      expect(unlinked?.agentsStates).toEqual({});
+      expect(await repository.find(child.hostThreadId)).toEqual(original);
+      expect((await repository.list()).filter(({ subagent }) => subagent)).toHaveLength(2);
+    } finally {
+      await repository.close();
+    }
+  });
+
+  it.each(["foreign owner", "different session", "not ready", "ambiguous"] as const)(
+    "does not treat a %s nested record as a missing navigation target",
+    async (state) => {
+      const { input, repository, parent } = await fixture();
+      try {
+        await repository.alignSnapshot(parent, { turns: [turn(sourceRef, "spawn", ["child"])] });
+        const child = (await repository.list()).find(({ subagent }) => subagent)!;
+        // Legacy records have no canonical create-request index for this parent/native key.
+        const nativeSubagentId = "nested-agent";
+        for (let i = 0; i < (state === "ambiguous" ? 2 : 1); i++) {
+          const hostThreadId = hostThreadIdSchema.parse(`legacy-nested-${i}`);
+          await repository.createProvisional({
+            ...input,
+            hostThreadId,
+            createRequestId: `legacy-${i}`,
+            subagent: {
+              parentHostThreadId: state === "foreign owner" ? parentId : child.hostThreadId,
+              nativeSubagentId,
+            },
+          });
+          if (state !== "not ready")
+            await repository.commitNative(
+              hostThreadId,
+              state === "different session" ? replacementRef : sourceRef,
+            );
+        }
+        expect(
+          await repository.projectStoredSnapshot(child, {
+            turns: [turn(sourceRef, "nested", [nativeSubagentId])],
+          }),
+        ).toBeNull();
+      } finally {
+        await repository.close();
+      }
+    },
+  );
+
   it.each([sourceRef, replacementRef])(
     "retains child and Turn IDs across rollback to $nativeSessionId",
     async (ref) => {

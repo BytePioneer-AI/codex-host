@@ -7,6 +7,7 @@ import { it } from "node:test";
 
 import WebSocket from "ws";
 
+import { createDshWebBackend } from "@codexhost/dsh-web-backend";
 import { FakeChHost, startFakeChDebugger } from "./support/ch-host.ts";
 import { startServer } from "./support/server.ts";
 
@@ -199,4 +200,50 @@ it("serves the right Sidebar file tree from a local Thread's Host directory", as
     streamId: "right-sidebar-stream",
     value: { kind: "ready" },
   });
+});
+
+it("protects an in-flight terminal create() during pre-spawn resolution from agentLifetimes LRU eviction", async (t) => {
+  const workspace = mkdtempSync(join(tmpdir(), "codexhost-term-lru-"));
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
+  const backend = await createDshWebBackend({
+    workspaceRoot: workspace,
+    threadWorkspace: () => workspace,
+  });
+  t.after(() => backend.close());
+
+  const callBackend = async (method: string, args: Record<string, unknown>): Promise<Envelope> => {
+    const response = await backend.fetch(
+      new Request(`http://127.0.0.1/api/${method}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "http://127.0.0.1",
+        },
+        body: JSON.stringify({
+          type: "client-request",
+          rpcId: "term-lru",
+          method,
+          payload: { args },
+        }),
+      }),
+    );
+    return (await response.json()) as Envelope;
+  };
+
+  const sessionA = "session-pending-create";
+  // Trigger a terminal create() for sessionA, then immediately churn >64 other sessions through agentFor().
+  const createPromise = callBackend("terminal/create", {
+    agentId: sessionA,
+    request: { id: "term-1", cols: 80, rows: 24 },
+  });
+  const churn = Promise.all(
+    Array.from({ length: 70 }, (_, idx) =>
+      callBackend("terminal/environment", { agentId: `session-churn-${idx}` }),
+    ),
+  );
+  const [created] = await Promise.all([createPromise, churn]);
+  assert.equal(created.result.ok, true, JSON.stringify(created));
+  assert.equal(created.result.value?.id, "term-1");
+  const closed = await callBackend("terminal/close", { agentId: sessionA, id: "term-1" });
+  assert.equal(closed.result.ok, true, JSON.stringify(closed));
 });

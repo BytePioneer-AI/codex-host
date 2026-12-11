@@ -1,4 +1,6 @@
 /** Browser-local shell preference; Host discovery decides whether the saved path is usable. */
+import { scopeTerminalStoragePrefix } from "./relay-v2-scope.ts";
+
 const KEY = "dsh.terminal.shell";
 
 /**
@@ -7,7 +9,9 @@ const KEY = "dsh.terminal.shell";
  */
 export function preferredShell(): string | null {
   try {
-    return typeof localStorage === "undefined" ? null : localStorage.getItem(KEY);
+    return typeof localStorage === "undefined"
+      ? null
+      : localStorage.getItem(scopeTerminalStoragePrefix(KEY));
   } catch (_storageUnavailable) {
     return null;
   }
@@ -19,7 +23,8 @@ export function preferredShell(): string | null {
  */
 export function rememberShell(path: string): void {
   try {
-    if (typeof localStorage !== "undefined") localStorage.setItem(KEY, path);
+    if (typeof localStorage !== "undefined")
+      localStorage.setItem(scopeTerminalStoragePrefix(KEY), path);
   } catch (_storageUnavailable) {
     /* Private browsing or quota failure leaves this launch usable. */
   }

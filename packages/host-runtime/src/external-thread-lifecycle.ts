@@ -25,6 +25,10 @@ export class ExternalThreadLifecycle {
     return this.#pending.has(id) || this.#releasing.has(id);
   }
 
+  isReleasing(id: string): boolean {
+    return this.#releasing.has(id);
+  }
+
   pending(): Array<[string, Promise<void>]> {
     return [...this.#pending];
   }

@@ -19,6 +19,18 @@ import type {
   StoreInstance,
   StoreSpec,
 } from "./contract.ts";
+import { scopeRelayV2StorageKey } from "./relay-v2.ts";
+
+export {
+  getRelayV2Global,
+  getRelayV2HostId,
+  isRelayV2Active,
+  isRelayV2NoSw,
+  scopeRelayV2StorageKey,
+  scopeRelayV2StoragePrefix,
+  type CodexhostRelayV2Global,
+  type CodexhostRelayV2State,
+} from "./relay-v2.ts";
 
 // Store contract types are ui-slots authority; re-exported beside the engine
 // so store consumers get one import path.
@@ -276,12 +288,14 @@ export function defineStore<T, A extends ActionsDecl<T>>(
   return {
     spec: decl,
     create(scopeKey?: string): EngineStoreInstance<T, A> {
+      const basePersist =
+        decl.persist === undefined ? undefined : scopeRelayV2StorageKey(decl.persist);
       const persistKey =
-        decl.persist === undefined
+        basePersist === undefined
           ? undefined
           : scopeKey === undefined
-            ? decl.persist
-            : `${decl.persist}.${scopeKey}`;
+            ? basePersist
+            : `${basePersist}.${scopeKey}`;
       const store = createSnapshotStore<T>(
         decl.init(),
         persistKey !== undefined ? { persist: { name: persistKey } } : undefined,

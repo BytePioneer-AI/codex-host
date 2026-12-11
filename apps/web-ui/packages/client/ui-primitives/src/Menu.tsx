@@ -330,7 +330,10 @@ export function Menu({
   const openRef = useRef(open);
   openRef.current = open;
   const [openSubmenuId, setOpenSubmenuId] = useState<string | null>(null);
-  const [fixedPos, setFixedPos] = useState<CSSProperties | null>(null);
+  const [fixedPlacement, setFixedPlacement] = useState<{
+    style: CSSProperties;
+    side: "bottom" | "top" | "right";
+  } | null>(null);
   const { arm: armClose, cancel: cancelClose } = usePointerGrace(onClose);
 
   // Portal mode: fixed-position the list from the anchor rect before paint;
@@ -340,7 +343,7 @@ export function Menu({
   // effect measures stale here — the host callback owns the truth instead.
   useLayoutEffect(() => {
     if (!open || !anchoredPortal) {
-      setFixedPos(null);
+      setFixedPlacement(null);
       return;
     }
     const place = () => {
@@ -361,6 +364,7 @@ export function Menu({
 
       let x: number;
       let y: number;
+      let resolvedSide: "bottom" | "top" | "right" = side;
       const topMargin = overlayTopMargin(MARGIN);
       if (side === "right") {
         x = r.right + 4;
@@ -370,19 +374,31 @@ export function Menu({
         if (side === "bottom") {
           const fitsBelow = lh <= 0 || r.bottom + 4 + lh <= vh - MARGIN;
           const fitsAbove = lh > 0 && r.top - 4 - lh >= topMargin;
-          y = !fitsBelow && fitsAbove ? r.top - lh - 4 : r.bottom + 4;
+          if (!fitsBelow && fitsAbove) {
+            resolvedSide = "top";
+            y = r.top - lh - 4;
+          } else {
+            y = r.bottom + 4;
+          }
         } else {
           const fitsAbove = lh <= 0 || r.top - 4 - lh >= topMargin;
           const fitsBelow = lh > 0 && r.bottom + 4 + lh <= vh - MARGIN;
-          y = !fitsAbove && fitsBelow ? r.bottom + 4 : r.top - lh - 4;
+          if (!fitsAbove && fitsBelow) {
+            resolvedSide = "bottom";
+            y = r.bottom + 4;
+          } else {
+            y = r.top - lh - 4;
+          }
         }
       }
 
       if (lw > 0) x = Math.min(Math.max(x, MARGIN), vw - lw - MARGIN);
       if (lh > 0) y = Math.min(Math.max(y, topMargin), vh - lh - MARGIN);
 
-      setFixedPos((current) =>
-        current?.left === x && current.top === y ? current : { left: x, top: y },
+      setFixedPlacement((current) =>
+        current?.style.left === x && current.style.top === y && current.side === resolvedSide
+          ? current
+          : { style: { left: x, top: y }, side: resolvedSide },
       );
     };
     // First run measures the hidden pre-render (same commit as `open`), so
@@ -418,7 +434,8 @@ export function Menu({
       active instanceof HTMLElement && rootRef.current?.contains(active) === true ? active : null;
   }, [open]);
 
-  const positioned = !anchoredPortal || fixedPos !== null;
+  const positioned = !anchoredPortal || fixedPlacement !== null;
+  const resolvedSide = anchoredPortal ? (fixedPlacement?.side ?? side) : side;
   useEffect(() => {
     if (
       open &&
@@ -765,9 +782,12 @@ export function Menu({
         align === "end" && !portal && css.alignEnd,
         phoneView && css.phoneList,
       )}
-      style={anchoredPortal ? (fixedPos ?? MEASURE_STYLE) : undefined}
+      style={anchoredPortal ? (fixedPlacement?.style ?? MEASURE_STYLE) : undefined}
       role={hasSearch ? undefined : "menu"}
       data-menu-popup={hasSearch ? "" : undefined}
+      data-side={resolvedSide}
+      data-align={align}
+      data-placed={positioned ? "true" : undefined}
       // React portals bubble synthetic events through the REACT tree: without
       // this stop, an item click re-fires the anchor row's own onClick
       // (open/toggle) after onSelect. The same bubble is where every row's

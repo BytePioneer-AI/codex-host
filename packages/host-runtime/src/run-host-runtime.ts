@@ -6,8 +6,13 @@ import path from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 
+import { HarnessEnablementStore } from "@codexhost/harness-plugin-files";
 import { UPDATE_RUNTIME_ENV } from "@codexhost/update-manager";
 
+import {
+  FileDelegationWatchSetStore,
+  defaultDelegationWatchSetDirectory,
+} from "./delegation-watch-set-store.js";
 import { AppServerHost, officialEnvironment } from "./app-server-host.js";
 import { prepareLocalCodex } from "./native-account-host.js";
 import { SingleNativeCodexAccount } from "./account/codex-account-control.js";
@@ -234,6 +239,10 @@ export async function prepareDelegationRuntime(input: {
       path.join(codexhostDataDirectory(input.environment), "peer-delegation-requests"),
     ),
     diagnose: diagnoseWatch,
+    watchSetStore: new FileDelegationWatchSetStore(
+      defaultDelegationWatchSetDirectory(input.environment),
+      diagnoseWatch,
+    ),
     watchStore: new FileDelegationWatchStore(
       defaultDelegationWatchDirectory(input.environment),
       diagnoseWatch,
@@ -485,6 +494,7 @@ export async function runHostRuntime(input: {
             );
             try {
               const host = new AppServerHost({
+                harnessEnablementWritable: process.platform === "win32",
                 ...(runtimeMaintenance ? { runtimeMaintenance } : {}),
                 modelPrices,
                 usageStatistics,
@@ -543,6 +553,7 @@ export async function runHostRuntime(input: {
           try {
             await mappingStore.initialize();
             const common = {
+              harnessEnablementWritable: false,
               stockCodexPath,
               environment: delegationEnvironment,
               availabilityCache,
@@ -672,6 +683,10 @@ export async function runHostRuntime(input: {
           desktopOutput: sharedOwner.output,
           diagnosticOutput: process.stderr,
           externalOnly: true,
+          harnessEnablementWritable: false,
+          sharedHarnessEnablement: new HarnessEnablementStore({
+            CODEXHOST_DATA_DIR: sharedHostDataDirectory(delegationEnvironment),
+          }),
           ...announcementOptions,
           sharedThreads: createRemoteSharedExternalBridge(
             maintenanceRuntimePath,

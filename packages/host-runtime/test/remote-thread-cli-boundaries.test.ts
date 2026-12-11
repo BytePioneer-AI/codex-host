@@ -140,8 +140,44 @@ it("dispatches remote-peer operations without local worktree/cwd rewriting and f
       cwd: "/remote/b/repo",
       parentThreadId: "caller-thread-1",
       callerThreadId: "caller-thread-1",
+      watchTimeoutMs: 1_740_000,
       worktree: "feat-on-b",
       base: "main",
+    },
+  });
+
+  // Explicit --watch false opts out of default single-thread watch for managed remote starts.
+  expect(
+    await runDelegationCli({
+      arguments: [
+        "delegate",
+        "start",
+        "--host",
+        "remote-peer:peer-b",
+        "--harness",
+        "pi",
+        "--task",
+        "build",
+        "--cwd",
+        "/remote/b/repo",
+        "--watch",
+        "false",
+      ],
+      environment: cliEnv,
+      output: new PassThrough(),
+      diagnosticOutput: new PassThrough(),
+      fetchImpl,
+    }),
+  ).toBe(0);
+  expect(calls.at(-1)).toEqual({
+    path: "/v1/delegate/start",
+    body: {
+      harnessId: "pi",
+      task: "build",
+      hostId: "remote-peer:peer-b",
+      cwd: "/remote/b/repo",
+      parentThreadId: "caller-thread-1",
+      callerThreadId: "caller-thread-1",
     },
   });
 

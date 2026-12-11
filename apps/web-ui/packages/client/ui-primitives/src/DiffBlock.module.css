@@ -74,8 +74,18 @@
   cursor: pointer;
   font: inherit;
   text-align: left;
+  transition:
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy);
 }
 
 .expand:hover {
   color: var(--dsw-alias-label-secondary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .expand {
+    transition: none;
+  }
 }

@@ -32,6 +32,32 @@
   z-index: 100;
   min-width: 144px;
   max-width: 360px;
+  --dsh-menu-enter-x: 0px;
+  --dsh-menu-enter-y: calc(-1 * var(--dsw-enter-offset));
+  transform-origin: top left;
+}
+
+.list[data-align="end"] {
+  transform-origin: top right;
+}
+
+.list[data-side="top"] {
+  --dsh-menu-enter-y: var(--dsw-enter-offset);
+  transform-origin: bottom left;
+}
+
+.list[data-side="top"][data-align="end"] {
+  transform-origin: bottom right;
+}
+
+.list[data-side="right"] {
+  --dsh-menu-enter-x: calc(-1 * var(--dsw-enter-offset));
+  --dsh-menu-enter-y: 0px;
+  transform-origin: left center;
+}
+
+.list[data-placed="true"]:not(.phoneList) {
+  animation: menu-enter var(--dsw-duration-fast) var(--dsw-ease-snappy);
 }
 
 /* Portal mode: fixed in the viewport, coordinates supplied inline from the
@@ -145,6 +171,15 @@
   line-height: 20px;
   color: var(--dsw-alias-label-primary);
   text-align: left;
+  transition:
+    background-color var(--dsw-duration-instant) var(--dsw-ease-out),
+    color var(--dsw-duration-instant) var(--dsw-ease-out),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+.item:active:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-active);
+  transform: scale(0.988);
 }
 
 .item:hover:not(:disabled) {
@@ -311,6 +346,10 @@
   left: calc(100% + 10px);
   z-index: 101;
   min-width: 163px;
+  --dsh-menu-enter-x: calc(-1 * var(--dsw-enter-offset));
+  --dsh-menu-enter-y: 0px;
+  transform-origin: left bottom;
+  animation: menu-enter var(--dsw-duration-fast) var(--dsw-ease-snappy);
 }
 
 .submenu::before {
@@ -349,4 +388,32 @@
   position: static;
   min-width: 0;
   box-shadow: none;
+  animation: none;
+}
+
+@keyframes menu-enter {
+  from {
+    opacity: 0;
+    transform: translate(var(--dsh-menu-enter-x, 0px), var(--dsh-menu-enter-y, -4px))
+      scale(var(--dsw-enter-scale));
+  }
+  to {
+    opacity: 1;
+    transform: translate(0, 0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .list[data-placed="true"]:not(.phoneList),
+  .submenu {
+    animation: none;
+  }
+
+  .item {
+    transition: none;
+  }
+
+  .item:active:not(:disabled) {
+    transform: none;
+  }
 }

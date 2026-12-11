@@ -118,6 +118,10 @@
   display: none;
 }
 
+.unchanged summary svg {
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 .unchanged[open] summary svg {
   transform: rotate(90deg);
 }
@@ -230,6 +234,7 @@
 }
 .group > summary svg {
   flex: none;
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .group .list {
   max-height: none;
@@ -286,4 +291,11 @@
   outline: var(--dsw-focus-ring-width) solid
     var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .unchanged summary svg,
+  .group > summary svg {
+    transition: none;
+  }
 }

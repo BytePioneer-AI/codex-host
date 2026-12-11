@@ -256,6 +256,7 @@
 .sessionRow {
   --dsh-row-surface: var(--dsw-specific-sidebar-fill);
   position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -266,6 +267,7 @@
   -webkit-tap-highlight-color: transparent;
   user-select: none;
   color: var(--dsw-alias-label-primary);
+  transition: background-color 140ms ease;
 }
 
 .projectRow:is(:focus-visible, :has(:focus-visible), .menuOpen),
@@ -304,6 +306,13 @@
       var(--dsw-specific-sidebar-fill)
     );
     background: var(--dsh-row-surface);
+  }
+
+  /* When the list's compositor glide capsule is active, let the pill paint
+     the hover fill so unselected rows glide smoothly without double-tinting. */
+  :global([role="tree"][data-glide-active="true"]) .projectRow:not(.menuOpen):hover,
+  :global([role="tree"][data-glide-active="true"]) .sessionRow:not(.selected):not(.menuOpen):hover {
+    background: transparent;
   }
 
   .sessionRow.selected:hover {
@@ -422,6 +431,30 @@
   height: 34px;
   align-items: center;
   box-sizing: border-box;
+  /* Keep short vertical swipes native; the activated long-press layer consumes them. */
+  touch-action: pan-y;
+  -webkit-touch-callout: none;
+}
+
+.projectRow[data-touch-dragging] {
+  --dsh-row-surface: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 10%,
+    var(--dsw-specific-sidebar-fill)
+  );
+  z-index: 2;
+  background: var(--dsh-row-surface);
+  outline: 1px solid var(--dsw-alias-state-business-primary);
+  outline-offset: -1px;
+  box-shadow: var(--dsw-elevation-prominent);
+  touch-action: none;
+  cursor: grabbing;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .projectRow {
+    height: 44px;
+  }
 }
 
 /* Session cell (figma): pad 8, a 16px status slot, then a 4px title gap. */
@@ -482,6 +515,7 @@
   border-right: 1.5px solid currentColor;
   border-bottom: 1.5px solid currentColor;
   transform: translateX(-1px) rotate(-45deg);
+  transition: transform 170ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .identityButton[aria-expanded="true"] .foldChevron::before {
@@ -731,6 +765,7 @@
   line-height: 16px;
   font-variant-numeric: tabular-nums;
   color: var(--dsw-alias-label-tertiary);
+  transition: opacity 120ms ease;
 }
 
 .timeStatus {
@@ -742,10 +777,46 @@
   gap: 6px;
 }
 
+.timeStatus[data-session-status="ongoing"] [data-state="ongoing"],
+.projectActivity[data-project-activity="ongoing"] [data-state="ongoing"] {
+  animation: status-breathe 2.4s ease-in-out infinite;
+}
+
+.timeStatus[data-session-status="warning"] [data-state="warning"],
+.projectActivity[data-project-activity="warning"] [data-state="warning"] {
+  animation: status-breathe 2.4s ease-in-out infinite;
+}
+
 /* Completion unread is an informational reminder, not a Harness success badge. */
 .timeStatus [data-state="done"],
 .projectActivity [data-state="done"] {
   color: var(--dsw-alias-state-business-primary);
+  animation: status-dot-pop 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes status-dot-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.5);
+  }
+  70% {
+    opacity: 1;
+    transform: scale(1.18);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes status-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.65;
+  }
 }
 
 /* What a folded project hides, in the place the row actions take on hover. */
@@ -756,6 +827,7 @@
   justify-content: center;
   min-width: 16px;
   height: 20px;
+  transition: opacity 120ms ease;
 }
 
 /* Keep accessible status text available when hover actions cover the glyph. */
@@ -831,12 +903,14 @@
 
 @media (hover: hover) and (pointer: fine) {
   .sessionRow:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) :is(.time, .hostBadge) {
-    visibility: hidden;
+    opacity: 0;
+    pointer-events: none;
   }
 
   .projectRow:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen)
     :is(.hostBadge, .remoteHostStatusDot, .projectActivity) {
-    visibility: hidden;
+    opacity: 0;
+    pointer-events: none;
   }
 
   .projectRow > .rowActions,
@@ -844,10 +918,25 @@
     position: absolute;
     inset-inline-end: 0;
     top: 50%;
-    transform: translateY(-50%);
     z-index: 1;
+    opacity: 0;
+    transform: translateY(-50%) translateX(4px);
     background: var(--dsh-row-surface);
     border-radius: var(--dsw-radius-sm);
+    transition:
+      opacity 130ms ease,
+      transform 165ms cubic-bezier(0.22, 1, 0.36, 1),
+      visibility 0s linear 165ms;
+  }
+
+  .projectRow:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) > .rowActions,
+  .sessionRow:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .rowActions {
+    opacity: 1;
+    transform: translateY(-50%) translateX(0);
+    transition:
+      opacity 135ms ease,
+      transform 165ms cubic-bezier(0.22, 1, 0.36, 1),
+      visibility 0s linear 0s;
   }
 
   .projectRow > .rowActions {
@@ -1058,6 +1147,14 @@
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
   color: var(--dsw-alias-label-tertiary);
+  transition:
+    color 120ms ease,
+    background-color 120ms ease,
+    transform 110ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.iconButton:active {
+  transform: scale(0.9);
 }
 
 @media (hover: hover) {
@@ -1189,5 +1286,30 @@
   .iconButton {
     width: 44px;
     height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .projectRow,
+  .sessionRow,
+  .foldChevron::before,
+  .time,
+  .projectActivity,
+  .rowActions,
+  .iconButton {
+    transition: none;
+  }
+
+  .timeStatus[data-session-status="ongoing"] [data-state="ongoing"],
+  .projectActivity[data-project-activity="ongoing"] [data-state="ongoing"],
+  .timeStatus[data-session-status="warning"] [data-state="warning"],
+  .projectActivity[data-project-activity="warning"] [data-state="warning"],
+  .timeStatus [data-state="done"],
+  .projectActivity [data-state="done"] {
+    animation: none;
+  }
+
+  .iconButton:active {
+    transform: none;
   }
 }

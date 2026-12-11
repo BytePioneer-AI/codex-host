@@ -36,6 +36,14 @@ import {
   installRendererSettingsRailTrigger,
   type RendererSettingsRailTriggerControl,
 } from "./settings/trigger.js";
+import {
+  installRendererGitHubStarSidebarCard,
+  type RendererGitHubStarSidebarCardControl,
+} from "./settings/github-star-sidebar-card.js";
+import {
+  createUpdateFallbackBanner,
+  type UpdateFallbackBannerControl,
+} from "./settings/update-fallback-banner.js";
 
 const UPDATE_CHECK_TIMEOUT_MS = 5_000;
 const ANNOUNCEMENT_CHECK_TIMEOUT_MS = 20_000;
@@ -46,6 +54,12 @@ const PLUGIN_PAGES_SYNC_INTERVAL_MS = 5_000;
 type SubscribableDesktopExtensionsClient = RendererDesktopExtensionsClient & {
   subscribeHostExtensionsChanged?: (listener: () => void) => (() => void) | undefined;
 };
+
+export interface RendererSettingsUpdateState {
+  readonly updateAvailable: boolean;
+  readonly updateReadyVersion: string | null;
+  readonly latestVersion: string | null;
+}
 
 export interface RendererSettingsLifecycleOptions {
   harnessSchedules?: HarnessSchedulesPageOptions;
@@ -64,10 +78,13 @@ export interface RendererSettingsLifecycleOptions {
   openImportedThread?: RendererImportedThreadOpener;
   onLocaleChange?(locale: RendererSettingsLocale): void;
   onOpenChange?(open: boolean): void;
+  onUpdateStateChange?(state: RendererSettingsUpdateState): void;
 }
 
 export interface RendererSettingsLifecycleControl {
   readonly locale: RendererSettingsLocale;
+  readonly updateState: RendererSettingsUpdateState;
+  openSettings(pageId?: "updates", opener?: HTMLElement): boolean;
   close(): void;
   refresh(): boolean;
   dispose(): void;
@@ -82,6 +99,7 @@ export function installRendererSettingsLifecycle(
   let shell: RendererSettingsShell | null = null;
   let pluginPages: RendererSettingsPluginPagesSource | null = null;
   let trigger: RendererSettingsRailTriggerControl | null = null;
+  let starSidebarCard: RendererGitHubStarSidebarCardControl | null = null;
   let localeRequest: Promise<void> | null = null;
   let checkedUpdateClient: RendererUpdateClient | null = null;
   let retryUpdateClient: RendererUpdateClient | null = null;
@@ -91,6 +109,10 @@ export function installRendererSettingsLifecycle(
   let updateCheckGeneration = 0;
   let updateAvailable = false;
   let updateReadyVersion: string | null = null;
+  let updateLatestVersion: string | null = null;
+  let triggerMounted = false;
+  let updateBannerDismissed = false;
+  let updateFallbackBanner: UpdateFallbackBannerControl | null = null;
   let announcementChecked = false;
   let announcementShown = false;
   let activeAnnouncementDialog: ReleaseAnnouncementDialogHandle | null = null;
@@ -103,6 +125,35 @@ export function installRendererSettingsLifecycle(
   let pluginPagesExtensionsUnsubscribe: (() => void) | null = null;
   let openGeneration = 0;
   let disposed = false;
+
+  const currentUpdateState = (): RendererSettingsUpdateState => ({
+    updateAvailable,
+    updateReadyVersion,
+    latestVersion: updateLatestVersion,
+  });
+
+  const syncUpdateFallbackBanner = (): void => {
+    if (disposed || !updateAvailable || triggerMounted || settingsOpen || updateBannerDismissed) {
+      updateFallbackBanner?.hide();
+      return;
+    }
+    updateFallbackBanner?.show({
+      messages: rendererSettingsMessages(locale),
+      updateReadyVersion,
+      latestVersion: updateLatestVersion,
+    });
+  };
+
+  const openSettings = (pageId?: "updates", opener?: HTMLElement): boolean => {
+    if (disposed || !shell?.supported) return false;
+    if (shell.open) {
+      return pageId ? shell.navigateToPage(pageId) : true;
+    }
+    const resolvedOpener = opener?.isConnected
+      ? opener
+      : (trigger?.root?.querySelector<HTMLButtonElement>("button") ?? undefined);
+    return shell.openSettings(resolvedOpener, pageId);
+  };
 
   const clearPluginPagesSync = (): void => {
     pluginPagesSyncGeneration += 1;
@@ -273,6 +324,7 @@ export function installRendererSettingsLifecycle(
         if (open) {
           syncPluginPages(nextPluginPages, pluginPagesSyncGeneration);
         }
+        syncUpdateFallbackBanner();
         options.onOpenChange?.(open);
       },
     });
@@ -298,6 +350,8 @@ export function installRendererSettingsLifecycle(
     shell = nextShell;
     pluginPages = nextPluginPages;
     trigger = nextTrigger;
+    triggerMounted = Boolean(nextTrigger.root?.isConnected);
+    syncUpdateFallbackBanner();
     return { shell: nextShell, trigger: nextTrigger };
   };
 
@@ -317,6 +371,8 @@ export function installRendererSettingsLifecycle(
     shell = null;
     pluginPages = null;
     const mounted = mount();
+    starSidebarCard?.setMessages(rendererSettingsMessages(locale));
+    syncUpdateFallbackBanner();
     options.onLocaleChange?.(locale);
 
     if (reopen) {
@@ -426,6 +482,9 @@ export function installRendererSettingsLifecycle(
     void checkUpdateWithTimeout(client)
       .then((result) => {
         if (disposed || generation !== updateCheckGeneration) return;
+        const prevUpdateAvailable = updateAvailable;
+        const prevUpdateReadyVersion = updateReadyVersion;
+        const prevUpdateLatestVersion = updateLatestVersion;
         // A release the npm registry has not synced yet is offered once it can be installed.
         // Background staging failures still alert the user that a newer version is available.
         updateAvailable =
@@ -440,8 +499,20 @@ export function installRendererSettingsLifecycle(
           result.backgroundPhase === "ready"
             ? result.stagedVersion
             : null;
+        updateLatestVersion = updateAvailable ? (result?.latestVersion ?? null) : null;
         trigger?.setUpdateAvailable(updateAvailable);
         trigger?.setUpdateReadyVersion?.(updateReadyVersion);
+        if (updateAvailable && !triggerMounted && trigger) {
+          triggerMounted = trigger.refresh();
+        }
+        syncUpdateFallbackBanner();
+        if (
+          prevUpdateAvailable !== updateAvailable ||
+          prevUpdateReadyVersion !== updateReadyVersion ||
+          prevUpdateLatestVersion !== updateLatestVersion
+        ) {
+          options.onUpdateStateChange?.(currentUpdateState());
+        }
         if (result === null) {
           updateRetryAttempt = 0;
           clearUpdateRetry();
@@ -509,7 +580,22 @@ export function installRendererSettingsLifecycle(
       });
   };
 
+  updateFallbackBanner = createUpdateFallbackBanner({
+    ownerWindow,
+    onOpenUpdates() {
+      openSettings("updates");
+    },
+    onDismiss() {
+      updateBannerDismissed = true;
+      syncUpdateFallbackBanner();
+    },
+  });
   mount();
+  starSidebarCard = installRendererGitHubStarSidebarCard({
+    ownerWindow,
+    getClient: () => options.getUpdateClient?.() ?? null,
+    messages: rendererSettingsMessages(locale),
+  });
   void refreshLocale();
   refreshUpdateIndicator();
   checkReleaseAnnouncement();
@@ -518,11 +604,18 @@ export function installRendererSettingsLifecycle(
     get locale() {
       return locale;
     },
+    get updateState() {
+      return currentUpdateState();
+    },
+    openSettings,
     close() {
       shell?.close();
     },
     refresh() {
       const refreshed = trigger?.refresh() ?? false;
+      triggerMounted = refreshed;
+      syncUpdateFallbackBanner();
+      starSidebarCard?.refresh();
       refreshUpdateIndicator();
       checkReleaseAnnouncement();
       return refreshed;
@@ -539,6 +632,10 @@ export function installRendererSettingsLifecycle(
       clearUpdatePeriodicRefresh();
       activeAnnouncementDialog?.dispose();
       activeAnnouncementDialog = null;
+      updateFallbackBanner?.dispose();
+      updateFallbackBanner = null;
+      starSidebarCard?.dispose();
+      starSidebarCard = null;
       trigger?.dispose();
       shell?.dispose();
       pluginPages?.dispose?.();

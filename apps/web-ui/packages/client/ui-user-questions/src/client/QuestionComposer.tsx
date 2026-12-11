@@ -280,6 +280,13 @@ function QuestionFlow({ pending, t, useStore, useQuestionCard, actions }: Questi
   // behind can never surface as an answer; only the page position is restored.
   const storedProgress = review === undefined ? validStored : undefined;
   const index = validStored?.index ?? 0;
+  const prevIndexRef = useRef(index);
+  const stepDirRef = useRef<"initial" | "next" | "prev">("initial");
+  if (prevIndexRef.current !== index) {
+    stepDirRef.current = index > prevIndexRef.current ? "next" : "prev";
+    prevIndexRef.current = index;
+  }
+  const stepDir = stepDirRef.current;
   const drafts = storedProgress?.drafts ?? initialDrafts;
   const restoredWait =
     storedProgress?.wait ??
@@ -658,7 +665,7 @@ function QuestionFlow({ pending, t, useStore, useQuestionCard, actions }: Questi
             onFocusCapture={focusAnswerSurface}
             onBlurCapture={blurAnswerSurface}
           >
-            <div className={css.body}>
+            <div key={index} className={css.body} data-step-dir={stepDir}>
               <div className={css.promptBlock}>
                 <div
                   ref={promptContent}

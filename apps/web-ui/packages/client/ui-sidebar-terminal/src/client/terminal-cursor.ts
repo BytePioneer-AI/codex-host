@@ -16,6 +16,15 @@ export function observeTerminalCursor(
   preferredCursor: () => string,
 ): IDisposable {
   return terminal.onRender(() => {
+    const doc = node.ownerDocument;
+    if (
+      !node.isConnected ||
+      doc.hidden ||
+      doc.documentElement?.hasAttribute("data-codexhost-window-hidden") ||
+      (node.clientWidth === 0 && node.clientHeight === 0)
+    ) {
+      return;
+    }
     const cursor = node.querySelector<HTMLElement>(".xterm-cursor");
     if (cursor === null) return;
     // Removing only the cursor marker exposes the cell's rendered colors, including reverse video.

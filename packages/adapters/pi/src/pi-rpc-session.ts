@@ -41,7 +41,11 @@ import {
   parsePiStateContextUsage,
   type PiUsageObservation,
 } from "./pi-usage.js";
-import type { PiNativeModel, PiNativeModelRef } from "./pi-model-catalog.js";
+import {
+  resolvePiThinkingOptionIdsFromMap,
+  type PiNativeModel,
+  type PiNativeModelRef,
+} from "./pi-model-catalog.js";
 import { verifyPiSessionCwd } from "./pi-session-file.js";
 import { isWindowsUncDirectory, piUncNodeInvocation } from "./pi-unc-launch.js";
 import { PiContentStream, PiContentStreamConflictError } from "./pi-content-stream.js";
@@ -429,10 +433,14 @@ function parseAvailableModels(response: Record<string, unknown>): PiNativeModel[
         "Pi RPC catalog contains a Model without reasoning capability",
       );
     }
+    const supportedThinkingOptionIds = model.reasoning
+      ? resolvePiThinkingOptionIdsFromMap(model.thinkingLevelMap)
+      : undefined;
     return {
       ...parsed,
       reasoning: model.reasoning,
       ...(typeof model.api === "string" ? { api: model.api } : {}),
+      ...(supportedThinkingOptionIds !== undefined ? { supportedThinkingOptionIds } : {}),
     };
   });
 }
@@ -575,8 +583,14 @@ export function piRpcProcessCommand(
       throw new PiRpcFaultError("unavailable", message(error));
     }
   }
-  const quote = (value: string): string => `"${value.replaceAll("%", "%%").replaceAll('"', '""')}"`;
-  const commandLine = [command, ...arguments_].map(quote).join(" ");
+  const quoteCommand = (value: string): string =>
+    `"${value.replaceAll('"', '""').replaceAll("%", '"^%"')}"`;
+  const quoteArgument = (value: string): string =>
+    `"${value
+      .replace(/(\\*)"/gu, '$1$1""')
+      .replace(/(\\*)%/gu, '$1$1"^%"')
+      .replace(/(\\+)$/u, "$1$1")}"`;
+  const commandLine = [quoteCommand(command), ...arguments_.map(quoteArgument)].join(" ");
   return {
     command: options.environment?.ComSpec ?? options.environment?.COMSPEC ?? "cmd.exe",
     arguments: ["/d", "/v:off", "/s", "/c", `"${commandLine}"`],

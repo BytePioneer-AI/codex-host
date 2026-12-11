@@ -8,16 +8,23 @@ import {
   GROUP_ROOMS_CAPABILITY,
   GROUP_TURN_NOTIFICATIONS_CAPABILITY,
   HARNESS_ACCOUNTS_CHANGED_CAPABILITY,
+  RELATED_THREADS_CHANGED_CAPABILITY,
   EXTENSION_AUTO_STAR_GET_METHOD,
   EXTENSION_AUTO_STAR_SET_METHOD,
   EXTENSION_STAR_BACKFILL_GET_METHOD,
   EXTENSION_STAR_BACKFILL_SET_METHOD,
   GITHUB_STAR_ADD_METHOD,
+  GITHUB_STAR_PROMPT_ACTION_METHOD,
+  GITHUB_STAR_PROMPT_GET_METHOD,
+  HARNESS_ENABLEMENT_GET_METHOD,
+  HARNESS_ENABLEMENT_SET_METHOD,
+  harnessEnablementGetResultSchema,
   GITHUB_STAR_STATUS_METHOD,
   THREAD_SECTION_CAPABILITY,
   isHostExtensionManagementMethod,
   PEER_DELEGATION_CHANNEL_METHOD,
   PEER_WATCH_NUDGE_METHOD,
+  RELATED_THREADS_HOST_READ_METHOD,
   PRODUCT_TELEMETRY_SET_METHOD,
   PRODUCT_TELEMETRY_SIGNAL_METHOD,
 } from "@codexhost/shared-contracts";
@@ -33,7 +40,7 @@ export function isLocalOwnerRequest(
   authEnabled: boolean,
   requestAuth: Pick<RequestAuth, "credential" | "local"> | undefined,
 ): boolean {
-  if (trust.relaySockets.has(request.socket)) return false;
+  if (trust.isRelay(request)) return false;
   if (!isLocalConnection(request)) return false;
   if (authEnabled) {
     return requestAuth?.local === true && requestAuth.credential === LOCAL_CREDENTIAL;
@@ -92,6 +99,8 @@ export async function serveChClientGateway(
         url.searchParams.get(GROUP_TURN_NOTIFICATIONS_CAPABILITY) === "1";
       const supportsHarnessAccountsChanged =
         url.searchParams.get(HARNESS_ACCOUNTS_CHANGED_CAPABILITY) === "1";
+      const supportsRelatedThreadsChanged =
+        url.searchParams.get(RELATED_THREADS_CHANGED_CAPABILITY) === "1";
       const stop = channel.subscribe((event) => {
         if (event.type === "connection") {
           if (!event.online && !response.writableEnded && !response.destroyed) {
@@ -122,7 +131,8 @@ export async function serveChClientGateway(
           (event.type === "groups-changed" && !supportsGroups) ||
           (event.type === "roles-changed" && !supportsRoles) ||
           (event.type === "group-turn-notification" && !supportsGroupTurnNotifications) ||
-          (event.type === "harness-accounts-changed" && !supportsHarnessAccountsChanged);
+          (event.type === "harness-accounts-changed" && !supportsHarnessAccountsChanged) ||
+          (event.type === "related-threads-changed" && !supportsRelatedThreadsChanged);
         const frame = hidden
           ? { type: "hello", version: 1, cursor: event.cursor, reset: true }
           : event;
@@ -175,6 +185,15 @@ export async function serveChClientGateway(
         });
         return;
       }
+      if (input.method === RELATED_THREADS_HOST_READ_METHOD) {
+        await reply(403, {
+          error: {
+            code: -32601,
+            message: "Related Thread Host read is internal to the Web server",
+          },
+        });
+        return;
+      }
       if (input.method === PEER_WATCH_NUDGE_METHOD) {
         await reply(403, {
           error: {
@@ -190,6 +209,14 @@ export async function serveChClientGateway(
       ) {
         // A remote Web client cannot use the local Host owner's GitHub credentials.
         await reply(200, { result: { ghAvailable: false, starred: false } });
+        return;
+      }
+      if (
+        (input.method === GITHUB_STAR_PROMPT_GET_METHOD ||
+          input.method === GITHUB_STAR_PROMPT_ACTION_METHOD) &&
+        !localOwner
+      ) {
+        await reply(200, { result: { ghAvailable: false, starred: false, showCard: false } });
         return;
       }
       if (
@@ -226,6 +253,17 @@ export async function serveChClientGateway(
         });
         return;
       }
+      if (input.method === HARNESS_ENABLEMENT_SET_METHOD && (!authenticated || safeMode)) {
+        await reply(403, {
+          error: {
+            code: -32000,
+            message: safeMode
+              ? "Harness enablement is read-only in safe mode."
+              : "Authentication must be enabled to change Harness enablement.",
+          },
+        });
+        return;
+      }
       if ((!authenticated || safeMode) && isHostExtensionManagementMethod(input.method)) {
         await reply(403, {
           error: {
@@ -237,9 +275,15 @@ export async function serveChClientGateway(
         });
         return;
       }
-      await reply(200, {
-        result: await channel.request(input.method, input.params as Record<string, unknown>),
-      });
+      const result = await channel.request(input.method, input.params as Record<string, unknown>);
+      if (input.method === HARNESS_ENABLEMENT_GET_METHOD) {
+        const inventory = harnessEnablementGetResultSchema.parse(result);
+        await reply(200, {
+          result: { ...inventory, writable: inventory.writable && authenticated && !safeMode },
+        });
+        return;
+      }
+      await reply(200, { result });
     } else await reply(404, { error: { code: -32601, message: "Not found" } });
   } catch (error) {
     if (response.headersSent) {

@@ -13,7 +13,7 @@ import {
   rolesSaveResultSchema,
   type JsonObject,
 } from "@codexhost/shared-contracts";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { runDelegationCli } from "../src/delegation-cli.js";
 import { startDelegationControlServer } from "../src/delegation-control-server.js";
 import type { DelegationControlRegistration } from "../src/delegation-types.js";
@@ -198,6 +198,63 @@ it("creates a native Codex Role Thread with hidden instructions and rewrites a p
     });
     expect(await starting).toMatchObject({
       result: { thread: { roleSnapshot: { ...snapshot, slug: "reviewer" } } },
+    });
+
+    const resumingBeforeFirstTurn = call("thread/resume", {
+      threadId: "codex-role-thread",
+    });
+    const resumeBeforeTurn = await readJsonLine(fixture.official.stdin);
+    expect(resumeBeforeTurn).toMatchObject({
+      method: "thread/resume",
+      params: { threadId: "codex-role-thread" },
+    });
+    writeRequest(fixture.official.stdout, {
+      id: requiredMessageId(resumeBeforeTurn),
+      error: { code: -32600, message: "no rollout found for thread id codex-role-thread" },
+    });
+    expect(await resumingBeforeFirstTurn).toMatchObject({
+      result: {
+        thread: {
+          id: "codex-role-thread",
+          turns: [],
+          roleSnapshot: { ...snapshot, slug: "reviewer" },
+        },
+        initialTurnsPage: null,
+        turnsBackwardsCursor: null,
+        itemsBackwardsCursor: null,
+      },
+    });
+
+    const resumeSuccessId = "desktop-resume-success-1";
+    writeRequest(fixture.desktopInput, {
+      id: resumeSuccessId,
+      method: "thread/resume",
+      params: { threadId: "codex-role-thread" },
+    });
+    const resumeSucceeded = await readJsonLine(fixture.official.stdin);
+    expect(resumeSucceeded).toMatchObject({
+      method: "thread/resume",
+      params: { threadId: "codex-role-thread" },
+    });
+    const brokerResumeId = requiredMessageId(resumeSucceeded);
+    expect(brokerResumeId).not.toBe(resumeSuccessId);
+    const resumedResult = {
+      thread: {
+        id: "codex-role-thread",
+        turns: [{ id: "turn-1" }],
+      },
+      initialTurnsPage: null,
+    };
+    writeRequest(fixture.official.stdout, {
+      id: brokerResumeId,
+      result: resumedResult,
+    });
+    const resumeSuccessReply = await fixture.collector.waitFor(
+      (message) => message.id === resumeSuccessId || message.id === brokerResumeId,
+    );
+    expect(resumeSuccessReply).toEqual({
+      id: resumeSuccessId,
+      result: resumedResult,
     });
 
     const steering = call("turn/start", {
@@ -638,5 +695,82 @@ it("seeds default Roles with the preferred lastHarness when available, falling b
     });
   } finally {
     await stopFixture(fallbackFixture);
+  }
+});
+
+it("announces thread/started immediately for a Role Thread with deferred native identity while keeping prewarms hidden", async () => {
+  const fixture = createFixture();
+  const open = fixture.adapter.open.bind(fixture.adapter);
+  vi.spyOn(fixture.adapter, "open").mockImplementation(async (openInput) => {
+    const result = await open(openInput);
+    if (result.ok && openInput.kind === "create") {
+      Object.defineProperty(result.value, "initialState", {
+        value: { ...result.value.initialState, nativeRef: undefined },
+      });
+    }
+    return result;
+  });
+  const call = client(fixture);
+  try {
+    await fixture.ready;
+    const created = rolesSaveResultSchema.parse((await call(ROLES_SAVE_METHOD, input)).result).role;
+
+    const prewarmReply = await call("thread/start", {
+      cwd: "/synthetic",
+      model: "codexhost/pi-native",
+      codexhostPrewarm: true,
+    });
+    expect(prewarmReply).not.toHaveProperty("error");
+    const prewarmId = hostThreadIdSchema.parse(
+      ((prewarmReply.result as JsonObject).thread as JsonObject).id,
+    );
+    expect(
+      fixture.collector.messages.filter(
+        (message) =>
+          message.method === "thread/started" &&
+          ((message.params as JsonObject | undefined)?.thread as JsonObject | undefined)?.id ===
+            prewarmId,
+      ),
+    ).toEqual([]);
+
+    const roleReply = await call("thread/start", {
+      roleSlug: created.slug,
+      cwd: "/synthetic",
+      historyMode: "paginated",
+    });
+    expect(roleReply).not.toHaveProperty("error");
+    const roleThreadId = hostThreadIdSchema.parse(
+      ((roleReply.result as JsonObject).thread as JsonObject).id,
+    );
+    expect(await fixture.mappingStore.getThread(roleThreadId)).toMatchObject({
+      state: "creating",
+      pendingInjectedText: [expect.stringContaining(input.instructions)],
+    });
+    const startedNotification = await fixture.collector.waitFor(
+      (message) =>
+        message.method === "thread/started" &&
+        ((message.params as JsonObject | undefined)?.thread as JsonObject | undefined)?.id ===
+          roleThreadId,
+      500,
+    );
+    expect(startedNotification).toMatchObject({
+      method: "thread/started",
+      params: {
+        thread: {
+          id: roleThreadId,
+          roleSnapshot: { ...snapshot, slug: created.slug },
+        },
+      },
+    });
+    expect(
+      fixture.collector.messages.filter(
+        (message) =>
+          message.method === "thread/started" &&
+          ((message.params as JsonObject | undefined)?.thread as JsonObject | undefined)?.id ===
+            prewarmId,
+      ),
+    ).toEqual([]);
+  } finally {
+    await stopFixture(fixture);
   }
 });

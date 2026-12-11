@@ -238,7 +238,12 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
           name: "Codex",
           installed: true,
           models: [
-            { id: "gpt-5.4", label: "GPT-5.4" },
+            {
+              id: "gpt-5.4",
+              label: "GPT-5.4",
+              fastModel: "gpt-5.4\u001fpriority",
+              ultrafastModel: "gpt-5.4\u001fultrafast",
+            },
             { id: "o3", label: "o3", isDefault: true },
           ],
         },
@@ -274,6 +279,10 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
       expect(byId.get("codex")).toMatchObject({
         defaultModelId: "o3",
         defaultModelLabel: "o3",
+      });
+      expect(byId.get("codex")?.models[0]).toMatchObject({
+        fastModel: "gpt-5.4\u001fpriority",
+        ultrafastModel: "gpt-5.4\u001fultrafast",
       });
       expect(byId.get("pi")).toMatchObject({
         defaultModelId: "sonnet-4",

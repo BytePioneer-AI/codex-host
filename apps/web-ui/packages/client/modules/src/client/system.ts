@@ -17,12 +17,32 @@ import type {
   ClientModuleSystemOptions,
 } from "./manifest.ts";
 
-/** Default bundle-load hook: same-origin external classic script. */
-const defaultLoadBundle = (url: string): Promise<void> =>
-  new Promise((resolve, reject) => {
+function isRelayV2NoSw(): boolean {
+  const g = (
+    globalThis as {
+      __CODEXHOST_RELAY_V2__?: {
+        noSw?: unknown;
+        getState?: () => { noSw?: unknown; assetSource?: unknown };
+      };
+    }
+  ).__CODEXHOST_RELAY_V2__;
+  if (typeof g !== "object" || g === null) return false;
+  if (g.noSw === true) return true;
+  try {
+    const state = g.getState?.();
+    return Boolean(
+      state?.noSw || state?.assetSource === "cdn-nosw" || state?.assetSource === "tunnel-nosw",
+    );
+  } catch {
+    return false;
+  }
+}
+
+function loadScriptElement(src: string, originalUrl: string): Promise<void> {
+  return new Promise((resolve, reject) => {
     const el = document.createElement("script");
     el.async = true;
-    el.src = url;
+    el.src = src;
     el.addEventListener(
       "load",
       () => {
@@ -35,12 +55,43 @@ const defaultLoadBundle = (url: string): Promise<void> =>
       "error",
       () => {
         el.remove();
-        reject(new Error(`client-modules: bundle script ${url} failed to load`));
+        reject(new Error(`client-modules: bundle script ${originalUrl} failed to load`));
       },
       { once: true },
     );
     document.head.append(el);
   });
+}
+
+async function loadBundleViaFetch(url: string): Promise<void> {
+  const response = await fetch(url, { credentials: "same-origin" });
+  if (!response.ok) {
+    throw new Error(
+      `client-modules: bundle script ${url} failed to load (HTTP ${String(response.status)})`,
+    );
+  }
+  const code = await response.text();
+  if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+    const blobUrl = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+    try {
+      await loadScriptElement(blobUrl, url);
+    } finally {
+      URL.revokeObjectURL(blobUrl);
+    }
+    return;
+  }
+  const el = document.createElement("script");
+  el.textContent = code;
+  try {
+    document.head.append(el);
+  } finally {
+    el.remove();
+  }
+}
+
+/** Default bundle-load hook: external script normally, or fetch + Blob script in Relay v2 No-SW. */
+const defaultLoadBundle = (url: string): Promise<void> =>
+  isRelayV2NoSw() ? loadBundleViaFetch(url) : loadScriptElement(url, url);
 
 /** Replace the rev query while preserving absolute, protocol-relative, or path-relative form. */
 function atRevision(url: string, rev: string): string {

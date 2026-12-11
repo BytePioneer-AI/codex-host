@@ -5,22 +5,38 @@
 import { memo, useEffect, useRef, type CSSProperties, type ReactNode } from "react";
 import clsx from "clsx";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
-import { IconSparkleRegular, Tooltip } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  IconNewChatOutlineRegular,
+  IconSparkleRegular,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import { GitBranchIcon } from "../git/GitIcon.tsx";
+import { SubagentAvatar } from "../related-threads/SubagentAvatar.tsx";
 import type {
   SummaryIslandChangesSectionData,
   SummaryIslandDisplayMode,
   SummaryIslandLayout,
   SummaryIslandMemorySectionData,
   SummaryIslandSection,
+  SummaryIslandSubagentsSectionData,
   SummaryIslandSubsessionsSectionData,
 } from "./model.ts";
+import {
+  SummaryIslandToggleButton,
+  SummaryIslandToggleIcon,
+  type SummaryIslandToggleButtonProps,
+} from "./SummaryIslandToggleButton.tsx";
 import css from "./FloatingSummaryIsland.module.css";
+
+export { SummaryIslandToggleButton, SummaryIslandToggleIcon, type SummaryIslandToggleButtonProps };
 
 export interface FloatingSummaryIslandLabels {
   readonly regionLabel: string;
   readonly memoryTitle: string;
   readonly memoryEmpty: string;
+  readonly subagentsTitle?: string;
+  readonly formatSubagentsWorking?: (count: number) => string;
+  readonly formatSubagentsDone?: (count: number) => string;
+  readonly formatSubagentsSidechats?: (count: number) => string;
   readonly subsessionsTitle: string;
   readonly subsessionRunning: string;
   readonly subsessionNeedsYou: string;
@@ -35,22 +51,11 @@ export interface FloatingSummaryIslandProps {
   readonly labels: FloatingSummaryIslandLabels;
   readonly layout?: Pick<SummaryIslandLayout, "width" | "right" | "compact"> | undefined;
   readonly onOpenMemory?: (() => void) | undefined;
+  readonly onOpenSubagents?: (() => void) | undefined;
   readonly onOpenSubsession?: ((threadId: SessionId) => void) | undefined;
   readonly onOpenChanges?: (() => void) | undefined;
   readonly onRequestClose?: (() => void) | undefined;
   readonly surface?: "group" | "session" | undefined;
-}
-
-/** Codex-style two-item outline list glyph for toggling the floating summary island. */
-export function SummaryIslandToggleIcon({ size = 15 }: { readonly size?: number }): ReactNode {
-  return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <circle cx="4.25" cy="5.25" r="1.45" stroke="currentColor" strokeWidth="1.35" />
-      <path d="M7.5 5.25h5.25" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
-      <circle cx="4.25" cy="10.75" r="1.45" stroke="currentColor" strokeWidth="1.35" />
-      <path d="M7.5 10.75h5.25" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
-    </svg>
-  );
 }
 
 /** Monochrome 15px outline icon for active subsession rows. */
@@ -76,41 +81,6 @@ function SubsessionOutlineIcon(): ReactNode {
     </svg>
   );
 }
-
-export interface SummaryIslandToggleButtonProps {
-  readonly open: boolean;
-  readonly label: string;
-  readonly onToggle: () => void;
-  readonly className?: string | undefined;
-  readonly surface?: "group" | "session" | undefined;
-}
-
-export const SummaryIslandToggleButton = memo(function SummaryIslandToggleButton({
-  open,
-  label,
-  onToggle,
-  className,
-  surface = "session",
-}: SummaryIslandToggleButtonProps): ReactNode {
-  return (
-    <Tooltip label={label} side="bottom" align="end">
-      <button
-        type="button"
-        className={clsx(css.toggleBtn, open && css.toggleBtnActive, className)}
-        aria-label={label}
-        aria-pressed={open}
-        data-summary-island-toggle={surface}
-        data-summary-island-open={open ? "true" : "false"}
-        onClick={(event) => {
-          event.stopPropagation();
-          onToggle();
-        }}
-      >
-        <SummaryIslandToggleIcon size={15} />
-      </button>
-    </Tooltip>
-  );
-});
 
 function MemorySection({
   section,
@@ -152,6 +122,75 @@ function MemorySection({
             {displayTitle}
           </span>
           {section.version > 0 && <span className={css.itemTrailing}>v{section.version}</span>}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function SubagentsSection({
+  section,
+  labels,
+  onOpenSubagents,
+  interactive,
+}: {
+  readonly section: SummaryIslandSubagentsSectionData;
+  readonly labels: FloatingSummaryIslandLabels;
+  readonly onOpenSubagents?: (() => void) | undefined;
+  readonly interactive: boolean;
+}): ReactNode {
+  const workingText =
+    section.activeCount > 0
+      ? (labels.formatSubagentsWorking?.(section.activeCount) ?? `${section.activeCount} working`)
+      : null;
+  const doneText =
+    section.doneCount > 0
+      ? (labels.formatSubagentsDone?.(section.doneCount) ?? `${section.doneCount} done`)
+      : null;
+  const sidechatText =
+    section.sidechatCount > 0
+      ? (labels.formatSubagentsSidechats?.(section.sidechatCount) ??
+        `${section.sidechatCount} side chats`)
+      : null;
+
+  return (
+    <section className={css.section} data-summary-island-section="subagents">
+      <div className={css.sectionHeader}>
+        <span className={css.sectionTitle}>{labels.subagentsTitle ?? "Subagents"}</span>
+      </div>
+      <div className={css.itemList}>
+        <button
+          type="button"
+          className={clsx(css.itemBtn, css.subagentBtn)}
+          disabled={onOpenSubagents === undefined}
+          tabIndex={interactive ? undefined : -1}
+          data-summary-island-action="subagents"
+          onClick={onOpenSubagents}
+        >
+          <span className={css.subagentAvatars} aria-hidden="true">
+            {section.avatars.length > 0 ? (
+              section.avatars.map((avatar) => (
+                <SubagentAvatar key={avatar.id} seed={avatar.id} size={16} />
+              ))
+            ) : (
+              <span className={clsx(css.itemIcon, css.itemIconCrisp)}>
+                <IconNewChatOutlineRegular size={15} />
+              </span>
+            )}
+          </span>
+          <span className={css.subagentSummary}>
+            {workingText ? (
+              <span className={css.subagentWorkingShimmer} data-text={workingText}>
+                {workingText}
+              </span>
+            ) : null}
+            {workingText && doneText ? <span className={css.subagentDot}>·</span> : null}
+            {doneText ? <span>{doneText}</span> : null}
+            {(workingText || doneText) && sidechatText ? (
+              <span className={css.subagentDot}>·</span>
+            ) : null}
+            {sidechatText ? <span>{sidechatText}</span> : null}
+          </span>
         </button>
       </div>
     </section>
@@ -276,6 +315,7 @@ export const FloatingSummaryIsland = memo(function FloatingSummaryIsland({
   labels,
   layout,
   onOpenMemory,
+  onOpenSubagents,
   onOpenSubsession,
   onOpenChanges,
   onRequestClose,
@@ -315,6 +355,13 @@ export const FloatingSummaryIsland = memo(function FloatingSummaryIsland({
       : () => {
           if (mode === "overlay") onRequestClose?.();
           onOpenMemory();
+        };
+  const handleSubagentsClick =
+    onOpenSubagents === undefined
+      ? undefined
+      : () => {
+          if (mode === "overlay") onRequestClose?.();
+          onOpenSubagents();
         };
   const handleSubsessionClick =
     onOpenSubsession === undefined
@@ -361,6 +408,16 @@ export const FloatingSummaryIsland = memo(function FloatingSummaryIsland({
                   section={section}
                   labels={labels}
                   onOpenMemory={handleMemoryClick}
+                  interactive={open}
+                />
+              );
+            case "subagents":
+              return (
+                <SubagentsSection
+                  key="subagents"
+                  section={section}
+                  labels={labels}
+                  onOpenSubagents={handleSubagentsClick}
                   interactive={open}
                 />
               );

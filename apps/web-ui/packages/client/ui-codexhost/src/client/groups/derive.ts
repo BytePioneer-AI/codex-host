@@ -12,9 +12,8 @@ import {
   GROUP_MEMORY_MAX_KB,
   GROUP_MEMORY_MIN_KB,
   MAX_GROUP_AGENT_HOPS,
-  type GroupMember,
-  type GroupRoom,
-} from "@codexhost/shared-contracts";
+} from "@codexhost/shared-contracts/group-chat";
+import type { GroupMember, GroupRoom } from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   collectHiddenGroupThreadIds,
@@ -250,6 +249,50 @@ export function remoteSessionHostIdOf(sessionId: string): string | undefined {
     return undefined;
   }
   return undefined;
+}
+
+interface FormerGroupSeat {
+  readonly roomId: string;
+  readonly memberId: string;
+}
+
+export type SessionGroupPrefixInfo =
+  | { readonly roomId: string; readonly title: string }
+  | { readonly formerSeats: readonly FormerGroupSeat[] };
+
+export function deriveSessionGroupPrefixes(
+  rooms: readonly GroupRoom[],
+  showInSidebar: boolean,
+): Map<string, SessionGroupPrefixInfo> {
+  const current = new Map<string, GroupRoom>();
+  const former = new Map<string, FormerGroupSeat[]>();
+  for (const room of rooms) {
+    for (const member of room.members) {
+      if (member.status !== "removed" && !current.has(member.threadId)) {
+        current.set(member.threadId, room);
+      }
+      const history = member.formerThreadIds ?? [];
+      const ids = member.status === "removed" ? [...history, member.threadId] : history;
+      for (const threadId of ids) {
+        const seat = { roomId: room.roomId, memberId: member.memberId };
+        const seats = former.get(threadId);
+        if (seats === undefined) former.set(threadId, [seat]);
+        else if (!seats.some((s) => s.roomId === seat.roomId && s.memberId === seat.memberId)) {
+          seats.push(seat);
+        }
+      }
+    }
+  }
+  const prefixes = new Map<string, SessionGroupPrefixInfo>();
+  if (showInSidebar) {
+    for (const [threadId, room] of current) {
+      prefixes.set(threadId, { roomId: room.roomId, title: room.title });
+    }
+  }
+  for (const [threadId, formerSeats] of former) {
+    if (!current.has(threadId)) prefixes.set(threadId, { formerSeats });
+  }
+  return prefixes;
 }
 
 /** Project GroupRoom list into lightweight sidebar ordering metadata. */

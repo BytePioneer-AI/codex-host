@@ -284,9 +284,10 @@ function TabSlot({
     types.find((definition) => definition.kind === tab.kind),
   );
   const retained = seat === "sidebar.right.pane.tab" && definition?.keepMounted === true;
+  const pin = definition?.pinSessionView === true;
   useLayoutEffect(
-    () => (retained ? retainTab(tab.id, signal) : undefined),
-    [retained, retainTab, tab.id, signal],
+    () => (retained ? retainTab(tab.id, signal, pin ? { pin: true } : undefined) : undefined),
+    [retained, pin, retainTab, tab.id, signal],
   );
   const hookContext = useMemo(
     (): TabHookContext => ({
@@ -641,7 +642,7 @@ export function RightbarSeat({
     const element = panelRef.current;
     if (!active || !initialized || element === null) return;
     const DOCK_MOTION_SELECTOR =
-      '[data-dockkit-host="dock"], [data-dockkit-empty], [data-dockkit-divider]';
+      '[data-dockkit-host="dock"], [data-dockkit-pane-header], [data-dockkit-pane-frame], [data-dockkit-empty], [data-dockkit-divider]';
     let motionActive = false;
     let lastVisible: boolean | null = null;
     let lastOffset = Number.NaN;

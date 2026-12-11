@@ -1,5 +1,5 @@
 /** Root/subcall Tool composition with one keyed atomic dispatch path. */
-import { webToolOutputPreviews } from "@codexhost/shared-contracts";
+import { webToolOutputPreviews } from "@codexhost/shared-contracts/constants";
 import { LazyToolOutput } from "./components/LazyToolOutput.tsx";
 import { memo, useMemo, type ReactNode } from "react";
 import type { ToolCallBlock } from "@deepseek-ai/dsh-client-ui-chat/client";

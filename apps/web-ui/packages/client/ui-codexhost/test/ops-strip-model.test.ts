@@ -30,18 +30,36 @@ import {
   computeQuotaPopoverLayout,
   detectOrbSnapEdge,
   formatCompactPercent,
+  formatOrbPairLabels,
   mergeLiveQuotaCredits,
   quotaTone,
   reconcileFetchedAccountQuotas,
   remainingPercent,
   resolveOrbAnchor,
   selectOrbQuotas,
+  selectOrbWindowPair,
   shortHarnessName,
   summarizeAccountQuotas,
   summarizeCliUpdates,
   worstQuotaTone,
   type OpsQuotaPeriodLabels,
 } from "../src/client/ops-strip-model.ts";
+
+const ZH_LABELS: OpsQuotaPeriodLabels = {
+  fiveHour: "5 小时额度",
+  fiveHourShort: "5 小时",
+  fiveHourCompact: "5 小时",
+  sevenDay: "7 天额度",
+  sevenDayShort: "7 天",
+  sevenDayCompact: "7 天",
+  weekly: "周额度",
+  weeklyShort: "周额度",
+  weeklyCompact: "周",
+  monthly: "月额度",
+  monthlyShort: "月额度",
+  monthlyCompact: "月",
+  fallback: "账号额度",
+};
 
 const LABELS: OpsQuotaPeriodLabels = {
   fiveHour: "5-hour limit",
@@ -148,6 +166,11 @@ describe("ops-strip-model", () => {
       "codex",
       "deepseek",
     ]);
+    expect(accounts.map(selectOrbWindowPair)).toMatchObject([
+      { outer: { remainingPercent: 14 }, inner: { remainingPercent: 60 } },
+      { outer: { remainingPercent: 64 }, inner: { remainingPercent: 48 } },
+      undefined,
+    ]);
     expect(worstQuotaTone(accounts)).toBe("warn");
   });
 
@@ -195,6 +218,10 @@ describe("ops-strip-model", () => {
     expect(accounts[0]?.harnessId).toBe("codex");
     expect(accounts[0]?.tightest?.tone).toBe("critical");
     expect(accounts[0]?.tightest?.remainingPercent).toBe(4);
+    expect(accounts.map(selectOrbWindowPair)).toMatchObject([
+      { outer: { remainingPercent: 4 }, inner: { remainingPercent: 60 } },
+      undefined,
+    ]);
     expect(accounts[1]?.harnessId).toBe("kimi");
     expect(accounts[1]?.tightest?.remainingPercent).toBe(75);
   });
@@ -244,10 +271,241 @@ describe("ops-strip-model", () => {
     expect(accounts[0]?.tightest?.remainingPercent).toBe(60);
     expect(accounts[0]?.tightest?.tone).toBe("normal");
     expect(accounts[0]?.windows).toHaveLength(4);
+    expect(accounts.map(selectOrbWindowPair)).toEqual([undefined]);
   });
 
-  it("limits floating orb stack to 3 orbs with accurate overflow count", () => {
+  it.each(["weekly", "monthly"] as const)(
+    "shows a native daily window with a %s window in detail order",
+    (periodType) => {
+      const [account] = summarizeAccountQuotas({
+        locale: "zh-CN",
+        labels: LABELS,
+        codexAccounts: [],
+        harnessInspections: [
+          {
+            harnessId: "devin",
+            harnessName: "Devin",
+            account: {
+              credits: {
+                label: "Daily limit",
+                localizations: { "zh-CN": { label: "日额度" } },
+                periodType: "unknown",
+                usedPercent: 95,
+                productUsage: [{ product: "Other limit", periodType, usagePercent: 20 }],
+              },
+            },
+          },
+        ],
+      });
+      if (!account) throw new Error("Expected a quota account");
+      expect(selectOrbWindowPair(account)).toMatchObject({
+        outer: { label: "日额度", remainingPercent: 5 },
+        inner: {
+          label: periodType === "weekly" ? LABELS.weekly : LABELS.monthly,
+          remainingPercent: 80,
+        },
+      });
+    },
+  );
+
+  it("formats compact dual-ring labels and strips redundant scopes across Harnesses", () => {
     const accounts = summarizeAccountQuotas({
+      locale: "zh-CN",
+      labels: ZH_LABELS,
+      codexAccounts: [
+        {
+          account: { accountId: "codex-1", label: "Codex" },
+          usage: {
+            accountId: "codex-1",
+            usage: null,
+            freshness: "live",
+            observedAt: "2026-12-11T10:00:00Z",
+            accountCredits: {
+              usedPercent: 24,
+              periodType: "five_hour",
+              productUsage: [{ product: "weekly", periodType: "seven_day", usagePercent: 62 }],
+            },
+          },
+        },
+      ],
+      harnessInspections: [
+        {
+          harnessId: "cursor-cli",
+          harnessName: "Cursor",
+          account: {
+            credits: {
+              usedPercent: 38,
+              periodType: "monthly",
+              scope: { id: "auto", label: "Auto" },
+              productUsage: [
+                {
+                  product: "api",
+                  periodType: "monthly",
+                  scope: { id: "api", label: "API" },
+                  usagePercent: 12,
+                },
+              ],
+            },
+          },
+        },
+        {
+          harnessId: "devin",
+          harnessName: "Devin",
+          account: {
+            credits: {
+              label: "Daily limit",
+              localizations: { "zh-CN": { label: "日额度" } },
+              periodType: "unknown",
+              usedPercent: 83,
+              productUsage: [{ product: "Weekly", periodType: "weekly", usagePercent: 30 }],
+            },
+          },
+        },
+        {
+          harnessId: "kimi-code",
+          harnessName: "Kimi Code",
+          account: {
+            credits: {
+              usedPercent: 20,
+              periodType: "five_hour",
+              scope: { id: "kimi-code", label: "Kimi Code" },
+              productUsage: [{ product: "weekly", periodType: "weekly", usagePercent: 45 }],
+            },
+          },
+        },
+        {
+          harnessId: "antigravity",
+          harnessName: "Antigravity CLI",
+          account: {
+            credits: {
+              usedPercent: 15,
+              periodType: "five_hour",
+              scope: { id: "gemini", label: "Gemini 模型" },
+              productUsage: [
+                {
+                  product: "gemini-weekly",
+                  periodType: "weekly",
+                  scope: { id: "gemini", label: "Gemini 模型" },
+                  usagePercent: 55,
+                },
+              ],
+            },
+          },
+        },
+        {
+          harnessId: "claude-code",
+          harnessName: "Claude Code",
+          account: {
+            credits: {
+              usedPercent: 10,
+              periodType: "five_hour",
+              productUsage: [
+                {
+                  product: "sonnet-weekly",
+                  periodType: "seven_day",
+                  scope: { id: "sonnet", label: "Sonnet" },
+                  usagePercent: 35,
+                },
+              ],
+            },
+          },
+        },
+      ],
+    });
+
+    const byId = new Map(accounts.map((account) => [account.harnessId, account]));
+    const pairOf = (id: string) => {
+      const account = byId.get(id);
+      if (!account) throw new Error(`Missing ${id}`);
+      const pair = selectOrbWindowPair(account);
+      if (!pair) throw new Error(`Expected dual pair for ${id}`);
+      return formatOrbPairLabels(account, pair);
+    };
+
+    expect(pairOf("codex")).toEqual({ outer: "5 小时", inner: "7 天" });
+    expect(pairOf("cursor-cli")).toEqual({ outer: "Auto", inner: "API" });
+    expect(pairOf("devin")).toEqual({ outer: "日", inner: "周" });
+    expect(pairOf("kimi-code")).toEqual({ outer: "5 小时", inner: "周" });
+    expect(pairOf("antigravity")).toEqual({ outer: "5 小时", inner: "周" });
+    expect(pairOf("claude-code")).toEqual({ outer: "5 小时", inner: "Sonnet · 7 天" });
+
+    const [enDevin, enCodex] = summarizeAccountQuotas({
+      locale: "en-US",
+      labels: LABELS,
+      codexAccounts: [
+        {
+          account: { accountId: "codex-en", label: "Codex" },
+          usage: {
+            accountId: "codex-en",
+            usage: { planFiveHourUsedPercent: 30, planSevenDayUsedPercent: 50 },
+            freshness: "live",
+            observedAt: "2026-12-11T10:00:00Z",
+          },
+        },
+      ],
+      harnessInspections: [
+        {
+          harnessId: "devin",
+          harnessName: "Devin",
+          account: {
+            credits: {
+              label: "Daily limit",
+              periodType: "unknown",
+              usedPercent: 80,
+              productUsage: [{ product: "Weekly", periodType: "weekly", usagePercent: 25 }],
+            },
+          },
+        },
+      ],
+    });
+    expect(enDevin?.harnessId).toBe("devin");
+    expect(enCodex?.harnessId).toBe("codex");
+    expect(formatOrbPairLabels(enDevin!, selectOrbWindowPair(enDevin!)!)).toEqual({
+      outer: "Daily",
+      inner: "Weekly",
+    });
+    expect(formatOrbPairLabels(enCodex!, selectOrbWindowPair(enCodex!)!)).toEqual({
+      outer: "5h",
+      inner: "7d",
+    });
+  });
+
+  it.each([
+    { monthlyUsed: 97, remaining: 3 },
+    { monthlyUsed: 20, remaining: 25 },
+  ])(
+    "keeps a single ring with three windows when monthly usage is $monthlyUsed%",
+    ({ monthlyUsed, remaining }) => {
+      const [account] = summarizeAccountQuotas({
+        locale: "en-US",
+        labels: LABELS,
+        codexAccounts: [],
+        harnessInspections: [
+          {
+            harnessId: "example",
+            harnessName: "Example",
+            account: {
+              credits: {
+                usedPercent: 75,
+                periodType: "five_hour",
+                productUsage: [
+                  { product: "Weekly limit", periodType: "weekly", usagePercent: 50 },
+                  { product: "Monthly limit", periodType: "monthly", usagePercent: monthlyUsed },
+                ],
+              },
+            },
+          },
+        ],
+      });
+      if (!account) throw new Error("Expected a quota account");
+      expect(account.windows).toHaveLength(3);
+      expect(account.tightest?.remainingPercent).toBe(remaining);
+      expect(selectOrbWindowPair(account)).toBeUndefined();
+    },
+  );
+
+  it("shows 4 accounts directly without a +1 row and collapses 5+ accounts to 3 + overflow", () => {
+    const fourAccounts = summarizeAccountQuotas({
       locale: "en-US",
       labels: LABELS,
       codexAccounts: [],
@@ -275,9 +533,28 @@ describe("ops-strip-model", () => {
       ],
     });
 
-    const selected = selectOrbQuotas(accounts);
-    expect(selected.visible).toHaveLength(3);
-    expect(selected.overflowCount).toBe(1);
+    const selectedFour = selectOrbQuotas(fourAccounts);
+    expect(selectedFour.visible).toHaveLength(4);
+    expect(selectedFour.overflowCount).toBe(0);
+
+    const fiveAccounts = [
+      ...fourAccounts,
+      ...summarizeAccountQuotas({
+        locale: "en-US",
+        labels: LABELS,
+        codexAccounts: [],
+        harnessInspections: [
+          {
+            harnessId: "deepseek",
+            harnessName: "DeepSeek",
+            account: { balance: { amount: 42.5, currency: "CNY" } },
+          },
+        ],
+      }),
+    ];
+    const selectedFive = selectOrbQuotas(fiveAccounts);
+    expect(selectedFive.visible).toHaveLength(3);
+    expect(selectedFive.overflowCount).toBe(2);
     expect(shortHarnessName("github-copilot", "GitHub Copilot")).toBe("Copilot");
     expect(shortHarnessName("antigravity", "Antigravity")).toBe("Antigravity");
   });

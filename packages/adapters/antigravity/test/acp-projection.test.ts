@@ -501,6 +501,62 @@ describe("tool lifecycle and file changes", () => {
     ]);
     expect(tools.completedSnapshots()).toEqual([]);
   });
+  it("projects schedule as toolExecution and settles schedule and daemon run_command without detaching", () => {
+    const { tools, events } = tracker();
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "sched-1",
+      name: "schedule",
+      kind: "execute",
+      args: { DurationSeconds: 60, Prompt: "check status" },
+      status: "in_progress",
+    });
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "daemon-1",
+      name: "run_command",
+      kind: "execute",
+      args: { CommandLine: "npm run dev", IsDaemon: true },
+      status: "in_progress",
+    });
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "daemon-2",
+      name: "run_command",
+      kind: "execute",
+      rawInput: { command: "vite", isDaemon: true },
+      status: "in_progress",
+    });
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "oneshot-1",
+      name: "run_command",
+      kind: "execute",
+      args: { CommandLine: "sleep 30", IsDaemon: false },
+      status: "in_progress",
+    });
+
+    const started = events.flatMap((event) => (event.type === "item.started" ? [event.item] : []));
+    expect(started[0]).toMatchObject({ type: "toolExecution", toolName: "schedule" });
+    expect(started[1]).toMatchObject({ type: "commandExecution", command: "npm run dev" });
+    expect(started[2]).toMatchObject({ type: "commandExecution", command: "vite" });
+    expect(started[3]).toMatchObject({ type: "commandExecution", command: "sleep 30" });
+
+    expect(tools.detachPending(new Set(["sched-1", "daemon-1", "daemon-2", "oneshot-1"]))).toEqual(
+      new Set(["oneshot-1"]),
+    );
+    expect(events.filter((event) => event.type === "item.detached")).toHaveLength(1);
+
+    tools.finishPending({ status: "succeeded" });
+    const completed = tools.completedSnapshots();
+    expect(completed).toHaveLength(3);
+    expect(completed.map(({ item, outcome }) => [item.type, outcome.status])).toEqual([
+      ["toolExecution", "succeeded"],
+      ["commandExecution", "succeeded"],
+      ["commandExecution", "succeeded"],
+    ]);
+  });
+
   it("emits generic tool output and closes pending items on cancellation", () => {
     const { tools, events } = tracker();
     tools.handleToolEvent({
@@ -565,6 +621,43 @@ describe("tool lifecycle and file changes", () => {
       });
     },
   );
+  it("extracts PascalCase Antigravity Role, TypeName, and Prompt instead of falling back to invoke_subagent", () => {
+    const { tools } = tracker();
+    const id = "22345678-1234-1234-1234-123456789abc";
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "agy-sub",
+      name: "invoke_subagent",
+      title: "invoke_subagent",
+      args: {
+        Role: "AI News Researcher",
+        TypeName: "self",
+        Prompt: "Research recent AI developments\nand summarize findings.",
+        Model: "inherit",
+      },
+    });
+    tools.handleToolEvent({
+      type: "tool.update",
+      toolCallId: "agy-sub",
+      rawOutput: { conversation_id: id },
+      status: "completed",
+    });
+    expect(tools.completedSnapshots()[0]).toMatchObject({
+      item: {
+        type: "subagentDelegation",
+        operation: "spawn",
+        prompt: "Research recent AI developments\nand summarize findings.",
+        subagents: [
+          {
+            nativeSubagentId: id,
+            description: "AI News Researcher",
+            role: "self",
+            status: "completed",
+          },
+        ],
+      },
+    });
+  });
 });
 
 describe("history replay", () => {

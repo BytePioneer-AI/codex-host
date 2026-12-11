@@ -17,12 +17,12 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
+import { splitAnnotatedMessage } from "@codexhost/shared-contracts/annotations";
 import {
-  splitAnnotatedMessage,
   splitGroupMentionSegments,
   stripGroupMentionLinks,
-  type GroupRoom,
-} from "@codexhost/shared-contracts";
+} from "@codexhost/shared-contracts/group-chat";
+import type { GroupRoom } from "@codexhost/shared-contracts";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";

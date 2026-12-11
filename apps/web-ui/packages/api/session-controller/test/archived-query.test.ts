@@ -1021,3 +1021,95 @@ it("paginates unloaded descendants via loadMoreChildren, skips head-overlapping 
     await manager.dispose();
   }
 });
+
+it.each(["head refresh", "archive scope change", "reconnect"] as const)(
+  "restarts child pagination after %s and ignores the old last page",
+  async (reset) => {
+    const { manager, list } = fixture();
+    const oldLastPage = Promise.withResolvers<RemoteResult<SessionListValue>>();
+    const previousChild = SessionId("previous-child");
+    const recoveredChild = SessionId("recovered-child");
+    try {
+      await manager.refreshList();
+      list.mockResolvedValueOnce(paged([row(ordinary), row(previousChild)], "child-cursor"));
+      await manager.loadMoreChildren(ordinary);
+      list.mockReturnValueOnce(oldLastPage.promise);
+      const pending = manager.loadMoreChildren(ordinary);
+      expect(list).toHaveBeenLastCalledWith({
+        parentSessionId: ordinary,
+        cursor: "child-cursor",
+        includeArchived: false,
+        limit: 25,
+      });
+
+      const includeArchived = reset === "archive scope change";
+      if (includeArchived) await manager.setIncludeArchived(true);
+      else {
+        if (reset === "reconnect") manager.handleConnected();
+        await manager.refreshList();
+      }
+      expect(manager.getListSnapshot().parentChildrenHistory[ordinary]).toBeUndefined();
+
+      list.mockResolvedValueOnce(paged([row(ordinary), row(recoveredChild)], null));
+      await manager.loadMoreChildren(ordinary);
+      expect(list).toHaveBeenLastCalledWith({
+        parentSessionId: ordinary,
+        includeArchived,
+        limit: 25,
+      });
+      oldLastPage.resolve(paged([row(ordinary), row(deleted)], null));
+      await pending;
+      expect(ids(manager)).toEqual(expect.arrayContaining([ordinary, recoveredChild]));
+      expect(ids(manager)).not.toContain(deleted);
+      expect(ids(manager).filter((id) => id === ordinary)).toHaveLength(1);
+      expect(manager.getListSnapshot().parentChildrenHistory[ordinary]).toBe("done");
+    } finally {
+      oldLastPage.resolve(paged([], null));
+      await manager.dispose();
+    }
+  },
+);
+
+it("skips redundant session/list reloads on reconnect when catalogRev is unchanged and falls back when stateVector is absent", async () => {
+  const active = SessionId("active-sv");
+  const list = vi.fn().mockResolvedValue(paged([row(active)]));
+  const manager = new SessionManager({ session: { list } } as unknown as SessionRemotes);
+  const baseVector = {
+    catalogRev: 5,
+    workspaceRev: 1,
+    settingsRev: 1,
+    modelsRev: 1,
+    extensionsRev: 1,
+    groupsRev: 1,
+    permissionsRev: 1,
+  };
+  try {
+    // Initial connect loads the session catalog once.
+    manager.handleConnected({ stateVector: baseVector });
+    await vi.waitFor(() => expect(manager.getListSnapshot().phase).toBe("ready"));
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(ids(manager)).toEqual([active]);
+
+    // Reconnect with identical catalogRev: 0 redundant session/list RPCs and preserved catalog.
+    manager.handleConnected({
+      stateVector: { ...baseVector },
+      changedSubsystems: new Set(),
+    });
+    await Promise.resolve();
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(ids(manager)).toEqual([active]);
+
+    // Reconnect with bumped catalogRev: refreshes session/list.
+    manager.handleConnected({
+      stateVector: { ...baseVector, catalogRev: 6 },
+      changedSubsystems: new Set(["catalogRev"]),
+    });
+    await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+
+    // Reconnect against an older server without stateVector: falls back to legacy reload.
+    manager.handleConnected();
+    await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(3));
+  } finally {
+    await manager.dispose();
+  }
+});

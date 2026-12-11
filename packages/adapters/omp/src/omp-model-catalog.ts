@@ -21,6 +21,7 @@ export interface OmpNativeModel extends Pick<OmpNativeModelRef, "provider" | "id
   api?: string;
   fastEligible?: false;
   serviceTiers?: readonly string[];
+  supportedThinkingOptionIds?: readonly HarnessThinkingOptionId[];
 }
 
 type OmpModelMetadata = Omit<OmpNativeModel, "reasoning">;
@@ -193,6 +194,13 @@ export function normalizeOmpThinkingOptions(
   );
 }
 
+function sameThinkingOptionIds(
+  left: readonly HarnessThinkingOptionId[],
+  right: readonly HarnessThinkingOptionId[],
+): boolean {
+  return left.length === right.length && left.every((id, index) => id === right[index]);
+}
+
 export function normalizeOmpModelCatalog(
   nativeModels: readonly OmpNativeModel[],
   effectiveModel: OmpNativeModelRef | null,
@@ -211,6 +219,21 @@ export function normalizeOmpModelCatalog(
       }
       if (supportsOmpChatGptFast(existing) !== supportsOmpChatGptFast(native)) {
         throw new Error("Omp duplicate Model entries disagree on service tiers");
+      }
+      if (native.supportedThinkingOptionIds !== undefined) {
+        if (existing.supportedThinkingOptionIds === undefined) {
+          byRef.set(ref.id, {
+            ...existing,
+            supportedThinkingOptionIds: native.supportedThinkingOptionIds,
+          });
+        } else if (
+          !sameThinkingOptionIds(
+            existing.supportedThinkingOptionIds,
+            native.supportedThinkingOptionIds,
+          )
+        ) {
+          throw new Error("Omp duplicate Model entries disagree on thinking capability");
+        }
       }
       continue;
     }
@@ -238,6 +261,9 @@ export function normalizeOmpModelCatalog(
     : [];
   const allThinkingOptionIds = thinkingOptions.map(({ id }) => id);
   const offThinkingOptionId = thinkingOptions.find(({ id }) => id === "off")?.id;
+  const effectiveThinkingOptionIds = thinkingLevels
+    ? allThinkingOptionIds.filter((id) => thinkingLevels.includes(id))
+    : allThinkingOptionIds;
   const models = [...byRef]
     .map(([id, native]) => ({
       ref: { id },
@@ -246,7 +272,13 @@ export function normalizeOmpModelCatalog(
         ? { fastModel: { id, serviceTier: "priority" as const } }
         : {}),
       supportedThinkingOptionIds: native.reasoning
-        ? allThinkingOptionIds
+        ? id === defaultModel?.id
+          ? effectiveThinkingOptionIds
+          : native.supportedThinkingOptionIds !== undefined
+            ? allThinkingOptionIds.filter((level) =>
+                native.supportedThinkingOptionIds!.includes(level),
+              )
+            : allThinkingOptionIds
         : offThinkingOptionId
           ? [offThinkingOptionId]
           : [],

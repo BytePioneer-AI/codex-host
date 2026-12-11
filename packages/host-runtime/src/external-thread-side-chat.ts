@@ -151,6 +151,21 @@ export function withoutInjectedText(
 }
 
 /**
+ * Distinguish an explicit `inheritedTurnCount` (including explicit `0`) from a missing or
+ * invalid boundary so read-only Side Chat viewers never leak inherited parent history.
+ */
+export function hasKnownSideChatBoundary(
+  record: Pick<StoredThreadRecordV1, "attachedToThreadId" | "inheritedTurnCount">,
+): boolean {
+  if (!record.attachedToThreadId) return true;
+  return (
+    typeof record.inheritedTurnCount === "number" &&
+    Number.isInteger(record.inheritedTurnCount) &&
+    record.inheritedTurnCount >= 0
+  );
+}
+
+/**
  * Like native Codex, an attached Side Chat lists only its own Turns; the history it inherited
  * from its source stays in the Native Session as context.
  */

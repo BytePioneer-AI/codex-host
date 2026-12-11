@@ -879,4 +879,24 @@ describe("DelegationWatchService", () => {
     expect(fake.sent).toHaveLength(1);
     await expect(service.watches()).resolves.toEqual({ watches: [] });
   });
+
+  it("nudges only the matching local watched Thread without re-reading unrelated watched Threads", async () => {
+    const fake = runtime({
+      childA: { status: "running" },
+      childB: { status: "running" },
+      parent: { status: "completed" },
+    });
+    const service = new DelegationWatchService(fake, { pollIntervalMs: 30_000 });
+    await service.watch({ threadId: "childA", notifyThreadId: "parent", timeoutMs: 60_000 });
+    await service.watch({ threadId: "childB", notifyThreadId: "parent", timeoutMs: 60_000 });
+    fake.read.mockClear();
+
+    fake.update("childA", { status: "completed" });
+    service.nudge("childA");
+    await vi.advanceTimersByTimeAsync(1);
+    const readIds = fake.read.mock.calls.map(([input]) => input.threadId);
+    expect(readIds).toEqual(["childA"]);
+    expect(fake.sent).toHaveLength(1);
+    service.close();
+  });
 });

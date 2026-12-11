@@ -20,6 +20,7 @@ import {
   harnessThinkingOptionIdSchema,
   hostThreadIdSchema,
   type ExternalThreadForkParams,
+  type GitHubStarPromptActionParams,
   type ThreadHandoffParams,
   type HarnessModelRef,
   type HarnessPermissionModeId,
@@ -894,6 +895,26 @@ export function installCurrentRendererAdapter(): {
     async starGitHubRepository() {
       const client = disposed ? null : clients.forHost("local");
       return (await client?.starGitHubRepository?.()) ?? { ghAvailable: false, starred: false };
+    },
+    async getGitHubStarPrompt() {
+      const client = disposed ? null : clients.forHost("local");
+      return (
+        (await client?.getGitHubStarPrompt?.()) ?? {
+          ghAvailable: false,
+          starred: false,
+          showCard: false,
+        }
+      );
+    },
+    async sendGitHubStarPromptAction(params: GitHubStarPromptActionParams) {
+      const client = disposed ? null : clients.forHost("local");
+      return (
+        (await client?.sendGitHubStarPromptAction?.(params)) ?? {
+          ghAvailable: false,
+          starred: false,
+          showCard: false,
+        }
+      );
     },
     openWeb: async () => {
       const client = disposed ? null : clients.forHost("local");

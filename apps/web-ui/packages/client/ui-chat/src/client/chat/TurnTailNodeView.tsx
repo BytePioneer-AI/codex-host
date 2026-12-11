@@ -36,6 +36,7 @@ function lastContent(
 /** Turn-local actions and feature tail over the Location index, independent of Assistant placement. */
 export const TurnTailNodeView = memo(function TurnTailNodeView({
   node,
+  readOnly,
   openFile,
   forkAt,
   handoffAt,
@@ -76,7 +77,7 @@ export const TurnTailNodeView = memo(function TurnTailNodeView({
   if (turn === undefined) return null;
   const closing = data.closing;
   const owner: TurnTailOwnerProps = { turn, seq: closing?.finalNode.seq ?? data.seq, openFile };
-  const tail = renderSlot("conversation.chat.turnTail", owner);
+  const tail = readOnly === true ? null : renderSlot("conversation.chat.turnTail", owner);
   if (closing === null)
     return tail === null ? null : (
       <div className={css.root} data-turn-tail={data.turn}>
@@ -87,7 +88,7 @@ export const TurnTailNodeView = memo(function TurnTailNodeView({
   // durable message and contribute no per-message actions.
   const messageId = closing.finalNode.messageId;
   const assistantActions =
-    messageId === undefined
+    readOnly === true || messageId === undefined
       ? null
       : renderSlot("conversation.chat.assistant-actions", { messageId });
   return (

@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { ApprovalCard, type ApprovalCardAction } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ApprovalReview, PendingQuestion, QuestionComposerProps } from "./contract/slots.ts";
+import css from "./ApprovalReviewPanel.module.css";
 
 export type ApprovalReviewPanelProps = {
   pending: PendingQuestion;
@@ -48,26 +49,28 @@ export function ApprovalReviewPanel({ pending, review, t }: ApprovalReviewPanelP
   };
 
   return (
-    <ApprovalCard
-      cardKey={pending.key}
-      headline={review.question}
-      meta={review.toolLabel}
-      command={review.command}
-      files={review.files}
-      detail={review.detail}
-      actions={actions}
-      busy={busy}
-      error={error}
-      onAction={decide}
-      labels={{
-        detailAria: t("approval.detailAria"),
-        expand: t("approval.expand"),
-        collapse: t("approval.collapse"),
-        moreOptions: t("approval.moreOptions"),
-        categoryTerminal: t("approval.categoryTerminal"),
-        categoryFiles: t("approval.categoryFiles"),
-        categoryPermission: t("approval.categoryPermission"),
-      }}
-    />
+    <div className={css.host} data-approval-review-panel="">
+      <ApprovalCard
+        cardKey={pending.key}
+        headline={review.question}
+        meta={review.toolLabel}
+        command={review.command}
+        files={review.files}
+        detail={review.detail}
+        actions={actions}
+        busy={busy}
+        error={error}
+        onAction={decide}
+        labels={{
+          detailAria: t("approval.detailAria"),
+          expand: t("approval.expand"),
+          collapse: t("approval.collapse"),
+          moreOptions: t("approval.moreOptions"),
+          categoryTerminal: t("approval.categoryTerminal"),
+          categoryFiles: t("approval.categoryFiles"),
+          categoryPermission: t("approval.categoryPermission"),
+        }}
+      />
+    </div>
   );
 }

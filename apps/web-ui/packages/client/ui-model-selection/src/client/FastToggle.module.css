@@ -15,6 +15,10 @@
   color: var(--dsw-alias-label-caption);
   cursor: pointer;
   touch-action: manipulation;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .toggle[data-enabled] {
@@ -29,6 +33,7 @@
 
 .toggle:active:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-hover);
+  transform: scale(0.93);
 }
 
 .toggle:focus-visible {
@@ -53,5 +58,11 @@
   .toggle {
     width: 36px;
     height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toggle {
+    transition: none;
   }
 }

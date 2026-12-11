@@ -66,10 +66,29 @@
   color: var(--dsw-alias-label-secondary);
   background: transparent;
   cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
 }
 
 .action:hover {
   background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.action:active {
+  background: var(--dsw-alias-interactive-bg-active);
+  transform: scale(var(--dsw-press-scale-sm));
+}
+
+.action[data-copied="true"] {
+  color: var(--dsw-alias-state-success-primary);
+}
+
+.copiedIcon {
+  animation: code-copy-pop var(--dsw-duration-normal) var(--dsw-ease-spring);
 }
 
 .action:focus-visible {
@@ -82,4 +101,25 @@
   font: var(--dsw-font-markdown-code-block);
   font-variant-ligatures: none;
   overflow-x: auto;
+}
+
+@keyframes code-copy-pop {
+  from {
+    opacity: 0.4;
+    transform: scale(0.72);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .action {
+    transition: none;
+  }
+
+  .copiedIcon {
+    animation: none;
+  }
 }

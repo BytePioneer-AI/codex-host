@@ -2,19 +2,32 @@ body {
   --dsw-linear-gradient-think: linear-gradient(180deg, #fff 20.19%, rgba(255, 255, 255, 0) 100%);
   --dsw-linear-think-select: linear-gradient(180deg, #f5f6f7 20.19%, rgba(245, 246, 247, 0) 100%);
   /* 阴影 */
-  --dsw-shadow-lv1: 0 2px 4px 0 rgba(0, 0, 0, 0.05);
-  --dsw-shadow-lv1-blur: 0 4px 12px 0 rgba(0, 0, 0, 0.02);
-  --dsw-shadow-lv2: 0 4px 12px 0 rgba(0, 0, 0, 0.02), 0 2px 8px 0 rgba(0, 0, 0, 0.04);
+  --dsw-shadow-lv1: 0 1px 2px 0 rgba(15, 17, 21, 0.05), 0 2px 4px 0 rgba(15, 17, 21, 0.03);
+  --dsw-shadow-lv1-blur: 0 4px 12px 0 rgba(15, 17, 21, 0.03);
+  --dsw-shadow-lv2: 0 4px 12px 0 rgba(15, 17, 21, 0.04), 0 2px 6px 0 rgba(15, 17, 21, 0.04);
   --dsw-shadow-lv3:
-    0 0 1px 0 rgba(0, 0, 0, 0.2), 0 0 4px 0 rgba(0, 0, 0, 0.02), 0 12px 32px 0 rgba(0, 0, 0, 0.08);
+    0 0 1px 0 rgba(15, 17, 21, 0.16), 0 4px 12px 0 rgba(15, 17, 21, 0.05),
+    0 14px 34px -4px rgba(15, 17, 21, 0.11);
+  --dsw-control-shadow: 0 1px 2px 0 rgba(15, 17, 21, 0.08), 0 0 0 0.5px rgba(15, 17, 21, 0.04);
+  --dsw-control-shadow-active:
+    0 0.5px 1px 0 rgba(15, 17, 21, 0.08), 0 0 0 0.5px rgba(15, 17, 21, 0.05);
   /* Elevation：浮层/面板/面型按钮的描边+投影三件套。0.5px 发丝描边画在
-     box-shadow 里（组件配 border: 0，不占布局），叠两层极淡柔光；深色主题下
-     柔光几乎不可见，由描边承担分离。描边颜色经 --dsw-elevation-stroke-color
-     间接，组件可重绑（菜单面重绑最浅的 l1、输入框重绑 l2，输入框的
-     workspace-trigger 态置 transparent 只保留柔光）。soft 供输入框：更大
-     模糊、更低透明度的柔光。默认色只声明在 body 上，让表面的重绑沿继承
-     传给真正消费投影的后代。 */
+     box-shadow 里（组件配 border: 0，不占布局），叠极细顶缘内高光与两层柔和
+     漫反射投影；深色主题下通过更深的环境投影与微妙顶缘高光建立空间分离。
+     描边颜色经 --dsw-elevation-stroke-color 间接，组件可重绑（菜单面重绑
+     最浅的 l1、输入框重绑 l2，输入框的 workspace-trigger 态置 transparent
+     只保留柔光）。soft 供输入框：更大模糊、更低透明度的柔光。默认色只声明
+     在 body 上，让表面的重绑沿继承传给真正消费投影的后代。 */
   --dsw-elevation-stroke-color: var(--dsw-alias-border-l4);
+  --dsw-elevation-highlight: inset 0 0.5px 0 0 rgba(255, 255, 255, 0.65);
+  --dsw-elevation-panel-shadow:
+    0 3px 10px -1px rgba(15, 17, 21, 0.04), 0 1px 3px 0 rgba(15, 17, 21, 0.03),
+    0 0 16px 0 rgba(15, 17, 21, 0.02);
+  --dsw-elevation-prominent-shadow:
+    0 8px 24px -4px rgba(15, 17, 21, 0.09), 0 2px 6px -1px rgba(15, 17, 21, 0.04),
+    0 0 1px 0 rgba(15, 17, 21, 0.04);
+  --dsw-elevation-soft-shadow:
+    0 4px 16px 0 rgba(15, 17, 21, 0.035), 0 1px 4px 0 rgba(15, 17, 21, 0.025);
   /* Blocking masks dim the page; menu backgrounds retain their blur. */
   --dsw-mask-blur: none;
   --dsw-menu-backdrop-filter: blur(40px) saturate(150%);
@@ -32,16 +45,30 @@ body,
 body * {
   --dsw-elevation-stroke: 0 0 0 0.5px var(--dsw-elevation-stroke-color);
   --dsw-elevation-panel:
-    var(--dsw-elevation-stroke), 0 3px 8px 0 rgba(0, 0, 0, 0.03), 0 0 16px 0 rgba(0, 0, 0, 0.02);
+    var(--dsw-elevation-stroke), var(--dsw-elevation-highlight), var(--dsw-elevation-panel-shadow);
   --dsw-elevation-prominent:
-    var(--dsw-elevation-stroke), 0 3px 8px 0 rgba(0, 0, 0, 0.04), 0 0 20px 0 rgba(0, 0, 0, 0.05);
-  --dsw-elevation-soft:
-    var(--dsw-elevation-stroke), 0 4px 16px 0 rgba(0, 0, 0, 0.03), 0 0 24px 0 rgba(0, 0, 0, 0.03);
+    var(--dsw-elevation-stroke), var(--dsw-elevation-highlight),
+    var(--dsw-elevation-prominent-shadow);
+  --dsw-elevation-soft: var(--dsw-elevation-stroke), var(--dsw-elevation-soft-shadow);
 }
 
 body[data-ds-dark-theme] {
   --dsw-linear-gradient-think: linear-gradient(180deg, #151517 20.19%, rgba(21, 21, 23, 0) 100%);
   --dsw-linear-think-select: linear-gradient(180deg, #232325 20.19%, rgba(35, 35, 37, 0) 100%);
+  --dsw-shadow-lv1: 0 1px 2px 0 rgba(0, 0, 0, 0.28), 0 2px 6px 0 rgba(0, 0, 0, 0.16);
+  --dsw-shadow-lv2: 0 6px 16px -2px rgba(0, 0, 0, 0.32), 0 2px 6px 0 rgba(0, 0, 0, 0.22);
+  --dsw-shadow-lv3:
+    0 0 0 0.5px rgba(255, 255, 255, 0.08), inset 0 0.5px 0 0 rgba(255, 255, 255, 0.07),
+    0 12px 32px -4px rgba(0, 0, 0, 0.48), 0 4px 12px 0 rgba(0, 0, 0, 0.28);
+  --dsw-control-shadow:
+    0 1px 3px 0 rgba(0, 0, 0, 0.34), inset 0 0.5px 0 0 rgba(255, 255, 255, 0.09);
+  --dsw-control-shadow-active:
+    0 0.5px 1px 0 rgba(0, 0, 0, 0.3), inset 0 0.5px 0 0 rgba(255, 255, 255, 0.06);
+  --dsw-elevation-highlight: inset 0 0.5px 0 0 rgba(255, 255, 255, 0.08);
+  --dsw-elevation-panel-shadow: 0 6px 18px -2px rgba(0, 0, 0, 0.32), 0 2px 6px 0 rgba(0, 0, 0, 0.2);
+  --dsw-elevation-prominent-shadow:
+    0 14px 36px -6px rgba(0, 0, 0, 0.5), 0 4px 12px -2px rgba(0, 0, 0, 0.3);
+  --dsw-elevation-soft-shadow: 0 6px 20px -2px rgba(0, 0, 0, 0.28), 0 2px 6px 0 rgba(0, 0, 0, 0.18);
 }
 
 /* ---------- 字体 ---------- */

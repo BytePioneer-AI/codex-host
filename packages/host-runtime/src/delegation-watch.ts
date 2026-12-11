@@ -102,6 +102,7 @@ interface Barrier {
   record: PersistedWatchSet;
   initial?: PromiseWithResolvers<void>;
   registration?: Promise<WatchSetSnapshot>;
+  rebindPending?: boolean;
 }
 interface Watch extends PersistedWatch {
   sendStarted?: boolean;
@@ -281,7 +282,7 @@ export class DelegationWatchService {
   readonly #restoreGraceMs: number;
   readonly #ready: Promise<void>;
   readonly #watches: Watch[] = [];
-  readonly #rebindHolds = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
+  readonly #rebindHolds = new Map<string, PromiseWithResolvers<void> & { applying: boolean }>();
   readonly #cancelling = new Map<string, number>();
   readonly #inFlightTargets = new Set<string>();
   readonly #closeAbort = new AbortController();
@@ -348,7 +349,9 @@ export class DelegationWatchService {
     };
   }
   async watchAll(record: PersistedWatchSet) {
-    await this.#ready;
+    if (this.#restoring) await this.#ready;
+    while (this.#rebindHolds.get(record.notifyThreadId)?.applying)
+      await this.#rebindHolds.get(record.notifyThreadId)!.promise;
     if (this.#closed) throw new DelegationControlError("INTERNAL_ERROR", "Host Runtime is closing");
     if (record.requestId) {
       for (const existing of this.#sets.values()) {
@@ -486,7 +489,11 @@ export class DelegationWatchService {
       if (final) {
         await this.#setStore?.remove(value.watchSetId);
         setTimeout(() => this.#sets.delete(value.watchSetId), 300000).unref();
-      } else await this.#setStore?.save(value);
+      } else {
+        // An earlier queued rebind may have committed while this snapshot waited.
+        value.notifyThreadId = record.notifyThreadId;
+        await this.#setStore?.save(value);
+      }
       this.#unsaved.delete(record);
     }).catch((error) => {
       this.#unsaved.add(record);
@@ -506,6 +513,10 @@ export class DelegationWatchService {
   }
   async unwatchAll(input: WatchSetLookup) {
     await this.#ready;
+    while (this.#rebindHolds.has(input.notifyThreadId)) {
+      this.#owned(input);
+      await this.#rebindHolds.get(input.notifyThreadId)!.promise;
+    }
     const barrier = this.#owned(input),
       { record } = barrier;
     const inFlight = record.deliveryState === "inFlight",
@@ -527,15 +538,11 @@ export class DelegationWatchService {
   }
 
   #handoffSubscriptions(source: string) {
-    return this.#watches.flatMap((watch) => {
+    if (isSyntheticOrigin(source)) return [];
+    const singles = this.#watches.flatMap((watch) => {
       const mail = watch.message !== undefined;
       const subscriber = mail ? watch.watchAfterDelivery : watch;
-      if (
-        watch.barrier ||
-        subscriber?.notifyThreadId !== source ||
-        isSyntheticOrigin(source) ||
-        watch.state === "undeliverable"
-      )
+      if (watch.barrier || subscriber?.notifyThreadId !== source || watch.state === "undeliverable")
         return [];
       if (
         watch.state === "pendingDelivery" &&
@@ -551,54 +558,111 @@ export class DelegationWatchService {
         threadId: watch.threadId,
         ...(watch.hostId ? { hostId: watch.hostId } : {}),
       };
-      return [{ watch, subscriber, identity, previousState: mail ? "afterDelivery" : watch.state }];
+      return [
+        {
+          watch,
+          subscriber,
+          identity,
+          previousState: mail ? "afterDelivery" : watch.state,
+          inFlight: !mail && !!watch.sendStarted,
+        },
+      ];
     });
+    const sets = [...this.#sets.values()].flatMap((barrier) => {
+      const { record } = barrier;
+      if (barrier.initial || record.notifyThreadId !== source) return [];
+      const state = record.deliveryState;
+      const inFlight = state === "inFlight";
+      if (
+        !inFlight &&
+        state !== "watching" &&
+        !(state === "pendingDelivery" && Date.now() < (record.deliveryDeadline ?? Infinity))
+      )
+        return [];
+      return [
+        {
+          barrier,
+          previousState: state,
+          inFlight,
+          identity: {
+            id: record.watchSetId,
+            provider: "thread-watch",
+            kind: "watchSet",
+            memberCount: record.members.length,
+          },
+        },
+      ];
+    });
+    return [...singles, ...sets];
   }
 
   async beginWatchRebind(source: string) {
     await this.#ready;
     if (this.#closed) throw new Error("Host Runtime is closing");
     if (this.#rebindHolds.has(source)) throw new Error("Watch handoff busy for this source Thread");
+    const hold = { ...Promise.withResolvers<void>(), applying: false };
+    this.#rebindHolds.set(source, hold);
     const subscriptions = this.#handoffSubscriptions(source);
     const inFlightWatches = subscriptions
-      .filter(({ watch }) => watch.message === undefined && watch.sendStarted)
+      .filter((item) => item.inFlight)
       .map(({ identity }) => ({ ...identity, reason: "Notification send already started" }));
     const inFlightIds = new Set(inFlightWatches.map((item) => item.id));
-    const hold = Promise.withResolvers<void>();
+    const movedSets: Barrier[] = [];
     let needsImmediateTick = subscriptions.length > 0;
-    this.#rebindHolds.set(source, hold);
     return {
       items: subscriptions
-        .filter(({ watch }) => !inFlightIds.has(watch.id))
-        .map(({ watch, identity, previousState }) => ({
-          ...identity,
-          previousState,
-          outcome: watch.outcome,
+        .filter((item) => !item.inFlight)
+        .map((item) => ({
+          ...item.identity,
+          previousState: item.previousState,
+          ...("watch" in item ? { outcome: item.watch.outcome } : {}),
         })),
       release: () => {
         if (this.#rebindHolds.get(source) !== hold) return;
         this.#rebindHolds.delete(source);
+        for (const barrier of movedSets) delete barrier.rebindPending;
         hold.resolve();
         if (needsImmediateTick || this.#handoffSubscriptions(source).length > 0) {
           this.#schedule(0);
         }
       },
-      apply: (target: string) =>
-        this.#enqueue(async () => {
-          if (this.#closed) throw new Error("Host Runtime is closing");
+      apply: async (target: string) => {
+        hold.applying = true;
+        const registrations = [...this.#sets.values()].flatMap(({ record, registration }) =>
+          record.notifyThreadId === source && registration ? [registration] : [],
+        );
+        // Registration checkpoints use the same write queue; wait before entering it.
+        if (registrations.length) await Promise.allSettled(registrations);
+        return this.#enqueue(async () => {
           const reboundWatches: ThreadHandoffReboundWatch[] = [];
           const watchRebindFailures: ThreadHandoffWatchRebindFailure[] = [];
           // Include watches registered while the target was being created.
-          for (const { watch, subscriber, identity, previousState } of this.#handoffSubscriptions(
-            source,
-          )) {
-            if (inFlightIds.has(watch.id)) continue;
-            const record = persisted(watch);
-            (record.watchAfterDelivery ?? record).notifyThreadId = target;
+          for (const item of this.#closed ? subscriptions : this.#handoffSubscriptions(source)) {
+            const { identity, previousState } = item;
+            if (inFlightIds.has(identity.id)) continue;
             try {
-              if (this.#closed) throw new Error("Host Runtime is closing");
-              await this.#store?.save(record);
-              subscriber.notifyThreadId = target;
+              this.#closeAbort.signal.throwIfAborted();
+              if ("barrier" in item) {
+                const { barrier } = item;
+                const nextRecord = structuredClone(barrier.record);
+                nextRecord.notifyThreadId = target;
+                await this.#setStore?.save(nextRecord, () =>
+                  this.#closeAbort.signal.throwIfAborted(),
+                );
+                barrier.record.notifyThreadId = target;
+                barrier.rebindPending = true;
+                movedSets.push(barrier);
+                for (const row of this.#watches) {
+                  if (row.barrier !== barrier) continue;
+                  row.notifyThreadId = target;
+                  if (!row.member) row.threadId = target;
+                }
+              } else {
+                const record = persisted(item.watch);
+                (record.watchAfterDelivery ?? record).notifyThreadId = target;
+                await this.#store?.save(record);
+                item.subscriber.notifyThreadId = target;
+              }
               reboundWatches.push({ ...identity, previousState, status: "rebound" });
               needsImmediateTick = true;
             } catch (error) {
@@ -609,7 +673,8 @@ export class DelegationWatchService {
             }
           }
           return { reboundWatches, inFlightWatches, watchRebindFailures };
-        }),
+        });
+      },
     };
   }
 
@@ -1721,6 +1786,7 @@ export class DelegationWatchService {
     return (
       !this.#closed &&
       !watch.mailDelivered &&
+      !watch.barrier?.rebindPending &&
       (!this.#rebindHolds.has(watch.notifyThreadId) || watch.message !== undefined) &&
       this.#watches.includes(watch) &&
       watch.state === "pendingDelivery" &&

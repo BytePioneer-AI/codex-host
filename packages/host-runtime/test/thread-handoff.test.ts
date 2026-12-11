@@ -255,7 +255,8 @@ describe("thread-handoff packer", () => {
         outcome: "needsInput",
       },
     ];
-    const items = [...peerItems, ...localItems];
+    const set = { kind: "watchSet", id: "集合🚀", memberCount: 2, previousState: "watching" };
+    const items = [set, ...peerItems, ...localItems];
     const built = buildThreadHandoffPackage({
       sourceThreadId: "source",
       sourceHarnessId: harnessIdSchema.parse("pi"),
@@ -280,7 +281,7 @@ describe("thread-handoff packer", () => {
       .split("\n")
       .filter((line) => line.startsWith("{"))
       .map((line) => JSON.parse(line));
-    expect(shown.slice(0, 2)).toEqual(peerItems);
+    expect(shown.slice(0, 3)).toEqual([set, ...peerItems]);
     expect(snapshot).toContain(`${items.length - shown.length} omitted`);
     expect(Buffer.byteLength(snapshot)).toBeLessThanOrEqual(2_000);
     expect(Buffer.byteLength(contextText)).toBeLessThanOrEqual(MAX_HANDOFF_BYTES);

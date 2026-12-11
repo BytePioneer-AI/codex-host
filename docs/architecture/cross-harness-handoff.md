@@ -21,7 +21,8 @@ Web 网关收到显式布尔值时，用同一源 Thread 路由调用只读方�
 Host 在当前 Runtime 中为源 Thread 设置内存守卫，拟承接订阅的摘要计入上下文字节预算。另一笔同源承接在创建目标前返回冲突。目标上下文就绪后，群席位与 watch 分别执行重绑。已建目标的结果可以同时包含成功项和失败项：
 
 - `reboundWatches` 含订阅标识、观察对象、原状态，以及成功改写的状态 `rebound`。
-- `inFlightWatches` 记录已经向源 Thread 发起投递的普通通知。
+- 集合条目使用 `provider: "thread-watch"`、`kind: "watchSet"`、集合 ID 和成员数 `memberCount`。交接摘要按集合展示，整个交接包上限为 16,000 个 UTF-8 字节。
+- `inFlightWatches` 记录已经进入投递的集合和已经向源 Thread 发起投递的单路通知。
 - `watchRebindFailures` 记录条件冲突或写入失败等原因。
 
 订阅范围、信箱承诺和重启时序见[异步 Thread 观察](thread-watch.md#交接承接)。

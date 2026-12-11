@@ -64,19 +64,28 @@ const watchIdentitySchema = z.object({
   id: nonBlankTextSchema,
   provider: nonBlankTextSchema.max(128),
   kind: nonBlankTextSchema.max(128),
-  threadId: nonBlankTextSchema,
+  threadId: nonBlankTextSchema.optional(),
+  memberCount: z.int().positive().optional(),
   hostId: nonBlankTextSchema.optional(),
 });
 
-export const threadHandoffReboundWatchSchema = watchIdentitySchema.extend({
-  previousState: nonBlankTextSchema,
-  status: z.enum(["rebound"]),
-});
+function hasWatchThread(item: { kind: string; threadId?: string | undefined }) {
+  return item.kind === "watchSet" || item.threadId !== undefined;
+}
+
+export const threadHandoffReboundWatchSchema = watchIdentitySchema
+  .extend({
+    previousState: nonBlankTextSchema,
+    status: z.enum(["rebound"]),
+  })
+  .refine(hasWatchThread, "A single watch requires a Thread identifier");
 export type ThreadHandoffReboundWatch = z.infer<typeof threadHandoffReboundWatchSchema>;
 
-export const threadHandoffInFlightWatchSchema = watchIdentitySchema.extend({
-  reason: nonBlankTextSchema,
-});
+export const threadHandoffInFlightWatchSchema = watchIdentitySchema
+  .extend({
+    reason: nonBlankTextSchema,
+  })
+  .refine(hasWatchThread, "A single watch requires a Thread identifier");
 export type ThreadHandoffInFlightWatch = z.infer<typeof threadHandoffInFlightWatchSchema>;
 
 export const threadHandoffWatchRebindFailureSchema = watchIdentitySchema.partial().extend({

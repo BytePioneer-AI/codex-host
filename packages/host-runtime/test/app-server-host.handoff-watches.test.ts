@@ -66,6 +66,10 @@ it("holds the source through target creation, preserves historical and legacy ha
   });
   const params = { sourceThreadId, targetHarnessId: "pi", rebindGroupMembers: false };
 
+  const set = await registry.watchAll({
+    callerThreadId: sourceThreadId,
+    members: [{ threadId: child }],
+  });
   const official = fixture.official;
   const begin = registry.beginWatchRebind.bind(registry);
   vi.spyOn(registry, "beginWatchRebind").mockImplementationOnce(async (source) => {
@@ -117,7 +121,36 @@ it("holds the source through target creation, preserves historical and legacy ha
   const result = threadHandoffResultSchema.parse(
     await call(THREAD_HANDOFF_METHOD, { ...params, rebindWatches: true }),
   );
-  expect(result.reboundWatches).toMatchObject([{ threadId: child, status: "rebound" }]);
+  expect(result.reboundWatches).toEqual([
+    expect.objectContaining({ threadId: child, status: "rebound" }),
+    {
+      id: set.watchSetId,
+      provider: "thread-watch",
+      kind: "watchSet",
+      memberCount: 1,
+      status: "rebound",
+      previousState: "watching",
+    },
+  ]);
+  expect(result.handoff.preview).toContain(set.watchSetId);
+  for (const callerThreadId of [sourceThreadId, result.threadId]) {
+    const lookup = { watchSetId: set.watchSetId, callerThreadId, notifyThreadId: callerThreadId };
+    if (callerThreadId === sourceThreadId) {
+      expect((await registry.watches({ callerThreadId })).watchSets).toBeUndefined();
+      await expect(registry.getWatchSetSnapshot(lookup)).rejects.toMatchObject({
+        code: "FORBIDDEN",
+      });
+      await expect(registry.unwatchAll(lookup)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    } else {
+      expect((await registry.watches({ callerThreadId })).watchSets).toMatchObject([
+        { watchSetId: set.watchSetId },
+      ]);
+      expect(await registry.getWatchSetSnapshot(lookup)).toMatchObject({
+        notifyThreadId: callerThreadId,
+      });
+      expect(await registry.unwatchAll(lookup)).toMatchObject({ removed: true });
+    }
+  }
   expect(result.handoff.boundaryTurnNumber).toBe(2);
   expect(result.handoff.preview).toContain(child);
   expect((await registry.watches()).watches).toMatchObject([

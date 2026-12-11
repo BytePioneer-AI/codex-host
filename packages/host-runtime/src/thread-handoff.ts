@@ -41,7 +41,9 @@ export interface BuildThreadHandoffInput {
   lastTurnId?: string;
   latestPlan?: TodoPlan | null;
   watchSnapshot?: readonly {
-    threadId: string;
+    threadId?: string;
+    id?: string;
+    memberCount?: number;
     previousState: string;
     kind: string;
     hostId?: string | undefined;
@@ -296,8 +298,8 @@ Entries: ${items.length}`;
   let bytes = utf8ByteLength(section);
   const omission = (remaining: number) => (remaining ? `\n${remaining} omitted` : "");
   let shown = 0;
-  for (const { threadId, previousState, kind, hostId, outcome } of items) {
-    const row = `\n${JSON.stringify({ threadId, previousState, kind, hostId, outcome })}`;
+  for (const { id, memberCount, threadId, previousState, kind, hostId, outcome } of items) {
+    const row = `\n${JSON.stringify(kind === "watchSet" ? { kind, id, memberCount, previousState } : { threadId, previousState, kind, hostId, outcome })}`;
     const remaining = items.length - shown - 1;
     const rowBytes = utf8ByteLength(row);
     if (bytes + rowBytes + utf8ByteLength(omission(remaining)) > MAX_WATCH_SNAPSHOT_BYTES) break;

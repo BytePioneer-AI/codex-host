@@ -102,16 +102,33 @@ Host SHALL return versioned opaque `nextCursor` and `backwardsCursor` values tha
 - **AND** it SHALL NOT forward the Host cursor to official Codex
 
 ### Requirement: Archive and Unarchive are persisted Host operations
-Host Runtime SHALL route `thread/archive` and `thread/unarchive` by persisted Thread ownership. For an External Thread it SHALL update only Mapping Store archive metadata, MUST NOT open or modify the Harness Native Session, and SHALL report success only after the requested state is durable.
+Host Runtime SHALL route `thread/archive` and `thread/unarchive` by persisted Thread ownership. For an External Thread it SHALL update only Mapping Store archive metadata, MUST NOT open or modify the Harness Native Session, and SHALL report success only after the requested state is durable. After a successful archive response and notification, Host SHALL asynchronously attempt to release a loaded runtime for that Thread in the same Host connection while preserving persisted history and the Native Session reference.
 
-#### Scenario: External Thread is archived
-- **WHEN** Desktop sends `thread/archive` for a ready External Thread
+#### Scenario: Idle loaded External Thread is archived
+- **WHEN** Desktop archives a ready External Thread whose Session is loaded and passes the existing idle-release safety checks
 - **THEN** Host SHALL persist `archived=true`, return the archive response, and then emit `thread/archived` for the same Host Thread ID
-- **AND** the Native Session, Transcript, Turn mappings, Fork anchors, and loaded runtime SHALL remain intact
+- **AND** after those messages it SHALL asynchronously attempt to close only that Thread's loaded Session through the existing bounded close path, independent of the automatic-release preference and timeout
+- **AND** the close result SHALL NOT change the archive response, and the Native Session, Transcript, Turn mappings, and Fork anchors SHALL remain intact
+
+#### Scenario: Loaded External Thread is busy when archived
+- **WHEN** the Thread has a running Turn, pending approval or question, running Subagent, queued input or command, Host operation, persistence or output failure, background work, or lacks ready persisted identity
+- **THEN** Host SHALL leave the Session loaded without cancelling or stopping its work
+- **AND** the first implementation MAY skip the archive release without retaining a later release request
+
+#### Scenario: Archive is immediately reversed
+- **WHEN** Desktop sends `thread/unarchive` before a queued archive release closes the Session
+- **THEN** Host SHALL cancel that pending attempt and recheck the archived state before closing
+- **AND** the Thread SHALL remain loaded when it is still unarchived at the final check
+
+#### Scenario: Archive release fails
+- **WHEN** closing the archived Thread's Session fails or times out
+- **THEN** Host SHALL retain the Session handle and Thread record, mark the Session as failed, and emit diagnostics
+- **AND** later use SHALL remain blocked while a second writer or automatic reconstruction could race the unresolved close
 
 #### Scenario: External Thread is unarchived
 - **WHEN** Desktop sends `thread/unarchive` for an archived External Thread
 - **THEN** Host SHALL persist `archived=false`, return a Metadata-only Thread with empty `turns`, and then emit `thread/unarchived`
+- **AND** a Session previously released by archive SHALL lazy-resume the same Native Session when later opened
 - **AND** the Thread SHALL reappear in matching non-archived lists after restart
 
 #### Scenario: Archive state write fails
@@ -122,7 +139,7 @@ Host Runtime SHALL route `thread/archive` and `thread/unarchive` by persisted Th
 #### Scenario: Archive request is repeated
 - **WHEN** the requested archive state already matches the persisted record
 - **THEN** Host SHALL treat the operation as an idempotent success
-- **AND** it SHALL preserve response-before-notification ordering without changing Native state
+- **AND** it SHALL preserve response-before-notification ordering, with any loaded runtime release following the same safety rules
 
 ### Requirement: Official Thread management remains transparent
 Host SHALL preserve original official Codex behavior for Thread list and management requests that do not target persisted External resources. Internal official list subrequests SHALL use an isolated ID namespace, SHALL be bounded, and SHALL not alter unrelated official responses or notifications.

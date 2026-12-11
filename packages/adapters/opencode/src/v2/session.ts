@@ -1,3 +1,4 @@
+import { verifyBaseInstructions } from "./base-instructions.js";
 import type {
   OpenCodeClient,
   OpenCodeEvent,
@@ -125,6 +126,7 @@ export class V2Session implements HarnessSession {
     readonly policy: HarnessExecutionPolicy,
     readonly limit: number,
     readonly onClosed: () => void,
+    private readonly baseInstructions?: string,
   ) {
     this.initialState = v2State(info, models, policy);
     this.initialUsage = v2Usage(info);
@@ -330,6 +332,13 @@ export class V2Session implements HarnessSession {
       if ((await this.client.session.active())[this.info.id])
         throw new Error("OpenCode Session is already running");
       this.info = await this.client.session.get({ sessionID: this.info.id });
+      if (this.baseInstructions !== undefined)
+        await verifyBaseInstructions(
+          this.client,
+          this.info.location.directory,
+          this.baseInstructions,
+          this.info.agent,
+        );
       const before = projectHistory(
         this.info,
         await readMessages(this.client, this.info.id),

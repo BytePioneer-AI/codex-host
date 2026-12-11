@@ -182,17 +182,31 @@ it("supports native and saved defaults for headless Codex delegations and export
     expect(methods.indexOf("initialize")).toBeLessThan(methods.indexOf("thread/start"));
     expect(methods.filter((method) => method === "initialize")).toHaveLength(1);
     expect(threadStarts[0]).not.toHaveProperty("model");
+    expect(threadStarts[0]).not.toHaveProperty("baseInstructions");
     expect(turnStarts[0]).not.toHaveProperty("effort");
 
     const canonicalModel = { id: "delegated" };
-    const delegatedInput = { ...input, requestId: "headless-saved" };
+    const delegatedInput = {
+      ...input,
+      requestId: "headless-saved",
+      baseInstructions: " Short worker instructions. ",
+    };
     await save({ model: { id: "codex-model-v1.ZGVsZWdhdGVk" }, thinkingOptionId: "high" });
     const delegated = await api.start(delegatedInput);
     expect(delegated.configuration?.requested).toEqual({
       model: canonicalModel,
       thinkingOptionId: "high",
     });
-    expect(threadStarts.at(-1)).toMatchObject({ model: "delegated", serviceTier: null });
+    expect(threadStarts.at(-1)).toMatchObject({
+      model: "delegated",
+      serviceTier: null,
+      baseInstructions: delegatedInput.baseInstructions,
+      approvalPolicy: "never",
+      sandbox: "danger-full-access",
+    });
+    await expect(
+      api.start({ ...delegatedInput, baseInstructions: "Different instructions" }),
+    ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
     expect(turnStarts.at(-1)).toMatchObject({
       threadId: delegated.threadId,
       model: "delegated",

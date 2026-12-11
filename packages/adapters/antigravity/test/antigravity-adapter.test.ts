@@ -329,6 +329,33 @@ afterEach(async () => {
 });
 
 describe("Antigravity ACP Session", () => {
+  it("pins the profile name to a conversation and restores it on a cold reopen", async () => {
+    const { adapter, transports } = fixture();
+    const cwd = process.cwd();
+    const baseInstructions = "Short instructions.";
+    const first = await sessionOf(await adapter.open({ kind: "create", cwd, baseInstructions }));
+    await (first.session as AntigravitySession).initialize();
+    const nativeRef = first.session.initialState.nativeRef;
+    assert(nativeRef);
+    const agent = transports[0]?.options.baseInstructions;
+    expect(agent).toMatchObject({
+      agentName: expect.stringMatching(/^codexhost-crew-[a-f0-9]{32}$/u),
+      text: baseInstructions,
+    });
+    expect(nativeRef.locator).toMatchObject({ shortBaseAgent: agent?.agentName });
+    await first.session.close();
+    await expect(adapter.open({ kind: "resume", cwd, nativeRef })).resolves.toMatchObject({
+      ok: false,
+      error: { code: "unsupported" },
+    });
+
+    const cold = await sessionOf(
+      await adapter.open({ kind: "resume", cwd, nativeRef, baseInstructions }),
+    );
+    await (cold.session as AntigravitySession).initialize();
+    expect(transports[1]?.options.baseInstructions).toEqual(agent);
+    expect(cold.session.initialState.nativeRef?.nativeSessionId).toBe(nativeRef.nativeSessionId);
+  });
   it("prewarms without a transport or persistent identity, then closes idempotently", async () => {
     const { adapter, transports } = fixture();
     const { session } = await sessionOf(await adapter.open({ kind: "create", cwd: process.cwd() }));

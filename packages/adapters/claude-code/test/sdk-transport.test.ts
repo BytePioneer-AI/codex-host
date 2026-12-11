@@ -36,6 +36,7 @@ function fixture(
   thinkingOptionId = harnessThinkingOptionIdSchema.parse("auto"),
   environment?: NodeJS.ProcessEnv,
   allowDangerouslySkipPermissions = true,
+  baseInstructions?: string,
 ) {
   const fakeQuery = new FakeQuery();
   let queryInput: QueryInput | undefined;
@@ -52,6 +53,7 @@ function fixture(
     cwd: process.cwd(),
     sessionId: "00000000-0000-4000-8000-000000000001",
     openMode,
+    ...(baseInstructions === undefined ? {} : { baseInstructions }),
     permissionMode,
     thinkingOptionId,
     allowDangerouslySkipPermissions,
@@ -172,6 +174,20 @@ function questionInput() {
     ],
   };
 }
+
+it.each(["create", "resume"] as const)("uses the native replacement on %s", async (mode) => {
+  const baseInstructions = " Short worker instructions. ";
+  const value = fixture(mode, "default", undefined, undefined, false, baseInstructions);
+  try {
+    await value.transport.start();
+    expect(options(value).systemPrompt).toBe(baseInstructions);
+    expect(options(value).settingSources).toBeUndefined();
+    expect(options(value).permissionMode).toBe("default");
+    expect(options(value).canUseTool).toBeTypeOf("function");
+  } finally {
+    await value.transport.close();
+  }
+});
 
 describe("ClaudeSdkTransport context Usage", () => {
   it("reads the stable Query context operation and rejects invalid observations", async () => {

@@ -198,6 +198,9 @@ export async function executeExternalThreadFork(input: {
         transportModelId: source.transportModelId,
         ephemeral: fork.ephemeral ?? source.record.ephemeral,
         historyMode: source.record.historyMode,
+        ...(source.record.baseInstructions === undefined
+          ? {}
+          : { baseInstructions: source.record.baseInstructions }),
         forkSource: {
           hostThreadId: source.id,
           hostTurnId: boundary.hostTurnId,
@@ -225,6 +228,9 @@ export async function executeExternalThreadFork(input: {
         provisional.hostThreadId,
       ),
       sourceRef: nativeSessionRef as NativeSessionRef,
+      ...(provisional.baseInstructions === undefined
+        ? {}
+        : { baseInstructions: provisional.baseInstructions }),
       checkpoint: boundary.nativeCheckpointRef as NativeCheckpointRef,
     });
   } catch {
@@ -341,6 +347,9 @@ async function forkWithoutHistory(input: {
         transportModelId: source.transportModelId,
         ephemeral: fork.ephemeral ?? source.record.ephemeral,
         historyMode: source.record.historyMode,
+        ...(source.record.baseInstructions === undefined
+          ? {}
+          : { baseInstructions: source.record.baseInstructions }),
         ...(fork.attachToSource ? { attachedToThreadId: source.id, inheritedTurnCount: 0 } : {}),
       }),
     );
@@ -375,6 +384,9 @@ async function forkWithoutHistory(input: {
         input.environment ?? process.env,
         record.hostThreadId,
       ),
+      ...(record.baseInstructions === undefined
+        ? {}
+        : { baseInstructions: record.baseInstructions }),
       ...(model ? { model } : {}),
       ...(thinkingOptionId ? { thinkingOptionId } : {}),
       ...(permissionModeId ? { permissionModeId } : {}),

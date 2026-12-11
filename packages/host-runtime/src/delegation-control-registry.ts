@@ -692,6 +692,11 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
     // Validated before anything is created, so a bad reference never leaves a Thread behind.
     const own = normalizeRefs(requested);
     if (isRemoteHostId(hostId)) {
+      if (start.baseInstructions !== undefined)
+        throw new DelegationControlError(
+          "UNSUPPORTED",
+          "Base instruction replacement requires a local Host",
+        );
       const { parentThreadId, ...remoteStart } = start;
       const result = await this.#callRemotePeer<DelegationStartResult>(
         hostId,

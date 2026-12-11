@@ -22,6 +22,7 @@ import { encodeOpenCodeVariant } from "../src/model-catalog.js";
 import { openCodeMajor, openCodeVersion } from "../src/version.js";
 import { assistantItems, projectHistory, readHistory, readMessages } from "../src/v2/history.js";
 import { v2Catalog, v2Locator, v2Permissions, v2Ref, v2State } from "../src/v2/state.js";
+import { baseInstructionsConfig } from "../src/v2/base-instructions.js";
 import { V2Adapter } from "../src/v2/adapter.js";
 import { V2Connection } from "../src/v2/connection.js";
 import { V2Session } from "../src/v2/session.js";
@@ -63,7 +64,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-function fixture() {
+function fixture(baseInstructions?: string) {
   const native = new HarnessOutputChannel<OpenCodeEvent>();
   const messages: SessionMessageInfo[] = [];
   const events: HarnessOutput[] = [];
@@ -76,6 +77,11 @@ function fixture() {
   const compact = vi.fn(async () => ({ id: "compact" }));
   const interrupt = vi.fn(async () => ({ interrupted: true }));
   const client = {
+    agent: {
+      list: vi.fn(async () => ({
+        data: [{ id: "build", mode: "primary", system: baseInstructions }],
+      })),
+    },
     event: {
       subscribe: ({ signal }: { signal: AbortSignal }) => {
         signal.addEventListener("abort", () => native.end(), { once: true });
@@ -103,6 +109,7 @@ function fixture() {
     "default",
     64_000,
     () => {},
+    baseInstructions,
   );
   sessions.push(session);
   void (async () => {
@@ -147,6 +154,43 @@ function fixture() {
     completed,
   };
 }
+
+it("replaces the OpenCode base while preserving existing configuration and literal substitutions", () => {
+  const base = 'Read "{file:private}" and "{env:SECRET}" literally.';
+  const content = baseInstructionsConfig(
+    '{// existing settings\n"agents":{"build":{"steps":8,"system":"default"},"review":{"system":"review"}}}',
+    ["build"],
+    base,
+  );
+  expect(content).not.toContain("{file:");
+  expect(content).not.toContain("{env:");
+  expect(JSON.parse(content)).toEqual({
+    agents: { build: { steps: 8, system: base }, review: { system: "review" } },
+  });
+});
+
+it.each([false, true])(
+  "refuses a replaced default before dispatch (compact=%s)",
+  async (compact) => {
+    const f = fixture("Short base.");
+    await f.start();
+    f.client.agent.list.mockResolvedValue({
+      data: [{ id: "build", mode: "primary", system: "Restored default." }],
+    });
+    const result = compact
+      ? await f.session.commands.execute({
+          commandId: "opencode.compact",
+          turnId: hostTurnIdSchema.parse("compact-turn"),
+        })
+      : await f.turn();
+    expect(result).toMatchObject({
+      ok: false,
+      error: { message: "OpenCode did not apply the base instructions to its primary agents" },
+    });
+    expect(f.prompt).not.toHaveBeenCalled();
+    expect(f.compact).not.toHaveBeenCalled();
+  },
+);
 
 describe("OpenCode protocol versions", () => {
   it("keeps the reported version when the CLI prefixes it", () => {

@@ -848,6 +848,9 @@ export class MappingStore {
             : {}),
           ...(input.subagent ? { subagent: input.subagent } : {}),
           ...(input.roleSnapshot ? { roleSnapshot: input.roleSnapshot } : {}),
+          ...(input.baseInstructions === undefined
+            ? {}
+            : { baseInstructions: input.baseInstructions }),
           ...(input.pendingInjectedText ? { pendingInjectedText: input.pendingInjectedText } : {}),
           turnMappings: [],
           createdAt: timestamp,

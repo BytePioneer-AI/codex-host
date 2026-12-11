@@ -7,6 +7,7 @@ import type {
   RequestPermissionResponse,
 } from "@agentclientprotocol/sdk";
 import type { HarnessErrorCode } from "@codexhost/harness-adapter";
+import type { AntigravityBaseInstructions } from "./short-base-agent.js";
 
 export const ANTIGRAVITY_HARNESS_ID = "antigravity" as const;
 export const ANTIGRAVITY_MIN_ACP_VERSION = "1.5.8";
@@ -178,6 +179,7 @@ export interface AntigravityAcpTransportOptions {
   command?: string;
   environment?: NodeJS.ProcessEnv;
   skipPermissions?: boolean;
+  baseInstructions?: AntigravityBaseInstructions;
   commandTimeoutMs?: number;
   closeTimeoutMs?: number;
   onFault?: (error: AntigravityTransportError) => void;

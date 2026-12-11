@@ -21,6 +21,11 @@ import {
   type OpenCodeModelCatalogSnapshot,
 } from "../model-catalog.js";
 import { OPENCODE_PERMISSION_MODE_CATALOG } from "../permission-modes.js";
+import {
+  baseInstructionsConfig,
+  primaryAgents,
+  verifyBaseInstructions,
+} from "./base-instructions.js";
 import { readCatalog } from "./catalog.js";
 import { V2Connection } from "./connection.js";
 import { readHistory } from "./history.js";
@@ -130,13 +135,8 @@ export class V2Adapter implements HarnessAdapter {
     } catch (error) {
       return errorResult(error);
     }
-    const connection = new V2Connection(
-      {
-        ...this.options,
-        environment: { ...(this.options.environment ?? process.env), ...input.environment },
-      },
-      input.cwd,
-    );
+    const environment = { ...(this.options.environment ?? process.env), ...input.environment };
+    let connection = new V2Connection({ ...this.options, environment }, input.cwd);
     this.#connections.add(connection);
     let created: string | undefined;
     let client: OpenCodeClient | undefined;
@@ -152,6 +152,28 @@ export class V2Adapter implements HarnessAdapter {
         policy = locator.executionPolicy;
       }
       client = await connection.client();
+      if (input.baseInstructions !== undefined) {
+        const agents = await primaryAgents(client, input.cwd);
+        if (!agents.length) throw new Error("OpenCode returned no primary agents");
+        const content = baseInstructionsConfig(
+          environment.OPENCODE_CONFIG_CONTENT,
+          agents.map(({ id }) => id),
+          input.baseInstructions,
+        );
+        await connection.close();
+        this.#connections.delete(connection);
+        if (this.#closed) throw new Error("OpenCode Adapter is closed");
+        connection = new V2Connection(
+          {
+            ...this.options,
+            environment: { ...environment, OPENCODE_CONFIG_CONTENT: content },
+          },
+          input.cwd,
+        );
+        this.#connections.add(connection);
+        client = await connection.client();
+        await verifyBaseInstructions(client, input.cwd, input.baseInstructions);
+      }
       const models = await this.#catalog(client, input.cwd);
       let info: SessionInfo;
       if (input.kind === "create") {
@@ -269,6 +291,7 @@ export class V2Adapter implements HarnessAdapter {
           this.#sessions.delete(session);
           this.#connections.delete(connection);
         },
+        input.baseInstructions,
       );
       this.#sessions.add(session);
       try {

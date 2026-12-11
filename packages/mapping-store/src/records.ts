@@ -96,6 +96,8 @@ const storedThreadCoreV1Shape = {
   inheritedTurnCount: z.number().int().nonnegative().optional().catch(undefined),
   /** Role identity captured at Thread creation, independent of future Role edits. */
   roleSnapshot: threadRoleSnapshotSchema.optional().catch(undefined),
+  /** Native base prompt override for the lifetime of this Thread. */
+  baseInstructions: nonBlankTextSchema.max(256 * 1024).optional(),
   /** Text not yet delivered; the next Turn carries it. */
   pendingInjectedText: z
     .array(z.string())
@@ -371,6 +373,7 @@ export interface CreateProvisionalThreadInput {
   projectId?: StoredThreadRecordV1["projectId"];
   projectlessWorkspace?: StoredThreadRecordV1["projectlessWorkspace"];
   roleSnapshot?: StoredThreadRecordV1["roleSnapshot"];
+  baseInstructions?: StoredThreadRecordV1["baseInstructions"];
   pendingInjectedText?: StoredThreadRecordV1["pendingInjectedText"];
   forkSource?: { hostThreadId: HostThreadId; hostTurnId: HostTurnId };
   attachedToThreadId?: HostThreadId;

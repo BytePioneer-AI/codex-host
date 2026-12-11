@@ -793,6 +793,7 @@ class ClaudeHarnessSession implements HarnessSession {
     ) => { planLimit: ClaudePlanLimitEvent; replace: boolean } | null,
     options: {
       environment?: NodeJS.ProcessEnv;
+      baseInstructions?: string;
       bypassPermissionsAvailable: boolean;
       openMode: "create" | "resume";
       sessionId: string;
@@ -830,10 +831,13 @@ class ClaudeHarnessSession implements HarnessSession {
     this.initialUsage = composerIndicators.length ? { composerIndicators } : null;
     this.#latestUsage = this.initialUsage;
     this.#pendingSessions = options.pendingSessions;
-    const environment = options.environment;
-    this.#createTransport = environment
-      ? (input) => dependencies.createTransport({ ...input, environment })
-      : dependencies.createTransport;
+    const { baseInstructions, environment } = options;
+    this.#createTransport = (input) =>
+      dependencies.createTransport({
+        ...input,
+        ...(environment ? { environment } : {}),
+        ...(baseInstructions === undefined ? {} : { baseInstructions }),
+      });
     this.#bypassPermissionsAvailable = options.bypassPermissionsAvailable;
     this.#randomUUID = dependencies.randomUUID;
     this.#readSessionMessages = dependencies.readSessionMessages;
@@ -3457,6 +3461,7 @@ const CUSTOM_PROVIDER_REFRESH_INTERVAL_MS = 60_000;
 const CUSTOM_PROVIDER_TRANSIENT_RETRY_MS = 15_000;
 
 export class ClaudeCodeAdapter implements HarnessAdapter {
+  readonly supportsBaseInstructions = true;
   readonly normalizeStoredModelRef = normalizeStoredClaudeModelRef;
   readonly commandCatalog = claudeCommandCatalog;
   readonly liveCommandCatalog = true;
@@ -4228,6 +4233,9 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
       (planLimit) => this.#recordPlanLimit(session, planLimit),
       {
         ...(environment ? { environment } : {}),
+        ...(input.baseInstructions === undefined
+          ? {}
+          : { baseInstructions: input.baseInstructions }),
         bypassPermissionsAvailable,
         openMode,
         pendingSessions: this.#pendingSessions,

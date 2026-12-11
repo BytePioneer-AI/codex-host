@@ -14,6 +14,7 @@ import { commandInvocation as antigravityInvocation } from "@codexhost/harness-d
 
 import { projectAcpSessionUpdate } from "./acp-projection.js";
 import { resolveAntigravityExecutable } from "./command.js";
+import { ensureShortBaseAgent } from "./short-base-agent.js";
 import {
   AntigravityTransportError,
   type AntigravityAcpConfigOption,
@@ -183,11 +184,16 @@ export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
       const executable = resolveAntigravityExecutable(this.options);
       if (!executable)
         throw new AntigravityTransportError("notInstalled", "Antigravity CLI was not found");
-      const invocation = antigravityInvocation(
-        executable,
-        this.skipPermissions ? ["acp", "--dangerously-skip-permissions"] : ["acp"],
-        this.options.environment ?? process.env,
-      );
+      const environment = this.options.environment ?? process.env;
+      const args = ["acp"];
+      if (this.skipPermissions) args.push("--dangerously-skip-permissions");
+      if (this.options.baseInstructions) {
+        await ensureShortBaseAgent(this.options.baseInstructions, environment);
+        args.push("--agent", this.options.baseInstructions.agentName);
+      }
+      if (this.#closed)
+        throw new AntigravityTransportError("unavailable", "Antigravity ACP is closed");
+      const invocation = antigravityInvocation(executable, args, environment);
       const child = spawn(invocation.command, invocation.arguments, {
         cwd: this.options.cwd,
         env: this.options.environment ?? process.env,

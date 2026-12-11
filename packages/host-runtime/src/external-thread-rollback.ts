@@ -138,6 +138,9 @@ async function executeCurrentLastTurnRollback(input: {
       cwd: current.cwd,
       environment: threadDelegationEnvironment(input.environment ?? process.env, current.id),
       sourceRef: currentNativeRef as NativeSessionRef,
+      ...(currentRecord.baseInstructions === undefined
+        ? {}
+        : { baseInstructions: currentRecord.baseInstructions }),
       ...(configuration.effectiveModel ? { model: configuration.effectiveModel } : {}),
       ...(configuration.effectiveThinkingOptionId
         ? { thinkingOptionId: configuration.effectiveThinkingOptionId }
@@ -385,6 +388,9 @@ export async function executeExternalThreadRollback(input: {
       cwd: derived.cwd,
       environment: threadDelegationEnvironment(input.environment ?? process.env, derived.id),
       sourceRef: sourceNativeRef as NativeSessionRef,
+      ...(sourceRecord.baseInstructions === undefined
+        ? {}
+        : { baseInstructions: sourceRecord.baseInstructions }),
       checkpoint: boundary.nativeCheckpointRef as NativeCheckpointRef,
     });
   } catch {

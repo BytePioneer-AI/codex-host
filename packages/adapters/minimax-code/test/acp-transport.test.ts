@@ -48,6 +48,18 @@ test("closes promptly when the process cannot spawn", async () => {
   expect(performance.now() - started).toBeLessThan(650);
 });
 
+test("rejects an unanswered request after its RPC timeout", async () => {
+  const transport = launch(`setInterval(() => {}, 1000)`);
+  try {
+    await expect(transport.rpc(new Promise(() => {}), 50)).rejects.toMatchObject({
+      code: "unavailable",
+      message: "MiniMax Code ACP request timed out",
+    });
+  } finally {
+    await transport.close();
+  }
+});
+
 test("keeps a sanitized stderr tail and attaches it to faults", async () => {
   const faults: MiniMaxError[] = [];
   const transport = new AcpTransport(

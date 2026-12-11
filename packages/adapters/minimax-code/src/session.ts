@@ -74,6 +74,16 @@ import { DELEGATION_UPDATE, MiniMaxSubagents } from "./subagents.js";
 
 const CANCEL_GRACE_MS = 5_000;
 const QUESTION_READY_MS = 5_000;
+// A Turn prompt has no other RPC guard: if the native process stays alive but
+// never replies (deadlock, stalled upstream gateway), the Turn would otherwise
+// hang until the Host reclaims an idle Session after its default 10-minute
+// inactive timer (`IDLE_RELEASE_TIMEOUT_MINUTES_DEFAULT = 10`). Other RPCs
+// carry 5–30s guards; a Turn is a longer operation, so this backstop is an
+// order of magnitude above normal interactive Turn length while still bounding
+// a silent hang. Trade-off: a legitimately multi-minute Turn that produces no
+// streamed chunk near the limit could be failed early; raise the constant if
+// real long Turns hit it.
+const PROMPT_TIMEOUT_MS = 10 * 60_000;
 const REALTIME_KINDS = new Set([
   "agent_message_chunk",
   "agent_thought_chunk",
@@ -532,6 +542,7 @@ export class MiniMaxSession implements HarnessSession {
     try {
       const response = await this.#transport.rpc(
         this.#transport.connection.prompt({ sessionId, prompt }),
+        PROMPT_TIMEOUT_MS,
       );
       metadata = response?._meta;
       switch (response?.stopReason) {

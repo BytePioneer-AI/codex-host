@@ -35,6 +35,16 @@ const SHELL_PATHS = new Set([
   "/styles.css",
   "/cove-otter-day.webp",
   "/cove-otter-night.webp",
+  "/apple-touch-icon.png",
+  "/apple-touch-icon-precomposed.png",
+  "/apple-touch-icon-180x180.png",
+  "/apple-touch-icon-180x180-precomposed.png",
+  "/manifest.webmanifest",
+  "/icon-192.png",
+  "/icon-512.png",
+  "/favicon.svg",
+  "/favicon-dark.svg",
+  "/favicon.ico",
 ]);
 const SUPPORTS_GZIP_DECOMPRESS = typeof DecompressionStream === "function";
 const HOP_BY_HOP_HEADERS = new Set([

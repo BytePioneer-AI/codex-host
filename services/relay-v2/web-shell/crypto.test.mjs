@@ -81,6 +81,7 @@ import {
   fetchOverSessionNoSw,
   installFileUploadHook,
   installNoSwDomProxies,
+  isFixedOriginShellLink,
   parseFragmentProfile,
   parsePasteInput,
   parseSrcsetCandidates,
@@ -3178,6 +3179,26 @@ describe("Relay v2 No-SW HTTP/DOM Parity & Tunnel ES-Module Loader", () => {
   it("intercepts <a download>, dynamic <script>, media abort/non-cache/cap, srcset, and SVG <image> in No-SW DOM proxies", async () => {
     assert.equal(shouldProxySameOriginPath("/codexhost-settings.js", "GET"), true);
     assert.equal(shouldProxySameOriginPath("/plugins/foo/client.js", "GET"), true);
+    for (const fixedOriginAsset of [
+      "/apple-touch-icon.png",
+      "/manifest.webmanifest",
+      "/icon-192.png",
+      "/icon-512.png",
+      "/favicon.ico",
+    ]) {
+      assert.equal(shouldProxySameOriginPath(fixedOriginAsset, "GET", true), false);
+    }
+    const fakeLink = (rel) => ({
+      nodeName: "LINK",
+      getAttribute: (name) => (name === "rel" ? rel : null),
+    });
+    assert.equal(isFixedOriginShellLink(fakeLink("apple-touch-icon")), true);
+    assert.equal(isFixedOriginShellLink(fakeLink("apple-touch-icon-precomposed")), true);
+    assert.equal(isFixedOriginShellLink(fakeLink("manifest")), true);
+    assert.equal(isFixedOriginShellLink(fakeLink("icon")), true);
+    assert.equal(isFixedOriginShellLink(fakeLink("shortcut icon")), true);
+    assert.equal(isFixedOriginShellLink(fakeLink("stylesheet")), false);
+    assert.equal(isFixedOriginShellLink(fakeLink("modulepreload")), false);
     assert.equal(
       extractDownloadFilename(
         null,

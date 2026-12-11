@@ -1667,15 +1667,7 @@ export function shouldProxySameOriginPath(pathname, method = "GET", tunnelOnly =
     return true;
   }
   if (tunnelOnly) {
-    return (
-      pathname.startsWith("/assets/") ||
-      pathname.startsWith("/preview/") ||
-      pathname === "/manifest.webmanifest" ||
-      pathname === "/favicon.ico" ||
-      pathname === "/icon-192.png" ||
-      pathname === "/icon-512.png" ||
-      pathname === "/apple-touch-icon.png"
-    );
+    return pathname.startsWith("/assets/") || pathname.startsWith("/preview/");
   }
   return false;
 }
@@ -5036,10 +5028,43 @@ function rewriteAssetAttrForCdn(rawVal, assetCdnPrefix) {
   return `${assetCdnPrefix}${normalized}`;
 }
 
+const FIXED_ORIGIN_SHELL_ASSET_PATHS = new Set([
+  "/apple-touch-icon.png",
+  "/apple-touch-icon-precomposed.png",
+  "/apple-touch-icon-180x180.png",
+  "/apple-touch-icon-180x180-precomposed.png",
+  "/manifest.webmanifest",
+  "/icon-192.png",
+  "/icon-512.png",
+  "/favicon.svg",
+  "/favicon-dark.svg",
+  "/favicon.ico",
+]);
+
+const FIXED_ORIGIN_SHELL_LINK_RELS = new Set([
+  "manifest",
+  "apple-touch-icon",
+  "apple-touch-icon-precomposed",
+  "icon",
+  "shortcut",
+]);
+
+export function isFixedOriginShellLink(node) {
+  if (!node || String(node.nodeName || "").toUpperCase() !== "LINK") return false;
+  const rel = String(node.getAttribute?.("rel") || "")
+    .trim()
+    .toLowerCase();
+  if (!rel) return false;
+  return rel.split(/\s+/).some((token) => FIXED_ORIGIN_SHELL_LINK_RELS.has(token));
+}
+
 function shouldRewriteLinkHrefForCdn(rawHref, assetCdnPrefix) {
   if (!assetCdnPrefix || !rawHref) return false;
   if (/^(?:https?:|data:|blob:|\/\/)/i.test(rawHref)) return false;
   const normalized = rawHref.replace(/^\.\//, "/");
+  if (FIXED_ORIGIN_SHELL_ASSET_PATHS.has(normalized)) {
+    return false;
+  }
   if (normalized.startsWith("/assets/") || normalized.startsWith("/preview/")) {
     return true;
   }
@@ -5170,9 +5195,14 @@ async function mountTargetWebApp({
     document.title = parsed.title;
   }
 
-  // Copy stylesheets, modulepreloads, icons, and manifests from target head.
+  // Copy stylesheets, modulepreloads, and theme metadata from target head while preserving the
+  // fixed-origin shell's PWA icons and manifest so iOS Safari and browsers always fetch them
+  // directly from the relay origin rather than over blob:/CDN/tunnel URLs.
   const headNodes = parsed.head.querySelectorAll('link, style, meta[name="theme-color"]');
   for (const node of headNodes) {
+    if (isFixedOriginShellLink(node)) {
+      continue;
+    }
     if (!isExtensionsPage && tunnelOnly && node.nodeName === "LINK") {
       const rel = (node.getAttribute("rel") || "").toLowerCase();
       const rawHref = node.getAttribute("href") || "";

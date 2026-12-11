@@ -10,6 +10,7 @@ import { PiAdapter, type PiTurnTransport } from "../src/pi-adapter.js";
 import type { PiSessionHistory } from "../src/pi-history.js";
 import {
   PiRpcSession,
+  PiRpcSteerNotTakenError,
   PiRpcSteerRejectedError,
   PiRpcSteerTargetEndedError,
   type PiRpcProcessAdapter,
@@ -387,7 +388,27 @@ describe("Pi turn.steer", () => {
     });
   });
 
-  it("stops offering steer when the last root tool ends", async () => {
+  it("reports a same-Turn steer the native Turn never took as safe to re-route", async () => {
+    const { session, transports, outputs } = await openSession();
+    const turnId = await startTurn(session);
+    const transport = transports[0];
+    if (!transport) throw new Error("Missing transport");
+    transport.steer.mockRejectedValueOnce(new PiRpcSteerNotTakenError());
+    await expect(
+      session.execute({ type: "turn.steer", turnId, input: [{ type: "text", text: "late" }] }),
+    ).resolves.toMatchObject({ ok: false, error: { code: "invalidState" } });
+    // The Turn is untouched, so its history still has exactly its own user entry.
+    transport.history = historyOf(["run the tool"]);
+    transport.resolveTurn?.({ text: "done", cancelled: false });
+    await vi.waitFor(() => {
+      expect(hostEvents(outputs).some((event) => event.type === "turn.completed")).toBe(true);
+    });
+    expect(hostEvents(outputs).find((event) => event.type === "turn.completed")).toMatchObject({
+      outcome: { status: "succeeded" },
+    });
+  });
+
+  it("keeps offering steer while the Turn is open after its last root tool ends", async () => {
     const { session, transports } = await openSession();
     const turnId = await startTurn(session);
     const transport = transports[0];
@@ -399,11 +420,12 @@ describe("Pi turn.steer", () => {
       result: "done",
       isError: false,
     });
-    expect(session.capabilities.steer).toBe(false);
+    // A step boundary follows a completed tool batch, so the window stays open until the Turn ends.
+    expect(session.capabilities.steer).toBe(true);
     await expect(
       session.execute({ type: "turn.steer", turnId, input: [{ type: "text", text: "late" }] }),
-    ).resolves.toMatchObject({ ok: false, error: { code: "invalidState" } });
-    expect(transport.steer).not.toHaveBeenCalled();
+    ).resolves.toMatchObject({ ok: true, value: { accepted: true } });
+    expect(transport.steer).toHaveBeenCalledWith("late");
   });
 
   it("rejects new input while cancellation is pending", async () => {
@@ -520,6 +542,70 @@ describe("Pi RPC steer", () => {
     await rpc.close();
   });
 
+  it("withholds the receipt until the step boundary actually consumes the steer", async () => {
+    const fake = new FakePiProcess();
+    fake.consumeDelayMs = 120;
+    const rpc = new PiRpcSession(
+      { cwd: process.cwd(), commandTimeoutMs: 2_000, closeTimeoutMs: 500 },
+      { spawn: () => fake as unknown as ChildProcessWithoutNullStreams },
+    );
+    await rpc.start();
+    const running = rpc.runTurn("run the tool", () => undefined);
+    const steering = rpc.steer("reply pong");
+    let settled = false;
+    void steering.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(fake.steered).toEqual(["reply pong"]);
+    expect(settled).toBe(false);
+    await expect(steering).resolves.toBeUndefined();
+    await expect(running).resolves.toMatchObject({ text: "pong", cancelled: false });
+    await rpc.close();
+  });
+
+  it("withdraws a steer the Turn ends without consuming, leaving the run intact", async () => {
+    const fake = new FakePiProcess();
+    fake.steerOutcome = "withdraw";
+    const rpc = new PiRpcSession(
+      { cwd: process.cwd(), commandTimeoutMs: 2_000, closeTimeoutMs: 500 },
+      { spawn: () => fake as unknown as ChildProcessWithoutNullStreams },
+    );
+    await rpc.start();
+    const running = rpc.runTurn("run the tool", () => undefined);
+    await expect(rpc.steer("reply pong")).rejects.toBeInstanceOf(PiRpcSteerNotTakenError);
+    await expect(running).resolves.toMatchObject({ text: "original answer", cancelled: false });
+    // Nothing was cancelled and the process stays usable for the next Turn.
+    expect(fake.stdin.writable).toBe(true);
+    expect(fake.exitCode).toBeNull();
+    await expect(rpc.getEntries()).resolves.toEqual(historyOf(["run the tool"]));
+    await rpc.close();
+  });
+
+  it.each(["withdraw-with-others", "withdraw-empty", "no-queue"])(
+    "reports an unknown steer outcome when clear_queue shows %s",
+    async (outcome) => {
+      const fake = new FakePiProcess();
+      fake.steerOutcome = outcome as FakePiProcess["steerOutcome"];
+      const rpc = new PiRpcSession(
+        { cwd: process.cwd(), commandTimeoutMs: 2_000, closeTimeoutMs: 500 },
+        { spawn: () => fake as unknown as ChildProcessWithoutNullStreams },
+      );
+      await rpc.start();
+      const running = rpc.runTurn("run the tool", () => undefined);
+      const failure = await rpc.steer("reply pong").catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(PiRpcSteerTargetEndedError);
+      // The completed run keeps its real outcome so the Host can start the input as its next Turn.
+      await expect(running).resolves.toMatchObject({ text: "original answer", cancelled: false });
+      await rpc.close();
+    },
+  );
+
   it("closes a late native queue without reporting acceptance or corrupting the completed run", async () => {
     const fake = new FakePiProcess();
     fake.steerReceipt = "after-settled";
@@ -599,8 +685,13 @@ class FakePiProcess extends EventEmitter {
   rejectSteer: string | null = null;
   entriesError: string | null = null;
   steerReceipt = "queued";
+  /** How the fake native side treats a queued steer at the Turn boundary. */
+  steerOutcome: "consume" | "withdraw" | "withdraw-with-others" | "withdraw-empty" | "no-queue" =
+    "consume";
+  consumeDelayMs = 0;
   history: PiSessionHistory = { entries: [], leafId: null };
   #buffer = Buffer.alloc(0);
+  #queued: string[] = [];
 
   constructor() {
     super();
@@ -688,17 +779,55 @@ class FakePiProcess extends EventEmitter {
         setTimeout(() => this.#respond(command, { disposition: "queued" }), 10);
         return;
       }
-      this.#respond(command);
-      const user = { role: "user", content: [{ type: "text", text: command.message }] };
-      const assistant = {
+      const message = String(command.message);
+      const finalAssistant = {
         role: "assistant",
-        content: [{ type: "text", text: "pong" }],
+        content: [{ type: "text", text: "original answer" }],
         stopReason: "stop",
       };
-      this.#output({ type: "message_start", message: user });
-      this.#output({ type: "message_end", message: user });
-      this.#output({ type: "message_end", message: assistant });
-      this.#output({ type: "agent_settled" });
+      if (this.steerOutcome === "no-queue") {
+        this.#respond(command, { disposition: "queued" });
+        this.#output({ type: "message_end", message: finalAssistant });
+        this.#output({ type: "agent_settled" });
+        return;
+      }
+      this.#queued.push(message);
+      this.#output({ type: "queue_update", steering: [...this.#queued], followUp: [] });
+      this.#respond(command, { disposition: "queued" });
+      if (this.steerOutcome !== "consume") {
+        this.#output({ type: "message_end", message: finalAssistant });
+        this.#output({ type: "agent_settled" });
+        return;
+      }
+      const deliver = () => {
+        this.#queued = this.#queued.filter((text) => text !== message);
+        this.#output({ type: "queue_update", steering: [...this.#queued], followUp: [] });
+        const user = { role: "user", content: [{ type: "text", text: message }] };
+        this.#output({ type: "message_start", message: user });
+        this.#output({ type: "message_end", message: user });
+        this.#output({
+          type: "message_end",
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "pong" }],
+            stopReason: "stop",
+          },
+        });
+        this.#output({ type: "agent_settled" });
+      };
+      if (this.consumeDelayMs > 0) setTimeout(deliver, this.consumeDelayMs);
+      else deliver();
+      return;
+    }
+    if (command.type === "clear_queue") {
+      const steering =
+        this.steerOutcome === "withdraw-with-others"
+          ? [...this.#queued, "other client"]
+          : this.steerOutcome === "withdraw-empty"
+            ? []
+            : [...this.#queued];
+      this.#queued = [];
+      this.#respond(command, { steering, followUp: [] });
       return;
     }
     this.#respond(command, {

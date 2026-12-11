@@ -690,6 +690,7 @@ const peerManager = new PeerHostManager(
       const peerWatchNudge = attachPeerWatchNudge({
         hostId,
         peerRealtime: realtime,
+        includeGroupEvents: true,
         sendNudge: (params) =>
           chHost.realtime?.request(PEER_WATCH_NUDGE_METHOD, params as Record<string, unknown>),
       });
@@ -727,6 +728,7 @@ peerManager.register(rpc, {
 });
 const peerDelegationBridge = await startPeerDelegationBridge({
   peerManager,
+  peerAttachments,
   dataDirectory: displayDirectory,
 }).catch((error: unknown) => {
   console.warn(
@@ -831,6 +833,7 @@ const remoteGroupAttachments: RemoteGroupAttachmentsProxy = {
 const groups = new WebGroups(chHost, events, {
   peers: () => peerManager.groupPeers(),
   peer: (hostId) => peerManager.groupPeer(hostId),
+  memberHost: (hostId) => peerManager.memberHostMeta(hostId),
   subscribe: (listener) => peerManager.onGroupChange(listener),
 });
 sessions.setHiddenGroupVisibilityProvider(() => groups.sidebarVisibility());

@@ -1,0 +1,882 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { it } from "node:test";
+import { MappingStore } from "@codexhost/mapping-store";
+import {
+  GROUPS_ADD_MEMBER_METHOD,
+  GROUPS_CREATE_MEMBER_THREAD_METHOD,
+  GROUPS_CREATE_METHOD,
+  GROUPS_DELETE_METHOD,
+  GROUPS_GET_METHOD,
+  GROUPS_INSPECT_CWD_METHOD,
+  GROUPS_LIST_METHOD,
+  GROUPS_POST_MESSAGE_METHOD,
+  GROUPS_READ_MESSAGES_METHOD,
+  GROUPS_REMOVE_MEMBER_METHOD,
+  GROUP_MEMBER_MENTION_ALL_TARGET,
+  REMOTE_PEERS_METHODS,
+  decodeHarnessPluginRoute,
+  formatGroupMemberMentionLink,
+  harnessIdSchema,
+  hostThreadIdSchema,
+  type GroupMessage,
+  type GroupRoom,
+  type RemotePeerHostId,
+} from "@codexhost/shared-contracts";
+import {
+  GroupRoomHost,
+  RemoteGroupMemberCoordinator,
+  createRemoteGroupMemberBridge,
+} from "@codexhost/host-runtime";
+import { WebGroups, remoteGroupRoomId } from "../src/groups.ts";
+import { startPeerDelegationBridge } from "../src/peer-delegation-bridge.ts";
+import { PeerHostManager } from "../src/peer-host-manager.ts";
+import { PeerHostStore } from "../src/peer-host-store.ts";
+import { remoteSessionId } from "../src/remote-sessions.ts";
+import { DataDir } from "../src/store.ts";
+import { EventHub, RpcRegistry } from "../src/transport.ts";
+
+interface MockPeerThread {
+  readonly id: string;
+  readonly harnessId: string;
+  cwd: string;
+  title: string;
+  deleted: boolean;
+  running: boolean;
+  activeTurnId: string | null;
+  pendingApproval: boolean;
+  turns: Array<{
+    readonly id: string;
+    readonly clientUserMessageId?: string;
+    readonly prompt: string;
+    status: "inProgress" | "completed" | "failed" | "interrupted";
+    finalText?: string;
+  }>;
+}
+
+interface MockPeerNode {
+  readonly peerId: string;
+  readonly hostId: RemotePeerHostId;
+  readonly displayName: string;
+  readonly url: string;
+  readonly token: string;
+  readonly threads: Map<string, MockPeerThread>;
+  readonly rpcLog: Array<{ method: string; params: Record<string, unknown> }>;
+  online: boolean;
+  remoteRooms: GroupRoom[];
+  completeNextTurnWith?: (thread: MockPeerThread, turnId: string, prompt: string) => string | null;
+  close: () => Promise<void>;
+}
+
+async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+  }
+  const text = Buffer.concat(chunks).toString("utf8").trim();
+  return text ? (JSON.parse(text) as Record<string, unknown>) : {};
+}
+
+async function startMockPeerNode(options: {
+  peerId: string;
+  displayName: string;
+  legacyPeer?: boolean;
+  initialThreads?: Array<{ id: string; harnessId: string; cwd: string; title: string }>;
+}): Promise<MockPeerNode> {
+  const token = `tok-${options.peerId}-${randomUUID().slice(0, 8)}`;
+  const epoch = randomUUID();
+  const threads = new Map<string, MockPeerThread>();
+  for (const init of options.initialThreads ?? []) {
+    threads.set(init.id, {
+      ...init,
+      deleted: false,
+      running: false,
+      activeTurnId: null,
+      pendingApproval: false,
+      turns: [],
+    });
+  }
+  const rpcLog: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const openEventStreams = new Set<ServerResponse>();
+  let createdSeq = 0;
+  let turnSeq = 0;
+
+  const node: MockPeerNode = {
+    peerId: options.peerId,
+    hostId: `remote-peer:${options.peerId}` as RemotePeerHostId,
+    displayName: options.displayName,
+    url: "",
+    token,
+    threads,
+    rpcLog,
+    online: true,
+    remoteRooms: [],
+    close: async () => {},
+  };
+
+  const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+    if (!node.online) {
+      res
+        .writeHead(503, { "content-type": "application/json" })
+        .end(JSON.stringify({ error: { message: "peer offline" } }));
+      return;
+    }
+    if (req.headers.authorization !== `Bearer ${token}`) {
+      res.writeHead(401).end();
+      return;
+    }
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+
+    if (url.pathname === "/api/peer/v1/manifest") {
+      res.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({
+          version: options.legacyPeer ? "0.40.0" : "0.42.0",
+          epoch,
+          platform: process.platform,
+          hostname: options.displayName,
+          homeDir: `/srv/${options.peerId}`,
+          projects: [
+            {
+              id: `ws-${options.peerId}`,
+              name: "Repo",
+              path: `/srv/${options.peerId}/repo`,
+              threadIds: [],
+            },
+          ],
+          capabilities: {
+            attachments: 1,
+            filePreview: 1,
+            groups: 1,
+            ...(options.legacyPeer ? {} : { crossHostGroupMembers: 1 }),
+          },
+        }),
+      );
+      return;
+    }
+
+    if (url.pathname === "/api/ch/v1/events") {
+      res.writeHead(200);
+      openEventStreams.add(res);
+      res.write(
+        `${JSON.stringify({ type: "hello", version: 1, cursor: { epoch, sequence: 1 }, reset: true })}\n`,
+      );
+      req.on("close", () => {
+        openEventStreams.delete(res);
+        res.end();
+      });
+      return;
+    }
+
+    if (url.pathname === "/api/ch/v1/snapshot") {
+      const body = req.method === "POST" ? await readJsonBody(req) : {};
+      const threadId =
+        typeof body.threadId === "string"
+          ? body.threadId
+          : (url.searchParams.get("threadId") ?? "");
+      const thread = threads.get(threadId);
+      if (!thread || thread.deleted) {
+        res.writeHead(404, { "content-type": "application/json" }).end(
+          JSON.stringify({
+            error: {
+              code: "remote/not-found",
+              message: `Thread not found: ${threadId}`,
+              details: { hostCode: -32004 },
+            },
+          }),
+        );
+        return;
+      }
+      const turns = thread.turns.map((t) => ({
+        id: t.id,
+        status: t.status,
+        items: [
+          {
+            type: "userMessage",
+            id: `u-${t.id}`,
+            ...(t.clientUserMessageId ? { clientId: t.clientUserMessageId } : {}),
+            content: [{ type: "text", text: t.prompt }],
+          },
+          ...(t.finalText !== undefined
+            ? [
+                {
+                  type: "agentMessage",
+                  id: `a-${t.id}`,
+                  phase: "final_answer",
+                  text: t.finalText,
+                },
+              ]
+            : []),
+        ],
+      }));
+      res.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({
+          result: {
+            cursor: { epoch, sequence: 1 },
+            thread: {
+              id: thread.id,
+              cwd: thread.cwd,
+              modelProvider: thread.harnessId === "codex" ? "openai" : "codexhost",
+              createdAt: 1700000000,
+              updatedAt: 1700000000,
+              name: thread.title,
+              status: { type: thread.running ? "active" : "idle" },
+              turns: [],
+            },
+            turnsPage: {
+              data: turns.slice(-5),
+              nextCursor: null,
+            },
+            configuration: {},
+            ...(thread.activeTurnId ? { activeTurnId: thread.activeTurnId } : {}),
+            interactions: thread.pendingApproval
+              ? [
+                  {
+                    requestId: "appr-1",
+                    method: "item/commandExecution/requestApproval",
+                    params: { command: "echo ok" },
+                  },
+                ]
+              : [],
+          },
+        }),
+      );
+      return;
+    }
+
+    if (url.pathname === "/api/ch/v1/rpc") {
+      const body = await readJsonBody(req);
+      const method = String(body.method ?? "");
+      const params = (body.params ?? {}) as Record<string, unknown>;
+      rpcLog.push({ method, params });
+
+      const replyOk = (result: unknown) => {
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ result }));
+      };
+      const replyErr = (code: number, message: string) => {
+        const status = code === -32601 ? 404 : 400;
+        res.writeHead(status, { "content-type": "application/json" }).end(
+          JSON.stringify({
+            error: {
+              code: code === -32601 ? "rpc/method-not-found" : "remote/request-failed",
+              message,
+              details: { hostCode: code },
+            },
+          }),
+        );
+      };
+
+      if (method === GROUPS_CREATE_MEMBER_THREAD_METHOD) {
+        if (options.legacyPeer) {
+          replyErr(-32601, `Method not found: ${method}`);
+          return;
+        }
+        createdSeq += 1;
+        const id = `${options.peerId}-new-${String(createdSeq)}`;
+        const harnessId = String(params.harnessId ?? "antigravity");
+        const cwd =
+          typeof params.cwd === "string" && params.cwd.trim()
+            ? params.cwd.trim()
+            : `/srv/${options.peerId}/auto`;
+        const title = String(params.title ?? "Member");
+        threads.set(id, {
+          id,
+          harnessId,
+          cwd,
+          title,
+          deleted: false,
+          running: false,
+          activeTurnId: null,
+          pendingApproval: false,
+          turns: [],
+        });
+        replyOk({ threadId: id, harnessId, cwd });
+        return;
+      }
+
+      if (method === GROUPS_INSPECT_CWD_METHOD) {
+        if (options.legacyPeer) {
+          replyErr(-32601, `Method not found: ${method}`);
+          return;
+        }
+        replyOk({
+          cwd: String(params.cwd ?? ""),
+          isGitRepo: true,
+          hasCommits: true,
+          hasHeadCommit: true,
+          autoInitGitSupported: true,
+        });
+        return;
+      }
+
+      if (method === "thread/start") {
+        createdSeq += 1;
+        const id = `${options.peerId}-legacy-${String(createdSeq)}`;
+        const modelStr = typeof params.model === "string" ? params.model : "";
+        const pluginRoute = modelStr ? decodeHarnessPluginRoute(modelStr) : null;
+        const harnessId = pluginRoute?.harnessId ?? "codex";
+        const cwd = typeof params.cwd === "string" ? params.cwd : `/srv/${options.peerId}/repo`;
+        threads.set(id, {
+          id,
+          harnessId,
+          cwd,
+          title: "Legacy Thread",
+          deleted: false,
+          running: false,
+          activeTurnId: null,
+          pendingApproval: false,
+          turns: [],
+        });
+        replyOk({ thread: { id, cwd } });
+        return;
+      }
+
+      if (method === "thread/name/set") {
+        const thread = threads.get(String(params.threadId ?? ""));
+        if (thread && typeof params.name === "string") thread.title = params.name;
+        replyOk({});
+        return;
+      }
+
+      if (method === "codexhost/thread/inspect") {
+        const thread = threads.get(String(params.threadId ?? ""));
+        if (!thread || thread.deleted) {
+          replyErr(-32004, "Thread not found");
+          return;
+        }
+        replyOk({
+          owner: thread.harnessId === "codex" ? "codex" : "external",
+          threadId: thread.id,
+          harnessId: thread.harnessId,
+          cwd: thread.cwd,
+        });
+        return;
+      }
+
+      if (method === "thread/read") {
+        const thread = threads.get(String(params.threadId ?? ""));
+        if (!thread || thread.deleted) {
+          replyErr(-32004, "Thread not found");
+          return;
+        }
+        replyOk({
+          thread: {
+            id: thread.id,
+            cwd: thread.cwd,
+            name: thread.title,
+            status: { type: thread.running ? "active" : "idle" },
+            turns: thread.turns.map((t) => ({
+              id: t.id,
+              status: t.status,
+              items: [
+                {
+                  type: "userMessage",
+                  id: `u-${t.id}`,
+                  ...(t.clientUserMessageId ? { clientId: t.clientUserMessageId } : {}),
+                  content: [{ type: "text", text: t.prompt }],
+                },
+                ...(t.finalText !== undefined
+                  ? [
+                      {
+                        type: "agentMessage",
+                        id: `a-${t.id}`,
+                        phase: "final_answer",
+                        text: t.finalText,
+                      },
+                    ]
+                  : []),
+              ],
+            })),
+          },
+        });
+        return;
+      }
+
+      if (method === "turn/start") {
+        const threadId = String(params.threadId ?? "");
+        const thread = threads.get(threadId);
+        if (!thread || thread.deleted) {
+          replyErr(-32004, "Thread not found");
+          return;
+        }
+        const clientUserMessageId =
+          typeof params.clientUserMessageId === "string" ? params.clientUserMessageId : undefined;
+        const existing = clientUserMessageId
+          ? thread.turns.find((t) => t.clientUserMessageId === clientUserMessageId)
+          : undefined;
+        if (existing) {
+          replyOk({ turn: { id: existing.id } });
+          return;
+        }
+        const inputList = Array.isArray(params.input) ? params.input : [];
+        const prompt = inputList
+          .map((item) =>
+            typeof item === "object" && item && "text" in item ? String(item.text) : "",
+          )
+          .join("\n");
+        const turnId = `pturn-${options.peerId}-${String(++turnSeq)}`;
+        const turnEntry: MockPeerThread["turns"][number] = {
+          id: turnId,
+          ...(clientUserMessageId ? { clientUserMessageId } : {}),
+          prompt,
+          status: "inProgress",
+        };
+        thread.running = true;
+        thread.activeTurnId = turnId;
+        thread.turns.push(turnEntry);
+
+        const immediateReply = node.completeNextTurnWith?.(thread, turnId, prompt);
+        if (typeof immediateReply === "string") {
+          setTimeout(() => {
+            turnEntry.status = "completed";
+            turnEntry.finalText = immediateReply;
+            thread.running = false;
+            thread.activeTurnId = null;
+          }, 20);
+        }
+        replyOk({ turn: { id: turnId } });
+        return;
+      }
+
+      if (method === "codexhost/groups/list") {
+        replyOk({ rooms: node.remoteRooms });
+        return;
+      }
+
+      replyErr(-32601, `Unhandled mock peer method: ${method}`);
+      return;
+    }
+
+    res.writeHead(404).end();
+  });
+
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const port = (server.address() as AddressInfo).port;
+  (node as { url: string }).url = `http://127.0.0.1:${String(port)}`;
+  (node as { close: () => Promise<void> }).close = () => {
+    for (const stream of openEventStreams) {
+      stream.end();
+    }
+    openEventStreams.clear();
+    server.closeAllConnections?.();
+    return new Promise((resolve) => server.close(() => resolve()));
+  };
+  return node;
+}
+
+async function waitFor(
+  predicate: () => boolean | Promise<boolean>,
+  timeoutMs = 5_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error(`Timed out after ${String(timeoutMs)}ms`);
+}
+
+it("runs real multi-host loopback HTTP mixed group chat across Hub A + modern Peer A + legacy Peer B", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "codexhost-cross-host-http-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const SHARED_RAW_ID = "shared-thread-99";
+  const peerA = await startMockPeerNode({
+    peerId: "peer-a",
+    displayName: "Mac Studio A",
+    legacyPeer: false,
+    initialThreads: [
+      {
+        id: SHARED_RAW_ID,
+        harnessId: "antigravity",
+        cwd: "/srv/peer-a/repo",
+        title: "Studio Existing",
+      },
+    ],
+  });
+  const peerB = await startMockPeerNode({
+    peerId: "peer-b",
+    displayName: "Legacy Linux B",
+    legacyPeer: true,
+    initialThreads: [
+      {
+        id: SHARED_RAW_ID,
+        harnessId: "opencode",
+        cwd: "/srv/peer-b/repo",
+        title: "Legacy Existing",
+      },
+    ],
+  });
+  t.after(async () => {
+    await peerA.close();
+    await peerB.close();
+  });
+
+  // 1. Set up real PeerHostManager and pair with real loopback HTTP Peer A and Peer B!
+  const hubDataPath = join(root, "hub-data");
+  const dataDir = new DataDir(hubDataPath);
+  const events = new EventHub(hubDataPath);
+  const peers = new PeerHostManager(new PeerHostStore(dataDir), async () => [], events, {
+    allowLoopback: true,
+  });
+  t.after(() => peers.close());
+  const rpc = new RpcRegistry();
+  peers.register(rpc);
+  const rpcCtx = { local: true, credential: "local", release() {} };
+  const callWebRpc = async <T>(method: string, args: Record<string, unknown> = {}): Promise<T> => {
+    const res = await rpc.dispatch(method, { args }, rpcCtx);
+    if (!res.ok) {
+      throw new Error(`${res.error.code}: ${res.error.message}`);
+    }
+    return res.value as T;
+  };
+
+  const addedA = await callWebRpc<{ peer: { hostId: RemotePeerHostId } }>(
+    REMOTE_PEERS_METHODS.add,
+    { connectionUrl: `${peerA.url}/#token=${peerA.token}`, name: peerA.displayName },
+  );
+  const addedB = await callWebRpc<{ peer: { hostId: RemotePeerHostId } }>(
+    REMOTE_PEERS_METHODS.add,
+    { connectionUrl: `${peerB.url}/#token=${peerB.token}`, name: peerB.displayName },
+  );
+  const peerAHostId = addedA.peer.hostId;
+  const peerBHostId = addedB.peer.hostId;
+
+  await waitFor(
+    () =>
+      peers.groupPeer(peerAHostId)?.online === true &&
+      peers.groupPeer(peerBHostId)?.online === true,
+  );
+
+  // 2. Start real loopback PeerDelegationBridge hosting `/v1/peer/group-member`.
+  const workspaceDir = join(root, "local-workspace");
+  const bridgeEnv: NodeJS.ProcessEnv = { ...process.env, CODEXHOST_DATA_DIR: hubDataPath };
+  const delegationBridge = await startPeerDelegationBridge({
+    peerManager: peers,
+    dataDirectory: hubDataPath,
+  });
+  t.after(() => delegationBridge.close());
+
+  // 3. Wire real GroupRoomHost + real RemoteGroupMemberCoordinator using real HTTP loopback bridge!
+  const mappingStore = new MappingStore({ directory: join(root, "mappings") });
+  await mappingStore.initialize();
+  const localThreads = new Map<
+    string,
+    { harnessId: string; cwd: string; activeTurnId: string | null }
+  >([[SHARED_RAW_ID, { harnessId: "codex", cwd: workspaceDir, activeTurnId: null }]]);
+  const localTurns: Array<{ threadId: string; turnId: string; context: string }> = [];
+  let localTurnSeq = 0;
+
+  let groupHost!: GroupRoomHost;
+  const coordinator = new RemoteGroupMemberCoordinator({
+    bridge: createRemoteGroupMemberBridge(bridgeEnv),
+    callbacks: {
+      onTurnCompleted: (threadKey, turnId, finalResult, details) => {
+        groupHost.turnCompleted(threadKey, turnId, () => finalResult, details);
+      },
+      onThreadIdle: (threadKey) => groupHost.threadIdle(threadKey),
+      onThreadCompacted: (threadKey) => groupHost.threadCompacted(threadKey),
+      onThreadDeleted: (threadKey) => groupHost.forgetThread(threadKey),
+    },
+    pollDelaysMs: [20, 30, 40],
+    disconnectTimeoutMs: 5_000,
+    diagnose: () => {},
+  });
+  t.after(() => coordinator.close());
+
+  groupHost = new GroupRoomHost({
+    store: mappingStore,
+    getRole: async () => null,
+    getThread: async (threadId) => {
+      const entry = localThreads.get(threadId);
+      if (!entry) return null;
+      return {
+        threadId: hostThreadIdSchema.parse(threadId),
+        harnessId: harnessIdSchema.parse(entry.harnessId),
+      };
+    },
+    createThread: async (input) => {
+      const id = hostThreadIdSchema.parse(`local-new-${randomUUID().slice(0, 6)}`);
+      localThreads.set(id, { harnessId: input.harnessId, cwd: input.cwd, activeTurnId: null });
+      return { threadId: id };
+    },
+    getRemoteRole: (hostId, slug) => coordinator.getRole(hostId, slug),
+    getRemoteThread: (hostId, threadId) => coordinator.getThread(hostId, threadId),
+    createRemoteThread: (input) => coordinator.createThread(input),
+    startTurn: async (threadId, context, claimWake) => {
+      const entry = localThreads.get(threadId);
+      if (!entry || entry.activeTurnId !== null || !claimWake()) return null;
+      const turnId = `lturn-${String(++localTurnSeq)}`;
+      entry.activeTurnId = turnId;
+      localTurns.push({ threadId, turnId, context });
+      return turnId;
+    },
+    startRemoteTurn: (input) => coordinator.startTurn(input),
+    inspectRemoteCwd: (hostId, cwd) => coordinator.inspectCwd(hostId, cwd),
+    trackRemoteMember: (hostId, threadId) => coordinator.trackMember(hostId, threadId),
+    untrackRemoteMember: (threadKey) => coordinator.untrackMember(threadKey),
+    cancelRemoteMonitor: (threadKey) => coordinator.cancelMonitor(threadKey),
+    cancelRemoteRoomMonitors: (roomId) => coordinator.cancelRoomMonitors(roomId),
+    activeTurn: (threadKey) =>
+      localThreads.get(threadKey)?.activeTurnId ?? coordinator.activeTurn(threadKey),
+    isBlocked: (threadKey) => coordinator.isBlocked(threadKey),
+    changed: () => {},
+    diagnose: () => {},
+  });
+  t.after(() => groupHost.close());
+
+  // 4. Mount real WebGroups over GroupRoomHost + PeerHostManager!
+  const localChHost = {
+    request: async (method: string, params: Record<string, unknown> = {}) => {
+      switch (method) {
+        case GROUPS_LIST_METHOD:
+          return groupHost.list();
+        case GROUPS_GET_METHOD:
+          return groupHost.get(params as never);
+        case GROUPS_CREATE_METHOD:
+          return groupHost.create(params as never);
+        case GROUPS_ADD_MEMBER_METHOD:
+          return groupHost.addMember(params as never);
+        case GROUPS_REMOVE_MEMBER_METHOD:
+          return groupHost.removeMember(params as never);
+        case GROUPS_DELETE_METHOD:
+          return groupHost.delete(params as never);
+        case GROUPS_POST_MESSAGE_METHOD:
+          return groupHost.post(params as never);
+        case GROUPS_READ_MESSAGES_METHOD:
+          return groupHost.read(params as never);
+        case GROUPS_INSPECT_CWD_METHOD:
+          return groupHost.inspectCwd(params as never);
+        default:
+          throw new Error(`Unexpected local RPC ${method}`);
+      }
+    },
+  };
+  const webGroups = new WebGroups(localChHost, events, {
+    peers: () => peers.groupPeers(),
+    peer: (hostId) => peers.groupPeer(hostId),
+    memberHost: (hostId) => peers.memberHostMeta(hostId),
+    subscribe: (listener) => peers.onGroupChange(listener),
+  });
+  webGroups.register(rpc);
+  t.after(() => webGroups.close());
+
+  // 5. Inspect CWD on modern Peer A vs legacy Peer B (-32601 graceful fallback!).
+  const cwdA = await callWebRpc<{ isGitRepo: boolean; autoInitGitSupported?: boolean }>(
+    GROUPS_INSPECT_CWD_METHOD,
+    { cwd: "/srv/peer-a/repo", hostId: peerAHostId },
+  );
+  assert.equal(cwdA.isGitRepo, true);
+  assert.equal(cwdA.autoInitGitSupported, true);
+
+  const cwdB = await callWebRpc<{ isGitRepo: boolean; autoInitGitSupported?: boolean }>(
+    GROUPS_INSPECT_CWD_METHOD,
+    { cwd: "/srv/peer-b/repo", hostId: peerBHostId },
+  );
+  assert.equal(cwdB.isGitRepo, false);
+  assert.equal(cwdB.autoInitGitSupported, false);
+
+  // 6. Create a local mixed room with:
+  //    - Local existing thread (`shared-thread-99`)
+  //    - Modern Peer A NEW Harness member (`antigravity`)
+  //    - Legacy Peer B NEW Harness member (`opencode`, falls back from -32601 to `thread/start`!)
+  //    - Modern Peer A existing thread (`shared-thread-99` passed as `web-remote:...`!)
+  //    - Legacy Peer B existing thread (`shared-thread-99` passed as `thread://...?hostId=...`!)
+  const projectedPeerAShared = remoteSessionId(peerAHostId, SHARED_RAW_ID);
+  const created = await callWebRpc<{ room: GroupRoom }>(GROUPS_CREATE_METHOD, {
+    title: "Real Loopback 3-Host Room",
+    defaultCwd: workspaceDir,
+    members: [
+      { kind: "existing", threadId: SHARED_RAW_ID, displayName: "Local Shared" },
+      {
+        kind: "harness",
+        hostId: peerAHostId,
+        harnessId: "antigravity",
+        cwd: "/srv/peer-a/repo",
+        displayName: "Studio Antigravity",
+      },
+      {
+        kind: "harness",
+        hostId: peerBHostId,
+        harnessId: "opencode",
+        cwd: "/srv/peer-b/repo",
+        displayName: "Legacy OpenCode",
+      },
+      {
+        kind: "existing",
+        threadId: projectedPeerAShared,
+        displayName: "Studio Shared",
+      },
+      {
+        kind: "existing",
+        threadId: `thread://${SHARED_RAW_ID}?hostId=${peerBHostId}`,
+        displayName: "Legacy Shared",
+      },
+    ],
+  });
+
+  const room = created.room;
+  assert.equal(room.remote, undefined);
+  assert.equal(room.members.length, 5);
+
+  // Verify projected threadIds are ALL DISTINCT despite 3 members sharing raw `shared-thread-99`!
+  const projectedIds = new Set(room.members.map((m) => m.threadId));
+  assert.equal(projectedIds.size, 5);
+  assert.equal(room.members[0]!.threadId, SHARED_RAW_ID);
+  assert.equal(room.members[3]!.threadId, projectedPeerAShared);
+  assert.equal(room.members[4]!.threadId, remoteSessionId(peerBHostId, SHARED_RAW_ID));
+
+  // Verify live `member.remote` overlays are attached on remote members only.
+  assert.equal(room.members[0]!.remote, undefined);
+  assert.equal(room.members[1]!.remote?.displayName, "Mac Studio A");
+  assert.equal(room.members[1]!.remote?.online, true);
+  assert.equal(room.members[2]!.remote?.displayName, "Legacy Linux B");
+  assert.equal(room.members[2]!.remote?.online, true);
+
+  // Verify legacy Peer B fell back cleanly to `thread/start` after `-32601`!
+  assert.ok(peerA.rpcLog.some((r) => r.method === GROUPS_CREATE_MEMBER_THREAD_METHOD));
+  assert.ok(peerB.rpcLog.some((r) => r.method === GROUPS_CREATE_MEMBER_THREAD_METHOD));
+  assert.ok(peerB.rpcLog.some((r) => r.method === "thread/start"));
+
+  // Legacy Peer B must cleanly reject `worktree: true` rather than silently ignoring it.
+  await assert.rejects(
+    () =>
+      callWebRpc(GROUPS_ADD_MEMBER_METHOD, {
+        roomId: room.roomId,
+        member: {
+          kind: "harness",
+          hostId: peerBHostId,
+          harnessId: "opencode",
+          cwd: "/srv/peer-b/repo",
+          worktree: true,
+          displayName: "Legacy Worktree",
+        },
+      }),
+    /worktree|update|unsupported/i,
+  );
+
+  // 7. Send `@` message across all 3 real HTTP hosts -> verify replies return to unified timeline
+  //    AND projected `senderThreadId` on Web API uses `web-remote:` for remote members!
+  const studioNewMember = room.members[1]!;
+  const legacyNewMember = room.members[2]!;
+  peerA.completeNextTurnWith = () => "Reply from Mac Studio A over HTTP!";
+  peerB.completeNextTurnWith = () => "Reply from Legacy Linux B over HTTP!";
+
+  await callWebRpc(GROUPS_POST_MESSAGE_METHOD, {
+    roomId: room.roomId,
+    content: `${formatGroupMemberMentionLink("Studio Antigravity", studioNewMember.memberId)} ${formatGroupMemberMentionLink("Legacy OpenCode", legacyNewMember.memberId)} ${formatGroupMemberMentionLink("Local Shared", room.members[0]!.memberId)} sync check`,
+  });
+
+  await waitFor(() => localTurns.length === 1);
+  const lt = localTurns[0]!;
+  localThreads.get(lt.threadId)!.activeTurnId = null;
+  groupHost.turnCompleted(lt.threadId, lt.turnId, () => "Reply from Local Host!");
+
+  await waitFor(async () => {
+    const { messages } = await callWebRpc<{ messages: GroupMessage[] }>(
+      GROUPS_READ_MESSAGES_METHOD,
+      {
+        roomId: room.roomId,
+      },
+    );
+    return messages.length === 4;
+  });
+
+  const { messages } = await callWebRpc<{ messages: GroupMessage[] }>(GROUPS_READ_MESSAGES_METHOD, {
+    roomId: room.roomId,
+  });
+  const studioReply = messages.find((m) => m.senderMemberId === studioNewMember.memberId);
+  const legacyReply = messages.find((m) => m.senderMemberId === legacyNewMember.memberId);
+  const localReply = messages.find((m) => m.senderMemberId === room.members[0]!.memberId);
+  assert.equal(studioReply?.content, "Reply from Mac Studio A over HTTP!");
+  assert.equal(studioReply?.senderThreadId, studioNewMember.threadId);
+  assert.equal(studioReply?.senderHostId, peerAHostId);
+  assert.equal(legacyReply?.content, "Reply from Legacy Linux B over HTTP!");
+  assert.equal(legacyReply?.senderThreadId, legacyNewMember.threadId);
+  assert.equal(legacyReply?.senderHostId, peerBHostId);
+  assert.equal(localReply?.content, "Reply from Local Host!");
+  assert.equal(localReply?.senderThreadId, SHARED_RAW_ID);
+
+  // 8. Verify existing remote-owned room on Peer A coexists cleanly with local mixed room in `groups/list`.
+  const remoteNativeRoomId = "99999999-9999-4999-8999-999999999999";
+  peerA.remoteRooms.push({
+    roomId: remoteNativeRoomId,
+    title: "Peer A Own Room",
+    defaultCwd: "/srv/peer-a/repo",
+    unmentionedPolicy: "none",
+    allowAgentMentions: true,
+    maxAgentHops: 10,
+    rosterVersion: 1,
+    humanEpoch: 0,
+    relayPaused: false,
+    pinned: false,
+    createdAt: "2026-04-01T00:00:00.000Z",
+    updatedAt: "2026-04-01T00:00:00.000Z",
+    lastSeq: 1,
+    memoryVersion: 0,
+    members: [
+      {
+        memberId: "11111111-1111-4111-8111-111111111111",
+        threadId: hostThreadIdSchema.parse(SHARED_RAW_ID),
+        handle: "remote-only",
+        harnessId: harnessIdSchema.parse("antigravity"),
+        displayName: "Remote Only Agent",
+        status: "active",
+        joinedAtSeq: 0,
+        lastDeliveredSeq: 0,
+        lastRosterVersion: 1,
+        lastMemoryVersion: 0,
+        createdAt: "2026-04-01T00:00:00.000Z",
+      },
+    ],
+  });
+  const listedBeforeDelete = await callWebRpc<{ rooms: GroupRoom[] }>(GROUPS_LIST_METHOD);
+  assert.ok(
+    listedBeforeDelete.rooms.some((r) => r.roomId === room.roomId && r.remote === undefined),
+  );
+  const expectedRemoteRoomId = remoteGroupRoomId(peerAHostId, remoteNativeRoomId);
+  assert.ok(
+    listedBeforeDelete.rooms.some(
+      (r) =>
+        r.roomId === expectedRemoteRoomId &&
+        r.remote?.hostId === peerAHostId &&
+        r.title === "Peer A Own Room",
+    ),
+  );
+
+  // 9. When Peer A goes offline, adding a Peer A member MUST fail fast without falling back locally.
+  const localThreadCountBeforeOffline = localThreads.size;
+  peerA.online = false;
+  await assert.rejects(
+    () =>
+      callWebRpc(GROUPS_ADD_MEMBER_METHOD, {
+        roomId: room.roomId,
+        member: {
+          kind: "harness",
+          hostId: peerAHostId,
+          harnessId: "antigravity",
+          cwd: "/srv/peer-a/repo",
+          displayName: "Offline Must Fail",
+        },
+      }),
+    /offline|unavailable|503|peer/i,
+  );
+  assert.equal(localThreads.size, localThreadCountBeforeOffline);
+  peerA.online = true;
+
+  // 10. Delete the mixed room -> verify remote native Threads on Peer A and Peer B stay untouched!
+  await callWebRpc(GROUPS_DELETE_METHOD, { roomId: room.roomId });
+  assert.equal(peerA.threads.get(SHARED_RAW_ID)?.deleted, false);
+  assert.equal(peerB.threads.get(SHARED_RAW_ID)?.deleted, false);
+  const listed = await callWebRpc<{ rooms: GroupRoom[] }>(GROUPS_LIST_METHOD);
+  assert.equal(
+    listed.rooms.find((r) => r.roomId === room.roomId),
+    undefined,
+  );
+});

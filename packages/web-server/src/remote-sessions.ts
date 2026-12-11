@@ -3932,6 +3932,10 @@ export class RemoteSessions {
           throw new RpcError("harness/invalid", "Invalid Harness inspection request");
         }
         const { hostId: _omitted, ...rest } = args;
+        if (rawHostId === "local") {
+          delete args.hostId;
+          return next();
+        }
         const params = harnessInspectParamsSchema.safeParse(rest);
         if (!params.success) {
           throw new RpcError("harness/invalid", "Invalid Harness inspection request");

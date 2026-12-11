@@ -3,6 +3,7 @@ import path from "node:path";
 import { homedir } from "node:os";
 import type { JsonObject, JsonRpcRequest } from "@codexhost/protocol-core";
 import { classifyCreateRequestRoute } from "./app-server-host.js";
+import { returnMethods } from "./thread-handoff-return.js";
 import {
   threadOwnershipListResultSchema,
   type ThreadOwnership,
@@ -17,6 +18,9 @@ import {
   USAGE_STATISTICS_METHOD,
   SKILLS_LIST_METHOD,
   THREAD_HANDOFF_METHOD,
+  THREAD_HANDOFF_RETURN_METHOD,
+  THREAD_HANDOFF_LINK_METHOD,
+  THREAD_HANDOFF_UNLINK_METHOD,
   RELATED_THREADS_HOST_READ_METHOD,
   THREAD_QUESTIONS_PENDING_METHOD,
   threadQuestionsPendingResultSchema,
@@ -87,6 +91,9 @@ const LIST_CHANGING_METHODS = new Set([
   "thread/start",
   "thread/unarchive",
   THREAD_HANDOFF_METHOD,
+  THREAD_HANDOFF_RETURN_METHOD,
+  THREAD_HANDOFF_LINK_METHOD,
+  THREAD_HANDOFF_UNLINK_METHOD,
 ]);
 
 /** A GUI keeps its native Codex connection and forwards only shared external Threads. */
@@ -476,6 +483,7 @@ export class SharedThreadBridge {
         SKILLS_LIST_METHOD,
         THREAD_HANDOFF_METHOD,
         THREAD_QUESTIONS_PENDING_METHOD,
+        ...returnMethods,
       ].some((value) => value === method)
     );
   }

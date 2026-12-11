@@ -229,7 +229,7 @@ function extractTurnPlanText(items: readonly JsonObject[]): string | undefined {
   return undefined;
 }
 
-function extractTurn(turn: JsonObject, turnNumber: number, cwd: string): ExtractedTurn {
+export function extractTurn(turn: JsonObject, turnNumber: number, cwd: string): ExtractedTurn {
   const items = Array.isArray(turn.items)
     ? turn.items.filter((item): item is JsonObject => isRecord(item))
     : [];
@@ -416,7 +416,7 @@ function formatFullTurn(
   return sections.join("\n");
 }
 
-function fitTurnToBudget(
+export function fitTurnToBudget(
   turn: ExtractedTurn,
   includeActivities: boolean,
   maxBytes: number,

@@ -97,6 +97,8 @@ const RESUME_FIELDS = new Set([
 
 /** One process owner, many native client connections; never a per-Account pool. */
 export class OfficialRuntimeOwner {
+  /** Shared with Desktop, Web, and delegation admissions while a handback commits. */
+  readonly handoffReservations = new Set<string>();
   readonly gate: OfficialWorkGate;
   readonly #factory: () => OwnedOfficialBackend;
   readonly #diagnosticOutput: Writable;
@@ -562,6 +564,21 @@ export class OfficialRuntimeOwner {
   }
 
   #forwardParams(method: string, params: JsonObject): JsonObject {
+    if (
+      typeof params.threadId === "string" &&
+      this.handoffReservations.has(params.threadId) &&
+      [
+        "turn/start",
+        "turn/steer",
+        "thread/queue/start",
+        "review/start",
+        "thread/archive",
+        "thread/delete",
+        "thread/rollback",
+        "thread/revert",
+      ].includes(method)
+    )
+      throw new OfficialAdmissionError("busy");
     if (method === "thread/fork") return this.#forkParams(params);
     if (
       (method !== "turn/start" && method !== "turn/steer") ||

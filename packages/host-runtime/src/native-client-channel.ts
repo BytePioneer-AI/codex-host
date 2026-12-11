@@ -10,6 +10,7 @@ import {
   type ClientSnapshotOptions,
   type ClientThreadSnapshot,
   type ThreadHandoffMetadata,
+  type ThreadHandoffReturnMetadata,
   type ThreadRoleSnapshot,
 } from "@codexhost/shared-contracts";
 
@@ -56,6 +57,7 @@ export function runInReadOnlyActivitySnapshot<T>(operation: () => Promise<T>): P
 export interface NativeSnapshotExtras {
   readonly includeQueue?: boolean | undefined;
   readonly readOnly?: boolean | undefined;
+  readonly handoffReturn?: Promise<ThreadHandoffReturnMetadata | undefined> | undefined;
   readonly handoff?: Promise<ThreadHandoffMetadata | undefined> | undefined;
   readonly roleSnapshot?: Promise<ThreadRoleSnapshot | undefined> | undefined;
   readonly clientIdForTurn?: ((turnId: string) => string | undefined) | undefined;
@@ -72,6 +74,7 @@ export interface NativeClientChannelDependencies {
     error?: { code: number; message: string },
   ): Promise<void>;
   desktopConnected?(): boolean;
+  readThreadHandoffReturn?(threadId: string): Promise<ThreadHandoffReturnMetadata | null>;
   readThreadHandoff?(threadId: string): Promise<ThreadHandoffMetadata | null>;
   readThreadRoleSnapshot?(threadId: string): Promise<ThreadRoleSnapshot | null>;
   recoverZeroTurnHandoffArchive?(
@@ -943,6 +946,7 @@ export class NativeClientChannel {
         await this.#request("thread/resume", { threadId, excludeTurns: true });
       }
       const handoff = (await this.#host.readThreadHandoff?.(threadId)) ?? undefined;
+      const handoffReturn = await this.#host.readThreadHandoffReturn?.(threadId);
       const roleSnapshot = await this.#host.readThreadRoleSnapshot?.(threadId);
       return {
         result: jsonValueSchema.parse({
@@ -951,6 +955,7 @@ export class NativeClientChannel {
           ...this.#configuration.get(threadId),
           history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: true },
           ...(handoff ? { handoff } : {}),
+          ...(handoffReturn ? { handoffReturn } : {}),
           ...(roleSnapshot ? { roleSnapshot } : {}),
         }),
       };
@@ -1409,22 +1414,24 @@ export class NativeClientChannel {
         if ("error" in read)
           throw new ClientChannelRequestError(read.error.code, read.error.message);
       }
-      const [read, turnsReply, queueReply, handoff, roleSnapshot] = await Promise.all([
-        readPromise,
-        this.#request("thread/turns/list", {
-          threadId,
-          limit: 5,
-          sortDirection: "desc",
-          itemsView: "full",
-        }),
-        !readOnly && extras?.includeQueue
-          ? nativeSendError
-            ? Promise.resolve<NativeClientReply>({ result: { data: [] } })
-            : this.#request("thread/queue/list", { threadId })
-          : Promise.resolve<NativeClientReply | undefined>(undefined),
-        extras?.handoff ?? Promise.resolve(undefined),
-        extras?.roleSnapshot ?? Promise.resolve(undefined),
-      ]);
+      const [read, turnsReply, queueReply, handoff, handoffReturn, roleSnapshot] =
+        await Promise.all([
+          readPromise,
+          this.#request("thread/turns/list", {
+            threadId,
+            limit: 5,
+            sortDirection: "desc",
+            itemsView: "full",
+          }),
+          !readOnly && extras?.includeQueue
+            ? nativeSendError
+              ? Promise.resolve<NativeClientReply>({ result: { data: [] } })
+              : this.#request("thread/queue/list", { threadId })
+            : Promise.resolve<NativeClientReply | undefined>(undefined),
+          extras?.handoff ?? Promise.resolve(undefined),
+          extras?.handoffReturn,
+          extras?.roleSnapshot ?? Promise.resolve(undefined),
+        ]);
       assertGeneration();
       if ("error" in read) throw new ClientChannelRequestError(read.error.code, read.error.message);
       const thread = resultThread(read);
@@ -1490,6 +1497,7 @@ export class NativeClientChannel {
         ...(queueSnapshot ? { queue: queueSnapshot } : {}),
         interactions: this.interactions(threadId),
         ...(handoff ? { handoff } : {}),
+        ...(handoffReturn ? { handoffReturn } : {}),
       });
       if (extras?.clientIdForTurn) {
         for (const turn of snapshot.turnsPage.data) {

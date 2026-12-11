@@ -205,6 +205,8 @@ export async function runSharedHostService(
                 };
               })()
             : {}),
+          handoffNotifications: (source, target, children) =>
+            registry.handoffNotifications(source, target, children),
           onDelegationApi: (api) => {
             delegation = api;
             return registry.register(api, { harnessCatalog: true });

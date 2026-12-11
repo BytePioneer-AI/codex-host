@@ -518,6 +518,8 @@ export async function runHostRuntime(input: {
                   false,
                   input.hostRuntimeUrl,
                 ),
+                handoffNotifications: (source, target, children) =>
+                  registry.handoffNotifications(source, target, children),
                 onDelegationApi,
                 ...announcementOptions,
                 ...(updateCoordinator ? { updateCoordinator } : {}),
@@ -576,6 +578,8 @@ export async function runHostRuntime(input: {
               remoteControlGroupRooms: { locks: roomLocks, primary: true },
               arguments: input.arguments,
               // Every Remote Control client shares this backend and Mapping Store.
+              handoffNotifications: (source, target, children) =>
+                registry.handoffNotifications(source, target, children),
               onDelegationApi: (api) => registry.register(api, { harnessCatalog: true }),
             });
             listener = createRemoteAppServerWebSocketListener({
@@ -701,6 +705,8 @@ export async function runHostRuntime(input: {
           closeMappingStoreOnExit: false,
           officialRuntimeScope,
           accountControl,
+          handoffNotifications: (source, target, children) =>
+            registry.handoffNotifications(source, target, children),
           onDelegationApi: (api) => {
             sharedDelegation = api;
             return registry.register(api, { harnessCatalog: true });

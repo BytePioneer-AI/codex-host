@@ -1607,6 +1607,7 @@ export class GroupRoomHost {
   async rebindThreadsForHandoff(input: {
     sourceThreadId: HostThreadId;
     targetThread: { threadId: HostThreadId; harnessId: HarnessId };
+    returnToFormerSeat?: boolean;
     expectedGroupMember?: ThreadHandoffExpectedGroupMember | undefined;
   }): Promise<{
     reboundGroups: ThreadHandoffReboundGroup[];
@@ -1639,6 +1640,11 @@ export class GroupRoomHost {
       };
     }
     const expected = input.expectedGroupMember;
+    const matches = (member: GroupMember) =>
+      member.status !== "removed" &&
+      member.threadId === input.sourceThreadId &&
+      (!input.returnToFormerSeat ||
+        member.formerThreadIds?.includes(input.targetThread.threadId) === true);
     const matchingRooms: Array<{
       roomId: string;
       roomTitle: string;
@@ -1648,13 +1654,8 @@ export class GroupRoomHost {
     for (const room of rooms) {
       const member =
         expected?.roomId === room.roomId
-          ? room.members.find(
-              (m) =>
-                m.status !== "removed" &&
-                m.memberId === expected.memberId &&
-                m.threadId === input.sourceThreadId,
-            )
-          : room.members.find((m) => m.status !== "removed" && m.threadId === input.sourceThreadId);
+          ? room.members.find((m) => matches(m) && m.memberId === expected.memberId)
+          : room.members.find(matches);
       if (member) {
         matchingRooms.push({
           roomId: room.roomId,
@@ -1711,15 +1712,8 @@ export class GroupRoomHost {
             }
             const isExpectedRoom = expected?.roomId === room.roomId;
             const member = isExpectedRoom
-              ? room.members.find(
-                  (m) =>
-                    m.status !== "removed" &&
-                    m.memberId === expected.memberId &&
-                    m.threadId === input.sourceThreadId,
-                )
-              : room.members.find(
-                  (m) => m.status !== "removed" && m.threadId === input.sourceThreadId,
-                );
+              ? room.members.find((m) => matches(m) && m.memberId === expected.memberId)
+              : room.members.find(matches);
             if (!member) {
               if (isExpectedRoom && expected.memberId === candidate.memberId) {
                 return {

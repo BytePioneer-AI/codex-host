@@ -1,0 +1,295 @@
+import type { JsonObject, JsonRpcRequest } from "@codexhost/protocol-core";
+import {
+  THREAD_HANDOFF_CHAIN_METHOD,
+  THREAD_HANDOFF_LINK_METHOD,
+  THREAD_HANDOFF_RETURN_METHOD,
+  THREAD_HANDOFF_RETURN_PREVIEW_METHOD,
+  THREAD_HANDOFF_UNLINK_METHOD,
+  threadHandoffChainParamsSchema,
+  threadHandoffLinkParamsSchema,
+  threadHandoffUnlinkParamsSchema,
+  threadHandoffReturnParamsSchema,
+  jsonValueSchema,
+  type HostThreadId,
+  type ThreadHandoffChainParams,
+  type ThreadHandoffLinkParams,
+  type ThreadHandoffReturnParams,
+  type ThreadHandoffReturnResult,
+  type ThreadHandoffUnlinkParams,
+} from "@codexhost/shared-contracts";
+import { MappingStoreError } from "@codexhost/mapping-store";
+import { ZodError } from "zod";
+import { DelegationControlError } from "./delegation-types.js";
+import { errorMessage, rpcEnvelope } from "./desktop-rpc.js";
+import type { ExternalThreadRepository } from "./external-thread-repository.js";
+import type { GroupRoomHost } from "./group-room-host.js";
+import { gitOutput } from "./git-output.js";
+import { buildThreadHandoffChain, threadHandoffComponentLinks } from "./thread-handoff-chain.js";
+import {
+  buildHandoffReturn,
+  returnDeparture,
+  type HandoffChild,
+  type ReturnHistory,
+} from "./thread-handoff-return-package.js";
+
+async function workspaceSnapshot(cwd: string) {
+  if (!cwd) return "Git workspace directory is unavailable.";
+  const [branch, head, status, changes] = await Promise.all([
+    gitOutput(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]),
+    gitOutput(cwd, ["rev-parse", "HEAD"]),
+    gitOutput(cwd, ["status", "--porcelain=v1", "--untracked-files=normal"]),
+    gitOutput(cwd, ["diff", "--no-ext-diff", "--no-textconv", "--shortstat", "HEAD", "--"]),
+  ]);
+  if (!branch && !head && status === undefined) return "Git workspace information is unavailable.";
+  return `Branch: ${branch ?? "unavailable"}\nHEAD: ${head ?? "unavailable"}\nChange summary: ${changes === undefined ? "unavailable" : changes || "No tracked changes"}\nStatus: ${status === undefined ? "unavailable" : status || "clean"}`;
+}
+
+interface ReturnHost {
+  repository: ExternalThreadRepository;
+  groups: GroupRoomHost;
+  reservations: Set<string>;
+  local(threadId: HostThreadId): Promise<boolean>;
+  history(threadId: HostThreadId, cutoffMs?: number): Promise<ReturnHistory>;
+  children(threadId: HostThreadId): Promise<HandoffChild[]>;
+  inject(target: ReturnHistory, text: string): Promise<void>;
+  changed(threadId: HostThreadId): void;
+  notify?(source: string, target: string, runningChildren: readonly string[]): Promise<void>;
+  diagnose(error: unknown): void;
+}
+
+export const returnMethods = [
+  THREAD_HANDOFF_RETURN_METHOD,
+  THREAD_HANDOFF_RETURN_PREVIEW_METHOD,
+  THREAD_HANDOFF_LINK_METHOD,
+  THREAD_HANDOFF_UNLINK_METHOD,
+  THREAD_HANDOFF_CHAIN_METHOD,
+] as const;
+
+/** All relation writes on the owning Host share one queue, including native forward handoffs. */
+export class ThreadHandoffReturns {
+  #writes: Promise<void> = Promise.resolve();
+  constructor(private readonly host: ReturnHost) {}
+  write<T>(action: () => Promise<T>): Promise<T> {
+    const result = this.#writes.then(action);
+    this.#writes = result.then(
+      () => {},
+      () => {},
+    );
+    return result;
+  }
+
+  async chain({ threadId }: ThreadHandoffChainParams) {
+    return buildThreadHandoffChain(threadId, await this.host.repository.listHandoffLinks());
+  }
+
+  async #requireLocal(id: HostThreadId) {
+    if (!(await this.host.local(id)))
+      throw new DelegationControlError(
+        "THREAD_NOT_FOUND",
+        "The Thread does not exist on this Host.",
+      );
+  }
+
+  link(params: ThreadHandoffLinkParams) {
+    return this.write(async () => {
+      if (params.sourceThreadId === params.targetThreadId)
+        throw new DelegationControlError(
+          "INVALID_ARGUMENT",
+          "Source and target must be different Threads.",
+        );
+      await Promise.all([
+        this.#requireLocal(params.sourceThreadId),
+        this.#requireLocal(params.targetThreadId),
+      ]);
+      await this.host.repository.linkThreadHandoff(params).catch(mapConflict);
+      this.host.changed(params.targetThreadId);
+      return {};
+    });
+  }
+
+  unlink(params: ThreadHandoffUnlinkParams) {
+    return this.write(async () => {
+      await this.#requireLocal(params.targetThreadId);
+      await this.host.repository.unlinkThreadHandoff(params).catch(mapConflict);
+      this.host.changed(params.targetThreadId);
+      return {};
+    });
+  }
+
+  async #prepare(params: ThreadHandoffReturnParams) {
+    const { repository } = this.host;
+    const links = threadHandoffComponentLinks(
+      params.targetThreadId,
+      await repository.listHandoffLinks(),
+    );
+    await Promise.all([
+      this.#requireLocal(params.sourceThreadId),
+      this.#requireLocal(params.targetThreadId),
+    ]);
+    const { departure, edges } = returnDeparture(params, links);
+    const target = await this.host.history(params.targetThreadId, departure.createdAtMs);
+    const ids = new Set(edges.flatMap((e) => [e.sourceThreadId, e.targetThreadId]));
+    ids.delete(params.targetThreadId);
+    const histories = [target];
+    // A chain can outgrow the 32-member public view. Read it in full without waking all
+    // Harnesses at once, or forwarding progress from a partial component.
+    for (const id of ids) histories.push(await this.host.history(id, departure.createdAtMs));
+    const source = histories.find((h) => h.threadId === params.sourceThreadId)!;
+    const [children, workspace, rooms, forward] = await Promise.all([
+      this.host.children(source.threadId),
+      workspaceSnapshot(source.cwd),
+      this.host.repository.listGroupRooms().catch((error) => {
+        this.host.diagnose(error);
+        return [];
+      }),
+      departure.sourceThreadId === target.threadId &&
+      departure.kind === "handoff" &&
+      !departure.provider
+        ? repository.getThreadHandoff(departure.targetThreadId)
+        : null,
+    ]);
+    const packet = buildHandoffReturn({
+      params,
+      links,
+      histories,
+      workspace,
+      children,
+      ...(forward ? { targetTurnsAtDeparture: forward.totalTurns } : {}),
+    });
+    const canRebindGroupMembers = rooms.some((room) =>
+      room.members.some(
+        (member) =>
+          member.status !== "removed" &&
+          member.threadId === source.threadId &&
+          member.formerThreadIds?.includes(target.threadId),
+      ),
+    );
+    return { source, target, children, preview: { ...packet, canRebindGroupMembers } };
+  }
+
+  async preview(params: ThreadHandoffReturnParams) {
+    return (await this.#prepare(params)).preview;
+  }
+
+  handback(params: ThreadHandoffReturnParams): Promise<ThreadHandoffReturnResult> {
+    return this.write(async () => {
+      const { sourceThreadId, targetThreadId } = params;
+      const release = await this.host.groups.beginGroupHandoffGuard({
+        sourceThreadId,
+        rebindGroupMembers: params.rebindGroupMembers === true,
+      });
+      try {
+        const { source, target, children, preview } = await this.#prepare(params);
+        const { handoffReturn } = preview;
+        const reservations = this.host.reservations;
+        if (reservations.has(sourceThreadId) || reservations.has(targetThreadId))
+          throw new DelegationControlError("THREAD_BUSY", "A handback is already in progress.");
+        reservations.add(sourceThreadId);
+        reservations.add(targetThreadId);
+        try {
+          // History reads, worktree inspection and fsync can span a Turn transition.
+          const [currentSource, currentTarget] = await Promise.all([
+            this.host.history(sourceThreadId),
+            this.host.history(targetThreadId),
+          ]);
+          if (currentTarget.archived || currentTarget.busy || currentSource.busy)
+            throw new DelegationControlError(
+              "THREAD_BUSY",
+              "The source or target changed while preparing the handback. Reopen the preview.",
+            );
+          for (const [before, now] of [
+            [source, currentSource],
+            [target, currentTarget],
+          ] as const) {
+            if (
+              before.turns.length !== now.turns.length ||
+              before.turns.at(-1)?.id !== now.turns.at(-1)?.id ||
+              before.turns.at(-1)?.status !== now.turns.at(-1)?.status
+            )
+              throw new DelegationControlError(
+                "CONFLICT",
+                "Thread history changed while preparing the handback. Reopen the preview.",
+              );
+          }
+          await this.host.repository.saveThreadHandoffReturn(targetThreadId, handoffReturn, () =>
+            this.host.inject(target, handoffReturn.preview),
+          );
+        } finally {
+          reservations.delete(sourceThreadId);
+          reservations.delete(targetThreadId);
+        }
+        this.host.changed(targetThreadId);
+        this.host.changed(sourceThreadId);
+        const result: ThreadHandoffReturnResult = { threadId: targetThreadId, handoffReturn };
+        if (params.rebindGroupMembers) {
+          try {
+            const { reboundGroups, failures } = await this.host.groups.rebindThreadsForHandoff({
+              sourceThreadId,
+              targetThread: { threadId: targetThreadId, harnessId: target.harnessId },
+              returnToFormerSeat: true,
+            });
+            if (reboundGroups.length) result.reboundGroups = reboundGroups;
+            if (failures.length) result.groupRebindFailures = failures;
+          } catch (error) {
+            this.host.diagnose(error);
+            result.groupRebindFailures = [{ message: errorMessage(error) }];
+          }
+        }
+        await this.host
+          .notify?.(
+            sourceThreadId,
+            targetThreadId,
+            children.filter((c) => c.status === "running").map((c) => c.threadId),
+          )
+          .catch(this.host.diagnose);
+        return result;
+      } finally {
+        release();
+      }
+    });
+  }
+
+  async handle(request: JsonRpcRequest): Promise<JsonObject> {
+    try {
+      let result;
+      switch (request.method) {
+        case THREAD_HANDOFF_CHAIN_METHOD:
+          result = await this.chain(threadHandoffChainParamsSchema.parse(request.params));
+          break;
+        case THREAD_HANDOFF_LINK_METHOD:
+          result = await this.link(threadHandoffLinkParamsSchema.parse(request.params));
+          break;
+        case THREAD_HANDOFF_UNLINK_METHOD:
+          result = await this.unlink(threadHandoffUnlinkParamsSchema.parse(request.params));
+          break;
+        case THREAD_HANDOFF_RETURN_METHOD:
+          result = await this.handback(threadHandoffReturnParamsSchema.parse(request.params));
+          break;
+        case THREAD_HANDOFF_RETURN_PREVIEW_METHOD:
+          result = await this.preview(threadHandoffReturnParamsSchema.parse(request.params));
+          break;
+        default:
+          throw new DelegationControlError("INVALID_ARGUMENT", "Unknown handoff operation.");
+      }
+      return rpcEnvelope(request, { result: jsonValueSchema.parse(result) });
+    } catch (error) {
+      const code =
+        error instanceof ZodError
+          ? "INVALID_ARGUMENT"
+          : error instanceof DelegationControlError
+            ? error.code
+            : "INTERNAL_ERROR";
+      const message =
+        error instanceof ZodError ? "Invalid Thread handoff parameters." : errorMessage(error);
+      return rpcEnvelope(request, {
+        error: { code: code === "INVALID_ARGUMENT" ? -32602 : -32000, message, data: { code } },
+      });
+    }
+  }
+}
+
+function mapConflict(error: unknown): never {
+  if (error instanceof MappingStoreError && error.code === "MAPPING_CONFLICT")
+    throw new DelegationControlError("CONFLICT", error.message);
+  throw error;
+}

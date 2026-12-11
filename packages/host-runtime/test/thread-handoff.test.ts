@@ -9,6 +9,11 @@ import type { JsonObject } from "@codexhost/protocol-core";
 import {
   REASONING_TRANSCRIPT_COMMAND,
   THREAD_HANDOFF_METHOD,
+  THREAD_HANDOFF_RETURN_METHOD,
+  THREAD_HANDOFF_RETURN_PREVIEW_METHOD,
+  THREAD_HANDOFF_LINK_METHOD,
+  THREAD_HANDOFF_CHAIN_METHOD,
+  threadHandoffReturnResultSchema,
   harnessCommandDescriptorSchema,
   harnessIdSchema,
   hostItemIdSchema,
@@ -456,6 +461,7 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
     state: {
       threads: Map<string, JsonObject>;
       injected: Array<{ threadId: string; items: unknown }>;
+      holdInjection?: Promise<void>;
       renamed: Array<{ threadId: string; name: string }>;
       deleted: string[];
       startedParams: JsonObject[];
@@ -500,6 +506,12 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
           result = { thread, model: typeof params.model === "string" ? params.model : "gpt-5.4" };
         } else if (method === "thread/inject_items") {
           state.injected.push({ threadId: String(params.threadId), items: params.items });
+          if (state.holdInjection) {
+            void state.holdInjection.then(() =>
+              official.stdout.write(JSON.stringify({ id: message.id, result: {} }) + "\n"),
+            );
+            continue;
+          }
           result = {};
         } else if (method === "thread/name/set") {
           state.renamed.push({
@@ -664,12 +676,134 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
       handoff: parsed.handoff,
     });
 
+    const back = await callDesktop(fixture, 70, THREAD_HANDOFF_RETURN_METHOD, {
+      sourceThreadId: parsed.threadId,
+      targetThreadId: sourceId,
+      lastTurnId: normalTurnId,
+    });
+    expect(back).not.toHaveProperty("error");
+    const returned = threadHandoffReturnResultSchema.parse(back.result);
+    expect(returned.threadId).toBe(sourceId);
+    expect(returned.handoffReturn.preview).toContain("Checked /tmp");
+    expect(returned.handoffReturn.preview).not.toContain(parsed.handoff.preview);
+    expect(
+      (await fixture.mappingStore.getThread(hostThreadIdSchema.parse(sourceId)))
+        ?.pendingInjectedText,
+    ).toEqual([returned.handoffReturn.preview]);
+    expect(
+      (await callDesktop(fixture, 71, "codexhost/thread/inspect", { threadId: sourceId })).result,
+    ).toMatchObject({ handoffReturn: returned.handoffReturn });
+
     // Deleting the target thread cleans up persisted handoff metadata.
     await callDesktop(fixture, 8, "thread/delete", { threadId: parsed.threadId });
     expect(fixture.mappingStore.getThreadHandoff).toBeDefined();
     await expect(
       fixture.mappingStore.getThreadHandoff?.(hostThreadIdSchema.parse(parsed.threadId)),
     ).resolves.toBeNull();
+  });
+
+  it("applies one return for concurrent requests on a plugin-linked native chain without starting a Turn", async () => {
+    const fixture = createFixture();
+    cleanups.push(() => stopFixture(fixture));
+    const o = "handoff-origin",
+      n = "handoff-successor";
+    const cutoff = Date.now() - 4000;
+    const native = (id: string, time: number) => ({
+      id,
+      cwd: "/synthetic",
+      status: { type: "idle" },
+      turns: [
+        {
+          ...makeTurn(1, id === o ? "Draft" : "Review", id === o ? "Prior work" : "New progress"),
+          completedAt: Math.floor(time / 1000),
+        },
+      ],
+    });
+    let releaseInjection!: () => void;
+    const holdInjection = new Promise<void>((resolve) => {
+      releaseInjection = resolve;
+    });
+    const state = {
+      holdInjection,
+      threads: new Map<string, JsonObject>([
+        [o, native(o, cutoff - 2000)],
+        [n, native(n, cutoff + 2000)],
+      ]),
+      counter: 0,
+      deleted: [],
+      injected: [] as { threadId: string; items: unknown }[],
+      renamed: [],
+      startedParams: [],
+    };
+    attachOfficialResponder(fixture.official, state);
+    const calls: string[] = [];
+    fixture.official.stdin.on("data", (chunk: Buffer) => {
+      for (const line of chunk.toString().trim().split("\n")) calls.push(JSON.parse(line).method);
+    });
+    expect(
+      (
+        await callDesktop(fixture, 1, THREAD_HANDOFF_LINK_METHOD, {
+          sourceThreadId: o,
+          targetThreadId: n,
+          provider: "example-plugin",
+          createdAtMs: cutoff,
+        })
+      ).result,
+    ).toEqual({});
+    const params = { sourceThreadId: n, targetThreadId: o };
+    const preview = await callDesktop(fixture, 2, THREAD_HANDOFF_RETURN_PREVIEW_METHOD, params);
+    expect(preview.error).toBeUndefined();
+    expect(preview.result).toMatchObject({ legCount: 1, lastTurnId: "turn-1" });
+    const stale = await callDesktop(fixture, 3, THREAD_HANDOFF_RETURN_METHOD, {
+      ...params,
+      lastTurnId: "stale",
+    });
+    expect(stale.error).toMatchObject({ data: { code: "CONFLICT" } });
+    expect(state.injected).toHaveLength(0);
+
+    const returning = Promise.all(
+      [4, 5].map((id) =>
+        callDesktop(fixture, id, THREAD_HANDOFF_RETURN_METHOD, { ...params, lastTurnId: "turn-1" }),
+      ),
+    );
+    let concurrent;
+    try {
+      await vi.waitFor(() => expect(state.injected).toHaveLength(1));
+      concurrent = await callDesktop(fixture, 7, "turn/start", {
+        threadId: o,
+        input: [{ type: "text", text: "concurrent" }],
+      });
+    } finally {
+      releaseInjection();
+    }
+    const results = await returning;
+    expect(concurrent.error).toBeDefined();
+    const success = results.find((r) => r.result);
+    expect(results.filter((r) => r.error)).toHaveLength(1);
+    const result = threadHandoffReturnResultSchema.parse(success?.result);
+    expect(result.handoffReturn.preview).toContain("New progress");
+    expect(state.injected).toEqual([
+      {
+        threadId: o,
+        items: [
+          {
+            type: "message",
+            role: "user",
+            content: [{ type: "input_text", text: result.handoffReturn.preview }],
+          },
+        ],
+      },
+    ]);
+    expect(calls).not.toContain("turn/start");
+    expect(
+      (await callDesktop(fixture, 6, THREAD_HANDOFF_CHAIN_METHOD, { threadId: n })).result,
+    ).toMatchObject({
+      headThreadId: o,
+      links: [
+        { kind: "handoff", provider: "example-plugin" },
+        { kind: "return", targetThreadId: o },
+      ],
+    });
   });
 
   it("supports External -> Codex, Codex -> External, Codex -> Codex, and cold inspect without waking Codex", async () => {

@@ -111,7 +111,7 @@ function resolveExternalPlan(
   return null;
 }
 
-function externalSourceModel(source: ExternalThread): string | undefined {
+export function externalSourceModel(source: ExternalThread): string | undefined {
   let persistedModel: string | undefined;
   try {
     persistedModel = decodeExternalTransportSelection(source.harnessId, source.transportModelId)
@@ -339,6 +339,30 @@ export async function executeThreadHandoff(
   });
 }
 
+export async function injectOfficialHandoff(
+  requestOfficial: ExecuteThreadHandoffInput["requestOfficial"],
+  threadId: string,
+  contextText: string,
+) {
+  const injected = await requestOfficial("thread/inject_items", {
+    threadId,
+    items: [
+      {
+        type: "message",
+        role: "user",
+        content: [{ type: "input_text", text: contextText }],
+      },
+    ],
+  });
+  if (isRecord(injected.error)) {
+    throw new Error(
+      typeof injected.error.message === "string"
+        ? injected.error.message
+        : "thread/inject_items failed",
+    );
+  }
+}
+
 async function createOfficialHandoffTarget(input: {
   cwd: string;
   title?: string;
@@ -400,23 +424,7 @@ async function createOfficialHandoffTarget(input: {
   }
 
   try {
-    const injected = await input.requestOfficial("thread/inject_items", {
-      threadId: newThreadId,
-      items: [
-        {
-          type: "message",
-          role: "user",
-          content: [{ type: "input_text", text: input.contextText }],
-        },
-      ],
-    });
-    if (isRecord(injected.error)) {
-      throw new Error(
-        typeof injected.error.message === "string"
-          ? injected.error.message
-          : "thread/inject_items failed",
-      );
-    }
+    await injectOfficialHandoff(input.requestOfficial, newThreadId, input.contextText);
     const confirmedModel = nonEmptyString(startedResult?.model) ?? input.metadata.targetModel;
     const metadata = threadHandoffMetadataSchema.parse({
       ...input.metadata,

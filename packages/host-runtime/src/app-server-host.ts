@@ -38,7 +38,11 @@ import { readOfficialImportTimes, type OfficialImportTimes } from "./official-im
 import { isOfficialThreadMissing } from "./official-thread-read.js";
 import { confirmNativeThreadArchived } from "./native-thread-archive-confirm.js";
 import { recoverZeroTurnOfficialHandoffArchive } from "./native-handoff-zero-turn-archive.js";
-import { ExternalThreadPrewarms } from "./external-thread-prewarms.js";
+import {
+  ExternalThreadPrewarms,
+  type PrewarmRestoreResult,
+  type SuspendedPrewarmDraft,
+} from "./external-thread-prewarms.js";
 import { SkillLibrary } from "@codexhost/skill-library";
 import { SKILLS_LIST_METHOD, SKILLS_CHANGED_METHOD } from "@codexhost/shared-contracts";
 import { handleSkillsList } from "./skill-library-host.js";
@@ -1717,7 +1721,8 @@ export class AppServerHost {
         onClosed: (thread) => this.#resolveThreadInteractions(thread),
         removeDraft: async (thread) => {
           await this.#repository.removeThread(thread.id);
-          this.#externalPrewarms.forget(thread.id);
+          // Keep a blueprint: the client still holds this draft ID and may submit it later.
+          this.#externalPrewarms.suspend(thread);
           this.#externalRuntime.remove(thread.id);
           this.#routeObservationTracker.forgetThread(thread.id);
         },
@@ -7411,6 +7416,12 @@ export class AppServerHost {
     // Cold Threads inspect persisted metadata without waking a released Native Session.
     const harnessId = location.record.harnessId as ExternalHarnessId;
     const saved = decodeExternalTransportSelection(harnessId, location.record.transportModelId);
+    const suspended = this.#externalPrewarms.getSuspended(location.record.hostThreadId);
+    const effectiveModel = suspended?.requestedModel ?? saved?.model;
+    const effectiveThinkingOptionId =
+      suspended?.requestedThinkingOptionId ?? saved?.thinkingOptionId;
+    const effectivePermissionModeId =
+      suspended?.requestedPermissionModeId ?? saved?.permissionModeId;
     const threadUsage = this.#persistedThreadUsage(location.record);
     const history = location.record.subagent
       ? COLD_HISTORY_CAPABILITIES
@@ -7423,9 +7434,9 @@ export class AppServerHost {
       owner: "external",
       harnessId: location.record.harnessId,
       transportModelId: location.record.transportModelId,
-      ...(saved?.model ? { effectiveModel: saved.model } : {}),
-      ...(saved?.thinkingOptionId ? { effectiveThinkingOptionId: saved.thinkingOptionId } : {}),
-      ...(saved?.permissionModeId ? { effectivePermissionModeId: saved.permissionModeId } : {}),
+      ...(effectiveModel ? { effectiveModel } : {}),
+      ...(effectiveThinkingOptionId ? { effectiveThinkingOptionId } : {}),
+      ...(effectivePermissionModeId ? { effectivePermissionModeId } : {}),
       history,
       ...roleFields,
       ...(threadUsage ? { usage: threadUsage } : {}),
@@ -8986,18 +8997,160 @@ export class AppServerHost {
 
   async #locateExternalThread(threadId: string): Promise<ExternalThreadLocation> {
     const location = await this.#externalRuntime.locate(threadId);
-    if (location.kind === "external") this.#client.noteExternalThread(threadId);
+    if (location.kind === "external") {
+      this.#client.noteExternalThread(threadId);
+      return location;
+    }
+    if (location.kind === "official") {
+      const suspended = this.#externalPrewarms.getSuspended(threadId);
+      if (suspended) {
+        this.#client.noteExternalThread(threadId);
+        return { kind: "external", record: suspended.record, thread: null };
+      }
+    }
     return location;
   }
 
   async #resolveExternalThread(threadId: string): Promise<ExternalThreadResolution> {
+    if (this.#externalPrewarms.isSuspended(threadId)) {
+      const restored = await this.#externalPrewarms.restore(threadId, (draft) =>
+        this.#restoreSuspendedPrewarm(draft),
+      );
+      if (restored && !restored.ok) return { kind: "error", error: restored.error };
+    }
     const location = await this.#locateExternalThread(threadId);
     if (location.kind !== "external") return location;
     await this.#waitForPlugins();
     return this.#externalRuntime.resolve(threadId);
   }
 
+  /**
+   * Rebuild an idle-reclaimed draft under the Thread ID the client still holds, with the Model,
+   * Thinking and Permission Mode it had selected, so the first submission does not fail.
+   */
+  async #restoreSuspendedPrewarm(draft: SuspendedPrewarmDraft): Promise<PrewarmRestoreResult> {
+    await this.#waitForPlugins();
+    const adapter = this.#externalAdapters.get(draft.harnessId);
+    if (!adapter) {
+      return {
+        ok: false,
+        error: { code: -32070, message: `External Harness '${draft.harnessId}' is unavailable` },
+      };
+    }
+    const previous = draft.record;
+    let record: StoredThreadRecordV1;
+    try {
+      record = await this.#repository.createProvisional(
+        createExternalThreadRecordInput({
+          hostThreadId: previous.hostThreadId,
+          harnessId: previous.harnessId,
+          cwd: previous.cwd,
+          ...(previous.title ? { title: previous.title } : {}),
+          transportModelId: previous.transportModelId,
+          ephemeral: previous.ephemeral,
+          historyMode: previous.historyMode,
+          ...(previous.projectId === undefined ? {} : { projectId: previous.projectId }),
+          ...(previous.projectlessWorkspace
+            ? { projectlessWorkspace: previous.projectlessWorkspace }
+            : {}),
+          ...(previous.roleSnapshot ? { roleSnapshot: previous.roleSnapshot } : {}),
+        }),
+      );
+    } catch (error) {
+      this.#diagnose(error);
+      return {
+        ok: false,
+        error: { code: -32081, message: "External Thread could not be persisted" },
+      };
+    }
+    const opened = await adapter.open({
+      kind: "create",
+      cwd: record.cwd,
+      prewarm: true,
+      environment: threadDelegationEnvironment(
+        this.#options.environment ?? process.env,
+        record.hostThreadId,
+      ),
+      ...(draft.requestedModel ? { model: draft.requestedModel } : {}),
+      ...(draft.requestedThinkingOptionId
+        ? { thinkingOptionId: draft.requestedThinkingOptionId }
+        : {}),
+      ...(draft.requestedPermissionModeId
+        ? { permissionModeId: draft.requestedPermissionModeId }
+        : {}),
+    });
+    if (!opened.ok) {
+      await this.#repository.removeProvisional(record.hostThreadId).catch(() => undefined);
+      return { ok: false, error: mapExternalThreadHarnessError(opened.error, "create") };
+    }
+    const session = opened.value;
+    try {
+      const thread = await this.#externalRuntime.idleRelease.runOperation(
+        record.hostThreadId,
+        async () => {
+          const current = await this.#repository.find(record.hostThreadId);
+          if (!current) throw new Error("Missing provisional External Thread");
+          return this.#registerExternalThread({
+            record: current,
+            session,
+            unsubmittedPrewarm: true,
+            sessionId: current.hostThreadId,
+            thread: externalThreadValue({
+              record: current,
+              turns: [],
+              sessionId: current.hostThreadId,
+            }),
+            turns: [],
+            ...(draft.requestedModel ? { requestedModel: draft.requestedModel } : {}),
+            ...(draft.requestedThinkingOptionId
+              ? { requestedThinkingOptionId: draft.requestedThinkingOptionId }
+              : {}),
+            ...(draft.requestedPermissionModeId
+              ? { requestedPermissionModeId: draft.requestedPermissionModeId }
+              : {}),
+          });
+        },
+      );
+      return { ok: true, thread };
+    } catch (error) {
+      this.#diagnose(error);
+      this.#externalRuntime.remove(record.hostThreadId);
+      await session.close().catch(() => undefined);
+      await this.#repository.removeProvisional(record.hostThreadId).catch(() => undefined);
+      return {
+        ok: false,
+        error: { code: -32081, message: "External Thread could not be persisted" },
+      };
+    }
+  }
+
   async #readColdExternalThread(threadId: string): Promise<ExternalThreadColdRead> {
+    const suspended = this.#externalPrewarms.getSuspended(threadId);
+    if (suspended && !this.#externalRuntime.get(threadId)) {
+      this.#client.noteExternalThread(threadId);
+      return {
+        kind: "cold",
+        record: suspended.record,
+        sessionId: suspended.threadId,
+        thread: externalThreadValue({
+          record: suspended.record,
+          turns: [],
+          sessionId: suspended.threadId,
+        }),
+        turns: [],
+        historicalPlans: new Map(),
+        persistentPlan: false,
+        configuration: {
+          ...(suspended.requestedModel ? { effectiveModel: suspended.requestedModel } : {}),
+          ...(suspended.requestedThinkingOptionId
+            ? { effectiveThinkingOptionId: suspended.requestedThinkingOptionId }
+            : {}),
+          ...(suspended.requestedPermissionModeId
+            ? { effectivePermissionModeId: suspended.requestedPermissionModeId }
+            : {}),
+        },
+      };
+    }
     const location = await this.#locateExternalThread(threadId);
     if (location.kind !== "external") return location;
     await this.#waitForPlugins();
@@ -9405,6 +9558,7 @@ export class AppServerHost {
       );
       return;
     }
+    this.#externalPrewarms.forget(location.record.hostThreadId);
     this.#announcedExternalThreadIds.delete(location.record.hostThreadId);
     if (location.thread) await this.#resolveThreadInteractions(location.thread);
     this.#routeObservationTracker.forgetThread(location.record.hostThreadId);
@@ -9931,9 +10085,21 @@ export class AppServerHost {
     request: JsonRpcRequest,
     location: Extract<ExternalThreadLocation, { kind: "external" }>,
   ): Promise<void> {
+    let record = location.record;
+    if (this.#externalPrewarms.isSuspended(record.hostThreadId)) {
+      const resolution = await this.#resolveExternalThread(record.hostThreadId);
+      if (await this.#writeResolutionError(request, resolution)) return;
+      if (resolution.kind !== "external") {
+        await this.#writer.json(
+          rpcError(request, -32079, "External Native Session is unavailable"),
+        );
+        return;
+      }
+      record = resolution.thread.record;
+    }
     const error = await holdInjectedItems({
       request,
-      record: location.record,
+      record,
       repository: this.#repository,
       runtime: this.#externalRuntime,
     });

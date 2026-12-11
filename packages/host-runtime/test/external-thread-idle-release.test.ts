@@ -148,12 +148,12 @@ describe("external Thread idle release", () => {
     f.idle.check();
     await f.queue.drain();
     expect(f.close).not.toHaveBeenCalled();
-    for (const timeoutMinutes of [0, -1, 1441, 10.5, NaN, Infinity]) {
+    for (const timeoutMinutes of [0, 4, -1, 1441, 10.5, NaN, Infinity]) {
       expect(() => f.idle.configure({ enabled: true, timeoutMinutes })).toThrow();
     }
-    expect(f.idle.configure({ enabled: false, timeoutMinutes: 1 })).toEqual({
+    expect(f.idle.configure({ enabled: false, timeoutMinutes: 5 })).toEqual({
       enabled: false,
-      timeoutMinutes: 1,
+      timeoutMinutes: 5,
     });
     for (const maxIdleSessions of [0, -1, 2.5, NaN, Infinity]) {
       expect(() =>
@@ -1455,4 +1455,207 @@ describe("external Thread idle release", () => {
     expect(removeDraft).not.toHaveBeenCalled();
     runtime.idleRelease.stop();
   });
+
+  it("does not reclaim an ordinary non-prewarm deferred-identity Thread after 2 minutes", async () => {
+    const adapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+    const records = new Map<string, StoredThreadRecordV1>();
+    const queue = new DesktopRequestQueue();
+    const removeDraft = vi.fn();
+    const repository = {
+      find: async (id: string) => records.get(id) ?? null,
+      alignSnapshot: async (record: StoredThreadRecordV1) => ({ record, turns: [] }),
+      sessionTreeId: async (id: string) => id,
+    } as unknown as ExternalThreadRepository;
+    const runtime = new ExternalThreadRuntime({
+      adapters: new Map([["pi", adapter]]),
+      repository,
+      consumeOutputs: async (thread) => {
+        for await (const output of thread.session.outputs) void output;
+      },
+      diagnose: vi.fn(),
+      idleRelease: {
+        queue,
+        canRelease: () => true,
+        removeDraft,
+      },
+    });
+    const opened = await adapter.open({ kind: "create", cwd: "/synthetic" });
+    if (!opened.ok) throw new Error(opened.error.message);
+    const id = hostThreadIdSchema.parse("ordinary-deferred-thread");
+    const record: StoredThreadRecordV1 = {
+      formatVersion: 1,
+      revision: 1,
+      hostThreadId: id,
+      createRequestId: "create-ordinary-deferred",
+      harnessId: adapter.harnessId,
+      state: "creating",
+      cwd: "/synthetic",
+      title: "ordinary",
+      archived: false,
+      transportModelId: "codexhost/pi-native",
+      ephemeral: false,
+      historyMode: "legacy",
+      turnMappings: [],
+      createdAt: "2026-09-15T00:00:00.000Z",
+      updatedAt: "2026-09-15T00:00:00.000Z",
+    } as StoredThreadRecordV1;
+    records.set(id, record);
+    const close = vi.spyOn(opened.value, "close");
+    runtime.register({
+      record,
+      session: opened.value,
+      sessionId: id,
+      thread: { id },
+      turns: [],
+      unsubmittedPrewarm: false,
+    });
+    runtime.idleRelease.configure({ enabled: false, timeoutMinutes: 30 });
+
+    await vi.advanceTimersByTimeAsync(10 * MINUTE);
+    await queue.drain();
+
+    expect(close).not.toHaveBeenCalled();
+    expect(removeDraft).not.toHaveBeenCalled();
+    expect(runtime.get(id)).toBeDefined();
+    expect(runtime.idleRelease.list()[0]).toMatchObject({
+      threadId: id,
+      state: "blocked",
+      reason: "identity",
+    });
+    runtime.idleRelease.stop();
+  });
+
+  it("arms the safety timer when sequentially registering 2 sessions under maxIdleSessions=1 with enabled=false, including after runOperation ends", async () => {
+    const adapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+    const records = new Map<string, StoredThreadRecordV1>();
+    const queue = new DesktopRequestQueue();
+    const repository = {
+      find: async (id: string) => records.get(id) ?? null,
+      alignSnapshot: async (record: StoredThreadRecordV1) => ({ record, turns: [] }),
+      sessionTreeId: async (id: string) => id,
+    } as unknown as ExternalThreadRepository;
+    const runtime = new ExternalThreadRuntime({
+      adapters: new Map([["pi", adapter]]),
+      repository,
+      consumeOutputs: async (thread) => {
+        for await (const output of thread.session.outputs) void output;
+      },
+      diagnose: vi.fn(),
+      idleRelease: {
+        queue,
+        canRelease: () => true,
+      },
+    });
+    // Configure BEFORE registering any Threads so register() and runOperation() must arm the timer.
+    runtime.idleRelease.configure({ enabled: false, timeoutMinutes: 30, maxIdleSessions: 1 });
+
+    const addReady = async (rawId: string, insideOperation = false) => {
+      const opened = await adapter.open({ kind: "create", cwd: "/synthetic" });
+      if (!opened.ok) throw new Error(opened.error.message);
+      const id = hostThreadIdSchema.parse(rawId);
+      const record: StoredThreadRecordV1 = {
+        formatVersion: 1,
+        revision: 1,
+        hostThreadId: id,
+        createRequestId: `create-${rawId}`,
+        harnessId: adapter.harnessId,
+        state: "ready",
+        nativeSessionRef: opened.value.initialState.nativeRef!,
+        cwd: "/synthetic",
+        title: rawId,
+        archived: false,
+        transportModelId: "codexhost/pi-native",
+        ephemeral: false,
+        historyMode: "legacy",
+        turnMappings: [],
+        createdAt: "2026-09-15T00:00:00.000Z",
+        updatedAt: "2026-09-15T00:00:00.000Z",
+      } as StoredThreadRecordV1;
+      records.set(id, record);
+      const register = () =>
+        runtime.register({
+          record,
+          session: opened.value,
+          sessionId: id,
+          thread: { id },
+          turns: [],
+        });
+      const thread = insideOperation
+        ? await runtime.idleRelease.runOperation(id, async () => register())
+        : register();
+      return { id, thread, close: vi.spyOn(opened.value, "close") };
+    };
+
+    const first = await addReady("seq-1");
+    await vi.advanceTimersByTimeAsync(1_000);
+    const second = await addReady("seq-2");
+
+    // No manual check(): registering the 2nd session armed the safety timer automatically.
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    await queue.drain();
+    expect(first.close).toHaveBeenCalledTimes(1);
+    expect(runtime.get(first.id)).toBeUndefined();
+    expect(runtime.get(second.id)).toBeDefined();
+
+    // Registering a 3rd session inside runOperation (as AppServerHost.#startExternalThread does)
+    // must arm the safety timer once the operation count drops to 0.
+    await vi.advanceTimersByTimeAsync(1_000);
+    const third = await addReady("seq-3", true);
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    await queue.drain();
+    expect(second.close).toHaveBeenCalledTimes(1);
+    expect(runtime.get(second.id)).toBeUndefined();
+    expect(runtime.get(third.id)).toBeDefined();
+    runtime.idleRelease.stop();
+  });
+
+  it.each(["resolve", "reject"] as const)(
+    "reschedules safety check after a close timeout settles late (%s) with enabled=false",
+    async (lateOutcome) => {
+      const f = await fixture();
+      const firstClose = Promise.withResolvers<void>();
+      let closeAttempt = 0;
+      f.close.mockImplementation(async () => {
+        closeAttempt += 1;
+        if (closeAttempt === 1) {
+          await firstClose.promise;
+          await FakeHarnessSession.prototype.close.call(f.thread.session);
+          return;
+        }
+        await FakeHarnessSession.prototype.close.call(f.thread.session);
+      });
+      f.idle.configure({ enabled: false, timeoutMinutes: 30 });
+
+      // Trigger release via explicit releaseIdle() while enabled=false, then let it time out at 60s.
+      const releasePromise = f.idle.releaseIdle();
+      await vi.advanceTimersByTimeAsync(MINUTE);
+      const firstResult = await releasePromise;
+      expect(firstResult.skipped).toEqual([
+        { threadId: f.id, harnessId: "pi", reason: "closeFailed" },
+      ]);
+      expect(f.runtime.get(f.id)).toBeDefined();
+
+      // Advance past the 60s backoff while the first close is STILL in flight: no retry yet.
+      await vi.advanceTimersByTimeAsync(2 * MINUTE);
+      await f.queue.drain();
+      expect(closeAttempt).toBe(1);
+
+      if (lateOutcome === "resolve") {
+        // Late resolve confirms the first close and wakes the safety check to retire immediately.
+        firstClose.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        await f.queue.drain();
+        expect(closeAttempt).toBe(1);
+        expect(f.runtime.get(f.id)).toBeUndefined();
+      } else {
+        // Late reject clears closeInFlight and wakes the safety check to run the scheduled retry.
+        firstClose.reject(new Error("late close failure"));
+        await vi.advanceTimersByTimeAsync(0);
+        await f.queue.drain();
+        expect(closeAttempt).toBe(2);
+        expect(f.runtime.get(f.id)).toBeUndefined();
+      }
+      f.idle.stop();
+    },
+  );
 });

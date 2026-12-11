@@ -47,7 +47,6 @@ export interface DeepSeekHarnessAdapterOptions {
   readonly startupTimeoutMs?: number;
   readonly closeTimeoutMs?: number;
   readonly idleCloseMs?: number;
-  readonly webUiIdleGraceMs?: number;
   readonly toolOutputLimit?: number;
   readonly openWebUi?: (url: URL) => Promise<void>;
 }
@@ -80,7 +79,10 @@ interface ActiveSelection {
 }
 
 class DelegateSelectionError extends Error {
-  constructor(readonly harnessError: HarnessError) {
+  constructor(
+    readonly harnessError: HarnessError,
+    readonly source: "availability" | "startup" = "startup",
+  ) {
     super(harnessError.message);
     this.name = "DelegateSelectionError";
   }
@@ -147,7 +149,10 @@ export class DeepSeekHarnessAdapter implements HarnessAdapter {
   #closePromise: Promise<void> | undefined;
   #closed = false;
   #delegate: DelegateOwner | undefined;
-  #failure: HarnessError | undefined;
+  /** Lightweight CLI/endpoint availability probe failure (cleared on availability refresh). */
+  #availabilityFailure: HarnessError | undefined;
+  /** Managed `dsh web` startup failure (never erased by lightweight availability refreshes). */
+  #startupFailure: HarnessError | undefined;
   #retiring: Promise<void> | undefined;
   #selection: ActiveSelection | undefined;
   #terminalFailure: HarnessError | undefined;
@@ -289,10 +294,11 @@ export class DeepSeekHarnessAdapter implements HarnessAdapter {
     }
     if (!refresh) {
       if (this.#delegate) return Promise.resolve(this.#delegate.inspection);
-      if (this.#failure) {
+      const cachedFailure = this.#availabilityFailure ?? this.#startupFailure;
+      if (cachedFailure) {
         return Promise.resolve({
-          status: this.#failure.code === "notInstalled" ? "notInstalled" : "unavailable",
-          error: this.#failure,
+          status: cachedFailure.code === "notInstalled" ? "notInstalled" : "unavailable",
+          error: cachedFailure,
         });
       }
       if (this.#availabilityInspection) return Promise.resolve(this.#availabilityInspection);
@@ -300,7 +306,7 @@ export class DeepSeekHarnessAdapter implements HarnessAdapter {
     if (this.#availabilityProbe) return this.#availabilityProbe.promise;
     if (refresh) {
       this.#availabilityInspection = undefined;
-      this.#failure = undefined;
+      this.#availabilityFailure = undefined;
     }
     const abort = new AbortController();
     const probe = {} as {
@@ -311,6 +317,13 @@ export class DeepSeekHarnessAdapter implements HarnessAdapter {
       .then((): HarnessInspection => {
         if (this.#closed || abort.signal.aborted) {
           return { status: "unavailable", error: closedError() };
+        }
+        // Lightweight CLI availability refresh must not mask an unresolved managed Web startup failure.
+        if (this.#startupFailure) {
+          return {
+            status: this.#startupFailure.code === "notInstalled" ? "notInstalled" : "unavailable",
+            error: this.#startupFailure,
+          };
         }
         const inspection: HarnessInspection = {
           status: "ready",
@@ -331,7 +344,7 @@ export class DeepSeekHarnessAdapter implements HarnessAdapter {
       })
       .catch((error: unknown): HarnessInspection => {
         const failure = this.#selectionError(error);
-        if (!this.#closed) this.#failure = failure;
+        if (!this.#closed) this.#availabilityFailure = failure;
         return {
           status: failure.code === "notInstalled" ? "notInstalled" : "unavailable",
           error: failure,
@@ -353,6 +366,7 @@ export class DeepSeekHarnessAdapter implements HarnessAdapter {
     } catch (error) {
       throw new DelegateSelectionError(
         this.#withSelectionDiagnostics(error, "wire-handshake", startedAt),
+        "availability",
       );
     }
     let executable: DeepSeekExecutableGeneration | undefined;
@@ -372,9 +386,9 @@ export class DeepSeekHarnessAdapter implements HarnessAdapter {
         } satisfies HarnessError;
         if (this.#closed || signal.aborted) this.#cleanupFailed = true;
         else this.#terminalFailure ??= failure;
-        throw new DelegateSelectionError(this.#terminalFailure ?? failure);
+        throw new DelegateSelectionError(this.#terminalFailure ?? failure, "availability");
       }
-      if (signal.aborted) throw new DelegateSelectionError(closedError());
+      if (signal.aborted) throw new DelegateSelectionError(closedError(), "availability");
       const failure = this.#selectionError(error);
       executableFailure = {
         ...failure,
@@ -384,16 +398,19 @@ export class DeepSeekHarnessAdapter implements HarnessAdapter {
       };
     }
     if (await hasDeepSeekModernAuthenticationFingerprint(endpoint, signal)) {
-      throw new DelegateSelectionError({
-        code: "authenticationRequired",
-        message: EXTERNAL_MODERN_WEB_MESSAGE,
-        retryable: false,
-        diagnostic: "externalModernWeb",
-        stage: "wire-handshake",
-        durationMs: Math.max(0, Date.now() - startedAt),
-      });
+      throw new DelegateSelectionError(
+        {
+          code: "authenticationRequired",
+          message: EXTERNAL_MODERN_WEB_MESSAGE,
+          retryable: false,
+          diagnostic: "externalModernWeb",
+          stage: "wire-handshake",
+          durationMs: Math.max(0, Date.now() - startedAt),
+        },
+        "availability",
+      );
     }
-    if (signal.aborted) throw new DelegateSelectionError(closedError());
+    if (signal.aborted) throw new DelegateSelectionError(closedError(), "availability");
 
     if (!executable) {
       throw new DelegateSelectionError(
@@ -406,6 +423,7 @@ export class DeepSeekHarnessAdapter implements HarnessAdapter {
               stage: "resolve-executable",
               durationMs: Math.max(0, Date.now() - startedAt),
             },
+        "availability",
       );
     }
     return executable;
@@ -418,10 +436,12 @@ export class DeepSeekHarnessAdapter implements HarnessAdapter {
     }
     if (this.#delegate) return Promise.resolve(this.#delegate);
     if (this.#selection) return this.#selection.promise;
-    if (this.#failure && !refresh) {
-      return Promise.reject(new DelegateSelectionError(this.#failure));
+    const cachedFailure = this.#availabilityFailure ?? this.#startupFailure;
+    if (cachedFailure && !refresh) {
+      return Promise.reject(new DelegateSelectionError(cachedFailure));
     }
-    this.#failure = undefined;
+    this.#availabilityFailure = undefined;
+    this.#startupFailure = undefined;
     const abort = new AbortController();
     const selection = {} as ActiveSelection;
     const promise = this.#performSelection(abort.signal)
@@ -436,15 +456,23 @@ export class DeepSeekHarnessAdapter implements HarnessAdapter {
           throw new DelegateSelectionError(selected.faultError);
         }
         this.#delegate = selected;
+        this.#availabilityFailure = undefined;
+        this.#startupFailure = undefined;
         return selected;
       })
       .catch((error: unknown) => {
         const failure = this.#selectionError(error);
+        const source =
+          error instanceof DelegateSelectionError ? error.source : ("startup" as const);
         if (!this.#closed) {
           this.#availabilityInspection = undefined;
-          this.#failure = failure;
+          if (source === "availability") {
+            this.#availabilityFailure = failure;
+          } else {
+            this.#startupFailure = failure;
+          }
         }
-        throw new DelegateSelectionError(failure);
+        throw new DelegateSelectionError(failure, source);
       })
       .finally(() => {
         if (this.#selection === selection) this.#selection = undefined;
@@ -515,7 +543,8 @@ export class DeepSeekHarnessAdapter implements HarnessAdapter {
     }
     if (this.#closed || this.#delegate !== owner) return;
     this.#delegate = undefined;
-    this.#failure = undefined;
+    this.#availabilityFailure = undefined;
+    this.#startupFailure = undefined;
     const previous = this.#retiring ?? Promise.resolve();
     const retiring = previous
       .then(() =>
@@ -669,9 +698,6 @@ function modernOptions(
       : { startupTimeoutMs: options.startupTimeoutMs }),
     ...(options.closeTimeoutMs === undefined ? {} : { closeTimeoutMs: options.closeTimeoutMs }),
     ...(options.idleCloseMs === undefined ? {} : { idleCloseMs: options.idleCloseMs }),
-    ...(options.webUiIdleGraceMs === undefined
-      ? {}
-      : { webUiIdleGraceMs: options.webUiIdleGraceMs }),
     ...(options.toolOutputLimit === undefined ? {} : { toolOutputLimit: options.toolOutputLimit }),
     ...(options.openWebUi ? { openWebUi: options.openWebUi } : {}),
   };

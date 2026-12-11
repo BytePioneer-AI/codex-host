@@ -261,7 +261,7 @@ Mapping Store 使用 `store.lock` 限制同一目录只有一个写入实例。W
 
 首次提交消息或执行原生命令时，Host 先提交已知身份再执行；真实原生自主 Turn 也会接管预热。如果首个 Turn 事件先于 Native Session 身份到达，Host 会先发 `thread/started`，再转发 Turn 事件。后续原生状态事件仍提交身份，但不重复公告，也不改变 Host Thread ID。首轮已提交但原生身份尚未就绪的当前运行时 Thread 会进入目录与会话列表，包括初始化失败后保留的首轮。挂靠 Side Chat 不发 `thread/started`；删除成功才清除公告记录，归档和闲置卸载均保留。普通非预热 Thread 的创建行为不变。
 
-Host 在现有每 Thread 请求队列内裁决接管与释放：Turn、原生命令、配置选择、恢复等操作接管后，迟到清理返回 `discarded: false`，不关闭 Session；普通空 Thread 也不能被此接口删除。未接管且没有活动工作或历史的预热先关闭 Session、等待输出结束，再移除 Host 映射；重复清理无副作用，关闭报告失败时保留映射并阻止继续使用这个未确认关闭的预热。该标记只是当前 Host 的内存所有权，不把预分配身份持久化为原生历史。
+Host 在现有每 Thread 请求队列内裁决接管与释放：Turn、原生命令、恢复、Fork/回退等操作接管预热后，迟到清理返回 `discarded: false`，不关闭 Session；普通空 Thread 也不能被此接口删除。草稿上的配置选择（`model/select`、`thinking/select`、`permission-mode/select`）在关闭中或故障时受保护，但不撤回预热租约，切换配置后的未提交预热仍可按显式清理或 2 分钟未提交草稿空闲策略回收。未接管且没有活动工作或历史的预热先关闭 Session、等待输出结束，再移除 Host 映射；重复清理无副作用，关闭报告失败时保留映射并阻止继续使用这个未确认关闭的预热。按 2 分钟空闲策略回收的未提交预热会在内存中保留轻量蓝图（Host Thread ID 与已选 Model / Thinking / Permission Mode，不占子进程也不留存盘记录）；客户端继续使用该 ID 检查、配置或提交首条 Turn 时，Host 保持只读检查不拉起进程，并在需要执行时按原 ID 与已选配置平滑重建，保证首条 Turn 不失败。该标记只是当前 Host 的内存所有权，不把预分配身份持久化为原生历史。
 
 清理是尽力发送的维护请求，传输已断开时不重放用户操作，也不因界面断开而取消已经接管的远程工作。清理成功不是其他独立会话得以创建的前提：Claude Code 的 Broker 按预留的原生写入身份隔离会话，见 [Aqua Broker](../platforms/macos/native-aqua-broker.md)。旧 Host/Broker 需要一并更新才能获得完整修复。
 
@@ -338,7 +338,7 @@ Desktop 使用同一浏览器安全的解析函数展示菜单、当前选择和
 
 支持配置选择的 Adapter 不因已有活动 Turn 而拒绝 `model.select` / `thinking.select`；通过原生配置接口执行，或更新供下一次原生调用使用的配置。生效时机由 Harness 决定，Host 不承诺当前 Turn 中途换模型，也不统一排队到 Turn 结束。原生拒绝仍作为失败返回，配置成功后发布已确认的 `session.state.changed`。
 
-第二个 Turn、历史变更、关闭/故障和 Permission Mode 的既有约束不变。Antigravity 按会话串行处理配置选择；冷态首个 Model 选择以新 Model 打开会话，不重放已被替换的旧 Model 或 Thinking。如果打开已经在进行，选择等待打开结果，期间不发布中间配置。Model 和 Thinking 以 ACP `session/set_config_option` 的响应为准。已经完成的请求仍按原生 `transcript.jsonl` 每条 `PLANNER_RESPONSE` 记录的实际 `model` 计费。
+第二个 Turn、历史变更、关闭/故障和 Permission Mode 的既有约束不变。Antigravity 按会话串行处理配置选择；冷态会话在已有可用模型目录缓存时先按缓存目录校验 Model / Thinking 选择而不提前拉起原生进程，无缓存目录（或目标 Model 不在缓存目录中）时仍按实时原生 ACP 会话校验，不把未校验选项盲目记为已生效状态。冷态首个 Model 选择在打开会话时以新 Model 打开，不重放已被替换的旧 Model 或 Thinking；显式选择的 Thinking 同样在首轮 `initialize()` 发首个 prompt 前严格应用与校验，不支持时明确报错而不静默跳过。如果打开已经在进行，选择等待打开结果，期间不发布中间配置。Model 和 Thinking 以 ACP `session/set_config_option` 的响应为准。已经完成的请求仍按原生 `transcript.jsonl` 每条 `PLANNER_RESPONSE` 记录的实际 `model` 计费。
 
 Host 按 Thread 串行处理配置 RPC（包括观察确认状态和写入映射）。切换 Model 后，映射保存当前确认的 Thinking；原生未报告 Thinking 时清除旧值。Model 或 Thinking 已生效但映射写入失败时，RPC 返回错误，不承诺重启后能恢复这次选择。
 

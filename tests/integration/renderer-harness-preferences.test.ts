@@ -134,7 +134,7 @@ describe.skipIf(process.platform === "win32")("confirmed shared Renderer prefere
     expect(readIdleReleasePreference(f.owner)).toEqual({ enabled: true, timeoutMinutes: 5 });
     expect(writeIdleReleasePreference(f.owner, policy)).toBe(true);
     await vi.waitFor(() => expect(readIdleReleasePreference(f.owner)).toEqual(policy));
-    for (const timeoutMinutes of [0, 1441, 30.5, NaN])
+    for (const timeoutMinutes of [4, 1441, 30.5, NaN])
       expect(writeIdleReleasePreference(f.owner, { enabled: true, timeoutMinutes })).toBe(false);
     writeModelFavorites("pi", new Set(["gui-model"]));
     await vi.waitFor(() => expect(readModelFavorites("pi")).toEqual(new Set(["gui-model"])));

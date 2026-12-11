@@ -342,7 +342,7 @@ describe("Antigravity ACP Session", () => {
       error: { code: "invalidState" },
     });
   });
-  it("records pre-Turn configuration lazily without spawning a transport until started", async () => {
+  it("keeps unopened drafts unconfirmed until configured or started, and opens once on pre-Turn config", async () => {
     const { adapter, transports } = fixture();
     const { session, outputs } = await sessionOf(
       await adapter.open({ kind: "create", cwd: process.cwd(), model: model("claude") }),
@@ -355,14 +355,6 @@ describe("Antigravity ACP Session", () => {
         permissionModeId: mode("dangerously-skip-permissions"),
       }),
     ).toEqual({ ok: true, value: { completed: true } });
-    // Cold configuration must not eagerly spawn an agy acp subprocess.
-    expect(transports).toHaveLength(0);
-    expect(session.initialState).toMatchObject({
-      effectivePermissionModeId: "dangerously-skip-permissions",
-    });
-
-    if (!(session instanceof AntigravitySession)) throw new Error("Expected AntigravitySession");
-    await session.initialize();
     expect(transports).toHaveLength(1);
     expect(transports[0]?.skipPermissions).toBe(true);
     expect(transports[0]?.setConfigOption).toHaveBeenCalledWith("model", "claude");
@@ -1848,7 +1840,7 @@ describe("Antigravity ACP Session", () => {
     expect(session.initialState.effectiveModel).toEqual(model("claude"));
     expect(events(outputs).some((event) => event.type === "session.state.changed")).toBe(true);
   });
-  it("switches away from a retired resume Model lazily before opening a cold Session", async () => {
+  it("switches away from a retired resume Model when opening a cold Session", async () => {
     const { adapter, transports } = fixture();
     const nativeRef = ref();
     const { session, outputs } = await sessionOf(
@@ -1862,15 +1854,11 @@ describe("Antigravity ACP Session", () => {
       }),
     );
     expect(transports).toHaveLength(0);
-    expect(await session.execute({ type: "model.select", model: model("still-retired") })).toEqual({
-      ok: true,
-      value: { completed: true },
-    });
-    expect(transports).toHaveLength(0);
-    if (!(session instanceof AntigravitySession)) throw new Error("Expected AntigravitySession");
-    await expect(session.initialize()).rejects.toMatchObject({
-      kind: "unsupported",
-      message: expect.stringContaining("still-retired"),
+    expect(
+      await session.execute({ type: "model.select", model: model("still-retired") }),
+    ).toMatchObject({
+      ok: false,
+      error: { code: "unsupported", message: expect.stringContaining("still-retired") },
     });
     expect(transports).toHaveLength(1);
     expect(transports[0]?.close).toHaveBeenCalledTimes(1);
@@ -1879,8 +1867,6 @@ describe("Antigravity ACP Session", () => {
       ok: true,
       value: { completed: true },
     });
-    expect(transports).toHaveLength(1);
-    await session.initialize();
     expect(transports).toHaveLength(2);
     expect(transports[1]?.skipPermissions).toBe(true);
     expect(transports[1]?.setConfigOption.mock.calls).toEqual([["model", "claude"]]);
@@ -1889,11 +1875,7 @@ describe("Antigravity ACP Session", () => {
       effectiveThinkingOptionId: "low",
       effectivePermissionModeId: "dangerously-skip-permissions",
     });
-    expect(
-      events(outputs)
-        .filter((event) => event.type === "session.state.changed")
-        .at(-1),
-    ).toEqual(
+    expect(events(outputs).filter((event) => event.type === "session.state.changed")).toEqual([
       expect.objectContaining({
         type: "session.state.changed",
         state: expect.objectContaining({
@@ -1902,7 +1884,7 @@ describe("Antigravity ACP Session", () => {
           effectivePermissionModeId: "dangerously-skip-permissions",
         }),
       }),
-    );
+    ]);
   });
   it.each([
     {
@@ -2129,12 +2111,13 @@ describe("Antigravity ACP Session", () => {
         type: "model.select",
         model: model("unknown-model"),
       }),
-    ).toEqual({ ok: true, value: { completed: true } });
-    expect(transports).toHaveLength(0);
-    if (!(session instanceof AntigravitySession)) throw new Error("Expected AntigravitySession");
-    await expect(session.initialize()).rejects.toMatchObject({
-      kind: "unsupported",
-      message: "Antigravity does not offer model=unknown-model",
+    ).toMatchObject({
+      ok: false,
+      error: {
+        code: "unsupported",
+        retryable: false,
+        message: "Antigravity does not offer model=unknown-model",
+      },
     });
     expect(transports).toHaveLength(1);
     expect(transports[0]?.close).toHaveBeenCalledTimes(1);
@@ -2332,9 +2315,6 @@ describe("Antigravity ACP Session", () => {
 
     expect(await initPromise).toBeInstanceOf(AntigravityTransportError);
     expect(await selectPromise).toEqual({ ok: true, value: { completed: true } });
-    expect(transports).toHaveLength(1);
-    expect(session.initialState.effectiveModel).toEqual(model("claude"));
-    await session.initialize();
     expect(transports).toHaveLength(2);
     expect(session.initialState.effectiveModel).toEqual(model("claude"));
   });
@@ -2355,9 +2335,6 @@ describe("Antigravity ACP Session", () => {
         permissionModeId: mode("plan"),
       }),
     ).toEqual({ ok: true, value: { completed: true } });
-    expect(transports).toHaveLength(0);
-    if (!(session instanceof AntigravitySession)) throw new Error("Expected AntigravitySession");
-    await session.initialize();
     expect(transports[0]?.setConfigOption.mock.calls).toEqual([["model", "claude"]]);
     expect(transports[0]?.setMode).toHaveBeenCalledWith("plan");
     expect(session.initialState).toMatchObject({
@@ -2365,11 +2342,7 @@ describe("Antigravity ACP Session", () => {
       effectiveThinkingOptionId: "low",
       effectivePermissionModeId: "plan",
     });
-    expect(
-      events(outputs)
-        .filter((event) => event.type === "session.state.changed")
-        .at(-1),
-    ).toEqual(
+    expect(events(outputs).filter((event) => event.type === "session.state.changed")).toEqual([
       expect.objectContaining({
         type: "session.state.changed",
         state: expect.objectContaining({
@@ -2378,7 +2351,7 @@ describe("Antigravity ACP Session", () => {
           effectivePermissionModeId: "plan",
         }),
       }),
-    );
+    ]);
   });
   it("publishes final thinking state in a single change on effort-suffixed Model selection", async () => {
     const { adapter, transports } = fixture();
@@ -2418,26 +2391,16 @@ describe("Antigravity ACP Session", () => {
     ]);
     expect(first).toEqual({ ok: true, value: { completed: true } });
     expect(second).toEqual({ ok: true, value: { completed: true } });
-    expect(transports).toHaveLength(0);
-    if (!(session instanceof AntigravitySession)) throw new Error("Expected AntigravitySession");
-    await session.initialize();
     expect(transports).toHaveLength(1);
     expect(session.initialState).toMatchObject({
       effectiveModel: model("gemini"),
       effectiveThinkingOptionId: "high",
     });
-    expect(
-      events(outputs)
-        .filter((event) => event.type === "session.state.changed")
-        .at(-1),
-    ).toMatchObject({
-      state: expect.objectContaining({
-        effectiveModel: model("gemini"),
-        effectiveThinkingOptionId: "high",
-      }),
-    });
+    expect(events(outputs).filter((event) => event.type === "session.state.changed")).toHaveLength(
+      2,
+    );
   });
-  it("rejects an unsupported Thinking selection on an initialized Session while keeping connected state", async () => {
+  it("publishes the opened connected state when a cold Thinking selection rejects", async () => {
     const { adapter } = fixture();
     const { session, outputs } = await sessionOf(
       await adapter.open({
@@ -2448,8 +2411,6 @@ describe("Antigravity ACP Session", () => {
         thinkingOptionId: thinking("xhigh"),
       }),
     );
-    if (!(session instanceof AntigravitySession)) throw new Error("Expected AntigravitySession");
-    await session.initialize();
     expect(
       await session.execute({ type: "thinking.select", thinkingOptionId: thinking("xhigh") }),
     ).toMatchObject({ ok: false, error: { code: "unsupported" } });
@@ -2512,8 +2473,6 @@ describe("Antigravity ACP Session", () => {
     const { session } = await sessionOf(
       await adapter.open({ kind: "resume", cwd: process.cwd(), nativeRef }),
     );
-    if (!(session instanceof AntigravitySession)) throw new Error("Expected AntigravitySession");
-    await session.initialize();
     expect(
       (await session.execute({ type: "permissionMode.select", permissionModeId: mode("plan") })).ok,
     ).toBe(true);
@@ -3203,23 +3162,112 @@ describe("ACP interaction round trips", () => {
     now += 6 * 60_000;
     expect(session.hasBackgroundWork?.()).toBe(true);
 
-    // Full idle TTL without any update settles the detached tool with a terminal item.completed
-    // event immediately, clearing both adapter and projector blockers before close().
+    // Full idle TTL without any update expires background-work protection so idle close can
+    // reclaim the Session, without fabricating a fake cancellation while the Session stays alive.
     now += DETACHED_TOOL_CALL_IDLE_TTL_MS - 6 * 60_000;
     expect(session.hasBackgroundWork?.()).toBe(false);
-    await vi.waitFor(() =>
-      expect(events(outputs)).toContainEqual(
-        expect.objectContaining({
-          type: "item.completed",
-          turnId: "t1",
-          snapshot: expect.objectContaining({
-            item: expect.objectContaining({ type: "commandExecution" }),
-            outcome: { status: "cancelled", reason: "Detached tool call timed out while idle" },
-          }),
-        }),
+    expect(
+      events(outputs).some(
+        (event) =>
+          event.type === "item.completed" && event.snapshot.item.type === "commandExecution",
       ),
-    );
+    ).toBe(false);
 
+    await session.close();
+    expect(events(outputs)).toContainEqual(
+      expect.objectContaining({
+        type: "item.completed",
+        turnId: "t1",
+        snapshot: expect.objectContaining({
+          item: expect.objectContaining({ type: "commandExecution" }),
+          outcome: { status: "cancelled", reason: "Session closed" },
+        }),
+      }),
+    );
+  });
+
+  it("keeps expired detached tools owned by Turn 1 across real timers and routes late updates away from Turn 2", async () => {
+    const { adapter, transports } = fixture({ detachedToolCallIdleTtlMs: 35 });
+    const { session, outputs } = await sessionOf(
+      await adapter.open({ kind: "create", cwd: process.cwd() }),
+    );
+    const transport = await start(session, transports, "t1");
+    transport.handler?.onEvent({
+      type: "tool.call",
+      toolCallId: "detached-1",
+      name: "run_command",
+      kind: "execute",
+      args: { command: "sleep 1" },
+      status: "in_progress",
+    });
+    transport.result.resolve({ stopReason: "end_turn" });
+    await completed(outputs, "t1");
+    expect(session.hasBackgroundWork?.()).toBe(true);
+
+    // Wait past the real-timer TTL: idle-release guard drops, but NO fake cancellation is emitted.
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(session.hasBackgroundWork?.()).toBe(false);
+    expect(
+      events(outputs).filter(
+        (event) =>
+          event.type === "item.completed" && event.snapshot.item.type === "commandExecution",
+      ),
+    ).toHaveLength(0);
+
+    // Start foreground Turn 2 while Turn 1's detached tool is still alive past TTL.
+    transport.result = deferred<AntigravityPromptResult>();
+    expect(
+      await session.execute({
+        type: "turn.start",
+        turnId: turnId("t2"),
+        input: [{ type: "text", text: "second turn" }],
+      }),
+    ).toEqual({ ok: true, value: { turnId: "t2" } });
+    await vi.waitFor(() => expect(transport.prompt).toHaveBeenCalledTimes(2));
+
+    // Late updates for detached-1 arriving on BOTH foreground onEvent and background eventHandler
+    // must route back to Turn 1 and never bleed into Turn 2.
+    transport.handler?.onEvent({
+      type: "tool.update",
+      toolCallId: "detached-1",
+      status: "in_progress",
+      rawOutput: "from-foreground-cb\n",
+    });
+    transport.eventHandler?.({
+      type: "tool.update",
+      toolCallId: "detached-1",
+      status: "completed",
+      rawOutput: "from-background-cb\n",
+    });
+    // A further stale update after completion must also be ignored instead of bleeding into Turn 2.
+    transport.handler?.onEvent({
+      type: "tool.update",
+      toolCallId: "detached-1",
+      status: "in_progress",
+      rawOutput: "stale-after-settle\n",
+    });
+    transport.handler?.onEvent({ type: "agent.text", text: "turn 2 answer" });
+    transport.result.resolve({ stopReason: "end_turn" });
+    await completed(outputs, "t2");
+
+    const commandCompletions = events(outputs).filter(
+      (event) => event.type === "item.completed" && event.snapshot.item.type === "commandExecution",
+    );
+    expect(commandCompletions).toHaveLength(1);
+    expect(commandCompletions[0]).toMatchObject({
+      turnId: "t1",
+      snapshot: {
+        outcome: { status: "succeeded" },
+      },
+    });
+    expect(
+      events(outputs).some(
+        (event) =>
+          event.type === "item.started" &&
+          event.turnId === "t2" &&
+          event.item.type === "commandExecution",
+      ),
+    ).toBe(false);
     await session.close();
   });
 
@@ -3720,6 +3768,99 @@ describe("inspection and errors", () => {
         status: "unavailable",
         error: { message: expect.stringContaining("1.5.8") },
       });
+    },
+  );
+  it.skipIf(process.platform === "win32")(
+    "validates cold selections against the cached catalog without spawning ACP and strictly verifies them on first initialize()",
+    async () => {
+      const home = await mkdtemp(path.join(os.tmpdir(), "agy-cold-catalog-"));
+      directories.push(home);
+      const command = path.join(home, "agy");
+      await writeFile(
+        command,
+        `#!/bin/sh\nif [ "$1" = '--version' ]; then echo 'agy 1.5.8'; else printf 'claude-low\\tClaude Low\\nclaude-high\\tClaude High\\ngemini-low\\tGemini Low\\n'; fi\n`,
+      );
+      await chmod(command, 0o755);
+      const { adapter, transports } = fixture({ command }, (transport) => {
+        // Live ACP drifts from cached CLI catalog and only supports `low` thinking.
+        transport.config = [
+          {
+            id: "model",
+            category: "model",
+            name: "Model",
+            currentValue: "gemini",
+            options: [
+              { value: "gemini", name: "Gemini" },
+              { value: "claude", name: "Claude" },
+            ],
+          },
+          {
+            id: "thought_level",
+            name: "Thinking",
+            currentValue: "low",
+            options: [{ value: "low", name: "Low" }],
+          },
+        ];
+      });
+      expect((await adapter.inspect({ cwd: home })).status).toBe("ready");
+      expect(transports).toHaveLength(0);
+
+      const { session } = await sessionOf(await adapter.open({ kind: "create", cwd: home }));
+      // Unsupported model/thinking are rejected immediately without spawning ACP or mutating state.
+      expect(
+        await session.execute({ type: "model.select", model: model("nonexistent-model") }),
+      ).toMatchObject({
+        ok: false,
+        error: {
+          code: "unsupported",
+          message: "Antigravity does not offer model=nonexistent-model",
+        },
+      });
+      expect(session.initialState.effectiveModel).toBeUndefined();
+      expect(transports).toHaveLength(0);
+
+      // Valid cached-catalog selections stay lazy (0 transports) until initialize() / Turn 1.
+      expect(await session.execute({ type: "model.select", model: model("claude") })).toEqual({
+        ok: true,
+        value: { completed: true },
+      });
+      expect(
+        await session.execute({ type: "thinking.select", thinkingOptionId: thinking("xhigh") }),
+      ).toMatchObject({
+        ok: false,
+        error: { code: "unsupported", message: "Antigravity does not offer thinking=xhigh" },
+      });
+      expect(
+        await session.execute({ type: "thinking.select", thinkingOptionId: thinking("high") }),
+      ).toEqual({ ok: true, value: { completed: true } });
+      expect(
+        await session.execute({
+          type: "permissionMode.select",
+          permissionModeId: mode("plan"),
+        }),
+      ).toEqual({ ok: true, value: { completed: true } });
+      expect(transports).toHaveLength(0);
+
+      // First initialize() strictly enforces the explicitly chosen Thinking option instead of
+      // silently skipping it when the live ACP catalog no longer offers `high`.
+      if (!(session instanceof AntigravitySession)) throw new Error("Expected AntigravitySession");
+      await expect(session.initialize()).rejects.toMatchObject({
+        kind: "unsupported",
+        message: "Antigravity does not offer thinking=high",
+      });
+      expect(transports).toHaveLength(1);
+      expect(transports[0]?.close).toHaveBeenCalledTimes(1);
+
+      // Switching to a live-supported Thinking option succeeds on initialize().
+      expect(
+        await session.execute({ type: "thinking.select", thinkingOptionId: thinking("low") }),
+      ).toEqual({ ok: true, value: { completed: true } });
+      await session.initialize();
+      expect(transports).toHaveLength(2);
+      expect(transports[1]?.setConfigOption).toHaveBeenCalledWith("model", "claude");
+      expect(transports[1]?.setConfigOption).toHaveBeenCalledWith("thought_level", "low");
+      expect(transports[1]?.setMode).toHaveBeenCalledWith("plan");
+      await session.close();
     },
   );
   it.skipIf(process.platform === "win32")(

@@ -232,6 +232,7 @@ export class ExternalThreadIdleRelease {
     if (state) {
       state.outputFailed = false;
       state.lastActivity = Date.now();
+      this.#scheduleSafetyCheck();
     } else {
       this.touch(thread);
     }
@@ -305,13 +306,16 @@ export class ExternalThreadIdleRelease {
       .then(operation)
       .finally(() => {
         if (id) {
-          if (touch) {
-            const thread = this.options.get(id);
-            if (thread) this.touch(thread);
-          }
           const remaining = (this.#operations.get(id) ?? 1) - 1;
           if (remaining) this.#operations.set(id, remaining);
           else this.#operations.delete(id);
+          if (touch) {
+            const thread = this.options.get(id);
+            if (thread) this.touch(thread);
+            else this.#scheduleSafetyCheck();
+          } else {
+            this.#scheduleSafetyCheck();
+          }
         }
         this.#pending.delete(task);
       });
@@ -433,7 +437,7 @@ export class ExternalThreadIdleRelease {
   #isReclaimableDraft(thread: ExternalThread): boolean {
     return (
       !thread.record.subagent &&
-      (thread.unsubmittedPrewarm || thread.record.state === "creating") &&
+      thread.unsubmittedPrewarm &&
       thread.turns.length === 0 &&
       thread.record.turnMappings.length === 0 &&
       (thread.pendingIdentityTurns?.length ?? 0) === 0 &&
@@ -680,7 +684,10 @@ export class ExternalThreadIdleRelease {
           this.#scheduled.delete(thread.id);
         });
       this.#pending.add(task);
-      void task.finally(() => this.#pending.delete(task));
+      void task.finally(() => {
+        this.#pending.delete(task);
+        this.#scheduleSafetyCheck();
+      });
     });
     immediate.unref();
   }
@@ -757,7 +764,10 @@ export class ExternalThreadIdleRelease {
         })
         .finally(() => this.#scheduled.delete(thread.id));
       this.#pending.add(task);
-      void task.finally(() => this.#pending.delete(task));
+      void task.finally(() => {
+        this.#pending.delete(task);
+        this.#scheduleSafetyCheck();
+      });
       tasks.push(task);
     }
     await Promise.all(tasks);
@@ -782,16 +792,20 @@ export class ExternalThreadIdleRelease {
       if (!state.closeConfirmed) {
         state.closeInFlight = true;
         // Late completion records proof without changing which instance owns the Thread.
-        const closed = Promise.resolve()
-          .then(async () => {
-            await thread.session.close();
-            await thread.outputTask;
-            await this.options.onClosed?.(thread);
-            state.closeConfirmed = true;
-          })
+        const closed = Promise.resolve().then(async () => {
+          await thread.session.close();
+          await thread.outputTask;
+          await this.options.onClosed?.(thread);
+          state.closeConfirmed = true;
+        });
+        // Wake safety scheduling whenever the underlying close settles, including late resolve/reject
+        // after Promise.race timed out so retries or confirmed retirements never stall.
+        void closed
           .finally(() => {
             state.closeInFlight = false;
-          });
+            this.#scheduleSafetyCheck();
+          })
+          .catch(() => undefined);
         await Promise.race([
           closed,
           new Promise<never>((_, reject) => {

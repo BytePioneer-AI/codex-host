@@ -745,9 +745,9 @@ export class ExternalThreadRuntime {
       }
     }
     this.#restoreUsageMeasurements(externalThread);
+    this.#threads.set(externalThread.id, externalThread);
     this.idleRelease.touch(externalThread);
     externalThread.outputTask = this.#consumeOutputs(externalThread);
-    this.#threads.set(externalThread.id, externalThread);
     this.#onWorkspace?.(externalThread.cwd);
     return externalThread;
   }

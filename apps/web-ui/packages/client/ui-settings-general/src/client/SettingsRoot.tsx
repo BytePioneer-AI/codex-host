@@ -49,7 +49,10 @@ import { DesktopUpdateIndicator } from "./DesktopUpdateIndicator.tsx";
 
 const RECOVERY_CONFIRMATION_MS = 2_000;
 
-/** Minimum visible time for the connecting pill; shorter attempts read as flicker. */
+/** Delay before showing the connecting pill so sub-second network blips stay quiet. */
+const CONNECTING_SHOW_DELAY_MS = 1_500;
+
+/** Minimum visible time for the connecting pill once shown; shorter flashes read as flicker. */
 const CONNECTING_MIN_VISIBLE_MS = 800;
 
 const NAV_GROUP_ORDER = ["preferences", "agents", "connectivity", "system", "extensions"] as const;
@@ -292,8 +295,10 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
     () => new Set(),
   );
   const [showRecovery, setShowRecovery] = useState(false);
+  const [connectingVisible, setConnectingVisible] = useState(false);
   const [holdConnecting, setHoldConnecting] = useState(false);
   const connectingShownAt = useRef<number | undefined>(undefined);
+  const outageVisibleRef = useRef(false);
 
   // The ledger tick keeps the nav rows fresh: registrants re-register with
   // freshly localized text on locale change, and the trigger/header/close
@@ -334,11 +339,18 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
   useLayoutEffect(() => {
     const previous = previousConnectionState.current;
     previousConnectionState.current = connectionState;
+    if (connectionState === "disconnected") {
+      outageVisibleRef.current = true;
+      setShowRecovery(false);
+      return;
+    }
     if (connectionState !== "connected") {
       setShowRecovery(false);
       return;
     }
-    if (previous !== "disconnected" && previous !== "connecting") return;
+    const hadVisibleOutage = outageVisibleRef.current;
+    outageVisibleRef.current = false;
+    if (!hadVisibleOutage || (previous !== "disconnected" && previous !== "connecting")) return;
     setShowRecovery(true);
   }, [connectionState]);
 
@@ -356,9 +368,22 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
 
   useLayoutEffect(() => {
     if (connectionState === "connecting") {
-      connectingShownAt.current = Date.now();
-      return;
+      if (outageVisibleRef.current) {
+        connectingShownAt.current = Date.now();
+        setConnectingVisible(true);
+        return;
+      }
+      setConnectingVisible(false);
+      const delayTimer = window.setTimeout(() => {
+        connectingShownAt.current = Date.now();
+        outageVisibleRef.current = true;
+        setConnectingVisible(true);
+      }, CONNECTING_SHOW_DELAY_MS);
+      return () => {
+        window.clearTimeout(delayTimer);
+      };
     }
+    setConnectingVisible(false);
     const shownAt = connectingShownAt.current;
     if (shownAt === undefined) return;
     connectingShownAt.current = undefined;
@@ -383,7 +408,7 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
   }, []);
 
   let connectionIndicator: ConnectionIndicatorState | undefined;
-  if (connectionState === "connecting" || holdConnecting) {
+  if ((connectionState === "connecting" && connectingVisible) || holdConnecting) {
     connectionIndicator = "connecting";
   } else if (connectionState === "disconnected") {
     connectionIndicator = "disconnected";

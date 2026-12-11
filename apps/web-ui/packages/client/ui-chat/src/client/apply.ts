@@ -1,4 +1,5 @@
 /** Register the Chat Conversation target, renderers, stats, and details surface. */
+import { HandbackDock } from "./chat/HandbackDock.tsx";
 import { ChangesDock } from "./chat/ChangesDock.tsx";
 import type {} from "@deepseek-ai/dsh-client-product-analytics/client";
 import type { Context } from "@deepseek-ai/cordis";
@@ -91,6 +92,19 @@ export const inject = [
  * @param ctx - Client root context.
  */
 export function apply(ctx: Context): void {
+  const openSessionById = (targetSessionId: string): void => {
+    const id = targetSessionId as SessionId;
+    if (ctx.sessions.list.getSnapshot().byId[id] !== undefined) {
+      ctx.uiWorkspace.openSession(id);
+      return;
+    }
+    void ctx.sessions
+      .loadSummary(id)
+      .catch(() => undefined)
+      .finally(() => {
+        ctx.uiWorkspace.openSession(id);
+      });
+  };
   const quotaNotice = createSnapshotStore<QuotaNoticeState | null>(null);
   let quotaNoticeSeq = 0;
   const handoffRequest = createSnapshotStore<ChatHandoffModalRequest | null>(null);
@@ -263,19 +277,6 @@ export function apply(ctx: Context): void {
             chatHandoff !== undefined &&
             !isRemoteSession &&
             ctx.sessions.subagentAddress(sessionId) === undefined;
-          const openSessionById = (targetSessionId: string): void => {
-            const id = targetSessionId as SessionId;
-            if (ctx.sessions.list.getSnapshot().byId[id] !== undefined) {
-              ctx.uiWorkspace.openSession(id);
-              return;
-            }
-            void ctx.sessions
-              .loadSummary(id)
-              .catch(() => undefined)
-              .finally(() => {
-                ctx.uiWorkspace.openSession(id);
-              });
-          };
           return {
             connection: ctx.get("connection") as ConnectionHandle,
             hooks: { presentation, browserAvailable, handoffRequest },
@@ -490,6 +491,22 @@ export function apply(ctx: Context): void {
         }),
       },
       QuotaNoticeHost,
+    ),
+  );
+
+  ctx.slots.inject("conversation.input.dock", () =>
+    ctx.slots.register(
+      {
+        name: "conversation.input.dock",
+        id: "handoff-return",
+        order: 6,
+        locale: NS,
+        inject: () => ({
+          handback: ctx.get("chatHandoff")?.handback,
+          openSession: openSessionById,
+        }),
+      },
+      HandbackDock,
     ),
   );
 

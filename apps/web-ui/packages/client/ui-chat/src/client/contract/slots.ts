@@ -7,6 +7,8 @@ import type {
   ThreadHandoffGroupRebindFailure,
   ThreadHandoffMetadata,
   ThreadHandoffReboundGroup,
+  ThreadHandoffReturnPreviewResult,
+  ThreadHandoffReturnResult,
 } from "@codexhost/shared-contracts";
 import type { ModelCatalog } from "@deepseek-ai/dsh-api-remotes/client";
 import type { SessionId, SessionSeq } from "@deepseek-ai/dsh-session/types";
@@ -252,6 +254,18 @@ export interface ChatHandoffResult {
   readonly groupRebindFailures?: readonly ThreadHandoffGroupRebindFailure[];
 }
 
+export interface ChatHandbackRequest {
+  sourceThreadId: string;
+  targetThreadId: string;
+  lastTurnId?: string;
+  rebindGroupMembers?: boolean;
+}
+
+export interface ChatHandback {
+  preview(request: ChatHandbackRequest): Promise<ThreadHandoffReturnPreviewResult>;
+  submit(request: ChatHandbackRequest): Promise<ThreadHandoffReturnResult>;
+}
+
 export interface ChatHandoffGroupBinding {
   readonly roomId: string;
   readonly roomTitle: string;
@@ -287,6 +301,7 @@ declare module "@deepseek-ai/cordis" {
       send(sessionId: string, atSeq: number, text: string): Promise<SentMessageEditReceipt>;
     };
     chatHandoff: {
+      handback?: ChatHandback;
       handoff(request: ChatHandoffRequest): Promise<ChatHandoffResult>;
       groupMemberships?(sessionId: string): ChatHandoffGroupBindingsState;
       loadGroupMemberships?(sessionId: string): Promise<readonly ChatHandoffGroupBinding[]>;

@@ -1,0 +1,165 @@
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import type { JsonObject } from "@codexhost/protocol-core";
+import type { StoredDelegationRecordV1 } from "@codexhost/mapping-store";
+import {
+  THREAD_CATALOG_READ_METHOD,
+  hostThreadIdSchema,
+  threadCatalogReadResultSchema,
+} from "@codexhost/shared-contracts";
+import { OfficialRuntimeClient } from "../src/codex-runtime/official-runtime-scope.js";
+import type { DelegationControlApi } from "../src/delegation-types.js";
+import { createFixture, startPiThread, stopFixture, turnEvent } from "./app-server-host-fixture.js";
+
+type Fixture = ReturnType<typeof createFixture>;
+
+const cleanup: Array<() => Promise<void>> = [];
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  for (const close of cleanup.splice(0)) await close();
+});
+
+// The catalog merges local external threads with official Desktop rows; these tests
+// only exercise the external Delegation projection, so the official list stays empty.
+function stubEmptyOfficialList(): void {
+  vi.spyOn(OfficialRuntimeClient.prototype, "request").mockResolvedValue({
+    result: { data: [], nextCursor: null },
+  });
+}
+
+async function catalogThreads(fixture: Fixture): Promise<JsonObject[]> {
+  const reply = await fixture.host.handleClientRequest(THREAD_CATALOG_READ_METHOD, {});
+  if (!("result" in reply)) throw new Error("Expected catalog result");
+  return threadCatalogReadResultSchema.parse(reply.result).threads;
+}
+
+async function catalogThread(fixture: Fixture, threadId: string): Promise<JsonObject> {
+  const thread = (await catalogThreads(fixture)).find(
+    (entry) => (entry as JsonObject).id === threadId,
+  );
+  if (!thread) throw new Error(`Catalog thread ${threadId} was not listed`);
+  return thread;
+}
+
+it("projects a running Delegation as active, then idle once it settles, through the real Host catalog entry", async () => {
+  stubEmptyOfficialList();
+  const registration = Promise.withResolvers<DelegationControlApi>();
+  const fixture = createFixture({
+    onDelegationApi: (value) => {
+      registration.resolve(value);
+      return undefined;
+    },
+  });
+  cleanup.push(() => stopFixture(fixture));
+  await fixture.ready;
+
+  const api = await registration.promise;
+  const parentThreadId = await startPiThread(fixture);
+  const started = await api.start({
+    harnessId: "pi",
+    task: "do the delegated work",
+    cwd: "/synthetic",
+    parentThreadId,
+    requestId: "req-residual-live",
+  });
+  const childSession = fixture.adapter.sessions[1];
+  if (!childSession) throw new Error("Missing child Pi Session");
+
+  // The live Delegation is backed by a registered runtime, so the catalog reports active/running.
+  await expect(catalogThread(fixture, started.threadId)).resolves.toMatchObject({
+    status: { type: "active" },
+  });
+  const delegation = await fixture.mappingStore.getDelegationByChild(
+    hostThreadIdSchema.parse(started.threadId),
+  );
+  expect(delegation).toMatchObject({ status: "running" });
+
+  // Once the child Turn settles, the catalog stops projecting running and the record is terminal.
+  childSession.appendText("done");
+  childSession.succeedTurn();
+  await fixture.collector.waitFor((message) =>
+    turnEvent(message, "turn/completed", started.turnId),
+  );
+  await vi.waitFor(async () => {
+    await expect(catalogThread(fixture, started.threadId)).resolves.toMatchObject({
+      status: { type: "idle" },
+    });
+  });
+  const settled = await fixture.mappingStore.getDelegationByChild(
+    hostThreadIdSchema.parse(started.threadId),
+  );
+  expect(settled).toMatchObject({ status: "completed" });
+});
+
+it("converges a previous-process busy Delegation to interrupted instead of projecting running after restart", async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), "codexhost-residual-delegation-"));
+  let first: Fixture | undefined;
+  try {
+    let api: DelegationControlApi | undefined;
+    first = createFixture({
+      mappingStoreDirectory: directory,
+      onDelegationApi: (value) => {
+        api = value;
+        return undefined;
+      },
+    });
+    await first.ready;
+    if (!api) throw new Error("Missing Delegation API");
+    const parentThreadId = await startPiThread(first);
+    const started = await api.start({
+      harnessId: "pi",
+      task: "residual work",
+      cwd: "/synthetic",
+      parentThreadId,
+      requestId: "req-residual-restart",
+    });
+
+    // Locate the persisted Delegation record before the first process exits.
+    const delegationDir = path.join(directory, "delegations");
+    const delegationFile = readdirSync(delegationDir).find((name) => name.endsWith(".json"));
+    if (!delegationFile) throw new Error("Missing persisted Delegation record");
+    const delegationPath = path.join(delegationDir, delegationFile);
+
+    // Clean shutdown settles the in-flight child; an abrupt crash leaves the busy
+    // record behind. Restore that on-disk busy state to model the restart residue.
+    first.desktopInput.end();
+    await first.running;
+    first = undefined;
+
+    const persisted = JSON.parse(readFileSync(delegationPath, "utf8")) as StoredDelegationRecordV1;
+    const residue: StoredDelegationRecordV1 = {
+      ...persisted,
+      status: "running",
+      revision: persisted.revision + 1,
+      updatedAt: new Date().toISOString(),
+    };
+    writeFileSync(delegationPath, `${JSON.stringify(residue)}\n`);
+
+    // A second Host restarts over the same on-disk store; the residual busy record is converged.
+    stubEmptyOfficialList();
+    const second = createFixture({ mappingStoreDirectory: directory });
+    await second.ready;
+
+    // The stale child must not be projected as running through the real catalog entry:
+    // with the residual record converged to a terminal state the busy fallback does not fire.
+    const restoredRow = await catalogThread(second, started.threadId);
+    expect((restoredRow as JsonObject).status).toMatchObject({
+      type: expect.not.stringMatching(/active/),
+    });
+    const after = await second.mappingStore.getDelegationByChild(
+      hostThreadIdSchema.parse(started.threadId),
+    );
+    expect(after).toMatchObject({ status: "interrupted" });
+
+    await stopFixture(second);
+  } finally {
+    if (first) {
+      first.desktopInput.end();
+      await first.running.catch(() => undefined);
+    }
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

@@ -7,7 +7,7 @@ import {
   dispatchSharedDelegation,
 } from "./shared-delegation.js";
 import { threadDelegationEnvironment } from "./bearer-token.js";
-import { busyDelegationChildIds } from "./delegation-running.js";
+import { busyDelegationChildIds, isBusyDelegationStatus } from "./delegation-running.js";
 import {
   THREAD_QUESTION_RESPOND_METHOD,
   threadQuestionsListParamsSchema,
@@ -2474,6 +2474,7 @@ export class AppServerHost {
           .catch((error) => this.#diagnose(error));
       });
       await this.#repository.initialize();
+      await this.#interruptResidualDelegations();
       await this.#displaySettings
         .subscribe(() => {
           this.clientEvents.displaySettingsChanged();
@@ -6149,6 +6150,30 @@ export class AppServerHost {
    */
   async #busyDelegationChildIds(): Promise<ReadonlySet<string>> {
     return busyDelegationChildIds(await this.#repository.listDelegations());
+  }
+
+  /**
+   * Converges Delegations left creating/running by a previous Host process
+   * (crash or restart) into interrupted.
+   *
+   * On startup the in-process external runtime is empty and the Mapping Store
+   * lock keeps another live Host from owning this directory, so a persisted
+   * busy Delegation with no live runtime member belongs to an exited process.
+   * Delegations this Host starts later are written through createDelegation /
+   * setDelegationStatus and never pass through this pass, so live Delegations
+   * are left untouched. Without this convergence the busy fallback would
+   * project the stale child as running forever in the catalog.
+   */
+  async #interruptResidualDelegations(): Promise<void> {
+    const delegations = await this.#repository.listDelegations();
+    for (const delegation of delegations) {
+      if (
+        isBusyDelegationStatus(delegation.status) &&
+        this.#externalRuntime.get(delegation.childHostThreadId) === undefined
+      ) {
+        await this.#repository.setDelegationStatus(delegation.delegationId, "interrupted");
+      }
+    }
   }
 
   #listRuntimeState(

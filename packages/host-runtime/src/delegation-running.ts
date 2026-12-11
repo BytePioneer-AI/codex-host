@@ -1,7 +1,15 @@
 import type { DelegationStatus, StoredDelegationRecordV1 } from "@codexhost/mapping-store";
 
 /** Delegation statuses that mean the child Thread is still working on its task. */
-const BUSY_DELEGATION_STATUSES: ReadonlySet<DelegationStatus> = new Set(["creating", "running"]);
+export const BUSY_DELEGATION_STATUSES: ReadonlySet<DelegationStatus> = new Set([
+  "creating",
+  "running",
+]);
+
+/** Whether a Delegation has not reached a settled state yet. */
+export function isBusyDelegationStatus(status: DelegationStatus): boolean {
+  return BUSY_DELEGATION_STATUSES.has(status);
+}
 
 /**
  * Child Thread ids whose persisted Delegation has not reached a settled state.

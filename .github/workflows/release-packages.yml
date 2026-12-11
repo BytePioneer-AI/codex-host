@@ -460,6 +460,94 @@ jobs:
           path: apps/android-shell/codexhost-${{ needs.prepare.outputs.version }}-android.apk
           if-no-files-found: error
 
+  sync-relay-v2-cdn:
+    name: Sync Relay v2 Web UI CDN
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' && needs.package.result == 'success' &&
+      needs.prepare.outputs.npm_tag != 'test'
+    needs: [prepare, package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check Relay v2 CDN secrets
+        id: check
+        env:
+          CDN_HOST: ${{ secrets.RELAY_V2_CDN_SSH_HOST }}
+          CDN_HOST_KEY: ${{ secrets.RELAY_V2_CDN_SSH_HOST_KEY }}
+          CDN_SSH_KEY: ${{ secrets.RELAY_V2_CDN_SSH_KEY }}
+        run: |
+          if [[ -n "$CDN_HOST" && -n "$CDN_HOST_KEY" && -n "$CDN_SSH_KEY" ]]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "Relay v2 CDN secrets are not configured; skipping official CDN sync."
+          fi
+
+      - name: Download Linux release archive
+        if: steps.check.outputs.configured == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: codexhost-linux-x64
+          path: release-linux-x64
+
+      - name: Upload versioned Web UI assets to official Relay v2 CDN
+        if: steps.check.outputs.configured == 'true'
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          CDN_HOST: ${{ secrets.RELAY_V2_CDN_SSH_HOST }}
+          CDN_HOST_KEY: ${{ secrets.RELAY_V2_CDN_SSH_HOST_KEY }}
+          CDN_SSH_KEY: ${{ secrets.RELAY_V2_CDN_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          ARCHIVE="$(find release-linux-x64 -type f -name "codexhost-${VERSION}-linux-x64.tar.gz" | head -n 1)"
+          if [[ -z "$ARCHIVE" || ! -s "$ARCHIVE" ]]; then
+            echo "expected codexhost-${VERSION}-linux-x64.tar.gz in release-linux-x64" >&2
+            exit 1
+          fi
+
+          EXTRACT_DIR="${RUNNER_TEMP}/relay-v2-cdn-extract"
+          KEY_FILE="${RUNNER_TEMP}/relay-v2-cdn-key"
+          KNOWN_HOSTS_FILE="${RUNNER_TEMP}/relay-v2-cdn-known-hosts"
+          trap 'rm -rf "$EXTRACT_DIR" "$KEY_FILE" "$KNOWN_HOSTS_FILE"' EXIT
+
+          mkdir -p "$EXTRACT_DIR"
+          tar -xzf "$ARCHIVE" -C "$EXTRACT_DIR"
+
+          INTEGRITY_FILE="$(find "$EXTRACT_DIR" -type f -path "*/app/web/asset-integrity.json" | head -n 1)"
+          if [[ -z "$INTEGRITY_FILE" ]]; then
+            echo "expected */app/web/asset-integrity.json inside ${ARCHIVE}" >&2
+            exit 1
+          fi
+          WEB_DIR="$(dirname "$INTEGRITY_FILE")"
+          if [[ ! -s "${WEB_DIR}/index.html" ]]; then
+            echo "expected index.html alongside asset-integrity.json in ${WEB_DIR}" >&2
+            exit 1
+          fi
+
+          install -m 0600 /dev/null "$KEY_FILE"
+          printf '%s\n' "$CDN_SSH_KEY" > "$KEY_FILE"
+          install -m 0600 /dev/null "$KNOWN_HOSTS_FILE"
+          printf '%s\n' "$CDN_HOST_KEY" > "$KNOWN_HOSTS_FILE"
+
+          tar -czf - -C "$WEB_DIR" . | ssh \
+            -i "$KEY_FILE" \
+            -o BatchMode=yes \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$KNOWN_HOSTS_FILE" \
+            -o ConnectTimeout=15 \
+            "cdn-sync@${CDN_HOST}" \
+            "$VERSION"
+
+          HTTP_CODE="$(curl -sS --max-time 15 -o /dev/null -w "%{http_code}" "https://app.chost.dev/cdn/${VERSION}/asset-integrity.json")"
+          if [[ "$HTTP_CODE" != "200" ]]; then
+            echo "expected HTTP 200 for https://app.chost.dev/cdn/${VERSION}/asset-integrity.json, got ${HTTP_CODE}" >&2
+            exit 1
+          fi
+          echo "Verified https://app.chost.dev/cdn/${VERSION}/asset-integrity.json (HTTP 200)"
+
   publish-release:
     name: Publish GitHub Release
     if: >-

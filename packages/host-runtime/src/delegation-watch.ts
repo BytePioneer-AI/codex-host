@@ -5,6 +5,7 @@ import {
   roster,
   snapshot,
   settlement,
+  watchSetSuppressesTurn,
   type WatchSetMember,
   type WatchSetSnapshot,
 } from "./delegation-watch-set.js";
@@ -40,7 +41,12 @@ import {
 } from "./delegation-watch-store.js";
 import { threadWatchLabel } from "./delegation-title.js";
 import type { NewClientEvent } from "./external-client-events.js";
-import { clientOrigin, isPeerOrigin, originClientName } from "./external-client-origin.js";
+import {
+  clientOrigin,
+  isPeerOrigin,
+  isSyntheticOrigin,
+  originClientName,
+} from "./external-client-origin.js";
 import { isValidClientName, LOCAL_CLI_CLIENT_NAME } from "./external-clients.js";
 import { raceWithAbort, remoteThreadLink } from "./remote-peer-delegation.js";
 import { runInOfficialStatusProbe } from "./codex-runtime/official-runtime-scope.js";
@@ -73,6 +79,7 @@ const MAX_CONCURRENT_REMOTE_READS = 8;
 /** How long a fired notification may wait for a busy or unreachable subscriber. */
 const DELIVERY_WINDOW_MS = 6 * 60 * 60_000;
 const MAX_UNDELIVERABLE_ENTRIES = 50;
+const MAX_DELIVERED_WATCH_TURNS = 512;
 /** Reads failing for this long are reported instead of waiting for the timeout. */
 const UNREADABLE_GRACE_MS = 60_000;
 const REMOTE_UNREADABLE_GRACE_MS = 90_000;
@@ -269,6 +276,7 @@ export class DelegationWatchService {
   readonly #restoreGraceMs: number;
   readonly #ready: Promise<void>;
   readonly #watches: Watch[] = [];
+  readonly #deliveredWatchTurns = new Set<string>();
   readonly #cancelling = new Map<string, number>();
   readonly #inFlightTargets = new Set<string>();
   readonly #closeAbort = new AbortController();
@@ -830,6 +838,47 @@ export class DelegationWatchService {
     }
   }
 
+  suppressesTurnNotification(
+    threadId: string,
+    turnId: string,
+    status: "completed" | "failed",
+  ): boolean {
+    if (this.#closed) return false;
+    if (this.#deliveredWatchTurns.has(JSON.stringify([threadId, turnId, status]))) return true;
+    const now = Date.now();
+    for (const watch of this.#watches) {
+      if (watch.barrier || isSyntheticOrigin(watch.notifyThreadId)) continue;
+      const watching = watch.state === "watching" && watch.deadline > now;
+      const pending =
+        watch.state === "pendingDelivery" &&
+        (watch.delivering || (watch.deliveryDeadline ?? 0) > now);
+      if (!watching && !pending) continue;
+      if (watch.notifyThreadId === threadId) {
+        if (status === "completed") return true;
+      } else if (
+        !watch.hostId &&
+        watch.threadId === threadId &&
+        ((watching && !this.#held(watch)) || (watch.turnId === turnId && watch.outcome === status))
+      )
+        return true;
+    }
+    for (const { initial, record } of this.#sets.values()) {
+      if (
+        !initial &&
+        watchSetSuppressesTurn(
+          record,
+          threadId,
+          turnId,
+          status,
+          now,
+          this.#cancelling.has(threadId),
+        )
+      )
+        return true;
+    }
+    return false;
+  }
+
   /** Triggers an immediate check when a watched or notified Thread becomes idle, or a remote Peer emits an event. */
   nudge(threadId?: string, hostId?: string): void {
     if (this.#closed) return;
@@ -865,6 +914,7 @@ export class DelegationWatchService {
     this.#timer = undefined;
     this.#timerFireAt = undefined;
     this.#watches.length = 0;
+    this.#deliveredWatchTurns.clear();
   }
 
   async #restore() {
@@ -1274,7 +1324,22 @@ export class DelegationWatchService {
         if (!watchAfterDelivery) continue;
         await this.#watchDelivered(notifyThreadId, watchAfterDelivery, false);
       }
-      for (const watch of pending) this.#remove(watch);
+      for (const watch of pending) {
+        // A poll can deliver and remove the single watch before turn/completed is published.
+        if (
+          client === undefined &&
+          !watch.hostId &&
+          watch.turnId &&
+          (watch.outcome === "completed" || watch.outcome === "failed")
+        ) {
+          this.#deliveredWatchTurns.add(
+            JSON.stringify([watch.threadId, watch.turnId, watch.outcome]),
+          );
+          if (this.#deliveredWatchTurns.size > MAX_DELIVERED_WATCH_TURNS)
+            this.#deliveredWatchTurns.delete(this.#deliveredWatchTurns.values().next().value!);
+        }
+        this.#remove(watch);
+      }
     } catch (error) {
       if (client !== undefined) this.#diagnose(error);
       const failure = deliveryFailure(error);

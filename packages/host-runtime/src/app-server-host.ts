@@ -363,6 +363,7 @@ import type { HarnessPluginRegistry } from "./harness-plugin-registry.js";
 import { DesktopRequestQueue } from "./desktop-request-queue.js";
 import type {
   DelegationControlRegistration,
+  DelegationTurnNotificationFilter,
   DelegationStartInput,
   DelegationStartResult,
   DelegationThreadListResult,
@@ -1936,9 +1937,17 @@ export class AppServerHost {
       },
       diagnose: (error) => this.#diagnose(error),
     });
-    this.clientEvents.setTurnNotificationClassifier((threadId, turnId) =>
-      this.#groups.classifyTurnNotification(threadId, turnId),
-    );
+    let suppressDelegationNotification: DelegationTurnNotificationFilter | undefined;
+    this.clientEvents.setTurnNotificationClassifier((threadId, turnId, status) => {
+      const group = this.#groups.classifyTurnNotification(threadId, turnId);
+      if (group.kind !== "none") return group;
+      if (
+        (status === "completed" || status === "failed") &&
+        suppressDelegationNotification?.(threadId, turnId, status)
+      )
+        return { kind: "delegation-suppressed" };
+      return group;
+    });
     this.#unsubscribeGroupTurns = groupProxy
       ? () => undefined
       : owner.onTurnCompleted((id, turn) => {
@@ -2072,6 +2081,9 @@ export class AppServerHost {
           return () => {
             this.#threadIdleListeners.delete(listener);
           };
+        },
+        setTurnNotificationFilter: (filter) => {
+          suppressDelegationNotification = filter;
         },
       },
       options.externalOnly ? options.sharedThreads : undefined,
@@ -11590,7 +11602,12 @@ export class AppServerHost {
           if (foregroundActive) {
             this.clientEvents.changed(thread.id, "item/completed");
           } else {
-            this.clientEvents.changed(thread.id, "turn/completed", installedTurnId);
+            this.clientEvents.changed(
+              thread.id,
+              "turn/completed",
+              installedTurnId,
+              installed.status,
+            );
           }
           if (installed.status === "completed") {
             const delegation = await this.#repository.getDelegationByChild(thread.id);

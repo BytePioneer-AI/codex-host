@@ -415,8 +415,10 @@ export const clientChannelEventSchema = z.discriminatedUnion("type", [
     cursor: clientChannelCursorSchema,
     threadId: z.string().min(1),
     method: z.string().min(1),
+    completedTurn: z.object({ id: z.string().min(1), status: z.string().min(1) }).optional(),
     groupNotificationPending: z.boolean().optional(),
     groupNotificationSuppressed: z.boolean().optional(),
+    delegationNotificationSuppressed: z.boolean().optional(),
   }),
   z.object({
     type: z.literal("related-threads-changed"),

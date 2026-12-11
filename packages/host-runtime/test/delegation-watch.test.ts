@@ -136,18 +136,28 @@ describe("DelegationWatchService", () => {
     const fake = runtime({ child: { status: "running" }, parent: { status: "running" } });
     const service = new DelegationWatchService(fake, { pollIntervalMs: POLL_MS });
     await service.watch({ threadId: "child", notifyThreadId: "parent", timeoutMs: 60_000 });
-    fake.update("child", { status: "completed" });
+    expect(service.suppressesTurnNotification("parent", "draft", "completed")).toBe(true);
+    expect(service.suppressesTurnNotification("parent", "draft", "failed")).toBe(false);
+    expect(service.suppressesTurnNotification("child", "turn-child", "failed")).toBe(true);
+    fake.update("child", { status: "failed" });
     fake.sendFailures.push(busy(), busy());
 
     await vi.advanceTimersByTimeAsync(POLL_MS * 2);
     expect(fake.sent).toEqual([]);
     await expect(service.watches()).resolves.toMatchObject({
-      watches: [{ threadId: "child", state: "pendingDelivery", outcome: "completed" }],
+      watches: [{ threadId: "child", state: "pendingDelivery", outcome: "failed" }],
     });
+    expect(service.suppressesTurnNotification("parent", "draft", "completed")).toBe(true);
+    expect(service.suppressesTurnNotification("child", "turn-child", "failed")).toBe(true);
+    expect(service.suppressesTurnNotification("child", "later", "completed")).toBe(false);
 
     await vi.advanceTimersByTimeAsync(POLL_MS);
     expect(fake.sent).toHaveLength(1);
     await expect(service.watches()).resolves.toEqual({ watches: [] });
+    // The completion event can arrive after the poll has both observed and delivered the failure.
+    expect(service.suppressesTurnNotification("child", "turn-child", "failed")).toBe(true);
+    expect(service.suppressesTurnNotification("child", "later", "failed")).toBe(false);
+    expect(service.suppressesTurnNotification("parent", "final", "completed")).toBe(false);
   });
 
   it("does not register a watch for a Thread that is not running", async () => {
@@ -226,6 +236,8 @@ describe("DelegationWatchService", () => {
       expect(fake.sent[0]?.message).toContain("request interaction-1, Turn turn-child");
       expect(fake.sent[0]?.message).toContain("codexhost thread answer");
       await expect(service.watches()).resolves.toEqual({ watches: [] });
+      expect(service.suppressesTurnNotification("child", "turn-child", "completed")).toBe(false);
+      expect(service.suppressesTurnNotification("parent", "final", "completed")).toBe(false);
 
       // One-shot: the same Question does not notify twice.
       await vi.advanceTimersByTimeAsync(POLL_MS * 5);
@@ -406,6 +418,8 @@ describe("DelegationWatchService", () => {
       delivery: "mailbox",
       watch: { state: "afterDelivery", notifyThreadId: "line", timeoutMs: 60_000 },
     });
+    expect(service.suppressesTurnNotification("coord", "previous", "completed")).toBe(true);
+    expect(service.suppressesTurnNotification("coord", "previous", "failed")).toBe(false);
     // Delivered once the running Turn ends; the delivered Turn is over before anything reads it.
     fake.update("coord", { status: "completed" });
     await vi.advanceTimersByTimeAsync(POLL_MS * 2);
@@ -493,6 +507,7 @@ describe("DelegationWatchService", () => {
     });
     try {
       await service.watch({ threadId: "child", notifyThreadId: "client:bot", timeoutMs: 60_000 });
+      expect(service.suppressesTurnNotification("child", "turn-child", "completed")).toBe(false);
       fake.update("child", { status: "completed" });
       const tick = vi.advanceTimersByTimeAsync(POLL_MS);
       await appendStarted.promise;

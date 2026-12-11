@@ -45,11 +45,15 @@ it("shares a target read and delivers staggered completions together with a sing
   try {
     const set = await register({
       notifyThreadId: "lead",
-      members: [{ threadId: "a" }, { threadId: "b" }],
+      members: [{ threadId: "a", turnId: "t" }, { threadId: "b" }],
     });
+    expect(service.suppressesTurnNotification("lead", "draft", "completed")).toBe(true);
+    expect(service.suppressesTurnNotification("a", "t", "completed")).toBe(true);
+    expect(service.suppressesTurnNotification("a", "other", "completed")).toBe(false);
     pages.set("a", state("a", "completed"));
     await vi.advanceTimersByTimeAsync(21);
     expect(send).not.toHaveBeenCalled();
+    expect(service.suppressesTurnNotification("a", "t", "completed")).toBe(true);
     await service.watch({ threadId: "b", notifyThreadId: "lead", timeoutMs: 500 });
     read.mockClear();
     pages.set("b", state("b", "completed"));
@@ -59,11 +63,33 @@ it("shares a target read and delivers staggered completions together with a sing
       expect.stringContaining(set.watchSetId),
     ]);
     expect(send.mock.calls[0]![0].message).toContain("2/2 completed");
+    expect(service.suppressesTurnNotification("a", "t", "completed")).toBe(true);
+    expect(service.suppressesTurnNotification("a", "later", "completed")).toBe(false);
+    expect(service.suppressesTurnNotification("lead", "final", "completed")).toBe(false);
     expect(send.mock.calls[0]![0].message.match(/thread:\/\/b/g)).toHaveLength(2);
   } finally {
     service.close();
   }
 });
+it("keeps local notifications for client-only sets and same-id Peer members", async () => {
+  const { service, register, pages } = setup({ clientEvents: { append: async () => [] } });
+  try {
+    await register({ notifyThreadId: "client:observer", members: [{ threadId: "child" }] });
+    await register({
+      notifyThreadId: "lead",
+      members: [{ threadId: "child", hostId: "remote-peer:peer" }],
+    });
+    expect(service.suppressesTurnNotification("child", "t", "completed")).toBe(false);
+    expect(service.suppressesTurnNotification("lead", "draft", "completed")).toBe(true);
+    pages.set("child", state("child", "failed"));
+    service.nudge("child", "remote-peer:peer");
+    await vi.advanceTimersByTimeAsync(65);
+    expect(service.suppressesTurnNotification("child", "t", "failed")).toBe(false);
+  } finally {
+    service.close();
+  }
+});
+
 it.each([true, false])("ignores late completion during registration=%s", async (initial) => {
   const { service, register, read, send } = setup();
   const late = Promise.withResolvers<DelegationThreadSnapshot>();
@@ -108,6 +134,8 @@ it("reports the first question once, including commands and the rest of the rost
     await vi.advanceTimersByTimeAsync(100);
     expect(send.mock.calls).toHaveLength(1);
     const { message } = send.mock.calls[0]![0];
+    expect(service.suppressesTurnNotification("a", "t", "completed")).toBe(false);
+    expect(service.suppressesTurnNotification("b", "t", "completed")).toBe(false);
     for (const line of [
       "Read each Thread's result",
       "memberNeedsInput",

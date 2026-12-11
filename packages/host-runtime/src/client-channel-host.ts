@@ -221,14 +221,10 @@ export class ClientChannelHost {
         this.#host.loadedThread(id)
       ) {
         this.#clientOwnedThreads.add(id);
-        const turnId =
-          value.method === "turn/completed" &&
-          isRecord(params.turn) &&
-          typeof params.turn.id === "string" &&
-          params.turn.id.length > 0
-            ? params.turn.id
-            : undefined;
-        if (turnId !== undefined) this.clientEvents.changed(id, value.method, turnId);
+        const turn =
+          value.method === "turn/completed" && isRecord(params.turn) ? params.turn : undefined;
+        if (typeof turn?.id === "string")
+          this.clientEvents.changed(id, value.method, turn.id, turn.status);
         else this.clientEvents.changed(id, value.method);
         this.#deltaTracker.observe(id, value.method, params as JsonObject, this.clientEvents);
       }

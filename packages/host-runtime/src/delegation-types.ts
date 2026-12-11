@@ -553,6 +553,12 @@ export interface DelegationControlApi {
   list(input: ThreadListInput): Promise<DelegationThreadListResult>;
 }
 
+export type DelegationTurnNotificationFilter = (
+  threadId: string,
+  turnId: string,
+  status: "completed" | "failed",
+) => boolean;
+
 export interface DelegationControlRegistration extends DelegationControlApi {
   roleHarness?(slug: string): Promise<RoutedHarnessId | undefined>;
   executionHostId?(threadId: string): string | undefined;
@@ -562,6 +568,7 @@ export interface DelegationControlRegistration extends DelegationControlApi {
   activeNativeThreadIds?(): string[] | Promise<string[]>;
   findDelegationByRequest?(requestId: string): Promise<PersistedDelegationLookup | null>;
   onThreadIdle?(listener: (threadId: string) => void): () => void;
+  setTurnNotificationFilter?(filter: DelegationTurnNotificationFilter | undefined): void;
   canHandleStart(input: DelegationStartInput): boolean | Promise<boolean>;
   ownsThread(threadId: string): boolean | Promise<boolean>;
 }

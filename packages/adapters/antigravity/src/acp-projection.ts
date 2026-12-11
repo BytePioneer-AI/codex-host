@@ -435,7 +435,6 @@ export class AntigravityToolTracker {
       `tool-${this.options.turnId}-${createHash("sha256").update(event.toolCallId).digest("hex").slice(0, 20)}`,
     );
     const args = tool.args ?? tool.rawInput;
-    const input = record(args);
     const fullOutput =
       tool.rawOutput === undefined
         ? bodyText(tool.content)

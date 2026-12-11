@@ -99,7 +99,11 @@ export type ReadOnlyChatViewProps = ReadOnlyChatOwnerProps &
  * registered `conversation.chat.node` / `tool.call.toolview` / `conversation.message.images`
  * renderers inside an isolated `ScopeBindingProvider`.
  */
-export function ReadOnlyChatView({
+export function ReadOnlyChatView(props: ReadOnlyChatViewProps): ReactNode {
+  return <ReadOnlyChatViewInner key={props.readOnlyId} {...props} />;
+}
+
+function ReadOnlyChatViewInner({
   readOnlyId,
   events,
   running,
@@ -178,18 +182,24 @@ export function ReadOnlyChatView({
     turnChangesStore.set(turnChanges);
   }
 
-  const detachedRef = useRef<(ConversationBinding & { dispose(): void }) | null>(null);
-  if (detachedRef.current === null) {
-    detachedRef.current = uiConversation.createDetachedBinding(feed, readOnlyId);
-  }
+  const [detached, setDetached] = useState<ConversationBinding & { dispose(): void }>(() =>
+    uiConversation.createDetachedBinding(feed, readOnlyId),
+  );
+  const detachedDisposedRef = useRef(false);
   useEffect(() => {
-    const binding = detachedRef.current;
+    let active = detached;
+    if (detachedDisposedRef.current) {
+      detachedDisposedRef.current = false;
+      active = uiConversation.createDetachedBinding(feed, readOnlyId);
+      setDetached(active);
+    }
     return () => {
-      binding?.dispose();
-      detachedRef.current = null;
+      detachedDisposedRef.current = true;
+      active.dispose();
     };
-  }, []);
-  const detached = detachedRef.current;
+    // `detached` is intentionally excluded: StrictMode remount recreates it only after cleanup.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [uiConversation, feed, readOnlyId]);
 
   const rawChatTarget = detached.target("chat");
   const chatSource = useMemo<ObservableSnapshot<ChatSnapshot>>(

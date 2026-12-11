@@ -1335,7 +1335,7 @@ export class RelatedThreadsService {
       epoch: requestEpoch,
       items: active.items,
       nextCursor:
-        archivedProbe.items.length > 0
+        archivedProbe.items.length > 0 || archivedProbe.nextRawCursor !== null
           ? encodeListCursor(ARCHIVED_PHASE_START_CURSOR, "archived")
           : null,
     };

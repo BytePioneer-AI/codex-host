@@ -345,6 +345,7 @@ export class UiConversation extends Service {
         for (const record of [...this.bindings.values]) this.drop(record, true);
         for (const binding of [...this.detachedBindings]) binding.dispose();
         this.detachedBindings.clear();
+        this.detachedById.clear();
       };
     }, "ui-conversation assembly");
   }

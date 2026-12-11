@@ -11757,7 +11757,11 @@ export class AppServerHost {
 
   async #refreshOpenSubagentThreadBody(threadId: string, terminal: boolean): Promise<void> {
     const child = this.#externalRuntime.get(threadId);
-    if (!child) return;
+    if (!child) {
+      // Unloaded subagents can still be followed via read-only cold reads on Web.
+      this.#client.clientEvents.changed(threadId, "item/updated");
+      return;
+    }
     const previousItems = new Map(
       child.turns.flatMap((turn) =>
         Array.isArray(turn.items)

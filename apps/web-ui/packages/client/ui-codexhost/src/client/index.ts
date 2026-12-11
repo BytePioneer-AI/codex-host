@@ -667,6 +667,7 @@ export function apply(ctx: ClientContext): void {
   const navigateRelated = (
     input: string | RelatedThreadTarget,
     navigation = ctx.layout.beginNavigation(),
+    onUnavailable?: () => void,
   ): void => {
     void navigateRelatedLink(input, AbortSignal.any([navigation, relatedLifetime.signal]), {
       openSession: (id) => face.openSession(id),
@@ -689,6 +690,7 @@ export function apply(ctx: ClientContext): void {
             return;
           }
         }
+        onUnavailable?.();
         showRelatedUnavailable(offline);
       },
     });
@@ -706,12 +708,12 @@ export function apply(ctx: ClientContext): void {
     if (typeof scope.uiWorkspace.setRelatedThreadRedirect === "function") {
       scope.effect(
         () =>
-          scope.uiWorkspace.setRelatedThreadRedirect?.((outcome, navigation) => {
+          scope.uiWorkspace.setRelatedThreadRedirect?.((outcome, navigation, onUnavailable) => {
             if (outcome.kind === "unavailable") {
               showRelatedUnavailable(false);
               return;
             }
-            navigateRelated(outcome, navigation);
+            navigateRelated(outcome, navigation, onUnavailable);
           }) ?? (() => {}),
         "ui-codexhost: hidden related-thread navigation redirect",
       );

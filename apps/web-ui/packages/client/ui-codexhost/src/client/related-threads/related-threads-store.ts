@@ -140,6 +140,7 @@ interface CatalogEntry {
   abort?: AbortController;
   inFlightHead?: boolean;
   pendingHeadRefresh?: boolean;
+  stale?: boolean;
 }
 
 interface ViewerEntry {
@@ -351,13 +352,16 @@ export class RelatedThreadsStore {
     const targetParent = payload?.parentId;
     const targetKind = payload?.kind;
     for (const [key, entry] of this.catalogs) {
-      if (entry.listeners.size === 0) continue;
       const sep = key.indexOf("\0");
       if (sep <= 0) continue;
       const parentId = key.slice(0, sep);
       const kind = key.slice(sep + 1) as RelatedThreadKind;
       if (targetParent && parentId !== targetParent) continue;
       if (targetKind && kind !== targetKind) continue;
+      if (entry.listeners.size === 0) {
+        entry.stale = true;
+        continue;
+      }
       this.refreshCatalogCoalesced(parentId, kind);
     }
   }
@@ -513,7 +517,9 @@ export class RelatedThreadsStore {
     if (this.disposed || !isEligibleLocalParent(parentId)) return;
     const entry = this.entryForCatalog(parentId, kind);
     if (entry.inFlightHead) return;
-    if (entry.snapshot.status !== "idle" && entry.snapshot.status !== "error") return;
+    if (!entry.stale && entry.snapshot.status !== "idle" && entry.snapshot.status !== "error") {
+      return;
+    }
     void this.fetchCatalogPage(parentId, kind, null, false);
   }
 
@@ -563,6 +569,7 @@ export class RelatedThreadsStore {
     if (!append) {
       entry.inFlightHead = true;
       entry.pendingHeadRefresh = false;
+      entry.stale = false;
     }
 
     entry.snapshot = append

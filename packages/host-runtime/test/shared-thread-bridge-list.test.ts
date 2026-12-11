@@ -97,6 +97,18 @@ it("routes the scoped related history request to the shared child owner", async 
     if (method === RELATED_THREADS_HOST_READ_METHOD) {
       return { result: { parent: params.parentId, child: params.childId, kind: params.kind } };
     }
+    if (method === "codexhost/thread/ownership/list") {
+      return {
+        result: {
+          threads: Array.isArray(params.threadIds)
+            ? params.threadIds.map((threadId) => ({
+                threadId,
+                owner: threadId === "shared-0" ? "external" : "codex",
+              }))
+            : [],
+        },
+      };
+    }
     return request(method, params);
   };
   const bridge = bridgeFor(shared.peer);
@@ -112,6 +124,18 @@ it("routes the scoped related history request to the shared child owner", async 
       id: 5,
       result: { parent: "parent", child: "shared-0", kind: "sidechat" },
     });
+    await expect(
+      bridge.route({
+        id: 6,
+        method: RELATED_THREADS_HOST_READ_METHOD,
+        params: {
+          mode: "readHistory",
+          parentId: "parent",
+          childId: "local-unmigrated",
+          kind: "sidechat",
+        },
+      }),
+    ).resolves.toBeNull();
     await bridge.list(query);
     expect(shared.listCalls).toHaveLength(1);
   } finally {

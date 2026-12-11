@@ -8,6 +8,7 @@ import {
   GROUP_ROOMS_CAPABILITY,
   GROUP_TURN_NOTIFICATIONS_CAPABILITY,
   HARNESS_ACCOUNTS_CHANGED_CAPABILITY,
+  RELATED_THREADS_CHANGED_CAPABILITY,
   EXTENSION_AUTO_STAR_GET_METHOD,
   EXTENSION_AUTO_STAR_SET_METHOD,
   EXTENSION_STAR_BACKFILL_GET_METHOD,
@@ -98,6 +99,8 @@ export async function serveChClientGateway(
         url.searchParams.get(GROUP_TURN_NOTIFICATIONS_CAPABILITY) === "1";
       const supportsHarnessAccountsChanged =
         url.searchParams.get(HARNESS_ACCOUNTS_CHANGED_CAPABILITY) === "1";
+      const supportsRelatedThreadsChanged =
+        url.searchParams.get(RELATED_THREADS_CHANGED_CAPABILITY) === "1";
       const stop = channel.subscribe((event) => {
         if (event.type === "connection") {
           if (!event.online && !response.writableEnded && !response.destroyed) {
@@ -128,7 +131,8 @@ export async function serveChClientGateway(
           (event.type === "groups-changed" && !supportsGroups) ||
           (event.type === "roles-changed" && !supportsRoles) ||
           (event.type === "group-turn-notification" && !supportsGroupTurnNotifications) ||
-          (event.type === "harness-accounts-changed" && !supportsHarnessAccountsChanged);
+          (event.type === "harness-accounts-changed" && !supportsHarnessAccountsChanged) ||
+          (event.type === "related-threads-changed" && !supportsRelatedThreadsChanged);
         const frame = hidden
           ? { type: "hello", version: 1, cursor: event.cursor, reset: true }
           : event;

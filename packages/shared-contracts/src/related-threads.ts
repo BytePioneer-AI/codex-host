@@ -169,6 +169,14 @@ export const relatedThreadItemSchema = z.discriminatedUnion("type", [
 ]);
 export type RelatedThreadItem = z.infer<typeof relatedThreadItemSchema>;
 
+export const relatedThreadProjectedImageLocationSchema = z.object({
+  itemId: z.string(),
+  index: z.number().int().min(0).optional(),
+});
+export type RelatedThreadProjectedImageLocation = z.infer<
+  typeof relatedThreadProjectedImageLocationSchema
+>;
+
 export const relatedThreadProjectedTurnSchema = z.object({
   events: z.array(z.unknown()),
   turnTime: z
@@ -179,6 +187,7 @@ export const relatedThreadProjectedTurnSchema = z.object({
     .optional(),
   turnChanges: z.array(z.unknown()).optional(),
   images: z.record(z.string(), relatedThreadImageSchema).optional(),
+  imageLocations: z.record(z.string(), relatedThreadProjectedImageLocationSchema).optional(),
 });
 export type RelatedThreadProjectedTurn = z.infer<typeof relatedThreadProjectedTurnSchema>;
 

@@ -105,3 +105,47 @@ it("validates related request envelopes on both RPC and stream routes", async (t
     false,
   );
 });
+
+it("records original imageLocations, deduplicates repeated message images, and isolates per-message budgets", async () => {
+  const bigDataUrl = `data:image/png;base64,${"A".repeat(1_200_000)}`;
+  const turn = await projectReadOnlyTurn({
+    id: "turn-img",
+    status: "completed",
+    items: [
+      {
+        id: "user-1",
+        type: "userMessage",
+        content: [
+          { type: "image", url: bigDataUrl, name: "dup.png" },
+          { type: "image", url: bigDataUrl, name: "dup.png" },
+        ],
+      },
+      {
+        id: "user-2",
+        type: "userMessage",
+        content: [{ type: "image", url: bigDataUrl, name: "dup.png" }],
+      },
+      {
+        id: "view-1",
+        type: "imageView",
+        path: "/tmp/view.png",
+      },
+    ],
+  });
+
+  const projected = turn.projected;
+  assert.ok(projected);
+  assert.ok(projected.images);
+  assert.ok(projected.imageLocations);
+  const entries = Object.entries(projected.images);
+  // user-1 deduplicated to 1 attachment, user-2 has 1 attachment (over budget -> unavailable), view-1 has 1.
+  assert.equal(entries.length, 3);
+  const [user1Id, user1Img] = entries[0]!;
+  const [user2Id, user2Img] = entries[1]!;
+  const [view1Id] = entries[2]!;
+  assert.equal(user1Img.available, true);
+  assert.equal(user2Img.available, false);
+  assert.deepEqual(projected.imageLocations[user1Id], { itemId: "user-1", index: 0 });
+  assert.deepEqual(projected.imageLocations[user2Id], { itemId: "user-2", index: 0 });
+  assert.deepEqual(projected.imageLocations[view1Id], { itemId: "view-1" });
+});

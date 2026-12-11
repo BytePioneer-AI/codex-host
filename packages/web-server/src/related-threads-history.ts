@@ -14,6 +14,7 @@ import {
   type RelatedThreadImage,
   type RelatedThreadItem,
   type RelatedThreadKind,
+  type RelatedThreadProjectedImageLocation,
   type RelatedThreadProjectedTurn,
   type RelatedThreadTurn,
 } from "@codexhost/shared-contracts";
@@ -203,6 +204,22 @@ async function resolveWithBudget(
   return resolved;
 }
 
+interface ResolvedUserImageEntry {
+  readonly image: RelatedThreadImage;
+  readonly itemId: string;
+  readonly index: number;
+}
+
+interface ResolvedUserMessageImages {
+  readonly content: unknown;
+  readonly byKey: ReadonlyMap<string, ResolvedUserImageEntry>;
+}
+
+interface ResolvedViewImageEntry {
+  readonly image: RelatedThreadImage;
+  readonly itemId: string;
+}
+
 /** Parse one native user input turn without recursively re-parsing user-authored request prose. */
 async function extractUserMessage(
   content: unknown,
@@ -210,7 +227,7 @@ async function extractUserMessage(
   itemId: string,
   resolveImage: RelatedThreadImageResolver,
   budget: PageImageBudget,
-  resolvedImagesByKey?: Map<string, RelatedThreadImage>,
+  resolvedImagesByKey?: Map<string, ResolvedUserImageEntry>,
 ): Promise<{ text: string; images: RelatedThreadImage[]; files: string[] }> {
   const entries =
     typeof content === "string"
@@ -241,7 +258,7 @@ async function collectUserParts(
   imageContext: RelatedImageResolveContext,
   resolveImage: RelatedThreadImageResolver,
   budget: PageImageBudget,
-  resolvedImagesByKey?: Map<string, RelatedThreadImage>,
+  resolvedImagesByKey?: Map<string, ResolvedUserImageEntry>,
 ): Promise<{ text: string; images: RelatedThreadImage[]; files: string[] }> {
   const textParts: string[] = [];
   const rawImages: NativeImage[] = [];
@@ -288,8 +305,13 @@ async function collectUserParts(
       resolveImage,
       budget,
     );
+    const index = images.length;
     images.push(resolved);
-    resolvedImagesByKey?.set(canonicalImageKey(img.source), resolved);
+    resolvedImagesByKey?.set(canonicalImageKey(img.source), {
+      image: resolved,
+      itemId: imageContext.itemId,
+      index,
+    });
   }
   return {
     text: textParts.join("\n").trim(),
@@ -333,8 +355,8 @@ function projectTurnWithMainView(
   turn: ChTurn,
   threadShell: ChThread | undefined,
   harnessId: string,
-  resolvedUserImages: ReadonlyMap<string, RelatedThreadImage>,
-  resolvedViewImages: ReadonlyMap<string, RelatedThreadImage>,
+  resolvedUserMessages: readonly ResolvedUserMessageImages[],
+  resolvedViewImages: ReadonlyMap<string, ResolvedViewImageEntry>,
 ): RelatedThreadProjectedTurn | undefined {
   try {
     const shell: ChThread = threadShell
@@ -352,8 +374,31 @@ function projectTurnWithMainView(
     let turnTime: { start: number | null; end: number | null } | undefined;
     let turnChanges: unknown[] | undefined;
     const images: Record<string, RelatedThreadImage> = {};
+    const imageLocations: Record<string, RelatedThreadProjectedImageLocation> = {};
     let imageCounter = 0;
     const nextAttachmentId = () => `rt-img:${turn.id}:${String(++imageCounter)}`;
+    let userMessageCursor = 0;
+    const resolveUserMessageImages = (
+      content: unknown[],
+    ): ResolvedUserMessageImages | undefined => {
+      const next = resolvedUserMessages[userMessageCursor];
+      if (next && next.content === content) {
+        userMessageCursor += 1;
+        return next;
+      }
+      const matchIndex = resolvedUserMessages.findIndex(
+        (entry, index) => index >= userMessageCursor && entry.content === content,
+      );
+      if (matchIndex >= 0) {
+        userMessageCursor = matchIndex + 1;
+        return resolvedUserMessages[matchIndex];
+      }
+      if (next) {
+        userMessageCursor += 1;
+        return next;
+      }
+      return undefined;
+    };
     const view = new ChThreadView(
       shell,
       harnessId,
@@ -374,8 +419,10 @@ function projectTurnWithMainView(
       0,
       0,
       () => false,
-      (content) =>
-        nativeUserInput(content).map((part) => {
+      (content) => {
+        const messageImages = resolveUserMessageImages(content);
+        const attachmentIdByKey = new Map<string, string>();
+        return nativeUserInput(content).map((part) => {
           if (part.type === "other") return part.value;
           if (part.type === "text") return { ...part, text: stripDelegationFooter(part.text) };
           if (part.type === "nativeFile") {
@@ -397,28 +444,44 @@ function projectTurnWithMainView(
               },
             };
           }
-          const resolved = resolvedUserImages.get(canonicalImageKey(part.source));
-          const attachmentId = nextAttachmentId();
-          if (resolved) images[attachmentId] = resolved;
+          const key = canonicalImageKey(part.source);
+          const resolvedEntry = messageImages?.byKey.get(key);
+          // Deduplicate repeated references within one message so projected.images stays within page budget.
+          let attachmentId = attachmentIdByKey.get(key);
+          if (attachmentId === undefined) {
+            attachmentId = nextAttachmentId();
+            attachmentIdByKey.set(key, attachmentId);
+            if (resolvedEntry) {
+              images[attachmentId] = resolvedEntry.image;
+              imageLocations[attachmentId] = {
+                itemId: resolvedEntry.itemId,
+                index: resolvedEntry.index,
+              };
+            }
+          }
           return {
             type: "image",
             attachment: {
               attachmentId,
-              name: resolved?.name ?? part.name ?? "image",
+              name: resolvedEntry?.image.name ?? part.name ?? "image",
               mediaType: "image/png",
               bytes: 0,
               width: 64,
               height: 64,
             },
           };
-        }),
+        });
+      },
       (_path, projectionKey) => {
-        const resolved = resolvedViewImages.get(projectionKey);
+        const resolvedEntry = resolvedViewImages.get(projectionKey);
         const attachmentId = nextAttachmentId();
-        if (resolved) images[attachmentId] = resolved;
+        if (resolvedEntry) {
+          images[attachmentId] = resolvedEntry.image;
+          imageLocations[attachmentId] = { itemId: resolvedEntry.itemId };
+        }
         return {
           attachmentId,
-          name: resolved?.name ?? "image",
+          name: resolvedEntry?.image.name ?? "image",
           mediaType: "image/png",
           bytes: 0,
           width: 64,
@@ -466,6 +529,7 @@ function projectTurnWithMainView(
       ...(turnTime ? { turnTime } : {}),
       ...(turnChanges && turnChanges.length > 0 ? { turnChanges } : {}),
       ...(Object.keys(images).length > 0 ? { images } : {}),
+      ...(Object.keys(imageLocations).length > 0 ? { imageLocations } : {}),
     };
   } catch {
     return undefined;
@@ -485,21 +549,23 @@ export async function projectReadOnlyTurn(
     }
   }
 
-  const resolvedUserImages = new Map<string, RelatedThreadImage>();
-  const resolvedViewImages = new Map<string, RelatedThreadImage>();
+  const resolvedUserMessages: ResolvedUserMessageImages[] = [];
+  const resolvedViewImages = new Map<string, ResolvedViewImageEntry>();
   const items: RelatedThreadItem[] = [];
   for (const item of turn.items ?? []) {
     const itemId = String(item.id ?? "");
     switch (item.type) {
       case "userMessage": {
+        const byKey = new Map<string, ResolvedUserImageEntry>();
         const user = await extractUserMessage(
           item.content,
           turn.id,
           itemId,
           resolveImage,
           budget,
-          resolvedUserImages,
+          byKey,
         );
+        resolvedUserMessages.push({ content: item.content, byKey });
         if (user.text || user.images.length > 0 || user.files.length > 0) {
           items.push({
             type: "userMessage",
@@ -521,7 +587,10 @@ export async function projectReadOnlyTurn(
             resolveImage,
             budget,
           );
-          resolvedViewImages.set(imageViewProjectionKey(turn.id, itemId), resolved);
+          resolvedViewImages.set(imageViewProjectionKey(turn.id, itemId), {
+            image: resolved,
+            itemId,
+          });
           items.push({
             type: "imageView",
             itemId,
@@ -666,7 +735,7 @@ export async function projectReadOnlyTurn(
     turn,
     context?.thread,
     context?.harnessId ?? "codex",
-    resolvedUserImages,
+    resolvedUserMessages,
     resolvedViewImages,
   );
   return {

@@ -572,4 +572,58 @@ describe("related navigation", () => {
     expect(calls).toBe(2);
     store.dispose();
   });
+
+  it("refreshes a cached unsubscribed catalog when returning after a server change event", async () => {
+    let calls = 0;
+    const store = new RelatedThreadsStore({
+      list: async (req) => {
+        calls += 1;
+        return {
+          hostId: "local",
+          parentId: req.parentId,
+          kind: req.kind,
+          epoch: "e1",
+          items:
+            calls === 1
+              ? []
+              : [
+                  {
+                    hostId: "local",
+                    parentId: req.parentId,
+                    childId: "side-new",
+                    kind: "sidechat",
+                    title: "New Side Chat",
+                    harnessId: "codex",
+                    harnessName: "Codex",
+                    status: "idle",
+                    updatedAt: 20,
+                  },
+                ],
+          nextCursor: null,
+        };
+      },
+      read: async () => {
+        throw new Error("unused");
+      },
+    });
+    const unsubscribe = store.subscribeCatalog("parent-stale", "sidechat", () => {});
+    store.ensureLoaded("parent-stale", "sidechat");
+    await new Promise((r) => setTimeout(r, 10));
+    expect(calls).toBe(1);
+    expect(store.getCatalogSnapshot("parent-stale", "sidechat").items).toHaveLength(0);
+
+    // User switches away (no subscribers), then Host reports a new Side Chat.
+    unsubscribe();
+    store.handleServerChanged({ parentId: "parent-stale", kind: "sidechat", childId: "side-new" });
+    expect(calls).toBe(1);
+
+    // Returning to parent-stale calls ensureLoaded and refreshes the stale empty catalog.
+    const resub = store.subscribeCatalog("parent-stale", "sidechat", () => {});
+    store.ensureLoaded("parent-stale", "sidechat");
+    await new Promise((r) => setTimeout(r, 10));
+    expect(calls).toBe(2);
+    expect(store.getCatalogSnapshot("parent-stale", "sidechat").items).toHaveLength(1);
+    resub();
+    store.dispose();
+  });
 });

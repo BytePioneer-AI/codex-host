@@ -45,7 +45,11 @@ type HiddenRelatedThread =
     }
   | { readonly kind: "unavailable"; readonly childId: string; readonly reason?: string };
 
-type RelatedThreadRedirect = (target: HiddenRelatedThread, navigation: AbortSignal) => void;
+type RelatedThreadRedirect = (
+  target: HiddenRelatedThread,
+  navigation: AbortSignal,
+  onUnavailable?: () => void,
+) => void;
 
 interface MainSelection {
   readonly sessionId?: SessionId;
@@ -729,10 +733,20 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       const hiddenOutcome = hiddenRelatedThreadOf(error, sessionId);
       if (hiddenOutcome !== undefined && this.relatedThreadRedirect !== undefined) {
         clear();
-        if (onMissing !== undefined && hiddenOutcome.kind === "unavailable") {
-          onMissing();
+        if (hiddenOutcome.kind === "unavailable") {
+          onMissing?.();
+          this.relatedThreadRedirect(hiddenOutcome, signal);
+          return;
         }
-        this.relatedThreadRedirect(hiddenOutcome, signal);
+        this.relatedThreadRedirect(
+          hiddenOutcome,
+          signal,
+          onMissing === undefined
+            ? undefined
+            : () => {
+                if (!signal.aborted) onMissing();
+              },
+        );
         return;
       }
       const offline = remoteFailureCode(error) === "remote/offline";

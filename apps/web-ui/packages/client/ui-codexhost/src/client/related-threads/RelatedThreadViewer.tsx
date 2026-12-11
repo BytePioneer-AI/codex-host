@@ -28,16 +28,20 @@ export type RelatedThreadViewerProps = PropsRuntime<"sidebar.right.pane.tab"> &
 export type RelatedThreadTabTitleProps = PropsRuntime<"sidebar.right.pane.tab.title"> &
   RelatedThreadViewerInjected;
 
+interface AssembledImageEntry {
+  readonly image: RelatedThreadImage;
+  readonly turnId: string;
+  readonly itemId?: string;
+  readonly index?: number;
+}
+
 interface AssembledTranscript {
   readonly events: readonly SessionEvent[];
   readonly turnTimes: Readonly<
     Record<string, { readonly start: number | null; readonly end: number | null }>
   >;
   readonly turnChanges: Readonly<Record<string, readonly unknown[]>>;
-  readonly images: ReadonlyMap<
-    string,
-    { readonly image: RelatedThreadImage; readonly turnId: string }
-  >;
+  readonly images: ReadonlyMap<string, AssembledImageEntry>;
 }
 
 /**
@@ -49,7 +53,7 @@ function assembleReadOnlyTranscript(turns: readonly RelatedThreadTurn[]): Assemb
   const events: SessionEvent[] = [];
   const turnTimes: Record<string, { start: number | null; end: number | null }> = {};
   const turnChanges: Record<string, readonly unknown[]> = {};
-  const images = new Map<string, { image: RelatedThreadImage; turnId: string }>();
+  const images = new Map<string, AssembledImageEntry>();
   let seq = 0;
 
   for (let index = 0; index < turns.length; index += 1) {
@@ -71,7 +75,13 @@ function assembleReadOnlyTranscript(turns: readonly RelatedThreadTurn[]): Assemb
       }
       if (projected.images) {
         for (const [attachmentId, image] of Object.entries(projected.images)) {
-          images.set(attachmentId, { image, turnId: turn.id });
+          const loc = projected.imageLocations?.[attachmentId];
+          images.set(attachmentId, {
+            image,
+            turnId: turn.id,
+            ...(loc !== undefined ? { itemId: loc.itemId } : {}),
+            ...(loc?.index !== undefined ? { index: loc.index } : {}),
+          });
         }
       }
       for (const raw of projected.events) {
@@ -124,7 +134,12 @@ function assembleReadOnlyTranscript(turns: readonly RelatedThreadTurn[]): Assemb
         if (item.images) {
           item.images.forEach((img, idx) => {
             const attachmentId = `rt-fallback-img:${turn.id}:${item.itemId}:${String(idx)}`;
-            images.set(attachmentId, { image: img, turnId: turn.id });
+            images.set(attachmentId, {
+              image: img,
+              turnId: turn.id,
+              itemId: item.itemId,
+              index: idx,
+            });
             content.push({
               type: "image",
               attachment: {
@@ -274,14 +289,15 @@ export function RelatedThreadViewer({
     const loader = (async (attachment: ImageAttachmentRef): Promise<string> => {
       const entry = assembled.images.get(attachment.attachmentId);
       if (entry?.image.available && entry.image.url) return entry.image.url;
-      if (!effectiveTarget || !snapshot || !entry) {
+      if (!effectiveTarget || !snapshot || !entry || !entry.itemId) {
         throw new Error("Related image unavailable");
       }
       const turn = snapshot.turns.find((row) => row.id === entry.turnId);
       if (!turn) throw new Error("Related image turn missing");
       const location: ImageLocation = {
         turnId: entry.turnId,
-        itemId: attachment.attachmentId,
+        itemId: entry.itemId,
+        ...(entry.index !== undefined ? { index: entry.index } : {}),
       };
       const controller = new AbortController();
       const result = await rereadRelatedImage(
@@ -312,8 +328,8 @@ export function RelatedThreadViewer({
         store.noteAuxiliaryHistoryReadFailure(effectiveTarget, snapshot.epoch, error);
         throw error;
       });
-      if (result?.kind === "image" && result.image.available && result.image.url) {
-        return result.image.url;
+      if (result && "available" in result && result.available && result.url) {
+        return result.url;
       }
       throw new Error("Related image unavailable");
     }) as ImageLoader;

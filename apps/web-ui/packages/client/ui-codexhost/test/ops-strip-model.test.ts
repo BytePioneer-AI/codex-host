@@ -36,6 +36,7 @@ import {
   remainingPercent,
   resolveOrbAnchor,
   selectOrbQuotas,
+  selectOrbWindowPair,
   shortHarnessName,
   summarizeAccountQuotas,
   summarizeCliUpdates,
@@ -148,6 +149,11 @@ describe("ops-strip-model", () => {
       "codex",
       "deepseek",
     ]);
+    expect(accounts.map(selectOrbWindowPair)).toMatchObject([
+      { outer: { remainingPercent: 14 }, inner: { remainingPercent: 60 } },
+      { outer: { remainingPercent: 64 }, inner: { remainingPercent: 48 } },
+      undefined,
+    ]);
     expect(worstQuotaTone(accounts)).toBe("warn");
   });
 
@@ -195,6 +201,10 @@ describe("ops-strip-model", () => {
     expect(accounts[0]?.harnessId).toBe("codex");
     expect(accounts[0]?.tightest?.tone).toBe("critical");
     expect(accounts[0]?.tightest?.remainingPercent).toBe(4);
+    expect(accounts.map(selectOrbWindowPair)).toMatchObject([
+      { outer: { remainingPercent: 4 }, inner: { remainingPercent: 60 } },
+      undefined,
+    ]);
     expect(accounts[1]?.harnessId).toBe("kimi");
     expect(accounts[1]?.tightest?.remainingPercent).toBe(75);
   });
@@ -244,7 +254,76 @@ describe("ops-strip-model", () => {
     expect(accounts[0]?.tightest?.remainingPercent).toBe(60);
     expect(accounts[0]?.tightest?.tone).toBe("normal");
     expect(accounts[0]?.windows).toHaveLength(4);
+    expect(accounts.map(selectOrbWindowPair)).toEqual([undefined]);
   });
+
+  it.each(["weekly", "monthly"] as const)(
+    "shows a native daily window with a %s window in detail order",
+    (periodType) => {
+      const [account] = summarizeAccountQuotas({
+        locale: "zh-CN",
+        labels: LABELS,
+        codexAccounts: [],
+        harnessInspections: [
+          {
+            harnessId: "devin",
+            harnessName: "Devin",
+            account: {
+              credits: {
+                label: "Daily limit",
+                localizations: { "zh-CN": { label: "日额度" } },
+                periodType: "unknown",
+                usedPercent: 95,
+                productUsage: [{ product: "Other limit", periodType, usagePercent: 20 }],
+              },
+            },
+          },
+        ],
+      });
+      if (!account) throw new Error("Expected a quota account");
+      expect(selectOrbWindowPair(account)).toMatchObject({
+        outer: { label: "日额度", remainingPercent: 5 },
+        inner: {
+          label: periodType === "weekly" ? LABELS.weekly : LABELS.monthly,
+          remainingPercent: 80,
+        },
+      });
+    },
+  );
+
+  it.each([
+    { monthlyUsed: 97, remaining: 3 },
+    { monthlyUsed: 20, remaining: 25 },
+  ])(
+    "keeps a single ring with three windows when monthly usage is $monthlyUsed%",
+    ({ monthlyUsed, remaining }) => {
+      const [account] = summarizeAccountQuotas({
+        locale: "en-US",
+        labels: LABELS,
+        codexAccounts: [],
+        harnessInspections: [
+          {
+            harnessId: "example",
+            harnessName: "Example",
+            account: {
+              credits: {
+                usedPercent: 75,
+                periodType: "five_hour",
+                productUsage: [
+                  { product: "Weekly limit", periodType: "weekly", usagePercent: 50 },
+                  { product: "Monthly limit", periodType: "monthly", usagePercent: monthlyUsed },
+                ],
+              },
+            },
+          },
+        ],
+      });
+      if (!account) throw new Error("Expected a quota account");
+      expect(account.windows).toHaveLength(3);
+      expect(account.tightest?.remainingPercent).toBe(remaining);
+      expect(selectOrbWindowPair(account)).toBeUndefined();
+    },
+  );
 
   it("limits floating orb stack to 3 orbs with accurate overflow count", () => {
     const accounts = summarizeAccountQuotas({

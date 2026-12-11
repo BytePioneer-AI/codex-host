@@ -248,6 +248,13 @@ function pickTightestWindow(windows: readonly OpsQuotaWindow[]): OpsQuotaWindow 
   return tightest;
 }
 
+/** Use detail order so each ring stays with its window as the percentages change. */
+export function selectOrbWindowPair(account: OpsAccountQuota) {
+  const windows = account.windows.filter((window) => !window.emptyCap);
+  const [outer, inner] = windows;
+  return windows.length === 2 && outer && inner ? { outer, inner } : undefined;
+}
+
 export function summarizeAccountQuotas(input: {
   readonly codexAccounts: readonly CodexAccountQuotaInput[];
   readonly harnessInspections: readonly HarnessAccountInspectResult[];

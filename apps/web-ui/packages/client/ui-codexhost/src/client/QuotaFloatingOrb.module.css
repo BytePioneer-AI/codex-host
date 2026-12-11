@@ -290,6 +290,7 @@
 .orbRing {
   position: absolute;
   inset: 0;
+  margin: auto;
   width: 28px;
   height: 28px;
   fill: none;
@@ -304,7 +305,7 @@
 }
 
 .orbRingArc {
-  stroke: var(--orb-item-tone);
+  stroke: var(--orb-item-tone, var(--orb-tone-normal));
   stroke-width: 1.8;
   stroke-linecap: round;
   filter: var(--orb-arc-glow);
@@ -359,8 +360,59 @@
   color: var(--dsw-alias-label-secondary);
 }
 
-.orbRow[data-tone="warn"] .orbValue,
-.orbRow[data-tone="critical"] .orbValue {
+.orbRow[data-dual] {
+  --orb-item-tone: var(--orb-tone-normal);
+}
+
+.orbRow[data-dual] .orbRing > g:first-child[data-tone="normal"],
+.orbReading:first-child[data-tone="normal"] {
+  --orb-item-tone: var(--dsw-alias-state-business-primary);
+}
+
+.orbRow [data-tone="warn"],
+.orbRow:not([data-dual])[data-tone="warn"] {
+  --orb-item-tone: var(--orb-tone-warn);
+}
+
+.orbRow [data-tone="critical"],
+.orbRow:not([data-dual])[data-tone="critical"] {
+  --orb-item-tone: var(--orb-tone-critical);
+}
+
+.dock[data-mode="expanded"] .orbRow[data-dual] .orbValueSlot {
+  max-width: min(230px, var(--orb-available-readout));
+  gap: 8px;
+}
+
+.orbReading {
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.orbReading + .orbReading {
+  border-inline-start: 1px solid var(--orb-divider);
+  padding-inline-start: 8px;
+}
+
+.orbPeriod {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 10px;
+  line-height: 12px;
+}
+
+.orbReading .orbValue {
+  display: block;
+  min-width: 0;
+  text-align: start;
+  line-height: 14px;
+  color: var(--orb-item-tone);
+}
+
+.orbRow:not([data-dual])[data-tone="warn"] .orbValue,
+.orbRow:not([data-dual])[data-tone="critical"] .orbValue {
   color: var(--orb-item-tone);
 }
 
@@ -406,8 +458,22 @@
 }
 
 @media (pointer: coarse) {
-  .dock[data-mode="expanded"] .orbRow {
-    height: 36px;
+  .dock .orbRow {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  /* Keep the 28px drawing centered in a fixed touch slot across all rows. */
+  .orbGauge {
+    width: 44px;
+  }
+
+  .dockSurface {
+    border-radius: 25px;
+  }
+
+  .dock[data-mode="expanded"] .orbRow[data-dual] .orbValueSlot {
+    max-width: min(230px, calc(var(--orb-available-readout) - 16px));
   }
 }
 

@@ -750,7 +750,11 @@ export function apply(ctx: Context, config: Config = Config({})): void {
           const shell = inputHub.shell(sessionId);
           const inputTriggers = inputHub.inputTriggers(sessionId);
           const bridge = hostPathBridge();
+          const resume = ctx.get("interruptedTurnResume");
           return {
+            ...(resume && {
+              resumeInterruptedTurn: (turnId: string) => resume.resume(sessionId, turnId),
+            }),
             keyboard: shell,
             pendingDraft: undefined,
             registerFileIntake,

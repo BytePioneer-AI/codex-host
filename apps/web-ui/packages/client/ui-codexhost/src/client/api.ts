@@ -612,6 +612,12 @@ export const importApi = {
 };
 
 /** Cumulative file diffs are scoped to one displayed Session and Turn. */
+export const interruptedTurnResumeApi = {
+  async resume(sessionId: string, turnId: string): Promise<void> {
+    await call("codexhost/resumeInterruptedTurn", { sessionId, turnId });
+  },
+};
+
 export const turnDiffsApi = {
   read: async (sessionId: string, turn: number, path?: string) =>
     webTurnDiffsResultSchema.parse(

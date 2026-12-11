@@ -1332,6 +1332,19 @@ export class ChSessions {
       "nativeDiscovery",
       !view.thread.parentThreadId && view.thread.canAcceptDirectInput !== false,
     );
+    const lastTurn = view.thread.turns.at(-1);
+    view.log.setProjection(
+      "codexhostResumableTurnId",
+      harnessId === "codex" &&
+        !view.thread.parentThreadId &&
+        view.thread.canAcceptDirectInput !== false &&
+        !view.thread.archived &&
+        !view.ownerSnapshot?.activeTurnId &&
+        view.thread.status.type === "idle" &&
+        lastTurn?.status === "interrupted"
+        ? lastTurn.id
+        : null,
+    );
     view.log.setProjection("roleSnapshot", this.roleSnapshotOf(view.thread));
     if (view.ownerSnapshot) {
       this.handoffs.set(id, view.ownerSnapshot.handoff ?? null);
@@ -2314,6 +2327,22 @@ export class ChSessions {
           view.turnDiffsAsync(turn, path),
         ),
       };
+    });
+    rpc.register("codexhost/resumeInterruptedTurn", async (args) => {
+      const { sessionId, turnId } = requestOf<{ sessionId: string; turnId: string }>(args);
+      if (typeof sessionId !== "string" || !sessionId || typeof turnId !== "string" || !turnId)
+        throw new RpcError("session/resume-invalid", "Expected a Thread and an interrupted Turn.");
+      const view = await this.view(sessionId);
+      if (view.log.projections.codexhostResumableTurnId !== turnId)
+        throw new RpcError("session/turn-changed", "This Turn is no longer available to resume.");
+      await this.host.request("turn/start", {
+        threadId: view.thread.id,
+        input: [],
+        turnTrigger: "resume_interrupted_task",
+      });
+      if (view.log.projections.codexhostResumableTurnId === turnId)
+        view.log.setProjection("codexhostResumableTurnId", null);
+      return { accepted: true };
     });
     rpc.register("codexhost/editMessage", async (args) => {
       const request = requestOf<{ sessionId: string; atSeq: number; text: string }>(args);

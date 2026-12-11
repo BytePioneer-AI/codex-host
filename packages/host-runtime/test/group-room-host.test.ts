@@ -2054,14 +2054,22 @@ it("suppresses silent [[NO_REPLY]] turns without posting a message or triggering
   const aTurn1 = await started(a!.threadId);
   await answer(aTurn1, 0, `  ${GROUP_NO_REPLY_MARKER}\n`);
 
-  // Also test backtick-wrapped silence marker on @b.
+  // Also test backtick-wrapped and multi-paragraph silence markers on @b.
   await post(roomId, `${formatGroupMemberMentionLink("b", b!.memberId)} fyi`);
   const bTurn1 = await started(b!.threadId);
   await answer(bTurn1, 1, `\`${GROUP_NO_REPLY_MARKER}\``);
+
+  await post(roomId, `${formatGroupMemberMentionLink("b", b!.memberId)} fyi again`);
+  const bTurn2 = await started(b!.threadId);
+  await answer(
+    bTurn2,
+    1,
+    `\n\n${GROUP_NO_REPLY_MARKER}\n\n${GROUP_NO_REPLY_MARKER}\n\n${GROUP_NO_REPLY_MARKER}`,
+  );
   await new Promise((resolve) => setTimeout(resolve, 40));
 
   const messages = await read(roomId);
-  expect(messages).toHaveLength(2);
+  expect(messages).toHaveLength(3);
   expect(messages.every((m) => m.senderType === "user")).toBe(true);
 });
 

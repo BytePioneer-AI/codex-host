@@ -59,17 +59,22 @@ export function groupUtf8ByteLength(text: string): number {
   return bytes;
 }
 
-/** True when an Agent explicitly emits the protocol silence marker and nothing else. */
-export function isGroupNoReply(text: string): boolean {
-  let candidate = text.trim();
-  if (!candidate) return false;
-  // Unwrap a single fenced code block (e.g. ```\n[[NO_REPLY]]\n``` or ```text\n[[NO_REPLY]]\n```).
-  const fenced = /^(`{3,}|~{3,})[^\n]*\r?\n([\s\S]*?)\r?\n\1$/u.exec(candidate);
-  if (fenced) {
-    candidate = (fenced[2] ?? "").trim();
+const GROUP_NO_REPLY_TRAILING_PUNCT_PATTERN = /[.。!！]+$/u;
+const GROUP_NO_REPLY_FENCE_OPEN_PATTERN = /^(`{3,}|~{3,})([^\n]*)$/u;
+
+function isAllSameChar(value: string, ch: string): boolean {
+  if (value.length === 0) return false;
+  for (let i = 0; i < value.length; i += 1) {
+    if (value[i] !== ch) return false;
   }
+  return true;
+}
+
+function isSingleNoReplyToken(token: string): boolean {
+  let candidate = token.trim().replace(GROUP_NO_REPLY_TRAILING_PUNCT_PATTERN, "").trim();
+  if (!candidate) return false;
   // Unwrap matching lightweight formatting wrappers (backticks, quotes, bold/italic).
-  for (let pass = 0; pass < 3; pass++) {
+  for (let pass = 0; pass < 3; pass += 1) {
     const prev = candidate;
     if (candidate.startsWith("**") && candidate.endsWith("**") && candidate.length > 4) {
       candidate = candidate.slice(2, -2).trim();
@@ -87,8 +92,78 @@ export function isGroupNoReply(text: string): boolean {
     }
     if (candidate === prev) break;
   }
-  candidate = candidate.replace(/[.。!！]+$/u, "").trim();
-  return candidate === GROUP_NO_REPLY_MARKER;
+  candidate = candidate.replace(GROUP_NO_REPLY_TRAILING_PUNCT_PATTERN, "").trim();
+  if (candidate === GROUP_NO_REPLY_MARKER) return true;
+  return (
+    candidate.length > GROUP_NO_REPLY_MARKER.length &&
+    /^(?:\[\[NO_REPLY\]\][.。!！]*)+$/u.test(candidate)
+  );
+}
+
+function isSingleNoReplyLine(line: string): boolean {
+  if (isSingleNoReplyToken(line)) return true;
+  if (!/\s/u.test(line)) return false;
+  const parts = line.split(/\s+/u).filter(Boolean);
+  return parts.length > 1 && parts.every(isSingleNoReplyToken);
+}
+
+/**
+ * True when an Agent explicitly emits one or more pure `[[NO_REPLY]]` segments
+ * (optionally wrapped in fenced code blocks, lightweight formatting, or trailing punctuation)
+ * and nothing else.
+ */
+export function isGroupNoReply(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+
+  const lines = trimmed.split(/\r?\n/u);
+  let hasSegment = false;
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i]!.trim();
+    if (!line) {
+      i += 1;
+      continue;
+    }
+
+    const fenceMatch = GROUP_NO_REPLY_FENCE_OPEN_PATTERN.exec(line);
+    const fenceRun = fenceMatch?.[1];
+    const fenceRest = fenceMatch?.[2] ?? "";
+    const isFenceOpener =
+      fenceRun !== undefined && (fenceRun[0] === "~" || !fenceRest.includes("`"));
+
+    if (isFenceOpener) {
+      const fenceChar = fenceRun[0]!;
+      let closeIdx = -1;
+      for (let j = i + 1; j < lines.length; j += 1) {
+        const candidateClose = lines[j]!.trim();
+        if (candidateClose.length >= fenceRun.length && isAllSameChar(candidateClose, fenceChar)) {
+          closeIdx = j;
+          break;
+        }
+      }
+      if (closeIdx < 0) return false;
+
+      let fenceHasContent = false;
+      for (let j = i + 1; j < closeIdx; j += 1) {
+        const innerLine = lines[j]!.trim();
+        if (!innerLine) continue;
+        if (!isSingleNoReplyLine(innerLine)) return false;
+        fenceHasContent = true;
+      }
+      if (!fenceHasContent) return false;
+      hasSegment = true;
+      i = closeIdx + 1;
+      continue;
+    }
+
+    if (!isSingleNoReplyLine(line)) return false;
+    hasSegment = true;
+    i += 1;
+  }
+
+  return hasSegment;
 }
 
 const GROUP_NO_REPLY_DIRECTIVE_PATTERN =

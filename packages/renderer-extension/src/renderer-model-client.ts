@@ -1,3 +1,4 @@
+import { createDesktopTreeRelay } from "./desktop-extension-api.js";
 import {
   EXTENSION_AUTO_STAR_GET_METHOD,
   EXTENSION_AUTO_STAR_SET_METHOD,
@@ -153,6 +154,19 @@ import {
   externalThreadForkParamsSchema,
   externalThreadForkResultSchema,
   THREAD_HANDOFF_METHOD,
+  THREAD_HANDOFF_CHAIN_METHOD,
+  THREAD_HANDOFF_RETURN_METHOD,
+  THREAD_HANDOFF_RETURN_PREVIEW_METHOD,
+  threadHandoffChainParamsSchema,
+  threadHandoffChainResultSchema,
+  threadHandoffReturnParamsSchema,
+  threadHandoffReturnResultSchema,
+  threadHandoffReturnPreviewResultSchema,
+  type ThreadHandoffChainParams,
+  type ThreadHandoffChainResult,
+  type ThreadHandoffReturnParams,
+  type ThreadHandoffReturnResult,
+  type ThreadHandoffReturnPreviewResult,
   threadHandoffParamsSchema,
   threadHandoffResultSchema,
   type ThreadHandoffParams,
@@ -433,6 +447,9 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   clientForHost?(hostId: string): RendererModelClient | null;
   forkThread(input: ExternalThreadForkParams): Promise<ExternalThreadForkResult>;
   handoffThread(input: ThreadHandoffParams): Promise<ThreadHandoffResult>;
+  readHandoffChain(input: ThreadHandoffChainParams): Promise<ThreadHandoffChainResult>;
+  previewHandoffReturn(input: ThreadHandoffReturnParams): Promise<ThreadHandoffReturnPreviewResult>;
+  returnHandoff(input: ThreadHandoffReturnParams): Promise<ThreadHandoffReturnResult>;
   inspectHarness(
     input: HarnessInspectParams,
     options?: RendererRequestOptions,
@@ -777,7 +794,7 @@ export function createRendererModelClient(
         ),
       );
     },
-    watchThreadTree,
+    watchThreadTree: createDesktopTreeRelay(watchThreadTree).subscribe,
     async hasDesktopThread(threadId: string) {
       const result = await manager.sendRequest("thread/read", { threadId, includeTurns: false });
       return isRecord(result) && isRecord(result.thread) && result.thread.id === threadId;
@@ -919,6 +936,30 @@ export function createRendererModelClient(
       const params = externalThreadForkParamsSchema.parse(input);
       const result = await manager.sendRequest(THREAD_FORK_METHOD, params);
       return externalThreadForkResultSchema.parse(result);
+    },
+    async readHandoffChain(input: ThreadHandoffChainParams) {
+      return threadHandoffChainResultSchema.parse(
+        await manager.sendRequest(
+          THREAD_HANDOFF_CHAIN_METHOD,
+          threadHandoffChainParamsSchema.parse(input),
+        ),
+      );
+    },
+    async previewHandoffReturn(input: ThreadHandoffReturnParams) {
+      return threadHandoffReturnPreviewResultSchema.parse(
+        await manager.sendRequest(
+          THREAD_HANDOFF_RETURN_PREVIEW_METHOD,
+          threadHandoffReturnParamsSchema.parse(input),
+        ),
+      );
+    },
+    async returnHandoff(input: ThreadHandoffReturnParams) {
+      return threadHandoffReturnResultSchema.parse(
+        await manager.sendRequest(
+          THREAD_HANDOFF_RETURN_METHOD,
+          threadHandoffReturnParamsSchema.parse(input),
+        ),
+      );
     },
     async handoffThread(input: ThreadHandoffParams): Promise<ThreadHandoffResult> {
       const params = threadHandoffParamsSchema.parse(input);

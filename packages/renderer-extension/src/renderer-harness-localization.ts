@@ -39,6 +39,16 @@ export interface RendererHarnessMessages {
   readonly handoffOpenSourceThread: string;
   readonly handoffPreviewLabel: string;
   readonly handoffFailed: string;
+  readonly handbackTitle: string;
+  readonly handbackAction: string;
+  readonly handbackConfirm: string;
+  readonly handbackOpen: string;
+  readonly handbackUntitled: string;
+  readonly handbackLoading: string;
+  readonly handbackRebind: string;
+  readonly handbackBanner: (title: string, agent: string) => string;
+  readonly handbackSent: (title: string) => string;
+  readonly handbackTurns: (included: number, omitted: number, legs?: number) => string;
 }
 
 const ENGLISH_HARNESS_MESSAGES: RendererHarnessMessages = Object.freeze({
@@ -76,6 +86,24 @@ const ENGLISH_HARNESS_MESSAGES: RendererHarnessMessages = Object.freeze({
   handoffOpenSourceThread: "Open source thread",
   handoffPreviewLabel: "Context preview",
   handoffFailed: "Context handoff failed",
+  handbackTitle: "Context returned",
+  handbackAction: "Return to this conversation",
+  handbackConfirm: "Confirm return",
+  handbackOpen: "Open",
+  handbackUntitled: "Untitled conversation",
+  handbackLoading: "Loading preview…",
+  handbackRebind: "Restore group member seats",
+  handbackBanner: (title: string, agent: string) =>
+    `This work was handed off to “${title}”${agent ? ` (${agent})` : ""}`,
+  handbackSent: (title: string) => `Returned to “${title}”`,
+  handbackTurns: (included: number, omitted: number, legs?: number) =>
+    [
+      legs === undefined ? "" : `${legs} ${legs === 1 ? "leg" : "legs"}`,
+      `${included} ${included === 1 ? "turn" : "turns"}`,
+      omitted ? `${omitted} omitted` : "",
+    ]
+      .filter(Boolean)
+      .join(" · "),
 });
 
 const CHINESE_HARNESS_MESSAGES: RendererHarnessMessages = Object.freeze({
@@ -112,6 +140,20 @@ const CHINESE_HARNESS_MESSAGES: RendererHarnessMessages = Object.freeze({
   handoffOpenSourceThread: "跳回源会话",
   handoffPreviewLabel: "交接上下文预览",
   handoffFailed: "上下文交接失败",
+  handbackTitle: "上下文交回",
+  handbackAction: "交回此对话",
+  handbackConfirm: "确认交回",
+  handbackOpen: "打开",
+  handbackUntitled: "未命名对话",
+  handbackLoading: "正在读取预览…",
+  handbackRebind: "同步换回群聊成员座位",
+  handbackBanner: (title: string, agent: string) =>
+    `这段工作已交接给「${title}」${agent ? `（${agent}）` : ""}`,
+  handbackSent: (title: string) => `已交回「${title}」`,
+  handbackTurns: (included: number, omitted: number, legs?: number) =>
+    [legs === undefined ? "" : `${legs} 棒`, `${included} 轮`, omitted ? `省略 ${omitted} 轮` : ""]
+      .filter(Boolean)
+      .join(" · "),
 });
 
 export function rendererHarnessMessages(locale: RendererSettingsLocale): RendererHarnessMessages {

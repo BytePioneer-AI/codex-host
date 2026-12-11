@@ -39,6 +39,7 @@ import {
 import {
   externalThreadValue,
   type ExternalThreadRepository,
+  type PendingTurnIdentityHint,
 } from "./external-thread-repository.js";
 import { threadDelegationEnvironment } from "./bearer-token.js";
 import { normalizeStoredModelRef, storedModelCatalog } from "./stored-model-ref.js";
@@ -46,7 +47,11 @@ import { SessionStateObserver } from "./session-state-observer.js";
 import { DesktopRequestQueue } from "./desktop-request-queue.js";
 import { ExternalThreadIdleRelease } from "./external-thread-idle-release.js";
 import { projectExternalTurn } from "./external-subagent-threads.js";
-import { withFailedTurns, type LiveFailedTurn } from "./external-turn-projection.js";
+import {
+  withFailedTurns,
+  hasOpenDetachedCommands,
+  type LiveFailedTurn,
+} from "./external-turn-projection.js";
 import { ownTurns } from "./external-thread-side-chat.js";
 import { reconcileExternalTurnItemIds } from "./external-turn-item-ids.js";
 import {
@@ -58,6 +63,10 @@ import { UsageMeter } from "@codexhost/session-runtime/usage-metering";
 export interface TurnProjectionGate {
   promise: Promise<void>;
   resolve(): void;
+}
+
+export interface PendingIdentityTurn extends PendingTurnIdentityHint {
+  turn?: JsonObject;
 }
 
 export interface ExternalThread {
@@ -99,6 +108,8 @@ export interface ExternalThread {
   responseGates: Map<HostTurnId, TurnProjectionGate>;
   pendingSteerProjections: Set<Promise<void>>;
   ephemeralTurnIds: Set<HostTurnId>;
+  /** Succeeded live Turns whose nativeTurnRef lagged behind completion, awaiting history alignment. */
+  pendingIdentityTurns: PendingIdentityTurn[];
   /** Latest explicit command, retained only for client lifecycle presentation. */
   clientCommand?: { name: string; turn: JsonObject; subsequentTurnId?: HostTurnId };
   persistenceError: Error | null;
@@ -603,6 +614,7 @@ export class ExternalThreadRuntime {
       return false;
     if (thread.session.hasBackgroundWork?.()) return false;
     if (this.#hasRunningDescendants(thread.id)) return false;
+    if (hasOpenDetachedCommands(thread)) return false;
     return true;
   }
 
@@ -716,6 +728,7 @@ export class ExternalThreadRuntime {
       responseGates: new Map(),
       pendingSteerProjections: new Set(),
       ephemeralTurnIds: new Set(),
+      pendingIdentityTurns: [],
       persistenceError: null,
       projectedTerminalTurnId: null,
       ignoredInteractionIds: new Set(),
@@ -1280,17 +1293,12 @@ export class ExternalThreadRuntime {
         } finally {
           if (session) {
             leaseOwnedByRelease = true;
-            try {
-              await this.#lifecycle.release(threadId, session, Promise.resolve(), () =>
-                lease.release(),
-              );
-            } catch (releaseError) {
-              if (settledForCaller || this.#ephemeralRestoreGate.closed) {
-                this.#diagnose(releaseError);
-              } else {
-                throw releaseError;
-              }
-            }
+            await this.#lifecycle
+              .release(threadId, session, Promise.resolve(), () => lease.release())
+              .catch((error: unknown) => {
+                if (!settledForCaller && !this.#ephemeralRestoreGate.closed) throw error;
+                this.#diagnose(error);
+              });
           } else {
             lease.release();
           }
@@ -1377,7 +1385,12 @@ export class ExternalThreadRuntime {
             thread.record,
             read,
             this.#failedTurns(thread.record),
-            options?.preserveUpdatedAt ? { preserveUpdatedAt: true } : undefined,
+            {
+              ...(options?.preserveUpdatedAt ? { preserveUpdatedAt: true } : {}),
+              ...(thread.pendingIdentityTurns.length
+                ? { pendingIdentityTurns: thread.pendingIdentityTurns }
+                : {}),
+            },
           );
           // Before native identity exists, an empty Snapshot cannot reconcile the
           // failed or cancelled Turns retained only in this loaded Host Thread.
@@ -1386,9 +1399,13 @@ export class ExternalThreadRuntime {
             !aligned.record.nativeSessionRef &&
             read.turns.length === 0
               ? thread.turns
-              : this.#reconcileHistoryTurns(
+              : this.#overlayPendingIdentityTurns(
                   thread,
-                  this.#mergeFailedTurns(aligned.record, aligned.turns),
+                  aligned.record,
+                  this.#reconcileHistoryTurns(
+                    thread,
+                    this.#mergeFailedTurns(aligned.record, aligned.turns),
+                  ),
                 );
           thread.record = aligned.record;
           if (turns !== thread.turns) {
@@ -1396,12 +1413,16 @@ export class ExternalThreadRuntime {
             thread.historicalPlans = aligned.historicalPlans;
           }
           thread.turns = turns;
-          thread.historyHydrated = true;
+          thread.historyHydrated = thread.pendingIdentityTurns.length === 0;
+          const activeStatus =
+            thread.running ||
+            this.#hasRunningDescendants(thread.id) ||
+            hasOpenDetachedCommands(thread);
           thread.thread = externalThreadValue({
             record: aligned.record,
             turns,
             sessionId: thread.sessionId,
-            running: thread.running,
+            running: activeStatus,
           });
         });
       } catch {
@@ -1447,6 +1468,34 @@ export class ExternalThreadRuntime {
     if (latest?.status !== "failed" || (loaded && loaded.projectedTerminalTurnId !== latest.id))
       return;
     return { record, turns: turns.map((turn) => (turn.status === "failed" ? turn : undefined)) };
+  }
+
+  #overlayPendingIdentityTurns(
+    thread: ExternalThread,
+    record: StoredThreadRecordV1,
+    turns: JsonObject[],
+  ): JsonObject[] {
+    if (thread.pendingIdentityTurns.length === 0) return turns;
+    const mappedIds = new Set<string>(record.turnMappings.map(({ hostTurnId }) => hostTurnId));
+    const remaining: PendingIdentityTurn[] = [];
+    const insertedAfter = new Map<string | undefined, string>();
+    let overlaid = turns;
+    for (const pending of thread.pendingIdentityTurns) {
+      if (mappedIds.has(pending.hostTurnId)) continue;
+      remaining.push(pending);
+      if (!pending.turn || overlaid.some(({ id }) => id === pending.hostTurnId)) continue;
+      if (overlaid === turns) overlaid = [...turns];
+      const anchor = insertedAfter.get(pending.afterHostTurnId) ?? pending.afterHostTurnId;
+      const boundary = anchor === undefined ? -1 : overlaid.findIndex(({ id }) => id === anchor);
+      if (anchor === undefined || boundary >= 0) {
+        overlaid.splice(boundary + 1, 0, pending.turn);
+      } else {
+        overlaid.push(pending.turn);
+      }
+      insertedAfter.set(pending.afterHostTurnId, pending.hostTurnId);
+    }
+    thread.pendingIdentityTurns = remaining;
+    return overlaid;
   }
 
   #reconcileHistoryTurns(thread: ExternalThread, turns: JsonObject[]): JsonObject[] {
@@ -1681,7 +1730,12 @@ export class ExternalThreadRuntime {
         currentRecord,
         snapshot.value,
         this.#failedTurns(currentRecord),
-        options?.preserveUpdatedAt ? { preserveUpdatedAt: true } : undefined,
+        {
+          ...(options?.preserveUpdatedAt ? { preserveUpdatedAt: true } : {}),
+          ...(thread.pendingIdentityTurns.length
+            ? { pendingIdentityTurns: thread.pendingIdentityTurns }
+            : {}),
+        },
       );
       if (this.#threads.get(thread.id) !== thread) {
         await this.#lifecycle.release(thread.id, session, Promise.resolve());
@@ -1722,16 +1776,17 @@ export class ExternalThreadRuntime {
         ...(effectiveThinkingOptionId ? { effectiveThinkingOptionId } : {}),
         ...(effectivePermissionModeId ? { effectivePermissionModeId } : {}),
       };
-      const turns = this.#reconcileHistoryTurns(
+      const turns = this.#overlayPendingIdentityTurns(
         thread,
-        this.#mergeFailedTurns(aligned.record, aligned.turns),
+        aligned.record,
+        this.#reconcileHistoryTurns(thread, this.#mergeFailedTurns(aligned.record, aligned.turns)),
       );
       thread.session = session;
       thread.record = aligned.record;
       thread.turns = turns;
       thread.historicalPlans = aligned.historicalPlans;
       thread.livePlan = null;
-      thread.historyHydrated = true;
+      thread.historyHydrated = thread.pendingIdentityTurns.length === 0;
       thread.sessionUnavailable = false;
       thread.preserveStoredModelOnFallback = preserveStoredModelOnFallback;
       thread.persistenceError = null;
@@ -1768,7 +1823,8 @@ export class ExternalThreadRuntime {
   async captureCompletedPreview(thread: ExternalThread, turn: JsonObject): Promise<void> {
     if (
       thread.record.preview !== undefined ||
-      thread.record.turnMappings.at(-1)?.hostTurnId !== turn.id
+      (thread.record.turnMappings.at(-1)?.hostTurnId !== turn.id &&
+        !thread.pendingIdentityTurns.some((entry) => entry.hostTurnId === turn.id))
     )
       return;
     try {
@@ -1939,6 +1995,26 @@ export class ExternalThreadRuntime {
     const nativeTurnRef = event.nativeTurnRef;
     if (!nativeTurnRef) {
       await this.persistUsageMeasurements(thread);
+      if (event.identityPending && event.outcome.status === "succeeded") {
+        if (!thread.pendingIdentityTurns.some((entry) => entry.hostTurnId === event.turnId)) {
+          const mappedOrPendingIds = new Set<string>([
+            ...thread.record.turnMappings.map(({ hostTurnId }) => hostTurnId),
+            ...thread.pendingIdentityTurns.map(({ hostTurnId }) => hostTurnId),
+          ]);
+          const lastKnownTurn = thread.turns.findLast(
+            ({ id }) => typeof id === "string" && mappedOrPendingIds.has(id),
+          );
+          const afterHostTurnId =
+            (lastKnownTurn?.id as HostTurnId | undefined) ??
+            thread.record.turnMappings.at(-1)?.hostTurnId;
+          thread.pendingIdentityTurns.push({
+            hostTurnId: event.turnId,
+            ...(afterHostTurnId ? { afterHostTurnId } : {}),
+            ...(timing ? { timing } : {}),
+          });
+        }
+        return null;
+      }
       return event.outcome.status === "succeeded"
         ? new Error("Successful external Turn has no Native Turn identity")
         : null;

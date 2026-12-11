@@ -18,6 +18,7 @@ import {
   type RendererModelSelectionNotice,
 } from "./renderer-model-selection-notice.js";
 import { requestConnectionsPageFocus } from "./settings/connections-page.js";
+import { createRendererSettingsBrandGlyph } from "./settings/icons.js";
 import {
   rendererSettingsMessages,
   resolveRendererSettingsLocale,
@@ -104,6 +105,12 @@ export interface PickerRoleOption {
   readonly avatar: string;
 }
 
+export interface PickerSettingsEntry {
+  readonly label: string;
+  readonly updateLabel?: string | null;
+  readonly onOpen: () => void;
+}
+
 export interface RendererAgentPickerControl {
   root: HTMLElement;
   trigger: HTMLButtonElement;
@@ -120,6 +127,7 @@ export interface RendererAgentPickerControl {
     onSelectRole: (roleSlug: string) => void,
     onManageRoles?: () => void,
   ): void;
+  setSettingsEntry?(entry: PickerSettingsEntry | null): void;
   setSpinnerActive?(active: boolean): void;
   setBoundHandoff(agent: RendererAgent | null, showSameHandoff: boolean): void;
   showSwitchFailure(): void;
@@ -239,6 +247,7 @@ function setMenuPosition(control: RendererAgentPickerControl): void {
 }
 
 function popoverOpen(menu: HTMLElement): boolean {
+  if (typeof menu.showPopover !== "function") return !menu.hidden;
   try {
     return menu.matches(":popover-open");
   } catch {
@@ -951,6 +960,117 @@ export function mountRendererAgentPicker(
     rolesSection.replaceChildren(...nodes);
   };
 
+  const settingsSection = document.createElement("div");
+  settingsSection.setAttribute("data-codexhost-picker-settings", "");
+  settingsSection.hidden = true;
+  settingsSection.style.display = "none";
+  settingsSection.style.flexDirection = "column";
+  settingsSection.style.marginTop = "4px";
+  settingsSection.style.paddingTop = "4px";
+  settingsSection.style.borderTop = "1px solid rgba(127, 127, 127, 0.16)";
+
+  const settingsButton = document.createElement("button");
+  settingsButton.type = "button";
+  settingsButton.setAttribute("role", "menuitem");
+  settingsButton.setAttribute("data-codexhost-picker-settings-button", "");
+  settingsButton.style.display = "flex";
+  settingsButton.style.alignItems = "center";
+  settingsButton.style.gap = "8px";
+  settingsButton.style.width = "100%";
+  settingsButton.style.minWidth = "0";
+  settingsButton.style.minHeight = "32px";
+  settingsButton.style.padding = "5px 8px";
+  settingsButton.style.border = "0";
+  settingsButton.style.borderRadius = "4px";
+  settingsButton.style.background = "transparent";
+  settingsButton.style.color = "inherit";
+  settingsButton.style.font = "500 12.5px/1.25 system-ui, sans-serif";
+  settingsButton.style.textAlign = "left";
+  settingsButton.style.cursor = "pointer";
+  settingsButton.addEventListener("pointerenter", () => {
+    settingsButton.style.background = "rgba(127, 127, 127, 0.1)";
+  });
+  settingsButton.addEventListener("pointerleave", () => {
+    settingsButton.style.background = "transparent";
+  });
+  settingsButton.addEventListener("focus", () => {
+    settingsButton.style.background = "rgba(127, 127, 127, 0.1)";
+  });
+  settingsButton.addEventListener("blur", () => {
+    settingsButton.style.background = "transparent";
+  });
+
+  const settingsIconSlot = document.createElement("span");
+  settingsIconSlot.setAttribute("aria-hidden", "true");
+  settingsIconSlot.style.display = "inline-flex";
+  settingsIconSlot.style.alignItems = "center";
+  settingsIconSlot.style.justifyContent = "center";
+  settingsIconSlot.style.width = "20px";
+  settingsIconSlot.style.height = "20px";
+  settingsIconSlot.style.flex = "none";
+  settingsIconSlot.style.opacity = "0.78";
+  settingsIconSlot.append(createRendererSettingsBrandGlyph(16, document));
+
+  const settingsCopy = document.createElement("span");
+  settingsCopy.style.display = "flex";
+  settingsCopy.style.flexDirection = "column";
+  settingsCopy.style.flex = "1 1 auto";
+  settingsCopy.style.minWidth = "0";
+  settingsCopy.style.gap = "2px";
+
+  const settingsLabel = document.createElement("span");
+  settingsLabel.setAttribute("data-codexhost-picker-settings-label", "");
+  settingsLabel.style.overflow = "hidden";
+  settingsLabel.style.textOverflow = "ellipsis";
+  settingsLabel.style.whiteSpace = "nowrap";
+
+  const settingsUpdateLabel = document.createElement("span");
+  settingsUpdateLabel.setAttribute("data-codexhost-picker-settings-update-label", "");
+  settingsUpdateLabel.style.display = "none";
+  settingsUpdateLabel.style.font = "500 11px/1.25 system-ui, sans-serif";
+  settingsUpdateLabel.style.color = "light-dark(#2563eb, #60a5fa)";
+  settingsUpdateLabel.style.overflow = "hidden";
+  settingsUpdateLabel.style.textOverflow = "ellipsis";
+  settingsUpdateLabel.style.whiteSpace = "nowrap";
+
+  settingsCopy.append(settingsLabel, settingsUpdateLabel);
+
+  const settingsUpdateDot = document.createElement("span");
+  settingsUpdateDot.setAttribute("aria-hidden", "true");
+  settingsUpdateDot.setAttribute("data-codexhost-picker-settings-update-dot", "");
+  settingsUpdateDot.style.display = "none";
+  settingsUpdateDot.style.width = "7px";
+  settingsUpdateDot.style.height = "7px";
+  settingsUpdateDot.style.borderRadius = "50%";
+  settingsUpdateDot.style.background = "#3b82f6";
+  settingsUpdateDot.style.flex = "none";
+
+  settingsButton.append(settingsIconSlot, settingsCopy, settingsUpdateDot);
+  settingsSection.append(settingsButton);
+
+  let currentSettingsEntry: PickerSettingsEntry | null = null;
+  settingsButton.addEventListener("click", (event) => {
+    event.stopPropagation();
+    const onOpenSettings = currentSettingsEntry?.onOpen;
+    close();
+    onOpenSettings?.();
+  });
+
+  const renderSettingsEntry = (): void => {
+    const entry = currentSettingsEntry;
+    const visible = entry !== null;
+    settingsSection.hidden = !visible;
+    settingsSection.style.display = visible ? "flex" : "none";
+    if (!entry) return;
+    settingsLabel.textContent = entry.label;
+    const updateText = entry.updateLabel?.trim() || "";
+    const hasUpdate = updateText.length > 0;
+    settingsUpdateLabel.textContent = updateText;
+    settingsUpdateLabel.style.display = hasUpdate ? "block" : "none";
+    settingsUpdateDot.style.display = hasUpdate ? "inline-block" : "none";
+    settingsButton.toggleAttribute("data-update-available", hasUpdate);
+  };
+
   menu.append(
     rolesSection,
     boundCurrentGroup,
@@ -962,6 +1082,7 @@ export function mountRendererAgentPicker(
     morePanel,
     cta,
     handoffFooter,
+    settingsSection,
   );
   root.append(trigger, menu);
 
@@ -1041,6 +1162,10 @@ export function mountRendererAgentPicker(
       currentSelectRole = onSelectRole;
       currentManageRoles = onManageRoles;
       renderRolesSection();
+    },
+    setSettingsEntry(entry) {
+      currentSettingsEntry = entry;
+      renderSettingsEntry();
     },
     setSpinnerActive,
     setBoundHandoff(agent, sameHandoff) {

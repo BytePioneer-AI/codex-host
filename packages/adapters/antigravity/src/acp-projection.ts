@@ -68,6 +68,25 @@ function bodyText(content: unknown): string {
     .join("\n");
 }
 
+function isDaemonToolInput(args: unknown, depth = 0): boolean {
+  if (depth > 8) return false;
+  let raw: Record<string, unknown>;
+  if (typeof args === "string") {
+    try {
+      raw = record(JSON.parse(args));
+    } catch {
+      return false;
+    }
+  } else {
+    raw = record(args);
+  }
+  if (raw.IsDaemon === true || raw.isDaemon === true) return true;
+  for (const wrapper of ["input", "arguments", "params", "parameters"] as const) {
+    if (raw[wrapper] !== undefined && isDaemonToolInput(raw[wrapper], depth + 1)) return true;
+  }
+  return false;
+}
+
 export interface AntigravityElicitationQuestionMapping {
   questionId: string;
   selectKey: string;
@@ -390,12 +409,16 @@ export class AntigravityToolTracker {
           error: { code: "nativeFailure", message: output || `${name} failed`, retryable: false },
         }
       : succeeded;
-    const command = synthesizeAntigravityCommand(
-      tool.kind === "execute" ? "run_command" : name,
-      args,
-      this.options.cwd,
-    );
-    if (command || tool.kind === "execute" || compactToolName(name) === "runcommand") {
+    const compactName = compactToolName(name);
+    const isSchedule = compactName === "schedule";
+    const command = isSchedule
+      ? null
+      : synthesizeAntigravityCommand(
+          tool.kind === "execute" ? "run_command" : name,
+          args,
+          this.options.cwd,
+        );
+    if (!isSchedule && (command || tool.kind === "execute" || compactName === "runcommand")) {
       state.item = {
         type: "commandExecution",
         itemId,
@@ -406,7 +429,7 @@ export class AntigravityToolTracker {
           : {}),
         ...(terminal ? { exitCode: failed ? 1 : 0 } : {}),
       };
-    } else if (["invokesubagent", "sendmessage"].includes(compactToolName(name))) {
+    } else if (["invokesubagent", "sendmessage"].includes(compactName)) {
       const result = record(tool.rawOutput);
       const nativeId =
         uuidPattern.exec(
@@ -586,9 +609,13 @@ export class AntigravityToolTracker {
   detachPending(pendingToolCallIds: ReadonlySet<string> = new Set()): Set<string> {
     const detached = new Set<string>();
     for (const state of this.#tools.values()) {
+      const compactName = compactToolName(state.event.name ?? state.event.title ?? "");
+      const args = state.event.args ?? state.event.rawInput;
       if (
         state.snapshot ||
         state.detached ||
+        compactName === "schedule" ||
+        (state.item?.type === "commandExecution" && isDaemonToolInput(args)) ||
         (state.item?.type !== "commandExecution" &&
           !(
             state.item?.type === "toolExecution" &&

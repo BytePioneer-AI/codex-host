@@ -524,6 +524,18 @@ function EmptySessions({
   );
 }
 
+function statusesWithoutPendingUnread(
+  statuses: SessionStatuses,
+  pendingSelectedId: SessionId | undefined,
+): SessionStatuses {
+  if (pendingSelectedId === undefined) return statuses;
+  const current = statuses.get(pendingSelectedId);
+  if (current?.completionUnread !== true) return statuses;
+  const next = new Map(statuses);
+  next.set(pendingSelectedId, { ...current, completionUnread: false });
+  return next;
+}
+
 /** The wide-only scrolling session tree. */
 function SessionTree({
   list,
@@ -590,7 +602,11 @@ function SessionTree({
   const threadView = useThreadTreeView();
   const phoneSidebar = usePhoneSidebar();
   const panelActive = usePanelInfo((info) => info.activePanelId !== null);
-  const statuses = useSessionStatus((s) => s);
+  const rawStatuses = useSessionStatus((s) => s);
+  const statuses = useMemo(
+    () => statusesWithoutPendingUnread(rawStatuses, pendingSelectedId),
+    [rawStatuses, pendingSelectedId],
+  );
   const current =
     pendingSelectedId ??
     (panelActive
@@ -795,6 +811,17 @@ function SessionTree({
         : computeWorkspaceParents(allWorkspaces, nestWorkspaces, nativeSectionOf, pinnedWorkspaces),
     [allWorkspaces, nestWorkspaces, nativeSectionOf, parents, pinnedWorkspaces, workspaces],
   );
+  const sectionOrders = useMemo(
+    () =>
+      new Map(
+        nativeSections.map(({ id, workspaceIds }) => [
+          id,
+          (workspaceIds ?? []).filter((workspaceId) => sectionProjects.has(workspaceId)),
+        ]),
+      ),
+    [nativeSections, sectionProjects],
+  );
+  const workspaceReorderContext = { sectionOf, sectionOrders, parents: reorderParents };
   const expandedGroups = useMemo(() => {
     const ancestorKeys = new Set<string | undefined>(parents.values());
     return [...workspaces.map((workspace) => workspace.workspaceId), UNGROUPED_KEY].filter(
@@ -881,11 +908,22 @@ function SessionTree({
     if (workspaceDropCommitted.current) return;
     workspaceDropCommitted.current = true;
     setWorkspaceDrag(null);
-    const resolved = resolveWorkspaceDropAnchor(allWorkspaces, activeDrag.workspaceId, over, {
-      sectionOf,
-      parents: reorderParents,
-    });
+    const resolved = resolveWorkspaceDropAnchor(
+      allWorkspaces,
+      activeDrag.workspaceId,
+      over,
+      workspaceReorderContext,
+    );
     if (resolved === null) return;
+    if (resolved.sectionId !== undefined) {
+      setSectionMoveError(false);
+      moveWorkspaceToSection?.(
+        activeDrag.workspaceId,
+        resolved.sectionId,
+        (resolved.beforeWorkspaceId as WorkspaceId | undefined) ?? null,
+      ).catch(() => setSectionMoveError(true));
+      return;
+    }
     insertWorkspaceBefore(
       activeDrag.workspaceId,
       resolved.beforeWorkspaceId as WorkspaceId | undefined,
@@ -955,8 +993,16 @@ function SessionTree({
       if (siblings === undefined) children.set(parent, [group]);
       else siblings.push(group);
     }
+    const sectionRanks = new Map<string, number>();
+    for (const ids of sectionOrders.values())
+      ids.forEach((id, index) => sectionRanks.set(id, index));
+    for (const [parent, siblings] of children) {
+      if (parent === undefined || !nativeSectionOf.has(parent)) continue;
+      const rank = (id: string) => sectionRanks.get(id) ?? Number.MAX_SAFE_INTEGER;
+      siblings.sort((a, b) => rank(a.key) - rank(b.key));
+    }
     return children;
-  }, [groups, parents]);
+  }, [groups, nativeSectionOf, parents, sectionOrders]);
   const rootGroups = childrenByParent.get(undefined) ?? [];
   // Root ancestor of every rendered group: in tree mode the Workspace holding
   // the current Session may sit under folders, and revealing it must not
@@ -1081,10 +1127,12 @@ function SessionTree({
     const sectioned = sectionOf.has(group.key);
     const compatibleDrag =
       workspaceDrag !== null &&
-      canReorderWorkspaces(allWorkspaces, workspaceDrag.workspaceId, workspaceId, {
-        sectionOf,
-        parents: reorderParents,
-      });
+      canReorderWorkspaces(
+        allWorkspaces,
+        workspaceDrag.workspaceId,
+        workspaceId,
+        workspaceReorderContext,
+      );
     const isRecentGroup = workspaceId === undefined;
     const recentWindow =
       isRecentGroup && group.expanded
@@ -1168,7 +1216,7 @@ function SessionTree({
               beginWorkspaceDrag(workspaceId);
             },
             end: () => {
-              if (workspaceDrag?.over !== null && workspaceDrag?.over !== undefined) {
+              if (!sectioned && workspaceDrag?.over) {
                 commitWorkspaceDrag(workspaceDrag, workspaceDrag.over);
               } else {
                 setWorkspaceDrag(null);
@@ -2016,7 +2064,11 @@ function FlatList({
     setLimit: (limit: number) => void;
   }) {
   const panelActive = usePanelInfo((info) => info.activePanelId !== null);
-  const statuses = useSessionStatus((s) => s);
+  const rawStatuses = useSessionStatus((s) => s);
+  const statuses = useMemo(
+    () => statusesWithoutPendingUnread(rawStatuses, pendingSelectedId),
+    [rawStatuses, pendingSelectedId],
+  );
   const threadView = useThreadTreeView();
   const hiddenGroupMemberIds = useMemo(
     () =>
@@ -2602,7 +2654,7 @@ function WorkspaceBrowserContent({
   const addShortcut = shortcuts.find((row) => row.id === "workspace.add");
   const shortcutState = useWorkspaceShortcuts((state) => state);
   const panelActive = usePanelInfo((info) => info.activePanelId !== null);
-  const statuses = useSessionStatus((s) => s);
+  const rawStatuses = useSessionStatus((s) => s);
   const nativeThreadIds = useNativeThreads((ids) => ids);
   const groupRooms = useGroupRooms((rooms) => rooms);
   const groupListStatus = useGroupListStatus((status) => status);
@@ -2668,6 +2720,17 @@ function WorkspaceBrowserContent({
     !archivedSessionIds.includes(pendingSelected.id)
       ? pendingSelected.id
       : undefined;
+  const statuses = useMemo(
+    () => statusesWithoutPendingUnread(rawStatuses, pendingSelectedId),
+    [rawStatuses, pendingSelectedId],
+  );
+  const acknowledgeCompletionsRead = markCompletionsRead ?? threadView.markCompletionsRead;
+  useEffect(() => {
+    if (pendingSelectedId === undefined) return;
+    if (rawStatuses.get(pendingSelectedId)?.completionUnread === true) {
+      acknowledgeCompletionsRead([pendingSelectedId]);
+    }
+  }, [acknowledgeCompletionsRead, pendingSelectedId, rawStatuses]);
   const prevMainSessionRef = useRef(mainSessionId);
   const prevPanelActiveRef = useRef(panelActive);
   useEffect(() => {
@@ -2726,6 +2789,7 @@ function WorkspaceBrowserContent({
         return;
       }
       threadView.selectSidebarRow(sessionId);
+      acknowledgeCompletionsRead([sessionId]);
       if (
         options?.split === true ||
         typeof requestAnimationFrame !== "function" ||
@@ -2747,6 +2811,7 @@ function WorkspaceBrowserContent({
       });
     },
     [
+      acknowledgeCompletionsRead,
       archivedSessionIds,
       cancelPendingOpen,
       mainSessionId,

@@ -354,6 +354,11 @@ export interface RendererSettingsMessages {
   readonly connectionStatusInstalling: string;
   readonly connectionStatusUpdating: string;
   readonly connectionStatusUnsupported: string;
+  readonly connectionStatusDisabled: string;
+  readonly connectionEnablementLabel: string;
+  readonly connectionEnablementRestart: string;
+  readonly connectionEnablementError: string;
+  readonly connectionEnablementReadOnly: string;
   readonly connectionComponent: string;
   readonly connectionStatus: string;
   readonly connectionHostsScrollLeft: string;
@@ -443,6 +448,11 @@ export interface RendererSettingsMessages {
   readonly updateAvailable: string;
   readonly updateReadyTooltip: string;
   readonly updateReadyDetail: string;
+  readonly updateFallbackBannerLabel: string;
+  readonly updateFallbackTitle: string;
+  readonly updateFallbackVersionAvailable: string;
+  readonly updateFallbackOpenUpdates: string;
+  readonly updateFallbackDismiss: string;
   readonly updateBackgroundDownloading: string;
   readonly updateBackgroundFailedTitle: string;
   readonly updateBackgroundFailedHint: string;
@@ -673,6 +683,11 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   connectionStatusInstalling: "Installing",
   connectionStatusUpdating: "Updating",
   connectionStatusUnsupported: "Unsupported",
+  connectionStatusDisabled: "Disabled",
+  connectionEnablementLabel: "Enable {name}",
+  connectionEnablementRestart: "Restart the Host to release the loaded Harness.",
+  connectionEnablementError: "Could not save Harness enablement.",
+  connectionEnablementReadOnly: "Harness enablement is read-only on this Host.",
   connectionComponent: "Component",
   connectionStatus: "Status",
   connectionHostsScrollLeft: "Show previous Hosts",
@@ -779,6 +794,11 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   updateAvailable: "A new version is available.",
   updateReadyTooltip: "Restart to update to v{version}",
   updateReadyDetail: "v{version} is downloaded and verified. Restart to apply.",
+  updateFallbackBannerLabel: "CodexHost update available",
+  updateFallbackTitle: "CodexHost update available",
+  updateFallbackVersionAvailable: "CodexHost v{version} is available",
+  updateFallbackOpenUpdates: "Update",
+  updateFallbackDismiss: "Dismiss update notice",
   updateBackgroundDownloading: "Downloading v{version} in the background...",
   updateBackgroundFailedTitle: "New version v{version} found, but background download failed.",
   updateBackgroundFailedHint:
@@ -1030,6 +1050,11 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   connectionStatusInstalling: "安装中",
   connectionStatusUpdating: "更新中",
   connectionStatusUnsupported: "不支持",
+  connectionStatusDisabled: "已禁用",
+  connectionEnablementLabel: "启用 {name}",
+  connectionEnablementRestart: "重启主机后释放已加载的 Harness。",
+  connectionEnablementError: "无法保存 Harness 启用设置。",
+  connectionEnablementReadOnly: "此主机的 Harness 启用设置为只读。",
   connectionComponent: "组件",
   connectionStatus: "状态",
   connectionHostsScrollLeft: "查看前面的 Host",
@@ -1127,6 +1152,11 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   updateAvailable: "有新版本可用。",
   updateReadyTooltip: "重启以更新到 v{version}",
   updateReadyDetail: "v{version} 已在后台下载并校验完成，点击重启即可应用更新。",
+  updateFallbackBannerLabel: "CodexHost 更新提示",
+  updateFallbackTitle: "CodexHost 有新版本",
+  updateFallbackVersionAvailable: "有新版本 v{version}",
+  updateFallbackOpenUpdates: "查看更新",
+  updateFallbackDismiss: "关闭更新提示",
   updateBackgroundDownloading: "正在后台下载 v{version}...",
   updateBackgroundFailedTitle: "已发现新版本 v{version}，后台自动下载失败",
   updateBackgroundFailedHint:

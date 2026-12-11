@@ -405,7 +405,10 @@ export type HarnessInspectParams = z.infer<typeof harnessInspectParamsSchema>;
 /** Host notification: an availability probe changed or dropped a Harness's cached answer. */
 export const HARNESS_INSPECTION_CHANGED_METHOD = "codexhost/harness/inspection/changed";
 export const harnessInspectionChangedParamsSchema = z
-  .object({ harnessId: harnessIdSchema })
+  .object({
+    harnessId: harnessIdSchema,
+    directoryChanged: z.boolean().optional(),
+  })
   .strict();
 
 export const harnessWebUiOpenParamsSchema = z

@@ -3,7 +3,7 @@ import { mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-const SKILL_VERSION = 16;
+const SKILL_VERSION = 17;
 export const DELEGATION_SKILL_NAME = "codexhost-delegation";
 const SKILL_RELATIVE_PATH = path.join("skills", DELEGATION_SKILL_NAME, "SKILL.md");
 const PREVIOUS_MANAGED_DIGESTS: readonly string[] = [
@@ -37,6 +37,8 @@ const PREVIOUS_MANAGED_DIGESTS: readonly string[] = [
   "41c2672e34b7a52dee9111f8284a4261b4dbcd42908262dcc814b323bb278e59",
   // v15, before the CodexHost-specific trigger scope.
   "1ff56f80948aae392c908ae87e7c3763d329c60fd305c4b1f1a29cf32b8f93a3",
+  // v16, before default watch on managed delegate start and thread watch-all guidance.
+  "112f34807620f49b327f32d34345c100f9bea5515602acdc71592f7021c0ebf4",
 ];
 
 export const CODEXHOST_DELEGATION_SKILL = `---
@@ -87,6 +89,19 @@ session, resolve the target from the user-provided session link, identifier, or
 context and operate on that Thread directly; it need not have been created by
 the current assistant. If the target is ambiguous, ask the user to identify it.
 Keep requests to view or summarize a session read-only.
+
+In a CodexHost-managed session, \`codexhost delegate start\` already enables
+thread watch by default (no need to pass \`--watch true\`). Check the returned
+\`watch.state\` before ending your turn: only end your turn and wait for a
+completion notification when \`watch.state\` is \`watching\`; handle the result
+immediately on \`alreadyTerminal\` or \`alreadyNeedsInput\`; and if \`watch.state\`
+is \`notRegistered\` (for example, when watch registration fails or the Runtime
+does not support watches), fall back to a bounded \`thread wait\` or read the
+child Thread status instead of waiting indefinitely. When dispatching
+multiple parallel subtasks and you want a single aggregated wake-up after all
+of them finish, pass \`--watch false\` on each \`delegate start\` and then run one
+\`codexhost thread watch-all <T1> <T2>...\` with the child Thread IDs (any
+failure, pending input, or cancellation still wakes you immediately).
 
 Then choose the next action from the user's request: send a follow-up, cancel,
 read now, answer a pending question, wait for a bounded period, check later, or

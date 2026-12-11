@@ -16,9 +16,11 @@ import type {
   ConversationLocationDataStore,
   ConversationTurnDataMap,
   ConversationGroupData,
+  GroupKey,
   GroupSnapshot,
   MessageImageLoader,
   MessageImagesOwnerProps,
+  NodeReference,
   RenderMessageImages,
   TurnLocation,
 } from "@deepseek-ai/dsh-client-ui-conversation/client";
@@ -299,8 +301,33 @@ declare module "@deepseek-ai/dsh-session-projection/types" {
   }
 }
 
+/** Owner props for the read-only transcript slot (`conversation.chat.readonly`). */
+export interface ReadOnlyChatOwnerProps {
+  /** Synthetic non-session identifier for React keying and isolated scope identity. */
+  readonly readOnlyId: string;
+  /** Monotonic DSH SessionEvent[] transcript (projected via ChThreadView). */
+  readonly events: readonly import("@deepseek-ai/dsh-session/types").SessionEvent[];
+  /** Whether the underlying related Thread is actively running. */
+  readonly running: boolean;
+  readonly cwd?: string | undefined;
+  readonly turnTimes?: Readonly<
+    Record<string, { readonly start: number | null; readonly end: number | null }>
+  >;
+  readonly turnChanges?: Readonly<Record<string, readonly unknown[]>>;
+  readonly loadImage: MessageImageLoader;
+  readonly topBanner?: ReactNode;
+  readonly hasOlder?: boolean;
+  readonly loadingOlder?: boolean;
+  readonly loadOlderLabel?: string;
+  readonly loadingOlderLabel?: string;
+  readonly onLoadOlder?: () => void;
+  readonly empty?: ReactNode;
+}
+
 /** Stable owner currency delivered to a keyed Chat renderer. */
 export interface ChatNodeOwnerProps {
+  /** Read-only transcript mode: suppresses turn-tail extensions and assistant write actions. */
+  readOnly?: boolean;
   /** Renderer-owned Node portion selected by the grouping Definition. */
   groupPart?: string;
   cwd?: string | undefined;
@@ -426,9 +453,23 @@ export interface ChatViewInjected {
   fileMentions: (owner: TurnTailOwnerProps) => MarkdownFileMentions | undefined;
 }
 
+/** Props passed to the optional standalone `subagent_collab` per-Turn group renderer. */
+export interface SubagentGroupOwnerProps {
+  readonly groupKey: GroupKey;
+  readonly turn: number;
+  readonly closed: boolean;
+  readonly revision: number;
+  readonly members: readonly NodeReference[];
+  readonly nodeStore: ChatNodeStore;
+  readonly open: boolean;
+  readonly setOpen: (open: boolean) => void;
+}
+
 /** Full Chat view props. */
 export type ChatViewSlotProps = PropsRuntime<"conversation.view"> &
-  PropsRenderSlots<"conversation.chat.node" | "conversation.message.images"> &
+  PropsRenderSlots<
+    "conversation.chat.node" | "conversation.message.images" | "conversation.chat.subagentGroup"
+  > &
   PropsStore<ChatStore> &
   InjectFace<ChatViewInjected> &
   PropsLocale<"chat">;
@@ -473,6 +514,15 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
       owner: MessageImagesOwnerProps;
     };
     /**
+     * Standalone per-Turn `subagent_collab` group disclosure renderer.
+     * Falls back to rendering individual member seats when unoccupied.
+     */
+    "conversation.chat.subagentGroup": {
+      kind: "single";
+      scope: "session";
+      owner: SubagentGroupOwnerProps;
+    };
+    /**
      * Command row keyed by the command name. The component receives the folded
      * command lifecycle and linked compaction when present. Reusing a key
      * replaces that command renderer; an unoccupied key uses the generic card.
@@ -497,6 +547,16 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
       kind: "list";
       scope: "session";
       owner: AssistantActionOwnerProps;
+    };
+    /**
+     * Read-only chat transcript renderer reusing the main conversation's
+     * ChatNodeList, ProcessGroup folding, Markdown, attachments, and tool views
+     * without registering a real Session or rendering any write controls.
+     */
+    "conversation.chat.readonly": {
+      kind: "single";
+      scope: "session";
+      owner: ReadOnlyChatOwnerProps;
     };
     /**
      * Frame-wide quota notice chain. The Chat-owned host in `shell.overlay`

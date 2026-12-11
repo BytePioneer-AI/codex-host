@@ -1,29 +1,129 @@
 .checkbox {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   font-size: 14px;
   line-height: 20px;
   color: var(--dsw-alias-label-primary);
   cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
 }
 
-.checkbox input {
+.control {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex: 0 0 auto;
   width: 16px;
   height: 16px;
+}
+
+.input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   margin: 0;
-  accent-color: var(--dsw-alias-brand-primary);
+  opacity: 0;
   cursor: inherit;
 }
 
-.checkbox input:focus-visible {
+.box {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border: 1px solid var(--dsw-alias-border-l3);
+  border-radius: 5px;
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary-foreground);
+  pointer-events: none;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    border-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    box-shadow var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-fast) var(--dsw-ease-spring);
+}
+
+.check {
+  width: 11px;
+  height: 11px;
+  opacity: 0;
+  transform: scale(0.65);
+  transition:
+    opacity var(--dsw-duration-instant) var(--dsw-ease-out),
+    transform var(--dsw-duration-normal) var(--dsw-ease-spring);
+}
+
+.check path {
+  stroke-dasharray: 14;
+  stroke-dashoffset: 14;
+  transition: stroke-dashoffset var(--dsw-duration-normal) var(--dsw-ease-out);
+}
+
+.input:checked + .box {
+  border-color: var(--dsw-alias-brand-primary);
+  background: var(--dsw-alias-brand-primary);
+  box-shadow: var(--dsw-control-shadow);
+}
+
+.input:checked + .box .check {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.input:checked + .box .check path {
+  stroke-dashoffset: 0;
+}
+
+.checkbox:active:not(:has(.input:disabled)) .box {
+  transform: scale(0.9);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .checkbox:hover:not(:has(.input:disabled)) .input:not(:checked) + .box {
+    border-color: var(--dsw-alias-border-l4);
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+
+  .checkbox:hover:not(:has(.input:disabled)) .input:checked + .box {
+    background: var(--dsw-alias-button-primary-hover);
+    border-color: var(--dsw-alias-button-primary-hover);
+  }
+}
+
+.input:focus-visible + .box {
   outline: var(--dsw-focus-ring-width) solid
     var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: 2px;
 }
 
-.checkbox:has(input:disabled) {
+.checkbox:has(.input:disabled) {
   cursor: default;
   opacity: 0.5;
+}
+
+@media (pointer: coarse) {
+  .control::after {
+    content: "";
+    position: absolute;
+    inset: -14px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .box,
+  .check,
+  .check path {
+    transition: none;
+  }
+
+  .checkbox:active:not(:has(.input:disabled)) .box {
+    transform: none;
+  }
 }

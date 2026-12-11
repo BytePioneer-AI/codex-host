@@ -16,6 +16,14 @@ import { hostThreadIdSchema, type NativeSessionRef } from "@codexhost/shared-con
 import { withoutInjectedText } from "./external-thread-side-chat.js";
 import { normalizeTurnTiming, type ExternalThreadStore } from "./external-thread-repository.js";
 
+const GENERIC_SUBAGENT_TOOL_TITLES = new Set(["invoke_subagent", "send_message"]);
+
+function isGenericSubagentToolTitle(title: string | null | undefined): boolean {
+  if (typeof title !== "string") return true;
+  const trimmed = title.trim();
+  return trimmed.length === 0 || GENERIC_SUBAGENT_TOOL_TITLES.has(trimmed.toLowerCase());
+}
+
 function childCreateRequest(
   parent: Pick<StoredThreadRecordV1, "hostThreadId" | "harnessId">,
   nativeRef: NativeSessionRef,
@@ -129,12 +137,21 @@ function subagentMaterializer(
       if (matched) existing = await store.getThread(matched.hostThreadId);
     }
     if (existing?.state === "ready") {
-      if (existing.nativeSessionRef?.nativeSessionId === nativeRef.nativeSessionId) return existing;
+      const upgraded =
+        existing.nativeSessionRef?.nativeSessionId === nativeRef.nativeSessionId &&
+        isGenericSubagentToolTitle(existing.title) &&
+        !isGenericSubagentToolTitle(child.description) &&
+        child.description.trim().length > 0
+          ? await store
+              .setTitle(existing.hostThreadId, child.description.trim())
+              .catch(() => existing)
+          : existing;
+      if (upgraded.nativeSessionRef?.nativeSessionId === nativeRef.nativeSessionId) return upgraded;
       if (!previousRef) throw new Error("Subagent belongs to a different Native Session");
       // Only children retained in a validated rollback Snapshot are rebound. Native
       // Session IDs remain part of ordinary lookup, so later reused IDs cannot
       // accidentally select children removed by a previous rollback.
-      return rebind(existing, parent);
+      return rebind(upgraded, parent);
     }
 
     // MappingStore atomically deduplicates overlapping live/history creation.
@@ -173,11 +190,16 @@ export async function materializeExternalSubagent(
   return subagentMaterializer(store, parent)(child);
 }
 
+/** null retains the ordinary projector's fallback ID; "unlinked" omits only the card's receiver. */
+type SnapshotChildResolver = (
+  child: HostSubagentState,
+) => Promise<Pick<StoredThreadRecordV1, "hostThreadId"> | null | "unlinked">;
+
 export async function projectExternalTurn(
   record: StoredThreadRecordV1,
   turnId: StoredTurnMappingV1["hostTurnId"],
   turn: HostTurnSnapshot,
-  materialize: ReturnType<typeof subagentMaterializer>,
+  materialize: SnapshotChildResolver,
   historicalPlans?: Map<string, TodoPlan>,
   storedTiming?: { startedAtMs?: number; completedAtMs?: number },
 ): Promise<JsonObject> {
@@ -187,10 +209,14 @@ export async function projectExternalTurn(
       const subagents = await Promise.all(
         entry.item.subagents.map(async (child) => {
           const stored = await materialize(child);
+          if (stored === "unlinked") return null;
           return stored ? { ...child, subagentId: stored.hostThreadId } : child;
         }),
       );
-      return { ...entry, item: { ...entry.item, subagents } };
+      return {
+        ...entry,
+        item: { ...entry.item, subagents: subagents.filter((child) => child !== null) },
+      };
     }),
   );
   const injected = record.injectedTurnPrefixes?.find(({ hostTurnId }) => hostTurnId === turnId);
@@ -211,13 +237,98 @@ export async function projectExternalTurn(
   );
 }
 
-export async function projectExternalSnapshot(
+export function projectExternalSnapshot(
   store: ExternalThreadStore,
   record: StoredThreadRecordV1,
   snapshot: HostThreadSnapshot,
   previousParent?: StoredThreadRecordV1,
 ): Promise<{ turns: JsonObject[]; historicalPlans: ReadonlyMap<string, TodoPlan> }> {
-  const materialize = subagentMaterializer(store, record, previousParent);
+  return projectSnapshotTurns(
+    record,
+    snapshot,
+    subagentMaterializer(store, record, previousParent),
+  );
+}
+
+/** Render existing child identities only. A native child may never be created or rebound by the viewer. */
+export async function projectExistingExternalSnapshot(
+  store: ExternalThreadStore,
+  record: StoredThreadRecordV1,
+  snapshot: HostThreadSnapshot,
+): Promise<Awaited<ReturnType<typeof projectExternalSnapshot>> | null> {
+  const ref = record.nativeSessionRef;
+  if (!ref) return null;
+  let allKnown = true;
+  let legacy: Promise<StoredThreadSummaryV1[]> | undefined;
+  let claimedIds: Promise<Set<string>> | undefined;
+  const genuinelyMissing = async (nativeId: string, displayId: string) => {
+    if (!record.subagent || record.attachedToThreadId) return false;
+    // Only an independent subagent may retain its body without a nested Host record.
+    // Neither ID can claim an existing Host Thread, another owner in this native Session,
+    // or an unfinished/stale child of this owner. Never use displayId to establish a link.
+    claimedIds ??= store.listThreadSummaries({ readonly: true }).then((rows) => {
+      const ids = new Set<string>();
+      for (const row of rows) {
+        ids.add(row.hostThreadId);
+        if (
+          row.subagent &&
+          (row.subagent.parentHostThreadId === record.hostThreadId ||
+            (row.harnessId === record.harnessId &&
+              row.nativeSessionRef?.nativeSessionId === ref.nativeSessionId))
+        ) {
+          ids.add(row.subagent.nativeSubagentId);
+        }
+      }
+      return ids;
+    });
+    const ids = await claimedIds;
+    return !ids.has(nativeId) && !ids.has(displayId);
+  };
+  const resolved = new Map<StoredThreadRecordV1["hostThreadId"], number>();
+  const projection = await projectSnapshotTurns(record, snapshot, async (child) => {
+    // A spawn can fail before any child exists. Keep the tool card, but never use its
+    // call/display ID as a receiverThreadId or as a key in agentsStates.
+    if (!child.nativeSubagentId) return "unlinked";
+    const matches = (item: StoredThreadSummaryV1) =>
+      item.state === "ready" &&
+      item.harnessId === record.harnessId &&
+      item.nativeSessionRef?.nativeSessionId === ref.nativeSessionId &&
+      item.subagent?.parentHostThreadId === record.hostThreadId &&
+      item.subagent.nativeSubagentId === child.nativeSubagentId;
+    let stored: StoredThreadSummaryV1 | null = await store.getThreadByCreateRequest(
+      childCreateRequest(record, ref, child.nativeSubagentId),
+    );
+    if (!stored) {
+      legacy ??= store.listSubagentThreads
+        ? store.listSubagentThreads(record.hostThreadId)
+        : store.listThreadSummaries({ readonly: true });
+      const candidates = (await legacy).filter(matches);
+      if (
+        candidates.length === 0 &&
+        (await genuinelyMissing(child.nativeSubagentId, child.subagentId))
+      )
+        return "unlinked";
+      stored = candidates.length === 1 ? candidates[0]! : null;
+    }
+    if (!stored || !matches(stored)) {
+      allKnown = false;
+      return null;
+    }
+    resolved.set(stored.hostThreadId, stored.revision);
+    return stored;
+  });
+  if (!allKnown) return null;
+  for (const [id, revision] of resolved) {
+    if ((await store.getThread(id))?.revision !== revision) return null;
+  }
+  return projection;
+}
+
+async function projectSnapshotTurns(
+  record: StoredThreadRecordV1,
+  snapshot: HostThreadSnapshot,
+  materialize: SnapshotChildResolver,
+): Promise<{ turns: JsonObject[]; historicalPlans: ReadonlyMap<string, TodoPlan> }> {
   const turns: JsonObject[] = [];
   const historicalPlans = new Map<string, TodoPlan>();
   for (const [index, turn] of snapshot.turns.entries()) {

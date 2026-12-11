@@ -4,7 +4,7 @@ import android.content.Context
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import ai.bytepioneer.codexhost.android.core.HostProfile
-import ai.bytepioneer.codexhost.android.core.Origin
+import ai.bytepioneer.codexhost.android.core.PairingLink
 import ai.bytepioneer.codexhost.android.core.StoredHost
 import java.util.UUID
 
@@ -24,9 +24,14 @@ internal class HostStore(context: Context) {
 
     fun get(id: String): StoredHost? = entries.getString(id, null)?.let(StoredHost::deserialize)
 
-    fun profileFor(origin: Origin): HostProfile =
-        hosts().firstOrNull { it.profile.origin == origin.address }?.profile
-            ?: HostProfile(UUID.randomUUID().toString(), origin.socketHost, origin.address)
+    fun profileFor(link: PairingLink): HostProfile =
+        hosts().firstOrNull { it.profile.matches(link) }?.profile?.withUpdatedLink(link)
+            ?: HostProfile(
+                id = UUID.randomUUID().toString(),
+                name = link.defaultDisplayName,
+                origin = link.origin.address,
+                relayV2 = link.relayV2,
+            )
 
     fun save(profile: HostProfile, token: String?) {
         check(entries.edit().putString(profile.id, StoredHost(profile, token).serialize()).commit())

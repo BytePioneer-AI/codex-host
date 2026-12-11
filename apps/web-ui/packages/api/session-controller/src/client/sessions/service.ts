@@ -36,6 +36,7 @@ import type {
   WorkspaceHistoryState,
 } from "./manager.ts";
 import type { Session } from "./session.ts";
+import { SessionTailCache } from "./tail-cache.ts";
 
 /** Session list row projected from the host list RPC plus live stream increments. */
 export interface SessionSummary {
@@ -183,6 +184,63 @@ const EMPTY_RETAIN_INFO: SessionRetainInfo = Object.freeze({
   retainedBy: freezeRetainedBy({}),
 });
 
+/**
+ * Only view-selection sources need to appear on `sessions.list.byId[id].retainedBy`.
+ * Non-view sources (`backgroundWarm`, `controllerOperation`, `gateway`, etc.) live in the
+ * dedicated `retention` store and per-session `retainInfo(id)` observers so hovering/prewarming
+ * never replaces `sessions.list` or its `ids` array reference.
+ */
+function listRetainedByOf(
+  retainedBy: SessionRetainInfo["retainedBy"],
+  previous?: SessionRetainInfo["retainedBy"],
+): SessionRetainInfo["retainedBy"] {
+  const counts = retainedBy as Readonly<Record<string, number | undefined>>;
+  const mainView = counts.mainView ?? 0;
+  const splitPane = counts.splitPane ?? 0;
+  if (mainView <= 0 && splitPane <= 0) return EMPTY_RETAIN_INFO.retainedBy;
+  if (previous !== undefined) {
+    const prevCounts = previous as Readonly<Record<string, number | undefined>>;
+    if ((prevCounts.mainView ?? 0) === mainView && (prevCounts.splitPane ?? 0) === splitPane) {
+      let extraKey = false;
+      for (const key in prevCounts) {
+        if (key !== "mainView" && key !== "splitPane") {
+          extraKey = true;
+          break;
+        }
+      }
+      if (!extraKey) return previous;
+    }
+  }
+  const filtered: Record<string, number> = {};
+  if (mainView > 0) filtered.mainView = mainView;
+  if (splitPane > 0) filtered.splitPane = splitPane;
+  return freezeRetainedBy(filtered as Partial<Record<SessionReferenceSource, number>>);
+}
+
+function sameIdArray(left: readonly SessionId[], right: readonly SessionId[]): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i] !== right[i]) return false;
+  }
+  return true;
+}
+
+function sameByIdMap(
+  left: Readonly<Record<SessionId, SessionSummary>>,
+  right: Readonly<Record<SessionId, SessionSummary>>,
+): boolean {
+  if (left === right) return true;
+  let leftCount = 0;
+  for (const key in left) {
+    leftCount += 1;
+    if (left[key as SessionId] !== right[key as SessionId]) return false;
+  }
+  let rightCount = 0;
+  for (const _key in right) rightCount += 1;
+  return leftCount === rightCount;
+}
+
 interface ScopeRecord {
   fiber: Fiber;
   ctx: AgentContext;
@@ -190,6 +248,7 @@ interface ScopeRecord {
   session: Session;
   retention: SessionRetainInfo;
   live: boolean;
+  stopTailCache?: (() => void) | undefined;
 }
 
 interface RetentionObserver {
@@ -275,8 +334,14 @@ export class ClientSessions implements ISessions {
    * reports the same number.
    */
   readonly searchResultLimit = SESSION_SEARCH_RESULT_LIMIT;
-  /** Catalog metadata and local reference-source projection. */
+  /** Catalog metadata and local view-selection projection (`mainView` / `splitPane`). */
   readonly list: SnapshotStore<SessionListState>;
+  /**
+   * Dedicated retention store tracking all currently retained sessions and full reference-source
+   * counts (including `backgroundWarm` hover/prewarm and `controllerOperation`), decoupled from
+   * `sessions.list` so hover prewarming never replaces `sessions.list`.
+   */
+  readonly retention: SnapshotStore<ReadonlyMap<SessionId, SessionRetainInfo>>;
   /** The object-layer instance cluster and frame dispatch entry. */
   private readonly manager: SessionManager;
   private readonly scopes = new Map<SessionId, ScopeRecord>();
@@ -291,17 +356,24 @@ export class ClientSessions implements ISessions {
       summary: SessionSummary;
     }
   >();
+  /** Bounded IndexedDB tail cache for Frame-0 local-first session paint. */
+  private readonly tailCache: SessionTailCache | null;
   private closed = false;
 
   /**
    * @param ctx - client root context (scope fibers mount under it).
    * @param remote - generated Remote namespaces shared with every Session.
+   * @param options - optional tail cache override (pass `null` to disable persistence).
    */
   constructor(
     private readonly rootCtx: Context,
     remote: SessionRemotes,
+    options?: { readonly tailCache?: SessionTailCache | null },
   ) {
     this.manager = new SessionManager(remote);
+    this.tailCache = options?.tailCache === undefined ? new SessionTailCache() : options.tailCache;
+    void this.tailCache?.preload();
+    this.retention = createSnapshotStore<ReadonlyMap<SessionId, SessionRetainInfo>>(new Map());
     this.list = createSnapshotStore<SessionListState>({
       ids: [],
       byId: {},
@@ -321,8 +393,11 @@ export class ClientSessions implements ISessions {
         this.scopes.clear();
         for (const [, record] of scopes) {
           record.live = false;
+          record.stopTailCache?.();
+          record.stopTailCache = undefined;
           record.session.unbindScope();
         }
+        this.tailCache?.close();
         const managerDisposal = this.manager.dispose();
         for (const [id, record] of scopes) {
           this.startScopeDrop(id, record);
@@ -422,6 +497,10 @@ export class ClientSessions implements ISessions {
     return observer.source;
   }
 
+  retainSnapshot(id: SessionId): SessionRetainInfo {
+    return this.retentionSnapshot(id);
+  }
+
   async retryHistory(id: SessionId): Promise<void> {
     const record = this.scopes.get(id);
     if (!record?.live) throw new Error("Session history is no longer retained");
@@ -515,6 +594,7 @@ export class ClientSessions implements ISessions {
    * @param sessionId - removed Session identity.
    */
   handleSessionRemoved(sessionId: Parameters<SessionManager["handleSessionRemoved"]>[0]): void {
+    void this.tailCache?.delete(sessionId);
     this.manager.handleSessionRemoved(sessionId);
   }
 
@@ -716,14 +796,32 @@ export class ClientSessions implements ISessions {
   }
 
   private publishRetention(id: SessionId): void {
+    const snapshot = this.retentionSnapshot(id);
+    const currentRetention = this.retention.getSnapshot();
+    const existingRetention = currentRetention.get(id);
+    if (snapshot.referenceCount === 0) {
+      if (existingRetention !== undefined) {
+        const nextRetention = new Map(currentRetention);
+        nextRetention.delete(id);
+        this.retention.set(nextRetention);
+      }
+    } else if (existingRetention !== snapshot) {
+      const nextRetention = new Map(currentRetention);
+      nextRetention.set(id, snapshot);
+      this.retention.set(nextRetention);
+    }
     const state = this.list.getSnapshot();
     const row = state.byId[id];
-    const retainedBy = this.retentionSnapshot(id).retainedBy;
-    if (row !== undefined && row.retainedBy !== retainedBy) {
-      this.list.set({ ...state, byId: { ...state.byId, [id]: { ...row, retainedBy } } });
+    if (row !== undefined) {
+      const listRetainedBy = listRetainedByOf(snapshot.retainedBy, row.retainedBy);
+      if (row.retainedBy !== listRetainedBy) {
+        this.list.set({
+          ...state,
+          byId: { ...state.byId, [id]: { ...row, retainedBy: listRetainedBy } },
+        });
+      }
     }
     const observer = this.retainObservers.get(id);
-    const snapshot = this.retentionSnapshot(id);
     if (observer === undefined || observer.published === snapshot) return;
     observer.published = snapshot;
     notifySubscribers(observer.listeners, "[session-controller] reference sources");
@@ -732,10 +830,16 @@ export class ClientSessions implements ISessions {
   private retireScope(id: SessionId, record: ScopeRecord, disposeFiber = true): void {
     if (!record.live) return;
     record.live = false;
+    record.stopTailCache?.();
+    record.stopTailCache = undefined;
     if (this.scopes.get(id) === record) this.scopes.delete(id);
     record.session.unbindScope();
     const sessionDisposal = this.manager.drop(id, record.session);
-    this.projectList();
+    const currentList = this.list.getSnapshot();
+    const isScopeOnlySubagent = currentList.byId[id] !== undefined && !currentList.ids.includes(id);
+    if (isScopeOnlySubagent) {
+      this.projectList();
+    }
     this.publishRetention(id);
     this.startScopeDrop(id, record, disposeFiber, sessionDisposal);
   }
@@ -762,6 +866,7 @@ export class ClientSessions implements ISessions {
       live: true,
     };
     this.scopes.set(id, record);
+    this.attachTailCache(id, record);
     ctx.effect(
       () => () => {
         this.retireScope(id, record, false);
@@ -771,9 +876,77 @@ export class ClientSessions implements ISessions {
     return record;
   }
 
+  /**
+   * Seed a cold session's event window from the bounded local tail cache on Frame 0
+   * and persist durable tail updates once authoritative follow history settles.
+   */
+  private attachTailCache(id: SessionId, record: ScopeRecord): void {
+    const cache = this.tailCache;
+    if (cache === null) return;
+    const { session } = record;
+    if (session.eventSource.getSnapshot().entries.length === 0) {
+      const hot = cache.peek(id);
+      if (hot !== undefined && hot.entries.length > 0) {
+        session.eventSource.replace(hot.entries, hot.hasMore);
+      } else {
+        void cache.get(id).then((cached) => {
+          if (
+            !record.live ||
+            this.closed ||
+            cached === undefined ||
+            cached.entries.length === 0 ||
+            session.getSnapshot().openState === "open" ||
+            session.eventSource.getSnapshot().entries.length > 0
+          ) {
+            return;
+          }
+          session.eventSource.replace(cached.entries, cached.hasMore);
+        });
+      }
+    }
+
+    let persistTimer: ReturnType<typeof setTimeout> | undefined;
+    const persistNow = (): void => {
+      if (persistTimer !== undefined) {
+        clearTimeout(persistTimer);
+        persistTimer = undefined;
+      }
+      if (this.closed) return;
+      const snap = session.getSnapshot();
+      if (snap.openState !== "open" || snap.removed || snap.blank) return;
+      const window = session.eventSource.getSnapshot();
+      if (window.entries.length === 0) return;
+      void cache.put(id, window.entries, window.hasMore);
+    };
+    const schedulePersist = (): void => {
+      if (this.closed || !record.live) return;
+      const snap = session.getSnapshot();
+      if (snap.openState !== "open" || snap.removed || snap.blank) return;
+      const window = session.eventSource.getSnapshot();
+      if (
+        window.change.kind === "append" &&
+        window.change.entries.every((entry) => entry.type === "transient")
+      ) {
+        return;
+      }
+      if (persistTimer !== undefined) clearTimeout(persistTimer);
+      persistTimer = setTimeout(persistNow, 500);
+    };
+    const offEvents = session.eventSource.subscribe(schedulePersist);
+    const offSession = session.subscribe(() => {
+      if (session.getSnapshot().openState === "open") schedulePersist();
+    });
+    record.stopTailCache = () => {
+      offEvents();
+      offSession();
+      persistNow();
+    };
+  }
+
   /** Project the manager's list snapshot into the store (title derivation is display-only). */
   private projectList(): void {
-    const previousById = this.list.getSnapshot().byId;
+    const previousState = this.list.getSnapshot();
+    const previousById = previousState.byId;
     const {
       items,
       phase,
@@ -793,8 +966,11 @@ export class ClientSessions implements ISessions {
     const byId: Record<SessionId, SessionSummary> = {};
     for (const entry of items) {
       ids.push(entry.sessionId);
-      const retainedBy = this.retentionSnapshot(entry.sessionId).retainedBy;
       const cached = this.projectedItemCache.get(entry.sessionId);
+      const retainedBy = listRetainedByOf(
+        this.retentionSnapshot(entry.sessionId).retainedBy,
+        cached?.retainedBy ?? previousById[entry.sessionId]?.retainedBy,
+      );
       if (cached !== undefined && cached.entry === entry && cached.retainedBy === retainedBy) {
         byId[entry.sessionId] = cached.summary;
         continue;
@@ -845,7 +1021,10 @@ export class ClientSessions implements ISessions {
             running: this.scopes.get(childId)?.session.getSnapshot().running ?? false,
             blank: false,
             updatedAt: 0,
-            retainedBy: this.retentionSnapshot(childId).retainedBy,
+            retainedBy: listRetainedByOf(
+              this.retentionSnapshot(childId).retainedBy,
+              previousById[childId]?.retainedBy,
+            ),
             ...(projectionValues === undefined ? {} : { projectionValues }),
             ...(title === undefined ? {} : { title }),
           };
@@ -876,7 +1055,7 @@ export class ClientSessions implements ISessions {
       byId[id] = {
         ...(previous ?? { id, displayTitle: id, updatedAt: 0 }),
         running: snapshot.running,
-        retainedBy: record.retention.retainedBy,
+        retainedBy: listRetainedByOf(record.retention.retainedBy, previous?.retainedBy),
         blank: snapshot.blank,
         parentId: address.parentSessionId,
         origin: "subagent",
@@ -884,9 +1063,35 @@ export class ClientSessions implements ISessions {
         ...(title === undefined ? {} : { title, displayTitle: title }),
       };
     }
+    const nextIds = sameIdArray(previousState.ids, ids) ? previousState.ids : ids;
+    const nextById = sameByIdMap(previousById, byId) ? previousById : byId;
+    const nextLoading = state === "loading";
+    const nextListError = error?.message ?? null;
+    const nextHeadRefreshRevision = headRefreshRevision ?? 0;
+    const nextSummaryOnlyIds =
+      summaryOnlyIds ??
+      (previousState.summaryOnlyIds?.length === 0 ? previousState.summaryOnlyIds : []);
+    if (
+      nextIds === previousState.ids &&
+      nextById === previousState.byId &&
+      phase === previousState.phase &&
+      projectionsBySession === previousState.projectionsBySession &&
+      hasMore === previousState.hasMore &&
+      canSearchWorkspaceHistory === previousState.canSearchWorkspaceHistory &&
+      workspaceHistory === previousState.workspaceHistory &&
+      parentChildrenHistory === previousState.parentChildrenHistory &&
+      workspaceOnlyIds === previousState.workspaceOnlyIds &&
+      nextLoading === previousState.loading &&
+      nextListError === previousState.listError &&
+      errorPage === previousState.listErrorPage &&
+      nextHeadRefreshRevision === previousState.headRefreshRevision &&
+      nextSummaryOnlyIds === previousState.summaryOnlyIds
+    ) {
+      return;
+    }
     this.list.set({
-      ids,
-      byId,
+      ids: nextIds,
+      byId: nextById,
       phase,
       projectionsBySession,
       hasMore,
@@ -894,11 +1099,11 @@ export class ClientSessions implements ISessions {
       workspaceHistory,
       parentChildrenHistory,
       workspaceOnlyIds,
-      loading: state === "loading",
-      listError: error?.message ?? null,
+      loading: nextLoading,
+      listError: nextListError,
       listErrorPage: errorPage,
-      headRefreshRevision: headRefreshRevision ?? 0,
-      summaryOnlyIds: summaryOnlyIds ?? [],
+      headRefreshRevision: nextHeadRefreshRevision,
+      summaryOnlyIds: nextSummaryOnlyIds,
     });
   }
 

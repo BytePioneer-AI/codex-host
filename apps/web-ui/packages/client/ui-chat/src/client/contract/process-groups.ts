@@ -28,6 +28,10 @@ export interface ProcessGroupData {
   readonly turn: number;
   readonly closed: boolean;
   readonly summary: ProcessActivitySummary;
+  /** Isolates `subagent_collab` tool calls into a standalone per-Turn group. */
+  readonly groupKind?: "process" | "subagent";
+  /** Monotonic counter bumped when a subagent group's member nodes update in place. */
+  readonly revision?: number;
 }
 
 declare module "@deepseek-ai/dsh-client-ui-conversation/client" {

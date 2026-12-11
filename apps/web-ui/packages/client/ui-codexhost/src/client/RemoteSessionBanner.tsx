@@ -11,7 +11,10 @@ import {
   Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
-import { peerIdFromRemoteHostId, resolveRemotePeerColor } from "@codexhost/shared-contracts";
+import {
+  peerIdFromRemoteHostId,
+  resolveRemotePeerColor,
+} from "@codexhost/shared-contracts/remote-peers";
 import { remotePeersApi } from "./api.ts";
 import { dispatchRemotePeersUpdated } from "./remote-peers-events.ts";
 import css from "./RemoteSessionBanner.module.css";

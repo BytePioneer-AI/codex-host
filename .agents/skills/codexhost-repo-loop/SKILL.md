@@ -89,6 +89,8 @@ node tools/repo-loop-preflight.mjs
 
 ## 5. 三档决策边界（绿 / 黄 / 红，看实证与风险、不按作者身份一刀切）
 
+> **Feature Loop PR 专项把关（防过度实现铁律）**：当审查由 `codexhost-feature-loop` 提交的 PR（正文含 `## Approved Scope & Non-Goals` 或分支为 `feat/issue-*`）时，独立 L3 审查子会话**必须逐条对照 PR 中的 `Approved Scope`、`Non-Goals` 与原 Issue 核查是否存在过度实现（Scope Creep）**——凡未经用户事前批准的新设置项、额外开关、多余抽象、未商量的 UI 元素或顺手重构无关代码，**一律判为阻断打回（标 `awaiting-author` 并写清需裁剪项），绝不可按自有账号规则自动合入**。确认 0 阻断、无过度实现、实测/截图到位且 CI 全绿后方可自动合入；合入后的简报必须附 1–2 句最终落地效果与脱敏截图本地路径（如涉 UI），便于用户事后随时回看。标有 `状态:进行中` 的 Issue 归属 Feature Loop 推进中，本 Loop 预检自动跳过，不重复分诊或抢单。
+
 | 级别 | 范围 | Loop 动作 |
 | --- | --- | --- |
 | 🟢 **绿灯自动执行** | **不限作者（含维护者、熟面孔与首次贡献者）**的明确 Bug 修复、性能优化或文档/测试小修：满足① 未触碰红线路径、无安全/旧版兼容风险；② 经对应档位审查（首次贡献者走 L3 严格深审）无阻断、无冲突、单测/CI 通过；③ **稳定复现并实测确认已修复**（纯逻辑有因果链与修前挂/修后过单测，明确修坏功能的 UI Bug 如按钮错位/点不了需前后对比图肉眼核验且不改设计语义）；改动规模克制（≤500 行、非跨多包大重构）。以及：已在 `main` 修复/重复、对应 PR 已明确拒关漏关、或维护者追问信息超 7 天无回应的 Issue | 先核对 PR 正文不会误关未解决的复合 Issue，随后直接合并：`gh pr merge <n> --merge --match-head-commit <reviewedSha>`；**合并后顺手核对 PR 关联（`Fixes`/`Refs` 或相关上下文）的 Open Issue，凡核心问题已被本次或累计合入 PR 解决的当场留言并关闭**；满足收口条件的 Issue 用自然真人语气说明后直接关闭 |
@@ -113,4 +115,5 @@ node tools/repo-loop-preflight.mjs --mark-issue <number> --updated-at <iso> \
   - **🟡 黄灯 / 🔴 红灯项**：按编号列出，每条 2–3 句白话写清「是什么事、当前进展、**我的推荐建议与理由**」，让用户可以直接回一句“全按建议”或“1 关、2 改 xx”完成批量拍板；**涉及 UI/交互改动时，统一把 PR 原图或隔离实测截图下载/保存到本会话 `scratch/` 目录并用本地绝对路径贴图给用户看**（不直接贴原始 GitHub 图片外链）。
 - **发版累计提醒**：若预检输出 `releaseReminder.shouldRemind` 为 `true`（默认距上一个正式版 tag 攒满 6 个用户可见改动，可通过 `--release-threshold` 调整），在简报末尾加 1 句提醒（如“📦 距 `v0.29.2` 已攒 N 个改动，需要现在发新版吗？”）；**绝不自动发版**，等用户明确说“发”再走 `codexhost-release`。
 - **累计待拍板总览**：若 `summary.pendingUserPrCount` 或 `summary.pendingUserIssueCount` 大于 0，在简报末尾加 1 句汇总提示（如“📋 当前累计待拍板：N 个 PR、M 个 Issue”）；用户随时要求集中批复时，可直接执行 `node tools/repo-loop-preflight.mjs --pending` 一键拉取当前仍开放的全部待拍板清单。
+- **沉淀共性坑到 [LESSONS.md](../../../LESSONS.md)**：巡检或审查中遇到跨文件、单测易漏且高复现的共性坑时，先记入本地 `.codexhost/loop/LESSONS_CANDIDATES.md`；攒够 3–5 条或发版前汇总给用户把关，经确认后提极简 `docs:` PR 补入 [LESSONS.md](../../../LESSONS.md)，并顺手清理已被 lint/CI 自动化覆盖的旧条目。
 - 清理本轮创建的临时 `git worktree`，等待用户批复或下一轮唤醒。

@@ -36,6 +36,40 @@ export type ExternalThreadForkResult =
       responseThread: JsonObject;
     };
 
+function hasPendingIdentityInForkRange(
+  source: ExternalThread,
+  fork: DecodedThreadForkRequest,
+): boolean {
+  if (source.pendingIdentityTurns.length === 0) return false;
+  const mappingIndex = new Map<string, number>(
+    source.record.turnMappings.map(({ hostTurnId }, index) => [hostTurnId, index]),
+  );
+  const pendingById = new Map(
+    source.pendingIdentityTurns
+      .filter(({ hostTurnId }) => !mappingIndex.has(hostTurnId))
+      .map((entry) => [entry.hostTurnId as string, entry]),
+  );
+  if (pendingById.size === 0) return false;
+  const targetTurnId = fork.lastTurnId ?? fork.beforeTurnId;
+  if (!targetTurnId || pendingById.has(targetTurnId)) return true;
+  const cutoffIndex = mappingIndex.get(targetTurnId);
+  if (cutoffIndex === undefined) return false;
+  const anchorIndex = (turnId: string | undefined): number => {
+    const seen = new Set<string>();
+    let current = turnId;
+    while (current !== undefined && !seen.has(current)) {
+      seen.add(current);
+      const mapped = mappingIndex.get(current);
+      if (mapped !== undefined) return mapped;
+      current = pendingById.get(current)?.afterHostTurnId;
+    }
+    return -1;
+  };
+  return [...pendingById.values()].some(
+    (entry) => anchorIndex(entry.afterHostTurnId) < cutoffIndex,
+  );
+}
+
 export async function executeExternalThreadFork(input: {
   source: ExternalThread;
   fork: DecodedThreadForkRequest;
@@ -97,6 +131,15 @@ export async function executeExternalThreadFork(input: {
   if (!source.running && !source.admittingTurnId) {
     const refreshError = await runtime.refresh(source);
     if (refreshError) return { ok: false, error: refreshError };
+  }
+  if (hasPendingIdentityInForkRange(source, fork)) {
+    return {
+      ok: false,
+      error: {
+        code: -32080,
+        message: "External Fork includes a Turn without a confirmed Native identity",
+      },
+    };
   }
 
   const mappings = source.record.turnMappings;

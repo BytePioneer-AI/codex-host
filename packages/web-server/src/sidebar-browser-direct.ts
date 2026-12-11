@@ -1,5 +1,15 @@
 import { randomUUID } from "node:crypto";
-import { RTCPeerConnection, SessionDescription, type RTCDataChannel } from "werift";
+import type * as Werift from "werift";
+import type { RTCPeerConnection, RTCDataChannel } from "werift";
+
+type WeriftModule = typeof Werift;
+let weriftPromise: Promise<WeriftModule> | undefined;
+function loadWerift(): Promise<WeriftModule> {
+  return (weriftPromise ??= import("werift").catch((error) => {
+    weriftPromise = undefined;
+    throw error;
+  }));
+}
 import type { WebSocket } from "ws";
 import {
   SIDEBAR_BROWSER_DIRECT_CANCEL_REASONS,
@@ -107,6 +117,7 @@ export class SidebarDirectSession {
   private peer: Peer | undefined;
   private peerExpiry: ReturnType<typeof setTimeout> | undefined;
   private current: Attempt | undefined;
+  private pendingOffer: { attempt: number; candidates: Array<Candidate["candidate"]> } | undefined;
   private readonly fallbacks = new Map<string, number>();
   private readonly frameBytes = { directBytes: 0, socketBytes: 0 };
 
@@ -174,6 +185,7 @@ export class SidebarDirectSession {
   close(reason: string): void {
     if (this.closed) return;
     this.closed = true;
+    this.pendingOffer = undefined;
     this.detach();
     this.end(reason);
     this.closePeer();
@@ -207,14 +219,34 @@ export class SidebarDirectSession {
       clearTimeout(this.peerExpiry);
       this.end("replaced");
       if (!message.restart) this.closePeer();
-      try {
-        this.negotiate(message);
-      } catch {
-        this.closePeer();
-        this.report(message, "failed", "offer-error", {
-          candidates: new SidebarBrowserIceSummary().summary(),
+      const pending = { attempt: message.attempt, candidates: [] as Array<Candidate["candidate"]> };
+      this.pendingOffer = pending;
+      void loadWerift()
+        .then((werift) => {
+          if (this.closed || this.pendingOffer !== pending) return;
+          this.pendingOffer = undefined;
+          this.negotiate(message, werift);
+          if (this.current?.offer.attempt === message.attempt) {
+            for (const candidate of pending.candidates) this.addCandidate(this.current, candidate);
+          }
+        })
+        .catch(() => {
+          if (this.pendingOffer === pending) this.pendingOffer = undefined;
+          if (this.closed || this.lastOffer !== message.attempt) return;
+          this.closePeer();
+          this.report(message, "failed", "offer-error", {
+            candidates: new SidebarBrowserIceSummary().summary(),
+          });
+          this.send({ type: "direct-close", attempt: message.attempt, reason: "offer-error" });
         });
-        this.send({ type: "direct-close", attempt: message.attempt, reason: "offer-error" });
+      return;
+    }
+    if (this.pendingOffer?.attempt === message.attempt) {
+      if (message.type === "direct-close") {
+        this.pendingOffer = undefined;
+        this.closePeer();
+      } else {
+        this.pendingOffer.candidates.push(message.candidate);
       }
       return;
     }
@@ -232,9 +264,9 @@ export class SidebarDirectSession {
     } else this.addCandidate(current, message.candidate);
   }
 
-  private negotiate(offer: Offer): void {
+  private negotiate(offer: Offer, werift: WeriftModule): void {
     // A DataChannel-only offer needs one live application m-line, not media tracks.
-    const [media, ...other] = SessionDescription.parse(offer.sdp).media;
+    const [media, ...other] = werift.SessionDescription.parse(offer.sdp).media;
     if (
       media?.kind !== "application" ||
       media.port === 0 ||
@@ -261,7 +293,7 @@ export class SidebarDirectSession {
       existing.remoteUfrag = remoteUfrag;
       peer = existing;
     } else {
-      const pc = new RTCPeerConnection({
+      const pc = new werift.RTCPeerConnection({
         iceStunGatherTimeout: 1.5,
         iceServers: this.iceServers.map((urls) => ({ urls })),
       });
@@ -269,7 +301,9 @@ export class SidebarDirectSession {
       pc.onDataChannel.subscribe((channel) => this.channel(peer, channel));
     }
     const { pc } = peer;
-    const iceSummary = new SidebarBrowserIceSummary();
+    const iceSummary = new SidebarBrowserIceSummary((line) =>
+      werift.IceCandidate.fromJSON({ candidate: line }),
+    );
     for (const candidate of media.iceCandidates) iceSummary.received(candidate);
     const current: Attempt = {
       offer,

@@ -38,7 +38,11 @@ import { readOfficialImportTimes, type OfficialImportTimes } from "./official-im
 import { isOfficialThreadMissing } from "./official-thread-read.js";
 import { confirmNativeThreadArchived } from "./native-thread-archive-confirm.js";
 import { recoverZeroTurnOfficialHandoffArchive } from "./native-handoff-zero-turn-archive.js";
-import { ExternalThreadPrewarms } from "./external-thread-prewarms.js";
+import {
+  ExternalThreadPrewarms,
+  type PrewarmRestoreResult,
+  type SuspendedPrewarmDraft,
+} from "./external-thread-prewarms.js";
 import { SkillLibrary } from "@codexhost/skill-library";
 import { SKILLS_LIST_METHOD, SKILLS_CHANGED_METHOD } from "@codexhost/shared-contracts";
 import { handleSkillsList } from "./skill-library-host.js";
@@ -58,6 +62,7 @@ import {
   type HarnessPreferenceSnapshot,
 } from "@codexhost/shared-contracts";
 import type { SharedThreadBridge } from "./shared-thread-bridge.js";
+import { claimDirectDesktopInput, getDirectDesktopOutput } from "./shared-thread-owner.js";
 import { SHARED_THREAD_LIST_METHOD, SHARED_THREAD_OWNERSHIP_METHOD } from "./shared-thread-peer.js";
 import {
   isConsoleHostMethod,
@@ -102,6 +107,10 @@ import {
   HARNESS_DISPLAY_CHANGED_METHOD,
   HARNESS_INSPECTION_CHANGED_METHOD,
   ROLES_CHANGED_EVENT,
+  RELATED_THREADS_HOST_READ_METHOD,
+  isArchivedOfficialThread,
+  relatedThreadHostReadParamsSchema,
+  relatedThreadHostReadResultSchema,
   SESSIONS_RECYCLE_METHOD,
   sessionsRecycleParamsSchema,
 } from "@codexhost/shared-contracts";
@@ -259,11 +268,13 @@ import {
   type HostTurnId,
   type SessionsRecycleParams,
   type SessionsRecycleResult,
+  type ThreadOwnership,
 } from "@codexhost/shared-contracts";
 import { executeExternalThreadFork } from "./external-thread-fork.js";
 import { executeThreadHandoff } from "./thread-handoff-executor.js";
 import {
   holdInjectedItems,
+  hasKnownSideChatBoundary,
   ownTurns,
   releaseInjectedText,
   withInjectedText,
@@ -398,6 +409,7 @@ import {
   createOwnedConnectionBackend,
   OfficialRuntimeClient,
   OfficialRuntimeScope,
+  wasOfficialStatusProbeHistorySkipped,
 } from "./codex-runtime/official-runtime-scope.js";
 import { OfficialAdmissionError } from "./codex-runtime/official-work-gate.js";
 import type { HostUpdateCoordinator } from "./update-coordinator.js";
@@ -427,6 +439,8 @@ import { ClientChannelEvents } from "./client-channel-events.js";
 import { ClientChannelHost, prepareClientNativeThreadStart } from "./client-channel-host.js";
 import {
   ExternalTurnProjection,
+  hasOpenDetachedCommands,
+  hasOpenDetachedItems,
   projectedTurn,
   waitForTurnResponse,
   type ExternalThreadStatus,
@@ -513,7 +527,7 @@ import {
   officialThreadSections,
   listAllOfficialRows,
 } from "./external-thread-sections.js";
-import { PINNED_THREAD_SECTION_ID, ThreadPins } from "./external-thread-pins.js";
+import { externalPinIds, PINNED_THREAD_SECTION_ID, ThreadPins } from "./external-thread-pins.js";
 import { ThreadTree } from "./thread-tree.js";
 import { ThreadTreeWatch } from "./thread-tree-watch.js";
 import {
@@ -943,11 +957,11 @@ export function officialEnvironment(source: NodeJS.ProcessEnv): NodeJS.ProcessEn
     "CODEX_CLI_PATH",
     "CODEXHOST_HOST_NODE_PATH",
     "CODEXHOST_DATA_DIR",
-    // Retired setting still exported by older remote SSH profile blocks.
+    // Strip retired CODEXHOST_DEFAULT_AGENT from legacy managed SSH login profiles;
+    // removable once managed SSH profiles are regenerated without it.
     "CODEXHOST_DEFAULT_AGENT",
     "CODEXHOST_HOST_RUNTIME_PATH",
     "CODEXHOST_PI_COMMAND",
-    "CODEXHOST_ENABLE_CLAUDE_CODE",
     "CODEXHOST_CLAUDE_COMMAND",
     "CODEXHOST_OPENCODE_COMMAND",
     "CODEXHOST_STOCK_CODEX_PATH",
@@ -1083,10 +1097,13 @@ function turnProjectionGate(): TurnProjectionGate {
   return { promise, resolve };
 }
 
+const EMPTY_DIRECT_FRAME = Buffer.alloc(0);
+
 class OrderedWriter {
   /** Backpressured writes share one close listener instead of one per pending frame. */
   readonly #closeWaiters = new Set<(error: Error) => void>();
   #closeListenerAttached = false;
+  readonly #directOutput: ((message: JsonObject) => boolean) | null;
   readonly #onStreamClose = (): void => {
     this.#closeListenerAttached = false;
     const error =
@@ -1099,7 +1116,9 @@ class OrderedWriter {
     private readonly stream: Writable,
     /** Returns true for a message it consumed instead of the stream. */
     private readonly intercept: (value: JsonValue) => boolean = () => false,
-  ) {}
+  ) {
+    this.#directOutput = getDirectDesktopOutput(stream);
+  }
 
   async frame(frame: Buffer<ArrayBufferLike>): Promise<void> {
     await this.write(Buffer.concat([frame, Buffer.from("\n")]));
@@ -1107,6 +1126,9 @@ class OrderedWriter {
 
   async json(value: JsonValue): Promise<void> {
     if (this.intercept(value)) return;
+    if (this.#directOutput && isRecord(value) && this.#directOutput(value)) {
+      return;
+    }
     // Writable owns ordering and backpressure, including unawaited shared notifications.
     await this.write(encodeJsonFrame(value));
   }
@@ -1209,16 +1231,6 @@ function officialServerRequestThreadId(params: unknown): string | undefined {
     return params.item.threadId;
   }
   return undefined;
-}
-
-/** Native thread/read may omit `archived` and signal archive state via the rollout path. */
-function isArchivedOfficialThread(thread: Record<string, unknown>): boolean {
-  if (thread.archived === true) return true;
-  if (thread.archived === false) return false;
-  return (
-    typeof thread.path === "string" &&
-    /(?:^|[\\/])archived_sessions[\\/][^\\/]+(?:[\\/][^\\/]+)*$/u.test(thread.path)
-  );
 }
 
 export class AppServerHost {
@@ -1344,6 +1356,11 @@ export class AppServerHost {
   /** External Threads with a pending or successful `thread/started` write. */
   readonly #announcedExternalThreadIds = new Set<string>();
   readonly #announcedOfficialThreadIds = new Set<string>();
+  /** Official Role Threads started in memory whose first Turn has not written a rollout yet. */
+  readonly #unmaterializedOfficialRoleThreads = new Map<
+    string,
+    { generation: number; result: JsonObject }
+  >();
   readonly #activeConfigurationSelects = new Map<string, number>();
   readonly #externalQueue = new ExternalThreadQueue();
   readonly #queuedTurnStarts = new Map<
@@ -1367,6 +1384,7 @@ export class AppServerHost {
   #memberHarnessInspector: CachedMemberHarnessInspector | undefined;
   #drainActiveWorkOnInputEnd = false;
   #desktopInputEnded = false;
+  readonly #directDesktopInput: AsyncIterable<JsonObject> | null;
 
   constructor(options: AppServerHostOptions) {
     this.#options = {
@@ -1375,6 +1393,7 @@ export class AppServerHost {
       diagnosticOutput: process.stderr,
       ...options,
     };
+    this.#directDesktopInput = claimDirectDesktopInput(this.#options.desktopInput);
     this.#accountInspections = options.accountInspections ?? new HarnessAccountInspectionCache();
     this.#externalSteering = new ExternalTurnSteering(options.externalSteerTimeoutMs, {
       sharedHarnessDisabled: (thread) => this.#sharedHarnessDisabled(thread.harnessId),
@@ -1472,6 +1491,8 @@ export class AppServerHost {
           () => this.#readColdExternalThread(threadId),
           { touch: false },
         ),
+      refreshExternalThread: (thread) =>
+        this.#refreshExternalThread(thread, { preserveUpdatedAt: true }),
       clientHistoryTurns: (thread) => this.#externalHistoryTurns(thread, true),
       queueSnapshot: (threadId) => this.#externalQueue.snapshot(threadId),
       readThreadHandoff: (threadId) => this.#repository.getThreadHandoff(threadId),
@@ -1570,6 +1591,7 @@ export class AppServerHost {
         this.#pendingOfficialDeletes.clear();
         this.#activeOfficialTurns.clear();
         this.#announcedOfficialThreadIds.clear();
+        this.#threadPins?.invalidate();
         this.#treeWatch?.resetOfficial();
         this.#client.resetNativeSession();
         this.#nativeIdleRelease?.reset();
@@ -1602,7 +1624,10 @@ export class AppServerHost {
     this.#unsubscribeOfficialState = gate.subscribe(() => {
       // Native Codex turning ready ends the Thread tree's read cooldown.
       const ready = gate.phase === "ready";
-      if (ready && !wasReady) this.#treeWatch?.officialReady();
+      if (ready && !wasReady) {
+        this.#threadPins?.invalidate();
+        this.#treeWatch?.officialReady();
+      }
       wasReady = ready;
       if (this.#options.externalOnly) {
         // Only the shared channel owner publishes catalog invalidations for the scope.
@@ -1632,9 +1657,23 @@ export class AppServerHost {
       this.#repository,
       (method, params) => this.#requestOfficial(method, params),
       (threadId) => this.clientEvents.changed(threadId, "codexhost/thread/tree/changed"),
+      { onPinsChanged: () => this.#treeWatch?.changed() },
     );
     this.#threadTree = new ThreadTree(this.#repository, () =>
-      this.#runSectionOperation(() => this.#threadPins.list()),
+      this.#runSectionOperation(async () => {
+        try {
+          return await this.#threadPins.list();
+        } catch (error) {
+          if (!(error instanceof OfficialAdmissionError) || error.code !== "unavailable")
+            throw error;
+          // An absent native runtime must not hide External Threads or their durable pins.
+          const [records, placements] = await Promise.all([
+            this.#repository.listSummaries(),
+            this.#repository.listSectionPlacements(),
+          ]);
+          return externalPinIds(records, placements);
+        }
+      }),
     );
     this.#treeWatch = new ThreadTreeWatch({
       codexHome: this.#officialRuntimeScope.permanentHome,
@@ -1702,15 +1741,26 @@ export class AppServerHost {
       repository: this.#repository,
       consumeOutputs: (thread) => this.#consumeHarnessOutputs(thread),
       onWorkspace: (cwd) => this.#skills?.prepare(cwd),
+      onHistoryHydrated: (threadId) =>
+        this.clientEvents.changed(threadId, "thread/history/hydrated"),
       diagnose: (error) => this.#diagnose(error),
       subagentRunning: (threadId) => this.#subagentThreadStatuses.get(threadId) === "active",
       hasRunningDescendants: (threadId) => this.#hasRunningSubagents(threadId),
       idleRelease: {
         queue: this.#desktopRequests,
         onClosed: (thread) => this.#resolveThreadInteractions(thread),
+        removeDraft: async (thread) => {
+          await this.#repository.removeThread(thread.id);
+          // Keep a blueprint: the client still holds this draft ID and may submit it later.
+          this.#externalPrewarms.suspend(thread);
+          this.#externalRuntime.remove(thread.id);
+          this.#routeObservationTracker.forgetThread(thread.id);
+        },
         canRelease: (thread) =>
           !this.#hasRunningSubagents(thread.id) &&
+          !hasOpenDetachedCommands(thread) &&
           !thread.session.hasBackgroundWork?.() &&
+          !this.#externalQueue.has(thread.id) &&
           !this.#externalSteering.hasPending(thread.id) &&
           !this.#pendingExternalCommandRequests.has(thread.id) &&
           ![...this.#pendingDesktopApprovals.values()].some(
@@ -1816,6 +1866,38 @@ export class AppServerHost {
       pendingQuestions: (threadId) => this.#pendingDelegationQuestions(threadId),
     });
     options.sharedThreads?.setLocalOwnershipProbe((threadId) => this.#hasLocalThread(threadId));
+    const sharedStoreOwner = options.sharedExternalStoreOwner;
+    if (sharedStoreOwner && options.sharedThreads) {
+      options.sharedThreads.setDirectOwnershipLookup(async (threadIds, includeRoleSnapshots) => {
+        if (sharedStoreOwner.isClosed()) return null;
+        const entries = new Map<string, ThreadOwnership>();
+        for (const threadId of threadIds) {
+          const parsedThreadId = hostThreadIdSchema.safeParse(threadId);
+          if (!parsedThreadId.success) continue;
+          const record = await this.#repository.findSummary(threadId);
+          if (record) {
+            entries.set(threadId, {
+              threadId: parsedThreadId.data,
+              owner: "external",
+              harnessId: record.harnessId,
+              ...(includeRoleSnapshots && record.roleSnapshot
+                ? { roleSnapshot: record.roleSnapshot }
+                : {}),
+            });
+          } else if (includeRoleSnapshots) {
+            const roleSnapshot = await this.#repository.getOfficialRoleSnapshot(threadId);
+            if (roleSnapshot) {
+              entries.set(threadId, {
+                threadId: parsedThreadId.data,
+                owner: "codex",
+                roleSnapshot,
+              });
+            }
+          }
+        }
+        return entries;
+      });
+    }
     const maintenanceOperation = <T>(run: () => Promise<T>): Promise<T> =>
       options.runtimeMaintenance ? options.runtimeMaintenance.operation(run) : run();
     const groupProxy = options.sharedThreads?.options.delegateCreates
@@ -2008,8 +2090,8 @@ export class AppServerHost {
       outputFailed: (thread) => this.#externalRuntime.idleRelease.outputFailed(thread),
       submitPrewarm: (thread) => this.#externalRuntime.submitPrewarm(thread),
       notifyExternalThreadStarted: (thread) => this.#notifyExternalThreadStarted(thread),
-      persistTerminalIdentity: (thread, event, timing) =>
-        this.#externalRuntime.persistTerminalIdentity(thread, event, timing),
+      persistTerminalIdentity: (thread, event, timing, preview) =>
+        this.#externalRuntime.persistTerminalIdentity(thread, event, timing, preview),
       retainFailedTurn: (...args) => this.#externalRuntime.retainFailedTurn(...args),
       captureCompletedPreview: (thread, turn) =>
         this.#externalRuntime.captureCompletedPreview(thread, turn),
@@ -2177,7 +2259,7 @@ export class AppServerHost {
       routeObservationTracker: this.#routeObservationTracker,
       pendingOfficialTurnStarts: this.#pendingOfficialTurnStarts,
       locateExternalThread: (threadId) => this.#locateExternalThread(threadId),
-      resolveExternalThread: (threadId) => this.#resolveExternalThread(threadId),
+      resolveExternalThread: (threadId, options) => this.#resolveExternalThread(threadId, options),
       replayExternalSteer: (request, threadId) => this.#replayExternalSteer(request, threadId),
       readColdExternalThread: (threadId) => this.#readColdExternalThread(threadId),
       writeResolutionError: (request, resolution) =>
@@ -2192,6 +2274,7 @@ export class AppServerHost {
       inspectThread: (request) => this.#inspectThread(request),
       inspectThreadUsage: (request) => this.#inspectThreadUsage(request),
       listThreadOwnership: (request) => this.#listThreadOwnership(request),
+      readRelatedThreadForHost: (request) => this.#readRelatedThreadForHost(request),
       confirmThreadArchived: (request) => this.#confirmThreadArchived(request),
       inspectThreadSteering: (request) => this.#inspectThreadSteering(request),
       handleSharedQuestionRequest: (request) => this.#handleSharedQuestionRequest(request),
@@ -2818,7 +2901,12 @@ export class AppServerHost {
       isRecord(request.params) && typeof request.params.threadId === "string"
         ? request.params.threadId
         : undefined;
-    const configurationThreadId =
+    if (method === "thread/unarchive" && requestThreadId) {
+      this.#externalRuntime.idleRelease.cancelArchivedRelease(requestThreadId);
+    }
+    const queuedThreadId =
+      method === "thread/archive" ||
+      method === "thread/unarchive" ||
       method === "codexhost/thread/model/select" ||
       method === "codexhost/thread/thinking/select" ||
       method === "codexhost/thread/permission-mode/select"
@@ -2831,11 +2919,11 @@ export class AppServerHost {
       this.#guardReply(request, () =>
         this.#handleDesktopRequest(request, Buffer.from(JSON.stringify(request)), origin),
       );
-    // Keep a selection's state observation and save in the same queue as Desktop.
+    // Keep configuration and archive state writes in the same per-Thread queue as Desktop.
     this.#dispatchDesktopRequest(() =>
-      configurationThreadId
-        ? this.#desktopRequests.run(configurationThreadId, () =>
-            this.#externalRuntime.idleRelease.runOperation(configurationThreadId, handle),
+      queuedThreadId
+        ? this.#desktopRequests.run(queuedThreadId, () =>
+            this.#externalRuntime.idleRelease.runOperation(queuedThreadId, handle),
           )
         : passiveInspectThreadId
           ? this.#externalRuntime.idleRelease.runOperation(passiveInspectThreadId, handle, {
@@ -3031,9 +3119,23 @@ export class AppServerHost {
     }
   }
 
-  async #forwardDesktop(): Promise<void> {
+  async *#incomingDesktopMessages(): AsyncGenerator<{
+    parsed: JsonValue;
+    frame: Buffer<ArrayBufferLike> | null;
+  }> {
+    if (this.#directDesktopInput) {
+      for await (const parsed of this.#directDesktopInput) {
+        yield { parsed, frame: null };
+      }
+      return;
+    }
     for await (const frame of readLfFrames(this.#options.desktopInput)) {
-      const parsed = parseJsonFrame(frame);
+      yield { parsed: parseJsonFrame(frame), frame };
+    }
+  }
+
+  async #forwardDesktop(): Promise<void> {
+    for await (const { parsed, frame: rawFrame } of this.#incomingDesktopMessages()) {
       try {
         if (await this.#options.sharedThreads?.respond(parsed)) continue;
       } catch (error) {
@@ -3049,6 +3151,9 @@ export class AppServerHost {
       if (await this.#questions.handleDesktopResponse(parsed, this.#options.externalOnly === true))
         continue;
       if (isRecord(parsed) && isHostQuestionRequestId(parsed.id)) continue;
+      const frame =
+        rawFrame ??
+        (this.#options.externalOnly ? EMPTY_DIRECT_FRAME : Buffer.from(JSON.stringify(parsed)));
       const requestResult = jsonRpcRequestSchema.safeParse(parsed);
       if (!requestResult.success) {
         await this.#forwardOfficialNonRequest(parsed, frame).catch(() => {
@@ -3088,6 +3193,9 @@ export class AppServerHost {
           ? request.params.threadId
           : undefined;
       const passiveInspect = isPassiveThreadInspectMethod(request.method);
+      if (request.method === "thread/unarchive" && threadId) {
+        this.#externalRuntime.idleRelease.cancelArchivedRelease(threadId);
+      }
       // Usage reads may wait on quota or history I/O. Track them for shutdown,
       // but do not let that optional inspection hold the Thread's routing queue.
       const queueThreadId =
@@ -3377,6 +3485,7 @@ export class AppServerHost {
         request.method.startsWith("turn/") ||
         request.method.startsWith("codexhost/thread/") ||
         request.method.startsWith("codexhost/harness/") ||
+        request.method === RELATED_THREADS_HOST_READ_METHOD ||
         this.#options.sharedThreads.handlesControl(request.method))
     ) {
       try {
@@ -3417,6 +3526,7 @@ export class AppServerHost {
         request.method.startsWith("turn/") ||
         request.method.startsWith("codexhost/thread/") ||
         request.method.startsWith("codexhost/harness/") ||
+        request.method === RELATED_THREADS_HOST_READ_METHOD ||
         request.method === LOADED_SESSIONS_METHOD ||
         request.method === SESSIONS_RECYCLE_METHOD ||
         request.method === IDLE_RELEASE_SETTINGS_METHOD ||
@@ -3783,8 +3893,56 @@ export class AppServerHost {
             },
           });
       }
+      if (
+        request.method === "thread/resume" &&
+        isRecord(request.params) &&
+        typeof request.params.threadId === "string"
+      ) {
+        const threadId = request.params.threadId;
+        const cached = this.#unmaterializedOfficialRoleThreads.get(threadId);
+        if (cached) {
+          if (cached.generation !== this.#officialRuntimeScope.owner.generation) {
+            this.#unmaterializedOfficialRoleThreads.delete(threadId);
+          } else {
+            const resumed = await this.#requestOfficial(
+              "thread/resume",
+              request.params as JsonObject,
+            );
+            if (!isRecord(resumed.error)) {
+              this.#unmaterializedOfficialRoleThreads.delete(threadId);
+              await this.#writer.json(rpcEnvelope(request, { result: resumed.result ?? null }));
+              this.#markDesktopRequestAnswered(request.id);
+              return;
+            }
+            if (
+              typeof resumed.error.message === "string" &&
+              /no rollout found/i.test(resumed.error.message)
+            ) {
+              const fallbackResult: JsonObject = {
+                ...cached.result,
+                ...(cached.result.initialTurnsPage === undefined ? { initialTurnsPage: null } : {}),
+                ...(cached.result.turnsBackwardsCursor === undefined
+                  ? { turnsBackwardsCursor: null }
+                  : {}),
+                ...(cached.result.itemsBackwardsCursor === undefined
+                  ? { itemsBackwardsCursor: null }
+                  : {}),
+              };
+              await this.#writer.json(rpcEnvelope(request, { result: fallbackResult }));
+              this.#markDesktopRequestAnswered(request.id);
+              return;
+            }
+            await this.#writer.json(rpcEnvelope(request, { error: resumed.error as JsonObject }));
+            this.#markDesktopRequestAnswered(request.id);
+            return;
+          }
+        }
+      }
       if (request.method === "turn/start") {
         this.#options.productTelemetry?.recordHarness("codex");
+        if (isRecord(request.params) && typeof request.params.threadId === "string") {
+          this.#unmaterializedOfficialRoleThreads.delete(request.params.threadId);
+        }
       }
       if (
         (request.method === "turn/start" ||
@@ -3812,8 +3970,10 @@ export class AppServerHost {
         request.method === "thread/delete" &&
         isRecord(request.params) &&
         typeof request.params.threadId === "string"
-      )
+      ) {
+        this.#unmaterializedOfficialRoleThreads.delete(request.params.threadId);
         this.#pendingOfficialDeletes.set(request.id, request.params.threadId);
+      }
       await this.#officialRuntime.sendFrame(frame);
       this.#markDesktopRequestAnswered(request.id);
     } catch (error) {
@@ -4954,9 +5114,21 @@ export class AppServerHost {
       await cleanupRequest.catch((cleanup: unknown) => this.#diagnose(cleanup));
       throw error;
     }
-    const reply = rpcEnvelope(request, {
-      result: { ...result, thread: { ...thread, roleSnapshot: snapshot } },
-    });
+    const projectedResult: JsonObject = {
+      ...result,
+      thread: {
+        ...thread,
+        roleSnapshot: snapshot,
+        turns: Array.isArray(thread.turns) ? thread.turns : [],
+      },
+    };
+    if (origin !== "client") {
+      this.#unmaterializedOfficialRoleThreads.set(thread.id, {
+        generation: this.#officialRuntimeScope.owner.generation,
+        result: projectedResult,
+      });
+    }
+    const reply = rpcEnvelope(request, { result: projectedResult });
     this.#routeObservationTracker.bindOfficialResponse(reply);
     await this.#writer.json(reply);
   }
@@ -5376,12 +5548,12 @@ export class AppServerHost {
   async #readOfficialDelegationThread(input: ThreadReadInput): Promise<DelegationThreadSnapshot> {
     const applyHistory = this.#asyncQuestions.captureHistory(input.threadId);
     const source = await this.#readFullOfficialDelegationThread(input.threadId);
-    applyHistory(source.turns.slice(-5));
+    if (!wasOfficialStatusProbeHistorySkipped()) {
+      applyHistory(source.turns.slice(-5), { updatedAt: source.thread.updatedAt });
+    }
     const snapshot = projectDelegationThreadSnapshot({
+      ...input,
       ...source,
-      view: input.view,
-      ...(input.from !== undefined ? { from: input.from } : {}),
-      ...(input.to !== undefined ? { to: input.to } : {}),
     });
     const delegation = await this.#repository.getDelegationByChild(
       hostThreadIdSchema.parse(input.threadId),
@@ -5536,7 +5708,7 @@ export class AppServerHost {
       ...(sharedThreads ? { sharedThreads } : {}),
       runtimeFor: (threadId) => {
         const thread = this.#externalRuntime.get(threadId);
-        return thread ? { running: thread.running } : null;
+        return thread ? { running: this.#threadStatusActive(thread) } : null;
       },
       requestOfficialPage: async (params) =>
         officialThreadListPageFromResponse(await this.#requestOfficial("thread/list", params)),
@@ -6060,13 +6232,19 @@ export class AppServerHost {
     };
   }
 
+  #threadStatusActive(thread: ExternalThread): boolean {
+    return (
+      thread.running || hasOpenDetachedCommands(thread) || this.#hasRunningSubagents(thread.id)
+    );
+  }
+
   #listRuntimeState(threadId: string): ExternalThreadListRuntimeState | null {
     const subagentStatus = this.#subagentThreadStatuses.get(threadId);
     if (subagentStatus) return { running: subagentStatus === "active" };
     const thread = this.#externalRuntime.get(threadId);
     return thread
       ? {
-          running: thread.running,
+          running: this.#threadStatusActive(thread),
           hasSubmittedTurn:
             !thread.unsubmittedPrewarm &&
             (thread.activeTurnId !== null || thread.projectedTerminalTurnId !== null),
@@ -6742,6 +6920,9 @@ export class AppServerHost {
     location: Extract<ExternalThreadLocation, { kind: "external" }>,
     archived: boolean,
   ): Promise<void> {
+    if (!archived) {
+      this.#externalRuntime.idleRelease.cancelArchivedRelease(location.record.hostThreadId);
+    }
     const updated = await this.#persistExternalThreadRecord(
       request,
       location,
@@ -6759,6 +6940,9 @@ export class AppServerHost {
       method: archived ? "thread/archived" : "thread/unarchived",
       params: { threadId: updated.record.hostThreadId },
     });
+    if (archived && location.thread) {
+      this.#externalRuntime.idleRelease.releaseArchived(location.thread);
+    }
   }
 
   async #updateExternalThreadMetadata(
@@ -6859,7 +7043,7 @@ export class AppServerHost {
       record,
       turns: [],
       sessionId: thread.sessionId,
-      running: thread.running,
+      running: this.#threadStatusActive(thread),
     });
     thread.record = record;
     thread.thread = { ...thread.thread, ...projected, turns: thread.thread.turns ?? [] };
@@ -7316,6 +7500,12 @@ export class AppServerHost {
     // Cold Threads inspect persisted metadata without waking a released Native Session.
     const harnessId = location.record.harnessId as ExternalHarnessId;
     const saved = decodeExternalTransportSelection(harnessId, location.record.transportModelId);
+    const suspended = this.#externalPrewarms.getSuspended(location.record.hostThreadId);
+    const effectiveModel = suspended?.requestedModel ?? saved?.model;
+    const effectiveThinkingOptionId =
+      suspended?.requestedThinkingOptionId ?? saved?.thinkingOptionId;
+    const effectivePermissionModeId =
+      suspended?.requestedPermissionModeId ?? saved?.permissionModeId;
     const threadUsage = this.#persistedThreadUsage(location.record);
     const history = location.record.subagent
       ? COLD_HISTORY_CAPABILITIES
@@ -7328,9 +7518,9 @@ export class AppServerHost {
       owner: "external",
       harnessId: location.record.harnessId,
       transportModelId: location.record.transportModelId,
-      ...(saved?.model ? { effectiveModel: saved.model } : {}),
-      ...(saved?.thinkingOptionId ? { effectiveThinkingOptionId: saved.thinkingOptionId } : {}),
-      ...(saved?.permissionModeId ? { effectivePermissionModeId: saved.permissionModeId } : {}),
+      ...(effectiveModel ? { effectiveModel } : {}),
+      ...(effectiveThinkingOptionId ? { effectiveThinkingOptionId } : {}),
+      ...(effectivePermissionModeId ? { effectivePermissionModeId } : {}),
       history,
       ...roleFields,
       ...(threadUsage ? { usage: threadUsage } : {}),
@@ -7563,6 +7753,163 @@ export class AppServerHost {
     } catch {
       await this.#writer.json(
         rpcError(request, -32081, "Thread ownership metadata could not be read"),
+      );
+    }
+  }
+
+  #matchesRelatedExternalThread(
+    parent: StoredThreadRecordV1 | null,
+    child: StoredThreadRecordV1,
+    target: { parentId: string; kind: "subagent" | "sidechat" },
+  ): boolean {
+    if (child.ephemeral || target.parentId === child.hostThreadId) return false;
+    const visibleParent =
+      parent &&
+      !parent.archived &&
+      !parent.ephemeral &&
+      !parent.subagent &&
+      !parent.attachedToThreadId;
+    if (target.kind === "sidechat") {
+      // The Web facade separately verifies the visible parent when it is owned by Codex.
+      return child.attachedToThreadId === target.parentId && (!parent || Boolean(visibleParent));
+    }
+    const childEligible =
+      (child.state === "ready" && Boolean(child.nativeSessionRef)) ||
+      child.turnMappings.length > 0 ||
+      (child.state === "creating" && (child.pendingInjectedText?.length ?? 0) > 0);
+    return Boolean(
+      childEligible &&
+      child.subagent?.parentHostThreadId === target.parentId &&
+      visibleParent &&
+      parent.state === "ready" &&
+      parent.harnessId === child.harnessId &&
+      parent.nativeSessionRef &&
+      parent.nativeSessionRef.nativeSessionId === child.nativeSessionRef?.nativeSessionId,
+    );
+  }
+
+  /**
+   * Constrained read-only Host entry for Web's parent-scoped related-thread viewer.
+   * Verifies external parent/child membership directly against the parent's current Native Session
+   * and reads only already-loaded or no-resume cold snapshots — never calling `resolveExternalThread`
+   * or `adapter.open({ kind: "resume" })`, and never exposing Side Chat turns with unknown boundaries.
+   */
+  async #readRelatedThreadForHost(request: JsonRpcRequest): Promise<void> {
+    const parsed = relatedThreadHostReadParamsSchema.safeParse(request.params);
+    if (!parsed.success) {
+      await this.#writer.json(rpcError(request, -32602, "Invalid related-thread hostRead params"));
+      return;
+    }
+    const params = parsed.data;
+    try {
+      const child = await this.#repository.find(params.childId);
+      const parent = child ? await this.#repository.find(params.parentId) : null;
+      const verified = child !== null && this.#matchesRelatedExternalThread(parent, child, params);
+      if (params.mode === "verifyExternalRelation") {
+        const result = relatedThreadHostReadResultSchema.parse({
+          mode: params.mode,
+          owner: child ? "external" : "codex",
+          verified,
+          ...(child ? { harnessId: child.harnessId } : {}),
+          ...(child && params.kind === "sidechat"
+            ? { inheritedBoundaryKnown: hasKnownSideChatBoundary(child) }
+            : {}),
+          ...(verified ? {} : { reason: child ? "relation-mismatch" : "not-external" }),
+        });
+        await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
+        return;
+      }
+      if (!child || !verified) {
+        await this.#writer.json(
+          rpcError(request, -32602, "Related Thread relation is unavailable"),
+        );
+        return;
+      }
+      const unavailable = async (
+        reason: "unknown-inherited-boundary" | "cold-read-unsupported",
+      ) => {
+        const result = relatedThreadHostReadResultSchema.parse({
+          mode: "readHistory",
+          owner: "external",
+          bodyAvailable: false,
+          reason,
+          data: [],
+          nextCursor: null,
+        });
+        await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
+      };
+      if (!hasKnownSideChatBoundary(child)) {
+        await unavailable("unknown-inherited-boundary");
+        return;
+      }
+      await this.#waitForPlugins();
+      const cold = await this.#externalRuntime.readCold(params.childId, {
+        readOnlyProjection: true,
+      });
+      if (cold.kind === "error") {
+        await this.#writeResolutionError(request, cold);
+        return;
+      }
+      if (cold.kind === "official") {
+        await this.#writer.json(rpcError(request, -32602, "Related Thread owner changed"));
+        return;
+      }
+      if (cold.kind === "unsupported") {
+        await unavailable("cold-read-unsupported");
+        return;
+      }
+      const record = cold.kind === "cold" ? cold.record : cold.thread.record;
+      const currentParent = await this.#repository.find(params.parentId);
+      const currentChild = await this.#repository.find(params.childId);
+      if (
+        !currentChild ||
+        !this.#matchesRelatedExternalThread(currentParent, currentChild, params) ||
+        currentChild.nativeSessionRef?.nativeSessionId !==
+          record.nativeSessionRef?.nativeSessionId ||
+        currentChild.inheritedTurnCount !== record.inheritedTurnCount ||
+        (cold.kind === "cold" && currentChild.revision !== record.revision)
+      ) {
+        await this.#writer.json(rpcError(request, -32602, "Related Thread relation changed"));
+        return;
+      }
+      if (!hasKnownSideChatBoundary(record)) {
+        await unavailable("unknown-inherited-boundary");
+        return;
+      }
+      const turns =
+        cold.kind === "cold"
+          ? ownTurns(record, cold.turns)
+          : this.#externalHistoryTurns(cold.thread, true);
+      const listParams: JsonObject = {
+        sortDirection: "desc",
+        itemsView: "full",
+        ...(params.limit !== undefined ? { limit: params.limit } : {}),
+        ...(params.cursor !== undefined ? { cursor: params.cursor as JsonValue } : {}),
+      };
+      try {
+        const page = listExternalTurns(turns, listParams);
+        const result = relatedThreadHostReadResultSchema.parse({
+          mode: "readHistory",
+          owner: "external",
+          bodyAvailable: true,
+          data: page.data,
+          nextCursor: page.nextCursor ?? null,
+        });
+        await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
+      } catch (error) {
+        await this.#writer.json(
+          rpcError(
+            request,
+            error instanceof ExternalHistoryRequestError ? -32602 : -32076,
+            error instanceof ExternalHistoryRequestError
+              ? error.message
+              : "External Thread read-only history projection failed",
+          ),
+        );
+      }
+    } catch (error) {
+      await this.#writer.json(
+        rpcError(request, -32081, `Related Thread hostRead failed: ${errorMessage(error)}`),
       );
     }
   }
@@ -8150,7 +8497,7 @@ export class AppServerHost {
           record: { ...thread.record, transportModelId },
           turns: thread.turns,
           sessionId: thread.sessionId,
-          running: thread.running,
+          running: this.#threadStatusActive(thread),
         });
         // Resume restores the saved selection, so an unsaved change must not
         // be reported as a completed selection.
@@ -8174,7 +8521,7 @@ export class AppServerHost {
           record: thread.record,
           turns: thread.turns,
           sessionId: thread.sessionId,
-          running: thread.running,
+          running: this.#threadStatusActive(thread),
         });
         await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(projected) }));
         this.clientEvents.changed(thread.id, "thread/settings/updated");
@@ -8315,7 +8662,7 @@ export class AppServerHost {
               record: { ...thread.record, transportModelId: liveTransportModelId },
               turns: thread.turns,
               sessionId: thread.sessionId,
-              running: thread.running,
+              running: this.#threadStatusActive(thread),
             });
           }
         }
@@ -8469,7 +8816,7 @@ export class AppServerHost {
               record: { ...thread.record, transportModelId: liveTransportModelId },
               turns: thread.turns,
               sessionId: thread.sessionId,
-              running: thread.running,
+              running: this.#threadStatusActive(thread),
             });
           }
         }
@@ -8586,7 +8933,7 @@ export class AppServerHost {
             record: { ...thread.record, transportModelId: liveTransportModelId },
             turns: thread.turns,
             sessionId: thread.sessionId,
-            running: thread.running,
+            running: this.#threadStatusActive(thread),
           });
         }
         return;
@@ -8633,7 +8980,7 @@ export class AppServerHost {
           record: thread.record,
           turns: thread.turns,
           sessionId: thread.sessionId,
-          running: thread.running,
+          running: this.#threadStatusActive(thread),
         });
       }
       return;
@@ -8668,7 +9015,7 @@ export class AppServerHost {
       record: thread.record,
       turns: thread.turns,
       sessionId: thread.sessionId,
-      running: thread.running,
+      running: this.#threadStatusActive(thread),
     });
   }
 
@@ -8857,7 +9204,14 @@ export class AppServerHost {
         );
         // Draft prewarms remain provisional even when the Harness already has
         // an identity. Only user submission may publish them to Desktop history.
-        if (record.state === "ready") await this.#notifyExternalThreadStarted(thread);
+        // Role Threads with deferred native identity are already visible in thread/list
+        // via pendingInjectedText and must announce thread/started immediately.
+        if (
+          !prewarm &&
+          (record.state === "ready" || (record.pendingInjectedText?.length ?? 0) > 0)
+        ) {
+          await this.#notifyExternalThreadStarted(thread);
+        }
       } catch {
         this.#externalRuntime.remove(record.hostThreadId);
         this.#routeObservationTracker.forgetThread(record.hostThreadId);
@@ -8884,18 +9238,163 @@ export class AppServerHost {
 
   async #locateExternalThread(threadId: string): Promise<ExternalThreadLocation> {
     const location = await this.#externalRuntime.locate(threadId);
-    if (location.kind === "external") this.#client.noteExternalThread(threadId);
+    if (location.kind === "external") {
+      this.#client.noteExternalThread(threadId);
+      return location;
+    }
+    if (location.kind === "official") {
+      const suspended = this.#externalPrewarms.getSuspended(threadId);
+      if (suspended) {
+        this.#client.noteExternalThread(threadId);
+        return { kind: "external", record: suspended.record, thread: null };
+      }
+    }
     return location;
   }
 
-  async #resolveExternalThread(threadId: string): Promise<ExternalThreadResolution> {
+  async #resolveExternalThread(
+    threadId: string,
+    options?: { skipInitialSnapshot?: boolean },
+  ): Promise<ExternalThreadResolution> {
+    if (this.#externalPrewarms.isSuspended(threadId)) {
+      const restored = await this.#externalPrewarms.restore(threadId, (draft) =>
+        this.#restoreSuspendedPrewarm(draft),
+      );
+      if (restored && !restored.ok) return { kind: "error", error: restored.error };
+    }
     const location = await this.#locateExternalThread(threadId);
     if (location.kind !== "external") return location;
     await this.#waitForPlugins();
-    return this.#externalRuntime.resolve(threadId);
+    return this.#externalRuntime.resolve(threadId, options);
+  }
+
+  /**
+   * Rebuild an idle-reclaimed draft under the Thread ID the client still holds, with the Model,
+   * Thinking and Permission Mode it had selected, so the first submission does not fail.
+   */
+  async #restoreSuspendedPrewarm(draft: SuspendedPrewarmDraft): Promise<PrewarmRestoreResult> {
+    await this.#waitForPlugins();
+    const adapter = this.#externalAdapters.get(draft.harnessId);
+    if (!adapter) {
+      return {
+        ok: false,
+        error: { code: -32070, message: `External Harness '${draft.harnessId}' is unavailable` },
+      };
+    }
+    const previous = draft.record;
+    let record: StoredThreadRecordV1;
+    try {
+      record = await this.#repository.createProvisional(
+        createExternalThreadRecordInput({
+          hostThreadId: previous.hostThreadId,
+          harnessId: previous.harnessId,
+          cwd: previous.cwd,
+          ...(previous.title ? { title: previous.title } : {}),
+          transportModelId: previous.transportModelId,
+          ephemeral: previous.ephemeral,
+          historyMode: previous.historyMode,
+          ...(previous.projectId === undefined ? {} : { projectId: previous.projectId }),
+          ...(previous.projectlessWorkspace
+            ? { projectlessWorkspace: previous.projectlessWorkspace }
+            : {}),
+          ...(previous.roleSnapshot ? { roleSnapshot: previous.roleSnapshot } : {}),
+        }),
+      );
+    } catch (error) {
+      this.#diagnose(error);
+      return {
+        ok: false,
+        error: { code: -32081, message: "External Thread could not be persisted" },
+      };
+    }
+    const opened = await adapter.open({
+      kind: "create",
+      cwd: record.cwd,
+      prewarm: true,
+      environment: threadDelegationEnvironment(
+        this.#options.environment ?? process.env,
+        record.hostThreadId,
+      ),
+      ...(draft.requestedModel ? { model: draft.requestedModel } : {}),
+      ...(draft.requestedThinkingOptionId
+        ? { thinkingOptionId: draft.requestedThinkingOptionId }
+        : {}),
+      ...(draft.requestedPermissionModeId
+        ? { permissionModeId: draft.requestedPermissionModeId }
+        : {}),
+    });
+    if (!opened.ok) {
+      await this.#repository.removeProvisional(record.hostThreadId).catch(() => undefined);
+      return { ok: false, error: mapExternalThreadHarnessError(opened.error, "create") };
+    }
+    const session = opened.value;
+    try {
+      const thread = await this.#externalRuntime.idleRelease.runOperation(
+        record.hostThreadId,
+        async () => {
+          const current = await this.#repository.find(record.hostThreadId);
+          if (!current) throw new Error("Missing provisional External Thread");
+          return this.#registerExternalThread({
+            record: current,
+            session,
+            unsubmittedPrewarm: true,
+            sessionId: current.hostThreadId,
+            thread: externalThreadValue({
+              record: current,
+              turns: [],
+              sessionId: current.hostThreadId,
+            }),
+            turns: [],
+            ...(draft.requestedModel ? { requestedModel: draft.requestedModel } : {}),
+            ...(draft.requestedThinkingOptionId
+              ? { requestedThinkingOptionId: draft.requestedThinkingOptionId }
+              : {}),
+            ...(draft.requestedPermissionModeId
+              ? { requestedPermissionModeId: draft.requestedPermissionModeId }
+              : {}),
+          });
+        },
+      );
+      return { ok: true, thread };
+    } catch (error) {
+      this.#diagnose(error);
+      this.#externalRuntime.remove(record.hostThreadId);
+      await session.close().catch(() => undefined);
+      await this.#repository.removeProvisional(record.hostThreadId).catch(() => undefined);
+      return {
+        ok: false,
+        error: { code: -32081, message: "External Thread could not be persisted" },
+      };
+    }
   }
 
   async #readColdExternalThread(threadId: string): Promise<ExternalThreadColdRead> {
+    const suspended = this.#externalPrewarms.getSuspended(threadId);
+    if (suspended && !this.#externalRuntime.get(threadId)) {
+      this.#client.noteExternalThread(threadId);
+      return {
+        kind: "cold",
+        record: suspended.record,
+        sessionId: suspended.threadId,
+        thread: externalThreadValue({
+          record: suspended.record,
+          turns: [],
+          sessionId: suspended.threadId,
+        }),
+        turns: [],
+        historicalPlans: new Map(),
+        persistentPlan: false,
+        configuration: {
+          ...(suspended.requestedModel ? { effectiveModel: suspended.requestedModel } : {}),
+          ...(suspended.requestedThinkingOptionId
+            ? { effectiveThinkingOptionId: suspended.requestedThinkingOptionId }
+            : {}),
+          ...(suspended.requestedPermissionModeId
+            ? { effectivePermissionModeId: suspended.requestedPermissionModeId }
+            : {}),
+        },
+      };
+    }
     const location = await this.#locateExternalThread(threadId);
     if (location.kind !== "external") return location;
     await this.#waitForPlugins();
@@ -8971,6 +9470,17 @@ export class AppServerHost {
       }),
     );
     await this.#notifyExternalThreadStarted(result.thread);
+    if (
+      typeof result.thread.attachedToThreadId === "string" &&
+      result.derived.record.ephemeral !== true
+    ) {
+      this.#client.noteExternalThread(result.derived.id);
+      this.#client.clientEvents.relatedThreadsChanged(
+        result.thread.attachedToThreadId,
+        "sidechat",
+        result.derived.id,
+      );
+    }
   }
 
   #harnessDisplayLabel(harnessId: HarnessId): string {
@@ -9149,6 +9659,17 @@ export class AppServerHost {
       }),
     );
     await this.#notifyExternalThreadStarted(result.thread);
+    if (
+      typeof result.thread.attachedToThreadId === "string" &&
+      result.derived.record.ephemeral !== true
+    ) {
+      this.#client.noteExternalThread(result.derived.id);
+      this.#client.clientEvents.relatedThreadsChanged(
+        result.thread.attachedToThreadId,
+        "sidechat",
+        result.derived.id,
+      );
+    }
   }
 
   async #notifyExternalThreadStarted(thread: JsonObject): Promise<void> {
@@ -9303,6 +9824,7 @@ export class AppServerHost {
       );
       return;
     }
+    this.#externalPrewarms.forget(location.record.hostThreadId);
     this.#announcedExternalThreadIds.delete(location.record.hostThreadId);
     if (location.thread) await this.#resolveThreadInteractions(location.thread);
     this.#routeObservationTracker.forgetThread(location.record.hostThreadId);
@@ -9829,9 +10351,21 @@ export class AppServerHost {
     request: JsonRpcRequest,
     location: Extract<ExternalThreadLocation, { kind: "external" }>,
   ): Promise<void> {
+    let record = location.record;
+    if (this.#externalPrewarms.isSuspended(record.hostThreadId)) {
+      const resolution = await this.#resolveExternalThread(record.hostThreadId);
+      if (await this.#writeResolutionError(request, resolution)) return;
+      if (resolution.kind !== "external") {
+        await this.#writer.json(
+          rpcError(request, -32079, "External Native Session is unavailable"),
+        );
+        return;
+      }
+      record = resolution.thread.record;
+    }
     const error = await holdInjectedItems({
       request,
-      record: location.record,
+      record,
       repository: this.#repository,
       runtime: this.#externalRuntime,
     });
@@ -10818,7 +11352,7 @@ export class AppServerHost {
       if (thread.admittingTurnId === turnId) thread.admittingTurnId = null;
       thread.running = true;
       thread.activeTurnId = turnId;
-      await this.#releaseInjectedText(thread, turnId, injected);
+      void this.#releaseInjectedText(thread, turnId, injected);
       return { turnId, turn: projection.projector.pendingTurn(), gate };
     } catch (error) {
       restoreExecutionHost();
@@ -10953,19 +11487,28 @@ export class AppServerHost {
         new Error("External Harness output ended before replacement"),
       );
       const needsSettlement = thread.running || thread.activeTurnId !== null;
-      // A readonly Subagent can outlive the Turn without ever ending its own
-      // output stream. Retire it when the parent stream ends, even if the Turn settled.
-      if (!this.#closeRequested && (needsSettlement || this.#hasRunningSubagents(thread.id))) {
-        if (needsSettlement) {
-          // Retire Subagents before projecting failure so the parent can go idle.
-          await this.#retireRunningSubagents(thread);
+      const openDetached = hasOpenDetachedItems(thread);
+      // A readonly Subagent or detached Item can outlive the Turn without ever
+      // ending its own output stream. Settle both when the parent stream ends.
+      if (
+        !this.#closeRequested &&
+        (needsSettlement || openDetached || this.#hasRunningSubagents(thread.id))
+      ) {
+        if (needsSettlement || openDetached) {
+          if (needsSettlement) {
+            // Retire Subagents before projecting failure so the parent can go idle.
+            await this.#retireRunningSubagents(thread);
+          }
           // A Session that died (for example a Harness subagent that was killed
-          // natively) can end its output stream without a terminal Turn event.
-          // Without settling here the Thread stays busy forever and every later
-          // submission fails with "External Thread already has an active Turn".
+          // natively) can end its output stream without a terminal Turn or detached
+          // Item event. Without settling here the Thread stays busy/active forever.
           await settleExternalOutputFailure(
             thread,
-            new Error("External Harness output ended before the active Turn settled"),
+            new Error(
+              needsSettlement
+                ? "External Harness output ended before the active Turn settled"
+                : "External Harness output ended before detached work settled",
+            ),
             (output) => this.#projectHarnessOutput(thread, output),
             (failure) => this.#diagnose(failure),
           );
@@ -10988,10 +11531,11 @@ export class AppServerHost {
           } else if (
             !thread.record.subagent &&
             !this.#hasRunningSubagents(thread.id) &&
+            !hasOpenDetachedCommands(thread) &&
             isRecord(thread.thread.status) &&
             thread.thread.status.type === "active"
           ) {
-            // The Turn projection may have kept the Thread active for a since-retired Subagent.
+            // The Turn projection may have kept the Thread active for a since-retired Subagent or detached Item.
             await this.#setThreadStatus(thread, { type: "idle" });
           }
         }
@@ -11034,6 +11578,7 @@ export class AppServerHost {
         );
         return;
       }
+      const foregroundActive = thread.running || thread.activeTurnId !== null;
       if (!turn) {
         // A concurrent native-history read may already have installed this Turn.
         const installed = this.#externalRuntime.findInstalledAutonomousTurn(thread, event.snapshot);
@@ -11042,7 +11587,11 @@ export class AppServerHost {
             ? installed.id
             : undefined;
         if (installed && installedTurnId !== undefined) {
-          this.clientEvents.changed(thread.id, "turn/completed", installedTurnId);
+          if (foregroundActive) {
+            this.clientEvents.changed(thread.id, "item/completed");
+          } else {
+            this.clientEvents.changed(thread.id, "turn/completed", installedTurnId);
+          }
           if (installed.status === "completed") {
             const delegation = await this.#repository.getDelegationByChild(thread.id);
             if (!delegation) this.#recordStarCompletedTurn();
@@ -11056,35 +11605,48 @@ export class AppServerHost {
                 : undefined,
             extractGroupTurnCompletion(installed),
           );
-        } else {
+        } else if (!foregroundActive) {
           this.clientEvents.changed(thread.id, "turn/completed");
         }
-        if (!thread.running && !thread.activeTurnId) this.#notifyThreadIdle(thread.id);
+        if (
+          !thread.running &&
+          !thread.activeTurnId &&
+          !this.#hasRunningSubagents(thread.id) &&
+          !hasOpenDetachedCommands(thread)
+        ) {
+          this.#notifyThreadIdle(thread.id);
+        }
         return;
       }
       const threadId = thread.id;
       const turnId = hostTurnIdSchema.parse(turn.id);
       const items = Array.isArray(turn.items) ? turn.items : [];
       await this.#notifyExternalThreadStarted(thread.thread);
-      await this.#writer.json({
-        method: "turn/started",
-        params: {
-          threadId,
-          turn: {
-            ...turn,
-            items: items.filter((item) => isRecord(item) && item.type === "userMessage"),
-            status: "inProgress",
-            completedAt: null,
-            durationMs: null,
+      if (foregroundActive) {
+        // Do not emit turn/started or turn/completed while a foreground Turn is active,
+        // or clients prematurely clear running state before the foreground Turn finishes.
+        this.clientEvents.changed(threadId, "item/completed");
+      } else {
+        await this.#writer.json({
+          method: "turn/started",
+          params: {
+            threadId,
+            turn: {
+              ...turn,
+              items: items.filter((item) => isRecord(item) && item.type === "userMessage"),
+              status: "inProgress",
+              completedAt: null,
+              durationMs: null,
+            },
           },
-        },
-      });
-      for (const item of items) {
-        if (isRecord(item) && item.type === "userMessage") continue;
-        await this.#writer.json({ method: "item/started", params: { threadId, turnId, item } });
-        await this.#writer.json({ method: "item/completed", params: { threadId, turnId, item } });
+        });
+        for (const item of items) {
+          if (isRecord(item) && item.type === "userMessage") continue;
+          await this.#writer.json({ method: "item/started", params: { threadId, turnId, item } });
+          await this.#writer.json({ method: "item/completed", params: { threadId, turnId, item } });
+        }
+        await this.#writer.json({ method: "turn/completed", params: { threadId, turn } });
       }
-      await this.#writer.json({ method: "turn/completed", params: { threadId, turn } });
       if (turn.status === "completed") {
         const delegation = await this.#repository.getDelegationByChild(threadId);
         if (!delegation) this.#recordStarCompletedTurn();
@@ -11098,7 +11660,14 @@ export class AppServerHost {
             : undefined,
         extractGroupTurnCompletion(turn),
       );
-      if (!thread.running && !thread.activeTurnId) this.#notifyThreadIdle(thread.id);
+      if (
+        !thread.running &&
+        !thread.activeTurnId &&
+        !this.#hasRunningSubagents(thread.id) &&
+        !hasOpenDetachedCommands(thread)
+      ) {
+        this.#notifyThreadIdle(thread.id);
+      }
       return;
     }
     if (thread.sessionUnavailable && "turnId" in event) {
@@ -11296,7 +11865,12 @@ export class AppServerHost {
       const status = event.status === "pending" || event.status === "running" ? "active" : "idle";
       this.#trackRunningSubagent(thread.id, record.hostThreadId, status);
       await this.#setSubagentThreadStatus(record.hostThreadId, status);
-      if (!thread.running && !thread.activeTurnId && !this.#hasRunningSubagents(thread.id)) {
+      if (
+        !thread.running &&
+        !thread.activeTurnId &&
+        !this.#hasRunningSubagents(thread.id) &&
+        !hasOpenDetachedCommands(thread)
+      ) {
         await this.#setThreadStatus(thread, { type: "idle" });
       }
       return;
@@ -11349,6 +11923,7 @@ export class AppServerHost {
       subagent.status === "pending" || subagent.status === "running" ? "active" : "idle";
     const record = await this.#repository.materializeSubagent(parent.record, subagent);
     if (!record) return subagent;
+    this.#client.noteExternalThread(record.hostThreadId);
     if (this.#subagentThreadStatuses.has(record.hostThreadId)) {
       this.#trackRunningSubagent(parent.id, record.hostThreadId, status);
       await this.#setSubagentThreadStatus(record.hostThreadId, status);
@@ -11363,6 +11938,7 @@ export class AppServerHost {
     this.#subagentThreadStatuses.set(record.hostThreadId, status);
     this.#trackRunningSubagent(parent.id, record.hostThreadId, status);
     await this.#notifyExternalThreadStarted(thread);
+    this.#client.clientEvents.relatedThreadsChanged(parent.id, "subagent", record.hostThreadId);
     return { ...subagent, subagentId: record.hostThreadId };
   }
 
@@ -11374,7 +11950,11 @@ export class AppServerHost {
 
   async #refreshOpenSubagentThreadBody(threadId: string, terminal: boolean): Promise<void> {
     const child = this.#externalRuntime.get(threadId);
-    if (!child) return;
+    if (!child) {
+      // Unloaded subagents can still be followed via read-only cold reads on Web.
+      this.#client.clientEvents.changed(threadId, "item/updated");
+      return;
+    }
     const previousItems = new Map(
       child.turns.flatMap((turn) =>
         Array.isArray(turn.items)
@@ -11485,7 +12065,7 @@ export class AppServerHost {
     // Failure projection can register running Subagents from the Item ledger.
     if (!this.#hasRunningSubagents(thread.id)) return;
     await this.#retireRunningSubagents(thread);
-    if (!thread.running && !thread.activeTurnId) {
+    if (!thread.running && !thread.activeTurnId && !hasOpenDetachedCommands(thread)) {
       await this.#setThreadStatus(thread, { type: "idle" });
     }
   }
@@ -11514,6 +12094,7 @@ export class AppServerHost {
     }
     if (previousStatus === status) return;
     this.#subagentThreadStatuses.set(threadId, status);
+    this.#client.noteExternalThread(threadId);
     await this.#writer.json({
       method: "thread/status/changed",
       emittedAtMs: Date.now(),
@@ -11522,6 +12103,12 @@ export class AppServerHost {
         status: status === "active" ? { type: "active", activeFlags: [] } : { type: "idle" },
       },
     });
+    const parentId =
+      child?.record.subagent?.parentHostThreadId ??
+      (await this.#repository.find(threadId).catch(() => null))?.subagent?.parentHostThreadId;
+    if (parentId) {
+      this.#client.clientEvents.relatedThreadsChanged(parentId, "subagent", threadId);
+    }
     if (status === "idle") this.#notifyThreadIdle(threadId);
   }
 

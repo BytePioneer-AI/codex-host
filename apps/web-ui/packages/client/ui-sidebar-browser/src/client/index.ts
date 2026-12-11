@@ -192,6 +192,7 @@ export function apply(ctx: Context): void {
       ctx.sidebarRightTabs.register({
         ...browserDefinition(t),
         keepMounted: desktop !== undefined || tauriBridge !== undefined,
+        pinSessionView: desktop !== undefined,
       }),
     "ui-sidebar-browser.type",
   );

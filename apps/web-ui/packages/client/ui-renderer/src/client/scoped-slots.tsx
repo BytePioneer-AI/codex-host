@@ -1600,6 +1600,15 @@ function RootOutlet({ ownerProps }: { ownerProps: object }) {
   );
 }
 
+/** Render an already-declared slot outlet inside an isolated ScopeBindingProvider. */
+export function renderDeclaredSlot(
+  slotKey: string,
+  ownerProps?: object,
+  opts?: RenderOpts,
+): ReactNode {
+  return <SlotOutlet slotKey={slotKey} ownerProps={ownerProps} opts={opts} />;
+}
+
 /**
  * Build the renderer installed into the `ui-renderer` SlotRegistry
  * (ctx.slots.install(createSlotRenderer()) at boot; the service owns the

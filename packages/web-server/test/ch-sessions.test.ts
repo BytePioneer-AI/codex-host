@@ -475,6 +475,7 @@ it("preserves rejection and pending, and never retries a section write with unkn
   const ambiguous = [
     undefined,
     new RpcError("host/disconnected", "Lost CDP response"),
+    new RpcError("remote/offline", "Remote disconnected"),
     new RpcError("host/resync", "Obsolete reply", { hostCode: -32094 }),
     new RpcError("host/rejected", "CH connection lost", { hostCode: -32093 }),
   ];

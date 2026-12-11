@@ -70,7 +70,7 @@ describe("native Thread idle release", () => {
         reason: "disabled",
       }),
     ]);
-    for (const timeoutMinutes of [0, 4, 1441, 10.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    for (const timeoutMinutes of [0, -1, 1441, 10.5, Number.NaN, Number.POSITIVE_INFINITY]) {
       expect(() => idle.configure({ enabled: true, timeoutMinutes })).toThrow();
     }
     expect(vi.getTimerCount()).toBe(0);

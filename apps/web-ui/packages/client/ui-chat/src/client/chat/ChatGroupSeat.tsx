@@ -332,6 +332,8 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({
   const members = useChatGroup(groupKey, (group) => group?.members);
   const turn = useChatGroup(groupKey, (group) => group?.data.turn);
   const closed = useChatGroup(groupKey, (group) => group?.data.closed);
+  const groupKind = useChatGroup(groupKey, (group) => group?.data.groupKind);
+  const revision = useChatGroup(groupKey, (group) => group?.data.revision ?? 0);
   const foldCompleted = props.usePresentation((policy) => policy.foldCompletedTurns);
   const { expanded: open, setExpanded: setOpen } = useDisclosure();
   const firstKey = members?.[0]?.key ?? "";
@@ -410,6 +412,7 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({
     if (outerHidden && rootRef.current?.hasAttribute("hidden")) setOpen(false);
   }, [outerHidden, rootRef, setOpen]);
   if (members === undefined) return null;
+  const isSubagentGroup = groupKind === "subagent";
   return (
     <div
       ref={rootRef}
@@ -420,21 +423,48 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({
       data-chat-turn={turn}
       data-chat-paging-anchor={(grouped && !open) || undefined}
       data-step-process
-      data-group-expanded-mode={!grouped || undefined}
+      data-subagent-group={isSubagentGroup || undefined}
+      data-group-expanded-mode={(!grouped && !isSubagentGroup) || undefined}
     >
       {shouldMountBody ? (
-        <ChatGroupBody
-          {...props}
-          groupKey={groupKey}
-          useChatGroup={useChatGroup}
-          members={members}
-          closed={closed}
-          grouped={grouped}
-          outerHidden={outerHidden}
-          outerHydrated={outerHidden && outerSearchableReady}
-          open={open}
-          setOpen={setOpen}
-        />
+        isSubagentGroup ? (
+          props.renderSlot(
+            "conversation.chat.subagentGroup",
+            {
+              groupKey,
+              turn: turn ?? 0,
+              closed: closed === true,
+              revision,
+              members,
+              nodeStore: props.nodeStore,
+              open,
+              setOpen,
+            },
+            {
+              fallback: (
+                <GroupMembers
+                  {...props}
+                  members={members}
+                  hiddenByAncestor={outerHidden}
+                  hydrateFirstMemberWithParent={outerHidden && outerSearchableReady}
+                />
+              ),
+            },
+          )
+        ) : (
+          <ChatGroupBody
+            {...props}
+            groupKey={groupKey}
+            useChatGroup={useChatGroup}
+            members={members}
+            closed={closed}
+            grouped={grouped}
+            outerHidden={outerHidden}
+            outerHydrated={outerHidden && outerSearchableReady}
+            open={open}
+            setOpen={setOpen}
+          />
+        )
       ) : null}
     </div>
   );

@@ -37,6 +37,7 @@ import type { ChatSnapshot } from "./contract/snapshot.ts";
 import { EMPTY_CHAT_SNAPSHOT } from "./contract/snapshot.ts";
 import { ApprovalCommand } from "./chat/ApprovalCommand.tsx";
 import { ChatView } from "./chat/ChatView.tsx";
+import { ReadOnlyChatView, type ReadOnlyChatInjected } from "./chat/ReadOnlyChatView.tsx";
 import { registerChatNodeRenderers } from "./chat/register-node-renderers.ts";
 import { registerConversationNodes } from "./conversation-nodes/register.ts";
 import { QuotaNoticeHost } from "./chat/QuotaNoticeHost.tsx";
@@ -72,6 +73,7 @@ const CHAT_NODE_INJECT: ChatNodeInjected = {
 /** Services required by the Chat target and its presentation registrations. */
 export const inject = [
   "slots",
+  "uiRenderer",
   "sessions",
   "uiWorkspace",
   "uiSession",
@@ -241,6 +243,7 @@ export function apply(ctx: Context): void {
         children: {
           "conversation.chat.node": { kind: "keyed", scope: "session", inject: CHAT_NODE_INJECT },
           "conversation.message.images": { kind: "single", scope: "session" },
+          "conversation.chat.subagentGroup": { kind: "single", scope: "session" },
         },
         store: chatStore,
         inject: (sessionId: SessionId): ChatViewInjected => {
@@ -437,6 +440,27 @@ export function apply(ctx: Context): void {
     );
     return disposeView;
   });
+
+  ctx.slots.inject("conversation.chat.readonly", () =>
+    ctx.slots.register(
+      {
+        name: "conversation.chat.readonly",
+        locale: NS,
+        inject: (): ReadOnlyChatInjected => ({
+          uiConversation: ctx.uiConversation,
+          ScopeBindingProvider: ctx.uiRenderer.ScopeBindingProvider,
+          renderDeclaredSlot: ctx.uiRenderer.renderDeclaredSlot,
+          presentation,
+          openExternalLink: (url) => {
+            if (linkOpening.getSnapshot() === "sidebar" && openLinkInSidebar(url)) return;
+            window.open(url, "_blank", "noopener,noreferrer");
+          },
+          openLinkInSidebar: browserAvailable.getSnapshot() ? openLinkInSidebar : undefined,
+        }),
+      },
+      ReadOnlyChatView,
+    ),
+  );
 
   // The quota notice host lives in the frame-wide layer so a notice outlives
   // the Chat panel that reported it. Its chain child lets a package with a

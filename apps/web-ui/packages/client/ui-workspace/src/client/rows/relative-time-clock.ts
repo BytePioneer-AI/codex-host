@@ -6,7 +6,7 @@ export const RELATIVE_TIME_TICK_MS = 30_000;
 const WINDOW_HIDDEN_ATTR = "data-codexhost-window-hidden";
 const SHELL_WINDOW_HIDDEN_EVENT = "codexhost:window-hidden-change";
 
-class SharedRelativeTimeClock {
+export class SharedRelativeTimeClock {
   private currentNow = Date.now();
   private readonly listeners = new Set<() => void>();
   private timer: ReturnType<typeof setInterval> | undefined;

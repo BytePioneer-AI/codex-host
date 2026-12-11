@@ -67,8 +67,8 @@ export class SidebarSessionViews {
         (disposed) => {
           this.viewsByReference.delete(disposed.reference);
         },
-        (released) => {
-          this.prune(released);
+        (changed) => {
+          this.reconcileRetention(changed);
         },
       );
       this.views.set(sessionId, view);
@@ -82,7 +82,9 @@ export class SidebarSessionViews {
     if (previous !== undefined && previous !== sessionId) {
       const previousView = this.views.get(previous);
       if (previousView !== undefined) {
-        if (previousView.hasRetainedTabs) {
+        if (previousView.hasPinnedTabs) {
+          this.clearInactiveEntry(previousView.sessionId);
+        } else if (previousView.hasRetainedTabs) {
           this.markInactiveRetained(previousView);
         } else {
           this.prune(previousView);
@@ -148,7 +150,7 @@ export class SidebarSessionViews {
     const timer = setTimeout(() => {
       if (this.closed || this.selected === view.sessionId) return;
       this.inactiveRetained.delete(view.sessionId);
-      if (this.views.get(view.sessionId) === view) {
+      if (this.views.get(view.sessionId) === view && !view.hasPinnedTabs) {
         this.evictView(view);
       }
     }, this.inactiveTtlMs);
@@ -163,7 +165,7 @@ export class SidebarSessionViews {
       const sessionId = oldest.value;
       this.clearInactiveEntry(sessionId);
       const view = this.views.get(sessionId);
-      if (view !== undefined && sessionId !== this.selected) {
+      if (view !== undefined && sessionId !== this.selected && !view.hasPinnedTabs) {
         this.evictView(view);
       }
     }
@@ -176,6 +178,28 @@ export class SidebarSessionViews {
     // Render targets must be withdrawn before an unmounted view can release its reference.
     this.publish();
     view.retire();
+  }
+
+  private reconcileRetention(view: SidebarSessionView): void {
+    if (
+      this.closed ||
+      view.sessionId === this.selected ||
+      this.views.get(view.sessionId) !== view
+    ) {
+      return;
+    }
+    if (!view.hasRetainedTabs) {
+      this.evictView(view);
+      return;
+    }
+    if (view.hasPinnedTabs) {
+      this.clearInactiveEntry(view.sessionId);
+      return;
+    }
+    if (!this.inactiveRetained.has(view.sessionId)) {
+      this.markInactiveRetained(view);
+      this.enforceInactiveLimit();
+    }
   }
 
   private prune(view: SidebarSessionView): void {

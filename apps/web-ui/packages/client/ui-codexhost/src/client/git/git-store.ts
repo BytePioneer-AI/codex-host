@@ -656,6 +656,7 @@ export class GitWorkbenchStore {
         if (record.inFlightStatus === request) {
           record.inFlightStatus = undefined;
         }
+        this.evictOverflowSessions();
       }
     })();
     record.inFlightStatus = request;
@@ -1369,6 +1370,7 @@ export class GitWorkbenchStore {
       if (this.records.get(sessionId) === record) {
         this.patch(sessionId, { busyAction: undefined, busyRepoRoot: undefined });
       }
+      this.evictOverflowSessions();
     }
   }
 

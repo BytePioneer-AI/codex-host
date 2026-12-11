@@ -470,7 +470,10 @@ export class UiSession extends Service {
     const currentId = this.current.value.key as SessionId | undefined;
     const currentIsMain =
       currentId !== undefined &&
-      (this.sessions.retainInfo(currentId).getSnapshot().retainedBy.mainView ?? 0) > 0;
+      ((
+        this.sessions.retainSnapshot?.(currentId) ??
+        this.sessions.retainInfo(currentId).getSnapshot()
+      ).retainedBy.mainView ?? 0) > 0;
     const nextId = currentIsMain
       ? currentId
       : Object.values(byId).find((candidate) => (candidate.retainedBy.mainView ?? 0) > 0)?.id;
@@ -569,6 +572,9 @@ export class UiSession extends Service {
     }
     if (this.current.value.key === sessionId) {
       return true;
+    }
+    if (typeof this.sessions.retainSnapshot === "function") {
+      return (this.sessions.retainSnapshot(sessionId).retainedBy.mainView ?? 0) > 0;
     }
     return (
       typeof this.sessions.retainInfo === "function" &&

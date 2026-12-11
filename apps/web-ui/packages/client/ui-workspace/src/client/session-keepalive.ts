@@ -222,7 +222,8 @@ export class SessionKeepalive {
     let hasTrackedSource = false;
     for (const retainedBy of [
       list.byId[id]?.retainedBy,
-      this.sessions.retainInfo?.(id)?.getSnapshot().retainedBy,
+      this.sessions.retainSnapshot?.(id)?.retainedBy ??
+        this.sessions.retainInfo?.(id)?.getSnapshot().retainedBy,
     ]) {
       if (retainedBy === undefined) continue;
       for (const [source, count] of Object.entries(retainedBy)) {

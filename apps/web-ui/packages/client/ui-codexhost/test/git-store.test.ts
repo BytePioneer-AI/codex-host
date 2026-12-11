@@ -511,4 +511,64 @@ describe("GitWorkbenchStore", () => {
     await store.loadCommits("s1");
     expect(store.getSnapshot("s1").commits.map((c) => c.shortSha)).toEqual(["1111111"]);
   });
+
+  it("converges cachedSessionCount back to <= 8 after 10 concurrent refreshStatus calls settle", async () => {
+    const resolvers: Array<() => void> = [];
+    const api = createFakeApi({
+      status: vi.fn(async (_sessionId: string) => {
+        await new Promise<void>((resolve) => {
+          resolvers.push(resolve);
+        });
+        return createStatus();
+      }),
+    });
+    const store = new GitWorkbenchStore({ api, storage: null });
+
+    const pending = Array.from({ length: 10 }, (_, idx) =>
+      store.refreshStatus(`concurrent-${idx + 1}`),
+    );
+    // Allow listRepos microtasks to complete so all 10 status requests are concurrently in-flight.
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(resolvers).toHaveLength(10);
+    expect(store.cachedSessionCount).toBe(10);
+
+    for (const resolve of resolvers) resolve();
+    await Promise.all(pending);
+
+    expect(store.cachedSessionCount).toBe(8);
+  });
+
+  it("evicts overflow sessions after a busyAction finishes and releases protection", async () => {
+    let resolveStage!: () => void;
+    const api = createFakeApi({
+      stage: vi.fn(async () => {
+        await new Promise<void>((resolve) => {
+          resolveStage = resolve;
+        });
+        return { ok: true as const };
+      }),
+    });
+    const store = new GitWorkbenchStore({ api, storage: null, maxCachedSessions: 2 });
+
+    await store.refreshStatus("b1");
+    const busyPromise = store.stage("b1", ["README.md"]);
+    await Promise.resolve();
+    expect(store.getSnapshot("b1").busyAction).toBe("stage");
+
+    // Subscribe to b2 and b3 so all 3 sessions are protected while b1's busyAction is in-flight.
+    const unsubB2 = store.subscribe("b2", () => {});
+    const unsubB3 = store.subscribe("b3", () => {});
+    await store.refreshStatus("b2");
+    await store.refreshStatus("b3");
+    expect(store.cachedSessionCount).toBe(3);
+
+    resolveStage();
+    await busyPromise;
+
+    expect(store.cachedSessionCount).toBe(2);
+    expect(store.getSnapshot("b1").reposLoaded).toBe(false);
+    unsubB2();
+    unsubB3();
+  });
 });

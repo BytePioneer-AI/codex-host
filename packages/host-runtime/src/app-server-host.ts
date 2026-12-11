@@ -12,6 +12,8 @@ import {
   threadQuestionsListParamsSchema,
   threadQuestionRespondParamsSchema,
   DELEGATION_READ_METHOD,
+  THREAD_HANDOFF_HISTORY_METHOD,
+  threadHandoffHistoryParamsSchema,
   THREAD_REFERENCE_CONTEXT_CAPABILITY_METHOD,
   delegationReadParamsSchema,
   EXTERNAL_THREAD_PREWARM_PARAM,
@@ -38,6 +40,7 @@ import { readOfficialImportTimes, type OfficialImportTimes } from "./official-im
 import { isOfficialThreadMissing } from "./official-thread-read.js";
 import { confirmNativeThreadArchived } from "./native-thread-archive-confirm.js";
 import { recoverZeroTurnOfficialHandoffArchive } from "./native-handoff-zero-turn-archive.js";
+import { readThreadHandoffHistoryPage } from "./thread-handoff.js";
 import {
   ExternalThreadPrewarms,
   type PrewarmRestoreResult,
@@ -3340,6 +3343,28 @@ export class AppServerHost {
           },
         }),
       );
+      return;
+    }
+    if (request.method === THREAD_HANDOFF_HISTORY_METHOD) {
+      const parsed = threadHandoffHistoryParamsSchema.safeParse(request.params);
+      if (!parsed.success) {
+        await this.#writer.json(rpcError(request, -32602, "Invalid handoff history request"));
+        return;
+      }
+      const { targetThreadId, beforeTurn } = parsed.data;
+      const handoff = await this.#repository.getThreadHandoff(targetThreadId);
+      if (!handoff || handoff.sourceThreadId === targetThreadId) {
+        await this.#writer.json(rpcError(request, -32078, "Handoff source is unavailable"));
+        return;
+      }
+      await this.#waitForPlugins();
+      const page = await readThreadHandoffHistoryPage(
+        handoff,
+        beforeTurn,
+        (input) => this.#delegationCoordinator.read(input),
+        (threadId) => this.#repository.getThreadHandoff(threadId),
+      );
+      await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(page) }));
       return;
     }
     if (request.method === DELEGATION_READ_METHOD) {

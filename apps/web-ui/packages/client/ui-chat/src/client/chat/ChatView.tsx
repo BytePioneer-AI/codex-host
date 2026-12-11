@@ -54,6 +54,7 @@ import { useSentMessageEditing } from "./SentMessageEditor.tsx";
 import { SelectionActions } from "./SelectionActions.tsx";
 import { ChatMarkdown } from "./ChatMarkdown.tsx";
 import { HandoffDivider } from "./HandoffDivider.tsx";
+import { HandoffHistory } from "./HandoffHistory.tsx";
 import { HandoffModal } from "./HandoffModal.tsx";
 import { useNearViewport } from "./near-viewport.ts";
 import css from "./ChatView.module.css";
@@ -244,6 +245,7 @@ export function ChatView({
   forkAt,
   openSession,
   handoff,
+  handoffHistory,
   handoffGroupBindings,
   loadHandoffGroupBindings,
   clearHandoffRequest,
@@ -652,12 +654,24 @@ export function ChatView({
             )}
             {showHandoffDivider && (
               <div ref={handoffGateRef} data-chat-near-viewport-gate="">
-                <HandoffDivider
-                  handoff={handoffMeta}
-                  hostId={remoteHostId}
-                  onOpenSource={openSession}
-                  t={t}
-                />
+                {handoffHistory ? (
+                  <HandoffHistory
+                    key={sessionId}
+                    targetId={sessionId}
+                    handoff={handoffMeta}
+                    readHistory={handoffHistory}
+                    hostId={remoteHostId}
+                    onOpenSource={openSession}
+                    t={t}
+                  />
+                ) : (
+                  <HandoffDivider
+                    handoff={handoffMeta}
+                    hostId={remoteHostId}
+                    onOpenSource={openSession}
+                    t={t}
+                  />
+                )}
               </div>
             )}
             <ChatMarkdown

@@ -1,10 +1,14 @@
 /** Cross-Harness context handoff: Host owns extraction, creation, injection, and persistence. */
 import {
+  THREAD_HANDOFF_HISTORY_METHOD,
   THREAD_HANDOFF_METHOD,
+  threadHandoffHistoryPageSchema,
+  threadHandoffHistoryParamsSchema,
   threadHandoffParamsSchema,
   threadHandoffResultSchema,
   type ThreadHandoffExpectedGroupMember,
   type ThreadHandoffGroupRebindFailure,
+  type ThreadHandoffHistoryPage,
   type ThreadHandoffMetadata,
   type ThreadHandoffReboundGroup,
 } from "@codexhost/shared-contracts";
@@ -23,6 +27,20 @@ export interface HandoffChThreadInput {
 
 export function handoffUnavailable(sessionId: string, message: string): never {
   throw new RpcError("session/handoff-unavailable", message, { sessionId });
+}
+
+/** Read only the source message Turns that preceded the stored handoff point. */
+export async function readHandoffHistory(
+  host: ChHostClient,
+  targetThreadId: string,
+  beforeTurn: unknown,
+): Promise<ThreadHandoffHistoryPage> {
+  const params = threadHandoffHistoryParamsSchema.safeParse({ targetThreadId, beforeTurn });
+  if (!params.success)
+    throw new RpcError("session/handoff-invalid", "Invalid handoff history request.");
+  return threadHandoffHistoryPageSchema.parse(
+    await host.request(THREAD_HANDOFF_HISTORY_METHOD, params.data),
+  );
 }
 
 export async function handoffChThread(

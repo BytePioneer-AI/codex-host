@@ -1045,3 +1045,42 @@ it("does not eagerly retain never-visited running sessions and bounds visited ba
     byteHarness.stop();
   }
 });
+
+it("redirects re-opening a handed-off source session to its continuation target unless original is requested", async () => {
+  const source = SessionId("agy-source");
+  const successor = SessionId("codex-successor");
+  const summary = (id: SessionId, handoffTarget?: SessionId) => ({
+    id,
+    displayTitle: id,
+    running: false,
+    blank: false,
+    updatedAt: 1,
+    retainedBy: {},
+    ...(handoffTarget !== undefined
+      ? { projectionValues: { codexhostHandoffTarget: handoffTarget } }
+      : {}),
+  });
+
+  const h = createHarness({
+    savedSessionId: source,
+    initialSessions: {
+      [source]: summary(source, successor),
+      [successor]: summary(successor),
+    },
+    loadSummary: async () => {},
+  });
+  await flushMicrotasks();
+
+  // 1. Startup restoration of saved source session opens the successor directly.
+  assert.equal(h.retainedMain.at(-1), successor);
+
+  // 2. Opening the original source with `original = true` (HandoffDivider link) opens source itself.
+  h.service.openSession(source, undefined, true);
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), source);
+
+  // 3. Re-opening the source entry normally redirects back to the continuing successor.
+  h.service.openSession(source);
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), successor);
+});

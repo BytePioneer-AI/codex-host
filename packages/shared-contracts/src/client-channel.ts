@@ -45,7 +45,12 @@ import {
   GROUPS_UPDATE_METHOD,
 } from "./group-chat.js";
 import { THREAD_ARCHIVE_CONFIRM_METHOD } from "./thread-archive-confirm.js";
-import { THREAD_HANDOFF_METHOD, threadHandoffMetadataSchema } from "./thread-handoff.js";
+import { threadTreeHandoffSchema } from "./thread-tree-watch.js";
+import {
+  THREAD_HANDOFF_HISTORY_METHOD,
+  THREAD_HANDOFF_METHOD,
+  threadHandoffMetadataSchema,
+} from "./thread-handoff.js";
 import {
   PRODUCT_TELEMETRY_GET_METHOD,
   PRODUCT_TELEMETRY_SET_METHOD,
@@ -229,6 +234,7 @@ export const CLIENT_CHANNEL_METHODS = [
   "codexhost/thread/command/execute",
   "codexhost/thread/fork",
   THREAD_HANDOFF_METHOD,
+  THREAD_HANDOFF_HISTORY_METHOD,
   "codexhost/harness/session-import/sources",
   "codexhost/harness/session-import/list",
   "codexhost/harness/session-import/import",
@@ -306,10 +312,13 @@ export const clientThreadPinParamsSchema = z
   .strict();
 
 /** Delegation parents for the sidebar tree; independent of native Subagent ownership. */
-export const clientThreadTreeReadParamsSchema = z.object({}).strict();
+export const clientThreadTreeReadParamsSchema = z.strictObject({
+  includeHandoffs: z.literal(true).optional(),
+});
 export const clientThreadTreeSchema = z
   .object({
     parents: z.record(z.string().min(1), z.string().min(1)),
+    handoffs: z.record(z.string().min(1), threadTreeHandoffSchema).optional(),
   })
   .strict();
 export type ClientThreadTree = z.infer<typeof clientThreadTreeSchema>;

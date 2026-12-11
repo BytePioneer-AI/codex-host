@@ -124,7 +124,9 @@ export interface UiWorkspace {
    * @param target - Session identity or durable direct-parent subagent address to display.
    * @param continuation - existing layout navigation when revealing the verified parent of a related Thread.
    */
-  openSession(target: SessionTarget, continuation?: AbortSignal): void;
+  openSession(target: SessionTarget, continuation?: AbortSignal, original?: boolean): void;
+  /** Replace the selected conversation tab after a confirmed handoff. */
+  continueSession?(sourceId: SessionId, targetId: SessionId): Promise<void>;
   /** Read-only single-slot speculative prewarm for pointerdown/hover; never alters selection. */
   prewarmSession?(target: SessionTarget): void;
   /** Cancel any active speculative prewarm lease (e.g. on dragstart). */
@@ -461,6 +463,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     panel: "reveal" | "preserve",
     beforeOpen?: (sessionId: SessionId) => void,
     preserveSavedSelection = false,
+    replaceTab?: SessionId,
   ): void {
     this.replaceMain(sessionId, navigation, panel, beforeOpen, preserveSavedSelection);
     if (this.mainReference?.sessionId === sessionId) this.openedProjectlessBlank = sessionId;
@@ -602,7 +605,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     };
   }
 
-  openSession(target: SessionTarget, continuation?: AbortSignal): void {
+  openSession(target: SessionTarget, continuation?: AbortSignal, original = false): void {
     if (continuation?.aborted) return;
     if (
       typeof target === "string" &&
@@ -616,8 +619,40 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       this.lifetime.signal,
     ]);
     const openInMain = (): void => {
-      this.replaceMain(target, navigation, continuation === undefined ? "reveal" : "preserve");
-      if (continuation !== undefined) this.ctx.layout.selectPanel(null, navigation);
+      const openDirect = (): void => {
+        if (navigation.aborted) return;
+        this.replaceMain(target, navigation, continuation === undefined ? "reveal" : "preserve");
+        if (continuation !== undefined) this.ctx.layout.selectPanel(null, navigation);
+      };
+      if (!original && typeof target === "string") {
+        const source = target;
+        const next = this.handoffContinuation(source);
+        if (next !== undefined) {
+          const openContinuation = (): void => {
+            if (navigation.aborted) return;
+            this.replaceMain(
+              next,
+              navigation,
+              continuation === undefined ? "reveal" : "preserve",
+              undefined,
+              false,
+              source,
+            );
+            if (continuation !== undefined) this.ctx.layout.selectPanel(null, navigation);
+          };
+          if (this.sessions.list.getSnapshot().byId[next] !== undefined) openContinuation();
+          else
+            void this.resolveSession(
+              next,
+              navigation,
+              openContinuation,
+              () => this.openSession(source),
+              openDirect,
+            );
+          return;
+        }
+      }
+      openDirect();
     };
     this.opening.set({ state: "idle" });
     this.retryOpen = undefined;
@@ -661,8 +696,41 @@ class UiWorkspaceService extends Service implements UiWorkspace {
         }
         openInMain();
       },
-      () => this.openSession(target),
+      () => this.openSession(target, undefined, original),
     );
+  }
+
+  private handoffContinuation(sourceId: SessionId): SessionId | undefined {
+    const source = this.sessions.list.getSnapshot().byId[sourceId];
+    const next = source?.projectionValues?.codexhostHandoffTarget;
+    if (!next || next === sourceId || source?.running) return undefined;
+    return this.workspaces.list.getSnapshot().archivedSessionIds.includes(next) ? undefined : next;
+  }
+
+  async continueSession(sourceId: SessionId, targetId: SessionId): Promise<void> {
+    const isCurrent = () =>
+      this.mainReference?.sessionId === sourceId &&
+      this.ctx.layout.panelInfo.getSnapshot().activePanelId === null;
+    if (!isCurrent() || sourceId === targetId) return;
+    const navigation = AbortSignal.any([this.ctx.layout.beginNavigation(), this.lifetime.signal]);
+    const open = (): void => {
+      if (navigation.aborted || !isCurrent()) return;
+      if (this.workspaces.list.getSnapshot().archivedSessionIds.includes(targetId)) {
+        this.notify({ kind: "archivedNotOpenable" });
+        return;
+      }
+      this.replaceMain(targetId, navigation, "preserve", undefined, false, sourceId);
+    };
+    if (
+      this.sessions.list.getSnapshot().byId[targetId] !== undefined ||
+      this.sessions.syncSummary?.(targetId) === true
+    ) {
+      open();
+      return;
+    }
+    await this.resolveSession(targetId, navigation, open, () => {
+      void this.continueSession(sourceId, targetId);
+    });
   }
 
   prewarmSession(target: SessionTarget): void {
@@ -1139,8 +1207,26 @@ class UiWorkspaceService extends Service implements UiWorkspace {
                 initial = "waiting";
                 reconcile();
               } else {
-                this.replaceMain(id, navigation, "preserve");
-                initial = "done";
+                const continued = this.handoffContinuation(id);
+                if (continued !== undefined) {
+                  const openContinued = (): void => {
+                    if (navigation.aborted) return;
+                    this.replaceMain(continued, navigation, "preserve", undefined, false, id);
+                    initial = "done";
+                  };
+                  if (this.sessions.list.getSnapshot().byId[continued] !== undefined) {
+                    openContinued();
+                  } else {
+                    void this.resolveSession(continued, navigation, openContinued, restore, () => {
+                      if (navigation.aborted) return;
+                      this.replaceMain(id, navigation, "preserve");
+                      initial = "done";
+                    });
+                  }
+                } else {
+                  this.replaceMain(id, navigation, "preserve");
+                  initial = "done";
+                }
               }
             },
             restore,
@@ -1183,6 +1269,18 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     if (saved.subagentAddress !== undefined) {
       this.replaceMain(saved.subagentAddress, navigation, "preserve");
       return true;
+    }
+    const continued =
+      saved.sessionId === undefined ? undefined : this.handoffContinuation(saved.sessionId);
+    if (continued !== undefined && saved.sessionId !== undefined) {
+      if (sessions.byId[continued] === undefined) {
+        await this.sessions.loadSummary(continued).catch(() => undefined);
+      }
+      if (navigation.aborted) return false;
+      if (this.sessions.list.getSnapshot().byId[continued] !== undefined) {
+        this.replaceMain(continued, navigation, "preserve", undefined, false, saved.sessionId);
+        return true;
+      }
     }
     const summary = saved.sessionId === undefined ? undefined : sessions.byId[saved.sessionId];
     const workspace =
@@ -1344,6 +1442,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     panel: "reveal" | "preserve",
     beforeOpen?: (sessionId: SessionId) => void,
     preserveSavedSelection = false,
+    replaceTab?: SessionId,
   ): void {
     signal.throwIfAborted();
     const reference = this.sessions.retain(target, { source: "mainView" });
@@ -1378,7 +1477,11 @@ class UiWorkspaceService extends Service implements UiWorkspace {
           })
         : undefined;
     this.keepalive.visit(reference, target);
-    this.recentVisits.visit(reference.sessionId, target);
+    if (replaceTab !== undefined) {
+      this.recentVisits.replace(replaceTab, reference.sessionId);
+    } else {
+      this.recentVisits.visit(reference.sessionId, target);
+    }
     previous?.release();
     if (panel === "reveal") this.ctx.layout.selectPanel(null);
   }

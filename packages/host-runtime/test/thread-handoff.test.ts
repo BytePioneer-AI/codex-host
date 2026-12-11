@@ -8,12 +8,14 @@ import { MappingStore } from "@codexhost/mapping-store";
 import type { JsonObject } from "@codexhost/protocol-core";
 import {
   REASONING_TRANSCRIPT_COMMAND,
+  THREAD_HANDOFF_HISTORY_METHOD,
   THREAD_HANDOFF_METHOD,
   harnessCommandDescriptorSchema,
   harnessIdSchema,
   hostItemIdSchema,
   hostThreadIdSchema,
   threadHandoffMetadataSchema,
+  threadHandoffHistoryPageSchema,
   threadHandoffParamsSchema,
   threadHandoffResultSchema,
   threadInspectionSchema,
@@ -755,6 +757,27 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
     expect(piResult.handoff.includedTurnNumbers).toEqual([1]);
     expect(piResult.handoff.preview).toContain("Design API contract");
     expect(piResult.handoff.preview).not.toContain("Review edge cases");
+    const history = threadHandoffHistoryPageSchema.parse(
+      (
+        await callDesktop(fixture, 61, THREAD_HANDOFF_HISTORY_METHOD, {
+          targetThreadId: piResult.threadId,
+          beforeTurn: 20,
+        })
+      ).result,
+    );
+    expect(history).toEqual({
+      turns: [
+        {
+          turnNumber: 1,
+          messages: [
+            { id: "u-1", role: "user", text: "Design API contract" },
+            { id: "a-1", role: "agent", text: "Proposed schema v1" },
+          ],
+        },
+      ],
+      nextBeforeTurn: null,
+      sourceHandoff: null,
+    });
 
     // 3. Codex -> Codex
     const codexToCodex = await callDesktop(fixture, 5, THREAD_HANDOFF_METHOD, {

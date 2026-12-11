@@ -7,6 +7,7 @@ const nonBlankTextSchema = z.string().refine((value) => value.trim().length > 0,
 });
 
 export { THREAD_HANDOFF_METHOD, WEB_HANDOFF_PROJECTION } from "./web-constants.js";
+export const THREAD_HANDOFF_HISTORY_METHOD = "codexhost/thread/handoff/history";
 
 export const threadHandoffExpectedGroupMemberSchema = z
   .object({
@@ -74,6 +75,30 @@ export const threadHandoffMetadataSchema = z
   .strict();
 
 export type ThreadHandoffMetadata = z.infer<typeof threadHandoffMetadataSchema>;
+
+export const threadHandoffHistoryTurnSchema = z.object({
+  turnNumber: z.number().int().positive(),
+  messages: z.array(
+    z.object({
+      id: z.string(),
+      role: z.enum(["user", "agent"]),
+      text: z.string(),
+    }),
+  ),
+});
+
+export const threadHandoffHistoryParamsSchema = z.strictObject({
+  targetThreadId: hostThreadIdSchema,
+  beforeTurn: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(),
+});
+
+export const threadHandoffHistoryPageSchema = z.object({
+  turns: z.array(threadHandoffHistoryTurnSchema),
+  nextBeforeTurn: z.number().int().positive().nullable(),
+  sourceHandoff: threadHandoffMetadataSchema.nullable(),
+});
+
+export type ThreadHandoffHistoryPage = z.infer<typeof threadHandoffHistoryPageSchema>;
 
 export const threadHandoffResultSchema = z.object({
   threadId: hostThreadIdSchema,

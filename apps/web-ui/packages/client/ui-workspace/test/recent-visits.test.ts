@@ -27,6 +27,40 @@ import type { WorkspacePreferences } from "../src/client/workspace-preferences.t
 const MINUTE_MS = 60_000;
 const CACHE_KEY = "codexhost.web.session-tabs.v2:local";
 
+it("replaces a handed-off tab in place without changing the other tab order", async () => {
+  const before = SessionId("before");
+  const source = SessionId("source");
+  const after = SessionId("after");
+  const target = SessionId("target");
+  const ids = [before, source, after, target];
+  const h = await createHarness({
+    initialList: {
+      ids,
+      byId: Object.fromEntries(ids.map((id) => [id, makeSummary(id)])),
+      phase: "ready",
+      projectionsBySession: {},
+    },
+    cachedTabs: ids.slice(0, 3).map((sessionId) => ({
+      sessionId,
+      target: sessionId,
+      lastVisitedAt: Date.now(),
+    })),
+    currentId: source,
+  });
+  try {
+    h.recentVisits.replace(source, target);
+    expect(h.tabIds()).toEqual([before, target, after]);
+    expect(
+      JSON.parse(localStorage.getItem(CACHE_KEY)!).entries.map(
+        (entry: { sessionId: string }) => entry.sessionId,
+      ),
+    ).toEqual([before, target, after]);
+  } finally {
+    await h.dispose();
+    vi.unstubAllGlobals();
+  }
+});
+
 interface FakeBrowser {
   visibilityState: "visible" | "hidden";
   setVisibility(state: "visible" | "hidden"): void;

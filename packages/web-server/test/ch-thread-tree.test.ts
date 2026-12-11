@@ -15,6 +15,7 @@ import type { CatalogPage } from "../src/ch-session-page.ts";
 
 class TreeHost extends FakeChChannel {
   parents: Record<string, string> = {};
+  handoffs: Record<string, { sourceThreadId: string; createdAtMs: number }> = {};
   pageIds: Set<string> | undefined;
   failures = new Set<string>();
   override async request<T>(method: string, params: Record<string, unknown>): Promise<T> {
@@ -24,6 +25,7 @@ class TreeHost extends FakeChChannel {
         parents: Object.fromEntries(
           Object.entries(this.parents).filter(([id]) => !this.pinnedIds.includes(id)),
         ),
+        ...(params.includeHandoffs === true ? { handoffs: this.handoffs } : {}),
       } as T;
     }
     if (
@@ -57,6 +59,8 @@ interface TreeProjections {
     threadTreeDescendantCount?: number;
     archiveForkParent?: string | null;
     nativeDiscovery?: boolean;
+    codexhostHandoffTarget?: string | null;
+    threadPromptTitle?: string | null;
   };
 }
 interface Summary {
@@ -99,6 +103,29 @@ async function wait(check: () => boolean) {
     await delay(10);
   }
 }
+
+it("resolves earlier conversation entries to the current handoff after a cold list read", async (t) => {
+  const { host, add, list } = fixture(t);
+  for (const id of ["source", "middle", "current", "old-branch", "other"]) add(id);
+  host.handoffs = {
+    middle: { sourceThreadId: "source", createdAtMs: 2 },
+    "old-branch": { sourceThreadId: "source", createdAtMs: 1 },
+    current: { sourceThreadId: "middle", createdAtMs: 3 },
+  };
+  const projections = (await list()).items.map(({ sessionId, projections }) => [
+    sessionId,
+    projections.values.codexhostHandoffTarget,
+  ]);
+  assert.deepEqual(Object.fromEntries(projections), {
+    source: "current",
+    middle: "current",
+    current: null,
+    "old-branch": null,
+    other: null,
+  });
+  const direct = await list({ sessionId: "source" });
+  assert.equal(direct.items[0]?.projections.values.codexhostHandoffTarget, "current");
+});
 
 it("supplements a first-page child with deduplicated multilevel ancestors and keeps direct input", async (t) => {
   const { host, add, list, call } = fixture(t);

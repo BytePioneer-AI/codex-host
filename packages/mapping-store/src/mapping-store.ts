@@ -169,12 +169,16 @@ function hydrateRecord(
   return { ...rest, turnMappings, createdAt, updatedAt } as StoredThreadRecordV1;
 }
 
-function isAbandonedProvisionalThread(record: StoredThreadRecordV1): boolean {
+function isAbandonedProvisionalThread(
+  record: StoredThreadRecordV1,
+  retainedIds?: ReadonlySet<string>,
+): boolean {
   return (
     record.state === "creating" &&
     !record.nativeSessionRef &&
     !record.importSourceRef &&
-    (record.pendingInjectedText?.length ?? 0) === 0
+    (record.pendingInjectedText?.length ?? 0) === 0 &&
+    !(retainedIds?.has(record.hostThreadId) ?? false)
   );
 }
 
@@ -433,11 +437,21 @@ export class MappingStore {
     try {
       await this.#cleanupResidue();
       await this.#groupRooms.initialize();
+      const retainedGroupMemberIds = new Set<string>();
+      for (const room of await this.#groupRooms.list()) {
+        for (const member of room.members) {
+          if (member.status !== "removed") {
+            retainedGroupMemberIds.add(member.threadId);
+          }
+        }
+      }
       const names = (await readdir(this.#threadsDirectory)).filter((name) =>
         name.endsWith(".json"),
       );
       const pendingQuarantines = new Set<string>();
-      const threadReads = readStartupBatches(names, (name) => this.#readStartupThread(name));
+      const threadReads = readStartupBatches(names, (name) =>
+        this.#readStartupThread(name, retainedGroupMemberIds),
+      );
       for await (const { name, record: primaryRecord, metadataText } of threadReads) {
         const primary = path.join(this.#threadsDirectory, name);
         const backup = path.join(this.#backupsDirectory, name);
@@ -474,7 +488,7 @@ export class MappingStore {
             continue;
           }
         }
-        if (isAbandonedProvisionalThread(record)) {
+        if (isAbandonedProvisionalThread(record, retainedGroupMemberIds)) {
           await rm(primary, { force: true });
           await rm(backup, { force: true });
           await rm(this.#metadataPath(record.hostThreadId), { force: true });
@@ -2034,11 +2048,11 @@ export class MappingStore {
     return parsed.data as StoredThreadRecordV1;
   }
 
-  async #readStartupThread(name: string) {
+  async #readStartupThread(name: string, retainedIds?: ReadonlySet<string>) {
     const primary = path.join(this.#threadsDirectory, name);
     const record = await this.#readRecord(primary, name).catch(() => null);
     const metadataText =
-      record && !isAbandonedProvisionalThread(record)
+      record && !isAbandonedProvisionalThread(record, retainedIds)
         ? await this.#readMetadataText(record.hostThreadId)
         : null;
     return { name, record, metadataText };

@@ -1180,6 +1180,90 @@ describe("mapping-store package", () => {
     await second.close();
   });
 
+  it("retains provisional creating Threads owned by active local group members across restart", async () => {
+    const directory = await temporaryStoreDirectory();
+    const first = new MappingStore({ directory });
+    await first.initialize();
+    const activeMemberThreadId = hostThreadIdSchema.parse("group-active-creating");
+    const removedMemberThreadId = hostThreadIdSchema.parse("group-removed-creating");
+    await first.createProvisional({
+      hostThreadId: activeMemberThreadId,
+      createRequestId: "provisional-group-active",
+      harnessId,
+      cwd: "/synthetic",
+      transportModelId: "codexhost/pi-native",
+      ephemeral: false,
+      historyMode: "paginated",
+    });
+    await first.createProvisional({
+      hostThreadId: removedMemberThreadId,
+      createRequestId: "provisional-group-removed",
+      harnessId,
+      cwd: "/synthetic",
+      transportModelId: "codexhost/pi-native",
+      ephemeral: false,
+      historyMode: "paginated",
+    });
+    await first.saveGroupRoom({
+      roomId: "11111111-1111-4111-8111-111111111111",
+      title: "Deferred group",
+      defaultCwd: "/synthetic",
+      unmentionedPolicy: "none",
+      allowAgentMentions: true,
+      maxAgentHops: 10,
+      lastSeq: 0,
+      rosterVersion: 1,
+      memoryVersion: 0,
+      humanEpoch: 0,
+      relayPaused: false,
+      pinned: false,
+      createdAt: "2026-12-11T00:00:00.000Z",
+      updatedAt: "2026-12-11T00:00:00.000Z",
+      members: [
+        {
+          memberId: "22222222-2222-4222-8222-222222222222",
+          threadId: activeMemberThreadId,
+          formerThreadIds: [],
+          handle: "agent-a",
+          displayName: "Agent A",
+          harnessId,
+          status: "active",
+          showInSidebar: false,
+          joinedAtSeq: 0,
+          lastDeliveredSeq: 0,
+          lastRosterVersion: 0,
+          lastMemoryVersion: 0,
+          createdAt: "2026-12-11T00:00:00.000Z",
+        },
+        {
+          memberId: "33333333-3333-4333-8333-333333333333",
+          threadId: removedMemberThreadId,
+          formerThreadIds: [],
+          handle: "agent-b",
+          displayName: "Agent B",
+          harnessId,
+          status: "removed",
+          showInSidebar: false,
+          joinedAtSeq: 0,
+          lastDeliveredSeq: 0,
+          lastRosterVersion: 0,
+          lastMemoryVersion: 0,
+          createdAt: "2026-12-11T00:00:00.000Z",
+        },
+      ],
+    });
+    await first.close();
+
+    const second = new MappingStore({ directory });
+    await second.initialize();
+    await expect(second.getThread(activeMemberThreadId)).resolves.toMatchObject({
+      hostThreadId: activeMemberThreadId,
+      state: "creating",
+    });
+    await expect(second.getThread(removedMemberThreadId)).resolves.toBeNull();
+    await second.close();
+  });
+
   it("allows failed Fork commit cleanup while retaining the source", async () => {
     const directory = await temporaryStoreDirectory();
     let failDerivedCommit = false;

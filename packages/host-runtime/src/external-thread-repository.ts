@@ -313,6 +313,34 @@ export class ExternalThreadRepository {
   writeGroupMemory: GroupRoomStore["writeGroupMemory"] = (id, content) =>
     this.store.writeGroupMemory(id, content);
 
+  async hasActiveGroupMemberThread(hostThreadId: HostThreadId): Promise<boolean> {
+    if (typeof this.store.listGroupRooms !== "function") return false;
+    const rooms = await this.store.listGroupRooms().catch(() => []);
+    return rooms.some((room) =>
+      room.members.some(
+        (member) => member.status !== "removed" && member.threadId === hostThreadId,
+      ),
+    );
+  }
+
+  async findActiveLocalExternalGroupMember(threadId: string): Promise<{
+    room: Awaited<ReturnType<GroupRoomStore["listGroupRooms"]>>[number];
+    member: Awaited<ReturnType<GroupRoomStore["listGroupRooms"]>>[number]["members"][number];
+  } | null> {
+    if (typeof this.store.listGroupRooms !== "function") return null;
+    const rooms = await this.store.listGroupRooms().catch(() => []);
+    for (const room of rooms) {
+      const member = room.members.find(
+        (candidate) =>
+          candidate.status !== "removed" &&
+          candidate.harnessId !== "codex" &&
+          candidate.threadId === threadId,
+      );
+      if (member) return { room, member };
+    }
+    return null;
+  }
+
   async getOfficialRoleSnapshot(threadId: string): Promise<ThreadRoleSnapshot | null> {
     return (await this.store.getOfficialRoleSnapshot?.(threadId)) ?? null;
   }

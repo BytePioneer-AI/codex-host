@@ -931,10 +931,40 @@ export class ExternalThreadRuntime {
         error: { code: -32081, message: "External Thread ownership could not be read" },
       };
     }
-    if (!record) return { kind: "official" };
+    if (!record) {
+      const missingMember = await this.#repository.findActiveLocalExternalGroupMember(threadId);
+      if (!missingMember) return { kind: "official" };
+      const { room, member } = missingMember;
+      const cwd = room.defaultCwd;
+      try {
+        record = await this.#repository.createProvisional({
+          hostThreadId: member.threadId,
+          createRequestId: `group-recover:${member.threadId}`,
+          harnessId: member.harnessId,
+          cwd,
+          transportModelId: encodeExternalTransportSelection(
+            member.harnessId as ExternalHarnessId,
+            {},
+          ),
+          ephemeral: false,
+          historyMode: "paginated",
+          ...(member.displayName ? { title: member.displayName } : {}),
+          ...(member.roleSnapshot ? { roleSnapshot: member.roleSnapshot } : {}),
+          ...(room.projectlessWorkspace ? { projectlessWorkspace: room.projectlessWorkspace } : {}),
+        });
+      } catch {
+        record = await this.#repository.find(threadId).catch(() => null);
+        if (!record) {
+          return {
+            kind: "error",
+            error: { code: -32081, message: "External group member Thread could not be restored" },
+          };
+        }
+      }
+    }
     if (
       (record.state !== "ready" || !record.nativeSessionRef) &&
-      !isDeferredPendingRecord(record)
+      !(await this.#isDeferredRestorable(record))
     ) {
       return {
         kind: "error",
@@ -1487,6 +1517,15 @@ export class ExternalThreadRuntime {
     };
   }
 
+  async #isDeferredRestorable(record: StoredThreadRecordV1): Promise<boolean> {
+    if (isDeferredPendingRecord(record)) return true;
+    return (
+      record.state === "creating" &&
+      !record.nativeSessionRef &&
+      (await this.#repository.hasActiveGroupMemberThread(record.hostThreadId))
+    );
+  }
+
   #failedTurns(record: StoredThreadRecordV1) {
     const durable = record.failedTurns ?? [];
     const live = this.#liveFailures.get(record.hostThreadId);
@@ -1711,7 +1750,7 @@ export class ExternalThreadRuntime {
     thread.sessionUnavailable = true;
     const harnessId = thread.record.harnessId as ExternalHarnessId;
     const adapter = this.#adapters.get(harnessId);
-    const isDeferredCreate = isDeferredPendingRecord(thread.record);
+    const isDeferredCreate = await this.#isDeferredRestorable(thread.record);
     if (!adapter || (!thread.record.nativeSessionRef && !isDeferredCreate)) {
       await this.#dropIdleSession(thread);
       return { code: -32077, message: "External Harness is unavailable" };
@@ -2187,7 +2226,7 @@ export class ExternalThreadRuntime {
   ): Promise<ExternalThread> {
     const harnessId = record.harnessId as ExternalHarnessId;
     const adapter = this.#adapters.get(harnessId);
-    const isDeferredCreate = isDeferredPendingRecord(record);
+    const isDeferredCreate = await this.#isDeferredRestorable(record);
     if (!adapter || (!record.nativeSessionRef && !isDeferredCreate)) {
       throw new ExternalThreadOpenError({
         code: -32077,

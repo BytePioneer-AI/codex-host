@@ -1,9 +1,12 @@
 export const WEB_ACTIVE_TURN_PROJECTION = "codexhostActiveTurnId";
 
+export const WEB_HANDOFF_STATE_PROJECTION = "codexhostHandoffState";
+
 /** Chat-only whole-value projections owned by the addressed session/follow stream. */
 export const WEB_FOLLOW_PROJECTION_KEYS: ReadonlySet<string> = new Set([
   WEB_ACTIVE_TURN_PROJECTION,
   "codexhostResumableTurnId",
+  WEB_HANDOFF_STATE_PROJECTION,
   "codexhostTurnChanges",
   "codexhostToolOutput",
   "codexGoal",
@@ -49,6 +52,12 @@ export const WEB_CONNECT_DEVICES_ALLOWED_METHODS = [
 export type WebConnectDevicesAllowedMethod = (typeof WEB_CONNECT_DEVICES_ALLOWED_METHODS)[number];
 
 export const THREAD_HANDOFF_METHOD = "codexhost/thread/handoff";
+export const THREAD_HANDOFF_RETURN_METHOD = "codexhost/thread/handoff/return";
+export const THREAD_HANDOFF_RETURN_PREVIEW_METHOD = "codexhost/thread/handoff/return/preview";
+export const THREAD_HANDOFF_LINK_METHOD = "codexhost/thread/handoff/link";
+export const THREAD_HANDOFF_UNLINK_METHOD = "codexhost/thread/handoff/unlink";
+export const THREAD_HANDOFF_CHAIN_METHOD = "codexhost/thread/handoff/chain";
+export const WEB_HANDOFF_RETURN_PROJECTION = "codexhostHandoffReturn";
 export const WEB_HANDOFF_PROJECTION = "codexhostHandoff";
 
 /** Notification that the Host refreshed an external Harness Account cache; re-read it without `refresh`. */

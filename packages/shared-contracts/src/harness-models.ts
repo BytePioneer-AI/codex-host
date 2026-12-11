@@ -13,7 +13,10 @@ import {
   hostThreadIdSchema,
   hostTurnIdSchema,
 } from "./ids.js";
-import { threadHandoffMetadataSchema } from "./thread-handoff.js";
+import {
+  threadHandoffMetadataSchema,
+  threadHandoffReturnMetadataSchema,
+} from "./thread-handoff.js";
 import { roleModelSchema, threadRoleSnapshotSchema } from "./agent-role.js";
 import { threadUsageSnapshotSchema } from "./thread-usage.js";
 
@@ -462,6 +465,7 @@ const codexThreadInspectionSchema = z.object({
   history: harnessHistoryCapabilitiesSchema.optional(),
   supportsThreadReferences: z.literal(true).optional(),
   handoff: threadHandoffMetadataSchema.optional(),
+  handoffReturn: threadHandoffReturnMetadataSchema.optional(),
   roleSnapshot: threadRoleSnapshotSchema.optional(),
   nativeSessionRef: z.never().optional(),
 });
@@ -480,6 +484,7 @@ const externalThreadInspectionSchema = z.object({
   history: harnessHistoryCapabilitiesSchema,
   usage: threadUsageSnapshotSchema.optional(),
   handoff: threadHandoffMetadataSchema.optional(),
+  handoffReturn: threadHandoffReturnMetadataSchema.optional(),
   roleSnapshot: threadRoleSnapshotSchema.optional(),
   nativeSessionRef: z.never().optional(),
   locked: z.literal(true),

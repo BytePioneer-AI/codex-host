@@ -1,12 +1,22 @@
 import { z } from "zod";
 
+import { installedPluginIdSchema } from "./harness-plugins.js";
 import { harnessIdSchema, hostThreadIdSchema, hostTurnIdSchema } from "./ids.js";
 
 const nonBlankTextSchema = z.string().refine((value) => value.trim().length > 0, {
   message: "Value must not be empty or whitespace",
 });
 
-export { THREAD_HANDOFF_METHOD, WEB_HANDOFF_PROJECTION } from "./web-constants.js";
+export {
+  THREAD_HANDOFF_METHOD,
+  THREAD_HANDOFF_RETURN_METHOD,
+  THREAD_HANDOFF_RETURN_PREVIEW_METHOD,
+  THREAD_HANDOFF_LINK_METHOD,
+  THREAD_HANDOFF_UNLINK_METHOD,
+  THREAD_HANDOFF_CHAIN_METHOD,
+  WEB_HANDOFF_PROJECTION,
+  WEB_HANDOFF_RETURN_PROJECTION,
+} from "./web-constants.js";
 
 export const threadHandoffExpectedGroupMemberSchema = z
   .object({
@@ -83,3 +93,88 @@ export const threadHandoffResultSchema = z.object({
 });
 
 export type ThreadHandoffResult = z.infer<typeof threadHandoffResultSchema>;
+
+export const threadHandoffReturnParamsSchema = z.strictObject({
+  sourceThreadId: hostThreadIdSchema,
+  targetThreadId: hostThreadIdSchema,
+  lastTurnId: hostTurnIdSchema.optional(),
+  rebindGroupMembers: z.boolean().optional(),
+});
+export type ThreadHandoffReturnParams = z.infer<typeof threadHandoffReturnParamsSchema>;
+
+export const threadHandoffReturnMetadataSchema = threadHandoffMetadataSchema
+  .pick({
+    sourceThreadId: true,
+    sourceHarnessId: true,
+    sourceModel: true,
+    targetHarnessId: true,
+    targetModel: true,
+    omittedTurns: true,
+    preview: true,
+    createdAtMs: true,
+  })
+  .extend({ includedTurns: z.int().nonnegative() });
+
+export type ThreadHandoffReturnMetadata = z.infer<typeof threadHandoffReturnMetadataSchema>;
+
+export const threadHandoffReturnResultSchema = threadHandoffResultSchema
+  .omit({ handoff: true })
+  .extend({
+    handoffReturn: threadHandoffReturnMetadataSchema,
+  });
+export type ThreadHandoffReturnResult = z.infer<typeof threadHandoffReturnResultSchema>;
+
+export const threadHandoffReturnPreviewResultSchema = z.object({
+  handoffReturn: threadHandoffReturnMetadataSchema,
+  legCount: z.int().nonnegative(),
+  lastTurnId: hostTurnIdSchema.optional(),
+  canRebindGroupMembers: z.boolean(),
+});
+export type ThreadHandoffReturnPreviewResult = z.infer<
+  typeof threadHandoffReturnPreviewResultSchema
+>;
+
+export const threadHandoffLinkParamsSchema = z.strictObject({
+  sourceThreadId: hostThreadIdSchema,
+  targetThreadId: hostThreadIdSchema,
+  createdAtMs: z.int().nonnegative().optional(),
+  provider: installedPluginIdSchema,
+});
+export type ThreadHandoffLinkParams = z.infer<typeof threadHandoffLinkParamsSchema>;
+export const threadHandoffLinkResultSchema = z.object({});
+export type ThreadHandoffLinkResult = z.infer<typeof threadHandoffLinkResultSchema>;
+
+export const threadHandoffUnlinkParamsSchema = threadHandoffLinkParamsSchema.pick({
+  targetThreadId: true,
+  provider: true,
+});
+export type ThreadHandoffUnlinkParams = z.infer<typeof threadHandoffUnlinkParamsSchema>;
+export const threadHandoffUnlinkResultSchema = z.object({});
+export type ThreadHandoffUnlinkResult = z.infer<typeof threadHandoffUnlinkResultSchema>;
+
+export const threadHandoffChainParamsSchema = z.strictObject({ threadId: hostThreadIdSchema });
+export type ThreadHandoffChainParams = z.infer<typeof threadHandoffChainParamsSchema>;
+export const threadHandoffChainLinkSchema = z.object({
+  kind: z.enum(["handoff", "return"]),
+  sourceThreadId: hostThreadIdSchema,
+  targetThreadId: hostThreadIdSchema,
+  createdAtMs: z.int().nonnegative(),
+  provider: installedPluginIdSchema.optional(),
+});
+export type ThreadHandoffChainLink = z.infer<typeof threadHandoffChainLinkSchema>;
+
+export const THREAD_HANDOFF_CHAIN_MAX_THREADS = 32;
+export const threadHandoffChainResultSchema = z.object({
+  headThreadId: hostThreadIdSchema,
+  threads: z
+    .array(
+      z.object({
+        threadId: hostThreadIdSchema,
+        receivedAtMs: z.int().nonnegative().optional(),
+      }),
+    )
+    .min(1)
+    .max(THREAD_HANDOFF_CHAIN_MAX_THREADS),
+  links: z.array(threadHandoffChainLinkSchema),
+});
+export type ThreadHandoffChainResult = z.infer<typeof threadHandoffChainResultSchema>;

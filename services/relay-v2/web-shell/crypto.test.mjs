@@ -72,6 +72,7 @@ import {
   createProxiedWebSocketClass,
   createProxiedWorkerClass,
   createProxiedXMLHttpRequestClass,
+  createSwRegistrationController,
   createTunnelModuleLoader,
   extractDownloadFilename,
   fetchOverSessionNoSw,
@@ -3446,6 +3447,517 @@ describe("Relay v2 No-SW HTTP/DOM Parity & Tunnel ES-Module Loader", () => {
       else globalThis.__CODEXHOST_TUNNEL_IMPORT__ = prevTunnelImport;
       harness.session.close();
     }
+  });
+
+  it("intercepts runtime Vite <link> stylesheets and modulepreload/preload tags in tunnel-nosw mode", async () => {
+    const cssText = [
+      '.dock { background: url("./dock-bg.svg"); }',
+      '@font-face { src: url("/assets/mono.woff2") format("woff2"); }',
+      '.ext { mask: url("https://cdn.external.example/mask.svg"); }',
+      '.inline { background: url("data:image/png;base64,AA=="); }',
+    ].join("\n");
+    const extCssText = '.widget { background: url("./widget-icon.png"); }';
+    const cssSri = await computeSha256Sri(utf8Encode(cssText));
+    const chunkCode = 'export const DOCK = "ready";';
+    const preloadChunkCode = 'export const PRELOAD = "ready";';
+
+    const requestedPaths = [];
+    const harness = await createLoopbackSession(async (req) => {
+      requestedPaths.push(req.path);
+      if (req.path === "/assets/DockSurface-test.css") {
+        return { status: 200, headers: { "content-type": "text/css" }, body: cssText };
+      }
+      if (req.path === "/assets/concurrent.css") {
+        return {
+          status: 200,
+          headers: { "content-type": "text/css" },
+          body: ".c { display: grid; }",
+        };
+      }
+      if (req.path === "/assets/tampered.css") {
+        return {
+          status: 200,
+          headers: { "content-type": "text/css" },
+          body: ".bad { color: red; }",
+        };
+      }
+      if (req.path === "/assets/dock-bg.svg") {
+        return { status: 200, headers: { "content-type": "image/svg+xml" }, body: "<svg/>" };
+      }
+      if (req.path === "/assets/mono.woff2") {
+        return {
+          status: 200,
+          headers: { "content-type": "font/woff2" },
+          body: new Uint8Array([0x77, 0x4f, 0x46, 0x32]),
+        };
+      }
+      if (req.path === "/api/extensions/assets/demo/panel.css") {
+        return { status: 200, headers: { "content-type": "text/css" }, body: extCssText };
+      }
+      if (req.path === "/api/extensions/assets/demo/widget-icon.png") {
+        return {
+          status: 200,
+          headers: { "content-type": "image/png" },
+          body: new Uint8Array([137, 80, 78, 71]),
+        };
+      }
+      if (req.path === "/assets/chunk-test.js") {
+        return { status: 200, headers: { "content-type": "text/javascript" }, body: chunkCode };
+      }
+      if (req.path === "/assets/chunk-preload.js") {
+        return {
+          status: 200,
+          headers: { "content-type": "text/javascript" },
+          body: preloadChunkCode,
+        };
+      }
+      return { status: 404, body: "not found" };
+    });
+
+    let blobSeq = 0;
+    const createdBlobs = new Map();
+    const MockURL = {
+      createObjectURL(blob) {
+        const url = `blob:https://192.168.1.5:8443/link-${++blobSeq}`;
+        createdBlobs.set(url, blob);
+        return url;
+      },
+      revokeObjectURL() {},
+    };
+
+    const rawOriginInsertions = [];
+
+    class MockNode extends EventTarget {
+      constructor(tagName = "") {
+        super();
+        this.nodeType = 1;
+        this.tagName = tagName;
+        this.children = [];
+        this.parentNode = null;
+        this.isConnected = true;
+      }
+      get firstChild() {
+        return this.children[0] || null;
+      }
+      appendChild(child) {
+        child.parentNode = this;
+        this.children.push(child);
+        if (child.tagName === "LINK") {
+          const href = child.getAttribute?.("href") || "";
+          if (href && !href.startsWith("blob:") && !href.startsWith("data:")) {
+            rawOriginInsertions.push(href);
+          } else if (href.startsWith("blob:") && child.rel === "stylesheet") {
+            // Simulate browser asynchronous CSSOM load + native `load` event for blob stylesheets.
+            queueMicrotask(() => {
+              const ev = new Event("load");
+              if (typeof child.onload === "function") child.onload(ev);
+              child.dispatchEvent(ev);
+            });
+          }
+        }
+        return child;
+      }
+      insertBefore(node, ref) {
+        node.parentNode = this;
+        const idx = ref ? this.children.indexOf(ref) : -1;
+        if (idx >= 0) this.children.splice(idx, 0, node);
+        else this.children.push(node);
+        if (node.tagName === "LINK") {
+          const href = node.getAttribute?.("href") || "";
+          if (href && !href.startsWith("blob:") && !href.startsWith("data:")) {
+            rawOriginInsertions.push(href);
+          } else if (href.startsWith("blob:") && node.rel === "stylesheet") {
+            queueMicrotask(() => {
+              const ev = new Event("load");
+              if (typeof node.onload === "function") node.onload(ev);
+              node.dispatchEvent(ev);
+            });
+          }
+        }
+        return node;
+      }
+      removeChild(child) {
+        const idx = this.children.indexOf(child);
+        if (idx >= 0) this.children.splice(idx, 1);
+        child.parentNode = null;
+        return child;
+      }
+      remove() {
+        this.parentNode?.removeChild(this);
+      }
+    }
+
+    class MockElement extends MockNode {
+      constructor(tagName) {
+        super(tagName);
+        this._attrs = new Map();
+      }
+      setAttribute(name, value) {
+        this._attrs.set(String(name), String(value));
+      }
+      getAttribute(name) {
+        return this._attrs.has(name) ? this._attrs.get(name) : null;
+      }
+      hasAttribute(name) {
+        return this._attrs.has(name);
+      }
+      removeAttribute(name) {
+        this._attrs.delete(name);
+      }
+      append(...nodes) {
+        for (const n of nodes) this.appendChild(n);
+      }
+      prepend(...nodes) {
+        for (const n of nodes.reverse()) this.insertBefore(n, this.firstChild);
+      }
+    }
+
+    class MockLink extends MockElement {
+      constructor() {
+        super("LINK");
+        this.onload = null;
+        this.onerror = null;
+      }
+      get rel() {
+        return this.getAttribute("rel") || "";
+      }
+      set rel(v) {
+        this.setAttribute("rel", v);
+      }
+      get as() {
+        return this.getAttribute("as") || "";
+      }
+      set as(v) {
+        this.setAttribute("as", v);
+      }
+      get href() {
+        return this.getAttribute("href") || "";
+      }
+      set href(v) {
+        this.setAttribute("href", v);
+      }
+      get type() {
+        return this.getAttribute("type") || "";
+      }
+      set type(v) {
+        this.setAttribute("type", v);
+      }
+    }
+
+    const headEl = new MockElement("HEAD");
+    const doc = {
+      baseURI: "https://192.168.1.5:8443/",
+      documentElement: new MockElement("HTML"),
+      head: headEl,
+      body: new MockElement("BODY"),
+      createElement(tag) {
+        if (tag === "link") return new MockLink();
+        return new MockElement(tag.toUpperCase());
+      },
+    };
+
+    const prevTunnelImport = globalThis.__CODEXHOST_TUNNEL_IMPORT__;
+    const moduleLoader = createTunnelModuleLoader({
+      origin: "https://192.168.1.5:8443",
+      fetchModuleText: async (modPath) => {
+        const res = await fetchOverSessionNoSw(
+          harness.session,
+          new URL(modPath, "https://192.168.1.5:8443"),
+          { method: "GET" },
+          null,
+        );
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return await res.text();
+      },
+      createBlobUrl: (code) =>
+        MockURL.createObjectURL(new Blob([code], { type: "text/javascript" })),
+    });
+
+    const config = {
+      assetCdnPrefix: "",
+      assetIntegrity: {
+        "/assets/DockSurface-test.css": cssSri,
+        "/assets/tampered.css": cssSri,
+      },
+      tunnelOnly: true,
+      moduleLoader,
+    };
+
+    const env = {
+      window: { location: new URL("https://192.168.1.5:8443/") },
+      location: new URL("https://192.168.1.5:8443/"),
+      document: doc,
+      URL: MockURL,
+      Node: MockNode,
+      Element: MockElement,
+      HTMLLinkElement: MockLink,
+    };
+
+    const domProxies = installNoSwDomProxies(() => harness.session, config, env);
+
+    try {
+      // 1. Dynamic <link rel="stylesheet" href="/assets/DockSurface-test.css"> (Vite __vitePreload order:
+      //    appendChild FIRST, addEventListener("load"/"error") immediately AFTER).
+      const cssLink = new MockLink();
+      cssLink.rel = "stylesheet";
+      cssLink.href = "/assets/DockSurface-test.css";
+      cssLink.setAttribute("integrity", cssSri);
+      let cssOnloadFired = 0;
+      let cssErrorFired = 0;
+      cssLink.onload = () => {
+        cssOnloadFired += 1;
+      };
+      cssLink.onerror = () => {
+        cssErrorFired += 1;
+      };
+      headEl.appendChild(cssLink);
+
+      await new Promise((resolve, reject) => {
+        cssLink.addEventListener("load", () => resolve());
+        cssLink.addEventListener("error", () => reject(new Error("unexpected css error")));
+      });
+
+      assert.equal(rawOriginInsertions.length, 0, "must never insert unproxied /assets CSS link");
+      assert.equal(cssOnloadFired, 1);
+      assert.equal(cssErrorFired, 0);
+      assert.ok(cssLink.href.startsWith("blob:https://192.168.1.5:8443/link-"));
+      assert.equal(cssLink.type, "text/css");
+      assert.equal(cssLink.getAttribute("integrity"), null);
+      assert.equal(
+        cssLink.getAttribute("data-codexhost-tunnel-href"),
+        "/assets/DockSurface-test.css",
+      );
+
+      const cssBlob = createdBlobs.get(cssLink.href);
+      assert.equal(cssBlob.type, "text/css");
+      const rewrittenCss = await cssBlob.text();
+      assert.match(
+        rewrittenCss,
+        /\.dock \{ background: url\("blob:https:\/\/192\.168\.1\.5:8443\/link-\d+"\); \}/,
+      );
+      assert.match(
+        rewrittenCss,
+        /@font-face \{ src: url\("blob:https:\/\/192\.168\.1\.5:8443\/link-\d+"\) format\("woff2"\); \}/,
+      );
+      assert.match(rewrittenCss, /https:\/\/cdn\.external\.example\/mask\.svg/);
+      assert.match(rewrittenCss, /data:image\/png;base64,AA==/);
+
+      // 2. Duplicate preload reuses cached CSS Blob URL with zero extra tunnel fetches or Blob allocations.
+      const fetchCountAfterFirst = requestedPaths.filter(
+        (p) => p === "/assets/DockSurface-test.css",
+      ).length;
+      const blobCountAfterFirst = createdBlobs.size;
+      assert.equal(fetchCountAfterFirst, 1);
+
+      const dupCssLink = new MockLink();
+      dupCssLink.rel = "stylesheet";
+      dupCssLink.href = "/assets/DockSurface-test.css";
+      headEl.append(dupCssLink);
+      await new Promise((resolve, reject) => {
+        dupCssLink.addEventListener("load", () => resolve());
+        dupCssLink.addEventListener("error", () => reject(new Error("unexpected dup css error")));
+      });
+      assert.equal(dupCssLink.href, cssLink.href);
+      assert.equal(
+        requestedPaths.filter((p) => p === "/assets/DockSurface-test.css").length,
+        1,
+        "cached CSS must not refetch over tunnel",
+      );
+      assert.equal(
+        createdBlobs.size,
+        blobCountAfterFirst,
+        "cached CSS must not allocate extra Blobs",
+      );
+      assert.equal(domProxies.cssBlobCache.get("/assets/DockSurface-test.css"), cssLink.href);
+
+      // 2b. Concurrent duplicate preloads share one in-flight tunnel fetch and identical Blob URL.
+      const concA = new MockLink();
+      concA.rel = "stylesheet";
+      concA.href = "/assets/concurrent.css";
+      const concB = new MockLink();
+      concB.rel = "stylesheet";
+      concB.href = "/assets/concurrent.css";
+      headEl.appendChild(concA);
+      headEl.appendChild(concB);
+      await Promise.all([
+        new Promise((resolve, reject) => {
+          concA.addEventListener("load", () => resolve());
+          concA.addEventListener("error", () => reject(new Error("concA failed")));
+        }),
+        new Promise((resolve, reject) => {
+          concB.addEventListener("load", () => resolve());
+          concB.addEventListener("error", () => reject(new Error("concB failed")));
+        }),
+      ]);
+      assert.equal(concA.href, concB.href);
+      assert.equal(
+        requestedPaths.filter((p) => p === "/assets/concurrent.css").length,
+        1,
+        "concurrent preloads must coalesce into a single tunnel fetch",
+      );
+
+      // 3. Extension stylesheet under /api/extensions/assets/* via prepend() also proxies cleanly.
+      const extLink = new MockLink();
+      extLink.rel = "stylesheet";
+      extLink.href = "/api/extensions/assets/demo/panel.css";
+      headEl.prepend(extLink);
+      await new Promise((resolve, reject) => {
+        extLink.addEventListener("load", () => resolve());
+        extLink.addEventListener("error", () => reject(new Error("unexpected ext css error")));
+      });
+      assert.ok(extLink.href.startsWith("blob:"));
+      const rewrittenExtCss = await createdBlobs.get(extLink.href).text();
+      assert.match(rewrittenExtCss, /url\("blob:https:\/\/192\.168\.1\.5:8443\/link-\d+"\)/);
+
+      // 4. Tampered SRI stylesheet fires `error`, does NOT attach to DOM, and does NOT cache.
+      const badLink = new MockLink();
+      badLink.rel = "stylesheet";
+      badLink.href = "/assets/tampered.css";
+      let badOnerrorFired = 0;
+      badLink.onerror = () => {
+        badOnerrorFired += 1;
+      };
+      headEl.appendChild(badLink);
+      await new Promise((resolve, reject) => {
+        badLink.addEventListener("error", () => resolve());
+        badLink.addEventListener("load", () => reject(new Error("tampered CSS must not load")));
+      });
+      assert.equal(badOnerrorFired, 1);
+      assert.equal(badLink.parentNode, null);
+      assert.equal(domProxies.cssBlobCache.has("/assets/tampered.css"), false);
+
+      // 5. Dynamic <link rel="modulepreload" href="/assets/chunk-test.js"> warms tunnelModuleLoader
+      //    without hitting raw origin and dispatches `load` cleanly (both onload & addEventListener).
+      const modPreload = new MockLink();
+      modPreload.rel = "modulepreload";
+      modPreload.href = "/assets/chunk-test.js";
+      let modOnloadFired = 0;
+      modPreload.onload = () => {
+        modOnloadFired += 1;
+      };
+      headEl.appendChild(modPreload);
+      await new Promise((resolve, reject) => {
+        modPreload.addEventListener("load", () => resolve());
+        modPreload.addEventListener("error", () =>
+          reject(new Error("unexpected modulepreload error")),
+        );
+      });
+      assert.equal(modOnloadFired, 1);
+      assert.equal(
+        modPreload.parentNode,
+        null,
+        "modulepreload must not append unproxied link to DOM",
+      );
+      assert.ok(moduleLoader.cache.has("/assets/chunk-test.js"));
+      assert.ok(moduleLoader.cache.get("/assets/chunk-test.js").startsWith("blob:"));
+
+      // 6. Dynamic <link rel="preload" as="script" href="/assets/chunk-preload.js"> via insertBefore.
+      const scriptPreload = new MockLink();
+      scriptPreload.rel = "preload";
+      scriptPreload.as = "script";
+      scriptPreload.href = "/assets/chunk-preload.js";
+      headEl.insertBefore(scriptPreload, headEl.firstChild);
+      await new Promise((resolve, reject) => {
+        scriptPreload.addEventListener("load", () => resolve());
+        scriptPreload.addEventListener("error", () =>
+          reject(new Error("unexpected script preload error")),
+        );
+      });
+      assert.equal(scriptPreload.parentNode, null);
+      assert.ok(moduleLoader.cache.has("/assets/chunk-preload.js"));
+
+      // 7. Missing modulepreload target dispatches `error` cleanly without raw origin insertion.
+      const missingPreload = new MockLink();
+      missingPreload.rel = "modulepreload";
+      missingPreload.href = "/assets/missing-chunk.js";
+      headEl.appendChild(missingPreload);
+      await new Promise((resolve, reject) => {
+        missingPreload.addEventListener("error", () => resolve());
+        missingPreload.addEventListener("load", () =>
+          reject(new Error("missing chunk must error")),
+        );
+      });
+      assert.equal(rawOriginInsertions.length, 0);
+    } finally {
+      if (prevTunnelImport === undefined) delete globalThis.__CODEXHOST_TUNNEL_IMPORT__;
+      else globalThis.__CODEXHOST_TUNNEL_IMPORT__ = prevTunnelImport;
+      harness.session.close();
+    }
+  });
+
+  it("caches SecurityError on serviceWorker.register so self-signed certs only register once", async () => {
+    // 1. Immediate SecurityError during kickOffEarly caches permanent block across subsequent calls.
+    let registerCalls = 0;
+    const secErr = new DOMException(
+      "Failed to register a ServiceWorker: An SSL certificate error occurred when fetching the script.",
+      "SecurityError",
+    );
+    const controller = createSwRegistrationController(() => ({
+      register() {
+        registerCalls += 1;
+        return Promise.reject(secErr);
+      },
+    }));
+
+    assert.equal(controller.isPermanentlyBlocked(), false);
+    const earlyRes = await controller.kickOffEarly();
+    assert.equal(earlyRes, null);
+    assert.equal(registerCalls, 1);
+    assert.equal(controller.isPermanentlyBlocked(), true);
+
+    await assert.rejects(
+      () => controller.register(),
+      (err) => err === secErr,
+    );
+    assert.equal(controller.kickOffEarly(), null);
+    assert.equal(registerCalls, 1, "must not re-invoke serviceWorker.register after SecurityError");
+
+    // 2. Concurrent in-flight kickOffEarly + register shares the single pending registration attempt.
+    let inflightCalls = 0;
+    let rejectInflight;
+    const inflightController = createSwRegistrationController(() => ({
+      register() {
+        inflightCalls += 1;
+        return new Promise((_resolve, reject) => {
+          rejectInflight = reject;
+        });
+      },
+    }));
+
+    const earlyPending = inflightController.kickOffEarly();
+    const secondPending = inflightController.register();
+    assert.equal(inflightCalls, 1);
+    rejectInflight(secErr);
+
+    assert.equal(await earlyPending, null);
+    await assert.rejects(
+      () => secondPending,
+      (err) => err === secErr,
+    );
+    assert.equal(inflightController.isPermanentlyBlocked(), true);
+    await assert.rejects(
+      () => inflightController.register(),
+      (err) => err === secErr,
+    );
+    assert.equal(inflightCalls, 1);
+
+    // 3. Transient non-SecurityError does not permanently block future retries.
+    let transientCalls = 0;
+    const fakeReg = { active: { state: "activated" } };
+    const transientController = createSwRegistrationController(() => ({
+      register() {
+        transientCalls += 1;
+        if (transientCalls === 1) {
+          return Promise.reject(new TypeError("Failed to fetch /sw.js"));
+        }
+        return Promise.resolve(fakeReg);
+      },
+    }));
+
+    assert.equal(await transientController.kickOffEarly(), null);
+    assert.equal(transientController.isPermanentlyBlocked(), false);
+    assert.equal(await transientController.register(), fakeReg);
+    assert.equal(transientCalls, 2);
   });
 });
 

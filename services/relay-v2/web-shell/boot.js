@@ -818,14 +818,84 @@ async function fetchRelayInfo(relayUrl) {
   }
 }
 
+function isSwPermanentlyBlockedError(err) {
+  if (!err) return false;
+  if (err.name === "SecurityError") return true;
+  const msg = typeof err.message === "string" ? err.message : "";
+  return /securityerror|ssl certificate error/i.test(msg);
+}
+
+/**
+ * Manage Service Worker registration with deduplication and permanent SecurityError caching
+ * (e.g., self-signed TLS certificates where repeated register() calls spam console errors).
+ */
+export function createSwRegistrationController(
+  getServiceWorker = () =>
+    typeof navigator !== "undefined" && "serviceWorker" in navigator
+      ? navigator.serviceWorker
+      : null,
+) {
+  let permanentlyBlocked = false;
+  let blockedError = null;
+  let pendingPromise = null;
+
+  const register = () => {
+    if (permanentlyBlocked) {
+      return Promise.reject(
+        blockedError || new DOMException("Service Worker registration is blocked", "SecurityError"),
+      );
+    }
+    const sw = getServiceWorker();
+    if (!sw || typeof sw.register !== "function") {
+      return Promise.reject(new Error("Service Worker is required for Relay v2 remote access"));
+    }
+    if (pendingPromise) return pendingPromise;
+
+    let rawAttempt;
+    try {
+      rawAttempt = Promise.resolve(sw.register("/sw.js", { scope: "/" }));
+    } catch (syncErr) {
+      rawAttempt = Promise.reject(syncErr);
+    }
+
+    const attempt = rawAttempt
+      .catch((err) => {
+        if (isSwPermanentlyBlockedError(err)) {
+          permanentlyBlocked = true;
+          blockedError = err;
+        }
+        throw err;
+      })
+      .finally(() => {
+        if (pendingPromise === attempt) {
+          pendingPromise = null;
+        }
+      });
+
+    pendingPromise = attempt;
+    return attempt;
+  };
+
+  const kickOffEarly = () => {
+    if (permanentlyBlocked) return null;
+    const sw = getServiceWorker();
+    if (!sw || typeof sw.register !== "function") return null;
+    return register().catch(() => null);
+  };
+
+  return {
+    register,
+    kickOffEarly,
+    isPermanentlyBlocked: () => permanentlyBlocked,
+  };
+}
+
 /**
  * Kick off Service Worker registration immediately so it downloads & activates
  * in parallel with the E2EE WebSocket handshake rather than sequentially after.
  */
-const earlySwRegisterPromise =
-  typeof navigator !== "undefined" && "serviceWorker" in navigator
-    ? navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => null)
-    : null;
+const swRegistrationController = createSwRegistrationController();
+const earlySwRegisterPromise = swRegistrationController.kickOffEarly();
 
 /**
  * Register `/sw.js` and bind a MessageChannel bridging HTTP fetches to `session`.
@@ -834,13 +904,12 @@ async function registerAndBindServiceWorker(
   session,
   { appVersion, hostId = "", cdnBaseUrl = "", assetIntegrity = {} },
 ) {
-  if (!("serviceWorker" in navigator)) {
+  if (!("serviceWorker" in navigator) || swRegistrationController.isPermanentlyBlocked()) {
     throw new Error("Service Worker is required for Relay v2 remote access");
   }
 
-  const registration =
-    (await earlySwRegisterPromise) ||
-    (await navigator.serviceWorker.register("/sw.js", { scope: "/" }));
+  const earlyRegistration = earlySwRegisterPromise ? await earlySwRegisterPromise : null;
+  const registration = earlyRegistration || (await swRegistrationController.register());
   const readyReg = await navigator.serviceWorker.ready;
   const worker =
     readyReg.active || registration.active || registration.installing || registration.waiting;
@@ -3006,7 +3075,7 @@ async function rewriteTunnelCss(cssText, stylesheetPath, fetchBlobUrl, origin) {
   let match;
   while ((match = urlRe.exec(cssText)) !== null) {
     const rawRef = (match[1] ?? match[2] ?? match[3] ?? "").trim();
-    if (!rawRef || /^(?:data:|blob:|https?:|\/\/|#)/i.test(rawRef)) continue;
+    if (!rawRef || /^(?:data:|blob:|#)/i.test(rawRef)) continue;
     let resolved;
     try {
       resolved = new URL(rawRef, new URL(stylesheetPath, origin));
@@ -3043,7 +3112,7 @@ async function rewriteTunnelCss(cssText, stylesheetPath, fetchBlobUrl, origin) {
     const key = `${item.resolved.pathname}${item.resolved.search}`;
     const blobUrl = resolvedUrls.get(key);
     out += cssText.slice(cursor, item.start);
-    out += blobUrl ? `url("${blobUrl}")` : cssText.slice(item.start, item.end);
+    out += blobUrl ? `url("${blobUrl}${item.resolved.hash}")` : cssText.slice(item.start, item.end);
     cursor = item.end;
   }
   out += cssText.slice(cursor);
@@ -3267,6 +3336,9 @@ export function installNoSwDomProxies(getSession, config = noSwRuntimeConfig, en
   const MAX_MEDIA_CACHE = 256;
   const mediaBlobCache = new Map();
   const mediaInflight = new Map();
+  const cssBlobCache = new Map();
+  const cssBlobInflight = new Map();
+  const cssAssetBlobCache = new Map();
   const elementControllers = new WeakMap();
   const elementOneShotUrls = new WeakMap();
   const elementErrorListeners = new WeakMap();
@@ -3311,6 +3383,14 @@ export function installNoSwDomProxies(getSession, config = noSwRuntimeConfig, en
       return true;
     }
     return String(el.tagName || "").toUpperCase() === "SCRIPT";
+  };
+
+  const isLinkElement = (el) => {
+    if (!el || el.nodeType !== 1) return false;
+    if (typeof env.HTMLLinkElement === "function" && el instanceof env.HTMLLinkElement) {
+      return true;
+    }
+    return String(el.tagName || "").toUpperCase() === "LINK";
   };
 
   const resolveProxiedUrl = (rawUrl) => {
@@ -3720,28 +3800,247 @@ export function installNoSwDomProxies(getSession, config = noSwRuntimeConfig, en
     };
   }
 
-  // Dynamic <script> insertion proxy for /codexhost-settings.js, /plugins/*, and tunnel-only scripts.
-  const dispatchScriptEvent = (script, type) => {
+  // Dynamic <script> and <link> insertion proxies for /codexhost-settings.js, /plugins/*,
+  // /api/extensions/assets/*, and tunnel-only /assets/* & /preview/* preloads/stylesheets.
+  const dispatchElementEvent = (el, type) => {
     const ev = new Event(type);
-    const handler = script[`on${type}`];
+    const handler = el[`on${type}`];
     let calledByDispatch = false;
-    if (typeof script.dispatchEvent === "function") {
-      // On real HTMLScriptElement, dispatchEvent invokes on<type> automatically; on plain mock
+    if (typeof el.dispatchEvent === "function") {
+      // On real HTMLElement, dispatchEvent invokes on<type> automatically; on plain mock
       // EventTargets it does not, so invoke on<type> only if not native HTMLElement.
-      const isNativeDom =
-        typeof env.HTMLElement === "function" && script instanceof env.HTMLElement;
+      const isNativeDom = typeof env.HTMLElement === "function" && el instanceof env.HTMLElement;
       if (isNativeDom) {
         calledByDispatch = true;
       }
-      script.dispatchEvent(ev);
+      el.dispatchEvent(ev);
     }
     if (!calledByDispatch && typeof handler === "function") {
       try {
-        handler.call(script, ev);
+        handler.call(el, ev);
       } catch (err) {
         console.error(err);
       }
     }
+  };
+
+  const fetchCssAssetBlobUrl = (urlObj) => {
+    const key = `${urlObj.pathname}${urlObj.search}`;
+    const existing = cssAssetBlobCache.get(key);
+    if (existing) return existing;
+    const session = getSession();
+    if (!session) return Promise.resolve("");
+    const promise = fetchOverSessionNoSw(session, urlObj, { method: "GET" }, null)
+      .then(async (res) => {
+        if (!res.ok) return "";
+        const blob = await res.blob();
+        return UrlCtor.createObjectURL(blob);
+      })
+      .catch(() => "")
+      .then((blobUrl) => {
+        if (!blobUrl) cssAssetBlobCache.delete(key);
+        return blobUrl;
+      });
+    cssAssetBlobCache.set(key, promise);
+    return promise;
+  };
+
+  const loadTunnelStylesheetBlobUrl = (parsed, fallbackIntegrity = "") => {
+    const cacheKey = `${parsed.pathname}${parsed.search}`;
+    const cached = cssBlobCache.get(cacheKey);
+    if (cached) return Promise.resolve(cached);
+    const inflight = cssBlobInflight.get(cacheKey);
+    if (inflight) return inflight;
+
+    const promise = (async () => {
+      const session = getSession();
+      if (!session) throw new Error("Tunnel is not connected");
+      const res = await fetchOverSessionNoSw(session, parsed, { method: "GET" }, null);
+      if (!res.ok) throw new Error(`Stylesheet HTTP ${res.status} for ${parsed.pathname}`);
+      const cssText = await res.text();
+      const expectedSri = config.assetIntegrity?.[parsed.pathname] || fallbackIntegrity || null;
+      if (expectedSri) {
+        const ok = await verifySha256Sri(utf8Encode(cssText), expectedSri);
+        if (!ok) throw new Error(`SRI mismatch for ${parsed.pathname}`);
+      }
+      const { origin } = getOriginAndBase();
+      const rewrittenCss = await rewriteTunnelCss(
+        cssText,
+        parsed.pathname,
+        fetchCssAssetBlobUrl,
+        origin || parsed.origin,
+      );
+      const blobUrl = UrlCtor.createObjectURL(new Blob([rewrittenCss], { type: "text/css" }));
+      cssBlobCache.set(cacheKey, blobUrl);
+      return blobUrl;
+    })().finally(() => {
+      cssBlobInflight.delete(cacheKey);
+    });
+
+    cssBlobInflight.set(cacheKey, promise);
+    return promise;
+  };
+
+  const resolveProxiedLink = (link) => {
+    if (!isLinkElement(link) || link.__codexhostLinkProxied) return null;
+    const rawRel =
+      (typeof link.getAttribute === "function" ? link.getAttribute("rel") : "") || link.rel || "";
+    const relTokens = String(rawRel).trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (relTokens.length === 0) return null;
+    const isStylesheet = relTokens.includes("stylesheet");
+    const isModulePreload = relTokens.includes("modulepreload");
+    const isPreload = relTokens.includes("preload");
+    const isPrefetch = relTokens.includes("prefetch");
+    if (!isStylesheet && !isModulePreload && !isPreload && !isPrefetch) return null;
+
+    const rawAs =
+      (typeof link.getAttribute === "function" ? link.getAttribute("as") : "") || link.as || "";
+    const asAttr = String(rawAs).trim().toLowerCase();
+
+    const rawHref =
+      (typeof link.getAttribute === "function" ? link.getAttribute("href") : "") || link.href || "";
+    const trimmed = String(rawHref).trim();
+    if (!trimmed || /^(?:blob:|data:|javascript:)/i.test(trimmed)) return null;
+
+    const { origin, baseHref } = getOriginAndBase();
+    let parsed;
+    try {
+      parsed = new URL(trimmed, baseHref);
+    } catch {
+      return null;
+    }
+    if (parsed.origin !== origin) return null;
+    const p = parsed.pathname;
+    const isTarget =
+      p.startsWith("/api/extensions/assets/") ||
+      p.startsWith("/plugins/") ||
+      (config.tunnelOnly && (p.startsWith("/assets/") || p.startsWith("/preview/")));
+    if (!isTarget) return null;
+
+    let kind = "preload-other";
+    if (isStylesheet) {
+      kind = "stylesheet";
+    } else if (isModulePreload || (isPreload && asAttr === "script")) {
+      kind = "modulepreload";
+    } else if (isPreload && asAttr === "style") {
+      kind = "preload-style";
+    }
+    return { parsed, kind };
+  };
+
+  const applyStylesheetBlobToLink = (link, parsed, blobCssUrl) => {
+    if (origSetAttr) {
+      origSetAttr.call(link, "href", blobCssUrl);
+      origSetAttr.call(link, "type", "text/css");
+      origSetAttr.call(link, "data-codexhost-tunnel-href", parsed.pathname);
+      if (origRemoveAttr) origRemoveAttr.call(link, "integrity");
+    } else {
+      link.href = blobCssUrl;
+      link.type = "text/css";
+    }
+  };
+
+  const interceptLinkInsertion = (link, insertNative) => {
+    const resolved = resolveProxiedLink(link);
+    if (!resolved) return false;
+    link.__codexhostLinkProxied = true;
+
+    const { parsed, kind } = resolved;
+    const cacheKey = `${parsed.pathname}${parsed.search}`;
+
+    if (kind === "stylesheet") {
+      const cachedBlobUrl = cssBlobCache.get(cacheKey);
+      if (cachedBlobUrl) {
+        applyStylesheetBlobToLink(link, parsed, cachedBlobUrl);
+        insertNative(link);
+        return true;
+      }
+
+      let cancelled = false;
+      const origRemove = typeof link.remove === "function" ? link.remove.bind(link) : null;
+      link.remove = () => {
+        cancelled = true;
+        if (origRemove) origRemove();
+      };
+
+      const fallbackIntegrity = String(
+        (typeof link.getAttribute === "function" ? link.getAttribute("integrity") : "") ||
+          link.integrity ||
+          "",
+      ).trim();
+
+      void loadTunnelStylesheetBlobUrl(parsed, fallbackIntegrity)
+        .then((blobCssUrl) => {
+          if (cancelled) return;
+          applyStylesheetBlobToLink(link, parsed, blobCssUrl);
+          insertNative(link);
+        })
+        .catch(() => {
+          if (!cancelled) {
+            dispatchElementEvent(link, "error");
+          }
+        });
+      return true;
+    }
+
+    let cancelled = false;
+    const origRemove = typeof link.remove === "function" ? link.remove.bind(link) : null;
+    link.remove = () => {
+      cancelled = true;
+      if (origRemove) origRemove();
+    };
+
+    if (kind === "modulepreload") {
+      const loader = config.moduleLoader;
+      const warmFn =
+        loader && typeof loader.loadModule === "function"
+          ? loader.loadModule
+          : loader && typeof loader.load === "function"
+            ? loader.load
+            : null;
+      if (warmFn) {
+        try {
+          void Promise.resolve(warmFn.call(loader, cacheKey))
+            .then(() => {
+              if (!cancelled) dispatchElementEvent(link, "load");
+            })
+            .catch(() => {
+              if (!cancelled) dispatchElementEvent(link, "error");
+            });
+        } catch {
+          queueMicrotask(() => {
+            if (!cancelled) dispatchElementEvent(link, "error");
+          });
+        }
+      } else {
+        queueMicrotask(() => {
+          if (!cancelled) dispatchElementEvent(link, "load");
+        });
+      }
+      return true;
+    }
+
+    if (kind === "preload-style") {
+      const fallbackIntegrity = String(
+        (typeof link.getAttribute === "function" ? link.getAttribute("integrity") : "") ||
+          link.integrity ||
+          "",
+      ).trim();
+
+      void loadTunnelStylesheetBlobUrl(parsed, fallbackIntegrity)
+        .then(() => {
+          if (!cancelled) dispatchElementEvent(link, "load");
+        })
+        .catch(() => {
+          if (!cancelled) dispatchElementEvent(link, "error");
+        });
+      return true;
+    }
+
+    void fetchCssAssetBlobUrl(parsed).finally(() => {
+      if (!cancelled) dispatchElementEvent(link, "load");
+    });
+    return true;
   };
 
   const resolveProxiedScript = (script) => {
@@ -3856,7 +4155,7 @@ export function installNoSwDomProxies(getSession, config = noSwRuntimeConfig, en
         insertNative(script);
       } catch {
         if (!cancelled) {
-          dispatchScriptEvent(script, "error");
+          dispatchElementEvent(script, "error");
         }
       }
     })();
@@ -3864,12 +4163,15 @@ export function installNoSwDomProxies(getSession, config = noSwRuntimeConfig, en
     return true;
   };
 
+  const interceptDynamicInsertion = (node, insertNative) =>
+    interceptScriptInsertion(node, insertNative) || interceptLinkInsertion(node, insertNative);
+
   const NodeProto = env.Node?.prototype;
   const origAppendChild = NodeProto?.appendChild;
   const origInsertBefore = NodeProto?.insertBefore;
   if (NodeProto && origAppendChild) {
     NodeProto.appendChild = function ProxiedAppendChild(child) {
-      if (interceptScriptInsertion(child, (node) => origAppendChild.call(this, node))) {
+      if (interceptDynamicInsertion(child, (node) => origAppendChild.call(this, node))) {
         return child;
       }
       return origAppendChild.call(this, child);
@@ -3878,7 +4180,7 @@ export function installNoSwDomProxies(getSession, config = noSwRuntimeConfig, en
   if (NodeProto && origInsertBefore) {
     NodeProto.insertBefore = function ProxiedInsertBefore(newNode, referenceNode) {
       if (
-        interceptScriptInsertion(newNode, (node) => {
+        interceptDynamicInsertion(newNode, (node) => {
           const ref = referenceNode && referenceNode.parentNode === this ? referenceNode : null;
           return origInsertBefore.call(this, node, ref);
         })
@@ -3894,7 +4196,7 @@ export function installNoSwDomProxies(getSession, config = noSwRuntimeConfig, en
       const remaining = [];
       for (const node of nodes) {
         if (
-          !interceptScriptInsertion(node, (el) => {
+          !interceptDynamicInsertion(node, (el) => {
             if (origAppendChild) origAppendChild.call(this, el);
             else origAppend.call(this, el);
           })
@@ -3913,9 +4215,12 @@ export function installNoSwDomProxies(getSession, config = noSwRuntimeConfig, en
       const remaining = [];
       for (const node of nodes) {
         if (
-          !interceptScriptInsertion(node, (el) => {
-            if (origInsertBefore) origInsertBefore.call(this, el, this.firstChild || null);
-            else origPrepend.call(this, el);
+          !interceptDynamicInsertion(node, (el) => {
+            if (origInsertBefore) {
+              origInsertBefore.call(this, el, this.firstChild ?? this.children?.[0] ?? null);
+            } else {
+              origPrepend.call(this, el);
+            }
           })
         ) {
           remaining.push(node);
@@ -4088,6 +4393,8 @@ export function installNoSwDomProxies(getSession, config = noSwRuntimeConfig, en
 
   return {
     mediaBlobCache,
+    cssBlobCache,
+    cssAssetBlobCache,
     elementControllers,
     elementOneShotUrls,
     cleanupElementMedia,
@@ -4532,6 +4839,7 @@ async function mountTargetWebApp({
       }
       if (rawHref && !/^(?:https?:|data:|blob:|\/\/)/i.test(rawHref)) {
         const clone = document.importNode(node, true);
+        clone.__codexhostLinkProxied = true;
         const resolvedLink = new URL(rawHref, `${origin}/`);
         if (resolvedLink.origin === origin) {
           const blobUrl = await fetchTunnelAssetBlob(resolvedLink).catch(() => "");
@@ -5017,7 +5325,8 @@ export class ShellApp {
           this.swBridge.unbind();
           this.swBridge = null;
         }
-        let swUnavailable = !("serviceWorker" in navigator);
+        let swUnavailable =
+          !("serviceWorker" in navigator) || swRegistrationController.isPermanentlyBlocked();
         if (!swUnavailable) {
           try {
             this.swBridge = await registerAndBindServiceWorker(session, {

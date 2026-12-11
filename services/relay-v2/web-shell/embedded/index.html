@@ -21,6 +21,8 @@ const MUX_WS_BINARY = 0x23;
 const MUX_WS_CLOSE = 0x24;
 const MUX_WS_TEXT_PART = 0x25;
 const MUX_WS_BINARY_PART = 0x26;
+const MUX_WS_TEXT_GZIP = 0x27;
+const MUX_WS_TEXT_GZIP_PART = 0x28;
 const MUX_PING = 0x30;
 const MUX_PONG = 0x31;
 const MUX_ACK = 0x32;
@@ -31,6 +33,7 @@ const AES_GCM_NONCE_LEN = 12;
 const AES_GCM_TAG_LEN = 16;
 const MAX_HTTP_BODY_CHUNK = 64 * 1024;
 const MAX_WS_MESSAGE_BYTES = 16 * 1024 * 1024;
+const MUX_WS_MAX_MESSAGE_BYTES = MAX_WS_MESSAGE_BYTES;
 const MAX_REPLAY_RING_BYTES = 256 * 1024;
 const RESUME_GRACE_MS = 60_000;
 const PING_ACK_MAGIC = new Uint8Array([0x50, 0x47, 0x41, 0x4b]); // "PGAK"
@@ -929,6 +932,57 @@ const PROBE_MIN_TIMEOUT_MS = 600;
 const PROBE_MAX_TIMEOUT_MS = 1500;
 const UPLOAD_WS_BACKPRESSURE_BYTES = 1024 * 1024;
 const UPLOAD_WS_BACKPRESSURE_POLL_MS = 16;
+function supportsMuxGzipDecompress() {
+return typeof DecompressionStream === "function";
+}
+async function decompressWsGzipBounded(compressedBytes, maxBytes) {
+if (!supportsMuxGzipDecompress()) {
+throw new Error("DecompressionStream is unavailable for gzip WebSocket frame");
+}
+const source = new ReadableStream({
+start(controller) {
+controller.enqueue(compressedBytes);
+controller.close();
+},
+});
+const stream = source.pipeThrough(new DecompressionStream("gzip"));
+const reader = stream.getReader();
+const chunks = [];
+let total = 0;
+try {
+for (;;) {
+const { value, done } = await reader.read();
+if (done) break;
+const part =
+value instanceof Uint8Array
+? value
+: new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+total += part.byteLength;
+if (total > maxBytes) {
+const err = new Error("WebSocket message too large");
+err.code = "WS_MESSAGE_TOO_LARGE";
+try {
+await reader.cancel(err);
+} catch {
+}
+throw err;
+}
+chunks.push(part);
+}
+} finally {
+reader.releaseLock();
+}
+return chunks.length === 0 ? new Uint8Array(0) : concatBytes(...chunks);
+}
+function dispatchWsOrdered(wsStream, fn) {
+if (!wsStream._rxPending) {
+fn();
+return;
+}
+wsStream._rxChain = wsStream._rxChain.then(() => {
+fn();
+});
+}
 function normalizeBodyBytes(body) {
 if (body == null) return null;
 if (body instanceof Uint8Array) return body;
@@ -1808,12 +1862,30 @@ if (
 type === MUX_WS_OPEN_OK ||
 type === MUX_WS_TEXT ||
 type === MUX_WS_TEXT_PART ||
+type === MUX_WS_TEXT_GZIP ||
+type === MUX_WS_TEXT_GZIP_PART ||
 type === MUX_WS_BINARY ||
 type === MUX_WS_BINARY_PART ||
 type === MUX_WS_CLOSE
 ) {
 const wsStream = this._wsStreams.get(streamId);
 if (!wsStream) return;
+const resetWsFragments = () => {
+wsStream._rxTextParts = [];
+wsStream._rxTextBytes = 0;
+wsStream._rxBinaryParts = [];
+wsStream._rxBinaryBytes = 0;
+wsStream._rxGzipParts = [];
+wsStream._rxGzipBytes = 0;
+};
+const failWsTooLarge = () => {
+resetWsFragments();
+this._wsStreams.delete(streamId);
+dispatchWsOrdered(wsStream, () => {
+wsStream.onError(new Error("WebSocket message too large"));
+wsStream.onClose(1009, "message too large");
+});
+};
 if (type === MUX_WS_OPEN_OK) {
 let protocol = "";
 try {
@@ -1827,11 +1899,12 @@ if (!wsStream._rxTextParts) {
 wsStream._rxTextParts = [];
 wsStream._rxTextBytes = 0;
 }
-if (wsStream._rxTextBytes + payload.byteLength > MAX_WS_MESSAGE_BYTES) {
-wsStream._rxTextParts = [];
-wsStream._rxTextBytes = 0;
-wsStream.onError(new Error("WebSocket message too large"));
-wsStream.onClose(1009, "message too large");
+if (
+(wsStream._rxBinaryParts && wsStream._rxBinaryParts.length > 0) ||
+(wsStream._rxGzipParts && wsStream._rxGzipParts.length > 0) ||
+wsStream._rxTextBytes + payload.byteLength > MAX_WS_MESSAGE_BYTES
+) {
+failWsTooLarge();
 return;
 }
 wsStream._rxTextParts.push(payload.slice());
@@ -1839,30 +1912,83 @@ wsStream._rxTextBytes += payload.byteLength;
 } else if (type === MUX_WS_TEXT) {
 if (wsStream._rxTextParts && wsStream._rxTextParts.length > 0) {
 if (wsStream._rxTextBytes + payload.byteLength > MAX_WS_MESSAGE_BYTES) {
-wsStream._rxTextParts = [];
-wsStream._rxTextBytes = 0;
-wsStream.onError(new Error("WebSocket message too large"));
-wsStream.onClose(1009, "message too large");
+failWsTooLarge();
 return;
 }
 wsStream._rxTextParts.push(payload.slice());
 const combined = concatBytes(...wsStream._rxTextParts);
 wsStream._rxTextParts = [];
 wsStream._rxTextBytes = 0;
-wsStream.onMessage(utf8Decode(combined), false);
+const text = utf8Decode(combined);
+dispatchWsOrdered(wsStream, () => wsStream.onMessage(text, false));
 } else {
-wsStream.onMessage(utf8Decode(payload), false);
+const text = utf8Decode(payload);
+dispatchWsOrdered(wsStream, () => wsStream.onMessage(text, false));
 }
+} else if (type === MUX_WS_TEXT_GZIP_PART) {
+if (!wsStream._rxGzipParts) {
+wsStream._rxGzipParts = [];
+wsStream._rxGzipBytes = 0;
+}
+if (
+(wsStream._rxTextParts && wsStream._rxTextParts.length > 0) ||
+(wsStream._rxBinaryParts && wsStream._rxBinaryParts.length > 0) ||
+wsStream._rxGzipBytes + payload.byteLength > MAX_WS_MESSAGE_BYTES
+) {
+failWsTooLarge();
+return;
+}
+wsStream._rxGzipParts.push(payload.slice());
+wsStream._rxGzipBytes += payload.byteLength;
+} else if (type === MUX_WS_TEXT_GZIP) {
+let compressed;
+if (wsStream._rxGzipParts && wsStream._rxGzipParts.length > 0) {
+if (wsStream._rxGzipBytes + payload.byteLength > MAX_WS_MESSAGE_BYTES) {
+failWsTooLarge();
+return;
+}
+wsStream._rxGzipParts.push(payload.slice());
+compressed = concatBytes(...wsStream._rxGzipParts);
+wsStream._rxGzipParts = [];
+wsStream._rxGzipBytes = 0;
+} else {
+if (payload.byteLength > MAX_WS_MESSAGE_BYTES) {
+failWsTooLarge();
+return;
+}
+compressed = payload.slice();
+}
+if (!wsStream._rxChain) {
+wsStream._rxChain = Promise.resolve();
+wsStream._rxPending = 0;
+}
+const decompPromise = decompressWsGzipBounded(compressed, MAX_WS_MESSAGE_BYTES);
+decompPromise.catch(() => {});
+wsStream._rxPending += 1;
+wsStream._rxChain = wsStream._rxChain
+.then(() => decompPromise)
+.then((plainBytes) => {
+wsStream._rxPending -= 1;
+wsStream.onMessage(utf8Decode(plainBytes), false);
+})
+.catch((err) => {
+wsStream._rxPending -= 1;
+this._wsStreams.delete(streamId);
+const isTooLarge = err && err.code === "WS_MESSAGE_TOO_LARGE";
+wsStream.onError(err);
+wsStream.onClose(isTooLarge ? 1009 : 1007, err?.message || "Gzip decode failed");
+});
 } else if (type === MUX_WS_BINARY_PART) {
 if (!wsStream._rxBinaryParts) {
 wsStream._rxBinaryParts = [];
 wsStream._rxBinaryBytes = 0;
 }
-if (wsStream._rxBinaryBytes + payload.byteLength > MAX_WS_MESSAGE_BYTES) {
-wsStream._rxBinaryParts = [];
-wsStream._rxBinaryBytes = 0;
-wsStream.onError(new Error("WebSocket message too large"));
-wsStream.onClose(1009, "message too large");
+if (
+(wsStream._rxTextParts && wsStream._rxTextParts.length > 0) ||
+(wsStream._rxGzipParts && wsStream._rxGzipParts.length > 0) ||
+wsStream._rxBinaryBytes + payload.byteLength > MAX_WS_MESSAGE_BYTES
+) {
+failWsTooLarge();
 return;
 }
 wsStream._rxBinaryParts.push(payload.slice());
@@ -1870,19 +1996,17 @@ wsStream._rxBinaryBytes += payload.byteLength;
 } else if (type === MUX_WS_BINARY) {
 if (wsStream._rxBinaryParts && wsStream._rxBinaryParts.length > 0) {
 if (wsStream._rxBinaryBytes + payload.byteLength > MAX_WS_MESSAGE_BYTES) {
-wsStream._rxBinaryParts = [];
-wsStream._rxBinaryBytes = 0;
-wsStream.onError(new Error("WebSocket message too large"));
-wsStream.onClose(1009, "message too large");
+failWsTooLarge();
 return;
 }
 wsStream._rxBinaryParts.push(payload.slice());
 const combined = concatBytes(...wsStream._rxBinaryParts);
 wsStream._rxBinaryParts = [];
 wsStream._rxBinaryBytes = 0;
-wsStream.onMessage(combined, true);
+dispatchWsOrdered(wsStream, () => wsStream.onMessage(combined, true));
 } else {
-wsStream.onMessage(payload.slice(), true);
+const copy = payload.slice();
+dispatchWsOrdered(wsStream, () => wsStream.onMessage(copy, true));
 }
 } else if (type === MUX_WS_CLOSE) {
 let code = 1000;
@@ -1894,7 +2018,7 @@ if (parsed && typeof parsed.reason === "string") reason = parsed.reason;
 } catch {
 }
 this._wsStreams.delete(streamId);
-wsStream.onClose(code, reason);
+dispatchWsOrdered(wsStream, () => wsStream.onClose(code, reason));
 }
 }
 }
@@ -2167,10 +2291,14 @@ onClose?.(code, reason);
 this.waitUntilReady()
 .then(() => {
 if (closed) return;
-return this._sendMuxFrame(MUX_WS_OPEN, streamId, {
+const openPayload = {
 path,
 protocols: Array.isArray(protocols) ? protocols : protocols ? [protocols] : [],
-});
+};
+if (supportsMuxGzipDecompress()) {
+openPayload.acceptEncoding = "gzip";
+}
+return this._sendMuxFrame(MUX_WS_OPEN, streamId, openPayload);
 })
 .catch((err) => {
 if (closed) return;
@@ -2185,9 +2313,12 @@ return handle;
 const STORAGE_KEY = "codexhost.relayV2.hosts.v1";
 const ACTIVE_HOST_KEY = "codexhost.relayV2.activeHost.v1";
 const LANG_STORAGE_KEY = "codexhost.relayV2.lang";
-const OFFICIAL_RELAY_URL = "https://relay.chost.dev";
-const OFFICIAL_RELAY_HOST = "relay.chost.dev";
+const OFFICIAL_RELAY_URL = "https://ws.chost.dev";
+const OFFICIAL_RELAY_HOST = "ws.chost.dev";
 const STREAM_BODY_THRESHOLD = 32 * 1024;
+const MAX_NO_SW_REDIRECT_HOPS = 10;
+const MAX_IMAGE_CACHE_BYTES = 8 * 1024 * 1024;
+const MAX_AV_MEDIA_BYTES = 64 * 1024 * 1024;
 const SUPPORTS_GZIP_DECOMPRESS = typeof DecompressionStream === "function";
 const NativeWebSocket = globalThis.WebSocket;
 const NativeFetch =
@@ -2195,6 +2326,7 @@ typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : nul
 const NativeEventSource = globalThis.EventSource;
 const NativeXMLHttpRequest =
 typeof globalThis.XMLHttpRequest === "function" ? globalThis.XMLHttpRequest : null;
+const NativeWorker = typeof globalThis.Worker === "function" ? globalThis.Worker : null;
 const NativeSendBeacon =
 typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function"
 ? navigator.sendBeacon.bind(navigator)
@@ -2208,8 +2340,6 @@ const NO_SW_HOP_BY_HOP = new Set([
 "trailer",
 "transfer-encoding",
 "upgrade",
-"content-encoding",
-"content-length",
 ]);
 const NO_SW_REQUEST_HOP_BY_HOP = new Set([
 "connection",
@@ -2223,6 +2353,7 @@ const NO_SW_REQUEST_HOP_BY_HOP = new Set([
 "content-length",
 ]);
 const NO_SW_NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
+const NO_SW_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const HTTP_STATUS_TEXT = {
 200: "OK",
 201: "Created",
@@ -2625,9 +2756,7 @@ if (!key) return "";
 if (key.length <= 6) return "••••••";
 return `${"•".repeat(12)}${key.slice(-4)}`;
 }
-function installWebSocketProxy(getSession) {
-if (globalThis.__CODEXHOST_WS_PROXY_INSTALLED__) return;
-globalThis.__CODEXHOST_WS_PROXY_INSTALLED__ = true;
+function createProxiedWebSocketClass(getSession, BaseWebSocket = NativeWebSocket) {
 class TunnelWebSocket extends EventTarget {
 static CONNECTING = 0;
 static OPEN = 1;
@@ -2635,26 +2764,22 @@ static CLOSING = 2;
 static CLOSED = 3;
 constructor(url, protocols) {
 super();
-this.CONNECTING = 0;
-this.OPEN = 1;
-this.CLOSING = 2;
-this.CLOSED = 3;
 const { baseHref } = getPageOriginAndBase();
 const parsed = new URL(String(url), baseHref);
-this.url = parsed.toString();
-this.readyState = 0;
-this.bufferedAmount = 0;
-this.extensions = "";
-this.protocol = "";
-this.binaryType = "blob";
-this.onopen = null;
-this.onmessage = null;
-this.onerror = null;
-this.onclose = null;
+this._url = parsed.toString();
+this._readyState = 0;
+this._bufferedAmount = 0;
+this._extensions = "";
+this._protocol = "";
+this._binaryType = "blob";
+this._onopen = null;
+this._onmessage = null;
+this._onerror = null;
+this._onclose = null;
 const session = getSession();
 if (!session) {
 queueMicrotask(() => {
-this.readyState = 3;
+this._readyState = 3;
 this._emit("error", new Event("error"));
 this._emit("close", new CloseEvent("close", { code: 1006, reason: "Tunnel inactive" }));
 });
@@ -2666,17 +2791,17 @@ this._handle = session.openWebSocket({
 path,
 protocols: protoList,
 onOpen: (protocol) => {
-if (this.readyState !== 0) return;
-this.protocol = protocol || "";
-this.readyState = 1;
+if (this._readyState !== 0) return;
+this._protocol = protocol || "";
+this._readyState = 1;
 this._emit("open", new Event("open"));
 },
 onMessage: (data, isBinary) => {
-if (this.readyState !== 1) return;
+if (this._readyState !== 1) return;
 let payload = data;
 if (isBinary) {
 const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
-if (this.binaryType === "arraybuffer") {
+if (this._binaryType === "arraybuffer") {
 payload = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
 } else {
 payload = new Blob([bytes]);
@@ -2688,8 +2813,8 @@ onError: () => {
 this._emit("error", new Event("error"));
 },
 onClose: (code, reason) => {
-if (this.readyState === 3) return;
-this.readyState = 3;
+if (this._readyState === 3) return;
+this._readyState = 3;
 this._emit(
 "close",
 new CloseEvent("close", {
@@ -2701,8 +2826,67 @@ wasClean: code === 1000,
 },
 });
 }
+get CONNECTING() {
+return 0;
+}
+get OPEN() {
+return 1;
+}
+get CLOSING() {
+return 2;
+}
+get CLOSED() {
+return 3;
+}
+get url() {
+return this._url;
+}
+get readyState() {
+return this._readyState;
+}
+get bufferedAmount() {
+return this._bufferedAmount;
+}
+get extensions() {
+return this._extensions;
+}
+get protocol() {
+return this._protocol;
+}
+get binaryType() {
+return this._binaryType;
+}
+set binaryType(val) {
+if (val === "blob" || val === "arraybuffer") {
+this._binaryType = val;
+}
+}
+get onopen() {
+return this._onopen;
+}
+set onopen(fn) {
+this._onopen = typeof fn === "function" ? fn : null;
+}
+get onmessage() {
+return this._onmessage;
+}
+set onmessage(fn) {
+this._onmessage = typeof fn === "function" ? fn : null;
+}
+get onerror() {
+return this._onerror;
+}
+set onerror(fn) {
+this._onerror = typeof fn === "function" ? fn : null;
+}
+get onclose() {
+return this._onclose;
+}
+set onclose(fn) {
+this._onclose = typeof fn === "function" ? fn : null;
+}
 _emit(type, event) {
-const handler = this[`on${type}`];
+const handler = this[`_on${type}`];
 if (typeof handler === "function") {
 try {
 handler.call(this, event);
@@ -2713,53 +2897,91 @@ console.error(err);
 this.dispatchEvent(event);
 }
 send(data) {
-if (this.readyState !== 1 || !this._handle) {
+if (this._readyState !== 1 || !this._handle) {
 throw new DOMException("WebSocket is not open", "InvalidStateError");
 }
 if (typeof data === "string") {
-void this._handle.sendText(data).catch(() => {});
-} else if (data instanceof Blob) {
+const byteLen = utf8Encode(data).byteLength;
+this._bufferedAmount += byteLen;
+void Promise.resolve(this._handle.sendText(data))
+.catch(() => {})
+.finally(() => {
+this._bufferedAmount = Math.max(0, this._bufferedAmount - byteLen);
+});
+} else if (typeof Blob !== "undefined" && data instanceof Blob) {
+const byteLen = data.size;
+this._bufferedAmount += byteLen;
 void data
 .arrayBuffer()
 .then((buf) => this._handle.sendBinary(new Uint8Array(buf)))
-.catch(() => {});
+.catch(() => {})
+.finally(() => {
+this._bufferedAmount = Math.max(0, this._bufferedAmount - byteLen);
+});
 } else if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
-void this._handle.sendBinary(data).catch(() => {});
+const byteLen = data.byteLength;
+this._bufferedAmount += byteLen;
+void Promise.resolve(this._handle.sendBinary(data))
+.catch(() => {})
+.finally(() => {
+this._bufferedAmount = Math.max(0, this._bufferedAmount - byteLen);
+});
 } else {
-void this._handle.sendText(String(data)).catch(() => {});
+const str = String(data);
+const byteLen = utf8Encode(str).byteLength;
+this._bufferedAmount += byteLen;
+void Promise.resolve(this._handle.sendText(str))
+.catch(() => {})
+.finally(() => {
+this._bufferedAmount = Math.max(0, this._bufferedAmount - byteLen);
+});
 }
 }
 close(code = 1000, reason = "") {
-if (this.readyState === 2 || this.readyState === 3) return;
-this.readyState = 2;
+if (this._readyState === 2 || this._readyState === 3) return;
+this._readyState = 2;
 if (this._handle) {
 this._handle.close(code, reason);
 }
 queueMicrotask(() => {
-if (this.readyState !== 3) {
-this.readyState = 3;
+if (this._readyState !== 3) {
+this._readyState = 3;
 this._emit("close", new CloseEvent("close", { code, reason, wasClean: code === 1000 }));
 }
 });
 }
 }
+if (BaseWebSocket && BaseWebSocket.prototype) {
+Object.setPrototypeOf(TunnelWebSocket.prototype, BaseWebSocket.prototype);
+}
 function ProxiedWebSocket(url, protocols) {
-const resolved = new URL(String(url), window.location.href);
+const { baseHref } = getPageOriginAndBase();
+const pageUrl = new URL(baseHref);
+const resolved = new URL(String(url), pageUrl);
 const sameOrigin =
-resolved.host === window.location.host &&
-((resolved.protocol === "wss:" && window.location.protocol === "https:") ||
-(resolved.protocol === "ws:" && window.location.protocol === "http:"));
+resolved.host === pageUrl.host &&
+((resolved.protocol === "wss:" && pageUrl.protocol === "https:") ||
+(resolved.protocol === "ws:" && pageUrl.protocol === "http:"));
 if (sameOrigin && getSession()) {
 return new TunnelWebSocket(resolved.toString(), protocols);
 }
-return protocols === undefined ? new NativeWebSocket(url) : new NativeWebSocket(url, protocols);
+return protocols === undefined ? new BaseWebSocket(url) : new BaseWebSocket(url, protocols);
 }
 ProxiedWebSocket.CONNECTING = 0;
 ProxiedWebSocket.OPEN = 1;
 ProxiedWebSocket.CLOSING = 2;
 ProxiedWebSocket.CLOSED = 3;
-ProxiedWebSocket.prototype = NativeWebSocket.prototype;
-globalThis.WebSocket = ProxiedWebSocket;
+if (BaseWebSocket && BaseWebSocket.prototype) {
+ProxiedWebSocket.prototype = BaseWebSocket.prototype;
+} else {
+ProxiedWebSocket.prototype = TunnelWebSocket.prototype;
+}
+return ProxiedWebSocket;
+}
+function installWebSocketProxy(getSession) {
+if (globalThis.__CODEXHOST_WS_PROXY_INSTALLED__) return;
+globalThis.__CODEXHOST_WS_PROXY_INSTALLED__ = true;
+globalThis.WebSocket = createProxiedWebSocketClass(getSession, NativeWebSocket);
 }
 async function fetchRelayInfo(relayUrl) {
 try {
@@ -2787,18 +3009,18 @@ return { cdnBaseUrl: "" };
 }
 const earlySwRegisterPromise =
 typeof navigator !== "undefined" && "serviceWorker" in navigator
-? navigator.serviceWorker.register("./sw.js", { scope: "./" }).catch(() => null)
+? navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => null)
 : null;
 async function registerAndBindServiceWorker(
 session,
-{ appVersion, cdnBaseUrl = "", assetIntegrity = {} },
+{ appVersion, hostId = "", cdnBaseUrl = "", assetIntegrity = {} },
 ) {
 if (!("serviceWorker" in navigator)) {
 throw new Error("Service Worker is required for Relay v2 remote access");
 }
 const registration =
 (await earlySwRegisterPromise) ||
-(await navigator.serviceWorker.register("./sw.js", { scope: "./" }));
+(await navigator.serviceWorker.register("/sw.js", { scope: "/" }));
 const readyReg = await navigator.serviceWorker.ready;
 const worker =
 readyReg.active || registration.active || registration.installing || registration.waiting;
@@ -2971,6 +3193,7 @@ navigator.serviceWorker.addEventListener("message", onMsg);
 targetWorker.postMessage(
 {
 type: "BIND_TUNNEL",
+hostId: hostId || session.hostId || "",
 appVersion,
 cdnBaseUrl: currentCdnBaseUrl,
 assetIntegrity: currentAssetIntegrity,
@@ -3040,6 +3263,57 @@ target?.postMessage({ type: "SET_CDN_BASE_URL", cdnBaseUrl: currentCdnBaseUrl })
 } catch {
 }
 };
+const suspend = () => {
+if (unbound) return;
+for (const cancel of activeCancels.values()) {
+try {
+cancel();
+} catch {
+}
+}
+activeCancels.clear();
+try {
+currentPort?.close();
+currentPort = null;
+(navigator.serviceWorker.controller || activeWorker || worker)?.postMessage({
+type: "UNBIND_TUNNEL",
+});
+} catch {
+}
+};
+const verifyOrRebind = async () => {
+if (unbound) return;
+const target = navigator.serviceWorker.controller || activeWorker || worker;
+if (!target) return;
+if (!currentPort || target !== activeWorker) {
+await bindToWorker(target);
+return;
+}
+const alive = await new Promise((resolve) => {
+let settled = false;
+const done = (ok) => {
+if (settled) return;
+settled = true;
+clearTimeout(timer);
+navigator.serviceWorker.removeEventListener("message", onMsg);
+resolve(ok);
+};
+const onMsg = (ev) => {
+if (ev.data?.type === "TUNNEL_ALIVE") done(true);
+else if (ev.data?.type === "SW_NEED_BIND") done(false);
+};
+const timer = setTimeout(() => done(false), 400);
+navigator.serviceWorker.addEventListener("message", onMsg);
+try {
+target.postMessage({ type: "VERIFY_TUNNEL" });
+} catch {
+done(false);
+}
+});
+if (!alive && !unbound) {
+await bindToWorker(navigator.serviceWorker.controller || activeWorker || worker);
+}
+};
 const unbind = () => {
 unbound = true;
 navigator.serviceWorker.removeEventListener("controllerchange", onControllerChange);
@@ -3060,7 +3334,7 @@ type: "UNBIND_TUNNEL",
 } catch {
 }
 };
-return { unbind, setIntegrity, setCdnBaseUrl };
+return { unbind, suspend, verifyOrRebind, setIntegrity, setCdnBaseUrl };
 }
 async function fetchAssetIntegrityManifest() {
 try {
@@ -3072,11 +3346,12 @@ return mergeIntegrityMaps(parsed);
 return {};
 }
 }
-function shouldProxySameOriginPath(pathname, method) {
+function shouldProxySameOriginPath(pathname, method = "GET", tunnelOnly = false) {
 if (method !== "GET" && method !== "HEAD") return true;
-return (
+if (
 pathname === "/__codexhost_app_index__" ||
 pathname === "/__codexhost_asset_integrity__" ||
+pathname === "/codexhost-settings.js" ||
 pathname === "/api" ||
 pathname.startsWith("/api/") ||
 pathname === "/plugins" ||
@@ -3084,7 +3359,21 @@ pathname.startsWith("/plugins/") ||
 pathname === "/extensions" ||
 pathname.startsWith("/role-avatars/") ||
 pathname.startsWith("/harness-icons/")
+) {
+return true;
+}
+if (tunnelOnly) {
+return (
+pathname.startsWith("/assets/") ||
+pathname.startsWith("/preview/") ||
+pathname === "/manifest.webmanifest" ||
+pathname === "/favicon.ico" ||
+pathname === "/icon-192.png" ||
+pathname === "/icon-512.png" ||
+pathname === "/apple-touch-icon.png"
 );
+}
+return false;
 }
 function getHeaderIgnoreCase(rawHeaders, name) {
 if (!rawHeaders || typeof rawHeaders !== "object") return "";
@@ -3096,11 +3385,16 @@ return Array.isArray(v) ? String(v[0] ?? "") : v == null ? "" : String(v);
 }
 return "";
 }
-function buildNoSwHeaders(rawHeaders, extra = {}) {
+function buildNoSwHeaders(rawHeaders, extra = {}, options = {}) {
+const stripGzipHeaders = Boolean(options.stripGzipHeaders);
 const headers = new Headers();
 if (rawHeaders && typeof rawHeaders === "object") {
 for (const [key, value] of Object.entries(rawHeaders)) {
-if (NO_SW_HOP_BY_HOP.has(key.toLowerCase())) continue;
+const lower = key.toLowerCase();
+if (NO_SW_HOP_BY_HOP.has(lower)) continue;
+if (stripGzipHeaders && (lower === "content-encoding" || lower === "content-length")) {
+continue;
+}
 if (Array.isArray(value)) {
 for (const item of value) headers.append(key, String(item));
 } else if (value !== undefined && value !== null) {
@@ -3254,41 +3548,27 @@ reqHeaders["content-length"] = String(bodyBytes.byteLength);
 function resolveNoSwTunnelPath(urlObj) {
 const rawPathname = urlObj.pathname;
 return rawPathname === "/__codexhost_app_index__"
-? "/index.html"
+? `/index.html${urlObj.search}`
 : rawPathname === "/__codexhost_asset_integrity__"
 ? "/asset-integrity.json"
 : `${rawPathname}${urlObj.search}`;
 }
-function fetchOverSessionNoSw(session, urlObj, reqInit, reqObj) {
-const method = (reqInit?.method || reqObj?.method || "GET").toUpperCase();
+function fetchSingleHopOverSessionNoSw(session, urlObj, method, reqHeaders, bodyBytes, signal) {
 const rawPathname = urlObj.pathname;
 const path = resolveNoSwTunnelPath(urlObj);
-const reqHeaders = {};
-const mergedHeaders = new Headers(reqObj?.headers || undefined);
-if (reqInit?.headers) {
-new Headers(reqInit.headers).forEach((val, key) => mergedHeaders.set(key, val));
-}
-mergedHeaders.forEach((value, key) => {
-if (!NO_SW_REQUEST_HOP_BY_HOP.has(key.toLowerCase())) reqHeaders[key] = value;
-});
+const hopHeaders = { ...reqHeaders };
 const isEventStream =
-getHeaderIgnoreCase(reqHeaders, "accept").toLowerCase().includes("text/event-stream") ||
-rawPathname.endsWith("/events");
+getHeaderIgnoreCase(hopHeaders, "accept").toLowerCase().includes("text/event-stream") ||
+rawPathname.endsWith("/events") ||
+rawPathname === "/plugins/shell-events";
 if (
 SUPPORTS_GZIP_DECOMPRESS &&
 !isEventStream &&
-!getHeaderIgnoreCase(reqHeaders, "accept-encoding") &&
-!getHeaderIgnoreCase(reqHeaders, "range")
+!getHeaderIgnoreCase(hopHeaders, "accept-encoding") &&
+!getHeaderIgnoreCase(hopHeaders, "range")
 ) {
-reqHeaders["accept-encoding"] = "gzip";
+hopHeaders["accept-encoding"] = "gzip";
 }
-const signal = reqInit?.signal || reqObj?.signal || null;
-return serializeNoSwRequestBody(reqInit?.body, reqObj, method, signal).then(
-({ bodyBytes, contentType, forceContentType }) => {
-if (signal?.aborted) {
-return Promise.reject(new DOMException("Aborted", "AbortError"));
-}
-applySerializedBodyHeaders(reqHeaders, bodyBytes, contentType, forceContentType);
 return new Promise((resolve, reject) => {
 let settled = false;
 let streamController = null;
@@ -3296,18 +3576,31 @@ let cancelStream = () => {};
 cancelStream = session.openHttpStream({
 method,
 path,
-headers: reqHeaders,
+headers: hopHeaders,
 body: bodyBytes && bodyBytes.byteLength > 0 ? bodyBytes : null,
 signal,
 onHead(head) {
 if (settled) return;
 settled = true;
 const status = typeof head.status === "number" ? head.status : 200;
-const headers = buildNoSwHeaders(head.headers, {
-"x-codexhost-asset-source": "tunnel",
+const rawHeaders = head.headers && typeof head.headers === "object" ? head.headers : {};
+const isNullBody = NO_SW_NULL_BODY_STATUSES.has(status) || method === "HEAD";
+const isGz =
+!isNullBody &&
+SUPPORTS_GZIP_DECOMPRESS &&
+getHeaderIgnoreCase(rawHeaders, "content-encoding").trim().toLowerCase() === "gzip";
+const headers = buildNoSwHeaders(
+rawHeaders,
+{ "x-codexhost-asset-source": "tunnel" },
+{ stripGzipHeaders: isGz },
+);
+if (isNullBody) {
+resolve({
+status,
+rawHeaders,
+response: new Response(null, { status, headers }),
+cancelStream,
 });
-if (NO_SW_NULL_BODY_STATUSES.has(status)) {
-resolve(new Response(null, { status, headers }));
 return;
 }
 const rawStream = new ReadableStream({
@@ -3319,13 +3612,13 @@ streamController = null;
 cancelStream();
 },
 });
-const isGz =
-SUPPORTS_GZIP_DECOMPRESS &&
-getHeaderIgnoreCase(head.headers, "content-encoding").trim().toLowerCase() === "gzip";
-const outStream = isGz
-? rawStream.pipeThrough(new DecompressionStream("gzip"))
-: rawStream;
-resolve(new Response(outStream, { status, headers }));
+const outStream = isGz ? rawStream.pipeThrough(new DecompressionStream("gzip")) : rawStream;
+resolve({
+status,
+rawHeaders,
+response: new Response(outStream, { status, headers }),
+cancelStream,
+});
 },
 onChunk(chunk) {
 if (streamController) {
@@ -3363,8 +3656,77 @@ c.error(err);
 },
 });
 });
-},
+}
+async function fetchOverSessionNoSw(session, urlObj, reqInit, reqObj) {
+let method = (reqInit?.method || reqObj?.method || "GET").toUpperCase();
+const redirectMode = reqInit?.redirect || reqObj?.redirect || "follow";
+const reqHeaders = {};
+const mergedHeaders = new Headers(reqObj?.headers || undefined);
+if (reqInit?.headers) {
+new Headers(reqInit.headers).forEach((val, key) => mergedHeaders.set(key, val));
+}
+mergedHeaders.forEach((value, key) => {
+if (!NO_SW_REQUEST_HOP_BY_HOP.has(key.toLowerCase())) reqHeaders[key] = value;
+});
+const signal = reqInit?.signal || reqObj?.signal || null;
+const serialized = await serializeNoSwRequestBody(reqInit?.body, reqObj, method, signal);
+if (signal?.aborted) {
+throw new DOMException("Aborted", "AbortError");
+}
+let bodyBytes = serialized.bodyBytes;
+applySerializedBodyHeaders(
+reqHeaders,
+bodyBytes,
+serialized.contentType,
+serialized.forceContentType,
 );
+let currentUrl = urlObj;
+let hops = 0;
+for (;;) {
+if (signal?.aborted) {
+throw new DOMException("Aborted", "AbortError");
+}
+const { status, rawHeaders, response, cancelStream } = await fetchSingleHopOverSessionNoSw(
+session,
+currentUrl,
+method,
+reqHeaders,
+bodyBytes,
+signal,
+);
+if (NO_SW_REDIRECT_STATUSES.has(status) && redirectMode !== "manual") {
+const location = getHeaderIgnoreCase(rawHeaders, "location").trim();
+if (location) {
+if (redirectMode === "error") {
+cancelStream();
+throw new TypeError("Failed to fetch: redirect mode is error");
+}
+if (hops >= MAX_NO_SW_REDIRECT_HOPS) {
+cancelStream();
+throw new TypeError("Failed to fetch: too many redirects");
+}
+let nextUrl = null;
+try {
+nextUrl = new URL(location, currentUrl);
+} catch {
+nextUrl = null;
+}
+if (nextUrl && nextUrl.origin === currentUrl.origin) {
+cancelStream();
+hops += 1;
+if (status === 303 || ((status === 301 || status === 302) && method === "POST")) {
+method = "GET";
+bodyBytes = null;
+deleteHeaderCaseInsensitive(reqHeaders, "content-type");
+deleteHeaderCaseInsensitive(reqHeaders, "content-length");
+}
+currentUrl = nextUrl;
+continue;
+}
+}
+}
+return response;
+}
 }
 function installFileUploadHook(getSession) {
 if (globalThis.__DSH_FILE_UPLOAD__) return;
@@ -3575,7 +3937,7 @@ parsed = null;
 const shouldProxy =
 Boolean(parsed) &&
 parsed.origin === origin &&
-shouldProxySameOriginPath(parsed.pathname, upperMethod);
+shouldProxySameOriginPath(parsed.pathname, upperMethod, noSwRuntimeConfig.tunnelOnly);
 if (!shouldProxy && NativeXhr) {
 const native = new NativeXhr();
 this._native = native;
@@ -3826,11 +4188,15 @@ getHeaderIgnoreCase(rawHeaders, "content-encoding").trim().toLowerCase() === "gz
 const rawLen = Number(getHeaderIgnoreCase(rawHeaders, "content-length"));
 expectedTotal = !responseIsGzip && Number.isFinite(rawLen) && rawLen > 0 ? rawLen : 0;
 const cleanHeaders = {};
-const skipSet = responseIsGzip ? NO_SW_HOP_BY_HOP : NO_SW_REQUEST_HOP_BY_HOP;
 for (const [k, v] of Object.entries(rawHeaders)) {
 const lower = k.toLowerCase();
-if (skipSet.has(lower) && lower !== "content-length") continue;
-if (responseIsGzip && lower === "content-length") continue;
+if (NO_SW_HOP_BY_HOP.has(lower)) continue;
+if (
+responseIsGzip &&
+(lower === "content-encoding" || lower === "content-length")
+) {
+continue;
+}
 cleanHeaders[lower] = v;
 }
 cleanHeaders["x-codexhost-asset-source"] = "tunnel";
@@ -3966,8 +4332,1712 @@ this.readyState = 0;
 }
 return ProxiedXMLHttpRequest;
 }
-function installNoSwHttpProxy(getSession) {
-if (globalThis.__CODEXHOST_NO_SW_PROXY_INSTALLED__) return;
+const noSwRuntimeConfig = {
+assetCdnPrefix: "",
+assetIntegrity: {},
+tunnelOnly: false,
+moduleLoader: null,
+};
+function updateNoSwProxyConfig(patch = {}) {
+if (typeof patch.assetCdnPrefix === "string") {
+noSwRuntimeConfig.assetCdnPrefix = patch.assetCdnPrefix;
+}
+if (patch.assetIntegrity && typeof patch.assetIntegrity === "object") {
+noSwRuntimeConfig.assetIntegrity = mergeIntegrityMaps(
+noSwRuntimeConfig.assetIntegrity,
+patch.assetIntegrity,
+);
+}
+if (typeof patch.tunnelOnly === "boolean") {
+noSwRuntimeConfig.tunnelOnly = patch.tunnelOnly;
+}
+if ("moduleLoader" in patch) {
+noSwRuntimeConfig.moduleLoader = patch.moduleLoader || null;
+}
+}
+function extractDownloadFilename(anchor, contentDisposition = "", pathname = "") {
+const attrName =
+(typeof anchor?.getAttribute === "function" ? anchor.getAttribute("download") : "") ||
+(typeof anchor?.download === "string" ? anchor.download : "");
+const trimmedAttr = String(attrName || "").trim();
+if (trimmedAttr) {
+return trimmedAttr.replace(/[/\\]+/g, "_");
+}
+if (typeof contentDisposition === "string" && contentDisposition) {
+const extMatch = /filename\*\s*=\s*(?:UTF-8''|utf-8'')?([^;\r\n]+)/i.exec(contentDisposition);
+if (extMatch && extMatch[1]) {
+const rawExt = extMatch[1].trim().replace(/^["']|["']$/g, "");
+try {
+const decoded = decodeURIComponent(rawExt).trim();
+if (decoded) return decoded.replace(/[/\\]+/g, "_");
+} catch {
+if (rawExt) return rawExt.replace(/[/\\]+/g, "_");
+}
+}
+const basicMatch = /filename\s*=\s*(?:"([^"]+)"|'([^']+)'|([^;\s\r\n]+))/i.exec(
+contentDisposition,
+);
+const basicName = (basicMatch?.[1] || basicMatch?.[2] || basicMatch?.[3] || "").trim();
+if (basicName) {
+return basicName.replace(/[/\\]+/g, "_");
+}
+}
+if (typeof pathname === "string" && pathname) {
+const seg = pathname.split("/").filter(Boolean).pop() || "";
+if (seg) {
+try {
+return decodeURIComponent(seg).replace(/[/\\]+/g, "_");
+} catch {
+return seg.replace(/[/\\]+/g, "_");
+}
+}
+}
+return "download";
+}
+function parseSrcsetCandidates(srcset) {
+if (typeof srcset !== "string" || !srcset.trim()) return [];
+const results = [];
+let i = 0;
+const len = srcset.length;
+while (i < len) {
+while (i < len && /[\s,]/.test(srcset[i])) i += 1;
+if (i >= len) break;
+const urlStart = i;
+const isData = srcset.slice(i, i + 5).toLowerCase() === "data:";
+while (i < len) {
+const ch = srcset[i];
+if (/\s/.test(ch)) break;
+if (ch === "," && !isData) break;
+i += 1;
+}
+const url = srcset.slice(urlStart, i);
+while (i < len && /\s/.test(srcset[i])) i += 1;
+const descStart = i;
+let inParens = 0;
+while (i < len) {
+const ch = srcset[i];
+if (ch === "(") inParens += 1;
+else if (ch === ")" && inParens > 0) inParens -= 1;
+else if (ch === "," && inParens === 0) break;
+i += 1;
+}
+const descriptor = srcset.slice(descStart, i).trim();
+if (url) results.push({ url, descriptor });
+if (i < len && srcset[i] === ",") i += 1;
+}
+return results;
+}
+const REGEX_PRECEDING_KEYWORDS = new Set([
+"return",
+"case",
+"throw",
+"in",
+"of",
+"typeof",
+"void",
+"delete",
+"new",
+"yield",
+"await",
+"else",
+"do",
+"instanceof",
+]);
+function isJsIdentStart(ch) {
+return (
+(ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z") || ch === "_" || ch === "$" || ch > "\x7f"
+);
+}
+function isJsIdentPart(ch) {
+return isJsIdentStart(ch) || (ch >= "0" && ch <= "9");
+}
+function decodeJsStringLiteral(rawToken) {
+if (!rawToken || rawToken.length < 2) return "";
+const quote = rawToken[0];
+const inner = rawToken.slice(1, -1);
+if (quote === '"') {
+try {
+return JSON.parse(rawToken);
+} catch {
+return inner;
+}
+}
+const escapedForJson = inner
+.replace(/\\'/g, "'")
+.replace(/(^|[^\\])"/g, '$1\\"')
+.replace(/\r/g, "\\r")
+.replace(/\n/g, "\\n");
+try {
+return JSON.parse(`"${escapedForJson}"`);
+} catch {
+return inner;
+}
+}
+function skipWsAndComments(code, pos) {
+const len = code.length;
+let i = pos;
+while (i < len) {
+const ch = code[i];
+if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n" || ch === "\f" || ch === "\v") {
+i += 1;
+continue;
+}
+if (ch === "/" && code[i + 1] === "/") {
+i += 2;
+while (i < len && code[i] !== "\n" && code[i] !== "\r") i += 1;
+continue;
+}
+if (ch === "/" && code[i + 1] === "*") {
+i += 2;
+while (i < len && !(code[i] === "*" && code[i + 1] === "/")) i += 1;
+i = Math.min(len, i + 2);
+continue;
+}
+break;
+}
+return i;
+}
+function scanQuotedString(code, start) {
+const quote = code[start];
+const len = code.length;
+let i = start + 1;
+while (i < len) {
+const ch = code[i];
+if (ch === "\\") {
+i += 2;
+continue;
+}
+if (ch === quote) {
+return i + 1;
+}
+i += 1;
+}
+return len;
+}
+function scanBalancedGroup(code, start, openCh, closeCh) {
+const len = code.length;
+let depth = 0;
+let i = start;
+while (i < len) {
+const ch = code[i];
+if (ch === '"' || ch === "'") {
+i = scanQuotedString(code, i);
+continue;
+}
+if (ch === "`") {
+i += 1;
+let tplDepth = 0;
+while (i < len) {
+if (code[i] === "\\") {
+i += 2;
+continue;
+}
+if (tplDepth === 0 && code[i] === "`") {
+i += 1;
+break;
+}
+if (code[i] === "$" && code[i + 1] === "{") {
+tplDepth += 1;
+i += 2;
+continue;
+}
+if (tplDepth > 0 && code[i] === "}") {
+tplDepth -= 1;
+}
+i += 1;
+}
+continue;
+}
+if (ch === "/" && code[i + 1] === "/") {
+i += 2;
+while (i < len && code[i] !== "\n" && code[i] !== "\r") i += 1;
+continue;
+}
+if (ch === "/" && code[i + 1] === "*") {
+i += 2;
+while (i < len && !(code[i] === "*" && code[i + 1] === "/")) i += 1;
+i = Math.min(len, i + 2);
+continue;
+}
+if (ch === openCh) depth += 1;
+else if (ch === closeCh) {
+depth -= 1;
+if (depth === 0) return i + 1;
+}
+i += 1;
+}
+return -1;
+}
+function scanEsModuleSpecifiers(code) {
+const edits = [];
+const len = code.length;
+let i = 0;
+let prevSig = "op";
+const templateBraceStack = [];
+const scanTemplateChunk = (startIdx) => {
+let p = startIdx;
+while (p < len) {
+const c = code[p];
+if (c === "\\") {
+p += 2;
+continue;
+}
+if (c === "`") {
+prevSig = "val";
+return p + 1;
+}
+if (c === "$" && code[p + 1] === "{") {
+templateBraceStack.push(0);
+prevSig = "op";
+return p + 2;
+}
+p += 1;
+}
+return len;
+};
+while (i < len) {
+const ch = code[i];
+if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n" || ch === "\f" || ch === "\v") {
+i += 1;
+continue;
+}
+if (ch === "/" && code[i + 1] === "/") {
+i += 2;
+while (i < len && code[i] !== "\n" && code[i] !== "\r") i += 1;
+continue;
+}
+if (ch === "/" && code[i + 1] === "*") {
+i += 2;
+while (i < len && !(code[i] === "*" && code[i + 1] === "/")) i += 1;
+i = Math.min(len, i + 2);
+continue;
+}
+if (ch === '"' || ch === "'") {
+i = scanQuotedString(code, i);
+prevSig = "val";
+continue;
+}
+if (ch === "`") {
+i = scanTemplateChunk(i + 1);
+continue;
+}
+if (ch === "/" && prevSig === "op") {
+i += 1;
+let inClass = false;
+while (i < len) {
+const rc = code[i];
+if (rc === "\\") {
+i += 2;
+continue;
+}
+if (rc === "[") inClass = true;
+else if (rc === "]") inClass = false;
+else if (rc === "/" && !inClass) {
+i += 1;
+while (i < len && /[a-zA-Z]/.test(code[i])) i += 1;
+break;
+} else if (rc === "\n" || rc === "\r") {
+break;
+}
+i += 1;
+}
+prevSig = "val";
+continue;
+}
+if (ch === "{") {
+if (templateBraceStack.length > 0) {
+templateBraceStack[templateBraceStack.length - 1] += 1;
+}
+prevSig = "op";
+i += 1;
+continue;
+}
+if (ch === "}") {
+if (templateBraceStack.length > 0) {
+if (templateBraceStack[templateBraceStack.length - 1] === 0) {
+templateBraceStack.pop();
+i = scanTemplateChunk(i + 1);
+continue;
+}
+templateBraceStack[templateBraceStack.length - 1] -= 1;
+}
+prevSig = "op";
+i += 1;
+continue;
+}
+if (isJsIdentStart(ch)) {
+const start = i;
+i += 1;
+while (i < len && isJsIdentPart(code[i])) i += 1;
+const word = code.slice(start, i);
+if (word === "import" && prevSig !== "dot") {
+let p = skipWsAndComments(code, i);
+if (code[p] === ".") {
+const pMeta = skipWsAndComments(code, p + 1);
+if (code.slice(pMeta, pMeta + 4) === "meta" && !isJsIdentPart(code[pMeta + 4] || "")) {
+const pDot2 = skipWsAndComments(code, pMeta + 4);
+if (code[pDot2] === ".") {
+const pUrl = skipWsAndComments(code, pDot2 + 1);
+if (code.slice(pUrl, pUrl + 3) === "url" && !isJsIdentPart(code[pUrl + 3] || "")) {
+edits.push({ kind: "import-meta-url", start, end: pUrl + 3 });
+i = pUrl + 3;
+prevSig = "val";
+continue;
+}
+}
+}
+}
+if (code[p] === "(") {
+const closeEnd = scanBalancedGroup(code, p, "(", ")");
+const afterParen = closeEnd > 0 ? skipWsAndComments(code, closeEnd) : -1;
+if (afterParen < 0 || code[afterParen] !== "{") {
+edits.push({ kind: "dynamic-import", start, end: p + 1 });
+i = p + 1;
+prevSig = "op";
+continue;
+}
+}
+if (code[p] === '"' || code[p] === "'") {
+const strEnd = scanQuotedString(code, p);
+edits.push({
+kind: "static-specifier",
+start: p,
+end: strEnd,
+rawSpecifier: decodeJsStringLiteral(code.slice(p, strEnd)),
+});
+i = strEnd;
+prevSig = "val";
+continue;
+}
+let scan = p;
+let foundFrom = -1;
+while (scan < len) {
+scan = skipWsAndComments(code, scan);
+if (scan >= len) break;
+const sc = code[scan];
+if (sc === ";") break;
+if (sc === "{") {
+const groupEnd = scanBalancedGroup(code, scan, "{", "}");
+if (groupEnd < 0) break;
+scan = groupEnd;
+continue;
+}
+if (sc === "*" || sc === ",") {
+scan += 1;
+continue;
+}
+if (isJsIdentStart(sc)) {
+const wStart = scan;
+scan += 1;
+while (scan < len && isJsIdentPart(code[scan])) scan += 1;
+if (code.slice(wStart, scan) === "from") {
+foundFrom = scan;
+break;
+}
+continue;
+}
+break;
+}
+if (foundFrom > 0) {
+const strStart = skipWsAndComments(code, foundFrom);
+if (code[strStart] === '"' || code[strStart] === "'") {
+const strEnd = scanQuotedString(code, strStart);
+edits.push({
+kind: "static-specifier",
+start: strStart,
+end: strEnd,
+rawSpecifier: decodeJsStringLiteral(code.slice(strStart, strEnd)),
+});
+i = strEnd;
+prevSig = "val";
+continue;
+}
+}
+} else if (word === "export" && prevSig !== "dot") {
+let p = skipWsAndComments(code, i);
+let afterClause = -1;
+if (code[p] === "*") {
+let scan = skipWsAndComments(code, p + 1);
+if (isJsIdentStart(code[scan] || "")) {
+const wStart = scan;
+while (scan < len && isJsIdentPart(code[scan])) scan += 1;
+const kw = code.slice(wStart, scan);
+if (kw === "as") {
+scan = skipWsAndComments(code, scan);
+if (code[scan] === '"' || code[scan] === "'") {
+scan = scanQuotedString(code, scan);
+} else {
+while (scan < len && isJsIdentPart(code[scan])) scan += 1;
+}
+afterClause = scan;
+} else if (kw === "from") {
+afterClause = wStart;
+}
+}
+} else if (code[p] === "{") {
+const groupEnd = scanBalancedGroup(code, p, "{", "}");
+if (groupEnd > 0) afterClause = groupEnd;
+}
+if (afterClause > 0) {
+const fromPos = skipWsAndComments(code, afterClause);
+if (
+code.slice(fromPos, fromPos + 4) === "from" &&
+!isJsIdentPart(code[fromPos + 4] || "")
+) {
+const strStart = skipWsAndComments(code, fromPos + 4);
+if (code[strStart] === '"' || code[strStart] === "'") {
+const strEnd = scanQuotedString(code, strStart);
+edits.push({
+kind: "static-specifier",
+start: strStart,
+end: strEnd,
+rawSpecifier: decodeJsStringLiteral(code.slice(strStart, strEnd)),
+});
+i = strEnd;
+prevSig = "val";
+continue;
+}
+}
+}
+}
+prevSig = REGEX_PRECEDING_KEYWORDS.has(word) ? "op" : "val";
+continue;
+}
+if (ch === ".") {
+prevSig = "dot";
+i += 1;
+continue;
+}
+if (ch === ")" || ch === "]") {
+prevSig = "val";
+i += 1;
+continue;
+}
+if ((ch === "+" && code[i + 1] === "+") || (ch === "-" && code[i + 1] === "-")) {
+prevSig = "val";
+i += 2;
+continue;
+}
+if (ch >= "0" && ch <= "9") {
+i += 1;
+while (i < len && (isJsIdentPart(code[i]) || code[i] === ".")) i += 1;
+prevSig = "val";
+continue;
+}
+prevSig = "op";
+i += 1;
+}
+return edits;
+}
+function resolveTunnelModulePath(rawSpecifier, importerPath, origin) {
+if (typeof rawSpecifier !== "string") return null;
+const trimmed = rawSpecifier.trim();
+if (!trimmed || /^(?:blob:|data:|javascript:|mailto:)/i.test(trimmed)) return null;
+const isRelativeOrRoot =
+trimmed.startsWith("./") ||
+trimmed.startsWith("../") ||
+(trimmed.startsWith("/") && !trimmed.startsWith("//"));
+const isSameOriginAbs = origin && trimmed.startsWith(`${origin}/`);
+if (!isRelativeOrRoot && !isSameOriginAbs) return null;
+try {
+const base = new URL(importerPath || "/", origin || "https://local.invalid");
+const resolved = new URL(trimmed, base);
+if (origin && resolved.origin !== origin) return null;
+return `${resolved.pathname}${resolved.search}`;
+} catch {
+return null;
+}
+}
+function createTunnelModuleLoader({
+fetchModuleText,
+getIntegrity = () => null,
+createBlobUrl = (code) => URL.createObjectURL(new Blob([code], { type: "text/javascript" })),
+origin = "",
+canUseImportMap = () => false,
+injectImportMap = () => {},
+dynamicImportFn = null,
+}) {
+const resolvedOrigin = origin || getPageOriginAndBase().origin || "https://local.invalid";
+const compiledUrlCache = new Map(); // path -> string (blob/data URL)
+const rawModuleCache = new Map(); // path -> Promise<{ code, edits, deps }>
+const inFlightLoads = new Map(); // path -> Promise<string>
+const fetchAndParse = (modulePath) => {
+const existing = rawModuleCache.get(modulePath);
+if (existing) return existing;
+const promise = (async () => {
+const text = await fetchModuleText(modulePath);
+const cleanPathname = new URL(modulePath, resolvedOrigin).pathname;
+const expectedSri = getIntegrity(cleanPathname);
+if (expectedSri) {
+const ok = await verifySha256Sri(utf8Encode(text), expectedSri);
+if (!ok) {
+throw new Error(`SRI verification failed for tunnel module ${cleanPathname}`);
+}
+}
+const edits = scanEsModuleSpecifiers(text);
+const deps = [];
+for (const edit of edits) {
+if (edit.kind === "static-specifier") {
+const depPath = resolveTunnelModulePath(edit.rawSpecifier, modulePath, resolvedOrigin);
+if (depPath) {
+edit.resolvedPath = depPath;
+if (!deps.includes(depPath)) deps.push(depPath);
+}
+}
+}
+return { code: text, edits, deps };
+})().catch((err) => {
+rawModuleCache.delete(modulePath);
+throw err;
+});
+rawModuleCache.set(modulePath, promise);
+return promise;
+};
+const applyEdits = (modulePath, parsed, resolveStaticTarget) => {
+const { code, edits } = parsed;
+if (edits.length === 0) return code;
+const fullModuleUrl = new URL(modulePath, resolvedOrigin).href;
+let out = "";
+let cursor = 0;
+for (const edit of edits) {
+out += code.slice(cursor, edit.start);
+if (edit.kind === "import-meta-url") {
+out += JSON.stringify(fullModuleUrl);
+} else if (edit.kind === "dynamic-import") {
+out += `globalThis.__CODEXHOST_TUNNEL_IMPORT__(${JSON.stringify(modulePath)}, `;
+} else if (edit.kind === "static-specifier") {
+const replacement = edit.resolvedPath ? resolveStaticTarget(edit.resolvedPath) : null;
+out += replacement ? JSON.stringify(replacement) : code.slice(edit.start, edit.end);
+} else {
+out += code.slice(edit.start, edit.end);
+}
+cursor = edit.end;
+}
+out += code.slice(cursor);
+return out;
+};
+const loadTunnelModule = async (rawPath, options = {}) => {
+const normalizedPath =
+resolveTunnelModulePath(rawPath, "/", resolvedOrigin) ||
+(rawPath.startsWith("/") ? rawPath : `/${rawPath}`);
+const cached = compiledUrlCache.get(normalizedPath);
+if (cached) return cached;
+const inflight = inFlightLoads.get(normalizedPath);
+if (inflight) return inflight;
+const loadPromise = (async () => {
+const graph = new Map();
+const discover = async (path) => {
+if (compiledUrlCache.has(path) || graph.has(path)) return;
+graph.set(path, null);
+const parsed = await fetchAndParse(path);
+graph.set(path, parsed);
+await Promise.all(parsed.deps.map((dep) => discover(dep)));
+};
+await discover(normalizedPath);
+const color = new Map(); // 0=unvisited, 1=visiting, 2=done
+const postOrder = [];
+const cycleNodes = new Set();
+const dfs = (path, stack) => {
+if (compiledUrlCache.has(path)) return;
+const c = color.get(path) || 0;
+if (c === 2) return;
+if (c === 1) {
+const idx = stack.indexOf(path);
+if (idx >= 0) {
+for (let k = idx; k < stack.length; k += 1) cycleNodes.add(stack[k]);
+}
+return;
+}
+color.set(path, 1);
+stack.push(path);
+const parsed = graph.get(path);
+if (parsed) {
+for (const dep of parsed.deps) {
+dfs(dep, stack);
+}
+}
+stack.pop();
+color.set(path, 2);
+postOrder.push(path);
+};
+dfs(normalizedPath, []);
+if (cycleNodes.size > 0 && options.allowImportMap && canUseImportMap()) {
+const importMapEntries = {};
+for (const path of postOrder) {
+if (compiledUrlCache.has(path)) continue;
+const parsed = graph.get(path);
+const rewritten = applyEdits(path, parsed, (depPath) => {
+if (cycleNodes.has(depPath)) {
+return new URL(depPath, resolvedOrigin).href;
+}
+return compiledUrlCache.get(depPath) || new URL(depPath, resolvedOrigin).href;
+});
+const blobUrl = createBlobUrl(rewritten, path);
+compiledUrlCache.set(path, blobUrl);
+if (cycleNodes.has(path)) {
+importMapEntries[new URL(path, resolvedOrigin).href] = blobUrl;
+}
+}
+if (Object.keys(importMapEntries).length > 0) {
+injectImportMap({ imports: importMapEntries });
+}
+} else {
+for (const path of postOrder) {
+if (compiledUrlCache.has(path)) continue;
+const parsed = graph.get(path);
+const rewritten = applyEdits(
+path,
+parsed,
+(depPath) => compiledUrlCache.get(depPath) || new URL(depPath, resolvedOrigin).href,
+);
+const blobUrl = createBlobUrl(rewritten, path);
+compiledUrlCache.set(path, blobUrl);
+}
+}
+return compiledUrlCache.get(normalizedPath);
+})().finally(() => {
+inFlightLoads.delete(normalizedPath);
+});
+inFlightLoads.set(normalizedPath, loadPromise);
+return loadPromise;
+};
+const tunnelImport = async (arg1, arg2, arg3) => {
+const rawSpec = arg2 === undefined ? arg1 : arg2;
+const importerPath = arg2 === undefined ? "/" : arg1;
+const doImport =
+dynamicImportFn || ((url, opts) => (opts !== undefined ? import(url, opts) : import(url)));
+if (typeof rawSpec !== "string") return doImport(rawSpec, arg3);
+if (/^(?:blob:|data:)/i.test(rawSpec)) return doImport(rawSpec, arg3);
+const resolved = resolveTunnelModulePath(rawSpec, importerPath, resolvedOrigin);
+if (!resolved) return doImport(rawSpec, arg3);
+const blobUrl = await loadTunnelModule(resolved);
+return doImport(blobUrl, arg3);
+};
+globalThis.__CODEXHOST_TUNNEL_IMPORT__ = tunnelImport;
+return {
+loadModule: loadTunnelModule,
+tunnelImport,
+cache: compiledUrlCache,
+};
+}
+async function rewriteTunnelCss(cssText, stylesheetPath, fetchBlobUrl, origin) {
+const urlRe = /url\(\s*(?:"([^"]+)"|'([^']+)'|([^)"'\s]+))\s*\)/gi;
+const matches = [];
+let match;
+while ((match = urlRe.exec(cssText)) !== null) {
+const rawRef = (match[1] ?? match[2] ?? match[3] ?? "").trim();
+if (!rawRef || /^(?:data:|blob:|https?:|\/\/|#)/i.test(rawRef)) continue;
+let resolved;
+try {
+resolved = new URL(rawRef, new URL(stylesheetPath, origin));
+} catch {
+continue;
+}
+if (resolved.origin !== origin) continue;
+matches.push({ start: match.index, end: match.index + match[0].length, resolved });
+}
+if (matches.length === 0) return cssText;
+const uniqueKeys = new Map();
+for (const item of matches) {
+const key = `${item.resolved.pathname}${item.resolved.search}`;
+if (!uniqueKeys.has(key)) {
+uniqueKeys.set(key, fetchBlobUrl(item.resolved));
+}
+}
+const resolvedUrls = new Map();
+await Promise.all(
+Array.from(uniqueKeys.entries()).map(async ([key, promise]) => {
+try {
+const blobUrl = await promise;
+if (blobUrl) resolvedUrls.set(key, blobUrl);
+} catch {
+}
+}),
+);
+let out = "";
+let cursor = 0;
+for (const item of matches) {
+const key = `${item.resolved.pathname}${item.resolved.search}`;
+const blobUrl = resolvedUrls.get(key);
+out += cssText.slice(cursor, item.start);
+out += blobUrl ? `url("${blobUrl}")` : cssText.slice(item.start, item.end);
+cursor = item.end;
+}
+out += cssText.slice(cursor);
+return out;
+}
+function createProxiedWorkerClass(
+getSession,
+{ getModuleLoader = () => noSwRuntimeConfig.moduleLoader, BaseWorker = NativeWorker } = {},
+) {
+class TunnelWorkerProxy extends EventTarget {
+constructor(parsed, options) {
+super();
+this.onmessage = null;
+this.onerror = null;
+this.onmessageerror = null;
+this._real = null;
+this._terminated = false;
+this._queue = [];
+this._abort = new AbortController();
+this._ownedBlobUrl = "";
+const emit = (type, event) => {
+const handler = this[`on${type}`];
+if (typeof handler === "function") {
+try {
+handler.call(this, event);
+} catch (err) {
+console.error(err);
+}
+}
+this.dispatchEvent(event);
+};
+const isModule = options?.type === "module";
+const targetPath = `${parsed.pathname}${parsed.search}`;
+void (async () => {
+try {
+let blobUrl = "";
+if (isModule) {
+const loader = getModuleLoader();
+if (loader) {
+blobUrl = await loader.loadModule(targetPath);
+}
+}
+if (!blobUrl) {
+const session = getSession();
+if (!session) throw new Error("Tunnel is not connected");
+const res = await fetchOverSessionNoSw(
+session,
+parsed,
+{ method: "GET", signal: this._abort.signal },
+null,
+);
+if (!res.ok) throw new Error(`Worker HTTP ${res.status}`);
+const text = await res.text();
+blobUrl = URL.createObjectURL(new Blob([text], { type: "text/javascript" }));
+this._ownedBlobUrl = blobUrl;
+}
+if (this._terminated) {
+if (this._ownedBlobUrl) {
+URL.revokeObjectURL(this._ownedBlobUrl);
+this._ownedBlobUrl = "";
+}
+return;
+}
+const real = new BaseWorker(blobUrl, options);
+this._real = real;
+real.addEventListener("message", (ev) => {
+emit("message", new MessageEvent("message", { data: ev.data, ports: ev.ports }));
+});
+real.addEventListener("messageerror", (ev) => {
+emit("messageerror", new MessageEvent("messageerror", { data: ev.data }));
+});
+real.addEventListener("error", (ev) => {
+emit("error", new Event("error"));
+void ev;
+});
+for (const item of this._queue.splice(0)) {
+if (item.transfer !== undefined) real.postMessage(item.msg, item.transfer);
+else real.postMessage(item.msg);
+}
+} catch {
+if (!this._terminated) {
+emit("error", new Event("error"));
+}
+}
+})();
+}
+postMessage(msg, transfer) {
+if (this._terminated) return;
+if (this._real) {
+if (transfer !== undefined) this._real.postMessage(msg, transfer);
+else this._real.postMessage(msg);
+} else {
+this._queue.push({ msg, transfer });
+}
+}
+terminate() {
+if (this._terminated) return;
+this._terminated = true;
+this._queue.length = 0;
+try {
+this._abort.abort();
+} catch {
+}
+if (this._real) {
+this._real.terminate();
+this._real = null;
+}
+if (this._ownedBlobUrl) {
+try {
+URL.revokeObjectURL(this._ownedBlobUrl);
+} catch {
+}
+this._ownedBlobUrl = "";
+}
+}
+}
+function ProxiedWorker(scriptURL, options) {
+const raw = String(scriptURL);
+if (/^(?:blob:|data:)/i.test(raw) || !BaseWorker) {
+return new BaseWorker(scriptURL, options);
+}
+const { origin, baseHref } = getPageOriginAndBase();
+let parsed = null;
+try {
+parsed = new URL(raw, baseHref);
+} catch {
+parsed = null;
+}
+if (
+parsed &&
+parsed.origin === origin &&
+(parsed.pathname.startsWith("/assets/") || parsed.pathname.startsWith("/preview/")) &&
+getSession()
+) {
+return new TunnelWorkerProxy(parsed, options);
+}
+return new BaseWorker(scriptURL, options);
+}
+if (BaseWorker && BaseWorker.prototype) {
+ProxiedWorker.prototype = BaseWorker.prototype;
+}
+return ProxiedWorker;
+}
+async function readBoundedResponseBlob(res, maxBytes, controller) {
+const lenHeader = Number(res.headers?.get?.("content-length"));
+if (Number.isFinite(lenHeader) && lenHeader > maxBytes) {
+try {
+await res.body?.cancel?.();
+} catch {
+}
+try {
+controller?.abort();
+} catch {
+}
+throw new Error("Media response exceeds maximum size");
+}
+const mime = res.headers?.get?.("content-type") || "";
+if (!res.body || typeof res.body.getReader !== "function") {
+const blob = await res.blob();
+if (blob.size > maxBytes) {
+throw new Error("Media response exceeds maximum size");
+}
+return blob;
+}
+const reader = res.body.getReader();
+const chunks = [];
+let total = 0;
+try {
+for (;;) {
+const { value, done } = await reader.read();
+if (done) break;
+const part =
+value instanceof Uint8Array
+? value
+: new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+total += part.byteLength;
+if (total > maxBytes) {
+try {
+await reader.cancel();
+} catch {
+}
+try {
+controller?.abort();
+} catch {
+}
+throw new Error("Media response exceeds maximum size");
+}
+chunks.push(part);
+}
+} finally {
+reader.releaseLock();
+}
+return new Blob(chunks, mime ? { type: mime } : undefined);
+}
+function installNoSwDomProxies(getSession, config = noSwRuntimeConfig, env = globalThis) {
+const doc = env.document;
+const UrlCtor = env.URL || URL;
+if (!doc || typeof UrlCtor?.createObjectURL !== "function") return null;
+const MAX_MEDIA_CACHE = 256;
+const mediaBlobCache = new Map();
+const mediaInflight = new Map();
+const elementControllers = new WeakMap();
+const elementOneShotUrls = new WeakMap();
+const elementErrorListeners = new WeakMap();
+const getOriginAndBase = () => {
+const loc = env.window?.location || env.location || globalThis.location;
+const origin = loc?.origin || "";
+const baseHref = doc.baseURI || loc?.href || "http://localhost/";
+return { origin, baseHref };
+};
+const isUncacheableMediaPath = (pathname) =>
+pathname === "/api/workspace-file/media" ||
+pathname.startsWith("/api/workspace-file/media/") ||
+pathname === "/api/workspace-file/video" ||
+pathname.startsWith("/api/workspace-file/video/");
+const isAudioVideoElement = (el) => {
+if (!el) return false;
+if (typeof env.HTMLMediaElement === "function" && el instanceof env.HTMLMediaElement) {
+return true;
+}
+if (typeof env.HTMLSourceElement === "function" && el instanceof env.HTMLSourceElement) {
+return true;
+}
+const tag = typeof el.tagName === "string" ? el.tagName.toUpperCase() : "";
+return tag === "VIDEO" || tag === "AUDIO" || tag === "SOURCE";
+};
+const isSvgImageElement = (el) => {
+if (!el) return false;
+if (typeof env.SVGImageElement === "function" && el instanceof env.SVGImageElement) {
+return true;
+}
+const tag = typeof el.tagName === "string" ? el.tagName.toLowerCase() : "";
+return tag === "image" && el.namespaceURI === "http://www.w3.org/2000/svg";
+};
+const isScriptElement = (el) => {
+if (!el || el.nodeType !== 1) return false;
+if (typeof env.HTMLScriptElement === "function" && el instanceof env.HTMLScriptElement) {
+return true;
+}
+return String(el.tagName || "").toUpperCase() === "SCRIPT";
+};
+const resolveProxiedUrl = (rawUrl) => {
+if (typeof rawUrl !== "string") return null;
+const trimmed = rawUrl.trim();
+if (!trimmed || /^(?:blob:|data:|javascript:)/i.test(trimmed)) return null;
+const { origin, baseHref } = getOriginAndBase();
+let parsed;
+try {
+parsed = new URL(trimmed, baseHref);
+} catch {
+return null;
+}
+if (parsed.origin !== origin) return null;
+if (!shouldProxySameOriginPath(parsed.pathname, "GET", Boolean(config.tunnelOnly))) {
+return null;
+}
+return parsed;
+};
+const abortElementFetch = (el) => {
+const ctrl = elementControllers.get(el);
+if (ctrl) {
+elementControllers.delete(el);
+try {
+ctrl.abort();
+} catch {
+}
+}
+};
+const revokeElementOneShotUrl = (el) => {
+const prevUrl = elementOneShotUrls.get(el);
+if (prevUrl) {
+elementOneShotUrls.delete(el);
+try {
+UrlCtor.revokeObjectURL(prevUrl);
+} catch {
+}
+}
+const errListener = elementErrorListeners.get(el);
+if (errListener && typeof el.removeEventListener === "function") {
+elementErrorListeners.delete(el);
+el.removeEventListener("error", errListener);
+}
+};
+const cleanupElementMedia = (el) => {
+if (!el || el.nodeType !== 1) return;
+abortElementFetch(el);
+revokeElementOneShotUrl(el);
+el.__codexhostProxiedSrc = "";
+el.__codexhostProxiedSrcset = "";
+el.__codexhostProxiedHref = "";
+if (typeof el.querySelectorAll === "function") {
+for (const child of el.querySelectorAll("img,video,audio,source,image")) {
+abortElementFetch(child);
+revokeElementOneShotUrl(child);
+child.__codexhostProxiedSrc = "";
+child.__codexhostProxiedSrcset = "";
+child.__codexhostProxiedHref = "";
+}
+}
+};
+const putImageCache = (key, blobUrl) => {
+mediaBlobCache.set(key, blobUrl);
+while (mediaBlobCache.size > MAX_MEDIA_CACHE) {
+const oldestKey = mediaBlobCache.keys().next().value;
+const oldestUrl = mediaBlobCache.get(oldestKey);
+mediaBlobCache.delete(oldestKey);
+if (oldestUrl) {
+try {
+UrlCtor.revokeObjectURL(oldestUrl);
+} catch {
+}
+}
+}
+};
+const fetchMediaForElement = async (el, parsed, maxBytesOverride = null) => {
+const isAv = isAudioVideoElement(el);
+const uncacheable = isAv || isUncacheableMediaPath(parsed.pathname);
+const key = `${parsed.pathname}${parsed.search}`;
+if (!uncacheable) {
+const cached = mediaBlobCache.get(key);
+if (cached) {
+mediaBlobCache.delete(key);
+mediaBlobCache.set(key, cached);
+return { blobUrl: cached, oneShot: false };
+}
+}
+const session = getSession();
+if (!session) return { blobUrl: "", oneShot: false };
+const controller = new AbortController();
+elementControllers.set(el, controller);
+const maxAvBytes =
+typeof maxBytesOverride === "number" && maxBytesOverride > 0
+? maxBytesOverride
+: typeof env.__CODEXHOST_MAX_AV_MEDIA_BYTES__ === "number" &&
+env.__CODEXHOST_MAX_AV_MEDIA_BYTES__ > 0
+? env.__CODEXHOST_MAX_AV_MEDIA_BYTES__
+: MAX_AV_MEDIA_BYTES;
+const maxImgCacheBytes =
+typeof env.__CODEXHOST_MAX_IMAGE_CACHE_BYTES__ === "number" &&
+env.__CODEXHOST_MAX_IMAGE_CACHE_BYTES__ > 0
+? env.__CODEXHOST_MAX_IMAGE_CACHE_BYTES__
+: MAX_IMAGE_CACHE_BYTES;
+try {
+const res = await fetchOverSessionNoSw(
+session,
+parsed,
+{ method: "GET", signal: controller.signal },
+null,
+);
+if (!res.ok) return { blobUrl: "", oneShot: false };
+const blob = await readBoundedResponseBlob(res, maxAvBytes, controller);
+if (controller.signal.aborted) return { blobUrl: "", oneShot: false };
+const blobUrl = UrlCtor.createObjectURL(blob);
+if (controller.signal.aborted) {
+try {
+UrlCtor.revokeObjectURL(blobUrl);
+} catch {
+}
+return { blobUrl: "", oneShot: false };
+}
+if (!uncacheable && blob.size <= maxImgCacheBytes) {
+putImageCache(key, blobUrl);
+return { blobUrl, oneShot: false };
+}
+return { blobUrl, oneShot: true };
+} catch {
+return { blobUrl: "", oneShot: false };
+} finally {
+if (elementControllers.get(el) === controller) {
+elementControllers.delete(el);
+}
+}
+};
+const fetchSharedImageBlobUrl = (parsed) => {
+const key = `${parsed.pathname}${parsed.search}`;
+const uncacheable = isUncacheableMediaPath(parsed.pathname);
+if (!uncacheable) {
+const cached = mediaBlobCache.get(key);
+if (cached) {
+mediaBlobCache.delete(key);
+mediaBlobCache.set(key, cached);
+return Promise.resolve(cached);
+}
+const existing = mediaInflight.get(key);
+if (existing) return existing;
+}
+const session = getSession();
+if (!session) return Promise.resolve("");
+const promise = fetchOverSessionNoSw(session, parsed, { method: "GET" }, null)
+.then(async (res) => {
+if (!res.ok) return "";
+const blob = await readBoundedResponseBlob(res, MAX_AV_MEDIA_BYTES, null);
+const blobUrl = UrlCtor.createObjectURL(blob);
+if (!uncacheable && blob.size <= MAX_IMAGE_CACHE_BYTES) {
+putImageCache(key, blobUrl);
+}
+return blobUrl;
+})
+.catch(() => "")
+.finally(() => {
+if (!uncacheable) mediaInflight.delete(key);
+});
+if (!uncacheable) mediaInflight.set(key, promise);
+return promise;
+};
+const imgSrcDesc =
+typeof env.HTMLImageElement === "function"
+? Object.getOwnPropertyDescriptor(env.HTMLImageElement.prototype, "src")
+: null;
+const imgSrcsetDesc =
+typeof env.HTMLImageElement === "function"
+? Object.getOwnPropertyDescriptor(env.HTMLImageElement.prototype, "srcset")
+: null;
+const mediaSrcDesc =
+typeof env.HTMLMediaElement === "function"
+? Object.getOwnPropertyDescriptor(env.HTMLMediaElement.prototype, "src")
+: null;
+const sourceSrcDesc =
+typeof env.HTMLSourceElement === "function"
+? Object.getOwnPropertyDescriptor(env.HTMLSourceElement.prototype, "src")
+: null;
+const ElementProto = env.Element?.prototype;
+const origSetAttr = ElementProto?.setAttribute;
+const origSetAttrNS = ElementProto?.setAttributeNS;
+const origRemoveAttr = ElementProto?.removeAttribute;
+const getNativeSrcSetter = (el) => {
+if (typeof env.HTMLImageElement === "function" && el instanceof env.HTMLImageElement) {
+return imgSrcDesc?.set || null;
+}
+if (typeof env.HTMLMediaElement === "function" && el instanceof env.HTMLMediaElement) {
+return mediaSrcDesc?.set || null;
+}
+if (typeof env.HTMLSourceElement === "function" && el instanceof env.HTMLSourceElement) {
+return sourceSrcDesc?.set || null;
+}
+return null;
+};
+const applyProxiedSrc = (el, rawUrl, nativeSet) => {
+abortElementFetch(el);
+revokeElementOneShotUrl(el);
+const parsed = resolveProxiedUrl(rawUrl);
+if (!parsed) {
+el.__codexhostProxiedSrc = "";
+if (nativeSet) nativeSet.call(el, rawUrl);
+else origSetAttr?.call(el, "src", rawUrl);
+return;
+}
+const key = `${parsed.pathname}${parsed.search}`;
+el.__codexhostProxiedSrc = key;
+const isAv = isAudioVideoElement(el);
+const uncacheable = isAv || isUncacheableMediaPath(parsed.pathname);
+if (!uncacheable) {
+const cached = mediaBlobCache.get(key);
+if (cached) {
+mediaBlobCache.delete(key);
+mediaBlobCache.set(key, cached);
+if (nativeSet) nativeSet.call(el, cached);
+else origSetAttr?.call(el, "src", cached);
+return;
+}
+}
+void fetchMediaForElement(el, parsed).then(({ blobUrl, oneShot }) => {
+if (!blobUrl || el.__codexhostProxiedSrc !== key) {
+if (blobUrl && oneShot) {
+try {
+UrlCtor.revokeObjectURL(blobUrl);
+} catch {
+}
+}
+return;
+}
+if (oneShot) {
+elementOneShotUrls.set(el, blobUrl);
+if (typeof el.addEventListener === "function") {
+const onError = () => revokeElementOneShotUrl(el);
+elementErrorListeners.set(el, onError);
+el.addEventListener("error", onError, { once: true });
+}
+}
+if (nativeSet) nativeSet.call(el, blobUrl);
+else origSetAttr?.call(el, "src", blobUrl);
+if (
+typeof env.HTMLSourceElement === "function" &&
+el instanceof env.HTMLSourceElement &&
+typeof el.parentElement?.load === "function"
+) {
+el.parentElement.load();
+}
+});
+};
+const applyProxiedSrcset = (el, rawSrcset, nativeSet) => {
+const candidates = parseSrcsetCandidates(rawSrcset);
+const hasProxied = candidates.some((c) => Boolean(resolveProxiedUrl(c.url)));
+if (!hasProxied) {
+el.__codexhostProxiedSrcset = "";
+if (nativeSet) nativeSet.call(el, rawSrcset);
+else origSetAttr?.call(el, "srcset", rawSrcset);
+return;
+}
+el.__codexhostProxiedSrcset = rawSrcset;
+void Promise.all(
+candidates.map(async (cand) => {
+const parsed = resolveProxiedUrl(cand.url);
+if (!parsed) return cand.descriptor ? `${cand.url} ${cand.descriptor}` : cand.url;
+const blobUrl = await fetchSharedImageBlobUrl(parsed);
+const resolved = blobUrl || cand.url;
+return cand.descriptor ? `${resolved} ${cand.descriptor}` : resolved;
+}),
+).then((parts) => {
+if (el.__codexhostProxiedSrcset !== rawSrcset) return;
+const nextVal = parts.join(", ");
+if (nativeSet) nativeSet.call(el, nextVal);
+else origSetAttr?.call(el, "srcset", nextVal);
+});
+};
+const applyProxiedSvgHref = (el, rawUrl, attrName, ns = null) => {
+abortElementFetch(el);
+revokeElementOneShotUrl(el);
+const parsed = resolveProxiedUrl(rawUrl);
+if (!parsed) {
+el.__codexhostProxiedHref = "";
+if (ns !== null && origSetAttrNS) origSetAttrNS.call(el, ns, attrName, rawUrl);
+else origSetAttr?.call(el, attrName, rawUrl);
+return;
+}
+const key = `${parsed.pathname}${parsed.search}`;
+el.__codexhostProxiedHref = key;
+void fetchMediaForElement(el, parsed).then(({ blobUrl, oneShot }) => {
+if (!blobUrl || el.__codexhostProxiedHref !== key) {
+if (blobUrl && oneShot) {
+try {
+UrlCtor.revokeObjectURL(blobUrl);
+} catch {
+}
+}
+return;
+}
+if (oneShot) {
+elementOneShotUrls.set(el, blobUrl);
+}
+if (ns !== null && origSetAttrNS) origSetAttrNS.call(el, ns, attrName, blobUrl);
+else origSetAttr?.call(el, attrName, blobUrl);
+});
+};
+const patchProtoProp = (Proto, prop, desc, applyFn) => {
+if (!Proto || !desc?.set || !desc.configurable) return;
+Object.defineProperty(Proto, prop, {
+configurable: true,
+enumerable: desc.enumerable,
+get: desc.get,
+set(val) {
+applyFn(this, val, desc.set);
+},
+});
+};
+if (typeof env.HTMLImageElement === "function") {
+patchProtoProp(env.HTMLImageElement.prototype, "src", imgSrcDesc, applyProxiedSrc);
+patchProtoProp(env.HTMLImageElement.prototype, "srcset", imgSrcsetDesc, applyProxiedSrcset);
+}
+if (typeof env.HTMLMediaElement === "function") {
+patchProtoProp(env.HTMLMediaElement.prototype, "src", mediaSrcDesc, applyProxiedSrc);
+}
+if (typeof env.HTMLSourceElement === "function") {
+patchProtoProp(env.HTMLSourceElement.prototype, "src", sourceSrcDesc, applyProxiedSrc);
+}
+if (ElementProto && origSetAttr) {
+ElementProto.setAttribute = function ProxiedSetAttribute(name, value) {
+if (typeof name === "string") {
+const lower = name.toLowerCase();
+if (lower === "src") {
+const nativeSet = getNativeSrcSetter(this);
+if (nativeSet) {
+applyProxiedSrc(this, String(value), nativeSet);
+return;
+}
+} else if (
+lower === "srcset" &&
+typeof env.HTMLImageElement === "function" &&
+this instanceof env.HTMLImageElement
+) {
+applyProxiedSrcset(this, String(value), imgSrcsetDesc?.set || null);
+return;
+} else if ((lower === "href" || lower === "xlink:href") && isSvgImageElement(this)) {
+applyProxiedSvgHref(this, String(value), name, null);
+return;
+}
+}
+return origSetAttr.call(this, name, value);
+};
+}
+if (ElementProto && origSetAttrNS) {
+ElementProto.setAttributeNS = function ProxiedSetAttributeNS(ns, name, value) {
+if (typeof name === "string" && isSvgImageElement(this)) {
+const local = name.includes(":") ? name.split(":")[1] : name;
+if (local.toLowerCase() === "href") {
+applyProxiedSvgHref(this, String(value), name, ns);
+return;
+}
+}
+return origSetAttrNS.call(this, ns, name, value);
+};
+}
+if (ElementProto && origRemoveAttr) {
+ElementProto.removeAttribute = function ProxiedRemoveAttribute(name) {
+if (typeof name === "string") {
+const lower = name.toLowerCase();
+if (lower === "src" || lower === "srcset" || lower === "href" || lower === "xlink:href") {
+abortElementFetch(this);
+revokeElementOneShotUrl(this);
+if (lower === "src") this.__codexhostProxiedSrc = "";
+else if (lower === "srcset") this.__codexhostProxiedSrcset = "";
+else this.__codexhostProxiedHref = "";
+}
+}
+return origRemoveAttr.call(this, name);
+};
+}
+const dispatchScriptEvent = (script, type) => {
+const ev = new Event(type);
+const handler = script[`on${type}`];
+let calledByDispatch = false;
+if (typeof script.dispatchEvent === "function") {
+const isNativeDom =
+typeof env.HTMLElement === "function" && script instanceof env.HTMLElement;
+if (isNativeDom) {
+calledByDispatch = true;
+}
+script.dispatchEvent(ev);
+}
+if (!calledByDispatch && typeof handler === "function") {
+try {
+handler.call(script, ev);
+} catch (err) {
+console.error(err);
+}
+}
+};
+const resolveProxiedScript = (script) => {
+if (!isScriptElement(script) || script.__codexhostScriptProxied) return null;
+const rawSrc =
+(typeof script.getAttribute === "function" ? script.getAttribute("src") : "") ||
+script.src ||
+"";
+const trimmed = String(rawSrc).trim();
+if (!trimmed || /^(?:blob:|data:|javascript:)/i.test(trimmed)) return null;
+const { origin, baseHref } = getOriginAndBase();
+let parsed;
+try {
+parsed = new URL(trimmed, baseHref);
+} catch {
+return null;
+}
+if (parsed.origin !== origin) return null;
+const p = parsed.pathname;
+const isTarget =
+p === "/codexhost-settings.js" ||
+p.startsWith("/plugins/") ||
+(config.tunnelOnly && (p.startsWith("/assets/") || p.startsWith("/preview/")));
+return isTarget ? parsed : null;
+};
+const interceptScriptInsertion = (script, insertNative) => {
+const parsed = resolveProxiedScript(script);
+if (!parsed) return false;
+script.__codexhostScriptProxied = true;
+const expectedSri = config.assetIntegrity?.[parsed.pathname] || null;
+if (parsed.pathname === "/codexhost-settings.js" && config.assetCdnPrefix && expectedSri) {
+const cdnUrl = `${config.assetCdnPrefix}/codexhost-settings.js`;
+if (origSetAttr) {
+origSetAttr.call(script, "src", cdnUrl);
+if (!script.hasAttribute?.("crossorigin"))
+origSetAttr.call(script, "crossorigin", "anonymous");
+origSetAttr.call(script, "integrity", expectedSri);
+} else {
+script.src = cdnUrl;
+script.crossOrigin = "anonymous";
+script.integrity = expectedSri;
+}
+insertNative(script);
+return true;
+}
+let cancelled = false;
+const origRemove = typeof script.remove === "function" ? script.remove.bind(script) : null;
+script.remove = () => {
+cancelled = true;
+if (origRemove) origRemove();
+};
+const isModule =
+String(
+(typeof script.getAttribute === "function" ? script.getAttribute("type") : script.type) ||
+"",
+)
+.trim()
+.toLowerCase() === "module";
+void (async () => {
+try {
+const session = getSession();
+if (!session) throw new Error("Tunnel is not connected");
+let blobUrl = "";
+let shouldRevokeOnSettle = false;
+if (isModule && config.moduleLoader) {
+blobUrl = await config.moduleLoader.loadModule(`${parsed.pathname}${parsed.search}`);
+} else {
+const res = await fetchOverSessionNoSw(session, parsed, { method: "GET" }, null);
+if (!res.ok) throw new Error(`Script HTTP ${res.status}`);
+const text = await res.text();
+if (expectedSri) {
+const ok = await verifySha256Sri(utf8Encode(text), expectedSri);
+if (!ok) throw new Error(`SRI mismatch for ${parsed.pathname}`);
+}
+blobUrl = UrlCtor.createObjectURL(new Blob([text], { type: "text/javascript" }));
+shouldRevokeOnSettle = true;
+}
+if (cancelled) {
+if (shouldRevokeOnSettle) {
+try {
+UrlCtor.revokeObjectURL(blobUrl);
+} catch {
+}
+}
+return;
+}
+if (shouldRevokeOnSettle && typeof script.addEventListener === "function") {
+const revoke = () => {
+try {
+UrlCtor.revokeObjectURL(blobUrl);
+} catch {
+}
+};
+script.addEventListener("load", revoke, { once: true });
+script.addEventListener("error", revoke, { once: true });
+}
+if (origSetAttr) {
+origSetAttr.call(script, "src", blobUrl);
+if (origRemoveAttr) origRemoveAttr.call(script, "integrity");
+} else {
+script.src = blobUrl;
+}
+insertNative(script);
+} catch {
+if (!cancelled) {
+dispatchScriptEvent(script, "error");
+}
+}
+})();
+return true;
+};
+const NodeProto = env.Node?.prototype;
+const origAppendChild = NodeProto?.appendChild;
+const origInsertBefore = NodeProto?.insertBefore;
+if (NodeProto && origAppendChild) {
+NodeProto.appendChild = function ProxiedAppendChild(child) {
+if (interceptScriptInsertion(child, (node) => origAppendChild.call(this, node))) {
+return child;
+}
+return origAppendChild.call(this, child);
+};
+}
+if (NodeProto && origInsertBefore) {
+NodeProto.insertBefore = function ProxiedInsertBefore(newNode, referenceNode) {
+if (
+interceptScriptInsertion(newNode, (node) => {
+const ref = referenceNode && referenceNode.parentNode === this ? referenceNode : null;
+return origInsertBefore.call(this, node, ref);
+})
+) {
+return newNode;
+}
+return origInsertBefore.call(this, newNode, referenceNode);
+};
+}
+if (ElementProto && typeof ElementProto.append === "function") {
+const origAppend = ElementProto.append;
+ElementProto.append = function ProxiedAppend(...nodes) {
+const remaining = [];
+for (const node of nodes) {
+if (
+!interceptScriptInsertion(node, (el) => {
+if (origAppendChild) origAppendChild.call(this, el);
+else origAppend.call(this, el);
+})
+) {
+remaining.push(node);
+}
+}
+if (remaining.length > 0) {
+return origAppend.apply(this, remaining);
+}
+};
+}
+if (ElementProto && typeof ElementProto.prepend === "function") {
+const origPrepend = ElementProto.prepend;
+ElementProto.prepend = function ProxiedPrepend(...nodes) {
+const remaining = [];
+for (const node of nodes) {
+if (
+!interceptScriptInsertion(node, (el) => {
+if (origInsertBefore) origInsertBefore.call(this, el, this.firstChild || null);
+else origPrepend.call(this, el);
+})
+) {
+remaining.push(node);
+}
+}
+if (remaining.length > 0) {
+return origPrepend.apply(this, remaining);
+}
+};
+}
+const AnchorProto = env.HTMLAnchorElement?.prototype;
+const origAnchorClick = AnchorProto?.click || null;
+const resolveProxiedDownloadAnchor = (anchor) => {
+if (!anchor || anchor.__codexhostBypassDownload) return null;
+const hasDownload =
+typeof anchor.hasAttribute === "function"
+? anchor.hasAttribute("download")
+: typeof anchor.download === "string" && anchor.download !== "";
+if (!hasDownload) return null;
+const rawHref =
+(typeof anchor.getAttribute === "function" ? anchor.getAttribute("href") : "") ||
+anchor.href ||
+"";
+return resolveProxiedUrl(String(rawHref));
+};
+const triggerProxiedAnchorDownload = async (anchor, parsed) => {
+const session = getSession();
+if (!session) return false;
+const res = await fetchOverSessionNoSw(session, parsed, { method: "GET" }, null);
+if (!res.ok) return false;
+const blob = await res.blob();
+const filename = extractDownloadFilename(
+anchor,
+res.headers.get("content-disposition") || "",
+parsed.pathname,
+);
+const blobUrl = UrlCtor.createObjectURL(blob);
+const dl = doc.createElement("a");
+dl.__codexhostBypassDownload = true;
+if (origSetAttr) {
+origSetAttr.call(dl, "href", blobUrl);
+origSetAttr.call(dl, "download", filename);
+} else {
+dl.href = blobUrl;
+dl.download = filename;
+}
+if (dl.style) dl.style.display = "none";
+const host = doc.body || doc.documentElement;
+if (host && origAppendChild) {
+origAppendChild.call(host, dl);
+} else if (host && typeof host.appendChild === "function") {
+host.appendChild(dl);
+}
+try {
+if (origAnchorClick) origAnchorClick.call(dl);
+else dl.click?.();
+} finally {
+if (dl.parentNode && typeof dl.parentNode.removeChild === "function") {
+dl.parentNode.removeChild(dl);
+} else {
+dl.remove?.();
+}
+const revokeDelayMs =
+typeof env.__CODEXHOST_DOWNLOAD_REVOKE_DELAY_MS__ === "number"
+? env.__CODEXHOST_DOWNLOAD_REVOKE_DELAY_MS__
+: 60_000;
+setTimeout(() => {
+try {
+UrlCtor.revokeObjectURL(blobUrl);
+} catch {
+}
+}, revokeDelayMs);
+}
+return true;
+};
+if (AnchorProto && origAnchorClick) {
+AnchorProto.click = function ProxiedAnchorClick() {
+const parsed = resolveProxiedDownloadAnchor(this);
+if (parsed) {
+void triggerProxiedAnchorDownload(this, parsed).catch(() => {});
+return;
+}
+return origAnchorClick.call(this);
+};
+}
+if (typeof doc.addEventListener === "function") {
+doc.addEventListener(
+"click",
+(event) => {
+if (event.defaultPrevented) return;
+const anchor = event.target?.closest?.("a[download]");
+const parsed = resolveProxiedDownloadAnchor(anchor);
+if (!parsed) return;
+event.preventDefault();
+void triggerProxiedAnchorDownload(anchor, parsed).catch(() => {});
+},
+true,
+);
+}
+const rewriteNodeTree = (node) => {
+if (!node || node.nodeType !== 1) return;
+const processElement = (el) => {
+const nativeSrc = getNativeSrcSetter(el);
+if (nativeSrc) {
+const attr = el.getAttribute?.("src");
+if (attr && resolveProxiedUrl(attr)) {
+applyProxiedSrc(el, attr, nativeSrc);
+}
+}
+if (typeof env.HTMLImageElement === "function" && el instanceof env.HTMLImageElement) {
+const srcset = el.getAttribute?.("srcset");
+if (
+srcset &&
+parseSrcsetCandidates(srcset).some((c) => Boolean(resolveProxiedUrl(c.url)))
+) {
+applyProxiedSrcset(el, srcset, imgSrcsetDesc?.set || null);
+}
+}
+if (isSvgImageElement(el)) {
+const href = el.getAttribute?.("href");
+if (href && resolveProxiedUrl(href)) {
+applyProxiedSvgHref(el, href, "href", null);
+} else {
+const xlinkHref = el.getAttribute?.("xlink:href");
+if (xlinkHref && resolveProxiedUrl(xlinkHref)) {
+applyProxiedSvgHref(el, xlinkHref, "xlink:href", "http://www.w3.org/1999/xlink");
+}
+}
+}
+};
+processElement(node);
+if (typeof node.querySelectorAll === "function") {
+for (const el of node.querySelectorAll(
+"img[src],img[srcset],video[src],audio[src],source[src],image[href],image",
+)) {
+processElement(el);
+}
+}
+};
+if (typeof env.MutationObserver === "function" && doc.documentElement) {
+const obs = new env.MutationObserver((mutations) => {
+for (const m of mutations) {
+if (m.type === "childList") {
+for (const added of m.addedNodes || []) rewriteNodeTree(added);
+for (const removed of m.removedNodes || []) {
+if (!removed?.isConnected) cleanupElementMedia(removed);
+}
+} else if (m.type === "attributes") {
+rewriteNodeTree(m.target);
+}
+}
+});
+obs.observe(doc.documentElement, {
+childList: true,
+subtree: true,
+attributes: true,
+attributeFilter: ["src", "srcset", "href", "xlink:href"],
+});
+}
+return {
+mediaBlobCache,
+elementControllers,
+elementOneShotUrls,
+cleanupElementMedia,
+triggerProxiedAnchorDownload,
+applyProxiedSrc,
+applyProxiedSrcset,
+applyProxiedSvgHref,
+};
+}
+function installNoSwHttpProxy(getSession, options = {}) {
+updateNoSwProxyConfig(options);
+if (globalThis.__CODEXHOST_NO_SW_PROXY_INSTALLED__) {
+if (options.tunnelOnly && NativeWorker && !globalThis.__CODEXHOST_WORKER_PROXY_INSTALLED__) {
+globalThis.__CODEXHOST_WORKER_PROXY_INSTALLED__ = true;
+globalThis.Worker = createProxiedWorkerClass(getSession, { BaseWorker: NativeWorker });
+}
+return;
+}
 globalThis.__CODEXHOST_NO_SW_PROXY_INSTALLED__ = true;
 installFileUploadHook(getSession);
 if (NativeFetch) {
@@ -3982,7 +6052,10 @@ parsed = new URL(rawUrl, baseHref);
 return NativeFetch(input, init);
 }
 const method = (init?.method || reqObj?.method || "GET").toUpperCase();
-if (parsed.origin !== origin || !shouldProxySameOriginPath(parsed.pathname, method)) {
+if (
+parsed.origin !== origin ||
+!shouldProxySameOriginPath(parsed.pathname, method, noSwRuntimeConfig.tunnelOnly)
+) {
 return NativeFetch(input, init);
 }
 const session = getSession();
@@ -3998,6 +6071,10 @@ return fetchOverSessionNoSw(session, parsed, init, reqObj);
 };
 }
 globalThis.XMLHttpRequest = createProxiedXMLHttpRequestClass(getSession, NativeXMLHttpRequest);
+if (options.tunnelOnly && NativeWorker && !globalThis.__CODEXHOST_WORKER_PROXY_INSTALLED__) {
+globalThis.__CODEXHOST_WORKER_PROXY_INSTALLED__ = true;
+globalThis.Worker = createProxiedWorkerClass(getSession, { BaseWorker: NativeWorker });
+}
 if (typeof navigator !== "undefined" && NativeSendBeacon) {
 try {
 navigator.sendBeacon = function ProxiedSendBeacon(url, data) {
@@ -4174,176 +6251,7 @@ return new TunnelEventSource(url, init);
 globalThis.EventSource.CONNECTING = 0;
 globalThis.EventSource.OPEN = 1;
 globalThis.EventSource.CLOSED = 2;
-if (
-typeof document !== "undefined" &&
-typeof URL !== "undefined" &&
-typeof URL.createObjectURL === "function"
-) {
-const MAX_MEDIA_CACHE = 256;
-const mediaBlobCache = new Map();
-const mediaInflight = new Map();
-const imgSrcDesc =
-typeof HTMLImageElement !== "undefined"
-? Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "src")
-: null;
-const mediaSrcDesc =
-typeof HTMLMediaElement !== "undefined"
-? Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "src")
-: null;
-const sourceSrcDesc =
-typeof HTMLSourceElement !== "undefined"
-? Object.getOwnPropertyDescriptor(HTMLSourceElement.prototype, "src")
-: null;
-const origSetAttr = Element.prototype.setAttribute;
-const getNativeSetter = (el) => {
-if (typeof HTMLImageElement !== "undefined" && el instanceof HTMLImageElement)
-return imgSrcDesc?.set;
-if (typeof HTMLMediaElement !== "undefined" && el instanceof HTMLMediaElement)
-return mediaSrcDesc?.set;
-if (typeof HTMLSourceElement !== "undefined" && el instanceof HTMLSourceElement)
-return sourceSrcDesc?.set;
-return null;
-};
-const resolveProxiedMedia = (rawUrl) => {
-if (typeof rawUrl !== "string") return null;
-const trimmed = rawUrl.trim();
-if (!trimmed || /^(?:blob:|data:|javascript:)/i.test(trimmed)) return null;
-let parsed;
-try {
-parsed = new URL(trimmed, window.location.href);
-} catch {
-return null;
-}
-if (parsed.origin !== window.location.origin) return null;
-if (!shouldProxySameOriginPath(parsed.pathname, "GET")) return null;
-return parsed;
-};
-const fetchMediaBlobUrl = (parsed) => {
-const key = `${parsed.pathname}${parsed.search}`;
-const cached = mediaBlobCache.get(key);
-if (cached) {
-mediaBlobCache.delete(key);
-mediaBlobCache.set(key, cached);
-return Promise.resolve(cached);
-}
-const existing = mediaInflight.get(key);
-if (existing) return existing;
-const session = getSession();
-if (!session) return Promise.resolve("");
-const promise = fetchOverSessionNoSw(session, parsed, { method: "GET" }, null)
-.then(async (res) => {
-if (!res.ok) return "";
-const blob = await res.blob();
-const blobUrl = URL.createObjectURL(blob);
-mediaBlobCache.set(key, blobUrl);
-while (mediaBlobCache.size > MAX_MEDIA_CACHE) {
-const oldestKey = mediaBlobCache.keys().next().value;
-const oldestUrl = mediaBlobCache.get(oldestKey);
-mediaBlobCache.delete(oldestKey);
-if (oldestUrl) {
-try {
-URL.revokeObjectURL(oldestUrl);
-} catch {
-}
-}
-}
-return blobUrl;
-})
-.catch(() => "")
-.finally(() => {
-mediaInflight.delete(key);
-});
-mediaInflight.set(key, promise);
-return promise;
-};
-const applyProxiedSrc = (el, rawUrl, nativeSet) => {
-const parsed = resolveProxiedMedia(rawUrl);
-if (!parsed) {
-el.__codexhostProxiedSrc = "";
-if (nativeSet) nativeSet.call(el, rawUrl);
-else origSetAttr.call(el, "src", rawUrl);
-return;
-}
-const key = `${parsed.pathname}${parsed.search}`;
-el.__codexhostProxiedSrc = key;
-const cached = mediaBlobCache.get(key);
-if (cached) {
-mediaBlobCache.delete(key);
-mediaBlobCache.set(key, cached);
-if (nativeSet) nativeSet.call(el, cached);
-else origSetAttr.call(el, "src", cached);
-return;
-}
-void fetchMediaBlobUrl(parsed).then((blobUrl) => {
-if (!blobUrl || el.__codexhostProxiedSrc !== key) return;
-if (nativeSet) nativeSet.call(el, blobUrl);
-else origSetAttr.call(el, "src", blobUrl);
-});
-};
-const patchProtoSrc = (Proto, desc) => {
-if (!Proto || !desc?.set || !desc.configurable) return;
-Object.defineProperty(Proto, "src", {
-configurable: true,
-enumerable: desc.enumerable,
-get: desc.get,
-set(val) {
-applyProxiedSrc(this, val, desc.set);
-},
-});
-};
-if (typeof HTMLImageElement !== "undefined")
-patchProtoSrc(HTMLImageElement.prototype, imgSrcDesc);
-if (typeof HTMLMediaElement !== "undefined")
-patchProtoSrc(HTMLMediaElement.prototype, mediaSrcDesc);
-if (typeof HTMLSourceElement !== "undefined")
-patchProtoSrc(HTMLSourceElement.prototype, sourceSrcDesc);
-Element.prototype.setAttribute = function ProxiedSetAttribute(name, value) {
-if (typeof name === "string" && name.toLowerCase() === "src") {
-const nativeSet = getNativeSetter(this);
-if (nativeSet) {
-applyProxiedSrc(this, String(value), nativeSet);
-return;
-}
-}
-return origSetAttr.call(this, name, value);
-};
-const rewriteNodeTree = (node) => {
-if (!node || node.nodeType !== 1) return;
-const nativeSet = getNativeSetter(node);
-if (nativeSet) {
-const attr = node.getAttribute("src");
-if (attr && resolveProxiedMedia(attr)) {
-applyProxiedSrc(node, attr, nativeSet);
-}
-}
-if (typeof node.querySelectorAll === "function") {
-for (const el of node.querySelectorAll("img[src],video[src],audio[src],source[src]")) {
-const setter = getNativeSetter(el);
-const attr = el.getAttribute("src");
-if (setter && attr && resolveProxiedMedia(attr)) {
-applyProxiedSrc(el, attr, setter);
-}
-}
-}
-};
-if (typeof MutationObserver === "function") {
-const obs = new MutationObserver((mutations) => {
-for (const m of mutations) {
-if (m.type === "childList") {
-for (const added of m.addedNodes) rewriteNodeTree(added);
-} else if (m.type === "attributes" && m.attributeName === "src") {
-rewriteNodeTree(m.target);
-}
-}
-});
-obs.observe(document.documentElement, {
-childList: true,
-subtree: true,
-attributes: true,
-attributeFilter: ["src"],
-});
-}
-}
+installNoSwDomProxies(getSession, noSwRuntimeConfig, globalThis);
 }
 function rewriteAssetAttrForCdn(rawVal, assetCdnPrefix) {
 if (!assetCdnPrefix || !rawVal) return rawVal;
@@ -4352,20 +6260,123 @@ const normalized = rawVal.replace(/^\.\//, "/");
 if (!normalized.startsWith("/")) return rawVal;
 return `${assetCdnPrefix}${normalized}`;
 }
-async function mountTargetWebApp({ setIntegrity, assetCdnPrefix = "" } = {}) {
-const [res, manifestIntegrity] = await Promise.all([
-fetch("/__codexhost_app_index__", { cache: "no-store" }),
+function shouldRewriteLinkHrefForCdn(rawHref, assetCdnPrefix) {
+if (!assetCdnPrefix || !rawHref) return false;
+if (/^(?:https?:|data:|blob:|\/\/)/i.test(rawHref)) return false;
+const normalized = rawHref.replace(/^\.\//, "/");
+if (normalized.startsWith("/assets/") || normalized.startsWith("/preview/")) {
+return true;
+}
+try {
+const { origin } = getPageOriginAndBase();
+const cdnOrigin = new URL(assetCdnPrefix, origin || "https://local.invalid").origin;
+return cdnOrigin === origin && normalized.startsWith("/");
+} catch {
+return false;
+}
+}
+function shouldRewriteScriptSrcForCdn(rawSrc, assetCdnPrefix, integrityMap = {}) {
+if (!assetCdnPrefix || !rawSrc) return false;
+if (/^(?:https?:|data:|blob:|\/\/)/i.test(rawSrc)) return false;
+const normalized = rawSrc.replace(/^\.\//, "/");
+if (normalized.startsWith("/assets/") || normalized.startsWith("/preview/")) {
+return true;
+}
+if (normalized === "/codexhost-settings.js" && Boolean(integrityMap["/codexhost-settings.js"])) {
+return true;
+}
+return false;
+}
+function ensureRootBaseTag() {
+if (typeof document === "undefined" || !document.head) return;
+let baseEl = document.head.querySelector("base");
+if (!baseEl) {
+baseEl = document.createElement("base");
+document.head.insertBefore(baseEl, document.head.firstChild);
+}
+baseEl.setAttribute("href", "/");
+}
+async function mountTargetWebApp({
+setIntegrity,
+assetCdnPrefix = "",
+tunnelOnly = false,
+getSession = null,
+} = {}) {
+ensureRootBaseTag();
+const search = typeof window !== "undefined" ? window.location.search || "" : "";
+const pathname = typeof window !== "undefined" ? window.location.pathname || "/" : "/";
+const isExtensionsPage = pathname === "/extensions";
+const [res, manifestIntegrity] = isExtensionsPage
+? [await fetch(`/extensions${search}`, { cache: "no-store" }), {}]
+: await Promise.all([
+fetch(`/__codexhost_app_index__${search}`, { cache: "no-store" }),
 fetchAssetIntegrityManifest(),
 ]);
 if (!res.ok) {
 throw new Error(`Failed to load application shell (HTTP ${res.status})`);
 }
-const source = assetCdnPrefix ? "cdn" : res.headers.get("x-codexhost-asset-source") || "tunnel";
+const source = tunnelOnly
+? "tunnel-nosw"
+: assetCdnPrefix
+? "cdn"
+: res.headers.get("x-codexhost-asset-source") || "tunnel";
 const html = await res.text();
-const htmlIntegrity = extractHtmlIntegrityMap(html);
+const htmlIntegrity = isExtensionsPage ? {} : extractHtmlIntegrityMap(html);
 const mergedIntegrity = mergeIntegrityMaps(htmlIntegrity, manifestIntegrity);
 if (typeof setIntegrity === "function" && Object.keys(mergedIntegrity).length > 0) {
 await setIntegrity(mergedIntegrity);
+}
+let moduleLoader = null;
+let importMapInjected = false;
+const tunnelAssetBlobCache = new Map();
+const { origin } = getPageOriginAndBase();
+const fetchTunnelAssetBlob = (urlObj) => {
+const key = `${urlObj.pathname}${urlObj.search}`;
+const existing = tunnelAssetBlobCache.get(key);
+if (existing) return existing;
+const p = (async () => {
+const session = typeof getSession === "function" ? getSession() : null;
+if (!session) return "";
+const assetRes = await fetchOverSessionNoSw(session, urlObj, { method: "GET" }, null);
+if (!assetRes.ok) return "";
+const blob = await assetRes.blob();
+return URL.createObjectURL(blob);
+})();
+tunnelAssetBlobCache.set(key, p);
+return p;
+};
+if (tunnelOnly || assetCdnPrefix) {
+const sessionGetter = typeof getSession === "function" ? getSession : () => null;
+moduleLoader = createTunnelModuleLoader({
+origin,
+getIntegrity: (p) => mergedIntegrity[p] || null,
+fetchModuleText: async (modPath) => {
+const session = sessionGetter();
+if (!session) throw new Error("Tunnel is not connected");
+const modRes = await fetchOverSessionNoSw(
+session,
+new URL(modPath, origin),
+{ method: "GET" },
+null,
+);
+if (!modRes.ok) throw new Error(`Module HTTP ${modRes.status} for ${modPath}`);
+return await modRes.text();
+},
+canUseImportMap: () => tunnelOnly && !importMapInjected && typeof document !== "undefined",
+injectImportMap: (mapObj) => {
+importMapInjected = true;
+const mapScript = document.createElement("script");
+mapScript.type = "importmap";
+mapScript.textContent = JSON.stringify(mapObj);
+document.head.appendChild(mapScript);
+},
+});
+updateNoSwProxyConfig({
+assetCdnPrefix,
+assetIntegrity: mergedIntegrity,
+tunnelOnly,
+moduleLoader,
+});
 }
 const parsed = new DOMParser().parseFromString(html, "text/html");
 if (parsed.title) {
@@ -4373,10 +6384,63 @@ document.title = parsed.title;
 }
 const headNodes = parsed.head.querySelectorAll('link, style, meta[name="theme-color"]');
 for (const node of headNodes) {
+if (!isExtensionsPage && tunnelOnly && node.nodeName === "LINK") {
+const rel = (node.getAttribute("rel") || "").toLowerCase();
+const rawHref = node.getAttribute("href") || "";
+if (rel === "modulepreload") {
+continue;
+}
+if (rel === "stylesheet" && rawHref && !/^(?:https?:|data:|blob:|\/\/)/i.test(rawHref)) {
+const resolvedCss = new URL(rawHref, `${origin}/`);
+if (resolvedCss.origin === origin) {
+const session = typeof getSession === "function" ? getSession() : null;
+if (session) {
+const cssRes = await fetchOverSessionNoSw(
+session,
+resolvedCss,
+{ method: "GET" },
+null,
+);
+if (!cssRes.ok) {
+throw new Error(`Failed to load stylesheet ${resolvedCss.pathname}`);
+}
+const cssText = await cssRes.text();
+const expectedSri = mergedIntegrity[resolvedCss.pathname] || null;
+if (expectedSri) {
+const verified = await verifySha256Sri(utf8Encode(cssText), expectedSri);
+if (!verified) {
+throw new Error(`SRI verification failed for ${resolvedCss.pathname}`);
+}
+}
+const rewrittenCss = await rewriteTunnelCss(
+cssText,
+resolvedCss.pathname,
+fetchTunnelAssetBlob,
+origin,
+);
+const styleEl = document.createElement("style");
+styleEl.setAttribute("data-codexhost-tunnel-href", resolvedCss.pathname);
+styleEl.textContent = rewrittenCss;
+document.head.appendChild(styleEl);
+continue;
+}
+}
+}
+if (rawHref && !/^(?:https?:|data:|blob:|\/\/)/i.test(rawHref)) {
 const clone = document.importNode(node, true);
-if (assetCdnPrefix && clone.nodeName === "LINK") {
+const resolvedLink = new URL(rawHref, `${origin}/`);
+if (resolvedLink.origin === origin) {
+const blobUrl = await fetchTunnelAssetBlob(resolvedLink).catch(() => "");
+if (blobUrl) clone.setAttribute("href", blobUrl);
+}
+document.head.appendChild(clone);
+continue;
+}
+}
+const clone = document.importNode(node, true);
+if (!isExtensionsPage && assetCdnPrefix && clone.nodeName === "LINK") {
 const href = clone.getAttribute("href");
-if (href) {
+if (href && shouldRewriteLinkHrefForCdn(href, assetCdnPrefix)) {
 clone.setAttribute("href", rewriteAssetAttrForCdn(href, assetCdnPrefix));
 if (!clone.hasAttribute("crossorigin")) clone.setAttribute("crossorigin", "anonymous");
 }
@@ -4431,17 +6495,82 @@ observer.observe(appRoot, { childList: true, subtree: true });
 const externalScripts = [];
 for (const oldScript of scriptsToRun) {
 const nextScript = document.createElement("script");
+const rawSrc = oldScript.getAttribute("src") || "";
+if (
+!isExtensionsPage &&
+tunnelOnly &&
+rawSrc &&
+!/^(?:https?:|data:|blob:|\/\/)/i.test(rawSrc)
+) {
+const resolvedScript = new URL(rawSrc, `${origin}/`);
+const isModule = (oldScript.getAttribute("type") || "").trim().toLowerCase() === "module";
 for (const attr of Array.from(oldScript.attributes)) {
-const val =
-assetCdnPrefix && attr.name === "src"
-? rewriteAssetAttrForCdn(attr.value, assetCdnPrefix)
-: attr.value;
+if (attr.name === "src" || attr.name === "integrity") continue;
+nextScript.setAttribute(attr.name, attr.value);
+}
+nextScript.setAttribute("data-codexhost-boot-script", "1");
+nextScript.__codexhostScriptProxied = true;
+let scriptBlobUrl = "";
+let revokeAfterLoad = false;
+if (isModule && moduleLoader) {
+scriptBlobUrl = await moduleLoader.loadModule(
+`${resolvedScript.pathname}${resolvedScript.search}`,
+{ allowImportMap: true },
+);
+} else {
+const session = typeof getSession === "function" ? getSession() : null;
+if (!session) throw new Error("Tunnel is not connected");
+const sRes = await fetchOverSessionNoSw(session, resolvedScript, { method: "GET" }, null);
+if (!sRes.ok) throw new Error(`Script HTTP ${sRes.status}`);
+const sText = await sRes.text();
+const expectedSri = mergedIntegrity[resolvedScript.pathname] || null;
+if (expectedSri) {
+const ok = await verifySha256Sri(utf8Encode(sText), expectedSri);
+if (!ok) throw new Error(`SRI verification failed for ${resolvedScript.pathname}`);
+}
+scriptBlobUrl = URL.createObjectURL(new Blob([sText], { type: "text/javascript" }));
+revokeAfterLoad = true;
+}
+nextScript.setAttribute("src", scriptBlobUrl);
+externalScripts.push(
+new Promise((resolve) => {
+const finish = (ok) => {
+if (revokeAfterLoad) {
+try {
+URL.revokeObjectURL(scriptBlobUrl);
+} catch {
+}
+}
+resolve(ok);
+};
+nextScript.addEventListener("load", () => finish(true), { once: true });
+nextScript.addEventListener("error", () => finish(false), { once: true });
+}),
+);
+document.body.appendChild(nextScript);
+continue;
+}
+let rewrittenForCdn = false;
+for (const attr of Array.from(oldScript.attributes)) {
+let val = attr.value;
+if (
+!isExtensionsPage &&
+assetCdnPrefix &&
+attr.name === "src" &&
+shouldRewriteScriptSrcForCdn(attr.value, assetCdnPrefix, mergedIntegrity)
+) {
+val = rewriteAssetAttrForCdn(attr.value, assetCdnPrefix);
+rewrittenForCdn = true;
+}
 nextScript.setAttribute(attr.name, val);
 }
-if (assetCdnPrefix && nextScript.src && !nextScript.hasAttribute("crossorigin")) {
+if (rewrittenForCdn) {
+if (!nextScript.hasAttribute("crossorigin")) {
 nextScript.setAttribute("crossorigin", "anonymous");
 }
-if (!oldScript.src) {
+nextScript.setAttribute("data-codexhost-boot-script", "1");
+}
+if (!rawSrc) {
 nextScript.textContent = oldScript.textContent;
 } else {
 externalScripts.push(
@@ -4465,13 +6594,16 @@ dismissShellOverlay();
 return { source };
 }
 class ShellApp {
-constructor() {
+constructor(options = {}) {
 this.session = null;
 this.swBridge = null;
 this.activeProfile = null;
 this.appMounted = false;
+this.noSw = false;
 this.cdnBaseUrl = "";
 this.assetSource = "";
+this.assetIntegrity = {};
+this._wsImpl = options.WebSocketImpl || NativeWebSocket;
 this._infoFallbackStarted = false;
 this.retryCountdownTimer = null;
 this.retryRemainingSec = 0;
@@ -4484,23 +6616,33 @@ this.editingParsed = false;
 this.formState = { paste: "", relayUrl: "", hostId: "", key: "", pin: "", label: "" };
 this.view = { kind: "hosts" }; // hosts | connecting | offline | auth-error | error
 this.bannerHost = null;
-this.root = document.getElementById("shell-root");
+this.root = typeof document !== "undefined" ? document.getElementById("shell-root") : null;
 this._bindGlobalHandle();
 installWebSocketProxy(() => this.session);
 installFileUploadHook(() => this.session);
 }
 _bindGlobalHandle() {
+const app = this;
 globalThis.__CODEXHOST_RELAY_V2__ = {
-disconnect: () => this.switchHost(),
-switchHost: () => this.switchHost(),
+get hostId() {
+return app.activeProfile?.hostId || "";
+},
+get noSw() {
+return Boolean(app.noSw);
+},
+disconnect: () => app.switchHost(),
+switchHost: () => app.switchHost(),
+signOut: () => app.signOut(),
+updateCurrentHostKey: (nextSecret) => app.updateCurrentHostKey(nextSecret),
 getCurrentHostName: () =>
-this.activeProfile?.label?.trim() || shortHostLabel(this.activeProfile?.hostId || ""),
+app.activeProfile?.label?.trim() || shortHostLabel(app.activeProfile?.hostId || ""),
 getState: () => ({
-mounted: this.appMounted,
-sessionState: this.session?.state || "idle",
-appVersion: this.session?.meta?.appVersion || "",
-assetSource: this.assetSource,
-hostId: this.activeProfile?.hostId || "",
+mounted: app.appMounted,
+sessionState: app.session?.state || "idle",
+appVersion: app.session?.meta?.appVersion || "",
+assetSource: app.assetSource,
+hostId: app.activeProfile?.hostId || "",
+noSw: Boolean(app.noSw),
 }),
 };
 }
@@ -4510,6 +6652,10 @@ this._consumeLocationHash();
 });
 const probeForeground = () => {
 void this.session?.probeLiveness();
+void this.swBridge?.verifyOrRebind();
+};
+const suspendBridge = () => {
+this.swBridge?.suspend();
 };
 document.addEventListener("visibilitychange", () => {
 if (document.visibilityState === "visible") {
@@ -4521,7 +6667,21 @@ if (event.persisted || document.visibilityState === "visible") {
 probeForeground();
 }
 });
+window.addEventListener("pagehide", suspendBridge);
+window.addEventListener("beforeunload", suspendBridge);
 window.addEventListener("online", probeForeground);
+if ("serviceWorker" in navigator) {
+navigator.serviceWorker.addEventListener("message", (event) => {
+if (event.data?.type === "SW_NEED_BIND" && !this.swBridge && !this.session) {
+try {
+(event.source || navigator.serviceWorker.controller)?.postMessage({
+type: "SW_NO_TUNNEL",
+});
+} catch {
+}
+}
+});
+}
 if (this._consumeLocationHash()) {
 return;
 }
@@ -4552,6 +6712,44 @@ const saved = upsertHost(hashProfile);
 this.connect(saved);
 return true;
 }
+updateCurrentHostKey(nextSecret) {
+if (typeof nextSecret !== "string") return false;
+const trimmed = nextSecret.trim();
+if (!trimmed || !this.activeProfile) return false;
+this.activeProfile = { ...this.activeProfile, key: trimmed };
+upsertHost(this.activeProfile);
+if (this.session) {
+this.session.key = trimmed;
+}
+return true;
+}
+signOut() {
+this._stopCountdown();
+const profile = this.activeProfile;
+saveActiveHostRef(null);
+if (profile) {
+removeHost(profile.hostId, profile.relayUrl);
+}
+if (this.session) {
+this.session.close();
+this.session = null;
+}
+if (this.swBridge) {
+this.swBridge.unbind();
+this.swBridge = null;
+}
+this.activeProfile = null;
+this.noSw = false;
+this.assetSource = "";
+if (this.appMounted) {
+if (typeof window !== "undefined" && window.location?.replace) {
+window.location.replace("/");
+}
+return;
+}
+this.view = { kind: "hosts" };
+this.render();
+}
 switchHost() {
 this._stopCountdown();
 saveActiveHostRef(null);
@@ -4563,8 +6761,9 @@ if (this.swBridge) {
 this.swBridge.unbind();
 this.swBridge = null;
 }
+this.noSw = false;
 if (this.appMounted) {
-window.location.replace(window.location.pathname);
+window.location.replace("/");
 return;
 }
 this.activeProfile = null;
@@ -4579,8 +6778,10 @@ this.session = null;
 }
 this.activeProfile = profile;
 saveActiveHostRef(profile);
+this.noSw = false;
 this.cdnBaseUrl = "";
 this.assetSource = "";
+this.assetIntegrity = {};
 this._infoFallbackStarted = false;
 this.view = { kind: "connecting", step: "relay", version: profile.lastAppVersion || "" };
 this.render();
@@ -4589,7 +6790,7 @@ relayUrl: profile.relayUrl,
 hostId: profile.hostId,
 key: profile.key,
 pin: profile.pin || "",
-WebSocketImpl: NativeWebSocket,
+WebSocketImpl: this._wsImpl,
 onStateChange: (ev) => this._onSessionState(session, ev),
 });
 this.session = session;
@@ -4639,6 +6840,7 @@ lastConnectedAt: Date.now(),
 lastAppVersion: appVersion,
 });
 if (ev.resumed && (this.appMounted || this.swBridge)) {
+void this.swBridge?.verifyOrRebind();
 return;
 }
 if (!this.appMounted) {
@@ -4660,7 +6862,9 @@ if (!swUnavailable) {
 try {
 this.swBridge = await registerAndBindServiceWorker(session, {
 appVersion,
+hostId: this.activeProfile?.hostId || "",
 cdnBaseUrl: this.cdnBaseUrl,
+assetIntegrity: this.assetIntegrity,
 });
 } catch {
 swUnavailable = true;
@@ -4668,31 +6872,46 @@ swUnavailable = true;
 }
 if (this.session !== session) return;
 if (swUnavailable) {
+this.noSw = true;
 if (!this.cdnBaseUrl && this.activeProfile?.relayUrl) {
 const info = await fetchRelayInfo(this.activeProfile.relayUrl);
 if (this.session !== session) return;
 if (info.cdnBaseUrl) this.cdnBaseUrl = info.cdnBaseUrl;
 }
 if (!this.cdnBaseUrl) {
-this.view = { kind: "error", reason: "sw-unsupported", message: "" };
-this.render();
-return;
-}
-installNoSwHttpProxy(() => this.session);
+installNoSwHttpProxy(() => this.session, { tunnelOnly: true, assetCdnPrefix: "" });
 if (!this.appMounted) {
-const resolvedCdnBase = new URL(this.cdnBaseUrl, window.location.origin)
-.toString()
-.replace(/\/+$/, "");
-const assetCdnPrefix = `${resolvedCdnBase}/${encodeURIComponent(appVersion)}`;
-const { source } = await mountTargetWebApp({ assetCdnPrefix });
+const { source } = await mountTargetWebApp({
+tunnelOnly: true,
+getSession: () => this.session,
+});
 this.assetSource = source;
 this.appMounted = true;
 }
 return;
 }
+const resolvedCdnBase = new URL(this.cdnBaseUrl, window.location.origin)
+.toString()
+.replace(/\/+$/, "");
+const assetCdnPrefix = `${resolvedCdnBase}/${encodeURIComponent(appVersion)}`;
+installNoSwHttpProxy(() => this.session, { tunnelOnly: false, assetCdnPrefix });
 if (!this.appMounted) {
 const { source } = await mountTargetWebApp({
-setIntegrity: (map) => this.swBridge?.setIntegrity(map),
+assetCdnPrefix,
+getSession: () => this.session,
+});
+this.assetSource = source;
+this.appMounted = true;
+}
+return;
+}
+this.noSw = false;
+if (!this.appMounted) {
+const { source } = await mountTargetWebApp({
+setIntegrity: (map) => {
+this.assetIntegrity = mergeIntegrityMaps(this.assetIntegrity, map);
+return this.swBridge?.setIntegrity(map);
+},
 });
 this.assetSource = source;
 this.appMounted = true;

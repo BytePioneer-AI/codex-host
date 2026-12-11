@@ -3702,17 +3702,14 @@ deleteAria: "移除电脑",
 deleteConfirmMsg: "移除本地密钥？",
 btnConfirm: "确认",
 btnCancel: "取消",
-hostsFoot1: "点击电脑卡片即可连接",
-hostsFoot2: "点击名称旁编辑按钮可随时修改备注",
 clearAllBtn: "清除全部已保存电脑",
 clearAllConfirmMsg: "清除全部 {n} 台电脑的本地密钥？",
 clearAllConfirmBtn: "确认清除",
 backHosts: "已保存的电脑",
 addTitle: "添加电脑",
 addEmptyTitle: "连接你的电脑",
-addSub: "在电脑端「设置 → 连接设备」复制配对链接或扫码",
-pasteLinkLabel: "粘贴配对链接",
-pasteLinkMeta: "自动识别官方与自建中转",
+addSub: "在电脑端「设置 → 连接设备」复制链接或扫码",
+pasteLinkLabel: "粘贴连接链接",
 pasteLinkPlaceholder: "https://app.chost.dev/#2.… 或 2.…",
 btnPaste: "粘贴",
 orQr: "或通过二维码配对",
@@ -3748,10 +3745,9 @@ keyLabel: "配对密钥",
 keyPlaceholder: "端到端访问密钥",
 nameLabel: "备注名称",
 nameOptionalLabel: "备注名称（可选）",
-nameEditableHint: "可直接修改，方便在列表中区分",
 namePlaceholder: "例如：办公室 Mac Studio",
 ephemeralLabel: "仅本次会话（不保存密钥）",
-ephemeralHint: "密钥仅留存内存，关闭页面后不写入本机浏览器",
+ephemeralHint: "关闭页面后自动清除",
 ephemeralBadge: "临时会话",
 manualSubmit: "保存并连接",
 ephemeralSubmit: "仅本次连接",
@@ -3829,17 +3825,14 @@ deleteAria: "Remove computer",
 deleteConfirmMsg: "Remove local key?",
 btnConfirm: "Remove",
 btnCancel: "Cancel",
-hostsFoot1: "Click any computer card to connect",
-hostsFoot2: "Edit remarks inline anytime",
 clearAllBtn: "Clear all saved",
 clearAllConfirmMsg: "Remove saved keys for all {n} computers?",
 clearAllConfirmBtn: "Clear all",
 backHosts: "Saved Computers",
 addTitle: "Add Computer",
 addEmptyTitle: "Connect your computer",
-addSub: "Copy the pairing link or QR code from Settings → Connect devices on your computer",
-pasteLinkLabel: "Paste pairing link",
-pasteLinkMeta: "Auto-detects official or self-hosted relay",
+addSub: "Copy the link or QR code from Settings → Connect devices",
+pasteLinkLabel: "Paste connection link",
 pasteLinkPlaceholder: "https://app.chost.dev/#2.… or 2.…",
 btnPaste: "Paste",
 orQr: "Or pair with QR code",
@@ -3875,10 +3868,9 @@ keyLabel: "Pairing key",
 keyPlaceholder: "End-to-end access key",
 nameLabel: "Remark name",
 nameOptionalLabel: "Remark name (optional)",
-nameEditableHint: "Editable label to recognize this computer",
 namePlaceholder: "e.g. Office Mac Studio",
 ephemeralLabel: "This session only (don't save key)",
-ephemeralHint: "Key stays in memory and is cleared when this tab closes",
+ephemeralHint: "Cleared when this tab closes",
 ephemeralBadge: "Ephemeral",
 manualSubmit: "Save & Connect",
 ephemeralSubmit: "Connect for this session",
@@ -9860,14 +9852,7 @@ ${PLUS_SVG}<span>${escapeHtml(t("btnAddHost"))}</span>
 </div>
 ${this._renderE2eeHub(false)}
 </div>
-<div class="card-foot">
-<div class="card-foot-line">
-<span>${escapeHtml(t("hostsFoot1"))}</span>
-<span class="foot-dot" aria-hidden="true">·</span>
-<span>${escapeHtml(t("hostsFoot2"))}</span>
-</div>
-${clearAllHtml}
-</div>
+${clearAllHtml ? `<div class="card-foot">${clearAllHtml}</div>` : ""}
 </main>
 `;
 }
@@ -9992,7 +9977,6 @@ ${CHECK_CIRCLE_SVG}<span>${escapeHtml(t("parsedBanner"))}</span>
 <div>
 <div class="field-label-row">
 <label for="ch-parsed-label" class="field-label">${escapeHtml(t("nameLabel"))}</label>
-<span class="field-hint">${escapeHtml(t("nameEditableHint"))}</span>
 </div>
 <div class="remark-field">
 <button type="button" class="icon-action" data-action="focus-label" aria-label="${escapeAttr(t("nameLabel"))}">${PENCIL_SVG}</button>
@@ -10053,7 +10037,6 @@ ${headerHtml}
 <section class="panel-card">
 <div class="field-label-row">
 <label for="ch-paste" class="field-label">${escapeHtml(t("pasteLinkLabel"))}</label>
-<span class="field-hint">${escapeHtml(t("pasteLinkMeta"))}</span>
 </div>
 <div class="paste-box">
 ${LINK_SVG}

@@ -27,7 +27,7 @@ Usage:
 Options:
   --domain <host>       Run in reverse-proxy mode (127.0.0.1:<port>, https://<host>)
   --port <port>         Listen port (default: 18443 for bare-IP mode, 8080 for --domain mode)
-  --public-url <url>    Override the public URL used in pairing links
+  --public-url <url>    Override the public URL in the printed relay address
   --version <tag>       Release version tag to install (default: latest)
   --data-dir <dir>      Persistent data directory (default: /var/lib/codexhost-relay-v2)
   -h, --help            Show this help message
@@ -348,7 +348,7 @@ printf '============================================================\n'
 printf 'CodexHost Relay v2 is ready!\n'
 printf '============================================================\n'
 printf '\n'
-printf 'Pairing link (copy & paste into CodexHost -> Settings -> Remote Access):\n\n'
+printf 'Relay address (paste into CodexHost -> Settings -> Remote Access):\n\n'
 printf '  %s\n\n' "${PAIRING_LINK}"
 
 if (( PUBLIC_IP_DETECTED == 0 )); then

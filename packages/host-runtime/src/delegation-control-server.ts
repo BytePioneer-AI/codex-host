@@ -178,7 +178,7 @@ function resolveRemoteStartNotifyThreadId(
 /** `delegate start --watch`: the Host-resolved parent (or local caller for remote starts) is the notified Thread. */
 async function startWithWatch(
   api: DelegationControlApi,
-  watches: DelegationWatchApi,
+  watches: DelegationWatchApi | undefined,
   body: Record<string, unknown>,
   callerAuth?: DelegationCallerAuthContext,
 ): Promise<unknown> {
@@ -186,6 +186,12 @@ async function startWithWatch(
   const result = await api.start(
     attachCallerAuth(start, callerAuth) as unknown as DelegationStartInput,
   );
+  if (!watches) {
+    return {
+      ...result,
+      watch: { state: "notRegistered" as const, reason: "This Runtime does not support watches" },
+    };
+  }
   const remoteHostId = isRemoteHostId(result.hostId) ? result.hostId : undefined;
   const notifyThreadId = remoteHostId
     ? resolveRemoteStartNotifyThreadId(start, callerAuth)
@@ -364,14 +370,14 @@ export async function routeDelegationRequest(
           ? handlers.api.start(
               attachCallerAuth(body, callerAuth) as unknown as DelegationStartInput,
             )
-          : startWithWatch(handlers.api, watchApi(handlers.watchApi), body, callerAuth);
+          : startWithWatch(handlers.api, handlers.watchApi, body, callerAuth);
       }
       const dispatch = (input: Record<string, unknown>) =>
         input.watchTimeoutMs === undefined
           ? handlers.api.start(
               attachCallerAuth(input, callerAuth) as unknown as DelegationStartInput,
             )
-          : startWithWatch(handlers.api, watchApi(handlers.watchApi), input, callerAuth);
+          : startWithWatch(handlers.api, handlers.watchApi, input, callerAuth);
       // The Host must resolve a Role before it can create the worktree.
       if (body.roleSlug !== undefined) return dispatch(body);
       const { worktree, base, ...start } = body;

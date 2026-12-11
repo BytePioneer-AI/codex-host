@@ -31,6 +31,7 @@ import {
   DEFAULT_WAIT_TIMEOUT_MS,
   DEFAULT_WATCH_TIMEOUT_MS,
   DELEGATION_RUNTIME_ENDPOINT_ENV,
+  DELEGATION_RUNTIME_TOKEN_ENV,
   DELEGATION_THREAD_ID_ENV,
   NATIVE_CODEX_THREAD_ID_ENV,
   DelegationControlError,
@@ -675,7 +676,14 @@ export async function runDelegationCli(input: {
       const watch = value(parsed, "--watch");
       if (watch !== undefined && watch !== "true" && watch !== "false")
         throw new DelegationControlError("INVALID_ARGUMENT", "--watch must be true or false");
-      if (watch !== "true" && value(parsed, "--watch-timeout-ms"))
+      const defaultWatch = Boolean(
+        watch === undefined &&
+        caller &&
+        environment[DELEGATION_RUNTIME_ENDPOINT_ENV] &&
+        environment[DELEGATION_RUNTIME_TOKEN_ENV],
+      );
+      const shouldWatch = watch === "true" || defaultWatch;
+      if (!shouldWatch && value(parsed, "--watch-timeout-ms"))
         throw new DelegationControlError(
           "INVALID_ARGUMENT",
           "--watch-timeout-ms requires --watch true",
@@ -700,7 +708,7 @@ export async function runDelegationCli(input: {
         ...(caller ? { callerThreadId: normalizeThreadId(caller) } : {}),
         ...(value(parsed, "--request-id") ? { requestId: value(parsed, "--request-id") } : {}),
         ...(parsed.repeated.get("--ref") ? { refs: parsed.repeated.get("--ref") } : {}),
-        ...(watch === "true"
+        ...(shouldWatch
           ? {
               watchTimeoutMs: value(parsed, "--watch-timeout-ms")
                 ? positiveInteger(value(parsed, "--watch-timeout-ms"), "--watch-timeout-ms")

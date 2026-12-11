@@ -219,7 +219,7 @@ export interface DelegationStartResult {
   configuration?: DelegationConfigurationResult;
   /** References the child carries, inherited ones first; omitted when there are none. */
   refs?: string[];
-  /** Present only when the caller asked `delegate start` to also watch the child. */
+  /** Present when `delegate start` registers a watch (default in managed sessions, or explicit `--watch true`). */
   watch?: ThreadWatchResult | { state: "notRegistered"; reason: string };
   /** Present when start prepared an isolated Git checkout. */
   worktree?: DelegationWorktree;

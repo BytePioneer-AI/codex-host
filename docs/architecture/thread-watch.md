@@ -4,7 +4,7 @@
 
 `codexhost thread send --mailbox true` 复用同一套送达：收件 Thread 忙时消息留在它的信箱，空闲后与其他待送内容合成一轮送达，见[信箱](#信箱thread-send---mailbox)。
 
-它是显式选择的能力：不调用时，Host 不会因为子任务终态或提问而主动向任何 Thread 提交输入。同一变更中的忙碌判断修正（见“实现与边界”）不依赖 watch，也作用于普通的 `thread read`、`wait`、`send`。
+在受管会话内通过 CLI 执行 `delegate start` 时，默认自动开启单路监听（可显式传 `--watch false` 关闭，例如并发派发多路后配合 `thread watch-all` 统一等待）；非受管外部终端/脚本、外部 HTTP/MCP 客户端以及 `thread send` 和单独的 `thread watch` 仍为显式选择，未开启时 Host 不会主动向任何 Thread 提交输入。同一变更中的忙碌判断修正（见“实现与边界”）不依赖 watch，也作用于普通的 `thread read`、`wait`、`send`。
 
 ## 模型
 
@@ -34,16 +34,16 @@
 | 命令 | 用途 |
 | --- | --- |
 | `thread watch <thread> [--host <hostId>] [--notify <thread>] [--timeout-ms <n>]` | 观察一个本机或配对 `remote-peer:<id>` 上的已有 Thread |
-| `delegate start ... [--host <hostId>] --watch true` | 创建委派（本机或配对 Peer）后顺手观察，通知本机解析出的发起方或外部客户端 |
+| `delegate start ... [--host <hostId>] [--watch true\|false]` | 创建委派（本机或配对 Peer）；受管会话内默认自动观察并通知本机解析出的发起方（可传 `--watch false` 关闭），非受管外部 CLI/脚本默认不观察，传 `--watch true` 后观察 |
 | `thread send <thread> ... [--host <hostId>] --watch true` | 成功发送新消息（本机或配对 Peer）后观察，通知本机解析出的调用方或外部客户端 |
 | `thread watches` | 列出尚未送达的 watch（远端条目带 `hostId` 与 `thread://<id>?hostId=...` 链接） |
 | `thread unwatch --notify <thread> [<thread>]` | 删除通知某个 Thread 的 watch，被观察 Thread 继续运行 |
 
 `thread watches`、HTTP `/v1/thread/watches` 和 MCP `thread_watches` 共用 Host 查询方法，不做字段裁剪。JSON / compact 条目在原有字段外提供 `taskName`（当前标题；无法读取时使用登记或观察时保存的标题）、`threadStatus`（查询时读取的 Thread 当前状态，读取失败时省略）、`watchedForMs`（自登记以来的毫秒数，包含 Host 停机时间，不因重复登记重置）。Thread 当前状态与 watch 的 `state` / 已观察到的 `outcome` 不同：通知待送达时 Thread 可能已启动新 Turn。查询只读取信息，不推进观察或投递；同一被观察 Thread 在一次查询中只读一次。无法读取某个 Thread 不会让其 watch 从列表消失。`--format text` 每个 watch 一行，保留 compact 信息。
 
-watch 首次持久化失败时不保留内存注册，`thread watch` 返回错误，调用方可稍后重试。`delegate start` 与 `thread send --watch true` 都先提交消息；watch 注册失败不会让已经成功的提交变成失败，而是在返回的 `watch` 字段里报告 `notRegistered` 和原因。两者沿用相同的 JSON / compact watch 字段形态；未请求 watch 时不增加字段。`--watch-timeout-ms` 仅能与 `--watch true` 同用，默认 29 分钟。
+watch 首次持久化失败时不保留内存注册，`thread watch` 返回错误，调用方可稍后重试。`delegate start`（开启监听时）与 `thread send --watch true` 都先提交消息；watch 注册失败（含 Runtime 未启用 watch 能力）不会让已经成功的提交变成失败，而是在返回的 `watch` 字段里报告 `notRegistered` 和原因。两者沿用相同的 JSON / compact watch 字段形态；未开启 watch 时不增加字段。`--watch-timeout-ms` 需要 watch 处于开启状态（`delegate start` 在受管会话默认开启或显式 `--watch true`；`thread send` 需显式 `--watch true`），默认 29 分钟。
 
-外部 HTTP `/v1/delegate/start`、`/v1/thread/send` 与 MCP `delegate_start`、`thread_send` 都接受 `watch: true` 和可选正整数 `watchTimeoutMs`，默认同为 29 分钟，返回相同 `watch` 字段。为兼容 CLI 控制协议，仅提供 `watchTimeoutMs` 也会注册 watch；显式 `watch: false` 不能同时提供超时。外部客户端未指定通知 Thread 时以自身事件日志为通知目标。`thread_send` / `/v1/thread/send` 还接受布尔值 `interrupt` 与 `steer`：`interrupt` 先停再发、保留现有 watch，语义与 CLI 一致；`steer` 与 CLI 的 `--steer true` 相同，`steer: true` 与 `interrupt: true` 互斥，同时请求在发送前以 `INVALID_ARGUMENT` 拒绝。
+外部 HTTP `/v1/delegate/start`、`/v1/thread/send` 与 MCP `delegate_start`、`thread_send` 默认不开启 watch，保持显式选择：接受 `watch: true` 和可选正整数 `watchTimeoutMs`，默认同为 29 分钟，返回相同 `watch` 字段。为兼容 CLI 控制协议，仅提供 `watchTimeoutMs` 也会注册 watch；显式 `watch: false` 不能同时提供超时。外部客户端未指定通知 Thread 时以自身事件日志为通知目标。`thread_send` / `/v1/thread/send` 还接受布尔值 `interrupt` 与 `steer`：`interrupt` 先停再发、保留现有 watch，语义与 CLI 一致；`steer` 与 CLI 的 `--steer true` 相同，`steer: true` 与 `interrupt: true` 互斥，同时请求在发送前以 `INVALID_ARGUMENT` 拒绝。
 
 ### CLI 长文本输入
 
@@ -126,7 +126,7 @@ EOF
 
 身份只确定一次，watch 不做自己的推断：
 
-1. `delegate start --watch`：使用委派已经解析出的父 Thread；没有父 Thread 时报告 `notRegistered`。
+1. `delegate start`（受管会话内默认开启监听，或显式 `--watch true`）：使用委派已经解析出的父 Thread；没有父 Thread 时报告 `notRegistered`。非受管外部终端/脚本（无调用方 Thread）省略 `--watch` 时保持默认不监听。
 2. `thread send --watch true`：使用 CLI 解析出的调用方，优先 `CODEXHOST_THREAD_ID`，其次原生 Codex 的 `CODEX_THREAD_ID`。没有调用方且未经过外部客户端监听时，消息照常发送，watch 报告 `notRegistered`，不推测目标 Thread 的委派父级。
 3. `thread watch`：显式 `--notify`，否则使用 `CODEXHOST_THREAD_ID`，其次 `CODEX_THREAD_ID`；都没有则返回 `INVALID_ARGUMENT`，要求显式 `--notify`。
 4. 经外部客户端监听调用时，`thread watch` 未给 `--notify`，或 `thread send --watch true` 没有解析出的调用方，均通知调用客户端自身（`client:<name>`）。此时“投递”是向该客户端的事件日志追加一条事件，不启动 Turn；追加失败在投递期限内重试。见 [外部客户端](external-clients.md)。
@@ -147,7 +147,7 @@ EOF
 
 ## 固定名单集合监听
 
-`codexhost thread watch-all A B --notify LEAD --request-id review` 登记 1 至 64 个成员。成员可以是本机 Thread 或配对 Peer 的会话链接，`--host` 可指定共同 Host。同 Host 同 ID 只计一票。重复的 `--turn <thread>=<turnId>` 可为不同成员绑定指定 Turn；未绑定时观察 Thread 当前状态。绑定 Turn 尚不可见时状态为 `pending`。默认期限 29 分钟，可用 `--timeout-ms` 调整。
+`codexhost thread watch-all A B --notify LEAD --request-id review` 登记 1 至 64 个成员。受管会话并发派发多路子任务并希望全员完成后只汇总唤醒一次时，可在每次 `delegate start` 传 `--watch false` 关闭单路自动监听，随后执行一次 `thread watch-all <T1> <T2>...`。成员可以是本机 Thread 或配对 Peer 的会话链接，`--host` 可指定共同 Host。同 Host 同 ID 只计一票。重复的 `--turn <thread>=<turnId>` 可为不同成员绑定指定 Turn；未绑定时观察 Thread 当前状态。绑定 Turn 尚不可见时状态为 `pending`。默认期限 29 分钟，可用 `--timeout-ms` 调整。
 
 Host 先检查接收者，再预读成员。接收者读取失败、名单无效、成员鉴权失败或其他预检错误都会拒绝登记。成员预读返回 `THREAD_NOT_FOUND` 或 `RUNTIME_UNREACHABLE` 时仍保存名单。预检与首次原子写入共用登记期限。保存后再读取成员，只有这次读取在期限内返回的状态才计入首次结算。
 

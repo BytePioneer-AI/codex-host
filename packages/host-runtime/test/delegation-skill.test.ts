@@ -159,7 +159,10 @@ describe("delegation Skill installation", () => {
       "In a CodexHost-managed session, `codexhost delegate start` already enables\nthread watch by default",
     );
     expect(CODEXHOST_DELEGATION_SKILL).toContain("no need to pass `--watch true`");
-    expect(CODEXHOST_DELEGATION_SKILL).toContain("end your turn and wait for the completion");
+    expect(CODEXHOST_DELEGATION_SKILL).toContain("when `watch.state` is `watching`");
+    expect(CODEXHOST_DELEGATION_SKILL).toContain("`alreadyTerminal` or `alreadyNeedsInput`");
+    expect(CODEXHOST_DELEGATION_SKILL).toContain("is `notRegistered`");
+    expect(CODEXHOST_DELEGATION_SKILL).toContain("bounded `thread wait`");
     expect(CODEXHOST_DELEGATION_SKILL).toContain("pass `--watch false` on each `delegate start`");
     expect(CODEXHOST_DELEGATION_SKILL).toContain("`codexhost thread watch-all <T1> <T2>...`");
     expect(CODEXHOST_DELEGATION_SKILL).toContain(

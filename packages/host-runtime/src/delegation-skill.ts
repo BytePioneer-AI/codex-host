@@ -91,8 +91,13 @@ the current assistant. If the target is ambiguous, ask the user to identify it.
 Keep requests to view or summarize a session read-only.
 
 In a CodexHost-managed session, \`codexhost delegate start\` already enables
-thread watch by default (no need to pass \`--watch true\`): after dispatching, you
-can end your turn and wait for the completion notification. When dispatching
+thread watch by default (no need to pass \`--watch true\`). Check the returned
+\`watch.state\` before ending your turn: only end your turn and wait for a
+completion notification when \`watch.state\` is \`watching\`; handle the result
+immediately on \`alreadyTerminal\` or \`alreadyNeedsInput\`; and if \`watch.state\`
+is \`notRegistered\` (for example, when watch registration fails or the Runtime
+does not support watches), fall back to a bounded \`thread wait\` or read the
+child Thread status instead of waiting indefinitely. When dispatching
 multiple parallel subtasks and you want a single aggregated wake-up after all
 of them finish, pass \`--watch false\` on each \`delegate start\` and then run one
 \`codexhost thread watch-all <T1> <T2>...\` with the child Thread IDs (any

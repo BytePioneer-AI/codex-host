@@ -10,6 +10,7 @@ import type {
   SidebarGroupListStatus,
   SidebarGroupRoomItem,
 } from "@deepseek-ai/dsh-client-ui-workspace/client";
+import { formerThreadIdsAfterRebind } from "@codexhost/shared-contracts";
 import type {
   GroupMessage,
   GroupRoom,
@@ -32,7 +33,12 @@ import type {
 } from "@codexhost/shared-contracts";
 import { GroupRequestError, groupsApi } from "./api.ts";
 import { GroupComposerDraftStore } from "./composer-drafts.ts";
-import { deriveSidebarGroupRooms, roomTimestampMs } from "./derive.ts";
+import {
+  deriveSessionGroupPrefixes,
+  deriveSidebarGroupRooms,
+  roomTimestampMs,
+  type SessionGroupPrefixInfo,
+} from "./derive.ts";
 import { GroupMessageQueueStore } from "./message-queue.ts";
 import {
   createLatestLeaderQueue,
@@ -135,11 +141,6 @@ export interface GroupStoreState {
   readonly hideToastSeq: number | null;
   /** Shell-overlay notice toast that survives main-panel unmount (e.g. thread jumps). */
   readonly noticeToast: { readonly seq: number; readonly text: string } | null;
-}
-
-export interface SessionGroupPrefixInfo {
-  readonly roomId: string;
-  readonly title: string;
 }
 
 export interface GroupSidebarMetaSnapshot {
@@ -1007,6 +1008,7 @@ export class GroupStore {
             changed = true;
             return {
               ...member,
+              formerThreadIds: formerThreadIdsAfterRebind(member, targetThreadId),
               threadId: targetThreadId,
               ...(targetHarnessId !== undefined ? { harnessId: targetHarnessId } : {}),
             };
@@ -1336,37 +1338,14 @@ export class GroupStore {
     this.lastPrefixRooms = rooms;
     this.lastPrefixShowInSidebar = showInSidebar;
     const prev = this.memberPrefixes.getSnapshot();
-    if (!showInSidebar) {
-      if (prev.size > 0) this.memberPrefixes.set(new Map());
-      return;
+    const next = deriveSessionGroupPrefixes(rooms, showInSidebar);
+    let changed = prev.size !== next.size;
+    for (const [threadId, info] of next) {
+      const existing = prev.get(threadId);
+      if (existing !== undefined && sameJsonValue(existing, info)) next.set(threadId, existing);
+      else changed = true;
     }
-    const next = new Map<string, SessionGroupPrefixInfo>();
-    for (const room of rooms) {
-      for (const member of room.members) {
-        if (member.status === "removed" || next.has(member.threadId)) continue;
-        const existing = prev.get(member.threadId);
-        if (
-          existing !== undefined &&
-          existing.roomId === room.roomId &&
-          existing.title === room.title
-        ) {
-          next.set(member.threadId, existing);
-        } else {
-          next.set(member.threadId, { roomId: room.roomId, title: room.title });
-        }
-      }
-    }
-    if (prev.size === next.size) {
-      let identical = true;
-      for (const [threadId, info] of next) {
-        if (prev.get(threadId) !== info) {
-          identical = false;
-          break;
-        }
-      }
-      if (identical) return;
-    }
-    this.memberPrefixes.set(next);
+    if (changed) this.memberPrefixes.set(next);
   }
 
   private syncSidebarMeta(): void {

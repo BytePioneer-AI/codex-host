@@ -16,6 +16,7 @@ import {
   type ConnectDevicesHostAdapter,
 } from "../src/client/connect-devices-host-adapter.ts";
 import { clearRemotePeersCache } from "../src/client/RemotePeersPanel.tsx";
+import { formatRelayV2LinkDisplay } from "../src/client/relay-v2-link.ts";
 import { en, zh } from "../src/client/locales.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -438,5 +439,56 @@ describe("Self-hosted Relay v2 two-step setup UX", () => {
     const toggleBtn = setup!.querySelector("[data-self-relay-manual-toggle]") as HTMLButtonElement;
     expect(toggleBtn.getAttribute("aria-expanded")).toBe("true");
     expect(setup!.querySelector('input[type="password"]')).not.toBeNull();
+  });
+
+  it("hides internal official relay domains in Official Relay while keeping custom hosts for Self-Hosted Relay", async () => {
+    const hostId = "a".repeat(26);
+    const officialAccess = {
+      secret: "fixture-token",
+      lastUsedAt: null,
+      networkUrls: [
+        {
+          kind: "relay" as const,
+          url: `https://app.chost.dev/#v=2&relay=https%3A%2F%2Fws.chost.dev&host=${hostId}`,
+        },
+      ],
+      tailscale: { status: "not-installed" as const },
+      relay: {
+        state: {
+          status: "connected" as const,
+          protocol: "v2" as const,
+          url: `https://app.chost.dev/#v=2&relay=https%3A%2F%2Fws.chost.dev&host=${hostId}`,
+          hostId,
+          relayUrl: "https://ws.chost.dev",
+        },
+        enabled: true,
+        kind: "official" as const,
+        protocol: "v2" as const,
+        officialHost: "relay.chost.dev",
+        v2OfficialUrl: "https://ws.chost.dev",
+        v2OfficialWebEntryUrl: "https://app.chost.dev",
+      },
+    };
+    const { adapter } = makeSelfHostedAdapter();
+    adapter.accessToken.get = vi.fn(async () => officialAccess);
+
+    const el = renderSection({ dict: zh, adapter });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(el.textContent).not.toContain("ws.chost.dev");
+    expect(el.textContent).not.toContain("relay.chost.dev");
+    expect(
+      formatRelayV2LinkDisplay(
+        `https://app.chost.dev/#v=2&relay=https%3A%2F%2Fws.chost.dev&host=${hostId}&key=secret`,
+      ),
+    ).toBe("https://app.chost.dev/#v=2&host=aaaaaaaaaa…");
+    expect(
+      formatRelayV2LinkDisplay(
+        `https://relay.example.com/#v=2&relay=https%3A%2F%2Frelay.example.com&host=${hostId}&key=secret`,
+      ),
+    ).toBe("https://relay.example.com/#v=2&relay=relay.example.com&host=aaaaaaaaaa…");
   });
 });

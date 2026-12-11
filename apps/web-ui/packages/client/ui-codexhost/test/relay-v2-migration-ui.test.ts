@@ -428,20 +428,26 @@ describe("Relay v1 -> v2 migration UI", () => {
     }
   });
 
-  it("extractShareableSelfOrigins preserves keyless Relay v2 URLs for SyncMesh", () => {
+  it("extractShareableSelfOrigins preserves keyless Relay v2 URLs for SyncMesh and hides official relay domain", () => {
     const origins = extractShareableSelfOrigins([
       {
         kind: "relay",
         url: `https://app.chost.dev/#v=2&relay=https%3A%2F%2Fws.chost.dev&host=${HOST_ID}&key=secret-must-strip`,
       },
+      {
+        kind: "relay",
+        url: `https://relay.example.com/#v=2&relay=https%3A%2F%2Frelay.example.com&host=${HOST_ID}&key=secret-must-strip`,
+      },
       { kind: "lan", url: "http://192.168.1.9:4400" },
     ]);
-    expect(origins).toHaveLength(2);
+    expect(origins).toHaveLength(3);
     expect(origins[0]?.origin).toBe(
       `https://app.chost.dev/#v=2&relay=https%3A%2F%2Fws.chost.dev&host=${HOST_ID}`,
     );
     expect(origins[0]?.origin).not.toContain("secret-must-strip");
-    expect(origins[0]?.hostLabel).toContain("ws.chost.dev");
+    expect(origins[0]?.hostLabel).not.toContain("ws.chost.dev");
+    expect(origins[0]?.hostLabel).toBe(HOST_ID.slice(0, 8));
+    expect(origins[1]?.hostLabel).toContain("relay.example.com");
     expect(en["remotePeers.transport.relayV2"]).toBe("Relay v2");
   });
 });

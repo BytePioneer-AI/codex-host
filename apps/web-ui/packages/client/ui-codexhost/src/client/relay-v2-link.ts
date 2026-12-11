@@ -1,6 +1,19 @@
 import type { WebRelayKind, WebRelayProtocol } from "@codexhost/shared-contracts";
 
 const RELAY_V2_PIN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+const OFFICIAL_RELAY_V2_HOSTS = new Set(["ws.chost.dev"]);
+
+/** Check whether a Relay v2 host or URL belongs to the official relay. */
+export function isOfficialRelayV2Host(hostOrUrl: string): boolean {
+  const trimmed = hostOrUrl.trim().toLowerCase();
+  if (!trimmed) return false;
+  if (OFFICIAL_RELAY_V2_HOSTS.has(trimmed)) return true;
+  try {
+    return OFFICIAL_RELAY_V2_HOSTS.has(new URL(trimmed).host.toLowerCase());
+  } catch {
+    return false;
+  }
+}
 
 function parseRelayV2Url(raw: string): string | null {
   const trimmed = raw.trim();
@@ -148,7 +161,7 @@ export function formatRelayV2LinkDisplay(link: string): string {
       : "";
     const shortHost = host.length > 10 ? `${host.slice(0, 10)}…` : host;
     const parts = ["v=2"];
-    if (relayHost) parts.push(`relay=${relayHost}`);
+    if (relayHost && !isOfficialRelayV2Host(relayHost)) parts.push(`relay=${relayHost}`);
     if (shortHost) parts.push(`host=${shortHost}`);
     return `${parsed.origin}/#${parts.join("&")}`;
   } catch {

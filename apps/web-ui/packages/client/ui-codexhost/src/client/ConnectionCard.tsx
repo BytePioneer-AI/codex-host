@@ -200,12 +200,11 @@ export function ConnectionCard({
 
   const routeHost = (kind: Kind): string | undefined => {
     if (isRelay(kind)) {
+      if (kind === "relay") return undefined;
       if (activeRelayProtocol === "v2") {
-        return kind === "relay"
-          ? (relay?.v2OfficialUrl ?? relay?.officialHost)
-          : (relay?.v2CustomUrl ?? relay?.customHost);
+        return relay?.v2CustomUrl ?? relay?.customHost;
       }
-      return kind === "relay" ? relay?.officialHost : relay?.customHost;
+      return relay?.customHost;
     }
     const shown =
       kind === "tailscale-https" && tailscaleChosen

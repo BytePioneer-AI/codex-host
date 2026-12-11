@@ -180,15 +180,13 @@ export function RelayControl({
                         date: new Date(failure?.retryAt ?? "").toLocaleString(),
                       });
 
-  const activeAddressLabel = isV2
-    ? official
-      ? relay.v2OfficialUrl
-      : current && relay.enabled
+  const activeAddressLabel = official
+    ? undefined
+    : isV2
+      ? current && relay.enabled
         ? ((relay.state.status === "connected" ? relay.state.relayUrl : undefined) ??
           relay.v2CustomUrl)
         : undefined
-    : official
-      ? relay.officialHost
       : current && relay.enabled
         ? relay.customHost
         : undefined;
@@ -238,9 +236,7 @@ export function RelayControl({
       >
         {activeAddressLabel && (
           <p className={css.meta}>
-            {official
-              ? activeAddressLabel
-              : t("connectDevices.selfRelay.address", { host: activeAddressLabel })}
+            {t("connectDevices.selfRelay.address", { host: activeAddressLabel })}
           </p>
         )}
         {blocked && <p className={css.notice}>{t("connectDevices.relay.closeFirst")}</p>}

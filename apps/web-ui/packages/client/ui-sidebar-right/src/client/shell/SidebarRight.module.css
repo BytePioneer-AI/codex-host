@@ -31,6 +31,14 @@
 .panel {
   --dsh-dockkit-dock-layer: 10;
   --dsh-dockkit-float-layer: 60;
+  --dsh-rightbar-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --dsh-rightbar-duration: 280ms;
+  --dsh-inspector-radius: 13px;
+  --dsh-inspector-border: color-mix(in srgb, var(--dsw-alias-border-l3) 26%, transparent);
+  --dsh-inspector-shadow: none;
+  --dsh-inspector-highlight: inset 0 0 0 0 transparent;
+  --dsh-tab-pill-bg: var(--dsw-alias-markdown-tag);
+  --dsh-tab-pill-shadow: 0 1px 2px rgb(15 17 21 / 0.04);
   position: absolute;
   top: 0;
   right: 0;
@@ -38,33 +46,237 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
+  box-sizing: border-box;
   pointer-events: none;
+}
+
+:global(body[data-ds-dark-theme]) .panel {
+  --dsh-inspector-border: color-mix(in srgb, var(--dsw-alias-border-l1) 44%, transparent);
+  --dsh-inspector-shadow: none;
+  --dsh-inspector-highlight: inset 0 0 0 0 transparent;
+  --dsh-tab-pill-bg: var(--dsw-alias-markdown-tag);
+  --dsh-tab-pill-shadow: 0 1px 3px rgb(0 0 0 / 0.22);
+}
+
+@media (min-resolution: 2dppx) {
+  .panel {
+    --dsh-inspector-border: color-mix(in srgb, var(--dsw-alias-border-l3) 34%, transparent);
+  }
+
+  :global(body[data-ds-dark-theme]) .panel {
+    --dsh-inspector-border: color-mix(in srgb, var(--dsw-alias-border-l1) 56%, transparent);
+  }
+}
+
+/* Desktop floating Inspector inset: pairs 4px left padding with centerCol's 4px
+   right margin to form an exact 8px floating gutter centered on the drag handle.
+   Padding does not create a containing block for fixed floating panes. */
+.panel[data-sidebar-right-panel="push"] {
+  padding: 8px 8px 8px 4px;
+}
+
+.panel[data-sidebar-right-panel="push"][data-sidebar-right-overlay="true"] {
+  padding: 8px;
+}
+
+:global([data-windows-titlebar]) .panel[data-sidebar-right-panel="push"] {
+  padding-top: 0;
+}
+
+:global([data-sidebar-zero]) .panel[data-sidebar-right-panel="push"],
+:global([data-phone]) .panel[data-sidebar-right-panel="push"],
+:global(body[data-codexhost-wallpaper]) .panel[data-sidebar-right-panel="push"] {
+  padding: 0;
 }
 
 /* Only docked Grid items and the split owner bar slide. Their common ancestor remains untransformed,
    unclipped and without a stacking context, so fixed floating children escape. */
 .panel :global([data-dockkit-host="dock"]),
+.panel :global([data-dockkit-pane-header]),
+.panel :global([data-dockkit-pane-frame]),
 .panel :global([data-dockkit-empty]),
 .panel :global([data-dockkit-divider]) {
   transform: translateX(var(--dsh-sidebar-width));
   visibility: hidden;
   transition:
-    transform var(--ds-transition-duration-slow) var(--ds-ease-in-out),
-    visibility 0s linear var(--ds-transition-duration-slow);
+    transform var(--dsh-rightbar-duration) var(--dsh-rightbar-ease),
+    visibility 0s linear var(--dsh-rightbar-duration);
 }
 
 .panel[data-sidebar-right-open] :global([data-dockkit-host="dock"]),
+.panel[data-sidebar-right-open] :global([data-dockkit-pane-header]),
+.panel[data-sidebar-right-open] :global([data-dockkit-pane-frame]),
 .panel[data-sidebar-right-open] :global([data-dockkit-empty]),
 .panel[data-sidebar-right-open] :global([data-dockkit-divider]) {
   transform: none;
   visibility: visible;
-  transition: transform var(--ds-transition-duration-slow) var(--ds-ease-in-out);
+  transition: transform var(--dsh-rightbar-duration) var(--dsh-rightbar-ease);
+}
+
+/* Floating Inspector sheet styling (single-pane & split-pane) on desktop. */
+.panel[data-sidebar-right-panel="push"] :global([data-dockkit-pane-header]) {
+  border-radius: var(--dsh-inspector-radius) var(--dsh-inspector-radius) 0 0;
+  corner-shape: round;
+  overflow: hidden;
+}
+
+.panel[data-sidebar-right-panel="push"] :global([data-dockkit-host="dock"]) {
+  border-radius: 0 0 var(--dsh-inspector-radius) var(--dsh-inspector-radius);
+  corner-shape: round;
+  overflow: hidden;
+}
+
+.panel[data-sidebar-right-panel="push"] :global([data-dockkit-pane-frame]),
+.panel[data-sidebar-right-panel="push"] :global([data-dockkit-empty]) {
+  position: relative;
+  border-radius: var(--dsh-inspector-radius);
+  corner-shape: round;
+  overflow: hidden;
+  box-shadow: var(--dsh-inspector-shadow);
+}
+
+.panel[data-sidebar-right-panel="push"] :global([data-dockkit-pane-frame])::after,
+.panel[data-sidebar-right-panel="push"] :global([data-dockkit-empty])::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  corner-shape: round;
+  border: 1px solid var(--dsh-inspector-border);
+  box-shadow: var(--dsh-inspector-highlight);
+  pointer-events: none;
+  z-index: 6;
+}
+
+@media (min-resolution: 2dppx) {
+  .panel[data-sidebar-right-panel="push"] :global([data-dockkit-pane-frame])::after,
+  .panel[data-sidebar-right-panel="push"] :global([data-dockkit-empty])::after {
+    border: none;
+    box-shadow:
+      inset 0 0 0 0.5px var(--dsh-inspector-border),
+      var(--dsh-inspector-highlight);
+  }
+}
+
+/* Suppress dockkit's flat left seam when wrapped in the floating Inspector card. */
+.panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-pane-header][data-dockkit-column="0"]),
+.panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-host="dock"][data-dockkit-column="0"])
+  > :global([data-dockkit-pane]) {
+  border-left: none;
+}
+
+/* Split docked Inspector: keep outer corners rounded while both halves meet cleanly. */
+.panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-split])
+  :global([data-dockkit-pane-header][data-dockkit-column="0"]) {
+  border-radius: var(--dsh-inspector-radius) 0 0 0;
+}
+
+.panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-split])
+  :global([data-dockkit-host="dock"][data-dockkit-column="0"]) {
+  border-radius: 0 0 0 var(--dsh-inspector-radius);
+}
+
+.panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-split])
+  :global([data-dockkit-pane-frame][data-dockkit-column="0"]) {
+  border-radius: var(--dsh-inspector-radius) 0 0 var(--dsh-inspector-radius);
+}
+
+.panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-split])
+  :global([data-dockkit-pane-header][data-dockkit-column="1"]) {
+  border-radius: 0 var(--dsh-inspector-radius) 0 0;
+}
+
+.panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-split])
+  :global([data-dockkit-host="dock"][data-dockkit-column="1"]) {
+  border-radius: 0 0 var(--dsh-inspector-radius) 0;
+}
+
+.panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-split])
+  :global([data-dockkit-pane-frame][data-dockkit-column="1"]) {
+  border-radius: 0 var(--dsh-inspector-radius) var(--dsh-inspector-radius) 0;
+}
+
+/* Flush desktop (zero-width macOS collapse), phone, and wallpaper keep edge-to-edge geometry. */
+:global([data-sidebar-zero])
+  .panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-host="dock"]),
+:global([data-sidebar-zero])
+  .panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-pane-header]),
+:global([data-sidebar-zero])
+  .panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-pane-frame]),
+:global([data-sidebar-zero]) .panel[data-sidebar-right-panel="push"] :global([data-dockkit-empty]),
+:global([data-phone]) .panel[data-sidebar-right-panel="push"] :global([data-dockkit-host="dock"]),
+:global([data-phone]) .panel[data-sidebar-right-panel="push"] :global([data-dockkit-pane-header]),
+:global([data-phone]) .panel[data-sidebar-right-panel="push"] :global([data-dockkit-pane-frame]),
+:global([data-phone]) .panel[data-sidebar-right-panel="push"] :global([data-dockkit-empty]),
+:global(body[data-codexhost-wallpaper])
+  .panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-host="dock"]),
+:global(body[data-codexhost-wallpaper])
+  .panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-pane-header]),
+:global(body[data-codexhost-wallpaper])
+  .panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-pane-frame]),
+:global(body[data-codexhost-wallpaper])
+  .panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-empty]) {
+  border-radius: 0;
+  box-shadow: none;
+}
+
+:global([data-sidebar-zero])
+  .panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-pane-frame])::after,
+:global([data-sidebar-zero])
+  .panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-empty])::after,
+:global([data-phone])
+  .panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-pane-frame])::after,
+:global([data-phone]) .panel[data-sidebar-right-panel="push"] :global([data-dockkit-empty])::after,
+:global(body[data-codexhost-wallpaper])
+  .panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-pane-frame])::after,
+:global(body[data-codexhost-wallpaper])
+  .panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-empty])::after {
+  display: none;
+}
+
+:global([data-sidebar-zero])
+  .panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-pane-header][data-dockkit-column="0"]),
+:global([data-sidebar-zero])
+  .panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-host="dock"][data-dockkit-column="0"])
+  > :global([data-dockkit-pane]),
+:global(body[data-codexhost-wallpaper])
+  .panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-pane-header][data-dockkit-column="0"]),
+:global(body[data-codexhost-wallpaper])
+  .panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-host="dock"][data-dockkit-column="0"])
+  > :global([data-dockkit-pane]) {
+  border-left: 0.5px solid var(--dsw-alias-border-l4);
 }
 
 /* Expansion can seed a new dock host without a previously rendered transform.
    Only panel entry gets a starting style; tab switches in an open panel stay instant. */
 @starting-style {
   .panel[data-sidebar-right-opening] :global([data-dockkit-host="dock"]),
+  .panel[data-sidebar-right-opening] :global([data-dockkit-pane-header]),
+  .panel[data-sidebar-right-opening] :global([data-dockkit-pane-frame]),
   .panel[data-sidebar-right-opening] :global([data-dockkit-empty]),
   .panel[data-sidebar-right-opening] :global([data-dockkit-divider]) {
     transform: translateX(var(--dsh-sidebar-width));
@@ -74,6 +286,8 @@
 /* Phone tracking and settling share one live offset. Never move or clip the
    common panel root: fixed floating hosts must keep their viewport geometry. */
 .panel[data-sidebar-right-phone-motion] :global([data-dockkit-host="dock"]),
+.panel[data-sidebar-right-phone-motion] :global([data-dockkit-pane-header]),
+.panel[data-sidebar-right-phone-motion] :global([data-dockkit-pane-frame]),
 .panel[data-sidebar-right-phone-motion] :global([data-dockkit-empty]),
 .panel[data-sidebar-right-phone-motion] :global([data-dockkit-divider]) {
   visibility: var(--dsh-rightbar-phone-visibility);
@@ -83,6 +297,7 @@
 
 /* Collapsed content stays inert; its moving dock background can still be grabbed. */
 .panel[data-sidebar-right-phone-motion] :global([data-dockkit-host="dock"]),
+.panel[data-sidebar-right-phone-motion] :global([data-dockkit-pane-header]),
 .panel[data-sidebar-right-phone-motion] :global([data-dockkit-empty]) {
   pointer-events: auto;
 }
@@ -104,7 +319,10 @@
 
 :global([data-windows-titlebar])
   .panel[data-sidebar-right-panel="fullscreen"]
-  :global([data-dockkit-column="0"][data-dockkit-pane]) {
+  :global([data-dockkit-column="0"][data-dockkit-pane-header]),
+:global([data-windows-titlebar])
+  .panel[data-sidebar-right-panel="fullscreen"]
+  :global([data-dockkit-column="0"][data-dockkit-empty]) {
   border-radius: var(--dsh-windows-content-radius) 0 0 0;
   corner-shape: round;
 }
@@ -115,7 +333,10 @@
    the second Grid column sits clear of the lights and uses the ordinary inset. */
 :global([data-platform="darwin"])
   .panel[data-sidebar-right-panel="fullscreen"]
-  :global([data-dockkit-host="dock"][data-dockkit-column="0"]) {
+  :global([data-dockkit-pane-header][data-dockkit-column="0"]),
+:global([data-platform="darwin"])
+  .panel[data-sidebar-right-panel="fullscreen"]
+  :global([data-dockkit-empty][data-dockkit-column="0"]) {
   /* Lights end near x 68; 88 leaves the same 20px of air the conversation
      header's leading controls keep after them (ui-sidebar HeaderLeadingControls). */
   --dsh-dockkit-strip-inline-start: calc(var(--dsh-mac-lights-end, 68px) + 20px);
@@ -123,7 +344,10 @@
 
 :global([data-platform="darwin"])
   .panel[data-sidebar-right-panel="fullscreen"]
-  :global([data-dockkit-host="dock"][data-dockkit-column="1"]) {
+  :global([data-dockkit-pane-header][data-dockkit-column="1"]),
+:global([data-platform="darwin"])
+  .panel[data-sidebar-right-panel="fullscreen"]
+  :global([data-dockkit-empty][data-dockkit-column="1"]) {
   --dsh-dockkit-strip-inline-start: 10px;
 }
 
@@ -131,18 +355,28 @@
    preload); the first pane's strip keeps only the ordinary inset. */
 :global([data-platform="darwin"][data-fullscreen])
   .panel[data-sidebar-right-panel="fullscreen"]
-  :global([data-dockkit-host="dock"][data-dockkit-column="0"]) {
+  :global([data-dockkit-pane-header][data-dockkit-column="0"]),
+:global([data-platform="darwin"][data-fullscreen])
+  .panel[data-sidebar-right-panel="fullscreen"]
+  :global([data-dockkit-empty][data-dockkit-column="0"]) {
   --dsh-dockkit-strip-inline-start: 10px;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .panel :global([data-dockkit-host="dock"]),
+  .panel :global([data-dockkit-pane-header]),
+  .panel :global([data-dockkit-pane-frame]),
   .panel :global([data-dockkit-empty]),
   .panel :global([data-dockkit-divider]),
   .panel[data-sidebar-right-open] :global([data-dockkit-host="dock"]),
+  .panel[data-sidebar-right-open] :global([data-dockkit-pane-header]),
+  .panel[data-sidebar-right-open] :global([data-dockkit-pane-frame]),
   .panel[data-sidebar-right-open] :global([data-dockkit-empty]),
-  .panel[data-sidebar-right-open] :global([data-dockkit-divider]) {
+  .panel[data-sidebar-right-open] :global([data-dockkit-divider]),
+  .iconButton,
+  .tabBody {
     transition: none;
+    animation: none;
   }
 }
 
@@ -150,6 +384,27 @@
    budget against the owning pane's actual width rather than the full viewport. */
 .panel :global([data-dockkit-strip]) {
   container-type: inline-size;
+}
+
+.panel :global([data-dockkit-tab][aria-selected="true"]:not([data-dockkit-tab-quiet])) {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsh-tab-pill-bg);
+  box-shadow: var(--dsh-tab-pill-shadow);
+}
+
+.panel :global([data-dockkit-overflow-button]),
+.panel :global([data-dockkit-add-tab]),
+.panel :global([data-dockkit-split-button]) {
+  transition:
+    background-color 140ms ease,
+    color 140ms ease,
+    transform 120ms var(--dsh-rightbar-ease);
+}
+
+.panel :global([data-dockkit-overflow-button]:active),
+.panel :global([data-dockkit-add-tab]:active),
+.panel :global([data-dockkit-split-button]:active:not(:disabled)) {
+  transform: scale(0.93);
 }
 
 /* Bounded horizontally-scrollable tray for extension top-strip shortcuts so built-in
@@ -195,7 +450,8 @@
   cursor: pointer;
   transition:
     background-color 140ms ease,
-    color 140ms ease;
+    color 140ms ease,
+    transform 120ms var(--dsh-rightbar-ease);
 }
 
 .iconButton svg {
@@ -208,6 +464,11 @@
     background: var(--dsw-alias-interactive-bg-hover);
     color: var(--dsw-alias-label-primary);
   }
+}
+
+.iconButton:active {
+  transform: scale(0.93);
+  background: var(--dsw-alias-interactive-bg-active);
 }
 
 /* The expand button's glyph, so collapse and expand share one affordance. */
@@ -247,24 +508,37 @@
   min-height: 0;
   min-width: 0;
   overflow: hidden;
+  animation: tabBodyEnter 160ms var(--dsh-rightbar-ease);
+}
+
+@keyframes tabBodyEnter {
+  from {
+    opacity: 0.78;
+    transform: translateY(2px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 /* Narrow-viewport split overlay: float over the right edge with soft depth instead of collapsing splits. */
 .panel[data-sidebar-right-overlay="true"]
-  :global([data-dockkit-host="dock"][data-dockkit-column="0"]),
+  :global([data-dockkit-pane-frame][data-dockkit-column="0"]),
 .panel[data-sidebar-right-overlay="true"] :global([data-dockkit-empty]) {
   box-shadow:
-    -10px 0 28px -8px rgb(15 17 21 / 0.16),
-    -1px 0 0 0 var(--dsw-alias-border-l2);
+    -12px 6px 32px -8px rgb(15 17 21 / 0.18),
+    0 2px 8px -2px rgb(15 17 21 / 0.08);
 }
 
 :global(body[data-ds-dark-theme])
   .panel[data-sidebar-right-overlay="true"]
-  :global([data-dockkit-host="dock"][data-dockkit-column="0"]),
+  :global([data-dockkit-pane-frame][data-dockkit-column="0"]),
 :global(body[data-ds-dark-theme])
   .panel[data-sidebar-right-overlay="true"]
   :global([data-dockkit-empty]) {
   box-shadow:
-    -12px 0 32px -6px rgb(0 0 0 / 0.44),
-    -1px 0 0 0 var(--dsw-alias-border-l2);
+    -14px 8px 36px -6px rgb(0 0 0 / 0.5),
+    0 2px 10px -2px rgb(0 0 0 / 0.34);
 }

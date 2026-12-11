@@ -1,14 +1,51 @@
 import { randomUUID } from "node:crypto";
-import type {
-  ClientChannelCursor,
-  ClientChannelEvent,
-  HarnessId,
+import { reasoningPreviewItemId, type JsonObject } from "@codexhost/protocol-core";
+import {
+  hostItemIdSchema,
+  REASONING_TRANSCRIPT_COMMAND,
+  type ClientChannelCursor,
+  type ClientChannelEvent,
+  type HarnessId,
+  type RelatedThreadKind,
 } from "@codexhost/shared-contracts";
+import { bumpSectionMutationEpoch } from "./external-thread-sections.js";
 
 export type TurnNotificationClassification =
   | { readonly kind: "none" }
   | { readonly kind: "pending" }
   | { readonly kind: "resolved"; readonly roomId: string; readonly silent: boolean };
+
+export type ItemDeltaKind = "text" | "reasoning" | "command";
+
+export interface ItemDeltaInput {
+  readonly threadId: string;
+  readonly turnId: string;
+  readonly itemId: string;
+  readonly kind: ItemDeltaKind;
+  readonly offset: number;
+  readonly delta: string;
+}
+
+export interface ClientChannelSubscribeOptions {
+  /** Opt in to receiving real-time `item-delta` events directly without polling snapshots. */
+  readonly liveDelta?: boolean;
+}
+
+const DEFAULT_DELTA_COALESCE_MS = 100;
+const MAX_LIVE_DELTA_BYTES = 64 * 1024;
+
+function isStreamingDeltaMethod(method: string): boolean {
+  return method.endsWith("/delta") || method.endsWith("Delta");
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+interface StreamingCoalesceEntry {
+  pendingMethod: string | null;
+  timer: NodeJS.Timeout;
+}
 
 /** Bounded, process-local invalidation journal. No transcript or independent
  * Session ownership is stored here. Slow listeners detach instead of blocking GUI. */
@@ -16,12 +53,23 @@ export class ClientChannelEvents {
   readonly epoch = randomUUID();
   private sequence = 0;
   private history: Array<Exclude<ClientChannelEvent, { type: "hello" }>> = [];
-  private listeners = new Set<(event: ClientChannelEvent) => void>();
+  private listeners = new Map<
+    (event: ClientChannelEvent) => void,
+    { readonly liveDelta: boolean }
+  >();
+  private liveDeltaListenerCount = 0;
+  private streamingCoalesce = new Map<string, StreamingCoalesceEntry>();
   private turnNotificationClassifier:
     ((threadId: string, turnId: string) => TurnNotificationClassification) | undefined;
-  constructor(private readonly capacity = 512) {}
+  constructor(
+    private readonly capacity = 512,
+    private readonly deltaCoalesceMs = DEFAULT_DELTA_COALESCE_MS,
+  ) {}
   get cursor(): ClientChannelCursor {
     return { epoch: this.epoch, sequence: this.sequence };
+  }
+  get hasLiveDeltaSubscribers(): boolean {
+    return this.liveDeltaListenerCount > 0;
   }
   setTurnNotificationClassifier(
     classifier: ((threadId: string, turnId: string) => TurnNotificationClassification) | undefined,
@@ -29,6 +77,34 @@ export class ClientChannelEvents {
     this.turnNotificationClassifier = classifier;
   }
   changed(threadId: string, method: string, turnId?: string): void {
+    if (this.deltaCoalesceMs > 0 && isStreamingDeltaMethod(method)) {
+      const existing = this.streamingCoalesce.get(threadId);
+      if (existing) {
+        existing.pendingMethod = method;
+        return;
+      }
+      this.emitChanged(threadId, method, turnId);
+      const entry: StreamingCoalesceEntry = {
+        pendingMethod: null,
+        timer: setTimeout(() => {
+          this.streamingCoalesce.delete(threadId);
+          if (entry.pendingMethod !== null) {
+            this.emitChanged(threadId, entry.pendingMethod);
+          }
+        }, this.deltaCoalesceMs),
+      };
+      entry.timer.unref();
+      this.streamingCoalesce.set(threadId, entry);
+      return;
+    }
+    const existing = this.streamingCoalesce.get(threadId);
+    if (existing) {
+      clearTimeout(existing.timer);
+      this.streamingCoalesce.delete(threadId);
+    }
+    this.emitChanged(threadId, method, turnId);
+  }
+  private emitChanged(threadId: string, method: string, turnId?: string): void {
     const classification =
       method === "turn/completed" && turnId !== undefined && turnId.length > 0
         ? this.turnNotificationClassifier?.(threadId, turnId)
@@ -42,6 +118,38 @@ export class ClientChannelEvents {
       ...(classification?.kind === "resolved" ? { groupNotificationSuppressed: true } : {}),
     };
     this.publish(event);
+  }
+  /**
+   * Push an offset-checked active-turn delta directly to `liveDeltaV1` subscribers.
+   * Deliberately bypasses the durable sequence counter and 512-entry history ring so
+   * high-frequency token streams never evict durable invalidations or cause `reset: true`.
+   */
+  emitItemDelta(input: ItemDeltaInput): void {
+    if (this.liveDeltaListenerCount === 0 || input.delta.length === 0) return;
+    if (
+      input.delta.length > MAX_LIVE_DELTA_BYTES ||
+      Buffer.byteLength(input.delta, "utf8") > MAX_LIVE_DELTA_BYTES
+    ) {
+      return;
+    }
+    const event: Extract<ClientChannelEvent, { type: "item-delta" }> = {
+      type: "item-delta",
+      cursor: { epoch: this.epoch, sequence: this.sequence },
+      threadId: input.threadId,
+      turnId: input.turnId,
+      itemId: input.itemId,
+      kind: input.kind,
+      offset: input.offset,
+      delta: input.delta,
+    };
+    for (const [listener, opts] of this.listeners) {
+      if (!opts.liveDelta) continue;
+      try {
+        listener(event);
+      } catch {
+        this.removeListener(listener);
+      }
+    }
   }
   groupTurnNotification(input: {
     threadId: string;
@@ -80,6 +188,7 @@ export class ClientChannelEvents {
     });
   }
   sectionsChanged(): void {
+    bumpSectionMutationEpoch();
     this.publish({
       type: "sections-changed",
       cursor: { epoch: this.epoch, sequence: ++this.sequence },
@@ -127,20 +236,36 @@ export class ClientChannelEvents {
       revision,
     });
   }
+  relatedThreadsChanged(parentId: string, kind: RelatedThreadKind, childId?: string): void {
+    this.publish({
+      type: "related-threads-changed",
+      cursor: { epoch: this.epoch, sequence: ++this.sequence },
+      parentId,
+      kind,
+      ...(childId ? { childId } : {}),
+    });
+  }
+  private removeListener(listener: (event: ClientChannelEvent) => void): void {
+    const entry = this.listeners.get(listener);
+    if (!entry) return;
+    this.listeners.delete(listener);
+    if (entry.liveDelta) this.liveDeltaListenerCount -= 1;
+  }
   private publish(event: Exclude<ClientChannelEvent, { type: "hello" }>) {
     this.history.push(event);
     if (this.history.length > this.capacity) this.history.shift();
-    for (const listener of this.listeners) {
+    for (const listener of this.listeners.keys()) {
       try {
         listener(event);
       } catch {
-        this.listeners.delete(listener);
+        this.removeListener(listener);
       }
     }
   }
   subscribe(
     listener: (event: ClientChannelEvent) => void,
     after?: ClientChannelCursor,
+    options?: ClientChannelSubscribeOptions,
   ): () => void {
     const cursor = this.cursor;
     const oldest = this.history[0]?.cursor.sequence ?? cursor.sequence + 1;
@@ -151,11 +276,303 @@ export class ClientChannelEvents {
     listener({ type: "hello", version: 1, cursor, reset: !replay });
     if (replay)
       for (const event of this.history) if (event.cursor.sequence > after.sequence) listener(event);
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
+    const liveDelta = options?.liveDelta === true;
+    this.listeners.set(listener, { liveDelta });
+    if (liveDelta) this.liveDeltaListenerCount += 1;
+    return () => this.removeListener(listener);
   }
   clear(): void {
+    for (const entry of this.streamingCoalesce.values()) clearTimeout(entry.timer);
+    this.streamingCoalesce.clear();
     this.listeners.clear();
+    this.liveDeltaListenerCount = 0;
     this.history = [];
+  }
+}
+
+type TrackedItemState =
+  | {
+      readonly threadId: string;
+      readonly turnId: string;
+      readonly kind: "text" | "command";
+      length: number;
+      ignored?: boolean;
+    }
+  | {
+      readonly threadId: string;
+      readonly turnId: string;
+      readonly kind: "reasoning";
+      length: number;
+      summaryCount: number;
+      contentCount: number;
+      desynced: boolean;
+    };
+
+const MAX_TRACKED_ACTIVE_ITEMS = 512;
+
+/**
+ * Tracks pre-append UTF-16 character offsets for active streaming items across
+ * both external and native threads so `emitItemDelta` matches `ChThreadView`'s
+ * projected item strings exactly without retaining item text in memory.
+ */
+export class ItemDeltaOffsetTracker {
+  readonly #items = new Map<string, TrackedItemState>();
+  readonly #reasoningPreviews = new Map<string, Set<string>>();
+
+  #key(threadId: string, turnId: string, itemId: string): string {
+    return `${threadId}\u0000${turnId}\u0000${itemId}`;
+  }
+
+  #setItem(key: string, state: TrackedItemState): void {
+    if (!this.#items.has(key) && this.#items.size >= MAX_TRACKED_ACTIVE_ITEMS) {
+      const oldest = this.#items.keys().next().value;
+      if (oldest !== undefined) this.#items.delete(oldest);
+    }
+    this.#items.set(key, state);
+  }
+
+  observe(threadId: string, method: string, params: JsonObject, events: ClientChannelEvents): void {
+    if (method === "thread/deleted" || method === "thread/closed") {
+      this.clearThread(threadId);
+      return;
+    }
+    if (method === "turn/completed") {
+      const turnId =
+        isRecord(params.turn) && typeof params.turn.id === "string"
+          ? params.turn.id
+          : typeof params.turnId === "string"
+            ? params.turnId
+            : undefined;
+      if (turnId) this.clearTurn(threadId, turnId);
+      return;
+    }
+
+    const turnId = typeof params.turnId === "string" ? params.turnId : undefined;
+    if (!turnId) return;
+
+    if (method === "item/started" && isRecord(params.item)) {
+      const item = params.item;
+      const itemId = typeof item.id === "string" ? item.id : undefined;
+      if (!itemId) return;
+      const key = this.#key(threadId, turnId, itemId);
+      if (item.type === "agentMessage") {
+        const text =
+          typeof item.codexhostNativeText === "string"
+            ? item.codexhostNativeText
+            : typeof item.text === "string"
+              ? item.text
+              : "";
+        this.#setItem(key, { threadId, turnId, kind: "text", length: text.length });
+      } else if (item.type === "reasoning") {
+        const summary = Array.isArray(item.summary)
+          ? item.summary.filter((v): v is string => typeof v === "string")
+          : [];
+        const content = Array.isArray(item.content)
+          ? item.content.filter((v): v is string => typeof v === "string")
+          : [];
+        const combined = [...summary, ...content];
+        const length = combined.join("\n\n").length;
+        this.#setItem(key, {
+          threadId,
+          turnId,
+          kind: "reasoning",
+          length,
+          summaryCount: summary.length,
+          contentCount: content.length,
+          desynced: false,
+        });
+        let previews = this.#reasoningPreviews.get(threadId);
+        if (!previews) {
+          previews = new Set();
+          this.#reasoningPreviews.set(threadId, previews);
+        }
+        previews.add(itemId);
+      } else if (item.type === "commandExecution") {
+        const parsedItemId = hostItemIdSchema.safeParse(itemId);
+        const isTwin =
+          item.command === REASONING_TRANSCRIPT_COMMAND &&
+          parsedItemId.success &&
+          this.#reasoningPreviews.get(threadId)?.has(reasoningPreviewItemId(parsedItemId.data)) ===
+            true;
+        const output = typeof item.aggregatedOutput === "string" ? item.aggregatedOutput : "";
+        this.#setItem(key, {
+          threadId,
+          turnId,
+          kind: "command",
+          length: output.length,
+          ...(isTwin ? { ignored: true } : {}),
+        });
+      }
+      return;
+    }
+
+    if (method === "item/completed" && isRecord(params.item)) {
+      const itemId = typeof params.item.id === "string" ? params.item.id : undefined;
+      if (itemId) this.#items.delete(this.#key(threadId, turnId, itemId));
+      return;
+    }
+
+    const itemId = typeof params.itemId === "string" ? params.itemId : undefined;
+    if (!itemId) return;
+    const key = this.#key(threadId, turnId, itemId);
+
+    if (method === "item/agentMessage/delta") {
+      const delta = typeof params.delta === "string" ? params.delta : "";
+      if (!delta) return;
+      let entry = this.#items.get(key);
+      if (!entry) {
+        entry = { threadId, turnId, kind: "text", length: 0 };
+        this.#setItem(key, entry);
+      }
+      if (entry.kind !== "text") return;
+      const offset = entry.length;
+      entry.length += delta.length;
+      events.emitItemDelta({ threadId, turnId, itemId, kind: "text", offset, delta });
+      return;
+    }
+
+    if (method === "item/commandExecution/outputDelta") {
+      const delta = typeof params.delta === "string" ? params.delta : "";
+      if (!delta) return;
+      let entry = this.#items.get(key);
+      if (!entry) {
+        entry = { threadId, turnId, kind: "command", length: 0 };
+        this.#setItem(key, entry);
+      }
+      if (entry.kind !== "command" || entry.ignored) return;
+      const offset = entry.length;
+      entry.length += delta.length;
+      events.emitItemDelta({ threadId, turnId, itemId, kind: "command", offset, delta });
+      return;
+    }
+
+    if (method === "item/reasoning/summaryPartAdded") {
+      const summaryIndex =
+        typeof params.summaryIndex === "number" ? params.summaryIndex : undefined;
+      if (summaryIndex === undefined || summaryIndex < 0) return;
+      let entry = this.#items.get(key);
+      if (!entry) {
+        entry = {
+          threadId,
+          turnId,
+          kind: "reasoning",
+          length: 0,
+          summaryCount: 0,
+          contentCount: 0,
+          desynced: false,
+        };
+        this.#setItem(key, entry);
+      }
+      if (entry.kind !== "reasoning" || entry.desynced) return;
+      if (entry.contentCount > 0 || summaryIndex !== entry.summaryCount) {
+        if (summaryIndex >= entry.summaryCount) entry.desynced = true;
+        return;
+      }
+      const needsSeparator = entry.summaryCount > 0;
+      entry.summaryCount += 1;
+      if (needsSeparator) {
+        const offset = entry.length;
+        entry.length += 2;
+        events.emitItemDelta({
+          threadId,
+          turnId,
+          itemId,
+          kind: "reasoning",
+          offset,
+          delta: "\n\n",
+        });
+      }
+      return;
+    }
+
+    if (method === "item/reasoning/summaryTextDelta") {
+      const rawDelta = typeof params.delta === "string" ? params.delta : "";
+      if (!rawDelta) return;
+      const summaryIndex = typeof params.summaryIndex === "number" ? params.summaryIndex : 0;
+      let entry = this.#items.get(key);
+      if (!entry) {
+        entry = {
+          threadId,
+          turnId,
+          kind: "reasoning",
+          length: 0,
+          summaryCount: 0,
+          contentCount: 0,
+          desynced: false,
+        };
+        this.#setItem(key, entry);
+      }
+      if (entry.kind !== "reasoning" || entry.desynced) return;
+      if (entry.contentCount > 0) {
+        entry.desynced = true;
+        return;
+      }
+      let prefix = "";
+      if (summaryIndex === entry.summaryCount) {
+        if (entry.summaryCount > 0) prefix = "\n\n";
+        entry.summaryCount += 1;
+      } else if (summaryIndex !== entry.summaryCount - 1) {
+        entry.desynced = true;
+        return;
+      }
+      const delta = prefix ? prefix + rawDelta : rawDelta;
+      const offset = entry.length;
+      entry.length += delta.length;
+      events.emitItemDelta({ threadId, turnId, itemId, kind: "reasoning", offset, delta });
+      return;
+    }
+
+    if (method === "item/reasoning/textDelta") {
+      const rawDelta = typeof params.delta === "string" ? params.delta : "";
+      if (!rawDelta) return;
+      const contentIndex = typeof params.contentIndex === "number" ? params.contentIndex : 0;
+      let entry = this.#items.get(key);
+      if (!entry) {
+        entry = {
+          threadId,
+          turnId,
+          kind: "reasoning",
+          length: 0,
+          summaryCount: 0,
+          contentCount: 0,
+          desynced: false,
+        };
+        this.#setItem(key, entry);
+      }
+      if (entry.kind !== "reasoning" || entry.desynced) return;
+      let prefix = "";
+      if (contentIndex === entry.contentCount) {
+        if (entry.summaryCount + entry.contentCount > 0) prefix = "\n\n";
+        entry.contentCount += 1;
+      } else if (contentIndex !== entry.contentCount - 1) {
+        entry.desynced = true;
+        return;
+      }
+      const delta = prefix ? prefix + rawDelta : rawDelta;
+      const offset = entry.length;
+      entry.length += delta.length;
+      events.emitItemDelta({ threadId, turnId, itemId, kind: "reasoning", offset, delta });
+    }
+  }
+
+  clearTurn(threadId: string, turnId: string): void {
+    const prefix = `${threadId}\u0000${turnId}\u0000`;
+    for (const key of this.#items.keys()) {
+      if (key.startsWith(prefix)) this.#items.delete(key);
+    }
+    this.#reasoningPreviews.delete(threadId);
+  }
+
+  clearThread(threadId: string): void {
+    const prefix = `${threadId}\u0000`;
+    for (const key of this.#items.keys()) {
+      if (key.startsWith(prefix)) this.#items.delete(key);
+    }
+    this.#reasoningPreviews.delete(threadId);
+  }
+
+  clear(): void {
+    this.#items.clear();
+    this.#reasoningPreviews.clear();
   }
 }

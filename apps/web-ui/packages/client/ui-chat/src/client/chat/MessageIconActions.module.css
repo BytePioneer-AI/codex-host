@@ -39,8 +39,8 @@
 }
 
 /* Earlier user-authored flow rows and opted-in turn tails reveal the complete
-   actions row on hover or focus-within. Opacity keeps layout stable, and
-   devices without hover keep every row visible. */
+   actions row on hover or focus-within. Opacity + subtle transform keeps layout
+   stable, and devices without hover keep every row visible. */
 @media (hover: hover) {
   [data-actions-reveal="hover"] .actions,
   :is([data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]):has(
@@ -48,7 +48,10 @@
     )
     .actions {
     opacity: 0;
-    transition: opacity 80ms ease;
+    transform: translateY(2px);
+    transition:
+      opacity 160ms cubic-bezier(0.22, 1, 0.36, 1),
+      transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   [data-actions-reveal="hover"]:hover .actions,
@@ -62,6 +65,7 @@
     ):focus-within
     .actions {
     opacity: 1;
+    transform: translateY(0);
   }
 }
 
@@ -77,6 +81,10 @@
   background: transparent;
   color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease,
+    transform 100ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /* Action glyphs follow the same px delta as the text they serve; the
@@ -94,6 +102,47 @@
 .action:hover {
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-secondary);
+}
+
+.action:active:not([data-unavailable]) {
+  transform: scale(0.92);
+}
+
+/* In-place copy <-> checkmark morph */
+.copyGlyphStack {
+  display: inline-grid;
+  place-items: center;
+}
+
+.copyGlyph,
+.checkGlyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  grid-area: 1 / 1;
+  transition:
+    opacity 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.copyGlyph {
+  opacity: 1;
+  transform: scale(1) rotate(0deg);
+}
+
+.checkGlyph {
+  opacity: 0;
+  transform: scale(0.65) rotate(-12deg);
+}
+
+.action[data-copied] .copyGlyph {
+  opacity: 0;
+  transform: scale(0.65) rotate(10deg);
+}
+
+.action[data-copied] .checkGlyph {
+  opacity: 1;
+  transform: scale(1) rotate(0deg);
 }
 
 /* Unavailable stays focusable and hoverable so Tooltip can explain why. */
@@ -114,4 +163,13 @@
   overflow: hidden;
   clip: rect(0 0 0 0);
   white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .actions,
+  .action,
+  .copyGlyph,
+  .checkGlyph {
+    transition: none;
+  }
 }

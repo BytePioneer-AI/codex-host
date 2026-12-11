@@ -22,7 +22,7 @@ import {
   formatAccountCreditsResetCountdown,
   groupAccountCreditsWindows,
   localizeHarnessText,
-} from "@codexhost/shared-contracts";
+} from "@codexhost/shared-contracts/constants";
 
 import type {} from "./SessionHarnessIcon.tsx";
 import {

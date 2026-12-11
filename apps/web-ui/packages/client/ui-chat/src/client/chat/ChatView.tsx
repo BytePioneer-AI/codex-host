@@ -47,8 +47,8 @@ import {
   REMOTE_PEER_FILE_PROXY_PATH,
   REMOTE_PEER_HOST_ID_PREFIX,
   WEB_HANDOFF_PROJECTION,
-  type ThreadHandoffMetadata,
-} from "@codexhost/shared-contracts";
+} from "@codexhost/shared-contracts/constants";
+import type { ThreadHandoffMetadata } from "@codexhost/shared-contracts";
 import { fileMediaUrl, resolveWorkspacePath } from "@deepseek-ai/dsh-util-workspace-path";
 import { useSentMessageEditing } from "./SentMessageEditor.tsx";
 import { SelectionActions } from "./SelectionActions.tsx";
@@ -134,14 +134,17 @@ function observedInputs(
 
 type PendingInput = PendingSubmission | InboxState["next-step"][number];
 
-type ChatNodeListProps = Omit<ComponentProps<typeof ChatNodeSeat>, "nodeKey" | "groupPart"> & {
+export type ChatNodeListProps = Omit<
+  ComponentProps<typeof ChatNodeSeat>,
+  "nodeKey" | "groupPart"
+> & {
   readonly entries: readonly RenderEntry[];
   readonly useChatGroup: ChatViewSlotProps["useChatGroup"];
   readonly pendingInputs: readonly PendingInput[];
   readonly lastInputTurn: number | undefined;
 };
 
-const ChatNodeList = memo(function ChatNodeList({
+export const ChatNodeList = memo(function ChatNodeList({
   entries,
   useChatGroup,
   pendingInputs,

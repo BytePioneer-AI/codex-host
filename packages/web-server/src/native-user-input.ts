@@ -92,16 +92,24 @@ function envelope(text: string): { attachments: Attachment[]; request: string } 
   const lines = body.slice(0, marker.index).split(/\r?\n/u);
   const attachments: Attachment[] = [];
   let section: string | undefined;
+  let sectionCount = 0;
   let isolated = false;
   for (const raw of lines) {
     const line = raw.trim();
     if (!line) continue;
-    if (isolated) return undefined;
     if (line === FILES || line === PASTED) {
+      // Allow both mixed mentioned/pasted sections sharing one trailing isolation line
+      // and stacked envelopes where the previous section already ended with an isolation line,
+      // while rejecting empty sections with no attachments.
+      if (section !== undefined && sectionCount === 0) return undefined;
       section = line;
+      sectionCount = 0;
+      isolated = false;
       continue;
     }
+    if (isolated) return undefined;
     if (line === ISOLATION) {
+      if (section === undefined || sectionCount === 0) return undefined;
       isolated = true;
       continue;
     }
@@ -109,11 +117,13 @@ function envelope(text: string): { attachments: Attachment[]; request: string } 
     const file = fileHeader(line, section === PASTED);
     if (file) {
       attachments.push(file);
+      sectionCount += 1;
       continue;
     }
     const last = attachments.at(-1);
     if (
       section === FILES &&
+      sectionCount > 0 &&
       line === "Image attachment: true" &&
       last?.type === "nativeFile" &&
       last.startLine === undefined &&
@@ -162,14 +172,69 @@ export function nativeUserInput(content: readonly unknown[]): NativeUserPart[] {
   const metadata = parsed.filter(
     (part): part is NativeImage => part.type === "nativeImage" && !structured.includes(part),
   );
-  const paths = new Set(structured.map((image) => imagePath(image.source)).filter(Boolean));
-  for (const [index, image] of structured.entries())
-    image.name =
-      metadata.find((file) => imagePath(file.source) === imagePath(image.source))?.name ??
-      metadata[index]?.name;
+  const normImgPath = (value: string | undefined) =>
+    value === undefined
+      ? undefined
+      : process.platform === "win32"
+        ? value.replaceAll("\\", "/").toLowerCase()
+        : value;
+  // Deduplicate metadata entries by normalized path so stacked envelopes do not shift positional fallback.
+  const dedupedMetadata: NativeImage[] = [];
+  const exactMetaByPath = new Map<string, NativeImage>();
+  for (const entry of metadata) {
+    const key = normImgPath(imagePath(entry.source));
+    if (key !== undefined) {
+      if (exactMetaByPath.has(key)) continue;
+      exactMetaByPath.set(key, entry);
+    }
+    dedupedMetadata.push(entry);
+  }
+  const paths = new Set(
+    structured.map((image) => normImgPath(imagePath(image.source))).filter(Boolean),
+  );
+  const usedMeta = new Set<NativeImage>();
+  const matchedStructured = new Set<NativeImage>();
+  // Pass 1: apply exact path matches to every structured image with that path (including duplicates).
+  for (const image of structured) {
+    const targetPath = normImgPath(imagePath(image.source));
+    if (targetPath === undefined) continue;
+    const exact = exactMetaByPath.get(targetPath);
+    if (exact) {
+      image.name = exact.name;
+      usedMeta.add(exact);
+      matchedStructured.add(image);
+    }
+  }
+  const remainingMeta = dedupedMetadata.filter((file) => {
+    if (usedMeta.has(file)) return false;
+    const key = normImgPath(imagePath(file.source));
+    return key === undefined || !paths.has(key);
+  });
+  // Pass 2: positional fallback for unmatched images, sharing one slot across duplicate unmatched paths.
+  let remainingIndex = 0;
+  const fallbackNameByPath = new Map<string, string | undefined>();
+  for (const image of structured) {
+    if (matchedStructured.has(image)) continue;
+    const targetPath = normImgPath(imagePath(image.source));
+    if (targetPath !== undefined && fallbackNameByPath.has(targetPath)) {
+      image.name = fallbackNameByPath.get(targetPath);
+      continue;
+    }
+    const fallback = remainingMeta[remainingIndex];
+    if (fallback) {
+      image.name = fallback.name;
+      if (targetPath !== undefined) fallbackNameByPath.set(targetPath, fallback.name);
+      remainingIndex += 1;
+    }
+  }
   return parsed.filter((part) => {
     if (part.type === "nativeImage") return structured.includes(part);
-    return part.type !== "nativeFile" || !paths.has(part.path);
+    return (
+      part.type !== "nativeFile" ||
+      part.startLine !== undefined ||
+      part.endLine !== undefined ||
+      !paths.has(normImgPath(part.path))
+    );
   });
 }
 

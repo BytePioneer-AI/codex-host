@@ -59,7 +59,7 @@ describe("QwenCodeSdkTransport", () => {
     const transport = new QwenCodeSdkTransport({
       cwd: process.cwd(),
       command: process.execPath,
-      environment: { CODEXHOST_DELEGATION_THREAD_ID: "child-thread-1" },
+      environment: { CODEXHOST_THREAD_ID: "child-thread-1" },
       queryFactory: queryFactory as unknown as typeof sdkQuery,
     });
 
@@ -78,7 +78,7 @@ describe("QwenCodeSdkTransport", () => {
     expect(queryFactory).toHaveBeenCalledOnce();
     expect(options).toMatchObject({
       cwd: process.cwd(),
-      env: { CODEXHOST_DELEGATION_THREAD_ID: "child-thread-1" },
+      env: { CODEXHOST_THREAD_ID: "child-thread-1" },
       includePartialMessages: true,
       permissionMode: "yolo",
     });

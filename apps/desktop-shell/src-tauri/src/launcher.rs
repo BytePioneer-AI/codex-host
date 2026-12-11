@@ -16,6 +16,7 @@ const STDERR_DRAIN_GRACE: Duration = Duration::from_millis(250);
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Options {
     pub onboarding: bool,
+    pub tray: bool,
     pub route: Option<String>,
     pub data_dir: PathBuf,
     /// True when the data directory came from `--data-dir` or an absolute
@@ -30,12 +31,14 @@ impl Options {
         home: Option<OsString>,
     ) -> Result<Self, String> {
         let mut onboarding = false;
+        let mut tray = false;
         let mut route = None;
         let mut data_dir = None;
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             match arg.to_str() {
                 Some("--onboarding") if !onboarding => onboarding = true,
+                Some("--tray") if !tray => tray = true,
                 Some("--route") if route.is_none() => {
                     route = Some(
                         args.next()
@@ -53,13 +56,19 @@ impl Options {
                 }
                 _ => {
                     return Err(
-                        "Usage: codexhost-shell [--onboarding] [--data-dir <absolute path>] [--route <relative route>]".into(),
+                        "Usage: codexhost-shell [--onboarding | --tray] [--data-dir <absolute path>] [--route <relative route>]".into(),
                     );
                 }
             }
         }
+        if onboarding && tray {
+            return Err("--tray cannot be combined with --onboarding".into());
+        }
         if onboarding && route.is_some() {
             return Err("--route cannot be combined with --onboarding".into());
+        }
+        if tray && route.is_some() {
+            return Err("--route cannot be combined with --tray".into());
         }
         let explicit_data_dir = data_dir.is_some()
             || data_env
@@ -79,6 +88,7 @@ impl Options {
             .ok_or("Cannot locate the CodexHost data directory")?;
         Ok(Self {
             onboarding,
+            tray,
             route,
             data_dir,
             explicit_data_dir,
@@ -475,6 +485,21 @@ mod tests {
             .unwrap(),
             Options {
                 onboarding: true,
+                tray: false,
+                route: None,
+                data_dir: cli.clone(),
+                explicit_data_dir: true,
+            }
+        );
+        assert_eq!(
+            parse(
+                vec!["--tray".into(), "--data-dir".into(), cli.clone().into()],
+                Some(&env)
+            )
+            .unwrap(),
+            Options {
+                onboarding: false,
+                tray: true,
                 route: None,
                 data_dir: cli,
                 explicit_data_dir: true,
@@ -499,7 +524,10 @@ mod tests {
             vec!["--data-dir"],
             vec!["--data-dir", "relative"],
             vec!["--onboarding", "--onboarding"],
+            vec!["--tray", "--tray"],
+            vec!["--onboarding", "--tray"],
             vec!["--onboarding", "--route", "/?session=thread-1"],
+            vec!["--tray", "--route", "/?session=thread-1"],
             vec!["--route", "/settings"],
             vec!["unexpected"],
         ] {

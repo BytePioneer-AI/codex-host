@@ -4,4 +4,57 @@
   contain: strict;
   overflow: clip;
   pointer-events: none;
+  z-index: 2;
+}
+
+/* Shared list-space glide highlight pill: lives inside the scrolling tree so
+   scrolling moves it natively on the compositor without JS scroll listeners. */
+.glidePill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  width: var(--row-glide-w, 0px);
+  height: var(--row-glide-h, 0px);
+  border-radius: var(--row-glide-radius, var(--dsw-radius-md));
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 4%, transparent);
+  pointer-events: none;
+  opacity: 0;
+  transform: translate3d(var(--row-glide-x, 0px), var(--row-glide-y, 0px), 0);
+  will-change: transform, width, height, opacity;
+  transition:
+    transform 165ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 165ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 165ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-radius 165ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 125ms ease;
+}
+
+:global(body[data-codexhost-wallpaper]) .glidePill {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
+}
+
+.glidePill[data-visible="true"] {
+  opacity: 1;
+}
+
+.glidePill[data-instant="true"] {
+  transition: opacity 115ms ease;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .glidePill {
+    display: none;
+  }
+}
+
+:global([data-phone-drawer]) .glidePill {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .glidePill {
+    transition: none;
+    will-change: auto;
+  }
 }

@@ -1,5 +1,5 @@
 /** Prefetch queued image bytes and restore a removed queued message into the local composer draft. */
-import { splitAnnotatedMessage } from "@codexhost/shared-contracts";
+import { splitAnnotatedMessage } from "@codexhost/shared-contracts/annotations";
 import type { ImageAttachmentRef } from "@deepseek-ai/dsh-attachment";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { RestoredQueuedMessage } from "../contract/slots.ts";

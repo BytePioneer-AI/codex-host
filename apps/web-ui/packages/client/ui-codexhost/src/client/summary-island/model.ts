@@ -9,6 +9,7 @@ import type {
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { workspaceTitleOf } from "@deepseek-ai/dsh-util-workspace-path";
+import type { RelatedThreadSummary } from "@codexhost/shared-contracts";
 import type { GitSessionState } from "../git/git-store.ts";
 
 /** Full desktop width (px) of the floating island matching Codex Desktop's SummaryPanel (`300px`). */
@@ -207,6 +208,22 @@ export interface SummaryIslandSubsessionsSectionData {
   readonly totalActive: number;
 }
 
+export interface SummaryIslandSubagentAvatarItem {
+  readonly id: string;
+  readonly title: string;
+  readonly kind: "subagent" | "sidechat";
+  readonly active: boolean;
+}
+
+export interface SummaryIslandSubagentsSectionData {
+  readonly kind: "subagents";
+  readonly avatars: readonly SummaryIslandSubagentAvatarItem[];
+  readonly activeCount: number;
+  readonly doneCount: number;
+  readonly sidechatCount: number;
+  readonly totalCount: number;
+}
+
 export interface SummaryIslandChangesSectionData {
   readonly kind: "changes";
   readonly repoName: string;
@@ -219,6 +236,7 @@ export interface SummaryIslandChangesSectionData {
 
 export type SummaryIslandSection =
   | SummaryIslandMemorySectionData
+  | SummaryIslandSubagentsSectionData
   | SummaryIslandSubsessionsSectionData
   | SummaryIslandChangesSectionData;
 
@@ -620,8 +638,61 @@ export function deriveGitChangesSummary(
   };
 }
 
+const MAX_SUBAGENT_ISLAND_AVATARS = 4;
+
+/**
+ * Derive the Codex-style `Subagents` summary row from verified related subagents & side chats.
+ * Returns `null` when both catalogs are empty.
+ */
+export function deriveRelatedSubagentsSummary(
+  subagents: readonly RelatedThreadSummary[],
+  sidechats: readonly RelatedThreadSummary[],
+): SummaryIslandSubagentsSectionData | null {
+  const totalCount = subagents.length + sidechats.length;
+  if (totalCount === 0) return null;
+
+  let activeCount = 0;
+  let doneCount = 0;
+  const activeItems: RelatedThreadSummary[] = [];
+  const doneItems: RelatedThreadSummary[] = [];
+
+  for (const item of subagents) {
+    if (item.status === "running") {
+      activeCount += 1;
+      activeItems.push(item);
+    } else {
+      doneCount += 1;
+      doneItems.push(item);
+    }
+  }
+
+  const orderedForAvatars = [...activeItems, ...doneItems];
+  const avatars: SummaryIslandSubagentAvatarItem[] = [];
+  const seen = new Set<string>();
+  for (const item of orderedForAvatars) {
+    if (avatars.length >= MAX_SUBAGENT_ISLAND_AVATARS) break;
+    if (seen.has(item.childId)) continue;
+    seen.add(item.childId);
+    avatars.push({
+      id: item.childId,
+      title: item.title,
+      kind: "subagent",
+      active: item.status === "running",
+    });
+  }
+
+  return {
+    kind: "subagents",
+    avatars,
+    activeCount,
+    doneCount,
+    sidechatCount: sidechats.length,
+    totalCount,
+  };
+}
+
 export interface BuildSummaryIslandSectionsInput {
-  readonly order: readonly ("memory" | "subsessions" | "changes")[];
+  readonly order: readonly ("memory" | "subagents" | "subsessions" | "changes")[];
   readonly memory?:
     | {
         readonly version: number;
@@ -629,6 +700,7 @@ export interface BuildSummaryIslandSectionsInput {
       }
     | null
     | undefined;
+  readonly subagents?: SummaryIslandSubagentsSectionData | null | undefined;
   readonly subsessions?:
     | ReadonlyArray<{
         readonly threadId: SessionId;
@@ -661,6 +733,8 @@ export function buildSummaryIslandSections(
         summary,
         hasContent: title.length > 0 || summary.length > 0,
       });
+    } else if (kind === "subagents" && input.subagents != null && input.subagents.totalCount > 0) {
+      sections.push(input.subagents);
     } else if (kind === "subsessions" && input.subsessions !== undefined) {
       const selection = selectActiveSubsessionsForIsland(
         input.subsessions,

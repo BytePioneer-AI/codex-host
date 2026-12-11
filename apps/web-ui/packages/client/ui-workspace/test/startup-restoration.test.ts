@@ -13,6 +13,15 @@ import type {
   WorkspaceView,
 } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
+import {
+  LayoutController,
+  type PanelActions,
+  type PanelInfo,
+} from "@deepseek-ai/dsh-client-ui-layout/src/client/service.ts";
+import {
+  navigateRelatedLink,
+  waitForRelatedParent,
+} from "@deepseek-ai/dsh-client-ui-codexhost/src/client/related-threads/related-threads-deeplink.ts";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { WorkspaceId } from "@deepseek-ai/dsh-workspace/types";
 import { UiWorkspaceService } from "../src/client/navigation.ts";
@@ -125,7 +134,6 @@ function createHarness(options: {
     archivedSessionIds: [],
   });
 
-  let navController = new AbortController();
   const retainedMain: SessionId[] = [];
   const createdIds = [...(options.createdIds ?? [])];
   const createdCalls: Array<unknown> = [];
@@ -187,19 +195,9 @@ function createHarness(options: {
 
   const ctx = new Context();
   ctx.provide("remote" as never, { $on: () => () => {} } as never);
-  ctx.provide(
-    "layout" as never,
-    {
-      beginNavigation: () => {
-        navController.abort();
-        navController = new AbortController();
-        return navController.signal;
-      },
-      selectPanel: () => {
-        navController.abort();
-      },
-    } as never,
-  );
+  const panel = createSnapshotStore<PanelInfo>({ activePanelId: null });
+  const actions = { selectPanel: (activePanelId) => panel.set({ activePanelId }) } as PanelActions;
+  ctx.provide("layout", new LayoutController(actions, () => true, panel));
   ctx.provide("locale" as never, { bind: () => (key: string) => key } as never);
 
   let initializeDefaultCalls = 0;
@@ -237,12 +235,159 @@ function createHarness(options: {
   };
 }
 
+it("keeps a newer main session when a cached related child verifies late, and opens an uninterrupted child only in its parent sidebar", async (t) => {
+  const home = SessionId("home"),
+    child = SessionId("child"),
+    parent = SessionId("parent"),
+    other = SessionId("other");
+  const summary = (id: SessionId) => ({
+    id,
+    displayTitle: id,
+    running: false,
+    blank: false,
+    updatedAt: 1,
+    retainedBy: {},
+  });
+  const h = createHarness({
+    savedSessionId: home,
+    initialSessions: {
+      [home]: summary(home),
+      [other]: summary(other),
+      [parent]: summary(parent),
+      [child]: { ...summary(child), origin: "subagent", parentId: parent },
+    },
+    loadSummary: async () => {},
+  });
+  await flushMicrotasks();
+  const gate = Promise.withResolvers<void>();
+  t.mock.method(globalThis, "fetch", async () => {
+    await gate.promise;
+    const target = { hostId: "local", parentId: parent, childId: child, kind: "subagent" };
+    return Response.json({
+      result: {
+        ok: true,
+        value: {
+          ...target,
+          epoch: "1",
+          summary: {
+            ...target,
+            title: "Child",
+            harnessId: "codex",
+            harnessName: "Codex",
+            status: "idle",
+            updatedAt: 1,
+          },
+          turns: [],
+          nextCursor: null,
+          hasOlder: false,
+          liveSupported: false,
+        },
+      },
+    });
+  });
+  const ready = createSnapshotStore<SessionId | undefined>(undefined);
+  const aside: string[] = [];
+  let settled: Promise<void> | undefined;
+  h.service.setRelatedThreadRedirect((target, signal) => {
+    assert.notEqual(target.kind, "unavailable");
+    if (target.kind === "unavailable") return;
+    settled = navigateRelatedLink(target, signal, {
+      openSession: () => assert.fail("a related child was opened in main"),
+      showUnavailable: () => assert.fail("unexpected related navigation notice"),
+      openRelated: (verified, navigation) => {
+        h.service.openSession(SessionId(verified.parentId), navigation);
+        waitForRelatedParent(
+          verified.parentId,
+          ready,
+          navigation,
+          () => {
+            aside.push(verified.childId);
+          },
+          () => assert.fail("parent sidebar timed out"),
+        );
+      },
+    });
+  });
+  h.service.openSession(child);
+  h.service.openSession(other);
+  gate.resolve();
+  await settled;
+  ready.set(parent);
+  assert.deepEqual(h.retainedMain, [home, other]);
+  assert.deepEqual(aside, []);
+  assert.ok(
+    !h.service.recentVisits.entries
+      .getSnapshot()
+      .some((x) => x.sessionId === child || x.sessionId === parent),
+  );
+
+  ready.set(undefined);
+  h.service.openSession(child);
+  await settled;
+  assert.deepEqual(h.retainedMain, [home, other, parent]);
+  assert.deepEqual(aside, []);
+  ready.set(parent);
+  assert.deepEqual(aside, [child]);
+  assert.ok(!h.service.recentVisits.entries.getSnapshot().some((x) => x.sessionId === child));
+});
+
 const recoveryCases = [
   ["session/not-found", "draft-expired", "Draft Session is no longer available."],
+  ["session/related-thread-hidden", "hidden-subagent", "Related thread is hidden"],
   ["remote/not-found", "web-remote:missing", "Remote Thread not found"],
   ["remote/identity-invalid", "web-remote:invalid", "Invalid remote Thread identity"],
   ["remote/offline", "web-remote:offline", "Remote peer is not connected"],
 ] as const;
+
+it("clears stale saved selection and notifies when startup hits an unavailable hidden related thread", async () => {
+  const hidden = SessionId("hidden-unavailable-subagent");
+  const freshDraft = SessionId("draft-after-hidden");
+  const redirects: Array<unknown> = [];
+  const h = createHarness({
+    savedSessionId: hidden,
+    createdIds: [freshDraft],
+    loadSummary: async () => {
+      throw remoteError("session/related-thread-hidden", "Related thread is hidden");
+    },
+  });
+  h.service.setRelatedThreadRedirect((target) => {
+    redirects.push(target);
+  });
+
+  await flushMicrotasks();
+
+  assert.deepEqual(h.retainedMain, [freshDraft]);
+  assert.equal(h.storage.get("dsh.sessions.current"), JSON.stringify({ sessionId: freshDraft }));
+  assert.deepEqual(redirects, [{ kind: "unavailable", childId: hidden }]);
+});
+
+it("falls back to startup restoration when a hidden related redirect fails parent verification", async () => {
+  const hidden = SessionId("hidden-archived-parent-child");
+  const parent = SessionId("archived-parent");
+  const freshDraft = SessionId("draft-after-archived-parent");
+  const h = createHarness({
+    savedSessionId: hidden,
+    createdIds: [freshDraft],
+    loadSummary: async () => {
+      throw Object.assign(
+        remoteError("session/related-thread-hidden", "Related thread is hidden"),
+        {
+          details: {
+            relatedThread: { hostId: "local", parentId: parent, childId: hidden, kind: "subagent" },
+          },
+        },
+      );
+    },
+  });
+  h.service.setRelatedThreadRedirect((_target, _signal, onUnavailable) => {
+    onUnavailable?.();
+  });
+
+  await flushMicrotasks();
+
+  assert.deepEqual(h.retainedMain, [freshDraft]);
+  assert.equal(h.storage.get("dsh.sessions.current"), JSON.stringify({ sessionId: freshDraft }));
+});
 
 for (const [code, sessionId, message] of recoveryCases) {
   it(`falls back to a local draft when startup receives ${code}`, async () => {
@@ -883,10 +1028,17 @@ it("does not eagerly retain never-visited running sessions and bounds visited ba
     assert.deepEqual(byteHarness.warmIds(), [sidebarPinned, run1, extraStopped]);
 
     // Phase 2: viewing currentStopped(36) -> 18 + 27 + 9 + 36 = 90 > 54:
-    // extraStopped(9) is evicted first (total 81 > 54), then background running run1(27) is
-    // evicted (total 54 <= 54); both protected views (sidebarPinned and currentStopped) remain.
+    // extraStopped(9) is evicted first (total 81 > 54), then oldest background running run1(27)
+    // is evicted (total 54 <= 54); sidebarPinned and active mainView currentStopped remain.
     byteHarness.openInMain(currentStopped);
     assert.deepEqual(byteHarness.warmIds(), [sidebarPinned, currentStopped]);
+
+    // Phase 3: sidebarView alone does NOT grant permanent immunity when budget tightens;
+    // increasing currentStopped to 25 (45 effective -> 18 + 45 = 63 > 54) evicts sidebarPinned
+    // while active mainView currentStopped stays protected.
+    byteHarness.setBytes(currentStopped, 25);
+    byteHarness.openInMain(currentStopped);
+    assert.deepEqual(byteHarness.warmIds(), [currentStopped]);
   } finally {
     sidebarRef?.release();
     byteHarness.releaseMain();

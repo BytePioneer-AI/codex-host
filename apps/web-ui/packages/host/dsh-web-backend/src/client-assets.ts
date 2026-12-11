@@ -2,6 +2,7 @@
 import { Context } from "@deepseek-ai/cordis";
 import ClientModules, { bootInjections } from "@deepseek-ai/dsh-client-modules";
 import { renderIndexInjections } from "@deepseek-ai/dsh-host-webserver";
+import { DiskBackedClientAssets } from "./disk-client-assets.ts";
 
 export interface ClientSource {
   id: string;
@@ -28,7 +29,11 @@ export interface ClientAssets {
 }
 
 /** Packaging and built-in recovery use the same composer without executing any Host entries. */
-export function createClientAssets(sources: readonly ClientSource[]): ClientAssets {
+export function createClientAssets(
+  sources: readonly ClientSource[],
+  options?: { diskBacked?: boolean },
+): ClientAssets {
+  if (options?.diskBacked) return new DiskBackedClientAssets({ sources });
   return new ClientModules(new Context(), { sources, registerWeb: false });
 }
 

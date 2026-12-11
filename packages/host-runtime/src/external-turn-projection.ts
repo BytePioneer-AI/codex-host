@@ -13,6 +13,7 @@ import {
 } from "@codexhost/shared-contracts";
 
 import type { ExternalThread, ExternalThreadRuntime } from "./external-thread-runtime.js";
+import { firstUserMessagePreview } from "./external-thread-preview.js";
 import type { ExternalThreadQueue } from "./external-thread-queue.js";
 import type { ExternalThreadRepository, FailedTurn } from "./external-thread-repository.js";
 import type { ExternalTurnSteering } from "./external-turn-steering.js";
@@ -161,6 +162,20 @@ export function projectedTurn(thread: ExternalThread, turnId: HostTurnId): Proje
   return projection;
 }
 
+export function hasOpenDetachedItems(thread: ExternalThread): boolean {
+  for (const { projector } of thread.projectedTurns.values()) {
+    if (projector.hasOpenDetachedItems) return true;
+  }
+  return false;
+}
+
+export function hasOpenDetachedCommands(thread: ExternalThread): boolean {
+  for (const { projector } of thread.projectedTurns.values()) {
+    if (projector.hasOpenDetachedCommands) return true;
+  }
+  return false;
+}
+
 export async function waitForTurnResponse(
   thread: ExternalThread,
   turnId: HostTurnId,
@@ -198,6 +213,7 @@ export interface ExternalTurnProjectionHost {
     thread: ExternalThread,
     event: Parameters<ExternalThreadRuntime["persistTerminalIdentity"]>[1],
     timing?: Parameters<ExternalThreadRuntime["persistTerminalIdentity"]>[2],
+    preview?: Parameters<ExternalThreadRuntime["persistTerminalIdentity"]>[3],
   ): Promise<Error | null>;
   retainFailedTurn(...args: Parameters<ExternalThreadRuntime["retainFailedTurn"]>): Promise<void>;
   captureCompletedPreview(thread: ExternalThread, turn: JsonObject): Promise<void>;
@@ -298,13 +314,28 @@ export class ExternalTurnProjection {
         ? event.ephemeral === true ||
           (thread.ephemeralTurnIds.has(event.turnId) && !conversationalCommand)
         : thread.ephemeralTurnIds.has(event.turnId);
+    let terminalCoreUpdated = false;
     if (event.type === "turn.completed" && !ephemeralTurn) {
       const completedAtMs = Date.now();
       const startedAtMs = projection.startedAtMs ?? completedAtMs;
-      const persistenceError = await this.#host.persistTerminalIdentity(thread, event, {
-        startedAtMs,
-        completedAtMs: Math.max(startedAtMs, completedAtMs),
-      });
+      const preview =
+        event.outcome.status === "succeeded" && thread.record.preview === undefined
+          ? firstUserMessagePreview([
+              { ...projection.projector.snapshotTurn(), status: "completed" },
+            ])
+          : undefined;
+      const persistenceError = await this.#host.persistTerminalIdentity(
+        thread,
+        event,
+        {
+          startedAtMs,
+          completedAtMs: Math.max(startedAtMs, completedAtMs),
+        },
+        preview,
+      );
+      if (event.nativeTurnRef && !persistenceError) {
+        terminalCoreUpdated = true;
+      }
       if (persistenceError) {
         this.#host.outputFailed(thread);
         event = {
@@ -365,9 +396,11 @@ export class ExternalTurnProjection {
         this.#host.manualCompactionTurns.delete(thread);
       }
       if (!ephemeralTurn) {
-        if (event.outcome.status === "failed")
+        if (event.outcome.status === "failed") {
           await this.#host.retainFailedTurn(thread, event, turn);
-        if (event.outcome.status === "succeeded")
+          terminalCoreUpdated = true;
+        }
+        if (event.outcome.status === "succeeded" && thread.record.preview === undefined)
           await this.#host.captureCompletedPreview(thread, turn);
         if (event.identityPending && !event.nativeTurnRef && event.outcome.status === "succeeded") {
           const pending = thread.pendingIdentityTurns.find(
@@ -382,8 +415,8 @@ export class ExternalTurnProjection {
       thread.running = false;
       thread.activeTurnId = null;
       this.#host.steering.finishPendingAdmission(thread.id, event.turnId, event.outcome);
-      // Before any completion message, so a client acting on it reads the touched record.
-      if (!ephemeralTurn) await this.#host.touchThread(thread);
+      // Only touch when no terminal core write already updated updatedAt for this Turn.
+      if (!ephemeralTurn && !terminalCoreUpdated) await this.#host.touchThread(thread);
       // Detached Items (native background commands) and idle background output
       // settle on the completed Turn later; keep its projector so late events
       // still project instead of failing on a missing Turn.
@@ -444,6 +477,14 @@ export class ExternalTurnProjection {
       )
         thread.projectedTurns.delete(event.turnId);
     }
+    if (
+      event.type === "interaction.closed" &&
+      projection.projector.completed &&
+      !projection.projector.hasOpenDetachedItems &&
+      event.turnId !== thread.projectedTerminalTurnId
+    ) {
+      thread.projectedTurns.delete(event.turnId);
+    }
     for (const message of result.messages) {
       const params = message.params;
       if (
@@ -461,7 +502,7 @@ export class ExternalTurnProjection {
       if (turn?.id === event.turnId) this.#host.onTurnCompleted?.(thread, turn);
       await this.#host.setThreadStatus(
         thread,
-        this.#host.hasRunningSubagents(thread.id)
+        this.#host.hasRunningSubagents(thread.id) || hasOpenDetachedCommands(thread)
           ? { type: "active", activeFlags: [] }
           : { type: "idle" },
       );
@@ -474,6 +515,21 @@ export class ExternalTurnProjection {
           if (this.#host.queue.pause(thread.id, reason))
             await this.#host.publishExternalQueue(thread.id);
         }
+      }
+    } else if (
+      event.type === "item.completed" &&
+      projection.projector.completed &&
+      !thread.running &&
+      !thread.activeTurnId &&
+      !hasOpenDetachedCommands(thread) &&
+      !this.#host.hasRunningSubagents(thread.id) &&
+      isJsonObject(thread.thread.status) &&
+      thread.thread.status.type === "active"
+    ) {
+      await this.#host.setThreadStatus(thread, { type: "idle" });
+      const lastTurn = thread.turns.at(-1);
+      if (thread.projectedTerminalTurnId === lastTurn?.id && lastTurn?.status === "completed") {
+        void this.#host.startNextQueuedExternalTurn(thread);
       }
     }
   }

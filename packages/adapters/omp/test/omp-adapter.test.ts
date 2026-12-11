@@ -2581,6 +2581,15 @@ describe("OMP Adapter Subagents", () => {
       locator: { sessionFile: "relative/omp-parent.session" },
       formatVersion: 1,
     });
+    expect(
+      await adapter.subagents.readSnapshot({
+        parent,
+        nativeSubagentId: "subagent-1",
+        cwd: "/synthetic",
+        availableOnly: true,
+      }),
+    ).toMatchObject({ ok: false, error: { code: "unsupported" } });
+    expect(createdOptions).toHaveLength(0);
     const result = await adapter.subagents.readSnapshot({
       parent,
       nativeSubagentId: "subagent-1",

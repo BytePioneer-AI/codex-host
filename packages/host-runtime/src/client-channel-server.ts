@@ -18,6 +18,8 @@ import {
   GROUP_ROOMS_CAPABILITY,
   GROUP_TURN_NOTIFICATIONS_CAPABILITY,
   HARNESS_ACCOUNTS_CHANGED_CAPABILITY,
+  LIVE_DELTA_CAPABILITY,
+  RELATED_THREADS_CHANGED_CAPABILITY,
   THREAD_SECTION_CAPABILITY,
 } from "@codexhost/shared-contracts";
 import type { JsonValue } from "@codexhost/protocol-core";
@@ -115,27 +117,47 @@ export async function startClientChannelServer(options: {
           url.searchParams.get(GROUP_TURN_NOTIFICATIONS_CAPABILITY) === "1";
         const supportsHarnessAccountsChanged =
           url.searchParams.get(HARNESS_ACCOUNTS_CHANGED_CAPABILITY) === "1";
+        const supportsRelatedThreadsChanged =
+          url.searchParams.get(RELATED_THREADS_CHANGED_CAPABILITY) === "1";
+        const supportsLiveDelta = url.searchParams.get(LIVE_DELTA_CAPABILITY) === "1";
         response.writeHead(200, {
           "content-type": "application/x-ndjson",
           "cache-control": "no-store",
         });
-        const remove = options.target.clientEvents.subscribe((event) => {
-          if (response.writableLength > 256 * 1024) {
-            response.destroy();
-            throw new Error("Slow client detached");
-          }
-          // A legacy client still needs to advance past hidden capability-gated sequences.
-          const hidden =
-            (event.type === "sections-changed" && !supportsSections) ||
-            (event.type === "groups-changed" && !supportsGroups) ||
-            (event.type === "roles-changed" && !supportsRoles) ||
-            (event.type === "group-turn-notification" && !supportsGroupTurnNotifications) ||
-            (event.type === "harness-accounts-changed" && !supportsHarnessAccountsChanged);
-          const frame = hidden
-            ? { type: "hello", version: 1, cursor: event.cursor, reset: true }
-            : event;
-          response.write(JSON.stringify(frame) + "\n");
-        }, after);
+        const SLOW_CLIENT_BUFFER_LIMIT_BYTES = 256 * 1024;
+        const remove = options.target.clientEvents.subscribe(
+          (event) => {
+            if (event.type === "item-delta") {
+              const serialized = JSON.stringify(event) + "\n";
+              if (
+                response.writableLength + Buffer.byteLength(serialized, "utf8") >
+                SLOW_CLIENT_BUFFER_LIMIT_BYTES
+              ) {
+                return;
+              }
+              response.write(serialized);
+              return;
+            }
+            if (response.writableLength > SLOW_CLIENT_BUFFER_LIMIT_BYTES) {
+              response.destroy();
+              throw new Error("Slow client detached");
+            }
+            // A legacy client still needs to advance past hidden capability-gated sequences.
+            const hidden =
+              (event.type === "sections-changed" && !supportsSections) ||
+              (event.type === "groups-changed" && !supportsGroups) ||
+              (event.type === "roles-changed" && !supportsRoles) ||
+              (event.type === "group-turn-notification" && !supportsGroupTurnNotifications) ||
+              (event.type === "harness-accounts-changed" && !supportsHarnessAccountsChanged) ||
+              (event.type === "related-threads-changed" && !supportsRelatedThreadsChanged);
+            const frame = hidden
+              ? { type: "hello", version: 1, cursor: event.cursor, reset: true }
+              : event;
+            response.write(JSON.stringify(frame) + "\n");
+          },
+          after,
+          { liveDelta: supportsLiveDelta },
+        );
         heartbeatUntilClose(remove);
         return;
       }

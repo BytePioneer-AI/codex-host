@@ -142,6 +142,8 @@ import {
   installDesktopSurfacesLifecycle,
   type DesktopSurfacesLifecycleControl,
 } from "./desktop-surfaces-lifecycle.js";
+import type { PickerSettingsEntry } from "./renderer-agent-picker.js";
+import { rendererSettingsMessages } from "./settings/localization.js";
 import { installRendererSidebarThreadState } from "./renderer-sidebar-thread-state.js";
 import { createRendererUsageStatisticsSource } from "./renderer-usage-statistics-source.js";
 import { createRendererSkillLibrary, type RendererSkillContext } from "./renderer-skill-library.js";
@@ -193,6 +195,26 @@ import type {
   RendererConnectionDiagnostics,
   RendererConnectionSnapshot,
 } from "./settings/pages.js";
+
+export async function openLocalDesktopThread(
+  threadId: HostThreadId,
+  signal: AbortSignal,
+  openNative: (threadId: string, signal: AbortSignal) => Promise<void> = (id, abortSignal) =>
+    openCodexThread(id, abortSignal, window),
+  openFallback: (
+    threadId: HostThreadId,
+    options: { hostId: string; signal: AbortSignal },
+  ) => Promise<void> = openRendererThread,
+): Promise<void> {
+  signal.throwIfAborted();
+  try {
+    await openNative(threadId, signal);
+    return;
+  } catch (error) {
+    if (signal.aborted) throw error;
+  }
+  await openFallback(threadId, { hostId: "local", signal });
+}
 
 const EMPTY_PLUGINS: readonly HarnessPluginDescriptor[] = [];
 type HarnessAvailability = Partial<Record<ExternalRendererAgent, RendererAgentAvailability>>;
@@ -1180,12 +1202,50 @@ export function installRendererBindingProbe(
       widgets.syncLocale();
       desktopSurfaces?.setLocale(settingsLifecycle.locale);
       void refreshPickerRoles();
+      applyPickerSettingsEntry();
       for (const mounted of mountedByComposer.values()) renderMounted(mounted);
     },
     onOpenChange(open) {
       if (open) desktopSurfaces?.close();
     },
+    onUpdateStateChange() {
+      applyPickerSettingsEntry();
+    },
   });
+  const buildPickerSettingsEntry = (): PickerSettingsEntry => {
+    const messages = rendererSettingsMessages(settingsLifecycle.locale);
+    const { updateAvailable, updateReadyVersion, latestVersion } =
+      settingsLifecycle.updateState ?? {
+        updateAvailable: false,
+        updateReadyVersion: null,
+        latestVersion: null,
+      };
+    const updateLabel = updateAvailable
+      ? updateReadyVersion
+        ? messages.updateReadyTooltip.replace("{version}", updateReadyVersion)
+        : latestVersion
+          ? messages.updateFallbackVersionAvailable.replace("{version}", latestVersion)
+          : messages.updateAvailable
+      : null;
+    return {
+      label: messages.settingsButtonTitle,
+      updateLabel,
+      onOpen: () => {
+        desktopSurfaces?.close();
+        settingsLifecycle.openSettings?.(updateAvailable ? "updates" : undefined);
+      },
+    };
+  };
+  const applyPickerSettingsEntry = (control?: ComposerAgentControl): void => {
+    const entry = buildPickerSettingsEntry();
+    if (control) {
+      control.picker.setSettingsEntry?.(entry);
+      return;
+    }
+    for (const mounted of mountedByComposer.values()) {
+      mounted.control.picker.setSettingsEntry?.(entry);
+    }
+  };
   const applyPickerRoles = (control?: ComposerAgentControl, hostId?: string | null): void => {
     if (!control) {
       for (const mounted of mountedByComposer.values())
@@ -1318,7 +1378,7 @@ export function installRendererBindingProbe(
     getClient: () => modelClientForHost("local"),
     getLocale: () => settingsLifecycle.locale,
     getWorkspaceRoots: () => [...draftWorkspaces.values()],
-    openThread: (threadId, signal) => openRendererThread(threadId, { hostId: "local", signal }),
+    openThread: (threadId, signal) => openLocalDesktopThread(threadId, signal),
     openRoleDraft: (role, signal) => openRoleDraft(role, signal),
     onBeforeOpen: () => settingsLifecycle.close(),
     onRolesUpdated: () => {
@@ -1616,6 +1676,7 @@ export function installRendererBindingProbe(
     if (!isMountedComposer(mounted.composer)) return;
     restorePendingDraftPreference(mounted);
     const hostId = mounted.hostId;
+    const previousPicker = mounted.control.picker;
     mounted.control.setPlugins(
       hostId
         ? (hostHarnessAvailabilityState(hostId).plugins ?? EMPTY_PLUGINS).map(
@@ -1623,6 +1684,10 @@ export function installRendererBindingProbe(
           )
         : EMPTY_PLUGINS,
     );
+    if (mounted.control.picker !== previousPicker) {
+      applyPickerRoles(mounted.control, hostId);
+      applyPickerSettingsEntry(mounted.control);
+    }
     const accounts = composerCodexAccounts(mounted.composer);
     const currentCodexAccount = accounts?.accounts.find(
       ({ accountId }) => accountId === accounts.readyAccountId,
@@ -4412,6 +4477,7 @@ export function installRendererBindingProbe(
       },
     );
     applyPickerRoles(control, hostId);
+    applyPickerSettingsEntry(control);
     if (cachedPickerRoles.length === 0) void refreshPickerRoles();
     if (!pendingDefaultPreferences.has(state.composerId)) {
       pendingDefaultPreferences.set(

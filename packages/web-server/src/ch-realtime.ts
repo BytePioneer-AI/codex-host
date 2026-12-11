@@ -4,6 +4,24 @@ import type { ChHostClient } from "./ch-host-client.ts";
 const DEFAULT_DEBOUNCE_MS = 100;
 const FOLLOW_RETRY_MS = 1000;
 
+const DELTA_ONLY_METHODS: ReadonlySet<string> = new Set([
+  "item/agentMessage/delta",
+  "item/reasoning/summaryTextDelta",
+  "item/reasoning/textDelta",
+  "item/commandExecution/outputDelta",
+]);
+
+export type ChRealtimeItemDelta = Extract<HostClientUpdate, { type: "item-delta" }>;
+
+export interface ChRealtimeThreadTrigger {
+  reset: boolean;
+  turnStarted: boolean;
+  turnCompleted: boolean;
+  statusChanged: boolean;
+  configChanged: boolean;
+  goalChanged: boolean;
+}
+
 export interface ChRealtimeOptions {
   /** Debounce interval for streaming followed-thread refreshes (defaults to 100ms). */
   threadDebounceMs?: number;
@@ -36,13 +54,16 @@ interface FollowedThread {
   ready?: Promise<void>;
 }
 
-/** Coalesce invalidations, not tokens. Only followed Threads read bounded absolute
- * state; a change arriving during a read schedules another reconciliation. */
+/** Coalesce invalidations and project offset-checked live deltas for followed Threads.
+ * Any offset mismatch or structural event falls back to bounded absolute snapshots. */
 export class ChRealtime {
   private watched = new Map<string, FollowedThread>();
   private dirty = new Set<string>();
   private urgent = new Set<string>();
+  private immediate = new Set<string>();
   private running = new Set<string>();
+  private triggers = new Map<string, ChRealtimeThreadTrigger>();
+  private liveDeltaActive = new Set<string>();
   private timers = new Map<string, { handle: ReturnType<typeof setTimeout>; fireAt: number }>();
   private catalogReason: "hello" | "changed" | undefined;
   private readonly threadDebounceMs: number;
@@ -53,11 +74,14 @@ export class ChRealtime {
   constructor(
     private readonly host: NonNullable<ChHostClient["realtime"]>,
     private readonly callbacks: {
-      thread: (id: string) => Promise<unknown>;
+      thread: (id: string, trigger?: ChRealtimeThreadTrigger) => Promise<unknown>;
+      delta?: (event: ChRealtimeItemDelta) => boolean;
       interaction?: (id: string) => void | Promise<unknown>;
       usage: (id: string) => void;
       catalog: (reason: "hello" | "changed", requireSections: boolean) => Promise<void>;
+      catalogInvalidated?: () => void;
       sections?: () => Promise<void>;
+      harnessInspection?: () => void;
       archived?: (id: string, archived: boolean) => void;
       deleted?: (id: string) => void;
       connection: (online: boolean) => void;
@@ -71,7 +95,31 @@ export class ChRealtime {
       DEFAULT_DEBOUNCE_MS,
       options.threadDebounceMs ?? DEFAULT_DEBOUNCE_MS,
     );
-    this.unsubscribe = this.host.subscribe((event) => this.receive(event));
+    this.unsubscribe = this.host.subscribe(
+      (event) => this.receive(event),
+      undefined,
+      this.callbacks.delta ? { liveDelta: true } : undefined,
+    );
+  }
+  private mergeTrigger(id: string, patch: Partial<ChRealtimeThreadTrigger>): void {
+    let current = this.triggers.get(id);
+    if (!current) {
+      current = {
+        reset: false,
+        turnStarted: false,
+        turnCompleted: false,
+        statusChanged: false,
+        configChanged: false,
+        goalChanged: false,
+      };
+      this.triggers.set(id, current);
+    }
+    if (patch.reset) current.reset = true;
+    if (patch.turnStarted) current.turnStarted = true;
+    if (patch.turnCompleted) current.turnCompleted = true;
+    if (patch.statusChanged) current.statusChanged = true;
+    if (patch.configChanged) current.configChanged = true;
+    if (patch.goalChanged) current.goalChanged = true;
   }
   invalidate(id: string): void {
     if (this.watched.has(id)) this.schedule(id, DEFAULT_DEBOUNCE_MS);
@@ -87,6 +135,9 @@ export class ChRealtime {
       if (--watched.count === 0 && this.watched.get(id) === watched) {
         watched.controller.abort();
         this.watched.delete(id);
+        this.liveDeltaActive.delete(id);
+        this.triggers.delete(id);
+        this.immediate.delete(id);
       }
     };
   }
@@ -121,6 +172,8 @@ export class ChRealtime {
         for (const timer of this.timers.values()) clearTimeout(timer.handle);
         this.timers.clear();
         this.urgent.clear();
+        this.immediate.clear();
+        this.liveDeltaActive.clear();
         for (const watched of this.watched.values()) delete watched.ready;
       } else if (this.dirty.size > 0) {
         for (const id of [...this.dirty]) {
@@ -134,16 +187,40 @@ export class ChRealtime {
       return;
     }
     if (event.type === "hello") {
+      this.liveDeltaActive.clear();
       this.callbacks.reset(event.cursor.epoch, event.reset);
-      for (const id of this.watched.keys()) this.schedule(id, DEFAULT_DEBOUNCE_MS);
+      this.callbacks.catalogInvalidated?.();
+      for (const id of this.watched.keys()) {
+        this.mergeTrigger(id, { reset: true });
+        this.schedule(id, DEFAULT_DEBOUNCE_MS);
+      }
       this.catalogReason ??= "hello";
       this.schedule("", DEFAULT_DEBOUNCE_MS);
     } else if (event.type === "projects-changed") {
+      this.callbacks.catalogInvalidated?.();
       this.catalogReason = "changed";
       this.schedule("", DEFAULT_DEBOUNCE_MS);
     } else if (event.type === "sections-changed" && this.callbacks.sections) {
+      this.callbacks.catalogInvalidated?.();
       this.sectionsDirty = true;
       this.schedule("", DEFAULT_DEBOUNCE_MS);
+    } else if (event.type === "harness-inspection-changed") {
+      this.callbacks.harnessInspection?.();
+    } else if (event.type === "item-delta") {
+      if (!this.online || !this.watched.has(event.threadId)) return;
+      if (this.running.has(event.threadId)) {
+        // An authoritative snapshot is already in flight and may predate this delta.
+        this.liveDeltaActive.delete(event.threadId);
+        this.dirty.add(event.threadId);
+        this.immediate.add(event.threadId);
+        return;
+      }
+      if (this.callbacks.delta?.(event) === true) {
+        this.liveDeltaActive.add(event.threadId);
+      } else {
+        this.liveDeltaActive.delete(event.threadId);
+        this.schedule(event.threadId, 0);
+      }
     } else if (event.type === "changed") {
       if (
         event.method === "codexhost/thread/usage/updated" ||
@@ -160,6 +237,9 @@ export class ChRealtime {
         this.watched.delete(event.threadId);
         this.dirty.delete(event.threadId);
         this.urgent.delete(event.threadId);
+        this.immediate.delete(event.threadId);
+        this.triggers.delete(event.threadId);
+        this.liveDeltaActive.delete(event.threadId);
         const timer = this.timers.get(event.threadId);
         if (timer) {
           clearTimeout(timer.handle);
@@ -167,10 +247,27 @@ export class ChRealtime {
         }
         this.callbacks.deleted?.(event.threadId);
       } else if (this.watched.has(event.threadId)) {
-        this.schedule(
-          event.threadId,
-          isUrgentThreadChange(event.method) ? DEFAULT_DEBOUNCE_MS : this.threadDebounceMs,
-        );
+        if (event.method === "turn/started") {
+          this.mergeTrigger(event.threadId, { turnStarted: true });
+        } else if (event.method === "turn/completed") {
+          this.liveDeltaActive.delete(event.threadId);
+          this.mergeTrigger(event.threadId, { turnCompleted: true });
+        } else if (event.method === "thread/status/changed") {
+          this.mergeTrigger(event.threadId, { statusChanged: true });
+        } else if (
+          event.method === "codexhost/thread/configuration/updated" ||
+          event.method === "thread/settings/updated"
+        ) {
+          this.mergeTrigger(event.threadId, { configChanged: true });
+        } else if (event.method.startsWith("thread/goal/")) {
+          this.mergeTrigger(event.threadId, { goalChanged: true });
+        }
+        if (!(DELTA_ONLY_METHODS.has(event.method) && this.liveDeltaActive.has(event.threadId))) {
+          this.schedule(
+            event.threadId,
+            isUrgentThreadChange(event.method) ? DEFAULT_DEBOUNCE_MS : this.threadDebounceMs,
+          );
+        }
       } else if (this.online && isInteractionChange(event.method)) {
         void Promise.resolve(this.callbacks.interaction?.(event.threadId)).catch(
           (error: unknown) => {
@@ -185,6 +282,7 @@ export class ChRealtime {
         event.method === "codexhost/thread/pins/changed" ||
         event.method === "codexhost/thread/tree/changed"
       ) {
+        this.callbacks.catalogInvalidated?.();
         this.catalogReason = "changed";
         this.schedule("", DEFAULT_DEBOUNCE_MS);
       }
@@ -193,7 +291,8 @@ export class ChRealtime {
   private schedule(id: string, delay?: number): void {
     const effectiveDelay = delay ?? (id ? this.threadDebounceMs : DEFAULT_DEBOUNCE_MS);
     this.dirty.add(id);
-    if (id && effectiveDelay <= DEFAULT_DEBOUNCE_MS) this.urgent.add(id);
+    if (id && effectiveDelay === 0) this.immediate.add(id);
+    else if (id && effectiveDelay <= DEFAULT_DEBOUNCE_MS) this.urgent.add(id);
     if (!this.online || this.closed || this.running.has(id)) return;
     const fireAt = Date.now() + effectiveDelay;
     const existing = this.timers.get(id);
@@ -209,8 +308,20 @@ export class ChRealtime {
     this.timers.set(id, { handle, fireAt });
   }
   private async reconcile(id: string): Promise<void> {
+    const trigger: ChRealtimeThreadTrigger | undefined = id
+      ? (this.triggers.get(id) ?? {
+          reset: false,
+          turnStarted: false,
+          turnCompleted: false,
+          statusChanged: false,
+          configChanged: false,
+          goalChanged: false,
+        })
+      : undefined;
+    if (id) this.triggers.delete(id);
     this.dirty.delete(id);
     this.urgent.delete(id);
+    this.immediate.delete(id);
     if (this.closed || !this.online || (id && !this.watched.has(id))) return;
     this.running.add(id);
     const catalogReason = id ? undefined : this.catalogReason;
@@ -219,11 +330,23 @@ export class ChRealtime {
     if (sections) this.sectionsDirty = false;
     let retryDelay: number | undefined;
     try {
-      if (id) await this.callbacks.thread(id);
+      if (id) await this.callbacks.thread(id, trigger);
       else if (catalogReason) await this.callbacks.catalog(catalogReason, Boolean(sections));
       else if (sections) await sections();
     } catch (error) {
       if (sections) this.sectionsDirty = true;
+      if (
+        id &&
+        trigger &&
+        (trigger.reset ||
+          trigger.turnStarted ||
+          trigger.turnCompleted ||
+          trigger.statusChanged ||
+          trigger.configChanged ||
+          trigger.goalChanged)
+      ) {
+        this.mergeTrigger(id, trigger);
+      }
       this.callbacks.error(id, error);
       this.dirty.add(id);
       if (catalogReason) this.catalogReason ??= catalogReason;
@@ -234,9 +357,11 @@ export class ChRealtime {
         const nextDelay =
           retryDelay ??
           (id
-            ? this.urgent.has(id)
-              ? DEFAULT_DEBOUNCE_MS
-              : this.threadDebounceMs
+            ? this.immediate.has(id)
+              ? 0
+              : this.urgent.has(id)
+                ? DEFAULT_DEBOUNCE_MS
+                : this.threadDebounceMs
             : DEFAULT_DEBOUNCE_MS);
         this.schedule(id, nextDelay);
       }
@@ -251,5 +376,8 @@ export class ChRealtime {
     this.watched.clear();
     this.dirty.clear();
     this.urgent.clear();
+    this.immediate.clear();
+    this.triggers.clear();
+    this.liveDeltaActive.clear();
   }
 }

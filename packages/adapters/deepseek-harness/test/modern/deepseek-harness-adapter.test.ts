@@ -4292,4 +4292,55 @@ describe("Modern DeepSeek Harness Adapter", () => {
       rmSync(dshHome, { recursive: true, force: true });
     }
   });
+
+  it("auto-closes managed connection after 60s with 0 active sessions and reconnects transparently", async () => {
+    vi.useFakeTimers();
+    const connections: FakeConnection[] = [];
+    const cwd = path.resolve("fixture-idle-autoclose");
+    const ids = ["idle-1", "idle-2"];
+    const adapter = new ModernDeepSeekHarnessAdapter(
+      { command: "dsh", version: DSH_VERSION, idleCloseMs: 60_000 },
+      {
+        randomUUID: () => ids.shift() ?? "extra",
+        createConnection: () => {
+          const conn = new FakeConnection();
+          conn.expectedCwds.set("session-idle-1", cwd);
+          conn.expectedCwds.set("session-idle-2", cwd);
+          connections.push(conn);
+          return conn;
+        },
+      },
+    );
+    try {
+      const first = await adapter.open({ kind: "create", cwd });
+      expect(first.ok).toBe(true);
+      if (!first.ok) return;
+      expect(connections).toHaveLength(1);
+      expect(connections[0]?.connectCalls).toBe(1);
+
+      // Active session prevents idle auto-close even past 60s.
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(connections[0]?.closeCalls).toBe(0);
+
+      // Closing the last active session starts the 60s idle auto-close timer.
+      await first.value.close();
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(connections[0]?.closeCalls).toBe(0);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(connections[0]?.closeCalls).toBe(1);
+
+      // Opening a new session transparently spawns a fresh managed connection.
+      const second = await adapter.open({ kind: "create", cwd });
+      expect(second.ok).toBe(true);
+      if (!second.ok) return;
+      expect(connections).toHaveLength(2);
+      expect(connections[1]?.connectCalls).toBe(1);
+
+      await second.value.close();
+      await adapter.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -147,15 +147,20 @@ describe("external Thread idle release", () => {
     f.idle.check();
     await f.queue.drain();
     expect(f.close).not.toHaveBeenCalled();
-    for (const timeoutMinutes of [0, 4, 1441, 10.5, NaN, Infinity]) {
+    for (const timeoutMinutes of [0, -1, 1441, 10.5, NaN, Infinity]) {
       expect(() => f.idle.configure({ enabled: true, timeoutMinutes })).toThrow();
     }
+    expect(f.idle.configure({ enabled: false, timeoutMinutes: 1 })).toEqual({
+      enabled: false,
+      timeoutMinutes: 1,
+    });
     for (const maxIdleSessions of [0, -1, 2.5, NaN, Infinity]) {
       expect(() =>
         f.idle.configure({ enabled: true, timeoutMinutes: 10, maxIdleSessions }),
       ).toThrow();
     }
     expect(vi.getTimerCount()).toBe(0);
+    f.idle.stop();
   });
 
   it("lists loaded status without refreshing activity or restoring released sessions", async () => {
@@ -343,7 +348,12 @@ describe("external Thread idle release", () => {
     const f = await fixture();
     if (reason === "running") f.thread.running = true;
     if (reason === "activeTurn") f.thread.activeTurnId = "turn" as typeof f.thread.activeTurnId;
-    if (reason === "creating") f.thread.record = { ...f.thread.record, state: "creating" };
+    if (reason === "creating")
+      f.thread.record = {
+        ...f.thread.record,
+        state: "creating",
+        turnMappings: [{ hostTurnId: hostTurnIdSchema.parse("draft-turn") }],
+      } as StoredThreadRecordV1;
     if (reason === "identity")
       f.thread.record = { ...f.thread.record, nativeSessionRef: undefined } as StoredThreadRecordV1;
     if (reason === "persistence") f.thread.persistenceError = new Error("Store failed");
@@ -513,11 +523,101 @@ describe("external Thread idle release", () => {
       expect(f.diagnose).toHaveBeenCalled();
       late.resolve();
       await vi.advanceTimersByTimeAsync(30 * MINUTE);
-      expect(f.close).toHaveBeenCalledTimes(1);
+      if (failure === "reject") {
+        // Exponential backoff retries (1m, 2m, 4m, 8m, 15m) instead of permanent lockout.
+        expect(f.close).toHaveBeenCalledTimes(6);
+      } else {
+        expect(f.close).toHaveBeenCalledTimes(1);
+      }
       expect(f.runtime.get(f.id)).toBe(f.thread);
       f.idle.stop();
     },
   );
+
+  it("recovers a closeFailed Thread once a backed-off retry succeeds", async () => {
+    const f = await fixture();
+    let attempts = 0;
+    f.close.mockImplementation(async () => {
+      attempts += 1;
+      if (attempts <= 2) throw new Error("transient close lock");
+      await FakeHarnessSession.prototype.close.call(f.thread.session);
+    });
+    f.idle.configure({ enabled: true, timeoutMinutes: 10 });
+    await vi.advanceTimersByTimeAsync(10 * MINUTE);
+    expect(f.close).toHaveBeenCalledTimes(1);
+    expect(f.idle.list()[0]).toMatchObject({ state: "failed", reason: "closeFailed" });
+
+    // First retry fires after 1 min backoff and fails again -> next backoff is 2 min.
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(f.close).toHaveBeenCalledTimes(2);
+    expect(f.runtime.get(f.id)).toBe(f.thread);
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(f.close).toHaveBeenCalledTimes(2);
+
+    // Second retry fires after 2 min backoff and succeeds -> Thread cleanly released.
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(f.close).toHaveBeenCalledTimes(3);
+    expect(f.runtime.get(f.id)).toBeUndefined();
+    expect(f.idle.list()).toEqual([]);
+    f.idle.stop();
+  });
+
+  it("reclaims idle unsubmitted prewarm and empty creating drafts after 2 minutes", async () => {
+    const f = await fixture();
+    let draftRuntime!: ExternalThreadRuntime;
+    const removeDraft = vi.fn(async (thread) => {
+      draftRuntime.remove(thread.id);
+    });
+    draftRuntime = new ExternalThreadRuntime({
+      adapters: new Map([["pi", new FakeHarnessAdapter(harnessIdSchema.parse("pi"))]]),
+      repository: {
+        find: async () => null,
+        alignSnapshot: async (record: StoredThreadRecordV1) => ({ record, turns: [] }),
+        sessionTreeId: async (id: string) => id,
+      } as unknown as ExternalThreadRepository,
+      consumeOutputs: async (thread) => {
+        for await (const output of thread.session.outputs) void output;
+      },
+      diagnose: vi.fn(),
+      idleRelease: {
+        queue: f.queue,
+        canRelease: () => true,
+        removeDraft,
+      },
+    });
+    const draftSession = new FakeHarnessSession(harnessIdSchema.parse("pi"));
+    const draftClose = vi.spyOn(draftSession, "close");
+    const draftId = hostThreadIdSchema.parse("draft-idle");
+    draftRuntime.register({
+      record: {
+        ...f.thread.record,
+        hostThreadId: draftId,
+        state: "creating",
+        nativeSessionRef: undefined,
+      } as StoredThreadRecordV1,
+      session: draftSession,
+      sessionId: draftId,
+      thread: { id: draftId },
+      turns: [],
+      unsubmittedPrewarm: true,
+    });
+    draftRuntime.idleRelease.configure({ enabled: false, timeoutMinutes: 30 });
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(draftClose).not.toHaveBeenCalled();
+    expect(draftRuntime.idleRelease.list()[0]).toMatchObject({
+      threadId: draftId,
+      state: "blocked",
+      reason: "identity",
+    });
+
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    await f.queue.drain();
+    expect(draftClose).toHaveBeenCalledTimes(1);
+    expect(removeDraft).toHaveBeenCalledTimes(1);
+    expect(draftRuntime.get(draftId)).toBeUndefined();
+    draftRuntime.idleRelease.stop();
+    f.idle.stop();
+  });
 
   it.each(["confirmed", "persistence failure"] as const)(
     "rechecks the original idle release on a later request after timeout (%s)",
@@ -828,24 +928,16 @@ describe("external Thread idle release", () => {
     agySessions[0]!.thread.running = true;
     canReleaseMap.set(agySessions[1]!.id, false);
 
-    // Explicit enabled: false never evicts even when idle count exceeds maxIdleSessions.
-    runtime.idleRelease.configure({ enabled: false, timeoutMinutes: 30, maxIdleSessions: 3 });
-    runtime.idleRelease.check();
-    await queue.drain();
-    expect(agySessions.every((entry) => runtime.get(entry.id) !== undefined)).toBe(true);
-
-    // Default maxIdleSessions (6) with 8 idle-evictable antigravity sessions (agy-2..agy-9)
-    // evicts the 2 oldest evictable ones (agy-2, agy-3) and keeps agy-0 (running), agy-1 (background),
-    // agy-4..agy-9 (6 newest idle), and all 4 pi sessions (separate Harness bucket).
-    runtime.idleRelease.configure({ enabled: true, timeoutMinutes: 30 });
+    // Even with timeout-based release disabled (enabled: false), the per-Harness safety hard cap
+    // still evicts excess idle sessions via LRU while protecting busy sessions and keeping <= cap alive.
+    runtime.idleRelease.configure({ enabled: false, timeoutMinutes: 30, maxIdleSessions: 6 });
     expect(
       runtime.idleRelease
         .list()
         .filter((row) => row.harnessId === "antigravity" && row.reason === "none")
         .map((row) => row.threadId),
     ).toEqual(["agy-2", "agy-3"]);
-
-    await vi.advanceTimersByTimeAsync(MINUTE);
+    runtime.idleRelease.check();
     await queue.drain();
     expect(agySessions[0]!.close).not.toHaveBeenCalled();
     expect(agySessions[1]!.close).not.toHaveBeenCalled();
@@ -860,10 +952,18 @@ describe("external Thread idle release", () => {
       expect(runtime.get(pi.id)).toBeDefined();
     }
 
+    // With enabled: false and idle count within maxIdleSessions, timeout alone does not evict.
+    await vi.advanceTimersByTimeAsync(60 * MINUTE);
+    runtime.idleRelease.check();
+    await queue.drain();
+    for (let index = 4; index < 10; index += 1) {
+      expect(agySessions[index]!.close).not.toHaveBeenCalled();
+    }
+
     // Touch agy-4 so it becomes the MRU idle session, then tighten maxIdleSessions to 4:
     // agy-5 and agy-6 (now the oldest idle) are evicted while agy-4, agy-7, agy-8, agy-9 survive.
     runtime.idleRelease.touch(agySessions[4]!.thread);
-    runtime.idleRelease.configure({ enabled: true, timeoutMinutes: 30, maxIdleSessions: 4 });
+    runtime.idleRelease.configure({ enabled: true, timeoutMinutes: 120, maxIdleSessions: 4 });
     runtime.idleRelease.check();
     await queue.drain();
     expect(agySessions[4]!.close).not.toHaveBeenCalled();

@@ -645,6 +645,14 @@ export class AntigravityToolTracker {
     }
   }
 
+  finishDetachedToolCall(toolCallId: string, outcome: HostItemOutcome): boolean {
+    const state = this.#tools.get(toolCallId);
+    if (!state || !state.detached || state.snapshot) return false;
+    this.#complete(state, outcome);
+    state.detached = false;
+    return true;
+  }
+
   completedSnapshots(): HostItemSnapshot[] {
     return [...this.#tools.values()].flatMap((state) => [
       ...(state.snapshot ? [state.snapshot] : []),

@@ -1715,6 +1715,12 @@ export class AppServerHost {
       idleRelease: {
         queue: this.#desktopRequests,
         onClosed: (thread) => this.#resolveThreadInteractions(thread),
+        removeDraft: async (thread) => {
+          this.#externalPrewarms.forget(thread.id);
+          await this.#repository.removeThread(thread.id);
+          this.#externalRuntime.remove(thread.id);
+          this.#routeObservationTracker.forgetThread(thread.id);
+        },
         canRelease: (thread) =>
           !this.#hasRunningSubagents(thread.id) &&
           !hasOpenDetachedCommands(thread) &&

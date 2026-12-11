@@ -142,7 +142,7 @@ const harnessId = harnessIdSchema.parse("antigravity");
 const SKIP = "dangerously-skip-permissions";
 export const QUOTA_REFRESH_COOLDOWN_MS = 300_000;
 export const QUOTA_REFRESH_MAX_BACKOFF_MS = 3_600_000;
-export const DETACHED_TOOL_CALL_IDLE_TTL_MS = 60 * 60_000;
+export const DETACHED_TOOL_CALL_IDLE_TTL_MS = 10 * 60_000;
 export const EMPTY_MODEL_CATALOG_RETRY_DELAY_MS = 400;
 const QUOTA_BACKOFF_MAX_EXPONENT = 4;
 const QUOTA_SEVERE_ERROR_PATTERN = /\b(?:429|403)\b|RESOURCE_EXHAUSTED|PERMISSION_DENIED/iu;
@@ -445,6 +445,7 @@ export class AntigravitySession implements HarnessSession {
   #promptWindowWrites: Promise<void> = Promise.resolve();
   #toolOwners = new Map<string, ActiveTurn>();
   #settledToolCallIds = new Set<string>();
+  #detachedExpiryTimer: ReturnType<typeof setTimeout> | undefined;
   #pending = new Map<string, PendingInteraction>();
   #usage: AntigravitySessionUsageTracker | undefined;
   #usageWork: Promise<void> | undefined;
@@ -502,14 +503,69 @@ export class AntigravitySession implements HarnessSession {
   get failedStartupReleased(): boolean {
     return this.#startupCleanup === "released";
   }
-  #hasActiveDetachedWork(now = Date.now()): boolean {
-    const ttlMs = this.#options.adapter.detachedToolCallIdleTtlMs ?? DETACHED_TOOL_CALL_IDLE_TTL_MS;
-    for (const turn of new Set(this.#toolOwners.values())) {
-      for (const entry of turn.detachedToolCallIds.values()) {
-        if (now - entry.lastUpdatedAtMs < ttlMs) return true;
-      }
+  #hasPendingInteractionForTool(owner: ActiveTurn, toolCallId: string): boolean {
+    for (const pending of this.#pending.values()) {
+      if (pending.owner === owner && pending.toolCallId === toolCallId) return true;
     }
     return false;
+  }
+  #clearDetachedExpiryTimer(): void {
+    if (this.#detachedExpiryTimer !== undefined) {
+      clearTimeout(this.#detachedExpiryTimer);
+      this.#detachedExpiryTimer = undefined;
+    }
+  }
+  #scheduleDetachedExpiry(now = Date.now()): void {
+    this.#clearDetachedExpiryTimer();
+    if (this.#closed || this.#faulted) return;
+    const ttlMs = this.#options.adapter.detachedToolCallIdleTtlMs ?? DETACHED_TOOL_CALL_IDLE_TTL_MS;
+    let earliestDeadline = Number.POSITIVE_INFINITY;
+    for (const turn of new Set(this.#toolOwners.values())) {
+      for (const [toolCallId, entry] of turn.detachedToolCallIds) {
+        if (this.#hasPendingInteractionForTool(turn, toolCallId)) continue;
+        const deadline = entry.lastUpdatedAtMs + ttlMs;
+        if (deadline < earliestDeadline) earliestDeadline = deadline;
+      }
+    }
+    if (!Number.isFinite(earliestDeadline)) return;
+    const delayMs = Math.max(0, earliestDeadline - now);
+    this.#detachedExpiryTimer = setTimeout(() => {
+      this.#detachedExpiryTimer = undefined;
+      this.#pruneExpiredDetachedWork();
+    }, delayMs);
+    this.#detachedExpiryTimer.unref();
+  }
+  #pruneExpiredDetachedWork(now = Date.now()): boolean {
+    if (this.#closed || this.#faulted) {
+      this.#clearDetachedExpiryTimer();
+      return false;
+    }
+    const ttlMs = this.#options.adapter.detachedToolCallIdleTtlMs ?? DETACHED_TOOL_CALL_IDLE_TTL_MS;
+    let hasActive = false;
+    for (const turn of new Set(this.#toolOwners.values())) {
+      for (const [toolCallId, entry] of [...turn.detachedToolCallIds]) {
+        if (this.#hasPendingInteractionForTool(turn, toolCallId)) {
+          hasActive = true;
+          continue;
+        }
+        if (now - entry.lastUpdatedAtMs >= ttlMs) {
+          turn.tracker?.finishDetachedToolCall(toolCallId, {
+            status: "cancelled",
+            reason: "Detached tool call timed out while idle",
+          });
+          turn.detachedToolCallIds.delete(toolCallId);
+          this.#toolOwners.delete(toolCallId);
+          this.#markToolSettled(toolCallId);
+        } else {
+          hasActive = true;
+        }
+      }
+    }
+    this.#scheduleDetachedExpiry(now);
+    return hasActive;
+  }
+  #hasActiveDetachedWork(now = Date.now()): boolean {
+    return this.#pruneExpiredDetachedWork(now);
   }
   get isActive(): boolean {
     return (
@@ -612,10 +668,12 @@ export class AntigravitySession implements HarnessSession {
   }
   #publishState(): void {
     this.#emit({ type: "session.state.changed", state: { ...this.#state } });
-    this.#statePublished = true;
-    const pendingTitle = this.#pendingTitle;
-    this.#pendingTitle = undefined;
-    if (pendingTitle !== undefined) this.#publishTitle(pendingTitle);
+    if (this.#state.nativeRef) {
+      this.#statePublished = true;
+      const pendingTitle = this.#pendingTitle;
+      this.#pendingTitle = undefined;
+      if (pendingTitle !== undefined) this.#publishTitle(pendingTitle);
+    }
     const modelId = this.#state.effectiveModel?.id ?? this.#requested.model?.id;
     if (modelId !== this.#creditsModelId) {
       this.#creditsModelId = modelId;
@@ -1353,7 +1411,7 @@ export class AntigravitySession implements HarnessSession {
     try {
       return await run();
     } finally {
-      if (this.#transport && !this.#closed && !this.#faulted && this.#state !== before) {
+      if (!this.#closed && !this.#faulted && this.#state !== before) {
         this.#publishState();
       }
       if (this.#configurationQueue === tail) this.#configurationQueue = undefined;
@@ -1474,43 +1532,31 @@ export class AntigravitySession implements HarnessSession {
         }
         if (this.#closed || this.#faulted) return err("invalidState", "Session is closed");
       }
-      const openingFromCold = !this.#transport;
-      const previousModel = this.#requested.model;
-      const previousThinkingOptionId = this.#requested.thinkingOptionId;
-      const previousPermissionMode = this.#requested.permissionModeId;
-      if (openingFromCold && command.type === "model.select") {
-        this.#requested.model = command.model;
-        if (command.model.id !== previousModel?.id) {
-          this.#requested.thinkingOptionId = undefined;
-        }
-      } else if (openingFromCold && command.type === "thinking.select") {
-        this.#requested.thinkingOptionId = undefined;
-      } else if (openingFromCold && command.type === "permissionMode.select") {
-        this.#requested.permissionModeId = command.permissionModeId;
-      }
-      try {
-        await this.initialize();
-      } catch (error) {
-        if (openingFromCold && command.type === "model.select") {
-          this.#requested.model = previousModel;
-          this.#requested.thinkingOptionId = previousThinkingOptionId;
-        } else if (openingFromCold && command.type === "thinking.select") {
-          this.#requested.thinkingOptionId = previousThinkingOptionId;
-        } else if (openingFromCold && command.type === "permissionMode.select") {
-          this.#requested.permissionModeId = previousPermissionMode;
-        }
-        throw error;
-      }
       const transport = this.#transport;
-      if (!transport || this.#closed || this.#faulted)
-        return err("invalidState", "Native Session is not connected");
-      if (
-        openingFromCold &&
-        (command.type === "model.select" || command.type === "permissionMode.select")
-      ) {
+      if (!transport) {
         if (command.type === "model.select") {
-          this.#requested.model = this.#state.effectiveModel;
-          this.#requested.thinkingOptionId = this.#state.effectiveThinkingOptionId;
+          const modelChanged = command.model.id !== this.#requested.model?.id;
+          this.#requested.model = command.model;
+          if (modelChanged) this.#requested.thinkingOptionId = undefined;
+          const nextState: HarnessSessionState = {
+            ...this.#state,
+            effectiveModel: command.model,
+          };
+          if (modelChanged) delete nextState.effectiveThinkingOptionId;
+          this.#state = nextState;
+        } else if (command.type === "thinking.select") {
+          this.#requested.thinkingOptionId = command.thinkingOptionId;
+          this.#state = {
+            ...this.#state,
+            effectiveThinkingOptionId: command.thinkingOptionId,
+          };
+        } else {
+          this.#requested.permissionModeId = command.permissionModeId;
+          this.#state = {
+            ...this.#state,
+            effectivePermissionModeId: command.permissionModeId,
+          };
+          this.#setLocatorPermissionMode(command.permissionModeId);
         }
         return ok({ completed: true });
       }
@@ -1849,9 +1895,13 @@ export class AntigravitySession implements HarnessSession {
       turn.detachedToolCallIds.delete(event.toolCallId);
       this.#toolOwners.delete(event.toolCallId);
       this.#markToolSettled(event.toolCallId);
+      this.#scheduleDetachedExpiry();
     } else {
       const detached = turn.detachedToolCallIds.get(event.toolCallId);
-      if (detached) detached.lastUpdatedAtMs = Date.now();
+      if (detached) {
+        detached.lastUpdatedAtMs = Date.now();
+        this.#scheduleDetachedExpiry(detached.lastUpdatedAtMs);
+      }
     }
   }
   #appendText(turn: ActiveTurn, type: "agentMessage" | "reasoning", text: string): void {
@@ -2069,6 +2119,7 @@ export class AntigravitySession implements HarnessSession {
         { detachedAtMs, lastUpdatedAtMs: detachedAtMs },
       ]),
     );
+    if (turn.detachedToolCallIds.size > 0) this.#scheduleDetachedExpiry(detachedAtMs);
     this.#closeInteractions("cancelled", turn, outcome.status === "succeeded");
     turn.tracker?.finishPending(outcome);
     for (const [toolCallId, owner] of this.#toolOwners) {
@@ -2155,6 +2206,9 @@ export class AntigravitySession implements HarnessSession {
           });
         },
       });
+      if (toolCallId !== undefined && turn.detachedToolCallIds.has(toolCallId)) {
+        this.#scheduleDetachedExpiry();
+      }
       this.#channel.emit({ kind: "interaction", interaction: projected.interaction });
     });
   }
@@ -2217,6 +2271,9 @@ export class AntigravitySession implements HarnessSession {
           });
         },
       });
+      if (toolCallId !== undefined && turn.detachedToolCallIds.has(toolCallId)) {
+        this.#scheduleDetachedExpiry();
+      }
       this.#channel.emit({ kind: "interaction", interaction: projected.interaction });
     });
   }
@@ -2244,7 +2301,10 @@ export class AntigravitySession implements HarnessSession {
     this.#pending.delete(command.interactionId);
     if (pending.toolCallId !== undefined) {
       const detached = pending.owner.detachedToolCallIds.get(pending.toolCallId);
-      if (detached) detached.lastUpdatedAtMs = Date.now();
+      if (detached) {
+        detached.lastUpdatedAtMs = Date.now();
+        this.#scheduleDetachedExpiry(detached.lastUpdatedAtMs);
+      }
     }
     pending.resolve(value);
     this.#emit({
@@ -2282,6 +2342,7 @@ export class AntigravitySession implements HarnessSession {
     }
   }
   #settleDetachedOwners(outcome: HostItemOutcome): void {
+    this.#clearDetachedExpiryTimer();
     const owners = new Set(this.#toolOwners.values());
     for (const owner of owners) {
       if (owner.detachedToolCallIds.size === 0) continue;

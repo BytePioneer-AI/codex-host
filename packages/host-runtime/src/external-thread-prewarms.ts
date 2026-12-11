@@ -11,6 +11,10 @@ const ADOPTING_METHODS = new Set([
   "thread/delete",
   "codexhost/thread/fork",
   "codexhost/thread/command/execute",
+]);
+
+/** Draft configuration changes stay guarded while closing/faulted without revoking the prewarm lease. */
+const GUARDED_DRAFT_METHODS = new Set([
   "codexhost/thread/model/select",
   "codexhost/thread/thinking/select",
   "codexhost/thread/permission-mode/select",
@@ -40,7 +44,8 @@ export class ExternalThreadPrewarms {
   }
 
   observe(request: JsonRpcRequest): Error | null {
-    if (!ADOPTING_METHODS.has(request.method)) return null;
+    const adopts = ADOPTING_METHODS.has(request.method);
+    if (!adopts && !GUARDED_DRAFT_METHODS.has(request.method)) return null;
     const params = request.params;
     if (
       params &&
@@ -51,9 +56,13 @@ export class ExternalThreadPrewarms {
       if (this.#closing.has(params.threadId)) return new Error("External prewarm is closing");
       const thread = this.#threads.get(params.threadId);
       if (thread?.persistenceError) return thread.persistenceError;
-      this.#threads.delete(params.threadId);
+      if (adopts) this.#threads.delete(params.threadId);
     }
     return null;
+  }
+
+  forget(threadId: string): void {
+    this.#threads.delete(threadId);
   }
 
   clear(): void {

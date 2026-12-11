@@ -588,4 +588,31 @@ describe("external Thread prewarm lifecycle", () => {
       await stopFixture(f);
     }
   });
+
+  it("keeps a prewarm discardable after switching model/thinking/permission-mode without submitting a Turn", async () => {
+    const f = createFixture();
+    answerEmptyOfficialLists(f);
+    try {
+      const threadId = await startExternalThread(f, "codexhost/pi-native", 1, {
+        codexhostPrewarm: true,
+      });
+      const session = firstSession(f);
+      const close = vi.spyOn(session, "close");
+
+      writeRequest(f.desktopInput, {
+        id: 10,
+        method: "codexhost/thread/model/select",
+        params: { threadId, model: { id: "fake-model-v1.secondary" } },
+      });
+      expect(await f.collector.waitFor((message) => message.id === 10)).not.toHaveProperty("error");
+
+      // Switching configuration on a draft does not adopt it out of #externalPrewarms.
+      expect(await discard(f, threadId, 30)).toMatchObject({ result: { discarded: true } });
+      expect(close).toHaveBeenCalledOnce();
+      expect(await f.mappingStore.getThread(hostThreadIdSchema.parse(threadId))).toBeNull();
+      expect(await list(f, 31)).toEqual([]);
+    } finally {
+      await stopFixture(f);
+    }
+  });
 });

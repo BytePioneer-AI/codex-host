@@ -10,6 +10,9 @@ import type { DesktopRequestQueue } from "./desktop-request-queue.js";
 
 const CHECK_INTERVAL_MS = 60_000;
 const CLOSE_TIMEOUT_MS = 60_000;
+const DRAFT_IDLE_RELEASE_TIMEOUT_MS = 2 * 60_000;
+const CLOSE_RETRY_INITIAL_BACKOFF_MS = 60_000;
+const CLOSE_RETRY_MAX_BACKOFF_MS = 15 * 60_000;
 const CLOSE_FAILURE =
   "External Session shutdown could not be confirmed. Retry after shutdown completes. If the Session stays blocked, stop any residual Harness processes and restart the codexhost Host.";
 
@@ -18,6 +21,9 @@ interface Activity {
   outputFailed: boolean;
   closeFailed: boolean;
   closeConfirmed: boolean;
+  closeInFlight: boolean;
+  closeAttempts: number;
+  nextCloseRetryAt: number;
 }
 
 /** Why a Thread is not idle, in `list()` precedence order. */
@@ -43,7 +49,9 @@ export class ExternalThreadIdleRelease {
   readonly #archivedReleases = new Map<string, { thread: ExternalThread }>();
   /** Nothing is released until the Host applies the saved or default preference. */
   #settings: IdleReleaseSettings = { ...DEFAULT_IDLE_RELEASE_SETTINGS, enabled: false };
+  #configured = false;
   #timer: NodeJS.Timeout | undefined;
+  #safetyTimer: NodeJS.Timeout | undefined;
   #stopped = false;
 
   constructor(
@@ -51,6 +59,7 @@ export class ExternalThreadIdleRelease {
       threads(): ExternalThread[];
       get(id: string): ExternalThread | undefined;
       remove(id: string): void;
+      removeDraft?(thread: ExternalThread): Promise<void>;
       canRelease(thread: ExternalThread): boolean;
       onClosed?(thread: ExternalThread): Promise<void>;
       queue: DesktopRequestQueue;
@@ -62,14 +71,71 @@ export class ExternalThreadIdleRelease {
     const settings = idleReleaseSettingsSchema.parse(value);
     if (this.#stopped) throw new Error("Host is shutting down");
     this.#settings = settings;
-    if (settings.enabled && !this.#timer) {
-      this.#timer = setInterval(() => this.check(), CHECK_INTERVAL_MS);
-      this.#timer.unref();
-    } else if (!settings.enabled && this.#timer) {
-      clearInterval(this.#timer);
-      this.#timer = undefined;
+    this.#configured = true;
+    if (settings.enabled) {
+      this.#clearSafetyTimer();
+      if (!this.#timer) {
+        this.#timer = setInterval(() => this.check(), CHECK_INTERVAL_MS);
+        this.#timer.unref();
+      }
+    } else {
+      if (this.#timer) {
+        clearInterval(this.#timer);
+        this.#timer = undefined;
+      }
+      this.#scheduleSafetyCheck();
     }
     return { ...settings };
+  }
+
+  #clearSafetyTimer(): void {
+    if (this.#safetyTimer) {
+      clearTimeout(this.#safetyTimer);
+      this.#safetyTimer = undefined;
+    }
+  }
+
+  /**
+   * When timeout-based release is disabled, schedule a single bounded check only if a hard-cap
+   * eviction, abandoned draft timeout, or closeFailed backoff retry is actually pending.
+   */
+  #scheduleSafetyCheck(): void {
+    if (this.#stopped || !this.#configured || this.#settings.enabled) return;
+    this.#clearSafetyTimer();
+    const now = Date.now();
+    let delayMs: number | undefined;
+    const byHarnessCount = new Map<string, number>();
+    const maxIdle = this.#maxIdleSessions();
+    for (const thread of this.options.threads()) {
+      const activity = this.#activity.get(thread);
+      if (activity?.closeFailed) {
+        if (activity.closeConfirmed) {
+          delayMs = 0;
+          break;
+        }
+        if (!activity.closeInFlight && !thread.persistenceError && !activity.outputFailed) {
+          const remaining = Math.max(0, activity.nextCloseRetryAt - now);
+          delayMs = delayMs === undefined ? remaining : Math.min(delayMs, remaining);
+        }
+        continue;
+      }
+      if (activity && this.#isReclaimableDraft(thread)) {
+        const remaining = Math.max(0, activity.lastActivity + DRAFT_IDLE_RELEASE_TIMEOUT_MS - now);
+        delayMs = delayMs === undefined ? remaining : Math.min(delayMs, remaining);
+      }
+      const nextCount = (byHarnessCount.get(thread.harnessId) ?? 0) + 1;
+      byHarnessCount.set(thread.harnessId, nextCount);
+      if (nextCount > maxIdle) {
+        const remaining = CHECK_INTERVAL_MS;
+        delayMs = delayMs === undefined ? remaining : Math.min(delayMs, remaining);
+      }
+    }
+    if (delayMs === undefined) return;
+    this.#safetyTimer = setTimeout(() => {
+      this.#safetyTimer = undefined;
+      this.check();
+    }, delayMs);
+    this.#safetyTimer.unref();
   }
 
   touch(thread: ExternalThread): void {
@@ -81,7 +147,11 @@ export class ExternalThreadIdleRelease {
         outputFailed: false,
         closeFailed: false,
         closeConfirmed: false,
+        closeInFlight: false,
+        closeAttempts: 0,
+        nextCloseRetryAt: 0,
       });
+    this.#scheduleSafetyCheck();
   }
 
   outputFailed(thread: ExternalThread): void {
@@ -229,11 +299,14 @@ export class ExternalThreadIdleRelease {
           reason = blocker;
           break;
         default:
-          if (!this.#settings.enabled) reason = "disabled";
-          else if (
-            inactiveMs < this.#settings.timeoutMinutes * 60_000 &&
-            !overCapIds.has(thread.id)
+          if (
+            overCapIds.has(thread.id) ||
+            this.#isReclaimableDraftEligible(thread, activity, now)
           ) {
+            reason = "none";
+          } else if (!this.#settings.enabled) {
+            reason = "disabled";
+          } else if (inactiveMs < this.#settings.timeoutMinutes * 60_000) {
             reason = "timeout";
           }
       }
@@ -291,19 +364,63 @@ export class ExternalThreadIdleRelease {
     }
   }
 
+  #isReclaimableDraft(thread: ExternalThread): boolean {
+    return (
+      !thread.record.subagent &&
+      (thread.unsubmittedPrewarm || thread.record.state === "creating") &&
+      thread.turns.length === 0 &&
+      thread.record.turnMappings.length === 0 &&
+      (thread.pendingIdentityTurns?.length ?? 0) === 0 &&
+      !thread.record.failedTurns?.length &&
+      !thread.record.pendingInjectedText?.length
+    );
+  }
+
+  #isReclaimableDraftEligible(
+    thread: ExternalThread,
+    activity: Activity | undefined,
+    now = Date.now(),
+  ): boolean {
+    return (
+      activity !== undefined &&
+      this.#isReclaimableDraft(thread) &&
+      now - activity.lastActivity >= DRAFT_IDLE_RELEASE_TIMEOUT_MS
+    );
+  }
+
+  #canRetryClose(thread: ExternalThread, activity: Activity, now: number): boolean {
+    return (
+      !this.#stopped &&
+      activity.closeFailed &&
+      !activity.closeConfirmed &&
+      !activity.closeInFlight &&
+      !thread.persistenceError &&
+      !activity.outputFailed &&
+      now >= activity.nextCloseRetryAt &&
+      !this.#closing.has(thread.id) &&
+      !this.#operations.has(thread.id) &&
+      !thread.running &&
+      !thread.activeTurnId &&
+      !thread.admittingTurnId &&
+      this.options.get(thread.id) === thread
+    );
+  }
+
   #releaseBlocker(
     thread: ExternalThread,
     activity: Activity | undefined,
+    now = Date.now(),
   ): ReleaseBlocker | undefined {
     if (activity?.closeFailed) return "closeFailed";
     if (this.#closing.has(thread.id)) return "closing";
     if (thread.running || thread.activeTurnId || thread.admittingTurnId) return "running";
     if (thread.persistenceError || activity?.outputFailed) return "persistence";
     if (
-      thread.record.subagent ||
-      thread.record.state !== "ready" ||
-      !thread.record.nativeSessionRef ||
-      (thread.pendingIdentityTurns?.length ?? 0) > 0
+      !this.#isReclaimableDraftEligible(thread, activity, now) &&
+      (thread.record.subagent ||
+        thread.record.state !== "ready" ||
+        !thread.record.nativeSessionRef ||
+        (thread.pendingIdentityTurns?.length ?? 0) > 0)
     )
       return "identity";
     if (this.#operations.has(thread.id)) return "operation";
@@ -313,12 +430,12 @@ export class ExternalThreadIdleRelease {
 
   #collectOverCapThreadIds(selfId?: string): Set<string> {
     const overCap = new Set<string>();
-    if (this.#stopped || !this.#settings.enabled) return overCap;
+    if (this.#stopped || !this.#configured) return overCap;
     const maxIdle = this.#maxIdleSessions();
     const byHarness = new Map<string, Array<{ thread: ExternalThread; lastActivity: number }>>();
     for (const thread of this.options.threads()) {
       if (thread.id !== selfId && this.#scheduled.has(thread.id)) continue;
-      const state = this.#canEvictWhenIdle(thread);
+      const state = this.#canEvictWhenIdle(thread, { requireEnabled: false });
       if (!state) continue;
       let group = byHarness.get(thread.harnessId);
       if (!group) {
@@ -340,31 +457,57 @@ export class ExternalThreadIdleRelease {
   }
 
   #eligible(thread: ExternalThread, overCapIds?: ReadonlySet<string>): boolean {
-    const state = this.#canEvictWhenIdle(thread);
+    if (!this.#configured) return false;
+    const state = this.#canEvictWhenIdle(thread, { requireEnabled: false });
     if (!state) return false;
-    if (Date.now() - state.lastActivity >= this.#settings.timeoutMinutes * 60_000) return true;
+    const now = Date.now();
+    if (this.#isReclaimableDraftEligible(thread, state, now)) return true;
+    if (
+      this.#settings.enabled &&
+      now - state.lastActivity >= this.#settings.timeoutMinutes * 60_000
+    )
+      return true;
     return (overCapIds ?? this.#collectOverCapThreadIds(thread.id)).has(thread.id);
   }
 
   check(): void {
+    if (this.#stopped) return;
+    const now = Date.now();
     const overCapIds = this.#collectOverCapThreadIds();
-    const candidates: Array<{ thread: ExternalThread; lastActivity: number }> = [];
+    const candidates: Array<{ thread: ExternalThread; lastActivity: number; retryClose: boolean }> =
+      [];
     for (const thread of this.options.threads()) {
       if (this.#scheduled.has(thread.id)) continue;
-      const state = this.#canEvictWhenIdle(thread);
+      const activity = this.#activity.get(thread);
+      if (activity?.closeFailed) {
+        if (activity.closeConfirmed) {
+          this.retireConfirmedRelease(thread);
+          continue;
+        }
+        if (this.#canRetryClose(thread, activity, now)) {
+          candidates.push({ thread, lastActivity: activity.lastActivity, retryClose: true });
+        }
+        continue;
+      }
+      const state = this.#canEvictWhenIdle(thread, { requireEnabled: false });
       if (!state || !this.#eligible(thread, overCapIds)) continue;
-      candidates.push({ thread, lastActivity: state.lastActivity });
+      candidates.push({ thread, lastActivity: state.lastActivity, retryClose: false });
     }
     candidates.sort((a, b) => a.lastActivity - b.lastActivity);
-    for (const { thread } of candidates) {
+    for (const { thread, retryClose } of candidates) {
       this.#scheduled.add(thread.id);
       const task = this.options.queue
         .run(thread.id, async () => {
           // Requests and settings may have changed while this candidate was queued.
-          if (!this.#eligible(thread)) return;
-          if (thread.session.readBackgroundWork) {
-            if (await thread.session.readBackgroundWork()) return;
+          if (retryClose) {
+            const activity = this.#activity.get(thread);
+            if (!activity || !this.#canRetryClose(thread, activity, Date.now())) return;
+          } else {
             if (!this.#eligible(thread)) return;
+            if (thread.session.readBackgroundWork) {
+              if (await thread.session.readBackgroundWork()) return;
+              if (!this.#eligible(thread)) return;
+            }
           }
           const closing = this.#close(thread);
           this.#closing.set(thread.id, closing);
@@ -377,8 +520,12 @@ export class ExternalThreadIdleRelease {
         .catch(this.options.diagnose)
         .finally(() => this.#scheduled.delete(thread.id));
       this.#pending.add(task);
-      void task.finally(() => this.#pending.delete(task));
+      void task.finally(() => {
+        this.#pending.delete(task);
+        this.#scheduleSafetyCheck();
+      });
     }
+    if (candidates.length === 0) this.#scheduleSafetyCheck();
   }
 
   /**
@@ -530,14 +677,20 @@ export class ExternalThreadIdleRelease {
   async #close(thread: ExternalThread): Promise<void> {
     const state = this.#activity.get(thread);
     if (!state) return;
+    const isDraft = this.#isReclaimableDraft(thread);
     let timeout: NodeJS.Timeout | undefined;
+    state.closeInFlight = true;
     // Late completion records proof without changing which instance owns the Thread.
-    const closed = Promise.resolve().then(async () => {
-      await thread.session.close();
-      await thread.outputTask;
-      await this.options.onClosed?.(thread);
-      state.closeConfirmed = true;
-    });
+    const closed = Promise.resolve()
+      .then(async () => {
+        await thread.session.close();
+        await thread.outputTask;
+        await this.options.onClosed?.(thread);
+        state.closeConfirmed = true;
+      })
+      .finally(() => {
+        state.closeInFlight = false;
+      });
     try {
       await Promise.race([
         closed,
@@ -549,14 +702,38 @@ export class ExternalThreadIdleRelease {
           timeout.unref();
         }),
       ]);
-      if (!this.#hasPersistedIdentity(thread, state)) {
-        throw new Error("Session release could not confirm persisted history and identity");
+      if (isDraft) {
+        if (state.outputFailed || thread.persistenceError || !this.#isReclaimableDraft(thread)) {
+          throw new Error("Draft Session release could not confirm clean shutdown");
+        }
+        if (this.options.get(thread.id) !== thread)
+          throw new Error("Session changed during release");
+        state.closeFailed = false;
+        state.closeAttempts = 0;
+        state.nextCloseRetryAt = 0;
+        if (this.options.removeDraft) await this.options.removeDraft(thread);
+        else this.options.remove(thread.id);
+      } else {
+        if (!this.#hasPersistedIdentity(thread, state)) {
+          throw new Error("Session release could not confirm persisted history and identity");
+        }
+        if (this.options.get(thread.id) !== thread)
+          throw new Error("Session changed during release");
+        state.closeFailed = false;
+        state.closeAttempts = 0;
+        state.nextCloseRetryAt = 0;
+        this.options.remove(thread.id);
       }
-      if (this.options.get(thread.id) !== thread) throw new Error("Session changed during release");
-      this.options.remove(thread.id);
     } catch (error) {
       state.closeFailed = true;
+      state.closeAttempts += 1;
+      const delayMs = Math.min(
+        CLOSE_RETRY_MAX_BACKOFF_MS,
+        CLOSE_RETRY_INITIAL_BACKOFF_MS * 2 ** (state.closeAttempts - 1),
+      );
+      state.nextCloseRetryAt = Date.now() + delayMs;
       this.options.diagnose(error);
+      this.#scheduleSafetyCheck();
     } finally {
       if (timeout) clearTimeout(timeout);
     }
@@ -566,6 +743,7 @@ export class ExternalThreadIdleRelease {
     this.#settings = { ...this.#settings, enabled: false };
     if (this.#timer) clearInterval(this.#timer);
     this.#timer = undefined;
+    this.#clearSafetyTimer();
   }
 
   stop(): void {

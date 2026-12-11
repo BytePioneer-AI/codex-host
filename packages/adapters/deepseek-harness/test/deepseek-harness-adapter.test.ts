@@ -962,4 +962,39 @@ describe("DeepSeek public generation selector", () => {
       process.off("unhandledRejection", onUnhandled);
     }
   });
+
+  it("answers availability inspection from CLI probe without starting managed Modern Web", async () => {
+    const modern = new FakeAdapter();
+    const probeExecutable = vi.fn(() => Promise.resolve(modernExecutable));
+    const createModernAdapter = vi.fn(() => modern);
+    const adapter = new DeepSeekHarnessAdapter(
+      { openWebUi: () => Promise.resolve() },
+      { probeExecutable, createModernAdapter },
+    );
+
+    const availability = await adapter.inspect({ purpose: "availability" });
+    expect(availability).toMatchObject({
+      status: "ready",
+      catalog: { models: [], thinkingOptions: [] },
+      webUi: { open: true },
+    });
+    expect(probeExecutable).toHaveBeenCalledTimes(1);
+    expect(createModernAdapter).not.toHaveBeenCalled();
+
+    // Repeated non-refresh availability checks reuse the cached CLI answer without spawning dsh web.
+    await expect(adapter.inspect({ purpose: "availability" })).resolves.toBe(availability);
+    expect(probeExecutable).toHaveBeenCalledTimes(1);
+    expect(createModernAdapter).not.toHaveBeenCalled();
+
+    // Full inspection still starts the managed Modern Adapter on demand.
+    await expect(adapter.inspect()).resolves.toBe(readyInspection);
+    expect(createModernAdapter).toHaveBeenCalledTimes(1);
+
+    // Availability checks after delegate exists do not invoke delegate.inspect() again.
+    const inspectCallsBefore = modern.inspectCalls;
+    await expect(adapter.inspect({ purpose: "availability" })).resolves.toBe(readyInspection);
+    expect(modern.inspectCalls).toBe(inspectCallsBefore);
+
+    await adapter.close();
+  });
 });

@@ -494,6 +494,7 @@ export class ExternalThreadRuntime {
       queue: DesktopRequestQueue;
       canRelease(thread: ExternalThread): boolean;
       onClosed?(thread: ExternalThread): Promise<void>;
+      removeDraft?(thread: ExternalThread): Promise<void>;
     };
   }) {
     this.#adapters = input.adapters;
@@ -512,6 +513,7 @@ export class ExternalThreadRuntime {
       get: (id) => this.get(id),
       // Idle release detaches only the Native Session. Host Thread state survives restoration.
       remove: (id) => this.#detach(id),
+      ...(input.idleRelease?.removeDraft ? { removeDraft: input.idleRelease.removeDraft } : {}),
       queue: input.idleRelease?.queue ?? new DesktopRequestQueue(),
       canRelease: (thread) =>
         !thread.sessionUnavailable &&

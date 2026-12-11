@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -12,6 +12,7 @@ import {
 } from "@codexhost/shared-contracts";
 import {
   AntigravityAdapter,
+  AntigravitySession,
   type AntigravityAcpTransportLike,
 } from "@codexhost/adapter-antigravity";
 import {
@@ -278,10 +279,41 @@ it("removes an obsolete Plan wake mapping on resume without rekeying neighboring
   }
 });
 
-it("returns and saves each confirmed configuration for queued cold agy selections", async () => {
+it("records cold agy selections lazily and saves each confirmed configuration for queued live selections", async () => {
   const home = mkdtempSync(path.join(tmpdir(), "codexhost-agy-cold-config-"));
   const nativeSessionId = "11111111-1111-4111-8111-111111111111";
-  const environment = { HOME: home, USERPROFILE: home };
+  const agyCommand =
+    process.platform === "win32" ? path.join(home, "agy.cmd") : path.join(home, "agy");
+  if (process.platform === "win32") {
+    const scriptPath = path.join(home, "agy.cjs");
+    writeFileSync(
+      scriptPath,
+      [
+        'if (process.argv.includes("--version")) {',
+        '  process.stdout.write("agy 1.5.8\\n");',
+        "} else {",
+        '  process.stdout.write("old-low\\tOld Low\\nold-high\\tOld High\\nnew-low\\tNew Low\\nnew-high\\tNew High\\n");',
+        "}",
+      ].join("\n"),
+    );
+    writeFileSync(agyCommand, `@"${process.execPath}" "${scriptPath}" %*\r\n`);
+  } else {
+    writeFileSync(
+      agyCommand,
+      `#!/bin/sh\nif [ "$1" = '--version' ]; then echo 'agy 1.5.8'; else printf 'old-low\\tOld Low\\nold-high\\tOld High\\nnew-low\\tNew Low\\nnew-high\\tNew High\\n'; fi\n`,
+    );
+    chmodSync(agyCommand, 0o755);
+  }
+  const environment = {
+    HOME: home,
+    USERPROFILE: home,
+    ...(process.platform === "win32" && process.env.ComSpec
+      ? { ComSpec: process.env.ComSpec }
+      : {}),
+    ...(process.platform === "win32" && process.env.SystemRoot
+      ? { SystemRoot: process.env.SystemRoot }
+      : {}),
+  };
   const modelGate = Promise.withResolvers<undefined>();
   const thinkingGate = Promise.withResolvers<undefined>();
   let config = [
@@ -305,44 +337,62 @@ it("returns and saves each confirmed configuration for queued cold agy selection
     },
   ];
   let handler: Parameters<AntigravityAcpTransportLike["setSessionEventHandler"]>[0];
+  let transportCreated = 0;
   const setConfigOption = vi.fn(async (id: string, value: string) => {
-    if (id === "model") {
+    if (id === "model" && value === "new") {
       handler?.({ type: "config.update", configOptions: config });
       await modelGate.promise;
-    } else {
+    } else if (id === "thought_level") {
       await thinkingGate.promise;
     }
     config = config.map((entry) =>
-      entry.id === id || id === "model"
-        ? { ...entry, currentValue: entry.id === id ? value : "low" }
-        : entry,
+      entry.id === id
+        ? { ...entry, currentValue: value }
+        : id === "model" && value === "new"
+          ? { ...entry, currentValue: "low" }
+          : entry,
     );
     return config;
   });
   const adapter = new AntigravityAdapter({
+    command: agyCommand,
     environment,
-    createTransport: (): AntigravityAcpTransportLike => ({
-      sessionId: nativeSessionId,
-      isClosed: false,
-      skipPermissions: false,
-      initialize: async () => ({ protocolVersion: 1, agentCapabilities: {} }),
-      openSession: async () => ({ opened: { sessionId: nativeSessionId, configOptions: config } }),
-      setSessionEventHandler: (next) => {
-        handler = next;
-      },
-      setSessionInteractionHandler: () => {},
-      setConfigOption,
-      setMode: async () => {},
-      prompt: async () => {
-        throw new Error("Configuration selection must not send a prompt");
-      },
-      steer: async () => {
-        throw new Error("Configuration selection must not steer");
-      },
-      cancel: async () => {},
-      closeSession: async () => {},
-      close: async () => {},
-    }),
+    createTransport: (): AntigravityAcpTransportLike => {
+      transportCreated += 1;
+      return {
+        sessionId: nativeSessionId,
+        isClosed: false,
+        skipPermissions: false,
+        initialize: async () => ({ protocolVersion: 1, agentCapabilities: {} }),
+        openSession: async () => ({
+          opened: { sessionId: nativeSessionId, configOptions: config },
+        }),
+        setSessionEventHandler: (next) => {
+          handler = next;
+        },
+        setSessionInteractionHandler: () => {},
+        setConfigOption,
+        setMode: async () => {},
+        prompt: async () => {
+          throw new Error("Configuration selection must not send a prompt");
+        },
+        steer: async () => {
+          throw new Error("Configuration selection must not steer");
+        },
+        cancel: async () => {},
+        closeSession: async () => {},
+        close: async () => {},
+      };
+    },
+  });
+  let openedSession: AntigravitySession | undefined;
+  const openAdapter = adapter.open.bind(adapter);
+  vi.spyOn(adapter, "open").mockImplementation(async (input) => {
+    const result = await openAdapter(input);
+    if (result.ok && result.value instanceof AntigravitySession) {
+      openedSession = result.value;
+    }
+    return result;
   });
   const fixture = createFixture({
     environment,
@@ -371,6 +421,42 @@ it("returns and saves each confirmed configuration for queued cold agy selection
       hostThreadId: threadId,
       nativeSessionRef: { harnessId: adapter.harnessId, nativeSessionId, formatVersion: 1 },
     });
+
+    // Prime the cached CLI catalog so cold selection validates lazily without spawning agy acp.
+    expect((await adapter.inspect({ cwd: home })).status).toBe("ready");
+    expect(transportCreated).toBe(0);
+
+    // Cold selection switches away from a retired model lazily without spawning agy acp.
+    expect(
+      await fixture.host.handleClientRequest("codexhost/thread/model/select", {
+        threadId,
+        model: { id: "old" },
+      }),
+    ).toMatchObject({ result: { effectiveModel: { id: "old" } } });
+    expect(transportCreated).toBe(0);
+    expect(setConfigOption).not.toHaveBeenCalled();
+    const afterCold = await fixture.mappingStore.getThread(threadId);
+    expect(decodeExternalTransportSelection("antigravity", afterCold?.transportModelId)).toEqual({
+      model: { id: "old" },
+    });
+
+    // Once initialized, queued selections still wait for each ACP confirmation before persisting.
+    if (!openedSession) throw new Error("Expected opened AntigravitySession");
+    await openedSession.initialize();
+    expect(transportCreated).toBe(1);
+    await vi.waitFor(async () => {
+      const initialized = await fixture.mappingStore.getThread(threadId);
+      expect(
+        decodeExternalTransportSelection("antigravity", initialized?.transportModelId),
+      ).toEqual({
+        model: { id: "old" },
+        thinkingOptionId: "high",
+        permissionModeId: "default",
+      });
+    });
+    const transportModelIdBeforeLive = (await fixture.mappingStore.getThread(threadId))
+      ?.transportModelId;
+
     const modelReply = fixture.host.handleClientRequest("codexhost/thread/model/select", {
       threadId,
       model: { id: "new" },
@@ -382,7 +468,9 @@ it("returns and saves each confirmed configuration for queued cold agy selection
       threadId,
       thinkingOptionId: "high",
     });
-    expect(await fixture.mappingStore.getThread(threadId)).toMatchObject({ transportModelId });
+    expect(await fixture.mappingStore.getThread(threadId)).toMatchObject({
+      transportModelId: transportModelIdBeforeLive,
+    });
     modelGate.resolve(undefined);
     expect(await modelReply).toMatchObject({
       result: { effectiveModel: { id: "new" }, effectiveThinkingOptionId: "low" },
@@ -407,6 +495,7 @@ it("returns and saves each confirmed configuration for queued cold agy selection
     modelGate.resolve(undefined);
     thinkingGate.resolve(undefined);
     await stopFixture(fixture);
+    rmSync(home, { recursive: true, force: true });
   }
 });
 

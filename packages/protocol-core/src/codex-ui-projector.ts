@@ -922,6 +922,8 @@ function isDetachedToolOwner(projected: ProjectedItem | undefined): boolean {
   return type === "commandExecution" || type === "toolExecution";
 }
 
+export const DETACHED_ITEM_IDLE_TTL_MS = 10 * 60_000;
+
 export class CodexTurnProjector {
   readonly #cwd: string;
   readonly #input: HostTurnSnapshot["input"];
@@ -933,6 +935,7 @@ export class CodexTurnProjector {
   readonly #userMessageClientIds = new Map<HostItemId, string>();
   readonly #startedAt: number;
   readonly #startedAtMs: number;
+  readonly #detachedItemIdleTtlMs: number;
   readonly #threadId: string;
   readonly #turnId: HostTurnId;
   #completed = false;
@@ -940,6 +943,7 @@ export class CodexTurnProjector {
   #started = false;
   /** Items allowed to outlive the Turn terminal; they settle later on this Turn. */
   readonly #detached = new Set<HostItemId>();
+  readonly #detachedUpdatedAtMs = new Map<HostItemId, number>();
   readonly #background = new Set<HostItemId>();
   #fileItemId: HostItemId | null = null;
   #fileCompletionSent = false;
@@ -953,6 +957,7 @@ export class CodexTurnProjector {
     /** Accepted input for independent viewers, without altering Desktop's optimistic echo. */
     snapshotInput?: HostTurnSnapshot["input"];
     clientUserMessageId?: string;
+    detachedItemIdleTtlMs?: number;
   }) {
     this.#threadId = input.threadId;
     this.#turnId = input.turnId;
@@ -962,6 +967,7 @@ export class CodexTurnProjector {
     this.#clientUserMessageId = input.clientUserMessageId ?? null;
     this.#startedAtMs = input.startedAtMs;
     this.#startedAt = Math.floor(input.startedAtMs / 1000);
+    this.#detachedItemIdleTtlMs = input.detachedItemIdleTtlMs ?? DETACHED_ITEM_IDLE_TTL_MS;
   }
 
   get completed(): boolean {
@@ -981,13 +987,27 @@ export class CodexTurnProjector {
     );
   }
 
-  /** A completed Turn still owns an unfinished detached commandExecution Item. */
+  /**
+   * A completed Turn still owns an unfinished detached commandExecution Item within its idle TTL.
+   * Pending approvals and questions are protected independently by `app-server-host` interaction guards.
+   */
   get hasOpenDetachedCommands(): boolean {
+    const now = Date.now();
     return [...this.#detached].some(
       (itemId) =>
         this.hasOpenDetachedItem(itemId) &&
-        this.#items.get(itemId)?.item.type === "commandExecution",
+        this.#items.get(itemId)?.item.type === "commandExecution" &&
+        !this.#isDetachedItemExpired(itemId, now),
     );
+  }
+
+  #touchDetachedItem(itemId: HostItemId): void {
+    this.#detachedUpdatedAtMs.set(itemId, Date.now());
+  }
+
+  #isDetachedItemExpired(itemId: HostItemId, now: number): boolean {
+    const lastUpdatedAtMs = this.#detachedUpdatedAtMs.get(itemId);
+    return lastUpdatedAtMs !== undefined && now - lastUpdatedAtMs >= this.#detachedItemIdleTtlMs;
   }
 
   hasOpenDetachedItem(itemId: HostItemId): boolean {
@@ -1211,6 +1231,7 @@ export class CodexTurnProjector {
         {
           const started = this.#startItem({ ...event, type: "item.started" }, emittedAtMs, true);
           this.#detached.add(event.item.itemId);
+          this.#touchDetachedItem(event.item.itemId);
           this.#background.add(event.item.itemId);
           return started;
         }
@@ -1224,18 +1245,24 @@ export class CodexTurnProjector {
           throw new Error("Only a command or tool Item can outlive its Turn");
         }
         this.#detached.add(event.itemId);
+        this.#touchDetachedItem(event.itemId);
         return { messages: [] };
       }
       case "turn.started":
         return this.#startTurn();
       case "item.started": {
         const started = this.#startItem(event, emittedAtMs);
-        if (this.#completed) this.#detached.add(event.item.itemId);
+        if (this.#completed) {
+          this.#detached.add(event.item.itemId);
+          this.#touchDetachedItem(event.item.itemId);
+        }
         return started;
       }
       case "item.updated":
+        if (this.#detached.has(event.itemId)) this.#touchDetachedItem(event.itemId);
         return this.#updateItem(event, emittedAtMs);
       case "item.completed":
+        this.#detachedUpdatedAtMs.delete(event.snapshot.item.itemId);
         return this.#completeItem(event, emittedAtMs);
       case "interaction.closed":
         return this.#closeInteraction(event, emittedAtMs);
@@ -1306,7 +1333,10 @@ export class CodexTurnProjector {
         ...this.#startItem({ type: "item.started", turnId: this.#turnId, item }, emittedAtMs)
           .messages,
       );
-      if (this.#completed) this.#detached.add(itemId);
+      if (this.#completed) {
+        this.#detached.add(itemId);
+        this.#touchDetachedItem(itemId);
+      }
     }
     this.#interactions.set(interaction.interactionId, {
       type: "question",

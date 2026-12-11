@@ -113,9 +113,10 @@ describe("DelegationWatchService across a Host Runtime restart", () => {
       await vi.advanceTimersByTimeAsync(POLL_MS);
       expect(fake.sent.map((m) => m.threadId).sort()).toEqual(["source", "target"]);
       const source = fake.sent.find((m) => m.threadId === "source")!;
-      expect(source.message).toContain("thread://target");
-      expect(source.message.match(/只回复：已交回/g)).toHaveLength(1);
-      expect(fake.sent.find((m) => m.threadId === "target")?.message).not.toContain("只回复");
+      const notice =
+        "This task was handed back to [the main conversation](thread://target). If you are woken again, reply only: Handed back.";
+      expect(source.message.split(notice)).toHaveLength(2);
+      expect(fake.sent.find((m) => m.threadId === "target")?.message).not.toContain(notice);
     } finally {
       watches.close();
     }

@@ -56,7 +56,7 @@ Host 从目标最近一次交出工作的时刻起，按时间整理其他成员
 
 确认之后，Host 向已有 Codex Thread 调用 `thread/inject_items`，或把上下文加入外部 Harness 的待发队列。交回本身不启动模型轮次。交回记录写在 mapping-store 的 `handoffs/links.json`，与原生正向交接的 `handoffs/handoffs.json` 分开。线程树的 `handoffs[target]` 表示正向来源，`handoffReturns[target]` 表示最近的交回来源，两种边都要求端点出现在 `nodes` 中。旧版快照可省略 `handoffReturns`。
 
-交回包列出来源仍在运行或等待回答的直属子对话，包括可识别的 Subagent 和 Side Chat。正在运行的子对话若已订阅通知来源，Host 给目标补订相同通知，保留原订阅及其剩余时限。被动信箱留言随来源下次订阅或信箱唤醒送达。通知失败记录到诊断日志。启用群聊换座时，Host 检查座位的现任会话和历史成员，只处理来源当前占用且目标曾占用的座位，按房间返回 `reboundGroups` 与 `groupRebindFailures`。外部 Harness 只有在成员座位实际换回，且待发队列位置和已保存的交回预览都匹配时，才将这个包交给该座位的群唤醒。其他私聊注入保留在原队列。手动换座会清除旧绑定的授权。
+交回包列出来源仍在运行或等待回答的直属子对话，包括可识别的 Subagent 和 Side Chat。正在运行的子对话若已订阅通知来源，Host 给目标补订相同通知，保留原订阅及其剩余时限。来源下次因订阅或信箱被唤醒时会收到英文留言 `This task was handed back to [the main conversation](thread://<id>). If you are woken again, reply only: Handed back.`，其中 `<id>` 是交回目标的 Thread ID。通知失败记录到诊断日志。启用群聊换座时，Host 检查座位的现任会话和历史成员，只处理来源当前占用且目标曾占用的座位，按房间返回 `reboundGroups` 与 `groupRebindFailures`。外部 Harness 只有在成员座位实际换回，且待发队列位置和已保存的交回预览都匹配时，才将这个包交给该座位的群唤醒。其他私聊注入保留在原队列。手动换座会清除旧绑定的授权。
 
 ## 插件登记与读链
 

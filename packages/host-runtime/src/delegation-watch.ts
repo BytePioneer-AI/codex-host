@@ -595,7 +595,7 @@ export class DelegationWatchService {
     if (this.#closed) throw new DelegationControlError("INTERNAL_ERROR", "Host Runtime is closing");
     this.#removeHandoffNotice(this.#handoffNotices.get(targetId));
     this.#removeHandoffNotice(this.#handoffNotices.get(sourceId));
-    const message = `这个任务已交回 [主对话](thread://${targetId})，之后被唤醒时只回复：已交回。`;
+    const message = `This task was handed back to [the main conversation](thread://${targetId}). If you are woken again, reply only: Handed back.`;
     try {
       this.#assertMailboxCapacity(sourceId, message);
       const now = Date.now();

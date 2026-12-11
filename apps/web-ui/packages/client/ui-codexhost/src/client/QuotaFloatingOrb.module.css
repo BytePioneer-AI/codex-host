@@ -379,13 +379,12 @@
 }
 
 .dock[data-mode="expanded"] .orbRow[data-dual] .orbValueSlot {
-  max-width: 190px;
+  max-width: min(230px, var(--orb-available-readout));
   gap: 8px;
 }
 
 .orbReading {
-  display: grid;
-  justify-items: start;
+  min-width: 0;
   white-space: nowrap;
 }
 
@@ -395,13 +394,18 @@
 }
 
 .orbPeriod {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--dsw-alias-label-secondary);
   font-size: 10px;
   line-height: 12px;
 }
 
 .orbReading .orbValue {
+  display: block;
   min-width: 0;
+  text-align: start;
   line-height: 14px;
   color: var(--orb-item-tone);
 }

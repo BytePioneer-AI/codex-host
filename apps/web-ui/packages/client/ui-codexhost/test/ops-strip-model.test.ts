@@ -254,17 +254,42 @@ describe("ops-strip-model", () => {
     expect(accounts[0]?.tightest?.remainingPercent).toBe(60);
     expect(accounts[0]?.tightest?.tone).toBe("normal");
     expect(accounts[0]?.windows).toHaveLength(4);
-    const [account] = accounts;
-    if (!account) throw new Error("Expected a scoped account");
-    expect(selectOrbWindowPair(account)).toMatchObject({
-      outer: { remainingPercent: 90 },
-      inner: { remainingPercent: 60 },
-    });
-    const otherScopeOnly = account.windows.filter(
-      (window) => window.periodType !== "five_hour" || window.scopeId !== "gemini",
-    );
-    expect(selectOrbWindowPair({ ...account, windows: otherScopeOnly })).toBeUndefined();
+    expect(accounts.map(selectOrbWindowPair)).toEqual([undefined]);
   });
+
+  it.each(["weekly", "monthly"] as const)(
+    "shows a native daily window with a %s window in detail order",
+    (periodType) => {
+      const [account] = summarizeAccountQuotas({
+        locale: "zh-CN",
+        labels: LABELS,
+        codexAccounts: [],
+        harnessInspections: [
+          {
+            harnessId: "devin",
+            harnessName: "Devin",
+            account: {
+              credits: {
+                label: "Daily limit",
+                localizations: { "zh-CN": { label: "日额度" } },
+                periodType: "unknown",
+                usedPercent: 95,
+                productUsage: [{ product: "Other limit", periodType, usagePercent: 20 }],
+              },
+            },
+          },
+        ],
+      });
+      if (!account) throw new Error("Expected a quota account");
+      expect(selectOrbWindowPair(account)).toMatchObject({
+        outer: { label: "日额度", remainingPercent: 5 },
+        inner: {
+          label: periodType === "weekly" ? LABELS.weekly : LABELS.monthly,
+          remainingPercent: 80,
+        },
+      });
+    },
+  );
 
   it("limits floating orb stack to 3 orbs with accurate overflow count", () => {
     const accounts = summarizeAccountQuotas({

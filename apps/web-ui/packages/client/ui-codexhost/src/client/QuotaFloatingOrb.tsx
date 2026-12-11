@@ -668,6 +668,9 @@ export function QuotaFloatingOrb({
   };
 
   const halfOrb = ORB_SIZE_PX / 2;
+  // Keep expanded labels inside the viewport even when the orb is floating near the middle.
+  const expansionSpace = anchor.alignX === "end" ? anchor.cx : viewport.width - anchor.cx;
+  const availableReadout = Math.max(0, expansionSpace - halfOrb - 24);
   const anchorStyle: CSSProperties =
     dragging && dragCenter
       ? {
@@ -743,6 +746,11 @@ export function QuotaFloatingOrb({
         <div
           ref={dockRef}
           className={css.dock}
+          style={
+            {
+              "--orb-available-readout": `${availableReadout}px`,
+            } as CSSProperties
+          }
           data-quota-orb="dock"
           data-state={isRevealed ? "revealed" : "tucked"}
           data-mode={dockMode}

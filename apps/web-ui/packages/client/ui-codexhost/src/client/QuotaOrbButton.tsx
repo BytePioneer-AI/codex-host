@@ -36,6 +36,10 @@ function QuotaRing({ radius, quota }: { radius: number; quota?: OpsQuotaWindow |
   );
 }
 
+function windowLabel(quota: OpsQuotaWindow): string {
+  return quota.scopeLabel ? `${quota.scopeLabel} · ${quota.label}` : quota.label;
+}
+
 /** The two radii keep their period identities even when the tighter quota changes. */
 export function QuotaOrbButton({
   account,
@@ -54,16 +58,11 @@ export function QuotaOrbButton({
   const readings = pair
     ? [
         {
-          label: t("opsStrip.outerRing", { period: t("usage.plan.fiveHour.short") }),
+          label: t("opsStrip.outerRing", { period: windowLabel(pair.outer) }),
           quota: pair.outer,
         },
         {
-          label: t("opsStrip.innerRing", {
-            period:
-              pair.inner.periodType === "weekly"
-                ? t("usage.plan.weekly.short")
-                : t("usage.plan.sevenDay.short"),
-          }),
+          label: t("opsStrip.innerRing", { period: windowLabel(pair.inner) }),
           quota: pair.inner,
         },
       ]
@@ -100,7 +99,9 @@ export function QuotaOrbButton({
         {pair ? (
           readings.map(({ label, quota }) => (
             <span className={css.orbReading} key={label} data-tone={quota.tone}>
-              <span className={css.orbPeriod}>{label}</span>
+              <span className={css.orbPeriod} title={label}>
+                {label}
+              </span>
               <span className={css.orbValue}>{formatCompactPercent(quota.remainingPercent)}</span>
             </span>
           ))

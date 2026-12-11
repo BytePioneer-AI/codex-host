@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -282,7 +282,38 @@ it("removes an obsolete Plan wake mapping on resume without rekeying neighboring
 it("records cold agy selections lazily and saves each confirmed configuration for queued live selections", async () => {
   const home = mkdtempSync(path.join(tmpdir(), "codexhost-agy-cold-config-"));
   const nativeSessionId = "11111111-1111-4111-8111-111111111111";
-  const environment = { HOME: home, USERPROFILE: home };
+  const agyCommand =
+    process.platform === "win32" ? path.join(home, "agy.cmd") : path.join(home, "agy");
+  if (process.platform === "win32") {
+    const scriptPath = path.join(home, "agy.cjs");
+    writeFileSync(
+      scriptPath,
+      [
+        'if (process.argv.includes("--version")) {',
+        '  process.stdout.write("agy 1.5.8\\n");',
+        "} else {",
+        '  process.stdout.write("old-low\\tOld Low\\nold-high\\tOld High\\nnew-low\\tNew Low\\nnew-high\\tNew High\\n");',
+        "}",
+      ].join("\n"),
+    );
+    writeFileSync(agyCommand, `@"${process.execPath}" "${scriptPath}" %*\r\n`);
+  } else {
+    writeFileSync(
+      agyCommand,
+      `#!/bin/sh\nif [ "$1" = '--version' ]; then echo 'agy 1.5.8'; else printf 'old-low\\tOld Low\\nold-high\\tOld High\\nnew-low\\tNew Low\\nnew-high\\tNew High\\n'; fi\n`,
+    );
+    chmodSync(agyCommand, 0o755);
+  }
+  const environment = {
+    HOME: home,
+    USERPROFILE: home,
+    ...(process.platform === "win32" && process.env.ComSpec
+      ? { ComSpec: process.env.ComSpec }
+      : {}),
+    ...(process.platform === "win32" && process.env.SystemRoot
+      ? { SystemRoot: process.env.SystemRoot }
+      : {}),
+  };
   const modelGate = Promise.withResolvers<undefined>();
   const thinkingGate = Promise.withResolvers<undefined>();
   let config = [
@@ -324,6 +355,7 @@ it("records cold agy selections lazily and saves each confirmed configuration fo
     return config;
   });
   const adapter = new AntigravityAdapter({
+    command: agyCommand,
     environment,
     createTransport: (): AntigravityAcpTransportLike => {
       transportCreated += 1;
@@ -389,6 +421,10 @@ it("records cold agy selections lazily and saves each confirmed configuration fo
       hostThreadId: threadId,
       nativeSessionRef: { harnessId: adapter.harnessId, nativeSessionId, formatVersion: 1 },
     });
+
+    // Prime the cached CLI catalog so cold selection validates lazily without spawning agy acp.
+    expect((await adapter.inspect({ cwd: home })).status).toBe("ready");
+    expect(transportCreated).toBe(0);
 
     // Cold selection switches away from a retired model lazily without spawning agy acp.
     expect(
@@ -459,6 +495,7 @@ it("records cold agy selections lazily and saves each confirmed configuration fo
     modelGate.resolve(undefined);
     thinkingGate.resolve(undefined);
     await stopFixture(fixture);
+    rmSync(home, { recursive: true, force: true });
   }
 });
 

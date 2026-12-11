@@ -3187,7 +3187,7 @@ describe("ACP interaction round trips", () => {
   });
 
   it("keeps expired detached tools owned by Turn 1 across real timers and routes late updates away from Turn 2", async () => {
-    const { adapter, transports } = fixture({ detachedToolCallIdleTtlMs: 35 });
+    const { adapter, transports } = fixture({ detachedToolCallIdleTtlMs: 400 });
     const { session, outputs } = await sessionOf(
       await adapter.open({ kind: "create", cwd: process.cwd() }),
     );
@@ -3201,12 +3201,22 @@ describe("ACP interaction round trips", () => {
       status: "in_progress",
     });
     transport.result.resolve({ stopReason: "end_turn" });
-    await completed(outputs, "t1");
+    await vi.waitFor(
+      () =>
+        expect(
+          events(outputs).filter(
+            (event) => event.type === "turn.completed" && event.turnId === "t1",
+          ),
+        ).toHaveLength(1),
+      { interval: 5 },
+    );
     expect(session.hasBackgroundWork?.()).toBe(true);
 
     // Wait past the real-timer TTL: idle-release guard drops, but NO fake cancellation is emitted.
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    expect(session.hasBackgroundWork?.()).toBe(false);
+    await vi.waitFor(() => expect(session.hasBackgroundWork?.()).toBe(false), {
+      timeout: 3_000,
+      interval: 10,
+    });
     expect(
       events(outputs).filter(
         (event) =>

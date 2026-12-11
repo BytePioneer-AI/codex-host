@@ -208,3 +208,13 @@ CLI 用 `codexhost thread file <thread> --path <文件> --offset <位置> --limi
 - 本地监听只绑定 `127.0.0.1`；tailnet、公网与 webhook 推送见 `openspec/changes/add-remote-client-access`。
 - 外部客户端发起的 Thread 与其他 Thread 一样出现在 Desktop 侧栏；按客户端分组尚未提供。
 - npm 安装没有自带 Node：在 codexhost 会话之外运行 `codexhost client`、`codexhost events` 等命令时，需要 `CODEXHOST_CLI_NODE_PATH` 指向一个 Node。MCP 与 HTTP 客户端不受影响。
+
+### 固定名单集合监听
+
+| HTTP POST | MCP | 权限与参数 |
+| --- | --- | --- |
+| `/v1/thread/watch-all` | `thread_watch_all` | dispatch；`members: [{threadId, hostId?, turnId?}]`，可选 `requestId`、正整数 `timeoutMs` |
+| `/v1/thread/watch-set` | `thread_watch_set` | read 或 dispatch；`watchSetId` |
+| `/v1/thread/unwatch-all` | `thread_unwatch_all` | dispatch；`watchSetId` |
+
+具名客户端只能登记、查看和撤销自己接收的集合。`thread_watches` 的 `watchSets` 也限于该客户端。本机终端自动发现的 `local-cli` 凭据可显式指定本机 Thread 为接收者，省略时由 `client:local-cli` 接收。注册时已结算的结果直接返回；异步结算由现有 SSE / `events_poll` 送出一条 `type: "watch-all"` 事件，包含 `watchSetId`、`reason`、`completedCount` 和全体成员的状态、观测时间及必要的问题标识。生命周期与恢复规则见[固定名单集合监听](thread-watch.md#固定名单集合监听)。

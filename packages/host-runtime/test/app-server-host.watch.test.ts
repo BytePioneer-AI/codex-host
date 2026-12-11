@@ -1,9 +1,14 @@
+import { createInterface } from "node:readline";
 import { describe, expect, it, vi } from "vitest";
 import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import type { JsonObject } from "@codexhost/protocol-core";
 import { harnessIdSchema } from "@codexhost/shared-contracts";
 import { DelegationControlRegistry } from "../src/delegation-control-registry.js";
-import type { DelegationControlApi, DelegationThreadSnapshot } from "../src/delegation-types.js";
+import {
+  attachCallerAuthContext,
+  type DelegationControlApi,
+  type DelegationThreadSnapshot,
+} from "../src/delegation-types.js";
 import { DelegationWatchService } from "../src/delegation-watch.js";
 import {
   bindOfficialThread,
@@ -90,6 +95,65 @@ describe("watch delivery on Host idle events", () => {
       await stopFixture(fixture);
     }
   });
+});
+
+it("reads native history once per observation of a missing pinned Turn", async () => {
+  const registry = new DelegationControlRegistry({
+    watchOptions: { pollIntervalMs: 60000 },
+    clientEvents: { append: async () => [] },
+  });
+  const fixture = createFixture({
+    onDelegationApi: (registration) => registry.register(registration),
+  });
+  await bindOfficialThread(fixture, "native-child");
+  let reads = 0;
+  const turns = Array.from({ length: 300 }, (_, i) => ({
+    id: "t" + i,
+    status: "completed",
+    items: [],
+  }));
+  const lines = createInterface({ input: fixture.official.stdin });
+  lines.on("line", (line) => {
+    const req = JSON.parse(line);
+    if (req.method !== "thread/read") return;
+    if (req.params.threadId === "native-child" && req.params.includeTurns) reads++;
+    fixture.official.stdout.write(
+      JSON.stringify({
+        id: req.id,
+        result: { thread: { id: req.params.threadId, status: { type: "idle" }, turns } },
+      }) + "\n",
+    );
+  });
+  try {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const auth = { kind: "external-client" as const, client: "lead" };
+    const registered = await registry.watchAll(
+      attachCallerAuthContext(
+        {
+          notifyThreadId: "client:lead",
+          members: [{ threadId: "native-child", turnId: "missing" }],
+        },
+        auth,
+      ),
+    );
+    expect(registered.members[0]?.state).toBe("pending");
+    expect(reads).toBe(2); // One preflight and one post-publication observation.
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(reads).toBe(3);
+    turns[20] = { id: "missing", status: "completed", items: [] };
+    await vi.advanceTimersByTimeAsync(60001);
+    await vi.waitFor(async () =>
+      expect(
+        await registry.getWatchSetSnapshot(attachCallerAuthContext(registered, auth)),
+      ).toMatchObject({ reason: "allCompleted" }),
+    );
+    expect(reads).toBe(4);
+  } finally {
+    registry.close();
+    lines.close();
+    vi.useRealTimers();
+    await stopFixture(fixture);
+  }
 });
 
 async function watchFixture(delivery: "watch" | "mailbox" = "watch") {

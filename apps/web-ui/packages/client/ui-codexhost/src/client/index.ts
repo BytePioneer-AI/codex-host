@@ -700,7 +700,7 @@ export function apply(ctx: ClientContext): void {
   const summaryController = createSessionSummaryIslandController();
   ctx.inject(["sidebarRight", "sidebarRightTabs"], (scope) => {
     registerGitSidebar(scope, gitStore);
-    relatedController = registerRelatedThreads(scope, relatedStore, { summaryController });
+    relatedController = registerRelatedThreads(scope, relatedStore);
     if (pendingRelatedAside !== undefined) {
       const { target, navigation } = pendingRelatedAside;
       pendingRelatedAside = undefined;

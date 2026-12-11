@@ -8,12 +8,7 @@ import type {} from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type {} from "@deepseek-ai/dsh-client-ui-renderer/client";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar-right/client";
 import type {} from "@deepseek-ai/dsh-client-ui-tool/client";
-import type { SessionSummaryIslandController } from "../summary-island/SessionSummaryIsland.tsx";
 import { CollabToolRow, type CollabToolRowInjected } from "./CollabToolRow.tsx";
-import {
-  RelatedThreadsHeaderAction,
-  type RelatedThreadsHeaderActionInjected,
-} from "./RelatedThreadsHeaderAction.tsx";
 import {
   RelatedThreadNoticeToast,
   RelatedThreadTabTitle,
@@ -58,14 +53,9 @@ export interface RelatedThreadsController {
   readonly openWhenParentReady: (target: RelatedThreadTarget, navigation: AbortSignal) => void;
 }
 
-export interface RegisterRelatedThreadsOptions {
-  readonly summaryController?: SessionSummaryIslandController;
-}
-
 export function registerRelatedThreads(
   ctx: ClientContext,
   sharedStore?: RelatedThreadsStore,
-  options?: RegisterRelatedThreadsOptions,
 ): RelatedThreadsController {
   const ownsStore = sharedStore === undefined;
   const store = sharedStore ?? new RelatedThreadsStore();
@@ -183,29 +173,6 @@ export function registerRelatedThreads(
         ),
       ),
     "ui-codexhost: related-threads right-sidebar tab title",
-  );
-
-  const headerInject: RelatedThreadsHeaderActionInjected = {
-    store,
-    openRelatedList: openList,
-    ...(options?.summaryController ? { summaryController: options.summaryController } : {}),
-    rightSidebarExpanded: ctx.sidebarRight.expanded,
-  };
-  ctx.effect(
-    () =>
-      ctx.slots.inject("conversation.session.header.utilities", () =>
-        ctx.slots.register(
-          {
-            name: "conversation.session.header.utilities",
-            id: "codexhost.related-threads-catalog",
-            order: 85,
-            locale: RELATED_THREADS_LOCALE_NS,
-            inject: (): RelatedThreadsHeaderActionInjected => headerInject,
-          },
-          RelatedThreadsHeaderAction,
-        ),
-      ),
-    "ui-codexhost: related-threads fallback header utility",
   );
 
   const groupInject: SubagentGroupRowInjected = {

@@ -16,28 +16,58 @@ interface CachedTailscaleEntry {
   readonly state: WebTailscaleState;
   readonly expiresAt: number;
 }
+interface CachedTailscaleStatusEntry {
+  readonly state: WebTailscaleState;
+  readonly addresses: readonly string[];
+  readonly expiresAt: number;
+}
+interface CachedTailscaleAddressesEntry {
+  readonly addresses: readonly string[];
+  readonly expiresAt: number;
+}
 const serveCache = new Map<number, CachedTailscaleEntry>();
 const serveInFlight = new Map<number, Promise<WebTailscaleState>>();
-const stateCache = new Map<number, CachedTailscaleEntry>();
-const stateInFlight = new Map<number, Promise<WebTailscaleState>>();
+const statusCache = new Map<number, CachedTailscaleStatusEntry>();
+const statusInFlight = new Map<
+  number,
+  Promise<{ state: WebTailscaleState; addresses: string[] }>
+>();
+let addressesCache: CachedTailscaleAddressesEntry | undefined;
+let addressesInFlight: Promise<string[]> | undefined;
+let cacheEpoch = 0;
 
 /** Clear cached Tailscale CLI diagnostics so the next check spawns fresh commands. */
 export function invalidateTailscaleCache(port?: number): void {
+  cacheEpoch += 1;
+  addressesCache = undefined;
+  addressesInFlight = undefined;
   if (port === undefined) {
     serveCache.clear();
-    stateCache.clear();
+    serveInFlight.clear();
+    statusCache.clear();
+    statusInFlight.clear();
   } else {
     serveCache.delete(port);
-    stateCache.delete(port);
+    serveInFlight.delete(port);
+    statusCache.delete(port);
+    statusInFlight.delete(port);
   }
 }
 const statusSchema = z.object({
   BackendState: z.string(),
   Self: z
-    .object({ CapMap: z.record(z.string(), z.unknown()).optional() })
+    .object({
+      CapMap: z.record(z.string(), z.unknown()).optional(),
+      TailscaleIPs: z.array(z.string()).optional(),
+    })
     .nullable()
     .optional(),
 });
+
+/** This computer's own Tailscale addresses, which exist only while Tailscale runs. */
+function addressesOf(status: z.infer<typeof statusSchema>): string[] {
+  return status.BackendState === "Running" ? (status.Self?.TailscaleIPs ?? []) : [];
+}
 const serveStatusSchema = z
   .object({
     TCP: z.record(z.string(), z.object({ HTTPS: z.boolean().optional() })).optional(),
@@ -148,8 +178,11 @@ export async function tailscaleServeState(
     }
   };
   if (!useCache) return runProbe();
+  const epoch = cacheEpoch;
   const task = runProbe().then((state) => {
-    serveCache.set(port, { state, expiresAt: Date.now() + CACHE_TTL_MS });
+    if (epoch === cacheEpoch) {
+      serveCache.set(port, { state, expiresAt: Date.now() + CACHE_TTL_MS });
+    }
     return state;
   });
   serveInFlight.set(port, task);
@@ -195,43 +228,111 @@ export async function setTailscaleServe(
     : { state, error: error ?? "Tailscale Serve configuration did not take effect." };
 }
 
-/** Full diagnostics for startup and the connection page, bounded to three seconds. */
-export async function tailscaleState(
+/**
+ * Full diagnostics for startup and the connection page, with this computer's own Tailscale
+ * addresses from the same status read, bounded to three seconds.
+ */
+export async function tailscaleStatus(
   port: number,
   candidates: readonly string[] = CLI_CANDIDATES,
   options?: { forceRefresh?: boolean },
-): Promise<WebTailscaleState> {
+): Promise<{ state: WebTailscaleState; addresses: string[] }> {
   const useCache = candidates === CLI_CANDIDATES;
   if (useCache && !options?.forceRefresh) {
-    const cached = stateCache.get(port);
-    if (cached !== undefined && cached.expiresAt > Date.now()) return cached.state;
-    const inFlight = stateInFlight.get(port);
-    if (inFlight !== undefined) return inFlight;
+    const cached = statusCache.get(port);
+    if (cached !== undefined && cached.expiresAt > Date.now()) {
+      return { state: cached.state, addresses: [...cached.addresses] };
+    }
+    const inFlight = statusInFlight.get(port);
+    if (inFlight !== undefined) {
+      const value = await inFlight;
+      return { state: value.state, addresses: [...value.addresses] };
+    }
   }
-  const runProbe = async (): Promise<WebTailscaleState> => {
+  const runProbe = async (): Promise<{ state: WebTailscaleState; addresses: string[] }> => {
     try {
       const [raw, serve] = await Promise.all([
         readJson(["status", "--json"], candidates),
         tailscaleServeState(port, candidates, options),
       ]);
       const status = statusSchema.parse(raw);
-      if (status.BackendState === "NeedsLogin") return { status: "not-logged-in" };
-      if (status.BackendState !== "Running") return { status: "not-running" };
-      if (status.Self?.CapMap?.https === undefined) return { status: "https-disabled" };
-      return serve;
+      const addresses = addressesOf(status);
+      if (status.BackendState === "NeedsLogin")
+        return { state: { status: "not-logged-in" }, addresses };
+      if (status.BackendState !== "Running") return { state: { status: "not-running" }, addresses };
+      if (status.Self?.CapMap?.https === undefined)
+        return { state: { status: "https-disabled" }, addresses };
+      return { state: serve, addresses };
     } catch (error) {
-      return failure(error);
+      return { state: failure(error), addresses: [] };
     }
   };
   if (!useCache) return runProbe();
-  const task = runProbe().then((state) => {
-    stateCache.set(port, { state, expiresAt: Date.now() + CACHE_TTL_MS });
-    return state;
+  const epoch = cacheEpoch;
+  const task = runProbe().then((value) => {
+    if (epoch === cacheEpoch) {
+      const expiresAt = Date.now() + CACHE_TTL_MS;
+      statusCache.set(port, {
+        state: value.state,
+        addresses: [...value.addresses],
+        expiresAt,
+      });
+      addressesCache = { addresses: [...value.addresses], expiresAt };
+    }
+    return value;
   });
-  stateInFlight.set(port, task);
+  statusInFlight.set(port, task);
   try {
-    return await task;
+    const value = await task;
+    return { state: value.state, addresses: [...value.addresses] };
   } finally {
-    if (stateInFlight.get(port) === task) stateInFlight.delete(port);
+    if (statusInFlight.get(port) === task) statusInFlight.delete(port);
+  }
+}
+
+/** Full diagnostics for startup and the connection page, bounded to three seconds. */
+export async function tailscaleState(
+  port: number,
+  candidates: readonly string[] = CLI_CANDIDATES,
+  options?: { forceRefresh?: boolean },
+): Promise<WebTailscaleState> {
+  return (await tailscaleStatus(port, candidates, options)).state;
+}
+
+/**
+ * This computer's own Tailscale addresses; empty when Tailscale is not installed, not running or
+ * its status cannot be read, bounded to three seconds.
+ */
+export async function tailscaleAddresses(
+  candidates: readonly string[] = CLI_CANDIDATES,
+  options?: { forceRefresh?: boolean },
+): Promise<string[]> {
+  const useCache = candidates === CLI_CANDIDATES;
+  if (useCache && !options?.forceRefresh) {
+    if (addressesCache !== undefined && addressesCache.expiresAt > Date.now()) {
+      return [...addressesCache.addresses];
+    }
+    if (addressesInFlight !== undefined) return [...(await addressesInFlight)];
+  }
+  const runProbe = async (): Promise<string[]> => {
+    try {
+      return addressesOf(statusSchema.parse(await readJson(["status", "--json"], candidates)));
+    } catch {
+      return [];
+    }
+  };
+  if (!useCache) return runProbe();
+  const epoch = cacheEpoch;
+  const task = runProbe().then((addresses) => {
+    if (epoch === cacheEpoch) {
+      addressesCache = { addresses: [...addresses], expiresAt: Date.now() + CACHE_TTL_MS };
+    }
+    return addresses;
+  });
+  addressesInFlight = task;
+  try {
+    return [...(await task)];
+  } finally {
+    if (addressesInFlight === task) addressesInFlight = undefined;
   }
 }

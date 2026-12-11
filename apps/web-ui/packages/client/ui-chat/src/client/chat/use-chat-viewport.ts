@@ -37,6 +37,7 @@ interface ViewportEvents {
   resize: (widthChanged: boolean) => void;
   interact: () => void;
   olderIntent: () => void;
+  beforeDetach?: () => void;
 }
 
 interface ViewportElements {
@@ -79,6 +80,7 @@ const READING_INTENTS = [
 const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
 const WIDTH_RESIZE_LOCK_MS = 450;
 const LIVE_ANCHOR_DEBOUNCE_MS = 60;
+const READER_INTENT_LEASE_MS = 800;
 
 /**
  * Per-scrollport width cache so switching threads inside the resident
@@ -93,7 +95,11 @@ export class ChatViewport {
   private observer: ResizeObserver | null = null;
   private events: ViewportEvents | null = null;
   private turns: ReturnType<ChatSnapshot["navigation"]["items"]> = [];
-  private observation: { top: number; landing: ViewportLanding | null } = { top: 0, landing: null };
+  private observation: { top: number; floor: number | null; landing: ViewportLanding | null } = {
+    top: 0,
+    floor: null,
+    landing: null,
+  };
   private paging: PagingPosition | null = null;
   private prependGuard: PrependGuard | null = null;
   private touchY: number | null = null;
@@ -106,6 +112,8 @@ export class ChatViewport {
   private liveAnchor: LiveReadingAnchor | null = null;
   private widthResizeLock: { readonly anchor: LiveReadingAnchor; expiresAt: number } | null = null;
   private liveAnchorTimer: number | null = null;
+  private readerIntentActive = false;
+  private readerIntentDeadline = 0;
 
   /**
    * Bind to the containing scrollport and observe content and viewport sizes.
@@ -151,10 +159,15 @@ export class ChatViewport {
 
   /** Disconnect DOM resources and clear observations for the detached view. */
   detach(): void {
+    if (this.elements !== null) {
+      this.events?.beforeDetach?.();
+    }
     this.stopPreserving();
     this.clearLiveAnchorTimer();
     this.widthResizeLock = null;
     this.liveAnchor = null;
+    this.readerIntentActive = false;
+    this.readerIntentDeadline = 0;
     this.elements?.list.style.removeProperty("--dsh-chat-viewport-width");
     this.elements?.scroller.removeEventListener("scroll", this.onScroll);
     this.elements?.scroller.removeEventListener("scrollend", this.onScrollEnd, true);
@@ -168,7 +181,7 @@ export class ChatViewport {
     this.touchY = null;
     this.viewportWidth = null;
     this.lastLayoutWidth = null;
-    this.observation = { top: 0, landing: null };
+    this.observation = { top: 0, floor: null, landing: null };
   }
 
   private applyViewportWidth(width: number): void {
@@ -231,7 +244,22 @@ export class ChatViewport {
    * @param metrics - settled reader position used as the next attribution baseline.
    */
   acknowledge(metrics: ViewportMetrics): void {
-    this.observation = { top: metrics.top, landing: null };
+    this.observation = { top: metrics.top, floor: metrics.floor, landing: null };
+  }
+
+  private hasActiveReaderIntent(): boolean {
+    if (!this.readerIntentActive) return false;
+    if (this.now() > this.readerIntentDeadline) {
+      this.readerIntentActive = false;
+      this.readerIntentDeadline = 0;
+      return false;
+    }
+    return true;
+  }
+
+  private markReaderIntent(): void {
+    this.readerIntentActive = true;
+    this.readerIntentDeadline = this.now() + READER_INTENT_LEASE_MS;
   }
 
   /**
@@ -241,10 +269,20 @@ export class ChatViewport {
   readScroll(): ViewportScroll | null {
     const metrics = this.metrics();
     if (metrics === null) return null;
+    const expectedTop = Math.min(this.observation.top, metrics.floor);
+    const rawMoved = Math.abs(metrics.top - expectedTop) > 0.5;
+    const rawTowardStart = metrics.top < expectedTop - 0.5;
+    // A layout shrink-then-grow cycle can clamp `scrollTop` downward and then restore
+    // or expand `floor` before the queued `scroll` event fires, with no user scroll input.
+    const passiveShrinkGrowClamp =
+      rawTowardStart &&
+      this.observation.floor !== null &&
+      Math.abs(metrics.floor - this.observation.floor) > 0.5 &&
+      !this.hasActiveReaderIntent();
     return {
       metrics,
-      movedByReader: Math.abs(metrics.top - Math.min(this.observation.top, metrics.floor)) > 0.5,
-      towardStart: metrics.top < Math.min(this.observation.top, metrics.floor) - 0.5,
+      movedByReader: rawMoved && !passiveShrinkGrowClamp,
+      towardStart: rawTowardStart && !passiveShrinkGrowClamp,
     };
   }
 
@@ -574,7 +612,7 @@ export class ChatViewport {
     const target = Math.max(0, Math.min(metrics.floor, metrics.top + delta));
     const scrollerTop = elements.scroller.getBoundingClientRect().top;
     if (Math.abs(target - metrics.top) <= 0.5) {
-      this.observation = { top: metrics.top, landing: null };
+      this.observation = { top: metrics.top, floor: metrics.floor, landing: null };
       return fallbackRow === null
         ? null
         : {
@@ -858,7 +896,7 @@ export class ChatViewport {
       position: null,
       turn: this.latestTurn,
     };
-    this.observation = { top: landing.metrics.top, landing };
+    this.observation = { top: landing.metrics.top, floor: landing.metrics.floor, landing };
     return landing;
   }
 
@@ -905,7 +943,7 @@ export class ChatViewport {
             },
       ...(clampedBottom ? { clampedBottom: true } : {}),
     };
-    this.observation = { top: actual, landing };
+    this.observation = { top: actual, floor: metrics.floor, landing };
     return landing;
   }
 
@@ -977,7 +1015,7 @@ export class ChatViewport {
       this.recordLayoutWidths();
       const metrics = this.metrics();
       if (metrics !== null) {
-        this.observation = { top: metrics.top, landing: null };
+        this.observation = { top: metrics.top, floor: metrics.floor, landing: null };
       }
       this.syncViewportWidth();
       this.invalidate();
@@ -998,7 +1036,7 @@ export class ChatViewport {
         );
         const anchorHeld = anchorDelta !== null && Math.abs(anchorDelta) <= 2;
         if (matchesExpectedTop || anchorHeld) {
-          this.observation = { top: metrics.top, landing: null };
+          this.observation = { top: metrics.top, floor: metrics.floor, landing: null };
           return;
         }
       }
@@ -1010,6 +1048,9 @@ export class ChatViewport {
     )
       return;
     this.invalidate();
+    if (this.hasActiveReaderIntent()) {
+      this.readerIntentDeadline = this.now() + READER_INTENT_LEASE_MS;
+    }
     // Reader motion stays reader-owned during paging, including touch inertia.
     // Content commits and ResizeObserver handle prepend compensation separately.
     const scroll = this.readScroll();
@@ -1025,7 +1066,11 @@ export class ChatViewport {
             Math.abs(scroll.metrics.top - this.prependGuard.expectedTop) <= 16))
       ) {
         this.refreshPagingPosition(scroll.metrics);
-        this.observation = { top: scroll.metrics.top, landing: null };
+        this.observation = {
+          top: scroll.metrics.top,
+          floor: scroll.metrics.floor,
+          landing: null,
+        };
         return;
       }
       if (this.paging !== null && this.isPagingDisplaced(scroll.metrics)) {
@@ -1040,11 +1085,16 @@ export class ChatViewport {
   };
 
   private readonly onScrollEnd = (event: Event): void => {
-    if (
-      event.target === this.elements?.scroller ||
-      (event.target instanceof HTMLElement && event.target.hasAttribute("data-step-process-body"))
-    )
+    if (event.target === this.elements?.scroller) {
+      this.readerIntentActive = false;
+      this.readerIntentDeadline = 0;
       this.events?.scrollEnd();
+    } else if (
+      event.target instanceof HTMLElement &&
+      event.target.hasAttribute("data-step-process-body")
+    ) {
+      this.events?.scrollEnd();
+    }
   };
 
   private readonly onIntent = (event: Event): void => {
@@ -1086,6 +1136,7 @@ export class ChatViewport {
       // an in-flight paging anchor (touch pointerdown arrives even earlier).
       if (event.type === "touchstart" || y === undefined || this.touchY === null) {
         this.touchY = y ?? null;
+        if (event.type === "touchstart") this.markReaderIntent();
         return;
       }
       const deltaY = y - this.touchY;
@@ -1129,6 +1180,7 @@ export class ChatViewport {
       event.type === "beforematch" ||
       isScrollbarPointerDown
     ) {
+      this.markReaderIntent();
       this.clearWidthResizeLock();
     }
     // Keep an in-flight paging anchor while the reader continues upward toward

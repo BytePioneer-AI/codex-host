@@ -304,7 +304,7 @@
 }
 
 .orbRingArc {
-  stroke: var(--orb-item-tone);
+  stroke: var(--orb-item-tone, var(--orb-tone-normal));
   stroke-width: 1.8;
   stroke-linecap: round;
   filter: var(--orb-arc-glow);
@@ -359,8 +359,55 @@
   color: var(--dsw-alias-label-secondary);
 }
 
-.orbRow[data-tone="warn"] .orbValue,
-.orbRow[data-tone="critical"] .orbValue {
+.orbRow[data-dual] {
+  --orb-item-tone: var(--orb-tone-normal);
+}
+
+.orbRow[data-dual] .orbRing > g:first-child[data-tone="normal"],
+.orbReading:first-child[data-tone="normal"] {
+  --orb-item-tone: var(--dsw-alias-state-business-primary);
+}
+
+.orbRow [data-tone="warn"],
+.orbRow:not([data-dual])[data-tone="warn"] {
+  --orb-item-tone: var(--orb-tone-warn);
+}
+
+.orbRow [data-tone="critical"],
+.orbRow:not([data-dual])[data-tone="critical"] {
+  --orb-item-tone: var(--orb-tone-critical);
+}
+
+.dock[data-mode="expanded"] .orbRow[data-dual] .orbValueSlot {
+  max-width: 190px;
+  gap: 8px;
+}
+
+.orbReading {
+  display: grid;
+  justify-items: start;
+  white-space: nowrap;
+}
+
+.orbReading + .orbReading {
+  border-inline-start: 1px solid var(--orb-divider);
+  padding-inline-start: 8px;
+}
+
+.orbPeriod {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 10px;
+  line-height: 12px;
+}
+
+.orbReading .orbValue {
+  min-width: 0;
+  line-height: 14px;
+  color: var(--orb-item-tone);
+}
+
+.orbRow:not([data-dual])[data-tone="warn"] .orbValue,
+.orbRow:not([data-dual])[data-tone="critical"] .orbValue {
   color: var(--orb-item-tone);
 }
 
@@ -406,8 +453,10 @@
 }
 
 @media (pointer: coarse) {
-  .dock[data-mode="expanded"] .orbRow {
-    height: 36px;
+  .dock .orbRow {
+    min-width: 44px;
+    min-height: 44px;
+    justify-content: center;
   }
 }
 

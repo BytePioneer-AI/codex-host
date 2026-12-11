@@ -8,6 +8,8 @@ type CreditsWindow = {
 export interface AccountCreditsPresentedWindow {
   readonly label: string;
   readonly scopeLabel?: string;
+  readonly scopeId?: string;
+  readonly periodType?: AccountCreditsSnapshot["periodType"];
   readonly usedPercent: number;
   readonly used?: number;
   readonly limit?: number;
@@ -133,6 +135,8 @@ export function groupAccountCreditsWindows(
       order: groupedScope ? periodOrder(entry.periodType) : 0,
       window: {
         label,
+        ...(entry.scope ? { scopeId: entry.scope.id } : {}),
+        ...(entry.periodType ? { periodType: entry.periodType } : {}),
         ...(inlineScope ? { scopeLabel: inlineScope } : {}),
         usedPercent: entry.usedPercent,
         ...(entry.used === undefined ? {} : { used: entry.used }),

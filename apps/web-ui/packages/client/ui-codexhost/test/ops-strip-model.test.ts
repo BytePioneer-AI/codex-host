@@ -36,6 +36,7 @@ import {
   remainingPercent,
   resolveOrbAnchor,
   selectOrbQuotas,
+  selectOrbWindowPair,
   shortHarnessName,
   summarizeAccountQuotas,
   summarizeCliUpdates,
@@ -148,6 +149,11 @@ describe("ops-strip-model", () => {
       "codex",
       "deepseek",
     ]);
+    expect(accounts.map(selectOrbWindowPair)).toMatchObject([
+      { outer: { remainingPercent: 14 }, inner: { remainingPercent: 60 } },
+      { outer: { remainingPercent: 64 }, inner: { remainingPercent: 48 } },
+      undefined,
+    ]);
     expect(worstQuotaTone(accounts)).toBe("warn");
   });
 
@@ -195,6 +201,10 @@ describe("ops-strip-model", () => {
     expect(accounts[0]?.harnessId).toBe("codex");
     expect(accounts[0]?.tightest?.tone).toBe("critical");
     expect(accounts[0]?.tightest?.remainingPercent).toBe(4);
+    expect(accounts.map(selectOrbWindowPair)).toMatchObject([
+      { outer: { remainingPercent: 4 }, inner: { remainingPercent: 60 } },
+      undefined,
+    ]);
     expect(accounts[1]?.harnessId).toBe("kimi");
     expect(accounts[1]?.tightest?.remainingPercent).toBe(75);
   });
@@ -244,6 +254,16 @@ describe("ops-strip-model", () => {
     expect(accounts[0]?.tightest?.remainingPercent).toBe(60);
     expect(accounts[0]?.tightest?.tone).toBe("normal");
     expect(accounts[0]?.windows).toHaveLength(4);
+    const [account] = accounts;
+    if (!account) throw new Error("Expected a scoped account");
+    expect(selectOrbWindowPair(account)).toMatchObject({
+      outer: { remainingPercent: 90 },
+      inner: { remainingPercent: 60 },
+    });
+    const otherScopeOnly = account.windows.filter(
+      (window) => window.periodType !== "five_hour" || window.scopeId !== "gemini",
+    );
+    expect(selectOrbWindowPair({ ...account, windows: otherScopeOnly })).toBeUndefined();
   });
 
   it("limits floating orb stack to 3 orbs with accurate overflow count", () => {

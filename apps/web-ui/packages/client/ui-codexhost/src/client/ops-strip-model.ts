@@ -16,6 +16,8 @@ export type QuotaTone = "normal" | "warn" | "critical";
 export interface OpsQuotaWindow {
   readonly label: string;
   readonly scopeLabel?: string;
+  readonly scopeId?: string;
+  readonly periodType?: AccountCreditsSnapshot["periodType"];
   readonly usedPercent: number;
   readonly remainingPercent: number;
   readonly tone: QuotaTone;
@@ -185,6 +187,8 @@ function extractCreditsWindows(
       const scopeLabel = item.scopeLabel ?? section.title;
       windows.push({
         label: item.label,
+        ...(item.scopeId !== undefined ? { scopeId: item.scopeId } : {}),
+        ...(item.periodType ? { periodType: item.periodType } : {}),
         ...(scopeLabel ? { scopeLabel } : {}),
         usedPercent: emptyCap ? 100 : item.usedPercent,
         remainingPercent: emptyCap ? 0 : remainingPercent(item.usedPercent),
@@ -207,6 +211,7 @@ function extractCodexFallbackWindows(
   if (usage.planFiveHourUsedPercent !== undefined) {
     windows.push({
       label: labels.fiveHour,
+      periodType: "five_hour",
       usedPercent: usage.planFiveHourUsedPercent,
       remainingPercent: remainingPercent(usage.planFiveHourUsedPercent),
       tone: quotaTone(usage.planFiveHourUsedPercent),
@@ -218,6 +223,7 @@ function extractCodexFallbackWindows(
   if (usage.planSevenDayUsedPercent !== undefined) {
     windows.push({
       label: labels.sevenDay,
+      periodType: "seven_day",
       usedPercent: usage.planSevenDayUsedPercent,
       remainingPercent: remainingPercent(usage.planSevenDayUsedPercent),
       tone: quotaTone(usage.planSevenDayUsedPercent),
@@ -246,6 +252,24 @@ function pickTightestWindow(windows: readonly OpsQuotaWindow[]): OpsQuotaWindow 
     }
   }
   return tightest;
+}
+
+/** Pair only unambiguous windows in the same quota pool as the compact summary. */
+export function selectOrbWindowPair(account: OpsAccountQuota) {
+  const { tightest } = account;
+  if (!tightest) return undefined;
+  const pool = account.windows.filter(
+    (window) => !window.emptyCap && window.scopeId === tightest.scopeId,
+  );
+  const short = pool.filter((window) => window.periodType === "five_hour");
+  const week = pool.filter(
+    (window) => window.periodType === "seven_day" || window.periodType === "weekly",
+  );
+  const outer = short[0];
+  const inner = week[0];
+  if (short.length !== 1 || week.length !== 1 || !outer || !inner) return undefined;
+  if (tightest !== outer && tightest !== inner) return undefined;
+  return { outer, inner };
 }
 
 export function summarizeAccountQuotas(input: {

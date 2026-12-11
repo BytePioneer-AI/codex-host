@@ -22,8 +22,15 @@ import {
   RELAY_V2_READY_EVENT,
   REMOTE_PEERS_CHANGED_EVENT,
 } from "@codexhost/shared-contracts/remote-peers";
-import { HARNESS_ACCOUNTS_CHANGED_METHOD } from "@codexhost/shared-contracts/constants";
-import type { AgentRole } from "@codexhost/shared-contracts";
+import {
+  HARNESS_ACCOUNTS_CHANGED_METHOD,
+  RELATED_THREADS_CHANGED_EVENT,
+} from "@codexhost/shared-contracts/constants";
+import type {
+  AgentRole,
+  RelatedThreadsChangedEvent,
+  RelatedThreadTarget,
+} from "@codexhost/shared-contracts";
 import { registerHarnessDiscovery } from "./harness-discovery.tsx";
 import { registerSkillLibrary } from "./skill-library.tsx";
 import { registerThreadReferenceDiscovery } from "./thread-reference-discovery.ts";
@@ -90,6 +97,20 @@ import type { VoiceActivityFace, VoiceFace, VoiceInputFace } from "./VoiceInput.
 import { LazyVoiceActivity, LazyVoiceInputButton, LazyVoiceNotice } from "./LazyVoiceControls.tsx";
 import { ImportIcon } from "./ImportIcon.tsx";
 import { registerMediaPreview } from "./MediaPreview.tsx";
+import {
+  registerRelatedThreads,
+  type RelatedThreadsController,
+} from "./related-threads/register-related-threads.ts";
+import {
+  navigateRelatedLink,
+  parseRelatedDeepLink,
+} from "./related-threads/related-threads-deeplink.ts";
+import {
+  en as relatedThreadsEn,
+  RELATED_THREADS_LOCALE_NS,
+  zh as relatedThreadsZh,
+} from "./related-threads/related-threads-locales.ts";
+import { RelatedThreadsStore } from "./related-threads/related-threads-store.ts";
 import { chatFileMentions } from "./file-mentions.ts";
 import {
   LazyDocumentDownloadAction,
@@ -579,13 +600,127 @@ export function apply(ctx: ClientContext): void {
   });
   const gitStore = new LazyGitWorkbenchStore();
   ctx.effect(() => () => gitStore.dispose(), "ui-codexhost: git workbench store");
+  const relatedStore = new RelatedThreadsStore();
+  ctx.effect(
+    () =>
+      ctx.locale.register(RELATED_THREADS_LOCALE_NS, {
+        zh: relatedThreadsZh,
+        en: relatedThreadsEn,
+      }),
+    "ui-codexhost: related-threads early dictionaries",
+  );
+  const relatedLifetime = new AbortController();
+  ctx.effect(
+    () => () => {
+      relatedLifetime.abort();
+      relatedStore.dispose();
+    },
+    "ui-codexhost: related-threads store",
+  );
+  ctx.effect(
+    () =>
+      ctx.on("connection/reset", () => {
+        relatedStore.handleReconnect();
+      }),
+    "ui-codexhost: refresh related-threads on reconnect",
+  );
+  ctx.effect(
+    () =>
+      ctx.remote.$on(RELATED_THREADS_CHANGED_EVENT, (raw) => {
+        const record =
+          typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : undefined;
+        const payload: RelatedThreadsChangedEvent | undefined =
+          record === undefined
+            ? undefined
+            : {
+                ...(typeof record.parentId === "string" && record.parentId.length > 0
+                  ? { parentId: record.parentId }
+                  : {}),
+                ...(record.kind === "subagent" || record.kind === "sidechat"
+                  ? { kind: record.kind }
+                  : {}),
+                ...(typeof record.childId === "string" && record.childId.length > 0
+                  ? { childId: record.childId }
+                  : {}),
+              };
+        relatedStore.handleServerChanged(payload);
+      }),
+    "ui-codexhost: refresh related-threads on host changes",
+  );
+  let relatedController: RelatedThreadsController | undefined;
+  let pendingRelatedAside: { target: RelatedThreadTarget; navigation: AbortSignal } | undefined;
+  const showRelatedUnavailable = (offline = false): void => {
+    if (relatedController !== undefined) {
+      relatedController.showUnavailableNotice(offline);
+      return;
+    }
+    const relatedT = ctx.locale.bind(RELATED_THREADS_LOCALE_NS);
+    relatedStore.showNotice(
+      offline ? relatedT("deeplink.offline") : relatedT("deeplink.unavailable"),
+    );
+  };
+  const openRelated = (target: RelatedThreadTarget, navigation: AbortSignal): void => {
+    ctx.uiWorkspace.openSession(target.parentId as SessionId, navigation);
+    if (relatedController === undefined) pendingRelatedAside = { target, navigation };
+    else relatedController.openWhenParentReady(target, navigation);
+  };
+  const navigateRelated = (
+    input: string | RelatedThreadTarget,
+    navigation = ctx.layout.beginNavigation(),
+    onUnavailable?: () => void,
+  ): void => {
+    void navigateRelatedLink(input, AbortSignal.any([navigation, relatedLifetime.signal]), {
+      openSession: (id) => face.openSession(id),
+      openRelated,
+      showUnavailable: (offline) => {
+        if (offline && typeof input === "string") {
+          const id = input as SessionId;
+          const catalog = ctx.sessions.list.getSnapshot();
+          const loaded = ctx.sessions.binding(id)?.session.getSnapshot();
+          // Only a previously opened ordinary catalog entry can be used offline. Retained
+          // subagent fallbacks also exist in byId, and explicit links always need verification.
+          if (
+            loaded?.openState === "open" &&
+            !loaded.removed &&
+            loaded.subagent === null &&
+            catalog.ids.includes(id) &&
+            catalog.byId[id]?.origin !== "subagent"
+          ) {
+            face.openSession(id);
+            return;
+          }
+        }
+        onUnavailable?.();
+        showRelatedUnavailable(offline);
+      },
+    });
+  };
   ctx.inject(["conversation", "uiSession"], registerThreadReferenceAction);
   ctx.inject(["conversation", "uiSession", "layout"], registerSplitPaneSidebarAction);
+  const summaryController = createSessionSummaryIslandController();
   ctx.inject(["sidebarRight", "sidebarRightTabs"], (scope) => {
     registerGitSidebar(scope, gitStore);
+    relatedController = registerRelatedThreads(scope, relatedStore);
+    if (pendingRelatedAside !== undefined) {
+      const { target, navigation } = pendingRelatedAside;
+      pendingRelatedAside = undefined;
+      relatedController.openWhenParentReady(target, navigation);
+    }
+    if (typeof scope.uiWorkspace.setRelatedThreadRedirect === "function") {
+      scope.effect(
+        () =>
+          scope.uiWorkspace.setRelatedThreadRedirect?.((outcome, navigation, onUnavailable) => {
+            if (outcome.kind === "unavailable") {
+              showRelatedUnavailable(false);
+              return;
+            }
+            navigateRelated(outcome, navigation, onUnavailable);
+          }) ?? (() => {}),
+        "ui-codexhost: hidden related-thread navigation redirect",
+      );
+    }
   });
   ctx.inject(["sidebarRight", "sidebarRightTabs", "uiSession"], (scope) => {
-    const summaryController = createSessionSummaryIslandController();
     const openGitChanges = (sessionId: SessionId): void => {
       const sidebar = scope.sidebarRight;
       const existingTabs = sidebar.tabsIn?.(sessionId) ?? [];
@@ -598,11 +733,16 @@ export function apply(ctx: ClientContext): void {
         ...(soleGuideTab !== undefined ? { replaceTab: soleGuideTab.id } : {}),
       });
     };
+    const openRelatedList = (sessionId: SessionId): void => {
+      relatedController?.openList(sessionId);
+    };
     const summaryInject: SessionSummaryIslandInjected = {
       gitStore,
+      relatedStore,
       controller: summaryController,
       rightSidebarExpanded: scope.sidebarRight.expanded,
       openGitChanges,
+      openRelatedList,
       openSession: (targetSessionId) => {
         scope.layout.selectPanel(null);
         scope.uiWorkspace.openSession(targetSessionId);
@@ -1910,7 +2050,7 @@ export function apply(ctx: ClientContext): void {
         shellNotifications.onClick(({ sessionId, roomId }) => {
           if (typeof roomId === "string" && roomId.length > 0) openGroupRoom(roomId);
           else if (typeof sessionId === "string" && sessionId.length > 0)
-            face.openSession(sessionId);
+            navigateRelated(sessionId);
         }),
       "ui-codexhost: shell notification clicks",
     );
@@ -1930,14 +2070,26 @@ export function apply(ctx: ClientContext): void {
   );
   const openFromUrl = (): void => {
     const url = new URL(window.location.href);
-    const roomId = url.searchParams.get("room");
-    const sessionId = url.searchParams.get("session");
-    if (roomId === null && sessionId === null) return;
-    if (roomId !== null) url.searchParams.delete("room");
-    if (sessionId !== null) url.searchParams.delete("session");
+    const parsed = parseRelatedDeepLink(url);
+    if (parsed.kind === "none") return;
+    url.searchParams.delete("room");
+    url.searchParams.delete("session");
+    url.searchParams.delete("relatedKind");
+    url.searchParams.delete("relatedChild");
     window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
-    if (roomId !== null && roomId.length > 0) openGroupRoom(roomId);
-    else if (sessionId !== null && sessionId.length > 0) face.openSession(sessionId);
+    if (parsed.kind === "room") {
+      openGroupRoom(parsed.roomId);
+      return;
+    }
+    if (parsed.kind === "explicit-related") {
+      navigateRelated(parsed.target);
+      return;
+    }
+    if (parsed.kind === "invalid-related") {
+      showRelatedUnavailable(false);
+      return;
+    }
+    navigateRelated(parsed.sessionId);
   };
   openFromUrl();
   const onMessage = (event: MessageEvent): void => {
@@ -1946,7 +2098,7 @@ export function apply(ctx: ClientContext): void {
       if (typeof data.roomId === "string" && data.roomId.length > 0) {
         openGroupRoom(data.roomId);
       } else if (typeof data.sessionId === "string" && data.sessionId.length > 0) {
-        face.openSession(data.sessionId);
+        navigateRelated(data.sessionId);
       }
     }
   };

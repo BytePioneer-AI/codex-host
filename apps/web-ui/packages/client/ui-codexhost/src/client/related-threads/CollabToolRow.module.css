@@ -1,0 +1,341 @@
+/* Codex Desktop 1:1 borderless activity disclosure row & indented 1px timeline. */
+
+.groupRoot {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  font-family: var(--dsw-font-family);
+}
+
+.headerRow {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 21px;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  font: inherit;
+  font-size: var(--dsh-content-font-size, 14px);
+  line-height: 21px;
+  font-weight: 430;
+  text-align: left;
+  cursor: pointer;
+  transition: color 120ms ease;
+}
+
+.headerRow:focus-visible {
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+.iconSlot {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(14px, max-content);
+  align-items: center;
+  justify-items: center;
+  gap: 3px;
+  height: 16px;
+  flex: none;
+}
+
+.avatarChip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  animation: subagent-chip-enter 280ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+@keyframes subagent-chip-enter {
+  0% {
+    opacity: 0;
+    transform: translate(-8px, 4px) scale(0.92);
+  }
+  70% {
+    opacity: 1;
+    transform: translate(1px, -1px) scale(1.02);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(0, 0) scale(1);
+  }
+}
+
+.summaryText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex: none;
+  opacity: 0;
+  color: inherit;
+  transform: rotate(0deg);
+  transition:
+    opacity 140ms ease,
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (hover: hover) {
+  .headerRow:hover {
+    color: var(--dsw-alias-label-primary);
+  }
+
+  .headerRow:hover .chevron {
+    opacity: 1;
+  }
+}
+
+@media (hover: none) {
+  .chevron {
+    opacity: 0.72;
+  }
+}
+
+.headerRow:focus-visible .chevron,
+.headerRow[aria-expanded="true"] .chevron {
+  opacity: 1;
+}
+
+.headerRow[aria-expanded="true"] .chevron {
+  transform: rotate(90deg);
+}
+
+/* Indented sub-steps container with left 1px vertical timeline rule at left: 8px. */
+.steps {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-inline-start: 24px;
+  padding-top: 10px;
+  min-width: 0;
+  animation: subagent-steps-enter 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.steps::before {
+  content: "";
+  position: absolute;
+  left: 8px;
+  top: 10px;
+  bottom: 0;
+  border-left: 1px solid var(--dsw-alias-border-l2);
+}
+
+@keyframes subagent-steps-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Single horizontal line sub-row (zero borders, zero background cards). */
+.subRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 21px;
+  font-size: var(--dsh-content-font-size, 14px);
+  line-height: 21px;
+  font-weight: 430;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.subRowInteractive {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  font: inherit;
+  font-size: var(--dsh-content-font-size, 14px);
+  line-height: 21px;
+  text-align: left;
+  cursor: pointer;
+  transition: color 120ms ease;
+}
+
+.subRowInteractive:hover {
+  color: var(--dsw-alias-label-primary);
+}
+
+.subRowInteractive:focus-visible {
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+.subRowIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.subRowLine {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.agentButton {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  flex: none;
+  transition: color 120ms ease;
+}
+
+.agentButton:hover,
+.subRowInteractive:hover .agentNameText {
+  color: var(--dsw-alias-label-primary);
+}
+
+.agentButton:focus-visible {
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.agentNameText {
+  font-weight: 500;
+  color: var(--dsw-alias-label-secondary);
+  flex: none;
+  transition: color 120ms ease;
+}
+
+.mutedSegment {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.failedSegment {
+  flex: none;
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.promptTruncate {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: color-mix(in srgb, var(--dsw-alias-label-primary) 40%, transparent);
+}
+
+/* Pure CSS cadencedShimmer: 1s light sweep every 3s (matches Codex Desktop wbOy). */
+.shimmer {
+  position: relative;
+  display: inline-block;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.shimmer::after {
+  content: attr(data-text);
+  position: absolute;
+  inset: 0;
+  color: color-mix(in srgb, var(--dsw-alias-label-primary) 92%, white);
+  pointer-events: none;
+  mask-image: linear-gradient(
+    90deg,
+    transparent 0%,
+    #000 22%,
+    #000 30%,
+    transparent 52%,
+    transparent 100%
+  );
+  mask-size: 260% 100%;
+  mask-position: 125% 0;
+  -webkit-mask-image: linear-gradient(
+    90deg,
+    transparent 0%,
+    #000 22%,
+    #000 30%,
+    transparent 52%,
+    transparent 100%
+  );
+  -webkit-mask-size: 260% 100%;
+  -webkit-mask-position: 125% 0;
+  animation: subagent-cadenced-shimmer 3000ms steps(48, end) infinite;
+}
+
+@keyframes subagent-cadenced-shimmer {
+  0% {
+    mask-position: 125% 0;
+    -webkit-mask-position: 125% 0;
+  }
+  33.33% {
+    mask-position: -50% 0;
+    -webkit-mask-position: -50% 0;
+  }
+  100% {
+    mask-position: -50% 0;
+    -webkit-mask-position: -50% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .avatarChip,
+  .steps,
+  .shimmer::after {
+    animation: none;
+  }
+
+  .shimmer::after {
+    display: none;
+  }
+
+  .headerRow,
+  .chevron,
+  .subRowInteractive,
+  .agentButton,
+  .agentNameText {
+    transition: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .headerRow {
+    min-height: 36px;
+  }
+
+  .subRow,
+  .subRowInteractive {
+    min-height: 32px;
+  }
+}

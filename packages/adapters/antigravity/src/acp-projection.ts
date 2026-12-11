@@ -87,6 +87,49 @@ function isDaemonToolInput(args: unknown, depth = 0): boolean {
   return false;
 }
 
+function firstText(...values: unknown[]): string {
+  for (const value of values) {
+    if (typeof value === "string" && value.trim().length > 0) return value.trim();
+  }
+  return "";
+}
+
+function firstNonEmptyLine(value: string, maxLength: number): string {
+  for (const rawLine of value.split(/\r?\n/u)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    return trimmed.length <= maxLength ? trimmed : `${trimmed.slice(0, maxLength - 1)}…`;
+  }
+  return "";
+}
+
+function unwrapSubagentInput(args: unknown, depth = 0): Record<string, unknown> {
+  if (depth > 6) return {};
+  let raw: Record<string, unknown>;
+  if (typeof args === "string") {
+    try {
+      raw = record(JSON.parse(args));
+    } catch {
+      return {};
+    }
+  } else {
+    raw = record(args);
+  }
+  const subagentsList = Array.isArray(raw.Subagents)
+    ? raw.Subagents
+    : Array.isArray(raw.subagents)
+      ? raw.subagents
+      : undefined;
+  const firstSpec = subagentsList && subagentsList.length > 0 ? record(subagentsList[0]) : {};
+  for (const wrapper of ["input", "arguments", "params", "parameters"] as const) {
+    if (raw[wrapper] !== undefined) {
+      const nested = unwrapSubagentInput(raw[wrapper], depth + 1);
+      if (Object.keys(nested).length > 0) return { ...firstSpec, ...raw, ...nested };
+    }
+  }
+  return Object.keys(firstSpec).length > 0 ? { ...raw, ...firstSpec } : raw;
+}
+
 export interface AntigravityElicitationQuestionMapping {
   questionId: string;
   selectKey: string;
@@ -392,7 +435,6 @@ export class AntigravityToolTracker {
       `tool-${this.options.turnId}-${createHash("sha256").update(event.toolCallId).digest("hex").slice(0, 20)}`,
     );
     const args = tool.args ?? tool.rawInput;
-    const input = record(args);
     const fullOutput =
       tool.rawOutput === undefined
         ? bodyText(tool.content)
@@ -430,34 +472,90 @@ export class AntigravityToolTracker {
         ...(terminal ? { exitCode: failed ? 1 : 0 } : {}),
       };
     } else if (["invokesubagent", "sendmessage"].includes(compactName)) {
+      const subagentInput = unwrapSubagentInput(args);
       const result = record(tool.rawOutput);
       const nativeId =
         uuidPattern.exec(
-          text(result.subagent_id) ||
-            text(result.agent_id) ||
-            text(result.session_id) ||
-            text(result.cascade_id),
+          firstText(
+            result.subagent_id,
+            result.agent_id,
+            result.session_id,
+            result.cascade_id,
+            result.conversation_id,
+            result.conversationId,
+            result.subagentId,
+            result.agentId,
+          ),
         )?.[0] ??
         uuidPattern.exec(fullOutput)?.[0] ??
         uuidPattern.exec(
-          text(input.subagent_id) || text(input.agent_id) || text(input.session_id),
+          firstText(
+            subagentInput.subagent_id,
+            subagentInput.agent_id,
+            subagentInput.session_id,
+            subagentInput.SubagentId,
+            subagentInput.AgentId,
+            subagentInput.SessionId,
+            subagentInput.CascadeId,
+            subagentInput.ConversationId,
+            subagentInput.Recipient,
+            subagentInput.recipient,
+          ),
         )?.[0];
-      const nativeConfiguration = subagentConfiguration(input);
+      const nativeConfiguration = subagentConfiguration(subagentInput);
+      const prompt = firstText(
+        subagentInput.Prompt,
+        subagentInput.prompt,
+        subagentInput.Message,
+        subagentInput.message,
+        subagentInput.Task,
+        subagentInput.task,
+      );
+      const roleLabel = firstText(
+        subagentInput.Role,
+        subagentInput.role,
+        subagentInput.Description,
+        subagentInput.description,
+        subagentInput.Title,
+        subagentInput.title,
+        subagentInput.Name,
+        subagentInput.name,
+      );
+      const typeName = firstText(
+        subagentInput.TypeName,
+        subagentInput.typeName,
+        subagentInput.type_name,
+        subagentInput.subagent_type,
+        subagentInput.subagentType,
+        subagentInput.agent_type,
+        subagentInput.agentType,
+      );
+      const explicitToolTitle =
+        tool.title && compactToolName(tool.title) !== compactName ? tool.title.trim() : "";
+      const promptHeadline = firstNonEmptyLine(prompt, 80);
+      const description =
+        roleLabel || explicitToolTitle || promptHeadline || typeName || "Antigravity Subagent";
+      const subagentRole =
+        typeName && typeName !== description
+          ? typeName
+          : firstText(subagentInput.Role, subagentInput.role) !== description
+            ? firstText(subagentInput.Role, subagentInput.role)
+            : undefined;
       state.item = {
         type: "subagentDelegation",
         itemId,
         operation: compactToolName(name) === "sendmessage" ? "send" : "spawn",
-        ...(text(input.prompt) || text(input.message)
-          ? { prompt: text(input.prompt) || text(input.message) }
-          : {}),
+        ...(prompt ? { prompt } : {}),
         subagents: [
           {
             subagentId: nativeId ?? event.toolCallId,
             ...(nativeId ? { nativeSubagentId: nativeId } : {}),
-            description: text(input.description) || tool.title || name,
+            description,
+            ...(subagentRole ? { role: subagentRole } : {}),
             ...this.options.parentConfiguration,
             ...nativeConfiguration,
-            background: input.run_in_background === true,
+            background:
+              subagentInput.run_in_background === true || subagentInput.RunInBackground === true,
             status: terminal ? (failed ? "failed" : "completed") : "running",
             ...(output ? { resultSummary: output } : {}),
           },

@@ -1,11 +1,15 @@
-import type {
-  HostAgentMessageItem,
-  HostItemOutcome,
-  HostItemSnapshot,
-  HostReasoningItem,
-  HostThreadSnapshot,
-  HostToolOutput,
-  HistoricalTurnOutcome,
+import {
+  subagentConfiguration,
+  type HostAgentMessageItem,
+  type HostItemOutcome,
+  type HostItemSnapshot,
+  type HostReasoningItem,
+  type HostSubagentDelegationItem,
+  type HostSubagentState,
+  type HostSubagentStatus,
+  type HostThreadSnapshot,
+  type HostToolOutput,
+  type HistoricalTurnOutcome,
 } from "@codexhost/harness-adapter";
 import {
   harnessIdSchema,
@@ -191,7 +195,156 @@ function toolOutput(value: unknown): HostToolOutput | undefined {
   return text.length > 0 ? { content: [{ type: "text", text }] } : undefined;
 }
 
-function snapshotItems(entries: OmpEntry[], outcome: HistoricalTurnOutcome): HostItemSnapshot[] {
+function nonBlankString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim().length > 0 ? value : undefined;
+}
+
+function historicalSubagentStatus(value: unknown): HostSubagentStatus | undefined {
+  if (value === "pending" || value === "running" || value === "completed" || value === "failed") {
+    return value;
+  }
+  if (value === "aborted" || value === "interrupted") return "interrupted";
+  return undefined;
+}
+
+interface OmpWaitJobState {
+  status?: HostSubagentStatus;
+  model?: string;
+  reasoningEffort?: string;
+}
+
+function collectWaitJobStates(entries: readonly OmpEntry[]): Map<string, OmpWaitJobState> {
+  const states = new Map<string, OmpWaitJobState>();
+  for (const entry of entries) {
+    const nativeMessage = message(entry);
+    if (
+      !nativeMessage ||
+      nativeMessage.role !== "toolResult" ||
+      nativeMessage.toolName !== "wait" ||
+      !isRecord(nativeMessage.details) ||
+      !Array.isArray(nativeMessage.details.jobs)
+    ) {
+      continue;
+    }
+    for (const job of nativeMessage.details.jobs) {
+      if (!isRecord(job) || job.type !== "task") continue;
+      const id = nonBlankString(job.id);
+      if (!id) continue;
+      const previous = states.get(id) ?? {};
+      const config = subagentConfiguration(job);
+      const status = historicalSubagentStatus(job.status) ?? previous.status;
+      const model = nonBlankString(job.resolvedModelIdentity) ?? config.model ?? previous.model;
+      const reasoningEffort =
+        nonBlankString(job.resolvedThinkingLevel) ??
+        config.reasoningEffort ??
+        previous.reasoningEffort;
+      states.set(id, {
+        ...(status ? { status } : {}),
+        ...(model ? { model } : {}),
+        ...(reasoningEffort ? { reasoningEffort } : {}),
+      });
+    }
+  }
+  return states;
+}
+
+function taskSubagentDelegations(
+  call: { entryId: string; ordinal: number; name: string; arguments: JsonValue },
+  nativeMessage: Record<string, unknown>,
+  waitJobs: ReadonlyMap<string, OmpWaitJobState>,
+): HostItemSnapshot[] | null {
+  if (call.name !== "task" || !isRecord(nativeMessage.details)) return null;
+  const details = nativeMessage.details;
+  const results = Array.isArray(details.results) ? details.results : [];
+  const progress = Array.isArray(details.progress) ? details.progress : [];
+  const fromResults = results.length > 0;
+  const rows = fromResults ? results : progress;
+  if (rows.length === 0) return null;
+
+  const argTasks =
+    isRecord(call.arguments) && Array.isArray(call.arguments.tasks) ? call.arguments.tasks : [];
+  const background = isRecord(details.async);
+  const delegations: HostItemSnapshot[] = [];
+
+  for (const [index, raw] of rows.entries()) {
+    if (!isRecord(raw)) continue;
+    const nativeSubagentId = nonBlankString(raw.id);
+    if (!nativeSubagentId) continue;
+
+    const matchingArg = argTasks.find(
+      (candidate): candidate is JsonObject =>
+        isRecord(candidate) && candidate.name === nativeSubagentId,
+    );
+    const fallbackArg = isRecord(argTasks[index]) ? (argTasks[index] as JsonObject) : undefined;
+    const argTask = matchingArg ?? fallbackArg;
+
+    const role = nonBlankString(raw.agent) ?? nonBlankString(argTask?.agent);
+    const description =
+      nonBlankString(raw.description) ??
+      nonBlankString(argTask?.description) ??
+      (role ? `${role} delegation` : "Subagent delegation");
+    const prompt =
+      nonBlankString(raw.assignment) ?? nonBlankString(raw.task) ?? nonBlankString(argTask?.task);
+    const waitJob = waitJobs.get(nativeSubagentId);
+    const resultStatus: HostSubagentStatus | undefined = fromResults
+      ? raw.aborted === true
+        ? "interrupted"
+        : (typeof raw.exitCode === "number" && raw.exitCode !== 0) || nonBlankString(raw.error)
+          ? "failed"
+          : (historicalSubagentStatus(raw.status) ?? "completed")
+      : historicalSubagentStatus(raw.status);
+    const status: HostSubagentStatus =
+      waitJob?.status ?? resultStatus ?? (nativeMessage.isError === true ? "failed" : "completed");
+    const config = subagentConfiguration(raw);
+    const model = waitJob?.model ?? nonBlankString(raw.resolvedModelIdentity) ?? config.model;
+    const reasoningEffort =
+      waitJob?.reasoningEffort ??
+      nonBlankString(raw.resolvedThinkingLevel) ??
+      config.reasoningEffort;
+
+    const subagent: HostSubagentState = {
+      subagentId: nativeSubagentId,
+      nativeSubagentId,
+      description,
+      ...(role ? { role } : {}),
+      ...(model ? { model } : {}),
+      ...(reasoningEffort ? { reasoningEffort } : {}),
+      background,
+      status,
+    };
+    const item: HostSubagentDelegationItem = {
+      type: "subagentDelegation",
+      itemId: hostItemIdSchema.parse(
+        `omp-item-v1-${call.entryId}-subagent-${call.ordinal}-${index}`,
+      ),
+      operation: "spawn",
+      ...(prompt ? { prompt } : {}),
+      subagents: [subagent],
+    };
+    const outcome: HostItemOutcome =
+      status === "failed"
+        ? {
+            status: "failed",
+            error: {
+              code: "nativeFailure",
+              message: "Omp Subagent delegation failed",
+              retryable: false,
+            },
+          }
+        : status === "interrupted"
+          ? { status: "cancelled", reason: "Cancelled by user" }
+          : { status: "succeeded" };
+    delegations.push({ item, outcome });
+  }
+
+  return delegations.length > 0 ? delegations : null;
+}
+
+function snapshotItems(
+  entries: OmpEntry[],
+  outcome: HistoricalTurnOutcome,
+  waitJobs: ReadonlyMap<string, OmpWaitJobState>,
+): HostItemSnapshot[] {
   const snapshots: HostItemSnapshot[] = [];
   const toolCalls = new Map<
     string,
@@ -255,6 +408,11 @@ function snapshotItems(entries: OmpEntry[], outcome: HistoricalTurnOutcome): Hos
     }
     const call = toolCalls.get(nativeMessage.toolCallId);
     if (!call || call.name !== nativeMessage.toolName) continue;
+    const delegations = taskSubagentDelegations(call, nativeMessage, waitJobs);
+    if (delegations) {
+      snapshots.push(...delegations);
+      continue;
+    }
     const output = toolOutput(nativeMessage.content);
     const item = {
       ...projectOmpToolItem({
@@ -295,6 +453,7 @@ export function mapOmpSnapshot(
   state: OmpHistoryState,
 ): HostThreadSnapshot {
   const active = activeOmpEntries(history);
+  const waitJobs = collectWaitJobStates(active);
   const turns: HostThreadSnapshot["turns"] = [];
   const models = createOmpModelIndex([
     ...(state.models ?? []),
@@ -337,7 +496,7 @@ export function mapOmpSnapshot(
       checkpoint,
       ...(timing ? timing : {}),
       input: [{ type: "text", text: userText }],
-      items: snapshotItems(entries, outcome),
+      items: snapshotItems(entries, outcome, waitJobs),
       outcome,
       ...(effectiveModel ? { model: models.ref(effectiveModel) } : {}),
     });

@@ -52,6 +52,13 @@ export const WEB_HANDOFF_PROJECTION = "codexhostHandoff";
 
 /** Notification that the Host refreshed an external Harness Account cache; re-read it without `refresh`. */
 export const HARNESS_ACCOUNTS_CHANGED_METHOD = "codexhost/harness/accounts/changed";
+export const RELATED_THREADS_LIST_METHOD = "codexhost/relatedThreads/list" as const;
+export const RELATED_THREADS_READ_METHOD = "codexhost/relatedThreads/read" as const;
+export const RELATED_THREADS_FOLLOW_METHOD = "codexhost/relatedThreads/follow" as const;
+export const RELATED_THREADS_HOST_READ_METHOD = "codexhost/relatedThreads/hostRead" as const;
+export const RELATED_THREADS_CHANGED_EVENT = "codexhost/related-threads-changed" as const;
+export const RELATED_THREAD_HIDDEN_ERROR_CODE = "session/related-thread-hidden" as const;
+export const RELATED_THREAD_IMAGE_PATH = "/api/codexhost/related-threads/image" as const;
 export const NATIVE_CODEX_GOAL_MAX_OBJECTIVE_CHARS = 4_000;
 
 export const THREAD_SECTION_CAPABILITY = "threadSectionsV1";

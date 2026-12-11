@@ -6,6 +6,7 @@ import {
   type ClientChannelCursor,
   type ClientChannelEvent,
   type HarnessId,
+  type RelatedThreadKind,
 } from "@codexhost/shared-contracts";
 import { bumpSectionMutationEpoch } from "./external-thread-sections.js";
 
@@ -233,6 +234,15 @@ export class ClientChannelEvents {
       type: "extensions-changed",
       cursor: { epoch: this.epoch, sequence: ++this.sequence },
       revision,
+    });
+  }
+  relatedThreadsChanged(parentId: string, kind: RelatedThreadKind, childId?: string): void {
+    this.publish({
+      type: "related-threads-changed",
+      cursor: { epoch: this.epoch, sequence: ++this.sequence },
+      parentId,
+      kind,
+      ...(childId ? { childId } : {}),
     });
   }
   private removeListener(listener: (event: ClientChannelEvent) => void): void {

@@ -3604,14 +3604,22 @@ export class ChSessions {
         ),
       };
     });
+    const isRemoteHostCaller = (context: {
+      relay: boolean;
+      auth?: { local: boolean } | undefined;
+      loopback?: boolean | undefined;
+    }): boolean =>
+      context.relay ||
+      (context.auth !== undefined ? !context.auth.local : context.loopback === false);
+
     rpc.register("session/workspacePathApplications", async (args, context) => {
-      // Like opening, the list describes the Host desktop; relayed callers do not see it.
-      if (context.relay || !this.fileApplications) return [];
+      // Like opening, the list describes the Host desktop; relayed and remote callers do not see it.
+      if (isRemoteHostCaller(context) || !this.fileApplications) return [];
       const { path } = requestOf<{ path: unknown }>(args);
       return this.fileApplications(path);
     });
     rpc.register("session/openWorkspacePath", async (args, context) => {
-      if (context.relay)
+      if (isRemoteHostCaller(context))
         throw new RpcError(
           "session/open-unavailable",
           "Remote connections cannot open Host files.",

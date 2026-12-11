@@ -5,8 +5,23 @@
  * Local access is stricter: any sign of forwarding makes a request non-local, even from a trusted
  * proxy, because a tunnel ending on the loopback interface is not this computer.
  */
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { isIP, type Socket } from "node:net";
 import type { IncomingMessage } from "node:http";
+
+/**
+ * Internal loopback header set by the in-process Relay v2 bridge on its local HTTP/WS requests.
+ * Paired with a per-process 256-bit random token and accepted only on loopback sockets so
+ * remote clients or other local processes cannot forge relay trust.
+ */
+export const RELAY_V2_BRIDGE_HEADER = "x-codexhost-relay-bridge";
+
+const RELAY_V2_BRIDGE_SECRET = randomBytes(32).toString("base64url");
+const RELAY_V2_BRIDGE_SECRET_BYTES = Buffer.from(RELAY_V2_BRIDGE_SECRET, "utf8");
+
+export function relayV2BridgeHeaderValue(): string {
+  return RELAY_V2_BRIDGE_SECRET;
+}
 
 function normalizedAddress(address: string | undefined): string {
   const value = (address ?? "").trim().toLowerCase();
@@ -32,7 +47,8 @@ export function isLocalConnection(request: IncomingMessage): boolean {
   const address = normalizedAddress(request.socket.remoteAddress);
   if (!isLoopbackAddress(address)) return false;
   const forwarded = Object.keys(request.headers).some(
-    (name) => name === "forwarded" || name.startsWith("x-forwarded-"),
+    (name) =>
+      name === "forwarded" || name.startsWith("x-forwarded-") || name === RELAY_V2_BRIDGE_HEADER,
   );
   if (forwarded) return false;
   try {
@@ -58,11 +74,25 @@ export class RequestTrust {
     }
   >();
 
+  /** Whether this request arrived through a Relay v1 TLS socket or the in-process Relay v2 bridge. */
+  isRelay(request: IncomingMessage): boolean {
+    if (this.relaySockets.has(request.socket)) return true;
+    const address = normalizedAddress(request.socket.remoteAddress);
+    if (!isLoopbackAddress(address)) return false;
+    const token = request.headers[RELAY_V2_BRIDGE_HEADER];
+    if (typeof token !== "string") return false;
+    const candidate = Buffer.from(token, "utf8");
+    return (
+      candidate.length === RELAY_V2_BRIDGE_SECRET_BYTES.length &&
+      timingSafeEqual(candidate, RELAY_V2_BRIDGE_SECRET_BYTES)
+    );
+  }
+
   /** Direct ICE is useful only when the existing connection goes through an intermediary. */
   offersSidebarDirect(request: IncomingMessage): boolean {
     if (isLocalConnection(request)) return false;
     const address = normalizedAddress(request.socket.remoteAddress);
-    if (this.relaySockets.has(request.socket) || this.proxies.has(address)) return true;
+    if (this.isRelay(request) || this.proxies.has(address)) return true;
     if (!isLoopbackAddress(address)) return false;
     const client = normalizedAddress(lastHeaderValue(request.headers["x-forwarded-for"]));
     const family = isIP(client);
@@ -120,7 +150,7 @@ export class RequestTrust {
 
   /** Whether the browser reached this server over HTTPS, as far as can be trusted. */
   secure(request: IncomingMessage): boolean {
-    if (this.relaySockets.has(request.socket)) return true;
+    if (this.isRelay(request)) return true;
     return (
       this.fromTrustedProxy(request) &&
       lastHeaderValue(request.headers["x-forwarded-proto"]) === "https"

@@ -14,6 +14,7 @@ import { WebSocket, WebSocketServer, type RawData } from "ws";
 import {
   completeClientHandshake,
   createClientHello,
+  MUX_ACK,
   MUX_HTTP_REQ_BODY,
   MUX_HTTP_REQ_END,
   MUX_HTTP_REQ_HEAD,
@@ -25,17 +26,26 @@ import {
   MUX_PONG,
   MUX_STREAM_RST,
   MUX_WS_BINARY,
+  MUX_WS_BINARY_PART,
   MUX_WS_CLOSE,
+  MUX_WS_MAX_MESSAGE_BYTES,
   MUX_WS_OPEN,
   MUX_WS_OPEN_OK,
   MUX_WS_TEXT,
+  MUX_WS_TEXT_GZIP,
+  MUX_WS_TEXT_GZIP_PART,
+  MUX_WS_TEXT_PART,
   RELAY_V2_MAX_FRAME_BYTES,
   RelayV2Cipher,
   RelayV2CryptoError,
-  splitMuxChunks,
   type MuxFrame,
   type MuxHeaders,
 } from "./remote-relay-v2/crypto.ts";
+import {
+  encodeWsMuxFrames,
+  splitMuxChunks,
+  WsFragmentAssembler,
+} from "./remote-relay-v2/ws-fragments.ts";
 import { buildRelayV2WsUrl, createRelayV2WsOptions } from "./remote-relay-v2/links.ts";
 import { parsePeerUrl, resolveAndValidatePeerHost, type PeerDnsLookup } from "./peer-host-store.ts";
 import { RpcError } from "./transport.ts";
@@ -106,6 +116,7 @@ interface PendingWsStream {
   opened: boolean;
   closed: boolean;
   pending: Array<{ kind: "text"; text: string } | { kind: "binary"; data: Buffer }>;
+  rxAssembler: WsFragmentAssembler;
 }
 
 export interface PeerRelayV2TunnelOptions {
@@ -510,6 +521,12 @@ export class PeerRelayV2Tunnel {
     return true;
   }
 
+  private sendWsPayload(streamId: number, payload: Buffer, isBinary: boolean): void {
+    for (const frame of encodeWsMuxFrames(streamId, payload, isBinary)) {
+      if (!this.sendMux(frame)) break;
+    }
+  }
+
   private handleInboundMuxFrame(frame: MuxFrame): void {
     switch (frame.type) {
       case MUX_HTTP_RES_HEAD: {
@@ -566,24 +583,46 @@ export class PeerRelayV2Tunnel {
         entry.opened = true;
         for (const item of entry.pending) {
           if (item.kind === "text") {
-            this.sendMux({ type: MUX_WS_TEXT, streamId: frame.streamId, text: item.text });
+            this.sendWsPayload(frame.streamId, Buffer.from(item.text, "utf8"), false);
           } else {
-            this.sendMux({ type: MUX_WS_BINARY, streamId: frame.streamId, data: item.data });
+            this.sendWsPayload(frame.streamId, item.data, true);
           }
         }
         entry.pending = [];
         return;
       }
-      case MUX_WS_TEXT: {
+      case MUX_WS_TEXT:
+      case MUX_WS_TEXT_PART:
+      case MUX_WS_BINARY:
+      case MUX_WS_BINARY_PART:
+      case MUX_WS_TEXT_GZIP:
+      case MUX_WS_TEXT_GZIP_PART: {
         const entry = this.wsStreams.get(frame.streamId);
-        if (!entry || entry.closed || entry.ws.readyState !== WebSocket.OPEN) return;
-        entry.ws.send(frame.text, { binary: false });
-        return;
-      }
-      case MUX_WS_BINARY: {
-        const entry = this.wsStreams.get(frame.streamId);
-        if (!entry || entry.closed || entry.ws.readyState !== WebSocket.OPEN) return;
-        entry.ws.send(frame.data, { binary: true });
+        if (!entry || entry.closed) return;
+        const assembled = entry.rxAssembler.push(frame);
+        if (assembled.status === "incomplete") return;
+        if (assembled.status === "error") {
+          if (entry.ws.readyState === WebSocket.OPEN) {
+            entry.ws.close(assembled.closeCode, assembled.reason.slice(0, 123));
+          } else {
+            entry.closed = true;
+            this.wsStreams.delete(frame.streamId);
+            entry.ws.terminate();
+            this.sendMux({
+              type: MUX_WS_CLOSE,
+              streamId: frame.streamId,
+              code: isSendableWsCloseCode(assembled.closeCode) ? assembled.closeCode : 1002,
+              reason: assembled.reason.slice(0, 123),
+            });
+          }
+          return;
+        }
+        if (entry.ws.readyState !== WebSocket.OPEN) return;
+        if (assembled.kind === "text") {
+          entry.ws.send(assembled.text, { binary: false });
+        } else {
+          entry.ws.send(assembled.data, { binary: true });
+        }
         return;
       }
       case MUX_WS_CLOSE: {
@@ -606,6 +645,7 @@ export class PeerRelayV2Tunnel {
         this.sendMux({ type: MUX_PONG, streamId: frame.streamId, payload: frame.payload });
         return;
       case MUX_PONG:
+      case MUX_ACK:
       case MUX_HTTP_REQ_HEAD:
       case MUX_HTTP_REQ_BODY:
       case MUX_HTTP_REQ_END:
@@ -714,6 +754,7 @@ export class PeerRelayV2Tunnel {
         opened: false,
         closed: false,
         pending: [],
+        rxAssembler: new WsFragmentAssembler(MUX_WS_MAX_MESSAGE_BYTES),
       };
       this.wsStreams.set(streamId, entry);
 
@@ -732,6 +773,7 @@ export class PeerRelayV2Tunnel {
         open: {
           path: req.url && req.url.startsWith("/") ? req.url : "/",
           protocols,
+          acceptEncoding: "gzip",
         },
       });
       if (!opened) {
@@ -744,6 +786,10 @@ export class PeerRelayV2Tunnel {
       localWs.on("message", (data: RawData, isBinary: boolean) => {
         if (entry.closed) return;
         const buf = rawDataToBuffer(data);
+        if (buf.length > MUX_WS_MAX_MESSAGE_BYTES) {
+          localWs.close(1009, "message too large");
+          return;
+        }
         if (!entry.opened) {
           if (entry.pending.length < MAX_PENDING_WS_FRAMES) {
             entry.pending.push(
@@ -754,11 +800,7 @@ export class PeerRelayV2Tunnel {
           }
           return;
         }
-        if (isBinary) {
-          this.sendMux({ type: MUX_WS_BINARY, streamId, data: buf });
-        } else {
-          this.sendMux({ type: MUX_WS_TEXT, streamId, text: buf.toString("utf8") });
-        }
+        this.sendWsPayload(streamId, buf, isBinary);
       });
 
       localWs.once("close", (code, reason) => {

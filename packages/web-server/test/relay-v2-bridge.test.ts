@@ -6,7 +6,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
-import { deflateSync } from "node:zlib";
+import { deflateSync, gzipSync } from "node:zlib";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 import { deriveId } from "@codexhost/remote-relay/protocol";
 import {
@@ -14,16 +14,27 @@ import {
   webAccessStateSchema,
   webRelayStateSchema,
 } from "@codexhost/shared-contracts";
+import { registerAccessTokenRpc } from "../src/access-token-rpc.ts";
 import { AccessTokenStore } from "../src/access-tokens.ts";
 import { AccessAuth, CredentialConnections, LOCAL_CREDENTIAL } from "../src/auth.ts";
 import { readServiceOptions } from "../src/background-service.ts";
+import { ChSessions } from "../src/ch-sessions.ts";
 import {
   OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
   relayV2WebEntryUrl,
 } from "../src/remote-relay/settings.ts";
 import { PeerHostManager } from "../src/peer-host-manager.ts";
 import { PeerHostStore, parseConnectionLink } from "../src/peer-host-store.ts";
-import { isLocalConnection, RequestTrust } from "../src/request-trust.ts";
+import { PeerRelayV2Tunnel } from "../src/peer-relay-v2-tunnel.ts";
+import {
+  isLocalConnection,
+  RELAY_V2_BRIDGE_HEADER,
+  relayV2BridgeHeaderValue,
+  RequestTrust,
+} from "../src/request-trust.ts";
+import { classifyRemoteAccessChannel } from "../src/web-telemetry.ts";
+import { Workspaces } from "../src/workspaces.ts";
+import { FakeChHost } from "./support/ch-host.ts";
 import { relayIdentity } from "../src/remote-relay/identity.ts";
 import {
   registerRelayPairRpc,
@@ -47,10 +58,14 @@ import {
   MUX_PONG,
   MUX_STREAM_RST,
   MUX_WS_BINARY,
+  MUX_WS_BINARY_PART,
   MUX_WS_CLOSE,
   MUX_WS_OPEN,
   MUX_WS_OPEN_OK,
   MUX_WS_TEXT,
+  MUX_WS_TEXT_GZIP,
+  MUX_WS_TEXT_GZIP_PART,
+  MUX_WS_TEXT_PART,
   PACKET_RESUME_OK,
   PACKET_RESUME_REJECT,
   RELAY_V2_MAX_FRAME_BYTES,
@@ -74,8 +89,9 @@ import {
 } from "../../../services/relay-v2/web-shell/boot.js";
 import { RelayV2MuxSession } from "../../../services/relay-v2/web-shell/mux.js";
 import { buildRelayV2WsUrl, parseRelayV2SetupLink } from "../src/remote-relay-v2/links.ts";
+import { WsFragmentAssembler } from "../src/remote-relay-v2/ws-fragments.ts";
 import { DataDir } from "../src/store.ts";
-import { EventHub, RpcRegistry } from "../src/transport.ts";
+import { EventHub, RpcRegistry, StreamRegistry } from "../src/transport.ts";
 import { until } from "./support/relay.ts";
 
 function rawToBuffer(data: RawData): Buffer {
@@ -95,6 +111,7 @@ async function startMockRelayV2(
     basePath?: string;
     heartbeatIntervalMs?: number;
     standbyPool?: boolean;
+    enforceMaxFrameBytes?: boolean;
   } = {},
 ) {
   const basePath = (options.basePath ?? "").replace(/\/+$/u, "");
@@ -114,7 +131,13 @@ async function startMockRelayV2(
           dst.close(4400, "binary only");
           return;
         }
-        dst.send(rawToBuffer(data), { binary: true });
+        const buf = rawToBuffer(data);
+        if (options.enforceMaxFrameBytes && buf.length > RELAY_V2_MAX_FRAME_BYTES) {
+          src.close(1009, "frame too large");
+          dst.close(1009, "frame too large");
+          return;
+        }
+        dst.send(buf, { binary: true });
       });
       src.once("close", (code, reason) => {
         if (dst.readyState === WebSocket.OPEN || dst.readyState === WebSocket.CONNECTING) {
@@ -1705,4 +1728,670 @@ it("uploads >300 KiB real PNG and multipart FormData byte-for-byte through No-SW
   assert.equal(mpJson.fileBytes, multipartBytes.length);
   assert.equal(mpJson.fileSha256, createHash("sha256").update(multipartBytes).digest("hex"));
   assert.ok(maxObservedWireFrame > 64 * 1024 && maxObservedWireFrame <= RELAY_V2_MAX_FRAME_BYTES);
+});
+
+it("fragments and reassembles >300 KiB multi-byte UTF-8 and binary WS messages bidirectionally over PeerRelayV2Tunnel under 256 KiB wire cap", async (t) => {
+  const relayServer = await startMockRelayV2(t, { enforceMaxFrameBytes: true });
+  const data = createTempData(t, "relay-v2-peer-ws-frag-");
+  const id = relayIdentity(data);
+  const psk = "ch_peer_frag_psk_0123456789abcdef";
+
+  const backend = createServer((_req, res) => {
+    res.writeHead(200).end("ok");
+  });
+  const backendWss = new WebSocketServer({ noServer: true, perMessageDeflate: false });
+  backend.on("upgrade", (req, socket, head) => {
+    backendWss.handleUpgrade(req, socket, head, (ws) => {
+      ws.on("message", (payload, isBinary) => {
+        const buf = rawToBuffer(payload);
+        if (isBinary) {
+          ws.send(Buffer.concat([Buffer.from("bin-ack:", "ascii"), buf]), { binary: true });
+        } else {
+          ws.send(`txt-ack:${buf.toString("utf8")}`, { binary: false });
+        }
+      });
+    });
+  });
+  backend.listen(0, "127.0.0.1");
+  await once(backend, "listening");
+  const backendPort = (backend.address() as { port: number }).port;
+  t.after(() => {
+    for (const c of backendWss.clients) c.terminate();
+    backendWss.close();
+    backend.close();
+  });
+
+  let registered = false;
+  const hostClient = connectRelayV2({
+    relayUrl: relayServer.baseUrl,
+    identity: id,
+    appVersion: "1.7.0-peer-frag",
+    localPort: () => backendPort,
+    getPskCandidates: () => [psk],
+    connecting: () => {},
+    registered: () => {
+      registered = true;
+    },
+    stopped: () => {},
+  });
+  t.after(() => hostClient.close());
+  await until(() => registered);
+
+  const tunnel = new PeerRelayV2Tunnel({
+    relayUrl: relayServer.baseUrl,
+    hostId: id.id,
+    token: psk,
+    allowLoopback: true,
+  });
+  t.after(() => tunnel.close());
+  const localPort = await tunnel.ensureConnected();
+
+  const clientWs = new WebSocket(`ws://127.0.0.1:${String(localPort)}/api/remote.mux`, {
+    perMessageDeflate: false,
+  });
+  t.after(() => clientWs.terminate());
+  await once(clientWs, "open");
+
+  // 1) >300 KiB multi-byte UTF-8 (Chinese + emoji, ~400 KiB raw UTF-8; also exercises gzipped H2C reply)
+  const largeUtf8 = "中文分片测试🚀✨".repeat(16_000);
+  assert.ok(Buffer.byteLength(largeUtf8, "utf8") > 350 * 1024);
+  clientWs.send(largeUtf8, { binary: false });
+  const [utf8Reply, utf8IsBinary] = (await once(clientWs, "message")) as [RawData, boolean];
+  assert.equal(utf8IsBinary, false);
+  assert.equal(rawToBuffer(utf8Reply).toString("utf8"), `txt-ack:${largeUtf8}`);
+
+  // 2) >300 KiB incompressible UTF-8 (multi-byte CJK/emoji mixed with random hex) exercises MUX_WS_TEXT_PART H2C too
+  const incompressibleUtf8 = Array.from(
+    { length: 4500 },
+    () => `中🚀${randomBytes(36).toString("hex")}`,
+  ).join("");
+  assert.ok(Buffer.byteLength(incompressibleUtf8, "utf8") > 320 * 1024);
+  clientWs.send(incompressibleUtf8, { binary: false });
+  const [incompReply, incompIsBinary] = (await once(clientWs, "message")) as [RawData, boolean];
+  assert.equal(incompIsBinary, false);
+  assert.equal(rawToBuffer(incompReply).toString("utf8"), `txt-ack:${incompressibleUtf8}`);
+
+  // 3) >300 KiB random binary payload round-trips cleanly via MUX_WS_BINARY_PART + MUX_WS_BINARY
+  const largeBinary = randomBytes(350 * 1024 + 137);
+  clientWs.send(largeBinary, { binary: true });
+  const [binReply, binIsBinary] = (await once(clientWs, "message")) as [RawData, boolean];
+  assert.equal(binIsBinary, true);
+  assert.deepEqual(
+    rawToBuffer(binReply),
+    Buffer.concat([Buffer.from("bin-ack:", "ascii"), largeBinary]),
+  );
+
+  clientWs.close();
+});
+
+it("marks Relay v2 HTTP and WS loopback traffic as trusted relay, enables offersSidebarDirect, and blocks Host file open RPCs", async (t) => {
+  const relayServer = await startMockRelayV2(t);
+  const data = createTempData(t, "relay-v2-trust-");
+  const tokens = new AccessTokenStore(data);
+  t.after(() => tokens.close());
+  const psk = tokens.current().secret;
+  const trust = new RequestTrust(undefined);
+  const auth = new AccessAuth(tokens, trust, new CredentialConnections());
+
+  // Spoofed bridge headers must fail trust checks on wrong secret or non-loopback peer.
+  const spoofedWrongSecret = {
+    headers: { [RELAY_V2_BRIDGE_HEADER]: "forged-secret" },
+    socket: { remoteAddress: "127.0.0.1", localPort: 4400 },
+  } as unknown as IncomingMessage;
+  assert.equal(trust.isRelay(spoofedWrongSecret), false);
+  assert.equal(isLocalConnection(spoofedWrongSecret), false);
+
+  const spoofedNonLoopback = {
+    headers: { [RELAY_V2_BRIDGE_HEADER]: relayV2BridgeHeaderValue() },
+    socket: { remoteAddress: "198.51.100.42", localPort: 4400 },
+  } as unknown as IncomingMessage;
+  assert.equal(trust.isRelay(spoofedNonLoopback), false);
+
+  const host = new FakeChHost();
+  const workspaceDir = data.path("ws");
+  host.add("local-thread", workspaceDir);
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(data, workspaceDir),
+    new EventHub(workspaceDir),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    async () => ({ opened: true }),
+    undefined,
+    async () => [{ id: "/Apps/Viewer.app", name: "Viewer", default: true }],
+  );
+  t.after(() => sessions.close());
+
+  const rpc = new RpcRegistry();
+  const streams = new StreamRegistry();
+  sessions.register(rpc, streams);
+
+  let observedHttpTrust:
+    | {
+        isRelay: boolean;
+        offersSidebarDirect: boolean;
+        secure: boolean;
+        local: boolean;
+        channel: string | null;
+      }
+    | undefined;
+  let observedWsTrust:
+    | {
+        isRelay: boolean;
+        offersSidebarDirect: boolean;
+        secure: boolean;
+        local: boolean;
+        channel: string | null;
+      }
+    | undefined;
+
+  const backend = createServer((req, res) => {
+    const pathname = (req.url ?? "/").split("?")[0] ?? "/";
+    void (async () => {
+      const admission = await auth.gate(req, res, pathname);
+      if (admission.handled) return;
+      observedHttpTrust = {
+        isRelay: trust.isRelay(req),
+        offersSidebarDirect: trust.offersSidebarDirect(req),
+        secure: trust.secure(req),
+        local: isLocalConnection(req),
+        channel: classifyRemoteAccessChannel(req, trust, "self-hosted"),
+      };
+      if (req.method === "POST" && pathname.startsWith("/api/")) {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(chunk as Buffer);
+        const reply = await rpc.handleHttp(
+          Buffer.concat(chunks).toString("utf8"),
+          admission.auth,
+          (cb) => res.once("finish", cb),
+          trust.isRelay(req),
+          undefined,
+          undefined,
+          isLocalConnection(req),
+        );
+        res.writeHead(200, { "content-type": "application/json" }).end(reply);
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true }));
+    })();
+  });
+  const backendWss = new WebSocketServer({ noServer: true, perMessageDeflate: false });
+  backend.on("upgrade", (req, socket, head) => {
+    const cred = auth.admitUpgrade(req, socket);
+    if (!cred) return;
+    observedWsTrust = {
+      isRelay: trust.isRelay(req),
+      offersSidebarDirect: trust.offersSidebarDirect(req),
+      secure: trust.secure(req),
+      local: isLocalConnection(req),
+      channel: classifyRemoteAccessChannel(req, trust, "official"),
+    };
+    backendWss.handleUpgrade(req, socket, head, (ws) => {
+      ws.send(JSON.stringify({ isRelay: trust.isRelay(req) }));
+    });
+  });
+
+  backend.listen(0, "127.0.0.1");
+  await once(backend, "listening");
+  const backendPort = (backend.address() as { port: number }).port;
+  t.after(() => {
+    for (const c of backendWss.clients) c.terminate();
+    backendWss.close();
+    backend.close();
+  });
+
+  const relay = new RemoteRelay(data, true, backend, trust, undefined, {
+    localPort: () => backendPort,
+    appVersion: "1.7.0-trust",
+    accessTokens: tokens,
+  });
+  t.after(() => relay.close());
+  relay.setEnabled(true, undefined, {
+    protocol: "v2",
+    kind: "self-hosted",
+    relayUrl: relayServer.baseUrl,
+  });
+  await until(() => relay.state.status === "connected");
+
+  const client = await openDirectE2eeClient({
+    relayUrl: relayServer.baseUrl,
+    hostId: relayIdentity(data).id,
+    psk,
+  });
+  t.after(() => client.close());
+
+  const callRpcOverRelay = async (streamId: number, method: string, args: unknown) => {
+    const body = Buffer.from(
+      JSON.stringify({
+        type: "client-request",
+        rpcId: String(streamId),
+        method,
+        payload: { args },
+      }),
+      "utf8",
+    );
+    client.sendMux({
+      type: MUX_HTTP_REQ_HEAD,
+      streamId,
+      head: {
+        method: "POST",
+        path: `/api/${method}`,
+        headers: {
+          "content-type": "application/json",
+          [RELAY_V2_BRIDGE_HEADER]: "forged-by-remote-client",
+        },
+        hasBody: true,
+      },
+    });
+    client.sendMux({ type: MUX_HTTP_REQ_BODY, streamId, chunk: body });
+    client.sendMux({ type: MUX_HTTP_REQ_END, streamId });
+    const head = await client.nextMux();
+    assert.equal(head.type, MUX_HTTP_RES_HEAD);
+    assert.equal(head.head.status, 200);
+    const chunks: Buffer[] = [];
+    for (;;) {
+      const f = await client.nextMux();
+      if (f.type === MUX_HTTP_RES_END) break;
+      assert.equal(f.type, MUX_HTTP_RES_BODY);
+      chunks.push(f.chunk);
+    }
+    return JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+      result: { ok: boolean; value?: unknown; error?: { code: string } };
+    };
+  };
+
+  // HTTP RPC over Relay v2 must be identified as relay and block session/openWorkspacePath & apps.
+  const openRes = await callRpcOverRelay(1, "session/openWorkspacePath", {
+    request: { sessionId: "local-thread", path: join(workspaceDir, "a.txt") },
+  });
+  assert.equal(openRes.result.ok, false);
+  assert.equal(openRes.result.error?.code, "session/open-unavailable");
+  assert.deepEqual(observedHttpTrust, {
+    isRelay: true,
+    offersSidebarDirect: true,
+    secure: true,
+    local: false,
+    channel: "self-hosted-relay",
+  });
+
+  const appsRes = await callRpcOverRelay(2, "session/workspacePathApplications", {
+    request: { path: join(workspaceDir, "a.txt") },
+  });
+  assert.equal(appsRes.result.ok, true);
+  assert.deepEqual(appsRes.result.value, []);
+
+  // WS upgrade over Relay v2 must also have trust.isRelay === true and offersSidebarDirect === true.
+  client.sendMux({
+    type: MUX_WS_OPEN,
+    streamId: 3,
+    open: { path: "/api/remote.mux", protocols: [] },
+  });
+  assert.equal((await client.nextMux()).type, MUX_WS_OPEN_OK);
+  const wsPayload = await client.nextMux();
+  assert.equal(wsPayload.type, MUX_WS_TEXT);
+  assert.deepEqual(JSON.parse(wsPayload.text), { isRelay: true });
+  assert.deepEqual(observedWsTrust, {
+    isRelay: true,
+    offersSidebarDirect: true,
+    secure: true,
+    local: false,
+    channel: "official-relay",
+  });
+});
+
+it("delivers HTTP 200 new token on accessTokenRegenerate over Relay v2 before closing the old session with 4401", async (t) => {
+  const relayServer = await startMockRelayV2(t);
+  const data = createTempData(t, "relay-v2-regen-");
+  const tokens = new AccessTokenStore(data);
+  t.after(() => tokens.close());
+  const oldSecret = tokens.current().secret;
+  const trust = new RequestTrust(undefined);
+  const connections = new CredentialConnections();
+  const auth = new AccessAuth(tokens, trust, connections);
+  tokens.onRevoked((id) => connections.revoke(id));
+
+  const rpc = new RpcRegistry();
+  let backendPort = 0;
+
+  const backend = createServer((req, res) => {
+    const pathname = (req.url ?? "/").split("?")[0] ?? "/";
+    void (async () => {
+      const admission = await auth.gate(req, res, pathname);
+      if (admission.handled) return;
+      if (req.method === "POST" && pathname.startsWith("/api/")) {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(chunk as Buffer);
+        const reply = await rpc.handleHttp(
+          Buffer.concat(chunks).toString("utf8"),
+          admission.auth,
+          (cb) => res.once("finish", cb),
+          trust.isRelay(req),
+          undefined,
+          undefined,
+          isLocalConnection(req),
+        );
+        res.writeHead(200, { "content-type": "application/json" }).end(reply);
+        return;
+      }
+      res.writeHead(404).end("not found");
+    })();
+  });
+  backend.listen(0, "127.0.0.1");
+  await once(backend, "listening");
+  backendPort = (backend.address() as { port: number }).port;
+  t.after(() => backend.close());
+
+  const relay = new RemoteRelay(data, true, backend, trust, undefined, {
+    localPort: () => backendPort,
+    appVersion: "1.7.0-regen",
+    accessTokens: tokens,
+  });
+  t.after(() => relay.close());
+  registerAccessTokenRpc(rpc, tokens, {
+    port: () => backendPort,
+    access: async () => ({
+      networkUrls: [],
+      tailscale: { status: "not-installed" },
+      relay: relay.access,
+    }),
+  });
+
+  relay.setEnabled(true, undefined, {
+    protocol: "v2",
+    kind: "self-hosted",
+    relayUrl: relayServer.baseUrl,
+  });
+  await until(() => relay.state.status === "connected");
+
+  const hostId = relayIdentity(data).id;
+  const client = await openDirectE2eeClient({
+    relayUrl: relayServer.baseUrl,
+    hostId,
+    psk: oldSecret,
+  });
+  t.after(() => client.close());
+
+  let closeCode: number | undefined;
+  const closedPromise = new Promise<number>((resolve) => {
+    client.ws.once("close", (code) => {
+      closeCode = code;
+      resolve(code);
+    });
+  });
+
+  // Trigger codexhost/accessTokenRegenerate over the Relay v2 tunnel authenticated with oldSecret.
+  const reqBody = Buffer.from(
+    JSON.stringify({
+      type: "client-request",
+      rpcId: "regen-1",
+      method: "codexhost/accessTokenRegenerate",
+      payload: { args: {} },
+    }),
+    "utf8",
+  );
+  client.sendMux({
+    type: MUX_HTTP_REQ_HEAD,
+    streamId: 1,
+    head: {
+      method: "POST",
+      path: "/api/codexhost/accessTokenRegenerate",
+      headers: { "content-type": "application/json" },
+      hasBody: true,
+    },
+  });
+  client.sendMux({ type: MUX_HTTP_REQ_BODY, streamId: 1, chunk: reqBody });
+  client.sendMux({ type: MUX_HTTP_REQ_END, streamId: 1 });
+
+  // Caller MUST receive the complete HTTP 200 JSON response containing the new token before close.
+  const head = await client.nextMux();
+  assert.equal(head.type, MUX_HTTP_RES_HEAD);
+  assert.equal(head.head.status, 200);
+  const bodyChunks: Buffer[] = [];
+  for (;;) {
+    const frame = await client.nextMux();
+    if (frame.type === MUX_HTTP_RES_END) break;
+    assert.equal(frame.type, MUX_HTTP_RES_BODY);
+    bodyChunks.push(frame.chunk);
+  }
+  const parsed = JSON.parse(Buffer.concat(bodyChunks).toString("utf8")) as {
+    result: { ok: boolean; value?: { secret: string } };
+  };
+  assert.equal(parsed.result.ok, true);
+  const newSecret = parsed.result.value?.secret;
+  assert.ok(typeof newSecret === "string" && newSecret.length >= 32);
+  assert.notEqual(newSecret, oldSecret);
+  // Session is still open at the instant the full response arrives; drain timer kicks it shortly after.
+  assert.equal(closeCode, undefined);
+
+  // Immediately after regeneration (even before the 250ms drain closes the caller), a NEW handshake
+  // with the old token is rejected with 4401 (zero security window).
+  await assert.rejects(
+    openDirectE2eeClient({ relayUrl: relayServer.baseUrl, hostId, psk: oldSecret }),
+    (err: unknown) => (err as { code?: number }).code === 4401,
+  );
+
+  // A new handshake with the newly returned token succeeds immediately.
+  const freshClient = await openDirectE2eeClient({
+    relayUrl: relayServer.baseUrl,
+    hostId,
+    psk: newSecret,
+  });
+  t.after(() => freshClient.close());
+
+  // The old session is then closed with 4401 once the brief drain timer expires.
+  assert.equal(await closedPromise, 4401);
+});
+
+it("compresses WS text when acceptEncoding includes gzip, blocks inbound zip bombs, falls back without acceptEncoding, and handles loopback upload backpressure", async (t) => {
+  const relayServer = await startMockRelayV2(t, { enforceMaxFrameBytes: true });
+  const data = createTempData(t, "relay-v2-gzip-bp-");
+  const id = relayIdentity(data);
+  const psk = "ch_gzip_bp_psk_0123456789abcdef";
+
+  let receivedBombOnBackend = false;
+  const backend = createServer((req, res) => {
+    const pathname = (req.url ?? "/").split("?")[0] ?? "/";
+    if (pathname === "/api/slow-upload" && req.method === "POST") {
+      // Simulate a slow local consumer so bridge `req.write()` experiences real loopback backpressure.
+      req.pause();
+      const hash = createHash("sha256");
+      let total = 0;
+      setTimeout(() => {
+        req.on("data", (chunk: Buffer) => {
+          total += chunk.length;
+          hash.update(chunk);
+          req.pause();
+          setTimeout(() => req.resume(), 2);
+        });
+        req.on("end", () => {
+          res
+            .writeHead(200, { "content-type": "application/json" })
+            .end(JSON.stringify({ total, sha256: hash.digest("hex") }));
+        });
+        req.resume();
+      }, 40);
+      return;
+    }
+    res.writeHead(404).end("not found");
+  });
+
+  const backendWss = new WebSocketServer({ noServer: true, perMessageDeflate: false });
+  backend.on("upgrade", (req, socket, head) => {
+    backendWss.handleUpgrade(req, socket, head, (ws) => {
+      ws.on("message", (payload, isBinary) => {
+        if (isBinary) return;
+        const text = rawToBuffer(payload).toString("utf8");
+        if (text.length > 1024 * 1024) {
+          receivedBombOnBackend = true;
+        }
+        ws.send(text, { binary: false });
+      });
+    });
+  });
+
+  backend.listen(0, "127.0.0.1");
+  await once(backend, "listening");
+  const backendPort = (backend.address() as { port: number }).port;
+  t.after(() => {
+    for (const c of backendWss.clients) c.terminate();
+    backendWss.close();
+    backend.close();
+  });
+
+  let registered = false;
+  const hostClient = connectRelayV2({
+    relayUrl: relayServer.baseUrl,
+    identity: id,
+    appVersion: "1.7.0-gzip-bp",
+    localPort: () => backendPort,
+    getPskCandidates: () => [psk],
+    connecting: () => {},
+    registered: () => {
+      registered = true;
+    },
+    stopped: () => {},
+  });
+  t.after(() => hostClient.close());
+  await until(() => registered);
+
+  const client = await openDirectE2eeClient({
+    relayUrl: relayServer.baseUrl,
+    hostId: id.id,
+    psk,
+  });
+  t.after(() => client.close());
+
+  const nextDataMux = async () => {
+    for (;;) {
+      const f = await client.nextMux();
+      if (f.type !== MUX_ACK) return f;
+    }
+  };
+
+  // 1) WS stream WITH acceptEncoding: "gzip" receives MUX_WS_TEXT_GZIP (single & multi-part >256 KiB)
+  client.sendMux({
+    type: MUX_WS_OPEN,
+    streamId: 10,
+    open: { path: "/api/remote.mux", protocols: [], acceptEncoding: "gzip" },
+  });
+  assert.equal((await nextDataMux()).type, MUX_WS_OPEN_OK);
+
+  // Send single-frame inbound MUX_WS_TEXT_GZIP -> backend echoes -> bridge sends MUX_WS_TEXT_GZIP
+  const compressibleMsg = JSON.stringify({
+    kind: "snapshot",
+    rows: Array.from({ length: 500 }, (_, i) => ({ id: i, title: "compressible-row-entry" })),
+  });
+  client.sendMux({
+    type: MUX_WS_TEXT_GZIP,
+    streamId: 10,
+    data: gzipSync(Buffer.from(compressibleMsg, "utf8")),
+  });
+  const singleReply = await nextDataMux();
+  assert.equal(singleReply.type, MUX_WS_TEXT_GZIP);
+  const rxAssembler = new WsFragmentAssembler();
+  assert.deepEqual(rxAssembler.push(singleReply), {
+    status: "message",
+    kind: "text",
+    text: compressibleMsg,
+  });
+
+  // Multi-part (> 256 KiB raw, > 64 KiB compressed) round-trips via MUX_WS_TEXT_GZIP_PART + MUX_WS_TEXT_GZIP
+  const multiPartText = Array.from({ length: 2400 }, (_, i) =>
+    `消息-${String(i)}-${randomBytes(24).toString("hex")}-重复内容`.repeat(2),
+  ).join("\n");
+  assert.ok(Buffer.byteLength(multiPartText, "utf8") > 256 * 1024);
+  const gzMulti = gzipSync(Buffer.from(multiPartText, "utf8"), { level: 6 });
+  assert.ok(gzMulti.length > MUX_MAX_CHUNK_BYTES);
+  for (let offset = 0; offset < gzMulti.length; offset += MUX_MAX_CHUNK_BYTES) {
+    const end = Math.min(offset + MUX_MAX_CHUNK_BYTES, gzMulti.length);
+    client.sendMux({
+      type: end === gzMulti.length ? MUX_WS_TEXT_GZIP : MUX_WS_TEXT_GZIP_PART,
+      streamId: 10,
+      data: gzMulti.subarray(offset, end),
+    });
+  }
+  let sawGzipPart = false;
+  let assembledMulti = "";
+  for (;;) {
+    const frame = await nextDataMux();
+    if (frame.type === MUX_WS_TEXT_GZIP_PART) sawGzipPart = true;
+    assert.ok(frame.type === MUX_WS_TEXT_GZIP_PART || frame.type === MUX_WS_TEXT_GZIP);
+    const step = rxAssembler.push(frame);
+    if (step.status === "message") {
+      assert.equal(step.kind, "text");
+      assembledMulti = step.text;
+      break;
+    }
+    assert.equal(step.status, "incomplete");
+  }
+  assert.equal(sawGzipPart, true);
+  assert.equal(assembledMulti, multiPartText);
+
+  // Inbound zip bomb (> 16 MiB decompressed from tiny gzip payload) is rejected with 1009 without hitting backend
+  const zipBomb = gzipSync(Buffer.alloc(17 * 1024 * 1024, 0x41));
+  assert.ok(zipBomb.length < 32 * 1024);
+  client.sendMux({ type: MUX_WS_TEXT_GZIP, streamId: 10, data: zipBomb });
+  const bombClose = await nextDataMux();
+  assert.equal(bombClose.type, MUX_WS_CLOSE);
+  assert.equal(bombClose.code, 1009);
+  assert.equal(receivedBombOnBackend, false);
+
+  // 2) WS stream WITHOUT acceptEncoding falls back to uncompressed MUX_WS_TEXT
+  client.sendMux({
+    type: MUX_WS_OPEN,
+    streamId: 11,
+    open: { path: "/api/remote.mux", protocols: [] },
+  });
+  assert.equal((await nextDataMux()).type, MUX_WS_OPEN_OK);
+  client.sendMux({ type: MUX_WS_TEXT, streamId: 11, text: compressibleMsg });
+  const plainReply = await nextDataMux();
+  assert.equal(plainReply.type, MUX_WS_TEXT);
+  assert.equal(plainReply.text, compressibleMsg);
+  client.sendMux({ type: MUX_WS_CLOSE, streamId: 11, code: 1000, reason: "done" });
+
+  // 3) Slow-consumer loopback HTTP upload backpressure (>2.5 MiB) delivers every byte intact
+  const uploadPayload = randomBytes(2560 * 1024 + 321);
+  const expectedSha = createHash("sha256").update(uploadPayload).digest("hex");
+  client.sendMux({
+    type: MUX_HTTP_REQ_HEAD,
+    streamId: 20,
+    head: {
+      method: "POST",
+      path: "/api/slow-upload",
+      headers: {
+        "content-type": "application/octet-stream",
+        "content-length": String(uploadPayload.length),
+      },
+      hasBody: true,
+    },
+  });
+  for (let offset = 0; offset < uploadPayload.length; offset += MUX_MAX_CHUNK_BYTES) {
+    client.sendMux({
+      type: MUX_HTTP_REQ_BODY,
+      streamId: 20,
+      chunk: uploadPayload.subarray(
+        offset,
+        Math.min(offset + MUX_MAX_CHUNK_BYTES, uploadPayload.length),
+      ),
+    });
+  }
+  client.sendMux({ type: MUX_HTTP_REQ_END, streamId: 20 });
+
+  const uploadHead = await nextDataMux();
+  assert.equal(uploadHead.type, MUX_HTTP_RES_HEAD);
+  assert.equal(uploadHead.head.status, 200);
+  const uploadResChunks: Buffer[] = [];
+  for (;;) {
+    const f = await nextDataMux();
+    if (f.type === MUX_HTTP_RES_END) break;
+    assert.equal(f.type, MUX_HTTP_RES_BODY);
+    uploadResChunks.push(f.chunk);
+  }
+  assert.deepEqual(JSON.parse(Buffer.concat(uploadResChunks).toString("utf8")), {
+    total: uploadPayload.length,
+    sha256: expectedSha,
+  });
 });

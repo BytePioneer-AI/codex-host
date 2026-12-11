@@ -217,9 +217,37 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func isReservedHostPath(cleanPath string) bool {
+	if cleanPath == "/codexhost-settings.js" {
+		return true
+	}
+	for _, prefix := range []string{
+		"/api",
+		"/plugins",
+		"/assets",
+		"/preview",
+		"/role-avatars",
+		"/harness-icons",
+	} {
+		if cleanPath == prefix || strings.HasPrefix(cleanPath, prefix+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func writeNotFoundText(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusNotFound)
+	if r.Method == http.MethodGet {
+		_, _ = w.Write([]byte("not found\n"))
+	}
+}
+
 func serveWebDirFile(w http.ResponseWriter, r *http.Request, target string, urlPath string) {
 	w.Header().Add("Vary", "Accept-Encoding")
-	if strings.Contains(urlPath, "/assets/") {
+	if strings.Contains(urlPath, "/assets/") || strings.Contains(urlPath, "/preview/") {
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	}
 	ae := r.Header.Get("Accept-Encoding")
@@ -253,9 +281,9 @@ func (s *Server) handleWebShell(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	clean := path.Clean("/" + r.URL.Path)
+	rel := strings.TrimPrefix(clean, "/")
 	if s.cfg.WebDir != "" {
-		clean := path.Clean("/" + r.URL.Path)
-		rel := strings.TrimPrefix(clean, "/")
 		absRoot, err := filepath.Abs(s.cfg.WebDir)
 		if err == nil {
 			target := filepath.Join(absRoot, filepath.FromSlash(rel))
@@ -264,6 +292,10 @@ func (s *Server) handleWebShell(w http.ResponseWriter, r *http.Request) {
 					serveWebDirFile(w, r, target, clean)
 					return
 				}
+			}
+			if isReservedHostPath(clean) {
+				writeNotFoundText(w, r)
+				return
 			}
 			indexFile := filepath.Join(absRoot, "index.html")
 			if info, err := os.Stat(indexFile); err == nil && !info.IsDir() {
@@ -274,19 +306,27 @@ func (s *Server) handleWebShell(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if s.cfg.EmbeddedWebFS != nil {
-		clean := path.Clean("/" + r.URL.Path)
-		rel := strings.TrimPrefix(clean, "/")
-		if rel == "" {
-			rel = "index.html"
+		embeddedRel := rel
+		if embeddedRel == "" {
+			embeddedRel = "index.html"
 		}
-		asset, ok := s.embeddedAsset(rel)
-		if !ok && rel != "index.html" {
+		asset, ok := s.embeddedAsset(embeddedRel)
+		if !ok && isReservedHostPath(clean) {
+			writeNotFoundText(w, r)
+			return
+		}
+		if !ok && embeddedRel != "index.html" {
 			asset, ok = s.embeddedAsset("index.html")
 		}
 		if ok {
 			serveCachedAsset(w, r, asset)
 			return
 		}
+	}
+
+	if isReservedHostPath(clean) {
+		writeNotFoundText(w, r)
+		return
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

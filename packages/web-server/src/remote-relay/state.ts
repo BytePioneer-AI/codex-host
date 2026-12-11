@@ -85,6 +85,8 @@ interface PendingRelayV2Migration {
 }
 
 const DEFAULT_V2_MIGRATION_TIMEOUT_MS = 20_000;
+const V2_REVOCATION_DRAIN_MS = 250;
+const V2_REVOCATION_FALLBACK_MS = 5_000;
 
 /** Owns the saved switch and the lifetime of this Web process's relay connection. */
 export class RemoteRelay {
@@ -93,6 +95,7 @@ export class RemoteRelay {
   private v2Handle: RelayV2ClientHandle | undefined;
   private pendingV2Migration: PendingRelayV2Migration | undefined;
   private drainingV1: { disconnect: () => void; timer: NodeJS.Timeout } | undefined;
+  private readonly v2RevocationTimers = new Set<NodeJS.Timeout>();
   private v1Session = 0;
   private readonly server: Server;
   private readonly tls: RelayTls;
@@ -126,9 +129,42 @@ export class RemoteRelay {
     }
     this.tls = new RelayTls(server, trust);
     this.certificates = new Certificates(data, this.tls, () => this.updateCertificateState());
-    this.v2Options?.accessTokens?.onRevoked(() => {
-      this.v2Handle?.revokeInvalidSessions();
-      this.pendingV2Migration?.handle?.revokeInvalidSessions();
+    this.v2Options?.accessTokens?.onRevoked((_id, context) => {
+      const revoke = (): void => {
+        this.v2Handle?.revokeInvalidSessions();
+        this.pendingV2Migration?.handle?.revokeInvalidSessions();
+      };
+      if (!context?.afterResponse) {
+        revoke();
+        return;
+      }
+      let revoked = false;
+      let drainTimer: NodeJS.Timeout | undefined;
+      let fallbackTimer: NodeJS.Timeout | undefined;
+      const runOnce = (): void => {
+        if (revoked) return;
+        revoked = true;
+        if (drainTimer !== undefined) {
+          clearTimeout(drainTimer);
+          this.v2RevocationTimers.delete(drainTimer);
+          drainTimer = undefined;
+        }
+        if (fallbackTimer !== undefined) {
+          clearTimeout(fallbackTimer);
+          this.v2RevocationTimers.delete(fallbackTimer);
+          fallbackTimer = undefined;
+        }
+        revoke();
+      };
+      fallbackTimer = setTimeout(runOnce, V2_REVOCATION_FALLBACK_MS);
+      fallbackTimer.unref();
+      this.v2RevocationTimers.add(fallbackTimer);
+      context.afterResponse(() => {
+        if (revoked || drainTimer !== undefined) return;
+        drainTimer = setTimeout(runOnce, V2_REVOCATION_DRAIN_MS);
+        drainTimer.unref();
+        this.v2RevocationTimers.add(drainTimer);
+      });
     });
   }
 
@@ -678,6 +714,8 @@ export class RemoteRelay {
     this.v1Session += 1;
     clearTimeout(this.quotaTimer);
     this.quotaUntil = undefined;
+    for (const timer of this.v2RevocationTimers) clearTimeout(timer);
+    this.v2RevocationTimers.clear();
     this.clearDrainingV1();
     this.abortV2Migration();
     this.certificates.stop();

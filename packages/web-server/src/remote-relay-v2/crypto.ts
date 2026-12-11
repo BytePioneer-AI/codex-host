@@ -30,6 +30,8 @@ export const MUX_WS_BINARY = 0x23;
 export const MUX_WS_CLOSE = 0x24;
 export const MUX_WS_TEXT_PART = 0x25;
 export const MUX_WS_BINARY_PART = 0x26;
+export const MUX_WS_TEXT_GZIP = 0x27;
+export const MUX_WS_TEXT_GZIP_PART = 0x28;
 export const MUX_PING = 0x30;
 export const MUX_PONG = 0x31;
 export const MUX_ACK = 0x32;
@@ -94,6 +96,7 @@ export interface HttpResHead {
 export interface WsOpenPayload {
   path: string;
   protocols?: string[] | undefined;
+  acceptEncoding?: string | undefined;
 }
 
 export type MuxFrame =
@@ -110,6 +113,8 @@ export type MuxFrame =
   | { type: typeof MUX_WS_TEXT_PART; streamId: number; text: string }
   | { type: typeof MUX_WS_BINARY; streamId: number; data: Buffer }
   | { type: typeof MUX_WS_BINARY_PART; streamId: number; data: Buffer }
+  | { type: typeof MUX_WS_TEXT_GZIP; streamId: number; data: Buffer }
+  | { type: typeof MUX_WS_TEXT_GZIP_PART; streamId: number; data: Buffer }
   | { type: typeof MUX_WS_CLOSE; streamId: number; code: number; reason: string }
   | { type: typeof MUX_PING; streamId: number; payload: Buffer }
   | { type: typeof MUX_PONG; streamId: number; payload: Buffer }
@@ -1012,6 +1017,9 @@ export function encodeMuxFrame(frame: MuxFrame): Buffer {
           JSON.stringify({
             path: frame.open.path,
             protocols: frame.open.protocols ?? [],
+            ...(frame.open.acceptEncoding !== undefined
+              ? { acceptEncoding: frame.open.acceptEncoding }
+              : {}),
           }),
           "utf8",
         ),
@@ -1027,6 +1035,8 @@ export function encodeMuxFrame(frame: MuxFrame): Buffer {
       return encodeMuxHeader(frame.type, frame.streamId, Buffer.from(frame.text, "utf8"));
     case MUX_WS_BINARY:
     case MUX_WS_BINARY_PART:
+    case MUX_WS_TEXT_GZIP:
+    case MUX_WS_TEXT_GZIP_PART:
       return encodeMuxHeader(frame.type, frame.streamId, frame.data);
     case MUX_WS_CLOSE:
       return encodeMuxHeader(
@@ -1118,10 +1128,18 @@ export function decodeMuxFrame(buf: Buffer): MuxFrame {
       const protocols = Array.isArray(obj.protocols)
         ? obj.protocols.filter((item): item is string => typeof item === "string")
         : [];
+      const acceptEncoding =
+        typeof obj.acceptEncoding === "string" && obj.acceptEncoding.length > 0
+          ? obj.acceptEncoding
+          : undefined;
       return {
         type,
         streamId,
-        open: { path: obj.path, protocols },
+        open: {
+          path: obj.path,
+          protocols,
+          ...(acceptEncoding !== undefined ? { acceptEncoding } : {}),
+        },
       };
     }
     case MUX_WS_OPEN_OK: {
@@ -1139,6 +1157,10 @@ export function decodeMuxFrame(buf: Buffer): MuxFrame {
     case MUX_WS_BINARY:
       return { type, streamId, data: Buffer.from(payload) };
     case MUX_WS_BINARY_PART:
+      return { type, streamId, data: Buffer.from(payload) };
+    case MUX_WS_TEXT_GZIP:
+      return { type, streamId, data: Buffer.from(payload) };
+    case MUX_WS_TEXT_GZIP_PART:
       return { type, streamId, data: Buffer.from(payload) };
     case MUX_WS_CLOSE: {
       const obj = payload.length > 0 ? parseJsonObject(payload, "WS_CLOSE") : {};

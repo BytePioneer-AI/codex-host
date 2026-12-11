@@ -921,8 +921,7 @@ const server = createWebServer((request, response) => {
   void (async () => {
     response.setHeader("X-Content-Type-Options", "nosniff");
     response.setHeader("Content-Security-Policy", "frame-ancestors 'self'");
-    if (trust.relaySockets.has(request.socket))
-      response.setHeader("Strict-Transport-Security", "max-age=31536000");
+    if (trust.isRelay(request)) response.setHeader("Strict-Transport-Security", "max-age=31536000");
     if (
       pathname === "/api/workspace-file/download" &&
       (request.method === "GET" || request.method === "HEAD")
@@ -1191,7 +1190,7 @@ const server = createWebServer((request, response) => {
           resolveDraftHostId: (id) => remoteSessions.resolveDraftCanonicalId(id).hostId,
           getPeerClient: (hostId) => peerManager.client(hostId),
           forwardClient: peerPortForwardClient,
-          isRelaySocket: trust.relaySockets.has(request.socket),
+          isRelaySocket: trust.isRelay(request),
         });
         return;
       }
@@ -1204,13 +1203,7 @@ const server = createWebServer((request, response) => {
         return;
       }
       if (pathname === "/api/session/uploadFileBinary") {
-        await serveFileUpload(
-          sessions,
-          request,
-          response,
-          trust.relaySockets.has(request.socket),
-          remoteSessions,
-        );
+        await serveFileUpload(sessions, request, response, trust.isRelay(request), remoteSessions);
         return;
       }
       if (pathname === "/api/codexhost/roles/avatar") {
@@ -1254,7 +1247,7 @@ const server = createWebServer((request, response) => {
           (callback) => {
             response.once("finish", callback);
           },
-          trust.relaySockets.has(request.socket),
+          trust.isRelay(request),
           (timing, ok) => {
             listTiming = timing;
             listOk = ok;
@@ -1426,7 +1419,9 @@ const server = createWebServer((request, response) => {
       request,
       response,
       assets.dist(pathname),
-      pathname.startsWith("/assets/") ? IMMUTABLE_CACHE : undefined,
+      pathname.startsWith("/assets/") || pathname.startsWith("/preview/")
+        ? IMMUTABLE_CACHE
+        : undefined,
       pathname === "/sw.js" ||
         pathname === "/manifest.webmanifest" ||
         pathname === "/codexhost-settings.js",
@@ -1479,7 +1474,7 @@ server.on("upgrade", (request, socket, head) => {
   if (path === "/api/remote.mux") {
     webTelemetry.observeAuthenticatedUpgrade(request, trust, relay.access.kind);
     wss.handleUpgrade(request, socket, head, (ws) =>
-      streams.attach(ws, trust.relaySockets.has(request.socket), upgradeLocal),
+      streams.attach(ws, trust.isRelay(request), upgradeLocal),
     );
   } else {
     void (pluginRuntime?.upgrade(request, socket, head) ?? Promise.resolve(false))

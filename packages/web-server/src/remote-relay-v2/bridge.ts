@@ -29,23 +29,32 @@ import {
   MUX_WS_OPEN,
   MUX_WS_OPEN_OK,
   MUX_WS_TEXT,
+  MUX_WS_TEXT_GZIP,
+  MUX_WS_TEXT_GZIP_PART,
   MUX_WS_TEXT_PART,
-  RELAY_V2_MAX_FRAME_BYTES,
   RELAY_V2_REPLAY_RING_BYTES,
   RELAY_V2_RESUME_GRACE_MS,
   RelayV2Cipher,
   RelayV2CryptoError,
   RelayV2ReplayRing,
-  splitMuxChunks,
   verifyResumeHelloProof,
   type MuxFrame,
   type MuxHeaders,
   type ResumeRejectReason,
 } from "./crypto.ts";
+import {
+  acceptsGzipEncoding,
+  encodeWsMuxFrames,
+  splitMuxChunks,
+  WsFragmentAssembler,
+} from "./ws-fragments.ts";
+import { RELAY_V2_BRIDGE_HEADER, relayV2BridgeHeaderValue } from "../request-trust.ts";
 
 const DEFAULT_MAX_CONCURRENT_STREAMS = 128;
 const WS_HIGH_WATER_MARK = 2 * 1024 * 1024;
 const WS_LOW_WATER_MARK = 512 * 1024;
+const UPLOAD_HIGH_WATER_MARK = 1024 * 1024;
+const UPLOAD_LOW_WATER_MARK = 256 * 1024;
 const MAX_PENDING_WS_FRAMES = 64;
 const HTTP_METHOD_PATTERN = /^[A-Z]{1,16}$/;
 const ACK_BATCH_FRAMES = 16;
@@ -75,6 +84,7 @@ const STRIPPED_REQUEST_HEADERS = new Set([
   "authorization",
   "cookie",
   "forwarded",
+  RELAY_V2_BRIDGE_HEADER,
 ]);
 
 function rawDataToBuffer(data: RawData): Buffer {
@@ -138,6 +148,7 @@ function sanitizeRequestHeaders(
   }
   out.authorization = `Bearer ${authToken}`;
   out["x-forwarded-proto"] = "https";
+  out[RELAY_V2_BRIDGE_HEADER] = relayV2BridgeHeaderValue();
   return out;
 }
 
@@ -167,36 +178,19 @@ interface ActiveHttpStream {
   res?: IncomingMessage | undefined;
   ended: boolean;
   closed: boolean;
-}
-
-function splitUtf8SafeChunks(buf: Buffer, maxBytes: number): Buffer[] {
-  if (buf.length <= maxBytes) return [buf];
-  const chunks: Buffer[] = [];
-  let offset = 0;
-  while (offset < buf.length) {
-    let end = Math.min(offset + maxBytes, buf.length);
-    if (end < buf.length) {
-      // Back up past UTF-8 continuation bytes (10xxxxxx) so every slice is valid UTF-8.
-      while (end > offset && (buf[end]! & 0xc0) === 0x80) {
-        end -= 1;
-      }
-      if (end === offset) end = Math.min(offset + maxBytes, buf.length);
-    }
-    chunks.push(buf.subarray(offset, end));
-    offset = end;
-  }
-  return chunks;
+  writeBackpressured: boolean;
+  pendingBodyChunks: Buffer[];
+  pendingBodyBytes: number;
+  pendingEnd: boolean;
 }
 
 interface ActiveWsStream {
   ws: WebSocket;
   opened: boolean;
   closed: boolean;
+  compressOutboundText: boolean;
   pending: Array<{ kind: "text"; text: string } | { kind: "binary"; data: Buffer }>;
-  rxTextParts: string[];
-  rxTextBytes: number;
-  rxBinaryParts: Buffer[];
-  rxBinaryBytes: number;
+  rxAssembler: WsFragmentAssembler;
 }
 
 export interface RelayV2BridgeOptions {
@@ -260,9 +254,65 @@ export function attachRelayV2Bridge(options: RelayV2BridgeOptions): RelayV2Bridg
   let ackTimer: NodeJS.Timeout | undefined;
   let closed = false;
   let drainWaiters: Array<() => void> = [];
+  let uploadPausedWs: WebSocket | null = null;
+  let totalPendingUploadBytes = 0;
 
   const activeCount = (): number => httpStreams.size + wsStreams.size;
   const currentLastRecvSeq = (): bigint => cipher.expectedRecvSequence - 1n;
+
+  const updateUploadPause = (): void => {
+    const targetWs = currentWs;
+    if (!targetWs || targetWs.readyState !== WebSocket.OPEN) {
+      uploadPausedWs = null;
+      return;
+    }
+    if (uploadPausedWs !== targetWs && totalPendingUploadBytes >= UPLOAD_HIGH_WATER_MARK) {
+      targetWs.pause();
+      uploadPausedWs = targetWs;
+    } else if (uploadPausedWs === targetWs && totalPendingUploadBytes <= UPLOAD_LOW_WATER_MARK) {
+      targetWs.resume();
+      uploadPausedWs = null;
+    }
+  };
+
+  const clearPendingUpload = (entry: ActiveHttpStream): void => {
+    if (entry.pendingBodyBytes > 0) {
+      totalPendingUploadBytes = Math.max(0, totalPendingUploadBytes - entry.pendingBodyBytes);
+      entry.pendingBodyBytes = 0;
+    }
+    entry.pendingBodyChunks = [];
+    entry.writeBackpressured = false;
+    entry.pendingEnd = false;
+    updateUploadPause();
+  };
+
+  const flushHttpUpload = (entry: ActiveHttpStream): void => {
+    if (entry.closed || closed || entry.req.destroyed || entry.req.writableEnded) {
+      clearPendingUpload(entry);
+      return;
+    }
+    entry.writeBackpressured = false;
+    while (entry.pendingBodyChunks.length > 0) {
+      const nextChunk = entry.pendingBodyChunks.shift()!;
+      entry.pendingBodyBytes = Math.max(0, entry.pendingBodyBytes - nextChunk.length);
+      totalPendingUploadBytes = Math.max(0, totalPendingUploadBytes - nextChunk.length);
+      const ok = entry.req.write(nextChunk);
+      if (!ok) {
+        entry.writeBackpressured = true;
+        entry.req.once("drain", () => flushHttpUpload(entry));
+        updateUploadPause();
+        return;
+      }
+    }
+    if (entry.pendingEnd && !entry.ended) {
+      entry.ended = true;
+      entry.pendingEnd = false;
+      if (!entry.req.destroyed && !entry.req.writableEnded) {
+        entry.req.end();
+      }
+    }
+    updateUploadPause();
+  };
 
   const isBackpressured = (): boolean => {
     if (currentWs) {
@@ -386,6 +436,7 @@ export function attachRelayV2Bridge(options: RelayV2BridgeOptions): RelayV2Bridg
     if (!entry) return;
     entry.closed = true;
     httpStreams.delete(streamId);
+    clearPendingUpload(entry);
     if (!entry.req.destroyed) entry.req.destroy();
     if (entry.res && !entry.res.destroyed) entry.res.destroy();
   };
@@ -409,6 +460,7 @@ export function attachRelayV2Bridge(options: RelayV2BridgeOptions): RelayV2Bridg
     detachCurrentListeners = undefined;
     const wsToClose = currentWs;
     currentWs = null;
+    uploadPausedWs = null;
     detached = false;
     detachedAt = 0;
     outboundRing.clear();
@@ -434,6 +486,7 @@ export function attachRelayV2Bridge(options: RelayV2BridgeOptions): RelayV2Bridg
     detachCurrentListeners?.();
     detachCurrentListeners = undefined;
     currentWs = null;
+    uploadPausedWs = null;
     clearAckTimer();
 
     if (!canResume || closeCode === 4401) {
@@ -492,6 +545,10 @@ export function attachRelayV2Bridge(options: RelayV2BridgeOptions): RelayV2Bridg
       req,
       ended: !head.hasBody,
       closed: false,
+      writeBackpressured: false,
+      pendingBodyChunks: [],
+      pendingBodyBytes: 0,
+      pendingEnd: false,
     };
     httpStreams.set(streamId, entry);
 
@@ -499,6 +556,7 @@ export function attachRelayV2Bridge(options: RelayV2BridgeOptions): RelayV2Bridg
       if (entry.closed || closed) return;
       entry.closed = true;
       httpStreams.delete(streamId);
+      clearPendingUpload(entry);
       sendStreamRst(streamId, err.message || "local request failed");
     });
 
@@ -547,6 +605,7 @@ export function attachRelayV2Bridge(options: RelayV2BridgeOptions): RelayV2Bridg
         if (entry.closed || closed) return;
         entry.closed = true;
         httpStreams.delete(streamId);
+        clearPendingUpload(entry);
         if (!entry.ended && !entry.req.destroyed) {
           entry.req.destroy();
         }
@@ -557,6 +616,7 @@ export function attachRelayV2Bridge(options: RelayV2BridgeOptions): RelayV2Bridg
         if (entry.closed || closed) return;
         entry.closed = true;
         httpStreams.delete(streamId);
+        clearPendingUpload(entry);
         sendStreamRst(streamId, err.message || "local response failed");
       });
 
@@ -564,6 +624,7 @@ export function attachRelayV2Bridge(options: RelayV2BridgeOptions): RelayV2Bridg
         if (entry.closed || closed) return;
         entry.closed = true;
         httpStreams.delete(streamId);
+        clearPendingUpload(entry);
         sendStreamRst(streamId, "local response aborted");
       });
     });
@@ -600,6 +661,7 @@ export function attachRelayV2Bridge(options: RelayV2BridgeOptions): RelayV2Bridg
       headers: {
         authorization: `Bearer ${authToken}`,
         "x-forwarded-proto": "https",
+        [RELAY_V2_BRIDGE_HEADER]: relayV2BridgeHeaderValue(),
       },
       followRedirects: false,
       perMessageDeflate: false,
@@ -608,11 +670,9 @@ export function attachRelayV2Bridge(options: RelayV2BridgeOptions): RelayV2Bridg
       ws: localWs,
       opened: false,
       closed: false,
+      compressOutboundText: acceptsGzipEncoding(open.acceptEncoding),
       pending: [],
-      rxTextParts: [],
-      rxTextBytes: 0,
-      rxBinaryParts: [],
-      rxBinaryBytes: 0,
+      rxAssembler: new WsFragmentAssembler(MUX_WS_MAX_MESSAGE_BYTES),
     };
     wsStreams.set(streamId, entry);
 
@@ -638,34 +698,10 @@ export function attachRelayV2Bridge(options: RelayV2BridgeOptions): RelayV2Bridg
         localWs.close(1009, "message too large");
         return;
       }
-      if (isBinary) {
-        if (buf.length <= MUX_MAX_CHUNK_BYTES) {
-          sendMux({ type: MUX_WS_BINARY, streamId, data: buf });
-        } else {
-          const parts = splitMuxChunks(buf, MUX_MAX_CHUNK_BYTES);
-          for (let i = 0; i < parts.length; i += 1) {
-            const isLast = i === parts.length - 1;
-            sendMux({
-              type: isLast ? MUX_WS_BINARY : MUX_WS_BINARY_PART,
-              streamId,
-              data: parts[i]!,
-            });
-          }
-        }
-      } else {
-        if (buf.length <= MUX_MAX_CHUNK_BYTES) {
-          sendMux({ type: MUX_WS_TEXT, streamId, text: buf.toString("utf8") });
-        } else {
-          const parts = splitUtf8SafeChunks(buf, MUX_MAX_CHUNK_BYTES);
-          for (let i = 0; i < parts.length; i += 1) {
-            const isLast = i === parts.length - 1;
-            sendMux({
-              type: isLast ? MUX_WS_TEXT : MUX_WS_TEXT_PART,
-              streamId,
-              text: parts[i]!.toString("utf8"),
-            });
-          }
-        }
+      for (const frame of encodeWsMuxFrames(streamId, buf, isBinary, {
+        compressText: entry.compressOutboundText,
+      })) {
+        if (!sendMux(frame)) break;
       }
     });
 
@@ -701,15 +737,29 @@ export function attachRelayV2Bridge(options: RelayV2BridgeOptions): RelayV2Bridg
         return;
       case MUX_HTTP_REQ_BODY: {
         const entry = httpStreams.get(frame.streamId);
-        if (!entry || entry.closed || entry.ended) return;
-        if (frame.chunk.length > 0 && !entry.req.destroyed && !entry.req.writableEnded) {
-          entry.req.write(frame.chunk);
+        if (!entry || entry.closed || entry.ended || entry.pendingEnd) return;
+        if (frame.chunk.length === 0 || entry.req.destroyed || entry.req.writableEnded) return;
+        if (entry.writeBackpressured) {
+          entry.pendingBodyChunks.push(frame.chunk);
+          entry.pendingBodyBytes += frame.chunk.length;
+          totalPendingUploadBytes += frame.chunk.length;
+          updateUploadPause();
+          return;
+        }
+        const ok = entry.req.write(frame.chunk);
+        if (!ok) {
+          entry.writeBackpressured = true;
+          entry.req.once("drain", () => flushHttpUpload(entry));
         }
         return;
       }
       case MUX_HTTP_REQ_END: {
         const entry = httpStreams.get(frame.streamId);
-        if (!entry || entry.closed || entry.ended) return;
+        if (!entry || entry.closed || entry.ended || entry.pendingEnd) return;
+        if (entry.writeBackpressured || entry.pendingBodyChunks.length > 0) {
+          entry.pendingEnd = true;
+          return;
+        }
         entry.ended = true;
         if (!entry.req.destroyed && !entry.req.writableEnded) {
           entry.req.end();
@@ -724,87 +774,42 @@ export function attachRelayV2Bridge(options: RelayV2BridgeOptions): RelayV2Bridg
       case MUX_WS_OPEN:
         handleWsOpen(frame.streamId, frame.open);
         return;
-      case MUX_WS_TEXT_PART: {
+      case MUX_WS_TEXT_PART:
+      case MUX_WS_TEXT:
+      case MUX_WS_BINARY_PART:
+      case MUX_WS_BINARY:
+      case MUX_WS_TEXT_GZIP_PART:
+      case MUX_WS_TEXT_GZIP: {
         const entry = wsStreams.get(frame.streamId);
         if (!entry || entry.closed) return;
-        const partBytes = Buffer.byteLength(frame.text, "utf8");
-        if (
-          entry.rxBinaryParts.length > 0 ||
-          entry.rxTextBytes + partBytes > MUX_WS_MAX_MESSAGE_BYTES
-        ) {
-          entry.rxTextParts = [];
-          entry.rxTextBytes = 0;
-          entry.rxBinaryParts = [];
-          entry.rxBinaryBytes = 0;
-          entry.ws.close(1009, "message too large");
+        const assembled = entry.rxAssembler.push(frame);
+        if (assembled.status === "incomplete") return;
+        if (assembled.status === "error") {
+          if (entry.opened && entry.ws.readyState === WebSocket.OPEN) {
+            entry.ws.close(assembled.closeCode, assembled.reason.slice(0, 123));
+          } else {
+            cleanupWsStream(frame.streamId);
+            sendMux({
+              type: MUX_WS_CLOSE,
+              streamId: frame.streamId,
+              code: isSendableWsCloseCode(assembled.closeCode) ? assembled.closeCode : 1002,
+              reason: assembled.reason.slice(0, 123),
+            });
+          }
           return;
         }
-        entry.rxTextParts.push(frame.text);
-        entry.rxTextBytes += partBytes;
-        return;
-      }
-      case MUX_WS_TEXT: {
-        const entry = wsStreams.get(frame.streamId);
-        if (!entry || entry.closed) return;
-        let fullText = frame.text;
-        if (entry.rxTextParts.length > 0) {
-          const finalBytes = Buffer.byteLength(frame.text, "utf8");
-          if (entry.rxTextBytes + finalBytes > MUX_WS_MAX_MESSAGE_BYTES) {
-            entry.rxTextParts = [];
-            entry.rxTextBytes = 0;
-            entry.ws.close(1009, "message too large");
-            return;
+        if (assembled.kind === "text") {
+          if (entry.opened && entry.ws.readyState === WebSocket.OPEN) {
+            entry.ws.send(assembled.text, { binary: false });
+          } else if (!entry.opened && entry.pending.length < MAX_PENDING_WS_FRAMES) {
+            entry.pending.push({ kind: "text", text: assembled.text });
           }
-          entry.rxTextParts.push(frame.text);
-          fullText = entry.rxTextParts.join("");
-          entry.rxTextParts = [];
-          entry.rxTextBytes = 0;
-        }
-        if (entry.opened && entry.ws.readyState === WebSocket.OPEN) {
-          entry.ws.send(fullText, { binary: false });
-        } else if (!entry.opened && entry.pending.length < MAX_PENDING_WS_FRAMES) {
-          entry.pending.push({ kind: "text", text: fullText });
-        }
-        return;
-      }
-      case MUX_WS_BINARY_PART: {
-        const entry = wsStreams.get(frame.streamId);
-        if (!entry || entry.closed) return;
-        if (
-          entry.rxTextParts.length > 0 ||
-          entry.rxBinaryBytes + frame.data.length > MUX_WS_MAX_MESSAGE_BYTES
-        ) {
-          entry.rxTextParts = [];
-          entry.rxTextBytes = 0;
-          entry.rxBinaryParts = [];
-          entry.rxBinaryBytes = 0;
-          entry.ws.close(1009, "message too large");
-          return;
-        }
-        entry.rxBinaryParts.push(frame.data);
-        entry.rxBinaryBytes += frame.data.length;
-        return;
-      }
-      case MUX_WS_BINARY: {
-        const entry = wsStreams.get(frame.streamId);
-        if (!entry || entry.closed) return;
-        let fullData = frame.data;
-        if (entry.rxBinaryParts.length > 0) {
-          if (entry.rxBinaryBytes + frame.data.length > MUX_WS_MAX_MESSAGE_BYTES) {
-            entry.rxBinaryParts = [];
-            entry.rxBinaryBytes = 0;
-            entry.ws.close(1009, "message too large");
-            return;
+        } else {
+          if (entry.opened && entry.ws.readyState === WebSocket.OPEN) {
+            entry.ws.send(assembled.data, { binary: true });
+          } else if (!entry.opened && entry.pending.length < MAX_PENDING_WS_FRAMES) {
+            entry.pending.push({ kind: "binary", data: assembled.data });
           }
-          entry.rxBinaryParts.push(frame.data);
-          fullData = Buffer.concat(entry.rxBinaryParts);
-          entry.rxBinaryParts = [];
-          entry.rxBinaryBytes = 0;
-        }
-        if (entry.opened && entry.ws.readyState === WebSocket.OPEN) {
-          entry.ws.send(fullData, { binary: true });
-        } else if (!entry.opened && entry.pending.length < MAX_PENDING_WS_FRAMES) {
-          entry.pending.push({ kind: "binary", data: fullData });
         }
         return;
       }
@@ -869,8 +874,10 @@ export function attachRelayV2Bridge(options: RelayV2BridgeOptions): RelayV2Bridg
   const attachTransport = (targetWs: WebSocket): void => {
     detachCurrentListeners?.();
     currentWs = targetWs;
+    uploadPausedWs = null;
     detached = false;
     detachedAt = 0;
+    updateUploadPause();
 
     const onMessage = (data: RawData, isBinary: boolean): void => {
       if (closed || currentWs !== targetWs) return;

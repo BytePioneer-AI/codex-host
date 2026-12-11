@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { it } from "node:test";
+import { gunzipSync, gzipSync } from "node:zlib";
 import {
   completeClientHandshake,
   completeServerHandshake,
@@ -26,10 +27,14 @@ import {
   MUX_PONG,
   MUX_STREAM_RST,
   MUX_WS_BINARY,
+  MUX_WS_BINARY_PART,
   MUX_WS_CLOSE,
   MUX_WS_OPEN,
   MUX_WS_OPEN_OK,
   MUX_WS_TEXT,
+  MUX_WS_TEXT_GZIP,
+  MUX_WS_TEXT_GZIP_PART,
+  MUX_WS_TEXT_PART,
   PACKET_CLIENT_HELLO,
   PACKET_ENCRYPTED_MUX,
   PACKET_RESUME_HELLO,
@@ -47,6 +52,12 @@ import {
   verifyResumeHelloProof,
   type MuxFrame,
 } from "../src/remote-relay-v2/crypto.ts";
+import {
+  acceptsGzipEncoding,
+  encodeWsMuxFrames,
+  splitUtf8SafeChunks,
+  WsFragmentAssembler,
+} from "../src/remote-relay-v2/ws-fragments.ts";
 import {
   createClientHandshake as webCreateClientHandshake,
   createResumeHello as webCreateResumeHello,
@@ -242,9 +253,18 @@ it("encodes and decodes all Mux frame types and splits payloads into <= 64 KiB c
     { type: MUX_HTTP_RES_END, streamId: 1 },
     { type: MUX_STREAM_RST, streamId: 2, message: "cancelled" },
     { type: MUX_WS_OPEN, streamId: 3, open: { path: "/api/remote.mux", protocols: ["v1"] } },
+    {
+      type: MUX_WS_OPEN,
+      streamId: 4,
+      open: { path: "/api/remote.mux", protocols: ["v1"], acceptEncoding: "gzip" },
+    },
     { type: MUX_WS_OPEN_OK, streamId: 3, protocol: "v1" },
     { type: MUX_WS_TEXT, streamId: 3, text: "hello ws" },
+    { type: MUX_WS_TEXT_PART, streamId: 3, text: "hello part" },
     { type: MUX_WS_BINARY, streamId: 3, data: Buffer.from([1, 2, 3, 4]) },
+    { type: MUX_WS_BINARY_PART, streamId: 3, data: Buffer.from([5, 6, 7, 8]) },
+    { type: MUX_WS_TEXT_GZIP_PART, streamId: 3, data: Buffer.from([0x1f, 0x8b, 0x08]) },
+    { type: MUX_WS_TEXT_GZIP, streamId: 3, data: gzipSync(Buffer.from("compressed-ws", "utf8")) },
     { type: MUX_WS_CLOSE, streamId: 3, code: 1000, reason: "bye" },
     { type: MUX_PING, streamId: 0, payload: Buffer.from([0, 0, 0, 0, 1, 2, 3, 4]) },
     { type: MUX_PONG, streamId: 0, payload: Buffer.from([0, 0, 0, 0, 1, 2, 3, 4]) },
@@ -417,4 +437,110 @@ it("verifies ResumeHello/ResumeOk HMACs cross-language between Node and WebCrypt
   const replayFrom2 = ring.getReplayFrames(2n);
   assert.equal(replayFrom2.ok, true);
   assert.equal(replayFrom2.frames.length, 2);
+});
+
+it("negotiates gzip WS compression, fragments multi-part UTF-8/gzip frames, and blocks zip bombs", () => {
+  // Accept-Encoding token matching
+  assert.equal(acceptsGzipEncoding("gzip"), true);
+  assert.equal(acceptsGzipEncoding("br, GZIP;q=0.8"), true);
+  assert.equal(acceptsGzipEncoding("gzip;q=0"), false);
+  assert.equal(acceptsGzipEncoding("notgzip"), false);
+  assert.equal(acceptsGzipEncoding(undefined), false);
+
+  // Small text (<= 4096 B) stays uncompressed even when gzip is enabled.
+  const smallFrames = encodeWsMuxFrames(7, Buffer.from("a".repeat(4096), "utf8"), false, {
+    compressText: true,
+  });
+  assert.equal(smallFrames.length, 1);
+  assert.equal(smallFrames[0]!.type, MUX_WS_TEXT);
+
+  // Incompressible > 4096 B text (uniform 7-bit ASCII has 87.5% entropy > 85% threshold) falls back to MUX_WS_TEXT.
+  const highEntropyAscii = Buffer.from(randomBytes(6000).map((b) => b & 0x7f));
+  const incompressibleFrames = encodeWsMuxFrames(7, highEntropyAscii, false, {
+    compressText: true,
+  });
+  assert.equal(incompressibleFrames.length, 1);
+  assert.equal(incompressibleFrames[0]!.type, MUX_WS_TEXT);
+
+  // Compressible > 4096 B text emits a single MUX_WS_TEXT_GZIP frame and round-trips cleanly.
+  const repeatedJson = JSON.stringify({ items: Array.from({ length: 600 }, (_, i) => `msg-${i}`) });
+  assert.ok(Buffer.byteLength(repeatedJson, "utf8") > 4096);
+  const singleGzipFrames = encodeWsMuxFrames(7, Buffer.from(repeatedJson, "utf8"), false, {
+    compressText: true,
+  });
+  assert.equal(singleGzipFrames.length, 1);
+  assert.equal(singleGzipFrames[0]!.type, MUX_WS_TEXT_GZIP);
+  assert.equal(gunzipSync(singleGzipFrames[0]!.data).toString("utf8"), repeatedJson);
+  const assembler = new WsFragmentAssembler();
+  assert.deepEqual(assembler.push(singleGzipFrames[0]!), {
+    status: "message",
+    kind: "text",
+    text: repeatedJson,
+  });
+
+  // Multi-part gzipped text (> 64 KiB compressed) splits into MUX_WS_TEXT_GZIP_PART + MUX_WS_TEXT_GZIP.
+  const semiCompressible = Array.from({ length: 2200 }, (_, i) =>
+    `条目-${String(i)}-${randomBytes(24).toString("hex")}-重复段`.repeat(2),
+  ).join("\n");
+  const multiGzipFrames = encodeWsMuxFrames(7, Buffer.from(semiCompressible, "utf8"), false, {
+    compressText: true,
+  });
+  assert.ok(multiGzipFrames.length >= 2);
+  for (let i = 0; i < multiGzipFrames.length - 1; i += 1) {
+    assert.equal(multiGzipFrames[i]!.type, MUX_WS_TEXT_GZIP_PART);
+    assert.ok(multiGzipFrames[i]!.data.length <= MUX_MAX_CHUNK_BYTES);
+    assert.deepEqual(assembler.push(multiGzipFrames[i]!), { status: "incomplete" });
+  }
+  const finalGzipFrame = multiGzipFrames.at(-1)!;
+  assert.equal(finalGzipFrame.type, MUX_WS_TEXT_GZIP);
+  assert.deepEqual(assembler.push(finalGzipFrame), {
+    status: "message",
+    kind: "text",
+    text: semiCompressible,
+  });
+
+  // Multi-byte UTF-8 splitting never cuts inside code points.
+  const utf8Buf = Buffer.from("中文🚀测试".repeat(20_000), "utf8");
+  const utf8Parts = splitUtf8SafeChunks(utf8Buf, 1024);
+  assert.ok(utf8Parts.length > 100);
+  for (const part of utf8Parts) {
+    assert.ok(part.length <= 1024);
+    assert.equal(Buffer.from(part.toString("utf8"), "utf8").equals(part), true);
+  }
+  assert.equal(Buffer.concat(utf8Parts).equals(utf8Buf), true);
+
+  // Zip-bomb cap: small compressed payload expanding past maxMessageBytes is rejected with 1009.
+  const cappedAssembler = new WsFragmentAssembler(64 * 1024);
+  const bomb = gzipSync(Buffer.alloc(256 * 1024, 0x41));
+  assert.ok(bomb.length < 4096);
+  assert.deepEqual(cappedAssembler.push({ type: MUX_WS_TEXT_GZIP, streamId: 7, data: bomb }), {
+    status: "error",
+    closeCode: 1009,
+    reason: "message too large",
+  });
+
+  // Compressed wire byte cap enforced before gunzip.
+  const part1 = Buffer.alloc(40 * 1024, 1);
+  const part2 = Buffer.alloc(40 * 1024, 2);
+  assert.deepEqual(
+    cappedAssembler.push({ type: MUX_WS_TEXT_GZIP_PART, streamId: 7, data: part1 }),
+    {
+      status: "incomplete",
+    },
+  );
+  assert.deepEqual(cappedAssembler.push({ type: MUX_WS_TEXT_GZIP, streamId: 7, data: part2 }), {
+    status: "error",
+    closeCode: 1009,
+    reason: "message too large",
+  });
+
+  // Corrupt gzip rejected with 1002.
+  assert.deepEqual(
+    cappedAssembler.push({
+      type: MUX_WS_TEXT_GZIP,
+      streamId: 7,
+      data: Buffer.from("not-valid-gzip", "utf8"),
+    }),
+    { status: "error", closeCode: 1002, reason: "invalid gzip websocket payload" },
+  );
 });

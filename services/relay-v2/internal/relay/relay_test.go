@@ -1436,3 +1436,146 @@ func TestStandbyPoolCleanupOnDisconnectReplaceDrainAndHeartbeat(t *testing.T) {
 		expectCloseCode(t, sb, CloseTimeout)
 	})
 }
+
+func TestWebShellReservedPrefixesReturn404(t *testing.T) {
+	webDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(webDir, "index.html"), []byte("<html>spa-index</html>"), 0o644); err != nil {
+		t.Fatalf("write index.html: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(webDir, "assets"), 0o755); err != nil {
+		t.Fatalf("mkdir assets: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(webDir, "assets", "real.js"), []byte("console.log('asset')"), 0o644); err != nil {
+		t.Fatalf("write assets/real.js: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(webDir, "preview"), 0o755); err != nil {
+		t.Fatalf("mkdir preview: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(webDir, "preview", "worker-123.js"), []byte("self.onmessage=()=>{}"), 0o644); err != nil {
+		t.Fatalf("write preview/worker-123.js: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(webDir, "cdn", "v1", "assets"), 0o755); err != nil {
+		t.Fatalf("mkdir cdn assets: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(webDir, "cdn", "v1", "assets", "bundle.js"), []byte("export {};"), 0o644); err != nil {
+		t.Fatalf("write cdn bundle: %v", err)
+	}
+
+	reservedMissing := []string{
+		"/api/workspace-file/download?ticket=abc",
+		"/api/",
+		"/plugins/demo/index.js",
+		"/assets/missing.js",
+		"/preview/missing-worker.js",
+		"/role-avatars/custom/a.png",
+		"/harness-icons/codex",
+		"/codexhost-settings.js",
+	}
+
+	checkReserved404 := func(t *testing.T, baseURL string) {
+		t.Helper()
+		for _, p := range reservedMissing {
+			for _, method := range []string{http.MethodGet, http.MethodHead} {
+				req, err := http.NewRequest(method, baseURL+p, nil)
+				if err != nil {
+					t.Fatalf("NewRequest %s %s: %v", method, p, err)
+				}
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					t.Fatalf("%s %s: %v", method, p, err)
+				}
+				body, _ := io.ReadAll(resp.Body)
+				_ = resp.Body.Close()
+				if resp.StatusCode != http.StatusNotFound {
+					t.Fatalf("%s %s: expected 404, got %d (body=%q)", method, p, resp.StatusCode, string(body))
+				}
+				if ct := resp.Header.Get("Content-Type"); ct != "text/plain; charset=utf-8" {
+					t.Fatalf("%s %s: expected text/plain; charset=utf-8, got %q", method, p, ct)
+				}
+				if method == http.MethodHead && len(body) != 0 {
+					t.Fatalf("HEAD %s: expected empty body, got %dB", p, len(body))
+				}
+			}
+		}
+	}
+
+	t.Run("web-dir-mode", func(t *testing.T) {
+		env := startTestRelay(t, Config{Open: true, WebDir: webDir})
+		checkReserved404(t, env.baseHTTP)
+
+		// Real files on disk under --web-dir still serve 200 (including /assets/, /preview/, /cdn/).
+		for _, tc := range []struct {
+			path            string
+			wantBody        string
+			expectImmutable bool
+		}{
+			{"/assets/real.js", "console.log('asset')", true},
+			{"/preview/worker-123.js", "self.onmessage=()=>{}", true},
+			{"/cdn/v1/assets/bundle.js", "export {};", true},
+		} {
+			resp, err := http.Get(env.baseHTTP + tc.path)
+			if err != nil {
+				t.Fatalf("GET %s: %v", tc.path, err)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusOK || string(body) != tc.wantBody {
+				t.Fatalf("GET %s: status=%d body=%q", tc.path, resp.StatusCode, string(body))
+			}
+			if tc.expectImmutable && resp.Header.Get("Cache-Control") != "public, max-age=31536000, immutable" {
+				t.Fatalf("GET %s: unexpected Cache-Control %q", tc.path, resp.Header.Get("Cache-Control"))
+			}
+		}
+
+		// Root and SPA routes still return index.html.
+		for _, spaPath := range []string{"/", "/thread/abc", "/api-docs"} {
+			resp, err := http.Get(env.baseHTTP + spaPath)
+			if err != nil {
+				t.Fatalf("GET %s: %v", spaPath, err)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusOK || string(body) != "<html>spa-index</html>" {
+				t.Fatalf("GET %s: expected 200 index.html, got status=%d body=%q", spaPath, resp.StatusCode, string(body))
+			}
+		}
+	})
+
+	t.Run("embedded-fs-mode", func(t *testing.T) {
+		env := startTestRelay(t, Config{
+			Open: true,
+			EmbeddedWebFS: fstest.MapFS{
+				"index.html": &fstest.MapFile{Data: []byte("<html>embedded-index</html>")},
+				"sw.js":      &fstest.MapFile{Data: []byte("self.skipWaiting();")},
+			},
+		})
+		checkReserved404(t, env.baseHTTP)
+
+		for _, spaPath := range []string{"/", "/workspace/demo"} {
+			resp, err := http.Get(env.baseHTTP + spaPath)
+			if err != nil {
+				t.Fatalf("GET %s: %v", spaPath, err)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusOK || string(body) != "<html>embedded-index</html>" {
+				t.Fatalf("GET %s: expected 200 embedded index, got status=%d body=%q", spaPath, resp.StatusCode, string(body))
+			}
+		}
+	})
+
+	t.Run("fallback-html-mode", func(t *testing.T) {
+		env := startTestRelay(t, Config{Open: true})
+		checkReserved404(t, env.baseHTTP)
+
+		resp, err := http.Get(env.baseHTTP + "/")
+		if err != nil {
+			t.Fatalf("GET /: %v", err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "CodexHost Relay v2") {
+			t.Fatalf("GET /: expected fallback HTML, got status=%d", resp.StatusCode)
+		}
+	})
+}

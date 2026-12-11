@@ -1,6 +1,6 @@
 # 跨 Harness 上下文交接（Cross-Harness Handoff）
 
-跨 Harness 上下文交接允许用户从任意已有 Thread（官方 Codex 或外部 Harness）的已完成 Turn 出发，在相同工作目录（`cwd`）下派生一个目标 Harness 的独立新 Thread，并将按规则裁剪的上下文注入目标会话。每个 Thread 仍严格归属单一 Harness，源 Thread 保持只读不动。
+跨 Harness 上下文交接允许用户从任意已有 Thread（官方 Codex 或外部 Harness）的已完成 Turn 出发，在相同工作目录（`cwd`）下派生一个目标 Harness 的独立新 Thread，并将按规则裁剪的上下文注入目标会话。每个 Thread 仍严格归属单一 Harness，正向交接保留源 Thread 的历史。用户也可以将后续进展交回链中较早的 Thread，继续在原会话工作。
 
 ## 契约与持久化
 
@@ -38,3 +38,34 @@
 - **Codex Desktop 扩展**（`packages/renderer-extension/src/renderer-agent-picker.ts`、`renderer-handoff-control.ts`、`renderer-handoff-view.ts`）：
   - 与 Web 端保持一致：已绑定会话的 Composer Agent 选择器不再锁死，展开后顶部显示当前 Agent（`✓`），下方列出可交接目标（含折叠的「更多 Agent」与未安装引导），点击目标后按当前 Host 路由（`clientForHost`）打开目标选择弹窗并自动预选该 Harness（模型选项保留 `harnessModelRefKey`），确认后通过 `openRendererThread` 切入新会话。
   - 打开带 `handoff` 元数据的会话时，在首轮消息前（空会话回退至 Composer 上方）渲染居中可折叠的交接分割条，支持跳回源会话与只读预览，切换会话或卸载时完整清理。
+
+
+## 交回已有 Thread
+
+打开已经交出工作的会话时，Web 在输入框上方显示当前主对话的标题、Agent 和可用的模型名称。用户可以打开主对话，也可以选择「交回此对话」。确认框从 Host 读取本次增量包的预览、参与棒数和轮数。若来源仍坐在目标原先的群成员座位上，确认框还提供换回座位的开关。提交失败时，确认框保留宿主错误。成功后，目标记录显示可展开的「上下文交回」，来源记录提供返回目标的链接。Desktop 的入口复用当前 Composer 和 Host 连接。
+
+交回支持官方 Codex 和本机的外部 Harness。Host RPC 为 `codexhost/thread/handoff/return`，公开接口为 `POST /v1/thread/handoff/return`。两端必须存在且不同，目标必须是曾承担这项工作的链成员、尚未归档且空闲。待回答问题和待审批请求也会阻止交回。来源最后一轮须已结束。提供 `lastTurnId` 时，Host 核对来源最近一次完成的轮次。预览使用只读 Host RPC `codexhost/thread/handoff/return/preview`。CLI 可指定来源、目标、用于并发校验的轮次，以及是否换回群成员座位。
+
+```sh
+codexhost thread handback <source> --to <target> [--last-turn-id <turn>] [--rebind-group-members]
+```
+
+Host 从目标最近一次交出工作的时刻起，按时间整理其他成员的新进展。比如 O → N → N2 后交回 O，预览会按先后列出 N 和 N2 的工作。中断轮次可以贡献已产生的回复和操作摘要。目标自己的新轮次触发核对两边进展的提醒。包尾记录来源工作区的分支、HEAD、改动统计、状态，以及仍在运行或等待回答的子对话。读不到 Git 信息时注明不可用。
+
+整个包沿用正向交接的 16,000 字节 UTF-8 预算，优先给每一棒留出空间，再纳入较新的轮次。`includedTurns` 和 `omittedTurns` 分别报告携带和省略的轮次。插件通过普通消息传递历史时，应在消息开头用 `<handoff_context>…</handoff_context>` 包住历史部分。Host 组包时剥离这个前缀，保留闭合标记之后的新要求。在旧版官方历史缺少轮次时间时，Host 可以用本机 rollout 中同一会话、同一轮次的结束事件定位边界。若已有会话的轮次仍无法归属到交接前后，Host 返回明确错误。
+
+确认之后，Host 向已有 Codex Thread 调用 `thread/inject_items`，或把上下文加入外部 Harness 的待发队列。交回本身不启动模型轮次。交回记录写在 mapping-store 的 `handoffs/links.json`，与原生正向交接的 `handoffs/handoffs.json` 分开。线程树的 `handoffs[target]` 表示正向来源，`handoffReturns[target]` 表示最近的交回来源，两种边都要求端点出现在 `nodes` 中。旧版快照可省略 `handoffReturns`。
+
+交回包列出来源仍在运行或等待回答的直属子对话，包括可识别的 Subagent 和 Side Chat。正在运行的子对话若已订阅通知来源，Host 给目标补订相同通知，保留原订阅及其剩余时限。被动信箱留言随来源下次订阅或信箱唤醒送达。通知失败记录到诊断日志。启用群聊换座时，Host 检查座位的现任会话和历史成员，只处理来源当前占用且目标曾占用的座位，按房间返回 `reboundGroups` 与 `groupRebindFailures`。外部 Harness 只有在成员座位实际换回，且待发队列位置和已保存的交回预览都匹配时，才将这个包交给该座位的群唤醒。其他私聊注入保留在原队列。手动换座会清除旧绑定的授权。
+
+## 插件登记与读链
+
+| 接口 | 参数 | 行为 |
+| --- | --- | --- |
+| `POST /v1/thread/handoff/link` | `sourceThreadId`、`targetThreadId`、`provider`，可选 `createdAtMs` | 登记一次已发生的本地交接。重复登记同一对保留原时间和归属，目标已有其他来源时报冲突。 |
+| `POST /v1/thread/handoff/unlink` | `targetThreadId`、`provider` | 撤下该插件登记的正向边。原生交接或其他插件登记的边会返回冲突。 |
+| `POST /v1/thread/handoff/chain` | `threadId` | 返回 `headThreadId`、成员及其最近接收时间、按创建顺序排列的正向与交回连线。孤立会话返回自身。 |
+
+这里的 `provider` 是登记关系的插件 ID。登记和撤销只改变关系，不传递上下文。三项写操作沿用 `thread/send` 的调度权限，读链使用只读权限。旧版 Host 会将新路径报告为未知路由，插件可据此退回原有行为。
+
+主对话是最近一次收到上下文的会话。接收时间相同时按连线创建顺序，再按 Thread ID 决定。需要精确判定主对话的客户端应读取 `headThreadId`。公开链视图最多返回 32 个成员，包含查询会话和主对话，只显示端点都在视图中的连线。Host 组包时读取完整关系，不受显示上限影响。

@@ -103,6 +103,8 @@ const optionalMemberEdits = {
 export const groupMemberSchema = z.object({
   memberId: groupMemberIdSchema,
   threadId: hostThreadIdSchema,
+  /** The single pending context this binding may receive after a group-synced handback. */
+  handbackInjection: z.int().positive().optional(),
   formerThreadIds: z
     .array(hostThreadIdSchema)
     .transform(normalizeGroupFormerThreadIds)

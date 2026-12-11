@@ -34,6 +34,7 @@ import {
   LEGACY_MAX_GROUP_AGENT_HOPS,
   ROLES_SAVE_METHOD,
   THREAD_HANDOFF_METHOD,
+  THREAD_HANDOFF_RETURN_METHOD,
   clientWorkspaceSnapshotSchema,
   formatGroupMemberMentionLink,
   groupsAddMemberResultSchema,
@@ -62,6 +63,7 @@ import {
   resolveGroupMaxAgentHops,
   rolesSaveResultSchema,
   threadHandoffResultSchema,
+  threadHandoffReturnResultSchema,
   type ClientChannelEvent,
   type JsonObject,
 } from "@codexhost/shared-contracts";
@@ -4479,6 +4481,69 @@ it("auto-rebinds group members on cross-harness handoff, delivers role + handoff
   expect((await fixture.mappingStore.getThread(handedOff.threadId))?.pendingInjectedText).toEqual([
     "PRIVATE 1:1 SECRET",
   ]);
+
+  const elsewhere = groupsCreateResultSchema.parse(
+    await call(GROUPS_CREATE_METHOD, {
+      title: "Other Room",
+      defaultCwd: "/synthetic",
+      members: [
+        { kind: "existing", threadId: worker.threadId, displayName: "Original" },
+        { kind: "existing", threadId: handedOff.threadId, displayName: "Relay" },
+      ],
+    }),
+  ).room;
+  const privateBefore = "Private note queued before return";
+  const privateAfter = "Private note queued after return";
+  await fixture.mappingStore.appendPendingInjectedText(worker.threadId, [privateBefore]);
+  const returned = threadHandoffReturnResultSchema.parse(
+    await call(THREAD_HANDOFF_RETURN_METHOD, {
+      sourceThreadId: handedOff.threadId,
+      targetThreadId: worker.threadId,
+      rebindGroupMembers: true,
+    }),
+  );
+  expect(returned.reboundGroups).toMatchObject([
+    { roomId: room.roomId, memberId: worker.memberId },
+  ]);
+  expect(returned.groupRebindFailures).toBeUndefined();
+  const otherSeats = groupsGetResultSchema.parse(
+    await call(GROUPS_GET_METHOD, { roomId: elsewhere.roomId }),
+  ).room!.members;
+  expect(otherSeats.map((member) => member.threadId)).toEqual([
+    worker.threadId,
+    handedOff.threadId,
+  ]);
+  await fixture.mappingStore.appendPendingInjectedText(worker.threadId, [privateAfter]);
+  const wakeOriginal = async (roomId: string, name: string, memberId: string) => {
+    await post(roomId, `${formatGroupMemberMentionLink(name, memberId)} continue`);
+    const turn = await started(worker.threadId);
+    const session = piAdapter.sessions[0]!;
+    session.appendText("Reviewed");
+    session.succeedTurn();
+    await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turn));
+    await vi.waitFor(async () => expect((await read(roomId)).at(-1)?.content).toBe("Reviewed"));
+    const history = await session.readSnapshot();
+    if (!history.ok) throw new Error(history.error.message);
+    return history.value.turns.at(-1)?.input[0]?.text ?? "";
+  };
+  const otherInput = await wakeOriginal(elsewhere.roomId, "Original", otherSeats[0]!.memberId);
+  expect(otherInput).not.toContain(returned.handoffReturn.preview);
+  expect(otherInput).not.toContain(privateBefore);
+  expect(otherInput).not.toContain(privateAfter);
+  const authorized = await wakeOriginal(room.roomId, "WorkerW", worker.memberId);
+  expect(authorized).toContain(returned.handoffReturn.preview);
+  expect(authorized).not.toContain(privateBefore);
+  expect(authorized).not.toContain(privateAfter);
+  expect((await fixture.mappingStore.getThread(worker.threadId))?.pendingInjectedText).toEqual([
+    privateBefore,
+    privateAfter,
+  ]);
+  await fixture.mappingStore.appendPendingInjectedText(worker.threadId, [
+    returned.handoffReturn.preview,
+  ]);
+  expect(await wakeOriginal(room.roomId, "WorkerW", worker.memberId)).not.toContain(
+    returned.handoffReturn.preview,
+  );
 });
 
 it("auto-rebinds a group member handed off to official Codex and lets the Codex seat reply in the group", async () => {

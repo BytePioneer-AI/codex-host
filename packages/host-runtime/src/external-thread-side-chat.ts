@@ -53,6 +53,8 @@ export interface InjectedTurnText {
   text: string;
   /** Position after the last held text this Turn carries; released once the Harness accepts it. */
   through: number;
+  /** An authorized handback can sit behind private text that must stay queued. */
+  groupHandback?: number;
   prefix?: Omit<InjectedTurnPrefix, "hostTurnId">;
 }
 
@@ -80,26 +82,32 @@ export function withInjectedText(
 }
 
 /**
- * For public group wakes, deliver only the Thread's initial startup injections
- * (`<codexhost_role>` and/or verified `<handoff_context>` while still unreleased at index 0)
- * and keep any 1:1 `thread/inject_items` entries queued for the next private 1:1 Turn.
+ * Public group wakes may carry verified startup context and a handback addressed to this
+ * member binding. Private injections stay in their original order for the next 1:1 Turn.
  */
 export function withRoleOnlyInjectedText(
   held:
-    | Pick<StoredThreadRecordV1, "pendingInjectedText" | "releasedInjectedTexts" | "roleSnapshot">
+    | Pick<
+        StoredThreadRecordV1,
+        "pendingInjectedText" | "releasedInjectedTexts" | "roleSnapshot" | "pendingGroupHandback"
+      >
     | null
     | undefined,
   text: string,
-  options?: { readonly handoffPreview?: string | undefined },
+  options?: {
+    readonly handoffPreview?: string | undefined;
+    readonly returnPreview?: string | undefined;
+  },
 ): InjectedTurnText {
   const pending = held?.pendingInjectedText;
   const released = held?.releasedInjectedTexts ?? 0;
-  if (released !== 0 || !pending?.length) {
+  if (!pending?.length) {
     return { text, through: released };
   }
   let count = 0;
   const roleEntry = pending[count];
   if (
+    released === 0 &&
     held?.roleSnapshot !== undefined &&
     roleEntry !== undefined &&
     roleEntry.startsWith(`<codexhost_role slug="${held.roleSnapshot.slug}" `) &&
@@ -109,17 +117,25 @@ export function withRoleOnlyInjectedText(
   }
   const handoffEntry = pending[count];
   if (
+    released === 0 &&
     options?.handoffPreview !== undefined &&
     options.handoffPreview.length > 0 &&
     handoffEntry === options.handoffPreview
   ) {
     count += 1;
   }
-  if (count > 0) {
-    const prefix = `${pending.slice(0, count).join("\n\n")}\n\n`;
+  const entries = pending.slice(0, count);
+  const position = held?.pendingGroupHandback;
+  const offset = position !== undefined ? position - released - 1 : -1;
+  const returnContext = options?.returnPreview;
+  const includeReturn = !!returnContext && offset >= count && pending[offset] === returnContext;
+  if (includeReturn) entries.push(returnContext);
+  if (entries.length > 0) {
+    const prefix = `${entries.join("\n\n")}\n\n`;
     return {
       text: `${prefix}${text}`,
-      through: count,
+      through: released + count,
+      ...(includeReturn && position !== undefined ? { groupHandback: position } : {}),
       prefix: { length: prefix.length, sha256: sha256(prefix) },
     };
   }
@@ -138,6 +154,7 @@ export async function releaseInjectedText(input: {
     input.thread.id,
     input.injected.through,
     { hostTurnId: input.turnId, ...input.injected.prefix },
+    input.injected.groupHandback,
   );
 }
 

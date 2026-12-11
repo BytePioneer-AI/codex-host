@@ -1939,8 +1939,10 @@ export class AppServerHost {
       getRole: (slug) => this.#roles.get(slug),
       getThread: (id) => this.#getGroupThread(id),
       createThread: (input) => maintenanceOperation(() => this.#createGroupThread(input)),
-      startTurn: (id, context, claimWake, imagePaths) =>
-        maintenanceOperation(() => this.#startGroupTurn(id, context, claimWake, imagePaths)),
+      startTurn: (id, context, claimWake, imagePaths, handbackInjection) =>
+        maintenanceOperation(() =>
+          this.#startGroupTurn(id, context, claimWake, imagePaths, handbackInjection),
+        ),
       activeTurn: (id) =>
         this.#externalRuntime.get(id)?.activeTurnId ?? this.#liveActiveOfficialTurnId(id),
       isBlocked: (id) => this.#threadHasInteractions(id),
@@ -1993,7 +1995,7 @@ export class AppServerHost {
       local: (id) => this.#hasLocalThread(id),
       history: (id, cutoffMs) => this.#readHandoffReturnHistory(id, cutoffMs),
       children: (id) => this.#handoffChildren(id),
-      inject: async (target, text) => {
+      inject: async (target, text, rebindGroupMembers) => {
         if (target.harnessId === "codex") {
           const resumed = await this.#requestOfficial("thread/resume", {
             threadId: target.threadId,
@@ -2012,9 +2014,14 @@ export class AppServerHost {
             text,
           );
         } else {
-          const record = await this.#repository.appendPendingInjectedText(target.threadId, [text]);
+          const record = await this.#repository.appendPendingInjectedText(
+            target.threadId,
+            [text],
+            rebindGroupMembers,
+          );
           const live = this.#externalRuntime.get(target.threadId);
           if (live) live.record = record;
+          return record.pendingGroupHandback;
         }
       },
       changed: (id) => this.clientEvents.changed(id, "codexhost/thread/tree/changed"),
@@ -5011,6 +5018,7 @@ export class AppServerHost {
     context: string,
     claimWake: () => boolean,
     imagePaths?: readonly string[],
+    handbackInjection?: number,
   ): Promise<string | null> {
     const beforeSend = () => {
       if (!claimWake()) throw new GroupWakeSuperseded();
@@ -5054,7 +5062,10 @@ export class AppServerHost {
               "Thread has queued follow-ups that start first",
             );
           const turnId = randomUUID();
-          await this.#startDelegatedExternalTurn(thread, context, turnId, undefined, beforeSend);
+          await this.#startDelegatedExternalTurn(thread, context, turnId, undefined, {
+            beforeSend,
+            handbackInjection,
+          });
           return turnId;
         }),
       );
@@ -10546,7 +10557,7 @@ export class AppServerHost {
     text: string,
     requestedTurnId: string,
     sourceHostId?: string,
-    beforeGroupStart?: () => void,
+    groupWake?: { beforeSend: () => void; handbackInjection?: number | undefined },
     automaticDelivery = false,
   ): Promise<void> {
     if (!this.#externalAdapters.has(thread.harnessId)) {
@@ -10581,10 +10592,15 @@ export class AppServerHost {
       const stored = await this.#repository.find(thread.id);
       await this.#drainPendingAutonomousOutputs(thread);
       const handoffPreview =
-        beforeGroupStart &&
+        groupWake &&
         (stored?.releasedInjectedTexts ?? 0) === 0 &&
         (stored?.pendingInjectedText?.length ?? 0) > 0
           ? (await this.#repository.getThreadHandoff(thread.id))?.preview
+          : undefined;
+      const returnPreview =
+        groupWake?.handbackInjection !== undefined &&
+        groupWake.handbackInjection === stored?.pendingGroupHandback
+          ? (await this.#repository.getThreadHandoffReturn(thread.id))?.preview
           : undefined;
       if (!this.#externalSessionAvailable(thread)) {
         throw new Error("External Harness Session is no longer available");
@@ -10595,8 +10611,8 @@ export class AppServerHost {
           "External Thread already has an active Turn",
         );
       }
-      const injected = beforeGroupStart
-        ? withRoleOnlyInjectedText(stored, text, { handoffPreview })
+      const injected = groupWake
+        ? withRoleOnlyInjectedText(stored, text, { handoffPreview, returnPreview })
         : withInjectedText(stored, await this.#rewriteExternalDelegationMentions(text));
       if (
         (await this.#sharedHarnessDisabled(thread.harnessId)) ||
@@ -10604,8 +10620,8 @@ export class AppServerHost {
       ) {
         throw new DelegationControlError("HARNESS_NOT_FOUND", "Harness is unavailable");
       }
-      beforeGroupStart?.();
-      if (!beforeGroupStart && !automaticDelivery) {
+      groupWake?.beforeSend();
+      if (!groupWake && !automaticDelivery) {
         this.#groups.clearStickyReply(thread.id);
       }
       const result = await thread.session.execute({

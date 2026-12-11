@@ -68,6 +68,32 @@ function prefix(turn: number) {
 }
 
 describe("Injected text held for the next Turn", () => {
+  it("consumes a group-synced handback by position across restarts and keeps private copies", async () => {
+    const { directory, store } = await setup();
+    await store.appendPendingInjectedText(hostThreadId, ["private"]);
+    const held = await store.appendPendingInjectedText(hostThreadId, ["context"], true);
+    await store.appendPendingInjectedText(hostThreadId, ["context", "after"]);
+    await store.close();
+    stores.splice(stores.indexOf(store), 1);
+    const reopened = await open(directory);
+    expect((await reopened.getThread(hostThreadId))?.pendingGroupHandback).toBe(2);
+    const delivered = await reopened.consumePendingInjectedText(
+      hostThreadId,
+      0,
+      prefix(1),
+      held.pendingGroupHandback,
+    );
+    expect(delivered.pendingInjectedText).toEqual(["private", "context", "after"]);
+    expect(delivered.pendingGroupHandback).toBeUndefined();
+    expect(delivered.releasedInjectedTexts).toBe(1);
+    await reopened.appendPendingInjectedText(hostThreadId, ["another return"], true);
+    const privateOnly = await reopened.appendPendingInjectedText(
+      hostThreadId,
+      ["private return"],
+      false,
+    );
+    expect(privateOnly.pendingGroupHandback).toBeUndefined();
+  });
   it("keeps the held texts when an append would pass the limit", async () => {
     const { store } = await setup();
     const texts = Array.from({ length: 64 }, (_, index) => `context ${index}`);

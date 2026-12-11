@@ -104,6 +104,8 @@ const storedThreadCoreV1Shape = {
     .catch(undefined),
   /** How many held texts were released. A Turn releases by position, never by content. */
   releasedInjectedTexts: z.number().int().nonnegative().optional().catch(undefined),
+  /** One-based queue position of a handback that may be delivered to a restored group seat. */
+  pendingGroupHandback: z.int().positive().optional().catch(undefined),
   /**
    * Turns whose native input begins with delivered injected text, hidden when replayed. One
    * entry per such Turn, never trimmed, so every replayed Turn stays clean.

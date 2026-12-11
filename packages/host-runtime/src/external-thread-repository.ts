@@ -129,11 +129,13 @@ export interface ExternalThreadStore extends GroupRoomStore {
   appendPendingInjectedText(
     hostThreadId: HostThreadId,
     texts: readonly string[],
+    forHandbackSeat?: boolean,
   ): Promise<StoredThreadRecordV1>;
   consumePendingInjectedText(
     hostThreadId: HostThreadId,
     through: number,
     prefix: InjectedTurnPrefix,
+    groupHandback?: number,
   ): Promise<StoredThreadRecordV1>;
   updateMetadata(
     hostThreadId: HostThreadId,
@@ -569,16 +571,18 @@ export class ExternalThreadRepository {
   appendPendingInjectedText(
     hostThreadId: HostThreadId,
     texts: readonly string[],
+    forHandbackSeat?: boolean,
   ): Promise<StoredThreadRecordV1> {
-    return this.store.appendPendingInjectedText(hostThreadId, texts);
+    return this.store.appendPendingInjectedText(hostThreadId, texts, forHandbackSeat);
   }
 
   consumePendingInjectedText(
     hostThreadId: HostThreadId,
     through: number,
     prefix: InjectedTurnPrefix,
+    groupHandback?: number,
   ): Promise<StoredThreadRecordV1> {
-    return this.store.consumePendingInjectedText(hostThreadId, through, prefix);
+    return this.store.consumePendingInjectedText(hostThreadId, through, prefix, groupHandback);
   }
 
   setArchived(hostThreadId: HostThreadId, archived: boolean): Promise<StoredThreadRecordV1> {

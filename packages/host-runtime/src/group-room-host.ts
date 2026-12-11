@@ -110,6 +110,7 @@ interface GroupRoomHostOptions extends GroupMemberThreads {
     context: string,
     claimWake: () => boolean,
     imagePaths?: readonly string[],
+    handbackInjection?: number,
   ): Promise<string | null>;
   activeTurn(threadId: string): string | null | undefined;
   isBlocked?: (threadId: string) => boolean;
@@ -282,6 +283,7 @@ function replaceSeatThread(
   member.formerThreadIds = formerThreadIdsAfterRebind(member, target.threadId);
   member.threadId = target.threadId;
   member.harnessId = target.harnessId;
+  delete member.handbackInjection;
   member.lastRosterVersion = 0;
   member.lastMemoryVersion = 0;
 }
@@ -1608,6 +1610,7 @@ export class GroupRoomHost {
     sourceThreadId: HostThreadId;
     targetThread: { threadId: HostThreadId; harnessId: HarnessId };
     returnToFormerSeat?: boolean;
+    handbackInjection?: number;
     expectedGroupMember?: ThreadHandoffExpectedGroupMember | undefined;
   }): Promise<{
     reboundGroups: ThreadHandoffReboundGroup[];
@@ -1776,6 +1779,9 @@ export class GroupRoomHost {
               }
             }
             replaceSeatThread(member, input.targetThread);
+            if (input.returnToFormerSeat && input.handbackInjection !== undefined) {
+              member.handbackInjection = input.handbackInjection;
+            }
             member.lastDeliveredSeq = nextDeliveredSeq;
             room.rosterVersion++;
             validateGroupRoster(room);
@@ -2807,6 +2813,7 @@ export class GroupRoomHost {
           prepared.context,
           claimWake,
           prepared.imagePaths,
+          prepared.member.handbackInjection,
         );
         if (!turnId) continue;
         this.#clearRetry(threadId, true);

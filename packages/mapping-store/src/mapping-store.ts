@@ -1365,6 +1365,7 @@ export class MappingStore {
   async appendPendingInjectedText(
     hostThreadId: HostThreadId,
     texts: readonly string[],
+    forHandbackSeat?: boolean,
   ): Promise<StoredThreadRecordV1> {
     return this.#update(
       hostThreadId,
@@ -1377,7 +1378,11 @@ export class MappingStore {
             `At most ${MAX_PENDING_INJECTED_TEXTS} injected texts can wait for the next Turn`,
           );
         }
-        return { ...current, pendingInjectedText: pending };
+        const next = { ...current, pendingInjectedText: pending };
+        if (forHandbackSeat)
+          next.pendingGroupHandback = (current.releasedInjectedTexts ?? 0) + pending.length;
+        else if (forHandbackSeat === false) delete next.pendingGroupHandback;
+        return next;
       },
       true,
     );
@@ -1392,6 +1397,7 @@ export class MappingStore {
     hostThreadId: HostThreadId,
     through: number,
     prefix: InjectedTurnPrefix,
+    groupHandback?: number,
   ): Promise<StoredThreadRecordV1> {
     return this.#update(
       hostThreadId,
@@ -1400,11 +1406,21 @@ export class MappingStore {
         const queued = current.pendingInjectedText ?? [];
         const count = Math.min(Math.max(through - released, 0), queued.length);
         const pending = queued.slice(count);
+        const position = current.pendingGroupHandback;
+        const offset = position !== undefined ? position - released - count - 1 : -1;
+        const takeHandback =
+          groupHandback !== undefined &&
+          groupHandback === position &&
+          offset >= 0 &&
+          offset < pending.length;
+        if (takeHandback) pending.splice(offset, 1);
         const next: StoredThreadRecordV1 = {
           ...current,
-          releasedInjectedTexts: released + count,
+          releasedInjectedTexts: released + count + (takeHandback ? 1 : 0),
           injectedTurnPrefixes: [...(current.injectedTurnPrefixes ?? []), prefix],
         };
+        if (position !== undefined && (position <= released + count || takeHandback))
+          delete next.pendingGroupHandback;
         if (pending.length > 0) next.pendingInjectedText = pending;
         else delete next.pendingInjectedText;
         return next;

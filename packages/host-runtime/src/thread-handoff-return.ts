@@ -51,7 +51,7 @@ interface ReturnHost {
   local(threadId: HostThreadId): Promise<boolean>;
   history(threadId: HostThreadId, cutoffMs?: number): Promise<ReturnHistory>;
   children(threadId: HostThreadId): Promise<HandoffChild[]>;
-  inject(target: ReturnHistory, text: string): Promise<void>;
+  inject(target: ReturnHistory, text: string, rebindGroupMembers: boolean): Promise<number | void>;
   changed(threadId: HostThreadId): void;
   notify?(source: string, target: string, runningChildren: readonly string[]): Promise<void>;
   diagnose(error: unknown): void;
@@ -181,6 +181,7 @@ export class ThreadHandoffReturns {
       try {
         const { source, target, children, preview } = await this.#prepare(params);
         const { handoffReturn } = preview;
+        let handbackInjection: number | void = undefined;
         const reservations = this.host.reservations;
         if (reservations.has(sourceThreadId) || reservations.has(targetThreadId))
           throw new DelegationControlError("THREAD_BUSY", "A handback is already in progress.");
@@ -211,8 +212,16 @@ export class ThreadHandoffReturns {
                 "Thread history changed while preparing the handback. Reopen the preview.",
               );
           }
-          await this.host.repository.saveThreadHandoffReturn(targetThreadId, handoffReturn, () =>
-            this.host.inject(target, handoffReturn.preview),
+          await this.host.repository.saveThreadHandoffReturn(
+            targetThreadId,
+            handoffReturn,
+            async () => {
+              handbackInjection = await this.host.inject(
+                target,
+                handoffReturn.preview,
+                params.rebindGroupMembers === true,
+              );
+            },
           );
         } finally {
           reservations.delete(sourceThreadId);
@@ -227,6 +236,7 @@ export class ThreadHandoffReturns {
               sourceThreadId,
               targetThread: { threadId: targetThreadId, harnessId: target.harnessId },
               returnToFormerSeat: true,
+              ...(typeof handbackInjection === "number" ? { handbackInjection } : {}),
             });
             if (reboundGroups.length) result.reboundGroups = reboundGroups;
             if (failures.length) result.groupRebindFailures = failures;

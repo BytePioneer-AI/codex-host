@@ -189,10 +189,14 @@ jobs:
 
       - name: Build installer package
         if: runner.os != 'Linux' && (runner.os != 'Windows' || env.SIGNPATH_RELEASE_SIGNING_POLICY == '')
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
         run: npm run release:package -- --target ${{ matrix.target }}
 
       - name: Prepare Windows payload for SignPath
         if: runner.os == 'Windows' && env.SIGNPATH_RELEASE_SIGNING_POLICY != ''
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
         run: npm run release:package -- --target ${{ matrix.target }} --prepare-only
 
       - name: Stage Windows executables for SignPath

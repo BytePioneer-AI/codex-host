@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { groupAttachmentSchema } from "./group-chat.js";
+import { remotePeerHostIdSchema, remotePeerIdSchema, type RemotePeerHostId } from "./ids.js";
 import {
   MODEL_PRICE_DEFAULT_METHOD,
   MODEL_PRICE_OVERRIDES_GET_METHOD,
@@ -59,10 +60,9 @@ export {
   type RemotePeerColor,
   type RemotePeerUpgradePhase,
 } from "./remote-peers-pure.js";
+export { remotePeerHostIdSchema, remotePeerIdSchema, type RemotePeerHostId };
 
-export const remotePeerIdSchema = z.string().regex(REMOTE_PEER_ID_PATTERN);
 export const remotePeerNodeIdSchema = z.string().regex(REMOTE_PEER_ID_PATTERN);
-export const remotePeerHostIdSchema = z.string().regex(/^remote-peer:[a-zA-Z0-9_-]{1,64}$/u);
 
 export const remotePeerTransportKindSchema = z.enum([
   "relay",

@@ -54,7 +54,23 @@ export const GROUPS_UPDATE_MEMORY_METHOD = "codexhost/groups/memory/update";
 export const GROUPS_INSPECT_CWD_METHOD = "codexhost/groups/cwd/inspect";
 export const GROUPS_INSPECT_MEMBER_CONFIG_METHOD = "codexhost/groups/member/config/inspect";
 export const GROUPS_UPDATE_MEMBER_CONFIG_METHOD = "codexhost/groups/member/config/update";
+export const GROUPS_CREATE_MEMBER_THREAD_METHOD = "codexhost/groups/member/thread/create";
 export const GROUPS_CHANGED_EVENT = "codexhost/groups/changed";
+
+/**
+ * Canonical per-member thread identity key combining Host and Thread IDs so threads
+ * on different machines that share the same raw `threadId` never collide.
+ */
+export function groupMemberThreadKey(hostId: string | undefined, threadId: string): string {
+  return hostId !== undefined && hostId.length > 0 ? `${hostId}\0${threadId}` : threadId;
+}
+
+/** True when a group member's native Thread is hosted on a remote Peer rather than the room's Host. */
+export function isRemoteGroupMember(
+  member: { readonly hostId?: string | undefined; readonly remote?: unknown } | undefined,
+): boolean {
+  return member !== undefined && (member.hostId !== undefined || member.remote !== undefined);
+}
 
 let cachedUtf8Encoder: TextEncoder | null | undefined;
 export function groupUtf8ByteLength(text: string): number {

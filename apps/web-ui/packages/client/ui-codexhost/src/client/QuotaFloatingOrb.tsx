@@ -259,6 +259,8 @@ export function QuotaFloatingOrb({
       fiveHourShort: t("usage.plan.fiveHour.short"),
       sevenDay: t("usage.plan.sevenDay"),
       sevenDayShort: t("usage.plan.sevenDay.short"),
+      daily: t("usage.plan.daily"),
+      dailyShort: t("usage.plan.daily.short"),
       weekly: t("usage.plan.weekly"),
       weeklyShort: t("usage.plan.weekly.short"),
       monthly: t("usage.plan.monthly"),

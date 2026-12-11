@@ -247,7 +247,60 @@ describe("Quota comparison columns", () => {
     expect(result.continuationCells[0]).toHaveLength(1);
   });
 
-  it("packs Kimi's weekly and scoped five-hour limits into one row", () => {
+  it("keeps Devin's native daily quota before its weekly quota", () => {
+    const result = columns({
+      usedPercent: 12,
+      periodType: "daily",
+      productUsage: [{ product: "Weekly limit", periodType: "weekly", usagePercent: 6 }],
+    });
+    expect(text(result.cells[0])).toContain("日额度");
+    expect(text(result.cells[0])).toContain("88%");
+    expect(text(result.cells[1])).toContain("周额度");
+    expect(text(result.cells[1])).toContain("94%");
+    expect(result.continuationCells).toHaveLength(0);
+  });
+
+  it("sorts mixed windows by period regardless of which window is primary", () => {
+    const result = columns({
+      usedPercent: 10,
+      label: "Unspecified pool",
+      periodType: "unknown",
+      productUsage: [
+        { product: "Monthly", periodType: "monthly", usagePercent: 20 },
+        { product: "Weekly", periodType: "weekly", usagePercent: 30 },
+        { product: "Daily", periodType: "daily", usagePercent: 40 },
+        { product: "Seven days", periodType: "seven_day", usagePercent: 50 },
+        { product: "Five hours", periodType: "five_hour", usagePercent: 60 },
+      ],
+    });
+    const cells = [...result.cells, ...result.continuationCells.flat()];
+    expect(
+      cells.map(
+        (cell) =>
+          elements(cell).find((el) => el.className === "settings-account-usage__title")
+            ?.textContent,
+      ),
+    ).toEqual(["5 小时", "日额度", "周额度", "7 天", "月额度", "Unspecified pool"]);
+  });
+
+  it("keeps only weekly windows in weekly-only mode", () => {
+    const result = columns(
+      {
+        usedPercent: 10,
+        periodType: "five_hour",
+        productUsage: [
+          { product: "Daily", periodType: "daily", usagePercent: 30 },
+          { product: "Seven days", periodType: "seven_day", usagePercent: 50 },
+        ],
+      },
+      "weekly-only",
+    );
+    expect(result.cells).toHaveLength(1);
+    expect(text(result.cells[0])).toContain("7 天");
+    expect(result.continuationCells).toHaveLength(0);
+  });
+
+  it("packs Kimi's scoped five-hour and weekly limits into one row", () => {
     const result = columns({
       usedPercent: 0,
       periodType: "weekly",
@@ -262,9 +315,9 @@ describe("Quota comparison columns", () => {
     });
     expect(result.cells).toHaveLength(2);
     expect(result.continuationCells).toHaveLength(0);
-    expect(text(result.cells[0])).toContain("周额度");
-    expect(text(result.cells[1])).toContain("Kimi Code · 5 小时");
-    expect(text(result.cells[1])).toContain("88%");
+    expect(text(result.cells[0])).toContain("Kimi Code · 5 小时");
+    expect(text(result.cells[0])).toContain("88%");
+    expect(text(result.cells[1])).toContain("周额度");
   });
 
   it("retains the period on each scoped quota", () => {
@@ -286,13 +339,14 @@ describe("Quota comparison columns", () => {
     expect(text(result.cells[1])).toContain("Model group · 7 天");
   });
 
-  function columns(credits: AccountCreditsSnapshot) {
+  function columns(credits: AccountCreditsSnapshot, filter: "all" | "weekly-only" = "all") {
     const result = renderUsage(
       document,
       { status: "ready", credits, freshness: "live", observedAt: null },
       messages,
       "remaining",
       vi.fn(),
+      filter,
     );
     return result;
   }

@@ -34,7 +34,8 @@ async function setup(t: TestContext, host: FakeChHost = new FakeChChannel()) {
   });
   const rpc = new RpcRegistry();
   sessions.register(rpc, new StreamRegistry());
-  const list = () => rpc.dispatch("session/list", { args: {} });
+  const list = (request?: Record<string, unknown>) =>
+    rpc.dispatch("session/list", { args: request ? { request } : {} });
   assert.ok((await list()).ok);
   await tick(100);
   host.requests.length = 0;
@@ -59,10 +60,15 @@ it("keeps project and pin synchronization without rescanning the event catalog e
   assert.deepEqual(b.workspaces.pinnedSessionIds(), ["thread"]);
 
   b.host.add("missed-notification", join(b.root, "c"));
-  for (let i = 0; i < 4; i++) await b.tick(10_000);
-  assert.equal(b.directoryReads().length, 0);
-  await b.tick(10_000);
-  assert.equal(b.directoryReads().length, 1, "an unarchived catalog check remains every minute");
+  for (let i = 0; i < 6; i++) await b.tick(10_000);
+  assert.equal(
+    b.directoryReads().length,
+    0,
+    "realtime catalog relies on ChRealtime invalidations instead of unconditional 60s full listAll() polling",
+  );
+  // Explicit refresh still reconciles against the Host on demand.
+  assert.ok((await b.list({ refresh: true })).ok);
+  assert.equal(b.directoryReads().length, 1);
   assert.ok(b.workspaces.ownerOf("missed-notification"));
 });
 
@@ -195,7 +201,7 @@ it("waits for native pins before publishing a complete first-page result", async
     return [];
   };
   b.row.name = "Updated";
-  const full = b.list();
+  const full = b.list({ refresh: true });
   await settle();
   assert.equal(emitted.length, 0);
   release();

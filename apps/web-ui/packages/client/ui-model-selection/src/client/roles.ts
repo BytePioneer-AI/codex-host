@@ -7,14 +7,14 @@ import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import { createSnapshotStore, type SnapshotStore } from "@deepseek-ai/dsh-client-store";
 import { publishRoleAvatars } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ModelProviderGroup, ModelSelection } from "@deepseek-ai/dsh-api-remotes/client";
-import {
-  roleModelToSelectionKey,
-  type AgentRole,
-  type RoleAvatar,
-  type RoleCatalogEntry,
-  type RolesCatalogResult,
-  type RolesLikeResult,
-  type SaveAgentRoleInput,
+import { roleModelToSelectionKey } from "@codexhost/shared-contracts/roles";
+import type {
+  AgentRole,
+  RoleAvatar,
+  RoleCatalogEntry,
+  RolesCatalogResult,
+  RolesLikeResult,
+  SaveAgentRoleInput,
 } from "@codexhost/shared-contracts";
 
 export type {

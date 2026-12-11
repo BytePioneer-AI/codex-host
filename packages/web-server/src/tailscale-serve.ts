@@ -13,10 +13,18 @@ const CLI_CANDIDATES = ["tailscale", "/Applications/Tailscale.app/Contents/MacOS
 const statusSchema = z.object({
   BackendState: z.string(),
   Self: z
-    .object({ CapMap: z.record(z.string(), z.unknown()).optional() })
+    .object({
+      CapMap: z.record(z.string(), z.unknown()).optional(),
+      TailscaleIPs: z.array(z.string()).optional(),
+    })
     .nullable()
     .optional(),
 });
+
+/** This computer's own Tailscale addresses, which exist only while Tailscale runs. */
+function addressesOf(status: z.infer<typeof statusSchema>): string[] {
+  return status.BackendState === "Running" ? (status.Self?.TailscaleIPs ?? []) : [];
+}
 const serveStatusSchema = z
   .object({
     TCP: z.record(z.string(), z.object({ HTTPS: z.boolean().optional() })).optional(),
@@ -151,22 +159,50 @@ export async function setTailscaleServe(
     : { state, error: error ?? "Tailscale Serve configuration did not take effect." };
 }
 
-/** Full diagnostics for startup and the connection page, bounded to three seconds. */
-export async function tailscaleState(
+/**
+ * Full diagnostics for startup and the connection page, with this computer's own Tailscale
+ * addresses from the same status read, bounded to three seconds.
+ */
+export async function tailscaleStatus(
   port: number,
   candidates: readonly string[] = CLI_CANDIDATES,
-): Promise<WebTailscaleState> {
+): Promise<{ state: WebTailscaleState; addresses: string[] }> {
   try {
     const [raw, serve] = await Promise.all([
       readJson(["status", "--json"], candidates),
       tailscaleServeState(port, candidates),
     ]);
     const status = statusSchema.parse(raw);
-    if (status.BackendState === "NeedsLogin") return { status: "not-logged-in" };
-    if (status.BackendState !== "Running") return { status: "not-running" };
-    if (status.Self?.CapMap?.https === undefined) return { status: "https-disabled" };
-    return serve;
+    const addresses = addressesOf(status);
+    if (status.BackendState === "NeedsLogin")
+      return { state: { status: "not-logged-in" }, addresses };
+    if (status.BackendState !== "Running") return { state: { status: "not-running" }, addresses };
+    if (status.Self?.CapMap?.https === undefined)
+      return { state: { status: "https-disabled" }, addresses };
+    return { state: serve, addresses };
   } catch (error) {
-    return failure(error);
+    return { state: failure(error), addresses: [] };
+  }
+}
+
+/** Full diagnostics for startup and the connection page, bounded to three seconds. */
+export async function tailscaleState(
+  port: number,
+  candidates: readonly string[] = CLI_CANDIDATES,
+): Promise<WebTailscaleState> {
+  return (await tailscaleStatus(port, candidates)).state;
+}
+
+/**
+ * This computer's own Tailscale addresses; empty when Tailscale is not installed, not running or
+ * its status cannot be read, bounded to three seconds.
+ */
+export async function tailscaleAddresses(
+  candidates: readonly string[] = CLI_CANDIDATES,
+): Promise<string[]> {
+  try {
+    return addressesOf(statusSchema.parse(await readJson(["status", "--json"], candidates)));
+  } catch {
+    return [];
   }
 }

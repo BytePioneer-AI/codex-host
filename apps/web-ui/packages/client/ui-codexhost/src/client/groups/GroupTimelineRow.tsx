@@ -12,11 +12,14 @@ import clsx from "clsx";
 import {
   GROUP_MEMBER_MENTION_ALL_TARGET,
   splitGroupMentionSegments,
-  type GroupAttachment,
-  type GroupMember,
-  type GroupMessage,
-  type ResponseAnnotation,
+} from "@codexhost/shared-contracts/group-chat";
+import type {
+  GroupAttachment,
+  GroupMember,
+  GroupMessage,
+  ResponseAnnotation,
 } from "@codexhost/shared-contracts";
+import { isRelayV2NoSw } from "@deepseek-ai/dsh-client-store";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   clampMultiClickSelection,
@@ -28,6 +31,7 @@ import {
   type MarkdownResponseAnnotations,
   type ResponseAnnotationLabels,
 } from "@deepseek-ai/dsh-client-ui-primitives";
+import { downloadViaBlobFetch } from "../relay-v2-download.ts";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
 import {
   formatAttachmentBytes,
@@ -292,6 +296,11 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
             rel="noopener"
             className={clsx(css.msgFileCard, css.msgFileCardBtn)}
             title={item.path}
+            onClick={(event) => {
+              if (!isRelayV2NoSw()) return;
+              event.preventDefault();
+              void downloadViaBlobFetch(downloadUrl, item.name).catch(() => undefined);
+            }}
             onContextMenu={(event) => onOpenAttachmentContextMenu(event, item)}
           >
             {cardContent}

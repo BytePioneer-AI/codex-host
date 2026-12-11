@@ -647,8 +647,10 @@ describe("shared external Threads", () => {
       externalAdapters: new Map([["pi", inprocAdapter]]),
     });
     const inprocRun = inprocHost.run();
+    const inprocPeer = inprocOwner.connect();
+    const inprocPeerRequestSpy = vi.spyOn(inprocPeer, "request");
     const inprocBridge = new SharedThreadBridge({
-      connect: async () => inprocOwner.connect(),
+      connect: async () => inprocPeer,
       delegateCreates: true,
       ownsNativeSections: true,
       diagnose: () => undefined,
@@ -707,6 +709,22 @@ describe("shared external Threads", () => {
 
     const read = await rpc(desktop, 23, "thread/read", { threadId, includeTurns: true });
     expect(read).not.toHaveProperty("error");
+
+    // Official Desktop requests resolve ownership directly from the shared MappingStore without RPC.
+    inprocPeerRequestSpy.mockClear();
+    const ownership = await rpc(desktop, 24, "codexhost/thread/ownership/list", {
+      threadIds: ["official-inproc-thread", threadId],
+    });
+    expect(ownership).toMatchObject({
+      result: {
+        threads: [
+          { threadId: "official-inproc-thread", owner: "codex" },
+          { threadId, owner: "external", harnessId: "pi" },
+        ],
+      },
+    });
+    expect(inprocPeerRequestSpy).not.toHaveBeenCalled();
+
     session(inprocAdapter).succeedTurn();
     await desktop.collector.waitFor((m) => m.method === "turn/completed");
   });

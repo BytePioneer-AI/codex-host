@@ -93,6 +93,25 @@ const UNKNOWN = "\u0000unknown";
 const OTHERS = "\u0000others";
 /** Per-viewer view state: range, measure, filters and refresh survive leaving the page. */
 const VIEW_STORAGE_KEY = "codexhost.console.usageStatistics.view.v2";
+
+function usageViewStorageKey(): string {
+  const g = (
+    globalThis as {
+      __CODEXHOST_RELAY_V2__?: { hostId?: unknown; getState?: () => { hostId?: unknown } };
+    }
+  ).__CODEXHOST_RELAY_V2__;
+  if (typeof g !== "object" || g === null) return VIEW_STORAGE_KEY;
+  let hostId = typeof g.hostId === "string" ? g.hostId.trim() : "";
+  if (!hostId) {
+    try {
+      const fromState = g.getState?.()?.hostId;
+      hostId = typeof fromState === "string" ? fromState.trim() : "";
+    } catch {
+      hostId = "";
+    }
+  }
+  return hostId ? `${VIEW_STORAGE_KEY}:${encodeURIComponent(hostId)}` : VIEW_STORAGE_KEY;
+}
 const AUTO_REFRESH_CHOICES = [0, 30_000, 60_000, 300_000] as const;
 const TABLE_LIMIT = 6;
 const SESSION_LIMIT = 10;
@@ -110,7 +129,7 @@ interface View {
 
 function readView(): Partial<View> {
   try {
-    const value: unknown = JSON.parse(window.localStorage.getItem(VIEW_STORAGE_KEY) ?? "null");
+    const value: unknown = JSON.parse(window.localStorage.getItem(usageViewStorageKey()) ?? "null");
     if (!value || typeof value !== "object") return {};
     const view = value as Record<string, unknown>;
     const text = (name: string): string | undefined =>
@@ -144,7 +163,7 @@ function readView(): Partial<View> {
 
 function writeView(view: View): void {
   try {
-    window.localStorage.setItem(VIEW_STORAGE_KEY, JSON.stringify(view));
+    window.localStorage.setItem(usageViewStorageKey(), JSON.stringify(view));
   } catch {
     // Storage may be unavailable; the view then starts from defaults next time.
   }

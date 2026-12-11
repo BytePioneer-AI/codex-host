@@ -1,5 +1,5 @@
 import type { AttachmentId, ImageAttachmentRef } from "@deepseek-ai/dsh-attachment";
-import { WEB_ACTIVE_TURN_PROJECTION } from "@codexhost/shared-contracts";
+import { WEB_ACTIVE_TURN_PROJECTION } from "@codexhost/shared-contracts/constants";
 import { SessionId, SessionSeq } from "@deepseek-ai/dsh-session/types";
 import { RemoteError } from "@deepseek-ai/dsh-typert-protocol";
 import { LlmAttemptId, MessageId } from "@deepseek-ai/dsh-llm/brand";

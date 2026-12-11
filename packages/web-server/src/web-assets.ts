@@ -23,6 +23,7 @@ import {
   readFileSync,
   statSync,
   writeFileSync,
+  type BigIntStats,
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { BOOT_RECOVERY_SCRIPT } from "./boot-recovery.ts";
@@ -81,9 +82,36 @@ export interface WebAssetOptions {
   title: string;
 }
 
+export interface PrecompressedFile {
+  path: string;
+  size: number;
+  mtimeNs: bigint;
+}
+
+export interface PrecompressedAssets {
+  br?: string | Buffer | PrecompressedFile;
+  gzip?: string | Buffer | PrecompressedFile;
+}
+
 export interface AssetResponse {
-  body: Buffer;
+  /** Uncompressed bytes; disk-backed assets load lazily when accessed. */
+  readonly body: Buffer;
   contentType: string;
+  /** On-disk path when this asset is backed by a static file. */
+  filePath?: string;
+  /** Pre-computed weak validator token (unquoted) shared across encodings. */
+  etag?: string;
+  /** Optional build-time pre-compressed variants (file descriptor, path on disk, or raw bytes). */
+  precompressed?: PrecompressedAssets;
+}
+
+function statFile(path: string): BigIntStats | undefined {
+  try {
+    const st = statSync(path, { bigint: true });
+    return st.isFile() ? st : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Map every workspace package name to its directory. */
@@ -198,12 +226,17 @@ export class WebAssets {
   constructor(private readonly options: WebAssetOptions) {
     if (options.packedRoot !== undefined) {
       this.distRoot = resolve(options.packedRoot);
-      const packed = JSON.parse(
-        readFileSync(join(this.distRoot, "plugins.json"), "utf8"),
-      ) as PackedPlugin[];
+      const pluginsJsonPath = join(this.distRoot, "plugins.json");
+      const packed = existsSync(pluginsJsonPath)
+        ? (JSON.parse(readFileSync(pluginsJsonPath, "utf8")) as PackedPlugin[])
+        : [];
+      const unifiedBuiltins = existsSync(join(this.distRoot, "asset-integrity.json"));
       const wanted = new Set(options.plugins);
       const records = packed
-        .filter((plugin) => wanted.size === 0 || wanted.has(plugin.id))
+        .filter((plugin) => {
+          if (unifiedBuiltins) return false;
+          return wanted.size === 0 || wanted.has(plugin.id);
+        })
         .map((plugin) => {
           const dir = join(this.distRoot, "plugins", plugin.dir);
           const clientPath = join(dir, "client.js");
@@ -231,8 +264,10 @@ export class WebAssets {
       options.plugins,
       EXTERNAL_CLIENT_PLATFORM_MODULES,
     );
+    const unifiedBuiltins = existsSync(join(this.distRoot, "asset-integrity.json"));
     const records: PluginRecord[] = [];
     for (const id of options.plugins) {
+      if (unifiedBuiltins) continue;
       const dir = packages.get(id);
       if (dir === undefined) throw new Error(`web-assets: unknown client package ${id}`);
       const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as {
@@ -248,9 +283,10 @@ export class WebAssets {
         options.buildRoot ? resolve(options.buildRoot, relative(options.repoRoot, dir)) : dir,
         rel,
       );
+      if (!existsSync(clientPath)) continue;
       records.push({ id, dir, clientPath, manifest });
     }
-    const present = new Set(records.map((record) => record.id));
+    const present = new Set([...options.plugins, ...records.map((record) => record.id)]);
     const missing: string[] = [];
     const isClientPlugin = (name: string): boolean => {
       const dir = packages.get(name);
@@ -288,7 +324,7 @@ export class WebAssets {
   }
 
   private composeRecords(builtins: PluginRecord[]): PluginRecord[] {
-    const selectedIds = new Set(builtins.map((record) => record.id));
+    const selectedIds = new Set([...this.options.plugins, ...builtins.map((record) => record.id)]);
     for (const plugin of this.options.externalPlugins ?? []) {
       if (selectedIds.has(plugin.id))
         throw new Error(`web-assets: duplicate browser plugin ${plugin.id}`);
@@ -310,8 +346,9 @@ export class WebAssets {
       if (ids.has(id)) throw new Error(`web-assets: duplicate browser plugin ${id}`);
       ids.add(id);
     }
+    const available = new Set<string>([...ids, ...this.options.plugins]);
     const external = selected.map(readExternalClientAssets);
-    checkExternalClientDependencies(external, ids);
+    checkExternalClientDependencies(external, available);
     for (const plugin of external)
       checkClientRuntimeVersions(plugin.id, plugin.requirements, this.runtimeVersions);
     return [
@@ -453,9 +490,11 @@ export class WebAssets {
 
   /** Static file from the Vite shell output. */
   dist(pathname: string): AssetResponse | undefined {
+    const effectivePathname =
+      pathname === "/__codexhost_asset_integrity__" ? "/asset-integrity.json" : pathname;
     let decoded: string;
     try {
-      decoded = decodeURIComponent(pathname);
+      decoded = decodeURIComponent(effectivePathname);
     } catch {
       return undefined;
     }
@@ -465,8 +504,39 @@ export class WebAssets {
     const fromRoot = relative(this.distRoot, target);
     if (fromRoot === ".." || fromRoot.startsWith(`..${sep}`) || isAbsolute(fromRoot))
       return undefined;
-    if (!existsSync(target) || !statSync(target).isFile()) return undefined;
-    return { body: readFileSync(target), contentType: contentTypeOf(target) };
+    const targetStat = statFile(target);
+    if (targetStat === undefined) return undefined;
+    let precompressed: PrecompressedAssets | undefined;
+    if (!target.endsWith(".br") && !target.endsWith(".gz")) {
+      const brPath = `${target}.br`;
+      const gzPath = `${target}.gz`;
+      const brStat = statFile(brPath);
+      const gzStat = statFile(gzPath);
+      if (brStat !== undefined || gzStat !== undefined) {
+        precompressed = {
+          ...(brStat !== undefined
+            ? { br: { path: brPath, size: Number(brStat.size), mtimeNs: brStat.mtimeNs } }
+            : {}),
+          ...(gzStat !== undefined
+            ? { gzip: { path: gzPath, size: Number(gzStat.size), mtimeNs: gzStat.mtimeNs } }
+            : {}),
+        };
+      }
+    }
+    const etag = `${targetStat.size.toString(16)}-${targetStat.mtimeNs.toString(16)}${
+      targetStat.ino !== 0n ? `-${targetStat.ino.toString(16)}` : ""
+    }`;
+    let cachedBody: Buffer | undefined;
+    return {
+      get body(): Buffer {
+        if (cachedBody === undefined) cachedBody = readFileSync(target);
+        return cachedBody;
+      },
+      contentType: contentTypeOf(target),
+      filePath: target,
+      etag,
+      ...(precompressed !== undefined ? { precompressed } : {}),
+    };
   }
 }
 

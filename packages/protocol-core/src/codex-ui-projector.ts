@@ -35,7 +35,11 @@ import { createTwoFilesPatch } from "diff";
 import path from "node:path";
 import { summarizeFileChanges } from "./file-change-summary.js";
 import { isFileMutatingTool, projectFileOperations } from "./file-operation-projection.js";
-import { reasoningSummaryParts } from "./reasoning-summary-parts.js";
+import {
+  IncrementalReasoningSummary,
+  reasoningSummaryParts,
+  type ReasoningSummaryOp,
+} from "./reasoning-summary-parts.js";
 
 import {
   projectCodexApprovalRequest,
@@ -86,8 +90,8 @@ interface ProjectedItem {
   item: HostItem;
   media?: ReturnType<typeof createAgentMedia>;
   outcome: HostItemOutcome | null;
-  /** Codex summary part text already streamed, by summaryIndex. */
-  reasoningSummary: string[];
+  /** Incremental O(N) reasoning summary projector for active reasoning Items. */
+  reasoningStream?: IncrementalReasoningSummary;
   streamedCommandOutput: boolean;
   wireStarted: boolean;
   /** Holds its place in the Turn's Item order before its wire Item starts. */
@@ -1385,13 +1389,19 @@ export class CodexTurnProjector {
       throw new Error(
         `Host Item started more than once (${event.item.itemId}: existing ${existing.item.type}, incoming ${event.item.type})`,
       );
+    const reasoningStream =
+      event.item.type === "reasoning" ? new IncrementalReasoningSummary() : undefined;
+    const initialReasoning =
+      reasoningStream && event.item.type === "reasoning"
+        ? reasoningStream.append(event.item.text)
+        : undefined;
     const projected: ProjectedItem = {
       item: { ...event.item },
       ...(event.item.type === "agentMessage"
         ? { media: createAgentMedia(event.item.text, this.#cwd) }
         : {}),
       outcome: null,
-      reasoningSummary: [],
+      ...(reasoningStream ? { reasoningStream } : {}),
       streamedCommandOutput: false,
       wireStarted: false,
       startedAtMs,
@@ -1401,7 +1411,7 @@ export class CodexTurnProjector {
     if (
       (event.item.type === "agentMessage" || event.item.type === "reasoning") &&
       (event.item.type === "reasoning"
-        ? reasoningDisplayText(event.item.text).length === 0
+        ? (initialReasoning?.outputDelta.length ?? 0) === 0
         : this.#agentMedia(event.item.itemId).text.length === 0)
     ) {
       // An empty Reasoning Item would surface as a transcript card with no
@@ -1434,12 +1444,15 @@ export class CodexTurnProjector {
       ...this.#flushOpenAgentMedia(event.item.itemId, startedAtMs),
       this.#startWireItem(projected, startedItem, startedAtMs),
     ];
-    if (event.item.type === "reasoning") {
-      const text = reasoningDisplayText(event.item.text);
+    if (event.item.type === "reasoning" && initialReasoning) {
       messages.push(
         this.#startReasoningTranscript(event.item, startedAtMs),
-        this.#reasoningOutputDelta(event.item.itemId, text, startedAtMs),
-        ...this.#reasoningSummaryDeltas(projected, startedAtMs, false),
+        this.#reasoningOutputDelta(event.item.itemId, initialReasoning.outputDelta, startedAtMs),
+        ...this.#reasoningSummaryMessages(
+          event.item.itemId,
+          initialReasoning.summaryOps,
+          startedAtMs,
+        ),
       );
     }
     return { messages };
@@ -1454,13 +1467,13 @@ export class CodexTurnProjector {
     if (event.update.type === "text.append") {
       if (event.update.text.length === 0) return { messages };
       if (next.type === "agentMessage") {
-        const before = this.#mediaItem(previous);
+        const before = projected.wireStarted ? undefined : this.#mediaItem(previous);
         const media = this.#agentMedia(event.itemId);
         const delta =
           media.append(event.update.text) +
           (this.#background.has(event.itemId) ? media.flush() : "");
         if (!delta) return { messages };
-        if (!projected.wireStarted) {
+        if (!projected.wireStarted && before) {
           messages.push(
             ...this.#flushOpenAgentMedia(event.itemId, emittedAtMs),
             this.#startWireItem(projected, before, emittedAtMs),
@@ -1468,10 +1481,10 @@ export class CodexTurnProjector {
         }
         messages.push(this.#agentDelta(event.itemId, delta, emittedAtMs));
       } else if (next.type === "reasoning") {
-        const previousText =
-          previous.type === "reasoning" ? reasoningDisplayText(previous.text) : "";
-        const delta = reasoningDisplayText(next.text).slice(previousText.length);
-        if (!delta) return { messages };
+        const stream = projected.reasoningStream;
+        if (!stream) throw new Error("Reasoning summary stream state is missing");
+        const { outputDelta, summaryOps } = stream.append(event.update.text);
+        if (!outputDelta) return { messages };
         if (!projected.wireStarted) {
           messages.push(
             ...this.#flushOpenAgentMedia(event.itemId, emittedAtMs),
@@ -1480,8 +1493,8 @@ export class CodexTurnProjector {
           );
         }
         messages.push(
-          this.#reasoningOutputDelta(event.itemId, delta, emittedAtMs),
-          ...this.#reasoningSummaryDeltas(projected, emittedAtMs, false),
+          this.#reasoningOutputDelta(event.itemId, outputDelta, emittedAtMs),
+          ...this.#reasoningSummaryMessages(event.itemId, summaryOps, emittedAtMs),
         );
       }
     } else if (event.update.type === "output.append") {
@@ -1643,10 +1656,12 @@ export class CodexTurnProjector {
       ...mediaMessages,
       // Flush the tail held back while the paragraph could still change.
       ...(projected.item.type === "reasoning"
-        ? this.#reasoningSummaryDeltas(projected, emittedAtMs, true)
+        ? this.#flushReasoningSummary(projected, emittedAtMs)
         : []),
       completedItem(
-        this.#projectItem(projected.item, projected.outcome, !projected.streamedCommandOutput),
+        projected.item.type === "reasoning" && projected.reasoningStream
+          ? projectReasoningPreview(projected.item.itemId, projected.reasoningStream.parts())
+          : this.#projectItem(projected.item, projected.outcome, !projected.streamedCommandOutput),
       ),
     ];
     if (projected.item.type === "reasoning") {
@@ -1928,44 +1943,50 @@ export class CodexTurnProjector {
   #openReasoningPreview(projected: ProjectedItem): JsonObject | null {
     // Reads must agree with the already streamed preview, not settle its title early.
     return projected.item.type === "reasoning" && projected.outcome === null
-      ? projectReasoningPreview(projected.item.itemId, [...projected.reasoningSummary])
+      ? projectReasoningPreview(projected.item.itemId, projected.reasoningStream?.parts() ?? [])
       : null;
   }
 
-  #reasoningSummaryDeltas(
-    projected: ProjectedItem,
-    emittedAtMs: number,
-    complete: boolean,
-  ): JsonObject[] {
+  #flushReasoningSummary(projected: ProjectedItem, emittedAtMs: number): JsonObject[] {
     if (projected.item.type !== "reasoning" || !projected.wireStarted) {
       throw new Error("Host Reasoning update precedes its Item start");
     }
-    const itemId = reasoningPreviewItemId(projected.item.itemId);
-    const parts = reasoningSummaryParts(reasoningDisplayText(projected.item.text), complete);
-    const streamed = projected.reasoningSummary;
-    const messages: JsonObject[] = [];
-    for (const [summaryIndex, part] of parts.entries()) {
-      const previous = streamed[summaryIndex];
-      if (previous === undefined) {
-        messages.push({
-          method: "item/reasoning/summaryPartAdded",
-          emittedAtMs,
-          params: { threadId: this.#threadId, turnId: this.#turnId, itemId, summaryIndex },
-        });
-      } else if (!part.startsWith(previous)) {
-        throw new Error("Reasoning summary part changed after it was streamed");
-      }
-      const delta = part.slice(previous?.length ?? 0);
-      if (delta) {
-        messages.push({
-          method: "item/reasoning/summaryTextDelta",
-          emittedAtMs,
-          params: { threadId: this.#threadId, turnId: this.#turnId, itemId, delta, summaryIndex },
-        });
-      }
-    }
-    projected.reasoningSummary = parts;
-    return messages;
+    const stream = projected.reasoningStream;
+    if (!stream) throw new Error("Reasoning summary stream state is missing");
+    return this.#reasoningSummaryMessages(projected.item.itemId, stream.flush(), emittedAtMs);
+  }
+
+  #reasoningSummaryMessages(
+    hostItemId: HostItemId,
+    ops: readonly ReasoningSummaryOp[],
+    emittedAtMs: number,
+  ): JsonObject[] {
+    if (ops.length === 0) return [];
+    const itemId = reasoningPreviewItemId(hostItemId);
+    return ops.map((op) =>
+      op.type === "partAdded"
+        ? {
+            method: "item/reasoning/summaryPartAdded",
+            emittedAtMs,
+            params: {
+              threadId: this.#threadId,
+              turnId: this.#turnId,
+              itemId,
+              summaryIndex: op.summaryIndex,
+            },
+          }
+        : {
+            method: "item/reasoning/summaryTextDelta",
+            emittedAtMs,
+            params: {
+              threadId: this.#threadId,
+              turnId: this.#turnId,
+              itemId,
+              delta: op.delta,
+              summaryIndex: op.summaryIndex,
+            },
+          },
+    );
   }
 
   #planUpdated(

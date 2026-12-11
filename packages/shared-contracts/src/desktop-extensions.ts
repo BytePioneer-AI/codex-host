@@ -326,38 +326,7 @@ export const desktopExtensionCatalogSchema = z.strictObject({
 export type DesktopExtensionCatalogEntry = z.infer<typeof desktopExtensionCatalogEntrySchema>;
 export type DesktopExtensionCatalog = z.infer<typeof desktopExtensionCatalogSchema>;
 
-const semver =
-  /^v?(0|[1-9]\d*)(?:\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?)?(?:-([\da-z-]+(?:\.[\da-z-]+)*))?(?:\+[\da-z-]+(?:\.[\da-z-]+)*)?$/iu;
-const order = <T extends string | bigint>(a: T, b: T) => (a < b ? -1 : a > b ? 1 : 0);
-
-/** Compare numeric versions and SemVer prereleases; returns null when either version is non-semver. */
-export function tryCompareExtensionVersions(a: string, b: string): number | null {
-  const left = semver.exec(a.trim());
-  const right = semver.exec(b.trim());
-  if (!left || !right) return null;
-  for (const index of [1, 2, 3]) {
-    const result = order(BigInt(left[index] ?? "0"), BigInt(right[index] ?? "0"));
-    if (result) return result;
-  }
-  const preA = left[4]?.split(".");
-  const preB = right[4]?.split(".");
-  if (!preA || !preB) return order(BigInt(!preA), BigInt(!preB));
-  for (const [index, x] of preA.entries()) {
-    const y = preB[index];
-    if (y === undefined) return 1;
-    const numX = /^\d+$/u.test(x);
-    const numY = /^\d+$/u.test(y);
-    const result =
-      numX && numY ? order(BigInt(x), BigInt(y)) : numX !== numY ? (numX ? -1 : 1) : order(x, y);
-    if (result) return result;
-  }
-  return order(BigInt(preA.length), BigInt(preB.length));
-}
-
-/** Compare numeric versions and SemVer prereleases; unknown formats don't signal an update. */
-export function compareExtensionVersions(a: string, b: string): number {
-  return tryCompareExtensionVersions(a, b) ?? 0;
-}
+export { compareExtensionVersions, tryCompareExtensionVersions } from "./web-constants.js";
 
 export function resolveDesktopExtensionSlots(
   enabledOrder: readonly string[],

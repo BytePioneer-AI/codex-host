@@ -449,10 +449,17 @@
   background: var(--dsw-specific-selector);
   color: var(--dsw-alias-label-primary);
   cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .add:hover:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-hover-solid);
+}
+
+.add:active:not(:disabled) {
+  transform: scale(0.93);
 }
 
 .add:disabled {
@@ -509,7 +516,10 @@
      fill in both themes (design 34:10465). */
   color: #fff;
   cursor: pointer;
-  transition: background-color 100ms ease;
+  transition:
+    background-color 140ms ease,
+    opacity 140ms ease,
+    transform 130ms cubic-bezier(0.22, 1, 0.36, 1);
   /* Opts out of the row's 2px downward shift (.row top pad): the send circle
      keeps its original seat while the smaller chips sit lower. Transform, not
      margin, so flex centering math is untouched. */
@@ -520,9 +530,52 @@
   background: var(--dsw-alias-button-info-hover);
 }
 
+.primary:active:not(:disabled) {
+  transform: translateY(-2px) scale(0.92);
+}
+
 .primary:disabled {
   opacity: 0.4;
   cursor: default;
+}
+
+.primaryGlyphStack {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+}
+
+.primaryGlyph {
+  position: absolute;
+  inset: 0;
+  width: 14px;
+  height: 14px;
+  transition:
+    opacity 170ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform, opacity;
+}
+
+.primary[data-primary-mode="send"] .primaryGlyphSend {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+.primary[data-primary-mode="send"] .primaryGlyphStop {
+  opacity: 0;
+  transform: scale(0.55) rotate(-18deg);
+}
+
+.primary[data-primary-mode="stop"] .primaryGlyphSend {
+  opacity: 0;
+  transform: translateY(-3px) scale(0.65);
+}
+
+.primary[data-primary-mode="stop"] .primaryGlyphStop {
+  opacity: 1;
+  transform: scale(1) rotate(0deg);
 }
 
 .retry {
@@ -640,6 +693,10 @@
 
 .row[data-phone-toolbar] .primary {
   border: 7px solid transparent;
+}
+
+.row[data-phone-toolbar] .primary:active:not(:disabled) {
+  transform: translateY(-2px) scale(0.92);
 }
 
 /* Voice/activity takeover uses the resident desktop groups in normal flow. */
@@ -810,4 +867,16 @@
 :global([data-phone]) .pendingHarness {
   width: 36px;
   height: 36px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .add,
+  .primary,
+  .primaryGlyph {
+    transition: none;
+  }
+
+  .pending {
+    animation: none;
+  }
 }

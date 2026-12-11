@@ -252,11 +252,11 @@ function TerminalScreen({
     };
     const observer = new ResizeObserver(measure);
     observer.observe(node);
-    const syncBlink = (): void => {
-      xterm.options.cursorBlink = shouldBlinkCursor(
-        current.current.visible,
-        current.current.state.writable,
-      );
+    const syncBlink = (event?: Event): void => {
+      xterm.options.cursorBlink =
+        event?.type === "blur"
+          ? false
+          : shouldBlinkCursor(current.current.visible, current.current.state.writable);
     };
     const doc = node.ownerDocument;
     const win = doc.defaultView;

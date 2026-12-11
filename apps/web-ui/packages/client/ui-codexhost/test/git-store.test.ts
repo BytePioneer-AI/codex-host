@@ -430,4 +430,85 @@ describe("GitWorkbenchStore", () => {
     expect(store.getSnapshot("s1").reposLoaded).toBe(false);
     expect(store.getSnapshot("s6").reposLoaded).toBe(true);
   });
+
+  it("drops stale in-flight loadCommits responses after a session record is evicted", async () => {
+    let resolvePage2!: (value: WebGitLogResult) => void;
+    let logCalls = 0;
+    const api = createFakeApi({
+      log: vi.fn(async () => {
+        logCalls += 1;
+        if (logCalls === 1) {
+          return {
+            commits: [
+              {
+                sha: "1111111111111111111111111111111111111111",
+                shortSha: "1111111",
+                parents: [],
+                subject: "first commit",
+                author: "Dev",
+                committedAt: 1,
+                refs: [],
+              },
+            ],
+            hasMore: true,
+          };
+        }
+        if (logCalls === 2) {
+          return await new Promise<WebGitLogResult>((resolve) => {
+            resolvePage2 = resolve;
+          });
+        }
+        return {
+          commits: [
+            {
+              sha: "1111111111111111111111111111111111111111",
+              shortSha: "1111111",
+              parents: [],
+              subject: "first commit",
+              author: "Dev",
+              committedAt: 1,
+              refs: [],
+            },
+          ],
+          hasMore: true,
+        };
+      }),
+    });
+    const store = new GitWorkbenchStore({ api, storage: null, maxCachedSessions: 2 });
+
+    await store.refreshStatus("s1");
+    await store.loadCommits("s1", { reset: true });
+    expect(store.getSnapshot("s1").commits.map((c) => c.shortSha)).toEqual(["1111111"]);
+
+    // Kick off page 2, then evict s1 before page 2 resolves.
+    const page2Promise = store.loadCommits("s1");
+    await store.refreshStatus("s2");
+    await store.refreshStatus("s3");
+    expect(store.cachedSessionCount).toBe(2);
+
+    resolvePage2({
+      commits: [
+        {
+          sha: "2222222222222222222222222222222222222222",
+          shortSha: "2222222",
+          parents: [],
+          subject: "second commit",
+          author: "Dev",
+          committedAt: 0,
+          refs: [],
+        },
+      ],
+      hasMore: false,
+    });
+    await page2Promise;
+
+    // Stale page-2 response must not recreate a partial record for s1.
+    expect(store.cachedSessionCount).toBe(2);
+    expect(store.getSnapshot("s1").commitsLoaded).toBe(false);
+    expect(store.getSnapshot("s1").commits).toEqual([]);
+
+    // Revisiting s1 loads cleanly from page 1.
+    await store.loadCommits("s1");
+    expect(store.getSnapshot("s1").commits.map((c) => c.shortSha)).toEqual(["1111111"]);
+  });
 });

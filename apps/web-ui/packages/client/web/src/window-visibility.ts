@@ -9,13 +9,10 @@
 /** Root `<html>` attribute that pauses CSS animations in `base.css`. */
 export const WINDOW_HIDDEN_ATTRIBUTE = "data-codexhost-window-hidden";
 
-/** Root `<html>` attribute set while the window is unfocused to pause ambient animations & blur. */
-export const WINDOW_UNFOCUSED_ATTRIBUTE = "data-codexhost-window-unfocused";
-
 /** CustomEvent dispatched on `window` by the desktop shell when its hidden state changes. */
 export const SHELL_WINDOW_HIDDEN_EVENT = "codexhost:window-hidden-change";
 
-/** Minimal root element surface needed to toggle the hidden/unfocused attributes. */
+/** Minimal root element surface needed to toggle the hidden attribute. */
 export interface WindowVisibilityRootElement {
   setAttribute(name: string, value: string): void;
   removeAttribute(name: string): void;
@@ -25,7 +22,6 @@ export interface WindowVisibilityRootElement {
 export interface WindowVisibilityDocument {
   readonly hidden: boolean;
   readonly documentElement: WindowVisibilityRootElement | null;
-  hasFocus?: () => boolean;
   addEventListener(type: "visibilitychange", listener: () => void): void;
   removeEventListener(type: "visibilitychange", listener: () => void): void;
 }
@@ -35,7 +31,7 @@ export interface ShellWindowHiddenEventDetail {
   readonly hidden?: boolean;
 }
 
-/** Minimal window surface watched for desktop-shell visibility and focus updates. */
+/** Minimal window surface watched for desktop-shell visibility updates. */
 export interface WindowVisibilityTarget {
   __codexhostWindowHidden?: boolean;
   addEventListener(type: string, listener: (event: Event) => void): void;
@@ -50,12 +46,12 @@ export interface WindowVisibilityGateOptions {
 
 /**
  * Keep `document.documentElement[data-codexhost-window-hidden]` synchronized
- * with both `document.hidden` and desktop-shell hide/minimize/occlusion notifications,
- * and keep `data-codexhost-window-unfocused` synchronized with window focus/blur
- * so unfocused visible windows drop heavy backdrop blur and ambient infinite animations
- * without conflating focus loss with full window hiding.
+ * with both `document.hidden` and desktop-shell hide/minimize/occlusion notifications.
+ * Unfocused visible windows (for example on a secondary display or when focusing
+ * an embedded preview iframe / child WebView) remain unpaused because neither
+ * `blur` nor focus loss sets this attribute.
  * @param options - Optional document/window seams for testing or custom owners.
- * @returns Disposer that detaches listeners and clears the attributes when appropriate.
+ * @returns Disposer that detaches listeners and clears the attribute when not shell-hidden.
  */
 export function installWindowVisibilityGate(options?: WindowVisibilityGateOptions): () => void {
   const doc = options?.document ?? (typeof document !== "undefined" ? document : undefined);
@@ -68,7 +64,6 @@ export function installWindowVisibilityGate(options?: WindowVisibilityGateOption
         : undefined;
 
   let shellHidden = Boolean(win?.__codexhostWindowHidden);
-  let unfocused = typeof doc.hasFocus === "function" ? !doc.hasFocus() : false;
 
   const sync = (): void => {
     const root = doc.documentElement;
@@ -78,17 +73,9 @@ export function installWindowVisibilityGate(options?: WindowVisibilityGateOption
     } else {
       root.removeAttribute(WINDOW_HIDDEN_ATTRIBUTE);
     }
-    if (unfocused) {
-      root.setAttribute(WINDOW_UNFOCUSED_ATTRIBUTE, "");
-    } else {
-      root.removeAttribute(WINDOW_UNFOCUSED_ATTRIBUTE);
-    }
   };
 
   const onVisibilityChange = (): void => {
-    if (!doc.hidden && typeof doc.hasFocus === "function") {
-      unfocused = !doc.hasFocus();
-    }
     sync();
   };
 
@@ -99,28 +86,13 @@ export function installWindowVisibilityGate(options?: WindowVisibilityGateOption
     sync();
   };
 
-  const onWindowBlur = (): void => {
-    unfocused = true;
-    sync();
-  };
-
-  const onWindowFocus = (): void => {
-    unfocused = false;
-    sync();
-  };
-
   doc.addEventListener("visibilitychange", onVisibilityChange);
   win?.addEventListener(SHELL_WINDOW_HIDDEN_EVENT, onShellHiddenChange);
-  win?.addEventListener("blur", onWindowBlur);
-  win?.addEventListener("focus", onWindowFocus);
   sync();
 
   return () => {
     doc.removeEventListener("visibilitychange", onVisibilityChange);
     win?.removeEventListener(SHELL_WINDOW_HIDDEN_EVENT, onShellHiddenChange);
-    win?.removeEventListener("blur", onWindowBlur);
-    win?.removeEventListener("focus", onWindowFocus);
-    doc.documentElement?.removeAttribute(WINDOW_UNFOCUSED_ATTRIBUTE);
     if (!Boolean(win?.__codexhostWindowHidden)) {
       doc.documentElement?.removeAttribute(WINDOW_HIDDEN_ATTRIBUTE);
     }

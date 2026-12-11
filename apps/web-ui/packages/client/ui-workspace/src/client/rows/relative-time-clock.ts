@@ -88,13 +88,14 @@ class SharedRelativeTimeClock {
 const sharedClock = new SharedRelativeTimeClock();
 
 const noopUnsubscribe = (): void => {};
+const noopSubscribe = (): (() => void) => noopUnsubscribe;
 
 /**
  * Subscribe a leaf component to a formatted relative-time string using the shared
  * 30s clock. React skips re-rendering whenever the formatted label is unchanged.
  */
 export function useRelativeTimeText(format: (now: number) => string, suppliedNow?: number): string {
-  const subscribe = suppliedNow === undefined ? sharedClock.subscribe : noopUnsubscribe;
+  const subscribe = suppliedNow === undefined ? sharedClock.subscribe : noopSubscribe;
   const getSnapshot = () => format(suppliedNow ?? sharedClock.getSnapshot());
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
@@ -102,7 +103,7 @@ export function useRelativeTimeText(format: (now: number) => string, suppliedNow
 export function useRelativeTimeNow(intervalMs = RELATIVE_TIME_TICK_MS, enabled = true): number {
   const useShared = enabled && intervalMs === RELATIVE_TIME_TICK_MS;
   const sharedNow = useSyncExternalStore(
-    useShared ? sharedClock.subscribe : noopUnsubscribe,
+    useShared ? sharedClock.subscribe : noopSubscribe,
     sharedClock.getSnapshot,
     sharedClock.getSnapshot,
   );

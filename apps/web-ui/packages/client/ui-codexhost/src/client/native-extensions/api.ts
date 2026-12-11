@@ -390,7 +390,7 @@ export function createWebExtensionApi(
     { readonly attrs: Map<string, string | null>; readonly ref?: WeakRef<Element> }
   >();
   const markedRefs = new Set<WeakRef<Element>>();
-  const markedAttributes = new Set<string>();
+  const fallbackMarked = new Set<Element>();
   const markedRegistry =
     typeof FinalizationRegistry === "function"
       ? new FinalizationRegistry<WeakRef<Element>>((ref) => {
@@ -434,6 +434,8 @@ export function createWebExtensionApi(
       if (record.ref !== undefined) {
         markedRefs.delete(record.ref);
         markedRegistry?.unregister(record.ref);
+      } else {
+        fallbackMarked.delete(target);
       }
     }
     const owners = markerOwners.get(target);
@@ -612,12 +614,13 @@ export function createWebExtensionApi(
               markInsertionsSinceSweep = 0;
               sweepCollectedMarkedRefs();
             }
+          } else {
+            fallbackMarked.add(target);
           }
         }
         if (!record.attrs.has(attr)) {
           record.attrs.set(attr, target.getAttribute(attr));
         }
-        markedAttributes.add(attr);
         target.setAttribute(attr, "");
         owners.set(attr, id);
         markerOwners.set(target, owners);
@@ -888,15 +891,16 @@ export function createWebExtensionApi(
         removeMark(target, attr);
       }
     }
-    if (typeof WeakRef !== "function") {
-      for (const attr of markedAttributes) {
-        for (const target of doc.querySelectorAll(`[${attr}]`)) {
-          removeMark(target, attr);
-        }
+    for (const target of [...fallbackMarked]) {
+      fallbackMarked.delete(target);
+      const record = marked.get(target);
+      if (record === undefined) continue;
+      for (const attr of [...record.attrs.keys()]) {
+        removeMark(target, attr);
       }
     }
     markedRefs.clear();
-    markedAttributes.clear();
+    fallbackMarked.clear();
   };
 
   return {

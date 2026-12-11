@@ -573,4 +573,35 @@ describe("WebExtensionApi session context and composer-dock region", () => {
     expect(detached.hasAttribute("data-cx-ext-sample-ext-pill")).toBe(false);
     connected.remove();
   });
+
+  it("restores detached marked elements on reclaim even when WeakRef is unavailable", () => {
+    const originalWeakRef = globalThis.WeakRef;
+    Object.defineProperty(globalThis, "WeakRef", {
+      value: undefined,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      const detached = document.createElement("span");
+      const managed = createWebExtensionApi({
+        ctx: createMockCtx({}),
+        document,
+        entry: createEntry(),
+        rpc: createMockRpc(),
+        onSettingsRevisionObserved: () => undefined,
+      });
+
+      managed.api.dom.mark(detached, "pill");
+      expect(detached.hasAttribute("data-cx-ext-sample-ext-pill")).toBe(true);
+
+      managed.reclaim();
+      expect(detached.hasAttribute("data-cx-ext-sample-ext-pill")).toBe(false);
+    } finally {
+      Object.defineProperty(globalThis, "WeakRef", {
+        value: originalWeakRef,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
 });

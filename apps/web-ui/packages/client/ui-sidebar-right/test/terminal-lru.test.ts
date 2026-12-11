@@ -6,12 +6,12 @@ import {
   ClientTerminals,
   DEFAULT_MAX_CACHED_TERMINAL_SESSIONS,
   type TerminalRemote,
-} from "../../../api/terminal-controller/src/client/index.ts";
+} from "@deepseek-ai/dsh-api-terminal-controller/src/client/index.ts";
 
 // The browser export is a loader bundle. Load the same Gateway source in Node.
 vi.mock(
   "@deepseek-ai/dsh-api-gateway/client",
-  () => import("../../../api/gateway/src/client/index.ts"),
+  () => import("@deepseek-ai/dsh-api-gateway/src/client/index.ts"),
 );
 
 function createTestTerminals(maxCachedSessions = 3) {

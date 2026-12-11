@@ -531,7 +531,8 @@ export class GitWorkbenchStore {
     }
     try {
       const status = await this.api.status({ sessionId, repoPath: repoRoot });
-      const latest = this.ensureRecord(sessionId).state;
+      if (this.records.get(sessionId) !== record) return undefined;
+      const latest = record.state;
       const nextStatusByRepo: Record<string, WebGitStatusResult | undefined> = {
         ...latest.statusByRepo,
         [repoRoot]: status,
@@ -564,8 +565,8 @@ export class GitWorkbenchStore {
       );
       return status;
     } catch (error) {
-      if (isAbortError(error)) return undefined;
-      const latest = this.ensureRecord(sessionId).state;
+      if (isAbortError(error) || this.records.get(sessionId) !== record) return undefined;
+      const latest = record.state;
       this.patch(sessionId, {
         statusLoadingByRepo: { ...latest.statusLoadingByRepo, [repoRoot]: false },
       });
@@ -910,14 +911,20 @@ export class GitWorkbenchStore {
         },
         { signal: controller.signal },
       );
-      if (record.diffSeq !== seq || controller.signal.aborted) return;
+      if (
+        this.records.get(sessionId) !== record ||
+        record.diffSeq !== seq ||
+        controller.signal.aborted
+      )
+        return;
       this.patch(sessionId, {
         diff,
         diffLoading: false,
         diffError: undefined,
       });
     } catch (error) {
-      if (record.diffSeq !== seq || isAbortError(error)) return;
+      if (this.records.get(sessionId) !== record || record.diffSeq !== seq || isAbortError(error))
+        return;
       const { message } = formatErrorMessage(error);
       this.patch(sessionId, {
         diffLoading: false,
@@ -949,8 +956,8 @@ export class GitWorkbenchStore {
         sessionId,
         ...(targetRepo ? { repoPath: targetRepo } : {}),
       });
-      if (record.branchesSeq !== seq) return undefined;
-      const latest = this.ensureRecord(sessionId).state;
+      if (this.records.get(sessionId) !== record || record.branchesSeq !== seq) return undefined;
+      const latest = record.state;
       const nextByRepo = targetRepo
         ? { ...latest.branchesByRepo, [targetRepo]: branches }
         : latest.branchesByRepo;
@@ -962,7 +969,12 @@ export class GitWorkbenchStore {
       });
       return branches;
     } catch (error) {
-      if (record.branchesSeq !== seq || isAbortError(error)) return undefined;
+      if (
+        this.records.get(sessionId) !== record ||
+        record.branchesSeq !== seq ||
+        isAbortError(error)
+      )
+        return undefined;
       const { message } = formatErrorMessage(error);
       this.patch(sessionId, {
         branchesLoading: false,
@@ -1033,7 +1045,7 @@ export class GitWorkbenchStore {
         skip,
         all: true,
       });
-      if (record.commitsSeq !== seq) return;
+      if (this.records.get(sessionId) !== record || record.commitsSeq !== seq) return;
       this.patchRepoCommits(sessionId, repoKey, (prev) => ({
         ...prev,
         commits: reset ? result.commits : mergeCommitsBySha(prev.commits, result.commits),
@@ -1044,7 +1056,12 @@ export class GitWorkbenchStore {
         error: undefined,
       }));
     } catch (error) {
-      if (record.commitsSeq !== seq || isAbortError(error)) return;
+      if (
+        this.records.get(sessionId) !== record ||
+        record.commitsSeq !== seq ||
+        isAbortError(error)
+      )
+        return;
       const { message } = formatErrorMessage(error);
       this.patchRepoCommits(sessionId, repoKey, (prev) => ({
         ...prev,
@@ -1087,7 +1104,7 @@ export class GitWorkbenchStore {
         ...(targetRepo ? { repoPath: targetRepo } : {}),
         sha,
       });
-      if (record.commitFilesSeq !== seq) return;
+      if (this.records.get(sessionId) !== record || record.commitFilesSeq !== seq) return;
       this.patchRepoCommits(sessionId, repoKey, (prev) => ({
         ...prev,
         loadingCommitSha: prev.loadingCommitSha === sha ? undefined : prev.loadingCommitSha,
@@ -1097,7 +1114,12 @@ export class GitWorkbenchStore {
         },
       }));
     } catch (error) {
-      if (record.commitFilesSeq !== seq || isAbortError(error)) return;
+      if (
+        this.records.get(sessionId) !== record ||
+        record.commitFilesSeq !== seq ||
+        isAbortError(error)
+      )
+        return;
       const { message } = formatErrorMessage(error);
       this.patchRepoCommits(sessionId, repoKey, (prev) => ({
         ...prev,
@@ -1380,6 +1402,10 @@ export class GitWorkbenchStore {
     if (!record) return;
     record.diffAbort?.abort();
     record.diffAbort = undefined;
+    record.diffSeq += 1;
+    record.branchesSeq += 1;
+    record.commitsSeq += 1;
+    record.commitFilesSeq += 1;
     this.records.delete(sessionId);
   }
 
@@ -1387,6 +1413,10 @@ export class GitWorkbenchStore {
     for (const record of this.records.values()) {
       record.diffAbort?.abort();
       record.diffAbort = undefined;
+      record.diffSeq += 1;
+      record.branchesSeq += 1;
+      record.commitsSeq += 1;
+      record.commitFilesSeq += 1;
     }
     this.records.clear();
     this.sessionListeners.clear();

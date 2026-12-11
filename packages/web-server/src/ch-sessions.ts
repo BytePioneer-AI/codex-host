@@ -78,6 +78,7 @@ import { editedNativeInput } from "./native-user-input.ts";
 import { forkChThread, forkUnavailable } from "./ch-thread-fork.ts";
 import { handoffChThread, handoffUnavailable } from "./ch-thread-handoff.ts";
 import { ChPinnedThreads } from "./ch-pinned-threads.ts";
+import { guardHiddenDirectSessionLookup } from "./related-threads-relation.ts";
 import { ChThreadTree } from "./ch-thread-tree.ts";
 import { type WebImages, WEB_IMAGE_INPUT, WEB_IMAGE_LIMITS } from "./web-images.ts";
 import { ChAttachments } from "./ch-attachments.ts";
@@ -2285,6 +2286,21 @@ export class ChSessions {
     }
   }
 
+  /** Read-only alias resolution for parent-scoped related-thread queries (no rows/view mutation). */
+  resolveCanonicalId(id: string): string {
+    return this.id(id);
+  }
+
+  /** Whether the local Host realtime connection is currently online. */
+  isHostOnline(): boolean {
+    return !this.closed && this.hostOnline;
+  }
+
+  /** Resolve display name for a Harness ID via the shared catalog. */
+  harnessDisplayName(harnessId: string): Promise<string> {
+    return this.catalog.name(harnessId).catch(() => harnessId);
+  }
+
   private async readThread(id: string) {
     const [owner, { thread }] = await Promise.all([
       this.readOwnership(id),
@@ -2383,9 +2399,10 @@ export class ChSessions {
             if (error instanceof RpcError) {
               const { code, details } = error;
               const hostCode = "hostCode" in details ? details.hostCode : undefined;
-              // A lost or obsolete reply does not establish whether Host applied the write.
+              // Only the shared channel can prove a disconnect happened before the write was sent.
               if (
-                code === "host/disconnected" ||
+                (code === "host/disconnected" &&
+                  !("requestNotSent" in details && details.requestNotSent === true)) ||
                 code === "host/resync" ||
                 code === "remote/offline" ||
                 (code === "host/rejected" && (hostCode === -32093 || hostCode === -32094))
@@ -2502,6 +2519,9 @@ export class ChSessions {
           throw new RpcError("session/not-found", "Draft Session is no longer available.");
         await Promise.all([this.tree.refresh(), this.refreshPins()]);
         const { thread, harnessId } = await this.readThread(id);
+        // Protect main directory/recents/tree counts from hidden subagent or Side Chat IDs
+        // before mutating rows, harness registry, ancestor tree, or archive caches.
+        guardHiddenDirectSessionLookup(thread);
         this.rows.set(thread.id, thread);
         this.threads.setHarness(thread.id, harnessId);
         const direct = new Map([[thread.id, thread]]);

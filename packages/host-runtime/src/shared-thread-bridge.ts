@@ -17,6 +17,7 @@ import {
   USAGE_STATISTICS_METHOD,
   SKILLS_LIST_METHOD,
   THREAD_HANDOFF_METHOD,
+  RELATED_THREADS_HOST_READ_METHOD,
 } from "@codexhost/shared-contracts";
 import {
   storedSectionPlacementV1Schema,
@@ -419,6 +420,7 @@ export class SharedThreadBridge {
         USAGE_STATISTICS_METHOD,
         SKILLS_LIST_METHOD,
         THREAD_HANDOFF_METHOD,
+        RELATED_THREADS_HOST_READ_METHOD,
       ].some((value) => value === method)
     );
   }
@@ -482,9 +484,11 @@ export class SharedThreadBridge {
     const routedThreadId =
       typeof params.threadId === "string"
         ? params.threadId
-        : request.method === THREAD_HANDOFF_METHOD && typeof params.sourceThreadId === "string"
-          ? params.sourceThreadId
-          : null;
+        : request.method === RELATED_THREADS_HOST_READ_METHOD && typeof params.childId === "string"
+          ? params.childId
+          : request.method === THREAD_HANDOFF_METHOD && typeof params.sourceThreadId === "string"
+            ? params.sourceThreadId
+            : null;
     if (!shared && routedThreadId !== null) {
       shared =
         this.#known.has(routedThreadId) ||

@@ -59,6 +59,8 @@ export async function discoverHostClientChannel(
 
 /** Read-only reconnects and bounded invalidation replay. Mutations are never retried. */
 export class HostClientChannel {
+  /** Local pre-send failure, distinct from numeric Host replies and uncertain in-flight outcomes. */
+  static readonly disconnectedCode = "host/disconnected";
   private descriptor: ClientChannelDescriptor;
   private cursor: ClientChannelCursor | undefined;
   private history: Array<Exclude<ClientChannelEvent, { type: "hello" }>> = [];
@@ -219,7 +221,12 @@ export class HostClientChannel {
   private async post<T>(route: string, body: unknown, timeoutMs = 120_000): Promise<T> {
     const connection = this.controller;
     if (this.stopped || !this.online || !connection || connection.signal.aborted)
-      throw new Error("CH is disconnected; reconnect before submitting an operation");
+      throw Object.assign(
+        new Error("CH is disconnected; reconnect before submitting an operation"),
+        {
+          code: HostClientChannel.disconnectedCode,
+        },
+      );
     const generation = this.generation;
     let response: Response;
     let value: { result?: T; error?: { code?: number; message?: string } };
@@ -276,7 +283,7 @@ export class HostClientChannel {
     signal: AbortSignal,
     onDisconnect?: () => void,
   ): Promise<void> {
-    if (this.descriptor.capabilities?.nativeThreadFollow !== 1) return;
+    if (!this.nativeThreadFollowSupported) return;
     const connection = this.controller;
     if (!this.online || !connection) throw new Error("CH is disconnected");
     const url = new URL(`http://127.0.0.1:${this.descriptor.port}/v1/follow`);
@@ -302,6 +309,9 @@ export class HostClientChannel {
     void drain().then(disconnected, disconnected);
   }
 
+  get nativeThreadFollowSupported(): boolean {
+    return this.descriptor.capabilities?.nativeThreadFollow === 1;
+  }
   get peerDelegationSupported(): boolean {
     return this.descriptor.capabilities?.peerDelegation === 1;
   }

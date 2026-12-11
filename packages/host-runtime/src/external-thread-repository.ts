@@ -1,5 +1,5 @@
 import type { ThreadHandoffMetadata, UsageMeasurementsSnapshot } from "@codexhost/shared-contracts";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 
@@ -30,6 +30,8 @@ import {
   THREAD_STEER_STRICT_TARGET_FIELD,
   hostThreadIdSchema,
   hostTurnIdSchema,
+  nativeCheckpointRefSchema,
+  nativeTurnRefSchema,
   type HarnessId,
   type HostThreadId,
   type HostTurnId,
@@ -41,6 +43,7 @@ import {
 import { firstUserMessagePreview } from "./external-thread-preview.js";
 import {
   materializeExternalSubagent,
+  projectExistingExternalSnapshot,
   projectExternalSnapshot,
 } from "./external-subagent-threads.js";
 import { ownTurns } from "./external-thread-side-chat.js";
@@ -158,6 +161,25 @@ export interface AlignedExternalSnapshot {
 
 function nativeTurnKey(ref: NativeTurnRef): string {
   return `${ref.harnessId}\u0000${ref.nativeSessionId}\u0000${ref.nativeTurnKey}\u0000${ref.formatVersion}`;
+}
+
+/** Subagent Turns have no Host start event. Derive their initial opaque IDs from the
+ * child and native identity so a stateless view and a later ordinary read agree. */
+function newSnapshotTurnId(record: StoredThreadRecordV1, ref: NativeTurnRef): HostTurnId {
+  if (!record.subagent) return hostTurnIdSchema.parse(randomUUID());
+  const digest = createHash("sha256")
+    .update(
+      JSON.stringify([
+        record.hostThreadId,
+        record.subagent.nativeSubagentId,
+        ref.harnessId,
+        ref.nativeSessionId,
+        ref.nativeTurnKey,
+        ref.formatVersion,
+      ]),
+    )
+    .digest("hex");
+  return hostTurnIdSchema.parse(`subagent-turn-${digest}`);
 }
 
 function sameNativeTurnRef(left: NativeTurnRef, right: NativeTurnRef): boolean {
@@ -705,6 +727,69 @@ export class ExternalThreadRepository {
     return current.hostThreadId;
   }
 
+  /** A Side Chat needs its exact stored mapping. For an independent subagent, an exact
+   * stored prefix may be extended in memory with the IDs ordinary alignment would use. */
+  async projectStoredSnapshot(
+    record: StoredThreadRecordV1,
+    snapshot: HostThreadSnapshot,
+  ): Promise<AlignedExternalSnapshot | null> {
+    const ref = record.nativeSessionRef;
+    const mappings = record.turnMappings;
+    const canExtend = record.subagent && !record.attachedToThreadId && !record.failedTurns?.length;
+    if (
+      !ref ||
+      record.state !== "ready" ||
+      mappings.length > snapshot.turns.length ||
+      (!canExtend && mappings.length !== snapshot.turns.length) ||
+      (!record.subagent && mappings.some(hasDisplacedAntigravityTurn))
+    )
+      return null;
+    const hostIds = new Set<HostTurnId>();
+    const nativeKeys = new Set<string>();
+    const projectedMappings: StoredTurnMappingV1[] = [];
+    for (const [index, turn] of snapshot.turns.entries()) {
+      const mapped = mappings[index];
+      // Persisted refs have already passed the store schema; new plugin-supplied refs have not.
+      if (
+        !mapped &&
+        (!nativeTurnRefSchema.safeParse(turn.nativeTurnRef).success ||
+          (turn.checkpoint !== undefined &&
+            !nativeCheckpointRefSchema.safeParse(turn.checkpoint).success))
+      )
+        return null;
+      const key = nativeTurnKey(turn.nativeTurnRef);
+      if (
+        turn.nativeTurnRef.harnessId !== record.harnessId ||
+        turn.nativeTurnRef.nativeSessionId !== ref.nativeSessionId ||
+        (turn.checkpoint &&
+          (turn.checkpoint.harnessId !== record.harnessId ||
+            turn.checkpoint.nativeSessionId !== ref.nativeSessionId)) ||
+        (mapped &&
+          (!sameNativeTurnRef(turn.nativeTurnRef, mapped.nativeTurnRef) ||
+            !sameNativeCheckpointRef(turn.checkpoint, mapped.nativeCheckpointRef))) ||
+        nativeKeys.has(key)
+      )
+        return null;
+      const mapping = mapped ?? {
+        hostTurnId: newSnapshotTurnId(record, turn.nativeTurnRef),
+        nativeTurnRef: turn.nativeTurnRef,
+        ...(turn.checkpoint ? { nativeCheckpointRef: turn.checkpoint } : {}),
+      };
+      if (hostIds.has(mapping.hostTurnId)) return null;
+      hostIds.add(mapping.hostTurnId);
+      nativeKeys.add(key);
+      projectedMappings.push(mapping);
+    }
+    const projection = await projectExistingExternalSnapshot(
+      this.store,
+      { ...record, turnMappings: projectedMappings },
+      snapshot,
+    );
+    if (!projection || (await this.find(record.hostThreadId))?.revision !== record.revision)
+      return null;
+    return { record, ...projection };
+  }
+
   async alignSnapshot(
     record: StoredThreadRecordV1,
     snapshot: HostThreadSnapshot,
@@ -792,7 +877,7 @@ export class ExternalThreadRepository {
       }
     }
     const orderedMappings = snapshot.turns.map((turn, index) => ({
-      hostTurnId: resolvedHostTurnIds[index] ?? hostTurnIdSchema.parse(randomUUID()),
+      hostTurnId: resolvedHostTurnIds[index] ?? newSnapshotTurnId(record, turn.nativeTurnRef),
       nativeTurnRef: turn.nativeTurnRef,
       ...(turn.checkpoint ? { nativeCheckpointRef: turn.checkpoint } : {}),
     }));
@@ -948,6 +1033,7 @@ export function externalThreadValue(input: {
     sessionId: input.sessionId,
     path: null,
     cwd: record.cwd,
+    archived: record.archived ?? false,
     source: record.subagent
       ? {
           subAgent: {

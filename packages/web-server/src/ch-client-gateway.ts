@@ -23,6 +23,7 @@ import {
   isHostExtensionManagementMethod,
   PEER_DELEGATION_CHANNEL_METHOD,
   PEER_WATCH_NUDGE_METHOD,
+  RELATED_THREADS_HOST_READ_METHOD,
   PRODUCT_TELEMETRY_SET_METHOD,
   PRODUCT_TELEMETRY_SIGNAL_METHOD,
 } from "@codexhost/shared-contracts";
@@ -176,6 +177,15 @@ export async function serveChClientGateway(
           error: {
             code: -32601,
             message: "Peer delegation must use /api/peer/v1/delegation",
+          },
+        });
+        return;
+      }
+      if (input.method === RELATED_THREADS_HOST_READ_METHOD) {
+        await reply(403, {
+          error: {
+            code: -32601,
+            message: "Related Thread Host read is internal to the Web server",
           },
         });
         return;

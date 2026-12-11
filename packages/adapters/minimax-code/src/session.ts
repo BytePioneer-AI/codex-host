@@ -81,6 +81,20 @@ const REALTIME_KINDS = new Set([
   "tool_call_update",
 ]);
 const CANCELLED_PERMISSION = { outcome: { outcome: "cancelled" } } as const;
+// Upper bound on remembered message/tool/questionnaire notification IDs. The
+// set only deduplicates late notifications, so the oldest entries may be
+// evicted once the cap is reached without affecting the live Turn.
+export const MAX_PAST_NOTIFICATIONS = 4_096;
+
+/** Remember a notification ID, evicting the oldest entry if the cap is full. */
+export function rememberPastNotification(remembered: Set<string>, key: string): void {
+  if (remembered.has(key)) return;
+  if (remembered.size >= MAX_PAST_NOTIFICATIONS) {
+    const oldest = remembered.keys().next().value;
+    if (oldest !== undefined) remembered.delete(oldest);
+  }
+  remembered.add(key);
+}
 // MiniMax Code 0.7.1 直接在 ACP 中处理这些命令，不创建 journal Turn。
 const LOCAL_COMMAND_PROMPT = /^\/(?:help|status|doctor|context|skills|usage|compact)(?:\s|$)/u;
 
@@ -549,10 +563,12 @@ export class MiniMaxSession implements HarnessSession {
       outcome = { status: "failed", error: nativeError(error) };
     }
     turn.settled = true;
-    for (const id of turn.messageIds) this.#pastNotifications.add(`message:${id}`);
-    for (const id of turn.tools.keys()) this.#pastNotifications.add(`tool:${id}`);
+    for (const id of turn.messageIds)
+      rememberPastNotification(this.#pastNotifications, `message:${id}`);
+    for (const id of turn.tools.keys())
+      rememberPastNotification(this.#pastNotifications, `tool:${id}`);
     for (const id of turn.questionnaireCalls.keys())
-      this.#pastNotifications.add(`questionnaire:${id}`);
+      rememberPastNotification(this.#pastNotifications, `questionnaire:${id}`);
     clearTimeout(turn.cancelTimer);
     this.#closeInteractions();
     let nativeTurnRef: NativeTurnRef | undefined;
@@ -738,8 +754,9 @@ export class MiniMaxSession implements HarnessSession {
         ? questionnaireRequestId(update.rawOutput)
         : undefined;
     if (!turn || turn.settled) {
-      this.#pastNotifications.add(notificationKey);
-      if (requestId) this.#pastNotifications.add(`questionnaire:${requestId}`);
+      rememberPastNotification(this.#pastNotifications, notificationKey);
+      if (requestId)
+        rememberPastNotification(this.#pastNotifications, `questionnaire:${requestId}`);
       return;
     }
     // A fresh ask_user or task call can reuse the model's tool ID. Their native request / child IDs are independent.

@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { statSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
@@ -86,6 +88,24 @@ const DEEPSEEK_HARNESS_ID = harnessIdSchema.parse("deepseek-harness");
 const DELEGATION_PERMISSION_PRESET = "danger-full-access";
 const FORK_ORPHAN_MESSAGE =
   "DeepSeek Harness created the Fork child, but codexhost did not adopt it because post-Fork verification failed";
+const DESKTOP_PROFILE_ISOLATION_MESSAGE =
+  "DeepSeek Harness Web profile 当前没有可用 Provider。DSH 桌面端与 Web profile 的 Provider 配置相互独立，请打开 Web UI 完成 Provider 配置。\n" +
+  "DeepSeek Harness Web profile has no available Provider. DSH Desktop and Web profiles maintain separate Provider configurations; open Web UI to configure a Provider.";
+
+function hasDesktopProfilePatch(environment: NodeJS.ProcessEnv | undefined): boolean {
+  const env = environment ?? process.env;
+  const home =
+    env.DSH_HOME?.trim() || path.join(env.HOME || env.USERPROFILE || os.homedir(), ".dsh");
+  try {
+    return statSync(path.join(home, "profiles", "desktop", "cordis.patch.yml")).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function isEmptyModelCatalog(catalog: ModernModelCatalogSnapshot): boolean {
+  return catalog.catalog.models.length === 0 && catalog.routableProviders.length === 0;
+}
 
 interface ParsedModernForkInput {
   readonly sourceSessionId: string;
@@ -345,8 +365,17 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
 
       await this.#connection.connect();
       this.#assertAccepting();
-      const catalog = await this.#loadCatalog(false);
+      const catalog = await this.#loadCatalog(
+        this.#catalog !== undefined && isEmptyModelCatalog(this.#catalog),
+      );
       this.#assertAccepting();
+      if (isEmptyModelCatalog(catalog) && hasDesktopProfilePatch(this.#options.environment)) {
+        throw new AdapterOperationError({
+          code: "configurationRequired",
+          message: DESKTOP_PROFILE_ISOLATION_MESSAGE,
+          retryable: true,
+        });
+      }
       const permissionModes = await this.#loadPermissionModes(false);
       this.#assertAccepting();
       const createConfiguration =

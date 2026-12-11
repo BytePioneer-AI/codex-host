@@ -263,6 +263,7 @@ export function isDeepSeekSemVer(value: string): boolean {
 
 export function classifyDeepSeekVersionOutput(
   output: string,
+  options?: { readonly desktopBundle?: boolean },
 ): Pick<DeepSeekExecutableGeneration, "generation" | "version"> {
   const version = singleOutputLine(output);
   if (version === null || !isDeepSeekSemVer(version)) {
@@ -272,24 +273,32 @@ export function classifyDeepSeekVersionOutput(
     );
   }
   if (!isSupportedDeepSeekVersion(version)) {
-    throw probeError("unsupported", olderThanMinimumMessage(version), { retryable: false });
+    throw probeError("unsupported", olderThanMinimumMessage(version, options?.desktopBundle), {
+      retryable: false,
+    });
   }
   return { generation: "modern", version };
 }
 
 // Older CLIs are refused; newer unverified releases are still attempted, so the
 // message names both the verified list and the caveat for newer versions.
-function olderThanMinimumMessage(version: string): string {
+function olderThanMinimumMessage(version: string, desktopBundle = false): string {
   const newest = DEEPSEEK_NEWEST_VERIFIED_VERSION;
+  const zhUpgrade = desktopBundle
+    ? "请在 DeepSeek Harness 桌面应用内更新或安装新版桌面端，然后重新运行连接诊断。"
+    : `请运行 \`${DEEPSEEK_UPGRADE_COMMAND}\` 升级，然后重新运行连接诊断。`;
+  const enUpgrade = desktopBundle
+    ? "Update the DeepSeek Harness desktop app, then run connection diagnostics again."
+    : `Run \`${DEEPSEEK_UPGRADE_COMMAND}\` to upgrade, then run connection diagnostics again.`;
   return (
     `当前 DeepSeek Harness 版本 ${version} 低于最低版本 ${DEEPSEEK_MINIMUM_VERSION}，不受支持。` +
     `codexhost 支持的 DSH 版本为 ${verifiedVersionList("、", " 和 ")}；` +
     `高于 ${newest} 的版本可以尝试连接，但适配度可能有限。` +
-    `请运行 \`${DEEPSEEK_UPGRADE_COMMAND}\` 升级，然后重新运行连接诊断。\n` +
+    `${zhUpgrade}\n` +
     `DeepSeek Harness ${version} is older than the minimum version ${DEEPSEEK_MINIMUM_VERSION} and is not supported. ` +
     `Supported DSH versions are ${verifiedVersionList(", ", " and ")}; ` +
     `versions newer than ${newest} can be tried, but compatibility may be limited. ` +
-    `Run \`${DEEPSEEK_UPGRADE_COMMAND}\` to upgrade, then run connection diagnostics again.`
+    enUpgrade
   );
 }
 
@@ -581,5 +590,10 @@ export async function probeDeepSeekExecutableGeneration(
       stderrTail: sanitizeDiagnosticTail(substantiveStderr),
     });
   }
-  return { ...classifyDeepSeekVersionOutput(output.stdout), command };
+  return {
+    ...classifyDeepSeekVersionOutput(output.stdout, {
+      ...(command.desktopBundle ? { desktopBundle: true } : {}),
+    }),
+    command,
+  };
 }

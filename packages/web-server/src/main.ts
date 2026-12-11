@@ -68,7 +68,7 @@ import {
   networkAccessUrls,
   reachableNetworkUrls,
 } from "./network-urls.ts";
-import { tailscaleServeState, tailscaleState } from "./tailscale-serve.ts";
+import { tailscaleAddresses, tailscaleServeState, tailscaleStatus } from "./tailscale-serve.ts";
 import {
   HARNESS_ACCOUNTS_CHANGED_METHOD,
   PEER_WATCH_NUDGE_METHOD,
@@ -78,7 +78,7 @@ import {
   updateCheckResultSchema,
   type WebNetworkAccessUrl,
 } from "@codexhost/shared-contracts";
-import { isLocalConnection, RequestTrust } from "./request-trust.ts";
+import { INTERNET_PEER_REFUSED, isLocalConnection, RequestTrust } from "./request-trust.ts";
 import { WebProductTelemetry } from "./web-telemetry.ts";
 import { RemoteRelay } from "./remote-relay/state.ts";
 import { registerRelayPairRpc, registerRelayRpc } from "./remote-relay/rpc.ts";
@@ -327,7 +327,16 @@ const trustedProxies = background
   : (values["trusted-proxy"] ?? process.env.CODEXHOST_WEB_TRUSTED_PROXIES);
 const publicUrls: WebNetworkAccessUrl[] =
   publicUrl === undefined ? [] : [{ kind: "public", url: publicAccessUrl(publicUrl) }];
-const trust = new RequestTrust(trustedProxies);
+const trust = new RequestTrust(trustedProxies, { internetPeers: publicUrl !== undefined });
+// Peers in 100.64.0.0/10 are admitted only over this computer's own Tailscale addresses; keep them
+// current even when no page asks. A loopback-only listener never sees such peers.
+if (!isLoopbackHost(values.host)) {
+  const refreshTailscaleAddresses = async (): Promise<void> => {
+    trust.tailscaleAddresses = new Set(await tailscaleAddresses());
+  };
+  void refreshTailscaleAddresses();
+  setInterval(() => void refreshTailscaleAddresses(), 30_000).unref();
+}
 const accessTokens =
   values["no-auth"] === true
     ? undefined
@@ -791,8 +800,9 @@ const webTelemetry = new WebProductTelemetry({
 });
 async function readNetworkAccess() {
   const host = values.host as string;
-  const tailscale = await tailscaleState(listeningPort);
+  const { state: tailscale, addresses } = await tailscaleStatus(listeningPort);
   trust.trustLoopback = tailscale.status === "serving";
+  trust.tailscaleAddresses = new Set(addresses);
   const serve: WebNetworkAccessUrl[] = [];
   if (tailscale.status === "serving") {
     serve.push({
@@ -809,9 +819,18 @@ async function readNetworkAccess() {
         ? [{ kind: "relay" as const, url: relay.state.url }]
         : []),
       ...serve,
-      ...networkAccessUrls(host, listeningPort),
+      ...networkAccessUrls(host, listeningPort, undefined, trust.tailscaleAddresses),
     ],
-    ...(background ? { directCandidates: networkAccessUrls("0.0.0.0", listeningPort) } : {}),
+    ...(background
+      ? {
+          directCandidates: networkAccessUrls(
+            "0.0.0.0",
+            listeningPort,
+            undefined,
+            trust.tailscaleAddresses,
+          ),
+        }
+      : {}),
   };
 }
 registerAccessTokenRpc(rpc, accessTokens, {
@@ -902,6 +921,16 @@ const server = createWebServer((request, response) => {
   void (async () => {
     response.setHeader("X-Content-Type-Options", "nosniff");
     response.setHeader("Content-Security-Policy", "frame-ancestors 'self'");
+    if (!trust.admitsPeer(request)) {
+      response
+        .writeHead(403, {
+          "content-type": "text/plain; charset=utf-8",
+          "cache-control": "no-store",
+          connection: "close",
+        })
+        .end(INTERNET_PEER_REFUSED);
+      return;
+    }
     if (trust.relaySockets.has(request.socket))
       response.setHeader("Strict-Transport-Security", "max-age=31536000");
     if (
@@ -1433,6 +1462,11 @@ const sidebarBrowser = new SidebarBrowser({
 });
 server.on("upgrade", (request, socket, head) => {
   const path = (request.url ?? "").split("?")[0];
+  if (!trust.admitsPeer(request)) {
+    socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+    socket.destroy();
+    return;
+  }
   if (!trust.sameOrigin(request)) {
     socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
     socket.destroy();
@@ -1506,7 +1540,10 @@ server.listen(Number(values.port), values.host, async () => {
   const urls = reachableNetworkUrls(
     accessTokens !== undefined && local
       ? (await readNetworkAccess()).networkUrls
-      : [...publicUrls, ...networkAccessUrls(host, port)],
+      : [
+          ...publicUrls,
+          ...networkAccessUrls(host, port, undefined, new Set(await tailscaleAddresses())),
+        ],
   );
   if (accessTokens !== undefined && local) {
     setInterval(async () => {

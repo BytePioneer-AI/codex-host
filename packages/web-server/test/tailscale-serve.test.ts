@@ -3,7 +3,12 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { it } from "node:test";
 
-import { tailscaleServeState, tailscaleState } from "../src/tailscale-serve.ts";
+import {
+  tailscaleAddresses,
+  tailscaleServeState,
+  tailscaleState,
+  tailscaleStatus,
+} from "../src/tailscale-serve.ts";
 import { nodeCommand } from "./support/node-command.ts";
 import { fakeTailscale, RUNNING, serveStatus, SERVE_HOST } from "./support/tailscale.ts";
 
@@ -31,9 +36,17 @@ it("reports installation, backend, HTTPS and root forwarding states using only r
     cli.set(RUNNING, serveStatus(4400, funnel));
     assert.deepEqual(await read(), { status: "serving", url: `https://${SERVE_HOST}/`, funnel });
   }
+  const ips = ["100.101.102.103", "fd7a:115c:a1e0::1"];
+  cli.set({ ...RUNNING, Self: { ...RUNNING.Self, TailscaleIPs: ips } });
+  assert.deepEqual((await tailscaleStatus(4400, ["tailscale"])).addresses, ips);
+  assert.deepEqual(await tailscaleAddresses(["tailscale"]), ips);
+  // Addresses reported while Tailscale is not running are not this computer's to use.
+  cli.set({ BackendState: "Stopped", Self: { TailscaleIPs: ips } });
+  assert.deepEqual(await tailscaleAddresses(["tailscale"]), []);
   cli.set(RUNNING, {}, { raw: "not-json" });
   const invalid = await read();
   assert.equal(invalid.status, "error");
+  assert.deepEqual(await tailscaleAddresses(["tailscale"]), []);
 });
 
 it("tries another CLI only after ENOENT", async (t) => {

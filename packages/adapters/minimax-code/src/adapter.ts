@@ -30,6 +30,7 @@ import {
   supportsCliVersion,
 } from "./native.js";
 import { MiniMaxSession } from "./session.js";
+import { MiniMaxCodeSessionImport } from "./session-import.js";
 import { readSubagentHistory } from "./subagent-history.js";
 
 const INSTALLATION = "https://github.com/MiniMax-AI/MiniMax-Code#installation";
@@ -59,6 +60,7 @@ async function verifiedCli(
 export class MiniMaxCodeAdapter implements HarnessAdapter {
   readonly harnessId = HARNESS_ID;
   readonly liveCommandCatalog = true;
+  readonly sessionImport: MiniMaxCodeSessionImport;
   readonly #sessions = new Set<MiniMaxSession>();
   readonly #inspections = new Set<AcpTransport>();
   #availability: { cwd: string; checkedAt: number } | undefined;
@@ -67,7 +69,9 @@ export class MiniMaxCodeAdapter implements HarnessAdapter {
   constructor(
     readonly environment: NodeJS.ProcessEnv,
     readonly launchCommand?: string,
-  ) {}
+  ) {
+    this.sessionImport = new MiniMaxCodeSessionImport(environment);
+  }
 
   async installation(action: "check" | "update"): Promise<HarnessInstallationState> {
     if (action === "update")
@@ -253,7 +257,8 @@ export class MiniMaxCodeAdapter implements HarnessAdapter {
     await Promise.all(
       [...this.#sessions]
         .map((session) => session.close())
-        .concat([...this.#inspections].map((transport) => transport.close())),
+        .concat([...this.#inspections].map((transport) => transport.close()))
+        .concat(this.sessionImport.close()),
     );
   }
 }

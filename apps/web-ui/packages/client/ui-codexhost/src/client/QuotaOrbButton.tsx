@@ -3,6 +3,7 @@ import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   formatCompactBalance,
   formatCompactPercent,
+  formatOrbPairLabels,
   selectOrbWindowPair,
   type OpsAccountQuota,
   type OpsQuotaWindow,
@@ -36,6 +37,25 @@ function QuotaRing({ radius, quota }: { radius: number; quota?: OpsQuotaWindow |
   );
 }
 
+function RingIndicator({ ring }: { ring: "outer" | "inner" }) {
+  return (
+    <svg className={css.ringIndicator} viewBox="0 0 10 10" aria-hidden="true">
+      <circle
+        className={ring === "outer" ? css.ringIndicatorActive : css.ringIndicatorMuted}
+        cx="5"
+        cy="5"
+        r="4"
+      />
+      <circle
+        className={ring === "inner" ? css.ringIndicatorActive : css.ringIndicatorMuted}
+        cx="5"
+        cy="5"
+        r="2.1"
+      />
+    </svg>
+  );
+}
+
 function windowLabel(quota: OpsQuotaWindow): string {
   return quota.scopeLabel ? `${quota.scopeLabel} · ${quota.label}` : quota.label;
 }
@@ -55,21 +75,29 @@ export function QuotaOrbButton({
     : balance
       ? formatCompactBalance(balance, t("usage.dateLocale"))
       : "";
-  const readings = pair
-    ? [
-        {
-          label: t("opsStrip.outerRing", { period: windowLabel(pair.outer) }),
-          quota: pair.outer,
-        },
-        {
-          label: t("opsStrip.innerRing", { period: windowLabel(pair.inner) }),
-          quota: pair.inner,
-        },
-      ]
-    : [];
+  const pairLabels = pair ? formatOrbPairLabels(account, pair) : undefined;
+  const readings =
+    pair && pairLabels
+      ? ([
+          {
+            ring: "outer" as const,
+            shortLabel: pairLabels.outer,
+            ariaLabel: t("opsStrip.outerRing", { period: windowLabel(pair.outer) }),
+            quota: pair.outer,
+          },
+          {
+            ring: "inner" as const,
+            shortLabel: pairLabels.inner,
+            ariaLabel: t("opsStrip.innerRing", { period: windowLabel(pair.inner) }),
+            quota: pair.inner,
+          },
+        ] as const)
+      : [];
   const description = pair
     ? readings
-        .map(({ label, quota }) => `${label} ${formatCompactPercent(quota.remainingPercent)}`)
+        .map(
+          ({ ariaLabel, quota }) => `${ariaLabel} ${formatCompactPercent(quota.remainingPercent)}`,
+        )
         .join(", ")
     : value;
 
@@ -97,10 +125,11 @@ export function QuotaOrbButton({
       </span>
       <span className={css.orbValueSlot} aria-hidden="true">
         {pair ? (
-          readings.map(({ label, quota }) => (
-            <span className={css.orbReading} key={label} data-tone={quota.tone}>
-              <span className={css.orbPeriod} title={label}>
-                {label}
+          readings.map(({ ring, shortLabel, ariaLabel, quota }) => (
+            <span className={css.orbReading} key={ring} data-tone={quota.tone}>
+              <span className={css.orbPeriod} title={ariaLabel}>
+                <RingIndicator ring={ring} />
+                <span className={css.orbPeriodLabel}>{shortLabel}</span>
               </span>
               <span className={css.orbValue}>{formatCompactPercent(quota.remainingPercent)}</span>
             </span>

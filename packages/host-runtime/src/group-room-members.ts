@@ -1,11 +1,14 @@
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import {
   groupRoomSchema,
   hostThreadIdSchema,
   type AgentRole,
   type GroupCreateMemberInput,
   type GroupMember,
+  type GroupProjectlessWorkspace,
   type GroupRoom,
+  type HarnessPermissionModeId,
   type HostThreadId,
 } from "@codexhost/shared-contracts";
 import { DelegationControlError } from "./delegation-types.js";
@@ -20,8 +23,11 @@ export type NewGroupThread = Pick<GroupMember, "harnessId"> & {
   role?: AgentRole | undefined;
   model?: AgentRole["model"];
   thinkingOptionId?: AgentRole["thinkingOptionId"];
+  permissionModeId?: HarnessPermissionModeId;
+  projectlessWorkspace?: GroupProjectlessWorkspace | undefined;
 };
 export interface GroupMemberThreads {
+  environment?: NodeJS.ProcessEnv | undefined;
   getRole(slug: string): Promise<AgentRole | null>;
   getThread(threadId: HostThreadId): Promise<MemberThread | null>;
   createThread(input: NewGroupThread): Promise<{ threadId: HostThreadId }>;
@@ -124,7 +130,16 @@ export async function planGroupMember(
       startWithDelegationWorktree(
         {
           cwd: room.defaultCwd,
-          ...(input.worktree ? { branch: `codexhost-group-${memberId}` } : {}),
+          environment: threads.environment,
+          ...(input.worktree
+            ? {
+                branch: `codexhost-group-${memberId}`,
+                autoInitGit: true,
+                ...(room.projectlessWorkspace
+                  ? { ceilingDirectory: path.dirname(room.defaultCwd) }
+                  : {}),
+              }
+            : {}),
         },
         (cwd) =>
           threads.createThread({
@@ -134,6 +149,10 @@ export async function planGroupMember(
             role,
             model: input.model ?? role?.model,
             thinkingOptionId: input.thinkingOptionId ?? role?.thinkingOptionId,
+            ...(input.permissionModeId ? { permissionModeId: input.permissionModeId } : {}),
+            ...(room.projectlessWorkspace
+              ? { projectlessWorkspace: room.projectlessWorkspace }
+              : {}),
           }),
       );
   }
@@ -157,10 +176,13 @@ export async function planGroupMember(
     ...(note === undefined ? {} : { note }),
     ...(snapshot ? { roleSlug: snapshot.slug, roleSnapshot: snapshot } : {}),
     status: "active",
+    ...(input.kind !== "existing" && room.projectlessWorkspace ? { projectless: true } : {}),
+    showInSidebar: input.kind === "existing",
     joinedAtSeq: room.lastSeq,
     lastDeliveredSeq:
       input.kind === "existing" && input.includeRecentHistory !== false ? 0 : room.lastSeq,
     lastRosterVersion: 0,
+    lastMemoryVersion: 0,
     createdAt: new Date().toISOString(),
   };
   return { member, ...(start ? { start } : {}) };

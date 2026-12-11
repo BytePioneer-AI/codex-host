@@ -249,6 +249,14 @@ export class OfficialRuntimeClient {
   knowsThread(threadId: string): boolean {
     return this.#session.knowsThread(threadId);
   }
+  hasProtocolInitialization(): boolean {
+    return !this.#closed && this.#session.hasProtocolInitialization();
+  }
+  /** Idle release has its own diagnostic deadline. Preserve the reply until it settles. */
+  unsubscribeIdleThread(threadId: string): Promise<JsonObject> {
+    return this.#session.unsubscribeIdleThread(threadId);
+  }
+
   request(method: string, params: JsonObject, beforeSend?: () => void): Promise<JsonObject> {
     if (this.#refreshBeforeRequests) {
       const refreshing = this.#scope.refreshBeforeRequest();

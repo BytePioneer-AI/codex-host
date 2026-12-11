@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   catalogModelForRef,
+  isKnownHarnessDefaultModel,
   sameHarnessModelRef,
   decodeHarnessPluginRoute,
   encodeHarnessPluginRoute,
@@ -403,7 +404,28 @@ describe("Harness Model runtime contracts", () => {
     };
 
     expect(threadOwnershipListParamsSchema.parse(params)).toEqual(params);
+    expect(
+      threadOwnershipListParamsSchema.parse({ ...params, includeRoleSnapshots: true }),
+    ).toEqual({ ...params, includeRoleSnapshots: true });
     expect(threadOwnershipListResultSchema.parse(result)).toEqual(result);
+    const roleSnapshot = {
+      slug: "reviewer",
+      name: "Code Reviewer",
+      avatar: "builtin:reviewer-otter" as const,
+      accentColor: "mist" as const,
+    };
+    const withRoles = {
+      threads: [
+        { threadId: "official-thread", owner: "codex" as const, roleSnapshot },
+        {
+          threadId: "pi-thread",
+          owner: "external" as const,
+          harnessId: "pi",
+          roleSnapshot,
+        },
+      ],
+    };
+    expect(threadOwnershipListResultSchema.parse(withRoles)).toEqual(withRoles);
     for (const invalid of [
       { threadIds: [] },
       { threadIds: ["thread-1", "thread-1"] },
@@ -461,5 +483,18 @@ describe("Harness Model runtime contracts", () => {
         },
       }).success,
     ).toBe(false);
+  });
+
+  it("identifies concrete pre-session default models and excludes black-box or placeholder defaults", () => {
+    expect(isKnownHarnessDefaultModel("codex", "gpt-5.4")).toBe(true);
+    expect(isKnownHarnessDefaultModel("codex", "gpt-5.4\u001fpriority")).toBe(true);
+    expect(isKnownHarnessDefaultModel("pi", "provider/model-v1")).toBe(true);
+    expect(isKnownHarnessDefaultModel("deepseek-harness", "deepseek-v4-pro")).toBe(true);
+    expect(isKnownHarnessDefaultModel("claude-code", "default")).toBe(false);
+    expect(isKnownHarnessDefaultModel("claude-code", "Default")).toBe(false);
+    expect(isKnownHarnessDefaultModel("claude-code", "default\u001fpriority")).toBe(false);
+    expect(isKnownHarnessDefaultModel("antigravity", "gemini-4-neon")).toBe(false);
+    expect(isKnownHarnessDefaultModel("codex", undefined)).toBe(false);
+    expect(isKnownHarnessDefaultModel("codex", "   ")).toBe(false);
   });
 });

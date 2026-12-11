@@ -213,7 +213,7 @@ describe("OMP native Session import discovery", () => {
         nativeRef: {
           harnessId: "omp",
           nativeSessionId: "s-a",
-          locator: { sessionFile: file },
+          locator: { sessionFile: file, speedScope: expect.any(String) },
           formatVersion: 1,
         },
       },

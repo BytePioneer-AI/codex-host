@@ -5,9 +5,15 @@ import { z } from "zod";
 import type { WebBackgroundState } from "@codexhost/shared-contracts";
 import type { AccessTokenStore } from "./access-tokens.ts";
 import { managedAccessTokens } from "./access-token-rpc.ts";
-import { saveServiceOptions, SETTINGS_CHANGED_EXIT_CODE } from "./background-service.ts";
+import { LOCAL_CREDENTIAL } from "./auth.ts";
+import {
+  publicAccessUrl,
+  readServiceOptions,
+  saveServiceOptions,
+  SETTINGS_CHANGED_EXIT_CODE,
+} from "./background-service.ts";
 import type { DataDir } from "./store.ts";
-import { RpcError, type RpcRegistry } from "./transport.ts";
+import { RpcError, type RpcContext, type RpcRegistry } from "./transport.ts";
 
 const exec = promisify(execFile);
 
@@ -60,9 +66,23 @@ export function registerBackgroundControls(
   },
 ): void {
   const enabled = z.object({ enabled: z.boolean() }).strict();
+  const publicUrlInput = z
+    .object({
+      publicUrl: z.string().optional(),
+      trustedProxies: z.string().optional(),
+    })
+    .strict();
   const requireBackground = () => {
     if (!options.background)
       throw new RpcError("web/background-required", "Web is not running in background mode", {});
+  };
+  const requireLocalDirect = (context: RpcContext) => {
+    if (context.auth?.credential !== LOCAL_CREDENTIAL || !context.auth.local || context.relay)
+      throw new RpcError(
+        "auth/local-required",
+        "Public URL settings require direct local access",
+        {},
+      );
   };
   rpc.register("codexhost/lanSet", (args, context) => {
     managedAccessTokens(tokens);
@@ -76,6 +96,48 @@ export function registerBackgroundControls(
         void options.shutdown(SETTINGS_CHANGED_EXIT_CODE);
       });
     return { changed };
+  });
+  rpc.register("codexhost/publicUrlGet", (_args, context) => {
+    requireLocalDirect(context);
+    managedAccessTokens(tokens);
+    requireBackground();
+    const saved = readServiceOptions(options.data);
+    return {
+      ...(saved.publicUrl === undefined ? {} : { publicUrl: publicAccessUrl(saved.publicUrl) }),
+      ...(saved.trustedProxies === undefined ? {} : { trustedProxies: saved.trustedProxies }),
+    };
+  });
+  rpc.register("codexhost/publicUrlSet", (args, context) => {
+    requireLocalDirect(context);
+    managedAccessTokens(tokens);
+    requireBackground();
+    const parsed = publicUrlInput.safeParse(args);
+    if (!parsed.success)
+      throw new RpcError("web/invalid-public-url", z.prettifyError(parsed.error), {});
+    const input = parsed.data;
+    let changed: boolean;
+    try {
+      changed = saveServiceOptions(options.data, {
+        ...(input.publicUrl === undefined ? {} : { "public-url": input.publicUrl }),
+        ...(input.trustedProxies === undefined ? {} : { "trusted-proxy": input.trustedProxies }),
+      });
+    } catch (error) {
+      throw new RpcError(
+        "web/invalid-public-url",
+        error instanceof Error ? error.message : String(error),
+        {},
+      );
+    }
+    if (changed)
+      context.afterResponse?.(() => {
+        void options.shutdown(SETTINGS_CHANGED_EXIT_CODE);
+      });
+    const saved = readServiceOptions(options.data);
+    return {
+      changed,
+      ...(saved.publicUrl === undefined ? {} : { publicUrl: publicAccessUrl(saved.publicUrl) }),
+      ...(saved.trustedProxies === undefined ? {} : { trustedProxies: saved.trustedProxies }),
+    };
   });
   rpc.register("codexhost/autostartSet", async (args) => {
     managedAccessTokens(tokens);

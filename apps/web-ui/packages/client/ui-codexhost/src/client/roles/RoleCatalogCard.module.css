@@ -7,6 +7,7 @@
   min-width: 0;
   min-height: 306px;
   border-radius: var(--card-radius);
+  corner-shape: round;
   box-sizing: border-box;
   border: 1px solid
     color-mix(in srgb, color-mix(in srgb, var(--role-accent, #8e8a84) 45%, #0f172a) 9%, transparent);
@@ -64,6 +65,7 @@
   position: absolute;
   inset: 0;
   border-radius: calc(var(--card-radius) - 1px);
+  corner-shape: round;
   clip-path: inset(0 round calc(var(--card-radius) - 1px));
   overflow: hidden;
   pointer-events: none;
@@ -365,6 +367,7 @@
   gap: 10px;
   padding: 11px 16px;
   border-radius: 0 0 calc(var(--card-radius) - 1px) calc(var(--card-radius) - 1px);
+  corner-shape: round;
   border-top: 0.5px solid rgb(15 23 42 / 5.5%);
   background: rgb(255 255 255 / 64%);
 }
@@ -384,6 +387,42 @@
   font-weight: 500;
   line-height: 16px;
   color: var(--dsw-alias-label-secondary);
+}
+
+.authorLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 520;
+  line-height: 16px;
+  color: var(--dsw-alias-label-secondary);
+  text-decoration: none;
+  transition: color 140ms ease;
+}
+
+.authorLink:hover {
+  color: var(--dsw-alias-label-primary);
+}
+
+.authorIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  opacity: 0.78;
+}
+
+.authorLink:hover .authorIcon {
+  opacity: 1;
+}
+
+.authorText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .footerActions {

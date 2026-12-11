@@ -107,6 +107,9 @@ export async function startConsoleControlServer(options: {
         const remove = options.target.clientEvents.subscribe((event) => {
           if (event.type === "hello" || event.type === "display-settings-changed") {
             if (!response.write(`data: ${JSON.stringify(event)}\n\n`)) response.destroy();
+          } else if (event.type === "harness-inspection-changed") {
+            if (!response.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`))
+              response.destroy();
           }
         });
         const heartbeat = setInterval(() => response.write(": heartbeat\n\n"), 15_000);

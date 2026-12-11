@@ -6,13 +6,14 @@ import clsx from "clsx";
 import type { ComponentProps } from "react";
 import type { PropsRenderSlots } from "@deepseek-ai/dsh-client-ui-slots";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
-import type { WorkspaceBrowserProps } from "../contract/slots.ts";
+import type { SessionOpenOptions, WorkspaceBrowserProps } from "../contract/slots.ts";
 import type { ActivityViewProjection } from "../activity-view.ts";
 import type { SessionNode } from "../tree.ts";
 import { AnimatedRows } from "./AnimatedRows.tsx";
 import { SessionNodeItem } from "./Rows.tsx";
 import { ThreadTreeRows } from "./ThreadTreeControls.tsx";
 import { useThreadTreeView } from "./ThreadTreeView.tsx";
+import { useRelativeTimeNow } from "./relative-time-clock.ts";
 import browserCss from "./WorkspaceBrowser.module.css";
 import css from "./ActivityViewList.module.css";
 
@@ -59,7 +60,7 @@ export interface ActivityViewListProps
   ready: boolean;
   animationResetKey: string;
   singleRemoteHostScoped?: boolean;
-  onOpen: (id: SessionNode["id"]) => void;
+  onOpen: (id: SessionNode["id"], options?: SessionOpenOptions) => void;
   onSessionRenameRequest: (id: SessionNode["id"], currentTitle: string) => void;
   onMarkAllRead: (sessionIds: readonly SessionId[]) => void;
   onExit: () => void;
@@ -83,11 +84,9 @@ export function ActivityViewList({
 }: ActivityViewListProps) {
   const threadView = useThreadTreeView();
   const { rows, unreadSessionIds, unreadCount } = projection;
-  const now = Date.now();
+  const now = useRelativeTimeNow();
   const rowKeys =
-    rows.length === 0
-      ? ["empty:activity"]
-      : threadView.rows(rows).map((row) => `session:${row.id}`);
+    rows.length === 0 ? ["empty:activity"] : threadView.rowKeys(rows, (id) => `session:${id}`);
 
   return (
     <div className={clsx(browserCss.treeBody, browserCss.wide)}>

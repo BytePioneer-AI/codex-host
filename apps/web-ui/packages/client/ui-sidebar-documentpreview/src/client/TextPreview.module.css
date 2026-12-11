@@ -100,6 +100,7 @@
 .page {
   margin: 0;
   font: var(--dsw-font-markdown-code-block);
+  font-variant-ligatures: none;
   white-space: inherit;
 }
 
@@ -343,4 +344,11 @@
   font-size: 12px;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+/* Touch: hold the 46px open-with split button (DocumentOpenWith .split) inside the row. */
+@media (pointer: coarse) {
+  .header {
+    height: 47px;
+  }
 }

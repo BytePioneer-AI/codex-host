@@ -64,7 +64,7 @@ function styleInjectionModule(
  * (external) or a leak the purity gate rejects.
  */
 export const INLINE_SAFE =
-  /^(?:@deepseek-ai\/dsh-(?:file-reference|session|llm|tools|brand|deque|output-retention|typert-protocol|util-crypto|util-values|util-workspace-path)(?:\/|$)|@deepseek-ai\/dsh-token-meter\/client$|@deepseek-ai\/dsh-native-command\/types$|@deepseek-ai\/dsh-host-open-in-app\/shared$|@deepseek-ai\/dsh-plugin-manager\/registry$|@deepseek-ai\/dsh-agent-preset-registry\/display$|@deepseek-ai\/dsh-api-workspace-controller\/default-workspace$|@deepseek-ai\/dsh-spill-policy\/notice$|@deepseek-ai\/dsh-client-ui-conversation\/thread-reference$)/;
+  /^(?:@deepseek-ai\/dsh-(?:file-reference|session|llm|tools|brand|deque|output-retention|typert-protocol|util-crypto|util-values|util-workspace-path)(?:\/|$)|@deepseek-ai\/dsh-token-meter\/client$|@deepseek-ai\/dsh-native-command\/types$|@deepseek-ai\/dsh-host-open-in-app\/shared$|@deepseek-ai\/dsh-plugin-manager\/registry$|@deepseek-ai\/dsh-agent-preset-registry\/display$|@deepseek-ai\/dsh-api-workspace-controller\/default-workspace$|@deepseek-ai\/dsh-spill-policy\/notice$|@deepseek-ai\/dsh-client-ui-conversation\/(?:thread|host-path)-reference$)/;
 
 /**
  * Vendored framework libraries: rescoped into @deepseek-ai, so the gate below
@@ -586,6 +586,21 @@ function clientConfig(
               "cross-plugin value imports are forbidden; declare a non-default module request or collaborate through cordis services " +
               "(type-only imports are erased and never reach this gate)",
           );
+        },
+        generateBundle(_options, bundle) {
+          for (const output of Object.values(bundle)) {
+            if (output.type !== "chunk") continue;
+            for (const external of [...output.imports, ...output.dynamicImports]) {
+              const localChunk = external.startsWith("./") ? external.slice(2) : external;
+              if (localChunk in bundle) continue;
+              if (isRequested(external)) continue;
+              throw new Error(
+                `client bundle purity (${id}): unresolved external import ${JSON.stringify(external)} ` +
+                  "is not in the client module table — run `npm install` to install missing dependencies, " +
+                  "or declare it in dsh.client.external if it is a shared runtime module",
+              );
+            }
+          }
         },
       },
       tscSourceMapPlugin(),

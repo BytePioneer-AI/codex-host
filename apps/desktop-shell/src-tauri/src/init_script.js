@@ -8,6 +8,8 @@ function __codexhostDesktopShellInit(config) {
     loading,
     isWindows,
     isMacos,
+    supportsSidebarBrowser,
+    sidebarBrowserVersion,
     zoomLadder,
     initialZoomPercent,
     bootId,
@@ -15,6 +17,14 @@ function __codexhostDesktopShellInit(config) {
   const isEmbeddedPage =
     location.protocol + "//" + location.host === appOrigin &&
     [onboarding, loading].includes(location.pathname);
+  // Secondary preview windows on macOS share the opener's WKUserContentController.
+  // Skip shell bridge setup on `about:blank`, `blob:`, `data:`, and media/API paths.
+  const isMainWebPage =
+    (location.protocol === "http:" || location.protocol === "https:") &&
+    (location.pathname === "/" ||
+      location.pathname === "/index.html" ||
+      location.pathname === "/extensions");
+  if (!isEmbeddedPage && !isMainWebPage) return;
 
   const ZOOM_CACHE_KEY = "codexhost:desktop-shell-zoom-v1";
   const ZOOM_LADDER = Array.isArray(zoomLadder) && zoomLadder.length > 0 ? zoomLadder : [100];
@@ -120,6 +130,12 @@ function __codexhostDesktopShellInit(config) {
     });
   }
 
+  window.__codexhostShortcutRecording = Object.freeze({
+    set: async (active) => {
+      await invoke("shortcut_recording_set", { active: Boolean(active) });
+    },
+  });
+
   window.__codexhostZoom = Object.freeze({
     getState: () => currentZoomState,
     refresh: () => syncZoomFromShell(),
@@ -181,13 +197,15 @@ function __codexhostDesktopShellInit(config) {
         : "unsupported";
 
     const dispatchNotificationClick = (payload) => {
-      const normalized =
-        payload &&
-        typeof payload === "object" &&
-        typeof payload.sessionId === "string" &&
-        payload.sessionId.length > 0
-          ? { sessionId: payload.sessionId }
-          : {};
+      const normalized = {};
+      if (payload && typeof payload === "object") {
+        if (typeof payload.sessionId === "string" && payload.sessionId.length > 0) {
+          normalized.sessionId = payload.sessionId;
+        }
+        if (typeof payload.roomId === "string" && payload.roomId.length > 0) {
+          normalized.roomId = payload.roomId;
+        }
+      }
       try {
         window.dispatchEvent(
           new CustomEvent("codexhost://notification-click", { detail: normalized }),
@@ -225,6 +243,7 @@ function __codexhostDesktopShellInit(config) {
               body: String(payload?.body ?? ""),
               tag: typeof payload?.tag === "string" ? payload.tag : null,
               sessionId: typeof payload?.sessionId === "string" ? payload.sessionId : null,
+              roomId: typeof payload?.roomId === "string" ? payload.roomId : null,
               kind: typeof payload?.kind === "string" ? payload.kind : null,
             },
           }),
@@ -254,6 +273,250 @@ function __codexhostDesktopShellInit(config) {
         await invoke("open_codex_desktop");
       },
     });
+
+    // Native macOS menu bar selections are routed into the Web UI's shortcut
+    // registry through this dispatcher. The menu only exists while the Web page
+    // is interactive, so no pending-command queue is needed.
+    window.__codexhostDispatchMenuCommand = (commandId) => {
+      if (typeof commandId !== "string" || commandId.length === 0 || commandId.length > 128) return;
+      try {
+        window.dispatchEvent(
+          new CustomEvent("codexhost:menu-command", { detail: { command: commandId } }),
+        );
+      } catch {}
+    };
+
+    const downloadListeners = new Set();
+    const pendingDownloadEvents = [];
+    const isTerminalDownloadPhase = (phase) =>
+      phase === "completed" || phase === "failed" || phase === "cancelled";
+
+    const dispatchDownloadEvent = (payload) => {
+      if (!payload || typeof payload !== "object" || typeof payload.id !== "string") return;
+      if (downloadListeners.size === 0) {
+        if (!isTerminalDownloadPhase(payload.phase)) {
+          const existingIdx = pendingDownloadEvents.findIndex(
+            (event) => event.id === payload.id && !isTerminalDownloadPhase(event.phase),
+          );
+          if (existingIdx !== -1) {
+            pendingDownloadEvents[existingIdx] = payload;
+            return;
+          }
+        }
+        pendingDownloadEvents.push(payload);
+        while (pendingDownloadEvents.length > 32) {
+          const evictIdx = pendingDownloadEvents.findIndex(
+            (event) => !isTerminalDownloadPhase(event.phase),
+          );
+          if (evictIdx !== -1) pendingDownloadEvents.splice(evictIdx, 1);
+          else pendingDownloadEvents.shift();
+        }
+        return;
+      }
+      for (const listener of [...downloadListeners]) {
+        try {
+          listener(payload);
+        } catch {}
+      }
+    };
+
+    window.__codexhostDispatchDownloadEvent = dispatchDownloadEvent;
+    window.__codexhostDownloads = Object.freeze({
+      start: async (params) => {
+        await invoke("download_start", {
+          id: String(params?.id ?? ""),
+          sessionId: String(params?.sessionId ?? ""),
+          path: String(params?.path ?? ""),
+          suggestedName:
+            typeof params?.suggestedName === "string" && params.suggestedName.length > 0
+              ? params.suggestedName
+              : null,
+        });
+      },
+      cancel: async (id) => Boolean(await invoke("download_cancel", { id: String(id ?? "") })),
+      reveal: async (id) => {
+        await invoke("download_reveal", { id: String(id ?? "") });
+      },
+      subscribe: (listener) => {
+        if (typeof listener !== "function") return () => {};
+        downloadListeners.add(listener);
+        if (pendingDownloadEvents.length > 0) {
+          const queued = pendingDownloadEvents.splice(0, pendingDownloadEvents.length);
+          for (const event of queued) {
+            try {
+              listener(event);
+            } catch {}
+          }
+        }
+        return () => {
+          downloadListeners.delete(listener);
+        };
+      },
+    });
+
+    if (supportsSidebarBrowser) {
+      const sidebarBrowserListeners = new Set();
+      const normalizeSidebarBounds = (bounds) => ({
+        x: Number(bounds?.x ?? 0),
+        y: Number(bounds?.y ?? 0),
+        width: Number(bounds?.width ?? 0),
+        height: Number(bounds?.height ?? 0),
+        visible: Boolean(bounds?.visible),
+        viewportWidth:
+          typeof bounds?.viewportWidth === "number" && Number.isFinite(bounds.viewportWidth)
+            ? bounds.viewportWidth
+            : window.innerWidth,
+        viewportHeight:
+          typeof bounds?.viewportHeight === "number" && Number.isFinite(bounds.viewportHeight)
+            ? bounds.viewportHeight
+            : window.innerHeight,
+      });
+
+      const dispatchSidebarBrowserEvent = (payload) => {
+        if (!payload || typeof payload !== "object" || typeof payload.tabId !== "string") return;
+        try {
+          window.dispatchEvent(
+            new CustomEvent("codexhost:sidebar-browser-state", { detail: payload }),
+          );
+        } catch {}
+        for (const listener of [...sidebarBrowserListeners]) {
+          try {
+            listener(payload);
+          } catch {}
+        }
+      };
+
+      window.__codexhostDispatchSidebarBrowserEvent = dispatchSidebarBrowserEvent;
+      window.__codexhostShell = Object.freeze({
+        sidebarBrowser: Object.freeze({
+          version:
+            typeof sidebarBrowserVersion === "number" && Number.isFinite(sidebarBrowserVersion)
+              ? sidebarBrowserVersion
+              : 1,
+          ensure: async (tabId, bounds, url) => {
+            await invoke("sidebar_browser_ensure", {
+              tabId: String(tabId ?? ""),
+              bounds: normalizeSidebarBounds(bounds),
+              url: typeof url === "string" && url.length > 0 ? url : null,
+            });
+          },
+          navigate: async (tabId, url) => {
+            await invoke("sidebar_browser_navigate", {
+              tabId: String(tabId ?? ""),
+              url: String(url ?? ""),
+            });
+          },
+          setBounds: async (tabId, bounds) => {
+            await invoke("sidebar_browser_set_bounds", {
+              tabId: String(tabId ?? ""),
+              bounds: normalizeSidebarBounds(bounds),
+            });
+          },
+          navAction: async (tabId, action) => {
+            await invoke("sidebar_browser_nav_action", {
+              tabId: String(tabId ?? ""),
+              action: String(action ?? ""),
+            });
+          },
+          close: async (tabId) => {
+            await invoke("sidebar_browser_close", {
+              tabId: String(tabId ?? ""),
+            });
+          },
+          subscribe: (listener) => {
+            if (typeof listener !== "function") return () => {};
+            sidebarBrowserListeners.add(listener);
+            return () => {
+              sidebarBrowserListeners.delete(listener);
+            };
+          },
+        }),
+      });
+    }
+
+    // Absolute paths of folders dropped from the desktop, for a loopback Web
+    // page only (its Host runs on this machine). The Host checks each path.
+    if (["127.0.0.1", "localhost", "[::1]"].includes(location.hostname)) {
+      const nfc = (value) => String(value).normalize("NFC");
+      let folderPath;
+      if (isWindows) {
+        // WebView2 reports a dropped File's path through
+        // postMessageWithAdditionalObjects; the shell answers by request id.
+        const pendingPaths = new Map();
+        let nextPathRequest = 0;
+        const settlePath = (id, path) => {
+          const settle = pendingPaths.get(id);
+          if (settle === undefined) return;
+          pendingPaths.delete(id);
+          settle(typeof path === "string" ? path : "");
+        };
+        window.__codexhostSettleDroppedPath = settlePath;
+        // The shell answers from the File alone; the Host checks the name and contents.
+        folderPath = (file) =>
+          new Promise((resolve) => {
+            const webview = window.chrome?.webview;
+            if (
+              !(file instanceof File) ||
+              typeof webview?.postMessageWithAdditionalObjects !== "function"
+            ) {
+              resolve("");
+              return;
+            }
+            const id = ++nextPathRequest;
+            pendingPaths.set(id, resolve);
+            setTimeout(() => settlePath(id, ""), 5000);
+            try {
+              webview.postMessageWithAdditionalObjects(
+                JSON.stringify({ codexhostDroppedPath: id }),
+                [file],
+              );
+            } catch {
+              settlePath(id, "");
+            }
+          });
+      } else {
+        // The macOS and Linux drop hooks report the dragged entries before
+        // WebKit dispatches the page's drop event (the script and the drop
+        // travel in order to the same web process); they answer only that
+        // event. The Host checks that each path is the dropped folder.
+        let reported = [];
+        let dropping = false;
+        window.__codexhostReportDroppedPaths = (entries) => {
+          reported = Array.isArray(entries)
+            ? entries
+                .filter(
+                  (entry) =>
+                    typeof entry?.name === "string" &&
+                    typeof entry?.path === "string" &&
+                    entry.path.length > 0 &&
+                    entry.path.length <= 4096 &&
+                    !/[\u0000-\u001f\u007f]/u.test(entry.path),
+                )
+                .slice(0, 256)
+                .map((entry) => ({ name: nfc(entry.name), path: entry.path }))
+            : [];
+        };
+        window.addEventListener(
+          "drop",
+          () => {
+            dropping = true;
+            setTimeout(() => {
+              dropping = false;
+              reported = [];
+            }, 0);
+          },
+          true,
+        );
+        folderPath = (file) => {
+          if (!dropping || !(file instanceof File)) return Promise.resolve("");
+          // A name two dropped entries share cannot say which one this File is.
+          const named = reported.filter((entry) => entry.name === nfc(file.name));
+          return Promise.resolve(named.length === 1 ? named[0].path : "");
+        };
+      }
+      // Files keep uploading as before: only folders get a path.
+      window.__DSH_HOST_PATHS__ = Object.freeze({ pathFor: () => "", folderPath });
+    }
   }
 
   if (isEmbeddedPage) {
@@ -543,6 +806,128 @@ function __codexhostDesktopShellInit(config) {
     );
   }
 
+  if (!isEmbeddedPage) {
+    const redacted = "[redacted]";
+    const stripControls = (value) => value.replace(/[\p{Cc}\p{Cs}]/gu, "");
+    const limitField = (value) => Array.from(stripControls(value)).slice(0, 2048).join("");
+    const sanitizeUrl = (value) => {
+      if (typeof value !== "string" || !value) return "";
+      if (value.length > 16384) return redacted;
+      try {
+        const url = new URL(value, document.baseURI);
+        if (url.protocol === "http:" || url.protocol === "https:") {
+          return limitField(url.origin + url.pathname);
+        }
+      } catch {}
+      return redacted;
+    };
+    const sanitizeText = (value) => {
+      if (typeof value !== "string") return "";
+      if (value.length > 16384) return redacted;
+      const clean = stripControls(value)
+        .split(/\s+/)
+        .map((word) => {
+          const slash = word.indexOf("//");
+          if (slash !== -1) {
+            const match = word.slice(0, slash).match(/^([(\[{"']*)(https?:)$/i);
+            return match ? match[1] + sanitizeUrl(word.slice(match[1].length)) : redacted;
+          }
+          return word.split(/[?#]/, 1)[0];
+        })
+        .join(" ");
+      const credentialCheck = clean.replace(/\s/g, "").toLowerCase();
+      if (/token(?:=|%3d)|bearer/i.test(credentialCheck)) return redacted;
+      return limitField(clean);
+    };
+
+    const maxReports = 10;
+    let reports = 0;
+    const mounted = () => Boolean(document.getElementById("root")?.firstChild);
+    const observer = new MutationObserver(() => {
+      if (mounted()) stopReporting();
+    });
+    const stopReporting = () => {
+      observer.disconnect();
+      window.removeEventListener("error", onStartupError, true);
+      window.removeEventListener("unhandledrejection", onStartupRejection);
+    };
+    const position = (value) =>
+      Number.isInteger(value) && value > 0 && value <= 0xffffffff ? value : null;
+    const report = (kind, readDetails) => {
+      if (mounted() || reports >= maxReports) {
+        stopReporting();
+        return;
+      }
+      if (++reports === maxReports) stopReporting();
+      try {
+        const { source, message, stack, line, column } = readDetails();
+        const request = invoke("startup_diagnostic_report", {
+          diagnostic: {
+            kind,
+            page: sanitizeUrl(location.href),
+            source: sanitizeUrl(source),
+            message: sanitizeText(message),
+            stack: sanitizeText(stack),
+            line: position(line),
+            column: position(column),
+          },
+        });
+        if (!request) throw new Error("Desktop IPC unavailable");
+        request.catch(() => console.warn("Desktop startup diagnostic could not be reported"));
+      } catch {
+        console.warn("Desktop startup diagnostic could not be reported");
+      }
+    };
+    const onStartupError = (event) => {
+      if (event instanceof ErrorEvent) {
+        report("error", () => ({
+          source: event.filename,
+          message: event.message,
+          stack: event.error?.stack,
+          line: event.lineno,
+          column: event.colno,
+        }));
+      } else if (event.target instanceof Element) {
+        report("resource-error", () => ({
+          source: event.target.getAttribute("src") || event.target.getAttribute("href"),
+          message: "Startup resource failed to load",
+        }));
+      }
+    };
+    const onStartupRejection = (event) => {
+      report("unhandled-rejection", () => ({
+        message: typeof event.reason === "string" ? event.reason : event.reason?.message,
+        stack: event.reason?.stack,
+      }));
+    };
+    if (!mounted()) {
+      window.addEventListener("error", onStartupError, true);
+      window.addEventListener("unhandledrejection", onStartupRejection);
+      observer.observe(document, { childList: true, subtree: true });
+    }
+
+    void (async () => {
+      try {
+        const worker = navigator.serviceWorker;
+        if (typeof worker?.getRegistrations === "function") {
+          const registrations = await worker.getRegistrations();
+          await Promise.allSettled(
+            registrations.map(async (registration) => registration.unregister()),
+          );
+        } else {
+          const registration = await worker?.getRegistration?.("./");
+          await registration?.unregister();
+        }
+      } catch {}
+    })();
+
+    void (async () => {
+      try {
+        await window.caches?.delete?.("codexhost-shell-v1");
+      } catch {}
+    })();
+  }
+
   const INTERACTIVE_SELECTOR = [
     "button",
     "a",
@@ -639,6 +1024,25 @@ function __codexhostDesktopShellInit(config) {
       })
       .catch(() => {});
   };
+
+  // Preserve page-owned menus and native editing/selection actions. The macOS
+  // background menu reloads the main page without restarting services.
+  window.addEventListener("contextmenu", (event) => {
+    if (event.defaultPrevented) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest("input, textarea, [contenteditable]:not([contenteditable='false'])")) {
+      return;
+    }
+    const selection = window.getSelection?.();
+    if (selection && !selection.isCollapsed && selection.toString().trim() !== "") return;
+    event.preventDefault();
+    if (
+      isMacos &&
+      !target?.closest("a, button, select, img, video, audio, canvas, iframe, object, embed")
+    ) {
+      invoke("show_page_menu", { x: event.clientX, y: event.clientY })?.catch?.(() => {});
+    }
+  });
 
   if (isWindows || isMacos) {
     document.addEventListener("mousedown", (event) => {

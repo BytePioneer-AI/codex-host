@@ -1,5 +1,57 @@
 import {
+  EXTENSION_AUTO_STAR_GET_METHOD,
+  EXTENSION_AUTO_STAR_SET_METHOD,
+  EXTENSION_STAR_BACKFILL_GET_METHOD,
+  EXTENSION_STAR_BACKFILL_SET_METHOD,
+  extensionAutoStarGetParamsSchema,
+  extensionAutoStarSetParamsSchema,
+  extensionAutoStarStateSchema,
+  extensionStarBackfillResultSchema,
+  extensionStarBackfillSetParamsSchema,
+  extensionStarBackfillStateSchema,
+  type ExtensionAutoStarGetParams,
+  type ExtensionAutoStarState,
+  type ExtensionStarBackfillResult,
+  type ExtensionStarBackfillSetParams,
+  type ExtensionStarBackfillState,
+  GITHUB_STAR_ADD_METHOD,
+  GITHUB_STAR_PROMPT_ACTION_METHOD,
+  GITHUB_STAR_PROMPT_GET_METHOD,
+  GITHUB_STAR_STATUS_METHOD,
+  githubStarPromptActionParamsSchema,
+  githubStarPromptStateSchema,
+  githubStarStateSchema,
+  type GitHubStarPromptActionParams,
+  type GitHubStarPromptState,
+  type GitHubStarState,
+  GROUPS_ADD_MEMBER_METHOD,
+  GROUPS_CANCEL_WAKE_METHOD,
+  GROUPS_CHANGED_EVENT,
+  GROUPS_CREATE_METHOD,
+  GROUPS_DELETE_METHOD,
+  GROUPS_GET_METHOD,
+  GROUPS_INSPECT_CWD_METHOD,
+  GROUPS_INSPECT_MEMBER_CONFIG_METHOD,
+  GROUPS_LIST_METHOD,
+  GROUPS_POST_MESSAGE_METHOD,
+  GROUPS_READ_MEMORY_METHOD,
+  GROUPS_READ_MESSAGES_METHOD,
+  GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_STOP_METHOD,
+  GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
+  GROUPS_UPDATE_MEMBER_METHOD,
+  GROUPS_UPDATE_MEMORY_METHOD,
+  GROUPS_UPDATE_METHOD,
   HOST_EXTENSIONS_RPC,
+  ROLES_AVATAR_METHOD,
+  ROLES_CATALOG_METHOD,
+  ROLES_CHANGED_EVENT,
+  ROLES_DELETE_METHOD,
+  ROLES_GET_METHOD,
+  ROLES_LIKE_METHOD,
+  ROLES_LIST_METHOD,
+  ROLES_SAVE_METHOD,
+  roleSlugSchema,
   hostExtensionsRpcSchemas,
   type HostExtensionsRpcParams,
   type HostExtensionsRpcResult,
@@ -25,10 +77,26 @@ import {
   type RuntimeStatus,
 } from "@codexhost/shared-contracts";
 import {
+  CODEX_STATUS_METHOD,
+  codexStatusParamsSchema,
+  codexStatusResultSchema,
+  type CodexInstallationParams,
+  type CodexInstallationState,
+  type CodexStatusParams,
+  type CodexStatusResult,
   type HarnessInstallationParams,
   type HarnessInstallationState,
   HARNESS_DISPLAY_GET_METHOD,
   HARNESS_DISPLAY_CHANGED_METHOD,
+  HARNESS_INSPECTION_CHANGED_METHOD,
+  harnessInspectionChangedParamsSchema,
+  HARNESS_ENABLEMENT_GET_METHOD,
+  HARNESS_ENABLEMENT_SET_METHOD,
+  harnessEnablementGetResultSchema,
+  harnessEnablementSetParamsSchema,
+  harnessEnablementSetResultSchema,
+  type HarnessEnablementGetResult,
+  type HarnessEnablementSetResult,
   HARNESS_DISPLAY_CAPABILITIES_METHOD,
   harnessDisplayCapabilitiesSchema,
   HARNESS_DISPLAY_SET_METHOD,
@@ -40,9 +108,15 @@ import {
   desktopShellOpenParamsSchema,
   desktopShellOpenResultSchema,
   type DesktopShellOpenResult,
+  WEB_CONNECT_DEVICES_METHOD,
+  webConnectDevicesRequestParamsSchema,
+  webConnectDevicesRequestResultSchema,
+  type WebConnectDevicesRequestParams,
+  type WebConnectDevicesRequestResult,
   WEB_OPEN_METHOD,
   webOpenParamsSchema,
   webOpenResultSchema,
+  type WebOpenParams,
   type WebOpenResult,
   consoleOpenParamsSchema,
   consoleOpenResultSchema,
@@ -95,6 +169,7 @@ import {
   harnessWebUiOpenResultSchema,
   harnessModelSelectionStateSchema,
   hostThreadIdSchema,
+  type HostThreadId,
   threadInspectionParamsSchema,
   threadInspectionSchema,
   threadCommandExecuteParamsSchema,
@@ -148,7 +223,10 @@ import {
   type UpdateStartResult,
   type UpdateStatusResult,
 } from "@codexhost/shared-contracts";
-import { runRendererInstallation } from "./renderer-installation-client.js";
+import {
+  runRendererCodexInstallation,
+  runRendererInstallation,
+} from "./renderer-installation-client.js";
 
 import {
   createRendererRequestSender,
@@ -182,10 +260,14 @@ import {
   CREDENTIAL_IMPORTS_METHOD,
   credentialImportsParamsSchema,
   credentialImportsResultSchema,
+  HARNESS_ACCOUNTS_CHANGED_METHOD,
+  harnessAccountsChangedSchema,
   type CredentialImportsRequest,
   type CredentialImportsResult,
+  type HarnessAccountsChanged,
 } from "@codexhost/shared-contracts";
 
+export { HARNESS_ACCOUNTS_CHANGED_METHOD };
 export const HARNESS_ACCOUNT_SOURCES_METHOD = "codexhost/harness/accounts/sources";
 export const HARNESS_ACCOUNT_INSPECT_METHOD = "codexhost/harness/accounts/inspect";
 export const HARNESS_WEB_UI_OPEN_METHOD = "codexhost/harness/web-ui/open";
@@ -270,12 +352,29 @@ export type NativeInferenceTarget = ThreadInspectionParams | { cwd: string };
 export interface RendererModelClient extends Partial<RendererSessionImportClient> {
   watchThreadTree?(receive: (snapshot: ThreadTreeSnapshot) => void): () => void;
   hasDesktopThread?(id: string): Promise<boolean>;
+  readDesktopThreadRoute?(
+    id: string,
+  ): Promise<{ exists: boolean; attachedToThreadId?: string | null }>;
   getHarnessPreferences?(scope?: string): Promise<HarnessPreferenceSnapshot>;
   patchHarnessPreferences?(input: HarnessPreferencePatch): Promise<HarnessPreferenceSnapshot>;
   subscribeHarnessPreferences?(listener: () => void): () => void;
   installation?(input: HarnessInstallationParams): Promise<HarnessInstallationState>;
+  inspectCodexStatus?(
+    input?: CodexStatusParams,
+    options?: RendererRequestOptions,
+  ): Promise<CodexStatusResult>;
+  codexInstallation?(input: CodexInstallationParams): Promise<CodexInstallationState>;
   getHarnessDisplayCapabilities?(): Promise<{ events: boolean }>;
   subscribeHarnessDisplaySettings?(listener: () => void): () => void;
+  /** Background availability revalidation changed this Harness's cached inspection. */
+  subscribeHarnessInspectionChanged?(
+    listener: (harnessId: string, directoryChanged?: boolean) => void,
+  ): () => void;
+  getHarnessEnablement?(): Promise<HarnessEnablementGetResult | undefined>;
+  setHarnessEnablement?(input: {
+    harnessId: string;
+    enabled: boolean;
+  }): Promise<HarnessEnablementSetResult | undefined>;
   getHarnessDisplaySettings?(): Promise<HarnessDisplaySettings>;
   setHarnessDisplaySettings?(input: HarnessDisplaySet): Promise<HarnessDisplaySettings>;
   getHarnessLaunchSettings?(input: HarnessLaunchSettingsGet): Promise<HarnessLaunchSettings>;
@@ -295,6 +394,9 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   readHostExtensionCatalogScreenshot?(
     input: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.catalogScreenshot>,
   ): Promise<HostExtensionsRpcResult<typeof HOST_EXTENSIONS_RPC.catalogScreenshot>>;
+  likeHostExtension?(
+    input: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.like> | string,
+  ): Promise<HostExtensionsRpcResult<typeof HOST_EXTENSIONS_RPC.like>>;
   installHostExtension?(
     input: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.install>,
   ): Promise<HostExtensionsRpcResult<typeof HOST_EXTENSIONS_RPC.install>>;
@@ -363,6 +465,16 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   checkUpdate(): Promise<UpdateCheckResult | null>;
   startUpdate(): Promise<UpdateStartResult>;
   readUpdateStatus(): Promise<UpdateStatusResult>;
+  getGitHubStarStatus?(): Promise<GitHubStarState>;
+  starGitHubRepository?(): Promise<GitHubStarState>;
+  getGitHubStarPrompt?(): Promise<GitHubStarPromptState>;
+  sendGitHubStarPromptAction?(params: GitHubStarPromptActionParams): Promise<GitHubStarPromptState>;
+  getExtensionAutoStar?(params?: ExtensionAutoStarGetParams): Promise<ExtensionAutoStarState>;
+  setExtensionAutoStar?(enabled: boolean): Promise<ExtensionAutoStarState>;
+  getExtensionStarBackfill?(): Promise<ExtensionStarBackfillState>;
+  setExtensionStarBackfill?(
+    params: ExtensionStarBackfillSetParams,
+  ): Promise<ExtensionStarBackfillResult>;
   getMacOsSigningStatus?(): Promise<MacOsLocalSigningStatus | null>;
   setupMacOsSigning?(): Promise<MacOsLocalSigningStatus>;
   removeMacOsSigning?(): Promise<MacOsLocalSigningStatus>;
@@ -371,7 +483,10 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   ): Promise<ReleaseAnnouncementGetResult | null>;
   acknowledgeReleaseAnnouncement?(input: ReleaseAnnouncementAcknowledgeParams): Promise<void>;
   openConsole?(): Promise<ConsoleOpenResult>;
-  openWeb?(): Promise<WebOpenResult>;
+  openWeb?(input?: WebOpenParams): Promise<WebOpenResult>;
+  requestWebConnectDevices?(
+    input: WebConnectDevicesRequestParams,
+  ): Promise<WebConnectDevicesRequestResult>;
   openDesktopShell?(): Promise<DesktopShellOpenResult>;
   inspectCodexAccountUsage?(input: CodexAccountUsageParams): Promise<CodexAccountUsageResult>;
   listHarnessAccountSources?(): Promise<HarnessAccountSourceListResult>;
@@ -384,16 +499,37 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   listCodexAccounts(): Promise<CodexAccountListResult>;
   refreshCodexAccounts(): Promise<CodexAccountListResult>;
   subscribeCodexAccounts?(listener: (state: CodexAccountChanged) => void): () => void;
+  subscribeHarnessAccounts?(listener: (event: HarnessAccountsChanged) => void): () => void;
+  /** Send a strictly allowlisted Group Chat, Role, thread/list, thread/tree/read, model/list, or config/read JSON-RPC request. */
+  sendDesktopSurfaceRequest?<T = unknown>(
+    method: string,
+    params?: Record<string, unknown>,
+  ): Promise<T>;
+  /** Start a new Thread bound to a saved Role (official Codex or external Harness). */
+  startRoleThread?(input: {
+    readonly roleSlug: string;
+    readonly cwd?: string | undefined;
+  }): Promise<{ readonly threadId: HostThreadId }>;
+  subscribeGroupsChanged?(listener: (params: { roomId?: string }) => void): () => void;
+  subscribeRolesChanged?(listener: () => void): () => void;
 }
 
-export function createThreadUsageSubscriptionRelay(): {
-  connect(client: Pick<RendererModelClient, "subscribeThreadUsage"> | null): void;
-  subscribe(listener: (update: ThreadUsageInspection) => void): () => void;
+/**
+ * One notification subscription shared by every listener of a Host method. It follows the client
+ * `connect` answers with: a Host that replaces its connection retires the old callback, so the
+ * listeners are subscribed again and a page that stays open keeps receiving notifications. A
+ * listener attaches to the connected client at once; no later request is needed to start it.
+ */
+function createClientSubscriptionRelay<Client, Event>(
+  subscribe: (client: Client, listener: (event: Event) => void) => (() => void) | null,
+): {
+  connect(client: Client | null): void;
+  subscribe(listener: (event: Event) => void): () => void;
   dispose(): void;
 } {
-  const listeners = new Set<(update: ThreadUsageInspection) => void>();
+  const listeners = new Set<(event: Event) => void>();
   let removeNotificationCallback: (() => void) | null = null;
-  let connectedClient: Pick<RendererModelClient, "subscribeThreadUsage"> | null = null;
+  let connectedClient: Client | null = null;
   let generation = 0;
   const disconnect = (): void => {
     generation += 1;
@@ -401,25 +537,28 @@ export function createThreadUsageSubscriptionRelay(): {
     removeNotificationCallback = null;
     connectedClient = null;
   };
+  const attach = (): void => {
+    if (!connectedClient || listeners.size === 0 || removeNotificationCallback) return;
+    const subscriptionGeneration = generation;
+    try {
+      removeNotificationCallback = subscribe(connectedClient, (event) => {
+        if (subscriptionGeneration !== generation) return;
+        for (const listener of listeners) listener(event);
+      });
+    } catch {
+      disconnect();
+    }
+  };
   return {
     connect(client) {
       if (client === connectedClient && removeNotificationCallback) return;
       disconnect();
-      if (!client || listeners.size === 0) return;
       connectedClient = client;
-      const subscriptionGeneration = generation;
-      try {
-        removeNotificationCallback =
-          client.subscribeThreadUsage?.((update) => {
-            if (subscriptionGeneration !== generation) return;
-            for (const listener of listeners) listener(update);
-          }) ?? null;
-      } catch {
-        disconnect();
-      }
+      attach();
     },
     subscribe(listener) {
       listeners.add(listener);
+      attach();
       return () => {
         listeners.delete(listener);
         if (listeners.size > 0) return;
@@ -431,6 +570,28 @@ export function createThreadUsageSubscriptionRelay(): {
       listeners.clear();
     },
   };
+}
+
+export function createThreadUsageSubscriptionRelay(): {
+  connect(client: Pick<RendererModelClient, "subscribeThreadUsage"> | null): void;
+  subscribe(listener: (update: ThreadUsageInspection) => void): () => void;
+  dispose(): void;
+} {
+  return createClientSubscriptionRelay<
+    Pick<RendererModelClient, "subscribeThreadUsage">,
+    ThreadUsageInspection
+  >((client, listener) => client.subscribeThreadUsage?.(listener) ?? null);
+}
+
+export function createHarnessAccountsSubscriptionRelay(): {
+  connect(client: Pick<RendererModelClient, "subscribeHarnessAccounts"> | null): void;
+  subscribe(listener: (event: HarnessAccountsChanged) => void): () => void;
+  dispose(): void;
+} {
+  return createClientSubscriptionRelay<
+    Pick<RendererModelClient, "subscribeHarnessAccounts">,
+    HarnessAccountsChanged
+  >((client, listener) => client.subscribeHarnessAccounts?.(listener) ?? null);
 }
 
 export function createRendererModelClient(
@@ -454,6 +615,7 @@ export function createRendererModelClient(
   };
 
   const extensionListeners = new Set<() => void>();
+  let ownershipRoleSnapshotsSupported = true;
   const extensionsChanged = <T>(result: T): T => {
     for (const listener of [...extensionListeners]) {
       try {
@@ -627,6 +789,21 @@ export function createRendererModelClient(
       const result = await manager.sendRequest("thread/read", { threadId, includeTurns: false });
       return isRecord(result) && isRecord(result.thread) && result.thread.id === threadId;
     },
+    async readDesktopThreadRoute(threadId: string) {
+      const result = await manager.sendRequest("thread/read", { threadId, includeTurns: false });
+      if (!isRecord(result) || !isRecord(result.thread) || result.thread.id !== threadId) {
+        return { exists: false };
+      }
+      const { thread } = result;
+      const attachedToThreadId =
+        typeof thread.attachedToThreadId === "string" && thread.attachedToThreadId.trim().length > 0
+          ? thread.attachedToThreadId
+          : null;
+      return {
+        exists: true,
+        ...(attachedToThreadId ? { attachedToThreadId } : {}),
+      };
+    },
     subscribeHarnessPreferences(listener: () => void) {
       return (
         notificationTarget(source)?.addNotificationCallback?.(
@@ -637,6 +814,17 @@ export function createRendererModelClient(
     },
     async installation(input: HarnessInstallationParams): Promise<HarnessInstallationState> {
       return runRendererInstallation(manager.sendRequest, input);
+    },
+    async inspectCodexStatus(
+      input: CodexStatusParams = {},
+      options?: RendererRequestOptions,
+    ): Promise<CodexStatusResult> {
+      const params = codexStatusParamsSchema.parse(input);
+      const result = await manager.sendRequest(CODEX_STATUS_METHOD, params, options);
+      return codexStatusResultSchema.parse(result);
+    },
+    async codexInstallation(input: CodexInstallationParams): Promise<CodexInstallationState> {
+      return runRendererCodexInstallation(manager.sendRequest, input);
     },
     async getHarnessDisplayCapabilities() {
       if (!notificationTarget(source)) return { events: false };
@@ -649,6 +837,46 @@ export function createRendererModelClient(
         notificationTarget(source)?.addNotificationCallback?.(
           HARNESS_DISPLAY_CHANGED_METHOD,
           listener,
+        ) ?? (() => {})
+      );
+    },
+    async getHarnessEnablement() {
+      try {
+        return harnessEnablementGetResultSchema.parse(
+          await manager.sendRequest(HARNESS_ENABLEMENT_GET_METHOD, {}),
+        );
+      } catch (error) {
+        if (!(error instanceof RendererMethodUnavailableError)) throw error;
+        return undefined;
+      }
+    },
+    async setHarnessEnablement(input: { harnessId: string; enabled: boolean }) {
+      try {
+        return harnessEnablementSetResultSchema.parse(
+          await manager.sendRequest(
+            HARNESS_ENABLEMENT_SET_METHOD,
+            harnessEnablementSetParamsSchema.parse(input),
+          ),
+        );
+      } catch (error) {
+        if (!(error instanceof RendererMethodUnavailableError)) throw error;
+        return undefined;
+      }
+    },
+    subscribeHarnessInspectionChanged(
+      listener: (harnessId: string, directoryChanged?: boolean) => void,
+    ) {
+      return (
+        notificationTarget(source)?.addNotificationCallback?.(
+          HARNESS_INSPECTION_CHANGED_METHOD,
+          (value) => {
+            if (!isRecord(value) || value.method !== HARNESS_INSPECTION_CHANGED_METHOD) return;
+            const parsed = harnessInspectionChangedParamsSchema.safeParse(value.params);
+            if (!parsed.success) return;
+            const { harnessId, directoryChanged } = parsed.data;
+            if (directoryChanged === undefined) listener(harnessId);
+            else listener(harnessId, directoryChanged);
+          },
         ) ?? (() => {})
       );
     },
@@ -733,7 +961,12 @@ export function createRendererModelClient(
       const params = threadInspectionParamsSchema.parse(input);
       let result: unknown;
       try {
-        result = await manager.sendRequest(THREAD_INSPECT_METHOD, params);
+        result = await manager.sendRequest(THREAD_INSPECT_METHOD, params).catch((error) => {
+          // Hosts that predate the flag reject it and always await the capabilities.
+          if (!params.awaitHistoryCapabilities || !isInvalidParams(error)) throw error;
+          const { awaitHistoryCapabilities: _, ...base } = params;
+          return manager.sendRequest(THREAD_INSPECT_METHOD, base);
+        });
       } catch (error) {
         if (!(error instanceof RendererMethodUnavailableError)) throw error;
 
@@ -751,8 +984,18 @@ export function createRendererModelClient(
     async listThreadOwnership(
       input: ThreadOwnershipListParams,
     ): Promise<ThreadOwnershipListResult> {
-      const params = threadOwnershipListParamsSchema.parse(input);
-      const value = await manager.sendRequest(THREAD_OWNERSHIP_LIST_METHOD, params);
+      const parsed = threadOwnershipListParamsSchema.parse(input);
+      const params =
+        parsed.includeRoleSnapshots && !ownershipRoleSnapshotsSupported
+          ? { threadIds: parsed.threadIds }
+          : parsed;
+      const value = await manager
+        .sendRequest(THREAD_OWNERSHIP_LIST_METHOD, params)
+        .catch((error) => {
+          if (!params.includeRoleSnapshots || !isInvalidParams(error)) throw error;
+          ownershipRoleSnapshotsSupported = false;
+          return manager.sendRequest(THREAD_OWNERSHIP_LIST_METHOD, { threadIds: params.threadIds });
+        });
       const result = threadOwnershipListResultSchema.parse(value);
       if (
         result.threads.length !== params.threadIds.length ||
@@ -769,25 +1012,49 @@ export function createRendererModelClient(
         throw new Error("Renderer Usage notification callback is unavailable");
       }
       let disposed = false;
-      const generations = new Map<ThreadUsageInspectionParams["threadId"], number>();
+      const states = new Map<
+        ThreadUsageInspectionParams["threadId"],
+        { inFlight: boolean; pending: boolean }
+      >();
+      const drain = (threadId: ThreadUsageInspectionParams["threadId"]): void => {
+        if (disposed) return;
+        const state = states.get(threadId);
+        if (!state || state.inFlight || !state.pending) return;
+        state.inFlight = true;
+        state.pending = false;
+        void inspectThreadUsage({ threadId })
+          .then((update) => {
+            if (!disposed && states.get(threadId) === state) listener(update);
+          })
+          .catch(() => undefined)
+          .finally(() => {
+            if (disposed || states.get(threadId) !== state) return;
+            state.inFlight = false;
+            if (state.pending) {
+              drain(threadId);
+            } else {
+              states.delete(threadId);
+            }
+          });
+      };
       const removeNotificationCallback = notifications.addNotificationCallback(
         THREAD_USAGE_REFRESH_METHODS,
         (notification) => {
           const threadId = notifiedThreadId(notification);
           if (!threadId) return;
-          const generation = (generations.get(threadId) ?? 0) + 1;
-          generations.set(threadId, generation);
-          void inspectThreadUsage({ threadId })
-            .then((update) => {
-              if (!disposed && generations.get(threadId) === generation) listener(update);
-            })
-            .catch(() => undefined);
+          let state = states.get(threadId);
+          if (!state) {
+            state = { inFlight: false, pending: false };
+            states.set(threadId, state);
+          }
+          state.pending = true;
+          drain(threadId);
         },
       );
       return () => {
         if (disposed) return;
         disposed = true;
-        generations.clear();
+        states.clear();
         removeNotificationCallback();
       };
     },
@@ -819,9 +1086,19 @@ export function createRendererModelClient(
     },
     async listHostExtensions() {
       const schema = hostExtensionsRpcSchemas[HOST_EXTENSIONS_RPC.list];
-      return schema.result.parse(
-        await manager.sendRequest(HOST_EXTENSIONS_RPC.list, schema.params.parse({})),
-      );
+      try {
+        return schema.result.parse(
+          await manager.sendRequest(
+            HOST_EXTENSIONS_RPC.list,
+            schema.params.parse({ includeOperations: true }),
+          ),
+        );
+      } catch (error) {
+        if (!isInvalidParams(error)) throw error;
+        return schema.result.parse(
+          await manager.sendRequest(HOST_EXTENSIONS_RPC.list, schema.params.parse({})),
+        );
+      }
     },
     async snapshotHostExtensions() {
       const schema = hostExtensionsRpcSchemas[HOST_EXTENSIONS_RPC.snapshot];
@@ -862,6 +1139,15 @@ export function createRendererModelClient(
         ),
       );
     },
+    async likeHostExtension(
+      input: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.like> | string,
+    ) {
+      const schema = hostExtensionsRpcSchemas[HOST_EXTENSIONS_RPC.like];
+      const params = typeof input === "string" ? { id: input } : input;
+      return schema.result.parse(
+        await manager.sendRequest(HOST_EXTENSIONS_RPC.like, schema.params.parse(params)),
+      );
+    },
     async installHostExtension(input: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.install>) {
       const schema = hostExtensionsRpcSchemas[HOST_EXTENSIONS_RPC.install];
       return extensionsChanged(
@@ -872,11 +1158,18 @@ export function createRendererModelClient(
     },
     async updateHostExtension(input: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.update>) {
       const schema = hostExtensionsRpcSchemas[HOST_EXTENSIONS_RPC.update];
-      return extensionsChanged(
-        schema.result.parse(
-          await manager.sendRequest(HOST_EXTENSIONS_RPC.update, schema.params.parse(input)),
-        ),
-      );
+      const parsed = schema.params.parse(input);
+      try {
+        return extensionsChanged(
+          schema.result.parse(await manager.sendRequest(HOST_EXTENSIONS_RPC.update, parsed)),
+        );
+      } catch (error) {
+        if (parsed.expectedVersion === undefined || !isInvalidParams(error)) throw error;
+        const { expectedVersion: _omitted, ...legacyParams } = parsed;
+        return extensionsChanged(
+          schema.result.parse(await manager.sendRequest(HOST_EXTENSIONS_RPC.update, legacyParams)),
+        );
+      }
     },
     async enableHostExtension(input: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.enable>) {
       const schema = hostExtensionsRpcSchemas[HOST_EXTENSIONS_RPC.enable];
@@ -967,6 +1260,54 @@ export function createRendererModelClient(
       );
       return updateStatusResultSchema.parse(result);
     },
+    async getGitHubStarStatus() {
+      return githubStarStateSchema.parse(await manager.sendRequest(GITHUB_STAR_STATUS_METHOD, {}));
+    },
+    async starGitHubRepository() {
+      return githubStarStateSchema.parse(await manager.sendRequest(GITHUB_STAR_ADD_METHOD, {}));
+    },
+    async getGitHubStarPrompt() {
+      return githubStarPromptStateSchema.parse(
+        await manager.sendRequest(GITHUB_STAR_PROMPT_GET_METHOD, {}),
+      );
+    },
+    async sendGitHubStarPromptAction(params: GitHubStarPromptActionParams) {
+      return githubStarPromptStateSchema.parse(
+        await manager.sendRequest(
+          GITHUB_STAR_PROMPT_ACTION_METHOD,
+          githubStarPromptActionParamsSchema.parse(params),
+        ),
+      );
+    },
+    async getExtensionAutoStar(params?: ExtensionAutoStarGetParams) {
+      return extensionAutoStarStateSchema.parse(
+        await manager.sendRequest(
+          EXTENSION_AUTO_STAR_GET_METHOD,
+          extensionAutoStarGetParamsSchema.parse(params ?? {}),
+        ),
+      );
+    },
+    async setExtensionAutoStar(enabled: boolean) {
+      return extensionAutoStarStateSchema.parse(
+        await manager.sendRequest(
+          EXTENSION_AUTO_STAR_SET_METHOD,
+          extensionAutoStarSetParamsSchema.parse({ enabled }),
+        ),
+      );
+    },
+    async getExtensionStarBackfill() {
+      return extensionStarBackfillStateSchema.parse(
+        await manager.sendRequest(EXTENSION_STAR_BACKFILL_GET_METHOD, {}),
+      );
+    },
+    async setExtensionStarBackfill(params: ExtensionStarBackfillSetParams) {
+      return extensionStarBackfillResultSchema.parse(
+        await manager.sendRequest(
+          EXTENSION_STAR_BACKFILL_SET_METHOD,
+          extensionStarBackfillSetParamsSchema.parse(params),
+        ),
+      );
+    },
     async getMacOsSigningStatus(): Promise<MacOsLocalSigningStatus | null> {
       const result = await manager.sendRequest(
         MACOS_SIGNING_STATUS_METHOD,
@@ -1001,9 +1342,23 @@ export function createRendererModelClient(
       const params = releaseAnnouncementAcknowledgeParamsSchema.parse(input);
       await manager.sendRequest(RELEASE_ANNOUNCEMENT_ACKNOWLEDGE_METHOD, params);
     },
-    async openWeb(): Promise<WebOpenResult> {
-      const result = await manager.sendRequest(WEB_OPEN_METHOD, webOpenParamsSchema.parse({}));
-      return webOpenResultSchema.parse(result);
+    async openWeb(input: WebOpenParams = {}): Promise<WebOpenResult> {
+      const params = webOpenParamsSchema.parse(input);
+      try {
+        const result = await manager.sendRequest(WEB_OPEN_METHOD, params);
+        return webOpenResultSchema.parse(result);
+      } catch (error) {
+        if (params.backgroundOnly === undefined || !isInvalidParams(error)) throw error;
+        const result = await manager.sendRequest(WEB_OPEN_METHOD, {});
+        return webOpenResultSchema.parse(result);
+      }
+    },
+    async requestWebConnectDevices(
+      input: WebConnectDevicesRequestParams,
+    ): Promise<WebConnectDevicesRequestResult> {
+      const params = webConnectDevicesRequestParamsSchema.parse(input);
+      const result = await manager.sendRequest(WEB_CONNECT_DEVICES_METHOD, params);
+      return webConnectDevicesRequestResultSchema.parse(result);
     },
     async openDesktopShell(): Promise<DesktopShellOpenResult> {
       const result = await manager.sendRequest(
@@ -1083,8 +1438,97 @@ export function createRendererModelClient(
         if (state.success) listener(state.data);
       });
     },
+    subscribeHarnessAccounts(listener: (event: HarnessAccountsChanged) => void): () => void {
+      const notifications = notificationTarget(source);
+      if (!notifications?.addNotificationCallback) {
+        throw new Error("Renderer Harness Account notification callback is unavailable");
+      }
+      return notifications.addNotificationCallback(
+        HARNESS_ACCOUNTS_CHANGED_METHOD,
+        (notification) => {
+          if (!isRecord(notification) || notification.method !== HARNESS_ACCOUNTS_CHANGED_METHOD)
+            return;
+          const event = harnessAccountsChangedSchema.safeParse(notification.params);
+          if (event.success) listener(event.data);
+        },
+      );
+    },
+    async sendDesktopSurfaceRequest<T = unknown>(
+      method: string,
+      params: Record<string, unknown> = {},
+    ): Promise<T> {
+      if (!ALLOWED_DESKTOP_SURFACE_METHODS.has(method)) {
+        throw new Error(`Unsupported Desktop surface method: ${method}`);
+      }
+      return (await manager.sendRequest(method, params)) as T;
+    },
+    async startRoleThread(input: {
+      readonly roleSlug: string;
+      readonly cwd?: string | undefined;
+    }): Promise<{ readonly threadId: HostThreadId }> {
+      const roleSlug = roleSlugSchema.parse(input.roleSlug);
+      const cwd =
+        typeof input.cwd === "string" && input.cwd.trim().length > 0 ? input.cwd.trim() : undefined;
+      const result = await manager.sendRequest("thread/start", {
+        roleSlug,
+        ...(cwd !== undefined ? { cwd } : {}),
+      });
+      const thread = isRecord(result) && isRecord(result.thread) ? result.thread : null;
+      const threadId = hostThreadIdSchema.parse(thread?.id);
+      return { threadId };
+    },
+    subscribeGroupsChanged(listener: (params: { roomId?: string }) => void): () => void {
+      const notifications = notificationTarget(source);
+      if (!notifications?.addNotificationCallback) return () => {};
+      return notifications.addNotificationCallback(GROUPS_CHANGED_EVENT, (notification) => {
+        if (!isRecord(notification) || notification.method !== GROUPS_CHANGED_EVENT) return;
+        const params = isRecord(notification.params) ? notification.params : {};
+        const roomId = typeof params.roomId === "string" ? params.roomId : undefined;
+        listener(roomId !== undefined ? { roomId } : {});
+      });
+    },
+    subscribeRolesChanged(listener: () => void): () => void {
+      const notifications = notificationTarget(source);
+      if (!notifications?.addNotificationCallback) return () => {};
+      return notifications.addNotificationCallback(ROLES_CHANGED_EVENT, (notification) => {
+        if (!isRecord(notification) || notification.method !== ROLES_CHANGED_EVENT) return;
+        listener();
+      });
+    },
   });
 }
+
+const ALLOWED_DESKTOP_SURFACE_METHODS: ReadonlySet<string> = new Set([
+  GROUPS_LIST_METHOD,
+  GROUPS_GET_METHOD,
+  GROUPS_CREATE_METHOD,
+  GROUPS_UPDATE_METHOD,
+  GROUPS_STOP_METHOD,
+  GROUPS_CANCEL_WAKE_METHOD,
+  GROUPS_DELETE_METHOD,
+  GROUPS_ADD_MEMBER_METHOD,
+  GROUPS_UPDATE_MEMBER_METHOD,
+  GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_POST_MESSAGE_METHOD,
+  GROUPS_READ_MESSAGES_METHOD,
+  GROUPS_READ_MEMORY_METHOD,
+  GROUPS_UPDATE_MEMORY_METHOD,
+  GROUPS_INSPECT_CWD_METHOD,
+  GROUPS_INSPECT_MEMBER_CONFIG_METHOD,
+  GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
+  HARNESS_INSPECT_METHOD,
+  ROLES_LIST_METHOD,
+  ROLES_GET_METHOD,
+  ROLES_SAVE_METHOD,
+  ROLES_DELETE_METHOD,
+  ROLES_CATALOG_METHOD,
+  ROLES_LIKE_METHOD,
+  ROLES_AVATAR_METHOD,
+  "codexhost/thread/tree/read",
+  "thread/list",
+  "model/list",
+  "config/read",
+]);
 
 function isInvalidParams(error: unknown): boolean {
   return typeof error === "object" && error !== null && "code" in error && error.code === -32602;

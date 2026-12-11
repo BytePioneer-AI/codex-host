@@ -25,6 +25,7 @@ import {
 } from "@codexhost/protocol-core";
 import { HarnessOutputChannel } from "@codexhost/harness-adapter";
 import {
+  catalogModelForRef,
   hostTurnIdSchema,
   sameHarnessModelRef,
   type HarnessId,
@@ -38,6 +39,7 @@ import {
 import {
   externalThreadValue,
   type ExternalThreadRepository,
+  type PendingTurnIdentityHint,
 } from "./external-thread-repository.js";
 import { threadDelegationEnvironment } from "./bearer-token.js";
 import { normalizeStoredModelRef, storedModelCatalog } from "./stored-model-ref.js";
@@ -45,7 +47,11 @@ import { SessionStateObserver } from "./session-state-observer.js";
 import { DesktopRequestQueue } from "./desktop-request-queue.js";
 import { ExternalThreadIdleRelease } from "./external-thread-idle-release.js";
 import { projectExternalTurn } from "./external-subagent-threads.js";
-import { withFailedTurns, type LiveFailedTurn } from "./external-turn-projection.js";
+import {
+  withFailedTurns,
+  hasOpenDetachedCommands,
+  type LiveFailedTurn,
+} from "./external-turn-projection.js";
 import { ownTurns } from "./external-thread-side-chat.js";
 import { reconcileExternalTurnItemIds } from "./external-turn-item-ids.js";
 import {
@@ -57,6 +63,10 @@ import { UsageMeter } from "@codexhost/session-runtime/usage-metering";
 export interface TurnProjectionGate {
   promise: Promise<void>;
   resolve(): void;
+}
+
+export interface PendingIdentityTurn extends PendingTurnIdentityHint {
+  turn?: JsonObject;
 }
 
 export interface ExternalThread {
@@ -98,12 +108,16 @@ export interface ExternalThread {
   responseGates: Map<HostTurnId, TurnProjectionGate>;
   pendingSteerProjections: Set<Promise<void>>;
   ephemeralTurnIds: Set<HostTurnId>;
+  /** Succeeded live Turns whose nativeTurnRef lagged behind completion, awaiting history alignment. */
+  pendingIdentityTurns: PendingIdentityTurn[];
   /** Latest explicit command, retained only for client lifecycle presentation. */
   clientCommand?: { name: string; turn: JsonObject; subsequentTurnId?: HostTurnId };
   persistenceError: Error | null;
   ignoredInteractionIds: Set<HostInteractionId>;
   /** Native Session faulted or closed; idle Threads should restore instead of reuse. */
   sessionUnavailable: boolean;
+  /** Stored model ref could not be matched on restore; keep the stored record until explicit user change. */
+  preserveStoredModelOnFallback: boolean;
   /**
    * Turns that took native steered input since Desktop last read this Thread's history. Desktop
    * still shows each as one Turn, while native history may have split it at the steered input.
@@ -124,6 +138,10 @@ export type ExternalThreadResolution =
   | { kind: "official" }
   | { kind: "external"; thread: ExternalThread; historyFresh: boolean }
   | { kind: "error"; error: ExternalThreadRpcError };
+
+export interface ReadColdExternalThreadOptions {
+  allowEphemeralRestore?: boolean;
+}
 
 export type ExternalThreadColdRead =
   | { kind: "official" }
@@ -255,6 +273,156 @@ function recoveryError(error: unknown): ExternalThreadRpcError {
 }
 
 const EMPTY_PRICE_LOOKUP = { find: () => null };
+const MAX_CONCURRENT_EPHEMERAL_RESTORES = 2;
+const DEFAULT_EPHEMERAL_RESTORE_WAIT_TIMEOUT_MS = 15_000;
+
+interface ConcurrencyLease {
+  release(): void;
+}
+
+export class ConcurrencyGate {
+  readonly #limit: number;
+  readonly #waitTimeoutMs: number;
+  #active = 0;
+  #closed = false;
+  readonly #closeListeners = new Set<(error: Error) => void>();
+  readonly #waiters: Array<{
+    resolve: (lease: ConcurrencyLease) => void;
+    reject: (error: Error) => void;
+    cancelTimeout: () => void;
+  }> = [];
+
+  constructor(limit: number, waitTimeoutMs = DEFAULT_EPHEMERAL_RESTORE_WAIT_TIMEOUT_MS) {
+    this.#limit = limit;
+    this.#waitTimeoutMs = waitTimeoutMs;
+  }
+
+  get closed(): boolean {
+    return this.#closed;
+  }
+
+  get closeListenerCount(): number {
+    return this.#closeListeners.size;
+  }
+
+  get waiterCount(): number {
+    return this.#waiters.length;
+  }
+
+  closedError(): ExternalThreadOpenError {
+    return new ExternalThreadOpenError({
+      code: -32076,
+      message: "External Thread runtime is shutting down",
+    });
+  }
+
+  raceWithClose<T>(operation: Promise<T>): Promise<T> {
+    if (this.#closed) {
+      void operation.catch(() => undefined);
+      return Promise.reject(this.closedError());
+    }
+    return new Promise<T>((resolve, reject) => {
+      let settled = false;
+      const onClose = (error: Error) => {
+        if (settled) return;
+        settled = true;
+        this.#closeListeners.delete(onClose);
+        reject(error);
+      };
+      this.#closeListeners.add(onClose);
+      operation.then(
+        (value) => {
+          if (settled) return;
+          settled = true;
+          this.#closeListeners.delete(onClose);
+          resolve(value);
+        },
+        (error) => {
+          if (settled) return;
+          settled = true;
+          this.#closeListeners.delete(onClose);
+          reject(error);
+        },
+      );
+    });
+  }
+
+  acquire(): Promise<ConcurrencyLease> {
+    if (this.#closed) {
+      return Promise.reject(this.closedError());
+    }
+    if (this.#active < this.#limit) {
+      this.#active += 1;
+      return Promise.resolve(this.#createLease());
+    }
+    return new Promise<ConcurrencyLease>((resolve, reject) => {
+      let timer: NodeJS.Timeout | undefined;
+      const waiter = {
+        resolve,
+        reject,
+        cancelTimeout: () => {
+          if (timer) {
+            clearTimeout(timer);
+            timer = undefined;
+          }
+        },
+      };
+      this.#waiters.push(waiter);
+      if (Number.isFinite(this.#waitTimeoutMs) && this.#waitTimeoutMs > 0) {
+        timer = setTimeout(() => {
+          timer = undefined;
+          const index = this.#waiters.indexOf(waiter);
+          if (index >= 0) {
+            this.#waiters.splice(index, 1);
+            reject(
+              new ExternalThreadOpenError({
+                code: -32076,
+                message:
+                  "External Thread cold read timed out waiting for a restore slot; retry the request",
+              }),
+            );
+          }
+        }, this.#waitTimeoutMs);
+        timer.unref();
+      }
+    });
+  }
+
+  close(): void {
+    if (this.#closed) return;
+    this.#closed = true;
+    const error = this.closedError();
+    while (this.#waiters.length > 0) {
+      const waiter = this.#waiters.shift();
+      waiter?.cancelTimeout();
+      waiter?.reject(error);
+    }
+    const listeners = [...this.#closeListeners];
+    this.#closeListeners.clear();
+    for (const listener of listeners) {
+      listener(error);
+    }
+  }
+
+  #createLease(): ConcurrencyLease {
+    let released = false;
+    return {
+      release: () => {
+        if (released) return;
+        released = true;
+        if (!this.#closed) {
+          const next = this.#waiters.shift();
+          if (next) {
+            next.cancelTimeout();
+            next.resolve(this.#createLease());
+            return;
+          }
+        }
+        this.#active -= 1;
+      },
+    };
+  }
+}
 
 function restoreUsageMeasurements(meter: UsageMeter, record: StoredThreadRecordV1): void {
   const saved = record.usageMeasurements;
@@ -308,6 +476,7 @@ export class ExternalThreadRuntime {
   // Only completed snapshots mutate this ledger; never hold this gate while
   // closing a Session (close drains its outputs).
   readonly #historyWrites = new DesktopRequestQueue();
+  readonly #ephemeralRestoreGate: ConcurrencyGate;
   readonly #onWorkspace: ((cwd: string) => void) | undefined;
 
   constructor(input: {
@@ -319,6 +488,8 @@ export class ExternalThreadRuntime {
     diagnose(error: unknown): void;
     subagentRunning?(threadId: string): boolean;
     hasRunningDescendants?(threadId: string): boolean;
+    ephemeralRestoreWaitTimeoutMs?: number;
+    ephemeralRestoreGate?: ConcurrencyGate;
     idleRelease?: {
       queue: DesktopRequestQueue;
       canRelease(thread: ExternalThread): boolean;
@@ -333,6 +504,9 @@ export class ExternalThreadRuntime {
     this.#diagnose = input.diagnose;
     this.#subagentRunning = input.subagentRunning ?? (() => false);
     this.#hasRunningDescendants = input.hasRunningDescendants ?? (() => false);
+    this.#ephemeralRestoreGate =
+      input.ephemeralRestoreGate ??
+      new ConcurrencyGate(MAX_CONCURRENT_EPHEMERAL_RESTORES, input.ephemeralRestoreWaitTimeoutMs);
     this.idleRelease = new ExternalThreadIdleRelease({
       threads: () => this.values(),
       get: (id) => this.get(id),
@@ -399,6 +573,10 @@ export class ExternalThreadRuntime {
     });
   }
 
+  close(): void {
+    this.#ephemeralRestoreGate.close();
+  }
+
   clear(): void {
     this.#liveFailures.clear();
     this.#threads.clear();
@@ -436,6 +614,7 @@ export class ExternalThreadRuntime {
       return false;
     if (thread.session.hasBackgroundWork?.()) return false;
     if (this.#hasRunningDescendants(thread.id)) return false;
+    if (hasOpenDetachedCommands(thread)) return false;
     return true;
   }
 
@@ -483,6 +662,7 @@ export class ExternalThreadRuntime {
     transportModelId?: string;
     restoredState?: HarnessSessionState;
     unsubmittedPrewarm?: boolean;
+    preserveStoredModelOnFallback?: boolean;
   }): ExternalThread {
     const harnessId = input.record.harnessId as ExternalHarnessId;
     if (!this.#adapters.has(harnessId)) {
@@ -548,10 +728,12 @@ export class ExternalThreadRuntime {
       responseGates: new Map(),
       pendingSteerProjections: new Set(),
       ephemeralTurnIds: new Set(),
+      pendingIdentityTurns: [],
       persistenceError: null,
       projectedTerminalTurnId: null,
       ignoredInteractionIds: new Set(),
       sessionUnavailable: false,
+      preserveStoredModelOnFallback: input.preserveStoredModelOnFallback === true,
       steeredTurnIds,
     };
     if (!input.record.subagent) {
@@ -591,6 +773,7 @@ export class ExternalThreadRuntime {
       turns: JsonObject[];
       historicalPlans: ReadonlyMap<string, TodoPlan>;
       restoredState?: HarnessSessionState;
+      preserveStoredModelOnFallback?: boolean;
     },
   ): Promise<ExternalThread> {
     if (
@@ -630,10 +813,35 @@ export class ExternalThreadRuntime {
         }
       }
     }
+    const preserveStoredModelOnFallback =
+      input.preserveStoredModelOnFallback ?? current.preserveStoredModelOnFallback;
+    const replacementState = input.restoredState ?? input.session.initialState;
+    const recordSelection = decodeExternalTransportSelection(
+      input.record.harnessId,
+      input.record.transportModelId,
+    );
+    const liveSelection = replacementState.effectiveModel
+      ? {
+          model: replacementState.effectiveModel,
+          ...(replacementState.effectiveThinkingOptionId
+            ? { thinkingOptionId: replacementState.effectiveThinkingOptionId }
+            : {}),
+          ...(replacementState.effectivePermissionModeId
+            ? { permissionModeId: replacementState.effectivePermissionModeId }
+            : recordSelection?.permissionModeId
+              ? { permissionModeId: recordSelection.permissionModeId }
+              : {}),
+        }
+      : null;
+    const transportModelId = liveSelection
+      ? encodeExternalTransportSelection(input.record.harnessId, liveSelection)
+      : input.record.transportModelId;
     const turns = this.#mergeFailedTurns(input.record, input.turns);
     this.#threads.delete(current.id);
     return this.register({
       ...input,
+      transportModelId,
+      preserveStoredModelOnFallback,
       turns,
       thread: { ...input.thread, turns: ownTurns(input.record, turns) },
     });
@@ -720,7 +928,7 @@ export class ExternalThreadRuntime {
 
   async resolve(
     threadId: string,
-    options?: { touch?: boolean },
+    options?: { touch?: boolean; preserveUpdatedAt?: boolean },
   ): Promise<ExternalThreadResolution> {
     try {
       return await this.#withLifecycle(threadId, async () => {
@@ -741,7 +949,11 @@ export class ExternalThreadRuntime {
         }
         return {
           kind: "external",
-          thread: await this.#restore(location.record),
+          thread: await this.#restore(
+            location.record,
+            undefined,
+            options?.preserveUpdatedAt ? { preserveUpdatedAt: true } : undefined,
+          ),
           historyFresh: true,
         };
       });
@@ -751,153 +963,384 @@ export class ExternalThreadRuntime {
   }
 
   /**
-   * Read-only history lookup that never spawns a Harness process when the Adapter supports
-   * stateless cold reads and never resets idle-release timers on already-loaded Sessions.
+   * Read-only history lookup that never resets idle-release timers on already-loaded Sessions,
+   * uses stateless Adapter snapshots when available, and optionally performs a bounded ephemeral
+   * resume-and-close fallback without registering a resident Session.
    */
-  async readCold(threadId: string): Promise<ExternalThreadColdRead> {
+  async readCold(
+    threadId: string,
+    options?: ReadColdExternalThreadOptions,
+  ): Promise<ExternalThreadColdRead> {
     try {
-      return await this.#withLifecycle(threadId, async () => {
-        const location = await this.#locate(threadId);
-        if (location.kind !== "external") return location;
-        if (location.thread) {
-          if (location.thread.sessionUnavailable && this.#idleForRestore(location.thread)) {
-            await this.#dropIdleSession(location.thread);
-            const current = this.#threads.get(threadId);
-            if (current) return { kind: "loaded", thread: current };
-          } else {
-            return { kind: "loaded", thread: location.thread };
-          }
-        }
-        const record = location.record;
-        if (!record.nativeSessionRef) return { kind: "unsupported" };
-        const harnessId = record.harnessId as ExternalHarnessId;
-        const adapter = this.#adapters.get(harnessId);
-        if (record.subagent) {
-          if (this.#subagentRunning(record.hostThreadId) || !adapter?.subagents) {
-            return { kind: "unsupported" };
-          }
-          const readSubagentCold = async (
-            current: StoredThreadRecordV1,
-            attempt = 0,
-          ): Promise<ExternalThreadColdRead> => {
-            const subagent = current.subagent;
-            const parent = current.nativeSessionRef as NativeSessionRef | undefined;
-            if (!subagent || !parent || !adapter.subagents) return { kind: "unsupported" };
-            const snapshot = await adapter.subagents.readSnapshot({
-              parent,
-              nativeSubagentId: subagent.nativeSubagentId,
-              cwd: current.cwd,
-            });
-            const latest = await this.#repository.find(current.hostThreadId);
-            if (
-              attempt < 2 &&
-              latest?.state === "ready" &&
-              latest.subagent &&
-              latest.nativeSessionRef &&
-              JSON.stringify(latest.nativeSessionRef) !== JSON.stringify(parent)
-            ) {
-              return readSubagentCold(latest, attempt + 1);
+      const initial = await this.#withLifecycle(
+        threadId,
+        async (): Promise<ExternalThreadColdRead | { kind: "ephemeral-needed" }> => {
+          const location = await this.#locate(threadId);
+          if (location.kind !== "external") return location;
+          if (location.thread) {
+            if (location.thread.sessionUnavailable && this.#idleForRestore(location.thread)) {
+              await this.#dropIdleSession(location.thread);
+              const current = this.#threads.get(threadId);
+              if (current) return { kind: "loaded", thread: current };
+            } else {
+              return { kind: "loaded", thread: location.thread };
             }
-            if (!snapshot.ok) {
-              if (snapshot.error.code === "unsupported") return { kind: "unsupported" };
+          }
+          const record = location.record;
+          if (!record.nativeSessionRef) return { kind: "unsupported" };
+          const harnessId = record.harnessId as ExternalHarnessId;
+          const adapter = this.#adapters.get(harnessId);
+          if (record.subagent) {
+            if (this.#subagentRunning(record.hostThreadId) || !adapter?.subagents) {
+              return { kind: "unsupported" };
+            }
+            const readSubagentCold = async (
+              current: StoredThreadRecordV1,
+              attempt = 0,
+            ): Promise<ExternalThreadColdRead> => {
+              const subagent = current.subagent;
+              const parent = current.nativeSessionRef as NativeSessionRef | undefined;
+              if (!subagent || !parent || !adapter.subagents) return { kind: "unsupported" };
+              const snapshot = await adapter.subagents.readSnapshot({
+                parent,
+                nativeSubagentId: subagent.nativeSubagentId,
+                cwd: current.cwd,
+              });
+              const latest = await this.#repository.find(current.hostThreadId);
+              if (
+                attempt < 2 &&
+                latest?.state === "ready" &&
+                latest.subagent &&
+                latest.nativeSessionRef &&
+                JSON.stringify(latest.nativeSessionRef) !== JSON.stringify(parent)
+              ) {
+                return readSubagentCold(latest, attempt + 1);
+              }
+              if (!snapshot.ok) {
+                if (snapshot.error.code === "unsupported") return { kind: "unsupported" };
+                return {
+                  kind: "error",
+                  error: mapExternalThreadHarnessError(snapshot.error, "read"),
+                };
+              }
+              const aligned = await this.#repository.alignSnapshot(
+                current,
+                snapshot.value,
+                undefined,
+                { preserveUpdatedAt: true },
+              );
+              const storedSelection = decodeExternalTransportSelection(
+                aligned.record.harnessId,
+                aligned.record.transportModelId,
+              );
+              const snapshotState = snapshot.value.state;
+              const effectiveModel = snapshotState?.effectiveModel ?? storedSelection?.model;
+              const effectiveThinkingOptionId =
+                snapshotState?.effectiveThinkingOptionId ?? storedSelection?.thinkingOptionId;
+              const effectivePermissionModeId =
+                snapshotState?.effectivePermissionModeId ?? storedSelection?.permissionModeId;
+              const sessionId = await this.#repository.sessionTreeId(aligned.record);
+              const thread = externalThreadValue({
+                record: aligned.record,
+                turns: aligned.turns,
+                sessionId,
+              });
+              return {
+                kind: "cold",
+                record: aligned.record,
+                sessionId,
+                thread,
+                turns: aligned.turns,
+                historicalPlans: aligned.historicalPlans,
+                persistentPlan:
+                  snapshot.value.persistentPlan === true ||
+                  this.#persistentPlanHarnesses.has(harnessId),
+                configuration: {
+                  ...(effectiveModel ? { effectiveModel } : {}),
+                  ...(effectiveThinkingOptionId ? { effectiveThinkingOptionId } : {}),
+                  ...(effectivePermissionModeId ? { effectivePermissionModeId } : {}),
+                },
+              };
+            };
+            return readSubagentCold(record);
+          }
+          if (adapter?.readSnapshot) {
+            const snapshot = await adapter.readSnapshot({
+              nativeRef: record.nativeSessionRef as NativeSessionRef,
+              cwd: record.cwd,
+            });
+            if (snapshot.ok) {
+              const aligned = await this.#repository.alignSnapshot(
+                record,
+                snapshot.value,
+                this.#failedTurns(record),
+                { preserveUpdatedAt: true },
+              );
+              return this.#buildColdRead(aligned, harnessId, snapshot.value);
+            }
+            if (snapshot.error.code !== "unsupported") {
               return {
                 kind: "error",
                 error: mapExternalThreadHarnessError(snapshot.error, "read"),
               };
             }
-            const aligned = await this.#repository.alignSnapshot(current, snapshot.value);
-            const storedSelection = decodeExternalTransportSelection(
-              aligned.record.harnessId,
-              aligned.record.transportModelId,
-            );
-            const snapshotState = snapshot.value.state;
-            const effectiveModel = snapshotState?.effectiveModel ?? storedSelection?.model;
-            const effectiveThinkingOptionId =
-              snapshotState?.effectiveThinkingOptionId ?? storedSelection?.thinkingOptionId;
-            const effectivePermissionModeId =
-              snapshotState?.effectivePermissionModeId ?? storedSelection?.permissionModeId;
-            const sessionId = await this.#repository.sessionTreeId(aligned.record);
-            const thread = externalThreadValue({
-              record: aligned.record,
-              turns: aligned.turns,
-              sessionId,
-            });
+          }
+          if (!options?.allowEphemeralRestore) return { kind: "unsupported" };
+          if (!adapter) {
             return {
-              kind: "cold",
-              record: aligned.record,
-              sessionId,
-              thread,
-              turns: aligned.turns,
-              historicalPlans: aligned.historicalPlans,
-              persistentPlan:
-                snapshot.value.persistentPlan === true ||
-                this.#persistentPlanHarnesses.has(harnessId),
-              configuration: {
-                ...(effectiveModel ? { effectiveModel } : {}),
-                ...(effectiveThinkingOptionId ? { effectiveThinkingOptionId } : {}),
-                ...(effectivePermissionModeId ? { effectivePermissionModeId } : {}),
-              },
+              kind: "error",
+              error: { code: -32077, message: "External Harness is unavailable" },
             };
-          };
-          return readSubagentCold(record);
-        }
-        if (!adapter?.readSnapshot) return { kind: "unsupported" };
-        const snapshot = await adapter.readSnapshot({
-          nativeRef: record.nativeSessionRef as NativeSessionRef,
-          cwd: record.cwd,
-        });
-        if (!snapshot.ok) {
-          if (snapshot.error.code === "unsupported") return { kind: "unsupported" };
-          return { kind: "error", error: mapExternalThreadHarnessError(snapshot.error, "read") };
-        }
-        const aligned = await this.#repository.alignSnapshot(
-          record,
-          snapshot.value,
-          this.#failedTurns(record),
-        );
-        const storedSelection = decodeExternalTransportSelection(
-          aligned.record.harnessId,
-          aligned.record.transportModelId,
-        );
-        const snapshotState = snapshot.value.state;
-        const effectiveModel = snapshotState?.effectiveModel ?? storedSelection?.model;
-        const effectiveThinkingOptionId =
-          snapshotState?.effectiveThinkingOptionId ?? storedSelection?.thinkingOptionId;
-        const effectivePermissionModeId =
-          snapshotState?.effectivePermissionModeId ?? storedSelection?.permissionModeId;
-        const sessionId = await this.#repository.sessionTreeId(aligned.record);
-        const turns = this.#mergeFailedTurns(aligned.record, aligned.turns);
-        const thread = externalThreadValue({ record: aligned.record, turns, sessionId });
-        return {
-          kind: "cold",
-          record: aligned.record,
-          sessionId,
-          thread,
-          turns,
-          historicalPlans: aligned.historicalPlans,
-          persistentPlan:
-            snapshot.value.persistentPlan === true || this.#persistentPlanHarnesses.has(harnessId),
-          configuration: {
-            ...(effectiveModel ? { effectiveModel } : {}),
-            ...(effectiveThinkingOptionId ? { effectiveThinkingOptionId } : {}),
-            ...(effectivePermissionModeId ? { effectivePermissionModeId } : {}),
-          },
-        };
-      });
+          }
+          return { kind: "ephemeral-needed" };
+        },
+      );
+      if (initial.kind !== "ephemeral-needed") return initial;
+      // Acquire the restore slot outside the per-Thread lifecycle lane so gate saturation or
+      // unconfirmed closes on other Threads never deadlock unrelated Threads' resolve()/turn/start.
+      const lease = await this.#ephemeralRestoreGate.acquire();
+      return await this.#readColdWithEphemeralLease(threadId, lease);
     } catch (error) {
       return { kind: "error", error: recoveryError(error) };
     }
   }
 
-  async refresh(thread: ExternalThread): Promise<ExternalThreadRpcError | null> {
+  async #buildColdRead(
+    aligned: Awaited<ReturnType<ExternalThreadRepository["alignSnapshot"]>>,
+    harnessId: ExternalHarnessId,
+    snapshot: HostThreadSnapshot,
+    transportModelId = aligned.record.transportModelId,
+    persistentPlanCapability = false,
+  ): Promise<Extract<ExternalThreadColdRead, { kind: "cold" }>> {
+    const storedSelection = decodeExternalTransportSelection(
+      aligned.record.harnessId,
+      transportModelId,
+    );
+    const snapshotState = snapshot.state;
+    const effectiveModel = snapshotState?.effectiveModel ?? storedSelection?.model;
+    const effectiveThinkingOptionId =
+      snapshotState?.effectiveThinkingOptionId ?? storedSelection?.thinkingOptionId;
+    const effectivePermissionModeId =
+      snapshotState?.effectivePermissionModeId ?? storedSelection?.permissionModeId;
+    const sessionId = await this.#repository.sessionTreeId(aligned.record);
+    const turns = this.#mergeFailedTurns(aligned.record, aligned.turns);
+    const thread = externalThreadValue({ record: aligned.record, turns, sessionId });
+    return {
+      kind: "cold",
+      record: aligned.record,
+      sessionId,
+      thread,
+      turns,
+      historicalPlans: aligned.historicalPlans,
+      persistentPlan:
+        snapshot.persistentPlan === true ||
+        persistentPlanCapability ||
+        this.#persistentPlanHarnesses.has(harnessId),
+      configuration: {
+        ...(effectiveModel ? { effectiveModel } : {}),
+        ...(effectiveThinkingOptionId ? { effectiveThinkingOptionId } : {}),
+        ...(effectivePermissionModeId ? { effectivePermissionModeId } : {}),
+      },
+    };
+  }
+
+  async #readColdWithEphemeralLease(
+    threadId: string,
+    lease: ConcurrencyLease,
+  ): Promise<ExternalThreadColdRead> {
+    const callerResult = Promise.withResolvers<ExternalThreadColdRead>();
+    let settledForCaller = false;
+    const settleCaller = (result: ExternalThreadColdRead) => {
+      if (settledForCaller) return;
+      settledForCaller = true;
+      callerResult.resolve(result);
+    };
+
+    let leaseOwnedByRelease = false;
+    const lifecycleTask = this.#withLifecycle(
+      threadId,
+      async (): Promise<ExternalThreadColdRead> => {
+        let session: HarnessSession | null = null;
+        try {
+          if (this.#ephemeralRestoreGate.closed) {
+            throw this.#ephemeralRestoreGate.closedError();
+          }
+          const location = await this.#locate(threadId);
+          if (location.kind !== "external") return location;
+          if (location.thread) {
+            if (location.thread.sessionUnavailable && this.#idleForRestore(location.thread)) {
+              await this.#dropIdleSession(location.thread);
+              const current = this.#threads.get(threadId);
+              if (current) return { kind: "loaded", thread: current };
+            } else {
+              return { kind: "loaded", thread: location.thread };
+            }
+          }
+          const record = location.record;
+          if (!record.nativeSessionRef || record.subagent) return { kind: "unsupported" };
+          const harnessId = record.harnessId as ExternalHarnessId;
+          const adapter = this.#adapters.get(harnessId);
+          if (!adapter) {
+            return {
+              kind: "error",
+              error: { code: -32077, message: "External Harness is unavailable" },
+            };
+          }
+
+          const {
+            selection: restoredSelection,
+            migrated,
+            unmatchedStoredModel,
+            catalogUnavailable,
+          } = await this.#ephemeralRestoreGate.raceWithClose(
+            this.#storedSelection(adapter, record),
+          );
+          if (this.#ephemeralRestoreGate.closed) {
+            throw this.#ephemeralRestoreGate.closedError();
+          }
+          const openPromise = adapter.open({
+            kind: "resume",
+            cwd: record.cwd,
+            environment: threadDelegationEnvironment(this.#environment, record.hostThreadId),
+            nativeRef: record.nativeSessionRef as NativeSessionRef,
+            knownTurnRefs: record.turnMappings.map(({ nativeTurnRef }) => nativeTurnRef),
+            ...(restoredSelection?.model ? { model: restoredSelection.model } : {}),
+            ...(restoredSelection?.thinkingOptionId
+              ? { thinkingOptionId: restoredSelection.thinkingOptionId }
+              : {}),
+            ...(restoredSelection?.permissionModeId
+              ? { permissionModeId: restoredSelection.permissionModeId }
+              : {}),
+          });
+
+          let opened: Awaited<typeof openPromise>;
+          try {
+            opened = await this.#ephemeralRestoreGate.raceWithClose(openPromise);
+          } catch (error) {
+            if (this.#ephemeralRestoreGate.closed) {
+              // Fail fast for the caller so shutdown request drains do not stall, while keeping
+              // this Thread's lifecycle barrier and drain() active until the late open settles
+              // and any late Session is released.
+              const shutdownResult: ExternalThreadColdRead = {
+                kind: "error",
+                error: recoveryError(error),
+              };
+              settleCaller(shutdownResult);
+              try {
+                const late = await openPromise;
+                if (late.ok) session = late.value;
+              } catch {
+                // Late open rejected; nothing to close.
+              }
+              return shutdownResult;
+            }
+            throw error;
+          }
+
+          if (!opened.ok) {
+            return {
+              kind: "error",
+              error: mapExternalThreadHarnessError(opened.error, "resume"),
+            };
+          }
+          session = opened.value;
+
+          let snapshot: Awaited<ReturnType<HarnessSession["readSnapshot"]>>;
+          try {
+            snapshot = await this.#ephemeralRestoreGate.raceWithClose(session.readSnapshot());
+          } catch (error) {
+            if (this.#ephemeralRestoreGate.closed) {
+              const shutdownResult: ExternalThreadColdRead = {
+                kind: "error",
+                error: recoveryError(error),
+              };
+              settleCaller(shutdownResult);
+              return shutdownResult;
+            }
+            throw error;
+          }
+
+          if (!snapshot.ok) {
+            return {
+              kind: "error",
+              error: mapExternalThreadHarnessError(snapshot.error, "read"),
+            };
+          }
+          let aligned = await this.#repository.alignSnapshot(
+            record,
+            snapshot.value,
+            this.#failedTurns(record),
+            { preserveUpdatedAt: true },
+          );
+          const restoredState = snapshot.value.state;
+          const effectiveState = this.#effectiveRestoredState(restoredState, session.initialState);
+          const projected = await this.#restoredTransport(
+            aligned.record,
+            migrated,
+            unmatchedStoredModel,
+            catalogUnavailable,
+            effectiveState,
+            restoredSelection,
+          );
+          aligned = { ...aligned, record: projected.record };
+          return await this.#buildColdRead(
+            aligned,
+            harnessId,
+            snapshot.value,
+            projected.transportModelId,
+            session.capabilities.persistentPlan === true,
+          );
+        } finally {
+          if (session) {
+            leaseOwnedByRelease = true;
+            await this.#lifecycle
+              .release(threadId, session, Promise.resolve(), () => lease.release())
+              .catch((error: unknown) => {
+                if (!settledForCaller && !this.#ephemeralRestoreGate.closed) throw error;
+                this.#diagnose(error);
+              });
+          } else {
+            lease.release();
+          }
+        }
+      },
+    );
+
+    void lifecycleTask.then(
+      (result) => settleCaller(result),
+      (error) => {
+        if (!leaseOwnedByRelease) lease.release();
+        settleCaller({ kind: "error", error: recoveryError(error) });
+      },
+    );
+
     try {
-      return await this.#withLifecycle(thread.id, () => this.#refresh(thread));
+      return await this.#ephemeralRestoreGate.raceWithClose(callerResult.promise);
+    } catch (error) {
+      const shutdownResult: ExternalThreadColdRead = {
+        kind: "error",
+        error: recoveryError(error),
+      };
+      settleCaller(shutdownResult);
+      return shutdownResult;
+    }
+  }
+
+  async refresh(
+    thread: ExternalThread,
+    options?: { preserveUpdatedAt?: boolean },
+  ): Promise<ExternalThreadRpcError | null> {
+    try {
+      return await this.#withLifecycle(thread.id, () => this.#refresh(thread, options));
     } catch (error) {
       return recoveryError(error);
     }
   }
 
-  async #refresh(thread: ExternalThread): Promise<ExternalThreadRpcError | null> {
+  async #refresh(
+    thread: ExternalThread,
+    options?: { preserveUpdatedAt?: boolean },
+  ): Promise<ExternalThreadRpcError | null> {
     if (this.#threads.get(thread.id) !== thread) {
       return {
         code: -32076,
@@ -907,7 +1350,7 @@ export class ExternalThreadRuntime {
     const failure = this.idleRelease.failure(thread);
     if (failure) return { code: -32075, message: failure };
     if (thread.sessionUnavailable && this.#idleForRestore(thread)) {
-      const revived = await this.#reviveIdleSession(thread);
+      const revived = await this.#reviveIdleSession(thread, options);
       if (revived) return revived;
     }
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -922,7 +1365,7 @@ export class ExternalThreadRuntime {
         ) {
           return mapExternalThreadHarnessError(snapshot.error, "read");
         }
-        const revived = await this.#reviveIdleSession(thread);
+        const revived = await this.#reviveIdleSession(thread, options);
         if (revived) return revived;
         recordAtRead = thread.record;
         snapshot = await thread.session.readSnapshot();
@@ -942,6 +1385,12 @@ export class ExternalThreadRuntime {
             thread.record,
             read,
             this.#failedTurns(thread.record),
+            {
+              ...(options?.preserveUpdatedAt ? { preserveUpdatedAt: true } : {}),
+              ...(thread.pendingIdentityTurns.length
+                ? { pendingIdentityTurns: thread.pendingIdentityTurns }
+                : {}),
+            },
           );
           // Before native identity exists, an empty Snapshot cannot reconcile the
           // failed or cancelled Turns retained only in this loaded Host Thread.
@@ -950,9 +1399,13 @@ export class ExternalThreadRuntime {
             !aligned.record.nativeSessionRef &&
             read.turns.length === 0
               ? thread.turns
-              : this.#reconcileHistoryTurns(
+              : this.#overlayPendingIdentityTurns(
                   thread,
-                  this.#mergeFailedTurns(aligned.record, aligned.turns),
+                  aligned.record,
+                  this.#reconcileHistoryTurns(
+                    thread,
+                    this.#mergeFailedTurns(aligned.record, aligned.turns),
+                  ),
                 );
           thread.record = aligned.record;
           if (turns !== thread.turns) {
@@ -960,12 +1413,16 @@ export class ExternalThreadRuntime {
             thread.historicalPlans = aligned.historicalPlans;
           }
           thread.turns = turns;
-          thread.historyHydrated = true;
+          thread.historyHydrated = thread.pendingIdentityTurns.length === 0;
+          const activeStatus =
+            thread.running ||
+            this.#hasRunningDescendants(thread.id) ||
+            hasOpenDetachedCommands(thread);
           thread.thread = externalThreadValue({
             record: aligned.record,
             turns,
             sessionId: thread.sessionId,
-            running: thread.running,
+            running: activeStatus,
           });
         });
       } catch {
@@ -1013,6 +1470,34 @@ export class ExternalThreadRuntime {
     return { record, turns: turns.map((turn) => (turn.status === "failed" ? turn : undefined)) };
   }
 
+  #overlayPendingIdentityTurns(
+    thread: ExternalThread,
+    record: StoredThreadRecordV1,
+    turns: JsonObject[],
+  ): JsonObject[] {
+    if (thread.pendingIdentityTurns.length === 0) return turns;
+    const mappedIds = new Set<string>(record.turnMappings.map(({ hostTurnId }) => hostTurnId));
+    const remaining: PendingIdentityTurn[] = [];
+    const insertedAfter = new Map<string | undefined, string>();
+    let overlaid = turns;
+    for (const pending of thread.pendingIdentityTurns) {
+      if (mappedIds.has(pending.hostTurnId)) continue;
+      remaining.push(pending);
+      if (!pending.turn || overlaid.some(({ id }) => id === pending.hostTurnId)) continue;
+      if (overlaid === turns) overlaid = [...turns];
+      const anchor = insertedAfter.get(pending.afterHostTurnId) ?? pending.afterHostTurnId;
+      const boundary = anchor === undefined ? -1 : overlaid.findIndex(({ id }) => id === anchor);
+      if (anchor === undefined || boundary >= 0) {
+        overlaid.splice(boundary + 1, 0, pending.turn);
+      } else {
+        overlaid.push(pending.turn);
+      }
+      insertedAfter.set(pending.afterHostTurnId, pending.hostTurnId);
+    }
+    thread.pendingIdentityTurns = remaining;
+    return overlaid;
+  }
+
   #reconcileHistoryTurns(thread: ExternalThread, turns: JsonObject[]): JsonObject[] {
     const previous = thread.turns.map((turn) => {
       const background = thread.projectedTurns
@@ -1032,53 +1517,146 @@ export class ExternalThreadRuntime {
     return reconcileExternalTurnItemIds(previous, turns);
   }
 
+  #effectiveRestoredState(
+    restoredState: HarnessSessionState | undefined,
+    initialState: HarnessSessionState,
+  ): HarnessSessionState {
+    if (!restoredState) {
+      return initialState;
+    }
+    if (restoredState.effectiveModel) {
+      return {
+        ...restoredState,
+        ...(restoredState.effectivePermissionModeId
+          ? {}
+          : initialState.effectivePermissionModeId
+            ? { effectivePermissionModeId: initialState.effectivePermissionModeId }
+            : {}),
+      };
+    }
+    const { effectiveThinkingOptionId: _ignoredInitialThinking, ...baseInitialState } =
+      initialState;
+    return {
+      ...baseInitialState,
+      ...restoredState,
+      ...(initialState.effectiveModel ? { effectiveModel: initialState.effectiveModel } : {}),
+      ...(restoredState.effectivePermissionModeId
+        ? { effectivePermissionModeId: restoredState.effectivePermissionModeId }
+        : initialState.effectivePermissionModeId
+          ? { effectivePermissionModeId: initialState.effectivePermissionModeId }
+          : {}),
+    };
+  }
+
   async #storedSelection(adapter: HarnessAdapter, record: StoredThreadRecordV1) {
     const saved = decodeExternalTransportSelection(record.harnessId, record.transportModelId);
-    if (!saved?.model) return { selection: saved, migrated: false };
+    if (!saved?.model) {
+      return {
+        selection: saved,
+        migrated: false,
+        unmatchedStoredModel: false,
+        catalogUnavailable: false,
+      };
+    }
     const catalog = await storedModelCatalog(adapter, { cwd: record.cwd });
+    if (!catalog) {
+      return {
+        selection: saved,
+        migrated: false,
+        unmatchedStoredModel: false,
+        catalogUnavailable: true,
+      };
+    }
     const model = await normalizeStoredModelRef(saved.model, catalog, record.harnessId, adapter);
+    const unmatchedStoredModel = model === undefined;
+    const migrated = !sameHarnessModelRef(model, saved.model);
+    const catalogModel = migrated ? catalogModelForRef(catalog, model) : undefined;
+    const thinkingOptionId =
+      saved.thinkingOptionId ??
+      (catalogModel && adapter.recoverStoredThinkingOption?.(saved.model, catalogModel));
     const selection: ExternalConfigurationSelection = model
-      ? { ...saved, model }
-      : saved.permissionModeId
-        ? { permissionModeId: saved.permissionModeId }
-        : {};
-    return { selection, migrated: !sameHarnessModelRef(model, saved.model) };
+      ? { ...saved, model, ...(thinkingOptionId ? { thinkingOptionId } : {}) }
+      : {
+          ...(saved.permissionModeId ? { permissionModeId: saved.permissionModeId } : {}),
+        };
+    return {
+      selection,
+      migrated,
+      unmatchedStoredModel,
+      catalogUnavailable: false,
+    };
   }
 
   async #restoredTransport(
     record: StoredThreadRecordV1,
     migrated: boolean,
+    unmatchedStoredModel: boolean,
+    catalogUnavailable: boolean,
     state: HarnessSessionState | undefined,
     saved: ExternalConfigurationSelection | null,
+    previousPreserve = false,
   ) {
+    const persisted = decodeExternalTransportSelection(record.harnessId, record.transportModelId);
+    const preservedPermissionModeId =
+      state?.effectivePermissionModeId ?? saved?.permissionModeId ?? persisted?.permissionModeId;
     const selection = state?.effectiveModel
       ? {
           model: state.effectiveModel,
-          thinkingOptionId: state.effectiveThinkingOptionId,
-          permissionModeId: state.effectivePermissionModeId,
+          ...(state.effectiveThinkingOptionId
+            ? { thinkingOptionId: state.effectiveThinkingOptionId }
+            : {}),
+          ...(preservedPermissionModeId ? { permissionModeId: preservedPermissionModeId } : {}),
         }
-      : migrated
+      : migrated && !unmatchedStoredModel
         ? saved
         : null;
     const transportModelId = selection
       ? encodeExternalTransportSelection(record.harnessId, selection)
       : record.transportModelId;
+    const modelChangedFromPersisted = Boolean(
+      selection?.model &&
+      persisted?.model &&
+      !sameHarnessModelRef(selection.model, persisted.model),
+    );
+    const preserveStoredModelOnFallback = unmatchedStoredModel
+      ? true
+      : catalogUnavailable
+        ? previousPreserve || modelChangedFromPersisted
+        : false;
     const changed =
       selection &&
       (!sameHarnessModelRef(selection.model, saved?.model) ||
         selection.thinkingOptionId !== saved?.thinkingOptionId ||
         selection.permissionModeId !== saved?.permissionModeId);
-    if (!migrated && changed && transportModelId !== record.transportModelId) {
+    const confirmedCanonicalMigration =
+      migrated &&
+      !unmatchedStoredModel &&
+      Boolean(
+        state?.effectiveModel &&
+        saved?.model &&
+        sameHarnessModelRef(state.effectiveModel, saved.model),
+      );
+    const canPersist =
+      !unmatchedStoredModel &&
+      !(catalogUnavailable && (previousPreserve || modelChangedFromPersisted));
+    if (
+      canPersist &&
+      ((!migrated && changed) || confirmedCanonicalMigration) &&
+      transportModelId !== record.transportModelId
+    ) {
       try {
         record = await this.#repository.setTransportModelId(record.hostThreadId, transportModelId);
       } catch (error) {
         this.#diagnose(error);
       }
     }
-    return { record, transportModelId };
+    return { record, transportModelId, preserveStoredModelOnFallback };
   }
 
-  async #reviveIdleSession(thread: ExternalThread): Promise<ExternalThreadRpcError | null> {
+  async #reviveIdleSession(
+    thread: ExternalThread,
+    options?: { preserveUpdatedAt?: boolean },
+  ): Promise<ExternalThreadRpcError | null> {
     thread.sessionUnavailable = true;
     const harnessId = thread.record.harnessId as ExternalHarnessId;
     const adapter = this.#adapters.get(harnessId);
@@ -1092,10 +1670,12 @@ export class ExternalThreadRuntime {
     if (this.#threads.get(thread.id) !== thread) {
       return { code: -32076, message: "External Thread recovery failed" };
     }
-    const { selection: restoredSelection, migrated } = await this.#storedSelection(
-      adapter,
-      thread.record,
-    );
+    const {
+      selection: restoredSelection,
+      migrated,
+      unmatchedStoredModel,
+      catalogUnavailable,
+    } = await this.#storedSelection(adapter, thread.record);
     const opened = isDeferredCreate
       ? await adapter.open({
           kind: "create",
@@ -1150,51 +1730,65 @@ export class ExternalThreadRuntime {
         currentRecord,
         snapshot.value,
         this.#failedTurns(currentRecord),
+        {
+          ...(options?.preserveUpdatedAt ? { preserveUpdatedAt: true } : {}),
+          ...(thread.pendingIdentityTurns.length
+            ? { pendingIdentityTurns: thread.pendingIdentityTurns }
+            : {}),
+        },
       );
       if (this.#threads.get(thread.id) !== thread) {
         await this.#lifecycle.release(thread.id, session, Promise.resolve());
         return { code: -32076, message: "External Thread recovery failed" };
       }
       const restoredState = snapshot.value.state;
+      const effectiveState = this.#effectiveRestoredState(restoredState, session.initialState);
       const effectiveModel = restoredState
-        ? restoredState.effectiveModel
-        : restoredSelection?.model;
+        ? effectiveState.effectiveModel
+        : (effectiveState.effectiveModel ?? restoredSelection?.model);
       const effectiveThinkingOptionId = restoredState
         ? restoredState.effectiveThinkingOptionId
-        : restoredSelection?.thinkingOptionId;
+        : (effectiveState.effectiveThinkingOptionId ??
+          (effectiveState.availableThinkingOptions !== undefined
+            ? undefined
+            : restoredSelection?.thinkingOptionId));
       const effectivePermissionModeId = restoredState
         ? restoredState.effectivePermissionModeId
-        : restoredSelection?.permissionModeId;
+        : (effectiveState.effectivePermissionModeId ?? restoredSelection?.permissionModeId);
       const projected = await this.#restoredTransport(
         aligned.record,
         migrated,
-        restoredState,
+        unmatchedStoredModel,
+        catalogUnavailable,
+        effectiveState,
         restoredSelection,
+        thread.preserveStoredModelOnFallback,
       );
       aligned = { ...aligned, record: projected.record };
-      const { transportModelId } = projected;
+      const { transportModelId, preserveStoredModelOnFallback } = projected;
       if (this.#threads.get(thread.id) !== thread) {
         await this.#lifecycle.release(thread.id, session, Promise.resolve());
         return { code: -32076, message: "External Thread recovery failed" };
       }
-      const initialState = restoredState ?? session.initialState;
       const observerState: HarnessSessionState = {
-        ...initialState,
+        ...effectiveState,
         ...(effectiveModel ? { effectiveModel } : {}),
         ...(effectiveThinkingOptionId ? { effectiveThinkingOptionId } : {}),
         ...(effectivePermissionModeId ? { effectivePermissionModeId } : {}),
       };
-      const turns = this.#reconcileHistoryTurns(
+      const turns = this.#overlayPendingIdentityTurns(
         thread,
-        this.#mergeFailedTurns(aligned.record, aligned.turns),
+        aligned.record,
+        this.#reconcileHistoryTurns(thread, this.#mergeFailedTurns(aligned.record, aligned.turns)),
       );
       thread.session = session;
       thread.record = aligned.record;
       thread.turns = turns;
       thread.historicalPlans = aligned.historicalPlans;
       thread.livePlan = null;
-      thread.historyHydrated = true;
+      thread.historyHydrated = thread.pendingIdentityTurns.length === 0;
       thread.sessionUnavailable = false;
+      thread.preserveStoredModelOnFallback = preserveStoredModelOnFallback;
       thread.persistenceError = null;
       thread.transportModelId = transportModelId;
       if (effectiveModel) thread.requestedModel = effectiveModel;
@@ -1229,7 +1823,8 @@ export class ExternalThreadRuntime {
   async captureCompletedPreview(thread: ExternalThread, turn: JsonObject): Promise<void> {
     if (
       thread.record.preview !== undefined ||
-      thread.record.turnMappings.at(-1)?.hostTurnId !== turn.id
+      (thread.record.turnMappings.at(-1)?.hostTurnId !== turn.id &&
+        !thread.pendingIdentityTurns.some((entry) => entry.hostTurnId === turn.id))
     )
       return;
     try {
@@ -1322,6 +1917,17 @@ export class ExternalThreadRuntime {
     return turn;
   }
 
+  /** Finds an autonomous Turn already installed in memory by a concurrent history read. */
+  findInstalledAutonomousTurn(
+    thread: ExternalThread,
+    snapshot: HostTurnSnapshot,
+  ): JsonObject | undefined {
+    const key = nativeTurnKey(snapshot);
+    const existing = thread.record.turnMappings.find((mapping) => nativeTurnKey(mapping) === key);
+    if (!existing) return undefined;
+    return thread.turns.find(({ id }) => id === existing.hostTurnId);
+  }
+
   /**
    * Marks a Turn starting or ending as Thread activity. Status notifications reach only the
    * connection that runs the Turn; other clients' thread catalogs re-read only rows whose
@@ -1346,7 +1952,7 @@ export class ExternalThreadRuntime {
     turn: JsonObject,
   ): Promise<void> {
     if (event.outcome.status !== "failed") return;
-    const code = event.outcome.error.code;
+    const { code, message } = event.outcome.error;
     const error = code === "authenticationRequired" ? "authenticationRequired" : "executionFailed";
     await this.#historyWrites.run(thread.id, async () => {
       const afterTurnId = thread.record.turnMappings.findLast(
@@ -1366,7 +1972,7 @@ export class ExternalThreadRuntime {
               (item.type === "userMessage" || item.type === "agentMessage"),
           )
         : [];
-      live.set(event.turnId, { failure, items });
+      live.set(event.turnId, { failure, items, error: { message } });
       this.#liveFailures.set(thread.id, live);
       this.#diagnose(
         `External Turn failed (harnessId=${thread.harnessId}, threadId=${thread.id}, turnId=${event.turnId}, phase=execute, code=${code})`,
@@ -1389,6 +1995,26 @@ export class ExternalThreadRuntime {
     const nativeTurnRef = event.nativeTurnRef;
     if (!nativeTurnRef) {
       await this.persistUsageMeasurements(thread);
+      if (event.identityPending && event.outcome.status === "succeeded") {
+        if (!thread.pendingIdentityTurns.some((entry) => entry.hostTurnId === event.turnId)) {
+          const mappedOrPendingIds = new Set<string>([
+            ...thread.record.turnMappings.map(({ hostTurnId }) => hostTurnId),
+            ...thread.pendingIdentityTurns.map(({ hostTurnId }) => hostTurnId),
+          ]);
+          const lastKnownTurn = thread.turns.findLast(
+            ({ id }) => typeof id === "string" && mappedOrPendingIds.has(id),
+          );
+          const afterHostTurnId =
+            (lastKnownTurn?.id as HostTurnId | undefined) ??
+            thread.record.turnMappings.at(-1)?.hostTurnId;
+          thread.pendingIdentityTurns.push({
+            hostTurnId: event.turnId,
+            ...(afterHostTurnId ? { afterHostTurnId } : {}),
+            ...(timing ? { timing } : {}),
+          });
+        }
+        return null;
+      }
       return event.outcome.status === "succeeded"
         ? new Error("Successful external Turn has no Native Turn identity")
         : null;
@@ -1421,6 +2047,7 @@ export class ExternalThreadRuntime {
   async #restore(
     record: StoredThreadRecordV1,
     preparedSession?: HarnessSession,
+    options?: { preserveUpdatedAt?: boolean },
   ): Promise<ExternalThread> {
     const harnessId = record.harnessId as ExternalHarnessId;
     const adapter = this.#adapters.get(harnessId);
@@ -1452,7 +2079,7 @@ export class ExternalThreadRuntime {
         latest.nativeSessionRef &&
         JSON.stringify(latest.nativeSessionRef) !== JSON.stringify(parent)
       ) {
-        return this.#restore(latest);
+        return this.#restore(latest, undefined, options);
       }
       if (!snapshot.ok) {
         throw new ExternalThreadOpenError(mapExternalThreadHarnessError(snapshot.error, "read"));
@@ -1468,7 +2095,12 @@ export class ExternalThreadRuntime {
             cwd: record.cwd,
           }),
       );
-      const aligned = await this.#repository.alignSnapshot(record, snapshot.value);
+      const aligned = await this.#repository.alignSnapshot(
+        record,
+        snapshot.value,
+        undefined,
+        options,
+      );
       const sessionId = await this.#repository.sessionTreeId(aligned.record);
       return this.register({
         record: aligned.record,
@@ -1480,7 +2112,12 @@ export class ExternalThreadRuntime {
         ...(snapshot.value.state ? { restoredState: snapshot.value.state } : {}),
       });
     }
-    const { selection: restoredSelection, migrated } = await this.#storedSelection(adapter, record);
+    const {
+      selection: restoredSelection,
+      migrated,
+      unmatchedStoredModel,
+      catalogUnavailable,
+    } = await this.#storedSelection(adapter, record);
     const opened = preparedSession
       ? { ok: true as const, value: preparedSession }
       : isDeferredCreate
@@ -1532,25 +2169,32 @@ export class ExternalThreadRuntime {
         currentRecord,
         snapshot.value,
         this.#failedTurns(currentRecord),
+        options,
       );
       const restoredState = snapshot.value.state;
+      const effectiveState = this.#effectiveRestoredState(restoredState, session.initialState);
       const effectiveModel = restoredState
-        ? restoredState.effectiveModel
-        : restoredSelection?.model;
+        ? effectiveState.effectiveModel
+        : (effectiveState.effectiveModel ?? restoredSelection?.model);
       const effectiveThinkingOptionId = restoredState
         ? restoredState.effectiveThinkingOptionId
-        : restoredSelection?.thinkingOptionId;
+        : (effectiveState.effectiveThinkingOptionId ??
+          (effectiveState.availableThinkingOptions !== undefined
+            ? undefined
+            : restoredSelection?.thinkingOptionId));
       const effectivePermissionModeId = restoredState
         ? restoredState.effectivePermissionModeId
-        : restoredSelection?.permissionModeId;
+        : (effectiveState.effectivePermissionModeId ?? restoredSelection?.permissionModeId);
       const projected = await this.#restoredTransport(
         aligned.record,
         migrated,
-        restoredState,
+        unmatchedStoredModel,
+        catalogUnavailable,
+        effectiveState,
         restoredSelection,
       );
       aligned = { ...aligned, record: projected.record };
-      const { transportModelId } = projected;
+      const { transportModelId, preserveStoredModelOnFallback } = projected;
       const sessionId = await this.#repository.sessionTreeId(aligned.record);
       const turns = this.#mergeFailedTurns(aligned.record, aligned.turns);
       return this.register({
@@ -1567,8 +2211,9 @@ export class ExternalThreadRuntime {
         ...(effectivePermissionModeId
           ? { requestedPermissionModeId: effectivePermissionModeId }
           : {}),
-        ...(restoredState ? { restoredState } : {}),
+        ...(restoredState ? { restoredState: effectiveState } : {}),
         transportModelId,
+        preserveStoredModelOnFallback,
       });
     } catch (error) {
       if (error instanceof ExternalSessionReleaseError) throw error;

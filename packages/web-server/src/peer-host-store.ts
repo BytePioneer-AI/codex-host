@@ -8,8 +8,11 @@ import {
   remotePeerColorSchema,
   remotePeerIdSchema,
   remotePeerNodeIdSchema,
+  remotePeerSshConfigSchema,
+  remotePeerTransportKindSchema,
   type RemotePeerAddParams,
   type RemotePeerColor,
+  type RemotePeerSshConfig,
   type RemotePeerTransportKind,
 } from "@codexhost/shared-contracts";
 
@@ -22,6 +25,10 @@ export interface PeerRecord {
   origin: string;
   token: string;
   enabled: boolean;
+  transportKind?: RemotePeerTransportKind | undefined;
+  ssh?: RemotePeerSshConfig | undefined;
+  sshKeyPath?: string | undefined;
+  sshIntroduced?: true | undefined;
   createdAt: string;
   updatedAt: string;
 }
@@ -34,9 +41,63 @@ const peerRecordSchema = z.object({
   origin: z.string().min(1).max(2048),
   token: z.string().min(1).max(2048),
   enabled: z.boolean(),
+  transportKind: remotePeerTransportKindSchema.optional(),
+  ssh: remotePeerSshConfigSchema.optional(),
+  sshKeyPath: z.string().min(1).max(1024).optional(),
+  sshIntroduced: z.literal(true).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
+
+export function isSshPeerRecord(
+  record: Pick<PeerRecord, "transportKind" | "ssh" | "origin">,
+): boolean {
+  return (
+    record.transportKind === "ssh" ||
+    record.ssh !== undefined ||
+    record.origin.toLowerCase().startsWith("ssh://")
+  );
+}
+
+export function formatSshPeerOrigin(
+  ssh: Pick<RemotePeerSshConfig, "host" | "port" | "user">,
+): string {
+  const host = ssh.host.trim();
+  const formattedHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+  const userPrefix = ssh.user?.trim() ? `${encodeURIComponent(ssh.user.trim())}@` : "";
+  const port = ssh.port ?? 22;
+  return `ssh://${userPrefix}${formattedHost}:${String(port)}`;
+}
+
+function sanitizePeerRecordForPersistence(record: PeerRecord): PeerRecord {
+  const persisted: PeerRecord = {
+    peerId: record.peerId,
+    name: record.name,
+    origin: record.origin,
+    token: record.token,
+    enabled: record.enabled,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+  };
+  if (record.nodeId !== undefined) persisted.nodeId = record.nodeId;
+  if (record.color !== undefined) persisted.color = record.color;
+  if (record.transportKind !== undefined) persisted.transportKind = record.transportKind;
+  if (record.ssh !== undefined) {
+    persisted.ssh = {
+      host: record.ssh.host,
+      authMode: record.ssh.authMode,
+      ...(record.ssh.port !== undefined ? { port: record.ssh.port } : {}),
+      ...(record.ssh.user !== undefined ? { user: record.ssh.user } : {}),
+      ...(record.ssh.identityFile !== undefined ? { identityFile: record.ssh.identityFile } : {}),
+      ...(record.ssh.remoteDataDir !== undefined
+        ? { remoteDataDir: record.ssh.remoteDataDir }
+        : {}),
+    };
+  }
+  if (record.sshKeyPath !== undefined) persisted.sshKeyPath = record.sshKeyPath;
+  if (record.sshIntroduced) persisted.sshIntroduced = true;
+  return persisted;
+}
 
 export interface ParseConnectionLinkOptions {
   /** Allow loopback origins (`localhost`, `127.0.0.0/8`, `[::1]`). Disabled by default to block SSRF. */
@@ -170,6 +231,9 @@ export function classifyPeerTransport(origin: string): {
   transportKind: RemotePeerTransportKind;
   encrypted: boolean;
 } {
+  if (origin.toLowerCase().startsWith("ssh://")) {
+    return { transportKind: "ssh", encrypted: true };
+  }
   const url = URL.parse(origin);
   if (!url) return { transportKind: "custom", encrypted: false };
   const h = url.hostname.toLowerCase();
@@ -240,6 +304,10 @@ export function loadOrCreatePeerNodeId(data: DataDir): string {
 export class PeerHostStore {
   constructor(private data: DataDir) {}
 
+  get dataDir(): DataDir {
+    return this.data;
+  }
+
   load(): PeerRecord[] {
     let raw: string;
     try {
@@ -269,6 +337,10 @@ export class PeerHostStore {
   }
 
   save(records: PeerRecord[]) {
-    this.data.writeJson(file, records, { mode: 0o600 });
+    this.data.writeJson(
+      file,
+      records.map((record) => sanitizePeerRecordForPersistence(record)),
+      { mode: 0o600 },
+    );
   }
 }

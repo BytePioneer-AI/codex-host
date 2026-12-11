@@ -137,6 +137,58 @@ describe("Copilot error diagnostics", () => {
     ).toMatchObject({ code: "authenticationRequired", stage: "turn.execute" });
   });
 
+  it("maps CLI-not-found subprocess output and ENOENT to non-retryable notInstalled without leaking stderr", () => {
+    const shimError = nativeError(
+      new Error(
+        "[CLI subprocess] GitHub Copilot CLI was not found. Run copilot in a terminal to install it.\nCLI process exited with code 1",
+      ),
+      "inspect.start",
+    );
+    expect(shimError).toMatchObject({
+      code: "notInstalled",
+      retryable: false,
+      stage: "inspect.start",
+      diagnostic: "Native process details omitted.",
+    });
+    expect(JSON.stringify(shimError)).not.toContain("Run copilot in a terminal");
+
+    const enoentError = nativeError(
+      Object.assign(new Error("spawn C:\\missing\\copilot.exe ENOENT"), {
+        code: "ENOENT",
+        syscall: "spawn C:\\missing\\copilot.exe",
+      }),
+      "inspect.start",
+    );
+    expect(enoentError).toMatchObject({
+      code: "notInstalled",
+      retryable: false,
+      stage: "inspect.start",
+    });
+
+    const statEnoentError = nativeError(
+      Object.assign(new Error("ENOENT: no such file or directory, stat '/missing-project'"), {
+        code: "ENOENT",
+        syscall: "stat",
+      }),
+      "session.create",
+    );
+    expect(statEnoentError).toMatchObject({
+      code: "nativeFailure",
+      retryable: true,
+      stage: "session.create",
+    });
+
+    const moduleMissingError = nativeError(
+      new Error("Cannot find module '@github/copilot'"),
+      "inspect.start",
+    );
+    expect(moduleMissingError).toMatchObject({
+      code: "notInstalled",
+      retryable: false,
+      stage: "inspect.start",
+    });
+  });
+
   it("reports the bounded timeout duration", async () => {
     vi.useFakeTimers();
     try {

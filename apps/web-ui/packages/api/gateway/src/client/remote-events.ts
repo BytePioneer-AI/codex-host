@@ -13,6 +13,7 @@ import type {
 } from "@deepseek-ai/dsh-typert-protocol";
 import { isRemoteJsonValue, isTypertOwnedValue } from "@deepseek-ai/dsh-typert-protocol";
 import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
+import { composeAbortSignals } from "./abort-link.ts";
 import {
   REMOTE_EVENT_RESULT_ENDPOINT,
   REMOTE_EVENT_STREAM_ENDPOINT,
@@ -130,7 +131,8 @@ export class ClientRemoteEvents {
   ): Promise<void> {
     let clientId: RemoteEventClientId | undefined;
     const failed = new AbortController();
-    const generationSignal = AbortSignal.any([signal, failed.signal]);
+    const generation = composeAbortSignals(signal, failed.signal);
+    const generationSignal = generation.signal;
     const active = new Map<string, AbortController>();
     const tasks = new Set<Promise<void>>();
     const source = this.openStream(
@@ -161,12 +163,14 @@ export class ClientRemoteEvents {
         }
         const controller = new AbortController();
         active.set(frame.eventId, controller);
-        const deliverySignal = AbortSignal.any([generationSignal, controller.signal]);
+        const delivery = composeAbortSignals(generationSignal, controller.signal);
+        const deliverySignal = delivery.signal;
         const task = this.answer(frame, clientId, deliverySignal)
           .catch((error: unknown) => {
             if (!deliverySignal.aborted) failed.abort(error);
           })
           .finally(() => {
+            delivery.dispose();
             active.delete(frame.eventId);
             tasks.delete(task);
           });
@@ -180,6 +184,7 @@ export class ClientRemoteEvents {
         controller.abort(new Error("client api: Remote event generation ended"));
       }
       await Promise.allSettled(tasks);
+      generation.dispose();
     }
     if (failed.signal.aborted) {
       throw toError(failed.signal.reason, "client api: Remote event result delivery failed");

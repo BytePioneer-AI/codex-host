@@ -1,7 +1,7 @@
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { harnessModelRefSchema } from "@codexhost/shared-contracts";
+import { harnessModelRefSchema, harnessThinkingOptionIdSchema } from "@codexhost/shared-contracts";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
@@ -59,6 +59,132 @@ describe("parseOmpModelList", () => {
       }
     },
   );
+
+  it.each([
+    ["openai", "gpt-5", "openai-responses", ["priority"], false],
+    ["relay", "gpt-5", "openai-codex-responses", ["priority"], false],
+    ["openai-codex", "gpt-5", "openai-completions", ["priority"], false],
+    ["openai-codex", "gpt-5", undefined, ["priority"], false],
+    ["openai-codex", "other-model", "openai-codex-responses", ["priority"], false],
+    ["openai-codex", "gpt-5", "openai-codex-responses", undefined, true],
+    ["openai-codex", "gpt-5", "openai-codex-responses", [], true],
+    ["openai-codex", "gpt-5", "openai-codex-responses", ["ultrafast"], false],
+    ["openai-codex", "gpt-5", "openai-codex-responses", ["priority", "ultrafast"], true],
+  ] as const)(
+    "offers ordinary Fast only for eligible GPT models (%s/%s, %s, %j)",
+    (provider, id, api, serviceTiers, fast) => {
+      const model = { provider, id };
+      const models = parseOmpModelList(
+        JSON.stringify({ models: [{ ...model, api, reasoning: true, serviceTiers }] }),
+      );
+      if (!models) throw new Error("Expected a valid native catalog");
+      const catalog = normalizeOmpModelCatalog(models, model, null, null, true);
+      const index = createOmpModelIndex(models);
+      const legacyId = `omp-model-v1.${Buffer.from(JSON.stringify([provider, model.id])).toString("base64url")}`;
+      const ref = harnessModelRefSchema.parse({ id: `${provider}/${id}`, serviceTier: "priority" });
+      const legacy = harnessModelRefSchema.parse({ id: legacyId, serviceTier: "priority" });
+      expect(catalog.models.map((row) => row.ref)).toEqual([{ id: ref.id }]);
+      expect(catalog.models[0]?.fastModel).toEqual(fast ? ref : undefined);
+      expect(normalizeStoredOmpModelRef(legacy, catalog)).toEqual(fast ? ref : undefined);
+      if (fast) {
+        expect(resolveOmpModelRef(ref, index)).toEqual({ ...model, serviceTier: "priority" });
+      } else {
+        expect(() => resolveOmpModelRef(ref, index)).toThrow();
+      }
+      expect(() => resolveOmpModelRef({ ...ref, serviceTier: "ultrafast" }, index)).toThrow();
+      expect(
+        normalizeStoredOmpModelRef({ ...legacy, serviceTier: "ultrafast" }, catalog),
+      ).toBeUndefined();
+    },
+  );
+
+  it("always gives a draft a selectable base model, even if native acceleration is active", () => {
+    const model = {
+      provider: "openai-codex",
+      id: "gpt",
+      api: "openai-codex-responses",
+      reasoning: true,
+      serviceTiers: ["default"],
+    };
+    const active = { ...model, serviceTier: "priority" as const };
+    const catalog = normalizeOmpModelCatalog([model], active, null, null, true);
+    const index = createOmpModelIndex([model]);
+    const fast = index.ref(active);
+    expect(catalog.defaultModel).toEqual(index.ref(model));
+    expect(catalog.models[0]?.fastModel).toBeUndefined();
+    expect(() => resolveOmpModelRef(fast, index)).toThrow();
+    expect(resolveOmpModelRef(index.ref(model), index)).toEqual({
+      provider: model.provider,
+      id: model.id,
+    });
+  });
+
+  it("withholds Fast for an eligible model when the running OMP cannot apply it", () => {
+    const model = {
+      provider: "openai-codex",
+      id: "gpt-5",
+      api: "openai-codex-responses",
+      reasoning: true,
+    };
+    const catalog = normalizeOmpModelCatalog([model], model, null, null);
+    expect(catalog.models[0]?.fastModel).toBeUndefined();
+    expect(catalog.defaultModel).toEqual({ id: "openai-codex/gpt-5" });
+    const routed = { ...model, fastEligible: false as const };
+    expect(
+      normalizeOmpModelCatalog([routed], routed, null, null, true).models[0]?.fastModel,
+    ).toBeUndefined();
+  });
+
+  it("applies per-Model supported Thinking levels for listed and effective Models", () => {
+    const low = harnessThinkingOptionIdSchema.parse("low");
+    const high = harnessThinkingOptionIdSchema.parse("high");
+    const xhigh = harnessThinkingOptionIdSchema.parse("xhigh");
+    const catalog = normalizeOmpModelCatalog(
+      [
+        {
+          provider: "provider",
+          id: "model-a",
+          reasoning: true,
+          supportedThinkingOptionIds: [low, high],
+        },
+        {
+          provider: "provider",
+          id: "model-b",
+          reasoning: true,
+          supportedThinkingOptionIds: [high, xhigh],
+        },
+        {
+          provider: "provider",
+          id: "model-unmapped",
+          reasoning: true,
+        },
+        {
+          provider: "provider",
+          id: "model-plain",
+          reasoning: false,
+        },
+      ],
+      { provider: "provider", id: "model-a" },
+      [low, high],
+      high,
+    );
+    const byLabel = new Map(catalog.models.map((m) => [m.label, m]));
+    expect(byLabel.get("provider / model-a")?.supportedThinkingOptionIds).toEqual(["low", "high"]);
+    expect(byLabel.get("provider / model-b")?.supportedThinkingOptionIds).toEqual([
+      "high",
+      "xhigh",
+    ]);
+    expect(byLabel.get("provider / model-unmapped")?.supportedThinkingOptionIds).toEqual([
+      "off",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ]);
+    expect(byLabel.get("provider / model-plain")?.supportedThinkingOptionIds).toEqual(["off"]);
+  });
 
   it.each(["not json", "{}", '{"models":[{"provider":"p","id":"m"}]}', '{"models":[{"id":"m"}]}'])(
     "rejects output %j",

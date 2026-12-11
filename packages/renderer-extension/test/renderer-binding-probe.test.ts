@@ -6,6 +6,7 @@ import {
   harnessPermissionModeCatalogSchema,
   harnessPermissionModeIdSchema,
   harnessThinkingOptionIdSchema,
+  hostThreadIdSchema,
   decodeHarnessPluginRoute,
 } from "@codexhost/shared-contracts";
 import { describe, expect, it, vi } from "vitest";
@@ -36,6 +37,7 @@ import {
   shouldReloadExternalCatalogAfterAvailabilityRefresh,
   shouldRetryExternalThreadUsage,
   shouldTransferComposerState,
+  openLocalDesktopThread,
 } from "../src/renderer-binding-probe.js";
 import {
   editorForElement,
@@ -63,7 +65,7 @@ import {
 const noNativeRequest = { closest: () => null, querySelector: () => null };
 
 describe("Renderer connection diagnostics", () => {
-  it.each(["kiro-cli", "codebuddy", "workbuddy"] as const)(
+  it.each(["kiro-cli", "codebuddy", "workbuddy", "workbuddy-cn"] as const)(
     "round trips %s effort without reviving a choice cleared by the native model",
     (agent) => {
       const model = harnessModelRefSchema.parse({ id: "adjustable" });
@@ -1654,6 +1656,19 @@ describe("Renderer Composer DOM behavior", () => {
       draftThinkingOptionForModel(catalog, plainModel, harnessThinkingOptionIdSchema.parse("max")),
     ).toBe("off");
     expect(draftThinkingOptionForModel(catalog, reasoningModel, undefined)).toBe("high");
+    const preferred = harnessModelCatalogSchema.parse({
+      ...catalog,
+      defaultThinkingOptionId: undefined,
+      models: [
+        {
+          ref: reasoningModel,
+          label: "Reasoning",
+          supportedThinkingOptionIds: ["max", "off", "high"],
+        },
+        ...catalog.models.slice(1),
+      ],
+    });
+    expect(draftThinkingOptionForModel(preferred, reasoningModel, undefined)).toBe("max");
   });
 
   it("retains the previous Thinking option only for Models without thinking selection", () => {
@@ -1838,5 +1853,53 @@ describe("Renderer Composer DOM behavior", () => {
     }
 
     expect(write).not.toHaveBeenCalled();
+  });
+
+  it("opens local Desktop Threads via native route first and falls back to sidebar click only when navigation fails", async () => {
+    const threadId = hostThreadIdSchema.parse("role-thread-1");
+    const controller = new AbortController();
+    const opened: string[] = [];
+
+    await openLocalDesktopThread(
+      threadId,
+      controller.signal,
+      async (id) => {
+        opened.push(`native:${id}`);
+      },
+      async (id) => {
+        opened.push(`fallback:${id}`);
+      },
+    );
+    expect(opened).toEqual(["native:role-thread-1"]);
+
+    opened.length = 0;
+    await openLocalDesktopThread(
+      threadId,
+      controller.signal,
+      async () => {
+        throw new Error("Codex navigation is unavailable");
+      },
+      async (id, options) => {
+        opened.push(`fallback:${options.hostId}:${id}`);
+      },
+    );
+    expect(opened).toEqual(["fallback:local:role-thread-1"]);
+
+    opened.length = 0;
+    const abortController = new AbortController();
+    await expect(
+      openLocalDesktopThread(
+        threadId,
+        abortController.signal,
+        async () => {
+          abortController.abort(new DOMException("aborted", "AbortError"));
+          throw abortController.signal.reason;
+        },
+        async (id) => {
+          opened.push(`fallback:${id}`);
+        },
+      ),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(opened).toEqual([]);
   });
 });

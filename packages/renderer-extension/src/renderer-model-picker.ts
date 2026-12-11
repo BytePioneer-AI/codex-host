@@ -128,6 +128,28 @@ export interface RendererModelPickerControl {
   dispose(): void;
 }
 
+interface PickerRenderCache {
+  modelButtonLabel?: HTMLSpanElement | undefined;
+  thinkingHeading?: HTMLElement | undefined;
+  modelsRef?: HarnessModelCatalog["models"] | undefined;
+  modelsSignature?: string | undefined;
+  catalogSignature?: string | undefined;
+  favoritesOrderKey?: string | undefined;
+  selectedModelKey?: string | null | undefined;
+  lastPickerDisabled?: boolean | undefined;
+}
+
+const pickerRenderCache = new WeakMap<RendererModelPickerControl, PickerRenderCache>();
+
+function getPickerCache(control: RendererModelPickerControl): PickerRenderCache {
+  let cache = pickerRenderCache.get(control);
+  if (!cache) {
+    cache = {};
+    pickerRenderCache.set(control, cache);
+  }
+  return cache;
+}
+
 // A Composer remount inherits its previous Model view. New controls start from
 // the newest rejection already presented, so a remount never replays a notice.
 let latestPresentedSelectionErrorId = 0;
@@ -321,7 +343,7 @@ function positionMainMenu(control: RendererModelPickerControl): void {
 
 function positionAdvancedMenus(control: RendererModelPickerControl): void {
   positionMainMenu(control);
-  positionModelMenu(control);
+  if (popoverOpen(control.modelMenu)) positionModelMenu(control);
 }
 
 function positionModelMenu(control: RendererModelPickerControl, standalone = false): void {
@@ -396,20 +418,42 @@ function applyModelSearchFilter(control: RendererModelPickerControl): void {
 }
 
 function syncFavorite(option: ModelOptionControl, favorite: boolean): void {
-  option.favorite.setAttribute("aria-pressed", String(favorite));
+  const pressed = String(favorite);
+  if (option.favorite.getAttribute("aria-pressed") === pressed) return;
+  option.favorite.setAttribute("aria-pressed", pressed);
   const label = `${favorite ? "Unfavorite" : "Favorite"} ${option.label}`;
   option.favorite.setAttribute("aria-label", label);
   option.favorite.title = label;
 }
 
+function favoritesOrderKey(control: RendererModelPickerControl, pending: boolean): string {
+  const sorted = [...control.favorites].sort();
+  return `${pending ? 1 : 0}:${control.options.size}:${sorted.join("\0")}`;
+}
+
 function orderModelFavorites(control: RendererModelPickerControl): void {
+  const cache = getPickerCache(control);
+  const pending = modelFavoritesPending(control.harnessId);
+  const key = favoritesOrderKey(control, pending);
+  if (cache.favoritesOrderKey === key) return;
+  cache.favoritesOrderKey = key;
+
   // Map iteration preserves the Harness catalog order within each partition.
+  let cursor: ChildNode | null = control.searchEmpty.nextSibling;
   for (const favorite of [true, false]) {
     for (const [id, option] of control.options) {
       const isFavorite = control.favorites.has(id);
-      syncFavorite(option, isFavorite);
-      option.favorite.disabled = modelFavoritesPending(control.harnessId);
-      if (isFavorite === favorite) control.modelMenu.append(option.row);
+      if (favorite) {
+        syncFavorite(option, isFavorite);
+        if (option.favorite.disabled !== pending) option.favorite.disabled = pending;
+      }
+      if (isFavorite === favorite) {
+        if (option.row === cursor) {
+          cursor = cursor.nextSibling;
+        } else {
+          control.modelMenu.insertBefore(option.row, cursor);
+        }
+      }
     }
   }
 }
@@ -497,6 +541,7 @@ export function mountRendererModelPicker(
   menu.style.margin = "0";
   menu.style.padding = "4px";
   menu.style.border = "0";
+  menu.style.contain = "layout style";
   trigger.setAttribute("aria-controls", menu.id);
 
   const modelButton = document.createElement("button");
@@ -521,6 +566,7 @@ export function mountRendererModelPicker(
   modelMenu.style.border = "0";
   modelMenu.style.maxHeight = `min(${RENDERER_MODEL_PICKER_MODEL_MENU_MAX_HEIGHT}px, 60vh)`;
   modelMenu.style.overflowY = "auto";
+  modelMenu.style.contain = "layout style";
   modelButton.setAttribute("aria-controls", modelMenu.id);
 
   const options = new Map<string, ModelOptionControl>();
@@ -534,7 +580,7 @@ export function mountRendererModelPicker(
   searchInput.className = SEARCH_INPUT_CLASSES;
   const header = document.createElement("div");
   header.style.position = "sticky";
-  header.style.top = "0";
+  header.style.top = "-4px";
   header.style.zIndex = "2";
   header.style.margin = "-4px";
   header.style.padding = "4px";
@@ -832,17 +878,20 @@ export function mountRendererModelPicker(
 
 function rebuildOptions(control: RendererModelPickerControl, view: RendererModelControlView): void {
   const presentation = rendererModelPickerPresentation(view);
+  const cache = getPickerCache(control);
   const focused = document.activeElement;
   const submenuHadFocus = control.modelMenu.contains(focused);
   for (const option of control.options.values()) option.row.remove();
   control.options.clear();
   control.thinkingOptions.clear();
   control.menu.replaceChildren();
+  cache.thinkingHeading = undefined;
   control.searchInput.hidden = (view.catalog?.models.length ?? 0) <= 4;
   if (control.searchInput.hidden) control.searchInput.value = "";
 
   if (presentation.showThinkingSection) {
-    control.menu.append(createHeading("Thinking"));
+    cache.thinkingHeading = createHeading("");
+    control.menu.append(cache.thinkingHeading);
     for (const option of presentation.thinkingOptions) {
       const button = document.createElement("button");
       button.type = "button";
@@ -868,6 +917,7 @@ function rebuildOptions(control: RendererModelPickerControl, view: RendererModel
   modelText.textContent = presentation.modelLabel;
   modelText.className = "min-w-0 flex-1 truncate";
   modelText.title = presentation.modelLabel;
+  cache.modelButtonLabel = modelText;
   const modelChevron = document.createElement("span");
   modelChevron.textContent = "\u203a";
   modelChevron.setAttribute("aria-hidden", "true");
@@ -875,6 +925,7 @@ function rebuildOptions(control: RendererModelPickerControl, view: RendererModel
   control.modelButton.replaceChildren(modelText, modelChevron);
   control.menu.append(control.modelButton);
 
+  const pending = modelFavoritesPending(control.harnessId);
   for (const model of view.catalog?.models ?? []) {
     const button = document.createElement("button");
     button.type = "button";
@@ -898,17 +949,30 @@ function rebuildOptions(control: RendererModelPickerControl, view: RendererModel
     favorite.dataset.favoriteModelId = model.ref.id;
     favorite.append(createModelFavoriteIcon(document));
     row.append(button, favorite);
-    control.options.set(harnessModelRefKey(model.ref), {
+    const id = harnessModelRefKey(model.ref);
+    const option: ModelOptionControl = {
       row,
       favorite,
       label: model.label,
       button,
       check,
       searchText: `${model.label} ${model.ref.id}`.toLowerCase(),
-    });
-    control.modelMenu.append(row);
+    };
+    const isFavorite = control.favorites.has(id);
+    syncFavorite(option, isFavorite);
+    favorite.disabled = pending;
+    control.options.set(id, option);
   }
-  orderModelFavorites(control);
+  const fragment = document.createDocumentFragment();
+  for (const favorite of [true, false]) {
+    for (const [id, option] of control.options) {
+      if (control.favorites.has(id) === favorite) fragment.append(option.row);
+    }
+  }
+  control.modelMenu.append(fragment);
+  cache.favoritesOrderKey = favoritesOrderKey(control, pending);
+  cache.selectedModelKey = undefined;
+  cache.lastPickerDisabled = undefined;
   applyModelSearchFilter(control);
   if (
     popoverOpen(control.modelMenu) &&
@@ -954,12 +1018,19 @@ export function renderRendererModelPicker(
   harnessId = "",
   locale: RendererSettingsLocale = "en",
 ): void {
-  if (control.harnessId !== harnessId) {
+  const cache = getPickerCache(control);
+  const harnessChanged = control.harnessId !== harnessId;
+  if (harnessChanged) {
     control.close();
     control.selectionNotice.hide();
     control.harnessId = harnessId;
     control.favorites = readModelFavorites(harnessId);
-    delete control.root.dataset.catalogSignature;
+    cache.modelsRef = undefined;
+    cache.modelsSignature = undefined;
+    cache.catalogSignature = undefined;
+    cache.favoritesOrderKey = undefined;
+    cache.selectedModelKey = undefined;
+    cache.lastPickerDisabled = undefined;
   }
   control.root.style.display = visible ? "inline-flex" : "none";
   control.root.style.alignItems = "center";
@@ -986,20 +1057,36 @@ export function renderRendererModelPicker(
     control.refreshButton.toggleAttribute("data-refreshing", view.refreshing === true);
   }
   const presentation = rendererModelPickerPresentation(view);
-  const catalogSignature = JSON.stringify({
-    models: view.catalog?.models,
+  const models = view.catalog?.models;
+  if (models !== cache.modelsRef) {
+    cache.modelsRef = models;
+    cache.modelsSignature = models ? JSON.stringify(models) : "";
+  }
+  const thinkingSignature = JSON.stringify({
     thinkingOptions: presentation.thinkingOptions,
     showThinkingSection: presentation.showThinkingSection,
-    modelLabel: presentation.modelLabel,
   });
-  // While the popover is open and the picker passes through a transient state
-  // (conversation target rebind or catalog reload during turn renders), keep the
-  // already-rendered menu stable: do not rebuild it to an empty list or
-  // force-close it under the pointer. It refreshes once a real catalog returns.
+  const catalogSignature = `${cache.modelsSignature ?? ""}\u0000${thinkingSignature}`;
+  // While the popover is open or the same Harness passes through a transient
+  // loading state (e.g. switching sessions), keep the already-rendered model
+  // list DOM intact instead of tearing down and recreating every row.
   const keepOpenMenu = popoverOpen(control.menu) && isTransientPickerState(view);
-  if (control.root.dataset.catalogSignature !== catalogSignature && !keepOpenMenu) {
+  const keepExistingOptions =
+    !harnessChanged &&
+    isTransientPickerState(view) &&
+    view.catalog === undefined &&
+    control.options.size > 0;
+  if (cache.catalogSignature !== catalogSignature && !keepOpenMenu && !keepExistingOptions) {
     rebuildOptions(control, view);
-    control.root.dataset.catalogSignature = catalogSignature;
+    cache.catalogSignature = catalogSignature;
+  } else if (cache.modelButtonLabel) {
+    syncRendererLabelText(cache.modelButtonLabel, presentation.modelLabel);
+    if (cache.modelButtonLabel.title !== presentation.modelLabel) {
+      cache.modelButtonLabel.title = presentation.modelLabel;
+    }
+  }
+  if (cache.thinkingHeading) {
+    syncRendererLabelText(cache.thinkingHeading, messages.thinkingMenuTitle);
   }
 
   syncRendererLabelText(control.label, presentation.modelLabel);
@@ -1039,22 +1126,49 @@ export function renderRendererModelPicker(
   // focused element blurs it, which would drop the cursor out of the box during
   // transient states (e.g. "selecting"). Filtering is client-side and safe.
 
-  for (const [modelId, option] of control.options) {
-    const selected = sameHarnessModelRef(
-      harnessModelRefFromKey(modelId),
-      catalogModelForRef(view.catalog, view.selected)?.ref,
-    );
-    option.button.setAttribute("aria-checked", String(selected));
+  const selectedRef = catalogModelForRef(view.catalog, view.selected)?.ref;
+  const selectedModelKey = selectedRef ? harnessModelRefKey(selectedRef) : null;
+  const syncOptionRow = (option: ModelOptionControl, selected: boolean): void => {
+    const checked = String(selected);
+    if (option.button.getAttribute("aria-checked") !== checked) {
+      option.button.setAttribute("aria-checked", checked);
+    }
     option.button.classList.toggle("bg-token-list-hover-background", selected);
-    option.button.disabled = pickerDisabled;
-    option.check.style.visibility = selected ? "visible" : "hidden";
+    if (option.button.disabled !== pickerDisabled) option.button.disabled = pickerDisabled;
+    const visibility = selected ? "visible" : "hidden";
+    if (option.check.style.visibility !== visibility) option.check.style.visibility = visibility;
+  };
+  if (cache.lastPickerDisabled !== pickerDisabled) {
+    for (const [modelId, option] of control.options) {
+      syncOptionRow(
+        option,
+        selectedRef !== undefined &&
+          sameHarnessModelRef(harnessModelRefFromKey(modelId), selectedRef),
+      );
+    }
+  } else if (cache.selectedModelKey !== selectedModelKey) {
+    if (cache.selectedModelKey) {
+      const prev = control.options.get(cache.selectedModelKey);
+      if (prev) syncOptionRow(prev, false);
+    }
+    if (selectedModelKey) {
+      const next = control.options.get(selectedModelKey);
+      if (next) syncOptionRow(next, true);
+    }
   }
+  cache.selectedModelKey = selectedModelKey;
+  cache.lastPickerDisabled = pickerDisabled;
   for (const [thinkingOptionId, option] of control.thinkingOptions) {
     const selected = thinkingOptionId === view.selectedThinkingOptionId;
-    option.button.setAttribute("aria-checked", String(selected));
+    const checked = String(selected);
+    if (option.button.getAttribute("aria-checked") !== checked) {
+      option.button.setAttribute("aria-checked", checked);
+    }
     option.button.classList.toggle("bg-token-list-hover-background", selected);
-    option.button.disabled = pickerDisabled || !presentation.thinkingSelectionEnabled;
-    option.check.style.visibility = selected ? "visible" : "hidden";
+    const thinkingDisabled = pickerDisabled || !presentation.thinkingSelectionEnabled;
+    if (option.button.disabled !== thinkingDisabled) option.button.disabled = thinkingDisabled;
+    const visibility = selected ? "visible" : "hidden";
+    if (option.check.style.visibility !== visibility) option.check.style.visibility = visibility;
   }
   // Last, so the notice anchors to the trigger's final layout for this render.
   syncModelSelectionNotice(control, view, locale);

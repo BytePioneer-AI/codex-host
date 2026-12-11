@@ -1,0 +1,472 @@
+/** Settings → General row for configuring voice transcription across 4 protocol modes. */
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import {
+  isValidVoiceBaseUrl,
+  type VoiceConfigSnapshot,
+  type VoiceProviderConfigSnapshot,
+  type VoiceProviderMode,
+} from "@codexhost/shared-contracts";
+import { IconChevronDownOutlineRegular, Menu } from "@deepseek-ai/dsh-client-ui-primitives";
+import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
+import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
+import { ApiError, voiceApi } from "./api.ts";
+import css from "./VoiceSettingsRow.module.css";
+
+export type VoiceSettingsRowProps = PropsRuntime<"settings.general.item"> &
+  PropsLocale<"codexhostImport">;
+
+type CustomVoiceProviderMode = Exclude<VoiceProviderMode, "codex">;
+
+const DEFAULT_DEEPSEEK_HOST = "api.deepseek.com";
+
+const MODE_OPTIONS = [
+  { id: "codex", labelKey: "voiceSettings.mode.codex" },
+  { id: "openai-compatible", labelKey: "voiceSettings.mode.openaiCompatible" },
+  { id: "deepseek-asr", labelKey: "voiceSettings.mode.deepseekAsr" },
+  { id: "openai-chat-audio", labelKey: "voiceSettings.mode.openaiChatAudio" },
+] as const satisfies readonly { id: VoiceProviderMode; labelKey: string }[];
+
+function hostFromUrl(value: string): string | null {
+  if (!isValidVoiceBaseUrl(value)) return null;
+  try {
+    return new URL(value.trim()).host;
+  } catch {
+    return null;
+  }
+}
+
+function slotForMode(
+  snapshot: VoiceConfigSnapshot | null,
+  targetMode: CustomVoiceProviderMode,
+): VoiceProviderConfigSnapshot {
+  if (snapshot?.providers) return snapshot.providers[targetMode];
+  if (snapshot && snapshot.mode === targetMode) {
+    return {
+      baseUrl: snapshot.baseUrl,
+      model: snapshot.model,
+      hasApiKey: snapshot.hasApiKey,
+      ...(snapshot.apiKeyHint !== undefined ? { apiKeyHint: snapshot.apiKeyHint } : {}),
+    };
+  }
+  return { baseUrl: "", model: "", hasApiKey: false };
+}
+
+export function VoiceSettingsRow({ t }: VoiceSettingsRowProps): ReactNode {
+  const id = useId();
+  const selectorRef = useRef<HTMLButtonElement>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [snapshot, setSnapshot] = useState<VoiceConfigSnapshot | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [mode, setMode] = useState<VoiceProviderMode>("codex");
+  const [baseUrl, setBaseUrl] = useState("");
+  const [model, setModel] = useState("");
+  const [apiKeyInput, setApiKeyInput] = useState("");
+  const [clearApiKey, setClearApiKey] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [feedback, setFeedback] = useState<{ kind: "saved" | "error"; text: string } | null>(null);
+
+  const loadDraftForMode = (
+    nextSnapshot: VoiceConfigSnapshot | null,
+    targetMode: VoiceProviderMode,
+  ): void => {
+    setMode(targetMode);
+    setApiKeyInput("");
+    setClearApiKey(false);
+    if (targetMode === "codex") {
+      setBaseUrl("");
+      setModel("");
+      return;
+    }
+    const slot = slotForMode(nextSnapshot, targetMode);
+    setBaseUrl(slot.baseUrl);
+    setModel(slot.model);
+  };
+
+  useEffect(() => {
+    let active = true;
+    void voiceApi.getConfig().then(
+      (next) => {
+        if (!active) return;
+        setSnapshot(next);
+        loadDraftForMode(next, next.mode);
+        setLoadError(null);
+        setLoading(false);
+      },
+      (error: unknown) => {
+        if (!active) return;
+        setLoadError(
+          error instanceof ApiError && error.code === "voice/host-incompatible"
+            ? t("voice.error.host-incompatible")
+            : t("voiceSettings.loadFailed"),
+        );
+        setLoading(false);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [t]);
+
+  const applySavedSnapshot = (next: VoiceConfigSnapshot): void => {
+    setSnapshot(next);
+    loadDraftForMode(next, next.mode);
+  };
+
+  const handleModeSelect = (nextMode: VoiceProviderMode): void => {
+    selectorRef.current?.focus({ preventScroll: true });
+    setMenuOpen(false);
+    if (saving || nextMode === mode) return;
+    setFeedback(null);
+    if (nextMode === "codex") {
+      setSaving(true);
+      void voiceApi
+        .setConfig({ mode: "codex" })
+        .then(
+          (saved) => {
+            applySavedSnapshot(saved);
+            setFeedback({ kind: "saved", text: t("voiceSettings.saved") });
+          },
+          (error: unknown) => {
+            setFeedback({
+              kind: "error",
+              text:
+                error instanceof ApiError && error.code === "voice/host-incompatible"
+                  ? t("voice.error.host-incompatible")
+                  : t("voiceSettings.saveFailed"),
+            });
+          },
+        )
+        .finally(() => {
+          setSaving(false);
+        });
+      return;
+    }
+    loadDraftForMode(snapshot, nextMode);
+  };
+
+  const currentSlot = mode === "codex" ? null : slotForMode(snapshot, mode);
+  const hasSavedKey = currentSlot?.hasApiKey ?? false;
+
+  const handleSave = (event: FormEvent<HTMLFormElement>): void => {
+    event.preventDefault();
+    if (saving || mode === "codex") return;
+    const trimmedUrl = baseUrl.trim();
+    const trimmedModel = model.trim();
+    const trimmedKey = apiKeyInput.trim();
+
+    if (mode === "openai-compatible") {
+      if (!isValidVoiceBaseUrl(trimmedUrl)) {
+        setFeedback({ kind: "error", text: t("voiceSettings.invalidBaseUrl") });
+        return;
+      }
+    } else if (mode === "deepseek-asr") {
+      if (trimmedUrl.length > 0 && !isValidVoiceBaseUrl(trimmedUrl)) {
+        setFeedback({ kind: "error", text: t("voiceSettings.invalidBaseUrl") });
+        return;
+      }
+      const willHaveKey = trimmedKey.length > 0 || (hasSavedKey && !clearApiKey);
+      if (!willHaveKey) {
+        setFeedback({ kind: "error", text: t("voiceSettings.apiKeyRequired") });
+        return;
+      }
+    } else if (mode === "openai-chat-audio") {
+      if (!isValidVoiceBaseUrl(trimmedUrl)) {
+        setFeedback({ kind: "error", text: t("voiceSettings.invalidBaseUrl") });
+        return;
+      }
+      if (!trimmedModel) {
+        setFeedback({ kind: "error", text: t("voiceSettings.modelRequired") });
+        return;
+      }
+    }
+
+    setSaving(true);
+    setFeedback(null);
+    const apiKeyParam = trimmedKey.length > 0 ? trimmedKey : clearApiKey ? null : undefined;
+    void voiceApi
+      .setConfig({
+        mode,
+        baseUrl: trimmedUrl,
+        ...(mode === "deepseek-asr" ? {} : { model: trimmedModel }),
+        ...(apiKeyParam !== undefined ? { apiKey: apiKeyParam } : {}),
+      })
+      .then(
+        (saved) => {
+          applySavedSnapshot(saved);
+          setFeedback({ kind: "saved", text: t("voiceSettings.saved") });
+        },
+        (error: unknown) => {
+          setFeedback({
+            kind: "error",
+            text:
+              error instanceof ApiError && error.code === "voice/host-incompatible"
+                ? t("voice.error.host-incompatible")
+                : error instanceof ApiError && error.code === "voice/invalid-config"
+                  ? mode === "deepseek-asr"
+                    ? t("voiceSettings.apiKeyRequired")
+                    : t("voiceSettings.invalidBaseUrl")
+                  : t("voiceSettings.saveFailed"),
+          });
+        },
+      )
+      .finally(() => {
+        setSaving(false);
+      });
+  };
+
+  const selectedOption = MODE_OPTIONS.find((option) => option.id === mode) ?? MODE_OPTIONS[0];
+  const savedSlot = mode === "codex" ? null : slotForMode(snapshot, mode);
+  const savedHost = savedSlot ? hostFromUrl(savedSlot.baseUrl) : null;
+
+  let subtitle: string;
+  if (loading) {
+    subtitle = t("voiceSettings.loading");
+  } else if (loadError !== null) {
+    subtitle = loadError;
+  } else if (mode === "codex") {
+    subtitle = snapshot?.codexAvailable
+      ? t("voiceSettings.status.codexAvailable")
+      : t("voiceSettings.status.codexUnavailable");
+  } else if (mode === "openai-compatible") {
+    subtitle =
+      snapshot?.mode === "openai-compatible" && savedHost !== null
+        ? t("voiceSettings.status.openaiCompatibleActive", { host: savedHost })
+        : t("voiceSettings.status.openaiCompatiblePending");
+  } else if (mode === "deepseek-asr") {
+    subtitle =
+      snapshot?.mode === "deepseek-asr" && savedSlot?.hasApiKey
+        ? t("voiceSettings.status.deepseekAsrActive", {
+            host: savedHost ?? DEFAULT_DEEPSEEK_HOST,
+          })
+        : t("voiceSettings.status.deepseekAsrPending");
+  } else {
+    subtitle =
+      snapshot?.mode === "openai-chat-audio" && savedHost !== null && Boolean(savedSlot?.model)
+        ? t("voiceSettings.status.openaiChatAudioActive", { host: savedHost })
+        : t("voiceSettings.status.openaiChatAudioPending");
+  }
+
+  const apiKeyPlaceholder = clearApiKey
+    ? t("voiceSettings.apiKeyClearingPlaceholder")
+    : hasSavedKey
+      ? currentSlot?.apiKeyHint
+        ? t("voiceSettings.apiKeySavedHintPlaceholder", { hint: currentSlot.apiKeyHint })
+        : t("voiceSettings.apiKeySavedPlaceholder")
+      : t("voiceSettings.apiKeyPlaceholder");
+
+  return (
+    <div className={css.section} data-voice-settings>
+      <div className={css.row}>
+        <div className={css.rowText}>
+          <div className={css.title} id={`${id}-title`}>
+            {t("voiceSettings.title")}
+          </div>
+          <div
+            className={loadError !== null ? css.descError : css.desc}
+            role={loadError !== null ? "alert" : undefined}
+          >
+            {subtitle}
+          </div>
+        </div>
+        <Menu
+          open={menuOpen}
+          onClose={() => {
+            setMenuOpen(false);
+          }}
+          items={MODE_OPTIONS.map((option) => ({
+            id: option.id,
+            label: t(option.labelKey),
+          }))}
+          selectedId={mode}
+          onSelect={(selectedId) => {
+            handleModeSelect(selectedId as VoiceProviderMode);
+          }}
+          align="end"
+          portal
+          anchor={
+            <button
+              ref={selectorRef}
+              type="button"
+              className={css.selector}
+              disabled={loading || saving || loadError !== null}
+              aria-labelledby={`${id}-title ${id}-mode-value`}
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              data-voice-mode-select
+              onClick={() => {
+                setMenuOpen((open) => !open);
+              }}
+            >
+              <span id={`${id}-mode-value`} className={css.selectorLabel}>
+                {t(selectedOption.labelKey)}
+              </span>
+              <IconChevronDownOutlineRegular size={14} className={css.chevron} />
+            </button>
+          }
+        />
+      </div>
+
+      {mode !== "codex" && loadError === null && (
+        <form className={css.panel} onSubmit={handleSave} data-voice-custom-panel={mode}>
+          {mode === "deepseek-asr" && (
+            <p className={css.modeNote}>{t("voiceSettings.note.deepseekAsr")}</p>
+          )}
+          {mode === "openai-chat-audio" && (
+            <p className={css.modeNote}>{t("voiceSettings.note.openaiChatAudio")}</p>
+          )}
+
+          <div className={css.fields}>
+            {mode !== "deepseek-asr" && (
+              <div className={css.field}>
+                <label htmlFor={`${id}-base-url`} className={css.label}>
+                  {t("voiceSettings.baseUrlLabel")}
+                </label>
+                <input
+                  id={`${id}-base-url`}
+                  type="url"
+                  className={css.input}
+                  value={baseUrl}
+                  placeholder={
+                    mode === "openai-chat-audio"
+                      ? "https://ark.cn-beijing.volces.com/api/v3"
+                      : "https://api.openai.com/v1"
+                  }
+                  autoComplete="off"
+                  spellCheck={false}
+                  disabled={saving}
+                  data-voice-base-url
+                  onChange={(event) => {
+                    setBaseUrl(event.currentTarget.value);
+                    setFeedback(null);
+                  }}
+                />
+              </div>
+            )}
+
+            {mode !== "deepseek-asr" && (
+              <div className={css.field}>
+                <label htmlFor={`${id}-model`} className={css.label}>
+                  {t(
+                    mode === "openai-chat-audio"
+                      ? "voiceSettings.modelRequiredLabel"
+                      : "voiceSettings.modelLabel",
+                  )}
+                </label>
+                <input
+                  id={`${id}-model`}
+                  type="text"
+                  className={css.input}
+                  value={model}
+                  placeholder={
+                    mode === "openai-chat-audio"
+                      ? "doubao-seed-2-0-lite-260215 / qwen3-asr-flash"
+                      : "whisper-1"
+                  }
+                  autoComplete="off"
+                  spellCheck={false}
+                  disabled={saving}
+                  data-voice-model
+                  onChange={(event) => {
+                    setModel(event.currentTarget.value);
+                    setFeedback(null);
+                  }}
+                />
+              </div>
+            )}
+
+            <div className={css.field}>
+              <label htmlFor={`${id}-api-key`} className={css.label}>
+                {t(
+                  mode === "deepseek-asr"
+                    ? "voiceSettings.apiKeyRequiredLabel"
+                    : "voiceSettings.apiKeyLabel",
+                )}
+              </label>
+              <div className={css.keyRow}>
+                <input
+                  id={`${id}-api-key`}
+                  type="password"
+                  className={css.input}
+                  value={apiKeyInput}
+                  placeholder={apiKeyPlaceholder}
+                  autoComplete="new-password"
+                  spellCheck={false}
+                  disabled={saving}
+                  data-voice-api-key
+                  onChange={(event) => {
+                    setApiKeyInput(event.currentTarget.value);
+                    if (clearApiKey) setClearApiKey(false);
+                    setFeedback(null);
+                  }}
+                />
+                {hasSavedKey && apiKeyInput.length === 0 && (
+                  <button
+                    type="button"
+                    className={css.clearKeyButton}
+                    disabled={saving}
+                    data-voice-clear-key
+                    onClick={() => {
+                      setClearApiKey((current) => !current);
+                      setFeedback(null);
+                    }}
+                  >
+                    {t(clearApiKey ? "voiceSettings.undoClearKey" : "voiceSettings.clearKey")}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {mode === "deepseek-asr" && (
+              <div className={css.field}>
+                <label htmlFor={`${id}-base-url`} className={css.label}>
+                  {t("voiceSettings.customBaseUrlOptionalLabel")}
+                </label>
+                <input
+                  id={`${id}-base-url`}
+                  type="url"
+                  className={css.input}
+                  value={baseUrl}
+                  placeholder="https://api.deepseek.com/v1/tools/asr"
+                  autoComplete="off"
+                  spellCheck={false}
+                  disabled={saving}
+                  data-voice-base-url
+                  onChange={(event) => {
+                    setBaseUrl(event.currentTarget.value);
+                    setFeedback(null);
+                  }}
+                />
+              </div>
+            )}
+          </div>
+
+          <div className={css.footer}>
+            <div
+              className={
+                feedback?.kind === "error"
+                  ? `${css.feedback} ${css.feedbackError}`
+                  : feedback?.kind === "saved"
+                    ? `${css.feedback} ${css.feedbackSaved}`
+                    : css.feedback
+              }
+              role={
+                feedback?.kind === "error"
+                  ? "alert"
+                  : feedback?.kind === "saved"
+                    ? "status"
+                    : undefined
+              }
+              data-voice-feedback={feedback?.kind}
+            >
+              {feedback?.text ?? ""}
+            </div>
+            <button type="submit" className={css.saveButton} disabled={saving} data-voice-save>
+              {t(saving ? "voiceSettings.saving" : "voiceSettings.save")}
+            </button>
+          </div>
+        </form>
+      )}
+    </div>
+  );
+}

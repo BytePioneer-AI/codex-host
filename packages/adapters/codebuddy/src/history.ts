@@ -4,6 +4,7 @@ import { access, readdir, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { environmentValue } from "@codexhost/harness-discovery";
 import {
   parseHostUsageRequest,
   type HostItemSnapshot,
@@ -80,17 +81,21 @@ export function codeBuddyCanonicalCwd(cwd: string) {
 export function codeBuddyConfigRoot(
   environment: NodeJS.ProcessEnv,
   profile: CodeBuddyRuntimeProfile,
+  source?: string,
 ) {
+  const value = (name: string) =>
+    process.platform === "win32" ? environmentValue(environment, name) : environment[name];
   const configuredRoot = profile.configDirectoryEnvironmentVariables
-    .map((name) => environment[name])
+    .map((name) => value(name))
     .find((value): value is string => typeof value === "string" && value.trim().length > 0);
-  return (
+  const root =
     configuredRoot ||
     path.join(
-      environment.HOME || environment.USERPROFILE || homedir(),
+      value("HOME") || value("USERPROFILE") || homedir(),
       profile.defaultConfigDirectoryName,
-    )
-  );
+    );
+  profile.validateConfigRoot?.(root, source);
+  return root;
 }
 
 export function codeBuddyPrimaryHistoryPath(

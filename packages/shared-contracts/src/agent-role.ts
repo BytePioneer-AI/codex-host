@@ -25,6 +25,10 @@ export const BUILTIN_ROLE_AVATAR_IDS = [
   "audio-otter",
   "scholar-otter",
   "data-otter",
+  "advisor-otter",
+  "builder-otter",
+  "wizard-otter",
+  "sailor-otter",
 ] as const;
 export const builtinRoleAvatarSchema = z.templateLiteral([
   "builtin:",
@@ -124,6 +128,8 @@ export const ROLES_SAVE_METHOD = "codexhost/roles/save";
 export const ROLES_DELETE_METHOD = "codexhost/roles/delete";
 export const ROLES_CATALOG_METHOD = "codexhost/roles/catalog";
 export const ROLES_LIKE_METHOD = "codexhost/roles/like";
+export const ROLES_AVATAR_METHOD = "codexhost/roles/avatar";
+export const ROLES_CHANGED_EVENT = "codexhost/roles/changed";
 
 export const ROLE_LIKES_MAX_PER_ROLE = 5;
 
@@ -131,10 +137,22 @@ export const ROLE_CATALOG_URL =
   "https://raw.githubusercontent.com/BytePioneer-AI/codexhost-extensions-registry/main/roles-catalog.json";
 export const ROLE_CATALOG_MIRROR_URL =
   "https://cdn.jsdelivr.net/gh/BytePioneer-AI/codexhost-extensions-registry@main/roles-catalog.json";
+export const ROLE_CATALOG_URLS = [
+  ROLE_CATALOG_URL,
+  ROLE_CATALOG_MIRROR_URL,
+  "https://fastly.jsdelivr.net/gh/BytePioneer-AI/codexhost-extensions-registry@main/roles-catalog.json",
+  "https://gcore.jsdelivr.net/gh/BytePioneer-AI/codexhost-extensions-registry@main/roles-catalog.json",
+] as const;
 export const ROLE_CATALOG_ASSET_BASE_URL =
   "https://raw.githubusercontent.com/BytePioneer-AI/codexhost-extensions-registry/main/roles/assets";
 export const ROLE_CATALOG_ASSET_MIRROR_BASE_URL =
   "https://cdn.jsdelivr.net/gh/BytePioneer-AI/codexhost-extensions-registry@main/roles/assets";
+export const ROLE_CATALOG_ASSET_BASE_URLS = [
+  ROLE_CATALOG_ASSET_BASE_URL,
+  ROLE_CATALOG_ASSET_MIRROR_BASE_URL,
+  "https://fastly.jsdelivr.net/gh/BytePioneer-AI/codexhost-extensions-registry@main/roles/assets",
+  "https://gcore.jsdelivr.net/gh/BytePioneer-AI/codexhost-extensions-registry@main/roles/assets",
+] as const;
 export const ROLE_CATALOG_SUBMIT_URL =
   "https://github.com/BytePioneer-AI/codexhost-extensions-registry/issues/new?template=submit-role.yml";
 export const ROLE_CATALOG_STATS_URL = "https://ext-stats.chost.dev";
@@ -172,6 +190,12 @@ export const rolesLikeResultSchema = z.object({
   maxLikes: z.literal(ROLE_LIKES_MAX_PER_ROLE),
   limitReached: z.boolean().optional(),
 });
+export const rolesAvatarParamsSchema = z.object({
+  avatar: customRoleAvatarSchema,
+});
+export const rolesAvatarResultSchema = z.object({
+  dataUrl: z.string().nullable(),
+});
 
 export type RoleSlug = z.infer<typeof roleSlugSchema>;
 export type RoleAccentColor = z.infer<typeof roleAccentColorSchema>;
@@ -199,3 +223,5 @@ export type RolesCatalogParams = z.infer<typeof rolesCatalogParamsSchema>;
 export type RolesCatalogResult = z.infer<typeof rolesCatalogResultSchema>;
 export type RolesLikeParams = z.infer<typeof rolesLikeParamsSchema>;
 export type RolesLikeResult = z.infer<typeof rolesLikeResultSchema>;
+export type RolesAvatarParams = z.infer<typeof rolesAvatarParamsSchema>;
+export type RolesAvatarResult = z.infer<typeof rolesAvatarResultSchema>;

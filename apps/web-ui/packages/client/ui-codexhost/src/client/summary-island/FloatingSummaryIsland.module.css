@@ -1,0 +1,389 @@
+/* Codex-style floating `rounded-2xl` summary island anchored directly below the
+ * top-right toggle button (never shifts or compresses the centered conversation). */
+
+.island {
+  --csp-bg: var(--dsw-alias-bg-layer-1);
+  --csp-ring: rgb(15 23 42 / 7.5%);
+  --csp-shadow:
+    0 1px 2px rgb(15 23 42 / 3%), 0 8px 24px -4px rgb(15 23 42 / 6.5%),
+    0 16px 36px -12px rgb(15 23 42 / 5%);
+
+  position: absolute;
+  top: 50px;
+  right: var(--csp-right, 14px);
+  z-index: 20;
+  width: var(--csp-width, 300px);
+  max-height: calc(100% - 68px);
+  display: flex;
+  flex-direction: column;
+  padding: 14px 0;
+  border: 0;
+  border-radius: 22px;
+  background: var(--csp-bg);
+  box-shadow:
+    0 0 0 1px var(--csp-ring),
+    var(--csp-shadow);
+  color: var(--dsw-alias-label-primary);
+  box-sizing: border-box;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  transform-origin: top right;
+  opacity: 0;
+  transform: translate3d(calc(100% + var(--csp-right, 14px) + 8px), 0, 0);
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    transform 230ms cubic-bezier(0.4, 0, 0.2, 1),
+    opacity 180ms ease,
+    visibility 0s linear 230ms;
+  will-change: transform, opacity;
+}
+
+.island[data-open="true"] {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+  visibility: visible;
+  pointer-events: auto;
+  transition:
+    transform 300ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 0s;
+}
+
+.island[data-mode="overlay"] {
+  z-index: 26;
+  transform: translate3d(0, -6px, 0) scale(0.975);
+  transition:
+    transform 170ms cubic-bezier(0.4, 0, 1, 1),
+    opacity 150ms ease,
+    visibility 0s linear 170ms;
+}
+
+.island[data-mode="overlay"][data-open="true"] {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+  transition:
+    transform 230ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 0s;
+}
+
+@starting-style {
+  .island[data-open="true"] {
+    opacity: 0;
+    transform: translate3d(calc(100% + var(--csp-right, 14px) + 8px), 0, 0);
+  }
+
+  .island[data-mode="overlay"][data-open="true"] {
+    opacity: 0;
+    transform: translate3d(0, -6px, 0) scale(0.975);
+  }
+}
+
+.islandCompact {
+  padding: 12px 0;
+  border-radius: 20px;
+}
+
+.island::-webkit-scrollbar {
+  display: none;
+}
+
+:global(body[data-ds-dark-theme]) .island {
+  --csp-ring: rgb(255 255 255 / 9%);
+  --csp-shadow: 0 2px 6px rgb(0 0 0 / 28%), 0 12px 32px -4px rgb(0 0 0 / 42%);
+}
+
+.sectionList {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sectionHeader {
+  height: 24px;
+  padding: 0 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sectionTitle {
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 400;
+  color: var(--dsw-alias-label-tertiary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.itemList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 20px;
+  min-width: 0;
+}
+
+.itemBtn {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 0;
+  border: 0;
+  background: transparent;
+  color: color-mix(in srgb, var(--dsw-alias-label-primary) 86%, transparent);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  box-sizing: border-box;
+  isolation: isolate;
+  transition:
+    color 140ms ease,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.itemBtn::before {
+  content: "";
+  position: absolute;
+  inset: 0 -10px;
+  z-index: -1;
+  border-radius: 10px;
+  background: transparent;
+  transition: background-color 140ms ease;
+}
+
+.itemBtn:hover:not(:disabled) {
+  color: var(--dsw-alias-label-primary);
+}
+
+.itemBtn:hover:not(:disabled)::before {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.itemBtn:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.itemBtn:disabled {
+  cursor: default;
+}
+
+.itemBtn:focus-visible {
+  outline: none;
+}
+
+.itemBtn:focus-visible::before {
+  box-shadow: inset 0 0 0 1.5px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+}
+
+.itemIcon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  color: var(--dsw-alias-label-secondary);
+  transition: color 140ms ease;
+}
+
+.itemIconCrisp {
+  color: var(--dsw-alias-label-primary);
+}
+
+.itemBtn:hover:not(:disabled) .itemIcon {
+  color: var(--dsw-alias-label-primary);
+}
+
+.itemLabel {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13.5px;
+  line-height: 20px;
+  font-weight: 400;
+  color: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.itemLabelPrimary {
+  color: var(--dsw-alias-label-primary);
+}
+
+.itemLabelMuted {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.itemTrailing {
+  flex: none;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 400;
+  color: var(--dsw-alias-label-tertiary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.diffStats {
+  flex: none;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 450;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.diffStatAdd {
+  color: var(--dsw-alias-file-diff-added-marker, #16a34a);
+}
+
+.diffStatDel {
+  color: var(--dsw-alias-file-diff-deleted-marker, #dc2626);
+}
+
+.overflowRow {
+  padding: 2px 0 2px 26px;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 400;
+  color: var(--dsw-alias-label-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Compact gutter refinement (e.g. 1440px laptop with left sidebar open):
+ * preserves zero overlap against centered chat bubbles while keeping single-line rows legible. */
+.islandCompact .sectionList {
+  gap: 8px;
+}
+
+.islandCompact .sectionHeader {
+  height: 24px;
+  padding: 0 12px;
+}
+
+.islandCompact .sectionTitle {
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.islandCompact .itemList {
+  padding: 0 12px;
+}
+
+.islandCompact .itemBtn {
+  gap: 6px;
+  min-height: 28px;
+  padding: 4px 0;
+}
+
+.islandCompact .itemIcon {
+  width: 14px;
+  height: 14px;
+}
+
+.islandCompact .itemBtn::before {
+  inset: 0 -6px;
+}
+
+.islandCompact .itemLabel {
+  font-size: 12.5px;
+  line-height: 18px;
+}
+
+.islandCompact .itemTrailing {
+  font-size: 11px;
+  line-height: 15px;
+}
+
+.islandCompact .diffStats {
+  gap: 4px;
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.islandCompact .overflowRow {
+  padding: 1px 0 1px 22px;
+  font-size: 11px;
+  line-height: 15px;
+}
+
+/* ==================== Header Toggle Button (28px Round Ghost) ==================== */
+
+.toggleBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  corner-shape: round;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  transition:
+    background-color 180ms ease,
+    color 180ms ease,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.toggleBtn:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.toggleBtn:active {
+  transform: scale(0.92);
+}
+
+.toggleBtnActive {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 7.5%, transparent);
+  color: var(--dsw-alias-label-primary);
+}
+
+:global(body[data-ds-dark-theme]) .toggleBtnActive {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 13%, transparent);
+}
+
+.toggleBtn:focus-visible {
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .island,
+  .island[data-open="true"],
+  .itemBtn,
+  .itemBtn::before,
+  .itemIcon,
+  .toggleBtn {
+    transition: none;
+    animation: none;
+  }
+
+  .island {
+    transform: none;
+  }
+}

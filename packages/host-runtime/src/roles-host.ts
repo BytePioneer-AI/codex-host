@@ -1,4 +1,5 @@
 import {
+  ROLES_AVATAR_METHOD,
   ROLES_CATALOG_METHOD,
   ROLES_DELETE_METHOD,
   ROLES_GET_METHOD,
@@ -6,6 +7,7 @@ import {
   ROLES_LIST_METHOD,
   ROLES_SAVE_METHOD,
   jsonValueSchema,
+  rolesAvatarParamsSchema,
   rolesCatalogParamsSchema,
   rolesDeleteParamsSchema,
   rolesGetParamsSchema,
@@ -26,6 +28,7 @@ const roleMethods: ReadonlySet<string> = new Set([
   ROLES_DELETE_METHOD,
   ROLES_CATALOG_METHOD,
   ROLES_LIKE_METHOD,
+  ROLES_AVATAR_METHOD,
 ]);
 
 export function isRoleMethod(method: string): boolean {
@@ -36,6 +39,7 @@ export async function handleRoleRequest(
   request: JsonRpcRequest,
   store: RoleStore,
   catalog?: RoleCatalogService,
+  onChanged?: () => void,
 ) {
   const invalid = () => rpcError(request, -32602, "Invalid Role request");
   const reply = (result: unknown) =>
@@ -62,11 +66,16 @@ export async function handleRoleRequest(
         );
         input = { ...input, avatar: materialized };
       }
-      return reply({ role: await store.save(input) });
+      const saved = await store.save(input);
+      onChanged?.();
+      return reply({ role: saved });
     }
     case ROLES_DELETE_METHOD: {
       const params = rolesDeleteParamsSchema.safeParse(request.params);
-      return params.success ? reply({ deleted: await store.delete(params.data.slug) }) : invalid();
+      if (!params.success) return invalid();
+      const deleted = await store.delete(params.data.slug);
+      if (deleted) onChanged?.();
+      return reply({ deleted });
     }
     case ROLES_CATALOG_METHOD: {
       if (!catalog) {
@@ -81,6 +90,12 @@ export async function handleRoleRequest(
       }
       const params = rolesLikeParamsSchema.safeParse(request.params);
       return params.success ? reply(await catalog.likeRole(params.data.slug)) : invalid();
+    }
+    case ROLES_AVATAR_METHOD: {
+      const params = rolesAvatarParamsSchema.safeParse(request.params);
+      return params.success
+        ? reply({ dataUrl: await store.readCustomAvatarDataUrl(params.data.avatar) })
+        : invalid();
     }
     default:
       return rpcError(request, -32601, "Unknown Role method");

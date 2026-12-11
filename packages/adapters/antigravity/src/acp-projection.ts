@@ -68,6 +68,25 @@ function bodyText(content: unknown): string {
     .join("\n");
 }
 
+function isDaemonToolInput(args: unknown, depth = 0): boolean {
+  if (depth > 8) return false;
+  let raw: Record<string, unknown>;
+  if (typeof args === "string") {
+    try {
+      raw = record(JSON.parse(args));
+    } catch {
+      return false;
+    }
+  } else {
+    raw = record(args);
+  }
+  if (raw.IsDaemon === true || raw.isDaemon === true) return true;
+  for (const wrapper of ["input", "arguments", "params", "parameters"] as const) {
+    if (raw[wrapper] !== undefined && isDaemonToolInput(raw[wrapper], depth + 1)) return true;
+  }
+  return false;
+}
+
 export interface AntigravityElicitationQuestionMapping {
   questionId: string;
   selectKey: string;
@@ -390,12 +409,16 @@ export class AntigravityToolTracker {
           error: { code: "nativeFailure", message: output || `${name} failed`, retryable: false },
         }
       : succeeded;
-    const command = synthesizeAntigravityCommand(
-      tool.kind === "execute" ? "run_command" : name,
-      args,
-      this.options.cwd,
-    );
-    if (command || tool.kind === "execute" || compactToolName(name) === "runcommand") {
+    const compactName = compactToolName(name);
+    const isSchedule = compactName === "schedule";
+    const command = isSchedule
+      ? null
+      : synthesizeAntigravityCommand(
+          tool.kind === "execute" ? "run_command" : name,
+          args,
+          this.options.cwd,
+        );
+    if (!isSchedule && (command || tool.kind === "execute" || compactName === "runcommand")) {
       state.item = {
         type: "commandExecution",
         itemId,
@@ -406,7 +429,7 @@ export class AntigravityToolTracker {
           : {}),
         ...(terminal ? { exitCode: failed ? 1 : 0 } : {}),
       };
-    } else if (["invokesubagent", "sendmessage"].includes(compactToolName(name))) {
+    } else if (["invokesubagent", "sendmessage"].includes(compactName)) {
       const result = record(tool.rawOutput);
       const nativeId =
         uuidPattern.exec(
@@ -586,9 +609,13 @@ export class AntigravityToolTracker {
   detachPending(pendingToolCallIds: ReadonlySet<string> = new Set()): Set<string> {
     const detached = new Set<string>();
     for (const state of this.#tools.values()) {
+      const compactName = compactToolName(state.event.name ?? state.event.title ?? "");
+      const args = state.event.args ?? state.event.rawInput;
       if (
         state.snapshot ||
         state.detached ||
+        compactName === "schedule" ||
+        (state.item?.type === "commandExecution" && isDaemonToolInput(args)) ||
         (state.item?.type !== "commandExecution" &&
           !(
             state.item?.type === "toolExecution" &&
@@ -663,6 +690,7 @@ export function projectReplayedEventsToTurns(params: {
     { turnId: HostTurnId; turn: HostTurnSnapshot; tracker: AntigravityToolTracker } | undefined;
   let userRun = false;
   let textItem: HostItemSnapshot | undefined;
+  let reply: HostItemSnapshot | undefined;
   let sequence = 0;
   let nativeTurnIndex: number | undefined;
   const begin = (boundary?: number, wakeStep?: number) => {
@@ -696,6 +724,7 @@ export function projectReplayedEventsToTurns(params: {
       emit(event) {
         if (event.type === "item.started") {
           textItem = undefined;
+          reply = undefined;
           positions.set(event.item.itemId, turn.items.length);
           turn.items.push({ item: event.item, outcome: succeeded });
         } else if (event.type === "item.completed") {
@@ -705,6 +734,7 @@ export function projectReplayedEventsToTurns(params: {
       },
     });
     textItem = undefined;
+    reply = undefined;
     nativeTurnIndex = boundary;
     active = { turnId, turn, tracker };
     return active;
@@ -726,7 +756,13 @@ export function projectReplayedEventsToTurns(params: {
         : Math.max(turn.completedAtMs, turn.startedAtMs, ms);
   };
   for (const [eventIndex, event] of params.events.entries()) {
-    if (event.type === "history.autonomous") {
+    if (event.type === "history.reply-boundary") {
+      if (reply?.item.type === "agentMessage" && reply.item.text.trim()) {
+        reply.item.phase = "final_answer";
+      }
+      textItem = undefined;
+      reply = undefined;
+    } else if (event.type === "history.autonomous") {
       const started = begin(undefined, event.stepIndex);
       observeTurnTime(started.turn, event, eventIndex);
       userRun = false;
@@ -762,6 +798,7 @@ export function projectReplayedEventsToTurns(params: {
         };
         turn.items.push(textItem);
       }
+      if (type === "agentMessage") reply = textItem;
     } else if (event.type === "tool.call" || event.type === "tool.update") {
       const current = active ?? begin();
       observeTurnTime(current.turn, event, eventIndex);

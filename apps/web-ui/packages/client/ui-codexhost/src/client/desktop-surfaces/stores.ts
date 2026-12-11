@@ -1,0 +1,633 @@
+/** Lightweight observable store bridge feeding Web Group Chat & Roles UI from Codex Desktop Host IPC. */
+import { createSnapshotStore, type SnapshotStore } from "@deepseek-ai/dsh-client-store";
+import type {
+  AgentRole,
+  RolesCatalogResult,
+  RolesLikeResult,
+  RolesListResult,
+  SaveAgentRoleInput,
+} from "@codexhost/shared-contracts";
+import {
+  isKnownHarnessDefaultModel,
+  ROLES_CATALOG_METHOD,
+  ROLES_DELETE_METHOD,
+  ROLES_LIKE_METHOD,
+  ROLES_LIST_METHOD,
+  ROLES_SAVE_METHOD,
+} from "@codexhost/shared-contracts";
+import type { ModelCatalog, ModelProviderGroup } from "@deepseek-ai/dsh-api-remotes/client";
+import type {
+  SessionId,
+  SessionListState,
+  SessionSummary,
+} from "@deepseek-ai/dsh-api-session-controller/client";
+import type {
+  WorkspaceId,
+  WorkspaceSnapshot,
+  WorkspaceView,
+} from "@deepseek-ai/dsh-api-workspace-controller/client";
+import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
+import {
+  publishRoleAvatars,
+  setHarnessIconSourceResolver,
+  setRoleAvatarUrlResolver,
+} from "@deepseek-ai/dsh-client-ui-primitives";
+import { workspaceTitleOf } from "@deepseek-ai/dsh-util-workspace-path";
+import { setGroupAttachmentsEnabled, setGroupRpcTransport } from "../groups/api.ts";
+import { GroupStore } from "../groups/store.ts";
+import { setRoleAvatarUploadEnabled } from "../roles/api.ts";
+import type { RolesPageCatalogState, RolesPageStoreState } from "../roles/RolesPage.tsx";
+import type {
+  DesktopHarnessOption,
+  DesktopSurfacesAdapter,
+  DesktopThreadSummary,
+} from "./types.ts";
+
+declare const __DESKTOP_BUILTIN_ROLE_AVATARS__: Readonly<Record<string, string>>;
+declare const __DESKTOP_CODEX_ICON_DATA_URL__: string;
+
+export interface DesktopStores {
+  readonly groupStore: GroupStore;
+  readonly sessionsList: SnapshotStore<SessionListState>;
+  readonly sessionStatus: SnapshotStore<SessionStatusSnapshot>;
+  readonly workspacesList: SnapshotStore<WorkspaceSnapshot>;
+  readonly rolesStore: SnapshotStore<RolesPageStoreState>;
+  readonly harnessCatalog: SnapshotStore<RolesPageCatalogState>;
+  loadRoles(): Promise<readonly AgentRole[]>;
+  refreshRoles(): Promise<readonly AgentRole[]>;
+  loadRoleCatalog(refresh?: boolean): Promise<RolesCatalogResult>;
+  likeRoleCatalog(slug: string): Promise<RolesLikeResult>;
+  saveRole(input: SaveAgentRoleInput): Promise<AgentRole>;
+  deleteRole(slug: string): Promise<void>;
+  refreshThreadsAndWorkspaces(): Promise<void>;
+  enterInteractiveSurface(): () => void;
+  retainHarnessCatalog(): () => void;
+  dispose(): void;
+}
+
+function buildSessionSnapshots(threads: readonly DesktopThreadSummary[]): {
+  readonly list: SessionListState;
+  readonly status: SessionStatusSnapshot;
+} {
+  const ids: SessionId[] = [];
+  const byId: Record<string, SessionSummary> = {};
+  const statusMap = new Map<
+    SessionId,
+    {
+      running: boolean;
+      completed: boolean;
+      pendingInteraction?:
+        | {
+            readonly key: string;
+            readonly kind: "approval" | "plan-review" | "question";
+            readonly sessionId: SessionId;
+          }
+        | undefined;
+    }
+  >();
+  for (const thread of threads) {
+    const id = thread.id as SessionId;
+    ids.push(id);
+    byId[id] = {
+      id,
+      cwd: thread.cwd,
+      displayTitle: thread.title,
+      updatedAt: thread.updatedAt,
+      running: thread.running,
+      blank: false,
+      retainedBy: {},
+      projectionValues: {
+        threadTreeParent: thread.parentThreadId ?? null,
+        ...(thread.failed ? { threadFailed: true } : {}),
+      },
+    } as unknown as SessionSummary;
+    if (thread.running || thread.pendingInteractionKind !== undefined) {
+      statusMap.set(id, {
+        running: thread.running,
+        completed: false,
+        ...(thread.pendingInteractionKind !== undefined
+          ? {
+              pendingInteraction: {
+                key: `desktop:${id}:${thread.pendingInteractionKind}`,
+                kind: thread.pendingInteractionKind,
+                sessionId: id,
+              },
+            }
+          : {}),
+      });
+    }
+  }
+  const list = {
+    ids,
+    byId,
+    phase: "ready",
+    loading: false,
+    hasMore: false,
+  } as unknown as SessionListState;
+  return { list, status: statusMap as unknown as SessionStatusSnapshot };
+}
+
+function buildWorkspaceSnapshot(
+  roots: readonly string[],
+  threads: readonly DesktopThreadSummary[],
+): WorkspaceSnapshot {
+  const seen = new Set<string>();
+  const orderedPaths: string[] = [];
+  const addPath = (raw: string): void => {
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    orderedPaths.push(trimmed);
+  };
+  for (const root of roots) addPath(root);
+  for (const thread of threads) addPath(thread.cwd);
+
+  const nowIso = new Date().toISOString();
+  const items: WorkspaceView[] = orderedPaths.map((dir) => ({
+    workspaceId: dir as WorkspaceId,
+    path: dir,
+    title: workspaceTitleOf(dir) || dir,
+    sessionIds: threads.filter((t) => t.cwd === dir).map((t) => t.id as SessionId),
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  }));
+
+  return {
+    items,
+    archivedSessionIds: [],
+    pinnedSessionIds: [],
+    state: "idle",
+    phase: "ready",
+    error: null,
+  };
+}
+
+function buildModelCatalog(harnesses: readonly DesktopHarnessOption[]): ModelCatalog {
+  const groups: ModelProviderGroup[] = [];
+  const notInstalled: { readonly id: string; readonly name: string }[] = [];
+  for (const item of harnesses) {
+    if (item.installed === false) {
+      notInstalled.push({ id: item.id, name: item.name });
+      continue;
+    }
+    const defaultModel = item.models?.find((model) => model.isDefault);
+    const hasKnownDefault =
+      defaultModel !== undefined && isKnownHarnessDefaultModel(item.id, defaultModel.id);
+    groups.push({
+      id: item.id,
+      name: item.name,
+      ...(hasKnownDefault
+        ? { defaultModelId: defaultModel.id, defaultModelLabel: defaultModel.label }
+        : {}),
+      models: (item.models ?? []).map((model) => {
+        const efforts = (model.thinkingOptions ?? []).map((option) => ({
+          id: option.id,
+          name: option.label,
+        }));
+        const defaultEffort = model.thinkingOptions?.find((option) => option.isDefault)?.id;
+        return {
+          id: model.id,
+          name: model.label,
+          ...(model.description !== undefined ? { description: model.description } : {}),
+          ...(model.fastModel !== undefined ? { fastModel: model.fastModel } : {}),
+          ...(model.ultrafastModel !== undefined ? { ultrafastModel: model.ultrafastModel } : {}),
+          ...(efforts.length > 0
+            ? {
+                reasoning: {
+                  efforts,
+                  ...(defaultEffort !== undefined ? { defaultEffort } : {}),
+                },
+              }
+            : {}),
+        };
+      }),
+    } as unknown as ModelProviderGroup);
+  }
+  return {
+    groups,
+    failures: [],
+    notInstalled,
+  } as unknown as ModelCatalog;
+}
+
+export function resolveBuiltinRoleAvatarUrl(avatar: string): string {
+  if (avatar.startsWith("custom:")) {
+    const customMap = (
+      globalThis as { __codexhostCustomRoleAvatarsV1?: Readonly<Record<string, string>> }
+    ).__codexhostCustomRoleAvatarsV1;
+    return customMap?.[avatar] ?? "";
+  }
+  if (!avatar.startsWith("builtin:")) return "";
+  const id = avatar.slice("builtin:".length);
+  const sharedAvatars = (
+    globalThis as { __codexhostBuiltinRoleAvatarsV1?: Readonly<Record<string, string>> }
+  ).__codexhostBuiltinRoleAvatarsV1;
+  if (sharedAvatars?.[id]) return sharedAvatars[id];
+  const rawBuiltinAvatars: unknown = __DESKTOP_BUILTIN_ROLE_AVATARS__;
+  const builtinAvatars: Readonly<Record<string, string>> =
+    typeof rawBuiltinAvatars === "object" && rawBuiltinAvatars !== null
+      ? (rawBuiltinAvatars as Readonly<Record<string, string>>)
+      : {};
+  return builtinAvatars[id] ?? "";
+}
+
+export function createDesktopStores(
+  adapter: DesktopSurfacesAdapter,
+  options: { readonly enablePolling: boolean; readonly isGroupPanelActive?: () => boolean },
+): DesktopStores {
+  setGroupRpcTransport((method, args) => adapter.rpc(method, args));
+  setGroupAttachmentsEnabled(false);
+  setRoleAvatarUploadEnabled(false);
+
+  const rawCodexIcon: unknown = __DESKTOP_CODEX_ICON_DATA_URL__;
+  const codexDefaultIcon =
+    typeof rawCodexIcon === "string" && rawCodexIcon.length > 0 ? rawCodexIcon : undefined;
+
+  setRoleAvatarUrlResolver((avatar) => resolveBuiltinRoleAvatarUrl(avatar));
+
+  const iconByHarness = new Map<string, string>();
+  if (codexDefaultIcon) iconByHarness.set("codex", codexDefaultIcon);
+  setHarnessIconSourceResolver((harnessId) => {
+    const dataUrl = iconByHarness.get(harnessId);
+    if (!dataUrl) return undefined;
+    return { src: dataUrl, presentationUrl: "" };
+  });
+
+  const sessionsList = createSnapshotStore<SessionListState>(buildSessionSnapshots([]).list);
+  const sessionStatus = createSnapshotStore<SessionStatusSnapshot>(
+    new Map() as unknown as SessionStatusSnapshot,
+  );
+  const workspacesList = createSnapshotStore<WorkspaceSnapshot>(
+    buildWorkspaceSnapshot(adapter.getWorkspaceRoots(), []),
+  );
+  const rolesStore = createSnapshotStore<RolesPageStoreState>({
+    roles: [],
+    status: "idle",
+    error: null,
+  });
+  const CODEX_FALLBACK_OPTION: DesktopHarnessOption = {
+    id: "codex",
+    name: "Codex",
+    installed: true,
+    models: [],
+  };
+  const harnessCatalog = createSnapshotStore<RolesPageCatalogState>({
+    value: buildModelCatalog([CODEX_FALLBACK_OPTION]),
+    status: "loading",
+    error: null,
+  });
+
+  const groupStore = new GroupStore({
+    selectGroupPanel: () => {
+      const activeId = groupStore.store.getSnapshot().activeRoomId;
+      if (activeId) adapter.onOpenGroup?.(activeId);
+    },
+    closeGroupPanelIfActive: () => {
+      adapter.onClose?.();
+    },
+    openNativeThread: (threadId) => {
+      const snap = groupStore.store.getSnapshot();
+      const activeRoom = snap.rooms.find((r) => r.roomId === snap.activeRoomId);
+      const returnTarget =
+        activeRoom !== undefined
+          ? { roomId: activeRoom.roomId, title: activeRoom.title, threadId }
+          : undefined;
+      void adapter.openNativeThread(threadId, returnTarget);
+    },
+    isGroupPanelActive: () => options.isGroupPanelActive?.() ?? true,
+    markMemberSessionsRead: () => undefined,
+    onShowInSidebarChange: (visible) => {
+      void adapter.setShowGroupsInSidebar?.(visible).catch(() => undefined);
+    },
+  });
+  if (typeof adapter.showGroupsInSidebar === "boolean") {
+    groupStore.setShowInSidebar(adapter.showGroupsInSidebar, { fromSync: true });
+  }
+  const unsubShowGroups =
+    adapter.subscribeShowGroupsInSidebar?.((visible) => {
+      groupStore.setShowInSidebar(visible, { fromSync: true });
+    }) ?? (() => {});
+
+  let disposed = false;
+  let rolesRefreshSeq = 0;
+
+  const applyRoles = (roles: readonly AgentRole[]): readonly AgentRole[] => {
+    publishRoleAvatars(roles);
+    rolesStore.set({ roles, status: "ready", error: null });
+    return roles;
+  };
+
+  const refreshRoles = async (): Promise<readonly AgentRole[]> => {
+    const requestSeq = ++rolesRefreshSeq;
+    const current = rolesStore.getSnapshot();
+    if (current.status !== "ready" || current.error !== null) {
+      rolesStore.set({
+        ...current,
+        status: current.status === "ready" ? "ready" : "loading",
+        error: null,
+      });
+    }
+    try {
+      const result = await adapter.rpc<RolesListResult>(ROLES_LIST_METHOD, {
+        locale: adapter.locale,
+      });
+      if (disposed || requestSeq !== rolesRefreshSeq) {
+        return rolesStore.getSnapshot().roles;
+      }
+      return applyRoles(result.roles);
+    } catch (error: unknown) {
+      if (disposed || requestSeq !== rolesRefreshSeq) {
+        throw error;
+      }
+      rolesStore.set({
+        roles: rolesStore.getSnapshot().roles,
+        status: "error",
+        error: error instanceof Error ? error.message : String(error),
+      });
+      throw error;
+    }
+  };
+
+  const loadRoles = async (): Promise<readonly AgentRole[]> => {
+    const snap = rolesStore.getSnapshot();
+    if (snap.status === "ready") return snap.roles;
+    return refreshRoles();
+  };
+
+  const loadRoleCatalog = async (refresh?: boolean): Promise<RolesCatalogResult> =>
+    adapter.rpc<RolesCatalogResult>(ROLES_CATALOG_METHOD, refresh ? { refresh: true } : {});
+
+  const likeRoleCatalog = async (slug: string): Promise<RolesLikeResult> =>
+    adapter.rpc<RolesLikeResult>(ROLES_LIKE_METHOD, { slug });
+
+  const saveRole = async (input: SaveAgentRoleInput): Promise<AgentRole> => {
+    const result = await adapter.rpc<{ role: AgentRole }>(
+      ROLES_SAVE_METHOD,
+      input as unknown as Record<string, unknown>,
+    );
+    await refreshRoles().catch(() => undefined);
+    adapter.onRolesUpdated?.();
+    return result.role;
+  };
+
+  const deleteRole = async (slug: string): Promise<void> => {
+    await adapter.rpc(ROLES_DELETE_METHOD, { slug });
+    await refreshRoles().catch(() => undefined);
+    adapter.onRolesUpdated?.();
+  };
+
+  const ACTIVE_POLL_INTERVAL_MS = 5_000;
+  const SIDEBAR_IDLE_POLL_INTERVAL_MS = 15_000;
+
+  let interactiveSurfaceCount = 0;
+  let inFlightThreadRefresh: Promise<void> | null = null;
+  let pollTimer: number | null = null;
+
+  const refreshThreadsAndWorkspaces = (): Promise<void> => {
+    if (disposed) return Promise.resolve();
+    if (inFlightThreadRefresh) return inFlightThreadRefresh;
+    const work = (async (): Promise<void> => {
+      try {
+        const threads = await adapter.listThreads();
+        if (disposed) return;
+        const { list, status } = buildSessionSnapshots(threads);
+        sessionsList.set(list);
+        sessionStatus.set(status);
+        groupStore.reconcileSessionList(list);
+        workspacesList.set(buildWorkspaceSnapshot(adapter.getWorkspaceRoots(), threads));
+      } catch {
+        // Keep prior snapshot when thread/list is momentarily busy.
+      }
+    })().finally(() => {
+      if (inFlightThreadRefresh === work) inFlightThreadRefresh = null;
+    });
+    inFlightThreadRefresh = work;
+    return work;
+  };
+
+  let harnessCatalogSurfaceCount = 0;
+  let unsubscribeHarnessCatalog: (() => void) | null = null;
+  let harnessCatalogRequest: Promise<readonly DesktopHarnessOption[]> | undefined;
+  const publishHarnessCatalog = (
+    harnesses: readonly DesktopHarnessOption[],
+    status: "loading" | "ready",
+  ): void => {
+    iconByHarness.clear();
+    if (codexDefaultIcon) iconByHarness.set("codex", codexDefaultIcon);
+    for (const item of harnesses) {
+      if (item.iconDataUrl) iconByHarness.set(item.id, item.iconDataUrl);
+    }
+    harnessCatalog.set({ value: buildModelCatalog(harnesses), status, error: null });
+  };
+  const refreshHarnesses = async (
+    request: Promise<readonly DesktopHarnessOption[]>,
+  ): Promise<void> => {
+    harnessCatalogRequest = request;
+    harnessCatalog.set({ ...harnessCatalog.getSnapshot(), status: "loading", error: null });
+    try {
+      const harnesses = await request;
+      if (disposed || harnessCatalogRequest !== request) return;
+      publishHarnessCatalog(harnesses, "ready");
+    } catch (error: unknown) {
+      if (disposed || harnessCatalogRequest !== request) return;
+      harnessCatalog.set({
+        value: harnessCatalog.getSnapshot().value,
+        status: "error",
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+  const harnessCatalogListener = {
+    onRequest(request: Promise<readonly DesktopHarnessOption[]>) {
+      void refreshHarnesses(request);
+    },
+    onProgress(
+      request: Promise<readonly DesktopHarnessOption[]>,
+      harnesses: readonly DesktopHarnessOption[],
+    ) {
+      if (disposed || harnessCatalogRequest !== request) return;
+      publishHarnessCatalog(harnesses, "loading");
+    },
+    onReset() {
+      if (disposed) return;
+      harnessCatalogRequest = undefined;
+      publishHarnessCatalog([CODEX_FALLBACK_OPTION], "loading");
+    },
+  };
+  const refreshHarnessCatalogSubscription = (): void => {
+    if (disposed) return;
+    unsubscribeHarnessCatalog?.();
+    unsubscribeHarnessCatalog = adapter.subscribeHarnessCatalog(harnessCatalogListener);
+  };
+  const retainHarnessCatalog = (): (() => void) => {
+    if (disposed) return () => {};
+    harnessCatalogSurfaceCount += 1;
+    if (harnessCatalogSurfaceCount === 1) {
+      refreshHarnessCatalogSubscription();
+    }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      harnessCatalogSurfaceCount = Math.max(0, harnessCatalogSurfaceCount - 1);
+      if (harnessCatalogSurfaceCount === 0) {
+        unsubscribeHarnessCatalog?.();
+        unsubscribeHarnessCatalog = null;
+      }
+    };
+  };
+
+  let prevModalOpen = false;
+  let prevCreateModalOpen = false;
+  const unsubModalWatch = groupStore.store.subscribe(() => {
+    const snap = groupStore.store.getSnapshot();
+    const modalOpen =
+      snap.createModalOpen || snap.renameRoomId !== null || snap.deleteRoomId !== null;
+    const wasRetained = harnessCatalogSurfaceCount > 0;
+    if (modalOpen && !prevModalOpen) {
+      adapter.onOpenGroupModal?.();
+    }
+    if (snap.createModalOpen && !prevCreateModalOpen && wasRetained) {
+      refreshHarnessCatalogSubscription();
+    }
+    prevModalOpen = modalOpen;
+    prevCreateModalOpen = snap.createModalOpen;
+  });
+
+  const desiredPollIntervalMs = (): number | null => {
+    if (!options.enablePolling || disposed) return null;
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return null;
+    const snap = groupStore.store.getSnapshot();
+    const hasOpenModal =
+      snap.createModalOpen || snap.renameRoomId !== null || snap.deleteRoomId !== null;
+    if (interactiveSurfaceCount > 0 || hasOpenModal) {
+      return ACTIVE_POLL_INTERVAL_MS;
+    }
+    if (snap.showInSidebar && snap.rooms.length > 0) {
+      return SIDEBAR_IDLE_POLL_INTERVAL_MS;
+    }
+    return null;
+  };
+
+  const clearPollTimer = (): void => {
+    if (pollTimer !== null) {
+      window.clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+  };
+
+  let scheduledIntervalMs: number | null = null;
+  const reschedulePoll = (): void => {
+    const nextInterval = desiredPollIntervalMs();
+    if (nextInterval === null) {
+      clearPollTimer();
+      scheduledIntervalMs = null;
+      return;
+    }
+    if (pollTimer !== null && scheduledIntervalMs === nextInterval) return;
+    clearPollTimer();
+    scheduledIntervalMs = nextInterval;
+    pollTimer = window.setTimeout(() => {
+      pollTimer = null;
+      scheduledIntervalMs = null;
+      if (disposed) return;
+      void refreshThreadsAndWorkspaces().finally(() => {
+        reschedulePoll();
+      });
+    }, nextInterval);
+  };
+
+  let hadRooms = groupStore.store.getSnapshot().rooms.length > 0;
+  const unsubPollState = groupStore.store.subscribe(() => {
+    const snap = groupStore.store.getSnapshot();
+    const hasRooms = snap.rooms.length > 0;
+    if (!hadRooms && hasRooms && snap.showInSidebar) {
+      void refreshThreadsAndWorkspaces();
+    }
+    hadRooms = hasRooms;
+    reschedulePoll();
+  });
+  const onVisibilityChange = (): void => {
+    if (disposed) return;
+    if (document.visibilityState === "visible" && desiredPollIntervalMs() !== null) {
+      void refreshThreadsAndWorkspaces();
+    }
+    reschedulePoll();
+  };
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", onVisibilityChange);
+  }
+
+  const unsubscribeGroups = adapter.subscribeGroupsChanged((event) => {
+    if (disposed) return;
+    groupStore.handleGroupsChanged(event.roomId);
+    const snap = groupStore.store.getSnapshot();
+    if (interactiveSurfaceCount > 0 || snap.rooms.length > 0) {
+      void refreshThreadsAndWorkspaces();
+    }
+  });
+  const unsubscribeRoles =
+    adapter.subscribeRolesChanged?.(() => {
+      if (!disposed) void refreshRoles().catch(() => undefined);
+    }) ?? (() => {});
+  const unsubscribeLocale = adapter.subscribeLocale(() => {
+    if (!disposed) void refreshRoles().catch(() => undefined);
+  });
+
+  const enterInteractiveSurface = (): (() => void) => {
+    interactiveSurfaceCount += 1;
+    void refreshThreadsAndWorkspaces();
+    reschedulePoll();
+    let exited = false;
+    return () => {
+      if (exited) return;
+      exited = true;
+      interactiveSurfaceCount = Math.max(0, interactiveSurfaceCount - 1);
+      reschedulePoll();
+    };
+  };
+
+  void loadRoles().catch(() => undefined);
+  reschedulePoll();
+
+  return {
+    groupStore,
+    sessionsList,
+    sessionStatus,
+    workspacesList,
+    rolesStore,
+    harnessCatalog,
+    loadRoles,
+    refreshRoles,
+    loadRoleCatalog,
+    likeRoleCatalog,
+    saveRole,
+    deleteRole,
+    refreshThreadsAndWorkspaces,
+    enterInteractiveSurface,
+    retainHarnessCatalog,
+    dispose(): void {
+      disposed = true;
+      clearPollTimer();
+      scheduledIntervalMs = null;
+      unsubPollState();
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
+      unsubShowGroups();
+      unsubModalWatch();
+      unsubscribeGroups();
+      unsubscribeRoles();
+      unsubscribeLocale();
+      unsubscribeHarnessCatalog?.();
+      unsubscribeHarnessCatalog = null;
+      harnessCatalogSurfaceCount = 0;
+      groupStore.dispose();
+      setGroupRpcTransport(undefined);
+      setGroupAttachmentsEnabled(true);
+      setRoleAvatarUploadEnabled(true);
+      setRoleAvatarUrlResolver(undefined);
+      setHarnessIconSourceResolver(undefined);
+    },
+  };
+}

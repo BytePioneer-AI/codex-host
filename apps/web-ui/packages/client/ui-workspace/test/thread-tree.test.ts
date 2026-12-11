@@ -6,7 +6,18 @@ import type {
   SessionSummary,
 } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { WorkspaceView } from "@deepseek-ai/dsh-api-workspace-controller/client";
-import { buildThreadTree, visibleThreadRows } from "../src/client/thread-tree.ts";
+import {
+  buildThreadTree,
+  effectiveThreadDescendantCount,
+  THREAD_CHILDREN_INITIAL_LIMIT,
+  THREAD_CHILDREN_PAGE_SIZE,
+  threadChildrenMoreInfo,
+  threadChildrenOverflowKey,
+  threadChildrenWindow,
+  unloadedThreadDescendantCount,
+  visibleThreadRowKeys,
+  visibleThreadRows,
+} from "../src/client/thread-tree.ts";
 import {
   deriveFlat,
   deriveGroups,
@@ -14,6 +25,7 @@ import {
   deriveThreadForest,
   orderByRecency,
   reconcileManualOrder,
+  sessionDragOrder,
   threadTreeParentOf,
   type SessionRowState,
 } from "../src/client/tree.ts";
@@ -710,4 +722,603 @@ it("collects delete candidates in leaf-first order including archived children w
     { id: id("child"), title: "child", running: false },
     { id: id("archived-child"), title: "archived-child", running: false },
   ]);
+});
+
+it("prunes hidden group members inside delegation trees without dropping visible descendants", () => {
+  const list = catalog(
+    row("p", null, 10),
+    row("g-child", "p", 50),
+    row("c-under-hidden-child", "g-child", 20),
+    row("g-root", null, 30),
+    row("c-under-hidden-root", "g-root", 40),
+    row("d-under-c", "c-under-hidden-root", 45),
+    row("g-pinned", null, 15),
+    row("g-nested-under-pinned", "g-pinned", 60),
+    row("c-under-pinned-branch", "g-nested-under-pinned", 25),
+  );
+  const ws = workspace(
+    "ws",
+    "p",
+    "g-child",
+    "c-under-hidden-child",
+    "g-root",
+    "c-under-hidden-root",
+    "d-under-c",
+    "g-pinned",
+    "g-nested-under-pinned",
+    "c-under-pinned-branch",
+  );
+  const rowState: SessionRowState = {
+    pinnedSessionIds: [id("g-pinned")],
+    archivedSessionIds: [],
+    archivedFilter: "default",
+  };
+  const hiddenSessionIds = new Set(["g-child", "g-root", "g-pinned", "g-nested-under-pinned"]);
+  const groups = deriveGroups(list, [ws], rowState, new Map(), {
+    expandedGroups: ["ws"],
+    excludePinned: true,
+    hiddenSessionIds,
+  });
+  const wsGroup = groups.find((group) => group.key === "ws");
+  assert.ok(wsGroup);
+  assert.deepEqual(
+    wsGroup.sessions.map((node) => node.id),
+    ["p", "c-under-hidden-root"],
+  );
+  const pNode = wsGroup.sessions.find((node) => node.id === "p");
+  assert.ok(pNode);
+  assert.deepEqual(pNode.tree?.descendantIds, ["c-under-hidden-child"]);
+  assert.deepEqual(
+    visibleThreadRows([pNode], { p: true, "g-child": true }).map((node) => node.id),
+    ["p", "c-under-hidden-child"],
+  );
+  assert.equal(pNode.tree?.children[0]?.tree.depth, 1);
+  assert.equal(pNode.tree?.children[0]?.tree.parentId, "p");
+
+  const promotedRoot = wsGroup.sessions.find((node) => node.id === "c-under-hidden-root");
+  assert.ok(promotedRoot);
+  assert.equal(promotedRoot.tree?.depth, 0);
+  assert.equal(promotedRoot.tree?.parentId, null);
+  assert.deepEqual(promotedRoot.tree?.descendantIds, ["d-under-c"]);
+  assert.equal(promotedRoot.tree?.children[0]?.tree.depth, 1);
+  assert.equal(promotedRoot.tree?.children[0]?.tree.parentId, "c-under-hidden-root");
+
+  // Unexcluded pinned hidden root stays visible while its hidden non-pinned child is pruned.
+  const withoutExcludePinned = deriveGroups(list, [ws], rowState, new Map(), {
+    expandedGroups: ["ws"],
+    excludePinned: false,
+    hiddenSessionIds,
+  });
+  const pinnedNode = withoutExcludePinned[0]?.sessions.find((node) => node.id === "g-pinned");
+  assert.ok(pinnedNode);
+  assert.deepEqual(pinnedNode.tree?.descendantIds, ["c-under-pinned-branch"]);
+  assert.deepEqual(
+    visibleThreadRows([pinnedNode], { "g-pinned": true, "g-nested-under-pinned": true }).map(
+      (node) => node.id,
+    ),
+    ["g-pinned", "c-under-pinned-branch"],
+  );
+});
+
+it("keeps promoted children of hidden group members draggable in workspace and flat manual orders", () => {
+  const list = catalog(
+    row("g-parent", null, 30),
+    row("c-promoted", "g-parent", 20),
+    row("other", null, 10),
+  );
+  const ws = workspace("ws", "g-parent", "c-promoted", "other");
+  const hiddenSessionIds = new Set(["g-parent"]);
+
+  const visibleForest = deriveThreadForest(list, state, new Map(), hiddenSessionIds);
+  const visibleRoots = new Map(visibleForest.map((node) => [node.id, node]));
+  const treeOrder = threadTreeOrderSource(list, state, visibleForest);
+
+  assert.equal(treeOrder.rootIds.has(id("c-promoted")), true);
+  assert.equal(treeOrder.rootIds.has(id("g-parent")), false);
+
+  const { memberIds } = workspaceTreeMembers(ws.sessionIds, treeOrder);
+  assert.deepEqual(memberIds, ["c-promoted", "other"]);
+
+  const orderedWs = { ...ws, sessionIds: orderByRecency(memberIds, treeOrder.summaries) };
+  const wsGroup = deriveGroups(list, [orderedWs], state, new Map(), {
+    expandedGroups: ["ws"],
+    excludePinned: true,
+    hiddenSessionIds,
+  }).find((group) => group.key === "ws");
+  assert.ok(wsGroup);
+  assert.deepEqual(
+    wsGroup.sessions.map((node) => node.id),
+    ["c-promoted", "other"],
+  );
+
+  // Drag promoted child after sibling root.
+  const draggedPromoted = sessionDragOrder(
+    orderedWs.sessionIds,
+    wsGroup.sessions,
+    { sessionId: id("c-promoted"), pinned: false },
+    { id: id("other"), half: "after" },
+  );
+  assert.deepEqual(draggedPromoted, ["other", "c-promoted"]);
+  assert.deepEqual(reconcileManualOrder(memberIds, draggedPromoted, treeOrder.summaries, state), [
+    "other",
+    "c-promoted",
+  ]);
+
+  // Drag sibling root before promoted child in flat list.
+  const flatIds = list.ids.filter((sessionId) => treeOrder.rootIds.has(sessionId));
+  const flatRows = deriveFlat(list, flatIds, state, new Map(), visibleRoots, {
+    floatPinned: false,
+  });
+  assert.deepEqual(
+    flatRows.map((node) => node.id),
+    ["c-promoted", "other"],
+  );
+  const draggedOntoPromoted = sessionDragOrder(
+    flatIds,
+    flatRows,
+    { sessionId: id("other"), pinned: false },
+    { id: id("c-promoted"), half: "before" },
+    false,
+  );
+  assert.deepEqual(draggedOntoPromoted, ["other", "c-promoted"]);
+});
+
+it("promotes pinned descendants of hidden unpinned group members into pinned rows without losing them", () => {
+  const list = catalog(
+    row("g-parent", null, 30),
+    row("c-pinned", "g-parent", 20),
+    row("d-child", "c-pinned", 15),
+    row("other", null, 10),
+  );
+  const ws = workspace("ws", "g-parent", "c-pinned", "d-child", "other");
+  const rowState: SessionRowState = {
+    pinnedSessionIds: [id("c-pinned")],
+    archivedSessionIds: [],
+    archivedFilter: "default",
+  };
+  const hiddenSessionIds = new Set(["g-parent"]);
+
+  const visibleForest = deriveThreadForest(list, rowState, new Map(), hiddenSessionIds);
+  const visibleRoots = new Map(visibleForest.map((node) => [node.id, node]));
+
+  // Pinned section resolves the promoted child as a top-level pinned root with its subtree intact.
+  const pinnedRows = deriveFlat(
+    list,
+    rowState.pinnedSessionIds,
+    rowState,
+    new Map(),
+    visibleRoots,
+  ).filter((node) => node.pinned);
+  assert.deepEqual(
+    pinnedRows.map((node) => node.id),
+    ["c-pinned"],
+  );
+  assert.equal(pinnedRows[0]?.tree?.depth, 0);
+  assert.equal(pinnedRows[0]?.tree?.parentId, null);
+  assert.deepEqual(pinnedRows[0]?.tree?.descendantIds, ["d-child"]);
+
+  // Direct deriveFlat with hiddenSessionIds (without precomputedRoots) matches.
+  assert.deepEqual(
+    deriveFlat(list, rowState.pinnedSessionIds, rowState, new Map(), undefined, {
+      hiddenSessionIds,
+    }).map((node) => node.id),
+    ["c-pinned"],
+  );
+
+  // Workspace excludes the pinned promoted child (shown in Pinned) while retaining non-pinned siblings.
+  const wsGroup = deriveGroups(list, [ws], rowState, new Map(), {
+    expandedGroups: ["ws"],
+    excludePinned: true,
+    hiddenSessionIds,
+  }).find((group) => group.key === "ws");
+  assert.ok(wsGroup);
+  assert.deepEqual(
+    wsGroup.sessions.map((node) => node.id),
+    ["other"],
+  );
+});
+
+it("windows expanded child sessions to the first five while keeping active and selected subtrees visible", () => {
+  const children = Array.from({ length: 30 }, (_, index) => ({
+    id: `c-${index}`,
+    parent: "root",
+    updatedAt: 1000 - index,
+    running: index === 12,
+    pendingInteraction: index === 18 ? "approval" : undefined,
+    completed: false,
+  }));
+  const roots = buildThreadTree(
+    [{ id: "root", parent: null, updatedAt: 100, running: false, completed: false }, ...children],
+    (entry) => entry.parent,
+  );
+  const root = roots[0];
+  assert.ok(root);
+
+  const initial = threadChildrenWindow(root.tree.children, THREAD_CHILDREN_INITIAL_LIMIT, {
+    currentId: "c-25",
+  });
+  assert.deepEqual(
+    initial.rows.map((node) => node.id),
+    ["c-0", "c-1", "c-2", "c-3", "c-4", "c-12", "c-18", "c-25"],
+  );
+  assert.equal(initial.hiddenCount, 22);
+
+  // Selecting an already-visible child does not expand or duplicate the initial window.
+  const selectedInWindow = threadChildrenWindow(root.tree.children, THREAD_CHILDREN_INITIAL_LIMIT, {
+    currentId: "c-2",
+    revealId: "c-2",
+  });
+  assert.deepEqual(
+    selectedInWindow.rows.map((node) => node.id),
+    ["c-0", "c-1", "c-2", "c-3", "c-4", "c-12", "c-18"],
+  );
+  assert.equal(selectedInWindow.hiddenCount, 23);
+
+  // Expanding by one page reveals 20 more ordinary siblings while keeping order intact:
+  // 25 ordinary rows (now including c-25) plus the 2 always-visible active rows = 27.
+  const nextPage = threadChildrenWindow(
+    root.tree.children,
+    THREAD_CHILDREN_INITIAL_LIMIT + THREAD_CHILDREN_PAGE_SIZE,
+    { currentId: "c-25" },
+  );
+  assert.equal(nextPage.rows.length, 27);
+  assert.equal(nextPage.hiddenCount, 3);
+
+  const allShown = threadChildrenWindow(
+    root.tree.children,
+    THREAD_CHILDREN_INITIAL_LIMIT + THREAD_CHILDREN_PAGE_SIZE * 2,
+    { currentId: "c-25" },
+  );
+  assert.equal(allShown.rows.length, 30);
+  assert.equal(allShown.hiddenCount, 0);
+});
+
+it("applies per-parent child windows across nested subtrees and emits matching keyboard/overflow row keys", () => {
+  const source = [
+    { id: "root", parent: null, updatedAt: 1000, running: false, completed: false },
+    ...Array.from({ length: 8 }, (_, i) => ({
+      id: `child-${i}`,
+      parent: "root",
+      updatedAt: 900 - i * 10,
+      running: false,
+      completed: false,
+    })),
+    // Grandchildren under child-6 (outside root's default first 5 children).
+    ...Array.from({ length: 7 }, (_, i) => ({
+      id: `grand-${i}`,
+      parent: "child-6",
+      updatedAt: 800 - i * 10,
+      running: i === 6,
+      completed: false,
+    })),
+    // Grandchildren under child-7 (also outside first 5), containing the selected target.
+    ...Array.from({ length: 7 }, (_, i) => ({
+      id: `target-grand-${i}`,
+      parent: "child-7",
+      updatedAt: 700 - i * 10,
+      running: false,
+      completed: false,
+    })),
+  ];
+  const roots = buildThreadTree(source, (entry) => entry.parent);
+  const expansion = { root: true, "child-6": true, "child-7": true };
+  const options = {
+    defaultChildLimit: THREAD_CHILDREN_INITIAL_LIMIT,
+    currentId: "target-grand-6",
+  };
+
+  // Both child-6 (running descendant) and child-7 (selected descendant) are kept visible under root.
+  const rows = visibleThreadRows(roots, expansion, options);
+  assert.deepEqual(
+    rows.map((node) => node.id),
+    [
+      "root",
+      "child-0",
+      "child-1",
+      "child-2",
+      "child-3",
+      "child-4",
+      "child-6",
+      "grand-0",
+      "grand-1",
+      "grand-2",
+      "grand-3",
+      "grand-4",
+      "grand-6",
+      "child-7",
+      "target-grand-0",
+      "target-grand-1",
+      "target-grand-2",
+      "target-grand-3",
+      "target-grand-4",
+      "target-grand-6",
+    ],
+  );
+
+  // Row keys include inline overflow controls in exact preorder and preserve tree key prefixes.
+  assert.deepEqual(
+    visibleThreadRowKeys(roots, expansion, (sessionId) => `recent:${sessionId}`, options),
+    [
+      "recent:root",
+      "recent:child-0",
+      "recent:child-1",
+      "recent:child-2",
+      "recent:child-3",
+      "recent:child-4",
+      "recent:child-6",
+      "recent:grand-0",
+      "recent:grand-1",
+      "recent:grand-2",
+      "recent:grand-3",
+      "recent:grand-4",
+      "recent:grand-6",
+      "recent:overflow-children:child-6",
+      "recent:child-7",
+      "recent:target-grand-0",
+      "recent:target-grand-1",
+      "recent:target-grand-2",
+      "recent:target-grand-3",
+      "recent:target-grand-4",
+      "recent:target-grand-6",
+      "recent:overflow-children:child-7",
+      "recent:overflow-children:root",
+    ],
+  );
+
+  // Raising root's child limit reveals child-5 and removes root's overflow key without changing nested limits.
+  const expandedRootKeys = visibleThreadRowKeys(
+    roots,
+    expansion,
+    (sessionId) => `linked:ws-1:${sessionId}`,
+    {
+      ...options,
+      childLimits: { root: THREAD_CHILDREN_INITIAL_LIMIT + THREAD_CHILDREN_PAGE_SIZE },
+    },
+  );
+  assert.ok(expandedRootKeys.includes("linked:ws-1:child-5"));
+  assert.ok(!expandedRootKeys.includes("linked:ws-1:overflow-children:root"));
+  assert.ok(expandedRootKeys.includes("linked:ws-1:overflow-children:child-6"));
+  assert.equal(threadChildrenOverflowKey("p1", "session:p1"), "session:overflow-children:p1");
+  assert.equal(threadChildrenOverflowKey("p1", "recent:p1"), "recent:overflow-children:p1");
+  assert.equal(
+    threadChildrenOverflowKey("p1", "linked:ws-1:p1"),
+    "linked:ws-1:overflow-children:p1",
+  );
+});
+
+it("prefers authoritative serverDescendantCount over truncated loaded counts and drives local-then-remote child pagination", () => {
+  const parent: SessionSummary = {
+    ...row("parent", null, 500),
+    projectionValues: {
+      threadTreeParent: null,
+      threadTreeDescendantCount: 220,
+      threadReference: { hostId: "remote-peer:p1", threadId: "parent" },
+    },
+  };
+  const loadedChildren = Array.from({ length: 36 }, (_, i): SessionSummary => ({
+    ...row(`child-${i}`, "parent", 400 - i),
+    projectionValues: {
+      threadTreeParent: "parent",
+      threadTreeDescendantCount: 0,
+      threadReference: { hostId: "remote-peer:p1", threadId: `child-${i}` },
+    },
+  }));
+  const list = catalog(parent, ...loadedChildren);
+
+  const forest = deriveThreadForest(list, state, new Map());
+  assert.equal(forest.length, 1);
+  const root = forest[0]!;
+  assert.equal(root.tree?.descendantCount, 36);
+  assert.equal(root.serverDescendantCount, 220);
+  assert.equal(effectiveThreadDescendantCount(root), 220);
+  assert.equal(unloadedThreadDescendantCount(root), 184);
+
+  // Initial expansion renders only 5 rows locally; remaining = 31 local + 184 unloaded = 215,
+  // and clicking "Show more" reveals local children first before fetching from server.
+  const firstWindow = threadChildrenWindow(root.tree!.children, THREAD_CHILDREN_INITIAL_LIMIT);
+  assert.equal(firstWindow.rows.length, 5);
+  assert.equal(firstWindow.hiddenCount, 31);
+  const firstMore = threadChildrenMoreInfo(root, firstWindow.hiddenCount, "idle");
+  assert.deepEqual(firstMore, {
+    visible: true,
+    remainingCount: 215,
+    unloadedCount: 184,
+    needsServerFetch: false,
+    loading: false,
+    retry: false,
+  });
+
+  // Once all 36 locally loaded rows are revealed, button switches to server fetch with 184 remaining.
+  const allLocalWindow = threadChildrenWindow(
+    root.tree!.children,
+    THREAD_CHILDREN_INITIAL_LIMIT + THREAD_CHILDREN_PAGE_SIZE * 2,
+  );
+  assert.equal(allLocalWindow.rows.length, 36);
+  assert.equal(allLocalWindow.hiddenCount, 0);
+  const remoteMore = threadChildrenMoreInfo(root, allLocalWindow.hiddenCount, "idle");
+  assert.deepEqual(remoteMore, {
+    visible: true,
+    remainingCount: 184,
+    unloadedCount: 184,
+    needsServerFetch: true,
+    loading: false,
+    retry: false,
+  });
+  assert.equal(threadChildrenMoreInfo(root, 0, "loading").loading, true);
+  assert.equal(threadChildrenMoreInfo(root, 0, "retry").retry, true);
+  assert.equal(threadChildrenMoreInfo(root, 0, "done").visible, false);
+
+  // Keyboard row keys retain the overflow control while server descendants remain unloaded.
+  const keys = visibleThreadRowKeys([root], { parent: true }, (sid) => `session:${sid}`, {
+    defaultChildLimit: THREAD_CHILDREN_INITIAL_LIMIT,
+    childLimits: { parent: 45 },
+    hasMoreChildren: (node) => unloadedThreadDescendantCount(node) > 0,
+  });
+  assert.ok(keys.includes("session:overflow-children:parent"));
+
+  // Under archived-only filter, unarchived serverDescendantCount is ignored.
+  const archivedOnlyForest = deriveThreadForest(
+    list,
+    { ...state, archivedSessionIds: [id("parent")], archivedFilter: "only" },
+    new Map(),
+  );
+  assert.equal(archivedOnlyForest[0]?.serverDescendantCount, undefined);
+  assert.equal(effectiveThreadDescendantCount(archivedOnlyForest[0]!), 0);
+
+  // Under archivedFilter="show", archived loaded descendants must not mask unloaded unarchived ones.
+  const showParent: SessionSummary = {
+    ...row("show-parent", null, 500),
+    projectionValues: { threadTreeParent: null, threadTreeDescendantCount: 10 },
+  };
+  const showChildren: SessionSummary[] = [
+    ...Array.from({ length: 8 }, (_, i) => ({
+      ...row(`live-${i}`, "show-parent", 400 - i),
+      projectionValues: { threadTreeParent: "show-parent", threadTreeDescendantCount: 0 },
+    })),
+    ...Array.from({ length: 3 }, (_, i) => ({
+      ...row(`arch-${i}`, "show-parent", 300 - i),
+      projectionValues: { threadTreeParent: "show-parent", threadTreeDescendantCount: 0 },
+    })),
+  ];
+  const showForest = deriveThreadForest(
+    catalog(showParent, ...showChildren),
+    {
+      ...state,
+      archivedSessionIds: [id("arch-0"), id("arch-1"), id("arch-2")],
+      archivedFilter: "show",
+    },
+    new Map(),
+  );
+  const showRoot = showForest[0]!;
+  assert.equal(showRoot.tree?.descendantCount, 11);
+  assert.equal(showRoot.tree?.unarchivedDescendantCount, 8);
+  assert.equal(unloadedThreadDescendantCount(showRoot), 2);
+  assert.equal(effectiveThreadDescendantCount(showRoot), 13);
+  assert.equal(effectiveThreadDescendantCount(showRoot, "done"), 11);
+  assert.deepEqual(threadChildrenMoreInfo(showRoot, 0, "idle"), {
+    visible: true,
+    remainingCount: 2,
+    unloadedCount: 2,
+    needsServerFetch: true,
+    loading: false,
+    retry: false,
+  });
+});
+
+it("uses the current recursive tree for the collapsed count after the last descendant page", () => {
+  const parent = row("root");
+  parent.projectionValues = { ...parent.projectionValues, threadTreeDescendantCount: 5 };
+  const child = row("child", "root");
+  const grandchild = row("grandchild", "child");
+  const orphan = row("orphan", "missing-parent");
+  const list = catalog(parent, child, grandchild, orphan);
+  const forest = deriveThreadForest(list, state, new Map());
+  const root = forest.find((node) => node.id === parent.id)!;
+
+  assert.deepEqual(new Set(forest.map((node) => node.id)), new Set([parent.id, orphan.id]));
+  assert.equal(effectiveThreadDescendantCount(root, "retry"), 5);
+  assert.equal(effectiveThreadDescendantCount(root, "done"), 2);
+  assert.equal(threadChildrenMoreInfo(root, 0, "done").visible, false);
+  assert.equal(threadChildrenMoreInfo(root, 1, "done").remainingCount, 1);
+  assert.equal(effectiveThreadDescendantCount(root, "idle"), 5);
+
+  const recoveredParent = row("missing-parent", "root");
+  const updated = deriveThreadForest(
+    catalog(parent, child, grandchild, orphan, recoveredParent),
+    state,
+    new Map(),
+  );
+  assert.equal(effectiveThreadDescendantCount(updated[0]!, "done"), 4);
+});
+
+it("suppresses parent completed status while an unarchived delegated child is running and guards duplicates and cycles", () => {
+  const parent = row("parent");
+  const runningChild = { ...row("child-running", "parent"), running: true };
+  const archivedChild = { ...row("child-archived", "parent"), running: true };
+  const list = catalog(parent, runningChild, archivedChild);
+  const statuses = new Map([
+    [id("parent"), { running: false, completionUnread: true, pendingInteraction: undefined }],
+    [
+      id("child-running"),
+      { running: true, completionUnread: false, pendingInteraction: undefined },
+    ],
+    [
+      id("child-archived"),
+      { running: true, completionUnread: false, pendingInteraction: undefined },
+    ],
+  ]);
+
+  const activeForest = deriveThreadForest(
+    list,
+    { ...state, archivedSessionIds: [id("child-archived")] },
+    statuses,
+  );
+  const activeParent = activeForest.find((node) => node.id === id("parent"));
+  assert.equal(activeParent?.completed, false);
+
+  // Once the only unarchived delegated child stops (archived running child is ignored), parent becomes completed.
+  const settledStatuses = new Map(statuses);
+  settledStatuses.set(id("child-running"), {
+    running: false,
+    completionUnread: true,
+    pendingInteraction: undefined,
+  });
+  const settledList = catalog(parent, { ...runningChild, running: false }, archivedChild);
+  const settledForest = deriveThreadForest(
+    settledList,
+    { ...state, archivedSessionIds: [id("child-archived")] },
+    settledStatuses,
+  );
+  assert.equal(settledForest.find((node) => node.id === id("parent"))?.completed, true);
+
+  // Duplicate presence in subagentCatalog and threadTreeParent must not double-count, and cycles must not loop.
+  const dupList = catalog(parent, runningChild);
+  dupList.projectionsBySession = {
+    [id("parent")]: {
+      state: "ready",
+      error: null,
+      values: {
+        subagentCatalog: [{ id: id("child-running"), mode: "unknown", createdAt: 1, label: "Dup" }],
+      },
+    },
+  };
+  const dupParent = deriveThreadForest(dupList, state, statuses).find(
+    (node) => node.id === id("parent"),
+  );
+  assert.equal(dupParent?.completed, false);
+  assert.equal(dupParent?.runningSubagentCount, 1);
+
+  const cycleA = row("cycle-a", "cycle-b");
+  const cycleB = { ...row("cycle-b", "cycle-a"), running: true };
+  const selfLoop = { ...row("self-loop", "self-loop"), running: false };
+  const cycleStatuses = new Map([
+    [id("cycle-a"), { running: false, completionUnread: true, pendingInteraction: undefined }],
+    [id("cycle-b"), { running: true, completionUnread: false, pendingInteraction: undefined }],
+    [id("self-loop"), { running: false, completionUnread: true, pendingInteraction: undefined }],
+  ]);
+  const cycleForest = deriveThreadForest(catalog(cycleA, cycleB, selfLoop), state, cycleStatuses);
+  assert.equal(cycleForest.find((node) => node.id === id("cycle-a"))?.completed, true);
+  assert.equal(cycleForest.find((node) => node.id === id("self-loop"))?.completed, true);
+
+  // An unarchived running grandchild under an archived intermediate child still suppresses parent completed.
+  const gp = row("gp");
+  const archivedMid = { ...row("archived-mid", "gp"), running: false };
+  const liveGrandchild = { ...row("live-grandchild", "archived-mid"), running: true };
+  const deepStatuses = new Map([
+    [id("gp"), { running: false, completionUnread: true, pendingInteraction: undefined }],
+    [
+      id("archived-mid"),
+      { running: false, completionUnread: false, pendingInteraction: undefined },
+    ],
+    [
+      id("live-grandchild"),
+      { running: true, completionUnread: false, pendingInteraction: undefined },
+    ],
+  ]);
+  const deepForest = deriveThreadForest(
+    catalog(gp, archivedMid, liveGrandchild),
+    { ...state, archivedSessionIds: [id("archived-mid")] },
+    deepStatuses,
+  );
+  assert.equal(deepForest.find((node) => node.id === id("gp"))?.completed, false);
 });

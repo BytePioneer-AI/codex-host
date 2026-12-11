@@ -18,6 +18,8 @@ type Replies = {
   "codexhost/accessTokenGet": WebAccessState;
   "codexhost/tailscaleServeSet": { state: WebTailscaleState; error?: string };
   "codexhost/lanSet": { changed: boolean };
+  "codexhost/publicUrlGet": { publicUrl?: string; trustedProxies?: string };
+  "codexhost/publicUrlSet": { changed: boolean; publicUrl?: string; trustedProxies?: string };
   "codexhost/autostartSet": WebBackgroundState["autostart"];
 };
 interface Reply<T> {

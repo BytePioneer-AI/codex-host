@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use crate::ProcessIdentity;
 use crate::process::same_process_instance;
 use crate::{PlatformError, ProcessSnapshot};
 
@@ -42,6 +44,16 @@ pub fn observe_host_chain(
     stock_cli_executable: Option<&Path>,
 ) -> Result<HostChainObservation, PlatformError> {
     let snapshots = snapshots_under(root.id)?;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    return observe_host_chain_with_snapshots(
+        root,
+        shim_executable,
+        node_executables,
+        stock_cli_executable,
+        &snapshots,
+        crate::observe_process_identity,
+    );
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     Ok(observe_tree(
         root,
         shim_executable,
@@ -49,6 +61,39 @@ pub fn observe_host_chain(
         stock_cli_executable,
         &snapshots,
     ))
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn observe_host_chain_with_snapshots(
+    root: &ProcessSnapshot,
+    shim_executable: &Path,
+    node_executables: &[PathBuf],
+    stock_cli_executable: Option<&Path>,
+    snapshots: &[ProcessSnapshot],
+    observe_identity: impl FnOnce(u32) -> Result<Option<ProcessIdentity>, PlatformError>,
+) -> Result<HostChainObservation, PlatformError> {
+    let mut observation = observe_tree(
+        root,
+        shim_executable,
+        node_executables,
+        stock_cli_executable,
+        snapshots,
+    );
+    if !observation.root_alive {
+        // Process enumeration filters per-process inspection failures. On
+        // macOS pidpath can fail even when BSDInfo can still confirm the
+        // original process instance; absence from the tree alone is not proof
+        // that Desktop exited.
+        let identity = observe_identity(root.id)?;
+        if identity.is_some_and(|current| {
+            current.id == root.id && current.started_at_micros == root.started_at_micros
+        }) {
+            // Confirm only root liveness. Without the executable and complete
+            // descendants, this snapshot cannot satisfy Host-chain readiness.
+            observation.root_alive = true;
+        }
+    }
+    Ok(observation)
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -319,5 +364,60 @@ mod tests {
         assert!(via_shim.root_alive);
         assert!(via_shim.shim_running);
         assert!(!via_shim.direct_stock_cli_without_shim);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn rechecks_a_root_omitted_from_process_snapshots_before_calling_it_exited() {
+        let root = process(10, 1, "/desktop");
+        let snapshots = [process(11, 10, "/shim"), process(12, 11, "/node")];
+        let mut probes = 0;
+        let observation = observe_host_chain_with_snapshots(
+            &root,
+            Path::new("/shim"),
+            &[PathBuf::from("/node")],
+            None,
+            &snapshots,
+            |process_id| {
+                probes += 1;
+                assert_eq!(process_id, root.id);
+                Ok(Some(ProcessIdentity {
+                    id: root.id,
+                    parent_id: root.parent_id,
+                    started_at_micros: root.started_at_micros,
+                }))
+            },
+        )
+        .unwrap();
+        assert_eq!(probes, 1);
+        assert!(observation.root_alive);
+        assert!(!observation.pair_exists);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn rechecking_an_omitted_root_does_not_accept_a_reused_pid() {
+        let root = process(10, 1, "/desktop");
+        let mut probes = 0;
+        let observation = observe_host_chain_with_snapshots(
+            &root,
+            Path::new("/shim"),
+            &[PathBuf::from("/node")],
+            None,
+            &[],
+            |process_id| {
+                probes += 1;
+                assert_eq!(process_id, root.id);
+                Ok(Some(ProcessIdentity {
+                    id: root.id,
+                    parent_id: root.parent_id,
+                    started_at_micros: root.started_at_micros + 1,
+                }))
+            },
+        )
+        .unwrap();
+        assert_eq!(probes, 1);
+        assert!(!observation.root_alive);
+        assert!(!observation.pair_exists);
     }
 }

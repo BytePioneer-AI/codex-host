@@ -5,6 +5,12 @@ import type { ChatScrollPosition } from "../contract/slots.ts";
 import type { ChatSnapshot } from "../contract/snapshot.ts";
 import { scrollMetrics, ScrollFollow, type ViewportMetrics } from "./use-scroll-follow.ts";
 import { locateResponseAnnotation } from "./response-selection.ts";
+import {
+  captureLiveReadingAnchor,
+  liveAnchorFromPosition,
+  measureLiveReadingAnchorDelta,
+  type LiveReadingAnchor,
+} from "./reading-anchor.ts";
 export type { ViewportMetrics } from "./use-scroll-follow.ts";
 
 /** Scroll geometry attributed against the last acknowledged position. */
@@ -19,12 +25,16 @@ export interface ViewportLanding {
   readonly metrics: ViewportMetrics;
   readonly position: ChatScrollPosition | null;
   readonly turn: number | null;
+  /** True when the requested target exceeded `metrics.floor` and was clamped to the current floor. */
+  readonly clampedBottom?: boolean;
+  /** True when `restore()` could not find a visible semantic anchor in the current DOM. */
+  readonly anchorMissing?: boolean;
 }
 
 interface ViewportEvents {
   scroll: (event: ViewportScroll) => void;
   scrollEnd: () => void;
-  resize: () => void;
+  resize: (widthChanged: boolean) => void;
   interact: () => void;
   olderIntent: () => void;
 }
@@ -46,6 +56,16 @@ interface PagingPosition {
   } | null;
 }
 
+interface PrependGuard {
+  readonly preTop: number;
+  expectedTop: number;
+  readonly delta: number;
+  readonly expiresAt: number;
+  recovered: boolean;
+  frameId: number | null;
+  remainingFrames: number;
+}
+
 const READING_INTENTS = [
   "wheel",
   "touchstart",
@@ -57,6 +77,15 @@ const READING_INTENTS = [
   "beforematch",
 ] as const;
 const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
+const WIDTH_RESIZE_LOCK_MS = 450;
+const LIVE_ANCHOR_DEBOUNCE_MS = 60;
+
+/**
+ * Per-scrollport width cache so switching threads inside the resident
+ * `[data-conversation-scroll]` seeds `--dsh-chat-viewport-width` without
+ * forcing a synchronous `clientWidth` layout read during mount.
+ */
+const lastViewportWidthByScroller = new WeakMap<HTMLElement, number>();
 
 /** Owns one Chat scrollport's DOM operations, event listeners, and size observer. */
 export class ChatViewport {
@@ -66,8 +95,17 @@ export class ChatViewport {
   private turns: ReturnType<ChatSnapshot["navigation"]["items"]> = [];
   private observation: { top: number; landing: ViewportLanding | null } = { top: 0, landing: null };
   private paging: PagingPosition | null = null;
+  private prependGuard: PrependGuard | null = null;
   private touchY: number | null = null;
   private viewportWidth: number | null = null;
+  private lastLayoutWidth: {
+    readonly column: number;
+    readonly scroller: number;
+    readonly list: number;
+  } | null = null;
+  private liveAnchor: LiveReadingAnchor | null = null;
+  private widthResizeLock: { readonly anchor: LiveReadingAnchor; expiresAt: number } | null = null;
+  private liveAnchorTimer: number | null = null;
 
   /**
    * Bind to the containing scrollport and observe content and viewport sizes.
@@ -80,17 +118,29 @@ export class ChatViewport {
     const composer = scroller.querySelector<HTMLElement>("[data-composer-seat]");
     const elements = { list, column, scroller, composer };
     this.elements = elements;
-    this.syncViewportWidth();
+    const canObserve = typeof ResizeObserver !== "undefined";
+    const cachedWidth = canObserve ? lastViewportWidthByScroller.get(scroller) : undefined;
+    if (cachedWidth !== undefined && cachedWidth > 0) {
+      this.applyViewportWidth(cachedWidth);
+    } else {
+      this.syncViewportWidth();
+    }
     scroller.addEventListener("scroll", this.onScroll, { passive: true });
     scroller.addEventListener("scrollend", this.onScrollEnd, { passive: true, capture: true });
     for (const type of READING_INTENTS)
       scroller.addEventListener(type, this.onIntent, { passive: true, capture: true });
-    if (typeof ResizeObserver !== "undefined") {
+    this.lastLayoutWidth = {
+      column: column.clientWidth,
+      scroller: scroller.clientWidth,
+      list: this.viewportWidth ?? 0,
+    };
+    if (canObserve) {
       this.observer = new ResizeObserver(() => {
         if (this.elements !== elements) return;
+        const widthChanged = this.recordLayoutWidths();
         this.syncViewportWidth();
         this.invalidate();
-        this.events?.resize();
+        this.events?.resize(widthChanged);
       });
       this.observer.observe(column);
       this.observer.observe(scroller);
@@ -102,6 +152,9 @@ export class ChatViewport {
   /** Disconnect DOM resources and clear observations for the detached view. */
   detach(): void {
     this.stopPreserving();
+    this.clearLiveAnchorTimer();
+    this.widthResizeLock = null;
+    this.liveAnchor = null;
     this.elements?.list.style.removeProperty("--dsh-chat-viewport-width");
     this.elements?.scroller.removeEventListener("scroll", this.onScroll);
     this.elements?.scroller.removeEventListener("scrollend", this.onScrollEnd, true);
@@ -114,16 +167,29 @@ export class ChatViewport {
     this.turns = [];
     this.touchY = null;
     this.viewportWidth = null;
+    this.lastLayoutWidth = null;
     this.observation = { top: 0, landing: null };
+  }
+
+  private applyViewportWidth(width: number): void {
+    const elements = this.elements;
+    if (elements === null || width <= 0) return;
+    lastViewportWidthByScroller.set(elements.scroller, width);
+    if (width !== this.viewportWidth) {
+      this.viewportWidth = width;
+      const next = `${width}px`;
+      if (elements.list.style.getPropertyValue("--dsh-chat-viewport-width") !== next) {
+        elements.list.style.setProperty("--dsh-chat-viewport-width", next);
+      }
+    }
   }
 
   private syncViewportWidth(): void {
     const list = this.elements?.list;
     if (list === undefined) return;
     const width = list.clientWidth;
-    if (width > 0 && width !== this.viewportWidth) {
-      this.viewportWidth = width;
-      list.style.setProperty("--dsh-chat-viewport-width", `${width}px`);
+    if (width > 0) {
+      this.applyViewportWidth(width);
     }
   }
 
@@ -169,25 +235,6 @@ export class ChatViewport {
   }
 
   /**
-   * Shift the scroll attribution baseline after geometric scroll compensation
-   * (such as transcript virtualization) so the adjustment is not misread as reader motion.
-   * @param delta - signed change applied to `scroller.scrollTop`.
-   */
-  shiftObservation(delta: number): void {
-    if (!Number.isFinite(delta) || delta === 0) return;
-    this.observation = { top: Math.max(0, this.observation.top + delta), landing: null };
-    if (this.paging !== null) {
-      this.paging = {
-        ...this.paging,
-        position: {
-          ...this.paging.position,
-          scrollTop: Math.max(0, this.paging.position.scrollTop + delta),
-        },
-      };
-    }
-  }
-
-  /**
    * Compare the current scroll geometry with the last acknowledged position.
    * @returns current metrics and movement attribution, or null while detached.
    */
@@ -224,11 +271,83 @@ export class ChatViewport {
     return nodePart;
   }
 
+  /** Expose whether a layout width-resize anchor lock is still active. */
+  hasActiveWidthResizeLock(): boolean {
+    if (this.widthResizeLock === null) return false;
+    if (this.now() > this.widthResizeLock.expiresAt) {
+      this.widthResizeLock = null;
+      return false;
+    }
+    return true;
+  }
+
+  /** Release any active width-resize anchor lock (e.g. on genuine user scroll intent). */
+  clearWidthResizeLock(): void {
+    this.widthResizeLock = null;
+  }
+
+  private clearLiveAnchorTimer(): void {
+    if (this.liveAnchorTimer !== null) {
+      window.clearTimeout(this.liveAnchorTimer);
+      this.liveAnchorTimer = null;
+    }
+  }
+
+  private scheduleLiveAnchorCapture(): void {
+    this.clearLiveAnchorTimer();
+    this.liveAnchorTimer = window.setTimeout(() => {
+      this.liveAnchorTimer = null;
+      this.captureLiveAnchor();
+    }, LIVE_ANCHOR_DEBOUNCE_MS);
+  }
+
+  private hasLayoutWidthChanged(): boolean {
+    const elements = this.elements;
+    const prev = this.lastLayoutWidth;
+    if (elements === null || prev === null) return false;
+    const columnWidth = elements.column.clientWidth;
+    const scrollerWidth = elements.scroller.clientWidth;
+    const listWidth = elements.list.clientWidth;
+    return (
+      (prev.column > 0 && columnWidth > 0 && columnWidth !== prev.column) ||
+      (prev.scroller > 0 && scrollerWidth > 0 && scrollerWidth !== prev.scroller) ||
+      (prev.list > 0 && listWidth > 0 && listWidth !== prev.list)
+    );
+  }
+
+  private recordLayoutWidths(): boolean {
+    const elements = this.elements;
+    if (elements === null) return false;
+    const columnWidth = elements.column.clientWidth;
+    const scrollerWidth = elements.scroller.clientWidth;
+    const listWidth = elements.list.clientWidth;
+    const prev = this.lastLayoutWidth;
+    const widthChanged =
+      prev !== null &&
+      ((prev.column > 0 && columnWidth > 0 && columnWidth !== prev.column) ||
+        (prev.scroller > 0 && scrollerWidth > 0 && scrollerWidth !== prev.scroller) ||
+        (prev.list > 0 && listWidth > 0 && listWidth !== prev.list));
+    if (columnWidth > 0 || scrollerWidth > 0 || listWidth > 0) {
+      this.lastLayoutWidth = {
+        column: columnWidth,
+        scroller: scrollerWidth,
+        list: listWidth,
+      };
+    }
+    return widthChanged;
+  }
+
   /**
    * Capture visible transcript content, excluding Turn controls that relocate when history expands.
+   * Also refreshes the fine-grained live reading anchor used across layout width changes.
    * @returns a visible semantic anchor, or null when no anchor can be resolved.
    */
   capturePosition(): ChatScrollPosition | null {
+    return this.captureLiveAnchor()?.fallback ?? null;
+  }
+
+  /** Capture and retain the fine-grained visible block/text-line reading anchor. */
+  captureLiveAnchor(): LiveReadingAnchor | null {
     const elements = this.elements;
     if (elements === null) return null;
     const { list, scroller, composer } = elements;
@@ -253,7 +372,7 @@ export class ChatViewport {
             row.dataset.chatGroupKey === undefined
               ? row
               : (row.querySelector<HTMLElement>(
-                  "[data-step-process-content] > [data-chat-anchor-key]:not(:empty:not([data-chat-virtualized])):not([hidden]):not([hidden] *)",
+                  "[data-step-process-content] > [data-chat-anchor-key]:not(:empty):not([hidden]):not([hidden] *)",
                 ) ?? row);
           break;
         }
@@ -262,7 +381,7 @@ export class ChatViewport {
     if (anchor === null) {
       const rows = list.querySelectorAll<HTMLElement>(
         '[data-chat-flow-key]:not([data-chat-group-key]):not([data-chat-flow-kind="turn-process"])' +
-          ":not(:empty:not([data-chat-virtualized])):not([hidden]):not([hidden] *)",
+          ":not(:empty):not([hidden]):not([hidden] *)",
       );
       let low = 0;
       let high = rows.length;
@@ -276,13 +395,15 @@ export class ChatViewport {
         row !== undefined && row.getBoundingClientRect().top < bottom ? row : (rows[0] ?? null);
     }
     const key = anchor?.dataset.chatAnchorKey;
-    return anchor === null || key === undefined
-      ? null
-      : {
-          anchorKey: key,
-          anchorTop: anchor.getBoundingClientRect().top - viewport.top,
-          scrollTop: scroller.scrollTop,
-        };
+    if (anchor === null || key === undefined) return null;
+    const fallback: ChatScrollPosition = {
+      anchorKey: key,
+      anchorTop: anchor.getBoundingClientRect().top - viewport.top,
+      scrollTop: scroller.scrollTop,
+    };
+    const live = captureLiveReadingAnchor(scroller, anchor, fallback, bottom);
+    this.liveAnchor = live;
+    return live;
   }
 
   /**
@@ -371,30 +492,118 @@ export class ChatViewport {
     const turnNumber = turnValue === null || turnValue === undefined ? NaN : Number(turnValue);
     const turn = Number.isSafeInteger(turnNumber) ? turnNumber : null;
     const target = metrics.top + rect.top - viewportTop - metrics.height * 0.3;
-    if (anchorRow === null) return this.write(target, metrics, turn);
-    return this.write(target, metrics, turn, {
-      key: anchorRow.getAttribute("data-chat-anchor-key") ?? undefined,
-      top: anchorRow.getBoundingClientRect().top - viewportTop,
-    });
+    this.clearPrependGuard();
+    this.clearLiveAnchorTimer();
+    this.widthResizeLock = null;
+    this.liveAnchor = null;
+    const landing =
+      anchorRow === null
+        ? this.write(target, metrics, turn)
+        : this.write(target, metrics, turn, {
+            key: anchorRow.getAttribute("data-chat-anchor-key") ?? undefined,
+            top: anchorRow.getBoundingClientRect().top - viewportTop,
+          });
+    if (landing !== null) this.captureLiveAnchor();
+    return landing;
   }
 
   /**
    * Restore a semantic anchor with a raw-position fallback.
    * @param position - semantic scroll memory; raw top is used only if its row is absent.
+   * @param deferRawFallback - when true, skip applying full-transcript `scrollTop` onto a
+   *   sliced hydration DOM and report `anchorMissing: true` so the caller can expand first.
    * @returns the actual landing, or null while detached.
    */
-  restore(position: ChatScrollPosition): ViewportLanding | null {
+  restore(position: ChatScrollPosition, deferRawFallback = false): ViewportLanding | null {
+    this.clearPrependGuard();
+    this.clearLiveAnchorTimer();
+    this.widthResizeLock = null;
+    this.liveAnchor = null;
     const row = this.anchor(position.anchorKey);
-    if (row !== null) return this.align(row, position.anchorTop, null);
+    if (row !== null) {
+      const landing = this.align(row, position.anchorTop, null);
+      if (landing !== null) this.captureLiveAnchor();
+      return landing;
+    }
     const metrics = this.metrics();
-    return metrics === null ? null : this.write(position.scrollTop, metrics, null);
+    if (metrics === null) return null;
+    if (deferRawFallback) {
+      return { metrics, position: null, turn: null, anchorMissing: true };
+    }
+    const landing = this.write(position.scrollTop, metrics, null);
+    if (landing !== null) this.captureLiveAnchor();
+    return landing === null ? null : { ...landing, anchorMissing: true };
+  }
+
+  /**
+   * Re-pin the active fine-grained reading anchor (falling back to the saved outer row,
+   * or capturing the current position when `captureIfMissing` is requested for an
+   * unsampled reader scroll) across layout width changes.
+   */
+  alignAnchor(
+    fallbackPosition: ChatScrollPosition | null,
+    captureIfMissing = false,
+  ): ViewportLanding | null {
+    const elements = this.elements;
+    if (elements === null) return null;
+    this.clearLiveAnchorTimer();
+    const activeLock = this.hasActiveWidthResizeLock() ? this.widthResizeLock : null;
+    let anchor: LiveReadingAnchor | null = activeLock?.anchor ?? this.liveAnchor;
+    if (anchor === null && captureIfMissing) {
+      anchor = this.captureLiveAnchor();
+    }
+    if (anchor === null && fallbackPosition !== null) {
+      anchor = liveAnchorFromPosition(fallbackPosition, this.anchor(fallbackPosition.anchorKey));
+    }
+    if (anchor === null) return null;
+
+    this.widthResizeLock = { anchor, expiresAt: this.now() + WIDTH_RESIZE_LOCK_MS };
+    this.liveAnchor = anchor;
+
+    const metrics = this.metrics();
+    if (metrics === null) return null;
+    const fallbackRow = this.anchor(anchor.fallback.anchorKey);
+    const delta = measureLiveReadingAnchorDelta(
+      anchor,
+      elements.list,
+      elements.scroller,
+      fallbackRow,
+    );
+    if (delta === null) return null;
+
+    const target = Math.max(0, Math.min(metrics.floor, metrics.top + delta));
+    const scrollerTop = elements.scroller.getBoundingClientRect().top;
+    if (Math.abs(target - metrics.top) <= 0.5) {
+      this.observation = { top: metrics.top, landing: null };
+      return fallbackRow === null
+        ? null
+        : {
+            metrics,
+            turn: null,
+            position: {
+              anchorKey: anchor.fallback.anchorKey,
+              anchorTop: fallbackRow.getBoundingClientRect().top - scrollerTop,
+              scrollTop: metrics.top,
+            },
+          };
+    }
+    const fallbackRowTop =
+      fallbackRow === null ? undefined : fallbackRow.getBoundingClientRect().top - scrollerTop;
+    return this.write(
+      metrics.top + delta,
+      metrics,
+      null,
+      fallbackRowTop === undefined
+        ? undefined
+        : { key: anchor.fallback.anchorKey, top: fallbackRowTop },
+    );
   }
 
   /** Retain the first eligible transcript seat in DOM order; selection reads no geometry. */
   beginPaging(): void {
     this.stopPreserving();
     const row = this.elements?.list.querySelector<HTMLElement>(
-      "[data-chat-paging-anchor]:not(:empty:not([data-chat-virtualized])):not([hidden]):not([hidden] *)",
+      "[data-chat-paging-anchor]:not(:empty):not([hidden]):not([hidden] *)",
     );
     if (row != null) this.retain(row);
   }
@@ -443,9 +652,58 @@ export class ChatViewport {
 
   /** Release paging ownership and its content-size observation. */
   stopPreserving(): void {
+    this.clearPrependGuard();
     const group = this.paging?.group;
     if (group != null) this.observer?.unobserve(group.content);
     this.paging = null;
+  }
+
+  private now(): number {
+    return typeof performance !== "undefined" ? performance.now() : Date.now();
+  }
+
+  private clearPrependGuard(): void {
+    const guard = this.prependGuard;
+    if (guard === null) return;
+    if (guard.frameId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(guard.frameId);
+    }
+    this.prependGuard = null;
+  }
+
+  private armPrependGuard(preTop: number, expectedTop: number): void {
+    this.clearPrependGuard();
+    const guard: PrependGuard = {
+      preTop,
+      expectedTop,
+      delta: expectedTop - preTop,
+      expiresAt: this.now() + 200,
+      recovered: false,
+      frameId: null,
+      remainingFrames: 0,
+    };
+    this.prependGuard = guard;
+    this.schedulePrependGuardFrames(guard, 3);
+  }
+
+  private schedulePrependGuardFrames(guard: PrependGuard, frames = 3): void {
+    if (guard.frameId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(guard.frameId);
+      guard.frameId = null;
+    }
+    guard.remainingFrames = frames;
+    if (typeof requestAnimationFrame !== "function") return;
+    const step = (): void => {
+      if (this.prependGuard !== guard) return;
+      guard.frameId = null;
+      if (this.now() > guard.expiresAt || guard.remainingFrames <= 1) {
+        this.clearPrependGuard();
+        return;
+      }
+      guard.remainingFrames -= 1;
+      guard.frameId = requestAnimationFrame(step);
+    };
+    guard.frameId = requestAnimationFrame(step);
   }
 
   /**
@@ -508,23 +766,34 @@ export class ChatViewport {
       if (paging === null) return null;
     }
     const { row, group, position } = paging;
-    if (row.closest("[hidden]") !== null || row.matches(":empty:not([data-chat-virtualized])")) {
+    if (row.closest("[hidden]") !== null || row.matches(":empty")) {
       this.stopPreserving();
       return null;
     }
     const preMetrics = this.metrics();
     if (preMetrics === null) return null;
+    const recovered = this.recoverStalePrependOverwrite(preMetrics);
+    if (recovered !== null) return recovered;
     const displaced = this.isPagingDisplaced(preMetrics);
     let displacedPrependDelta: number | null = null;
     if (displaced) {
       const currentTop =
         row.getBoundingClientRect().top - elements.scroller.getBoundingClientRect().top;
+      const scrollDelta = preMetrics.top - position.scrollTop;
       const docDelta = preMetrics.top + currentTop - (position.scrollTop + position.anchorTop);
       if (!allowDisplacedPrepend || docDelta <= 0.5) {
         this.stopPreserving();
         return null;
       }
-      displacedPrependDelta = docDelta;
+      // When native overflow-anchor already shifted scrollTop forward, avoid applying the
+      // absorbed portion a second time; only add any uncompensated document delta.
+      if (scrollDelta <= 0.5) {
+        displacedPrependDelta = docDelta;
+      } else if (docDelta - scrollDelta <= Math.min(240, docDelta * 0.25)) {
+        displacedPrependDelta = 0;
+      } else {
+        displacedPrependDelta = Math.max(0, docDelta - scrollDelta);
+      }
     }
     if (group !== null && group.body.contains(row)) {
       const top = row.getBoundingClientRect().top - group.body.getBoundingClientRect().top;
@@ -557,6 +826,13 @@ export class ChatViewport {
         },
       };
     }
+    if (landing !== null) {
+      if (allowDisplacedPrepend && landing.metrics.top - preMetrics.top > 50) {
+        this.armPrependGuard(preMetrics.top, landing.metrics.top);
+      } else if (this.prependGuard !== null) {
+        this.prependGuard.expectedTop = landing.metrics.top;
+      }
+    }
     return landing;
   }
 
@@ -566,6 +842,10 @@ export class ChatViewport {
    * @returns the actual floor landing, or null while detached.
    */
   scrollToBottom(follow: ScrollFollow): ViewportLanding | null {
+    this.clearPrependGuard();
+    this.clearLiveAnchorTimer();
+    this.widthResizeLock = null;
+    this.liveAnchor = null;
     const metrics = this.metrics();
     if (metrics === null || this.elements === null) return null;
     // WebKit can report a top beyond the floor during native rubber-band.
@@ -583,14 +863,20 @@ export class ChatViewport {
   }
 
   private align(row: HTMLElement, offset: number, turn: number | null): ViewportLanding | null {
+    this.clearPrependGuard();
+    this.clearLiveAnchorTimer();
+    this.widthResizeLock = null;
+    this.liveAnchor = null;
     const metrics = this.metrics();
     if (metrics === null || this.elements === null) return null;
     const top =
       row.getBoundingClientRect().top - this.elements.scroller.getBoundingClientRect().top;
-    return this.write(metrics.top + top - offset, metrics, turn, {
+    const landing = this.write(metrics.top + top - offset, metrics, turn, {
       key: row.dataset.chatAnchorKey,
       top,
     });
+    if (landing !== null) this.captureLiveAnchor();
+    return landing;
   }
 
   private write(
@@ -600,9 +886,12 @@ export class ChatViewport {
     anchor?: { key: string | undefined; top: number },
   ): ViewportLanding | null {
     if (this.elements === null) return null;
+    // Preserve native top rubber-band overscroll when the target stays at or above the top edge.
+    const preserveRubberBand = target <= 0 && metrics.top < 0;
     const top = Math.max(0, Math.min(metrics.floor, target));
-    if (top !== metrics.top) this.elements.scroller.scrollTop = top;
-    const actual = this.elements.scroller.scrollTop;
+    if (!preserveRubberBand && top !== metrics.top) this.elements.scroller.scrollTop = top;
+    const actual = preserveRubberBand ? metrics.top : this.elements.scroller.scrollTop;
+    const clampedBottom = target > metrics.floor + 0.5;
     const landing: ViewportLanding = {
       metrics: { ...metrics, top: actual },
       turn,
@@ -614,13 +903,107 @@ export class ChatViewport {
               anchorTop: anchor.top - (actual - metrics.top),
               scrollTop: actual,
             },
+      ...(clampedBottom ? { clampedBottom: true } : {}),
     };
     this.observation = { top: actual, landing };
     return landing;
   }
 
+  private recoverStalePrependOverwrite(metrics: ViewportMetrics): ViewportLanding | null {
+    if (this.elements === null) return null;
+    if (this.prependGuard !== null && this.now() > this.prependGuard.expiresAt) {
+      this.clearPrependGuard();
+    }
+    const guard = this.prependGuard;
+    if (guard === null) return null;
+    if (guard.expectedTop - metrics.top <= Math.max(200, guard.delta * 0.5)) return null;
+    // WebKit's scrolling thread can briefly commit a pre-prepend offset after a main-thread jump.
+    const paging =
+      this.paging !== null && this.elements.list.contains(this.paging.row) ? this.paging : null;
+    const rowTop =
+      paging === null
+        ? null
+        : paging.row.getBoundingClientRect().top -
+          this.elements.scroller.getBoundingClientRect().top;
+    const restoredTop =
+      paging !== null && rowTop !== null
+        ? metrics.top + rowTop - paging.position.anchorTop
+        : guard.expectedTop;
+    const landing = this.write(
+      restoredTop,
+      metrics,
+      this.observation.landing?.turn ?? null,
+      paging !== null && rowTop !== null
+        ? { key: paging.position.anchorKey, top: rowTop }
+        : undefined,
+    );
+    guard.recovered = true;
+    if (landing !== null) {
+      guard.expectedTop = landing.metrics.top;
+      if (paging !== null && this.paging === paging) {
+        this.paging = {
+          ...paging,
+          position: {
+            ...paging.position,
+            anchorTop: landing.position?.anchorTop ?? paging.position.anchorTop,
+            scrollTop: landing.metrics.top,
+          },
+        };
+      }
+    }
+    this.schedulePrependGuardFrames(guard, 3);
+    return landing;
+  }
+
   private readonly onScroll = (event: Event): void => {
     if (this.elements === null || event.target !== this.elements.scroller) return;
+    if (this.prependGuard !== null && this.now() > this.prependGuard.expiresAt) {
+      this.clearPrependGuard();
+    }
+    const guard = this.prependGuard;
+    if (guard !== null) {
+      const metrics = this.metrics();
+      if (metrics !== null) {
+        if (metrics.top > guard.expectedTop + 4) {
+          this.clearPrependGuard();
+        } else if (this.recoverStalePrependOverwrite(metrics) !== null) {
+          return;
+        }
+      }
+    }
+    const widthChangedNow = this.hasLayoutWidthChanged();
+    const lockActive = this.hasActiveWidthResizeLock();
+    if (widthChangedNow) {
+      this.recordLayoutWidths();
+      const metrics = this.metrics();
+      if (metrics !== null) {
+        this.observation = { top: metrics.top, landing: null };
+      }
+      this.syncViewportWidth();
+      this.invalidate();
+      this.events?.resize(true);
+      return;
+    }
+    if (lockActive && this.widthResizeLock !== null) {
+      const metrics = this.metrics();
+      if (metrics !== null) {
+        const matchesExpectedTop =
+          Math.abs(metrics.top - Math.min(this.observation.top, metrics.floor)) <= 2;
+        const lockedAnchor = this.widthResizeLock.anchor;
+        const anchorDelta = measureLiveReadingAnchorDelta(
+          lockedAnchor,
+          this.elements.list,
+          this.elements.scroller,
+          this.anchor(lockedAnchor.fallback.anchorKey),
+        );
+        const anchorHeld = anchorDelta !== null && Math.abs(anchorDelta) <= 2;
+        if (matchesExpectedTop || anchorHeld) {
+          this.observation = { top: metrics.top, landing: null };
+          return;
+        }
+      }
+      this.clearWidthResizeLock();
+    }
     if (
       this.observation.landing !== null &&
       this.elements.scroller.scrollTop === this.observation.top
@@ -631,6 +1014,20 @@ export class ChatViewport {
     // Content commits and ResizeObserver handle prepend compensation separately.
     const scroll = this.readScroll();
     if (scroll !== null) {
+      if (scroll.movedByReader) {
+        this.liveAnchor = null;
+        this.scheduleLiveAnchorCapture();
+      }
+      if (
+        this.prependGuard !== null &&
+        (!scroll.towardStart ||
+          (this.prependGuard.recovered &&
+            Math.abs(scroll.metrics.top - this.prependGuard.expectedTop) <= 16))
+      ) {
+        this.refreshPagingPosition(scroll.metrics);
+        this.observation = { top: scroll.metrics.top, landing: null };
+        return;
+      }
       if (this.paging !== null && this.isPagingDisplaced(scroll.metrics)) {
         if (scroll.towardStart || scroll.metrics.top <= 0.5) {
           this.refreshPagingPosition(scroll.metrics);
@@ -665,6 +1062,14 @@ export class ChatViewport {
         return;
     }
     if (isWheel && event.deltaY === 0) return;
+    if (
+      isWheel &&
+      (this.paging !== null || this.prependGuard !== null) &&
+      event.deltaMode === 0 &&
+      event.deltaY > 0 &&
+      event.deltaY < 4
+    )
+      return;
     if (
       event.type === "keydown" &&
       (!(event instanceof KeyboardEvent) || !SCROLL_KEYS.has(event.key))
@@ -715,13 +1120,31 @@ export class ChatViewport {
         }
       }
     }
+    const isScrollbarPointerDown =
+      event.type === "pointerdown" && event.target === this.elements?.scroller;
+    if (
+      isWheel ||
+      event.type === "touchmove" ||
+      event.type === "keydown" ||
+      event.type === "beforematch" ||
+      isScrollbarPointerDown
+    ) {
+      this.clearWidthResizeLock();
+    }
     // Keep an in-flight paging anchor while the reader continues upward toward
     // older messages; only downward or non-paging gestures release it.
+    if (!older) this.clearPrependGuard();
     if (this.paging !== null && !older) {
       this.stopPreserving();
       this.events?.interact();
     }
-    if (older) this.events?.olderIntent();
+    if (older) {
+      if (isWheel && this.prependGuard !== null) {
+        const metrics = this.metrics();
+        if (metrics !== null && this.recoverStalePrependOverwrite(metrics) !== null) return;
+      }
+      this.events?.olderIntent();
+    }
   };
 }
 

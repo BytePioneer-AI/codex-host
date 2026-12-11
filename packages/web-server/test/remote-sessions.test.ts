@@ -831,6 +831,7 @@ interface ExternalControlsFixtureOptions {
     remote: RemoteSessions,
     operation: Extract<RemoteSessionOperation, { kind: "configure" }>,
   ) => void;
+  permissionModeScope?: "live" | "atCreate";
   takeNextReadGate?: () => Promise<unknown> | undefined;
   onReadGate?: () => void;
 }
@@ -900,7 +901,7 @@ function externalControlsFixture(options: ExternalControlsFixtureOptions = {}) {
         selectModel: true,
         selectThinkingOption: true,
         selectPermissionMode: true,
-        permissionModeScope: "live" as const,
+        permissionModeScope: options.permissionModeScope ?? "live",
       },
       history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
     },
@@ -917,6 +918,7 @@ function externalControlsFixture(options: ExternalControlsFixtureOptions = {}) {
     "session/projections",
     "session/modelCatalog",
     "session/selectModel",
+    "commands/list",
     "commands/execute",
   ])
     rpc.register(method, () => {
@@ -1021,6 +1023,8 @@ it("projects remote Harness controls and derives its catalog from remote inspect
     {
       id: "claude-code",
       name: "Claude Code",
+      defaultModelId: "claude-model-v1.ZmFibGU",
+      defaultModelLabel: "Claude model one",
       models: [
         {
           id: "claude-model-v1.ZmFibGU",
@@ -1047,6 +1051,22 @@ it("projects remote Harness controls and derives its catalog from remote inspect
       ],
     },
   ]);
+});
+
+it("shows the locked remote external permission mode without offering a switch", async (t) => {
+  const fixture = externalControlsFixture({ permissionModeScope: "atCreate" });
+  t.after(() => fixture.remote.close());
+  const { log } = await fixture.remote.read(fixture.id);
+  assert.equal((log.projections.nativePermissions as { locked: boolean }).locked, true);
+  assert.deepEqual(log.projections.permissions, { currentValue: "default" });
+  assert.deepEqual(await fixture.call("commands/list"), { ok: true, value: [] });
+  const result = await fixture.call("commands/execute", { line: "/permission bypassPermissions" });
+  assert.ok(!result.ok);
+  assert.equal(result.error.code, "session/permission-unavailable");
+  assert.equal(
+    fixture.calls.some((operation) => operation.kind === "configure"),
+    false,
+  );
 });
 
 it("routes remote model and permission changes as single-setting configure operations", async (t) => {
@@ -2680,6 +2700,12 @@ it("handles peer tree retirement, control replay, snapshot-rebuild monotonicity,
     updatedAt: 210,
     status: { type: "active" },
     name: "Delegated Child",
+    roleSnapshot: {
+      slug: "reviewer",
+      name: "Review Peer",
+      avatar: "builtin:tester-otter",
+      accentColor: "sage",
+    },
     turns: [],
   };
 
@@ -2908,7 +2934,12 @@ it("handles peer tree retirement, control replay, snapshot-rebuild monotonicity,
   await remote.refresh();
   includeChild = true;
   await remote.refresh();
-  await remote.read(childSessionId);
+  const opened = await remote.read(childSessionId);
+  assert.deepEqual(
+    addedSummaries.find((row) => row.sessionId === childSessionId)?.projections.values.roleSnapshot,
+    childRow.roleSnapshot,
+  );
+  assert.deepEqual(opened.log.projections.roleSnapshot, childRow.roleSnapshot);
   assert.equal(browserState("threadTreeParent")?.value, null);
   assert.deepEqual(browserState("harnessIdentity")?.value, {
     id: "claude-code",
@@ -2951,9 +2982,16 @@ it("handles peer tree retirement, control replay, snapshot-rebuild monotonicity,
   //    catalog projections with strictly higher seq so browser converges.
   closeControl();
   treeParents = {};
+  const updatedRole = {
+    ...defined(childRow.roleSnapshot),
+    avatar: "custom:peer-reviewer.png" as const,
+  };
+  childRow.roleSnapshot = updatedRole;
   await remote.refresh(hostId);
   assert.equal(browserState("threadTreeParent")?.value, parentSessionId);
+  assert.notDeepEqual(browserState("roleSnapshot")?.value, updatedRole);
   await openControl();
+  assert.deepEqual(browserState("roleSnapshot")?.value, updatedRole);
   assert.equal(browserState("threadTreeParent")?.value, null);
   const replayedSeq = defined(browserState("threadTreeParent")).seq;
   assert.ok(replayedSeq > retiredParentSeq);
@@ -3104,9 +3142,13 @@ it("guards stale cross-epoch catalog pages, preserves supplemented parents acros
     async post<T>(route: "rpc" | "snapshot" | "respond", body: object): Promise<T> {
       const input = body as Record<string, unknown>;
       if (route === "snapshot") {
-        snapshotCalls++;
-        onSnapshotStart?.(String(input.threadId));
-        if (holdSnapshot) {
+        const isViewSnapshot = Array.isArray(input.knownTurns);
+        if (isViewSnapshot) {
+          assert.equal(input.truncateToolOutput, true);
+          snapshotCalls++;
+          onSnapshotStart?.(String(input.threadId));
+        }
+        if (holdSnapshot && isViewSnapshot) {
           const gate = holdSnapshot;
           holdSnapshot = undefined;
           await gate.promise;
@@ -4389,8 +4431,8 @@ it("forwards remote peer questions, external harness approvals, and interaction 
 
   await remote.refresh(hostId);
   const sessionId = remoteSessionId(hostId, threadId);
-  const view = await remote.read(sessionId);
-
+  for (let i = 0; i < 100 && frames.filter((frame) => frame.type === "waterfall").length < 2; i++)
+    await sleep(10);
   const waterfalls = frames.filter((frame) => frame.type === "waterfall");
   assert.equal(waterfalls.length, 2, "both question and external harness approval must be emitted");
   assert.equal(waterfalls[0]?.agentId, sessionId);
@@ -4427,6 +4469,42 @@ it("forwards remote peer questions, external harness approvals, and interaction 
     result: { action: "accept", content: {} },
   });
 
+  pendingInteractions = [pendingInteractions[0]];
+  await remote.refresh(hostId);
+  assert.equal(
+    frames.filter((frame) => frame.type === "waterfall").length,
+    2,
+    "unchanged active catalog does not re-read resolved requests",
+  );
+  for (const disruption of ["reconnect", "reset"] as const) {
+    const after = frames.length;
+    for (const listener of [...listeners]) {
+      if (disruption === "reconnect") {
+        listener({ type: "connection", online: false });
+        listener({ type: "connection", online: true });
+      }
+      listener({
+        type: "hello",
+        version: 1,
+        cursor: { epoch, sequence: 11 },
+        reset: disruption === "reset",
+      });
+    }
+    await remote.refresh(hostId);
+    for (
+      let i = 0;
+      i < 100 && !frames.slice(after).some((frame) => frame.type === "waterfall");
+      i++
+    )
+      await sleep(10);
+    assert.equal(
+      frames.slice(after).filter((frame) => frame.type === "waterfall").length,
+      1,
+      disruption,
+    );
+  }
+
+  const view = await remote.read(sessionId);
   // Verify nativeInteractionError projection and cancellation when peer goes offline.
   nativeInteractionError = "Peer interaction failed";
   pendingInteractions = [
@@ -4470,6 +4548,10 @@ it("forwards remote peer questions, external harness approvals, and interaction 
     0,
     "going offline must clear all pending peer interactions",
   );
+  const offline = frames.findLast((frame) => frame.event === "api-session/added");
+  assert.partialDeepStrictEqual(offline?.args, [
+    { sessionId, running: false, agentAvailable: false },
+  ]);
 });
 
 it("does not revive zombie peer interaction cards when peer disconnects or resets while thread/inspect is in flight", async (t) => {
@@ -4529,12 +4611,14 @@ it("does not revive zombie peer interaction cards when peer disconnects or reset
         const input = body as Record<string, unknown>;
         if (route === "respond") return { resolved: true } as T;
         if (route === "snapshot") {
+          const isBackgroundProbe =
+            input.truncateToolOutput === true && !Array.isArray(input.knownTurns);
           return {
             cursor: { epoch, sequence: 10 },
             thread: { ...row, turns: [] },
             turnsPage: { data: row.turns, nextCursor: null },
             configuration: { native: {} },
-            interactions: pendingInteractions,
+            interactions: isBackgroundProbe ? [] : pendingInteractions,
           } as T;
         }
         const method = String(input.method);
@@ -4651,6 +4735,476 @@ it("does not revive zombie peer interaction cards when peer disconnects or reset
       frames.filter((frame) => frame.type === "waterfall").length,
       0,
       `must not revive zombie question card after ${disruption} during thread/inspect`,
+    );
+  }
+});
+
+it("recovers pending peer interactions on reconnect/reset even when a pre-disconnect thread/inspect is still in flight", async (t) => {
+  for (const disruption of ["offline", "reset"] as const) {
+    const root = mkdtempSync(join(tmpdir(), `codexhost-peer-inspect-recover-${disruption}-`));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+
+    const hostId = `remote-peer:peer-inspect-recover-${disruption}`;
+    const epoch = "66666666-6666-4666-8666-666666666667";
+    const threadId = "recover-thread";
+    const row: ChThread = {
+      id: threadId,
+      cwd: "/remote/repo",
+      modelProvider: "codexhost",
+      createdAt: 100,
+      updatedAt: 200,
+      status: { type: "active" },
+      name: "Recover Thread",
+      turns: [
+        {
+          id: "turn-1",
+          status: "inProgress",
+          startedAt: 150,
+          items: [{ id: "u-1", type: "userMessage", content: [{ type: "text", text: "Wait" }] }],
+        },
+      ],
+    };
+    const pendingInteractions = [
+      {
+        requestId: "req-recover",
+        threadId,
+        kind: "question",
+        interaction: {
+          type: "question",
+          title: "Confirm reconnect recovery",
+          questions: [
+            {
+              id: "q1",
+              prompt: "Proceed?",
+              type: "choice",
+              multiple: false,
+              allowOther: false,
+              options: [{ value: "yes", label: "Yes" }],
+            },
+          ],
+        },
+        request: { method: "item/tool/requestUserInput", params: {} },
+      },
+    ];
+
+    let inspectCalls = 0;
+    const firstInspectEntered = Promise.withResolvers<undefined>();
+    const firstInspectGate = Promise.withResolvers<unknown>();
+    const listeners = new Set<(update: HostClientUpdate) => void>();
+
+    const transport: PeerChTransport = {
+      async post<T>(route: "rpc" | "snapshot" | "respond", body: object): Promise<T> {
+        const input = body as Record<string, unknown>;
+        if (route === "respond") return { resolved: true } as T;
+        if (route === "snapshot") {
+          const isBackgroundProbe =
+            input.truncateToolOutput === true && !Array.isArray(input.knownTurns);
+          return {
+            cursor: { epoch, sequence: 10 },
+            thread: { ...row, turns: [] },
+            turnsPage: { data: row.turns, nextCursor: null },
+            configuration: { native: {} },
+            interactions: isBackgroundProbe ? [] : pendingInteractions,
+          } as T;
+        }
+        const method = String(input.method);
+        if (method === "codexhost/thread/catalog/read") {
+          return {
+            threads: [{ ...row, turns: [] }],
+            ownership: [{ threadId, owner: "external", harnessId: "antigravity" }],
+            officialCursor: { live: null },
+            archivedThreadIds: [],
+          } as T;
+        }
+        if (method === "codexhost/thread/tree/read") return { parents: {} } as T;
+        if (method === "codexhost/thread/inspect") {
+          inspectCalls += 1;
+          if (inspectCalls === 1) {
+            firstInspectEntered.resolve(undefined);
+            return (await firstInspectGate.promise) as T;
+          }
+          return { owner: "external", harnessId: "antigravity", locked: true } as T;
+        }
+        if (method === "codexhost/harness/plugins/list") {
+          return { plugins: [{ id: "antigravity", name: "Antigravity", version: "1.0.0" }] } as T;
+        }
+        if (method === "codexhost/harness/inspect") {
+          return { status: "ready", catalog: { models: [] } } as T;
+        }
+        throw new Error(`Unexpected peer RPC: ${method}`);
+      },
+      subscribe(listener) {
+        listeners.add(listener);
+        listener({ type: "connection", online: true });
+        listener({ type: "hello", version: 1, cursor: { epoch, sequence: 1 }, reset: false });
+        return () => listeners.delete(listener);
+      },
+      manifest: () => ({
+        version: "1.0.0",
+        platform: "darwin",
+        hostname: `peer-recover-${disruption}`,
+        epoch,
+        projects: [{ id: "proj-1", name: "Repo", path: "/remote/repo", threadIds: [] }],
+      }),
+    };
+
+    const events = new EventHub(`peer-recover-${disruption}`);
+    const frames: Array<Record<string, unknown>> = [];
+    events.handler(
+      {},
+      {
+        id: "browser-recover",
+        closed: false,
+        push: (frame) => frames.push(frame as Record<string, unknown>),
+        end() {},
+        fail() {},
+        onClose() {},
+      },
+    );
+    const peerProvider: RemotePeerProvider = { source: () => undefined };
+    const source = new PeerThreadSource({
+      hostId,
+      host: new PeerChHostClient(transport),
+      onCatalogChanged: () => remote.hostsChanged(hostId),
+      onThreadChanged: (tid) => peerProvider.onThreadChanged?.(hostId, tid),
+      onConnection: (online) => peerProvider.onConnection?.(hostId, online),
+      onReset: (e, full) => peerProvider.onReset?.(hostId, e, full),
+    });
+    peerProvider.source = (h) => (h === hostId ? source : undefined);
+
+    const workspaces = new Workspaces(new DataDir(root), root);
+    const remote = new RemoteSessions(
+      events,
+      async (op) => {
+        if (op.kind === "hosts") {
+          return [
+            {
+              hostId,
+              online: true,
+              epoch,
+              displayName: `Peer Recover ${disruption}`,
+              projects: [{ id: "proj-1", name: "Repo", path: "/remote/repo", threadIds: [] }],
+            },
+          ];
+        }
+        if (op.kind === "usage") return { threadId, usage: {} };
+        throw new Error(`Unexpected op: ${op.kind}`);
+      },
+      workspaces,
+      peerProvider,
+    );
+    t.after(() => {
+      remote.close();
+      source.close();
+    });
+
+    const streams = new StreamRegistry();
+    let streamRouter: Parameters<StreamRegistry["routeSessions"]>[0] | undefined;
+    streams.routeSessions = (value) => {
+      streamRouter = value;
+    };
+    remote.install(new RpcRegistry(), streams);
+
+    await remote.refresh(hostId);
+    const sessionId = remoteSessionId(hostId, threadId);
+    const followerClosed = Promise.withResolvers<void>();
+    let closed = false;
+    const followPromise = defined(streamRouter)(
+      "session/follow",
+      { request: { address: { sessionId } } },
+      {
+        id: "follower-1",
+        get closed() {
+          return closed;
+        },
+        push() {},
+        end() {},
+        fail() {},
+        onClose(cb) {
+          void followerClosed.promise.then(cb);
+        },
+      },
+      async () => {},
+    );
+    t.after(() => {
+      closed = true;
+      followerClosed.resolve();
+    });
+    await firstInspectEntered.promise;
+
+    // Peer disconnects or resets while the first read's thread/inspect is still in flight.
+    if (disruption === "offline") {
+      for (const listener of [...listeners]) {
+        listener({ type: "connection", online: false });
+      }
+      for (const listener of [...listeners]) {
+        listener({ type: "connection", online: true });
+        listener({ type: "hello", version: 1, cursor: { epoch, sequence: 11 }, reset: false });
+      }
+    } else {
+      for (const listener of [...listeners]) {
+        listener({ type: "hello", version: 1, cursor: { epoch, sequence: 11 }, reset: true });
+      }
+    }
+
+    // Reconnect refresh must NOT reuse the stale in-flight read; pending interaction must recover
+    // before the old inspect even finishes.
+    for (let i = 0; i < 100 && !frames.some((frame) => frame.type === "waterfall"); i++) {
+      await sleep(10);
+    }
+    assert.equal(
+      frames.filter((frame) => frame.type === "waterfall").length,
+      1,
+      `pending interaction must recover on ${disruption} even while pre-disconnect inspect is still hanging`,
+    );
+
+    // Resolving the stale pre-disconnect inspect afterwards must not clear or corrupt live state.
+    firstInspectGate.resolve({ owner: "external", harnessId: "antigravity", locked: true });
+    await followPromise;
+    assert.equal(
+      frames.filter((frame) => frame.type === "waterfall").length,
+      1,
+      `stale pre-disconnect inspect settling must not emit duplicate or drop cards after ${disruption}`,
+    );
+  }
+});
+
+it("does not reuse a pre-disconnect ChThreadHistory snapshot refresh across same-epoch reconnect or reset", async (t) => {
+  for (const disruption of ["offline", "reset"] as const) {
+    const root = mkdtempSync(join(tmpdir(), `codexhost-peer-snap-recover-${disruption}-`));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+
+    const hostId = `remote-peer:peer-snap-recover-${disruption}`;
+    const epoch = "66666666-6666-4666-8666-666666666668";
+    const threadId = "snap-thread";
+    const row: ChThread = {
+      id: threadId,
+      cwd: "/remote/repo",
+      modelProvider: "codexhost",
+      createdAt: 100,
+      updatedAt: 200,
+      status: { type: "active" },
+      name: "Snap Thread",
+      turns: [
+        {
+          id: "turn-1",
+          status: "inProgress",
+          startedAt: 150,
+          items: [{ id: "u-1", type: "userMessage", content: [{ type: "text", text: "Wait" }] }],
+        },
+      ],
+    };
+    const pendingInteractions = [
+      {
+        requestId: "req-snap-recover",
+        threadId,
+        kind: "question",
+        interaction: {
+          type: "question",
+          title: "Recovered from fresh snapshot",
+          questions: [
+            {
+              id: "q1",
+              prompt: "Continue?",
+              type: "choice",
+              multiple: false,
+              allowOther: false,
+              options: [{ value: "yes", label: "Yes" }],
+            },
+          ],
+        },
+        request: { method: "item/tool/requestUserInput", params: {} },
+      },
+    ];
+
+    let fullSnapshotCalls = 0;
+    const firstSnapshotEntered = Promise.withResolvers<undefined>();
+    const firstSnapshotGate = Promise.withResolvers<unknown>();
+    const listeners = new Set<(update: HostClientUpdate) => void>();
+
+    const transport: PeerChTransport = {
+      async post<T>(route: "rpc" | "snapshot" | "respond", body: object): Promise<T> {
+        const input = body as Record<string, unknown>;
+        if (route === "respond") return { resolved: true } as T;
+        if (route === "snapshot") {
+          if (input.truncateToolOutput === true && !Array.isArray(input.knownTurns)) {
+            return {
+              cursor: { epoch, sequence: 10 },
+              thread: { ...row, turns: [] },
+              turnsPage: { data: row.turns, nextCursor: null },
+              configuration: { native: {} },
+              interactions: [],
+            } as T;
+          }
+          fullSnapshotCalls += 1;
+          if (fullSnapshotCalls === 1) {
+            firstSnapshotEntered.resolve(undefined);
+            return (await firstSnapshotGate.promise) as T;
+          }
+          return {
+            cursor: { epoch, sequence: 12 },
+            thread: { ...row, turns: [] },
+            turnsPage: { data: row.turns, nextCursor: null },
+            configuration: { native: {} },
+            interactions: pendingInteractions,
+          } as T;
+        }
+        const method = String(input.method);
+        if (method === "codexhost/thread/catalog/read") {
+          return {
+            threads: [{ ...row, turns: [] }],
+            ownership: [{ threadId, owner: "external", harnessId: "antigravity" }],
+            officialCursor: { live: null },
+            archivedThreadIds: [],
+          } as T;
+        }
+        if (method === "codexhost/thread/tree/read") return { parents: {} } as T;
+        if (method === "codexhost/thread/inspect") {
+          return { owner: "external", harnessId: "antigravity", locked: true } as T;
+        }
+        if (method === "codexhost/harness/plugins/list") {
+          return { plugins: [{ id: "antigravity", name: "Antigravity", version: "1.0.0" }] } as T;
+        }
+        if (method === "codexhost/harness/inspect") {
+          return { status: "ready", catalog: { models: [] } } as T;
+        }
+        throw new Error(`Unexpected peer RPC: ${method}`);
+      },
+      subscribe(listener) {
+        listeners.add(listener);
+        listener({ type: "connection", online: true });
+        listener({ type: "hello", version: 1, cursor: { epoch, sequence: 1 }, reset: false });
+        return () => listeners.delete(listener);
+      },
+      manifest: () => ({
+        version: "1.0.0",
+        platform: "darwin",
+        hostname: `peer-snap-${disruption}`,
+        epoch,
+        projects: [{ id: "proj-1", name: "Repo", path: "/remote/repo", threadIds: [] }],
+      }),
+    };
+
+    const events = new EventHub(`peer-snap-${disruption}`);
+    const frames: Array<Record<string, unknown>> = [];
+    events.handler(
+      {},
+      {
+        id: "browser-snap",
+        closed: false,
+        push: (frame) => frames.push(frame as Record<string, unknown>),
+        end() {},
+        fail() {},
+        onClose() {},
+      },
+    );
+    const peerProvider: RemotePeerProvider = { source: () => undefined };
+    const source = new PeerThreadSource({
+      hostId,
+      host: new PeerChHostClient(transport),
+      onCatalogChanged: () => remote.hostsChanged(hostId),
+      onThreadChanged: (tid) => peerProvider.onThreadChanged?.(hostId, tid),
+      onConnection: (online) => peerProvider.onConnection?.(hostId, online),
+      onReset: (e, full) => peerProvider.onReset?.(hostId, e, full),
+    });
+    peerProvider.source = (h) => (h === hostId ? source : undefined);
+
+    const workspaces = new Workspaces(new DataDir(root), root);
+    const remote = new RemoteSessions(
+      events,
+      async (op) => {
+        if (op.kind === "hosts") {
+          return [
+            {
+              hostId,
+              online: true,
+              epoch,
+              displayName: `Peer Snap ${disruption}`,
+              projects: [{ id: "proj-1", name: "Repo", path: "/remote/repo", threadIds: [] }],
+            },
+          ];
+        }
+        if (op.kind === "usage") return { threadId, usage: {} };
+        throw new Error(`Unexpected op: ${op.kind}`);
+      },
+      workspaces,
+      peerProvider,
+    );
+    t.after(() => {
+      remote.close();
+      source.close();
+    });
+
+    const streams = new StreamRegistry();
+    let streamRouter: Parameters<StreamRegistry["routeSessions"]>[0] | undefined;
+    streams.routeSessions = (value) => {
+      streamRouter = value;
+    };
+    remote.install(new RpcRegistry(), streams);
+
+    await remote.refresh(hostId);
+    const sessionId = remoteSessionId(hostId, threadId);
+    const followerClosed = Promise.withResolvers<void>();
+    let closed = false;
+    const followPromise = defined(streamRouter)(
+      "session/follow",
+      { request: { address: { sessionId } } },
+      {
+        id: "follower-snap",
+        get closed() {
+          return closed;
+        },
+        push() {},
+        end() {},
+        fail() {},
+        onClose(cb) {
+          void followerClosed.promise.then(cb);
+        },
+      },
+      async () => {},
+    );
+    t.after(() => {
+      closed = true;
+      followerClosed.resolve();
+    });
+    await firstSnapshotEntered.promise;
+
+    if (disruption === "offline") {
+      for (const listener of [...listeners]) {
+        listener({ type: "connection", online: false });
+      }
+      for (const listener of [...listeners]) {
+        listener({ type: "connection", online: true });
+        listener({ type: "hello", version: 1, cursor: { epoch, sequence: 12 }, reset: false });
+      }
+    } else {
+      for (const listener of [...listeners]) {
+        listener({ type: "hello", version: 1, cursor: { epoch, sequence: 12 }, reset: true });
+      }
+    }
+
+    for (let i = 0; i < 100 && !frames.some((frame) => frame.type === "waterfall"); i++) {
+      await sleep(10);
+    }
+    assert.equal(fullSnapshotCalls, 2, `must issue a fresh snapshot on ${disruption}`);
+    assert.equal(
+      frames.filter((frame) => frame.type === "waterfall").length,
+      1,
+      `pending interaction must recover from fresh snapshot on ${disruption}`,
+    );
+
+    firstSnapshotGate.resolve({
+      cursor: { epoch, sequence: 9 },
+      thread: { ...row, turns: [] },
+      turnsPage: { data: row.turns, nextCursor: null },
+      configuration: { native: {} },
+      interactions: [],
+    });
+    await followPromise.catch(() => undefined);
+    assert.equal(
+      frames.filter((frame) => frame.type === "waterfall").length,
+      1,
+      `stale pre-disconnect snapshot settling must not drop or duplicate cards on ${disruption}`,
     );
   }
 });
@@ -4905,6 +5459,8 @@ function createPeerIdleFixture(options: {
   hostId: string;
   threads: ChThread[];
   interactionsByThread?: Map<string, unknown[]>;
+  inspectRoleSnapshot?: ChThread["roleSnapshot"];
+  onCatalogRead?: () => Promise<void>;
   onTurnsList?: (
     threadId: string,
     params: Record<string, unknown>,
@@ -4940,9 +5496,10 @@ function createPeerIdleFixture(options: {
       const method = String(input.method);
       const params = (input.params ?? {}) as Record<string, unknown>;
       if (method === "codexhost/thread/catalog/read") {
-        const visible = [...threadMap.values()];
+        const visible = [...threadMap.values()].map((row) => ({ ...row, turns: [] }));
+        await options.onCatalogRead?.();
         return {
-          threads: visible.map((row) => ({ ...row, turns: [] })),
+          threads: visible,
           ownership: visible.map((row) => ({ threadId: row.id, owner: "codex" })),
           officialCursor: { live: null },
           archivedThreadIds: [],
@@ -4958,7 +5515,7 @@ function createPeerIdleFixture(options: {
       }
       if (method === "codexhost/thread/inspect") {
         inspectCalls++;
-        return { owner: "codex", locked: true } as T;
+        return { owner: "codex", locked: true, roleSnapshot: options.inspectRoleSnapshot } as T;
       }
       if (method === "thread/turns/list") {
         const threadId = String(params.threadId);
@@ -5017,8 +5574,9 @@ function createPeerIdleFixture(options: {
     originalDiscard(threadId);
   };
 
+  const events = new EventHub("peer-idle-eviction");
   const remote = new RemoteSessions(
-    new EventHub("peer-idle-eviction"),
+    events,
     async (op) => {
       if (op.kind === "hosts") {
         return [
@@ -5123,6 +5681,7 @@ function createPeerIdleFixture(options: {
     source,
     rpc,
     discarded,
+    events,
     get snapshotCalls() {
       return snapshotCalls;
     },
@@ -5137,6 +5696,97 @@ function createPeerIdleFixture(options: {
     },
   };
 }
+
+it("keeps newer Peer detail status and Role when a stale catalog page and final list arrive", async (t) => {
+  const hostId = "remote-peer:catalog-race";
+  const row: ChThread = {
+    id: "race",
+    cwd: "/fixture",
+    modelProvider: "openai",
+    createdAt: 100,
+    updatedAt: 200,
+    status: { type: "idle" },
+    turns: [],
+  };
+  const staleRole = {
+    slug: "reviewer",
+    name: "Old",
+    avatar: "builtin:tester-otter",
+    accentColor: "sage",
+  } as const;
+  const newRole = { ...staleRole, name: "New" };
+  let gate: { started: () => void; release: Promise<void> } | undefined;
+  const f = createPeerIdleFixture({
+    hostId,
+    threads: [row],
+    inspectRoleSnapshot: newRole,
+    onCatalogRead: async () => {
+      gate?.started();
+      await gate?.release;
+    },
+  });
+  t.after(() => f.close());
+  const summaries: unknown[] = [];
+  f.events.handler(
+    {},
+    {
+      id: "catalog-race",
+      closed: false,
+      end() {},
+      fail() {},
+      onClose() {},
+      push(frame) {
+        if (
+          frame &&
+          typeof frame === "object" &&
+          "event" in frame &&
+          frame.event === "api-session/added" &&
+          "args" in frame &&
+          Array.isArray(frame.args)
+        )
+          summaries.push(frame.args[0]);
+      },
+    },
+  );
+  await f.remote.refresh(hostId);
+  const id = remoteSessionId(hostId, row.id);
+  assert.partialDeepStrictEqual(summaries.at(-1), { sessionId: id, running: false });
+  assert.equal(
+    Object.hasOwn(
+      (summaries.at(-1) as { projections: { values: object } }).projections.values,
+      "roleSnapshot",
+    ),
+    false,
+  );
+  const opened = await f.remote.read(id);
+  assert.deepEqual(opened.log.projections.roleSnapshot, newRole, "inspect supplies a missing Role");
+
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  gate = { started: started.resolve, release: release.promise };
+  row.roleSnapshot = staleRole;
+  const refreshing = f.remote.refresh(hostId);
+  await started.promise;
+  row.status = { type: "active" };
+  row.roleSnapshot = newRole;
+  await f.remote.read(id, true);
+  gate = undefined;
+  release.resolve();
+  await refreshing;
+  assert.partialDeepStrictEqual(summaries.at(-1), {
+    sessionId: id,
+    running: true,
+    projections: { values: { roleSnapshot: newRole } },
+  });
+  assert.deepEqual(opened.log.projections.roleSnapshot, newRole);
+  delete row.roleSnapshot;
+  await f.remote.refresh(hostId);
+  assert.deepEqual(
+    opened.log.projections.roleSnapshot,
+    newRole,
+    "legacy catalog cannot erase the Role",
+  );
+});
 
 it("evicts unfollowed idle Peer views from RemoteSessions and PeerThreadSource after IDLE_VIEW_MS and advances seq on reopen", async (t) => {
   t.mock.timers.enable({ apis: ["setInterval", "Date"] });
@@ -5893,4 +6543,1161 @@ it("forwards and syncs remote Peer pins bidirectionally, isolates Desktop remote
   peerPresent = false;
   await remote.refresh();
   assert.deepEqual(workspaces.pinnedSessionIds(), ["local-1"]);
+});
+
+it("restores nativeConnection projection on an open Peer thread view after reconnect without manual retry", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "remote-peer-native-connection-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const peerHostId = "remote-peer:peer-reconnect";
+  const epoch = "11111111-1111-4111-8111-111111111111";
+  let peerOnline = true;
+  const listeners = new Set<(update: HostClientUpdate) => void>();
+  const threadRow = {
+    id: "t-1",
+    cwd: "/remote/repo",
+    name: "Reconnect Thread",
+    modelProvider: "openai",
+    createdAt: 100,
+    updatedAt: 200,
+    status: { type: "idle" as const },
+  };
+  const transport: PeerChTransport = {
+    async post<T>(route, body) {
+      if (route === "snapshot") {
+        return {
+          cursor: { epoch, sequence: 1 },
+          thread: { ...threadRow, turns: [] },
+          turnsPage: { data: [], nextCursor: null },
+          configuration: {},
+          queue: { items: [], pausedReason: null },
+          interactions: [],
+        } as T;
+      }
+      if (route !== "rpc") throw new Error(`Unexpected peer route: ${route}`);
+      const { method } = body as { method: string };
+      if (method === "codexhost/thread/catalog/read") {
+        return {
+          threads: [{ ...threadRow, turns: [] }],
+          ownership: [{ threadId: threadRow.id, owner: "codex" }],
+          officialCursor: { live: null },
+          archivedThreadIds: [],
+        } as T;
+      }
+      if (method === "codexhost/thread/pins/list") return { threadIds: [] } as T;
+      if (method === "codexhost/thread/tree/read") return { parents: {} } as T;
+      if (method === "codexhost/thread/usage/inspect") return { usage: null } as T;
+      if (method === "codexhost/thread/inspect") {
+        return { owner: "codex", available: true } as T;
+      }
+      if (method === "codexhost/harness/plugins/list") return { plugins: [] } as T;
+      throw new Error(`Unexpected peer rpc: ${method}`);
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      listener({ type: "connection", online: true });
+      listener({ type: "hello", version: 1, cursor: { epoch, sequence: 1 }, reset: false });
+      return () => listeners.delete(listener);
+    },
+    manifest: () => ({
+      version: "1.0.0",
+      platform: "darwin",
+      hostname: "peer-box",
+      epoch,
+      projects: [{ id: "p1", name: "Repo", path: "/remote/repo", threadIds: ["t-1"] }],
+    }),
+  };
+
+  const workspaces = new Workspaces(new DataDir(dir), dir, true);
+  const rpc = new RpcRegistry();
+  const streams = new StreamRegistry();
+  workspaces.register(rpc, streams);
+
+  const peerProvider: RemotePeerProvider = {
+    source: () => undefined,
+    client: (h) =>
+      h === peerHostId ? ({ state: peerOnline ? "connected" : "offline" } as never) : undefined,
+  };
+  const source = new PeerThreadSource({
+    hostId: peerHostId,
+    host: new PeerChHostClient(transport),
+    onCatalogChanged: () => remote.hostsChanged(peerHostId),
+    onThreadChanged: (tid) => peerProvider.onThreadChanged?.(peerHostId, tid),
+    onConnection: (online) => peerProvider.onConnection?.(peerHostId, online),
+    onReset: (e, full) => peerProvider.onReset?.(peerHostId, e, full),
+  });
+  peerProvider.source = (h) => (h === peerHostId ? source : undefined);
+
+  const remote = new RemoteSessions(
+    new EventHub("remote-peer-native-connection"),
+    async (op) => {
+      if (op.kind === "hosts") {
+        return [
+          {
+            hostId: peerHostId,
+            online: peerOnline,
+            epoch,
+            displayName: "Peer Box",
+            projects: [{ id: "p1", name: "Repo", path: "/remote/repo", threadIds: ["t-1"] }],
+          },
+        ];
+      }
+      throw new Error(`Unexpected op: ${op.kind}`);
+    },
+    workspaces,
+    peerProvider,
+  );
+  remote.install(rpc, streams);
+  t.after(() => {
+    remote.close();
+    source.close();
+  });
+
+  await remote.refresh();
+  const sid = remoteSessionId(peerHostId, "t-1");
+  const view = await remote.read(sid);
+  assert.deepEqual(view.log.projections.nativeConnection, { state: "connected" });
+
+  // Peer temporarily drops offline: open thread view enters reconnecting with offline notice.
+  peerOnline = false;
+  for (const listener of listeners) listener({ type: "connection", online: false });
+  assert.deepEqual(view.log.projections.nativeConnection, {
+    state: "reconnecting",
+    message: "Remote peer offline; check its connection.",
+  });
+
+  // Peer automatically reconnects and refreshes catalog without calling remote.read(sid).
+  peerOnline = true;
+  for (const listener of listeners) {
+    listener({ type: "connection", online: true });
+    listener({ type: "hello", version: 1, cursor: { epoch, sequence: 1 }, reset: false });
+  }
+  await remote.refresh();
+  assert.deepEqual(view.log.projections.nativeConnection, { state: "connected" });
+});
+
+it("keeps a connected Peer online across transient catalog pagination errors and retries automatically", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "remote-peer-catalog-transient-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const peerHostId = "remote-peer:peer-catalog-transient";
+  const epoch = "22222222-2222-4222-8222-222222222222";
+  let peerOnline = true;
+  let failPage2Mode: "none" | "timeout-once" | "offline" = "none";
+  let page2Name = "Page 2 Initial";
+  let page2Attempts = 0;
+  const thread1 = {
+    id: "t-1",
+    cwd: "/remote/repo",
+    name: "Page 1 Thread",
+    modelProvider: "openai",
+    createdAt: 100,
+    updatedAt: 200,
+    status: { type: "idle" as const },
+  };
+  const makeThread2 = () => ({
+    id: "t-2",
+    cwd: "/remote/repo",
+    name: page2Name,
+    modelProvider: "openai",
+    createdAt: 90,
+    updatedAt: 150,
+    status: { type: "idle" as const },
+  });
+  const transport: PeerChTransport = {
+    async post<T>(route, body) {
+      if (route === "snapshot") {
+        return {
+          cursor: { epoch, sequence: 1 },
+          thread: { ...thread1, turns: [] },
+          turnsPage: { data: [], nextCursor: null },
+          configuration: {},
+          queue: { items: [], pausedReason: null },
+          interactions: [],
+        } as T;
+      }
+      if (route !== "rpc") throw new Error(`Unexpected peer route: ${route}`);
+      const { method, params } = body as {
+        method: string;
+        params?: { officialCursor?: { live?: string | null } };
+      };
+      if (method === "codexhost/thread/catalog/read") {
+        if (!params?.officialCursor?.live) {
+          return {
+            threads: [{ ...thread1, turns: [] }],
+            ownership: [{ threadId: thread1.id, owner: "codex" }],
+            officialCursor: { live: "cursor-page-2" },
+            archivedThreadIds: [],
+          } as T;
+        }
+        page2Attempts += 1;
+        if (failPage2Mode === "timeout-once") {
+          failPage2Mode = "none";
+          throw new RpcError("remote/timeout", "Remote peer request timed out");
+        }
+        if (failPage2Mode === "offline") {
+          throw new RpcError("remote/offline", "Remote peer is unreachable");
+        }
+        const row2 = makeThread2();
+        return {
+          threads: [{ ...row2, turns: [] }],
+          ownership: [{ threadId: row2.id, owner: "codex" }],
+          officialCursor: { live: null },
+          archivedThreadIds: [],
+        } as T;
+      }
+      if (method === "codexhost/thread/pins/list") return { threadIds: [] } as T;
+      if (method === "codexhost/thread/tree/read") return { parents: {} } as T;
+      if (method === "codexhost/thread/usage/inspect") return { usage: null } as T;
+      if (method === "codexhost/thread/inspect") {
+        return { owner: "codex", available: true } as T;
+      }
+      if (method === "codexhost/harness/plugins/list") return { plugins: [] } as T;
+      throw new Error(`Unexpected peer rpc: ${method}`);
+    },
+    subscribe(listener) {
+      listener({ type: "connection", online: true });
+      listener({ type: "hello", version: 1, cursor: { epoch, sequence: 1 }, reset: false });
+      return () => {};
+    },
+    manifest: () => ({
+      version: "1.0.0",
+      platform: "darwin",
+      hostname: "peer-box",
+      epoch,
+      projects: [{ id: "p1", name: "Repo", path: "/remote/repo", threadIds: ["t-1", "t-2"] }],
+    }),
+  };
+
+  const workspaces = new Workspaces(new DataDir(dir), dir, true);
+  const rpc = new RpcRegistry();
+  const streams = new StreamRegistry();
+  rpc.register("session/list", () => ({ items: [] }));
+  workspaces.register(rpc, streams);
+
+  const peerProvider: RemotePeerProvider = {
+    source: () => undefined,
+    client: (h) =>
+      h === peerHostId ? ({ state: peerOnline ? "connected" : "offline" } as never) : undefined,
+  };
+  const source = new PeerThreadSource({
+    hostId: peerHostId,
+    host: new PeerChHostClient(transport),
+    onCatalogChanged: () => remote.hostsChanged(peerHostId),
+    onThreadChanged: () => undefined,
+    onConnection: (online) => peerProvider.onConnection?.(peerHostId, online),
+    onReset: (e, full) => peerProvider.onReset?.(peerHostId, e, full),
+  });
+  peerProvider.source = (h) => (h === peerHostId ? source : undefined);
+
+  const remote = new RemoteSessions(
+    new EventHub("remote-peer-catalog-transient"),
+    async (op) => {
+      if (op.kind === "hosts") {
+        return [
+          {
+            hostId: peerHostId,
+            online: peerOnline,
+            epoch,
+            displayName: "Peer Box",
+            projects: [{ id: "p1", name: "Repo", path: "/remote/repo", threadIds: ["t-1", "t-2"] }],
+          },
+        ];
+      }
+      throw new Error(`Unexpected op: ${op.kind}`);
+    },
+    workspaces,
+    peerProvider,
+  );
+  remote.install(rpc, streams);
+  t.after(() => {
+    remote.close();
+    source.close();
+  });
+
+  await remote.refresh();
+  const sid1 = remoteSessionId(peerHostId, "t-1");
+  const view = await remote.read(sid1);
+  assert.deepEqual(view.log.projections.nativeConnection, { state: "connected" });
+
+  // Page 2 hits a transient timeout while the Peer event stream remains connected.
+  failPage2Mode = "timeout-once";
+  page2Name = "Page 2 Recovered";
+  await remote.refresh(peerHostId);
+  assert.deepEqual(
+    view.log.projections.nativeConnection,
+    { state: "connected" },
+    "transient catalog page timeout must not flip a connected peer thread to reconnecting",
+  );
+  assert.equal(
+    (view.log.projections.remoteHost as { state?: string } | undefined)?.state,
+    "connected",
+    "transient catalog page timeout must not flip remoteHost state to disconnected",
+  );
+
+  // Automatic retry completes the failed catalog refresh without manual intervention.
+  const attemptsAfterFailure = page2Attempts;
+  for (let i = 0; i < 40 && page2Attempts === attemptsAfterFailure; i++) {
+    await sleep(50);
+  }
+  assert.ok(
+    page2Attempts > attemptsAfterFailure,
+    "transient catalog failure must schedule an automatic background retry",
+  );
+  await sleep(50);
+  const listed = await rpc.dispatch("session/list", { args: {} });
+  assert.equal(listed.ok, true);
+  const thread2Summary = (
+    listed.ok
+      ? (
+          listed.value as {
+            items: Array<{ sessionId: string; projections?: { values?: { title?: string } } }>;
+          }
+        ).items
+      : []
+  ).find((item) => item.sessionId === remoteSessionId(peerHostId, "t-2"));
+  assert.equal(thread2Summary?.projections?.values?.title, "Page 2 Recovered");
+
+  // Deterministic remote/offline errors still mark the Peer and open thread offline.
+  failPage2Mode = "offline";
+  await remote.refresh(peerHostId);
+  assert.deepEqual(view.log.projections.nativeConnection, {
+    state: "reconnecting",
+    message: "Remote peer offline; check its connection.",
+  });
+});
+
+it("waits for an adaptive cooldown after a slow in-flight Peer catalog refresh instead of re-scraping back-to-back", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "remote-peer-catalog-cooldown-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const peerHostId = "remote-peer:peer-slow-cooldown";
+  const epoch = "33333333-3333-4333-8333-333333333333";
+  let catalogReads = 0;
+  let slowDelayMs = 0;
+  const threadRow: ChThread = {
+    id: "t-slow",
+    cwd: "/remote/slow",
+    name: "Slow Thread",
+    modelProvider: "openai",
+    createdAt: 100,
+    updatedAt: 200,
+    status: { type: "idle" },
+    turns: [],
+  };
+  const transport: PeerChTransport = {
+    async post<T>(route, body) {
+      if (route !== "rpc") throw new Error(`Unexpected peer route: ${route}`);
+      const { method } = body as { method: string };
+      if (method === "codexhost/thread/catalog/read") {
+        catalogReads += 1;
+        if (slowDelayMs > 0) await sleep(slowDelayMs);
+        return {
+          threads: [threadRow],
+          ownership: [{ threadId: threadRow.id, owner: "codex" }],
+          officialCursor: { live: null },
+          archivedThreadIds: [],
+        } as T;
+      }
+      if (method === "codexhost/thread/pins/list") return { threadIds: [] } as T;
+      if (method === "codexhost/thread/tree/read") return { parents: {} } as T;
+      if (method === "codexhost/harness/plugins/list") return { plugins: [] } as T;
+      throw new Error(`Unexpected peer rpc: ${method}`);
+    },
+    subscribe(listener) {
+      listener({ type: "connection", online: true });
+      listener({ type: "hello", version: 1, cursor: { epoch, sequence: 1 }, reset: false });
+      return () => {};
+    },
+    manifest: () => ({
+      version: "1.0.0",
+      platform: "darwin",
+      hostname: "slow-peer",
+      epoch,
+      projects: [{ id: "p-slow", name: "Slow", path: "/remote/slow", threadIds: ["t-slow"] }],
+    }),
+  };
+
+  const workspaces = new Workspaces(new DataDir(dir), dir, true);
+  const peerProvider: RemotePeerProvider = {
+    source: () => undefined,
+    client: (h) => (h === peerHostId ? ({ state: "connected" } as never) : undefined),
+  };
+  const source = new PeerThreadSource({
+    hostId: peerHostId,
+    host: new PeerChHostClient(transport),
+    onCatalogChanged: () => remote.hostsChanged(peerHostId),
+    onThreadChanged: () => undefined,
+    onConnection: () => undefined,
+  });
+  peerProvider.source = (h) => (h === peerHostId ? source : undefined);
+
+  const remote = new RemoteSessions(
+    new EventHub("remote-peer-catalog-cooldown"),
+    async (op) => {
+      if (op.kind === "hosts") {
+        return [
+          {
+            hostId: peerHostId,
+            online: true,
+            epoch,
+            displayName: "Slow Peer",
+            projects: [{ id: "p-slow", name: "Slow", path: "/remote/slow", threadIds: ["t-slow"] }],
+          },
+        ];
+      }
+      throw new Error(`Unexpected op: ${op.kind}`);
+    },
+    workspaces,
+    peerProvider,
+  );
+  t.after(() => {
+    remote.close();
+    source.close();
+  });
+
+  await remote.refresh();
+  assert.equal(catalogReads, 1);
+
+  // Trigger a slow (~750ms) refresh, then emit burst hostsChanged events while it is in flight.
+  slowDelayMs = 750;
+  const slowRefresh = remote.refresh(peerHostId);
+  await sleep(50);
+  assert.equal(catalogReads, 2);
+  remote.hostsChanged(peerHostId);
+  remote.hostsChanged(peerHostId);
+  await slowRefresh;
+
+  // Immediately after the slow refresh finishes, cooldown (~750ms) must prevent back-to-back re-scraping.
+  await sleep(250);
+  assert.equal(
+    catalogReads,
+    2,
+    "burst hostsChanged during a slow in-flight catalog refresh must wait for cooldown after completion",
+  );
+
+  // Once the post-completion cooldown elapses, the coalesced deferred refresh runs once.
+  for (let i = 0; i < 30 && catalogReads < 3; i++) {
+    await sleep(50);
+  }
+  assert.equal(catalogReads, 3);
+});
+
+it("remembers Harness/Model chosen in a Peer project draft as that Peer's new-thread default (#1772)", async (t) => {
+  const hostId = "remote-peer:peer-prefs";
+  const epoch = "77777777-7777-4777-8777-777777777777";
+  const listeners = new Set<(update: HostClientUpdate) => void>();
+  // Every preference patch request the Peer received, as sent. A request it rejects as stale is
+  // listed here but adds nothing to `patches`.
+  const patchRequests: Array<Record<string, unknown>> = [];
+  // Operations the Peer applied.
+  const patches: unknown[] = [];
+  // The Peer's own saved new-thread defaults, served by the Peer's preference RPCs.
+  let peerPreferenceSupported = true;
+  let peerNewThread: { lastHarness?: string; byHarness: Record<string, unknown> } = {
+    byHarness: {},
+  };
+  // Same as the Host store: every write advances the revision, and a write whose
+  // expectedRevision was read before another edit is rejected with -32091.
+  let peerRevision = 1;
+  let concurrentEdit:
+    ((newThread: { lastHarness?: string; byHarness: Record<string, unknown> }) => void) | undefined;
+  // Every write loses to another client's edit, so no expectedRevision is ever current.
+  let everyWriteConflicts = false;
+  // Preference writes the Host sent, and how many of them the Peer rejected as stale.
+  let preferenceWrites = 0;
+  let revisionConflicts = 0;
+  const inspections: Record<string, unknown> = {
+    codex: {
+      status: "ready",
+      catalog: {
+        models: [
+          { ref: { id: "group/pool" }, label: "Pool" },
+          { ref: { id: "gpt-x" }, label: "GPT X" },
+        ],
+        defaultModel: { id: "group/pool" },
+        thinkingOptions: [{ id: "low", label: "Low" }],
+      },
+      capabilities: {
+        configuration: {
+          selectModel: true,
+          selectThinkingOption: true,
+          selectPermissionMode: false,
+        },
+        history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
+      },
+    },
+    "deepseek-harness": {
+      status: "ready",
+      catalog: {
+        models: [
+          { ref: { id: "hose/sol" }, label: "Sol", supportedThinkingOptionIds: ["high", "max"] },
+          { ref: { id: "hose/terra" }, label: "Terra", supportedThinkingOptionIds: ["high"] },
+        ],
+        defaultModel: { id: "hose/sol" },
+        thinkingOptions: [
+          { id: "high", label: "High" },
+          { id: "max", label: "Max" },
+        ],
+      },
+      capabilities: {
+        configuration: {
+          selectModel: true,
+          selectThinkingOption: true,
+          selectPermissionMode: false,
+        },
+        history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
+      },
+    },
+  };
+  const transport: PeerChTransport = {
+    async post<T>(route: "rpc" | "snapshot" | "respond", input: object): Promise<T> {
+      if (route === "snapshot") return { result: { thread: undefined }, epoch } as T;
+      const { method, params } = input as { method: string; params?: Record<string, unknown> };
+      const args = params ?? {};
+      if (method === "codexhost/harness/plugins/list")
+        return {
+          plugins: [{ id: "deepseek-harness", name: "DeepSeek Harness", version: "1" }],
+        } as T;
+      if (method === "codexhost/harness/inspect") return inspections[String(args.harnessId)] as T;
+      if (method === "codexhost/thread/catalog/read")
+        return { threads: [], ownership: [], officialCursor: { live: null } } as T;
+      if (method === "codexhost/thread/tree/read") return { parents: {} } as T;
+      if (method === "codexhost/harness/preferences/get") {
+        if (!peerPreferenceSupported)
+          throw new RpcError("host/method-unavailable", "Method not found");
+        return {
+          scope: "external",
+          revision: peerRevision,
+          values: { favorites: {}, newThread: peerNewThread },
+        } as T;
+      }
+      if (method === "codexhost/harness/preferences/patch") {
+        if (!peerPreferenceSupported)
+          throw new RpcError("host/method-unavailable", "Method not found");
+        preferenceWrites += 1;
+        patchRequests.push(structuredClone(args));
+        // One-shot: an edit made by another client between the read and this write.
+        const edit = concurrentEdit;
+        concurrentEdit = undefined;
+        if (everyWriteConflicts || edit !== undefined) {
+          edit?.(peerNewThread);
+          peerRevision += 1;
+        }
+        if (args.expectedRevision !== undefined && args.expectedRevision !== peerRevision) {
+          revisionConflicts += 1;
+          throw new RpcError("host/rejected", "Preferences changed elsewhere", {
+            hostCode: -32091,
+          });
+        }
+        const operations = (args.operations ?? []) as Array<Record<string, unknown>>;
+        patches.push(...operations);
+        // Same semantics as the Host store: lastHarness is set, a Harness's entry is replaced whole.
+        for (const { lastHarness, harnessId, configuration } of operations) {
+          peerNewThread = {
+            ...peerNewThread,
+            ...(typeof lastHarness === "string" ? { lastHarness } : {}),
+            byHarness:
+              typeof harnessId === "string" && configuration
+                ? { ...peerNewThread.byHarness, [harnessId]: configuration }
+                : peerNewThread.byHarness,
+          };
+        }
+        peerRevision += 1;
+        return {
+          scope: "external",
+          revision: peerRevision,
+          values: { favorites: {}, newThread: peerNewThread },
+        } as T;
+      }
+      throw new Error(`Unexpected peer rpc: ${method}`);
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      listener({ type: "connection", online: true });
+      listener({ type: "hello", version: 1, cursor: { epoch, sequence: 1 }, reset: false });
+      return () => listeners.delete(listener);
+    },
+    manifest: () => ({
+      version: "1.0.0",
+      platform: "darwin",
+      hostname: "peer-prefs",
+      epoch,
+      projects: [{ id: "p1", name: "Repo", path: "/remote/repo", threadIds: [] }],
+    }),
+  };
+  const dir = mkdtempSync(join(tmpdir(), "remote-peer-prefs-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const workspaces = new Workspaces(new DataDir(dir), dir, true);
+  const rpc = new RpcRegistry();
+  const streams = new StreamRegistry();
+  workspaces.register(rpc, streams);
+  const peerProvider: RemotePeerProvider = { source: () => undefined };
+  const source = new PeerThreadSource({
+    hostId,
+    host: new PeerChHostClient(transport),
+    onCatalogChanged: () => remote.hostsChanged(hostId),
+    onThreadChanged: (tid) => peerProvider.onThreadChanged?.(hostId, tid),
+    onConnection: (online) => peerProvider.onConnection?.(hostId, online),
+    onReset: (e, full) => peerProvider.onReset?.(hostId, e, full),
+  });
+  peerProvider.source = (h) => (h === hostId ? source : undefined);
+  const events = new EventHub("remote-peer-prefs");
+  const emitted: string[] = [];
+  await events.handler(
+    {},
+    {
+      id: "observer",
+      closed: false,
+      push: (frame) => {
+        const { type, event } = frame as { type?: string; event?: string };
+        if (type === "emit" && event !== undefined) emitted.push(event);
+      },
+      end() {},
+      fail() {},
+      onClose() {},
+    },
+  );
+  const remote = new RemoteSessions(
+    events,
+    async (op) => {
+      if (op.kind === "hosts")
+        return [
+          {
+            hostId,
+            online: true,
+            epoch,
+            displayName: "Peer Prefs",
+            projects: [{ id: "p1", name: "Repo", path: "/remote/repo", threadIds: [] }],
+          },
+        ];
+      throw new Error(`Unexpected op: ${op.kind}`);
+    },
+    workspaces,
+    peerProvider,
+  );
+  // The router intercepts these for remote drafts; a local fallback proves it did not.
+  for (const method of ["session/create", "session/modelCatalog", "session/selectModel"])
+    rpc.register(method, () => {
+      throw new Error(`local ${method} must not run for remote drafts`);
+    });
+  streams.routeSessions = () => {};
+  remote.install(rpc, streams);
+  t.after(() => {
+    remote.close();
+    source.close();
+  });
+  const createDraft = async () => {
+    const created = await rpc.dispatch("session/create", {
+      args: { request: { workspaceId: remoteWorkspaceId(hostId, "p1") } },
+    });
+    assert.ok(created.ok, JSON.stringify(created));
+    return (created.value as { sessionId: string }).sessionId;
+  };
+  const catalogOf = async (sessionId: string) => {
+    const result = await rpc.dispatch("session/modelCatalog", {
+      args: { request: { sessionId } },
+    });
+    assert.ok(result.ok, JSON.stringify(result));
+    const { default: selection, preferencesAvailable } = result.value as {
+      default: { provider: string; model: string; reasoningEffort?: string };
+      preferencesAvailable?: boolean;
+    };
+    return { selection, preferencesAvailable };
+  };
+  const select = async (sessionId: string, selection: Record<string, unknown>) => {
+    const result = await rpc.dispatch("session/selectModel", {
+      args: { request: { sessionId, ...selection } },
+    });
+    assert.ok(result.ok, JSON.stringify(result));
+  };
+
+  // Baseline default: Codex is listed first, so a Peer without saved defaults starts at Codex.
+  // Favorites stay disabled: the Web UI would patch them on the local Host, not the Peer.
+  const first = await createDraft();
+  assert.deepEqual(await catalogOf(first), {
+    selection: { provider: "codex", model: "group/pool" },
+    preferencesAvailable: false,
+  });
+
+  // Choosing another Harness in the draft writes it back to the Peer (not the local Host) as one
+  // request: lastHarness plus that Harness's Model and thinking option; no permission mode is invented.
+  await select(first, {
+    provider: "deepseek-harness",
+    model: "hose/terra",
+    reasoningEffort: "high",
+  });
+  assert.deepEqual(patchRequests, [
+    {
+      scope: "external",
+      expectedRevision: 1,
+      initializeOnly: false,
+      operations: [
+        {
+          kind: "newThread",
+          lastHarness: "deepseek-harness",
+          harnessId: "deepseek-harness",
+          configuration: { model: { id: "hose/terra" }, thinkingOptionId: "high" },
+        },
+      ],
+    },
+  ]);
+
+  // A fresh draft in the same remote project now starts from the remembered Harness/Model,
+  // and the remembered effort survives even though the catalog default is "hose/sol".
+  const second = await createDraft();
+  assert.deepEqual(await catalogOf(second), {
+    selection: {
+      provider: "deepseek-harness",
+      model: "hose/terra",
+      reasoningEffort: "high",
+    },
+    preferencesAvailable: false,
+  });
+
+  // Switching back to Codex moves lastHarness while the other Harness's Model stays remembered.
+  await select(second, { provider: "codex", model: "gpt-x" });
+  const third = await createDraft();
+  assert.deepEqual((await catalogOf(third)).selection, { provider: "codex", model: "gpt-x" });
+
+  // Another client saves a permission mode between the read and the write. The stale write is
+  // rejected, retried from the newer revision, and keeps that permission mode instead of
+  // replacing the Harness entry without it.
+  concurrentEdit = (editing) => {
+    editing.byHarness["deepseek-harness"] = {
+      model: { id: "hose/sol" },
+      thinkingOptionId: "high",
+      permissionModeId: "plan",
+    };
+  };
+  await select(second, {
+    provider: "deepseek-harness",
+    model: "hose/terra",
+    reasoningEffort: "high",
+  });
+  assert.deepEqual(peerNewThread.byHarness["deepseek-harness"], {
+    model: { id: "hose/terra" },
+    thinkingOptionId: "high",
+    permissionModeId: "plan",
+  });
+
+  // Three writes have landed on the Peer so far, one operation each.
+  const landed = structuredClone(patches);
+  assert.equal(landed.length, 3);
+
+  // An older Peer without preference RPCs still gets a plain catalog and still accepts the choice.
+  peerPreferenceSupported = false;
+  const fourth = await createDraft();
+  const legacy = await catalogOf(fourth);
+  assert.equal(legacy.preferencesAvailable, false);
+  assert.deepEqual(legacy.selection, { provider: "codex", model: "group/pool" });
+  await select(fourth, { provider: "deepseek-harness", model: "hose/sol" });
+  // The write-back fails at its read, so the older Peer stores nothing.
+  assert.deepEqual(patches, landed, "nothing landed on the older Peer");
+
+  // Every write keeps losing to another client's edit. The retry stops after the configured
+  // attempts: one write plus one retry, then the conflict surfaces instead of looping.
+  peerPreferenceSupported = true;
+  everyWriteConflicts = true;
+  preferenceWrites = 0;
+  revisionConflicts = 0;
+  emitted.length = 0;
+  const persisted = structuredClone(peerNewThread);
+  await select(fourth, {
+    provider: "deepseek-harness",
+    model: "hose/terra",
+    reasoningEffort: "high",
+  });
+  assert.equal(preferenceWrites, 2, "one write plus a single retry, never a third write");
+  assert.equal(revisionConflicts, 2);
+  // Browsers hear about the failure, not a success that never landed.
+  assert.deepEqual(
+    emitted.filter((event) => event.startsWith("codexhost/preferences")),
+    ["codexhost/preferences-error"],
+  );
+  // Rejected writes are not applied, so the Peer keeps its previous default.
+  assert.deepEqual(peerNewThread, persisted);
+});
+
+it("cleanly removes remote peer threads when thread/archive returns { deleted: true } in single and subtree scopes", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "remote-peer-archive-deleted-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const hostId = "remote-peer:handoff-delete-peer";
+  const epoch = "11111111-1111-4111-8111-111111111111";
+  const rows = new Map<string, ChThread>([
+    [
+      "single-zero-turn",
+      {
+        id: "single-zero-turn",
+        name: "Single Zero Turn",
+        preview: "",
+        cwd: "/remote/repo",
+        modelProvider: "openai",
+        createdAt: 1,
+        updatedAt: 10,
+        status: { type: "idle" },
+        turns: [],
+      },
+    ],
+    [
+      "parent-normal",
+      {
+        id: "parent-normal",
+        name: "Parent Normal",
+        preview: "",
+        cwd: "/remote/repo",
+        modelProvider: "openai",
+        createdAt: 1,
+        updatedAt: 11,
+        status: { type: "idle" },
+        turns: [],
+      },
+    ],
+    [
+      "child-zero-turn",
+      {
+        id: "child-zero-turn",
+        name: "Child Zero Turn",
+        preview: "",
+        cwd: "/remote/repo",
+        modelProvider: "openai",
+        createdAt: 1,
+        updatedAt: 12,
+        status: { type: "idle" },
+        turns: [],
+      },
+    ],
+    [
+      "root-zero-turn",
+      {
+        id: "root-zero-turn",
+        name: "Root Zero Turn",
+        preview: "",
+        cwd: "/remote/repo",
+        modelProvider: "openai",
+        createdAt: 1,
+        updatedAt: 13,
+        status: { type: "idle" },
+        turns: [],
+      },
+    ],
+  ]);
+  const archivedIds = new Set<string>();
+  const pinnedIds = new Set<string>(["single-zero-turn", "child-zero-turn", "root-zero-turn"]);
+  const deletedOnArchive = new Set<string>([
+    "single-zero-turn",
+    "child-zero-turn",
+    "root-zero-turn",
+  ]);
+  const treeParents: Record<string, string> = { "child-zero-turn": "parent-normal" };
+
+  const transport: PeerChTransport = {
+    async post<T>(route: "rpc" | "snapshot" | "respond", body: object): Promise<T> {
+      const input = body as Record<string, unknown>;
+      if (route === "snapshot") {
+        const row = rows.get(String(input.threadId ?? ""));
+        if (!row) throw new RpcError("host/rejected", "Thread not found");
+        return {
+          cursor: { epoch, sequence: 1 },
+          thread: { ...row, turns: [] },
+          turnsPage: { data: [], nextCursor: null },
+          configuration: {},
+          queue: { items: [], pausedReason: null },
+          interactions: [],
+        } as T;
+      }
+      if (route === "respond") return { resolved: true } as T;
+      const method = String(input.method);
+      const params = (input.params ?? {}) as Record<string, unknown>;
+      if (method === "codexhost/thread/catalog/read") {
+        const visible = [...rows.values()].filter(
+          (row) => params.includeArchived === true || !archivedIds.has(row.id),
+        );
+        return {
+          threads: visible.map((row) => ({ ...row, turns: [] })),
+          ownership: visible.map((row) => ({ threadId: row.id, owner: "codex" })),
+          officialCursor: { live: null },
+          archivedThreadIds: [...archivedIds],
+          pinnedThreadIds: [...pinnedIds],
+        } as T;
+      }
+      if (method === "codexhost/thread/tree/read") {
+        const parents: Record<string, string> = {};
+        for (const [child, parent] of Object.entries(treeParents)) {
+          if (rows.has(child) && rows.has(parent)) parents[child] = parent;
+        }
+        return { parents } as T;
+      }
+      if (method === "codexhost/thread/inspect") {
+        return { owner: "codex", locked: true } as T;
+      }
+      if (method === "codexhost/thread/pins/read") {
+        return { threadIds: [...pinnedIds] } as T;
+      }
+      if (method === "thread/read") {
+        const thread = rows.get(String(params.threadId ?? ""));
+        if (!thread) throw new RpcError("host/rejected", "Thread not found");
+        return { thread } as T;
+      }
+      if (method === "thread/turns/list" || method === "thread/queue/list") {
+        return { data: [], nextCursor: null } as T;
+      }
+      throw new Error(`Unexpected peer transport request: ${method}`);
+    },
+    subscribe(listener) {
+      listener({ type: "connection", online: true });
+      listener({ type: "hello", version: 1, cursor: { epoch, sequence: 1 }, reset: false });
+      return () => undefined;
+    },
+    isOnline: () => true,
+    manifest: () => ({
+      version: "1.0.0",
+      platform: "darwin",
+      hostname: "handoff-delete-peer",
+      epoch,
+      projects: [{ id: "proj-1", name: "Repo", path: "/remote/repo", threadIds: [...rows.keys()] }],
+    }),
+  };
+
+  const workspaces = new Workspaces(new DataDir(dir), dir, true);
+  const events = new EventHub("remote-peer-archive-deleted");
+  const removedEvents: string[] = [];
+  const origEmit = events.emit.bind(events);
+  events.emit = (event, payload) => {
+    if (event === "api-session/removed" && typeof payload === "string") removedEvents.push(payload);
+    return origEmit(event, payload);
+  };
+  const peerProvider: RemotePeerProvider = {
+    source: () => undefined,
+    client: (h) => (h === hostId ? ({ state: "connected" } as never) : undefined),
+  };
+  const source = new PeerThreadSource({
+    hostId,
+    host: new PeerChHostClient(transport),
+    onCatalogChanged: () => remote.hostsChanged(hostId),
+    onThreadChanged: () => undefined,
+    onConnection: () => undefined,
+  });
+  peerProvider.source = (h) => (h === hostId ? source : undefined);
+
+  const remote = new RemoteSessions(
+    events,
+    async (op) => {
+      if (op.kind === "hosts") {
+        return [
+          {
+            hostId,
+            online: true,
+            epoch,
+            displayName: "Handoff Delete Peer",
+            projects: [
+              { id: "proj-1", name: "Repo", path: "/remote/repo", threadIds: [...rows.keys()] },
+            ],
+          },
+        ];
+      }
+      if (op.kind === "archive") {
+        if (op.archived && deletedOnArchive.has(op.threadId)) {
+          rows.delete(op.threadId);
+          pinnedIds.delete(op.threadId);
+          archivedIds.delete(op.threadId);
+          return { deleted: true };
+        }
+        if (op.archived) {
+          archivedIds.add(op.threadId);
+          pinnedIds.delete(op.threadId);
+        } else {
+          archivedIds.delete(op.threadId);
+        }
+        return {};
+      }
+      throw new Error(`Unexpected remote op: ${op.kind}`);
+    },
+    workspaces,
+    peerProvider,
+  );
+  t.after(() => {
+    remote.close();
+    source.close();
+  });
+
+  const rpc = new RpcRegistry();
+  const streams = new StreamRegistry();
+  for (const method of ["session/list", "workspace/archiveSession", "workspace/unarchiveSession"]) {
+    rpc.register(method, () => (method === "session/list" ? { items: [] } : {}));
+  }
+  remote.install(rpc, streams);
+
+  await remote.refresh();
+  const singleId = remoteSessionId(hostId, "single-zero-turn");
+  const parentId = remoteSessionId(hostId, "parent-normal");
+  const childId = remoteSessionId(hostId, "child-zero-turn");
+  const rootDeletedId = remoteSessionId(hostId, "root-zero-turn");
+
+  // 1. Single-scope archive returning { deleted: true } must remove the session, not archive it.
+  const singleReply = await rpc.dispatch("workspace/archiveSession", {
+    args: { request: { sessionId: singleId, scope: "single" } },
+  });
+  assert.ok(singleReply.ok, JSON.stringify(singleReply));
+  assert.deepEqual((singleReply.value as { archivedSessionIds: string[] }).archivedSessionIds, []);
+  assert.equal(workspaces.archivedSessionIds().includes(singleId), false);
+  assert.equal(workspaces.pinnedSessionIds().includes(singleId), false);
+  assert.ok(removedEvents.includes(singleId));
+
+  // 2. Subtree archive: parent archives normally while 0-turn child returns { deleted: true }.
+  const subtreeReply = await rpc.dispatch("workspace/archiveSession", {
+    args: { request: { sessionId: parentId } },
+  });
+  assert.ok(subtreeReply.ok, JSON.stringify(subtreeReply));
+  assert.deepEqual((subtreeReply.value as { archivedSessionIds: string[] }).archivedSessionIds, [
+    parentId,
+  ]);
+  assert.equal(workspaces.archivedSessionIds().includes(parentId), true);
+  assert.equal(workspaces.archivedSessionIds().includes(childId), false);
+  assert.equal(workspaces.pinnedSessionIds().includes(childId), false);
+  assert.ok(removedEvents.includes(childId));
+
+  // 3. Subtree archive where the root itself returns { deleted: true } must not re-archive it.
+  const rootDeletedReply = await rpc.dispatch("workspace/archiveSession", {
+    args: { request: { sessionId: rootDeletedId } },
+  });
+  assert.ok(rootDeletedReply.ok, JSON.stringify(rootDeletedReply));
+  assert.deepEqual(
+    (rootDeletedReply.value as { archivedSessionIds: string[] }).archivedSessionIds,
+    [parentId],
+  );
+  assert.equal(workspaces.archivedSessionIds().includes(rootDeletedId), false);
+  assert.equal(workspaces.pinnedSessionIds().includes(rootDeletedId), false);
+  assert.ok(removedEvents.includes(rootDeletedId));
+});
+
+it("retries an invalidated peer initial refresh instead of returning an unloaded empty view", async (t) => {
+  const hostId = "remote-peer:unloaded-retry";
+  const epoch = "00000000-0000-4000-8000-000000000001";
+  const remoteThread: ChThread = {
+    id: "peer-thread-1",
+    name: "Peer Thread",
+    cwd: "/remote/project",
+    modelProvider: "codexhost",
+    createdAt: 1,
+    updatedAt: 20,
+    status: { type: "idle" },
+    turns: [],
+  };
+  const loadedTurn = {
+    id: "turn-1",
+    status: "completed",
+    items: [
+      { id: "u1", type: "userMessage", content: [{ type: "text", text: "Remote Q" }] },
+      { id: "a1", type: "agentMessage", text: "Remote A" },
+    ],
+  };
+  let snapshotCalls = 0;
+  let source!: PeerThreadSource;
+  const transport: PeerChTransport = {
+    manifest: () => ({
+      version: "1",
+      epoch,
+      projects: [
+        { id: "proj-1", name: "project", path: "/remote/project", threadIds: ["peer-thread-1"] },
+      ],
+      capabilities: { workspaceFiles: 1 },
+    }),
+    subscribe: (listener) => {
+      listener({ type: "connection", online: true });
+      listener({ type: "hello", version: 1, cursor: { epoch, sequence: 1 }, reset: false });
+      return () => {};
+    },
+    post: async <T>(route: "rpc" | "snapshot" | "respond", body: object): Promise<T> => {
+      if (route === "snapshot") {
+        snapshotCalls += 1;
+        if (snapshotCalls === 1) {
+          // Simulate an in-flight invalidation on the unloaded history without bumping peerResetRevisions.
+          source
+            .history("peer-thread-1", remoteSessionId(hostId, "peer-thread-1"))
+            .invalidateRefresh();
+        }
+        return {
+          cursor: { epoch, sequence: snapshotCalls },
+          activeTurnId: null,
+          thread: remoteThread,
+          turnsPage: { data: [loadedTurn], nextCursor: null },
+          configuration: {},
+          queue: { items: [], pausedReason: null },
+          interactions: [],
+        } as T;
+      }
+      const { method } = body as { method: string };
+      if (method === "codexhost/thread/catalog/read") {
+        return {
+          threads: [remoteThread],
+          ownership: [{ threadId: "peer-thread-1", owner: "external", harnessId: "antigravity" }],
+          officialCursor: { live: null },
+          archivedThreadIds: [],
+        } as T;
+      }
+      if (method === "codexhost/thread/tree/read") return { parents: {} } as T;
+      if (method === "codexhost/thread/inspect") {
+        return { owner: "external", harnessId: "antigravity" } as T;
+      }
+      if (method === "codexhost/harness/plugins/list") {
+        return { plugins: [{ id: "antigravity", name: "Antigravity" }] } as T;
+      }
+      return {} as T;
+    },
+  };
+
+  const root = mkdtempSync(join(tmpdir(), "remote-unloaded-retry-"));
+  const workspaces = new Workspaces(new DataDir(root), root);
+  const events = new EventHub("remote-unloaded-retry");
+  source = new PeerThreadSource({
+    hostId,
+    host: new PeerChHostClient(transport),
+    onCatalogChanged: () => undefined,
+    onThreadChanged: () => undefined,
+    onConnection: () => undefined,
+  });
+  const remote = new RemoteSessions(
+    events,
+    async (op) => {
+      if (op.kind === "hosts") {
+        return [
+          {
+            hostId,
+            online: true,
+            epoch,
+            displayName: "peer-box",
+            projects: [
+              {
+                id: "proj-1",
+                name: "project",
+                path: "/remote/project",
+                threadIds: ["peer-thread-1"],
+              },
+            ],
+          },
+        ];
+      }
+      throw new Error(`Unexpected op: ${op.kind}`);
+    },
+    workspaces,
+    { source: (id) => (id === hostId ? source : undefined) },
+  );
+  t.after(() => {
+    remote.close();
+    source.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const rpc = new RpcRegistry();
+  const streams = new StreamRegistry();
+  rpc.register("session/list", () => ({ items: [] }));
+  remote.install(rpc, streams);
+  await remote.refresh();
+
+  const sessionId = remoteSessionId(hostId, "peer-thread-1");
+  const view = await remote.read(sessionId);
+  assert.equal(snapshotCalls, 2, "must retry once after stale invalidation left history unloaded");
+  assert.ok(view.log.events.length > 0, "returned peer view must have loaded events");
+  assert.match(JSON.stringify(view.log.events), /Remote A/);
 });

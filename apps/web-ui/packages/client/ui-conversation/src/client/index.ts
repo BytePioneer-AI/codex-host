@@ -28,8 +28,8 @@ export type {
   NodeReference,
   RenderEntry,
 } from "./contract/groups.ts";
-export { ConversationController } from "./service.ts";
-export type { IConversation } from "./service.ts";
+export { ConversationController, STAGED_UPLOAD_REFRESH_MS } from "./service.ts";
+export type { IConversation, SplitWorkspacePaneSummary, SplitWorkspaceSummary } from "./service.ts";
 export type {
   ConversationContextReader,
   ConversationLocation,
@@ -128,6 +128,7 @@ export type {
   ComposerBarInjected,
   ComposerBarOwnerProps,
   ComposerBarProps,
+  DroppedDirectories,
   ComposerChainProps,
   ConversationHeaderActionOwnerProps,
   ConversationHeaderCornerOwnerProps,
@@ -136,6 +137,7 @@ export type {
   ConversationContentInputProps,
   ConversationContentProps,
   ConversationInjected,
+  ConversationOverlayOwnerProps,
   ConversationSessionHeaderInjected,
   ConversationSessionHeaderSlotProps,
   ConversationSessionInjected,
@@ -155,6 +157,7 @@ export type {
   MessageImageLoader,
   MessageImageSource,
   MessageImagesOwnerProps,
+  OriginalImageLease,
   RenderMessageImages,
   UseConversation,
   UseConversationViews,

@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import {
+  collectHiddenGroupMemberIds,
+  filterVisibleSidebarSessions,
+  GROUP_INITIAL_ROWS,
+  recentSidebarWindow,
   sidebarWindow,
   WORKSPACE_INITIAL_ROWS,
   workspaceWindow,
@@ -114,4 +118,346 @@ it("leaves a short Workspace list completely visible", () => {
     rows: [],
     hiddenCount: 0,
   });
+});
+
+const recentRow = (
+  id: string,
+  updatedAt: number,
+  overrides: Partial<{
+    blank: boolean;
+    pinned: boolean;
+    running: boolean;
+    runningSubagentCount: number;
+    pendingInteraction: string;
+  }> = {},
+) => ({
+  id,
+  updatedAt,
+  blank: false,
+  pinned: false,
+  running: false,
+  runningSubagentCount: 0,
+  ...overrides,
+});
+
+it("counts each group chat and all its members as one Recent slot so standalone chats stay visible", () => {
+  const sessions = [
+    recentRow("g1-m1", 990),
+    recentRow("g1-m2", 980),
+    recentRow("g1-m3", 970),
+    recentRow("g1-m4", 960),
+    recentRow("g1-m5", 950),
+    recentRow("g1-m6", 940),
+    recentRow("g2-m1", 890),
+    recentRow("g2-m2", 880),
+    recentRow("g2-m3", 870),
+    recentRow("solo-1", 800),
+    recentRow("solo-2", 790),
+    recentRow("solo-3", 780),
+    recentRow("solo-4", 770),
+  ];
+  const rooms = [
+    {
+      roomId: "room-new",
+      updatedAt: 1000,
+      memberThreadIds: ["g1-m1", "g1-m2", "g1-m3", "g1-m4", "g1-m5", "g1-m6"],
+    },
+    {
+      roomId: "room-old",
+      updatedAt: 900,
+      memberThreadIds: ["g2-m1", "g2-m2", "g2-m3"],
+    },
+  ];
+
+  const initial = recentSidebarWindow(sessions, rooms, GROUP_INITIAL_ROWS);
+  assert.deepEqual(
+    initial.entries.map((entry) =>
+      entry.kind === "group"
+        ? `group:${entry.room.roomId}(${entry.members.map((m) => m.id).join(",")})`
+        : `session:${entry.node.id}`,
+    ),
+    [
+      "group:room-new(g1-m1,g1-m2,g1-m3,g1-m4,g1-m5,g1-m6)",
+      "group:room-old(g2-m1,g2-m2,g2-m3)",
+      "session:solo-1",
+      "session:solo-2",
+      "session:solo-3",
+    ],
+  );
+  assert.equal(initial.hiddenCount, 1);
+  assert.equal(initial.ordinaryCount, 6);
+
+  const expanded = recentSidebarWindow(sessions, rooms, GROUP_INITIAL_ROWS + 10);
+  assert.equal(expanded.entries.length, 6);
+  assert.equal(expanded.hiddenCount, 0);
+});
+
+it("keeps hidden groups collapsed with their members until expanded, unless active or selected", () => {
+  const sessions = [
+    recentRow("solo-1", 1000),
+    recentRow("solo-2", 990),
+    recentRow("solo-3", 980),
+    recentRow("solo-4", 970),
+    recentRow("solo-5", 960),
+    recentRow("old-m1", 500),
+    recentRow("old-m2", 490),
+  ];
+  const rooms = [{ roomId: "room-old", updatedAt: 510, memberThreadIds: ["old-m1", "old-m2"] }];
+
+  const collapsed = recentSidebarWindow(sessions, rooms, GROUP_INITIAL_ROWS);
+  assert.equal(collapsed.entries.length, 5);
+  assert.equal(collapsed.hiddenCount, 1);
+
+  const selectedMember = recentSidebarWindow(sessions, rooms, GROUP_INITIAL_ROWS, "old-m2");
+  assert.equal(selectedMember.entries.length, 6);
+  assert.equal(selectedMember.hiddenCount, 0);
+  const revealedGroup = selectedMember.entries[5];
+  assert.equal(revealedGroup?.kind, "group");
+  if (revealedGroup?.kind === "group") {
+    assert.deepEqual(
+      revealedGroup.members.map((m) => m.id),
+      ["old-m1", "old-m2"],
+    );
+  }
+
+  const runningSessions = sessions.map((s) => (s.id === "old-m1" ? { ...s, running: true } : s));
+  const activeGroup = recentSidebarWindow(runningSessions, rooms, GROUP_INITIAL_ROWS);
+  assert.equal(activeGroup.entries.length, 6);
+  assert.equal(activeGroup.hiddenCount, 0);
+});
+
+it("falls back to standalone session counting when group rooms are hidden or empty", () => {
+  const sessions = [
+    recentRow("m1", 600),
+    recentRow("m2", 500),
+    recentRow("m3", 400),
+    recentRow("s1", 300),
+    recentRow("s2", 200),
+    recentRow("s3", 100),
+  ];
+  const result = recentSidebarWindow(sessions, [], GROUP_INITIAL_ROWS);
+  assert.deepEqual(
+    result.entries.map((entry) => (entry.kind === "session" ? entry.node.id : entry.room.roomId)),
+    ["m1", "m2", "m3", "s1", "s2"],
+  );
+  assert.equal(result.hiddenCount, 1);
+});
+
+it("orders a group by its latest member activity and preserves groups with no loaded members", () => {
+  const sessions = [recentRow("solo-1", 1000), recentRow("g1-m1", 1100)];
+  const rooms = [
+    { roomId: "room-bumped", updatedAt: 900, memberThreadIds: ["g1-m1"] },
+    { roomId: "room-empty", updatedAt: 950, memberThreadIds: ["unloaded-m1"] },
+  ];
+  const result = recentSidebarWindow(sessions, rooms, GROUP_INITIAL_ROWS);
+  assert.deepEqual(
+    result.entries.map((entry) =>
+      entry.kind === "group"
+        ? `g:${entry.room.roomId}:${entry.members.length}`
+        : `s:${entry.node.id}`,
+    ),
+    ["g:room-bumped:1", "s:solo-1", "g:room-empty:0"],
+  );
+});
+
+it("hides hiddenMemberThreadIds from Recent member rows while keeping activity, recency, and pinned fallback", () => {
+  const sessions = [
+    recentRow("solo-1", 1000),
+    recentRow("solo-2", 990),
+    recentRow("solo-3", 980),
+    recentRow("solo-4", 970),
+    recentRow("solo-5", 960),
+    recentRow("g-hidden-running", 1200, { running: true }),
+    recentRow("g-hidden-pinned", 800, { pinned: true }),
+    recentRow("g-visible", 700),
+  ];
+  const rooms = [
+    {
+      roomId: "room-mix",
+      updatedAt: 500,
+      memberThreadIds: ["g-hidden-running", "g-hidden-pinned", "g-visible"],
+      hiddenMemberThreadIds: ["g-hidden-running", "g-hidden-pinned"],
+    },
+    {
+      roomId: "room-all-hidden",
+      updatedAt: 995,
+      memberThreadIds: ["hidden-only"],
+      hiddenMemberThreadIds: ["hidden-only"],
+    },
+  ];
+  const allSessions = [...sessions, recentRow("hidden-only", 996)];
+
+  const result = recentSidebarWindow(allSessions, rooms, GROUP_INITIAL_ROWS);
+  assert.equal(result.entries[0]?.kind, "group");
+  if (result.entries[0]?.kind === "group") {
+    assert.equal(result.entries[0].room.roomId, "room-mix");
+    assert.equal(result.entries[0].updatedAt, 1200);
+    assert.deepEqual(
+      result.entries[0].members.map((m) => m.id),
+      ["g-hidden-pinned", "g-visible"],
+    );
+  }
+  const allHiddenEntry = result.entries.find(
+    (entry) => entry.kind === "group" && entry.room.roomId === "room-all-hidden",
+  );
+  assert.ok(allHiddenEntry && allHiddenEntry.kind === "group");
+  assert.deepEqual(allHiddenEntry.members, []);
+  assert.equal(allHiddenEntry.updatedAt, 996);
+
+  // Even when a hidden member is beyond limit, running or targeting it keeps the room visible without exposing the hidden row.
+  const quietSessions = [
+    recentRow("solo-1", 1000),
+    recentRow("solo-2", 990),
+    recentRow("solo-3", 980),
+    recentRow("solo-4", 970),
+    recentRow("solo-5", 960),
+    recentRow("deep-hidden", 400),
+  ];
+  const deepRooms = [
+    {
+      roomId: "room-deep",
+      updatedAt: 410,
+      memberThreadIds: ["deep-hidden"],
+      hiddenMemberThreadIds: ["deep-hidden"],
+    },
+  ];
+  const targeted = recentSidebarWindow(quietSessions, deepRooms, GROUP_INITIAL_ROWS, "deep-hidden");
+  assert.equal(targeted.entries.length, 6);
+  const deepEntry = targeted.entries[5];
+  assert.ok(deepEntry && deepEntry.kind === "group");
+  assert.deepEqual(deepEntry.members, []);
+});
+
+it("collects hidden group member ids across rooms and keeps pinned or explicitly visible threads", () => {
+  const hidden = collectHiddenGroupMemberIds([
+    {
+      memberThreadIds: ["t-hidden", "t-shared", "t-visible"],
+      hiddenMemberThreadIds: ["t-hidden", "t-shared"],
+    },
+    {
+      memberThreadIds: ["t-shared"],
+      hiddenMemberThreadIds: [],
+    },
+  ]);
+  assert.deepEqual([...hidden], ["t-hidden"]);
+
+  const filtered = filterVisibleSidebarSessions(
+    [
+      recentRow("t-hidden", 100),
+      recentRow("t-hidden-pinned", 100, { pinned: true }),
+      recentRow("t-shared", 100),
+    ],
+    new Set(["t-hidden", "t-hidden-pinned"]),
+  );
+  assert.deepEqual(
+    filtered.map((row) => row.id),
+    ["t-hidden-pinned", "t-shared"],
+  );
+});
+
+it("prunes nested hidden group members and promotes visible non-member descendants in Recents", () => {
+  // Tree 1: standalone parent -> hidden running group child -> visible standalone grandchild
+  const grandchild = {
+    ...recentRow("solo-grandchild", 700),
+    tree: {
+      depth: 2,
+      parentId: "g-nested-hidden",
+      children: [],
+      descendantIds: [],
+      descendantCount: 0,
+      activity: { running: 0, pendingInteraction: 0, completed: 0 },
+      updatedAt: 700,
+    },
+  };
+  const nestedHiddenChild = {
+    ...recentRow("g-nested-hidden", 1300, { running: true }),
+    tree: {
+      depth: 1,
+      parentId: "solo-parent",
+      children: [grandchild],
+      descendantIds: ["solo-grandchild"],
+      descendantCount: 1,
+      activity: { running: 0, pendingInteraction: 0, completed: 0 },
+      updatedAt: 1300,
+    },
+  };
+  const standaloneParent = {
+    ...recentRow("solo-parent", 600),
+    tree: {
+      depth: 0,
+      parentId: null,
+      children: [nestedHiddenChild],
+      descendantIds: ["g-nested-hidden", "solo-grandchild"],
+      descendantCount: 2,
+      activity: { running: 1, pendingInteraction: 0, completed: 0 },
+      updatedAt: 1300,
+    },
+  };
+
+  // Tree 2: hidden group root -> visible standalone child
+  const promotedChild = {
+    ...recentRow("solo-child-of-hidden-root", 850),
+    tree: {
+      depth: 1,
+      parentId: "g-hidden-root",
+      children: [],
+      descendantIds: [],
+      descendantCount: 0,
+      activity: { running: 0, pendingInteraction: 0, completed: 0 },
+      updatedAt: 850,
+    },
+  };
+  const hiddenRoot = {
+    ...recentRow("g-hidden-root", 500),
+    tree: {
+      depth: 0,
+      parentId: null,
+      children: [promotedChild],
+      descendantIds: ["solo-child-of-hidden-root"],
+      descendantCount: 1,
+      activity: { running: 0, pendingInteraction: 0, completed: 0 },
+      updatedAt: 850,
+    },
+  };
+
+  const rooms = [
+    {
+      roomId: "room-nested",
+      updatedAt: 400,
+      memberThreadIds: ["g-nested-hidden", "g-hidden-root"],
+      hiddenMemberThreadIds: ["g-nested-hidden", "g-hidden-root"],
+    },
+  ];
+
+  const result = recentSidebarWindow([standaloneParent, hiddenRoot], rooms, GROUP_INITIAL_ROWS);
+  assert.deepEqual(
+    result.entries.map((entry) =>
+      entry.kind === "group"
+        ? `g:${entry.room.roomId}:${entry.updatedAt}:[${entry.members.map((m) => m.id).join(",")}]`
+        : `s:${entry.node.id}:${entry.updatedAt}:[${entry.node.tree?.descendantIds.join(",") ?? ""}]`,
+    ),
+    [
+      "g:room-nested:1300:[]",
+      "s:solo-child-of-hidden-root:850:[]",
+      "s:solo-parent:700:[solo-grandchild]",
+    ],
+  );
+  const parentEntry = result.entries.find(
+    (entry) => entry.kind === "session" && entry.node.id === "solo-parent",
+  );
+  assert.ok(parentEntry && parentEntry.kind === "session");
+  assert.deepEqual(
+    parentEntry.node.tree?.children?.map((c) => c.id),
+    ["solo-grandchild"],
+  );
+  assert.equal(parentEntry.node.tree?.children?.[0]?.tree?.depth, 1);
+  assert.equal(parentEntry.node.tree?.children?.[0]?.tree?.parentId, "solo-parent");
+  assert.equal(parentEntry.node.tree?.activity.running, 0);
+
+  const promotedEntry = result.entries.find(
+    (entry) => entry.kind === "session" && entry.node.id === "solo-child-of-hidden-root",
+  );
+  assert.ok(promotedEntry && promotedEntry.kind === "session");
+  assert.equal(promotedEntry.node.tree?.depth, 0);
+  assert.equal(promotedEntry.node.tree?.parentId, null);
 });

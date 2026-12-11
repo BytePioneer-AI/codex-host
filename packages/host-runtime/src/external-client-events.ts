@@ -16,6 +16,7 @@ export interface ClientEvent {
   id: number;
   time: string;
   type: "watch";
+  hostId?: string;
   threadId: string;
   outcome: ThreadWatchOutcome;
   turnId?: string;

@@ -18,6 +18,10 @@ export {
   readSeededDefaultHostExtensions,
 } from "./host-extension-default-seeds.js";
 export {
+  readHostExtensionUpdateStatuses,
+  saveHostExtensionUpdateStatuses,
+} from "./host-extension-update-status.js";
+export {
   desktopExtensionsStatusPath,
   hostExtensionsRoot,
   hostExtensionDataRoot,
@@ -34,6 +38,7 @@ export {
   updateHostExtensionConfiguration,
   rollbackHostExtension,
   uninstallHostExtension,
+  HostExtensionDiscoveryCache,
   HostExtensionInstallConflict,
   HostExtensionRevisionConflict,
   type HostExtensionActivePointer,
@@ -66,3 +71,5 @@ export {
   readPluginFile,
   readPluginIcon,
 } from "./plugin-files.js";
+
+export { HarnessEnablementStore } from "./harness-enablement.js";

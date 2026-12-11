@@ -5,7 +5,7 @@ import {
 } from "../console/pages/usage-statistics.js";
 import { consoleMessages } from "../console/messages.js";
 import { createRemoteConnectionsPage } from "./remote-connections-page.js";
-import { createMobileWebPage } from "./mobile-web-page.js";
+import { createMobileWebPage, type RendererMobileWebClient } from "./mobile-web-page.js";
 import type { RemoteConnectionsControl } from "../remote-connections-control.js";
 import type {
   ReleaseAnnouncement,
@@ -17,6 +17,9 @@ import type {
   UpdateStartResult,
   UpdateStatus,
   UpdateStatusResult,
+  WebConnectDevicesRequestParams,
+  WebConnectDevicesRequestResult,
+  WebOpenParams,
 } from "@codexhost/shared-contracts";
 
 import {
@@ -25,7 +28,11 @@ import {
   type RendererSettingsPageMountContext,
   type RendererSettingsPageRegistry,
 } from "./core.js";
-import { createRendererSettingsIcon, type RendererSettingsIconName } from "./icons.js";
+import {
+  createRendererSettingsBrandGlyph,
+  createRendererSettingsIcon,
+  type RendererSettingsIconName,
+} from "./icons.js";
 import {
   DEFAULT_RENDERER_SETTINGS_MESSAGES,
   type RendererSettingsMessages,
@@ -61,6 +68,7 @@ import {
 
 export type {
   RendererConnectionAgentSnapshot,
+  RendererConnectionCodexSnapshot,
   RendererConnectionDiagnostics,
   RendererConnectionHostSnapshot,
   RendererConnectionSnapshot,
@@ -75,8 +83,16 @@ import { confirmUpdateWithRunningTasks } from "./update-confirmation.js";
 import { describeUpdateFailure } from "./update-failure-messages.js";
 import { RendererRequestTransportError } from "../renderer-request-sender.js";
 
-export const CODEXHOST_GITHUB_REPOSITORY_URL = "https://github.com/BytePioneer-AI/codex-host";
-export const CODEXHOST_RELEASES_LATEST_URL = `${CODEXHOST_GITHUB_REPOSITORY_URL}/releases/latest`;
+import {
+  CODEXHOST_GITHUB_REPOSITORY_URL,
+  createGitHubStarControl,
+  type GitHubStarClient,
+} from "./github-star-control.js";
+
+export { CODEXHOST_GITHUB_REPOSITORY_URL };
+export const CODEXHOST_RELEASES_URL = `${CODEXHOST_GITHUB_REPOSITORY_URL}/releases`;
+export const CODEXHOST_RELEASES_LATEST_URL = `${CODEXHOST_RELEASES_URL}/latest`;
+export const CODEXHOST_ISSUES_URL = `${CODEXHOST_GITHUB_REPOSITORY_URL}/issues`;
 export const CODEXHOST_NPM_MANUAL_UPDATE_COMMAND = "npm install -g @codexhost/cli@latest";
 
 interface RendererUserAgentData {
@@ -120,7 +136,7 @@ export const DEFAULT_RENDERER_SETTINGS_PAGE_IDS = [
 
 export type DefaultRendererSettingsPageId = (typeof DEFAULT_RENDERER_SETTINGS_PAGE_IDS)[number];
 
-export interface RendererUpdateClient extends MacOsSigningClient {
+export interface RendererUpdateClient extends MacOsSigningClient, GitHubStarClient {
   checkUpdate(): Promise<UpdateCheckResult | null>;
   startUpdate(): Promise<UpdateStartResult>;
   readUpdateStatus(): Promise<UpdateStatusResult>;
@@ -130,7 +146,10 @@ export interface RendererUpdateClient extends MacOsSigningClient {
   acknowledgeReleaseAnnouncement?(params: ReleaseAnnouncementAcknowledgeParams): Promise<void>;
   /** Opens the local codexhost console; absent on Hosts that cannot. */
   openConsole?(): Promise<unknown>;
-  openWeb?(): Promise<unknown>;
+  openWeb?(input?: WebOpenParams): Promise<unknown>;
+  requestWebConnectDevices?(
+    input: WebConnectDevicesRequestParams,
+  ): Promise<WebConnectDevicesRequestResult>;
   /** Opens or brings forward the CodexHost desktop window; local Host only. */
   openDesktopShell?(): Promise<unknown>;
 }
@@ -212,17 +231,25 @@ function consoleSection(
 ): HTMLElement | null {
   if (!client?.openConsole) return null;
   const openConsole = client.openConsole.bind(client);
-  const section = document.createElement("div");
-  section.className = "settings-about-repository";
+  const row = document.createElement("div");
+  row.className = "settings-about-link-row settings-about-link-row--action";
+  const text = document.createElement("div");
+  text.className = "settings-about-link-row__text";
+  const title = document.createElement("span");
+  title.className = "settings-about-link-row__title";
+  title.textContent = messages.aboutConsoleTitle;
   const copy = document.createElement("p");
+  copy.className = "settings-about-link-row__desc";
   copy.textContent = messages.aboutConsole;
+  const status = document.createElement("p");
+  status.className = "settings-update-error";
+  status.setAttribute("role", "status");
+  status.hidden = true;
+  text.append(title, copy, status);
   const button = document.createElement("button");
   button.type = "button";
   button.className = "settings-command-button settings-command-button--secondary";
   button.textContent = messages.aboutConsoleOpen;
-  const status = document.createElement("p");
-  status.setAttribute("role", "status");
-  status.hidden = true;
   button.addEventListener("click", () => {
     button.disabled = true;
     button.textContent = messages.aboutConsoleOpening;
@@ -237,8 +264,43 @@ function consoleSection(
         button.textContent = messages.aboutConsoleOpen;
       });
   });
-  section.append(copy, button, status);
-  return section;
+  row.append(text, button);
+  return row;
+}
+
+function createAboutLinkRow(
+  document: Document,
+  options: {
+    title: string;
+    description: string;
+    href: string;
+    meta?: string;
+  },
+): HTMLElement {
+  const link = document.createElement("a");
+  link.className = "settings-about-link-row settings-about-link-row--interactive";
+  link.href = options.href;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  const text = document.createElement("div");
+  text.className = "settings-about-link-row__text";
+  const title = document.createElement("span");
+  title.className = "settings-about-link-row__title";
+  title.textContent = options.title;
+  const desc = document.createElement("span");
+  desc.className = "settings-about-link-row__desc";
+  desc.textContent = options.description;
+  text.append(title, desc);
+  const trailing = document.createElement("span");
+  trailing.className = "settings-about-link-row__trailing";
+  if (options.meta) {
+    const code = document.createElement("code");
+    code.textContent = options.meta;
+    trailing.append(code);
+  }
+  trailing.append(createRendererSettingsIcon("external-link", 14));
+  link.append(text, trailing);
+  return link;
 }
 
 function aboutPage(
@@ -251,18 +313,51 @@ function aboutPage(
     icon: "about",
     mount(context: RendererSettingsPageMountContext) {
       const document = context.content.ownerDocument;
-      const heading = document.createElement("div");
+      const page = document.createElement("div");
+      page.className = "settings-about-page";
+
+      const header = document.createElement("header");
+      header.className = "settings-about-header";
+      const headerCopy = document.createElement("div");
+      const heading = document.createElement("h1");
       heading.className = "settings-section-label";
       heading.textContent = messages.pageLabels.about;
+      const description = document.createElement("p");
+      description.className = "settings-page-description";
+      description.textContent = messages.aboutDescription;
+      headerCopy.append(heading, description);
+      header.append(headerCopy);
 
       const panel = document.createElement("section");
       panel.className = "settings-about-panel";
+
+      const brand = document.createElement("div");
+      brand.className = "settings-about-brand";
+      const mark = document.createElement("span");
+      mark.className = "settings-about-brand__mark";
+      mark.append(createRendererSettingsBrandGlyph(24));
+      const brandMeta = document.createElement("div");
+      brandMeta.className = "settings-about-brand__meta";
+      const titleRow = document.createElement("div");
+      titleRow.className = "settings-about-brand__title-row";
       const product = document.createElement("strong");
       product.className = "settings-about-product";
       product.textContent = "CodexHost";
-      const tagline = document.createElement("strong");
+      const versionBadge = document.createElement("span");
+      versionBadge.className = "settings-version-pill";
+      versionBadge.hidden = true;
+      titleRow.append(product, versionBadge);
+      const tagline = document.createElement("p");
       tagline.className = "settings-about-tagline";
       tagline.textContent = messages.aboutTagline;
+      brandMeta.append(titleRow, tagline);
+      const client = getClient();
+      brand.append(
+        mark,
+        brandMeta,
+        createGitHubStarControl(document, messages, client, context.signal, true),
+      );
+
       const introduction = document.createElement("div");
       introduction.className = "settings-about-copy";
       for (const paragraphText of messages.aboutParagraphs) {
@@ -273,47 +368,68 @@ function aboutPage(
       const starCallout = document.createElement("p");
       starCallout.className = "settings-about-star-callout";
       starCallout.textContent = messages.aboutStarCallout;
-      const repositorySection = document.createElement("div");
-      repositorySection.className = "settings-about-repository";
-      const openSource = document.createElement("p");
-      openSource.textContent = messages.aboutOpenSource;
-      const repository = document.createElement("a");
-      repository.className = "settings-about-repository-link";
-      repository.href = CODEXHOST_GITHUB_REPOSITORY_URL;
-      repository.target = "_blank";
-      repository.rel = "noopener noreferrer";
-      const repositoryUrl = document.createElement("code");
-      repositoryUrl.textContent = CODEXHOST_GITHUB_REPOSITORY_URL;
-      repository.append(
-        createRendererSettingsIcon("external-link", 14),
-        messages.aboutRepository,
-        repositoryUrl,
+      panel.append(brand, introduction, starCallout);
+
+      const linksGroup = document.createElement("section");
+      linksGroup.className = "settings-about-links-section";
+      const linksTitle = document.createElement("h2");
+      linksTitle.className = "settings-about-links-title";
+      linksTitle.textContent = messages.aboutLinksTitle;
+      const linksCard = document.createElement("div");
+      linksCard.className = "settings-about-links-card";
+      linksCard.append(
+        createAboutLinkRow(document, {
+          title: messages.aboutRepository,
+          description: messages.aboutRepositoryDescription,
+          href: CODEXHOST_GITHUB_REPOSITORY_URL,
+          meta: "BytePioneer-AI/codex-host",
+        }),
+        createAboutLinkRow(document, {
+          title: messages.aboutReleases,
+          description: messages.aboutReleasesDescription,
+          href: CODEXHOST_RELEASES_URL,
+        }),
+        createAboutLinkRow(document, {
+          title: messages.aboutIssues,
+          description: messages.aboutIssuesDescription,
+          href: CODEXHOST_ISSUES_URL,
+        }),
       );
-      repositorySection.append(openSource, repository);
-      panel.append(product, tagline, introduction, starCallout, repositorySection);
-      const consoleEntry = consoleSection(document, messages, getClient());
-      if (consoleEntry) panel.append(consoleEntry);
-      context.content.append(heading, panel);
+      const consoleEntry = consoleSection(document, messages, client);
+      if (consoleEntry) linksCard.append(consoleEntry);
+      linksGroup.append(linksTitle, linksCard);
+
+      page.append(header, panel, linksGroup);
+      context.content.append(page);
+
+      if (client) {
+        void runBoundedRendererUpdateRequest(() => client.checkUpdate(), context.signal)
+          .then((result) => {
+            if (context.signal.aborted || !result?.currentVersion) return;
+            versionBadge.textContent = `v${result.currentVersion}`;
+            versionBadge.hidden = false;
+          })
+          .catch(() => {
+            // Version badge is optional enhancement on About.
+          });
+      }
       return undefined;
     },
   });
 }
 
-function updateStarBanner(document: Document, messages: RendererSettingsMessages): HTMLElement {
+function updateStarBanner(
+  context: RendererSettingsPageMountContext,
+  messages: RendererSettingsMessages,
+  client: RendererUpdateClient | null,
+): HTMLElement {
+  const document = context.content.ownerDocument;
   const banner = document.createElement("div");
   banner.className = "settings-update-star";
   const copy = document.createElement("p");
   copy.className = "settings-update-star__copy";
   copy.textContent = messages.updateStarCallout;
-  const link = document.createElement("a");
-  link.className = "settings-update-link settings-update-star__link";
-  link.href = CODEXHOST_GITHUB_REPOSITORY_URL;
-  link.target = "_blank";
-  link.rel = "noopener noreferrer";
-  const star = createRendererSettingsIcon("star", 14);
-  star.classList.add("settings-update-star__mark");
-  link.append(createRendererSettingsIcon("github", 15), messages.updateStarLink, star);
-  banner.append(copy, link);
+  banner.append(copy, createGitHubStarControl(document, messages, client, context.signal));
   return banner;
 }
 
@@ -328,11 +444,19 @@ function updatesPage(
     mount(context: RendererSettingsPageMountContext) {
       const document = context.content.ownerDocument;
       const windows = isWindowsRenderer(document.defaultView);
-      const header = document.createElement("div");
+      const page = document.createElement("div");
+      page.className = "settings-update-page";
+
+      const header = document.createElement("header");
       header.className = "settings-update-header";
-      const heading = document.createElement("div");
+      const headerCopy = document.createElement("div");
+      const heading = document.createElement("h1");
       heading.className = "settings-section-label";
       heading.textContent = messages.pageLabels.updates;
+      const headerDescription = document.createElement("p");
+      headerDescription.className = "settings-page-description";
+      headerDescription.textContent = messages.updatesDescription;
+      headerCopy.append(heading, headerDescription);
       const announcementButton = document.createElement("button");
       announcementButton.type = "button";
       announcementButton.className = "settings-command-button settings-command-button--secondary";
@@ -341,7 +465,7 @@ function updatesPage(
         createRendererSettingsIcon("sparkles", 14),
         messages.updateViewAnnouncement,
       );
-      header.append(heading, announcementButton);
+      header.append(headerCopy, announcementButton);
 
       let currentAnnouncement: ReleaseAnnouncement | null = null;
       let announcementDialog: ReleaseAnnouncementDialogHandle | null = null;
@@ -366,28 +490,78 @@ function updatesPage(
         });
       });
 
-      // Version summary: current, latest, and installation sit side by side so the
-      // comparison is readable without scrolling.
+      // Single unified top version status card: brand mark, version capsule,
+      // installation tag, check button, and live status strip share one card.
+      const heroCard = document.createElement("div");
+      heroCard.className = "settings-update-card";
+
+      const heroTop = document.createElement("div");
+      heroTop.className = "settings-update-card__top";
+      const heroIdentity = document.createElement("div");
+      heroIdentity.className = "settings-update-card__identity";
+      const brandMark = document.createElement("span");
+      brandMark.className = "settings-update-card__mark";
+      brandMark.append(createRendererSettingsBrandGlyph(20));
+
+      const identityCopy = document.createElement("div");
+      identityCopy.className = "settings-update-card__copy";
+      const productName = document.createElement("strong");
+      productName.className = "settings-update-card__product";
+      productName.textContent = "CodexHost";
+
       const metadata = document.createElement("div");
       metadata.className = "settings-update-metadata";
-      const createMetadataItem = (label: string): HTMLElement => {
-        const item = document.createElement("div");
-        item.className = "settings-update-metadata__item";
-        const name = document.createElement("span");
-        name.textContent = label;
-        const value = document.createElement("strong");
-        value.textContent = "-";
-        item.append(name, value);
-        metadata.append(item);
-        return value;
+      const currentVersionValue = document.createElement("strong");
+      currentVersionValue.className = "settings-version-pill";
+      const installationValue = document.createElement("span");
+      installationValue.className = "settings-install-pill";
+      const latestVersionValue = document.createElement("strong");
+      latestVersionValue.className = "settings-version-pill settings-version-pill--latest";
+      latestVersionValue.hidden = true;
+      const versionSkeleton = document.createElement("span");
+      versionSkeleton.className = "settings-skeleton settings-skeleton--pill";
+      versionSkeleton.setAttribute("aria-hidden", "true");
+      const installSkeleton = document.createElement("span");
+      installSkeleton.className = "settings-skeleton settings-skeleton--pill-sm";
+      installSkeleton.setAttribute("aria-hidden", "true");
+      metadata.append(
+        versionSkeleton,
+        installSkeleton,
+        currentVersionValue,
+        installationValue,
+        latestVersionValue,
+      );
+      identityCopy.append(productName, metadata);
+      heroIdentity.append(brandMark, identityCopy);
+
+      const checkButton = document.createElement("button");
+      checkButton.type = "button";
+      checkButton.className = "settings-command-button settings-command-button--secondary";
+      checkButton.append(createRendererSettingsIcon("refresh", 14), messages.updateCheckAction);
+
+      heroTop.append(heroIdentity, checkButton);
+
+      const setMetadataLoading = (loadingState: boolean): void => {
+        versionSkeleton.hidden = !loadingState;
+        installSkeleton.hidden = !loadingState;
+        if (loadingState) {
+          currentVersionValue.hidden = true;
+          installationValue.hidden = true;
+          latestVersionValue.hidden = true;
+        }
+        checkButton.disabled = loadingState;
       };
-      const currentVersionValue = createMetadataItem(messages.updateCurrentVersion);
-      const latestVersionValue = createMetadataItem(messages.updateLatestVersion);
-      const installationValue = createMetadataItem(messages.updateInstallation);
+      const restoreMetadata = (): void => {
+        currentVersionValue.hidden = !currentVersionValue.textContent;
+        installationValue.hidden = !installationValue.textContent;
+        latestVersionValue.hidden = !latestVersionValue.textContent;
+      };
 
       const panel = document.createElement("section");
       panel.className = "settings-update-panel";
       panel.setAttribute("aria-live", "polite");
+
+      heroCard.append(heroTop, panel);
 
       // Manual update stays visible directly under the status panel: automatic
       // updates can fail for reasons local to the machine, and the fallback path
@@ -473,17 +647,10 @@ function updatesPage(
       const notes = document.createElement("div");
       notes.className = "settings-update-notes-section";
       const macosSigning = createMacOsSigningSection(document, messages, context.signal);
-      const starBanner = updateStarBanner(document, messages);
+      const starBanner = updateStarBanner(context, messages, getClient());
 
-      context.content.append(
-        header,
-        metadata,
-        panel,
-        macosSigning.card,
-        controls,
-        starBanner,
-        notes,
-      );
+      page.append(header, heroCard, macosSigning.card, controls, starBanner, notes);
+      context.content.append(page);
 
       // Presentation-only: emphasise the manual path once the automatic one has
       // visibly failed.
@@ -507,8 +674,12 @@ function updatesPage(
           const message = statusMessage(status, messages);
           if (message) renderPendingStatus(status, message);
           if (status?.phase === "succeeded") {
+            setMetadataLoading(false);
             currentVersionValue.textContent = `v${status.version}`;
-            latestVersionValue.className = "";
+            currentVersionValue.hidden = false;
+            latestVersionValue.textContent = "";
+            latestVersionValue.className = "settings-version-pill settings-version-pill--latest";
+            latestVersionValue.hidden = true;
           }
         },
         reconnecting() {
@@ -522,10 +693,14 @@ function updatesPage(
       // Unavailable can follow a rendered check (Retry after an error), so it
       // restores the metadata and manual controls to their unchecked state.
       const renderUnavailable = (detail: string): void => {
-        currentVersionValue.textContent = "-";
-        latestVersionValue.textContent = "-";
-        latestVersionValue.className = "";
-        installationValue.textContent = "-";
+        setMetadataLoading(false);
+        currentVersionValue.textContent = "";
+        currentVersionValue.hidden = true;
+        latestVersionValue.textContent = "";
+        latestVersionValue.hidden = true;
+        installationValue.textContent = "";
+        installationValue.hidden = true;
+        checkButton.hidden = true;
         manualTitle.hidden = false;
         manualNpm.hidden = true;
         manualWindowsInstaller.hidden = true;
@@ -697,13 +872,31 @@ function updatesPage(
           renderUnavailable(messages.runtimeCapabilityNotInstalled);
           return;
         }
+        setMetadataLoading(false);
+        checkButton.hidden = false;
         checkedStatus = result.status;
         currentVersionValue.textContent = `v${result.currentVersion}`;
-        latestVersionValue.textContent = result.latestVersion ? `v${result.latestVersion}` : "-";
-        latestVersionValue.className = result.updateAvailable
-          ? "settings-update-metadata__value--newer"
-          : "";
-        installationValue.textContent = installationLabel(result.installation, messages);
+        currentVersionValue.hidden = false;
+        const installText = installationLabel(result.installation, messages);
+        installationValue.textContent = installText;
+        installationValue.hidden = !installText;
+        if (result.latestVersion && result.updateAvailable) {
+          latestVersionValue.textContent = messages.updateLatestBadge.replace(
+            "{version}",
+            result.latestVersion,
+          );
+          latestVersionValue.className =
+            "settings-version-pill settings-version-pill--latest settings-update-metadata__value--newer";
+          latestVersionValue.hidden = false;
+        } else if (result.latestVersion && result.error) {
+          latestVersionValue.textContent = `v${result.latestVersion}`;
+          latestVersionValue.className = "settings-version-pill";
+          latestVersionValue.hidden = false;
+        } else {
+          latestVersionValue.textContent = "";
+          latestVersionValue.className = "settings-version-pill settings-version-pill--latest";
+          latestVersionValue.hidden = true;
+        }
         macosSigning.sync({
           installation: result.installation,
           client,
@@ -895,28 +1088,50 @@ function updatesPage(
         }
       };
 
+      let loadToken = 0;
       const load = (): Promise<void> => {
         const client = getClient();
         if (!client) {
           renderUnavailable(messages.runtimeCapabilityNotInstalled);
           return Promise.resolve();
         }
+        statusPoll.stop();
+        const token = ++loadToken;
+        let settled = false;
         pending = true;
+        setMetadataLoading(true);
         renderPendingStatus(null, messages.updateChecking);
-        return context.runLatest(
-          (signal) => runBoundedRendererUpdateRequest(() => client.checkUpdate(), signal),
-          {
-            success(result) {
-              pending = false;
-              renderCheck(result, client);
+        return context
+          .runLatest(
+            (signal) => runBoundedRendererUpdateRequest(() => client.checkUpdate(), signal),
+            {
+              success(result) {
+                settled = true;
+                pending = false;
+                renderCheck(result, client);
+              },
+              failure(error) {
+                settled = true;
+                pending = false;
+                setMetadataLoading(false);
+                restoreMetadata();
+                renderRequestFailure(error);
+              },
             },
-            failure(error) {
+          )
+          .finally(() => {
+            if (!settled && loadToken === token) {
               pending = false;
-              renderRequestFailure(error);
-            },
-          },
-        );
+              setMetadataLoading(false);
+              restoreMetadata();
+            }
+          });
       };
+
+      checkButton.addEventListener("click", () => {
+        if (pending) return;
+        void load();
+      });
 
       const loadAnnouncement = (): void => {
         const client = getClient();
@@ -961,14 +1176,12 @@ export function createDefaultRendererSettingsPages(
   getDesktopExtensionsClient: () => RendererDesktopExtensionsClient | null = () => null,
   pluginPages?: RendererSettingsPluginPagesSource,
   getDelegationClient: () => RendererDelegationClient | null = () => null,
+  getMobileWebClient: () => RendererMobileWebClient | null = getUpdateClient,
 ): readonly RendererSettingsPageDefinition[] {
   return Object.freeze([
     createConnectionsSettingsPage(messages, getDiagnostics, undefined, getRemoteConnections),
     createDesktopExtensionsSettingsPage(messages, getDesktopExtensionsClient, pluginPages),
-    createMobileWebPage(messages, () => {
-      const client = getUpdateClient();
-      return client?.openWeb?.bind(client);
-    }),
+    createMobileWebPage(messages, getMobileWebClient),
     createRemoteConnectionsPage(messages, getRemoteConnections),
     createAccountsSettingsPage(messages, getAccountClient),
     createDelegationSettingsPage(messages, getDiagnostics, getDelegationClient),

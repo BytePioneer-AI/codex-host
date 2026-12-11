@@ -7,6 +7,7 @@ import type {
   HarnessCommandCatalog,
   HarnessId,
   HarnessInspection,
+  HarnessModel,
   HarnessModelCatalog,
   HarnessModelRef,
   HarnessPermissionModeId,
@@ -77,6 +78,8 @@ export type HarnessResult<T> = { ok: true; value: T } | { ok: false; error: Harn
 
 export interface InspectHarnessAccountInput {
   refresh?: boolean;
+  /** Adapters may refresh native credentials for telemetry; maintenance routes set this false. */
+  allowCredentialRefresh?: boolean;
 }
 
 export interface InspectHarnessInput {
@@ -635,6 +638,8 @@ export interface TurnCompletedEvent {
   nativeTurnRef?: NativeTurnRef;
   /** Native operation completed without a history Turn; project without persisting an identity. */
   ephemeral?: true;
+  /** Native Turn likely committed asynchronously; retain live output and reconcile on next history read. */
+  identityPending?: true;
   outcome: TurnOutcome;
 }
 
@@ -689,6 +694,8 @@ export interface HarnessSession {
   readonly initialUsage: HostUsage | null;
   readonly outputs: AsyncIterable<HarnessOutput>;
   readonly commands?: HarnessCommandCapability;
+  /** True after a failed first startup has released its native resources. Reset on retry. */
+  readonly failedStartupReleased?: boolean;
 
   /**
    * Fresh capabilities for transports whose synchronous property is only an open-time snapshot.
@@ -700,12 +707,14 @@ export interface HarnessSession {
    * Catalog that contains this Session's effective Model. Thread inspection uses it
    * when that Model is more specific than the Adapter's separate inspection catalog.
    */
-  modelCatalog?(): HarnessModelCatalog;
+  modelCatalog?(): HarnessModelCatalog | undefined;
   refreshUsage?(): Promise<void>;
   /** Account quota attributed to this Session, rather than shared across the Adapter. */
   readAccountCredits?(): Promise<AccountCreditsSnapshot | null>;
   /** Native background work (e.g. a background command) is still running; the Session must not be released. */
   hasBackgroundWork?(): boolean;
+  /** Recheck native work across a process boundary before an automatic idle release. */
+  readBackgroundWork?(): Promise<boolean>;
   /** Stops every running detached Item; each still settles through its own events. */
   stopBackgroundWork?(): Promise<HarnessResult<void>>;
   readSnapshot(): Promise<HarnessResult<HostThreadSnapshot>>;
@@ -840,6 +849,11 @@ export interface HarnessAdapter {
     ref: HarnessModelRef,
     catalog: HarnessModelCatalog,
   ): HarnessModelRef | undefined | Promise<HarnessModelRef | undefined>;
+  /** Recovers a Thinking option encoded in a stored Model Ref when restoring a migrated Thread. */
+  recoverStoredThinkingOption?(
+    stored: HarnessModelRef,
+    model: HarnessModel,
+  ): HarnessThinkingOptionId | undefined;
   open(input: OpenSessionInput): Promise<HarnessResult<HarnessSession>>;
   close(): Promise<void>;
 }

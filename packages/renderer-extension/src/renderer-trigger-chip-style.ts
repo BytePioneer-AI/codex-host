@@ -23,6 +23,8 @@
 const STYLE_ATTRIBUTE = "data-codexhost-trigger-chip-style";
 export const TRIGGER_CHIP_CLASS = "codexhost-trigger-chip";
 export const TRIGGER_CHIP_ROOT_CLASS = "codexhost-trigger-chip-root";
+export const FIT_WRAPPER_MODE_ATTRIBUTE = "data-codexhost-fit-wrapper";
+export const FIT_WRAPPER_SIZER_ATTRIBUTE = "data-codexhost-fit-wrapper-sizer";
 const COMPACT_COMPOSER_ATTRIBUTE = "data-codexhost-compact-composer";
 const COMPACT_COMPOSER_WIDTH = 420;
 const COMPACT_PERMISSION_COMPOSER_ATTRIBUTE = "data-codexhost-compact-permission-composer";
@@ -36,7 +38,7 @@ export function rendererModelTriggerMaxWidth(): string {
 }
 
 export function rendererPermissionModeTriggerMaxWidth(): string {
-  return "min(160px, 24vw)";
+  return "min(184px, 28vw)";
 }
 
 export function rendererUsageTriggerMaxWidth(): string {
@@ -44,7 +46,11 @@ export function rendererUsageTriggerMaxWidth(): string {
 }
 
 export function rendererCreditsTriggerMaxWidth(): string {
-  return "min(72px, 16vw)";
+  return "min(96px, 22vw)";
+}
+
+export function rendererCreditsBalanceTriggerMaxWidth(): string {
+  return "min(112px, 24vw)";
 }
 
 /**
@@ -56,12 +62,13 @@ export function applyRendererTriggerChipSqueezeRoot(
   root: HTMLElement,
   maxWidth: string,
   minWidth: string = TRIGGER_CHIP_SQUEEZE_MIN_WIDTH,
+  flex: string = "0 1 auto",
 ): void {
   // Unit tests pass partial Composer control mocks; skip when style/classList
   // are absent rather than throwing during native-control reconciliation.
   if (!root?.style) return;
   root.classList?.add(TRIGGER_CHIP_ROOT_CLASS);
-  root.style.flex = "0 1 auto";
+  root.style.flex = flex;
   root.style.minWidth = minWidth;
   root.style.maxWidth = maxWidth;
   root.style.overflow = "hidden";
@@ -116,6 +123,23 @@ export function ensureRendererTriggerChipStyle(ownerDocument: Document): void {
       max-width: 100%;
       overflow: hidden;
     }
+    [${FIT_WRAPPER_MODE_ATTRIBUTE}="hidden"],
+    [${FIT_WRAPPER_SIZER_ATTRIBUTE}="hidden"] {
+      display: none !important;
+    }
+    [${FIT_WRAPPER_MODE_ATTRIBUTE}="spacer"] {
+      flex: 1 1 0px !important;
+      min-width: 0 !important;
+      width: 0 !important;
+      height: 0 !important;
+      overflow: hidden !important;
+      visibility: hidden !important;
+      pointer-events: none !important;
+    }
+    [${FIT_WRAPPER_MODE_ATTRIBUTE}="collapsed"] {
+      flex: 1 1 0px !important;
+      min-width: calc(var(--spacing-token-button-composer, 28px) + 1.25rem) !important;
+    }
     .${TRIGGER_CHIP_CLASS} {
       display: inline-flex;
       align-items: center;
@@ -144,6 +168,9 @@ export function ensureRendererTriggerChipStyle(ownerDocument: Document): void {
       cursor: not-allowed;
       opacity: 0.4;
     }
+    [${COMPACT_COMPOSER_ATTRIBUTE}] [data-codexhost-model-control] {
+      max-width: min(104px, 36vw) !important;
+    }
     [${COMPACT_COMPOSER_ATTRIBUTE}] [data-codexhost-model-control] [data-codexhost-model-thinking] {
       display: none !important;
     }
@@ -160,7 +187,7 @@ export function ensureRendererTriggerChipStyle(ownerDocument: Document): void {
     [${COMPACT_PERMISSION_COMPOSER_ATTRIBUTE}] [data-codexhost-permission-chevron],
     [${COMPACT_COMPOSER_ATTRIBUTE}] [data-codexhost-permission-label],
     [${COMPACT_COMPOSER_ATTRIBUTE}] [data-codexhost-permission-chevron],
-    [${COMPACT_COMPOSER_ATTRIBUTE}] [data-codexhost-credits-label],
+    [${COMPACT_COMPOSER_ATTRIBUTE}] [data-codexhost-credits-control]:not([data-codexhost-credits-mode="balance"]) [data-codexhost-credits-label],
     [${COMPACT_COMPOSER_ATTRIBUTE}] [data-codexhost-usage-label] {
       display: none !important;
     }
@@ -170,7 +197,7 @@ export function ensureRendererTriggerChipStyle(ownerDocument: Document): void {
     [${COMPACT_COMPOSER_ATTRIBUTE}] [data-codexhost-permission-mode-control]:has([data-codexhost-permission-error]:not([hidden])) [data-codexhost-permission-shield] {
       display: none !important;
     }
-    [${COMPACT_COMPOSER_ATTRIBUTE}] [data-codexhost-credits-control],
+    [${COMPACT_COMPOSER_ATTRIBUTE}] [data-codexhost-credits-control]:not([data-codexhost-credits-mode="balance"]),
     [${COMPACT_COMPOSER_ATTRIBUTE}] [data-codexhost-usage-control] {
       min-width: 28px !important;
       max-width: 28px !important;

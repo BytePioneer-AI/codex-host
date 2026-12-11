@@ -18,13 +18,14 @@ import {
   type ThreadReference,
 } from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
 
-import { buildThreadTree, type ThreadTreeInfo } from "./thread-tree.ts";
+import { buildThreadTree, pruneThreadTree, type ThreadTreeInfo } from "./thread-tree.ts";
 
 /** Only the shared external catalog advertises this capability; absence is unsupported. */
 declare module "@deepseek-ai/dsh-session-projection/types" {
   interface SessionProjectionMap {
     threadReference: { hostId: string; threadId?: string } | null;
     threadTreeParent: string | null;
+    threadTreeDescendantCount?: number | null;
     archiveForkParent: string | null;
     remoteHost: {
       hostId: string;
@@ -65,6 +66,8 @@ function mainSessionId(list: SessionListState): SessionId | undefined {
 /** One Session row, with optional display-tree lineage in sidebar lists. */
 export interface SessionNode {
   tree?: ThreadTreeInfo<SessionNode>;
+  /** Authoritative unarchived recursive descendant count from server-side full lineage. */
+  serverDescendantCount?: number;
   remote?: WorkspaceView["remote"];
   id: SessionId;
   reference?: ThreadReference | undefined;
@@ -146,6 +149,12 @@ export interface TreeView {
    * Membership is unchanged.
    */
   excludePinned?: boolean;
+  /**
+   * Omit non-pinned hidden group member sessions from Workspace groups while
+   * keeping Recents unfiltered so `recentSidebarWindow` can derive group order
+   * and activity from all members.
+   */
+  hiddenSessionIds?: ReadonlySet<string>;
 }
 
 interface Group {
@@ -261,6 +270,38 @@ export function pinCurrentBlank(
 ): SessionId[] {
   if (currentBlank === undefined) return [...order];
   return [currentBlank, ...order.filter((id) => id !== currentBlank)];
+}
+
+/** Apply a visible drop to the complete account without removing hidden members. */
+export function sessionDragOrder(
+  order: readonly SessionId[],
+  rows: readonly SessionNode[],
+  drag: { readonly sessionId: SessionNode["id"]; readonly pinned: boolean },
+  over: { readonly id: SessionNode["id"]; readonly half: "before" | "after" },
+  partitionByPinned = true,
+): SessionId[] | undefined {
+  const source = rows.find((row) => row.id === drag.sessionId);
+  const target = rows.find((row) => row.id === over.id);
+  if (
+    source === undefined ||
+    target === undefined ||
+    source.blank ||
+    (partitionByPinned && (source.pinned !== drag.pinned || target.pinned !== drag.pinned)) ||
+    source.id === target.id ||
+    !order.includes(source.id)
+  )
+    return;
+  const section = partitionByPinned ? rows.filter((row) => row.pinned === drag.pinned) : rows;
+  const sourceIndex = section.findIndex((row) => row.id === source.id);
+  const withoutSource = section.filter((row) => row.id !== source.id);
+  const insertAt =
+    withoutSource.findIndex((row) => row.id === target.id) + (over.half === "after" ? 1 : 0);
+  if (insertAt === sourceIndex) return;
+  const next = order.filter((id) => id !== source.id);
+  const targetIndex = next.indexOf(target.id);
+  if (targetIndex === -1) return;
+  next.splice(targetIndex + (over.half === "after" ? 1 : 0), 0, source.id);
+  return pinCurrentBlank(next, rows.find((row) => row.blank)?.id);
 }
 
 /**
@@ -417,19 +458,81 @@ function visiblePendingKind(kind: string | undefined): SessionPendingInteraction
   }
 }
 
+function delegatedChildrenByParent(list: SessionListState): Map<SessionId, SessionSummary[]> {
+  const byParent = new Map<SessionId, SessionSummary[]>();
+  for (const summary of Object.values(list.byId)) {
+    const parentId = threadTreeParentOf(summary, list);
+    if (parentId === null || parentId === summary.id) continue;
+    const key = SessionId(parentId);
+    const children = byParent.get(key);
+    if (children === undefined) byParent.set(key, [summary]);
+    else children.push(summary);
+  }
+  return byParent;
+}
+
+function ancestorsOf(list: SessionListState, sessionId: SessionId): Set<SessionId> {
+  const ancestors = new Set<SessionId>([sessionId]);
+  let current = list.byId[sessionId];
+  while (current !== undefined) {
+    const parentId = threadTreeParentOf(current, list);
+    if (parentId === null) break;
+    const key = SessionId(parentId);
+    if (ancestors.has(key)) break;
+    ancestors.add(key);
+    current = list.byId[key];
+  }
+  return ancestors;
+}
+
 function runningChildCount(
   list: SessionListState,
   parentId: SessionId,
   statuses: SessionStatuses,
 ): number {
-  return (
-    list.projectionsBySession[parentId]?.values.subagentCatalog?.reduce(
-      (count, child) =>
-        count +
-        ((statuses.get(child.id)?.running ?? list.byId[child.id]?.running) === true ? 1 : 0),
-      0,
-    ) ?? 0
-  );
+  const catalog = list.projectionsBySession[parentId]?.values.subagentCatalog;
+  if (!catalog || catalog.length === 0) return 0;
+  const seen = new Set<SessionId>();
+  let count = 0;
+  for (const child of catalog) {
+    if (child.id === parentId || seen.has(child.id)) continue;
+    seen.add(child.id);
+    if ((statuses.get(child.id)?.running ?? list.byId[child.id]?.running) === true) count += 1;
+  }
+  return count;
+}
+
+function hasRunningDelegatedChild(
+  list: SessionListState,
+  parentId: SessionId,
+  statuses: SessionStatuses,
+  archived?: ReadonlySet<SessionId>,
+  childrenByParent?: ReadonlyMap<SessionId, readonly SessionSummary[]>,
+): boolean {
+  const byParent = childrenByParent ?? delegatedChildrenByParent(list);
+  const direct = byParent.get(parentId);
+  if (direct === undefined || direct.length === 0) return false;
+  const visited = ancestorsOf(list, parentId);
+  const stack: SessionSummary[] = [...direct];
+  while (stack.length > 0) {
+    const child = stack.pop()!;
+    if (visited.has(child.id)) continue;
+    visited.add(child.id);
+    if (
+      !archived?.has(child.id) &&
+      ((statuses.get(child.id)?.running ?? child.running) === true ||
+        runningChildCount(list, child.id, statuses) > 0)
+    ) {
+      return true;
+    }
+    const nested = byParent.get(child.id);
+    if (nested !== undefined) {
+      for (const next of nested) {
+        if (!visited.has(next.id)) stack.push(next);
+      }
+    }
+  }
+  return false;
 }
 
 /** Existing list/status facts shared by sidebar and visit-only navigation, without opening a Session. */
@@ -437,6 +540,8 @@ export function sessionActivity(
   summary: SessionSummary,
   list: SessionListState,
   statuses: SessionStatuses,
+  archived?: ReadonlySet<SessionId>,
+  childrenByParent?: ReadonlyMap<SessionId, readonly SessionSummary[]>,
 ): Pick<SessionNode, "pendingInteraction" | "running" | "runningSubagentCount" | "completed"> {
   const status = statuses.get(summary.id);
   const pendingInteraction = visiblePendingKind(status?.pendingInteraction?.kind);
@@ -448,6 +553,7 @@ export function sessionActivity(
     completed:
       !running &&
       runningSubagentCount === 0 &&
+      !hasRunningDelegatedChild(list, summary.id, statuses, archived, childrenByParent) &&
       status?.pendingInteraction === undefined &&
       status?.completionUnread === true,
     ...(pendingInteraction === undefined ? {} : { pendingInteraction }),
@@ -460,9 +566,20 @@ function sessionNode(
   statuses: SessionStatuses,
   pinned: ReadonlySet<SessionId>,
   archived: ReadonlySet<SessionId>,
+  includeServerDescendantCount: boolean,
+  childrenByParent: ReadonlyMap<SessionId, readonly SessionSummary[]>,
 ): SessionNode {
-  const activity = sessionActivity(s, list, statuses);
+  const activity = sessionActivity(s, list, statuses, archived, childrenByParent);
   const isArchived = archived.has(s.id);
+  const rawServerCount = s.projectionValues?.threadTreeDescendantCount;
+  const serverDescendantCount =
+    includeServerDescendantCount &&
+    !isArchived &&
+    typeof rawServerCount === "number" &&
+    Number.isFinite(rawServerCount) &&
+    rawServerCount > 0
+      ? Math.floor(rawServerCount)
+      : undefined;
   return {
     id: s.id,
     reference: threadReferenceOf(s),
@@ -475,6 +592,7 @@ function sessionNode(
     pinned: !isArchived && pinned.has(s.id),
     archived: isArchived,
     updatedAt: s.updatedAt,
+    ...(serverDescendantCount === undefined ? {} : { serverDescendantCount }),
   };
 }
 
@@ -503,22 +621,40 @@ export function deriveThreadForest(
   list: SessionListState,
   rowState: SessionRowState,
   statuses: SessionStatuses,
+  hiddenSessionIds?: ReadonlySet<string>,
 ): SessionNode[] {
   const archived = new Set(rowState.archivedSessionIds);
   const pinned = new Set(rowState.pinnedSessionIds);
+  const includeServerDescendantCount = rowState.archivedFilter !== "only";
+  const childrenByParent = delegatedChildrenByParent(list);
   const rows = visibleSessionIds(
     list,
     rowState.archivedSessionIds,
     rowState.archivedFilter,
   ).flatMap((id) => {
     const summary = list.byId[id];
-    return summary === undefined ? [] : [sessionNode(summary, list, statuses, pinned, archived)];
+    return summary === undefined
+      ? []
+      : [
+          sessionNode(
+            summary,
+            list,
+            statuses,
+            pinned,
+            archived,
+            includeServerDescendantCount,
+            childrenByParent,
+          ),
+        ];
   });
-  return buildThreadTree(rows, (row) => {
+  const forest = buildThreadTree(rows, (row) => {
     if (rowState.sectionedSessionIds?.has(row.id)) return null;
     const summary = list.byId[row.id];
     return summary === undefined ? null : threadTreeParentOf(summary, list);
   });
+  return hiddenSessionIds && hiddenSessionIds.size > 0
+    ? pruneThreadTree(forest, (node) => !node.pinned && hiddenSessionIds.has(node.id))
+    : forest;
 }
 
 /**
@@ -552,12 +688,22 @@ export function deriveGroups(
   const roots =
     precomputedRoots ??
     new Map(deriveThreadForest(list, rowState, statuses).map((node) => [node.id, node]));
+  const workspaceRoots =
+    view.hiddenSessionIds && view.hiddenSessionIds.size > 0
+      ? new Map(
+          pruneThreadTree(
+            [...roots.values()],
+            (node) => !node.pinned && view.hiddenSessionIds!.has(node.id),
+          ).map((node) => [node.id, node]),
+        )
+      : roots;
   const groups: GroupNode[] = [];
   for (const g of groupByWorkspace(list, workspaces, archived, rowState.archivedFilter)) {
     const expanded = expandedGroups.has(g.key);
     const isRecent = g.key === UNGROUPED_KEY;
+    const groupRoots = isRecent ? roots : workspaceRoots;
     const members = g.sessions.flatMap((session) => {
-      const root = roots.get(session.id);
+      const root = groupRoots.get(session.id);
       return root === undefined ||
         (view.excludePinned &&
           ((!isRecent && root.pinned) || rowState.sectionedSessionIds?.has(root.id)))
@@ -657,14 +803,22 @@ export function deriveFlat(
   rowState: SessionRowState,
   statuses: SessionStatuses,
   precomputedRoots?: ReadonlyMap<SessionId, SessionNode>,
-  options?: { readonly floatPinned?: boolean },
+  options?: {
+    readonly floatPinned?: boolean;
+    readonly hiddenSessionIds?: ReadonlySet<string>;
+  },
 ): SessionNode[] {
   if (sessionIds.length === 0) return [];
   const archived = new Set(rowState.archivedSessionIds);
   const pinned = new Set(rowState.pinnedSessionIds);
   const roots =
     precomputedRoots ??
-    new Map(deriveThreadForest(list, rowState, statuses).map((node) => [node.id, node]));
+    new Map(
+      deriveThreadForest(list, rowState, statuses, options?.hiddenSessionIds).map((node) => [
+        node.id,
+        node,
+      ]),
+    );
   const members = sessionIds.flatMap((id) => {
     const node = roots.get(id);
     return node === undefined ? [] : [node];
@@ -754,11 +908,12 @@ export function deriveSearchResults(
       include(summary);
   }
 
+  const childrenByParent = delegatedChildrenByParent(list);
   return {
     items: ordered.slice(0, limit).map((summary) => {
       const match = contentBySession.get(summary.id);
-      const status = statuses.get(summary.id);
-      const pendingInteraction = visiblePendingKind(status?.pendingInteraction?.kind);
+      const activity = sessionActivity(summary, list, statuses, archived, childrenByParent);
+      const isArchived = archived.has(summary.id);
       const parentId = threadTreeParentOf(summary, list);
       return {
         id: summary.id,
@@ -770,11 +925,13 @@ export function deriveSearchResults(
               parentTitle: list.byId[SessionId(parentId)]?.title ?? "",
             }),
         remote: summary.projectionValues?.remoteHost ?? undefined,
-        running: status?.running ?? summary.running,
-        runningSubagentCount: runningChildCount(list, summary.id, statuses),
-        ...(pendingInteraction === undefined ? {} : { pendingInteraction }),
-        completed: status?.completionUnread === true,
-        archived: archived.has(summary.id),
+        running: activity.running,
+        runningSubagentCount: activity.runningSubagentCount,
+        ...(activity.pendingInteraction === undefined
+          ? {}
+          : { pendingInteraction: activity.pendingInteraction }),
+        completed: !isArchived && activity.completed,
+        archived: isArchived,
         ...(match === undefined ? {} : { snippet: match.snippet }),
       };
     }),

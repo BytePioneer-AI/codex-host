@@ -6,8 +6,11 @@ import { it, type TestContext } from "node:test";
 import {
   HARNESS_PREFERENCES_PATCH_METHOD,
   ROLES_CATALOG_METHOD,
+  ROLES_CHANGED_EVENT,
+  ROLES_DELETE_METHOD,
   ROLES_GET_METHOD,
   ROLES_LIKE_METHOD,
+  ROLES_LIST_METHOD,
   ROLES_SAVE_METHOD,
   decodeHarnessPluginRoute,
   harnessModelRefKey,
@@ -313,6 +316,71 @@ it("validates Role RPCs before forwarding and announces saved changes", async ()
   ]);
 });
 
+it("relays Host realtime roles-changed and hello events to EventHub and unsubscribes on close", async () => {
+  const listeners = new Set<
+    (event: {
+      type: string;
+      cursor?: { epoch: string; sequence: number };
+      version?: 1;
+      reset?: boolean;
+    }) => void
+  >();
+  let unsubscribed = false;
+  const emitted: string[] = [];
+  const rpc = new RpcRegistry();
+  const roles = new WebRoles(
+    {
+      request: async <T>(method: string, params: Record<string, unknown>) => {
+        if (method === ROLES_DELETE_METHOD) {
+          // Simulate Host realtime pushing roles-changed during the delete RPC.
+          for (const listener of listeners) {
+            listener({
+              type: "roles-changed",
+              cursor: { epoch: "00000000-0000-4000-8000-000000000001", sequence: 3 },
+            });
+          }
+          return { deleted: true } as T;
+        }
+        return { role: { ...ROLE, ...params, updatedAt: ROLE.updatedAt } } as T;
+      },
+      realtime: {
+        subscribe(listener) {
+          listeners.add(listener as never);
+          return () => {
+            unsubscribed = true;
+            listeners.delete(listener as never);
+          };
+        },
+      },
+    },
+    { emit: (event: string) => void emitted.push(event) },
+  );
+  roles.register(rpc);
+
+  for (const listener of listeners) {
+    listener({
+      type: "roles-changed",
+      cursor: { epoch: "00000000-0000-4000-8000-000000000001", sequence: 1 },
+    });
+    listener({
+      type: "hello",
+      version: 1,
+      cursor: { epoch: "00000000-0000-4000-8000-000000000001", sequence: 2 },
+      reset: true,
+    });
+  }
+  assert.deepEqual(emitted, [ROLES_CHANGED_EVENT, ROLES_CHANGED_EVENT]);
+
+  // Write RPC deduplicates when realtime already pushed during the request.
+  const del = await rpc.dispatch(ROLES_DELETE_METHOD, { args: { slug: ROLE.slug } });
+  assert.ok(del.ok);
+  assert.deepEqual(emitted, [ROLES_CHANGED_EVENT, ROLES_CHANGED_EVENT, ROLES_CHANGED_EVENT]);
+
+  roles.close();
+  assert.equal(unsubscribed, true);
+  assert.equal(listeners.size, 0);
+});
+
 it("projects confirmed Role modelSelection on the initial follow snapshot even while Harness inspect is slow", async (t) => {
   const f = fixture(t);
   const originalRequest = f.host.request.bind(f.host);
@@ -401,4 +469,98 @@ it("marks draftSelectionExplicit only for Role drafts or explicit selectModel ch
     roleSlug: ROLE.slug,
   });
   assert.equal((await f.projections(roleDraft.sessionId)).draftSelectionExplicit, true);
+});
+
+it("forwards codexhost/roles/list to a remote peer by hostId and degrades gracefully when unsupported or offline", async () => {
+  const HOST_ID = "remote-peer:peer-roles";
+  const LEGACY_HOST_ID = "remote-peer:peer-legacy";
+  const localCalls: string[] = [];
+  const peerCalls: Array<{ hostId: string; method: string; params: Record<string, unknown> }> = [];
+  let peerOnline = true;
+  const REMOTE_ROLE: AgentRole = {
+    ...ROLE,
+    slug: "remote-architect",
+    name: "Remote Architect",
+    harnessId: "claude-code",
+  };
+
+  const rpc = new RpcRegistry();
+  const roles = new WebRoles(
+    {
+      request: async <T>(method: string) => {
+        localCalls.push(method);
+        return { roles: [ROLE] } as T;
+      },
+    },
+    { emit: () => undefined },
+    {
+      peer(hostId) {
+        if (hostId === HOST_ID) {
+          return {
+            hostId,
+            online: peerOnline,
+            host: {
+              request: async <T>(method: string, params: Record<string, unknown>) => {
+                peerCalls.push({ hostId, method, params });
+                return { roles: [REMOTE_ROLE] } as T;
+              },
+            },
+          };
+        }
+        if (hostId === LEGACY_HOST_ID) {
+          return {
+            hostId,
+            online: true,
+            host: {
+              request: async () => {
+                peerCalls.push({ hostId, method: ROLES_LIST_METHOD, params: {} });
+                throw Object.assign(new Error("Method not found"), { code: -32601 });
+              },
+            },
+          };
+        }
+        return undefined;
+      },
+    },
+  );
+  roles.register(rpc);
+
+  // Remote peer roles list strips hostId, preserves locale, and never hits local host.
+  const remoteRes = await rpc.dispatch(ROLES_LIST_METHOD, {
+    args: { hostId: HOST_ID, locale: "zh-CN" },
+  });
+  assert.equal(remoteRes.ok, true, remoteRes.ok ? undefined : remoteRes.error.message);
+  if (remoteRes.ok) {
+    assert.deepEqual(remoteRes.value, { roles: [REMOTE_ROLE] });
+  }
+  assert.deepEqual(peerCalls[0], {
+    hostId: HOST_ID,
+    method: ROLES_LIST_METHOD,
+    params: { locale: "zh-CN" },
+  });
+  assert.deepEqual(localCalls, []);
+
+  // Legacy peer without codexhost/roles/list degrades gracefully to empty list.
+  const legacyRes = await rpc.dispatch(ROLES_LIST_METHOD, {
+    args: { hostId: LEGACY_HOST_ID },
+  });
+  assert.equal(legacyRes.ok, true, legacyRes.ok ? undefined : legacyRes.error.message);
+  if (legacyRes.ok) {
+    assert.deepEqual(legacyRes.value, { roles: [] });
+  }
+
+  // Offline peer rejects with remote/offline.
+  peerOnline = false;
+  const offlineRes = await rpc.dispatch(ROLES_LIST_METHOD, {
+    args: { hostId: HOST_ID },
+  });
+  assert.equal(offlineRes.ok, false);
+  if (!offlineRes.ok) assert.equal(offlineRes.error.code, "remote/offline");
+
+  // Local call without hostId still hits local host.
+  const localRes = await rpc.dispatch(ROLES_LIST_METHOD, { args: {} });
+  assert.equal(localRes.ok, true);
+  assert.deepEqual(localCalls, [ROLES_LIST_METHOD]);
+
+  roles.close();
 });

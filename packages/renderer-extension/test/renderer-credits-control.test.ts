@@ -93,11 +93,86 @@ describe("Renderer credits control", () => {
       expect(root.style.display).toBe("inline-flex");
       expect(label.textContent).toBe("¥12.34");
       expect(ring.children).toEqual([]);
+      expect(ring.style.display).toBe("none");
+      expect(root.attributes["data-codexhost-credits-mode"]).toBe("balance");
+      expect(root.style.flex).toBe("0 0 auto");
+      expect(root.style.minWidth).toBe("auto");
+      expect(root.style.maxWidth).toBe("min(112px, 24vw)");
       expect(trigger.title).toBe("DeepSeek API 余额 ¥12.34");
       expect(popover.attributes["aria-label"]).toBe("账号余额详情");
       expect(text(popover)).toContain("DeepSeek API");
       expect(text(popover)).toContain("¥12.34");
       expect(text(popover)).not.toContain("%");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps percentage credits non-shrinking and restores the ring after balance mode", () => {
+    interface FakeElement {
+      style: Record<string, string>;
+      dataset: Record<string, string>;
+      hidden: boolean;
+      textContent: string;
+      children: FakeElement[];
+      attributes: Record<string, string>;
+      append(...nodes: FakeElement[]): void;
+      replaceChildren(...nodes: FakeElement[]): void;
+      setAttribute(name: string, value: string): void;
+    }
+    const element = (): FakeElement => {
+      const node: FakeElement = {
+        style: {},
+        dataset: {},
+        hidden: false,
+        textContent: "",
+        children: [],
+        attributes: {},
+        append: (...nodes) => node.children.push(...nodes),
+        replaceChildren: (...nodes) => {
+          node.children = [...nodes];
+        },
+        setAttribute: (name, value) => {
+          node.attributes[name] = value;
+        },
+      };
+      return node;
+    };
+    vi.stubGlobal("document", { createElement: element, createElementNS: () => element() });
+    try {
+      const ring = element();
+      const label = element();
+      const trigger = Object.assign(element(), {
+        title: "",
+        querySelector: (selector: string) =>
+          selector.includes("ring") ? ring : selector.includes("label") ? label : null,
+      });
+      const popover = element();
+      const root = element();
+      const control = {
+        root,
+        trigger,
+        popover,
+        anchor: { parentElement: {} },
+      } as unknown as RendererCreditsControl;
+
+      expect(
+        renderRendererCreditsControl(control, null, "en", { amount: 123.45, currency: "USD" }),
+      ).toBe(true);
+      expect(ring.hidden).toBe(true);
+      expect(ring.style.display).toBe("none");
+
+      expect(renderRendererCreditsControl(control, { usedPercent: 5, periodType: "weekly" })).toBe(
+        true,
+      );
+      expect(ring.hidden).toBe(false);
+      expect(ring.style.display).toBe("inline-flex");
+      expect(ring.children).toHaveLength(1);
+      expect(label.textContent).toBe("95%");
+      expect(root.attributes["data-codexhost-credits-mode"]).toBe("percent");
+      expect(root.style.flex).toBe("0 0 auto");
+      expect(root.style.minWidth).toBe("auto");
+      expect(root.style.maxWidth).toBe("min(96px, 22vw)");
     } finally {
       vi.unstubAllGlobals();
     }

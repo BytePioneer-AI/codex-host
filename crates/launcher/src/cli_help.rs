@@ -1,11 +1,37 @@
 pub(crate) fn subcommand_usage(arguments: &[String]) -> Option<&'static str> {
     let (command, options) = arguments.split_first()?;
     let (synopsis, switches): (&str, Option<&[&str]>) = match command.as_str() {
+        "web" if is_web_subcommand_options(options, &["pair", "--pair"]) => (
+            "codexhost web pair [--lang <zh|en>] [--relay <control-host> | --lan | --public-url <url> [--trusted-proxy <addresses>]] [--json] [--yes] [--non-interactive]\n\
+             Alias: codexhost web --pair\n\
+             Starts or reuses background Web and Shared Host, then runs the interactive pairing wizard or prints the remote URL and access token.\n\
+             --lang selects the terminal wizard language (zh or en).\n\
+             --relay supplies a self-hosted relay hostname without replacing an existing relay in non-interactive mode.\n\
+             --lan pairs via direct LAN access (enabling 0.0.0.0 listening when needed).\n\
+             --public-url configures a custom public URL (with optional --trusted-proxy) and prints pairing credentials.\n\
+             --json prints a single-line JSON object with url and token fields.\n\
+             --yes / --non-interactive skip interactive prompts.",
+            Some(&[
+                "pair",
+                "--pair",
+                "--json",
+                "--lan",
+                "--yes",
+                "--non-interactive",
+            ]),
+        ),
+        "web" if is_web_subcommand_options(options, &["ssh-handshake"]) => (
+            "codexhost web ssh-handshake [--data <dir>] [--json]\n\
+             Ensures background Web and Shared Host are running on loopback, retrieves the remote access token, verifies it against /api/peer/v1/manifest, and emits a single delimited JSON line.",
+            Some(&["ssh-handshake", "--json"]),
+        ),
         "web" => (
             "codexhost web [--background] [--connect-devices] [--host <address>] [--port <port>]\n    \
              [--public-url <url>] [--trusted-proxy <addresses>] [--relay <control-host>]\n    \
              [--node <absolute-file>] [--host-runtime <absolute-file>]\n    \
-             [--web-runtime <absolute-file>] [--data <absolute-directory>]",
+             [--web-runtime <absolute-file>] [--data <absolute-directory>]\n  \
+             codexhost web pair [--lang <zh|en>] [--relay <control-host> | --lan | --public-url <url> [--trusted-proxy <addresses>]] [--json] [--yes] [--non-interactive] (alias: web --pair)\n  \
+             codexhost web ssh-handshake [--data <dir>] [--json]",
             Some(&["--background", "--connect-devices", "--update-recovery"]),
         ),
         "launch" => (
@@ -56,6 +82,8 @@ pub(crate) fn subcommand_usage(arguments: &[String]) -> Option<&'static str> {
         ),
         "open-file" => ("codexhost open-file <file>", None),
         "reveal-file" => ("codexhost reveal-file <absolute-path>", None),
+        "file-applications" => ("codexhost file-applications <file>", None),
+        "open-file-with" => ("codexhost open-file-with <application-id> <file>", None),
         "open-loopback-url" => (
             "codexhost open-loopback-url\nReads a loopback root URL from stdin.",
             None,
@@ -77,6 +105,21 @@ pub(crate) fn subcommand_usage(arguments: &[String]) -> Option<&'static str> {
     help_requested.then_some(synopsis)
 }
 
+fn is_web_subcommand_options(options: &[String], names: &[&str]) -> bool {
+    let mut index = 0;
+    while index < options.len() {
+        let option = options[index].as_str();
+        if names.contains(&option) {
+            return true;
+        }
+        match option {
+            "--node" | "--host-runtime" | "--web-runtime" => index += 2,
+            _ => return false,
+        }
+    }
+    false
+}
+
 fn is_help_flag(option: &str) -> bool {
     matches!(option, "--help" | "-h")
 }
@@ -87,10 +130,10 @@ fn has_help_option(options: &[String], switches: &[&str]) -> bool {
         if is_help_flag(option) {
             return true;
         }
-        if !option.starts_with("--") {
-            return false;
-        }
         if !switches.contains(&option) {
+            if !option.starts_with("--") {
+                return false;
+            }
             // A help-shaped value belongs to its option, not to the launcher.
             options.next();
         }
@@ -105,13 +148,55 @@ mod tests {
     #[test]
     fn help_options_do_not_override_values_or_delegated_help() {
         for arguments in [
-            ["web", "--host", "--help"],
-            ["inspect", "--custom-install", "-h"],
-            ["launch", "--pi", "--help"],
-            ["desktop-screenshot", "--display", "--help"],
-            ["host", "info", "--help"],
+            ["web", "--host", "--help"].as_slice(),
+            [
+                "web",
+                "--node",
+                "/usr/bin/node",
+                "pair",
+                "--relay",
+                "--help",
+            ]
+            .as_slice(),
+            ["inspect", "--custom-install", "-h"].as_slice(),
+            ["launch", "--pi", "--help"].as_slice(),
+            ["desktop-screenshot", "--display", "--help"].as_slice(),
+            ["host", "info", "--help"].as_slice(),
+            ["internal", "ssh-askpass", "--help"].as_slice(),
         ] {
-            assert!(subcommand_usage(&arguments.map(String::from)).is_none());
+            assert!(
+                subcommand_usage(
+                    &arguments
+                        .iter()
+                        .map(|arg| (*arg).to_owned())
+                        .collect::<Vec<_>>()
+                )
+                .is_none()
+            );
         }
+    }
+
+    #[test]
+    fn web_pair_help_handles_npm_injected_options_without_value_collision() {
+        for action in ["pair", "--pair"] {
+            let wrapped = [
+                "web",
+                "--node",
+                "/usr/bin/node",
+                "--host-runtime",
+                "/opt/host.mjs",
+                "--web-runtime",
+                "/opt/web.mjs",
+                action,
+                "--help",
+            ]
+            .map(String::from);
+            let usage = subcommand_usage(&wrapped).expect("wrapped web pair help should match");
+            assert!(usage.starts_with("codexhost web pair "));
+        }
+
+        let collision = ["web", "--node", "pair", "--help"].map(String::from);
+        let usage = subcommand_usage(&collision).expect("generic web help should still match");
+        assert!(usage.starts_with("codexhost web [--background]"));
     }
 }

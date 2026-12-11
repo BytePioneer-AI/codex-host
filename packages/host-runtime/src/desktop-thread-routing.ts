@@ -92,6 +92,7 @@ export interface DesktopThreadRoutingHost {
   >;
   locateExternalThread(threadId: string): Promise<ExternalThreadLocation>;
   resolveExternalThread(threadId: string): Promise<ExternalThreadResolution>;
+  replayExternalSteer(request: JsonRpcRequest, threadId: string): Promise<boolean>;
   readColdExternalThread(threadId: string): Promise<ExternalThreadColdRead>;
   /** Answers the request when the Thread could not be resolved; returns whether it did. */
   writeResolutionError(
@@ -99,6 +100,11 @@ export interface DesktopThreadRoutingHost {
     resolution: ExternalThreadLocation | ExternalThreadResolution | ExternalThreadColdRead,
   ): Promise<boolean>;
   forwardOfficialRequest(request: JsonRpcRequest, frame: Buffer<ArrayBufferLike>): Promise<void>;
+  archiveOfficialThread(
+    request: JsonRpcRequest,
+    frame: Buffer<ArrayBufferLike>,
+    threadId: string,
+  ): Promise<void>;
   startExternalThread(
     request: JsonRpcRequest,
     harnessId: ExternalHarnessId,
@@ -124,6 +130,9 @@ export interface DesktopThreadRoutingHost {
   inspectThreadCommands(request: JsonRpcRequest, origin: HostRequestOrigin): Promise<void>;
   executeThreadCommand(request: JsonRpcRequest): Promise<void>;
   sendQueuedExternalTurnNow(request: JsonRpcRequest, thread: ExternalThread): Promise<void>;
+  hasExternalQueuedItems(threadId: string): boolean;
+  /** Lists a Thread's follow-up queue without opening its Harness Session. */
+  listUnloadedExternalQueue(request: JsonRpcRequest, threadId: string): Promise<void>;
   handleExternalQueueRequest(request: JsonRpcRequest, thread: ExternalThread): Promise<void>;
   listSectionThreads(
     request: JsonRpcRequest,
@@ -323,6 +332,24 @@ export class DesktopThreadRouting {
       );
       return true;
     }
+    if (request.method === "thread/queue/list") {
+      // An unloaded Thread with an empty queue needs only persisted ownership. The request
+      // stays in the per-Thread Desktop queue, so it cannot pass an earlier write.
+      const threadId = routingParams(request).threadId;
+      if (typeof threadId === "string") {
+        const location = await this.#host.locateExternalThread(threadId);
+        if (await this.#host.writeResolutionError(request, location)) return true;
+        if (location.kind === "official") return false;
+        if (
+          location.kind === "external" &&
+          !location.thread &&
+          !this.#host.hasExternalQueuedItems(threadId)
+        ) {
+          await this.#host.listUnloadedExternalQueue(request, threadId);
+          return true;
+        }
+      }
+    }
     if (request.method.startsWith("thread/queue/")) {
       const params = routingParams(request);
       const resolution =
@@ -406,7 +433,11 @@ export class DesktopThreadRouting {
           : ({ kind: "official" } as const);
       if (await this.#host.writeResolutionError(request, location)) return true;
       if (location.kind === "official") {
-        await this.#host.forwardOfficialRequest(request, frame);
+        if (request.method === "thread/archive" && typeof threadId === "string") {
+          await this.#host.archiveOfficialThread(request, frame, threadId);
+        } else {
+          await this.#host.forwardOfficialRequest(request, frame);
+        }
         return true;
       }
       if (location.kind === "external") {
@@ -583,6 +614,12 @@ export class DesktopThreadRouting {
     if (request.method === "turn/start") {
       const params = routingParams(request);
       const threadId = params.threadId;
+      if (
+        typeof threadId === "string" &&
+        (await this.#host.replayExternalSteer(request, threadId))
+      ) {
+        return true;
+      }
       const resolution =
         typeof threadId === "string"
           ? await this.#host.resolveExternalThread(threadId)
@@ -613,6 +650,12 @@ export class DesktopThreadRouting {
     }
     if (request.method === "turn/steer") {
       const params = routingParams(request);
+      if (
+        typeof params.threadId === "string" &&
+        (await this.#host.replayExternalSteer(request, params.threadId))
+      ) {
+        return true;
+      }
       const resolution =
         typeof params.threadId === "string"
           ? await this.#host.resolveExternalThread(params.threadId)

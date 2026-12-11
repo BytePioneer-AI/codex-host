@@ -33,7 +33,7 @@ $CODEXHOST_DATA_DIR/                       # 默认 ~/.codexhost/
 - `host-extensions/` 独立于 Harness 插件目录，发现阶段不执行任何扩展代码。通过 `codexhost/extensions/install` 首次安装扩展后，共享 Host 会在无 Desktop 槽位冲突且可选 `backend` 正常启动的前提下自动写入 `enabled.json` 并激活；若存在 Desktop 槽位冲突或 `backend` 启动失败，则保留为已安装未启用状态并记录诊断。
 - 安装、更新与卸载都在代次目录上原子完成；覆盖重装与更新生成新的 `activationId` 与 `digest`，保留已有启停状态与 `host-extension-data/<id>/` 中的独立设置和数据。
 - 路径穿越、`..`、符号链接越界和 POSIX 组/他用户可写权限均会被发现和安装校验拒绝。
-- **Codex Desktop 默认目录扩展一次性种子安装**：本机 Codex Desktop 首次连接或启动 Host 时，Host 在后台非阻塞地下载并校验经审核锁定的发布包（固定版本号与 SHA-256，当前为 `sidebar-thread-tree` `0.1.5`；安装来源仍记录为 `source: { type: "catalog", id }` 以便用户后续主动在市场中手动升级），安装并启用后发布变更通知供运行中的 Desktop 窗口即时热注入，并把已处理 ID 记录在 `$CODEXHOST_DATA_DIR/host-extensions/.default-extensions.json`。该流程遵循以下约束：
+- **Codex Desktop 默认目录扩展一次性种子安装**：本机 Codex Desktop 首次连接或启动 Host 时，Host 在后台非阻塞地下载并校验经审核锁定的发布包（固定版本号与 SHA-256，当前为官方纯 Codex Desktop 轻量版 `sidebar-thread-tree-lite` `0.1.3`；安装来源仍记录为 `source: { type: "catalog", id }` 以便用户后续主动在市场中管理、升级或切换为社区版），安装并启用后发布变更通知供运行中的 Desktop 窗口即时热注入，并把已处理 ID 记录在 `$CODEXHOST_DATA_DIR/host-extensions/.default-extensions.json`。该流程遵循以下约束：
   - 仅在已记录标记前执行一次；用户手动禁用、卸载、恢复（`disableAll`）或磁盘已存在同名安装时，记录为已处理且不覆写、不强启。
   - 若目标扩展声明的 `manifest.slots` 与当前已启用的 Desktop 扩展冲突，保留为已安装未启用状态并记录已处理，不抢占已有槽位。
   - 下载或网络失败仅记诊断日志，不写已处理标记，等待下次启动重试；Host 关闭时会中止在途下载。
@@ -114,7 +114,7 @@ TypeScript 类型与 Zod 校验以 [`packages/shared-contracts/src/host-extensio
 ### Desktop 与 Web 的模块加载
 
 - **Desktop**：Controller 仅为已启用代次链接 `manifest.page.entry` / `manifest.widget.entry`。入口及递归依赖均通过 `readHostExtensionAsset` 校验路径、当前代次和内容完整性；禁止越界、访问 `backend.entry`、裸包名、外部 URL 和动态 `import()`。静态导入和重导出可引用包内 `.mjs`（例如 `../shared/timer.mjs`）。`import.meta.url` 提供带代次的 `codexhost-extension:` 标识，不是可请求的资产 URL；读取图片、字体等资源请用 `api.assets.url()`。
-- Controller 使用纯 JS 链接器生成自包含工厂，并用 `vm.Script` 逐个预检；Node 不执行插件代码。工厂随 CDP 快照注入 `app://-/index.html` 主框架，当前文档用 `Runtime.evaluate` 更新。加载不依赖 `app://` 虚拟资产或网络拦截，不改变 CSP，也不在 Renderer 编译字符串。每个入口模块图内的共享模块只求值一次，同一入口代次的重复挂载复用已求值的模块。
+- Controller 使用纯 JS 链接器生成自包含工厂，并用 `vm.Script` 逐个预检；Node 不执行插件代码。工厂随 CDP 快照注入 `app://-/index.html` 主框架，当前文档用 `Runtime.evaluate` 更新。加载不依赖 `app://` 虚拟资产或网络拦截，不改变 CSP，也不在 Renderer 编译字符串。每个入口模块图内的共享模块只求值一次，同一入口代次的重复挂载复用已求值的模块。扩展代次不变时，Controller 复用已构建的注入脚本。
 - Renderer 按扩展 ID、入口、`activationId` 与 `digest` 匹配工厂。先打开的页面等待就绪；挂件在快照与工厂都到齐后自动挂载。代次替换、禁用或卸载时回收旧工厂和挂载，且不重载 Desktop。链接、求值和挂载错误会显示在页面错误提示，或写入 Desktop 扩展诊断的 `surfaces`（键为 `<id>:page` / `<id>:widget`）。失败的挂件不会在同一份快照上反复尝试。
 - **CH Web**：浏览器原生 `import()` 使用原有经鉴权的 `/api/extensions/assets/...` HTTP 路径，不使用 Desktop 工厂表。
 
@@ -142,6 +142,11 @@ Web 与 `web` 入口共用 `extensions-changed` 订阅和快照对账；Desktop 
 - 浏览器宿主通过 `codexhost/extensions/snapshot` 获取当前已启用快照，并订阅 `GET /api/ch/v1/events` 的 `extensions-changed` 事件驱动对账（单标签页引用计数复用，且在支持 Web Locks + `BroadcastChannel` 的同源多标签页间共享 1 条事件流，避免耗尽 HTTP/1.1 连接池），仅激活含 `manifest.web` 的条目；同代次仅设置修订变化时原地通知 `storage.onChange` 而不重建 DOM。
 - 传统 DSH Web 插件的独立管理/恢复入口（`WebUiExtensions` / `/extensions`）与之隔离并保持独立可用。
 - `api.tabIcon?.set(pngDataUrl | null)` 提交属于当前扩展的标签页图标贡献。仅接受小于 128 KiB 的 PNG data URL；传 `null` 清除本扩展贡献。宿主在文档隐藏（`visibilityState === "hidden"`）、显式清除或扩展卸载时按原 DOM 顺序恢复原有 `link[rel~="icon"]` 节点，多个 Web 扩展之间保持独立所有权并在全部释放后自动清理监听器。该接口仅作用于当前 CodexHost 文档。
+- `api.rightSidebar?.registerTab(spec)` / `openTab(id, options?)` / `toggleTab(id, options?)` 向 CH Web 与独立 Desktop Shell 的右侧工作区面板注册原生一等标签页（旧宿主可能无此属性，扩展应先检查可用性）：
+  - **强命名空间隔离**：底层注册到 `sidebarRightTabs` 的类型标识固定为宿主托管的 `cx-ext-right-tab:<extensionId>:<id>`，不可覆盖或抢占 `files`、`terminal`、`browser`、`plan`、`guide` 等内置标签类型；传入 `spec.id` 为扩展内稳定注册 ID，渲染回调 `context.tabId` 为运行期具体标签实例 ID。
+  - **入口与顶栏按钮**：`showInGuide`（默认 `true`）在右侧栏「开始」页渲染原生入口卡片（排在内置入口之后）；`pinInStrip: true` 在右侧栏顶栏快捷区渲染常驻切换按钮，快捷区带最大宽度与横向滚动约束，窄分栏与移动端下始终保证内置分栏/全屏/收起按钮可达；支持通过 `openTab` / `toggleTab` 传入 `params` 并自动展开折叠中的右侧栏。
+  - **上下文、样式与图标白名单**：`render(container, context)` 接收独立子容器（提供 `--cx-page-*` 语义主题变量）与 `context`（挂载级 `signal`、`tabId`、`sessionId`、`session`、`onSessionChange`、`params`、`onParamsChange`、`setTitle`、`close`）；`spec.icon` 仅接受当前页面真实 `origin` 下本扩展激活代次的 `api.assets.url(...)` 资产路径或 ≤ 256 KiB 的 `data:image/(png|jpeg|webp|svg+xml)`，并通过 `<img>` 渲染（拒绝外链、`javascript:` 与路径穿越）。
+  - **生命周期与兜底**：调用返回 disposer 或扩展禁用、卸载、热更新时，宿主中止所有挂载 `signal`、执行清理、释放动态标题覆盖、关闭所有已采纳会话中打开的对应标签并移除快捷按钮；若跨刷新持久化布局中残留未启用或已卸载扩展的标签记录，宿主优雅回退至原生不可用占位并允许关闭，不影响其余内置标签。
 
 ## 单实例 Node 后端（`backend`）
 
@@ -166,7 +171,7 @@ Web 与 `web` 入口共用 `extensions-changed` 订阅和快照对账；Desktop 
 
 #### 活动摘要生命周期与状态语义
 
-- **按需订阅与释放**：SSH 远程托管禁用扩展时不创建活动跟踪器；常规模式下仅在启用后端首次调用 `ctx.activity.read()` 时订阅 `ClientChannelEvents`，并在最后一个消费活动摘要的扩展后端停止/失败或 Host 退出时自动退订并清空状态。
+- **按需订阅与释放**：SSH 远程托管禁用扩展时不创建活动跟踪器；常规模式下仅在启用后端首次调用 `ctx.activity.read()` 时订阅 `ClientChannelEvents`，并在最后一个消费活动摘要的扩展后端停止/失败或 Host 退出时自动退订并清空状态。首次读取会从宿主内存补种当前宿主可读取的运行中或等待交互会话（原生 Codex 会话仅在启用 `NativeClientChannel` 的共享宿主路径下参与补种），不扫描冷历史；最多等待首轮快照 250ms，后续读取可获取迟到或重试成功的状态，补种本身不产生完成/失败通知。
 - **不唤醒冷会话**：改名或元数据变更事件（`thread/name/*`、`thread/metadata/*`）仅刷新已跟踪会话的轻量元数据，不触发会读取冷历史或恢复外部 Session 的 `clientSnapshot()` 路径；冷外部会话活动读取同样直接消费已持久化元数据与子 Agent 运行态。
 - **子 Agent 活跃态与重试**：结合 `activeTurnId` 与投影后的 `thread.status.type === "active"` 判断运行态，父 Thread Turn 结束但子 Agent 仍在运行时保持 `running` 并延后发出完成通知，直至全部子 Agent 结束转入 `idle`。快照读取瞬时失败时在同一生命周期内执行有界重试而不丢弃完成标记；重试耗尽后再移除不可读条目。重启 Host 会更换 `epoch`，扩展可用 `(epoch, revision)` 维护已读位置；历史快照不会自行产生完成通知。
 
@@ -195,7 +200,7 @@ Web 与 `web` 入口共用 `extensions-changed` 订阅和快照对账；Desktop 
 | RPC 方法 | 用途 |
 | --- | --- |
 | `list` / `snapshot` | 返回含修订号与诊断的管理列表（默认省略大图截图以减小轮询载荷；详情弹窗按需经 `asset` 懒加载）/ 仅供已启用扩展使用的运行态快照 |
-| `catalog` | 并发竞速拉取市场索引 `catalog.v2.json`（GitHub Raw 与 jsDelivr 镜像，支持磁盘持久化 SWR 缓存与后台下载量合并；可选 `featured` / `featuredOrder` 精选字段与 `changelog` 最近版本变更记录） |
+| `catalog` | 并发竞速拉取市场索引 `catalog.v2.json`（GitHub Raw 与 jsDelivr 镜像，支持磁盘持久化 SWR 缓存与后台 `/stats.json` 实时总量/`downloads7d` 7 天滚动下载量合并；可选 `featured` / `featuredOrder` 精选字段与 `changelog` 最近版本变更记录） |
 | `catalogIcon` | 按目录扩展 ID 拉取并磁盘缓存远程光栅图标（仅允许 HTTPS 与 PNG/JPEG/WEBP 魔数校验，防止 SSRF 与外链直连超时） |
 | `catalogScreenshot` | 按目录扩展 `(id, index)` 拉取并磁盘缓存远程预览图（仅允许 HTTPS、图片 Content-Type 白名单、512 KiB 上限与 PNG/JPEG/WEBP 魔数校验，防止 SSRF 与客户端直连外链破图） |
 | `install` / `update` / `uninstall` | 支持 `catalog`、`github`、`zip`（base64；拒绝 `localZipPath`）与 `localDir`；代次原子替换 |
@@ -205,6 +210,11 @@ Web 与 `web` 入口共用 `extensions-changed` 订阅和快照对账；Desktop 
 | `backend/invoke` | 按 `(id, activationId?, method, params?)` 调用已启用且激活成功的单实例后端 |
 | `threadTree` | 读取只读本地会话树与上下文交接快照（`ThreadTreeSnapshot`，供 Web 扩展 `api.threads.watchTree` 按需获取） |
 
+- **安装插件时点 Star**（`codexhost/githubStar/extensions/get` / `set`，`host-runtime` 的 `extension-github-stars.ts`）：在从插件市场（`catalog`）或 GitHub（`github`）首次安装插件时，Host 可通过本机已登录的 `gh` 单向为插件的 GitHub 仓库点 Star；卸载插件不会取消 Star，也不追踪历史点过的仓库。
+  - 仓库来源：`github` 安装取 `source.repository`；`catalog` 安装取 `manifest.repository`，没有时取市场条目的 `repository`。`localDir`、`zip` 安装、默认种子安装、`update` 以及 `BytePioneer-AI/codex-host` 自身仓库均不触发。
+  - 安装时确认：仅在本机 `gh` 已登录、用户尚未勾选「不再提醒」（偏好为 `enabled: null`）且目标仓库尚未被 Star 时弹出轻量确认框，提供「安装并点 Star」「仅安装」与「不再提醒」复选框。勾选「不再提醒」后将偏好（`enabled: true` 或 `false`）写入 Host 数据目录的 `extension-github-stars-v1.json`（Desktop 与 Web 共用），后续安装不再弹窗。
+  - 已安装插件补 Star（`codexhost/githubStar/extensions/backfill/get` / `set`）：打开「插件」页时，若本机 `gh` 已登录、用户没有选过「不再点 Star」（`enabled: false`）、提示从未出现过，且已安装的 `catalog` / `github` 插件里有尚未 Star 的仓库，页面右下角弹出一次非阻断浮窗，写明会点 Star 的仓库数 N，提供「一键点 Star」和「暂不需要」。浮窗真正渲染出来时（打开的是插件独立页面就不算），前端以 `action: "shown"` 把 `backfillPrompted: true` 写进 `extension-github-stars-v1.json`，写入失败会有限次重试；写入成功后，不论用户点 Star、关闭还是直接离开，都不会再出现（重试全部失败时，下次打开插件页仍可能再弹一次）。浮窗出现过之后切到插件独立页面再回来，本次也不会再显示。`action: "star"` 只给仍未 Star 的仓库点 Star，每次 PUT 前都会重新读偏好，中途选了「不再点 Star」就停；结果里的 `status` 区分 `done`（全部点上、本来就没有要点的，或因中途选了「不再点 Star」而停下，此时剩余仓库不会被点）、`partial`（部分失败）和 `failed`（`gh` 列不出或一个都没点上），界面分别给出提示。本地目录、ZIP 和 `BytePioneer-AI/codex-host` 自身照旧不处理。
+  - 和 About 页的 Star 按钮一样，SSH 托管 Host 与远程 Web 客户端不能使用本机 `gh`，返回 `ghAvailable: false`（补 Star 返回 `show: false`），不弹出安装确认，也不弹补 Star 浮窗。
 - **变更广播**：任意安装、更新、启停、恢复、卸载或设置写入都会递增 Host 修订号并发布 `extensions-changed` Client Channel 事件。
 - **Web 薄代理（`packages/web-server`）**：不持有任何扩展磁盘目录或子进程，全部在现有 `auth.gate` 鉴权与同源门禁（`--no-auth` / `--safe-mode` 返回 `403`）之后代理至共享 Host：
   - `POST /api/ch/v1/rpc` 与 `GET /api/ch/v1/events`：透传 `codexhost/extensions/*` RPC 与 `extensions-changed` 事件；
@@ -213,7 +223,7 @@ Web 与 `web` 入口共用 `extensions-changed` 订阅和快照对账；Desktop 
   - `GET` / `HEAD /api/extensions/catalog-screenshot?id=<id>&index=<index>`：向 Host 请求已校验并缓存的市场预览图字节，返回相同安全与缓存响应头；
   - `GET` / `HEAD /api/extensions/assets/:id/:activationId/:digest/*`：向 Host 请求资产并返回 `Cache-Control: private, max-age=31536000, immutable`、`X-Content-Type-Options: nosniff`、`Cross-Origin-Resource-Policy: same-origin`；对缺失、代次不匹配及 `backend.entry` 统一返回 `404`。
 - **Console 转发（`packages/console-server`）**：`/api/extensions/*` 写操作转发至共享 Host RPC，共享 Host 未运行时返回 `503`；只读列表与市场查询在离线时支持直接读取磁盘/拉取目录。
-- **双端统一 UI**：Desktop「设置 → 插件」和 Web「插件」工作区内的插件中心提供一致的导航与布局。顶部标题右侧保留「制作插件」与「导入插件」，下方单行吸顶导航按「全部 / 已安装 (N) / 分类」排列，右侧收纳搜索、能力与内容语言「筛选」浮层及「更多（刷新/复制目录/紧急恢复）」菜单。默认市场首页展示 3 列「精选推荐」卡片（优先目录显式 `featured: true` 按 `featuredOrder` 排序，未标记时按官方、下载量、图标、跨平台、Star 与 ID 稳定兜底前 3）与 2 列无框「社区扩展」列表，卡片区分未安装、已安装（已启用）、已安装未启用与可更新状态；「已安装」页采用 2 列无框列表并保留启停开关、未启用标签、更新按钮、打开页面入口与异常提示。市场图标与未安装扩展的界面预览图在 Web 分别走 `/api/extensions/catalog-icon` 与 `/api/extensions/catalog-screenshot` 代理，在 Desktop 分别走 `codexhost/extensions/catalogIcon` 与 `codexhost/extensions/catalogScreenshot` RPC 内存缓存，已安装扩展优先复用本地 `iconDataUrl` 与包内 `asset` 截图。卡片仅在跨端不适用时提示「仅桌面端 / 仅 Web 端」，完整平台与能力徽章、截图画廊及 `settingsSchema` 设置表单在插件详情弹窗中展示。Desktop 侧栏也支持旧版 `api.settings.registerPage` 自定义页；同一扩展声明了 `page` 时优先展示独立页面。
+- **双端统一 UI**：Desktop「设置 → 插件」和 Web「插件」工作区内的插件中心提供一致的导航与布局。顶部标题右侧保留「制作插件」与「导入插件」，下方单行吸顶导航按「全部 / 已安装 (N) / 分类」排列，右侧收纳搜索、排序切换器（「推荐 / 最多安装 / 最新上架 / 最近更新」）、能力与内容语言「筛选」浮层及「更多（刷新/复制目录/紧急恢复）」菜单。市场列表与「精选推荐」复用 `packages/shared-contracts` 共享排序与相关性引擎：始终将当前宿主机兼容的扩展排在不兼容扩展之前（含对称过滤仅注入单端的外观主题）；默认「推荐」综合 `downloads7d`（缺失时平滑降级为按上架天数衰减的安装速度）、低惯性历史下载、带周装机门槛防刷的社区点赞 `likes`、Star、带图标与截图的指数半衰新品加权、有上限的近期更新加权、超 45 天无更新的温和陈旧衰减及元数据完整度，并在默认全部视图启用两级多样性配额（前 6 位同作者/互斥槽位 ≤ 1、同主分类 ≤ 2；前 12 位同作者/互斥槽位 ≤ 2、同主分类 ≤ 3）与前 10 位 1 席合格新品保底展示位；搜索时按名称/ID、作者/分类、简介、详情分层相关性加权排序。默认市场首页展示 3 列「精选推荐」卡片（保留全部显式 `featured: true` 扩展并按 `featuredOrder` 与推荐分排序，不因当前宿主机过滤；无显式标记时按当前宿主机优先、官方优先与推荐分兜底前 3）与 2 列无框「社区扩展」列表，卡片区分未安装、已安装（已启用）、已安装未启用与可更新状态；「已安装」页采用 2 列无框列表并保留启停开关、未启用标签、更新按钮、打开页面入口与异常提示。市场图标与未安装扩展的界面预览图在 Web 分别走 `/api/extensions/catalog-icon` 与 `/api/extensions/catalog-screenshot` 代理，在 Desktop 分别走 `codexhost/extensions/catalogIcon` 与 `codexhost/extensions/catalogScreenshot` RPC 内存缓存，已安装扩展优先复用本地 `iconDataUrl` 与包内 `asset` 截图。卡片仅在跨端不适用（目标平台不包含当前宿主机）时提示「仅桌面端 / 仅 Web 端」，完整平台与能力徽章、截图画廊及 `settingsSchema` 设置表单在插件详情弹窗中展示。Desktop 侧栏也支持旧版 `api.settings.registerPage` 自定义页；同一扩展声明了 `page` 时优先展示独立页面。
 
 ## 作者与打包指南
 

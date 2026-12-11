@@ -20,6 +20,7 @@ import {
   harnessThinkingOptionIdSchema,
   hostThreadIdSchema,
   type ExternalThreadForkParams,
+  type GitHubStarPromptActionParams,
   type ThreadHandoffParams,
   type HarnessModelRef,
   type HarnessPermissionModeId,
@@ -41,6 +42,7 @@ import type { RendererAgent } from "./agent-selection-state.js";
 import { installRendererForkControl } from "./renderer-fork-control.js";
 import { installRendererHandoffControl } from "./renderer-handoff-control.js";
 import {
+  createHarnessAccountsSubscriptionRelay,
   createThreadUsageSubscriptionRelay,
   type RendererModelClient,
   type NativeInferenceTarget,
@@ -624,12 +626,12 @@ function findComposerDraftIds(composer: Element): Set<string> {
 
 export function findComposerModelTarget(composer: Element): readonly unknown[] | null {
   if (orbitComposerKind(composer) !== "codex") return null;
-  const draftIds = findComposerDraftIds(composer);
   const domIdentity = findComposerDomIdentity(composer);
   if (domIdentity.kind === "ambiguous") return null;
   if (domIdentity.kind === "conversation") {
     return ["conversation", domIdentity.threadId];
   }
+  const draftIds = findComposerDraftIds(composer);
   if (domIdentity.kind === "draft") {
     return draftIds.size === 1 ? ["default", draftIds.values().next().value] : null;
   }
@@ -718,7 +720,7 @@ export function installCurrentRendererAdapter(): {
     permissionModeId?: HarnessPermissionModeId,
     composer?: Element,
   ): boolean;
-  canOpenHandoff(composer: Element): boolean;
+  canOpenHandoff(composer: Element, hostId?: string | null): boolean;
   openHandoff(composer: Element, targetHarnessId?: string, anchor?: HTMLElement): boolean;
   dispose(): void;
 } {
@@ -742,6 +744,7 @@ export function installCurrentRendererAdapter(): {
   };
 
   const usageSubscription = createThreadUsageSubscriptionRelay();
+  const harnessAccountsSubscription = createHarnessAccountsSubscriptionRelay();
   const idleReleaseSync = installIdleReleasePreferenceSync(window);
   const preferencesSync = installRendererHarnessPreferenceSync(window);
   const clients = createRendererHostClients(() => window.__codexhostHostRoutingV1, window);
@@ -769,6 +772,10 @@ export function installCurrentRendererAdapter(): {
       : route?.hostId === "local"
         ? client
         : clients.forHost("local");
+    // The Settings page reads the Composer's Host or the local Host. Its Harness Account
+    // notifications follow that connection the same way Usage does, so a Host that replaces its
+    // client keeps updating a page that stays open.
+    harnessAccountsSubscription.connect(client ?? localClient);
     idleReleaseSync.connect(localClient);
     stopGroupSync.connect();
     preferencesSync.connect("local", localClient);
@@ -839,6 +846,20 @@ export function installCurrentRendererAdapter(): {
     handoffThread: (input: ThreadHandoffParams) => currentModelClient().handoffThread(input),
     inspectHarness: (...args: Parameters<RendererModelClient["inspectHarness"]>) =>
       currentModelClient().inspectHarness(...args),
+    inspectCodexStatus: async (
+      ...args: Parameters<NonNullable<RendererModelClient["inspectCodexStatus"]>>
+    ) => {
+      const client = settingsModelClient();
+      if (!client.inspectCodexStatus) throw new Error("Codex status is unavailable");
+      return client.inspectCodexStatus(...args);
+    },
+    codexInstallation: async (
+      ...args: Parameters<NonNullable<RendererModelClient["codexInstallation"]>>
+    ) => {
+      const client = settingsModelClient();
+      if (!client.codexInstallation) throw new Error("Codex version management is unavailable");
+      return client.codexInstallation(...args);
+    },
     inspectThread: (input: ThreadInspectionParams) => currentModelClient().inspectThread(input),
     usesIndependentNativeInference: async (input?: NativeInferenceTarget) => {
       const client = currentModelClient();
@@ -867,6 +888,34 @@ export function installCurrentRendererAdapter(): {
     checkUpdate: () => settingsModelClient().checkUpdate(),
     startUpdate: () => settingsModelClient().startUpdate(),
     readUpdateStatus: () => settingsModelClient().readUpdateStatus(),
+    async getGitHubStarStatus() {
+      const client = disposed ? null : clients.forHost("local");
+      return (await client?.getGitHubStarStatus?.()) ?? { ghAvailable: false, starred: false };
+    },
+    async starGitHubRepository() {
+      const client = disposed ? null : clients.forHost("local");
+      return (await client?.starGitHubRepository?.()) ?? { ghAvailable: false, starred: false };
+    },
+    async getGitHubStarPrompt() {
+      const client = disposed ? null : clients.forHost("local");
+      return (
+        (await client?.getGitHubStarPrompt?.()) ?? {
+          ghAvailable: false,
+          starred: false,
+          showCard: false,
+        }
+      );
+    },
+    async sendGitHubStarPromptAction(params: GitHubStarPromptActionParams) {
+      const client = disposed ? null : clients.forHost("local");
+      return (
+        (await client?.sendGitHubStarPromptAction?.(params)) ?? {
+          ghAvailable: false,
+          starred: false,
+          showCard: false,
+        }
+      );
+    },
     openWeb: async () => {
       const client = disposed ? null : clients.forHost("local");
       if (!client?.openWeb) throw new Error("The local Host is unavailable");
@@ -933,6 +982,16 @@ export function installCurrentRendererAdapter(): {
       const client = settingsModelClient();
       if (!client.subscribeCodexAccounts) throw new Error("Codex Account updates are unavailable");
       return client.subscribeCodexAccounts(listener);
+    },
+    subscribeHarnessAccounts: (
+      listener: Parameters<NonNullable<RendererModelClient["subscribeHarnessAccounts"]>>[0],
+    ) => {
+      // `settingsModelClient` also re-resolves the connection the subscription follows.
+      const client = settingsModelClient();
+      if (!client.subscribeHarnessAccounts) {
+        throw new Error("Harness Account updates are unavailable");
+      }
+      return harnessAccountsSubscription.subscribe(listener);
     },
   });
   const forkControl = installRendererForkControl({
@@ -1035,7 +1094,8 @@ export function installCurrentRendererAdapter(): {
     status: liveStatus,
     modelControl,
     applyAgent,
-    canOpenHandoff: (composer: Element) => handoffControl.canOpenForComposer(composer),
+    canOpenHandoff: (composer: Element, hostId?: string | null) =>
+      handoffControl.canOpenForComposer(composer, hostId),
     openHandoff: (composer: Element, targetHarnessId?: string, anchor?: HTMLElement) =>
       handoffControl.openForComposer(composer, {
         ...(targetHarnessId === undefined ? {} : { targetHarnessId }),
@@ -1057,6 +1117,7 @@ export function installCurrentRendererAdapter(): {
         () => stopGroupSync(),
         () => clients.dispose(),
         () => usageSubscription.dispose(),
+        () => harnessAccountsSubscription.dispose(),
         () => idleReleaseSync.dispose(),
         () => preferencesSync.dispose(),
       ];

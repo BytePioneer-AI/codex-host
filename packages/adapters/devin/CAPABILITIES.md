@@ -5,7 +5,7 @@
 | 项 | 内容 |
 |---|---|
 | Harness ID | `devin` |
-| 原生接口与传输方式 | `devin acp` stdio，`@agentclientprotocol/sdk` |
+| 原生接口与传输方式 | `devin acp` stdio，`@agentclientprotocol/sdk` 与 `@codexhost/adapter-acp` |
 | 已验证的原生版本 | PR 原生记录：3000.10.31；本地 3000.11.205 仅验证隔离未认证的初始化及只读历史请求解析，不代表会话或修改历史验收 |
 | 交付范围 | 预装插件；Desktop 与完整委派验收尚未完成 |
 | 参考插件 | Qoder 的执行策略冲突拒绝；Pi 的配置确认、动态选项、历史边界及聚焦测试（不复用其协议或存储）；公共插件 Loader |
@@ -26,7 +26,7 @@
 | A7 | 只读快照 | 必做 | P0 | 支持 | src/projection.ts、src/history.ts | test/devin-adapter.test.ts、test/history.test.ts；集成记录 | 同连接 load 回放；协商后由 listSteps 的真实 userMessageId 映射 checkpoint |
 | A8 | 持久身份 + resume | 必做 | P0 | 受限 | src/projection.ts、src/adapter.ts | test/devin-adapter.test.ts；集成记录 | 压缩与取消历史未验证 |
 | A9 | 错误与并发 | 必做 | P0 | 支持 | src/adapter.ts | test/devin-adapter.test.ts、test/configuration.test.ts | 活动 Turn 与并行配置边界 |
-| A10 | 关闭 | 必做 | P0 | 支持 | src/transport.ts、src/adapter.ts | test/devin-adapter.test.ts | 结束流及子进程 |
+| A10 | 关闭 | 必做 | P0 | 支持 | src/transport.ts、src/adapter.ts | test/devin-adapter.test.ts、test/discovery.test.ts | AcpProcess 回收流及子进程 |
 | B1 | 切换 Model | 原生有则必做 | P1 | 支持 | src/adapter.ts、src/models.ts | test/configuration.test.ts | 活动 Turn 直接调用原生 config，确认后发布状态 |
 | B2 | 切换 Thinking | 原生有则必做 | P1 | 受限 | src/models.ts、src/adapter.ts、src/transport.ts | Devin stable changelog v3000.11.1；ACP Session Config Options 的 `category: thought_level`；test/thinking.test.ts、test/configuration-transport.test.ts | 动态发现、create/resume 提示、运行中选择、完整原生确认与选项替换；旧 CLI 返回 unsupported；真实 CLI 字段与行为待验收 |
 | B3 | 权限模式 | 原生有则必做 | P1 | 支持 | src/models.ts、src/adapter.ts | test/devin-adapter.test.ts | 原生确认后更新 |
@@ -50,7 +50,7 @@
 | C5 | 自定义启动路径 | 条件必做 | P1 | 受限 | src/command.ts | CODEXHOST_DEVIN_COMMAND | 无连接页路径设置 |
 | C6 | 会话导入 | 可选 | P2 | 支持 | src/import.ts、src/sessions.ts、src/transport.ts | test/devin-adapter.test.ts、test/discovery.test.ts | sessionless 全分页 list/resolve；逐请求超时、关闭取消与进程清理 |
 | C7 | 全局用量统计 | 可选 | P2 | 待验证 | — | 未接入 | 不声明能力 |
-| C8 | 账号额度 | 可选 | P2 | 不支持 | src/adapter.ts | 集成记录：auth status 无有效额度百分比 | 不伪造额度 |
+| C8 | 账号额度 | 可选 | P2 | 受限 | src/account-usage.ts、src/credentials.ts、src/adapter.ts | test/account-usage.test.ts；Windows 真实 Pro 账号 GetUserStatus 读回 | 仅 quota 计费的日/周窗口；credits/ACU 计费不展示 |
 | D1 | Workspace / 构建 | 预装时必做 | P1 | 支持 | package.json、tsconfig.json | 根构建配置 | ESM bundle |
 | D2 | 预装清单 | 预装时必做 | P1 | 支持 | scripts/release/harness-plugins.json（仓库根） | 发布插件列表 | devin |
 | D3 | 加载测试 | 预装时必做 | P1 | 支持 | src/plugin.ts | Host installed-harness-plugins.test.ts | 真实 Loader |
@@ -69,6 +69,7 @@
 - 原生未验证假设：listSteps 的 `{steps:[{kind,stepId,userMessageId}]}` 结构及 prompt ID 对齐；forkFromStep 的 `{sessionId,stepId}` 入参与完整 Turn 的包含边界；fork 不改文件；子身份、同 cwd 的 session/list 确认、独立继续与空 Session 持久性。3000.11.205 已观测协商和只读参数解析，静态字段不能当作 mutation 成功。假设不符必须运行时失败，不尝试其他 RPC；详见集成记录「History derivation」。B6 仍 false。无 execute(skipFileUndo)、/revert、prompt 重放、数据库复制或摘要替代。
 - B10：未映射的扩展明确报错，不自动代答；原生提问协议需进一步核实。
 - B11–B16/C7：未验证的原生能力不等于原生不支持；完整委派、用量、自主 Turn、Subagent 不作完成声明。
+- C8：与 CLI 相同调用 `GetUserStatus`（Connect JSON），仅 `BILLING_STRATEGY_QUOTA` 展示日/周窗口并遵守 `hideDailyQuota`/`hideWeeklyQuota`；credits（旧 Windsurf）与 ACU（Devin Enterprise）计费的额度单位未核实，不展示。日额度用 `periodType: "unknown"` 加原生标签（共享枚举无 daily）。proto3 省略 0 值，仅有重置时间的窗口按已用 100% 展示。设置了 `CODEXHOST_DEVIN_API_KEY`、`DEVIN_API_KEY` 或 `WINDSURF_API_KEY` 时不展示，避免把已保存登录的额度归给其他账号。Team/Max 套餐、自建 `api_server_url`、macOS/Linux 未实测。
 - C3：缺少版本检查与更新，仍是 P1 交付缺口。C5 仅支持环境变量命令覆盖。
 - D4/D5：集成记录和插件清单不替代完整产品文档与 Desktop 验收。
 
@@ -79,12 +80,14 @@
 - `packages/host-runtime/test/installed-harness-plugins.test.ts`：插件加载断言。
 - `packages/renderer-extension/test/settings/pages.test.ts`：连接页链接断言。
 - `docs/harnesses/devin/devin-cli-acp-integration.md`、`docs/index.md`：集成文档和导航。
+- `docs/product/codex-accounts.md`：账号额度产品说明加入 Devin。
 - 没有新增 Harness 专用的 Host 或 Renderer 生产分支。
 
 ## 验证记录
 
 | 层次 | 命令或方式 | 结果 |
 |---|---|---|
+| 共享 ACP 传输 | `npx vitest run --config tests/vitest.config.js packages/adapters/devin/test/` | 137 项通过（7 个文件），含 API Key 认证顺序、跨路由配置通知、审批映射和可选 listSteps 超时后的继续执行 |
 | Adapter 公共行为 | `npx vitest run --config tests/vitest.config.js packages/adapters/devin/test` | 118 项通过（7 个文件）；含 Thinking、原生历史路径、执行策略、运行中 Model、权限状态保留、故障/关闭期间 snapshot 拒绝，以及 sessionless availability、导入超时/进程回收和分页异常 |
 | 原生边界 | Mock ACP；test/fixtures/configuration-acp.mjs、history-acp.mjs、discovery-acp.mjs 合成 stdio 进程 | 请求驱动的配置通知、native history RPC wire/边界/错误、原生分页、挂起 RPC 与忽略 stdin EOF 的子进程回收；不读取凭据、不启动真实 Devin，非真实 CLI 验收 |
 | 整合回归 | `npx vitest run --config tests/vitest.config.js packages/adapters/devin/test packages/host-runtime/test/installed-harness-plugins.test.ts tests/release/host-bundle.test.mjs` | 150 项通过，1 项跳过（缺少 CODEXHOST_OPENCODE_REAL_COMMAND）；覆盖 Devin、公共插件 Loader 与发布 bundle |
@@ -92,4 +95,5 @@
 | 历史能力实现 | test/history.test.ts、test/history-transport.test.ts、test/fixtures/history-acp.mjs | 原生 ID/step 对齐、中间/末尾 Fork、配置保留、多轮/单轮/空历史 rollback、旧版 unsupported、活动操作互斥、错误 ID/前缀/opaque payload/源变更与资源清理；仅 mock/synthetic，非真实 mutation 验收 |
 | 真实原生验收 | PR 集成记录中的 3000.10.31 / macOS / swe-2-high / accept-edits | 历史记录；本地未复验 |
 | 未认证原生探测 | 官方 3000.11.205 macOS arm64，临时 HOME/XDG，initialize + listSteps/preview 的不存在 Session 输入 | 确认 revert 扩展协商与部分参数解析；未创建 Session、登录、执行模型或修改历史，详细边界见集成文档 |
+| 账号额度 | `npx vitest run --config tests/vitest.config.js packages/adapters/devin/test`；构建产物 `DevinAdapter.inspectAccount()` / `refreshCredits()` 对真实账号 | 151 项通过（8 个文件）；Windows 上从 `%APPDATA%\devin\credentials.toml` 读到 key，GetUserStatus 返回邮箱、Pro 套餐、日/周窗口与重置时间；`WINDSURF_API_KEY` 覆盖时返回 null，close 后返回 null；未启动 CLI 或模型 Turn |
 | Desktop / 委派 | — | 未执行 |

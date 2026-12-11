@@ -57,7 +57,10 @@ export function createAccountsSettingsPage(
       const heading = document.createElement("h1");
       heading.className = "settings-section-label";
       heading.textContent = messages.pageLabels.accounts;
-      copy.append(heading);
+      const description = document.createElement("p");
+      description.className = "settings-page-description";
+      description.textContent = messages.accountsDescription;
+      copy.append(heading, description);
       header.append(copy);
 
       const status = document.createElement("p");
@@ -337,6 +340,7 @@ export function createAccountsSettingsPage(
       };
 
       let unsubscribeAccounts: (() => void) | undefined;
+      let unsubscribeHarnessAccounts: (() => void) | undefined;
       try {
         unsubscribeAccounts = getClient()?.subscribeCodexAccounts?.((result) => {
           setAccounts(result);
@@ -346,6 +350,14 @@ export function createAccountsSettingsPage(
         // The page remains usable through list and refresh.
       }
       const harnessAccounts = createHarnessAccounts(context.signal, getClient, render);
+      try {
+        unsubscribeHarnessAccounts = getClient()?.subscribeHarnessAccounts?.(() => {
+          // The Host refreshed its cache: read it back without asking for another probe.
+          void harnessAccounts.refresh(false, { silent: true });
+        });
+      } catch {
+        // The page remains usable through list and refresh.
+      }
       const directoryClient = getClient();
       void directoryClient
         ?.listHarnessPlugins?.()
@@ -362,6 +374,7 @@ export function createAccountsSettingsPage(
       return () => {
         stopCountdowns();
         unsubscribeAccounts?.();
+        unsubscribeHarnessAccounts?.();
       };
     },
   });

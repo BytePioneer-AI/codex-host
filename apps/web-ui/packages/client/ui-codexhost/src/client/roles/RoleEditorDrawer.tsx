@@ -33,12 +33,23 @@ import {
   RoleBadgeGlyph,
   StateDot,
   useModalLayer,
+  usePortalContainer,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { SelectField } from "../SelectField.tsx";
 import { RoleBadgeCard } from "./RoleBadgeCard.tsx";
 import { RoleHarnessIcon } from "./RoleHarnessIcon.tsx";
-import { RoleAvatarUploadError, uploadRoleAvatar } from "./api.ts";
+import { RolePromptPopover } from "./RolePromptPopover.tsx";
+import { isRoleAvatarUploadEnabled, RoleAvatarUploadError, uploadRoleAvatar } from "./api.ts";
+import {
+  composeRoleModelKey,
+  roleBaseModels,
+  roleModelDisplayLabel,
+  roleModelSpeedLabel,
+  roleModelSpeedOptions,
+  splitRoleModelKey,
+  type RoleModelSpeed,
+} from "./role-model-speed.ts";
 import css from "./RoleEditorDrawer.module.css";
 
 const ACCENT_COLORS: readonly RoleAccentColor[] = roleAccentColorSchema.options;
@@ -47,8 +58,21 @@ export type RoleEditorTarget =
   | { readonly mode: "create"; readonly seed?: Partial<SaveAgentRoleInput> }
   | { readonly mode: "edit"; readonly role: AgentRole };
 
+export function resolveRoleThinkingEfforts(
+  availableModels: ModelProviderGroup["models"],
+  model: string,
+) {
+  const target =
+    model.length > 0
+      ? availableModels.find((candidate) => candidate.id === model)
+      : availableModels[0];
+  return target?.reasoning?.efforts ?? [];
+}
+
 export interface RoleEditorDrawerProps {
   readonly target: RoleEditorTarget | null;
+  /** Live Role from the store in edit mode (`null` means deleted on disk). */
+  readonly liveRole?: AgentRole | null | undefined;
   readonly harnesses: readonly ModelProviderGroup[];
   readonly defaultHarnessId: string;
   readonly defaultModelLabelOf?: ((harnessId: string) => string | undefined) | undefined;
@@ -123,8 +147,46 @@ function toEditorModelKey(model: string | undefined): string {
   }
 }
 
+function sameRoleContent(left: AgentRole, right: AgentRole): boolean {
+  return (
+    left.name === right.name &&
+    left.description === right.description &&
+    left.harnessId === right.harnessId &&
+    (left.model ?? "") === (right.model ?? "") &&
+    (left.thinkingOptionId ?? "") === (right.thinkingOptionId ?? "") &&
+    left.avatar === right.avatar &&
+    left.accentColor === right.accentColor &&
+    left.instructions === right.instructions
+  );
+}
+
+interface RoleFormValues {
+  readonly name: string;
+  readonly description: string;
+  readonly harnessId: string;
+  readonly model: string;
+  readonly thinkingOptionId: string;
+  readonly avatar: SaveRoleAvatar;
+  readonly accentColor: RoleAccentColor;
+  readonly instructions: string;
+}
+
+function formMatchesRole(role: AgentRole, form: RoleFormValues): boolean {
+  return (
+    role.name === form.name &&
+    role.description === form.description &&
+    role.harnessId === form.harnessId &&
+    toEditorModelKey(role.model) === form.model &&
+    (role.thinkingOptionId ?? "") === form.thinkingOptionId &&
+    role.avatar === form.avatar &&
+    role.accentColor === form.accentColor &&
+    role.instructions === form.instructions
+  );
+}
+
 export function RoleEditorDrawer({
   target,
+  liveRole,
   harnesses,
   defaultHarnessId,
   defaultModelLabelOf,
@@ -134,6 +196,8 @@ export function RoleEditorDrawer({
   t,
 }: RoleEditorDrawerProps): ReactNode {
   const open = target !== null;
+  const portalContainer = usePortalContainer();
+  const canUploadAvatar = isRoleAvatarUploadEnabled();
   const dialogRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const defaultHarnessIdRef = useRef(defaultHarnessId);
@@ -144,6 +208,7 @@ export function RoleEditorDrawer({
   const harnessSelectId = useId();
   const modelSelectId = useId();
   const thinkingSelectId = useId();
+  const speedSelectId = useId();
   const instructionsInputId = useId();
 
   const [name, setName] = useState("");
@@ -163,10 +228,35 @@ export function RoleEditorDrawer({
   const [harnessError, setHarnessError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [baselineRole, setBaselineRole] = useState<AgentRole | null>(null);
+  const [externalConflictRole, setExternalConflictRole] = useState<AgentRole | null>(null);
+  const [optimizePopoverOpen, setOptimizePopoverOpen] = useState(false);
+
+  const applyRoleToForm = (role: AgentRole) => {
+    setName(role.name);
+    setDescription(role.description);
+    setHarnessId(role.harnessId);
+    setModel(toEditorModelKey(role.model));
+    setThinkingOptionId(role.thinkingOptionId ?? "");
+    setAvatar(role.avatar);
+    setCustomAvatar(role.avatar.startsWith("custom:") ? role.avatar : null);
+    setAccentColor(role.accentColor);
+    setInstructions(role.instructions);
+    setBaselineRole(role);
+    setExternalConflictRole(null);
+    setNameError(null);
+    setHarnessError(null);
+    setSaveError(null);
+  };
 
   useEffect(() => {
     editSessionRef.current += 1;
-    if (target === null) return;
+    setOptimizePopoverOpen(false);
+    if (target === null) {
+      setBaselineRole(null);
+      setExternalConflictRole(null);
+      return;
+    }
     setExpandedInstructions(false);
     setUploading(false);
     setUploadError(null);
@@ -174,19 +264,12 @@ export function RoleEditorDrawer({
     setHarnessError(null);
     setSaving(false);
     setSaveError(null);
+    setExternalConflictRole(null);
     if (target.mode === "edit") {
-      const { role } = target;
-      setName(role.name);
-      setDescription(role.description);
-      setHarnessId(role.harnessId);
-      setModel(toEditorModelKey(role.model));
-      setThinkingOptionId(role.thinkingOptionId ?? "");
-      setAvatar(role.avatar);
-      setCustomAvatar(role.avatar.startsWith("custom:") ? role.avatar : null);
-      setAccentColor(role.accentColor);
-      setInstructions(role.instructions);
+      applyRoleToForm(target.role);
       return;
     }
+    setBaselineRole(null);
     const seed = target.seed;
     const seededAvatar = seed?.avatar ?? defaultAvatar();
     setName(seed?.name ?? "");
@@ -204,8 +287,57 @@ export function RoleEditorDrawer({
     setInstructions(seed?.instructions ?? "");
   }, [target]);
 
+  useEffect(() => {
+    if (target?.mode !== "edit") return;
+    if (liveRole === null) {
+      setOptimizePopoverOpen(false);
+      setExternalConflictRole(null);
+      return;
+    }
+    if (liveRole === undefined) {
+      setExternalConflictRole(null);
+      return;
+    }
+    if (baselineRole === null || baselineRole.slug !== liveRole.slug) return;
+    if (sameRoleContent(baselineRole, liveRole)) {
+      setExternalConflictRole(null);
+      return;
+    }
+    const dirty = !formMatchesRole(baselineRole, {
+      name,
+      description,
+      harnessId,
+      model,
+      thinkingOptionId,
+      avatar,
+      accentColor,
+      instructions,
+    });
+    if (!dirty) {
+      applyRoleToForm(liveRole);
+    } else {
+      setExternalConflictRole(liveRole);
+    }
+  }, [
+    target,
+    liveRole,
+    baselineRole,
+    name,
+    description,
+    harnessId,
+    model,
+    thinkingOptionId,
+    avatar,
+    accentColor,
+    instructions,
+  ]);
+
   const handleRequestClose = () => {
     if (saving) return;
+    if (optimizePopoverOpen) {
+      setOptimizePopoverOpen(false);
+      return;
+    }
     if (expandedInstructions) {
       setExpandedInstructions(false);
       return;
@@ -220,46 +352,73 @@ export function RoleEditorDrawer({
     [harnesses, harnessId],
   );
   const harnessUnavailable = harnessId.length > 0 && selectedHarness === undefined;
-  const availableModels = selectedHarness?.models ?? [];
-  const selectedModel = useMemo(
-    () =>
-      model.length > 0
-        ? availableModels.find((candidate) => candidate.id === model)
-        : availableModels[0],
+  const availableModels = useMemo(() => selectedHarness?.models ?? [], [selectedHarness]);
+  const baseModels = useMemo(() => roleBaseModels(availableModels), [availableModels]);
+  const { baseKey: baseModelKey, speed } = useMemo(
+    () => splitRoleModelKey(availableModels, model),
     [availableModels, model],
   );
+  const selectedModel = useMemo(
+    () =>
+      baseModelKey.length > 0
+        ? availableModels.find((candidate) => candidate.id === baseModelKey)
+        : availableModels[0],
+    [availableModels, baseModelKey],
+  );
   const modelUnavailable =
-    model.length > 0 && !availableModels.some((candidate) => candidate.id === model);
-  const thinkingEfforts = useMemo(() => {
-    const direct = selectedModel?.reasoning?.efforts ?? [];
-    if (direct.length > 0) return direct;
-    if (model.length === 0) {
-      return (
-        availableModels.find((candidate) => (candidate.reasoning?.efforts.length ?? 0) > 0)
-          ?.reasoning?.efforts ?? []
-      );
-    }
-    return [];
-  }, [availableModels, model, selectedModel]);
+    baseModelKey.length > 0 && !availableModels.some((candidate) => candidate.id === baseModelKey);
+  const thinkingEfforts = useMemo(
+    () => resolveRoleThinkingEfforts(availableModels, baseModelKey),
+    [availableModels, baseModelKey],
+  );
   const showThinking = thinkingEfforts.length > 0 || thinkingOptionId.length > 0;
+  const supportedSpeeds =
+    baseModelKey.length > 0 && !modelUnavailable ? roleModelSpeedOptions(selectedModel) : [];
+  // A saved speed the catalog no longer offers stays visible, marked unavailable, so the
+  // Role is never rewritten silently and Standard remains a way back.
+  const savedSpeedUnsupported = speed !== "standard" && !supportedSpeeds.includes(speed);
+  const speedOptions: RoleModelSpeed[] = [
+    "standard",
+    ...supportedSpeeds,
+    ...(savedSpeedUnsupported ? [speed] : []),
+  ];
+  const harnessSupportsSpeed = baseModels.some(
+    (candidate) => roleModelSpeedOptions(candidate).length > 0,
+  );
+  const speedHint =
+    supportedSpeeds.length > 0
+      ? savedSpeedUnsupported
+        ? "editor.speedSavedUnsupported"
+        : undefined
+      : !harnessSupportsSpeed
+        ? "editor.speedHarnessUnsupported"
+        : baseModelKey.length === 0
+          ? "editor.speedNeedsModel"
+          : "editor.speedUnsupported";
+  const speedLocked = supportedSpeeds.length === 0 && !savedSpeedUnsupported;
 
   if (!open || target === null) return null;
 
   const isEdit = target.mode === "edit";
+  const externallyDeleted = isEdit && liveRole === null;
+  const effectiveEditRole = isEdit ? (liveRole ?? baselineRole ?? target.role) : null;
   const harnessDisplayName = selectedHarness?.name ?? harnessId;
   const fallbackModelLabel =
-    model.length > 0
+    baseModelKey.length > 0
       ? (() => {
           try {
-            return selectionKeyToRoleModel(model);
+            return selectionKeyToRoleModel(baseModelKey);
           } catch {
-            return model;
+            return baseModelKey;
           }
         })()
       : undefined;
   const modelDisplayName =
     model.length > 0
-      ? (availableModels.find((candidate) => candidate.id === model)?.name ?? fallbackModelLabel)
+      ? (roleModelDisplayLabel(availableModels, model) ??
+        (speed === "standard" || fallbackModelLabel === undefined
+          ? fallbackModelLabel
+          : `${fallbackModelLabel} · ${roleModelSpeedLabel(speed)}`))
       : (defaultModelLabelOf?.(harnessId) ?? availableModels[0]?.name);
   const stageAccent = ROLE_ACCENT_SWATCHES[accentColor];
 
@@ -271,12 +430,15 @@ export function RoleEditorDrawer({
   };
 
   const handleModelChange = (nextModelId: string) => {
-    setModel(nextModelId);
     if (nextModelId.length === 0) {
+      setModel("");
       if (thinkingOptionId.length > 0) setThinkingOptionId("");
       return;
     }
     const nextModel = availableModels.find((candidate) => candidate.id === nextModelId);
+    const nextSpeed =
+      speed !== "standard" && roleModelSpeedOptions(nextModel).includes(speed) ? speed : "standard";
+    setModel(composeRoleModelKey(availableModels, { baseKey: nextModelId, speed: nextSpeed }));
     if (
       thinkingOptionId.length > 0 &&
       nextModel !== undefined &&
@@ -284,6 +446,10 @@ export function RoleEditorDrawer({
     ) {
       setThinkingOptionId("");
     }
+  };
+
+  const handleSpeedChange = (nextSpeed: RoleModelSpeed) => {
+    setModel(composeRoleModelKey(availableModels, { baseKey: baseModelKey, speed: nextSpeed }));
   };
 
   const handleFileSelected = async (event: ChangeEvent<HTMLInputElement>) => {
@@ -339,7 +505,7 @@ export function RoleEditorDrawer({
           ? harnessThinkingOptionIdSchema.parse(trimmedThinking)
           : undefined;
       const payload: SaveAgentRoleInput = {
-        ...(isEdit ? { slug: target.role.slug } : {}),
+        ...(isEdit && !externallyDeleted ? { slug: target.role.slug } : {}),
         name: trimmedName,
         description: description.trim(),
         harnessId: parsedHarness.data,
@@ -395,6 +561,31 @@ export function RoleEditorDrawer({
             <IconCloseOutlineRegular size={14} />
           </button>
         </header>
+
+        {externallyDeleted && (
+          <div
+            role="alert"
+            className={clsx(css.externalBanner, css.externalBannerWarning)}
+            data-role-editor-external-deleted=""
+          >
+            <IconWarningOutlineRegular size={15} className={css.externalBannerIcon} />
+            <span className={css.externalBannerText}>{t("editor.externalDeleted")}</span>
+          </div>
+        )}
+
+        {!externallyDeleted && externalConflictRole !== null && (
+          <div role="status" className={css.externalBanner} data-role-editor-external-updated="">
+            <IconWarningOutlineRegular size={15} className={css.externalBannerIcon} />
+            <span className={css.externalBannerText}>{t("editor.externalUpdated")}</span>
+            <button
+              type="button"
+              className={css.externalReloadButton}
+              onClick={() => applyRoleToForm(externalConflictRole)}
+            >
+              {t("editor.reloadExternal")}
+            </button>
+          </div>
+        )}
 
         {expandedInstructions ? (
           <div className={css.expandedBody}>
@@ -455,32 +646,36 @@ export function RoleEditorDrawer({
               <section className={css.pickerBlock}>
                 <div className={css.pickerHeader}>
                   <span className={css.pickerLabel}>{t("editor.portrait")}</span>
-                  <button
-                    type="button"
-                    className={css.uploadInline}
-                    aria-label={t("editor.uploadAria")}
-                    disabled={uploading || saving}
-                    onClick={() => fileInputRef.current?.click()}
-                  >
-                    {uploading ? (
-                      <>
-                        <StateDot state="ongoing" />
-                        <span>{t("editor.uploading")}</span>
-                      </>
-                    ) : (
-                      <>
-                        <IconPlusOutlineRegular size={11} />
-                        <span>{t("editor.upload")}</span>
-                      </>
-                    )}
-                  </button>
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp"
-                    className={css.fileInput}
-                    onChange={(event) => void handleFileSelected(event)}
-                  />
+                  {canUploadAvatar && (
+                    <>
+                      <button
+                        type="button"
+                        className={css.uploadInline}
+                        aria-label={t("editor.uploadAria")}
+                        disabled={uploading || saving}
+                        onClick={() => fileInputRef.current?.click()}
+                      >
+                        {uploading ? (
+                          <>
+                            <StateDot state="ongoing" />
+                            <span>{t("editor.uploading")}</span>
+                          </>
+                        ) : (
+                          <>
+                            <IconPlusOutlineRegular size={11} />
+                            <span>{t("editor.upload")}</span>
+                          </>
+                        )}
+                      </button>
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        className={css.fileInput}
+                        onChange={(event) => void handleFileSelected(event)}
+                      />
+                    </>
+                  )}
                 </div>
 
                 {customAvatar !== null && (
@@ -652,14 +847,14 @@ export function RoleEditorDrawer({
                     </label>
                     <SelectField
                       id={modelSelectId}
-                      value={model}
+                      value={baseModelKey}
                       disabled={saving}
                       options={[
                         { value: "", label: t("editor.default") },
                         ...(modelUnavailable
-                          ? [{ value: model, label: fallbackModelLabel ?? model }]
+                          ? [{ value: baseModelKey, label: fallbackModelLabel ?? baseModelKey }]
                           : []),
-                        ...availableModels.map((candidate) => ({
+                        ...baseModels.map((candidate) => ({
                           value: candidate.id,
                           label: candidate.name,
                         })),
@@ -692,6 +887,30 @@ export function RoleEditorDrawer({
                       />
                     </div>
                   )}
+
+                  <div className={css.field}>
+                    <label htmlFor={speedSelectId} className={css.label}>
+                      {t("editor.speed")}
+                    </label>
+                    <SelectField<RoleModelSpeed>
+                      id={speedSelectId}
+                      value={speed}
+                      disabled={saving || speedLocked}
+                      options={speedOptions.map((option) => ({
+                        value: option,
+                        label:
+                          option === "standard"
+                            ? t("editor.speedStandard")
+                            : supportedSpeeds.includes(option)
+                              ? roleModelSpeedLabel(option)
+                              : t("editor.speedUnavailable", {
+                                  speed: roleModelSpeedLabel(option),
+                                }),
+                      }))}
+                      onChange={handleSpeedChange}
+                    />
+                    {speedHint !== undefined && <p className={css.hint}>{t(speedHint)}</p>}
+                  </div>
                 </div>
               </section>
 
@@ -736,19 +955,48 @@ export function RoleEditorDrawer({
               <IconWarningOutlineRegular size={14} className={css.saveErrorIcon} />
               <span>{saveError}</span>
             </div>
-          ) : onSaveAndSubmit !== undefined ? (
+          ) : isEdit || onSaveAndSubmit !== undefined ? (
             <div className={css.footerSubmitGroup}>
-              <button
-                type="button"
-                className={css.submitShortcutButton}
-                data-role-editor-submit-shortcut=""
-                disabled={saving || uploading}
-                onClick={() => void handleSubmit(true)}
-              >
-                <SubmitUpIcon size={12.5} />
-                <span>{t("editor.saveAndSubmit")}</span>
-              </button>
-              <span className={css.submitPolishHint}>{t("editor.submitPolishHint")}</span>
+              {isEdit && !externallyDeleted && effectiveEditRole !== null && (
+                <RolePromptPopover
+                  kind="optimize"
+                  open={optimizePopoverOpen}
+                  onOpenChange={setOptimizePopoverOpen}
+                  triggerLabel={t("prompt.copyOptimize")}
+                  triggerClassName={css.submitShortcutButton}
+                  triggerIconSize={12.5}
+                  disabled={saving}
+                  preferredSide="top"
+                  preferredAlign="start"
+                  guide={t("prompt.optimizeGuide")}
+                  promptText={t("prompt.optimizeTemplate", {
+                    name: effectiveEditRole.name,
+                    slug: effectiveEditRole.slug,
+                  })}
+                  copyLabel={t("prompt.copyAction")}
+                  copiedLabel={t("prompt.copied")}
+                  closeLabel={t("editor.close")}
+                  copyFailedLabel={t("prompt.copyFailed")}
+                  onCopyError={(message) => setSaveError(message)}
+                />
+              )}
+              {onSaveAndSubmit !== undefined && (
+                <>
+                  <button
+                    type="button"
+                    className={css.submitShortcutButton}
+                    data-role-editor-submit-shortcut=""
+                    disabled={saving || uploading}
+                    onClick={() => void handleSubmit(true)}
+                  >
+                    <SubmitUpIcon size={12.5} />
+                    <span>{t("editor.saveAndSubmit")}</span>
+                  </button>
+                  {!isEdit && (
+                    <span className={css.submitPolishHint}>{t("editor.submitPolishHint")}</span>
+                  )}
+                </>
+              )}
             </div>
           ) : (
             <span />
@@ -764,12 +1012,18 @@ export function RoleEditorDrawer({
               disabled={saving || uploading}
               onClick={() => void handleSubmit(false)}
             >
-              {saving ? t("editor.saving") : isEdit ? t("editor.save") : t("editor.create")}
+              {saving
+                ? t("editor.saving")
+                : externallyDeleted
+                  ? t("editor.saveAsNew")
+                  : isEdit
+                    ? t("editor.save")
+                    : t("editor.create")}
             </Button>
           </div>
         </footer>
       </div>
     </div>,
-    document.body,
+    portalContainer,
   );
 }

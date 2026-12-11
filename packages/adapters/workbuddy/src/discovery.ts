@@ -31,11 +31,21 @@ const macSpec: HarnessDiscoverySpec = {
     ],
   },
 };
-const linuxSpec: HarnessDiscoverySpec = {
+const linuxSpecs: HarnessDiscoverySpec[] = ["workbuddy", "workbuddyai"].map((command) => ({
   id: "workbuddy",
-  command: "workbuddy",
+  command,
   installRoots: { posix: linuxRoots },
-};
+}));
+
+type WorkBuddyBundle = { executable: string; cli: string };
+
+const windowsExecutables = [
+  "WorkBuddy-app.exe",
+  "WorkBuddyAI-app.exe",
+  "WorkBuddy.exe",
+  "WorkBuddy AI.exe",
+  "WorkBuddyAI.exe",
+] as const;
 
 /** Resolve only within the selected installation; never search PATH or another installation. */
 export function resolveWorkBuddyInstallDirectory(
@@ -44,15 +54,15 @@ export function resolveWorkBuddyInstallDirectory(
   platform: NodeJS.Platform,
   isExecutable: (candidate: string) => boolean,
   subdirectories: (directory: string) => string[] = subdirectoryNames,
-): { executable: string; cli: string } | undefined {
+): WorkBuddyBundle | undefined {
   const paths = targetPath(platform);
   const entries =
     platform === "win32"
-      ? ["WorkBuddy-app.exe", "WorkBuddy.exe", "WorkBuddy AI.exe", "WorkBuddyAI.exe"]
+      ? windowsExecutables
       : platform === "darwin"
         ? [paths.join("Contents", "MacOS", "Electron")]
         : platform === "linux"
-          ? ["workbuddy"]
+          ? ["workbuddy", "workbuddyai"]
           : [];
   for (const entry of entries) {
     const bundle = resolveWorkBuddyBundle(
@@ -60,6 +70,7 @@ export function resolveWorkBuddyInstallDirectory(
       platform,
       isExecutable,
       paths.join(directory, entry),
+      () => true,
       subdirectories,
     );
     if (bundle) return bundle;
@@ -78,7 +89,7 @@ function resolveWorkBuddyLauncherLayout(
   platform: NodeJS.Platform,
   isExecutable: (candidate: string) => boolean,
   subdirectories: (directory: string) => string[],
-): { executable: string; cli: string } | undefined {
+): WorkBuddyBundle | undefined {
   if (platform !== "win32") return undefined;
   const paths = targetPath(platform);
   const versions = paths.join(directory, "versions");
@@ -90,12 +101,7 @@ function resolveWorkBuddyLauncherLayout(
   }
   for (const name of names) {
     const root = paths.join(versions, name);
-    for (const entry of [
-      "WorkBuddy-app.exe",
-      "WorkBuddy.exe",
-      "WorkBuddy AI.exe",
-      "WorkBuddyAI.exe",
-    ]) {
+    for (const entry of windowsExecutables) {
       const executable = paths.join(root, entry);
       const cli = paths.join(root, "resources", "app.asar.unpacked", "cli", "bin", "codebuddy");
       if (isExecutable(executable) && isExecutable(cli)) return { executable, cli };
@@ -104,14 +110,19 @@ function resolveWorkBuddyLauncherLayout(
   return undefined;
 }
 
-/** Discover app-owned runtime/script pairs; an unrelated PATH CodeBuddy is never a candidate. */
+/**
+ * Discover app-owned runtime/script pairs; an unrelated PATH CodeBuddy is never a candidate.
+ * Both releases share these layouts, so automatic discovery keeps only bundles whose CLI
+ * `accept`s; an explicit executable is returned as found for the caller's identity check.
+ */
 export function resolveWorkBuddyBundle(
   environment: NodeJS.ProcessEnv,
   platform: NodeJS.Platform,
   isExecutable: (candidate: string) => boolean,
-  explicitExecutable?: string,
+  explicitExecutable: string | undefined,
+  accept: (cli: string) => boolean,
   subdirectories: (directory: string) => string[] = subdirectoryNames,
-): { executable: string; cli: string } | undefined {
+): WorkBuddyBundle | undefined {
   const specs: HarnessDiscoverySpec[] =
     platform === "darwin"
       ? [macSpec]
@@ -122,7 +133,7 @@ export function resolveWorkBuddyBundle(
             installRoots: { windows: windowsRoots },
           }))
         : platform === "linux"
-          ? [linuxSpec]
+          ? linuxSpecs
           : [];
   const paths = targetPath(platform);
   const candidates = explicitExecutable
@@ -142,13 +153,16 @@ export function resolveWorkBuddyBundle(
       isExecutable,
       subdirectories,
     );
-    if (launcher) return launcher;
+    if (launcher) {
+      if (accept(launcher.cli)) return launcher;
+      continue;
+    }
     const resources =
       platform === "darwin"
         ? paths.resolve(paths.dirname(candidate), "..", "Resources")
         : paths.join(paths.dirname(candidate), "resources");
     const cli = paths.join(resources, "app.asar.unpacked", "cli", "bin", "codebuddy");
-    if (isExecutable(cli)) return { executable: candidate, cli };
+    if (isExecutable(cli) && accept(cli)) return { executable: candidate, cli };
   }
   return undefined;
 }

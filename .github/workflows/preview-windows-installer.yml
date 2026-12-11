@@ -14,8 +14,18 @@ on:
         options:
           - "windows-x64"
           - "windows-arm64"
+      sign_policy:
+        description: "SignPath signing policy to test"
+        required: false
+        default: "test-signing"
+        type: choice
+        options:
+          - "test-signing"
+          - "release-signing"
+          - "none"
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -31,6 +41,10 @@ jobs:
       RUSTUP_TOOLCHAIN: 1.97.1
       TARGET: ${{ github.event_name == 'workflow_dispatch' && inputs.target || 'windows-x64' }}
       RUST_TARGET: ${{ (github.event_name == 'workflow_dispatch' && inputs.target == 'windows-arm64') && 'aarch64-pc-windows-msvc' || 'x86_64-pc-windows-msvc' }}
+      SIGNING_POLICY: ${{ github.event_name == 'workflow_dispatch' && inputs.sign_policy || 'test-signing' }}
+      SIGNPATH_ORGANIZATION_ID: dbf57498-fa81-4e2e-b059-cc7e8cf83a55
+      SIGNPATH_PROJECT_SLUG: codex-host
+      SIGNPATH_ARTIFACT_CONFIG_SLUG: windows-pe-zip
     steps:
       - name: Checkout branch
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -62,8 +76,92 @@ jobs:
       - name: Build TypeScript prerequisites
         run: npm run build:typescript
 
-      - name: Build Windows preview installer
+      - name: Build unsigned Windows preview installer
+        if: env.SIGNING_POLICY == 'none'
         run: npm run release:package -- --target ${{ env.TARGET }}
+
+      - name: Prepare Windows payload for SignPath
+        if: env.SIGNING_POLICY != 'none'
+        run: npm run release:package -- --target ${{ env.TARGET }} --prepare-only
+
+      - name: Stage Windows executables for SignPath
+        if: env.SIGNING_POLICY != 'none'
+        shell: pwsh
+        run: >-
+          pwsh -NoProfile -File scripts/release/windows/sign-stage.ps1
+          -Action stage-inner
+          -Target ${{ env.TARGET }}
+          -StageDir "${{ runner.temp }}/signpath-inner-unsigned"
+
+      - name: Upload unsigned Windows executables for SignPath
+        if: env.SIGNING_POLICY != 'none'
+        id: upload-unsigned-inner
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: unsigned-inner-${{ env.TARGET }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/signpath-inner-unsigned
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Sign Windows executables with SignPath
+        if: env.SIGNING_POLICY != 'none'
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ env.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ env.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ env.SIGNING_POLICY }}
+          artifact-configuration-slug: ${{ env.SIGNPATH_ARTIFACT_CONFIG_SLUG }}
+          github-artifact-id: ${{ steps.upload-unsigned-inner.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: ${{ runner.temp }}/signpath-inner-signed
+
+      - name: Apply and verify signed Windows executables
+        if: env.SIGNING_POLICY != 'none'
+        shell: pwsh
+        run: >-
+          pwsh -NoProfile -File scripts/release/windows/sign-stage.ps1
+          -Action apply-inner
+          -Target ${{ env.TARGET }}
+          -SignedDir "${{ runner.temp }}/signpath-inner-signed"
+          -SigningPolicy ${{ env.SIGNING_POLICY }}
+
+      - name: Package Windows preview installer
+        if: env.SIGNING_POLICY != 'none'
+        run: npm run release:package -- --target ${{ env.TARGET }} --package-only
+
+      - name: Upload unsigned Windows installer for SignPath
+        if: env.SIGNING_POLICY != 'none'
+        id: upload-unsigned-installer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: unsigned-installer-${{ env.TARGET }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/release/*/${{ env.TARGET }}/codexhost-*-${{ env.TARGET }}.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Sign Windows installer with SignPath
+        if: env.SIGNING_POLICY != 'none'
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ env.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ env.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ env.SIGNING_POLICY }}
+          artifact-configuration-slug: ${{ env.SIGNPATH_ARTIFACT_CONFIG_SLUG }}
+          github-artifact-id: ${{ steps.upload-unsigned-installer.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: ${{ runner.temp }}/signpath-installer-signed
+
+      - name: Apply and verify signed Windows installer
+        if: env.SIGNING_POLICY != 'none'
+        shell: pwsh
+        run: >-
+          pwsh -NoProfile -File scripts/release/windows/sign-stage.ps1
+          -Action apply-installer
+          -Target ${{ env.TARGET }}
+          -SignedDir "${{ runner.temp }}/signpath-installer-signed"
+          -SigningPolicy ${{ env.SIGNING_POLICY }}
 
       - name: Upload preview installer
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

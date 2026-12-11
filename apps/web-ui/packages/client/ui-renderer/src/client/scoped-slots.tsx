@@ -49,6 +49,17 @@ import {
   useScopeBinding,
 } from "./bindings.tsx";
 import { SlotAssemblyError } from "./errors.ts";
+import { SlotErrorFallbackCard } from "./SlotErrorFallback.tsx";
+
+/**
+ * Primary conversation view slots that render a visible recovery card on crash
+ * and remain locally recoverable across retries and session switches instead of
+ * abdicating permanently out of the slot ledger.
+ */
+const RECOVERABLE_MAIN_SLOTS: ReadonlySet<string> = new Set([
+  "conversation.view",
+  "conversation.session",
+]);
 
 type InjectedProps = Record<string, unknown>;
 
@@ -452,31 +463,66 @@ function sessionGenerationKeyOf(binding: ScopedStandardSourceBinding): number {
   return key;
 }
 
+/** Props accepted by {@link SlotErrorBoundary}. */
+export interface SlotErrorBoundaryProps {
+  readonly slotKey: string;
+  readonly onEntryError: (error: unknown) => void;
+  /** Changing resetKey clears a caught error state so session/view switches recover automatically. */
+  readonly resetKey?: string | number | undefined;
+  /** Render the default visible recovery card (used for primary conversation slots). */
+  readonly showDefaultFallback?: boolean | undefined;
+  readonly locale?: LocaleFace | undefined;
+  readonly onReload?: (() => void) | undefined;
+  readonly children: ReactNode;
+}
+
+interface SlotErrorBoundaryState {
+  readonly failed: boolean;
+  readonly resetKey: string | number | undefined;
+}
+
 /**
  * Per-entry isolation: one registrant crashing (component render or inject
  * factory) must not take down siblings. Assembly errors (missing providers)
  * rethrow — a miswired shell must fail loud, not degrade into fallbacks.
  * Every catch reports through `onEntryError` (the ledger's supervision
- * seam); for shadowing kinds the report abdicates the entry, the outlet
- * re-renders onto the cell's next survivor, and this boundary's crash face
- * only shows until that re-render lands (permanently once the cell is dry —
- * the outlet then owns the crash face).
+ * seam); for non-recoverable shadowing kinds the report abdicates the entry,
+ * while recoverable primary views stay mounted on a visible recovery card and
+ * automatically reset when `resetKey` changes.
  */
-class SlotErrorBoundary extends Component<
-  { slotKey: string; onEntryError: (error: unknown) => void; children: ReactNode },
-  { failed: boolean }
-> {
-  override state = { failed: false };
-  static getDerivedStateFromError(error: unknown): { failed: boolean } {
+export class SlotErrorBoundary extends Component<SlotErrorBoundaryProps, SlotErrorBoundaryState> {
+  override state: SlotErrorBoundaryState = {
+    failed: false,
+    resetKey: this.props.resetKey,
+  };
+  static getDerivedStateFromError(error: unknown): Partial<SlotErrorBoundaryState> {
     if (error instanceof SlotAssemblyError) throw error;
     return { failed: true };
+  }
+  static getDerivedStateFromProps(
+    props: SlotErrorBoundaryProps,
+    state: SlotErrorBoundaryState,
+  ): Partial<SlotErrorBoundaryState> | null {
+    if (props.resetKey !== state.resetKey) {
+      return {
+        resetKey: props.resetKey,
+        ...(state.failed ? { failed: false } : {}),
+      };
+    }
+    return null;
   }
   override componentDidCatch(error: unknown): void {
     console.error(`slot entry crashed in '${this.props.slotKey}':`, error);
     this.props.onEntryError(error);
   }
   override render(): ReactNode {
-    if (this.state.failed) return <div data-slot-error={this.props.slotKey} />;
+    if (this.state.failed) {
+      const { showDefaultFallback, slotKey, locale, onReload } = this.props;
+      if (showDefaultFallback) {
+        return <SlotErrorFallbackCard slotKey={slotKey} locale={locale} onReload={onReload} />;
+      }
+      return <div data-slot-error={slotKey} />;
+    }
     return this.props.children;
   }
 }
@@ -1234,6 +1280,9 @@ function StrictSessionEntry({
   hookContext,
   hasHookContext,
   onEntryError,
+  only,
+  showDefaultFallback,
+  locale,
 }: {
   slotKey: string;
   entry: StoredEntry;
@@ -1242,6 +1291,9 @@ function StrictSessionEntry({
   hookContext: unknown;
   hasHookContext: boolean;
   onEntryError: (error: unknown) => void;
+  only?: string | undefined;
+  showDefaultFallback?: boolean | undefined;
+  locale?: LocaleFace | undefined;
 }) {
   const binding = useScopeBinding();
   if (binding.key === undefined) {
@@ -1250,13 +1302,18 @@ function StrictSessionEntry({
     );
   }
   const scopedBinding = binding as ScopedStandardSourceBinding;
+  const generationKey = sessionGenerationKeyOf(scopedBinding);
+  const resetKey = `${scopedBinding.key}:${generationKey}:${only ?? ""}`;
   // Per-session remount rides this key; per-entry remount rides the outer
   // element's entry-identity key (the outlet's guarded() call).
   return (
     <SlotErrorBoundary
       slotKey={slotKey}
-      key={sessionGenerationKeyOf(scopedBinding)}
+      key={generationKey}
+      resetKey={resetKey}
       onEntryError={onEntryError}
+      showDefaultFallback={showDefaultFallback}
+      locale={locale}
     >
       <SessionEntry
         entry={entry}
@@ -1335,18 +1392,22 @@ function renderOutletContent(
   const entries = host.entriesOf(slotKey);
   const slotInjected = cachedSlotInject(spec.inject);
 
+  const isRecoverableMainSlot = RECOVERABLE_MAIN_SLOTS.has(slotKey);
+  const baseResetKey = `${scopeBinding.key ?? ""}:${opts?.only ?? ""}`;
+
   // The boundary must wrap the Entry ELEMENT, not live inside it: inject
   // factories and kit synthesis run in the Entry body and must land in the
   // per-entry fallback rather than escaping to the tree above.
   const guarded = (entry: StoredEntry, key?: string | number, owner: object = ownerProps) => {
     const hasHookContext = opts !== undefined && Object.hasOwn(opts, "hookContext");
     const hookContext = opts?.hookContext;
-    // Shadowing kinds abdicate on crash (the cell falls to its next
-    // survivor); chain reports without abdicating — election alternatives
-    // resolve at select time, and retiring a crashed elected entry would
-    // change the static crash face.
+    // Shadowing kinds abdicate on crash so the cell falls to its next survivor,
+    // except chain slots and locally recoverable main-view slots (which keep
+    // their entry live so session switches recover automatically).
     const onEntryError = (error: unknown) => {
-      host.reportEntryError(slotKey, entry, error, { abdicate: spec.kind !== "chain" });
+      host.reportEntryError(slotKey, entry, error, {
+        abdicate: spec.kind !== "chain" && !isRecoverableMainSlot,
+      });
     };
     return spec.scope === "session" ? (
       <StrictSessionEntry
@@ -1357,10 +1418,20 @@ function renderOutletContent(
         hookContext={hookContext}
         hasHookContext={hasHookContext}
         onEntryError={onEntryError}
+        only={opts?.only}
+        showDefaultFallback={isRecoverableMainSlot}
+        locale={host.locale}
         key={key}
       />
     ) : (
-      <SlotErrorBoundary slotKey={slotKey} key={key} onEntryError={onEntryError}>
+      <SlotErrorBoundary
+        slotKey={slotKey}
+        key={key}
+        resetKey={baseResetKey}
+        onEntryError={onEntryError}
+        showDefaultFallback={isRecoverableMainSlot}
+        locale={host.locale}
+      >
         {spec.scope === "session-maybe" ? (
           <SessionMaybeEntry
             entry={entry}
@@ -1386,7 +1457,10 @@ function renderOutletContent(
   // A cell whose every registration abdicated keeps the crash face: the
   // shadowing collapse ran out of survivors, which is a failure state, not
   // the owner's natural-empty fallback.
-  const deadCell = () => <div data-slot-error={slotKey} />;
+  const deadCell = (key?: string) => {
+    if (!isRecoverableMainSlot) return <div data-slot-error={slotKey} key={key} />;
+    return <SlotErrorFallbackCard slotKey={slotKey} key={key} locale={host.locale} />;
+  };
 
   if (spec.kind === "single") {
     const entry = host.entriesOfSlot(slotKey)[0];
@@ -1458,11 +1532,9 @@ function renderOutletContent(
   return (
     <>
       {list.map((item, i) =>
-        item.entry !== undefined ? (
-          guarded(item.entry, `e${entryKeyOf(item.entry)}`)
-        ) : (
-          <div data-slot-error={slotKey} key={`x${item.id ?? i}`} />
-        ),
+        item.entry !== undefined
+          ? guarded(item.entry, `e${entryKeyOf(item.entry)}`)
+          : deadCell(`x${item.id ?? i}`),
       )}
     </>
   );

@@ -171,6 +171,9 @@ export async function rendererRemoteSession(
               : hostId.replace(/^remote-ssh-(?:discovered|codex-managed):/u, "")),
           state: status.state,
           online: status.state === "connected" && !!route,
+          ...(typeof connection?.autoConnect === "boolean"
+            ? { autoConnect: connection.autoConnect }
+            : {}),
           ...(status.state === "connected" && route
             ? { epoch: connectionGeneration(route).epoch }
             : {}),
@@ -315,6 +318,7 @@ export async function rendererRemoteSession(
       turnId,
       epoch: generation.epoch,
       supportsDelivery: true,
+      supportsQueueReorder: true,
       ...(result.thread.canAcceptDirectInput === false ? { readOnly: true } : {}),
     };
   }

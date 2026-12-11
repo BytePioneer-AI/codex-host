@@ -9,7 +9,7 @@
 ## 模型
 
 - 只有两个 Thread：被观察的 Thread 和被通知的 Thread。与委派的父子关系无关，任意两个不同的 Thread 都可以。
-- 一次性。被观察 Thread 停下、出现待回答的问题，或 watch 到期，哪个先到就通知一次，随后 watch 消失。换了一个仍在运行的 Turn 不会通知。没有独立退订命令；主动 `thread cancel` 成功接受取消请求时，会删除被取消 Thread 上的全部 watch（含内存和存盘记录），不再投递其通知。取消失败或返回 `cancelled=false` 时保留 watch；想继续等就再注册一次。
+- 一次性。被观察 Thread 停下、出现待回答的问题，或 watch 到期，哪个先到就通知一次，随后 watch 消失。换了一个仍在运行的 Turn 不会通知。`thread unwatch` 在不停下被观察 Thread 的情况下删除 watch（见[摘除](#摘除thread-unwatch)）；主动 `thread cancel` 成功接受取消请求时，会删除被取消 Thread 上的全部 watch（含内存和存盘记录），不再投递其通知。取消失败或返回 `cancelled=false` 时保留 watch；想继续等就再注册一次。
 - 每次注册各自兑现。同一对 Thread 仍在观察中时重复注册，返回已有的 watch；该 watch 已停下、通知仍在待送达时再次注册（例如 Thread 又开始了新一轮），会新建一个 watch 观察下一次停下，旧通知照常送达，不会被替换或丢弃。
 - 通知只报告执行状态：Thread 链接和结果，不注明 Turn；同一 Thread 不同轮次的结果以 `thread read` 读到的为准。通知不包含会话正文或摘要，也不代表工作被验收。接收方应自行 `thread read`。
 
@@ -21,10 +21,11 @@
 
 ```text
 - [<会话标题>](thread://<id>): <结果>. <可选说明>
+- [<会话标题>](thread://<id>?hostId=<encoded-host-id>): <结果>. <可选说明>
 ```
 
-- 链接标签使用观察期间读到的 Thread 标题；从未读到标题时使用 Thread ID。生成通知时，首个 ` · ` 后的整个后缀超过 20 个 Unicode 字符则保留前 20 个并加 `…`，短后缀及无分隔符的标题不变。该规则也适用于恢复后待投递的历史 watch，只改变通知字符串，不回写 Thread 标题或 watch 中持久化的完整标题。新委派的标题只有子任务名，见 [委派命名](delegation-titles.md)。Web 通知卡片仍优先显示目录中的当前标题，未载入目录时显示通知标签。
-- 说明只在需要时出现：`timedOut` 提示重新注册，`unreadable` 附读取错误，`notFound` 说明 Thread 已不存在，重启导致的 `interrupted` 附重启说明。
+- 链接标签使用观察期间读到的 Thread 标题；从未读到标题时使用 Thread ID。跨机监听配对 Peer（`remote-peer:<id>`）时链接自动带上 `?hostId=<encoded-host-id>`，Web 通知卡片按该 `hostId` 解析远端会话标题/图标并直达对应远端会话；本机监听保持无 query 的 `thread://<id>`。生成通知时，首个 ` · ` 后的整个后缀超过 20 个 Unicode 字符则保留前 20 个并加 `…`，短后缀及无分隔符的标题不变。该规则也适用于恢复后待投递的历史 watch，只改变通知字符串，不回写 Thread 标题或 watch 中持久化的完整标题。新委派的标题只有子任务名，见 [委派命名](delegation-titles.md)。Web 通知卡片仍优先显示目录中的当前标题，未载入目录时显示通知标签。
+- 说明只在需要时出现：`needsInput` 给出可直接执行的 `thread read` / `thread answer` 命令（跨机时携带 `thread://<id>?hostId=...` 引用），`timedOut` 提示重新注册，`unreadable` 附读取错误（本机 60 秒、远端 Peer 90 秒），`notFound` 说明 Thread 已不存在，重启导致的 `interrupted` 附重启说明。
 - 链接使用 Desktop 原生的会话引用形式 `[标题](thread://<id>)`，Desktop 将其显示为会话引用标签。链接不能带 title 属性（`[标题](thread://<id> "…")`），也不能用普通的 `codex://threads/<id>`，否则 Desktop 用户消息按原文显示。`codexhost thread read` 同样接受该形式。
 - 同一份原文给模型阅读，Web 解析后显示为通知卡片（见 [独立 Web](../product/standalone-web.md)）。不符合格式的文字（包括旧格式的历史通知）按普通用户消息显示。
 
@@ -32,10 +33,11 @@
 
 | 命令 | 用途 |
 | --- | --- |
-| `thread watch <thread> [--notify <thread>] [--timeout-ms <n>]` | 观察一个已有 Thread |
-| `delegate start ... --watch true` | 创建委派后顺手观察，通知 Host 解析出的发起方 |
-| `thread send <thread> ... --watch true` | 成功发送新消息后观察，通知解析出的调用方 |
-| `thread watches` | 列出尚未送达的 watch |
+| `thread watch <thread> [--host <hostId>] [--notify <thread>] [--timeout-ms <n>]` | 观察一个本机或配对 `remote-peer:<id>` 上的已有 Thread |
+| `delegate start ... [--host <hostId>] --watch true` | 创建委派（本机或配对 Peer）后顺手观察，通知本机解析出的发起方或外部客户端 |
+| `thread send <thread> ... [--host <hostId>] --watch true` | 成功发送新消息（本机或配对 Peer）后观察，通知本机解析出的调用方或外部客户端 |
+| `thread watches` | 列出尚未送达的 watch（远端条目带 `hostId` 与 `thread://<id>?hostId=...` 链接） |
+| `thread unwatch --notify <thread> [<thread>]` | 删除通知某个 Thread 的 watch，被观察 Thread 继续运行 |
 
 `thread watches`、HTTP `/v1/thread/watches` 和 MCP `thread_watches` 共用 Host 查询方法，不做字段裁剪。JSON / compact 条目在原有字段外提供 `taskName`（当前标题；无法读取时使用登记或观察时保存的标题）、`threadStatus`（查询时读取的 Thread 当前状态，读取失败时省略）、`watchedForMs`（自登记以来的毫秒数，包含 Host 停机时间，不因重复登记重置）。Thread 当前状态与 watch 的 `state` / 已观察到的 `outcome` 不同：通知待送达时 Thread 可能已启动新 Turn。查询只读取信息，不推进观察或投递；同一被观察 Thread 在一次查询中只读一次。无法读取某个 Thread 不会让其 watch 从列表消失。`--format text` 每个 watch 一行，保留 compact 信息。
 
@@ -66,7 +68,7 @@ EOF
 | `completed` / `failed` / `interrupted` | Thread 停下时的终态 |
 | `needsInput` | Thread 尚非终态且有待回答的问题；通知给出问题请求 ID 与 Turn |
 | `timedOut` | 到期时 Thread 仍未停下；也覆盖 Harness 停止但没有报告的情况 |
-| `unreadable` | 连续 60 秒读取失败，状态未知 |
+| `unreadable` | 连续 60 秒（远端 Peer 为 90 秒）读取失败，状态未知 |
 | `notFound` | Thread 已不存在 |
 
 默认观察 29 分钟，`--timeout-ms` 可调整；到期报告 `timedOut`，需要继续等待时再注册一次。
@@ -106,7 +108,19 @@ EOF
 - 投递规则与 watch 通知相同：最长等 6 小时（发送前若已超过 6 小时投递窗口，直接标记 `undeliverable` 而不继续发送），送达结果未知时不重发并标记 `undeliverable`，Host 重启后继续投递（可能重复一次）。等待中和无法送达的消息出现在 `thread watches` 中，带 `message` 和 `from`；此时 `threadId` 与 `notifyThreadId` 都是收件 Thread。
 - 单个收件 Thread 的待送达信箱最多保留 50 条消息、正文 UTF-8 总大小不超过 256 KiB；超限时返回 `MAILBOX_FULL` 且不写入新消息。
 - 主动 `thread cancel` 收件 Thread 不会删除别人发给它的信箱消息。用户在跟进队列为空时 Stop 收件 Thread，它空闲后信箱照常送达。
-- `--mailbox true` 不能与 `--steer`、`--interrupt` 同时给出。和 watch 一样只用于本机 Host：带 `--host` 时 CLI 拒绝，控制接口拒绝远端目标；观察请求只能由本机控制接口给出，通知目标按 `thread send --watch true` 的规则确定，配对 Peer 无法替接收 Host 上的 Thread 指定通知目标。
+- `--mailbox true` 不能与 `--steer`、`--interrupt` 同时给出。信箱仅用于本机 Host：带 `--host` 时 CLI 拒绝，控制接口拒绝远端目标；观察请求只能由本机控制接口给出，通知目标按 `thread send --watch true` 的规则确定，配对 Peer 无法替接收 Host 上的 Thread 指定通知目标。
+
+## 摘除（thread unwatch）
+
+换主控或主控退役时，前任派出的子会话常常要继续运行、改由接任者跟进；只要通知前任的 watch 还在，子会话一停就会给前任启动一轮。`thread unwatch --notify <前任>` 删除所有通知前任的 watch，不影响被观察 Thread 本身：
+
+- 状态为 `watching`、`pendingDelivery`（已观察到结果、等前任空闲）和 `undeliverable` 的都删除。再给出被观察 Thread 时只删这一对。
+- 别人发给前任的信箱消息保留，与 `thread cancel` 的规则相同。前任自己用 `--mailbox --watch true` 发出、尚未送达的消息（包括正在发送的）照常送达，只去掉送达后通知前任的那项登记，结果中记为 `afterDelivery`。
+- 已开始发送的通知撤不回，列在 `inFlight` 中，按原规则送达后清理。
+- 摘除在落盘前先从内存去掉该 watch（信箱消息则先去掉送达后登记），等待落盘期间的观察、投递和重复摘除都不会再保存或发送它；落盘失败时恢复原状并报错。
+- `--notify` 必须写明，CLI 不用调用方补全，防止接任者误删自己的 watch。外部客户端通过 HTTP 省略 `notifyThreadId` 时删除通知自己的 watch，MCP `thread_unwatch` 只删除通知调用客户端的 watch。
+
+交接时先 `thread unwatch --notify <前任>`，再按需取消前任，最后对接手的每个子会话 `thread watch <子会话> --notify <接任者>` 并检查每次返回值：`alreadyTerminal` 先读取并处理结果，`alreadyNeedsInput` 先处理待回答问题（这两种情况都不会注册 watch，也不会再发通知）。
 
 ## 被通知 Thread 的确定
 
@@ -119,12 +133,13 @@ EOF
 
 ## 实现与边界
 
-- `packages/host-runtime/src/delegation-watch.ts` 只依赖公开的 `read` 与 `send`，每轮完成后间隔 2 秒继续轮询（现有 `thread wait` 同样基于轮询）。它不依赖具体 Harness、Desktop、Renderer 或委派血缘；就绪条件为终态或 `pendingQuestions` 非空。
-- 服务由 `DelegationControlRegistry` 持有，位于各 Host 会话之上，因此两端可以属于不同的 Host 会话。CLI 与 Runtime 控制接口的 cancel 都经此入口：取消结果未定时暂停该 Thread 的通知投递，接受后删除所有通知目标的 watch，否则恢复投递。异步观察和投递准备在继续时检查 watch 是否仍有效；已经发起的投递无法撤回，仍按原有规则清理。
-- watch 持久保存在 `<数据目录>/delegation-watches/`（默认 `~/.codexhost`），每个 watch 一个仅当前用户可读写的记录，只含 Thread 标识、状态、期限与原因；信箱消息同样一条一个记录，另含消息原文和发件方，送达后删除。Runtime 重启后恢复观察与投递，调用方无需重新注册；期限按绝对时间计算，停机时间计入。
+- `packages/host-runtime/src/delegation-watch.ts` 只依赖公开的 `read` 与 `send`（以及远端 Peer 的已授权只读观察路径），按 `(hostId, threadId)` 复合目标键去重与管理。本机 watch 每轮间隔 2 秒轮询；跨机 watch 仅支持配对 `remote-peer:<id>`（不含 Codex Desktop `remote-ssh*` / `remote-control:*`），通知目标严格限定为发起方 Host 的本机 Thread 或本机外部客户端，注册时强制执行 1-hop 鉴权。
+- 跨机 watch 采用 **Peer 实时事件 `nudge` 唤醒 + 低频轮询兜底**：发起方 `web-server` 订阅每个配对 Peer 的实时事件流，收到相关状态/完成/提问/删除事件或重连 `hello` 时，经本机私有回环通道向 `host-runtime` 发送内部 `codexhost/peer/watch-nudge`（该内部方法在 `/api/ch/v1/rpc` 网关返回 `403` 禁止外部调用），立即清除对应远端 watch 的兜底等待门限触发观察；若事件丢失或网络抖动，由 12 秒兜底轮询可靠补读。远端观察带独立 8 秒单次读取超时且与本机观察、通知投递异步解耦，慢/离线 Peer 不会阻塞本机 watch 与通知送达；远端 `unreadable` 宽限为 90 秒。
+- 服务由 `DelegationControlRegistry` 持有，位于各 Host 会话之上，因此两端可以属于不同的 Host 会话。本机与远端 Peer 的 `thread cancel` 与 `thread send --interrupt` 都经此入口按 `(hostId, threadId)` 联动：取消结果未定时暂停该目标的通知投递，接受后删除其 watch，否则恢复投递；`--interrupt` 期间保留 watch 并抑制瞬态中断。
+- watch 持久保存在 `<数据目录>/delegation-watches/`（默认 `~/.codexhost`），每个 watch 一个仅当前用户可读写的记录，只含 Thread 标识（远端含可选 `hostId`）、状态、期限与原因；信箱消息同样一条一个记录，另含消息原文和发件方，送达后删除。Runtime 重启后恢复观察与投递，调用方无需重新注册；期限按绝对时间计算，停机时间计入。
 - 多个 Runtime 进程可共用数据目录（例如 Desktop 与远程监听同时运行）。每个进程只写自己的记录；启动时接管已退出进程（或上次开机遗留）的记录，以原子重命名认领，同一记录只被一个进程接管。
-- 恢复后的 watch 最多等待 5 分钟让持有 Thread 的会话重新注册：这期间读取失败不计入 60 秒 `unreadable` 宽限，也不报告 `notFound` 或 `timedOut`；待投递通知要等被通知 Thread 可读后再发送。
-- Host Runtime 重启会结束它持有的 Harness 进程，正在运行的 Turn 随之中断。之后读取时它可能显示为已完成（有的 Harness 恢复后还会换一个 Turn 标识），也可能根本无法重新打开。因此，重启前处于观察中的 watch，恢复后第一次成功读取若已是终态，或宽限结束后仍报告 Thread 不存在，都按 `interrupted` 通知并说明原因；原因随记录保存，再次重启也不丢失。代价是：由长期运行的远程监听持有、在停机期间真正完成的 Thread 也会被报告为 `interrupted`；被通知方本来就要先读取 Thread 再行动。
+- 恢复后的本机 watch 最多等待 5 分钟让持有 Thread 的会话重新注册：这期间读取失败不计入 60 秒 `unreadable` 宽限，也不报告 `notFound` 或 `timedOut`；待投递通知要等本机被通知 Thread 可读后再发送。
+- Host Runtime 重启会结束它持有的本机 Harness 进程，正在运行的本机 Turn 随之中断。之后读取时它可能显示为已完成（有的 Harness 恢复后还会换一个 Turn 标识），也可能根本无法重新打开。因此，重启前处于观察中的**本机** watch，恢复后第一次成功读取若已是终态，或宽限结束后仍报告 Thread 不存在，都按 `interrupted` 通知并说明原因；原因随记录保存，再次重启也不丢失。**远端 Peer watch** 不受发起方重启影响，重启恢复后直接观察并如实报告远端 Thread 的真实状态（如 `completed`），不会误标为 `interrupted`。
 - 发送前先把通知记为“投递中”。Runtime 在发送途中退出时，恢复后再投一次，因此重启可能重复通知，但不会丢失。运行期间“投递结果未知”仍标记为 `undeliverable`，不重试。
 - 原生 Codex 的 `thread/read` 只有返回“Thread 不存在”类错误时才报告 `notFound`；其他读取错误按读取失败处理，持续 60 秒才报告 `unreadable`。
 - 忙碌判断统一为 `running || 存在待处理的调整方向`。它同时作用于普通 `thread read`/`wait`/`send` 和委派状态，避免停止后重发的空档被读成 `interrupted`。

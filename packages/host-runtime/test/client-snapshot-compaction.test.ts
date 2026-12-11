@@ -143,12 +143,51 @@ describe("client snapshot compaction", () => {
     });
     const file = items.find((item) => item.id === "f");
     expect(file?.codexhostTruncated).toEqual({
-      fields: [{ path: ["changes", 1, "diff"], originalLength: big.length + 1 }],
+      fields: [
+        {
+          path: ["changes", 1, "diff"],
+          originalLength: big.length + 1,
+          diffStats: { added: 0, removed: 0, bytes: big.length + 1 },
+        },
+      ],
     });
     expect((file?.changes as Array<{ diff: string }>)[0]?.diff).toBe("small");
     // The input snapshot is not mutated.
     const original = input.turnsPage.data[0]?.items.find((item) => item.id === "long");
     expect((original?.aggregatedOutput as string).length).toBe(big.length);
+  });
+
+  it("preserves full unified-diff line counts and byte size in diffStats before truncating fileChange", () => {
+    const addedLines = Array.from(
+      { length: 2500 },
+      (_, i) => `+const line_${i} = "${"x".repeat(40)}";`,
+    ).join("\n");
+    const fullDiff = `--- /dev/null\n+++ b/src/generated.ts\n@@ -0,0 +1,2500 @@\n${addedLines}\n`;
+    const input = snapshot([
+      turn("a", [
+        {
+          id: "f-big",
+          type: "fileChange",
+          status: "completed",
+          changes: [{ path: "src/generated.ts", kind: { type: "add" }, diff: fullDiff }],
+        },
+      ]),
+    ]);
+    const item = compactClientSnapshot(input, { truncateToolOutput: true }).turnsPage.data[0]
+      ?.items[1] as Record<string, unknown>;
+    const expectedContentBytes = Buffer.byteLength(
+      Array.from({ length: 2500 }, (_, i) => `const line_${i} = "${"x".repeat(40)}";`).join("\n"),
+      "utf8",
+    );
+    expect(item.codexhostTruncated).toEqual({
+      fields: [
+        {
+          path: ["changes", 0, "diff"],
+          originalLength: fullDiff.length,
+          diffStats: { added: 2500, removed: 0, bytes: expectedContentBytes },
+        },
+      ],
+    });
   });
 
   it("does not split a surrogate pair at the preview boundary", () => {

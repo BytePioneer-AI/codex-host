@@ -14,7 +14,7 @@ import {
   RoleBadgeGlyph,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
-import { HeartIcon } from "./RoleCatalogCard.tsx";
+import { GitHubMarkIcon, HeartIcon, isGitHubProfileUrl } from "./RoleCatalogCard.tsx";
 import { RoleHarnessIcon } from "./RoleHarnessIcon.tsx";
 import type { RoleCatalogComparison } from "./role-diff.ts";
 import css from "./RolesPage.module.css";
@@ -157,7 +157,13 @@ export function RoleCatalogPreviewModal({
                     rel="noopener noreferrer"
                     className={css.previewLink}
                   >
-                    {t("catalog.byAuthor", { author: entry.author })} ↗
+                    {isGitHubProfileUrl(entry.authorUrl) && <GitHubMarkIcon size={12} />}
+                    <span>
+                      {isGitHubProfileUrl(entry.authorUrl)
+                        ? entry.author
+                        : t("catalog.byAuthor", { author: entry.author })}
+                    </span>
+                    <span aria-hidden="true">↗</span>
                   </a>
                 ) : (
                   <span className={css.previewAuthor}>

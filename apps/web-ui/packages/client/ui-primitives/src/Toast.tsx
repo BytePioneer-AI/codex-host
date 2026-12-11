@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { usePortalContainer } from "./PortalContainer.tsx";
 import { IconCheckCircleOutlineRegular } from "./icons/index.tsx";
 import css from "./Toast.module.css";
 
@@ -88,6 +89,7 @@ export function Toast({
       window.removeEventListener("resize", measure);
     };
   }, [anchor]);
+  const portalContainer = usePortalContainer();
   return createPortal(
     <div
       className={css.toast}
@@ -122,6 +124,6 @@ export function Toast({
         ))}
       </span>
     </div>,
-    document.body,
+    portalContainer,
   );
 }

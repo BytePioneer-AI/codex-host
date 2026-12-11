@@ -14,6 +14,7 @@
       "default": "./lib/client.js"
     },
     "./thread-reference": "./src/client/thread-reference.ts",
+    "./host-path-reference": "./src/client/host-path-reference.ts",
     "./src/*": "./src/*",
     "./package.json": "./package.json"
   },
@@ -28,6 +29,9 @@
     "@deepseek-ai/dsh-client-ui-slots": "*",
     "@deepseek-ai/dsh-file-reference": "*",
     "@deepseek-ai/dsh-util-workspace-path": "*",
+    "@dnd-kit/core": "6.3.1",
+    "@dnd-kit/sortable": "10.0.0",
+    "@dnd-kit/utilities": "3.2.2",
     "react": "^18.2.0",
     "clsx": "^2.0.0",
     "react-dom": "^18.2.0",

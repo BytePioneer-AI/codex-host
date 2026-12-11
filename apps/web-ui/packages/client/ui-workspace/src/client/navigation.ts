@@ -25,7 +25,7 @@ import type {
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type {} from "@deepseek-ai/dsh-client-ui-layout/client";
 import type { DraftInitializationOptions } from "@deepseek-ai/dsh-client-ui-conversation/client";
-import type { RowToast, SidebarGroupRoomItem } from "./contract/slots.ts";
+import type { RowToast, SidebarGroupListStatus, SidebarGroupRoomItem } from "./contract/slots.ts";
 import type { HostObservable } from "@deepseek-ai/dsh-client-ui-slots";
 import { pinOrderAccounts, pinOrderSource } from "./pin-order.ts";
 import type { WorkspaceViewStoreActions } from "./stores.ts";
@@ -63,8 +63,12 @@ function readDraftModelSelection(value: unknown): ModelSelection | undefined {
   };
 }
 
-/** Optional content preparation for the resolved target Session. */
-export type StartSessionOptions = DraftInitializationOptions;
+/**
+ * Optional content preparation for the resolved target Session. `sectionId`
+ * starts the conversation from a custom Thread section: the blank remembers it
+ * and the Host appends the Thread to that section once the first prompt starts it.
+ */
+export type StartSessionOptions = DraftInitializationOptions & { readonly sectionId?: string };
 
 /** Local target resolution; it is independent of sidebar and configuration loading. */
 export type SessionOpeningState =
@@ -101,6 +105,10 @@ export interface UiWorkspace {
    * @param target - Session identity or durable direct-parent subagent address to display.
    */
   openSession(target: SessionTarget): void;
+  /** Read-only single-slot speculative prewarm for pointerdown/hover; never alters selection. */
+  prewarmSession?(target: SessionTarget): void;
+  /** Cancel any active speculative prewarm lease (e.g. on dragstart). */
+  cancelPrewarmSession?(): void;
   /** Current ID-resolution progress or failure, not conversation-history readiness. */
   readonly opening: ObservableSnapshot<SessionOpeningState>;
   /** Retry only the current failed target; never resubmit a write. */
@@ -197,7 +205,10 @@ export interface UiWorkspace {
    * Bind an external Group Chat room summary source for Pinned and Recent sidebar projection.
    * Returns a disposer that unbinds the source.
    */
-  setGroupSidebarSource(source: HostObservable<readonly SidebarGroupRoomItem[]>): () => void;
+  setGroupSidebarSource(
+    source: HostObservable<readonly SidebarGroupRoomItem[]>,
+    statusSource?: HostObservable<SidebarGroupListStatus>,
+  ): () => void;
 }
 
 declare module "@deepseek-ai/cordis" {
@@ -242,7 +253,15 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   readonly recentVisits: RecentVisits;
   /** Group Chat rooms projected into Pinned and Recent sidebar sections. */
   readonly groupRooms = createSnapshotStore<readonly SidebarGroupRoomItem[]>([]);
+  /** Group Chat list loading, error, and remote peer failure status. */
+  readonly groupListStatus = createSnapshotStore<SidebarGroupListStatus>({
+    loading: false,
+    listError: false,
+    failedHostIds: [],
+  });
   private disposeGroupRoomsSource: (() => void) | undefined;
+  /** Blanks this client pointed at a section; a plain New Session reusing one clears it. */
+  private readonly sectionTargetedDrafts = new Set<SessionId>();
 
   /**
    * @param ctx - Client root Context.
@@ -294,21 +313,33 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     }, "ui-workspace: Workspace navigation policy");
   }
 
-  setGroupSidebarSource(source: HostObservable<readonly SidebarGroupRoomItem[]>): () => void {
+  setGroupSidebarSource(
+    source: HostObservable<readonly SidebarGroupRoomItem[]>,
+    statusSource?: HostObservable<SidebarGroupListStatus>,
+  ): () => void {
     this.disposeGroupRoomsSource?.();
-    const sync = (): void => {
+    const syncRooms = (): void => {
       this.groupRooms.set(source.getSnapshot());
     };
-    sync();
-    const unsub = source.subscribe(sync);
+    const syncStatus = (): void => {
+      this.groupListStatus.set(
+        statusSource?.getSnapshot() ?? { loading: false, listError: false, failedHostIds: [] },
+      );
+    };
+    syncRooms();
+    syncStatus();
+    const unsubRooms = source.subscribe(syncRooms);
+    const unsubStatus = statusSource?.subscribe(syncStatus);
     let disposed = false;
     const dispose = (): void => {
       if (disposed) return;
       disposed = true;
-      unsub();
+      unsubRooms();
+      unsubStatus?.();
       if (this.disposeGroupRoomsSource === dispose) {
         this.disposeGroupRoomsSource = undefined;
         this.groupRooms.set([]);
+        this.groupListStatus.set({ loading: false, listError: false, failedHostIds: [] });
       }
     };
     this.disposeGroupRoomsSource = dispose;
@@ -571,6 +602,15 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     );
   }
 
+  prewarmSession(target: SessionTarget): void {
+    if (this.lifetime.signal.aborted) return;
+    this.keepalive.speculativeWarm(target);
+  }
+
+  cancelPrewarmSession(): void {
+    this.keepalive.cancelSpeculativeWarm();
+  }
+
   /** Remove only the tab entry; keep the current conversation and navigation unchanged. */
   closeSessionTab(sessionId: SessionId): void {
     this.recentVisits.close(sessionId);
@@ -694,7 +734,8 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   }
 
   startSession(workspaceId?: WorkspaceId, options?: StartSessionOptions): void {
-    const draftOptions = options === undefined ? undefined : { ...options };
+    const { sectionId, ...contentOptions } = options ?? {};
+    const draftOptions = options === undefined ? undefined : contentOptions;
     const initializeDraft =
       draftOptions !== undefined &&
       (draftOptions.prompt !== undefined || draftOptions.clearPreviousDraft === true);
@@ -734,6 +775,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       token,
       ...(draftOptions?.prompt === undefined ? {} : { initialPrompt: draftOptions.prompt }),
       ...(initializeDraft ? { draftOptions } : {}),
+      ...(sectionId === undefined ? {} : { sectionId }),
     }).catch((reason: unknown) => {
       console.warn("new session failed:", reason);
     });
@@ -744,6 +786,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     readonly token: number;
     readonly initialPrompt?: string;
     readonly draftOptions?: DraftInitializationOptions;
+    readonly sectionId?: string;
     readonly beforeOpen?: (sessionId: SessionId) => void;
   }): Promise<void> {
     // Disarm any prior creation abort listener before beginNavigation so a retry
@@ -784,6 +827,8 @@ class UiWorkspaceService extends Service implements UiWorkspace {
           ? await this.reuseOrCreateProjectlessBlank()
           : await this.connectWorkspace(request.workspaceId);
       if (navigation.aborted || this.creatingLoad !== load) return;
+      await this.targetDraftSection(sessionId, request.sectionId);
+      if (navigation.aborted || this.creatingLoad !== load) return;
       const beforeOpen = (id: SessionId): void => {
         request.beforeOpen?.(id);
         this.handoffPendingDraft(id, request.draftOptions);
@@ -810,6 +855,30 @@ class UiWorkspaceService extends Service implements UiWorkspace {
         ...(request.initialPrompt === undefined ? {} : { initialPrompt: request.initialPrompt }),
       });
       throw error;
+    }
+  }
+
+  /**
+   * Point a resolved blank at the section it was started from, or clear a target
+   * an earlier section start left on a reused blank. Only blanks this client
+   * targeted are cleared, so ordinary New Session costs no extra request. A
+   * refused target still opens the blank, unsectioned, with a notice.
+   */
+  private async targetDraftSection(sessionId: SessionId, sectionId?: string): Promise<void> {
+    if (sectionId === undefined && !this.sectionTargetedDrafts.has(sessionId)) return;
+    const setDraftSection = this.workspaces.setDraftSection?.bind(this.workspaces);
+    if (setDraftSection === undefined) return;
+    try {
+      await setDraftSection(sessionId, sectionId ?? null);
+      if (sectionId === undefined) this.sectionTargetedDrafts.delete(sessionId);
+      else this.sectionTargetedDrafts.add(sessionId);
+    } catch (error: unknown) {
+      if (sectionId !== undefined)
+        this.notify({
+          kind: "sectionMoveFailed",
+          message: error instanceof Error ? error.message : String(error),
+        });
+      else console.warn("clearing a draft section failed:", error);
     }
   }
 

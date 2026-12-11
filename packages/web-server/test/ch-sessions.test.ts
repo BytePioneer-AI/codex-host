@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readdirSync, existsSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { it, type TestContext } from "node:test";
 import { setImmediate as immediate } from "node:timers/promises";
 import {
@@ -133,6 +133,27 @@ it("routes /goal only for supported local Codex Threads and keeps other Harness 
     ),
   );
   assert.ok(!host.requests.some(({ method }) => method === "turn/start"));
+});
+
+it("refreshes cached Harness inspection results on explicit Web RPC refresh", async (t) => {
+  const host = new FakeChHost();
+  const { root, rpc } = setupSectionRpc(t, host);
+  const method = "codexhost/harness/inspect";
+  const args = { cwd: root, harnessId: "fake" };
+  const first = await rpc.dispatch(method, { args });
+  assert.ok(first.ok);
+
+  host.inspection.permissionModes.modes.push({ id: "review", label: "Review" });
+  assert.ok(!JSON.stringify(first).includes('"review"'));
+  assert.deepEqual(await rpc.dispatch(method, { args }), first);
+  const refreshed = await rpc.dispatch(method, { args: { ...args, refresh: true } });
+  assert.ok(refreshed.ok);
+  assert.deepEqual(
+    (refreshed.value as { permissionModes: { modes: { id: string }[] } }).permissionModes.modes.map(
+      ({ id }) => id,
+    ),
+    ["ask", "auto", "review"],
+  );
 });
 
 function setupSectionRpc(t: TestContext, host: FakeChHost) {
@@ -1163,6 +1184,70 @@ it("rereads section placement after an archive notification invalidates the held
   ]);
 });
 
+it("starts a section-targeted draft's Thread in that section and refuses started drafts", async (t) => {
+  const host = new FakeChHost();
+  const { root, rpc, list } = setupSectionRpc(t, host);
+  const members: ReturnType<FakeChHost["add"]>[] = [];
+  const moves: unknown[] = [];
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/thread/sections/list")
+      return {
+        ...sectionFollowArgs,
+        sections: [{ id: "research", name: "Research", threads: members }],
+      } as T;
+    if (method === "codexhost/thread/sections/move") {
+      moves.push(params);
+      const thread = host.threads.get(String(params.threadId));
+      if (thread) members.push(thread);
+      return {} as T;
+    }
+    return request<T>(method, params);
+  };
+  assert.ok((await list()).ok);
+  const setDraftSection = (sessionId: string, sectionId: string | null) =>
+    rpc.dispatch("workspace/setDraftSection", { args: { request: { sessionId, sectionId } } });
+  const create = async () => {
+    const draft = await rpc.dispatch("session/create", { args: { request: { cwd: root } } });
+    assert.ok(draft.ok);
+    return (draft.value as { sessionId: string }).sessionId;
+  };
+  const prompt = async (sessionId: string) => {
+    const sent = await rpc.dispatch("session/prompt", {
+      args: {
+        request: {
+          sessionId,
+          requestId: sessionId,
+          content: [{ type: "text", text: "hello" }],
+          mode: "queue",
+        },
+      },
+    });
+    assert.ok(sent.ok, sent.ok ? undefined : sent.error.message);
+  };
+
+  const targeted = await create();
+  assert.equal((await setDraftSection(targeted, "missing")).ok, false);
+  assert.deepEqual(await setDraftSection(targeted, "research"), {
+    ok: true,
+    value: { sectionId: "research" },
+  });
+  await prompt(targeted);
+  for (let i = 0; i < 50 && moves.length === 0; i++) await immediate();
+  const started = members[0];
+  assert.ok(started && started.id !== targeted);
+  assert.deepEqual(moves, [{ threadId: started.id, sectionId: "research", beforeThreadId: null }]);
+  assert.equal((await setDraftSection(targeted, null)).ok, false);
+
+  // A cleared target starts the next Thread unsectioned.
+  const cleared = await create();
+  assert.ok((await setDraftSection(cleared, "research")).ok);
+  assert.ok((await setDraftSection(cleared, null)).ok);
+  await prompt(cleared);
+  for (let i = 0; i < 20; i++) await immediate();
+  assert.equal(moves.length, 1);
+});
+
 it("preserves omitted, null and precise section anchors and surfaces Host owner rejection", async (t) => {
   const host = new FakeChHost();
   const { root, workspaces, rpc, list, move, subscribe } = setupSectionRpc(t, host);
@@ -1464,10 +1549,14 @@ it("resolves an existing unbound draft summary without native reads, then follow
     [{ id: canonical, blank: false }],
   );
   assert.deepEqual(
-    host.requests.map((req) => ({ method: req.method, threadId: req.params.threadId })),
+    host.requests.map((req) => ({
+      method: req.method,
+      threadId: req.params.threadId,
+      ...(req.params.threadIds ? { threadIds: req.params.threadIds } : {}),
+    })),
     [
       { method: "codexhost/thread/tree/read", threadId: undefined },
-      { method: "codexhost/thread/inspect", threadId: canonical },
+      { method: "codexhost/thread/ownership/list", threadId: undefined, threadIds: [canonical] },
       { method: "thread/read", threadId: canonical },
     ],
   );
@@ -2070,7 +2159,7 @@ it("shares native project changes and keeps removed projects' sessions in the We
   const host = new FakeChHost();
   host.projectSnapshot.nativeProjects = true;
   host.projectSnapshot.projects = [
-    { id: "owned", name: "Desktop", rootPaths: [cwd, join(root, "second")] },
+    { id: "owned", name: "Desktop", rootPaths: [`${cwd}${sep}`, join(root, "second")] },
   ];
   const selected = host.add("selected", join(root, "worktree"), "Selected", false);
   selected.projectId = "owned";
@@ -2133,6 +2222,12 @@ it("shares native project changes and keeps removed projects' sessions in the We
   assert.equal(workspaces.list().length, 1, "Native multi-root projects use one row");
   const original = workspaces.ownerOf("selected");
   assert.ok(original);
+  const reopened = (await call("workspace/create", { path: cwd })) as {
+    workspace: { workspaceId: string };
+    created: boolean;
+  };
+  assert.equal(reopened.created, false);
+  assert.equal(reopened.workspace.workspaceId, original.workspaceId);
   assert.equal(workspaces.ownerOf("migrated")?.workspaceId, original.workspaceId);
   assert.equal(workspaces.ownerOf("rooted")?.workspaceId, original.workspaceId);
   assert.equal(workspaces.ownerOf("child-folder"), undefined);
@@ -2157,7 +2252,6 @@ it("shares native project changes and keeps removed projects' sessions in the We
     rpc,
     "test-epoch",
     "0.26.0",
-    [root],
   )) as { workspaceId: string };
   assert.equal(workspaces.get(peer.workspaceId)?.projectId, "created");
   assert.equal(workspaces.get(peer.workspaceId)?.title, "Remote project");

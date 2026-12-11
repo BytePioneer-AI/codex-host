@@ -17,7 +17,7 @@ import type {
 } from "./external-client-server.js";
 import type { ExternalClientRegistry } from "./external-clients.js";
 import type { HostInventory } from "./host-inventory.js";
-import { GROUP_CLI_READ } from "./group-cli.js";
+import { GROUP_CLI_LIST, GROUP_CLI_MEMORY_READ, GROUP_CLI_READ } from "./group-cli.js";
 
 const MAX_POLL_MS = 60_000;
 const MAX_EVENTS_PER_READ = 100;
@@ -50,8 +50,11 @@ const READ_ROUTES = new Set([
   "/v1/project/list",
   "/v1/harness/list",
   "/v1/harness/inspect",
+  "/v1/harness/accounts",
   "/v1/thread/read",
+  GROUP_CLI_LIST,
   GROUP_CLI_READ,
+  GROUP_CLI_MEMORY_READ,
   "/v1/thread/file",
   "/v1/thread/wait",
   "/v1/thread/watches",
@@ -134,6 +137,7 @@ function forClient(
     return { ...body, parentThreadId: ownOrigin(client, body.parentThreadId, "parentThreadId") };
   if (
     route === "/v1/thread/watch" ||
+    route === "/v1/thread/unwatch" ||
     (route === "/v1/thread/send" && body.watchTimeoutMs !== undefined)
   )
     return { ...body, notifyThreadId: ownOrigin(client, body.notifyThreadId, "notifyThreadId") };
@@ -178,6 +182,7 @@ export function externalClientRouter(handlers: {
   watchApi?: DelegationWatchApi;
   events?: ClientEventLog;
   inventory?: HostInventory;
+  environment?: NodeJS.ProcessEnv;
 }): ExternalClientRouter {
   return async (call, route, body) => {
     if (call.scope !== "dispatch" && !READ_ROUTES.has(route))

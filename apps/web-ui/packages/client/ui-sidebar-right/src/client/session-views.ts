@@ -30,7 +30,6 @@ export class SidebarSessionViews {
    */
   select(sessionId: SessionId | undefined): void {
     if (this.closed || this.selected === sessionId) return;
-    this.selected = sessionId;
     if (sessionId !== undefined && !this.views.has(sessionId)) {
       const view = new SidebarSessionView(
         sessionId,
@@ -45,6 +44,7 @@ export class SidebarSessionViews {
       this.views.set(sessionId, view);
       this.viewsByReference.set(view.reference, view);
     }
+    this.selected = sessionId;
     for (const view of this.views.values()) this.prune(view);
     this.publish();
   }
@@ -57,10 +57,19 @@ export class SidebarSessionViews {
   mount(reference: SessionReference): () => void {
     const view = this.viewsByReference.get(reference);
     if (view === undefined) {
-      if (this.closed) return () => {};
-      throw new Error("Sidebar Session view reference is no longer owned");
+      // A rapid session switch can retire an unmounted view before React commits its layout effect;
+      // the newer snapshot is already queued to replace this tree, so treat the stale mount as a no-op.
+      return () => {};
     }
     return view.mount();
+  }
+
+  /**
+   * True while this owner still retains `reference` (not yet disposed).
+   * Prevents concurrent renders of stale snapshots from reading a released `reference.binding`.
+   */
+  isAlive(reference: SessionReference): boolean {
+    return this.viewsByReference.has(reference);
   }
 
   /** Plugin shutdown releases every view, including any awaiting a React unmount. */

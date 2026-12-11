@@ -5,6 +5,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { JsonObject } from "@codexhost/protocol-core";
 import { hostThreadIdSchema, NATIVE_CODEX_GOAL_METHOD } from "@codexhost/shared-contracts";
 import { ClientChannelHost } from "../src/client-channel-host.js";
+import { DesktopRequestQueue } from "../src/desktop-request-queue.js";
+import { NativeThreadIdleRelease } from "../src/native-thread-idle-release.js";
 import { ClientChannelEvents } from "../src/client-channel-events.js";
 import { officialCodexModelRef } from "../src/official-codex-model-ref.js";
 import {
@@ -358,7 +360,12 @@ it("uses official profiles and waits for settings confirmation; forwards command
           { id: ":workspace", label: "Workspace write", description: "Workspace" },
           { id: CODEX_APPROVE_FOR_ME_MODE, label: "Approve for me" },
           { id: ":read-only", label: "Read only", description: "Read without writing files" },
-          { id: ":danger-full-access", label: "Full access", description: "Unrestricted access" },
+          {
+            id: ":danger-full-access",
+            label: "Full access",
+            description: "Unrestricted access",
+            dangerous: true,
+          },
           { id: ":future-profile", label: "future-profile", description: "Future" },
           { id: "custom-profile", label: "custom-profile", description: "Custom" },
         ],
@@ -574,10 +581,25 @@ it("keeps writer-conflicted snapshots readable and falls back to queue IDs for m
     turns: [],
   };
   let occupied = true;
+  let loaded = false;
+  let expireBetweenReads = false;
+  const idle = new NativeThreadIdleRelease({
+    queue: new DesktopRequestQueue(),
+    isRunning: () => false,
+    canRelease: () => true,
+    unsubscribe: async () => {
+      loaded = false;
+    },
+    diagnose: (error) => {
+      throw error;
+    },
+  });
+  cleanup.push(() => idle.stop());
   let latestStatus: string | undefined;
   const request = vi.fn<NativeClientChannelDependencies["request"]>(
     async (method): Promise<NativeClientReply> => {
-      if (method === "thread/resume")
+      if (method === "thread/resume") {
+        loaded = !occupied;
         return occupied
           ? { error: { code: -32600, message: "thread official already has an active writer" } }
           : {
@@ -588,6 +610,7 @@ it("keeps writer-conflicted snapshots readable and falls back to queue IDs for m
                 activePermissionProfile: { id: ":workspace" },
               },
             };
+      }
       if (method === "thread/read") return { result: { thread } };
       if (method === "thread/turns/list")
         return {
@@ -597,14 +620,16 @@ it("keeps writer-conflicted snapshots readable and falls back to queue IDs for m
           },
         };
       if (method === "thread/queue/list")
-        return {
-          result: {
-            data: [
-              { id: "missing-client-id", input: [] },
-              { id: "with-client-id", input: [], clientUserMessageId: "original-client-id" },
-            ],
-          },
-        };
+        return !loaded
+          ? { error: { code: -32600, message: "Thread is not loaded" } }
+          : {
+              result: {
+                data: [
+                  { id: "missing-client-id", input: [] },
+                  { id: "with-client-id", input: [], clientUserMessageId: "original-client-id" },
+                ],
+              },
+            };
       throw new Error(`Unexpected native method ${method}`);
     },
   );
@@ -629,7 +654,19 @@ it("keeps writer-conflicted snapshots readable and falls back to queue IDs for m
       respondApproval: async () => false,
       respondQuestion: async () => false,
     },
-    native: { events, request, respond: async () => {} },
+    native: {
+      events,
+      request,
+      respond: async () => {},
+      runThreadOperation: async (id, operation, options) => {
+        const result = await idle.runOperation(id, operation, options);
+        if (expireBetweenReads) {
+          expireBetweenReads = false;
+          idle.check();
+        }
+        return result;
+      },
+    },
     submit,
   });
   const readOnly = await host.clientSnapshot("official");
@@ -665,6 +702,14 @@ it("keeps writer-conflicted snapshots readable and falls back to queue IDs for m
     );
     expect(snapshot.queue?.items).toHaveLength(2);
   }
+
+  const clock = vi.spyOn(Date, "now").mockReturnValue(0);
+  cleanup.push(() => clock.mockRestore());
+  idle.configure({ enabled: true, timeoutMinutes: 5 });
+  idle.track("official");
+  clock.mockReturnValue(5 * 60_000);
+  expireBetweenReads = true;
+  expect((await host.clientSnapshot("official")).queue?.items).toHaveLength(2);
 });
 
 it.each(["direct", "queue"])(
@@ -1308,4 +1353,124 @@ it("routes thread/revert for official Codex threads through ClientChannelHost", 
     { threadId: external, beforeTurnId: "turn-last" },
     undefined,
   );
+});
+
+it("dispatches thread/read, thread/turns/list, and thread/queue/list in parallel during snapshot", async () => {
+  const arrived = new Set<string>();
+  const barrier = Promise.withResolvers<void>();
+  const channel = new NativeClientChannel({
+    events: new ClientChannelEvents(),
+    respond: async () => {},
+    async request(method, params): Promise<NativeClientReply> {
+      if (method === "thread/resume") {
+        return {
+          result: {
+            thread: {
+              id: String(params.threadId),
+              cwd: "/tmp/ws",
+              modelProvider: "openai",
+              createdAt: 1,
+              updatedAt: 1,
+              status: { type: "idle" },
+              turns: [],
+            },
+            model: "gpt-5.4",
+            collaborationMode: null,
+          },
+        };
+      }
+      if (
+        method === "thread/read" ||
+        method === "thread/turns/list" ||
+        method === "thread/queue/list"
+      ) {
+        arrived.add(method);
+        if (arrived.size === 3) barrier.resolve();
+        // If these three requests ran serially, waiting on the 3-way barrier would stall.
+        await Promise.race([
+          barrier.promise,
+          new Promise<never>((_, reject) =>
+            setTimeout(
+              () =>
+                reject(new Error(`Snapshot requests were not parallel: ${[...arrived].join(",")}`)),
+              500,
+            ),
+          ),
+        ]);
+        if (method === "thread/read") {
+          return {
+            result: {
+              thread: {
+                id: String(params.threadId),
+                cwd: "/tmp/ws",
+                modelProvider: "openai",
+                createdAt: 1,
+                updatedAt: 1,
+                status: { type: "idle" },
+                turns: [],
+              },
+            },
+          };
+        }
+        if (method === "thread/turns/list") return { result: { data: [], nextCursor: null } };
+        return {
+          result: {
+            data: [
+              {
+                id: "q-1",
+                input: [{ type: "text", text: "queued" }],
+                presentationInput: null,
+              },
+            ],
+          },
+        };
+      }
+      return { error: { code: -32601, message: `Unexpected ${method}` } };
+    },
+  });
+
+  const snapshot = await channel.snapshot("parallel-thread", {}, { includeQueue: true });
+  expect(arrived).toEqual(new Set(["thread/read", "thread/turns/list", "thread/queue/list"]));
+  expect(snapshot.queue?.items).toHaveLength(1);
+  expect(snapshot.queue?.items[0]?.clientUserMessageId).toBe("q-1");
+});
+
+it("does not emit unhandledRejection when handoff or roleSnapshot rejects after early snapshot failure", async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => {
+    unhandled.push(reason);
+  };
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const events = new ClientChannelEvents();
+    const host = new ClientChannelHost({
+      events,
+      locateExternalThread: async () => ({ kind: "official" }),
+      loadedThread: () => undefined,
+      readThreadHandoff: () =>
+        new Promise((_, reject) => setTimeout(() => reject(new Error("handoff boom")), 5)),
+      readThreadRoleSnapshot: () =>
+        new Promise((_, reject) => setTimeout(() => reject(new Error("role boom")), 5)),
+      environment: () => ({}),
+      request: async () => ({ error: { code: -32601, message: "unused" } }),
+      notify: () => {},
+      onNativeResponse: () => {},
+      native: {
+        events,
+        respond: async () => {},
+        request: async (method: string) => {
+          if (method === "thread/resume") {
+            return { error: { code: -32600, message: "resume failed early" } };
+          }
+          return { error: { code: -32601, message: `Unexpected ${method}` } };
+        },
+      },
+    } as never);
+
+    await expect(host.clientSnapshot("early-fail-thread")).rejects.toThrow("resume failed early");
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(unhandled).toEqual([]);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
 });

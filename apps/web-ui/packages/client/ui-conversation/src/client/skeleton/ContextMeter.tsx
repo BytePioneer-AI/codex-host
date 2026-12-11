@@ -123,6 +123,7 @@ export function ContextMeter({ useProjection, t }: ContextMeterProps) {
         side="top"
         delayMs={200}
         disabled={open}
+        portal
       >
         <button
           type="button"

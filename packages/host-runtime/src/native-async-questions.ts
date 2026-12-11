@@ -190,6 +190,14 @@ export class NativeAsyncQuestions {
     return pending;
   }
 
+  pendingThreadIds(prefix: string): string[] {
+    const ids: string[] = [];
+    for (const threadId of this.#threads.keys()) {
+      if (this.interactions(threadId, prefix).length > 0) ids.push(threadId);
+    }
+    return ids;
+  }
+
   interactions(threadId: string, prefix: string): ClientInteraction[] {
     const questions = this.#threads.get(threadId)?.questions;
     return this.pending(threadId, prefix)

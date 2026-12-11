@@ -1,5 +1,5 @@
 /** Single Group Chat row shared by the Group Chats section, Pinned, and Recent sidebar lists. */
-import { useState, useSyncExternalStore, type ReactNode } from "react";
+import { memo, useCallback, useState, useSyncExternalStore, type ReactNode } from "react";
 import clsx from "clsx";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
@@ -12,9 +12,11 @@ import {
   IconTrashOutlineRegular,
   Menu,
   MenuItemButton,
+  StateDot,
+  type StateDotState,
   usePhoneSidebar,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import type { GroupRoom } from "@codexhost/shared-contracts";
+import { resolveRemotePeerColor, type GroupRoom } from "@codexhost/shared-contracts";
 import type { GroupStore } from "./store.ts";
 import { deriveRoomActivity, formatGroupRelativeTime } from "./derive.ts";
 import { GroupAvatarStack } from "./GroupAvatarStack.tsx";
@@ -32,13 +34,15 @@ export interface GroupSidebarRowViewProps
   readonly room: GroupRoom;
   readonly rowKey: string;
   readonly placement: "section" | "pinned" | "recent";
+  readonly showHost?: boolean | undefined;
   readonly selected: boolean;
 }
 
-export function GroupSidebarRowView({
+export const GroupSidebarRowView = memo(function GroupSidebarRowView({
   room,
   rowKey,
   placement,
+  showHost = true,
   selected,
   groupStore,
   sessionsList,
@@ -48,23 +52,50 @@ export function GroupSidebarRowView({
   const phoneSidebar = usePhoneSidebar();
   const [menuOpen, setMenuOpen] = useState(false);
 
-  const list = useSyncExternalStore(
-    (fn) => sessionsList.subscribe(fn),
-    () => sessionsList.getSnapshot(),
+  const subscribeSessionsList = useCallback(
+    (fn: () => void) => sessionsList.subscribe(fn),
+    [sessionsList],
   );
-  const statuses = useSyncExternalStore(
-    (fn) => sessionStatus.subscribe(fn),
-    () => sessionStatus.getSnapshot(),
+  const getSessionsList = useCallback(() => sessionsList.getSnapshot(), [sessionsList]);
+  const subscribeSessionStatus = useCallback(
+    (fn: () => void) => sessionStatus.subscribe(fn),
+    [sessionStatus],
   );
-  const lastReadSeq = useSyncExternalStore(
-    (fn) => groupStore.store.subscribe(fn),
+  const getSessionStatus = useCallback(() => sessionStatus.getSnapshot(), [sessionStatus]);
+  const subscribeStore = useCallback(
+    (fn: () => void) => groupStore.store.subscribe(fn),
+    [groupStore],
+  );
+  const getLastReadSeq = useCallback(
     () => groupStore.store.getSnapshot().lastReadSeqByRoom[room.roomId],
+    [groupStore, room.roomId],
   );
+
+  const list = useSyncExternalStore(subscribeSessionsList, getSessionsList);
+  const statuses = useSyncExternalStore(subscribeSessionStatus, getSessionStatus);
+  const lastReadSeq = useSyncExternalStore(subscribeStore, getLastReadSeq);
 
   const activity = deriveRoomActivity(room, list, statuses);
   const hasUnread = !selected && lastReadSeq !== undefined && room.lastSeq > lastReadSeq;
   const timeText =
     placement === "recent" ? formatGroupRelativeTime(room.updatedAt, Date.now(), t) : null;
+  const statusIndicator: { state: StateDotState; label: string } | null =
+    activity.needsYouCount > 0
+      ? {
+          state: "warning",
+          label: t("row.needsYou", { count: String(activity.needsYouCount) }),
+        }
+      : activity.runningCount > 0
+        ? {
+            state: "ongoing",
+            label: t("row.running", { count: String(activity.runningCount) }),
+          }
+        : hasUnread
+          ? {
+              state: "done",
+              label: t("row.unread"),
+            }
+          : null;
 
   const openRoom = (): void => {
     phoneSidebar?.close();
@@ -101,33 +132,45 @@ export function GroupSidebarRowView({
       <span className={css.avatarSlot}>
         <GroupAvatarStack members={room.members} size="xs" />
       </span>
-      <span className={css.title} title={room.title}>
+      <span
+        className={css.title}
+        title={room.remote ? `${room.title} · ${room.remote.displayName}` : room.title}
+      >
         {room.title}
       </span>
+      {showHost && room.remote !== undefined && (
+        <span
+          className={css.remoteHostBadge}
+          data-color={resolveRemotePeerColor(room.remote.hostId, room.remote.color)}
+          title={room.remote.displayName}
+        >
+          <span className={css.remoteHostDot} aria-hidden="true" />
+          <span className={css.remoteHostName}>{room.remote.displayName}</span>
+        </span>
+      )}
       <span
         className={css.trailing}
         onClick={(event) => {
           event.stopPropagation();
         }}
       >
-        <span className={css.metaCluster}>
-          {activity.needsYouCount > 0 ? (
-            <span
-              className={css.dotNeedsYou}
-              title={t("row.needsYou", { count: String(activity.needsYouCount) })}
-              aria-label={t("row.needsYou", { count: String(activity.needsYouCount) })}
+        {statusIndicator !== null ? (
+          <span
+            className={clsx(css.metaCluster, css.statusCluster)}
+            data-group-status={statusIndicator.state}
+            title={statusIndicator.label}
+            aria-label={statusIndicator.label}
+          >
+            <StateDot
+              state={statusIndicator.state}
+              size={statusIndicator.state === "ongoing" ? 16 : undefined}
             />
-          ) : activity.runningCount > 0 ? (
-            <span
-              className={css.dotRunning}
-              title={t("row.running", { count: String(activity.runningCount) })}
-              aria-label={t("row.running", { count: String(activity.runningCount) })}
-            />
-          ) : hasUnread ? (
-            <span className={css.dotUnread} title={t("row.unread")} aria-label={t("row.unread")} />
-          ) : null}
-          <span className={css.memberCount}>{timeText ?? String(activity.activeCount)}</span>
-        </span>
+          </span>
+        ) : (
+          <span className={css.metaCluster}>
+            <span className={css.memberCount}>{timeText ?? String(activity.activeCount)}</span>
+          </span>
+        )}
         <Menu
           open={menuOpen}
           onClose={() => setMenuOpen(false)}
@@ -181,13 +224,14 @@ export function GroupSidebarRowView({
       </span>
     </div>
   );
-}
+});
 
 /** Slot entry rendered inside Pinned and interleaved inside Recent. */
-export function GroupSidebarRowSlot({
+export const GroupSidebarRowSlot = memo(function GroupSidebarRowSlot({
   roomId,
   rowKey,
   placement,
+  showHost = true,
   groupStore,
   sessionsList,
   sessionStatus,
@@ -197,19 +241,22 @@ export function GroupSidebarRowSlot({
 }: PropsRuntime<"sidebar.workspaces.groups.row"> &
   GroupSidebarRowFace &
   PropsLocale<"codexhostGroups">): ReactNode {
-  const state = useSyncExternalStore(
-    (fn) => groupStore.store.subscribe(fn),
-    () => groupStore.store.getSnapshot(),
+  const subscribeSidebarMeta = useCallback(
+    (fn: () => void) => groupStore.sidebarMeta.subscribe(fn),
+    [groupStore],
   );
+  const getSidebarMeta = useCallback(() => groupStore.sidebarMeta.getSnapshot(), [groupStore]);
+  const meta = useSyncExternalStore(subscribeSidebarMeta, getSidebarMeta, getSidebarMeta);
   const activePanelId = usePanelInfo((info) => info.activePanelId);
-  const room = state.rooms.find((item) => item.roomId === roomId);
+  const room = meta.rooms.find((item) => item.roomId === roomId);
   if (room === undefined) return null;
-  const selected = activePanelId === groupPanelId && state.activeRoomId === roomId;
+  const selected = activePanelId === groupPanelId && meta.activeRoomId === roomId;
   return (
     <GroupSidebarRowView
       room={room}
       rowKey={rowKey}
       placement={placement}
+      showHost={showHost}
       selected={selected}
       groupStore={groupStore}
       sessionsList={sessionsList}
@@ -218,4 +265,4 @@ export function GroupSidebarRowSlot({
       t={t}
     />
   );
-}
+});

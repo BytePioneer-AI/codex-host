@@ -29,6 +29,7 @@ import type { SessionListEntry } from "./lineage.ts";
 import { SessionManager } from "./manager.ts";
 import type { SessionRemotes } from "./remotes.ts";
 import type {
+  ParentChildrenState,
   SessionListPhase,
   SessionSearchResultItem,
   SessionProjectionSnapshot,
@@ -49,6 +50,8 @@ export interface SessionSummary {
   origin?: "subagent";
   /** Host running state for `ids` members; a display fallback for other rows. */
   running: boolean;
+  /** Host availability when known from the catalog. */
+  agentAvailable?: boolean;
   /** Local ownership counts; Host metadata refreshes cannot overwrite them. */
   readonly retainedBy: SessionRetainInfo["retainedBy"];
   /**
@@ -75,6 +78,7 @@ export interface SessionListState {
   hasMore?: boolean;
   canSearchWorkspaceHistory?: boolean;
   workspaceHistory?: Readonly<Partial<Record<WorkspaceId, WorkspaceHistoryState>>>;
+  parentChildrenHistory?: Readonly<Partial<Record<SessionId, ParentChildrenState>>>;
   /** Older Sessions loaded only through a Workspace, pending a general catalog read. */
   workspaceOnlyIds?: readonly SessionId[];
   loading?: boolean;
@@ -468,6 +472,10 @@ export class ClientSessions implements ISessions {
     return this.manager.loadMore(workspaceId);
   }
 
+  loadMoreChildren(parentSessionId: SessionId, limit?: number): Promise<void> {
+    return this.manager.loadMoreChildren(parentSessionId, limit);
+  }
+
   setIncludeArchived(includeArchived: boolean): Promise<void> {
     return this.manager.setIncludeArchived(includeArchived);
   }
@@ -773,6 +781,7 @@ export class ClientSessions implements ISessions {
       hasMore,
       canSearchWorkspaceHistory,
       workspaceHistory,
+      parentChildrenHistory,
       workspaceOnlyIds,
       state,
       error,
@@ -794,6 +803,7 @@ export class ClientSessions implements ISessions {
         id: entry.sessionId,
         displayTitle: displayTitleOf(entry.title, entry.cwd, entry.sessionId),
         running: entry.running,
+        agentAvailable: entry.agentAvailable,
         retainedBy,
         blank: entry.blank,
         updatedAt: entry.updatedAt,
@@ -882,6 +892,7 @@ export class ClientSessions implements ISessions {
       hasMore,
       canSearchWorkspaceHistory,
       workspaceHistory,
+      parentChildrenHistory,
       workspaceOnlyIds,
       loading: state === "loading",
       listError: error?.message ?? null,

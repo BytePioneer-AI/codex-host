@@ -8,9 +8,11 @@ export * from "./web-native-extensions.js";
 export * from "./host-extensions.js";
 export * from "./extension-services.js";
 export * from "./host-extension-management.js";
+export * from "./host-extension-ranking.js";
 export * from "./thread-archive-confirm.js";
 export * from "./voice.js";
 export * from "./skills.js";
+export * from "./dropped-folders.js";
 export * from "./skill-reference.js";
 export * from "./web-access-tokens.js";
 export * from "./delegation-read.js";
@@ -28,9 +30,11 @@ export * from "./thread-handoff.js";
 export * from "./agent-role.js";
 export * from "./group-chat.js";
 export * from "./web.js";
+export * from "./web-git.js";
 export * from "./web-tool-output.js";
 export * from "./desktop-shell.js";
 export * from "./telemetry.js";
+export * from "./github-star.js";
 export {
   CONSOLE_HOST_METHODS,
   CONSOLE_OPEN_METHOD,
@@ -44,6 +48,7 @@ export {
 } from "./console.js";
 import { WORKSPACE_CONTRACT_VERSION } from "./version.js";
 export {
+  IDLE_RELEASE_MAX_IDLE_SESSIONS_DEFAULT,
   IDLE_RELEASE_SETTINGS_METHOD,
   IDLE_RELEASE_TIMEOUT_MINUTES_MAX,
   IDLE_RELEASE_TIMEOUT_MINUTES_MIN,
@@ -56,6 +61,21 @@ export {
   loadedSessionsSchema,
   type LoadedSession,
 } from "./loaded-sessions.js";
+export {
+  SESSIONS_RECYCLE_METHOD,
+  sessionRecycleHarnessOutcomeSchema,
+  sessionRecycleSkippedThreadSchema,
+  sessionRecycleStatusSchema,
+  sessionRecycleThreadEntrySchema,
+  sessionsRecycleParamsSchema,
+  sessionsRecycleResultSchema,
+  type SessionRecycleHarnessOutcome,
+  type SessionRecycleSkippedThread,
+  type SessionRecycleStatus,
+  type SessionRecycleThreadEntry,
+  type SessionsRecycleParams,
+  type SessionsRecycleResult,
+} from "./session-recycle.js";
 export {
   THREAD_MANUAL_COMPACTION_STARTED_METHOD,
   threadManualCompactionStartedSchema,
@@ -72,6 +92,8 @@ export {
   harnessAccountInspectResultSchema,
   harnessAccountListParamsSchema,
   harnessAccountListResultSchema,
+  HARNESS_ACCOUNTS_CHANGED_METHOD,
+  harnessAccountsChangedSchema,
 } from "./harness-accounts.js";
 export type {
   AccountBalanceSnapshot,
@@ -82,6 +104,7 @@ export type {
   HarnessAccountInspectResult,
   HarnessAccountListParams,
   HarnessAccountListResult,
+  HarnessAccountsChanged,
 } from "./harness-accounts.js";
 
 export {
@@ -115,6 +138,7 @@ export type {
 } from "./harness-plugins.js";
 export * from "./harness-launch-settings.js";
 export * from "./harness-installation.js";
+export * from "./codex-engine.js";
 export { codexhostErrorSchema } from "./errors.js";
 export {
   codexAccountUsageParamsSchema,
@@ -210,11 +234,14 @@ export {
   harnessConfigurationStateSchema,
   harnessInspectParamsSchema,
   harnessInspectionSchema,
+  HARNESS_INSPECTION_CHANGED_METHOD,
+  harnessInspectionChangedParamsSchema,
   harnessModelCatalogSchema,
   catalogModelForRef,
   harnessModelRefIdSchema,
   harnessModelRefSchema,
   harnessModelServiceTierSchema,
+  isKnownHarnessDefaultModel,
   sameHarnessModelRef,
   harnessModelRefKey,
   harnessModelRefFromKey,
@@ -514,6 +541,7 @@ export {
   type WebUiExtensionsState,
 } from "./web-ui-extensions.js";
 export {
+  queueReorderItemIdsSchema,
   remoteDeliveryReplySchema,
   remoteQueueSnapshotSchema,
   remoteSessionOperationSchema,
@@ -528,7 +556,9 @@ export {
   REMOTE_PEER_HOST_ID_PREFIX,
   REMOTE_PEER_ID_PATTERN,
   REMOTE_PEERS_METHODS,
+  REMOTE_PEER_USAGE_FORWARDED_METHODS,
   REMOTE_PEERS_CHANGED_EVENT,
+  REMOTE_PEERS_SSH_AUTH_PROMPT_EVENT,
   REMOTE_PEER_COLORS,
   defaultRemotePeerColor,
   resolveRemotePeerColor,
@@ -538,17 +568,32 @@ export {
   remotePeerNodeIdSchema,
   remotePeerHostIdSchema,
   remotePeerTransportKindSchema,
+  remotePeerSshAuthModeSchema,
+  remotePeerSshConfigSchema,
+  remotePeerSshSummarySchema,
   remotePeerColorSchema,
   remotePeerStateSchema,
+  remotePeerShareOriginKindSchema,
+  remotePeerShareOriginSchema,
   remotePeerSummarySchema,
   remotePeerListResultSchema,
   remotePeerAddParamsSchema,
+  remotePeerIntroducedSshTargetSchema,
+  remotePeerSshPrepareParamsSchema,
+  remotePeerSshPrepareResultSchema,
   remotePeerIntroduceParamsSchema,
   remotePeerIntroduceResultSchema,
   remotePeerPairingStatusSchema,
   remotePeerPairingStepSchema,
   remotePeerPairingReportSchema,
+  remotePeerBroadcastModeSchema,
+  remotePeerSyncLinkModeSchema,
+  remotePeerSyncLinkSchema,
+  REMOTE_PEER_SYNC_LINKS_MAX_BATCH,
+  remotePeerSyncLinksParamsSchema,
   remotePeerSyncMeshParamsSchema,
+  remotePeerEnableRelayParamsSchema,
+  remotePeerEnableRelayResultSchema,
   remotePeerUpdateParamsSchema,
   remotePeerIdParamsSchema,
   remotePeerRemoveResultSchema,
@@ -565,9 +610,11 @@ export {
   remotePeerHarnessPresentationPath,
   remotePeerPromptParamsSchema,
   remotePeerUploadResultSchema,
+  remotePeerGroupUploadResultSchema,
   remotePeerPromptResultSchema,
   remotePeerDirectoryEntrySchema,
   remotePeerListDirsParamsSchema,
+  remotePeerUsageParamsSchema,
   remotePeerListDirsResultSchema,
   remotePeerCreateDirParamsSchema,
   remotePeerCreateDirResultSchema,
@@ -583,19 +630,63 @@ export {
   delegationHostHarnessesParamsSchema,
   delegationHostHarnessOptionSchema,
   delegationHostHarnessesResultSchema,
+  sshConfigHostEntrySchema,
+  remotePeerListSshConfigHostsResultSchema,
+  remotePeerSshConnectParamsSchema,
+  remotePeerSshTestResultSchema,
+  remotePeerSshInstallResultSchema,
+  remotePeerSshAuthPromptSchema,
+  remotePeerSshRespondAuthParamsSchema,
+  remotePeerUpgradePhaseSchema,
+  remotePeerUpgradePathSchema,
+  remotePeerUpgradeNpmProgressSchema,
+  remotePeerUpgradeStateSchema,
+  remotePeerSelfUpdateRequestSchema,
+  remotePeerSelfUpdateResponseSchema,
+  remotePeerSelfUpdateStatusResponseSchema,
+  remotePeerUpgradeParamsSchema,
+  remotePeerUpgradeResultSchema,
+  parseStrictSemver,
+  compareParsedSemver,
+  formatRemotePeerVersion,
+  isRemotePeerVersionOutdated,
+  isRemotePeerUpgradeActivePhase,
+  type ParsedStrictSemver,
+  type RemotePeerUpgradePhase,
+  type RemotePeerUpgradePath,
+  type RemotePeerUpgradeState,
+  type RemotePeerSelfUpdateRequest,
+  type RemotePeerSelfUpdateResponse,
+  type RemotePeerSelfUpdateStatusResponse,
+  type RemotePeerUpgradeParams,
+  type RemotePeerUpgradeResult,
   type RemotePeerCapabilities,
   type RemotePeerColor,
   type RemotePeerTransportKind,
+  type RemotePeerSshAuthMode,
+  type RemotePeerSshConfig,
+  type RemotePeerSshSummary,
   type RemotePeerState,
+  type RemotePeerShareOriginKind,
+  type RemotePeerShareOrigin,
   type RemotePeerSummary,
   type RemotePeerListResult,
   type RemotePeerAddParams,
+  type RemotePeerIntroducedSshTarget,
+  type RemotePeerSshPrepareParams,
+  type RemotePeerSshPrepareResult,
   type RemotePeerIntroduceParams,
   type RemotePeerIntroduceResult,
   type RemotePeerPairingStatus,
   type RemotePeerPairingStep,
   type RemotePeerPairingReport,
+  type RemotePeerBroadcastMode,
+  type RemotePeerSyncLinkMode,
+  type RemotePeerSyncLink,
+  type RemotePeerSyncLinksParams,
   type RemotePeerSyncMeshParams,
+  type RemotePeerEnableRelayParams,
+  type RemotePeerEnableRelayResult,
   type RemotePeerUpdateParams,
   type RemotePeerIdParams,
   type RemotePeerRemoveResult,
@@ -606,9 +697,11 @@ export {
   type RemotePeerManifest,
   type RemotePeerPromptParams,
   type RemotePeerUploadResult,
+  type RemotePeerGroupUploadResult,
   type RemotePeerPromptResult,
   type RemotePeerDirectoryEntry,
   type RemotePeerListDirsParams,
+  type RemotePeerUsageParams,
   type RemotePeerListDirsResult,
   type RemotePeerCreateDirParams,
   type RemotePeerCreateDirResult,
@@ -622,6 +715,13 @@ export {
   type DelegationHostHarnessesParams,
   type DelegationHostHarnessOption,
   type DelegationHostHarnessesResult,
+  type SshConfigHostEntry,
+  type RemotePeerListSshConfigHostsResult,
+  type RemotePeerSshConnectParams,
+  type RemotePeerSshTestResult,
+  type RemotePeerSshInstallResult,
+  type RemotePeerSshAuthPrompt,
+  type RemotePeerSshRespondAuthParams,
 } from "./remote-peers.js";
 
 export {
@@ -630,3 +730,5 @@ export {
   normalizeOfficialCodexModelRef,
 } from "./official-codex-model-ref.js";
 export { desktopProjectDefinitions, desktopProjectPathKey } from "./desktop-project-definitions.js";
+
+export * from "./harness-enablement.js";

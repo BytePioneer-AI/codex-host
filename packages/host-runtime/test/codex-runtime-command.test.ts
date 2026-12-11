@@ -6,6 +6,7 @@ import { resolveHarnessExecutable, runInstallationCommand } from "@codexhost/har
 import type * as HarnessDiscovery from "@codexhost/harness-discovery";
 import {
   CODEX_DISCOVERY_SPEC,
+  discoverOfficialCodexExecutable,
   resolveOfficialCodexExecutable,
 } from "../src/codex-runtime/command.js";
 
@@ -71,6 +72,40 @@ it("falls back to the bundled CLI when no compatible local CLI is available", as
   } finally {
     vi.mocked(runInstallationCommand).mockImplementation(async () => "codex-cli 0.161.0");
   }
+});
+
+it("classifies an old Desktop bundle fallback and does not probe it twice through PATH", async () => {
+  const bundled = await installation();
+  const readVersion = vi.fn(async () => "0.159.2");
+
+  const result = await discoverOfficialCodexExecutable("", bundled.environment, {
+    bundledCodexPath: bundled.command,
+    readVersion,
+  });
+  expect(result).toMatchObject({
+    executablePath: bundled.command,
+    version: "0.159.2",
+    source: "desktop",
+    installChannel: "desktop",
+    canUpdateNpm: false,
+  });
+  expect(readVersion).toHaveBeenCalledExactlyOnceWith(bundled.command, bundled.environment);
+});
+
+it("reports the local version and installation when an old bundle loses to a compatible CLI", async () => {
+  const bundled = await installation();
+  const local = await installation();
+  const result = await discoverOfficialCodexExecutable("", local.environment, {
+    bundledCodexPath: bundled.command,
+    readVersion: async (command) => (command === bundled.command ? "0.159.2" : "0.172.0"),
+    inspectNpm: async () => null,
+  });
+  expect(result).toMatchObject({
+    executablePath: local.command,
+    version: "0.172.0",
+    source: "cli",
+    installChannel: "other",
+  });
 });
 
 it("refuses codexhost shim aliases and the routing proxy without executing them", async () => {

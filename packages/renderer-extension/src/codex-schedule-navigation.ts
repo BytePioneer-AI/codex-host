@@ -2,18 +2,35 @@ import { committedReactAncestors } from "@codexhost/desktop-control/renderer-bin
 import { loadCodexNativeServices } from "./codex-native-services.js";
 
 interface NativeNavigationBus {
-  handlers: Map<string, unknown>;
+  handlers: Map<string, unknown> | Record<string, unknown>;
   dispatchHostMessage(message: { type: "navigate-to-route"; path: string }): void;
+}
+
+function hasNavigationRouteHandler(handlers: unknown): boolean {
+  if (handlers instanceof Map) return handlers.has("navigate-to-route");
+  if (typeof handlers !== "object" || handlers === null || Array.isArray(handlers)) {
+    return false;
+  }
+  return (
+    Object.hasOwn(handlers, "navigate-to-route") &&
+    Reflect.get(handlers, "navigate-to-route") != null
+  );
 }
 
 function isNavigationBus(value: unknown): value is NativeNavigationBus {
   if (typeof value !== "object" || value === null) return false;
   const bus = value as NativeNavigationBus;
-  return (
-    bus.handlers instanceof Map &&
-    bus.handlers.has("navigate-to-route") &&
-    typeof bus.dispatchHostMessage === "function"
-  );
+  return hasNavigationRouteHandler(bus.handlers) && typeof bus.dispatchHostMessage === "function";
+}
+
+export function desktopThreadRoutePath(
+  threadId: string,
+  attachedToThreadId?: string | null,
+): string {
+  if (attachedToThreadId) {
+    return `/local/${encodeURIComponent(attachedToThreadId)}#${new URLSearchParams({ sidechat: threadId })}`;
+  }
+  return `/local/${encodeURIComponent(threadId)}`;
 }
 
 /** Opens a local Thread through the same native route as the Desktop sidebar. */
@@ -21,6 +38,7 @@ export async function openCodexThread(
   threadId: string,
   signal: AbortSignal,
   ownerWindow: Window = window,
+  options?: { attachedToThreadId?: string | null },
 ): Promise<void> {
   signal.throwIfAborted();
   const bus = await loadCodexNativeServices(ownerWindow, isNavigationBus);
@@ -28,7 +46,7 @@ export async function openCodexThread(
   if (!bus) throw new Error("Codex navigation is unavailable");
   bus.dispatchHostMessage({
     type: "navigate-to-route",
-    path: `/local/${encodeURIComponent(threadId)}`,
+    path: desktopThreadRoutePath(threadId, options?.attachedToThreadId),
   });
 }
 

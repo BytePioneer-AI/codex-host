@@ -1,13 +1,25 @@
+mod context_menu;
 mod download;
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+mod drop_paths;
 mod extension_window;
 mod instance;
 mod launcher;
+#[cfg(target_os = "linux")]
+mod linux_file_drop;
+#[cfg(target_os = "macos")]
+mod menu;
 mod navigation;
 mod notifications;
+mod preview_window;
 mod readiness;
+mod sidebar_webview;
+mod startup_log;
 mod tray;
 mod visibility;
 mod web_content_recovery;
+#[cfg(target_os = "windows")]
+mod windows_file_drop;
 mod zoom;
 
 use std::sync::mpsc::{self, Sender};
@@ -15,7 +27,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use tauri::webview::{NewWindowResponse, PermissionKind, PermissionResponse};
+use tauri::webview::{NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse};
 use tauri::{
     AppHandle, Manager, RunEvent, State, Theme, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
@@ -23,7 +35,10 @@ use url::Url;
 
 use instance::{Activation, Claim, PrimaryInstance};
 use launcher::{Launcher, Options, Surface};
-use navigation::{LOADING, Navigation, ONBOARDING, classify, embedded, open_browser};
+use navigation::{
+    LOADING, Navigation, NewWindowAction, ONBOARDING, classify, classify_new_window, embedded,
+    is_live_web_document, open_browser,
+};
 use notifications::{
     NotificationController, NotificationPermission, NotificationSendPayload,
     NotificationStatePayload,
@@ -100,23 +115,72 @@ struct Shell {
     view: Mutex<View>,
     ensure_web: Sender<()>,
     locale: String,
+    theme: Mutex<Option<Theme>>,
     visibility: Mutex<WindowVisibility>,
     zoom: Arc<Mutex<ZoomController>>,
     zoom_op: tauri::async_runtime::Mutex<()>,
     zoom_persist: Arc<Mutex<Option<u16>>>,
     notifications: Arc<Mutex<NotificationController>>,
     notifications_persist: Arc<Mutex<Option<bool>>>,
+    downloads: Arc<download::DownloadManager>,
+    sidebar_browser: Arc<sidebar_webview::SidebarBrowserManager>,
+}
+
+fn allow_navigation(page: &Page, last_login: Option<&Url>, url: &Url) -> Navigation {
+    match classify(url, last_login) {
+        // A queued redirect from the previous service must not open a browser
+        // while the window is switching back to the embedded loading page.
+        Navigation::Web | Navigation::WebPreviewResource if !matches!(page, Page::Web) => {
+            Navigation::Block
+        }
+        // Only allow the bundled page that matches the active shell state so
+        // WebView history back navigation cannot strand a Web window on
+        // onboarding.html or loading.html.
+        Navigation::Embedded => match (page, url.path()) {
+            (Page::Onboarding, ONBOARDING) | (Page::Loading(_, _), LOADING) => Navigation::Embedded,
+            _ => Navigation::Block,
+        },
+        decision => decision,
+    }
 }
 
 fn navigation_for(app: &AppHandle, url: &Url) -> Navigation {
     let shell = app.state::<Shell>();
     let view = shell.view.lock().unwrap();
-    match classify(url, view.last_login.as_ref()) {
-        // A queued redirect from the previous service must not open a browser
-        // while the window is switching back to the embedded loading page.
-        Navigation::Web if !matches!(view.page, Page::Web) => Navigation::Block,
-        decision => decision,
+    allow_navigation(&view.page, view.last_login.as_ref(), url)
+}
+
+/// If the main window's top-level frame ever lands on a bare preview resource
+/// or a stale bundled page while the shell is in `Page::Web`, restore the live
+/// Web shell so the user is never trapped on an unclosable image or dead
+/// onboarding screen.
+fn main_page_recovery_url(page: &Page, last_login: Option<&Url>, loaded_url: &Url) -> Option<Url> {
+    if !matches!(page, Page::Web) {
+        return None;
     }
+    let login = last_login?;
+    if matches!(
+        classify(loaded_url, Some(login)),
+        Navigation::WebPreviewResource | Navigation::Embedded
+    ) {
+        Some(login.clone())
+    } else {
+        None
+    }
+}
+
+fn new_window_action_for(app: &AppHandle, url: &Url) -> (NewWindowAction, Option<Url>) {
+    let shell = app.state::<Shell>();
+    let view = shell.view.lock().unwrap();
+    let action = match classify_new_window(url, view.last_login.as_ref()) {
+        NewWindowAction::MainWeb | NewWindowAction::PreviewWindow
+            if !matches!(view.page, Page::Web) =>
+        {
+            NewWindowAction::Deny
+        }
+        decision => decision,
+    };
+    (action, view.last_login.clone())
 }
 
 fn permission_response(page: &Page, kind: PermissionKind) -> PermissionResponse {
@@ -128,8 +192,8 @@ fn permission_response(page: &Page, kind: PermissionKind) -> PermissionResponse 
 }
 
 fn navigate(app: &AppHandle, url: Url) {
-    if let Some(window) = app.get_webview_window(MAIN)
-        && window.navigate(url).is_err()
+    if let Some(webview) = app.get_webview(MAIN)
+        && webview.navigate(url).is_err()
     {
         eprintln!("CodexHost: could not navigate the desktop window");
     }
@@ -232,6 +296,7 @@ fn begin_web(app: &AppHandle, replace_page: bool) {
     }
     shell.view.lock().unwrap().page = Page::Loading(Status::Starting, None);
     if replace_page {
+        shell.sidebar_browser.close_all(app);
         navigate_loading(app, Status::Starting);
     }
     if shell.ensure_web.send(()).is_err() {
@@ -290,29 +355,41 @@ fn web_event(app: &AppHandle, event: WebEvent) {
 
 #[cfg(target_os = "macos")]
 fn apply_macos_dock_icon() {
-    use objc2::{AnyThread, MainThreadMarker};
+    use std::cell::OnceCell;
+
+    use objc2::{AnyThread, MainThreadMarker, rc::Retained};
     use objc2_app_kit::{NSApplication, NSImage};
     use objc2_foundation::NSData;
 
     const DOCK_ICON_PNG: &[u8] = include_bytes!("../icons/dock.png");
+
+    thread_local! {
+        static DOCK_ICON_IMAGE: OnceCell<Option<Retained<NSImage>>> = const { OnceCell::new() };
+    }
+
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
-    let data = NSData::with_bytes(DOCK_ICON_PNG);
-    if let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) {
-        let app = NSApplication::sharedApplication(mtm);
-        unsafe {
-            app.setApplicationIconImage(Some(&image));
+    DOCK_ICON_IMAGE.with(|cell| {
+        let image = cell.get_or_init(|| {
+            let data = NSData::with_bytes(DOCK_ICON_PNG);
+            NSImage::initWithData(NSImage::alloc(), &data)
+        });
+        if let Some(image) = image.as_deref() {
+            let app = NSApplication::sharedApplication(mtm);
+            unsafe {
+                app.setApplicationIconImage(Some(image));
+            }
         }
-    }
+    });
 }
 
 const WINDOW_HIDE_RECONCILE_DELAYS: [Duration; 2] =
     [Duration::from_millis(150), Duration::from_millis(450)];
 
 fn apply_window_hidden_state(app: &AppHandle, state: WindowVisibilityState) {
-    if let Some(window) = app.get_webview_window(MAIN) {
-        let _ = window.eval(visibility::sync_script(state));
+    if let Some(webview) = app.get_webview(MAIN) {
+        let _ = webview.eval(visibility::sync_script(state));
     }
 }
 
@@ -339,7 +416,7 @@ fn sync_window_hidden_explicit(app: &AppHandle, hidden: bool) {
 }
 
 fn reconcile_window_hidden(app: &AppHandle, generation: u64) {
-    let Some(window) = app.get_webview_window(MAIN) else {
+    let Some(window) = app.get_window(MAIN) else {
         return;
     };
     let visible = window.is_visible().unwrap_or(true);
@@ -351,7 +428,7 @@ fn reconcile_window_hidden(app: &AppHandle, generation: u64) {
         visibility.apply_reconciled(generation, hidden)
     };
     if let Some(state) = next {
-        let _ = window.eval(visibility::sync_script(state));
+        apply_window_hidden_state(app, state);
     }
 }
 
@@ -403,7 +480,7 @@ fn refresh_window_hidden(window: &tauri::Window) {
 }
 
 pub(crate) fn set_visible(app: &AppHandle, visible: bool) {
-    let Some(window) = app.get_webview_window(MAIN) else {
+    let Some(window) = app.get_window(MAIN) else {
         return;
     };
     if visible {
@@ -420,7 +497,9 @@ pub(crate) fn set_visible(app: &AppHandle, visible: bool) {
         let _ = window.hide();
         sync_window_hidden_explicit(app, true);
         #[cfg(target_os = "macos")]
-        let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+        if !preview_window::has_open_preview_windows(app) {
+            let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+        }
     }
 }
 
@@ -429,6 +508,11 @@ pub(crate) fn show_main(app: &AppHandle, route: Option<&str>) {
     if shell.launcher.is_stopping() {
         return;
     }
+    let current_url = if route.is_none() {
+        app.get_webview(MAIN).and_then(|webview| webview.url().ok())
+    } else {
+        None
+    };
     let mut view = shell.view.lock().unwrap();
     let begin = matches!(view.page, Page::Dormant)
         || (matches!(view.page, Page::Onboarding) && route.is_some());
@@ -447,6 +531,8 @@ pub(crate) fn show_main(app: &AppHandle, route: Option<&str>) {
         } else {
             view.pending_route = Some(route.to_owned());
         }
+    } else if let Some(current_url) = current_url.as_ref() {
+        target = main_page_recovery_url(&view.page, view.last_login.as_ref(), current_url);
     }
     drop(view);
     if begin {
@@ -467,6 +553,7 @@ pub(crate) fn show_onboarding(app: &AppHandle) {
     view.pending_route = None;
     view.web_content_recovery.reset();
     drop(view);
+    shell.sidebar_browser.close_all(app);
     navigate_onboarding(app);
     set_visible(app, true);
 }
@@ -626,19 +713,26 @@ struct WindowChromeState {
 }
 
 #[tauri::command]
-fn window_start_dragging(window: tauri::WebviewWindow) -> Result<(), String> {
-    window.start_dragging().map_err(|error| error.to_string())
+fn window_start_dragging(webview: tauri::Webview) -> Result<(), String> {
+    webview
+        .window()
+        .start_dragging()
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
-fn window_minimize(window: tauri::WebviewWindow) -> Result<(), String> {
-    window.minimize().map_err(|error| error.to_string())?;
-    schedule_window_hidden_refresh(window.app_handle());
+fn window_minimize(webview: tauri::Webview) -> Result<(), String> {
+    webview
+        .window()
+        .minimize()
+        .map_err(|error| error.to_string())?;
+    schedule_window_hidden_refresh(webview.app_handle());
     Ok(())
 }
 
 #[tauri::command]
-fn window_toggle_maximize(window: tauri::WebviewWindow) -> Result<bool, String> {
+fn window_toggle_maximize(webview: tauri::Webview) -> Result<bool, String> {
+    let window = webview.window();
     if window.is_maximized().unwrap_or(false) {
         window.unmaximize().map_err(|error| error.to_string())?;
         Ok(false)
@@ -649,8 +743,8 @@ fn window_toggle_maximize(window: tauri::WebviewWindow) -> Result<bool, String> 
 }
 
 #[tauri::command]
-fn window_close(window: tauri::WebviewWindow) -> Result<(), String> {
-    window.close().map_err(|error| error.to_string())
+fn window_close(webview: tauri::Webview) -> Result<(), String> {
+    webview.window().close().map_err(|error| error.to_string())
 }
 
 fn parse_window_theme(theme: &str) -> Result<Option<Theme>, String> {
@@ -663,15 +757,24 @@ fn parse_window_theme(theme: &str) -> Result<Option<Theme>, String> {
 }
 
 #[tauri::command]
-fn window_set_theme(window: tauri::WebviewWindow, theme: String) -> Result<(), String> {
+fn window_set_theme(
+    webview: tauri::Webview,
+    shell: State<'_, Shell>,
+    theme: String,
+) -> Result<(), String> {
     let resolved = parse_window_theme(&theme)?;
+    let window = webview.window();
+    if webview.label() == MAIN {
+        *shell.theme.lock().unwrap() = resolved;
+    }
     window
         .set_theme(resolved)
         .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
-fn window_chrome_state(window: tauri::WebviewWindow) -> WindowChromeState {
+fn window_chrome_state(webview: tauri::Webview) -> WindowChromeState {
+    let window = webview.window();
     WindowChromeState {
         maximized: window.is_maximized().unwrap_or(false),
         fullscreen: window.is_fullscreen().unwrap_or(false),
@@ -680,9 +783,10 @@ fn window_chrome_state(window: tauri::WebviewWindow) -> WindowChromeState {
 
 #[tauri::command]
 fn window_visibility_get(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     shell: State<'_, Shell>,
 ) -> WindowVisibilityState {
+    let window = webview.window();
     let hidden = compute_window_hidden(
         window.is_visible().unwrap_or(true),
         window.is_minimized().unwrap_or(false),
@@ -714,7 +818,7 @@ fn persist_latest_zoom(
 }
 
 async fn apply_zoom_update(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     shell: &Shell,
     resolve: impl FnOnce(&ZoomController) -> Result<u16, String>,
 ) -> Result<ZoomState, String> {
@@ -727,7 +831,7 @@ async fn apply_zoom_update(
         }
         next
     };
-    window
+    webview
         .set_zoom(percent_to_scale(next_percent))
         .map_err(|error| error.to_string())?;
     let (state, changed) = shell.zoom.lock().unwrap().commit(next_percent);
@@ -744,20 +848,39 @@ async fn apply_zoom_update(
 
 #[tauri::command]
 async fn window_zoom_step(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     shell: State<'_, Shell>,
     delta: i8,
 ) -> Result<ZoomState, String> {
-    apply_zoom_update(window, &shell, |controller| controller.resolve_step(delta)).await
+    apply_zoom_update(webview, &shell, |controller| controller.resolve_step(delta)).await
 }
 
 #[tauri::command]
 async fn window_zoom_set(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     shell: State<'_, Shell>,
     percent: u16,
 ) -> Result<ZoomState, String> {
-    apply_zoom_update(window, &shell, |controller| controller.resolve_set(percent)).await
+    apply_zoom_update(webview, &shell, |controller| {
+        controller.resolve_set(percent)
+    })
+    .await
+}
+
+#[tauri::command]
+fn shortcut_recording_set(
+    webview: tauri::Webview,
+    shell: State<'_, Shell>,
+    active: bool,
+) -> Result<(), String> {
+    require_live_web_window(&webview, &shell)?;
+    #[cfg(target_os = "macos")]
+    return menu::set_accelerators_suppressed(webview.app_handle(), active);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = active;
+        Ok(())
+    }
 }
 
 fn authorize_web_command(
@@ -774,7 +897,7 @@ fn authorize_web_command(
     let Some(login) = last_login else {
         return Err("Desktop shell commands require an authenticated Web origin".into());
     };
-    if current_url.origin() != login.origin() {
+    if !is_live_web_document(current_url, login) {
         return Err(
             "Desktop shell commands are restricted to the active CodexHost Web origin".into(),
         );
@@ -782,10 +905,43 @@ fn authorize_web_command(
     Ok(())
 }
 
-fn require_live_web_window(window: &tauri::WebviewWindow, shell: &Shell) -> Result<(), String> {
-    let current_url = window.url().map_err(|error| error.to_string())?;
+fn require_live_web_window(webview: &tauri::Webview, shell: &Shell) -> Result<(), String> {
+    if webview.label() != MAIN {
+        return Err("Desktop shell commands are only available on the main window".into());
+    }
+    let current_url = webview.url().map_err(|error| error.to_string())?;
     let view = shell.view.lock().unwrap();
     authorize_web_command(&view.page, view.last_login.as_ref(), &current_url)
+}
+
+#[tauri::command]
+async fn startup_diagnostic_report(
+    webview: tauri::Webview,
+    shell: State<'_, Shell>,
+    diagnostic: startup_log::Diagnostic,
+) -> Result<(), String> {
+    require_live_web_window(&webview, &shell)?;
+    let data_dir = shell.launcher.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || startup_log::record(&data_dir, diagnostic))
+        .await
+        .map_err(|_| "Desktop startup log task failed".to_owned())?
+        .map_err(|error| {
+            let message = format!("Desktop startup log write failed: {:?}", error.kind());
+            eprintln!("{message}");
+            message
+        })
+}
+
+fn require_live_web_login_url(webview: &tauri::Webview, shell: &Shell) -> Result<Url, String> {
+    if webview.label() != MAIN {
+        return Err("Downloads are only available from the main window".into());
+    }
+    let current_url = webview.url().map_err(|error| error.to_string())?;
+    let view = shell.view.lock().unwrap();
+    authorize_web_command(&view.page, view.last_login.as_ref(), &current_url)?;
+    view.last_login
+        .clone()
+        .ok_or_else(|| "Downloads require an authenticated Web origin".to_owned())
 }
 
 fn persist_latest_notifications(
@@ -816,10 +972,10 @@ async fn query_notification_permission(app: &AppHandle) -> NotificationPermissio
 #[tauri::command]
 async fn notification_get_state(
     app: AppHandle,
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     shell: State<'_, Shell>,
 ) -> Result<NotificationStatePayload, String> {
-    require_live_web_window(&window, &shell)?;
+    require_live_web_window(&webview, &shell)?;
     let permission = query_notification_permission(&app).await;
     let mut controller = shell.notifications.lock().unwrap();
     controller.sync_background_activity(permission);
@@ -832,10 +988,10 @@ async fn notification_get_state(
 #[tauri::command]
 async fn notification_request_permission(
     app: AppHandle,
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     shell: State<'_, Shell>,
 ) -> Result<NotificationPermission, String> {
-    require_live_web_window(&window, &shell)?;
+    require_live_web_window(&webview, &shell)?;
     notifications::ensure_windows_aumid();
     let permission_app = app.clone();
     let permission = tauri::async_runtime::spawn_blocking(move || {
@@ -854,11 +1010,11 @@ async fn notification_request_permission(
 #[tauri::command]
 async fn notification_set_enabled(
     app: AppHandle,
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     shell: State<'_, Shell>,
     enabled: bool,
 ) -> Result<bool, String> {
-    require_live_web_window(&window, &shell)?;
+    require_live_web_window(&webview, &shell)?;
     if enabled {
         notifications::ensure_windows_aumid();
     }
@@ -882,11 +1038,11 @@ async fn notification_set_enabled(
 #[tauri::command]
 async fn notification_send(
     app: AppHandle,
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     shell: State<'_, Shell>,
     payload: NotificationSendPayload,
 ) -> Result<bool, String> {
-    require_live_web_window(&window, &shell)?;
+    require_live_web_window(&webview, &shell)?;
     let Some(sanitized) = notifications::sanitize_payload(&payload) else {
         return Ok(false);
     };
@@ -913,10 +1069,10 @@ async fn notification_send(
 
 #[tauri::command]
 async fn codex_desktop_installed(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     shell: State<'_, Shell>,
 ) -> Result<bool, String> {
-    require_live_web_window(&window, &shell)?;
+    require_live_web_window(&webview, &shell)?;
     launcher_action(shell.launcher.clone(), Launcher::codex_installed).await
 }
 
@@ -924,19 +1080,19 @@ async fn codex_desktop_installed(
 /// runs; the Web page in this window stays as it is.
 #[tauri::command]
 async fn open_codex_desktop(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     shell: State<'_, Shell>,
 ) -> Result<(), String> {
-    require_live_web_window(&window, &shell)?;
+    require_live_web_window(&webview, &shell)?;
     launcher_action(shell.launcher.clone(), Launcher::open_codex).await
 }
 
 #[tauri::command]
 async fn notification_open_settings(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     shell: State<'_, Shell>,
 ) -> Result<(), String> {
-    require_live_web_window(&window, &shell)?;
+    require_live_web_window(&webview, &shell)?;
     let url = notifications::system_settings_url().ok_or_else(|| {
         "System notification settings cannot be opened on this platform".to_owned()
     })?;
@@ -946,6 +1102,118 @@ async fn notification_open_settings(
     })
     .await
     .map_err(|error| format!("Notification settings task failed: {error}"))?
+}
+
+#[tauri::command]
+async fn download_start(
+    app: AppHandle,
+    webview: tauri::Webview,
+    shell: State<'_, Shell>,
+    id: String,
+    session_id: String,
+    path: String,
+    suggested_name: Option<String>,
+) -> Result<(), String> {
+    let login_url = require_live_web_login_url(&webview, &shell)?;
+    download::start_workspace_download(
+        app,
+        shell.downloads.clone(),
+        login_url,
+        id,
+        session_id,
+        path,
+        suggested_name,
+    )
+}
+
+#[tauri::command]
+async fn download_cancel(
+    webview: tauri::Webview,
+    shell: State<'_, Shell>,
+    id: String,
+) -> Result<bool, String> {
+    require_live_web_window(&webview, &shell)?;
+    Ok(shell.downloads.cancel(&id))
+}
+
+#[tauri::command]
+async fn download_reveal(
+    webview: tauri::Webview,
+    shell: State<'_, Shell>,
+    id: String,
+) -> Result<(), String> {
+    require_live_web_window(&webview, &shell)?;
+    let downloads = shell.downloads.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        download::reveal_completed_download(&downloads, &id)
+    })
+    .await
+    .map_err(|error| format!("Reveal download task failed: {error}"))?
+}
+
+#[tauri::command]
+async fn sidebar_browser_ensure(
+    app: AppHandle,
+    webview: tauri::Webview,
+    shell: State<'_, Shell>,
+    tab_id: String,
+    bounds: sidebar_webview::SidebarBrowserBounds,
+    url: Option<String>,
+) -> Result<(), String> {
+    require_live_web_window(&webview, &shell)?;
+    shell
+        .sidebar_browser
+        .ensure(&app, &shell, tab_id, bounds, url)
+}
+
+#[tauri::command]
+fn sidebar_browser_navigate(
+    app: AppHandle,
+    webview: tauri::Webview,
+    shell: State<'_, Shell>,
+    tab_id: String,
+    url: String,
+) -> Result<(), String> {
+    require_live_web_window(&webview, &shell)?;
+    shell.sidebar_browser.navigate(&app, &shell, &tab_id, &url)
+}
+
+#[tauri::command]
+fn sidebar_browser_set_bounds(
+    app: AppHandle,
+    webview: tauri::Webview,
+    shell: State<'_, Shell>,
+    tab_id: String,
+    bounds: sidebar_webview::SidebarBrowserBounds,
+) -> Result<(), String> {
+    require_live_web_window(&webview, &shell)?;
+    shell
+        .sidebar_browser
+        .set_bounds(&app, &shell, &tab_id, bounds)
+}
+
+#[tauri::command]
+fn sidebar_browser_nav_action(
+    app: AppHandle,
+    webview: tauri::Webview,
+    shell: State<'_, Shell>,
+    tab_id: String,
+    action: String,
+) -> Result<(), String> {
+    require_live_web_window(&webview, &shell)?;
+    let parsed = sidebar_webview::SidebarNavAction::parse(&action)?;
+    shell.sidebar_browser.nav_action(&app, &tab_id, parsed)
+}
+
+#[tauri::command]
+fn sidebar_browser_close(
+    app: AppHandle,
+    webview: tauri::Webview,
+    shell: State<'_, Shell>,
+    tab_id: String,
+) -> Result<(), String> {
+    require_live_web_window(&webview, &shell)?;
+    shell.sidebar_browser.close(&app, &tab_id)
 }
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -1022,12 +1290,15 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             }),
             ensure_web,
             locale: locale.clone(),
+            theme: Mutex::new(None),
             visibility: Mutex::new(WindowVisibility::new(true)),
             zoom,
             zoom_op: tauri::async_runtime::Mutex::new(()),
             zoom_persist,
             notifications,
             notifications_persist,
+            downloads: Arc::new(download::DownloadManager::new()),
+            sidebar_browser: Arc::new(sidebar_webview::SidebarBrowserManager::new()),
         })
         .invoke_handler(tauri::generate_handler![
             get_state,
@@ -1042,21 +1313,52 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             window_close,
             window_set_theme,
             window_chrome_state,
+            context_menu::show_page_menu,
             window_visibility_get,
             window_zoom_get,
             window_zoom_step,
             window_zoom_set,
+            shortcut_recording_set,
+            startup_diagnostic_report,
             notification_get_state,
             notification_request_permission,
             notification_set_enabled,
             notification_send,
             notification_open_settings,
+            download_start,
+            download_cancel,
+            download_reveal,
             codex_desktop_installed,
-            open_codex_desktop
+            open_codex_desktop,
+            sidebar_browser_ensure,
+            sidebar_browser_navigate,
+            sidebar_browser_set_bounds,
+            sidebar_browser_nav_action,
+            sidebar_browser_close
         ])
         .on_window_event(|window, event| {
             if window.label() != MAIN {
+                #[cfg(target_os = "macos")]
+                if matches!(event, WindowEvent::Destroyed)
+                    && preview_window::is_preview_window_label(window.label())
+                {
+                    let app = window.app_handle();
+                    let main_visible = app
+                        .get_window(MAIN)
+                        .is_some_and(|main| main.is_visible().unwrap_or(false));
+                    if !main_visible
+                        && !preview_window::has_other_preview_windows(app, window.label())
+                    {
+                        let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+                    }
+                }
                 return;
+            }
+            #[cfg(target_os = "macos")]
+            if matches!(event, WindowEvent::Destroyed)
+                && let Err(error) = menu::set_accelerators_suppressed(window.app_handle(), false)
+            {
+                eprintln!("CodexHost: could not restore menu accelerators: {error}");
             }
             match event {
                 WindowEvent::CloseRequested { api, .. } => {
@@ -1095,6 +1397,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     // minimized=false across every check, so it never pauses.
                     schedule_window_hidden_refresh(window.app_handle());
                 }
+                WindowEvent::Destroyed => {
+                    if let Some(shell) = window.app_handle().try_state::<Shell>() {
+                        shell.sidebar_browser.close_all(window.app_handle());
+                    }
+                }
                 _ => (),
             }
         })
@@ -1107,6 +1414,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             let app_handle = app.handle().clone();
             let popup_app = app_handle.clone();
             let navigation_app = app_handle.clone();
+            let page_load_app = app_handle.clone();
             let permission_app = app_handle.clone();
             let path = if onboarding { ONBOARDING } else { LOADING };
             let builder = WebviewWindowBuilder::new(
@@ -1138,30 +1446,74 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     permission_response(&view.page, kind)
                 })
                 .on_navigation(move |url| match navigation_for(&navigation_app, url) {
-                    Navigation::Embedded | Navigation::Web => true,
+                    Navigation::Embedded | Navigation::Web | Navigation::WebPreviewResource => true,
                     Navigation::Browser => {
                         open_browser(url);
                         false
                     }
                     Navigation::Block => false,
                 })
-                .on_new_window(move |url, _features| {
-                    match navigation_for(&popup_app, &url) {
-                        Navigation::Browser => open_browser(&url),
-                        Navigation::Web => {
+                .on_page_load(move |window, payload| {
+                    if window.label() != MAIN || !matches!(payload.event(), PageLoadEvent::Started)
+                    {
+                        return;
+                    }
+                    #[cfg(target_os = "macos")]
+                    if let Err(error) = menu::set_accelerators_suppressed(&page_load_app, false) {
+                        eprintln!("CodexHost: could not restore menu accelerators: {error}");
+                    }
+                    let recovery = {
+                        let shell = page_load_app.state::<Shell>();
+                        shell.sidebar_browser.close_all(&page_load_app);
+                        let view = shell.view.lock().unwrap();
+                        main_page_recovery_url(&view.page, view.last_login.as_ref(), payload.url())
+                    };
+                    if let Some(login) = recovery {
+                        let app = page_load_app.clone();
+                        let _ = page_load_app.run_on_main_thread(move || {
+                            navigate(&app, login);
+                        });
+                    }
+                })
+                .on_new_window(move |url, features| {
+                    let (action, login_url) = new_window_action_for(&popup_app, &url);
+                    match action {
+                        NewWindowAction::Browser => {
+                            open_browser(&url);
+                            NewWindowResponse::Deny
+                        }
+                        NewWindowAction::PreviewWindow => {
+                            let (locale, theme) = {
+                                let shell = popup_app.state::<Shell>();
+                                (shell.locale.clone(), *shell.theme.lock().unwrap())
+                            };
+                            preview_window::open(
+                                &popup_app, &url, features, login_url, &locale, theme,
+                            )
+                        }
+                        NewWindowAction::MainWeb => {
                             let app = popup_app.clone();
                             let _ = popup_app.run_on_main_thread(move || {
-                                if navigation_for(&app, &url) == Navigation::Web {
+                                if new_window_action_for(&app, &url).0 == NewWindowAction::MainWeb {
                                     navigate(&app, url);
                                 }
                             });
+                            NewWindowResponse::Deny
                         }
-                        Navigation::Embedded | Navigation::Block => (),
+                        NewWindowAction::Deny => NewWindowResponse::Deny,
                     }
-                    NewWindowResponse::Deny
                 })
                 .on_download(download::handler)
                 .build()?;
+            context_menu::install(&window)?;
+            // With Tauri's `unstable` multi-webview feature enabled, the initial
+            // webview is built as a child webview and skips initial undecorated
+            // resize subclassing on Windows; explicitly re-applying resizable
+            // restores edge resizing without altering window style.
+            #[cfg(target_os = "windows")]
+            {
+                let _ = window.set_resizable(true);
+            }
             #[cfg(target_os = "macos")]
             if let Some(path) = drop_path {
                 let install = window.with_webview(move |webview| {
@@ -1177,6 +1529,25 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if install.is_err() {
                     eprintln!("CodexHost: could not enable macOS file drop staging");
                 }
+            }
+            // Dropped folders' absolute paths (macOS reports them from the hook above).
+            #[cfg(target_os = "linux")]
+            if window
+                .with_webview(|webview| linux_file_drop::install(&webview.inner()))
+                .is_err()
+            {
+                eprintln!("CodexHost: could not watch dropped folder paths");
+            }
+            #[cfg(target_os = "windows")]
+            if window
+                .with_webview(|webview| {
+                    if let Err(error) = windows_file_drop::install(&webview.controller()) {
+                        eprintln!("CodexHost: could not answer dropped folder paths: {error}");
+                    }
+                })
+                .is_err()
+            {
+                eprintln!("CodexHost: could not answer dropped folder paths");
             }
             let initial_scale = app.state::<Shell>().zoom.lock().unwrap().scale();
             if let Err(error) = window.set_zoom(initial_scale) {
@@ -1200,6 +1571,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 });
             }
             tray::install(&app_handle, &locale)?;
+            #[cfg(target_os = "macos")]
+            menu::install(&app_handle, &locale)?;
             let ready = ShellReady::publish(&launcher.data_dir)?;
             app.manage(ready);
             let worker_app = app_handle.clone();
@@ -1240,6 +1613,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             #[cfg(target_os = "macos")]
             drop(drop_staging.take());
             if let Some(shell) = app.try_state::<Shell>() {
+                shell.sidebar_browser.close_all(app);
                 // Flush any queued or in-flight zoom update before exiting (no-op if unchanged).
                 persist_latest_zoom(&shell.zoom, &shell.zoom_persist, &shell.launcher.data_dir);
                 persist_latest_notifications(
@@ -1273,9 +1647,42 @@ mod tests {
     use url::Url;
 
     use super::{
-        Page, Status, authorize_web_command, desktop_shell_user_agent, parse_window_theme,
+        Navigation, ONBOARDING, Page, Status, allow_navigation, authorize_web_command,
+        desktop_shell_user_agent, embedded, main_page_recovery_url, parse_window_theme,
         permission_response,
     };
+    use crate::navigation::LOADING;
+
+    #[test]
+    fn declares_startup_diagnostics_for_the_main_web_window() {
+        let capabilities: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/startup-diagnostics.json")).unwrap();
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+
+        assert_eq!(capabilities["webviews"], serde_json::json!([crate::MAIN]));
+        assert_eq!(
+            capabilities["permissions"],
+            serde_json::json!(["allow-startup-diagnostic-report"])
+        );
+        assert_eq!(capabilities["local"], serde_json::json!(false));
+        assert_eq!(
+            capabilities["remote"]["urls"],
+            serde_json::json!(["http://127.0.0.1:*/*", "http://localhost:*/*"])
+        );
+        assert!(
+            config["app"]["security"]["capabilities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item == "startup-diagnostics"),
+            "tauri.conf.json must enable the startup-diagnostics capability"
+        );
+        assert!(
+            include_str!("../build.rs").contains("\"startup_diagnostic_report\""),
+            "the command must be listed for the generated permission"
+        );
+    }
 
     #[test]
     fn desktop_shell_user_agent_keeps_platform_and_shell_token() {
@@ -1352,6 +1759,10 @@ mod tests {
         let localhost = Url::parse("http://localhost:4400/").unwrap();
         let embedded_page = Url::parse("tauri://localhost/loading.html").unwrap();
         let with_userinfo = Url::parse("http://user@127.0.0.1:4400/").unwrap();
+        let same_origin_blob =
+            Url::parse("blob:http://127.0.0.1:4400/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee").unwrap();
+        let same_origin_media =
+            Url::parse("http://127.0.0.1:4400/api/file?path=%2Ftmp%2Fpreview.png").unwrap();
 
         assert!(authorize_web_command(&Page::Web, Some(&login), &same_origin).is_ok());
         assert!(authorize_web_command(&Page::Onboarding, Some(&login), &same_origin).is_err());
@@ -1369,5 +1780,86 @@ mod tests {
         assert!(authorize_web_command(&Page::Web, Some(&login), &localhost).is_err());
         assert!(authorize_web_command(&Page::Web, Some(&login), &embedded_page).is_err());
         assert!(authorize_web_command(&Page::Web, Some(&login), &with_userinfo).is_err());
+        assert!(authorize_web_command(&Page::Web, Some(&login), &same_origin_blob).is_err());
+        assert!(authorize_web_command(&Page::Web, Some(&login), &same_origin_media).is_err());
+    }
+
+    #[test]
+    fn allows_embedded_navigation_only_for_matching_shell_page() {
+        let login = Url::parse("http://127.0.0.1:4400/?token=secret").unwrap();
+        let spa = Url::parse("http://127.0.0.1:4400/?session=abc").unwrap();
+        let onboarding = embedded(ONBOARDING);
+        let loading = embedded(LOADING);
+
+        assert_eq!(
+            allow_navigation(&Page::Onboarding, None, &onboarding),
+            Navigation::Embedded
+        );
+        assert_eq!(
+            allow_navigation(&Page::Onboarding, None, &loading),
+            Navigation::Block
+        );
+        assert_eq!(
+            allow_navigation(&Page::Loading(Status::Starting, None), None, &loading),
+            Navigation::Embedded
+        );
+        assert_eq!(
+            allow_navigation(&Page::Loading(Status::Starting, None), None, &onboarding),
+            Navigation::Block
+        );
+        assert_eq!(
+            allow_navigation(&Page::Web, Some(&login), &spa),
+            Navigation::Web
+        );
+        assert_eq!(
+            allow_navigation(&Page::Web, Some(&login), &onboarding),
+            Navigation::Block
+        );
+        assert_eq!(
+            allow_navigation(&Page::Web, Some(&login), &loading),
+            Navigation::Block
+        );
+        assert_eq!(
+            allow_navigation(&Page::Dormant, Some(&login), &onboarding),
+            Navigation::Block
+        );
+    }
+
+    #[test]
+    fn restores_main_window_if_top_level_frame_lands_on_bare_preview_resource() {
+        let login = Url::parse("http://127.0.0.1:4400/?token=secret").unwrap();
+        let spa = Url::parse("http://127.0.0.1:4400/?session=abc").unwrap();
+        let blob =
+            Url::parse("blob:http://127.0.0.1:4400/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee").unwrap();
+        let api_image =
+            Url::parse("http://127.0.0.1:4400/api/file?path=%2Ftmp%2Fdemo.png").unwrap();
+        let onboarding = embedded(ONBOARDING);
+        let loading = embedded(LOADING);
+
+        assert_eq!(main_page_recovery_url(&Page::Web, Some(&login), &spa), None);
+        assert_eq!(
+            main_page_recovery_url(&Page::Web, Some(&login), &blob),
+            Some(login.clone())
+        );
+        assert_eq!(
+            main_page_recovery_url(&Page::Web, Some(&login), &api_image),
+            Some(login.clone())
+        );
+        assert_eq!(
+            main_page_recovery_url(&Page::Web, Some(&login), &onboarding),
+            Some(login.clone())
+        );
+        assert_eq!(
+            main_page_recovery_url(&Page::Web, Some(&login), &loading),
+            Some(login.clone())
+        );
+        assert_eq!(
+            main_page_recovery_url(&Page::Onboarding, Some(&login), &blob),
+            None
+        );
+        assert_eq!(
+            main_page_recovery_url(&Page::Onboarding, Some(&login), &onboarding),
+            None
+        );
     }
 }

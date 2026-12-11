@@ -1,9 +1,12 @@
 /**
- * Machine selection for the usage statistics page. Each Host aggregates its own machine, so the
- * page reads one Host at a time and this module owns the selector's option list.
+ * Machine selection for the usage statistics page. Each Host aggregates its own machine; the page
+ * reads one Host, or every offered Host at once for the combined view, and this module owns the
+ * selector's option list.
  */
 
 export const LOCAL_USAGE_HOST_ID = "local";
+/** Selector key of the combined view; never a Host ID. */
+export const ALL_USAGE_HOSTS = "\u0000all";
 
 /** One machine whose usage the page can read. */
 export interface RendererUsageStatisticsHost {
@@ -27,18 +30,18 @@ export interface UsageHostOption {
 }
 
 /**
- * Selector options: the local Host first and always present, then every offered machine under its
- * given name or raw Host ID. The current selection stays visible even when it is no longer
- * offered, so a disconnected Host remains selected and switchable instead of silently changing
- * which machine the numbers describe.
+ * Selector options: "all machines" once there is more than one, then the local Host, always
+ * present, then every offered machine under its given name or raw Host ID. The current selection
+ * stays visible even when it is no longer offered, so a disconnected Host remains selected and
+ * switchable instead of silently changing which machine the numbers describe.
  */
 export function usageHostOptions(
   hosts: readonly RendererUsageStatisticsHost[] | undefined,
-  localLabel: string,
+  labels: { local: string; all: string },
   selected: string,
 ): UsageHostOption[] {
-  const options: UsageHostOption[] = [{ key: LOCAL_USAGE_HOST_ID, label: localLabel }];
-  const seen = new Set([LOCAL_USAGE_HOST_ID]);
+  const options: UsageHostOption[] = [{ key: LOCAL_USAGE_HOST_ID, label: labels.local }];
+  const seen = new Set([LOCAL_USAGE_HOST_ID, ALL_USAGE_HOSTS]);
   const add = (hostId: string, label: string | undefined): void => {
     if (hostId.length === 0 || seen.has(hostId)) return;
     seen.add(hostId);
@@ -46,7 +49,24 @@ export function usageHostOptions(
   };
   for (const host of hosts ?? []) add(host.hostId, host.label);
   if (!seen.has(selected)) add(selected, undefined);
+  if (options.length > 1 || selected === ALL_USAGE_HOSTS) {
+    options.unshift({ key: ALL_USAGE_HOSTS, label: labels.all });
+  }
   return options;
+}
+
+/** Host IDs one selection reads: every offered machine for the combined view. */
+export function usageHostIds(
+  hosts: readonly RendererUsageStatisticsHost[] | undefined,
+  selected: string,
+): string[] {
+  if (selected !== ALL_USAGE_HOSTS) return [selected];
+  return [
+    ...new Set([
+      LOCAL_USAGE_HOST_ID,
+      ...(hosts ?? []).map((host) => host.hostId).filter((hostId) => hostId.length > 0),
+    ]),
+  ];
 }
 
 export interface LatestKeyGuard<K> {

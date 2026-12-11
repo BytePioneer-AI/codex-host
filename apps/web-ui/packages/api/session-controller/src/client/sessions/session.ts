@@ -33,6 +33,7 @@ import type {
 import type {
   BeginSubmissionInput,
   PendingSubmissionRetirement,
+  PromptOptions,
   SessionFace,
   SubmissionHandle,
 } from "../contract/session.ts";
@@ -58,6 +59,18 @@ import type { SessionJournalCache, SessionViewData } from "./recent-views.ts";
 import type { ProjectionsBaseline } from "./projection-store.ts";
 import { resolvedClientTimeZone } from "../time-zone.ts";
 import { ClientAssistantStream, type ClientAssistantStreamResult } from "./assistant-stream.ts";
+
+/** Normalize non-RemoteFailure open/stream exceptions into RemoteError so UI enters openState = "error". */
+function toRemoteOpenFailure(error: unknown, fallbackMessage: string): RemoteFailure {
+  if (isRemoteFailure(error)) return error;
+  const message =
+    error instanceof Error && error.message.trim() !== ""
+      ? error.message
+      : typeof error === "string" && error.trim() !== ""
+        ? error
+        : fallbackMessage;
+  return new RemoteError("gateway/internal", message, {}, { cause: error });
+}
 
 function projectionsBaseline(value: SessionProjectionBaseline): ProjectionsBaseline {
   return {
@@ -357,21 +370,24 @@ export class Session implements SessionFace {
   }
 
   /**
-   * Send (queue/steer passed through 1:1); failures land in the snapshot's promptError.
+   * Send (queue/steer passed through 1:1); failures land in the snapshot's promptError
+   * unless suppressed by `options.suppressError`.
    * @param content - text, browser-owned temporary image uploads, and staged-file receipts.
    * @param mode - queue appends after the current turn; steer interrupts it.
    * @param signal - optional caller cancellation for the complete admission round-trip.
    * @param requestId - identity from {@link beginSubmission}; a failed identified prompt retires its echo.
-   * @returns the prompt result (also mirrored into promptError on failure).
+   * @param options - optional delivery controls.
+   * @returns the prompt result (also mirrored into promptError on unsuppressed failure).
    */
   async prompt(
     content: PromptContentPart[],
     mode: "queue" | "steer",
     signal?: AbortSignal,
     requestId?: SessionRequestId,
+    options?: PromptOptions,
   ): Promise<RemoteResult<SessionPromptValue>> {
     if (this.submissionTarget !== undefined)
-      return this.submissionTarget.prompt(content, mode, signal, requestId);
+      return this.submissionTarget.prompt(content, mode, signal, requestId, options);
     const submittedRequestId = requestId ?? (randomUUID() as SessionRequestId);
     this.promptError = null;
     this.lastAgentError = null;
@@ -453,7 +469,9 @@ export class Session implements SessionFace {
         result = { ok: true, value: { accepted: true } };
       if (!result.ok) {
         if (requestId !== undefined) owner.retireFailedSubmission(requestId);
-        owner.promptError = { op: "send", error: result.error, requestId: submittedRequestId };
+        if (!options?.suppressError?.(result.error)) {
+          owner.promptError = { op: "send", error: result.error, requestId: submittedRequestId };
+        }
         owner.notifier.markDirty();
         return result;
       }
@@ -915,10 +933,14 @@ export class Session implements SessionFace {
       this.openState = "open";
     } catch (error) {
       if (generation !== this.openGeneration || this.events !== events) return;
-      if (!isRemoteFailure(error)) throw error;
+      const failure = toRemoteOpenFailure(error, "Failed to open session history.");
+      if (!isRemoteFailure(error)) {
+        console.error(`[session-controller] session open failed (${this.sessionId}):`, error);
+      }
       this.events = undefined;
       this.openState = "error";
-      this.openError = error;
+      this.openError = failure;
+      void events.dispose();
     } finally {
       if (generation === this.openGeneration) this.notifier.markDirty();
     }
@@ -935,6 +957,7 @@ export class Session implements SessionFace {
             ? undefined
             : projectionsBaseline(change.page.projections),
           change.page.assistantStream,
+          change.unchanged === true,
         );
         break;
       case "prepend":
@@ -968,11 +991,26 @@ export class Session implements SessionFace {
     hasMore: boolean,
     projections?: ProjectionsBaseline,
     assistantStream?: SessionAssistantStreamBaseline,
+    unchanged = false,
   ): void {
     // A durable gap-repair page has no assistant baseline. Clearing transient
     // attempts makes a held notification reopen follow once for an atomic
     // page/baseline pair instead of applying it to an unrelated repair cut.
+    const currentSnapshot = this.eventSource.getSnapshot();
     const visible = this.assistantStream.replace(entries, assistantStream);
+    const hasTransientEntry =
+      assistantStream?.activeAttempt !== undefined ||
+      visible.some((entry) => entry.type === "transient") ||
+      currentSnapshot.entries.some((entry) => entry.type === "transient");
+    const sameWindow =
+      unchanged &&
+      !hasTransientEntry &&
+      visible.length === currentSnapshot.entries.length &&
+      hasMore === currentSnapshot.hasMore &&
+      visible.every((entry, index) => {
+        const current = currentSnapshot.entries[index];
+        return current?.type === entry.type && current.event.seq === entry.event.seq;
+      });
     this.baseSeq = SessionLogOffset(entries[0]?.event.seq ?? 0);
     this.hasMore = hasMore;
     if (this.pendingHistory !== null) {
@@ -983,7 +1021,9 @@ export class Session implements SessionFace {
     if (visible.some((entry) => entry.event.type === "turn/start"))
       this.firstPromptPendingTurn = false;
     if (projections !== undefined) this.projections.seed(projections, WEB_FOLLOW_PROJECTION_KEYS);
-    this.eventSource.replace(visible, hasMore);
+    if (!sameWindow) {
+      this.eventSource.replace(visible, hasMore);
+    }
     // A new follow baseline replaces confirmed optimistic inputs with Host-owned rows.
     // Receipt-backed inputs are accepted, not failed, even if their history is outside this window.
     if (projections !== undefined) {
@@ -1261,13 +1301,16 @@ export class Session implements SessionFace {
   /** Publish a terminal background failure only while this stream still owns the Session. */
   private failEventStream(events: SessionEventStream, generation: number, error: unknown): void {
     if (generation !== this.openGeneration || this.events !== events) return;
-    if (!isRemoteFailure(error)) throw error;
+    const failure = toRemoteOpenFailure(error, "Session event stream failed.");
+    if (!isRemoteFailure(error)) {
+      console.error(`[session-controller] session stream failed (${this.sessionId}):`, error);
+    }
     this.openGeneration++;
     this.cachedJournal = events.capture();
     this.events = undefined;
     this.openPromise = null;
     this.openState = "error";
-    this.openError = error;
+    this.openError = failure;
     void events.dispose();
     this.notifier.markDirty();
   }

@@ -2,8 +2,13 @@
 import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { posix } from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import type { ReadableStream as WebReadableStream } from "node:stream/web";
+import { z } from "zod";
 import * as c from "@codexhost/shared-contracts";
 import { imageViewProjectionKey, type ChThreadView } from "./ch-thread-view.ts";
+import { parseContentLength } from "./http-content-length.ts";
 import {
   imagePath,
   localImagePath,
@@ -22,8 +27,9 @@ import {
 } from "./peer-image-http.ts";
 import { readPeerJson } from "./peer-request-error.ts";
 import { RpcError } from "./transport.ts";
-import type { WebFileRef } from "./web-files.ts";
+import { WEB_FILE_ATTACHMENT_PREFIX, type WebFileRef } from "./web-files.ts";
 import { inspectImage, WEB_IMAGE_LIMITS, type WebImageRef } from "./web-images.ts";
+import { formatAttachmentContentDisposition } from "./workspace-file-actions.ts";
 
 export type PeerAttachmentEndpoint = Pick<PeerHostClient, "record" | "state" | "manifest"> &
   Partial<Pick<PeerHostClient, "outboundFetchOptions">>;
@@ -46,6 +52,26 @@ export interface RemotePeerAttachmentsOptions {
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
 const DEFAULT_UPLOAD_TIMEOUT_MS = 120_000;
+const LOCAL_GROUP_ROOM_ID_SCHEMA = z.uuidv4();
+
+function fallbackGroupDownloadName(attachmentId: string): string {
+  if (attachmentId.startsWith(WEB_FILE_ATTACHMENT_PREFIX)) {
+    const rest = attachmentId.slice(WEB_FILE_ATTACHMENT_PREFIX.length);
+    const slash = rest.indexOf("/");
+    if (slash > 0) {
+      try {
+        const decoded = decodeURIComponent(rest.slice(slash + 1));
+        if (decoded) return decoded;
+      } catch {
+        /* Fallback to generic download filename. */
+      }
+    }
+  } else if (attachmentId.startsWith("web-image:")) {
+    const leaf = attachmentId.slice("web-image:".length);
+    if (leaf) return leaf;
+  }
+  return "download";
+}
 
 function sha256Hex(value: string): string {
   return createHash("sha256").update(value).digest("hex");
@@ -191,11 +217,30 @@ export class RemotePeerAttachments {
     return peer?.state === "connected" && peer.manifest?.capabilities?.attachments === 1;
   }
 
+  groupAttachmentsSupported(peer: PeerAttachmentEndpoint | undefined): boolean {
+    return peer?.state === "connected" && peer.manifest?.capabilities?.groupAttachments === 1;
+  }
+
   private requireSupported(peer: PeerAttachmentEndpoint | undefined): PeerAttachmentEndpoint {
     if (!this.supported(peer) || !peer) {
       throw new RpcError(
         "remote/attachments-unsupported",
         "Remote peer does not support attachments.",
+      );
+    }
+    return peer;
+  }
+
+  private requireGroupAttachmentsSupported(
+    peer: PeerAttachmentEndpoint | undefined,
+  ): PeerAttachmentEndpoint {
+    if (!peer || peer.state !== "connected") {
+      throw new RpcError("remote/offline", "Remote peer is offline.");
+    }
+    if (peer.manifest?.capabilities?.groupAttachments !== 1) {
+      throw new RpcError(
+        "remote/group-attachments-unsupported",
+        "Remote peer does not support group attachments; update the remote host.",
       );
     }
     return peer;
@@ -536,6 +581,249 @@ export class RemotePeerAttachments {
               ? "image unavailable"
               : status === 413
                 ? "image too large"
+                : "request rejected";
+          writeProxyError(response, status, message, isHead);
+          return;
+        }
+      }
+      writeProxyError(response, 502, "remote peer unavailable", isHead);
+    } finally {
+      abort.abort();
+      response.off("close", onClose);
+    }
+  }
+
+  async uploadGroupAttachment(
+    peer: PeerAttachmentEndpoint | undefined,
+    roomId: string,
+    chunks: AsyncIterable<Uint8Array>,
+    name?: string,
+    imageMediaType?: string,
+    contentLength?: number,
+  ): Promise<c.GroupAttachment> {
+    const activePeer = this.requireGroupAttachmentsSupported(peer);
+    const parsedRoomId = LOCAL_GROUP_ROOM_ID_SCHEMA.safeParse(roomId);
+    if (!parsedRoomId.success) {
+      throw new RpcError("session/attachment-invalid", "Invalid remote roomId.");
+    }
+    const query = new URLSearchParams({ roomId: parsedRoomId.data });
+    if (name !== undefined) query.set("name", name);
+    if (imageMediaType !== undefined) query.set("imageMediaType", imageMediaType);
+
+    const response = await peerFetch(
+      activePeer.record,
+      `/api/peer/v1/group-attachments/upload?${query.toString()}`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/octet-stream",
+          ...(contentLength === undefined ? {} : { "content-length": String(contentLength) }),
+        },
+        body: toReadableStream(chunks),
+        duplex: "half",
+        timeoutMs: this.uploadTimeoutMs,
+        ...activePeer.outboundFetchOptions?.(),
+      },
+    );
+    const payload = await readPeerJson(
+      response,
+      "remote/request-failed",
+      "Remote peer returned an invalid group upload response",
+    );
+    const parsed = c.remotePeerGroupUploadResultSchema.safeParse(payload);
+    if (!parsed.success) {
+      throw new RpcError(
+        "remote/request-failed",
+        "Remote peer returned an invalid group upload response",
+      );
+    }
+    if (!parsed.data.ok) {
+      throw new RpcError(
+        parsed.data.error.code,
+        parsed.data.error.message,
+        parsed.data.error.details ?? {},
+      );
+    }
+    return parsed.data.value;
+  }
+
+  async serveGroupImage(
+    peer: PeerAttachmentEndpoint | undefined,
+    attachmentId: string,
+    request: IncomingMessage,
+    response: ServerResponse,
+  ): Promise<void> {
+    const isHead = request.method === "HEAD";
+    if (request.method !== "GET" && !isHead) {
+      writeProxyError(response, 405, "method not allowed", false);
+      return;
+    }
+    if (!attachmentId.startsWith("web-image:")) {
+      writeProxyError(response, 400, "invalid attachment id", isHead);
+      return;
+    }
+    if (!this.groupAttachmentsSupported(peer) || !peer) {
+      writeProxyError(response, 404, "image unavailable", isHead);
+      return;
+    }
+    const abort = new AbortController();
+    const onClose = () => {
+      if (!response.writableEnded) abort.abort();
+    };
+    response.once("close", onClose);
+    const query = new URLSearchParams({ id: attachmentId });
+    const condition = request.headers["if-none-match"];
+    try {
+      const upstream = await peerFetch(
+        peer.record,
+        `/api/peer/v1/group-attachments/image?${query.toString()}`,
+        {
+          method: isHead ? "HEAD" : "GET",
+          headers: {
+            "accept-encoding": "identity",
+            ...(condition === undefined ? {} : { "if-none-match": condition }),
+          },
+          signal: abort.signal,
+          timeoutMs: this.requestTimeoutMs,
+          ...peer.outboundFetchOptions?.(),
+        },
+      );
+      const etag = peerImageETag(upstream.headers.get("etag"));
+      if (upstream.status === 304 && etag && matchesImageETag(condition, etag)) {
+        response.writeHead(304, peerImageCacheHeaders(etag)).end();
+        return;
+      }
+      const remoteType =
+        upstream.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+      if (upstream.status !== 200 || !WEB_IMAGE_LIMITS.mediaTypes.includes(remoteType)) {
+        await upstream.body?.cancel().catch(() => undefined);
+        writeProxyError(response, 502, "remote peer returned non-image response", isHead);
+        return;
+      }
+      const length = peerImageLength(upstream);
+      if (isHead) {
+        response
+          .writeHead(200, {
+            ...peerImageCacheHeaders(etag),
+            "Content-Type": remoteType,
+            ...(length === undefined ? {} : { "Content-Length": String(length) }),
+          })
+          .end();
+        return;
+      }
+      await servePeerImageBody(upstream, response, etag, length);
+    } catch (error) {
+      if (response.writableEnded || response.destroyed) return;
+      if (error instanceof RpcError) {
+        const reason = "reason" in error.details ? error.details.reason : undefined;
+        if (reason === "IMAGE_TOO_LARGE" || reason === "IMAGE_TOO_MANY_PIXELS") {
+          writeProxyError(response, 413, "image too large", isHead);
+          return;
+        }
+        if (error.code === "session/attachment-invalid") {
+          writeProxyError(response, 502, "remote peer returned invalid image", isHead);
+          return;
+        }
+        const status = extractPeerHttpStatus(error);
+        if (status !== undefined && status >= 400 && status < 500) {
+          const message =
+            status === 404
+              ? "image unavailable"
+              : status === 413
+                ? "image too large"
+                : "request rejected";
+          writeProxyError(response, status, message, isHead);
+          return;
+        }
+      }
+      writeProxyError(response, 502, "remote peer unavailable", isHead);
+    } finally {
+      abort.abort();
+      response.off("close", onClose);
+    }
+  }
+
+  async serveGroupDownload(
+    peer: PeerAttachmentEndpoint | undefined,
+    attachmentId: string,
+    name: string | undefined,
+    request: IncomingMessage,
+    response: ServerResponse,
+  ): Promise<void> {
+    const isHead = request.method === "HEAD";
+    if (request.method !== "GET" && !isHead) {
+      writeProxyError(response, 405, "method not allowed", false);
+      return;
+    }
+    if (
+      !attachmentId.startsWith(WEB_FILE_ATTACHMENT_PREFIX) &&
+      !attachmentId.startsWith("web-image:")
+    ) {
+      writeProxyError(response, 400, "invalid attachment id", isHead);
+      return;
+    }
+    if (!peer || peer.state !== "connected") {
+      writeProxyError(response, 502, "remote peer unavailable", isHead);
+      return;
+    }
+    if (peer.manifest?.capabilities?.groupAttachments !== 1) {
+      writeProxyError(response, 501, "remote peer upgrade required", isHead);
+      return;
+    }
+    const abort = new AbortController();
+    const onClose = () => {
+      if (!response.writableEnded) abort.abort();
+    };
+    response.once("close", onClose);
+    const query = new URLSearchParams({ id: attachmentId });
+    if (name !== undefined && name.trim().length > 0) query.set("name", name.trim());
+    try {
+      const upstream = await peerFetch(
+        peer.record,
+        `/api/peer/v1/group-attachments/download?${query.toString()}`,
+        {
+          method: isHead ? "HEAD" : "GET",
+          headers: { "accept-encoding": "identity" },
+          signal: abort.signal,
+          stream: true,
+          timeoutMs: this.requestTimeoutMs,
+          ...peer.outboundFetchOptions?.(),
+        },
+      );
+      if (upstream.status !== 200) {
+        await upstream.body?.cancel().catch(() => undefined);
+        writeProxyError(response, 502, "remote peer unavailable", isHead);
+        return;
+      }
+      const length = parseContentLength(upstream.headers.get("content-length"));
+      const displayName = name?.trim() || fallbackGroupDownloadName(attachmentId);
+      response.writeHead(200, {
+        "Content-Type": "application/octet-stream",
+        "Content-Disposition": formatAttachmentContentDisposition(displayName),
+        ...(length === undefined ? {} : { "Content-Length": String(length) }),
+        "Cache-Control": "private, no-store",
+        ...PEER_IMAGE_SECURITY_HEADERS,
+      });
+      if (isHead || upstream.body === null) {
+        await upstream.body?.cancel().catch(() => undefined);
+        response.end();
+        return;
+      }
+      await pipeline(Readable.fromWeb(upstream.body as WebReadableStream<Uint8Array>), response);
+    } catch (error) {
+      if (response.writableEnded || response.destroyed) return;
+      if (response.headersSent) {
+        response.destroy();
+        return;
+      }
+      if (error instanceof RpcError) {
+        const status = extractPeerHttpStatus(error);
+        if (status !== undefined && status >= 400 && status < 500) {
+          const message =
+            status === 404
+              ? "file unavailable"
+              : status === 400
+                ? "invalid attachment id"
                 : "request rejected";
           writeProxyError(response, status, message, isHead);
           return;

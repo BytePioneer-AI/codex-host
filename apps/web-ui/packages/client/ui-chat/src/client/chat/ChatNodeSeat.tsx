@@ -1,9 +1,5 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import {
-  CodeBlockFoldMemoryProvider,
-  JsonBlock,
-  useCodeBlockFoldMemory,
-} from "@deepseek-ai/dsh-client-ui-primitives";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { JsonBlock } from "@deepseek-ai/dsh-client-ui-primitives";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import type {
   ConversationLocationDataStore,
@@ -24,12 +20,22 @@ import {
 } from "../contract/turn-process.ts";
 import { storedTurnProcessEntry } from "../stores.ts";
 import { useNearViewport } from "./near-viewport.ts";
-import { useSearchableHidden } from "./searchable-hidden.ts";
+import {
+  isSearchableHiddenSupported,
+  useDeferredSearchableMount,
+  useSearchableHidden,
+} from "./searchable-hidden.ts";
 import { useTurnAnnotations } from "./turn-annotations.ts";
 import css from "./ChatView.module.css";
 
 interface ChatNodeSeatProps extends Omit<ChatNodeOwnerProps, "responseAnnotations"> {
   readonly nodeKey: string;
+  /** Optional node key targeted by an active response-annotation jump so folded process seats auto-expand. */
+  readonly revealNodeKey?: string | undefined;
+  /** True when an ancestor collapsed group currently hides this member from view. */
+  readonly hiddenByAncestor?: boolean | undefined;
+  /** True only for a single lead member piggybacking on a freshly idle-hydrated parent group. */
+  readonly deferParentHydrated?: boolean | undefined;
   /** A replaced Builder must rebind keyed hooks even when references and keys survive. */
   readonly nodeStore: ChatNodeStore;
   readonly useChatNode: ChatViewSlotProps["useChatNode"];
@@ -39,12 +45,6 @@ interface ChatNodeSeatProps extends Omit<ChatNodeOwnerProps, "responseAnnotation
   readonly actions: ChatViewSlotProps["actions"];
   readonly renderSlot: ChatViewSlotProps["renderSlot"];
   readonly t: ChatViewSlotProps["t"];
-  /** Whether this row's slot content should be mounted. Nested group members stay mounted. */
-  readonly mounted?: boolean;
-  /** Reserved height (px) while unmounted; ignored for hidden or zero-height seats. */
-  readonly placeholderHeight?: number;
-  /** Registers this top-level row shell with the transcript virtualizer. */
-  readonly registerRow?: (flowKey: string, element: HTMLDivElement | null) => void;
 }
 
 type RoutedChatNodeOwner = {
@@ -256,6 +256,9 @@ function seatEmptyCoordinatorFor(doc: Document): SeatEmptyCoordinator | null {
  */
 export const ChatNodeSeat = memo(function ChatNodeSeat({
   nodeKey,
+  revealNodeKey,
+  hiddenByAncestor,
+  deferParentHydrated,
   groupPart,
   nodeStore,
   useChatNode,
@@ -276,9 +279,6 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
   actions,
   renderSlot,
   t,
-  mounted = true,
-  placeholderHeight,
-  registerRow,
 }: ChatNodeSeatProps) {
   const node = useChatNode(nodeKey);
   const routedNode = node as ChatNode | undefined;
@@ -312,23 +312,26 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
     foldCompleted &&
     processPresentation.turn === processSpec.turn &&
     (processPresentation.turnStarted || processPresentation.turnClosed);
-  const processAnswer =
+  const answerResponse =
     routedNode !== undefined &&
     processWindowReady &&
     !liveProcess &&
     groupPart !== "reasoning" &&
     routedNode.kind === "assistant-step" &&
-    routedNode.data.step === processSpec.answerStep;
+    processSpec.answerSteps.includes(routedNode.data.step);
+  const lastAnswerResponse =
+    answerResponse && routedNode !== undefined && routedNode.data.step === processSpec.answerStep;
   // Live rows retain their first-token anchor, not their later settlement seq.
   const processMember =
     routedNode !== undefined &&
     processWindowReady &&
-    !processAnswer &&
+    !answerResponse &&
     !TURN_PROCESS_INDEPENDENT_KINDS.has(routedNode.kind) &&
     !isIndependentProcessToolNode(routedNode) &&
     routedNode.anchorSeq >= processSpec.processStartSeq;
-  const ownsDisclosure = routedNode?.kind === "turn-process" || processAnswer;
-  const foldable = processWindowReady && (liveProcess || processMember || ownsDisclosure);
+  const ownsDisclosure = routedNode?.kind === "turn-process" || lastAnswerResponse;
+  const foldable =
+    processWindowReady && (liveProcess || processMember || answerResponse || ownsDisclosure);
   const turnProcess = useMemo(
     () =>
       processSpec === undefined
@@ -353,13 +356,47 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
   );
   const controllerInactive = routedNode?.kind === "turn-process" && foldCompleted && !foldable;
   const compactAnswer =
-    processAnswer && foldable && processPresentation.compactAnswer && !processOpen;
+    lastAnswerResponse && foldable && processPresentation.compactAnswer && !processOpen;
   const processHidden = controllerInactive || (foldable && processMember && !processOpen);
+  const searchableHidden = isSearchableHiddenSupported();
   const revealProcess = useCallback(() => {
     if (processMember) setOpen(true);
   }, [processMember, setOpen]);
   const wrapperRef = useSearchableHidden(processHidden, revealProcess);
-  useNearViewport(wrapperRef, Boolean(mounted) && node !== undefined && !processHidden);
+  const deferredHidden = processHidden || (searchableHidden && hiddenByAncestor === true);
+  const searchableReady = useDeferredSearchableMount(
+    deferredHidden,
+    wrapperRef,
+    deferParentHydrated === true,
+  );
+  const [mountedWhileVisible, setMountedWhileVisible] = useState(!deferredHidden);
+  if (!deferredHidden && !mountedWhileVisible) {
+    setMountedWhileVisible(true);
+  }
+  const shouldRenderSlot = !deferredHidden || searchableReady || mountedWhileVisible;
+  useLayoutEffect(() => {
+    if (revealNodeKey === nodeKey && foldable && !processOpen) {
+      setOpen(true);
+      return;
+    }
+    if (processHidden && mountedWhileVisible && !searchableHidden) {
+      const element = wrapperRef.current;
+      if (element === null || !element.contains(element.ownerDocument.activeElement)) {
+        setMountedWhileVisible(false);
+      }
+    }
+  }, [
+    foldable,
+    mountedWhileVisible,
+    nodeKey,
+    processHidden,
+    processOpen,
+    revealNodeKey,
+    searchableHidden,
+    setOpen,
+    wrapperRef,
+  ]);
+  useNearViewport(wrapperRef, node !== undefined && !processHidden);
   const flowKey =
     routedNode === undefined
       ? undefined
@@ -369,11 +406,11 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
   const hasRow = routedNode !== undefined && flowKey !== undefined;
   const nodeKind = routedNode?.kind;
   // Reflect an empty direct `conversation.chat.node` slot onto the row shell so CSS
-  // can collapse empty seats without `:has()` sibling selectors inside container queries.
+  // can collapse empty seats without `:has()` sibling selectors.
   useLayoutEffect(() => {
     const element = wrapperRef.current;
     if (element === null) return;
-    if (!mounted || !hasRow) {
+    if (!hasRow || !shouldRenderSlot) {
       if (element.hasAttribute(CHAT_EMPTY_ATTRIBUTE)) {
         element.removeAttribute(CHAT_EMPTY_ATTRIBUTE);
       }
@@ -388,23 +425,8 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
     return () => {
       coordinator.unobserve(element);
     };
-  }, [mounted, hasRow, flowKey, nodeKind, wrapperRef]);
-  useLayoutEffect(() => {
-    if (registerRow === undefined || flowKey === undefined) return;
-    const element = wrapperRef.current;
-    if (element === null) return;
-    registerRow(flowKey, element);
-    return () => {
-      registerRow(flowKey, null);
-    };
-  }, [registerRow, flowKey, wrapperRef]);
+  }, [hasRow, shouldRenderSlot, flowKey, nodeKind, wrapperRef]);
   const [disclosureReset] = useState(() => createSnapshotStore(0));
-  const inheritedFoldMemory = useCodeBlockFoldMemory();
-  const ownFoldMemoryRef = useRef<Map<string, boolean> | null>(null);
-  if (inheritedFoldMemory === undefined && ownFoldMemoryRef.current === null) {
-    ownFoldMemoryRef.current = new Map();
-  }
-  const foldMemory = inheritedFoldMemory ?? ownFoldMemoryRef.current!;
   // A reply resolves its annotation citations against the message it answers.
   const responseAnnotations = useTurnAnnotations(nodeStore, turn);
   const turnData = turnDataOf(routedNode);
@@ -460,8 +482,6 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
   // keyed-slot entry passed alongside that same Node. TypeScript does not
   // distribute an object containing a union into a union of objects itself.
   const routedOwner = { ...owner, node: routedNode } as RoutedChatNodeOwner;
-  const virtualizedPlaceholder =
-    !mounted && !processHidden && placeholderHeight !== undefined && placeholderHeight > 0;
   return (
     <div
       ref={wrapperRef}
@@ -476,12 +496,9 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
       data-turn-process-member={processMember || undefined}
       data-turn-process-hidden={processHidden || undefined}
       data-turn-process-answer={compactAnswer || undefined}
-      data-chat-virtualized={virtualizedPlaceholder ? "" : undefined}
-      style={virtualizedPlaceholder ? { minHeight: placeholderHeight } : undefined}
     >
-      {mounted ? (
-        <CodeBlockFoldMemoryProvider memory={foldMemory} scope={flowKey}>
-          {renderSlot("conversation.chat.node", routedOwner, {
+      {shouldRenderSlot
+        ? renderSlot("conversation.chat.node", routedOwner, {
             entryKey: routedNode.kind,
             hookContext,
             fallback: (
@@ -491,9 +508,8 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
                 truncatedLabel={(total) => t("json.truncated", { total })}
               />
             ),
-          })}
-        </CodeBlockFoldMemoryProvider>
-      ) : null}
+          })
+        : null}
     </div>
   );
 });

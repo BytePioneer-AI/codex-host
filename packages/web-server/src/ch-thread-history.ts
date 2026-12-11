@@ -33,10 +33,12 @@ export class ChThreadHistory extends ChThreadView {
   private readonly queueProjection = new ChQueueProjectionCache();
   private readonly hasProjectInput: boolean;
   private readonly canEditQueueItem: QueueEditEvaluator | undefined;
+  private readonly prewarmImages: ((turns: readonly ChTurn[]) => Promise<void>) | undefined;
   ownerSnapshot: ClientThreadSnapshot | undefined;
   private lastHeadReadAt = 0;
   private prefetched = false;
   private refreshing: Promise<void> | undefined;
+  private refreshGeneration = 0;
   private loadingOlder: Promise<void> | undefined;
   private readonly seenCursors = new Set<string>();
   private readonly pagination: { cursor: string | null };
@@ -58,6 +60,7 @@ export class ChThreadHistory extends ChThreadView {
       hostThreadId?: string;
       canEditQueueItem?: QueueEditEvaluator;
       projectText?: (text: string) => string;
+      prewarmImages?: (turns: readonly ChTurn[]) => Promise<void>;
     },
   ) {
     const pagination = { cursor: null as string | null };
@@ -79,11 +82,16 @@ export class ChThreadHistory extends ChThreadView {
     this.pagination = pagination;
     this.hasProjectInput = projectInput !== undefined;
     this.canEditQueueItem = options?.canEditQueueItem;
+    this.prewarmImages = options?.prewarmImages;
     this.hostThreadId = options?.hostThreadId ?? thread.id;
     this.overrideThreadIdentity = options?.hostThreadId !== undefined;
     this.viewId = thread.id;
     this.viewCwd = thread.cwd;
     this.commands = new ChCommandPresentation(this.log);
+  }
+
+  get isLoaded(): boolean {
+    return this.loaded;
   }
 
   private rememberPageCursors(turns: readonly ChTurn[], cursor: string | null): void {
@@ -149,9 +157,16 @@ export class ChThreadHistory extends ChThreadView {
     return result;
   }
 
+  /** Invalidate any in-flight refresh so reconnects/resets issue a fresh snapshot. */
+  invalidateRefresh(): void {
+    this.refreshGeneration += 1;
+    this.refreshing = undefined;
+  }
+
   /** After a Host `reset`, the next read uses full snapshot semantics. */
   forgetKnownTurns(): void {
     for (const turn of this.thread.turns) delete turn.fingerprint;
+    this.invalidateRefresh();
   }
 
   /** Ask the Host to replace completed Turns this window already holds with
@@ -168,14 +183,20 @@ export class ChThreadHistory extends ChThreadView {
       .flatMap((turn) =>
         turn.fingerprint ? [{ id: turn.id, fingerprint: turn.fingerprint }] : [],
       );
-    let snapshot = await realtime.snapshot(this.hostThreadId, { knownTurns });
+    let snapshot = await realtime.snapshot(this.hostThreadId, {
+      knownTurns,
+      truncateToolOutput: true,
+    });
     const unresolved = (value: ClientThreadSnapshot) =>
       value.turnsPage.data.some(
         (turn) => turn.unchanged && held.get(turn.id)?.fingerprint !== turn.fingerprint,
       );
     if (unresolved(snapshot)) {
       // `knownTurns: []` still requests fingerprints but can never match a placeholder.
-      snapshot = await realtime.snapshot(this.hostThreadId, { knownTurns: [] });
+      snapshot = await realtime.snapshot(this.hostThreadId, {
+        knownTurns: [],
+        truncateToolOutput: true,
+      });
       if (snapshot.turnsPage.data.some((turn) => turn.unchanged))
         throw new RpcError("host/history-invalid", "CH replaced a Turn it was not asked to.");
     }
@@ -192,14 +213,19 @@ export class ChThreadHistory extends ChThreadView {
    * a metadata probe avoids rereading unchanged idle history, even after cache TTL.
    */
   refresh(force = false): Promise<void> {
-    this.refreshing ??= (async () => {
+    if (this.refreshing) return this.refreshing;
+    const generation = this.refreshGeneration;
+    const isStale = () => generation !== this.refreshGeneration;
+    const run: Promise<void> = (async () => {
       const snapshot = this.host.realtime ? await this.snapshot(this.host.realtime) : undefined;
+      if (isStale()) return;
       const { thread: rawThread } = snapshot
         ? { thread: snapshot.thread }
         : await this.host.request<{ thread: ChThread }>("thread/read", {
             threadId: this.hostThreadId,
             includeTurns: false,
           });
+      if (isStale()) return;
       const thread = this.viewThread(rawThread);
       this.ensureCurrent();
       this.ownerSnapshot = snapshot;
@@ -222,6 +248,7 @@ export class ChThreadHistory extends ChThreadView {
         });
         this.log.setProjection("queueState", {
           pausedReason: snapshot.queue?.pausedReason ?? null,
+          ...(snapshot.queue && !readOnly ? { canReorder: true } : {}),
           ...(this.canEditQueueItem ? { editable: projectedQueue.editable } : {}),
         });
       }
@@ -241,6 +268,7 @@ export class ChThreadHistory extends ChThreadView {
         return;
       }
       const recent = snapshot ? snapshot.turnsPage : await this.page(null);
+      if (isStale()) return;
       this.rememberPageCursors(recent.data, null);
       const descending = [...recent.data];
       const newestKnown = this.thread.turns.at(-1)?.id;
@@ -258,6 +286,7 @@ export class ChThreadHistory extends ChThreadView {
           throw new RpcError("host/history-invalid", "CH history cursor did not advance.");
         seen.add(cursor);
         const more = await this.page(cursor);
+        if (isStale()) return;
         this.rememberPageCursors(more.data, cursor);
         descending.push(...more.data);
         cursor = more.nextCursor;
@@ -270,10 +299,17 @@ export class ChThreadHistory extends ChThreadView {
           "CH history was rewritten. Reload this page to reopen its current history.",
         );
       if (!this.loaded) {
+        const chronological = [...descending].reverse();
+        await this.prewarmImages?.(chronological);
+        if (isStale()) return;
+        this.ensureCurrent();
         this.pagination.cursor = recent.nextCursor;
-        this.update({ ...thread, turns: descending.reverse() }, snapshot?.activeTurnId);
+        this.update({ ...thread, turns: chronological }, snapshot?.activeTurnId);
         this.loaded = true;
       } else {
+        await this.prewarmImages?.(descending);
+        if (isStale()) return;
+        this.ensureCurrent();
         if (!newestKnown) this.pagination.cursor = recent.nextCursor;
         const newTurns = newestKnown
           ? descending.slice(
@@ -283,13 +319,14 @@ export class ChThreadHistory extends ChThreadView {
           : descending;
         const incoming = new Map(descending.map((turn) => [turn.id, turn]));
         const known = new Set(this.thread.turns.map((turn) => turn.id));
+        const nextTurns = [
+          ...this.thread.turns.map((turn) => incoming.get(turn.id) ?? turn),
+          ...newTurns.reverse().filter((turn) => !known.has(turn.id)),
+        ];
         this.update(
           {
             ...thread,
-            turns: [
-              ...this.thread.turns.map((turn) => incoming.get(turn.id) ?? turn),
-              ...newTurns.reverse().filter((turn) => !known.has(turn.id)),
-            ],
+            turns: nextTurns,
           },
           snapshot?.activeTurnId,
         );
@@ -311,9 +348,10 @@ export class ChThreadHistory extends ChThreadView {
       this.commands.update(snapshot?.command, this.thread.turns);
       this.lastHeadReadAt = Date.now();
     })().finally(() => {
-      this.refreshing = undefined;
+      if (this.refreshing === run) this.refreshing = undefined;
     });
-    return this.refreshing;
+    this.refreshing = run;
+    return run;
   }
 
   /** Warm one page once per loaded window, not once per browser subscriber. */
@@ -339,7 +377,10 @@ export class ChThreadHistory extends ChThreadView {
       if (page.nextCursor && this.seenCursors.has(page.nextCursor))
         throw new RpcError("host/history-invalid", "CH history cursor did not advance.");
       this.rememberPageCursors(page.data, cursor);
-      this.prepend([...page.data].reverse());
+      const olderTurns = [...page.data].reverse();
+      await this.prewarmImages?.(olderTurns);
+      this.ensureCurrent();
+      this.prepend(olderTurns);
       this.seenCursors.add(cursor);
       this.pagination.cursor = page.nextCursor;
     })().finally(() => {

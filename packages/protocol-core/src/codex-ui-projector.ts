@@ -964,11 +964,25 @@ export class CodexTurnProjector {
     return this.#completed;
   }
 
+  /** When the Turn started, in milliseconds since the epoch. */
+  get startedAtMs(): number {
+    return this.#startedAtMs;
+  }
+
   /** A completed Turn still owns detached Items that have not settled. */
   get hasOpenDetachedItems(): boolean {
     return (
       [...this.#detached].some((itemId) => this.hasOpenDetachedItem(itemId)) ||
       this.#interactions.size > 0
+    );
+  }
+
+  /** A completed Turn still owns an unfinished detached commandExecution Item. */
+  get hasOpenDetachedCommands(): boolean {
+    return [...this.#detached].some(
+      (itemId) =>
+        this.hasOpenDetachedItem(itemId) &&
+        this.#items.get(itemId)?.item.type === "commandExecution",
     );
   }
 
@@ -1379,13 +1393,17 @@ export class CodexTurnProjector {
     // Its wire type depends on the outcome (see presentedItem), so only its
     // place in the Turn is taken now.
     if (event.item.type === "webSearch") {
+      const messages = this.#flushOpenAgentMedia(event.item.itemId, startedAtMs);
       projected.orderReserved = true;
       this.#wireItemOrder.push(event.item.itemId);
-      return { messages: [] };
+      return { messages };
     }
     const startedItem =
       event.item.type === "reasoning" ? { ...event.item, text: "" } : this.#mediaItem(event.item);
-    const messages = [this.#startWireItem(projected, startedItem, startedAtMs)];
+    const messages = [
+      ...this.#flushOpenAgentMedia(event.item.itemId, startedAtMs),
+      this.#startWireItem(projected, startedItem, startedAtMs),
+    ];
     if (event.item.type === "reasoning") {
       const text = reasoningDisplayText(event.item.text);
       messages.push(
@@ -1412,8 +1430,12 @@ export class CodexTurnProjector {
           media.append(event.update.text) +
           (this.#background.has(event.itemId) ? media.flush() : "");
         if (!delta) return { messages };
-        if (!projected.wireStarted)
-          messages.push(this.#startWireItem(projected, before, emittedAtMs));
+        if (!projected.wireStarted) {
+          messages.push(
+            ...this.#flushOpenAgentMedia(event.itemId, emittedAtMs),
+            this.#startWireItem(projected, before, emittedAtMs),
+          );
+        }
         messages.push(this.#agentDelta(event.itemId, delta, emittedAtMs));
       } else if (next.type === "reasoning") {
         const previousText =
@@ -1422,6 +1444,7 @@ export class CodexTurnProjector {
         if (!delta) return { messages };
         if (!projected.wireStarted) {
           messages.push(
+            ...this.#flushOpenAgentMedia(event.itemId, emittedAtMs),
             this.#startWireItem(projected, { ...next, text: "" }, emittedAtMs),
             this.#startReasoningTranscript({ ...next, text: "" }, emittedAtMs),
           );
@@ -1510,8 +1533,12 @@ export class CodexTurnProjector {
     const delta =
       projected.item.type === "agentMessage" ? this.#agentMedia(projected.item.itemId).flush() : "";
     if (delta) {
-      if (!projected.wireStarted)
-        mediaMessages.push(this.#startWireItem(projected, before, emittedAtMs));
+      if (!projected.wireStarted) {
+        mediaMessages.push(
+          ...this.#flushOpenAgentMedia(projected.item.itemId, emittedAtMs),
+          this.#startWireItem(projected, before, emittedAtMs),
+        );
+      }
       mediaMessages.push(this.#agentDelta(projected.item.itemId, delta, emittedAtMs));
     }
     projected.item = { ...event.snapshot.item };
@@ -1760,6 +1787,27 @@ export class CodexTurnProjector {
         ];
   }
 
+  #flushOpenAgentMedia(beforeItemId: HostItemId, emittedAtMs: number): JsonObject[] {
+    const messages: JsonObject[] = [];
+    for (const projected of this.#items.values()) {
+      if (projected.item.itemId === beforeItemId) break;
+      if (
+        projected.outcome !== null ||
+        projected.item.type !== "agentMessage" ||
+        projected.item.text.length === 0
+      ) {
+        continue;
+      }
+      const before = this.#mediaItem(projected.item);
+      const delta = this.#agentMedia(projected.item.itemId).flush();
+      if (!delta) continue;
+      if (!projected.wireStarted)
+        messages.push(this.#startWireItem(projected, before, emittedAtMs));
+      messages.push(this.#agentDelta(projected.item.itemId, delta, emittedAtMs));
+    }
+    return messages;
+  }
+
   #startWireItem(projected: ProjectedItem, item: HostItem, startedAtMs: number): JsonObject {
     if (projected.wireStarted) throw new Error("Codex Item started more than once");
     projected.wireStarted = true;
@@ -1923,7 +1971,10 @@ export class CodexTurnProjector {
       this.#fileItemId = summary.itemId;
       const source = this.#items.get(summary.itemId);
       if (!source) throw new Error("File summary references an unknown Item");
-      messages.push(this.#startWireItem(source, summary, emittedAtMs));
+      messages.push(
+        ...this.#flushOpenAgentMedia(summary.itemId, emittedAtMs),
+        this.#startWireItem(source, summary, emittedAtMs),
+      );
     }
     const projectedChanges = projectFileChanges(summary.changes);
     return [

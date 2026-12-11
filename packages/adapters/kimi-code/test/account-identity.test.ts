@@ -43,6 +43,76 @@ describe("Kimi Code account usage", () => {
     expect(projectKimiUsages({ usage: { limit: 0, used: 0 } })).toBeNull();
   });
 
+  it("projects the newer usages/limits payload without the singular usage field", () => {
+    const snapshot = projectKimiUsages({
+      user: { nickname: "Moon", membership: { level: "LEVEL_ULTRA" } },
+      limits: [
+        {
+          window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" },
+          detail: {
+            limit: "100",
+            used: "7",
+            remaining: "93",
+            resetTime: "2026-12-08T20:00:10.422150Z",
+          },
+        },
+      ],
+      usages: {
+        limit_5h: { used_ratio: 0.0747, reset_time: "2026-12-08T20:00:09Z" },
+        limit_month_total: { used_ratio: 0.006, reset_time: "2027-01-08T00:00:00Z" },
+        limit_month_code: { used_ratio: 0.006, reset_time: "2027-01-08T00:00:00Z" },
+      },
+    });
+    expect(snapshot).toMatchObject({
+      label: "Moon",
+      plan: "ULTRA",
+      credits: {
+        usedPercent: 0.6,
+        periodType: "monthly",
+        resetsAt: "2027-01-08T00:00:00Z",
+        productUsage: [
+          {
+            product: "Kimi Code · 5-hour window",
+            periodType: "five_hour",
+            scope: { id: "kimi-code", label: "Kimi Code" },
+            resetsAt: "2026-12-08T20:00:10.422150Z",
+          },
+        ],
+      },
+    });
+    expect(snapshot?.credits?.productUsage?.[0]?.usagePercent).toBeCloseTo(7, 6);
+  });
+
+  it("falls back to limit_month_code and to a five-hour-only payload", () => {
+    expect(
+      projectKimiUsages({
+        usages: {
+          limit_month_code: { used_ratio: 0.25, reset_time: "2027-01-08T00:00:00Z" },
+        },
+      }),
+    ).toEqual({
+      label: "Kimi Code",
+      credits: {
+        usedPercent: 25,
+        periodType: "monthly",
+        resetsAt: "2027-01-08T00:00:00Z",
+      },
+    });
+    expect(
+      projectKimiUsages({
+        usages: { limit_5h: { used_ratio: 1.4, reset_time: "2026-12-08T20:00:09Z" } },
+      }),
+    ).toEqual({
+      label: "Kimi Code",
+      credits: {
+        usedPercent: 100,
+        periodType: "five_hour",
+        resetsAt: "2026-12-08T20:00:09Z",
+      },
+    });
+    expect(projectKimiUsages({ usages: { limit_5h: { used_ratio: -0.1 } } })).toBeNull();
+  });
+
   it("refreshes an expired native credential file privately and preserves native metadata", async () => {
     const home = await mkdtemp(join(tmpdir(), "codexhost-kimi-account-"));
     const directory = join(home, "credentials");
@@ -87,6 +157,46 @@ describe("Kimi Code account usage", () => {
     } finally {
       await rm(home, { recursive: true, force: true });
     }
+  });
+
+  it("never refreshes or writes native credentials when credential refresh is disabled", async () => {
+    // An expired token and a rejected request each ask for a refresh; both must stay unused.
+    const now = Date.parse("2026-09-01T00:00:00.000Z");
+    const readAuthFile = vi.fn(async () =>
+      JSON.stringify({
+        access_token: "expired",
+        refresh_token: "native-refresh",
+        expires_at: now / 1000 - 10,
+      }),
+    );
+    const writeAuthFile = vi.fn(async () => undefined);
+    const fetch = vi.fn(async (url: string, init: RequestInit) => {
+      if (url !== KIMI_USAGES_ENDPOINT)
+        return new Response(
+          JSON.stringify({ access_token: "refreshed", refresh_token: "rotated", expires_in: 900 }),
+        );
+      return new Headers(init.headers).get("authorization") === "Bearer refreshed"
+        ? new Response(JSON.stringify(payload))
+        : new Response(null, { status: 401 });
+    });
+    await expect(
+      fetchKimiAccount({
+        environment: {},
+        readAuthFile,
+        writeAuthFile,
+        fetch,
+        now,
+        allowCredentialRefresh: false,
+      }),
+    ).resolves.toBeNull();
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledWith(
+      KIMI_USAGES_ENDPOINT,
+      expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: "Bearer expired" }),
+      }),
+    );
+    expect(writeAuthFile).not.toHaveBeenCalled();
   });
 
   it("retries a rejected native token once, but does not refresh an explicit API key", async () => {

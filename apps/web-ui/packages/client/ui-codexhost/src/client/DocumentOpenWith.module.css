@@ -1,0 +1,231 @@
+/* Pill split button in TextPreview's header: default app icon + "Open" label | chevron menu. */
+.split {
+  display: inline-flex;
+  flex: none;
+  align-items: stretch;
+  box-sizing: border-box;
+  height: 28px;
+  margin-inline: 2px;
+  overflow: hidden;
+  background: var(--dsw-alias-button-floating-fill);
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 9999px;
+}
+
+.menuAnchor {
+  display: inline-flex;
+  align-items: stretch;
+  height: 100%;
+}
+
+.primary,
+.chevron,
+.tool {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  padding: 0;
+  color: var(--dsw-alias-label-secondary);
+  font-family: inherit;
+  line-height: 1;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  transition:
+    color 140ms ease,
+    background-color 140ms ease;
+}
+
+.primary {
+  gap: 5px;
+  padding: 0 9px 0 8px;
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.primaryLabel {
+  line-height: 1;
+}
+
+.fallbackIcon {
+  width: 15px;
+  height: 15px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.chevron {
+  width: 26px;
+  height: 100%;
+  padding: 0 2px 0 0;
+  border-inline-start: 1px solid var(--dsw-alias-border-l2);
+}
+
+.chevron svg {
+  width: 13px;
+  height: 13px;
+}
+
+.chevron[aria-expanded="true"] {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-button-floating-hover);
+}
+
+/* Matches TextPreview's 28px header icon button for the no-app fallback. */
+.tool {
+  width: 28px;
+  height: 28px;
+  padding: 6px;
+  border-radius: var(--dsw-radius-sm);
+}
+
+.tool svg {
+  width: 15px;
+  height: 15px;
+}
+
+.primary:disabled,
+.chevron:disabled,
+.tool:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+@media (hover: hover) {
+  .primary:hover:not(:disabled),
+  .chevron:hover:not(:disabled) {
+    color: var(--dsw-alias-label-primary);
+    background: var(--dsw-alias-button-floating-hover);
+  }
+
+  .tool:hover:not(:disabled) {
+    color: var(--dsw-alias-label-primary);
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
+.primary:active:not(:disabled),
+.chevron:active:not(:disabled),
+.tool:active:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-active);
+}
+
+.appIcon {
+  display: block;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  object-fit: contain;
+}
+
+.appIconPlaceholder {
+  display: block;
+  width: 16px;
+  height: 16px;
+  background: var(--dsw-alias-bg-skeleton);
+  border-radius: 4px;
+}
+
+.menuAppIcon {
+  display: block;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  object-fit: contain;
+}
+
+.menuAppIconPlaceholder {
+  display: block;
+  width: 20px;
+  height: 20px;
+  background: var(--dsw-alias-bg-skeleton);
+  border-radius: 5px;
+}
+
+/* Codex-style floating popover card for the open-with menu. */
+.menu {
+  --dsw-menu-surface-fill: var(--dsw-alias-button-floating-fill);
+  --dsw-menu-backdrop-filter: none;
+  min-width: 224px;
+  max-width: 280px;
+  max-height: min(360px, calc(100vh - 24px));
+  padding: 6px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 16px;
+  box-shadow: var(--dsw-shadow-lv3);
+}
+
+.menu [role="menuitem"] {
+  min-height: 36px;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.menu [role="menuitem"] > span:has(> .menuAppIcon),
+.menu [role="menuitem"] > span:has(> .menuAppIconPlaceholder) {
+  width: 20px;
+  height: 20px;
+}
+
+/* Inset hairline separating the scrollable app list from pinned folder / save-as actions. */
+.menu > [role="presentation"] + [role="presentation"] {
+  position: relative;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: none;
+}
+
+.menu > [role="presentation"] + [role="presentation"]::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 10px;
+  left: 10px;
+  height: 1px;
+  background: var(--dsw-alias-border-l2);
+}
+
+.menu:has(> [role="presentation"]:first-of-type:empty)
+  > [role="presentation"]
+  + [role="presentation"] {
+  margin-top: 0;
+  padding-top: 0;
+}
+
+.menu:has(> [role="presentation"]:first-of-type:empty)
+  > [role="presentation"]
+  + [role="presentation"]::before {
+  display: none;
+}
+
+/* Touch: each half and the fallback buttons keep a full 44px target. */
+@media (pointer: coarse) {
+  /* border-box: 46px leaves the inner buttons a full 44px between the 1px borders. */
+  .split {
+    height: 46px;
+    border-radius: 9999px;
+  }
+
+  .primary {
+    min-width: 44px;
+    padding: 0 12px;
+  }
+
+  .chevron {
+    width: 44px;
+    padding: 0;
+  }
+
+  .tool {
+    width: 44px;
+    height: 44px;
+    padding: 14px;
+  }
+}

@@ -61,6 +61,8 @@ function insertSessionId(ids: readonly string[], sessionId: string, beforeId?: s
 interface ProjectSectionOverride {
   official: string | null;
   target: string | null;
+  /** Older saved moves omit this and keep their position after official projects. */
+  prepend?: true;
 }
 
 interface PinnedWorkspaceOverride {
@@ -905,9 +907,13 @@ export class Workspaces {
       ? official
       : official.map(({ workspaceIds, ...section }) => {
           const ids = (workspaceIds ?? []).filter((id) => !Object.hasOwn(overrides, id));
-          for (const [id, placement] of Object.entries(overrides))
-            if (placement.target === section.id) ids.push(id);
-          return ids.length ? { ...section, workspaceIds: ids } : section;
+          const newArrivals: string[] = [];
+          for (const [id, placement] of Object.entries(overrides)) {
+            if (placement.target !== section.id) continue;
+            (placement.prepend ? newArrivals : ids).push(id);
+          }
+          const orderedIds = [...newArrivals.reverse(), ...ids];
+          return orderedIds.length ? { ...section, workspaceIds: orderedIds } : section;
         });
     const threadSectionsV1 = this.officialThreadSectionsV1;
     const legacy = next.some((section) => section.appearance !== undefined)
@@ -951,13 +957,19 @@ export class Workspaces {
       throw new RpcError("workspace/section-invalid", "Unknown local project or sidebar section.");
     const official = this.projectSection(this.officialThreadSections, workspaceId);
     if (this.projectSection(this.referenceThreadSections, workspaceId) !== sectionId) {
-      // Reinsert at the tail so a second move appends after earlier arrivals in its destination.
+      // Reinsert at the tail so the most recent move is projected first.
       const overrides = Object.fromEntries(
         Object.entries(this.state.projectSectionOverrides ?? {}).filter(
           ([id]) => id !== workspaceId,
         ),
       );
-      if (sectionId !== official) overrides[workspaceId] = { official, target: sectionId };
+      if (sectionId !== official) {
+        overrides[workspaceId] = {
+          official,
+          target: sectionId,
+          ...(sectionId !== null && { prepend: true }),
+        };
+      }
       this.saveProjectSections(overrides);
       this.publishProjectSections();
     }
@@ -1230,11 +1242,13 @@ export class Workspaces {
 
   byExactPath(path: string): WorkspaceView | undefined {
     if (this.nativeWorkspaces) {
+      if (!isAbsolute(path)) return undefined;
+      const absolute = resolve(path);
       let multiRootMatch: WorkspaceView | undefined;
       for (const item of this.nativeWorkspaces) {
         if (!item.projectId) continue;
         const roots = this.nativeRoots.get(item.projectId);
-        if (!roots?.includes(path)) continue;
+        if (!roots?.some((root) => isAbsolute(root) && resolve(root) === absolute)) continue;
         if (roots.length === 1) return item;
         multiRootMatch ??= item;
       }

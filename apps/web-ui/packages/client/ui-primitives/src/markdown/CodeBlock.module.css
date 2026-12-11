@@ -101,6 +101,7 @@
 
 .block :where(pre) {
   font: var(--dsl-code-block-content-font);
+  font-variant-ligatures: none;
   padding: 16px;
   margin: 0 !important;
   overflow-x: auto;

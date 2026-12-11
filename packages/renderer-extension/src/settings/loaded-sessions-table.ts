@@ -23,9 +23,6 @@ export function mountLoadedSessionsTable(
   const title = document.createElement("p");
   title.className = "m-0 text-sm font-medium";
   title.textContent = text.title;
-  const description = document.createElement("p");
-  description.className = "text-xs text-settings-muted";
-  description.textContent = text.description;
   const status = document.createElement("p");
   status.className = "p-4 text-sm text-settings-muted";
   status.setAttribute("role", "status");
@@ -46,7 +43,7 @@ export function mountLoadedSessionsTable(
   const body = table.createTBody();
   scroll.append(table);
   scroll.hidden = true;
-  header.append(title, description);
+  header.append(title);
   container.append(header, status, scroll);
   context.content.append(container);
   let disposed = false;

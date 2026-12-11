@@ -73,14 +73,30 @@ export interface RestoredQueuedMessage {
   readonly attachments: readonly RestoredQueuedAttachment[];
 }
 
+/** Directory members of one drop or paste, with the entry used to describe them. */
+export type DroppedDirectories = ReadonlyMap<File, FileSystemDirectoryEntry | undefined>;
+
 declare module "@deepseek-ai/cordis" {
   interface Context {
+    /** Host lookup of a dropped folder the browser reports without a path. */
+    droppedFolderResolution?: {
+      resolve(
+        sessionId: string,
+        folder: import("../host-path-reference.ts").DroppedFolderDescription,
+      ): Promise<
+        | { readonly status: "resolved"; readonly path: string }
+        | { readonly status: "ambiguous"; readonly candidates: readonly string[] }
+        | { readonly status: "not-found" }
+        | { readonly status: "unsupported" }
+      >;
+    };
     queueMessageEditing?: {
       takeForEdit(
         sessionId: string,
         itemId: string,
         revision: string,
       ): Promise<RestoredQueuedMessage>;
+      reorder(sessionId: string, itemIds: readonly string[]): Promise<void>;
     };
   }
 }
@@ -92,6 +108,10 @@ export type DraftFileUpload =
       readonly status: "ready";
       readonly receiptId: FileUploadReceiptId;
       readonly file: FileAttachmentRef;
+      /** Stored path from the upload response. Not part of the receipt identity. */
+      readonly nativePath?: string;
+      /** Client wall-clock timestamp (ms) when this staged receipt became ready. */
+      readonly stagedAt?: number;
     }
   | { readonly status: "error"; readonly message: string; readonly transport: boolean };
 
@@ -109,7 +129,7 @@ export interface ComposerAttachmentsOwnerProps {
    * @param files - dropped, pasted, or picked browser files in source order.
    * @param directories - members of `files` the drop source identified as directories.
    */
-  onAddFiles: (files: readonly File[], directories?: ReadonlySet<File>) => void;
+  onAddFiles: (files: readonly File[], directories?: DroppedDirectories) => void;
   /** Remove one draft attachment through the Conversation service. */
   onRemoveAttachment: (id: DraftAttachmentId) => void;
   /** Current per-draft upload states for all attachments. */
@@ -142,9 +162,19 @@ export type MessageImageSource =
       };
     };
 
-/** Durable image loader with an optional synchronous cache read. */
+/** Scoped lease over an on-demand full-resolution original image URL. */
+export interface OriginalImageLease {
+  readonly url: string;
+  readonly release: () => void;
+}
+
+/** Durable image loader with an optional synchronous cache read and on-demand original lease. */
 export type MessageImageLoader = ((attachment: ImageAttachmentRef) => Promise<string>) & {
   peek?: (attachment: ImageAttachmentRef) => string | undefined;
+  dimensions?: (
+    attachment: ImageAttachmentRef,
+  ) => { readonly width: number; readonly height: number } | undefined;
+  loadOriginal?: (attachment: ImageAttachmentRef) => Promise<OriginalImageLease>;
 };
 
 /** Message image group handed to the optional attachment presentation plugin. */
@@ -195,6 +225,12 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
     };
     /** Persistent product notices below navigation, including without a selected Session. */
     "conversation.header.notice": { kind: "list"; scope: "session-maybe" };
+    /** Floating overlays anchored to the main conversation container without shifting layout. */
+    "conversation.overlay": {
+      kind: "list";
+      scope: "session-maybe";
+      owner: ConversationOverlayOwnerProps;
+    };
     /** Resident header trailing action paired with the corner control on phone frames. */
     "conversation.header.trailing": {
       kind: "single";
@@ -529,20 +565,44 @@ export interface ComposerBarOwnerProps {
   accessory?: ReactNode;
 }
 
+/** One mounted composer registered for document-level file pastes outside editable controls. */
+export interface ComposerFileIntakeTarget {
+  /** Mounted composer card; focus inside it selects this composer and modal/inert ancestry gates routing. */
+  readonly card: HTMLElement;
+  /** Occurrence kind: main is the fallback when no previously focused composer can accept files. */
+  readonly occurrence: ConversationContentInputProps["variant"];
+  /** Whether this composer currently accepts pasted files. */
+  accepts(): boolean;
+  /** Deliver pasted files through the composer's normal intake and validation path. */
+  add(files: readonly File[], directories?: DroppedDirectories): void;
+}
+
+/** Register one mounted composer with the plugin's document-level file-paste router. */
+export type ComposerFileIntake = (target: ComposerFileIntakeTarget) => () => void;
+
 /** Package-private operations injected into the resident composer bar. */
 export interface ComposerBarInjected {
   keyboard: ComposerKeyboard | undefined;
   /** Lightweight plain-text draft editor used while a New Session is still creating. */
   pendingDraft: PendingDraftFace | undefined;
+  /** Register this mounted composer as a document-level file-paste target. */
+  registerFileIntake: ComposerFileIntake;
   /**
    * Register one picked batch; resolves to the rejection copy or null. Where
    * the browser shell reports host paths (the Desktop application), files
    * and folders with a real path become `@path` references in the draft
-   * instead of uploads; `directories` names the members the drop source
-   * identified as directories.
+   * instead of uploads; `directories` maps the members the drop source
+   * identified as directories to their entries. Without a shell path, a
+   * folder is located on the Host by `droppedFolderResolution`, so the
+   * result may settle later; it settles to undefined when the lookup outlived
+   * its draft and was dropped.
    */
   addFiles:
-    ((files: readonly File[], directories?: ReadonlySet<File>) => string | null) | undefined;
+    | ((
+        files: readonly File[],
+        directories?: DroppedDirectories,
+      ) => string | null | Promise<string | null | undefined>)
+    | undefined;
   removeAttachment: ((id: DraftAttachmentId) => void) | undefined;
   resolveDraftAttachments:
     ((ids: readonly DraftAttachmentId[]) => readonly ComposerAttachment[]) | undefined;
@@ -618,9 +678,15 @@ export interface HeroBrandMarkOwnerProps {
   className?: string | undefined;
 }
 
+/** Owner share of floating overlays anchored to the main Conversation root. */
+export interface ConversationOverlayOwnerProps {
+  /** Current Conversation body phase (`settling`, `hero`, or `active`). */
+  readonly phase: ConversationContentInputProps["phase"];
+}
+
 /** Full props of the resident optional-Session Conversation shell. */
 export type ConversationSlotProps = PropsRuntime<"main.conversation"> &
-  PropsRenderSlots<"conversation.header" | "conversation.header.notice"> &
+  PropsRenderSlots<"conversation.header" | "conversation.header.notice" | "conversation.overlay"> &
   PropsRenderFactories;
 
 /** Inputs shared by main and embedded Conversation content occurrences. */
@@ -634,6 +700,8 @@ export interface ConversationContentInputProps {
 export interface ConversationWidthControlsInputProps {
   /** Mounted Conversation body measured and styled by the selected controls. */
   container: HTMLDivElement | null;
+  /** Optional ref to the Conversation body so Commit-1 layout effects avoid a state round-trip. */
+  containerRef?: RefObject<HTMLDivElement | null> | undefined;
   /** Current body phase; handles render only for an active transcript. */
   phase: ConversationContentInputProps["phase"];
 }
@@ -667,7 +735,8 @@ export type ConversationHeaderProps = PropsRuntime<"conversation.header"> &
     | "conversation.header.shortcuts"
     | "conversation.header.trailing"
     | "conversation.session.header"
-  >;
+  > &
+  PropsLocale<"conversation">;
 
 /** Full props of the strict Session header. */
 export type ConversationSessionHeaderSlotProps = PropsRuntime<"conversation.session.header"> &

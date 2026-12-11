@@ -371,8 +371,10 @@ it("replays dropped-view catalog updates after control reconnect with increasing
   await minutes(11);
   const reads = host.snapshots;
 
-  idle.name = "Renamed while online";
-  await list();
+  const rename = await rpc.dispatch("session/rename", {
+    args: { request: { sessionId: idle.id, title: "Renamed while online" } },
+  });
+  assert.ok(rename.ok);
   const onlineRename = control1.frames
     .filter(
       (frame) =>

@@ -1,8 +1,11 @@
-import { describe, expect, it } from "vitest";
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { isNativeModelControlCandidate } from "../src/renderer-composer-dom.js";
 import { codexAccountDisplayName } from "../src/renderer-codex-account-options.js";
 import {
+  mountRendererAgentPicker,
+  renderRendererAgentPicker,
   rendererAgentMenuPlacement,
   rendererAgentPickerTooltip,
   rendererAgentPickerView,
@@ -310,5 +313,161 @@ describe("Renderer Agent picker presentation", () => {
         "cursor-cli": true,
       },
     });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.body.replaceChildren();
+  });
+
+  it("pauses the spinner animation while hidden, plays while switching, and cancels on dispose", () => {
+    const pause = vi.fn();
+    const play = vi.fn();
+    const cancel = vi.fn();
+    const originalAnimate = HTMLElement.prototype.animate;
+    Object.defineProperty(HTMLElement.prototype, "animate", {
+      configurable: true,
+      writable: true,
+      value: vi.fn(() => ({ pause, play, cancel })),
+    });
+    try {
+      const control = mountRendererAgentPicker(
+        "composer-1",
+        ["codex", "pi"],
+        () => {},
+        () => {},
+      );
+      document.body.append(control.root);
+      expect(control.spinner.style.display).toBe("none");
+      expect(pause).toHaveBeenCalledTimes(1);
+      expect(play).not.toHaveBeenCalled();
+
+      renderRendererAgentPicker(control, { agent: "codex", phase: "draft" }, "ready", false);
+      expect(play).not.toHaveBeenCalled();
+      expect(pause).toHaveBeenCalledTimes(1);
+
+      renderRendererAgentPicker(control, { agent: "codex", phase: "draft" }, "ready", true);
+      expect(control.spinner.style.display).toBe("block");
+      expect(play).toHaveBeenCalledTimes(1);
+
+      renderRendererAgentPicker(control, { agent: "pi", phase: "draft" }, "ready", false);
+      expect(control.spinner.style.display).toBe("none");
+      expect(pause).toHaveBeenCalledTimes(2);
+
+      control.dispose();
+      expect(cancel).toHaveBeenCalledTimes(1);
+    } finally {
+      if (originalAnimate === undefined) {
+        delete (HTMLElement.prototype as { animate?: unknown }).animate;
+      } else {
+        Object.defineProperty(HTMLElement.prototype, "animate", {
+          configurable: true,
+          writable: true,
+          value: originalAnimate,
+        });
+      }
+    }
+  });
+
+  it("renders circular Role avatar and role tooltip on the Composer Agent trigger when bound to a Role", () => {
+    const control = mountRendererAgentPicker(
+      "composer-role",
+      ["codex", "pi"],
+      () => {},
+      () => {},
+    );
+    document.body.append(control.root);
+    try {
+      renderRendererAgentPicker(
+        control,
+        { agent: "pi", phase: "locked" },
+        "ready",
+        false,
+        { pi: "ready" },
+        null,
+        false,
+        false,
+        {
+          slug: "reviewer",
+          name: "代码审查官",
+          avatar: "builtin:reviewer-otter",
+          accentColor: "mist",
+          avatarUrl: "data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=",
+        },
+      );
+      expect(
+        control.iconSlot.querySelector("[data-codexhost-sidebar-role-avatar='reviewer']"),
+      ).not.toBeNull();
+      expect(control.trigger.title).toContain("代码审查官 · ");
+      expect(control.trigger.getAttribute("aria-label")).toContain("代码审查官");
+
+      renderRendererAgentPicker(control, { agent: "pi", phase: "locked" }, "ready", false, {
+        pi: "ready",
+      });
+      expect(control.iconSlot.querySelector("[data-codexhost-sidebar-role-avatar]")).toBeNull();
+      expect(control.trigger.title).toMatch(/^Agent: /);
+    } finally {
+      control.dispose();
+    }
+  });
+
+  it("renders an optional Settings entry with update status in the Agent menu and closes on click", () => {
+    const control = mountRendererAgentPicker(
+      "composer-settings",
+      ["codex", "pi"],
+      () => {},
+      () => {},
+    );
+    document.body.append(control.root);
+    try {
+      const section = control.menu.querySelector<HTMLElement>("[data-codexhost-picker-settings]");
+      const button = control.menu.querySelector<HTMLButtonElement>(
+        "[data-codexhost-picker-settings-button]",
+      );
+      const label = control.menu.querySelector<HTMLElement>(
+        "[data-codexhost-picker-settings-label]",
+      );
+      const updateLabel = control.menu.querySelector<HTMLElement>(
+        "[data-codexhost-picker-settings-update-label]",
+      );
+      const updateDot = control.menu.querySelector<HTMLElement>(
+        "[data-codexhost-picker-settings-update-dot]",
+      );
+      expect(section?.hidden).toBe(true);
+
+      const onOpen = vi.fn();
+      control.setSettingsEntry?.({
+        label: "CodexHost 设置",
+        updateLabel: null,
+        onOpen,
+      });
+      expect(section?.hidden).toBe(false);
+      expect(label?.textContent).toBe("CodexHost 设置");
+      expect(updateLabel?.style.display).toBe("none");
+      expect(updateDot?.style.display).toBe("none");
+
+      control.setSettingsEntry?.({
+        label: "CodexHost 设置",
+        updateLabel: "重启以更新到 v0.9.0",
+        onOpen,
+      });
+      expect(updateLabel?.textContent).toBe("重启以更新到 v0.9.0");
+      expect(updateLabel?.style.display).toBe("block");
+      expect(updateDot?.style.display).toBe("inline-block");
+      expect(button?.hasAttribute("data-update-available")).toBe(true);
+
+      // Open menu, click Settings entry -> closes menu and invokes onOpen.
+      control.trigger.click();
+      expect(control.menu.hidden).toBe(false);
+      button?.click();
+      expect(control.menu.hidden).toBe(true);
+      expect(onOpen).toHaveBeenCalledTimes(1);
+
+      // Passing null hides the entry again.
+      control.setSettingsEntry?.(null);
+      expect(section?.hidden).toBe(true);
+    } finally {
+      control.dispose();
+    }
   });
 });

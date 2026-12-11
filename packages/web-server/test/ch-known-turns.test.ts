@@ -47,7 +47,7 @@ it("asks for fingerprints first, then skips completed Turns it already holds", a
   const { host, row, view } = fixture();
   await view.refresh();
   assert.equal(host.snapshotOptions.length, 1);
-  assert.deepEqual(host.snapshotOptions[0], { knownTurns: [] });
+  assert.deepEqual(host.snapshotOptions[0], { knownTurns: [], truncateToolOutput: true });
   assert.deepEqual(host.snapshotPlaceholders, [0]);
   assert.deepEqual(
     view.thread.turns.map((value) => value.id),
@@ -149,6 +149,7 @@ it("reads a full snapshot again when a placeholder does not match the held Turn"
     host.snapshotOptions.map((options) => options.knownTurns?.length),
     [0, 5, 0],
   );
+  assert.ok(host.snapshotOptions.every((options) => options.truncateToolOutput === true));
   // The fallback replies are full Turns and the new Turn is still projected once.
   assert.deepEqual(
     view.thread.turns.map((value) => value.id),

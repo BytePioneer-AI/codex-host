@@ -326,7 +326,10 @@ describe("local Codex read-only identity startup", () => {
       stockCodexPath: "/synthetic/desktop-codex",
       cwd: home,
       arguments: ["-c", "features.synthetic=true", "app-server", "--analytics-default-enabled"],
-      environment: { CODEX_HOME: home, PATH: "/synthetic/path" },
+      environment: {
+        CODEX_HOME: home,
+        PATH: ["/synthetic/path", path.dirname(process.execPath)].join(path.delimiter),
+      },
     });
     await local.accountControl.refresh?.();
     expect(f.connect).toHaveBeenCalledOnce();
@@ -773,6 +776,7 @@ describe("local Codex read-only identity startup", () => {
       expect.objectContaining({
         environment: {
           CODEX_HOME: local.officialRuntimeScope.permanentHome,
+          PATH: path.dirname(process.execPath),
           BROWSER_USE_ACCESS_PIPE_PATH: "/synthetic/first",
           CODEX_INTERNAL_ORIGINATOR_OVERRIDE: "first-native-desktop",
         },
@@ -790,7 +794,10 @@ describe("local Codex read-only identity startup", () => {
     );
     expect(createOwnedLoopbackBackend).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        environment: { CODEX_HOME: local.officialRuntimeScope.permanentHome },
+        environment: {
+          CODEX_HOME: local.officialRuntimeScope.permanentHome,
+          PATH: path.dirname(process.execPath),
+        },
       }),
     );
     await client.close();

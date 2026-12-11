@@ -117,7 +117,7 @@ impl ChildProcessGuard {
         if forks_before.is_none() {
             state.events = None;
         }
-        let owned = match state.tree.observe() {
+        let owned = match state.tree.observe_descendants() {
             Err(PlatformError::Io(error))
                 if matches!(error.raw_os_error(), Some(EMFILE | ENFILE))
                     && state
@@ -125,7 +125,7 @@ impl ChildProcessGuard {
                         .as_mut()
                         .is_some_and(ProcessEvents::release_watches) =>
             {
-                state.tree.observe()?
+                state.tree.observe_descendants()?
             }
             result => result?,
         };
@@ -225,6 +225,34 @@ impl SupervisedChild {
 
     pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
         self.child.try_wait()
+    }
+
+    /// Bind a newly spawned service child before publishing readiness. Its direct
+    /// child handle remains usable even if the registry cannot be scanned.
+    pub fn bind_to_service(
+        &mut self,
+        registration: &crate::IndependentServiceRegistration,
+    ) -> Result<(), PlatformError> {
+        registration
+            .register_child_pid(self.id())
+            .map(drop)
+            .map_err(|error| {
+                let cleanup = self.child.try_wait().and_then(|status| {
+                    if status.is_none() {
+                        self.child.kill()?;
+                        self.child.wait()?;
+                    }
+                    Ok(())
+                });
+                let detail = match cleanup {
+                    Ok(()) => "direct child reaped, descendant cleanup unconfirmed".to_owned(),
+                    Err(failure) => format!("direct child cleanup failed: {failure}"),
+                };
+                PlatformError::Invalid(format!(
+                    "binding service child PID {}: {error}; {detail}",
+                    self.id()
+                ))
+            })
     }
 
     pub fn terminate(&mut self) -> Result<(), PlatformError> {
@@ -470,6 +498,104 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn unknown_registry_schema_does_not_hide_host_children() {
+        use nix::errno::Errno;
+        use nix::sys::signal::{Signal, kill};
+        use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
+        use nix::unistd::Pid;
+        use std::io::{BufRead, BufReader};
+        use std::process::Stdio;
+        const TEST: &str =
+            "process_supervision::tests::unknown_registry_schema_does_not_hide_host_children";
+        const ROLE: &str = "CODEXHOST_TEST_UNKNOWN_SCHEMA_HOST";
+        if std::env::var_os(ROLE).is_none() {
+            crate::linux_process_observation::tests::run_with_writable_home(
+                "codexhost-host-schema-XXXXXX",
+                |home| {
+                    Command::new(std::env::current_exe().unwrap())
+                        .args(["--exact", TEST, "--nocapture"])
+                        .env("HOME", home)
+                        .env(ROLE, "1")
+                        .output()
+                        .unwrap()
+                },
+            );
+            return;
+        }
+        nix::sys::prctl::set_child_subreaper(true).unwrap();
+        let registry = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+            .join(".codexhost/service-registry");
+        fs::create_dir_all(&registry).unwrap();
+        let future = registry.join("future.json");
+        fs::write(&future, br#"{"schema_version":99}"#).unwrap();
+        fs::set_permissions(&future, fs::Permissions::from_mode(0o600)).unwrap();
+        let mut command = Command::new("/bin/sh");
+        command
+            .args([
+                "-c",
+                r#"setsid /bin/sh -c 'printf "%s\n" "$$"; exec /bin/sleep 30' & wait"#,
+            ])
+            .stdout(Stdio::piped());
+        let mut host = spawn_supervised(&mut command).unwrap();
+        let mut line = String::new();
+        BufReader::new(host.take_stdout().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let pid: u32 = line.trim().parse().unwrap();
+        let child_pid = Pid::from_raw(pid.try_into().unwrap());
+        let wait_for_worker = || -> Result<WaitStatus, crate::PlatformError> {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                match waitpid(child_pid, Some(WaitPidFlag::WNOHANG)) {
+                    Ok(WaitStatus::StillAlive) | Err(Errno::EINTR) => {}
+                    Ok(status) => return Ok(status),
+                    Err(error) => return Err(std::io::Error::from(error).into()),
+                }
+                if Instant::now() >= deadline {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "waiting for adopted worker",
+                    )
+                    .into());
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let worker = unix_process_snapshot(pid).unwrap();
+            assert_eq!(worker.parent_id, host.id());
+            assert_eq!(worker.process_group_id, pid);
+            host.force_terminate().unwrap();
+            host.wait_for_tree_exit(Duration::from_secs(5)).unwrap();
+            assert_eq!(
+                wait_for_worker().unwrap(),
+                WaitStatus::Signaled(child_pid, Signal::SIGKILL, false)
+            );
+        }));
+        if outcome.is_err() {
+            let _ = host.child.kill();
+            let _ = host.wait();
+            // After adoption a waitable, live worker still belongs to this fixture.
+            loop {
+                match waitpid(child_pid, Some(WaitPidFlag::WNOHANG)) {
+                    Err(Errno::EINTR) => continue,
+                    Ok(WaitStatus::StillAlive) => {
+                        kill(child_pid, Signal::SIGKILL).unwrap();
+                        wait_for_worker().unwrap();
+                    }
+                    _ => {}
+                }
+                break;
+            }
+        }
+        if let Err(failure) = outcome {
+            std::panic::resume_unwind(failure);
+        }
+        assert!(future.exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn linux_fd_pressure_releases_watches_and_cleans_up() {
         use nix::libc::{EMFILE, SIGKILL, SIGTERM};
         use rustix::process::{Resource, getrlimit, setrlimit};
@@ -599,17 +725,25 @@ mod tests {
         command
             .args([
                 "-c",
-                r#"(setsid /bin/sh -c 'echo "$$"; exec /bin/sleep 30' & read -r release); exec /bin/sleep 30"#,
+                r#"(/bin/sleep 30 </dev/null >/dev/null & echo "$!")
+                   (setsid /bin/sh -c 'echo "$$"; exec /bin/sleep 30' & read -r release); exec /bin/sleep 30"#,
             ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
         let mut child = spawn_supervised(&mut command).unwrap();
-        let mut line = String::new();
-        BufReader::new(child.take_stdout().unwrap())
-            .read_line(&mut line)
-            .unwrap();
-        let leaf: u32 = line.trim().parse().unwrap();
+        let mut output = BufReader::new(child.take_stdout().unwrap());
+        let mut read_pid = || {
+            let mut line = String::new();
+            output.read_line(&mut line).unwrap();
+            line.trim().parse::<u32>().unwrap()
+        };
+        let orphan = read_pid();
+        let leaf = read_pid();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // The first subshell has exited before the second reports its leaf.
+            let orphan_snapshot = unix_process_snapshot(orphan).unwrap();
+            assert_eq!(orphan_snapshot.process_group_id, child.process_group_id());
+            assert_ne!(orphan_snapshot.parent_id, child.id());
             let before = unix_process_snapshot(leaf).unwrap();
             assert_eq!(
                 unix_process_snapshot(before.parent_id).unwrap().parent_id,
@@ -617,11 +751,20 @@ mod tests {
             );
             assert_ne!(before.process_group_id, child.process_group_id());
             child.retain_descendants().unwrap();
+            assert!(matches!(
+                child.force_terminate(),
+                Err(crate::PlatformError::Invalid(message)) if message.contains(&format!("unattributed PID {orphan}"))
+            ));
+            assert!(child.try_wait().unwrap().is_none());
+            assert!(unix_process_snapshot(orphan).is_ok());
+            crate::terminate_process_instance(&orphan_snapshot, true).unwrap();
             child.take_stdin().unwrap().write_all(b"release\n").unwrap();
 
             let deadline = Instant::now() + Duration::from_secs(5);
-            while unix_process_snapshot(leaf).unwrap().parent_id == before.parent_id {
-                assert!(Instant::now() < deadline, "intermediate did not exit");
+            while unix_process_snapshot(leaf).unwrap().parent_id == before.parent_id
+                || unix_process_snapshot(orphan).is_ok()
+            {
+                assert!(Instant::now() < deadline, "processes did not exit");
                 std::thread::sleep(Duration::from_millis(10));
             }
             child.force_terminate().unwrap();
@@ -629,10 +772,13 @@ mod tests {
             assert!(unix_process_snapshot(leaf).is_err());
         }));
         if result.is_err() {
-            if let Ok(snapshot) = unix_process_snapshot(leaf) {
-                let _ = crate::terminate_process_instance(&snapshot, true);
+            for pid in [leaf, orphan] {
+                if let Ok(snapshot) = unix_process_snapshot(pid) {
+                    let _ = crate::terminate_process_instance(&snapshot, true);
+                }
             }
             let _ = child.force_terminate();
+            let _ = child.child.kill();
             let _ = child.wait();
         }
         result.unwrap();

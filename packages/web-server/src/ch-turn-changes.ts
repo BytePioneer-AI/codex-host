@@ -8,11 +8,15 @@ function contentLines(text: string): string[] {
   return (text.endsWith("\n") ? text.slice(0, -1) : text).split("\n");
 }
 
+export type SummarizableFileDiff = WebFileDiff & {
+  stats?: { added: number; removed: number; bytes?: number };
+};
+
 export function summarizeTurnDiffs(
-  diffs: readonly WebFileDiff[],
+  diffs: readonly SummarizableFileDiff[],
   previous: readonly WebTurnFileSummary[] = [],
 ): WebTurnFileSummary[] {
-  const files = new Map<string, WebFileDiff[]>();
+  const files = new Map<string, SummarizableFileDiff[]>();
   for (const diff of diffs) {
     const hunks = files.get(diff.path);
     if (hunks) hunks.push(diff);
@@ -26,6 +30,11 @@ export function summarizeTurnDiffs(
     let added = 0;
     let removed = 0;
     for (const diff of hunks) {
+      if (diff.stats) {
+        added += diff.stats.added;
+        removed += diff.stats.removed;
+        continue;
+      }
       const oldLines = contentLines(diff.oldText ?? "");
       const newLines = contentLines(diff.newText);
       const normalize = (lines: string[]) => lines.map((line) => `${line}\n`).join("");

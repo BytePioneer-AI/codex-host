@@ -74,12 +74,13 @@ function useBrowserDraft(
 export function BrowserBody(props: BrowserBodyProps): ReactNode {
   const {
     mount,
-    loadUrl,
+    submitAddress,
     restore,
     goBack,
     goForward,
     reload,
     setSandbox,
+    switchToStream,
     useBrowserState,
     useStore,
     useTabInfo,
@@ -127,13 +128,13 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
   }, [mount, tab.id, tab.signal, tab.actions, viewportId, props.actions]);
 
   const unknown = frame.address === "unknown";
-  const externalUrl = unknown ? undefined : target?.url;
+  const externalUrl = unknown ? undefined : (frame.externalUrl ?? target?.url);
   const sandboxed = frame.sandboxEnabled;
   const failure = state?.addressFailure;
   const error = frame.error;
   const submit = (event: FormEvent): void => {
     event.preventDefault();
-    loadUrl(tab.id, draft);
+    submitAddress(tab.id, draft);
   };
 
   return (
@@ -237,6 +238,35 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
       {sandboxed === false && (
         <div className={css.sandboxWarning} role="status">
           {t("sandbox.warning")}
+        </div>
+      )}
+      {frame.portForward !== undefined && (
+        <div className={css.forwardNotice} role="status">
+          <span className={css.forwardText}>
+            {frame.portForward.scope === "local"
+              ? t("forward.local", {
+                  remotePort: String(frame.portForward.remotePort),
+                })
+              : frame.portForward.remapped
+                ? t("forward.remapped", {
+                    remotePort: String(frame.portForward.remotePort),
+                    localPort: String(frame.portForward.localPort),
+                  })
+                : t("forward.active", {
+                    localPort: String(frame.portForward.localPort),
+                  })}
+          </span>
+          {frame.portForward.canSwitchToStream !== false && (
+            <button
+              type="button"
+              className={css.forwardSwitch}
+              onClick={() => {
+                switchToStream(tab.id);
+              }}
+            >
+              {t("forward.switchToStream")}
+            </button>
+          )}
         </div>
       )}
       {error !== undefined && (

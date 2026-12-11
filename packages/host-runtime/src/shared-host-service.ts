@@ -28,6 +28,8 @@ import {
   publishRemoteControlAppServerDescriptor,
 } from "./remote-control-app-server.js";
 import { createRemoteAppServerWebSocketListener } from "./remote-app-server.js";
+import { HarnessAvailabilityCache } from "./availability-cache.js";
+import { HarnessAccountInspectionCache } from "./harness-accounts.js";
 
 /** Rust owns the process tree. This owner outlives every Web/Desktop connection. */
 export async function runSharedHostService(
@@ -170,6 +172,11 @@ export async function runSharedHostService(
           productTelemetry.recordSurface("ssh-remote");
         }
         productTelemetry.start();
+        const availabilityCache = new HarnessAvailabilityCache(
+          path.join(env.CODEXHOST_DATA_DIR, "cache", "harness-availability-v1.json"),
+        );
+        // One Account snapshot cache: the forced refresh of any connection notifies every other.
+        const accountInspections = new HarnessAccountInspectionCache();
         const host = new AppServerHost({
           stockCodexPath: stockCodex,
           arguments: [],
@@ -178,15 +185,19 @@ export async function runSharedHostService(
           desktopOutput: owner.output,
           diagnosticOutput: process.stderr,
           externalOnly: true,
+          harnessEnablementWritable: true,
           desktopConnected: () => desktops.size > 0,
           mappingStore: store,
           closeMappingStoreOnExit: false,
           officialRuntimeScope: official.officialRuntimeScope,
+          codexRuntimeControl: official.codexRuntimeControl,
           accountControl: official.accountControl,
           modelPrices: prices,
           usageStatistics,
           releaseAnnouncement,
           productTelemetry,
+          availabilityCache,
+          accountInspections,
           ...(updateCoordinator ? { updateCoordinator } : {}),
           ...installed,
           ...(values.plugins
@@ -201,7 +212,7 @@ export async function runSharedHostService(
           new Set([
             ...official.officialRuntimeScope.owner.activeThreadIds,
             ...[host, ...desktops].flatMap((owner) => owner.runningThreadIds()),
-          ]).size;
+          ]).size + (host.hostExtensions?.activeOperationCount() ?? 0);
         const running = host.run();
         let stopping = false;
         const stop = () => {
@@ -217,11 +228,14 @@ export async function runSharedHostService(
           stockCodex,
           official,
           owner,
+          sharedExternalStoreOwner: host.sharedExternalStoreOwner(),
           hostExtensions: host.hostExtensions,
           store,
           prices,
           releaseAnnouncement,
           productTelemetry,
+          availabilityCache,
+          accountInspections,
           ...(updateCoordinator ? { updateCoordinator } : {}),
           delegation: () => delegation,
           register: (api: DelegationControlRegistration) => registry.register(api),
@@ -254,9 +268,11 @@ export async function runSharedHostService(
               clientEvents: host.clientEvents,
               handleClientRequest: (method, params) => host.handleClientRequest(method, params),
               clientSnapshot: (id, snapshotOptions) => host.clientSnapshot(id, snapshotOptions),
+              followNativeThread: (id) => host.followNativeThread(id),
               respondClient: (input) => host.respondClient(input),
             },
             peerDelegation: (params) => registry.handlePeerDelegationChannelRequest(params),
+            peerWatchNudge: (params) => registry.handlePeerWatchNudgeChannelRequest(params),
           });
           console = await startConsoleControlServer({
             environment: env,
@@ -264,7 +280,8 @@ export async function runSharedHostService(
               clientEvents: host.clientEvents,
               handleConsoleRequest: (method, params) =>
                 (method.startsWith("codexhost/update/") ||
-                method.startsWith("codexhost/extensions/")
+                method.startsWith("codexhost/extensions/") ||
+                method.startsWith("codexhost/harness/enablement/")
                   ? host
                   : ([...desktops].at(-1) ?? host)
                 ).handleConsoleRequest(method, params),
@@ -282,6 +299,7 @@ export async function runSharedHostService(
           await ready("ready\n");
           return await running;
         } finally {
+          await availabilityCache.flush();
           productTelemetry.close();
           updateCoordinator?.dispose?.();
           supervisor.close();

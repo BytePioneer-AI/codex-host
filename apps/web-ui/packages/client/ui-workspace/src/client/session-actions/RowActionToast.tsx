@@ -28,6 +28,7 @@ export function RowActionToast({
   dismissToast,
   undoArchive,
   showArchived,
+  revealCreatedSection,
   t,
 }: RowToastProps) {
   const toast = useToast((current) => current);
@@ -90,6 +91,39 @@ export function RowActionToast({
       />
     );
   }
+  if (toast.kind === "sectionCreatedHidden") {
+    const { name, reason } = toast;
+    const textKey =
+      reason === "remoteHost"
+        ? "toast.sectionCreatedHiddenRemote"
+        : reason === "archivedOnly"
+          ? "toast.sectionCreatedHiddenArchivedOnly"
+          : "toast.sectionCreatedHiddenView";
+    const actionKey =
+      reason === "remoteHost"
+        ? "toast.sectionCreatedSwitchAll"
+        : reason === "archivedOnly"
+          ? "toast.sectionCreatedLeaveArchivedOnly"
+          : "toast.sectionCreatedResetView";
+    return (
+      <Toast
+        key={`toast-${String(toast.seq)}`}
+        text={t(textKey, { name })}
+        tone="success"
+        holdMs={LONG_TOAST_HOLD_MS}
+        actions={[
+          {
+            label: t(actionKey),
+            onClick: () => {
+              dismissToast();
+              revealCreatedSection(reason);
+            },
+          },
+        ]}
+        onDone={dismissToast}
+      />
+    );
+  }
   if (toast.kind === "createFailed" || toast.kind === "forkFailed") {
     return (
       <Toast
@@ -119,7 +153,15 @@ export function RowActionToast({
 function plainNoticeText(
   toast: Exclude<
     RowToastState,
-    { kind: "archived" | "stoppedAndArchived" | "deleted" | "createFailed" | "forkFailed" }
+    {
+      kind:
+        | "archived"
+        | "stoppedAndArchived"
+        | "deleted"
+        | "createFailed"
+        | "forkFailed"
+        | "sectionCreatedHidden";
+    }
   >,
   t: RowToastProps["t"],
 ): string {
@@ -152,6 +194,17 @@ function plainNoticeText(
       return t("section.outcomeUnknown");
     case "sectionMoveFailed":
       return t("toast.sectionMoveFailed", { message: toast.message });
+    case "projectMoveFailed":
+      switch (toast.stage) {
+        case "unavailable":
+          return t("project.unavailable");
+        case "section":
+          return t("toast.projectMoveIncomplete", { message: toast.message });
+        case "unknown":
+          return t("toast.projectMoveUnknown");
+        default:
+          return t("toast.projectMoveFailed", { message: toast.message });
+      }
     case "recentVisitsStorageFailed":
       return t("recent.cache.error");
     /* v8 ignore next 2 -- closed-union backstop; only reached if a notice kind is forged */

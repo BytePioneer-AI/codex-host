@@ -1,4 +1,10 @@
 import {
+  HARNESS_PREFERENCES_UPDATED_EVENT,
+  rendererHarnessPreferenceStatus,
+  rendererHarnessPreferences,
+  writeRendererHarnessPreferences,
+} from "../renderer-harness-preferences.js";
+import {
   REASONING_SOFT_WRAP_CHANGE_EVENT,
   readReasoningTranscriptSoftWrap,
   setReasoningTranscriptSoftWrap,
@@ -99,6 +105,36 @@ export function createAppearanceSettingsPage(
       row.item.append(toggle);
       card.append(row.item);
 
+      const groupChatsId = preferenceId("show-group-chats-sidebar");
+      const groupChatsRow = createPreferenceItem(document, {
+        title: messages.showGroupChatsInSidebarTitle,
+        description: messages.showGroupChatsInSidebarDescription,
+        controlId: groupChatsId,
+      });
+      const groupChatsToggle = createPreferenceSwitch(
+        document,
+        groupChatsId,
+        groupChatsRow.description.id,
+      );
+      const readShowGroupChats = (): boolean =>
+        rendererHarnessPreferences("local")?.values.showGroupChatsInSidebar ?? true;
+      groupChatsToggle.checked = readShowGroupChats();
+      groupChatsToggle.addEventListener("change", () => {
+        const visible = groupChatsToggle.checked;
+        void writeRendererHarnessPreferences(ownerWindow, "local", [
+          { kind: "groupChatsSidebar", visible },
+        ]).catch(() => {
+          groupChatsToggle.checked = readShowGroupChats();
+        });
+      });
+      const syncGroupChats = (): void => {
+        if (rendererHarnessPreferenceStatus("local") === "pending") return;
+        groupChatsToggle.checked = readShowGroupChats();
+      };
+      ownerWindow.addEventListener(HARNESS_PREFERENCES_UPDATED_EVENT, syncGroupChats);
+      groupChatsRow.item.append(groupChatsToggle);
+      card.append(groupChatsRow.item);
+
       context.content.append(heading, description, ...(desktopShell ? [desktopShell] : []), group);
       const disposeIdleRelease = mountIdleReleaseControls(
         context,
@@ -107,6 +143,7 @@ export function createAppearanceSettingsPage(
       );
       return () => {
         ownerWindow.removeEventListener(REASONING_SOFT_WRAP_CHANGE_EVENT, sync);
+        ownerWindow.removeEventListener(HARNESS_PREFERENCES_UPDATED_EVENT, syncGroupChats);
         disposeIdleRelease();
       };
     },

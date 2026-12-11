@@ -376,6 +376,45 @@ describe("external clients", () => {
       await expect(route(reader, path_, { ...body })).resolves.toEqual({});
   });
 
+  it("lets a read client observe Accounts but not recycle idle Sessions", async () => {
+    let recycled = 0;
+    const route = externalClientRouter({
+      api: {
+        listHarnessAccounts: async () => ({ accounts: [] }),
+        recycleHarness: async () => {
+          recycled += 1;
+          return {
+            released: [],
+            skipped: [],
+            prewarmsDiscarded: [],
+            prewarmsSkipped: [],
+            harnesses: [],
+          };
+        },
+      } as unknown as DelegationControlApi,
+    });
+    const reader = { client: "reader", scope: "read" } as Parameters<typeof route>[0];
+    const dispatcher = { client: "writer", scope: "dispatch" } as Parameters<typeof route>[0];
+
+    // Reading Accounts is observation, including the forced refresh behind `refresh: true`.
+    await expect(
+      route(reader, "/v1/harness/accounts", { harnessId: "pi", refresh: true }),
+    ).resolves.toEqual({ accounts: [] });
+
+    // Recycling closes Threads, so a read client is refused before the Runtime acts on it.
+    await expect(route(reader, "/v1/harness/recycle", { harnessId: "pi" })).rejects.toMatchObject({
+      code: "FORBIDDEN",
+      message: "Client 'reader' has read scope and cannot use /v1/harness/recycle",
+    });
+    expect(recycled).toBe(0);
+
+    await expect(
+      route(dispatcher, "/v1/harness/recycle", { harnessId: "pi" }),
+    ).resolves.toMatchObject({ harnesses: [] });
+    await expect(route(dispatcher, "/v1/harness/accounts", {})).resolves.toEqual({ accounts: [] });
+    expect(recycled).toBe(1);
+  });
+
   it("prefers the Host parameters when both are present", async () => {
     const hostFetch = vi.fn(async () => new Response('{"harnesses":[]}', { status: 200 }));
     const output = new PassThrough();

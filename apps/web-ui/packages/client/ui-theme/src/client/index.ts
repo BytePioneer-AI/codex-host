@@ -18,27 +18,42 @@ import type {} from "@deepseek-ai/dsh-client-locale/client";
 import type {} from "@deepseek-ai/dsh-client-ui-renderer/client";
 import type { AppearanceRowInjected } from "./AppearanceRow.tsx";
 import { AppearanceRow } from "./AppearanceRow.tsx";
+import type { FontFamilyRowInjected } from "./FontFamilyRow.tsx";
+import { FontFamilyRow } from "./FontFamilyRow.tsx";
 import type { FontSizeRowInjected } from "./FontSizeRow.tsx";
 import { FontSizeRow } from "./FontSizeRow.tsx";
-import { createAppearanceRowStore, createFontSizeRowStore } from "./settings-store.ts";
+import {
+  createAppearanceRowStore,
+  createFontFamilyRowStore,
+  createFontSizeRowStore,
+} from "./settings-store.ts";
 import { installThemeStyles } from "./styles.ts";
 import { en, zh, type ThemeKey } from "./locales.ts";
 import {
+  buildCodeFontFamilyStack,
+  buildUiFontFamilyStack,
+  CODE_FONT_FIELD,
+  DEFAULT_CODE_FONT,
   DEFAULT_FONT_SIZE,
   DEFAULT_PREFERENCE,
+  DEFAULT_UI_FONT,
   FONT_SIZE_FIELD,
   FONT_SIZE_MAX,
   FONT_SIZE_MIN,
   isThemePreference,
+  normalizeFontName,
+  parseFontNameInput,
   THEME_PREFERENCE_FIELD,
   THEME_SETTINGS_NAMESPACE,
+  UI_FONT_FIELD,
   type ThemePreference,
   type ThemeSettings,
 } from "../theme-settings.ts";
 
 export type { AppearanceRowComponentProps, AppearanceRowInjected } from "./AppearanceRow.tsx";
+export type { FontFamilyRowComponentProps, FontFamilyRowInjected } from "./FontFamilyRow.tsx";
 export type { FontSizeRowComponentProps, FontSizeRowInjected } from "./FontSizeRow.tsx";
-export type { AppearanceRowState, FontSizeRowState } from "./settings-store.ts";
+export type { AppearanceRowState, FontFamilyRowState, FontSizeRowState } from "./settings-store.ts";
 export type { ThemeKey } from "./locales.ts";
 export type { ThemePreference, ThemeSettings } from "../theme-settings.ts";
 
@@ -89,6 +104,14 @@ export interface ThemeSnapshot {
   preference: ThemePreference;
   /** Conversation content font size in px (integer within FONT_SIZE_MIN..FONT_SIZE_MAX). */
   fontSize: number;
+  /** Persisted local interface font name (`""` = built-in stack). */
+  uiFont: string;
+  /** Persisted local code font name (`""` = built-in stack). */
+  codeFont: string;
+  /** Resolved CSS value for `--dsw-font-family`, or `undefined` for base default. */
+  uiFontFamily: string | undefined;
+  /** Resolved CSS value for `--ds-font-family-code`, or `undefined` for base default. */
+  codeFontFamily: string | undefined;
   /**
    * The resolved active theme (`system` resolved via prefers-color-scheme)
    * with override layers folded into its tokens (seq order, later layers win
@@ -253,6 +276,8 @@ export class ThemeRuntime {
   private themes: ThemeDefinition[] = [...BUILTIN_THEMES];
   private preference: ThemePreference;
   private fontSize: number = bootstrapFontSize();
+  private uiFont: string = bootstrapFont("dshUiFont", DEFAULT_UI_FONT);
+  private codeFont: string = bootstrapFont("dshCodeFont", DEFAULT_CODE_FONT);
   private revision = 0;
   private snapshot: ThemeSnapshot;
   private readonly media: MediaQueryList | undefined;
@@ -357,13 +382,50 @@ export class ThemeRuntime {
     this.publish();
   }
 
+  /**
+   * Change the local interface font family name (`""` restores default).
+   * @param fontName - single local font family name or empty/whitespace string.
+   */
+  setUiFont(fontName: string): void {
+    const parsed = parseFontNameInput(fontName);
+    if (!parsed.ok) throw new Error(`invalid interface font name: ${JSON.stringify(fontName)}`);
+    if (this.uiFont === parsed.value) return;
+    this.uiFont = parsed.value;
+    void this.host.set(UI_FONT_FIELD, parsed.value);
+    this.publish();
+  }
+
+  /**
+   * Change the local code font family name (`""` restores default).
+   * @param fontName - single local font family name or empty/whitespace string.
+   */
+  setCodeFont(fontName: string): void {
+    const parsed = parseFontNameInput(fontName);
+    if (!parsed.ok) throw new Error(`invalid code font name: ${JSON.stringify(fontName)}`);
+    if (this.codeFont === parsed.value) return;
+    this.codeFont = parsed.value;
+    void this.host.set(CODE_FONT_FIELD, parsed.value);
+    this.publish();
+  }
+
   /** Adopt the scope's accepted durable preference without writing it back. */
   private adopt(): void {
     const section = this.host.getSnapshot().value;
     if (section === undefined) return;
-    if (this.preference === section.preference && this.fontSize === section.fontSize) return;
+    const nextUiFont = normalizeFontName(section.uiFont);
+    const nextCodeFont = normalizeFontName(section.codeFont);
+    if (
+      this.preference === section.preference &&
+      this.fontSize === section.fontSize &&
+      this.uiFont === nextUiFont &&
+      this.codeFont === nextCodeFont
+    ) {
+      return;
+    }
     this.preference = section.preference;
     this.fontSize = section.fontSize;
+    this.uiFont = nextUiFont;
+    this.codeFont = nextCodeFont;
     this.publish();
   }
 
@@ -435,6 +497,10 @@ export class ThemeRuntime {
     return Object.freeze({
       preference: this.preference,
       fontSize: this.fontSize,
+      uiFont: this.uiFont,
+      codeFont: this.codeFont,
+      uiFontFamily: buildUiFontFamilyStack(this.uiFont),
+      codeFontFamily: buildCodeFontFamilyStack(this.codeFont),
       active: this.composeActive(active),
       themes: Object.freeze([...this.themes]),
       revision: this.revision,
@@ -480,6 +546,16 @@ function bootstrapFontSize(): number {
   return Number.isInteger(parsed) && parsed >= FONT_SIZE_MIN && parsed <= FONT_SIZE_MAX
     ? parsed
     : DEFAULT_FONT_SIZE;
+}
+
+/**
+ * Read a custom font name stamped onto `documentElement.dataset` by the boot
+ * script before any plugin ran so initial snapshots match first paint.
+ */
+function bootstrapFont(key: "dshUiFont" | "dshCodeFont", fallback: string): string {
+  /* v8 ignore next -- needs a documentless run */
+  if (typeof document === "undefined") return fallback;
+  return normalizeFontName(document.documentElement.dataset[key]) || fallback;
 }
 
 /**
@@ -550,9 +626,15 @@ export function apply(ctx: ClientContext): void {
   let bound: BoundActions<typeof store> | undefined;
   const fontSizeStore = createFontSizeRowStore();
   let fontSizeBound: BoundActions<typeof fontSizeStore> | undefined;
+  const uiFontStore = createFontFamilyRowStore();
+  let uiFontBound: BoundActions<typeof uiFontStore> | undefined;
+  const codeFontStore = createFontFamilyRowStore();
+  let codeFontBound: BoundActions<typeof codeFontStore> | undefined;
   const sync = (snapshot: ThemeSnapshot): void => {
     bound?.sync(snapshot.preference, snapshot.revision);
     fontSizeBound?.sync(snapshot.fontSize, snapshot.revision);
+    uiFontBound?.sync(snapshot.uiFont, snapshot.revision);
+    codeFontBound?.sync(snapshot.codeFont, snapshot.revision);
   };
   ctx.on("theme/change", sync);
   const injected = (actions: BoundActions<typeof store>): AppearanceRowInjected => {
@@ -600,6 +682,56 @@ export function apply(ctx: ClientContext): void {
         inject: fontSizeInjected,
       },
       FontSizeRow,
+    ),
+  );
+
+  const uiFontInjected = (actions: BoundActions<typeof uiFontStore>): FontFamilyRowInjected => {
+    uiFontBound = actions;
+    sync(theme.getTheme());
+    return {
+      titleKey: "uiFont.title",
+      descriptionKey: "uiFont.description",
+      setFont: (font) => {
+        theme.setUiFont(font);
+      },
+    };
+  };
+  ctx.slots.inject("settings.general.item", () =>
+    ctx.slots.register(
+      {
+        name: "settings.general.item",
+        id: "ui-font",
+        order: 12,
+        store: uiFontStore,
+        locale: SETTINGS_NS,
+        inject: uiFontInjected,
+      },
+      FontFamilyRow,
+    ),
+  );
+
+  const codeFontInjected = (actions: BoundActions<typeof codeFontStore>): FontFamilyRowInjected => {
+    codeFontBound = actions;
+    sync(theme.getTheme());
+    return {
+      titleKey: "codeFont.title",
+      descriptionKey: "codeFont.description",
+      setFont: (font) => {
+        theme.setCodeFont(font);
+      },
+    };
+  };
+  ctx.slots.inject("settings.general.item", () =>
+    ctx.slots.register(
+      {
+        name: "settings.general.item",
+        id: "code-font",
+        order: 13,
+        store: codeFontStore,
+        locale: SETTINGS_NS,
+        inject: codeFontInjected,
+      },
+      FontFamilyRow,
     ),
   );
 }

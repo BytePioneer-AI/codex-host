@@ -52,10 +52,14 @@
   background: var(--dsw-alias-interactive-bg-active);
 }
 
-/* Outlined actions use the same neutral stroke as settings links. */
+/* Outlined actions use the same neutral stroke as settings links.
+   Paint the hairline with an inset box-shadow so subpixel 0.5px borders do not
+   clip on iOS Safari while keeping the 0.5px transparent border box geometry. */
 .outline {
-  border: 0.5px solid var(--dsw-alias-border-l3);
+  border: 0.5px solid transparent;
   background: transparent;
+  box-shadow: inset 0 0 0 var(--dsh-hairline-width, 0.5px)
+    var(--dsh-button-outline-color, var(--dsw-alias-border-l3));
 }
 
 .outline:active:not(:disabled) {

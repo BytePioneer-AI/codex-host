@@ -27,7 +27,7 @@ fn run_action(
     });
 }
 
-fn update(app: &AppHandle) {
+pub(crate) fn update(app: &AppHandle) {
     let shell = app.state::<Shell>();
     if shell.launcher.is_stopping() {
         return;
@@ -61,7 +61,7 @@ fn update(app: &AppHandle) {
         });
 }
 
-fn quit(app: &AppHandle) {
+pub(crate) fn quit(app: &AppHandle) {
     let launcher = app.state::<Shell>().launcher.clone();
     if !launcher.begin_stop() {
         return;

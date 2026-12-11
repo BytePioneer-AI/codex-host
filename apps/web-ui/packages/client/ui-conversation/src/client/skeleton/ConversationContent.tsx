@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import type { WorkspaceId } from "@deepseek-ai/dsh-workspace/types";
 import { workspaceDisplayTitle } from "@deepseek-ai/dsh-api-workspace-controller/default-workspace";
@@ -7,9 +7,14 @@ import type {
   ConversationViewsProps,
   InputZone,
 } from "../contract/slots.ts";
+import {
+  applyInitialConversationWidths,
+  publishConversationWidths,
+} from "./ConversationWidthControls.tsx";
 import { HeroShell, WorkspaceChip, workspaceLabel } from "./EmptyHero.tsx";
 import { ThreadReferenceDropTarget } from "./ThreadReferenceDropTarget.tsx";
 import { trackTranscriptSelectionDrag } from "./transcript-selection-drag.ts";
+import { useSplitPaneContext } from "../split/context.ts";
 import css from "./ConversationRoot.module.css";
 
 function ConversationSessionView({ renderSlot }: ConversationViewsProps) {
@@ -30,6 +35,22 @@ function ConversationInputDock({
 
 function NoConversationWidthControls() {
   return null;
+}
+
+function ConversationWidthBootstrap({ enabled }: { readonly enabled: boolean }) {
+  const probeRef = useRef<HTMLSpanElement | null>(null);
+  useLayoutEffect(() => {
+    if (!enabled) return;
+    const body = probeRef.current?.parentElement;
+    if (
+      body instanceof HTMLDivElement &&
+      body.style.getPropertyValue("--dsh-conversation-column-width") === "" &&
+      !applyInitialConversationWidths(body)
+    ) {
+      publishConversationWidths(body);
+    }
+  }, [enabled]);
+  return enabled ? <span ref={probeRef} hidden /> : null;
 }
 
 /**
@@ -58,9 +79,11 @@ export function ConversationContent(props: ConversationContentProps) {
     useFactorySlot,
   } = props;
   const session = useSession((snapshot) => snapshot);
+  const splitContext = useSplitPaneContext();
   const Views = useFactorySlot("views", ConversationSessionView);
   const WidthControls = useFactorySlot("widthControls", NoConversationWidthControls);
-  const [body, setBody] = useState<HTMLDivElement | null>(null);
+  const hasWidthControls = WidthControls !== NoConversationWidthControls;
+  const bodyRef = useRef<HTMLDivElement | null>(null);
   const pendingInteraction = useSessionStatus((snapshot) =>
     sessionId === undefined ? undefined : snapshot.get(sessionId)?.pendingInteraction,
   );
@@ -92,21 +115,30 @@ export function ConversationContent(props: ConversationContentProps) {
     seatObserver.current = null;
     const scroller = seat?.parentElement ?? null;
     if (seat === null || scroller === null) return;
+    const setVarIfChanged = (name: string, px: number): void => {
+      const next = `${Math.round(px)}px`;
+      if (scroller.style.getPropertyValue(name) !== next) {
+        scroller.style.setProperty(name, next);
+      }
+    };
     seatObserver.current = new ResizeObserver(() => {
-      scroller.style.setProperty("--dsh-composer-height", `${seat.offsetHeight}px`);
-      scroller.style.setProperty(
-        "--dsh-conversation-viewport-height",
-        `${scroller.clientHeight}px`,
-      );
+      // Batch reads before writes inside the post-layout ResizeObserver tick
+      // so padding-box height matches clientHeight (including phone top inset).
+      const composerHeight = seat.offsetHeight;
+      const viewportHeight = scroller.clientHeight;
+      setVarIfChanged("--dsh-composer-height", composerHeight);
+      setVarIfChanged("--dsh-conversation-viewport-height", viewportHeight);
     });
     seatObserver.current.observe(seat);
     seatObserver.current.observe(scroller);
   }, []);
 
   useEffect(() => {
-    const scroller = body?.querySelector<HTMLElement>(":scope > [data-conversation-scroll]");
+    const scroller = bodyRef.current?.querySelector<HTMLElement>(
+      ":scope > [data-conversation-scroll]",
+    );
     return scroller == null ? undefined : trackTranscriptSelectionDrag(scroller);
-  }, [body]);
+  }, []);
 
   const sessionWorkspace =
     sessionId === undefined
@@ -203,14 +235,11 @@ export function ConversationContent(props: ConversationContentProps) {
     !switchingWorkspace && sessionId !== undefined && session?.openState === "error";
   const sessionUnsupported = sessionLoadFailed && session?.openError?.code === "remote/unsupported";
   const preparingSession =
-    switchingWorkspace ||
-    (!sessionLoadFailed &&
-      (sessionId === undefined || session?.openState !== "open") &&
-      !workspaceRequired);
+    switchingWorkspace || (!sessionLoadFailed && sessionId === undefined && !workspaceRequired);
   const inert =
     switchingWorkspace ||
     sessionId === undefined ||
-    session?.openState !== "open" ||
+    sessionLoadFailed ||
     (hero && workspaceRequired);
   // A raised block is the same inert posture with the blocker's own reason:
   // one disabled textarea, never a second tree. The no-workspace state wins
@@ -298,24 +327,28 @@ export function ConversationContent(props: ConversationContentProps) {
 
   return (
     <div
-      ref={setBody}
+      ref={bodyRef}
       className={clsx(css.body, props.variant === "embedded" && css.embeddedBody)}
       data-conversation-content=""
+      data-conversation-variant={props.variant}
       data-conversation-session={sessionId}
       data-conversation-region="chat"
       data-content-phase={phase}
     >
+      <ConversationWidthBootstrap enabled={hasWidthControls} />
       <div className={css.scrollBody} data-conversation-scroll="">
         {sessionId === undefined ? null : <Views />}
         {composerSeat}
       </div>
-      <WidthControls container={body} phase={phase} />
+      <WidthControls container={null} containerRef={bodyRef} phase={phase} />
       <ThreadReferenceDropTarget
         key={sessionId}
-        container={body}
+        container={null}
+        containerRef={bodyRef}
         editor={referenceEditor}
         useSessions={useSessions}
         t={t}
+        suppressed={splitContext.splitDropActive}
       />
     </div>
   );

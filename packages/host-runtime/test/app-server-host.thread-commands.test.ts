@@ -159,6 +159,86 @@ describe("Ephemeral Turn completion", () => {
       }
     },
   );
+
+  it("retains settled detached command output across refreshes for an identityPending Turn", async () => {
+    const fixture = createFixture();
+    try {
+      const threadId = await startPiThread(fixture);
+      const session = fixture.adapter.sessions[0];
+      if (!session) throw new Error("Fake Session was not opened");
+      const turnSession: {
+        execute(command: TurnStartCommand): Promise<HarnessResult<TurnStartAccepted>>;
+      } = session;
+      vi.spyOn(turnSession, "execute").mockImplementationOnce(async ({ turnId }) => ({
+        ok: true,
+        value: { turnId },
+      }));
+      const turnId = hostTurnIdSchema.parse(await startPiTurn(fixture, threadId));
+      const cmdId = hostItemIdSchema.parse("detached-cmd-1");
+      session.emitEvent({ type: "turn.started", turnId });
+      session.emitEvent({
+        type: "item.started",
+        turnId,
+        item: { type: "commandExecution", itemId: cmdId, command: "sleep 1 && echo done" },
+      });
+      session.emitEvent({ type: "item.detached", turnId, itemId: cmdId });
+      session.emitEvent({
+        type: "turn.completed",
+        turnId,
+        identityPending: true,
+        outcome: { status: "succeeded" },
+      });
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
+
+      session.emitEvent({
+        type: "item.completed",
+        turnId,
+        snapshot: {
+          item: {
+            type: "commandExecution",
+            itemId: cmdId,
+            command: "sleep 1 && echo done",
+            output: "done\n",
+            exitCode: 0,
+          },
+          outcome: { status: "succeeded" },
+        },
+      });
+      await fixture.collector.waitFor((message) => turnEvent(message, "item/completed", turnId));
+
+      // Native history still returns empty turns; refresh must overlay the updated settled command snapshot.
+      writeRequest(fixture.desktopInput, {
+        id: 20,
+        method: "thread/read",
+        params: { threadId, includeTurns: true },
+      });
+      await expect(
+        fixture.collector.waitFor((message) => requestId(message, 20)),
+      ).resolves.toMatchObject({
+        result: {
+          thread: {
+            turns: [
+              {
+                id: turnId,
+                status: "completed",
+                items: expect.arrayContaining([
+                  expect.objectContaining({
+                    id: cmdId,
+                    type: "commandExecution",
+                    status: "completed",
+                    aggregatedOutput: "done\n",
+                    exitCode: 0,
+                  }),
+                ]),
+              },
+            ],
+          },
+        },
+      });
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
 });
 
 describe("Thread command catalog", () => {

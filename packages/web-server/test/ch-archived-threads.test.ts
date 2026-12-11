@@ -613,7 +613,12 @@ for (const archived of [true, false]) {
     let held = false;
     host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
       const result = await request<T>(method, params);
-      if (method === "codexhost/thread/inspect" && params.threadId === id && !held) {
+      if (
+        method === "codexhost/thread/ownership/list" &&
+        Array.isArray(params.threadIds) &&
+        params.threadIds.includes(id) &&
+        !held
+      ) {
         held = true;
         entered.resolve(undefined);
         await release.promise;
@@ -956,4 +961,67 @@ it("deletes local threads via thread/delete, clears archived/pinned state, and r
   host.changed("native-live", "thread/deleted");
   assert.equal(bench.sessions["rows"].has("native-live"), false);
   assert.ok(removed.includes("native-live"));
+});
+
+it("removes a 0-turn unmaterialized official handoff thread cleanly when archive returns deleted", async (t) => {
+  const host = nativeCodex(new FakeChChannel());
+  const bench = setup(t, host);
+  const id = "native-handoff-zero-turn";
+  host.add(id, bench.root).modelProvider = "openai";
+  await bench.call("session/list");
+  const removed: unknown[] = [];
+  bench.events.emit = (event, payload) => {
+    if (event === "api-session/removed") removed.push(payload);
+  };
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "thread/archive" && params.threadId === id) {
+      host.requests.push({ method, params: structuredClone(params) });
+      host.threads.delete(id);
+      return { deleted: true } as T;
+    }
+    return request<T>(method, params);
+  };
+
+  assert.deepEqual(
+    await bench.call("workspace/archiveSession", { sessionId: id, scope: "single" }),
+    { archivedSessionIds: ["archived"] },
+  );
+  assert.equal(bench.sessions["rows"].has(id), false);
+  assert.equal(bench.workspaces.isArchived(id), false);
+  assert.ok(removed.includes(id));
+  assert.equal(
+    host.requests.some((r) => r.method === THREAD_ARCHIVE_CONFIRM_METHOD),
+    false,
+  );
+});
+
+it("treats single-scope archive as deleted when realtime thread/deleted arrives before reply", async (t) => {
+  const host = nativeCodex(new FakeChChannel());
+  const bench = setup(t, host);
+  const id = "native-handoff-zero-turn-realtime";
+  host.add(id, bench.root).modelProvider = "openai";
+  await bench.call("session/list");
+  const removed: unknown[] = [];
+  bench.events.emit = (event, payload) => {
+    if (event === "api-session/removed") removed.push(payload);
+  };
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "thread/archive" && params.threadId === id) {
+      host.requests.push({ method, params: structuredClone(params) });
+      host.threads.delete(id);
+      host.changed(id, "thread/deleted");
+      return {} as T;
+    }
+    return request<T>(method, params);
+  };
+
+  assert.deepEqual(
+    await bench.call("workspace/archiveSession", { sessionId: id, scope: "single" }),
+    { archivedSessionIds: ["archived"] },
+  );
+  assert.equal(bench.sessions["rows"].has(id), false);
+  assert.equal(bench.workspaces.isArchived(id), false);
+  assert.ok(removed.includes(id));
 });

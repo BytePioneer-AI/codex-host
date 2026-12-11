@@ -15,6 +15,7 @@ mod desktop_shell;
 mod host_service;
 mod installation_layout;
 mod launch_preferences;
+mod loopback_http;
 mod macos_signing;
 mod native_harness_broker;
 mod runtime_instance;
@@ -23,6 +24,8 @@ mod secure_storage;
 mod service_update;
 mod services;
 mod shortcut;
+mod ssh_askpass;
+mod ssh_handshake;
 mod startup_record;
 mod system_proxy_environment;
 mod web_service;
@@ -64,13 +67,13 @@ use codexhost_platform::{
     prompt_running_desktop, show_error_dialog, terminate_process_by_id,
 };
 use compatibility::{MAX_CONTROLLER_READINESS_LINE_BYTES, parse_controller_readiness_line};
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-use desktop_attachment::wait_for_host_chain;
 #[cfg(target_os = "windows")]
 use desktop_attachment::{
     HostChainWaitOutcome, endpoint_ready, publish_runtime_descriptor, stop_stale_launcher,
     wait_for_host_chain_outcome,
 };
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use desktop_attachment::{HostChainWaitOutcome, wait_for_host_chain_outcome};
 use desktop_attachment::{
     LauncherOwnership, RuntimeControl, acquire_launcher_ownership, allocate_runtime_control,
 };
@@ -166,6 +169,39 @@ impl Display for TransientAppxStartupError {
 impl Error for TransientAppxStartupError {}
 
 #[cfg(target_os = "windows")]
+#[derive(Debug)]
+struct WindowsDirectStartupError(Box<dyn Error>);
+
+#[cfg(target_os = "windows")]
+impl Display for WindowsDirectStartupError {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        Display::fmt(&self.0, formatter)
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Error for WindowsDirectStartupError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        self.0.source()
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn wrap_windows_direct_startup_error(
+    windows_direct: bool,
+    error: Box<dyn Error>,
+) -> Box<dyn Error> {
+    if windows_direct
+        && error.downcast_ref::<UnmanagedDesktopConflict>().is_none()
+        && error.to_string() != UNMANAGED_DESKTOP_MESSAGE
+    {
+        Box::new(WindowsDirectStartupError(error))
+    } else {
+        error
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn appx_startup_failure_hint() -> String {
     let diagnostics = startup_record::default_record_path().map_or_else(
         || r"%USERPROFILE%\.codexhost\diagnostics\launcher-startup-v1.json".to_owned(),
@@ -190,6 +226,99 @@ fn finalize_startup_error(error: Box<dyn Error>, windows_direct: bool) -> Box<dy
     }
 }
 
+#[cfg(target_os = "windows")]
+fn host_chain_startup_error(
+    retryable_appx: bool,
+    windows_direct: bool,
+    message: String,
+) -> Box<dyn Error> {
+    if retryable_appx {
+        Box::new(TransientAppxStartupError(message))
+    } else if windows_direct {
+        Box::new(WindowsDirectStartupError(message.into()))
+    } else {
+        message.into()
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WindowsLaunchAttemptState {
+    spawn_windows_direct: bool,
+    can_fallback_to_appx: bool,
+    windows_direct_attempted: bool,
+    appx_retries_remaining: u8,
+}
+
+#[cfg(any(target_os = "windows", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AppxFailureAction {
+    RetryAppx,
+    FallbackWindowsDirect,
+    FallbackAppx,
+    Fail,
+}
+
+#[cfg(any(target_os = "windows", test))]
+impl WindowsLaunchAttemptState {
+    fn new(windows_direct: bool, installation: &DesktopInstallation) -> Self {
+        let auto_windows_direct = !windows_direct && installation.prefers_windows_direct();
+        let spawn_windows_direct = windows_direct || auto_windows_direct;
+        Self {
+            spawn_windows_direct,
+            can_fallback_to_appx: auto_windows_direct,
+            windows_direct_attempted: spawn_windows_direct,
+            appx_retries_remaining: 1,
+        }
+    }
+
+    fn on_launch_failure(
+        &mut self,
+        installation: &DesktopInstallation,
+        is_transient_appx: bool,
+        is_windows_direct_startup: bool,
+    ) -> AppxFailureAction {
+        let has_appx_activation = matches!(
+            installation.identity,
+            DesktopIdentity::WindowsPackage {
+                appx_activation: Some(_),
+                ..
+            }
+        );
+        if self.spawn_windows_direct {
+            if self.can_fallback_to_appx && is_windows_direct_startup && has_appx_activation {
+                self.can_fallback_to_appx = false;
+                self.spawn_windows_direct = false;
+                return AppxFailureAction::FallbackAppx;
+            }
+            return AppxFailureAction::Fail;
+        }
+        if !is_transient_appx {
+            return AppxFailureAction::Fail;
+        }
+        if self.appx_retries_remaining > 0 {
+            self.appx_retries_remaining -= 1;
+            return AppxFailureAction::RetryAppx;
+        }
+        if !self.windows_direct_attempted && has_appx_activation {
+            self.spawn_windows_direct = true;
+            self.windows_direct_attempted = true;
+            return AppxFailureAction::FallbackWindowsDirect;
+        }
+        AppxFailureAction::Fail
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn should_reclassify_unmanaged_conflict(
+    windows_direct: bool,
+    interactive: bool,
+    spawn_windows_direct: bool,
+    current_installation_running: bool,
+) -> bool {
+    !windows_direct && interactive && (!spawn_windows_direct || current_installation_running)
+}
+
 const USAGE: &str = "usage:
   codexhost
   codexhost --help
@@ -199,6 +328,8 @@ const USAGE: &str = "usage:
   codexhost launch-prefs get --json
   codexhost launch-prefs set --surface <native-shell|codex-desktop> [--onboarding-completed true|false]
   codexhost web [--background] [--connect-devices] [--host <address>] [--port <port>] [--public-url <url>] [--trusted-proxy <addresses>] [--relay <control-host>]
+  codexhost web pair [--lang <zh|en>] [--relay <control-host> | --lan | --public-url <url> [--trusted-proxy <addresses>]] [--json] [--yes] [--non-interactive]
+  codexhost web ssh-handshake [--data <dir>] [--json]
   codexhost stop
   codexhost status
   codexhost autostart on|off|status
@@ -216,6 +347,8 @@ const USAGE: &str = "usage:
   codexhost delegate start ...
   codexhost thread send|cancel|read|wait|answer|watch|watches|list|file ...
   codexhost thread export <thread> (rarely needed)
+  codexhost group list|read|post|member ...
+  codexhost role list|check ...
   codexhost client add|list|set|remove ...
   codexhost events ...";
 
@@ -267,16 +400,27 @@ fn read_bounded_loopback_url(reader: impl Read) -> Result<String, Box<dyn Error>
     Ok(value)
 }
 
+fn delegation_cli_command(
+    node: &Path,
+    host_runtime: &Path,
+    executable: &Path,
+    arguments: &[String],
+) -> Command {
+    let mut command = Command::new(node);
+    command
+        .arg(node_entrypoint_path(host_runtime))
+        .arg("--codexhost-delegation-cli")
+        .args(arguments)
+        .env(CODEXHOST_CLI_PATH_ENV, executable);
+    command
+}
+
 fn run_delegation_cli(arguments: &[String]) -> Result<(), Box<dyn Error>> {
     let executable = env::current_exe()?.canonicalize()?;
     let resources = InstalledResources::from_executable(&executable)?;
     let node = delegation_node(&resources.node, env::var_os(CODEXHOST_CLI_NODE_PATH_ENV))?;
-    let status = Command::new(&node)
-        .arg(node_entrypoint_path(&resources.host_runtime))
-        .arg("--codexhost-delegation-cli")
-        .args(arguments)
-        .env(CODEXHOST_CLI_PATH_ENV, &executable)
-        .status()?;
+    let status =
+        delegation_cli_command(&node, &resources.host_runtime, &executable, arguments).status()?;
     if status.success() {
         Ok(())
     } else {
@@ -976,19 +1120,24 @@ fn supervise_desktop(
     startup_trace("Desktop Controller ready");
     let desktop_pid = desktop.root_snapshot().id;
     startup_trace("waiting for Host chain");
-    let host_ready = wait_for_host_chain(
+    let host_outcome = wait_for_host_chain_outcome(
         desktop.root_snapshot(),
         options,
+        None,
         Duration::from_secs(60),
         stopping,
     );
     if stopping()? {
         return stop_managed_desktop_for_update(&mut desktop, &mut controller);
     }
-    if !host_ready? {
+    let host_outcome = host_outcome?;
+    if let Some(error) = host_chain_failure_message(host_outcome) {
         let _ = stop_desktop_controller(&mut controller);
         let _ = desktop.shutdown(Duration::from_secs(2));
-        return Err("Codex Desktop did not start the codexhost Host chain before timeout".into());
+        return Err(error.into());
+    }
+    if host_outcome == HostChainWaitOutcome::Stopped {
+        return stop_managed_desktop_for_update(&mut desktop, &mut controller);
     }
     startup_trace("Host chain ready");
     runtime_instance::write_descriptor(descriptor_path, &descriptor)?;
@@ -1038,6 +1187,22 @@ fn supervise_desktop(
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn host_chain_failure_message(outcome: HostChainWaitOutcome) -> Option<&'static str> {
+    match outcome {
+        HostChainWaitOutcome::DesktopExited => {
+            Some("Codex Desktop exited before starting the codexhost Host chain")
+        }
+        HostChainWaitOutcome::TimedOut => {
+            Some("Codex Desktop did not start the codexhost Host chain before timeout")
+        }
+        HostChainWaitOutcome::DirectStockCliWithoutShim => {
+            Some("Codex Desktop started the official Codex CLI without the codexhost Shim")
+        }
+        HostChainWaitOutcome::Ready | HostChainWaitOutcome::Stopped => None,
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn supervise_desktop(
     installation: &DesktopInstallation,
@@ -1064,7 +1229,8 @@ fn supervise_desktop(
         &desktop_arguments,
         &environment.variables,
         environment.removed,
-    )?;
+    )
+    .map_err(|error| wrap_windows_direct_startup_error(windows_direct, error.into()))?;
     startup_trace("Codex Desktop launched");
     let desktop_pid = desktop.id();
     if let Err(error) =
@@ -1075,14 +1241,17 @@ fn supervise_desktop(
             let _ = desktop.kill();
             let _ = desktop.wait();
         }
-        return Err(error);
+        return Err(wrap_windows_direct_startup_error(windows_direct, error));
     }
     let desktop_snapshot = match codexhost_platform::process_snapshot(desktop_pid) {
         Ok(snapshot) => snapshot,
         Err(error) => {
             let _ = desktop.kill();
             let _ = desktop.wait();
-            return Err(error.into());
+            return Err(wrap_windows_direct_startup_error(
+                windows_direct,
+                error.into(),
+            ));
         }
     };
     let mut controller = match start_desktop_controller(options, control, &environment.variables) {
@@ -1122,30 +1291,30 @@ fn supervise_desktop(
             let _ = desktop.kill();
             let _ = desktop.wait();
             return match result {
-                Err(error) => Err(error),
+                Err(error) => Err(wrap_windows_direct_startup_error(windows_direct, error)),
                 Ok(HostChainWaitOutcome::DesktopExited) => {
                     let mut message =
                         "Codex Desktop exited before starting the codexhost Host chain".to_owned();
                     if let Some(status) = desktop_exit_status.as_ref() {
                         message.push_str(&format!(" (exit status: {status})"));
                     }
-                    if retryable_appx {
-                        Err(Box::new(TransientAppxStartupError(message)))
-                    } else {
-                        Err(message.into())
-                    }
+                    Err(host_chain_startup_error(
+                        retryable_appx,
+                        windows_direct,
+                        message,
+                    ))
                 }
-                Ok(HostChainWaitOutcome::DirectStockCliWithoutShim) => {
-                    let message = "Codex Desktop started the official Codex CLI without the codexhost Shim (AppX environment was not applied)".to_owned();
-                    if retryable_appx {
-                        Err(Box::new(TransientAppxStartupError(message)))
-                    } else {
-                        Err(message.into())
-                    }
-                }
-                Ok(_) => Err(
-                    "Codex Desktop did not start the codexhost Host chain before timeout".into(),
-                ),
+                Ok(HostChainWaitOutcome::DirectStockCliWithoutShim) => Err(host_chain_startup_error(
+                    retryable_appx,
+                    windows_direct,
+                    "Codex Desktop started the official Codex CLI without the codexhost Shim (AppX environment was not applied)".to_owned(),
+                )),
+                Ok(_) => Err(host_chain_startup_error(
+                    retryable_appx,
+                    windows_direct,
+                    "Codex Desktop did not start the codexhost Host chain before timeout"
+                        .to_owned(),
+                )),
             };
         }
     }
@@ -1550,7 +1719,10 @@ fn launch_gui(
         }
     };
 
-    let mut appx_retries_remaining = 1_u8;
+    let mut launch_state = WindowsLaunchAttemptState::new(windows_direct, &installation);
+    if !windows_direct && launch_state.spawn_windows_direct {
+        startup_trace("Codex Desktop owl runtime detected; using WindowsDirect spawn");
+    }
     loop {
         let descriptor_path = default_descriptor_path()?;
         let descriptor = if windows_direct {
@@ -1619,35 +1791,62 @@ fn launch_gui(
             &environment,
             &control,
             &descriptor_path,
-            #[cfg(target_os = "windows")]
-            windows_direct,
+            launch_state.spawn_windows_direct,
         );
         match result {
             Err(error)
-                if !windows_direct
-                    && interactive
-                    && (error.downcast_ref::<UnmanagedDesktopConflict>().is_some()
-                        || error.to_string() == UNMANAGED_DESKTOP_MESSAGE) =>
+                if (error.downcast_ref::<UnmanagedDesktopConflict>().is_some()
+                    || error.to_string() == UNMANAGED_DESKTOP_MESSAGE)
+                    && should_reclassify_unmanaged_conflict(
+                        windows_direct,
+                        interactive,
+                        launch_state.spawn_windows_direct,
+                        desktop_root_process_ids_for_installation(&installation)
+                            .is_ok_and(|pids| !pids.is_empty()),
+                    ) =>
             {
-                continue;
-            }
-            Err(error)
-                if !windows_direct
-                    && appx_retries_remaining > 0
-                    && error.downcast_ref::<TransientAppxStartupError>().is_some() =>
-            {
-                appx_retries_remaining -= 1;
-                startup_trace(&format!(
-                    "retrying Codex Desktop AppX launch after transient startup failure: {error}"
-                ));
-                thread::sleep(Duration::from_secs(1));
                 continue;
             }
             Ok(()) => {
                 console::stop_for_launch();
                 return Ok(());
             }
-            Err(error) => return Err(finalize_startup_error(error, windows_direct)),
+            Err(error) => {
+                let is_transient_appx = error.downcast_ref::<TransientAppxStartupError>().is_some();
+                let is_windows_direct_startup =
+                    error.downcast_ref::<WindowsDirectStartupError>().is_some();
+                match launch_state.on_launch_failure(
+                    &installation,
+                    is_transient_appx,
+                    is_windows_direct_startup,
+                ) {
+                    AppxFailureAction::RetryAppx => {
+                        startup_trace(&format!(
+                            "retrying Codex Desktop AppX launch after transient startup failure: {error}"
+                        ));
+                        thread::sleep(Duration::from_secs(1));
+                        continue;
+                    }
+                    AppxFailureAction::FallbackWindowsDirect => {
+                        startup_trace(&format!(
+                            "Codex Desktop AppX launch failed after retry; falling back to WindowsDirect: {error}"
+                        ));
+                        continue;
+                    }
+                    AppxFailureAction::FallbackAppx => {
+                        startup_trace(&format!(
+                            "Codex Desktop automatic WindowsDirect launch failed; falling back to AppX: {error}"
+                        ));
+                        continue;
+                    }
+                    AppxFailureAction::Fail => {
+                        return Err(finalize_startup_error(
+                            error,
+                            launch_state.spawn_windows_direct,
+                        ));
+                    }
+                }
+            }
         }
     }
 }
@@ -1939,6 +2138,20 @@ fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
             codexhost_platform::open_external_url(path).map_err(Into::into)
         }
         Some("open-file") => Err("open-file requires one file path".into()),
+        Some("file-applications") if arguments.len() == 2 => {
+            let path = PathBuf::from(&arguments[1]).canonicalize()?;
+            let applications = codexhost_platform::file_applications(&path)?;
+            println!("{}", serde_json::to_string(&applications)?);
+            Ok(())
+        }
+        Some("file-applications") => Err("file-applications requires one file path".into()),
+        Some("open-file-with") if arguments.len() == 3 => {
+            let path = PathBuf::from(&arguments[2]).canonicalize()?;
+            codexhost_platform::open_file_with_application(&path, &arguments[1]).map_err(Into::into)
+        }
+        Some("open-file-with") => {
+            Err("open-file-with requires an application identifier and one file path".into())
+        }
         Some("reveal-file") if arguments.len() == 2 => {
             let path = Path::new(&arguments[1]);
             if !path.is_absolute() {
@@ -1961,6 +2174,7 @@ fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
         Some("host") if is_delegation_host_command(arguments) => run_delegation_cli(arguments),
         Some("host") => host_service::run(&arguments[1..]),
         Some("web-service") => web_service::run(&arguments[1..]),
+        Some("internal") => run_internal(&arguments[1..]),
         Some("proxy-environment") if arguments.len() == 1 => {
             system_proxy_environment::print_proxy_environment()
         }
@@ -2042,10 +2256,17 @@ fn run_desktop_screenshot(arguments: &[String]) -> Result<(), Box<dyn Error>> {
     }
 }
 
+fn run_internal(arguments: &[String]) -> Result<(), Box<dyn Error>> {
+    match arguments.first().map(String::as_str) {
+        Some("ssh-askpass") => ssh_askpass::run(&arguments[1..]),
+        _ => Err("usage: codexhost internal ssh-askpass [prompt...]".into()),
+    }
+}
+
 fn is_delegation_cli_command(command: &str) -> bool {
     matches!(
         command,
-        "project" | "harness" | "delegate" | "thread" | "client" | "events" | "group"
+        "project" | "harness" | "delegate" | "thread" | "client" | "events" | "group" | "role"
     )
 }
 
@@ -2113,6 +2334,103 @@ mod tests {
     fn group_dispatches_to_delegation_cli() {
         assert!(super::is_delegation_cli_command("group"));
         assert!(!super::is_delegation_cli_command("broker"));
+        assert!(super::USAGE.contains("codexhost group list|read|post|member ..."));
+    }
+
+    #[test]
+    fn role_dispatches_to_delegation_cli() {
+        assert!(super::is_delegation_cli_command("role"));
+        assert!(super::USAGE.contains("codexhost role list|check ..."));
+        let cases: &[&[&str]] = &[
+            &["role", "--help"],
+            &["role", "list", "--format", "text"],
+            &["role", "check"],
+            &["role", "check", "reviewer", "--format", "json"],
+        ];
+        for raw_args in cases {
+            let args = raw_args
+                .iter()
+                .map(|arg| (*arg).to_owned())
+                .collect::<Vec<_>>();
+            assert!(
+                crate::cli_help::subcommand_usage(&args).is_none(),
+                "launcher must not intercept {args:?}"
+            );
+            assert!(super::is_delegation_cli_command(&args[0]));
+            let command = super::delegation_cli_command(
+                Path::new("/bin/node"),
+                Path::new("/opt/codexhost/host-runtime.js"),
+                Path::new("/opt/codexhost/codexhost"),
+                &args,
+            );
+            let forwarded = command
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect::<Vec<_>>();
+            let mut expected = vec![
+                "/opt/codexhost/host-runtime.js".to_owned(),
+                "--codexhost-delegation-cli".to_owned(),
+            ];
+            expected.extend(args);
+            assert_eq!(forwarded, expected);
+        }
+    }
+
+    #[test]
+    fn group_multi_segment_commands_forward_verbatim_to_delegation_cli() {
+        let cases: &[&[&str]] = &[
+            &["group", "list", "--thread", "thread-1", "--format", "json"],
+            &[
+                "group",
+                "member",
+                "rebind",
+                "746485d4-46a0-4ec6-b15f-c2fa5dec3030",
+                "--member",
+                "@alice",
+                "--thread",
+                "thread-2",
+                "--redeliver-from",
+                "3",
+                "--note",
+                "backup",
+            ],
+            &[
+                "group",
+                "post",
+                "746485d4-46a0-4ec6-b15f-c2fa5dec3030",
+                "--notice",
+                "--message",
+                "Seat moved to replacement Thread",
+            ],
+            &["group", "member", "rebind", "--help"],
+        ];
+        for raw_args in cases {
+            let args = raw_args
+                .iter()
+                .map(|arg| (*arg).to_owned())
+                .collect::<Vec<_>>();
+            assert!(
+                crate::cli_help::subcommand_usage(&args).is_none(),
+                "launcher must not intercept {args:?}"
+            );
+            assert!(super::is_delegation_cli_command(&args[0]));
+            let command = super::delegation_cli_command(
+                Path::new("/bin/node"),
+                Path::new("/opt/codexhost/host-runtime.js"),
+                Path::new("/opt/codexhost/codexhost"),
+                &args,
+            );
+            let forwarded = command
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect::<Vec<_>>();
+            let mut expected = vec![
+                "/opt/codexhost/host-runtime.js".to_owned(),
+                "--codexhost-delegation-cli".to_owned(),
+            ];
+            expected.extend(args);
+            assert_eq!(forwarded, expected);
+        }
     }
 
     use std::env;
@@ -2171,7 +2489,25 @@ mod tests {
         validate_loopback_root_url,
     };
     #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn confirmed_desktop_exit_has_a_distinct_message_from_host_chain_timeout() {
+        assert_eq!(
+            host_chain_failure_message(HostChainWaitOutcome::DesktopExited),
+            Some("Codex Desktop exited before starting the codexhost Host chain")
+        );
+        assert_eq!(
+            host_chain_failure_message(HostChainWaitOutcome::TimedOut),
+            Some("Codex Desktop did not start the codexhost Host chain before timeout")
+        );
+        assert_eq!(
+            host_chain_failure_message(HostChainWaitOutcome::Ready),
+            None
+        );
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     use super::{DESKTOP_TREE_REFRESH_INTERVAL, desktop_tree_refresh_due};
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    use super::{HostChainWaitOutcome, host_chain_failure_message};
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn throttles_full_desktop_tree_refreshes() {
@@ -2512,6 +2848,125 @@ mod tests {
             mixed.unwrap_err(),
             "--windows-direct cannot be combined with --custom-install"
         );
+    }
+
+    #[test]
+    fn windows_launch_attempt_state_selects_owl_direct_and_falls_back_after_appx_retry() {
+        use std::fs;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system time")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "codexhost-launch-state-{}-{unique}",
+            std::process::id()
+        ));
+        let resources = root.join("app/resources");
+        fs::create_dir_all(&resources).expect("create app resources");
+
+        let make_installation = |appx: bool| codexhost_platform::DesktopInstallation {
+            identity: codexhost_platform::DesktopIdentity::WindowsPackage {
+                package_name: "OpenAI.Codex".to_owned(),
+                package_family_name: "OpenAI.Codex_2p2n".to_owned(),
+                appx_activation: appx.then(|| codexhost_platform::WindowsAppxActivationIdentity {
+                    package_full_name: "OpenAI.Codex_26.1123.12889.0_x64__2p2n".to_owned(),
+                    app_user_model_id: "OpenAI.Codex_2p2n!App".to_owned(),
+                }),
+            },
+            version: "26.1123.12889.0".to_owned(),
+            build: "26.1123.12889.0".to_owned(),
+            asar_integrity: "sha256:test".to_owned(),
+            install_root: root.clone(),
+            desktop_launcher: root.join("app/ChatGPT.exe"),
+            desktop_executable: root.join("app/ChatGPT.exe"),
+            packaged_codex_cli: root.join("app/resources/codex.exe"),
+            executable_codex_cli: root.join("app/resources/codex.exe"),
+        };
+
+        let store_electron = make_installation(true);
+        let mut state = super::WindowsLaunchAttemptState::new(false, &store_electron);
+        assert!(!state.spawn_windows_direct);
+        assert_eq!(
+            state.on_launch_failure(&store_electron, true, false),
+            super::AppxFailureAction::RetryAppx
+        );
+        assert!(!state.spawn_windows_direct);
+        assert_eq!(
+            state.on_launch_failure(&store_electron, true, false),
+            super::AppxFailureAction::FallbackWindowsDirect
+        );
+        assert!(state.spawn_windows_direct);
+        assert_eq!(
+            state.on_launch_failure(&store_electron, false, true),
+            super::AppxFailureAction::Fail
+        );
+
+        let mut non_transient = super::WindowsLaunchAttemptState::new(false, &store_electron);
+        assert_eq!(
+            non_transient.on_launch_failure(&store_electron, false, false),
+            super::AppxFailureAction::Fail
+        );
+
+        let portable = make_installation(false);
+        let mut portable_state = super::WindowsLaunchAttemptState::new(false, &portable);
+        assert!(!portable_state.spawn_windows_direct);
+        assert_eq!(
+            portable_state.on_launch_failure(&portable, true, false),
+            super::AppxFailureAction::RetryAppx
+        );
+        assert_eq!(
+            portable_state.on_launch_failure(&portable, true, false),
+            super::AppxFailureAction::Fail
+        );
+
+        fs::write(resources.join("owl-electron-app.json"), b"{}")
+            .expect("write owl-electron-app.json");
+        let mut owl_state = super::WindowsLaunchAttemptState::new(false, &store_electron);
+        assert!(owl_state.spawn_windows_direct);
+        assert_eq!(
+            owl_state.on_launch_failure(&store_electron, false, false),
+            super::AppxFailureAction::Fail
+        );
+        assert_eq!(
+            owl_state.on_launch_failure(&store_electron, false, true),
+            super::AppxFailureAction::FallbackAppx
+        );
+        assert!(!owl_state.spawn_windows_direct);
+        assert_eq!(
+            owl_state.on_launch_failure(&store_electron, true, false),
+            super::AppxFailureAction::RetryAppx
+        );
+        assert_eq!(
+            owl_state.on_launch_failure(&store_electron, true, false),
+            super::AppxFailureAction::Fail
+        );
+
+        let mut explicit_direct = super::WindowsLaunchAttemptState::new(true, &store_electron);
+        assert!(explicit_direct.spawn_windows_direct);
+        assert_eq!(
+            explicit_direct.on_launch_failure(&store_electron, false, true),
+            super::AppxFailureAction::Fail
+        );
+
+        assert!(super::should_reclassify_unmanaged_conflict(
+            false, true, false, false
+        ));
+        assert!(super::should_reclassify_unmanaged_conflict(
+            false, true, true, true
+        ));
+        assert!(!super::should_reclassify_unmanaged_conflict(
+            false, true, true, false
+        ));
+        assert!(!super::should_reclassify_unmanaged_conflict(
+            true, true, true, true
+        ));
+        assert!(!super::should_reclassify_unmanaged_conflict(
+            false, false, false, true
+        ));
+
+        fs::remove_dir_all(root).expect("remove launch state fixture");
     }
 
     #[test]

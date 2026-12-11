@@ -15,6 +15,8 @@ Desktop 在 Turn 运行中提交的跟进消息，经官方 app-server 的 `thre
 
 每次变更都发出 `thread/queue/changed { threadId }` 和 Client Channel 失效通知。Desktop 收到通知后重新 list；Web 从 Client Channel 绝对快照投影 `inbox`。两者共享稳定提交 ID 和同一个 Host 队列。原生返回值为文本补齐 `text_elements`，并保留已有注解及其他输入对象；提交者的 Host 上下文只用于执行，不出现在原生队列返回值中。
 
+Web 在输入框上方直接列出待发消息。拖动行首的队列图标即可调序；键盘可聚焦该图标，按空格拾起、用方向键移动，再按空格放下，Esc 取消。行末保留编辑、删除和发送按钮。调序只改变后续发送顺序，不会引导当前 Turn，也不会恢复已暂停的队列。仍有消息等待 Host 确认时不提供调序。
+
 ## 执行语义
 
 - Turn 正常完成（`completed`）后，Host 自动开始队首提交，对应官方服务端队列的自动推进。若入队请求晚于完成事件到达，Host 在回复入队后补查：仅当前进程已投影的最近一次 Turn 正常完成、Thread 空闲且没有待处理命令时推进；恢复出的历史不作为自动执行依据。
@@ -31,5 +33,6 @@ Desktop 在 Turn 运行中提交的跟进消息，经官方 app-server 的 `thre
 ## 边界
 
 - 队列只存在于 Host 进程内存，Host 重启后丢失；Harness Session 不持有排队输入。Web 的 `turn/start { delivery: "queue" }` 与 Desktop 的 `thread/queue/add` 写入同一队列。
+- 未加载 Session 的外部 Thread 没有内存队列条目时，`thread/queue/list` 只按持久化记录确认归属并返回空队列，不打开 Harness Session。该请求仍在 Desktop 的 Thread 请求串行队列中，不会越过同一 Thread 先到的改名、归档、删除或入队请求。
 - 输入必须含文本，与外部 `turn/start` 一致；附带的注解及其他输入对象保留在队列中。
 - 删除外部 Thread 时同时清除其队列。

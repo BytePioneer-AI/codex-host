@@ -152,6 +152,7 @@ export function RemotePluginIcon({
       : null;
   });
   useEffect(() => {
+    if (presentationUrl === "") return;
     let active = true;
 
     const unsubscribe = subscribeCatalog(presentationUrl, () => {
@@ -214,8 +215,9 @@ export function RemotePluginIcon({
     };
   }, [presentationUrl]);
   // Avoid flashing a fixed-black, padded source image while vector metadata loads.
-  if (!catalog || catalog.url !== presentationUrl) return fallback;
-  const presentation = catalog.icons[id];
+  const activeCatalog = catalog?.url === presentationUrl ? catalog : null;
+  if (presentationUrl !== "" && !activeCatalog) return fallback;
+  const presentation = activeCatalog?.icons[id];
   if (presentation?.vector) {
     const { paths, color, viewBox } = presentation.vector;
     return (
@@ -234,10 +236,8 @@ export function RemotePluginIcon({
       </svg>
     );
   }
-  const bitmapSrc =
-    catalog.freshRevision > 0
-      ? `${src}${src.includes("?") ? "&" : "?"}v=${catalog.freshRevision}`
-      : src;
+  const revision = activeCatalog?.freshRevision ?? 0;
+  const bitmapSrc = revision > 0 ? `${src}${src.includes("?") ? "&" : "?"}v=${revision}` : src;
   return (
     <BitmapIcon
       key={bitmapSrc}
@@ -266,7 +266,7 @@ function BitmapIcon({
   const [attempt, setAttempt] = useState(0);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
-    if (!failed) return;
+    if (!failed || src.startsWith("data:")) return;
     const delay = BITMAP_RETRY_DELAYS_MS[attempt];
     if (delay === undefined) return;
     const timer = setTimeout(() => {
@@ -274,7 +274,7 @@ function BitmapIcon({
       setFailed(false);
     }, delay);
     return () => clearTimeout(timer);
-  }, [attempt, failed]);
+  }, [attempt, failed, src]);
   if (failed) return fallback;
   const imgSrc = attempt === 0 ? src : `${src}${src.includes("?") ? "&" : "?"}r=${attempt}`;
   return (

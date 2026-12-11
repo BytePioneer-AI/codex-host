@@ -39,6 +39,36 @@ function makeTranslator(dict: Record<SidebarDocumentPreviewKey, string>) {
 }
 
 describe("OfficePreviewCache host-scope isolation & stale generation protection", () => {
+  it("checks the renderer generation and source metadata concurrently", async () => {
+    const generation = Promise.withResolvers<{ ok: true; value: OfficeToPdfGeneration }>();
+    const metadata = Promise.withResolvers<{
+      ok: true;
+      value: { absolutePath: string; version: string };
+    }>();
+    const stat = vi.fn(() => metadata.promise);
+    const cache = new OfficePreviewCache(
+      stat,
+      async () => {
+        throw new Error("conversion reached");
+      },
+      10,
+      1024,
+      4,
+      8,
+      () => generation.promise,
+      () => new Error("busy"),
+    );
+    const result = cache.read(
+      { sessionId: "local" as SessionId, path: "/report.docx" },
+      new AbortController().signal,
+    );
+    expect(stat).toHaveBeenCalled();
+    generation.resolve({ ok: true, value: "generation" as OfficeToPdfGeneration });
+    metadata.resolve({ ok: true, value: { absolutePath: "/report.docx", version: "v1" } });
+    await expect(result).rejects.toThrow("conversion reached");
+    await cache.dispose();
+  });
+
   it("decodes remote host scopes and separates local from per-peer remote sessions", () => {
     const peerA = makeRemoteSessionId("remote-peer:peer-a", "thread-1");
     const peerB = makeRemoteSessionId("remote-peer:peer-b", "thread-1");

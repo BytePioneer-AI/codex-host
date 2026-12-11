@@ -8,7 +8,7 @@ import { ChThreadHistory } from "../src/ch-thread-history.ts";
 import { forkChThread } from "../src/ch-thread-fork.ts";
 import type { WireEvent } from "../src/session-log.ts";
 import { DataDir } from "../src/store.ts";
-import { EventHub, RpcRegistry, StreamRegistry } from "../src/transport.ts";
+import { EventHub, RpcError, RpcRegistry, StreamRegistry } from "../src/transport.ts";
 import { Workspaces } from "../src/workspaces.ts";
 import { FakeChHost } from "./support/ch-host.ts";
 import { defined } from "./support/defined.ts";
@@ -207,7 +207,9 @@ it("supports read-only Desktop inspection but honors an explicit native fork cap
   const { host, source, call, fork } = fixture(t, 1, true);
   const request = host.request.bind(host);
   let supported = true;
+  const inspected: Record<string, unknown>[] = [];
   host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/thread/inspect") inspected.push(params);
     if (method === "codexhost/thread/inspect")
       return {
         owner: "codex",
@@ -226,6 +228,30 @@ it("supports read-only Desktop inspection but honors an explicit native fork cap
   assert.ok(!result.ok);
   assert.equal(result.error.code, "session/fork-unavailable");
   assert.equal(host.requests.filter((r) => r.method === "thread/fork").length, 1);
+  // Fork decides on the Harness's real capabilities, not the passive cold-display budget.
+  assert.equal(inspected.filter((params) => params.awaitHistoryCapabilities === true).length, 2);
+});
+
+it("retries Fork inspection without awaitHistoryCapabilities on a Host that rejects it", async (t) => {
+  const { host, source, call } = fixture(t, 1, true);
+  const request = host.request.bind(host);
+  const inspected: Record<string, unknown>[] = [];
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method !== "codexhost/thread/inspect") return request<T>(method, params);
+    inspected.push(params);
+    if (params.awaitHistoryCapabilities)
+      throw new RpcError("host/rejected", "Invalid params", { hostCode: -32602 });
+    return { owner: "codex", locked: true } as T;
+  };
+  assert.deepEqual(await call("session/fork", { sessionId: source.id }), {
+    sessionId: "native-fork-1",
+  });
+  const flagged = inspected.findIndex((params) => params.awaitHistoryCapabilities === true);
+  assert.ok(flagged >= 0);
+  assert.deepEqual(inspected.slice(flagged), [
+    { threadId: source.id, awaitHistoryCapabilities: true },
+    { threadId: source.id },
+  ]);
 });
 
 it("does not retry an unknown native Codex fork outcome or fall back to an external fork", async (t) => {

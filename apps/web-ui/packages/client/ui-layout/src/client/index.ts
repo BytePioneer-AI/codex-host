@@ -28,6 +28,7 @@ import { ThemePresenter } from "./theme-presenter.ts";
 // against; the frame components and the store factory are package-internal.
 export { LayoutController } from "./service.ts";
 export type { ILayout, MainPanelId, PanelInfo } from "./service.ts";
+export type { RightbarDefaultWidth } from "./stores.ts";
 
 /** Selector hook over root-scoped panel selection. */
 export type UsePanelInfo = SnapshotSelectorHook<PanelInfo>;
@@ -154,6 +155,11 @@ export interface RightbarOwnerProps {
    * Before a narrow opening, includes the space from collapsing the left sidebar.
    */
   canShow: boolean;
+  /**
+   * Center column width (px) that would remain if the right panel reserves a grid track.
+   * Independent of whether a track is currently reserved, preventing push/overlay oscillation.
+   */
+  trackedCenterWidth?: number;
 }
 
 /** Required services (cordis fiber inject — the loader passes all module exports as an object plugin). */

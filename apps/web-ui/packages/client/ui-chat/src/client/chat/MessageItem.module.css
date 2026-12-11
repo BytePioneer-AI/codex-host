@@ -60,6 +60,10 @@
 }
 
 .bubbleCollapsible {
+  /* Shared toggle height keeps a collapsed bubble's outer box at 240px
+     (10 top + (220 - H) content + 4 gap + H toggle + 6 bottom) across initial
+     and settled renders. */
+  --dsh-bubble-toggle-height: max(26px, calc(26px + var(--dsh-content-font-delta-secondary, 0px)));
   padding-bottom: 6px;
 }
 
@@ -70,6 +74,10 @@
 .bubbleContentCollapsed {
   max-height: 220px;
   overflow: hidden;
+}
+
+.bubbleCollapsible .bubbleContentCollapsed {
+  max-height: calc(220px - var(--dsh-bubble-toggle-height));
   -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent);
   mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent);
 }
@@ -92,7 +100,9 @@
   justify-content: center;
   gap: 4px;
   width: 100%;
+  height: var(--dsh-bubble-toggle-height);
   min-height: 26px;
+  box-sizing: border-box;
   padding: 3px 10px;
   border: 0;
   border-radius: var(--dsw-radius-md, 8px);
@@ -477,13 +487,37 @@
   flex: none;
   align-items: center;
   gap: 10px;
-  width: 240px;
+  width: min(240px, 100%);
+  max-width: 100%;
   min-height: 64px;
+  margin: 0;
   padding: 8px 12px;
   border: 0.5px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.12));
   border-radius: var(--dsw-radius-xl);
   background: var(--dsw-specific-input-major, transparent);
   box-sizing: border-box;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+
+button.fileCard {
+  cursor: pointer;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  button.fileCard:hover {
+    background: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
+  }
+}
+
+button.fileCard:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary-new-colorprimary-new-color, currentColor);
+  outline-offset: 2px;
+}
+
+button.fileCard:active {
+  opacity: 0.72;
 }
 
 .fileIcon {

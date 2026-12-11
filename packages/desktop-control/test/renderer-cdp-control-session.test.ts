@@ -330,4 +330,336 @@ describe("Renderer CDP Control Session", () => {
     expect(replacement.close).toHaveBeenCalledOnce();
     session.close();
   });
+
+  it("skips re-running draft prewarm installation when the health check reports healthy", async () => {
+    const binding = readyBinding();
+    let healthy = true;
+    const client = rendererClient(binding);
+    client.evaluateSpy.mockImplementation(async (expression: string) => {
+      if (expression.includes("healthy")) return { binding, healthy };
+      return binding;
+    });
+    const installDraftPrewarmPolicy = vi.fn(async () => ({
+      state: "ready" as const,
+      reason: "owned-request-bridge" as const,
+    }));
+    const session = await createRendererCdpControlSession({
+      rendererCdpEndpoint: "http://127.0.0.1:43123",
+      rendererSource: "production renderer",
+      pollIntervalMs: 1,
+      timeoutMs: 100,
+      operations: {
+        listTargets: async () => [target("page-1")],
+        connect: async () => client,
+        installDraftPrewarmPolicy,
+      },
+    });
+    try {
+      expect(installDraftPrewarmPolicy).toHaveBeenCalledTimes(1);
+      const evalsBefore = client.evaluateSpy.mock.calls.length;
+
+      // Healthy tick: 1 tiny health check, zero installDraftPrewarmPolicy or waitForBinding calls.
+      await expect(session.ensureInstalled()).resolves.toMatchObject({ binding });
+      expect(installDraftPrewarmPolicy).toHaveBeenCalledTimes(1);
+      expect(client.evaluateSpy.mock.calls.length).toBe(evalsBefore + 1);
+
+      // Unhealthy tick (e.g. missing steering/routing): falls back to full reconciliation.
+      healthy = false;
+      await expect(session.ensureInstalled()).resolves.toMatchObject({ binding });
+      expect(installDraftPrewarmPolicy).toHaveBeenCalledTimes(2);
+    } finally {
+      session.close();
+    }
+  });
+
+  it("evaluates the real health check expression across modern, legacy, disconnected, steering, and nativeRpc states", async () => {
+    const binding = readyBinding();
+    let fakeWindow: Record<string, unknown> = {};
+    const client = rendererClient(binding);
+    let initialDone = false;
+    client.evaluateSpy.mockImplementation(async (expression: string) => {
+      if (!initialDone) return binding;
+      return new Function("window", `return (${expression});`)(fakeWindow);
+    });
+    const installDraftPrewarmPolicy = vi.fn(async () => ({
+      state: "ready" as const,
+      reason: "owned-request-bridge" as const,
+    }));
+    const session = await createRendererCdpControlSession({
+      rendererCdpEndpoint: "http://127.0.0.1:43123",
+      rendererSource: "production renderer",
+      pollIntervalMs: 1,
+      timeoutMs: 100,
+      operations: {
+        listTargets: async () => [target("page-1")],
+        connect: async () => client,
+        installDraftPrewarmPolicy,
+      },
+    });
+    initialDone = true;
+
+    const makeSteering = () => {
+      const forHost = () => null;
+      return { controller: { forHost }, forHost };
+    };
+    const probe = { status: () => binding };
+    const rpcManager = { kind: "main-process-rpc" };
+    const legacyManager = { kind: "native" };
+    const rpcRouting = (connected: boolean) => ({
+      forComposer: () => (connected ? { hostId: "local", manager: rpcManager } : null),
+      forHost: () => (connected ? { hostId: "local", manager: rpcManager } : null),
+      knownHostIds: () => ["local"],
+    });
+    const legacyRouting = (connected: boolean) => ({
+      forComposer: () => (connected ? { hostId: "local", manager: legacyManager } : null),
+      forHost: () => (connected ? { hostId: "local", manager: legacyManager } : null),
+      knownHostIds: () => ["local"],
+    });
+    const catalog = {
+      complete: true,
+      owner: "app",
+      urls: ["app://-/assets/renderer-app-server-managers.js"],
+    };
+    const catalogKey = JSON.stringify([catalog.owner, catalog.urls]);
+
+    const runCheck = async (nextWindow: Record<string, unknown>): Promise<boolean> => {
+      fakeWindow = nextWindow;
+      const before = installDraftPrewarmPolicy.mock.calls.length;
+      await session.ensureInstalled();
+      return installDraftPrewarmPolicy.mock.calls.length === before;
+    };
+
+    try {
+      // 1. Modern connected with steering + nativeRpc installed -> fast-path without DOM composer discovery.
+      const modernForComposer = vi.fn(() => ({ hostId: "local", manager: rpcManager }));
+      const modernKnownHostIds = vi.fn(() => ["local"]);
+      await expect(
+        runCheck({
+          __codexhostRendererBindingProbeV1: probe,
+          __codexhostHostRoutingV1: {
+            forComposer: modernForComposer,
+            forHost: () => ({ hostId: "local", manager: rpcManager }),
+            knownHostIds: modernKnownHostIds,
+          },
+          __codexhostRpcSteeringV1: makeSteering(),
+          __codexhostNativeRpcRemoteControlV1: {},
+        }),
+      ).resolves.toBe(true);
+      expect(modernForComposer).not.toHaveBeenCalled();
+      expect(modernKnownHostIds).not.toHaveBeenCalled();
+
+      // 2. Modern disconnected -> must NOT take fast-path.
+      await expect(
+        runCheck({
+          __codexhostRendererBindingProbeV1: probe,
+          __codexhostHostRoutingV1: rpcRouting(false),
+          __codexhostRpcSteeringV1: makeSteering(),
+          __codexhostNativeRpcRemoteControlV1: {},
+        }),
+      ).resolves.toBe(false);
+
+      // 3. Legacy connected (non-main-process-rpc) -> fast-path.
+      await expect(
+        runCheck({
+          __codexhostRendererBindingProbeV1: probe,
+          __codexhostHostRoutingV1: legacyRouting(true),
+        }),
+      ).resolves.toBe(true);
+
+      // 4. Legacy disconnected -> must NOT take fast-path.
+      await expect(
+        runCheck({
+          __codexhostRendererBindingProbeV1: probe,
+          __codexhostHostRoutingV1: legacyRouting(false),
+        }),
+      ).resolves.toBe(false);
+
+      // 5. Main-process-rpc missing steering -> must NOT take fast-path.
+      await expect(
+        runCheck({
+          __codexhostRendererBindingProbeV1: probe,
+          __codexhostHostRoutingV1: rpcRouting(true),
+          __codexhostNativeRpcRemoteControlV1: {},
+        }),
+      ).resolves.toBe(false);
+
+      // 6. Main-process-rpc nativeRpc in backoff -> fast-path.
+      await expect(
+        runCheck({
+          __codexhostRendererBindingProbeV1: probe,
+          __codexhostHostRoutingV1: rpcRouting(true),
+          __codexhostRpcSteeringV1: makeSteering(),
+          __codexhostLoadedModulesV1: catalog,
+          __codexhostNativeRpcDiscoveryV1: {
+            key: catalogKey,
+            owner: rpcManager,
+            state: "unavailable",
+            attempts: 1,
+            nextRetryAt: Date.now() + 60_000,
+          },
+        }),
+      ).resolves.toBe(true);
+
+      // 7. Main-process-rpc nativeRpc retry due -> must NOT take fast-path.
+      await expect(
+        runCheck({
+          __codexhostRendererBindingProbeV1: probe,
+          __codexhostHostRoutingV1: rpcRouting(true),
+          __codexhostRpcSteeringV1: makeSteering(),
+          __codexhostLoadedModulesV1: catalog,
+          __codexhostNativeRpcDiscoveryV1: {
+            key: catalogKey,
+            owner: rpcManager,
+            state: "unavailable",
+            attempts: 1,
+            nextRetryAt: Date.now() - 1,
+          },
+        }),
+      ).resolves.toBe(false);
+
+      // 8. Legacy routing with a superseded steering wrapper -> must NOT take fast-path so it is released.
+      await expect(
+        runCheck({
+          __codexhostRendererBindingProbeV1: probe,
+          __codexhostHostRoutingV1: legacyRouting(true),
+          __codexhostRpcSteeringV1: {
+            controller: { forHost: () => null },
+            forHost: () => null,
+          },
+        }),
+      ).resolves.toBe(false);
+    } finally {
+      session.close();
+    }
+  });
+
+  it("reconciles after top-frame navigation, context clear, or client close while ignoring subframes", async () => {
+    const eventListeners = new Map<string, Set<(params: unknown) => void>>();
+    const closeListeners = new Set<() => void>();
+    const base = rendererClient();
+    base.evaluateSpy.mockImplementation(async (expression: string) =>
+      expression.includes("healthy") ? { healthy: true, binding: readyBinding() } : readyBinding(),
+    );
+    const client = {
+      ...base,
+      on: vi.fn((method: string, listener: (params: unknown) => void) => {
+        const set = eventListeners.get(method) ?? new Set();
+        set.add(listener);
+        eventListeners.set(method, set);
+        return () => {
+          set.delete(listener);
+        };
+      }),
+      onClose: vi.fn((listener: () => void) => {
+        closeListeners.add(listener);
+        return () => {
+          closeListeners.delete(listener);
+        };
+      }),
+    };
+    const emit = (method: string, params?: unknown) => {
+      for (const listener of eventListeners.get(method) ?? []) listener(params);
+    };
+    const installDraftPrewarmPolicy = vi.fn(async () => ({
+      state: "ready" as const,
+      reason: "owned-request-bridge" as const,
+    }));
+    const session = await createRendererCdpControlSession({
+      rendererCdpEndpoint: "http://127.0.0.1:43123",
+      rendererSource: "production renderer",
+      pollIntervalMs: 1,
+      timeoutMs: 100,
+      operations: {
+        listTargets: vi.fn(async () => [target("page-1")]),
+        connect: vi.fn(async () => client),
+        installDraftPrewarmPolicy,
+      },
+    });
+    const onInvalidate = vi.fn();
+    session.onInvalidate?.(onInvalidate);
+
+    emit("Page.frameNavigated", { frame: { id: "sub-1", parentId: "main-1" } });
+    expect(onInvalidate).not.toHaveBeenCalled();
+    await session.ensureInstalled();
+    expect(installDraftPrewarmPolicy).toHaveBeenCalledTimes(1);
+
+    emit("Page.frameNavigated", { frame: { id: "main-1" } });
+    expect(onInvalidate).toHaveBeenCalledTimes(1);
+    await session.ensureInstalled();
+    expect(installDraftPrewarmPolicy).toHaveBeenCalledTimes(2);
+
+    await session.ensureInstalled();
+    expect(installDraftPrewarmPolicy).toHaveBeenCalledTimes(2);
+
+    emit("Runtime.executionContextsCleared");
+    expect(onInvalidate).toHaveBeenCalledTimes(2);
+    await session.ensureInstalled();
+    expect(installDraftPrewarmPolicy).toHaveBeenCalledTimes(3);
+
+    for (const listener of closeListeners) listener();
+    expect(onInvalidate).toHaveBeenCalledTimes(3);
+    await session.ensureInstalled();
+    expect(installDraftPrewarmPolicy).toHaveBeenCalledTimes(4);
+
+    session.close();
+    expect(onInvalidate).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps the bounded Debugger enabled across steady-state checks and reconciliation", async () => {
+    const eventListeners = new Map<string, Set<(params: unknown) => void>>();
+    const base = rendererClient();
+    base.evaluateSpy.mockImplementation(async (expression: string) =>
+      expression.includes("healthy") ? { healthy: true, binding: readyBinding() } : readyBinding(),
+    );
+    const client = {
+      ...base,
+      on: vi.fn((method: string, listener: (params: unknown) => void) => {
+        const set = eventListeners.get(method) ?? new Set();
+        set.add(listener);
+        eventListeners.set(method, set);
+        return () => {
+          set.delete(listener);
+        };
+      }),
+    };
+    const emit = (method: string, params?: unknown) => {
+      for (const listener of eventListeners.get(method) ?? []) listener(params);
+    };
+    const callOrder: string[] = [];
+    const origCommand = client.command;
+    client.command = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "Debugger.enable" || method === "Debugger.disable") callOrder.push(method);
+      return origCommand(method, params);
+    });
+    const installDraftPrewarmPolicy = vi.fn(async () => {
+      callOrder.push("installDraftPrewarmPolicy");
+      return { state: "ready" as const, reason: "owned-request-bridge" as const };
+    });
+
+    const session = await createRendererCdpControlSession({
+      rendererCdpEndpoint: "http://127.0.0.1:43123",
+      rendererSource: "production renderer",
+      pollIntervalMs: 1,
+      timeoutMs: 100,
+      operations: {
+        listTargets: vi.fn(async () => [target("page-1")]),
+        connect: vi.fn(async () => client),
+        installDraftPrewarmPolicy,
+      },
+    });
+    try {
+      expect(callOrder).toEqual(["Debugger.enable", "installDraftPrewarmPolicy"]);
+
+      callOrder.length = 0;
+      await session.ensureInstalled();
+      await session.ensureInstalled();
+      expect(callOrder).toEqual([]);
+
+      emit("Runtime.executionContextsCleared");
+      await session.ensureInstalled();
+      expect(callOrder).toEqual(["installDraftPrewarmPolicy"]);
+    } finally {
+      session.close();
+    }
+  });
 });

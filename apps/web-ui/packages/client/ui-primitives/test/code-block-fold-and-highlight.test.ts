@@ -6,19 +6,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CodeBlock, FOLD_LINE_THRESHOLD, FOLD_PREVIEW_LINES } from "../src/markdown/CodeBlock.tsx";
 import {
   HIGHLIGHT_HTML_CACHE_MAX_ENTRIES,
+  HIGHLIGHT_LINES_CACHE_MAX_ENTRIES,
   HighlightHtmlCache,
   MAX_HIGHLIGHT_CHARS,
   MAX_HIGHLIGHT_LINES,
   StreamingHighlightSession,
   getHighlightHtmlCacheStats,
+  getHighlightLinesCacheStats,
   highlightLines,
   highlightToHtml,
   resetHighlightHtmlCache,
 } from "../src/markdown/highlight.ts";
 import {
-  CodeBlockFoldMemoryProvider,
-  MarkdownDelegateProvider,
-} from "../src/markdown/MarkdownDelegate.tsx";
+  KATEX_CACHE_MAX_ENTRIES,
+  getKatexCacheSize,
+  renderTexToReact,
+  resetKatexCache,
+} from "../src/markdown/katex.tsx";
+import { MermaidBlock } from "../src/markdown/MermaidBlock.tsx";
+import { MarkdownDelegateProvider } from "../src/markdown/MarkdownDelegate.tsx";
 import { MarkdownText } from "../src/markdown/MarkdownText.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -101,6 +107,97 @@ describe("highlight budget guard and bounded HTML LRU", () => {
     byBytes.set("huge", "x".repeat(40)); // (4 + 40) * 2 = 88 > 64 -> skipped
     expect(byBytes.get("huge")).toBeUndefined();
     expect(byBytes.size).toBe(2);
+  });
+
+  it("caches highlightLines and renderTexToReact with bounded 200-entry LRUs and gates MermaidBlock on IntersectionObserver", async () => {
+    resetKatexCache();
+    const linesA = highlightLines("const x = 1;\nconst y = 2;", "ts");
+    const linesB = highlightLines("const x = 1;\nconst y = 2;", "typescript");
+    expect(linesA).toBeDefined();
+    expect(linesB).toBe(linesA);
+    expect(getHighlightLinesCacheStats().entries).toBe(1);
+    for (let i = 0; i < HIGHLIGHT_LINES_CACHE_MAX_ENTRIES + 4; i += 1) {
+      expect(highlightLines(`const v = ${i};`, "ts")).toBeDefined();
+    }
+    expect(getHighlightLinesCacheStats().entries).toBe(HIGHLIGHT_LINES_CACHE_MAX_ENTRIES);
+
+    const tex1 = renderTexToReact("E = mc^2", false);
+    const tex2 = renderTexToReact("E = mc^2", false);
+    const texDisplay = renderTexToReact("E = mc^2", true);
+    expect(tex2).toBe(tex1);
+    expect(texDisplay).not.toBe(tex1);
+    expect(getKatexCacheSize()).toBe(2);
+    for (let i = 0; i < KATEX_CACHE_MAX_ENTRIES + 3; i += 1) {
+      renderTexToReact(`x_${i}`, false);
+    }
+    expect(getKatexCacheSize()).toBe(KATEX_CACHE_MAX_ENTRIES);
+
+    const OriginalIO = globalThis.IntersectionObserver;
+    const observed = new Set<Element>();
+    let ioCallback: IntersectionObserverCallback | undefined;
+    let observedRoot: Element | Document | null | undefined;
+    class MockIO implements IntersectionObserver {
+      readonly root: Element | Document | null;
+      readonly rootMargin = "600px 0px";
+      readonly thresholds = [0];
+      constructor(cb: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+        ioCallback = cb;
+        this.root = options?.root ?? null;
+        observedRoot = this.root;
+      }
+      observe(el: Element): void {
+        observed.add(el);
+      }
+      unobserve(el: Element): void {
+        observed.delete(el);
+      }
+      disconnect(): void {
+        observed.clear();
+      }
+      takeRecords(): IntersectionObserverEntry[] {
+        return [];
+      }
+    }
+    globalThis.IntersectionObserver = MockIO as unknown as typeof IntersectionObserver;
+    const mermaidHost = document.createElement("div");
+    mermaidHost.setAttribute("data-group-timeline-scroll", "");
+    document.body.appendChild(mermaidHost);
+    const mermaidRoot = createRoot(mermaidHost);
+    try {
+      // >50k code sets error state synchronously once nearViewport activates;
+      // while offscreen it stays gated behind [data-mermaid-pending] with 0 error status!
+      const hugeMermaid = `graph TD\n${"A-->B\n".repeat(10_000)}`;
+      await act(async () => {
+        mermaidRoot.render(
+          createElement(
+            MermaidBlock,
+            { code: hugeMermaid },
+            createElement("pre", { "data-fallback": "" }, "source"),
+          ),
+        );
+      });
+      expect(mermaidHost.querySelector("[data-mermaid-pending]")).not.toBeNull();
+      expect(mermaidHost.querySelector('[role="status"]')).toBeNull();
+      expect(observed.size).toBe(1);
+      expect(observedRoot).toBe(mermaidHost);
+
+      const target = [...observed][0]!;
+      await act(async () => {
+        ioCallback?.(
+          [{ target, isIntersecting: true } as unknown as IntersectionObserverEntry],
+          {} as IntersectionObserver,
+        );
+      });
+      expect(mermaidHost.querySelector("[data-mermaid-pending]")).toBeNull();
+      expect(mermaidHost.querySelector('[role="status"]')).not.toBeNull();
+    } finally {
+      globalThis.IntersectionObserver = OriginalIO;
+      await act(async () => {
+        mermaidRoot.unmount();
+      });
+      mermaidHost.remove();
+      resetKatexCache();
+    }
   });
 });
 
@@ -332,64 +429,5 @@ describe("CodeBlock folding, clipboard contract, and streaming protection", () =
     // Standalone line-numbered CodeBlock outside provider is not folded.
     expect(blocks[1]?.getAttribute("data-code-folded")).toBeNull();
     expect(blocks[1]?.querySelector("[data-code-fold-toggle]")).toBeNull();
-  });
-
-  it("preserves user-expanded and collapsed state across virtualized unmount/remount via CodeBlockFoldMemoryProvider", () => {
-    const longCode = makeLines(26);
-    const memory = new Map<string, boolean>();
-    const mountRow = (mounted: boolean, scope = "row-1") =>
-      render(
-        createElement(
-          MarkdownDelegateProvider,
-          { collapsibleCodeBlocks: true },
-          mounted
-            ? createElement(
-                CodeBlockFoldMemoryProvider,
-                { key: scope, memory, scope },
-                createElement(MarkdownText, {
-                  text: `\`\`\`ts\n${longCode}\n\`\`\``,
-                  labels: {
-                    code: { copyLabel: "Copy", copiedLabel: "Copied" },
-                    footnotes: "Footnotes",
-                  },
-                }),
-              )
-            : null,
-        ),
-      );
-
-    // 1. Starts folded on initial mount.
-    mountRow(true);
-    expect(host.querySelector(".md-code-block")?.getAttribute("data-code-folded")).toBe("true");
-    expect(host.querySelectorAll("pre code .line")).toHaveLength(FOLD_PREVIEW_LINES);
-
-    // 2. User expands the code block.
-    act(() => {
-      host.querySelector<HTMLButtonElement>("[data-code-fold-toggle]")?.click();
-    });
-    expect(host.querySelector(".md-code-block")?.getAttribute("data-code-folded")).toBe("false");
-    expect(host.querySelectorAll("pre code .line")).toHaveLength(26);
-
-    // 3. Simulate virtualized unmount then remount: block stays expanded with full lines.
-    mountRow(false);
-    expect(host.querySelector(".md-code-block")).toBeNull();
-    mountRow(true);
-    expect(host.querySelector(".md-code-block")?.getAttribute("data-code-folded")).toBe("false");
-    expect(host.querySelectorAll("pre code .line")).toHaveLength(26);
-
-    // 4. Another row scope with identical code starts folded independently.
-    mountRow(true, "row-2");
-    expect(host.querySelector(".md-code-block")?.getAttribute("data-code-folded")).toBe("true");
-    expect(host.querySelectorAll("pre code .line")).toHaveLength(FOLD_PREVIEW_LINES);
-
-    // 5. Collapsing row-1 persists across another unmount/remount cycle.
-    mountRow(true, "row-1");
-    act(() => {
-      host.querySelector<HTMLButtonElement>("[data-code-fold-toggle]")?.click();
-    });
-    mountRow(false, "row-1");
-    mountRow(true, "row-1");
-    expect(host.querySelector(".md-code-block")?.getAttribute("data-code-folded")).toBe("true");
-    expect(host.querySelectorAll("pre code .line")).toHaveLength(FOLD_PREVIEW_LINES);
   });
 });

@@ -915,6 +915,104 @@ describe("DeepSeek Harness Modern history projection", () => {
     ).toThrowError(ModernHistoryError);
   });
 
+  it("accepts the recorded DSH image-offload failure in an assistant attempt", () => {
+    const recorded = {
+      type: "assistant/attempt",
+      seq: 5072,
+      time: 1796883857351,
+      data: {
+        turn: 25,
+        step: 4,
+        stream: [
+          {
+            type: "chunk",
+            time: 1796883857351,
+            chunk: {
+              type: "finish",
+              reason: {
+                kind: "error",
+                failure: {
+                  message:
+                    "pi-ai request images exceed the route image budget; 10 more oldest occurrence(s) must be offloaded.",
+                  code: "IMAGE_OFFLOAD_REQUIRED",
+                  offloadImages: 10,
+                },
+              },
+            },
+          },
+        ],
+      },
+    };
+    const validator = new ModernEventValidator();
+    validator.accept(event(0, "turn/start", { turn: 1 }));
+    validator.accept(event(1, "step/start", { turn: 1, step: 1 }));
+
+    // Rebase only the journal position to fit the minimal history prefix.
+    expect(() =>
+      validator.accept({
+        ...recorded,
+        seq: 2,
+        data: { ...recorded.data, turn: 1, step: 1 },
+      }),
+    ).not.toThrow();
+  });
+
+  it.each([0, 10, Number.MAX_SAFE_INTEGER])(
+    "accepts a Turn error with offloadImages=%s",
+    (offloadImages) => {
+      const events = [
+        event(0, "turn/start", { turn: 1 }),
+        event(1, "turn/end", {
+          turn: 1,
+          reason: {
+            kind: "error",
+            error: {
+              message: "image budget exceeded",
+              code: "IMAGE_OFFLOAD_REQUIRED",
+              offloadImages,
+            },
+          },
+        }),
+      ];
+      const projection = projectModernHistory({ sessionId: SESSION_ID, events });
+      expect(projection.snapshot.turns[0]?.outcome).toMatchObject({ status: "failed" });
+    },
+  );
+
+  it.each(["assistant/attempt", "turn/end"])("rejects malformed offloadImages in %s", (type) => {
+    for (const offloadImages of [-1, "10", 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+      const failure = {
+        message: "image budget exceeded",
+        code: "IMAGE_OFFLOAD_REQUIRED",
+        offloadImages,
+      };
+      const events =
+        type === "assistant/attempt"
+          ? [
+              event(0, "turn/start", { turn: 1 }),
+              event(1, "step/start", { turn: 1, step: 1 }),
+              event(2, type, {
+                turn: 1,
+                step: 1,
+                stream: [
+                  {
+                    type: "chunk",
+                    time: 1796883857351,
+                    chunk: { type: "finish", reason: { kind: "error", failure } },
+                  },
+                ],
+              }),
+            ]
+          : [
+              event(0, "turn/start", { turn: 1 }),
+              event(1, type, { turn: 1, reason: { kind: "error", error: failure } }),
+            ];
+      expect(() => projectModernHistory({ sessionId: SESSION_ID, events })).toThrow(
+        /offloadImages must be a safe integer greater than or equal to 0/u,
+      );
+    }
+  });
+
   it("redacts credential-shaped native Turn failures", () => {
     const secret = "TURN_SECRET_CANARY";
     const events = [

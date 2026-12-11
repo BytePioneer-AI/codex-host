@@ -12,12 +12,15 @@ import {
 import { h } from "../dom.js";
 import { usageModelLabel } from "../usage/model-labels.js";
 import {
+  ALL_USAGE_HOSTS,
   LOCAL_USAGE_HOST_ID,
   createLatestKeyGuard,
+  usageHostIds,
   usageHostOptions,
   type RendererUsageStatisticsHost,
   type RendererUsageStatisticsHostsProvider,
 } from "../usage/usage-hosts.js";
+import { mergeUsageStatistics } from "../usage/merge-hosts.js";
 import { costWithCredits } from "../usage/credits.js";
 import { summaryTiles } from "../usage/summary.js";
 import type { ConsoleMessages } from "../messages.js";
@@ -222,6 +225,8 @@ export function createUsageStatisticsPage(
       let unpricedOnly = false;
       let result: UsageStatisticsResult | null = null;
       let error: string | null = null;
+      /** Machines the combined view could not read; the figures cover the others. */
+      let hostFailures: readonly { hostId: string; message: string }[] = [];
       let loadedAt = 0;
       let poll: number | undefined;
       const tables: Record<"harness" | "model" | "project" | "sessions" | "recent", TableState> = {
@@ -264,7 +269,8 @@ export function createUsageStatisticsPage(
         minute: "2-digit",
       });
 
-      // Prices are per machine too: the dialog edits the selected Host's own price table.
+      // Prices are per machine too: the dialog edits the selected Host's own price table, so the
+      // combined view, which has no single price table, offers no price actions.
       const prices = createModelPricesDialog(
         document,
         consoleMessages,
@@ -296,6 +302,7 @@ export function createUsageStatisticsPage(
           unpricedOnly = false;
           result = null;
           error = null;
+          hostFailures = [];
           loadedAt = 0;
           // The previous machine's Harness names must not label the new machine's numbers.
           names.clear();
@@ -306,23 +313,47 @@ export function createUsageStatisticsPage(
           load();
         },
       });
+      const hostLabels = { local: messages.localHost, all: messages.allHosts };
+      const hostName = (hostId: string): string =>
+        usageHostOptions(offeredHosts, hostLabels, view.hostId).find(
+          (option) => option.key === hostId,
+        )?.label ?? hostId;
       const hostOptions = (): void => {
-        const options = usageHostOptions(offeredHosts, messages.localHost, view.hostId);
+        const options = usageHostOptions(offeredHosts, hostLabels, view.hostId);
         // One machine is not a choice: the console, and a Desktop without remote Hosts, stay clean.
         hostCombo.element.hidden = options.length < 2;
-        // The empty value keeps the native button style for the local machine; a remote selection
-        // carries the accent, so another machine's numbers are never mistaken for this one's.
-        hostCombo.update(options, view.hostId === LOCAL_USAGE_HOST_ID ? "" : view.hostId);
+        hostCombo.update(options, view.hostId, view.hostId !== LOCAL_USAGE_HOST_ID);
       };
+      /** The combined view waits until its machine list has been read. */
+      let awaitingHosts = usageHosts !== undefined && view.hostId === ALL_USAGE_HOSTS;
+      let hostsFailed = false;
+      let hostsGeneration = 0;
       const offerHosts = (): void => {
-        if (!usageHosts) return;
-        void usageHosts()
-          .then((hosts) => {
-            if (context.signal.aborted) return;
+        if (!usageHosts) {
+          load();
+          return;
+        }
+        const generation = ++hostsGeneration;
+        void usageHosts().then(
+          (hosts) => {
+            if (context.signal.aborted || generation !== hostsGeneration) return;
+            const before = usageHostIds(offeredHosts, view.hostId).join("\n");
             offeredHosts = hosts;
+            hostsFailed = false;
+            awaitingHosts = false;
             hostOptions();
-          })
-          .catch(() => undefined);
+            if (usageHostIds(offeredHosts, view.hostId).join("\n") !== before) {
+              void refreshHarnessNames();
+            }
+            load();
+          },
+          () => {
+            if (context.signal.aborted || generation !== hostsGeneration) return;
+            hostsFailed = true;
+            awaitingHosts = false;
+            load();
+          },
+        );
       };
       hostOptions();
 
@@ -342,7 +373,6 @@ export function createUsageStatisticsPage(
       refresh.addEventListener("click", () => {
         // A remote Host appears when its connection does; refresh also re-offers the machines.
         offerHosts();
-        load();
       });
       const auto = new ComboBox(document, {
         label: messages.autoRefresh,
@@ -630,6 +660,23 @@ export function createUsageStatisticsPage(
                     : messages.readingStart,
                 ),
               ]),
+          ...hostFailures.map((failure) =>
+            h(
+              document,
+              "div",
+              { className: "console-notice", role: "alert" },
+              createRendererSettingsIcon("alert", 16),
+              h(
+                document,
+                "span",
+                {},
+                fill(messages.hostFailed, {
+                  host: hostName(failure.hostId),
+                  message: failure.message,
+                }),
+              ),
+            ),
+          ),
           ...data.failures.map((failure) =>
             h(
               document,
@@ -1079,7 +1126,7 @@ export function createUsageStatisticsPage(
                     ),
                   );
                 }
-                if (row.model !== null) {
+                if (row.model !== null && view.hostId !== ALL_USAGE_HOSTS) {
                   const model = row.model;
                   const edit = focusKey(
                     h(
@@ -1328,53 +1375,103 @@ export function createUsageStatisticsPage(
         window.clearTimeout(poll);
         if (context.signal.aborted) return;
         // Keep asking while the first read is under way; the Host answers from what it has.
-        if (result && !result.reading.complete) poll = window.setTimeout(load, POLL_MS);
-        else if (view.autoRefreshMs > 0) poll = window.setTimeout(load, view.autoRefreshMs);
+        if (result && !result.reading.complete) poll = window.setTimeout(offerHosts, POLL_MS);
+        else if (view.autoRefreshMs > 0) poll = window.setTimeout(offerHosts, view.autoRefreshMs);
       }
 
-      /** Harness display names come from the selected Host's own plugin directory. */
+      /**
+       * Harness display names come from the selected Hosts' own plugin directories; in the
+       * combined view the first machine that names a Harness names it.
+       */
       const harnessNamesRead = createLatestKeyGuard<string>();
       async function refreshHarnessNames(): Promise<void> {
-        const hostId = view.hostId;
-        const isCurrent = harnessNamesRead.begin(hostId);
+        const hostIds = usageHostIds(offeredHosts, view.hostId);
+        const isCurrent = harnessNamesRead.begin(hostIds.join("\n"));
         names.clear();
-        try {
-          const value = await request(HARNESS_PLUGIN_LIST_METHOD, {}, hostId);
-          // A slower response for an earlier machine must not name this one's Harnesses.
-          if (!isCurrent()) return;
-          for (const plugin of harnessPluginListResultSchema.parse(value).plugins) {
-            names.set(plugin.id, plugin.name);
-          }
-        } catch {
-          // Names fall back to Harness IDs.
-          if (!isCurrent()) return;
+        const lists = await Promise.all(
+          hostIds.map((hostId) =>
+            request(HARNESS_PLUGIN_LIST_METHOD, {}, hostId)
+              .then((value) => harnessPluginListResultSchema.parse(value).plugins)
+              // Names fall back to Harness IDs.
+              .catch(() => []),
+          ),
+        );
+        // A slower response for an earlier machine must not name this one's Harnesses.
+        if (!isCurrent()) return;
+        for (const plugin of lists.flat()) {
+          if (!names.has(plugin.id)) names.set(plugin.id, plugin.name);
         }
         if (!context.signal.aborted) render();
       }
 
+      /**
+       * Reads the selected machine, or every offered machine for the combined view. A machine
+       * that fails leaves the others' figures standing and is named in a notice; only when none
+       * answers does the page show an error instead of numbers.
+       */
+      async function readUsage(requested: UsageStatisticsParams): Promise<{
+        result: UsageStatisticsResult;
+        hostFailures: { hostId: string; message: string }[];
+      }> {
+        if (view.hostId === ALL_USAGE_HOSTS && hostsFailed) throw new Error(messages.hostsFailed);
+        const hostIds = usageHostIds(offeredHosts, view.hostId);
+        const settled = await Promise.allSettled(
+          hostIds.map((hostId) => request(USAGE_STATISTICS_METHOD, requested, hostId)),
+        );
+        const results: UsageStatisticsResult[] = [];
+        const failures: { hostId: string; message: string }[] = [];
+        settled.forEach((outcome, index) => {
+          const hostId = hostIds[index] ?? view.hostId;
+          if (outcome.status === "rejected") {
+            const reason: unknown = outcome.reason;
+            failures.push({
+              hostId,
+              message: reason instanceof Error ? reason.message : String(reason),
+            });
+            return;
+          }
+          const parsed = usageStatisticsResultSchema.safeParse(outcome.value);
+          // An older Host still answers in the previous shape.
+          if (parsed.success) results.push(parsed.data);
+          else failures.push({ hostId, message: messages.restartHost });
+        });
+        const merged = mergeUsageStatistics(results);
+        if (merged === null) {
+          throw new Error(
+            failures.length === 1
+              ? (failures[0]?.message ?? messages.restartHost)
+              : failures
+                  .map((failure) =>
+                    fill(messages.hostFailed, {
+                      host: hostName(failure.hostId),
+                      message: failure.message,
+                    }),
+                  )
+                  .join("\n"),
+          );
+        }
+        return { result: merged, hostFailures: failures };
+      }
+
       function load(): void {
+        if (awaitingHosts && view.hostId === ALL_USAGE_HOSTS) return;
         window.clearTimeout(poll);
         const requested = params();
-        void context.runLatest(() => request(USAGE_STATISTICS_METHOD, requested, view.hostId), {
+        void context.runLatest(() => readUsage(requested), {
           success(value) {
-            const parsed = usageStatisticsResultSchema.safeParse(value);
-            if (parsed.success) {
-              result = parsed.data;
-              error = null;
-              loadedAt = Date.now();
-              // A day the Host ignored (outside the new range) is no longer selected.
-              date = parsed.data.filters.date;
-            } else {
-              // An older Host still answers in the previous shape.
-              result = null;
-              error = messages.restartHost;
-            }
+            result = value.result;
+            hostFailures = value.hostFailures;
+            error = null;
+            loadedAt = Date.now();
+            // A day the Host ignored (outside the new range) is no longer selected.
+            date = value.result.filters.date;
             render();
             schedule();
           },
           failure(failure) {
             error = failure instanceof Error ? failure.message : String(failure);
             result = null;
+            hostFailures = [];
             render();
             schedule();
           },
@@ -1383,9 +1480,8 @@ export function createUsageStatisticsPage(
 
       context.content.replaceChildren(header, prices.element, filters, notices, body);
       render();
-      offerHosts();
       void refreshHarnessNames();
-      load();
+      offerHosts();
       return () => {
         window.clearTimeout(poll);
         window.clearInterval(clock);

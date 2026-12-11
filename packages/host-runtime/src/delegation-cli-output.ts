@@ -1,4 +1,8 @@
-import type { HarnessModelRef } from "@codexhost/shared-contracts";
+import type {
+  HarnessAccountInspectResult,
+  HarnessModelRef,
+  SessionsRecycleResult,
+} from "@codexhost/shared-contracts";
 
 import type { DelegationCliCommand } from "./delegation-cli-help.js";
 import { formatDelegationModel } from "./delegation-model-argument.js";
@@ -6,11 +10,13 @@ import {
   type DelegationStartResult,
   type DelegationThreadListResult,
   type DelegationThreadSnapshot,
+  type HarnessAccountCliListResult,
   type HarnessInspectResult,
   type ThreadAnswerResult,
   type ThreadCancelResult,
   type ThreadSendMailboxResult,
   type ThreadSendResult,
+  type ThreadUnwatchResult,
   type ThreadWatchListResult,
   type ThreadWatchResult,
 } from "./delegation-types.js";
@@ -18,11 +24,34 @@ import { isSyntheticOrigin } from "./external-client-origin.js";
 import { remoteThreadLink } from "./remote-peer-delegation.js";
 
 /** A Thread as a link; a synthetic origin (external client or remote peer) is shown as is. */
-function targetLink(identifier: string): string {
-  return isSyntheticOrigin(identifier) ? identifier : threadLink(identifier);
+function targetLink(identifier: string, hostId?: string): string {
+  return isSyntheticOrigin(identifier) ? identifier : threadLink(identifier, hostId);
 }
 
 export type DelegationCliFormat = "json" | "compact" | "text";
+
+/** One readable Account line: unavailable, or the email (else label) with the plan. */
+export function accountSummary(account: HarnessAccountInspectResult["account"]): string {
+  if (!account) return "unavailable";
+  return [
+    account.email ?? account.label ?? "signed in",
+    account.plan ? `plan ${account.plan}` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function accountRow(inspection: HarnessAccountInspectResult): {
+  harnessId: string;
+  harnessName: string;
+  account: string;
+} {
+  return {
+    harnessId: inspection.harnessId,
+    harnessName: inspection.harnessName,
+    account: accountSummary(inspection.account),
+  };
+}
 
 function threadLink(threadId: string, hostId?: string): string {
   return hostId && hostId !== "local"
@@ -160,6 +189,14 @@ export function compactDelegationOutput(
       return body;
     case "harness inspect":
       return inspectOutput(body as HarnessInspectResult);
+    case "harness recycle": {
+      const result = body as SessionsRecycleResult;
+      return result.accounts ? { ...result, accounts: result.accounts.map(accountRow) } : result;
+    }
+    case "harness account list": {
+      const result = body as HarnessAccountCliListResult;
+      return { accounts: result.accounts.map(accountRow) };
+    }
     case "delegate start": {
       const result = body as DelegationStartResult;
       const effective = result.configuration?.effective;
@@ -218,7 +255,7 @@ export function compactDelegationOutput(
     case "thread watch": {
       const result = body as ThreadWatchResult;
       return {
-        thread: threadLink(result.threadId),
+        thread: threadLink(result.threadId, result.hostId),
         notify: targetLink(result.notifyThreadId),
         state: result.state,
         status: result.status,
@@ -226,11 +263,24 @@ export function compactDelegationOutput(
         ...(result.pendingQuestions?.length ? { pendingQuestions: result.pendingQuestions } : {}),
       };
     }
+    case "thread unwatch": {
+      const result = body as ThreadUnwatchResult;
+      return {
+        notify: targetLink(result.notifyThreadId),
+        ...(result.threadId ? { thread: threadLink(result.threadId) } : {}),
+        removed: result.removed.map(({ threadId, state }) => ({
+          thread: threadLink(threadId),
+          state,
+        })),
+        inFlight: result.inFlight.map(({ threadId }) => threadLink(threadId)),
+      };
+    }
     case "thread watches": {
       const result = body as ThreadWatchListResult;
       return {
         watches: result.watches.map(
           ({
+            hostId,
             threadId,
             notifyThreadId,
             state,
@@ -244,7 +294,7 @@ export function compactDelegationOutput(
             message,
             from,
           }) => ({
-            thread: threadLink(threadId),
+            thread: threadLink(threadId, hostId),
             notify: targetLink(notifyThreadId),
             state,
             ...(outcome ? { outcome } : {}),
@@ -263,13 +313,34 @@ export function compactDelegationOutput(
     case "thread list": {
       const result = body as DelegationThreadListResult;
       return {
-        threads: result.threads.map(({ deepLink, harnessId, status, title, cwd }) => ({
-          thread: deepLink,
-          harnessId,
-          status,
-          ...(title ? { title } : {}),
-          ...(cwd ? { cwd } : {}),
-        })),
+        threads: result.threads.map(
+          ({
+            hostId,
+            deepLink,
+            harnessId,
+            status,
+            title,
+            cwd,
+            parentThreadId,
+            model,
+            thinking,
+            turnCount,
+            turnStartedAt,
+          }) => ({
+            thread: deepLink,
+            harnessId,
+            status,
+            ...(title ? { title } : {}),
+            ...(cwd ? { cwd } : {}),
+            ...(parentThreadId
+              ? { parent: targetLink(parentThreadId, hostId ?? result.hostId) }
+              : {}),
+            ...(model ? { model } : {}),
+            ...(thinking ? { thinking } : {}),
+            ...(turnCount !== undefined ? { turnCount } : {}),
+            ...(turnStartedAt ? { turnStartedAt } : {}),
+          }),
+        ),
         nextCursor: result.nextCursor,
       };
     }

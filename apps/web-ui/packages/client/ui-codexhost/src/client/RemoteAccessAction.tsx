@@ -1,13 +1,11 @@
-import { useEffect, useState } from "react";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar/client";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
-import { isLocalWebAccess } from "./api.ts";
 
 export interface RemoteAccessActionFace {
   openSection: (id: string) => void;
 }
 
-/** Discovery is local-only; Settings retains its guidance for remote visitors. */
+/** Discovery shortcut registered only for local sessions; Settings retains remote guidance. */
 export function RemoteAccessAction({
   size,
   renderAction,
@@ -16,17 +14,6 @@ export function RemoteAccessAction({
 }: PropsRuntime<"sidebar.primary.action"> &
   PropsLocale<"codexhostImport"> &
   RemoteAccessActionFace) {
-  const [local, setLocal] = useState(false);
-  useEffect(() => {
-    const controller = new AbortController();
-    void isLocalWebAccess(controller.signal)
-      .then((allowed) => {
-        if (!controller.signal.aborted) setLocal(allowed);
-      })
-      .catch(() => undefined);
-    return () => controller.abort();
-  }, []);
-  if (!local) return null;
   return renderAction({
     label: t("remoteAccess"),
     onClick: () => openSection("codexhost-connect-devices"),

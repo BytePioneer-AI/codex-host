@@ -945,3 +945,127 @@ it("clones toolOutputs in captureView, clears cachedJournal after successful ope
     await okSession.dispose();
   }
 });
+
+it("paginates unloaded descendants via loadMoreChildren, skips head-overlapping slices, and tracks loading/retry/done", async () => {
+  const parent = SessionId("parent-big");
+  const children = Array.from({ length: 60 }, (_, i) => SessionId(`child-${i}`));
+  // Head page only delivered parent + first 30 children.
+  const headItems = [row(parent), ...children.slice(0, 30).map((id) => row(id))];
+  let failNextChildrenCall = false;
+  const requestedCursors: Array<string | undefined> = [];
+
+  const list = vi.fn<(request: SessionListRequest) => Promise<RemoteResult<SessionListValue>>>(
+    async (request) => {
+      if (request.parentSessionId === parent) {
+        requestedCursors.push(request.cursor);
+        if (failNextChildrenCall) {
+          failNextChildrenCall = false;
+          return {
+            ok: false,
+            error: {
+              kind: "remote",
+              code: "remote/read-failed",
+              message: "temporary failure",
+              details: {},
+            },
+          } as unknown as RemoteResult<SessionListValue>;
+        }
+        const offset = request.cursor ? Number(request.cursor) : 0;
+        const limit = request.limit ?? 25;
+        const slice = children.slice(offset, offset + limit).map((id) => row(id));
+        const nextOffset = offset + slice.length;
+        return {
+          ok: true,
+          value: {
+            items: [row(parent), ...slice],
+            nextCursor: nextOffset < children.length ? String(nextOffset) : null,
+          },
+        };
+      }
+      return {
+        ok: true,
+        value: { items: headItems, nextCursor: "global-page-2" },
+      };
+    },
+  );
+  const manager = new SessionManager({
+    session: { list },
+  } as unknown as SessionRemotes);
+
+  try {
+    await manager.refreshList();
+    expect(manager.getListSnapshot().items).toHaveLength(31);
+
+    // First loadMoreChildren skips offset 0..25 (already in head) and advances to 25..50 to fetch 20 brand-new children.
+    await manager.loadMoreChildren(parent, 25);
+    expect(requestedCursors).toEqual([undefined, "25"]);
+    expect(manager.getListSnapshot().items).toHaveLength(51);
+    expect(manager.getListSnapshot().parentChildrenHistory[parent]).toBe("idle");
+
+    // Transient failure surfaces retry state without losing cursor progress.
+    failNextChildrenCall = true;
+    await manager.loadMoreChildren(parent, 25);
+    expect(manager.getListSnapshot().parentChildrenHistory[parent]).toBe("retry");
+
+    // Retrying resumes from cursor "50" and marks parent "done" when exhausted.
+    await manager.loadMoreChildren(parent, 25);
+    expect(requestedCursors).toEqual([undefined, "25", "50", "50"]);
+    expect(manager.getListSnapshot().items).toHaveLength(61);
+    expect(manager.getListSnapshot().parentChildrenHistory[parent]).toBe("done");
+
+    // Subsequent call after "done" is a no-op.
+    const callsBeforeNoop = list.mock.calls.length;
+    await manager.loadMoreChildren(parent, 25);
+    expect(list.mock.calls.length).toBe(callsBeforeNoop);
+  } finally {
+    await manager.dispose();
+  }
+});
+
+it.each(["head refresh", "archive scope change", "reconnect"] as const)(
+  "restarts child pagination after %s and ignores the old last page",
+  async (reset) => {
+    const { manager, list } = fixture();
+    const oldLastPage = Promise.withResolvers<RemoteResult<SessionListValue>>();
+    const previousChild = SessionId("previous-child");
+    const recoveredChild = SessionId("recovered-child");
+    try {
+      await manager.refreshList();
+      list.mockResolvedValueOnce(paged([row(ordinary), row(previousChild)], "child-cursor"));
+      await manager.loadMoreChildren(ordinary);
+      list.mockReturnValueOnce(oldLastPage.promise);
+      const pending = manager.loadMoreChildren(ordinary);
+      expect(list).toHaveBeenLastCalledWith({
+        parentSessionId: ordinary,
+        cursor: "child-cursor",
+        includeArchived: false,
+        limit: 25,
+      });
+
+      const includeArchived = reset === "archive scope change";
+      if (includeArchived) await manager.setIncludeArchived(true);
+      else {
+        if (reset === "reconnect") manager.handleConnected();
+        await manager.refreshList();
+      }
+      expect(manager.getListSnapshot().parentChildrenHistory[ordinary]).toBeUndefined();
+
+      list.mockResolvedValueOnce(paged([row(ordinary), row(recoveredChild)], null));
+      await manager.loadMoreChildren(ordinary);
+      expect(list).toHaveBeenLastCalledWith({
+        parentSessionId: ordinary,
+        includeArchived,
+        limit: 25,
+      });
+      oldLastPage.resolve(paged([row(ordinary), row(deleted)], null));
+      await pending;
+      expect(ids(manager)).toEqual(expect.arrayContaining([ordinary, recoveredChild]));
+      expect(ids(manager)).not.toContain(deleted);
+      expect(ids(manager).filter((id) => id === ordinary)).toHaveLength(1);
+      expect(manager.getListSnapshot().parentChildrenHistory[ordinary]).toBe("done");
+    } finally {
+      oldLastPage.resolve(paged([], null));
+      await manager.dispose();
+    }
+  },
+);

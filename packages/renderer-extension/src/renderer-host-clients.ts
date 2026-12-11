@@ -3,8 +3,12 @@ import type {
   RendererHostRouting,
 } from "@codexhost/desktop-control/renderer-bindings";
 import {
+  GROUPS_CHANGED_EVENT,
+  HARNESS_ACCOUNTS_CHANGED_METHOD,
   HARNESS_PREFERENCES_CHANGED_METHOD,
   HARNESS_DISPLAY_CHANGED_METHOD,
+  HARNESS_INSPECTION_CHANGED_METHOD,
+  ROLES_CHANGED_EVENT,
   SKILLS_CHANGED_METHOD,
 } from "@codexhost/shared-contracts";
 import {
@@ -80,7 +84,11 @@ export function createRendererHostClients(
                       THREAD_USAGE_UPDATED_METHOD,
                       HARNESS_PREFERENCES_CHANGED_METHOD,
                       HARNESS_DISPLAY_CHANGED_METHOD,
+                      HARNESS_INSPECTION_CHANGED_METHOD,
+                      HARNESS_ACCOUNTS_CHANGED_METHOD,
                       SKILLS_CHANGED_METHOD,
+                      GROUPS_CHANGED_EVENT,
+                      ROLES_CHANGED_EVENT,
                     ].includes(method),
                   )
                 )
@@ -105,7 +113,11 @@ export function createRendererHostClients(
                       THREAD_USAGE_UPDATED_METHOD,
                       HARNESS_PREFERENCES_CHANGED_METHOD,
                       HARNESS_DISPLAY_CHANGED_METHOD,
+                      HARNESS_INSPECTION_CHANGED_METHOD,
+                      HARNESS_ACCOUNTS_CHANGED_METHOD,
                       SKILLS_CHANGED_METHOD,
+                      GROUPS_CHANGED_EVENT,
+                      ROLES_CHANGED_EVENT,
                     ].includes(String(message.method)) ||
                     !(typeof methods === "string" ? [methods] : methods).includes(
                       String(message.method),

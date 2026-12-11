@@ -1057,6 +1057,7 @@ fn stop_desktop_controller(controller: &mut SupervisedChild) -> Result<(), Box<d
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+#[allow(clippy::too_many_arguments)]
 fn supervise_desktop(
     installation: &DesktopInstallation,
     options: &ResolvedLaunchOptions,
@@ -1065,6 +1066,7 @@ fn supervise_desktop(
     descriptor_path: &Path,
     operation: std::fs::File,
     data: &Path,
+    ensure_tray: bool,
 ) -> Result<(), Box<dyn Error>> {
     startup_trace("launching Codex Desktop");
     let desktop_arguments = desktop_path_overrides::launch_arguments(
@@ -1142,6 +1144,9 @@ fn supervise_desktop(
     startup_trace("Host chain ready");
     runtime_instance::write_descriptor(descriptor_path, &descriptor)?;
     startup_trace("runtime descriptor published");
+    if ensure_tray {
+        services::ensure_persistent_tray(data);
+    }
     notify_ready_and_detach()?;
     #[cfg(target_os = "macos")]
     let mut started_update_request = None;
@@ -1204,6 +1209,7 @@ fn host_chain_failure_message(outcome: HostChainWaitOutcome) -> Option<&'static 
 }
 
 #[cfg(target_os = "windows")]
+#[allow(clippy::too_many_arguments)]
 fn supervise_desktop(
     installation: &DesktopInstallation,
     options: &ResolvedLaunchOptions,
@@ -1212,6 +1218,7 @@ fn supervise_desktop(
     control: &RuntimeControl,
     descriptor_path: &Path,
     windows_direct: bool,
+    ensure_tray: bool,
 ) -> Result<(), Box<dyn Error>> {
     let mode = if windows_direct {
         startup_trace("launching Codex Desktop via --windows-direct");
@@ -1329,6 +1336,9 @@ fn supervise_desktop(
         }
     };
     startup_trace("runtime descriptor published");
+    if ensure_tray {
+        services::ensure_persistent_tray_default();
+    }
     notify_ready_and_detach()?;
     let mut started_update_request = None;
     loop {
@@ -1597,6 +1607,9 @@ fn launch_official_desktop(
         let open_browser = console::presentation() != Some(console::Presentation::Print);
         match services::open_for_launch(&options, open_browser) {
             Ok(()) => {
+                if !open_browser && !options.update_recovery {
+                    services::ensure_persistent_tray_default();
+                }
                 startup_record::finish(StartupOutcome::Ready, None);
                 console::show_for_launch(None);
                 emit_ready_line(&mut std::io::stdout())?;
@@ -1698,6 +1711,7 @@ fn launch_gui(
     interactive: bool,
 ) -> Result<(), Box<dyn Error>> {
     let windows_direct = options.windows_direct;
+    let ensure_tray = !options.update_recovery;
     let (options, installation) = prepare_gui(options, installation)?;
     startup_trace("acquiring Launcher ownership");
     let _launcher_guard = if windows_direct {
@@ -1712,6 +1726,9 @@ fn launch_gui(
             }
             LauncherOwnership::Attached => {
                 startup_trace("attached to existing controlled Desktop");
+                if ensure_tray {
+                    services::ensure_persistent_tray_default();
+                }
                 startup_record::finish(StartupOutcome::Attached, None);
                 console::show_for_launch(None);
                 return Ok(());
@@ -1792,6 +1809,7 @@ fn launch_gui(
             &control,
             &descriptor_path,
             launch_state.spawn_windows_direct,
+            ensure_tray,
         );
         match result {
             Err(error)
@@ -1857,6 +1875,7 @@ fn launch_gui(
     installation: Result<DesktopInstallation, Box<dyn Error>>,
     _interactive_running_desktop: bool,
 ) -> Result<(), Box<dyn Error>> {
+    let ensure_tray = !options.update_recovery;
     let (options, installation) = prepare_gui(options, installation)?;
     let data = startup_record::data_directory().ok_or("User data directory is unavailable")?;
     service_update::ensure_start_allowed(&data)?;
@@ -1868,6 +1887,9 @@ fn launch_gui(
             }
             LauncherOwnership::Attached => {
                 startup_trace("attached to existing controlled Desktop");
+                if ensure_tray {
+                    services::ensure_persistent_tray(&data);
+                }
                 startup_record::finish(StartupOutcome::Attached, None);
                 console::show_for_launch(None);
                 return Ok(());
@@ -1906,6 +1928,7 @@ fn launch_gui(
         &descriptor_path,
         operation,
         &data,
+        ensure_tray,
     );
     if result.is_ok() {
         console::stop_for_launch();

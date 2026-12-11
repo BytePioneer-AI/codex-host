@@ -8,7 +8,7 @@
  * anything else is shown but refuses to open. The header uses the shared
  * PathLabel for the root, followed by reload and workspace directory actions.
  */
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import clsx from "clsx";
 import type { RemoteFailure } from "@deepseek-ai/dsh-api-remotes/client";
@@ -21,6 +21,7 @@ import type {
 } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   FileTypeIcon,
+  IconChevronRightOutlineRegular,
   IconFolderCloseRegular,
   IconFolderOpenRegular,
   IconRefreshOutlineRegular,
@@ -98,6 +99,7 @@ export function failureLine(t: TranslateNS<"sidebarFiles">, failure: RemoteFailu
 /** What every level shares: the tab's tree and the two gestures. */
 interface TreeContext {
   readonly state: FilesTabState;
+  readonly selectedPath: string | null;
   readonly onToggle: (parent: string, path: string) => void;
   readonly onOpen: (path: string) => void;
   readonly t: TranslateNS<"sidebarFiles">;
@@ -117,15 +119,23 @@ function Entry({
   if (entry.type === "directory") {
     const expanded = tree.state.expanded.includes(path);
     return (
-      <li className={css.item} data-files-entry="directory" data-files-path={path}>
+      <li
+        className={css.item}
+        data-files-entry="directory"
+        data-files-path={path}
+        data-files-expanded={expanded || undefined}
+      >
         <button
           type="button"
-          className={css.row}
+          className={clsx(css.row, css.directoryRow)}
           aria-expanded={expanded}
           onClick={() => {
             tree.onToggle(parent, path);
           }}
         >
+          <span className={clsx(css.chevron, expanded && css.chevronExpanded)} aria-hidden="true">
+            <IconChevronRightOutlineRegular size={12} />
+          </span>
           {expanded ? (
             <IconFolderOpenRegular className={css.icon} />
           ) : (
@@ -134,7 +144,7 @@ function Entry({
           <span className={css.name}>{entry.name}</span>
         </button>
         {expanded && (
-          <ul className={css.level}>
+          <ul className={css.level} data-files-nested="true">
             <Level path={path} tree={tree} />
           </ul>
         )}
@@ -142,15 +152,18 @@ function Entry({
     );
   }
   if (entry.type === "file") {
+    const selected = tree.selectedPath === path;
     return (
       <li className={css.item} data-files-entry="file" data-files-path={path}>
         <button
           type="button"
-          className={css.row}
+          className={clsx(css.row, selected && css.rowSelected)}
+          data-files-selected={selected || undefined}
           onClick={() => {
             tree.onOpen(path);
           }}
         >
+          <span className={css.chevronSpacer} aria-hidden="true" />
           <FileTypeIcon kind={classifyFileType(entry.name)} size={16} className={css.fileIcon} />
           <span className={css.name}>{entry.name}</span>
         </button>
@@ -160,6 +173,7 @@ function Entry({
   return (
     <li className={css.item} data-files-entry="other" data-files-path={path}>
       <span className={clsx(css.row, css.other)} aria-disabled="true" title={tree.t("entry.other")}>
+        <span className={css.chevronSpacer} aria-hidden="true" />
         <span className={css.name}>{entry.name}</span>
       </span>
     </li>
@@ -259,6 +273,15 @@ export function FilesBody({
   const state = stored?.root === root ? stored : undefined;
   const bodyRef = useRef<HTMLDivElement>(null);
   const scrollTopRef = useRef(0);
+  const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  const [reloading, setReloading] = useState(false);
+  const reloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (reloadTimerRef.current !== null) clearTimeout(reloadTimerRef.current);
+    },
+    [],
+  );
   // Come back where the reader was: loaded levels outlive the body in the
   // store, so a remounted tree lays out at its full height before this runs
   // and the stored offset re-lands exactly. A fresh tree stores 0.
@@ -310,15 +333,23 @@ export function FilesBody({
     state.root === "." && remoteHost?.displayName ? remoteHost.displayName : state.root;
   const tree: TreeContext = {
     state,
+    selectedPath,
     onToggle: (parent, path) => {
       toggle(tab.id, parent, path, state.expanded, signal);
     },
     onOpen: (path) => {
+      setSelectedPath(path);
       tabActions.openResource(fileAddressFor(sessionId, cwd, path));
     },
     t,
   };
   const reload = (): void => {
+    setReloading(true);
+    if (reloadTimerRef.current !== null) clearTimeout(reloadTimerRef.current);
+    reloadTimerRef.current = setTimeout(() => {
+      reloadTimerRef.current = null;
+      setReloading(false);
+    }, 440);
     refresh(tab.id);
   };
   return (
@@ -352,6 +383,7 @@ export function FilesBody({
             aria-label={t("reload")}
             aria-keyshortcuts={tab.refreshShortcut?.aria}
             data-files-reload
+            data-reloading={reloading || undefined}
             onClick={reload}
           >
             <IconRefreshOutlineRegular />

@@ -2,6 +2,7 @@
    that height outright: the header row stays put and the levels below are the
    one scroller. */
 .root {
+  --dsh-files-ease: cubic-bezier(0.22, 1, 0.36, 1);
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
@@ -68,6 +69,22 @@
   padding-left: 18px;
 }
 
+.level[data-files-nested="true"] {
+  animation: levelReveal 140ms var(--dsh-files-ease);
+}
+
+@keyframes levelReveal {
+  from {
+    opacity: 0.55;
+    transform: translateY(-2px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
 .item {
   margin: 0;
   padding: 0;
@@ -89,16 +106,60 @@
   border: 0;
   border-radius: var(--dsw-radius-md);
   cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
 }
 
 .row:hover {
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
+.rowSelected,
+.rowSelected:hover {
+  background: var(--dsw-alias-interactive-bg-active);
+}
+
+/* Directory disclosure chevron: rotates smoothly on expand/collapse. */
+.chevron {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  color: var(--dsw-alias-label-caption);
+  transform: rotate(0deg);
+  transition:
+    transform 160ms var(--dsh-files-ease),
+    color 120ms ease;
+}
+
+.chevronExpanded {
+  transform: rotate(90deg);
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.directoryRow:hover .chevron {
+  color: var(--dsw-alias-label-secondary);
+}
+
+/* Aligns file icons on the exact same vertical axis as folder icons. */
+.chevronSpacer {
+  flex: 0 0 auto;
+  width: 12px;
+  height: 12px;
+}
+
 /* The folder glyph rides the tertiary ink, as the workspace tree's does (ui-workspace Rows `.slot`). */
 .icon {
   flex: 0 0 auto;
   color: var(--dsw-alias-label-tertiary);
+  transition: color 120ms ease;
+}
+
+.directoryRow:hover .icon {
+  color: var(--dsw-alias-label-secondary);
 }
 
 /* The type's coloured sheet at the folder glyph's 16px; its colour is its own. */
@@ -160,6 +221,10 @@
   border: none;
   border-radius: var(--dsw-radius-sm);
   cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease,
+    transform 120ms var(--dsh-files-ease);
 }
 
 .tool svg {
@@ -172,13 +237,49 @@
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
+.tool:active {
+  transform: scale(0.93);
+}
+
 .tool[aria-pressed="true"] {
   color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.tool[data-reloading="true"] svg {
+  animation: reloadSpin 440ms var(--dsh-files-ease);
+}
+
+@keyframes reloadSpin {
+  from {
+    transform: rotate(0deg);
+  }
+
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 /* The folder sheet before the chip's text; the chip's title row centres it
    on the text's line and spaces it. */
 .titleIcon {
   flex: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .level[data-files-nested="true"],
+  .tool[data-reloading="true"] svg {
+    animation: none;
+  }
+
+  .row,
+  .chevron,
+  .icon,
+  .tool {
+    transition: none;
+  }
+
+  .tool:active {
+    transform: none;
+  }
 }

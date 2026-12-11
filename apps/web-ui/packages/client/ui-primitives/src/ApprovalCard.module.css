@@ -20,7 +20,21 @@
   overflow: hidden;
   --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
   --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
-  transition: opacity 140ms ease;
+  animation: approval-card-in var(--dsw-duration-normal) var(--dsw-ease-out);
+  transition:
+    opacity var(--dsw-duration-fast) var(--dsw-ease-out),
+    box-shadow var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+@keyframes approval-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
 .card,
@@ -315,8 +329,13 @@
   user-select: none;
   -webkit-tap-highlight-color: transparent;
   transition:
-    color 120ms ease,
-    background-color 120ms ease;
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+.expandToggle:active {
+  transform: scale(var(--dsw-press-scale-sm));
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -388,9 +407,15 @@
   user-select: none;
   -webkit-tap-highlight-color: transparent;
   transition:
-    background-color 120ms ease,
-    border-color 120ms ease,
-    opacity 120ms ease;
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    border-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    box-shadow var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    opacity var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+.pill:active:not(:disabled) {
+  transform: scale(var(--dsw-press-scale));
 }
 
 .pill:disabled {
@@ -491,7 +516,9 @@
   touch-action: manipulation;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
-  transition: background-color 120ms ease;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
 }
 
 .splitPrimary:disabled,
@@ -521,6 +548,7 @@
 .splitPrimary:active:not(:disabled),
 .splitCaret:active:not(:disabled) {
   background: color-mix(in srgb, currentColor 14%, transparent);
+  transform: scale(0.97);
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -616,6 +644,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .card {
+    animation: none;
+  }
+
   .card,
   .pill,
   .splitGroup,
@@ -623,5 +655,10 @@
   .splitCaret,
   .expandToggle {
     transition: none;
+  }
+
+  .splitPrimary:active:not(:disabled),
+  .splitCaret:active:not(:disabled) {
+    transform: none;
   }
 }

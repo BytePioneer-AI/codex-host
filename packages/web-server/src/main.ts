@@ -68,7 +68,7 @@ import {
   networkAccessUrls,
   reachableNetworkUrls,
 } from "./network-urls.ts";
-import { tailscaleServeState, tailscaleState } from "./tailscale-serve.ts";
+import { tailscaleAddresses, tailscaleServeState, tailscaleStatus } from "./tailscale-serve.ts";
 import {
   HARNESS_ACCOUNTS_CHANGED_METHOD,
   PEER_WATCH_NUDGE_METHOD,
@@ -79,7 +79,7 @@ import {
   updateCheckResultSchema,
   type WebNetworkAccessUrl,
 } from "@codexhost/shared-contracts";
-import { isLocalConnection, RequestTrust } from "./request-trust.ts";
+import { INTERNET_PEER_REFUSED, isLocalConnection, RequestTrust } from "./request-trust.ts";
 import { WebProductTelemetry } from "./web-telemetry.ts";
 import { RemoteRelay } from "./remote-relay/state.ts";
 import { registerRelayPairRpc, registerRelayRpc } from "./remote-relay/rpc.ts";
@@ -124,6 +124,7 @@ import { harnessIconStyles } from "./harness-icon-styles.ts";
 import { Settings } from "./settings.ts";
 import { formatWebStartup } from "./startup-display.ts";
 import { DataDir } from "./store.ts";
+import { StateVectorTracker, stateVectorKeysForRealtimeEvent } from "./state-vector.ts";
 import { EventHub, RpcRegistry, StreamRegistry } from "./transport.ts";
 import type { SessionListTiming } from "./session-list-timing.ts";
 import { WebAssets, type WebAssetOptions } from "./web-assets.ts";
@@ -153,7 +154,7 @@ import {
   serveRoleAvatarUpload,
 } from "./role-avatars-http.ts";
 import { registerVoiceStatus, serveVoiceTranscription } from "./voice-http.ts";
-import { defaultWebDataDirectory } from "./data-paths.ts";
+import { defaultWebDataDirectory, resolveWebBundledPluginSource } from "./data-paths.ts";
 import { snapshotPackagedHost } from "./packaged-host.ts";
 import {
   publicAccessUrl,
@@ -219,7 +220,7 @@ const { values } = parseArgs({
       type: "string",
       default: process.env.CODEXHOST_WEB_DATA,
     },
-    adapters: { type: "string", default: process.env.CODEXHOST_ADAPTERS },
+    adapters: { type: "string" },
     harness: { type: "string", default: process.env.CODEXHOST_HARNESSES },
     workspace: {
       type: "string",
@@ -329,16 +330,26 @@ const trustedProxies = background
   : (values["trusted-proxy"] ?? process.env.CODEXHOST_WEB_TRUSTED_PROXIES);
 const publicUrls: WebNetworkAccessUrl[] =
   publicUrl === undefined ? [] : [{ kind: "public", url: publicAccessUrl(publicUrl) }];
-const trust = new RequestTrust(trustedProxies);
+const trust = new RequestTrust(trustedProxies, { internetPeers: publicUrl !== undefined });
+// Peers in 100.64.0.0/10 are admitted only over this computer's own Tailscale addresses; keep them
+// current even when no page asks. A loopback-only listener never sees such peers.
+if (!isLoopbackHost(values.host)) {
+  const refreshTailscaleAddresses = async (): Promise<void> => {
+    trust.tailscaleAddresses = new Set(await tailscaleAddresses());
+  };
+  void refreshTailscaleAddresses();
+  setInterval(() => void refreshTailscaleAddresses(), 30_000).unref();
+}
 const accessTokens =
   values["no-auth"] === true
     ? undefined
     : new AccessTokenStore(data, values.token === undefined ? {} : { token: values.token });
 const connections = new CredentialConnections();
 const auth = accessTokens && new AccessAuth(accessTokens, trust, connections);
-const rpc = new RpcRegistry();
+const stateVector = new StateVectorTracker();
+const rpc = new RpcRegistry(stateVector);
 const streams = new StreamRegistry();
-const events = new EventHub(homedir());
+const events = new EventHub(homedir(), stateVector);
 const displayDirectory = resolve(
   values["ch-data"] ??
     (values["ch-control-directory"]
@@ -355,7 +366,7 @@ const packagedHost =
   PACKED && !values["ch-cdp"] && !values["ch-host-runtime"]
     ? await snapshotPackagedHost(DISTRIBUTION_ROOT, displayDirectory)
     : DISTRIBUTION_ROOT;
-const pluginSource = resolve(values["ch-plugins"] ?? values.adapters ?? defaultAdapterRoots());
+const pluginSource = resolveWebBundledPluginSource(values, defaultAdapterRoots());
 const launcher = resolve(
   values["ch-launcher"] ??
     (PACKED
@@ -493,7 +504,9 @@ const extensions = new WebUiExtensions(data, {
   },
   apply: async (externalPlugins, changedId) => {
     if (pluginRuntime === undefined) throw new Error("The Web plugin runtime is unavailable");
-    return pluginRuntime.update(externalPlugins, changedId);
+    const result = await pluginRuntime.update(externalPlugins, changedId);
+    stateVector.bump("extensionsRev");
+    return result;
   },
 });
 await extensions.cleanup();
@@ -590,6 +603,20 @@ const stopHarnessAccountsChanged = chHost.realtime?.subscribe((event) => {
     HARNESS_ACCOUNTS_CHANGED_METHOD,
     event.harnessId === undefined ? {} : { harnessId: event.harnessId },
   );
+});
+let stateVectorRealtimeInitialized = false;
+const stopStateVectorRealtime = chHost.realtime?.subscribe((event) => {
+  if (event.type === "hello") {
+    if (stateVectorRealtimeInitialized) stateVector.bumpAll();
+    stateVectorRealtimeInitialized = true;
+    return;
+  }
+  if (event.type === "connection") {
+    if (event.online) stateVector.bumpAll();
+    return;
+  }
+  const keys = stateVectorKeysForRealtimeEvent(event);
+  if (keys.length > 0) stateVector.bumpMany(keys);
 });
 async function resolvePeerEpoch(): Promise<string | undefined> {
   if (peerEpoch !== undefined || !chHost.realtime) return peerEpoch;
@@ -735,6 +762,7 @@ peerManager.onChange = (hostId) => {
   if (hostId !== undefined && peerManager.client(hostId)?.record.enabled !== true) {
     peerPortForwardClient.closePeer(hostId);
   }
+  stateVector.bumpMany(["catalogRev", "workspaceRev"]);
   remoteSessions.hostsChanged(hostId);
 };
 const previousPeerOnConnection = peerManager.onConnection;
@@ -745,6 +773,7 @@ peerManager.onConnection = (hostId, online) => {
 peerManager.onPeerRemoved = (hostId) => {
   workspaces.removeRemoteHostOrder(hostId);
   peerPortForwardClient.closePeer(hostId);
+  stateVector.bumpMany(["catalogRev", "workspaceRev"]);
 };
 remoteSessions.install(rpc, streams);
 const remoteWorkspaceFiles = new RemotePeerWorkspaceFiles(remoteSessions);
@@ -758,6 +787,7 @@ streams.setFallback((endpoint, args, sink) => {
 preferences.register(rpc);
 const roles = new WebRoles(chHost, events, {
   peer: (hostId) => peerManager.groupPeer(hostId),
+  subscribe: (listener) => peerManager.onRolesChange(listener),
 });
 roles.register(rpc);
 new WebGit(
@@ -800,8 +830,9 @@ const webTelemetry = new WebProductTelemetry({
 });
 async function readNetworkAccess() {
   const host = values.host as string;
-  const tailscale = await tailscaleState(listeningPort);
+  const { state: tailscale, addresses } = await tailscaleStatus(listeningPort);
   trust.trustLoopback = tailscale.status === "serving";
+  trust.tailscaleAddresses = new Set(addresses);
   const serve: WebNetworkAccessUrl[] = [];
   if (tailscale.status === "serving") {
     serve.push({
@@ -818,9 +849,18 @@ async function readNetworkAccess() {
         ? [{ kind: "relay" as const, url: relay.state.url }]
         : []),
       ...serve,
-      ...networkAccessUrls(host, listeningPort),
+      ...networkAccessUrls(host, listeningPort, undefined, trust.tailscaleAddresses),
     ],
-    ...(background ? { directCandidates: networkAccessUrls("0.0.0.0", listeningPort) } : {}),
+    ...(background
+      ? {
+          directCandidates: networkAccessUrls(
+            "0.0.0.0",
+            listeningPort,
+            undefined,
+            trust.tailscaleAddresses,
+          ),
+        }
+      : {}),
   };
 }
 registerAccessTokenRpc(rpc, accessTokens, {
@@ -911,8 +951,17 @@ const server = createWebServer((request, response) => {
   void (async () => {
     response.setHeader("X-Content-Type-Options", "nosniff");
     response.setHeader("Content-Security-Policy", "frame-ancestors 'self'");
-    if (trust.relaySockets.has(request.socket))
-      response.setHeader("Strict-Transport-Security", "max-age=31536000");
+    if (!trust.admitsPeer(request)) {
+      response
+        .writeHead(403, {
+          "content-type": "text/plain; charset=utf-8",
+          "cache-control": "no-store",
+          connection: "close",
+        })
+        .end(INTERNET_PEER_REFUSED);
+      return;
+    }
+    if (trust.isRelay(request)) response.setHeader("Strict-Transport-Security", "max-age=31536000");
     if (
       pathname === "/api/workspace-file/download" &&
       (request.method === "GET" || request.method === "HEAD")
@@ -1181,7 +1230,7 @@ const server = createWebServer((request, response) => {
           resolveDraftHostId: (id) => remoteSessions.resolveDraftCanonicalId(id).hostId,
           getPeerClient: (hostId) => peerManager.client(hostId),
           forwardClient: peerPortForwardClient,
-          isRelaySocket: trust.relaySockets.has(request.socket),
+          isRelaySocket: trust.isRelay(request),
         });
         return;
       }
@@ -1194,13 +1243,7 @@ const server = createWebServer((request, response) => {
         return;
       }
       if (pathname === "/api/session/uploadFileBinary") {
-        await serveFileUpload(
-          sessions,
-          request,
-          response,
-          trust.relaySockets.has(request.socket),
-          remoteSessions,
-        );
+        await serveFileUpload(sessions, request, response, trust.isRelay(request), remoteSessions);
         return;
       }
       if (pathname === "/api/codexhost/roles/avatar") {
@@ -1244,7 +1287,7 @@ const server = createWebServer((request, response) => {
           (callback) => {
             response.once("finish", callback);
           },
-          trust.relaySockets.has(request.socket),
+          trust.isRelay(request),
           (timing, ok) => {
             listTiming = timing;
             listOk = ok;
@@ -1423,7 +1466,9 @@ const server = createWebServer((request, response) => {
       request,
       response,
       assets.dist(pathname),
-      pathname.startsWith("/assets/") ? IMMUTABLE_CACHE : undefined,
+      pathname.startsWith("/assets/") || pathname.startsWith("/preview/")
+        ? IMMUTABLE_CACHE
+        : undefined,
       pathname === "/sw.js" ||
         pathname === "/manifest.webmanifest" ||
         pathname === "/codexhost-settings.js",
@@ -1435,7 +1480,12 @@ const server = createWebServer((request, response) => {
   });
 });
 
-const relay = new RemoteRelay(data, accessTokens !== undefined, server, trust);
+const relay = new RemoteRelay(data, accessTokens !== undefined, server, trust, undefined, {
+  localPort: () => listeningPort,
+  appVersion: SERVER_VERSION,
+  peerId: localPeerNodeId,
+  accessTokens,
+});
 registerRelayRpc(rpc, accessTokens, relay);
 if (background) registerRelayPairRpc(rpc, accessTokens, relay);
 if (serviceOptions.relayEnabled) relay.start();
@@ -1449,6 +1499,11 @@ const sidebarBrowser = new SidebarBrowser({
 });
 server.on("upgrade", (request, socket, head) => {
   const path = (request.url ?? "").split("?")[0];
+  if (!trust.admitsPeer(request)) {
+    socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+    socket.destroy();
+    return;
+  }
   if (!trust.sameOrigin(request)) {
     socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
     socket.destroy();
@@ -1471,7 +1526,7 @@ server.on("upgrade", (request, socket, head) => {
   if (path === "/api/remote.mux") {
     webTelemetry.observeAuthenticatedUpgrade(request, trust, relay.access.kind);
     wss.handleUpgrade(request, socket, head, (ws) =>
-      streams.attach(ws, trust.relaySockets.has(request.socket), upgradeLocal),
+      streams.attach(ws, trust.isRelay(request), upgradeLocal),
     );
   } else {
     void (pluginRuntime?.upgrade(request, socket, head) ?? Promise.resolve(false))
@@ -1522,7 +1577,10 @@ server.listen(Number(values.port), values.host, async () => {
   const urls = reachableNetworkUrls(
     accessTokens !== undefined && local
       ? (await readNetworkAccess()).networkUrls
-      : [...publicUrls, ...networkAccessUrls(host, port)],
+      : [
+          ...publicUrls,
+          ...networkAccessUrls(host, port, undefined, new Set(await tailscaleAddresses())),
+        ],
   );
   if (accessTokens !== undefined && local) {
     setInterval(async () => {
@@ -1564,6 +1622,8 @@ function shutdown(exitCode = 0): Promise<void> {
     try {
       stopEpoch?.();
       stopHarnessAccountsChanged?.();
+      stopStateVectorRealtime?.();
+      streams.close();
       webTelemetry.close();
       await peerDelegationBridge?.close();
       peerPortForwardClient.close();

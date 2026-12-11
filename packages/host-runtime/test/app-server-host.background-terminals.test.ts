@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { JsonObject } from "@codexhost/protocol-core";
 import type { FakeHarnessSession } from "@codexhost/harness-adapter/testing";
 import {
@@ -16,6 +16,7 @@ import {
 
 import {
   createFixture,
+  method,
   requestId,
   startPiThread,
   startPiTurn,
@@ -462,6 +463,7 @@ describe("AppServerHost background terminals", () => {
       const session = fixture.adapter.sessions[0];
       if (!session) throw new Error("Fake Pi Session was not opened");
       Object.assign(session, { hasBackgroundWork: () => true });
+      const close = vi.spyOn(session, "close");
       writeRequest(fixture.desktopInput, { id: 2, method: LOADED_SESSIONS_METHOD, params: {} });
       const response = await fixture.collector.waitFor((message) => requestId(message, 2));
       expect(
@@ -470,6 +472,16 @@ describe("AppServerHost background terminals", () => {
         state: "busy",
         reason: "background",
       });
+      writeRequest(fixture.desktopInput, {
+        id: 3,
+        method: "thread/archive",
+        params: { threadId },
+      });
+      await fixture.collector.waitFor((message) => requestId(message, 3));
+      await fixture.collector.waitFor((message) => method(message, "thread/archived"));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(close).not.toHaveBeenCalled();
     } finally {
       await stopFixture(fixture);
     }

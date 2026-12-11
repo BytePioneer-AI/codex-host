@@ -286,19 +286,29 @@ describe("related-thread mux recovery", () => {
     },
   );
 
-  it("keeps manual heads after a protocol end snapshot-only", async () => {
+  function openViewerWithHead(...turnIds: string[]) {
     store.subscribeViewer(target, () => {});
     const socket = Mux.sockets[0]!;
     socket.open();
-    socket.message({ type: "item", value: { type: "snapshot", ...page("old") } });
+    const head = { type: "snapshot" as const, ...page(...turnIds) };
+    socket.message({ type: "item", value: head });
+    return { socket, head };
+  }
+
+  async function failManualRefresh() {
+    fetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    await store.refreshViewer(target);
+  }
+
+  it("keeps manual heads after a protocol end snapshot-only", async () => {
+    const { socket } = openViewerWithHead("old");
     socket.message({ type: "end" });
     expect(store.getViewerSnapshot(target)).toMatchObject({
       status: "ready",
       liveSupported: false,
       turns: page("old").turns,
     });
-    fetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
-    await store.refreshViewer(target);
+    await failManualRefresh();
     expect(store.getViewerSnapshot(target)).toMatchObject({
       status: "ready",
       liveSupported: false,
@@ -349,14 +359,12 @@ describe("related-thread mux recovery", () => {
 
   it("keeps paged, snapshot-only history and its cursor across a failed manual refresh until an explicit retry", async () => {
     vi.stubGlobal("WebSocket", undefined);
-    const ok = (value: RelatedThreadReadResponse) => Response.json({ result: { ok: true, value } });
-    fetch.mockResolvedValueOnce(ok(page("three", "four")));
+    fetch.mockResolvedValueOnce(response(page("three", "four")));
     store.subscribeViewer(target, () => {});
     await vi.advanceTimersByTimeAsync(0);
-    fetch.mockResolvedValueOnce(ok({ ...page("one", "two"), nextCursor: "before-one" }));
+    fetch.mockResolvedValueOnce(response({ ...page("one", "two"), nextCursor: "before-one" }));
     await store.loadOlderTurns(target);
-    fetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
-    await store.refreshViewer(target);
+    await failManualRefresh();
     expect(store.getViewerSnapshot(target)).toMatchObject({
       status: "ready",
       manualRefreshFailed: true,
@@ -367,7 +375,7 @@ describe("related-thread mux recovery", () => {
       nextCursor: "before-one",
       hasOlder: true,
     });
-    fetch.mockResolvedValueOnce(ok(page("four", "five")));
+    fetch.mockResolvedValueOnce(response(page("four", "five")));
     await vi.advanceTimersByTimeAsync(40_000);
     expect(fetch).toHaveBeenCalledTimes(3);
     await store.refreshViewer(target);
@@ -384,14 +392,10 @@ describe("related-thread mux recovery", () => {
   it.each(["ended", "disconnected"] as const)(
     "distinguishes a static manual warning from real mux retry (%s)",
     async (mode) => {
-      store.subscribeViewer(target, () => {});
-      const socket = Mux.sockets[0]!;
-      socket.open();
-      socket.message({ type: "item", value: { type: "snapshot", ...page("old") } });
+      const { socket } = openViewerWithHead("old");
       if (mode === "ended") socket.message({ type: "end" });
       else socket.close();
-      fetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
-      await store.refreshViewer(target);
+      await failManualRefresh();
       expect(store.getViewerSnapshot(target).manualRefreshFailed).toBe(
         mode === "ended" ? true : undefined,
       );
@@ -410,14 +414,28 @@ describe("related-thread mux recovery", () => {
     },
   );
 
+  async function expectRevokedViewer(
+    socket: Mux,
+    head: RelatedThreadFollowFrame,
+    expected: Partial<ReturnType<RelatedThreadsStore["getViewerSnapshot"]>>,
+  ) {
+    // A late frame from the retired watch must not bring the old history back.
+    socket.message({ type: "item", value: head });
+    store.handleReconnect();
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(Mux.sockets).toHaveLength(1);
+    expect(store.getViewerSnapshot(target)).toMatchObject({
+      status: "unavailable",
+      turns: [],
+      nextCursor: null,
+      ...expected,
+    });
+  }
+
   it.each(["relation", "permission"] as const)(
     "discards history, cancels pending retries and rejects stale frames on confirmed %s loss",
     async (denial) => {
-      store.subscribeViewer(target, () => {});
-      const socket = Mux.sockets[0]!;
-      socket.open();
-      const head = { type: "snapshot" as const, ...page("private") };
-      socket.message({ type: "item", value: head });
+      const { socket, head } = openViewerWithHead("private");
       socket.message({
         type: "item",
         value: { type: "unavailable", code: "host/timeout", message: "read interrupted" },
@@ -433,16 +451,9 @@ describe("related-thread mux recovery", () => {
         fetch.mockResolvedValueOnce(new Response(null, { status: 403 }));
         await store.refreshViewer(target);
       }
-      socket.message({ type: "item", value: head }); // a retired transport must not revive cleared history
-      store.handleReconnect();
-      await vi.advanceTimersByTimeAsync(40_000);
-      expect(Mux.sockets).toHaveLength(1);
-      expect(store.getViewerSnapshot(target)).toMatchObject({
-        status: "unavailable",
+      await expectRevokedViewer(socket, head, {
         errorCode: code,
-        turns: [],
         hasOlder: false,
-        nextCursor: null,
       });
     },
   );
@@ -457,26 +468,15 @@ describe("related-thread mux recovery", () => {
   ] as const)(
     "an older-page denial (%s) revokes cached history and retires its watch",
     async (failure) => {
-      store.subscribeViewer(target, () => {});
-      const socket = Mux.sockets[0]!;
-      socket.open();
-      const head = { type: "snapshot" as const, ...page("old") };
-      socket.message({ type: "item", value: head });
+      const { socket, head } = openViewerWithHead("old");
       fetch.mockResolvedValueOnce(
         typeof failure === "number"
           ? new Response(null, { status: failure })
           : Response.json({ result: { ok: false, error: { code: failure, message: "denied" } } }),
       );
       await store.loadOlderTurns(target);
-      socket.message({ type: "item", value: head });
-      store.handleReconnect();
-      await vi.advanceTimersByTimeAsync(40_000);
-      expect(Mux.sockets).toHaveLength(1);
-      expect(store.getViewerSnapshot(target)).toMatchObject({
-        status: "unavailable",
-        turns: [],
+      await expectRevokedViewer(socket, head, {
         hasOlder: false,
-        nextCursor: null,
         loadingOlder: false,
       });
     },
@@ -548,23 +548,10 @@ describe("related-thread mux recovery", () => {
   );
 
   it("scrubs a terminal unavailable status just like a coded denial", async () => {
-    store.subscribeViewer(target, () => {});
-    const socket = Mux.sockets[0]!;
-    socket.open();
-    const old = { type: "snapshot" as const, ...page("old") };
-    socket.message({ type: "item", value: old });
+    const { socket, head } = openViewerWithHead("old");
     socket.message({ type: "item", value: { type: "status", state: "unavailable" } });
     socket.message({ type: "end" });
-    socket.message({ type: "item", value: old });
-    store.handleReconnect();
-    await vi.advanceTimersByTimeAsync(40_000);
-    expect(store.getViewerSnapshot(target)).toMatchObject({
-      status: "unavailable",
-      turns: [],
-      nextCursor: null,
-      liveSupported: false,
-    });
-    expect(Mux.sockets).toHaveLength(1);
+    await expectRevokedViewer(socket, head, { liveSupported: false });
     expect(fetch).not.toHaveBeenCalled();
   });
 

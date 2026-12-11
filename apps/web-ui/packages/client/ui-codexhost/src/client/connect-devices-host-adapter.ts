@@ -6,8 +6,8 @@
  * rendering the exact same `ConnectDevicesSection` React tree.
  */
 import { createContext, createElement, useContext, type ReactNode } from "react";
+import { REMOTE_PEERS_METHODS } from "@codexhost/shared-contracts/remote-peers";
 import {
-  REMOTE_PEERS_METHODS,
   remotePeerEnableRelayResultSchema,
   remotePeerPairingReportSchema,
   remotePeerRemoveResultSchema,
@@ -17,6 +17,8 @@ import {
   webAutostartStateSchema,
   webRelayStateSchema,
   webServeResultSchema,
+  type RelayMigrateToV2Params,
+  type RelayMigrateToV2Result,
   type RemotePeerAddParams,
   type RemotePeerEnableRelayParams,
   type RemotePeerEnableRelayResult,
@@ -39,6 +41,7 @@ import {
 import { accessTokenApi, ApiError, copyText, readWebAccessAuth, remotePeersApi } from "./api.ts";
 import { runWithTokenRenewal, signOut } from "./auth-watch.ts";
 import { resubmitNotifications } from "./notifications.ts";
+import { compactRelaySettings, type WebRelaySetSettings } from "./relay-v2-link.ts";
 import {
   parseRemotePeerListResultWithSsh,
   parseRemotePeerSummaryWithSsh,
@@ -79,10 +82,8 @@ export interface ConnectDevicesAccessTokenApi {
   lan(enabled: boolean): Promise<{ changed: boolean }>;
   autostart(enabled: boolean): Promise<WebAutostartState>;
   serve(enabled: boolean): Promise<WebServeResult>;
-  relay(
-    enabled: boolean,
-    settings?: { name?: string; invite?: string; kind?: "official" | "self-hosted"; host?: string },
-  ): Promise<WebRelayState>;
+  relay(enabled: boolean, settings?: WebRelaySetSettings): Promise<WebRelayState>;
+  migrateToV2?(params?: RelayMigrateToV2Params): Promise<RelayMigrateToV2Result>;
 }
 
 export interface ConnectDevicesRemotePeersApi {
@@ -202,7 +203,9 @@ export function createDesktopConnectDevicesHostAdapter(
       serve: async (enabled: boolean) =>
         webServeResultSchema.parse(await call("codexhost/tailscaleServeSet", { enabled })),
       relay: async (enabled, settings) =>
-        webRelayStateSchema.parse(await call("codexhost/relaySet", { enabled, ...settings })),
+        webRelayStateSchema.parse(
+          await call("codexhost/relaySet", { enabled, ...compactRelaySettings(settings) }),
+        ),
     },
     remotePeers: {
       list: async (options) =>

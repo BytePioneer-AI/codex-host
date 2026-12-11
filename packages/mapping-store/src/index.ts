@@ -2,7 +2,11 @@ import { WORKSPACE_CONTRACT_VERSION } from "@codexhost/shared-contracts";
 
 export { hasDisplacedAntigravityTurn } from "./antigravity-turn-repair.js";
 export { MappingStore, MappingStoreError } from "./mapping-store.js";
-export type { MappingStoreErrorCode, MappingStoreOptions } from "./mapping-store.js";
+export type {
+  MappingStoreErrorCode,
+  MappingStoreOptions,
+  UpsertTurnMappingsMetadataBatch,
+} from "./mapping-store.js";
 export type { ReadGroupMessagesOptions } from "./group-rooms.js";
 export {
   delegationStatusSchema,

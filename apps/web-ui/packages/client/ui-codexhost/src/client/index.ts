@@ -16,13 +16,14 @@ import type {} from "@deepseek-ai/dsh-client-ui-workspace/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { WorkspaceId } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
+import { GROUPS_CHANGED_EVENT } from "@codexhost/shared-contracts/group-chat";
 import {
-  GROUPS_CHANGED_EVENT,
-  HARNESS_ACCOUNTS_CHANGED_METHOD,
+  RELAY_MIGRATION_PROGRESS_EVENT,
+  RELAY_V2_READY_EVENT,
   REMOTE_PEERS_CHANGED_EVENT,
-  type AgentRole,
-  type RelatedThreadTarget,
-} from "@codexhost/shared-contracts";
+} from "@codexhost/shared-contracts/remote-peers";
+import { HARNESS_ACCOUNTS_CHANGED_METHOD } from "@codexhost/shared-contracts/constants";
+import type { AgentRole, RelatedThreadTarget } from "@codexhost/shared-contracts";
 import { registerHarnessDiscovery } from "./harness-discovery.tsx";
 import { registerSkillLibrary } from "./skill-library.tsx";
 import { registerThreadReferenceDiscovery } from "./thread-reference-discovery.ts";
@@ -30,7 +31,7 @@ import { registerDroppedFolders } from "./dropped-folders.ts";
 import { registerThreadReferenceAction } from "./thread-reference-action.ts";
 import { registerSplitPaneSidebarAction } from "./split-pane-action.tsx";
 import { GIT_TAB_KIND, registerGitSidebar } from "./git/register-git-sidebar.ts";
-import { GitWorkbenchStore } from "./git/git-store.ts";
+import { LazyGitWorkbenchStore } from "./git/git-store-loader.ts";
 import {
   createSessionSummaryIslandController,
   SessionFloatingSummaryIsland,
@@ -38,35 +39,29 @@ import {
   type SessionSummaryIslandInjected,
 } from "./summary-island/SessionSummaryIsland.tsx";
 import { RolesAction, type RolesActionFace } from "./roles/RolesIcon.tsx";
-import { RolesPage, type RolesPageFace } from "./roles/RolesPage.tsx";
+import type { RolesPageFace } from "./roles/RolesPage.tsx";
+import { LazyRolesPage } from "./roles/LazyRolesPage.tsx";
 import { registerRoleMentionDiscovery } from "./roles/role-mention-discovery.tsx";
 import { en as rolesEn, zh as rolesZh, type RolesLocaleKey } from "./roles/locales.ts";
-import { GroupStore } from "./groups/store.ts";
+import { GroupStoreCore } from "./groups/store-core.ts";
 import { startGroupListRecovery } from "./groups/recovery.ts";
-import { GroupChatPage, type GroupChatPageFace } from "./groups/GroupChatPage.tsx";
-import {
-  openGroupGitSidebar,
-  openGroupMemorySidebar,
-  openGroupWorkspaceFile,
-  openGroupWorkspaceSidebar,
-  resolveGroupWorkspaceSessionId,
-} from "./groups/open-file.ts";
+import type { GroupChatPageFace } from "./groups/GroupChatPage.tsx";
+import { LazyGroupChatPage } from "./groups/LazyGroupChatPage.tsx";
+import { resolveGroupWorkspaceSessionId } from "./groups/open-file-session.ts";
 import {
   GROUP_MEMORY_TAB_KIND,
   registerGroupMemorySidebar,
 } from "./groups/register-group-memory-sidebar.tsx";
 import { GroupSidebarSection } from "./groups/GroupSidebarSection.tsx";
 import { GroupSidebarRowSlot, type GroupSidebarRowFace } from "./groups/GroupSidebarRow.tsx";
-import {
-  GroupChatsVisibilityRow,
-  type GroupChatsVisibilityFace,
-} from "./groups/GroupChatsVisibilityRow.tsx";
+import type { GroupChatsVisibilityFace } from "./groups/GroupChatsVisibilityRow.tsx";
 import { SessionGroupPrefix } from "./groups/SessionGroupPrefix.tsx";
 import {
   ReturnToGroupBanner,
   type ReturnToGroupBannerFace,
 } from "./groups/ReturnToGroupBanner.tsx";
-import { GroupOverlays, type GroupOverlaysFace } from "./groups/GroupOverlays.tsx";
+import type { GroupOverlaysFace } from "./groups/GroupOverlays.tsx";
+import { LazyGroupOverlays } from "./groups/LazyGroupOverlays.tsx";
 import { en as groupsEn, zh as groupsZh, type GroupsLocaleKey } from "./groups/locales.ts";
 import {
   desktopScreenshotApi,
@@ -79,23 +74,20 @@ import {
 import { DesktopScreenshot } from "./desktop-screenshot.ts";
 import {
   DesktopScreenshotButton,
-  DesktopScreenshotPreview,
-  type DesktopScreenshotFace,
   type DesktopScreenshotButtonFace,
-} from "./DesktopScreenshot.tsx";
-import { groupVoiceKey, roomIdFromGroupVoiceKey, VoiceInput } from "./voice-input.ts";
+  type DesktopScreenshotFace,
+} from "./DesktopScreenshotButton.tsx";
+import { LazyDesktopScreenshotPreview } from "./LazyDesktopScreenshotPreview.tsx";
+import { LazyVoiceInput } from "./voice-input-loader.ts";
 import {
+  groupVoiceKey,
   refreshCachedVoiceStatus,
   retainVoiceStatusWatchers,
-  VoiceActivity,
-  VoiceInputButton,
-  VoiceNotice,
+  roomIdFromGroupVoiceKey,
   VoiceTray,
-  type VoiceActivityFace,
-  type VoiceFace,
-  type VoiceInputFace,
-} from "./VoiceInput.tsx";
-import { VoiceSettingsRow } from "./VoiceSettingsRow.tsx";
+} from "./voice-status-store.ts";
+import type { VoiceActivityFace, VoiceFace, VoiceInputFace } from "./VoiceInput.tsx";
+import { LazyVoiceActivity, LazyVoiceInputButton, LazyVoiceNotice } from "./LazyVoiceControls.tsx";
 import { ImportIcon } from "./ImportIcon.tsx";
 import { registerMediaPreview } from "./MediaPreview.tsx";
 import {
@@ -109,18 +101,29 @@ import {
 import { RELATED_THREADS_LOCALE_NS } from "./related-threads/related-threads-locales.ts";
 import { RelatedThreadsStore } from "./related-threads/related-threads-store.ts";
 import { chatFileMentions } from "./file-mentions.ts";
-import { DocumentDownloadAction, type DocumentDownloadActionFace } from "./DocumentDownload.tsx";
-import { DocumentOpenWith, type DocumentOpenWithFace } from "./DocumentOpenWith.tsx";
-import { DownloadTray, type DownloadTrayFace } from "./DownloadTray.tsx";
-import { WorkspaceDownloadManager } from "./workspace-downloads.ts";
+import {
+  LazyDocumentDownloadAction,
+  LazyDocumentOpenWith,
+  type LazyDocumentDownloadActionFace,
+  type LazyDocumentOpenWithFace,
+} from "./LazyDocumentActions.tsx";
+import { LazyDownloadTray, type LazyDownloadTrayFace } from "./LazyDownloadTray.tsx";
+import { LazyWorkspaceDownloadManager } from "./workspace-downloads-loader.ts";
 import { RemoteAccessAction, type RemoteAccessActionFace } from "./RemoteAccessAction.tsx";
 import { watchLocalRemoteAccessShortcut } from "./local-web-access.ts";
 import type {} from "@deepseek-ai/dsh-api-session-controller/client";
 import { SessionHarnessIcon, SessionRoleBadge } from "./SessionHarnessIcon.tsx";
 import { NativeGoalBar } from "./NativeGoalBar.tsx";
 import { HostConnectionStatus } from "./HostConnectionStatus.tsx";
+import { RelayMigrationBanner } from "./RelayMigrationBanner.tsx";
+import {
+  dispatchRelayMigrationProgress,
+  dispatchRelayV2Ready,
+  parseRelayMigrationProgressPayload,
+  parseRelayV2ReadyPayload,
+} from "./relay-migration-events.ts";
 import { SessionOpeningNotice } from "./SessionOpeningNotice.tsx";
-import { HostUsageDock } from "./HostUsageDock.tsx";
+import { LazyHostUsageDock } from "./LazyHostUsageDock.tsx";
 import type {
   ComposerAttachment,
   ConversationController,
@@ -134,17 +137,18 @@ import {
 } from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
 import type {} from "@deepseek-ai/dsh-client-ui-chat/client";
 import type {} from "@deepseek-ai/dsh-api-remotes/client";
-import { ConnectDevicesSection, setConnectDevicesTab } from "./ConnectDevicesSection.tsx";
+import { setConnectDevicesTab } from "./connect-devices-tab.ts";
+import { LazyConnectDevicesSection } from "./LazyConnectDevicesSection.tsx";
 import {
-  RemoteWorkspaceDialog,
   RemoteWorkspaceDialogController,
   type RemoteWorkspaceDialogFace,
-} from "./RemoteWorkspaceDialog.tsx";
+} from "./remote-workspace-dialog-controller.ts";
+import { LazyRemoteWorkspaceDialog } from "./LazyRemoteWorkspaceDialog.tsx";
 import {
   RemotePeerSshAuthController,
-  RemotePeerSshAuthModal,
   type RemotePeerSshAuthModalFace,
-} from "./RemotePeerSshAuthModal.tsx";
+} from "./remote-peer-ssh-auth-controller.ts";
+import { LazyRemotePeerSshAuthModal } from "./LazyRemotePeerSshAuthModal.tsx";
 import {
   parseSshAuthPromptEvent,
   REMOTE_PEER_SSH_AUTH_PROMPT_EVENT,
@@ -160,11 +164,12 @@ import {
   OPEN_REMOTE_PEERS_SETTINGS_EVENT,
   type OpenAddRemoteWorkspaceDetail,
 } from "./remote-peers-events.ts";
-import { PluginsSection, type PluginsSectionFace } from "./PluginsSection.tsx";
+import type { PluginsSectionFace } from "./PluginsSection.tsx";
+import { LazyPluginsSection } from "./LazyPluginsSection.tsx";
 import { PluginsAction, type PluginsActionFace } from "./PluginsIcon.tsx";
 import { hostUpdateBadge } from "./update-badge-store.ts";
 import { createPluginsNavigation, PLUGINS_PANEL_ID } from "./plugins-navigation.ts";
-import { webExtensionAppearance } from "./native-extensions/surface.ts";
+import { webExtensionAppearance } from "./native-extensions/appearance.ts";
 import { watchAuthentication } from "./auth-watch.ts";
 import { watchReleaseAnnouncement } from "./release-announcement.ts";
 import {
@@ -172,32 +177,38 @@ import {
   resubmitNotifications,
   shouldDeliverShellNotification,
 } from "./notifications.ts";
-import { NotificationsRow } from "./NotificationsRow.tsx";
 import type {} from "@deepseek-ai/dsh-client-web";
-import { PwaInstallRow, type PwaInstallFace } from "./PwaInstallRow.tsx";
+import type { PwaInstallFace } from "./PwaInstallRow.tsx";
 import { getShellNotificationBridge, isNativeShell } from "./shell-notifications.ts";
-import { WallpaperController } from "./wallpaper.ts";
-import { WallpaperRow, type WallpaperFace } from "./WallpaperRow.tsx";
+import { LazyWallpaperController, type WallpaperHandle } from "./wallpaper-loader.ts";
 import {
   formatZoomShortcutHint,
   getShellZoomBridge,
   registerShellZoomShortcuts,
   ShellZoomController,
 } from "./shell-zoom.ts";
-import { ShellZoomRow, type ShellZoomFace } from "./ShellZoomRow.tsx";
+import type { ShellZoomFace } from "./ShellZoomRow.tsx";
 import { installMenuCommands } from "./menu-commands.ts";
-import { ImportPage, type ImportPageFace } from "./ImportPage.tsx";
-import { HostSettingsSection, type HostSettingsSectionFace } from "./HostSettingsSection.tsx";
+import type { ImportPageFace } from "./ImportPage.tsx";
+import { LazyImportPage } from "./LazyImportPage.tsx";
+import type { HostSettingsSectionFace } from "./host-settings-loader.ts";
+import { LazyHostSettingsSection } from "./LazyHostSettingsSection.tsx";
 import { SettingsLauncher, type SettingsLauncherFace } from "./SettingsLauncher.tsx";
-import { QuotaFloatingOrb, type QuotaFloatingOrbFace } from "./QuotaFloatingOrb.tsx";
-import { OpsPreferencesRow } from "./OpsPreferencesRow.tsx";
+import type { QuotaFloatingOrbFace } from "./QuotaFloatingOrb.tsx";
+import { LazyQuotaFloatingOrb } from "./LazyQuotaFloatingOrb.tsx";
 import { AndroidHostSwitcherAction } from "./AndroidHostSwitcherAction.tsx";
 import { SidebarStarCard, type SidebarStarCardFace } from "./SidebarStarCard.tsx";
+import { getCodexDesktopBridge, type CodexDesktopRowFace } from "./codex-desktop-bridge.ts";
 import {
-  CodexDesktopRow,
-  getCodexDesktopBridge,
-  type CodexDesktopRowFace,
-} from "./CodexDesktopRow.tsx";
+  LazyCodexDesktopRow,
+  LazyGroupChatsVisibilityRow,
+  LazyNotificationsRow,
+  LazyOpsPreferencesRow,
+  LazyPwaInstallRow,
+  LazyShellZoomRow,
+  LazyVoiceSettingsRow,
+  LazyWallpaperRow,
+} from "./LazyGeneralSettingsRows.tsx";
 import type {} from "@deepseek-ai/dsh-client-ui-theme/client";
 import type {} from "@deepseek-ai/dsh-client-shortcuts/client";
 import { en, zh, type ImportLocaleKey } from "./locales.ts";
@@ -318,7 +329,7 @@ export function apply(ctx: ClientContext): void {
   );
   const t = ctx.locale.bind(NS);
   registerMediaPreview(ctx);
-  const downloads = new WorkspaceDownloadManager();
+  const downloads = new LazyWorkspaceDownloadManager();
   ctx.effect(() => () => downloads.dispose(), "ui-codexhost: workspace downloads");
   ctx.slots.inject("shell.overlay", () =>
     ctx.slots.register(
@@ -326,9 +337,9 @@ export function apply(ctx: ClientContext): void {
         name: "shell.overlay",
         id: "codexhost.download-tray",
         locale: NS,
-        inject: (): DownloadTrayFace => ({ downloads }),
+        inject: (): LazyDownloadTrayFace => ({ downloads }),
       },
-      DownloadTray,
+      LazyDownloadTray,
     ),
   );
   ctx.slots.inject("sidebar.right.tab.document.actions", () =>
@@ -337,7 +348,7 @@ export function apply(ctx: ClientContext): void {
         name: "sidebar.right.tab.document.actions",
         id: "codexhost-open-with",
         locale: NS,
-        inject: (): DocumentOpenWithFace => ({
+        inject: (): LazyDocumentOpenWithFace => ({
           downloads,
           listApplications: (path, signal) =>
             ctx.remote.session.workspacePathApplications({ path }, signal),
@@ -348,7 +359,7 @@ export function apply(ctx: ClientContext): void {
             }),
         }),
       },
-      DocumentOpenWith,
+      LazyDocumentOpenWith,
     ),
   );
   ctx.slots.inject("sidebar.right.tab.document.unpreviewable", () =>
@@ -357,9 +368,9 @@ export function apply(ctx: ClientContext): void {
         name: "sidebar.right.tab.document.unpreviewable",
         id: "codexhost-download-action",
         locale: NS,
-        inject: (): DocumentDownloadActionFace => ({ downloads }),
+        inject: (): LazyDocumentDownloadActionFace => ({ downloads }),
       },
-      DocumentDownloadAction,
+      LazyDocumentDownloadAction,
     ),
   );
   const installation = ctx.get("pwaInstall");
@@ -373,11 +384,11 @@ export function apply(ctx: ClientContext): void {
           locale: NS,
           inject: (): PwaInstallFace => ({ installation }),
         },
-        PwaInstallRow,
+        LazyPwaInstallRow,
       ),
     );
   }
-  const wallpaper = new WallpaperController();
+  const wallpaper = new LazyWallpaperController();
   ctx.effect(() => () => wallpaper.dispose(), "ui-codexhost: wallpaper");
   ctx.slots.inject("settings.general.item", () =>
     ctx.slots.register(
@@ -386,9 +397,9 @@ export function apply(ctx: ClientContext): void {
         id: "codexhost.wallpaper",
         order: 10.5,
         locale: NS,
-        inject: (): WallpaperFace => ({ wallpaper }),
+        inject: (): { readonly wallpaper: WallpaperHandle } => ({ wallpaper }),
       },
-      WallpaperRow,
+      LazyWallpaperRow,
     ),
   );
   const shellZoomBridge = getShellZoomBridge();
@@ -407,7 +418,7 @@ export function apply(ctx: ClientContext): void {
             shortcutHint: formatZoomShortcutHint(ctx.get("shortcuts")),
           }),
         },
-        ShellZoomRow,
+        LazyShellZoomRow,
       ),
     );
     ctx.inject(["shortcuts"], (scope) => {
@@ -432,8 +443,8 @@ export function apply(ctx: ClientContext): void {
   ctx.provide("chatFileMentions", chatFileMentions);
   ctx.provide("queueMessageEditing", queueMessageEditApi);
   ctx.provide("chatTurnDiffs", turnDiffsApi);
-  let activeGroupStore: GroupStore | undefined;
-  const voice = new VoiceInput(voiceApi.transcribe, {
+  let activeGroupStore: GroupStoreCore | undefined;
+  const voice = new LazyVoiceInput(voiceApi.transcribe, {
     retainSession: (sessionId) => {
       if (roomIdFromGroupVoiceKey(sessionId) !== undefined) return undefined;
       const id = sessionId as SessionId;
@@ -576,7 +587,7 @@ export function apply(ctx: ClientContext): void {
       }
     },
   });
-  const gitStore = new GitWorkbenchStore();
+  const gitStore = new LazyGitWorkbenchStore();
   ctx.effect(() => () => gitStore.dispose(), "ui-codexhost: git workbench store");
   const relatedStore = new RelatedThreadsStore();
   const relatedLifetime = new AbortController();
@@ -748,7 +759,7 @@ export function apply(ctx: ClientContext): void {
           locale: NS,
           inject: (): DesktopScreenshotFace => ({ screenshot, drafts }),
         },
-        DesktopScreenshotPreview,
+        LazyDesktopScreenshotPreview,
       ),
     );
     scope.slots.inject("conversation.input.right", () =>
@@ -759,7 +770,7 @@ export function apply(ctx: ClientContext): void {
           locale: NS,
           inject: (): VoiceInputFace => ({ voice, blocks: scope.conversation.blocks, tray }),
         },
-        VoiceInputButton,
+        LazyVoiceInputButton,
       ),
     );
     scope.slots.inject("conversation.input.activity", () =>
@@ -769,7 +780,7 @@ export function apply(ctx: ClientContext): void {
           locale: NS,
           inject: (): VoiceActivityFace => ({ voice, tray }),
         },
-        VoiceActivity,
+        LazyVoiceActivity,
       ),
     );
     scope.slots.inject("conversation.input.notice", () =>
@@ -780,7 +791,7 @@ export function apply(ctx: ClientContext): void {
           locale: NS,
           inject: (): VoiceFace => ({ voice }),
         },
-        VoiceNotice,
+        LazyVoiceNotice,
       ),
     );
   });
@@ -842,7 +853,7 @@ export function apply(ctx: ClientContext): void {
             startChatWithRole,
           }),
         },
-        RolesPage,
+        LazyRolesPage,
       ),
     );
     scope.slots.inject("sidebar.primary.action", () =>
@@ -863,7 +874,7 @@ export function apply(ctx: ClientContext): void {
   });
   ctx.inject(["uiSession", "modelDirectories"], (scope) => {
     const { roles, harnessCatalog } = scope.modelDirectories;
-    const groupStore = new GroupStore({
+    const groupStore = new GroupStoreCore({
       selectGroupPanel: () => {
         scope.layout.selectPanel(GROUP_CHAT_PANEL_ID);
       },
@@ -978,7 +989,7 @@ export function apply(ctx: ClientContext): void {
           locale: GROUPS_NS,
           inject: (): GroupChatsVisibilityFace => ({ groupStore }),
         },
-        GroupChatsVisibilityRow,
+        LazyGroupChatsVisibilityRow,
       ),
     );
     scope.slots.inject("sidebar.session.row.titlePrefix", () =>
@@ -1160,8 +1171,9 @@ export function apply(ctx: ClientContext): void {
     const isGroupSidebarCancelled = (): boolean =>
       scope.layout.panelInfo.getSnapshot().activePanelId !== GROUP_CHAT_PANEL_ID;
 
-    const openGroupFile: NonNullable<GroupChatPageFace["openFile"]> = (path, options) =>
-      openGroupWorkspaceFile(
+    const openGroupFile: NonNullable<GroupChatPageFace["openFile"]> = async (path, options) => {
+      const { openGroupWorkspaceFile } = await import("./groups/open-file.ts");
+      return openGroupWorkspaceFile(
         {
           getActiveRoom: getActiveGroupRoom,
           getSessionCwd,
@@ -1184,8 +1196,12 @@ export function apply(ctx: ClientContext): void {
         path,
         options,
       );
-    const openGroupWorkspace: NonNullable<GroupChatPageFace["openWorkspaceSidebar"]> = (mode) =>
-      openGroupWorkspaceSidebar(
+    };
+    const openGroupWorkspace: NonNullable<GroupChatPageFace["openWorkspaceSidebar"]> = async (
+      mode,
+    ) => {
+      const { openGroupWorkspaceSidebar } = await import("./groups/open-file.ts");
+      return openGroupWorkspaceSidebar(
         {
           getActiveRoom: getActiveGroupRoom,
           getSessionCwd,
@@ -1198,8 +1214,12 @@ export function apply(ctx: ClientContext): void {
         },
         mode,
       );
-    const openGroupSharedMemory: NonNullable<GroupChatPageFace["openSharedMemory"]> = (roomId) =>
-      openGroupMemorySidebar(
+    };
+    const openGroupSharedMemory: NonNullable<GroupChatPageFace["openSharedMemory"]> = async (
+      roomId,
+    ) => {
+      const { openGroupMemorySidebar } = await import("./groups/open-file.ts");
+      return openGroupMemorySidebar(
         {
           getActiveRoom: getActiveGroupRoom,
           getSessionCwd,
@@ -1212,7 +1232,9 @@ export function apply(ctx: ClientContext): void {
         },
         roomId,
       );
+    };
     const openGroupWorkspaceGit: NonNullable<GroupChatPageFace["openWorkspaceGit"]> = async () => {
+      const { openGroupGitSidebar } = await import("./groups/open-file.ts");
       await openGroupGitSidebar({
         getActiveRoom: getActiveGroupRoom,
         getSessionCwd,
@@ -1327,7 +1349,7 @@ export function apply(ctx: ClientContext): void {
             voiceT: t,
           }),
         },
-        GroupChatPage,
+        LazyGroupChatPage,
       ),
     );
     scope.slots.inject("conversation.header.notice", () =>
@@ -1362,7 +1384,7 @@ export function apply(ctx: ClientContext): void {
             loadMoreSessions,
           }),
         },
-        GroupOverlays,
+        LazyGroupOverlays,
       ),
     );
     if (pendingOpenRoomId !== undefined) {
@@ -1474,7 +1496,7 @@ export function apply(ctx: ClientContext): void {
           },
         }),
       },
-      ImportPage,
+      LazyImportPage,
     ),
   );
   ctx.slots.inject("sidebar.panellist", () =>
@@ -1535,7 +1557,7 @@ export function apply(ctx: ClientContext): void {
               scope.remote.$on(HARNESS_ACCOUNTS_CHANGED_METHOD, listener),
           }),
         },
-        QuotaFloatingOrb,
+        LazyQuotaFloatingOrb,
       ),
     );
     scope.slots.inject("settings.general.item", () =>
@@ -1546,7 +1568,7 @@ export function apply(ctx: ClientContext): void {
           order: 28,
           locale: NS,
         },
-        OpsPreferencesRow,
+        LazyOpsPreferencesRow,
       ),
     );
     scope.effect(
@@ -1626,7 +1648,7 @@ export function apply(ctx: ClientContext): void {
           startLocalSession: (workspaceId) => ctx.uiWorkspace.startSession(workspaceId),
         }),
       },
-      RemoteWorkspaceDialog,
+      LazyRemoteWorkspaceDialog,
     ),
   );
   const sshAuthController = new RemotePeerSshAuthController();
@@ -1636,6 +1658,22 @@ export function apply(ctx: ClientContext): void {
         dispatchRemotePeersServerChanged();
       }),
     "ui-codexhost: remote peers server changed",
+  );
+  ctx.effect(
+    () =>
+      ctx.remote.$on(RELAY_MIGRATION_PROGRESS_EVENT, (payload) => {
+        const parsed = parseRelayMigrationProgressPayload(payload);
+        if (parsed !== null) dispatchRelayMigrationProgress(parsed);
+      }),
+    "ui-codexhost: relay v2 migration progress",
+  );
+  ctx.effect(
+    () =>
+      ctx.remote.$on(RELAY_V2_READY_EVENT, (payload) => {
+        const parsed = parseRelayV2ReadyPayload(payload);
+        if (parsed !== null) dispatchRelayV2Ready(parsed);
+      }),
+    "ui-codexhost: relay v2 ready notification",
   );
   ctx.effect(
     () =>
@@ -1662,7 +1700,7 @@ export function apply(ctx: ClientContext): void {
         locale: NS,
         inject: (): RemotePeerSshAuthModalFace => ({ controller: sshAuthController }),
       },
-      RemotePeerSshAuthModal,
+      LazyRemotePeerSshAuthModal,
     ),
   );
   ctx.slots.inject("conversation.input.left", () =>
@@ -1696,7 +1734,7 @@ export function apply(ctx: ClientContext): void {
         order: 5,
         locale: NS,
       },
-      NotificationsRow,
+      LazyNotificationsRow,
     ),
   );
   ctx.slots.inject("settings.general.item", () =>
@@ -1707,7 +1745,7 @@ export function apply(ctx: ClientContext): void {
         order: 21,
         locale: NS,
       },
-      VoiceSettingsRow,
+      LazyVoiceSettingsRow,
     ),
   );
   const codexDesktopBridge = getCodexDesktopBridge();
@@ -1727,7 +1765,7 @@ export function apply(ctx: ClientContext): void {
                 locale: NS,
                 inject: (): CodexDesktopRowFace => ({ bridge: codexDesktopBridge }),
               },
-              CodexDesktopRow,
+              LazyCodexDesktopRow,
             ),
           );
         },
@@ -1771,7 +1809,7 @@ export function apply(ctx: ClientContext): void {
         locale: NS,
         inject: (): PluginsSectionFace => ({ locale, colorScheme, navigation: plugins }),
       },
-      PluginsSection,
+      LazyPluginsSection,
     ),
   );
   ctx.slots.inject("settings.section", () =>
@@ -1785,7 +1823,7 @@ export function apply(ctx: ClientContext): void {
         label: () => t("remoteAccess"),
         locale: NS,
       },
-      ConnectDevicesSection,
+      LazyConnectDevicesSection,
     ),
   );
   HOST_SETTINGS_PAGES.forEach((entry) => {
@@ -1806,7 +1844,7 @@ export function apply(ctx: ClientContext): void {
             colorScheme,
           }),
         },
-        HostSettingsSection,
+        LazyHostSettingsSection,
       ),
     );
   });
@@ -1839,6 +1877,16 @@ export function apply(ctx: ClientContext): void {
     ),
   );
 
+  ctx.slots.inject("conversation.header.notice", () =>
+    ctx.slots.register(
+      {
+        name: "conversation.header.notice",
+        id: "codexhost.relay-migration-banner",
+        locale: NS,
+      },
+      RelayMigrationBanner,
+    ),
+  );
   ctx.slots.inject("conversation.header.notice", () =>
     ctx.slots.register(
       {
@@ -1894,7 +1942,7 @@ export function apply(ctx: ClientContext): void {
         order: 2,
         locale: NS,
       },
-      HostUsageDock,
+      LazyHostUsageDock,
     ),
   );
 

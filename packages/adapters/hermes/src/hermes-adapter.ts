@@ -96,7 +96,18 @@ export class HermesAdapter implements HarnessAdapter {
       const inspection: HarnessInspection = {
         status: "ready",
         catalog: {
-          models: catalog.models.map(({ ref, label }) => ({ ref, label })),
+          models: catalog.models.map(({ ref, label, reasoningEfforts }) => ({
+            ref,
+            label,
+            ...(Array.isArray(reasoningEfforts)
+              ? {
+                  supportedThinkingOptionIds: [...new Set(reasoningEfforts)].flatMap((value) => {
+                    const option = hermesGatewayThinkingOptions.find(({ id }) => id === value);
+                    return option ? [option.id] : [];
+                  }),
+                }
+              : {}),
+          })),
           thinkingOptions: hermesGatewayThinkingOptions,
           ...(catalog.defaultModel ? { defaultModel: catalog.defaultModel } : {}),
         },

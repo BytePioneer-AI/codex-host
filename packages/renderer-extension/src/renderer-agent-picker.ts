@@ -736,16 +736,10 @@ export function mountRendererAgentPicker(
     const nextMain: RendererAgent[] = [];
     const nextMore: RendererAgent[] = [];
 
-    // Codex is always pinned to Main and isn't tracked by the preference
-    // store (it's the always-on default, not offered in Connections'
-    // grouping list). In bound-handoff mode, the current Agent is pinned above
-    // the handoff divider instead of appearing inside Main/More.
+    // In bound-handoff mode, the current Agent is pinned above the handoff
+    // divider instead of appearing inside Main/More.
     if (boundHandoffAgent !== null) {
       seen.add(boundHandoffAgent);
-    }
-    if (enabledSet.has("codex") && !seen.has("codex")) {
-      nextMain.push("codex");
-      seen.add("codex");
     }
 
     // Order follows `groupPreference.list()` — the same order the user just
@@ -753,10 +747,13 @@ export function mountRendererAgentPicker(
     // (host-configured) order, so reordering actually shows up here too.
     const catalog = enabledAgents.map((id) => ({
       id,
-      name: plugins.find((plugin) => plugin.id === id)?.name ?? id,
+      name: rendererAgentLabel(
+        id,
+        plugins.find((plugin) => plugin.id === id),
+      ),
     }));
     for (const entry of groupPreference.list(notInstalled, catalog)) {
-      const agent = entry.agent as RendererAgent;
+      const agent = entry.agent;
       if (!enabledSet.has(agent) || seen.has(agent)) continue;
       seen.add(agent);
       const section = groupPreference.sectionOf(entry.agent, notInstalled.has(agent));
@@ -1146,11 +1143,7 @@ export function mountRendererAgentPicker(
     plugins,
     options,
     updateAvailability(availability) {
-      const next = new Set(
-        enabledAgents.filter(
-          (agent) => agent !== "codex" && availability[agent] === "notInstalled",
-        ),
-      );
+      const next = new Set(enabledAgents.filter((agent) => availability[agent] === "notInstalled"));
       if (next.size === notInstalled.size && [...next].every((agent) => notInstalled.has(agent))) {
         return;
       }

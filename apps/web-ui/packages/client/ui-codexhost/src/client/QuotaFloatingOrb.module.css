@@ -42,15 +42,18 @@
 }
 
 .viewportAnchor {
-  --orb-tone-normal: #229a5b;
-  --orb-tone-warn: #c9820b;
-  --orb-tone-critical: #d93e36;
-  --orb-glass-bg: rgb(255 255 255 / 0.78);
+  --orb-tone-normal: #16a34a;
+  --orb-ring-outer-normal: #2563eb;
+  --orb-ring-inner-normal: #16a34a;
+  --orb-tone-warn: #c77d0a;
+  --orb-tone-critical: #d63b34;
+  --orb-indicator-muted: rgb(15 23 42 / 0.18);
+  --orb-glass-bg: rgb(255 255 255 / 0.84);
   --orb-glass-shadow:
-    0 0 0 0.5px rgb(15 23 42 / 0.08), 0 6px 18px rgb(15 23 42 / 0.08),
+    0 0 0 0.5px rgb(15 23 42 / 0.08), 0 8px 22px rgb(15 23 42 / 0.08),
     0 1px 3px rgb(15 23 42 / 0.04);
   --orb-glass-shadow-rest: 0 0 0 0.5px rgb(15 23 42 / 0.08), 0 3px 10px rgb(15 23 42 / 0.06);
-  --orb-track: rgb(15 23 42 / 0.09);
+  --orb-track: rgb(15 23 42 / 0.085);
   --orb-divider: rgb(15 23 42 / 0.08);
   --orb-row-hover: rgb(15 23 42 / 0.045);
   --orb-name-color: rgb(15 23 42 / 0.78);
@@ -68,17 +71,20 @@
 }
 
 :global(body[data-ds-dark-theme]) .viewportAnchor {
-  --orb-tone-normal: #34c77b;
-  --orb-tone-warn: #f5b731;
-  --orb-tone-critical: #ff5e57;
-  --orb-glass-bg: rgb(32 34 40 / 0.62);
+  --orb-tone-normal: #4ade80;
+  --orb-ring-outer-normal: #60a5fa;
+  --orb-ring-inner-normal: #4ade80;
+  --orb-tone-warn: #ebb038;
+  --orb-tone-critical: #f2635c;
+  --orb-indicator-muted: rgb(255 255 255 / 0.22);
+  --orb-glass-bg: rgb(30 32 38 / 0.72);
   --orb-glass-shadow:
     inset 0 0.5px 0 rgb(255 255 255 / 0.12), 0 0 0 0.5px rgb(255 255 255 / 0.1),
-    0 6px 18px rgb(0 0 0 / 0.28);
+    0 8px 22px rgb(0 0 0 / 0.32);
   --orb-glass-shadow-rest:
     inset 0 0.5px 0 rgb(255 255 255 / 0.1), 0 0 0 0.5px rgb(255 255 255 / 0.09),
     0 3px 10px rgb(0 0 0 / 0.22);
-  --orb-track: rgb(255 255 255 / 0.12);
+  --orb-track: rgb(255 255 255 / 0.11);
   --orb-divider: rgb(255 255 255 / 0.08);
   --orb-row-hover: rgb(255 255 255 / 0.06);
   --orb-name-color: rgb(255 255 255 / 0.82);
@@ -169,9 +175,9 @@
   flex-direction: column;
   box-sizing: border-box;
   max-width: calc(100vw - 20px);
-  padding: 3px;
+  padding: 5px;
   border: none;
-  border-radius: 17px;
+  border-radius: 19px;
   corner-shape: round;
   background: var(--orb-glass-bg);
   -webkit-backdrop-filter: blur(18px) saturate(140%);
@@ -220,7 +226,7 @@
 .orbList {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
 }
 
 .dock[data-orientation="horizontal"] .orbList {
@@ -234,11 +240,11 @@
   flex-direction: row;
   align-items: center;
   width: 100%;
-  height: 28px;
+  height: 30px;
   margin: 0;
   padding: 0;
   border: none;
-  border-radius: 14px;
+  border-radius: 15px;
   corner-shape: round;
   background: transparent;
   color: inherit;
@@ -290,6 +296,7 @@
 .orbRing {
   position: absolute;
   inset: 0;
+  margin: auto;
   width: 28px;
   height: 28px;
   fill: none;
@@ -300,15 +307,23 @@
 /* Clean neutral glass track — never muddy tinted brown/olive on dark surfaces. */
 .orbRingTrack {
   stroke: var(--orb-track);
-  stroke-width: 1.65;
+  stroke-width: 1.6;
 }
 
 .orbRingArc {
-  stroke: var(--orb-item-tone);
-  stroke-width: 1.8;
+  stroke: var(--orb-item-tone, var(--orb-tone-normal));
+  stroke-width: 1.75;
   stroke-linecap: round;
   filter: var(--orb-arc-glow);
   transition: stroke-dasharray 280ms ease;
+}
+
+.orbRow[data-dual] .orbRingTrack {
+  stroke-width: 1.45;
+}
+
+.orbRow[data-dual] .orbRingArc {
+  stroke-width: 1.6;
 }
 
 .orbIcon {
@@ -340,11 +355,11 @@
 .dock[data-mode="expanded"] .orbValueSlot {
   max-width: 96px;
   opacity: 1;
-  padding: 0 8px 0 6px;
+  padding: 0 10px 0 8px;
 }
 
 .dock[data-mode="expanded"][data-align-x="end"] .orbValueSlot {
-  padding: 0 6px 0 8px;
+  padding: 0 8px 0 10px;
 }
 
 .orbValue {
@@ -356,11 +371,98 @@
   font-weight: 600;
   line-height: 16px;
   letter-spacing: -0.015em;
-  color: var(--dsw-alias-label-secondary);
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-primary);
 }
 
-.orbRow[data-tone="warn"] .orbValue,
-.orbRow[data-tone="critical"] .orbValue {
+.dock[data-align-x="start"] .orbRow:not([data-dual]) .orbValue {
+  min-width: 0;
+  text-align: left;
+}
+
+/* Clear outer-blue / inner-green mapping in normal state; alerts override only the affected ring. */
+.orbRow[data-dual] .orbRing > g:first-child[data-tone="normal"],
+.orbRow[data-dual] .orbReading:first-child[data-tone="normal"] {
+  --orb-item-tone: var(--orb-ring-outer-normal);
+}
+
+.orbRow[data-dual] .orbRing > g:nth-child(2)[data-tone="normal"],
+.orbRow[data-dual] .orbReading:nth-child(2)[data-tone="normal"] {
+  --orb-item-tone: var(--orb-ring-inner-normal);
+}
+
+.orbRow [data-tone="warn"],
+.orbRow:not([data-dual])[data-tone="warn"] {
+  --orb-item-tone: var(--orb-tone-warn);
+}
+
+.orbRow [data-tone="critical"],
+.orbRow:not([data-dual])[data-tone="critical"] {
+  --orb-item-tone: var(--orb-tone-critical);
+}
+
+.dock[data-mode="expanded"] .orbRow[data-dual] .orbValueSlot {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(52px, 1fr));
+  column-gap: 12px;
+  flex: 1 1 auto;
+  max-width: min(230px, var(--orb-available-readout));
+}
+
+.orbReading {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.orbPeriod {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 10px;
+  font-weight: 450;
+  line-height: 12px;
+}
+
+.orbPeriodLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ringIndicator {
+  width: 10px;
+  height: 10px;
+  flex: none;
+  fill: none;
+}
+
+.ringIndicatorActive {
+  stroke: var(--orb-item-tone);
+  stroke-width: 1.25;
+}
+
+.ringIndicatorMuted {
+  stroke: var(--orb-indicator-muted);
+  stroke-width: 1.05;
+}
+
+.orbReading .orbValue {
+  display: block;
+  min-width: 0;
+  text-align: start;
+  line-height: 14px;
+  color: var(--orb-item-tone);
+}
+
+.orbRow:not([data-dual])[data-tone="warn"] .orbValue,
+.orbRow:not([data-dual])[data-tone="critical"] .orbValue {
   color: var(--orb-item-tone);
 }
 
@@ -406,8 +508,23 @@
 }
 
 @media (pointer: coarse) {
-  .dock[data-mode="expanded"] .orbRow {
-    height: 36px;
+  .dock .orbRow {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  /* Keep the 28px drawing centered in a fixed touch slot across all rows. */
+  .orbGauge {
+    width: 44px;
+  }
+
+  .dockSurface {
+    padding: 6px;
+    border-radius: 26px;
+  }
+
+  .dock[data-mode="expanded"] .orbRow[data-dual] .orbValueSlot {
+    max-width: min(230px, calc(var(--orb-available-readout) - 16px));
   }
 }
 

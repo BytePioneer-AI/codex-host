@@ -182,6 +182,15 @@
   gap: 8px;
 }
 
+@supports (content-visibility: auto) and (contain-intrinsic-block-size: auto 300px) {
+  .turnBlock {
+    /* Keep offscreen turns mounted and reserve scroll space before their first layout. */
+    flex-shrink: 0;
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 300px;
+  }
+}
+
 .userBubble {
   align-self: flex-end;
   max-width: 92%;

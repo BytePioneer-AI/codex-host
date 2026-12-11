@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { createAgentGroupPreferenceStore } from "../src/agent-group-preference.js";
 import { isNativeModelControlCandidate } from "../src/renderer-composer-dom.js";
 import { codexAccountDisplayName } from "../src/renderer-codex-account-options.js";
 import {
@@ -466,6 +467,67 @@ describe("Renderer Agent picker presentation", () => {
       // Passing null hides the entry again.
       control.setSettingsEntry?.(null);
       expect(section?.hidden).toBe(true);
+    } finally {
+      control.dispose();
+    }
+  });
+
+  it("follows custom Harness order and Main/More grouping for Codex in the Desktop picker", () => {
+    const store = createAgentGroupPreferenceStore(null);
+    store.setSyncStatus("ready");
+    store.setWriter((entries) => store.replace(entries));
+    const control = mountRendererAgentPicker(
+      "composer-codex-order",
+      ["codex", "pi", "claude-code"],
+      () => {},
+      () => {},
+      undefined,
+      store,
+      [
+        { id: "pi", name: "Pi", version: "1.0.0" },
+        { id: "claude-code", name: "Claude Code", version: "1.0.0" },
+      ],
+    );
+    document.body.append(control.root);
+    const catalog = [
+      { id: "codex", name: "Codex" },
+      { id: "pi", name: "Pi" },
+      { id: "claude-code", name: "Claude Code" },
+    ];
+    const sectionOrder = () => {
+      const options = [...control.menu.querySelectorAll<HTMLButtonElement>("[data-agent]")];
+      const main: string[] = [];
+      const more: string[] = [];
+      for (const option of options) {
+        const agent = option.dataset.agent!;
+        const inMore =
+          option.parentElement?.parentElement?.parentElement?.style.paddingLeft === "8px";
+        (inMore ? more : main).push(agent);
+      }
+      return { main, more };
+    };
+    try {
+      // Default order: Codex leads Main.
+      expect(sectionOrder()).toEqual({ main: ["codex", "pi", "claude-code"], more: [] });
+
+      // Legacy saved config without Codex keeps Codex leading Main.
+      store.replace([
+        { agent: "claude-code", section: "main" },
+        { agent: "pi", section: "main" },
+      ]);
+      expect(sectionOrder()).toEqual({ main: ["codex", "claude-code", "pi"], more: [] });
+
+      // Moving Codex below Claude Code reorders Codex in Main.
+      store.moveAgent("codex", "main", "pi", catalog);
+      expect(sectionOrder()).toEqual({ main: ["claude-code", "codex", "pi"], more: [] });
+
+      // Moving Codex to More folds it into More Agents.
+      store.moveAgent("codex", "more", null, catalog);
+      expect(sectionOrder()).toEqual({ main: ["claude-code", "pi"], more: ["codex"] });
+
+      // Reset restores Codex to the top of Main.
+      store.resetToDefault();
+      expect(sectionOrder()).toEqual({ main: ["codex", "pi", "claude-code"], more: [] });
     } finally {
       control.dispose();
     }

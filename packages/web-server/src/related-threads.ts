@@ -29,6 +29,7 @@ import {
   type RelatedThreadReadResponse,
   type RelatedThreadStatus,
   type RelatedThreadSummary,
+  type ThreadOwnership,
 } from "@codexhost/shared-contracts";
 import type { ChHostClient } from "./ch-host-client.ts";
 import { threadRecencyMs } from "./ch-thread-time.ts";
@@ -47,7 +48,7 @@ import {
 } from "./related-threads-history.ts";
 import {
   LOCAL_HOST_ID,
-  SUBAGENT_LIST_SOURCE_KINDS,
+  directSpawnSource,
   classifyThreadVisibility,
   isVisibleMainParentThread,
   sourceKindLabel,
@@ -63,18 +64,6 @@ import {
   type WebImages,
 } from "./web-images.ts";
 
-export { normalizeCollabAgentToolCall } from "./collab-tool-normalize.ts";
-export {
-  SUBAGENT_LIST_SOURCE_KINDS,
-  classifyThreadVisibility,
-  extractSpawnParentThreadId,
-  guardHiddenDirectSessionLookup,
-  hasDirectSpawnMarker,
-  hasSubagentSource,
-  isInternalNonSpawnSubagent,
-  isVisibleMainParentThread,
-} from "./related-threads-relation.ts";
-
 const REMOTE_SESSION_PREFIX = "web-remote:";
 const DEFAULT_LIST_LIMIT = 20;
 const DEFAULT_READ_LIMIT = 10;
@@ -82,11 +71,9 @@ const MAX_VERIFY_PAGES = 3;
 const DEFAULT_DEBOUNCE_MS = 100;
 const FOLLOW_RETRY_MS = 1_000;
 
-type OwnershipEntry = {
-  threadId: string;
-  owner: "codex" | "external";
-  harnessId?: string;
-};
+function harnessIdOf(owner: ThreadOwnership): string {
+  return owner.owner === "codex" ? "codex" : owner.harnessId;
+}
 
 interface ThreadListPageResponse {
   data?: ChThread[];
@@ -137,22 +124,6 @@ function agentPathLeaf(rawPath: unknown): string | undefined {
   return leaf;
 }
 
-function extractSpawnMeta(source: unknown): {
-  nickname?: string | undefined;
-  role?: string | undefined;
-  pathLabel?: string | undefined;
-} {
-  if (!isRecord(source) || !isRecord(source.subAgent) || !isRecord(source.subAgent.thread_spawn)) {
-    return {};
-  }
-  const spawn = source.subAgent.thread_spawn;
-  return {
-    nickname: nonEmptyString(spawn.agent_nickname),
-    role: nonEmptyString(spawn.agent_role),
-    pathLabel: agentPathLeaf(spawn.agent_path),
-  };
-}
-
 function resolveSubagentIdentityTitle(
   nickname: string | undefined,
   pathLabel: string | undefined,
@@ -172,30 +143,6 @@ function resolveSubagentIdentityTitle(
   return nickname ?? pathLabel ?? role;
 }
 
-function resolveRelatedThreadTitle(
-  kind: RelatedThreadKind,
-  thread: ChThread,
-  identity: {
-    nickname?: string | undefined;
-    role?: string | undefined;
-    pathLabel?: string | undefined;
-  },
-): string {
-  const explicitName = nonEmptyString(thread.name);
-  if (explicitName) return explicitName;
-  if (kind === "subagent") {
-    const subagentTitle = resolveSubagentIdentityTitle(
-      identity.nickname,
-      identity.pathLabel,
-      identity.role,
-    );
-    if (subagentTitle) return subagentTitle;
-    const preview = nonEmptyString(thread.preview);
-    if (preview) return threadListTitle({ id: thread.id, preview });
-  }
-  return threadListTitle(thread);
-}
-
 interface ChildFollower {
   readonly sink: StreamSink;
   readonly parentId: string;
@@ -210,7 +157,7 @@ interface WatchedChild {
   readonly childId: string;
   readonly followers: Set<ChildFollower>;
   readonly controller: AbortController;
-  ready?: Promise<boolean>;
+  ready?: Promise<void>;
   liveActive: boolean;
   timer?: ReturnType<typeof setTimeout>;
   retryTimer?: ReturnType<typeof setTimeout>;
@@ -707,13 +654,11 @@ export class RelatedThreadsService {
     }
   }
 
-  private canonicalId(id: string): string {
-    return this.resolveAlias(id);
-  }
-
-  private async readOwnerships(threadIds: readonly string[]): Promise<Map<string, OwnershipEntry>> {
+  private async readOwnerships(
+    threadIds: readonly string[],
+  ): Promise<Map<string, ThreadOwnership>> {
     const unique = [...new Set(threadIds.filter((id) => id.length > 0))];
-    const map = new Map<string, OwnershipEntry>();
+    const map = new Map<string, ThreadOwnership>();
     if (unique.length === 0) return map;
     let raw: unknown;
     try {
@@ -733,26 +678,20 @@ export class RelatedThreadsService {
     return map;
   }
 
-  private harnessIdOf(entry: OwnershipEntry | undefined): string {
-    if (!entry) {
+  private async readOwner(threadId: string): Promise<ThreadOwnership> {
+    const owner = (await this.readOwnerships([threadId])).get(threadId);
+    if (!owner) {
       throw new RpcError(
         "related-thread/ownership-unconfirmed",
         "Host did not confirm Thread ownership.",
       );
     }
-    if (entry.owner === "codex") return "codex";
-    if (typeof entry.harnessId === "string" && entry.harnessId.length > 0) {
-      return entry.harnessId;
-    }
-    throw new RpcError(
-      "related-thread/ownership-unconfirmed",
-      "External Thread ownership did not specify a Harness.",
-    );
+    return owner;
   }
 
   private async readThreadMetadata(
     threadId: string,
-    expectedOwner: OwnershipEntry,
+    expectedOwner: ThreadOwnership,
   ): Promise<ChThread> {
     let response: { thread?: ChThread };
     try {
@@ -789,16 +728,11 @@ export class RelatedThreadsService {
    * Uses metadata-only `thread/read(includeTurns: false)` so visible parents not yet loaded into
    * the left sidebar's pagination window remain supported.
    */
-  private async verifyVisibleParent(parentId: string): Promise<{
-    thread: ChThread;
-    owner: OwnershipEntry;
-  }> {
-    const ownerships = await this.readOwnerships([parentId]);
-    const parentOwner = ownerships.get(parentId);
-    const parentHarnessId = this.harnessIdOf(parentOwner);
+  private async verifyVisibleParent(parentId: string): Promise<void> {
+    const parentOwner = await this.readOwner(parentId);
     let parentThread: ChThread;
     try {
-      parentThread = await this.readThreadMetadata(parentId, parentOwner!);
+      parentThread = await this.readThreadMetadata(parentId, parentOwner);
     } catch (error) {
       rethrowRelatedTransportFailure(error);
       throw new RpcError(
@@ -808,16 +742,15 @@ export class RelatedThreadsService {
     }
     if (
       !isVisibleMainParentThread(parentThread) ||
-      (parentOwner!.owner === "external" &&
+      (parentOwner.owner === "external" &&
         typeof parentThread.archived !== "boolean" &&
-        !(await this.isListedLiveExternalParent(parentId, parentHarnessId)))
+        !(await this.isListedLiveExternalParent(parentId, parentOwner.harnessId)))
     ) {
       throw new RpcError(
         "related-thread/parent-unavailable",
         "Parent conversation is archived or hidden and cannot serve as a visible main view.",
       );
     }
-    return { thread: parentThread, owner: parentOwner! };
   }
 
   /** Older Hosts omit archive state on external metadata. Their first catalog page contains all
@@ -879,6 +812,27 @@ export class RelatedThreadsService {
     );
   }
 
+  /** Directory and legacy membership checks must request the same parent/kind scope. */
+  private listRelatedPage(
+    parentId: string,
+    kind: RelatedThreadKind,
+    archived: boolean,
+    limit: number,
+    cursor?: string | null,
+  ): Promise<ThreadListPageResponse> {
+    return this.host.request("thread/list", {
+      ...(kind === "subagent"
+        ? { parentThreadId: parentId, sourceKinds: ["subAgentThreadSpawn"] }
+        : { attachedToThreadId: parentId }),
+      archived,
+      limit,
+      sortKey: "recency_at",
+      sortDirection: "desc",
+      modelProviders: [],
+      ...(cursor ? { cursor } : {}),
+    });
+  }
+
   private async verifyListedUnderParent(
     parentId: string,
     childId: string,
@@ -888,20 +842,7 @@ export class RelatedThreadsService {
     let cursor: string | null = null;
     const seenCursors = new Set<string>();
     for (let pageIndex = 0; pageIndex < MAX_VERIFY_PAGES; pageIndex += 1) {
-      const page: ThreadListPageResponse = await this.host.request<ThreadListPageResponse>(
-        "thread/list",
-        {
-          ...(kind === "subagent"
-            ? { parentThreadId: parentId, sourceKinds: [...SUBAGENT_LIST_SOURCE_KINDS] }
-            : { attachedToThreadId: parentId }),
-          archived,
-          limit: 50,
-          sortKey: "recency_at",
-          sortDirection: "desc",
-          modelProviders: [],
-          ...(cursor ? { cursor } : {}),
-        },
-      );
+      const page = await this.listRelatedPage(parentId, kind, archived, 50, cursor);
       const match = (page.data ?? []).find((row) => row.id === childId);
       if (match) {
         const relation = classifyThreadVisibility(match);
@@ -930,11 +871,16 @@ export class RelatedThreadsService {
       typeof thread.createdAt === "number" && Number.isFinite(thread.createdAt)
         ? thread.createdAt * 1_000
         : undefined;
-    const spawnMeta = extractSpawnMeta(thread.source);
-    const nickname = nonEmptyString(thread.agentNickname) ?? spawnMeta.nickname;
-    const role = nonEmptyString(thread.agentRole) ?? spawnMeta.role;
-    const pathLabel = agentPathLeaf(thread.agentPath) ?? spawnMeta.pathLabel;
-    const title = resolveRelatedThreadTitle(kind, thread, { nickname, role, pathLabel });
+    const spawn = directSpawnSource(thread.source);
+    const nickname = nonEmptyString(thread.agentNickname) ?? nonEmptyString(spawn?.agent_nickname);
+    const role = nonEmptyString(thread.agentRole) ?? nonEmptyString(spawn?.agent_role);
+    const pathLabel = agentPathLeaf(thread.agentPath) ?? agentPathLeaf(spawn?.agent_path);
+    const title =
+      nonEmptyString(thread.name) ??
+      (kind === "subagent" ? resolveSubagentIdentityTitle(nickname, pathLabel, role) : undefined) ??
+      threadListTitle(thread);
+    const agentNickname = nickname ?? thread.agentNickname;
+    const agentRole = role ?? thread.agentRole;
     return {
       hostId: LOCAL_HOST_ID,
       parentId,
@@ -951,16 +897,8 @@ export class RelatedThreadsService {
       ...(thread.reasoningEffort !== undefined
         ? { reasoningEffort: thread.reasoningEffort ?? null }
         : {}),
-      ...(nickname !== undefined
-        ? { agentNickname: nickname }
-        : thread.agentNickname !== undefined
-          ? { agentNickname: thread.agentNickname ?? null }
-          : {}),
-      ...(role !== undefined
-        ? { agentRole: role }
-        : thread.agentRole !== undefined
-          ? { agentRole: thread.agentRole ?? null }
-          : {}),
+      ...(agentNickname !== undefined ? { agentNickname } : {}),
+      ...(agentRole !== undefined ? { agentRole } : {}),
       sourceKind: sourceKindLabel(thread),
     };
   }
@@ -969,7 +907,7 @@ export class RelatedThreadsService {
     parentId: string,
     childId: string,
     kind: RelatedThreadKind,
-  ): Promise<{ thread: ChThread; owner: OwnershipEntry; harnessId: string }> {
+  ): Promise<{ thread: ChThread; owner: ThreadOwnership; harnessId: string }> {
     if (parentId === childId) {
       throw new RpcError(
         "related-thread/relation-conflict",
@@ -980,10 +918,8 @@ export class RelatedThreadsService {
     await this.verifyVisibleParent(parentId);
 
     // 2. Confirm child ownership & read child metadata.
-    const ownerships = await this.readOwnerships([childId]);
-    const childOwner = ownerships.get(childId);
-    const harnessId = this.harnessIdOf(childOwner);
-    const thread = await this.readThreadMetadata(childId, childOwner!);
+    const childOwner = await this.readOwner(childId);
+    const thread = await this.readThreadMetadata(childId, childOwner);
 
     // 3. Classify with the single unified visibility/relation rule.
     const classification = classifyThreadVisibility(thread);
@@ -1021,7 +957,7 @@ export class RelatedThreadsService {
     }
 
     // 4. External Threads must additionally match the parent's current Native Session (rollback guard & >150 support).
-    if (childOwner!.owner === "external") {
+    if (childOwner.owner === "external") {
       const confirmed = await this.verifyExternalRelationWithHost(
         parentId,
         childId,
@@ -1039,7 +975,7 @@ export class RelatedThreadsService {
       }
     }
 
-    return { thread, owner: childOwner!, harnessId };
+    return { thread, owner: childOwner, harnessId: harnessIdOf(childOwner) };
   }
 
   async handleList(raw: Record<string, unknown>): Promise<RelatedThreadListResponse> {
@@ -1052,44 +988,29 @@ export class RelatedThreadsService {
     const includeArchived = parsed.data.includeArchived === true;
     const limit = parsed.data.limit ?? DEFAULT_LIST_LIMIT;
     this.assertLocalHost(hostId, parsed.data.parentId);
-    const parentId = this.canonicalId(parsed.data.parentId);
+    const parentId = this.resolveAlias(parsed.data.parentId);
 
     const requestEpoch = this.epoch;
-    const decodedCursor = decodeBoundCursor(parsed.data.cursor, {
-      scope: "list",
+    const scope = {
+      scope: "list" as const,
       hostId,
       epoch: requestEpoch,
       parentId,
       kind,
       includeArchived,
-    });
+    };
+    const decodedCursor = decodeBoundCursor(parsed.data.cursor, scope);
 
     await this.verifyVisibleParent(parentId);
     this.assertEpochUnchanged(requestEpoch, "verifying parent visibility");
 
-    const listParams: Record<string, unknown> =
-      kind === "subagent"
-        ? {
-            parentThreadId: parentId,
-            archived: includeArchived,
-            sourceKinds: [...SUBAGENT_LIST_SOURCE_KINDS],
-            limit,
-            sortKey: "recency_at",
-            sortDirection: "desc",
-            modelProviders: [],
-            ...(decodedCursor ? { cursor: decodedCursor.rawCursor } : {}),
-          }
-        : {
-            attachedToThreadId: parentId,
-            archived: includeArchived,
-            limit,
-            sortKey: "recency_at",
-            sortDirection: "desc",
-            modelProviders: [],
-            ...(decodedCursor ? { cursor: decodedCursor.rawCursor } : {}),
-          };
-
-    const page = await this.host.request<ThreadListPageResponse>("thread/list", listParams);
+    const page = await this.listRelatedPage(
+      parentId,
+      kind,
+      includeArchived,
+      limit,
+      decodedCursor?.rawCursor,
+    );
     this.assertEpochUnchanged(requestEpoch, "listing related Threads");
 
     const candidates: ChThread[] = [];
@@ -1117,9 +1038,7 @@ export class RelatedThreadsService {
       const entry = ownerships.get(row.id);
       if (!entry) continue;
       if ((entry.owner === "external") !== (row.modelProvider === "codexhost")) continue;
-      const harnessId = entry.owner === "codex" ? "codex" : entry.harnessId;
-      if (!harnessId) continue;
-      items.push(await this.buildSummary(parentId, kind, row, harnessId));
+      items.push(await this.buildSummary(parentId, kind, row, harnessIdOf(entry)));
     }
 
     this.assertEpochUnchanged(requestEpoch, "finalizing related Thread list");
@@ -1135,12 +1054,7 @@ export class RelatedThreadsService {
       typeof page.nextCursor === "string" && page.nextCursor.length > 0
         ? encodeBoundCursor({
             v: 1,
-            scope: "list",
-            hostId,
-            epoch: requestEpoch,
-            parentId,
-            kind,
-            includeArchived,
+            ...scope,
             mode: "native",
             rawCursor: page.nextCursor,
           })
@@ -1162,11 +1076,8 @@ export class RelatedThreadsService {
   ): Promise<RelatedThreadProbeResponse> {
     this.assertLocalHost(hostId, rawChildId);
     const requestEpoch = this.epoch;
-    const childId = this.canonicalId(rawChildId);
-    const ownerships = await this.readOwnerships([childId]);
-    const childOwner = ownerships.get(childId);
-    this.harnessIdOf(childOwner);
-    const thread = await this.readThreadMetadata(childId, childOwner!);
+    const childId = this.resolveAlias(rawChildId);
+    const thread = await this.readThreadMetadata(childId, await this.readOwner(childId));
     const classification = classifyThreadVisibility(thread);
     if (classification.visibility === "ordinary") {
       this.assertEpochUnchanged(requestEpoch, "probing Thread visibility");
@@ -1229,18 +1140,12 @@ export class RelatedThreadsService {
     const { hostId, kind } = parsed.data;
     const limit = parsed.data.limit ?? DEFAULT_READ_LIMIT;
     this.assertLocalHost(hostId, parsed.data.parentId, parsed.data.childId);
-    const parentId = this.canonicalId(parsed.data.parentId);
-    const childId = this.canonicalId(parsed.data.childId);
+    const parentId = this.resolveAlias(parsed.data.parentId);
+    const childId = this.resolveAlias(parsed.data.childId);
 
     const requestEpoch = this.epoch;
-    const decodedCursor = decodeBoundCursor(parsed.data.cursor, {
-      scope: "read",
-      hostId,
-      epoch: requestEpoch,
-      parentId,
-      kind,
-      childId,
-    });
+    const scope = { scope: "read" as const, hostId, epoch: requestEpoch, parentId, kind, childId };
+    const decodedCursor = decodeBoundCursor(parsed.data.cursor, scope);
 
     const { thread, owner, harnessId } = await this.verifyDirectRelation(parentId, childId, kind);
     const history = await readSafeRelatedHistoryPage({
@@ -1252,12 +1157,7 @@ export class RelatedThreadsService {
       cursor: decodedCursor,
       limit,
       resolveImage: (source, name, context) =>
-        this.resolveRelatedImage(
-          { parentId, childId, kind, epoch: requestEpoch },
-          source,
-          name,
-          context,
-        ),
+        this.resolveRelatedImage(scope, source, name, context),
     }).catch((error: unknown) => {
       rethrowRelatedTransportFailure(error);
       throw error;
@@ -1270,12 +1170,7 @@ export class RelatedThreadsService {
     const nextCursor = history.nextRawCursor
       ? encodeBoundCursor({
           v: 1,
-          scope: "read",
-          hostId,
-          epoch: requestEpoch,
-          parentId,
-          kind,
-          childId,
+          ...scope,
           mode: history.cursorMode,
           rawCursor: history.nextRawCursor,
         })
@@ -1316,8 +1211,8 @@ export class RelatedThreadsService {
     try {
       this.assertOnline();
       this.assertLocalHost(hostId, parsed.data.parentId, parsed.data.childId);
-      parentId = this.canonicalId(parsed.data.parentId);
-      childId = this.canonicalId(parsed.data.childId);
+      parentId = this.resolveAlias(parsed.data.parentId);
+      childId = this.resolveAlias(parsed.data.childId);
     } catch (error) {
       const rpc =
         error instanceof RpcError
@@ -1380,12 +1275,12 @@ export class RelatedThreadsService {
     delete watched.retryTimer;
   }
 
-  private async ensureFollowThread(watched: WatchedChild): Promise<boolean> {
+  private async ensureFollowThread(watched: WatchedChild): Promise<void> {
     if (!this.host.realtime?.followThread || !this.realtimeOnline) {
       watched.liveActive = false;
-      return false;
+      return;
     }
-    if (watched.retryTimer !== undefined) return false;
+    if (watched.retryTimer !== undefined) return;
     if (watched.ready) return watched.ready;
     const retry = () => {
       if (this.watched.get(watched.childId) !== watched || watched.ready !== ready) return;
@@ -1397,21 +1292,16 @@ export class RelatedThreadsService {
         void this.queueSnapshots(watched, watched.followers);
       }, this.followRetryMs);
     };
-    const ready: Promise<boolean> = this.host.realtime
+    const ready: Promise<void> = this.host.realtime
       .followThread(watched.childId, watched.controller.signal, retry)
       .then(() => {
         if (this.watched.get(watched.childId) === watched && watched.ready === ready) {
           watched.liveActive = true;
-          return true;
         }
-        return false;
       })
-      .catch(() => {
-        retry();
-        return false;
-      });
+      .catch(retry);
     watched.ready = ready;
-    return await ready;
+    return ready;
   }
 
   private async pushSnapshotToFollower(

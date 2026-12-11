@@ -490,10 +490,6 @@ export async function projectReadOnlyTurn(
   };
 }
 
-/**
- * Paginate backward through a chronological legacy Turn list using a stable Turn ID anchor.
- * Returns chronological turns for the requested window plus the next older Turn ID anchor (if any).
- */
 async function projectTurnsSequentially(
   turns: readonly ChTurn[],
   resolveImage: RelatedThreadImageResolver,
@@ -506,38 +502,31 @@ async function projectTurnsSequentially(
   return projected;
 }
 
+/**
+ * Paginate backward through a chronological legacy Turn list using a stable Turn ID anchor.
+ * Returns chronological turns for the requested window plus the next older Turn ID anchor (if any).
+ */
 export async function paginateLegacyTurns(
   allTurns: readonly ChTurn[],
   cursor: DecodedBoundCursor | null,
   limit: number,
   resolveImage: RelatedThreadImageResolver = defaultResolveImage,
 ): Promise<SafeHistoryPageResult> {
-  if (cursor !== null) {
-    if (cursor.mode !== "legacy") {
-      throw new RpcError(
-        "related-thread/invalid-cursor",
-        "Native pagination cursor cannot be used with legacy history.",
-      );
-    }
-    const anchorIdx = allTurns.findIndex((turn) => turn.id === cursor.rawCursor);
-    if (anchorIdx < 0) {
-      throw new RpcError(
-        "related-thread/invalid-cursor",
-        "Legacy pagination anchor is no longer present in history.",
-      );
-    }
-    const start = Math.max(0, anchorIdx - limit);
-    const slice = allTurns.slice(start, anchorIdx);
-    const nextRawCursor = start > 0 && slice[0] ? slice[0].id : null;
-    return {
-      turns: await projectTurnsSequentially(slice, resolveImage),
-      nextRawCursor,
-      cursorMode: "legacy",
-    };
+  if (cursor && cursor.mode !== "legacy") {
+    throw new RpcError(
+      "related-thread/invalid-cursor",
+      "Native pagination cursor cannot be used with legacy history.",
+    );
   }
-
-  const start = Math.max(0, allTurns.length - limit);
-  const slice = allTurns.slice(start);
+  const end = cursor ? allTurns.findIndex((turn) => turn.id === cursor.rawCursor) : allTurns.length;
+  if (end < 0) {
+    throw new RpcError(
+      "related-thread/invalid-cursor",
+      "Legacy pagination anchor is no longer present in history.",
+    );
+  }
+  const start = Math.max(0, end - limit);
+  const slice = allTurns.slice(start, end);
   const nextRawCursor = start > 0 && slice[0] ? slice[0].id : null;
   return {
     turns: await projectTurnsSequentially(slice, resolveImage),
@@ -596,14 +585,33 @@ export async function readSafeRelatedHistoryPage(input: {
   const { host, thread, owner, cursor, limit } = input;
   const resolveImage = input.resolveImage ?? defaultResolveImage;
 
-  if (owner === "external") {
-    if (cursor !== null && cursor.mode !== "native") {
+  if (owner === "codex" && thread.historyMode === "legacy") {
+    const full = await host.request<{ thread?: ChThread }>("thread/read", {
+      threadId: thread.id,
+      includeTurns: true,
+    });
+    if (!full.thread || full.thread.id !== thread.id) {
       throw new RpcError(
-        "related-thread/invalid-cursor",
-        "Legacy pagination cursor cannot be used with constrained Host history.",
+        "related-thread/history-invalid",
+        "Host returned mismatched Thread turns.",
       );
     }
+    const allTurns = full.thread.turns ?? [];
+    if (new Set(allTurns.map((turn) => turn.id)).size !== allTurns.length) {
+      throw new RpcError("related-thread/history-invalid", "Host returned duplicate Turn IDs.");
+    }
+    return paginateLegacyTurns(allTurns, cursor, limit, resolveImage);
+  }
 
+  if (cursor && cursor.mode !== "native") {
+    throw new RpcError(
+      "related-thread/invalid-cursor",
+      "Legacy pagination cursor cannot be used with paginated history.",
+    );
+  }
+
+  let page: TurnsListPageResponse;
+  if (owner === "external") {
     let raw: unknown;
     try {
       raw = await host.request(RELATED_THREADS_HOST_READ_METHOD, {
@@ -633,95 +641,54 @@ export async function readSafeRelatedHistoryPage(input: {
     if (!parsed.success || parsed.data.mode !== "readHistory") {
       throw new RpcError("related-thread/history-invalid", "Invalid scoped Host history reply.");
     }
-    const page = parsed.data;
-    if (page.owner !== "external") {
+    const scoped = parsed.data;
+    if (scoped.owner !== "external") {
       throw new RpcError("related-thread/ownership-mismatch", "Related Thread owner changed.");
     }
-    if (!page.bodyAvailable) {
+    if (!scoped.bodyAvailable) {
       return {
         turns: [],
         nextRawCursor: null,
         cursorMode: "native",
-        bodyUnavailableReason: page.reason ?? "cold-read-unsupported",
+        bodyUnavailableReason: scoped.reason ?? "cold-read-unsupported",
       };
     }
-    const data = page.data;
+    const data = scoped.data;
     if (!data.every(isExternalHistoryTurn)) {
       throw new RpcError("related-thread/history-invalid", "Invalid Turn in scoped Host history.");
     }
-    const nextCursor = page.nextCursor;
+    const nextCursor = scoped.nextCursor;
     if (nextCursor !== null && (typeof nextCursor !== "string" || !nextCursor.length)) {
       throw new RpcError("related-thread/invalid-cursor", "Invalid scoped Host history cursor.");
     }
-    if ((nextCursor && nextCursor === cursor?.rawCursor) || (!data.length && nextCursor)) {
-      throw new RpcError(
-        "related-thread/invalid-cursor",
-        "Host read-only history cursor did not advance.",
-      );
-    }
-    if (new Set(data.map((turn) => turn.id)).size !== data.length) {
-      throw new RpcError(
-        "related-thread/history-invalid",
-        "Host read-only history repeated a Turn within one page.",
-      );
-    }
-    return {
-      turns: await projectTurnsSequentially([...data].reverse(), resolveImage),
-      nextRawCursor: nextCursor,
-      cursorMode: "native",
-    };
-  }
-
-  // Official Codex Thread (paginated or legacy)
-  if (thread.historyMode !== "legacy") {
-    if (cursor !== null && cursor.mode !== "native") {
-      throw new RpcError(
-        "related-thread/invalid-cursor",
-        "Legacy pagination cursor cannot be used with paginated history.",
-      );
-    }
-    const page = await host.request<TurnsListPageResponse>("thread/turns/list", {
+    page = { data, nextCursor };
+  } else {
+    page = await host.request<TurnsListPageResponse>("thread/turns/list", {
       threadId: thread.id,
       cursor: cursor?.rawCursor ?? null,
       limit,
       sortDirection: "desc",
       itemsView: "full",
     });
-    const data = page.data ?? [];
-    if (
-      (page.nextCursor && page.nextCursor === cursor?.rawCursor) ||
-      (!data.length && page.nextCursor)
-    ) {
-      throw new RpcError(
-        "related-thread/invalid-cursor",
-        "Host thread/turns/list cursor did not advance.",
-      );
-    }
-    if (new Set(data.map((turn) => turn.id)).size !== data.length) {
-      throw new RpcError(
-        "related-thread/history-invalid",
-        "Host thread/turns/list repeated a Turn within one page.",
-      );
-    }
-    return {
-      turns: await projectTurnsSequentially([...data].reverse(), resolveImage),
-      nextRawCursor:
-        typeof page.nextCursor === "string" && page.nextCursor.length > 0 ? page.nextCursor : null,
-      cursorMode: "native",
-    };
   }
 
-  // Official legacy non-paginated Thread: read via read-only `thread/read` and paginate by Turn ID anchor.
-  const full = await host.request<{ thread?: ChThread }>("thread/read", {
-    threadId: thread.id,
-    includeTurns: true,
-  });
-  if (!full.thread || full.thread.id !== thread.id) {
-    throw new RpcError("related-thread/history-invalid", "Host returned mismatched Thread turns.");
+  const data = page.data ?? [];
+  if (
+    (page.nextCursor && page.nextCursor === cursor?.rawCursor) ||
+    (!data.length && page.nextCursor)
+  ) {
+    throw new RpcError("related-thread/invalid-cursor", "Host history cursor did not advance.");
   }
-  const allTurns = full.thread.turns ?? [];
-  if (new Set(allTurns.map((turn) => turn.id)).size !== allTurns.length) {
-    throw new RpcError("related-thread/history-invalid", "Host returned duplicate Turn IDs.");
+  if (new Set(data.map((turn) => turn.id)).size !== data.length) {
+    throw new RpcError(
+      "related-thread/history-invalid",
+      "Host history repeated a Turn within one page.",
+    );
   }
-  return await paginateLegacyTurns(allTurns, cursor, limit, resolveImage);
+  return {
+    turns: await projectTurnsSequentially([...data].reverse(), resolveImage),
+    nextRawCursor:
+      typeof page.nextCursor === "string" && page.nextCursor.length > 0 ? page.nextCursor : null,
+    cursorMode: "native",
+  };
 }

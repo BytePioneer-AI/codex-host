@@ -1,9 +1,20 @@
+import {
+  parseStateVector,
+  type StateVector,
+  type StateVectorKey,
+} from "@codexhost/shared-contracts/constants";
 import { RemoteError } from "@deepseek-ai/dsh-typert-protocol";
-import { StreamHeartbeat, type StreamHeartbeatOptions } from "./stream-heartbeat.ts";
+import {
+  INITIAL_EWMA_RTT_MS,
+  StreamHeartbeat,
+  type StreamHeartbeatOptions,
+  type StreamProbeOptions,
+} from "./stream-heartbeat.ts";
 /** Browser owner for the Gateway multiplexed Remote stream socket. */
 
 import {
   parseRemoteStreamServerMessage,
+  REMOTE_EVENT_STREAM_ENDPOINT,
   REMOTE_STREAM_MUX_PATH,
   type RemoteStreamClientMessage,
   type RemoteStreamServerMessage,
@@ -23,8 +34,58 @@ export class RemoteStreamCarrierError extends Error {
   }
 }
 
+export interface RemoteStreamMuxClientOptions extends StreamHeartbeatOptions {
+  /** Hard cap for a single WebSocket connect handshake in ms. Default: 4000ms. */
+  readonly connectTimeoutMs?: number;
+}
+
+const DEFAULT_CONNECT_TIMEOUT_MS = 4_000;
+const PROMOTED_HANDOFF_GRACE_MS = 250;
+
+const SYNC_BRIDGE_KEY = Symbol.for("codexhost.connection.sync-bridge.v1");
+
+type PrimaryLivenessState = "idle" | "probing" | "reconnecting" | "confirmed";
+
+interface ConnectionSyncBridge {
+  pendingReady?: { readonly stateVector: StateVector | undefined };
+  latestGeneration?: {
+    readonly id: number;
+    readonly stateVector: StateVector | undefined;
+    readonly changedSubsystems: ReadonlySet<StateVectorKey> | undefined;
+  };
+  livenessState: PrimaryLivenessState;
+  readonly livenessListeners: Set<() => void>;
+}
+
+function getConnectionSyncBridge(): ConnectionSyncBridge {
+  const host = globalThis as Record<PropertyKey, unknown>;
+  let bridge = host[SYNC_BRIDGE_KEY] as ConnectionSyncBridge | undefined;
+  if (bridge === undefined) {
+    bridge = {
+      livenessState: "idle",
+      livenessListeners: new Set(),
+    };
+    host[SYNC_BRIDGE_KEY] = bridge;
+  }
+  return bridge;
+}
+
+function setPrimaryLiveness(next: PrimaryLivenessState): void {
+  const bridge = getConnectionSyncBridge();
+  if (bridge.livenessState === next) return;
+  bridge.livenessState = next;
+  for (const listener of [...bridge.livenessListeners]) {
+    try {
+      listener();
+    } catch {
+      // Isolate bridge listener errors from the carrier.
+    }
+  }
+}
+
 interface SocketWaiter {
   readonly revision: number;
+  readonly endpoint: string;
   resolve(socket: WebSocket): void;
   reject(error: unknown): void;
 }
@@ -38,11 +99,38 @@ interface UplinkPump {
 
 /** One open logical stream: its downlink frames and, once the `open` frame is out, its uplink pump. */
 interface LogicalStream {
+  readonly endpoint: string;
   readonly inbox: StreamInbox;
+  readyIntercepted: boolean;
   pump: UplinkPump | undefined;
 }
 
+interface StandbyRaceAttempt {
+  readonly socket: WebSocket;
+  readonly promise: Promise<WebSocket>;
+  readonly cancel: (reason?: string) => void;
+  adoptAsPrimary(): void;
+}
+
 const UPLINK_DONE: IteratorReturnResult<undefined> = { value: undefined, done: true };
+
+function closeSocketQuietly(socket: WebSocket | undefined, code?: number, reason?: string): void {
+  if (socket === undefined) return;
+  try {
+    if (code === undefined) socket.close();
+    else socket.close(code, reason);
+  } catch {
+    try {
+      socket.close();
+    } catch {
+      // Socket already closed.
+    }
+  }
+}
+
+function isBrowserOffline(): boolean {
+  return typeof navigator !== "undefined" && navigator.onLine === false;
+}
 
 /**
  * Keep one physical WebSocket and share it among independently cancellable
@@ -52,6 +140,10 @@ const UPLINK_DONE: IteratorReturnResult<undefined> = { value: undefined, done: t
 export class RemoteStreamMuxClient {
   private socket: WebSocket | undefined;
   private cancelCandidate: ((error: Error) => void) | undefined;
+  private standby: StandbyRaceAttempt | undefined;
+  private promotedSocket: WebSocket | undefined;
+  private promotedDisconnectConsumed = false;
+  private promotedClearTimer: ReturnType<typeof setTimeout> | undefined;
   private keepAlive: Promise<void> | undefined;
   private revision = 0;
   private readonly streams = new Map<string, LogicalStream>();
@@ -59,8 +151,39 @@ export class RemoteStreamMuxClient {
   private running = false;
   private disposed = false;
   private heartbeat: StreamHeartbeat | undefined;
+  private ewmaRttMs: number;
+  private readonly connectTimeoutMs: number;
+  private hiddenAt: number | undefined;
+  private lastHiddenMs = 0;
+  private readonly visibilityChanged = (): void => {
+    if (document.visibilityState === "hidden") {
+      this.hiddenAt = Date.now();
+      return;
+    }
+    if (this.hiddenAt !== undefined) {
+      this.lastHiddenMs = Math.max(0, Date.now() - this.hiddenAt);
+      this.hiddenAt = undefined;
+    }
+  };
 
-  constructor(private readonly heartbeatOptions: StreamHeartbeatOptions = {}) {}
+  constructor(private readonly options: RemoteStreamMuxClientOptions = {}) {
+    this.ewmaRttMs =
+      options.initialEwmaRttMs !== undefined &&
+      Number.isFinite(options.initialEwmaRttMs) &&
+      options.initialEwmaRttMs > 0
+        ? options.initialEwmaRttMs
+        : INITIAL_EWMA_RTT_MS;
+    this.connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
+    if (typeof document !== "undefined") {
+      if (document.visibilityState === "hidden") this.hiddenAt = Date.now();
+      document.addEventListener("visibilitychange", this.visibilityChanged);
+    }
+  }
+
+  /** Latest exponentially weighted moving average ping/pong RTT in ms. */
+  get rttMs(): number {
+    return this.ewmaRttMs;
+  }
 
   /** Ensure a physical attempt exists, following the current attempt once if needed. */
   start(): void {
@@ -78,6 +201,17 @@ export class RemoteStreamMuxClient {
   /** Cancel the current socket or retry wait and start a fresh attempt immediately. */
   reconnect(): void {
     if (!this.running || this.disposed) return;
+    // Adopt an already-open standby socket promoted by a Happy-Eyeballs race without
+    // tearing it down and paying a second WebSocket handshake.
+    if (
+      this.promotedSocket !== undefined &&
+      this.promotedSocket === this.socket &&
+      this.socket.readyState === WebSocket.OPEN &&
+      !isBrowserOffline()
+    ) {
+      this.clearPromotedGuard();
+      return;
+    }
     const failure = new RemoteStreamCarrierError("api gateway: Remote stream reconnect requested");
     const pending = this.keepAlive;
     this.disconnect(failure);
@@ -89,25 +223,45 @@ export class RemoteStreamMuxClient {
   }
 
   /**
-   * Check the open socket without replacing it; a missed reply withdraws it like any silent loss.
+   * Check the open socket without replacing it; a missed reply or slow response
+   * races a parallel standby socket and promotes whichever socket becomes healthy first.
    * @returns whether a socket is open to answer.
    */
-  probe(): boolean {
+  probe(options?: StreamProbeOptions): boolean {
     if (this.socket?.readyState !== WebSocket.OPEN || this.heartbeat === undefined) return false;
-    this.heartbeat.probe();
+    const hiddenMs =
+      options?.hiddenMs !== undefined ? options.hiddenMs : this.consumeLastHiddenMs();
+    setPrimaryLiveness("probing");
+    this.heartbeat.probe(hiddenMs > 0 ? { hiddenMs } : undefined);
     return true;
   }
 
   /** Withdraw a stale carrier immediately; Connection owns the next physical attempt. */
   disconnect(error = new RemoteStreamCarrierError("api gateway: connection unavailable")): void {
+    // When a standby socket just won the race, Connection transitions connected -> connecting
+    // and synchronously calls disconnect() then reconnect(). Preserve the fresh standby socket
+    // across that single handoff unless the browser actually went offline.
+    if (
+      this.promotedSocket !== undefined &&
+      this.promotedSocket === this.socket &&
+      this.socket.readyState === WebSocket.OPEN &&
+      !this.promotedDisconnectConsumed &&
+      !isBrowserOffline()
+    ) {
+      this.promotedDisconnectConsumed = true;
+      return;
+    }
+    this.clearPromotedGuard();
     this.revision++;
+    setPrimaryLiveness("reconnecting");
     this.heartbeat?.stop();
     this.heartbeat = undefined;
     this.cancelCandidate?.(error);
+    if (isBrowserOffline()) this.cancelStandby("offline");
     const socket = this.socket;
     this.socket = undefined;
     this.failAll(error);
-    socket?.close(4000, "connection unavailable");
+    closeSocketQuietly(socket, 4000, "connection unavailable");
   }
 
   /**
@@ -130,7 +284,7 @@ export class RemoteStreamMuxClient {
     signal.throwIfAborted();
     const streamId = randomUUID();
     const inbox = new StreamInbox();
-    const stream: LogicalStream = { inbox, pump: undefined };
+    const stream: LogicalStream = { endpoint, inbox, readyIntercepted: false, pump: undefined };
     let carrier: WebSocket | undefined;
     let opened = false;
     let terminal = false;
@@ -139,7 +293,7 @@ export class RemoteStreamMuxClient {
     };
     signal.addEventListener("abort", abort, { once: true });
     try {
-      const socket = await this.waitForSocket(signal);
+      const socket = await this.waitForSocket(signal, endpoint);
       signal.throwIfAborted();
       carrier = socket;
       this.streams.set(streamId, stream);
@@ -247,20 +401,277 @@ export class RemoteStreamMuxClient {
     if (!this.disposed) {
       this.disposed = true;
       this.running = false;
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", this.visibilityChanged);
+      }
+      this.clearPromotedGuard();
       this.heartbeat?.stop();
       this.heartbeat = undefined;
+      this.cancelStandby("disposed");
       const error = new Error("api gateway: Remote stream client disposed");
       this.failAll(error);
       for (const waiter of [...this.waiters]) waiter.reject(error);
       this.cancelCandidate?.(error);
       const socket = this.socket;
       this.socket = undefined;
-      socket?.close(1000, "disposed");
+      closeSocketQuietly(socket, 1000, "disposed");
+      setPrimaryLiveness("idle");
     }
     await this.keepAlive;
   }
 
+  private consumeLastHiddenMs(): number {
+    const hiddenMs = this.lastHiddenMs;
+    this.lastHiddenMs = 0;
+    return hiddenMs;
+  }
+
+  private clearPromotedGuard(): void {
+    this.promotedSocket = undefined;
+    this.promotedDisconnectConsumed = false;
+    if (this.promotedClearTimer !== undefined) {
+      clearTimeout(this.promotedClearTimer);
+      this.promotedClearTimer = undefined;
+    }
+  }
+
+  private createHeartbeat(socket: WebSocket): StreamHeartbeat {
+    return new StreamHeartbeat(
+      (id) => this.send(socket, { type: "ping", streamId: id }),
+      () => {
+        this.lost(socket, new RemoteStreamCarrierError("api gateway: heartbeat timed out"));
+        closeSocketQuietly(socket, 4000, "heartbeat timed out");
+      },
+      {
+        ...this.options,
+        initialEwmaRttMs: this.ewmaRttMs,
+        onRttUpdated: (rtt) => {
+          this.ewmaRttMs = rtt;
+          this.options.onRttUpdated?.(rtt);
+        },
+        onStandbyNeeded: () => {
+          this.options.onStandbyNeeded?.();
+          this.startStandbyRace();
+        },
+        onProbeSucceeded: () => {
+          this.cancelStandby("existing socket healthy");
+          setPrimaryLiveness("confirmed");
+          this.options.onProbeSucceeded?.();
+        },
+      },
+    );
+  }
+
+  private cancelStandby(reason = "standby cancelled"): void {
+    const standby = this.standby;
+    if (standby === undefined) return;
+    this.standby = undefined;
+    standby.cancel(reason);
+  }
+
+  /**
+   * Race a parallel standby WebSocket while the active socket's foreground ping is unanswered.
+   * Whichever socket proves healthy first wins atomically and the loser is closed cleanly.
+   */
+  private startStandbyRace(): void {
+    if (
+      this.disposed ||
+      !this.running ||
+      this.standby !== undefined ||
+      this.socket?.readyState !== WebSocket.OPEN
+    ) {
+      return;
+    }
+    const socket = new WebSocket(remoteStreamUrl());
+    const started = Date.now();
+    const revision = this.revision;
+    const visibility = () =>
+      typeof document === "undefined" ? "unknown" : document.visibilityState;
+    let role: "standby" | "primary" = "standby";
+    let settled = false;
+    let connectTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const clearConnectTimer = (): void => {
+      if (connectTimer !== undefined) {
+        clearTimeout(connectTimer);
+        connectTimer = undefined;
+      }
+    };
+
+    let resolveAttempt!: (ws: WebSocket) => void;
+    let rejectAttempt!: (error: Error) => void;
+    const promise = new Promise<WebSocket>((resolve, reject) => {
+      resolveAttempt = resolve;
+      rejectAttempt = reject;
+    });
+    // Standby rejections while the primary socket stays alive are expected and handled quietly.
+    void promise.catch(() => undefined);
+
+    const cleanupOpeningListeners = (): void => {
+      socket.removeEventListener("open", opened);
+      socket.removeEventListener("error", failed);
+      socket.removeEventListener("message", received);
+      socket.removeEventListener("close", closed);
+    };
+
+    const failAttempt = (error: Error, closeCode?: number, closeReason?: string): void => {
+      if (settled) return;
+      settled = true;
+      clearConnectTimer();
+      cleanupOpeningListeners();
+      if (this.standby?.socket === socket) this.standby = undefined;
+      if (role === "primary" && this.cancelCandidate === rejectCandidate) {
+        this.cancelCandidate = undefined;
+      }
+      closeSocketQuietly(socket, closeCode, closeReason);
+      rejectAttempt(error);
+    };
+
+    const rejectCandidate = (error: Error): void => {
+      failAttempt(error);
+    };
+
+    const opened = (): void => {
+      if (settled) return;
+      settled = true;
+      clearConnectTimer();
+      if (this.standby?.socket === socket) this.standby = undefined;
+      if (role === "primary" && this.cancelCandidate === rejectCandidate) {
+        this.cancelCandidate = undefined;
+      }
+      if (this.disposed || !this.running) {
+        cleanupOpeningListeners();
+        closeSocketQuietly(socket, 1000, "disposed");
+        rejectAttempt(new RemoteStreamCarrierError("api gateway: Remote stream client disposed"));
+        return;
+      }
+      console.info("[connection] socket open", {
+        revision,
+        handshakeMs: Date.now() - started,
+        visibility: visibility(),
+        standby: role === "standby",
+      });
+      if (role === "standby") {
+        this.promoteStandbySocket(socket);
+      } else {
+        this.socket = socket;
+        this.heartbeat = this.createHeartbeat(socket);
+        this.resolveWaiters(socket);
+      }
+      resolveAttempt(socket);
+    };
+
+    const failed = (): void => {
+      console.info("[connection] socket error", {
+        revision,
+        phase: settled ? "connected" : "opening",
+        elapsedMs: Date.now() - started,
+        visibility: visibility(),
+        standby: role === "standby",
+      });
+      if (!settled) {
+        failAttempt(
+          new RemoteStreamCarrierError("api gateway: Remote stream WebSocket failed to open"),
+        );
+        return;
+      }
+      const error = new RemoteStreamCarrierError("api gateway: Remote stream WebSocket failed");
+      this.lost(socket, error);
+      closeSocketQuietly(socket);
+    };
+
+    const closed = (event: CloseEvent): void => {
+      const reason = classifyCloseReason(event.reason);
+      console.info("[connection] socket close", {
+        revision,
+        code: event.code,
+        reason,
+        clean: event.wasClean,
+        elapsedMs: Date.now() - started,
+        visibility: visibility(),
+        standby: role === "standby",
+      });
+      if (!settled) {
+        failAttempt(
+          new RemoteStreamCarrierError(
+            "api gateway: Remote stream WebSocket closed before opening",
+          ),
+        );
+        return;
+      }
+      this.lost(socket);
+    };
+
+    const received = (event: MessageEvent): void => {
+      this.receive(socket, event.data);
+    };
+
+    connectTimer = setTimeout(() => {
+      connectTimer = undefined;
+      failAttempt(
+        new RemoteStreamCarrierError(
+          `api gateway: Remote stream WebSocket connect timed out after ${String(this.connectTimeoutMs)}ms`,
+        ),
+        4000,
+        "connect timed out",
+      );
+    }, this.connectTimeoutMs);
+
+    socket.addEventListener("open", opened, { once: true });
+    socket.addEventListener("error", failed, { once: true });
+    socket.addEventListener("message", received);
+    socket.addEventListener("close", closed, { once: true });
+
+    this.standby = {
+      socket,
+      promise,
+      cancel: (reason) => {
+        failAttempt(
+          new RemoteStreamCarrierError(`api gateway: standby cancelled (${reason ?? "unused"})`),
+          1000,
+          "standby cancelled",
+        );
+      },
+      adoptAsPrimary: () => {
+        role = "primary";
+        this.standby = undefined;
+        if (!settled) this.cancelCandidate = rejectCandidate;
+      },
+    };
+  }
+
+  /** Atomically replace the stalled primary socket with the newly opened standby socket. */
+  private promoteStandbySocket(standbySocket: WebSocket): void {
+    const staleSocket = this.socket;
+    this.heartbeat?.stop();
+    this.heartbeat = undefined;
+    this.socket = standbySocket;
+    this.heartbeat = this.createHeartbeat(standbySocket);
+    this.promotedSocket = standbySocket;
+    this.promotedDisconnectConsumed = false;
+    if (this.promotedClearTimer !== undefined) clearTimeout(this.promotedClearTimer);
+    this.promotedClearTimer = setTimeout(() => {
+      this.promotedClearTimer = undefined;
+      if (this.promotedSocket === standbySocket) {
+        this.promotedSocket = undefined;
+        this.promotedDisconnectConsumed = false;
+      }
+    }, PROMOTED_HANDOFF_GRACE_MS);
+    setPrimaryLiveness("reconnecting");
+    const failure = new RemoteStreamCarrierError("api gateway: standby socket promoted");
+    this.failAll(failure);
+    closeSocketQuietly(staleSocket, 4000, "heartbeat timed out");
+    this.resolveWaiters(standbySocket);
+  }
+
   private connect(): Promise<WebSocket> {
+    // If an in-flight standby socket is already connecting after the primary timed out,
+    // adopt it directly instead of starting a redundant third WebSocket handshake.
+    if (this.standby !== undefined) {
+      const adopted = this.standby;
+      adopted.adoptAsPrimary();
+      return adopted.promise;
+    }
     const socket = new WebSocket(remoteStreamUrl());
     const started = Date.now();
     const revision = this.revision;
@@ -268,34 +679,38 @@ export class RemoteStreamMuxClient {
       typeof document === "undefined" ? "unknown" : document.visibilityState;
     const connecting = new Promise<WebSocket>((resolve, reject) => {
       let settled = false;
+      let connectTimer: ReturnType<typeof setTimeout> | undefined;
+      const clearConnectTimer = (): void => {
+        if (connectTimer !== undefined) {
+          clearTimeout(connectTimer);
+          connectTimer = undefined;
+        }
+      };
       const rejectCandidate = (error: Error): void => {
+        if (settled) return;
         settled = true;
+        clearConnectTimer();
         socket.removeEventListener("open", opened);
         socket.removeEventListener("error", failed);
         socket.removeEventListener("message", received);
         socket.removeEventListener("close", closed);
-        this.cancelCandidate = undefined;
-        socket.close();
+        if (this.cancelCandidate === rejectCandidate) this.cancelCandidate = undefined;
+        closeSocketQuietly(socket);
         reject(error);
       };
       const opened = (): void => {
+        if (settled) return;
         settled = true;
-        this.cancelCandidate = undefined;
+        clearConnectTimer();
+        if (this.cancelCandidate === rejectCandidate) this.cancelCandidate = undefined;
         this.socket = socket;
         console.info("[connection] socket open", {
           revision,
           handshakeMs: Date.now() - started,
           visibility: visibility(),
         });
-        this.heartbeat = new StreamHeartbeat(
-          (id) => this.send(socket, { type: "ping", streamId: id }),
-          () => {
-            this.lost(socket, new RemoteStreamCarrierError("api gateway: heartbeat timed out"));
-            socket.close(4000, "heartbeat timed out");
-          },
-          this.heartbeatOptions,
-        );
-        for (const waiter of [...this.waiters]) waiter.resolve(socket);
+        this.heartbeat = this.createHeartbeat(socket);
+        this.resolveWaiters(socket);
         resolve(socket);
       };
       const failed = (): void => {
@@ -313,20 +728,10 @@ export class RemoteStreamMuxClient {
         }
         const error = new RemoteStreamCarrierError("api gateway: Remote stream WebSocket failed");
         this.lost(socket, error);
-        socket.close();
+        closeSocketQuietly(socket);
       };
       const closed = (event: CloseEvent): void => {
-        // Peer-provided close reasons are arbitrary text; log only known protocol reasons.
-        const reason = [
-          "heartbeat timed out",
-          "connection unavailable",
-          "invalid Remote stream frame",
-          "disposed",
-        ].includes(event.reason)
-          ? event.reason
-          : event.reason
-            ? "unclassified"
-            : "none";
+        const reason = classifyCloseReason(event.reason);
         console.info("[connection] socket close", {
           revision,
           code: event.code,
@@ -348,6 +753,14 @@ export class RemoteStreamMuxClient {
       const received = (event: MessageEvent): void => {
         this.receive(socket, event.data);
       };
+      connectTimer = setTimeout(() => {
+        connectTimer = undefined;
+        rejectCandidate(
+          new RemoteStreamCarrierError(
+            `api gateway: Remote stream WebSocket connect timed out after ${String(this.connectTimeoutMs)}ms`,
+          ),
+        );
+      }, this.connectTimeoutMs);
       this.cancelCandidate = rejectCandidate;
       socket.addEventListener("open", opened, { once: true });
       socket.addEventListener("error", failed, { once: true });
@@ -357,7 +770,16 @@ export class RemoteStreamMuxClient {
     return connecting;
   }
 
-  private waitForSocket(signal: AbortSignal): Promise<WebSocket> {
+  private resolveWaiters(socket: WebSocket): void {
+    const ordered = [...this.waiters].sort((left, right) => {
+      const leftEvents = left.endpoint === REMOTE_EVENT_STREAM_ENDPOINT ? 0 : 1;
+      const rightEvents = right.endpoint === REMOTE_EVENT_STREAM_ENDPOINT ? 0 : 1;
+      return leftEvents - rightEvents;
+    });
+    for (const waiter of ordered) waiter.resolve(socket);
+  }
+
+  private waitForSocket(signal: AbortSignal, endpoint: string): Promise<WebSocket> {
     signal.throwIfAborted();
     if (this.socket?.readyState === WebSocket.OPEN) return Promise.resolve(this.socket);
     if (this.disposed)
@@ -374,6 +796,7 @@ export class RemoteStreamMuxClient {
       };
       const waiter: SocketWaiter = {
         revision: this.revision,
+        endpoint,
         resolve: (socket) => {
           cleanup();
           resolve(socket);
@@ -400,7 +823,8 @@ export class RemoteStreamMuxClient {
       if (frame.type === "pong") return;
       const stream = this.streams.get(frame.streamId);
       if (stream === undefined) return;
-      stream.inbox.push(frame);
+      const delivered = this.interceptEventReadyFrame(stream, frame);
+      stream.inbox.push(delivered);
       // A terminal frame ends the uplink now, not on the consumer's next read.
       if (frame.type !== "item") stream.pump?.stop();
     } catch (error) {
@@ -409,8 +833,36 @@ export class RemoteStreamMuxClient {
       });
       this.failAll(failure);
       this.lost(socket, failure);
-      socket.close(4002, "invalid Remote stream frame");
+      closeSocketQuietly(socket, 4002, "invalid Remote stream frame");
     }
+  }
+
+  /**
+   * Capture optional `stateVector` metadata from the `$events` opening `ready` frame for
+   * Connection's reconnect deduplication and strip it before forwarding to `remote-events.ts`,
+   * which validates exact legacy keys (`["type", "clientId", "host"]`).
+   */
+  private interceptEventReadyFrame(
+    stream: LogicalStream,
+    frame: RemoteStreamServerMessage,
+  ): RemoteStreamServerMessage {
+    if (
+      stream.readyIntercepted ||
+      stream.endpoint !== REMOTE_EVENT_STREAM_ENDPOINT ||
+      frame.type !== "item"
+    ) {
+      return frame;
+    }
+    stream.readyIntercepted = true;
+    const raw = frame.value;
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return frame;
+    const record = raw as Record<string, unknown>;
+    if (record.type !== "ready") return frame;
+    const stateVector = parseStateVector(record.stateVector);
+    getConnectionSyncBridge().pendingReady = { stateVector };
+    if (!Object.hasOwn(record, "stateVector")) return frame;
+    const { stateVector: _omitted, ...legacyReady } = record;
+    return { type: "item", streamId: frame.streamId, value: legacyReady };
   }
 
   private lost(
@@ -420,6 +872,8 @@ export class RemoteStreamMuxClient {
     ),
   ): void {
     if (this.socket !== socket) return;
+    if (this.promotedSocket === socket) this.clearPromotedGuard();
+    setPrimaryLiveness("reconnecting");
     this.heartbeat?.stop();
     this.heartbeat = undefined;
     this.socket = undefined;
@@ -455,6 +909,21 @@ export class RemoteStreamMuxClient {
   private send(socket: WebSocket, message: RemoteStreamClientMessage): void {
     socket.send(JSON.stringify(message));
   }
+}
+
+function classifyCloseReason(rawReason: string): string {
+  // Peer-provided close reasons are arbitrary text; log only known protocol reasons.
+  if (
+    rawReason === "heartbeat timed out" ||
+    rawReason === "connection unavailable" ||
+    rawReason === "invalid Remote stream frame" ||
+    rawReason === "connect timed out" ||
+    rawReason === "standby cancelled" ||
+    rawReason === "disposed"
+  ) {
+    return rawReason;
+  }
+  return rawReason ? "unclassified" : "none";
 }
 
 class StreamInbox {

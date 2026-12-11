@@ -37,6 +37,7 @@ export interface RemoteRolePeer {
 
 export interface RemoteRolePeerSource {
   peer(hostId: string): RemoteRolePeer | undefined;
+  subscribe?(listener: (event: { hostId: string }) => void): () => void;
 }
 
 function isUnsupportedRolesMethodError(error: unknown): boolean {
@@ -70,6 +71,7 @@ function isUnsupportedRolesMethodError(error: unknown): boolean {
 /** Agent Roles live in the local shared Host; Web validates, forwards, and relays change events. */
 export class WebRoles {
   private readonly unsubscribe: (() => void) | undefined;
+  private readonly unsubscribeRemote: (() => void) | undefined;
   private realtimeSeq = 0;
   private closed = false;
 
@@ -84,6 +86,10 @@ export class WebRoles {
         this.realtimeSeq += 1;
         this.events.emit(ROLES_CHANGED_EVENT);
       }
+    });
+    this.unsubscribeRemote = remotePeers?.subscribe?.((event) => {
+      if (this.closed) return;
+      this.events.emit(ROLES_CHANGED_EVENT, { hostId: event.hostId });
     });
   }
 
@@ -147,5 +153,6 @@ export class WebRoles {
   close(): void {
     this.closed = true;
     this.unsubscribe?.();
+    this.unsubscribeRemote?.();
   }
 }

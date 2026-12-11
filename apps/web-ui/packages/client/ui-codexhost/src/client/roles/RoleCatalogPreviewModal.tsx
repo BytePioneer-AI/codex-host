@@ -1,11 +1,8 @@
 /** Preview, diff comparison, and opt-in install modal for a curated Role catalog entry. */
 import { useEffect, useState, type ReactNode } from "react";
 import clsx from "clsx";
-import {
-  ROLE_LIKES_MAX_PER_ROLE,
-  type AgentRole,
-  type RoleCatalogEntry,
-} from "@codexhost/shared-contracts";
+import { ROLE_LIKES_MAX_PER_ROLE } from "@codexhost/shared-contracts/roles";
+import type { AgentRole, RoleCatalogEntry } from "@codexhost/shared-contracts";
 import {
   Button,
   Modal,

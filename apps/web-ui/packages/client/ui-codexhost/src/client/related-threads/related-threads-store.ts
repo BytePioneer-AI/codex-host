@@ -140,13 +140,7 @@ interface CatalogEntry {
 }
 
 interface ViewerEntry {
-  readonly address: string;
-  readonly target: RelatedThreadTarget;
   snapshot: RelatedViewerSnapshot;
-  epoch: string | null;
-  loadedTurns: readonly RelatedThreadTurn[];
-  olderCursor: string | null;
-  hasOlder: boolean;
   loadOlderToken: number;
   snapshotRevision: number;
   reconnectDelayMs: number;
@@ -159,83 +153,29 @@ interface ViewerEntry {
   disposed: boolean;
 }
 
-export interface ReconciledSnapshotState {
-  readonly epoch: string | null;
-  readonly loadedTurns: readonly RelatedThreadTurn[];
-  readonly olderCursor: string | null;
-  readonly hasOlder: boolean;
-  readonly resetHistory: boolean;
-}
-
-/**
- * Reconcile an incoming live snapshot frame with already-loaded contiguous turns:
- * - Epoch change always discards old-epoch turns and invalidates cursors / in-flight older reads.
- * - Same-epoch overlapping head windows preserve all older turns strictly before `frame.turns[0]`
- *   (so e.g. loaded `1..20` + live `12..21` yields contiguous `1..21` with turn 11 intact).
- * - Non-overlapping same-epoch gaps or history rewrites reset cleanly to the latest contiguous
- *   head window with its fresh `nextCursor`/`hasOlder` so no silent gap or stale turns remain.
- */
-export function reconcileViewerSnapshot(
-  prev: {
-    readonly epoch: string | null;
-    readonly loadedTurns: readonly RelatedThreadTurn[];
-    readonly olderCursor: string | null;
-    readonly hasOlder: boolean;
-  },
+/** Preserve existing older pages only across overlapping, ordered heads from the same epoch. */
+function reconcileViewerHistory(
+  previous: RelatedViewerSnapshot,
   frame: Extract<RelatedThreadFollowFrame, { type: "snapshot" }>,
-): ReconciledSnapshotState {
-  const epochChanged = prev.epoch !== null && frame.epoch !== prev.epoch;
-  if (epochChanged || prev.loadedTurns.length === 0) {
-    return {
-      epoch: frame.epoch,
-      loadedTurns: frame.turns,
-      olderCursor: frame.nextCursor,
-      hasOlder: frame.hasOlder,
-      resetHistory: epochChanged,
-    };
-  }
+) {
+  const { turns, nextCursor, hasOlder } = frame;
+  const head = { turns, nextCursor, hasOlder };
+  const epochChanged = previous.epoch !== null && previous.epoch !== frame.epoch;
+  if (epochChanged || !previous.turns.length) return { ...head, resetHistory: epochChanged };
 
-  if (frame.turns.length === 0) {
-    return {
-      epoch: frame.epoch,
-      loadedTurns: [],
-      olderCursor: null,
-      hasOlder: false,
-      resetHistory: true,
-    };
-  }
+  const first = turns[0];
+  if (!first) return { turns, nextCursor: null, hasOlder: false, resetHistory: true };
 
-  const firstIncomingId = frame.turns[0]!.id;
-  const overlapIdx = prev.loadedTurns.findIndex((turn) => turn.id === firstIncomingId);
-  if (overlapIdx < 0) {
-    // Disjoint window (burst exceeding one page or history rewrite/rollback): reset to contiguous head.
-    return {
-      epoch: frame.epoch,
-      loadedTurns: frame.turns,
-      olderCursor: frame.nextCursor,
-      hasOlder: frame.hasOlder,
-      resetHistory: true,
-    };
-  }
-
-  const prefix = prev.loadedTurns.slice(0, overlapIdx);
-  const incomingIds = new Set(frame.turns.map((turn) => turn.id));
-  if (prefix.some((turn) => incomingIds.has(turn.id))) {
-    // Reordered / rewritten turn sequence: reset cleanly to the authoritative head window.
-    return {
-      epoch: frame.epoch,
-      loadedTurns: frame.turns,
-      olderCursor: frame.nextCursor,
-      hasOlder: frame.hasOlder,
-      resetHistory: true,
-    };
-  }
+  const overlap = previous.turns.findIndex((turn) => turn.id === first.id);
+  if (overlap < 0) return { ...head, resetHistory: true };
+  const prefix = previous.turns.slice(0, overlap);
+  const incomingIds = new Set(turns.map((turn) => turn.id));
+  if (prefix.some((turn) => incomingIds.has(turn.id))) return { ...head, resetHistory: true };
 
   return {
-    epoch: frame.epoch,
-    loadedTurns: [...prefix, ...frame.turns],
-    olderCursor: prev.olderCursor,
-    hasOlder: prev.hasOlder,
+    turns: [...prefix, ...turns],
+    nextCursor: previous.nextCursor,
+    hasOlder: previous.hasOlder,
     resetHistory: false,
   };
 }
@@ -591,9 +531,9 @@ export class RelatedThreadsStore {
         // Same-epoch frames carry no generation. Only a new live producer can restore updates.
         for (const viewer of this.viewers.values()) {
           if (
-            viewer.target.hostId === LOCAL_HOST_ID &&
-            viewer.target.parentId === parentId &&
-            viewer.target.kind === kind &&
+            viewer.snapshot.target.hostId === LOCAL_HOST_ID &&
+            viewer.snapshot.target.parentId === parentId &&
+            viewer.snapshot.target.kind === kind &&
             viewer.stopStream &&
             !viewer.streamEnded
           )
@@ -695,13 +635,7 @@ export class RelatedThreadsStore {
     let entry = this.viewers.get(address);
     if (!entry) {
       entry = {
-        address,
-        target,
         snapshot: this.getViewerSnapshot(target),
-        epoch: null,
-        loadedTurns: [],
-        olderCursor: null,
-        hasOlder: false,
         loadOlderToken: 0,
         snapshotRevision: 0,
         reconnectDelayMs: INITIAL_RECONNECT_MS,
@@ -770,9 +704,6 @@ export class RelatedThreadsStore {
     entry.loadOlderToken += 1;
     entry.headRead?.abort();
     delete entry.headRead;
-    entry.loadedTurns = [];
-    entry.olderCursor = null;
-    entry.hasOlder = false;
     entry.snapshot = {
       ...entry.snapshot,
       turns: [],
@@ -798,7 +729,7 @@ export class RelatedThreadsStore {
     error: unknown,
   ): void {
     const entry = this.viewers.get(relatedThreadAddress(target));
-    if (this.disposed || !entry || entry.disposed || entry.epoch !== epoch) return;
+    if (this.disposed || !entry || entry.disposed || entry.snapshot.epoch !== epoch) return;
     if (error instanceof RelatedThreadsApiError && error.code === "related-thread/stale-epoch") {
       this.reverifyAfterPageEpochChange(entry);
     } else {
@@ -808,7 +739,7 @@ export class RelatedThreadsStore {
 
   noteAuxiliaryHistoryEpochChanged(target: RelatedThreadTarget, epoch: string | null): void {
     const entry = this.viewers.get(relatedThreadAddress(target));
-    if (this.disposed || !entry || entry.disposed || entry.epoch !== epoch) return;
+    if (this.disposed || !entry || entry.disposed || entry.snapshot.epoch !== epoch) return;
     this.reverifyAfterPageEpochChange(entry);
   }
 
@@ -831,7 +762,7 @@ export class RelatedThreadsStore {
 
   noteAuxiliaryHistoryBoundaryUnavailable(target: RelatedThreadTarget, epoch: string | null): void {
     const entry = this.viewers.get(relatedThreadAddress(target));
-    if (this.disposed || !entry || entry.disposed || entry.epoch !== epoch) return;
+    if (this.disposed || !entry || entry.disposed || entry.snapshot.epoch !== epoch) return;
     this.hideHistoryWithUnknownBoundary(entry);
   }
 
@@ -841,7 +772,6 @@ export class RelatedThreadsStore {
     this.clearViewerHistory(entry);
     entry.stopStream?.();
     delete entry.stopStream;
-    entry.epoch = null;
     entry.snapshot = {
       ...entry.snapshot,
       status: staticHead ? "loading" : "reconnecting",
@@ -910,8 +840,9 @@ export class RelatedThreadsStore {
     entry.stopStream?.();
     this.clearViewerReconnect(entry);
     entry.streamEnded = false;
-    const scope = catalogKey(entry.target.parentId, entry.target.kind);
-    let proof = this.entryForCatalog(entry.target.parentId, entry.target.kind).proof;
+    const { target } = entry.snapshot;
+    const scope = catalogKey(target.parentId, target.kind);
+    let proof = this.entryForCatalog(target.parentId, target.kind).proof;
     let observedEpoch = proof.epoch;
     let disconnected = false;
     let stopped = false;
@@ -924,10 +855,10 @@ export class RelatedThreadsStore {
     const active = () => !stopped && !this.disposed && !entry.disposed;
     unsubscribe = this.transport.follow(
       {
-        hostId: entry.target.hostId,
-        parentId: entry.target.parentId,
-        childId: entry.target.childId,
-        kind: entry.target.kind,
+        hostId: target.hostId,
+        parentId: target.parentId,
+        childId: target.childId,
+        kind: target.kind,
       },
       {
         onFrame: (frame: RelatedThreadFollowFrame) => {
@@ -954,34 +885,18 @@ export class RelatedThreadsStore {
             }
             if (this.rememberSummary(frame.summary, frame.epoch, proof))
               observedEpoch = frame.epoch;
-            const reconciled = reconcileViewerSnapshot(
-              {
-                epoch: entry.epoch,
-                loadedTurns: entry.loadedTurns,
-                olderCursor: entry.olderCursor,
-                hasOlder: entry.hasOlder,
-              },
-              frame,
-            );
-            if (reconciled.resetHistory) {
-              entry.loadOlderToken += 1;
-            }
-            entry.epoch = reconciled.epoch;
-            entry.loadedTurns = reconciled.loadedTurns;
-            entry.olderCursor = reconciled.olderCursor;
-            entry.hasOlder = reconciled.hasOlder;
+            const { resetHistory, ...history } = reconcileViewerHistory(entry.snapshot, frame);
+            if (resetHistory) entry.loadOlderToken += 1;
             entry.snapshot = {
-              target: entry.target,
+              target,
               imageRetryGeneration: entry.snapshot.imageRetryGeneration,
               status: "ready",
-              epoch: reconciled.epoch,
+              epoch: frame.epoch,
               summary: frame.summary,
-              turns: reconciled.loadedTurns,
-              nextCursor: reconciled.olderCursor,
-              hasOlder: reconciled.hasOlder,
-              loadingOlder: reconciled.resetHistory ? false : entry.snapshot.loadingOlder,
+              ...history,
+              loadingOlder: !resetHistory && entry.snapshot.loadingOlder,
               liveSupported: frame.liveSupported,
-              ...(!reconciled.resetHistory && entry.snapshot.olderErrorMessage
+              ...(!resetHistory && entry.snapshot.olderErrorMessage
                 ? { olderErrorMessage: entry.snapshot.olderErrorMessage }
                 : {}),
               ...(frame.bodyUnavailableReason
@@ -1059,7 +974,7 @@ export class RelatedThreadsStore {
     mode: "manual" | "static-recovery",
   ): Promise<void> {
     if (this.disposed || entry.disposed || entry.headRead) return;
-    const { target } = entry;
+    const { target } = entry.snapshot;
     const proof = this.entryForCatalog(target.parentId, target.kind).proof;
     const reqToken = ++entry.loadOlderToken;
     const controller = new AbortController();
@@ -1093,10 +1008,6 @@ export class RelatedThreadsStore {
       this.clearViewerReconnect(entry);
       entry.snapshotRevision += 1;
       this.rememberSummary(res.summary, res.epoch, proof);
-      entry.epoch = res.epoch;
-      entry.loadedTurns = res.turns;
-      entry.olderCursor = res.nextCursor;
-      entry.hasOlder = res.hasOlder;
       entry.snapshot = {
         target,
         // Publish the retry with the refreshed URLs, never before the read completes.
@@ -1144,13 +1055,17 @@ export class RelatedThreadsStore {
       entry.disposed ||
       entry.headRead ||
       entry.snapshot.loadingOlder ||
-      !entry.olderCursor
+      !entry.snapshot.nextCursor
     ) {
       return;
     }
-    const cursor = entry.olderCursor;
+    const { nextCursor: cursor, epoch } = entry.snapshot;
     const reqToken = ++entry.loadOlderToken;
-    const reqEpoch = entry.epoch;
+    const isCurrent = () =>
+      !this.disposed &&
+      !entry.disposed &&
+      entry.loadOlderToken === reqToken &&
+      entry.snapshot.epoch === epoch;
     entry.snapshot = { ...entry.snapshot, loadingOlder: true, olderErrorMessage: undefined };
     this.emitViewer(entry);
     try {
@@ -1161,15 +1076,8 @@ export class RelatedThreadsStore {
         kind: target.kind,
         cursor,
       });
-      if (
-        this.disposed ||
-        entry.disposed ||
-        entry.loadOlderToken !== reqToken ||
-        entry.epoch !== reqEpoch
-      ) {
-        return;
-      }
-      if (res.epoch !== reqEpoch) {
+      if (!isCurrent()) return;
+      if (res.epoch !== epoch) {
         this.reverifyAfterPageEpochChange(entry);
         return;
       }
@@ -1177,28 +1085,19 @@ export class RelatedThreadsStore {
         this.hideHistoryWithUnknownBoundary(entry);
         return;
       }
-      const existingIds = new Set(entry.loadedTurns.map((turn) => turn.id));
+      const loaded = entry.snapshot.turns;
+      const existingIds = new Set(loaded.map((turn) => turn.id));
       const older = res.turns.filter((turn) => !existingIds.has(turn.id));
-      entry.loadedTurns = [...older, ...entry.loadedTurns];
-      entry.olderCursor = res.nextCursor;
-      entry.hasOlder = res.hasOlder;
       entry.snapshot = {
         ...entry.snapshot,
-        turns: entry.loadedTurns,
+        turns: [...older, ...loaded],
         nextCursor: res.nextCursor,
         hasOlder: res.hasOlder,
         loadingOlder: false,
       };
       this.emitViewer(entry);
     } catch (error) {
-      if (
-        this.disposed ||
-        entry.disposed ||
-        entry.loadOlderToken !== reqToken ||
-        entry.epoch !== reqEpoch
-      ) {
-        return;
-      }
+      if (!isCurrent()) return;
       if (error instanceof RelatedThreadsApiError && error.code === "related-thread/stale-epoch") {
         this.reverifyAfterPageEpochChange(entry);
         return;

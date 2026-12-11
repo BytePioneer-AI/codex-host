@@ -111,3 +111,38 @@ it("resolveWorkspaceDropAnchor keeps after-drop anchored before hidden siblings 
     beforeWorkspaceId: undefined,
   });
 });
+
+it("reorders projects against their custom section order and keeps other scopes separate", () => {
+  const rows = makeList();
+  const context = {
+    sectionOf: new Map([
+      ["l-1", "release"],
+      ["l-2", "release"],
+      ["l-3", "release"],
+      ["r-a1", "remote-section"],
+      ["r-a2", "remote-section"],
+    ]),
+    sectionOrders: new Map([["release", ["l-3", "l-1", "l-2"]]]),
+  };
+  assert.deepEqual(resolveWorkspaceDropAnchor(rows, "l-3", { id: "l-1", half: "after" }, context), {
+    sectionId: "release",
+    beforeWorkspaceId: "l-2",
+  });
+  assert.deepEqual(resolveWorkspaceDropAnchor(rows, "l-3", { id: "l-2", half: "after" }, context), {
+    sectionId: "release",
+    beforeWorkspaceId: undefined,
+  });
+  assert.equal(
+    resolveWorkspaceDropAnchor(rows, "l-3", { id: "l-1", half: "before" }, context),
+    null,
+  );
+  assert.equal(canReorderWorkspaces(rows, "l-1", "r-b1", context), false);
+  assert.equal(canReorderWorkspaces(rows, "r-a1", "r-a2", context), false);
+  assert.equal(
+    canReorderWorkspaces(rows, "l-1", "l-2", {
+      ...context,
+      parents: new Map([["l-2", "l-3"]]),
+    }),
+    false,
+  );
+});

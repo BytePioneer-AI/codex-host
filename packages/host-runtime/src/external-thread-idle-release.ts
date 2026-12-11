@@ -40,6 +40,7 @@ export class ExternalThreadIdleRelease {
   readonly #closing = new Map<string, Promise<void>>();
   readonly #pending = new Set<Promise<unknown>>();
   readonly #scheduled = new Set<string>();
+  readonly #archivedReleases = new Map<string, { thread: ExternalThread }>();
   /** Nothing is released until the Host applies the saved or default preference. */
   #settings: IdleReleaseSettings = { ...DEFAULT_IDLE_RELEASE_SETTINGS, enabled: false };
   #timer: NodeJS.Timeout | undefined;
@@ -381,6 +382,74 @@ export class ExternalThreadIdleRelease {
   }
 
   /**
+   * Best-effort release after an archive response and notification have been sent.
+   * This ignores only the automatic-release preference and timeout; every safety gate and the
+   * normal bounded close remain unchanged. A Thread that is busy at the attempt is left loaded.
+   */
+  releaseArchived(thread: ExternalThread): void {
+    if (
+      this.#stopped ||
+      !thread.record.archived ||
+      this.options.get(thread.id) !== thread ||
+      this.#archivedReleases.has(thread.id)
+    )
+      return;
+    const release = { thread };
+    this.#archivedReleases.set(thread.id, release);
+    const immediate = setImmediate(() => {
+      if (this.#archivedReleases.get(thread.id) !== release) return;
+      if (this.#stopped || !thread.record.archived || this.options.get(thread.id) !== thread)
+        return this.#archivedReleases.delete(thread.id);
+      if (this.#scheduled.has(thread.id)) {
+        this.#archivedReleases.delete(thread.id);
+        return;
+      }
+      this.#scheduled.add(thread.id);
+      const task = this.options.queue
+        .run(thread.id, async () => {
+          // Unarchive or another request may have changed the Thread while this release waited.
+          const current = (): boolean =>
+            this.#archivedReleases.get(thread.id) === release &&
+            !this.#stopped &&
+            thread.record.archived &&
+            this.options.get(thread.id) === thread;
+          if (!current() || this.#releaseSkipReason(thread, false)) return;
+          if (thread.session.readBackgroundWork) {
+            let background: boolean;
+            try {
+              background = await thread.session.readBackgroundWork();
+            } catch (error) {
+              this.options.diagnose(error);
+              return;
+            }
+            if (background || !current() || this.#releaseSkipReason(thread, false)) return;
+          }
+          const closing = this.#close(thread);
+          this.#closing.set(thread.id, closing);
+          try {
+            await closing;
+          } finally {
+            this.#closing.delete(thread.id);
+          }
+        })
+        .catch(this.options.diagnose)
+        .finally(() => {
+          if (this.#archivedReleases.get(thread.id) === release)
+            this.#archivedReleases.delete(thread.id);
+          this.#scheduled.delete(thread.id);
+        });
+      this.#pending.add(task);
+      void task.finally(() => this.#pending.delete(task));
+    });
+    immediate.unref();
+  }
+
+  cancelArchivedRelease(threadId: string): void {
+    if (!this.#archivedReleases.has(threadId)) return;
+    this.#archivedReleases.delete(threadId);
+  }
+
+  /**
    * Explicit release of every idle Thread, optionally for one Harness. It ignores the `enabled`
    * preference and the timeout, and keeps every other gate plus the per-Thread request queue, so a
    * working Session is reported in `skipped` with its live `list()` reason instead of being closed.
@@ -501,6 +570,7 @@ export class ExternalThreadIdleRelease {
 
   stop(): void {
     this.#stopped = true;
+    this.#archivedReleases.clear();
     this.disable();
   }
 

@@ -12,6 +12,7 @@ import { limitTreeParents } from "../src/thread-tree-watch.js";
 import type { DelegationControlRegistration } from "../src/delegation-types.js";
 import type { JsonObject } from "@codexhost/protocol-core";
 import { afterEach, expect, it, vi } from "vitest";
+import { OfficialAdmissionError } from "../src/codex-runtime/official-work-gate.js";
 import { OfficialRuntimeClient } from "../src/codex-runtime/official-runtime-scope.js";
 import {
   createFixture,
@@ -57,6 +58,44 @@ const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
   vi.restoreAllMocks();
   for (const close of cleanup.splice(0)) await close();
+});
+
+it("reads external delegation parents and durable pins while Codex is unavailable", async () => {
+  const fixture = createFixture();
+  cleanup.push(() => stopFixture(fixture));
+  const child = await startPiThread(fixture);
+  await fixture.mappingStore.createDelegation({
+    delegationId: hostThreadIdSchema.parse("external-delegation"),
+    parentHostThreadId: hostThreadIdSchema.parse("external-parent"),
+    childHostThreadId: hostThreadIdSchema.parse(child),
+    sourceHarnessId: harnessIdSchema.parse("pi"),
+    targetHarnessId: harnessIdSchema.parse("pi"),
+    taskDigest: "a".repeat(64),
+  });
+  const saved = await fixture.mappingStore.listDelegations();
+  const native = vi
+    .spyOn(OfficialRuntimeClient.prototype, "request")
+    .mockRejectedValue(new OfficialAdmissionError("unavailable"));
+  const read = () => fixture.host.handleClientRequest("codexhost/thread/tree/read", {});
+  expect(await read()).toEqual({ result: { parents: { [child]: "external-parent" } } });
+  await fixture.mappingStore.replaceSectionPlacements([
+    {
+      hostThreadId: hostThreadIdSchema.parse(child),
+      section: { id: PINNED, name: "Pinned", appearance: null },
+      enteredAt: new Date().toISOString(),
+      beforeThreadId: null,
+    },
+  ]);
+  expect(await read()).toEqual({ result: { parents: {} } });
+  expect(await fixture.mappingStore.listDelegations()).toEqual(saved);
+  native.mockRejectedValue(new OfficialAdmissionError("busy"));
+  expect(await read()).toMatchObject({ error: { message: "Codex is busy" } });
+  native.mockRejectedValue(new Error("Native sections failed"));
+  expect(await read()).toMatchObject({ error: { message: "Native sections failed" } });
+  native.mockRestore();
+  await fixture.mappingStore.replaceSectionPlacements([]);
+  nativePins();
+  expect(await read()).toEqual({ result: { parents: { [child]: "external-parent" } } });
 });
 
 it("bounds nodes without emitting dangling relationships", () => {

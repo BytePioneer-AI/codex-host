@@ -1,13 +1,10 @@
-import {
-  groupAccountCreditsWindows,
-  type AccountBalanceSnapshot,
-  type AccountCreditsSnapshot,
-  type CodexAccountSummary,
-  type CodexAccountUsageResult,
-  type CodexInstallationState,
-  type HarnessAccountInspectResult,
-  type HarnessInstallationState,
-  type HarnessPluginDescriptor,
+import { groupAccountCreditsWindows } from "@codexhost/shared-contracts/constants";
+import type {
+  AccountBalanceSnapshot,
+  AccountCreditsSnapshot,
+  CodexAccountSummary,
+  CodexAccountUsageResult,
+  HarnessAccountInspectResult,
 } from "@codexhost/shared-contracts";
 import type { QuotaOrbEdge, QuotaOrbPosition } from "./ops-preferences-store.ts";
 
@@ -15,6 +12,7 @@ export type QuotaTone = "normal" | "warn" | "critical";
 
 export interface OpsQuotaWindow {
   readonly label: string;
+  readonly compactLabel?: string;
   readonly scopeLabel?: string;
   readonly usedPercent: number;
   readonly remainingPercent: number;
@@ -40,14 +38,19 @@ export interface OpsAccountQuota {
   readonly balance?: AccountBalanceSnapshot;
 }
 
-export interface OpsCliUpdate {
-  readonly harnessId: string;
-  readonly harnessName: string;
-  readonly currentVersion: string;
-  readonly latestVersion: string;
-  readonly canUpdate: boolean;
-  readonly versionKind: "cli" | "application";
-}
+import {
+  codexInstallationToCliCheckInput,
+  summarizeCliUpdates,
+  type HarnessCliCheckInput,
+  type OpsCliUpdate,
+} from "./cli-update-summary.ts";
+
+export {
+  codexInstallationToCliCheckInput,
+  summarizeCliUpdates,
+  type HarnessCliCheckInput,
+  type OpsCliUpdate,
+};
 
 export interface OpsStripSnapshot {
   readonly accounts: readonly OpsAccountQuota[];
@@ -58,23 +61,22 @@ export interface OpsStripSnapshot {
 export interface OpsQuotaPeriodLabels {
   readonly fiveHour: string;
   readonly fiveHourShort: string;
+  readonly fiveHourCompact?: string;
   readonly sevenDay: string;
   readonly sevenDayShort: string;
+  readonly sevenDayCompact?: string;
   readonly weekly: string;
   readonly weeklyShort: string;
+  readonly weeklyCompact?: string;
   readonly monthly: string;
   readonly monthlyShort: string;
+  readonly monthlyCompact?: string;
   readonly fallback: string;
 }
 
 export interface CodexAccountQuotaInput {
   readonly account: CodexAccountSummary;
   readonly usage: CodexAccountUsageResult;
-}
-
-export interface HarnessCliCheckInput {
-  readonly plugin: Pick<HarnessPluginDescriptor, "id" | "name">;
-  readonly state: HarnessInstallationState;
 }
 
 export function remainingPercent(usedPercent: number): number {
@@ -153,6 +155,44 @@ function codexPlanLabel(planType: CodexAccountSummary["planType"]): string | und
   }
 }
 
+function isChineseLocale(locale: string): boolean {
+  return locale === "zh-CN" || locale.startsWith("zh-");
+}
+
+function compactCustomPeriodLabel(label: string, fallback?: string): string {
+  const trimmed = label.trim();
+  if (!trimmed || (fallback !== undefined && trimmed === fallback)) return trimmed;
+  if (trimmed.endsWith("额度")) {
+    const stripped = trimmed.slice(0, -2).trim();
+    if (stripped) return stripped;
+  }
+  const withoutLimit = trimmed.replace(/\s+limit$/iu, "").trim();
+  if (/^5[\s-]*hour$/iu.test(withoutLimit)) return "5h";
+  if (/^7[\s-]*day$/iu.test(withoutLimit)) return "7d";
+  return withoutLimit || trimmed;
+}
+
+function resolveCompactPeriodLabel(
+  label: string,
+  locale: string,
+  labels: OpsQuotaPeriodLabels,
+): string {
+  const zh = isChineseLocale(locale);
+  if (label === labels.fiveHour || label === labels.fiveHourShort) {
+    return labels.fiveHourCompact ?? (zh ? "5 小时" : "5h");
+  }
+  if (label === labels.sevenDay || label === labels.sevenDayShort) {
+    return labels.sevenDayCompact ?? (zh ? "7 天" : "7d");
+  }
+  if (label === labels.weekly || label === labels.weeklyShort) {
+    return labels.weeklyCompact ?? (zh ? "周" : "Weekly");
+  }
+  if (label === labels.monthly || label === labels.monthlyShort) {
+    return labels.monthlyCompact ?? (zh ? "月" : "Monthly");
+  }
+  return compactCustomPeriodLabel(label, labels.fallback);
+}
+
 function extractCreditsWindows(
   credits: AccountCreditsSnapshot,
   locale: string,
@@ -183,8 +223,10 @@ function extractCreditsWindows(
     for (const item of section.windows) {
       const emptyCap = item.limit === 0;
       const scopeLabel = item.scopeLabel ?? section.title;
+      const compactLabel = resolveCompactPeriodLabel(item.label, locale, labels);
       windows.push({
         label: item.label,
+        ...(compactLabel !== item.label ? { compactLabel } : {}),
         ...(scopeLabel ? { scopeLabel } : {}),
         usedPercent: emptyCap ? 100 : item.usedPercent,
         remainingPercent: emptyCap ? 0 : remainingPercent(item.usedPercent),
@@ -200,13 +242,16 @@ function extractCreditsWindows(
 
 function extractCodexFallbackWindows(
   usage: CodexAccountUsageResult["usage"],
+  locale: string,
   labels: OpsQuotaPeriodLabels,
 ): OpsQuotaWindow[] {
   if (!usage) return [];
   const windows: OpsQuotaWindow[] = [];
   if (usage.planFiveHourUsedPercent !== undefined) {
+    const compactLabel = resolveCompactPeriodLabel(labels.fiveHour, locale, labels);
     windows.push({
       label: labels.fiveHour,
+      ...(compactLabel !== labels.fiveHour ? { compactLabel } : {}),
       usedPercent: usage.planFiveHourUsedPercent,
       remainingPercent: remainingPercent(usage.planFiveHourUsedPercent),
       tone: quotaTone(usage.planFiveHourUsedPercent),
@@ -216,8 +261,10 @@ function extractCodexFallbackWindows(
     });
   }
   if (usage.planSevenDayUsedPercent !== undefined) {
+    const compactLabel = resolveCompactPeriodLabel(labels.sevenDay, locale, labels);
     windows.push({
       label: labels.sevenDay,
+      ...(compactLabel !== labels.sevenDay ? { compactLabel } : {}),
       usedPercent: usage.planSevenDayUsedPercent,
       remainingPercent: remainingPercent(usage.planSevenDayUsedPercent),
       tone: quotaTone(usage.planSevenDayUsedPercent),
@@ -248,6 +295,67 @@ function pickTightestWindow(windows: readonly OpsQuotaWindow[]): OpsQuotaWindow 
   return tightest;
 }
 
+/** Use detail order so each ring stays with its window as the percentages change. */
+export function selectOrbWindowPair(account: OpsAccountQuota) {
+  const windows = account.windows.filter((window) => !window.emptyCap);
+  const [outer, inner] = windows;
+  return windows.length === 2 && outer && inner ? { outer, inner } : undefined;
+}
+
+function normalizeLabelKey(value: string | undefined): string {
+  return (value ?? "").trim().toLowerCase();
+}
+
+function isHarnessNameScope(
+  scopeLabel: string | undefined,
+  account: Pick<OpsAccountQuota, "harnessName" | "shortName">,
+): boolean {
+  const scope = normalizeLabelKey(scopeLabel);
+  if (!scope) return false;
+  return (
+    scope === normalizeLabelKey(account.harnessName) ||
+    scope === normalizeLabelKey(account.shortName)
+  );
+}
+
+/**
+ * Formats concise outer/inner labels for the expanded dual-ring orb readout, stripping
+ * redundant period suffixes, shared model-group prefixes, and Harness-name prefixes.
+ */
+export function formatOrbPairLabels(
+  account: Pick<OpsAccountQuota, "harnessName" | "shortName">,
+  pair: { readonly outer: OpsQuotaWindow; readonly inner: OpsQuotaWindow },
+): { readonly outer: string; readonly inner: string } {
+  const outerBase = pair.outer.compactLabel ?? compactCustomPeriodLabel(pair.outer.label);
+  const innerBase = pair.inner.compactLabel ?? compactCustomPeriodLabel(pair.inner.label);
+  const outerScope = pair.outer.scopeLabel?.trim() || undefined;
+  const innerScope = pair.inner.scopeLabel?.trim() || undefined;
+
+  const sameLabel =
+    normalizeLabelKey(pair.outer.label) === normalizeLabelKey(pair.inner.label) ||
+    normalizeLabelKey(outerBase) === normalizeLabelKey(innerBase);
+  const sameScope =
+    outerScope !== undefined &&
+    innerScope !== undefined &&
+    normalizeLabelKey(outerScope) === normalizeLabelKey(innerScope);
+
+  if (sameLabel && outerScope && innerScope && !sameScope) {
+    return { outer: outerScope, inner: innerScope };
+  }
+
+  const formatSide = (base: string, scope: string | undefined): string => {
+    if (!scope || sameScope || isHarnessNameScope(scope, account)) {
+      return base;
+    }
+    return `${scope} · ${base}`;
+  };
+
+  return {
+    outer: formatSide(outerBase, outerScope),
+    inner: formatSide(innerBase, innerScope),
+  };
+}
+
 export function summarizeAccountQuotas(input: {
   readonly codexAccounts: readonly CodexAccountQuotaInput[];
   readonly harnessInspections: readonly HarnessAccountInspectResult[];
@@ -271,7 +379,7 @@ export function summarizeAccountQuotas(input: {
   for (const { account, usage } of input.codexAccounts) {
     const windows = usage.accountCredits
       ? extractCreditsWindows(usage.accountCredits, input.locale, input.labels)
-      : extractCodexFallbackWindows(usage.usage, input.labels);
+      : extractCodexFallbackWindows(usage.usage, input.locale, input.labels);
     const tightest = pickTightestWindow(windows);
     if (!tightest) continue;
     const plan = codexPlanLabel(account.planType);
@@ -393,7 +501,7 @@ export function mergeLiveQuotaCredits(
   const windows = update.accountCredits
     ? extractCreditsWindows(update.accountCredits, locale, labels)
     : update.fallbackUsage
-      ? extractCodexFallbackWindows(update.fallbackUsage, labels)
+      ? extractCodexFallbackWindows(update.fallbackUsage, locale, labels)
       : [];
   const tightest = pickTightestWindow(windows);
   if (!tightest) return previous;
@@ -429,45 +537,6 @@ export function mergeLiveQuotaCredits(
     windows,
   };
   return sortAccountQuotas([...previous, created]);
-}
-
-export function codexInstallationToCliCheckInput(
-  state: CodexInstallationState,
-): HarnessCliCheckInput | null {
-  if (state.status.status === "notInstalled" || !state.currentVersion) return null;
-  const autoUpdatable = state.source === "cli" && state.installChannel === "npm" && state.canUpdate;
-  return {
-    plugin: { id: "codex", name: "Codex" },
-    state: {
-      currentVersion: state.currentVersion,
-      latestVersion: state.latestVersion,
-      ...(state.latestVersionKind ? { latestVersionKind: state.latestVersionKind } : {}),
-      updateAvailable: state.updateAvailable,
-      canUpdate: autoUpdatable,
-      versionKind: state.source === "desktop" ? "application" : "cli",
-    },
-  };
-}
-
-export function summarizeCliUpdates(checks: readonly HarnessCliCheckInput[]): OpsCliUpdate[] {
-  return checks
-    .filter(
-      ({ state }) =>
-        state.updateAvailable &&
-        state.canUpdate &&
-        state.versionKind !== "application" &&
-        state.latestVersion.trim().length > 0 &&
-        state.latestVersion.toLowerCase() !== "unknown",
-    )
-    .map(({ plugin, state }) => ({
-      harnessId: plugin.id,
-      harnessName: plugin.name,
-      currentVersion: state.currentVersion,
-      latestVersion: state.latestVersion,
-      canUpdate: state.canUpdate,
-      versionKind: state.versionKind ?? "cli",
-    }))
-    .sort((left, right) => left.harnessName.localeCompare(right.harnessName));
 }
 
 export const QUOTA_POPOVER_MAX_HEIGHT = 440;
@@ -709,8 +778,10 @@ export function selectOrbQuotas(
 } {
   // `accounts` is already sorted with percentage quotas ahead of balance-only accounts,
   // so slicing preserves percentage priority while letting balance accounts (e.g. DeepSeek CNY)
-  // appear directly whenever slots remain.
-  const visible = accounts.slice(0, maxOrbs);
+  // appear directly whenever slots remain. When exactly `maxOrbs + 1` accounts exist, show them
+  // all directly rather than spending a full row on a `+1` badge.
+  const limit = maxOrbs > 0 && accounts.length === maxOrbs + 1 ? maxOrbs + 1 : maxOrbs;
+  const visible = accounts.slice(0, limit);
   const overflowCount = Math.max(0, accounts.length - visible.length);
   return { visible, overflowCount };
 }

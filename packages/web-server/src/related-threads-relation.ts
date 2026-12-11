@@ -17,9 +17,6 @@ import { RpcError } from "./transport.ts";
 
 export const LOCAL_HOST_ID = "local";
 
-/** Direct spawn source kind used when listing parent-scoped subagents. */
-export const SUBAGENT_LIST_SOURCE_KINDS = ["subAgentThreadSpawn"] as const;
-
 const INTERNAL_NON_SPAWN_THREAD_SOURCES = new Set([
   "subAgentReview",
   "subAgentCompact",
@@ -29,81 +26,10 @@ const INTERNAL_NON_SPAWN_THREAD_SOURCES = new Set([
   "memory_consolidation",
 ]);
 
-/** Extract direct parent ID from `source.subAgent.thread_spawn.parent_thread_id` if present. */
-export function extractSpawnParentThreadId(source: unknown): string | undefined {
-  if (!isRecord(source)) return undefined;
-  const subAgent = source.subAgent;
-  if (!isRecord(subAgent)) return undefined;
-  const spawn = subAgent.thread_spawn;
-  if (!isRecord(spawn)) return undefined;
-  return nonEmptyString(spawn.parent_thread_id);
-}
-
-/** Check whether a Thread carries an internal non-spawn subagent marker (guardian/review/compact/etc.). */
-export function isInternalNonSpawnSubagent(
-  thread: Pick<ChThread, "source" | "threadSource">,
-): boolean {
-  if (
-    typeof thread.threadSource === "string" &&
-    INTERNAL_NON_SPAWN_THREAD_SOURCES.has(thread.threadSource)
-  ) {
-    return true;
-  }
-  if (typeof thread.source === "string") {
-    return INTERNAL_NON_SPAWN_THREAD_SOURCES.has(thread.source);
-  }
-  if (isRecord(thread.source) && thread.source.subAgent !== undefined) {
-    const subAgent = thread.source.subAgent;
-    if (typeof subAgent === "string") {
-      // e.g. "review", "compact", "memory_consolidation", "guardian"
-      return subAgent !== "thread_spawn";
-    }
-    if (isRecord(subAgent)) {
-      if (isRecord(subAgent.thread_spawn)) return false;
-      // e.g. { other: "guardian" }, { other: "guardian_review" }, { review: ... }, etc.
-      return true;
-    }
-    return true;
-  }
-  return false;
-}
-
-/** Check whether a Thread carries any subagent source marker (spawn or internal). */
-export function hasSubagentSource(thread: Pick<ChThread, "source" | "threadSource">): boolean {
-  if (
-    typeof thread.threadSource === "string" &&
-    (thread.threadSource === "subAgent" ||
-      thread.threadSource === "subagent" ||
-      thread.threadSource === "subAgentThreadSpawn" ||
-      INTERNAL_NON_SPAWN_THREAD_SOURCES.has(thread.threadSource))
-  ) {
-    return true;
-  }
-  if (typeof thread.source === "string") {
-    return (
-      thread.source.toLowerCase().startsWith("subagent") ||
-      INTERNAL_NON_SPAWN_THREAD_SOURCES.has(thread.source)
-    );
-  }
-  if (isRecord(thread.source) && thread.source.subAgent !== undefined) {
-    return true;
-  }
-  return false;
-}
-
-/** True only when the Thread explicitly marks a direct `thread_spawn` subagent (not guardian/review/compact). */
-export function hasDirectSpawnMarker(thread: Pick<ChThread, "source" | "threadSource">): boolean {
-  if (isInternalNonSpawnSubagent(thread)) return false;
-  if (extractSpawnParentThreadId(thread.source) !== undefined) return true;
-  if (thread.threadSource === "subAgentThreadSpawn") return true;
-  if (
-    isRecord(thread.source) &&
-    isRecord(thread.source.subAgent) &&
-    isRecord(thread.source.subAgent.thread_spawn)
-  ) {
-    return true;
-  }
-  return false;
+/** Only the structured official spawn carries a source parent or agent identity. */
+export function directSpawnSource(source: unknown): Record<string, unknown> | undefined {
+  const subAgent = isRecord(source) ? source.subAgent : undefined;
+  return isRecord(subAgent) && isRecord(subAgent.thread_spawn) ? subAgent.thread_spawn : undefined;
 }
 
 export function sourceKindLabel(thread: Pick<ChThread, "source" | "threadSource">): string | null {
@@ -149,9 +75,21 @@ export type ThreadVisibilityClassification =
 export function classifyThreadVisibility(thread: ChThread): ThreadVisibilityClassification {
   const attached = nonEmptyString(thread.attachedToThreadId);
   const directParent = nonEmptyString(thread.parentThreadId);
-  const spawnParent = extractSpawnParentThreadId(thread.source);
-  const subagentMarked = hasSubagentSource(thread);
-  const internalNonSpawn = isInternalNonSpawnSubagent(thread);
+  const { source, threadSource } = thread;
+  const subAgent = isRecord(source) ? source.subAgent : undefined;
+  const spawn = directSpawnSource(source);
+  const spawnParent = nonEmptyString(spawn?.parent_thread_id);
+  const internalNonSpawn =
+    (typeof threadSource === "string" && INTERNAL_NON_SPAWN_THREAD_SOURCES.has(threadSource)) ||
+    (typeof source === "string" && INTERNAL_NON_SPAWN_THREAD_SOURCES.has(source)) ||
+    (subAgent !== undefined && subAgent !== "thread_spawn" && !spawn);
+  const subagentMarked =
+    internalNonSpawn ||
+    subAgent !== undefined ||
+    threadSource === "subAgent" ||
+    threadSource === "subagent" ||
+    threadSource === "subAgentThreadSpawn" ||
+    (typeof source === "string" && source.toLowerCase().startsWith("subagent"));
 
   if (thread.ephemeral === true) {
     return { visibility: "hidden-unviewable", reason: "ephemeral" };
@@ -177,7 +115,7 @@ export function classifyThreadVisibility(thread: ChThread): ThreadVisibilityClas
         reason: subagentParent === thread.id ? "relation-conflict" : "unverifiable-subagent",
       };
     }
-    if (!hasDirectSpawnMarker(thread)) {
+    if (!spawn && threadSource !== "subAgentThreadSpawn") {
       return { visibility: "hidden-unviewable", reason: "unverifiable-subagent" };
     }
     return { visibility: "viewable", kind: "subagent", parentId: subagentParent };
@@ -228,6 +166,7 @@ export function guardHiddenDirectSessionLookup(thread: ChThread): void {
 
 /** Verify whether a Thread's metadata qualifies as a visible main-view parent conversation. */
 export function isVisibleMainParentThread(thread: ChThread): boolean {
-  if (isArchivedOfficialThread(thread) || thread.ephemeral === true) return false;
-  return classifyThreadVisibility(thread).visibility === "ordinary";
+  return (
+    !isArchivedOfficialThread(thread) && classifyThreadVisibility(thread).visibility === "ordinary"
+  );
 }

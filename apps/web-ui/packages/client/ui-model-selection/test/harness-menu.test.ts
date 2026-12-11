@@ -90,4 +90,40 @@ describe("buildHarnessMenuLayout", () => {
 
     expect(layout.showHideUnusedCta).toBe(true);
   });
+
+  it("honors custom Codex order in Main and folds Codex into More when listed in moreHarnesses", () => {
+    const reordered = buildHarnessMenuLayout({
+      harnesses: [
+        { id: "codex", name: "Codex", models: [{ id: "gpt-5.4", name: "GPT-5.4" }] },
+        { id: "claude-code", name: "Claude Code", models: [{ id: "opus", name: "Opus" }] },
+        { id: "pi", name: "Pi", models: [{ id: "pi-1", name: "Pi 1" }] },
+      ],
+      failures: [],
+      notInstalled: [],
+      harnessOrder: ["claude-code", "codex", "pi"],
+      moreHarnesses: [],
+      boundHarnessId: null,
+      boundHandoffEnabled: false,
+    });
+    expect(reordered.main.map((entry) => entry.id)).toEqual(["claude-code", "codex", "pi"]);
+    expect(reordered.more).toEqual([]);
+
+    const folded = buildHarnessMenuLayout({
+      harnesses: [
+        { id: "codex", name: "Codex", models: [{ id: "gpt-5.4", name: "GPT-5.4" }] },
+        { id: "claude-code", name: "Claude Code", models: [{ id: "opus", name: "Opus" }] },
+      ],
+      failures: [],
+      notInstalled: [{ id: "devin", name: "Devin" }],
+      harnessOrder: ["claude-code", "devin", "codex"],
+      moreHarnesses: ["codex", "devin"],
+      boundHarnessId: null,
+      boundHandoffEnabled: false,
+    });
+    expect(folded.main.map((entry) => entry.id)).toEqual(["claude-code"]);
+    expect(folded.more.map((entry) => [entry.id, entry.kind])).toEqual([
+      ["codex", "ready"],
+      ["devin", "notInstalled"],
+    ]);
+  });
 });

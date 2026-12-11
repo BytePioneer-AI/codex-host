@@ -1447,73 +1447,42 @@ it("paginates legacy 25-turn official history all the way to turn 1, surfaces co
   related.register(rpc, streams);
   t.after(() => related.close());
 
-  // 1. Legacy 25-turn pagination (default 10): 16..25 -> 6..15 -> 1..5 -> hasOlder=false
-  const p1 = await rpc.dispatch(RELATED_THREADS_READ_METHOD, {
-    args: { hostId: "local", parentId: "parent-1", childId: "legacy-25", kind: "subagent" },
-  });
-  assert.equal(p1.ok, true);
-  const v1 = p1.value as RelatedThreadReadResponse;
-  assert.deepEqual(
-    v1.turns.map((turn) => turn.id),
-    turns25.slice(15, 25).map((turn) => turn.id),
-  );
-  assert.equal(v1.hasOlder, true);
-  assert.ok(v1.nextCursor);
+  const parentScope = { hostId: "local", parentId: "parent-1" };
+  const legacy = { ...parentScope, childId: "legacy-25", kind: "subagent" };
+  // Traversing all three pages catches a lost, duplicated, or unstable anchor.
+  let cursor: string | null = null;
+  for (const [start, end] of [
+    [15, 25],
+    [5, 15],
+    [0, 5],
+  ] as const) {
+    const page = await rpc.dispatch(RELATED_THREADS_READ_METHOD, {
+      args: cursor ? { ...legacy, cursor } : legacy,
+    });
+    assert.equal(page.ok, true);
+    const value = page.value as RelatedThreadReadResponse;
+    assert.deepEqual(
+      value.turns.map((turn) => turn.id),
+      turns25.slice(start, end).map((turn) => turn.id),
+    );
+    assert.equal(value.hasOlder, start > 0);
+    if (start > 0) assert.ok(value.nextCursor);
+    else assert.equal(value.nextCursor, null);
+    cursor = value.nextCursor;
+  }
 
-  const p2 = await rpc.dispatch(RELATED_THREADS_READ_METHOD, {
-    args: {
-      hostId: "local",
-      parentId: "parent-1",
-      childId: "legacy-25",
-      kind: "subagent",
-      cursor: v1.nextCursor,
-    },
-  });
-  assert.equal(p2.ok, true);
-  const v2 = p2.value as RelatedThreadReadResponse;
-  assert.deepEqual(
-    v2.turns.map((turn) => turn.id),
-    turns25.slice(5, 15).map((turn) => turn.id),
-  );
-  assert.equal(v2.hasOlder, true);
-
-  const p3 = await rpc.dispatch(RELATED_THREADS_READ_METHOD, {
-    args: {
-      hostId: "local",
-      parentId: "parent-1",
-      childId: "legacy-25",
-      kind: "subagent",
-      cursor: v2.nextCursor,
-    },
-  });
-  assert.equal(p3.ok, true);
-  const v3 = p3.value as RelatedThreadReadResponse;
-  assert.deepEqual(
-    v3.turns.map((turn) => turn.id),
-    turns25.slice(0, 5).map((turn) => turn.id),
-  );
-  assert.equal(v3.hasOlder, false);
-  assert.equal(v3.nextCursor, null);
-
-  // 2. External cold-read-unsupported & unknown-inherited-boundary preserve summary and NEVER call thread/turns/list
-  const kimiRes = await rpc.dispatch(RELATED_THREADS_READ_METHOD, {
-    args: { hostId: "local", parentId: "parent-1", childId: "cold-kimi-sc", kind: "sidechat" },
-  });
-  assert.equal(kimiRes.ok, true);
-  assert.equal(
-    (kimiRes.value as RelatedThreadReadResponse).bodyUnavailableReason,
-    "cold-read-unsupported",
-  );
-  assert.deepEqual((kimiRes.value as RelatedThreadReadResponse).turns, []);
-
-  const boundRes = await rpc.dispatch(RELATED_THREADS_READ_METHOD, {
-    args: { hostId: "local", parentId: "parent-1", childId: "unknown-bound-sc", kind: "sidechat" },
-  });
-  assert.equal(boundRes.ok, true);
-  assert.equal(
-    (boundRes.value as RelatedThreadReadResponse).bodyUnavailableReason,
-    "unknown-inherited-boundary",
-  );
+  for (const [childId, reason] of [
+    ["cold-kimi-sc", "cold-read-unsupported"],
+    ["unknown-bound-sc", "unknown-inherited-boundary"],
+  ]) {
+    const result = await rpc.dispatch(RELATED_THREADS_READ_METHOD, {
+      args: { ...parentScope, childId, kind: "sidechat" },
+    });
+    assert.equal(result.ok, true);
+    const page = result.value as RelatedThreadReadResponse;
+    assert.equal(page.bodyUnavailableReason, reason);
+    assert.deepEqual(page.turns, []);
+  }
   assert.equal(
     mock.requests.some(
       (r) =>
@@ -1523,21 +1492,18 @@ it("paginates legacy 25-turn official history all the way to turn 1, surfaces co
     false,
   );
 
-  // 3. Epoch change during second ownership read in handleList -> stale-epoch error!
+  // The second ownership read belongs to a new Host epoch.
   flipEpochOnOwnership = true;
   const staleList = await rpc.dispatch(RELATED_THREADS_LIST_METHOD, {
-    args: { hostId: "local", parentId: "parent-1", kind: "subagent" },
+    args: { ...parentScope, kind: "subagent" },
   });
   assert.equal(staleList.ok, false);
   assert.equal(staleList.error.code, "related-thread/stale-epoch");
 
-  // 4. followThread fails once -> initial frame liveSupported: false -> automatic retry succeeds -> liveSupported: true!
+  // Failed attach initially yields a snapshot without live support; retry restores it.
   const followHandler = streams.handlers.get(RELATED_THREADS_FOLLOW_METHOD)!;
   const viewer = makeSink();
-  await followHandler(
-    { hostId: "local", parentId: "parent-1", childId: "legacy-25", kind: "subagent" },
-    viewer.sink,
-  );
+  await followHandler(legacy, viewer.sink);
   const firstFrame = viewer.frames[0] as Extract<RelatedThreadFollowFrame, { type: "snapshot" }>;
   assert.equal(firstFrame.type, "snapshot");
   assert.equal(firstFrame.liveSupported, false);
@@ -1554,118 +1520,33 @@ it("paginates legacy 25-turn official history all the way to turn 1, surfaces co
 
 it("prefers subagent nickname/path/role over workspace cwd fallback when building related summaries", async () => {
   const mock = createMockHost();
-  const parent: MockHostThread = {
-    id: "parent-title",
-    owner: "codex",
-    cwd: "D:\\Github",
-    modelProvider: "openai",
-    name: "Parent Task",
-    createdAt: 1_700_000_000,
-    updatedAt: 1_700_000_100,
-    status: { type: "idle" },
-    turns: [],
-    historyMode: "paginated",
-  };
-  mock.threads.set(parent.id, parent);
-  mock.threads.set("sub-nick-path", {
-    id: "sub-nick-path",
-    owner: "codex",
-    cwd: "D:\\Github",
-    modelProvider: "magpie",
-    name: null,
-    preview: "",
-    createdAt: 1_700_000_010,
-    updatedAt: 1_700_000_090,
-    status: { type: "notLoaded" },
-    turns: [],
-    historyMode: "paginated",
-    parentThreadId: parent.id,
-    agentNickname: "Gauss",
-    agentRole: null,
-    source: {
-      subAgent: {
-        thread_spawn: {
-          parent_thread_id: parent.id,
-          depth: 1,
-          agent_path: "/root/product_research",
-          agent_nickname: "Gauss",
-          agent_role: null,
-        },
-      },
-    },
-  });
-  mock.threads.set("sub-nick-only", {
-    id: "sub-nick-only",
-    owner: "codex",
-    cwd: "D:\\Github",
-    modelProvider: "openai",
-    name: null,
-    preview: "",
-    createdAt: 1_700_000_011,
-    updatedAt: 1_700_000_080,
-    status: { type: "notLoaded" },
-    turns: [],
-    historyMode: "paginated",
-    parentThreadId: parent.id,
-    source: {
-      subAgent: {
-        thread_spawn: {
-          parent_thread_id: parent.id,
-          depth: 1,
-          agent_path: "/root",
-          agent_nickname: "Mendel",
-        },
-      },
-    },
-  });
-  mock.threads.set("sub-path-only", {
-    id: "sub-path-only",
-    owner: "codex",
-    cwd: "D:\\Github",
-    modelProvider: "openai",
-    name: null,
-    preview: "",
-    createdAt: 1_700_000_012,
-    updatedAt: 1_700_000_070,
-    status: { type: "notLoaded" },
-    turns: [],
-    historyMode: "paginated",
-    parentThreadId: parent.id,
-    source: {
-      subAgent: {
-        thread_spawn: {
-          parent_thread_id: parent.id,
-          depth: 1,
-          agent_path: "/root/case_audit",
-        },
-      },
-    },
-  });
-  mock.threads.set("sub-explicit-name", {
-    id: "sub-explicit-name",
-    owner: "codex",
-    cwd: "D:\\Github",
-    modelProvider: "openai",
-    name: "Explicit Worker Title",
-    preview: "",
-    createdAt: 1_700_000_013,
-    updatedAt: 1_700_000_060,
-    status: { type: "notLoaded" },
-    turns: [],
-    historyMode: "paginated",
-    parentThreadId: parent.id,
-    agentNickname: "Plato",
-    source: {
-      subAgent: {
-        thread_spawn: {
-          parent_thread_id: parent.id,
-          depth: 1,
-          agent_path: "/root/audit_skill",
-          agent_nickname: "Plato",
-        },
-      },
-    },
-  });
+  const cwd = "D:\\Github";
+  const parent = mock.add("parent-title", cwd, { name: "Parent Task" });
+  const addWorker = (
+    id: string,
+    spawn: Record<string, string | null>,
+    overrides: Partial<MockHostThread> = {},
+  ) =>
+    mock.add(id, cwd, {
+      name: null,
+      preview: "",
+      status: { type: "notLoaded" },
+      parentThreadId: parent.id,
+      source: { subAgent: { thread_spawn: { parent_thread_id: parent.id, depth: 1, ...spawn } } },
+      ...overrides,
+    });
+  addWorker(
+    "sub-nick-path",
+    { agent_path: "/root/product_research", agent_nickname: "Gauss", agent_role: null },
+    { modelProvider: "magpie", agentNickname: "Gauss", agentRole: null },
+  );
+  addWorker("sub-nick-only", { agent_path: "/root", agent_nickname: "Mendel" });
+  addWorker("sub-path-only", { agent_path: "/root/case_audit" });
+  addWorker(
+    "sub-explicit-name",
+    { agent_path: "/root/audit_skill", agent_nickname: "Plato" },
+    { name: "Explicit Worker Title", agentNickname: "Plato" },
+  );
 
   const rpc = new RpcRegistry();
   const streams = new StreamRegistry();
@@ -1686,16 +1567,8 @@ it("prefers subagent nickname/path/role over workspace cwd fallback when buildin
   assert.equal(byId.get("sub-explicit-name")?.title, "Explicit Worker Title");
 
   // Official Codex thread/read reports lowercase threadSource: "subagent"; even without source.subAgent it must stay hidden.
-  mock.threads.set("orphan-lowercase-subagent", {
-    id: "orphan-lowercase-subagent",
-    owner: "codex",
-    cwd: "D:\\Github",
-    modelProvider: "openai",
-    createdAt: 1_700_000_014,
-    updatedAt: 1_700_000_050,
+  mock.add("orphan-lowercase-subagent", cwd, {
     status: { type: "notLoaded" },
-    turns: [],
-    historyMode: "paginated",
     threadSource: "subagent",
   });
   const lowerProbe = await rpc.dispatch(RELATED_THREADS_READ_METHOD, {

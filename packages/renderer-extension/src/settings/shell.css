@@ -596,9 +596,16 @@
 .settings-connection-host-tab:focus-visible,
 .settings-connection-row:focus-visible,
 .settings-connection-install-link:focus-visible,
-.settings-connection-view-error:focus-visible {
+.settings-connection-view-error:focus-visible,
+.settings-connection-row__group-toggle:focus-visible {
   outline: 2px solid var(--settings-focus);
   outline-offset: 1px;
+}
+
+.settings-connection-group-divider--toggle:focus-visible,
+.settings-connection-group-reset:focus-visible {
+  outline: 2px solid var(--settings-focus);
+  outline-offset: -2px;
 }
 
 .settings-connection-host-tabs {
@@ -834,8 +841,9 @@
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
+  padding: 0;
   color: var(--settings-muted);
   background: transparent;
   border: 0;
@@ -843,9 +851,31 @@
   cursor: pointer;
 }
 
-.settings-connection-row__group-toggle:hover {
+.settings-connection-row__group-toggle:hover:not(:disabled) {
   color: var(--settings-text);
   background: var(--settings-hover);
+}
+
+.settings-connection-row__group-toggle:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .settings-connection-row__group-toggle {
+    opacity: 0.34;
+    transition:
+      opacity 120ms ease,
+      color 120ms ease,
+      background-color 120ms ease;
+  }
+
+  .settings-connection-row:hover .settings-connection-row__group-toggle:not(:disabled),
+  .settings-connection-row:focus-within .settings-connection-row__group-toggle:not(:disabled),
+  .settings-connection-row__group-toggle:hover:not(:disabled),
+  .settings-connection-row__group-toggle:focus-visible {
+    opacity: 1;
+  }
 }
 
 .settings-connection-group-divider {
@@ -854,6 +884,7 @@
   font-size: 10px;
   font-weight: 600;
   line-height: 16px;
+  font-variant-numeric: tabular-nums;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   /* No border-top here: the row immediately above already carries its own
@@ -861,8 +892,44 @@
      it), so adding one here would double the separator line. */
 }
 
+.settings-connection-group-divider--toggle {
+  display: flex;
+  width: 100%;
+  min-height: 38px;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 12px;
+  color: var(--settings-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  text-transform: none;
+  letter-spacing: 0;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+
+.settings-connection-group-divider--toggle[aria-expanded="true"] {
+  border-bottom: 1px solid var(--settings-divider);
+}
+
+.settings-connection-group-divider--toggle:hover {
+  color: var(--settings-text);
+  background: var(--settings-hover);
+}
+
+.settings-connection-group-divider[data-connection-drag-over="true"],
 .settings-connection-group-more[data-connection-drag-over="true"] {
-  background: rgb(51 156 255 / 8%);
+  color: var(--settings-focus);
+  background: color-mix(in srgb, var(--settings-focus) 10%, transparent);
+}
+
+.settings-connection-group-divider[data-connection-drag-over="true"] {
+  box-shadow: inset 0 0 0 1.5px var(--settings-focus);
 }
 
 .settings-connection-group-hint {
@@ -1098,6 +1165,20 @@
   font-size: 11px;
   font-variant-ligatures: none;
   word-break: break-all;
+}
+
+@media (pointer: coarse) {
+  .settings-connection-row__group-toggle,
+  .settings-connection-install-link {
+    width: 44px;
+    height: 44px;
+    opacity: 1;
+  }
+
+  .settings-connection-group-divider--toggle,
+  .settings-connection-group-reset {
+    min-height: 44px;
+  }
 }
 
 @container settings-connections (max-width: 520px) {

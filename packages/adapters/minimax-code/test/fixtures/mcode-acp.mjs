@@ -580,6 +580,24 @@ if (process.argv.includes("--version")) {
           result(id, { stopReason: "end_turn" });
           break;
         }
+        if (input === "missing ledger") {
+          update({
+            sessionUpdate: "tool_call",
+            toolCallId: "ledger-tool",
+            name: "read",
+            kind: "other",
+          });
+          update({
+            sessionUpdate: "tool_call_update",
+            toolCallId: "ledger-tool",
+            status: "completed",
+            rawInput: {},
+            rawOutput: {},
+          });
+          text("ledger-output", "answer");
+          result(id, { stopReason: "end_turn" });
+          break;
+        }
         if (input === "cancel") break;
         if (input === "sealing") {
           journal("sealing", "sealing-output", input, undefined, "running");

@@ -583,6 +583,9 @@ export class MiniMaxSession implements HarnessSession {
     clearTimeout(turn.cancelTimer);
     this.#closeInteractions();
     let nativeTurnRef: NativeTurnRef | undefined;
+    // True while correlation could not complete because the native history was
+    // still absent or mid-flight, as opposed to definitively ambiguous.
+    let historyPending = false;
     const terminal =
       outcome.status === "succeeded"
         ? "completed"
@@ -607,7 +610,12 @@ export class MiniMaxSession implements HarnessSession {
           } catch (error) {
             if (!(error instanceof MiniMaxError) || error.code !== "sessionNotFound") throw error;
           }
-          if (nativeTurnRef || Date.now() >= until) break;
+          if (nativeTurnRef) break;
+          // The native ledger/SQLite row has not landed yet (or the Turn row is
+          // still incomplete); keep polling rather than treating this as a
+          // failed correlation.
+          historyPending = true;
+          if (Date.now() >= until) break;
           await delay(50);
         } while (true);
       } else if (outcome.status === "failed" && before && this.#transport.pid !== undefined) {
@@ -633,8 +641,10 @@ export class MiniMaxSession implements HarnessSession {
         status: "failed",
         error: nativeError(
           new MiniMaxError(
-            "protocolError",
-            "MiniMax Code completed without a uniquely correlated durable Turn",
+            historyPending ? "unavailable" : "protocolError",
+            historyPending
+              ? "MiniMax Code durable history has not landed yet; the Turn may be retried"
+              : "MiniMax Code completed without a uniquely correlated durable Turn",
           ),
         ),
       };

@@ -850,6 +850,19 @@ test.each([
   expect(result.nativeTurnRef).toBeUndefined();
 });
 
+test("treats a not-yet-persisted durable history as a retryable unavailable failure", async () => {
+  const session = value(await adapter.open({ kind: "create", cwd, prewarm: true }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute(start("missing ledger")));
+  const result = await completed(outputs);
+  expect(result.outcome).toMatchObject({
+    status: "failed",
+    error: { code: "unavailable", retryable: true },
+  });
+  expect(result.nativeTurnRef).toBeUndefined();
+  await session.close();
+});
+
 test.each(["owned", "foreign", "ambiguous", "unclaimed"])(
   "retains an output-free failure's identity only with unique current-process ownership (%s)",
   async (ownership) => {

@@ -3,7 +3,6 @@ import type {} from "@deepseek-ai/dsh-client-ui-chat/client";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   IconCheckOutlineRegular,
-  IconChevronDownOutlineRegular,
   IconChevronRightOutlineRegular,
   IconCopyOutlineRegular,
   Tooltip,
@@ -80,8 +79,8 @@ export function QuestionReplyBubble({
           <span className={css.labelRow}>
             {/* The caret is the only sign the bubble opens; the label alone
                 reads as plain text. Its state is on the button already. */}
-            <span className={css.caret} aria-hidden="true">
-              {open ? <IconChevronDownOutlineRegular /> : <IconChevronRightOutlineRegular />}
+            <span className={css.caret} data-open={open || undefined} aria-hidden="true">
+              <IconChevronRightOutlineRegular />
             </span>
             <span className={css.label}>{label}</span>
           </span>
@@ -137,10 +136,18 @@ export function QuestionReplyBubble({
           <button
             type="button"
             className={css.action}
+            data-copied={copied || undefined}
             aria-label={copied ? t("copied") : t("copy")}
             onClick={onCopy}
           >
-            {copied ? <IconCheckOutlineRegular /> : <IconCopyOutlineRegular />}
+            <span className={css.copyGlyphStack} aria-hidden="true">
+              <span className={css.copyGlyph}>
+                <IconCopyOutlineRegular />
+              </span>
+              <span className={css.checkGlyph}>
+                <IconCheckOutlineRegular />
+              </span>
+            </span>
           </button>
         </Tooltip>
       </div>

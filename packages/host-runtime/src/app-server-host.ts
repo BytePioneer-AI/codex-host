@@ -6156,15 +6156,21 @@ export class AppServerHost {
    * Converges Delegations left creating/running by a previous Host process
    * (crash or restart) into interrupted.
    *
-   * On startup the in-process external runtime is empty and the Mapping Store
-   * lock keeps another live Host from owning this directory, so a persisted
-   * busy Delegation with no live runtime member belongs to an exited process.
-   * Delegations this Host starts later are written through createDelegation /
-   * setDelegationStatus and never pass through this pass, so live Delegations
-   * are left untouched. Without this convergence the busy fallback would
-   * project the stale child as running forever in the catalog.
+   * Only the execution owner runs this reconciliation. A viewer Host attached
+   * to an in-process shared store owner shares the same Mapping Store instance,
+   * and its own #externalRuntime is empty by construction; converging there
+   * would wrongly mark Delegations the live owner is still running as
+   * interrupted. The viewer therefore skips the pass, and only the owner — which
+   * owns the runtime state and has no sharedExternalStoreOwner adapter — performs
+   * it. On the owner side the in-process external runtime is empty at startup,
+   * so a persisted busy Delegation with no live runtime member belongs to an
+   * exited process. Delegations this Host starts later are written through
+   * createDelegation / setDelegationStatus and never revisit this pass, so live
+   * Delegations are left untouched. Without the convergence the busy fallback
+   * would project the stale child as running forever in the catalog.
    */
   async #interruptResidualDelegations(): Promise<void> {
+    if (this.#activeSharedExternalStoreOwner() !== undefined) return;
     const delegations = await this.#repository.listDelegations();
     for (const delegation of delegations) {
       if (

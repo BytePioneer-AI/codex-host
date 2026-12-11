@@ -141,25 +141,74 @@ it("converges a previous-process busy Delegation to interrupted instead of proje
     // A second Host restarts over the same on-disk store; the residual busy record is converged.
     stubEmptyOfficialList();
     const second = createFixture({ mappingStoreDirectory: directory });
-    await second.ready;
+    try {
+      await second.ready;
 
-    // The stale child must not be projected as running through the real catalog entry:
-    // with the residual record converged to a terminal state the busy fallback does not fire.
-    const restoredRow = await catalogThread(second, started.threadId);
-    expect((restoredRow as JsonObject).status).toMatchObject({
-      type: expect.not.stringMatching(/active/),
-    });
-    const after = await second.mappingStore.getDelegationByChild(
-      hostThreadIdSchema.parse(started.threadId),
-    );
-    expect(after).toMatchObject({ status: "interrupted" });
-
-    await stopFixture(second);
+      // The stale child must not be projected as running through the real catalog entry:
+      // with the residual record converged to a terminal state the busy fallback does not fire.
+      const restoredRow = await catalogThread(second, started.threadId);
+      expect((restoredRow as JsonObject).status).toMatchObject({
+        type: expect.not.stringMatching(/active/),
+      });
+      const after = await second.mappingStore.getDelegationByChild(
+        hostThreadIdSchema.parse(started.threadId),
+      );
+      expect(after).toMatchObject({ status: "interrupted" });
+    } finally {
+      await stopFixture(second);
+    }
   } finally {
     if (first) {
       first.desktopInput.end();
       await first.running.catch(() => undefined);
     }
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it("does not converge the owner's running Delegation from a Viewer attached to the shared store", async () => {
+  const ownerRegistration = Promise.withResolvers<DelegationControlApi>();
+  const owner = createFixture({
+    onDelegationApi: (value) => {
+      ownerRegistration.resolve(value);
+      return undefined;
+    },
+  });
+  await owner.ready;
+  const ownerApi = await ownerRegistration.promise;
+  const parentThreadId = await startPiThread(owner);
+  const started = await ownerApi.start({
+    harnessId: "pi",
+    task: "owner delegation still running",
+    cwd: "/synthetic",
+    parentThreadId,
+    requestId: "req-residual-viewer",
+  });
+  if (!owner.adapter.sessions[1]) throw new Error("Missing owner child Pi Session");
+
+  // The Viewer shares the owner's Mapping Store and reads through the live owner
+  // adapter. It has no runtime of its own, so it must not run the startup
+  // convergence — doing so would interrupt Delegations the owner is still running.
+  const viewerOwner = {
+    isClosed: () => false,
+    listRuntimeState: () => null,
+    projectSectionPlacements: (placements) => placements,
+  };
+  const viewer = createFixture({
+    mappingStore: owner.mappingStore,
+    closeMappingStoreOnExit: false,
+    sharedExternalStoreOwner: viewerOwner,
+  });
+  try {
+    await viewer.ready;
+
+    // The owner's still-running Delegation survives the Viewer startup untouched.
+    const delegation = await owner.mappingStore.getDelegationByChild(
+      hostThreadIdSchema.parse(started.threadId),
+    );
+    expect(delegation).toMatchObject({ status: "running" });
+  } finally {
+    await stopFixture(viewer);
+    await stopFixture(owner);
   }
 });

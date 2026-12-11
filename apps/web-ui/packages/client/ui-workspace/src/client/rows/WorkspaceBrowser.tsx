@@ -111,7 +111,6 @@ import { ProjectRowItem, type RowDragProps, SearchResultItem, SessionNodeItem } 
 import { ProjectDefaultHarnessDialog } from "./ProjectDefaultHarnessDialog.tsx";
 import { ThreadTreeRows } from "./ThreadTreeControls.tsx";
 import { AnimatedRows } from "./AnimatedRows.tsx";
-import { useRelativeTimeNow } from "./relative-time-clock.ts";
 import { navigateSidebar, syncSidebarTabStop } from "./sidebar-keyboard.ts";
 import { PinnedSection, type SectionDragInteraction } from "./PinnedSection.tsx";
 import { SessionListError } from "./SessionListError.tsx";
@@ -1049,7 +1048,6 @@ function SessionTree({
     groupRooms.length,
     forestRoots,
   ]);
-  const now = useRelativeTimeNow();
   const sessionWindow = (group: GroupNode) =>
     sidebarWindow(
       group.sessions,
@@ -1485,7 +1483,6 @@ function SessionTree({
           showHost={!group.remote && !(workspaceId === undefined && singleRemoteHostScoped)}
           node={node}
           currentId={current}
-          now={now}
           onOpen={open}
           onRenameRequest={onSessionRenameRequest}
           renderSlot={renderSlot}
@@ -1879,7 +1876,6 @@ function SessionTree({
           }
           sectionDrag={sectionDrag.interaction}
           currentId={current}
-          now={now}
           showHost={!singleRemoteHostScoped}
           onOpen={open}
           onRenameRequest={onSessionRenameRequest}
@@ -1916,7 +1912,6 @@ function SessionTree({
           onSectionAddProject={onSectionAddProject}
           sectionDrag={sectionRowDrag}
           currentId={current}
-          now={now}
           showHost={!singleRemoteHostScoped}
           onOpen={open}
           onRenameRequest={onSessionRenameRequest}
@@ -2315,7 +2310,6 @@ function FlatList({
     },
     list.byId,
   );
-  const now = useRelativeTimeNow();
   return (
     <div
       className={clsx(css.treeBody, css.wide)}
@@ -2388,7 +2382,6 @@ function FlatList({
           }
           sectionDrag={sectionDrag.interaction}
           currentId={currentId}
-          now={now}
           showHost={!singleRemoteHostScoped}
           onOpen={open}
           onRenameRequest={onSessionRenameRequest}
@@ -2421,7 +2414,6 @@ function FlatList({
           onSectionAddProject={onSectionAddProject}
           sectionDrag={sectionDrag.interaction}
           currentId={currentId}
-          now={now}
           showHost={!singleRemoteHostScoped}
           onOpen={open}
           onRenameRequest={onSessionRenameRequest}
@@ -2542,7 +2534,6 @@ function FlatList({
                     node={node}
                     showHost={!singleRemoteHostScoped}
                     currentId={currentId}
-                    now={now}
                     onOpen={open}
                     onRenameRequest={onSessionRenameRequest}
                     renderSlot={renderSlot}

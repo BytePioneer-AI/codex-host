@@ -497,6 +497,10 @@ export class ClientSessions implements ISessions {
     return observer.source;
   }
 
+  retainSnapshot(id: SessionId): SessionRetainInfo {
+    return this.retentionSnapshot(id);
+  }
+
   async retryHistory(id: SessionId): Promise<void> {
     const record = this.scopes.get(id);
     if (!record?.live) throw new Error("Session history is no longer retained");

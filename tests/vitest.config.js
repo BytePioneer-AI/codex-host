@@ -33,6 +33,7 @@ const include = [
   "apps/web-ui/packages/client/ui-workspace/test/activity-view.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/project-move.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/recent-visits.test.ts",
+  "apps/web-ui/packages/client/ui-workspace/test/relative-time-clock.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/workspace-picker-search.test.ts",
   "apps/web-ui/packages/client/web/test/*.test.ts",
   "apps/web-ui/packages/client/hmr/tests/*.spec.ts",

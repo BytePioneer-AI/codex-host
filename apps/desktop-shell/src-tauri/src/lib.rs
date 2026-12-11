@@ -44,7 +44,7 @@ use notifications::{
     NotificationStatePayload,
 };
 use readiness::{ShellReady, WebEvent, WebReady};
-use visibility::{WindowVisibility, WindowVisibilityState, compute_window_hidden};
+use visibility::{WindowVisibility, WindowVisibilityState, compute_window_hidden_with_occlusion};
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 use web_content_recovery::RecoveryAction;
 use web_content_recovery::WebContentRecovery;
@@ -118,6 +118,8 @@ struct Shell {
     boot_id: String,
     #[cfg(target_os = "macos")]
     drop_path: Option<std::ffi::CString>,
+    #[cfg(target_os = "macos")]
+    occlusion_observer: Mutex<Option<visibility::macos_occlusion::OcclusionObserverGuard>>,
     theme: Mutex<Option<Theme>>,
     visibility: Mutex<WindowVisibility>,
     zoom: Arc<Mutex<ZoomController>>,
@@ -130,6 +132,9 @@ struct Shell {
 }
 
 fn allow_navigation(page: &Page, last_login: Option<&Url>, url: &Url) -> Navigation {
+    if matches!(page, Page::Dormant) && url.as_str() == "about:blank" {
+        return Navigation::Embedded;
+    }
     match classify(url, last_login) {
         // A queued redirect from the previous service must not open a browser
         // while the window is switching back to the embedded loading page.
@@ -220,6 +225,12 @@ fn navigate_onboarding(app: &AppHandle) {
     let mut url = embedded(ONBOARDING);
     url.set_query(Some(&format!("zoom={zoom}")));
     navigate(app, url);
+}
+
+fn navigate_dormant(app: &AppHandle) {
+    if let Ok(blank) = Url::parse("about:blank") {
+        navigate(app, blank);
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -418,13 +429,39 @@ fn sync_window_hidden_explicit(app: &AppHandle, hidden: bool) {
     }
 }
 
+fn window_is_occluded(window: &tauri::Window) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        visibility::macos_occlusion::is_window_occluded(window)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = window;
+        false
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn handle_macos_occlusion_change(app: &AppHandle) {
+    let Some(shell) = app.try_state::<Shell>() else {
+        return;
+    };
+    if shell.launcher.is_stopping() {
+        return;
+    }
+    if let Some(window) = app.get_window(MAIN) {
+        refresh_window_hidden(&window);
+    }
+}
+
 fn reconcile_window_hidden(app: &AppHandle, generation: u64) {
     let Some(window) = app.get_window(MAIN) else {
         return;
     };
     let visible = window.is_visible().unwrap_or(true);
     let minimized = window.is_minimized().unwrap_or(false);
-    let hidden = compute_window_hidden(visible, minimized);
+    let occluded = window_is_occluded(&window);
+    let hidden = compute_window_hidden_with_occlusion(visible, minimized, occluded);
     let next = {
         let shell = app.state::<Shell>();
         let mut visibility = shell.visibility.lock().unwrap();
@@ -476,9 +513,10 @@ fn schedule_window_hidden_refresh(app: &AppHandle) {
 fn refresh_window_hidden(window: &tauri::Window) {
     let visible = window.is_visible().unwrap_or(true);
     let minimized = window.is_minimized().unwrap_or(false);
+    let occluded = window_is_occluded(window);
     sync_window_hidden(
         window.app_handle(),
-        compute_window_hidden(visible, minimized),
+        compute_window_hidden_with_occlusion(visible, minimized, occluded),
     );
 }
 
@@ -651,6 +689,11 @@ fn create_main_window(app: &AppHandle, initial_path: &str) -> tauri::Result<()> 
     }
     if let Err(error) = window.set_zoom(initial_scale) {
         eprintln!("CodexHost: could not apply initial desktop shell zoom: {error}");
+    }
+    #[cfg(target_os = "macos")]
+    {
+        *shell.occlusion_observer.lock().unwrap() =
+            visibility::macos_occlusion::observe_window(&window, app.clone());
     }
     Ok(())
 }
@@ -887,6 +930,7 @@ async fn choose_surface(
             }
             Surface::CodexDesktop => {
                 shell.view.lock().unwrap().page = Page::Dormant;
+                navigate_dormant(&on_main);
                 set_visible(&on_main, false);
             }
         }
@@ -976,9 +1020,10 @@ fn window_visibility_get(
     shell: State<'_, Shell>,
 ) -> WindowVisibilityState {
     let window = webview.window();
-    let hidden = compute_window_hidden(
+    let hidden = compute_window_hidden_with_occlusion(
         window.is_visible().unwrap_or(true),
         window.is_minimized().unwrap_or(false),
+        window_is_occluded(&window),
     );
     let mut visibility = shell.visibility.lock().unwrap();
     let _ = visibility.update(hidden);
@@ -1487,6 +1532,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             boot_id,
             #[cfg(target_os = "macos")]
             drop_path,
+            #[cfg(target_os = "macos")]
+            occlusion_observer: Mutex::new(None),
             theme: Mutex::new(None),
             visibility: Mutex::new(WindowVisibility::new(true)),
             zoom,
@@ -1571,7 +1618,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 WindowEvent::Focused(true) => {
                     let visible = window.is_visible().unwrap_or(true);
                     let minimized = window.is_minimized().unwrap_or(false);
-                    let hidden = compute_window_hidden(visible, minimized);
+                    let occluded = window_is_occluded(window);
+                    let hidden = compute_window_hidden_with_occlusion(visible, minimized, occluded);
                     sync_window_hidden_explicit(window.app_handle(), hidden);
                     if hidden {
                         let app = window.app_handle().clone();
@@ -1596,6 +1644,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 WindowEvent::Destroyed => {
                     if let Some(shell) = window.app_handle().try_state::<Shell>() {
+                        #[cfg(target_os = "macos")]
+                        {
+                            *shell.occlusion_observer.lock().unwrap() = None;
+                        }
                         shell.sidebar_browser.close_all(window.app_handle());
                     }
                 }
@@ -1615,21 +1667,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             notifications::ensure_windows_aumid();
             notifications::install_action_handler(&app_handle);
-            {
-                let sync_app = app_handle.clone();
-                tauri::async_runtime::spawn(async move {
-                    let permission = query_notification_permission(&sync_app).await;
-                    if let Some(shell) = sync_app.try_state::<Shell>()
-                        && !shell.launcher.is_stopping()
-                    {
-                        shell
-                            .notifications
-                            .lock()
-                            .unwrap()
-                            .sync_background_activity(permission);
-                    }
-                });
-            }
             tray::install(&app_handle, &locale)?;
             #[cfg(target_os = "macos")]
             menu::install(&app_handle, &locale)?;
@@ -1679,6 +1716,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             #[cfg(target_os = "macos")]
             drop(drop_staging.take());
             if let Some(shell) = app.try_state::<Shell>() {
+                #[cfg(target_os = "macos")]
+                {
+                    *shell.occlusion_observer.lock().unwrap() = None;
+                }
                 shell.sidebar_browser.close_all(app);
                 // Flush any queued or in-flight zoom update before exiting (no-op if unchanged).
                 persist_latest_zoom(&shell.zoom, &shell.zoom_persist, &shell.launcher.data_dir);
@@ -1887,6 +1928,22 @@ mod tests {
         );
         assert_eq!(
             allow_navigation(&Page::Dormant, Some(&login), &onboarding),
+            Navigation::Block
+        );
+        assert_eq!(
+            allow_navigation(
+                &Page::Dormant,
+                Some(&login),
+                &Url::parse("about:blank").unwrap()
+            ),
+            Navigation::Embedded
+        );
+        assert_eq!(
+            allow_navigation(
+                &Page::Web,
+                Some(&login),
+                &Url::parse("about:blank").unwrap()
+            ),
             Navigation::Block
         );
     }

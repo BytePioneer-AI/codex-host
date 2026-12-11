@@ -33,6 +33,7 @@ import { ensurePiFastExtension, PI_FAST_ACK, PI_FAST_COMMAND } from "./pi-fast-m
 import type { PiEmptySessionConfiguration } from "./pi-empty-session.js";
 import { resolvePiExecutable, withPiNodeRuntimeOnPath } from "./command.js";
 import { activePiEntries, mapPiSnapshot, type PiSessionHistory } from "./pi-history.js";
+import { filterPiModelsByScope, readPiEnabledModelPatterns } from "./pi-model-scope.js";
 import {
   latestPiCacheHitRatePercent,
   optionalPiCacheHitRatePercent,
@@ -1017,7 +1018,11 @@ export class PiRpcSession {
 
   async getAvailableModels(): Promise<PiNativeModel[]> {
     try {
-      return parseAvailableModels(await this.#send("get_available_models", {}));
+      const models = parseAvailableModels(await this.#send("get_available_models", {}));
+      const patterns = this.#options.environment
+        ? await readPiEnabledModelPatterns(this.#options.environment)
+        : undefined;
+      return filterPiModelsByScope(models, patterns);
     } catch (error) {
       if (error instanceof PiRpcFaultError) this.#fail(error);
       throw error;

@@ -54,6 +54,10 @@ Pi Adapter 接入 `pi-subagents`（nicobailon）的异步 Host 状态与检查�
 
 Pi 当前 Model 同时具备 Codex OAuth、Codex API 和本地 `priority` 元数据时，Composer 显示默认关闭的闪电开关。Host 自动加载随插件交付的小型 Pi 扩展，通过原生 Provider 参数设置 priority，不依赖 Provider 名称，也不改变 Thinking 或 Pi 全局配置。缺少能力事实时不显示；真实服务端速度和额度效果未作承诺。详见 [Pi Codex Fast](pi/pi-fast.md)。
 
+## Pi 模型目录范围
+
+Pi Adapter 读取用户级 `<agent-dir>/settings.json`（遵循 `PI_CODING_AGENT_DIR`）中的 `enabledModels`，按 Pi 原生 `/scoped-models` 的 pattern 语义（`provider/modelId`、裸 `modelId`、glob/fuzzy，以及可选的 `:thinking` 后缀）过滤模型目录。`enabledModels` 为空、未配置或所有 pattern 都未匹配时保留全部可用模型，避免目录意外为空。该范围只影响 CodexHost 展示的模型目录；原生 Provider、Model 与 Thinking 能力仍由 Pi 决定，不因过滤而改写 Pi 配置。
+
 ## OMP 的 ChatGPT Fast 开关
 
 使用 OMP 时，只有 `openai-codex` 提供的 GPT 模型、使用 ChatGPT Responses 协议且支持普通 `priority` 时，输入框旁才有 Fast 闪电。`openai` 的 API Key 模型和其他 Harness 不受这个开关影响。

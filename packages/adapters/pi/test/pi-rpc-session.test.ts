@@ -3309,6 +3309,37 @@ describe("Pi RPC Turn aggregation", () => {
     await rpc.close();
   });
 
+  it("filters get_available_models by Pi enabledModels from the agent settings", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "pi-enabled-models-"));
+    const agentDirectory = path.join(root, "agent");
+    mkdirSync(agentDirectory, { recursive: true });
+    writeFileSync(
+      path.join(agentDirectory, "settings.json"),
+      JSON.stringify({ enabledModels: ["other/provider/family/model"] }),
+    );
+    const rpc = new PiRpcSession(
+      {
+        cwd: process.cwd(),
+        environment: { PI_CODING_AGENT_DIR: agentDirectory },
+        commandTimeoutMs: 2_000,
+        closeTimeoutMs: 500,
+      },
+      {
+        spawn: () =>
+          new FakePiRpcProcess("final-only") as unknown as ChildProcessWithoutNullStreams,
+      },
+    );
+    try {
+      await rpc.start();
+      await expect(rpc.getAvailableModels()).resolves.toEqual([
+        { provider: "other/provider", id: "family/model", reasoning: false },
+      ]);
+    } finally {
+      await rpc.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("reads strict Session Usage and degrades only an explicit unsupported command", async () => {
     const complete = session("stats-full");
     await complete.start();

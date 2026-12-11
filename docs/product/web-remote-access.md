@@ -11,7 +11,7 @@
 | [同一 Wi-Fi](#同一-wi-fi) | 在家或办公室，临时连接 | 无 | 否（HTTP） | 同一网络的设备 | 页面点击启用 |
 | [Tailscale HTTPS](#tailscale-https推荐) | 只有自己的设备，跨网络使用（推荐） | 手机和电脑都装 Tailscale | 是 | tailnet 策略允许的设备 | 页面点击启用 |
 | [Tailscale IP](#tailscale-ip) | 已有 Tailscale，暂未开启 HTTPS | 手机和电脑都装 Tailscale | Tailscale 网络加密，Web 本身是 HTTP | tailnet 策略允许的设备 | 页面点击启用 |
-| [Relay 中转](#relay-中转) | 跨网络使用，手机不装 App | 官方中转，或自备 Relay、域名和公网 443；电脑自动申请证书 | 是，TLS 在电脑上解开 | 互联网上的任何人 | 连接设备页选择官方或自建中转并启用 |
+| [Relay 中转](#relay-中转) | 跨网络使用，手机不装 App | 官方中转，或自建 Relay v2（支持域名或纯 IP，无需独占 443） | 是，端到端加密，仅在电脑解密 | 互联网上的任何人 | 远程访问页选择官方或自建中转并启用 |
 | [Cloudflare Tunnel](#cloudflare-tunnel) | 有 Cloudflare 域名，手机不想装 App | 域名、`cloudflared` | 是 | 互联网上的任何人 | 命令行 |
 | [Tailscale Funnel](#tailscale-funnel) | 手机不装 Tailscale，也没有域名 | 电脑装 Tailscale，策略允许 Funnel | 是 | 互联网上的任何人 | 命令行 |
 | [nginx](#nginx) | 已有证书和反向代理 | nginx、域名、证书 | 是 | 取决于 DNS 和防火墙 | 配置文件 |

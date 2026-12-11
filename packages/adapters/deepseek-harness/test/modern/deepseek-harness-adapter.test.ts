@@ -1,4 +1,6 @@
 import type { HarnessOutput, HarnessSession } from "@codexhost/harness-adapter";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
@@ -4172,6 +4174,53 @@ describe("Modern DeepSeek Harness Adapter", () => {
       await expect(adapter.close()).rejects.toThrow("process tree survived");
     } finally {
       process.off("unhandledRejection", unhandled);
+    }
+  });
+
+  it("explains Desktop/Web profile separation when Web has no providers but Desktop profile exists", async () => {
+    const dshHome = mkdtempSync(path.join(os.tmpdir(), "codexhost-dsh-profile-"));
+    try {
+      mkdirSync(path.join(dshHome, "profiles", "desktop"), { recursive: true });
+      writeFileSync(path.join(dshHome, "profiles", "desktop", "cordis.patch.yml"), "- id: ui\n");
+      const { adapter, connection } = setup(["empty-web"], {
+        environment: { DSH_HOME: dshHome },
+        openWebUi: () => Promise.resolve(),
+      });
+      const originalCall = connection.call.bind(connection);
+      connection.call = (endpoint, args) => {
+        if (endpoint === "session/modelCatalog") {
+          return Promise.resolve({
+            ok: true,
+            value: {
+              default: { provider: "deepseek", model: "deepseek-chat" },
+              routableProviders: [],
+              groups: [],
+              failures: [],
+            },
+          });
+        }
+        return originalCall(endpoint, args);
+      };
+
+      const inspected = await adapter.inspect();
+      expect(inspected).toMatchObject({
+        status: "ready",
+        catalog: { models: [], thinkingOptions: [] },
+        webUi: { open: true },
+      });
+
+      const opened = await adapter.open({ kind: "create", cwd: path.resolve("fixture-empty-web") });
+      expect(opened).toMatchObject({
+        ok: false,
+        error: {
+          code: "configurationRequired",
+          retryable: true,
+          message: expect.stringContaining("DSH 桌面端与 Web profile 的 Provider 配置相互独立"),
+        },
+      });
+      await adapter.close();
+    } finally {
+      rmSync(dshHome, { recursive: true, force: true });
     }
   });
 });

@@ -22,6 +22,7 @@ import {
   Button,
   IconEditOutlineRegular,
   IconEllipsisOutlineRegular,
+  IconNewChatOutlineRegular,
   IconPanelLeftOutlineRegular,
   IconPlusOutlineRegular,
   IconRefreshOutlineRegular,
@@ -65,6 +66,7 @@ export interface GroupChatHeaderProps {
   readonly groupStore: GroupStore;
   readonly harnessLabelOf?: ((harnessId: string) => string) | undefined;
   readonly remotePeerOffline?: boolean | undefined;
+  readonly onStartConversation?: (() => void) | undefined;
   readonly onOpenAddMember: () => void;
   readonly loadModelCatalog?: (() => Promise<ModelCatalog>) | undefined;
   readonly onHandoffMember?:
@@ -177,6 +179,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
   groupStore,
   harnessLabelOf = defaultHarnessLabelOf,
   remotePeerOffline,
+  onStartConversation,
   onOpenAddMember,
   loadModelCatalog,
   onHandoffMember,
@@ -638,6 +641,21 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                 {room.memoryVersion > 0 && (
                   <span className={css.memoryVersionText}>v{room.memoryVersion}</span>
                 )}
+              </button>
+            </Tooltip>
+          )}
+
+          {room.remote === undefined && onStartConversation !== undefined && (
+            <Tooltip label={t("header.newSessionTooltip")} side="bottom">
+              <button
+                type="button"
+                className={css.headerActionBtn}
+                aria-label={t("header.newSession")}
+                data-group-header-new-session=""
+                onClick={onStartConversation}
+              >
+                <IconNewChatOutlineRegular size={13} />
+                <span className={css.actionBtnLabel}>{t("header.newSession")}</span>
               </button>
             </Tooltip>
           )}

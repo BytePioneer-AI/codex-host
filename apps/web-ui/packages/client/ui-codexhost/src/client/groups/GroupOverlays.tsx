@@ -7,18 +7,25 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import type { AgentRole, GroupRoom } from "@codexhost/shared-contracts";
-import type { SessionId, SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
+import type { AgentRole, GroupCreateMemberInput, GroupRoom } from "@codexhost/shared-contracts";
+import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
+import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { HostObservable, PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import { Button, Modal, Toast } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { RolesPageCatalogState, RolesPageStoreState } from "../roles/RolesPage.tsx";
+import { AddSessionToGroupModal } from "./AddSessionToGroupModal.tsx";
 import { GroupEditorModal } from "./GroupEditorModal.tsx";
 import { useImeGuard } from "./ime-guard.ts";
+import { getRoomMemberConfigCache } from "./member-config-cache.ts";
 import type { GroupStore, GroupStoreState } from "./store.ts";
 
 interface GroupOverlaySnapshot {
   readonly createModalOpen: boolean;
+  readonly createModalDefaultCwd: string | null;
+  readonly createModalInitialSessionId: SessionId | null;
+  readonly addMemberRoom: GroupRoom | undefined;
+  readonly addSessionToGroupId: SessionId | null;
   readonly renameRoom: GroupRoom | undefined;
   readonly deleteRoom: GroupRoom | undefined;
   readonly hideToastSeq: number | null;
@@ -61,6 +68,10 @@ export function GroupOverlays({
   const overlaySnapshotRef = useRef<GroupOverlaySnapshot | null>(null);
   const getOverlaySnapshot = useCallback((): GroupOverlaySnapshot => {
     const raw = groupStore.store.getSnapshot();
+    const addMemberRoom =
+      raw.addMemberRoomId === null
+        ? undefined
+        : raw.rooms.find((r) => r.roomId === raw.addMemberRoomId);
     const renameRoom =
       raw.renameRoomId === null ? undefined : raw.rooms.find((r) => r.roomId === raw.renameRoomId);
     const deleteRoom =
@@ -69,6 +80,10 @@ export function GroupOverlays({
     if (
       prev !== null &&
       prev.createModalOpen === raw.createModalOpen &&
+      prev.createModalDefaultCwd === raw.createModalDefaultCwd &&
+      prev.createModalInitialSessionId === raw.createModalInitialSessionId &&
+      prev.addMemberRoom === addMemberRoom &&
+      prev.addSessionToGroupId === raw.addSessionToGroupId &&
       prev.renameRoom === renameRoom &&
       prev.deleteRoom === deleteRoom &&
       prev.hideToastSeq === raw.hideToastSeq &&
@@ -78,6 +93,10 @@ export function GroupOverlays({
     }
     const next: GroupOverlaySnapshot = {
       createModalOpen: raw.createModalOpen,
+      createModalDefaultCwd: raw.createModalDefaultCwd,
+      createModalInitialSessionId: raw.createModalInitialSessionId,
+      addMemberRoom,
+      addSessionToGroupId: raw.addSessionToGroupId,
       renameRoom,
       deleteRoom,
       hideToastSeq: raw.hideToastSeq,
@@ -88,7 +107,7 @@ export function GroupOverlays({
   }, [groupStore]);
 
   const state = useSyncExternalStore(subscribeGroupStore, getOverlaySnapshot, getOverlaySnapshot);
-  const { renameRoom, deleteRoom } = state;
+  const { addMemberRoom, renameRoom, deleteRoom } = state;
 
   const [renameDraft, setRenameDraft] = useState("");
   const [renaming, setRenaming] = useState(false);
@@ -146,11 +165,41 @@ export function GroupOverlays({
     }
   };
 
+  const handleOverlayAddMembers = useCallback(
+    async (
+      entries: ReadonlyArray<{ readonly key: string; readonly input: GroupCreateMemberInput }>,
+      onMemberAdded: (key: string) => void,
+    ): Promise<void> => {
+      if (!addMemberRoom) return;
+      const currentRoomId = addMemberRoom.roomId;
+      let addedAny = false;
+      try {
+        for (const entry of entries) {
+          await groupStore.addMember({
+            roomId: currentRoomId,
+            member: entry.input,
+          });
+          addedAny = true;
+          onMemberAdded(entry.key);
+        }
+      } finally {
+        if (addedAny) {
+          const cache = getRoomMemberConfigCache(groupStore);
+          cache.invalidate(currentRoomId);
+          cache.prefetch(currentRoomId);
+        }
+      }
+    },
+    [addMemberRoom, groupStore],
+  );
+
   return (
     <>
       <GroupEditorModal
         open={state.createModalOpen}
         mode="create"
+        initialDefaultCwd={state.createModalDefaultCwd ?? undefined}
+        initialSessionId={state.createModalInitialSessionId ?? undefined}
         rolesStore={rolesStore}
         loadRoles={loadRoles}
         harnessCatalog={harnessCatalog}
@@ -161,6 +210,31 @@ export function GroupOverlays({
         loadMoreSessions={loadMoreSessions}
         onCreateRoom={(input) => groupStore.createRoom(input)}
         onClose={() => groupStore.closeCreateModal()}
+        t={t}
+      />
+
+      <GroupEditorModal
+        open={addMemberRoom !== undefined}
+        mode="add-member"
+        existingRoom={addMemberRoom}
+        rolesStore={rolesStore}
+        loadRoles={loadRoles}
+        harnessCatalog={harnessCatalog}
+        workspacesList={workspacesList}
+        sessionsList={sessionsList}
+        searchSessions={searchSessions}
+        loadSessionSummary={loadSessionSummary}
+        loadMoreSessions={loadMoreSessions}
+        onAddMembers={handleOverlayAddMembers}
+        onClose={() => groupStore.closeAddMemberModal()}
+        t={t}
+      />
+
+      <AddSessionToGroupModal
+        sessionId={state.addSessionToGroupId}
+        groupStore={groupStore}
+        sessionsList={sessionsList}
+        onClose={() => groupStore.closeAddSessionToGroupModal()}
         t={t}
       />
 

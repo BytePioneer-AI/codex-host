@@ -26,6 +26,7 @@ import {
   IconSettingsOutlineRegular,
   IconPinFillRegular,
   IconPinOutlineRegular,
+  IconPlusOutlineRegular,
   IconQueueOutlineRegular,
   IconTrashOutlineRegular,
   IconUnarchiveOutlineRegular,
@@ -283,6 +284,7 @@ export function ProjectRowItem({
   /** Local Workspace actions; absent for the ungrouped bucket and remote Workspaces. */
   actions?:
     | {
+        newGroup?: () => void;
         rename: () => void;
         defaultHarness?: (returnFocusTo: HTMLElement | null) => void;
         moveToSection?: () => void;
@@ -339,6 +341,9 @@ export function ProjectRowItem({
       : []),
     ...(actions
       ? [
+          ...(actions.newGroup
+            ? [{ id: "new-group", label: t("menu.newGroup"), icon: <IconPlusOutlineRegular /> }]
+            : []),
           { id: "rename", label: t("rename"), icon: <IconEditOutlineRegular /> },
           ...(actions.defaultHarness
             ? [
@@ -475,6 +480,7 @@ export function ProjectRowItem({
               if (id === "pin") pin?.toggle();
               if (id === "copy-working-directory" && row.cwd !== undefined)
                 copyWorkingDirectory(row.cwd);
+              if (id === "new-group") actions?.newGroup?.();
               if (id === "rename") actions?.rename();
               if (id === "defaultHarness") actions?.defaultHarness?.(menuTriggerRef.current);
               if (id === "move") actions?.moveToSection?.();

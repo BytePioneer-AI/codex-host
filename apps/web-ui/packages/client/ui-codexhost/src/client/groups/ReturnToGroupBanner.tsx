@@ -48,6 +48,35 @@ export function ReturnToGroupBanner({
 
   if (sessionId === undefined) return null;
 
+  if (state.pendingDraftRoom?.draftId === sessionId) {
+    const pendingRoom = state.rooms.find((r) => r.roomId === state.pendingDraftRoom?.roomId);
+    if (pendingRoom !== undefined) {
+      const pendingLabel = t("returnBanner.pendingJoin", { title: pendingRoom.title });
+      return (
+        <div className={css.banner} role="status" data-pending-group-draft={pendingRoom.roomId}>
+          <button
+            type="button"
+            className={css.pill}
+            onClick={() => groupStore.openRoom(pendingRoom.roomId)}
+          >
+            <GroupAvatarStack members={pendingRoom.members} size="xs" />
+            <span className={css.label} title={pendingLabel}>
+              {pendingLabel}
+            </span>
+          </button>
+          <button
+            type="button"
+            className={css.dismiss}
+            aria-label={t("returnBanner.cancelJoin")}
+            onClick={() => groupStore.clearPendingDraftRoom(sessionId)}
+          >
+            <IconCloseOutlineRegular size={12} />
+          </button>
+        </div>
+      );
+    }
+  }
+
   const preferredRoomId =
     state.returnToGroupRoomId !== null &&
     (state.returnToGroupThreadId === null || state.returnToGroupThreadId === sessionId)

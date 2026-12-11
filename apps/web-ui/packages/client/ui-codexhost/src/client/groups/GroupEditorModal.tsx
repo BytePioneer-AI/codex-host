@@ -91,6 +91,8 @@ export interface GroupEditorModalProps {
   readonly open: boolean;
   readonly mode: "create" | "add-member";
   readonly existingRoom?: GroupRoom | undefined;
+  readonly initialDefaultCwd?: string | undefined;
+  readonly initialSessionId?: SessionId | undefined;
   readonly rolesStore: HostObservable<RolesPageStoreState>;
   readonly loadRoles: () => Promise<readonly AgentRole[]>;
   readonly harnessCatalog: HostObservable<RolesPageCatalogState>;
@@ -209,6 +211,8 @@ function GroupEditorModalContent({
   open,
   mode,
   existingRoom,
+  initialDefaultCwd,
+  initialSessionId,
   rolesStore,
   loadRoles,
   harnessCatalog,
@@ -343,11 +347,35 @@ function GroupEditorModalContent({
     setDefaultCwd(
       mode === "add-member" && existingRoom
         ? existingRoom.defaultCwd
-        : defaultLocalCwd(workspacesSnapshot, sessionsSnapshot),
+        : (initialDefaultCwd ?? defaultLocalCwd(workspacesSnapshot, sessionsSnapshot)),
     );
     setTab(isRemoteRoom ? "roles" : roleState.roles.length > 0 ? "roles" : "harnesses");
     setSearch("");
-    setSelected([]);
+    const initial =
+      initialSessionId === undefined ? undefined : sessionsSnapshot.byId[initialSessionId];
+    const initialHarness = initial?.projectionValues?.harnessIdentity;
+    const initialRole = initial?.projectionValues?.roleSnapshot;
+    const initialName =
+      initialRole?.name || initial?.displayTitle || initial?.title || initialHarness?.name;
+    setSelected(
+      mode === "create" && initial !== undefined && !initial.blank && initialName
+        ? [
+            {
+              key: `draft-${String(++draftSeq)}`,
+              kind: "existing",
+              threadId: initial.id,
+              harnessId: initialHarness?.id ?? "codex",
+              harnessLabel: initialHarness?.name ?? "Codex",
+              workspaceLabel: initial.cwd ? workspaceTitleOf(initial.cwd) : undefined,
+              roleAvatar: initialRole?.avatar,
+              roleAccent: initialRole?.accentColor,
+              defaultName: initialName,
+              displayName: initialName,
+              worktree: false,
+            },
+          ]
+        : [],
+    );
     setLeaderModeEnabled(false);
     setLeaderDraftKey(null);
     setSubmitting(false);

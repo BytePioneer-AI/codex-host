@@ -152,10 +152,16 @@ export interface GroupStoreState {
   /** Lightweight navigation memory: set when jumping from a group to a member's native Thread. */
   readonly returnToGroupRoomId: string | null;
   readonly returnToGroupThreadId: string | null;
+  /** Blank draft started from a Group Chat; auto-attached once the first prompt binds a Thread. */
+  readonly pendingDraftRoom: { readonly draftId: SessionId; readonly roomId: string } | null;
   /** Session-scoped dismissed return banners (`${roomId}:${threadId}`). */
   readonly dismissedReturnKeys: readonly string[];
   /** Overlay modals driven from sidebar rows or group page header. */
   readonly createModalOpen: boolean;
+  readonly createModalDefaultCwd: string | null;
+  readonly createModalInitialSessionId: SessionId | null;
+  readonly addMemberRoomId: string | null;
+  readonly addSessionToGroupId: SessionId | null;
   readonly renameRoomId: string | null;
   readonly deleteRoomId: string | null;
   /** Whether Group Chats are shown in the sidebar (togglable from sidebar or Settings -> Appearance). */
@@ -334,8 +340,13 @@ export class GroupStoreCore {
     leaderErrorByRoom: {},
     returnToGroupRoomId: null,
     returnToGroupThreadId: null,
+    pendingDraftRoom: null,
     dismissedReturnKeys: [],
     createModalOpen: false,
+    createModalDefaultCwd: null,
+    createModalInitialSessionId: null,
+    addMemberRoomId: null,
+    addSessionToGroupId: null,
     renameRoomId: null,
     deleteRoomId: null,
     showInSidebar: readPersistedShowInSidebar(),
@@ -1169,6 +1180,56 @@ export class GroupStoreCore {
     this.callbacks.openNativeThread(threadId);
   }
 
+  /** Remember return-to-group context for an already-open Thread without re-navigating. */
+  markReturnToGroup(roomId: string, threadId: string): void {
+    const key = `${roomId}:${threadId}`;
+    this.store.update((draft) => {
+      draft.returnToGroupRoomId = roomId;
+      draft.returnToGroupThreadId = threadId;
+      if (draft.dismissedReturnKeys.includes(key)) {
+        draft.dismissedReturnKeys = draft.dismissedReturnKeys.filter((item) => item !== key);
+      }
+    });
+  }
+
+  setPendingDraftRoom(draftId: SessionId, roomId: string): void {
+    this.store.update((draft) => {
+      draft.pendingDraftRoom = { draftId, roomId };
+    });
+  }
+
+  carryPendingDraftRoom(fromDraftId: SessionId, toDraftId: SessionId): void {
+    const current = this.store.getSnapshot().pendingDraftRoom;
+    if (current === null || current.draftId !== fromDraftId) return;
+    this.store.update((draft) => {
+      if (draft.pendingDraftRoom?.draftId === fromDraftId) {
+        draft.pendingDraftRoom = { draftId: toDraftId, roomId: draft.pendingDraftRoom.roomId };
+      }
+    });
+  }
+
+  clearPendingDraftRoom(draftId?: SessionId): void {
+    const current = this.store.getSnapshot().pendingDraftRoom;
+    if (current === null) return;
+    if (draftId !== undefined && current.draftId !== draftId) return;
+    this.store.update((draft) => {
+      if (draftId === undefined || draft.pendingDraftRoom?.draftId === draftId) {
+        draft.pendingDraftRoom = null;
+      }
+    });
+  }
+
+  consumePendingDraftRoom(draftId: SessionId): string | undefined {
+    const current = this.store.getSnapshot().pendingDraftRoom;
+    if (current === null || current.draftId !== draftId) return undefined;
+    this.store.update((draft) => {
+      if (draft.pendingDraftRoom?.draftId === draftId) {
+        draft.pendingDraftRoom = null;
+      }
+    });
+    return current.roomId;
+  }
+
   /** Return to the originating Group Chat from the top return banner. */
   returnToGroup(): void {
     const roomId = this.store.getSnapshot().returnToGroupRoomId;
@@ -1213,15 +1274,47 @@ export class GroupStoreCore {
     }
   }
 
-  openCreateModal(): void {
+  openCreateModal(options?: {
+    readonly defaultCwd?: string | undefined;
+    readonly initialSessionId?: SessionId | undefined;
+  }): void {
+    const trimmed = options?.defaultCwd?.trim() ?? "";
     this.store.update((draft) => {
       draft.createModalOpen = true;
+      draft.createModalDefaultCwd = trimmed.length > 0 ? trimmed : null;
+      draft.createModalInitialSessionId = options?.initialSessionId ?? null;
     });
   }
 
   closeCreateModal(): void {
     this.store.update((draft) => {
       draft.createModalOpen = false;
+      draft.createModalDefaultCwd = null;
+      draft.createModalInitialSessionId = null;
+    });
+  }
+
+  openAddMemberModal(roomId: string): void {
+    this.store.update((draft) => {
+      draft.addMemberRoomId = roomId;
+    });
+  }
+
+  closeAddMemberModal(): void {
+    this.store.update((draft) => {
+      draft.addMemberRoomId = null;
+    });
+  }
+
+  openAddSessionToGroupModal(sessionId: SessionId): void {
+    this.store.update((draft) => {
+      draft.addSessionToGroupId = sessionId;
+    });
+  }
+
+  closeAddSessionToGroupModal(): void {
+    this.store.update((draft) => {
+      draft.addSessionToGroupId = null;
     });
   }
 
@@ -1586,6 +1679,9 @@ export class GroupStoreCore {
     const shouldClearReturn =
       snap.returnToGroupRoomId !== null &&
       !sorted.some((room) => room.roomId === snap.returnToGroupRoomId);
+    const shouldClearPendingDraft =
+      snap.pendingDraftRoom !== null &&
+      !sorted.some((room) => room.roomId === snap.pendingDraftRoom!.roomId);
     const failedUnchanged = sameStringList(snap.failedHostIds, failedHostIds);
     const statusUnchanged = snap.listStatus === "ready" && snap.listError === null;
     if (
@@ -1593,7 +1689,8 @@ export class GroupStoreCore {
       statusUnchanged &&
       failedUnchanged &&
       nextLastRead === null &&
-      !shouldClearReturn
+      !shouldClearReturn &&
+      !shouldClearPendingDraft
     ) {
       return;
     }
@@ -1606,6 +1703,9 @@ export class GroupStoreCore {
       if (shouldClearReturn) {
         draft.returnToGroupRoomId = null;
         draft.returnToGroupThreadId = null;
+      }
+      if (shouldClearPendingDraft) {
+        draft.pendingDraftRoom = null;
       }
     });
     if (nextLastRead !== null) writePersistedLastReadSeq(nextLastRead);
@@ -1667,6 +1767,10 @@ export class GroupStoreCore {
         draft.returnToGroupRoomId = null;
         draft.returnToGroupThreadId = null;
       }
+      if (draft.pendingDraftRoom?.roomId === roomId) {
+        draft.pendingDraftRoom = null;
+      }
+      if (draft.addMemberRoomId === roomId) draft.addMemberRoomId = null;
       if (draft.renameRoomId === roomId) draft.renameRoomId = null;
       if (draft.deleteRoomId === roomId) draft.deleteRoomId = null;
       const { [roomId]: _removedMsgs, ...restMsgs } = draft.messagesByRoom;

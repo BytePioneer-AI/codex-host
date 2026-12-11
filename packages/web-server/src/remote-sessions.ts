@@ -1874,7 +1874,11 @@ export class RemoteSessions {
       "Select a registered remote project in Codex Desktop.",
     );
   }
-  private async createInProject(workspaceId: string, previous?: string) {
+  private async createInProject(
+    workspaceId: string,
+    previous?: string,
+    matchProjectDefault?: boolean,
+  ) {
     const { host, project, target } = await this.projectTarget(workspaceId);
     if (previous) {
       const draft = this.drafts.get(previous);
@@ -1883,7 +1887,8 @@ export class RemoteSessions {
         draft.workspaceId !== workspaceId ||
         draft.submission ||
         draft.target.epoch !== target.epoch ||
-        draft.target.cwd !== target.cwd
+        draft.target.cwd !== target.cwd ||
+        (matchProjectDefault === true && draft.roleSlug !== undefined)
       )
         throw new RpcError("session/writer-held", "Start a fresh draft in this remote project.");
       draft.lastUsed = Date.now();
@@ -3886,7 +3891,12 @@ export class RemoteSessions {
         return source.catalog.inspect(params.data.harnessId, params.data.cwd, params.data.refresh);
       }
       if (method === "session/create") {
-        const request = requestOf<{ workspaceId?: string; cwd?: string; sessionId?: string }>(args);
+        const request = requestOf<{
+          workspaceId?: string;
+          cwd?: string;
+          sessionId?: string;
+          matchProjectDefault?: boolean;
+        }>(args);
         if (
           typeof request.workspaceId === "string" &&
           request.workspaceId.startsWith("remote-workspace:")
@@ -3896,7 +3906,11 @@ export class RemoteSessions {
               "remote/invalid-request",
               "Choose a remote project to create a new Thread.",
             );
-          return this.createInProject(request.workspaceId, request.sessionId);
+          return this.createInProject(
+            request.workspaceId,
+            request.sessionId,
+            request.matchProjectDefault,
+          );
         }
       }
       if (method === "session/list") {
@@ -3976,7 +3990,7 @@ export class RemoteSessions {
               this.draftPermissionLoader(draft),
             );
             this.publishDraft(draft);
-            await this.rememberDraftSelection(draft);
+            if (!draft.roleSlug) await this.rememberDraftSelection(draft);
             return {};
           }
           case "commands/execute": {
@@ -3989,7 +4003,7 @@ export class RemoteSessions {
               throw new RpcError("remote/offline", "Reconnect this remote peer.");
             const mode = draft.selectPermission(modeId);
             this.publishDraft(draft, ["permissions"]);
-            await this.rememberDraftSelection(draft, modeId);
+            if (!draft.roleSlug) await this.rememberDraftSelection(draft, modeId);
             return { commandId: randomUUID(), result: { kind: "success", text: mode.label } };
           }
           case "workspace/deleteSession":

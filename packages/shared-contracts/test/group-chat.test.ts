@@ -8,6 +8,7 @@ const createdAt = "2026-01-01T00:00:00.000Z";
 const member = {
   memberId,
   threadId: "thread-1",
+  formerThreadIds: [],
   harnessId: "pi",
   handle: "reviewer",
   displayName: "Reviewer",
@@ -93,7 +94,7 @@ describe("Group Chat contracts", () => {
       memoryVersion,
       ...withoutDefaults
     } = room;
-    const { lastMemoryVersion, ...memberWithoutDefault } = member;
+    const { lastMemoryVersion, formerThreadIds, ...memberWithoutDefault } = member;
     expect(
       contracts.groupRoomSummarySchema.parse({
         ...withoutDefaults,
@@ -102,6 +103,7 @@ describe("Group Chat contracts", () => {
     ).toEqual(room);
     expect(memoryVersion).toBe(0);
     expect(lastMemoryVersion).toBe(0);
+    expect(formerThreadIds).toEqual([]);
     const duplicate = { ...member, memberId: "e6b27a12-47ef-49cc-8781-dd2d6164b877" };
     expect(
       contracts.groupRoomSchema.safeParse({ ...room, members: [member, duplicate] }).success,
@@ -112,6 +114,15 @@ describe("Group Chat contracts", () => {
         members: [member, { ...duplicate, status: "removed" }],
       }).success,
     ).toBe(true);
+  });
+
+  it("keeps the last 32 distinct former threads per seat in order", () => {
+    const threads = Array.from({ length: 33 }, (_, i) => `former-${i}`);
+    const parsed = contracts.groupMemberSchema.parse({
+      ...member,
+      formerThreadIds: [...threads, threads[0]],
+    });
+    expect(parsed.formerThreadIds).toEqual([...threads.slice(2), threads[0]]);
   });
 
   it("keeps pinned default member forward-compatible with v0.34.0 rooms and normalizes legacy reads", () => {

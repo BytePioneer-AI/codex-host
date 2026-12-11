@@ -1,5 +1,9 @@
 import { Context } from "@deepseek-ai/cordis";
-import type { ISessions, SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
+import type {
+  ISessions,
+  SessionListState,
+  SessionRetainInfo,
+} from "@deepseek-ai/dsh-api-session-controller/client";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
 import { expect, it } from "vitest";
@@ -34,4 +38,55 @@ it("clears the running indicator on disconnect without treating it as completion
   list.set(state(true, true));
   list.set(state(false, true));
   expect(status()).toMatchObject({ running: false, completionUnread: true });
+});
+
+it("does not leave completionUnread set when api-session/status(id, false) races with selecting mainView", () => {
+  const id = SessionId("race-session");
+  let emitRemoteStatus: ((sessionId: SessionId, running: boolean) => void) | undefined;
+  const makeList = (running: boolean, mainView = false): SessionListState => ({
+    ids: [id],
+    phase: "ready",
+    projectionsBySession: {},
+    byId: {
+      [id]: {
+        id,
+        running,
+        agentAvailable: true,
+        displayTitle: "Race Session",
+        retainedBy: mainView ? { mainView: 1 } : {},
+        blank: false,
+        updatedAt: 1,
+      },
+    },
+  });
+  const list = createSnapshotStore(makeList(true, false));
+  const retain = createSnapshotStore<SessionRetainInfo>({ referenceCount: 0, retainedBy: {} });
+  const ctx = new Context();
+  ctx.provide("remote", {
+    $on: (event: string, listener: (sessionId: SessionId, running: boolean) => void) => {
+      if (event === "api-session/status") emitRemoteStatus = listener;
+      return () => {};
+    },
+  } as Context["remote"]);
+  const ui = new UiSession(ctx, {
+    list,
+    retainInfo: () => retain,
+    binding: () => undefined,
+  } as unknown as ISessions);
+  const status = () => ui.sessionStatus.getSnapshot().get(id);
+
+  // Case 1: mainView retention lands on retainInfo before sessions.list catches up,
+  // and api-session/status(id, false) arrives in that window.
+  retain.set({ referenceCount: 1, retainedBy: { mainView: 1 } });
+  emitRemoteStatus?.(id, false);
+  expect(status()).toMatchObject({ running: false, completionUnread: false });
+
+  // Case 2: api-session/status(id, false) arrives just before mainView lands on list,
+  // then selecting the session as mainView clears completionUnread immediately.
+  retain.set({ referenceCount: 0, retainedBy: {} });
+  list.set(makeList(true, false));
+  emitRemoteStatus?.(id, false);
+  expect(status()).toMatchObject({ running: false, completionUnread: true });
+  list.set(makeList(false, true));
+  expect(status()).toMatchObject({ running: false, completionUnread: false });
 });

@@ -419,7 +419,7 @@ export class UiSession extends Service {
     const session = this.sessions.list.getSnapshot().byId[sessionId];
     if (
       session === undefined ||
-      (session.retainedBy.mainView ?? 0) > 0 ||
+      this.isMain(sessionId) ||
       (this.running.get(sessionId) ?? session.running) ||
       this.pendingSnapshot.has(sessionId) ||
       this.completionUnread.has(sessionId)
@@ -475,6 +475,9 @@ export class UiSession extends Service {
       ? currentId
       : Object.values(byId).find((candidate) => (candidate.retainedBy.mainView ?? 0) > 0)?.id;
     this.watchMainRetention(nextId);
+    if (nextId !== undefined && this.completionUnread.delete(nextId)) {
+      this.publishStatus();
+    }
     const owner = nextId === undefined ? undefined : this.sessions.binding(nextId);
     const value = owner === undefined ? this.absent.value : this.sourceFor(owner).value;
     if (this.current.value === value) return;
@@ -524,14 +527,16 @@ export class UiSession extends Service {
     const list = this.sessions.list.getSnapshot();
     const beforeBaseline = list.phase === "pending";
     this.running.set(sessionId, running);
-    if (running) {
+    if (this.isMain(sessionId)) {
+      this.completionUnread.delete(sessionId);
+    } else if (running) {
       if (previous !== true) this.completionUnread.delete(sessionId);
     } else if (
       list.byId[sessionId]?.agentAvailable !== false &&
-      (previous === true || (previous === undefined && beforeBaseline)) &&
-      !this.isMain(sessionId)
-    )
+      (previous === true || (previous === undefined && beforeBaseline))
+    ) {
       this.completionUnread.add(sessionId);
+    }
     this.publishStatus();
   }
 
@@ -545,7 +550,7 @@ export class UiSession extends Service {
       if (previous === undefined) this.running.set(id, row.running);
       else if (previous !== row.running) this.observeRunning(id, row.running);
     }
-    for (const id of present) {
+    for (const id of [...this.completionUnread]) {
       if (this.isMain(id)) this.completionUnread.delete(id);
     }
     if (list.phase === "ready") {
@@ -559,7 +564,13 @@ export class UiSession extends Service {
   }
 
   private isMain(sessionId: SessionId): boolean {
-    return (this.sessions.list.getSnapshot().byId[sessionId]?.retainedBy.mainView ?? 0) > 0;
+    if ((this.sessions.list.getSnapshot().byId[sessionId]?.retainedBy.mainView ?? 0) > 0) {
+      return true;
+    }
+    return (
+      typeof this.sessions.retainInfo === "function" &&
+      (this.sessions.retainInfo(sessionId).getSnapshot().retainedBy.mainView ?? 0) > 0
+    );
   }
 
   private publishStatus(): void {
@@ -571,6 +582,7 @@ export class UiSession extends Service {
     ]);
     const next = new Map<SessionId, SessionStatus>();
     for (const id of ids) {
+      if (this.isMain(id)) this.completionUnread.delete(id);
       next.set(id, {
         running: this.running.get(id),
         pendingInteraction: this.pendingSnapshot.get(id),

@@ -48,7 +48,11 @@ import { SessionStateObserver } from "./session-state-observer.js";
 import { DesktopRequestQueue } from "./desktop-request-queue.js";
 import { ExternalThreadIdleRelease } from "./external-thread-idle-release.js";
 import { projectExternalTurn } from "./external-subagent-threads.js";
-import { withFailedTurns, type LiveFailedTurn } from "./external-turn-projection.js";
+import {
+  withFailedTurns,
+  hasOpenDetachedCommands,
+  type LiveFailedTurn,
+} from "./external-turn-projection.js";
 import { ownTurns } from "./external-thread-side-chat.js";
 import { reconcileExternalTurnItemIds } from "./external-turn-item-ids.js";
 import {
@@ -623,6 +627,7 @@ export class ExternalThreadRuntime {
       return false;
     if (thread.session.hasBackgroundWork?.()) return false;
     if (this.#hasRunningDescendants(thread.id)) return false;
+    if (hasOpenDetachedCommands(thread)) return false;
     return true;
   }
 
@@ -1433,11 +1438,15 @@ export class ExternalThreadRuntime {
           }
           thread.turns = turns;
           thread.historyHydrated = thread.pendingIdentityTurns.length === 0;
+          const activeStatus =
+            thread.running ||
+            this.#hasRunningDescendants(thread.id) ||
+            hasOpenDetachedCommands(thread);
           thread.thread = externalThreadValue({
             record: aligned.record,
             turns,
             sessionId: thread.sessionId,
-            running: thread.running,
+            running: activeStatus,
           });
         });
       } catch {

@@ -28,6 +28,7 @@
   /* The scroll area inherits the scrollbar colors of the elevated surface. */
   --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
   --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
+  animation: dsh-question-card-enter 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .card,
@@ -121,6 +122,14 @@
 .body {
   display: flex;
   flex-direction: column;
+}
+
+.body[data-step-dir="next"] {
+  animation: dsh-question-step-next 170ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.body[data-step-dir="prev"] {
+  animation: dsh-question-step-prev 170ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .promptBlock {
@@ -238,13 +247,15 @@
   user-select: none;
   -webkit-tap-highlight-color: transparent;
   transition:
-    background-color 120ms ease,
-    color 120ms ease;
+    background-color 140ms ease,
+    color 140ms ease,
+    transform 100ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .iconButton:active:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-active);
   color: var(--dsw-alias-label-primary);
+  transform: scale(0.92);
 }
 
 .iconButton:focus-visible,
@@ -291,9 +302,9 @@
   user-select: none;
   -webkit-tap-highlight-color: transparent;
   transition:
-    background-color 120ms ease,
-    border-color 120ms ease,
-    transform 100ms ease;
+    background-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 100ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .optionSelected {
@@ -303,6 +314,7 @@
 
 .option:active:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-active);
+  transform: scale(0.99);
 }
 
 .optionSelected .number {
@@ -332,6 +344,9 @@
   font-size: 12px;
   font-weight: 500;
   line-height: 18px;
+  transition:
+    background-color 150ms ease,
+    color 150ms ease;
 }
 
 /* Multi-select box (figma 1055:41594, user-tuned down to 14×14): a radius-4
@@ -361,6 +376,7 @@
 
 .checkbox > svg {
   grid-area: 1 / 1;
+  animation: dsh-question-check-pop 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /* Checked: label-primary fill with a primary-foreground check — the pair
@@ -727,11 +743,81 @@
   }
 }
 
+.footerActions > button:not(:disabled) {
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    transform 100ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.footerActions > button:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+@keyframes dsh-question-card-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.992);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes dsh-question-step-next {
+  from {
+    opacity: 0;
+    transform: translateX(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes dsh-question-step-prev {
+  from {
+    opacity: 0;
+    transform: translateX(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes dsh-question-check-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .card,
+  .body[data-step-dir="next"],
+  .body[data-step-dir="prev"],
   .option,
+  .number,
+  .checkbox::before,
+  .checkbox > svg,
   .customRow,
   .iconButton,
-  .promptToggle {
+  .promptToggle,
+  .footerActions > button:not(:disabled) {
     transition: none;
+    animation: none;
+  }
+
+  .option:active:not(:disabled),
+  .iconButton:active:not(:disabled),
+  .footerActions > button:active:not(:disabled) {
+    transform: none;
   }
 }

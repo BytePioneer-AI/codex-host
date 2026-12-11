@@ -1240,14 +1240,11 @@ export class AntigravitySession implements HarnessSession {
             return err("invalidRequest", "Command accepts only a text argument");
           prompt = `${descriptor.invocation}${typeof args.text === "string" && args.text.trim() ? ` ${args.text.trim()}` : ""}`;
         }
-        return this.#startTurn(
-          {
-            type: "turn.start",
-            turnId: invocation.turnId,
-            input: [{ type: "text", text: prompt }],
-          },
-          true,
-        );
+        return this.#startTurn({
+          type: "turn.start",
+          turnId: invocation.turnId,
+          input: [{ type: "text", text: prompt }],
+        });
       },
     };
   }
@@ -1304,7 +1301,7 @@ export class AntigravitySession implements HarnessSession {
       | ModelSelectCompleted
     >
   > {
-    if (command.type === "turn.start") return this.#startTurn(command, false);
+    if (command.type === "turn.start") return this.#startTurn(command);
     if (this.#closed || this.#faulted) return err("invalidState", "Session is closed");
     try {
       switch (command.type) {
@@ -1363,7 +1360,7 @@ export class AntigravitySession implements HarnessSession {
       release();
     }
   }
-  #startTurn(command: TurnStartCommand, catalogCommand: boolean): HarnessResult<TurnStartAccepted> {
+  #startTurn(command: TurnStartCommand): HarnessResult<TurnStartAccepted> {
     if (this.#closed || this.#faulted) return err("invalidState", "Session is closed");
     if (this.#active || this.#configurationQueue || this.#historyOperation)
       return err("sessionBusy", "Session is busy", true);
@@ -1390,7 +1387,7 @@ export class AntigravitySession implements HarnessSession {
       };
       this.#active = turn;
       this.#emit({ type: "turn.started", turnId: turn.turnId });
-      void this.#runTurn(turn, command, catalogCommand);
+      void this.#runTurn(turn, command);
       return ok({ turnId: command.turnId });
     } catch (error) {
       return { ok: false, error: normalizeAntigravityError(error) };
@@ -1580,11 +1577,7 @@ export class AntigravitySession implements HarnessSession {
       return ok({ completed: true });
     });
   }
-  async #runTurn(
-    turn: ActiveTurn,
-    command: TurnStartCommand,
-    catalogCommand: boolean,
-  ): Promise<void> {
+  async #runTurn(turn: ActiveTurn, command: TurnStartCommand): Promise<void> {
     let outcome: TurnOutcome;
     let nativeTurnRef: NativeTurnRef | undefined;
     let confirmedCheckpoint: string | undefined;
@@ -1606,7 +1599,9 @@ export class AntigravitySession implements HarnessSession {
       const parts = promptParts(command);
       const part = parts[0];
       mayWriteInput =
-        !catalogCommand || part?.type !== "text" || !/^\/(?:compact|help)(?:\s|$)/u.test(part.text);
+        parts.length !== 1 ||
+        part?.type !== "text" ||
+        !/^\/(?:compact|help)(?:\s|$)/u.test(part.text.trimStart());
       while (this.#configurationQueue && !turn.cancelled && this.#isCurrent(turn)) {
         await this.#configurationQueue;
       }
@@ -1818,7 +1813,7 @@ export class AntigravitySession implements HarnessSession {
       if (confirmedCheckpoint && outcome.checkpoint)
         this.#confirmedCheckpoints.add(confirmedCheckpoint);
       this.#finish(turn, outcome, nativeTurnRef, {
-        preservePendingIdentity: !catalogCommand && mayWriteInput,
+        preservePendingIdentity: mayWriteInput,
       });
     }
   }

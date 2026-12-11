@@ -981,6 +981,15 @@ export class CodexTurnProjector {
     );
   }
 
+  /** A completed Turn still owns an unfinished detached commandExecution Item. */
+  get hasOpenDetachedCommands(): boolean {
+    return [...this.#detached].some(
+      (itemId) =>
+        this.hasOpenDetachedItem(itemId) &&
+        this.#items.get(itemId)?.item.type === "commandExecution",
+    );
+  }
+
   hasOpenDetachedItem(itemId: HostItemId): boolean {
     return this.#detached.has(itemId) && this.#items.get(itemId)?.outcome === null;
   }

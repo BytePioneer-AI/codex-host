@@ -12,7 +12,6 @@ import {
 } from "@codexhost/shared-contracts/group-chat";
 import {
   IconChevronDownOutlineRegular,
-  IconChevronUpOutlineRegular,
   ResponseAnnotationChip,
   type ResponseAnnotationLabels,
 } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -134,11 +133,12 @@ export function GroupContextMessage({
             onClick={() => setContextOpen((open) => !open)}
           >
             <span>{t("message.group.contextCount", { count: earlierEntries.length })}</span>
-            {contextOpen ? (
-              <IconChevronUpOutlineRegular size={12} />
-            ) : (
-              <IconChevronDownOutlineRegular size={12} />
-            )}
+            <IconChevronDownOutlineRegular
+              size={12}
+              className={
+                contextOpen ? `${css.contextChevron} ${css.contextChevronOpen}` : css.contextChevron
+              }
+            />
           </button>
           {contextOpen && (
             <ul className={css.contextList}>

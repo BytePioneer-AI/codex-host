@@ -13,7 +13,10 @@ it("does not offer other Models' Thinking options for a complete catalog", () =>
           { ref: { id: "fixed" }, label: "Fixed", supportedThinkingOptionIds: [] },
           { ref: { id: "tunable" }, label: "Tunable", supportedThinkingOptionIds: ["high"] },
         ],
-        thinkingOptions: [{ id: "high", label: "High" }],
+        thinkingOptions: [
+          { id: "low", label: "Low" },
+          { id: "high", label: "High" },
+        ],
         defaultThinkingOptionId: "high",
         thinkingOptionsScope: scope,
       },
@@ -28,7 +31,18 @@ it("does not offer other Models' Thinking options for a complete catalog", () =>
     });
     assert.equal(inspection.status, "ready");
     const [auto, fixed, tunable] = groupOf("example", "Example", inspection).models;
-    assert.deepEqual(auto?.reasoning, scope === "activeModel" ? tunable?.reasoning : undefined);
+    assert.deepEqual(
+      auto?.reasoning,
+      scope === "activeModel"
+        ? {
+            efforts: [
+              { id: "low", name: "Low" },
+              { id: "high", name: "High" },
+            ],
+            defaultEffort: "high",
+          }
+        : undefined,
+    );
     assert.equal(fixed?.reasoning, undefined);
     assert.deepEqual(tunable?.reasoning, {
       efforts: [{ id: "high", name: "High" }],

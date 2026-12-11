@@ -12,6 +12,27 @@ export const DEFAULT_GROUP_MAX_AGENT_HOPS = 10;
 export const LEGACY_MAX_GROUP_AGENT_HOPS = 20;
 export const MAX_GROUP_AGENT_HOPS = 200;
 export const GROUP_NOTICE_MAX_LENGTH = 2_000;
+const MAX_FORMER_THREAD_IDS_PER_SEAT = 32;
+
+export function normalizeGroupFormerThreadIds<T extends string>(ids: readonly T[]): T[] {
+  const recent = new Set<T>();
+  for (let i = ids.length - 1; i >= 0 && recent.size < MAX_FORMER_THREAD_IDS_PER_SEAT; i--) {
+    recent.add(ids[i]!);
+  }
+  return [...recent].reverse();
+}
+
+export function formerThreadIdsAfterRebind<T extends string>(
+  member: {
+    readonly threadId: T;
+    readonly formerThreadIds?: readonly T[] | undefined;
+  },
+  targetThreadId: string,
+): T[] {
+  return normalizeGroupFormerThreadIds(
+    [...(member.formerThreadIds ?? []), member.threadId].filter((id) => id !== targetThreadId),
+  );
+}
 
 export const GROUPS_LIST_METHOD = "codexhost/groups/list";
 export const GROUPS_GET_METHOD = "codexhost/groups/get";

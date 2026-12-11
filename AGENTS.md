@@ -58,6 +58,7 @@ Load a skill only when its task occurs; read its `SKILL.md` before following it.
 | Task | Skill |
 | --- | --- |
 | Autonomous repo maintenance loop tick (0-token preflight, tiered PR review, green/yellow/red gating) | [codexhost-repo-loop](.agents/skills/codexhost-repo-loop/SKILL.md) |
+| Autonomous feature implementation loop (0-token backlog scan, scope proposal, silent claim, delegated implementation, anti-over-engineering gate, PR handoff) | [codexhost-feature-loop](.agents/skills/codexhost-feature-loop/SKILL.md) |
 | Version releases, Release Notes, preview channels, and release recovery | [codexhost-release](.agents/skills/codexhost-release/SKILL.md) |
 | Triage a batch of PRs: overview table with 1–5 score, real-test plan, merge/close/label after approval | [codexhost-pr-overview](.agents/skills/codexhost-pr-overview/SKILL.md) |
 | Reviewing a PR or local diff for correctness and boundaries | [codexhost-code-review](.agents/skills/codexhost-code-review/SKILL.md) |

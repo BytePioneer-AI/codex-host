@@ -8,6 +8,7 @@ import {
   LEGACY_MAX_GROUP_AGENT_HOPS,
   MAX_GROUP_AGENT_HOPS,
   groupUtf8ByteLength,
+  normalizeGroupFormerThreadIds,
   resolveGroupMaxAgentHops,
 } from "./group-chat-pure.js";
 import {
@@ -63,10 +64,12 @@ export {
   LEGACY_MAX_GROUP_AGENT_HOPS,
   MAX_GROUP_AGENT_HOPS,
   formatGroupMemberMentionLink,
+  formerThreadIdsAfterRebind,
   groupUtf8ByteLength,
   hasGroupNoReplyDirective,
   isGroupNoReply,
   maskGroupMentionCode,
+  normalizeGroupFormerThreadIds,
   parseGroupContextMessage,
   resolveGroupMaxAgentHops,
   resolveGroupMemoryMaxBytes,
@@ -99,6 +102,11 @@ const optionalMemberEdits = {
 export const groupMemberSchema = z.object({
   memberId: groupMemberIdSchema,
   threadId: hostThreadIdSchema,
+  formerThreadIds: z
+    .array(hostThreadIdSchema)
+    .transform(normalizeGroupFormerThreadIds)
+    .default([])
+    .optional(),
   handle: groupMemberHandleSchema,
   displayName: nonblankString,
   note: z.string().optional(),

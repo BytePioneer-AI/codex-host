@@ -13,7 +13,10 @@ import { assert, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../src/settings/icons.js", () => ({
   createRendererSettingsBrandGlyph: () => ({ classList: { add() {} } }),
-  createRendererSettingsIcon: () => ({ classList: { add() {} } }),
+  createRendererSettingsIcon: (name: string) => ({
+    dataset: { settingsIcon: name },
+    classList: { add() {} },
+  }),
   isRendererSettingsIconName: () => true,
 }));
 
@@ -46,7 +49,10 @@ import type {
 
 import { pluginDescriptor } from "../../../../tests/fixtures/harness-plugin-descriptors.js";
 import { createAgentGroupPreferenceStore } from "../../src/agent-group-preference.js";
-import { createConnectionsSettingsPage } from "../../src/settings/connections-page.js";
+import {
+  createConnectionsSettingsPage,
+  requestConnectionsPageFocus,
+} from "../../src/settings/connections-page.js";
 import { createHarnessInstallationPanel } from "../../src/settings/harness-installation-panel.js";
 
 class FakeElement {
@@ -2840,6 +2846,351 @@ describe("Renderer Connections page", () => {
 
     secondCleanup?.();
     secondScope.dispose();
+  });
+
+  it("collapses More by default, toggles disclosure, accepts drops on the collapsed header, and renders filled/outline pin icons", () => {
+    const diagnostics: RendererConnectionDiagnostics = {
+      snapshot: () => ({
+        adapter: { state: "ready", reason: "ready", modelUpdates: 1, hook: "request-bridge" },
+        hosts: [
+          {
+            hostId: "local",
+            active: true,
+            agents: [
+              {
+                agent: "claude-code",
+                plugin: pluginDescriptor("claude-code"),
+                availability: "ready",
+                error: null,
+              },
+              {
+                agent: "pi",
+                plugin: pluginDescriptor("pi"),
+                availability: "ready",
+                error: null,
+              },
+              {
+                agent: "deepseek-harness",
+                plugin: pluginDescriptor("deepseek-harness"),
+                availability: "notInstalled",
+                error: null,
+              },
+            ],
+          },
+        ],
+      }),
+      refresh: vi.fn(async () => undefined),
+      subscribe: () => () => undefined,
+    };
+    const store = createAgentGroupPreferenceStore(null);
+    store.setSyncStatus("ready");
+    store.setWriter((entries) => store.replace(entries));
+    const page = createConnectionsSettingsPage(
+      rendererSettingsMessages("zh-CN"),
+      () => diagnostics,
+      store,
+    );
+    const content = new FakeDocument().createElement("main");
+    const scope = new RendererSettingsPageScope();
+    const cleanup = page.mount({
+      content: content as unknown as HTMLElement,
+      signal: scope.signal,
+      runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
+    });
+
+    const iconOf = (button: FakeElement): string | undefined =>
+      (
+        button.children.find(
+          (child) =>
+            typeof child === "object" &&
+            child !== null &&
+            "dataset" in child &&
+            !(child instanceof FakeElement),
+        ) as { dataset?: { settingsIcon?: string } } | undefined
+      )?.dataset?.settingsIcon;
+
+    const row = (key: string): FakeElement => {
+      const found = descendants(content).find(({ dataset }) => dataset.connectionItem === key);
+      if (!found) throw new Error(`Missing row ${key}`);
+      return found;
+    };
+
+    const divider = elementWithClass(content, "settings-connection-group-divider");
+    const moreZone = elementWithClass(content, "settings-connection-group-more");
+    expect(divider.tagName).toBe("button");
+    expect(divider.type).toBe("button");
+    expect(divider.getAttribute("aria-expanded")).toBe("false");
+    expect(divider.getAttribute("aria-controls")).toBe(
+      moreZone.attributes.get("id") ?? "codexhost-settings-connection-more-panel",
+    );
+    expect(visibleText(divider)).toBe("更多 (1)");
+    expect(iconOf(divider)).toBe("chevron-right");
+    expect(moreZone.hidden).toBe(true);
+
+    // Row toggle icons & accessible labels for Main ("pin-filled") and More ("pin").
+    const claudeToggle = elementWithClass(
+      row("claude-code"),
+      "settings-connection-row__group-toggle",
+    );
+    expect(iconOf(claudeToggle)).toBe("pin-filled");
+    expect(claudeToggle.getAttribute("aria-pressed")).toBe("true");
+    expect(claudeToggle.title).toBe("移到更多");
+    expect(claudeToggle.getAttribute("aria-label")).toBe("移到更多");
+
+    const dshToggle = elementWithClass(
+      row("deepseek-harness"),
+      "settings-connection-row__group-toggle",
+    );
+    expect(iconOf(dshToggle)).toBe("pin");
+    expect(dshToggle.getAttribute("aria-pressed")).toBe("false");
+    expect(dshToggle.title).toBe("移回常用");
+    expect(dshToggle.getAttribute("aria-label")).toBe("移回常用");
+
+    // Dragging a Main Harness directly onto the collapsed "更多 (1)" button moves it into More.
+    const preventDefault = vi.fn();
+    row("claude-code").dispatch("dragstart", {
+      preventDefault: vi.fn(),
+      dataTransfer: { setData: vi.fn(), effectAllowed: "" },
+    });
+    expect(row("claude-code").dataset.connectionDragging).toBe("true");
+    divider.dispatch("dragover", { preventDefault });
+    expect(preventDefault).toHaveBeenCalledOnce();
+    expect(divider.dataset.connectionDragOver).toBe("true");
+    divider.dispatch("dragleave");
+    expect(divider.dataset.connectionDragOver).toBe("false");
+    divider.dispatch("dragover", { preventDefault });
+    expect(divider.dataset.connectionDragOver).toBe("true");
+    const dropPreventDefault = vi.fn();
+    divider.dispatch("drop", { preventDefault: dropPreventDefault });
+    expect(dropPreventDefault).toHaveBeenCalledOnce();
+    expect(divider.dataset.connectionDragOver).toBe("false");
+    expect(row("claude-code").dataset.connectionDragging).toBe("false");
+
+    // Flush microtask queued by groupPreference subscription.
+    return Promise.resolve().then(() => {
+      expect(visibleText(divider)).toBe("更多 (2)");
+      expect(moreZone.hidden).toBe(true);
+      expect(row("claude-code").dataset.connectionGroupSection).toBe("more");
+      expect(iconOf(claudeToggle)).toBe("pin");
+      expect(claudeToggle.getAttribute("aria-pressed")).toBe("false");
+      expect(claudeToggle.getAttribute("aria-label")).toBe("移回常用");
+
+      // Clicking the disclosure button expands and collapses More with crisp chevron icons.
+      divider.click();
+      expect(divider.getAttribute("aria-expanded")).toBe("true");
+      expect(iconOf(divider)).toBe("chevron-down");
+      expect(moreZone.hidden).toBe(false);
+
+      // Reordering inside expanded More must stop dragover propagation so moreZone does not
+      // clear the target row's insertion indicator.
+      row("claude-code").dispatch("dragstart", {
+        preventDefault: vi.fn(),
+        dataTransfer: { setData: vi.fn(), effectAllowed: "" },
+      });
+      const reorderPreventDefault = vi.fn();
+      const reorderStopPropagation = vi.fn();
+      row("deepseek-harness").dispatch("dragover", {
+        preventDefault: reorderPreventDefault,
+        stopPropagation: reorderStopPropagation,
+        clientY: 0,
+      });
+      expect(reorderPreventDefault).toHaveBeenCalledOnce();
+      expect(reorderStopPropagation).toHaveBeenCalledOnce();
+      expect(row("deepseek-harness").dataset.connectionDropIndicator).toBe("before");
+      // Even if a dragover bubbles from a row descendant to moreZone, moreZone must not clear it.
+      moreZone.dispatch("dragover", {
+        preventDefault: vi.fn(),
+        target: {
+          closest: (selector: string) => (selector === ".settings-connection-row" ? {} : null),
+        },
+      });
+      expect(row("deepseek-harness").dataset.connectionDropIndicator).toBe("before");
+      expect(moreZone.dataset.connectionDragOver).not.toBe("true");
+      row("claude-code").dispatch("dragend");
+      expect(row("deepseek-harness").dataset.connectionDropIndicator).toBe("");
+
+      divider.click();
+      expect(divider.getAttribute("aria-expanded")).toBe("false");
+      expect(iconOf(divider)).toBe("chevron-right");
+      expect(moreZone.hidden).toBe(true);
+
+      // When all Harnesses are moved into Main, More shows the empty drop hint instead of collapsing.
+      store.replace([
+        { agent: "claude-code", section: "main" },
+        { agent: "pi", section: "main" },
+        { agent: "deepseek-harness", section: "main" },
+      ]);
+      return Promise.resolve().then(() => {
+        const emptyDivider = elementWithClass(content, "settings-connection-group-divider");
+        expect(emptyDivider.tagName).toBe("div");
+        expect(emptyDivider.textContent).toBe("更多 (0)");
+        expect(moreZone.hidden).toBe(false);
+        expect(visibleText(moreZone)).toContain("拖到这里可以收起不常用的 Agent");
+        cleanup?.();
+        scope.dispose();
+      });
+    });
+  });
+
+  it("skips collapsed uninstalled Harnesses for default selection, expands More for real errors or explicit focus", async () => {
+    let codexAvailability: "ready" | "notInstalled" = "ready";
+    let hermesError: { code: "configurationRequired"; message: string; retryable: boolean } | null =
+      null;
+    let hermesAvailability: "notInstalled" | "checking" | "unavailable" = "notInstalled";
+    const listeners = new Set<() => void>();
+    const notify = (): void => {
+      for (const listener of listeners) listener();
+    };
+    const diagnostics: RendererConnectionDiagnostics = {
+      snapshot: () => ({
+        adapter: { state: "ready", reason: "ready", modelUpdates: 1, hook: "request-bridge" },
+        hosts: [
+          {
+            hostId: "local",
+            active: true,
+            codex: { availability: codexAvailability, status: null, error: null },
+            agents: [
+              {
+                agent: "claude-code",
+                plugin: pluginDescriptor("claude-code"),
+                availability: "ready",
+                error: null,
+              },
+              {
+                agent: "hermes",
+                plugin: pluginDescriptor("hermes"),
+                availability: hermesAvailability,
+                error: hermesError,
+              },
+              {
+                agent: "deepseek-harness",
+                plugin: pluginDescriptor("deepseek-harness"),
+                availability: "notInstalled",
+                error: null,
+              },
+            ],
+          },
+        ],
+      }),
+      refresh: vi.fn(async () => undefined),
+      subscribe(listener) {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+    };
+    const store = createAgentGroupPreferenceStore(null);
+    store.setSyncStatus("ready");
+    const page = createConnectionsSettingsPage(
+      rendererSettingsMessages("zh-CN"),
+      () => diagnostics,
+      store,
+    );
+
+    const mountOnce = () => {
+      const content = new FakeDocument().createElement("main");
+      const scope = new RendererSettingsPageScope();
+      const cleanup = page.mount({
+        content: content as unknown as HTMLElement,
+        signal: scope.signal,
+        runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
+      });
+      return {
+        content,
+        selectedKey: () =>
+          descendants(content).find(({ dataset }) => dataset.connectionSelected === "true")?.dataset
+            .connectionItem,
+        moreZone: () => elementWithClass(content, "settings-connection-group-more"),
+        divider: () => elementWithClass(content, "settings-connection-group-divider"),
+        dispose() {
+          cleanup?.();
+          scope.dispose();
+        },
+      };
+    };
+
+    // 1. Default mount: skips collapsed notInstalled Harnesses in More and selects Codex (items[0]).
+    const first = mountOnce();
+    expect(first.selectedKey()).toBe("codex");
+    expect(first.moreZone().hidden).toBe(true);
+    expect(first.divider().getAttribute("aria-expanded")).toBe("false");
+    first.dispose();
+
+    // 2. Explicit requestConnectionsPageFocus targeting an agent in More auto-expands More and selects it once.
+    requestConnectionsPageFocus("deepseek-harness");
+    const focused = mountOnce();
+    expect(focused.selectedKey()).toBe("deepseek-harness");
+    expect(focused.moreZone().hidden).toBe(false);
+    expect(focused.divider().getAttribute("aria-expanded")).toBe("true");
+    focused.dispose();
+
+    // Consumed once: subsequent mount falls back to Codex with More collapsed.
+    const afterFocus = mountOnce();
+    expect(afterFocus.selectedKey()).toBe("codex");
+    expect(afterFocus.moreZone().hidden).toBe(true);
+    afterFocus.dispose();
+
+    // 3. A real error inside More takes precedence over an uninstalled Codex row and auto-expands More.
+    store.replace([{ agent: "hermes", section: "more" }]);
+    codexAvailability = "notInstalled";
+    hermesAvailability = "unavailable";
+    hermesError = {
+      code: "configurationRequired",
+      message: "Run `hermes setup`.",
+      retryable: false,
+    };
+    const erroredInMore = mountOnce();
+    expect(erroredInMore.selectedKey()).toBe("hermes");
+    expect(erroredInMore.moreZone().hidden).toBe(false);
+    expect(erroredInMore.divider().getAttribute("aria-expanded")).toBe("true");
+    erroredInMore.dispose();
+
+    // 4. Async diagnostics: initial checking render selects Codex with More collapsed; when Hermes
+    //    subsequently reports a real error in More, More auto-expands without overriding selection,
+    //    and manual collapse stays collapsed across subsequent ordinary re-renders.
+    codexAvailability = "ready";
+    hermesAvailability = "checking";
+    hermesError = null;
+    const asyncMount = mountOnce();
+    expect(asyncMount.selectedKey()).toBe("codex");
+    expect(asyncMount.moreZone().hidden).toBe(true);
+
+    hermesAvailability = "unavailable";
+    hermesError = {
+      code: "configurationRequired",
+      message: "Run `hermes setup`.",
+      retryable: false,
+    };
+    notify();
+    await Promise.resolve();
+    expect(asyncMount.selectedKey()).toBe("codex");
+    expect(asyncMount.moreZone().hidden).toBe(false);
+    expect(asyncMount.divider().getAttribute("aria-expanded")).toBe("true");
+
+    // User manually collapses More; subsequent ordinary re-render must not reopen it.
+    asyncMount.divider().click();
+    expect(asyncMount.moreZone().hidden).toBe(true);
+    notify();
+    await Promise.resolve();
+    expect(asyncMount.moreZone().hidden).toBe(true);
+    asyncMount.dispose();
+
+    // 5. Codex moved into More is skipped on default mount, and explicit focus auto-expands More for Codex.
+    store.replace([{ agent: "codex", section: "more" }]);
+    hermesAvailability = "notInstalled";
+    hermesError = null;
+    const codexInMore = mountOnce();
+    expect(codexInMore.selectedKey()).toBe("claude-code");
+    expect(codexInMore.moreZone().hidden).toBe(true);
+    codexInMore.dispose();
+
+    requestConnectionsPageFocus("codex");
+    const focusCodexInMore = mountOnce();
+    expect(focusCodexInMore.selectedKey()).toBe("codex");
+    expect(focusCodexInMore.moreZone().hidden).toBe(false);
+    expect(focusCodexInMore.divider().getAttribute("aria-expanded")).toBe("true");
+    focusCodexInMore.dispose();
   });
 });
 

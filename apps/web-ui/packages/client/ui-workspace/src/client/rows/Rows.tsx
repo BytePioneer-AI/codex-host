@@ -63,6 +63,7 @@ import {
   threadTreeSummary,
 } from "./thread-tree-presentation.ts";
 import { isSectionRowMoving } from "./section-dnd.ts";
+import { useTouchWorkspaceDrag } from "./use-touch-workspace-drag.ts";
 
 /**
  * Whether a pointer event landed on an interactive in-row control (collapse
@@ -181,6 +182,12 @@ export interface RowDragProps {
 interface WorkspaceRowDragProps {
   start: () => void;
   end: () => void;
+  touch?: {
+    start: () => void;
+    move: (clientX: number, clientY: number) => void;
+    finish: (clientX: number, clientY: number) => void;
+    cancel: () => void;
+  };
 }
 
 /** Pointer-position half of a row (insert line above or below). */
@@ -331,14 +338,29 @@ export function ProjectRowItem({
         ]
       : []),
   ];
+  const touchDrag = useTouchWorkspaceDrag({
+    enabled: drag?.touch !== undefined && !menuOpen,
+    callbacks: {
+      start: () => drag?.touch?.start(),
+      move: (clientX, clientY) => drag?.touch?.move(clientX, clientY),
+      finish: (clientX, clientY) => drag?.touch?.finish(clientX, clientY),
+      cancel: () => drag?.touch?.cancel(),
+    },
+  });
   const ownRow = (
     <div
       className={clsx(css.projectRow, menuOpen && css.menuOpen)}
       data-row-key={`workspace:${group.key}`}
+      data-workspace-drag-row={group.workspaceId}
+      data-touch-dragging={touchDrag.dragging || undefined}
       role="treeitem"
       aria-expanded={row.expanded}
       tabIndex={-1}
       onContextMenu={(e) => {
+        if (touchDrag.suppressContextMenu()) {
+          e.preventDefault();
+          return;
+        }
         if (!workspaceMenuItems.length || (e.target as HTMLElement).closest("button")) return;
         e.preventDefault();
         setContextPoint(new DOMRect(e.clientX, e.clientY, 0, 0));
@@ -352,12 +374,20 @@ export function ProjectRowItem({
           setMenuOpen(true);
         }
       }}
-      onClick={onToggle}
-      draggable={drag !== undefined}
+      {...touchDrag.handlers}
+      onClick={() => {
+        if (touchDrag.consumeSuppressedClick()) return;
+        onToggle();
+      }}
+      draggable={drag !== undefined && !touchDrag.dragging}
       onDragStart={
         drag === undefined
           ? undefined
           : (e) => {
+              if (touchDrag.isTouchPress()) {
+                e.preventDefault();
+                return;
+              }
               e.dataTransfer.effectAllowed = "move";
               e.dataTransfer.setData("text/plain", row.key);
               drag.start();

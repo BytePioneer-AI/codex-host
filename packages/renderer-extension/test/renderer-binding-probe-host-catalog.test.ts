@@ -1,4 +1,5 @@
 import {
+  ROLES_LIST_METHOD,
   harnessIdSchema,
   harnessPluginDescriptorSchema,
   harnessModelRefKey,
@@ -64,6 +65,18 @@ const testState = vi.hoisted(() => ({
   prewarmClears: 0,
   notifyMutations: null as null | ((records: MutationRecord[]) => void),
   animationFrames: [] as FrameRequestCallback[],
+  replacePickerOnSetPlugins: false,
+  mountedPickers: [] as {
+    root: { isConnected: boolean };
+    setRoles: ReturnType<typeof vi.fn>;
+    setSettingsEntry: ReturnType<typeof vi.fn>;
+  }[],
+  settingsUpdateState: {
+    updateAvailable: false,
+    updateReadyVersion: null as string | null,
+    latestVersion: null as string | null,
+  },
+  openSettings: vi.fn(),
 }));
 
 vi.mock("../src/renderer-composer-dom.js", async (importOriginal) => {
@@ -82,12 +95,30 @@ vi.mock("../src/renderer-composer-dom.js", async (importOriginal) => {
       testState.selectModel = args[7];
       testState.selectThinking = args[8];
       testState.selectPermissionMode = args[9];
-      return {
+      const createPicker = () => {
+        const picker = {
+          root: { isConnected: true },
+          setRoles: vi.fn(),
+          setSettingsEntry: vi.fn(),
+        };
+        testState.mountedPickers.push(picker);
+        return picker;
+      };
+      let currentPluginIds = "";
+      const control = {
         composer: testState.composer,
         composerId: "composer-1",
-        setPlugins: vi.fn(),
+        setPlugins: vi.fn((plugins: readonly { id: string }[] = []) => {
+          const nextIds = plugins.map((plugin) => plugin.id).join(",");
+          if (testState.replacePickerOnSetPlugins && nextIds !== currentPluginIds) {
+            currentPluginIds = nextIds;
+            const nextPicker = createPicker();
+            control.picker = nextPicker;
+            control.root = { isConnected: true, remove: vi.fn() };
+          }
+        }),
         root: { isConnected: true, remove: vi.fn() },
-        picker: { root: { isConnected: true } },
+        picker: createPicker(),
         modelPicker: { root: { isConnected: true }, trigger: {} },
         permissionModePicker: { root: { isConnected: true } },
         nativeModelControl: null,
@@ -106,6 +137,7 @@ vi.mock("../src/renderer-composer-dom.js", async (importOriginal) => {
         sendButton: testState.sendButton,
         sendDisabledBeforeSwitch: null,
       };
+      return control;
     },
     renderComposerAgentControl: (
       _control: unknown,
@@ -148,7 +180,7 @@ vi.mock("../src/renderer-sidebar-agent-icons.js", async (importOriginal) => ({
     options: Parameters<typeof RendererSidebarAgentIcons.installRendererSidebarAgentIcons>[0],
   ) => {
     testState.sidebarOptions = options;
-    return { refresh: testState.sidebarRefresh, dispose: vi.fn() };
+    return { refresh: testState.sidebarRefresh, refreshRoles: vi.fn(), dispose: vi.fn() };
   },
 }));
 
@@ -164,6 +196,10 @@ vi.mock("../src/renderer-settings-lifecycle.js", () => ({
     testState.getSessionImportClient = options.getSessionImportClient;
     return {
       locale: "en",
+      get updateState() {
+        return testState.settingsUpdateState;
+      },
+      openSettings: testState.openSettings,
       refresh: vi.fn(),
       dispose: vi.fn(),
     };
@@ -273,6 +309,14 @@ function installFakeBrowser(): void {
   testState.prewarmClears = 0;
   testState.notifyMutations = null;
   testState.animationFrames = [];
+  testState.replacePickerOnSetPlugins = false;
+  testState.mountedPickers = [];
+  testState.settingsUpdateState = {
+    updateAvailable: false,
+    updateReadyVersion: null,
+    latestVersion: null,
+  };
+  testState.openSettings = vi.fn();
   const window_ = {
     addEventListener: listeners.addEventListener.bind(listeners),
     removeEventListener: listeners.removeEventListener.bind(listeners),
@@ -3558,6 +3602,101 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
       canOpenHandoff.mockClear();
       triggerMutationScan();
       expect(canOpenHandoff).toHaveBeenCalledWith(testState.composer, "durable");
+    } finally {
+      probe.dispose();
+    }
+  });
+
+  it("rebinds roles and settings entry when setPlugins replaces the picker after plugin catalog load", async () => {
+    installFakeBrowser();
+    testState.replacePickerOnSetPlugins = true;
+    testState.settingsUpdateState = {
+      updateAvailable: true,
+      updateReadyVersion: "2.3.4",
+      latestVersion: "2.3.4",
+    };
+
+    let resolvePlugins: ((value: Awaited<ReturnType<typeof listHarnessPlugins>>) => void) | null =
+      null;
+    const pendingPlugins = new Promise<Awaited<ReturnType<typeof listHarnessPlugins>>>(
+      (resolve) => {
+        resolvePlugins = resolve;
+      },
+    );
+    const roles = [
+      {
+        slug: "reviewer",
+        name: "Reviewer",
+        harnessId: "pi",
+        avatar: "builtin:reviewer-otter",
+      },
+    ];
+    const localClient = {
+      listHarnessPlugins: vi.fn(() => pendingPlugins),
+      inspectHarness: vi.fn(async () => readyInspection()),
+      inspectThread: vi.fn(async () => ({ owner: "codex", locked: true })),
+      inspectThreadUsage: vi.fn(async () => ({ threadId: "thread-a", usage: null })),
+      subscribeThreadUsage: () => () => undefined,
+      sendDesktopSurfaceRequest: vi.fn(async (method: string) => {
+        if (method === ROLES_LIST_METHOD) return { roles };
+        return {};
+      }),
+    };
+
+    const { installRendererBindingProbe } = await import("../src/renderer-binding-probe.js");
+    const probe = installRendererBindingProbe({
+      enabledAgents: ["codex", "pi"],
+      defaultAgent: "codex",
+    });
+    probe.setAdapter(
+      { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+      undefined,
+      undefined,
+      {
+        currentHostId: () => "local",
+        knownHostIds: () => ["local"],
+        clientForHost: () => localClient,
+      } as never,
+    );
+
+    try {
+      await vi.waitFor(() =>
+        expect(localClient.sendDesktopSurfaceRequest).toHaveBeenCalledWith(
+          ROLES_LIST_METHOD,
+          expect.objectContaining({ locale: "en" }),
+        ),
+      );
+      expect(testState.mountedPickers).toHaveLength(1);
+      const initialPicker = testState.mountedPickers[0];
+      assert(initialPicker);
+      expect(initialPicker.setRoles).toHaveBeenCalledWith(
+        roles,
+        expect.any(Function),
+        expect.any(Function),
+      );
+      expect(initialPicker.setSettingsEntry).toHaveBeenCalledWith(
+        expect.objectContaining({
+          updateLabel: expect.stringContaining("2.3.4"),
+          onOpen: expect.any(Function),
+        }),
+      );
+
+      // Resolving the async plugin catalog causes setPlugins to mount a replacement picker.
+      resolvePlugins?.(await listHarnessPlugins());
+      await vi.waitFor(() => expect(testState.mountedPickers).toHaveLength(2));
+      const replacementPicker = testState.mountedPickers[1];
+      assert(replacementPicker);
+      expect(replacementPicker.setRoles).toHaveBeenCalledWith(
+        roles,
+        expect.any(Function),
+        expect.any(Function),
+      );
+      expect(replacementPicker.setSettingsEntry).toHaveBeenCalledWith(
+        expect.objectContaining({
+          updateLabel: expect.stringContaining("2.3.4"),
+          onOpen: expect.any(Function),
+        }),
+      );
     } finally {
       probe.dispose();
     }

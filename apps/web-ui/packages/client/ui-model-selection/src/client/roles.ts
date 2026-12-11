@@ -77,13 +77,17 @@ export class AgentRoleStore {
   private inflight: Promise<readonly AgentRole[]> | undefined;
   private stale = false;
 
+  constructor(private readonly hostId?: string) {}
+
   /**
    * Load the Role list once; concurrent callers share the in-flight read.
+   * @param retryError - when true, retry after a previous failed read.
    * @returns the current Roles.
    */
-  load(): Promise<readonly AgentRole[]> {
+  load(retryError = false): Promise<readonly AgentRole[]> {
     const state = this.store.getSnapshot();
     if (state.status === "ready" && !this.stale) return Promise.resolve(state.roles);
+    if (!retryError && state.status === "error" && !this.stale) return Promise.resolve(state.roles);
     return this.refresh();
   }
 
@@ -101,7 +105,11 @@ export class AgentRoleStore {
     const locale =
       (typeof document !== "undefined" ? document.documentElement.lang : "") ||
       (typeof navigator !== "undefined" ? navigator.language : "");
-    const operation = roleCall<{ roles: AgentRole[] }>("list", locale ? { locale } : {})
+    const args: Record<string, unknown> = {
+      ...(this.hostId === undefined ? {} : { hostId: this.hostId }),
+      ...(locale ? { locale } : {}),
+    };
+    const operation = roleCall<{ roles: AgentRole[] }>("list", args)
       .then(({ roles }) => {
         this.replace(roles);
         return this.store.getSnapshot().roles;
@@ -174,7 +182,7 @@ export class AgentRoleStore {
 
   private replace(roles: readonly AgentRole[]): void {
     const sorted = sortRoles(roles);
-    publishRoleAvatars(sorted);
+    if (this.hostId === undefined) publishRoleAvatars(sorted);
     this.store.update((draft) => {
       draft.roles = sorted as AgentRole[];
       draft.status = "ready";

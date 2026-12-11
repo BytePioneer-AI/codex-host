@@ -68,7 +68,11 @@ import {
   networkAccessUrls,
   reachableNetworkUrls,
 } from "./network-urls.ts";
-import { tailscaleAddresses, tailscaleServeState, tailscaleStatus } from "./tailscale-serve.ts";
+import {
+  startTailscaleTrustRefresh,
+  tailscaleAddresses,
+  tailscaleStatus,
+} from "./tailscale-serve.ts";
 import {
   HARNESS_ACCOUNTS_CHANGED_METHOD,
   PEER_WATCH_NUDGE_METHOD,
@@ -862,6 +866,9 @@ async function readNetworkAccess(options?: { forceRefresh?: boolean }) {
 }
 registerAccessTokenRpc(rpc, accessTokens, {
   port: () => listeningPort,
+  onTailscaleState: (state) => {
+    trust.trustLoopback = state.status === "serving";
+  },
   access: async () => {
     const [access, autostart] = await Promise.all([
       readNetworkAccess({ forceRefresh: true }),
@@ -1573,27 +1580,15 @@ server.listen(Number(values.port), values.host, async () => {
           ...networkAccessUrls(host, port, undefined, new Set(await tailscaleAddresses())),
         ],
   );
-  let tailscaleTimer: ReturnType<typeof setTimeout> | undefined;
-  if (accessTokens !== undefined && local) {
-    const scheduleTailscaleRefresh = (notInstalled: boolean) => {
-      const delayMs = notInstalled ? 10 * 60_000 : 5 * 60_000;
-      tailscaleTimer = setTimeout(async () => {
-        if (shuttingDown !== undefined) return;
-        const next = await tailscaleServeState(port, undefined, { forceRefresh: true }).catch(
-          () => undefined,
-        );
-        if (shuttingDown !== undefined) return;
-        if (next !== undefined) trust.trustLoopback = next.status === "serving";
-        scheduleTailscaleRefresh(next?.status === "not-installed");
-      }, delayMs);
-      tailscaleTimer.unref();
-    };
-    scheduleTailscaleRefresh(initialAccess?.tailscale.status === "not-installed");
-  }
-  stopTailscaleRefresh = () => {
-    if (tailscaleTimer !== undefined) clearTimeout(tailscaleTimer);
-    tailscaleTimer = undefined;
-  };
+  stopTailscaleRefresh =
+    accessTokens !== undefined && local
+      ? startTailscaleTrustRefresh({
+          port,
+          onTrustLoopback: (trusted) => {
+            trust.trustLoopback = trusted;
+          },
+        })
+      : () => undefined;
   const printStartup = (qrCode?: string) =>
     console.log(
       formatWebStartup({

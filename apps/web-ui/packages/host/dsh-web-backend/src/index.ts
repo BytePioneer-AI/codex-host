@@ -147,6 +147,12 @@ export interface DshWebBackend {
 const NAMESPACES: readonly string[] = ["workspaceFiles", "officeToPdf", "terminal"];
 /** Upper bound on cached per-Session terminal contexts to prevent unbounded growth. */
 const MAX_AGENT_LIFETIMES = 64;
+/**
+ * Eviction grace for a just-resolved Session context: the Gateway resolves the `agent` lookup a few
+ * awaits before the Remote method (e.g. `terminal/create`) registers its pending allocation, so a
+ * concurrent burst of other Sessions must not dispose the context inside that window.
+ */
+const AGENT_RESOLVE_GRACE_MS = 5_000;
 
 /** An ended uplink for output-only in-process callers. */
 function emptyUplink(): AsyncIterable<unknown> {
@@ -232,12 +238,23 @@ export async function createDshWebBackend(options: DshWebBackendOptions): Promis
     // Terminal methods take a DSH Agent, but use only its identity, session
     // directory, execution providers, and lifetime. One small adapter per local
     // Session supplies exactly those; no Agent runtime is mounted.
-    let terminalController: { list(sessionId: string): readonly unknown[] } | undefined;
+    let terminalController:
+      | {
+          list(sessionId: string): readonly unknown[];
+          hasActiveTerminals?(sessionId: string): boolean;
+        }
+      | undefined;
     const spawningTerminals = new Map<string, number>();
     const hasLiveTerminals = (id: string): boolean =>
-      (terminalController?.list(id).length ?? 0) > 0 || (spawningTerminals.get(id) ?? 0) > 0;
+      (terminalController?.hasActiveTerminals
+        ? terminalController.hasActiveTerminals(id)
+        : (terminalController?.list(id).length ?? 0) > 0) || (spawningTerminals.get(id) ?? 0) > 0;
+    const resolvedAt = new Map<string, number>();
+    const isEvictionProtected = (id: string): boolean =>
+      hasLiveTerminals(id) || Date.now() - (resolvedAt.get(id) ?? 0) < AGENT_RESOLVE_GRACE_MS;
     const disposeAgentLifetime = (id: string, lifetime: Context): void => {
       agentLifetimes.delete(id);
+      resolvedAt.delete(id);
       void lifetime.fiber.dispose().catch(() => undefined);
     };
     const agentFor = (sessionId: string): SessionAgent | undefined => {
@@ -265,7 +282,8 @@ export async function createDshWebBackend(options: DshWebBackendOptions): Promis
           }
           for (const [candidateId, candidate] of [...agentLifetimes]) {
             if (agentLifetimes.size < MAX_AGENT_LIFETIMES) break;
-            if (hasLiveTerminals(candidateId)) continue;
+            // Protected contexts may keep the cache briefly above its soft bound.
+            if (isEvictionProtected(candidateId)) continue;
             disposeAgentLifetime(candidateId, candidate);
           }
         }
@@ -290,6 +308,7 @@ export async function createDshWebBackend(options: DshWebBackendOptions): Promis
         lifetime.provide("workingDirectory", workingDirectory);
         agentLifetimes.set(sessionId, lifetime);
       }
+      resolvedAt.set(sessionId, Date.now());
       return { id: sessionId, session: { id: sessionId, header: { cwd } }, ctx: lifetime };
     };
     ctx.typert.lookups.register("agent", {
@@ -301,7 +320,11 @@ export async function createDshWebBackend(options: DshWebBackendOptions): Promis
     });
     await ctx.plugin(TerminalController);
     terminalController = ctx.get("terminalController") as
-      { list(sessionId: string): readonly unknown[] } | undefined;
+      | {
+          list(sessionId: string): readonly unknown[];
+          hasActiveTerminals?(sessionId: string): boolean;
+        }
+      | undefined;
     // Register the generated Host descriptors so the gateway never derives wire
     // field names from bundled JavaScript parameter names.
     ctx.typert.register(WorkspaceFilesTypert);

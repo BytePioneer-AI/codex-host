@@ -3,15 +3,25 @@ import type { Writable } from "node:stream";
 
 import { parseJsonFrame, type JsonObject } from "@codexhost/protocol-core";
 
-const officialStatusProbeContext = new AsyncLocalStorage<boolean>();
+interface OfficialStatusProbeState {
+  skippedHistory: boolean;
+}
+const officialStatusProbeContext = new AsyncLocalStorage<OfficialStatusProbeState>();
+/** Maximum age before an active watch performs a bounded full Turn history reconciliation. */
+const OFFICIAL_HISTORY_SYNC_MAX_AGE_MS = 60_000;
 
 /**
  * Mark an ongoing watch observation as a lightweight status probe: `OfficialRuntimeClient`
- * first checks `thread/read` with `includeTurns: false` and skips fetching full conversation
- * history while the official Thread is still actively running without pending user input.
+ * uses `thread/read` with `includeTurns: false` only after Turn history has been reconciled in the
+ * current official generation, falling back to full history when terminal, waiting, updated, or stale.
  */
 export function runInOfficialStatusProbe<T>(operation: () => Promise<T>): Promise<T> {
-  return officialStatusProbeContext.run(true, operation);
+  return officialStatusProbeContext.run({ skippedHistory: false }, operation);
+}
+
+/** True when the enclosing lightweight status probe intentionally omitted Turn history. */
+export function wasOfficialStatusProbeHistorySkipped(): boolean {
+  return officialStatusProbeContext.getStore()?.skippedHistory === true;
 }
 
 import type { OfficialAppServerConnection } from "../official-app-server-connection.js";
@@ -271,12 +281,9 @@ export class OfficialRuntimeClient {
 
   request(method: string, params: JsonObject, beforeSend?: () => void): Promise<JsonObject> {
     const dispatch = (): Promise<JsonObject> => {
-      if (
-        officialStatusProbeContext.getStore() === true &&
-        method === "thread/read" &&
-        params.includeTurns === true
-      ) {
-        return this.#probeOfficialThreadRead(params, beforeSend);
+      const probeState = officialStatusProbeContext.getStore();
+      if (probeState !== undefined && method === "thread/read" && params.includeTurns === true) {
+        return this.#probeOfficialThreadRead(params, probeState, beforeSend);
       }
       return this.#session.request(method, params, beforeSend);
     };
@@ -287,7 +294,19 @@ export class OfficialRuntimeClient {
     return dispatch();
   }
 
-  async #probeOfficialThreadRead(params: JsonObject, beforeSend?: () => void): Promise<JsonObject> {
+  async #probeOfficialThreadRead(
+    params: JsonObject,
+    probeState: OfficialStatusProbeState,
+    beforeSend?: () => void,
+  ): Promise<JsonObject> {
+    const threadId = typeof params.threadId === "string" ? params.threadId : undefined;
+    if (
+      threadId === undefined ||
+      !this.#scope.asyncQuestions.hasFreshHistorySync(threadId, OFFICIAL_HISTORY_SYNC_MAX_AGE_MS)
+    ) {
+      probeState.skippedHistory = false;
+      return this.#session.request("thread/read", params, beforeSend);
+    }
     const lightReply = await this.#session.request(
       "thread/read",
       { ...params, includeTurns: false },
@@ -314,18 +333,24 @@ export class OfficialRuntimeClient {
         ? (thread.status as JsonObject)
         : undefined;
     const activeFlags = Array.isArray(status?.activeFlags) ? status.activeFlags : [];
-    const threadId = typeof params.threadId === "string" ? params.threadId : undefined;
-    const hasPendingAsyncQuestion =
-      threadId !== undefined && this.#scope.asyncQuestions.pending(threadId, "").length > 0;
+    const hasPendingAsyncQuestion = this.#scope.asyncQuestions.pending(threadId, "").length > 0;
+    const historyStillFresh = this.#scope.asyncQuestions.hasFreshHistorySync(
+      threadId,
+      OFFICIAL_HISTORY_SYNC_MAX_AGE_MS,
+      thread?.updatedAt,
+    );
     if (
       status?.type === "active" &&
       !activeFlags.includes("waitingOnUserInput") &&
       !activeFlags.includes("waitingOnApproval") &&
-      !hasPendingAsyncQuestion
+      !hasPendingAsyncQuestion &&
+      historyStillFresh
     ) {
+      probeState.skippedHistory = true;
       return lightReply;
     }
-    // Thread reached a terminal or interactive state: fetch full turns to read the outcome.
+    probeState.skippedHistory = false;
+    // Thread reached a terminal/interactive state or updated since last sync: fetch full turns.
     return this.#session.request("thread/read", params, beforeSend);
   }
   send(value: JsonObject): Promise<void> {

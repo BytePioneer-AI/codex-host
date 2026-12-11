@@ -1,5 +1,7 @@
 /** Tailscale diagnostics and explicitly confirmed Serve changes. */
 import { execFile } from "node:child_process";
+import { stat } from "node:fs/promises";
+import { delimiter, extname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 
 import type { WebTailscaleState } from "@codexhost/shared-contracts";
@@ -8,9 +10,102 @@ import { z } from "zod";
 const exec = promisify(execFile);
 const STATUS_TIMEOUT_MS = 3_000;
 const CACHE_TTL_MS = 60_000;
+/** Loopback proxy trust refresh cadence matching `docs/product/web-remote-access.md`. */
+export const TAILSCALE_TRUST_REFRESH_MS = 30_000;
 const LOOPBACK_TARGETS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 /** The macOS app does not always install a `tailscale` command on PATH. */
 const CLI_CANDIDATES = ["tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"];
+
+async function isExistingFile(filePath: string): Promise<boolean> {
+  try {
+    return (await stat(filePath)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Lightweight filesystem presence check for any candidate Tailscale CLI binary without spawning a
+ * child process. Returns `true` as soon as a candidate file exists so `execFile` can surface real
+ * permission or runtime errors while keeping uninstalled hosts at zero subprocess spawns.
+ */
+export async function hasTailscaleCli(
+  candidates: readonly string[] = CLI_CANDIDATES,
+  pathEnv: string | undefined = process.env.PATH,
+): Promise<boolean> {
+  const pathDirs = (pathEnv ?? "").split(delimiter).filter((dir) => dir.length > 0);
+  const winExts =
+    process.platform === "win32"
+      ? (process.env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM").split(";").filter((ext) => ext.length > 0)
+      : [""];
+  for (const candidate of candidates) {
+    if (candidate.length === 0) continue;
+    const isPath = isAbsolute(candidate) || candidate.includes("/") || candidate.includes("\\");
+    if (isPath) {
+      if (await isExistingFile(candidate)) return true;
+      if (process.platform === "win32" && extname(candidate) === "") {
+        for (const ext of winExts) {
+          if (await isExistingFile(`${candidate}${ext}`)) return true;
+        }
+      }
+      continue;
+    }
+    const extensions = process.platform === "win32" && extname(candidate) === "" ? winExts : [""];
+    for (const dir of pathDirs) {
+      for (const ext of extensions) {
+        if (await isExistingFile(join(dir, `${candidate}${ext}`))) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Periodically refresh loopback proxy trust (~30s) when the Tailscale CLI is installed, avoiding
+ * subprocess spawns when no Tailscale binary exists on the host.
+ */
+export function startTailscaleTrustRefresh(options: {
+  port: number;
+  intervalMs?: number;
+  candidates?: readonly string[];
+  hasCli?: () => Promise<boolean>;
+  readServeState?: () => Promise<WebTailscaleState>;
+  onTrustLoopback: (trusted: boolean) => void;
+}): () => void {
+  const intervalMs = options.intervalMs ?? TAILSCALE_TRUST_REFRESH_MS;
+  const candidates = options.candidates ?? CLI_CANDIDATES;
+  const hasCli = options.hasCli ?? (() => hasTailscaleCli(candidates));
+  const readServeState =
+    options.readServeState ??
+    (() => tailscaleServeState(options.port, candidates, { forceRefresh: true }));
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const schedule = () => {
+    if (stopped) return;
+    timer = setTimeout(async () => {
+      timer = undefined;
+      if (stopped) return;
+      try {
+        if (!(await hasCli())) {
+          if (!stopped) options.onTrustLoopback(false);
+        } else {
+          const next = await readServeState();
+          if (!stopped) options.onTrustLoopback(next.status === "serving");
+        }
+      } catch {
+        // Transient probe failures leave existing trust state untouched until the next tick.
+      }
+      schedule();
+    }, intervalMs);
+    timer.unref();
+  };
+  schedule();
+  return () => {
+    stopped = true;
+    if (timer !== undefined) clearTimeout(timer);
+    timer = undefined;
+  };
+}
 
 interface CachedTailscaleEntry {
   readonly state: WebTailscaleState;

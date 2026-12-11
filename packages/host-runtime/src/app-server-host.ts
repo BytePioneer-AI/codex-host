@@ -400,6 +400,7 @@ import {
   createOwnedConnectionBackend,
   OfficialRuntimeClient,
   OfficialRuntimeScope,
+  wasOfficialStatusProbeHistorySkipped,
 } from "./codex-runtime/official-runtime-scope.js";
 import { OfficialAdmissionError } from "./codex-runtime/official-work-gate.js";
 import type { HostUpdateCoordinator } from "./update-coordinator.js";
@@ -1591,6 +1592,7 @@ export class AppServerHost {
         this.#pendingOfficialDeletes.clear();
         this.#activeOfficialTurns.clear();
         this.#announcedOfficialThreadIds.clear();
+        this.#threadPins?.invalidate();
         this.#treeWatch?.resetOfficial();
         this.#client.resetNativeSession();
         this.#nativeIdleRelease?.reset();
@@ -1623,7 +1625,10 @@ export class AppServerHost {
     this.#unsubscribeOfficialState = gate.subscribe(() => {
       // Native Codex turning ready ends the Thread tree's read cooldown.
       const ready = gate.phase === "ready";
-      if (ready && !wasReady) this.#treeWatch?.officialReady();
+      if (ready && !wasReady) {
+        this.#threadPins?.invalidate();
+        this.#treeWatch?.officialReady();
+      }
       wasReady = ready;
       if (this.#options.externalOnly) {
         // Only the shared channel owner publishes catalog invalidations for the scope.
@@ -1653,6 +1658,7 @@ export class AppServerHost {
       this.#repository,
       (method, params) => this.#requestOfficial(method, params),
       (threadId) => this.clientEvents.changed(threadId, "codexhost/thread/tree/changed"),
+      { onPinsChanged: () => this.#treeWatch?.changed() },
     );
     this.#threadTree = new ThreadTree(this.#repository, () =>
       this.#runSectionOperation(() => this.#threadPins.list()),
@@ -5520,7 +5526,9 @@ export class AppServerHost {
   async #readOfficialDelegationThread(input: ThreadReadInput): Promise<DelegationThreadSnapshot> {
     const applyHistory = this.#asyncQuestions.captureHistory(input.threadId);
     const source = await this.#readFullOfficialDelegationThread(input.threadId);
-    applyHistory(source.turns.slice(-5));
+    if (!wasOfficialStatusProbeHistorySkipped()) {
+      applyHistory(source.turns.slice(-5), { updatedAt: source.thread.updatedAt });
+    }
     const snapshot = projectDelegationThreadSnapshot({
       ...input,
       ...source,

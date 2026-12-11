@@ -12,7 +12,12 @@ import { limitTreeParents } from "../src/thread-tree-watch.js";
 import type { DelegationControlRegistration } from "../src/delegation-types.js";
 import type { JsonObject } from "@codexhost/protocol-core";
 import { afterEach, expect, it, vi } from "vitest";
-import { OfficialRuntimeClient } from "../src/codex-runtime/official-runtime-scope.js";
+import { PassThrough } from "node:stream";
+import {
+  createOwnedConnectionBackend,
+  OfficialRuntimeClient,
+  OfficialRuntimeScope,
+} from "../src/codex-runtime/official-runtime-scope.js";
 import {
   createFixture,
   readJsonLine,
@@ -21,7 +26,12 @@ import {
   stopFixture,
   writeRequest,
 } from "./app-server-host-fixture.js";
-import { PINNED_THREAD_SECTION_ID as PINNED } from "../src/external-thread-pins.js";
+import {
+  PINNED_THREAD_SECTION_ID as PINNED,
+  runInCachedPinRead,
+  ThreadPins,
+} from "../src/external-thread-pins.js";
+import { ExternalThreadRepository } from "../src/external-thread-repository.js";
 
 function nativePins(pinned: string[] = [], states: Record<string, JsonObject> = {}) {
   return vi
@@ -585,4 +595,127 @@ it("does not starve the event loop when a second watch arrives while all officia
     },
     { timeout: 3000 },
   );
+});
+
+it("prevents stale in-flight ThreadPins reads from overwriting newer cached order and notifies on reorder", async () => {
+  const fixture = createFixture();
+  cleanup.push(() => stopFixture(fixture));
+  await fixture.ready;
+  const repo = new ExternalThreadRepository(fixture.mappingStore, () => undefined);
+  const firstList = Promise.withResolvers<JsonObject>();
+  let listCalls = 0;
+  let pinsChangedCount = 0;
+  const pins = new ThreadPins(
+    repo,
+    async (method) => {
+      if (method === "threadSection/list") {
+        return {
+          result: { data: [{ id: PINNED, name: "Pinned", appearance: null }], nextCursor: null },
+        };
+      }
+      if (method === "thread/list") {
+        listCalls += 1;
+        if (listCalls === 1) return firstList.promise;
+        return { result: { data: [{ id: "b" }, { id: "a" }], nextCursor: null } };
+      }
+      return { result: {} };
+    },
+    () => undefined,
+    { onPinsChanged: () => (pinsChangedCount += 1) },
+  );
+
+  // Start slow read #1 (old order ["a", "b"]).
+  const staleRead = pins.list();
+  await vi.waitFor(() => expect(listCalls).toBe(1));
+
+  // Explicit newer read #2 finishes first with ["b", "a"].
+  expect(await pins.list()).toEqual(["b", "a"]);
+
+  // Now resolve stale read #1 with old order ["a", "b"].
+  firstList.resolve({ result: { data: [{ id: "a" }, { id: "b" }], nextCursor: null } });
+  expect(await staleRead).toEqual(["a", "b"]);
+
+  // Cached internal read must still return the newer order ["b", "a"], not stale ["a", "b"].
+  expect(await runInCachedPinRead(() => pins.list())).toEqual(["b", "a"]);
+  expect(pinsChangedCount).toBe(1);
+});
+
+it("invalidates ThreadPins and ThreadTreeWatch cached structure on official reconnect and sectionsChanged", async () => {
+  const scope = new OfficialRuntimeScope({
+    permanentHome: "/tmp/codexhost-tree-reconnect-test",
+    diagnosticOutput: new PassThrough(),
+    createBackend: () =>
+      createOwnedConnectionBackend(() => {
+        const closed = Promise.withResolvers<{
+          code: number | null;
+          signal: NodeJS.Signals | null;
+        }>();
+        return {
+          stdin: new PassThrough(),
+          stdout: new PassThrough(),
+          stderr: new PassThrough(),
+          closed: closed.promise,
+          close: () => closed.resolve({ code: 0, signal: null }),
+        };
+      }),
+  });
+  await scope.start();
+  const fixture = createFixture({ officialRuntimeScope: scope });
+  cleanup.push(async () => {
+    await stopFixture(fixture);
+    await scope.close();
+  });
+  await fixture.ready;
+  // An injected runtime scope resolves `ready` before the Host initializes its Mapping Store.
+  await vi.waitFor(() => fixture.mappingStore.listDelegations());
+  await delegateBelowParent(fixture, "official-child");
+  const pinned: string[] = [];
+  nativePins(pinned, {
+    parent: { type: "idle" },
+    "official-child": { type: "idle" },
+    grandchild: { type: "idle" },
+  });
+
+  writeRequest(fixture.desktopInput, { id: 990, method: THREAD_TREE_WATCH_METHOD, params: {} });
+  const initialReply = threadTreeWatchResultSchema.parse(
+    (await fixture.collector.waitFor((m) => m.id === 990)).result,
+  );
+  expect(initialReply.snapshot.parents).toEqual({
+    "official-child": "parent",
+    grandchild: "official-child",
+  });
+
+  // Out-of-band pin change followed by sectionsChanged() must invalidate cached structure and push updated parents.
+  pinned.push("official-child");
+  const beforeSectionsCount = fixture.collector.messages.length;
+  fixture.host.clientEvents.sectionsChanged();
+  const afterSectionsPush = await fixture.collector.waitFor(
+    (m) =>
+      fixture.collector.messages.indexOf(m) >= beforeSectionsCount &&
+      m.method === THREAD_TREE_SNAPSHOT_METHOD,
+    3000,
+  );
+  const afterSectionsSnapshot = threadTreeSnapshotSchema.parse(
+    (afterSectionsPush.params as JsonObject).snapshot,
+  );
+  expect(afterSectionsSnapshot.parents).toEqual({ grandchild: "official-child" });
+
+  // Simulate official backend disconnect/reconnect with unpinned state: cached pins & tree structure must refresh.
+  pinned.length = 0;
+  const beforeReconnectCount = fixture.collector.messages.length;
+  await scope.stop();
+  await scope.start();
+  const afterReconnectPush = await fixture.collector.waitFor(
+    (m) =>
+      fixture.collector.messages.indexOf(m) >= beforeReconnectCount &&
+      m.method === THREAD_TREE_SNAPSHOT_METHOD,
+    3000,
+  );
+  const afterReconnectSnapshot = threadTreeSnapshotSchema.parse(
+    (afterReconnectPush.params as JsonObject).snapshot,
+  );
+  expect(afterReconnectSnapshot.parents).toEqual({
+    "official-child": "parent",
+    grandchild: "official-child",
+  });
 });

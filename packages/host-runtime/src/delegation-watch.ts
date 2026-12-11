@@ -108,6 +108,8 @@ interface Watch extends PersistedWatch {
   deliverGraceUntil?: number;
   /** Restored while watching: the Turn that was running may have been cut off by the restart. */
   crossedRestart?: boolean;
+  /** Local watch requires one full Turn-history observation before using lightweight status probes. */
+  needsHistorySync?: boolean;
   /** Remote watch: earliest epoch ms for the next fallback observation unless nudged. */
   nextObserveAt?: number;
   /** Remote watch: incremented on every matching nudge to catch nudges arriving during an in-flight read. */
@@ -839,6 +841,7 @@ export class DelegationWatchService {
       if (w.state === "watching" && (all || target)) {
         w.nextObserveAt = 0;
         w.nudgeEpoch = (w.nudgeEpoch ?? 0) + 1;
+        if (all && !w.hostId) w.needsHistorySync = true;
         relevant = true;
       } else if (
         !normalizedHostId &&
@@ -888,6 +891,7 @@ export class DelegationWatchService {
       if (watch.state === "watching" && !watch.hostId) {
         watch.observeGraceUntil = graceUntil;
         watch.crossedRestart = !watch.member || watch.member.state === "running";
+        watch.needsHistorySync = true;
       }
       this.#watches.push(watch);
       watch.deliverGraceUntil = graceUntil;
@@ -1007,7 +1011,10 @@ export class DelegationWatchService {
       if (rows.every((w) => (w.nextObserveAt ?? 0) > observeNow && w.deadline > now)) continue;
       const background = !!first.hostId || rows.some((row) => row.barrier);
       const range = observationRange(rows);
-      const probeStatus = !first.hostId && !range.watchTurnIds?.length;
+      const probeStatus =
+        !first.hostId &&
+        !range.watchTurnIds?.length &&
+        rows.every((row) => row.needsHistorySync !== true);
       const read = this.#readTarget(
         first.hostId,
         first.threadId,
@@ -1019,7 +1026,7 @@ export class DelegationWatchService {
       const done = Promise.all(
         rows.map(async (row) => {
           const epoch = row.nudgeEpoch;
-          const changed = await this.#observeRow(row, read);
+          const changed = await this.#observeRow(row, read, this.#closeAbort.signal, !probeStatus);
           if (epoch === row.nudgeEpoch) {
             row.nextObserveAt =
               now + (row.hostId ? this.#remotePollIntervalMs : this.#pollIntervalMs);
@@ -1081,6 +1088,7 @@ export class DelegationWatchService {
     watch: Watch,
     read: Promise<DelegationThreadSnapshot>,
     signal = this.#closeAbort.signal,
+    fullHistoryRead = false,
   ) {
     const { barrier, member, observationGeneration: generation } = watch;
     const readStartedAt = Date.now(),
@@ -1111,7 +1119,7 @@ export class DelegationWatchService {
         !page.pendingQuestions?.length
       )
         page = { ...page, status: "interrupted" };
-      observed = this.#evaluateSnapshot(watch, page, allowTimeout());
+      observed = this.#evaluateSnapshot(watch, page, allowTimeout(), fullHistoryRead);
     } catch (error) {
       if (!current()) return false;
       if (barrier?.initial && ["FORBIDDEN", "UNAUTHORIZED"].includes(errorCode(error) ?? ""))
@@ -1156,11 +1164,13 @@ export class DelegationWatchService {
     watch: Watch,
     snapshot: DelegationThreadSnapshot,
     allowTimeout: boolean,
+    fullHistoryRead = false,
   ):
     | { outcome: ThreadWatchOutcome; turnId?: string; restartNote?: string; interactionId?: string }
     | undefined {
     delete watch.observeGraceUntil;
     delete watch.unreadableSince;
+    if (fullHistoryRead) delete watch.needsHistorySync;
     const turnId = snapshot.turn?.turnId;
     const crossedRestart = watch.crossedRestart === true && !watch.hostId;
     delete watch.crossedRestart;

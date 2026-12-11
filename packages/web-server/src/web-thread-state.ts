@@ -45,6 +45,8 @@ export const MAX_RETIRED_VIEW_ORIGINS = 512;
  */
 export class WebThreadStates {
   private readonly states = new Map<string, WebThreadState>();
+  /** Monotonic floor across evicted retired-only `viewOrigin` watermarks so rebuilt views never regress sequences. */
+  private retiredOriginFloor = 0;
   /** When a periodic check first found each view without a follower. */
   private readonly unfollowedSince = new WeakMap<ChThreadHistory, number>();
   /** Active `session/page` reads holding each view against idle eviction. */
@@ -96,12 +98,22 @@ export class WebThreadStates {
     );
   }
 
+  /** First sequence a rebuilt journal for `id` may use, never below any evicted watermark. */
+  originFor(id: string): number | undefined {
+    const origin = this.states.get(id)?.viewOrigin;
+    if (origin === undefined) {
+      return this.retiredOriginFloor > 0 ? this.retiredOriginFloor : undefined;
+    }
+    return this.retiredOriginFloor > origin ? this.retiredOriginFloor : origin;
+  }
+
   /** Reserve the next sequence below a dropped view's future origin so repeated
    * catalog updates and control reconnects strictly advance past prior watermarks. */
   reserveDroppedProjectionSeq(id: string): number | undefined {
     const state = this.states.get(id);
     if (!state || state.view || state.viewOrigin === undefined) return undefined;
-    const seq = state.viewOrigin - 1;
+    const effectiveOrigin = Math.max(state.viewOrigin, this.retiredOriginFloor);
+    const seq = effectiveOrigin - 1;
     state.viewOrigin = seq + 2;
     this.touchOrder(id, state);
     return seq;
@@ -145,7 +157,7 @@ export class WebThreadStates {
   private retire(id: string, view: ChThreadHistory): void {
     view.retire();
     const state = this.ensure(id);
-    state.viewOrigin = view.log.lastSeq + 2;
+    state.viewOrigin = Math.max(view.log.lastSeq + 2, this.retiredOriginFloor);
     this.touchOrder(id, state);
   }
 
@@ -174,6 +186,9 @@ export class WebThreadStates {
     for (const [id, state] of this.states) {
       if (retiredCount <= MAX_RETIRED_VIEW_ORIGINS) break;
       if (!this.isRetiredOriginOnly(state)) continue;
+      if (state.viewOrigin !== undefined && state.viewOrigin > this.retiredOriginFloor) {
+        this.retiredOriginFloor = state.viewOrigin;
+      }
       this.states.delete(id);
       retiredCount--;
     }

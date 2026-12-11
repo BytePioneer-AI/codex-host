@@ -304,10 +304,11 @@ export class ThreadTreeWatch {
   ) {
     this.#stopEvents = options.events.subscribe((event) => {
       if (
-        event.type === "changed" &&
-        /tree\/changed|pins\/changed|name\/updated|title|archiv|turn\/(started|completed)|status\/changed|questions\/updated|serverRequest\/resolved/u.test(
-          event.method,
-        )
+        event.type === "sections-changed" ||
+        (event.type === "changed" &&
+          /tree\/changed|pins\/changed|name\/updated|title|archiv|turn\/(started|completed)|status\/changed|questions\/updated|serverRequest\/resolved/u.test(
+            event.method,
+          ))
       )
         this.changed();
     });
@@ -417,6 +418,7 @@ export class ThreadTreeWatch {
     this.#officialRetryAt = 0;
     clearTimeout(this.#officialRetryTimer);
     this.#officialRetryTimer = undefined;
+    this.#cachedStructure = undefined;
     this.changed();
   }
 
@@ -506,6 +508,7 @@ export class ThreadTreeWatch {
   changed(): void {
     this.#structureEpoch += 1;
     this.#structureDirty = true;
+    this.#cachedStructure = undefined;
     this.#schedulePush();
   }
 

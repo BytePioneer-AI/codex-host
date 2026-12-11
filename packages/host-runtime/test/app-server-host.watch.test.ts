@@ -482,4 +482,157 @@ describe("watch delivery through native Codex resume", () => {
       await stopFixture(fixture);
     }
   });
+
+  it("recovers uncached async questions from Turn history on active official Threads and delivers needsInput", async () => {
+    const deliveredEvents: Array<{ client: string; events: readonly unknown[] }> = [];
+    const persistedWatches = [
+      {
+        id: "restored-async-q",
+        threadId: "official-async-q",
+        notifyThreadId: "client:lead",
+        state: "watching" as const,
+        registeredAt: new Date().toISOString(),
+        timeoutMs: 60_000,
+        deadline: Date.now() + 60_000,
+      },
+    ];
+    const registry = new DelegationControlRegistry({
+      clientEvents: {
+        append: async (client, events) => {
+          deliveredEvents.push({ client, events });
+        },
+      },
+      watchOptions: {
+        pollIntervalMs: 30,
+        store: {
+          adopt: async () => persistedWatches.map((w) => ({ ...w })),
+          save: async () => undefined,
+          remove: async () => undefined,
+        },
+      },
+    });
+    const fixture = createFixture({
+      onDelegationApi: (api) => registry.register(api),
+    });
+    const asyncQuestionTurn = {
+      id: "t-async-1",
+      status: "inProgress",
+      items: [
+        {
+          id: "item-async-q-1",
+          type: "agentMessage",
+          delivery: "async",
+          questions: [{ title: "Approve deployment?", options: ["Yes", "No"] }],
+        },
+      ],
+    };
+    const lines = createInterface({ input: fixture.official.stdin });
+    lines.on("line", (line) => {
+      const req = JSON.parse(line);
+      if (req.method !== "thread/read") return;
+      fixture.official.stdout.write(
+        JSON.stringify({
+          id: req.id,
+          result: {
+            thread: {
+              id: req.params.threadId,
+              status: { type: "active", activeFlags: [] },
+              updatedAt: 2000,
+              turns: req.params.includeTurns ? [asyncQuestionTurn] : [],
+            },
+          },
+        }) + "\n",
+      );
+    });
+    try {
+      await fixture.ready;
+      await vi.waitFor(
+        () => {
+          expect(deliveredEvents.length).toBeGreaterThanOrEqual(1);
+        },
+        { timeout: 2000 },
+      );
+      expect(deliveredEvents[0]?.client).toBe("lead");
+      expect(JSON.stringify(deliveredEvents[0]?.events)).toContain("needsInput");
+    } finally {
+      registry.close();
+      lines.close();
+      await stopFixture(fixture);
+    }
+  });
+
+  it("reconciles Turn history when an active official Thread updates without a live notification and delivers needsInput", async () => {
+    const deliveredEvents: Array<{ client: string; events: readonly unknown[] }> = [];
+    const registry = new DelegationControlRegistry({
+      clientEvents: {
+        append: async (client, events) => {
+          deliveredEvents.push({ client, events });
+        },
+      },
+      watchOptions: { pollIntervalMs: 30 },
+    });
+    const fixture = createFixture({
+      onDelegationApi: (api) => registry.register(api),
+    });
+    let updatedAt = 1000;
+    let hasQuestion = false;
+    const lines = createInterface({ input: fixture.official.stdin });
+    lines.on("line", (line) => {
+      const req = JSON.parse(line);
+      if (req.method !== "thread/read") return;
+      const turns = hasQuestion
+        ? [
+            {
+              id: "t-mid-1",
+              status: "inProgress",
+              items: [
+                {
+                  id: "item-mid-q",
+                  type: "agentMessage",
+                  delivery: "async",
+                  questions: [{ title: "Continue migration?", options: ["Continue", "Stop"] }],
+                },
+              ],
+            },
+          ]
+        : [{ id: "t-mid-1", status: "inProgress", items: [] }];
+      fixture.official.stdout.write(
+        JSON.stringify({
+          id: req.id,
+          result: {
+            thread: {
+              id: req.params.threadId,
+              status: { type: "active", activeFlags: [] },
+              updatedAt,
+              turns: req.params.includeTurns ? turns : [],
+            },
+          },
+        }) + "\n",
+      );
+    });
+    try {
+      await fixture.ready;
+      const auth = { kind: "external-client" as const, client: "lead" };
+      await registry.watch(
+        attachCallerAuthContext(
+          { threadId: "official-mid-q", notifyThreadId: "client:lead", timeoutMs: 60_000 },
+          auth,
+        ),
+      );
+      // Async question appears in Turn history and updatedAt advances without live notification.
+      hasQuestion = true;
+      updatedAt = 1005;
+      await vi.waitFor(
+        () => {
+          expect(deliveredEvents.length).toBeGreaterThanOrEqual(1);
+        },
+        { timeout: 2000 },
+      );
+      expect(JSON.stringify(deliveredEvents[0]?.events)).toContain("needsInput");
+    } finally {
+      registry.close();
+      lines.close();
+      await stopFixture(fixture);
+    }
+  });
 });

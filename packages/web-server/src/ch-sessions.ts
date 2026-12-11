@@ -1379,7 +1379,7 @@ export class ChSessions {
               sink.push({ type: "projection", sessionId, key, value, seq });
           }
         },
-        this.threads.get(id)?.viewOrigin,
+        this.threads.originFor(id),
         this.attachments
           ? (content) => this.attachments?.project(id, content) ?? content
           : undefined,

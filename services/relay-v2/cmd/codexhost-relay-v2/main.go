@@ -83,6 +83,15 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 	fs.StringVar(&cfg.WebDir, "web-dir", "", "optional directory containing static web-shell assets")
 	fs.IntVar(&cfg.MaxConns, "max-conns", cfg.MaxConns, "maximum concurrent WebSocket connections")
 	fs.IntVar(&cfg.MaxClientsPerHost, "max-clients-per-host", cfg.MaxClientsPerHost, "maximum concurrent paired/pending clients per host")
+	var monthlyQuotaStr, dailyQuotaStr, rateStr string
+	fs.StringVar(&monthlyQuotaStr, "monthly-quota", "0", "node-wide UTC monthly relay traffic cap (e.g. 850GB, 0 = unlimited)")
+	fs.StringVar(&dailyQuotaStr, "daily-quota", "0", "per-host UTC daily relay traffic cap (e.g. 10GB, 0 = unlimited)")
+	fs.StringVar(&rateStr, "rate", "0", "per-host bidirectional throughput cap in bytes/sec (e.g. 10MB, 0 = unlimited)")
+	fs.StringVar(&cfg.AdminListen, "admin-listen", "", "optional separate HTTP listen address for protected admin API and /status (recommended loopback, e.g. 127.0.0.1:8444)")
+	fs.StringVar(&cfg.AdminToken, "admin-token", "", "optional bearer token protecting /api/* endpoints on --admin-listen")
+	fs.BoolVar(&cfg.AdminHostStats, "admin-host-stats", false, "opt-in per-host operational metrics and disable/enable controls on --admin-listen only")
+	fs.StringVar(&cfg.StatusPath, "status-path", "", "optional path on main listener for aggregate-only HTML status page (e.g. /status-secret)")
+	fs.StringVar(&cfg.StatusToken, "status-token", "", "optional token protecting the status page via HTTP Basic Auth or ?token= cookie")
 	fs.BoolVar(&showVersion, "version", false, "print version and exit")
 
 	if err := fs.Parse(args); err != nil {
@@ -91,6 +100,17 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 	if showVersion {
 		_, err := fmt.Fprintln(stdout, relay.Version)
 		return err
+	}
+
+	var err error
+	if cfg.MonthlyQuotaBytes, err = relay.ParseByteSize(monthlyQuotaStr); err != nil {
+		return fmt.Errorf("invalid --monthly-quota: %w", err)
+	}
+	if cfg.DailyQuotaBytes, err = relay.ParseByteSize(dailyQuotaStr); err != nil {
+		return fmt.Errorf("invalid --daily-quota: %w", err)
+	}
+	if cfg.RateBytesPerSec, err = relay.ParseByteSize(rateStr); err != nil {
+		return fmt.Errorf("invalid --rate: %w", err)
 	}
 
 	srv, err := relay.NewServer(cfg)
@@ -117,6 +137,21 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 		IdleTimeout:       120 * time.Second,
 	}
 
+	var adminServer *http.Server
+	var adminLn net.Listener
+	if cfg.AdminListen != "" {
+		adminLn, err = net.Listen("tcp", cfg.AdminListen)
+		if err != nil {
+			_ = ln.Close()
+			return fmt.Errorf("listen admin %s: %w", cfg.AdminListen, err)
+		}
+		adminServer = &http.Server{
+			Handler:           srv.AdminHandler(),
+			ReadHeaderTimeout: 10 * time.Second,
+			IdleTimeout:       60 * time.Second,
+		}
+	}
+
 	mode := "protected"
 	if !srv.AccessKeyRequired() {
 		mode = "open"
@@ -129,20 +164,36 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 	if pin != "" {
 		fmt.Fprintf(stderr, "self-signed TLS SPKI pin: %s\n", pin)
 	}
+	if adminLn != nil {
+		fmt.Fprintf(stderr, "admin API listening on http://%s (hostStats=%v)\n", adminLn.Addr().String(), cfg.AdminHostStats)
+	}
 
 	sigCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
-	serveErrCh := make(chan error, 1)
+	serveErrCh := make(chan error, 2)
 	go func() {
 		if err := httpServer.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			serveErrCh <- err
 		}
-		close(serveErrCh)
 	}()
+	if adminServer != nil {
+		go func() {
+			if err := adminServer.Serve(adminLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				serveErrCh <- err
+			}
+		}()
+	}
 
 	select {
 	case err := <-serveErrCh:
+		shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancelShutdown()
+		_ = httpServer.Shutdown(shutdownCtx)
+		if adminServer != nil {
+			_ = adminServer.Shutdown(shutdownCtx)
+		}
+		srv.Drain(shutdownCtx)
 		return err
 	case <-sigCtx.Done():
 		fmt.Fprintln(stderr, "received shutdown signal, draining active connections...")
@@ -153,6 +204,9 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 		shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancelShutdown()
 		_ = httpServer.Shutdown(shutdownCtx)
+		if adminServer != nil {
+			_ = adminServer.Shutdown(shutdownCtx)
+		}
 		return nil
 	}
 }

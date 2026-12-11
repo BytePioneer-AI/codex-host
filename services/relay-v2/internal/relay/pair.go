@@ -44,6 +44,8 @@ type activePair struct {
 	hostID string
 	client *wsConn
 	host   *wsConn
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
 const (
@@ -121,6 +123,11 @@ func (s *Server) handleStandby(w http.ResponseWriter, r *http.Request, hostID st
 		conn.CloseWithCode(websocket.CloseGoingAway, "draining")
 		return
 	}
+	if s.policy.IsHostDisabled(hostID) {
+		s.mu.Unlock()
+		conn.CloseWithCode(CloseForbidden, "disabled")
+		return
+	}
 	session, online := s.hosts[hostID]
 	if !online {
 		s.mu.Unlock()
@@ -192,6 +199,11 @@ func (s *Server) handleStandby(w http.ResponseWriter, r *http.Request, hostID st
 		s.mu.Unlock()
 		conn.SendDrain(DrainRetryAfterMs)
 		conn.CloseWithCode(websocket.CloseGoingAway, "draining")
+		return
+	}
+	if s.policy.IsHostDisabled(hostID) {
+		s.mu.Unlock()
+		conn.CloseWithCode(CloseForbidden, "disabled")
 		return
 	}
 	if s.hosts[hostID] != session {
@@ -271,7 +283,7 @@ func (s *Server) handleStandby(w http.ResponseWriter, r *http.Request, hostID st
 			h.firstFrameTimer.Stop()
 			if h.state.CompareAndSwap(standbyStateClaimed, standbyStateAborted) || h.state.Load() == standbyStateAborted {
 				conn.CloseRaw()
-			} else if !h.keepalive.Load().isTimedOut() && !(!h.gotFirstFrame.Load() && h.timedOut.Load()) {
+			} else if !h.keepalive.Load().isTimedOut() && h.pair.ctx.Err() == nil && !(!h.gotFirstFrame.Load() && h.timedOut.Load()) {
 				handleRelayReadError(err, conn, h.client)
 			}
 			h.markDone()
@@ -291,9 +303,8 @@ func (s *Server) handleStandby(w http.ResponseWriter, r *http.Request, hostID st
 		if !h.gotFirstFrame.Swap(true) {
 			h.firstFrameTimer.Stop()
 		}
-		if err := h.client.WriteBinary(data); err != nil {
+		if !s.forwardPairFrame(h.pair, hostID, true, data, conn, h.client) {
 			h.firstFrameTimer.Stop()
-			conn.CloseWithCode(websocket.CloseGoingAway, "peer_write_error")
 			h.markDone()
 			return
 		}
@@ -324,6 +335,23 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request, hostID st
 		s.mu.Unlock()
 		client.SendDrain(DrainRetryAfterMs)
 		client.CloseWithCode(websocket.CloseGoingAway, "draining")
+		return
+	}
+	if s.policy.IsHostDisabled(hostID) {
+		s.mu.Unlock()
+		client.CloseWithCode(CloseForbidden, "disabled")
+		return
+	}
+	if s.isMonthlyQuotaExceeded() {
+		s.mu.Unlock()
+		s.stats.RecordQuotaRejected(hostID)
+		client.CloseWithCode(CloseTooMany, "monthly_quota_exceeded")
+		return
+	}
+	if s.isHostDailyQuotaExceeded(hostID) {
+		s.mu.Unlock()
+		s.stats.RecordQuotaRejected(hostID)
+		client.CloseWithCode(CloseTooMany, "daily_quota_exceeded")
 		return
 	}
 	host, online := s.hosts[hostID]
@@ -378,10 +406,13 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request, hostID st
 		remaining := len(host.standby)
 		ctrlConn := host.conn
 
+		pairCtx, pairCancel := context.WithCancel(context.Background())
 		pair := &activePair{
 			hostID: hostID,
 			client: client,
 			host:   slot.conn,
+			ctx:    pairCtx,
+			cancel: pairCancel,
 		}
 		handoff := &standbyPairHandoff{
 			client:       client,
@@ -415,6 +446,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request, hostID st
 		if err := slot.conn.WriteJSON(PairedMessage{Type: "paired"}); err != nil {
 			handoff.state.CompareAndSwap(standbyStateClaimed, standbyStateAborted)
 			handoff.firstFrameTimer.Stop()
+			pair.cancel()
 			slot.conn.CloseRaw()
 			<-handoff.hostPumpDone
 			s.mu.Lock()
@@ -425,6 +457,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request, hostID st
 
 		if !handoff.state.CompareAndSwap(standbyStateClaimed, standbyStateCommitted) {
 			handoff.firstFrameTimer.Stop()
+			pair.cancel()
 			slot.conn.CloseRaw()
 			<-handoff.hostPumpDone
 			s.mu.Lock()
@@ -517,8 +550,10 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request, hostID st
 }
 
 func (s *Server) relayStandbyPair(client, host *wsConn, pair *activePair, handoff *standbyPairHandoff) {
+	statsPID := s.stats.OnPairStart(pair.hostID)
 	var ka *pairKeepalive
 	defer func() {
+		pair.cancel()
 		handoff.firstFrameTimer.Stop()
 		if ka.isTimedOut() {
 			ka.wait()
@@ -532,6 +567,7 @@ func (s *Server) relayStandbyPair(client, host *wsConn, pair *activePair, handof
 		host.CloseRaw()
 		ka.wait()
 		<-handoff.hostPumpDone
+		s.stats.OnPairEnd(statsPID)
 	}()
 
 	if err := client.WriteJSON(PairedMessage{
@@ -549,7 +585,7 @@ func (s *Server) relayStandbyPair(client, host *wsConn, pair *activePair, handof
 	for {
 		msgType, data, err := client.conn.ReadMessage()
 		if err != nil {
-			if !ka.isTimedOut() {
+			if !ka.isTimedOut() && pair.ctx.Err() == nil {
 				handleRelayReadError(err, client, host)
 			}
 			return
@@ -559,8 +595,7 @@ func (s *Server) relayStandbyPair(client, host *wsConn, pair *activePair, handof
 			host.CloseWithCode(CloseBadRequest, "binary_only")
 			return
 		}
-		if err := host.WriteBinary(data); err != nil {
-			client.CloseWithCode(websocket.CloseGoingAway, "peer_write_error")
+		if !s.forwardPairFrame(pair, pair.hostID, false, data, client, host) {
 			return
 		}
 	}
@@ -586,6 +621,11 @@ func (s *Server) handleAccept(w http.ResponseWriter, r *http.Request, hostID, pa
 	defer hostConn.CloseRaw()
 
 	s.mu.Lock()
+	if s.policy.IsHostDisabled(hostID) {
+		s.mu.Unlock()
+		hostConn.CloseWithCode(CloseForbidden, "disabled")
+		return
+	}
 	pending, exists := s.pendingPairs[pairToken]
 	if !exists || pending.hostID != hostID {
 		s.mu.Unlock()
@@ -604,26 +644,38 @@ func (s *Server) handleAccept(w http.ResponseWriter, r *http.Request, hostID, pa
 }
 
 func (s *Server) relayPair(hostID string, client, host *wsConn) {
+	pairCtx, pairCancel := context.WithCancel(context.Background())
 	pair := &activePair{
 		hostID: hostID,
 		client: client,
 		host:   host,
+		ctx:    pairCtx,
+		cancel: pairCancel,
 	}
 
 	s.mu.Lock()
 	if s.draining {
 		s.mu.Unlock()
+		pair.cancel()
 		client.SendDrain(DrainRetryAfterMs)
 		host.SendDrain(DrainRetryAfterMs)
 		client.CloseWithCode(websocket.CloseGoingAway, "draining")
 		host.CloseWithCode(websocket.CloseGoingAway, "draining")
 		return
 	}
+	if s.policy.IsHostDisabled(hostID) {
+		s.mu.Unlock()
+		pair.cancel()
+		closePairWithCode(client, host, CloseForbidden, "disabled")
+		return
+	}
 	s.activePairs[pair] = struct{}{}
 	s.mu.Unlock()
 
+	statsPID := s.stats.OnPairStart(hostID)
 	var ka *pairKeepalive
 	defer func() {
+		pair.cancel()
 		if ka.isTimedOut() {
 			ka.wait()
 		} else {
@@ -635,6 +687,7 @@ func (s *Server) relayPair(hostID string, client, host *wsConn) {
 		client.CloseRaw()
 		host.CloseRaw()
 		ka.wait()
+		s.stats.OnPairEnd(statsPID)
 	}()
 
 	if err := client.WriteJSON(PairedMessage{
@@ -655,12 +708,13 @@ func (s *Server) relayPair(hostID string, client, host *wsConn) {
 	// Host -> Client pump (enforces FirstFrameTimeout until first host binary frame arrives).
 	go func() {
 		defer wg.Done()
+		defer pair.cancel()
 		receivedFirst := false
 		_ = host.conn.SetReadDeadline(time.Now().Add(s.cfg.FirstFrameTimeout))
 		for {
 			msgType, data, err := host.conn.ReadMessage()
 			if err != nil {
-				if ka.isTimedOut() {
+				if ka.isTimedOut() || pair.ctx.Err() != nil {
 					return
 				}
 				if !receivedFirst && isTimeoutError(err) {
@@ -680,8 +734,7 @@ func (s *Server) relayPair(hostID string, client, host *wsConn) {
 				receivedFirst = true
 				_ = host.conn.SetReadDeadline(time.Time{})
 			}
-			if err := client.WriteBinary(data); err != nil {
-				host.CloseWithCode(websocket.CloseGoingAway, "peer_write_error")
+			if !s.forwardPairFrame(pair, hostID, true, data, host, client) {
 				return
 			}
 		}
@@ -690,10 +743,11 @@ func (s *Server) relayPair(hostID string, client, host *wsConn) {
 	// Client -> Host pump.
 	go func() {
 		defer wg.Done()
+		defer pair.cancel()
 		for {
 			msgType, data, err := client.conn.ReadMessage()
 			if err != nil {
-				if !ka.isTimedOut() {
+				if !ka.isTimedOut() && pair.ctx.Err() == nil {
 					handleRelayReadError(err, client, host)
 				}
 				return
@@ -703,14 +757,63 @@ func (s *Server) relayPair(hostID string, client, host *wsConn) {
 				host.CloseWithCode(CloseBadRequest, "binary_only")
 				return
 			}
-			if err := host.WriteBinary(data); err != nil {
-				client.CloseWithCode(websocket.CloseGoingAway, "peer_write_error")
+			if !s.forwardPairFrame(pair, hostID, false, data, client, host) {
 				return
 			}
 		}
 	}()
 
 	wg.Wait()
+}
+
+func (s *Server) forwardPairFrame(pair *activePair, hostID string, isUpload bool, data []byte, src, dst *wsConn) bool {
+	if s.isMonthlyQuotaExceeded() {
+		s.stats.RecordQuotaRejected(hostID)
+		pair.cancel()
+		closePairWithCode(src, dst, CloseTooMany, "monthly_quota_exceeded")
+		return false
+	}
+	if s.isHostDailyQuotaExceeded(hostID) {
+		s.stats.RecordQuotaRejected(hostID)
+		pair.cancel()
+		closePairWithCode(src, dst, CloseTooMany, "daily_quota_exceeded")
+		return false
+	}
+
+	n := int64(len(data))
+	if throttled, err := s.policy.WaitRate(pair.ctx, hostID, n); err != nil {
+		return false
+	} else if throttled {
+		s.stats.RecordRateLimited()
+	}
+
+	if err := dst.WriteBinary(data); err != nil {
+		src.CloseWithCode(websocket.CloseGoingAway, "peer_write_error")
+		return false
+	}
+
+	var up, down int64
+	if isUpload {
+		up = n
+	} else {
+		down = n
+	}
+	dailyQuota := s.policy.DailyQuotaBytes()
+	monthBytes, hostTodayBytes := s.stats.RecordRelayBytes(hostID, up, down, dailyQuota > 0)
+
+	if monthlyQuota := s.policy.MonthlyQuotaBytes(); monthlyQuota > 0 && monthBytes >= monthlyQuota {
+		s.stats.RecordQuotaRejected(hostID)
+		pair.cancel()
+		closePairWithCode(src, dst, CloseTooMany, "monthly_quota_exceeded")
+		return false
+	}
+	if dailyQuota > 0 && hostTodayBytes >= dailyQuota {
+		s.stats.RecordQuotaRejected(hostID)
+		pair.cancel()
+		closePairWithCode(src, dst, CloseTooMany, "daily_quota_exceeded")
+		return false
+	}
+	return true
 }
 
 type pingTracker struct {

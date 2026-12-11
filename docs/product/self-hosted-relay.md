@@ -118,8 +118,17 @@ go build -trimpath -ldflags="-s -w" -o codexhost-relay-v2 ./cmd/codexhost-relay-
 
 - **访问保护**：默认自动生成并持久化 `chrv2_` 访问密钥（`/data/access-key`，`0600` 权限），未经授权的电脑无法注册；仅在完全内网或由外部网关控制准入时才使用 `--open`。如将 Docker 命名卷改为宿主机目录挂载，需确保该目录对 UID/GID `65532` 可写。
 - **静态前端与按版本 CDN**：二进制默认内置 E2EE 引导壳；可通过 `--cdn-base-url` 指定按电脑版本号托管的前端静态资源基址（找不到对应版本、未配置 CDN 或浏览器处于自签 No-SW 模式时，自动回退经加密隧道从电脑拉取），也可通过 `--web-dir` 覆盖内置目录。
-- **连接限额**：可通过 `--max-conns` 限制总 WebSocket 连接数、通过 `--max-clients-per-host` 限制单台电脑的并发客户端数。
-- **优雅重启（Drain）**：发送 `SIGTERM` / `SIGINT` 时，中转会先向在线电脑与客户端广播 `drain` 通知并拒收新连接（`503`），等待客户端平滑重连后再退出。
+- **连接限额与流量/速率保护**：
+  - `--max-conns`、`--max-clients-per-host`：限制总 WebSocket 连接数与单台电脑并发客户端数。
+  - `--monthly-quota <size>`（如 `850GB`，默认 `0` 不限）：节点级 UTC 自然月转发流量硬上限，适合自建或社区捐赠节点防止 VPS 超额计费。达限后 `/v2/info` 返回 `"quotaExceeded": true`，新旧数据隧道以 `4429`（`monthly_quota_exceeded`）干净关闭，且已用月流量持久化在 `<data-dir>/stats.json` 中，重启不丢账。
+  - `--daily-quota <size>`（如 `10GB`，默认 `0` 不限）：单台电脑 UTC 日转发流量上限；超限仅关闭该电脑数据隧道（`4429` `daily_quota_exceeded`），保持控制连接在线避免重连风暴。
+  - `--rate <size>`（如 `10MB`，默认 `0` 不限）：单台电脑双向令牌桶限速（字节/秒），支持 `KB`/`MB`/`GB`/`TB` 与 `KiB`/`MiB`/`GiB`/`TiB`。
+- **持久化统计、纯聚合状态页与管理接口**：
+  - 节点级聚合流量与运行时长每 30 秒及优雅退出时原子落盘至 `<data-dir>/stats.json`（`0600` 权限，保留最近 90 个 UTC 日分桶与稳定 `nodeId`）。
+  - `--status-path <path>`（如 `/status-secret`，不可与 `/`、`/v2/*`、`/cdn/*`、`/healthz` 冲突）可在主监听端口挂载零 JS 的 HTML + 内联 SVG 状态页；配合 `--status-token <token>` 可通过 HTTP Basic Auth 或 `?token=`（换取 `HttpOnly; SameSite=Strict` Cookie）鉴权。
+  - `--admin-listen <addr>`（推荐仅绑定回环如 `127.0.0.1:8444`）提供受 `--admin-token`（Bearer Token）保护的 `GET /api/stats`、`POST /api/policy` 与 `/status`。通过 API 修改的限额/禁用策略保存在 `<data-dir>/admin-policy.json`（`0600`）并在重启后优先于 CLI 默认值生效。
+  - **社区/捐赠节点隐私保障**：默认模式绝不持久化或暴露任何单个 `hostId` 列表、按主机明细或客户端来源 IP；仅在显式开启 `--admin-host-stats` 时才于回环管理接口启用分主机指标（独立存储于 `<data-dir>/host-stats.json`）及 `/api/hosts/{hostId}/disable|enable`。**公开状态页在任何配置下始终严格只展示节点级聚合数据。**
+- **优雅重启（Drain）**：发送 `SIGTERM` / `SIGINT` 时，中转会先向在线电脑与客户端广播 `drain` 通知并拒收新连接（`503`），等待客户端平滑重连并落盘最新统计后再退出。
 
 ---
 

@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"net"
 	"net/url"
+	"path"
 	"strings"
 	"time"
 )
@@ -27,29 +28,46 @@ type Config struct {
 	MaxClientsPerHost int
 	MaxStandbyPerHost int
 
+	// Traffic protection defaults (0 = unlimited).
+	MonthlyQuotaBytes int64
+	DailyQuotaBytes   int64
+	RateBytesPerSec   int64
+
+	// Protected admin API and aggregate-only status page options.
+	AdminListen    string
+	AdminToken     string
+	AdminHostStats bool
+	StatusPath     string
+	StatusToken    string
+
 	// Timing parameters; zero values default to protocol specifications.
-	RegisterTimeout   time.Duration
-	HeartbeatInterval time.Duration
-	PairTimeout       time.Duration
-	FirstFrameTimeout time.Duration
-	DrainGracePeriod  time.Duration
-	WriteTimeout      time.Duration
+	RegisterTimeout    time.Duration
+	HeartbeatInterval  time.Duration
+	PairTimeout        time.Duration
+	FirstFrameTimeout  time.Duration
+	DrainGracePeriod   time.Duration
+	WriteTimeout       time.Duration
+	StatsFlushInterval time.Duration
+
+	// Now overrides the wall clock for deterministic tests when non-nil.
+	Now func() time.Time
 }
 
 // DefaultConfig returns a Config populated with Relay v2 protocol defaults.
 func DefaultConfig() Config {
 	return Config{
-		Listen:            ":8080",
-		DataDir:           "./data",
-		MaxConns:          DefaultMaxConns,
-		MaxClientsPerHost: DefaultMaxClientsHost,
-		MaxStandbyPerHost: DefaultMaxStandbyPerHost,
-		RegisterTimeout:   10 * time.Second,
-		HeartbeatInterval: 25 * time.Second,
-		PairTimeout:       10 * time.Second,
-		FirstFrameTimeout: 15 * time.Second,
-		DrainGracePeriod:  5 * time.Second,
-		WriteTimeout:      10 * time.Second,
+		Listen:             ":8080",
+		DataDir:            "./data",
+		MaxConns:           DefaultMaxConns,
+		MaxClientsPerHost:  DefaultMaxClientsHost,
+		MaxStandbyPerHost:  DefaultMaxStandbyPerHost,
+		RegisterTimeout:    10 * time.Second,
+		HeartbeatInterval:  25 * time.Second,
+		PairTimeout:        10 * time.Second,
+		FirstFrameTimeout:  15 * time.Second,
+		DrainGracePeriod:   5 * time.Second,
+		WriteTimeout:       10 * time.Second,
+		StatsFlushInterval: 30 * time.Second,
 	}
 }
 
@@ -85,6 +103,34 @@ func (c *Config) normalize() {
 	if c.WriteTimeout <= 0 {
 		c.WriteTimeout = def.WriteTimeout
 	}
+	if c.StatsFlushInterval <= 0 {
+		c.StatsFlushInterval = def.StatsFlushInterval
+	}
+}
+
+// NormalizeStatusPath validates and normalizes --status-path.
+// An empty input disables the public status page and returns ("", nil).
+func NormalizeStatusPath(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	if strings.ContainsAny(trimmed, " \t\r\n?#") {
+		return "", fmt.Errorf("invalid status path %q: must not contain whitespace, query, or fragment", raw)
+	}
+	if strings.Contains(trimmed, "..") {
+		return "", fmt.Errorf("invalid status path %q: must not contain '..'", raw)
+	}
+	cleaned := path.Clean("/" + trimmed)
+	if cleaned == "/" {
+		return "", fmt.Errorf("invalid status path %q: cannot collide with '/'", raw)
+	}
+	for _, reserved := range []string{"/healthz", "/v2", "/cdn"} {
+		if cleaned == reserved || strings.HasPrefix(cleaned, reserved+"/") {
+			return "", fmt.Errorf("invalid status path %q: collides with reserved prefix %s", raw, reserved)
+		}
+	}
+	return cleaned, nil
 }
 
 // ResolveAccessKey returns the effective access key and whether access key enforcement is active.

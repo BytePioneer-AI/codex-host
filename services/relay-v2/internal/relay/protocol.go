@@ -10,6 +10,7 @@ var Version = "0.1.0"
 const (
 	CloseBadRequest   = 4400
 	CloseUnauthorized = 4401
+	CloseForbidden    = 4403
 	CloseNotFound     = 4404
 	CloseTimeout      = 4408
 	CloseReplaced     = 4409
@@ -36,6 +37,7 @@ type InfoResponse struct {
 	AccessKeyRequired bool     `json:"accessKeyRequired"`
 	CDNBaseURL        string   `json:"cdnBaseUrl"`
 	Regions           []string `json:"regions"`
+	QuotaExceeded     bool     `json:"quotaExceeded,omitempty"`
 }
 
 // ChallengeMessage is sent by the relay on /v2/host immediately after upgrade.

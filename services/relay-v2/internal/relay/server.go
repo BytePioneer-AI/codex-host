@@ -62,8 +62,30 @@ type Server struct {
 	activeConns atomic.Int64
 	wg          sync.WaitGroup
 
+	stats      *StatsLedger
+	policy     *PolicyManager
+	statusPath string
+	stopFlush  chan struct{}
+	flushDone  chan struct{}
+	stopOnce   sync.Once
+
 	embeddedMu    sync.RWMutex
 	embeddedCache map[string]*cachedEmbeddedAsset
+}
+
+type countingResponseWriter struct {
+	http.ResponseWriter
+	n int64
+}
+
+func (c *countingResponseWriter) Write(p []byte) (int, error) {
+	n, err := c.ResponseWriter.Write(p)
+	c.n += int64(n)
+	return n, err
+}
+
+func (c *countingResponseWriter) Unwrap() http.ResponseWriter {
+	return c.ResponseWriter
 }
 
 type cachedEmbeddedAsset struct {
@@ -78,11 +100,24 @@ type cachedEmbeddedAsset struct {
 // If cfg.Open is false and cfg.AccessKey is empty, the key is loaded from or created in cfg.DataDir.
 func NewServer(cfg Config) (*Server, error) {
 	cfg.normalize()
+	statusPath, err := NormalizeStatusPath(cfg.StatusPath)
+	if err != nil {
+		return nil, err
+	}
 	accessKey, required, err := ResolveAccessKey(cfg)
 	if err != nil {
 		return nil, err
 	}
-	return &Server{
+	stats, err := NewStatsLedger(cfg.DataDir, cfg.AdminHostStats, cfg.Now)
+	if err != nil {
+		return nil, err
+	}
+	policy, err := NewPolicyManager(cfg.DataDir, cfg.RateBytesPerSec, cfg.DailyQuotaBytes, cfg.MonthlyQuotaBytes, cfg.Now)
+	if err != nil {
+		return nil, err
+	}
+
+	s := &Server{
 		cfg:               cfg,
 		accessKey:         accessKey,
 		accessKeyRequired: required,
@@ -98,8 +133,176 @@ func NewServer(cfg Config) (*Server, error) {
 		hostPairCounts: make(map[string]int),
 		pendingPairs:   make(map[string]*pendingPair),
 		activePairs:    make(map[*activePair]struct{}),
+		stats:          stats,
+		policy:         policy,
+		statusPath:     statusPath,
 		embeddedCache:  preloadEmbeddedAssets(cfg.EmbeddedWebFS),
-	}, nil
+	}
+
+	if cfg.DataDir != "" {
+		s.stopFlush = make(chan struct{})
+		s.flushDone = make(chan struct{})
+		go s.runStatsFlusher()
+	}
+
+	return s, nil
+}
+
+func (s *Server) runStatsFlusher() {
+	defer close(s.flushDone)
+	ticker := time.NewTicker(s.cfg.StatsFlushInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
+			_ = s.stats.Save()
+			s.policy.PruneIdleLimiters()
+		case <-s.stopFlush:
+			return
+		}
+	}
+}
+
+func (s *Server) stopBackgroundAndSave() {
+	s.stopOnce.Do(func() {
+		if s.stopFlush != nil {
+			close(s.stopFlush)
+			<-s.flushDone
+		}
+	})
+	_ = s.stats.Save()
+}
+
+// SaveStats flushes and persists current metrics to disk immediately.
+func (s *Server) SaveStats() error {
+	return s.stats.Save()
+}
+
+// NodeID returns the stable random node identifier persisted in stats.json.
+func (s *Server) NodeID() string {
+	return s.stats.NodeID()
+}
+
+func (s *Server) isMonthlyQuotaExceeded() bool {
+	quota := s.policy.MonthlyQuotaBytes()
+	return quota > 0 && s.stats.CurrentMonthBytes() >= quota
+}
+
+func (s *Server) isHostDailyQuotaExceeded(hostID string) bool {
+	quota := s.policy.DailyQuotaBytes()
+	return quota > 0 && s.stats.HostTodayBytes(hostID) >= quota
+}
+
+func (s *Server) liveStats() LiveStats {
+	s.mu.Lock()
+	onlineHosts := len(s.hosts)
+	activePairs := len(s.activePairs)
+	standbyConns := 0
+	for _, h := range s.hosts {
+		standbyConns += len(h.standby)
+	}
+	s.mu.Unlock()
+
+	return LiveStats{
+		OnlineHosts:  onlineHosts,
+		ActivePairs:  activePairs,
+		StandbyConns: standbyConns,
+		ActiveConns:  s.activeConns.Load(),
+		MaxConns:     s.cfg.MaxConns,
+	}
+}
+
+// StatsSnapshot returns a point-in-time node metrics snapshot.
+// Per-host fields are included only when both cfg.AdminHostStats and includeHosts are true.
+func (s *Server) StatsSnapshot(days int, day string, includeHosts bool) StatsSnapshot {
+	opts := SnapshotOptions{
+		Days:         days,
+		Day:          day,
+		Live:         s.liveStats(),
+		Policy:       s.policy.Snapshot(),
+		IncludeHosts: includeHosts && s.cfg.AdminHostStats,
+	}
+	if opts.IncludeHosts {
+		opts.DisabledHosts = s.policy.DisabledHostsCopy()
+	}
+	return s.stats.Snapshot(opts)
+}
+
+// DisconnectHost closes all active control, standby, pending, and paired connections for hostID.
+func (s *Server) DisconnectHost(hostID string, code int, reason string) {
+	var sockets []*wsConn
+	var pendingList []*pendingPair
+	var pairs []*activePair
+
+	s.mu.Lock()
+	if h, ok := s.hosts[hostID]; ok {
+		h.setDisconnectReason(reason)
+		delete(s.hosts, hostID)
+		sockets = append(sockets, h.conn)
+		for _, slot := range h.standby {
+			sockets = append(sockets, slot.conn)
+		}
+		h.standby = nil
+	}
+	for token, p := range s.pendingPairs {
+		if p.hostID == hostID {
+			delete(s.pendingPairs, token)
+			pendingList = append(pendingList, p)
+			sockets = append(sockets, p.client)
+		}
+	}
+	for p := range s.activePairs {
+		if p.hostID == hostID {
+			pairs = append(pairs, p)
+		}
+	}
+	s.mu.Unlock()
+
+	for _, p := range pairs {
+		if p.cancel != nil {
+			p.cancel()
+		}
+		closePairWithCode(p.client, p.host, code, reason)
+	}
+	for _, c := range sockets {
+		c.CloseWithCode(code, reason)
+	}
+	for _, p := range pendingList {
+		p.cancelOffline()
+	}
+}
+
+// EnforceActiveQuotas closes any active data tunnels that violate newly lowered quota policies.
+func (s *Server) EnforceActiveQuotas() {
+	monthlyExceeded := s.isMonthlyQuotaExceeded()
+	dailyQuota := s.policy.DailyQuotaBytes()
+	if !monthlyExceeded && dailyQuota <= 0 {
+		return
+	}
+
+	type pairClose struct {
+		pair   *activePair
+		reason string
+	}
+	var toClose []pairClose
+
+	s.mu.Lock()
+	for p := range s.activePairs {
+		if monthlyExceeded {
+			toClose = append(toClose, pairClose{pair: p, reason: "monthly_quota_exceeded"})
+		} else if dailyQuota > 0 && s.stats.HostTodayBytes(p.hostID) >= dailyQuota {
+			toClose = append(toClose, pairClose{pair: p, reason: "daily_quota_exceeded"})
+		}
+	}
+	s.mu.Unlock()
+
+	for _, item := range toClose {
+		s.stats.RecordQuotaRejected(item.pair.hostID)
+		if item.pair.cancel != nil {
+			item.pair.cancel()
+		}
+		closePairWithCode(item.pair.client, item.pair.host, CloseTooMany, item.reason)
+	}
 }
 
 // AccessKey returns the effective access key (empty in open mode).
@@ -163,6 +366,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case p == "/v2" || strings.HasPrefix(p, "/v2/"):
 		http.NotFound(w, r)
 		return
+	case s.statusPath != "" && (p == s.statusPath || strings.TrimSuffix(p, "/") == s.statusPath):
+		s.handleStatusPage(w, r)
+		return
 	default:
 		s.handleWebShell(w, r)
 	}
@@ -208,6 +414,7 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 		AccessKeyRequired: s.accessKeyRequired,
 		CDNBaseURL:        s.cfg.CDNBaseURL,
 		Regions:           []string{},
+		QuotaExceeded:     s.isMonthlyQuotaExceeded(),
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -313,6 +520,13 @@ func (s *Server) handleWebShell(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	cw := &countingResponseWriter{ResponseWriter: w}
+	defer func() {
+		if cw.n > 0 {
+			s.stats.RecordCDNBytes(cw.n)
+		}
+	}()
+	w = cw
 	clean := path.Clean("/" + r.URL.Path)
 	rel := strings.TrimPrefix(clean, "/")
 	if s.cfg.WebDir != "" {
@@ -544,6 +758,7 @@ func (s *Server) beginConn() (ok bool, draining bool) {
 		}
 		if s.activeConns.CompareAndSwap(cur, cur+1) {
 			s.wg.Add(1)
+			s.stats.OnConnCount(cur + 1)
 			return true, false
 		}
 	}
@@ -563,7 +778,9 @@ func (s *Server) Drain(ctx context.Context) {
 	s.draining = true
 
 	var sockets []*wsConn
+	var cancelPairs []context.CancelFunc
 	for _, h := range s.hosts {
+		h.setDisconnectReason("draining")
 		sockets = append(sockets, h.conn)
 		for _, slot := range h.standby {
 			sockets = append(sockets, slot.conn)
@@ -575,10 +792,16 @@ func (s *Server) Drain(ctx context.Context) {
 		pendingList = append(pendingList, p)
 	}
 	for p := range s.activePairs {
+		if p.cancel != nil {
+			cancelPairs = append(cancelPairs, p.cancel)
+		}
 		sockets = append(sockets, p.client, p.host)
 	}
 	s.mu.Unlock()
 
+	for _, cancel := range cancelPairs {
+		cancel()
+	}
 	for _, c := range sockets {
 		c.SendDrain(DrainRetryAfterMs)
 	}
@@ -598,6 +821,7 @@ func (s *Server) Drain(ctx context.Context) {
 
 	select {
 	case <-done:
+		s.stopBackgroundAndSave()
 		return
 	case <-timer.C:
 	case <-ctx.Done():
@@ -607,6 +831,7 @@ func (s *Server) Drain(ctx context.Context) {
 	s.mu.Lock()
 	var remaining []*wsConn
 	for _, h := range s.hosts {
+		h.setDisconnectReason("draining")
 		remaining = append(remaining, h.conn)
 		for _, slot := range h.standby {
 			remaining = append(remaining, slot.conn)
@@ -616,6 +841,9 @@ func (s *Server) Drain(ctx context.Context) {
 		remaining = append(remaining, p.client)
 	}
 	for p := range s.activePairs {
+		if p.cancel != nil {
+			p.cancel()
+		}
 		remaining = append(remaining, p.client, p.host)
 	}
 	s.mu.Unlock()
@@ -624,4 +852,5 @@ func (s *Server) Drain(ctx context.Context) {
 		c.CloseWithCode(websocket.CloseGoingAway, "draining")
 	}
 	<-done
+	s.stopBackgroundAndSave()
 }

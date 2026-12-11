@@ -693,19 +693,18 @@ export const InputBar = memo(function InputBar({
         void resumeInterruptedTurn(resumableTurnId)
           .catch((error: unknown) => {
             console.warn("Could not resume interrupted task", error);
-            if (
-              error instanceof Error &&
-              "code" in error &&
-              error.code === "session/turn-changed"
-            ) {
+            const code = error instanceof Error && "code" in error ? error.code : undefined;
+            if (code === "session/turn-changed") {
               showToast(t("error.resumeTurnChanged"));
+            } else if (code === "session/resume-invalid") {
+              showToast(t("error.resumeFailed"));
             } else {
-              showToast(
-                t(error instanceof TypeError ? "error.resumeNetwork" : "error.resumeFailed"),
-              );
+              showToast(t("error.resumeUnconfirmed"));
             }
           })
-          .finally(() => setResumingTurn(null));
+          .finally(() =>
+            setResumingTurn((current) => (current === resumableTurnId ? null : current)),
+          );
       }
       return;
     }

@@ -12,6 +12,7 @@ import {
   parsePeerUrl,
   PeerHostPolicyError,
   resolveAndValidatePeerHost,
+  validateRelayV2ShareOrigin,
   type PeerDnsLookup,
   type PeerRecord,
   type PeerResolvedAddress,
@@ -35,7 +36,10 @@ export const DEFAULT_MANIFEST_REFRESH_INTERVAL_MS = 30_000;
 export const DEFAULT_MAX_RECONNECT_DELAY_MS = 10_000;
 export const REMOTE_GROUPS_LIST_TIMEOUT_MS = 7_000;
 
-export type PeerFetchPath = `/api/${"ch" | "peer"}/v1/${string}` | "/api/codexhost/relaySet";
+export type PeerFetchPath =
+  | `/api/${"ch" | "peer"}/v1/${string}`
+  | "/api/codexhost/relaySet"
+  | "/api/codexhost/relay/migrateToV2";
 type PeerRoleAvatarPath = `/role-avatars/custom/${string}`;
 
 export type PeerSelfUpdateCallResult =
@@ -424,6 +428,7 @@ export class PeerHostClient {
   private readonly manifestRefreshIntervalMs: number;
   private readonly rejectNodeId: string | undefined;
   private readonly allowLoopback: boolean;
+  private readonly allowLoopbackShareOrigins: boolean;
   private readonly managedLoopbackPort: (() => number | undefined) | undefined;
   private readonly prepareConnection: ((signal: AbortSignal) => Promise<void>) | undefined;
   private readonly stopOnAuthError: boolean;
@@ -458,6 +463,7 @@ export class PeerHostClient {
       initialManifest?: c.RemotePeerManifest;
       rejectNodeId?: string;
       allowLoopback?: boolean;
+      allowLoopbackShareOrigins?: boolean;
       managedLoopbackPort?: () => number | undefined;
       prepareConnection?: (signal: AbortSignal) => Promise<void>;
       stopOnAuthError?: boolean;
@@ -470,6 +476,7 @@ export class PeerHostClient {
       options.manifestRefreshIntervalMs ?? DEFAULT_MANIFEST_REFRESH_INTERVAL_MS;
     this.rejectNodeId = options.rejectNodeId;
     this.allowLoopback = options.allowLoopback === true;
+    this.allowLoopbackShareOrigins = options.allowLoopbackShareOrigins ?? this.allowLoopback;
     this.managedLoopbackPort = options.managedLoopbackPort;
     this.prepareConnection = options.prepareConnection;
     this.stopOnAuthError = options.stopOnAuthError === true;
@@ -585,6 +592,7 @@ export class PeerHostClient {
             supportsPeerPairing: capabilities?.peerPairing === 1,
             supportsSshPeerPairing: capabilities?.sshPeerPairing === 1,
             supportsSelfUpdate: capabilities?.selfUpdate === 1,
+            supportsRelayV2: capabilities?.relayV2 === 1,
           }
         : {}),
       ...(shareOrigins !== undefined ? { shareOrigins } : {}),
@@ -749,15 +757,37 @@ export class PeerHostClient {
     if (this.rejectNodeId !== undefined && manifest.nodeId === this.rejectNodeId) {
       throw Error(SELF_PAIR_ERROR);
     }
-    // Only accept bare network origins before using advertisements in pairing or browser summaries.
+    // Only accept bare network origins or validated secret-free Relay v2 entries before using
+    // advertisements in pairing or browser summaries.
     if (manifest.shareOrigins !== undefined) {
-      manifest.shareOrigins = manifest.shareOrigins.filter(({ origin }) => {
-        try {
-          return parsePeerUrl(origin).origin === origin;
-        } catch {
-          return false;
+      const verified: c.RemotePeerShareOrigin[] = [];
+      for (const entry of manifest.shareOrigins) {
+        if (
+          entry.kind === "relay" &&
+          (entry.relayV2 !== undefined || entry.origin.includes("#v=2&"))
+        ) {
+          try {
+            const normalized = validateRelayV2ShareOrigin(entry, {
+              allowLoopback: this.allowLoopbackShareOrigins,
+            });
+            if (normalized !== undefined) verified.push(normalized);
+          } catch {
+            // Skip invalid or disallowed Relay v2 shareOrigins entries.
+          }
+          continue;
         }
-      });
+        try {
+          if (
+            parsePeerUrl(entry.origin, { allowLoopback: this.allowLoopbackShareOrigins }).origin ===
+            entry.origin
+          ) {
+            verified.push({ origin: entry.origin, kind: entry.kind });
+          }
+        } catch {
+          // Skip invalid bare origins.
+        }
+      }
+      manifest.shareOrigins = verified;
     }
     return { manifest, resolvedAddresses, latencyMs: Date.now() - start };
   }
@@ -1047,6 +1077,44 @@ export class PeerHostClient {
       throw new RpcError("remote/read-failed", "Remote peer returned an invalid Relay response");
     if (!envelope.data.result.ok)
       throw new RpcError("remote/request-failed", envelope.data.result.error.message);
+  }
+
+  async migrateRemoteRelayToV2(
+    params: c.RelayMigrateToV2Params = {},
+    signal?: AbortSignal,
+  ): Promise<c.RelayMigrateToV2Result> {
+    const method = c.RELAY_MIGRATE_TO_V2_METHOD;
+    const rpcId = randomUUID();
+    const response = await peerFetch(this.record, "/api/codexhost/relay/migrateToV2", {
+      method: "POST",
+      body: {
+        type: "client-request",
+        rpcId,
+        method,
+        payload: { args: params },
+      },
+      timeoutMs: 60_000,
+      signal: signal ? AbortSignal.any([signal, this.life.signal]) : this.life.signal,
+      ...this.outboundFetchOptions(),
+    });
+    const envelope = z
+      .object({
+        type: z.literal("server-response"),
+        rpcId: z.literal(rpcId),
+        result: z.discriminatedUnion("ok", [
+          z.object({ ok: z.literal(true), value: c.relayMigrateToV2ResultSchema }),
+          z.object({ ok: z.literal(false), error: z.object({ message: z.string() }) }),
+        ]),
+      })
+      .safeParse(await response.json().catch(() => undefined));
+    if (!envelope.success)
+      throw new RpcError(
+        "remote/read-failed",
+        "Remote peer returned an invalid Relay v2 migration response",
+      );
+    if (!envelope.data.result.ok)
+      throw new RpcError("remote/request-failed", envelope.data.result.error.message);
+    return envelope.data.result.value;
   }
 
   async introduce(

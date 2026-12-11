@@ -6,6 +6,11 @@ import {
   MODEL_PRICE_OVERRIDES_SET_METHOD,
 } from "./model-price-overrides.js";
 import {
+  RELAY_MIGRATE_TO_V2_METHOD,
+  RELAY_MIGRATION_PROGRESS_EVENT,
+  RELAY_V2_MIGRATION_PEER_READINESS,
+  RELAY_V2_MIGRATION_STEP_PHASES,
+  RELAY_V2_READY_EVENT,
   REMOTE_PEER_COLORS,
   REMOTE_PEER_ID_PATTERN,
   REMOTE_PEER_SYNC_LINKS_MAX_BATCH,
@@ -13,10 +18,16 @@ import {
   REMOTE_PEER_UPLOAD_SCOPE_PATTERN,
 } from "./remote-peers-pure.js";
 import { USAGE_STATISTICS_METHOD } from "./usage-statistics.js";
+import { webRelayKindSchema, webRelayPinSchema, webRelayUrlSchema } from "./web-access-tokens.js";
 
 export {
   DELEGATION_HOST_HARNESSES_METHOD,
   DELEGATION_REMOTE_HOSTS_METHOD,
+  RELAY_MIGRATE_TO_V2_METHOD,
+  RELAY_MIGRATION_PROGRESS_EVENT,
+  RELAY_V2_MIGRATION_PEER_READINESS,
+  RELAY_V2_MIGRATION_STEP_PHASES,
+  RELAY_V2_READY_EVENT,
   REMOTE_PEER_COLORS,
   REMOTE_PEER_FILE_PROXY_PATH,
   REMOTE_PEER_HOST_ID_PREFIX,
@@ -40,6 +51,14 @@ export {
   remotePeerWorkspaceId,
   resolveRemotePeerColor,
   type ParsedStrictSemver,
+  type RelayMigrateToV2Params,
+  type RelayMigrateToV2Result,
+  type RelayV2MigrationPeerInspection,
+  type RelayV2MigrationPeerOutcome,
+  type RelayV2MigrationPeerReadiness,
+  type RelayV2MigrationProgressEvent,
+  type RelayV2MigrationStepPhase,
+  type RelayV2ReadyEvent,
   type RemotePeerColor,
   type RemotePeerUpgradePhase,
 } from "./remote-peers-pure.js";
@@ -113,6 +132,7 @@ export type RemotePeerShareOriginKind = z.infer<typeof remotePeerShareOriginKind
 export const remotePeerShareOriginSchema = z.object({
   origin: z.string().min(1).max(2048),
   kind: remotePeerShareOriginKindSchema,
+  relayV2: remotePeerRelayV2ConfigSchema.optional(),
 });
 export type RemotePeerShareOrigin = z.infer<typeof remotePeerShareOriginSchema>;
 
@@ -209,6 +229,7 @@ export const remotePeerSummarySchema = z.object({
   supportsPeerPairing: z.boolean().optional(),
   supportsSshPeerPairing: z.boolean().optional(),
   supportsSelfUpdate: z.boolean().optional(),
+  supportsRelayV2: z.boolean().optional(),
   /** Omitted when either side's node mapping is unknown. */
   pairedBack: z.boolean().optional(),
   /** Other configured remote peerIds on this Hub present in this peer's `manifest.peerNodes`. */
@@ -299,6 +320,8 @@ export type RemotePeerSshPrepareResult = z.infer<typeof remotePeerSshPrepareResu
 const remotePeerAddressIntroductionSchema = z.strictObject({
   origin: z.string().min(1).max(2048),
   token: z.string().min(1).max(2048),
+  relayV2: remotePeerRelayV2ConfigSchema.optional(),
+  replaceTransport: z.literal("relay-v2").optional(),
   name: z.string().trim().min(1).max(120).optional(),
   color: remotePeerColorSchema.optional(),
   expectedNodeId: remotePeerNodeIdSchema.optional(),
@@ -493,6 +516,8 @@ export const remotePeerCapabilitiesSchema = z.object({
   selfUpdate: z.literal(1).optional(),
   /** WS /api/peer/v1/port-forward is available for controlled loopback TCP forwarding. */
   portForward: z.literal(1).optional(),
+  /** Host supports Relay v2 tunneling, Relay v2 shareOrigins, and one-click Relay v2 migration. */
+  relayV2: z.literal(1).optional(),
 });
 export type RemotePeerCapabilities = z.infer<typeof remotePeerCapabilitiesSchema>;
 
@@ -764,3 +789,76 @@ export const remotePeerSshRespondAuthParamsSchema = z.object({
   cancel: z.boolean().optional(),
 });
 export type RemotePeerSshRespondAuthParams = z.infer<typeof remotePeerSshRespondAuthParamsSchema>;
+
+export const relayV2MigrationPeerReadinessSchema = z.enum(RELAY_V2_MIGRATION_PEER_READINESS);
+export const relayV2MigrationStepPhaseSchema = z.enum(RELAY_V2_MIGRATION_STEP_PHASES);
+
+export const relayV2MigrationPeerInspectionSchema = z.object({
+  peerId: remotePeerIdSchema,
+  name: z.string().min(1).max(120),
+  transportKind: remotePeerTransportKindSchema,
+  state: remotePeerStateSchema,
+  version: z.string().max(128).optional(),
+  readiness: relayV2MigrationPeerReadinessSchema,
+  supportsSelfUpdate: z.boolean().optional(),
+  pairedBack: z.boolean().optional(),
+  usesLegacyRelayV1: z.boolean().optional(),
+  reason: z.string().max(1000).optional(),
+});
+
+export const relayV2MigrationPeerOutcomeSchema = z.object({
+  peerId: remotePeerIdSchema,
+  name: z.string().min(1).max(120),
+  previousVersion: z.string().max(128).optional(),
+  updatedVersion: z.string().max(128).optional(),
+  localToPeerMigrated: z.boolean().optional(),
+  peerToLocalMigrated: z.boolean().optional(),
+  relayV2Url: z.string().max(2048).optional(),
+  reason: z.string().max(1000).optional(),
+  error: z.string().max(1000).optional(),
+});
+
+export const relayMigrateToV2ParamsSchema = z
+  .object({
+    dryRun: z.boolean().optional(),
+    upgradePeers: z.boolean().optional(),
+    switchRemotePeers: z.boolean().optional(),
+    confirmRunningTasks: z.boolean().optional(),
+    kind: webRelayKindSchema.optional(),
+    relayUrl: webRelayUrlSchema.optional(),
+    link: webRelayUrlSchema.optional(),
+    accessKey: z.string().max(1024).optional(),
+    pin: z.union([webRelayPinSchema, z.literal("")]).optional(),
+    webEntryUrl: webRelayUrlSchema.optional(),
+    v1GraceMs: z.number().int().min(0).max(30_000).optional(),
+  })
+  .strict();
+
+export const relayMigrateToV2ResultSchema = z.object({
+  status: z.enum(["inspected", "migrated", "partial", "rolled-back"]),
+  localV2Url: z.string().max(4096).optional(),
+  localV2ShareUrl: z.string().max(2048).optional(),
+  localRelayUrl: z.string().max(1024).optional(),
+  localHostId: z.string().max(128).optional(),
+  localPin: webRelayPinSchema.optional(),
+  inspectedPeers: z.array(relayV2MigrationPeerInspectionSchema),
+  upgradedPeers: z.array(relayV2MigrationPeerOutcomeSchema),
+  migratedPeers: z.array(relayV2MigrationPeerOutcomeSchema),
+  skippedOfflinePeers: z.array(relayV2MigrationPeerOutcomeSchema),
+  failedPeers: z.array(relayV2MigrationPeerOutcomeSchema),
+  error: z.string().max(1000).optional(),
+});
+
+export const relayV2MigrationProgressEventSchema = z.object({
+  phase: relayV2MigrationStepPhaseSchema,
+  detail: z.string().max(1000).optional(),
+  completedPeers: z.number().int().nonnegative().optional(),
+  totalPeers: z.number().int().nonnegative().optional(),
+});
+
+export const relayV2ReadyEventSchema = z.object({
+  entryUrl: webRelayUrlSchema,
+  relayUrl: webRelayUrlSchema,
+  hostId: z.string().regex(/^[a-z2-7]{26}$/),
+  pin: webRelayPinSchema.optional(),
+});

@@ -47,11 +47,53 @@ export interface RelaySetConfiguration {
   webEntryUrl?: string | undefined;
 }
 
+export interface RelayV2MigrationTarget {
+  kind?: WebRelayKind | undefined;
+  relayUrl?: string | undefined;
+  accessKey?: string | undefined;
+  pin?: string | undefined;
+  webEntryUrl?: string | undefined;
+  timeoutMs?: number | undefined;
+  signal?: AbortSignal | undefined;
+}
+
+export interface RelayV2MigrationReady {
+  alreadyV2: boolean;
+  kind: WebRelayKind;
+  relayUrl: string;
+  webEntryUrl: string;
+  hostId: string;
+  /** Keyless Relay v2 entry link (`#v=2&relay=...&host=...[&pin=...]`). */
+  url: string;
+  pin?: string | undefined;
+}
+
+interface PendingRelayV2Migration {
+  alreadyV2: boolean;
+  kind: WebRelayKind;
+  relayUrl: string;
+  webEntryUrl: string;
+  hostId?: string | undefined;
+  url?: string | undefined;
+  accessKey?: string | undefined;
+  pin?: string | undefined;
+  accessKeyProvided: boolean;
+  pinProvided: boolean;
+  webEntryUrlProvided: boolean;
+  handle?: RelayV2ClientHandle | undefined;
+  state: WebRelayState;
+}
+
+const DEFAULT_V2_MIGRATION_TIMEOUT_MS = 20_000;
+
 /** Owns the saved switch and the lifetime of this Web process's relay connection. */
 export class RemoteRelay {
   state: WebRelayState = { status: "off" };
   private disconnect: (() => void) | undefined;
   private v2Handle: RelayV2ClientHandle | undefined;
+  private pendingV2Migration: PendingRelayV2Migration | undefined;
+  private drainingV1: { disconnect: () => void; timer: NodeJS.Timeout } | undefined;
+  private v1Session = 0;
   private readonly server: Server;
   private readonly tls: RelayTls;
   private readonly certificates: Certificates;
@@ -86,7 +128,18 @@ export class RemoteRelay {
     this.certificates = new Certificates(data, this.tls, () => this.updateCertificateState());
     this.v2Options?.accessTokens?.onRevoked(() => {
       this.v2Handle?.revokeInvalidSessions();
+      this.pendingV2Migration?.handle?.revokeInvalidSessions();
     });
+  }
+
+  /** True while a v1 connection remains active alongside a staged Relay v2 bridge. */
+  get dualActive(): boolean {
+    return this.pendingV2Migration !== undefined && !this.pendingV2Migration.alreadyV2;
+  }
+
+  /** Live state of the staged Relay v2 bridge during migration, if any. */
+  get pendingV2State(): WebRelayState | undefined {
+    return this.pendingV2Migration?.state;
   }
 
   get access(): NonNullable<WebAccessState["relay"]> {
@@ -147,17 +200,20 @@ export class RemoteRelay {
     if (!host) return;
     const official = relayKind(saved) === "official";
     const registration = saved.relayRegistrations[host];
+    const session = ++this.v1Session;
     this.disconnect = this.connect({
       host,
       identity: relayIdentity(this.data),
       name: registration?.name ?? "",
       invite: official ? (registration?.invite ?? "") : "",
       connecting: (reason) => {
+        if (session !== this.v1Session) return;
         this.certificates.stop();
         this.hostname = undefined;
         this.state = { status: "connecting", ...(reason ? { reason } : {}) };
       },
       registered: (registration) => {
+        if (session !== this.v1Session) return;
         const { hostname } = registration;
         this.hostname = hostname;
         const saved = readServiceOptions(this.data);
@@ -167,8 +223,12 @@ export class RemoteRelay {
         }
         this.certificates.start(hostname, host, registration);
       },
-      certificateAuthority: (authority) => this.certificates.certificateAuthority(authority),
+      certificateAuthority: (authority) => {
+        if (session !== this.v1Session) return;
+        this.certificates.certificateAuthority(authority);
+      },
       stopped: (reason) => {
+        if (session !== this.v1Session) return;
         this.certificates.stop();
         this.hostname = undefined;
         if (
@@ -190,6 +250,7 @@ export class RemoteRelay {
         }
       },
       notice: (until) => {
+        if (session !== this.v1Session) return;
         clearTimeout(this.quotaTimer);
         this.quotaUntil = until;
         this.quotaTimer = setTimeout(
@@ -200,7 +261,10 @@ export class RemoteRelay {
         );
         this.quotaTimer.unref();
       },
-      tcp: (stream, request) => this.tls.accept(stream, request, this.hostname as string),
+      tcp: (stream, request) => {
+        if (this.hostname === undefined) return;
+        this.tls.accept(stream, request, this.hostname);
+      },
     });
   }
 
@@ -249,9 +313,373 @@ export class RemoteRelay {
     };
   }
 
-  close(): void {
+  private clearDrainingV1(): void {
+    if (!this.drainingV1) return;
+    const draining = this.drainingV1;
+    this.drainingV1 = undefined;
+    clearTimeout(draining.timer);
+    draining.disconnect();
+  }
+
+  /**
+   * Start a Relay v2 bridge in parallel while keeping any active Relay v1 connection uninterrupted.
+   * Resolves only once the v2 bridge reaches `connected` and produces its `#v=2&...` access link.
+   * Automatically rolls back (closes v2, keeps v1 live) on connection failure, stop, timeout, or abort.
+   */
+  async beginV2Migration(options: RelayV2MigrationTarget = {}): Promise<RelayV2MigrationReady> {
+    if (!this.authenticated) {
+      throw new RpcError("auth/disabled", "Remote access tokens are disabled", {});
+    }
+    if (this.pendingV2Migration !== undefined) {
+      throw new RpcError(
+        "relay/migration-in-progress",
+        "A Relay v2 migration is already in progress",
+        {},
+      );
+    }
+
+    const saved = readServiceOptions(this.data);
+    const kind: WebRelayKind =
+      options.kind ?? (options.relayUrl !== undefined ? "self-hosted" : "official");
+    const targetRelayUrl =
+      kind === "official" ? OFFICIAL_RELAY_V2_URL : (options.relayUrl ?? saved.relayV2Url);
+    if (!targetRelayUrl) {
+      throw new RpcError("relay/not-configured", "Enter a self-hosted Relay v2 URL first", {});
+    }
+    const targetPin =
+      kind === "self-hosted"
+        ? options.pin !== undefined
+          ? options.pin === ""
+            ? undefined
+            : options.pin
+          : saved.relayV2Pin
+        : undefined;
+    const targetAccessKey =
+      kind === "self-hosted"
+        ? options.accessKey !== undefined
+          ? options.accessKey === ""
+            ? undefined
+            : options.accessKey
+          : saved.relayV2AccessKey
+        : undefined;
+    const targetWebEntryUrl =
+      options.webEntryUrl ??
+      relayV2WebEntryUrl({
+        ...saved,
+        relayKind: kind,
+        ...(kind === "self-hosted" ? { relayV2Url: targetRelayUrl } : {}),
+      });
+
+    // Idempotent path when already connected on the exact target Relay v2 endpoint.
+    if (
+      this.state.status === "connected" &&
+      this.state.protocol === "v2" &&
+      relayKind(saved) === kind &&
+      (this.state.relayUrl ?? relayV2Url(saved)) === targetRelayUrl &&
+      (kind === "official" ||
+        (saved.relayV2Pin === targetPin &&
+          (options.accessKey === undefined || saved.relayV2AccessKey === targetAccessKey)))
+    ) {
+      const hostId = this.state.hostId ?? relayIdentity(this.data).id;
+      const url = this.state.url;
+      this.pendingV2Migration = {
+        alreadyV2: true,
+        kind,
+        relayUrl: targetRelayUrl,
+        webEntryUrl: targetWebEntryUrl,
+        hostId,
+        url,
+        accessKey: targetAccessKey,
+        pin: targetPin,
+        accessKeyProvided: options.accessKey !== undefined,
+        pinProvided: options.pin !== undefined,
+        webEntryUrlProvided: options.webEntryUrl !== undefined,
+        handle: this.v2Handle,
+        state: this.state,
+      };
+      return {
+        alreadyV2: true,
+        kind,
+        relayUrl: targetRelayUrl,
+        webEntryUrl: targetWebEntryUrl,
+        hostId,
+        url,
+        ...(targetPin !== undefined ? { pin: targetPin } : {}),
+      };
+    }
+
+    const pending: PendingRelayV2Migration = {
+      alreadyV2: false,
+      kind,
+      relayUrl: targetRelayUrl,
+      webEntryUrl: targetWebEntryUrl,
+      accessKey: targetAccessKey,
+      pin: targetPin,
+      accessKeyProvided: options.accessKey !== undefined,
+      pinProvided: options.pin !== undefined,
+      webEntryUrlProvided: options.webEntryUrl !== undefined,
+      state: { status: "connecting", protocol: "v2" },
+    };
+    this.pendingV2Migration = pending;
+
+    const connectV2 = this.v2Options?.connectV2 ?? connectRelayV2;
+    const timeoutMs = options.timeoutMs ?? DEFAULT_V2_MIGRATION_TIMEOUT_MS;
+    const ready = Promise.withResolvers<RelayV2MigrationReady>();
+    let settled = false;
+    const settleResolve = (value: RelayV2MigrationReady): void => {
+      if (settled) return;
+      settled = true;
+      ready.resolve(value);
+    };
+    const settleReject = (error: unknown): void => {
+      if (settled) return;
+      settled = true;
+      ready.reject(error);
+    };
+
+    const handle = connectV2({
+      relayUrl: targetRelayUrl,
+      identity: relayIdentity(this.data),
+      accessKey: targetAccessKey,
+      pin: targetPin,
+      appVersion: this.v2Options?.appVersion ?? "0.0.0",
+      peerId: this.v2Options?.peerId,
+      localPort: this.resolveLocalPort,
+      getPskCandidates: this.resolvePskCandidates,
+      connecting: (reason) => {
+        const nextState: WebRelayState = {
+          status: "connecting",
+          protocol: "v2",
+          ...(reason ? { reason } : {}),
+        };
+        if (this.pendingV2Migration === pending) {
+          pending.state = nextState;
+        } else if (this.v2Handle === handle) {
+          this.state = nextState;
+        }
+      },
+      registered: ({ hostId }) => {
+        const url = formatRelayV2AccessUrl({
+          webEntryUrl: targetWebEntryUrl,
+          relayUrl: targetRelayUrl,
+          hostId,
+          pin: targetPin,
+        });
+        const nextState: WebRelayState = {
+          status: "connected",
+          protocol: "v2",
+          url,
+          hostId,
+          relayUrl: targetRelayUrl,
+        };
+        if (this.pendingV2Migration === pending) {
+          pending.hostId = hostId;
+          pending.url = url;
+          pending.state = nextState;
+          settleResolve({
+            alreadyV2: false,
+            kind,
+            relayUrl: targetRelayUrl,
+            webEntryUrl: targetWebEntryUrl,
+            hostId,
+            url,
+            ...(targetPin !== undefined ? { pin: targetPin } : {}),
+          });
+        } else if (this.v2Handle === handle) {
+          this.state = nextState;
+        }
+      },
+      stopped: (reason) => {
+        if (this.pendingV2Migration === pending) {
+          pending.state =
+            reason === "unauthorized"
+              ? { status: "off", protocol: "v2", reason: "unauthorized" }
+              : { status: "stopped", protocol: "v2", reason };
+          settleReject(
+            new RpcError(
+              "relay/v2-connect-failed",
+              `Relay v2 stopped before connecting (${reason})`,
+              { reason },
+            ),
+          );
+          return;
+        }
+        if (this.v2Handle === handle) {
+          if (reason === "unauthorized") {
+            this.setEnabled(false);
+            this.state = { status: "off", protocol: "v2", reason: "unauthorized" };
+          } else {
+            this.state = { status: "stopped", protocol: "v2", reason };
+          }
+        }
+      },
+    });
+    pending.handle = handle;
+
+    const timer = setTimeout(() => {
+      settleReject(
+        new RpcError(
+          "relay/v2-timeout",
+          `Relay v2 did not connect within ${String(Math.round(timeoutMs / 1000))} seconds; kept existing Relay active`,
+          {},
+        ),
+      );
+    }, timeoutMs);
+    timer.unref();
+
+    const onAbort = (): void => {
+      settleReject(new RpcError("relay/v2-aborted", "Relay v2 migration was canceled", {}));
+    };
+    if (options.signal) {
+      if (options.signal.aborted) onAbort();
+      else options.signal.addEventListener("abort", onAbort, { once: true });
+    }
+
+    try {
+      return await ready.promise;
+    } catch (error) {
+      if (this.pendingV2Migration === pending) {
+        this.abortV2Migration();
+      } else {
+        handle.close();
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      options.signal?.removeEventListener("abort", onAbort);
+    }
+  }
+
+  /**
+   * Promote the healthy staged Relay v2 bridge to primary, persist `service.json`, and tear down
+   * Relay v1 (optionally after a brief `graceMs` window so active v1 clients receive the final reply).
+   */
+  commitV2Migration(options: { graceMs?: number | undefined } = {}): WebRelayState {
+    const pending = this.pendingV2Migration;
+    if (!pending) {
+      throw new RpcError("relay/migration-not-active", "No Relay v2 migration is in progress", {});
+    }
+    if (pending.state.status !== "connected") {
+      throw new RpcError(
+        "relay/migration-not-ready",
+        "Relay v2 bridge is not connected; aborting commit to preserve Relay v1",
+        { status: pending.state.status },
+      );
+    }
+    this.pendingV2Migration = undefined;
+    if (pending.alreadyV2) {
+      return this.state;
+    }
+
+    const handle = pending.handle;
+    if (!handle) {
+      throw new RpcError("relay/migration-not-ready", "Relay v2 handle is missing", {});
+    }
+
+    const saved = readServiceOptions(this.data);
+    const next: ReturnType<typeof readServiceOptions> = {
+      ...saved,
+      relayEnabled: true,
+      relayKind: pending.kind,
+      relayProtocol: "v2",
+      ...(pending.kind === "self-hosted" ? { relayV2Url: pending.relayUrl } : {}),
+      ...(pending.webEntryUrlProvided ? { relayV2WebEntryUrl: pending.webEntryUrl } : {}),
+    };
+    if (pending.kind === "self-hosted") {
+      if (pending.accessKeyProvided) {
+        if (pending.accessKey === undefined) delete next.relayV2AccessKey;
+        else next.relayV2AccessKey = pending.accessKey;
+      }
+      if (pending.pinProvided) {
+        if (pending.pin === undefined) delete next.relayV2Pin;
+        else next.relayV2Pin = pending.pin;
+      }
+    }
+    this.data.writeJson("service.json", next, { mode: 0o600 });
+
+    // Detach v1 callbacks immediately so late v1 teardown events can never overwrite v2 state.
+    this.v1Session += 1;
     clearTimeout(this.quotaTimer);
     this.quotaUntil = undefined;
+    const previousDisconnect = this.disconnect;
+    const previousV2Handle = this.v2Handle;
+    const graceMs = Math.max(0, options.graceMs ?? 0);
+
+    // Promote the already-connected v2 handle immediately.
+    this.v2Handle = handle;
+    this.disconnect = () => {
+      handle.close();
+      if (this.v2Handle === handle) this.v2Handle = undefined;
+    };
+    this.state = pending.state;
+
+    if (previousV2Handle && previousV2Handle !== handle) {
+      previousV2Handle.close();
+    }
+
+    if (previousDisconnect) {
+      this.clearDrainingV1();
+      if (graceMs > 0) {
+        const teardownV1 = (): void => {
+          this.certificates.stop();
+          this.hostname = undefined;
+          previousDisconnect();
+        };
+        const timer = setTimeout(() => {
+          if (this.drainingV1?.timer === timer) {
+            this.drainingV1 = undefined;
+          }
+          teardownV1();
+        }, graceMs);
+        timer.unref();
+        this.drainingV1 = { disconnect: teardownV1, timer };
+      } else {
+        this.certificates.stop();
+        this.hostname = undefined;
+        previousDisconnect();
+      }
+    } else {
+      this.certificates.stop();
+      this.hostname = undefined;
+    }
+
+    return this.state;
+  }
+
+  /** Roll back a staged Relay v2 migration by stopping v2 while leaving v1 completely uninterrupted. */
+  abortV2Migration(): void {
+    const pending = this.pendingV2Migration;
+    if (!pending) return;
+    this.pendingV2Migration = undefined;
+    if (!pending.alreadyV2) {
+      pending.handle?.close();
+    }
+  }
+
+  /** Authenticated Relay v2 pairing URL for either the staged migration bridge or active v2 relay. */
+  migrationPairingUrl(secret: string): string | undefined {
+    const pending = this.pendingV2Migration;
+    if (pending && pending.state.status === "connected" && pending.hostId) {
+      return formatRelayV2AccessUrl({
+        webEntryUrl: pending.webEntryUrl,
+        relayUrl: pending.relayUrl,
+        hostId: pending.hostId,
+        key: secret,
+        pin: pending.pin,
+      });
+    }
+    if (this.state.status === "connected" && this.state.protocol === "v2") {
+      return this.pairingUrl(secret);
+    }
+    return undefined;
+  }
+
+  close(): void {
+    this.v1Session += 1;
+    clearTimeout(this.quotaTimer);
+    this.quotaUntil = undefined;
+    this.clearDrainingV1();
+    this.abortV2Migration();
     this.certificates.stop();
     this.disconnect?.();
     this.disconnect = undefined;
@@ -262,7 +690,7 @@ export class RemoteRelay {
   }
 
   private updateCertificateState(): void {
-    if (this.hostname === undefined) return;
+    if (this.hostname === undefined || this.v2Handle !== undefined) return;
     this.state = {
       status: this.tls.available ? "connected" : "missing-certificate",
       url: `https://${this.hostname}/`,
@@ -376,6 +804,13 @@ export class RemoteRelay {
     registration?: { name?: string; invite?: string },
     configuration: RelaySetConfiguration = {},
   ): void {
+    if (this.pendingV2Migration !== undefined) {
+      throw new RpcError(
+        "relay/migration-in-progress",
+        "A Relay v2 migration is currently in progress",
+        {},
+      );
+    }
     const saved = readServiceOptions(this.data);
     const nextProtocol = configuration.protocol ?? relayProtocol(saved);
     const nextKind = configuration.kind ?? relayKind(saved);

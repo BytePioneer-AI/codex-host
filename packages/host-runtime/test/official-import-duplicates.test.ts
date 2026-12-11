@@ -93,6 +93,44 @@ describe("official import duplicates", () => {
     expect(isShadowedOfficialThread(times, { id: "other", recencyAt: 1 })).toBe(false);
   });
 
+  it("caches parsed import records by file stat and invalidates when the file changes", async () => {
+    const home = await codexHome(
+      JSON.stringify({
+        records: [
+          {
+            source_path: "/u/pi/a.jsonl",
+            imported_thread_id: "mirror-a",
+            imported_at: 100,
+          },
+        ],
+      }),
+    );
+    const records = [
+      record("pi", "pi-a", { sessionFile: "/u/pi/a.jsonl" }),
+      record("pi", "pi-b", { sessionFile: "/u/pi/b.jsonl" }),
+    ];
+    const first = await readOfficialImportTimes(home, records);
+    expect([...first.keys()]).toEqual(["mirror-a"]);
+
+    const second = await readOfficialImportTimes(home, records);
+    expect([...second.keys()]).toEqual(["mirror-a"]);
+
+    await writeFile(
+      path.join(home, "external_agent_session_imports.json"),
+      JSON.stringify({
+        records: [
+          {
+            source_path: "/u/pi/b.jsonl",
+            imported_thread_id: "mirror-b",
+            imported_at: 200,
+          },
+        ],
+      }),
+    );
+    const updated = await readOfficialImportTimes(home, records);
+    expect([...updated.keys()]).toEqual(["mirror-b"]);
+  });
+
   it("caches parsed import index by (mtime, size) and invalidates when modified", async () => {
     const home = await codexHome(
       JSON.stringify({

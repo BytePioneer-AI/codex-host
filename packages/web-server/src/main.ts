@@ -68,7 +68,11 @@ import {
   networkAccessUrls,
   reachableNetworkUrls,
 } from "./network-urls.ts";
-import { tailscaleAddresses, tailscaleServeState, tailscaleStatus } from "./tailscale-serve.ts";
+import {
+  startTailscaleTrustRefresh,
+  tailscaleAddresses,
+  tailscaleStatus,
+} from "./tailscale-serve.ts";
 import {
   HARNESS_ACCOUNTS_CHANGED_METHOD,
   PEER_WATCH_NUDGE_METHOD,
@@ -331,12 +335,15 @@ const publicUrls: WebNetworkAccessUrl[] =
 const trust = new RequestTrust(trustedProxies, { internetPeers: publicUrl !== undefined });
 // Peers in 100.64.0.0/10 are admitted only over this computer's own Tailscale addresses; keep them
 // current even when no page asks. A loopback-only listener never sees such peers.
+let stopTailscaleAddressRefresh: (() => void) | undefined;
 if (!isLoopbackHost(values.host)) {
-  const refreshTailscaleAddresses = async (): Promise<void> => {
-    trust.tailscaleAddresses = new Set(await tailscaleAddresses());
+  const refreshTailscaleAddresses = async (forceRefresh = false): Promise<void> => {
+    trust.tailscaleAddresses = new Set(await tailscaleAddresses(undefined, { forceRefresh }));
   };
   void refreshTailscaleAddresses();
-  setInterval(() => void refreshTailscaleAddresses(), 30_000).unref();
+  const addressTimer = setInterval(() => void refreshTailscaleAddresses(true), 30_000);
+  addressTimer.unref();
+  stopTailscaleAddressRefresh = () => clearInterval(addressTimer);
 }
 const accessTokens =
   values["no-auth"] === true
@@ -477,18 +484,20 @@ const assetOptions: WebAssetOptions =
     ? {
         packedRoot: PACKED_WEB,
         plugins: [],
+        diskBackedBuiltins: true,
         globals: CLIENT_GLOBALS,
         title: "CodexHost",
       }
     : {
         repoRoot: devWebUi ?? resolve(REPO_ROOT, "apps/web-ui"),
         plugins: CLIENT_PLUGINS,
+        diskBackedBuiltins: devWebUi === undefined,
         globals: { ...CLIENT_GLOBALS, __CODEXHOST_DEV_WEB_UI__: devWebUi !== undefined },
         title: "CodexHost",
       };
 let builtInAssets: WebAssets | undefined = values["safe-mode"]
   ? undefined
-  : new WebAssets(assetOptions);
+  : new WebAssets({ ...assetOptions, deferClients: true });
 let cachedRecoveryAssets: WebAssets | undefined;
 const getRecoveryAssets = (): WebAssets =>
   (cachedRecoveryAssets ??= new WebAssets({
@@ -517,6 +526,8 @@ if (!values["safe-mode"]) {
     pluginRuntime = await dsh.loadPlugins({
       packages: [],
       builtins: builtInAssets!.clientSources(),
+      watchBundles: devWebUi !== undefined,
+      diskBackedBuiltins: devWebUi === undefined,
       address: () => ({ host: values.host as string, port: listeningPort }),
       reserved: [
         ...["/api", "/plugins", "/assets", "/harness-icons", "/role-avatars"].map((path) => ({
@@ -818,9 +829,9 @@ const webTelemetry = new WebProductTelemetry({
   send: (signal) =>
     chHost.realtime?.request(PRODUCT_TELEMETRY_SIGNAL_METHOD, signal as Record<string, unknown>),
 });
-async function readNetworkAccess() {
+async function readNetworkAccess(options?: { forceRefresh?: boolean }) {
   const host = values.host as string;
-  const { state: tailscale, addresses } = await tailscaleStatus(listeningPort);
+  const { state: tailscale, addresses } = await tailscaleStatus(listeningPort, undefined, options);
   trust.trustLoopback = tailscale.status === "serving";
   trust.tailscaleAddresses = new Set(addresses);
   const serve: WebNetworkAccessUrl[] = [];
@@ -855,9 +866,12 @@ async function readNetworkAccess() {
 }
 registerAccessTokenRpc(rpc, accessTokens, {
   port: () => listeningPort,
+  onTailscaleState: (state) => {
+    trust.trustLoopback = state.status === "serving";
+  },
   access: async () => {
     const [access, autostart] = await Promise.all([
-      readNetworkAccess(),
+      readNetworkAccess({ forceRefresh: true }),
       background ? autostartState(launcher) : undefined,
     ]);
     return {
@@ -1557,19 +1571,24 @@ server.listen(Number(values.port), values.host, async () => {
     }
   }
   console.log(`codexhost web: ${localUrl}`);
+  const initialAccess = accessTokens !== undefined && local ? await readNetworkAccess() : undefined;
   const urls = reachableNetworkUrls(
-    accessTokens !== undefined && local
-      ? (await readNetworkAccess()).networkUrls
+    initialAccess !== undefined
+      ? initialAccess.networkUrls
       : [
           ...publicUrls,
           ...networkAccessUrls(host, port, undefined, new Set(await tailscaleAddresses())),
         ],
   );
-  if (accessTokens !== undefined && local) {
-    setInterval(async () => {
-      trust.trustLoopback = (await tailscaleServeState(port)).status === "serving";
-    }, 30_000);
-  }
+  stopTailscaleRefresh =
+    accessTokens !== undefined && local
+      ? startTailscaleTrustRefresh({
+          port,
+          onTrustLoopback: (trusted) => {
+            trust.trustLoopback = trusted;
+          },
+        })
+      : () => undefined;
   const printStartup = (qrCode?: string) =>
     console.log(
       formatWebStartup({
@@ -1599,10 +1618,13 @@ server.listen(Number(values.port), values.host, async () => {
   });
 });
 
+let stopTailscaleRefresh: (() => void) | undefined;
 let shuttingDown: Promise<void> | undefined;
 function shutdown(exitCode = 0): Promise<void> {
   return (shuttingDown ??= (async () => {
     try {
+      stopTailscaleAddressRefresh?.();
+      stopTailscaleRefresh?.();
       stopEpoch?.();
       stopHarnessAccountsChanged?.();
       stopStateVectorRealtime?.();

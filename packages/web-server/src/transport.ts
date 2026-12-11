@@ -503,6 +503,7 @@ interface PendingWaterfall {
 export class EventHub {
   private readonly sinks = new Map<string, StreamSink>();
   private readonly pending = new Map<string, PendingWaterfall>();
+  private readonly clientCountListeners = new Set<(count: number) => void>();
 
   constructor(
     private readonly home: string,
@@ -513,10 +514,31 @@ export class EventHub {
     return this.sinks.size;
   }
 
+  onClientCountChange(listener: (count: number) => void): () => void {
+    this.clientCountListeners.add(listener);
+    return () => {
+      this.clientCountListeners.delete(listener);
+    };
+  }
+
+  private notifyClientCount(): void {
+    const count = this.sinks.size;
+    for (const listener of this.clientCountListeners) {
+      try {
+        listener(count);
+      } catch {
+        // isolate subscriber errors
+      }
+    }
+  }
+
   handler: StreamHandler = (_args, sink) => {
     const clientId = randomUUID();
     this.sinks.set(clientId, sink);
-    sink.onClose(() => this.sinks.delete(clientId));
+    this.notifyClientCount();
+    sink.onClose(() => {
+      if (this.sinks.delete(clientId)) this.notifyClientCount();
+    });
     sink.push({
       type: "ready",
       clientId,

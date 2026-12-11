@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { JsonObject } from "@codexhost/protocol-core";
+import { reasoningPreviewItemId, type JsonObject } from "@codexhost/protocol-core";
 import {
   hostItemIdSchema,
   REASONING_TRANSCRIPT_COMMAND,
@@ -7,7 +7,7 @@ import {
   type ClientChannelEvent,
   type HarnessId,
 } from "@codexhost/shared-contracts";
-import { reasoningPreviewItemId } from "@codexhost/protocol-core";
+import { bumpSectionMutationEpoch } from "./external-thread-sections.js";
 
 export type TurnNotificationClassification =
   | { readonly kind: "none" }
@@ -187,6 +187,7 @@ export class ClientChannelEvents {
     });
   }
   sectionsChanged(): void {
+    bumpSectionMutationEpoch();
     this.publish({
       type: "sections-changed",
       cursor: { epoch: this.epoch, sequence: ++this.sequence },

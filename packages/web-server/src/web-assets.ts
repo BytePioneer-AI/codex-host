@@ -76,6 +76,10 @@ export interface WebAssetOptions {
   externalPlugins?: readonly ExternalClientPluginSource[];
   /** Native registry from the activated Host tree; absent for validation and recovery. */
   clients?: ClientAssets;
+  /** Serve built-in bundles from disk with a bounded cache instead of pinning all Buffers in heap. */
+  diskBackedBuiltins?: boolean;
+  /** Defer constructing a standalone ClientAssets until graph/index/plugin is accessed. */
+  deferClients?: boolean;
   /** Global configuration objects injected before the shell runs. */
   globals: Readonly<Record<string, unknown>>;
   /** Document title. */
@@ -217,11 +221,20 @@ const THEME_SCRIPT = `(() => {
 /** Composed plugin graph plus the responses that serve it. */
 export class WebAssets {
   readonly distRoot: string;
-  private clients: ClientAssets;
+  private clientsValue: ClientAssets | undefined;
   private readonly records: PluginRecord[];
   private readonly byId: Map<string, PluginRecord>;
-  private indexHtml: Buffer;
+  private indexHtml: Buffer | undefined;
   private readonly runtimeVersions: ClientRuntimeVersions | undefined;
+
+  private get clients(): ClientAssets {
+    if (this.clientsValue === undefined) {
+      const diskBacked =
+        this.options.diskBackedBuiltins === true && !this.options.externalPlugins?.length;
+      this.clientsValue = createClientAssets(this.clientSources(), { diskBacked });
+    }
+    return this.clientsValue;
+  }
 
   constructor(private readonly options: WebAssetOptions) {
     if (options.packedRoot !== undefined) {
@@ -250,8 +263,10 @@ export class WebAssets {
       this.runtimeVersions = packedClientRuntimeVersions(this.distRoot);
       this.records = this.composeRecords(records);
       this.byId = new Map(this.records.map((record) => [record.id, record]));
-      this.clients = options.clients ?? createClientAssets(this.clientSources());
-      this.indexHtml = this.renderIndex();
+      this.clientsValue = options.clients;
+      if (!options.deferClients || options.clients !== undefined) {
+        this.indexHtml = this.renderIndex();
+      }
       return;
     }
     if (options.repoRoot === undefined)
@@ -310,8 +325,10 @@ export class WebAssets {
     }
     this.records = this.composeRecords(records);
     this.byId = new Map(this.records.map((record) => [record.id, record]));
-    this.clients = options.clients ?? createClientAssets(this.clientSources());
-    this.indexHtml = this.renderIndex();
+    this.clientsValue = options.clients;
+    if (!options.deferClients || options.clients !== undefined) {
+      this.indexHtml = this.renderIndex();
+    }
   }
 
   /** Browser-only builtins seed the native registry without executing their unrelated Host halves. */
@@ -402,7 +419,7 @@ export class WebAssets {
   shellRebuilt(): boolean {
     const previous = this.indexHtml;
     this.indexHtml = this.renderIndex();
-    return !previous.equals(this.indexHtml);
+    return previous === undefined || !previous.equals(this.indexHtml);
   }
 
   private renderIndex(): Buffer {

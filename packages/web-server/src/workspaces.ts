@@ -334,6 +334,7 @@ export class Workspaces {
   private referenceProjectless: ReadonlySet<string> = new Set();
   private referencePins: string[] | undefined;
   private remotePins: readonly string[] = [];
+  private pinnedSetCache: ReadonlySet<string> | undefined;
   private referenceProjectRoots: ReadonlySet<string> = new Set();
   private referenceArchives: string[] | undefined;
   private remoteArchives: readonly string[] = [];
@@ -742,6 +743,7 @@ export class Workspaces {
     const next = [...new Set(ids)];
     if (JSON.stringify(next) === JSON.stringify(this.referencePins)) return;
     this.referencePins = next;
+    this.pinnedSetCache = undefined;
     this.broadcast({ type: "pinned", pinnedSessionIds: this.pinnedSessionIds() });
   }
 
@@ -750,6 +752,7 @@ export class Workspaces {
     const next = [...new Set(ids)];
     if (JSON.stringify(next) === JSON.stringify(this.remotePins)) return;
     this.remotePins = next;
+    this.pinnedSetCache = undefined;
     this.broadcast({ type: "pinned", pinnedSessionIds: this.pinnedSessionIds() });
   }
 
@@ -1072,7 +1075,23 @@ export class Workspaces {
 
   /** Authoritative visible pin list used by both the stream and RPC replies. */
   pinnedSessionIds(): string[] {
-    return [...new Set([...this.localPinnedSessionIds(), ...this.remotePins])];
+    return [...this.pinnedSessionSet()];
+  }
+
+  /** Cached membership lookup avoiding per-row Set/Array allocations in catalog hot paths. */
+  isPinnedSession(id: string): boolean {
+    return this.pinnedSessionSet().has(id);
+  }
+
+  private pinnedSessionSet(): ReadonlySet<string> {
+    if (this.pinnedSetCache === undefined) {
+      const local =
+        this.referencePins === undefined ? this.state.pinnedSessionIds : this.referencePins;
+      const set = new Set<string>(local);
+      for (const id of this.remotePins) set.add(id);
+      this.pinnedSetCache = set;
+    }
+    return this.pinnedSetCache;
   }
 
   /** Authoritative visible pinned Workspaces: recent Web pins first, then Desktop pins in order. */
@@ -1675,6 +1694,7 @@ export class Workspaces {
     const nextPinned = this.state.pinnedSessionIds.filter((id) => id !== sessionId);
     if (nextPinned.length !== this.state.pinnedSessionIds.length) {
       this.state.pinnedSessionIds = nextPinned;
+      this.pinnedSetCache = undefined;
       this.broadcast({ type: "pinned", pinnedSessionIds: this.pinnedSessionIds() });
       changed = true;
     }
@@ -1829,6 +1849,7 @@ export class Workspaces {
         const current = this.state[key].filter((id) => id !== sessionId);
         if (add) current.push(sessionId);
         this.state[key] = current;
+        if (key === "pinnedSessionIds") this.pinnedSetCache = undefined;
         this.save();
         const visible =
           key === "pinnedSessionIds" ? this.pinnedSessionIds() : this.archivedSessionIds();

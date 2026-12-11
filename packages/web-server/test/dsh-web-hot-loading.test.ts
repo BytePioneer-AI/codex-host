@@ -208,3 +208,69 @@ it(
     assert.match(readFileSync(join(root, "released"), "utf8"), /alpha:read during release/);
   },
 );
+
+it(
+  "disables bundle stat polling and serves built-ins from disk when production options are set",
+  { timeout: 10_000 },
+  async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "codexhost-prod-hmr-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const builtinPath = join(root, "builtin-client.js");
+    writeFileSync(builtinPath, "window.__builtin = 1;\n");
+    const backend = await createDshWebBackend({ workspaceRoot: root, threadWorkspace: () => root });
+    t.after(() => backend.close());
+    const runtime = await backend.loadPlugins({
+      packages: [],
+      builtins: [{ id: "@fixture/builtin", clientPath: builtinPath, manifest: {} }],
+      watchBundles: false,
+      diskBackedBuiltins: true,
+      address: () => ({ host: "127.0.0.1", port: 0 }),
+      reserved: [{ kind: "prefix", path: "/plugins" }],
+    });
+    const entry = runtime.clients.graph().entries.find((row) => row.id === "@fixture/builtin");
+    assert.ok(entry);
+    const script = runtime.clients.readBundle(`http://local/${entry.url}`);
+    assert.ok(script);
+    assert.match(script.body.toString("utf8"), /window\.__builtin = 1/);
+    const mapUrl = `http://local/${entry.url.replace("client.js", "client.js.map")}`;
+    const map = runtime.clients.readBundle(mapUrl);
+    assert.ok(map);
+    assert.equal(map.contentType, "application/json; charset=utf-8");
+
+    const server = createServer((req, res) => {
+      if (req.url === "/plugins/events") return void runtime.events(req, res);
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => {
+      server.closeAllConnections();
+      server.close();
+    });
+    const port = (server.address() as { port: number }).port;
+    const response = await new Promise<IncomingMessage>((resolve) =>
+      get(`http://127.0.0.1:${port}/plugins/events`, resolve),
+    );
+    t.after(() => response.destroy());
+    const frames: { type: string }[] = [];
+    let buffer = "";
+    response.setEncoding("utf8");
+    response.on("data", (chunk: string) => {
+      buffer += chunk;
+      let end: number;
+      while ((end = buffer.indexOf("\n\n")) >= 0) {
+        const line = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        if (line.startsWith("data: ")) frames.push(JSON.parse(line.slice(6)));
+      }
+    });
+    await until(() => frames.length > 0);
+    assert.equal(frames[0]?.type, "graph");
+    writeFileSync(builtinPath, "window.__builtin = 2;\n");
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    assert.equal(
+      frames.some((frame) => frame.type === "rebuilt"),
+      false,
+      "production mode must not poll bundles every 500ms",
+    );
+  },
+);

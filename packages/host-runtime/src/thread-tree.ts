@@ -7,6 +7,7 @@ import {
 import type { ExternalThreadRepository } from "./external-thread-repository.js";
 import { rpcEnvelope, errorMessage } from "./desktop-rpc.js";
 import { isSyntheticOrigin } from "./external-client-origin.js";
+import { runInCachedPinRead } from "./external-thread-pins.js";
 
 interface ThreadTreeRead extends ClientThreadTree {
   delegations: Record<string, ThreadTreeDelegation>;
@@ -28,7 +29,9 @@ export class ThreadTree {
     const delegations = (await this.repository.listDelegations()).filter(
       (entry) => !isSyntheticOrigin(entry.parentHostThreadId),
     );
-    const pinned = new Set(delegations.length ? await this.pinnedThreadIds() : []);
+    const pinned = new Set(
+      delegations.length ? await runInCachedPinRead(() => this.pinnedThreadIds()) : [],
+    );
     const parents: Array<[string, string]> = [];
     const metadata: Array<[string, ThreadTreeDelegation]> = [];
     for (const entry of delegations) {

@@ -4,11 +4,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { extname, isAbsolute, join } from "node:path";
 import { Context } from "@deepseek-ai/cordis";
-import {
-  createConverter,
-  type Converter,
-  type ConverterOptions,
-} from "@deepseek-ai/libreoffice-kit";
+import type { Converter, ConverterOptions } from "@deepseek-ai/libreoffice-kit";
 import z from "@deepseek-ai/schemastery";
 import type { WorkspaceFileScope, WorkspaceFileStat } from "@deepseek-ai/dsh-api-workspace-files";
 import type {} from "@deepseek-ai/dsh-fs";
@@ -389,10 +385,12 @@ export class OfficeToPdf extends TypertRemoteService {
         }
         if (ready === false)
           throw new OfficeToPdfError("downloading", "Office engine is downloading.");
-        slot.converter = createConverter(this.options).catch((error: unknown) => {
-          delete slot.converter;
-          throw error;
-        });
+        slot.converter = import("@deepseek-ai/libreoffice-kit")
+          .then(({ createConverter }) => createConverter(this.options))
+          .catch((error: unknown) => {
+            delete slot.converter;
+            throw error;
+          });
       }
       const converter = await slot.converter;
       signal.throwIfAborted();

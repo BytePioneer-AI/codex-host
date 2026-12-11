@@ -28,6 +28,7 @@ import {
   type AgentRole,
 } from "@codexhost/shared-contracts";
 
+import { bumpSectionMutationEpoch } from "./external-thread-sections.js";
 import {
   errorMessage,
   rpcEnvelope,
@@ -422,9 +423,9 @@ export class DesktopThreadRouting {
         return true;
       }
       // Moves read and rewrite one shared order, so they apply one at a time.
-      const task = this.#host.runSectionOperation(() =>
-        this.#host.moveThreadSection(request, move),
-      );
+      const task = this.#host
+        .runSectionOperation(() => this.#host.moveThreadSection(request, move))
+        .finally(() => bumpSectionMutationEpoch());
       this.#host.dispatchReply(request, () => task);
       return true;
     }
@@ -436,6 +437,7 @@ export class DesktopThreadRouting {
           : ({ kind: "official" } as const);
       if (await this.#host.writeResolutionError(request, location)) return true;
       if (location.kind === "official") {
+        bumpSectionMutationEpoch();
         if (request.method === "thread/archive" && typeof threadId === "string") {
           await this.#host.archiveOfficialThread(request, frame, threadId);
         } else {

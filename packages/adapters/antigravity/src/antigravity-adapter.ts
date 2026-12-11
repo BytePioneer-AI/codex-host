@@ -434,6 +434,7 @@ export class AntigravitySession implements HarnessSession {
   readonly #commandsStateWaiters = new Set<() => void>();
   // Null means a raw count increase alone cannot identify the next prompt.
   #confirmedCount: number | null = null;
+  #lastTurnCompletedAtMs: number | undefined;
   readonly #confirmedCheckpoints = new Set<string>();
   #active: ActiveTurn | undefined;
   #wakes: AntigravityWakeObserver | undefined;
@@ -1240,14 +1241,11 @@ export class AntigravitySession implements HarnessSession {
             return err("invalidRequest", "Command accepts only a text argument");
           prompt = `${descriptor.invocation}${typeof args.text === "string" && args.text.trim() ? ` ${args.text.trim()}` : ""}`;
         }
-        return this.#startTurn(
-          {
-            type: "turn.start",
-            turnId: invocation.turnId,
-            input: [{ type: "text", text: prompt }],
-          },
-          true,
-        );
+        return this.#startTurn({
+          type: "turn.start",
+          turnId: invocation.turnId,
+          input: [{ type: "text", text: prompt }],
+        });
       },
     };
   }
@@ -1304,7 +1302,7 @@ export class AntigravitySession implements HarnessSession {
       | ModelSelectCompleted
     >
   > {
-    if (command.type === "turn.start") return this.#startTurn(command, false);
+    if (command.type === "turn.start") return this.#startTurn(command);
     if (this.#closed || this.#faulted) return err("invalidState", "Session is closed");
     try {
       switch (command.type) {
@@ -1363,7 +1361,7 @@ export class AntigravitySession implements HarnessSession {
       release();
     }
   }
-  #startTurn(command: TurnStartCommand, catalogCommand: boolean): HarnessResult<TurnStartAccepted> {
+  #startTurn(command: TurnStartCommand): HarnessResult<TurnStartAccepted> {
     if (this.#closed || this.#faulted) return err("invalidState", "Session is closed");
     if (this.#active || this.#configurationQueue || this.#historyOperation)
       return err("sessionBusy", "Session is busy", true);
@@ -1390,7 +1388,7 @@ export class AntigravitySession implements HarnessSession {
       };
       this.#active = turn;
       this.#emit({ type: "turn.started", turnId: turn.turnId });
-      void this.#runTurn(turn, command, catalogCommand);
+      void this.#runTurn(turn, command);
       return ok({ turnId: command.turnId });
     } catch (error) {
       return { ok: false, error: normalizeAntigravityError(error) };
@@ -1580,11 +1578,7 @@ export class AntigravitySession implements HarnessSession {
       return ok({ completed: true });
     });
   }
-  async #runTurn(
-    turn: ActiveTurn,
-    command: TurnStartCommand,
-    catalogCommand: boolean,
-  ): Promise<void> {
+  async #runTurn(turn: ActiveTurn, command: TurnStartCommand): Promise<void> {
     let outcome: TurnOutcome;
     let nativeTurnRef: NativeTurnRef | undefined;
     let confirmedCheckpoint: string | undefined;
@@ -1606,7 +1600,9 @@ export class AntigravitySession implements HarnessSession {
       const parts = promptParts(command);
       const part = parts[0];
       mayWriteInput =
-        !catalogCommand || part?.type !== "text" || !/^\/(?:compact|help)(?:\s|$)/u.test(part.text);
+        parts.length !== 1 ||
+        part?.type !== "text" ||
+        !/^\/(?:compact|help)(?:\s|$)/u.test(part.text.trimStart());
       while (this.#configurationQueue && !turn.cancelled && this.#isCurrent(turn)) {
         await this.#configurationQueue;
       }
@@ -1733,7 +1729,9 @@ export class AntigravitySession implements HarnessSession {
       }
       if (hasLatestError || !result) throw latestError;
       if (turn.steered) mayWriteInput = true;
+      const previousCompletedAtMs = this.#lastTurnCompletedAtMs;
       const completedAtMs = Date.now();
+      this.#lastTurnCompletedAtMs = Math.max(previousCompletedAtMs ?? 0, completedAtMs);
       if (!this.#isCurrent(turn)) return;
       outcome =
         turn.cancelled || result.stopReason === "cancelled"
@@ -1759,6 +1757,7 @@ export class AntigravitySession implements HarnessSession {
             {
               expectedInputs: turn.expectedInputs ?? 1,
               latestSubmittedAtMs: turn.lastSubmittedAtMs ?? submittedAtMs,
+              ...(previousCompletedAtMs !== undefined ? { previousCompletedAtMs } : {}),
             },
           )
         : null;
@@ -1814,7 +1813,9 @@ export class AntigravitySession implements HarnessSession {
         };
       if (confirmedCheckpoint && outcome.checkpoint)
         this.#confirmedCheckpoints.add(confirmedCheckpoint);
-      this.#finish(turn, outcome, nativeTurnRef);
+      this.#finish(turn, outcome, nativeTurnRef, {
+        preservePendingIdentity: mayWriteInput,
+      });
     }
   }
   #isCurrent(turn: ActiveTurn): boolean {
@@ -2026,7 +2027,12 @@ export class AntigravitySession implements HarnessSession {
       });
     }
   }
-  #finish(turn: ActiveTurn, outcome: TurnOutcome, nativeTurnRef?: NativeTurnRef): void {
+  #finish(
+    turn: ActiveTurn,
+    outcome: TurnOutcome,
+    nativeTurnRef?: NativeTurnRef,
+    options?: { preservePendingIdentity?: boolean },
+  ): void {
     if (!this.#isCurrent(turn)) return;
     if (turn.compactionTimer) {
       clearTimeout(turn.compactionTimer);
@@ -2074,14 +2080,25 @@ export class AntigravitySession implements HarnessSession {
     }
     turn.ended = true;
     this.#active = undefined;
+    const hasSubstantiveOutput =
+      turn.hasToolCalls === true ||
+      turn.emittedCompactions.size > 0 ||
+      turn.replyItems.some((item) => item.text.trim().length > 0);
+    const identityPending =
+      !nativeTurnRef &&
+      outcome.status === "succeeded" &&
+      options?.preservePendingIdentity === true &&
+      hasSubstantiveOutput;
     this.#emit({
       type: "turn.completed",
       turnId: turn.turnId,
       ...(nativeTurnRef
         ? { nativeTurnRef }
-        : outcome.status === "succeeded"
-          ? { ephemeral: true as const }
-          : {}),
+        : identityPending
+          ? { identityPending: true as const }
+          : outcome.status === "succeeded"
+            ? { ephemeral: true as const }
+            : {}),
       outcome,
     });
     if (this.#postPromptWake && !this.#closed && !this.#faulted) this.#wakes?.observe();

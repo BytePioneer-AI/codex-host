@@ -731,3 +731,5 @@ export {
   normalizeOfficialCodexModelRef,
 } from "./official-codex-model-ref.js";
 export { desktopProjectDefinitions, desktopProjectPathKey } from "./desktop-project-definitions.js";
+
+export * from "./harness-enablement.js";

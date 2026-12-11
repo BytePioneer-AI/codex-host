@@ -458,19 +458,81 @@ function visiblePendingKind(kind: string | undefined): SessionPendingInteraction
   }
 }
 
+function delegatedChildrenByParent(list: SessionListState): Map<SessionId, SessionSummary[]> {
+  const byParent = new Map<SessionId, SessionSummary[]>();
+  for (const summary of Object.values(list.byId)) {
+    const parentId = threadTreeParentOf(summary, list);
+    if (parentId === null || parentId === summary.id) continue;
+    const key = SessionId(parentId);
+    const children = byParent.get(key);
+    if (children === undefined) byParent.set(key, [summary]);
+    else children.push(summary);
+  }
+  return byParent;
+}
+
+function ancestorsOf(list: SessionListState, sessionId: SessionId): Set<SessionId> {
+  const ancestors = new Set<SessionId>([sessionId]);
+  let current = list.byId[sessionId];
+  while (current !== undefined) {
+    const parentId = threadTreeParentOf(current, list);
+    if (parentId === null) break;
+    const key = SessionId(parentId);
+    if (ancestors.has(key)) break;
+    ancestors.add(key);
+    current = list.byId[key];
+  }
+  return ancestors;
+}
+
 function runningChildCount(
   list: SessionListState,
   parentId: SessionId,
   statuses: SessionStatuses,
 ): number {
-  return (
-    list.projectionsBySession[parentId]?.values.subagentCatalog?.reduce(
-      (count, child) =>
-        count +
-        ((statuses.get(child.id)?.running ?? list.byId[child.id]?.running) === true ? 1 : 0),
-      0,
-    ) ?? 0
-  );
+  const catalog = list.projectionsBySession[parentId]?.values.subagentCatalog;
+  if (!catalog || catalog.length === 0) return 0;
+  const seen = new Set<SessionId>();
+  let count = 0;
+  for (const child of catalog) {
+    if (child.id === parentId || seen.has(child.id)) continue;
+    seen.add(child.id);
+    if ((statuses.get(child.id)?.running ?? list.byId[child.id]?.running) === true) count += 1;
+  }
+  return count;
+}
+
+function hasRunningDelegatedChild(
+  list: SessionListState,
+  parentId: SessionId,
+  statuses: SessionStatuses,
+  archived?: ReadonlySet<SessionId>,
+  childrenByParent?: ReadonlyMap<SessionId, readonly SessionSummary[]>,
+): boolean {
+  const byParent = childrenByParent ?? delegatedChildrenByParent(list);
+  const direct = byParent.get(parentId);
+  if (direct === undefined || direct.length === 0) return false;
+  const visited = ancestorsOf(list, parentId);
+  const stack: SessionSummary[] = [...direct];
+  while (stack.length > 0) {
+    const child = stack.pop()!;
+    if (visited.has(child.id)) continue;
+    visited.add(child.id);
+    if (
+      !archived?.has(child.id) &&
+      ((statuses.get(child.id)?.running ?? child.running) === true ||
+        runningChildCount(list, child.id, statuses) > 0)
+    ) {
+      return true;
+    }
+    const nested = byParent.get(child.id);
+    if (nested !== undefined) {
+      for (const next of nested) {
+        if (!visited.has(next.id)) stack.push(next);
+      }
+    }
+  }
+  return false;
 }
 
 /** Existing list/status facts shared by sidebar and visit-only navigation, without opening a Session. */
@@ -478,6 +540,8 @@ export function sessionActivity(
   summary: SessionSummary,
   list: SessionListState,
   statuses: SessionStatuses,
+  archived?: ReadonlySet<SessionId>,
+  childrenByParent?: ReadonlyMap<SessionId, readonly SessionSummary[]>,
 ): Pick<SessionNode, "pendingInteraction" | "running" | "runningSubagentCount" | "completed"> {
   const status = statuses.get(summary.id);
   const pendingInteraction = visiblePendingKind(status?.pendingInteraction?.kind);
@@ -489,6 +553,7 @@ export function sessionActivity(
     completed:
       !running &&
       runningSubagentCount === 0 &&
+      !hasRunningDelegatedChild(list, summary.id, statuses, archived, childrenByParent) &&
       status?.pendingInteraction === undefined &&
       status?.completionUnread === true,
     ...(pendingInteraction === undefined ? {} : { pendingInteraction }),
@@ -502,8 +567,9 @@ function sessionNode(
   pinned: ReadonlySet<SessionId>,
   archived: ReadonlySet<SessionId>,
   includeServerDescendantCount: boolean,
+  childrenByParent: ReadonlyMap<SessionId, readonly SessionSummary[]>,
 ): SessionNode {
-  const activity = sessionActivity(s, list, statuses);
+  const activity = sessionActivity(s, list, statuses, archived, childrenByParent);
   const isArchived = archived.has(s.id);
   const rawServerCount = s.projectionValues?.threadTreeDescendantCount;
   const serverDescendantCount =
@@ -560,6 +626,7 @@ export function deriveThreadForest(
   const archived = new Set(rowState.archivedSessionIds);
   const pinned = new Set(rowState.pinnedSessionIds);
   const includeServerDescendantCount = rowState.archivedFilter !== "only";
+  const childrenByParent = delegatedChildrenByParent(list);
   const rows = visibleSessionIds(
     list,
     rowState.archivedSessionIds,
@@ -568,7 +635,17 @@ export function deriveThreadForest(
     const summary = list.byId[id];
     return summary === undefined
       ? []
-      : [sessionNode(summary, list, statuses, pinned, archived, includeServerDescendantCount)];
+      : [
+          sessionNode(
+            summary,
+            list,
+            statuses,
+            pinned,
+            archived,
+            includeServerDescendantCount,
+            childrenByParent,
+          ),
+        ];
   });
   const forest = buildThreadTree(rows, (row) => {
     if (rowState.sectionedSessionIds?.has(row.id)) return null;
@@ -831,11 +908,12 @@ export function deriveSearchResults(
       include(summary);
   }
 
+  const childrenByParent = delegatedChildrenByParent(list);
   return {
     items: ordered.slice(0, limit).map((summary) => {
       const match = contentBySession.get(summary.id);
-      const status = statuses.get(summary.id);
-      const pendingInteraction = visiblePendingKind(status?.pendingInteraction?.kind);
+      const activity = sessionActivity(summary, list, statuses, archived, childrenByParent);
+      const isArchived = archived.has(summary.id);
       const parentId = threadTreeParentOf(summary, list);
       return {
         id: summary.id,
@@ -847,11 +925,13 @@ export function deriveSearchResults(
               parentTitle: list.byId[SessionId(parentId)]?.title ?? "",
             }),
         remote: summary.projectionValues?.remoteHost ?? undefined,
-        running: status?.running ?? summary.running,
-        runningSubagentCount: runningChildCount(list, summary.id, statuses),
-        ...(pendingInteraction === undefined ? {} : { pendingInteraction }),
-        completed: status?.completionUnread === true,
-        archived: archived.has(summary.id),
+        running: activity.running,
+        runningSubagentCount: activity.runningSubagentCount,
+        ...(activity.pendingInteraction === undefined
+          ? {}
+          : { pendingInteraction: activity.pendingInteraction }),
+        completed: !isArchived && activity.completed,
+        archived: isArchived,
         ...(match === undefined ? {} : { snippet: match.snippet }),
       };
     }),

@@ -410,4 +410,64 @@ describe("Renderer Agent picker presentation", () => {
       control.dispose();
     }
   });
+
+  it("renders an optional Settings entry with update status in the Agent menu and closes on click", () => {
+    const control = mountRendererAgentPicker(
+      "composer-settings",
+      ["codex", "pi"],
+      () => {},
+      () => {},
+    );
+    document.body.append(control.root);
+    try {
+      const section = control.menu.querySelector<HTMLElement>("[data-codexhost-picker-settings]");
+      const button = control.menu.querySelector<HTMLButtonElement>(
+        "[data-codexhost-picker-settings-button]",
+      );
+      const label = control.menu.querySelector<HTMLElement>(
+        "[data-codexhost-picker-settings-label]",
+      );
+      const updateLabel = control.menu.querySelector<HTMLElement>(
+        "[data-codexhost-picker-settings-update-label]",
+      );
+      const updateDot = control.menu.querySelector<HTMLElement>(
+        "[data-codexhost-picker-settings-update-dot]",
+      );
+      expect(section?.hidden).toBe(true);
+
+      const onOpen = vi.fn();
+      control.setSettingsEntry?.({
+        label: "CodexHost 设置",
+        updateLabel: null,
+        onOpen,
+      });
+      expect(section?.hidden).toBe(false);
+      expect(label?.textContent).toBe("CodexHost 设置");
+      expect(updateLabel?.style.display).toBe("none");
+      expect(updateDot?.style.display).toBe("none");
+
+      control.setSettingsEntry?.({
+        label: "CodexHost 设置",
+        updateLabel: "重启以更新到 v0.9.0",
+        onOpen,
+      });
+      expect(updateLabel?.textContent).toBe("重启以更新到 v0.9.0");
+      expect(updateLabel?.style.display).toBe("block");
+      expect(updateDot?.style.display).toBe("inline-block");
+      expect(button?.hasAttribute("data-update-available")).toBe(true);
+
+      // Open menu, click Settings entry -> closes menu and invokes onOpen.
+      control.trigger.click();
+      expect(control.menu.hidden).toBe(false);
+      button?.click();
+      expect(control.menu.hidden).toBe(true);
+      expect(onOpen).toHaveBeenCalledTimes(1);
+
+      // Passing null hides the entry again.
+      control.setSettingsEntry?.(null);
+      expect(section?.hidden).toBe(true);
+    } finally {
+      control.dispose();
+    }
+  });
 });

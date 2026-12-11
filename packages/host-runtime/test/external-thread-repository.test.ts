@@ -288,6 +288,48 @@ describe("ExternalThreadRepository", () => {
     }
   });
 
+  it("keeps a pending user Turn's identity and timing after an autonomous Turn", async () => {
+    const store = new MappingStore({ directory: await temporaryStoreDirectory() });
+    const repository = new ExternalThreadRepository(store);
+    await repository.initialize();
+    try {
+      await store.createProvisional({
+        hostThreadId,
+        createRequestId: "pending-identity",
+        harnessId,
+        cwd: "/synthetic",
+        transportModelId: "codexhost/claude-code-native",
+        ephemeral: false,
+        historyMode: "paginated",
+      });
+      const anchor = mapping("anchor-host-turn", "anchor-native-turn");
+      const original = await store.commitReady({
+        hostThreadId,
+        nativeSessionRef,
+        turnMappings: [anchor],
+      });
+      const pending = hostTurnIdSchema.parse("pending-host-turn");
+      const timing = { startedAtMs: 2_000, completedAtMs: 3_000 };
+      const snapshot = {
+        turns: [
+          snapshotTurn("anchor-native-turn"),
+          { ...snapshotTurn("autonomous-native-turn"), input: [] },
+          snapshotTurn("user-native-turn"),
+        ],
+      };
+      const aligned = await repository.alignSnapshot(original, snapshot, [], {
+        pendingIdentityTurns: [{ hostTurnId: pending, afterHostTurnId: anchor.hostTurnId, timing }],
+      });
+      expect(aligned.record.turnMappings[0]).toEqual(anchor);
+      expect(aligned.record.turnMappings[1]?.hostTurnId).not.toBe(pending);
+      expect(aligned.record.turnMappings[2]).toEqual(mapping(pending, "user-native-turn"));
+      expect(aligned.record.turnTimes?.[pending]).toEqual(timing);
+      expect(aligned.turns[2]).toMatchObject({ id: pending, startedAt: 2, completedAt: 3 });
+    } finally {
+      await repository.close();
+    }
+  });
+
   it("commits a last-Turn replacement with retained Host Turn identity", async () => {
     const directory = await temporaryStoreDirectory();
     const store = new MappingStore({ directory });

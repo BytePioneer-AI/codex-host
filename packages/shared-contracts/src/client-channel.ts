@@ -1,3 +1,7 @@
+import {
+  HARNESS_ENABLEMENT_GET_METHOD,
+  HARNESS_ENABLEMENT_SET_METHOD,
+} from "./harness-enablement.js";
 import { jsonObjectSchema } from "./json-value.js";
 import { z } from "zod";
 import { RELATED_THREADS_HOST_READ_METHOD } from "./related-threads.js";
@@ -208,6 +212,8 @@ export const CLIENT_CHANNEL_METHODS = [
   CLIENT_THREAD_SECTION_MUTATIONS.delete.method,
   "codexhost/thread/pins/set",
   "codexhost/harness/plugins/list",
+  HARNESS_ENABLEMENT_GET_METHOD,
+  HARNESS_ENABLEMENT_SET_METHOD,
   "codexhost/harness/inspect",
   "codexhost/thread/inspect",
   "codexhost/thread/usage/inspect",
@@ -352,6 +358,7 @@ export const clientChannelEventSchema = z.discriminatedUnion("type", [
     type: z.literal("harness-inspection-changed"),
     cursor: clientChannelCursorSchema,
     harnessId: z.string().min(1),
+    directoryChanged: z.boolean().optional(),
   }),
   z.object({
     type: z.literal("harness-accounts-changed"),

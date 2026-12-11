@@ -631,3 +631,191 @@ it("emits updated parent threadTreeDescendantCount when a remote child is remove
   await remote.refresh();
   assert.deepEqual(emittedParentCounts, [0]);
 });
+
+it("avoids recomputing descendant counts per entry during offline refreshes, metadata updates, and peer resets", async (t) => {
+  const hostId = "remote-peer:peer-batch";
+  const childCount = 40;
+  let online = true;
+  let epoch = "e1";
+  let displayName = "Peer Batch";
+
+  const rows = [
+    {
+      id: "root",
+      cwd: "/srv/app",
+      modelProvider: "codex",
+      preview: "Root",
+      createdAt: 1000,
+      updatedAt: 5000,
+      status: { type: "idle" as const },
+      turns: [],
+    },
+    ...Array.from({ length: childCount }, (_, index) => ({
+      id: `child-${index}`,
+      cwd: "/srv/app",
+      modelProvider: "codex",
+      preview: `Child ${index}`,
+      createdAt: 1001 + index,
+      updatedAt: 2000 + index,
+      status: { type: "idle" as const },
+      turns: [],
+    })),
+  ];
+  const harnessIds = new Map(rows.map((row) => [row.id, "codex"]));
+  const parents = Object.fromEntries(
+    Array.from({ length: childCount }, (_, index) => [`child-${index}`, "root"]),
+  );
+
+  let onReset: ((hostId: string, epoch: string, full: boolean) => void) | undefined;
+  let onConnection: ((hostId: string, online: boolean) => void) | undefined;
+  const fakePeerSource = {
+    generation: 1,
+    catalog: { list: async () => [], cachedList: () => [] },
+    listThreads: async () => ({
+      rows,
+      harnessIds,
+      archivedIds: new Set<string>(),
+      pinnedIds: [],
+      parents,
+      ownershipAvailable: true,
+    }),
+    discard: () => {},
+  } as unknown as PeerThreadSource;
+
+  const events = new EventHub("remote-batch-count-test");
+  const peers = {
+    source: (id: string) => (id === hostId ? fakePeerSource : undefined),
+    set onReset(handler: ((hostId: string, epoch: string, full: boolean) => void) | undefined) {
+      onReset = handler;
+    },
+    get onReset() {
+      return onReset;
+    },
+    set onConnection(handler: ((hostId: string, online: boolean) => void) | undefined) {
+      onConnection = handler;
+    },
+    get onConnection() {
+      return onConnection;
+    },
+  };
+  const remote = new RemoteSessions(
+    events,
+    async (op) => {
+      if (op.kind === "hosts") {
+        return [
+          {
+            hostId,
+            online,
+            epoch,
+            displayName,
+            projects: [{ id: "p-app", name: "App", path: "/srv/app", threadIds: [] }],
+          },
+        ];
+      }
+      throw new Error(`unexpected op ${op.kind}`);
+    },
+    undefined,
+    peers,
+  );
+  t.after(() => remote.close());
+
+  let visibilityReads = 0;
+  remote.setHiddenGroupVisibilityProvider(() => {
+    visibilityReads += 1;
+    return { hiddenIds: new Set<string>(), visibleIds: new Set<string>() };
+  });
+
+  await remote.refresh();
+  const rootSessionId = remoteSessionId(hostId, "root");
+  const emitted: Array<{ sessionId: string; state?: string; count?: number }> = [];
+  events.handler(
+    {},
+    {
+      push(frame: unknown) {
+        const msg = frame as {
+          type?: string;
+          event?: string;
+          args?: Array<{
+            sessionId?: string;
+            projections?: {
+              values?: {
+                remoteHost?: { state?: string };
+                threadTreeDescendantCount?: number;
+              };
+            };
+          }>;
+        };
+        if (msg.type === "emit" && msg.event === "api-session/added") {
+          const summary = msg.args?.[0];
+          if (summary?.sessionId) {
+            emitted.push({
+              sessionId: summary.sessionId,
+              state: summary.projections?.values?.remoteHost?.state,
+              count: summary.projections?.values?.threadTreeDescendantCount,
+            });
+          }
+        }
+      },
+      end() {},
+      fail() {},
+      onClose() {},
+      inbox: undefined as never,
+    },
+  );
+
+  // 1. Metadata update across all cached entries should compute descendant counts once, not N times
+  //    (plus the two before/after passes from the online peer catalog refresh).
+  visibilityReads = 0;
+  emitted.length = 0;
+  displayName = "Peer Batch Renamed";
+  await remote.refresh();
+  assert.equal(
+    visibilityReads,
+    3,
+    `expected 3 descendant-count passes (1 metadata + 2 catalog refresh), got ${visibilityReads}`,
+  );
+  assert.equal(emitted.length, rows.length);
+
+  // 2. Peer transition to offline should compute descendant counts once for the whole host.
+  visibilityReads = 0;
+  emitted.length = 0;
+  online = false;
+  await remote.refresh();
+  assert.equal(
+    visibilityReads,
+    1,
+    `expected 1 descendant-count pass on initial offline transition, got ${visibilityReads}`,
+  );
+  assert.equal(emitted.length, rows.length);
+  const rootOffline = emitted.find((item) => item.sessionId === rootSessionId);
+  assert.deepEqual(rootOffline, {
+    sessionId: rootSessionId,
+    state: "disconnected",
+    count: childCount,
+  });
+
+  // 3. Repeated refreshes and connection-offline callbacks while already offline should do zero tree rebuilds.
+  visibilityReads = 0;
+  emitted.length = 0;
+  await remote.refresh();
+  await remote.refresh();
+  onConnection?.(hostId, false);
+  assert.equal(
+    visibilityReads,
+    0,
+    `expected 0 descendant-count passes when entries are already offline, got ${visibilityReads}`,
+  );
+  assert.equal(emitted.length, 0);
+
+  // 4. Epoch reset across all entries should compute before/after counts at most twice, not 2*N times.
+  visibilityReads = 0;
+  emitted.length = 0;
+  epoch = "e2";
+  onReset?.(hostId, "e2", true);
+  assert.ok(
+    visibilityReads <= 2,
+    `expected at most 2 descendant-count passes on peer epoch reset, got ${visibilityReads}`,
+  );
+  const rootReset = emitted.find((item) => item.sessionId === rootSessionId);
+  assert.equal(rootReset?.count, 0);
+});

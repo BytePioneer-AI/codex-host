@@ -81,6 +81,38 @@ function usageShare(detail: unknown): { usedPercent: number; resetsAt?: string }
   return { usedPercent: Math.min(100, (used / limit) * 100), ...(resetsAt ? { resetsAt } : {}) };
 }
 
+/** Newer `/usages` payloads report a `used_ratio` per limit instead of absolute counts. */
+function ratioShare(entry: unknown): { usedPercent: number; resetsAt?: string } | undefined {
+  if (!isRecord(entry)) return undefined;
+  const ratio = quantity(entry.used_ratio);
+  if (ratio === undefined || ratio < 0) return undefined;
+  const resetsAt =
+    typeof entry.reset_time === "string" && entry.reset_time ? entry.reset_time : undefined;
+  return { usedPercent: Math.min(100, ratio * 100), ...(resetsAt ? { resetsAt } : {}) };
+}
+
+function fiveHourLimitShare(
+  limits: unknown,
+): { usedPercent: number; resetsAt?: string } | undefined {
+  if (!Array.isArray(limits)) return undefined;
+  for (const entry of limits) {
+    if (!isRecord(entry) || !isFiveHourWindow(entry.window)) continue;
+    const share = usageShare(entry.detail);
+    if (share) return share;
+  }
+  return undefined;
+}
+
+function fiveHourProductUsage(share: { usedPercent: number; resetsAt?: string }) {
+  return {
+    product: "Kimi Code · 5-hour window",
+    periodType: "five_hour" as const,
+    scope: { id: "kimi-code", label: "Kimi Code" },
+    usagePercent: share.usedPercent,
+    ...(share.resetsAt ? { resetsAt: share.resetsAt } : {}),
+  };
+}
+
 function membershipPlan(user: unknown): string | undefined {
   if (!isRecord(user) || !isRecord(user.membership) || typeof user.membership.level !== "string")
     return undefined;
@@ -105,27 +137,17 @@ function accessTokenFresh(credentials: NativeCredentials, now: number): boolean 
 /** Project the public coding-plan usages payload. Never accepts a token. */
 export function projectKimiUsages(payload: unknown): HarnessAccountSnapshot | null {
   if (!isRecord(payload)) return null;
+  const usages = isRecord(payload.usages) ? payload.usages : {};
   const weekly = usageShare(payload.usage);
-  if (!weekly) return null;
-  const productUsage = (Array.isArray(payload.limits) ? payload.limits : []).flatMap((entry) => {
-    if (!isRecord(entry)) return [];
-    const share = usageShare(entry.detail);
-    if (!share || !isFiveHourWindow(entry.window)) return [];
-    return [
-      {
-        product: "Kimi Code · 5-hour window",
-        periodType: "five_hour" as const,
-        scope: { id: "kimi-code", label: "Kimi Code" },
-        usagePercent: share.usedPercent,
-        ...(share.resetsAt ? { resetsAt: share.resetsAt } : {}),
-      },
-    ];
-  });
+  const monthly = ratioShare(usages.limit_month_total) ?? ratioShare(usages.limit_month_code);
+  const fiveHour = fiveHourLimitShare(payload.limits) ?? ratioShare(usages.limit_5h);
+  const primary = weekly ?? monthly ?? fiveHour;
+  if (!primary) return null;
   const credits: AccountCreditsSnapshot = {
-    usedPercent: weekly.usedPercent,
-    periodType: "weekly",
-    ...(weekly.resetsAt ? { resetsAt: weekly.resetsAt } : {}),
-    ...(productUsage.length ? { productUsage } : {}),
+    usedPercent: primary.usedPercent,
+    periodType: weekly ? "weekly" : monthly ? "monthly" : "five_hour",
+    ...(primary.resetsAt ? { resetsAt: primary.resetsAt } : {}),
+    ...((weekly ?? monthly) && fiveHour ? { productUsage: [fiveHourProductUsage(fiveHour)] } : {}),
   };
   const plan = membershipPlan(payload.user);
   const label = nickname(payload.user);

@@ -10,6 +10,7 @@ COPY internal ./internal
 COPY webshell_embed.go ./
 COPY web-shell/embedded/index.html ./web-shell/embedded/index.html
 COPY web-shell/sw.js ./web-shell/sw.js
+COPY web-shell/assets ./web-shell/assets
 
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64

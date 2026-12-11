@@ -3,6 +3,7 @@ package relay
 import (
 	"encoding/json"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -14,6 +15,7 @@ type wsConn struct {
 	writeTimeout time.Duration
 	writeMu      sync.Mutex
 	closeOnce    sync.Once
+	pongCount    atomic.Uint64
 }
 
 func newWSConn(conn *websocket.Conn, writeTimeout time.Duration) *wsConn {
@@ -30,7 +32,16 @@ func newWSConn(conn *websocket.Conn, writeTimeout time.Duration) *wsConn {
 		defer w.writeMu.Unlock()
 		return conn.WriteControl(websocket.PongMessage, []byte(appData), time.Now().Add(5*time.Second))
 	})
+	conn.SetPongHandler(func(string) error {
+		w.pongCount.Add(1)
+		return nil
+	})
 	return w
+}
+
+// PongCount returns the total number of WebSocket Pong control frames received on this connection.
+func (w *wsConn) PongCount() uint64 {
+	return w.pongCount.Load()
 }
 
 func (w *wsConn) WriteJSON(v any) error {

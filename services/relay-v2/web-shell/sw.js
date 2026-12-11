@@ -916,8 +916,8 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Always let shell bootstrap files and top-level shell/SPA navigations load from fixed origin.
-  if (SHELL_PATHS.has(url.pathname)) {
+  // Always let shell bootstrap files, relay /v2/* endpoints, and top-level shell/SPA navigations load from fixed origin.
+  if (SHELL_PATHS.has(url.pathname) || url.pathname === "/v2" || url.pathname.startsWith("/v2/")) {
     return;
   }
   if (isShellNavigation(event.request, url)) {

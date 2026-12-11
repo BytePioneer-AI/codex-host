@@ -1460,6 +1460,32 @@ func TestWebShellReservedPrefixesReturn404(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(webDir, "cdn", "v1", "assets", "bundle.js"), []byte("export {};"), 0o644); err != nil {
 		t.Fatalf("write cdn bundle: %v", err)
 	}
+	if err := os.MkdirAll(filepath.Join(webDir, "cdn", "0.42.0", "assets"), 0o755); err != nil {
+		t.Fatalf("mkdir cdn 0.42.0 assets: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(webDir, "cdn", "0.42.0", "assets", "app.js"), []byte("console.log('cdn-app');"), 0o644); err != nil {
+		t.Fatalf("write cdn app.js: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(webDir, "cdn", "0.42.0", "assets", "app.js.br"), []byte("fake-br-payload"), 0o644); err != nil {
+		t.Fatalf("write cdn app.js.br: %v", err)
+	}
+	var cdnAppGz bytes.Buffer
+	gzw := gzip.NewWriter(&cdnAppGz)
+	if _, err := gzw.Write([]byte("console.log('cdn-app');")); err != nil {
+		t.Fatalf("gzip cdn app.js: %v", err)
+	}
+	if err := gzw.Close(); err != nil {
+		t.Fatalf("close gzip cdn app.js: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(webDir, "cdn", "0.42.0", "assets", "app.js.gz"), cdnAppGz.Bytes(), 0o644); err != nil {
+		t.Fatalf("write cdn app.js.gz: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(webDir, "cdn", "0.42.0", "preview"), 0o755); err != nil {
+		t.Fatalf("mkdir cdn 0.42.0 preview: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(webDir, "cdn", "0.42.0", "preview", "worker.js"), []byte("self.onmessage=()=>{};"), 0o644); err != nil {
+		t.Fatalf("write cdn preview worker.js: %v", err)
+	}
 
 	reservedMissing := []string{
 		"/api/workspace-file/download?ticket=abc",
@@ -1467,6 +1493,10 @@ func TestWebShellReservedPrefixesReturn404(t *testing.T) {
 		"/plugins/demo/index.js",
 		"/assets/missing.js",
 		"/preview/missing-worker.js",
+		"/cdn",
+		"/cdn/",
+		"/cdn/0.99.0/assets/missing.js",
+		"/cdn/0.99.0/preview/missing.js",
 		"/role-avatars/custom/a.png",
 		"/harness-icons/codex",
 		"/codexhost-settings.js",
@@ -1492,6 +1522,9 @@ func TestWebShellReservedPrefixesReturn404(t *testing.T) {
 				if ct := resp.Header.Get("Content-Type"); ct != "text/plain; charset=utf-8" {
 					t.Fatalf("%s %s: expected text/plain; charset=utf-8, got %q", method, p, ct)
 				}
+				if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
+					t.Fatalf("%s %s: expected Cache-Control no-store, got %q", method, p, cc)
+				}
 				if method == http.MethodHead && len(body) != 0 {
 					t.Fatalf("HEAD %s: expected empty body, got %dB", p, len(body))
 				}
@@ -1512,6 +1545,8 @@ func TestWebShellReservedPrefixesReturn404(t *testing.T) {
 			{"/assets/real.js", "console.log('asset')", true},
 			{"/preview/worker-123.js", "self.onmessage=()=>{}", true},
 			{"/cdn/v1/assets/bundle.js", "export {};", true},
+			{"/cdn/0.42.0/assets/app.js", "console.log('cdn-app');", true},
+			{"/cdn/0.42.0/preview/worker.js", "self.onmessage=()=>{};", true},
 		} {
 			resp, err := http.Get(env.baseHTTP + tc.path)
 			if err != nil {
@@ -1524,6 +1559,36 @@ func TestWebShellReservedPrefixesReturn404(t *testing.T) {
 			}
 			if tc.expectImmutable && resp.Header.Get("Cache-Control") != "public, max-age=31536000, immutable" {
 				t.Fatalf("GET %s: unexpected Cache-Control %q", tc.path, resp.Header.Get("Cache-Control"))
+			}
+		}
+
+		// Negotiate .br and .gz cleanly for existing /cdn/<version>/assets/* files.
+		rawClient := &http.Client{Transport: &http.Transport{DisableCompression: true}}
+		t.Cleanup(rawClient.CloseIdleConnections)
+		for _, enc := range []struct {
+			accept   string
+			wantEnc  string
+			wantBody []byte
+		}{
+			{"br, gzip", "br", []byte("fake-br-payload")},
+			{"gzip", "gzip", cdnAppGz.Bytes()},
+		} {
+			req, err := http.NewRequest(http.MethodGet, env.baseHTTP+"/cdn/0.42.0/assets/app.js", nil)
+			if err != nil {
+				t.Fatalf("NewRequest cdn encoding %s: %v", enc.wantEnc, err)
+			}
+			req.Header.Set("Accept-Encoding", enc.accept)
+			resp, err := rawClient.Do(req)
+			if err != nil {
+				t.Fatalf("GET /cdn/0.42.0/assets/app.js (%s): %v", enc.wantEnc, err)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Encoding") != enc.wantEnc || !bytes.Equal(body, enc.wantBody) {
+				t.Fatalf("GET cdn (%s): status=%d ce=%q bodyLen=%d", enc.wantEnc, resp.StatusCode, resp.Header.Get("Content-Encoding"), len(body))
+			}
+			if cc := resp.Header.Get("Cache-Control"); cc != "public, max-age=31536000, immutable" {
+				t.Fatalf("GET cdn (%s): unexpected Cache-Control %q", enc.wantEnc, cc)
 			}
 		}
 
@@ -1576,6 +1641,279 @@ func TestWebShellReservedPrefixesReturn404(t *testing.T) {
 		_ = resp.Body.Close()
 		if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "CodexHost Relay v2") {
 			t.Fatalf("GET /: expected fallback HTML, got status=%d", resp.StatusCode)
+		}
+	})
+}
+
+func TestPairedTunnelPeriodicPingKeepalive(t *testing.T) {
+	runKeepaliveForwardingCase := func(t *testing.T, useStandby bool) {
+		t.Helper()
+		runtime.GC()
+		time.Sleep(30 * time.Millisecond)
+		baseGoroutines := runtime.NumGoroutine()
+
+		env := startTestRelay(t, Config{
+			Open:              true,
+			HeartbeatInterval: 40 * time.Millisecond,
+			MaxStandbyPerHost: 1,
+		})
+		id := newTestHostIdentity(t)
+
+		hostCtrl, _ := registerHost(t, env, id, "")
+		defer hostCtrl.Close()
+
+		var clientConn, hostDataConn *websocket.Conn
+		if useStandby {
+			sb := openStandbySocket(t, env, id)
+			clientConn = dialWS(t, env.baseWS+"/v2/connect/"+id.hostID)
+
+			var p PairedMessage
+			if err := clientConn.ReadJSON(&p); err != nil {
+				t.Fatalf("client read paired: %v", err)
+			}
+			if err := sb.ReadJSON(&p); err != nil {
+				t.Fatalf("standby read paired: %v", err)
+			}
+			hostDataConn = sb
+		} else {
+			clientConn, hostDataConn = pairHostAndClient(t, env, hostCtrl, id.hostID)
+		}
+		defer clientConn.Close()
+		defer hostDataConn.Close()
+
+		// Keep host control socket draining control frames so its own heartbeat stays healthy.
+		ctrlDone := make(chan struct{})
+		go func() {
+			defer close(ctrlDone)
+			for {
+				if _, _, err := hostCtrl.ReadMessage(); err != nil {
+					return
+				}
+			}
+		}()
+
+		var clientPings, hostPings atomic.Int32
+		var clientWriteMu, hostWriteMu sync.Mutex
+		clientConn.SetPingHandler(func(appData string) error {
+			clientPings.Add(1)
+			clientWriteMu.Lock()
+			defer clientWriteMu.Unlock()
+			return clientConn.WriteControl(websocket.PongMessage, []byte(appData), time.Now().Add(time.Second))
+		})
+		hostDataConn.SetPingHandler(func(appData string) error {
+			hostPings.Add(1)
+			hostWriteMu.Lock()
+			defer hostWriteMu.Unlock()
+			return hostDataConn.WriteControl(websocket.PongMessage, []byte(appData), time.Now().Add(time.Second))
+		})
+
+		clientRecv := make(chan []byte, 16)
+		hostRecv := make(chan []byte, 16)
+		clientReadDone := make(chan struct{})
+		hostReadDone := make(chan struct{})
+
+		go func() {
+			defer close(clientReadDone)
+			for {
+				mt, data, err := clientConn.ReadMessage()
+				if err != nil {
+					return
+				}
+				if mt == websocket.BinaryMessage {
+					clientRecv <- data
+				}
+			}
+		}()
+		go func() {
+			defer close(hostReadDone)
+			for {
+				mt, data, err := hostDataConn.ReadMessage()
+				if err != nil {
+					return
+				}
+				if mt == websocket.BinaryMessage {
+					hostRecv <- data
+				}
+			}
+		}()
+
+		// Exchange bidirectional binary frames across multiple 40ms ping intervals.
+		for i := 0; i < 6; i++ {
+			h2c := []byte("host-to-client-" + strconv.Itoa(i))
+			hostWriteMu.Lock()
+			err := hostDataConn.WriteMessage(websocket.BinaryMessage, h2c)
+			hostWriteMu.Unlock()
+			if err != nil {
+				t.Fatalf("host write #%d: %v", i, err)
+			}
+			select {
+			case got := <-clientRecv:
+				if !bytes.Equal(got, h2c) {
+					t.Fatalf("client recv #%d mismatch: got %q want %q", i, got, h2c)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatalf("timed out waiting for client recv #%d", i)
+			}
+
+			c2h := []byte("client-to-host-" + strconv.Itoa(i))
+			clientWriteMu.Lock()
+			err = clientConn.WriteMessage(websocket.BinaryMessage, c2h)
+			clientWriteMu.Unlock()
+			if err != nil {
+				t.Fatalf("client write #%d: %v", i, err)
+			}
+			select {
+			case got := <-hostRecv:
+				if !bytes.Equal(got, c2h) {
+					t.Fatalf("host recv #%d mismatch: got %q want %q", i, got, c2h)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatalf("timed out waiting for host recv #%d", i)
+			}
+
+			time.Sleep(35 * time.Millisecond)
+		}
+
+		deadline := time.Now().Add(2 * time.Second)
+		for (clientPings.Load() < 3 || hostPings.Load() < 3) && time.Now().Before(deadline) {
+			time.Sleep(15 * time.Millisecond)
+		}
+		if clientPings.Load() < 3 || hostPings.Load() < 3 {
+			t.Fatalf("expected >=3 server pings on both sides, got client=%d host=%d",
+				clientPings.Load(), hostPings.Load())
+		}
+
+		// Close tunnel cleanly and verify all connections & goroutines tear down without leaks.
+		clientWriteMu.Lock()
+		_ = clientConn.WriteControl(
+			websocket.CloseMessage,
+			websocket.FormatCloseMessage(websocket.CloseNormalClosure, "done"),
+			time.Now().Add(time.Second),
+		)
+		clientWriteMu.Unlock()
+		_ = clientConn.Close()
+
+		<-clientReadDone
+		<-hostReadDone
+		_ = hostCtrl.Close()
+		<-ctrlDone
+
+		deadline = time.Now().Add(2 * time.Second)
+		for env.srv.ActiveConns() != 0 && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if got := env.srv.ActiveConns(); got != 0 {
+			t.Fatalf("expected 0 active conns after close, got %d", got)
+		}
+
+		deadline = time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			runtime.GC()
+			if runtime.NumGoroutine() <= baseGoroutines+10 {
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		t.Fatalf("possible goroutine leak: baseline=%d final=%d", baseGoroutines, runtime.NumGoroutine())
+	}
+
+	t.Run("standby-paired-keepalive-and-forwarding", func(t *testing.T) {
+		runKeepaliveForwardingCase(t, true)
+	})
+
+	t.Run("accept-paired-keepalive-and-forwarding", func(t *testing.T) {
+		runKeepaliveForwardingCase(t, false)
+	})
+
+	t.Run("unresponsive-peer-closes-both-sides-4408", func(t *testing.T) {
+		env := startTestRelay(t, Config{
+			Open:              true,
+			HeartbeatInterval: 40 * time.Millisecond,
+			FirstFrameTimeout: 5 * time.Second,
+			MaxStandbyPerHost: 1,
+		})
+		id := newTestHostIdentity(t)
+
+		hostCtrl, _ := registerHost(t, env, id, "")
+		defer hostCtrl.Close()
+		sb := openStandbySocket(t, env, id)
+		defer sb.Close()
+
+		clientConn := dialWS(t, env.baseWS+"/v2/connect/"+id.hostID)
+		defer clientConn.Close()
+
+		var p PairedMessage
+		if err := clientConn.ReadJSON(&p); err != nil {
+			t.Fatalf("client read paired: %v", err)
+		}
+		if err := sb.ReadJSON(&p); err != nil {
+			t.Fatalf("standby read paired: %v", err)
+		}
+
+		go func() {
+			for {
+				if _, _, err := hostCtrl.ReadMessage(); err != nil {
+					return
+				}
+			}
+		}()
+
+		// Complete first binary frame so FirstFrameTimeout cannot explain the close.
+		if err := sb.WriteMessage(websocket.BinaryMessage, []byte{0x02, 0x01}); err != nil {
+			t.Fatalf("write initial binary: %v", err)
+		}
+		if _, _, err := clientConn.ReadMessage(); err != nil {
+			t.Fatalf("read initial binary: %v", err)
+		}
+
+		// Drop all Pings on clientConn while standby host replies normally -> both sides close with 4408.
+		var clientPings atomic.Int32
+		clientConn.SetPingHandler(func(string) error {
+			clientPings.Add(1)
+			return nil
+		})
+
+		readCloseCode := func(conn *websocket.Conn) (int, error) {
+			_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+			_, _, err := conn.ReadMessage()
+			if err == nil {
+				return 0, errors.New("expected close error, got message")
+			}
+			var ce *websocket.CloseError
+			if !errors.As(err, &ce) {
+				return 0, err
+			}
+			return ce.Code, nil
+		}
+
+		type closeRes struct {
+			code int
+			err  error
+		}
+		sbResCh := make(chan closeRes, 1)
+		go func() {
+			code, err := readCloseCode(sb)
+			sbResCh <- closeRes{code: code, err: err}
+		}()
+
+		clientCode, clientErr := readCloseCode(clientConn)
+		sbRes := <-sbResCh
+		if clientErr != nil || clientCode != CloseTimeout {
+			t.Fatalf("client close: expected %d, got code=%d err=%v", CloseTimeout, clientCode, clientErr)
+		}
+		if sbRes.err != nil || sbRes.code != CloseTimeout {
+			t.Fatalf("host close: expected %d, got code=%d err=%v", CloseTimeout, sbRes.code, sbRes.err)
+		}
+		if clientPings.Load() < 3 {
+			t.Fatalf("expected >=3 pings before timeout, got %d", clientPings.Load())
+		}
+
+		deadline := time.Now().Add(2 * time.Second)
+		for env.srv.ActiveConns() != 1 && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if got := env.srv.ActiveConns(); got != 1 {
+			t.Fatalf("expected only hostCtrl (1) remaining, got %d", got)
 		}
 	})
 }

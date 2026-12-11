@@ -2461,6 +2461,62 @@ describe("Relay v2 Service Worker per-clientId routing, idle-rebind, Content-Len
     });
     assert.deepEqual(sw.openedWindows, ["https://app.chost.dev/#session=sess-9"]);
   });
+
+  it("bypasses SW tunnel interception for /v2/* relay endpoints such as /v2/info", async () => {
+    const sw = createSwTestSandbox();
+    const tabBound = sw.addClient("tab-v2-bound");
+    const tabUnbound = sw.addClient("tab-v2-unbound");
+    const pair = sw.createPortPair();
+    const tunnelPaths = [];
+    pair.port1.onmessage = ({ data }) => {
+      if (data.type !== "HTTP_REQ") return;
+      tunnelPaths.push(data.path);
+      pair.port1.postMessage({
+        id: data.id,
+        ok: true,
+        status: 200,
+        headers: { "content-type": "application/json" },
+        body: utf8Encode(JSON.stringify({ proxied: data.path })).buffer,
+      });
+    };
+    await sw.dispatchMessage(
+      tabBound,
+      { type: "BIND_TUNNEL", hostId: "host-v2", appVersion: "1.0.0" },
+      [pair.port2],
+    );
+
+    // /v2/info and other /v2/* paths bypass SW interception whether or not a tunnel is bound.
+    for (const req of [
+      new Request("https://app.chost.dev/v2/info"),
+      new Request("https://app.chost.dev/v2/info?probe=1"),
+      new Request("https://app.chost.dev/v2/connect/host-v2"),
+      new Request("https://app.chost.dev/v2/custom", { method: "POST" }),
+      new Request("https://app.chost.dev/v2"),
+    ]) {
+      const boundRes = await sw.dispatchFetch(req, "tab-v2-bound");
+      assert.equal(boundRes.responded, false, `expected ${req.url} to bypass SW on bound tab`);
+      assert.equal(boundRes.response, null);
+
+      const unboundRes = await sw.dispatchFetch(req, "tab-v2-unbound");
+      assert.equal(unboundRes.responded, false, `expected ${req.url} to bypass SW on unbound tab`);
+      assert.equal(unboundRes.response, null);
+    }
+
+    assert.deepEqual(tunnelPaths, []);
+    assert.equal(
+      tabUnbound.messages.some((m) => m.type === "SW_NEED_BIND"),
+      false,
+    );
+
+    // Normal host API requests on the same bound tab continue routing through the tunnel.
+    const apiRes = await sw.dispatchFetch(
+      new Request("https://app.chost.dev/api/health"),
+      "tab-v2-bound",
+    );
+    assert.equal(apiRes.responded, true);
+    assert.deepEqual(await apiRes.response.json(), { proxied: "/api/health" });
+    assert.deepEqual(tunnelPaths, ["/api/health"]);
+  });
 });
 
 describe("Relay v2 WS Gzip framing and TunnelWebSocket prototype/bufferedAmount", () => {

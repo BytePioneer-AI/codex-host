@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -57,6 +58,7 @@ type standbyPairHandoff struct {
 	hostPumpDone    chan struct{}
 	doneOnce        sync.Once
 	firstFrameTimer *time.Timer
+	keepalive       atomic.Pointer[pairKeepalive]
 	gotFirstFrame   atomic.Bool
 	timedOut        atomic.Bool
 	state           atomic.Int32
@@ -178,14 +180,6 @@ func (s *Server) handleStandby(w http.ResponseWriter, r *http.Request, hostID st
 	rawConn.SetReadLimit(MaxFrameBytes)
 	_ = rawConn.SetReadDeadline(time.Time{})
 
-	var awaitingPong atomic.Bool
-	var missedPongs atomic.Int32
-	rawConn.SetPongHandler(func(string) error {
-		awaitingPong.Store(false)
-		missedPongs.Store(0)
-		return nil
-	})
-
 	slot := &standbySlot{
 		hostID:  hostID,
 		session: session,
@@ -216,20 +210,23 @@ func (s *Server) handleStandby(w http.ResponseWriter, r *http.Request, hostID st
 	hbDone := make(chan struct{})
 	go func() {
 		defer close(hbDone)
-		ticker := time.NewTicker(s.cfg.HeartbeatInterval)
+		interval := s.cfg.HeartbeatInterval
+		if interval <= 0 {
+			return
+		}
+		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
+		tracker := newPingTracker(conn)
 		for {
 			select {
 			case <-ticker.C:
-				if awaitingPong.Load() {
-					if int(missedPongs.Add(1)) > MaxMissedPongs {
-						conn.CloseWithCode(CloseTimeout, "standby_heartbeat_timeout")
-						return
-					}
+				if slot.handoff.Load() != nil {
+					return
 				}
-				awaitingPong.Store(true)
-				if err := conn.WritePing(); err != nil {
-					conn.CloseWithCode(CloseTimeout, "standby_ping_failed")
+				if reason, ok := tracker.tick("standby_heartbeat_timeout", "standby_ping_failed"); !ok {
+					if slot.handoff.Load() == nil {
+						conn.CloseWithCode(CloseTimeout, reason)
+					}
 					return
 				}
 			case <-slot.stopHB:
@@ -274,7 +271,7 @@ func (s *Server) handleStandby(w http.ResponseWriter, r *http.Request, hostID st
 			h.firstFrameTimer.Stop()
 			if h.state.CompareAndSwap(standbyStateClaimed, standbyStateAborted) || h.state.Load() == standbyStateAborted {
 				conn.CloseRaw()
-			} else if !(!h.gotFirstFrame.Load() && h.timedOut.Load()) {
+			} else if !h.keepalive.Load().isTimedOut() && !(!h.gotFirstFrame.Load() && h.timedOut.Load()) {
 				handleRelayReadError(err, conn, h.client)
 			}
 			h.markDone()
@@ -520,13 +517,20 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request, hostID st
 }
 
 func (s *Server) relayStandbyPair(client, host *wsConn, pair *activePair, handoff *standbyPairHandoff) {
+	var ka *pairKeepalive
 	defer func() {
 		handoff.firstFrameTimer.Stop()
+		if ka.isTimedOut() {
+			ka.wait()
+		} else {
+			ka.stop()
+		}
 		s.mu.Lock()
 		delete(s.activePairs, pair)
 		s.mu.Unlock()
 		client.CloseRaw()
 		host.CloseRaw()
+		ka.wait()
 		<-handoff.hostPumpDone
 	}()
 
@@ -539,12 +543,15 @@ func (s *Server) relayStandbyPair(client, host *wsConn, pair *activePair, handof
 	}
 
 	client.conn.SetReadLimit(MaxFrameBytes)
+	ka = s.startPairKeepalive(client, host, handoff)
 
 	// Client -> Host pump (Host -> Client pump runs on handleStandby's reader goroutine).
 	for {
 		msgType, data, err := client.conn.ReadMessage()
 		if err != nil {
-			handleRelayReadError(err, client, host)
+			if !ka.isTimedOut() {
+				handleRelayReadError(err, client, host)
+			}
 			return
 		}
 		if msgType != websocket.BinaryMessage {
@@ -615,12 +622,19 @@ func (s *Server) relayPair(hostID string, client, host *wsConn) {
 	s.activePairs[pair] = struct{}{}
 	s.mu.Unlock()
 
+	var ka *pairKeepalive
 	defer func() {
+		if ka.isTimedOut() {
+			ka.wait()
+		} else {
+			ka.stop()
+		}
 		s.mu.Lock()
 		delete(s.activePairs, pair)
 		s.mu.Unlock()
 		client.CloseRaw()
 		host.CloseRaw()
+		ka.wait()
 	}()
 
 	if err := client.WriteJSON(PairedMessage{
@@ -633,6 +647,7 @@ func (s *Server) relayPair(hostID string, client, host *wsConn) {
 
 	client.conn.SetReadLimit(MaxFrameBytes)
 	host.conn.SetReadLimit(MaxFrameBytes)
+	ka = s.startPairKeepalive(client, host, nil)
 
 	var wg sync.WaitGroup
 	wg.Add(2)
@@ -645,6 +660,9 @@ func (s *Server) relayPair(hostID string, client, host *wsConn) {
 		for {
 			msgType, data, err := host.conn.ReadMessage()
 			if err != nil {
+				if ka.isTimedOut() {
+					return
+				}
 				if !receivedFirst && isTimeoutError(err) {
 					host.CloseWithCode(CloseTimeout, "first_frame_timeout")
 					client.CloseWithCode(CloseTimeout, "first_frame_timeout")
@@ -675,7 +693,9 @@ func (s *Server) relayPair(hostID string, client, host *wsConn) {
 		for {
 			msgType, data, err := client.conn.ReadMessage()
 			if err != nil {
-				handleRelayReadError(err, client, host)
+				if !ka.isTimedOut() {
+					handleRelayReadError(err, client, host)
+				}
 				return
 			}
 			if msgType != websocket.BinaryMessage {
@@ -691,6 +711,129 @@ func (s *Server) relayPair(hostID string, client, host *wsConn) {
 	}()
 
 	wg.Wait()
+}
+
+type pingTracker struct {
+	conn          *wsConn
+	awaitingPong  bool
+	lastPongCount uint64
+	missedPongs   int
+}
+
+func newPingTracker(conn *wsConn) pingTracker {
+	return pingTracker{
+		conn:          conn,
+		lastPongCount: conn.PongCount(),
+	}
+}
+
+func (p *pingTracker) tick(timeoutReason, failReason string) (string, bool) {
+	if p.awaitingPong {
+		cur := p.conn.PongCount()
+		if cur != p.lastPongCount {
+			p.missedPongs = 0
+			p.lastPongCount = cur
+		} else {
+			p.missedPongs++
+			if p.missedPongs > MaxMissedPongs {
+				return timeoutReason, false
+			}
+		}
+	} else {
+		p.lastPongCount = p.conn.PongCount()
+	}
+	p.awaitingPong = true
+	if err := p.conn.WritePing(); err != nil {
+		return failReason, false
+	}
+	return "", true
+}
+
+type pairKeepalive struct {
+	cancel   context.CancelFunc
+	done     chan struct{}
+	timedOut atomic.Bool
+}
+
+func (k *pairKeepalive) stop() {
+	if k == nil {
+		return
+	}
+	k.cancel()
+}
+
+func (k *pairKeepalive) wait() {
+	if k == nil {
+		return
+	}
+	<-k.done
+}
+
+func (k *pairKeepalive) isTimedOut() bool {
+	return k != nil && k.timedOut.Load()
+}
+
+func closePairWithCode(a, b *wsConn, code int, reason string) {
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		a.CloseWithCode(code, reason)
+	}()
+	go func() {
+		defer wg.Done()
+		b.CloseWithCode(code, reason)
+	}()
+	wg.Wait()
+}
+
+func (s *Server) startPairKeepalive(client, host *wsConn, handoff *standbyPairHandoff) *pairKeepalive {
+	interval := s.cfg.HeartbeatInterval
+	if interval <= 0 {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	ka := &pairKeepalive{
+		cancel: cancel,
+		done:   make(chan struct{}),
+	}
+	if handoff != nil {
+		handoff.keepalive.Store(ka)
+	}
+	go func() {
+		defer close(ka.done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		hostTracker := newPingTracker(host)
+		clientTracker := newPingTracker(client)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if reason, ok := hostTracker.tick("pair_heartbeat_timeout", "pair_ping_failed"); !ok {
+					if ctx.Err() == nil {
+						ka.timedOut.Store(true)
+						cancel()
+						closePairWithCode(host, client, CloseTimeout, reason)
+					}
+					return
+				}
+				if ctx.Err() != nil {
+					return
+				}
+				if reason, ok := clientTracker.tick("pair_heartbeat_timeout", "pair_ping_failed"); !ok {
+					if ctx.Err() == nil {
+						ka.timedOut.Store(true)
+						cancel()
+						closePairWithCode(client, host, CloseTimeout, reason)
+					}
+					return
+				}
+			}
+		}
+	}()
+	return ka
 }
 
 func handleRelayReadError(err error, src, dst *wsConn) {

@@ -226,6 +226,7 @@ func isReservedHostPath(cleanPath string) bool {
 		"/plugins",
 		"/assets",
 		"/preview",
+		"/cdn",
 		"/role-avatars",
 		"/harness-icons",
 	} {
@@ -257,9 +258,25 @@ func shellContentType(ext string) string {
 	return mime.TypeByExtension(ext)
 }
 
+func isImmutableWebDirPath(urlPath string) bool {
+	if isImmutableShellAsset(urlPath) {
+		return true
+	}
+	if strings.HasPrefix(urlPath, "/assets/") || strings.HasPrefix(urlPath, "/preview/") {
+		return true
+	}
+	if rest, ok := strings.CutPrefix(urlPath, "/cdn/"); ok {
+		if slash := strings.IndexByte(rest, '/'); slash > 0 {
+			sub := rest[slash:]
+			return strings.HasPrefix(sub, "/assets/") || strings.HasPrefix(sub, "/preview/")
+		}
+	}
+	return false
+}
+
 func serveWebDirFile(w http.ResponseWriter, r *http.Request, target string, urlPath string) {
 	w.Header().Add("Vary", "Accept-Encoding")
-	if strings.Contains(urlPath, "/assets/") || strings.Contains(urlPath, "/preview/") || isImmutableShellAsset(urlPath) {
+	if isImmutableWebDirPath(urlPath) {
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	}
 	ae := r.Header.Get("Accept-Encoding")

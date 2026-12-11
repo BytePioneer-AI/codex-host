@@ -1322,11 +1322,17 @@ export class MappingStore {
   async setTitle(
     hostThreadId: HostThreadId,
     title: string,
-    options?: { ifUnnamed?: boolean; source?: "prompt-fallback" | "native" },
+    options?: {
+      ifUnnamed?: boolean;
+      expectedTitle?: string | undefined;
+      source?: "prompt-fallback" | "native";
+    },
   ): Promise<StoredThreadRecordV1> {
     return this.#update(
       hostThreadId,
       (current) => {
+        if (options && "expectedTitle" in options && current.title !== options.expectedTitle)
+          return null;
         if (
           options?.ifUnnamed &&
           current.title &&

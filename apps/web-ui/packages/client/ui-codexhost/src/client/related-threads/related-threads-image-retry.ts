@@ -1,4 +1,8 @@
-import type { RelatedThreadImage, RelatedThreadTarget } from "@codexhost/shared-contracts";
+import type {
+  RelatedThreadImage,
+  RelatedThreadTarget,
+  RelatedThreadTurn,
+} from "@codexhost/shared-contracts";
 import type { readRelatedThread } from "./related-threads-api.ts";
 
 export type ImageLocation = {
@@ -10,6 +14,18 @@ export type ImageLocation = {
 /** A server-issued cursor offered to the user; never consumed by an automatic retry. */
 export type NextImagePage = { readonly nextCursor: string };
 export type ImageRetryResult = RelatedThreadImage | NextImagePage | undefined;
+
+export function relatedImageAt(
+  turn: RelatedThreadTurn,
+  location: Pick<ImageLocation, "itemId" | "index">,
+): RelatedThreadImage | undefined {
+  const item = turn.items.find((candidate) => candidate.itemId === location.itemId);
+  return item?.type === "imageView" && location.index === undefined
+    ? item.image
+    : item?.type === "userMessage" && location.index !== undefined
+      ? item.images?.[location.index]
+      : undefined;
+}
 
 /**
  * Refresh only the thumbnail's read-only projection. Prefer its already loaded page cursor.
@@ -42,16 +58,7 @@ export async function rereadRelatedImage(
     )
       return undefined;
     const turn = page.turns.find((candidate) => candidate.id === location.turnId);
-    if (turn) {
-      const item = turn.items.find((candidate) => candidate.itemId === location.itemId);
-      return location.index === undefined
-        ? item?.type === "imageView"
-          ? item.image
-          : undefined
-        : item?.type === "userMessage"
-          ? item.images?.[location.index]
-          : undefined;
-    }
+    if (turn) return relatedImageAt(turn, location);
     if (
       !page.nextCursor ||
       seen.has(page.nextCursor) ||

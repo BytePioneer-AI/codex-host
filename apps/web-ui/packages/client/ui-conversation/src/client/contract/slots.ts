@@ -171,6 +171,8 @@ export interface OriginalImageLease {
 /** Durable image loader with an optional synchronous cache read and on-demand original lease. */
 export type MessageImageLoader = ((attachment: ImageAttachmentRef) => Promise<string>) & {
   peek?: (attachment: ImageAttachmentRef) => string | undefined;
+  /** Revalidate the image reference after the user explicitly retries a failed thumbnail. */
+  reload?: (attachment: ImageAttachmentRef) => Promise<string>;
   dimensions?: (
     attachment: ImageAttachmentRef,
   ) => { readonly width: number; readonly height: number } | undefined;

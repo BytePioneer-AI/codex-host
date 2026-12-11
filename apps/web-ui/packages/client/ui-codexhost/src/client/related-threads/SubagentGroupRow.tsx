@@ -26,6 +26,7 @@ import type { RelatedThreadsStore } from "./related-threads-store.ts";
 import {
   buildSubagentGroupModel,
   formatSubagentGroupSummary,
+  normalizeSubagentBucket,
   parseCollabPayload,
   type SubagentExpandedRow,
   type SubagentStatusBucketKey,
@@ -228,10 +229,14 @@ function renderExpandedRow(
 
   // Activity row: `[Avatar] Name (role) status [truncated prompt]`
   const isCloseOrResume = row.tool === "closeAgent" || row.tool === "resumeAgent";
-  const statusText = isCloseOrResume
-    ? t(row.tool === "closeAgent" ? "group.row.closed" : "group.row.resumed")
-    : t(statusSuffixKey(row.statusBucket));
-  const statusClass = row.statusBucket === "failed" ? css.failedSegment : css.mutedSegment;
+  const statusBucket = isCloseOrResume
+    ? normalizeSubagentBucket(row.operationStatus)
+    : row.statusBucket;
+  const statusText =
+    isCloseOrResume && row.operationStatus === "completed"
+      ? t(row.tool === "closeAgent" ? "group.row.closed" : "group.row.resumed")
+      : t(statusSuffixKey(statusBucket));
+  const statusClass = statusBucket === "failed" ? css.failedSegment : css.mutedSegment;
   const promptOrMessage = row.prompt ?? row.statusMessage;
 
   // When clickable and no separate inline prompt button conflict, make the whole row feel effortlessly clickable.
@@ -365,26 +370,19 @@ export function SubagentActivityDisclosure({
   );
 
   // Coalesced catalog load/refresh without mount storms.
-  const receiverSignature = model.allReceiverIds.join(",");
+  const receiverSignature = JSON.stringify([...model.allReceiverIds].sort());
+  const receiverIds = useMemo(() => JSON.parse(receiverSignature) as string[], [receiverSignature]);
   const hasSpawnOrResume = collabs.some(
     (item) => item.tool === "spawnAgent" || item.tool === "resumeAgent",
   );
   useEffect(() => {
     if (!isLocalParent || collabs.length === 0) return;
-    if (hasSpawnOrResume || model.allReceiverIds.length > 0) {
-      store.ensureCatalogForReceivers(sessionId, model.allReceiverIds);
+    if (hasSpawnOrResume || receiverIds.length > 0) {
+      store.ensureCatalogForReceivers(sessionId, receiverIds);
     } else {
       store.ensureLoaded(sessionId, "subagent");
     }
-  }, [
-    collabs.length,
-    hasSpawnOrResume,
-    isLocalParent,
-    model.allReceiverIds,
-    receiverSignature,
-    sessionId,
-    store,
-  ]);
+  }, [collabs.length, hasSpawnOrResume, isLocalParent, receiverIds, sessionId, store]);
 
   // On-demand verification when the parent catalog is paginated (`nextCursor !== null`).
   const checks = useMemo(
@@ -395,7 +393,7 @@ export function SubagentActivityDisclosure({
   useEffect(() => () => checks.clear(), [checks]);
   useEffect(() => {
     if (!isLocalParent || catalog.status !== "ready" || !catalog.nextCursor) return;
-    for (const id of model.allReceiverIds) {
+    for (const id of receiverIds) {
       const previous = checks.get(id);
       if (
         (previous &&
@@ -426,7 +424,7 @@ export function SubagentActivityDisclosure({
     checks,
     checkVersion,
     isLocalParent,
-    model.allReceiverIds,
+    receiverIds,
     sessionId,
     store,
   ]);

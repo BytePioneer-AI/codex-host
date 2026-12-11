@@ -7876,6 +7876,10 @@ export class AppServerHost {
         await unavailable("unknown-inherited-boundary");
         return;
       }
+      if (cold.kind === "loaded" && !cold.thread.hasLoadedHistory) {
+        await unavailable("cold-read-unsupported");
+        return;
+      }
       const turns =
         cold.kind === "cold"
           ? ownTurns(record, cold.turns)

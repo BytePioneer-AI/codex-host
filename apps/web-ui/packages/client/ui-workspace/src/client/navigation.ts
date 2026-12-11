@@ -48,7 +48,7 @@ type HiddenRelatedThread =
 type RelatedThreadRedirect = (
   target: HiddenRelatedThread,
   navigation: AbortSignal,
-  onUnavailable?: () => void,
+  onUnavailable?: (offline?: { message: string }) => void,
 ) => void;
 
 interface MainSelection {
@@ -743,8 +743,8 @@ class UiWorkspaceService extends Service implements UiWorkspace {
           signal,
           onMissing === undefined
             ? undefined
-            : () => {
-                if (!signal.aborted) onMissing();
+            : (offline) => {
+                if (!signal.aborted) onMissing(offline);
               },
         );
         return;

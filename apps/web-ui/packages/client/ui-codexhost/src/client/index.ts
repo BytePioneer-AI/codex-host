@@ -667,7 +667,7 @@ export function apply(ctx: ClientContext): void {
   const navigateRelated = (
     input: string | RelatedThreadTarget,
     navigation = ctx.layout.beginNavigation(),
-    onUnavailable?: () => void,
+    onUnavailable?: (offline?: { message: string }) => void,
   ): void => {
     void navigateRelatedLink(input, AbortSignal.any([navigation, relatedLifetime.signal]), {
       openSession: (id) => face.openSession(id),
@@ -690,7 +690,11 @@ export function apply(ctx: ClientContext): void {
             return;
           }
         }
-        onUnavailable?.();
+        onUnavailable?.(
+          offline
+            ? { message: ctx.locale.bind(RELATED_THREADS_LOCALE_NS)("deeplink.offline") }
+            : undefined,
+        );
         showRelatedUnavailable(offline);
       },
     });

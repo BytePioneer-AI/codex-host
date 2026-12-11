@@ -88,6 +88,8 @@ export interface ExternalThread {
   transportModelId: string;
   turns: JsonObject[];
   historicalPlans: ReadonlyMap<string, TodoPlan>;
+  /** The initial history was loaded, or there was no prior history to load. */
+  hasLoadedHistory: boolean;
   historyHydrated: boolean;
   running: boolean;
   activeTurnId: HostTurnId | null;
@@ -614,12 +616,20 @@ export class ExternalThreadRuntime {
     });
   }
 
-  #withLifecycle<T>(threadId: string, operation: () => Promise<T>): Promise<T> {
-    return this.#lifecycle.run(threadId, async () => {
-      // Idle release may already own the Session. New idle releases are excluded by busy().
-      await this.idleRelease.waitForClose(threadId);
-      return operation();
-    });
+  #withLifecycle<T>(
+    threadId: string,
+    operation: () => Promise<T>,
+    options?: { retryRelease: boolean },
+  ): Promise<T> {
+    return this.#lifecycle.run(
+      threadId,
+      async () => {
+        // Idle release may already own the Session. New idle releases are excluded by busy().
+        await this.idleRelease.waitForClose(threadId);
+        return operation();
+      },
+      options,
+    );
   }
 
   markSessionUnavailable(thread: ExternalThread): void {
@@ -733,6 +743,7 @@ export class ExternalThreadRuntime {
       transportModelId: input.transportModelId ?? input.record.transportModelId,
       turns: input.turns,
       historicalPlans: input.historicalPlans ?? new Map(),
+      hasLoadedHistory: input.historyHydrated ?? true,
       historyHydrated: input.historyHydrated ?? true,
       running,
       activeTurnId: null,
@@ -1008,6 +1019,7 @@ export class ExternalThreadRuntime {
         async (): Promise<ExternalThreadColdRead | { kind: "ephemeral-needed" }> => {
           // Looking up a released Session via the ordinary path can retire its owner and persist usage.
           if (options?.readOnlyProjection) {
+            if (this.#lifecycle.isReleasing(threadId)) return { kind: "unsupported" };
             const loaded = this.#threads.get(threadId);
             if (loaded) {
               return loaded.sessionUnavailable || this.idleRelease.failure(loaded)
@@ -1136,6 +1148,7 @@ export class ExternalThreadRuntime {
           }
           return { kind: "ephemeral-needed" };
         },
+        { retryRelease: options?.readOnlyProjection !== true },
       );
       if (initial.kind !== "ephemeral-needed") return initial;
       // Acquire the restore slot outside the per-Thread lifecycle lane so gate saturation or
@@ -1464,6 +1477,7 @@ export class ExternalThreadRuntime {
             thread.historicalPlans = aligned.historicalPlans;
           }
           thread.turns = turns;
+          thread.hasLoadedHistory = true;
           thread.historyHydrated = thread.pendingIdentityTurns.length === 0;
           const activeStatus =
             thread.running ||
@@ -1837,6 +1851,7 @@ export class ExternalThreadRuntime {
       thread.turns = turns;
       thread.historicalPlans = aligned.historicalPlans;
       thread.livePlan = null;
+      thread.hasLoadedHistory = true;
       thread.historyHydrated = thread.pendingIdentityTurns.length === 0;
       thread.sessionUnavailable = false;
       thread.preserveStoredModelOnFallback = preserveStoredModelOnFallback;
@@ -2165,6 +2180,7 @@ export class ExternalThreadRuntime {
         thread.record = aligned.record;
         thread.turns = mergedTurns;
         thread.historicalPlans = aligned.historicalPlans;
+        thread.hasLoadedHistory = true;
         thread.historyHydrated = thread.pendingIdentityTurns.length === 0;
         thread.thread = externalThreadValue({
           record: aligned.record,

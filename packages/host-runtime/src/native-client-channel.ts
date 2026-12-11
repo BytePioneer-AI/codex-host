@@ -776,9 +776,14 @@ export class NativeClientChannel {
     }
     if (method === "thread/list") {
       const data = resultObject(reply)?.data;
-      if (Array.isArray(data))
-        for (const item of data)
-          if (isRecord(item) && typeof item.id === "string") this.noteThread(item.id);
+      if (Array.isArray(data)) {
+        for (const item of data) {
+          if (!isRecord(item) || typeof item.id !== "string") continue;
+          this.noteThread(item.id);
+          const related = relatedRelationFromNativeThread(item);
+          if (related) this.#relatedChildren.set(item.id, related);
+        }
+      }
     }
   }
 

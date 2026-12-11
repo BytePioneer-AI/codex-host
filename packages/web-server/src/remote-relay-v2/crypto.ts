@@ -28,11 +28,14 @@ export const MUX_WS_OPEN_OK = 0x21;
 export const MUX_WS_TEXT = 0x22;
 export const MUX_WS_BINARY = 0x23;
 export const MUX_WS_CLOSE = 0x24;
+export const MUX_WS_TEXT_PART = 0x25;
+export const MUX_WS_BINARY_PART = 0x26;
 export const MUX_PING = 0x30;
 export const MUX_PONG = 0x31;
 export const MUX_ACK = 0x32;
 
 export const MUX_MAX_CHUNK_BYTES = 64 * 1024;
+export const MUX_WS_MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
 export const RELAY_V2_MAX_FRAME_BYTES = 256 * 1024;
 export const RELAY_V2_REPLAY_RING_BYTES = 256 * 1024;
 export const RELAY_V2_RESUME_GRACE_MS = 60_000;
@@ -104,7 +107,9 @@ export type MuxFrame =
   | { type: typeof MUX_WS_OPEN; streamId: number; open: WsOpenPayload }
   | { type: typeof MUX_WS_OPEN_OK; streamId: number; protocol: string }
   | { type: typeof MUX_WS_TEXT; streamId: number; text: string }
+  | { type: typeof MUX_WS_TEXT_PART; streamId: number; text: string }
   | { type: typeof MUX_WS_BINARY; streamId: number; data: Buffer }
+  | { type: typeof MUX_WS_BINARY_PART; streamId: number; data: Buffer }
   | { type: typeof MUX_WS_CLOSE; streamId: number; code: number; reason: string }
   | { type: typeof MUX_PING; streamId: number; payload: Buffer }
   | { type: typeof MUX_PONG; streamId: number; payload: Buffer }
@@ -1018,8 +1023,10 @@ export function encodeMuxFrame(frame: MuxFrame): Buffer {
         Buffer.from(JSON.stringify({ protocol: frame.protocol }), "utf8"),
       );
     case MUX_WS_TEXT:
+    case MUX_WS_TEXT_PART:
       return encodeMuxHeader(frame.type, frame.streamId, Buffer.from(frame.text, "utf8"));
     case MUX_WS_BINARY:
+    case MUX_WS_BINARY_PART:
       return encodeMuxHeader(frame.type, frame.streamId, frame.data);
     case MUX_WS_CLOSE:
       return encodeMuxHeader(
@@ -1127,7 +1134,11 @@ export function decodeMuxFrame(buf: Buffer): MuxFrame {
     }
     case MUX_WS_TEXT:
       return { type, streamId, text: payload.toString("utf8") };
+    case MUX_WS_TEXT_PART:
+      return { type, streamId, text: payload.toString("utf8") };
     case MUX_WS_BINARY:
+      return { type, streamId, data: Buffer.from(payload) };
+    case MUX_WS_BINARY_PART:
       return { type, streamId, data: Buffer.from(payload) };
     case MUX_WS_CLOSE: {
       const obj = payload.length > 0 ? parseJsonObject(payload, "WS_CLOSE") : {};

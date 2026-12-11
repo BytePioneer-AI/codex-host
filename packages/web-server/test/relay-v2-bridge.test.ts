@@ -1394,6 +1394,15 @@ it("runs real WebShell RelayV2MuxSession end-to-end against Node connectRelayV2 
   await until(() => received.length === 1);
   assert.equal(received[0], "ws-echo:hello-1");
 
+  // Oversized multi-byte UTF-8 WebSocket message (> 256 KiB single-frame limit) must
+  // fragment & reassemble cleanly across both directions without 1009 disconnect.
+  const largeUtf8 = "中文测试🚀".repeat(35_000); // ~560 KiB UTF-8
+  await innerWs.sendText(largeUtf8);
+  await until(() => received.length === 2);
+  assert.equal(received[1], `ws-echo:${largeUtf8}`);
+  assert.equal(clientWsClosed, 0);
+  assert.equal(backendWsClosed, 0);
+
   // Active foreground liveness probe against real Node host bridge (PGAK -> POAK).
   assert.equal(await muxSession.probeLiveness({ timeoutMs: 500 }), true);
 
@@ -1405,7 +1414,7 @@ it("runs real WebShell RelayV2MuxSession end-to-end against Node connectRelayV2 
   void innerWs.sendText("hello-during-reconnect");
 
   // Wait for 0ms reconnect -> standby pair -> ResumeHello -> ResumeOk + full bidirectional replay.
-  await until(() => readyEvents.length >= 2 && received.length >= 3);
+  await until(() => readyEvents.length >= 2 && received.length >= 4);
   const resumeLatencyMs = performance.now() - dropStart;
 
   assert.equal(readyEvents[1]?.resumed, true);
@@ -1415,6 +1424,7 @@ it("runs real WebShell RelayV2MuxSession end-to-end against Node connectRelayV2 
   assert.equal(backendWsClosed, 0, "host local WS must not close across ResumeOk");
   assert.deepEqual(received, [
     "ws-echo:hello-1",
+    `ws-echo:${largeUtf8}`,
     "backend-push-while-reconnecting",
     "ws-echo:hello-during-reconnect",
   ]);

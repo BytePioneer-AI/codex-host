@@ -217,6 +217,37 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func serveWebDirFile(w http.ResponseWriter, r *http.Request, target string, urlPath string) {
+	w.Header().Add("Vary", "Accept-Encoding")
+	if strings.Contains(urlPath, "/assets/") {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	}
+	ae := r.Header.Get("Accept-Encoding")
+	if !strings.HasSuffix(target, ".br") && !strings.HasSuffix(target, ".gz") {
+		if strings.Contains(ae, "br") {
+			if info, err := os.Stat(target + ".br"); err == nil && !info.IsDir() {
+				if ct := mime.TypeByExtension(filepath.Ext(target)); ct != "" {
+					w.Header().Set("Content-Type", ct)
+				}
+				w.Header().Set("Content-Encoding", "br")
+				http.ServeFile(w, r, target+".br")
+				return
+			}
+		}
+		if strings.Contains(ae, "gzip") {
+			if info, err := os.Stat(target + ".gz"); err == nil && !info.IsDir() {
+				if ct := mime.TypeByExtension(filepath.Ext(target)); ct != "" {
+					w.Header().Set("Content-Type", ct)
+				}
+				w.Header().Set("Content-Encoding", "gzip")
+				http.ServeFile(w, r, target+".gz")
+				return
+			}
+		}
+	}
+	http.ServeFile(w, r, target)
+}
+
 func (s *Server) handleWebShell(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -230,13 +261,13 @@ func (s *Server) handleWebShell(w http.ResponseWriter, r *http.Request) {
 			target := filepath.Join(absRoot, filepath.FromSlash(rel))
 			if isWithinDir(absRoot, target) {
 				if info, err := os.Stat(target); err == nil && !info.IsDir() {
-					http.ServeFile(w, r, target)
+					serveWebDirFile(w, r, target, clean)
 					return
 				}
 			}
 			indexFile := filepath.Join(absRoot, "index.html")
 			if info, err := os.Stat(indexFile); err == nil && !info.IsDir() {
-				http.ServeFile(w, r, indexFile)
+				serveWebDirFile(w, r, indexFile, "/")
 				return
 			}
 		}

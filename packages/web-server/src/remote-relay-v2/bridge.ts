@@ -23,10 +23,13 @@ import {
   MUX_PONG,
   MUX_STREAM_RST,
   MUX_WS_BINARY,
+  MUX_WS_BINARY_PART,
   MUX_WS_CLOSE,
+  MUX_WS_MAX_MESSAGE_BYTES,
   MUX_WS_OPEN,
   MUX_WS_OPEN_OK,
   MUX_WS_TEXT,
+  MUX_WS_TEXT_PART,
   RELAY_V2_MAX_FRAME_BYTES,
   RELAY_V2_REPLAY_RING_BYTES,
   RELAY_V2_RESUME_GRACE_MS,
@@ -44,7 +47,6 @@ const DEFAULT_MAX_CONCURRENT_STREAMS = 128;
 const WS_HIGH_WATER_MARK = 2 * 1024 * 1024;
 const WS_LOW_WATER_MARK = 512 * 1024;
 const MAX_PENDING_WS_FRAMES = 64;
-const MAX_MUX_FRAME_PAYLOAD = RELAY_V2_MAX_FRAME_BYTES - 64;
 const HTTP_METHOD_PATTERN = /^[A-Z]{1,16}$/;
 const ACK_BATCH_FRAMES = 16;
 const ACK_BATCH_BYTES = 64 * 1024;
@@ -161,11 +163,34 @@ interface ActiveHttpStream {
   closed: boolean;
 }
 
+function splitUtf8SafeChunks(buf: Buffer, maxBytes: number): Buffer[] {
+  if (buf.length <= maxBytes) return [buf];
+  const chunks: Buffer[] = [];
+  let offset = 0;
+  while (offset < buf.length) {
+    let end = Math.min(offset + maxBytes, buf.length);
+    if (end < buf.length) {
+      // Back up past UTF-8 continuation bytes (10xxxxxx) so every slice is valid UTF-8.
+      while (end > offset && (buf[end]! & 0xc0) === 0x80) {
+        end -= 1;
+      }
+      if (end === offset) end = Math.min(offset + maxBytes, buf.length);
+    }
+    chunks.push(buf.subarray(offset, end));
+    offset = end;
+  }
+  return chunks;
+}
+
 interface ActiveWsStream {
   ws: WebSocket;
   opened: boolean;
   closed: boolean;
   pending: Array<{ kind: "text"; text: string } | { kind: "binary"; data: Buffer }>;
+  rxTextParts: string[];
+  rxTextBytes: number;
+  rxBinaryParts: Buffer[];
+  rxBinaryBytes: number;
 }
 
 export interface RelayV2BridgeOptions {
@@ -575,6 +600,10 @@ export function attachRelayV2Bridge(options: RelayV2BridgeOptions): RelayV2Bridg
       opened: false,
       closed: false,
       pending: [],
+      rxTextParts: [],
+      rxTextBytes: 0,
+      rxBinaryParts: [],
+      rxBinaryBytes: 0,
     };
     wsStreams.set(streamId, entry);
 
@@ -596,14 +625,38 @@ export function attachRelayV2Bridge(options: RelayV2BridgeOptions): RelayV2Bridg
     localWs.on("message", (data: RawData, isBinary: boolean) => {
       if (entry.closed || closed) return;
       const buf = rawDataToBuffer(data);
-      if (buf.length > MAX_MUX_FRAME_PAYLOAD) {
+      if (buf.length > MUX_WS_MAX_MESSAGE_BYTES) {
         localWs.close(1009, "message too large");
         return;
       }
       if (isBinary) {
-        sendMux({ type: MUX_WS_BINARY, streamId, data: buf });
+        if (buf.length <= MUX_MAX_CHUNK_BYTES) {
+          sendMux({ type: MUX_WS_BINARY, streamId, data: buf });
+        } else {
+          const parts = splitMuxChunks(buf, MUX_MAX_CHUNK_BYTES);
+          for (let i = 0; i < parts.length; i += 1) {
+            const isLast = i === parts.length - 1;
+            sendMux({
+              type: isLast ? MUX_WS_BINARY : MUX_WS_BINARY_PART,
+              streamId,
+              data: parts[i]!,
+            });
+          }
+        }
       } else {
-        sendMux({ type: MUX_WS_TEXT, streamId, text: buf.toString("utf8") });
+        if (buf.length <= MUX_MAX_CHUNK_BYTES) {
+          sendMux({ type: MUX_WS_TEXT, streamId, text: buf.toString("utf8") });
+        } else {
+          const parts = splitUtf8SafeChunks(buf, MUX_MAX_CHUNK_BYTES);
+          for (let i = 0; i < parts.length; i += 1) {
+            const isLast = i === parts.length - 1;
+            sendMux({
+              type: isLast ? MUX_WS_TEXT : MUX_WS_TEXT_PART,
+              streamId,
+              text: parts[i]!.toString("utf8"),
+            });
+          }
+        }
       }
     });
 
@@ -662,23 +715,87 @@ export function attachRelayV2Bridge(options: RelayV2BridgeOptions): RelayV2Bridg
       case MUX_WS_OPEN:
         handleWsOpen(frame.streamId, frame.open);
         return;
+      case MUX_WS_TEXT_PART: {
+        const entry = wsStreams.get(frame.streamId);
+        if (!entry || entry.closed) return;
+        const partBytes = Buffer.byteLength(frame.text, "utf8");
+        if (
+          entry.rxBinaryParts.length > 0 ||
+          entry.rxTextBytes + partBytes > MUX_WS_MAX_MESSAGE_BYTES
+        ) {
+          entry.rxTextParts = [];
+          entry.rxTextBytes = 0;
+          entry.rxBinaryParts = [];
+          entry.rxBinaryBytes = 0;
+          entry.ws.close(1009, "message too large");
+          return;
+        }
+        entry.rxTextParts.push(frame.text);
+        entry.rxTextBytes += partBytes;
+        return;
+      }
       case MUX_WS_TEXT: {
         const entry = wsStreams.get(frame.streamId);
         if (!entry || entry.closed) return;
-        if (entry.opened && entry.ws.readyState === WebSocket.OPEN) {
-          entry.ws.send(frame.text, { binary: false });
-        } else if (!entry.opened && entry.pending.length < MAX_PENDING_WS_FRAMES) {
-          entry.pending.push({ kind: "text", text: frame.text });
+        let fullText = frame.text;
+        if (entry.rxTextParts.length > 0) {
+          const finalBytes = Buffer.byteLength(frame.text, "utf8");
+          if (entry.rxTextBytes + finalBytes > MUX_WS_MAX_MESSAGE_BYTES) {
+            entry.rxTextParts = [];
+            entry.rxTextBytes = 0;
+            entry.ws.close(1009, "message too large");
+            return;
+          }
+          entry.rxTextParts.push(frame.text);
+          fullText = entry.rxTextParts.join("");
+          entry.rxTextParts = [];
+          entry.rxTextBytes = 0;
         }
+        if (entry.opened && entry.ws.readyState === WebSocket.OPEN) {
+          entry.ws.send(fullText, { binary: false });
+        } else if (!entry.opened && entry.pending.length < MAX_PENDING_WS_FRAMES) {
+          entry.pending.push({ kind: "text", text: fullText });
+        }
+        return;
+      }
+      case MUX_WS_BINARY_PART: {
+        const entry = wsStreams.get(frame.streamId);
+        if (!entry || entry.closed) return;
+        if (
+          entry.rxTextParts.length > 0 ||
+          entry.rxBinaryBytes + frame.data.length > MUX_WS_MAX_MESSAGE_BYTES
+        ) {
+          entry.rxTextParts = [];
+          entry.rxTextBytes = 0;
+          entry.rxBinaryParts = [];
+          entry.rxBinaryBytes = 0;
+          entry.ws.close(1009, "message too large");
+          return;
+        }
+        entry.rxBinaryParts.push(frame.data);
+        entry.rxBinaryBytes += frame.data.length;
         return;
       }
       case MUX_WS_BINARY: {
         const entry = wsStreams.get(frame.streamId);
         if (!entry || entry.closed) return;
+        let fullData = frame.data;
+        if (entry.rxBinaryParts.length > 0) {
+          if (entry.rxBinaryBytes + frame.data.length > MUX_WS_MAX_MESSAGE_BYTES) {
+            entry.rxBinaryParts = [];
+            entry.rxBinaryBytes = 0;
+            entry.ws.close(1009, "message too large");
+            return;
+          }
+          entry.rxBinaryParts.push(frame.data);
+          fullData = Buffer.concat(entry.rxBinaryParts);
+          entry.rxBinaryParts = [];
+          entry.rxBinaryBytes = 0;
+        }
         if (entry.opened && entry.ws.readyState === WebSocket.OPEN) {
-          entry.ws.send(frame.data, { binary: true });
+          entry.ws.send(fullData, { binary: true });
         } else if (!entry.opened && entry.pending.length < MAX_PENDING_WS_FRAMES) {
-          entry.pending.push({ kind: "binary", data: frame.data });
+          entry.pending.push({ kind: "binary", data: fullData });
         }
         return;
       }

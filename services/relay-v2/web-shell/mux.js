@@ -11,6 +11,7 @@
 import {
   MAX_HTTP_BODY_CHUNK,
   MAX_REPLAY_RING_BYTES,
+  MAX_WS_MESSAGE_BYTES,
   MUX_ACK,
   MUX_HTTP_REQ_BODY,
   MUX_HTTP_REQ_END,
@@ -22,14 +23,17 @@ import {
   MUX_PONG,
   MUX_STREAM_RST,
   MUX_WS_BINARY,
+  MUX_WS_BINARY_PART,
   MUX_WS_CLOSE,
   MUX_WS_OPEN,
   MUX_WS_OPEN_OK,
   MUX_WS_TEXT,
+  MUX_WS_TEXT_PART,
   PACKET_RESUME_OK,
   PACKET_RESUME_REJECT,
   RESUME_GRACE_MS,
   ReplayRingBuffer,
+  concatBytes,
   createClientHandshake,
   createResumeHello,
   decodeAckPayload,
@@ -1016,7 +1020,9 @@ export class RelayV2MuxSession {
     if (
       type === MUX_WS_OPEN_OK ||
       type === MUX_WS_TEXT ||
+      type === MUX_WS_TEXT_PART ||
       type === MUX_WS_BINARY ||
+      type === MUX_WS_BINARY_PART ||
       type === MUX_WS_CLOSE
     ) {
       const wsStream = this._wsStreams.get(streamId);
@@ -1030,10 +1036,68 @@ export class RelayV2MuxSession {
           // ignore
         }
         wsStream.onOpen(protocol);
+      } else if (type === MUX_WS_TEXT_PART) {
+        if (!wsStream._rxTextParts) {
+          wsStream._rxTextParts = [];
+          wsStream._rxTextBytes = 0;
+        }
+        if (wsStream._rxTextBytes + payload.byteLength > MAX_WS_MESSAGE_BYTES) {
+          wsStream._rxTextParts = [];
+          wsStream._rxTextBytes = 0;
+          wsStream.onError(new Error("WebSocket message too large"));
+          wsStream.onClose(1009, "message too large");
+          return;
+        }
+        wsStream._rxTextParts.push(payload.slice());
+        wsStream._rxTextBytes += payload.byteLength;
       } else if (type === MUX_WS_TEXT) {
-        wsStream.onMessage(utf8Decode(payload), false);
+        if (wsStream._rxTextParts && wsStream._rxTextParts.length > 0) {
+          if (wsStream._rxTextBytes + payload.byteLength > MAX_WS_MESSAGE_BYTES) {
+            wsStream._rxTextParts = [];
+            wsStream._rxTextBytes = 0;
+            wsStream.onError(new Error("WebSocket message too large"));
+            wsStream.onClose(1009, "message too large");
+            return;
+          }
+          wsStream._rxTextParts.push(payload.slice());
+          const combined = concatBytes(...wsStream._rxTextParts);
+          wsStream._rxTextParts = [];
+          wsStream._rxTextBytes = 0;
+          wsStream.onMessage(utf8Decode(combined), false);
+        } else {
+          wsStream.onMessage(utf8Decode(payload), false);
+        }
+      } else if (type === MUX_WS_BINARY_PART) {
+        if (!wsStream._rxBinaryParts) {
+          wsStream._rxBinaryParts = [];
+          wsStream._rxBinaryBytes = 0;
+        }
+        if (wsStream._rxBinaryBytes + payload.byteLength > MAX_WS_MESSAGE_BYTES) {
+          wsStream._rxBinaryParts = [];
+          wsStream._rxBinaryBytes = 0;
+          wsStream.onError(new Error("WebSocket message too large"));
+          wsStream.onClose(1009, "message too large");
+          return;
+        }
+        wsStream._rxBinaryParts.push(payload.slice());
+        wsStream._rxBinaryBytes += payload.byteLength;
       } else if (type === MUX_WS_BINARY) {
-        wsStream.onMessage(payload.slice(), true);
+        if (wsStream._rxBinaryParts && wsStream._rxBinaryParts.length > 0) {
+          if (wsStream._rxBinaryBytes + payload.byteLength > MAX_WS_MESSAGE_BYTES) {
+            wsStream._rxBinaryParts = [];
+            wsStream._rxBinaryBytes = 0;
+            wsStream.onError(new Error("WebSocket message too large"));
+            wsStream.onClose(1009, "message too large");
+            return;
+          }
+          wsStream._rxBinaryParts.push(payload.slice());
+          const combined = concatBytes(...wsStream._rxBinaryParts);
+          wsStream._rxBinaryParts = [];
+          wsStream._rxBinaryBytes = 0;
+          wsStream.onMessage(combined, true);
+        } else {
+          wsStream.onMessage(payload.slice(), true);
+        }
       } else if (type === MUX_WS_CLOSE) {
         let code = 1000;
         let reason = "";
@@ -1279,19 +1343,56 @@ export class RelayV2MuxSession {
 
     const handle = {
       streamId,
-      sendText: (text) => {
-        if (closed) return Promise.resolve();
-        return this._sendMuxFrame(MUX_WS_TEXT, streamId, String(text));
+      sendText: async (text) => {
+        if (closed) return;
+        const encoded = utf8Encode(String(text));
+        if (encoded.byteLength > MAX_WS_MESSAGE_BYTES) {
+          throw new Error("WebSocket text message exceeds maximum size");
+        }
+        if (encoded.byteLength <= MAX_HTTP_BODY_CHUNK) {
+          await this._sendMuxFrame(MUX_WS_TEXT, streamId, encoded);
+          return;
+        }
+        let offset = 0;
+        while (offset < encoded.byteLength) {
+          let end = Math.min(offset + MAX_HTTP_BODY_CHUNK, encoded.byteLength);
+          if (end < encoded.byteLength) {
+            while (end > offset && (encoded[end] & 0xc0) === 0x80) end -= 1;
+            if (end === offset) end = Math.min(offset + MAX_HTTP_BODY_CHUNK, encoded.byteLength);
+          }
+          const isLast = end >= encoded.byteLength;
+          await this._sendMuxFrame(
+            isLast ? MUX_WS_TEXT : MUX_WS_TEXT_PART,
+            streamId,
+            encoded.subarray(offset, end),
+          );
+          offset = end;
+        }
       },
-      sendBinary: (bytes) => {
-        if (closed) return Promise.resolve();
+      sendBinary: async (bytes) => {
+        if (closed) return;
         const arr =
           bytes instanceof Uint8Array
             ? bytes
             : bytes instanceof ArrayBuffer
               ? new Uint8Array(bytes)
               : new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-        return this._sendMuxFrame(MUX_WS_BINARY, streamId, arr);
+        if (arr.byteLength > MAX_WS_MESSAGE_BYTES) {
+          throw new Error("WebSocket binary message exceeds maximum size");
+        }
+        if (arr.byteLength <= MAX_HTTP_BODY_CHUNK) {
+          await this._sendMuxFrame(MUX_WS_BINARY, streamId, arr);
+          return;
+        }
+        for (let offset = 0; offset < arr.byteLength; offset += MAX_HTTP_BODY_CHUNK) {
+          const end = Math.min(offset + MAX_HTTP_BODY_CHUNK, arr.byteLength);
+          const isLast = end >= arr.byteLength;
+          await this._sendMuxFrame(
+            isLast ? MUX_WS_BINARY : MUX_WS_BINARY_PART,
+            streamId,
+            arr.subarray(offset, end),
+          );
+        }
       },
       close: (code = 1000, reason = "") => {
         if (closed) return;

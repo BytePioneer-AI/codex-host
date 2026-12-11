@@ -22,7 +22,9 @@ function ConversationSessionView({ renderSlot }: ConversationViewsProps) {
   return renderSlot("conversation.session", {});
 }
 
-function sameDockInput(prev: InputState, next: InputState): boolean {
+function sameDockInput(prev: InputState | undefined, next: InputState | undefined): boolean {
+  if (prev === next) return true;
+  if (prev === undefined || next === undefined) return false;
   return (
     prev.phase === next.phase &&
     prev.queue === next.queue &&

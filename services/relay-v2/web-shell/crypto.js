@@ -27,6 +27,8 @@ export const MUX_WS_OPEN_OK = 0x21;
 export const MUX_WS_TEXT = 0x22;
 export const MUX_WS_BINARY = 0x23;
 export const MUX_WS_CLOSE = 0x24;
+export const MUX_WS_TEXT_PART = 0x25;
+export const MUX_WS_BINARY_PART = 0x26;
 
 export const MUX_PING = 0x30;
 export const MUX_PONG = 0x31;
@@ -38,6 +40,7 @@ export const PROOF_LEN = 32;
 export const AES_GCM_NONCE_LEN = 12;
 export const AES_GCM_TAG_LEN = 16;
 export const MAX_HTTP_BODY_CHUNK = 64 * 1024;
+export const MAX_WS_MESSAGE_BYTES = 16 * 1024 * 1024;
 export const MAX_REPLAY_RING_BYTES = 256 * 1024;
 export const RESUME_GRACE_MS = 60_000;
 

@@ -1113,3 +1113,104 @@ it("skips redundant session/list reloads on reconnect when catalogRev is unchang
     await manager.dispose();
   }
 });
+
+it("preserves sidebar identity and tree display projections as cached across reconnects and lets newer frames overwrite them", async () => {
+  const sessionId = SessionId("sidebar-reconnect");
+  const list = vi.fn().mockResolvedValue(paged([row(sessionId)]));
+  const manager = new SessionManager({ session: { list } } as unknown as SessionRemotes);
+  const baseVector = {
+    catalogRev: 10,
+    workspaceRev: 1,
+    settingsRev: 1,
+    modelsRev: 1,
+    extensionsRev: 1,
+    groupsRev: 1,
+    permissionsRev: 1,
+  };
+  try {
+    manager.handleConnected({ stateVector: baseVector });
+    await vi.waitFor(() => expect(manager.getListSnapshot().phase).toBe("ready"));
+
+    // Seed sequenced sidebar identity, role, remote host, tree, and behavioral projections.
+    manager.handleControlFrame({
+      type: "baseline",
+      value: {
+        projections: {
+          [sessionId]: {
+            asOfSeq: 12,
+            values: {
+              title: "Original Title",
+              harnessIdentity: { id: "antigravity", name: "Antigravity" },
+              roleSnapshot: { slug: "designer", name: "Designer" },
+              draftRoleSlug: "architect",
+              remoteHost: { hostId: "peer-1", label: "Work Mac" },
+              threadTreeParent: { parentSessionId: "parent-1" },
+              threadTreeDescendantCount: 3,
+              threadReference: { kind: "handoff", sourceSessionId: "src-1" },
+              sessionListMetadata: { blank: false, lastPromptAt: 1000 },
+              permissions: { pending: [{ id: "perm-1" }] },
+            },
+          },
+        },
+      },
+    } as Parameters<SessionManager["handleControlFrame"]>[0]);
+
+    // Hold the reconnect session/list response so we can inspect state mid-reconnect.
+    const nextList = Promise.withResolvers<ReturnType<typeof paged>>();
+    list.mockReturnValueOnce(nextList.promise);
+
+    manager.handleConnected({
+      stateVector: { ...baseVector, catalogRev: 11 },
+      changedSubsystems: new Set(["catalogRev"]),
+    });
+
+    // Display projections stay populated (demoted to cached, never deleted) while behavioral keys clear.
+    const duringReconnect = manager.projectionValues(sessionId) as Record<string, unknown>;
+    expect(duringReconnect.title).toBe("Original Title");
+    expect(duringReconnect.harnessIdentity).toEqual({ id: "antigravity", name: "Antigravity" });
+    expect(duringReconnect.roleSnapshot).toEqual({ slug: "designer", name: "Designer" });
+    expect(duringReconnect.draftRoleSlug).toBe("architect");
+    expect(duringReconnect.remoteHost).toEqual({ hostId: "peer-1", label: "Work Mac" });
+    expect(duringReconnect.threadTreeParent).toEqual({ parentSessionId: "parent-1" });
+    expect(duringReconnect.threadTreeDescendantCount).toBe(3);
+    expect(duringReconnect.threadReference).toEqual({
+      kind: "handoff",
+      sourceSessionId: "src-1",
+    });
+    expect(duringReconnect.sessionListMetadata).toEqual({ blank: false, lastPromptAt: 1000 });
+    expect(duringReconnect.permissions).toBeUndefined();
+
+    // Demoted cached rows yield seamlessly even to a fresh frame with a lower seq (seq 1 < old seq 12).
+    manager.handleControlFrame({
+      type: "projection",
+      sessionId,
+      key: "harnessIdentity",
+      value: { id: "claude-code", name: "Claude Code" },
+      seq: 1,
+    } as Parameters<SessionManager["handleControlFrame"]>[0]);
+    manager.handleControlFrame({
+      type: "projection",
+      sessionId,
+      key: "roleSnapshot",
+      value: { slug: "reviewer", name: "Reviewer" },
+      seq: 1,
+    } as Parameters<SessionManager["handleControlFrame"]>[0]);
+    manager.handleControlFrame({
+      type: "projection",
+      sessionId,
+      key: "remoteHost",
+      value: { hostId: "peer-2", label: "Studio" },
+      seq: 1,
+    } as Parameters<SessionManager["handleControlFrame"]>[0]);
+
+    const afterFreshFrame = manager.projectionValues(sessionId) as Record<string, unknown>;
+    expect(afterFreshFrame.harnessIdentity).toEqual({ id: "claude-code", name: "Claude Code" });
+    expect(afterFreshFrame.roleSnapshot).toEqual({ slug: "reviewer", name: "Reviewer" });
+    expect(afterFreshFrame.remoteHost).toEqual({ hostId: "peer-2", label: "Studio" });
+
+    nextList.resolve(paged([row(sessionId)]));
+    await vi.waitFor(() => expect(manager.getListSnapshot().state).toBe("idle"));
+  } finally {
+    await manager.dispose();
+  }
+});

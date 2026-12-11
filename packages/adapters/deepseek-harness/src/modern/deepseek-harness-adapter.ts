@@ -103,6 +103,10 @@ function hasDesktopProfilePatch(environment: NodeJS.ProcessEnv | undefined): boo
   }
 }
 
+function isEmptyModelCatalog(catalog: ModernModelCatalogSnapshot): boolean {
+  return catalog.catalog.models.length === 0 && catalog.routableProviders.length === 0;
+}
+
 interface ParsedModernForkInput {
   readonly sourceSessionId: string;
   readonly checkpointId: string;
@@ -361,13 +365,11 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
 
       await this.#connection.connect();
       this.#assertAccepting();
-      const catalog = await this.#loadCatalog(false);
+      const catalog = await this.#loadCatalog(
+        this.#catalog !== undefined && isEmptyModelCatalog(this.#catalog),
+      );
       this.#assertAccepting();
-      if (
-        catalog.catalog.models.length === 0 &&
-        catalog.routableProviders.length === 0 &&
-        hasDesktopProfilePatch(this.#options.environment)
-      ) {
+      if (isEmptyModelCatalog(catalog) && hasDesktopProfilePatch(this.#options.environment)) {
         throw new AdapterOperationError({
           code: "configurationRequired",
           message: DESKTOP_PROFILE_ISOLATION_MESSAGE,

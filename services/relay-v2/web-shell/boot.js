@@ -9,7 +9,13 @@
  *  5. Install same-origin `WebSocket` proxy over E2EE `WS_*` frames and mount the version-matched Web UI.
  */
 
-import { extractHtmlIntegrityMap, mergeIntegrityMaps } from "./crypto.js";
+import {
+  concatBytes,
+  extractHtmlIntegrityMap,
+  mergeIntegrityMaps,
+  utf8Decode,
+  utf8Encode,
+} from "./crypto.js";
 import { RelayV2MuxSession, buildRelayInfoUrl } from "./mux.js";
 
 const STORAGE_KEY = "codexhost.relayV2.hosts.v1";
@@ -23,6 +29,12 @@ const NativeWebSocket = globalThis.WebSocket;
 const NativeFetch =
   typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null;
 const NativeEventSource = globalThis.EventSource;
+const NativeXMLHttpRequest =
+  typeof globalThis.XMLHttpRequest === "function" ? globalThis.XMLHttpRequest : null;
+const NativeSendBeacon =
+  typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function"
+    ? navigator.sendBeacon.bind(navigator)
+    : null;
 const NO_SW_HOP_BY_HOP = new Set([
   "connection",
   "keep-alive",
@@ -35,7 +47,42 @@ const NO_SW_HOP_BY_HOP = new Set([
   "content-encoding",
   "content-length",
 ]);
+const NO_SW_REQUEST_HOP_BY_HOP = new Set([
+  "connection",
+  "keep-alive",
+  "proxy-authenticate",
+  "proxy-authorization",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+  "content-length",
+]);
 const NO_SW_NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
+const HTTP_STATUS_TEXT = {
+  200: "OK",
+  201: "Created",
+  202: "Accepted",
+  204: "No Content",
+  206: "Partial Content",
+  301: "Moved Permanently",
+  302: "Found",
+  304: "Not Modified",
+  400: "Bad Request",
+  401: "Unauthorized",
+  403: "Forbidden",
+  404: "Not Found",
+  405: "Method Not Allowed",
+  409: "Conflict",
+  413: "Payload Too Large",
+  415: "Unsupported Media Type",
+  422: "Unprocessable Content",
+  429: "Too Many Requests",
+  500: "Internal Server Error",
+  502: "Bad Gateway",
+  503: "Service Unavailable",
+  504: "Gateway Timeout",
+};
 
 const I18N = {
   zh: {
@@ -461,7 +508,8 @@ function installWebSocketProxy(getSession) {
       this.CLOSING = 2;
       this.CLOSED = 3;
 
-      const parsed = new URL(String(url), window.location.href);
+      const { baseHref } = getPageOriginAndBase();
+      const parsed = new URL(String(url), baseHref);
       this.url = parsed.toString();
       this.readyState = 0;
       this.bufferedAmount = 0;
@@ -993,15 +1041,166 @@ function buildNoSwHeaders(rawHeaders, extra = {}) {
   return headers;
 }
 
-function fetchOverSessionNoSw(session, urlObj, reqInit, reqObj) {
+function getPageOriginAndBase() {
+  const loc =
+    typeof window !== "undefined" && window.location ? window.location : globalThis.location;
+  const origin = loc?.origin || "";
+  const baseHref =
+    (typeof document !== "undefined" && document.baseURI) || loc?.href || "http://localhost/";
+  return { origin, baseHref };
+}
+
+function makeProgressEvent(type, { lengthComputable = false, loaded = 0, total = 0 } = {}) {
+  if (typeof ProgressEvent === "function") {
+    return new ProgressEvent(type, { lengthComputable, loaded, total });
+  }
+  const ev = new Event(type);
+  Object.defineProperties(ev, {
+    lengthComputable: { value: Boolean(lengthComputable), enumerable: true },
+    loaded: { value: Number(loaded) || 0, enumerable: true },
+    total: { value: Number(total) || 0, enumerable: true },
+  });
+  return ev;
+}
+
+function setHeaderCaseInsensitive(headersObj, name, value) {
+  const target = name.toLowerCase();
+  for (const key of Object.keys(headersObj)) {
+    if (key.toLowerCase() === target) {
+      delete headersObj[key];
+    }
+  }
+  headersObj[target] = value;
+}
+
+function deleteHeaderCaseInsensitive(headersObj, name) {
+  const target = name.toLowerCase();
+  for (const key of Object.keys(headersObj)) {
+    if (key.toLowerCase() === target) {
+      delete headersObj[key];
+    }
+  }
+}
+
+async function readReadableStreamBytes(stream, signal) {
+  const reader = stream.getReader();
+  const parts = [];
+  const onAbort = () => {
+    void reader.cancel().catch(() => {});
+  };
+  if (signal) {
+    if (signal.aborted) {
+      void reader.cancel().catch(() => {});
+      throw new DOMException("Aborted", "AbortError");
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+  }
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value instanceof Uint8Array) {
+        parts.push(value);
+      } else if (ArrayBuffer.isView(value)) {
+        parts.push(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
+      } else if (value instanceof ArrayBuffer) {
+        parts.push(new Uint8Array(value));
+      } else if (typeof value === "string") {
+        parts.push(utf8Encode(value));
+      }
+    }
+  } finally {
+    if (signal) signal.removeEventListener("abort", onAbort);
+    reader.releaseLock();
+  }
+  return parts.length === 0 ? new Uint8Array(0) : concatBytes(...parts);
+}
+
+async function serializeNoSwRequestBody(rawBody, reqObj, method, signal) {
+  if (method === "GET" || method === "HEAD") {
+    return { bodyBytes: null, contentType: "", forceContentType: false };
+  }
+  if (rawBody !== undefined && rawBody !== null) {
+    if (typeof FormData !== "undefined" && rawBody instanceof FormData) {
+      const formRes = new Response(rawBody);
+      const contentType = formRes.headers.get("content-type") || "";
+      const bodyBytes = new Uint8Array(await formRes.arrayBuffer());
+      return { bodyBytes, contentType, forceContentType: true };
+    }
+    if (typeof Blob !== "undefined" && rawBody instanceof Blob) {
+      const bodyBytes = new Uint8Array(await rawBody.arrayBuffer());
+      return { bodyBytes, contentType: rawBody.type || "", forceContentType: false };
+    }
+    if (rawBody instanceof ArrayBuffer) {
+      return {
+        bodyBytes: new Uint8Array(rawBody).slice(),
+        contentType: "",
+        forceContentType: false,
+      };
+    }
+    if (ArrayBuffer.isView(rawBody)) {
+      return {
+        bodyBytes: new Uint8Array(rawBody.buffer, rawBody.byteOffset, rawBody.byteLength).slice(),
+        contentType: "",
+        forceContentType: false,
+      };
+    }
+    if (typeof URLSearchParams !== "undefined" && rawBody instanceof URLSearchParams) {
+      return {
+        bodyBytes: utf8Encode(rawBody.toString()),
+        contentType: "application/x-www-form-urlencoded;charset=UTF-8",
+        forceContentType: false,
+      };
+    }
+    if (typeof rawBody === "string") {
+      return {
+        bodyBytes: utf8Encode(rawBody),
+        contentType: "text/plain;charset=UTF-8",
+        forceContentType: false,
+      };
+    }
+    if (typeof ReadableStream !== "undefined" && rawBody instanceof ReadableStream) {
+      const bodyBytes = await readReadableStreamBytes(rawBody, signal);
+      return { bodyBytes, contentType: "", forceContentType: false };
+    }
+    const fallbackRes = new Response(rawBody);
+    const contentType = fallbackRes.headers.get("content-type") || "";
+    const bodyBytes = new Uint8Array(await fallbackRes.arrayBuffer());
+    return { bodyBytes, contentType, forceContentType: false };
+  }
+  if (reqObj && reqObj.body !== null) {
+    const bodyBytes = new Uint8Array(await reqObj.clone().arrayBuffer());
+    return { bodyBytes, contentType: "", forceContentType: false };
+  }
+  return { bodyBytes: null, contentType: "", forceContentType: false };
+}
+
+function applySerializedBodyHeaders(reqHeaders, bodyBytes, contentType, forceContentType) {
+  if (contentType) {
+    const existingCt = getHeaderIgnoreCase(reqHeaders, "content-type").trim();
+    if (!existingCt || (forceContentType && !/boundary=/i.test(existingCt))) {
+      setHeaderCaseInsensitive(reqHeaders, "content-type", contentType);
+    }
+  }
+  deleteHeaderCaseInsensitive(reqHeaders, "content-length");
+  if (bodyBytes && bodyBytes.byteLength > 0) {
+    reqHeaders["content-length"] = String(bodyBytes.byteLength);
+  }
+}
+
+function resolveNoSwTunnelPath(urlObj) {
+  const rawPathname = urlObj.pathname;
+  return rawPathname === "/__codexhost_app_index__"
+    ? "/index.html"
+    : rawPathname === "/__codexhost_asset_integrity__"
+      ? "/asset-integrity.json"
+      : `${rawPathname}${urlObj.search}`;
+}
+
+export function fetchOverSessionNoSw(session, urlObj, reqInit, reqObj) {
   const method = (reqInit?.method || reqObj?.method || "GET").toUpperCase();
   const rawPathname = urlObj.pathname;
-  const path =
-    rawPathname === "/__codexhost_app_index__"
-      ? "/index.html"
-      : rawPathname === "/__codexhost_asset_integrity__"
-        ? "/asset-integrity.json"
-        : `${rawPathname}${urlObj.search}`;
+  const path = resolveNoSwTunnelPath(urlObj);
 
   const reqHeaders = {};
   const mergedHeaders = new Headers(reqObj?.headers || undefined);
@@ -1009,7 +1208,7 @@ function fetchOverSessionNoSw(session, urlObj, reqInit, reqObj) {
     new Headers(reqInit.headers).forEach((val, key) => mergedHeaders.set(key, val));
   }
   mergedHeaders.forEach((value, key) => {
-    if (!NO_SW_HOP_BY_HOP.has(key.toLowerCase())) reqHeaders[key] = value;
+    if (!NO_SW_REQUEST_HOP_BY_HOP.has(key.toLowerCase())) reqHeaders[key] = value;
   });
   const isEventStream =
     getHeaderIgnoreCase(reqHeaders, "accept").toLowerCase().includes("text/event-stream") ||
@@ -1023,30 +1222,24 @@ function fetchOverSessionNoSw(session, urlObj, reqInit, reqObj) {
     reqHeaders["accept-encoding"] = "gzip";
   }
 
-  const readBody = async () => {
-    if (method === "GET" || method === "HEAD") return null;
-    if (reqInit && reqInit.body !== undefined && reqInit.body !== null) {
-      return new Uint8Array(await new Response(reqInit.body).arrayBuffer());
-    }
-    if (reqObj) {
-      return new Uint8Array(await reqObj.clone().arrayBuffer());
-    }
-    return null;
-  };
+  const signal = reqInit?.signal || reqObj?.signal || null;
 
-  return readBody().then(
-    (bodyBytes) =>
-      new Promise((resolve, reject) => {
+  return serializeNoSwRequestBody(reqInit?.body, reqObj, method, signal).then(
+    ({ bodyBytes, contentType, forceContentType }) => {
+      if (signal?.aborted) {
+        return Promise.reject(new DOMException("Aborted", "AbortError"));
+      }
+      applySerializedBodyHeaders(reqHeaders, bodyBytes, contentType, forceContentType);
+      return new Promise((resolve, reject) => {
         let settled = false;
         let streamController = null;
         let cancelStream = () => {};
-        const signal = reqInit?.signal || reqObj?.signal || null;
 
         cancelStream = session.openHttpStream({
           method,
           path,
           headers: reqHeaders,
-          body: bodyBytes,
+          body: bodyBytes && bodyBytes.byteLength > 0 ? bodyBytes : null,
           signal,
           onHead(head) {
             if (settled) return;
@@ -1113,29 +1306,679 @@ function fetchOverSessionNoSw(session, urlObj, reqInit, reqObj) {
             }
           },
         });
-      }),
+      });
+    },
   );
 }
 
-function installNoSwHttpProxy(getSession) {
+/**
+ * Install the pre-Cordis file-upload carrier (`globalThis.__DSH_FILE_UPLOAD__`) so
+ * `FileUploadRuntime` routes raw-byte composer uploads directly through the active E2EE
+ * tunnel instead of spawning a Blob Web Worker (which bypasses No-SW proxies and can also
+ * bypass Service Workers on WebKit/Safari).
+ */
+export function installFileUploadHook(getSession) {
+  if (globalThis.__DSH_FILE_UPLOAD__) return;
+  globalThis.__DSH_FILE_UPLOAD__ = {
+    fetch(input, init) {
+      const reqObj = typeof Request !== "undefined" && input instanceof Request ? input : null;
+      const rawUrl = reqObj ? reqObj.url : String(input);
+      const { origin, baseHref } = getPageOriginAndBase();
+      let parsed;
+      try {
+        parsed = new URL(rawUrl, baseHref);
+      } catch {
+        if (typeof globalThis.fetch === "function") return globalThis.fetch(input, init);
+        return Promise.reject(new TypeError(`Invalid upload URL: ${rawUrl}`));
+      }
+      const session = getSession();
+      if (parsed.origin === origin && session) {
+        return fetchOverSessionNoSw(session, parsed, init, reqObj);
+      }
+      if (typeof globalThis.fetch === "function") {
+        return globalThis.fetch(input, init);
+      }
+      return Promise.resolve(
+        new Response("Remote host tunnel is not connected.", {
+          status: 503,
+          headers: { "content-type": "text/plain; charset=utf-8" },
+        }),
+      );
+    },
+  };
+}
+
+async function maybeDecompressGzipBytes(bytes, isGz) {
+  if (!isGz || !SUPPORTS_GZIP_DECOMPRESS || bytes.byteLength === 0) {
+    return bytes;
+  }
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+/**
+ * Create a same-origin `XMLHttpRequest` proxy class backed by the active E2EE Mux session
+ * while delegating cross-origin and non-proxied paths to `NativeXhr`.
+ */
+export function createProxiedXMLHttpRequestClass(getSession, NativeXhr = NativeXMLHttpRequest) {
+  class TunnelXhrUpload extends EventTarget {
+    constructor() {
+      super();
+      this.onloadstart = null;
+      this.onprogress = null;
+      this.onabort = null;
+      this.onerror = null;
+      this.onload = null;
+      this.ontimeout = null;
+      this.onloadend = null;
+    }
+
+    _emit(type, event) {
+      const handler = this[`on${type}`];
+      if (typeof handler === "function") {
+        try {
+          handler.call(this, event);
+        } catch (err) {
+          console.error(err);
+        }
+      }
+      this.dispatchEvent(event);
+    }
+  }
+
+  class ProxiedXMLHttpRequest extends EventTarget {
+    static UNSENT = 0;
+    static OPENED = 1;
+    static HEADERS_RECEIVED = 2;
+    static LOADING = 3;
+    static DONE = 4;
+
+    constructor() {
+      super();
+      this.UNSENT = 0;
+      this.OPENED = 1;
+      this.HEADERS_RECEIVED = 2;
+      this.LOADING = 3;
+      this.DONE = 4;
+
+      this.readyState = 0;
+      this.status = 0;
+      this.statusText = "";
+      this.responseURL = "";
+      this.responseType = "";
+      this.response = "";
+      this.responseText = "";
+      this.responseXML = null;
+      this.timeout = 0;
+      this.withCredentials = false;
+      this.upload = new TunnelXhrUpload();
+
+      this.onreadystatechange = null;
+      this.onloadstart = null;
+      this.onprogress = null;
+      this.onabort = null;
+      this.onerror = null;
+      this.onload = null;
+      this.ontimeout = null;
+      this.onloadend = null;
+
+      this._native = null;
+      this._method = "GET";
+      this._url = null;
+      this._reqHeaders = new Map();
+      this._resHeaders = {};
+      this._overrideMimeType = "";
+      this._sent = false;
+      this._done = false;
+      this._aborted = false;
+      this._hasUploadBody = false;
+      this._totalUploadBytes = 0;
+      this._uploadComplete = false;
+      this._cancelStream = null;
+      this._abortController = null;
+      this._timeoutTimer = null;
+    }
+
+    _emit(type, event) {
+      const handler = this[`on${type}`];
+      if (typeof handler === "function") {
+        try {
+          handler.call(this, event);
+        } catch (err) {
+          console.error(err);
+        }
+      }
+      this.dispatchEvent(event);
+    }
+
+    _clearTimer() {
+      if (this._timeoutTimer !== null) {
+        clearTimeout(this._timeoutTimer);
+        this._timeoutTimer = null;
+      }
+    }
+
+    _syncFromNative(native) {
+      this.readyState = native.readyState;
+      this.status = native.status;
+      this.statusText = native.statusText;
+      this.responseURL = native.responseURL || "";
+      try {
+        this.response = native.response;
+      } catch {
+        // ignore getter restrictions
+      }
+      if (!native.responseType || native.responseType === "text") {
+        try {
+          this.responseText = native.responseText;
+        } catch {
+          // ignore
+        }
+      } else {
+        this.responseText = "";
+      }
+    }
+
+    _bindNative(native) {
+      const cloneEvent = (type, ev) =>
+        type === "readystatechange"
+          ? new Event(type)
+          : makeProgressEvent(type, {
+              lengthComputable: Boolean(ev?.lengthComputable),
+              loaded: Number(ev?.loaded) || 0,
+              total: Number(ev?.total) || 0,
+            });
+      const forward = (type) => (ev) => {
+        this._syncFromNative(native);
+        this._emit(type, cloneEvent(type, ev));
+      };
+      for (const type of [
+        "readystatechange",
+        "loadstart",
+        "progress",
+        "abort",
+        "error",
+        "load",
+        "timeout",
+        "loadend",
+      ]) {
+        native.addEventListener(type, forward(type));
+      }
+      if (native.upload) {
+        for (const type of [
+          "loadstart",
+          "progress",
+          "abort",
+          "error",
+          "load",
+          "timeout",
+          "loadend",
+        ]) {
+          native.upload.addEventListener(type, (ev) => {
+            this.upload._emit(type, cloneEvent(type, ev));
+          });
+        }
+      }
+    }
+
+    open(method, url, async = true, user, password) {
+      if (this._cancelStream) {
+        this._cancelStream();
+        this._cancelStream = null;
+      }
+      if (this._abortController) {
+        try {
+          this._abortController.abort();
+        } catch {
+          // ignore
+        }
+        this._abortController = null;
+      }
+      this._clearTimer();
+
+      const upperMethod = String(method || "GET").toUpperCase();
+      const { origin, baseHref } = getPageOriginAndBase();
+      let parsed = null;
+      try {
+        parsed = new URL(String(url), baseHref);
+      } catch {
+        parsed = null;
+      }
+      const shouldProxy =
+        Boolean(parsed) &&
+        parsed.origin === origin &&
+        shouldProxySameOriginPath(parsed.pathname, upperMethod);
+
+      if (!shouldProxy && NativeXhr) {
+        const native = new NativeXhr();
+        this._native = native;
+        this._bindNative(native);
+        if (user !== undefined) {
+          native.open(upperMethod, String(url), async, user, password);
+        } else {
+          native.open(upperMethod, String(url), async);
+        }
+        this._syncFromNative(native);
+        return;
+      }
+
+      this._native = null;
+      this._method = upperMethod;
+      this._url = parsed || new URL(String(url), baseHref);
+      this._reqHeaders = new Map();
+      this._resHeaders = {};
+      this._overrideMimeType = "";
+      this._sent = false;
+      this._done = false;
+      this._aborted = false;
+      this._hasUploadBody = false;
+      this._totalUploadBytes = 0;
+      this._uploadComplete = false;
+      this.status = 0;
+      this.statusText = "";
+      this.responseURL = "";
+      this.response = "";
+      this.responseText = "";
+      this.responseXML = null;
+      this.readyState = 1;
+      this._emit("readystatechange", new Event("readystatechange"));
+    }
+
+    setRequestHeader(name, value) {
+      if (this._native) {
+        this._native.setRequestHeader(name, value);
+        return;
+      }
+      if (this.readyState !== 1 || this._sent) {
+        throw new DOMException("XMLHttpRequest is not in OPENED state", "InvalidStateError");
+      }
+      const key = String(name);
+      const lower = key.toLowerCase();
+      const val = String(value);
+      const existing = this._reqHeaders.get(lower);
+      if (existing) {
+        existing.value = `${existing.value}, ${val}`;
+      } else {
+        this._reqHeaders.set(lower, { name: key, value: val });
+      }
+    }
+
+    overrideMimeType(mime) {
+      if (this._native) {
+        this._native.overrideMimeType(mime);
+        return;
+      }
+      this._overrideMimeType = String(mime || "");
+    }
+
+    getResponseHeader(name) {
+      if (this._native) {
+        return this._native.getResponseHeader(name);
+      }
+      if (this.readyState < 2 || !name) return null;
+      const target = String(name).toLowerCase();
+      if (target === "set-cookie" || target === "set-cookie2") return null;
+      for (const [k, v] of Object.entries(this._resHeaders)) {
+        if (k.toLowerCase() === target) {
+          if (Array.isArray(v)) return v.map((item) => String(item)).join(", ");
+          return v == null ? null : String(v);
+        }
+      }
+      return null;
+    }
+
+    getAllResponseHeaders() {
+      if (this._native) {
+        return this._native.getAllResponseHeaders();
+      }
+      if (this.readyState < 2) return "";
+      const entries = [];
+      for (const [k, v] of Object.entries(this._resHeaders)) {
+        const lower = k.toLowerCase();
+        if (lower === "set-cookie" || lower === "set-cookie2") continue;
+        if (Array.isArray(v)) {
+          entries.push([lower, v.map((item) => String(item)).join(", ")]);
+        } else if (v !== undefined && v !== null) {
+          entries.push([lower, String(v)]);
+        }
+      }
+      entries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+      return entries.map(([k, v]) => `${k}: ${v}\r\n`).join("");
+    }
+
+    _finishUploadSuccess(totalBytes) {
+      if (!this._hasUploadBody || this._uploadComplete) return;
+      this._uploadComplete = true;
+      const doneEv = makeProgressEvent("load", {
+        lengthComputable: totalBytes > 0,
+        loaded: totalBytes,
+        total: totalBytes,
+      });
+      this.upload._emit("load", doneEv);
+      this.upload._emit(
+        "loadend",
+        makeProgressEvent("loadend", {
+          lengthComputable: totalBytes > 0,
+          loaded: totalBytes,
+          total: totalBytes,
+        }),
+      );
+    }
+
+    _finishError(kind, totalUploadBytes = 0) {
+      if (this._done) return;
+      this._done = true;
+      this._clearTimer();
+      this._cancelStream = null;
+      this.status = 0;
+      this.statusText = "";
+      this.response = this.responseType === "" || this.responseType === "text" ? "" : null;
+      this.responseText = "";
+      this.readyState = 4;
+      this._emit("readystatechange", new Event("readystatechange"));
+      if (this._hasUploadBody && !this._uploadComplete) {
+        this._uploadComplete = true;
+        this.upload._emit(
+          kind,
+          makeProgressEvent(kind, {
+            lengthComputable: false,
+            loaded: 0,
+            total: totalUploadBytes,
+          }),
+        );
+        this.upload._emit(
+          "loadend",
+          makeProgressEvent("loadend", {
+            lengthComputable: false,
+            loaded: 0,
+            total: totalUploadBytes,
+          }),
+        );
+      }
+      this._emit(kind, makeProgressEvent(kind));
+      this._emit("loadend", makeProgressEvent("loadend"));
+    }
+
+    send(body = null) {
+      if (this._native) {
+        this._native.responseType = this.responseType;
+        this._native.timeout = this.timeout;
+        this._native.withCredentials = this.withCredentials;
+        this._native.send(body);
+        return;
+      }
+      if (this.readyState !== 1 || this._sent || !this._url) {
+        throw new DOMException("XMLHttpRequest is not in OPENED state", "InvalidStateError");
+      }
+      this._sent = true;
+      this._done = false;
+      this._aborted = false;
+      const abortController = new AbortController();
+      this._abortController = abortController;
+
+      const urlObj = this._url;
+      const method = this._method;
+      const path = resolveNoSwTunnelPath(urlObj);
+      const reqHeaders = {};
+      for (const { name, value } of this._reqHeaders.values()) {
+        const lower = name.toLowerCase();
+        if (!NO_SW_REQUEST_HOP_BY_HOP.has(lower)) {
+          reqHeaders[lower] = value;
+        }
+      }
+      const isEventStream =
+        getHeaderIgnoreCase(reqHeaders, "accept").toLowerCase().includes("text/event-stream") ||
+        urlObj.pathname.endsWith("/events");
+      if (
+        SUPPORTS_GZIP_DECOMPRESS &&
+        !isEventStream &&
+        !getHeaderIgnoreCase(reqHeaders, "accept-encoding") &&
+        !getHeaderIgnoreCase(reqHeaders, "range")
+      ) {
+        reqHeaders["accept-encoding"] = "gzip";
+      }
+
+      void serializeNoSwRequestBody(body, null, method, abortController.signal)
+        .then(({ bodyBytes, contentType, forceContentType }) => {
+          if (this._aborted || this._done) return;
+          applySerializedBodyHeaders(reqHeaders, bodyBytes, contentType, forceContentType);
+          const totalUploadBytes = bodyBytes ? bodyBytes.byteLength : 0;
+          this._hasUploadBody = totalUploadBytes > 0;
+          this._totalUploadBytes = totalUploadBytes;
+          this._uploadComplete = false;
+
+          const session = getSession();
+          if (!session) {
+            this._finishError("error", totalUploadBytes);
+            return;
+          }
+
+          this._emit("loadstart", makeProgressEvent("loadstart"));
+          if (this._hasUploadBody) {
+            this.upload._emit(
+              "loadstart",
+              makeProgressEvent("loadstart", {
+                lengthComputable: true,
+                loaded: 0,
+                total: totalUploadBytes,
+              }),
+            );
+          }
+
+          if (this.timeout > 0) {
+            this._timeoutTimer = setTimeout(() => {
+              this._timeoutTimer = null;
+              if (this._done || this._aborted) return;
+              if (this._cancelStream) {
+                const cancel = this._cancelStream;
+                this._cancelStream = null;
+                cancel();
+              }
+              this._finishError("timeout", totalUploadBytes);
+            }, this.timeout);
+          }
+
+          const chunks = [];
+          let receivedBytes = 0;
+          let expectedTotal = 0;
+          let responseIsGzip = false;
+
+          this._cancelStream = session.openHttpStream({
+            method,
+            path,
+            headers: reqHeaders,
+            body: totalUploadBytes > 0 ? bodyBytes : null,
+            onUploadProgress: ({ loaded, total }) => {
+              if (this._aborted || this._done) return;
+              this.upload._emit(
+                "progress",
+                makeProgressEvent("progress", {
+                  lengthComputable: true,
+                  loaded,
+                  total,
+                }),
+              );
+              if (loaded >= total) {
+                this._finishUploadSuccess(total);
+              }
+            },
+            onHead: (head) => {
+              if (this._aborted || this._done) return;
+              this._finishUploadSuccess(totalUploadBytes);
+              const status = typeof head.status === "number" ? head.status : 200;
+              const rawHeaders =
+                head.headers && typeof head.headers === "object" ? head.headers : {};
+              responseIsGzip =
+                SUPPORTS_GZIP_DECOMPRESS &&
+                getHeaderIgnoreCase(rawHeaders, "content-encoding").trim().toLowerCase() === "gzip";
+              const rawLen = Number(getHeaderIgnoreCase(rawHeaders, "content-length"));
+              expectedTotal = !responseIsGzip && Number.isFinite(rawLen) && rawLen > 0 ? rawLen : 0;
+
+              const cleanHeaders = {};
+              const skipSet = responseIsGzip ? NO_SW_HOP_BY_HOP : NO_SW_REQUEST_HOP_BY_HOP;
+              for (const [k, v] of Object.entries(rawHeaders)) {
+                const lower = k.toLowerCase();
+                if (skipSet.has(lower) && lower !== "content-length") continue;
+                if (responseIsGzip && lower === "content-length") continue;
+                cleanHeaders[lower] = v;
+              }
+              cleanHeaders["x-codexhost-asset-source"] = "tunnel";
+
+              this.status = status;
+              this.statusText = HTTP_STATUS_TEXT[status] || "";
+              this.responseURL = urlObj.toString();
+              this._resHeaders = cleanHeaders;
+              this.readyState = 2;
+              this._emit("readystatechange", new Event("readystatechange"));
+            },
+            onChunk: (chunk) => {
+              if (this._aborted || this._done) return;
+              chunks.push(chunk);
+              receivedBytes += chunk.byteLength;
+              this.readyState = 3;
+              this._emit("readystatechange", new Event("readystatechange"));
+              this._emit(
+                "progress",
+                makeProgressEvent("progress", {
+                  lengthComputable: expectedTotal > 0,
+                  loaded: receivedBytes,
+                  total: expectedTotal,
+                }),
+              );
+            },
+            onEnd: () => {
+              if (this._aborted || this._done) return;
+              this._clearTimer();
+              this._cancelStream = null;
+              this._finishUploadSuccess(totalUploadBytes);
+              const rawMerged = chunks.length === 0 ? new Uint8Array(0) : concatBytes(...chunks);
+              void maybeDecompressGzipBytes(rawMerged, responseIsGzip)
+                .then((finalBytes) => {
+                  if (this._aborted || this._done) return;
+                  const type = this.responseType || "";
+                  if (type === "" || type === "text") {
+                    const text = utf8Decode(finalBytes);
+                    this.responseText = text;
+                    this.response = text;
+                  } else if (type === "json") {
+                    this.responseText = "";
+                    try {
+                      this.response =
+                        finalBytes.byteLength > 0 ? JSON.parse(utf8Decode(finalBytes)) : null;
+                    } catch {
+                      this.response = null;
+                    }
+                  } else if (type === "arraybuffer") {
+                    this.responseText = "";
+                    this.response = finalBytes.buffer.slice(
+                      finalBytes.byteOffset,
+                      finalBytes.byteOffset + finalBytes.byteLength,
+                    );
+                  } else if (type === "blob") {
+                    this.responseText = "";
+                    const mime =
+                      this._overrideMimeType ||
+                      getHeaderIgnoreCase(this._resHeaders, "content-type") ||
+                      "";
+                    this.response = new Blob([finalBytes], mime ? { type: mime } : undefined);
+                  } else {
+                    const text = utf8Decode(finalBytes);
+                    this.responseText = text;
+                    this.response = text;
+                  }
+                  this._done = true;
+                  this.readyState = 4;
+                  const loaded = finalBytes.byteLength;
+                  this._emit("readystatechange", new Event("readystatechange"));
+                  this._emit(
+                    "load",
+                    makeProgressEvent("load", {
+                      lengthComputable: true,
+                      loaded,
+                      total: loaded,
+                    }),
+                  );
+                  this._emit(
+                    "loadend",
+                    makeProgressEvent("loadend", {
+                      lengthComputable: true,
+                      loaded,
+                      total: loaded,
+                    }),
+                  );
+                })
+                .catch(() => {
+                  this._finishError("error", totalUploadBytes);
+                });
+            },
+            onError: () => {
+              this._finishError("error", totalUploadBytes);
+            },
+          });
+        })
+        .catch(() => {
+          if (!this._aborted && !this._done) {
+            this._finishError("error", 0);
+          }
+        });
+    }
+
+    abort() {
+      if (this._native) {
+        this._native.abort();
+        this._syncFromNative(this._native);
+        return;
+      }
+      if (this._done || this.readyState === 0) {
+        this.readyState = 0;
+        return;
+      }
+      this._aborted = true;
+      this._clearTimer();
+      if (this._abortController) {
+        try {
+          this._abortController.abort();
+        } catch {
+          // ignore
+        }
+        this._abortController = null;
+      }
+      if (this._cancelStream) {
+        const cancel = this._cancelStream;
+        this._cancelStream = null;
+        cancel();
+      }
+      if (this._sent) {
+        this._finishError("abort", this._totalUploadBytes);
+      } else {
+        this._done = true;
+      }
+      this.readyState = 0;
+    }
+  }
+
+  return ProxiedXMLHttpRequest;
+}
+
+export function installNoSwHttpProxy(getSession) {
   if (globalThis.__CODEXHOST_NO_SW_PROXY_INSTALLED__) return;
   globalThis.__CODEXHOST_NO_SW_PROXY_INSTALLED__ = true;
+
+  installFileUploadHook(getSession);
 
   if (NativeFetch) {
     globalThis.fetch = function ProxiedFetch(input, init) {
       const reqObj = typeof Request !== "undefined" && input instanceof Request ? input : null;
       const rawUrl = reqObj ? reqObj.url : String(input);
+      const { origin, baseHref } = getPageOriginAndBase();
       let parsed;
       try {
-        parsed = new URL(rawUrl, window.location.href);
+        parsed = new URL(rawUrl, baseHref);
       } catch {
         return NativeFetch(input, init);
       }
       const method = (init?.method || reqObj?.method || "GET").toUpperCase();
-      if (
-        parsed.origin !== window.location.origin ||
-        !shouldProxySameOriginPath(parsed.pathname, method)
-      ) {
+      if (parsed.origin !== origin || !shouldProxySameOriginPath(parsed.pathname, method)) {
         return NativeFetch(input, init);
       }
       const session = getSession();
@@ -1151,6 +1994,36 @@ function installNoSwHttpProxy(getSession) {
     };
   }
 
+  globalThis.XMLHttpRequest = createProxiedXMLHttpRequestClass(getSession, NativeXMLHttpRequest);
+
+  if (typeof navigator !== "undefined" && NativeSendBeacon) {
+    try {
+      navigator.sendBeacon = function ProxiedSendBeacon(url, data) {
+        const { origin, baseHref } = getPageOriginAndBase();
+        let parsed;
+        try {
+          parsed = new URL(String(url), baseHref);
+        } catch {
+          return NativeSendBeacon(url, data);
+        }
+        if (parsed.origin !== origin) {
+          return NativeSendBeacon(url, data);
+        }
+        const session = getSession();
+        if (!session) return false;
+        void fetchOverSessionNoSw(
+          session,
+          parsed,
+          { method: "POST", body: data ?? null },
+          null,
+        ).catch(() => {});
+        return true;
+      };
+    } catch {
+      // Ignore read-only navigator.sendBeacon in restricted environments.
+    }
+  }
+
   class TunnelEventSource extends EventTarget {
     static CONNECTING = 0;
     static OPEN = 1;
@@ -1161,7 +2034,8 @@ function installNoSwHttpProxy(getSession) {
       this.CONNECTING = 0;
       this.OPEN = 1;
       this.CLOSED = 2;
-      const parsed = new URL(String(url), window.location.href);
+      const { baseHref } = getPageOriginAndBase();
+      const parsed = new URL(String(url), baseHref);
       this.url = parsed.toString();
       this.withCredentials = Boolean(init?.withCredentials);
       this.readyState = 0;
@@ -1295,8 +2169,9 @@ function installNoSwHttpProxy(getSession) {
   }
 
   globalThis.EventSource = function ProxiedEventSource(url, init) {
-    const parsed = new URL(String(url), window.location.href);
-    if (parsed.origin === window.location.origin) {
+    const { origin, baseHref } = getPageOriginAndBase();
+    const parsed = new URL(String(url), baseHref);
+    if (parsed.origin === origin) {
       return new TunnelEventSource(url, init);
     }
     if (NativeEventSource) {
@@ -1657,6 +2532,7 @@ class ShellApp {
     this.root = document.getElementById("shell-root");
     this._bindGlobalHandle();
     installWebSocketProxy(() => this.session);
+    installFileUploadHook(() => this.session);
   }
 
   _bindGlobalHandle() {

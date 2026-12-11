@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import nodeCrypto from "node:crypto";
 import { describe, it } from "node:test";
 import {
+  MAX_HTTP_BODY_CHUNK,
   MUX_ACK,
   MUX_HTTP_REQ_BODY,
   MUX_HTTP_REQ_END,
@@ -11,6 +12,7 @@ import {
   MUX_HTTP_RES_HEAD,
   MUX_PING,
   MUX_PONG,
+  MUX_STREAM_RST,
   MUX_WS_BINARY,
   MUX_WS_CLOSE,
   MUX_WS_OPEN,
@@ -57,6 +59,11 @@ import {
   buildRelayConnectWsUrl,
   buildRelayInfoUrl,
 } from "./mux.js";
+import {
+  createProxiedXMLHttpRequestClass,
+  fetchOverSessionNoSw,
+  installFileUploadHook,
+} from "./boot.js";
 
 describe("Relay v2 WebCrypto E2EE primitives", () => {
   const hostId = "m5q2x7k9n3p8r4t6v2w5y8z1ab";
@@ -1400,5 +1407,502 @@ describe("Relay v2 SHA-256 SRI verification and E2EE fallback", () => {
     });
     assert.equal(directCalledWithoutSri, 0);
     assert.equal(noSriFallback.source, "tunnel");
+  });
+});
+
+describe("Relay v2 No-SW upload proxy (fetchOverSessionNoSw, ProxiedXMLHttpRequest, __DSH_FILE_UPLOAD__)", () => {
+  const MAX_RELAY_WIRE_FRAME_BYTES = 256 * 1024;
+
+  async function createLoopbackNoSwHarness(onHttpRequest) {
+    const hostId = "nosw-upload-host-01";
+    const psk = "secret-psk-nosw-upload-0123456789";
+    let serverChannel = null;
+    const wireFrameSizes = [];
+    const reqBodyChunkSizes = [];
+    const rstStreams = [];
+    const activeStreams = new Map();
+    let recvChain = Promise.resolve();
+
+    class HarnessWs {
+      constructor() {
+        this.readyState = 0;
+        this.binaryType = "arraybuffer";
+        this.bufferedAmount = 0;
+        queueMicrotask(() => {
+          this.readyState = 1;
+          this.onopen?.({});
+          this.onmessage?.({ data: JSON.stringify({ type: "paired" }) });
+        });
+      }
+
+      send(data) {
+        const bytes = new Uint8Array(data);
+        wireFrameSizes.push(bytes.byteLength);
+        assert.ok(
+          bytes.byteLength <= MAX_RELAY_WIRE_FRAME_BYTES,
+          `wire frame ${bytes.byteLength} exceeded 256 KiB MaxFrameBytes`,
+        );
+        if (!serverChannel) {
+          recvChain = recvChain.then(async () => {
+            const { serverHello, channel } = await acceptClientHandshake({
+              hostId,
+              psk,
+              clientHello: bytes,
+              meta: { protocol: 2, appVersion: "0.24.0", hostId },
+            });
+            serverChannel = channel;
+            this.onmessage?.({
+              data: serverHello.buffer.slice(
+                serverHello.byteOffset,
+                serverHello.byteOffset + serverHello.byteLength,
+              ),
+            });
+          });
+          return;
+        }
+        recvChain = recvChain.then(async () => {
+          const { plaintext } = await serverChannel.decryptFrame(bytes);
+          const frame = decodeMuxFrame(plaintext);
+          if (frame.type === MUX_HTTP_REQ_HEAD) {
+            const head = JSON.parse(utf8Decode(frame.payload));
+            activeStreams.set(frame.streamId, { head, chunks: [] });
+          } else if (frame.type === MUX_HTTP_REQ_BODY) {
+            reqBodyChunkSizes.push(frame.payload.byteLength);
+            assert.ok(
+              frame.payload.byteLength <= MAX_HTTP_BODY_CHUNK,
+              `body chunk ${frame.payload.byteLength} exceeded 64 KiB`,
+            );
+            activeStreams.get(frame.streamId)?.chunks.push(frame.payload.slice());
+          } else if (frame.type === MUX_HTTP_REQ_END) {
+            const entry = activeStreams.get(frame.streamId);
+            activeStreams.delete(frame.streamId);
+            if (!entry) return;
+            const total = entry.chunks.reduce((sum, c) => sum + c.byteLength, 0);
+            const body = new Uint8Array(total);
+            let offset = 0;
+            for (const c of entry.chunks) {
+              body.set(c, offset);
+              offset += c.byteLength;
+            }
+            const reply = await onHttpRequest({
+              streamId: frame.streamId,
+              method: entry.head.method,
+              path: entry.head.path,
+              headers: entry.head.headers,
+              hasBody: entry.head.hasBody,
+              body,
+            });
+            if (!reply) return;
+            const resBody =
+              reply.body == null
+                ? new Uint8Array(0)
+                : reply.body instanceof Uint8Array
+                  ? reply.body
+                  : utf8Encode(String(reply.body));
+            const outFrames = [
+              encodeMuxFrame(MUX_HTTP_RES_HEAD, frame.streamId, {
+                status: reply.status ?? 200,
+                headers: reply.headers ?? { "content-type": "application/json" },
+              }),
+            ];
+            if (resBody.byteLength > 0) {
+              outFrames.push(encodeMuxFrame(MUX_HTTP_RES_BODY, frame.streamId, resBody));
+            }
+            outFrames.push(encodeMuxFrame(MUX_HTTP_RES_END, frame.streamId));
+            for (const out of outFrames) {
+              const enc = await serverChannel.encryptFrame(out);
+              this.onmessage?.({
+                data: enc.buffer.slice(enc.byteOffset, enc.byteOffset + enc.byteLength),
+              });
+            }
+          } else if (frame.type === MUX_STREAM_RST) {
+            activeStreams.delete(frame.streamId);
+            rstStreams.push(frame.streamId);
+          }
+        });
+      }
+
+      close(code = 1000, reason = "") {
+        this.readyState = 3;
+        this.onclose?.({ code, reason });
+      }
+    }
+
+    const session = new RelayV2MuxSession({
+      relayUrl: "https://relay.example.test",
+      hostId,
+      key: psk,
+      WebSocketImpl: HarnessWs,
+    });
+    session.start();
+    await session.waitUntilReady(3000);
+    return { session, wireFrameSizes, reqBodyChunkSizes, rstStreams };
+  }
+
+  it("chunks >300 KiB binary uploads and preserves custom headers, FormData boundaries, and typed views in fetchOverSessionNoSw & __DSH_FILE_UPLOAD__", async () => {
+    const received = [];
+    const harness = await createLoopbackNoSwHarness(async (req) => {
+      received.push(req);
+      return {
+        status: 200,
+        headers: {
+          "content-type": "application/json",
+          "x-received-bytes": String(req.body.byteLength),
+        },
+        body: JSON.stringify({
+          ok: true,
+          path: req.path,
+          bytes: req.body.byteLength,
+          contentType: req.headers["content-type"] || "",
+          contentLength: req.headers["content-length"] || "",
+          fileName: req.headers["x-file-name"] || "",
+          sessionId: req.headers["x-session-id"] || "",
+        }),
+      };
+    });
+
+    try {
+      // 1. Large 384 KiB binary upload via fetchOverSessionNoSw with custom headers
+      const largeBytes = new Uint8Array(384 * 1024 + 137);
+      for (let i = 0; i < largeBytes.byteLength; i += 1) {
+        largeBytes[i] = (i * 31 + 7) & 0xff;
+      }
+      const largeBlob = new Blob([largeBytes], { type: "image/png" });
+      const uploadRes = await fetchOverSessionNoSw(
+        harness.session,
+        new URL(
+          "https://relay.example.test/api/session/uploadFileBinary?sessionId=s-1&name=big.png&imageMediaType=image/png",
+        ),
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/octet-stream",
+            "X-File-Name": "big.png",
+            "X-Session-Id": "s-1",
+          },
+          body: largeBlob,
+        },
+        null,
+      );
+      assert.equal(uploadRes.status, 200);
+      const uploadJson = await uploadRes.json();
+      assert.equal(uploadJson.bytes, largeBytes.byteLength);
+      assert.equal(uploadJson.contentType, "application/octet-stream");
+      assert.equal(uploadJson.contentLength, String(largeBytes.byteLength));
+      assert.equal(uploadJson.fileName, "big.png");
+      assert.equal(uploadJson.sessionId, "s-1");
+      assert.ok(harness.reqBodyChunkSizes.length >= 7, "expected >= 7 chunks for 384 KiB upload");
+      assert.deepEqual(received[0].body, largeBytes);
+
+      // 2. Multipart FormData upload preserves exact boundary header and file bytes
+      const form = new FormData();
+      form.append("sessionId", "sess-form-42");
+      const formFileBytes = new Uint8Array(nodeCrypto.randomBytes(80 * 1024 + 19));
+      form.append("file", new Blob([formFileBytes], { type: "image/webp" }), "clip.webp");
+      const formRes = await fetchOverSessionNoSw(
+        harness.session,
+        new URL("https://relay.example.test/api/multipart"),
+        { method: "POST", body: form },
+        null,
+      );
+      assert.equal(formRes.status, 200);
+      const formReq = received[1];
+      const formCt = formReq.headers["content-type"];
+      assert.match(formCt, /^multipart\/form-data;\s*boundary=/i);
+      assert.equal(formReq.headers["content-length"], String(formReq.body.byteLength));
+      const parsedForm = await new Response(formReq.body, {
+        headers: { "content-type": formCt },
+      }).formData();
+      assert.equal(parsedForm.get("sessionId"), "sess-form-42");
+      const parsedBlob = parsedForm.get("file");
+      assert.ok(parsedBlob instanceof Blob);
+      assert.deepEqual(new Uint8Array(await parsedBlob.arrayBuffer()), formFileBytes);
+
+      // 3. Non-Uint8Array ArrayBufferView (Int16Array slice), URLSearchParams, and ReadableStream
+      const backing = new Uint8Array([0x00, 0x01, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc]);
+      const int16Slice = new Int16Array(backing.buffer, 2, 2); // bytes [0x12, 0x34, 0x56, 0x78]
+      await fetchOverSessionNoSw(
+        harness.session,
+        new URL("https://relay.example.test/api/view"),
+        { method: "POST", body: int16Slice },
+        null,
+      );
+      assert.deepEqual(Array.from(received[2].body), [0x12, 0x34, 0x56, 0x78]);
+
+      const usp = new URLSearchParams({ a: "1", b: "two words" });
+      await fetchOverSessionNoSw(
+        harness.session,
+        new URL("https://relay.example.test/api/form-url"),
+        { method: "POST", body: usp },
+        null,
+      );
+      assert.equal(
+        received[3].headers["content-type"],
+        "application/x-www-form-urlencoded;charset=UTF-8",
+      );
+      assert.equal(utf8Decode(received[3].body), "a=1&b=two+words");
+
+      const streamPart1 = new Uint8Array([10, 20, 30]);
+      const streamPart2 = new Uint8Array([40, 50, 60]);
+      const readable = new ReadableStream({
+        start(controller) {
+          controller.enqueue(streamPart1);
+          controller.enqueue(streamPart2);
+          controller.close();
+        },
+      });
+      await fetchOverSessionNoSw(
+        harness.session,
+        new URL("https://relay.example.test/api/stream-up"),
+        {
+          method: "POST",
+          headers: { "content-type": "application/octet-stream" },
+          body: readable,
+        },
+        null,
+      );
+      assert.deepEqual(Array.from(received[4].body), [10, 20, 30, 40, 50, 60]);
+
+      // 4. Pre-Cordis __DSH_FILE_UPLOAD__ hook routes relative upload route over active E2EE session
+      const prevLoc = globalThis.location;
+      const prevHook = globalThis.__DSH_FILE_UPLOAD__;
+      try {
+        globalThis.location = new URL("https://relay.example.test/");
+        delete globalThis.__DSH_FILE_UPLOAD__;
+        installFileUploadHook(() => harness.session);
+        assert.equal(typeof globalThis.__DSH_FILE_UPLOAD__?.fetch, "function");
+        const hookRes = await globalThis.__DSH_FILE_UPLOAD__.fetch(
+          "api/session/uploadFileBinary?sessionId=hook-1&name=pic.png&imageMediaType=image/png",
+          {
+            method: "POST",
+            headers: { "content-type": "application/octet-stream" },
+            body: new Blob([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])]),
+          },
+        );
+        assert.equal(hookRes.status, 200);
+        const hookJson = await hookRes.json();
+        assert.equal(
+          hookJson.path,
+          "/api/session/uploadFileBinary?sessionId=hook-1&name=pic.png&imageMediaType=image/png",
+        );
+        assert.equal(hookJson.bytes, 8);
+      } finally {
+        if (prevLoc === undefined) delete globalThis.location;
+        else globalThis.location = prevLoc;
+        if (prevHook === undefined) delete globalThis.__DSH_FILE_UPLOAD__;
+        else globalThis.__DSH_FILE_UPLOAD__ = prevHook;
+      }
+    } finally {
+      harness.session.close();
+    }
+  });
+
+  it("proxies XMLHttpRequest large uploads with upload.onprogress, FormData, responseTypes, abort, and cross-origin fallback", async () => {
+    const received = [];
+    const harness = await createLoopbackNoSwHarness(async (req) => {
+      received.push(req);
+      if (req.path === "/api/xhr-hang") {
+        // Leave open until aborted by client.
+        return null;
+      }
+      if (req.path === "/api/xhr-binary-res") {
+        return {
+          status: 200,
+          headers: {
+            "content-type": "application/octet-stream",
+            "content-length": "4",
+          },
+          body: new Uint8Array([0xde, 0xad, 0xbe, 0xef]),
+        };
+      }
+      return {
+        status: 200,
+        headers: {
+          "content-type": "application/json",
+          "x-echo-file": req.headers["x-file-name"] || "",
+          "x-echo-multi": req.headers["x-multi"] || "",
+        },
+        body: JSON.stringify({
+          ok: true,
+          bytes: req.body.byteLength,
+          contentType: req.headers["content-type"] || "",
+        }),
+      };
+    });
+
+    const prevLoc = globalThis.location;
+    globalThis.location = new URL("https://relay.example.test/");
+
+    let nativeOpenedUrl = "";
+    class FakeNativeXhr extends EventTarget {
+      constructor() {
+        super();
+        this.readyState = 0;
+        this.status = 0;
+        this.statusText = "";
+        this.responseType = "";
+        this.response = "";
+        this.responseText = "";
+        this.upload = new EventTarget();
+      }
+      open(_method, url) {
+        nativeOpenedUrl = url;
+        this.readyState = 1;
+      }
+      send() {
+        this.readyState = 4;
+        this.status = 200;
+        this.response = "external-ok";
+        this.responseText = "external-ok";
+        this.dispatchEvent(new Event("load"));
+      }
+      abort() {}
+      getResponseHeader() {
+        return null;
+      }
+      getAllResponseHeaders() {
+        return "";
+      }
+    }
+
+    try {
+      const ProxiedXHR = createProxiedXMLHttpRequestClass(() => harness.session, FakeNativeXhr);
+
+      // 1. Large 320 KiB Blob upload with upload.onprogress, custom headers, readyState transitions, and JSON responseType
+      const payload = new Uint8Array(320 * 1024 + 55);
+      for (let i = 0; i < payload.byteLength; i += 1) payload[i] = (i * 17 + 3) & 0xff;
+      const uploadProgress = [];
+      const readyStates = [];
+      let uploadLoaded = false;
+
+      const xhrResult = await new Promise((resolve, reject) => {
+        const xhr = new ProxiedXHR();
+        xhr.responseType = "json";
+        xhr.onreadystatechange = () => readyStates.push(xhr.readyState);
+        xhr.upload.onprogress = (ev) => {
+          uploadProgress.push({
+            loaded: ev.loaded,
+            total: ev.total,
+            computable: ev.lengthComputable,
+          });
+        };
+        xhr.upload.onload = () => {
+          uploadLoaded = true;
+        };
+        xhr.onload = () => resolve(xhr);
+        xhr.onerror = () => reject(new Error("XHR failed"));
+        xhr.open("POST", "api/session/uploadFileBinary?sessionId=xhr-1");
+        xhr.setRequestHeader("Content-Type", "application/octet-stream");
+        xhr.setRequestHeader("X-File-Name", "large.png");
+        xhr.setRequestHeader("X-Multi", "a");
+        xhr.setRequestHeader("X-Multi", "b");
+        xhr.send(new Blob([payload]));
+      });
+
+      assert.equal(xhrResult.status, 200);
+      assert.equal(xhrResult.statusText, "OK");
+      assert.equal(xhrResult.getResponseHeader("x-echo-file"), "large.png");
+      assert.equal(xhrResult.getResponseHeader("x-echo-multi"), "a, b");
+      assert.ok(xhrResult.getAllResponseHeaders().includes("x-echo-file: large.png"));
+      assert.deepEqual(xhrResult.response, {
+        ok: true,
+        bytes: payload.byteLength,
+        contentType: "application/octet-stream",
+      });
+      assert.deepEqual(received[0].body, payload);
+      assert.ok(
+        uploadProgress.length >= 6,
+        "expected incremental upload progress per 64 KiB chunk",
+      );
+      assert.equal(uploadProgress.at(-1).loaded, payload.byteLength);
+      assert.equal(uploadProgress.at(-1).total, payload.byteLength);
+      assert.equal(uploadProgress.at(-1).computable, true);
+      assert.equal(uploadLoaded, true);
+      assert.ok(readyStates.includes(1));
+      assert.ok(readyStates.includes(2));
+      assert.ok(readyStates.includes(4));
+
+      // 2. FormData upload via XHR
+      const fd = new FormData();
+      fd.append("kind", "avatar");
+      fd.append("image", new Blob([new Uint8Array([1, 2, 3, 4])], { type: "image/png" }), "a.png");
+      const formXhr = await new Promise((resolve, reject) => {
+        const xhr = new ProxiedXHR();
+        xhr.onload = () => resolve(xhr);
+        xhr.onerror = () => reject(new Error("FormData XHR failed"));
+        xhr.open("POST", "/api/xhr-form");
+        xhr.send(fd);
+      });
+      assert.equal(formXhr.status, 200);
+      const parsedXhrJson = JSON.parse(formXhr.responseText);
+      assert.match(parsedXhrJson.contentType, /^multipart\/form-data;\s*boundary=/i);
+      const reparsed = await new Response(received[1].body, {
+        headers: { "content-type": received[1].headers["content-type"] },
+      }).formData();
+      assert.equal(reparsed.get("kind"), "avatar");
+      assert.deepEqual(
+        Array.from(new Uint8Array(await reparsed.get("image").arrayBuffer())),
+        [1, 2, 3, 4],
+      );
+
+      // 3. responseType = 'arraybuffer' and 'blob'
+      const abXhr = await new Promise((resolve, reject) => {
+        const xhr = new ProxiedXHR();
+        xhr.responseType = "arraybuffer";
+        xhr.onload = () => resolve(xhr);
+        xhr.onerror = () => reject(new Error("arraybuffer XHR failed"));
+        xhr.open("GET", "/api/xhr-binary-res");
+        xhr.send();
+      });
+      assert.ok(abXhr.response instanceof ArrayBuffer);
+      assert.deepEqual(Array.from(new Uint8Array(abXhr.response)), [0xde, 0xad, 0xbe, 0xef]);
+
+      const blobXhr = await new Promise((resolve, reject) => {
+        const xhr = new ProxiedXHR();
+        xhr.responseType = "blob";
+        xhr.onload = () => resolve(xhr);
+        xhr.onerror = () => reject(new Error("blob XHR failed"));
+        xhr.open("GET", "/api/xhr-binary-res");
+        xhr.send();
+      });
+      assert.ok(blobXhr.response instanceof Blob);
+      assert.deepEqual(
+        Array.from(new Uint8Array(await blobXhr.response.arrayBuffer())),
+        [0xde, 0xad, 0xbe, 0xef],
+      );
+
+      // 4. abort() cancels active stream with MUX_STREAM_RST
+      let abortFired = false;
+      let loadendFired = false;
+      const abortXhr = new ProxiedXHR();
+      abortXhr.onabort = () => {
+        abortFired = true;
+      };
+      abortXhr.onloadend = () => {
+        loadendFired = true;
+      };
+      abortXhr.open("POST", "/api/xhr-hang");
+      abortXhr.send("wait");
+      await new Promise((r) => setTimeout(r, 25));
+      abortXhr.abort();
+      await new Promise((r) => setTimeout(r, 25));
+      assert.equal(abortFired, true);
+      assert.equal(loadendFired, true);
+      assert.ok(harness.rstStreams.length >= 1, "expected MUX_STREAM_RST on XHR abort");
+
+      // 5. Cross-origin request delegates to NativeXhr instead of E2EE tunnel
+      const extXhr = await new Promise((resolve) => {
+        const xhr = new ProxiedXHR();
+        xhr.onload = () => resolve(xhr);
+        xhr.open("GET", "https://cdn.other-origin.test/file.txt");
+        xhr.send();
+      });
+      assert.equal(nativeOpenedUrl, "https://cdn.other-origin.test/file.txt");
+      assert.equal(extXhr.responseText, "external-ok");
+    } finally {
+      if (prevLoc === undefined) delete globalThis.location;
+      else globalThis.location = prevLoc;
+      harness.session.close();
+    }
   });
 });

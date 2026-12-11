@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { createPublicKey, randomBytes, randomUUID, verify } from "node:crypto";
+import { createHash, createPublicKey, randomBytes, randomUUID, verify } from "node:crypto";
 import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
+import { deflateSync } from "node:zlib";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 import { deriveId } from "@codexhost/remote-relay/protocol";
 import {
@@ -52,6 +53,7 @@ import {
   MUX_WS_TEXT,
   PACKET_RESUME_OK,
   PACKET_RESUME_REJECT,
+  RELAY_V2_MAX_FRAME_BYTES,
   parseAndVerifyResumeOk,
   parseResumeReject,
   type MuxFrame,
@@ -62,6 +64,14 @@ import {
   buildRelayV2StandbySignBytes,
   connectRelayV2,
 } from "../src/remote-relay-v2/client.ts";
+import { serveFileUpload } from "../src/ch-file-upload-http.ts";
+import { WebFiles } from "../src/web-files.ts";
+import { WebImages } from "../src/web-images.ts";
+import {
+  createProxiedXMLHttpRequestClass,
+  fetchOverSessionNoSw,
+  installFileUploadHook,
+} from "../../../services/relay-v2/web-shell/boot.js";
 import { RelayV2MuxSession } from "../../../services/relay-v2/web-shell/mux.js";
 import { buildRelayV2WsUrl, parseRelayV2SetupLink } from "../src/remote-relay-v2/links.ts";
 import { DataDir } from "../src/store.ts";
@@ -1429,4 +1439,270 @@ it("runs real WebShell RelayV2MuxSession end-to-end against Node connectRelayV2 
     "ws-echo:hello-during-reconnect",
   ]);
   assert.ok(initialConnectMs < 2000 && resumeLatencyMs < 2000);
+});
+
+function buildValidLargePng(minBytes: number, width = 64, height = 64): Buffer {
+  const crcTable = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    crcTable[n] = c >>> 0;
+  }
+  const crc32 = (buf: Buffer): number => {
+    let c = 0xffffffff;
+    for (let i = 0; i < buf.length; i += 1) {
+      c = crcTable[(c ^ buf[i]!) & 0xff]! ^ (c >>> 8);
+    }
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const makeChunk = (type: string, data: Buffer): Buffer => {
+    const typeBuf = Buffer.from(type, "ascii");
+    const lenBuf = Buffer.alloc(4);
+    lenBuf.writeUInt32BE(data.length, 0);
+    const crcBuf = Buffer.alloc(4);
+    crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
+    return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+  };
+  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // RGB
+  const rawScanlines = Buffer.alloc((1 + width * 3) * height);
+  const idat = deflateSync(rawScanlines);
+  const padding = randomBytes(minBytes);
+  return Buffer.concat([
+    sig,
+    makeChunk("IHDR", ihdr),
+    makeChunk("IDAT", idat),
+    makeChunk("tEXt", Buffer.concat([Buffer.from("pad\0", "ascii"), padding])),
+    makeChunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+it("uploads >300 KiB real PNG and multipart FormData byte-for-byte through No-SW fetch/XHR/__DSH_FILE_UPLOAD__ -> Relay v2 E2EE -> Node bridge -> serveFileUpload", async (t) => {
+  const relayServer = await startMockRelayV2(t, { standbyPool: true });
+  const data = createTempData(t, "relay-v2-upload-e2e-");
+  const tokens = new AccessTokenStore(data);
+  t.after(() => tokens.close());
+  const psk = tokens.current().secret;
+  const id = relayIdentity(data);
+  const trust = new RequestTrust(undefined);
+  const auth = new AccessAuth(tokens, trust, new CredentialConnections());
+  const images = new WebImages(data);
+  const files = new WebFiles(data, images);
+
+  const backend = createServer((req, res) => {
+    const pathname = (req.url ?? "/").split("?")[0] ?? "/";
+    void (async () => {
+      assert.equal(isLocalConnection(req), false);
+      const admission = await auth.gate(req, res, pathname);
+      if (admission.handled) return;
+      if (!trust.sameOrigin(req)) {
+        res.writeHead(403, { "content-type": "text/plain" }).end("cross-origin request rejected");
+        return;
+      }
+      if (req.method === "POST" && pathname === "/api/session/uploadFileBinary") {
+        await serveFileUpload(
+          {
+            uploadFile: (sessionId, chunks, name, imageMediaType) =>
+              files.upload(sessionId, chunks, name, imageMediaType),
+          },
+          req,
+          res,
+          false,
+        );
+        return;
+      }
+      if (req.method === "POST" && pathname === "/api/test/multipart") {
+        const ct = String(req.headers["content-type"] ?? "");
+        const cl = String(req.headers["content-length"] ?? "");
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(chunk as Buffer);
+        const bodyBuf = Buffer.concat(chunks);
+        const parsed = await new Response(bodyBuf, { headers: { "content-type": ct } }).formData();
+        const uploaded = parsed.get("file");
+        assert.ok(uploaded instanceof Blob);
+        const fileBytes = Buffer.from(await uploaded.arrayBuffer());
+        res.writeHead(200, { "content-type": "application/json" }).end(
+          JSON.stringify({
+            ok: true,
+            contentType: ct,
+            contentLength: cl,
+            actualBodyLength: bodyBuf.length,
+            fileNameHeader: req.headers["x-file-name"] ?? "",
+            sessionIdHeader: req.headers["x-session-id"] ?? "",
+            note: parsed.get("note"),
+            fileBytes: fileBytes.length,
+            fileSha256: createHash("sha256").update(fileBytes).digest("hex"),
+          }),
+        );
+        return;
+      }
+      res.writeHead(404).end("not found");
+    })();
+  });
+  backend.listen(0, "127.0.0.1");
+  await once(backend, "listening");
+  const backendPort = (backend.address() as { port: number }).port;
+  t.after(() => backend.close());
+
+  let hostReady = false;
+  const hostClient = connectRelayV2({
+    relayUrl: relayServer.baseUrl,
+    identity: id,
+    appVersion: "1.6.0-upload-e2e",
+    localPort: () => backendPort,
+    getPskCandidates: () => [psk],
+    connecting: () => {},
+    registered: () => {
+      hostReady = true;
+    },
+    stopped: () => {},
+    resumeGraceMs: 60_000,
+  });
+  t.after(() => hostClient.close());
+  await until(() => hostReady && relayServer.standbyCount(id.id) === 2);
+
+  let maxObservedWireFrame = 0;
+  class CheckedWireWs extends globalThis.WebSocket {
+    override send(data: string | ArrayBufferLike | Blob | ArrayBufferView): void {
+      if (data instanceof ArrayBuffer) {
+        maxObservedWireFrame = Math.max(maxObservedWireFrame, data.byteLength);
+        assert.ok(data.byteLength <= RELAY_V2_MAX_FRAME_BYTES);
+      } else if (ArrayBuffer.isView(data)) {
+        maxObservedWireFrame = Math.max(maxObservedWireFrame, data.byteLength);
+        assert.ok(data.byteLength <= RELAY_V2_MAX_FRAME_BYTES);
+      }
+      super.send(data);
+    }
+  }
+
+  const muxSession = new RelayV2MuxSession({
+    relayUrl: relayServer.baseUrl,
+    hostId: id.id,
+    key: psk,
+    WebSocketImpl: CheckedWireWs,
+  });
+  t.after(() => muxSession.close());
+  muxSession.start();
+  await muxSession.waitUntilReady(5_000);
+
+  const prevLoc = (globalThis as { location?: unknown }).location;
+  const prevHook = (globalThis as { __DSH_FILE_UPLOAD__?: unknown }).__DSH_FILE_UPLOAD__;
+  (globalThis as { location?: unknown }).location = new URL("https://self-signed-relay.test/");
+  delete (globalThis as { __DSH_FILE_UPLOAD__?: unknown }).__DSH_FILE_UPLOAD__;
+  t.after(() => {
+    if (prevLoc === undefined) delete (globalThis as { location?: unknown }).location;
+    else (globalThis as { location?: unknown }).location = prevLoc;
+    if (prevHook === undefined)
+      delete (globalThis as { __DSH_FILE_UPLOAD__?: unknown }).__DSH_FILE_UPLOAD__;
+    else (globalThis as { __DSH_FILE_UPLOAD__?: unknown }).__DSH_FILE_UPLOAD__ = prevHook;
+  });
+
+  // 1) Composer upload path via __DSH_FILE_UPLOAD__ (> 384 KiB real PNG -> real serveFileUpload)
+  installFileUploadHook(() => muxSession);
+  const uploadHook = (
+    globalThis as {
+      __DSH_FILE_UPLOAD__?: { fetch: (input: string, init: RequestInit) => Promise<Response> };
+    }
+  ).__DSH_FILE_UPLOAD__;
+  assert.ok(uploadHook);
+
+  const composerPng = buildValidLargePng(384 * 1024);
+  const composerRes = await uploadHook.fetch(
+    "api/session/uploadFileBinary?sessionId=sess-composer-1&name=composer.png&imageMediaType=image/png",
+    {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body: new Blob([composerPng], { type: "image/png" }),
+    },
+  );
+  assert.equal(composerRes.status, 200);
+  const composerJson = (await composerRes.json()) as {
+    ok: boolean;
+    value?: { receiptId: string; file: { attachmentId: string; name: string; bytes: number } };
+  };
+  assert.equal(composerJson.ok, true);
+  assert.equal(composerJson.value?.file.name, "composer.png");
+  assert.equal(composerJson.value?.file.bytes, composerPng.length);
+  assert.ok(composerJson.value?.file.attachmentId.startsWith("web-image:"));
+  assert.deepEqual(images.readBytes(composerJson.value!.file.attachmentId).bytes, composerPng);
+
+  // 2) ProxiedXMLHttpRequest large binary PNG upload (> 360 KiB) with upload.onprogress -> real serveFileUpload
+  const ProxiedXHR = createProxiedXMLHttpRequestClass(() => muxSession, null);
+  const xhrPng = buildValidLargePng(360 * 1024);
+  const xhrProgressEvents: Array<{ loaded: number; total: number }> = [];
+  const xhrResult = await new Promise<{
+    status: number;
+    body: {
+      ok: boolean;
+      value?: { receiptId: string; file: { attachmentId: string; name: string; bytes: number } };
+    };
+  }>((resolve, reject) => {
+    const xhr = new ProxiedXHR();
+    xhr.responseType = "json";
+    xhr.upload.onprogress = (ev: { loaded: number; total: number }) => {
+      xhrProgressEvents.push({ loaded: ev.loaded, total: ev.total });
+    };
+    xhr.onload = () => resolve({ status: xhr.status, body: xhr.response });
+    xhr.onerror = () => reject(new Error("ProxiedXHR upload failed"));
+    xhr.open(
+      "POST",
+      "api/session/uploadFileBinary?sessionId=sess-xhr-2&name=xhr-photo.png&imageMediaType=image/png",
+    );
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.send(new Blob([xhrPng], { type: "image/png" }));
+  });
+  assert.equal(xhrResult.status, 200);
+  assert.equal(xhrResult.body.ok, true);
+  assert.equal(xhrResult.body.value?.file.name, "xhr-photo.png");
+  assert.equal(xhrResult.body.value?.file.bytes, xhrPng.length);
+  assert.ok(xhrProgressEvents.length >= 6);
+  assert.equal(xhrProgressEvents.at(-1)?.loaded, xhrPng.length);
+  assert.equal(xhrProgressEvents.at(-1)?.total, xhrPng.length);
+  assert.deepEqual(images.readBytes(xhrResult.body.value!.file.attachmentId).bytes, xhrPng);
+
+  // 3) Multipart FormData upload (> 320 KiB binary blob) with custom headers through fetchOverSessionNoSw -> Node bridge
+  const multipartBytes = randomBytes(320 * 1024 + 99);
+  const form = new FormData();
+  form.append("note", "from-nosw-relay-v2");
+  form.append("file", new Blob([multipartBytes], { type: "application/octet-stream" }), "doc.bin");
+  const mpRes = await fetchOverSessionNoSw(
+    muxSession,
+    new URL("https://self-signed-relay.test/api/test/multipart"),
+    {
+      method: "POST",
+      headers: {
+        "X-File-Name": "doc.bin",
+        "X-Session-Id": "sess-mp-3",
+      },
+      body: form,
+    },
+    null,
+  );
+  assert.equal(mpRes.status, 200);
+  const mpJson = (await mpRes.json()) as {
+    ok: boolean;
+    contentType: string;
+    contentLength: string;
+    actualBodyLength: number;
+    fileNameHeader: string;
+    sessionIdHeader: string;
+    note: string;
+    fileBytes: number;
+    fileSha256: string;
+  };
+  assert.equal(mpJson.ok, true);
+  assert.match(mpJson.contentType, /^multipart\/form-data;\s*boundary=/iu);
+  assert.equal(mpJson.contentLength, String(mpJson.actualBodyLength));
+  assert.equal(mpJson.fileNameHeader, "doc.bin");
+  assert.equal(mpJson.sessionIdHeader, "sess-mp-3");
+  assert.equal(mpJson.note, "from-nosw-relay-v2");
+  assert.equal(mpJson.fileBytes, multipartBytes.length);
+  assert.equal(mpJson.fileSha256, createHash("sha256").update(multipartBytes).digest("hex"));
+  assert.ok(maxObservedWireFrame > 64 * 1024 && maxObservedWireFrame <= RELAY_V2_MAX_FRAME_BYTES);
 });

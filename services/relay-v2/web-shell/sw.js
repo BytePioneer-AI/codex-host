@@ -34,6 +34,17 @@ const HOP_BY_HOP_HEADERS = new Set([
   "content-encoding",
   "content-length",
 ]);
+const REQUEST_HOP_BY_HOP_HEADERS = new Set([
+  "connection",
+  "keep-alive",
+  "proxy-authenticate",
+  "proxy-authorization",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+  "content-length",
+]);
 const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
 
 let tunnelPort = null;
@@ -442,7 +453,7 @@ async function fetchViaTunnel(request, overridePath = null, clientId = "") {
   const path = overridePath || `${url.pathname}${url.search}`;
   const reqHeaders = {};
   request.headers.forEach((value, key) => {
-    if (!HOP_BY_HOP_HEADERS.has(key.toLowerCase())) {
+    if (!REQUEST_HOP_BY_HOP_HEADERS.has(key.toLowerCase())) {
       reqHeaders[key] = value;
     }
   });
@@ -461,11 +472,48 @@ async function fetchViaTunnel(request, overridePath = null, clientId = "") {
   let bodyBuf = null;
   if (request.method !== "GET" && request.method !== "HEAD") {
     bodyBuf = await request.arrayBuffer();
+    if (bodyBuf.byteLength > 0) {
+      reqHeaders["content-length"] = String(bodyBuf.byteLength);
+    } else {
+      bodyBuf = null;
+    }
   }
 
   const id = nextReqId++;
+  const signal = request.signal;
   const reply = await new Promise((resolve, reject) => {
-    pendingRequests.set(id, { resolve, reject });
+    const onAbort = () => {
+      if (pendingRequests.delete(id)) {
+        if (tunnelPort) {
+          try {
+            tunnelPort.postMessage({ type: "HTTP_ABORT", id });
+          } catch {
+            // ignore
+          }
+        }
+        reject(new DOMException("Aborted", "AbortError"));
+      }
+    };
+    const cleanup = () => {
+      if (signal) signal.removeEventListener("abort", onAbort);
+    };
+    if (signal) {
+      if (signal.aborted) {
+        reject(new DOMException("Aborted", "AbortError"));
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+    pendingRequests.set(id, {
+      resolve(val) {
+        cleanup();
+        resolve(val);
+      },
+      reject(err) {
+        cleanup();
+        reject(err);
+      },
+    });
     const msg = {
       type: "HTTP_REQ",
       id,
@@ -654,7 +702,15 @@ self.addEventListener("fetch", (event) => {
 
   // Non-GET/HEAD requests always go over the E2EE tunnel.
   if (event.request.method !== "GET" && event.request.method !== "HEAD") {
-    event.respondWith(fetchViaTunnel(event.request));
+    event.respondWith(
+      fetchViaTunnel(event.request, null, event.clientId).catch(
+        (err) =>
+          new Response(JSON.stringify({ error: err.message || "Tunnel unavailable" }), {
+            status: 503,
+            headers: { "content-type": "application/json; charset=utf-8" },
+          }),
+      ),
+    );
     return;
   }
 

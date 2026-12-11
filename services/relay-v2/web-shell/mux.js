@@ -64,6 +64,19 @@ const MUX_ACK_BATCH_BYTES = 64 * 1024;
 const MUX_ACK_COALESCE_MS = 250;
 const PROBE_MIN_TIMEOUT_MS = 600;
 const PROBE_MAX_TIMEOUT_MS = 1500;
+const UPLOAD_WS_BACKPRESSURE_BYTES = 1024 * 1024;
+const UPLOAD_WS_BACKPRESSURE_POLL_MS = 16;
+
+function normalizeBodyBytes(body) {
+  if (body == null) return null;
+  if (body instanceof Uint8Array) return body;
+  if (body instanceof ArrayBuffer) return new Uint8Array(body);
+  if (ArrayBuffer.isView(body)) {
+    return new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+  }
+  if (typeof body === "string") return utf8Encode(body);
+  return new Uint8Array(body);
+}
 
 function bytesToHex(bytes) {
   let out = "";
@@ -1126,6 +1139,7 @@ export class RelayV2MuxSession {
     headers = {},
     body = null,
     signal = null,
+    onUploadProgress = null,
     onHead = () => {},
     onChunk = () => {},
     onEnd = () => {},
@@ -1170,16 +1184,7 @@ export class RelayV2MuxSession {
       signal.addEventListener("abort", onAbort, { once: true });
     }
 
-    const bodyBytes =
-      body == null
-        ? null
-        : body instanceof Uint8Array
-          ? body
-          : body instanceof ArrayBuffer
-            ? new Uint8Array(body)
-            : typeof body === "string"
-              ? utf8Encode(body)
-              : new Uint8Array(body);
+    const bodyBytes = normalizeBodyBytes(body);
     const hasBody = bodyBytes !== null && bodyBytes.byteLength > 0;
 
     void this.waitUntilReady()
@@ -1213,13 +1218,29 @@ export class RelayV2MuxSession {
           hasBody,
         });
         if (hasBody) {
-          for (let offset = 0; offset < bodyBytes.byteLength; offset += MAX_HTTP_BODY_CHUNK) {
+          const totalBytes = bodyBytes.byteLength;
+          for (let offset = 0; offset < totalBytes; offset += MAX_HTTP_BODY_CHUNK) {
             if (closed) return;
-            const slice = bodyBytes.subarray(
-              offset,
-              Math.min(offset + MAX_HTTP_BODY_CHUNK, bodyBytes.byteLength),
-            );
+            while (
+              !closed &&
+              this._ws &&
+              this._ws.readyState === 1 &&
+              typeof this._ws.bufferedAmount === "number" &&
+              this._ws.bufferedAmount > UPLOAD_WS_BACKPRESSURE_BYTES
+            ) {
+              await new Promise((resolve) => setTimeout(resolve, UPLOAD_WS_BACKPRESSURE_POLL_MS));
+            }
+            if (closed) return;
+            const end = Math.min(offset + MAX_HTTP_BODY_CHUNK, totalBytes);
+            const slice = bodyBytes.subarray(offset, end);
             await this._sendMuxFrame(MUX_HTTP_REQ_BODY, streamId, slice);
+            if (!closed && typeof onUploadProgress === "function") {
+              try {
+                onUploadProgress({ loaded: end, total: totalBytes });
+              } catch {
+                // ignore progress listener errors
+              }
+            }
           }
         }
         if (!closed) {
@@ -1244,17 +1265,7 @@ export class RelayV2MuxSession {
     }
 
     const streamId = this._allocStreamId();
-    const bodyBytes =
-      body == null
-        ? null
-        : body instanceof Uint8Array
-          ? body
-          : body instanceof ArrayBuffer
-            ? new Uint8Array(body)
-            : typeof body === "string"
-              ? utf8Encode(body)
-              : new Uint8Array(body);
-
+    const bodyBytes = normalizeBodyBytes(body);
     const hasBody = bodyBytes !== null && bodyBytes.byteLength > 0;
 
     return new Promise((resolve, reject) => {

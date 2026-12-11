@@ -127,7 +127,13 @@ function sanitizeRequestHeaders(
     ) {
       continue;
     }
-    if (key === "content-length" && !hasBody) continue;
+    if (key === "content-length") {
+      if (!hasBody) continue;
+      const rawLength = Array.isArray(value) ? value[0] : value;
+      if (typeof rawLength !== "string" || !/^\d+$/u.test(rawLength.trim())) continue;
+      out[key] = rawLength.trim();
+      continue;
+    }
     out[key] = value;
   }
   out.authorization = `Bearer ${authToken}`;
@@ -541,6 +547,9 @@ export function attachRelayV2Bridge(options: RelayV2BridgeOptions): RelayV2Bridg
         if (entry.closed || closed) return;
         entry.closed = true;
         httpStreams.delete(streamId);
+        if (!entry.ended && !entry.req.destroyed) {
+          entry.req.destroy();
+        }
         sendMux({ type: MUX_HTTP_RES_END, streamId });
       });
 

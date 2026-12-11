@@ -1,25 +1,31 @@
 /**
  * Relay v2 Fixed-Origin Service Worker.
  *
- * Bridges same-origin browser requests to the active page's E2EE Mux session
- * over a MessageChannel:
- *  - `/api/*`, `/plugins/events`, `/__codexhost_app_index__`, and
- *    `/__codexhost_asset_integrity__`: always routed over the E2EE HTTP Mux tunnel.
- *  - Content-hashed `/assets/*` and rev-pinned `/plugins/*`: cached across version
- *    bumps and multi-host switches in a bounded Content-Addressed Storage (CAS)
- *    cache (`codexhost-v2-cas-v1`, <= 200 entries with LRU eviction).
- *  - Direct static / CDN acceleration: for hashed `/assets/*` where `cdnBaseUrl`
- *    (or same-origin static mirror) is configured AND an E2EE-authenticated
- *    `sha256-...` SRI digest exists, fetches directly over HTTPS, verifies
- *    `crypto.subtle.digest("SHA-256", bytes)` strictly, and transparently falls
- *    back to the E2EE tunnel on any mismatch, 404, or network error.
+ * Bridges same-origin browser requests to each tab's E2EE Mux session over an
+ * isolated per-clientId MessageChannel:
+ *  - `/api/*`, `/plugins/events`, `/plugins/shell-events`,
+ *    `/__codexhost_app_index__`, and `/__codexhost_asset_integrity__`: always
+ *    routed over the requesting client's E2EE HTTP Mux tunnel.
+ *  - Content-hashed `/assets/*`, `/preview/*`, SRI-pinned `/codexhost-settings.js`,
+ *    and rev-pinned `/plugins/*`: cached across version bumps and multi-host
+ *    switches in a bounded Content-Addressed Storage (CAS) cache
+ *    (`codexhost-v2-cas-v1`, <= 200 entries with LRU eviction).
+ *  - Direct static / CDN acceleration: for `/assets/*`, `/preview/*`, and
+ *    `/codexhost-settings.js` where `cdnBaseUrl` is configured AND an
+ *    E2EE-authenticated `sha256-...` SRI digest exists, fetches directly over
+ *    HTTPS, verifies `crypto.subtle.digest("SHA-256", bytes)` strictly, and
+ *    transparently falls back to the E2EE tunnel on any mismatch, 404, or error.
  *  - Large (> 32 KiB) and event-stream responses stream incrementally through
  *    `ReadableStream` (with streaming `DecompressionStream("gzip")` when gzipped).
+ *  - Web Push (`push` & `notificationclick`) notifications display and focus/open
+ *    the matching window cleanly.
  */
 
 const CAS_CACHE_NAME = "codexhost-v2-cas-v1";
 const LEGACY_CACHE_PREFIX = "codexhost-v2-assets-";
 const MAX_CAS_ENTRIES = 200;
+const DEFAULT_REBIND_TIMEOUT_MS = 2000;
+const DEFAULT_PENDING_HEAD_TIMEOUT_MS = 30_000;
 const SHELL_PATHS = new Set(["/sw.js", "/boot.js", "/crypto.js", "/mux.js", "/styles.css"]);
 const SUPPORTS_GZIP_DECOMPRESS = typeof DecompressionStream === "function";
 const HOP_BY_HOP_HEADERS = new Set([
@@ -31,8 +37,6 @@ const HOP_BY_HOP_HEADERS = new Set([
   "trailer",
   "transfer-encoding",
   "upgrade",
-  "content-encoding",
-  "content-length",
 ]);
 const REQUEST_HOP_BY_HOP_HEADERS = new Set([
   "connection",
@@ -47,34 +51,57 @@ const REQUEST_HOP_BY_HOP_HEADERS = new Set([
 ]);
 const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
 
-let tunnelPort = null;
-let appVersion = "";
-let cdnBaseUrl = "";
-let nextReqId = 1;
-const assetIntegrity = new Map();
+// Per-clientId tunnel registry: Map<clientId, ClientTunnelEntry>
+const clientTunnels = new Map();
+// Pending SW_NEED_BIND waiters keyed by clientId: Map<clientId, Array<{ resolve, timer }>>
+const clientTunnelWaiters = new Map();
 const casAccessOrder = new Map();
-const pendingRequests = new Map();
-const activeStreams = new Map();
-const tunnelWaiters = [];
 
-function resolveTunnelWaiters() {
-  const waiters = tunnelWaiters.splice(0);
+function getRebindTimeoutMs() {
+  return typeof self.__CODEXHOST_SW_REBIND_TIMEOUT_MS__ === "number" &&
+    self.__CODEXHOST_SW_REBIND_TIMEOUT_MS__ > 0
+    ? self.__CODEXHOST_SW_REBIND_TIMEOUT_MS__
+    : DEFAULT_REBIND_TIMEOUT_MS;
+}
+
+function getPendingHeadTimeoutMs() {
+  return typeof self.__CODEXHOST_SW_HEAD_TIMEOUT_MS__ === "number" &&
+    self.__CODEXHOST_SW_HEAD_TIMEOUT_MS__ > 0
+    ? self.__CODEXHOST_SW_HEAD_TIMEOUT_MS__
+    : DEFAULT_PENDING_HEAD_TIMEOUT_MS;
+}
+
+function resolveTunnelWaiters(clientId, entry) {
+  const waiters = clientTunnelWaiters.get(clientId);
+  if (!waiters || waiters.length === 0) return;
+  clientTunnelWaiters.delete(clientId);
   for (const w of waiters) {
     clearTimeout(w.timer);
-    w.resolve(tunnelPort);
+    w.resolve(entry);
   }
 }
 
-function waitForTunnelPort(timeoutMs = 2000) {
-  if (tunnelPort) return Promise.resolve(tunnelPort);
+function waitForTunnelPort(clientId, timeoutMs = getRebindTimeoutMs()) {
+  if (!clientId) return Promise.resolve(null);
+  const existing = clientTunnels.get(clientId);
+  if (existing) return Promise.resolve(existing);
   return new Promise((resolve) => {
-    const entry = { resolve, timer: null };
-    entry.timer = setTimeout(() => {
-      const idx = tunnelWaiters.indexOf(entry);
-      if (idx >= 0) tunnelWaiters.splice(idx, 1);
-      resolve(tunnelPort);
+    let list = clientTunnelWaiters.get(clientId);
+    if (!list) {
+      list = [];
+      clientTunnelWaiters.set(clientId, list);
+    }
+    const waiter = { resolve, timer: null };
+    waiter.timer = setTimeout(() => {
+      const current = clientTunnelWaiters.get(clientId);
+      if (current) {
+        const idx = current.indexOf(waiter);
+        if (idx >= 0) current.splice(idx, 1);
+        if (current.length === 0) clientTunnelWaiters.delete(clientId);
+      }
+      resolve(clientTunnels.get(clientId) || null);
     }, timeoutMs);
-    tunnelWaiters.push(entry);
+    list.push(waiter);
   });
 }
 
@@ -127,16 +154,16 @@ function parseSha256Sri(integrity) {
   return null;
 }
 
-function applyIntegrityMap(rawMap, replace = false) {
+function applyIntegrityMap(targetMap, rawMap, replace = false) {
   if (replace) {
-    assetIntegrity.clear();
+    targetMap.clear();
   }
   if (!rawMap || typeof rawMap !== "object") return;
   for (const [rawPath, rawSri] of Object.entries(rawMap)) {
     if (typeof rawPath !== "string" || !rawPath.startsWith("/")) continue;
     const sri = parseSha256Sri(rawSri);
     if (sri) {
-      assetIntegrity.set(rawPath, sri);
+      targetMap.set(rawPath, sri);
     }
   }
 }
@@ -151,6 +178,56 @@ async function verifySha256Sri(arrayBuffer, expectedSri) {
   return constantTimeEqual(actualDigest, expectedBytes);
 }
 
+function failEntryPending(entry, err) {
+  for (const [, pending] of entry.pendingRequests) {
+    pending.reject(err);
+  }
+  entry.pendingRequests.clear();
+  for (const [, controller] of entry.activeStreams) {
+    try {
+      controller.error(err);
+    } catch {
+      // ignore
+    }
+  }
+  entry.activeStreams.clear();
+}
+
+function destroyClientTunnel(clientId, err, expectedEntry = null) {
+  const entry = clientTunnels.get(clientId);
+  if (!entry) return;
+  if (expectedEntry && entry !== expectedEntry) return;
+  clientTunnels.delete(clientId);
+  failEntryPending(entry, err);
+  try {
+    entry.port.onmessage = null;
+    entry.port.close();
+  } catch {
+    // ignore
+  }
+}
+
+async function pruneDeadClientTunnels() {
+  if (!self.clients || typeof self.clients.get !== "function" || clientTunnels.size === 0) {
+    return;
+  }
+  const checks = [];
+  for (const [cid, entry] of clientTunnels.entries()) {
+    checks.push(
+      Promise.resolve(self.clients.get(cid))
+        .then((client) => {
+          if (!client) {
+            destroyClientTunnel(cid, new Error("Client tab closed"), entry);
+          }
+        })
+        .catch(() => {
+          // Best-effort client liveness check.
+        }),
+    );
+  }
+  await Promise.all(checks);
+}
+
 self.addEventListener("install", () => {
   self.skipWaiting();
 });
@@ -163,38 +240,55 @@ self.addEventListener("message", (event) => {
   const data = event.data;
   if (!data || typeof data !== "object") return;
 
-  if (data.type === "BIND_TUNNEL" && event.ports && event.ports[0]) {
-    if (tunnelPort) {
-      failPending(new Error("Tunnel rebound"));
-      try {
-        tunnelPort.close();
-      } catch {
-        // ignore
-      }
+  if (data.type === "codexhost/clear-shell-cache") {
+    const task = caches.delete(CAS_CACHE_NAME).catch(() => false);
+    if (typeof event.waitUntil === "function") {
+      event.waitUntil(task);
     }
-    tunnelPort = event.ports[0];
-    appVersion = typeof data.appVersion === "string" ? data.appVersion : "unknown";
-    cdnBaseUrl = normalizeCdnBaseUrl(data.cdnBaseUrl);
-    applyIntegrityMap(data.assetIntegrity, true);
+    return;
+  }
 
-    tunnelPort.onmessage = (portEvent) => {
+  const clientId = event.source && typeof event.source.id === "string" ? event.source.id : "";
+  if (!clientId) return;
+
+  if (data.type === "BIND_TUNNEL" && event.ports && event.ports[0]) {
+    if (clientTunnels.has(clientId)) {
+      destroyClientTunnel(clientId, new Error("Tunnel rebound"));
+    }
+
+    const port = event.ports[0];
+    const entry = {
+      clientId,
+      port,
+      hostId: typeof data.hostId === "string" ? data.hostId : "",
+      appVersion: typeof data.appVersion === "string" ? data.appVersion : "unknown",
+      cdnBaseUrl: normalizeCdnBaseUrl(data.cdnBaseUrl),
+      assetIntegrity: new Map(),
+      pendingRequests: new Map(),
+      activeStreams: new Map(),
+      nextReqId: 1,
+    };
+    applyIntegrityMap(entry.assetIntegrity, data.assetIntegrity, true);
+
+    port.onmessage = (portEvent) => {
+      if (clientTunnels.get(clientId) !== entry) return;
       const msg = portEvent.data;
       if (!msg || typeof msg !== "object" || typeof msg.id !== "number") return;
 
       if (msg.type === "RES_STREAM_HEAD") {
-        const pending = pendingRequests.get(msg.id);
+        const pending = entry.pendingRequests.get(msg.id);
         if (!pending) return;
-        pendingRequests.delete(msg.id);
+        entry.pendingRequests.delete(msg.id);
         const id = msg.id;
         const stream = new ReadableStream({
           start(controller) {
-            activeStreams.set(id, controller);
+            entry.activeStreams.set(id, controller);
           },
           cancel() {
-            activeStreams.delete(id);
-            if (tunnelPort) {
+            entry.activeStreams.delete(id);
+            if (clientTunnels.get(clientId) === entry) {
               try {
-                tunnelPort.postMessage({ type: "HTTP_ABORT", id });
+                entry.port.postMessage({ type: "HTTP_ABORT", id });
               } catch {
                 // ignore
               }
@@ -211,21 +305,21 @@ self.addEventListener("message", (event) => {
       }
 
       if (msg.type === "RES_STREAM_CHUNK") {
-        const controller = activeStreams.get(msg.id);
+        const controller = entry.activeStreams.get(msg.id);
         if (controller && msg.chunk) {
           try {
             controller.enqueue(new Uint8Array(msg.chunk));
           } catch {
-            activeStreams.delete(msg.id);
+            entry.activeStreams.delete(msg.id);
           }
         }
         return;
       }
 
       if (msg.type === "RES_STREAM_END") {
-        const controller = activeStreams.get(msg.id);
+        const controller = entry.activeStreams.get(msg.id);
         if (controller) {
-          activeStreams.delete(msg.id);
+          entry.activeStreams.delete(msg.id);
           try {
             controller.close();
           } catch {
@@ -236,9 +330,9 @@ self.addEventListener("message", (event) => {
       }
 
       if (msg.type === "RES_STREAM_ERR") {
-        const controller = activeStreams.get(msg.id);
+        const controller = entry.activeStreams.get(msg.id);
         if (controller) {
-          activeStreams.delete(msg.id);
+          entry.activeStreams.delete(msg.id);
           try {
             controller.error(new Error(msg.error || "Tunnel stream failed"));
           } catch {
@@ -248,74 +342,80 @@ self.addEventListener("message", (event) => {
         return;
       }
 
-      const pending = pendingRequests.get(msg.id);
+      const pending = entry.pendingRequests.get(msg.id);
       if (!pending) return;
-      pendingRequests.delete(msg.id);
+      entry.pendingRequests.delete(msg.id);
       if (msg.ok) {
         pending.resolve(msg);
       } else {
         pending.reject(new Error(msg.error || "Tunnel request failed"));
       }
     };
-    tunnelPort.start();
-    resolveTunnelWaiters();
+    if (typeof port.start === "function") {
+      port.start();
+    }
+    clientTunnels.set(clientId, entry);
+    resolveTunnelWaiters(clientId, entry);
 
-    event.waitUntil(pruneLegacyCaches());
+    if (typeof event.waitUntil === "function") {
+      event.waitUntil(Promise.all([pruneLegacyCaches(), pruneDeadClientTunnels()]));
+    } else {
+      void pruneDeadClientTunnels();
+    }
     if (event.source && typeof event.source.postMessage === "function") {
-      event.source.postMessage({ type: "TUNNEL_BOUND", appVersion, cdnBaseUrl });
+      event.source.postMessage({
+        type: "TUNNEL_BOUND",
+        appVersion: entry.appVersion,
+        cdnBaseUrl: entry.cdnBaseUrl,
+      });
     }
     return;
   }
 
+  if (data.type === "VERIFY_TUNNEL") {
+    if (event.source && typeof event.source.postMessage === "function") {
+      if (clientTunnels.has(clientId)) {
+        event.source.postMessage({ type: "TUNNEL_ALIVE" });
+      } else {
+        event.source.postMessage({ type: "SW_NEED_BIND" });
+      }
+    }
+    return;
+  }
+
+  if (data.type === "SW_NO_TUNNEL") {
+    resolveTunnelWaiters(clientId, null);
+    return;
+  }
+
   if (data.type === "SET_INTEGRITY") {
-    applyIntegrityMap(data.assetIntegrity, false);
+    const entry = clientTunnels.get(clientId);
+    if (!entry) return;
+    applyIntegrityMap(entry.assetIntegrity, data.assetIntegrity, false);
     if (typeof data.cdnBaseUrl === "string" && data.cdnBaseUrl.trim()) {
-      cdnBaseUrl = normalizeCdnBaseUrl(data.cdnBaseUrl);
+      entry.cdnBaseUrl = normalizeCdnBaseUrl(data.cdnBaseUrl);
     }
     if (event.source && typeof event.source.postMessage === "function") {
-      event.source.postMessage({ type: "INTEGRITY_UPDATED", count: assetIntegrity.size });
+      event.source.postMessage({ type: "INTEGRITY_UPDATED", count: entry.assetIntegrity.size });
     }
     return;
   }
 
   if (data.type === "SET_CDN_BASE_URL") {
+    const entry = clientTunnels.get(clientId);
+    if (!entry) return;
     const next = normalizeCdnBaseUrl(data.cdnBaseUrl);
     if (next) {
-      cdnBaseUrl = next;
+      entry.cdnBaseUrl = next;
     }
     return;
   }
 
   if (data.type === "UNBIND_TUNNEL") {
-    failPending(new Error("Tunnel disconnected"));
-    if (tunnelPort) {
-      try {
-        tunnelPort.close();
-      } catch {
-        // ignore
-      }
-      tunnelPort = null;
-    }
-    appVersion = "";
-    cdnBaseUrl = "";
-    assetIntegrity.clear();
+    destroyClientTunnel(clientId, new Error("Tunnel disconnected"));
+    resolveTunnelWaiters(clientId, null);
   }
 });
-
-function failPending(err) {
-  for (const [, entry] of pendingRequests) {
-    entry.reject(err);
-  }
-  pendingRequests.clear();
-  for (const [, controller] of activeStreams) {
-    try {
-      controller.error(err);
-    } catch {
-      // ignore
-    }
-  }
-  activeStreams.clear();
-}
 
 async function pruneLegacyCaches() {
   try {
@@ -357,9 +457,28 @@ async function putCasEntry(cache, cacheKey, response) {
   }
 }
 
-function isCasEligiblePath(url) {
+function isCasEligiblePath(url, entry = null) {
   if (url.pathname.startsWith("/assets/")) return true;
+  if (url.pathname.startsWith("/preview/")) return true;
+  if (
+    url.pathname === "/codexhost-settings.js" &&
+    Boolean(entry?.assetIntegrity?.has("/codexhost-settings.js"))
+  ) {
+    return true;
+  }
   if (url.pathname.startsWith("/plugins/") && Boolean(url.searchParams.get("rev"))) return true;
+  return false;
+}
+
+function isDirectEligiblePath(pathname, entry = null) {
+  if (pathname.startsWith("/assets/")) return true;
+  if (pathname.startsWith("/preview/")) return true;
+  if (
+    pathname === "/codexhost-settings.js" &&
+    Boolean(entry?.assetIntegrity?.has("/codexhost-settings.js"))
+  ) {
+    return true;
+  }
   return false;
 }
 
@@ -368,7 +487,7 @@ function isDynamicPath(pathname) {
     pathname === "/api" ||
     pathname.startsWith("/api/") ||
     pathname === "/plugins/events" ||
-    pathname === "/__codexhost_shell_events__"
+    pathname === "/plugins/shell-events"
   );
 }
 
@@ -399,11 +518,16 @@ async function maybeDecompressGzip(bodyBuf, rawHeaders) {
   return await new Response(stream).arrayBuffer();
 }
 
-function buildSanitizedHeaders(rawHeaders, extra = {}) {
+function buildSanitizedHeaders(rawHeaders, extra = {}, options = {}) {
+  const stripGzipHeaders = Boolean(options.stripGzipHeaders);
   const headers = new Headers();
   if (rawHeaders && typeof rawHeaders === "object") {
     for (const [key, value] of Object.entries(rawHeaders)) {
-      if (HOP_BY_HOP_HEADERS.has(key.toLowerCase())) continue;
+      const lower = key.toLowerCase();
+      if (HOP_BY_HOP_HEADERS.has(lower)) continue;
+      if (stripGzipHeaders && (lower === "content-encoding" || lower === "content-length")) {
+        continue;
+      }
       if (Array.isArray(value)) {
         for (const item of value) {
           headers.append(key, String(item));
@@ -420,29 +544,40 @@ function buildSanitizedHeaders(rawHeaders, extra = {}) {
 }
 
 async function requestTunnelRebind(clientId) {
+  if (!clientId || !self.clients || typeof self.clients.get !== "function") {
+    return false;
+  }
   try {
-    if (clientId) {
-      const client = await self.clients.get(clientId);
-      if (client) {
-        client.postMessage({ type: "SW_NEED_BIND" });
-        return;
-      }
+    const client = await self.clients.get(clientId);
+    if (!client) {
+      destroyClientTunnel(clientId, new Error("Client tab closed"));
+      resolveTunnelWaiters(clientId, null);
+      return false;
     }
-    const allClients = await self.clients.matchAll({ type: "window" });
-    for (const client of allClients) {
-      client.postMessage({ type: "SW_NEED_BIND" });
-    }
+    client.postMessage({ type: "SW_NEED_BIND" });
+    return true;
   } catch {
-    // Best-effort rebind hint after idle SW restart.
+    return false;
   }
 }
 
-async function fetchViaTunnel(request, overridePath = null, clientId = "") {
-  if (!tunnelPort) {
-    void requestTunnelRebind(clientId);
-    await waitForTunnelPort(2000);
+async function ensureClientTunnel(clientId) {
+  if (!clientId) return null;
+  const existing = clientTunnels.get(clientId);
+  if (existing) return existing;
+
+  void pruneDeadClientTunnels();
+  const waiterPromise = waitForTunnelPort(clientId);
+  const hasClient = await requestTunnelRebind(clientId);
+  if (!hasClient) {
+    resolveTunnelWaiters(clientId, null);
+    return null;
   }
-  if (!tunnelPort) {
+  return await waiterPromise;
+}
+
+async function fetchViaTunnel(entry, request, overridePath = null) {
+  if (!entry || clientTunnels.get(entry.clientId) !== entry) {
     return new Response("Remote host tunnel is not connected.", {
       status: 503,
       headers: { "content-type": "text/plain; charset=utf-8" },
@@ -459,7 +594,8 @@ async function fetchViaTunnel(request, overridePath = null, clientId = "") {
   });
   const isEventStreamReq =
     getHeaderIgnoreCase(reqHeaders, "accept").toLowerCase().includes("text/event-stream") ||
-    url.pathname.endsWith("/events");
+    url.pathname.endsWith("/events") ||
+    url.pathname === "/plugins/shell-events";
   if (
     SUPPORTS_GZIP_DECOMPRESS &&
     !isEventStreamReq &&
@@ -479,14 +615,17 @@ async function fetchViaTunnel(request, overridePath = null, clientId = "") {
     }
   }
 
-  const id = nextReqId++;
+  const id = entry.nextReqId++;
   const signal = request.signal;
+  const headTimeoutMs = getPendingHeadTimeoutMs();
   const reply = await new Promise((resolve, reject) => {
+    let headTimer = null;
     const onAbort = () => {
-      if (pendingRequests.delete(id)) {
-        if (tunnelPort) {
+      if (entry.pendingRequests.delete(id)) {
+        cleanup();
+        if (clientTunnels.get(entry.clientId) === entry) {
           try {
-            tunnelPort.postMessage({ type: "HTTP_ABORT", id });
+            entry.port.postMessage({ type: "HTTP_ABORT", id });
           } catch {
             // ignore
           }
@@ -495,6 +634,10 @@ async function fetchViaTunnel(request, overridePath = null, clientId = "") {
       }
     };
     const cleanup = () => {
+      if (headTimer !== null) {
+        clearTimeout(headTimer);
+        headTimer = null;
+      }
       if (signal) signal.removeEventListener("abort", onAbort);
     };
     if (signal) {
@@ -504,7 +647,31 @@ async function fetchViaTunnel(request, overridePath = null, clientId = "") {
       }
       signal.addEventListener("abort", onAbort, { once: true });
     }
-    pendingRequests.set(id, {
+    headTimer = setTimeout(() => {
+      headTimer = null;
+      if (!entry.pendingRequests.delete(id)) return;
+      cleanup();
+      void Promise.resolve(self.clients?.get?.(entry.clientId))
+        .then((client) => {
+          if (!client) {
+            destroyClientTunnel(entry.clientId, new Error("Client tab closed"), entry);
+            reject(new Error("Client tab closed"));
+          } else {
+            try {
+              client.postMessage({ type: "SW_NEED_BIND" });
+            } catch {
+              // ignore
+            }
+            reject(new Error("Tunnel response head timed out"));
+          }
+        })
+        .catch(() => {
+          destroyClientTunnel(entry.clientId, new Error("Tunnel response head timed out"), entry);
+          reject(new Error("Tunnel response head timed out"));
+        });
+    }, headTimeoutMs);
+
+    entry.pendingRequests.set(id, {
       resolve(val) {
         cleanup();
         resolve(val);
@@ -522,35 +689,55 @@ async function fetchViaTunnel(request, overridePath = null, clientId = "") {
       headers: reqHeaders,
       body: bodyBuf,
     };
-    if (bodyBuf) {
-      tunnelPort.postMessage(msg, [bodyBuf]);
-    } else {
-      tunnelPort.postMessage(msg);
+    try {
+      if (bodyBuf) {
+        entry.port.postMessage(msg, [bodyBuf]);
+      } else {
+        entry.port.postMessage(msg);
+      }
+    } catch (err) {
+      if (entry.pendingRequests.delete(id)) {
+        cleanup();
+      }
+      destroyClientTunnel(entry.clientId, err, entry);
+      void requestTunnelRebind(entry.clientId);
+      reject(err);
     }
   });
 
   const status = typeof reply.status === "number" ? reply.status : 502;
-  const headers = buildSanitizedHeaders(reply.headers, {
-    "x-codexhost-asset-source": "tunnel",
-  });
+  const isNullBody = NULL_BODY_STATUSES.has(status) || request.method === "HEAD";
+  const willDecompressGzip =
+    !isNullBody &&
+    isGzipEncoded(reply.headers) &&
+    SUPPORTS_GZIP_DECOMPRESS &&
+    (reply.streaming ? Boolean(reply.stream) : Boolean(reply.body && reply.body.byteLength > 0));
+  const headers = buildSanitizedHeaders(
+    reply.headers,
+    { "x-codexhost-asset-source": "tunnel" },
+    { stripGzipHeaders: willDecompressGzip },
+  );
   if (reply.streaming && reply.stream) {
-    let bodyStream = NULL_BODY_STATUSES.has(status) ? null : reply.stream;
-    if (bodyStream && isGzipEncoded(reply.headers) && SUPPORTS_GZIP_DECOMPRESS) {
+    let bodyStream = isNullBody ? null : reply.stream;
+    if (bodyStream && willDecompressGzip) {
       bodyStream = bodyStream.pipeThrough(new DecompressionStream("gzip"));
     }
     return new Response(bodyStream, { status, headers });
   }
-  const body = NULL_BODY_STATUSES.has(status)
+  const body = isNullBody
     ? null
-    : (await maybeDecompressGzip(reply.body, reply.headers)) || new ArrayBuffer(0);
+    : (willDecompressGzip ? await maybeDecompressGzip(reply.body, reply.headers) : reply.body) ||
+      new ArrayBuffer(0);
   return new Response(body, { status, headers });
 }
 
-function buildDirectAssetUrl(pathname) {
-  if (!cdnBaseUrl) return null;
+function buildDirectAssetUrl(entry, pathname) {
+  if (!entry?.cdnBaseUrl) return null;
   try {
-    const resolvedBase = new URL(cdnBaseUrl, self.location.origin).toString().replace(/\/+$/, "");
-    const versionPrefix = appVersion ? `/${encodeURIComponent(appVersion)}` : "";
+    const resolvedBase = new URL(entry.cdnBaseUrl, self.location.origin)
+      .toString()
+      .replace(/\/+$/, "");
+    const versionPrefix = entry.appVersion ? `/${encodeURIComponent(entry.appVersion)}` : "";
     const directUrl = `${resolvedBase}${versionPrefix}${pathname}`;
     const parsed = new URL(directUrl, self.location.origin);
     return {
@@ -562,13 +749,27 @@ function buildDirectAssetUrl(pathname) {
   }
 }
 
-async function fetchStaticAsset(request, targetPath, options = {}) {
+function buildCasCacheKey(parsedTarget, expectedSri) {
+  if (
+    expectedSri &&
+    (parsedTarget.pathname === "/codexhost-settings.js" ||
+      parsedTarget.pathname.startsWith("/preview/"))
+  ) {
+    const keyUrl = new URL(parsedTarget.toString());
+    keyUrl.searchParams.set("__codexhost_sri__", expectedSri);
+    return new Request(keyUrl.toString(), { method: "GET" });
+  }
+  return new Request(parsedTarget.toString(), { method: "GET" });
+}
+
+async function fetchStaticAsset(entry, request, targetPath, options = {}) {
   const parsedTarget = new URL(targetPath, self.location.origin);
   const isGet = request.method === "GET";
-  const casEligible = isGet && isCasEligiblePath(parsedTarget);
+  const expectedSri = entry.assetIntegrity.get(parsedTarget.pathname) || null;
+  const casEligible = isGet && isCasEligiblePath(parsedTarget, entry);
   const allowDirect =
-    isGet && options.allowDirect !== false && parsedTarget.pathname.startsWith("/assets/");
-  const cacheKey = new Request(parsedTarget.toString(), { method: "GET" });
+    isGet && options.allowDirect !== false && isDirectEligiblePath(parsedTarget.pathname, entry);
+  const cacheKey = buildCasCacheKey(parsedTarget, expectedSri);
 
   let cache = null;
   if (casEligible) {
@@ -586,8 +787,8 @@ async function fetchStaticAsset(request, targetPath, options = {}) {
 
   // 1. Try SRI-verified direct HTTPS fetch when CDN / static mirror is configured
   //    AND an E2EE-authenticated SHA-256 digest exists for this path.
-  const expectedSri = allowDirect ? assetIntegrity.get(parsedTarget.pathname) : null;
-  const directTarget = expectedSri ? buildDirectAssetUrl(parsedTarget.pathname) : null;
+  const directTarget =
+    allowDirect && expectedSri ? buildDirectAssetUrl(entry, parsedTarget.pathname) : null;
   if (directTarget && expectedSri) {
     try {
       const directRes = await fetch(directTarget.url, {
@@ -604,6 +805,7 @@ async function fetchStaticAsset(request, targetPath, options = {}) {
           if (contentType) headers.set("content-type", contentType);
           const cacheControl = directRes.headers.get("cache-control");
           if (cacheControl) headers.set("cache-control", cacheControl);
+          headers.set("content-length", String(buf.byteLength));
           headers.set("x-codexhost-asset-source", "cdn");
           headers.set("x-codexhost-sri-verified", "sha256");
 
@@ -625,7 +827,7 @@ async function fetchStaticAsset(request, targetPath, options = {}) {
   }
 
   // 2. Fallback to E2EE HTTP Mux tunnel from the user's computer.
-  const tunnelRes = await fetchViaTunnel(request, targetPath);
+  const tunnelRes = await fetchViaTunnel(entry, request, targetPath);
   if (isGet && tunnelRes.status === 200) {
     const cacheControl = (tunnelRes.headers.get("cache-control") || "").toLowerCase();
     const shouldCache =
@@ -642,90 +844,160 @@ async function fetchStaticAsset(request, targetPath, options = {}) {
   return tunnelRes;
 }
 
+function isShellNavigation(request, url) {
+  if (request.mode !== "navigate") return false;
+  if (url.pathname === "/" || url.pathname === "/index.html" || url.pathname === "/extensions") {
+    return true;
+  }
+  return (
+    !isDynamicPath(url.pathname) &&
+    !url.pathname.startsWith("/assets/") &&
+    !url.pathname.startsWith("/plugins/") &&
+    !url.pathname.startsWith("/preview/") &&
+    !url.pathname.startsWith("/role-avatars/") &&
+    !url.pathname.startsWith("/harness-icons/") &&
+    !url.pathname.startsWith("/__codexhost_") &&
+    url.pathname !== "/codexhost-settings.js"
+  );
+}
+
+async function handleProxiedFetch(request, url, clientId) {
+  const isDynamicOrWrite =
+    isDynamicPath(url.pathname) || (request.method !== "GET" && request.method !== "HEAD");
+
+  const entry = await ensureClientTunnel(clientId);
+  if (!entry) {
+    if (isDynamicOrWrite) {
+      return new Response(JSON.stringify({ error: "Tunnel unavailable" }), {
+        status: 503,
+        headers: { "content-type": "application/json; charset=utf-8" },
+      });
+    }
+    return new Response("Remote host tunnel is not connected.", {
+      status: 503,
+      headers: { "content-type": "text/plain; charset=utf-8" },
+    });
+  }
+
+  // Root-of-trust internal paths used by boot.js always traverse the E2EE tunnel uncached.
+  if (url.pathname === "/__codexhost_app_index__") {
+    return await fetchViaTunnel(entry, request, `/index.html${url.search}`);
+  }
+  if (url.pathname === "/__codexhost_asset_integrity__") {
+    return await fetchViaTunnel(entry, request, "/__codexhost_asset_integrity__");
+  }
+
+  // Dynamic endpoints and non-GET/HEAD requests always traverse the E2EE tunnel uncached.
+  if (isDynamicOrWrite) {
+    return await fetchViaTunnel(entry, request);
+  }
+
+  // Static assets, /preview/*, /codexhost-settings.js, & rev-pinned plugin bundles:
+  // CAS -> SRI-verified direct HTTPS -> E2EE tunnel.
+  const targetPath = `${url.pathname}${url.search}`;
+  const isPluginBundle = url.pathname.startsWith("/plugins/");
+  return await fetchStaticAsset(entry, request, targetPath, {
+    allowDirect: !isPluginBundle,
+  });
+}
+
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) {
     return;
   }
 
-  // Always let shell bootstrap files and top-level navigations load from fixed origin.
+  // Always let shell bootstrap files and top-level shell/SPA navigations load from fixed origin.
   if (SHELL_PATHS.has(url.pathname)) {
     return;
   }
-  if (
-    event.request.mode === "navigate" &&
-    (url.pathname === "/" || url.pathname === "/index.html")
-  ) {
+  if (isShellNavigation(event.request, url)) {
     return;
   }
 
-  // Before a tunnel is bound, allow dynamic /api/* calls to briefly await SW handoff
-  // after a controllerchange; other paths fall back to normal origin fetches.
-  if (!tunnelPort) {
-    if (isDynamicPath(url.pathname)) {
-      event.respondWith(
-        fetchViaTunnel(event.request, null, event.clientId).catch(
-          (err) =>
-            new Response(JSON.stringify({ error: err.message || "Tunnel unavailable" }), {
-              status: 503,
-              headers: { "content-type": "application/json; charset=utf-8" },
-            }),
-        ),
-      );
-    }
-    return;
-  }
+  const clientId = event.clientId || event.resultingClientId || "";
+  const isDynamicOrWrite =
+    isDynamicPath(url.pathname) ||
+    (event.request.method !== "GET" && event.request.method !== "HEAD");
 
-  // Root-of-trust internal paths used by boot.js always traverse the E2EE tunnel uncached.
-  if (url.pathname === "/__codexhost_app_index__") {
-    event.respondWith(fetchViaTunnel(event.request, "/index.html"));
-    return;
-  }
-  if (url.pathname === "/__codexhost_asset_integrity__") {
-    event.respondWith(fetchViaTunnel(event.request, "/__codexhost_asset_integrity__"));
-    return;
-  }
-
-  // Dynamic endpoints always traverse the E2EE tunnel without caching.
-  if (isDynamicPath(url.pathname)) {
-    event.respondWith(
-      fetchViaTunnel(event.request).catch(
-        (err) =>
-          new Response(JSON.stringify({ error: err.message || "Tunnel unavailable" }), {
-            status: 503,
-            headers: { "content-type": "application/json; charset=utf-8" },
-          }),
-      ),
-    );
-    return;
-  }
-
-  // Non-GET/HEAD requests always go over the E2EE tunnel.
-  if (event.request.method !== "GET" && event.request.method !== "HEAD") {
-    event.respondWith(
-      fetchViaTunnel(event.request, null, event.clientId).catch(
-        (err) =>
-          new Response(JSON.stringify({ error: err.message || "Tunnel unavailable" }), {
-            status: 503,
-            headers: { "content-type": "application/json; charset=utf-8" },
-          }),
-      ),
-    );
-    return;
-  }
-
-  // Static assets & rev-pinned plugin bundles: CAS -> SRI-verified direct HTTPS -> E2EE tunnel.
-  const targetPath = `${url.pathname}${url.search}`;
-  const isPluginBundle = url.pathname.startsWith("/plugins/");
   event.respondWith(
-    fetchStaticAsset(event.request, targetPath, {
-      allowDirect: !isPluginBundle,
-    }).catch(
-      (err) =>
-        new Response(err.message || "Asset unavailable", {
+    handleProxiedFetch(event.request, url, clientId).catch((err) => {
+      if (isDynamicOrWrite) {
+        return new Response(JSON.stringify({ error: err?.message || "Tunnel unavailable" }), {
           status: 503,
-          headers: { "content-type": "text/plain; charset=utf-8" },
-        }),
-    ),
+          headers: { "content-type": "application/json; charset=utf-8" },
+        });
+      }
+      return new Response(err?.message || "Asset unavailable", {
+        status: 503,
+        headers: { "content-type": "text/plain; charset=utf-8" },
+      });
+    }),
+  );
+});
+
+/* =========================== Web Push Handlers =========================== */
+
+self.addEventListener("push", (event) => {
+  let message = {};
+  try {
+    message = event.data ? event.data.json() : {};
+  } catch {
+    message = { title: "CodexHost", body: event.data ? event.data.text() : "" };
+  }
+  const notificationData = {
+    url: typeof message.url === "string" && message.url.length > 0 ? message.url : "./",
+    sessionId: message.sessionId,
+    roomId: message.roomId,
+    ...(typeof message.hostId === "string" && message.hostId.length > 0
+      ? { hostId: message.hostId }
+      : {}),
+  };
+  event.waitUntil(
+    (async () => {
+      // Web Push requires a visible notification even while the app is in the foreground.
+      await self.registration.showNotification(message.title || "CodexHost", {
+        body: message.body || "",
+        tag: message.tag || undefined,
+        renotify: Boolean(message.tag),
+        icon: "/icon-192.png",
+        badge: "/icon-192.png",
+        data: notificationData,
+        requireInteraction: message.kind === "approval" || message.kind === "question",
+      });
+    })(),
+  );
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const data = event.notification.data || {};
+  const target = new URL(data.url || "./", self.registration.scope).href;
+  event.waitUntil(
+    (async () => {
+      const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+      const matchingScope = windows.filter((client) =>
+        client.url.startsWith(self.registration.scope),
+      );
+      const preferred =
+        typeof data.hostId === "string" && data.hostId.length > 0
+          ? matchingScope.find((client) => clientTunnels.get(client.id)?.hostId === data.hostId) ||
+            matchingScope[0]
+          : matchingScope[0];
+      if (preferred) {
+        await preferred.focus();
+        const roomId = data.roomId;
+        const hostId = data.hostId;
+        preferred.postMessage({
+          type: "codexhost/open-session",
+          sessionId: data.sessionId,
+          ...(typeof roomId === "string" && roomId.length > 0 ? { roomId } : {}),
+          ...(typeof hostId === "string" && hostId.length > 0 ? { hostId } : {}),
+          ...(typeof data.url === "string" && data.url.length > 0 ? { url: data.url } : {}),
+        });
+        return;
+      }
+      await self.clients.openWindow(target);
+    })(),
   );
 });

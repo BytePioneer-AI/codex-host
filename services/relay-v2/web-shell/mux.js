@@ -28,6 +28,8 @@ import {
   MUX_WS_OPEN,
   MUX_WS_OPEN_OK,
   MUX_WS_TEXT,
+  MUX_WS_TEXT_GZIP,
+  MUX_WS_TEXT_GZIP_PART,
   MUX_WS_TEXT_PART,
   PACKET_RESUME_OK,
   PACKET_RESUME_REJECT,
@@ -66,6 +68,61 @@ const PROBE_MIN_TIMEOUT_MS = 600;
 const PROBE_MAX_TIMEOUT_MS = 1500;
 const UPLOAD_WS_BACKPRESSURE_BYTES = 1024 * 1024;
 const UPLOAD_WS_BACKPRESSURE_POLL_MS = 16;
+
+function supportsMuxGzipDecompress() {
+  return typeof DecompressionStream === "function";
+}
+
+async function decompressWsGzipBounded(compressedBytes, maxBytes) {
+  if (!supportsMuxGzipDecompress()) {
+    throw new Error("DecompressionStream is unavailable for gzip WebSocket frame");
+  }
+  const source = new ReadableStream({
+    start(controller) {
+      controller.enqueue(compressedBytes);
+      controller.close();
+    },
+  });
+  const stream = source.pipeThrough(new DecompressionStream("gzip"));
+  const reader = stream.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const part =
+        value instanceof Uint8Array
+          ? value
+          : new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+      total += part.byteLength;
+      if (total > maxBytes) {
+        const err = new Error("WebSocket message too large");
+        err.code = "WS_MESSAGE_TOO_LARGE";
+        try {
+          await reader.cancel(err);
+        } catch {
+          // ignore
+        }
+        throw err;
+      }
+      chunks.push(part);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return chunks.length === 0 ? new Uint8Array(0) : concatBytes(...chunks);
+}
+
+function dispatchWsOrdered(wsStream, fn) {
+  if (!wsStream._rxPending) {
+    fn();
+    return;
+  }
+  wsStream._rxChain = wsStream._rxChain.then(() => {
+    fn();
+  });
+}
 
 function normalizeBodyBytes(body) {
   if (body == null) return null;
@@ -1034,12 +1091,31 @@ export class RelayV2MuxSession {
       type === MUX_WS_OPEN_OK ||
       type === MUX_WS_TEXT ||
       type === MUX_WS_TEXT_PART ||
+      type === MUX_WS_TEXT_GZIP ||
+      type === MUX_WS_TEXT_GZIP_PART ||
       type === MUX_WS_BINARY ||
       type === MUX_WS_BINARY_PART ||
       type === MUX_WS_CLOSE
     ) {
       const wsStream = this._wsStreams.get(streamId);
       if (!wsStream) return;
+      const resetWsFragments = () => {
+        wsStream._rxTextParts = [];
+        wsStream._rxTextBytes = 0;
+        wsStream._rxBinaryParts = [];
+        wsStream._rxBinaryBytes = 0;
+        wsStream._rxGzipParts = [];
+        wsStream._rxGzipBytes = 0;
+      };
+      const failWsTooLarge = () => {
+        resetWsFragments();
+        this._wsStreams.delete(streamId);
+        dispatchWsOrdered(wsStream, () => {
+          wsStream.onError(new Error("WebSocket message too large"));
+          wsStream.onClose(1009, "message too large");
+        });
+      };
+
       if (type === MUX_WS_OPEN_OK) {
         let protocol = "";
         try {
@@ -1054,11 +1130,12 @@ export class RelayV2MuxSession {
           wsStream._rxTextParts = [];
           wsStream._rxTextBytes = 0;
         }
-        if (wsStream._rxTextBytes + payload.byteLength > MAX_WS_MESSAGE_BYTES) {
-          wsStream._rxTextParts = [];
-          wsStream._rxTextBytes = 0;
-          wsStream.onError(new Error("WebSocket message too large"));
-          wsStream.onClose(1009, "message too large");
+        if (
+          (wsStream._rxBinaryParts && wsStream._rxBinaryParts.length > 0) ||
+          (wsStream._rxGzipParts && wsStream._rxGzipParts.length > 0) ||
+          wsStream._rxTextBytes + payload.byteLength > MAX_WS_MESSAGE_BYTES
+        ) {
+          failWsTooLarge();
           return;
         }
         wsStream._rxTextParts.push(payload.slice());
@@ -1066,30 +1143,83 @@ export class RelayV2MuxSession {
       } else if (type === MUX_WS_TEXT) {
         if (wsStream._rxTextParts && wsStream._rxTextParts.length > 0) {
           if (wsStream._rxTextBytes + payload.byteLength > MAX_WS_MESSAGE_BYTES) {
-            wsStream._rxTextParts = [];
-            wsStream._rxTextBytes = 0;
-            wsStream.onError(new Error("WebSocket message too large"));
-            wsStream.onClose(1009, "message too large");
+            failWsTooLarge();
             return;
           }
           wsStream._rxTextParts.push(payload.slice());
           const combined = concatBytes(...wsStream._rxTextParts);
           wsStream._rxTextParts = [];
           wsStream._rxTextBytes = 0;
-          wsStream.onMessage(utf8Decode(combined), false);
+          const text = utf8Decode(combined);
+          dispatchWsOrdered(wsStream, () => wsStream.onMessage(text, false));
         } else {
-          wsStream.onMessage(utf8Decode(payload), false);
+          const text = utf8Decode(payload);
+          dispatchWsOrdered(wsStream, () => wsStream.onMessage(text, false));
         }
+      } else if (type === MUX_WS_TEXT_GZIP_PART) {
+        if (!wsStream._rxGzipParts) {
+          wsStream._rxGzipParts = [];
+          wsStream._rxGzipBytes = 0;
+        }
+        if (
+          (wsStream._rxTextParts && wsStream._rxTextParts.length > 0) ||
+          (wsStream._rxBinaryParts && wsStream._rxBinaryParts.length > 0) ||
+          wsStream._rxGzipBytes + payload.byteLength > MAX_WS_MESSAGE_BYTES
+        ) {
+          failWsTooLarge();
+          return;
+        }
+        wsStream._rxGzipParts.push(payload.slice());
+        wsStream._rxGzipBytes += payload.byteLength;
+      } else if (type === MUX_WS_TEXT_GZIP) {
+        let compressed;
+        if (wsStream._rxGzipParts && wsStream._rxGzipParts.length > 0) {
+          if (wsStream._rxGzipBytes + payload.byteLength > MAX_WS_MESSAGE_BYTES) {
+            failWsTooLarge();
+            return;
+          }
+          wsStream._rxGzipParts.push(payload.slice());
+          compressed = concatBytes(...wsStream._rxGzipParts);
+          wsStream._rxGzipParts = [];
+          wsStream._rxGzipBytes = 0;
+        } else {
+          if (payload.byteLength > MAX_WS_MESSAGE_BYTES) {
+            failWsTooLarge();
+            return;
+          }
+          compressed = payload.slice();
+        }
+        if (!wsStream._rxChain) {
+          wsStream._rxChain = Promise.resolve();
+          wsStream._rxPending = 0;
+        }
+        const decompPromise = decompressWsGzipBounded(compressed, MAX_WS_MESSAGE_BYTES);
+        decompPromise.catch(() => {});
+        wsStream._rxPending += 1;
+        wsStream._rxChain = wsStream._rxChain
+          .then(() => decompPromise)
+          .then((plainBytes) => {
+            wsStream._rxPending -= 1;
+            wsStream.onMessage(utf8Decode(plainBytes), false);
+          })
+          .catch((err) => {
+            wsStream._rxPending -= 1;
+            this._wsStreams.delete(streamId);
+            const isTooLarge = err && err.code === "WS_MESSAGE_TOO_LARGE";
+            wsStream.onError(err);
+            wsStream.onClose(isTooLarge ? 1009 : 1007, err?.message || "Gzip decode failed");
+          });
       } else if (type === MUX_WS_BINARY_PART) {
         if (!wsStream._rxBinaryParts) {
           wsStream._rxBinaryParts = [];
           wsStream._rxBinaryBytes = 0;
         }
-        if (wsStream._rxBinaryBytes + payload.byteLength > MAX_WS_MESSAGE_BYTES) {
-          wsStream._rxBinaryParts = [];
-          wsStream._rxBinaryBytes = 0;
-          wsStream.onError(new Error("WebSocket message too large"));
-          wsStream.onClose(1009, "message too large");
+        if (
+          (wsStream._rxTextParts && wsStream._rxTextParts.length > 0) ||
+          (wsStream._rxGzipParts && wsStream._rxGzipParts.length > 0) ||
+          wsStream._rxBinaryBytes + payload.byteLength > MAX_WS_MESSAGE_BYTES
+        ) {
+          failWsTooLarge();
           return;
         }
         wsStream._rxBinaryParts.push(payload.slice());
@@ -1097,19 +1227,17 @@ export class RelayV2MuxSession {
       } else if (type === MUX_WS_BINARY) {
         if (wsStream._rxBinaryParts && wsStream._rxBinaryParts.length > 0) {
           if (wsStream._rxBinaryBytes + payload.byteLength > MAX_WS_MESSAGE_BYTES) {
-            wsStream._rxBinaryParts = [];
-            wsStream._rxBinaryBytes = 0;
-            wsStream.onError(new Error("WebSocket message too large"));
-            wsStream.onClose(1009, "message too large");
+            failWsTooLarge();
             return;
           }
           wsStream._rxBinaryParts.push(payload.slice());
           const combined = concatBytes(...wsStream._rxBinaryParts);
           wsStream._rxBinaryParts = [];
           wsStream._rxBinaryBytes = 0;
-          wsStream.onMessage(combined, true);
+          dispatchWsOrdered(wsStream, () => wsStream.onMessage(combined, true));
         } else {
-          wsStream.onMessage(payload.slice(), true);
+          const copy = payload.slice();
+          dispatchWsOrdered(wsStream, () => wsStream.onMessage(copy, true));
         }
       } else if (type === MUX_WS_CLOSE) {
         let code = 1000;
@@ -1122,7 +1250,7 @@ export class RelayV2MuxSession {
           // ignore
         }
         this._wsStreams.delete(streamId);
-        wsStream.onClose(code, reason);
+        dispatchWsOrdered(wsStream, () => wsStream.onClose(code, reason));
       }
     }
   }
@@ -1433,10 +1561,14 @@ export class RelayV2MuxSession {
     this.waitUntilReady()
       .then(() => {
         if (closed) return;
-        return this._sendMuxFrame(MUX_WS_OPEN, streamId, {
+        const openPayload = {
           path,
           protocols: Array.isArray(protocols) ? protocols : protocols ? [protocols] : [],
-        });
+        };
+        if (supportsMuxGzipDecompress()) {
+          openPayload.acceptEncoding = "gzip";
+        }
+        return this._sendMuxFrame(MUX_WS_OPEN, streamId, openPayload);
       })
       .catch((err) => {
         if (closed) return;

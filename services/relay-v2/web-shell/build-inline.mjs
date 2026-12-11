@@ -107,8 +107,8 @@ export function buildInlinedWebShell() {
   const safeInlineJs = combinedModuleJs.replace(/<\/script/gi, "<\\/script");
 
   const stylesLinkRe =
-    /<link\s+id="shell-styles"\s+rel="stylesheet"\s+href="\.\/styles\.css"\s*\/?>/;
-  const bootScriptRe = /<script\s+type="module"\s+src="\.\/boot\.js"\s*><\/script>/;
+    /<link\s+id="shell-styles"\s+rel="stylesheet"\s+href="\.?\/styles\.css"\s*\/?>/;
+  const bootScriptRe = /<script\s+type="module"\s+src="\.?\/boot\.js"\s*><\/script>/;
   if (!stylesLinkRe.test(htmlSrc)) {
     throw new Error("Could not find #shell-styles link tag in index.html");
   }
@@ -117,7 +117,7 @@ export function buildInlinedWebShell() {
   }
 
   let inlinedHtml = htmlSrc
-    .replace(/\s*<link\s+rel="modulepreload"\s+href="\.\/(?:boot|mux|crypto)\.js"\s*\/?>/g, "")
+    .replace(/\s*<link\s+rel="modulepreload"\s+href="\.?\/(?:boot|mux|crypto)\.js"\s*\/?>/g, "")
     .replace(stylesLinkRe, `<style id="shell-styles">${minifiedCss}</style>`)
     .replace(bootScriptRe, () => `<script type="module">\n${safeInlineJs}\n</script>`);
 

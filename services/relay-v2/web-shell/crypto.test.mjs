@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import nodeCrypto from "node:crypto";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import vm from "node:vm";
+import { gzipSync } from "node:zlib";
 import {
   MAX_HTTP_BODY_CHUNK,
   MUX_ACK,
@@ -18,6 +23,8 @@ import {
   MUX_WS_OPEN,
   MUX_WS_OPEN_OK,
   MUX_WS_TEXT,
+  MUX_WS_TEXT_GZIP,
+  MUX_WS_TEXT_GZIP_PART,
   PACKET_CLIENT_HELLO,
   PACKET_ENCRYPTED_MUX,
   PACKET_RESUME_HELLO,
@@ -60,10 +67,20 @@ import {
   buildRelayInfoUrl,
 } from "./mux.js";
 import {
+  ShellApp,
+  createProxiedWebSocketClass,
+  createProxiedWorkerClass,
   createProxiedXMLHttpRequestClass,
+  createTunnelModuleLoader,
+  extractDownloadFilename,
   fetchOverSessionNoSw,
   installFileUploadHook,
+  installNoSwDomProxies,
+  parseSrcsetCandidates,
+  shouldProxySameOriginPath,
 } from "./boot.js";
+
+const WEB_SHELL_DIR = dirname(fileURLToPath(import.meta.url));
 
 describe("Relay v2 WebCrypto E2EE primitives", () => {
   const hostId = "m5q2x7k9n3p8r4t6v2w5y8z1ab";
@@ -1903,6 +1920,1608 @@ describe("Relay v2 No-SW upload proxy (fetchOverSessionNoSw, ProxiedXMLHttpReque
       if (prevLoc === undefined) delete globalThis.location;
       else globalThis.location = prevLoc;
       harness.session.close();
+    }
+  });
+});
+
+/* ====================== Parity Regression Test Suites ====================== */
+
+function createSwTestSandbox({ fetchImpl, headTimeoutMs = 200, rebindTimeoutMs = 200 } = {}) {
+  const listeners = new Map();
+  const clientsMap = new Map();
+  const openedWindows = [];
+  const shownNotifications = [];
+  const cacheStorage = new Map();
+
+  const makeCache = (name) => {
+    let store = cacheStorage.get(name);
+    if (!store) {
+      store = new Map();
+      cacheStorage.set(name, store);
+    }
+    return {
+      async match(req) {
+        const key = typeof req === "string" ? req : req.url;
+        const found = store.get(key);
+        return found ? found.clone() : undefined;
+      },
+      async put(req, res) {
+        const key = typeof req === "string" ? req : req.url;
+        store.set(key, res.clone());
+      },
+      async keys() {
+        return Array.from(store.keys()).map((u) => new Request(u));
+      },
+      async delete(req) {
+        const key = typeof req === "string" ? req : req.url;
+        return store.delete(key);
+      },
+    };
+  };
+
+  const sandbox = {
+    location: new URL("https://app.chost.dev/sw.js"),
+    __CODEXHOST_SW_HEAD_TIMEOUT_MS__: headTimeoutMs,
+    __CODEXHOST_SW_REBIND_TIMEOUT_MS__: rebindTimeoutMs,
+    addEventListener(type, fn) {
+      const list = listeners.get(type) || [];
+      list.push(fn);
+      listeners.set(type, list);
+    },
+    skipWaiting() {
+      return Promise.resolve();
+    },
+    clients: {
+      claim: () => Promise.resolve(),
+      get: async (id) => clientsMap.get(id),
+      matchAll: async () => Array.from(clientsMap.values()),
+      openWindow: async (url) => {
+        openedWindows.push(url);
+        return { url };
+      },
+    },
+    registration: {
+      scope: "https://app.chost.dev/",
+      showNotification: async (title, opts) => {
+        shownNotifications.push({ title, opts });
+      },
+    },
+    caches: {
+      open: async (name) => makeCache(name),
+      keys: async () => Array.from(cacheStorage.keys()),
+      delete: async (name) => cacheStorage.delete(name),
+    },
+    fetch: fetchImpl || (async () => new Response("unexpected origin fetch", { status: 404 })),
+    Response,
+    Request,
+    Headers,
+    URL,
+    Blob,
+    ReadableStream,
+    DecompressionStream,
+    TextEncoder,
+    TextDecoder,
+    DOMException,
+    Uint8Array,
+    ArrayBuffer,
+    Error,
+    Promise,
+    Map,
+    Set,
+    Date,
+    console,
+    crypto: globalThis.crypto,
+    atob: globalThis.atob,
+    btoa: globalThis.btoa,
+    setTimeout,
+    clearTimeout,
+  };
+  sandbox.self = sandbox;
+  sandbox.globalThis = sandbox;
+
+  const swCode = readFileSync(join(WEB_SHELL_DIR, "sw.js"), "utf8");
+  vm.runInNewContext(swCode, sandbox, { filename: "sw.js" });
+
+  function createPortPair() {
+    let closed = false;
+    const port1 = {
+      onmessage: null,
+      start() {},
+      close() {
+        closed = true;
+      },
+      postMessage(msg) {
+        if (closed) return;
+        queueMicrotask(() => {
+          if (!closed) port2.onmessage?.({ data: msg });
+        });
+      },
+    };
+    const port2 = {
+      onmessage: null,
+      start() {},
+      close() {
+        closed = true;
+      },
+      postMessage(msg) {
+        if (closed) return;
+        queueMicrotask(() => {
+          if (!closed) port1.onmessage?.({ data: msg });
+        });
+      },
+    };
+    return { port1, port2 };
+  }
+
+  function addClient(id, { url = "https://app.chost.dev/", onMessage = () => {} } = {}) {
+    const messages = [];
+    let focused = 0;
+    const client = {
+      id,
+      url,
+      messages,
+      get focused() {
+        return focused;
+      },
+      async focus() {
+        focused += 1;
+      },
+      postMessage(msg) {
+        messages.push(msg);
+        onMessage(msg, client);
+      },
+    };
+    clientsMap.set(id, client);
+    return client;
+  }
+
+  function dispatchMessage(client, data, ports = []) {
+    const waited = [];
+    const ev = {
+      source: client,
+      data,
+      ports,
+      waitUntil(p) {
+        waited.push(p);
+      },
+    };
+    for (const fn of listeners.get("message") || []) fn(ev);
+    return Promise.all(waited);
+  }
+
+  async function dispatchFetch(request, clientId = "") {
+    let responded = false;
+    let resPromise = null;
+    const ev = {
+      request,
+      clientId,
+      resultingClientId: "",
+      respondWith(p) {
+        responded = true;
+        resPromise = Promise.resolve(p);
+      },
+    };
+    for (const fn of listeners.get("fetch") || []) fn(ev);
+    return { responded, response: responded ? await resPromise : null };
+  }
+
+  async function dispatchEvent(type, payload = {}) {
+    const waited = [];
+    const ev = {
+      ...payload,
+      waitUntil(p) {
+        waited.push(p);
+      },
+    };
+    for (const fn of listeners.get(type) || []) fn(ev);
+    await Promise.all(waited);
+  }
+
+  return {
+    sandbox,
+    clientsMap,
+    openedWindows,
+    shownNotifications,
+    createPortPair,
+    addClient,
+    dispatchMessage,
+    dispatchFetch,
+    dispatchEvent,
+  };
+}
+
+describe("Relay v2 Service Worker per-clientId routing, idle-rebind, Content-Length, and Web Push", () => {
+  it("isolates multi-tab tunnels by clientId, survives peer tab unbind, and prunes dead tabs on head timeout", async () => {
+    const sw = createSwTestSandbox({ headTimeoutMs: 80 });
+    const clientA = sw.addClient("tab-a");
+    const clientB = sw.addClient("tab-b");
+    const clientDead = sw.addClient("tab-dead");
+
+    const pairA = sw.createPortPair();
+    pairA.port1.onmessage = ({ data }) => {
+      if (data.type === "HTTP_REQ") {
+        pairA.port1.postMessage({
+          id: data.id,
+          ok: true,
+          status: 200,
+          headers: { "content-type": "application/json" },
+          body: utf8Encode(JSON.stringify({ host: "A", path: data.path })).buffer,
+        });
+      }
+    };
+    const pairB = sw.createPortPair();
+    pairB.port1.onmessage = ({ data }) => {
+      if (data.type === "HTTP_REQ") {
+        pairB.port1.postMessage({
+          id: data.id,
+          ok: true,
+          status: 200,
+          headers: { "content-type": "application/json" },
+          body: utf8Encode(JSON.stringify({ host: "B", path: data.path })).buffer,
+        });
+      }
+    };
+    const pairDead = sw.createPortPair();
+    // Intentionally never responds to HTTP_REQ to simulate crashed tab / dead MessagePort.
+
+    await sw.dispatchMessage(
+      clientA,
+      { type: "BIND_TUNNEL", hostId: "host-a", appVersion: "1.0.0" },
+      [pairA.port2],
+    );
+    await sw.dispatchMessage(
+      clientB,
+      { type: "BIND_TUNNEL", hostId: "host-b", appVersion: "1.0.0" },
+      [pairB.port2],
+    );
+    await sw.dispatchMessage(
+      clientDead,
+      { type: "BIND_TUNNEL", hostId: "host-dead", appVersion: "1.0.0" },
+      [pairDead.port2],
+    );
+
+    // 1. Both tabs route strictly to their own host tunnels without cross-talk.
+    const resA1 = await sw.dispatchFetch(new Request("https://app.chost.dev/api/whoami"), "tab-a");
+    const resB1 = await sw.dispatchFetch(new Request("https://app.chost.dev/api/whoami"), "tab-b");
+    assert.deepEqual(await resA1.response.json(), { host: "A", path: "/api/whoami" });
+    assert.deepEqual(await resB1.response.json(), { host: "B", path: "/api/whoami" });
+
+    // 2. Closing / unbinding Tab B leaves Tab A completely intact.
+    await sw.dispatchMessage(clientB, { type: "UNBIND_TUNNEL" });
+    const resA2 = await sw.dispatchFetch(
+      new Request("https://app.chost.dev/api/still-alive"),
+      "tab-a",
+    );
+    assert.deepEqual(await resA2.response.json(), { host: "A", path: "/api/still-alive" });
+
+    // 3. Vanished client whose port stops responding rejects cleanly on head timeout instead of hanging.
+    sw.clientsMap.delete("tab-dead");
+    const resDead = await sw.dispatchFetch(
+      new Request("https://app.chost.dev/api/hang"),
+      "tab-dead",
+    );
+    assert.equal(resDead.responded, true);
+    assert.equal(resDead.response.status, 503);
+    const deadBody = await resDead.response.json();
+    assert.match(deadBody.error, /closed|timed out|unavailable/i);
+  });
+
+  it("rebinds on SW idle-kill for non-shell static assets, forwards index search, and supports /preview & /codexhost-settings.js CDN+CAS", async () => {
+    const cdnHits = [];
+    const settingsJs = "globalThis.__settingsLoaded = true;";
+    const settingsSri = await computeSha256Sri(utf8Encode(settingsJs));
+    const excelWorkerJs = "self.onmessage = () => {};";
+    const excelSri = await computeSha256Sri(utf8Encode(excelWorkerJs));
+
+    const sw = createSwTestSandbox({
+      fetchImpl: async (url) => {
+        cdnHits.push(url);
+        if (url.endsWith("/codexhost-settings.js")) {
+          return new Response(settingsJs, {
+            status: 200,
+            headers: { "content-type": "text/javascript" },
+          });
+        }
+        if (url.endsWith("/preview/excel.worker.js")) {
+          return new Response(excelWorkerJs, {
+            status: 200,
+            headers: { "content-type": "text/javascript" },
+          });
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+
+    const tunnelPaths = [];
+    const tabC = sw.addClient("tab-c", {
+      onMessage(msg, client) {
+        if (msg.type === "SW_NEED_BIND") {
+          const pair = sw.createPortPair();
+          pair.port1.onmessage = ({ data }) => {
+            if (data.type !== "HTTP_REQ") return;
+            tunnelPaths.push(data.path);
+            pair.port1.postMessage({
+              id: data.id,
+              ok: true,
+              status: 200,
+              headers: { "content-type": "text/plain" },
+              body: utf8Encode(`tunnel:${data.path}`).buffer,
+            });
+          };
+          void sw.dispatchMessage(
+            client,
+            {
+              type: "BIND_TUNNEL",
+              hostId: "host-c",
+              appVersion: "2.0.0",
+              cdnBaseUrl: "https://cdn.example.test",
+              assetIntegrity: {
+                "/codexhost-settings.js": settingsSri,
+                "/preview/excel.worker.js": excelSri,
+              },
+            },
+            [pair.port2],
+          );
+        }
+      },
+    });
+
+    // 1. Before any BIND_TUNNEL (simulating SW idle-kill), fetching /assets/lazy.js triggers SW_NEED_BIND for tab-c.
+    const lazyRes = await sw.dispatchFetch(
+      new Request("https://app.chost.dev/assets/lazy.js"),
+      "tab-c",
+    );
+    assert.equal(lazyRes.responded, true);
+    assert.equal(lazyRes.response.status, 200);
+    assert.equal(await lazyRes.response.text(), "tunnel:/assets/lazy.js");
+    assert.ok(tabC.messages.some((m) => m.type === "SW_NEED_BIND"));
+
+    // 2. /__codexhost_app_index__?extensions=off forwards query string to /index.html?extensions=off.
+    const idxRes = await sw.dispatchFetch(
+      new Request("https://app.chost.dev/__codexhost_app_index__?extensions=off"),
+      "tab-c",
+    );
+    assert.equal(await idxRes.response.text(), "tunnel:/index.html?extensions=off");
+
+    // 3. /plugins/shell-events is treated as dynamic tunnel endpoint.
+    const shellEventsRes = await sw.dispatchFetch(
+      new Request("https://app.chost.dev/plugins/shell-events"),
+      "tab-c",
+    );
+    assert.equal(await shellEventsRes.response.text(), "tunnel:/plugins/shell-events");
+
+    // 4. /codexhost-settings.js (with SRI) and /preview/excel.worker.js use CDN + CAS.
+    const settingsRes1 = await sw.dispatchFetch(
+      new Request("https://app.chost.dev/codexhost-settings.js"),
+      "tab-c",
+    );
+    assert.equal(settingsRes1.response.headers.get("x-codexhost-asset-source"), "cdn");
+    assert.equal(await settingsRes1.response.text(), settingsJs);
+
+    const previewRes1 = await sw.dispatchFetch(
+      new Request("https://app.chost.dev/preview/excel.worker.js"),
+      "tab-c",
+    );
+    assert.equal(previewRes1.response.headers.get("x-codexhost-asset-source"), "cdn");
+    assert.equal(await previewRes1.response.text(), excelWorkerJs);
+
+    // Second fetch hits CAS without hitting CDN again.
+    const hitsBefore = cdnHits.length;
+    const settingsRes2 = await sw.dispatchFetch(
+      new Request("https://app.chost.dev/codexhost-settings.js"),
+      "tab-c",
+    );
+    assert.equal(await settingsRes2.response.text(), settingsJs);
+    assert.equal(cdnHits.length, hitsBefore);
+  });
+
+  it("preserves Content-Length on 206/HEAD/uncompressed responses and strips it only when decompressing gzip", async () => {
+    const sw = createSwTestSandbox();
+    const client = sw.addClient("tab-cl");
+    const pair = sw.createPortPair();
+    const rawText = "hello compressed world ".repeat(40);
+    const gzBytes = gzipSync(Buffer.from(rawText, "utf8"));
+
+    pair.port1.onmessage = ({ data }) => {
+      if (data.type !== "HTTP_REQ") return;
+      if (data.path === "/api/range") {
+        const body = utf8Encode("part");
+        pair.port1.postMessage({
+          id: data.id,
+          ok: true,
+          status: 206,
+          headers: {
+            "content-type": "application/octet-stream",
+            "content-range": "bytes 0-3/100",
+            "content-length": "4",
+          },
+          body: body.buffer,
+        });
+      } else if (data.method === "HEAD") {
+        pair.port1.postMessage({
+          id: data.id,
+          ok: true,
+          status: 200,
+          headers: {
+            "content-type": "application/octet-stream",
+            "content-length": "987654",
+          },
+          body: new ArrayBuffer(0),
+        });
+      } else if (data.path === "/api/gzipped") {
+        const copy = new Uint8Array(gzBytes);
+        pair.port1.postMessage({
+          id: data.id,
+          ok: true,
+          status: 200,
+          headers: {
+            "content-type": "text/plain",
+            "content-encoding": "gzip",
+            "content-length": String(copy.byteLength),
+          },
+          body: copy.buffer,
+        });
+      }
+    };
+
+    await sw.dispatchMessage(client, { type: "BIND_TUNNEL", appVersion: "1.0.0" }, [pair.port2]);
+
+    const rangeRes = await sw.dispatchFetch(
+      new Request("https://app.chost.dev/api/range", { headers: { range: "bytes=0-3" } }),
+      "tab-cl",
+    );
+    assert.equal(rangeRes.response.status, 206);
+    assert.equal(rangeRes.response.headers.get("content-length"), "4");
+    assert.equal(rangeRes.response.headers.get("content-range"), "bytes 0-3/100");
+    assert.equal(await rangeRes.response.text(), "part");
+
+    const headRes = await sw.dispatchFetch(
+      new Request("https://app.chost.dev/api/file", { method: "HEAD" }),
+      "tab-cl",
+    );
+    assert.equal(headRes.response.status, 200);
+    assert.equal(headRes.response.headers.get("content-length"), "987654");
+
+    const gzRes = await sw.dispatchFetch(
+      new Request("https://app.chost.dev/api/gzipped"),
+      "tab-cl",
+    );
+    assert.equal(gzRes.response.status, 200);
+    assert.equal(gzRes.response.headers.get("content-encoding"), null);
+    assert.equal(gzRes.response.headers.get("content-length"), null);
+    assert.equal(await gzRes.response.text(), rawText);
+  });
+
+  it("displays Web Push notifications and focuses matching host tab or opens URL on notificationclick", async () => {
+    const sw = createSwTestSandbox();
+    const tabA = sw.addClient("tab-a");
+    const tabB = sw.addClient("tab-b");
+    const pairA = sw.createPortPair();
+    const pairB = sw.createPortPair();
+    await sw.dispatchMessage(tabA, { type: "BIND_TUNNEL", hostId: "host-a" }, [pairA.port2]);
+    await sw.dispatchMessage(tabB, { type: "BIND_TUNNEL", hostId: "host-b" }, [pairB.port2]);
+
+    await sw.dispatchEvent("push", {
+      data: {
+        json: () => ({
+          title: "Approval needed",
+          body: "Run build command?",
+          tag: "approval-1",
+          kind: "approval",
+          sessionId: "sess-9",
+          roomId: "room-2",
+          hostId: "host-b",
+          url: "/#session=sess-9",
+        }),
+      },
+    });
+    assert.equal(sw.shownNotifications.length, 1);
+    const shown = sw.shownNotifications[0];
+    assert.equal(shown.title, "Approval needed");
+    assert.equal(shown.opts.requireInteraction, true);
+    assert.equal(shown.opts.data.hostId, "host-b");
+    assert.equal(shown.opts.data.sessionId, "sess-9");
+    assert.equal(shown.opts.data.url, "/#session=sess-9");
+
+    let closedCount = 0;
+    await sw.dispatchEvent("notificationclick", {
+      notification: {
+        data: shown.opts.data,
+        close: () => {
+          closedCount += 1;
+        },
+      },
+    });
+    assert.equal(closedCount, 1);
+    assert.equal(tabB.focused, 1);
+    assert.equal(tabA.focused, 0);
+    assert.deepEqual(
+      { ...tabB.messages.at(-1) },
+      {
+        type: "codexhost/open-session",
+        sessionId: "sess-9",
+        roomId: "room-2",
+        hostId: "host-b",
+        url: "/#session=sess-9",
+      },
+    );
+
+    // When no window is open, openWindow preserves URL metadata.
+    sw.clientsMap.clear();
+    await sw.dispatchEvent("notificationclick", {
+      notification: { data: shown.opts.data, close: () => {} },
+    });
+    assert.deepEqual(sw.openedWindows, ["https://app.chost.dev/#session=sess-9"]);
+  });
+});
+
+describe("Relay v2 WS Gzip framing and TunnelWebSocket prototype/bufferedAmount", () => {
+  it("negotiates acceptEncoding=gzip, decodes single & multi-part MUX_WS_TEXT_GZIP in FIFO order, and enforces 16 MiB cap", async () => {
+    assert.equal(MUX_WS_TEXT_GZIP, 0x27);
+    assert.equal(MUX_WS_TEXT_GZIP_PART, 0x28);
+
+    const hostId = "ws-gzip-host-01";
+    const psk = "secret-psk-ws-gzip";
+    let serverChannel = null;
+    let openedPayload = null;
+    let activeWs = null;
+    let openStreamId = 0;
+
+    class GzipMockWs {
+      constructor() {
+        this.readyState = 0;
+        this.binaryType = "arraybuffer";
+        activeWs = this;
+        queueMicrotask(() => {
+          this.readyState = 1;
+          this.onopen?.({});
+          this.onmessage?.({ data: JSON.stringify({ type: "paired" }) });
+        });
+      }
+
+      send(data) {
+        const bytes = new Uint8Array(data);
+        if (!serverChannel) {
+          void acceptClientHandshake({
+            hostId,
+            psk,
+            clientHello: bytes,
+            meta: { protocol: 2, appVersion: "1.0.0", hostId },
+          }).then(({ serverHello, channel }) => {
+            serverChannel = channel;
+            this.onmessage?.({
+              data: serverHello.buffer.slice(
+                serverHello.byteOffset,
+                serverHello.byteOffset + serverHello.byteLength,
+              ),
+            });
+          });
+          return;
+        }
+        void serverChannel.decryptFrame(bytes).then(async ({ plaintext }) => {
+          const frame = decodeMuxFrame(plaintext);
+          if (frame.type === MUX_WS_OPEN) {
+            openedPayload = JSON.parse(utf8Decode(frame.payload));
+            openStreamId = frame.streamId;
+            const ok = await serverChannel.encryptFrame(
+              encodeMuxFrame(MUX_WS_OPEN_OK, frame.streamId, { protocol: "mux.v1" }),
+            );
+            this.onmessage?.({
+              data: ok.buffer.slice(ok.byteOffset, ok.byteOffset + ok.byteLength),
+            });
+          }
+        });
+      }
+
+      close(code = 1000, reason = "") {
+        this.readyState = 3;
+        this.onclose?.({ code, reason });
+      }
+    }
+
+    const session = new RelayV2MuxSession({
+      relayUrl: "https://relay.example.test",
+      hostId,
+      key: psk,
+      WebSocketImpl: GzipMockWs,
+    });
+    session.start();
+    await session.waitUntilReady(3000);
+
+    try {
+      const received = [];
+      let closeEvent = null;
+      await new Promise((resolve) => {
+        session.openWebSocket({
+          path: "/api/remote.mux",
+          protocols: ["mux.v1"],
+          onOpen: () => resolve(),
+          onMessage: (data) => received.push(data),
+          onClose: (code, reason) => {
+            closeEvent = { code, reason };
+          },
+        });
+      });
+
+      assert.equal(openedPayload.acceptEncoding, "gzip");
+
+      const pushServerMux = async (muxType, payload) => {
+        const enc = await serverChannel.encryptFrame(
+          encodeMuxFrame(muxType, openStreamId, payload),
+        );
+        activeWs.onmessage?.({
+          data: enc.buffer.slice(enc.byteOffset, enc.byteOffset + enc.byteLength),
+        });
+      };
+
+      // 1. Single-frame gzip + multi-part gzip + immediate plain MUX_WS_TEXT must arrive in strict FIFO order.
+      const msg1 = JSON.stringify({ seq: 1, text: "alpha-".repeat(200) });
+      const msg2 = JSON.stringify({ seq: 2, text: "beta-".repeat(5000) });
+      const gz1 = new Uint8Array(gzipSync(Buffer.from(msg1, "utf8")));
+      const gz2 = new Uint8Array(gzipSync(Buffer.from(msg2, "utf8")));
+      const splitA = Math.floor(gz2.byteLength / 3);
+      const splitB = Math.floor((gz2.byteLength * 2) / 3);
+
+      await pushServerMux(MUX_WS_TEXT_GZIP, gz1);
+      await pushServerMux(MUX_WS_TEXT_GZIP_PART, gz2.subarray(0, splitA));
+      await pushServerMux(MUX_WS_TEXT_GZIP_PART, gz2.subarray(splitA, splitB));
+      await pushServerMux(MUX_WS_TEXT_GZIP, gz2.subarray(splitB));
+      await pushServerMux(MUX_WS_TEXT, "plain-after-gzip");
+
+      const deadline = Date.now() + 2000;
+      while (received.length < 3 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      assert.deepEqual(received, [msg1, msg2, "plain-after-gzip"]);
+
+      // 2. Decompressed payload exceeding 16 MiB cap closes stream with 1009.
+      const oversizedPlain = Buffer.alloc(16 * 1024 * 1024 + 4096, 0x61);
+      const oversizedGz = new Uint8Array(gzipSync(oversizedPlain));
+      await pushServerMux(MUX_WS_TEXT_GZIP, oversizedGz);
+
+      const capDeadline = Date.now() + 3000;
+      while (!closeEvent && Date.now() < capDeadline) {
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      assert.ok(closeEvent, "expected stream close on >16 MiB decompressed gzip message");
+      assert.equal(closeEvent.code, 1009);
+    } finally {
+      session.close();
+    }
+  });
+
+  it("preserves instanceof WebSocket without breaking native getters and tracks bufferedAmount", async () => {
+    const prevLoc = globalThis.location;
+    globalThis.location = new URL("https://app.chost.dev/");
+
+    let releaseFirstSend;
+    const firstSendGate = new Promise((resolve) => {
+      releaseFirstSend = resolve;
+    });
+    const sentItems = [];
+    const fakeSession = {
+      openWebSocket({ onOpen }) {
+        queueMicrotask(() => onOpen("mux.v1"));
+        return {
+          sendText(text) {
+            sentItems.push({ kind: "text", text });
+            return firstSendGate;
+          },
+          sendBinary(bytes) {
+            sentItems.push({ kind: "binary", len: bytes.byteLength });
+            return firstSendGate;
+          },
+          close() {},
+        };
+      },
+    };
+
+    try {
+      const ProxiedWS = createProxiedWebSocketClass(() => fakeSession, globalThis.WebSocket);
+      const ws = new ProxiedWS("wss://app.chost.dev/api/remote.mux", ["mux.v1"]);
+
+      assert.equal(ws instanceof ProxiedWS, true);
+      assert.equal(ws instanceof globalThis.WebSocket, true);
+      assert.equal(ws instanceof EventTarget, true);
+      assert.equal(ws.url, "wss://app.chost.dev/api/remote.mux");
+      assert.equal(ws.readyState, 0);
+      assert.equal(ws.bufferedAmount, 0);
+      ws.binaryType = "arraybuffer";
+      assert.equal(ws.binaryType, "arraybuffer");
+
+      await new Promise((resolve) => {
+        ws.onopen = () => resolve();
+      });
+      assert.equal(ws.readyState, 1);
+      assert.equal(ws.protocol, "mux.v1");
+
+      // UTF-8 multi-byte string: "hi界" = 2 + 3 = 5 bytes; binary = 128 bytes -> total 133 bytes buffered.
+      ws.send("hi界");
+      assert.equal(ws.bufferedAmount, 5);
+      ws.send(new Uint8Array(128));
+      assert.equal(ws.bufferedAmount, 133);
+
+      releaseFirstSend();
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(ws.bufferedAmount, 0);
+      assert.equal(sentItems.length, 2);
+      ws.close();
+    } finally {
+      if (prevLoc === undefined) delete globalThis.location;
+      else globalThis.location = prevLoc;
+    }
+  });
+});
+
+describe("Relay v2 No-SW HTTP/DOM Parity & Tunnel ES-Module Loader", () => {
+  async function createLoopbackSession(onHttpRequest) {
+    const hostId = "parity-host-01";
+    const psk = "secret-psk-parity-0123456789";
+    let serverChannel = null;
+    const activeStreams = new Map();
+    const rstStreams = [];
+    let recvChain = Promise.resolve();
+
+    class LoopWs {
+      constructor() {
+        this.readyState = 0;
+        this.binaryType = "arraybuffer";
+        this.bufferedAmount = 0;
+        queueMicrotask(() => {
+          this.readyState = 1;
+          this.onopen?.({});
+          this.onmessage?.({ data: JSON.stringify({ type: "paired" }) });
+        });
+      }
+
+      send(data) {
+        const bytes = new Uint8Array(data);
+        if (!serverChannel) {
+          recvChain = recvChain.then(async () => {
+            const { serverHello, channel } = await acceptClientHandshake({
+              hostId,
+              psk,
+              clientHello: bytes,
+              meta: { protocol: 2, appVersion: "1.0.0", hostId },
+            });
+            serverChannel = channel;
+            this.onmessage?.({
+              data: serverHello.buffer.slice(
+                serverHello.byteOffset,
+                serverHello.byteOffset + serverHello.byteLength,
+              ),
+            });
+          });
+          return;
+        }
+        recvChain = recvChain.then(async () => {
+          const { plaintext } = await serverChannel.decryptFrame(bytes);
+          const frame = decodeMuxFrame(plaintext);
+          if (frame.type === MUX_HTTP_REQ_HEAD) {
+            activeStreams.set(frame.streamId, {
+              head: JSON.parse(utf8Decode(frame.payload)),
+              chunks: [],
+            });
+          } else if (frame.type === MUX_HTTP_REQ_BODY) {
+            activeStreams.get(frame.streamId)?.chunks.push(frame.payload.slice());
+          } else if (frame.type === MUX_HTTP_REQ_END) {
+            const entry = activeStreams.get(frame.streamId);
+            activeStreams.delete(frame.streamId);
+            if (!entry) return;
+            const body = entry.chunks.length
+              ? new Uint8Array(Buffer.concat(entry.chunks.map((c) => Buffer.from(c))))
+              : new Uint8Array(0);
+            const reply = await onHttpRequest({
+              streamId: frame.streamId,
+              method: entry.head.method,
+              path: entry.head.path,
+              headers: entry.head.headers,
+              body,
+            });
+            if (!reply) return;
+            const outFrames = [
+              encodeMuxFrame(MUX_HTTP_RES_HEAD, frame.streamId, {
+                status: reply.status ?? 200,
+                headers: reply.headers ?? { "content-type": "text/plain" },
+              }),
+            ];
+            if (reply.chunks) {
+              for (const c of reply.chunks) {
+                outFrames.push(encodeMuxFrame(MUX_HTTP_RES_BODY, frame.streamId, c));
+              }
+            } else if (reply.body != null) {
+              const b =
+                reply.body instanceof Uint8Array ? reply.body : utf8Encode(String(reply.body));
+              if (b.byteLength > 0) {
+                outFrames.push(encodeMuxFrame(MUX_HTTP_RES_BODY, frame.streamId, b));
+              }
+            }
+            outFrames.push(encodeMuxFrame(MUX_HTTP_RES_END, frame.streamId));
+            for (const out of outFrames) {
+              const enc = await serverChannel.encryptFrame(out);
+              this.onmessage?.({
+                data: enc.buffer.slice(enc.byteOffset, enc.byteOffset + enc.byteLength),
+              });
+            }
+          } else if (frame.type === MUX_STREAM_RST) {
+            activeStreams.delete(frame.streamId);
+            rstStreams.push(frame.streamId);
+          }
+        });
+      }
+
+      close(code = 1000, reason = "") {
+        this.readyState = 3;
+        this.onclose?.({ code, reason });
+      }
+    }
+
+    const session = new RelayV2MuxSession({
+      relayUrl: "https://relay.example.test",
+      hostId,
+      key: psk,
+      WebSocketImpl: LoopWs,
+    });
+    session.start();
+    await session.waitUntilReady(3000);
+    return { session, rstStreams };
+  }
+
+  it("handles Content-Length preservation vs gzip, index query forwarding, and bounded 3xx redirects in fetchOverSessionNoSw", async () => {
+    const seenRequests = [];
+    const gzPayload = new Uint8Array(gzipSync(Buffer.from("decompressed-body-ok", "utf8")));
+    const harness = await createLoopbackSession(async (req) => {
+      seenRequests.push({ method: req.method, path: req.path, body: utf8Decode(req.body) });
+      if (req.path === "/index.html?extensions=off") {
+        return { status: 200, headers: { "content-type": "text/html" }, body: "<html>safe</html>" };
+      }
+      if (req.path === "/api/range") {
+        return {
+          status: 206,
+          headers: { "content-length": "5", "content-range": "bytes 0-4/50" },
+          body: "hello",
+        };
+      }
+      if (req.path === "/api/gz") {
+        return {
+          status: 200,
+          headers: {
+            "content-type": "text/plain",
+            "content-encoding": "gzip",
+            "content-length": String(gzPayload.byteLength),
+          },
+          body: gzPayload,
+        };
+      }
+      if (req.path === "/api/redir-302") {
+        return { status: 302, headers: { location: "/api/redir-final" }, body: "" };
+      }
+      if (req.path === "/api/redir-307") {
+        return { status: 307, headers: { location: "/api/redir-final" }, body: "" };
+      }
+      if (req.path === "/api/redir-final") {
+        return {
+          status: 200,
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ method: req.method, body: utf8Decode(req.body) }),
+        };
+      }
+      if (req.path.startsWith("/api/loop")) {
+        const n = Number(req.path.split("/")[3] || 0);
+        return { status: 302, headers: { location: `/api/loop/${n + 1}` }, body: "" };
+      }
+      return { status: 404, body: "missing" };
+    });
+
+    try {
+      // 1. Query string forwarded on /__codexhost_app_index__?extensions=off
+      const idx = await fetchOverSessionNoSw(
+        harness.session,
+        new URL("https://app.chost.dev/__codexhost_app_index__?extensions=off"),
+        { method: "GET" },
+        null,
+      );
+      assert.equal(await idx.text(), "<html>safe</html>");
+
+      // 2. 206 Partial Content preserves Content-Length; gzipped 200 strips Content-Encoding & Content-Length.
+      const range = await fetchOverSessionNoSw(
+        harness.session,
+        new URL("https://app.chost.dev/api/range"),
+        { method: "GET", headers: { range: "bytes=0-4" } },
+        null,
+      );
+      assert.equal(range.headers.get("content-length"), "5");
+      assert.equal(await range.text(), "hello");
+
+      const gz = await fetchOverSessionNoSw(
+        harness.session,
+        new URL("https://app.chost.dev/api/gz"),
+        { method: "GET" },
+        null,
+      );
+      assert.equal(gz.headers.get("content-encoding"), null);
+      assert.equal(gz.headers.get("content-length"), null);
+      assert.equal(await gz.text(), "decompressed-body-ok");
+
+      // 3. 302 POST downgrades to GET with no body; 307 preserves POST + body; redirect:manual stops.
+      const r302 = await fetchOverSessionNoSw(
+        harness.session,
+        new URL("https://app.chost.dev/api/redir-302"),
+        { method: "POST", body: "drop-me" },
+        null,
+      );
+      assert.deepEqual(await r302.json(), { method: "GET", body: "" });
+
+      const r307 = await fetchOverSessionNoSw(
+        harness.session,
+        new URL("https://app.chost.dev/api/redir-307"),
+        { method: "POST", body: "keep-me" },
+        null,
+      );
+      assert.deepEqual(await r307.json(), { method: "POST", body: "keep-me" });
+
+      const manual = await fetchOverSessionNoSw(
+        harness.session,
+        new URL("https://app.chost.dev/api/redir-302"),
+        { method: "GET", redirect: "manual" },
+        null,
+      );
+      assert.equal(manual.status, 302);
+      assert.equal(manual.headers.get("location"), "/api/redir-final");
+
+      // 4. Redirect loop terminates after 10 hops.
+      await assert.rejects(
+        () =>
+          fetchOverSessionNoSw(
+            harness.session,
+            new URL("https://app.chost.dev/api/loop/0"),
+            { method: "GET" },
+            null,
+          ),
+        /too many redirects/i,
+      );
+    } finally {
+      harness.session.close();
+    }
+  });
+
+  it("intercepts <a download>, dynamic <script>, media abort/non-cache/cap, srcset, and SVG <image> in No-SW DOM proxies", async () => {
+    assert.equal(shouldProxySameOriginPath("/codexhost-settings.js", "GET"), true);
+    assert.equal(shouldProxySameOriginPath("/plugins/foo/client.js", "GET"), true);
+    assert.equal(
+      extractDownloadFilename(
+        null,
+        "attachment; filename*=UTF-8''%E6%B5%8B%E8%AF%95%20file.txt",
+        "/api/dl",
+      ),
+      "测试 file.txt",
+    );
+    assert.deepEqual(parseSrcsetCandidates("/role-avatars/a.png 1x, /harness-icons/b.png 2x"), [
+      { url: "/role-avatars/a.png", descriptor: "1x" },
+      { url: "/harness-icons/b.png", descriptor: "2x" },
+    ]);
+
+    const settingsCode = "globalThis.__settingsOk = true;";
+    const settingsSri = await computeSha256Sri(utf8Encode(settingsCode));
+
+    const harness = await createLoopbackSession(async (req) => {
+      if (req.path === "/codexhost-settings.js") {
+        return {
+          status: 200,
+          headers: { "content-type": "text/javascript" },
+          body: settingsCode,
+        };
+      }
+      if (req.path === "/plugins/demo/client.js?rev=1") {
+        return {
+          status: 200,
+          headers: { "content-type": "text/javascript" },
+          body: "console.log('plugin');",
+        };
+      }
+      if (req.path === "/api/workspace-file/download?id=1") {
+        return {
+          status: 200,
+          headers: {
+            "content-type": "application/pdf",
+            "content-disposition": 'attachment; filename="ignored.pdf"',
+          },
+          body: "PDF-DATA",
+        };
+      }
+      if (req.path === "/api/workspace-file/download?id=2") {
+        return {
+          status: 200,
+          headers: {
+            "content-type": "text/plain",
+            "content-disposition": "attachment; filename*=UTF-8''%E6%B5%8B%E8%AF%95.txt",
+          },
+          body: "HELLO-CN",
+        };
+      }
+      if (req.path === "/api/workspace-file/video?id=hang") {
+        return null; // Hangs until client aborts via MUX_STREAM_RST.
+      }
+      if (req.path === "/api/workspace-file/video?id=huge") {
+        return {
+          status: 200,
+          headers: { "content-type": "video/mp4", "content-length": "2048" },
+          body: new Uint8Array(2048),
+        };
+      }
+      if (req.path === "/api/workspace-file/video?id=small") {
+        return {
+          status: 200,
+          headers: { "content-type": "video/mp4" },
+          body: new Uint8Array([1, 2, 3, 4]),
+        };
+      }
+      if (req.path === "/api/workspace-file/media?id=1") {
+        return {
+          status: 200,
+          headers: { "content-type": "image/png" },
+          body: new Uint8Array([137, 80, 78, 71]),
+        };
+      }
+      if (req.path.startsWith("/role-avatars/") || req.path.startsWith("/harness-icons/")) {
+        return {
+          status: 200,
+          headers: { "content-type": "image/png" },
+          body: new Uint8Array([9, 8, 7, 6]),
+        };
+      }
+      return { status: 404, body: "not found" };
+    });
+
+    // Build an isolated lightweight mock DOM environment.
+    let blobSeq = 0;
+    const createdBlobs = new Map();
+    const revokedBlobs = [];
+    const MockURL = {
+      createObjectURL(blob) {
+        const url = `blob:https://app.chost.dev/test-${++blobSeq}`;
+        createdBlobs.set(url, blob);
+        return url;
+      },
+      revokeObjectURL(url) {
+        revokedBlobs.push(url);
+      },
+    };
+
+    class MockNode extends EventTarget {
+      constructor(tagName = "", ns = "http://www.w3.org/1999/xhtml") {
+        super();
+        this.nodeType = 1;
+        this.tagName = tagName;
+        this.namespaceURI = ns;
+        this.children = [];
+        this.parentNode = null;
+        this.isConnected = true;
+      }
+      appendChild(child) {
+        child.parentNode = this;
+        this.children.push(child);
+        return child;
+      }
+      insertBefore(node, ref) {
+        node.parentNode = this;
+        const idx = ref ? this.children.indexOf(ref) : -1;
+        if (idx >= 0) this.children.splice(idx, 0, node);
+        else this.children.push(node);
+        return node;
+      }
+      removeChild(child) {
+        const idx = this.children.indexOf(child);
+        if (idx >= 0) this.children.splice(idx, 1);
+        child.parentNode = null;
+        return child;
+      }
+      remove() {
+        this.parentNode?.removeChild(this);
+      }
+    }
+
+    class MockElement extends MockNode {
+      constructor(tagName, ns) {
+        super(tagName, ns);
+        this._attrs = new Map();
+        this.style = {};
+      }
+      setAttribute(name, value) {
+        this._attrs.set(String(name), String(value));
+      }
+      setAttributeNS(_ns, name, value) {
+        this._attrs.set(String(name), String(value));
+      }
+      getAttribute(name) {
+        return this._attrs.has(name) ? this._attrs.get(name) : null;
+      }
+      hasAttribute(name) {
+        return this._attrs.has(name);
+      }
+      removeAttribute(name) {
+        this._attrs.delete(name);
+      }
+      append(...nodes) {
+        for (const n of nodes) this.appendChild(n);
+      }
+      prepend(...nodes) {
+        for (const n of nodes.reverse()) this.insertBefore(n, this.children[0] || null);
+      }
+      closest(selector) {
+        if (
+          selector === "a[download]" &&
+          this instanceof MockAnchor &&
+          this.hasAttribute("download")
+        ) {
+          return this;
+        }
+        return null;
+      }
+    }
+
+    class MockScript extends MockElement {
+      constructor() {
+        super("SCRIPT");
+      }
+      get src() {
+        return this.getAttribute("src") || "";
+      }
+      set src(v) {
+        this.setAttribute("src", v);
+      }
+    }
+
+    const nativeClicks = [];
+    class MockAnchor extends MockElement {
+      constructor() {
+        super("A");
+      }
+      get href() {
+        return this.getAttribute("href") || "";
+      }
+      set href(v) {
+        this.setAttribute("href", v);
+      }
+      get download() {
+        return this.getAttribute("download") || "";
+      }
+      set download(v) {
+        this.setAttribute("download", v);
+      }
+      click() {
+        nativeClicks.push({ href: this.href, download: this.download });
+      }
+    }
+
+    class MockImage extends MockElement {
+      constructor() {
+        super("IMG");
+      }
+      get src() {
+        return this.getAttribute("src") || "";
+      }
+      set src(v) {
+        this._attrs.set("src", String(v));
+      }
+      get srcset() {
+        return this.getAttribute("srcset") || "";
+      }
+      set srcset(v) {
+        this._attrs.set("srcset", String(v));
+      }
+    }
+
+    class MockMedia extends MockElement {
+      constructor(tag = "VIDEO") {
+        super(tag);
+      }
+      get src() {
+        return this.getAttribute("src") || "";
+      }
+      set src(v) {
+        this._attrs.set("src", String(v));
+      }
+    }
+
+    class MockSvgImage extends MockElement {
+      constructor() {
+        super("image", "http://www.w3.org/2000/svg");
+      }
+    }
+
+    const docTarget = new EventTarget();
+    const headEl = new MockElement("HEAD");
+    const bodyEl = new MockElement("BODY");
+    const doc = {
+      baseURI: "https://app.chost.dev/",
+      documentElement: new MockElement("HTML"),
+      head: headEl,
+      body: bodyEl,
+      createElement(tag) {
+        if (tag === "a") return new MockAnchor();
+        if (tag === "script") return new MockScript();
+        return new MockElement(tag.toUpperCase());
+      },
+      addEventListener: docTarget.addEventListener.bind(docTarget),
+      dispatchEvent: docTarget.dispatchEvent.bind(docTarget),
+    };
+
+    const config = {
+      assetCdnPrefix: "",
+      assetIntegrity: { "/codexhost-settings.js": settingsSri },
+      tunnelOnly: false,
+      moduleLoader: null,
+    };
+    const env = {
+      window: { location: new URL("https://app.chost.dev/") },
+      location: new URL("https://app.chost.dev/"),
+      document: doc,
+      URL: MockURL,
+      Node: MockNode,
+      Element: MockElement,
+      HTMLScriptElement: MockScript,
+      HTMLAnchorElement: MockAnchor,
+      HTMLImageElement: MockImage,
+      HTMLMediaElement: MockMedia,
+      SVGImageElement: MockSvgImage,
+      __CODEXHOST_DOWNLOAD_REVOKE_DELAY_MS__: 15,
+      __CODEXHOST_MAX_AV_MEDIA_BYTES__: 1024,
+    };
+
+    const domProxies = installNoSwDomProxies(() => harness.session, config, env);
+
+    try {
+      // 1. Dynamic <script src="codexhost-settings.js"> WITHOUT CDN -> fetched via E2EE Blob & revoked on load.
+      const s1 = new MockScript();
+      s1.src = "codexhost-settings.js";
+      headEl.append(s1);
+      await new Promise((r) => setTimeout(r, 40));
+      assert.ok(s1.src.startsWith("blob:https://app.chost.dev/test-"));
+      assert.equal(await createdBlobs.get(s1.src).text(), settingsCode);
+      const blobToRevoke = s1.src;
+      s1.dispatchEvent(new Event("load"));
+      assert.ok(revokedBlobs.includes(blobToRevoke));
+
+      // 2. Dynamic <script src="codexhost-settings.js"> WITH CDN + SRI -> rewritten directly to CDN with integrity.
+      config.assetCdnPrefix = "https://cdn.example.test/1.0.0";
+      const s2 = new MockScript();
+      s2.src = "codexhost-settings.js";
+      headEl.appendChild(s2);
+      assert.equal(s2.src, "https://cdn.example.test/1.0.0/codexhost-settings.js");
+      assert.equal(s2.getAttribute("crossorigin"), "anonymous");
+      assert.equal(s2.getAttribute("integrity"), settingsSri);
+
+      // 3. Dynamic <script src="/plugins/demo/client.js?rev=1"> -> always over E2EE tunnel Blob.
+      const s3 = new MockScript();
+      s3.src = "/plugins/demo/client.js?rev=1";
+      headEl.appendChild(s3);
+      await new Promise((r) => setTimeout(r, 40));
+      assert.ok(s3.src.startsWith("blob:https://app.chost.dev/test-"));
+      assert.equal(await createdBlobs.get(s3.src).text(), "console.log('plugin');");
+
+      // 4. Document capture-phase click on attached <a download="report.pdf"> AND detached a.click() with Content-Disposition.
+      const attachedA = new MockAnchor();
+      attachedA.href = "/api/workspace-file/download?id=1";
+      attachedA.download = "report.pdf";
+      const clickEv = new Event("click", { cancelable: true });
+      Object.defineProperty(clickEv, "target", { value: attachedA });
+      doc.dispatchEvent(clickEv);
+      assert.equal(clickEv.defaultPrevented, true);
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(nativeClicks.length, 1);
+      assert.equal(nativeClicks[0].download, "report.pdf");
+      assert.ok(nativeClicks[0].href.startsWith("blob:"));
+      assert.equal(await createdBlobs.get(nativeClicks[0].href).text(), "PDF-DATA");
+
+      const detachedA = new MockAnchor();
+      detachedA.href = "/api/workspace-file/download?id=2";
+      detachedA.setAttribute("download", "");
+      detachedA.click();
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(nativeClicks.length, 2);
+      assert.equal(nativeClicks[1].download, "测试.txt");
+      assert.equal(await createdBlobs.get(nativeClicks[1].href).text(), "HELLO-CN");
+      assert.ok(revokedBlobs.includes(nativeClicks[0].href));
+
+      // 5. Video/media NEVER cached in mediaBlobCache, aborts on src change / removeAttribute, enforces cap, revokes one-shot URLs.
+      const vid = new MockMedia("VIDEO");
+      vid.src = "/api/workspace-file/video?id=hang";
+      await new Promise((r) => setTimeout(r, 25));
+      vid.src = "/api/workspace-file/video?id=small";
+      await new Promise((r) => setTimeout(r, 40));
+      assert.ok(harness.rstStreams.length >= 1, "expected MUX_STREAM_RST when video src changed");
+      assert.ok(vid.src.startsWith("blob:"));
+      const smallVidBlob = vid.src;
+      assert.equal(domProxies.mediaBlobCache.size, 0, "video must never enter mediaBlobCache");
+
+      // removeAttribute("src") revokes the one-shot video Blob URL.
+      vid.removeAttribute("src");
+      assert.ok(revokedBlobs.includes(smallVidBlob));
+
+      // Huge video exceeding cap (1024 B in test env) aborts cleanly without setting a Blob URL.
+      const hugeVid = new MockMedia("VIDEO");
+      hugeVid.src = "/api/workspace-file/video?id=huge";
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(hugeVid.src, "");
+
+      // /api/workspace-file/media on <img> never caches, whereas /role-avatars/* DOES cache.
+      const mediaImg = new MockImage();
+      mediaImg.src = "/api/workspace-file/media?id=1";
+      await new Promise((r) => setTimeout(r, 40));
+      assert.ok(mediaImg.src.startsWith("blob:"));
+      assert.equal(domProxies.mediaBlobCache.size, 0);
+
+      const avatarImg = new MockImage();
+      avatarImg.src = "/role-avatars/alice.png";
+      await new Promise((r) => setTimeout(r, 40));
+      assert.ok(avatarImg.src.startsWith("blob:"));
+      assert.equal(domProxies.mediaBlobCache.size, 1);
+
+      // 6. srcset on <img> & href / xlink:href on SVG <image>.
+      const respImg = new MockImage();
+      respImg.srcset = "/role-avatars/alice.png 1x, /harness-icons/codex.png 2x";
+      await new Promise((r) => setTimeout(r, 40));
+      assert.match(respImg.srcset, /^blob:[^\s]+ 1x, blob:[^\s]+ 2x$/);
+
+      const svgImg1 = new MockSvgImage();
+      svgImg1.setAttribute("href", "/harness-icons/codex.png");
+      const svgImg2 = new MockSvgImage();
+      svgImg2.setAttributeNS("http://www.w3.org/1999/xlink", "xlink:href", "/role-avatars/svg.png");
+      await new Promise((r) => setTimeout(r, 40));
+      assert.ok(svgImg1.getAttribute("href").startsWith("blob:"));
+      assert.ok(svgImg2.getAttribute("xlink:href").startsWith("blob:"));
+    } finally {
+      harness.session.close();
+    }
+  });
+
+  it("loads and executes multi-file ES module graphs (static, re-export, diamond, relative ../, import.meta.url, dynamic import, SRI, cycles) in Tunnel-Only No-SW Mode", async () => {
+    const files = {
+      "/shared/state.js": `
+        export let count = 0;
+        export function bump(n = 1) { count += n; return count; }
+      `,
+      "/assets/leaf.js": `
+        export const LEAF_TAG = "leaf-ok";
+      `,
+      "/assets/reexport.js": `
+        export * from "./leaf.js";
+        export { bump as bumpShared } from "../shared/state.js";
+      `,
+      "/assets/chunk.js": `
+        import { bump } from "../shared/state.js";
+        // Fake string must not be rewritten by naive regex:
+        export const fakeLiteral = "import x from './does-not-exist.js'";
+        export function runChunk() { return bump(10); }
+      `,
+      "/assets/lazy.js": `
+        import { bump } from "../shared/state.js";
+        export const lazyValue = "lazy:" + bump(100);
+      `,
+      "/assets/entry.js": `
+        import { runChunk, fakeLiteral } from "./chunk.js";
+        import { LEAF_TAG, bumpShared } from "./reexport.js";
+        export const workerUrl = new URL("./pdf.worker.js", import.meta.url).href;
+        export async function runAll() {
+          const a = runChunk();
+          const b = bumpShared(5);
+          const lazy = await import("./lazy.js");
+          return { a, b, leaf: LEAF_TAG, lazy: lazy.lazyValue, fakeLiteral, workerUrl };
+        }
+      `,
+    };
+
+    const sriMap = {};
+    for (const [p, src] of Object.entries(files)) {
+      sriMap[p] = await computeSha256Sri(utf8Encode(src));
+    }
+
+    const harness = await createLoopbackSession(async (req) => {
+      if (files[req.path]) {
+        return {
+          status: 200,
+          headers: { "content-type": "text/javascript" },
+          body: files[req.path],
+        };
+      }
+      return { status: 404, body: "not found" };
+    });
+
+    const prevTunnelImport = globalThis.__CODEXHOST_TUNNEL_IMPORT__;
+    try {
+      const loader = createTunnelModuleLoader({
+        origin: "https://app.chost.dev",
+        getIntegrity: (p) => sriMap[p] || null,
+        fetchModuleText: async (modPath) => {
+          const res = await fetchOverSessionNoSw(
+            harness.session,
+            new URL(modPath, "https://app.chost.dev"),
+            { method: "GET" },
+            null,
+          );
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          return await res.text();
+        },
+        // Use data: ESM URLs so Node's native `import()` executes the rewritten graph end-to-end!
+        createBlobUrl: (code) =>
+          `data:text/javascript;base64,${Buffer.from(code, "utf8").toString("base64")}`,
+      });
+
+      const entryUrl = await loader.loadModule("/assets/entry.js");
+      const mod = await import(entryUrl);
+      const result = await mod.runAll();
+
+      assert.deepEqual(result, {
+        a: 10,
+        b: 15,
+        leaf: "leaf-ok",
+        lazy: "lazy:115",
+        fakeLiteral: "import x from './does-not-exist.js'",
+        workerUrl: "https://app.chost.dev/assets/pdf.worker.js",
+      });
+
+      // Tampered SRI must fail module loading cleanly.
+      const badLoader = createTunnelModuleLoader({
+        origin: "https://app.chost.dev",
+        getIntegrity: () => sriMap["/assets/leaf.js"],
+        fetchModuleText: async () => "export const tampered = true;",
+        createBlobUrl: (code) => `blob:test/${code.length}`,
+      });
+      await assert.rejects(
+        () => badLoader.loadModule("/assets/tampered.js"),
+        /SRI verification failed/,
+      );
+
+      // Circular static imports emit an importmap during initial boot without deadlocking.
+      const cycleFiles = {
+        "/assets/a.js": `import { b } from "./b.js"; export const a = () => b;`,
+        "/assets/b.js": `import { a } from "./a.js"; export const b = () => a;`,
+      };
+      let injectedMap = null;
+      const cycleLoader = createTunnelModuleLoader({
+        origin: "https://app.chost.dev",
+        fetchModuleText: async (p) => cycleFiles[p],
+        createBlobUrl: (_code, p) => `blob:https://app.chost.dev${p}`,
+        canUseImportMap: () => true,
+        injectImportMap: (map) => {
+          injectedMap = map;
+        },
+      });
+      const cycleEntry = await cycleLoader.loadModule("/assets/a.js", { allowImportMap: true });
+      assert.equal(cycleEntry, "blob:https://app.chost.dev/assets/a.js");
+      assert.deepEqual(injectedMap, {
+        imports: {
+          "https://app.chost.dev/assets/b.js": "blob:https://app.chost.dev/assets/b.js",
+          "https://app.chost.dev/assets/a.js": "blob:https://app.chost.dev/assets/a.js",
+        },
+      });
+
+      // Proxied Worker intercepts same-origin /assets/* module workers & /preview/* classic workers.
+      const prevLoc = globalThis.location;
+      globalThis.location = new URL("https://app.chost.dev/");
+      const spawnedWorkers = [];
+      class FakeBaseWorker extends EventTarget {
+        constructor(url, opts) {
+          super();
+          this.url = url;
+          this.opts = opts;
+          this.posted = [];
+          spawnedWorkers.push(this);
+        }
+        postMessage(msg) {
+          this.posted.push(msg);
+          queueMicrotask(() => {
+            this.dispatchEvent(new MessageEvent("message", { data: `ack:${msg}` }));
+          });
+        }
+        terminate() {
+          this.terminated = true;
+        }
+      }
+      try {
+        const ProxiedWorker = createProxiedWorkerClass(() => harness.session, {
+          getModuleLoader: () => loader,
+          BaseWorker: FakeBaseWorker,
+        });
+        const modWorker = new ProxiedWorker("/assets/leaf.js", { type: "module" });
+        const workerReply = await new Promise((resolve) => {
+          modWorker.onmessage = (ev) => resolve(ev.data);
+          modWorker.postMessage("ping-mod");
+        });
+        assert.equal(workerReply, "ack:ping-mod");
+        assert.equal(spawnedWorkers.length, 1);
+        assert.ok(spawnedWorkers[0].url.startsWith("data:text/javascript;base64,"));
+        modWorker.terminate();
+        assert.equal(spawnedWorkers[0].terminated, true);
+      } finally {
+        if (prevLoc === undefined) delete globalThis.location;
+        else globalThis.location = prevLoc;
+      }
+    } finally {
+      if (prevTunnelImport === undefined) delete globalThis.__CODEXHOST_TUNNEL_IMPORT__;
+      else globalThis.__CODEXHOST_TUNNEL_IMPORT__ = prevTunnelImport;
+      harness.session.close();
+    }
+  });
+});
+
+describe("Relay v2 __CODEXHOST_RELAY_V2__ global bridge contract", () => {
+  it("exposes hostId, noSw, updateCurrentHostKey, and signOut cleanly", () => {
+    const store = new Map();
+    const prevStorage = globalThis.localStorage;
+    const prevGlobal = globalThis.__CODEXHOST_RELAY_V2__;
+    globalThis.localStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+    };
+
+    class InertWs {
+      constructor() {
+        this.readyState = 0;
+        this.closed = false;
+      }
+      close() {
+        this.closed = true;
+        this.readyState = 3;
+      }
+    }
+
+    try {
+      const app = new ShellApp({ WebSocketImpl: InertWs });
+      const bridge = globalThis.__CODEXHOST_RELAY_V2__;
+      assert.equal(bridge.hostId, "");
+      assert.equal(bridge.noSw, false);
+      assert.equal(bridge.getState().noSw, false);
+
+      // Connect sets hostId BEFORE SPA mounts.
+      app.connect({
+        relayUrl: "https://ws.chost.dev",
+        hostId: "host-track-c-01",
+        key: "initial-psk-111",
+        label: "Studio Mac",
+      });
+      assert.equal(bridge.hostId, "host-track-c-01");
+      assert.equal(bridge.getState().hostId, "host-track-c-01");
+      assert.equal(bridge.getCurrentHostName(), "Studio Mac");
+      assert.equal(app.session.key, "initial-psk-111");
+
+      // updateCurrentHostKey validates input, updates localStorage & session key without closing session.
+      assert.equal(bridge.updateCurrentHostKey(""), false);
+      assert.equal(bridge.updateCurrentHostKey("   "), false);
+      assert.equal(bridge.updateCurrentHostKey(null), false);
+      assert.equal(bridge.updateCurrentHostKey("rotated-psk-999"), true);
+      assert.equal(app.session.key, "rotated-psk-999");
+      assert.equal(app.session._closedByUser, false);
+      const savedAfterRotate = JSON.parse(store.get("codexhost.relayV2.hosts.v1"));
+      assert.equal(savedAfterRotate[0].key, "rotated-psk-999");
+
+      // noSw getter & getState().noSw stay in sync.
+      app.noSw = true;
+      assert.equal(bridge.noSw, true);
+      assert.equal(bridge.getState().noSw, true);
+
+      // signOut disconnects session, unbinds SW bridge, clears active host + saved PSK.
+      let swUnbound = 0;
+      app.swBridge = {
+        unbind() {
+          swUnbound += 1;
+        },
+      };
+      const prevSession = app.session;
+      bridge.signOut();
+      assert.equal(prevSession._closedByUser, true);
+      assert.equal(swUnbound, 1);
+      assert.equal(bridge.hostId, "");
+      assert.equal(bridge.noSw, false);
+      assert.equal(store.get("codexhost.relayV2.activeHost.v1"), undefined);
+      assert.deepEqual(JSON.parse(store.get("codexhost.relayV2.hosts.v1")), []);
+    } finally {
+      if (prevStorage === undefined) delete globalThis.localStorage;
+      else globalThis.localStorage = prevStorage;
+      if (prevGlobal === undefined) delete globalThis.__CODEXHOST_RELAY_V2__;
+      else globalThis.__CODEXHOST_RELAY_V2__ = prevGlobal;
     }
   });
 });

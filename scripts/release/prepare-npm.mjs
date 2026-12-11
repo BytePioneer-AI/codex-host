@@ -592,7 +592,8 @@ const updateEnvironment = {
 const remoteSshBootstrapEnvironment = [
   "CODEX_INSTALL_DIR",
   "CODEXHOST_DATA_DIR",
-  // Retired; older remote profile blocks still export it.
+  // Strip retired CODEXHOST_DEFAULT_AGENT from legacy managed SSH login profiles;
+  // removable once managed SSH profiles are regenerated without it.
   "CODEXHOST_DEFAULT_AGENT",
   "CODEXHOST_HOST_NODE_PATH",
   "CODEXHOST_HOST_RUNTIME_PATH",

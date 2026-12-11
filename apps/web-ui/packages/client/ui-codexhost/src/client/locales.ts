@@ -431,6 +431,12 @@ export const en = {
   "connectDevices.relay.jumpBanner.dismiss": "Dismiss",
   "connectDevices.selfRelay.v2Off":
     "Connect through your own single-binary relay server. Works on any port, IP, or reverse proxy without wildcard DNS.",
+  "connectDevices.selfRelay.v2Step1Title": "Run on your Linux server",
+  "connectDevices.selfRelay.v2CopyCmd": "Copy",
+  "connectDevices.selfRelay.v2Step1Hint":
+    "~8 MB single binary (no Docker, works on bare IP). Prints your pairing link when done.",
+  "connectDevices.selfRelay.v2Step2Title": "Paste the pairing link",
+  "connectDevices.selfRelay.v2ManualKeyToggle": "Enter access key manually",
   "connectDevices.selfRelay.v2Url": "Relay URL or pairing link",
   "connectDevices.selfRelay.v2UrlHint":
     "Paste the link from codexhost-relay-v2 link, or enter any https:// / http:// address with optional port or path.",
@@ -1945,6 +1951,12 @@ export const zh: Record<ImportLocaleKey, string> = {
   "connectDevices.relay.jumpBanner.dismiss": "关闭提示",
   "connectDevices.selfRelay.v2Off":
     "使用自建单二进制中转服务器，支持任意端口、路径或 IP，无需泛解析域名与证书申请。",
+  "connectDevices.selfRelay.v2Step1Title": "在你的 Linux 服务器运行",
+  "connectDevices.selfRelay.v2CopyCmd": "复制",
+  "connectDevices.selfRelay.v2Step1Hint":
+    "约 8 MB 单二进制（免 Docker、纯 IP 可用），运行完毕后终端会打印配对链接。",
+  "connectDevices.selfRelay.v2Step2Title": "粘贴服务器输出的配对链接",
+  "connectDevices.selfRelay.v2ManualKeyToggle": "手动填写访问密钥",
   "connectDevices.selfRelay.v2Url": "中转地址或配对链接",
   "connectDevices.selfRelay.v2UrlHint":
     "可直接粘贴 codexhost-relay-v2 link 输出的完整链接，或手填带端口/路径的 https:// 或 http:// 地址。",

@@ -10,7 +10,21 @@ codexhost 当前支持两代自建中转：
 
 源码位于 `services/relay-v2/`（独立 `go.mod`，内嵌 `web-shell/`），每次 GitHub Release 自动附带 Linux `amd64` / `arm64` 约 8 MB 的静态单二进制——**零 Docker、零 Go、零 `git clone`**，内存占用约 20–30 MB RSS。
 
-### 第一步：下载预编译单二进制
+### 最快开始：一键脚本安装（Linux）
+
+SSH 登录 Linux 服务器，运行一条命令即可自动下载二进制、配置 `systemd` 后台常驻并打印配对链接（重复运行可平滑升级，保留已有密钥与证书）：
+
+```bash
+# 纯 IP 无域名（默认自签 TLS，监听 TCP 18443；请在防火墙/云安全组放行 TCP 18443）
+curl -fsSL https://raw.githubusercontent.com/BytePioneer-AI/codex-host/main/services/relay-v2/install.sh | sudo bash
+
+# 有域名，挂在 Nginx / Caddy / Cloudflare 反向代理后（监听 127.0.0.1:8080）
+curl -fsSL https://raw.githubusercontent.com/BytePioneer-AI/codex-host/main/services/relay-v2/install.sh | sudo bash -s -- --domain relay.example.com
+```
+
+脚本支持 `--port <端口>`、`--public-url <地址>`、`--version <版本>`、`--data-dir <目录>` 等参数（完整源码见 [`services/relay-v2/install.sh`](../../services/relay-v2/install.sh)）。如果希望手动逐步控制每一步，可按下方手动部署步骤操作。
+
+### 手动部署：第一步：下载预编译单二进制
 
 SSH 登录 Linux 服务器，直接下载最新预编译静态二进制（非 root 用户在命令前加 `sudo`）：
 

@@ -533,9 +533,11 @@ export function ConnectionCard({
               </div>
             </div>
           )}
-          {method === "self-hosted-relay" && relay !== undefined && (
-            <SelfHostedRelayHelp t={t} protocol={activeRelayProtocol} />
-          )}
+          {method === "self-hosted-relay" &&
+            relay !== undefined &&
+            activeRelayProtocol !== "v2" && (
+              <SelfHostedRelayHelp t={t} protocol={activeRelayProtocol} />
+            )}
         </div>
       </div>
       {extras.length > 0 && (

@@ -359,33 +359,33 @@ export const en = {
   "connectDevices.relay.closeFirst":
     "Turn off the active relay before switching or changing its control address.",
   "connectDevices.relay.protocolLabel": "Relay mode",
-  "connectDevices.relay.protocolV2": "Fast Relay v2",
+  "connectDevices.relay.protocolV2": "Remote Access v2 (Recommended)",
   "connectDevices.relay.protocolV1": "Legacy v1",
   "connectDevices.relay.protocolV2Desc":
-    "Instant setup with no certificate wait. Ready to scan immediately.",
-  "connectDevices.relay.protocolV1Desc": "Legacy subdomain mode with automatic TLS certificate.",
+    "True end-to-end encryption, instant background resume, and one-click multi-computer switching.",
+  "connectDevices.relay.protocolV1Desc": "Legacy subdomain mode.",
   "connectDevices.relay.v2Hint":
     "Ready across networks with no phone app needed. Scan the QR code or open the link below.",
   "connectDevices.relay.v2Off":
-    "Instant remote access through the official relay. Only encrypted traffic is forwarded.",
+    "Zero-knowledge E2EE remote access. Instant launch, millisecond resume.",
   "connectDevices.relay.v2Connecting": "Connecting to relay…",
   "connectDevices.relay.draining": "Relay server is restarting. Reconnecting automatically.",
   "connectDevices.relay.unauthorized":
     "Access key was rejected by the relay server. Check your key and try again.",
   "connectDevices.relay.openLink": "Open remote access link",
-  "connectDevices.relay.v2Upgrade.title": "Switch to Fast Relay v2",
+  "connectDevices.relay.v2Upgrade.title": "Upgrade to Remote Access v2",
   "connectDevices.relay.v2Upgrade.description":
-    "No certificate wait, faster page loads, and a multi-computer switcher. Relay v1 stays online while switching so nothing drops.",
+    "True end-to-end encryption, ultra-fast loads, millisecond background resume, and one-click multi-computer switching.",
   "connectDevices.relay.v2Upgrade.peersSummary":
     "Will sync {online} online remote peer(s) ({offline} offline skipped with config intact).",
   "connectDevices.relay.v2Upgrade.peersOnlineOnly":
     "Will sync {online} online remote peer(s) automatically.",
   "connectDevices.relay.v2Upgrade.peersOfflineOnly":
     "{offline} offline remote peer(s) will be skipped with saved config intact.",
-  "connectDevices.relay.v2Upgrade.cta": "Switch to Relay v2",
-  "connectDevices.relay.v2Migrate.title": "Switch to Relay v2",
+  "connectDevices.relay.v2Upgrade.cta": "Upgrade to v2",
+  "connectDevices.relay.v2Migrate.title": "Upgrade to Remote Access v2",
   "connectDevices.relay.v2Migrate.description":
-    "Builds the new Relay v2 tunnel and syncs online peers before turning off v1. Automatically rolls back if v2 cannot connect.",
+    "Zero-drop seamless upgrade with automatic rollback if anything fails.",
   "connectDevices.relay.v2Migrate.inspecting": "Checking paired remote peers…",
   "connectDevices.relay.v2Migrate.inspectFailed": "Could not inspect remote peers: {message}",
   "connectDevices.relay.v2Migrate.noPeers":
@@ -1880,28 +1880,27 @@ export const zh: Record<ImportLocaleKey, string> = {
   "connectDevices.relay.inUse": "当前使用",
   "connectDevices.relay.closeFirst": "请先关闭当前中转，再切换中转或修改控制地址。",
   "connectDevices.relay.protocolLabel": "中转模式",
-  "connectDevices.relay.protocolV2": "轻量中转 v2（推荐）",
+  "connectDevices.relay.protocolV2": "远程访问 v2（推荐）",
   "connectDevices.relay.protocolV1": "兼容旧版 v1",
-  "connectDevices.relay.protocolV2Desc": "免证书秒连，开启即可扫码打开。",
-  "connectDevices.relay.protocolV1Desc": "旧版独立子域名与自动证书模式。",
+  "connectDevices.relay.protocolV2Desc": "端到端零信任加密、切后台毫秒恢复，多台电脑一键秒切。",
+  "connectDevices.relay.protocolV1Desc": "旧版独立子域名模式。",
   "connectDevices.relay.v2Hint": "已就绪，手机扫码或点击下方链接即可跨网秒开。",
-  "connectDevices.relay.v2Off": "官方轻量中转，免证书即开即用，只转发加密内容。",
+  "connectDevices.relay.v2Off": "端到端零信任加密，极速秒开、切后台毫秒恢复。",
   "connectDevices.relay.v2Connecting": "正在连接中转…",
   "connectDevices.relay.draining": "中转服务器正在重启，正在自动重连。",
   "connectDevices.relay.unauthorized": "中转服务器拒绝了访问密钥，请检查密钥后重试。",
   "connectDevices.relay.openLink": "打开远程访问链接",
-  "connectDevices.relay.v2Upgrade.title": "升级到轻量中转 v2",
+  "connectDevices.relay.v2Upgrade.title": "升级至远程访问 v2",
   "connectDevices.relay.v2Upgrade.description":
-    "免证书等待、加载更快，并支持多台电脑快捷切换。迁移期间旧通道保持在线，确认连通后再自动收尾。",
+    "端到端零信任加密、首屏极速秒开、切后台毫秒级无感恢复，支持多台电脑一键切换。",
   "connectDevices.relay.v2Upgrade.peersSummary":
     "将同步更新 {online} 台在线远程电脑（{offline} 台离线节点将跳过并保留原配置）。",
   "connectDevices.relay.v2Upgrade.peersOnlineOnly": "将自动同步更新 {online} 台在线远程电脑。",
   "connectDevices.relay.v2Upgrade.peersOfflineOnly":
     "{offline} 台离线远程电脑将跳过并保留原有配置。",
-  "connectDevices.relay.v2Upgrade.cta": "一键升级到新版",
-  "connectDevices.relay.v2Migrate.title": "一键升级到轻量中转 v2",
-  "connectDevices.relay.v2Migrate.description":
-    "先建立新版 v2 通道并同步在线远程电脑，确认连通后再关闭旧版 v1；若新版未连通会自动回退。",
+  "connectDevices.relay.v2Upgrade.cta": "一键升级到 v2",
+  "connectDevices.relay.v2Migrate.title": "一键升级至远程访问 v2",
+  "connectDevices.relay.v2Migrate.description": "全程无感切换、旧连接不断线，异常自动回退。",
   "connectDevices.relay.v2Migrate.inspecting": "正在检查已配对的远程电脑…",
   "connectDevices.relay.v2Migrate.inspectFailed": "无法检查远程电脑状态：{message}",
   "connectDevices.relay.v2Migrate.noPeers": "当前未配对远程电脑，仅切换本机中转通道至新版 v2。",

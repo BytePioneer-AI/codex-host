@@ -120,7 +120,7 @@ go build -trimpath -ldflags="-s -w" -o codexhost-relay-v2 ./cmd/codexhost-relay-
 - **静态前端与按版本 CDN**：二进制默认内置 E2EE 引导壳；可通过 `--cdn-base-url` 指定按电脑版本号托管的前端静态资源基址（找不到对应版本、未配置 CDN 或浏览器处于自签 No-SW 模式时，自动回退经加密隧道从电脑拉取），也可通过 `--web-dir` 覆盖内置目录。
 - **连接限额与流量/速率保护**：
   - `--max-conns`、`--max-clients-per-host`：限制总 WebSocket 连接数与单台电脑并发客户端数。
-  - `--monthly-quota <size>`（如 `850GB`，默认 `0` 不限）：节点级 UTC 自然月转发流量硬上限，适合自建或社区捐赠节点防止 VPS 超额计费。达限后 `/v2/info` 返回 `"quotaExceeded": true`，新旧数据隧道以 `4429`（`monthly_quota_exceeded`）干净关闭，且已用月流量持久化在 `<data-dir>/stats.json` 中，重启不丢账。
+  - `--monthly-quota <size>`（如 `850GB`，默认 `0` 不限）与 `--billing-day <1..28>`（默认 `1`，按 UTC 计费周期起算日统计）：节点级计费周期转发流量保护，适合自建或社区捐赠节点匹配 VPS 账单日并防止超额计费。用量达到 **90%** 时进入软排空（`/v2/info` 返回 `"quotaDraining": true`，向在线连接广播 `drain` 通知并拒绝新 `/v2/connect/*` 隧道，存量隧道可平稳完成），达到 **100%** 硬上限后 `/v2/info` 返回 `"quotaExceeded": true` 并以 `4429`（`monthly_quota_exceeded`）关闭全部数据隧道；已用流量持久化在 `<data-dir>/stats.json`，重启不丢账，进入下个计费周期或调高配额后自动恢复。
   - `--daily-quota <size>`（如 `10GB`，默认 `0` 不限）：单台电脑 UTC 日转发流量上限；超限仅关闭该电脑数据隧道（`4429` `daily_quota_exceeded`），保持控制连接在线避免重连风暴。
   - `--rate <size>`（如 `10MB`，默认 `0` 不限）：单台电脑双向令牌桶限速（字节/秒），支持 `KB`/`MB`/`GB`/`TB` 与 `KiB`/`MiB`/`GiB`/`TiB`。
 - **持久化统计、纯聚合状态页与管理接口**：

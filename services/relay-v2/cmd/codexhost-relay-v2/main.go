@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -85,6 +86,7 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 	fs.IntVar(&cfg.MaxClientsPerHost, "max-clients-per-host", cfg.MaxClientsPerHost, "maximum concurrent paired/pending clients per host")
 	var monthlyQuotaStr, dailyQuotaStr, rateStr string
 	fs.StringVar(&monthlyQuotaStr, "monthly-quota", "0", "node-wide UTC monthly relay traffic cap (e.g. 850GB, 0 = unlimited)")
+	fs.IntVar(&cfg.BillingDay, "billing-day", cfg.BillingDay, "UTC billing-cycle start day of month (1..28, default 1)")
 	fs.StringVar(&dailyQuotaStr, "daily-quota", "0", "per-host UTC daily relay traffic cap (e.g. 10GB, 0 = unlimited)")
 	fs.StringVar(&rateStr, "rate", "0", "per-host bidirectional throughput cap in bytes/sec (e.g. 10MB, 0 = unlimited)")
 	fs.StringVar(&cfg.AdminListen, "admin-listen", "", "optional separate HTTP listen address for protected admin API and /status (recommended loopback, e.g. 127.0.0.1:8444)")
@@ -112,6 +114,9 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 	if cfg.RateBytesPerSec, err = relay.ParseByteSize(rateStr); err != nil {
 		return fmt.Errorf("invalid --rate: %w", err)
 	}
+	if err := relay.ValidateBillingDay(cfg.BillingDay); err != nil {
+		return fmt.Errorf("invalid --billing-day: %w", err)
+	}
 
 	srv, err := relay.NewServer(cfg)
 	if err != nil {
@@ -131,10 +136,14 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 		ln = tls.NewListener(ln, tlsCfg)
 	}
 
+	// Silence net/http's default error log because it embeds remote client IP addresses.
+	discardErrLog := log.New(io.Discard, "", 0)
+
 	httpServer := &http.Server{
 		Handler:           srv,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
+		ErrorLog:          discardErrLog,
 	}
 
 	var adminServer *http.Server
@@ -149,6 +158,7 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 			Handler:           srv.AdminHandler(),
 			ReadHeaderTimeout: 10 * time.Second,
 			IdleTimeout:       60 * time.Second,
+			ErrorLog:          discardErrLog,
 		}
 	}
 

@@ -306,8 +306,8 @@ func TestAdminPolicyUpdateAndRestartPrecedence(t *testing.T) {
 		t.Fatalf("expected 400 for negative rate, got %d", badResp.StatusCode)
 	}
 
-	// Update rateBytesPerSec=50000 and monthlyQuotaBytes=0 (explicitly unlimited), leaving dailyQuotaBytes untouched.
-	okResp, err := http.Post(adminTS1.URL+"/api/policy", "application/json", strings.NewReader(`{"rateBytesPerSec":50000,"monthlyQuotaBytes":0}`))
+	// Update rateBytesPerSec=50000, monthlyQuotaBytes=0 (explicitly unlimited), billingDay=15, leaving dailyQuotaBytes untouched.
+	okResp, err := http.Post(adminTS1.URL+"/api/policy", "application/json", strings.NewReader(`{"rateBytesPerSec":50000,"monthlyQuotaBytes":0,"billingDay":15}`))
 	if err != nil {
 		t.Fatalf("POST policy: %v", err)
 	}
@@ -319,8 +319,28 @@ func TestAdminPolicyUpdateAndRestartPrecedence(t *testing.T) {
 	if okResp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200, got %d", okResp.StatusCode)
 	}
-	if updated.RateBytesPerSec != 50000 || updated.DailyQuotaBytes != 2000 || updated.MonthlyQuotaBytes != 0 {
+	if updated.RateBytesPerSec != 50000 || updated.DailyQuotaBytes != 2000 || updated.MonthlyQuotaBytes != 0 || updated.BillingDay != 15 {
 		t.Fatalf("unexpected updated policy: %+v", updated)
+	}
+
+	// billingDay=0 keeps existing billingDay (15); out-of-range (29) returns 400.
+	keepResp, err := http.Post(adminTS1.URL+"/api/policy", "application/json", strings.NewReader(`{"billingDay":0}`))
+	if err != nil {
+		t.Fatalf("POST keep billingDay: %v", err)
+	}
+	var kept PolicySnapshot
+	_ = json.NewDecoder(keepResp.Body).Decode(&kept)
+	_ = keepResp.Body.Close()
+	if keepResp.StatusCode != http.StatusOK || kept.BillingDay != 15 {
+		t.Fatalf("expected billingDay=0 to keep 15, got status=%d policy=%+v", keepResp.StatusCode, kept)
+	}
+	badDayResp, err := http.Post(adminTS1.URL+"/api/policy", "application/json", strings.NewReader(`{"billingDay":29}`))
+	if err != nil {
+		t.Fatalf("POST bad billingDay: %v", err)
+	}
+	_ = badDayResp.Body.Close()
+	if badDayResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for billingDay=29, got %d", badDayResp.StatusCode)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -328,7 +348,7 @@ func TestAdminPolicyUpdateAndRestartPrecedence(t *testing.T) {
 	env1.srv.Drain(ctx)
 	_ = env1.httpSrv.Shutdown(ctx)
 
-	// Restart with different CLI defaults: persisted API overrides (rate=50000, monthly=0) win,
+	// Restart with different CLI defaults: persisted API overrides (rate=50000, monthly=0, billingDay=15) win,
 	// while non-overridden dailyQuotaBytes picks up the new CLI default (9000).
 	env2 := startTestRelay(t, Config{
 		Open:              true,
@@ -336,11 +356,84 @@ func TestAdminPolicyUpdateAndRestartPrecedence(t *testing.T) {
 		RateBytesPerSec:   1111,
 		DailyQuotaBytes:   9000,
 		MonthlyQuotaBytes: 7777,
+		BillingDay:        5,
 	})
 	snap := env2.srv.StatsSnapshot(30, "", false)
-	if snap.Policy.RateBytesPerSec != 50000 || snap.Policy.MonthlyQuotaBytes != 0 || snap.Policy.DailyQuotaBytes != 9000 {
+	if snap.Policy.RateBytesPerSec != 50000 || snap.Policy.MonthlyQuotaBytes != 0 || snap.Policy.DailyQuotaBytes != 9000 || snap.Policy.BillingDay != 15 {
 		t.Fatalf("unexpected policy precedence after restart: %+v", snap.Policy)
 	}
+	if snap.CurrentMonth.BillingDay != 15 {
+		t.Fatalf("expected stats currentMonth.billingDay=15 after restart, got %d", snap.CurrentMonth.BillingDay)
+	}
+}
+
+func TestHighLoad75PercentPreUpgradeRejection(t *testing.T) {
+	// MaxConns=4 -> 75% busy threshold is 3 active connections.
+	env := startTestRelay(t, Config{
+		Open:              true,
+		MaxConns:          4,
+		MaxClientsPerHost: 1,
+		MonthlyQuotaBytes: 1000,
+	})
+
+	id := newTestHostIdentity(t)
+	hostCtrl, _ := registerHost(t, env, id, "")
+	defer func() { _ = hostCtrl.Close() }()
+
+	// Pair 1 client -> activeConns = 3 (hostCtrl + clientConn + acceptConn) => 75% busy!
+	clientConn, acceptConn := pairHostAndClient(t, env, hostCtrl, id.hostID)
+	defer func() { _ = clientConn.Close(); _ = acceptConn.Close() }()
+
+	dialExpectHTTP := func(rawURL string, wantStatus int) {
+		t.Helper()
+		conn, resp, err := websocket.DefaultDialer.Dial(rawURL, nil)
+		if err == nil {
+			_ = conn.Close()
+			t.Fatalf("dial %s succeeded unexpectedly, wanted HTTP %d before upgrade", rawURL, wantStatus)
+		}
+		if resp == nil {
+			t.Fatalf("dial %s returned nil HTTP response: %v", rawURL, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != wantStatus {
+			t.Fatalf("dial %s HTTP status=%d, want %d", rawURL, resp.StatusCode, wantStatus)
+		}
+		if ra := resp.Header.Get("Retry-After"); ra != "5" {
+			t.Fatalf("dial %s Retry-After=%q, want \"5\"", rawURL, ra)
+		}
+	}
+
+	// 1. At 75% load, per-host client limit rejects BEFORE WS upgrade with HTTP 429 + Retry-After: 5.
+	dialExpectHTTP(env.baseWS+"/v2/connect/"+id.hostID, http.StatusTooManyRequests)
+
+	// 2. Enter 90% soft-drain (920/1000) while still at 75% load -> pre-upgrade HTTP 503 + Retry-After: 5.
+	if err := acceptConn.WriteMessage(websocket.BinaryMessage, bytes.Repeat([]byte("S"), 920)); err != nil {
+		t.Fatalf("write 920B: %v", err)
+	}
+	_, _, _ = clientConn.ReadMessage()
+	dialExpectHTTP(env.baseWS+"/v2/connect/"+id.hostID, http.StatusServiceUnavailable)
+
+	// 3. Open 2 more host control sockets (total 3 activeConns after closing the pair) and hit 100% hard quota:
+	//    pre-upgrade HTTP 429 + Retry-After: 5 for monthly_quota_exceeded.
+	env.srv.stats.RecordRelayBytes(id.hostID, 100, 0, false)
+	_ = clientConn.Close()
+	_ = acceptConn.Close()
+	time.Sleep(20 * time.Millisecond)
+
+	id2 := newTestHostIdentity(t)
+	h2, _ := registerHost(t, env, id2, "")
+	defer func() { _ = h2.Close() }()
+	id3 := newTestHostIdentity(t)
+	h3, _ := registerHost(t, env, id3, "")
+	defer func() { _ = h3.Close() }()
+	// Now activeConns == 3 (75% of MaxConns=4) and monthly quota is 1020/1000 (exceeded).
+	dialExpectHTTP(env.baseWS+"/v2/connect/"+id.hostID, http.StatusTooManyRequests)
+
+	// 4. Fill to 100% capacity (4/4) -> pre-upgrade HTTP 503 + Retry-After: 5.
+	id4 := newTestHostIdentity(t)
+	h4, _ := registerHost(t, env, id4, "")
+	defer func() { _ = h4.Close() }()
+	dialExpectHTTP(env.baseWS+"/v2/host", http.StatusServiceUnavailable)
 }
 
 func TestStatusPageTokenAuth(t *testing.T) {

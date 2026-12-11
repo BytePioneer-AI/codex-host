@@ -69,6 +69,9 @@ type Server struct {
 	flushDone  chan struct{}
 	stopOnce   sync.Once
 
+	softDrainMu          sync.Mutex
+	softDrainBroadcasted atomic.Bool
+
 	embeddedMu    sync.RWMutex
 	embeddedCache map[string]*cachedEmbeddedAsset
 }
@@ -100,6 +103,9 @@ type cachedEmbeddedAsset struct {
 // If cfg.Open is false and cfg.AccessKey is empty, the key is loaded from or created in cfg.DataDir.
 func NewServer(cfg Config) (*Server, error) {
 	cfg.normalize()
+	if err := ValidateBillingDay(cfg.BillingDay); err != nil {
+		return nil, err
+	}
 	statusPath, err := NormalizeStatusPath(cfg.StatusPath)
 	if err != nil {
 		return nil, err
@@ -112,10 +118,11 @@ func NewServer(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	policy, err := NewPolicyManager(cfg.DataDir, cfg.RateBytesPerSec, cfg.DailyQuotaBytes, cfg.MonthlyQuotaBytes, cfg.Now)
+	policy, err := NewPolicyManager(cfg.DataDir, cfg.RateBytesPerSec, cfg.DailyQuotaBytes, cfg.MonthlyQuotaBytes, cfg.BillingDay, cfg.Now)
 	if err != nil {
 		return nil, err
 	}
+	stats.SetBillingDay(policy.BillingDay())
 
 	s := &Server{
 		cfg:               cfg,
@@ -186,6 +193,98 @@ func (s *Server) NodeID() string {
 func (s *Server) isMonthlyQuotaExceeded() bool {
 	quota := s.policy.MonthlyQuotaBytes()
 	return quota > 0 && s.stats.CurrentMonthBytes() >= quota
+}
+
+func (s *Server) isMonthlyQuotaDraining() bool {
+	quota := s.policy.MonthlyQuotaBytes()
+	if quota <= 0 {
+		if s.softDrainBroadcasted.Load() {
+			s.softDrainMu.Lock()
+			s.softDrainBroadcasted.Store(false)
+			s.softDrainMu.Unlock()
+		}
+		return false
+	}
+	used := s.stats.CurrentMonthBytes()
+	if used < SoftDrainThresholdBytes(quota) {
+		if s.softDrainBroadcasted.Load() {
+			s.softDrainMu.Lock()
+			s.softDrainBroadcasted.Store(false)
+			s.softDrainMu.Unlock()
+		}
+		return false
+	}
+	return used < quota
+}
+
+func (s *Server) syncSoftDrainState() {
+	quota := s.policy.MonthlyQuotaBytes()
+	if quota <= 0 {
+		if s.softDrainBroadcasted.Load() {
+			s.softDrainMu.Lock()
+			s.softDrainBroadcasted.Store(false)
+			s.softDrainMu.Unlock()
+		}
+		return
+	}
+	used := s.stats.CurrentMonthBytes()
+	if used < SoftDrainThresholdBytes(quota) {
+		if s.softDrainBroadcasted.Load() {
+			s.softDrainMu.Lock()
+			s.softDrainBroadcasted.Store(false)
+			s.softDrainMu.Unlock()
+		}
+		return
+	}
+	if used >= quota {
+		return
+	}
+
+	s.softDrainMu.Lock()
+	if s.softDrainBroadcasted.Load() {
+		s.softDrainMu.Unlock()
+		return
+	}
+	s.softDrainBroadcasted.Store(true)
+	s.softDrainMu.Unlock()
+
+	s.broadcastSoftDrain()
+}
+
+func (s *Server) broadcastSoftDrain() {
+	s.mu.Lock()
+	var sockets []*wsConn
+	for _, h := range s.hosts {
+		sockets = append(sockets, h.conn)
+		for _, slot := range h.standby {
+			sockets = append(sockets, slot.conn)
+		}
+	}
+	for p := range s.activePairs {
+		sockets = append(sockets, p.client, p.host)
+	}
+	s.mu.Unlock()
+
+	for _, c := range sockets {
+		c.SendDrainWithReason(SoftDrainRetryAfterMs, "monthly_quota_draining")
+	}
+}
+
+func (s *Server) isHighLoad() bool {
+	maxC := int64(s.cfg.MaxConns)
+	if maxC <= 0 {
+		return false
+	}
+	threshold := (maxC * 3) / 4
+	if threshold < 1 {
+		threshold = 1
+	}
+	return s.activeConns.Load() >= threshold
+}
+
+func writeBusyRejection(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Retry-After", "5")
+	http.Error(w, msg, status)
 }
 
 func (s *Server) isHostDailyQuotaExceeded(hostID string) bool {
@@ -272,8 +371,10 @@ func (s *Server) DisconnectHost(hostID string, code int, reason string) {
 	}
 }
 
-// EnforceActiveQuotas closes any active data tunnels that violate newly lowered quota policies.
+// EnforceActiveQuotas updates soft-drain state and closes any active data tunnels
+// that violate newly lowered hard quota policies.
 func (s *Server) EnforceActiveQuotas() {
+	s.syncSoftDrainState()
 	monthlyExceeded := s.isMonthlyQuotaExceeded()
 	dailyQuota := s.policy.DailyQuotaBytes()
 	if !monthlyExceeded && dailyQuota <= 0 {
@@ -323,7 +424,7 @@ func (s *Server) ActiveConns() int64 {
 // ServeHTTP dispatches HTTP and WebSocket endpoints.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.isDraining() {
-		http.Error(w, "server draining", http.StatusServiceUnavailable)
+		writeBusyRejection(w, http.StatusServiceUnavailable, "server draining")
 		return
 	}
 
@@ -414,6 +515,7 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 		AccessKeyRequired: s.accessKeyRequired,
 		CDNBaseURL:        s.cfg.CDNBaseURL,
 		Regions:           []string{},
+		QuotaDraining:     s.isMonthlyQuotaDraining(),
 		QuotaExceeded:     s.isMonthlyQuotaExceeded(),
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")

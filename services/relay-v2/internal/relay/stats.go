@@ -54,15 +54,20 @@ type DailyStats struct {
 	PeakConns        int64  `json:"peakConns"`
 }
 
-// CurrentMonthStats summarizes the current UTC calendar month against the monthly cap.
+// CurrentMonthStats summarizes the current UTC billing cycle against the monthly cap.
 type CurrentMonthStats struct {
-	Month      string `json:"month"`
-	Bytes      int64  `json:"bytes"`
-	Upload     int64  `json:"upload"`
-	Download   int64  `json:"download"`
-	CDNBytes   int64  `json:"cdnBytes"`
-	QuotaBytes int64  `json:"quotaBytes"`
-	Exceeded   bool   `json:"exceeded"`
+	Month            string `json:"month"`
+	BillingDay       int    `json:"billingDay"`
+	CycleStart       string `json:"cycleStart"`
+	CycleEnd         string `json:"cycleEnd"`
+	SoftThresholdPct int    `json:"softThresholdPct"`
+	Bytes            int64  `json:"bytes"`
+	Upload           int64  `json:"upload"`
+	Download         int64  `json:"download"`
+	CDNBytes         int64  `json:"cdnBytes"`
+	QuotaBytes       int64  `json:"quotaBytes"`
+	Draining         bool   `json:"draining"`
+	Exceeded         bool   `json:"exceeded"`
 }
 
 // LiveStats reports instantaneous node runtime metrics.
@@ -72,6 +77,7 @@ type LiveStats struct {
 	StandbyConns  int   `json:"standbyConns"`
 	ActiveConns   int64 `json:"activeConns"`
 	MaxConns      int   `json:"maxConns"`
+	QuotaDraining bool  `json:"quotaDraining,omitempty"`
 	QuotaExceeded bool  `json:"quotaExceeded"`
 	UploadBps     int64 `json:"uploadBps"`
 	DownloadBps   int64 `json:"downloadBps"`
@@ -83,6 +89,7 @@ type PolicySnapshot struct {
 	RateBytesPerSec   int64 `json:"rateBytesPerSec"`
 	DailyQuotaBytes   int64 `json:"dailyQuotaBytes"`
 	MonthlyQuotaBytes int64 `json:"monthlyQuotaBytes"`
+	BillingDay        int   `json:"billingDay"`
 }
 
 // HostDailyStats holds a single UTC day's counters for one host (opt-in only).
@@ -249,7 +256,10 @@ type StatsLedger struct {
 	todayStartUnix int64
 	todayEndUnix   int64
 
+	billingDay    int
 	monthKey      string
+	cycleStart    string
+	cycleEnd      string
 	monthBytesVal int64
 	monthUpload   int64
 	monthDownload int64
@@ -287,6 +297,7 @@ func NewStatsLedger(dataDir string, adminHostStats bool, nowFn func() time.Time)
 		adminHostStats: adminHostStats,
 		nowFn:          nowFn,
 		startedAt:      now,
+		billingDay:     DefaultBillingDay,
 		daily:          make(map[string]*DailyStats),
 		activeHosts:    make(map[uint64]*activeDurationSession),
 		activePairs:    make(map[uint64]*activeDurationSession),
@@ -328,6 +339,42 @@ func (l *StatsLedger) NodeID() string {
 	return l.nodeID
 }
 
+// BillingCycleBounds computes the inclusive UTC [cycleStart, cycleEnd] dates (YYYY-MM-DD)
+// containing now for a monthly billing cycle starting on billingDay (1..28).
+func BillingCycleBounds(now time.Time, billingDay int) (cycleStart, cycleEnd string) {
+	if billingDay < MinBillingDay || billingDay > MaxBillingDay {
+		billingDay = DefaultBillingDay
+	}
+	u := now.UTC()
+	y, m, d := u.Date()
+	var start, nextStart time.Time
+	if d >= billingDay {
+		start = time.Date(y, m, billingDay, 0, 0, 0, 0, time.UTC)
+		nextStart = time.Date(y, m+1, billingDay, 0, 0, 0, 0, time.UTC)
+	} else {
+		start = time.Date(y, m-1, billingDay, 0, 0, 0, 0, time.UTC)
+		nextStart = time.Date(y, m, billingDay, 0, 0, 0, 0, time.UTC)
+	}
+	end := nextStart.AddDate(0, 0, -1)
+	return start.Format("2006-01-02"), end.Format("2006-01-02")
+}
+
+// SetBillingDay updates the UTC billing-cycle start day (1..28) and recomputes current cycle totals.
+func (l *StatsLedger) SetBillingDay(day int) {
+	if day < MinBillingDay || day > MaxBillingDay {
+		return
+	}
+	now := l.now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.billingDay == day && l.cycleStart != "" {
+		return
+	}
+	l.billingDay = day
+	l.ensureDayLocked(now)
+	l.recomputeMonthLocked(now)
+}
+
 func utcDayBounds(t time.Time) (key string, startUnix, endUnix int64) {
 	u := t.UTC()
 	start := time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC)
@@ -340,8 +387,8 @@ func (l *StatsLedger) ensureDayLocked(now time.Time) {
 		return
 	}
 	dayKey, startUnix, endUnix := utcDayBounds(now)
-	oldMonth := l.monthKey
-	newMonth := dayKey[:7]
+	oldCycleStart := l.cycleStart
+	newCycleStart, _ := BillingCycleBounds(now, l.billingDay)
 
 	if l.todayKey != "" && l.todayKey != dayKey {
 		// Day rolled over: clear ephemeral per-host daily quota counters and prune old buckets.
@@ -370,24 +417,25 @@ func (l *StatsLedger) ensureDayLocked(now time.Time) {
 	l.todayStartAtomic.Store(startUnix)
 	l.todayEndAtomic.Store(endUnix)
 
-	if oldMonth != newMonth {
+	if oldCycleStart != newCycleStart {
 		l.recomputeMonthLocked(now)
 	}
 }
 
 func (l *StatsLedger) recomputeMonthLocked(now time.Time) {
-	monthKey := now.UTC().Format("2006-01")
-	prefix := monthKey + "-"
+	cycleStart, cycleEnd := BillingCycleBounds(now, l.billingDay)
 	var totalBytes, up, down, cdn int64
 	for dayKey, b := range l.daily {
-		if strings.HasPrefix(dayKey, prefix) {
+		if dayKey >= cycleStart && dayKey <= cycleEnd {
 			totalBytes += b.Bytes
 			up += b.Upload
 			down += b.Download
 			cdn += b.CDNBytes
 		}
 	}
-	l.monthKey = monthKey
+	l.monthKey = now.UTC().Format("2006-01")
+	l.cycleStart = cycleStart
+	l.cycleEnd = cycleEnd
 	l.monthBytesVal = totalBytes
 	l.monthUpload = up
 	l.monthDownload = down
@@ -869,17 +917,26 @@ func (l *StatsLedger) Snapshot(opts SnapshotOptions) StatsSnapshot {
 	live.UploadBps = upBps
 	live.DownloadBps = downBps
 	live.TotalBps = totalBps
-	quotaExceeded := opts.Policy.MonthlyQuotaBytes > 0 && l.monthBytesVal >= opts.Policy.MonthlyQuotaBytes
+	quotaBytes := opts.Policy.MonthlyQuotaBytes
+	quotaExceeded := quotaBytes > 0 && l.monthBytesVal >= quotaBytes
+	softThreshold := SoftDrainThresholdBytes(quotaBytes)
+	quotaDraining := quotaBytes > 0 && !quotaExceeded && l.monthBytesVal >= softThreshold
+	live.QuotaDraining = quotaDraining
 	live.QuotaExceeded = quotaExceeded
 
 	curMonth := CurrentMonthStats{
-		Month:      l.monthKey,
-		Bytes:      l.monthBytesVal,
-		Upload:     l.monthUpload,
-		Download:   l.monthDownload,
-		CDNBytes:   l.monthCDN,
-		QuotaBytes: opts.Policy.MonthlyQuotaBytes,
-		Exceeded:   quotaExceeded,
+		Month:            l.monthKey,
+		BillingDay:       l.billingDay,
+		CycleStart:       l.cycleStart,
+		CycleEnd:         l.cycleEnd,
+		SoftThresholdPct: SoftDrainThresholdPct,
+		Bytes:            l.monthBytesVal,
+		Upload:           l.monthUpload,
+		Download:         l.monthDownload,
+		CDNBytes:         l.monthCDN,
+		QuotaBytes:       quotaBytes,
+		Draining:         quotaDraining,
+		Exceeded:         quotaExceeded,
 	}
 
 	todayUTC := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)

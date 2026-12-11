@@ -58,7 +58,7 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 	}
 	ok, _ := s.beginConn()
 	if !ok {
-		http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+		writeBusyRejection(w, http.StatusServiceUnavailable, "service unavailable")
 		return
 	}
 	defer s.endConn()

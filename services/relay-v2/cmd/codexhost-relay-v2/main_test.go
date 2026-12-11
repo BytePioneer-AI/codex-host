@@ -88,6 +88,8 @@ func TestServeFlagValidation(t *testing.T) {
 		{"--monthly-quota", "-10GB"},
 		{"--daily-quota", "10XB"},
 		{"--rate", "bad"},
+		{"--billing-day", "0"},
+		{"--billing-day", "29"},
 		{"--open", "--data-dir", t.TempDir(), "--status-path", "/v2/status"},
 		{"--open", "--data-dir", t.TempDir(), "--status-path", "/healthz"},
 	}

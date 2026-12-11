@@ -73,9 +73,14 @@ func (w *wsConn) WritePing() error {
 }
 
 func (w *wsConn) SendDrain(retryAfterMs int) {
+	w.SendDrainWithReason(retryAfterMs, "")
+}
+
+func (w *wsConn) SendDrainWithReason(retryAfterMs int, reason string) {
 	payload, err := json.Marshal(DrainMessage{
 		Type:         "drain",
 		RetryAfterMs: retryAfterMs,
+		Reason:       reason,
 	})
 	if err != nil {
 		return

@@ -118,6 +118,7 @@ type policyUpdateRequest struct {
 	RateBytesPerSec   *int64 `json:"rateBytesPerSec"`
 	DailyQuotaBytes   *int64 `json:"dailyQuotaBytes"`
 	MonthlyQuotaBytes *int64 `json:"monthlyQuotaBytes"`
+	BillingDay        *int   `json:"billingDay"`
 }
 
 func (s *Server) handleAdminPolicy(w http.ResponseWriter, r *http.Request) {
@@ -146,12 +147,19 @@ func (s *Server) handleAdminPolicy(w http.ResponseWriter, r *http.Request) {
 		writeAdminJSONError(w, http.StatusBadRequest, "monthlyQuotaBytes must be >= 0")
 		return
 	}
+	if req.BillingDay != nil && *req.BillingDay != 0 {
+		if err := ValidateBillingDay(*req.BillingDay); err != nil {
+			writeAdminJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 
-	updated, err := s.policy.UpdateLimits(req.RateBytesPerSec, req.DailyQuotaBytes, req.MonthlyQuotaBytes)
+	updated, err := s.policy.UpdateLimits(req.RateBytesPerSec, req.DailyQuotaBytes, req.MonthlyQuotaBytes, req.BillingDay)
 	if err != nil {
 		writeAdminJSONError(w, http.StatusInternalServerError, "failed to persist policy: "+err.Error())
 		return
 	}
+	s.stats.SetBillingDay(updated.BillingDay)
 	s.EnforceActiveQuotas()
 	writeAdminJSON(w, http.StatusOK, updated)
 }
@@ -310,6 +318,9 @@ func renderStatusHTML(snap StatsSnapshot) string {
 	if snap.CurrentMonth.Exceeded {
 		statusLabel = "Monthly Quota Reached"
 		statusClass = "badge-warn"
+	} else if snap.CurrentMonth.Draining {
+		statusLabel = fmt.Sprintf("Soft-Draining (≥%d%%)", snap.CurrentMonth.SoftThresholdPct)
+		statusClass = "badge-soft"
 	}
 
 	var b strings.Builder
@@ -325,6 +336,7 @@ func renderStatusHTML(snap StatsSnapshot) string {
   --bg:#f8f9fb;--surface:#ffffff;--surface-alt:#f3f4f7;--border:#e5e7eb;
   --text:#111827;--muted:#6b7280;--subtle:#9ca3af;
   --ok-bg:#ecfdf5;--ok-fg:#047857;--ok-dot:#10b981;
+  --soft-bg:#fffbeb;--soft-fg:#b45309;--soft-dot:#f59e0b;
   --warn-bg:#fef2f2;--warn-fg:#b91c1c;--warn-dot:#ef4444;
   --up:#5e6ad2;--down:#22c55e;--track:#e5e7eb;--grid:#e5e7eb;
 }
@@ -333,6 +345,7 @@ func renderStatusHTML(snap StatsSnapshot) string {
     --bg:#0d1015;--surface:#141821;--surface-alt:#1a1f2b;--border:#252c3a;
     --text:#f3f4f6;--muted:#9ca3af;--subtle:#6b7280;
     --ok-bg:#052e22;--ok-fg:#6ee7b7;--ok-dot:#34d399;
+    --soft-bg:#3b2606;--soft-fg:#fcd34d;--soft-dot:#f59e0b;
     --warn-bg:#3b1114;--warn-fg:#fca5a5;--warn-dot:#f87171;
     --up:#5e6ad2;--down:#22c55e;--track:#252c3a;--grid:#252c3a;
   }
@@ -346,6 +359,7 @@ h1{margin:0;font-size:20px;font-weight:650;letter-spacing:-0.02em}
 .pill{font-size:12px;font-weight:550;padding:3px 9px;border-radius:999px;border:1px solid var(--border);background:var(--surface);color:var(--muted);font-variant-numeric:tabular-nums}
 .badge{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;padding:4px 10px;border-radius:999px}
 .badge-ok{background:var(--ok-bg);color:var(--ok-fg)}
+.badge-soft{background:var(--soft-bg);color:var(--soft-fg)}
 .badge-warn{background:var(--warn-bg);color:var(--warn-fg)}
 .dot{width:7px;height:7px;border-radius:50%;background:currentColor}
 .meta{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
@@ -360,9 +374,11 @@ h1{margin:0;font-size:20px;font-weight:650;letter-spacing:-0.02em}
 h2{margin:0;font-size:14px;font-weight:650;letter-spacing:-0.01em}
 .legend{display:flex;align-items:center;gap:14px;font-size:12px;color:var(--muted)}
 .swatch{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;vertical-align:-1px}
-.bar-track{height:10px;background:var(--track);border-radius:999px;overflow:hidden;margin:10px 0 8px}
+.bar-track{position:relative;height:10px;background:var(--track);border-radius:999px;overflow:hidden;margin:10px 0 8px}
 .bar-fill{height:100%;border-radius:999px;background:var(--up)}
+.bar-fill.soft{background:var(--soft-dot)}
 .bar-fill.warn{background:var(--warn-dot)}
+.bar-mark{position:absolute;top:0;bottom:0;width:2px;background:var(--soft-dot);opacity:0.7}
 .kv-row{display:flex;flex-wrap:wrap;gap:16px;font-size:12.5px;color:var(--muted);font-variant-numeric:tabular-nums}
 .kv-row strong{color:var(--text);font-weight:600}
 .totals-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}
@@ -450,10 +466,16 @@ footer{margin-top:18px;font-size:12px;color:var(--muted);display:flex;justify-co
 
 <section class="card section">
   <div class="section-head">
-    <h2>Current UTC Month (`)
-	b.WriteString(html.EscapeString(snap.CurrentMonth.Month))
-	b.WriteString(`)</h2>
-    <span class="pill">`)
+    <h2>Billing Cycle (`)
+	b.WriteString(html.EscapeString(snap.CurrentMonth.CycleStart))
+	b.WriteString(` &ndash; `)
+	b.WriteString(html.EscapeString(snap.CurrentMonth.CycleEnd))
+	b.WriteString(` UTC)</h2>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">`)
+	if snap.CurrentMonth.QuotaBytes > 0 && snap.CurrentMonth.Draining {
+		b.WriteString(fmt.Sprintf(`<span class="badge badge-soft"><span class="dot"></span>Soft-Drain &ge;%d%%</span>`, snap.CurrentMonth.SoftThresholdPct))
+	}
+	b.WriteString(`<span class="pill">`)
 	if snap.CurrentMonth.QuotaBytes > 0 {
 		pct := float64(snap.CurrentMonth.Bytes) * 100.0 / float64(snap.CurrentMonth.QuotaBytes)
 		b.WriteString(fmt.Sprintf("%s / %s (%.1f%%)",
@@ -465,6 +487,7 @@ footer{margin-top:18px;font-size:12px;color:var(--muted);display:flex;justify-co
 		b.WriteString("Monthly Cap: Unlimited")
 	}
 	b.WriteString(`</span>
+    </div>
   </div>`)
 
 	if snap.CurrentMonth.QuotaBytes > 0 {
@@ -477,17 +500,24 @@ footer{margin-top:18px;font-size:12px;color:var(--muted);display:flex;justify-co
 			barPct = 0
 		}
 		fillClass := "bar-fill"
-		if snap.CurrentMonth.Exceeded || pct >= 90 {
+		if snap.CurrentMonth.Exceeded {
 			fillClass = "bar-fill warn"
+		} else if snap.CurrentMonth.Draining {
+			fillClass = "bar-fill soft"
 		}
 		b.WriteString(`<div class="bar-track"><div class="`)
 		b.WriteString(fillClass)
 		b.WriteString(`" style="width:`)
 		b.WriteString(fmt.Sprintf("%.2f%%", barPct))
-		b.WriteString(`"></div></div>`)
+		b.WriteString(`"></div><div class="bar-mark" style="left:`)
+		b.WriteString(strconv.Itoa(snap.CurrentMonth.SoftThresholdPct))
+		b.WriteString(`%" title="Soft-drain threshold"></div></div>`)
 	}
 
 	b.WriteString(`<div class="kv-row">
+    <span>Billing Day: <strong>`)
+	b.WriteString(strconv.Itoa(snap.CurrentMonth.BillingDay))
+	b.WriteString(`</strong></span>
     <span>Relay Total: <strong>`)
 	b.WriteString(html.EscapeString(formatBytesHuman(snap.CurrentMonth.Bytes)))
 	b.WriteString(`</strong></span>
@@ -507,7 +537,9 @@ footer{margin-top:18px;font-size:12px;color:var(--muted);display:flex;justify-co
 		}
 		b.WriteString(`<span>Remaining: <strong>`)
 		b.WriteString(html.EscapeString(formatBytesHuman(rem)))
-		b.WriteString(`</strong></span>`)
+		b.WriteString(`</strong></span><span>Soft-Drain: <strong>`)
+		b.WriteString(strconv.Itoa(snap.CurrentMonth.SoftThresholdPct))
+		b.WriteString(`%</strong></span>`)
 	}
 	b.WriteString(`</div>
 </section>

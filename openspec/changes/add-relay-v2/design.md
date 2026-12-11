@@ -154,5 +154,6 @@ The following capabilities are intentionally deferred to Phase 2 while keeping P
    - Official stateless probe service monitoring latency, uptime, packet loss, and reachability from multiple regions; automatically removes degraded/blocked nodes.
 2. **Community Node Admission & Zero-Trust Guarantees**:
    - Community relays never host web UI static files (users always open official `app.chost.dev`), never hold user secrets or databases, and optionally verify short-lived Ed25519 tokens offline using only the official public key.
+   - Browser-facing community nodes use per-node subdomains (`<node>.nodes.chost.dev` with independent per-node ACME certificates) so Web/PWA users never encounter self-signed certificates and never perceive node switching, while `app.chost.dev` remains the sole trusted Web UI origin.
 3. **Client Auto-Selection, Failover & Privacy Control**:
    - Computers and browsers benchmark candidate nodes, auto-failover within seconds on disconnect or `drain`, and expose a clear setting: **"Official relays only"** vs **"Include community-contributed relays (E2EE ciphertext only; IP/traffic metadata visible to node operator)"**.

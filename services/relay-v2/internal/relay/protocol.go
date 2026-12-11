@@ -26,6 +26,11 @@ const (
 	DefaultMaxStandbyPerHost = 2
 	MaxMissedPongs           = 2 // disconnect on the 3rd missed pong
 	DrainRetryAfterMs        = 1000
+	SoftDrainRetryAfterMs    = 60000
+	SoftDrainThresholdPct    = 90
+	DefaultBillingDay        = 1
+	MinBillingDay            = 1
+	MaxBillingDay            = 28
 	AccessKeyPrefix          = "chrv2_"
 )
 
@@ -37,6 +42,7 @@ type InfoResponse struct {
 	AccessKeyRequired bool     `json:"accessKeyRequired"`
 	CDNBaseURL        string   `json:"cdnBaseUrl"`
 	Regions           []string `json:"regions"`
+	QuotaDraining     bool     `json:"quotaDraining,omitempty"`
 	QuotaExceeded     bool     `json:"quotaExceeded,omitempty"`
 }
 
@@ -96,8 +102,9 @@ type PairedMessage struct {
 	CDNBaseURL string `json:"cdnBaseUrl,omitempty"`
 }
 
-// DrainMessage notifies active control and paired sockets that the relay is shutting down.
+// DrainMessage notifies active control and paired sockets that the relay is shutting down or draining.
 type DrainMessage struct {
 	Type         string `json:"type"`
 	RetryAfterMs int    `json:"retryAfterMs"`
+	Reason       string `json:"reason,omitempty"`
 }

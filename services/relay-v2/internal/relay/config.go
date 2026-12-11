@@ -32,6 +32,7 @@ type Config struct {
 	MonthlyQuotaBytes int64
 	DailyQuotaBytes   int64
 	RateBytesPerSec   int64
+	BillingDay        int // UTC billing-cycle start day (1..28; 0 defaults to 1)
 
 	// Protected admin API and aggregate-only status page options.
 	AdminListen    string
@@ -61,6 +62,7 @@ func DefaultConfig() Config {
 		MaxConns:           DefaultMaxConns,
 		MaxClientsPerHost:  DefaultMaxClientsHost,
 		MaxStandbyPerHost:  DefaultMaxStandbyPerHost,
+		BillingDay:         DefaultBillingDay,
 		RegisterTimeout:    10 * time.Second,
 		HeartbeatInterval:  25 * time.Second,
 		PairTimeout:        10 * time.Second,
@@ -106,6 +108,17 @@ func (c *Config) normalize() {
 	if c.StatsFlushInterval <= 0 {
 		c.StatsFlushInterval = def.StatsFlushInterval
 	}
+	if c.BillingDay == 0 {
+		c.BillingDay = DefaultBillingDay
+	}
+}
+
+// ValidateBillingDay verifies that day is within [1, 28].
+func ValidateBillingDay(day int) error {
+	if day < MinBillingDay || day > MaxBillingDay {
+		return fmt.Errorf("billing day %d out of range (%d..%d)", day, MinBillingDay, MaxBillingDay)
+	}
+	return nil
 }
 
 // NormalizeStatusPath validates and normalizes --status-path.

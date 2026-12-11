@@ -116,6 +116,7 @@ type persistedPolicyFile struct {
 	RateBytesPerSec   *int64                       `json:"rateBytesPerSec,omitempty"`
 	DailyQuotaBytes   *int64                       `json:"dailyQuotaBytes,omitempty"`
 	MonthlyQuotaBytes *int64                       `json:"monthlyQuotaBytes,omitempty"`
+	BillingDay        *int                         `json:"billingDay,omitempty"`
 	DisabledHosts     map[string]DisabledHostEntry `json:"disabledHosts,omitempty"`
 }
 
@@ -136,10 +137,12 @@ type PolicyManager struct {
 	defaultRate         int64
 	defaultDailyQuota   int64
 	defaultMonthlyQuota int64
+	defaultBillingDay   int
 
 	rateAtomic         atomic.Int64
 	dailyQuotaAtomic   atomic.Int64
 	monthlyQuotaAtomic atomic.Int64
+	billingDayAtomic   atomic.Int64
 
 	saveMu sync.Mutex
 
@@ -147,6 +150,7 @@ type PolicyManager struct {
 	overrideRate         *int64
 	overrideDailyQuota   *int64
 	overrideMonthlyQuota *int64
+	overrideBillingDay   *int
 	disabledHosts        map[string]DisabledHostEntry
 
 	rlMu     sync.Mutex
@@ -154,9 +158,15 @@ type PolicyManager struct {
 }
 
 // NewPolicyManager initializes a PolicyManager with CLI defaults and loads persisted overrides if present.
-func NewPolicyManager(dataDir string, defaultRate, defaultDailyQuota, defaultMonthlyQuota int64, nowFn func() time.Time) (*PolicyManager, error) {
+func NewPolicyManager(dataDir string, defaultRate, defaultDailyQuota, defaultMonthlyQuota int64, defaultBillingDay int, nowFn func() time.Time) (*PolicyManager, error) {
 	if defaultRate < 0 || defaultDailyQuota < 0 || defaultMonthlyQuota < 0 {
 		return nil, errors.New("policy limits must be non-negative")
+	}
+	if defaultBillingDay == 0 {
+		defaultBillingDay = DefaultBillingDay
+	}
+	if err := ValidateBillingDay(defaultBillingDay); err != nil {
+		return nil, err
 	}
 	if nowFn == nil {
 		nowFn = time.Now
@@ -167,6 +177,7 @@ func NewPolicyManager(dataDir string, defaultRate, defaultDailyQuota, defaultMon
 		defaultRate:         defaultRate,
 		defaultDailyQuota:   defaultDailyQuota,
 		defaultMonthlyQuota: defaultMonthlyQuota,
+		defaultBillingDay:   defaultBillingDay,
 		disabledHosts:       make(map[string]DisabledHostEntry),
 		limiters:            make(map[string]*hostTokenBucket),
 	}
@@ -193,9 +204,19 @@ func (p *PolicyManager) syncAtomicsLocked() {
 	if p.overrideMonthlyQuota != nil {
 		monthly = *p.overrideMonthlyQuota
 	}
+	billingDay := p.defaultBillingDay
+	if p.overrideBillingDay != nil {
+		billingDay = *p.overrideBillingDay
+	}
 	p.rateAtomic.Store(rate)
 	p.dailyQuotaAtomic.Store(daily)
 	p.monthlyQuotaAtomic.Store(monthly)
+	p.billingDayAtomic.Store(int64(billingDay))
+}
+
+// BillingDay returns the active UTC billing-cycle start day (1..28).
+func (p *PolicyManager) BillingDay() int {
+	return int(p.billingDayAtomic.Load())
 }
 
 // RateBytesPerSec returns the active per-host bidirectional rate limit in bytes/sec (0 = unlimited).
@@ -219,11 +240,13 @@ func (p *PolicyManager) Snapshot() PolicySnapshot {
 		RateBytesPerSec:   p.RateBytesPerSec(),
 		DailyQuotaBytes:   p.DailyQuotaBytes(),
 		MonthlyQuotaBytes: p.MonthlyQuotaBytes(),
+		BillingDay:        p.BillingDay(),
 	}
 }
 
 // UpdateLimits applies and persists runtime policy overrides for any non-nil fields.
-func (p *PolicyManager) UpdateLimits(rate, dailyQuota, monthlyQuota *int64) (PolicySnapshot, error) {
+// A nil or 0 billingDay keeps the existing billing day.
+func (p *PolicyManager) UpdateLimits(rate, dailyQuota, monthlyQuota *int64, billingDay *int) (PolicySnapshot, error) {
 	if rate != nil && *rate < 0 {
 		return PolicySnapshot{}, errors.New("rateBytesPerSec must be >= 0")
 	}
@@ -232,6 +255,11 @@ func (p *PolicyManager) UpdateLimits(rate, dailyQuota, monthlyQuota *int64) (Pol
 	}
 	if monthlyQuota != nil && *monthlyQuota < 0 {
 		return PolicySnapshot{}, errors.New("monthlyQuotaBytes must be >= 0")
+	}
+	if billingDay != nil && *billingDay != 0 {
+		if err := ValidateBillingDay(*billingDay); err != nil {
+			return PolicySnapshot{}, err
+		}
 	}
 
 	p.mu.Lock()
@@ -246,6 +274,10 @@ func (p *PolicyManager) UpdateLimits(rate, dailyQuota, monthlyQuota *int64) (Pol
 	if monthlyQuota != nil {
 		v := *monthlyQuota
 		p.overrideMonthlyQuota = &v
+	}
+	if billingDay != nil && *billingDay != 0 {
+		v := *billingDay
+		p.overrideBillingDay = &v
 	}
 	p.syncAtomicsLocked()
 	snap := p.Snapshot()
@@ -433,6 +465,10 @@ func (p *PolicyManager) loadFromDisk() error {
 		v := *f.MonthlyQuotaBytes
 		p.overrideMonthlyQuota = &v
 	}
+	if f.BillingDay != nil && ValidateBillingDay(*f.BillingDay) == nil {
+		v := *f.BillingDay
+		p.overrideBillingDay = &v
+	}
 	for hostID, entry := range f.DisabledHosts {
 		if hostID != "" {
 			p.disabledHosts[hostID] = entry
@@ -455,6 +491,7 @@ func (p *PolicyManager) saveToDisk() error {
 		RateBytesPerSec:   cloneInt64Ptr(p.overrideRate),
 		DailyQuotaBytes:   cloneInt64Ptr(p.overrideDailyQuota),
 		MonthlyQuotaBytes: cloneInt64Ptr(p.overrideMonthlyQuota),
+		BillingDay:        cloneIntPtr(p.overrideBillingDay),
 	}
 	if len(p.disabledHosts) > 0 {
 		f.DisabledHosts = make(map[string]DisabledHostEntry, len(p.disabledHosts))
@@ -481,4 +518,25 @@ func cloneInt64Ptr(v *int64) *int64 {
 	}
 	cp := *v
 	return &cp
+}
+
+func cloneIntPtr(v *int) *int {
+	if v == nil {
+		return nil
+	}
+	cp := *v
+	return &cp
+}
+
+// SoftDrainThresholdBytes returns the 90% soft-drain byte threshold for a monthly quota cap.
+// Returns 0 when quotaBytes <= 0 (unlimited).
+func SoftDrainThresholdBytes(quotaBytes int64) int64 {
+	if quotaBytes <= 0 {
+		return 0
+	}
+	t := (quotaBytes/100)*SoftDrainThresholdPct + ((quotaBytes%100)*SoftDrainThresholdPct)/100
+	if t < 1 {
+		t = 1
+	}
+	return t
 }

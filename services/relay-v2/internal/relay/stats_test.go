@@ -526,3 +526,250 @@ func TestPerHostRateLimiting(t *testing.T) {
 		t.Fatalf("expected rateLimitedCount > 0 after paced transfer")
 	}
 }
+
+func TestBillingCycleBoundsAndRollover(t *testing.T) {
+	cases := []struct {
+		now        time.Time
+		billingDay int
+		wantStart  string
+		wantEnd    string
+	}{
+		{time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC), 1, "2026-12-01", "2026-12-31"},
+		{time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC), 15, "2026-11-15", "2026-12-14"},
+		{time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC), 15, "2026-12-15", "2027-01-14"},
+		{time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC), 15, "2026-12-15", "2027-01-14"},
+		{time.Date(2026, 1, 10, 8, 0, 0, 0, time.UTC), 15, "2025-12-15", "2026-01-14"},
+		{time.Date(2026, 2, 28, 23, 59, 0, 0, time.UTC), 28, "2026-02-28", "2026-03-27"},
+	}
+	for _, tc := range cases {
+		gotStart, gotEnd := BillingCycleBounds(tc.now, tc.billingDay)
+		if gotStart != tc.wantStart || gotEnd != tc.wantEnd {
+			t.Fatalf("BillingCycleBounds(%s, %d) = (%s, %s), want (%s, %s)",
+				tc.now.Format("2006-01-02"), tc.billingDay, gotStart, gotEnd, tc.wantStart, tc.wantEnd)
+		}
+	}
+
+	// Verify cross-month cycle accumulation, restart persistence, and automatic cycle rollover.
+	dataDir := t.TempDir()
+	var clockMu sync.Mutex
+	curTime := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curTime
+	}
+	setTime := func(ts time.Time) {
+		clockMu.Lock()
+		curTime = ts
+		clockMu.Unlock()
+	}
+
+	l1, err := NewStatsLedger(dataDir, false, nowFn)
+	if err != nil {
+		t.Fatalf("NewStatsLedger: %v", err)
+	}
+	l1.SetBillingDay(15)
+	l1.RecordRelayBytes("h1", 600, 400, false) // 1000 bytes on 2026-11-20
+
+	// Advance into December before billing day 15 -> still same billing cycle (2026-11-15..2026-12-14).
+	setTime(time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC))
+	l1.RecordRelayBytes("h1", 300, 200, false) // +500 bytes = 1500 bytes in cycle
+	if err := l1.Save(); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	// Reload on 2026-12-12: billing cycle total across Nov+Dec must be preserved.
+	setTime(time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC))
+	l2, err := NewStatsLedger(dataDir, false, nowFn)
+	if err != nil {
+		t.Fatalf("reload NewStatsLedger: %v", err)
+	}
+	l2.SetBillingDay(15)
+	snap := l2.Snapshot(SnapshotOptions{
+		Days:   30,
+		Policy: PolicySnapshot{MonthlyQuotaBytes: 2000, BillingDay: 15},
+	})
+	if snap.CurrentMonth.CycleStart != "2026-11-15" || snap.CurrentMonth.CycleEnd != "2026-12-14" || snap.CurrentMonth.BillingDay != 15 {
+		t.Fatalf("unexpected cycle metadata: %+v", snap.CurrentMonth)
+	}
+	if snap.CurrentMonth.Bytes != 1500 || snap.CurrentMonth.Upload != 900 || snap.CurrentMonth.Download != 600 {
+		t.Fatalf("expected cross-month cycle total 1500 (900/600), got %+v", snap.CurrentMonth)
+	}
+
+	// Advance to billing day 2026-12-15 -> new billing cycle resets currentMonth bytes to 0.
+	setTime(time.Date(2026, 12, 15, 0, 1, 0, 0, time.UTC))
+	snapNext := l2.Snapshot(SnapshotOptions{
+		Days:   30,
+		Policy: PolicySnapshot{MonthlyQuotaBytes: 2000, BillingDay: 15},
+	})
+	if snapNext.CurrentMonth.CycleStart != "2026-12-15" || snapNext.CurrentMonth.CycleEnd != "2027-01-14" {
+		t.Fatalf("unexpected rolled cycle bounds: %+v", snapNext.CurrentMonth)
+	}
+	if snapNext.CurrentMonth.Bytes != 0 {
+		t.Fatalf("expected new billing cycle bytes=0, got %d", snapNext.CurrentMonth.Bytes)
+	}
+	if snapNext.Totals.Bytes != 1500 {
+		t.Fatalf("expected lifetime totals preserved at 1500, got %d", snapNext.Totals.Bytes)
+	}
+}
+
+func TestSoftDrainAt90PercentAndRecovery(t *testing.T) {
+	dataDir := t.TempDir()
+	var clockMu sync.Mutex
+	curTime := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curTime
+	}
+	setTime := func(ts time.Time) {
+		clockMu.Lock()
+		curTime = ts
+		clockMu.Unlock()
+	}
+
+	env := startTestRelay(t, Config{
+		Open:              true,
+		DataDir:           dataDir,
+		MonthlyQuotaBytes: 1000, // 90% soft-drain at 900 bytes, hard cap at 1000 bytes
+		BillingDay:        15,
+		StatusPath:        "/node-status",
+		Now:               nowFn,
+	})
+
+	id := newTestHostIdentity(t)
+	hostCtrl, _ := registerHost(t, env, id, "")
+	defer func() { _ = hostCtrl.Close() }()
+
+	clientConn, acceptConn := pairHostAndClient(t, env, hostCtrl, id.hostID)
+
+	// Send 800 bytes (< 90%) -> normal state.
+	if err := acceptConn.WriteMessage(websocket.BinaryMessage, bytes.Repeat([]byte("A"), 800)); err != nil {
+		t.Fatalf("write 800B: %v", err)
+	}
+	if mt, got, err := clientConn.ReadMessage(); err != nil || mt != websocket.BinaryMessage || len(got) != 800 {
+		t.Fatalf("read 800B: mt=%d len=%d err=%v", mt, len(got), err)
+	}
+
+	readInfo := func() InfoResponse {
+		t.Helper()
+		resp, err := http.Get(env.baseHTTP + "/v2/info")
+		if err != nil {
+			t.Fatalf("GET /v2/info: %v", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		var info InfoResponse
+		if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+			t.Fatalf("decode /v2/info: %v", err)
+		}
+		return info
+	}
+
+	if info := readInfo(); info.QuotaDraining || info.QuotaExceeded {
+		t.Fatalf("expected normal state at 80%%, got %+v", info)
+	}
+
+	// Send 120 bytes -> total 920 bytes (92% >= 90%) -> enters soft-drain!
+	if err := acceptConn.WriteMessage(websocket.BinaryMessage, bytes.Repeat([]byte("B"), 120)); err != nil {
+		t.Fatalf("write 120B: %v", err)
+	}
+	if mt, got, err := clientConn.ReadMessage(); err != nil || mt != websocket.BinaryMessage || len(got) != 120 {
+		t.Fatalf("read 120B: mt=%d len=%d err=%v", mt, len(got), err)
+	}
+
+	// Host control and active pair sockets must receive soft-drain broadcast once.
+	expectSoftDrainMsg := func(label string, c *websocket.Conn) {
+		t.Helper()
+		_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+		mt, raw, err := c.ReadMessage()
+		_ = c.SetReadDeadline(time.Time{})
+		if err != nil || mt != websocket.TextMessage {
+			t.Fatalf("%s expected text drain frame, got mt=%d err=%v", label, mt, err)
+		}
+		var dm DrainMessage
+		if err := json.Unmarshal(raw, &dm); err != nil {
+			t.Fatalf("%s decode drain: %v (%s)", label, err, string(raw))
+		}
+		if dm.Type != "drain" || dm.RetryAfterMs != SoftDrainRetryAfterMs || dm.Reason != "monthly_quota_draining" {
+			t.Fatalf("%s unexpected drain message: %+v", label, dm)
+		}
+	}
+	expectSoftDrainMsg("hostCtrl", hostCtrl)
+	expectSoftDrainMsg("clientConn", clientConn)
+	expectSoftDrainMsg("acceptConn", acceptConn)
+
+	// /v2/info & StatsSnapshot reflect soft-drain.
+	if info := readInfo(); !info.QuotaDraining || info.QuotaExceeded {
+		t.Fatalf("expected quotaDraining=true quotaExceeded=false, got %+v", info)
+	}
+	snap := env.srv.StatsSnapshot(30, "", false)
+	if !snap.Live.QuotaDraining || snap.Live.QuotaExceeded || !snap.CurrentMonth.Draining || snap.CurrentMonth.Exceeded || snap.CurrentMonth.SoftThresholdPct != 90 {
+		t.Fatalf("unexpected soft-drain snapshot: live=%+v month=%+v", snap.Live, snap.CurrentMonth)
+	}
+
+	// Status page shows billing cycle window and soft-drain badge.
+	statusResp, err := http.Get(env.baseHTTP + "/node-status")
+	if err != nil {
+		t.Fatalf("GET /node-status: %v", err)
+	}
+	statusBody, _ := io.ReadAll(statusResp.Body)
+	_ = statusResp.Body.Close()
+	if !strings.Contains(string(statusBody), "2026-11-15") || !strings.Contains(string(statusBody), "Soft-Drain") {
+		t.Fatalf("expected billing cycle and Soft-Drain badge on status page")
+	}
+
+	// New /v2/connect/* is rejected with 4429 monthly_quota_draining while active tunnel stays alive!
+	rejected := dialWS(t, env.baseWS+"/v2/connect/"+id.hostID)
+	expectCloseCode(t, rejected, CloseTooMany)
+	_ = rejected.Close()
+
+	// Active tunnel can still forward binary frames up to 100% hard cap without duplicate drain broadcast.
+	if err := acceptConn.WriteMessage(websocket.BinaryMessage, bytes.Repeat([]byte("C"), 40)); err != nil {
+		t.Fatalf("write 40B during soft-drain: %v", err)
+	}
+	if mt, got, err := clientConn.ReadMessage(); err != nil || mt != websocket.BinaryMessage || len(got) != 40 {
+		t.Fatalf("expected active tunnel to continue forwarding during soft-drain: mt=%d len=%d err=%v", mt, len(got), err)
+	}
+
+	// Raising monthly quota via PolicyManager recovers from soft-drain immediately.
+	raised := int64(5000)
+	if _, err := env.srv.policy.UpdateLimits(nil, nil, &raised, nil); err != nil {
+		t.Fatalf("raise quota: %v", err)
+	}
+	env.srv.EnforceActiveQuotas()
+	if info := readInfo(); info.QuotaDraining || info.QuotaExceeded {
+		t.Fatalf("expected recovery after raising quota, got %+v", info)
+	}
+	c2, a2 := pairHostAndClient(t, env, hostCtrl, id.hostID)
+	_ = c2.Close()
+	_ = a2.Close()
+
+	// Lower quota back to 1000 (960B used -> draining again), then push past 1000B hard cap.
+	orig := int64(1000)
+	if _, err := env.srv.policy.UpdateLimits(nil, nil, &orig, nil); err != nil {
+		t.Fatalf("lower quota: %v", err)
+	}
+	env.srv.EnforceActiveQuotas()
+	expectSoftDrainMsg("hostCtrl-reenter", hostCtrl)
+	expectSoftDrainMsg("clientConn-reenter", clientConn)
+	expectSoftDrainMsg("acceptConn-reenter", acceptConn)
+
+	if err := acceptConn.WriteMessage(websocket.BinaryMessage, bytes.Repeat([]byte("D"), 60)); err != nil {
+		t.Fatalf("write 60B to hit 100%% cap: %v", err)
+	}
+	_, _, _ = clientConn.ReadMessage()
+	expectCloseCode(t, clientConn, CloseTooMany)
+	expectCloseCode(t, acceptConn, CloseTooMany)
+	if info := readInfo(); !info.QuotaExceeded || info.QuotaDraining {
+		t.Fatalf("expected quotaExceeded=true quotaDraining=false at 100%%, got %+v", info)
+	}
+
+	// Advancing clock into next billing cycle (2026-12-15) automatically recovers!
+	setTime(time.Date(2026, 12, 15, 0, 5, 0, 0, time.UTC))
+	if info := readInfo(); info.QuotaExceeded || info.QuotaDraining {
+		t.Fatalf("expected automatic recovery on new billing cycle, got %+v", info)
+	}
+	c3, a3 := pairHostAndClient(t, env, hostCtrl, id.hostID)
+	_ = c3.Close()
+	_ = a3.Close()
+}

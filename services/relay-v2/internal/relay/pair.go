@@ -102,9 +102,23 @@ func (s *Server) handleStandby(w http.ResponseWriter, r *http.Request, hostID st
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	if s.isHighLoad() {
+		if s.activeConns.Load() >= int64(s.cfg.MaxConns) {
+			writeBusyRejection(w, http.StatusServiceUnavailable, "service unavailable")
+			return
+		}
+		s.mu.Lock()
+		session, online := s.hosts[hostID]
+		standbyFull := online && len(session.standby) >= s.cfg.MaxStandbyPerHost
+		s.mu.Unlock()
+		if standbyFull {
+			writeBusyRejection(w, http.StatusTooManyRequests, "standby_pool_full")
+			return
+		}
+	}
 	ok, _ := s.beginConn()
 	if !ok {
-		http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+		writeBusyRejection(w, http.StatusServiceUnavailable, "service unavailable")
 		return
 	}
 	defer s.endConn()
@@ -316,9 +330,37 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request, hostID st
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	if s.isHighLoad() {
+		if s.activeConns.Load() >= int64(s.cfg.MaxConns) {
+			writeBusyRejection(w, http.StatusServiceUnavailable, "service unavailable")
+			return
+		}
+		if s.isMonthlyQuotaExceeded() {
+			s.stats.RecordQuotaRejected(hostID)
+			writeBusyRejection(w, http.StatusTooManyRequests, "monthly_quota_exceeded")
+			return
+		}
+		if s.isMonthlyQuotaDraining() {
+			s.stats.RecordQuotaRejected(hostID)
+			writeBusyRejection(w, http.StatusServiceUnavailable, "monthly_quota_draining")
+			return
+		}
+		if s.isHostDailyQuotaExceeded(hostID) {
+			s.stats.RecordQuotaRejected(hostID)
+			writeBusyRejection(w, http.StatusTooManyRequests, "daily_quota_exceeded")
+			return
+		}
+		s.mu.Lock()
+		overHostLimit := s.hostPairCounts[hostID] >= s.cfg.MaxClientsPerHost
+		s.mu.Unlock()
+		if overHostLimit {
+			writeBusyRejection(w, http.StatusTooManyRequests, "too_many")
+			return
+		}
+	}
 	ok, _ := s.beginConn()
 	if !ok {
-		http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+		writeBusyRejection(w, http.StatusServiceUnavailable, "service unavailable")
 		return
 	}
 	defer s.endConn()
@@ -346,6 +388,12 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request, hostID st
 		s.mu.Unlock()
 		s.stats.RecordQuotaRejected(hostID)
 		client.CloseWithCode(CloseTooMany, "monthly_quota_exceeded")
+		return
+	}
+	if s.isMonthlyQuotaDraining() {
+		s.mu.Unlock()
+		s.stats.RecordQuotaRejected(hostID)
+		client.CloseWithCode(CloseTooMany, "monthly_quota_draining")
 		return
 	}
 	if s.isHostDailyQuotaExceeded(hostID) {
@@ -608,7 +656,7 @@ func (s *Server) handleAccept(w http.ResponseWriter, r *http.Request, hostID, pa
 	}
 	ok, _ := s.beginConn()
 	if !ok {
-		http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+		writeBusyRejection(w, http.StatusServiceUnavailable, "service unavailable")
 		return
 	}
 	defer s.endConn()
@@ -801,11 +849,16 @@ func (s *Server) forwardPairFrame(pair *activePair, hostID string, isUpload bool
 	dailyQuota := s.policy.DailyQuotaBytes()
 	monthBytes, hostTodayBytes := s.stats.RecordRelayBytes(hostID, up, down, dailyQuota > 0)
 
-	if monthlyQuota := s.policy.MonthlyQuotaBytes(); monthlyQuota > 0 && monthBytes >= monthlyQuota {
-		s.stats.RecordQuotaRejected(hostID)
-		pair.cancel()
-		closePairWithCode(src, dst, CloseTooMany, "monthly_quota_exceeded")
-		return false
+	if monthlyQuota := s.policy.MonthlyQuotaBytes(); monthlyQuota > 0 {
+		if monthBytes >= monthlyQuota {
+			s.stats.RecordQuotaRejected(hostID)
+			pair.cancel()
+			closePairWithCode(src, dst, CloseTooMany, "monthly_quota_exceeded")
+			return false
+		}
+		if monthBytes >= SoftDrainThresholdBytes(monthlyQuota) {
+			s.syncSoftDrainState()
+		}
 	}
 	if dailyQuota > 0 && hostTodayBytes >= dailyQuota {
 		s.stats.RecordQuotaRejected(hostID)

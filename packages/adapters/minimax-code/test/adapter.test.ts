@@ -850,6 +850,11 @@ test.each([
   expect(result.nativeTurnRef).toBeUndefined();
 });
 
+// This Turn exercises the not-yet-persisted history path: the fixture never
+// writes a ledger row, so the adapter waits out the full 5s correlation window
+// before failing retryable. That real wall-clock wait plus subprocess spawn and
+// RPC handoff can exceed the Linux CI default 5s test timeout, so this case
+// gets an explicit longer cap; it still drives the real session and transport.
 test("treats a not-yet-persisted durable history as a retryable unavailable failure", async () => {
   const session = value(await adapter.open({ kind: "create", cwd, prewarm: true }));
   const outputs = session.outputs[Symbol.asyncIterator]();
@@ -861,7 +866,7 @@ test("treats a not-yet-persisted durable history as a retryable unavailable fail
   });
   expect(result.nativeTurnRef).toBeUndefined();
   await session.close();
-});
+}, 20_000);
 
 test("keeps a prewarm configuration update and applies it when the first Turn creates the Session", async () => {
   await writeFile(join(cwd, "prewarm-config"), "");

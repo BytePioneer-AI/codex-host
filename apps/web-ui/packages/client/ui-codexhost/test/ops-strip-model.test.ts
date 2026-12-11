@@ -67,6 +67,8 @@ const LABELS: OpsQuotaPeriodLabels = {
   sevenDay: "7-day limit",
   sevenDayShort: "7-day",
   weekly: "Weekly limit",
+  daily: "Daily limit",
+  dailyShort: "Daily",
   weeklyShort: "Weekly",
   monthly: "Monthly limit",
   monthlyShort: "Monthly",

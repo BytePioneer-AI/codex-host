@@ -222,6 +222,49 @@ describe("deriveSessionActiveSubsessions", () => {
       ["child-run", "running"],
     ]);
   });
+
+  it("surfaces running delegated children from their list summary and marks question/plan-review as needsYou, while idle children stay hidden", () => {
+    const root = makeSummary("root", { hostId: "local" });
+    const runningChild = makeSummary("delegated-run", {
+      title: "后台跑长任务",
+      running: true,
+      threadTreeParent: "root",
+      hostId: "local",
+    });
+    const questionChild = makeSummary("delegated-question", {
+      title: "等待提问回答",
+      threadTreeParent: "root",
+      hostId: "local",
+    });
+    const planChild = makeSummary("delegated-plan", {
+      title: "等待方案确认",
+      threadTreeParent: "root",
+      hostId: "local",
+    });
+    const idleChild = makeSummary("delegated-idle", {
+      title: "空闲子会话",
+      threadTreeParent: "root",
+      hostId: "local",
+    });
+    const list = makeList([root, runningChild, questionChild, planChild, idleChild]);
+    const statuses: SessionStatusSnapshot = new Map([
+      [
+        "delegated-question" as SessionId,
+        { running: false, pendingInteraction: { kind: "question" } } as never,
+      ],
+      [
+        "delegated-plan" as SessionId,
+        { running: false, pendingInteraction: { kind: "plan-review" } } as never,
+      ],
+    ]);
+
+    const active = deriveSessionActiveSubsessions("root" as SessionId, list, statuses);
+    expect(active.map((item) => [item.threadId, item.status])).toEqual([
+      ["delegated-plan", "needsYou"],
+      ["delegated-question", "needsYou"],
+      ["delegated-run", "running"],
+    ]);
+  });
 });
 
 describe("buildSummaryIslandSections & deriveGitChangesSummary", () => {

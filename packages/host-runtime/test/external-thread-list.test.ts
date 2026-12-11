@@ -197,6 +197,21 @@ describe("External Thread metadata catalog", () => {
     });
   });
 
+  it("projects busy delegated children without a registered runtime as running, while settled children stay notLoaded", () => {
+    // Mirrors the Host list fallback: Delegation status covers children with no
+    // registered runtime yet; terminal delegations fall back to the cold row.
+    const busy = new Set(["busy-child"]);
+    const records = [record("busy-child"), record("done-child")];
+    const page = listExternalThreadMetadata({
+      records,
+      query: query(),
+      runtimeFor: (id) => (busy.has(id) ? { running: true } : null),
+    }).data.map(({ thread }) => thread);
+    const byId = new Map(page.map((thread) => [String(thread.id), thread.status]));
+    expect(byId.get("busy-child")).toEqual({ type: "active", activeFlags: [] });
+    expect(byId.get("done-child")).toEqual({ type: "notLoaded" });
+  });
+
   it("applies current management filters using persisted metadata", () => {
     const active = record("active", { title: "Needle result" });
     const archived = record("archived", { archived: true, cwd: "/archive" });

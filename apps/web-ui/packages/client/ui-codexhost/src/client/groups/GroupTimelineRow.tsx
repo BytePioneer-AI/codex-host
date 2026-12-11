@@ -19,6 +19,7 @@ import type {
   GroupMessage,
   ResponseAnnotation,
 } from "@codexhost/shared-contracts";
+import { isRelayV2NoSw } from "@deepseek-ai/dsh-client-store";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   clampMultiClickSelection,
@@ -30,6 +31,7 @@ import {
   type MarkdownResponseAnnotations,
   type ResponseAnnotationLabels,
 } from "@deepseek-ai/dsh-client-ui-primitives";
+import { downloadViaBlobFetch } from "../relay-v2-download.ts";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
 import {
   formatAttachmentBytes,
@@ -294,6 +296,11 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
             rel="noopener"
             className={clsx(css.msgFileCard, css.msgFileCardBtn)}
             title={item.path}
+            onClick={(event) => {
+              if (!isRelayV2NoSw()) return;
+              event.preventDefault();
+              void downloadViaBlobFetch(downloadUrl, item.name).catch(() => undefined);
+            }}
             onContextMenu={(event) => onOpenAttachmentContextMenu(event, item)}
           >
             {cardContent}

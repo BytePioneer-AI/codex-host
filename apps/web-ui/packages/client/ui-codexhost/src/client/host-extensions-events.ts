@@ -13,6 +13,7 @@ import {
   type StateVectorKey,
 } from "@codexhost/shared-contracts/constants";
 import type { ClientChannelCursor } from "@codexhost/shared-contracts";
+import { scopeRelayV2StorageKey } from "@deepseek-ai/dsh-client-store";
 
 const SYNC_BRIDGE_KEY = Symbol.for("codexhost.connection.sync-bridge.v1");
 const PRIMARY_LIVENESS_WAIT_FALLBACK_MS = 2_000;
@@ -89,7 +90,8 @@ function createSharedEventStream(
 ): SharedStreamHandle {
   const listeners = new Set<EventListener>();
   const crossTab = canCoordinateAcrossTabs();
-  const channel = crossTab ? new BroadcastChannel(LOCK_AND_CHANNEL_NAME) : undefined;
+  const lockAndChannelName = scopeRelayV2StorageKey(LOCK_AND_CHANNEL_NAME);
+  const channel = crossTab ? new BroadcastChannel(lockAndChannelName) : undefined;
 
   let disposed = false;
   let isLeader = false;
@@ -347,7 +349,7 @@ function createSharedEventStream(
     const controller = new AbortController();
     lockAbort = controller;
     void navigator.locks
-      .request(LOCK_AND_CHANNEL_NAME, { signal: controller.signal }, async () => {
+      .request(lockAndChannelName, { signal: controller.signal }, async () => {
         if (disposed || controller.signal.aborted || doc?.visibilityState === "hidden") return;
         isLeader = true;
         backoffMs = INITIAL_BACKOFF_MS;

@@ -6,6 +6,7 @@
  * Gracefully degrades to a bounded in-memory-only fallback (or no-op) when `indexedDB` is
  * unavailable (SSR, Node, private browsing, or storage quota errors).
  */
+import { scopeRelayV2StorageKey } from "@deepseek-ai/dsh-client-store";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { SessionEventLikeEntry, SessionLiveEventEntry } from "../contract/events.ts";
 import { estimateEventEntriesBytes } from "../memory-budget.ts";
@@ -151,7 +152,7 @@ export class SessionTailCache {
   private closed = false;
 
   constructor(options: SessionTailCacheOptions = {}) {
-    this.dbName = options.dbName ?? TAIL_CACHE_DB_NAME;
+    this.dbName = options.dbName ?? scopeRelayV2StorageKey(TAIL_CACHE_DB_NAME);
     this.maxBytes = Math.max(0, options.maxBytes ?? DEFAULT_TAIL_CACHE_MAX_BYTES);
     this.maxEntryBytes = Math.min(
       this.maxBytes,

@@ -47,6 +47,7 @@ export interface DeepSeekHarnessAdapterOptions {
   readonly startupTimeoutMs?: number;
   readonly closeTimeoutMs?: number;
   readonly idleCloseMs?: number;
+  readonly webUiIdleGraceMs?: number;
   readonly toolOutputLimit?: number;
   readonly openWebUi?: (url: URL) => Promise<void>;
 }
@@ -668,6 +669,9 @@ function modernOptions(
       : { startupTimeoutMs: options.startupTimeoutMs }),
     ...(options.closeTimeoutMs === undefined ? {} : { closeTimeoutMs: options.closeTimeoutMs }),
     ...(options.idleCloseMs === undefined ? {} : { idleCloseMs: options.idleCloseMs }),
+    ...(options.webUiIdleGraceMs === undefined
+      ? {}
+      : { webUiIdleGraceMs: options.webUiIdleGraceMs }),
     ...(options.toolOutputLimit === undefined ? {} : { toolOutputLimit: options.toolOutputLimit }),
     ...(options.openWebUi ? { openWebUi: options.openWebUi } : {}),
   };

@@ -1382,4 +1382,77 @@ describe("external Thread idle release", () => {
     expect(runtime.get(threads[0]!.id)).toBeUndefined();
     runtime.idleRelease.stop();
   });
+
+  it("evicts an over-cap ready prewarm before 2 minutes without deleting its draft record", async () => {
+    const adapter = new FakeHarnessAdapter(harnessIdSchema.parse("antigravity"));
+    const records = new Map<string, StoredThreadRecordV1>();
+    const queue = new DesktopRequestQueue();
+    const removeDraft = vi.fn();
+    const repository = {
+      find: async (id: string) => records.get(id) ?? null,
+      alignSnapshot: async (record: StoredThreadRecordV1) => ({ record, turns: [] }),
+      sessionTreeId: async (id: string) => id,
+    } as unknown as ExternalThreadRepository;
+    const runtime = new ExternalThreadRuntime({
+      adapters: new Map([["antigravity", adapter]]),
+      repository,
+      consumeOutputs: async (thread) => {
+        for await (const output of thread.session.outputs) void output;
+      },
+      diagnose: vi.fn(),
+      idleRelease: {
+        queue,
+        canRelease: () => true,
+        removeDraft,
+      },
+    });
+
+    const add = async (rawId: string, unsubmittedPrewarm: boolean) => {
+      const opened = await adapter.open({ kind: "create", cwd: "/synthetic" });
+      if (!opened.ok) throw new Error(opened.error.message);
+      const id = hostThreadIdSchema.parse(rawId);
+      const record: StoredThreadRecordV1 = {
+        formatVersion: 1,
+        revision: 1,
+        hostThreadId: id,
+        createRequestId: `create-${rawId}`,
+        harnessId: adapter.harnessId,
+        state: "ready",
+        nativeSessionRef: opened.value.initialState.nativeRef!,
+        cwd: "/synthetic",
+        title: rawId,
+        archived: false,
+        transportModelId: "codexhost/antigravity-native",
+        ephemeral: false,
+        historyMode: "legacy",
+        turnMappings: [],
+        createdAt: "2026-09-15T00:00:00.000Z",
+        updatedAt: "2026-09-15T00:00:00.000Z",
+      } as StoredThreadRecordV1;
+      records.set(id, record);
+      const thread = runtime.register({
+        record,
+        session: opened.value,
+        sessionId: id,
+        thread: { id },
+        turns: [],
+        unsubmittedPrewarm,
+      });
+      return { id, thread, close: vi.spyOn(opened.value, "close") };
+    };
+
+    const prewarm = await add("ready-prewarm", true);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await add("newer-ready", false);
+
+    // Trigger over-cap (maxIdleSessions=1) well before the 2-minute draft deletion threshold.
+    runtime.idleRelease.configure({ enabled: false, timeoutMinutes: 30, maxIdleSessions: 1 });
+    runtime.idleRelease.check();
+    await queue.drain();
+
+    expect(prewarm.close).toHaveBeenCalledTimes(1);
+    expect(runtime.get(prewarm.id)).toBeUndefined();
+    expect(removeDraft).not.toHaveBeenCalled();
+    runtime.idleRelease.stop();
+  });
 });

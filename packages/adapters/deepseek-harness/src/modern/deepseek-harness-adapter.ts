@@ -128,11 +128,13 @@ type ModernRollbackPlan =
   | { readonly kind: "create"; readonly agentPreset: string };
 
 export const DEFAULT_MODERN_IDLE_CLOSE_MS = 60_000;
+export const DEFAULT_WEB_UI_IDLE_GRACE_MS = 30 * 60_000;
 
 export interface ModernDeepSeekHarnessAdapterOptions extends ModernRemoteConnectionOptions {
   /** Probed CLI version; Native references and checkpoints record it as their locator. */
   readonly version: DeepSeekModernVersion;
   readonly idleCloseMs?: number;
+  readonly webUiIdleGraceMs?: number;
   readonly toolOutputLimit?: number;
   readonly maxEvents?: number;
   readonly maxHistoryBytes?: number;
@@ -169,7 +171,7 @@ export interface ModernDeepSeekHarnessAdapterDependencies {
 
 const DEFAULT_DEPENDENCIES: ModernDeepSeekHarnessAdapterDependencies = {
   randomUUID,
-  now: Date.now,
+  now: () => Date.now(),
   createConnection: (options) => new ModernRemoteConnection(options),
 };
 
@@ -193,6 +195,7 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
   #connection!: ModernConnectionLike;
   readonly #connectionOptions: ModernRemoteConnectionOptions;
   readonly #idleCloseMs: number;
+  readonly #webUiIdleGraceMs: number;
   readonly #profile: DeepSeekModernProfile;
   #control!: ModernControlStore;
   #events!: ModernEventGateway;
@@ -211,6 +214,7 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
   #transportIdleClosed = false;
   #idleTimer: ReturnType<typeof setTimeout> | undefined;
   #idleClosing: Promise<void> | undefined;
+  #webUiKeepAliveUntil = 0;
   #catalog: ModernModelCatalogSnapshot | undefined;
   #catalogPromise: Promise<ModernModelCatalogSnapshot> | undefined;
   #permissionModes: Awaited<ReturnType<typeof loadModernPermissionModeCatalog>> | undefined;
@@ -235,9 +239,11 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
     this.#profile = deepSeekModernProfile(options.version);
     this.#dependencies = { ...DEFAULT_DEPENDENCIES, ...dependencies };
     this.#idleCloseMs = options.idleCloseMs ?? DEFAULT_MODERN_IDLE_CLOSE_MS;
+    this.#webUiIdleGraceMs = options.webUiIdleGraceMs ?? DEFAULT_WEB_UI_IDLE_GRACE_MS;
     const connectionOptions: ModernRemoteConnectionOptions & {
       version?: string;
       idleCloseMs?: number;
+      webUiIdleGraceMs?: number;
       onFault?: (error: HarnessError) => void;
     } = {
       ...options,
@@ -245,6 +251,7 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
     };
     delete connectionOptions.version;
     delete connectionOptions.idleCloseMs;
+    delete connectionOptions.webUiIdleGraceMs;
     delete connectionOptions.onFault;
     this.#connectionOptions = connectionOptions;
     this.#installTransport();
@@ -299,10 +306,12 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
     if (!this.#isQuiescentForIdleClose()) return;
     if (this.#idleTimer !== undefined) return;
     if (this.#idleCloseMs <= 0) return;
+    const graceRemainingMs = Math.max(0, this.#webUiKeepAliveUntil - this.#dependencies.now());
+    const delayMs = Math.max(this.#idleCloseMs, graceRemainingMs);
     this.#idleTimer = setTimeout(() => {
       this.#idleTimer = undefined;
       void this.#closeForIdle();
-    }, this.#idleCloseMs);
+    }, delayMs);
     this.#idleTimer.unref();
   }
 
@@ -337,6 +346,10 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
 
   async #closeForIdle(): Promise<void> {
     if (!this.#isQuiescentForIdleClose()) return;
+    if (this.#webUiKeepAliveUntil - this.#dependencies.now() > 0) {
+      this.#scheduleIdleCloseIfQuiescent();
+      return;
+    }
     const closing = this.#performIdleClose().finally(() => {
       if (this.#idleClosing === closing) this.#idleClosing = undefined;
     });
@@ -758,6 +771,7 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
       this.#connected = true;
       await this.#connection.openWebUi();
       this.#assertAccepting();
+      this.#webUiKeepAliveUntil = this.#dependencies.now() + this.#webUiIdleGraceMs;
       return { ok: true, value: undefined };
     } catch (error) {
       return { ok: false, error: toHarnessError(error, "unavailable") };

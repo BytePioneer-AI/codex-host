@@ -983,7 +983,10 @@ export class CodexTurnProjector {
     );
   }
 
-  /** A completed Turn still owns an unfinished detached commandExecution Item within its idle TTL. */
+  /**
+   * A completed Turn still owns an unfinished detached commandExecution Item within its idle TTL.
+   * Pending approvals and questions are protected independently by `app-server-host` interaction guards.
+   */
   get hasOpenDetachedCommands(): boolean {
     const now = Date.now();
     return [...this.#detached].some(

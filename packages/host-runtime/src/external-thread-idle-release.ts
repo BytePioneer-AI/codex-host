@@ -771,7 +771,12 @@ export class ExternalThreadIdleRelease {
   async #close(thread: ExternalThread): Promise<void> {
     const state = this.#activity.get(thread);
     if (!state) return;
-    const isDraft = this.#isReclaimableDraft(thread);
+    // Only delete an unsubmitted draft record once it has reached the 2-minute draft timeout
+    // (or when retrying cleanup after a confirmed draft close); an earlier over-cap eviction on a
+    // ready prewarm detaches the process without deleting the draft.
+    const deleteDraft = state.closeConfirmed
+      ? this.#isReclaimableDraft(thread)
+      : this.#isReclaimableDraftEligible(thread, state, Date.now());
     let timeout: NodeJS.Timeout | undefined;
     try {
       if (!state.closeConfirmed) {
@@ -798,7 +803,7 @@ export class ExternalThreadIdleRelease {
           }),
         ]);
       }
-      if (isDraft) {
+      if (deleteDraft) {
         if (state.outputFailed || thread.persistenceError || !this.#isReclaimableDraft(thread)) {
           throw new Error("Draft Session release could not confirm clean shutdown");
         }

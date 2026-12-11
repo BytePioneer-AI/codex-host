@@ -4389,4 +4389,48 @@ describe("Modern DeepSeek Harness Adapter", () => {
       vi.useRealTimers();
     }
   });
+
+  it("keeps managed connection alive across webUiIdleGraceMs after webUi.open() with 0 sessions, then closes", async () => {
+    vi.useFakeTimers();
+    const connections: FakeConnection[] = [];
+    const adapter = new ModernDeepSeekHarnessAdapter(
+      {
+        command: "dsh",
+        version: DSH_VERSION,
+        idleCloseMs: 2_000,
+        webUiIdleGraceMs: 6_000,
+        openWebUi: () => Promise.resolve(),
+      },
+      {
+        createConnection: () => {
+          const conn = new FakeConnection();
+          connections.push(conn);
+          return conn;
+        },
+      },
+    );
+    try {
+      expect(adapter.webUi).toBeDefined();
+      await expect(adapter.webUi?.open()).resolves.toEqual({ ok: true, value: undefined });
+      expect(connections).toHaveLength(1);
+      expect(connections[0]?.openWebUi).toHaveBeenCalledTimes(1);
+
+      // Well past idleCloseMs (2s), but still within webUiIdleGraceMs (6s): must stay alive.
+      await vi.advanceTimersByTimeAsync(3_500);
+      expect(connections[0]?.closeCalls).toBe(0);
+
+      // Calling webUi.open() again refreshes the keep-alive grace window.
+      await expect(adapter.webUi?.open()).resolves.toEqual({ ok: true, value: undefined });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(connections[0]?.closeCalls).toBe(0);
+
+      // Once the refreshed 6s grace expires, idle auto-close shuts down the managed process.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(connections[0]?.closeCalls).toBe(1);
+
+      await adapter.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

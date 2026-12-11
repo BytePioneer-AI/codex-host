@@ -11,12 +11,12 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
+import { DEFAULT_GROUP_MAX_AGENT_HOPS } from "@codexhost/shared-contracts/group-chat";
+import { localizeHarnessPresentation } from "@codexhost/shared-contracts/constants";
+import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
 import {
-  DEFAULT_GROUP_MAX_AGENT_HOPS,
   harnessThinkingOptionIdSchema,
   isKnownHarnessDefaultModel,
-  localizeHarnessPresentation,
-  resolveRemotePeerColor,
   roleModelToSelectionKey,
   selectionKeyToRoleModel,
   type AgentRole,

@@ -101,10 +101,42 @@ export const InputBar = memo(function InputBar({
   topBar,
   accessory,
 }: InputBarProps) {
-  const input = useInput((s) => s);
-  const pendingDraftText = usePendingDraftText((s) => s);
-  const responseAnnotations = input?.responseAnnotations ?? EMPTY_ANNOTATIONS;
-  const hoveredAnnotationId = input?.hoveredResponseAnnotationId;
+  const hasInput = useInput(() => true) === true;
+  const inputHasDraft = useInput((s) => s.draft !== "") ?? false;
+  const inputDraftBlank = useInput((s) => s.draft.trim() === "") ?? true;
+  const inputStartsWithSlash = useInput((s) => s.draft.trimStart().startsWith("/")) ?? false;
+  const inputPhase = useInput((s) => s.phase);
+  const inputAttachmentIds = useInput((s) => s.attachmentIds);
+  const responseAnnotations = useInput((s) => s.responseAnnotations) ?? EMPTY_ANNOTATIONS;
+  const hoveredAnnotationId = useInput((s) => s.hoveredResponseAnnotationId);
+  const primaryAction = useInput((s) => s.primaryAction);
+  const hasQueuedMessages = useInput((s) => s.queue.length > 0) ?? false;
+  const claimActive =
+    useInput(
+      (s) =>
+        (s.phase === "claimed" || s.phase === "submitting") &&
+        s.claim !== undefined &&
+        s.draft.startsWith(s.claim.token),
+    ) ?? false;
+  const rawHint =
+    useInput((s) =>
+      (s.phase === "claimed" || s.phase === "submitting") &&
+      s.claim !== undefined &&
+      s.claim.hint !== undefined &&
+      s.draft.startsWith(s.claim.token) &&
+      s.draft.slice(s.claim.token.length).trim() === ""
+        ? s.claim.hint
+        : null,
+    ) ?? null;
+  const claimCommandName =
+    useInput((s) =>
+      (s.phase === "claimed" || s.phase === "submitting") && s.claim !== undefined
+        ? s.claim.name
+        : "",
+    ) ?? "";
+  const pendingHasDraft = usePendingDraftText((s) => s !== "");
+  const pendingDraftBlank = usePendingDraftText((s) => s.trim() === "");
+  const pendingStartsWithSlash = usePendingDraftText((s) => s.trimStart().startsWith("/"));
   const annotationTrayLabels = useMemo<ResponseAnnotationTrayLabels>(
     () => ({
       regionAria: t("annotation.rail"),
@@ -161,20 +193,21 @@ export const InputBar = memo(function InputBar({
   const pendingCreating = pendingCreation && sessionCreation.state === "creating";
   const pendingFailed = pendingCreation && sessionCreation.state === "error";
   const pendingCreationToken = pendingCreation ? sessionCreation.token : undefined;
-  const live = input !== undefined && keyboard !== undefined && inputActions !== undefined;
-  const draft = pendingCreation ? pendingDraftText : (input?.draft ?? "");
-  const primaryAction = input?.primaryAction;
+  const live = hasInput && keyboard !== undefined && inputActions !== undefined;
+  const hasDraftText = pendingCreation ? pendingHasDraft : inputHasDraft;
+  const draftBlank = pendingCreation ? pendingDraftBlank : inputDraftBlank;
+  const startsWithSlash = pendingCreation ? pendingStartsWithSlash : inputStartsWithSlash;
   const editor = pendingCreation ? pendingDraft.editor : (keyboard?.editor ?? null);
   const attachments = useMemo(
     () =>
-      input === undefined || resolveDraftAttachments === undefined
+      inputAttachmentIds === undefined || resolveDraftAttachments === undefined
         ? []
-        : resolveDraftAttachments(input.attachmentIds),
-    [resolveDraftAttachments, input?.attachmentIds],
+        : resolveDraftAttachments(inputAttachmentIds),
+    [resolveDraftAttachments, inputAttachmentIds],
   );
   // Attached annotations are content on their own: the user may send only the
   // selections, and Desktop sends the same block with an empty request body.
-  const empty = draft.trim() === "" && attachments.length === 0 && responseAnnotations.length === 0;
+  const empty = draftBlank && attachments.length === 0 && responseAnnotations.length === 0;
   const uploads = useFileUploads((snapshot) => snapshot);
   const uploadsFailed = attachments.some(
     (attachment) => uploads[attachment.id]?.status === "error",
@@ -259,7 +292,7 @@ export const InputBar = memo(function InputBar({
   // the composer asking for the only thing it prevents. The other reasons to
   // be disabled do lock it — there is no session to choose a model for.
   const modelSeatLocked = pendingCreation || removed || inert || !live;
-  const machineBusy = input?.phase === "adjudicating" || input?.phase === "submitting";
+  const machineBusy = inputPhase === "adjudicating" || inputPhase === "submitting";
   // The no-workspace surface remains the resident DOM node but acts as the
   // existing picker trigger. Message controls stay locked until a Session
   // exists; the trigger itself is read-only rather than disabled so pointer
@@ -278,7 +311,7 @@ export const InputBar = memo(function InputBar({
     running &&
     steeringAvailable &&
     queueState?.previewOnly !== true &&
-    input.queue.length > 0;
+    hasQueuedMessages;
 
   const wasPendingCreation = useRef(pendingCreation);
   const preservePendingFocus = useRef(false);
@@ -293,11 +326,11 @@ export const InputBar = memo(function InputBar({
   }, [pendingCreation]);
 
   useEffect(() => {
-    if (input === undefined || inputActions === undefined) return;
-    if (attachments.length !== input.attachmentIds.length) {
+    if (inputAttachmentIds === undefined || inputActions === undefined) return;
+    if (attachments.length !== inputAttachmentIds.length) {
       inputActions.pruneAttachments(attachments.map((attachment) => attachment.id));
     }
-  }, [attachments, input?.attachmentIds, inputActions]);
+  }, [attachments, inputAttachmentIds, inputActions]);
 
   // Scroll the draft scrollport the minimum that brings the selection focus
   // into view — the browser's own behavior for typing, performed for the
@@ -342,9 +375,9 @@ export const InputBar = memo(function InputBar({
   // not focus: send-clear, failed-send restore, and first-character transitions
   // must not steal focus from another control the user moved to.
   useEffect(() => {
-    if (locked || draft === "") return;
+    if (locked || !hasDraftText) return;
     revealSelection();
-  }, [draft !== ""]);
+  }, [hasDraftText]);
 
   // Wheel chaining on the draft scrollport, one lifetime (it is never
   // unmounted — the inert state renders the same element disabled). While the
@@ -660,8 +693,7 @@ export const InputBar = memo(function InputBar({
       (primaryResumes && resumingTurn === resumableTurnId);
   const interruptible = running && continuable;
   const primarySubmitMode = resolveSubmitMode(busyEnter, running, "enter", steeringAvailable);
-  const plainMessageDraft =
-    !empty && input?.phase === "plain" && !draft.trimStart().startsWith("/");
+  const plainMessageDraft = !empty && inputPhase === "plain" && !startsWithSlash;
   const primaryLabel = primaryStops
     ? t("input.stop")
     : primaryResumes
@@ -729,20 +761,9 @@ export const InputBar = memo(function InputBar({
   // Claim ghost hint: rendered by CSS as generated content after the last
   // paragraph while the claim's args are blank (a hint implies a single-line
   // token draft). The translated per-command hint wins over the claim's own.
-  const claimActive =
-    (input?.phase === "claimed" || input?.phase === "submitting") &&
-    input.claim !== undefined &&
-    draft.startsWith(input.claim.token);
-  const rawHint =
-    claimActive &&
-    input.claim.hint !== undefined &&
-    draft.slice(input.claim.token.length).trim() === ""
-      ? input.claim.hint
-      : null;
   const hint = ((): string | null => {
     if (rawHint === null) return null;
-    const commandName = input?.claim?.name ?? "";
-    const hintKey = `hint.${commandName === "goal" && hasGoal ? "goal.active" : commandName}`;
+    const hintKey = `hint.${claimCommandName === "goal" && hasGoal ? "goal.active" : claimCommandName}`;
     // Dynamic lookup by claimed command name: unknown commands miss the
     // dictionary and keep the machine's own hint, so the call is wide.
     const translated = (t as Translate)(hintKey);
@@ -871,7 +892,7 @@ export const InputBar = memo(function InputBar({
               />
             </div>
           )}
-          {input === undefined || sessionId === undefined ? null : (
+          {!hasInput || sessionId === undefined ? null : (
             <div className={css.inlineNotices}>{renderSlot("conversation.input.notice", {})}</div>
           )}
           {renderSlot("conversation.input.attachments", {
@@ -905,14 +926,14 @@ export const InputBar = memo(function InputBar({
             editable={editable}
             editorDisabled={editorDisabled}
             preserveFocus={preservePendingFocus.current}
-            phase={pendingCreation ? "plain" : (input?.phase ?? "inert")}
+            phase={pendingCreation ? "plain" : (inputPhase ?? "inert")}
             placeholderText={placeholderText}
             ariaLabel={workspaceTrigger ? t("hero.chooseWorkspace") : placeholderText}
             workspaceTrigger={workspaceTrigger}
             workspacePickerOpen={workspacePickerOpen}
             onWorkspaceKeyDown={onWorkspaceKeyDown}
             hint={hint}
-            showPlaceholder={draft === "" && attachments.length === 0 && !claimActive}
+            showPlaceholder={!hasDraftText && attachments.length === 0 && !claimActive}
           />
           <div
             ref={rowRef}
@@ -956,13 +977,13 @@ export const InputBar = memo(function InputBar({
                     ? null
                     : renderSlot("conversation.input.plan", { locked })}
                 </div>
-                {input === undefined || sessionId === undefined
+                {!hasInput || sessionId === undefined
                   ? null
                   : renderSlot("conversation.input.left", {})}
               </div>
               <div className={clsx(css.trailing, activity && css.trailingActive)}>
                 <div className={css.standardControls} hidden={activity}>
-                  {input === undefined || sessionId === undefined
+                  {!hasInput || sessionId === undefined
                     ? null
                     : renderSlot("conversation.input.right", {
                         overflowActions: toolbarLayout.overflowActions,
@@ -996,7 +1017,7 @@ export const InputBar = memo(function InputBar({
                     renderSlot("conversation.input.model", { locked: modelSeatLocked })
                   )}
                 </div>
-                {input === undefined || sessionId === undefined ? null : (
+                {!hasInput || sessionId === undefined ? null : (
                   <div className={activity ? css.activityExpanded : css.activity}>
                     {renderSlot("conversation.input.activity", {
                       locked,
@@ -1092,7 +1113,7 @@ export const InputBar = memo(function InputBar({
         </div>
       </div>
       <div className={css.dock} data-composer-dock data-cx-region="composer-dock">
-        {variant === "composer" && input !== undefined && sessionId !== undefined
+        {variant === "composer" && hasInput && sessionId !== undefined
           ? renderSlot("conversation.composer.dock", {})
           : null}
         {activity ? null : <ContextMeter useProjection={useProjection} t={t} />}

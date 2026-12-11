@@ -10,6 +10,7 @@ import type {} from "@deepseek-ai/dsh-api-gateway/client";
 import type {} from "@deepseek-ai/dsh-client-resources/client";
 import { ChangeFeed } from "./change-feed.ts";
 import { createFileResourceProvider } from "./provider.ts";
+import { OFFICE_TO_PDF_CLIENT_REMOTE } from "./office-to-pdf-descriptor.ts";
 
 export type { WorkspaceFileParams } from "./types.ts";
 
@@ -20,7 +21,7 @@ export const inject = ["resources", "remote", "remote.workspaceFiles"];
  * Client plugin body: register the `file` provider for this plugin's lifetime.
  * @param ctx - client root context carrying `resources` and the Remote face.
  */
-export function apply(ctx: ClientContext): void {
+export async function apply(ctx: ClientContext): Promise<void> {
   const changes = new ChangeFeed(ctx.remote);
   const provider = createFileResourceProvider(ctx.remote, changes);
   ctx.effect(() => {
@@ -32,4 +33,7 @@ export function apply(ctx: ClientContext): void {
       await changes.settle();
     };
   }, "workspace-files: file resource provider");
+  if (ctx.get("remote.officeToPdf" as never) === undefined) {
+    await ctx.remote.$mount(OFFICE_TO_PDF_CLIENT_REMOTE);
+  }
 }

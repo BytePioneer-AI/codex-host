@@ -7,7 +7,7 @@
   --dsw-font-family:
     -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB",
     "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif;
-  --dsw-font-family-brand: "Montserrat", var(--dsw-font-family);
+  --dsw-font-family-brand: var(--dsw-font-family);
   --ds-font-family-code:
     "SF Mono", "JetBrains Mono", "Fira Code", Consolas, "Liberation Mono", Menlo, Courier,
     "PingFang SC", "Microsoft YaHei";

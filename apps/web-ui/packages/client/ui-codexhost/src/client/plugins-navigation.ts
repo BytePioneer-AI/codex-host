@@ -1,8 +1,8 @@
 import type { HostExtensionInstallation } from "@codexhost/shared-contracts";
-import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
+import { createSnapshotStore, scopeRelayV2StorageKey } from "@deepseek-ai/dsh-client-store";
 import type { MainPanelId } from "@deepseek-ai/dsh-client-ui-layout/client";
 import { subscribeHostExtensionEvents } from "./host-extensions-events.ts";
-import { hasHostCatalogUpdate } from "./web-extensions-helpers.ts";
+import { hasHostCatalogUpdate } from "./host-extension-update-check.ts";
 import {
   hostExtensionsApi,
   isHostExtensionAuthDisabledError,
@@ -14,7 +14,7 @@ const PAGE_STORAGE_KEY = "codexhost.web.pluginPage";
 
 function readSelectedPageId(): string | null {
   try {
-    return sessionStorage.getItem(PAGE_STORAGE_KEY);
+    return sessionStorage.getItem(scopeRelayV2StorageKey(PAGE_STORAGE_KEY));
   } catch {
     return null;
   }
@@ -22,8 +22,9 @@ function readSelectedPageId(): string | null {
 
 function saveSelectedPageId(id: string | null): void {
   try {
-    if (id === null) sessionStorage.removeItem(PAGE_STORAGE_KEY);
-    else sessionStorage.setItem(PAGE_STORAGE_KEY, id);
+    const key = scopeRelayV2StorageKey(PAGE_STORAGE_KEY);
+    if (id === null) sessionStorage.removeItem(key);
+    else sessionStorage.setItem(key, id);
   } catch {
     // Plugin navigation remains available when browser storage is restricted.
   }

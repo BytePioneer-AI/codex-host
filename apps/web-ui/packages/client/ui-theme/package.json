@@ -14,8 +14,7 @@
       "default": "./lib/client.js"
     },
     "./src/*": "./src/*",
-    "./package.json": "./package.json",
-    "./brand-font.css": "./src/styles/brand-font.css"
+    "./package.json": "./package.json"
   },
   "dependencies": {
     "@deepseek-ai/schemastery": "*",

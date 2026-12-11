@@ -7,6 +7,7 @@ import {
   measureTruncatedDiffStats,
   webToolOutputPreviews,
   type THREAD_STEER_STRICT_TARGET_FIELD,
+  type ClientChannelEvent,
   type ClientFileOperation,
   type ClientItemTruncation,
   type ClientTruncatedDiffStats,
@@ -374,6 +375,10 @@ function outcome(turn: ChTurn): TurnOutcomeShape {
       : { status: "succeeded" };
 }
 
+export type ChItemDeltaEvent = Extract<ClientChannelEvent, { type: "item-delta" }>;
+
+const DEFAULT_DELTA_COALESCE_MS = 16;
+
 interface TurnView {
   readonly turn: number;
   projector: TurnProjector | undefined;
@@ -384,6 +389,8 @@ interface TurnView {
   completed: Set<string>;
   imageViewPaths: Map<string, string | undefined>;
   imageViewAttachments: Map<string, unknown>;
+  pendingTrailingWhitespace: Map<string, string>;
+  deltaBlockedItems: Set<string>;
   fileChangeSummary?: WebTurnFileSummary[];
   done: boolean;
 }
@@ -535,6 +542,8 @@ export interface ChThreadViewOptions {
   loadTurn?: (turnId: string) => Promise<ChTurn | undefined>;
   /** Rewrite projected text fields (for example translating peer thread links). */
   projectText?: ((text: string) => string) | undefined;
+  /** Micro-batch interval for rapid live `item-delta` bursts after 0 ms first-token flush (defaults to 16 ms). */
+  deltaCoalesceMs?: number;
 }
 
 /** The journal is a disposable rendering buffer; every authoritative value remains in CH. */
@@ -545,9 +554,35 @@ export class ChThreadView {
   private readonly compactToolOutputs: boolean;
   private readonly loadTurn: ((turnId: string) => Promise<ChTurn | undefined>) | undefined;
   private readonly projectText: (text: string) => string;
+  private readonly hasProjectText: boolean;
+  private readonly deltaCoalesceMs: number;
+  private lastDeltaFlushAt = -Infinity;
+  private deltaFlushTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly pendingDeltas = new Map<
+    string,
+    {
+      turnId: string;
+      itemId: string;
+      kind: ChItemDeltaEvent["kind"];
+      chunks: string[];
+      length: number;
+    }
+  >();
+  private finishedInProgressTurn = false;
   private retired = false;
+  get lastUpdateFinishedInProgressTurn(): boolean {
+    return this.finishedInProgressTurn;
+  }
   retire(): void {
+    this.clearDeltaBatch();
     this.retired = true;
+  }
+  private clearDeltaBatch(): void {
+    if (this.deltaFlushTimer !== undefined) {
+      clearTimeout(this.deltaFlushTimer);
+      this.deltaFlushTimer = undefined;
+    }
+    this.pendingDeltas.clear();
   }
   protected ensureCurrent(): void {
     if (this.retired)
@@ -567,7 +602,9 @@ export class ChThreadView {
   ) {
     this.compactToolOutputs = options?.compactToolOutputs === true;
     this.loadTurn = options?.loadTurn;
+    this.hasProjectText = options?.projectText !== undefined;
     this.projectText = options?.projectText ?? ((text) => text);
+    this.deltaCoalesceMs = Math.max(0, options?.deltaCoalesceMs ?? DEFAULT_DELTA_COALESCE_MS);
     const published = new Map<string, string>();
     this.log = new SessionLog(
       {
@@ -722,8 +759,163 @@ export class ChThreadView {
     this.publishFileChanges();
   }
 
+  /**
+   * Append an offset-checked Host `item-delta` directly in O(1) without reading a full snapshot.
+   * Flushes the first token immediately (0 ms) and micro-batches rapid bursts within `deltaCoalesceMs`
+   * (16 ms). Returns `false` on any offset mismatch or missing Turn/Item so the caller reconciles
+   * via `/v1/snapshot`.
+   */
+  applyItemDelta(event: ChItemDeltaEvent): boolean {
+    if (this.retired) return false;
+    const view = this.turns.get(event.turnId);
+    if (!view || view.done || !view.projector) {
+      this.flushPendingDeltas();
+      return false;
+    }
+    if (!view.started.has(event.itemId) || view.completed.has(event.itemId)) {
+      this.flushPendingDeltas();
+      return false;
+    }
+    const existing = view.items.get(event.itemId);
+    if (!existing) {
+      this.flushPendingDeltas();
+      return false;
+    }
+    if (event.kind === "text") {
+      if (
+        existing.type !== "agentMessage" ||
+        this.hasProjectText ||
+        view.deltaBlockedItems.has(event.itemId)
+      ) {
+        this.flushPendingDeltas();
+        return false;
+      }
+      if (
+        this.harnessId === "codex" &&
+        (existing.phase == null || existing.phase === "final_answer") &&
+        event.delta.includes("<")
+      ) {
+        this.flushPendingDeltas();
+        return false;
+      }
+    } else if (event.kind === "reasoning") {
+      if (existing.type !== "reasoning") {
+        this.flushPendingDeltas();
+        return false;
+      }
+    } else if (event.kind === "command") {
+      if (existing.type !== "commandExecution") {
+        this.flushPendingDeltas();
+        return false;
+      }
+    } else {
+      this.flushPendingDeltas();
+      return false;
+    }
+    const key = `${event.turnId}\0${event.itemId}`;
+    const pending = this.pendingDeltas.get(key);
+    if (pending && pending.kind !== event.kind) {
+      this.flushPendingDeltas();
+      return false;
+    }
+    const baseLength =
+      event.kind === "command"
+        ? existing.type === "commandExecution"
+          ? (existing.output ?? "").length
+          : -1
+        : existing.type === "agentMessage" || existing.type === "reasoning"
+          ? existing.text.length + (view.pendingTrailingWhitespace.get(event.itemId)?.length ?? 0)
+          : -1;
+    const localLength = baseLength + (pending?.length ?? 0);
+    if (localLength !== event.offset) {
+      this.flushPendingDeltas();
+      return false;
+    }
+    if (event.delta === "") return true;
+    if (pending) {
+      pending.chunks.push(event.delta);
+      pending.length += event.delta.length;
+    } else {
+      this.pendingDeltas.set(key, {
+        turnId: event.turnId,
+        itemId: event.itemId,
+        kind: event.kind,
+        chunks: [event.delta],
+        length: event.delta.length,
+      });
+    }
+    const now = Date.now();
+    const elapsed = now - this.lastDeltaFlushAt;
+    if (this.deltaFlushTimer === undefined) {
+      if (this.deltaCoalesceMs <= 0 || elapsed >= this.deltaCoalesceMs) {
+        this.flushPendingDeltas(now);
+      } else {
+        const delay = Math.max(1, this.deltaCoalesceMs - elapsed);
+        this.deltaFlushTimer = setTimeout(() => {
+          this.deltaFlushTimer = undefined;
+          this.flushPendingDeltas();
+        }, delay);
+        this.deltaFlushTimer.unref();
+      }
+    }
+    return true;
+  }
+
+  flushPendingDeltas(now = Date.now()): void {
+    if (this.deltaFlushTimer !== undefined) {
+      clearTimeout(this.deltaFlushTimer);
+      this.deltaFlushTimer = undefined;
+    }
+    if (this.pendingDeltas.size === 0 || this.retired) {
+      this.pendingDeltas.clear();
+      return;
+    }
+    let commandUpdated = false;
+    for (const { turnId, itemId, kind, chunks } of this.pendingDeltas.values()) {
+      const delta = chunks.length === 1 ? chunks[0]! : chunks.join("");
+      if (!delta) continue;
+      const view = this.turns.get(turnId);
+      const projector = view?.projector;
+      const existing = view?.items.get(itemId);
+      if (!view || view.done || !projector || !existing || view.completed.has(itemId)) continue;
+      if (kind === "text" && existing.type === "agentMessage") {
+        if (
+          this.harnessId === "codex" &&
+          (existing.phase == null || existing.phase === "final_answer")
+        ) {
+          const combined = (view.pendingTrailingWhitespace.get(itemId) ?? "") + delta;
+          const trimmed = combined.trimEnd();
+          const trailing = combined.slice(trimmed.length);
+          if (trailing) view.pendingTrailingWhitespace.set(itemId, trailing);
+          else view.pendingTrailingWhitespace.delete(itemId);
+          if (trimmed) {
+            existing.text += trimmed;
+            projector.itemUpdated(itemId, { type: "text.append", text: trimmed });
+          }
+        } else {
+          existing.text += delta;
+          projector.itemUpdated(itemId, { type: "text.append", text: delta });
+        }
+      } else if (kind === "reasoning" && existing.type === "reasoning") {
+        existing.text += delta;
+        projector.itemUpdated(itemId, { type: "text.append", text: delta });
+      } else if (kind === "command" && existing.type === "commandExecution") {
+        existing.output = (existing.output ?? "") + delta;
+        projector.itemUpdated(itemId, { type: "output.append", text: delta });
+        commandUpdated = true;
+      }
+    }
+    this.pendingDeltas.clear();
+    this.lastDeltaFlushAt = now;
+    if (commandUpdated) {
+      this.log.setProjection("codexhostToolOutput", Object.fromEntries(this.liveOutput));
+    }
+  }
+
   update(thread: ChThread, activeTurnId?: string | null): void {
     this.ensureCurrent();
+    this.flushPendingDeltas();
+    this.finishedInProgressTurn = false;
     const existingTurns = new Map(this.thread.turns.map((turn) => [turn.id, turn]));
     const projectionsByTurn = new Map<string, ReadonlyMap<string, HostItem | undefined>>();
     // The journal is append-only. Same-Turn input can append in place; input
@@ -794,14 +986,15 @@ export class ChThreadView {
       blank: thread.turns.length === 0,
       lastPromptAt: threadRecencyMs(thread),
     });
+    let newlyCompleted: Set<string>;
     try {
-      this.projectTurns(thread, projectionsByTurn);
+      newlyCompleted = this.projectTurns(thread, projectionsByTurn);
     } finally {
       this.log.clock = undefined;
     }
-    if (this.compactToolOutputs) {
+    if (this.compactToolOutputs && newlyCompleted.size > 0) {
       this.thread.turns = this.thread.turns.map((turn) =>
-        this.turns.get(turn.id)?.done ? compactTurnToolOutputs(turn) : turn,
+        newlyCompleted.has(turn.id) ? compactTurnToolOutputs(turn) : turn,
       );
       compactLogToolOutputs(this.log);
     }
@@ -1044,14 +1237,41 @@ export class ChThreadView {
     );
   }
 
+  private syncCodexRawTrailingWhitespace(turn: ChTurn, view: TurnView): void {
+    for (const item of conversationItems(turn)) {
+      if (item.type !== "agentMessage" || (item.phase != null && item.phase !== "final_answer"))
+        continue;
+      const original = String(item.codexhostNativeText ?? item.text ?? "");
+      const projected = nativeHeartbeatText(original, false);
+      if (projected === original) {
+        view.pendingTrailingWhitespace.delete(item.id);
+        view.deltaBlockedItems.delete(item.id);
+      } else if (original.startsWith(projected)) {
+        const withheld = original.slice(projected.length);
+        if (!withheld.includes("<") && withheld.trim() === "") {
+          view.pendingTrailingWhitespace.set(item.id, withheld);
+          view.deltaBlockedItems.delete(item.id);
+        } else {
+          view.pendingTrailingWhitespace.delete(item.id);
+          view.deltaBlockedItems.add(item.id);
+        }
+      } else {
+        view.pendingTrailingWhitespace.delete(item.id);
+        view.deltaBlockedItems.add(item.id);
+      }
+    }
+  }
+
   private projectTurns(
     thread: ChThread,
     projections?: ReadonlyMap<string, ReadonlyMap<string, HostItem | undefined>>,
-  ): void {
+  ): Set<string> {
+    const newlyCompleted = new Set<string>();
     let previousEnd = thread.createdAt * 1000;
     for (const turn of thread.turns) {
       const items = this.displayItems(turn);
       let view = this.turns.get(turn.id);
+      const hadOpenView = view !== undefined && !view.done;
       const complete = finished(turn.status);
       const start = nativeTime(turn.startedAt) ?? (complete ? previousEnd : Date.now());
       const end = Math.max(
@@ -1089,6 +1309,8 @@ export class ChThreadView {
           completed: new Set(),
           imageViewPaths: new Map(),
           imageViewAttachments: new Map(),
+          pendingTrailingWhitespace: new Map(),
+          deltaBlockedItems: new Set(),
           done: false,
         };
         this.turns.set(turn.id, view);
@@ -1096,6 +1318,9 @@ export class ChThreadView {
       if (!complete) this.log.clock = undefined;
       const projector = view.projector;
       if (view.done || !projector) continue;
+      if (this.harnessId === "codex" && !complete) {
+        this.syncCodexRawTrailingWhitespace(turn, view);
+      }
       const reasoningPreviewIds = new Set(
         items.filter((item) => item.type === "reasoning").map((item) => item.id),
       );
@@ -1231,6 +1456,10 @@ export class ChThreadView {
         else projector.finish(outcome(turn), answer?.id ?? null);
         this.applyHostTruncatedPreviews(items, view.turn);
         view.done = true;
+        newlyCompleted.add(turn.id);
+        if (hadOpenView) this.finishedInProgressTurn = true;
+        view.pendingTrailingWhitespace.clear();
+        view.deltaBlockedItems.clear();
         for (const [itemId, item] of view.items) {
           if (item.type === "imageView") view.imageViewAttachments.set(itemId, item.attachment);
         }
@@ -1248,5 +1477,6 @@ export class ChThreadView {
         view.projector = undefined;
       }
     }
+    return newlyCompleted;
   }
 }

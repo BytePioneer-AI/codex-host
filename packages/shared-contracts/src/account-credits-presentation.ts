@@ -1,4 +1,4 @@
-import { localizeHarnessPresentation } from "./harness-presentation.js";
+import { localizeHarnessPresentation } from "./harness-presentation-pure.js";
 import type { AccountCreditsSnapshot } from "./thread-usage.js";
 
 type CreditsWindow = {

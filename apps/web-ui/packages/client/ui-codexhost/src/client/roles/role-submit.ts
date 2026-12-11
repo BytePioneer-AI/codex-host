@@ -1,9 +1,6 @@
 /** Pure GitHub Issue Form URL & Markdown builders for curated Role submissions. */
-import {
-  ROLE_CATALOG_SUBMIT_URL,
-  type AgentRole,
-  type RoleAccentColor,
-} from "@codexhost/shared-contracts";
+import { ROLE_CATALOG_SUBMIT_URL, type RoleAccentColor } from "@codexhost/shared-contracts/roles";
+import type { AgentRole } from "@codexhost/shared-contracts";
 
 /** Must match the first dropdown option in `submit-role.yml` verbatim. */
 export const CUSTOM_AVATAR_FORM_OPTION =

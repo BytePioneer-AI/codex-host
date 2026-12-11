@@ -29,7 +29,7 @@ import {
   type LocaleId,
   type LocaleSettings,
 } from "../locale-settings.ts";
-import { en, zh, type CommonKey } from "../locales/index.ts";
+import type { CommonKey } from "../locales/zh.ts";
 import { en as settingsEn, zh as settingsZh, type SettingsLocaleKey } from "../locales/settings.ts";
 import type { LanguageRowInjected } from "./LanguageRow.tsx";
 import { LanguageRow } from "./LanguageRow.tsx";
@@ -37,7 +37,7 @@ import { createLanguageRowStore } from "./settings-store.ts";
 
 export type { LanguageRowComponentProps, LanguageRowInjected } from "./LanguageRow.tsx";
 export type { LanguageOptionRow, LanguageRowState } from "./settings-store.ts";
-export type { CommonKey } from "../locales/index.ts";
+export type { CommonKey } from "../locales/zh.ts";
 export type { BuiltInLocaleId, LocaleId, LocaleSettings } from "../locale-settings.ts";
 
 // The translate currency lives in ui-slots (the render machinery synthesizes
@@ -56,6 +56,9 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
 
 /** Locale dictionary: flat key to template string ({name} placeholders). */
 export type LocaleDict = Record<string, string>;
+
+/** Asynchronous loader returning one locale's dictionary on demand. */
+export type LocaleDictLoader = () => Promise<LocaleDict>;
 
 /** Input accepted when a language-pack plugin adds a selectable language. */
 export interface LanguageRegistration {
@@ -171,6 +174,8 @@ function syncDocumentLanguage(snapshot: LocaleSnapshot): void {
  */
 export class LocaleRuntime {
   private dicts = new Map<string, Map<string, LocaleDict>>();
+  private lazyLoaders = new Map<string, Map<string, LocaleDictLoader>>();
+  private pendingLoads = new Map<string, Promise<void>>();
   private bound = new Map<string, Translate>();
   private catalog = new Map<string, LocaleDefinition>();
   private fallbackChains = new Map<string, readonly LocaleId[]>();
@@ -275,7 +280,10 @@ export class LocaleRuntime {
     const match = this.catalog.get(localeKey(id));
     if (match === undefined) throw new Error(`locale "${id}" is not registered`);
     this.preference = match.id;
-    if (this.snapshot.active !== match.id) this.publish(match.id, true);
+    if (this.snapshot.active !== match.id) {
+      this.publish(match.id, true);
+      void this.ensureLocale(match.id);
+    }
     void this.host?.set(LOCALE_PREFERENCE_FIELD, match.id);
   }
 
@@ -327,6 +335,7 @@ export class LocaleRuntime {
     const target = this.resolveActive();
     if (this.snapshot.active === target) return;
     this.publish(target, true);
+    void this.ensureLocale(target);
   }
 
   /** Recompute browser fallback and publish the current catalog. */
@@ -336,6 +345,7 @@ export class LocaleRuntime {
     this.provisional = resolveInitialLocale(locales, this.bootstrap?.languages);
     const active = this.resolveActive();
     this.publish(active, active !== this.snapshot.active, locales);
+    void this.ensureLocale(active);
   }
 
   /** Resolve an explicit preference only while its definition is available. */
@@ -462,6 +472,111 @@ export class LocaleRuntime {
       }
       if (removed) this.publish(this.snapshot.active, false);
     };
+  }
+
+  /**
+   * Register lazy per-locale dictionary loaders for a namespace. Only the currently
+   * active locale is fetched immediately; alternate locales are fetched on demand
+   * when {@link setLocale} or Host preference adoption selects them.
+   * @param ns - dictionary namespace.
+   * @param loaders - async dictionary factories keyed by locale id.
+   * @returns idempotent disposer removing the registered loaders and loaded dicts.
+   */
+  registerLazy(ns: string, loaders: Readonly<Record<string, LocaleDictLoader>>): () => void {
+    const entries = Object.entries(loaders);
+    for (const [locale] of entries) {
+      if (!LOCALE_ID_PATTERN.test(locale)) {
+        throw new Error(`locale id "${locale}" is not a BCP 47-style tag`);
+      }
+    }
+    let nsLoaders = this.lazyLoaders.get(ns);
+    if (!nsLoaders) {
+      nsLoaders = new Map();
+      this.lazyLoaders.set(ns, nsLoaders);
+    }
+    const existingDicts = this.dicts.get(ns);
+    for (const [locale] of entries) {
+      const key = localeKey(locale);
+      if (nsLoaders.has(key) || existingDicts?.has(key)) {
+        throw new Error(`locale namespace "${ns}" already has locale "${locale}"`);
+      }
+    }
+    for (const [locale, loader] of entries) nsLoaders.set(localeKey(locale), loader);
+    let disposed = false;
+    const activeKey = localeKey(this.snapshot.active);
+    if (nsLoaders.has(activeKey)) {
+      void this.loadNamespaceLocale(ns, activeKey);
+    }
+    return () => {
+      if (disposed) return;
+      disposed = true;
+      const ownerLoaders = this.lazyLoaders.get(ns);
+      const ownerDicts = this.dicts.get(ns);
+      let removed = false;
+      for (const [locale, loader] of entries) {
+        const key = localeKey(locale);
+        if (ownerLoaders?.get(key) === loader) ownerLoaders.delete(key);
+        if (ownerDicts?.has(key)) {
+          ownerDicts.delete(key);
+          removed = true;
+        }
+        this.pendingLoads.delete(`${ns}\0${key}`);
+      }
+      if (removed) this.publish(this.snapshot.active, false);
+    };
+  }
+
+  /**
+   * Ensure all lazy dictionaries registered for `localeId` are loaded into memory.
+   * @param localeId - target locale (defaults to the currently active locale).
+   */
+  async ensureLocale(localeId: LocaleId = this.snapshot.active): Promise<void> {
+    const targetKey = localeKey(localeId);
+    const tasks: Promise<void>[] = [];
+    for (const [ns, nsLoaders] of this.lazyLoaders) {
+      if (nsLoaders.has(targetKey) && !this.dicts.get(ns)?.has(targetKey)) {
+        tasks.push(this.loadNamespaceLocale(ns, targetKey));
+      }
+    }
+    if (tasks.length > 0) await Promise.all(tasks);
+  }
+
+  /**
+   * Wait for all in-flight lazy dictionary loads for the active locale to settle.
+   * @param localeId - optional target locale (defaults to active).
+   */
+  async awaitReady(localeId: LocaleId = this.snapshot.active): Promise<void> {
+    await this.ensureLocale(localeId);
+  }
+
+  private loadNamespaceLocale(ns: string, targetKey: string): Promise<void> {
+    const loadKey = `${ns}\0${targetKey}`;
+    const existing = this.pendingLoads.get(loadKey);
+    if (existing !== undefined) return existing;
+    const loader = this.lazyLoaders.get(ns)?.get(targetKey);
+    if (loader === undefined) return Promise.resolve();
+    const task = loader()
+      .then((dict) => {
+        // Guard against disposal while the async import was in flight.
+        if (this.lazyLoaders.get(ns)?.get(targetKey) !== loader) return;
+        let locales = this.dicts.get(ns);
+        if (!locales) {
+          locales = new Map();
+          this.dicts.set(ns, locales);
+        }
+        if (!locales.has(targetKey)) {
+          locales.set(targetKey, dict);
+          this.publish(this.snapshot.active, false);
+        }
+      })
+      .catch((error: unknown) => {
+        console.error(`locale: failed to load "${ns}" (${targetKey}) dictionary:`, error);
+      })
+      .finally(() => {
+        if (this.pendingLoads.get(loadKey) === task) this.pendingLoads.delete(loadKey);
+      });
+    this.pendingLoads.set(loadKey, task);
+    return task;
   }
 
   /**
@@ -612,8 +727,16 @@ export async function apply(ctx: ClientContext): Promise<void> {
   }
   const host = ctx.configForms.get<LocaleSettings>(LOCALE_SETTINGS_NAMESPACE);
   const locale = new LocaleRuntime(ctx, host, bootstrap);
-  locale.register(COMMON_NS, { zh, en });
+  ctx.effect(
+    () =>
+      locale.registerLazy(COMMON_NS, {
+        zh: () => import("../locales/zh.ts").then((module) => module.zh),
+        en: () => import("../locales/en.ts").then((module) => module.en),
+      }),
+    "locale: common dictionaries",
+  );
   locale.register(SETTINGS_NS, { zh: settingsZh, en: settingsEn });
+  await locale.awaitReady();
   ctx.provide("locale", locale);
   if (bridge !== undefined) {
     ctx.on("locale/change", (snapshot) => {

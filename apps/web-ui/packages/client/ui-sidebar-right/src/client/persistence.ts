@@ -1,59 +1,234 @@
 /** Validated current-layout snapshots; undo history belongs to the live window. */
-import { z } from "zod";
+import { scopeRelayV2StorageKey } from "@deepseek-ai/dsh-client-store";
 import { EMPTY_HISTORY, type LayoutState } from "@deepseek-ai/dsh-client-ui-dockkit";
 import type { SurfaceState } from "./stores.ts";
 
 /** Persistence namespace shared by scoped stores and startup discovery. */
 export const sidebarPersistence = "dsh.sidebar-right.v1";
 
-const paneId = z.string().regex(/^(?:pane|float)[1-9][0-9]*$/u);
-const splitId = z.string().regex(/^split[1-9][0-9]*$/u);
-const tabId = z.string().regex(/^tab[1-9][0-9]*$/u);
-const nodeId = z.union([paneId, splitId]);
-const rectangle = z.object({
-  x: z.number(),
-  y: z.number(),
-  width: z.number().positive(),
-  height: z.number().positive(),
-});
-const node = z.discriminatedUnion("kind", [
-  z.object({
-    kind: z.literal("pane"),
-    id: paneId,
-    host: z.enum(["dock", "float"]),
-    tabs: z.array(tabId),
-    activeTabId: tabId.optional(),
-    rect: rectangle.optional(),
-  }),
-  z.object({
-    kind: z.literal("split"),
-    id: splitId,
-    axis: z.enum(["row", "column"]),
-    children: z.array(nodeId).min(2),
-    sizes: z.array(z.number().positive()).min(2),
-  }),
-]);
-const layout = z.object({
-  nodes: z.record(nodeId, node),
-  tabs: z.record(
-    tabId,
-    z.object({
-      id: tabId,
-      kind: z.string().min(1),
-      contentId: z.string().min(1),
-      title: z.string(),
-    }),
-  ),
-  rootId: nodeId,
-  floats: z.array(paneId),
-  activePaneId: paneId,
-  expanded: z.boolean(),
-  mode: z.enum(["push", "fullscreen"]),
-});
-const surface = z.object({ layout, minted: z.int().nonnegative() });
-const envelope = z.object({ bySession: z.record(z.string(), z.unknown()) });
+/** Return the active persistence prefix, scoped by Relay v2 `hostId` when connected via Relay v2. */
+export function sidebarPersistencePrefix(): string {
+  return scopeRelayV2StorageKey(sidebarPersistence);
+}
 
-function validateReferences(value: z.infer<typeof surface>): void {
+const PANE_ID = /^(?:pane|float)[1-9][0-9]*$/u;
+const SPLIT_ID = /^split[1-9][0-9]*$/u;
+const TAB_ID = /^tab[1-9][0-9]*$/u;
+
+interface ParsedRectangle {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+type ParsedNode =
+  | {
+      readonly kind: "pane";
+      readonly id: string;
+      readonly host: "dock" | "float";
+      readonly tabs: string[];
+      readonly activeTabId?: string;
+      readonly rect?: ParsedRectangle;
+    }
+  | {
+      readonly kind: "split";
+      readonly id: string;
+      readonly axis: "row" | "column";
+      readonly children: string[];
+      readonly sizes: number[];
+    };
+
+interface ParsedTab {
+  readonly id: string;
+  readonly kind: string;
+  readonly contentId: string;
+  readonly title: string;
+}
+
+interface ParsedLayout {
+  readonly nodes: Record<string, ParsedNode>;
+  readonly tabs: Record<string, ParsedTab>;
+  readonly rootId: string;
+  readonly floats: string[];
+  readonly activePaneId: string;
+  readonly expanded: boolean;
+  readonly mode: "push" | "fullscreen";
+}
+
+interface ParsedSurface {
+  readonly layout: ParsedLayout;
+  readonly minted: number;
+}
+
+function rejectLayout(message = "Invalid saved sidebar layout"): never {
+  throw new Error(message);
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function isPositiveNumber(value: unknown): value is number {
+  return isFiniteNumber(value) && value > 0;
+}
+
+function isNonNegativeInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isPaneId(value: unknown): value is string {
+  return typeof value === "string" && PANE_ID.test(value);
+}
+
+function isSplitId(value: unknown): value is string {
+  return typeof value === "string" && SPLIT_ID.test(value);
+}
+
+function isTabId(value: unknown): value is string {
+  return typeof value === "string" && TAB_ID.test(value);
+}
+
+function isNodeId(value: unknown): value is string {
+  return isPaneId(value) || isSplitId(value);
+}
+
+function parseRectangle(value: unknown): ParsedRectangle {
+  if (!isPlainObject(value)) rejectLayout();
+  const { x, y, width, height } = value;
+  if (
+    !isFiniteNumber(x) ||
+    !isFiniteNumber(y) ||
+    !isPositiveNumber(width) ||
+    !isPositiveNumber(height)
+  ) {
+    rejectLayout();
+  }
+  return { x, y, width, height };
+}
+
+function parseNode(value: unknown): ParsedNode {
+  if (!isPlainObject(value)) rejectLayout();
+  if (value.kind === "pane") {
+    const { id, host, tabs, activeTabId, rect } = value;
+    if (
+      !isPaneId(id) ||
+      (host !== "dock" && host !== "float") ||
+      !Array.isArray(tabs) ||
+      !tabs.every(isTabId) ||
+      (activeTabId !== undefined && !isTabId(activeTabId))
+    ) {
+      rejectLayout();
+    }
+    const parsedRect = rect === undefined ? undefined : parseRectangle(rect);
+    return {
+      kind: "pane",
+      id,
+      host,
+      tabs: [...tabs],
+      ...(activeTabId === undefined ? {} : { activeTabId }),
+      ...(parsedRect === undefined ? {} : { rect: parsedRect }),
+    };
+  }
+  if (value.kind === "split") {
+    const { id, axis, children, sizes } = value;
+    if (
+      !isSplitId(id) ||
+      (axis !== "row" && axis !== "column") ||
+      !Array.isArray(children) ||
+      children.length < 2 ||
+      !children.every(isNodeId) ||
+      !Array.isArray(sizes) ||
+      sizes.length < 2 ||
+      !sizes.every(isPositiveNumber)
+    ) {
+      rejectLayout();
+    }
+    return {
+      kind: "split",
+      id,
+      axis,
+      children: [...children],
+      sizes: [...sizes],
+    };
+  }
+  rejectLayout();
+}
+
+function parseTab(value: unknown): ParsedTab {
+  if (!isPlainObject(value)) rejectLayout();
+  const { id, kind, contentId, title } = value;
+  if (
+    !isTabId(id) ||
+    typeof kind !== "string" ||
+    kind.length < 1 ||
+    typeof contentId !== "string" ||
+    contentId.length < 1 ||
+    typeof title !== "string"
+  ) {
+    rejectLayout();
+  }
+  return { id, kind, contentId, title };
+}
+
+function parseLayout(value: unknown): ParsedLayout {
+  if (!isPlainObject(value)) rejectLayout();
+  const { nodes: rawNodes, tabs: rawTabs, rootId, floats, activePaneId, expanded, mode } = value;
+  if (
+    !isPlainObject(rawNodes) ||
+    !isPlainObject(rawTabs) ||
+    !isNodeId(rootId) ||
+    !Array.isArray(floats) ||
+    !floats.every(isPaneId) ||
+    !isPaneId(activePaneId) ||
+    typeof expanded !== "boolean" ||
+    (mode !== "push" && mode !== "fullscreen")
+  ) {
+    rejectLayout();
+  }
+
+  const nodes: Record<string, ParsedNode> = {};
+  for (const [key, entry] of Object.entries(rawNodes)) {
+    if (!isNodeId(key)) rejectLayout();
+    nodes[key] = parseNode(entry);
+  }
+
+  const tabs: Record<string, ParsedTab> = {};
+  for (const [key, entry] of Object.entries(rawTabs)) {
+    if (!isTabId(key)) rejectLayout();
+    tabs[key] = parseTab(entry);
+  }
+
+  return {
+    nodes,
+    tabs,
+    rootId,
+    floats: [...floats],
+    activePaneId,
+    expanded,
+    mode,
+  };
+}
+
+function parseSurface(value: unknown): ParsedSurface {
+  if (!isPlainObject(value)) rejectLayout();
+  if (!isNonNegativeInt(value.minted)) rejectLayout();
+  return {
+    layout: parseLayout(value.layout),
+    minted: value.minted,
+  };
+}
+
+function parseEnvelope(value: unknown): { readonly bySession: Record<string, unknown> } {
+  if (!isPlainObject(value) || !isPlainObject(value.bySession)) rejectLayout();
+  return { bySession: value.bySession };
+}
+
+function validateReferences(value: ParsedSurface): void {
   const { layout, minted } = value;
   const reject: () => never = () => {
     throw new Error("Invalid saved sidebar layout references");
@@ -119,15 +294,16 @@ export function readSidebarLayout(sessionId: string): SurfaceState | undefined {
   if (typeof localStorage === "undefined") return undefined;
   let raw: string | null;
   try {
-    raw = localStorage.getItem(`${sidebarPersistence}.${sessionId}`);
+    raw = localStorage.getItem(`${sidebarPersistencePrefix()}.${sessionId}`);
   } catch (_storageUnavailable) {
     return undefined;
   }
   if (raw === null) return undefined;
   try {
-    const saved = envelope.parse(JSON.parse(raw)).bySession[sessionId];
+    const { bySession } = parseEnvelope(JSON.parse(raw));
+    const saved = Object.hasOwn(bySession, sessionId) ? bySession[sessionId] : undefined;
     if (saved === undefined) return undefined;
-    const parsed = surface.parse(saved);
+    const parsed = parseSurface(saved);
     validateReferences(parsed);
     return {
       layout: parsed.layout as unknown as LayoutState,
@@ -149,7 +325,7 @@ export function writeSidebarLayout(sessionId: string, surface: SurfaceState): vo
   if (typeof localStorage === "undefined") return;
   const saved = { bySession: { [sessionId]: { layout: surface.layout, minted: surface.minted } } };
   try {
-    localStorage.setItem(`${sidebarPersistence}.${sessionId}`, JSON.stringify(saved));
+    localStorage.setItem(`${sidebarPersistencePrefix()}.${sessionId}`, JSON.stringify(saved));
   } catch (error) {
     console.error("Sidebar layout persistence failed:", error);
   }
@@ -162,7 +338,7 @@ export function writeSidebarLayout(sessionId: string, surface: SurfaceState): vo
 export function clearSidebarLayout(sessionId: string): void {
   if (typeof localStorage === "undefined") return;
   try {
-    localStorage.removeItem(`${sidebarPersistence}.${sessionId}`);
+    localStorage.removeItem(`${sidebarPersistencePrefix()}.${sessionId}`);
   } catch (_storageUnavailable) {
     /* The invalid layout is still excluded from this window. */
   }

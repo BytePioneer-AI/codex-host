@@ -13,12 +13,18 @@ import {
   remotePeerManifestSchema,
   remotePeerPairingReportSchema,
   remotePeerNodeIdSchema,
+  remotePeerShareOriginSchema,
   remotePeerSummarySchema,
   remotePeerSyncLinksParamsSchema,
   remotePeerSyncMeshParamsSchema,
   remotePeerTestResultSchema,
   remotePeerUpdateParamsSchema,
   resolveRemotePeerColor,
+  relayMigrateToV2ParamsSchema,
+  relayMigrateToV2ResultSchema,
+  RELAY_MIGRATE_TO_V2_METHOD,
+  RELAY_MIGRATION_PROGRESS_EVENT,
+  RELAY_V2_READY_EVENT,
 } from "@codexhost/shared-contracts";
 
 describe("remote peer host colors", () => {
@@ -250,5 +256,79 @@ describe("remote peer host colors", () => {
         projects: [],
       }).nodeId,
     ).toBe("node-b-uuid");
+  });
+
+  it("validates backward-compatible Relay v2 shareOrigins and migration contracts", () => {
+    const legacyOrigin = remotePeerShareOriginSchema.parse({
+      kind: "relay",
+      origin: "https://box.r.chost.dev",
+    });
+    expect(legacyOrigin.relayV2).toBeUndefined();
+
+    const hostId = "a".repeat(26);
+    const v2Origin = remotePeerShareOriginSchema.parse({
+      kind: "relay",
+      origin: `https://app.chost.dev/#v=2&relay=https%3A%2F%2Fws.chost.dev&host=${hostId}`,
+      relayV2: {
+        relayUrl: "https://ws.chost.dev",
+        hostId,
+      },
+    });
+    expect(v2Origin.relayV2?.hostId).toBe(hostId);
+
+    const manifestWithV2 = remotePeerManifestSchema.parse({
+      version: "0.42.0",
+      platform: "darwin",
+      hostname: "mac-studio",
+      epoch: "epoch-v2",
+      projects: [],
+      shareOrigins: [v2Origin, legacyOrigin],
+      capabilities: { peerPairing: 1, relayV2: 1 },
+    });
+    expect(manifestWithV2.capabilities?.relayV2).toBe(1);
+    expect(manifestWithV2.shareOrigins).toHaveLength(2);
+
+    expect(RELAY_MIGRATE_TO_V2_METHOD).toBe("codexhost/relay/migrateToV2");
+    expect(RELAY_MIGRATION_PROGRESS_EVENT).toBe("codexhost/relay/migrationProgress");
+    expect(RELAY_V2_READY_EVENT).toBe("codexhost/relay/v2Ready");
+
+    const params = relayMigrateToV2ParamsSchema.parse({
+      dryRun: false,
+      upgradePeers: true,
+      switchRemotePeers: true,
+      kind: "official",
+    });
+    expect(params.upgradePeers).toBe(true);
+
+    const result = relayMigrateToV2ResultSchema.parse({
+      status: "partial",
+      localV2Url: `https://app.chost.dev/#v=2&relay=https%3A%2F%2Fws.chost.dev&host=${hostId}&key=secret`,
+      localV2ShareUrl: `https://app.chost.dev/#v=2&relay=https%3A%2F%2Fws.chost.dev&host=${hostId}`,
+      localRelayUrl: "https://ws.chost.dev",
+      localHostId: hostId,
+      inspectedPeers: [
+        {
+          peerId: "peer-1",
+          name: "Studio",
+          transportKind: "relay",
+          state: "connected",
+          readiness: "online-v2-ready",
+          usesLegacyRelayV1: true,
+        },
+        {
+          peerId: "peer-2",
+          name: "Laptop",
+          transportKind: "relay",
+          state: "offline",
+          readiness: "offline-skipped",
+        },
+      ],
+      upgradedPeers: [],
+      migratedPeers: [{ peerId: "peer-1", name: "Studio", localToPeerMigrated: true }],
+      skippedOfflinePeers: [{ peerId: "peer-2", name: "Laptop", reason: "Remote peer is offline" }],
+      failedPeers: [],
+    });
+    expect(result.status).toBe("partial");
+    expect(result.skippedOfflinePeers).toHaveLength(1);
   });
 });

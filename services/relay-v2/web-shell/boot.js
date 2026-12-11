@@ -15,6 +15,8 @@ import { RelayV2MuxSession, buildRelayInfoUrl } from "./mux.js";
 const STORAGE_KEY = "codexhost.relayV2.hosts.v1";
 const ACTIVE_HOST_KEY = "codexhost.relayV2.activeHost.v1";
 const LANG_STORAGE_KEY = "codexhost.relayV2.lang";
+const OFFICIAL_RELAY_URL = "https://relay.chost.dev";
+const OFFICIAL_RELAY_HOST = "relay.chost.dev";
 const STREAM_BODY_THRESHOLD = 32 * 1024;
 const SUPPORTS_GZIP_DECOMPRESS = typeof DecompressionStream === "function";
 const NativeWebSocket = globalThis.WebSocket;
@@ -43,10 +45,10 @@ const I18N = {
     stepLoad: "加载匹配版本界面",
     stepDoneRelay: "已连接",
     stepDoneHandshake: "已验证",
-    statusConnecting: "正在连接中转节点…",
-    statusHandshaking: "正在完成加密握手…",
-    statusLoadingCdn: "正在加载 v{version} 界面…",
-    statusLoadingTunnel: "正在通过隧道加载 v{version} 界面…",
+    stepActive: "进行中",
+    statusConnecting: "正在连接 {host}…",
+    statusHandshaking: "正在验证加密通道…",
+    statusLoading: "正在加载界面",
     statusLoadingGeneric: "正在加载界面…",
     statusOfflineTitle: "电脑当前离线",
     statusOfflineDesc: "等待目标电脑上线，{sec} 秒后自动重连。",
@@ -82,30 +84,49 @@ const I18N = {
     btnConnect: "连接",
     btnRemove: "移除",
     btnAddHost: "添加电脑",
-    btnClose: "收起",
+    btnBack: "返回",
     btnCancel: "取消",
+    btnPaste: "粘贴",
     hostsTitle: "已保存的电脑",
-    hostsEmptyTitle: "连接你的电脑",
-    hostsEmptyDesc: "通过端到端加密隧道，在浏览器中访问桌面端 CodexHost。",
-    guideStep1Prefix: "在电脑端 CodexHost 打开",
-    guideStep1Path: "设置 → 连接设备",
-    guideStep2: "启用 Relay v2 生成配对二维码",
-    guideStep3: "用本设备扫码，或在下方粘贴访问链接",
-    manualToggle: "粘贴访问链接或手动配置",
-    manualHeading: "手动添加电脑",
-    pasteLinkLabel: "粘贴远程访问链接（自动识别下方参数）",
-    pasteLinkPlaceholder: "https://app.chost.dev/#v=2&relay=...&host=...&key=...",
-    relayLabel: "中转地址",
-    relayPlaceholder: "https://relay.chost.dev",
+    hostsSavedCount: "已保存 {n} 台",
+    addTitle: "添加电脑",
+    addEmptyTitle: "连接你的电脑",
+    addEmptyDesc: "在桌面端「设置 → 连接设备」复制配对链接，或填写下方凭证。",
+    pasteLinkLabel: "粘贴配对链接",
+    pasteLinkMeta: "自动识别参数",
+    pasteLinkPlaceholder: "app.chost.dev/#v=2...",
+    pasteLinkHint: "官方中转与自建中转链接均可自动识别。",
+    orManual: "或手动填写凭证",
+    relayModeLabel: "中转线路",
+    relayOfficial: "官方中转",
+    relaySelfHosted: "自建中转",
+    relaySelfLabel: "自建中转地址",
+    relaySelfPlaceholder: "https://relay.example.com",
+    relaySelfHint: "支持域名、IP 或自定义端口。",
+    pinLabel: "SPKI 证书指纹",
+    pinIpAuto: "IP 直连自动启用",
+    pinPlaceholder: "Base64 编码的 SHA-256 指纹",
+    pinHint: "用于校验自签名 TLS 证书，防止中间人劫持。",
     hostLabel: "电脑 ID",
-    hostPlaceholder: "例如 abcdef123456...",
+    hostPlaceholder: "例如 a7f9c2e1b4d806319542ab",
     keyLabel: "访问密钥",
-    keyPlaceholder: "输入或从链接自动识别",
-    nameLabel: "备注名称（可选）",
+    keyPlaceholder: "输入目标电脑的访问密钥",
+    nameLabel: "备注名称",
+    optionalLabel: "可选",
     namePlaceholder: "例如 办公室 Mac Studio",
     manualSubmit: "保存并连接",
+    hintOfficialReady: "默认走官方中转 · 零配置",
+    hintSelfHosted: "连接至自定义自建中转",
+    hintParsedReady: "端到端密钥校验就绪",
+    parsedBanner: "已自动识别配对链接，确认后即可直连",
+    parsedRepaste: "重新粘贴",
+    parsedReady: "参数就绪",
+    parsedRelayOfficial: "官方默认",
+    parsedRelaySelf: "自建中转",
+    parsedSaveNote: "确认无误后将保存至本机浏览器",
+    parsedEditRaw: "修改原始参数",
+    parsedPinLabel: "SPKI 指纹",
     invalidForm: "请填写有效的中转地址、电脑 ID 与访问密钥。",
-    parsedHint: "已识别参数 · {target}",
     timeJustNow: "刚刚",
     timeMinAgo: "{n} 分钟前",
     timeHourAgo: "{n} 小时前",
@@ -127,10 +148,10 @@ const I18N = {
     stepLoad: "Load version-matched UI",
     stepDoneRelay: "Connected",
     stepDoneHandshake: "Verified",
-    statusConnecting: "Connecting to relay…",
-    statusHandshaking: "Completing encrypted handshake…",
-    statusLoadingCdn: "Loading v{version} interface…",
-    statusLoadingTunnel: "Loading v{version} via tunnel…",
+    stepActive: "In progress",
+    statusConnecting: "Connecting to {host}…",
+    statusHandshaking: "Verifying encrypted channel…",
+    statusLoading: "Loading interface",
     statusLoadingGeneric: "Loading interface…",
     statusOfflineTitle: "Computer is offline",
     statusOfflineDesc: "Waiting for your computer to come online. Retrying in {sec}s.",
@@ -154,7 +175,7 @@ const I18N = {
     diagRelay: "Relay node",
     diagHostId: "Host ID",
     diagStatus: "Status",
-    recoveryTitle: "Next steps",
+    recoveryTitle: "NEXT STEPS",
     recOffline:
       "Confirm the computer is awake and CodexHost is running|Check Relay v2 in Settings → Connect Devices",
     recAuth:
@@ -171,31 +192,50 @@ const I18N = {
     btnConnect: "Connect",
     btnRemove: "Remove",
     btnAddHost: "Add computer",
-    btnClose: "Close",
+    btnBack: "Back",
     btnCancel: "Cancel",
+    btnPaste: "Paste",
     hostsTitle: "Saved computers",
-    hostsEmptyTitle: "Connect to your computer",
-    hostsEmptyDesc:
-      "Access desktop CodexHost from any browser over an end-to-end encrypted tunnel.",
-    guideStep1Prefix: "On desktop CodexHost, open",
-    guideStep1Path: "Settings → Connect Devices",
-    guideStep2: "Enable Relay v2 to generate a pairing QR code",
-    guideStep3: "Scan the QR code, or paste the access link below",
-    manualToggle: "Paste link or configure manually",
-    manualHeading: "Connect manually",
-    pasteLinkLabel: "Paste remote access link (auto-fills below)",
-    pasteLinkPlaceholder: "https://app.chost.dev/#v=2&relay=...&host=...&key=...",
-    relayLabel: "Relay URL",
-    relayPlaceholder: "https://relay.chost.dev",
+    hostsSavedCount: "{n} saved",
+    addTitle: "Add computer",
+    addEmptyTitle: "Connect your computer",
+    addEmptyDesc:
+      "Copy a pairing link from desktop Settings → Connect Devices, or enter credentials below.",
+    pasteLinkLabel: "Paste pairing link",
+    pasteLinkMeta: "Auto-detect",
+    pasteLinkPlaceholder: "app.chost.dev/#v=2...",
+    pasteLinkHint: "Works with both official and self-hosted relay links.",
+    orManual: "or enter credentials manually",
+    relayModeLabel: "Relay",
+    relayOfficial: "Official",
+    relaySelfHosted: "Self-hosted",
+    relaySelfLabel: "Self-hosted relay URL",
+    relaySelfPlaceholder: "https://relay.example.com",
+    relaySelfHint: "Supports domain, IP literal, or custom port.",
+    pinLabel: "SPKI pin",
+    pinIpAuto: "Auto-enabled for IP",
+    pinPlaceholder: "Base64 SHA-256 SPKI pin",
+    pinHint: "Verifies a self-signed TLS certificate against tampering.",
     hostLabel: "Computer ID",
-    hostPlaceholder: "e.g. abcdef123456...",
+    hostPlaceholder: "e.g. a7f9c2e1b4d806319542ab",
     keyLabel: "Access key",
-    keyPlaceholder: "Paste key or auto-filled",
-    nameLabel: "Label (optional)",
+    keyPlaceholder: "Enter computer access key",
+    nameLabel: "Label",
+    optionalLabel: "optional",
     namePlaceholder: "e.g. Office Mac Studio",
     manualSubmit: "Save & connect",
+    hintOfficialReady: "Official relay · zero setup",
+    hintSelfHosted: "Custom self-hosted relay",
+    hintParsedReady: "Encrypted credentials ready",
+    parsedBanner: "Pairing link detected — confirm to connect",
+    parsedRepaste: "Re-paste",
+    parsedReady: "Ready",
+    parsedRelayOfficial: "Official",
+    parsedRelaySelf: "Self-hosted",
+    parsedSaveNote: "Saved locally in this browser after confirmation",
+    parsedEditRaw: "Edit raw fields",
+    parsedPinLabel: "SPKI pin",
     invalidForm: "Enter a valid relay URL, computer ID, and access key.",
-    parsedHint: "Parsed · {target}",
     timeJustNow: "Just now",
     timeMinAgo: "{n}m ago",
     timeHourAgo: "{n}h ago",
@@ -264,6 +304,33 @@ export function parseFragmentProfile(raw) {
     return null;
   }
   return { relayUrl, hostId, key, pin, label };
+}
+
+function isOfficialRelayUrl(relayUrl) {
+  if (!relayUrl) return true;
+  try {
+    const parsed = new URL(relayUrl);
+    return parsed.hostname.toLowerCase() === OFFICIAL_RELAY_HOST;
+  } catch {
+    return false;
+  }
+}
+
+function isIpLiteralUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  try {
+    const withScheme = /^[a-z]+:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    const host = new URL(withScheme).hostname.replace(/^\[|\]$/g, "");
+    if (!host) return false;
+    if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) {
+      return host.split(".").every((part) => Number(part) <= 255);
+    }
+    return host.includes(":");
+  } catch {
+    return false;
+  }
 }
 
 function loadSavedHosts() {
@@ -365,6 +432,12 @@ function formatRelayHost(relayUrl) {
   } catch {
     return relayUrl;
   }
+}
+
+function maskAccessKey(key) {
+  if (!key) return "";
+  if (key.length <= 6) return "••••••";
+  return `${"•".repeat(12)}${key.slice(-4)}`;
 }
 
 /**
@@ -875,8 +948,8 @@ async function fetchAssetIntegrityManifest() {
 
 /**
  * Install transparent same-origin `fetch` and `EventSource` proxies over the active E2EE Mux
- * session for environments where Service Worker is unavailable (e.g., iOS Private Browsing,
- * iOS Chrome/Quark/WeChat WKWebView) while static JS/CSS load directly from CDN with SRI.
+ * session for environments where Service Worker is unavailable while static JS/CSS load
+ * directly from CDN with SRI.
  */
 function shouldProxySameOriginPath(pathname, method) {
   if (method !== "GET" && method !== "HEAD") return true;
@@ -1363,8 +1436,6 @@ async function mountTargetWebApp({ setIntegrity, assetCdnPrefix = "" } = {}) {
 
   if (externalScripts.length > 0) {
     void Promise.all(externalScripts).then(() => {
-      // Once all entry scripts finish executing, dismiss the overlay shortly even if the app
-      // rendered outside #root or showed its own boot fallback.
       if (!dismissed) {
         fallbackTimer = setTimeout(dismissShellOverlay, 300);
       }
@@ -1390,9 +1461,11 @@ class ShellApp {
     this.retryCountdownTimer = null;
     this.retryRemainingSec = 0;
     this.showManualForm = false;
+    this.relayMode = "official"; // "official" | "self-hosted"
     this.showKey = false;
     this.formError = "";
     this.parsedFromLink = false;
+    this.editingParsed = false;
     this.formState = { paste: "", relayUrl: "", hostId: "", key: "", pin: "", label: "" };
     this.view = { kind: "hosts" }; // hosts | connecting | offline | auth-error | error
     this.bannerHost = null;
@@ -1735,22 +1808,75 @@ class ShellApp {
     const isError = mode === "auth-error";
     const shadow = this.bannerHost.shadowRoot;
     const dot = isError ? "#dc2626" : "#d97706";
-    const dotDark = isError ? "#f46666" : "#f7ad31";
-    shadow.innerHTML = `<style>:host{color-scheme:light dark;--bg:rgba(255,255,255,.9);--fg:#0f1115;--bd:rgba(15,17,21,.11);--pri:#0f1115;--pfg:#fff;--dot:${dot}}@media (prefers-color-scheme:dark){:host{--bg:rgba(27,27,30,.9);--fg:#f4f5f7;--bd:rgba(255,255,255,.14);--pri:#f4f5f7;--pfg:#0f1115;--dot:${dotDark}}}.bar{position:fixed;top:max(12px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);z-index:2147483646;display:inline-flex;align-items:center;gap:10px;max-width:calc(100vw - 24px);padding:7px 10px 7px 13px;border-radius:999px;background:var(--bg);color:var(--fg);box-shadow:0 0 0 1px var(--bd),0 10px 26px -6px rgba(0,0,0,.22);font:500 12.5px/18px -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI","PingFang SC",sans-serif;-webkit-font-smoothing:antialiased;backdrop-filter:blur(18px) saturate(160%);-webkit-backdrop-filter:blur(18px) saturate(160%)}.dot{width:7px;height:7px;border-radius:50%;flex:none;background:var(--dot);${!isError ? "animation:p 1.6s ease-in-out infinite;" : ""}}.msg{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.sep{width:1px;height:14px;background:var(--bd);flex:none}.act{display:inline-flex;gap:5px;flex:none}button{height:26px;border:1px solid var(--bd);background:color-mix(in srgb,var(--fg) 5%,transparent);color:var(--fg);border-radius:999px;padding:0 10px;font-family:inherit;font-size:12px;line-height:16px;font-weight:500;cursor:pointer;white-space:nowrap;touch-action:manipulation;user-select:none;-webkit-user-select:none}button.primary{border-color:transparent;background:var(--pri);color:var(--pfg)}button:active{transform:scale(.96)}button:focus-visible{outline:2px solid #3669d9;outline-offset:1px}@media (hover:hover) and (pointer:fine){button:hover{background:color-mix(in srgb,var(--fg) 10%,transparent)}button.primary:hover{opacity:.88}}@media (prefers-reduced-transparency:reduce){.bar{background:#fff;backdrop-filter:none;-webkit-backdrop-filter:none}}@media (prefers-reduced-transparency:reduce) and (prefers-color-scheme:dark){.bar{background:#1b1b1e}}@media (prefers-reduced-motion:reduce){.dot{animation:none}}@keyframes p{0%,100%{opacity:1}50%{opacity:.4}}</style><div class="bar" role="status"><span class="dot" aria-hidden="true"></span><span class="msg">${escapeHtml(text)}</span><span class="sep" aria-hidden="true"></span><span class="act">${!isError ? `<button type="button" class="primary" id="retry">${escapeHtml(t("bannerRetry"))}</button>` : ""}<button type="button" class="${isError ? "primary" : ""}" id="switch">${escapeHtml(t("bannerSwitch"))}</button></span></div>`;
+    const dotDark = isError ? "#f87171" : "#f59e0b";
+    shadow.innerHTML = `<style>:host{color-scheme:light dark;--bg:rgba(255,255,255,.92);--fg:#111318;--muted:#525866;--bd:rgba(15,17,21,.095);--sep:rgba(15,17,21,.1);--hv:rgba(15,17,21,.05);--acc:#2563eb;--acc-h:#1d4ed8;--afg:#fff;--dot:${dot}}@media (prefers-color-scheme:dark){:host{--bg:rgba(21,22,26,.92);--fg:#f3f4f6;--muted:#a8aebc;--bd:rgba(255,255,255,.11);--sep:rgba(255,255,255,.11);--hv:rgba(255,255,255,.07);--acc:#2f6feb;--acc-h:#3b7bf6;--afg:#fff;--dot:${dotDark}}}.bar{position:fixed;top:max(12px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);z-index:2147483646;display:inline-flex;align-items:center;gap:9px;max-width:calc(100vw - 24px);padding:4px 4px 4px 12px;border-radius:10px;border:1px solid var(--bd);background:var(--bg);color:var(--fg);box-shadow:0 1px 2px rgba(0,0,0,.04),0 10px 26px -10px rgba(0,0,0,.22);font:500 12.5px/18px -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI","PingFang SC",sans-serif;letter-spacing:-0.01em;-webkit-font-smoothing:antialiased;backdrop-filter:blur(16px) saturate(150%);-webkit-backdrop-filter:blur(16px) saturate(150%)}.dot{width:6px;height:6px;border-radius:50%;flex:none;background:var(--dot);${!isError ? "animation:p 1.6s ease-in-out infinite;" : ""}}.msg{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.sep{width:1px;height:14px;background:var(--sep);flex:none}.act{display:inline-flex;align-items:center;gap:3px;flex:none}button{height:28px;border:none;background:transparent;color:var(--muted);border-radius:6px;padding:0 10px;font-family:inherit;font-size:12px;line-height:16px;font-weight:500;cursor:pointer;white-space:nowrap;touch-action:manipulation;user-select:none;-webkit-user-select:none;transition:background-color 130ms ease,color 130ms ease}button.primary{background:var(--acc);color:var(--afg)}button:active{transform:scale(.97)}button:focus-visible{outline:2px solid var(--acc);outline-offset:1px}@media (hover:hover) and (pointer:fine){button:hover{background:var(--hv);color:var(--fg)}button.primary:hover{background:var(--acc-h);color:var(--afg)}}@media (prefers-reduced-transparency:reduce){.bar{background:#fff;backdrop-filter:none;-webkit-backdrop-filter:none}}@media (prefers-reduced-transparency:reduce) and (prefers-color-scheme:dark){.bar{background:#15161a}}@media (prefers-reduced-motion:reduce){.dot{animation:none}}@keyframes p{0%,100%{opacity:1}50%{opacity:.38}}</style><div class="bar" role="status"><span class="dot" aria-hidden="true"></span><span class="msg">${escapeHtml(text)}</span><span class="sep" aria-hidden="true"></span><span class="act">${!isError ? `<button type="button" class="primary" id="retry">${escapeHtml(t("bannerRetry"))}</button>` : ""}<button type="button" class="${isError ? "primary" : ""}" id="switch">${escapeHtml(t("bannerSwitch"))}</button></span></div>`;
     shadow.getElementById("retry")?.addEventListener("click", () => this.session?.retryNow());
     shadow.getElementById("switch")?.addEventListener("click", () => this.switchHost());
+  }
+
+  _canSubmitManual() {
+    const hostOk = this.formState.hostId.trim().length > 0;
+    const keyOk = this.formState.key.trim().length > 0;
+    if (!hostOk || !keyOk) return false;
+    if (this.relayMode === "self-hosted") {
+      return this.formState.relayUrl.trim().length > 0;
+    }
+    return true;
+  }
+
+  _resetForm() {
+    this.relayMode = "official";
+    this.showKey = false;
+    this.formError = "";
+    this.parsedFromLink = false;
+    this.editingParsed = false;
+    this.formState = { paste: "", relayUrl: "", hostId: "", key: "", pin: "", label: "" };
+  }
+
+  _applyParsedLink(rawValue) {
+    const parsed = parseFragmentProfile(rawValue);
+    if (!parsed) return false;
+    const official = isOfficialRelayUrl(parsed.relayUrl);
+    this.relayMode = official ? "official" : "self-hosted";
+    Object.assign(this.formState, {
+      paste: rawValue,
+      relayUrl: official ? OFFICIAL_RELAY_URL : parsed.relayUrl,
+      hostId: parsed.hostId,
+      key: parsed.key,
+      pin: parsed.pin,
+      label: parsed.label || this.formState.label || "",
+    });
+    this.parsedFromLink = true;
+    this.editingParsed = false;
+    this.formError = "";
+    this.render();
+    return true;
   }
 
   render() {
     if (!this.root) return;
     document.documentElement.lang = currentLang === "zh" ? "zh-CN" : "en";
 
-    const bodyHtml =
-      this.view.kind === "hosts"
-        ? this._renderHostsView()
-        : this.view.kind === "connecting"
-          ? this._renderConnectingView()
-          : this._renderStatusView();
+    let panelClass = "panel";
+    let bodyHtml = "";
+    if (this.view.kind === "connecting") {
+      panelClass = "panel load-panel";
+      bodyHtml = this._renderConnectingView();
+    } else if (this.view.kind === "hosts") {
+      const hosts = loadSavedHosts();
+      if (hosts.length > 0 && !this.showManualForm) {
+        panelClass = "panel";
+        bodyHtml = this._renderHostsList(hosts);
+      } else {
+        panelClass = "panel add-panel";
+        bodyHtml = this._renderAddView(hosts);
+      }
+    } else {
+      panelClass = "panel err-panel";
+      bodyHtml = this._renderStatusView();
+    }
+
+    const trustClass = currentLang === "en" ? "uc" : "";
 
     this.root.innerHTML = `
       <main class="stage">
@@ -1758,15 +1884,19 @@ class ShellApp {
           <div class="brand">
             <span class="mark" aria-hidden="true">${BRAND_SVG}</span>
             <span class="bname">CodexHost</span>
-            <span class="pill ok"><span class="tdot" aria-hidden="true"></span><span>${escapeHtml(t("trustBadge"))}</span></span>
           </div>
-          <button type="button" class="ltoggle" data-action="toggle-lang" aria-label="Language">
-            <span class="lseg ${currentLang === "zh" ? "on" : ""}">中文</span>
-            <span class="lseg ${currentLang === "en" ? "on" : ""}">EN</span>
-          </button>
+          <div class="topmeta">
+            <span class="status-ind"><span class="sdot ok" aria-hidden="true"></span><span class="${trustClass}">${escapeHtml(t("trustBadge"))}</span></span>
+            <span class="topsep" aria-hidden="true"></span>
+            <div class="ltoggle" role="group" aria-label="Language">
+              <button type="button" class="lbtn ${currentLang === "zh" ? "on" : ""}" data-action="set-lang" data-lang="zh" aria-pressed="${currentLang === "zh"}">中文</button>
+              <span class="lslash" aria-hidden="true">/</span>
+              <button type="button" class="lbtn en ${currentLang === "en" ? "on" : ""}" data-action="set-lang" data-lang="en" aria-pressed="${currentLang === "en"}">EN</button>
+            </div>
+          </div>
         </header>
 
-        <section class="panel" aria-live="polite">${bodyHtml}</section>
+        <section class="${panelClass}" aria-live="polite">${bodyHtml}</section>
 
         <footer class="foot">
           <p><span class="ficon" aria-hidden="true">${LOCK_SVG}</span>${escapeHtml(t("securityNote"))}</p>
@@ -1782,60 +1912,49 @@ class ShellApp {
     const step = this.view.step;
     const relayDone = step === "handshake" || step === "load";
     const handshakeDone = step === "load";
-    const stepIndex = step === "load" ? 3 : step === "handshake" ? 2 : 1;
-    const progress = step === "load" ? 0.88 : step === "handshake" ? 0.62 : 0.28;
+    const progress = step === "load" ? 0.86 : step === "handshake" ? 0.56 : 0.24;
     const relayHost = formatRelayHost(profile?.relayUrl || "");
     const hostName = profile?.label || shortHostLabel(profile?.hostId);
 
+    const showVersion = step === "load" && this.view.version;
     const headline =
       step === "relay"
-        ? t("statusConnecting")
+        ? t("statusConnecting", { host: hostName })
         : step === "handshake"
           ? t("statusHandshaking")
-          : this.view.version
-            ? this.view.hasCdn
-              ? t("statusLoadingCdn", { version: this.view.version })
-              : t("statusLoadingTunnel", { version: this.view.version })
+          : showVersion
+            ? t("statusLoading")
             : t("statusLoadingGeneric");
 
-    const loadTag =
-      step === "load"
-        ? {
-            label: this.view.hasCdn ? t("sourceCdn") : t("sourceTunnel"),
-            kind: this.view.hasCdn ? "cdn" : "tunnel",
-          }
-        : null;
+    const loadDetail =
+      step === "load" ? (this.view.hasCdn ? t("sourceCdn") : t("sourceTunnel")) : "";
 
     return `
-      <div class="phead shead">
-        <div class="emblem acc" aria-hidden="true">${SPINNER_SVG}</div>
-        <div class="scopy">
+      <div class="load-head">
+        <div class="load-title-row">
+          <span class="spin-wrap" aria-hidden="true">${SPINNER_SVG}</span>
           <h1 class="ptitle">${escapeHtml(headline)}</h1>
-          <p class="pmeta tabular">
-            <span class="mhost">${escapeHtml(hostName)}</span>
-            <span class="sep" aria-hidden="true">/</span>
-            <span class="mrel mono">${escapeHtml(relayHost)}</span>
-          </p>
+          ${showVersion ? `<span class="ver mono">v${escapeHtml(this.view.version)}</span>` : ""}
         </div>
+        <p class="pmeta tabular">
+          <span class="mhost">${escapeHtml(hostName)}</span>
+          <span class="sep" aria-hidden="true">/</span>
+          <span class="mrel mono">${escapeHtml(relayHost)}</span>
+        </p>
       </div>
 
-      <div class="rail" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(progress * 100)}">
-        <div class="rfill" style="--p:${progress}"></div>
+      <div class="track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(progress * 100)}">
+        <div class="tfill" style="--p:${progress}"></div>
       </div>
 
-      <div class="pbody">
-        <ol class="steps" aria-label="Connection progress">
-          ${renderStep(t("stepRelay"), relayHost, relayDone ? "ok" : "on", relayDone ? { label: t("stepDoneRelay"), kind: "done" } : null)}
-          ${renderStep(t("stepHandshake"), step === "handshake" || handshakeDone ? "P-256 ECDH · AES-256-GCM" : "", handshakeDone ? "ok" : step === "handshake" ? "on" : "wait", handshakeDone ? { label: t("stepDoneHandshake"), kind: "done" } : null)}
-          ${renderStep(t("stepLoad"), this.view.version ? `v${this.view.version}` : "", step === "load" ? "on" : "wait", loadTag)}
-        </ol>
-      </div>
+      <ol class="steps" aria-label="Connection progress">
+        ${renderStep(t("stepRelay"), relayDone ? t("stepDoneRelay") : relayHost, relayDone ? "ok" : "on", !relayDone)}
+        ${renderStep(t("stepHandshake"), handshakeDone ? t("stepDoneHandshake") : step === "handshake" ? t("stepActive") : "", handshakeDone ? "ok" : step === "handshake" ? "on" : "wait", false)}
+        ${renderStep(t("stepLoad"), loadDetail, step === "load" ? "on" : "wait", false)}
+      </ol>
 
-      <div class="pfoot">
-        <div class="facts">
-          <button type="button" class="btn sec sm" data-action="switch-host">${escapeHtml(t("btnSwitchHost"))}</button>
-        </div>
-        <span class="fhint">${stepIndex} / 3</span>
+      <div class="load-act">
+        <button type="button" class="btn sec sm" data-action="switch-host">${escapeHtml(t("btnSwitchHost"))}</button>
       </div>
     `;
   }
@@ -1858,7 +1977,7 @@ class ShellApp {
                 ? "reconnecting"
                 : "error";
 
-    const [titleKey, badgeKey, baseCode, iconSvg, recKey] = STATUS_SPECS[key];
+    const [titleKey, badgeKey, baseCode, recKey] = STATUS_SPECS[key];
     const diagCode = key === "error" && reason === "boot-failed" ? "SHELL_BOOT_ERROR" : baseCode;
     const desc = isAuth ? t("statusAuthDesc") : this._statusDescText();
     const tone = isAuth || kind === "error" ? "err" : "warn";
@@ -1872,180 +1991,273 @@ class ShellApp {
       ...(hostIdText
         ? [[t("diagHostId"), `<span class="mono">${escapeHtml(hostIdText)}</span>`]]
         : []),
-      [t("diagStatus"), `<span class="tag mono ${tone}">${escapeHtml(diagCode)}</span>`],
+      [
+        t("diagStatus"),
+        `<span class="diag-code mono"><span class="sdot ${tone}" aria-hidden="true"></span><span>${escapeHtml(diagCode)}</span></span>`,
+      ],
     ];
 
+    const rtitleClass = currentLang === "en" ? "rtitle uc" : "rtitle";
+
     return `
-      <div class="phead shead compact">
-        <div class="emblem ${tone}" aria-hidden="true">${iconSvg}</div>
-        <div class="scopy">
-          <div class="stop">
-            <h1 class="ptitle">${escapeHtml(t(titleKey))}</h1>
-            <span class="pill ${tone}">${escapeHtml(t(badgeKey))}</span>
-          </div>
-          <p class="pmeta tabular">
-            <span class="mhost">${escapeHtml(hostName)}</span>
-            <span class="sep" aria-hidden="true">/</span>
-            <span class="mrel mono">${escapeHtml(relayHost)}</span>
-          </p>
+      <div class="err-head">
+        <div class="err-top">
+          <h1 class="ptitle">${escapeHtml(t(titleKey))}</h1>
+          <span class="status-ind"><span class="sdot ${tone}" aria-hidden="true"></span><span>${escapeHtml(t(badgeKey))}</span></span>
         </div>
-      </div>
-
-      <div class="pbody">
         <p class="desc tabular" data-retry-desc>${escapeHtml(desc)}</p>
-
-        <dl class="diag">
-          ${rows.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${v}</dd>`).join("")}
-        </dl>
-
-        <div class="rec">
-          <p class="rtitle">${escapeHtml(t("recoveryTitle"))}</p>
-          <ul>
-            ${t(recKey)
-              .split("|")
-              .map(
-                (line) =>
-                  `<li><span class="rdot" aria-hidden="true"></span><span>${escapeHtml(line)}</span></li>`,
-              )
-              .join("")}
-          </ul>
-        </div>
       </div>
 
-      <div class="pfoot">
-        <div class="facts split">
-          ${!isAuth ? `<button type="button" class="btn pri" data-action="retry-now">${RETRY_SVG}<span>${escapeHtml(t("btnRetryNow"))}</span></button>` : ""}
-          <button type="button" class="btn ${isAuth ? "pri" : "sec"}" data-action="switch-host">${escapeHtml(t("btnSwitchHost"))}</button>
-        </div>
+      <dl class="diag">
+        ${rows.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${v}</dd>`).join("")}
+      </dl>
+
+      <div class="rec">
+        <p class="${rtitleClass}">${escapeHtml(t("recoveryTitle"))}</p>
+        <ul>
+          ${t(recKey)
+            .split("|")
+            .map(
+              (line) =>
+                `<li><span class="rdot" aria-hidden="true"></span><span>${escapeHtml(line)}</span></li>`,
+            )
+            .join("")}
+        </ul>
+      </div>
+
+      <div class="err-act">
+        ${!isAuth ? `<button type="button" class="btn pri" data-action="retry-now">${RETRY_SVG}<span>${escapeHtml(t("btnRetryNow"))}</span></button>` : ""}
+        <button type="button" class="btn ${isAuth ? "pri" : "sec"}" data-action="switch-host">${escapeHtml(t("btnSwitchHost"))}</button>
       </div>
     `;
   }
 
-  _renderHostsView() {
-    const hosts = loadSavedHosts();
-
-    const listSection =
-      hosts.length > 0
-        ? `
-          <div class="phead compact">
-            <div class="tgroup">
-              <h1 class="ptitle">${escapeHtml(t("hostsTitle"))}</h1>
-              <span class="cnt">${hosts.length}</span>
-            </div>
-            <button type="button" class="btn ghost" data-action="toggle-manual">
-              ${this.showManualForm ? "" : PLUS_SVG}<span>${escapeHtml(this.showManualForm ? t("btnClose") : t("btnAddHost"))}</span>
-            </button>
-          </div>
-          <ul class="hosts">
-            ${hosts
-              .map((host, idx) => {
-                const name = host.label || shortHostLabel(host.hostId);
-                const seen = host.lastConnectedAt
-                  ? formatRelativeTime(host.lastConnectedAt)
-                  : t("neverConnected");
-                return `
-              <li>
-                <div class="hid">
-                  <span class="emblem sm" aria-hidden="true">${COMPUTER_SVG}</span>
-                  <div class="hmain">
-                    <div class="htrow">
-                      <span class="hname">${escapeHtml(name)}</span>
-                      ${host.lastAppVersion ? `<span class="tag mono">v${escapeHtml(host.lastAppVersion)}</span>` : ""}
-                    </div>
-                    <div class="hmeta tabular">
-                      <span class="hrel mono">${escapeHtml(formatRelayHost(host.relayUrl))}</span>
-                      <span class="sep" aria-hidden="true">/</span>
-                      <span class="hseen">${escapeHtml(seen)}</span>
-                    </div>
-                  </div>
+  _renderHostsList(hosts) {
+    return `
+      <div class="hosts-head">
+        <div class="tgroup">
+          <h1 class="ptitle">${escapeHtml(t("hostsTitle"))}</h1>
+          <span class="mcount tabular">${hosts.length}</span>
+        </div>
+        <button type="button" class="btn pri sm" data-action="toggle-manual">
+          ${PLUS_SVG}<span>${escapeHtml(t("btnAddHost"))}</span>
+        </button>
+      </div>
+      <ul class="hosts">
+        ${hosts
+          .map((host, idx) => {
+            const name = host.label || shortHostLabel(host.hostId);
+            const seen = host.lastConnectedAt
+              ? formatRelativeTime(host.lastConnectedAt)
+              : t("neverConnected");
+            const dotTone = host.lastConnectedAt ? "ok" : "";
+            return `
+          <li class="host-row">
+            <div class="hid">
+              <span class="hdot-col" aria-hidden="true"><span class="sdot ${dotTone}"></span></span>
+              <div class="hmain">
+                <div class="htrow">
+                  <span class="hname">${escapeHtml(name)}</span>
+                  ${host.lastAppVersion ? `<span class="ver mono">v${escapeHtml(host.lastAppVersion)}</span>` : ""}
                 </div>
-                <div class="hact">
-                  <button type="button" class="btn pri sm" data-action="connect-host" data-idx="${idx}">${escapeHtml(t("btnConnect"))}</button>
-                  <button type="button" class="btn ico" data-action="remove-host" data-idx="${idx}" aria-label="${escapeAttr(t("btnRemove"))}" title="${escapeAttr(t("btnRemove"))}">${TRASH_SVG}</button>
+                <div class="hmeta tabular">
+                  <span class="hrel mono">${escapeHtml(formatRelayHost(host.relayUrl))}</span>
+                  <span class="sep" aria-hidden="true">/</span>
+                  <span class="hseen">${escapeHtml(seen)}</span>
                 </div>
-              </li>`;
-              })
-              .join("")}
-          </ul>
-        `
-        : `
-          <div class="empty">
-            <div class="shead">
-              <div class="emblem lg" aria-hidden="true">${COMPUTER_SVG}</div>
-              <div class="scopy">
-                <h1 class="ptitle">${escapeHtml(t("hostsEmptyTitle"))}</h1>
-                <p class="desc">${escapeHtml(t("hostsEmptyDesc"))}</p>
               </div>
             </div>
+            <div class="hact">
+              <button type="button" class="btn sec sm" data-action="connect-host" data-idx="${idx}">${escapeHtml(t("btnConnect"))}</button>
+              <button type="button" class="btn ico" data-action="remove-host" data-idx="${idx}" aria-label="${escapeAttr(t("btnRemove"))}" title="${escapeAttr(t("btnRemove"))}">${TRASH_SVG}</button>
+            </div>
+          </li>`;
+          })
+          .join("")}
+      </ul>
+    `;
+  }
 
-            <ol class="guide">
-              <li><span class="gnum" aria-hidden="true">1</span><span class="gtxt">${escapeHtml(t("guideStep1Prefix"))} <span class="path">${escapeHtml(t("guideStep1Path"))}</span></span></li>
-              <li><span class="gnum" aria-hidden="true">2</span><span class="gtxt">${escapeHtml(t("guideStep2"))}</span></li>
-              <li><span class="gnum" aria-hidden="true">3</span><span class="gtxt">${escapeHtml(t("guideStep3"))}</span></li>
-            </ol>
+  _renderAddView(hosts) {
+    const hasSaved = hosts.length > 0;
+    const isSelfHosted = this.relayMode === "self-hosted";
+    const showPin =
+      isSelfHosted &&
+      (isIpLiteralUrl(this.formState.relayUrl) || Boolean(this.formState.pin.trim()));
+    const canSubmit = this._canSubmitManual();
+    const showParsedSummary = this.parsedFromLink && !this.editingParsed;
 
-            ${!this.showManualForm ? `<button type="button" class="btn pri full" data-action="toggle-manual">${LINK_SVG}<span>${escapeHtml(t("manualToggle"))}</span></button>` : ""}
-          </div>
-        `;
-
-    const parsedTarget =
-      this.parsedFromLink && this.formState.relayUrl
-        ? `${this.formState.label || shortHostLabel(this.formState.hostId)} / ${formatRelayHost(this.formState.relayUrl)}`
-        : "";
-
-    const manualForm = this.showManualForm
+    const headHtml = hasSaved
       ? `
-        <form class="manual" data-manual-form>
-          <h2 class="mhead">${escapeHtml(t("manualHeading"))}</h2>
+        <div class="add-head">
+          <div class="add-head-left">
+            <button type="button" class="back-btn" data-action="toggle-manual" aria-label="${escapeAttr(t("btnBack"))}" title="${escapeAttr(t("btnBack"))}">${BACK_SVG}</button>
+            <h1 class="ptitle">${escapeHtml(t("addTitle"))}</h1>
+          </div>
+          <span class="mcount tabular">${escapeHtml(t("hostsSavedCount", { n: hosts.length }))}</span>
+        </div>
+      `
+      : `
+        <div class="load-head">
+          <h1 class="ptitle">${escapeHtml(t("addEmptyTitle"))}</h1>
+          <p class="desc">${escapeHtml(t("addEmptyDesc"))}</p>
+        </div>
+      `;
+
+    if (showParsedSummary) {
+      const effectiveRelay = isSelfHosted ? this.formState.relayUrl.trim() : OFFICIAL_RELAY_URL;
+      const relayHost = formatRelayHost(effectiveRelay);
+      const relayTagText = isSelfHosted ? t("parsedRelaySelf") : t("parsedRelayOfficial");
+      const displayName = this.formState.label || shortHostLabel(this.formState.hostId);
+      const keyDisplay = this.showKey ? this.formState.key : maskAccessKey(this.formState.key);
+
+      return `
+        ${headHtml}
+        <form class="add-form" data-manual-form>
+          <div class="notice ok" role="status">
+            <span class="notice-main"><span class="bico" aria-hidden="true">${CHECK_SVG}</span><span>${escapeHtml(t("parsedBanner"))}</span></span>
+            <button type="button" class="link-btn" data-action="repaste-link">${escapeHtml(t("parsedRepaste"))}</button>
+          </div>
+
+          <div class="parsed-head">
+            <div class="parsed-name-wrap">
+              <span class="parsed-ico" aria-hidden="true">${COMPUTER_SVG}</span>
+              <input type="text" name="label" class="parsed-name-inp" value="${escapeAttr(displayName)}" aria-label="${escapeAttr(t("nameLabel"))}" autocomplete="off" enterkeyhint="go" />
+            </div>
+            <span class="status-ind"><span class="sdot ok" aria-hidden="true"></span><span>${escapeHtml(t("parsedReady"))}</span></span>
+          </div>
+
+          <dl class="diag">
+            <dt>${escapeHtml(t("relayModeLabel"))}</dt>
+            <dd>
+              <span class="mono">${escapeHtml(relayHost)}</span>
+              <span class="status-ind"><span class="sdot ${isSelfHosted ? "" : "ok"}" aria-hidden="true"></span><span>${escapeHtml(relayTagText)}</span></span>
+            </dd>
+            <dt>${escapeHtml(t("hostLabel"))}</dt>
+            <dd><span class="mono">${escapeHtml(this.formState.hostId)}</span></dd>
+            <dt>${escapeHtml(t("keyLabel"))}</dt>
+            <dd>
+              <span class="key-inline">
+                <span class="mono" data-parsed-key>${escapeHtml(keyDisplay)}</span>
+                <button type="button" class="eye-inline" data-action="toggle-key-visibility" aria-label="${escapeAttr(t("keyLabel"))}" aria-pressed="${this.showKey}">${this.showKey ? EYE_OFF_SVG : EYE_SVG}</button>
+              </span>
+            </dd>
+            ${
+              this.formState.pin.trim()
+                ? `<dt>${escapeHtml(t("parsedPinLabel"))}</dt><dd><span class="mono">${escapeHtml(truncateHostId(this.formState.pin.trim()))}</span></dd>`
+                : ""
+            }
+          </dl>
+
+          <div class="parsed-util">
+            <span>${escapeHtml(t("parsedSaveNote"))}</span>
+            <button type="button" class="link-btn muted" data-action="edit-parsed">${escapeHtml(t("parsedEditRaw"))}</button>
+          </div>
+
+          ${this.formError ? `<div class="notice err" role="alert"><span class="notice-main"><span class="bico" aria-hidden="true">${ALERT_SM_SVG}</span><span>${escapeHtml(this.formError)}</span></span></div>` : ""}
+
+          <div class="act-row">
+            <span class="act-hint">${escapeHtml(t("hintParsedReady"))}</span>
+            <div class="act-btns">
+              ${hasSaved ? `<button type="button" class="btn sec" data-action="toggle-manual">${escapeHtml(t("btnCancel"))}</button>` : ""}
+              <button type="submit" class="btn pri" data-submit-btn>${escapeHtml(t("manualSubmit"))}</button>
+            </div>
+          </div>
+        </form>
+      `;
+    }
+
+    return `
+      ${headHtml}
+      <form class="add-form" data-manual-form>
+        <div class="fld">
+          <div class="flbl-row">
+            <label class="flbl" for="ch-paste">${escapeHtml(t("pasteLinkLabel"))}</label>
+            <span class="fopt">${escapeHtml(t("pasteLinkMeta"))}</span>
+          </div>
+          <div class="iwrap">
+            <span class="ilead" aria-hidden="true">${LINK_SVG}</span>
+            <input id="ch-paste" type="text" name="paste" class="inp lead trail-txt mono" value="${escapeAttr(this.formState.paste)}" placeholder="${escapeAttr(t("pasteLinkPlaceholder"))}" ${NO_AUTO} enterkeyhint="next" />
+            <button type="button" class="itrail paste-btn" data-action="paste-clipboard">${escapeHtml(t("btnPaste"))}</button>
+          </div>
+          <span class="fnote">${escapeHtml(t("pasteLinkHint"))}</span>
+        </div>
+
+        <div class="ordiv" aria-hidden="true"><span>${escapeHtml(t("orManual"))}</span></div>
+
+        <div class="mode-row">
+          <div class="mode-left">
+            <span class="flbl">${escapeHtml(t("relayModeLabel"))}</span>
+            ${
+              !isSelfHosted
+                ? `<span class="status-ind"><span class="sdot ok" aria-hidden="true"></span><span class="mono">${OFFICIAL_RELAY_HOST}</span></span>`
+                : ""
+            }
+          </div>
+          <div class="seg" role="tablist" aria-label="${escapeAttr(t("relayModeLabel"))}">
+            <button type="button" role="tab" class="seg-btn ${!isSelfHosted ? "on" : ""}" aria-selected="${!isSelfHosted}" data-action="set-relay-mode" data-mode="official">${escapeHtml(t("relayOfficial"))}</button>
+            <button type="button" role="tab" class="seg-btn ${isSelfHosted ? "on" : ""}" aria-selected="${isSelfHosted}" data-action="set-relay-mode" data-mode="self-hosted">${escapeHtml(t("relaySelfHosted"))}</button>
+          </div>
+        </div>
+
+        <div class="fields-stack">
+          ${
+            isSelfHosted
+              ? `
+            <label class="fld">
+              <span class="flbl">${escapeHtml(t("relaySelfLabel"))}</span>
+              <input type="url" name="relayUrl" class="inp mono" value="${escapeAttr(this.formState.relayUrl)}" placeholder="${escapeAttr(t("relaySelfPlaceholder"))}" ${NO_AUTO} required />
+              <span class="fnote">${escapeHtml(t("relaySelfHint"))}</span>
+            </label>
+          `
+              : ""
+          }
+
+          ${
+            showPin
+              ? `
+            <label class="fld">
+              <div class="flbl-row">
+                <span class="flbl">${escapeHtml(t("pinLabel"))}</span>
+                <span class="fopt">${escapeHtml(t("pinIpAuto"))}</span>
+              </div>
+              <input type="text" name="pin" class="inp mono" value="${escapeAttr(this.formState.pin)}" placeholder="${escapeAttr(t("pinPlaceholder"))}" ${NO_AUTO} />
+              <span class="fnote">${escapeHtml(t("pinHint"))}</span>
+            </label>
+          `
+              : ""
+          }
 
           <label class="fld">
-            <span class="flbl">${escapeHtml(t("pasteLinkLabel"))}</span>
+            <span class="flbl">${escapeHtml(t("hostLabel"))}</span>
+            <input type="text" name="hostId" class="inp mono" value="${escapeAttr(this.formState.hostId)}" placeholder="${escapeAttr(t("hostPlaceholder"))}" ${NO_AUTO} required />
+          </label>
+
+          <label class="fld">
+            <span class="flbl">${escapeHtml(t("keyLabel"))}</span>
             <div class="iwrap">
-              <span class="ilead" aria-hidden="true">${LINK_SVG}</span>
-              <input type="text" name="paste" class="inp lead" value="${escapeAttr(this.formState.paste)}" placeholder="${escapeAttr(t("pasteLinkPlaceholder"))}" ${NO_AUTO} enterkeyhint="next" />
+              <input type="${this.showKey ? "text" : "password"}" name="key" class="inp mono trail" value="${escapeAttr(this.formState.key)}" placeholder="${escapeAttr(t("keyPlaceholder"))}" ${NO_AUTO} required />
+              <button type="button" class="itrail" data-action="toggle-key-visibility" aria-label="${escapeAttr(t("keyLabel"))}" aria-pressed="${this.showKey}">${this.showKey ? EYE_OFF_SVG : EYE_SVG}</button>
             </div>
           </label>
 
-          ${this.parsedFromLink ? `<div class="banner ok" role="status"><span class="bico" aria-hidden="true">${CHECK_SVG}</span><span class="ptxt">${escapeHtml(t("parsedHint", { target: parsedTarget }))}</span></div>` : ""}
+          <label class="fld">
+            <span class="flbl-left"><span class="flbl">${escapeHtml(t("nameLabel"))}</span><span class="fopt">${escapeHtml(t("optionalLabel"))}</span></span>
+            <input type="text" name="label" class="inp" value="${escapeAttr(this.formState.label)}" placeholder="${escapeAttr(t("namePlaceholder"))}" autocomplete="off" enterkeyhint="go" />
+          </label>
+        </div>
 
-          <div class="fdiv" aria-hidden="true"></div>
+        ${this.formError ? `<div class="notice err" role="alert"><span class="notice-main"><span class="bico" aria-hidden="true">${ALERT_SM_SVG}</span><span>${escapeHtml(this.formError)}</span></span></div>` : ""}
 
-          <div class="fgrid">
-            <label class="fld">
-              <span class="flbl">${escapeHtml(t("relayLabel"))}</span>
-              <input type="url" name="relayUrl" class="inp" value="${escapeAttr(this.formState.relayUrl)}" placeholder="${escapeAttr(t("relayPlaceholder"))}" ${NO_AUTO} required />
-            </label>
-            <label class="fld">
-              <span class="flbl">${escapeHtml(t("hostLabel"))}</span>
-              <input type="text" name="hostId" class="inp mono" value="${escapeAttr(this.formState.hostId)}" placeholder="${escapeAttr(t("hostPlaceholder"))}" ${NO_AUTO} required />
-            </label>
+        <div class="act-row">
+          <span class="act-hint">${escapeHtml(isSelfHosted ? t("hintSelfHosted") : t("hintOfficialReady"))}</span>
+          <div class="act-btns">
+            ${hasSaved ? `<button type="button" class="btn sec" data-action="toggle-manual">${escapeHtml(t("btnCancel"))}</button>` : ""}
+            <button type="submit" class="btn pri" data-submit-btn ${canSubmit ? "" : "disabled"}>${escapeHtml(t("manualSubmit"))}</button>
           </div>
-
-          <div class="fgrid">
-            <label class="fld">
-              <span class="flbl">${escapeHtml(t("keyLabel"))}</span>
-              <div class="iwrap">
-                <input type="${this.showKey ? "text" : "password"}" name="key" class="inp mono trail" value="${escapeAttr(this.formState.key)}" placeholder="${escapeAttr(t("keyPlaceholder"))}" ${NO_AUTO} required />
-                <button type="button" class="itrail" data-action="toggle-key-visibility" aria-label="${escapeAttr(t("keyLabel"))}" aria-pressed="${this.showKey ? "true" : "false"}">${this.showKey ? EYE_OFF_SVG : EYE_SVG}</button>
-              </div>
-            </label>
-            <label class="fld">
-              <span class="flbl">${escapeHtml(t("nameLabel"))}</span>
-              <input type="text" name="label" class="inp" value="${escapeAttr(this.formState.label)}" placeholder="${escapeAttr(t("namePlaceholder"))}" autocomplete="off" enterkeyhint="go" />
-            </label>
-          </div>
-
-          ${this.formError ? `<p class="banner err" role="alert"><span class="bico" aria-hidden="true">${ALERT_SM_SVG}</span><span>${escapeHtml(this.formError)}</span></p>` : ""}
-
-          <div class="mact">
-            <button type="button" class="btn sec" data-action="toggle-manual">${escapeHtml(t("btnCancel"))}</button>
-            <button type="submit" class="btn pri">${escapeHtml(t("manualSubmit"))}</button>
-          </div>
-        </form>
-      `
-      : "";
-
-    return `${listSection}${manualForm}`;
+        </div>
+      </form>
+    `;
   }
 
   _wireEvents() {
@@ -2055,8 +2267,11 @@ class ShellApp {
       const btn = event.target?.closest?.("[data-action]");
       if (!btn || !this.root.contains(btn)) return;
       const action = btn.getAttribute("data-action");
-      if (action === "toggle-lang") {
-        currentLang = currentLang === "zh" ? "en" : "zh";
+      if (action === "set-lang") {
+        const nextLang = btn.getAttribute("data-lang");
+        if (nextLang !== "zh" && nextLang !== "en") return;
+        if (nextLang === currentLang) return;
+        currentLang = nextLang;
         try {
           localStorage.setItem(LANG_STORAGE_KEY, currentLang);
         } catch {
@@ -2069,9 +2284,46 @@ class ShellApp {
         this.switchHost();
       } else if (action === "toggle-manual") {
         this.showManualForm = !this.showManualForm;
-        this.showKey = false;
+        this._resetForm();
+        this.render();
+      } else if (action === "set-relay-mode") {
+        const mode = btn.getAttribute("data-mode");
+        if (mode !== "official" && mode !== "self-hosted") return;
+        if (mode === this.relayMode) return;
+        this.relayMode = mode;
         this.formError = "";
-        this.parsedFromLink = false;
+        this.render();
+      } else if (action === "paste-clipboard") {
+        const pasteInput = this.root.querySelector('input[name="paste"]');
+        if (navigator.clipboard?.readText) {
+          void navigator.clipboard
+            .readText()
+            .then((text) => {
+              const cleaned = (text || "").trim();
+              if (!cleaned) {
+                pasteInput?.focus();
+                return;
+              }
+              this.formState.paste = cleaned;
+              if (!this._applyParsedLink(cleaned)) {
+                if (pasteInput) {
+                  pasteInput.value = cleaned;
+                  pasteInput.focus();
+                }
+              }
+            })
+            .catch(() => {
+              pasteInput?.focus();
+            });
+        } else {
+          pasteInput?.focus();
+        }
+      } else if (action === "repaste-link") {
+        this._resetForm();
+        this.render();
+        this.root.querySelector('input[name="paste"]')?.focus();
+      } else if (action === "edit-parsed") {
+        this.editingParsed = true;
         this.render();
       } else if (action === "connect-host" || action === "remove-host") {
         const host = loadSavedHosts()[Number(btn.getAttribute("data-idx"))];
@@ -2086,6 +2338,12 @@ class ShellApp {
         this.showKey = !this.showKey;
         const keyInput = this.root.querySelector('input[name="key"]');
         if (keyInput) keyInput.type = this.showKey ? "text" : "password";
+        const parsedKeyEl = this.root.querySelector("[data-parsed-key]");
+        if (parsedKeyEl) {
+          parsedKeyEl.textContent = this.showKey
+            ? this.formState.key
+            : maskAccessKey(this.formState.key);
+        }
         btn.setAttribute("aria-pressed", String(this.showKey));
         btn.innerHTML = this.showKey ? EYE_OFF_SVG : EYE_SVG;
       }
@@ -2097,23 +2355,44 @@ class ShellApp {
         const target = event.target;
         const name = target?.name;
         if (!name || !(name in this.formState)) return;
+
+        const prevPinVisible =
+          this.relayMode === "self-hosted" &&
+          (isIpLiteralUrl(this.formState.relayUrl) || Boolean(this.formState.pin.trim()));
+
         this.formState[name] = target.value;
-        if (name !== "paste") return;
-        const parsed = parseFragmentProfile(target.value);
-        if (parsed) {
-          Object.assign(this.formState, {
-            relayUrl: parsed.relayUrl,
-            hostId: parsed.hostId,
-            key: parsed.key,
-            pin: parsed.pin,
-            ...(parsed.label ? { label: parsed.label } : {}),
-          });
-          this.parsedFromLink = true;
-          this.formError = "";
+
+        if (name === "paste") {
+          if (this._applyParsedLink(target.value)) return;
+          if (this.parsedFromLink) {
+            this.parsedFromLink = false;
+            this.editingParsed = false;
+            this.render();
+          }
+          return;
+        }
+
+        const nextPinVisible =
+          this.relayMode === "self-hosted" &&
+          (isIpLiteralUrl(this.formState.relayUrl) || Boolean(this.formState.pin.trim()));
+
+        if (name === "relayUrl" && prevPinVisible !== nextPinVisible) {
+          const selStart = target.selectionStart;
+          const selEnd = target.selectionEnd;
           this.render();
-        } else if (this.parsedFromLink) {
-          this.parsedFromLink = false;
-          this.render();
+          const nextInput = this.root?.querySelector('input[name="relayUrl"]');
+          if (nextInput) {
+            nextInput.focus();
+            if (typeof selStart === "number" && typeof selEnd === "number") {
+              nextInput.setSelectionRange(selStart, selEnd);
+            }
+          }
+          return;
+        }
+
+        const submitBtn = form.querySelector("[data-submit-btn]");
+        if (submitBtn) {
+          submitBtn.disabled = !this._canSubmitManual();
         }
       });
 
@@ -2123,11 +2402,12 @@ class ShellApp {
 
       form.addEventListener("submit", (event) => {
         event.preventDefault();
-        const relayUrl = this.formState.relayUrl.trim();
+        const relayUrl =
+          this.relayMode === "official" ? OFFICIAL_RELAY_URL : this.formState.relayUrl.trim();
         const hostId = this.formState.hostId.trim();
         const key = this.formState.key.trim();
         const label = this.formState.label.trim();
-        const pin = this.formState.pin.trim();
+        const pin = this.relayMode === "self-hosted" ? this.formState.pin.trim() : "";
 
         let validUrl = false;
         try {
@@ -2144,10 +2424,7 @@ class ShellApp {
 
         const saved = upsertHost({ relayUrl, hostId, key, pin, label });
         this.showManualForm = false;
-        this.showKey = false;
-        this.formError = "";
-        this.parsedFromLink = false;
-        this.formState = { paste: "", relayUrl: "", hostId: "", key: "", pin: "", label: "" };
+        this._resetForm();
         this.connect(saved);
       });
     }
@@ -2171,15 +2448,15 @@ function truncateHostId(hostId) {
   return `${hostId.slice(0, 8)}…${hostId.slice(-6)}`;
 }
 
-function renderStep(label, detail, status, tag = null) {
-  const nodeInner =
-    status === "ok" ? CHECK_SM_SVG : status === "on" ? '<span class="pulse"></span>' : "";
-  const tagHtml = tag
-    ? tag.kind === "done"
-      ? `<span class="sdone">${escapeHtml(tag.label)}</span>`
-      : `<span class="pill ${tag.kind === "cdn" ? "acc" : "ok"}">${tag.kind === "cdn" ? BOLT_SVG : SHIELD_SVG}<span>${escapeHtml(tag.label)}</span></span>`
-    : "";
-  return `<li class="s-${status}"><span class="snode" aria-hidden="true">${nodeInner}</span><div class="srow"><div class="stxt"><span class="slbl">${escapeHtml(label)}</span>${detail ? `<span class="sdet mono">${escapeHtml(detail)}</span>` : ""}</div>${tagHtml}</div></li>`;
+function renderStep(label, value, status, monoValue = false) {
+  const markInner =
+    status === "ok"
+      ? CHECK_SM_SVG
+      : status === "on"
+        ? '<span class="pulse"></span>'
+        : '<span class="wdot"></span>';
+  const valCls = monoValue ? "sval mono" : "sval tabular";
+  return `<li class="s-${status}"><span class="smark" aria-hidden="true">${markInner}</span><span class="slbl">${escapeHtml(label)}</span>${value ? `<span class="${valCls}">${escapeHtml(value)}</span>` : ""}</li>`;
 }
 
 function escapeHtml(str) {
@@ -2199,65 +2476,52 @@ const svgIcon = (d, s = 18, w = 1.8) =>
   `<svg viewBox="0 0 24 24" width="${s}" height="${s}" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
 const BRAND_SVG = svgIcon(
   '<rect x="3" y="4" width="18" height="12" rx="2.5"/><path d="M8 20h8M12 16v4M8.5 9.5l2 2-2 2M12.5 13.5h3"/>',
-  17,
+  18,
 );
-const SPINNER_SVG = `<svg class="spin-arc" viewBox="0 0 24 24" width="20" height="20" fill="none"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-opacity="0.2" stroke-width="2.2"/><path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>`;
+const SPINNER_SVG = `<svg class="spin" viewBox="0 0 24 24" width="16" height="16" fill="none"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-opacity="0.18" stroke-width="2.2"/><path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>`;
 const P_CHECK = '<path d="M5 12.5l4.5 4.5L19 7.5"/>';
 const P_ALERT = '<circle cx="12" cy="12" r="9"/><path d="M12 8v4M12 16h.01"/>';
-const P_SHIELD = '<path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3z"/>';
 const LOCK_SVG = svgIcon(
   '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
-  13,
+  12,
 );
 const CHECK_SVG = svgIcon(P_CHECK, 14, 2.2);
-const CHECK_SM_SVG = svgIcon(P_CHECK, 12, 2.6);
+const CHECK_SM_SVG = svgIcon(P_CHECK, 13, 2.4);
 const COMPUTER_SVG = svgIcon(
   '<rect x="3" y="4" width="18" height="12" rx="2.2"/><path d="M8 20h8M12 16v4"/>',
-  18,
+  17,
   1.75,
 );
 const PLUS_SVG = svgIcon('<path d="M12 5v14M5 12h14"/>', 14, 2);
+const BACK_SVG = svgIcon('<path d="M15 18l-6-6 6-6"/>', 16, 1.9);
 const LINK_SVG = svgIcon(
   '<path d="M10 13a5 5 0 0 0 7.07 0l2.83-2.83a5 5 0 0 0-7.07-7.07L11.2 4.7M14 11a5 5 0 0 0-7.07 0L4.1 13.83a5 5 0 0 0 7.07 7.07l1.6-1.6"/>',
   14,
 );
 const TRASH_SVG = svgIcon(
   '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-13M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3"/>',
-  15,
+  14.5,
 );
 const RETRY_SVG = svgIcon('<path d="M21 12a9 9 0 1 1-2.64-6.36L21 8M21 3v5h-5"/>', 14, 1.9);
-const CLOUD_OFF_SVG = svgIcon(
-  '<path d="M2 2l20 20M9.5 5.6A6 6 0 0 1 18 11h.5a3.5 3.5 0 0 1 2.2 6.2M6.3 6.3A5.5 5.5 0 0 0 5 10.5 4 4 0 0 0 6 18h10"/>',
-  19,
-);
-const KEY_OFF_SVG = svgIcon(
-  '<circle cx="8" cy="15" r="4"/><path d="M10.85 12.15L19 4M18 5l2 2M15 8l2 2"/>',
-  19,
-);
-const SHIELD_OFF_SVG = svgIcon(`${P_SHIELD}<path d="M12 9v4M12 16h.01"/>`, 19);
-const ALERT_SVG = svgIcon(P_ALERT, 19);
 const ALERT_SM_SVG = svgIcon(P_ALERT, 15);
-const BOLT_SVG = svgIcon('<path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/>', 11, 2);
-const SHIELD_SVG = svgIcon(P_SHIELD, 11, 2);
 const P_EYE = '<path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"/>';
-const EYE_SVG = svgIcon(`${P_EYE}<circle cx="12" cy="12" r="3"/>`, 15);
-const EYE_OFF_SVG = svgIcon(`${P_EYE}<path d="M3 3l18 18"/>`, 15);
+const EYE_SVG = svgIcon(`${P_EYE}<circle cx="12" cy="12" r="3"/>`, 14.5);
+const EYE_OFF_SVG = svgIcon(`${P_EYE}<path d="M3 3l18 18"/>`, 14.5);
 
 const NO_AUTO = 'autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"';
 const STATUS_SPECS = {
-  auth: ["statusAuthTitle", "badgeActionReq", "AUTH_KEY_REJECTED", KEY_OFF_SVG, "recAuth"],
-  noSw: ["statusNoSwTitle", "badgeBrowserLimit", "SW_UNAVAILABLE", SHIELD_OFF_SVG, "recNoSw"],
-  offline: ["statusOfflineTitle", "badgeAutoRetry", "HOST_OFFLINE", CLOUD_OFF_SVG, "recOffline"],
-  draining: ["statusDrainingTitle", "badgeAutoRetry", "RELAY_DRAINING", ALERT_SVG, "recTransient"],
-  tooMany: ["statusTooManyTitle", "badgeAutoRetry", "SESSION_LIMIT", ALERT_SVG, "recTooMany"],
+  auth: ["statusAuthTitle", "badgeActionReq", "AUTH_KEY_REJECTED", "recAuth"],
+  noSw: ["statusNoSwTitle", "badgeBrowserLimit", "SW_UNAVAILABLE", "recNoSw"],
+  offline: ["statusOfflineTitle", "badgeAutoRetry", "HOST_OFFLINE", "recOffline"],
+  draining: ["statusDrainingTitle", "badgeAutoRetry", "RELAY_DRAINING", "recTransient"],
+  tooMany: ["statusTooManyTitle", "badgeAutoRetry", "SESSION_LIMIT", "recTooMany"],
   reconnecting: [
     "statusReconnectingTitle",
     "badgeAutoRetry",
     "TUNNEL_RECONNECTING",
-    ALERT_SVG,
     "recTransient",
   ],
-  error: ["statusErrorTitle", "badgeConnFailed", "CONNECTION_ERROR", ALERT_SVG, "recError"],
+  error: ["statusErrorTitle", "badgeConnFailed", "CONNECTION_ERROR", "recError"],
 };
 
 if (typeof document !== "undefined" && document.getElementById("shell-root")) {

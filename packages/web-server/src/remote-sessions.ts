@@ -3859,6 +3859,52 @@ export class RemoteSessions {
       if (!currentSource) return undefined;
       const currentEpoch = requireOnline();
       const currentHost = this.hosts.get(hostId);
+      const tryDirectGroupMemberSnapshot = async (): Promise<Entry | undefined> => {
+        // A room can bind a native Thread before its first Turn makes it catalog-visible
+        // (or while the peer's full sidebar catalog refresh is still retrying).
+        // Only registered group members get a targeted read for a missing catalog entry.
+        const groupMembers = this.hiddenGroupVisibilityProvider?.();
+        if (
+          !groupMembers ||
+          (!groupMembers.hiddenIds.has(id) && !groupMembers.visibleIds.has(id))
+        ) {
+          return undefined;
+        }
+        const identity = remoteSessionIdentity(id);
+        if (
+          !identity ||
+          identity.hostId !== hostId ||
+          this.peerArchivedIds.get(hostId)?.has(identity.threadId)
+        ) {
+          return undefined;
+        }
+        const snapshot = await source.host.realtime.snapshot(identity.threadId, {
+          truncateToolOutput: true,
+        });
+        if (
+          this.peers?.source(hostId) !== source ||
+          requireOnline() !== currentEpoch ||
+          (currentEpoch !== undefined && snapshot.cursor.epoch !== currentEpoch) ||
+          snapshot.thread.id !== identity.threadId
+        ) {
+          throw new RpcError(
+            "remote/connection-changed",
+            "Remote group Thread changed during lookup",
+          );
+        }
+        const existing = this.entries.get(id);
+        if (existing) return existing;
+        const unlisted: Entry = {
+          identity,
+          row: { ...snapshot.thread, turns: [] } as ChThread,
+          online: true,
+          configurationRevision: 0,
+          epoch: snapshot.cursor.epoch,
+          createdEpoch: snapshot.cursor.epoch,
+        };
+        this.entries.set(id, unlisted);
+        return unlisted;
+      };
       if (
         confirmed &&
         currentSource === source &&
@@ -3866,7 +3912,19 @@ export class RemoteSessions {
         (currentEpoch === undefined || currentHost.epoch === currentEpoch) &&
         this.isPeerSynced(currentHost, source)
       ) {
-        return this.entries.get(id);
+        const listed = this.entries.get(id);
+        if (listed) return listed;
+        return tryDirectGroupMemberSnapshot();
+      }
+      if (
+        currentSource === source &&
+        currentHost?.online &&
+        (currentEpoch === undefined || currentHost.epoch === currentEpoch)
+      ) {
+        const listed = this.entries.get(id);
+        if (listed) return listed;
+        const direct = await tryDirectGroupMemberSnapshot().catch(() => undefined);
+        if (direct) return direct;
       }
       if (
         attempt === 0 &&

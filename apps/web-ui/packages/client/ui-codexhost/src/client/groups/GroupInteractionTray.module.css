@@ -31,7 +31,7 @@
   border: 1px solid
     color-mix(in srgb, var(--dsw-alias-state-warn-primary) 34%, var(--dsw-alias-border-l2));
   background: var(--dsw-alias-bg-layer-1);
-  box-shadow: 0 6px 20px -10px rgb(15 23 42 / 14%);
+  box-shadow: var(--dsw-elevation-panel);
 }
 
 :global(body[data-ds-dark-theme]) .card {
@@ -40,7 +40,7 @@
     var(--dsw-alias-state-warn-primary) 30%,
     var(--dsw-alias-border-l2)
   );
-  box-shadow: 0 8px 24px -10px rgb(0 0 0 / 50%);
+  box-shadow: var(--dsw-elevation-panel);
 }
 
 .cardHeader {

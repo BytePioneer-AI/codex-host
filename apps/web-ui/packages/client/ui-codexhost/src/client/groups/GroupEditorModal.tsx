@@ -313,6 +313,7 @@ function GroupEditorModalContent({
   const {
     peers: remotePeers,
     byHostId: remotePeersByHostId,
+    loaded: remotePeersLoaded,
     reconnectingPeerIds,
     reconnectPeer,
   } = useRemotePeers(workspacesSnapshot, { enabled: open && !isRemoteRoom });
@@ -1367,9 +1368,10 @@ function GroupEditorModalContent({
     return selected.find((item) => {
       if (item.hostId === undefined) return false;
       const peer = remotePeersByHostId.get(item.hostId);
-      return peer !== undefined && !peer.online;
+      if (peer === undefined) return remotePeersLoaded;
+      return !peer.online;
     });
-  }, [isRemoteRoom, selected, remotePeersByHostId]);
+  }, [isRemoteRoom, selected, remotePeersByHostId, remotePeersLoaded]);
 
   const handleSubmit = async (): Promise<void> => {
     if (submitting || remotePeerOffline) return;

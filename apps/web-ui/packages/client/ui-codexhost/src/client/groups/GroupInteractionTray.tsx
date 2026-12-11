@@ -178,6 +178,7 @@ export interface GroupInteractionTrayProps {
 interface QuestionDraftEntry {
   readonly selected: readonly string[];
   readonly custom: string;
+  readonly skipped?: boolean | undefined;
 }
 
 function MemberInteractionCard({
@@ -380,9 +381,9 @@ function MemberInteractionCard({
           const selected = exists
             ? current.selected.filter((x) => x !== label)
             : [...current.selected, label];
-          return { ...prev, [q.id]: { ...current, selected } };
+          return { ...prev, [q.id]: { ...current, selected, skipped: false } };
         }
-        return { ...prev, [q.id]: { selected: [label], custom: "" } };
+        return { ...prev, [q.id]: { selected: [label], custom: "", skipped: false } };
       });
     };
 
@@ -395,7 +396,22 @@ function MemberInteractionCard({
           [q.id]: {
             selected: q.multiSelect === true ? current.selected : [],
             custom: value,
+            skipped: false,
           },
+        };
+      });
+    };
+
+    const toggleSkipQuestion = (q: PendingQuestionItemLike): void => {
+      setError(null);
+      setDraftsById((prev) => {
+        const current = prev[q.id] ?? { selected: [], custom: "" };
+        const nextSkipped = current.skipped !== true;
+        return {
+          ...prev,
+          [q.id]: nextSkipped
+            ? { selected: [], custom: "", skipped: true }
+            : { ...current, skipped: false },
         };
       });
     };
@@ -404,6 +420,9 @@ function MemberInteractionCard({
       if (busy) return;
       const answers = pending.questions.map((q) => {
         const entry = draftsById[q.id] ?? { selected: [], custom: "" };
+        if (entry.skipped === true) {
+          return { id: q.id, selected: [] as readonly string[] };
+        }
         const custom = entry.custom.trim();
         return {
           id: q.id,
@@ -411,9 +430,12 @@ function MemberInteractionCard({
           ...(custom === "" ? {} : { custom }),
         };
       });
-      const hasMissing = answers.some(
-        (ans) => ans.selected.length === 0 && (ans.custom === undefined || ans.custom === ""),
-      );
+      const hasMissing = pending.questions.some((q, idx) => {
+        const entry = draftsById[q.id];
+        if (entry?.skipped === true) return false;
+        const ans = answers[idx]!;
+        return ans.selected.length === 0 && (ans.custom === undefined || ans.custom === "");
+      });
       if (hasMissing) {
         setError(t("interaction.answerIncomplete"));
         return;
@@ -451,6 +473,18 @@ function MemberInteractionCard({
               <div key={q.id} className={css.questionItem}>
                 {q.header && <div className={css.questionHeader}>{q.header}</div>}
                 <div className={css.questionPrompt}>{q.question}</div>
+                {pending.questions.length > 1 && (
+                  <Button
+                    variant={entry.skipped === true ? "secondary" : "ghost"}
+                    size="sm"
+                    disabled={busy}
+                    aria-pressed={entry.skipped === true}
+                    data-group-question-skip={q.id}
+                    onClick={() => toggleSkipQuestion(q)}
+                  >
+                    {entry.skipped === true ? t("interaction.skipped") : t("interaction.skip")}
+                  </Button>
+                )}
                 {q.detail && <div className={css.questionDetail}>{q.detail}</div>}
                 {options.length > 0 && (
                   <div className={css.optionList}>

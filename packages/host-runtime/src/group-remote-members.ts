@@ -102,7 +102,7 @@ export interface RemoteNewGroupThread {
   readonly harnessId?: HarnessId | undefined;
   readonly roleSlug?: string | undefined;
   readonly cwd?: string | undefined;
-  readonly title: string;
+  readonly title?: string | undefined;
   readonly model?: AgentRole["model"];
   readonly thinkingOptionId?: AgentRole["thinkingOptionId"];
   readonly permissionModeId?: HarnessPermissionModeId | undefined;
@@ -146,6 +146,43 @@ export interface RemoteGroupMemberCoordinatorOptions {
   readonly callbacks: RemoteGroupMemberCoordinatorCallbacks;
   readonly pollDelaysMs?: readonly number[] | undefined;
   readonly disconnectTimeoutMs?: number | undefined;
+  readonly recoveryDelaysMs?: readonly number[] | undefined;
+  readonly busyRecoveryPollMs?: number | undefined;
+}
+
+const DEFAULT_RECOVERY_DELAYS_MS: readonly number[] = [0, 300, 800, 2_000, 5_000];
+const DEFAULT_BUSY_RECOVERY_POLL_MS = 5_000;
+const MAX_BUSY_RECOVERY_POLLS = 60;
+const PRE_CONNECT_ERROR_CODES = new Set([
+  "ECONNREFUSED",
+  "ENOTFOUND",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "EAI_AGAIN",
+]);
+
+function isDefinitePreConnectTransportError(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5 && current !== undefined && current !== null; depth++) {
+    if (typeof current === "object") {
+      const code = (current as { code?: unknown }).code;
+      if (typeof code === "string" && PRE_CONNECT_ERROR_CODES.has(code)) {
+        return true;
+      }
+      current = (current as { cause?: unknown }).cause;
+    } else {
+      break;
+    }
+  }
+  return false;
+}
+
+function delayMs(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
+  });
 }
 
 interface RemoteMemberRuntimeState {
@@ -209,10 +246,13 @@ async function requestBridge(
         { timedOut: true },
       );
     }
+    const notStarted = isDefinitePreConnectTransportError(error);
     throw new DelegationControlError(
       "RUNTIME_UNREACHABLE",
-      "Remote peer bridge is unreachable; ensure CodexHost Web is running.",
-      { notStarted: true },
+      notStarted
+        ? "Remote peer bridge is unreachable; ensure CodexHost Web is running."
+        : "Remote peer bridge connection dropped before confirming the response.",
+      ...(notStarted ? [{ notStarted: true }] : []),
     );
   }
   let raw: unknown;
@@ -386,14 +426,22 @@ function isPeerOfflineError(error: unknown): boolean {
 export class RemoteGroupMemberCoordinator {
   readonly #members = new Map<string, RemoteMemberRuntimeState>();
   readonly #flights = new Map<string, RemoteActiveFlight>();
+  readonly #busyRecoveryTimers = new Map<
+    string,
+    { timer?: ReturnType<typeof setTimeout> | undefined; attempts: number }
+  >();
   readonly #peerOnline = new Map<RemotePeerHostId, boolean>();
   readonly #pollDelaysMs: readonly number[];
   readonly #disconnectTimeoutMs: number;
+  readonly #recoveryDelaysMs: readonly number[];
+  readonly #busyRecoveryPollMs: number;
   #closed = false;
 
   constructor(private readonly options: RemoteGroupMemberCoordinatorOptions) {
     this.#pollDelaysMs = options.pollDelaysMs ?? DEFAULT_POLL_DELAYS_MS;
     this.#disconnectTimeoutMs = options.disconnectTimeoutMs ?? DEFAULT_DISCONNECT_TIMEOUT_MS;
+    this.#recoveryDelaysMs = options.recoveryDelaysMs ?? DEFAULT_RECOVERY_DELAYS_MS;
+    this.#busyRecoveryPollMs = options.busyRecoveryPollMs ?? DEFAULT_BUSY_RECOVERY_POLL_MS;
   }
 
   close(): void {
@@ -402,7 +450,11 @@ export class RemoteGroupMemberCoordinator {
       flight.cancelled = true;
       if (flight.timer !== undefined) clearTimeout(flight.timer);
     }
+    for (const entry of this.#busyRecoveryTimers.values()) {
+      if (entry.timer !== undefined) clearTimeout(entry.timer);
+    }
     this.#flights.clear();
+    this.#busyRecoveryTimers.clear();
     this.#members.clear();
     this.#peerOnline.clear();
   }
@@ -423,7 +475,58 @@ export class RemoteGroupMemberCoordinator {
 
   untrackMember(threadKey: string): void {
     this.cancelMonitor(threadKey);
+    this.#cancelBusyRecovery(threadKey);
     this.#members.delete(threadKey);
+  }
+
+  #cancelBusyRecovery(threadKey: string): void {
+    const entry = this.#busyRecoveryTimers.get(threadKey);
+    if (!entry) return;
+    if (entry.timer !== undefined) clearTimeout(entry.timer);
+    this.#busyRecoveryTimers.delete(threadKey);
+  }
+
+  #scheduleBusyRecovery(threadKey: string, hostId: RemotePeerHostId, threadId: HostThreadId): void {
+    if (this.#closed || this.#flights.has(threadKey) || !this.#members.has(threadKey)) return;
+    const existing = this.#busyRecoveryTimers.get(threadKey);
+    if (existing?.timer !== undefined) return;
+    const entry = existing ?? { attempts: 0 };
+    if (entry.attempts >= MAX_BUSY_RECOVERY_POLLS) {
+      this.#busyRecoveryTimers.delete(threadKey);
+      return;
+    }
+    this.#busyRecoveryTimers.set(threadKey, entry);
+    entry.timer = setTimeout(() => {
+      entry.timer = undefined;
+      if (this.#closed || this.#flights.has(threadKey) || !this.#members.has(threadKey)) {
+        this.#busyRecoveryTimers.delete(threadKey);
+        return;
+      }
+      entry.attempts += 1;
+      void this.readTurnState({ hostId, threadId })
+        .then((state) => {
+          if (this.#closed || this.#flights.has(threadKey) || !this.#members.has(threadKey)) {
+            this.#busyRecoveryTimers.delete(threadKey);
+            return;
+          }
+          if (state.threadMissing) {
+            this.#busyRecoveryTimers.delete(threadKey);
+            this.options.callbacks.onThreadDeleted(threadKey);
+            return;
+          }
+          if (state.online && !state.busy && !state.blocked) {
+            this.#busyRecoveryTimers.delete(threadKey);
+            this.options.callbacks.onThreadIdle(threadKey);
+            return;
+          }
+          this.#scheduleBusyRecovery(threadKey, hostId, threadId);
+        })
+        .catch((error) => {
+          this.options.callbacks.diagnose(error);
+          this.#scheduleBusyRecovery(threadKey, hostId, threadId);
+        });
+    }, this.#busyRecoveryPollMs);
+    entry.timer.unref?.();
   }
 
   cancelMonitor(threadKey: string): void {
@@ -512,7 +615,7 @@ export class RemoteGroupMemberCoordinator {
     roleSnapshot?: ThreadRoleSnapshot | undefined;
   }> {
     const payload: JsonObject = {
-      title: input.title,
+      ...(input.title === undefined ? {} : { title: input.title }),
       ...(input.harnessId !== undefined ? { harnessId: input.harnessId } : {}),
       ...(input.roleSlug !== undefined ? { roleSlug: input.roleSlug } : {}),
       ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
@@ -539,7 +642,7 @@ export class RemoteGroupMemberCoordinator {
     const threadId = hostThreadIdSchema.parse(raw.threadId);
     const harnessId = harnessIdSchema.parse(raw.harnessId ?? input.harnessId);
     const cwd = typeof raw.cwd === "string" && raw.cwd.trim() ? raw.cwd : undefined;
-    const projectless = raw.projectless === true ? true : undefined;
+    const projectless = raw.projectless === true;
     const roleSnapshot =
       raw.roleSnapshot !== undefined ? threadRoleSnapshotSchema.parse(raw.roleSnapshot) : undefined;
     this.#peerOnline.set(input.hostId, true);
@@ -548,7 +651,7 @@ export class RemoteGroupMemberCoordinator {
       threadId,
       harnessId,
       ...(cwd !== undefined ? { cwd } : {}),
-      ...(projectless !== undefined ? { projectless } : {}),
+      projectless,
       ...(roleSnapshot !== undefined ? { roleSnapshot } : {}),
     };
   }
@@ -648,22 +751,6 @@ export class RemoteGroupMemberCoordinator {
     return harnessConfigurationStateSchema.parse(raw);
   }
 
-  async interruptTurn(
-    hostId: RemotePeerHostId,
-    threadId: HostThreadId,
-    turnId?: string,
-  ): Promise<boolean> {
-    const raw = await this.options.bridge.call({
-      hostId,
-      operation: "interruptTurn",
-      input: {
-        threadId,
-        ...(turnId !== undefined ? { turnId } : {}),
-      },
-    });
-    return isPlainRecord(raw) && raw.interrupted === true;
-  }
-
   async readTurnState(input: {
     hostId: RemotePeerHostId;
     threadId: HostThreadId;
@@ -741,17 +828,20 @@ export class RemoteGroupMemberCoordinator {
       );
     }
     if (preflight.busy || preflight.activeTurnId !== null) {
+      this.#scheduleBusyRecovery(threadKey, input.hostId, input.threadId);
       throw new DelegationControlError("THREAD_BUSY", "Remote member Thread is busy.", {
         notStarted: true,
       });
     }
     if (preflight.blocked) {
+      this.#scheduleBusyRecovery(threadKey, input.hostId, input.threadId);
       throw new DelegationControlError(
         "THREAD_BUSY",
         "Remote member Thread is waiting for user approval or input.",
         { notStarted: true, blocked: true },
       );
     }
+    this.#cancelBusyRecovery(threadKey);
 
     if (!input.claimWake()) {
       throw new GroupWakeSuperseded();
@@ -780,24 +870,31 @@ export class RemoteGroupMemberCoordinator {
       turnId = raw.turnId;
     } catch (error) {
       // If the send failed with an outcome-unknown network/timeout error after crossing claimWake,
-      // check whether the remote Peer already accepted our idempotent clientUserMessageId before failing.
+      // probe the remote Peer over a bounded recovery window with our idempotent clientUserMessageId
+      // before surfacing the failure (never resending with a new ID).
       if (
         error instanceof DelegationControlError &&
         error.code === "RUNTIME_UNREACHABLE" &&
         error.details?.notStarted !== true &&
         error.details?.peerOffline !== true
       ) {
-        try {
-          const recovered = await this.readTurnState({
-            hostId: input.hostId,
-            threadId: input.threadId,
-            clientUserMessageId,
-          });
-          if (recovered.turn?.id) {
-            turnId = recovered.turn.id;
+        for (const waitMs of this.#recoveryDelaysMs) {
+          if (this.#closed) break;
+          await delayMs(waitMs);
+          if (this.#closed) break;
+          try {
+            const recovered = await this.readTurnState({
+              hostId: input.hostId,
+              threadId: input.threadId,
+              clientUserMessageId,
+            });
+            if (recovered.turn?.id) {
+              turnId = recovered.turn.id;
+              break;
+            }
+          } catch {
+            // Keep probing through the bounded recovery window.
           }
-        } catch {
-          // Recovery check failed; fall through to original error without blindly resending.
         }
       }
       if (!turnId) throw error;
@@ -830,6 +927,7 @@ export class RemoteGroupMemberCoordinator {
     clientUserMessageId: string;
   }): void {
     this.cancelMonitor(input.threadKey);
+    this.#cancelBusyRecovery(input.threadKey);
     const flight: RemoteActiveFlight = {
       ...input,
       pollAttempt: 0,
@@ -1066,6 +1164,7 @@ export class RemoteGroupMemberCoordinator {
       .then((state) => {
         if (this.#closed) return;
         if (state.online && !state.busy && !state.blocked && !this.#flights.has(threadKey)) {
+          this.#cancelBusyRecovery(threadKey);
           this.options.callbacks.onThreadIdle(threadKey);
         }
       })

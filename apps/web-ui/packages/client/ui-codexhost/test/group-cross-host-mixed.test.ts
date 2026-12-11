@@ -841,4 +841,120 @@ describe("cross-host mixed group chat UI", () => {
     });
     expect(onReconnectPeer).toHaveBeenCalledWith("linux-b");
   });
+
+  it("merges remote peer states order-independently and preserves authoritative server online state", async () => {
+    const { mergeRemotePeerOptions } = await import("../src/client/groups/use-remote-peers.ts");
+    const wsConnected = {
+      workspaceId: "ws-1" as WorkspaceId,
+      title: "Repo A",
+      path: "/srv/a",
+      sessionIds: [],
+      createdAt: "",
+      updatedAt: "",
+      remote: { hostId: PEER_A_HOST_ID, displayName: "Studio A", state: "connected" },
+    };
+    const wsOffline = {
+      workspaceId: "ws-2" as WorkspaceId,
+      title: "Repo B",
+      path: "/srv/b",
+      sessionIds: [],
+      createdAt: "",
+      updatedAt: "",
+      remote: { hostId: PEER_A_HOST_ID, displayName: "Studio A", state: "offline" },
+    };
+
+    const order1 = mergeRemotePeerOptions([], { items: [wsConnected, wsOffline] });
+    const order2 = mergeRemotePeerOptions([], { items: [wsOffline, wsConnected] });
+    expect(order1[0]?.online).toBe(true);
+    expect(order2[0]?.online).toBe(true);
+
+    // Authoritative server peer stays online even if a stale workspace entry reports offline
+    const mergedWithServer = mergeRemotePeerOptions(
+      [
+        {
+          hostId: PEER_A_HOST_ID,
+          peerId: "studio-a",
+          displayName: "Mac Studio A",
+          state: "connected",
+          online: true,
+        },
+      ],
+      { items: [wsOffline] },
+    );
+    expect(mergedWithServer[0]?.online).toBe(true);
+    expect(mergedWithServer[0]?.state).toBe("connected");
+  });
+
+  it("allows explicitly skipping individual questions in multi-question batches inside GroupInteractionTray", async () => {
+    const submittedAnswers: Array<unknown> = [];
+    const multiQuestionPending = {
+      key: "multi-q-1",
+      questions: [
+        {
+          id: "q1",
+          question: "Target environment?",
+          options: [{ label: "Staging" }, { label: "Prod" }],
+        },
+        {
+          id: "q2",
+          question: "Optional rollout note?",
+          options: [{ label: "Canary" }],
+        },
+      ],
+      answer: async (payload: unknown) => {
+        submittedAnswers.push(payload);
+      },
+    };
+    const room = makeMixedRoom();
+    const member = room.members[1]!;
+
+    await act(async () => {
+      root.render(
+        createElement(GroupInteractionTray, {
+          room,
+          items: [{ member, kind: "question", threadId: member.threadId as SessionId }],
+          sessionStatuses: new Map([
+            [member.threadId as SessionId, { pendingInteraction: multiQuestionPending } as never],
+          ]),
+          workspacesSnapshot: makeWorkspaces(),
+          peersByHostId: makePeersByHostId(),
+          harnessLabelOf: (id) => id,
+          onJumpThread: () => {},
+          t,
+        }),
+      );
+    });
+    await flushMicrotasks();
+
+    // Select Staging for q1, explicitly skip q2
+    const stagingBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (b) => b.textContent?.includes("Staging"),
+    );
+    expect(stagingBtn).toBeDefined();
+    await act(async () => {
+      stagingBtn!.click();
+    });
+    const skipQ2 = container.querySelector<HTMLButtonElement>('[data-group-question-skip="q2"]');
+    expect(skipQ2).not.toBeNull();
+    await act(async () => {
+      skipQ2!.click();
+    });
+    const sendBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((b) =>
+      b.textContent?.includes(groupsEn["interaction.submitAnswer"]),
+    );
+    expect(sendBtn).toBeDefined();
+    await act(async () => {
+      sendBtn!.click();
+    });
+    await flushMicrotasks();
+
+    expect(submittedAnswers).toEqual([
+      {
+        answers: [
+          { id: "q1", selected: ["Staging"] },
+          { id: "q2", selected: [] },
+        ],
+      },
+    ]);
+  });
 });

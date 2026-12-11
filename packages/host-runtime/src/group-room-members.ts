@@ -9,6 +9,7 @@ import {
   type GroupMember,
   type GroupProjectlessWorkspace,
   type GroupRoom,
+  type HarnessId,
   type HarnessPermissionModeId,
   type HostThreadId,
   type RemotePeerHostId,
@@ -41,6 +42,7 @@ export interface GroupMemberThreads {
   getRemoteThread?(hostId: RemotePeerHostId, threadId: HostThreadId): Promise<MemberThread | null>;
   createRemoteThread?(input: RemoteNewGroupThread): Promise<{
     threadId: HostThreadId;
+    harnessId?: HarnessId | undefined;
     cwd?: string | undefined;
     projectless?: boolean | undefined;
     roleSnapshot?: ThreadRoleSnapshot | undefined;
@@ -51,6 +53,7 @@ type MemberPlan = {
   member: GroupMember;
   start?: () => Promise<{
     threadId: HostThreadId;
+    harnessId?: HarnessId | undefined;
     cwd?: string | undefined;
     projectless?: boolean | undefined;
     roleSnapshot?: ThreadRoleSnapshot | undefined;

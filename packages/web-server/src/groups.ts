@@ -143,12 +143,27 @@ export function remoteGroupRoomIdentity(
   throw new RpcError("remote/identity-invalid", "Invalid remote Group Chat identity");
 }
 
+function projectRemoteOwnedThreadId(
+  roomHostId: string,
+  memberHostId: string | undefined,
+  rawThreadId: string,
+) {
+  // When remote Host B hosts a mixed room with a member on B's peer C, namespace
+  // `(memberHostId, rawThreadId)` inside B's projection so B's local thread `t`
+  // and C's thread `t` never collide on Viewer A, without treating B's peer ID as A's.
+  const scopedRaw =
+    memberHostId !== undefined && memberHostId !== roomHostId
+      ? `${memberHostId}\0${rawThreadId}`
+      : rawThreadId;
+  return hostThreadIdSchema.parse(remoteSessionId(roomHostId, scopedRaw));
+}
+
 function projectRemoteMember(hostId: string, member: GroupMember): GroupMember {
   return {
     ...member,
-    threadId: hostThreadIdSchema.parse(remoteSessionId(hostId, member.threadId)),
+    threadId: projectRemoteOwnedThreadId(hostId, member.hostId, member.threadId),
     formerThreadIds: (member.formerThreadIds ?? []).map((id) =>
-      hostThreadIdSchema.parse(remoteSessionId(hostId, id)),
+      projectRemoteOwnedThreadId(hostId, member.hostId, id),
     ),
   };
 }
@@ -179,7 +194,11 @@ function projectRemoteMessage(hostId: string, message: GroupMessage): GroupMessa
     roomId: remoteGroupRoomId(hostId, message.roomId),
     ...(message.senderThreadId !== undefined
       ? {
-          senderThreadId: hostThreadIdSchema.parse(remoteSessionId(hostId, message.senderThreadId)),
+          senderThreadId: projectRemoteOwnedThreadId(
+            hostId,
+            message.senderHostId,
+            message.senderThreadId,
+          ),
         }
       : {}),
   };
@@ -192,7 +211,7 @@ function projectRemoteMemberConfigSnapshot(
 ): GroupMemberConfigSnapshot {
   return {
     ...snapshot,
-    threadId: hostThreadIdSchema.parse(remoteSessionId(hostId, snapshot.threadId)),
+    threadId: projectRemoteOwnedThreadId(hostId, snapshot.hostId, snapshot.threadId),
     ...(remote !== undefined ? { remote } : {}),
   };
 }
@@ -440,6 +459,13 @@ export class WebGroups {
     return {
       ...member,
       threadId: hostThreadIdSchema.parse(remoteSessionId(member.hostId, member.threadId)),
+      ...(member.formerThreadIds !== undefined
+        ? {
+            formerThreadIds: member.formerThreadIds.map((id) =>
+              hostThreadIdSchema.parse(remoteSessionId(member.hostId!, id)),
+            ),
+          }
+        : {}),
       remote: this.resolveMemberHostMeta(member.hostId),
     };
   }
@@ -1174,6 +1200,11 @@ export class WebGroups {
         }
       }
       const target = parsed.roomId !== undefined ? this.resolveTarget(parsed.roomId) : undefined;
+      if (parsed.hostId === "local" && target?.peer !== undefined) {
+        return groupsInspectCwdResultSchema.parse(
+          await this.host.request(GROUPS_INSPECT_CWD_METHOD, { cwd: parsed.cwd }),
+        );
+      }
       const raw = await (target?.peer?.host ?? this.host).request(GROUPS_INSPECT_CWD_METHOD, {
         cwd: parsed.cwd,
         ...(target !== undefined ? { roomId: target.nativeRoomId } : {}),

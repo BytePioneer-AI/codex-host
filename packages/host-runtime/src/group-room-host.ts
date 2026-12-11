@@ -2229,10 +2229,23 @@ export class GroupRoomHost {
               "Remote group members are not supported on this Host",
             );
           }
-          const created = await this.options.createRemoteThread({
-            hostId: member.hostId,
+          // Preserve the seat's original Harness on reset: omit deleted or harness-drifted Roles.
+          let resetRoleSlug: string | undefined = member.roleSlug;
+          if (resetRoleSlug !== undefined && this.options.getRemoteRole) {
+            const currentRole = await this.options
+              .getRemoteRole(member.hostId, resetRoleSlug)
+              .catch(() => undefined);
+            if (
+              currentRole === null ||
+              (currentRole && currentRole.harnessId !== member.harnessId)
+            ) {
+              resetRoleSlug = undefined;
+            }
+          }
+          const buildResetRequest = (roleSlug?: string) => ({
+            hostId: member.hostId!,
             harnessId: member.harnessId,
-            ...(member.roleSlug ? { roleSlug: member.roleSlug } : {}),
+            ...(roleSlug ? { roleSlug } : {}),
             ...(nextCwd
               ? { cwd: nextCwd }
               : { projectlessPrompt: room.title || member.displayName }),
@@ -2245,6 +2258,26 @@ export class GroupRoomHost {
               ? { permissionModeId: config.effectivePermissionModeId }
               : {}),
           });
+          let created: Awaited<ReturnType<NonNullable<typeof this.options.createRemoteThread>>>;
+          try {
+            created = await this.options.createRemoteThread(buildResetRequest(resetRoleSlug));
+          } catch (error) {
+            if (
+              resetRoleSlug !== undefined &&
+              error instanceof DelegationControlError &&
+              error.code === "ROLE_NOT_FOUND"
+            ) {
+              created = await this.options.createRemoteThread(buildResetRequest(undefined));
+            } else {
+              throw error;
+            }
+          }
+          if (created.harnessId !== undefined && created.harnessId !== member.harnessId) {
+            throw new DelegationControlError(
+              "DELEGATION_FAILED",
+              `Remote reset returned Harness '${created.harnessId}' instead of '${member.harnessId}'.`,
+            );
+          }
           threadId = created.threadId;
           nextCwd = created.cwd ?? nextCwd;
         } else {
@@ -3367,10 +3400,15 @@ export class GroupRoomHost {
 
   #releaseRemoteFlight(threadKey: string, roomId?: string): void {
     if (!threadKey.includes("\0")) return;
-    this.options.cancelRemoteMonitor?.(threadKey);
     const flight = this.#flights.get(threadKey);
-    if (!flight) return;
+    if (!flight) {
+      if (roomId === undefined) {
+        this.options.cancelRemoteMonitor?.(threadKey);
+      }
+      return;
+    }
     if (roomId !== undefined && flight.wake.roomId !== roomId) return;
+    this.options.cancelRemoteMonitor?.(threadKey);
     flight.interrupted = true;
     if (flight.turnId !== undefined && !flight.completing) {
       this.#flights.delete(threadKey);

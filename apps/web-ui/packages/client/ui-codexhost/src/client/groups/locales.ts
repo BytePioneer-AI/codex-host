@@ -610,6 +610,8 @@ export const en = {
   "interaction.categoryPermission": "Permission",
   "interaction.answerFailed": "Couldn’t send response: {message}",
   "interaction.answerIncomplete": "Select or type an answer before sending.",
+  "interaction.skip": "Skip",
+  "interaction.skipped": "Skipped",
 } as const;
 
 export type GroupsLocaleKey = keyof typeof en;
@@ -1199,6 +1201,8 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "interaction.categoryPermission": "权限",
   "interaction.answerFailed": "发送响应失败：{message}",
   "interaction.answerIncomplete": "请先选择或填写回答内容。",
+  "interaction.skip": "跳过",
+  "interaction.skipped": "已跳过",
 };
 
 export function groupMarkdownLabels(t: TranslateNS<"codexhostGroups">): MarkdownLabels {

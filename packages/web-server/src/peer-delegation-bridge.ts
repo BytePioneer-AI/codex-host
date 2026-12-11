@@ -324,11 +324,27 @@ export async function startPeerDelegationBridge(
           });
           return;
         }
-        const reply = await handlePeerGroupMemberBridgeRequest(groupReq.data, {
-          peerManager: options.peerManager,
-          peerAttachments: options.peerAttachments,
-        });
-        sendJson(response, 200, reply);
+        const abortController = new AbortController();
+        const abortOnClose = () => {
+          if (!response.writableEnded && !abortController.signal.aborted) {
+            abortController.abort();
+          }
+        };
+        request.once("aborted", abortOnClose);
+        response.once("close", abortOnClose);
+        try {
+          const reply = await handlePeerGroupMemberBridgeRequest(groupReq.data, {
+            peerManager: options.peerManager,
+            peerAttachments: options.peerAttachments,
+            signal: abortController.signal,
+          });
+          if (!response.writableEnded) {
+            sendJson(response, 200, reply);
+          }
+        } finally {
+          request.off("aborted", abortOnClose);
+          response.off("close", abortOnClose);
+        }
         return;
       }
       const parsed = c.peerDelegationBridgeRequestSchema.safeParse(parsedJson);

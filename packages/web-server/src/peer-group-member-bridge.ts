@@ -7,7 +7,7 @@ import { stat } from "node:fs/promises";
 import { basename } from "node:path";
 import * as c from "@codexhost/shared-contracts";
 import type { PeerChHostClient } from "./peer-ch-host-client.ts";
-import type { PeerHostClient } from "./peer-host-client.ts";
+import { peerRejectedProjectlessStart, type PeerHostClient } from "./peer-host-client.ts";
 import type { PeerHostManager } from "./peer-host-manager.ts";
 import { translateThreadLinksForPeer } from "./peer-thread-links.ts";
 import type { RemotePeerAttachments } from "./remote-peer-attachments.ts";
@@ -17,6 +17,15 @@ export interface PeerGroupMemberBridgeDeps {
   readonly peerManager: Pick<PeerHostManager, "client"> &
     Partial<Pick<PeerHostManager, "peerHost" | "nodeIdForHostId" | "peerTokens">>;
   readonly peerAttachments?: Pick<RemotePeerAttachments, "upload" | "prompt"> | undefined;
+  readonly signal?: AbortSignal | undefined;
+}
+
+function throwIfBridgeAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new BridgeError("RUNTIME_UNREACHABLE", "Remote peer group request was cancelled", {
+      notStarted: true,
+    });
+  }
 }
 
 class BridgeError extends Error {
@@ -162,6 +171,53 @@ function findMatchingTurn(
   return undefined;
 }
 
+const MAX_TURN_HISTORY_PAGES = 10;
+const TURN_HISTORY_PAGE_LIMIT = 20;
+
+async function findTurnInPaginatedHistory(
+  peerHost: PeerChHostClient,
+  threadId: string,
+  turnId?: string,
+  clientUserMessageId?: string,
+): Promise<{ matched: Record<string, unknown> | undefined; supported: boolean }> {
+  let cursor: string | null = null;
+  const seenCursors = new Set<string>();
+  for (let pageIndex = 0; pageIndex < MAX_TURN_HISTORY_PAGES; pageIndex++) {
+    let raw: unknown;
+    try {
+      raw = await peerHost.request("thread/turns/list", {
+        threadId,
+        limit: TURN_HISTORY_PAGE_LIMIT,
+        sortDirection: "desc",
+        ...(cursor !== null ? { cursor } : {}),
+      });
+    } catch (error) {
+      if (pageIndex === 0 && isUnsupportedRpcError(error)) {
+        return { matched: undefined, supported: false };
+      }
+      throw error;
+    }
+    if (!isPlainRecord(raw) || !Array.isArray(raw.data)) {
+      throw new BridgeError(
+        "DELEGATION_FAILED",
+        "Remote peer returned an invalid Turn history page",
+      );
+    }
+    const matched = findMatchingTurn(raw.data, turnId, clientUserMessageId);
+    if (matched) return { matched, supported: true };
+    const nextCursor =
+      typeof raw.nextCursor === "string" && raw.nextCursor.trim().length > 0
+        ? raw.nextCursor
+        : null;
+    if (nextCursor === null || seenCursors.has(nextCursor)) {
+      return { matched: undefined, supported: true };
+    }
+    seenCursors.add(nextCursor);
+    cursor = nextCursor;
+  }
+  return { matched: undefined, supported: true };
+}
+
 function requireReadyPeer(
   deps: PeerGroupMemberBridgeDeps,
   hostId: c.RemotePeerHostId,
@@ -229,16 +285,14 @@ function isTransientRemoteTransportError(error: unknown): boolean {
   return false;
 }
 
-function isDefinitePreStartPromptRejection(error: unknown): boolean {
-  if (error instanceof RpcError) {
-    if (error.code === "session/attachment-invalid" || error.code === "remote/unsupported") {
-      return true;
-    }
-    const status = rpcHttpStatus(error);
-    if (status === 400 || status === 404 || status === 415 || status === 422) return true;
-    if (isUnsupportedRpcError(error)) return true;
+function preserveUnknownTurnOutcome(error: unknown): never {
+  if (isTransientRemoteTransportError(error)) {
+    throw new BridgeError(
+      "RUNTIME_UNREACHABLE",
+      "Remote peer disconnected before confirming the Turn.",
+    );
   }
-  return false;
+  throw error;
 }
 
 function mapBridgeError(error: unknown): c.PeerGroupMemberBridgeResponse {
@@ -359,6 +413,7 @@ async function legacyCreateRemoteThread(
   client: PeerHostClient,
   peerHost: PeerChHostClient,
   input: c.JsonObject,
+  signal?: AbortSignal,
 ): Promise<c.JsonValue> {
   if (input.worktree === true) {
     throw new BridgeError(
@@ -379,12 +434,12 @@ async function legacyCreateRemoteThread(
     throw new BridgeError("INVALID_ARGUMENT", "harnessId or roleSlug is required");
   }
   const harnessId = c.harnessIdSchema.parse(harnessIdRaw);
-  const title = parseOptionalString(input.title) ?? role?.name ?? harnessId;
+  const title = parseOptionalString(input.title);
   const explicitCwd = parseOptionalString(input.cwd);
   const modelRaw = parseOptionalString(input.model) ?? role?.model;
   const thinkingOptionId = parseOptionalString(input.thinkingOptionId) ?? role?.thinkingOptionId;
   const permissionModeId = parseOptionalString(input.permissionModeId);
-  const projectlessPrompt = parseOptionalString(input.projectlessPrompt) ?? title;
+  const projectlessPrompt = parseOptionalString(input.projectlessPrompt) ?? title ?? "group-chat";
 
   const buildStartParams = (
     cwdOverride?: string,
@@ -422,6 +477,7 @@ async function legacyCreateRemoteThread(
 
   let startedRaw: unknown;
   let projectless = false;
+  throwIfBridgeAborted(signal);
   if (explicitCwd !== undefined) {
     startedRaw = await peerHost.request("thread/start", buildStartParams(explicitCwd, false));
   } else {
@@ -429,8 +485,10 @@ async function legacyCreateRemoteThread(
       startedRaw = await peerHost.request("thread/start", buildStartParams(undefined, true));
       projectless = true;
     } catch (error) {
+      if (!peerRejectedProjectlessStart(error)) throw error;
       const fallbackCwd = client.manifest?.projects[0]?.path ?? client.manifest?.homeDir;
       if (!fallbackCwd) throw error;
+      throwIfBridgeAborted(signal);
       startedRaw = await peerHost.request("thread/start", buildStartParams(fallbackCwd, false));
     }
   }
@@ -463,7 +521,9 @@ async function legacyCreateRemoteThread(
     if (error instanceof BridgeError) throw error;
   }
 
-  await peerHost.request("thread/name/set", { threadId, name: title }).catch(() => undefined);
+  if (title) {
+    await peerHost.request("thread/name/set", { threadId, name: title }).catch(() => undefined);
+  }
 
   const roleSnapshot = role
     ? {
@@ -599,10 +659,12 @@ export async function handlePeerGroupMemberBridgeRequest(
       }
 
       case "createThread": {
+        throwIfBridgeAborted(deps.signal);
         const { client, peerHost } = requireReadyPeer(deps, hostId);
         const createParams = c.groupsCreateMemberThreadParamsSchema.safeParse(input);
         if (createParams.success) {
           try {
+            throwIfBridgeAborted(deps.signal);
             const raw = await peerHost.request(
               c.GROUPS_CREATE_MEMBER_THREAD_METHOD,
               createParams.data as Record<string, unknown>,
@@ -613,7 +675,7 @@ export async function handlePeerGroupMemberBridgeRequest(
             if (!isUnsupportedRpcError(error)) throw error;
           }
         }
-        const value = await legacyCreateRemoteThread(client, peerHost, input);
+        const value = await legacyCreateRemoteThread(client, peerHost, input, deps.signal);
         return { ok: true, value };
       }
 
@@ -668,8 +730,8 @@ export async function handlePeerGroupMemberBridgeRequest(
           parseOptionalString(snapshot?.thread.cwd) ?? parseOptionalString(inspected?.cwd) ?? cwd;
         const config = snapshot?.configuration as Record<string, unknown> | undefined;
         const inspectedConfig = isPlainRecord(inspected?.configuration)
-          ? inspected.configuration
-          : undefined;
+          ? { ...inspected, ...inspected.configuration }
+          : inspected;
         const effectiveModel =
           (config?.effectiveModel as c.JsonValue | undefined) ??
           (inspectedConfig?.effectiveModel as c.JsonValue | undefined);
@@ -703,8 +765,14 @@ export async function handlePeerGroupMemberBridgeRequest(
             : undefined);
         const running =
           snapshot !== undefined
-            ? snapshot.activeTurnId !== null || snapshot.thread.status.type === "active"
-            : false;
+            ? (snapshot.activeTurnId ?? null) !== null || snapshot.thread.status.type === "active"
+            : undefined;
+        const snapshotError =
+          snapshot === undefined && snapshotResult.status === "rejected"
+            ? snapshotResult.reason instanceof Error
+              ? snapshotResult.reason.message
+              : String(snapshotResult.reason)
+            : undefined;
         return {
           ok: true,
           value: {
@@ -714,7 +782,8 @@ export async function handlePeerGroupMemberBridgeRequest(
             ...(effectiveThinkingOptionId !== undefined ? { effectiveThinkingOptionId } : {}),
             ...(availableThinkingOptions !== undefined ? { availableThinkingOptions } : {}),
             ...(effectivePermissionModeId !== undefined ? { effectivePermissionModeId } : {}),
-            running,
+            ...(running !== undefined ? { running } : {}),
+            ...(snapshotError !== undefined ? { error: snapshotError } : {}),
           } as c.JsonValue,
         };
       }
@@ -814,19 +883,33 @@ export async function handlePeerGroupMemberBridgeRequest(
           turnId !== undefined || clientUserMessageId !== undefined
             ? findMatchingTurn(snapshot.turnsPage.data, turnId, clientUserMessageId)
             : undefined;
-        // Fallback to thread/read if a target turn scrolled past the latest 5 turns in snapshot.
-        if (!matchedTurn && turnId !== undefined && !busy) {
-          try {
-            const readRaw = await peerHost.request("thread/read", {
-              threadId,
-              includeTurns: true,
-            });
-            const thread =
-              isPlainRecord(readRaw) && isPlainRecord(readRaw.thread) ? readRaw.thread : undefined;
-            const turns = thread && Array.isArray(thread.turns) ? thread.turns : [];
-            matchedTurn = findMatchingTurn(turns, turnId, clientUserMessageId);
-          } catch {
-            // Keep snapshot view if thread/read is unavailable.
+        // Recover completed turns that scrolled past the latest snapshot page:
+        // query bounded thread/turns/list pages first (paginated external threads reject
+        // thread/read includeTurns: true), falling back to thread/read only on legacy Peers.
+        if (!matchedTurn && (turnId !== undefined || clientUserMessageId !== undefined)) {
+          const paginated = await findTurnInPaginatedHistory(
+            peerHost,
+            threadId,
+            turnId,
+            clientUserMessageId,
+          );
+          if (paginated.matched) {
+            matchedTurn = paginated.matched;
+          } else if (!paginated.supported) {
+            try {
+              const readRaw = await peerHost.request("thread/read", {
+                threadId,
+                includeTurns: true,
+              });
+              const thread =
+                isPlainRecord(readRaw) && isPlainRecord(readRaw.thread)
+                  ? readRaw.thread
+                  : undefined;
+              const turns = thread && Array.isArray(thread.turns) ? thread.turns : [];
+              matchedTurn = findMatchingTurn(turns, turnId, clientUserMessageId);
+            } catch {
+              // Keep snapshot view if thread/read is unavailable.
+            }
           }
         }
         let turnPayload: c.JsonObject | undefined;
@@ -916,75 +999,90 @@ export async function handlePeerGroupMemberBridgeRequest(
         const imagePaths = Array.isArray(input.imagePaths)
           ? input.imagePaths.filter((p): p is string => typeof p === "string" && p.length > 0)
           : [];
-        if (
-          imagePaths.length > 0 &&
-          client.manifest?.capabilities?.attachments === 1 &&
-          deps.peerAttachments
-        ) {
+        if (imagePaths.length > 0) {
+          if (client.manifest?.capabilities?.attachments !== 1 || !deps.peerAttachments) {
+            throw new BridgeError(
+              "UNSUPPORTED",
+              "Remote peer does not support group image delivery.",
+              {
+                notStarted: true,
+              },
+            );
+          }
           const uploadedFiles: Array<{ type: "file"; receiptId: string }> = [];
           for (const imagePath of imagePaths) {
+            throwIfBridgeAborted(deps.signal);
+            let info: Awaited<ReturnType<typeof stat>>;
             try {
-              const info = await stat(imagePath);
-              if (!info.isFile()) continue;
+              info = await stat(imagePath);
+            } catch (error) {
+              throw new BridgeError(
+                "DELEGATION_FAILED",
+                `Failed to read attachment '${basename(imagePath)}' for remote delivery: ${
+                  error instanceof Error ? error.message : String(error)
+                }`,
+                { notStarted: true },
+              );
+            }
+            if (!info.isFile()) {
+              throw new BridgeError(
+                "DELEGATION_FAILED",
+                `Attachment '${basename(imagePath)}' is not a regular file.`,
+                { notStarted: true },
+              );
+            }
+            let stream: ReturnType<typeof createReadStream> | undefined;
+            try {
               const mediaType = await resolveImageMediaType(imagePath);
+              stream = createReadStream(imagePath);
+              stream.on("error", () => undefined);
               const uploaded = await deps.peerAttachments.upload(
                 client,
                 { threadId },
-                createReadStream(imagePath),
+                stream,
                 basename(imagePath),
                 mediaType,
                 info.size,
               );
-              if (typeof uploaded.receiptId === "string" && uploaded.receiptId.length > 0) {
-                uploadedFiles.push({ type: "file", receiptId: uploaded.receiptId });
+              if (typeof uploaded.receiptId !== "string" || uploaded.receiptId.length === 0) {
+                throw new Error("Remote peer did not return an attachment receipt ID");
               }
-            } catch {
-              // Skip unreadable/unsupported attachments and proceed with text context.
-            }
-          }
-          if (uploadedFiles.length > 0) {
-            let promptAccepted = false;
-            try {
-              await deps.peerAttachments.prompt(client, {
-                threadId,
-                requestId: clientUserMessageId,
-                content: [{ type: "text", text: translatedContext }, ...uploadedFiles],
-              });
-              promptAccepted = true;
+              uploadedFiles.push({ type: "file", receiptId: uploaded.receiptId });
             } catch (error) {
-              // Fall back to plain text turn/start only on a definite pre-start rejection;
-              // never re-send the same clientUserMessageId with different input if outcome is unknown.
-              if (!isDefinitePreStartPromptRejection(error)) {
-                throw error;
-              }
-            }
-            if (promptAccepted) {
-              try {
-                const after = await peerHost.realtime.snapshot(threadId, {
-                  truncateToolOutput: true,
-                });
-                const started =
-                  findMatchingTurn(after.turnsPage.data, undefined, clientUserMessageId)?.id ??
-                  after.activeTurnId;
-                if (typeof started === "string" && started.length > 0) {
-                  return { ok: true, value: { turnId: started } };
-                }
-              } catch {
-                // Fall through to outcome-unknown recovery below without re-sending turn/start.
-              }
+              stream?.destroy();
               throw new BridgeError(
-                "RUNTIME_UNREACHABLE",
-                "Remote peer accepted prompt with attachments; awaiting turn ID recovery.",
+                isTransientRemoteTransportError(error)
+                  ? "RUNTIME_UNREACHABLE"
+                  : "DELEGATION_FAILED",
+                `Failed to upload attachment '${basename(imagePath)}' to remote peer: ${
+                  error instanceof Error ? error.message : String(error)
+                }`,
+                { notStarted: true },
               );
             }
           }
+          throwIfBridgeAborted(deps.signal);
+          await deps.peerAttachments
+            .prompt(client, {
+              threadId,
+              requestId: clientUserMessageId,
+              content: [{ type: "text", text: translatedContext }, ...uploadedFiles],
+            })
+            .catch(preserveUnknownTurnOutcome);
+          throw new BridgeError(
+            "RUNTIME_UNREACHABLE",
+            "Remote peer accepted the attachments; awaiting Turn confirmation.",
+          );
         }
 
-        const startedRaw = await peerHost.request("turn/start", {
-          threadId,
-          input: [{ type: "text", text: translatedContext, text_elements: [] }],
-          clientUserMessageId,
-        });
+        throwIfBridgeAborted(deps.signal);
+        const startedRaw = await peerHost
+          .request("turn/start", {
+            threadId,
+            input: [{ type: "text", text: translatedContext, text_elements: [] }],
+            clientUserMessageId,
+          })
+          .catch(preserveUnknownTurnOutcome);
         let turnId: string | undefined;
         if (isPlainRecord(startedRaw)) {
           if (isPlainRecord(startedRaw.turn) && typeof startedRaw.turn.id === "string") {
@@ -994,31 +1092,9 @@ export async function handlePeerGroupMemberBridgeRequest(
           }
         }
         if (!turnId) {
-          const after = await peerHost.realtime.snapshot(threadId, { truncateToolOutput: true });
-          const matched = findMatchingTurn(after.turnsPage.data, undefined, clientUserMessageId);
-          turnId =
-            (matched && typeof matched.id === "string" ? matched.id : undefined) ??
-            after.activeTurnId ??
-            undefined;
-        }
-        if (!turnId) {
-          throw new BridgeError("DELEGATION_FAILED", "Remote peer did not confirm a Turn ID");
+          throw new BridgeError("RUNTIME_UNREACHABLE", "Remote peer did not confirm a Turn ID");
         }
         return { ok: true, value: { turnId } };
-      }
-
-      case "interruptTurn": {
-        const threadId = parseOptionalString(input.threadId);
-        if (!threadId) throw new BridgeError("INVALID_ARGUMENT", "threadId is required");
-        const { peerHost } = requireReadyPeer(deps, hostId);
-        let turnId = parseOptionalString(input.turnId);
-        if (!turnId) {
-          const snapshot = await peerHost.realtime.snapshot(threadId, { truncateToolOutput: true });
-          turnId = snapshot.activeTurnId ?? undefined;
-        }
-        if (!turnId) return { ok: true, value: { interrupted: false } };
-        await peerHost.request("turn/interrupt", { threadId, turnId });
-        return { ok: true, value: { interrupted: true } };
       }
     }
   } catch (error) {

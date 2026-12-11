@@ -1103,7 +1103,9 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                           setOpenMemberMenuId(null);
                           const peerId = memberHost.peerId;
                           if (!peerId) return;
+                          const originRoomId = room.roomId;
                           void onReconnectPeer(peerId).catch((err: unknown) => {
+                            if (activeRoomIdRef.current !== originRoomId) return;
                             const msg = err instanceof Error ? err.message : String(err);
                             setJumpHint(
                               translateRef.current("host.reconnectFailed", {

@@ -57,36 +57,75 @@ function mapServerPeer(peer: {
   };
 }
 
+function workspaceStateRank(state: string | undefined): number {
+  switch (state) {
+    case "connected":
+      return 4;
+    case "connecting":
+      return 3;
+    case "auth-error":
+      return 2;
+    case "disabled":
+      return 1;
+    default:
+      return 0;
+  }
+}
+
 export function mergeRemotePeerOptions(
   serverPeers: readonly RemotePeerOption[],
   workspaces?: Pick<WorkspaceSnapshot, "items"> | undefined,
 ): readonly RemotePeerOption[] {
   const byHostId = new Map<string, RemotePeerOption>();
+  const authoritativeServerHosts = new Set<string>();
   for (const peer of serverPeers) {
     byHostId.set(peer.hostId, peer);
+    authoritativeServerHosts.add(peer.hostId);
   }
   if (workspaces !== undefined) {
     for (const item of workspaces.items) {
       const remote = item.remote;
       if (!remote?.hostId) continue;
       const existing = byHostId.get(remote.hostId);
-      const wsOnline = remote.state === "connected";
+      const nextState = remote.state ?? "offline";
+      const wsOnline = nextState === "connected";
       if (existing === undefined) {
         const peerId = remotePeerIdFromHostId(remote.hostId);
         byHostId.set(remote.hostId, {
           hostId: remote.hostId,
           ...(peerId !== undefined ? { peerId } : {}),
           displayName: remote.displayName || remote.hostId,
-          state: remote.state ?? "offline",
+          state: nextState,
           online: wsOnline,
           ...(remote.color !== undefined ? { color: remote.color } : {}),
         });
-      } else if (remote.state !== undefined && existing.state !== "disabled") {
+      } else if (authoritativeServerHosts.has(remote.hostId)) {
+        // Keep authoritative connection state from `remotePeersApi.list()`;
+        // only enrich missing presentation metadata from workspace rows.
+        if (
+          (!existing.displayName && remote.displayName) ||
+          (existing.color === undefined && remote.color !== undefined)
+        ) {
+          byHostId.set(remote.hostId, {
+            ...existing,
+            displayName: existing.displayName || remote.displayName || existing.hostId,
+            ...(existing.color === undefined && remote.color !== undefined
+              ? { color: remote.color }
+              : {}),
+          });
+        }
+      } else {
+        // Workspace-only fallback: aggregate order-independently so a stale/offline
+        // row never overrides a connected row for the same host.
+        const preferNext =
+          remote.state !== undefined &&
+          workspaceStateRank(remote.state) > workspaceStateRank(existing.state);
+        const aggregatedState = preferNext ? nextState : existing.state;
         byHostId.set(remote.hostId, {
           ...existing,
           displayName: existing.displayName || remote.displayName || existing.hostId,
-          state: remote.state,
-          online: wsOnline,
+          state: aggregatedState,
+          online: aggregatedState === "connected",
           ...(existing.color === undefined && remote.color !== undefined
             ? { color: remote.color }
             : {}),
@@ -100,6 +139,7 @@ export function mergeRemotePeerOptions(
 export interface UseRemotePeersResult {
   readonly peers: readonly RemotePeerOption[];
   readonly byHostId: ReadonlyMap<string, RemotePeerOption>;
+  readonly loaded: boolean;
   readonly reconnectingPeerIds: ReadonlySet<string>;
   readonly reconnectPeer: (peerId: string) => Promise<void>;
   readonly refreshPeers: () => void;
@@ -184,6 +224,7 @@ export function useRemotePeers(
   return {
     peers,
     byHostId,
+    loaded: !enabled || serverSnapshot.loaded,
     reconnectingPeerIds,
     reconnectPeer,
     refreshPeers,

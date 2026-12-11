@@ -43,7 +43,6 @@ export const PEER_GROUP_MEMBER_OPERATIONS = [
   "updateMemberConfig",
   "readTurnState",
   "startTurn",
-  "interruptTurn",
 ] as const;
 
 export const peerGroupMemberOperationSchema = z.enum(PEER_GROUP_MEMBER_OPERATIONS);

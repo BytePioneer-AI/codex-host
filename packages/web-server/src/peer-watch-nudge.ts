@@ -47,9 +47,10 @@ export function attachPeerWatchNudge(options: {
   const coalesceMs = Math.max(0, options.coalesceMs ?? DEFAULT_COALESCE_MS);
   let closed = false;
   let hostWidePendingEvent: "online" | "offline" | undefined;
-  const pendingThreadEvents = new Map<
+  const pendingChangedThreads = new Map<string, { method?: string }>();
+  const pendingLifecycleEvents = new Map<
     string,
-    { event?: "changed" | "compacted" | "deleted"; method?: string }
+    { event: "compacted" | "deleted"; method?: string }
   >();
   let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -64,21 +65,39 @@ export function attachPeerWatchNudge(options: {
   const flush = (): void => {
     timer = undefined;
     if (closed) return;
+    const lifecycleEntries = [...pendingLifecycleEvents.entries()];
+    pendingLifecycleEvents.clear();
     if (hostWidePendingEvent !== undefined) {
       const event = hostWidePendingEvent;
       hostWidePendingEvent = undefined;
-      pendingThreadEvents.clear();
+      pendingChangedThreads.clear();
       fire(event === "offline" ? { hostId, event: "offline" } : { hostId });
+      for (const [threadId, entry] of lifecycleEntries) {
+        fire({
+          hostId,
+          threadId,
+          event: entry.event,
+          ...(entry.method !== undefined ? { method: entry.method } : {}),
+        });
+      }
       return;
     }
-    if (pendingThreadEvents.size === 0) return;
-    const entries = [...pendingThreadEvents.entries()];
-    pendingThreadEvents.clear();
-    for (const [threadId, entry] of entries) {
+    const changedEntries = [...pendingChangedThreads.entries()];
+    pendingChangedThreads.clear();
+    for (const [threadId, entry] of lifecycleEntries) {
       fire({
         hostId,
         threadId,
-        ...(entry.event !== undefined ? { event: entry.event } : {}),
+        event: entry.event,
+        ...(entry.method !== undefined ? { method: entry.method } : {}),
+      });
+    }
+    for (const [threadId, entry] of changedEntries) {
+      if (lifecycleEntries.some(([id]) => id === threadId)) continue;
+      fire({
+        hostId,
+        threadId,
+        ...(includeGroupEvents ? { event: "changed" as const } : {}),
         ...(entry.method !== undefined ? { method: entry.method } : {}),
       });
     }
@@ -99,13 +118,13 @@ export function attachPeerWatchNudge(options: {
     if (closed) return;
     if (event.type === "hello" || (event.type === "connection" && event.online)) {
       hostWidePendingEvent = "online";
-      pendingThreadEvents.clear();
+      pendingChangedThreads.clear();
       scheduleFlush();
       return;
     }
     if (includeGroupEvents && event.type === "connection" && !event.online) {
       hostWidePendingEvent = "offline";
-      pendingThreadEvents.clear();
+      pendingChangedThreads.clear();
       scheduleFlush();
       return;
     }
@@ -115,24 +134,27 @@ export function attachPeerWatchNudge(options: {
         ? isGroupRelevantPeerMethod(event.method)
         : isWatchRelevantPeerMethod(event.method))
     ) {
-      if (hostWidePendingEvent === undefined) {
-        if (!includeGroupEvents) {
-          pendingThreadEvents.set(event.threadId, {});
-        } else {
-          const prev = pendingThreadEvents.get(event.threadId);
-          const nextKind: "changed" | "compacted" | "deleted" =
-            event.method === "thread/deleted"
-              ? "deleted"
-              : event.method === "thread/compacted"
-                ? "compacted"
-                : "changed";
-          if (prev?.event !== "deleted") {
-            pendingThreadEvents.set(event.threadId, {
-              event: prev?.event === "compacted" && nextKind === "changed" ? "compacted" : nextKind,
-              method: event.method,
-            });
-          }
+      if (
+        includeGroupEvents &&
+        (event.method === "thread/deleted" || event.method === "thread/compacted")
+      ) {
+        const prev = pendingLifecycleEvents.get(event.threadId);
+        const nextKind: "compacted" | "deleted" =
+          event.method === "thread/deleted" ? "deleted" : "compacted";
+        if (prev?.event !== "deleted") {
+          pendingLifecycleEvents.set(event.threadId, {
+            event: nextKind,
+            method: event.method,
+          });
         }
+        scheduleFlush();
+        return;
+      }
+      if (hostWidePendingEvent === undefined) {
+        pendingChangedThreads.set(
+          event.threadId,
+          includeGroupEvents ? { method: event.method } : {},
+        );
       }
       scheduleFlush();
     }
@@ -148,7 +170,8 @@ export function attachPeerWatchNudge(options: {
         timer = undefined;
       }
       hostWidePendingEvent = undefined;
-      pendingThreadEvents.clear();
+      pendingChangedThreads.clear();
+      pendingLifecycleEvents.clear();
     },
   };
 }

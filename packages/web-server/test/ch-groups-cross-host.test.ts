@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -36,11 +36,13 @@ import {
 } from "@codexhost/host-runtime";
 import { WebGroups, remoteGroupRoomId } from "../src/groups.ts";
 import { startPeerDelegationBridge } from "../src/peer-delegation-bridge.ts";
+import { handlePeerGroupMemberBridgeRequest } from "../src/peer-group-member-bridge.ts";
+import { attachPeerWatchNudge } from "../src/peer-watch-nudge.ts";
 import { PeerHostManager } from "../src/peer-host-manager.ts";
 import { PeerHostStore } from "../src/peer-host-store.ts";
 import { remoteSessionId } from "../src/remote-sessions.ts";
 import { DataDir } from "../src/store.ts";
-import { EventHub, RpcRegistry } from "../src/transport.ts";
+import { EventHub, RpcError, RpcRegistry } from "../src/transport.ts";
 
 interface MockPeerThread {
   readonly id: string;
@@ -879,4 +881,305 @@ it("runs real multi-host loopback HTTP mixed group chat across Hub A + modern Pe
     listed.rooms.find((r) => r.roomId === room.roomId),
     undefined,
   );
+});
+
+it("inspectMemberConfig treats omitted activeTurnId (undefined) as idle and surfaces snapshot errors", async () => {
+  const hostId = "remote-peer:peer-idle" as RemotePeerHostId;
+  const makeDeps = (snapshotImpl: () => Promise<unknown>) => ({
+    peerManager: {
+      client: () =>
+        ({
+          record: { enabled: true, name: "Peer Idle" },
+          isHttpReady: true,
+          manifest: { capabilities: {} },
+        }) as never,
+      peerHost: () =>
+        ({
+          realtime: { snapshot: snapshotImpl },
+          request: async (method: string) => {
+            if (method === "codexhost/thread/inspect") {
+              return {
+                owner: "external",
+                harnessId: "antigravity",
+                cwd: "/srv/idle",
+                configuration: { resolvedModelLabel: "Gemini 2.5 Pro" },
+              };
+            }
+            return {};
+          },
+        }) as never,
+    },
+  });
+
+  // 1. NativeClientChannel omits activeTurnId (`undefined`) when thread is idle -> running MUST be false!
+  const idleRes = await handlePeerGroupMemberBridgeRequest(
+    {
+      operation: "inspectMemberConfig",
+      hostId,
+      input: { kind: "thread", threadId: "t-idle" },
+    },
+    makeDeps(async () => ({
+      thread: { id: "t-idle", cwd: "/srv/idle", status: { type: "idle" } },
+      // activeTurnId intentionally omitted (undefined)
+      turnsPage: { data: [], nextCursor: null },
+      interactions: [],
+    })),
+  );
+  assert.equal(idleRes.ok, true);
+  assert.equal((idleRes.value as Record<string, unknown>).running, false);
+  assert.equal((idleRes.value as Record<string, unknown>).error, undefined);
+
+  // 2. When snapshot fails while thread/inspect succeeds, do NOT falsely report running: false.
+  const partialRes = await handlePeerGroupMemberBridgeRequest(
+    {
+      operation: "inspectMemberConfig",
+      hostId,
+      input: { kind: "thread", threadId: "t-partial" },
+    },
+    makeDeps(async () => {
+      throw new Error("snapshot unavailable");
+    }),
+  );
+  assert.equal(partialRes.ok, true);
+  assert.equal((partialRes.value as Record<string, unknown>).running, undefined);
+  assert.match(String((partialRes.value as Record<string, unknown>).error), /snapshot unavailable/);
+});
+
+it("readTurnState recovers turns scrolled off snapshot via bounded thread/turns/list pages (turnId & clientUserMessageId) and falls back to thread/read on legacy peers", async () => {
+  const hostId = "remote-peer:peer-paged" as RemotePeerHostId;
+  const targetTurn = {
+    id: "turn-old-42",
+    status: "completed",
+    items: [
+      { id: "u-42", type: "userMessage", clientId: "group-wake:msg-42", content: [] },
+      { id: "a-42", type: "agentMessage", phase: "final_answer", text: "Recovered from page 2!" },
+    ],
+  };
+
+  // 1. Paginated external thread: thread/read rejects with -32602, target turn is on page 2 of thread/turns/list.
+  const pagedCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const pagedDeps = {
+    peerManager: {
+      client: () =>
+        ({
+          record: { enabled: true, name: "Peer Paged" },
+          isHttpReady: true,
+        }) as never,
+      peerHost: () =>
+        ({
+          realtime: {
+            snapshot: async () => ({
+              thread: { id: "t-paged", status: { type: "idle" } },
+              activeTurnId: null,
+              turnsPage: {
+                data: [{ id: "turn-newest", status: "completed", items: [] }],
+                nextCursor: "cur-2",
+              },
+              interactions: [],
+            }),
+          },
+          request: async (method: string, params: Record<string, unknown>) => {
+            pagedCalls.push({ method, params });
+            if (method === "thread/read") {
+              throw new RpcError("rpc/invalid-params", "paginated thread rejects includeTurns", {
+                hostCode: -32602,
+              });
+            }
+            if (method === "thread/turns/list") {
+              if (!params.cursor) {
+                return {
+                  data: [{ id: "turn-page-1", status: "completed", items: [] }],
+                  nextCursor: "cursor-page-2",
+                };
+              }
+              if (params.cursor === "cursor-page-2") {
+                return { data: [targetTurn], nextCursor: null };
+              }
+            }
+            return {};
+          },
+        }) as never,
+    },
+  };
+
+  // Recover by turnId
+  const byTurnId = await handlePeerGroupMemberBridgeRequest(
+    {
+      operation: "readTurnState",
+      hostId,
+      input: { threadId: "t-paged", turnId: "turn-old-42" },
+    },
+    pagedDeps,
+  );
+  assert.equal(byTurnId.ok, true);
+  assert.equal(
+    (
+      byTurnId.value as Record<string, unknown> & {
+        turn?: { id: string; finalResult?: { text?: string } };
+      }
+    ).turn?.id,
+    "turn-old-42",
+  );
+  assert.equal(
+    (byTurnId.value as Record<string, unknown> & { turn?: { finalResult?: { text?: string } } })
+      .turn?.finalResult?.text,
+    "Recovered from page 2!",
+  );
+  assert.equal(
+    pagedCalls.some((c) => c.method === "thread/read"),
+    false,
+  );
+
+  // Recover by clientUserMessageId alone (when startTurn outcome was unknown)
+  const byClientId = await handlePeerGroupMemberBridgeRequest(
+    {
+      operation: "readTurnState",
+      hostId,
+      input: { threadId: "t-paged", clientUserMessageId: "group-wake:msg-42" },
+    },
+    pagedDeps,
+  );
+  assert.equal(byClientId.ok, true);
+  assert.equal(
+    (byClientId.value as Record<string, unknown> & { turn?: { id: string } }).turn?.id,
+    "turn-old-42",
+  );
+
+  // 2. Legacy Peer where thread/turns/list is unsupported (-32601) -> falls back to thread/read!
+  const legacyRes = await handlePeerGroupMemberBridgeRequest(
+    {
+      operation: "readTurnState",
+      hostId,
+      input: { threadId: "t-legacy", turnId: "turn-old-42" },
+    },
+    {
+      peerManager: {
+        client: () => ({ record: { enabled: true, name: "Legacy" }, isHttpReady: true }) as never,
+        peerHost: () =>
+          ({
+            realtime: {
+              snapshot: async () => ({
+                thread: { id: "t-legacy", status: { type: "idle" } },
+                activeTurnId: null,
+                turnsPage: { data: [], nextCursor: null },
+                interactions: [],
+              }),
+            },
+            request: async (method: string) => {
+              if (method === "thread/turns/list") {
+                throw new RpcError("rpc/method-not-found", "Method not found", {
+                  hostCode: -32601,
+                });
+              }
+              if (method === "thread/read") {
+                return { thread: { id: "t-legacy", turns: [targetTurn] } };
+              }
+              return {};
+            },
+          }) as never,
+      },
+    },
+  );
+  assert.equal(legacyRes.ok, true);
+  assert.equal(
+    (legacyRes.value as Record<string, unknown> & { turn?: { id: string } }).turn?.id,
+    "turn-old-42",
+  );
+});
+
+it("startTurn fails with notStarted when image attachment upload fails instead of silently starting text-only turn", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "codexhost-att-fail-"));
+  try {
+    const imgPath = join(dir, "shot.png");
+    writeFileSync(imgPath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    let turnStartCalled = false;
+    const res = await handlePeerGroupMemberBridgeRequest(
+      {
+        operation: "startTurn",
+        hostId: "remote-peer:peer-att" as RemotePeerHostId,
+        input: {
+          threadId: "t-att",
+          context: "Inspect this screenshot",
+          clientUserMessageId: "group-wake:att-1",
+          imagePaths: [imgPath],
+        },
+      },
+      {
+        peerManager: {
+          client: () =>
+            ({
+              record: { enabled: true, name: "Peer Att" },
+              isHttpReady: true,
+              manifest: { capabilities: { attachments: 1 } },
+            }) as never,
+          peerHost: () =>
+            ({
+              realtime: {
+                snapshot: async () => ({
+                  thread: { id: "t-att", status: { type: "idle" } },
+                  activeTurnId: null,
+                  turnsPage: { data: [], nextCursor: null },
+                  interactions: [],
+                }),
+              },
+              request: async (method: string) => {
+                if (method === "turn/start") turnStartCalled = true;
+                return {};
+              },
+            }) as never,
+        },
+        peerAttachments: {
+          upload: async () => {
+            throw new Error("upload quota exceeded");
+          },
+          prompt: async () => ({}),
+        },
+      },
+    );
+    assert.equal(res.ok, false);
+    assert.equal(res.error.details?.notStarted, true);
+    assert.equal(turnStartCalled, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("attachPeerWatchNudge preserves queued compacted and deleted lifecycle events across hello/online nudges", async () => {
+  const listeners = new Set<(event: unknown) => void>();
+  const sent: Array<Record<string, unknown>> = [];
+  const handle = attachPeerWatchNudge({
+    hostId: "remote-peer:peer-nudge" as RemotePeerHostId,
+    peerRealtime: {
+      subscribe: (fn) => {
+        listeners.add(fn as (event: unknown) => void);
+        return () => listeners.delete(fn as (event: unknown) => void);
+      },
+    },
+    sendNudge: (params) => {
+      sent.push(params as unknown as Record<string, unknown>);
+    },
+    coalesceMs: 15,
+    includeGroupEvents: true,
+  });
+  try {
+    const emit = (ev: unknown) => {
+      for (const fn of listeners) fn(ev);
+    };
+    emit({ type: "changed", threadId: "t-compacted", method: "thread/compacted" });
+    emit({ type: "changed", threadId: "t-deleted", method: "thread/deleted" });
+    emit({ type: "changed", threadId: "t-normal", method: "turn/completed" });
+    // Hello arrives in the same coalesce window -> must NOT wipe compacted/deleted lifecycle events!
+    emit({ type: "hello" });
+
+    await waitFor(() => sent.length >= 3);
+    assert.ok(sent.some((n) => n.threadId === undefined && n.event === undefined));
+    assert.ok(sent.some((n) => n.threadId === "t-compacted" && n.event === "compacted"));
+    assert.ok(sent.some((n) => n.threadId === "t-deleted" && n.event === "deleted"));
+    assert.equal(
+      sent.some((n) => n.threadId === "t-normal"),
+      false,
+    );
+  } finally {
+    handle.close();
+  }
 });

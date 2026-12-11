@@ -247,17 +247,6 @@ function createMultiPeerBridge(
               : {}),
           };
         }
-        case "interruptTurn": {
-          const thread = peer.threads.get(String(input.threadId ?? ""));
-          if (thread) {
-            const active = thread.turns.find((t) => t.id === thread.activeTurnId);
-            if (active) active.status = "interrupted";
-            thread.busy = false;
-            thread.blocked = false;
-            thread.activeTurnId = null;
-          }
-          return { interrupted: true };
-        }
         default:
           throw new DelegationControlError("UNSUPPORTED", `Unhandled op ${operation}`);
       }
@@ -359,7 +348,7 @@ async function createMixedTestHarness(options?: {
     createThread: async (input) => {
       localCreateCalls.push(input as unknown as JsonObject);
       const threadId = hostThreadIdSchema.parse(
-        input.title.includes("__SAME_ID__")
+        input.title?.includes("__SAME_ID__") === true
           ? "shared-thr-42"
           : `local-thr-${String(++localThreadSeq)}`,
       );
@@ -1027,5 +1016,251 @@ describe("Cross-Host Mixed Group Chat (GroupRoomHost + RemoteGroupMemberCoordina
     await waitFor(async () =>
       (await h.messagesOf(room.roomId)).some((m) => m.content === "Survived local recycle!"),
     );
+  });
+
+  it("isolates #releaseRemoteFlight by roomId so muting/removing a shared remote thread in Room B never cancels Room A's active monitor", async () => {
+    const h = await createHarness();
+    const sharedRemoteThread = hostThreadIdSchema.parse("shared-multi-room-thread");
+    h.peerA.threads.set(sharedRemoteThread, {
+      threadId: sharedRemoteThread,
+      harnessId: "antigravity",
+      cwd: "/srv/studio/shared",
+      busy: false,
+      blocked: false,
+      activeTurnId: null,
+      turns: [],
+    });
+
+    const { room: roomA } = await h.host.create({
+      title: "Room A",
+      defaultCwd: "/local",
+      members: [
+        {
+          kind: "existing",
+          hostId: PEER_A,
+          threadId: sharedRemoteThread,
+          displayName: "Shared A",
+        },
+      ],
+    });
+    const { room: roomB } = await h.host.create({
+      title: "Room B",
+      defaultCwd: "/local",
+      members: [
+        {
+          kind: "existing",
+          hostId: PEER_A,
+          threadId: sharedRemoteThread,
+          displayName: "Shared B",
+        },
+      ],
+    });
+    const memberA = roomA.members[0]!;
+    const memberB = roomB.members[0]!;
+
+    // Start an active turn on the shared remote thread from Room A
+    await h.host.post({
+      roomId: roomA.roomId,
+      content: `${formatGroupMemberMentionLink("Shared A", memberA.memberId)} finish Room A task`,
+    });
+    await waitFor(() => h.peerA.startTurnCalls.length === 1);
+    const turnIdA = h.peerA.threads.get(sharedRemoteThread)!.activeTurnId!;
+
+    // Mute AND remove the same remote thread in Room B while Room A's flight is active!
+    await h.host.updateMember({
+      roomId: roomB.roomId,
+      memberId: memberB.memberId,
+      status: "muted",
+    });
+    await h.host.removeMember({ roomId: roomB.roomId, memberId: memberB.memberId });
+
+    // Complete Room A's turn -> Room A's monitor MUST still be alive and deliver the reply!
+    h.completeRemoteTurn(h.peerA, sharedRemoteThread, turnIdA, "Room A completed safely!");
+    await waitFor(async () =>
+      (await h.messagesOf(roomA.roomId)).some((m) => m.content === "Room A completed safely!"),
+    );
+
+    // Next message in Room A MUST also wake cleanly (no stuck zombie flight!)
+    await h.host.post({
+      roomId: roomA.roomId,
+      content: `${formatGroupMemberMentionLink("Shared A", memberA.memberId)} follow-up in Room A`,
+    });
+    await waitFor(() => h.peerA.startTurnCalls.length === 2);
+  });
+
+  it("classifies ECONNREFUSED as notStarted while routing post-send ECONNRESET into bounded clientUserMessageId recovery without duplicate execution", async () => {
+    const { createRemoteGroupMemberBridge } = await import("../src/group-remote-members.ts");
+    const { writeFileSync, mkdirSync } = await import("node:fs");
+    const pathMod = await import("node:path");
+    const tmpDir = mkdtempSync(pathMod.join(tmpdir(), "codexhost-bridge-err-"));
+    try {
+      const bridgeDir = pathMod.join(tmpDir, "peer-delegation-bridges");
+      mkdirSync(bridgeDir, { recursive: true });
+      writeFileSync(
+        pathMod.join(bridgeDir, "bridge-test.json"),
+        JSON.stringify({
+          version: 1,
+          instanceId: "test-bridge-instance",
+          pid: process.pid,
+          endpoint: "http://127.0.0.1:4400",
+          token: "a".repeat(64),
+          startedAt: Date.now(),
+        }),
+        { mode: 0o600 },
+      );
+      const env: NodeJS.ProcessEnv = { CODEXHOST_DATA_DIR: tmpDir };
+
+      // 1. Pre-connect ECONNREFUSED -> must set notStarted: true
+      const refusedBridge = createRemoteGroupMemberBridge(env, {
+        fetchImpl: async () => {
+          const cause = Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:4400"), {
+            code: "ECONNREFUSED",
+          });
+          throw Object.assign(new TypeError("fetch failed"), { cause });
+        },
+      });
+      await expect(
+        refusedBridge.call({ hostId: PEER_A, operation: "startTurn", input: {} }),
+      ).rejects.toMatchObject({
+        code: "RUNTIME_UNREACHABLE",
+        details: { notStarted: true },
+      });
+
+      // 2. Post-send ECONNRESET -> must NOT set notStarted, allowing bounded idempotent recovery!
+      const resetBridge = createRemoteGroupMemberBridge(env, {
+        fetchImpl: async () => {
+          const cause = Object.assign(new Error("socket hang up"), { code: "ECONNRESET" });
+          throw Object.assign(new TypeError("fetch failed"), { cause });
+        },
+      });
+      try {
+        await resetBridge.call({ hostId: PEER_A, operation: "startTurn", input: {} });
+        expect.unreachable("should have thrown");
+      } catch (err) {
+        expect(err).toBeInstanceOf(DelegationControlError);
+        const dErr = err as DelegationControlError;
+        expect(dErr.code).toBe("RUNTIME_UNREACHABLE");
+        expect(dErr.details?.notStarted).toBeUndefined();
+      }
+
+      // 3. Coordinator bounded recovery window: startTurn throws outcome-unknown ECONNRESET,
+      //    first readTurnState hasn't materialized yet, second readTurnState finds the Turn!
+      let readAttempts = 0;
+      let startCalls = 0;
+      const completed: Array<{ threadKey: string; turnId: string; text?: string }> = [];
+      const coordinator = new RemoteGroupMemberCoordinator({
+        bridge: {
+          async call({ operation, input }) {
+            if (operation === "startTurn") {
+              startCalls++;
+              throw new DelegationControlError(
+                "RUNTIME_UNREACHABLE",
+                "Remote peer bridge connection dropped before confirming the response.",
+              );
+            }
+            if (operation === "readTurnState") {
+              if (!input.clientUserMessageId && !input.turnId) {
+                return { online: true, busy: false, activeTurnId: null, blocked: false };
+              }
+              readAttempts++;
+              if (readAttempts === 1) {
+                // First immediate probe: Peer is still committing the turn!
+                return { online: true, busy: false, activeTurnId: null, blocked: false };
+              }
+              return {
+                online: true,
+                busy: false,
+                activeTurnId: null,
+                blocked: false,
+                turn: {
+                  id: "turn-recovered-delayed",
+                  status: "completed",
+                  finalResult: { text: "Recovered after post-send drop!" },
+                },
+              };
+            }
+            return {};
+          },
+        },
+        callbacks: {
+          onTurnCompleted: (threadKey, turnId, finalResult) => {
+            completed.push({ threadKey, turnId, text: finalResult?.text });
+          },
+          onThreadIdle: () => {},
+          onThreadCompacted: () => {},
+          onThreadDeleted: () => {},
+          diagnose: () => {},
+        },
+        pollDelaysMs: [10, 20],
+        recoveryDelaysMs: [0, 15, 30],
+      });
+      try {
+        const turnId = await coordinator.startTurn({
+          hostId: PEER_A,
+          threadId: hostThreadIdSchema.parse("remote-t-drop"),
+          roomId: "room-drop",
+          memberId: "m-drop",
+          context: "hello",
+          claimWake: () => true,
+        });
+        expect(turnId).toBe("turn-recovered-delayed");
+        expect(startCalls).toBe(1);
+        expect(readAttempts).toBeGreaterThanOrEqual(2);
+        await waitFor(() => completed.length === 1);
+        expect(completed[0]!.text).toBe("Recovered after post-send drop!");
+      } finally {
+        coordinator.close();
+      }
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves original Harness during remote resetMember when the Role is deleted or drifted to another Harness", async () => {
+    const h = await createHarness();
+    h.peerA.roles.set("drift-role", {
+      slug: "drift-role",
+      name: "Drift Role",
+      description: "Starts on antigravity",
+      avatar: "builtin:pm-otter",
+      accentColor: "aqua",
+      harnessId: harnessIdSchema.parse("antigravity"),
+      instructions: "Be helpful",
+      createdAt: "2026-04-01T00:00:00.000Z",
+      updatedAt: "2026-04-01T00:00:00.000Z",
+    });
+
+    const { room } = await h.host.create({
+      title: "Remote Reset Role Guard",
+      defaultCwd: "/local",
+      members: [
+        {
+          kind: "role",
+          hostId: PEER_A,
+          roleSlug: "drift-role",
+          cwd: "/srv/studio/repo",
+          displayName: "Drifter",
+        },
+      ],
+    });
+    const member = room.members[0]!;
+    expect(member.harnessId).toBe("antigravity");
+
+    // 1. Drift the remote Role to a different Harness -> reset must keep original `antigravity`!
+    h.peerA.roles.set("drift-role", {
+      ...h.peerA.roles.get("drift-role")!,
+      harnessId: harnessIdSchema.parse("opencode"),
+    });
+    const reset1 = await h.host.resetMember({ roomId: room.roomId, memberId: member.memberId });
+    expect(reset1.member.harnessId).toBe("antigravity");
+    expect(reset1.member.threadId).not.toBe(member.threadId);
+    expect(h.peerA.threads.get(reset1.member.threadId)?.harnessId).toBe("antigravity");
+
+    // 2. Delete the remote Role completely -> reset must still succeed on original `antigravity`!
+    h.peerA.roles.delete("drift-role");
+    const reset2 = await h.host.resetMember({ roomId: room.roomId, memberId: member.memberId });
+    expect(reset2.member.harnessId).toBe("antigravity");
+    expect(reset2.member.threadId).not.toBe(reset1.member.threadId);
+    expect(h.peerA.threads.get(reset2.member.threadId)?.harnessId).toBe("antigravity");
   });
 });

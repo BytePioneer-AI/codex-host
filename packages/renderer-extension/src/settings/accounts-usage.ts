@@ -107,12 +107,12 @@ function comparisonPeriod(
   return null;
 }
 
-/** Generic limits occupy the first row; related scoped limits add aligned quota-only rows. */
+/** Keep native non-comparison primary limits first; align generic and scoped comparison limits after them. */
 function splitUsageWindows(
   credits: AccountCreditsSnapshot,
   messages: RendererSettingsMessages,
   filter: AccountUsageWindowFilter,
-): { rows: AccountUsageRow[]; additional: AccountUsageWindow[] } {
+): { leading: AccountUsageWindow[]; rows: AccountUsageRow[]; additional: AccountUsageWindow[] } {
   const generic: AccountUsageRow = { columns: {} };
   const scopedRows = new Map<string, AccountUsageRow[]>();
   const additional: AccountUsageWindow[] = [];
@@ -154,7 +154,11 @@ function splitUsageWindows(
     resetsAt: credits.resetsAt,
     scoped: Boolean(credits.scope),
   };
-  addWindow(primary, comparisonPeriod(credits.periodType), credits.scope);
+  // Native primary windows outside the comparison periods (e.g. Devin daily) still lead.
+  const primaryPeriod = comparisonPeriod(credits.periodType);
+  const leading: AccountUsageWindow[] = [];
+  if (primaryPeriod) addWindow(primary, primaryPeriod, credits.scope);
+  else leading.push(primary);
 
   for (const product of credits.productUsage ?? []) {
     const window: AccountUsageWindow = {
@@ -180,9 +184,9 @@ function splitUsageWindows(
       }))
       .filter((row) => row.columns.seven_day);
     if (rows.length === 0) rows = [{ columns: {} }];
-    return { rows, additional: [] };
+    return { leading: [], rows, additional: [] };
   }
-  return { rows, additional };
+  return { leading, rows, additional };
 }
 
 function renderUsageWindow(
@@ -281,10 +285,11 @@ export function renderAccountUsage(
     cell.append(usage);
     return { cells: [cell], continuationCells: [] };
   }
-  const { rows, additional } = splitUsageWindows(state.credits, messages, filter);
+  const { leading, rows, additional } = splitUsageWindows(state.credits, messages, filter);
   // Pack actual windows, rather than reserving empty slots for a period or scope.
   // This keeps Kimi's weekly and scoped 5-hour windows in the same Account row.
   const windows = [
+    ...leading,
     ...rows.flatMap((row) =>
       (["five_hour", "seven_day"] as const).flatMap((period) =>
         row.columns[period] ? [row.columns[period]] : [],

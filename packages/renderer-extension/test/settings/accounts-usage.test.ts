@@ -247,6 +247,21 @@ describe("Quota comparison columns", () => {
     expect(result.continuationCells[0]).toHaveLength(1);
   });
 
+  it("keeps Devin's native daily quota before its weekly quota", () => {
+    const result = columns({
+      usedPercent: 12,
+      periodType: "unknown",
+      label: "Daily limit",
+      localizations: { "zh-CN": { label: "日额度" } },
+      productUsage: [{ product: "Weekly limit", periodType: "weekly", usagePercent: 6 }],
+    });
+    expect(text(result.cells[0])).toContain("日额度");
+    expect(text(result.cells[0])).toContain("88%");
+    expect(text(result.cells[1])).toContain("周额度");
+    expect(text(result.cells[1])).toContain("94%");
+    expect(result.continuationCells).toHaveLength(0);
+  });
+
   it("packs Kimi's weekly and scoped five-hour limits into one row", () => {
     const result = columns({
       usedPercent: 0,

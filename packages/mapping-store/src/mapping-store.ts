@@ -1711,11 +1711,12 @@ export class MappingStore {
   async removeThreadHandoff(targetThreadId: HostThreadId): Promise<void> {
     this.#requireInitialized();
     await this.#enqueue(async () => {
-      if (!this.#threadHandoffs.has(targetThreadId)) return;
       const next = new Map(this.#threadHandoffs);
-      next.delete(targetThreadId);
       try {
-        this.#threadHandoffs = await writeThreadHandoffsFile(this.#threadHandoffsPath, next);
+        if (next.delete(targetThreadId)) {
+          this.#threadHandoffs = await writeThreadHandoffsFile(this.#threadHandoffsPath, next);
+        }
+        await this.#handoffLinks.forgetNativeTarget(targetThreadId);
       } catch (error) {
         throw new MappingStoreError("IO_ERROR", "Thread handoff metadata could not be persisted", {
           cause: error,

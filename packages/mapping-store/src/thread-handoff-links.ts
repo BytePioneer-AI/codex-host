@@ -143,13 +143,23 @@ export class ThreadHandoffLinks {
     );
   }
 
-  async forget(threadId: HostThreadId): Promise<void> {
-    const remaining = this.#entries.filter(
-      (entry) =>
-        entry.targetThreadId !== threadId &&
-        (entry.kind === "native" ||
-          (entry.kind === "return" ? entry.handoffReturn : entry).sourceThreadId !== threadId),
+  async forgetNativeTarget(targetThreadId: HostThreadId): Promise<void> {
+    await this.#removeWhere(
+      (entry) => entry.kind === "native" && entry.targetThreadId === targetThreadId,
     );
+  }
+
+  async forget(threadId: HostThreadId): Promise<void> {
+    await this.#removeWhere((entry) => {
+      if (entry.targetThreadId === threadId) return true;
+      if (entry.kind === "native")
+        return this.native().get(entry.targetThreadId)?.sourceThreadId === threadId;
+      return (entry.kind === "return" ? entry.handoffReturn : entry).sourceThreadId === threadId;
+    });
+  }
+
+  async #removeWhere(match: (entry: Entry) => boolean): Promise<void> {
+    const remaining = this.#entries.filter((entry) => !match(entry));
     if (remaining.length !== this.#entries.length) await this.#write(remaining);
   }
 

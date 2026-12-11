@@ -173,6 +173,9 @@ describe("Mapping Store thread handoffs", () => {
       ...handback,
       preview: "Later progress",
     });
+    await reopened.removeThreadHandoff(middle);
+    await reopened.saveThreadHandoff(middle, first);
+    expect(await reopened.listHandoffLinks()).toEqual([...links.slice(1), links[0]]);
     await reopened.close();
   });
 

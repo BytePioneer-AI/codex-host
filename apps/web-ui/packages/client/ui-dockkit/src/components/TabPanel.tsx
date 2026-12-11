@@ -24,10 +24,13 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 import clsx from "clsx";
 import {
-  IconCloseFillRegular,
-  IconPlusOutlineRegular,
   Button,
   focusWithoutRing,
+  IconCheckOutlineRegular,
+  IconChevronDownOutlineRegular,
+  IconCloseFillRegular,
+  IconPlusOutlineRegular,
+  Menu,
   Modal,
   Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -163,46 +166,137 @@ function hiddenSides(box: HTMLElement): "start" | "end" | "start end" | undefine
   return undefined;
 }
 
-/**
- * Keep the chip box's `data-dockkit-strip-scroll` current: read after each
- * commit that can change the chips, on scroll, and on resize. Written to the
- * DOM directly rather than through state because a reading never changes
- * what renders, only how the stylesheet fades it.
- *
- * Known gap: a content-width change that alters neither `tabs` nor the box's
- * outer size — a live `renderTabTitle` growing a chip, or a drop-caret slot
- * mounting mid-drag — keeps the fade at its last reading until the next
- * scroll or resize. The fade is orientation chrome, so a stale edge fades a
- * few frames late rather than hiding anything.
- */
-function useStripScrollFades(box: RefObject<HTMLDivElement | null>, tabs: readonly TabId[]): void {
-  useLayoutEffect(() => {
-    const element = box.current;
-    /* v8 ignore next -- the box is rendered unconditionally with the strip. */
-    if (element === null) return undefined;
-    const apply = (): void => {
-      const sides = hiddenSides(element);
-      if (sides === undefined) delete element.dataset.dockkitStripScroll;
-      else element.dataset.dockkitStripScroll = sides;
-    };
-    apply();
-    element.addEventListener("scroll", apply, { passive: true });
-    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(apply);
-    observer?.observe(element);
-    return () => {
-      element.removeEventListener("scroll", apply);
-      observer?.disconnect();
-    };
-  }, [box, tabs]);
+/** Write the chip box's `data-dockkit-strip-scroll` attribute from its current scroll geometry. */
+function applyScrollFades(element: HTMLElement): void {
+  const sides = hiddenSides(element);
+  if (sides === undefined) delete element.dataset.dockkitStripScroll;
+  else element.dataset.dockkitStripScroll = sides;
+}
+
+/** Width of the chip box's fade at a hidden side; mirrors the stylesheet's 12px. */
+const STRIP_FADE = 12;
+const TAB_MIN_WIDTH = 68;
+const TAB_MIN_WIDTH_COARSE = 72;
+const TAB_MAX_WIDTH = 160;
+const TAB_MARGIN_X = 2;
+const OVERFLOW_BUTTON_FALLBACK_FOOTPRINT = 32;
+
+function minChipWidth(): number {
+  if (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(pointer: coarse)").matches
+  ) {
+    return TAB_MIN_WIDTH_COARSE;
+  }
+  return TAB_MIN_WIDTH;
 }
 
 /**
- * Bring the active chip into the chip box's view whenever the active tab or
- * the row of chips changes: a tab opened or selected past the box's edge, or
- * moved there by a close or a reorder, scrolls the box to it, with the fade
- * band (24px) cleared so the chip is not under it. A chip already in view
- * moves nothing. Direct DOM, like the fades above: the box's scroll position
- * renders nothing.
+ * Scroll the active chip into view with minimum displacement only when it
+ * extends outside the chip box's visible bounds. A chip already completely
+ * visible leaves `scrollLeft` untouched.
+ */
+function scrollActiveChipIntoView(element: HTMLElement, chip: HTMLElement, smooth: boolean): void {
+  const bounds = element.getBoundingClientRect();
+  if (!(bounds.width > 0)) return;
+  const rect = chip.getBoundingClientRect();
+  if (rect.left >= bounds.left - 0.5 && rect.right <= bounds.right + 0.5) return;
+  const maxScroll = Math.max(0, element.scrollWidth - element.clientWidth);
+  let target = element.scrollLeft;
+  if (rect.left < bounds.left - 0.5) {
+    target = Math.max(0, element.scrollLeft + (rect.left - bounds.left) - STRIP_FADE);
+  } else if (rect.right > bounds.right + 0.5) {
+    target = Math.min(maxScroll, element.scrollLeft + (rect.right - bounds.right) + STRIP_FADE);
+  }
+  if (Math.abs(target - element.scrollLeft) < 0.5) return;
+  const reduced =
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (smooth && !reduced && typeof element.scrollTo === "function") {
+    element.scrollTo({ left: target, behavior: "smooth" });
+  } else {
+    element.scrollLeft = target;
+  }
+  applyScrollFades(element);
+}
+
+/**
+ * Keep the chip box's proportional tab width cap, overflow menu state, and
+ * `data-dockkit-strip-scroll` fades synced to the strip's available room.
+ */
+function useStripMetrics(
+  stripRef: RefObject<HTMLDivElement | null>,
+  boxRef: RefObject<HTMLDivElement | null>,
+  fillRef: RefObject<HTMLDivElement | null>,
+  overflowWrapRef: RefObject<HTMLSpanElement | null>,
+  tabs: readonly TabId[],
+  canAdd: boolean,
+): boolean {
+  const [overflowing, setOverflowing] = useState(false);
+  const overflowingRef = useRef(false);
+  overflowingRef.current = overflowing;
+
+  useLayoutEffect(() => {
+    const strip = stripRef.current;
+    const box = boxRef.current;
+    /* v8 ignore next -- the strip and chip box are rendered unconditionally. */
+    if (strip === null || box === null) return undefined;
+
+    const sync = (): void => {
+      if (strip.clientWidth > 0 && box.clientWidth > 0) {
+        const fillWidth = fillRef.current?.clientWidth ?? 0;
+        let overflowFootprint = 0;
+        if (overflowingRef.current) {
+          const wrapWidth = overflowWrapRef.current?.offsetWidth ?? 0;
+          const gap = Number.parseFloat(getComputedStyle(strip).columnGap);
+          overflowFootprint =
+            wrapWidth > 0
+              ? wrapWidth + (Number.isFinite(gap) ? gap : 4)
+              : OVERFLOW_BUTTON_FALLBACK_FOOTPRINT;
+        }
+        const available = box.clientWidth + fillWidth + overflowFootprint;
+        const floor = minChipWidth();
+        const count = Math.max(1, tabs.length);
+        const perTab = Math.floor(available / count) - TAB_MARGIN_X;
+        const cap = Math.max(floor, Math.min(TAB_MAX_WIDTH, perTab));
+        box.style.setProperty("--dsh-dockkit-tab-max-width", `${cap}px`);
+
+        const minNeeded = tabs.length * (floor + TAB_MARGIN_X);
+        const nextOverflowing =
+          tabs.length > 1 &&
+          (minNeeded > available + 1 ||
+            (!overflowingRef.current && box.scrollWidth > box.clientWidth + 1));
+        if (nextOverflowing !== overflowingRef.current) {
+          overflowingRef.current = nextOverflowing;
+          setOverflowing(nextOverflowing);
+        }
+      }
+      applyScrollFades(box);
+    };
+
+    const onScroll = (): void => {
+      applyScrollFades(box);
+    };
+
+    sync();
+    box.addEventListener("scroll", onScroll, { passive: true });
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(sync);
+    observer?.observe(strip);
+    observer?.observe(box);
+    return () => {
+      box.removeEventListener("scroll", onScroll);
+      observer?.disconnect();
+    };
+  }, [stripRef, boxRef, fillRef, overflowWrapRef, tabs, canAdd]);
+
+  return overflowing;
+}
+
+/**
+ * Bring the active chip into the chip box's view only when it is outside the
+ * visible bounds. A chip already completely visible moves nothing.
  */
 function useActiveChipInView(
   box: RefObject<HTMLDivElement | null>,
@@ -210,21 +304,17 @@ function useActiveChipInView(
   tabs: readonly TabId[],
   activeTabId: TabId | undefined,
 ): void {
+  const mounted = useRef(false);
   useLayoutEffect(() => {
     const element = box.current;
     const chip = activeTabId === undefined ? undefined : chips.get(activeTabId);
+    const smooth = mounted.current;
+    mounted.current = true;
     /* v8 ignore next -- the box and the active tab's chip are rendered with the strip. */
     if (element === null || chip === undefined) return;
-    const bounds = element.getBoundingClientRect();
-    const rect = chip.getBoundingClientRect();
-    if (rect.left < bounds.left) element.scrollLeft += rect.left - bounds.left - STRIP_FADE;
-    else if (rect.right > bounds.right)
-      element.scrollLeft += rect.right - bounds.right + STRIP_FADE;
+    scrollActiveChipIntoView(element, chip, smooth);
   }, [box, chips, tabs, activeTabId]);
 }
-
-/** Width of the chip box's fade at a hidden side; mirrors the stylesheet's 24px. */
-const STRIP_FADE = 24;
 
 /** Why the split control cannot act right now. */
 function splitBlockedTitle(labels: PaneCallbacks["labels"], block: SplitBlock): string {
@@ -242,26 +332,57 @@ export function TabStrip({
   pane,
   callbacks,
   active = true,
-  onStripReplacement,
 }: TabPanelProps & {
   readonly active?: boolean;
-  readonly onStripReplacement?: (tabId: TabId | undefined, origin: Element | null) => void;
 }): ReactNode {
   // The open context menu and the chip that opened it; the menu positions
   // itself against that chip from its portal.
   const [menu, setMenu] = useState<
     { readonly tabId: TabId; readonly tab: TabRecord; readonly anchor: HTMLElement } | undefined
   >(undefined);
+  const [overflowOpen, setOverflowOpen] = useState(false);
   const [closeAll, setCloseAll] = useState<{
     readonly tab: TabRecord;
     readonly targets: readonly TabRecord[];
   }>();
+  // The mounted chips by tab, for the keys that move focus between them.
+  const [chips] = useState(() => new Map<TabId, HTMLElement>());
+  const stripRef = useRef<HTMLDivElement | null>(null);
+  const stripTabs = useRef<HTMLDivElement | null>(null);
+  const stripFillRef = useRef<HTMLDivElement | null>(null);
+  const overflowWrapRef = useRef<HTMLSpanElement | null>(null);
+  const canAdd = callbacks.canAddTab(pane.id);
+  const overflowing = useStripMetrics(
+    stripRef,
+    stripTabs,
+    stripFillRef,
+    overflowWrapRef,
+    pane.tabs,
+    canAdd,
+  );
+  useActiveChipInView(stripTabs, chips, pane.tabs, pane.activeTabId);
+  useEffect(() => {
+    const element = stripTabs.current;
+    if (element === null) return undefined;
+    const onWheel = (event: WheelEvent): void => {
+      if (element.scrollWidth <= element.clientWidth + 1) return;
+      if (event.deltaY === 0 || Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return;
+      event.preventDefault();
+      element.scrollLeft += event.deltaY;
+    };
+    element.addEventListener("wheel", onWheel, { passive: false });
+    return () => {
+      element.removeEventListener("wheel", onWheel);
+    };
+  }, []);
   useEffect(() => {
     if (!active) {
       setMenu(undefined);
+      setOverflowOpen(false);
       setCloseAll(undefined);
       return;
     }
+    if (!overflowing && overflowOpen) setOverflowOpen(false);
     if (menu && (state.tabs[menu.tabId] !== menu.tab || !pane.tabs.includes(menu.tabId)))
       setMenu(undefined);
     if (
@@ -269,13 +390,9 @@ export function TabStrip({
       (state.tabs[closeAll.tab.id] !== closeAll.tab || !pane.tabs.includes(closeAll.tab.id))
     )
       setCloseAll(undefined);
-  }, [state.tabs, pane.tabs, menu, closeAll, active]);
-  // The mounted chips by tab, for the keys that move focus between them.
-  const [chips] = useState(() => new Map<TabId, HTMLElement>());
-  const stripTabs = useRef<HTMLDivElement | null>(null);
-  useStripScrollFades(stripTabs, pane.tabs);
-  useActiveChipInView(stripTabs, chips, pane.tabs, pane.activeTabId);
+  }, [state.tabs, pane.tabs, menu, closeAll, active, overflowing, overflowOpen]);
   const block = callbacks.splitBlock(pane.id);
+  const allTabsLabel = callbacks.labels.allTabs ?? callbacks.labels.addTab;
   const target = callbacks.dropTarget;
   const stripIndex =
     target !== undefined && target.kind === "strip" && target.paneId === pane.id
@@ -314,6 +431,7 @@ export function TabStrip({
     // row would sit earlier in the document, where this row's drag box overrides the
     // float's own subtraction and swallows the panel's header and controls.
     <div
+      ref={stripRef}
       className={css.tabStrip}
       role="tablist"
       data-dockkit-strip={pane.id}
@@ -349,6 +467,7 @@ export function TabStrip({
                 className={clsx(
                   css.tab,
                   selected && css.tabActive,
+                  closable && css.tabClosable,
                   quiet && css.tabQuiet,
                   callbacks.draggingTabId === tabId && css.tabDragging,
                 )}
@@ -434,7 +553,9 @@ export function TabStrip({
                   setMenu((current) => (current?.tab === tab ? undefined : { tabId, tab, anchor }));
                 }}
               >
-                <TabTitle>{callbacks.renderTabTitle?.(tab) ?? tab.title}</TabTitle>
+                <span className={css.tabTitleSlot}>
+                  <TabTitle>{callbacks.renderTabTitle?.(tab) ?? tab.title}</TabTitle>
+                </span>
                 {closable && (
                   <Tooltip
                     disabled={menu !== undefined}
@@ -504,12 +625,6 @@ export function TabStrip({
                           focusWithoutRing(menu.anchor);
                           setMenu(undefined);
                           const targets = pane.tabs.slice(index + 1);
-                          if (
-                            pane.activeTabId !== undefined &&
-                            targets.includes(pane.activeTabId) &&
-                            callbacks.canCloseTab(pane.activeTabId)
-                          )
-                            onStripReplacement?.(tabId, menu.anchor);
                           closeTabs(targets.map((id) => getTab(state, id)));
                         },
                       },
@@ -537,7 +652,93 @@ export function TabStrip({
           <div className={clsx(css.slot, css.slotCaret)} data-dockkit-caret={stripIndex} />
         )}
       </div>
-      {callbacks.canAddTab(pane.id) && (
+      {overflowing && (
+        <span ref={overflowWrapRef} className={css.overflowWrap} data-dockkit-overflow-wrap>
+          <Menu
+            open={active && overflowOpen}
+            onClose={() => setOverflowOpen(false)}
+            portal
+            align="end"
+            side="bottom"
+            dense
+            autoFocus
+            listClassName={css.overflowMenu}
+            anchor={
+              <Tooltip label={allTabsLabel} side="bottom" delayMs={500} disabled={overflowOpen}>
+                <button
+                  type="button"
+                  className={clsx(css.overflowButton, overflowOpen && css.overflowButtonOpen)}
+                  aria-label={allTabsLabel}
+                  aria-haspopup="menu"
+                  aria-expanded={overflowOpen}
+                  data-dockkit-overflow-button={pane.id}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setMenu(undefined);
+                    setOverflowOpen((open) => !open);
+                  }}
+                >
+                  <IconChevronDownOutlineRegular size={14} />
+                </button>
+              </Tooltip>
+            }
+          >
+            {pane.tabs.map((tabId) => {
+              const tab = getTab(state, tabId);
+              const selected = tabId === pane.activeTabId;
+              const closable = callbacks.canCloseTab(tabId);
+              return (
+                <div
+                  key={tabId}
+                  className={clsx(css.overflowRow, selected && css.overflowRowActive)}
+                  data-dockkit-overflow-row={tabId}
+                >
+                  <button
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={selected}
+                    className={css.overflowItem}
+                    data-dockkit-overflow-item={tabId}
+                    onClick={() => {
+                      setOverflowOpen(false);
+                      if (state.activePaneId === pane.id && pane.activeTabId === tabId) {
+                        const chip = chips.get(tabId);
+                        if (stripTabs.current !== null && chip !== undefined) {
+                          scrollActiveChipIntoView(stripTabs.current, chip, true);
+                        }
+                      } else {
+                        activate(tabId);
+                      }
+                    }}
+                  >
+                    <span className={css.overflowItemTitle}>
+                      {callbacks.renderTabTitle?.(tab) ?? tab.title}
+                    </span>
+                    {selected && (
+                      <IconCheckOutlineRegular size={14} className={css.overflowItemCheck} />
+                    )}
+                  </button>
+                  {closable && (
+                    <button
+                      type="button"
+                      className={css.overflowItemClose}
+                      aria-label={callbacks.labels.closeTab}
+                      data-dockkit-overflow-close={tabId}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        callbacks.onCloseTab(tabId);
+                      }}
+                    >
+                      <IconCloseFillRegular size={13} />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </Menu>
+        </span>
+      )}
+      {canAdd && (
         <Tooltip label={callbacks.labels.addTab} side="bottom" delayMs={500}>
           <button
             type="button"
@@ -553,7 +754,7 @@ export function TabStrip({
           </button>
         </Tooltip>
       )}
-      <div className={css.stripFill} data-dockkit-strip-fill />
+      <div ref={stripFillRef} className={css.stripFill} data-dockkit-strip-fill />
       {!(callbacks.hideSplitWhenBlocked && block !== undefined) && (
         <Tooltip
           label={
@@ -628,16 +829,6 @@ export function TabStrip({
                   <Button
                     variant="primary"
                     onClick={() => {
-                      if (
-                        closeAll.targets.some(
-                          (target) =>
-                            (target === closeAll.tab || target.id === pane.activeTabId) &&
-                            pane.tabs.includes(target.id) &&
-                            state.tabs[target.id] === target &&
-                            callbacks.canCloseTab(target.id),
-                        )
-                      )
-                        onStripReplacement?.(undefined, document.activeElement);
                       setCloseAll(undefined);
                       closeTabs(closeAll.targets);
                     }}

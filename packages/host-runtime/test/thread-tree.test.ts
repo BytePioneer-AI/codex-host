@@ -70,6 +70,21 @@ it("keeps external client origins out of display parents without changing delega
   ]);
 });
 
+it("reads client-origin-only delegations without requiring native pins", async () => {
+  const { store, id } = await fixture();
+  const repository = new ExternalThreadRepository(store);
+  const record = (await repository.listDelegations())[0]!;
+  const tree = new ThreadTree(
+    {
+      listDelegations: async () => [{ ...record, parentHostThreadId: id("client:local-cli") }],
+    },
+    async () => {
+      throw new Error("Native pins must not be required for hidden delegations");
+    },
+  );
+  expect(await tree.readWithDelegations()).toEqual({ parents: {}, delegations: {} });
+});
+
 it("promotes a pinned child with its descendants and restores delegation on unpin", async () => {
   const { tree, pins, store, id } = await fixture();
   const delegations = await store.listDelegations(id("a"));

@@ -490,7 +490,7 @@ import {
   officialThreadSections,
   listAllOfficialRows,
 } from "./external-thread-sections.js";
-import { PINNED_THREAD_SECTION_ID, ThreadPins } from "./external-thread-pins.js";
+import { externalPinIds, PINNED_THREAD_SECTION_ID, ThreadPins } from "./external-thread-pins.js";
 import { ThreadTree } from "./thread-tree.js";
 import { ThreadTreeWatch } from "./thread-tree-watch.js";
 import {
@@ -1600,7 +1600,20 @@ export class AppServerHost {
       (threadId) => this.clientEvents.changed(threadId, "codexhost/thread/tree/changed"),
     );
     this.#threadTree = new ThreadTree(this.#repository, () =>
-      this.#runSectionOperation(() => this.#threadPins.list()),
+      this.#runSectionOperation(async () => {
+        try {
+          return await this.#threadPins.list();
+        } catch (error) {
+          if (!(error instanceof OfficialAdmissionError) || error.code !== "unavailable")
+            throw error;
+          // An absent native runtime must not hide External Threads or their durable pins.
+          const [records, placements] = await Promise.all([
+            this.#repository.listSummaries(),
+            this.#repository.listSectionPlacements(),
+          ]);
+          return externalPinIds(records, placements);
+        }
+      }),
     );
     this.#treeWatch = new ThreadTreeWatch({
       codexHome: this.#officialRuntimeScope.permanentHome,

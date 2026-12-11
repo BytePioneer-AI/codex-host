@@ -825,6 +825,7 @@ export class DelegationWatchService {
         this.#cancelling.delete(key);
         if (this.#watches.some((w) => w.member && targetKey(w.hostId, w.threadId) === key))
           this.nudge(threadId, hostId);
+        else this.#schedule();
       }
     }
   }

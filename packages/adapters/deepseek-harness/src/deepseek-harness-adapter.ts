@@ -288,13 +288,13 @@ export class DeepSeekHarnessAdapter implements HarnessAdapter {
     }
     if (!refresh) {
       if (this.#delegate) return Promise.resolve(this.#delegate.inspection);
-      if (this.#availabilityInspection) return Promise.resolve(this.#availabilityInspection);
       if (this.#failure) {
         return Promise.resolve({
           status: this.#failure.code === "notInstalled" ? "notInstalled" : "unavailable",
           error: this.#failure,
         });
       }
+      if (this.#availabilityInspection) return Promise.resolve(this.#availabilityInspection);
     }
     if (this.#availabilityProbe) return this.#availabilityProbe.promise;
     if (refresh) {
@@ -439,7 +439,10 @@ export class DeepSeekHarnessAdapter implements HarnessAdapter {
       })
       .catch((error: unknown) => {
         const failure = this.#selectionError(error);
-        if (!this.#closed) this.#failure = failure;
+        if (!this.#closed) {
+          this.#availabilityInspection = undefined;
+          this.#failure = failure;
+        }
         throw new DelegateSelectionError(failure);
       })
       .finally(() => {

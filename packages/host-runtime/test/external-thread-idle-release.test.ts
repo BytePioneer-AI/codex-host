@@ -8,8 +8,9 @@ import {
 } from "@codexhost/shared-contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DesktopRequestQueue } from "../src/desktop-request-queue.js";
+import { ExternalThreadIdleRelease } from "../src/external-thread-idle-release.js";
 import type { ExternalThreadRepository } from "../src/external-thread-repository.js";
-import { ExternalThreadRuntime } from "../src/external-thread-runtime.js";
+import { type ExternalThread, ExternalThreadRuntime } from "../src/external-thread-runtime.js";
 
 const MINUTE = 60_000;
 function deferred() {
@@ -1257,5 +1258,128 @@ describe("external Thread idle release", () => {
     Object.assign(f.thread.session, { failedStartupReleased: false });
     expect(f.idle.list()[0]).toMatchObject({ state: "blocked", reason: "identity" });
     f.idle.stop();
+  });
+
+  it("does not spin at 0ms for an expired blocked draft and retries confirmed draft cleanup after storage failure", async () => {
+    const f = await fixture();
+    let failRemoveDraft = true;
+    const removeDraft = vi.fn(async (thread: ExternalThread) => {
+      if (failRemoveDraft) throw new Error("transient store failure");
+      f.runtime.remove(thread.id);
+    });
+    const idle = new ExternalThreadIdleRelease({
+      threads: () => f.runtime.values(),
+      get: (id) => f.runtime.get(id),
+      remove: (id) => f.runtime.remove(id),
+      removeDraft,
+      canRelease: () => f.canRelease(),
+      queue: f.queue,
+      diagnose: f.diagnose,
+    });
+    f.thread.record = {
+      ...f.thread.record,
+      state: "creating",
+      nativeSessionRef: undefined,
+    } as StoredThreadRecordV1;
+    f.thread.unsubmittedPrewarm = true;
+    idle.touch(f.thread);
+    idle.configure({ enabled: false, timeoutMinutes: 10 });
+
+    // Block release past the 2-minute draft timeout: check() must back off to the 60s interval
+    // instead of rescheduling 0ms timers in a tight loop.
+    f.canRelease.mockReturnValue(false);
+    const checkSpy = vi.spyOn(idle, "check");
+    await vi.advanceTimersByTimeAsync(2 * MINUTE + 5_000);
+    expect(checkSpy.mock.calls.length).toBeLessThanOrEqual(2);
+    expect(f.close).not.toHaveBeenCalled();
+
+    // Once unblocked, the first removeDraft fails after closeConfirmed; retry backs off and
+    // skips re-closing the session once storage recovers.
+    f.canRelease.mockReturnValue(true);
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    await f.queue.drain();
+    expect(f.close).toHaveBeenCalledTimes(1);
+    expect(removeDraft).toHaveBeenCalledTimes(1);
+    expect(f.runtime.get(f.id)).toBe(f.thread);
+
+    failRemoveDraft = false;
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    await f.queue.drain();
+    expect(f.close).toHaveBeenCalledTimes(1);
+    expect(removeDraft).toHaveBeenCalledTimes(2);
+    expect(f.runtime.get(f.id)).toBeUndefined();
+    idle.stop();
+    f.idle.stop();
+  });
+
+  it("keeps the scheduled over-cap safety deadline even while another active Thread keeps calling touch()", async () => {
+    const adapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+    const records = new Map<string, StoredThreadRecordV1>();
+    const queue = new DesktopRequestQueue();
+    const repository = {
+      find: async (id: string) => records.get(id) ?? null,
+      alignSnapshot: async (record: StoredThreadRecordV1) => ({ record, turns: [] }),
+      sessionTreeId: async (id: string) => id,
+    } as unknown as ExternalThreadRepository;
+    const runtime = new ExternalThreadRuntime({
+      adapters: new Map([["pi", adapter]]),
+      repository,
+      consumeOutputs: async (thread) => {
+        for await (const output of thread.session.outputs) void output;
+      },
+      diagnose: vi.fn(),
+      idleRelease: { queue, canRelease: () => true },
+    });
+    const threads: Array<{
+      id: string;
+      thread: ExternalThread;
+      close: ReturnType<typeof vi.spyOn>;
+    }> = [];
+    for (let index = 0; index < 8; index += 1) {
+      const opened = await adapter.open({ kind: "create", cwd: "/synthetic" });
+      if (!opened.ok) throw new Error(opened.error.message);
+      const id = hostThreadIdSchema.parse(`cap-${index}`);
+      const record: StoredThreadRecordV1 = {
+        formatVersion: 1,
+        revision: 1,
+        hostThreadId: id,
+        createRequestId: `create-${id}`,
+        harnessId: adapter.harnessId,
+        state: "ready",
+        nativeSessionRef: opened.value.initialState.nativeRef!,
+        cwd: "/synthetic",
+        title: id,
+        archived: false,
+        transportModelId: "codexhost/pi-native",
+        ephemeral: false,
+        historyMode: "legacy",
+        turnMappings: [],
+        createdAt: "2026-09-15T00:00:00.000Z",
+        updatedAt: "2026-09-15T00:00:00.000Z",
+      } as StoredThreadRecordV1;
+      records.set(id, record);
+      const thread = runtime.register({
+        record,
+        session: opened.value,
+        sessionId: id,
+        thread: { id },
+        turns: [],
+      });
+      threads.push({ id, thread, close: vi.spyOn(opened.value, "close") });
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+    const active = threads[7]!.thread;
+    active.running = true;
+    runtime.idleRelease.configure({ enabled: false, timeoutMinutes: 30, maxIdleSessions: 6 });
+
+    // Frequent touch() on the running Thread must not indefinitely defer the 60s safety check.
+    for (let step = 0; step < 7; step += 1) {
+      await vi.advanceTimersByTimeAsync(10_000);
+      runtime.idleRelease.touch(active);
+    }
+    await queue.drain();
+    expect(threads[0]!.close).toHaveBeenCalledTimes(1);
+    expect(runtime.get(threads[0]!.id)).toBeUndefined();
+    runtime.idleRelease.stop();
   });
 });

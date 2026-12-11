@@ -201,15 +201,16 @@ export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
       child.stderr.on("data", (chunk: Buffer) => {
         this.#stderrRaw = (this.#stderrRaw + chunk.toString()).slice(-32_000);
       });
-      child.on("error", (error: NodeJS.ErrnoException) =>
+      child.on("error", (error: NodeJS.ErrnoException) => {
+        untrackActiveAcpChild(child);
         this.#fault(
           new AntigravityTransportError(
             error.code === "ENOENT" ? "notInstalled" : "unavailable",
             error.message,
             { diagnostic: this.#stderr },
           ),
-        ),
-      );
+        );
+      });
       child.on("exit", (code, signal) => {
         untrackActiveAcpChild(child);
         // Sweep immediately on unexpected exit so orphan grandchildren cannot survive

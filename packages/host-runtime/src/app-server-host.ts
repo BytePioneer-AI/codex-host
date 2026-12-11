@@ -1716,8 +1716,8 @@ export class AppServerHost {
         queue: this.#desktopRequests,
         onClosed: (thread) => this.#resolveThreadInteractions(thread),
         removeDraft: async (thread) => {
-          this.#externalPrewarms.forget(thread.id);
           await this.#repository.removeThread(thread.id);
+          this.#externalPrewarms.forget(thread.id);
           this.#externalRuntime.remove(thread.id);
           this.#routeObservationTracker.forgetThread(thread.id);
         },

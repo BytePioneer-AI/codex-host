@@ -4343,4 +4343,50 @@ describe("Modern DeepSeek Harness Adapter", () => {
       vi.useRealTimers();
     }
   });
+
+  it("preserves idle-close cleanup errors when processStopped is true and reports them on adapter.close()", async () => {
+    vi.useFakeTimers();
+    const connections: FakeConnection[] = [];
+    const cwd = path.resolve("fixture-idle-cleanup-error");
+    const ids = ["cleanup-1", "cleanup-2"];
+    const adapter = new ModernDeepSeekHarnessAdapter(
+      { command: "dsh", version: DSH_VERSION, idleCloseMs: 60_000 },
+      {
+        randomUUID: () => ids.shift() ?? "extra",
+        createConnection: () => {
+          const conn = new FakeConnection();
+          conn.expectedCwds.set("session-cleanup-1", cwd);
+          conn.expectedCwds.set("session-cleanup-2", cwd);
+          connections.push(conn);
+          return conn;
+        },
+      },
+    );
+    try {
+      const first = await adapter.open({ kind: "create", cwd });
+      expect(first.ok).toBe(true);
+      if (!first.ok) return;
+      const firstConn = connections[0]!;
+      firstConn.close = async () => {
+        firstConn.closeCalls += 1;
+        firstConn.processStopped = true;
+        throw new Error("bridge dir cleanup failed");
+      };
+
+      await first.value.close();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(firstConn.closeCalls).toBe(1);
+
+      // Transport can still reconnect cleanly after processStopped === true.
+      const second = await adapter.open({ kind: "create", cwd });
+      expect(second.ok).toBe(true);
+      if (!second.ok) return;
+      await second.value.close();
+
+      // Final close still surfaces the preserved idle-close cleanup error.
+      await expect(adapter.close()).rejects.toThrow("bridge dir cleanup failed");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

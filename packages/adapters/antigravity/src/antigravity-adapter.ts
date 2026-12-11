@@ -2119,8 +2119,8 @@ export class AntigravitySession implements HarnessSession {
         { detachedAtMs, lastUpdatedAtMs: detachedAtMs },
       ]),
     );
-    if (turn.detachedToolCallIds.size > 0) this.#scheduleDetachedExpiry(detachedAtMs);
     this.#closeInteractions("cancelled", turn, outcome.status === "succeeded");
+    if (turn.detachedToolCallIds.size > 0) this.#scheduleDetachedExpiry(detachedAtMs);
     turn.tracker?.finishPending(outcome);
     for (const [toolCallId, owner] of this.#toolOwners) {
       if (owner === turn && !turn.detachedToolCallIds.has(toolCallId)) {

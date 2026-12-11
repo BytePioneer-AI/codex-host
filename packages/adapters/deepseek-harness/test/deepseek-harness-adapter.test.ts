@@ -997,4 +997,49 @@ describe("DeepSeek public generation selector", () => {
 
     await adapter.close();
   });
+
+  it("surfaces a cached selection failure ahead of prior availability success until refreshed", async () => {
+    let failStartup = true;
+    const modern = new FakeAdapter();
+    modern.inspect = () => {
+      modern.inspectCalls += 1;
+      if (failStartup) {
+        return Promise.resolve({
+          status: "unavailable",
+          error: { code: "unavailable", message: "dsh web startup failed", retryable: true },
+        });
+      }
+      return Promise.resolve(readyInspection);
+    };
+    const adapter = new DeepSeekHarnessAdapter(
+      {},
+      {
+        probeExecutable: () => Promise.resolve(modernExecutable),
+        createModernAdapter: () => modern,
+      },
+    );
+
+    await expect(adapter.inspect({ purpose: "availability" })).resolves.toMatchObject({
+      status: "ready",
+    });
+    await expect(adapter.inspect()).resolves.toMatchObject({
+      status: "unavailable",
+      error: { message: "dsh web startup failed" },
+    });
+
+    // Non-refresh availability check must report the known selection failure instead of stale ready.
+    await expect(adapter.inspect({ purpose: "availability" })).resolves.toMatchObject({
+      status: "unavailable",
+      error: { message: "dsh web startup failed" },
+    });
+
+    // Explicit refresh clears the cached failure and recovers.
+    failStartup = false;
+    await expect(
+      adapter.inspect({ purpose: "availability", refresh: true }),
+    ).resolves.toMatchObject({
+      status: "ready",
+    });
+    await adapter.close();
+  });
 });

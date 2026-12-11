@@ -355,6 +355,7 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
       this.#connected = false;
     } catch (error) {
       if (this.#connection.processStopped === true) {
+        this.#openingCleanupFailures.push(error);
         this.#transportIdleClosed = true;
         this.#connected = false;
         return;

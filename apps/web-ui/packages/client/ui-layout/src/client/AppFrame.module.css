@@ -4,14 +4,10 @@
   --dsh-canvas-inset: 8px;
   --dsh-canvas-gap: 8px;
   --dsh-main-seam-radius: 13px;
-  --dsh-shell-surface: color-mix(
-    in srgb,
-    var(--dsw-static-neutral-bluish-75) 64%,
-    var(--dsw-static-neutral-bluish-100)
-  );
-  --dsh-main-seam-border: color-mix(in srgb, var(--dsw-alias-border-l3) 20%, transparent);
-  --dsh-canvas-shadow: 0 1px 3px rgb(15 17 21 / 0.03), 0 8px 24px -8px rgb(15 17 21 / 0.065);
-  --dsh-canvas-highlight: inset 0 0.5px 0 rgb(255 255 255 / 0.65);
+  --dsh-shell-surface: var(--dsw-specific-sidebar-fill);
+  --dsh-main-seam-border: color-mix(in srgb, var(--dsw-alias-border-l3) 26%, transparent);
+  --dsh-canvas-shadow: none;
+  --dsh-canvas-highlight: inset 0 0 0 0 transparent;
   position: relative; /* anchors the drag handles, which straddle column borders */
   display: grid;
   grid-template-rows: minmax(0, 1fr) auto;
@@ -20,25 +16,16 @@
   background: var(--dsh-shell-surface);
 }
 
-/* Keep the desktop sidebar rail seamlessly unified with the outer shell tray. */
-.frame:not([data-phone]) {
-  --dsw-specific-sidebar-fill: var(--dsh-shell-surface);
-}
-
 :global(body[data-ds-dark-theme]) .frame {
-  --dsh-shell-surface: color-mix(
-    in srgb,
-    var(--dsw-static-neutral-bluish-1000) 88%,
-    var(--dsw-static-neutral-bluish-950)
-  );
-  --dsh-main-seam-border: color-mix(in srgb, var(--dsw-alias-border-l1) 42%, transparent);
-  --dsh-canvas-shadow: 0 2px 8px rgb(0 0 0 / 0.24), 0 14px 32px -10px rgb(0 0 0 / 0.38);
-  --dsh-canvas-highlight: inset 0 0.5px 0 rgb(255 255 255 / 0.04);
+  --dsh-shell-surface: var(--dsw-specific-sidebar-fill);
+  --dsh-main-seam-border: color-mix(in srgb, var(--dsw-alias-border-l1) 44%, transparent);
+  --dsh-canvas-shadow: none;
+  --dsh-canvas-highlight: inset 0 0 0 0 transparent;
 }
 
 @media (min-resolution: 2dppx) {
   .frame {
-    --dsh-main-seam-border: color-mix(in srgb, var(--dsw-alias-border-l3) 26%, transparent);
+    --dsh-main-seam-border: color-mix(in srgb, var(--dsw-alias-border-l3) 34%, transparent);
   }
 
   :global(body[data-ds-dark-theme]) .frame {

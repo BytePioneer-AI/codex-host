@@ -34,9 +34,9 @@
   --dsh-rightbar-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --dsh-rightbar-duration: 280ms;
   --dsh-inspector-radius: 13px;
-  --dsh-inspector-border: color-mix(in srgb, var(--dsw-alias-border-l3) 20%, transparent);
-  --dsh-inspector-shadow: 0 1px 3px rgb(15 17 21 / 0.03), 0 8px 24px -8px rgb(15 17 21 / 0.065);
-  --dsh-inspector-highlight: inset 0 0.5px 0 rgb(255 255 255 / 0.65);
+  --dsh-inspector-border: color-mix(in srgb, var(--dsw-alias-border-l3) 26%, transparent);
+  --dsh-inspector-shadow: none;
+  --dsh-inspector-highlight: inset 0 0 0 0 transparent;
   --dsh-tab-pill-bg: var(--dsw-alias-markdown-tag);
   --dsh-tab-pill-shadow: 0 1px 2px rgb(15 17 21 / 0.04);
   position: absolute;
@@ -51,16 +51,16 @@
 }
 
 :global(body[data-ds-dark-theme]) .panel {
-  --dsh-inspector-border: color-mix(in srgb, var(--dsw-alias-border-l1) 42%, transparent);
-  --dsh-inspector-shadow: 0 2px 8px rgb(0 0 0 / 0.24), 0 14px 32px -10px rgb(0 0 0 / 0.38);
-  --dsh-inspector-highlight: inset 0 0.5px 0 rgb(255 255 255 / 0.04);
+  --dsh-inspector-border: color-mix(in srgb, var(--dsw-alias-border-l1) 44%, transparent);
+  --dsh-inspector-shadow: none;
+  --dsh-inspector-highlight: inset 0 0 0 0 transparent;
   --dsh-tab-pill-bg: var(--dsw-alias-markdown-tag);
   --dsh-tab-pill-shadow: 0 1px 3px rgb(0 0 0 / 0.22);
 }
 
 @media (min-resolution: 2dppx) {
   .panel {
-    --dsh-inspector-border: color-mix(in srgb, var(--dsw-alias-border-l3) 26%, transparent);
+    --dsh-inspector-border: color-mix(in srgb, var(--dsw-alias-border-l3) 34%, transparent);
   }
 
   :global(body[data-ds-dark-theme]) .panel {

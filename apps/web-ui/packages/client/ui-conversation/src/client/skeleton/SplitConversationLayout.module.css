@@ -49,42 +49,37 @@
 }
 
 /* Each split conversation renders as an independent 13px rounded card with a
-   whisper-quiet hairline stroke and restrained elevation shadow. */
+   whisper-quiet hairline stroke and zero spillover drop shadow. */
 .pane[data-split-pane="true"] {
-  --split-pane-border: color-mix(in srgb, var(--dsw-alias-border-l3) 44%, transparent);
+  --split-pane-border: color-mix(in srgb, var(--dsw-alias-border-l3) 26%, transparent);
   --split-pane-border-focused: color-mix(
     in srgb,
-    var(--dsw-alias-state-business-primary) 30%,
+    var(--dsw-alias-state-business-primary) 28%,
     var(--dsw-alias-border-l3)
   );
   border-radius: 13px;
   corner-shape: round;
   background: var(--dsw-alias-bg-base);
-  box-shadow:
-    0 1px 2px rgb(15 17 21 / 0.03),
-    0 4px 12px -4px rgb(15 17 21 / 0.04);
-  transition: box-shadow 160ms ease;
+  box-shadow: none;
 }
 
 :global(body[data-ds-dark-theme]) .pane[data-split-pane="true"] {
-  --split-pane-border: color-mix(in srgb, var(--dsw-alias-border-l3) 42%, transparent);
+  --split-pane-border: color-mix(in srgb, var(--dsw-alias-border-l1) 44%, transparent);
   --split-pane-border-focused: color-mix(
     in srgb,
-    var(--dsw-alias-state-business-primary) 38%,
-    var(--dsw-alias-border-l3)
+    var(--dsw-alias-state-business-primary) 34%,
+    var(--dsw-alias-border-l1)
   );
-  box-shadow:
-    0 1px 3px rgb(0 0 0 / 0.16),
-    0 4px 14px -4px rgb(0 0 0 / 0.22);
+  box-shadow: none;
 }
 
 @media (min-resolution: 2dppx) {
   .pane[data-split-pane="true"] {
-    --split-pane-border: color-mix(in srgb, var(--dsw-alias-border-l3) 60%, transparent);
+    --split-pane-border: color-mix(in srgb, var(--dsw-alias-border-l3) 34%, transparent);
   }
 
   :global(body[data-ds-dark-theme]) .pane[data-split-pane="true"] {
-    --split-pane-border: color-mix(in srgb, var(--dsw-alias-border-l3) 56%, transparent);
+    --split-pane-border: color-mix(in srgb, var(--dsw-alias-border-l1) 56%, transparent);
   }
 }
 

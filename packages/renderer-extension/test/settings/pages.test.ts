@@ -3175,6 +3175,22 @@ describe("Renderer Connections page", () => {
     await Promise.resolve();
     expect(asyncMount.moreZone().hidden).toBe(true);
     asyncMount.dispose();
+
+    // 5. Codex moved into More is skipped on default mount, and explicit focus auto-expands More for Codex.
+    store.replace([{ agent: "codex", section: "more" }]);
+    hermesAvailability = "notInstalled";
+    hermesError = null;
+    const codexInMore = mountOnce();
+    expect(codexInMore.selectedKey()).toBe("claude-code");
+    expect(codexInMore.moreZone().hidden).toBe(true);
+    codexInMore.dispose();
+
+    requestConnectionsPageFocus("codex");
+    const focusCodexInMore = mountOnce();
+    expect(focusCodexInMore.selectedKey()).toBe("codex");
+    expect(focusCodexInMore.moreZone().hidden).toBe(false);
+    expect(focusCodexInMore.divider().getAttribute("aria-expanded")).toBe("true");
+    focusCodexInMore.dispose();
   });
 });
 

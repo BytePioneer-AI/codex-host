@@ -15,7 +15,11 @@ import {
   type AgentGroupPreferenceStore,
   type AgentGroupSection,
 } from "../agent-group-preference.js";
-import type { ExternalRendererAgent, RendererAgentAvailability } from "../agent-selection-state.js";
+import type {
+  ExternalRendererAgent,
+  RendererAgent,
+  RendererAgentAvailability,
+} from "../agent-selection-state.js";
 import { rendererAgentLabel } from "../renderer-agent-icon.js";
 import type { RemoteConnectionsControl } from "../remote-connections-control.js";
 import type { RendererAdapterStatus } from "../versioned-renderer-adapter.js";
@@ -933,7 +937,7 @@ export function createConnectionsSettingsPage(
         groupPreference.resetToDefault,
       );
 
-      let draggingAgent: ExternalRendererAgent | null = null;
+      let draggingAgent: RendererAgent | null = null;
       let currentCatalog: { id: string; name: string }[] = [];
       let currentMainEntries: readonly AgentGroupEntry[] = [];
       let currentMoreEntries: readonly AgentGroupEntry[] = [];
@@ -1264,14 +1268,19 @@ export function createConnectionsSettingsPage(
             };
           },
         );
-        const pinnedItems = items.filter((item) => item.agentSnapshot === undefined);
+        const isGroupableItem = (item: ConnectionListItem): boolean =>
+          item.agentSnapshot !== undefined || item.codexSnapshot !== undefined;
+        const rawItemAvailability = (
+          item: ConnectionListItem,
+        ): RendererAgentAvailability | undefined =>
+          item.agentSnapshot?.availability ?? item.codexSnapshot?.availability;
 
-        // Only real, switchable external Agents participate in the
-        // Main / More grouping — pinned entries above stay at the top.
-        const groupableItems = items.filter(
-          (item): item is ConnectionListItem & { agentSnapshot: RendererConnectionAgentSnapshot } =>
-            item.agentSnapshot !== undefined,
-        );
+        // Non-Harness host components (e.g. Renderer adapter) stay pinned above
+        // the Main / More grouping; Codex and external Harnesses share the same
+        // user-controlled order and sections.
+        const pinnedItems = items.filter((item) => !isGroupableItem(item));
+        const groupableItems = items.filter(isGroupableItem);
+        const hasExternalAgents = groupableItems.some((item) => item.agentSnapshot !== undefined);
         const agentByKey = new Map(
           groupableItems
             .filter(({ availability }) => availability !== "disabled")
@@ -1281,17 +1290,18 @@ export function createConnectionsSettingsPage(
 
         // Preserve each Harness's last settled installation state while a refresh
         // temporarily reports "checking", avoiding Main <-> More layout jumps.
-        const notInstalledAgents = new Set<ExternalRendererAgent>();
+        const notInstalledAgents = new Set<RendererAgent>();
         for (const item of groupableItems) {
-          const agent = item.agentSnapshot.agent;
+          const agent = item.key;
+          const rawAvailability = rawItemAvailability(item);
           const stateKey = `${selectedHost.hostId}:${agent}`;
-          if (item.availability !== "disabled" && item.agentSnapshot.availability !== "checking") {
-            knownNotInstalled.set(stateKey, item.agentSnapshot.availability === "notInstalled");
+          if (item.availability !== "disabled" && rawAvailability !== "checking") {
+            knownNotInstalled.set(stateKey, rawAvailability === "notInstalled");
           }
           const isNotInstalled =
-            item.availability === "disabled" || item.agentSnapshot.availability === "checking"
+            item.availability === "disabled" || rawAvailability === "checking"
               ? (knownNotInstalled.get(stateKey) ?? false)
-              : item.agentSnapshot.availability === "notInstalled";
+              : rawAvailability === "notInstalled";
           if (isNotInstalled) notInstalledAgents.add(agent);
         }
 
@@ -1306,27 +1316,17 @@ export function createConnectionsSettingsPage(
         const moreKeys = new Set<string>(currentMoreEntries.map((entry) => entry.agent));
         const mainItems = currentMainEntries
           .map((entry) => agentByKey.get(entry.agent))
-          .filter(
-            (
-              item,
-            ): item is ConnectionListItem & { agentSnapshot: RendererConnectionAgentSnapshot } =>
-              item !== undefined,
-          );
+          .filter((item): item is ConnectionListItem => item !== undefined);
         const moreItems = currentMoreEntries
           .map((entry) => agentByKey.get(entry.agent))
-          .filter(
-            (
-              item,
-            ): item is ConnectionListItem & { agentSnapshot: RendererConnectionAgentSnapshot } =>
-              item !== undefined,
-          );
+          .filter((item): item is ConnectionListItem => item !== undefined);
 
         let requestedFocus: string | null = null;
         if (pendingFocusAgent !== null) {
           requestedFocus = pendingFocusAgent;
           pendingFocusAgent = null;
           deferredFocusAgent = null;
-        } else if (deferredFocusAgent !== null && groupableItems.length > 0) {
+        } else if (deferredFocusAgent !== null && hasExternalAgents) {
           requestedFocus = deferredFocusAgent;
           deferredFocusAgent = null;
         }
@@ -1337,7 +1337,7 @@ export function createConnectionsSettingsPage(
               moreOpen = true;
             }
           } else if (
-            groupableItems.length === 0 &&
+            !hasExternalAgents &&
             !selectedHost.directoryError &&
             !selectedHost.directoryUnsupported
           ) {
@@ -1345,9 +1345,8 @@ export function createConnectionsSettingsPage(
           }
         }
 
-        const isMoreRealError = (
-          item: ConnectionListItem & { agentSnapshot: RendererConnectionAgentSnapshot },
-        ): boolean => item.agentSnapshot.availability !== "notInstalled" && item.error !== null;
+        const isMoreRealError = (item: ConnectionListItem): boolean =>
+          rawItemAvailability(item) !== "notInstalled" && item.error !== null;
         const hostPrefix = `${selectedHost.hostId}:`;
         const activeHostMoreErrorKeys = new Set<string>();
         for (const item of moreItems) {
@@ -1372,17 +1371,14 @@ export function createConnectionsSettingsPage(
             (item) => item.error !== null,
           );
           const moreErrorItem = visibleErrorItem ? undefined : moreItems.find(isMoreRealError);
-          const notInstalledCodex =
-            visibleErrorItem || moreErrorItem
-              ? undefined
-              : pinnedItems.find((item) => item.codexSnapshot?.availability === "notInstalled");
           if (moreErrorItem) {
             moreOpen = true;
           }
           selectedItemKey =
             visibleErrorItem?.key ??
             moreErrorItem?.key ??
-            notInstalledCodex?.key ??
+            mainItems[0]?.key ??
+            pinnedItems[0]?.key ??
             items[0]?.key ??
             null;
         }
@@ -1429,17 +1425,17 @@ export function createConnectionsSettingsPage(
 
         const nextInSection = (
           section: AgentGroupSection,
-          agent: ExternalRendererAgent,
-        ): ExternalRendererAgent | null => {
+          agent: RendererAgent,
+        ): RendererAgent | null => {
           const sectionEntries = section === "main" ? currentMainEntries : currentMoreEntries;
           const index = sectionEntries.findIndex((entry) => entry.agent === agent);
           return index >= 0 ? (sectionEntries[index + 1]?.agent ?? null) : null;
         };
 
         const dropTargetSection = (
-          agent: ExternalRendererAgent,
+          agent: RendererAgent,
           event: DragEvent,
-        ): { before: boolean; beforeAgent: ExternalRendererAgent | null } => {
+        ): { before: boolean; beforeAgent: RendererAgent | null } => {
           const row = currentHostRows.get(agent)?.element;
           const rect =
             row && typeof row.getBoundingClientRect === "function"
@@ -1451,7 +1447,7 @@ export function createConnectionsSettingsPage(
         };
 
         const createGroupController = (
-          agent: ExternalRendererAgent,
+          agent: RendererAgent,
           section: AgentGroupSection,
         ): ConnectionRowGroupController => ({
           disabled: groupDisabled,
@@ -1526,7 +1522,7 @@ export function createConnectionsSettingsPage(
             item,
             item.key === selectedItemKey,
             () => selectItem(item, true),
-            createGroupController(item.agentSnapshot.agent, "main"),
+            createGroupController(item.key, "main"),
           );
           nextRowChildren.push(view.element);
         }
@@ -1554,7 +1550,7 @@ export function createConnectionsSettingsPage(
                 item,
                 item.key === selectedItemKey,
                 () => selectItem(item, true),
-                createGroupController(item.agentSnapshot.agent, "more"),
+                createGroupController(item.key, "more"),
               );
               nextMoreChildren.push(view.element);
             }

@@ -1307,6 +1307,190 @@ function installNoSwHttpProxy(getSession) {
   globalThis.EventSource.CONNECTING = 0;
   globalThis.EventSource.OPEN = 1;
   globalThis.EventSource.CLOSED = 2;
+
+  // Proxy same-origin <img>/<audio>/<video>/<source> elements (role avatars, harness icons,
+  // chat attachments, workspace media) over the E2EE tunnel in No-SW mode.
+  if (
+    typeof document !== "undefined" &&
+    typeof URL !== "undefined" &&
+    typeof URL.createObjectURL === "function"
+  ) {
+    const MAX_MEDIA_CACHE = 256;
+    const mediaBlobCache = new Map();
+    const mediaInflight = new Map();
+
+    const imgSrcDesc =
+      typeof HTMLImageElement !== "undefined"
+        ? Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "src")
+        : null;
+    const mediaSrcDesc =
+      typeof HTMLMediaElement !== "undefined"
+        ? Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "src")
+        : null;
+    const sourceSrcDesc =
+      typeof HTMLSourceElement !== "undefined"
+        ? Object.getOwnPropertyDescriptor(HTMLSourceElement.prototype, "src")
+        : null;
+    const origSetAttr = Element.prototype.setAttribute;
+
+    const getNativeSetter = (el) => {
+      if (typeof HTMLImageElement !== "undefined" && el instanceof HTMLImageElement)
+        return imgSrcDesc?.set;
+      if (typeof HTMLMediaElement !== "undefined" && el instanceof HTMLMediaElement)
+        return mediaSrcDesc?.set;
+      if (typeof HTMLSourceElement !== "undefined" && el instanceof HTMLSourceElement)
+        return sourceSrcDesc?.set;
+      return null;
+    };
+
+    const resolveProxiedMedia = (rawUrl) => {
+      if (typeof rawUrl !== "string") return null;
+      const trimmed = rawUrl.trim();
+      if (!trimmed || /^(?:blob:|data:|javascript:)/i.test(trimmed)) return null;
+      let parsed;
+      try {
+        parsed = new URL(trimmed, window.location.href);
+      } catch {
+        return null;
+      }
+      if (parsed.origin !== window.location.origin) return null;
+      if (!shouldProxySameOriginPath(parsed.pathname, "GET")) return null;
+      return parsed;
+    };
+
+    const fetchMediaBlobUrl = (parsed) => {
+      const key = `${parsed.pathname}${parsed.search}`;
+      const cached = mediaBlobCache.get(key);
+      if (cached) {
+        mediaBlobCache.delete(key);
+        mediaBlobCache.set(key, cached);
+        return Promise.resolve(cached);
+      }
+      const existing = mediaInflight.get(key);
+      if (existing) return existing;
+      const session = getSession();
+      if (!session) return Promise.resolve("");
+      const promise = fetchOverSessionNoSw(session, parsed, { method: "GET" }, null)
+        .then(async (res) => {
+          if (!res.ok) return "";
+          const blob = await res.blob();
+          const blobUrl = URL.createObjectURL(blob);
+          mediaBlobCache.set(key, blobUrl);
+          while (mediaBlobCache.size > MAX_MEDIA_CACHE) {
+            const oldestKey = mediaBlobCache.keys().next().value;
+            const oldestUrl = mediaBlobCache.get(oldestKey);
+            mediaBlobCache.delete(oldestKey);
+            if (oldestUrl) {
+              try {
+                URL.revokeObjectURL(oldestUrl);
+              } catch {
+                // ignore
+              }
+            }
+          }
+          return blobUrl;
+        })
+        .catch(() => "")
+        .finally(() => {
+          mediaInflight.delete(key);
+        });
+      mediaInflight.set(key, promise);
+      return promise;
+    };
+
+    const applyProxiedSrc = (el, rawUrl, nativeSet) => {
+      const parsed = resolveProxiedMedia(rawUrl);
+      if (!parsed) {
+        el.__codexhostProxiedSrc = "";
+        if (nativeSet) nativeSet.call(el, rawUrl);
+        else origSetAttr.call(el, "src", rawUrl);
+        return;
+      }
+      const key = `${parsed.pathname}${parsed.search}`;
+      el.__codexhostProxiedSrc = key;
+      const cached = mediaBlobCache.get(key);
+      if (cached) {
+        mediaBlobCache.delete(key);
+        mediaBlobCache.set(key, cached);
+        if (nativeSet) nativeSet.call(el, cached);
+        else origSetAttr.call(el, "src", cached);
+        return;
+      }
+      void fetchMediaBlobUrl(parsed).then((blobUrl) => {
+        if (!blobUrl || el.__codexhostProxiedSrc !== key) return;
+        if (nativeSet) nativeSet.call(el, blobUrl);
+        else origSetAttr.call(el, "src", blobUrl);
+      });
+    };
+
+    const patchProtoSrc = (Proto, desc) => {
+      if (!Proto || !desc?.set || !desc.configurable) return;
+      Object.defineProperty(Proto, "src", {
+        configurable: true,
+        enumerable: desc.enumerable,
+        get: desc.get,
+        set(val) {
+          applyProxiedSrc(this, val, desc.set);
+        },
+      });
+    };
+
+    if (typeof HTMLImageElement !== "undefined")
+      patchProtoSrc(HTMLImageElement.prototype, imgSrcDesc);
+    if (typeof HTMLMediaElement !== "undefined")
+      patchProtoSrc(HTMLMediaElement.prototype, mediaSrcDesc);
+    if (typeof HTMLSourceElement !== "undefined")
+      patchProtoSrc(HTMLSourceElement.prototype, sourceSrcDesc);
+
+    Element.prototype.setAttribute = function ProxiedSetAttribute(name, value) {
+      if (typeof name === "string" && name.toLowerCase() === "src") {
+        const nativeSet = getNativeSetter(this);
+        if (nativeSet) {
+          applyProxiedSrc(this, String(value), nativeSet);
+          return;
+        }
+      }
+      return origSetAttr.call(this, name, value);
+    };
+
+    const rewriteNodeTree = (node) => {
+      if (!node || node.nodeType !== 1) return;
+      const nativeSet = getNativeSetter(node);
+      if (nativeSet) {
+        const attr = node.getAttribute("src");
+        if (attr && resolveProxiedMedia(attr)) {
+          applyProxiedSrc(node, attr, nativeSet);
+        }
+      }
+      if (typeof node.querySelectorAll === "function") {
+        for (const el of node.querySelectorAll("img[src],video[src],audio[src],source[src]")) {
+          const setter = getNativeSetter(el);
+          const attr = el.getAttribute("src");
+          if (setter && attr && resolveProxiedMedia(attr)) {
+            applyProxiedSrc(el, attr, setter);
+          }
+        }
+      }
+    };
+
+    if (typeof MutationObserver === "function") {
+      const obs = new MutationObserver((mutations) => {
+        for (const m of mutations) {
+          if (m.type === "childList") {
+            for (const added of m.addedNodes) rewriteNodeTree(added);
+          } else if (m.type === "attributes" && m.attributeName === "src") {
+            rewriteNodeTree(m.target);
+          }
+        }
+      });
+      obs.observe(document.documentElement, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["src"],
+      });
+    }
+  }
 }
 
 /**

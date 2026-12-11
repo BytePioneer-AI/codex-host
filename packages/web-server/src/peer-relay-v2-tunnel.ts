@@ -36,7 +36,7 @@ import {
   MUX_WS_TEXT_GZIP_PART,
   MUX_WS_TEXT_PART,
   RELAY_V2_MAX_FRAME_BYTES,
-  RelayV2Cipher,
+  type RelayV2Cipher,
   RelayV2CryptoError,
   type MuxFrame,
   type MuxHeaders,

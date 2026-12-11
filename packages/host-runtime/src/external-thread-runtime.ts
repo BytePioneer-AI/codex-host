@@ -2013,6 +2013,11 @@ export class ExternalThreadRuntime {
       );
       try {
         thread.record = await this.#repository.saveFailedTurn(thread.record, failure);
+        const updatedAt = Math.floor(Date.parse(thread.record.updatedAt) / 1_000);
+        if (typeof thread.thread.updatedAt !== "number" || updatedAt > thread.thread.updatedAt)
+          thread.thread.updatedAt = updatedAt;
+        if (typeof thread.thread.recencyAt !== "number" || updatedAt > thread.thread.recencyAt)
+          thread.thread.recencyAt = updatedAt;
       } catch {
         this.#diagnose(
           `Failed Turn metadata could not be saved (threadId=${thread.id}, turnId=${event.turnId})`,

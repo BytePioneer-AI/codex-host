@@ -121,9 +121,21 @@ export async function startClientChannelServer(options: {
           "content-type": "application/x-ndjson",
           "cache-control": "no-store",
         });
+        const SLOW_CLIENT_BUFFER_LIMIT_BYTES = 256 * 1024;
         const remove = options.target.clientEvents.subscribe(
           (event) => {
-            if (response.writableLength > 256 * 1024) {
+            if (event.type === "item-delta") {
+              const serialized = JSON.stringify(event) + "\n";
+              if (
+                response.writableLength + Buffer.byteLength(serialized, "utf8") >
+                SLOW_CLIENT_BUFFER_LIMIT_BYTES
+              ) {
+                return;
+              }
+              response.write(serialized);
+              return;
+            }
+            if (response.writableLength > SLOW_CLIENT_BUFFER_LIMIT_BYTES) {
               response.destroy();
               throw new Error("Slow client detached");
             }

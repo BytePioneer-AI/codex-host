@@ -7684,7 +7684,7 @@ export class AppServerHost {
           if (includeRoleSnapshots) {
             const sharedEntry = sharedDetails?.get(threadId);
             if (sharedEntry?.owner === "external") return sharedEntry;
-            const record = await this.#repository.findSummary(threadId);
+            const record = await this.#repository.find(threadId);
             if (record) {
               return {
                 threadId,
@@ -7706,7 +7706,7 @@ export class AppServerHost {
           const sharedHarness = shared?.get(threadId);
           if (sharedHarness)
             return { threadId, owner: "external" as const, harnessId: sharedHarness };
-          const record = await this.#repository.findSummary(threadId);
+          const record = await this.#repository.find(threadId);
           return record
             ? { threadId, owner: "external" as const, harnessId: record.harnessId }
             : { threadId, owner: "codex" as const };

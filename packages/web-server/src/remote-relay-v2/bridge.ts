@@ -34,7 +34,7 @@ import {
   MUX_WS_TEXT_PART,
   RELAY_V2_REPLAY_RING_BYTES,
   RELAY_V2_RESUME_GRACE_MS,
-  RelayV2Cipher,
+  type RelayV2Cipher,
   RelayV2CryptoError,
   RelayV2ReplayRing,
   verifyResumeHelloProof,

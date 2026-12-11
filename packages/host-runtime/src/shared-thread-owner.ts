@@ -70,6 +70,8 @@ export class SharedThreadOwner {
   readonly #directOutputQueue: JsonObject[] = [];
   #directOutputHead = 0;
   #directOutputScheduled = false;
+  readonly #ownDataListeners: number;
+  readonly #ownReadableListeners: number;
   readonly #prefix = `shared-interaction:${randomUUID()}:`;
   readonly #interactions = new Map<string, { nativeId: JsonRpcId; message: JsonObject }>();
   readonly #clients = new Map<(message: JsonObject) => void, () => void>();
@@ -87,6 +89,8 @@ export class SharedThreadOwner {
     void this.#readRawOutput()
       .catch(() => undefined)
       .finally(() => this.close());
+    this.#ownDataListeners = this.output.listenerCount("data");
+    this.#ownReadableListeners = this.output.listenerCount("readable");
   }
 
   #wakeDirectInput(): void {
@@ -121,34 +125,50 @@ export class SharedThreadOwner {
         })();
       }
     }
-    const owner = this;
     return {
-      async *[Symbol.asyncIterator](): AsyncGenerator<JsonObject> {
-        while (true) {
-          if (owner.#directInputHead < owner.#directInputQueue.length) {
-            const message = owner.#directInputQueue[owner.#directInputHead]!;
-            owner.#directInputHead += 1;
-            if (owner.#directInputHead === owner.#directInputQueue.length) {
-              owner.#directInputQueue.length = 0;
-              owner.#directInputHead = 0;
-            } else if (owner.#directInputHead >= 64) {
-              owner.#directInputQueue.splice(0, owner.#directInputHead);
-              owner.#directInputHead = 0;
-            }
-            yield message;
-            continue;
-          }
-          if (owner.#directInputEnded) return;
-          await new Promise<void>((resolve) => {
-            owner.#directInputWaiter = resolve;
-          });
-        }
-      },
+      [Symbol.asyncIterator]: () => this.#iterateDirectInput(),
     };
   }
 
+  async *#iterateDirectInput(): AsyncGenerator<JsonObject> {
+    while (true) {
+      if (this.#directInputHead < this.#directInputQueue.length) {
+        const message = this.#directInputQueue[this.#directInputHead]!;
+        this.#directInputHead += 1;
+        if (this.#directInputHead === this.#directInputQueue.length) {
+          this.#directInputQueue.length = 0;
+          this.#directInputHead = 0;
+        } else if (this.#directInputHead >= 64) {
+          this.#directInputQueue.splice(0, this.#directInputHead);
+          this.#directInputHead = 0;
+        }
+        yield message;
+        continue;
+      }
+      if (this.#directInputEnded) return;
+      await new Promise<void>((resolve) => {
+        this.#directInputWaiter = resolve;
+      });
+    }
+  }
+
+  #hasExternalOutputReader(): boolean {
+    return (
+      this.output.listenerCount("data") > this.#ownDataListeners ||
+      this.output.listenerCount("readable") > this.#ownReadableListeners
+    );
+  }
+
   #enqueueDirectOutput(message: JsonObject): boolean {
-    if (this.#closed || this.output.destroyed || this.output.writableEnded) return false;
+    if (
+      this.#closed ||
+      this.output.destroyed ||
+      this.output.writableEnded ||
+      this.output.writableLength > 0 ||
+      this.#hasExternalOutputReader()
+    ) {
+      return false;
+    }
     this.#directOutputQueue.push(message);
     if (!this.#directOutputScheduled) {
       this.#directOutputScheduled = true;

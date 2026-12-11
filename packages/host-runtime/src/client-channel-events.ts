@@ -31,6 +31,7 @@ export interface ClientChannelSubscribeOptions {
 }
 
 const DEFAULT_DELTA_COALESCE_MS = 100;
+const MAX_LIVE_DELTA_BYTES = 64 * 1024;
 
 function isStreamingDeltaMethod(method: string): boolean {
   return method.endsWith("/delta") || method.endsWith("Delta");
@@ -124,6 +125,12 @@ export class ClientChannelEvents {
    */
   emitItemDelta(input: ItemDeltaInput): void {
     if (this.liveDeltaListenerCount === 0 || input.delta.length === 0) return;
+    if (
+      input.delta.length > MAX_LIVE_DELTA_BYTES ||
+      Buffer.byteLength(input.delta, "utf8") > MAX_LIVE_DELTA_BYTES
+    ) {
+      return;
+    }
     const event: Extract<ClientChannelEvent, { type: "item-delta" }> = {
       type: "item-delta",
       cursor: { epoch: this.epoch, sequence: this.sequence },

@@ -3,12 +3,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const MEDIA_EXISTS_POSITIVE_TTL_MS = 2_000;
-const MEDIA_EXISTS_NEGATIVE_TTL_MS = 5_000;
 const MEDIA_EXISTS_CACHE_MAX = 1_024;
-const mediaExistsCache = new Map<
-  string,
-  { readonly exists: boolean; readonly expiresAtMs: number }
->();
+const mediaExistsCache = new Map<string, number>();
 
 const MEDIA_EXTENSIONS = new Set([
   ".aac",
@@ -759,9 +755,10 @@ function hasMediaExtension(value: string): boolean {
 
 function mediaFileExists(absolutePath: string): boolean {
   const now = Date.now();
-  const cached = mediaExistsCache.get(absolutePath);
-  if (cached && now < cached.expiresAtMs) {
-    return cached.exists;
+  const cachedExpiresAt = mediaExistsCache.get(absolutePath);
+  if (cachedExpiresAt !== undefined) {
+    if (now < cachedExpiresAt) return true;
+    mediaExistsCache.delete(absolutePath);
   }
   let exists = false;
   try {
@@ -769,13 +766,11 @@ function mediaFileExists(absolutePath: string): boolean {
   } catch {
     exists = false;
   }
+  if (!exists) return false;
   if (mediaExistsCache.size >= MEDIA_EXISTS_CACHE_MAX) {
     const oldest = mediaExistsCache.keys().next().value;
     if (oldest !== undefined) mediaExistsCache.delete(oldest);
   }
-  mediaExistsCache.set(absolutePath, {
-    exists,
-    expiresAtMs: now + (exists ? MEDIA_EXISTS_POSITIVE_TTL_MS : MEDIA_EXISTS_NEGATIVE_TTL_MS),
-  });
-  return exists;
+  mediaExistsCache.set(absolutePath, now + MEDIA_EXISTS_POSITIVE_TTL_MS);
+  return true;
 }

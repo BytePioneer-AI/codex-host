@@ -1,137 +1,50 @@
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type ReactNode,
-} from "react";
-import { createPortal } from "react-dom";
-import type {
-  RelatedThreadKind,
-  RelatedThreadSummary,
-  RelatedThreadTarget,
-} from "@codexhost/shared-contracts";
-import {
-  IconAgentPresetOutlineRegular,
-  IconChevronDownOutlineRegular,
-  IconNewChatOutlineRegular,
-  IconRefreshOutlineRegular,
-} from "@deepseek-ai/dsh-client-ui-primitives";
-import type { PropsLocale, PropsRuntime, TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
-import { RELATED_THREADS_LOCALE_NS, relatedStatusLabel } from "./related-threads-locales.ts";
-import type { ParentCatalogSnapshot, RelatedThreadsStore } from "./related-threads-store.ts";
+import { useCallback, useEffect, useSyncExternalStore, type ReactNode } from "react";
+import type { SessionId } from "@deepseek-ai/dsh-session/types";
+import { IconAgentPresetOutlineRegular, Tooltip } from "@deepseek-ai/dsh-client-ui-primitives";
+import type { HostObservable, PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
+import { summaryIslandPreferenceStore, type SummaryIslandLayout } from "../summary-island/model.ts";
+import type { SessionSummaryIslandController } from "../summary-island/SessionSummaryIsland.tsx";
+import { RELATED_THREADS_LOCALE_NS } from "./related-threads-locales.ts";
+import type { RelatedThreadsStore } from "./related-threads-store.ts";
 import css from "./RelatedThreadsHeaderAction.module.css";
 
 export interface RelatedThreadsHeaderActionInjected {
   readonly store: RelatedThreadsStore;
-  readonly openRelatedAside: (target: RelatedThreadTarget) => void;
+  readonly openRelatedList: (parentSessionId: SessionId) => void;
+  readonly summaryController?: SessionSummaryIslandController;
+  readonly rightSidebarExpanded?: HostObservable<boolean>;
 }
 
-export type RelatedThreadsHeaderActionProps = PropsRuntime<"conversation.session.header.actions"> &
-  RelatedThreadsHeaderActionInjected &
-  PropsLocale<typeof RELATED_THREADS_LOCALE_NS>;
+export type RelatedThreadsHeaderActionProps =
+  PropsRuntime<"conversation.session.header.utilities"> &
+    RelatedThreadsHeaderActionInjected &
+    PropsLocale<typeof RELATED_THREADS_LOCALE_NS>;
 
-function SectionList({
-  kind,
-  title,
-  emptyText,
-  catalog,
-  onSelect,
-  onLoadMore,
-  onRefresh,
-  t,
-}: {
-  readonly kind: RelatedThreadKind;
-  readonly title: string;
-  readonly emptyText: string;
-  readonly catalog: ParentCatalogSnapshot;
-  readonly onSelect: (item: RelatedThreadSummary) => void;
-  readonly onLoadMore: () => void;
-  readonly onRefresh: () => void;
-  readonly t: TranslateNS<typeof RELATED_THREADS_LOCALE_NS>;
-}) {
-  return (
-    <div className={css.section} data-related-section={kind}>
-      <div className={css.sectionHeader}>
-        <span className={css.sectionTitle}>
-          {kind === "sidechat" ? (
-            <IconNewChatOutlineRegular size={12} />
-          ) : (
-            <IconAgentPresetOutlineRegular size={12} />
-          )}
-          {title} ({catalog.items.length})
-        </span>
-        <button
-          type="button"
-          className={css.iconButton}
-          aria-label={t("header.refresh")}
-          title={t("header.refresh")}
-          onClick={onRefresh}
-        >
-          <IconRefreshOutlineRegular size={12} />
-        </button>
-      </div>
+const HIDDEN_LAYOUT: SummaryIslandLayout = Object.freeze({
+  visible: false,
+  mode: "overlay",
+  width: 0,
+  right: 14,
+  shiftReserve: 0,
+  compact: false,
+});
+const noopUnsubscribe = (): void => {};
 
-      {catalog.status === "loading" && catalog.items.length === 0 ? (
-        <div className={css.emptyNote}>{t("header.loading")}</div>
-      ) : catalog.status === "error" && catalog.items.length === 0 ? (
-        <div className={css.emptyNote}>{t("header.error")}</div>
-      ) : catalog.items.length === 0 && !catalog.nextCursor ? (
-        <div className={css.emptyNote}>{emptyText}</div>
-      ) : (
-        <>
-          {catalog.items.map((item) => (
-            <button
-              key={item.childId}
-              type="button"
-              className={css.row}
-              data-related-item={item.childId}
-              data-related-kind={kind}
-              onClick={() => onSelect(item)}
-            >
-              <div className={css.rowMain}>
-                <span className={css.rowTitle}>{item.title}</span>
-                <span className={css.rowMeta}>
-                  {item.harnessName}
-                  {item.model ? ` · ${item.model}` : ""}
-                </span>
-              </div>
-              <span className={css.statusBadge}>{relatedStatusLabel(item.status, t)}</span>
-            </button>
-          ))}
-          {catalog.error !== undefined ? (
-            <div className={css.emptyNote} role="status">
-              {t("header.error")}
-            </div>
-          ) : null}
-        </>
-      )}
-      {catalog.nextCursor ? (
-        <button
-          type="button"
-          className={css.loadMore}
-          disabled={catalog.loadingMore}
-          onClick={onLoadMore}
-        >
-          {catalog.loadingMore ? t("header.loading") : t("header.loadMore")}
-        </button>
-      ) : null}
-    </div>
-  );
-}
-
+/**
+ * Minimal borderless fallback trigger in the top-right header utility cluster.
+ * Stays hidden on wide desktop screens while the Floating Summary Island is open (keeping the
+ * header clean like Codex Desktop), and appears whenever the island is unavailable/collapsed
+ * (390px mobile, narrow overlay mode, collapsed island, or right sidebar expanded) so the
+ * Subagents list remains one tap away.
+ */
 export function RelatedThreadsHeaderAction({
   sessionId,
   store,
-  openRelatedAside,
+  openRelatedList,
+  summaryController,
+  rightSidebarExpanded,
   t,
 }: RelatedThreadsHeaderActionProps): ReactNode {
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const popoverRef = useRef<HTMLDivElement>(null);
-  const [open, setOpen] = useState(false);
-  const [coords, setCoords] = useState<{ top: number; left: number }>({ top: 48, left: 16 });
-
   const isLocalParent =
     Boolean(sessionId) && !sessionId.startsWith("draft-") && !sessionId.startsWith("web-remote:");
 
@@ -153,70 +66,46 @@ export function RelatedThreadsHeaderAction({
     useCallback(() => store.getCatalogSnapshot(sessionId, "sidechat"), [store, sessionId]),
   );
 
-  // Async non-blocking first-page load whenever a local parent conversation is opened,
-  // plus a debounced refresh when the tab regains focus so externally created Desktop Side Chats appear.
+  const paneLayout = useSyncExternalStore(
+    useCallback(
+      (listener) =>
+        summaryController ? summaryController.paneLayout.subscribe(listener) : noopUnsubscribe,
+      [summaryController],
+    ),
+    useCallback(
+      () =>
+        summaryController
+          ? (summaryController.paneLayout.getSnapshot()[sessionId] ?? HIDDEN_LAYOUT)
+          : HIDDEN_LAYOUT,
+      [summaryController, sessionId],
+    ),
+    useCallback(() => HIDDEN_LAYOUT, []),
+  );
+
+  const isRightExpanded = useSyncExternalStore(
+    useCallback(
+      (listener) =>
+        rightSidebarExpanded ? rightSidebarExpanded.subscribe(listener) : noopUnsubscribe,
+      [rightSidebarExpanded],
+    ),
+    useCallback(
+      () => (rightSidebarExpanded ? rightSidebarExpanded.getSnapshot() : false),
+      [rightSidebarExpanded],
+    ),
+    useCallback(() => false, []),
+  );
+
+  const pinnedOpen = useSyncExternalStore(
+    summaryIslandPreferenceStore.subscribe,
+    summaryIslandPreferenceStore.getSnapshot,
+    summaryIslandPreferenceStore.getSnapshot,
+  );
+
   useEffect(() => {
-    setOpen(false);
     if (!isLocalParent) return;
     store.ensureLoaded(sessionId, "subagent");
     store.ensureLoaded(sessionId, "sidechat");
-    let lastRefreshAt = Date.now();
-    let trailing: ReturnType<typeof setTimeout> | undefined;
-    const refresh = () => {
-      if (trailing !== undefined) clearTimeout(trailing);
-      trailing = undefined;
-      if (document.visibilityState === "hidden") return;
-      lastRefreshAt = Date.now();
-      store.refreshCatalog(sessionId);
-    };
-    const refreshOnReturn = () => {
-      if (document.visibilityState === "hidden") return;
-      const remaining = 15_000 - (Date.now() - lastRefreshAt);
-      if (remaining <= 0) refresh();
-      else if (trailing === undefined) trailing = setTimeout(refresh, remaining);
-    };
-    window.addEventListener("focus", refreshOnReturn);
-    document.addEventListener("visibilitychange", refreshOnReturn);
-    return () => {
-      if (trailing !== undefined) clearTimeout(trailing);
-      window.removeEventListener("focus", refreshOnReturn);
-      document.removeEventListener("visibilitychange", refreshOnReturn);
-    };
   }, [isLocalParent, sessionId, store]);
-
-  useEffect(() => {
-    if (!open) return;
-    const updatePosition = () => {
-      const rect = triggerRef.current?.getBoundingClientRect();
-      if (!rect) return;
-      const width = Math.min(340, window.innerWidth - 24);
-      const left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12));
-      const top = Math.min(rect.bottom + 6, window.innerHeight - 120);
-      setCoords({ top, left });
-    };
-    updatePosition();
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Node | null;
-      if (
-        target &&
-        !triggerRef.current?.contains(target) &&
-        !popoverRef.current?.contains(target)
-      ) {
-        setOpen(false);
-      }
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
-    };
-    window.addEventListener("resize", updatePosition);
-    document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("resize", updatePosition);
-      document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [open]);
 
   if (!isLocalParent) return null;
 
@@ -227,7 +116,6 @@ export function RelatedThreadsHeaderAction({
 
   if (
     totalCount === 0 &&
-    !open &&
     subagents.nextCursor === null &&
     sidechats.nextCursor === null &&
     subagents.status !== "error" &&
@@ -236,67 +124,25 @@ export function RelatedThreadsHeaderAction({
     return null;
   }
 
-  const handleSelect = (item: RelatedThreadSummary) => {
-    setOpen(false);
-    openRelatedAside({
-      hostId: item.hostId,
-      parentId: item.parentId,
-      childId: item.childId,
-      kind: item.kind,
-    });
-  };
+  // Hide when the top-right Floating Summary Island is already pinned visibly on desktop.
+  const islandVisibleOnDesktop =
+    !isRightExpanded && paneLayout.visible && paneLayout.mode !== "overlay" && pinnedOpen;
+  if (islandVisibleOnDesktop) return null;
+
+  const label = t("header.button.title");
 
   return (
-    <>
+    <Tooltip label={label} side="bottom" align="end" portal>
       <button
-        ref={triggerRef}
         type="button"
-        className={css.trigger}
+        className={css.iconTrigger}
         data-related-threads-trigger=""
-        aria-expanded={open}
-        title={t("header.button.title")}
-        onClick={() => setOpen((prev) => !prev)}
+        aria-label={label}
+        onClick={() => openRelatedList(sessionId)}
       >
-        <IconAgentPresetOutlineRegular size={13} />
-        <span className={css.triggerLabel}>{t("header.button.label")}</span>
-        <span className={css.countBadge}>{totalCount}</span>
-        {hasRunning ? <span className={css.runningDot} /> : null}
-        <IconChevronDownOutlineRegular size={12} />
+        <IconAgentPresetOutlineRegular size={16} />
+        {hasRunning ? <span className={css.runningDot} aria-hidden="true" /> : null}
       </button>
-
-      {open && typeof document !== "undefined"
-        ? createPortal(
-            <div
-              ref={popoverRef}
-              className={css.popover}
-              data-related-threads-popover=""
-              style={{ top: coords.top, left: coords.left }}
-            >
-              <SectionList
-                kind="subagent"
-                title={t("header.section.subagents")}
-                emptyText={t("header.empty.subagents")}
-                catalog={subagents}
-                onSelect={handleSelect}
-                onLoadMore={() => store.loadMoreCatalog(sessionId, "subagent")}
-                onRefresh={() => store.refreshCatalog(sessionId, "subagent")}
-                t={t}
-              />
-              <div className={css.divider} />
-              <SectionList
-                kind="sidechat"
-                title={t("header.section.sidechats")}
-                emptyText={t("header.empty.sidechats")}
-                catalog={sidechats}
-                onSelect={handleSelect}
-                onLoadMore={() => store.loadMoreCatalog(sessionId, "sidechat")}
-                onRefresh={() => store.refreshCatalog(sessionId, "sidechat")}
-                t={t}
-              />
-            </div>,
-            document.body,
-          )
-        : null}
-    </>
+    </Tooltip>
   );
 }

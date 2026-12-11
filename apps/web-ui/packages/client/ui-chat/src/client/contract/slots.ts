@@ -16,9 +16,11 @@ import type {
   ConversationLocationDataStore,
   ConversationTurnDataMap,
   ConversationGroupData,
+  GroupKey,
   GroupSnapshot,
   MessageImageLoader,
   MessageImagesOwnerProps,
+  NodeReference,
   RenderMessageImages,
   TurnLocation,
 } from "@deepseek-ai/dsh-client-ui-conversation/client";
@@ -451,9 +453,23 @@ export interface ChatViewInjected {
   fileMentions: (owner: TurnTailOwnerProps) => MarkdownFileMentions | undefined;
 }
 
+/** Props passed to the optional standalone `subagent_collab` per-Turn group renderer. */
+export interface SubagentGroupOwnerProps {
+  readonly groupKey: GroupKey;
+  readonly turn: number;
+  readonly closed: boolean;
+  readonly revision: number;
+  readonly members: readonly NodeReference[];
+  readonly nodeStore: ChatNodeStore;
+  readonly open: boolean;
+  readonly setOpen: (open: boolean) => void;
+}
+
 /** Full Chat view props. */
 export type ChatViewSlotProps = PropsRuntime<"conversation.view"> &
-  PropsRenderSlots<"conversation.chat.node" | "conversation.message.images"> &
+  PropsRenderSlots<
+    "conversation.chat.node" | "conversation.message.images" | "conversation.chat.subagentGroup"
+  > &
   PropsStore<ChatStore> &
   InjectFace<ChatViewInjected> &
   PropsLocale<"chat">;
@@ -496,6 +512,15 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
       kind: "single";
       scope: "session";
       owner: MessageImagesOwnerProps;
+    };
+    /**
+     * Standalone per-Turn `subagent_collab` group disclosure renderer.
+     * Falls back to rendering individual member seats when unoccupied.
+     */
+    "conversation.chat.subagentGroup": {
+      kind: "single";
+      scope: "session";
+      owner: SubagentGroupOwnerProps;
     };
     /**
      * Command row keyed by the command name. The component receives the folded

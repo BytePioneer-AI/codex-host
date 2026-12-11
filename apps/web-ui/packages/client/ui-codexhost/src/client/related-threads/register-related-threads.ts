@@ -1,11 +1,14 @@
 import type { Context as ClientContext } from "@deepseek-ai/cordis";
 import type { RelatedThreadTarget } from "@codexhost/shared-contracts";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
+import { PluginArtworkSubagent } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {} from "@deepseek-ai/dsh-client-locale/client";
+import type {} from "@deepseek-ai/dsh-client-ui-chat/client";
 import type {} from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type {} from "@deepseek-ai/dsh-client-ui-renderer/client";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar-right/client";
 import type {} from "@deepseek-ai/dsh-client-ui-tool/client";
+import type { SessionSummaryIslandController } from "../summary-island/SessionSummaryIsland.tsx";
 import { CollabToolRow, type CollabToolRowInjected } from "./CollabToolRow.tsx";
 import {
   RelatedThreadsHeaderAction,
@@ -15,8 +18,10 @@ import {
   RelatedThreadNoticeToast,
   RelatedThreadTabTitle,
   RelatedThreadViewer,
+  type RelatedThreadPanelNavParams,
   type RelatedThreadViewerInjected,
 } from "./RelatedThreadViewer.tsx";
+import { SubagentGroupRow, type SubagentGroupRowInjected } from "./SubagentGroupRow.tsx";
 import {
   parseRelatedThreadAddress,
   RELATED_THREAD_ADDRESS_PREFIX,
@@ -39,20 +44,33 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
   }
 }
 
+declare module "@deepseek-ai/dsh-client-ui-sidebar-right/client" {
+  interface SidebarRightTabParamsMap {
+    [RELATED_THREAD_TAB_KIND]: RelatedThreadPanelNavParams;
+  }
+}
+
 export interface RelatedThreadsController {
   readonly store: RelatedThreadsStore;
+  readonly openList: (parentSessionId: SessionId) => void;
   readonly openAside: (target: RelatedThreadTarget) => void;
   readonly showUnavailableNotice: (offline?: boolean) => void;
   readonly openWhenParentReady: (target: RelatedThreadTarget, navigation: AbortSignal) => void;
 }
 
+export interface RegisterRelatedThreadsOptions {
+  readonly summaryController?: SessionSummaryIslandController;
+}
+
 export function registerRelatedThreads(
   ctx: ClientContext,
   sharedStore?: RelatedThreadsStore,
+  options?: RegisterRelatedThreadsOptions,
 ): RelatedThreadsController {
   const ownsStore = sharedStore === undefined;
   const store = sharedStore ?? new RelatedThreadsStore();
   const t = ctx.locale.bind(RELATED_THREADS_LOCALE_NS);
+  const getLocale = () => ctx.locale.getLocale().active;
 
   if (ownsStore) {
     ctx.effect(
@@ -62,23 +80,31 @@ export function registerRelatedThreads(
     ctx.effect(() => () => store.dispose(), "ui-codexhost: related-threads store");
   }
 
-  const openAside = (target: RelatedThreadTarget): void => {
-    const address = relatedThreadAddress(target);
-    const parentSessionId = target.parentId as SessionId;
+  const openPanel = (parentSessionId: SessionId, params: RelatedThreadPanelNavParams): void => {
     const sidebar = ctx.sidebarRight;
     const existingTabs = sidebar.tabsIn?.(parentSessionId) ?? [];
     const soleGuideTab =
       existingTabs.length === 1 && existingTabs[0]?.kind === "guide" ? existingTabs[0] : undefined;
-    if (typeof sidebar.openResourceIn === "function") {
-      sidebar.openResourceIn(parentSessionId, address, {
-        kind: RELATED_THREAD_TAB_KIND,
+    if (typeof sidebar.openTabIn === "function") {
+      sidebar.openTabIn(parentSessionId, RELATED_THREAD_TAB_KIND, {
+        params,
         ...(soleGuideTab !== undefined ? { replaceTab: soleGuideTab.id } : {}),
       });
-    } else {
-      sidebar.openResource(address, {
+    } else if (params.mode === "detail") {
+      sidebar.openResource(relatedThreadAddress(params.target), {
         kind: RELATED_THREAD_TAB_KIND,
       });
+    } else {
+      sidebar.openTab(RELATED_THREAD_TAB_KIND, { params });
     }
+  };
+
+  const openList = (parentSessionId: SessionId): void => {
+    openPanel(parentSessionId, { mode: "list" });
+  };
+
+  const openAside = (target: RelatedThreadTarget): void => {
+    openPanel(target.parentId as SessionId, { mode: "detail", target });
   };
 
   const showUnavailableNotice = (offline = false): void => {
@@ -109,18 +135,21 @@ export function registerRelatedThreads(
         patterns: [`${RELATED_THREAD_ADDRESS_PREFIX}**`],
         priority: "builtin",
         canOpen: (address) => parseRelatedThreadAddress(address) !== undefined,
-        title: (address) => {
-          const known = store.getKnownSummary(address);
-          if (known) return known.title;
-          const parsed = parseRelatedThreadAddress(address);
-          if (!parsed) return t("header.button.label");
-          return parsed.kind === "sidechat" ? t("kind.sidechat") : t("kind.subagent");
-        },
+        title: () => t("panel.tab.title"),
+        guide: [
+          {
+            id: "subagents",
+            order: 35,
+            title: () => t("panel.tab.title"),
+            description: () => t("panel.guide.description"),
+            icon: PluginArtworkSubagent,
+          },
+        ],
       }),
     "ui-codexhost: related-threads right-sidebar tab type",
   );
 
-  const viewerInject: RelatedThreadViewerInjected = { store };
+  const viewerInject: RelatedThreadViewerInjected = { store, getLocale };
   ctx.effect(
     () =>
       ctx.slots.inject("sidebar.right.pane.tab", () =>
@@ -158,28 +187,51 @@ export function registerRelatedThreads(
 
   const headerInject: RelatedThreadsHeaderActionInjected = {
     store,
-    openRelatedAside: openAside,
+    openRelatedList: openList,
+    ...(options?.summaryController ? { summaryController: options.summaryController } : {}),
+    rightSidebarExpanded: ctx.sidebarRight.expanded,
   };
   ctx.effect(
     () =>
-      ctx.slots.inject("conversation.session.header.actions", () =>
+      ctx.slots.inject("conversation.session.header.utilities", () =>
         ctx.slots.register(
           {
-            name: "conversation.session.header.actions",
+            name: "conversation.session.header.utilities",
             id: "codexhost.related-threads-catalog",
-            order: -25,
+            order: 85,
             locale: RELATED_THREADS_LOCALE_NS,
             inject: (): RelatedThreadsHeaderActionInjected => headerInject,
           },
           RelatedThreadsHeaderAction,
         ),
       ),
-    "ui-codexhost: related-threads header action",
+    "ui-codexhost: related-threads fallback header utility",
+  );
+
+  const groupInject: SubagentGroupRowInjected = {
+    store,
+    openRelatedAside: openAside,
+    getLocale,
+  };
+  ctx.effect(
+    () =>
+      ctx.slots.inject("conversation.chat.subagentGroup", () =>
+        ctx.slots.register(
+          {
+            name: "conversation.chat.subagentGroup",
+            locale: RELATED_THREADS_LOCALE_NS,
+            inject: (): SubagentGroupRowInjected => groupInject,
+          },
+          SubagentGroupRow,
+        ),
+      ),
+    "ui-codexhost: per-Turn subagentGroup inline disclosure",
   );
 
   const collabInject: CollabToolRowInjected = {
     store,
     openRelatedAside: openAside,
+    getLocale,
   };
   ctx.effect(
     () =>
@@ -194,7 +246,7 @@ export function registerRelatedThreads(
           CollabToolRow,
         ),
       ),
-    "ui-codexhost: collabAgentToolCall inline card",
+    "ui-codexhost: collabAgentToolCall borderless fallback row",
   );
 
   ctx.effect(
@@ -213,5 +265,5 @@ export function registerRelatedThreads(
     "ui-codexhost: related-threads unavailable notice toast",
   );
 
-  return { store, openAside, showUnavailableNotice, openWhenParentReady };
+  return { store, openList, openAside, showUnavailableNotice, openWhenParentReady };
 }

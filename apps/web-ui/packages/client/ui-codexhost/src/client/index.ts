@@ -697,9 +697,10 @@ export function apply(ctx: ClientContext): void {
   };
   ctx.inject(["conversation", "uiSession"], registerThreadReferenceAction);
   ctx.inject(["conversation", "uiSession", "layout"], registerSplitPaneSidebarAction);
+  const summaryController = createSessionSummaryIslandController();
   ctx.inject(["sidebarRight", "sidebarRightTabs"], (scope) => {
     registerGitSidebar(scope, gitStore);
-    relatedController = registerRelatedThreads(scope, relatedStore);
+    relatedController = registerRelatedThreads(scope, relatedStore, { summaryController });
     if (pendingRelatedAside !== undefined) {
       const { target, navigation } = pendingRelatedAside;
       pendingRelatedAside = undefined;
@@ -720,7 +721,6 @@ export function apply(ctx: ClientContext): void {
     }
   });
   ctx.inject(["sidebarRight", "sidebarRightTabs", "uiSession"], (scope) => {
-    const summaryController = createSessionSummaryIslandController();
     const openGitChanges = (sessionId: SessionId): void => {
       const sidebar = scope.sidebarRight;
       const existingTabs = sidebar.tabsIn?.(sessionId) ?? [];
@@ -733,11 +733,16 @@ export function apply(ctx: ClientContext): void {
         ...(soleGuideTab !== undefined ? { replaceTab: soleGuideTab.id } : {}),
       });
     };
+    const openRelatedList = (sessionId: SessionId): void => {
+      relatedController?.openList(sessionId);
+    };
     const summaryInject: SessionSummaryIslandInjected = {
       gitStore,
+      relatedStore,
       controller: summaryController,
       rightSidebarExpanded: scope.sidebarRight.expanded,
       openGitChanges,
+      openRelatedList,
       openSession: (targetSessionId) => {
         scope.layout.selectPanel(null);
         scope.uiWorkspace.openSession(targetSessionId);

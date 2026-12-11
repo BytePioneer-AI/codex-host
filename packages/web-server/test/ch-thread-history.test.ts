@@ -106,11 +106,11 @@ it("keeps unknown historical outcomes distinct from success without hiding the a
 it("shows the output of an external resume without publishing its generated input", async () => {
   const { host, row, view } = fixture(7);
   for (const index of [0, 6]) {
-    defined(row.turns[index]?.items[0]).content = [{ type: "text", text: EXTERNAL_RESUME_TEXT }];
+    defined(row.turns[index]).items.shift();
   }
   const actualMessage = defined(row.turns[5]?.items[0]);
   actualMessage.content = [{ type: "text", text: EXTERNAL_RESUME_TEXT }];
-  actualMessage.clientId = "composer-input";
+  actualMessage.clientId = null;
   const resumed = defined(row.turns[6]);
   resumed.status = "inProgress";
   row.status = { type: "active" };

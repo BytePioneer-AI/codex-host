@@ -16,6 +16,7 @@ const files = globSync(
     "apps/web-ui/packages/client/ui-workspace/test/inverted-click.test.ts",
     "apps/web-ui/packages/client/ui-workspace/test/startup-restoration.test.ts",
     "apps/web-ui/packages/client/ui-workspace/test/session-action-capabilities.test.ts",
+    "apps/web-ui/packages/client/ui-workspace/test/touch-workspace-drag.test.ts",
   ],
   { cwd: root },
 )

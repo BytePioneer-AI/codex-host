@@ -126,6 +126,7 @@ import {
   type SectionMovePayload,
 } from "./section-dnd.ts";
 import { useFinePointer, useSectionDrag } from "./use-section-drag.ts";
+import { touchWorkspaceDropHalf } from "./use-touch-workspace-drag.ts";
 import { projectMoveTargets } from "../session-actions/project-move.ts";
 import {
   APPLY_HOST_SCOPE_WORKSPACE_SELECTION_EVENT,
@@ -360,6 +361,25 @@ function workspaceGroupHalf(e: {
 }): "before" | "after" {
   const rect = e.currentTarget.getBoundingClientRect();
   return e.clientY < rect.top + rect.height / 2 ? "before" : "after";
+}
+
+/** Resolve the Workspace row under a touch drag pointer, including its session area. */
+function touchWorkspaceDropTarget(input: {
+  readonly tree: HTMLElement | null;
+  readonly clientX: number;
+  readonly clientY: number;
+}): { id: WorkspaceId; half: "before" | "after" } | null {
+  const tree = input.tree;
+  const hit = document.elementFromPoint(input.clientX, input.clientY);
+  const group = hit instanceof Element ? hit.closest<HTMLElement>("[data-sidebar-group]") : null;
+  if (tree === null || group === null || !tree.contains(group)) return null;
+  const id = group.dataset.sidebarGroup as WorkspaceId | undefined;
+  const row = group.querySelector<HTMLElement>("[data-workspace-drag-row]");
+  if (id === undefined || row === null) return null;
+  return {
+    id,
+    half: touchWorkspaceDropHalf(row.getBoundingClientRect(), input.clientY),
+  };
 }
 
 type ScrollBinding = Required<Pick<ComponentProps<typeof AnimatedRows>, "scrollRef" | "onScroll">>;
@@ -911,6 +931,56 @@ function SessionTree({
       console.warn("workspace reorder rejected:", reason);
     });
   };
+  const resolveTouchWorkspaceTarget = (
+    workspaceId: WorkspaceId,
+    clientX: number,
+    clientY: number,
+  ): { id: WorkspaceId; half: "before" | "after" } | null => {
+    const target = touchWorkspaceDropTarget({
+      tree: treeBody.current,
+      clientX,
+      clientY,
+    });
+    return target !== null &&
+      canReorderWorkspaces(allWorkspaces, workspaceId, target.id, {
+        sectionOf,
+        parents: reorderParents,
+      })
+      ? target
+      : null;
+  };
+  const beginWorkspaceDrag = (workspaceId: WorkspaceId): void => {
+    workspaceDropCommitted.current = false;
+    setWorkspaceDrag({ workspaceId, over: null });
+  };
+  const moveTouchWorkspaceDrag = (
+    workspaceId: WorkspaceId,
+    clientX: number,
+    clientY: number,
+  ): void => {
+    if (workspaceDropCommitted.current) return;
+    setWorkspaceDrag({
+      workspaceId,
+      over: resolveTouchWorkspaceTarget(workspaceId, clientX, clientY),
+    });
+  };
+  const finishTouchWorkspaceDrag = (
+    workspaceId: WorkspaceId,
+    clientX: number,
+    clientY: number,
+  ): void => {
+    const over = resolveTouchWorkspaceTarget(workspaceId, clientX, clientY);
+    if (over === null) {
+      workspaceDropCommitted.current = true;
+      setWorkspaceDrag(null);
+      return;
+    }
+    commitWorkspaceDrag({ workspaceId, over: null }, over);
+  };
+  const cancelTouchWorkspaceDrag = (): void => {
+    workspaceDropCommitted.current = true;
+    setWorkspaceDrag(null);
+  };
   const childrenByParent = useMemo(() => {
     const rendered = new Set(groups.map((group) => group.key));
     const children = new Map<string | undefined, GroupNode[]>();
@@ -1143,8 +1213,7 @@ function SessionTree({
         ? undefined
         : {
             start: () => {
-              workspaceDropCommitted.current = false;
-              setWorkspaceDrag({ workspaceId, over: null });
+              beginWorkspaceDrag(workspaceId);
             },
             end: () => {
               if (!sectioned && workspaceDrag?.over) {
@@ -1154,6 +1223,24 @@ function SessionTree({
               }
               workspaceDropCommitted.current = false;
             },
+            // A sectioned Workspace keeps mouse dragging for moving between
+            // sections; touch dragging only reorders and has no valid drop there.
+            ...(sectioned
+              ? {}
+              : {
+                  touch: {
+                    start: () => {
+                      beginWorkspaceDrag(workspaceId);
+                    },
+                    move: (clientX: number, clientY: number) => {
+                      moveTouchWorkspaceDrag(workspaceId, clientX, clientY);
+                    },
+                    finish: (clientX: number, clientY: number) => {
+                      finishTouchWorkspaceDrag(workspaceId, clientX, clientY);
+                    },
+                    cancel: cancelTouchWorkspaceDrag,
+                  },
+                }),
           };
     const hoverWorkspace =
       workspaceId === undefined || !compatibleDrag
@@ -1292,6 +1379,7 @@ function SessionTree({
       <div
         key={group.key}
         data-sidebar-group={group.key}
+        data-workspace-drop={workspaceMarker ?? undefined}
         style={{ "--dsh-workspace-indent": `${depth * 12}px` } as CSSProperties}
         className={clsx(
           css.groupSection,

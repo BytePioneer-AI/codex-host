@@ -764,7 +764,9 @@ export class PeerHostClient {
       for (const entry of manifest.shareOrigins) {
         if (
           entry.kind === "relay" &&
-          (entry.relayV2 !== undefined || entry.origin.includes("#v=2&"))
+          (entry.relayV2 !== undefined ||
+            entry.origin.includes("#v=2&") ||
+            entry.origin.includes("#2."))
         ) {
           try {
             const normalized = validateRelayV2ShareOrigin(entry, {

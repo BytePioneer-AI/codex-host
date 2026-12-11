@@ -16,7 +16,13 @@ import {
   type ConnectDevicesHostAdapter,
 } from "../src/client/connect-devices-host-adapter.ts";
 import { clearRemotePeersCache } from "../src/client/RemotePeersPanel.tsx";
-import { formatRelayV2LinkDisplay } from "../src/client/relay-v2-link.ts";
+import {
+  buildRelayV2AccessLink,
+  decodeCompactRelayV2Fragment,
+  encodeCompactRelayV2Fragment,
+  formatRelayV2LinkDisplay,
+  parseRelayV2AccessLink,
+} from "../src/client/relay-v2-link.ts";
 import { en, zh } from "../src/client/locales.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -490,5 +496,118 @@ describe("Self-hosted Relay v2 two-step setup UX", () => {
         `https://relay.example.com/#v=2&relay=https%3A%2F%2Frelay.example.com&host=${hostId}&key=secret`,
       ),
     ).toBe("https://relay.example.com/#v=2&relay=relay.example.com&host=aaaaaaaaaa…");
+  });
+
+  it("emits and decodes compact #2.<64c> links in relay-v2-link.ts with safe legacy fallback", () => {
+    const hostId = "a".repeat(26);
+    // 32 deterministic bytes -> canonical 43-char unpadded base64url
+    const key = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+    const pin = "f358GxsZGBcWFRQTEhEQDw4NDAsKCQgHBgUEAwIBAAw";
+
+    // Official Relay v2 emits 89-char #2.<64c> omitting ws.chost.dev completely.
+    const officialLink = buildRelayV2AccessLink({
+      entryUrl: `https://app.chost.dev/#v=2&relay=https%3A%2F%2Fws.chost.dev&host=${hostId}`,
+      relayUrl: "https://ws.chost.dev",
+      hostId,
+      secret: key,
+    });
+    expect(officialLink).toMatch(/^https:\/\/app\.chost\.dev\/#2\.[A-Za-z0-9_-]{64}$/);
+    expect(officialLink.length).toBe(89);
+    expect(officialLink).not.toContain("ws.chost.dev");
+    expect(parseRelayV2AccessLink(officialLink)).toEqual({
+      entryOrigin: "https://app.chost.dev",
+      entryBaseUrl: "https://app.chost.dev",
+      relayUrl: "https://ws.chost.dev",
+      relayHost: "ws.chost.dev",
+      hostId,
+      key,
+      compact: true,
+    });
+    expect(formatRelayV2LinkDisplay(officialLink)).toBe(
+      "https://app.chost.dev/#v=2&host=aaaaaaaaaa…",
+    );
+
+    // Self-hosted compact with IP + SPKI pin + name preserves &r, &p, &n outside the 48-byte blob.
+    const selfIpLink = buildRelayV2AccessLink({
+      entryUrl: "https://app.chost.dev",
+      relayUrl: "https://198.51.100.42:8443",
+      hostId,
+      secret: key,
+      pin,
+      name: "Studio Mac",
+      compact: true,
+    });
+    expect(selfIpLink).toContain("&r=198.51.100.42:8443");
+    expect(selfIpLink).toContain(`&p=${pin}`);
+    expect(selfIpLink).toContain("&n=Studio%20Mac");
+    expect(parseRelayV2AccessLink(selfIpLink)).toEqual({
+      entryOrigin: "https://app.chost.dev",
+      entryBaseUrl: "https://app.chost.dev",
+      relayUrl: "https://198.51.100.42:8443",
+      relayHost: "198.51.100.42:8443",
+      hostId,
+      key,
+      pin,
+      name: "Studio Mac",
+      compact: true,
+    });
+    expect(formatRelayV2LinkDisplay(selfIpLink)).toBe(
+      "https://app.chost.dev/#v=2&relay=198.51.100.42:8443&host=aaaaaaaaaa…",
+    );
+
+    // Non-canonical short key cleanly falls back to legacy #v=2&...
+    expect(encodeCompactRelayV2Fragment({ hostId, key: "short-fixture-key" })).toBeNull();
+    expect(decodeCompactRelayV2Fragment("2.invalid")).toBeNull();
+    const fallbackLink = buildRelayV2AccessLink({
+      entryUrl: "https://app.chost.dev",
+      relayUrl: "https://ws.chost.dev",
+      hostId,
+      secret: "short-fixture-key",
+    });
+    expect(fallbackLink).toContain("#v=2&");
+    expect(parseRelayV2AccessLink(fallbackLink)?.key).toBe("short-fixture-key");
+  });
+
+  it("avoids duplicate idle description on Official Relay v2 and updates Self-Hosted Relay subtitle", async () => {
+    const { adapter } = makeSelfHostedAdapter();
+    adapter.accessToken.get = vi.fn(async () => ({
+      secret: "fixture-token",
+      lastUsedAt: null,
+      networkUrls: [],
+      tailscale: { status: "not-installed" as const },
+      relay: {
+        state: { status: "off" as const },
+        enabled: false,
+        kind: "official" as const,
+        protocol: "v2" as const,
+        officialHost: "relay.chost.dev",
+        v2OfficialUrl: "https://ws.chost.dev",
+        v2OfficialWebEntryUrl: "https://app.chost.dev",
+      },
+    }));
+
+    const el = renderSection({ dict: zh, adapter });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const officialRadio = el.querySelector(
+      '[data-connect-route="relay"] input[type="radio"]',
+    ) as HTMLInputElement;
+    expect(officialRadio).not.toBeNull();
+    act(() => {
+      officialRadio.click();
+    });
+
+    // Only one description line on Official Relay v2 when idle (no duplicate v2Off).
+    expect(el.textContent).toContain(zh["connectDevices.relay.protocolV2Desc"]);
+    expect(el.textContent).not.toContain(zh["connectDevices.relay.v2Off"]);
+    // Self-Hosted Relay card subtitle reflects domain or bare IP support.
+    expect(zh["connectDevices.selfRelay.summary"]).toBe("自己的服务器，支持域名或纯 IP");
+    expect(en["connectDevices.selfRelay.summary"]).toBe(
+      "Your own server (domain or IP), no phone app needed",
+    );
+    expect(el.textContent).toContain("自己的服务器，支持域名或纯 IP");
   });
 });

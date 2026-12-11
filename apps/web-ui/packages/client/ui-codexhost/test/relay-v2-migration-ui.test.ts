@@ -21,6 +21,7 @@ import {
   resolveRelayV2JumpTarget,
 } from "../src/client/relay-migration-events.ts";
 import { en, zh } from "../src/client/locales.ts";
+import { buildRelayV2AccessLink } from "../src/client/relay-v2-link.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -449,5 +450,42 @@ describe("Relay v1 -> v2 migration UI", () => {
     expect(origins[0]?.hostLabel).toBe(HOST_ID.slice(0, 8));
     expect(origins[1]?.hostLabel).toContain("relay.example.com");
     expect(en["remotePeers.transport.relayV2"]).toBe("Relay v2");
+  });
+
+  it("supports compact #2.<64c> links in extractShareableSelfOrigins and resolveRelayV2JumpTarget", () => {
+    const canonicalKey = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+    const compactOfficial = buildRelayV2AccessLink({
+      entryUrl: "https://app.chost.dev",
+      relayUrl: "https://ws.chost.dev",
+      hostId: HOST_ID,
+      secret: canonicalKey,
+    });
+    expect(compactOfficial).toMatch(/^https:\/\/app\.chost\.dev\/#2\.[A-Za-z0-9_-]{64}$/);
+
+    // extractShareableSelfOrigins decodes compact links and emits secret-free share origins
+    const origins = extractShareableSelfOrigins([{ kind: "relay", url: compactOfficial }]);
+    expect(origins).toEqual([
+      {
+        origin: `https://app.chost.dev/#v=2&relay=https%3A%2F%2Fws.chost.dev&host=${HOST_ID}`,
+        kind: "relay",
+        hostLabel: HOST_ID.slice(0, 8),
+      },
+    ]);
+
+    // resolveRelayV2JumpTarget accepts compact pushed v2Link directly without rebuilding
+    const target = resolveRelayV2JumpTarget({
+      hostname: "demo.r.chost.dev",
+      isRelayV2Shell: false,
+      isNativeShell: false,
+      authAuthenticated: true,
+      authLocal: false,
+      pushedV2Ready: {
+        entryUrl: "https://app.chost.dev",
+        relayUrl: "https://ws.chost.dev",
+        hostId: HOST_ID,
+        v2Link: compactOfficial,
+      },
+    });
+    expect(target).toEqual({ v2Link: compactOfficial, hostId: HOST_ID });
   });
 });

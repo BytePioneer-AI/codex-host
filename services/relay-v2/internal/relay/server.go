@@ -204,7 +204,7 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 	resp := InfoResponse{
 		Protocol:          ProtocolVersion,
 		Version:           Version,
-		Features:          []string{"e2ee", "drain", "web-shell", "standby-pool"},
+		Features:          []string{"e2ee", "drain", "web-shell", "standby-pool", "compact-link"},
 		AccessKeyRequired: s.accessKeyRequired,
 		CDNBaseURL:        s.cfg.CDNBaseURL,
 		Regions:           []string{},

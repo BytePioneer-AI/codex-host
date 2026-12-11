@@ -134,7 +134,7 @@ export function RelayControl({
     v2ManualOpen || invalidV2Pin || (state.status === "off" && state.reason === "unauthorized");
   const showSelfHostedV2Steps = isV2 && !official && state.status === "off";
   const showStatusLine =
-    !showSelfHostedV2Steps || state.reason !== undefined || quotaUntil !== undefined;
+    !isV2 || state.status !== "off" || state.reason !== undefined || quotaUntil !== undefined;
 
   const failure = "certificate" in state ? state.certificate?.failure : undefined;
   // Renewal runs while the current certificate still works, so only a pause needs the user.

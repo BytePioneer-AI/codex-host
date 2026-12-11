@@ -25,6 +25,20 @@ const ACTIVE_HOST_KEY = "codexhost.relayV2.activeHost.v1";
 const LANG_STORAGE_KEY = "codexhost.relayV2.lang";
 const OFFICIAL_RELAY_URL = "https://ws.chost.dev";
 const OFFICIAL_RELAY_HOST = "ws.chost.dev";
+const OFFICIAL_WEB_ENTRY_HOST = "app.chost.dev";
+const COMPACT_HOST_ID_RE = /^[a-z2-7]{26}$/;
+const COMPACT_KEY_RE = /^[A-Za-z0-9_-]{43}$/;
+const COMPACT_BLOB_RE = /^[A-Za-z0-9_-]{64}$/;
+const BASE32_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567";
+const BASE64URL_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+const BASE32_DECODE = Object.fromEntries([...BASE32_ALPHABET].map((ch, idx) => [ch, idx]));
+const BASE64URL_DECODE = (() => {
+  const table = new Int16Array(128).fill(-1);
+  for (let i = 0; i < BASE64URL_ALPHABET.length; i += 1) {
+    table[BASE64URL_ALPHABET.charCodeAt(i)] = i;
+  }
+  return table;
+})();
 const STREAM_BODY_THRESHOLD = 32 * 1024;
 const MAX_NO_SW_REDIRECT_HOPS = 10;
 const MAX_IMAGE_CACHE_BYTES = 8 * 1024 * 1024;
@@ -117,14 +131,14 @@ const I18N = {
     addSub: "在电脑端「设置 → 连接设备」复制配对链接或扫码",
     pasteLinkLabel: "粘贴配对链接",
     pasteLinkMeta: "自动识别官方与自建中转",
-    pasteLinkPlaceholder: "https://app.chost.dev/#v=2…",
+    pasteLinkPlaceholder: "https://app.chost.dev/#2.… 或 2.…",
     btnPaste: "粘贴",
     orQr: "或通过二维码配对",
     btnScanQr: "扫码添加",
     scanQrDesc: "调用相机扫描二维码",
     btnUploadQr: "识别二维码图片",
     pickQrDesc: "从相册或截图导入",
-    pasteInvalidLink: "未识别为有效的配对链接，请确认包含 #v=2 配对参数。",
+    pasteInvalidLink: "未识别为有效的配对链接或配对码，请重新复制后粘贴。",
     qrTitle: "扫码添加",
     qrStatusStarting: "正在开启摄像头…",
     qrStatusScanning: "正在扫描",
@@ -137,9 +151,9 @@ const I18N = {
     qrNotFound: "未在图片中识别到二维码，请换一张清晰截图重试。",
     qrInvalidLink: "二维码内容不是有效的 CodexHost 配对链接。",
     manualToggle: "手动填写电脑 ID 与密钥",
-    manualDefaultRoute: "默认 ws.chost.dev",
+    manualDefaultRoute: "默认官方中转",
     relayModeLabel: "中转类型",
-    relayOfficialSeg: "官方中转 (ws.chost.dev)",
+    relayOfficialSeg: "官方中转",
     relaySelfHosted: "自建中转",
     relaySelfLabel: "中转服务器地址",
     relaySelfHint: "支持域名或 IP:端口",
@@ -244,14 +258,14 @@ const I18N = {
     addSub: "Copy the pairing link or QR code from Settings → Connect devices on your computer",
     pasteLinkLabel: "Paste pairing link",
     pasteLinkMeta: "Auto-detects official or self-hosted relay",
-    pasteLinkPlaceholder: "https://app.chost.dev/#v=2…",
+    pasteLinkPlaceholder: "https://app.chost.dev/#2.… or 2.…",
     btnPaste: "Paste",
     orQr: "Or pair with QR code",
     btnScanQr: "Scan QR Code",
     scanQrDesc: "Use camera to scan your screen",
     btnUploadQr: "Import QR Image",
     pickQrDesc: "Choose a screenshot or photo",
-    pasteInvalidLink: "Not a valid Relay v2 pairing link (#v=2 required).",
+    pasteInvalidLink: "Not a valid Relay v2 pairing link or code.",
     qrTitle: "Scan QR Code",
     qrStatusStarting: "Starting camera…",
     qrStatusScanning: "Scanning",
@@ -264,9 +278,9 @@ const I18N = {
     qrNotFound: "No QR code found in this image. Try a clearer screenshot.",
     qrInvalidLink: "This QR code is not a valid CodexHost pairing link.",
     manualToggle: "Enter Computer ID & Key manually",
-    manualDefaultRoute: "Default ws.chost.dev",
+    manualDefaultRoute: "Default official relay",
     relayModeLabel: "Relay type",
-    relayOfficialSeg: "Official (ws.chost.dev)",
+    relayOfficialSeg: "Official Relay",
     relaySelfHosted: "Self-Hosted",
     relaySelfLabel: "Relay server URL",
     relaySelfHint: "Supports domain or IP:port",
@@ -401,29 +415,237 @@ function hostProfileKey(hostId, relayUrl) {
   return `${relayUrl || ""}\0${hostId || ""}`;
 }
 
+function encodeBase32HostId(bytes) {
+  let bits = 0;
+  let value = 0;
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    value = (value << 8) | bytes[i];
+    bits += 8;
+    while (bits >= 5) {
+      bits -= 5;
+      out += BASE32_ALPHABET[(value >>> bits) & 31];
+    }
+  }
+  if (bits > 0) out += BASE32_ALPHABET[(value << (5 - bits)) & 31];
+  return out;
+}
+
+function decodeBase32HostId(hostId) {
+  if (typeof hostId !== "string" || !COMPACT_HOST_ID_RE.test(hostId)) return null;
+  const out = new Uint8Array(16);
+  let bits = 0;
+  let value = 0;
+  let offset = 0;
+  for (let i = 0; i < hostId.length; i += 1) {
+    const idx = BASE32_DECODE[hostId[i]];
+    if (idx === undefined) return null;
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) {
+      bits -= 8;
+      if (offset >= 16) return null;
+      out[offset] = (value >>> bits) & 0xff;
+      offset += 1;
+    }
+  }
+  if (offset !== 16 || bits !== 2 || (value & 0x3) !== 0) return null;
+  return encodeBase32HostId(out) === hostId ? out : null;
+}
+
+function encodeBase64UrlBytes(bytes) {
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i];
+    const has1 = i + 1 < bytes.length;
+    const has2 = i + 2 < bytes.length;
+    const b1 = has1 ? bytes[i + 1] : 0;
+    const b2 = has2 ? bytes[i + 2] : 0;
+    out += BASE64URL_ALPHABET[b0 >>> 2];
+    out += BASE64URL_ALPHABET[((b0 & 0x03) << 4) | (b1 >>> 4)];
+    if (has1) out += BASE64URL_ALPHABET[((b1 & 0x0f) << 2) | (b2 >>> 6)];
+    if (has2) out += BASE64URL_ALPHABET[b2 & 0x3f];
+  }
+  return out;
+}
+
+function decodeBase64UrlBytes(str) {
+  if (typeof str !== "string" || str.length === 0 || str.length % 4 === 1) return null;
+  const out = new Uint8Array(Math.floor((str.length * 3) / 4));
+  let offset = 0;
+  for (let i = 0; i < str.length; i += 4) {
+    const code0 = str.charCodeAt(i);
+    const code1 = str.charCodeAt(i + 1);
+    const c0 = code0 < 128 ? BASE64URL_DECODE[code0] : -1;
+    const c1 = code1 < 128 ? BASE64URL_DECODE[code1] : -1;
+    const has2 = i + 2 < str.length;
+    const has3 = i + 3 < str.length;
+    const code2 = has2 ? str.charCodeAt(i + 2) : -1;
+    const code3 = has3 ? str.charCodeAt(i + 3) : -1;
+    const c2 = has2 ? (code2 < 128 ? BASE64URL_DECODE[code2] : -1) : -2;
+    const c3 = has3 ? (code3 < 128 ? BASE64URL_DECODE[code3] : -1) : -2;
+    if (c0 < 0 || c1 < 0 || c2 === -1 || c3 === -1) return null;
+    out[offset++] = (c0 << 2) | (c1 >>> 4);
+    if (c2 >= 0) out[offset++] = ((c1 & 0x0f) << 4) | (c2 >>> 2);
+    if (c3 >= 0) out[offset++] = ((c2 & 0x03) << 6) | c3;
+  }
+  return encodeBase64UrlBytes(out) === str ? out : null;
+}
+
+function normalizeEntryBaseUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return "";
+  try {
+    const parsed = new URL(rawUrl);
+    if (!["https:", "http:"].includes(parsed.protocol)) return "";
+    const basePath = parsed.pathname.replace(/\/index\.html$/i, "").replace(/\/+$/, "");
+    return `${parsed.origin}${basePath}`;
+  } catch {
+    return "";
+  }
+}
+
+function defaultRelayUrlFromEntry(entryUrl) {
+  const normalized = normalizeEntryBaseUrl(entryUrl);
+  if (!normalized) return OFFICIAL_RELAY_URL;
+  try {
+    const parsed = new URL(normalized);
+    if (parsed.hostname.toLowerCase() === OFFICIAL_WEB_ENTRY_HOST) {
+      return OFFICIAL_RELAY_URL;
+    }
+    return normalized;
+  } catch {
+    return OFFICIAL_RELAY_URL;
+  }
+}
+
+function normalizeCompactRelayParam(rawRelay) {
+  const trimmed = String(rawRelay || "").trim();
+  if (!trimmed) return "";
+  const withScheme = /^(?:https?|wss?):\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(withScheme);
+    if (!["https:", "http:", "wss:", "ws:"].includes(parsed.protocol)) return "";
+    parsed.search = "";
+    parsed.hash = "";
+    const basePath = parsed.pathname.replace(/\/+$/, "");
+    return `${parsed.origin}${basePath}`;
+  } catch {
+    return "";
+  }
+}
+
 /**
- * Parse `#v=2&relay=...&host=...&key=...[&pin=...][&name=...]` from a hash string or full URL.
+ * Encode a compact `#2.<64c>[&r=...][&p=...][&n=...]` fragment (without leading `#`).
+ * Returns `null` if `hostId` or `key` is non-canonical.
  */
-export function parseFragmentProfile(raw) {
+export function encodeCompactRelayV2Fragment({
+  hostId,
+  key,
+  relayUrl = "",
+  webEntryUrl = "",
+  pin = "",
+  name = "",
+}) {
+  const hostBytes = decodeBase32HostId(hostId);
+  const keyBytes = COMPACT_KEY_RE.test(key || "") ? decodeBase64UrlBytes(key) : null;
+  if (!hostBytes || !keyBytes || keyBytes.byteLength !== 32) return null;
+  const blob = encodeBase64UrlBytes(concatBytes(hostBytes, keyBytes));
+  if (!COMPACT_BLOB_RE.test(blob)) return null;
+  const parts = [`2.${blob}`];
+  if (relayUrl) {
+    const normalizedRelay = normalizeCompactRelayParam(relayUrl)
+      .replace(/^wss:/i, "https:")
+      .replace(/^ws:/i, "http:");
+    if (!normalizedRelay) return null;
+    const normalizedEntry = normalizeEntryBaseUrl(webEntryUrl);
+    const officialRelay = isOfficialRelayUrl(normalizedRelay);
+    const officialEntry =
+      !normalizedEntry ||
+      new URL(normalizedEntry).hostname.toLowerCase() === OFFICIAL_WEB_ENTRY_HOST;
+    const sameAsEntry = Boolean(normalizedEntry) && normalizedRelay === normalizedEntry;
+    if (!((officialRelay && officialEntry) || sameAsEntry)) {
+      const shortVal = normalizedRelay.startsWith("https://")
+        ? normalizedRelay.slice("https://".length)
+        : normalizedRelay;
+      const encodedRelay = encodeURIComponent(shortVal).replace(/%3A/gi, ":").replace(/%2F/gi, "/");
+      parts.push(`r=${encodedRelay}`);
+    }
+  }
+  const cleanPin = String(pin || "").trim();
+  if (cleanPin) parts.push(`p=${encodeURIComponent(cleanPin)}`);
+  const cleanName = String(name || "").trim();
+  if (cleanName) parts.push(`n=${encodeURIComponent(cleanName)}`);
+  return parts.join("&");
+}
+
+/**
+ * Decode a compact `2.<64c>[&r=...][&p=...][&n=...]` fragment (with or without leading `#`).
+ */
+export function decodeCompactRelayV2Fragment(rawFragment, options = {}) {
+  if (!rawFragment || typeof rawFragment !== "string") return null;
+  const fragment = rawFragment.trim().replace(/^#/, "");
+  if (!fragment.startsWith("2.")) return null;
+
+  const ampIdx = fragment.indexOf("&");
+  const blob = ampIdx >= 0 ? fragment.slice(2, ampIdx) : fragment.slice(2);
+  const rest = ampIdx >= 0 ? fragment.slice(ampIdx + 1) : "";
+  if (!COMPACT_BLOB_RE.test(blob)) return null;
+
+  const bytes = decodeBase64UrlBytes(blob);
+  if (!bytes || bytes.byteLength !== 48) return null;
+  const hostId = encodeBase32HostId(bytes.subarray(0, 16));
+  const key = encodeBase64UrlBytes(bytes.subarray(16, 48));
+  if (!COMPACT_HOST_ID_RE.test(hostId) || !COMPACT_KEY_RE.test(key)) return null;
+
+  const params = rest ? new URLSearchParams(rest) : new URLSearchParams();
+  const rawRelay = (params.get("r") || params.get("relay") || "").trim();
+  const pin = (params.get("p") || params.get("pin") || "").trim();
+  const label = (params.get("n") || params.get("name") || "").trim();
+  const relayUrl = rawRelay
+    ? normalizeCompactRelayParam(rawRelay)
+    : defaultRelayUrlFromEntry(options.entryUrl);
+  if (!relayUrl) return null;
+  return { relayUrl, hostId, key, pin, label };
+}
+
+/**
+ * Parse either compact `#2.<64c>[&r=...][&p=...][&n=...]` (or bare `2.<64c>`) or legacy
+ * `#v=2&relay=...&host=...&key=...[&pin=...][&name=...]` from a hash string, bare code, or full URL.
+ */
+export function parseFragmentProfile(raw, options = {}) {
   if (!raw || typeof raw !== "string") return null;
-  let fragment = raw.trim();
-  const hashIdx = fragment.indexOf("#");
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  let fragment = trimmed;
+  let entryUrl = options.entryUrl || "";
+  const hashIdx = trimmed.indexOf("#");
   if (hashIdx >= 0) {
-    fragment = fragment.slice(hashIdx + 1);
+    const beforeHash = trimmed.slice(0, hashIdx).trim();
+    if (beforeHash) {
+      entryUrl = beforeHash;
+    }
+    fragment = trimmed.slice(hashIdx + 1).trim();
   }
   if (!fragment) return null;
 
+  if (fragment.startsWith("2.")) {
+    return decodeCompactRelayV2Fragment(fragment, { entryUrl });
+  }
+
   const params = new URLSearchParams(fragment);
   const version = params.get("v");
-  const relayUrl = (params.get("relay") || "").trim();
+  const rawRelay = (params.get("relay") || "").trim();
   const hostId = (params.get("host") || "").trim();
   const key = (params.get("key") || "").trim();
   const pin = (params.get("pin") || "").trim();
   const label = (params.get("name") || "").trim();
 
-  if ((version && version !== "2") || !relayUrl || !hostId || !key) {
-    return null;
-  }
+  if (version && version !== "2") return null;
+  if (!hostId || !key) return null;
+  if (!rawRelay && version !== "2") return null;
+
+  const relayUrl = rawRelay || defaultRelayUrlFromEntry(entryUrl);
   try {
     const parsed = new URL(relayUrl);
     if (!["https:", "http:", "wss:", "ws:"].includes(parsed.protocol)) return null;
@@ -431,6 +653,10 @@ export function parseFragmentProfile(raw) {
     return null;
   }
   return { relayUrl, hostId, key, pin, label };
+}
+
+export function parsePasteInput(raw, options = {}) {
+  return parseFragmentProfile(raw, options);
 }
 
 function isOfficialRelayUrl(relayUrl) {
@@ -5336,10 +5562,14 @@ export class ShellApp {
   }
 
   _consumeLocationHash() {
-    // Read `#v=2&...` fragment and scrub it immediately so secret never lingers in URL/history.
+    // Read `#2.<64c>` or `#v=2&...` fragment and scrub it immediately so secret never lingers in URL/history.
     const rawHash = window.location.hash;
     if (!rawHash) return false;
-    const hashProfile = parseFragmentProfile(rawHash);
+    const entryUrl =
+      window.location.origin && window.location.origin !== "null"
+        ? window.location.origin + (window.location.pathname || "")
+        : "";
+    const hashProfile = parseFragmentProfile(rawHash, { entryUrl });
     try {
       history.replaceState(null, "", window.location.pathname + window.location.search);
     } catch {
@@ -5918,7 +6148,11 @@ export class ShellApp {
   }
 
   _applyParsedLink(rawValue) {
-    const parsed = parseFragmentProfile(rawValue);
+    const entryUrl =
+      typeof window !== "undefined" && window.location?.origin && window.location.origin !== "null"
+        ? window.location.origin + (window.location.pathname || "")
+        : "";
+    const parsed = parsePasteInput(rawValue, { entryUrl });
     if (!parsed) return false;
     this._stopQrScanner();
     const official = isOfficialRelayUrl(parsed.relayUrl);
@@ -6323,7 +6557,7 @@ export class ShellApp {
         : step === "load"
           ? `${t("loadingStageLoad")}${versionSuffix}`
           : t("loadingStageRelay");
-    const routeLabel = `${official ? t("officialBadge") : t("selfHostedBadge")} · ${relayHost}`;
+    const routeLabel = official ? t("officialBadge") : `${t("selfHostedBadge")} · ${relayHost}`;
     const routeSuffix = profile?.ephemeral ? ` · ${t("ephemeralBadge")}` : "";
 
     return `
@@ -6374,12 +6608,18 @@ export class ShellApp {
     const desc = isAuth ? t("statusAuthDesc") : this._statusDescText();
     const isErrTone = isAuth || kind === "error";
     const hostName = profile?.label || shortHostLabel(profile?.hostId);
-    const relayHost = formatRelayHost(profile?.relayUrl || "");
+    const official = isOfficialRelayUrl(profile?.relayUrl || "");
+    const relayDisplay = official ? t("officialBadge") : formatRelayHost(profile?.relayUrl || "");
     const hostIdText = truncateHostId(profile?.hostId || "");
 
     const rows = [
       [t("diagComputer"), escapeHtml(hostName)],
-      [t("diagRelay"), `<span class="mono">${escapeHtml(relayHost || "—")}</span>`],
+      [
+        t("diagRelay"),
+        official
+          ? escapeHtml(relayDisplay)
+          : `<span class="mono">${escapeHtml(relayDisplay || "—")}</span>`,
+      ],
       ...(hostIdText
         ? [[t("diagHostId"), `<span class="mono">${escapeHtml(hostIdText)}</span>`]]
         : []),
@@ -6501,7 +6741,7 @@ export class ShellApp {
             <div class="c-card-head">${headHtml}</div>
             <div class="route-row">
               ${routeBadge}
-              <span class="route-addr mono">${escapeHtml(relayHost)}</span>
+              ${official ? "" : `<span class="route-addr mono">${escapeHtml(relayHost)}</span>`}
             </div>
             ${footerHtml}
           </div>
@@ -6705,7 +6945,9 @@ export class ShellApp {
       const effectiveRelay = isSelfHosted ? this.formState.relayUrl.trim() : OFFICIAL_RELAY_URL;
       const relayHost = formatRelayHost(effectiveRelay);
       const hasPin = Boolean(this.formState.pin.trim());
-      const routeText = `${!isSelfHosted ? t("officialBadge") : t("selfHostedBadge")} · ${relayHost}`;
+      const routeText = !isSelfHosted
+        ? t("officialBadge")
+        : `${t("selfHostedBadge")} · ${relayHost}`;
       const existingHost = hosts.find(
         (h) => h.hostId === this.formState.hostId && h.relayUrl === effectiveRelay,
       );
@@ -6838,7 +7080,7 @@ export class ShellApp {
                 ${KEY_SVG}<span>${escapeHtml(t("manualToggle"))}</span>
               </span>
               <span class="disclosure-right">
-                <span class="default-route-pill mono">${escapeHtml(t("manualDefaultRoute"))}</span>
+                <span class="default-route-pill">${escapeHtml(t("manualDefaultRoute"))}</span>
                 ${CHEVRON_DOWN_SVG}
               </span>
             </button>

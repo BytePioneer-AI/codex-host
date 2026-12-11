@@ -75,11 +75,14 @@ import {
   createProxiedXMLHttpRequestClass,
   createSwRegistrationController,
   createTunnelModuleLoader,
+  decodeCompactRelayV2Fragment,
+  encodeCompactRelayV2Fragment,
   extractDownloadFilename,
   fetchOverSessionNoSw,
   installFileUploadHook,
   installNoSwDomProxies,
   parseFragmentProfile,
+  parsePasteInput,
   parseSrcsetCandidates,
   registerAndBindServiceWorker,
   renameHost,
@@ -4500,14 +4503,16 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
       assert.doesNotMatch(fakeRoot.innerHTML, /name="key"/);
       assert.doesNotMatch(fakeRoot.innerHTML, /relay\.chost\.dev/);
 
-      // Expanding manual credentials reveals official ws.chost.dev route and credential inputs.
+      // Expanding manual credentials reveals official relay label (never raw ws.chost.dev) and credential inputs.
       app.manualExpanded = true;
       app.render();
       assert.match(
         fakeRoot.innerHTML,
         /data-action="toggle-manual-fields"[^>]*aria-expanded="true"/,
       );
-      assert.match(fakeRoot.innerHTML, /ws\.chost\.dev/);
+      assert.doesNotMatch(fakeRoot.innerHTML, /ws\.chost\.dev/);
+      assert.match(fakeRoot.innerHTML, /Default official relay/);
+      assert.match(fakeRoot.innerHTML, /Official Relay/);
       assert.match(fakeRoot.innerHTML, /name="hostId"/);
       assert.match(fakeRoot.innerHTML, /name="key"/);
       assert.doesNotMatch(fakeRoot.innerHTML, /name="pin"/);
@@ -4520,7 +4525,7 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
       assert.match(fakeRoot.innerHTML, /name="pin"/);
 
       // Applying a parsed pairing link transitions immediately to the Parsed Confirmation Card
-      // with editable label, official ws.chost.dev metadata, and edit/repaste escape hatches.
+      // with editable label, localized official relay badge (never raw ws.chost.dev), and edit/repaste escape hatches.
       const applied = app._applyParsedLink(
         "https://app.chost.dev/#v=2&relay=https%3A%2F%2Fws.chost.dev&host=a7f9c2e1b4d806319542ab&key=k_secret_9876543210&name=Studio%20Mac",
       );
@@ -4528,7 +4533,8 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
       assert.equal(app.parsedFromLink, true);
       assert.equal(app.manualExpanded, false);
       assert.match(fakeRoot.innerHTML, /id="ch-parsed-label"[^>]*value="Studio Mac"/);
-      assert.match(fakeRoot.innerHTML, /ws\.chost\.dev/);
+      assert.doesNotMatch(fakeRoot.innerHTML, /ws\.chost\.dev/);
+      assert.match(fakeRoot.innerHTML, /Official Relay/);
       assert.match(fakeRoot.innerHTML, /data-action="edit-parsed"/);
       assert.match(fakeRoot.innerHTML, /data-action="repaste-link"/);
       assert.doesNotMatch(fakeRoot.innerHTML, /name="paste"/);
@@ -4725,7 +4731,8 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
       bridge.signOut();
       assert.equal(JSON.parse(store.get("codexhost.relayV2.hosts.v1")).length, 1);
 
-      // Add a second saved host -> hosts list renders adaptive 2-host grid + "clear all" button.
+      // Add a second saved host -> hosts list renders adaptive 2-host grid + "clear all" button,
+      // hiding raw ws.chost.dev on official host cards while showing custom relay host on self-hosted cards.
       store.set(
         "codexhost.relayV2.hosts.v1",
         JSON.stringify([
@@ -4747,6 +4754,8 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
       assert.match(fakeRoot.innerHTML, /data-action="prompt-clear-all"/);
       assert.match(fakeRoot.innerHTML, /data-action="start-rename"/);
       assert.match(fakeRoot.innerHTML, /data-action="prompt-delete"/);
+      assert.doesNotMatch(fakeRoot.innerHTML, /ws\.chost\.dev/);
+      assert.match(fakeRoot.innerHTML, /relay\.lab\.internal/);
 
       // Direct renameHost helper validates non-empty input and updates persisted entry.
       assert.equal(renameHost("9zxy1234567890abcd", "https://relay.lab.internal", "   "), null);
@@ -4774,5 +4783,119 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
       if (prevDoc === undefined) delete globalThis.document;
       else globalThis.document = prevDoc;
     }
+  });
+
+  it("decodes compact #2.<64c> links, bare 2.<64c> codes, self-hosted &r/&p/&n, and legacy #v=2 links", () => {
+    // Valid canonical 26-char RFC 4648 Base32 hostId (16 bytes) and 43-char unpadded Base64url key (32 bytes).
+    const hostId = "a".repeat(26);
+    const key = Buffer.from(Array.from({ length: 32 }, (_, idx) => (idx * 7 + 13) & 0xff)).toString(
+      "base64url",
+    );
+    const pin = Buffer.from(
+      Array.from({ length: 32 }, (_, idx) => (255 - idx * 5) & 0xff),
+    ).toString("base64url");
+
+    // 1) Official compact URL (89 chars total, no ws.chost.dev)
+    const officialFrag = encodeCompactRelayV2Fragment({
+      hostId,
+      key,
+      relayUrl: "https://ws.chost.dev",
+      webEntryUrl: "https://app.chost.dev",
+    });
+    assert.ok(officialFrag);
+    assert.match(officialFrag, /^2\.[A-Za-z0-9_-]{64}$/);
+    const officialUrl = `https://app.chost.dev/#${officialFrag}`;
+    assert.equal(officialUrl.length, 89);
+    assert.deepEqual(parseFragmentProfile(officialUrl), {
+      relayUrl: "https://ws.chost.dev",
+      hostId,
+      key,
+      pin: "",
+      label: "",
+    });
+
+    // 2) Bare 2.<64c> code pasted directly into input
+    assert.deepEqual(parsePasteInput(officialFrag), {
+      relayUrl: "https://ws.chost.dev",
+      hostId,
+      key,
+      pin: "",
+      label: "",
+    });
+
+    // 3) Self-hosted same-origin omits &r= and resolves to entry origin + path
+    const selfSameFrag = encodeCompactRelayV2Fragment({
+      hostId,
+      key,
+      relayUrl: "https://relay.example.com:8443/edge",
+      webEntryUrl: "https://relay.example.com:8443/edge",
+    });
+    assert.match(selfSameFrag, /^2\.[A-Za-z0-9_-]{64}$/);
+    assert.deepEqual(parseFragmentProfile(`https://relay.example.com:8443/edge/#${selfSameFrag}`), {
+      relayUrl: "https://relay.example.com:8443/edge",
+      hostId,
+      key,
+      pin: "",
+      label: "",
+    });
+
+    // 4) Self-hosted IP + SPKI pin + optional name via official entry
+    const selfIpFrag = encodeCompactRelayV2Fragment({
+      hostId,
+      key,
+      relayUrl: "https://198.51.100.42:8443",
+      webEntryUrl: "https://app.chost.dev",
+      pin,
+      name: "Studio Mac",
+    });
+    assert.ok(selfIpFrag.includes("&r=198.51.100.42:8443"));
+    assert.ok(selfIpFrag.includes(`&p=${pin}`));
+    assert.ok(selfIpFrag.includes("&n=Studio%20Mac"));
+    assert.deepEqual(parsePasteInput(`https://app.chost.dev/#${selfIpFrag}`), {
+      relayUrl: "https://198.51.100.42:8443",
+      hostId,
+      key,
+      pin,
+      label: "Studio Mac",
+    });
+
+    // 5) Self-hosted HTTP keeps explicit http://
+    const selfHttpFrag = encodeCompactRelayV2Fragment({
+      hostId,
+      key,
+      relayUrl: "http://198.51.100.42:8080",
+      webEntryUrl: "https://app.chost.dev",
+    });
+    assert.ok(selfHttpFrag.includes("&r=http://198.51.100.42:8080"));
+    assert.deepEqual(parsePasteInput(selfHttpFrag), {
+      relayUrl: "http://198.51.100.42:8080",
+      hostId,
+      key,
+      pin: "",
+      label: "",
+    });
+
+    // 6) Non-canonical key returns null for compact encoding; invalid 2. returns null on decode
+    assert.equal(encodeCompactRelayV2Fragment({ hostId, key: "short-key" }), null);
+    assert.equal(decodeCompactRelayV2Fragment("2.bad-blob"), null);
+
+    // 7) Legacy #v=2 with omitted relay defaults to official on app.chost.dev and current origin on self-hosted
+    assert.deepEqual(parseFragmentProfile(`https://app.chost.dev/#v=2&host=${hostId}&key=${key}`), {
+      relayUrl: "https://ws.chost.dev",
+      hostId,
+      key,
+      pin: "",
+      label: "",
+    });
+    assert.deepEqual(
+      parseFragmentProfile(`https://relay.example.com/#v=2&host=${hostId}&key=${key}`),
+      {
+        relayUrl: "https://relay.example.com",
+        hostId,
+        key,
+        pin: "",
+        label: "",
+      },
+    );
   });
 });

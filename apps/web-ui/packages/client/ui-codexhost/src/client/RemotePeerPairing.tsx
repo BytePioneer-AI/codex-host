@@ -21,7 +21,7 @@ import type {
 } from "@codexhost/shared-contracts";
 import { ApiError } from "./api.ts";
 import { useConnectDevicesAdapter } from "./connect-devices-host-adapter.ts";
-import { isOfficialRelayV2Host } from "./relay-v2-link.ts";
+import { isOfficialRelayV2Host, parseRelayV2AccessLink } from "./relay-v2-link.ts";
 import {
   BidirectionalIcon,
   CheckMarkIcon,
@@ -109,28 +109,19 @@ function parseRelayV2ShareUrl(raw: string):
       pin?: string;
     }
   | undefined {
-  const parsed = tryParseUrl(raw);
-  if (!parsed || !parsed.hash || parsed.hash.length <= 1) return undefined;
-  const params = new URLSearchParams(parsed.hash.slice(1));
-  if (params.get("v") !== "2") return undefined;
-  const relayUrl = params.get("relay")?.trim();
-  const hostId = params.get("host")?.trim();
-  const pin = params.get("pin")?.trim() || undefined;
-  if (!relayUrl || !hostId) return undefined;
-  const relayParsed = tryParseUrl(relayUrl);
-  if (!relayParsed) return undefined;
+  const parsed = parseRelayV2AccessLink(raw);
+  if (!parsed) return undefined;
   const cleanParams = new URLSearchParams();
   cleanParams.set("v", "2");
-  cleanParams.set("relay", relayUrl.replace(/\/+$/u, ""));
-  cleanParams.set("host", hostId);
-  if (pin) cleanParams.set("pin", pin);
-  const basePath = parsed.pathname.replace(/\/+$/u, "");
+  cleanParams.set("relay", parsed.relayUrl);
+  cleanParams.set("host", parsed.hostId);
+  if (parsed.pin) cleanParams.set("pin", parsed.pin);
   return {
-    origin: `${parsed.origin}${basePath}/#${cleanParams.toString()}`,
-    relayUrl: relayUrl.replace(/\/+$/u, ""),
-    relayHost: relayParsed.host,
-    hostId,
-    ...(pin ? { pin } : {}),
+    origin: `${parsed.entryBaseUrl}/#${cleanParams.toString()}`,
+    relayUrl: parsed.relayUrl,
+    relayHost: parsed.relayHost,
+    hostId: parsed.hostId,
+    ...(parsed.pin ? { pin: parsed.pin } : {}),
   };
 }
 

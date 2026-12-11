@@ -714,6 +714,9 @@
   gap: 8px;
   min-width: 0;
 }
+.v2SetupStep .link {
+  white-space: nowrap;
+}
 .v2StepHeader {
   display: flex;
   align-items: center;

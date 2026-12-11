@@ -455,7 +455,7 @@ export const en = {
   "connectDevices.selfRelay.v2HelpLink": "Print the ready-to-paste pairing link:",
   "connectDevices.selfRelay.v2HelpConnect": "Paste the printed link above and click Enable relay.",
   "connectDevices.selfRelay.title": "Self-hosted encrypted relay",
-  "connectDevices.selfRelay.summary": "Your server and domain · No phone app needed",
+  "connectDevices.selfRelay.summary": "Your own server (domain or IP), no phone app needed",
   "connectDevices.selfRelay.off":
     "Use your own relay server. Like the official relay, it only forwards encrypted traffic.",
   "connectDevices.selfRelay.address": "Relay server address: {host}",
@@ -1974,7 +1974,7 @@ export const zh: Record<ImportLocaleKey, string> = {
   "connectDevices.selfRelay.v2HelpLink": "生成可直接粘贴的配对链接：",
   "connectDevices.selfRelay.v2HelpConnect": "将输出的链接粘贴到上方输入框，点击「启用中转」即可。",
   "connectDevices.selfRelay.title": "自建加密中转",
-  "connectDevices.selfRelay.summary": "自己的服务器和域名 · 手机无需安装应用",
+  "connectDevices.selfRelay.summary": "自己的服务器，支持域名或纯 IP",
   "connectDevices.selfRelay.off": "通过自己的服务器中转，和官方中转一样只转发加密内容。",
   "connectDevices.selfRelay.address": "中转服务器地址：{host}",
   "connectDevices.selfRelay.previewTitle": "启用后，手机将通过下面的地址访问这台电脑：",

@@ -50,6 +50,7 @@ export interface ConnectRelayV2Options {
   connecting(reason?: RelayV2ConnectingReason): void;
   registered(info: RelayV2RegisteredInfo): void;
   stopped(reason: RelayV2StopReason): void;
+  featuresUpdated?: ((features: readonly string[]) => void) | undefined;
   heartbeatTimeoutMs?: number | undefined;
   maxActivePairs?: number | undefined;
   standbyPoolSize?: number | undefined;
@@ -671,9 +672,12 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
             : undefined;
         options.registered({ hostId: registeredHostId, heartbeatIntervalMs });
 
-        // Query /v2/info asynchronously to detect "standby-pool" feature support.
+        // Query /v2/info asynchronously to detect server features (e.g. "standby-pool", "compact-link").
         void fetchRelayV2Info(options.relayUrl, { pin: options.pin }).then((info) => {
           if (closed || finished || attemptGeneration !== controlGeneration) return;
+          if (info?.features) {
+            options.featuresUpdated?.(info.features);
+          }
           if (!info?.features.includes("standby-pool")) return;
           const desired = options.standbyPoolSize ?? serverStandbyCap ?? DEFAULT_STANDBY_POOL_SIZE;
           if (desired <= 0) return;

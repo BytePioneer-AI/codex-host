@@ -23,7 +23,7 @@ import {
   passedThreshold,
   zoneInRect,
 } from "../engine/geometry.ts";
-import { fitOf, measurePaneFits, paneElements, sameFits } from "./measure.ts";
+import { fitOf, measurePaneFits, paneElements, sameFits, stripElementForPane } from "./measure.ts";
 import { useGesture } from "./pointer.ts";
 import { PaneTree, type SizePreview } from "./PaneTree.tsx";
 import { TabLayout, type TabRetention } from "./TabLayout.tsx";
@@ -126,9 +126,7 @@ function hitTest(
   dropZones: "edges" | "horizontal",
 ): DropTarget | undefined {
   for (const [paneId, pane] of paneElements(root)) {
-    const rect = pane.getBoundingClientRect();
-    if (!containsPoint(rect, x, y)) continue;
-    const strip = pane.querySelector<HTMLElement>("[data-dockkit-strip]");
+    const strip = stripElementForPane(root, paneId, pane);
     if (strip !== null && containsPoint(strip.getBoundingClientRect(), x, y)) {
       const tabs = [...strip.querySelectorAll<HTMLElement>("[data-dockkit-tab]")];
       return {
@@ -140,6 +138,8 @@ function hitTest(
         ),
       };
     }
+    const rect = pane.getBoundingClientRect();
+    if (!containsPoint(rect, x, y)) continue;
     const zone =
       dropZones === "horizontal"
         ? canSplit && fitOf(fits, paneId).row

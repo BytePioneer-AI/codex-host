@@ -459,98 +459,6 @@ function PanelChrome({
 }
 
 /**
- * Track each docked pane's active tab chip geometry and drive a FLIP-animated
- * sliding highlight pill (`::before` on `[data-dockkit-strip-tabs]`) across
- * tab switches without modifying `ui-dockkit`.
- */
-function useSlidingTabIndicator(
-  panelRef: RefObject<HTMLDivElement | null>,
-  layout: LayoutState,
-  expanded: boolean,
-): void {
-  const prevByPaneRef = useRef(new Map<string, { left: number; width: number }>());
-
-  useLayoutEffect(() => {
-    const panel = panelRef.current;
-    if (!expanded || panel === null) return;
-
-    const strips = Array.from(panel.querySelectorAll<HTMLElement>("[data-dockkit-strip-tabs]"));
-    const reduced =
-      typeof window !== "undefined" &&
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const observers: ResizeObserver[] = [];
-
-    for (const strip of strips) {
-      const paneId = strip.dataset.dockkitStripTabs ?? "";
-      const activeChip = strip.querySelector<HTMLElement>(
-        '[data-dockkit-tab][aria-selected="true"]',
-      );
-
-      if (activeChip === null || activeChip.hasAttribute("data-dockkit-tab-quiet")) {
-        delete strip.dataset.dshTabIndicator;
-        strip.style.removeProperty("--dsh-tab-x");
-        strip.style.removeProperty("--dsh-tab-w");
-        prevByPaneRef.current.delete(paneId);
-        continue;
-      }
-
-      const measure = () => ({ left: activeChip.offsetLeft, width: activeChip.offsetWidth });
-      const next = measure();
-      if (next.width <= 0) continue;
-
-      const prev = prevByPaneRef.current.get(paneId);
-      prevByPaneRef.current.set(paneId, next);
-
-      const moved =
-        prev !== undefined &&
-        (Math.abs(prev.left - next.left) > 0.5 || Math.abs(prev.width - next.width) > 0.5);
-
-      if (!reduced && moved) {
-        strip.dataset.dshTabIndicator = "snap";
-        strip.style.setProperty("--dsh-tab-x", `${prev.left}px`);
-        strip.style.setProperty("--dsh-tab-w", `${prev.width}px`);
-        // Flush the previous geometry before enabling the slide transition.
-        void strip.offsetWidth;
-        strip.dataset.dshTabIndicator = "slide";
-        strip.style.setProperty("--dsh-tab-x", `${next.left}px`);
-        strip.style.setProperty("--dsh-tab-w", `${next.width}px`);
-      } else {
-        strip.dataset.dshTabIndicator = "ready";
-        strip.style.setProperty("--dsh-tab-x", `${next.left}px`);
-        strip.style.setProperty("--dsh-tab-w", `${next.width}px`);
-      }
-
-      if (typeof ResizeObserver !== "undefined") {
-        const observer = new ResizeObserver(() => {
-          const resized = measure();
-          if (resized.width <= 0) return;
-          const current = prevByPaneRef.current.get(paneId);
-          if (
-            current !== undefined &&
-            Math.abs(current.left - resized.left) <= 0.5 &&
-            Math.abs(current.width - resized.width) <= 0.5
-          ) {
-            return;
-          }
-          prevByPaneRef.current.set(paneId, resized);
-          strip.dataset.dshTabIndicator = "snap";
-          strip.style.setProperty("--dsh-tab-x", `${resized.left}px`);
-          strip.style.setProperty("--dsh-tab-w", `${resized.width}px`);
-        });
-        observer.observe(strip);
-        observer.observe(activeChip);
-        observers.push(observer);
-      }
-    }
-
-    return () => {
-      for (const observer of observers) observer.disconnect();
-    };
-  }, [panelRef, layout, expanded]);
-}
-
-/**
  * The panel: the docked surface with the two controls in its top-right strip,
  * anchored to the frame's right edge and slid off it while collapsed.
  */
@@ -574,7 +482,6 @@ function SidebarPanel(
   } = panel;
   const { expanded } = surface.layout;
   const shown = active && expanded;
-  useSlidingTabIndicator(panelRef, surface.layout, shown);
   const previousShown = useRef(false);
   const openingRef = useRef(false);
   const [, setOpeningTick] = useState(0);
@@ -735,7 +642,7 @@ export function RightbarSeat({
     const element = panelRef.current;
     if (!active || !initialized || element === null) return;
     const DOCK_MOTION_SELECTOR =
-      '[data-dockkit-host="dock"], [data-dockkit-empty], [data-dockkit-divider]';
+      '[data-dockkit-host="dock"], [data-dockkit-pane-header], [data-dockkit-pane-frame], [data-dockkit-empty], [data-dockkit-divider]';
     let motionActive = false;
     let lastVisible: boolean | null = null;
     let lastOffset = Number.NaN;

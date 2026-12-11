@@ -90,3 +90,39 @@ it("does not leave completionUnread set when api-session/status(id, false) races
   list.set(makeList(false, true));
   expect(status()).toMatchObject({ running: false, completionUnread: false });
 });
+
+it("does not allocate retainInfo observers across idle catalog sessions during status publication", () => {
+  const ids = Array.from({ length: 200 }, (_, i) => SessionId(`catalog-${i}`));
+  const byId = Object.fromEntries(
+    ids.map((id) => [
+      id,
+      {
+        id,
+        running: false,
+        agentAvailable: true,
+        displayTitle: `Session ${id}`,
+        retainedBy: {},
+        blank: false,
+        updatedAt: 1,
+      },
+    ]),
+  );
+  const list = createSnapshotStore<SessionListState>({
+    ids,
+    phase: "ready",
+    projectionsBySession: {},
+    byId,
+  });
+  const retainInfoCalls: SessionId[] = [];
+  const ctx = new Context();
+  ctx.provide("remote", { $on: () => () => {} } as Context["remote"]);
+  new UiSession(ctx, {
+    list,
+    retainInfo: (id: SessionId) => {
+      retainInfoCalls.push(id);
+      return createSnapshotStore<SessionRetainInfo>({ referenceCount: 0, retainedBy: {} });
+    },
+    binding: () => undefined,
+  } as unknown as ISessions);
+  expect(retainInfoCalls).toEqual([]);
+});

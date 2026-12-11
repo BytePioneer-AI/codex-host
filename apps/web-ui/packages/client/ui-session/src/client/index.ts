@@ -567,6 +567,9 @@ export class UiSession extends Service {
     if ((this.sessions.list.getSnapshot().byId[sessionId]?.retainedBy.mainView ?? 0) > 0) {
       return true;
     }
+    if (this.current.value.key === sessionId) {
+      return true;
+    }
     return (
       typeof this.sessions.retainInfo === "function" &&
       (this.sessions.retainInfo(sessionId).getSnapshot().retainedBy.mainView ?? 0) > 0
@@ -582,7 +585,9 @@ export class UiSession extends Service {
     ]);
     const next = new Map<SessionId, SessionStatus>();
     for (const id of ids) {
-      if (this.isMain(id)) this.completionUnread.delete(id);
+      if (this.completionUnread.has(id) && this.isMain(id)) {
+        this.completionUnread.delete(id);
+      }
       next.set(id, {
         running: this.running.get(id),
         pendingInteraction: this.pendingSnapshot.get(id),

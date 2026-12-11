@@ -400,4 +400,34 @@ describe("GitWorkbenchStore", () => {
     expect(store.getSnapshot("s1").activeRepoRoot).toBe("/repo");
     expect(store.getSnapshot("s1").selectedTarget).toBeUndefined();
   });
+
+  it("evicts idle session caches beyond maxCachedSessions while protecting subscribed sessions", async () => {
+    const api = createFakeApi();
+    const store = new GitWorkbenchStore({ api, storage: null, maxCachedSessions: 3 });
+
+    const unsubscribeS1 = store.subscribe("s1", () => {});
+    await store.refreshStatus("s1");
+    await store.refreshStatus("s2");
+    await store.refreshStatus("s3");
+    expect(store.cachedSessionCount).toBe(3);
+
+    // Adding s4 evicts oldest unsubscribed session (s2), keeping actively subscribed s1.
+    await store.refreshStatus("s4");
+    expect(store.cachedSessionCount).toBe(3);
+    expect(store.getSnapshot("s1").reposLoaded).toBe(true);
+    expect(store.getSnapshot("s2").reposLoaded).toBe(false);
+    expect(store.getSnapshot("s3").reposLoaded).toBe(true);
+    expect(store.getSnapshot("s4").reposLoaded).toBe(true);
+
+    // Adding s5 evicts s3; unsubscribing s1 and adding s6 then evicts s1.
+    await store.refreshStatus("s5");
+    expect(store.getSnapshot("s3").reposLoaded).toBe(false);
+    expect(store.getSnapshot("s1").reposLoaded).toBe(true);
+
+    unsubscribeS1();
+    await store.refreshStatus("s6");
+    expect(store.cachedSessionCount).toBe(3);
+    expect(store.getSnapshot("s1").reposLoaded).toBe(false);
+    expect(store.getSnapshot("s6").reposLoaded).toBe(true);
+  });
 });

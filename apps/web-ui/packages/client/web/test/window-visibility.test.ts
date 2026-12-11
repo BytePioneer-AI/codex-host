@@ -2,10 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   SHELL_WINDOW_HIDDEN_EVENT,
   WINDOW_HIDDEN_ATTRIBUTE,
+  WINDOW_UNFOCUSED_ATTRIBUTE,
   installWindowVisibilityGate,
   type WindowVisibilityDocument,
   type WindowVisibilityTarget,
 } from "../src/window-visibility.ts";
+import { installWindowDragRecall } from "../src/window-drag/recall.ts";
 
 function createHarness(initial: { documentHidden?: boolean; shellHidden?: boolean } = {}) {
   const attributes = new Map<string, string>();
@@ -52,6 +54,12 @@ function createHarness(initial: { documentHidden?: boolean; shellHidden?: boolea
     doc,
     win,
     isMarkedHidden: () => attributes.has(WINDOW_HIDDEN_ATTRIBUTE),
+    isMarkedUnfocused: () => attributes.has(WINDOW_UNFOCUSED_ATTRIBUTE),
+    emitWindowEvent: (type: "blur" | "focus") => {
+      for (const listener of [...(winListeners.get(type) ?? [])]) {
+        listener({ type } as Event);
+      }
+    },
     setDocumentHidden: (next: boolean) => {
       documentHidden = next;
       for (const listener of [...docListeners]) listener();
@@ -168,5 +176,43 @@ describe("installWindowVisibilityGate", () => {
     for (const listener of listeners) listener();
     dispose();
     expect(listeners.size).toBe(0);
+  });
+
+  it("toggles WINDOW_UNFOCUSED_ATTRIBUTE on blur/focus without marking the window hidden", () => {
+    const harness = createHarness({ documentHidden: false });
+    const dispose = installWindowVisibilityGate({ document: harness.doc, window: harness.win });
+    expect(harness.isMarkedHidden()).toBe(false);
+    expect(harness.isMarkedUnfocused()).toBe(false);
+
+    harness.emitWindowEvent("blur");
+    expect(harness.isMarkedHidden()).toBe(false);
+    expect(harness.isMarkedUnfocused()).toBe(true);
+
+    harness.emitWindowEvent("focus");
+    expect(harness.isMarkedHidden()).toBe(false);
+    expect(harness.isMarkedUnfocused()).toBe(false);
+
+    dispose();
+  });
+});
+
+describe("installWindowDragRecall", () => {
+  it("skips installing the Electron drag recall observer inside the Tauri shell", () => {
+    let scheduled = 0;
+    const doc = {
+      documentElement: {
+        dataset: { platform: "darwin" },
+        hasAttribute: (name: string) => name === "data-tauri-shell",
+      },
+    } as unknown as Document;
+    const dispose = installWindowDragRecall({
+      document: doc,
+      scheduleFrame: () => {
+        scheduled += 1;
+        return () => {};
+      },
+    });
+    expect(scheduled).toBe(0);
+    dispose();
   });
 });

@@ -211,14 +211,18 @@ textarea {
 }
 
 /* Pause CSS animations and drop backdrop blur layers while the desktop window
-   is hidden/minimized or the browser tab is backgrounded to avoid idle CPU and
-   GPU IOSurface compositor retention.
-   Note: because animations pause globally while hidden, animated components
-   must not rely on `animationend` for cleanup. */
+   is hidden/minimized/occluded, the browser tab is backgrounded, or the window
+   is unfocused to avoid idle CPU and GPU IOSurface compositor retention.
+   Note: because animations pause globally while hidden/unfocused, animated
+   components must not rely on `animationend` for cleanup. */
 html[data-codexhost-window-hidden],
 html[data-codexhost-window-hidden] *,
 html[data-codexhost-window-hidden] *::before,
-html[data-codexhost-window-hidden] *::after {
+html[data-codexhost-window-hidden] *::after,
+html[data-codexhost-window-unfocused],
+html[data-codexhost-window-unfocused] *,
+html[data-codexhost-window-unfocused] *::before,
+html[data-codexhost-window-unfocused] *::after {
   animation-play-state: paused !important;
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;

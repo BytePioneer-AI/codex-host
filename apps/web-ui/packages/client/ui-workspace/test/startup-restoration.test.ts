@@ -883,10 +883,17 @@ it("does not eagerly retain never-visited running sessions and bounds visited ba
     assert.deepEqual(byteHarness.warmIds(), [sidebarPinned, run1, extraStopped]);
 
     // Phase 2: viewing currentStopped(36) -> 18 + 27 + 9 + 36 = 90 > 54:
-    // extraStopped(9) is evicted first (total 81 > 54), then background running run1(27) is
-    // evicted (total 54 <= 54); both protected views (sidebarPinned and currentStopped) remain.
+    // extraStopped(9) is evicted first (total 81 > 54), then oldest background running run1(27)
+    // is evicted (total 54 <= 54); sidebarPinned and active mainView currentStopped remain.
     byteHarness.openInMain(currentStopped);
     assert.deepEqual(byteHarness.warmIds(), [sidebarPinned, currentStopped]);
+
+    // Phase 3: sidebarView alone does NOT grant permanent immunity when budget tightens;
+    // increasing currentStopped to 25 (45 effective -> 18 + 45 = 63 > 54) evicts sidebarPinned
+    // while active mainView currentStopped stays protected.
+    byteHarness.setBytes(currentStopped, 25);
+    byteHarness.openInMain(currentStopped);
+    assert.deepEqual(byteHarness.warmIds(), [currentStopped]);
   } finally {
     sidebarRef?.release();
     byteHarness.releaseMain();

@@ -458,7 +458,14 @@ function visiblePendingKind(kind: string | undefined): SessionPendingInteraction
   }
 }
 
-function delegatedChildrenByParent(list: SessionListState): Map<SessionId, SessionSummary[]> {
+const delegatedChildrenCache = new WeakMap<SessionListState, Map<SessionId, SessionSummary[]>>();
+
+/** Index delegated child sessions by parent id once per SessionListState snapshot. */
+export function delegatedChildrenByParent(
+  list: SessionListState,
+): Map<SessionId, SessionSummary[]> {
+  const cached = delegatedChildrenCache.get(list);
+  if (cached !== undefined) return cached;
   const byParent = new Map<SessionId, SessionSummary[]>();
   for (const summary of Object.values(list.byId)) {
     const parentId = threadTreeParentOf(summary, list);
@@ -468,6 +475,7 @@ function delegatedChildrenByParent(list: SessionListState): Map<SessionId, Sessi
     if (children === undefined) byParent.set(key, [summary]);
     else children.push(summary);
   }
+  delegatedChildrenCache.set(list, byParent);
   return byParent;
 }
 

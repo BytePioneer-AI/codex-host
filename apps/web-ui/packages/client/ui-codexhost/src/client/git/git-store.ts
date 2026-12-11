@@ -103,6 +103,7 @@ export interface GitStoreOptions {
   readonly throttleMs?: number;
   readonly commitPageSize?: number;
   readonly storage?: Pick<Storage, "getItem" | "setItem"> | null;
+  readonly maxCachedSessions?: number;
 }
 
 export type AddRepoOutcome =
@@ -115,6 +116,7 @@ const DEFAULT_THROTTLE_MS = 1500;
 const DEFAULT_COMMIT_PAGE_SIZE = 60;
 const AUTO_EXPAND_ALL_LIMIT = 4;
 const AUTO_EXPAND_CHANGED_LIMIT = 3;
+export const DEFAULT_MAX_CACHED_GIT_SESSIONS = 8;
 
 export const INITIAL_GIT_SESSION_STATE: GitSessionState = Object.freeze({
   repos: [],
@@ -343,6 +345,7 @@ export class GitWorkbenchStore {
   private readonly throttleMs: number;
   private readonly commitPageSize: number;
   private readonly storage: Pick<Storage, "getItem" | "setItem"> | null;
+  private readonly maxCachedSessions: number;
 
   private readonly records = new Map<string, SessionInternalRecord>();
   private readonly sessionListeners = new Map<string, Set<() => void>>();
@@ -356,6 +359,10 @@ export class GitWorkbenchStore {
     this.throttleMs = options.throttleMs ?? DEFAULT_THROTTLE_MS;
     this.commitPageSize = options.commitPageSize ?? DEFAULT_COMMIT_PAGE_SIZE;
     this.storage = options.storage === undefined ? defaultStorage() : options.storage;
+    this.maxCachedSessions = Math.max(
+      1,
+      options.maxCachedSessions ?? DEFAULT_MAX_CACHED_GIT_SESSIONS,
+    );
     this.preferences = Object.freeze({
       diffMode: readStoredDiffMode(this.storage),
       fileViewMode: readStoredFileViewMode(this.storage),
@@ -418,12 +425,19 @@ export class GitWorkbenchStore {
       this.sessionListeners.set(sessionId, set);
     }
     set.add(listener);
+    this.touchRecord(sessionId);
     return () => {
       set.delete(listener);
       if (set.size === 0) {
         this.sessionListeners.delete(sessionId);
+        this.evictOverflowSessions();
       }
     };
+  }
+
+  /** Number of cached per-session Git records currently retained in memory. */
+  get cachedSessionCount(): number {
+    return this.records.size;
   }
 
   setActiveSection(sessionId: string, section: GitWorkbenchSection): void {
@@ -1423,22 +1437,46 @@ export class GitWorkbenchStore {
     }
   }
 
+  private touchRecord(sessionId: string): void {
+    const existing = this.records.get(sessionId);
+    if (!existing) return;
+    this.records.delete(sessionId);
+    this.records.set(sessionId, existing);
+  }
+
+  private evictOverflowSessions(protectedSessionId?: string): void {
+    if (this.records.size <= this.maxCachedSessions) return;
+    for (const [candidateId, candidate] of [...this.records.entries()]) {
+      if (this.records.size <= this.maxCachedSessions) break;
+      if (candidateId === protectedSessionId) continue;
+      if ((this.sessionListeners.get(candidateId)?.size ?? 0) > 0) continue;
+      if (candidate.state.busyAction !== undefined || candidate.inFlightStatus !== undefined) {
+        continue;
+      }
+      this.pruneSession(candidateId);
+    }
+  }
+
   private ensureRecord(sessionId: string): SessionInternalRecord {
     let record = this.records.get(sessionId);
-    if (!record) {
-      record = {
-        state: INITIAL_GIT_SESSION_STATE,
-        lastStatusFetchAt: 0,
-        inFlightStatus: undefined,
-        diffAbort: undefined,
-        diffSeq: 0,
-        branchesSeq: 0,
-        commitsSeq: 0,
-        commitFilesSeq: 0,
-        userTouchedExpanded: false,
-      };
+    if (record) {
+      this.records.delete(sessionId);
       this.records.set(sessionId, record);
+      return record;
     }
+    record = {
+      state: INITIAL_GIT_SESSION_STATE,
+      lastStatusFetchAt: 0,
+      inFlightStatus: undefined,
+      diffAbort: undefined,
+      diffSeq: 0,
+      branchesSeq: 0,
+      commitsSeq: 0,
+      commitFilesSeq: 0,
+      userTouchedExpanded: false,
+    };
+    this.records.set(sessionId, record);
+    this.evictOverflowSessions(sessionId);
     return record;
   }
 

@@ -390,6 +390,8 @@ export const HIGHLIGHT_HTML_CACHE_MAX_ENTRIES = 240;
 export const HIGHLIGHT_HTML_CACHE_MAX_BYTES = 24 * 1024 * 1024;
 /** Maximum cached entries kept by {@link highlightLines}. */
 export const HIGHLIGHT_LINES_CACHE_MAX_ENTRIES = 200;
+/** Approximate byte budget for tokenized line runs cached by {@link highlightLines} (16 MiB). */
+export const HIGHLIGHT_LINES_CACHE_MAX_BYTES = 16 * 1024 * 1024;
 
 /** Return true when `code` exceeds the safe tokenization character or line budget. */
 function exceedsHighlightBudget(code: string): boolean {
@@ -463,8 +465,83 @@ export class HighlightHtmlCache {
   }
 }
 
+/** Deterministic byte estimate for a cached {@link highlightLines} entry. */
+export function estimateHighlightLinesBytes(
+  key: string,
+  lines: readonly HighlightSpan[][],
+): number {
+  let bytes = key.length * 2 + 64 + lines.length * 48;
+  for (const line of lines) {
+    for (const span of line) {
+      bytes += 96 + span.text.length * 2;
+      if (typeof span.style.color === "string") {
+        bytes += span.style.color.length * 2;
+      }
+    }
+  }
+  return bytes;
+}
+
+/**
+ * Bounded LRU cache for tokenized line runs, constrained by both entry count
+ * and estimated byte size.
+ */
+export class HighlightLinesCache {
+  private readonly entries = new Map<
+    string,
+    { readonly lines: HighlightSpan[][]; readonly bytes: number }
+  >();
+  private totalBytes = 0;
+
+  constructor(
+    private readonly maxEntries = HIGHLIGHT_LINES_CACHE_MAX_ENTRIES,
+    private readonly maxBytes = HIGHLIGHT_LINES_CACHE_MAX_BYTES,
+  ) {}
+
+  get size(): number {
+    return this.entries.size;
+  }
+
+  get bytes(): number {
+    return this.totalBytes;
+  }
+
+  get(key: string): HighlightSpan[][] | undefined {
+    const entry = this.entries.get(key);
+    if (entry === undefined) return undefined;
+    this.entries.delete(key);
+    this.entries.set(key, entry);
+    return entry.lines;
+  }
+
+  set(key: string, lines: HighlightSpan[][]): void {
+    const bytes = estimateHighlightLinesBytes(key, lines);
+    if (bytes > this.maxBytes || this.maxEntries <= 0) return;
+    const existing = this.entries.get(key);
+    if (existing !== undefined) {
+      this.totalBytes -= existing.bytes;
+      this.entries.delete(key);
+    }
+    this.entries.set(key, { lines, bytes });
+    this.totalBytes += bytes;
+    while (this.entries.size > this.maxEntries || this.totalBytes > this.maxBytes) {
+      const oldest = this.entries.entries().next();
+      /* v8 ignore next -- loop condition guarantees at least one entry exists. */
+      if (oldest.done) break;
+      const [oldestKey, oldestEntry] = oldest.value;
+      this.entries.delete(oldestKey);
+      this.totalBytes -= oldestEntry.bytes;
+    }
+  }
+
+  clear(): void {
+    this.entries.clear();
+    this.totalBytes = 0;
+  }
+}
+
 const htmlCache = new HighlightHtmlCache();
-const linesCache = new Map<string, HighlightSpan[][]>();
+const linesCache = new HighlightLinesCache();
 
 /** Clear the module-wide {@link highlightToHtml} and {@link highlightLines} LRU caches (primarily for tests). */
 export function resetHighlightHtmlCache(): void {
@@ -477,9 +554,12 @@ export function resetHighlightLinesCache(): void {
   linesCache.clear();
 }
 
-/** Report current entry count of the {@link highlightLines} LRU cache. */
-export function getHighlightLinesCacheStats(): { readonly entries: number } {
-  return { entries: linesCache.size };
+/** Report current entry count and estimated byte size of the {@link highlightLines} LRU cache. */
+export function getHighlightLinesCacheStats(): {
+  readonly entries: number;
+  readonly bytes: number;
+} {
+  return { entries: linesCache.size, bytes: linesCache.bytes };
 }
 
 /** Report current entry count and estimated byte size of the {@link highlightToHtml} cache. */
@@ -725,11 +805,7 @@ export function highlightLines(
   if (!ensureGrammar(resolved)) return undefined;
   const cacheKey = `${resolved}\0${code}`;
   const cached = linesCache.get(cacheKey);
-  if (cached !== undefined) {
-    linesCache.delete(cacheKey);
-    linesCache.set(cacheKey, cached);
-    return cached;
-  }
+  if (cached !== undefined) return cached;
   const { tokens } = highlighter().codeToTokens(code, { lang: resolved, theme: "css-variables" });
   // shiki tokenizes `a\nb` into two lines; a trailing newline (`a\n`) adds a
   // third, empty line the caller's own line array does not carry. Drop that
@@ -743,11 +819,5 @@ export function highlightLines(
     line.map((token) => ({ text: token.content, style: { color: token.color } })),
   );
   linesCache.set(cacheKey, highlighted);
-  while (linesCache.size > HIGHLIGHT_LINES_CACHE_MAX_ENTRIES) {
-    const oldest = linesCache.keys().next();
-    /* v8 ignore next */
-    if (oldest.done) break;
-    linesCache.delete(oldest.value);
-  }
   return highlighted;
 }

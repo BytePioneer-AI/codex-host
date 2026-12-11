@@ -290,6 +290,7 @@
 .orbRing {
   position: absolute;
   inset: 0;
+  margin: auto;
   width: 28px;
   height: 28px;
   fill: none;
@@ -460,7 +461,19 @@
   .dock .orbRow {
     min-width: 44px;
     min-height: 44px;
-    justify-content: center;
+  }
+
+  /* Keep the 28px drawing centered in a fixed touch slot across all rows. */
+  .orbGauge {
+    width: 44px;
+  }
+
+  .dockSurface {
+    border-radius: 25px;
+  }
+
+  .dock[data-mode="expanded"] .orbRow[data-dual] .orbValueSlot {
+    max-width: min(230px, calc(var(--orb-available-readout) - 16px));
   }
 }
 

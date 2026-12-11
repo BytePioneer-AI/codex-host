@@ -291,6 +291,40 @@ describe("ops-strip-model", () => {
     },
   );
 
+  it.each([
+    { monthlyUsed: 97, remaining: 3 },
+    { monthlyUsed: 20, remaining: 25 },
+  ])(
+    "keeps a single ring with three windows when monthly usage is $monthlyUsed%",
+    ({ monthlyUsed, remaining }) => {
+      const [account] = summarizeAccountQuotas({
+        locale: "en-US",
+        labels: LABELS,
+        codexAccounts: [],
+        harnessInspections: [
+          {
+            harnessId: "example",
+            harnessName: "Example",
+            account: {
+              credits: {
+                usedPercent: 75,
+                periodType: "five_hour",
+                productUsage: [
+                  { product: "Weekly limit", periodType: "weekly", usagePercent: 50 },
+                  { product: "Monthly limit", periodType: "monthly", usagePercent: monthlyUsed },
+                ],
+              },
+            },
+          },
+        ],
+      });
+      if (!account) throw new Error("Expected a quota account");
+      expect(account.windows).toHaveLength(3);
+      expect(account.tightest?.remainingPercent).toBe(remaining);
+      expect(selectOrbWindowPair(account)).toBeUndefined();
+    },
+  );
+
   it("limits floating orb stack to 3 orbs with accurate overflow count", () => {
     const accounts = summarizeAccountQuotas({
       locale: "en-US",

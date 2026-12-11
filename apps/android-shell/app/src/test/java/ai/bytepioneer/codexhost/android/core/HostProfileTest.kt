@@ -49,7 +49,14 @@ class HostProfileTest {
 
         assertTrue(profileA.matches(linkA))
         assertFalse(profileA.matches(linkB))
-        assertEquals("ws.chost.dev · aaaaaaaa…", profileA.displayAddress)
+        assertEquals("app.chost.dev · aaaaaaaa…", profileA.displayAddress)
+        assertFalse(profileA.displayAddress.contains("ws.chost.dev"))
+
+        val selfHostedLink = PairingLinkParser.parse(
+            "https://app.chost.dev/#v=2&relay=https%3A%2F%2Frelay.example.com%3A8443&host=$hostA&key=secretC",
+        )!!
+        val selfHostedProfile = HostProfile("uuid-c", "Self Hosted", selfHostedLink.origin.address, relayV2 = selfHostedLink.relayV2)
+        assertEquals("relay.example.com · aaaaaaaa…", selfHostedProfile.displayAddress)
 
         val bootUrl = profileA.relayV2!!.buildUrl(linkA.origin, key = "secretA", name = "Work Mac")
         assertEquals(

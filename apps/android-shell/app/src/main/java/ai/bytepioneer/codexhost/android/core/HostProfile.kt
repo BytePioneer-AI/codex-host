@@ -39,9 +39,14 @@ internal data class HostProfile(
     val displayAddress: String
         get() {
             val v2 = relayV2 ?: return origin
-            val relayHost = Origin.parse(v2.relayUrl)?.socketHost ?: v2.relayUrl
+            val parsedRelay = Origin.parse(v2.relayUrl)
+            val labelHost = if (parsedRelay != null && parsedRelay.url.host == OFFICIAL_RELAY_V2_HOST) {
+                Origin.parse(origin)?.socketHost ?: OFFICIAL_WEB_ENTRY_HOST
+            } else {
+                parsedRelay?.socketHost ?: v2.relayUrl
+            }
             val shortHostId = if (v2.hostId.length > 8) "${v2.hostId.take(8)}…" else v2.hostId
-            return "$relayHost · $shortHostId"
+            return "$labelHost · $shortHostId"
         }
 
     fun matches(link: PairingLink): Boolean {
@@ -75,6 +80,9 @@ internal fun normalizeRelayEntryPath(rawPath: String?): String {
     val stripped = withLeading.trimEnd('/')
     return if (stripped.isEmpty()) "/" else "$stripped/"
 }
+
+private const val OFFICIAL_RELAY_V2_HOST = "ws.chost.dev"
+private const val OFFICIAL_WEB_ENTRY_HOST = "app.chost.dev"
 
 private fun encodeFragmentValue(value: String): String =
     URLEncoder.encode(value, "UTF-8").replace("+", "%20")

@@ -6,6 +6,9 @@ import org.junit.Test
 class PairingLinkParserTest {
     private val validHostId = "aaaaaaaaaaaaaaaaaaaaaaaaaa"
     private val validPin = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123456789_"
+    private val tier1cPayload = "bb-kig2SdplKsTX974yGHr9ORSggSAzMmN0pb6gVD-GlDr2rTS877xkJYsUU8OlT"
+    private val tier1cExpectedHostId = "nw72jcqnsj3jssvrgx667degdy"
+    private val tier1cExpectedKey = "v05FKCBIDMyY3SlvqBUP4aUOvatNLzvvGQlixRTw6VM"
 
     @Test fun `normalizes origins and decodes share-link tokens`() {
         val link = PairingLinkParser.parse("  HTTPS://EXAMPLE.net:443/some/path?q=1#token=a%2Bb%3D\n")!!
@@ -89,6 +92,63 @@ class PairingLinkParserTest {
         assertEquals("https://relay.example.com:8443", wssLink.relayV2?.relayUrl)
     }
 
+    @Test fun `parses tier 1C compact relay v2 QR links`() {
+        val official = PairingLinkParser.parse("https://app.chost.dev/#2.$tier1cPayload")!!
+        assertTrue(official.isRelayV2)
+        assertEquals("https://app.chost.dev", official.origin.address)
+        assertEquals(tier1cExpectedKey, official.token)
+        assertEquals(
+            RelayV2Profile("https://ws.chost.dev", tier1cExpectedHostId, "/", null),
+            official.relayV2,
+        )
+        assertNull(official.suggestedName)
+
+        // Matching manual token is accepted; conflicting manual token is rejected.
+        assertEquals(
+            tier1cExpectedKey,
+            PairingLinkParser.parse("https://app.chost.dev/#2.$tier1cPayload", tier1cExpectedKey)!!.token,
+        )
+        assertNull(PairingLinkParser.parse("https://app.chost.dev/#2.$tier1cPayload", "wrong-key"))
+
+        // Self-hosted same-origin (root and subpath)
+        val selfHosted = PairingLinkParser.parse("https://relay.example.com/#2.$tier1cPayload")!!
+        assertEquals(
+            RelayV2Profile("https://relay.example.com", tier1cExpectedHostId, "/", null),
+            selfHosted.relayV2,
+        )
+        val selfHostedSubpath = PairingLinkParser.parse("https://relay.example.com:8443/prefix/#2.$tier1cPayload")!!
+        assertEquals(
+            RelayV2Profile("https://relay.example.com:8443/prefix", tier1cExpectedHostId, "/prefix/", null),
+            selfHostedSubpath.relayV2,
+        )
+
+        // Self-hosted bare IP + SPKI pin
+        val ipPinned = PairingLinkParser.parse("https://203.0.113.10:18443/#2.$tier1cPayload&p=$validPin")!!
+        assertEquals(
+            RelayV2Profile("https://203.0.113.10:18443", tier1cExpectedHostId, "/", validPin),
+            ipPinned.relayV2,
+        )
+
+        // Cross-origin relay override (implicit https://) + pin + name
+        val crossOrigin = PairingLinkParser.parse(
+            "https://app.chost.dev/#2.$tier1cPayload&r=relay.example.com:8443&p=$validPin&n=Studio%20Mac",
+        )!!
+        assertEquals("https://app.chost.dev", crossOrigin.origin.address)
+        assertEquals(tier1cExpectedKey, crossOrigin.token)
+        assertEquals("Studio Mac", crossOrigin.suggestedName)
+        assertEquals("Studio Mac", crossOrigin.defaultDisplayName)
+        assertEquals(
+            RelayV2Profile("https://relay.example.com:8443", tier1cExpectedHostId, "/", validPin),
+            crossOrigin.relayV2,
+        )
+
+        // Explicit http:// relay override
+        val httpRelay = PairingLinkParser.parse(
+            "https://app.chost.dev/#2.$tier1cPayload&r=http%3A%2F%2F192.168.1.5%3A8080",
+        )!!
+        assertEquals("http://192.168.1.5:8080", httpRelay.relayV2?.relayUrl)
+    }
+
     @Test fun `parses compact relay v2 fragment links`() {
         val official = PairingLinkParser.parse("https://app.chost.dev/#$validHostId.compactSecret_1")!!
         assertTrue(official.isRelayV2)
@@ -131,7 +191,23 @@ class PairingLinkParserTest {
             "https://app.chost.dev/#v=2&relay=https%3A%2F%2Fws.chost.dev&host=$validHostId&key=x&pin=short",
             "https://app.chost.dev/#v=2&relay=https%3A%2F%2Fws.chost.dev&host=$validHostId&key=x&pin=",
             "https://app.chost.dev/#v=2&relay=https%3A%2F%2Fws.chost.dev&host=$validHostId&key=a&key=b",
+            "https://app.chost.dev/#2.",
+            "https://app.chost.dev/#2.${tier1cPayload.dropLast(1)}",
+            "https://app.chost.dev/#2.${tier1cPayload}A",
+            "https://app.chost.dev/#2.${tier1cPayload.dropLast(1)}+",
+            "https://app.chost.dev/#2.${tier1cPayload.dropLast(1)}/",
+            "https://app.chost.dev/#2.${tier1cPayload.dropLast(1)}=",
+            "https://app.chost.dev/#2.$tier1cPayload&r=",
+            "https://app.chost.dev/#2.$tier1cPayload&r=/relative",
+            "https://app.chost.dev/#2.$tier1cPayload&r=javascript%3Aalert(1)",
+            "https://app.chost.dev/#2.$tier1cPayload&r=ftp%3A%2F%2Fevil.example",
+            "https://app.chost.dev/#2.$tier1cPayload&p=short",
+            "https://app.chost.dev/#2.$tier1cPayload&p=",
+            "https://app.chost.dev/#2.$tier1cPayload&n=a&n=b",
         ).forEach { assertNull(it, PairingLinkParser.parse(it)) }
+
+        // Malformed Tier 1C payload must not fall back to legacy manual-token mode.
+        assertNull(PairingLinkParser.parse("https://app.chost.dev/#2.${tier1cPayload.dropLast(4)}", "manual"))
 
         assertNull(
             PairingLinkParser.parse(

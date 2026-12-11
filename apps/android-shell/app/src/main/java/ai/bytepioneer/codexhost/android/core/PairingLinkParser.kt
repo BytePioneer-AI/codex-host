@@ -2,6 +2,7 @@ package ai.bytepioneer.codexhost.android.core
 
 import java.net.URI
 import java.net.URLDecoder
+import java.util.Base64
 import java.util.Locale
 
 internal class PairingLink(
@@ -32,6 +33,11 @@ internal class PairingLink(
 internal object PairingLinkParser {
     private const val OFFICIAL_WEB_ENTRY_HOST = "app.chost.dev"
     private const val OFFICIAL_RELAY_V2_URL = "https://ws.chost.dev"
+    private const val BASE32_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567"
+    private const val TIER1C_PREFIX = "2."
+    private const val TIER1C_RAW_BYTES = 48
+    private const val TIER1C_HOST_BYTES = 16
+    private val TIER1C_PAYLOAD_PATTERN = Regex("^[A-Za-z0-9_-]{64}$")
     private val COMPACT_HOST_ID_PATTERN = Regex("^[a-z2-7]{26}$")
     private val V2_HOST_ID_PATTERN = Regex("^[A-Za-z0-9_-]{1,128}$")
 
@@ -46,6 +52,9 @@ internal object PairingLinkParser {
         val rawFragment = uri.rawFragment.orEmpty()
 
         if (rawFragment.isNotEmpty()) {
+            if (isTier1CCompactCandidate(rawFragment)) {
+                return parseTier1CCompactRelayV2(uri, origin, rawFragment, manualToken)
+            }
             if (isCompactRelayV2Candidate(rawFragment)) {
                 return parseCompactRelayV2(uri, origin, rawFragment, manualToken)
             }
@@ -128,6 +137,103 @@ internal object PairingLinkParser {
         )
     }
 
+    private fun isTier1CCompactCandidate(rawFragment: String): Boolean {
+        val firstSegment = rawFragment.substringBefore('&')
+        return firstSegment.startsWith(TIER1C_PREFIX) && '=' !in firstSegment
+    }
+
+    private fun parseTier1CCompactRelayV2(
+        uri: URI,
+        origin: Origin,
+        rawFragment: String,
+        manualToken: String,
+    ): PairingLink? {
+        val amp = rawFragment.indexOf('&')
+        val firstSegment = if (amp >= 0) rawFragment.substring(0, amp) else rawFragment
+        val payload = firstSegment.removePrefix(TIER1C_PREFIX)
+        if (!TIER1C_PAYLOAD_PATTERN.matches(payload)) return null
+
+        val decoded = try {
+            Base64.getUrlDecoder().decode(payload)
+        } catch (_: IllegalArgumentException) {
+            return null
+        }
+        if (decoded.size != TIER1C_RAW_BYTES) return null
+
+        val hostId = encodeBase32Lower(decoded.copyOfRange(0, TIER1C_HOST_BYTES))
+        val key = Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(decoded.copyOfRange(TIER1C_HOST_BYTES, TIER1C_RAW_BYTES))
+        if (!isToken(key)) return null
+        if (manualToken.isNotEmpty() && manualToken != key) return null
+
+        val fields = if (amp >= 0) {
+            parseFragmentFields(rawFragment.substring(amp + 1)) ?: return null
+        } else {
+            emptyMap()
+        }
+
+        val entryPath = normalizeSafeEntryPath(uri.rawPath) ?: return null
+        val relayUrl = if ("r" in fields) {
+            normalizeCompactRelayParam(fields["r"].orEmpty()) ?: return null
+        } else {
+            defaultRelayUrl(origin, entryPath)
+        }
+
+        val rawPin = fields["p"]?.trim()
+        val pin = when {
+            rawPin == null -> null
+            SpkiPinVerifier.isValidPin(rawPin) -> rawPin
+            else -> return null
+        }
+
+        val suggestedName = fields["n"]?.trim()?.takeIf { it.isNotEmpty() }?.take(80)
+        return PairingLink(
+            origin = origin,
+            token = key,
+            relayV2 = RelayV2Profile(
+                relayUrl = relayUrl,
+                hostId = hostId,
+                entryPath = entryPath,
+                pin = pin,
+            ),
+            suggestedName = suggestedName,
+        )
+    }
+
+    private fun normalizeCompactRelayParam(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed.startsWith('/')) return null
+        val withScheme = if ("://" in trimmed) trimmed else "https://$trimmed"
+        return normalizeRelayUrl(withScheme)
+    }
+
+    private fun defaultRelayUrl(origin: Origin, entryPath: String): String =
+        if (origin.secure && origin.url.host == OFFICIAL_WEB_ENTRY_HOST && origin.url.port == 443) {
+            OFFICIAL_RELAY_V2_URL
+        } else {
+            val basePath = entryPath.trimEnd('/')
+            "${origin.address}$basePath"
+        }
+
+    private fun encodeBase32Lower(bytes: ByteArray): String {
+        val out = StringBuilder((bytes.size * 8 + 4) / 5)
+        var bits = 0
+        var value = 0
+        for (byte in bytes) {
+            value = (value shl 8) or (byte.toInt() and 0xFF)
+            bits += 8
+            while (bits >= 5) {
+                bits -= 5
+                out.append(BASE32_ALPHABET[(value ushr bits) and 0x1F])
+            }
+            value = value and ((1 shl bits) - 1)
+        }
+        if (bits > 0) {
+            out.append(BASE32_ALPHABET[(value shl (5 - bits)) and 0x1F])
+        }
+        return out.toString()
+    }
+
     private fun isCompactRelayV2Candidate(rawFragment: String): Boolean {
         if ('=' in rawFragment || '&' in rawFragment) return false
         val dot = rawFragment.indexOf('.')
@@ -149,12 +255,7 @@ internal object PairingLinkParser {
         if (manualToken.isNotEmpty() && manualToken != fragmentKey) return null
 
         val entryPath = normalizeSafeEntryPath(uri.rawPath) ?: return null
-        val relayUrl = if (origin.secure && origin.url.host == OFFICIAL_WEB_ENTRY_HOST && origin.url.port == 443) {
-            OFFICIAL_RELAY_V2_URL
-        } else {
-            val basePath = entryPath.trimEnd('/')
-            "${origin.address}$basePath"
-        }
+        val relayUrl = defaultRelayUrl(origin, entryPath)
         return PairingLink(
             origin = origin,
             token = fragmentKey,

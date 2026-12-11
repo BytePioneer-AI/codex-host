@@ -1,9 +1,10 @@
 import { z } from "zod";
 import { hostThreadIdSchema } from "./ids.js";
+import { NATIVE_CODEX_GOAL_MAX_OBJECTIVE_CHARS } from "./web-constants.js";
 
 export const NATIVE_CODEX_GOAL_METHOD = "codexhost/thread/goal";
 export const nativeCodexGoalInvocation = /^\/goal(?:\s|$)/u;
-export const NATIVE_CODEX_GOAL_MAX_OBJECTIVE_CHARS = 4_000;
+export { NATIVE_CODEX_GOAL_MAX_OBJECTIVE_CHARS };
 
 const thread = { threadId: hostThreadIdSchema };
 export const nativeCodexGoalRequestSchema = z.discriminatedUnion("action", [

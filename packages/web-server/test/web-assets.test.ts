@@ -765,9 +765,10 @@ it("injects an inline boot recovery watchdog that reloads once, prevents loops, 
       get winListenerCount() {
         return [...winListeners.values()].reduce((sum, set) => sum + set.size, 0);
       },
-      emitScriptError(src: string) {
+      emitScriptError(src: string, attrs?: Record<string, string>) {
         const target = makeEl("script");
         target.setAttribute("src", src);
+        for (const [k, v] of Object.entries(attrs ?? {})) target.setAttribute(k, v);
         for (const fn of [...(winListeners.get("error") ?? [])]) {
           fn({ target });
         }
@@ -849,7 +850,21 @@ it("injects an inline boot recovery watchdog that reloads once, prevents loops, 
   assert.equal(slowDesktop.reloadCount, 1);
   slowDesktop.mountRootChild();
 
-  // 5. Shells with native recovery skip the web watchdog completely.
+  // 5. Cross-origin CDN scripts trigger recovery only when marked with data-codexhost-boot-script="1".
+  const cdnUnmarked = runHarness({});
+  cdnUnmarked.emitScriptError("https://cdn.example/v1/assets/index-stale.js");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(cdnUnmarked.reloadCount, 0);
+  assert.equal(findById(cdnUnmarked.documentElement, "codexhost-boot-recovery"), null);
+
+  const cdnMarked = runHarness({});
+  cdnMarked.emitScriptError("https://cdn.example/v1/assets/index-stale.js", {
+    "data-codexhost-boot-script": "1",
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(cdnMarked.reloadCount, 1);
+
+  // 6. Shells with native recovery skip the web watchdog completely.
   for (const desktopGlobals of [
     { dshDesktop: {} },
     { dshDesktopBoot: {} },

@@ -4,6 +4,7 @@ import {
 } from "./harness-enablement.js";
 import { jsonObjectSchema } from "./json-value.js";
 import { z } from "zod";
+import { RELATED_THREADS_HOST_READ_METHOD, relatedThreadKindSchema } from "./related-threads.js";
 import { harnessModelRefSchema, harnessThinkingOptionIdSchema } from "./harness-models.js";
 import { harnessPermissionModeIdSchema } from "./harness-permission-modes.js";
 import { harnessIdSchema } from "./ids.js";
@@ -86,6 +87,8 @@ export const GROUP_ROOMS_CAPABILITY = "groupRoomsV1";
 export const AGENT_ROLES_CAPABILITY = "agentRolesV1";
 export const GROUP_TURN_NOTIFICATIONS_CAPABILITY = "groupTurnNotificationsV1";
 export const HARNESS_ACCOUNTS_CHANGED_CAPABILITY = "harnessAccountsChangedV1";
+export const RELATED_THREADS_CHANGED_CAPABILITY = "relatedThreadsChangedV1";
+export const LIVE_DELTA_CAPABILITY = "liveDeltaV1";
 const threadSectionName = z.string().trim().min(1);
 const threadSectionId = z.string().min(1);
 const threadSectionAppearance = z.object({
@@ -221,6 +224,7 @@ export const CLIENT_CHANNEL_METHODS = [
   "codexhost/thread/inspect",
   "codexhost/thread/usage/inspect",
   "codexhost/thread/ownership/list",
+  RELATED_THREADS_HOST_READ_METHOD,
   "codexhost/thread/model/select",
   "codexhost/thread/thinking/select",
   "codexhost/thread/permission-mode/select",
@@ -396,6 +400,16 @@ export const clientChannelEventSchema = z.discriminatedUnion("type", [
     revision: hostExtensionRevisionSchema,
   }),
   z.object({
+    type: z.literal("item-delta"),
+    cursor: clientChannelCursorSchema,
+    threadId: z.string().min(1),
+    turnId: z.string().min(1),
+    itemId: z.string().min(1),
+    kind: z.enum(["text", "reasoning", "command"]),
+    offset: z.number().int().nonnegative(),
+    delta: z.string(),
+  }),
+  z.object({
     type: z.literal("hello"),
     version: z.literal(1),
     cursor: clientChannelCursorSchema,
@@ -408,6 +422,13 @@ export const clientChannelEventSchema = z.discriminatedUnion("type", [
     method: z.string().min(1),
     groupNotificationPending: z.boolean().optional(),
     groupNotificationSuppressed: z.boolean().optional(),
+  }),
+  z.object({
+    type: z.literal("related-threads-changed"),
+    cursor: clientChannelCursorSchema,
+    parentId: z.string().min(1),
+    kind: relatedThreadKindSchema,
+    childId: z.string().min(1).optional(),
   }),
 ]);
 export type ClientChannelEvent = z.infer<typeof clientChannelEventSchema>;

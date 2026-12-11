@@ -8,6 +8,7 @@ import {
   GROUP_ROOMS_CAPABILITY,
   GROUP_TURN_NOTIFICATIONS_CAPABILITY,
   HARNESS_ACCOUNTS_CHANGED_CAPABILITY,
+  RELATED_THREADS_CHANGED_CAPABILITY,
   EXTENSION_AUTO_STAR_GET_METHOD,
   EXTENSION_AUTO_STAR_SET_METHOD,
   EXTENSION_STAR_BACKFILL_GET_METHOD,
@@ -23,6 +24,7 @@ import {
   isHostExtensionManagementMethod,
   PEER_DELEGATION_CHANNEL_METHOD,
   PEER_WATCH_NUDGE_METHOD,
+  RELATED_THREADS_HOST_READ_METHOD,
   PRODUCT_TELEMETRY_SET_METHOD,
   PRODUCT_TELEMETRY_SIGNAL_METHOD,
 } from "@codexhost/shared-contracts";
@@ -38,7 +40,7 @@ export function isLocalOwnerRequest(
   authEnabled: boolean,
   requestAuth: Pick<RequestAuth, "credential" | "local"> | undefined,
 ): boolean {
-  if (trust.relaySockets.has(request.socket)) return false;
+  if (trust.isRelay(request)) return false;
   if (!isLocalConnection(request)) return false;
   if (authEnabled) {
     return requestAuth?.local === true && requestAuth.credential === LOCAL_CREDENTIAL;
@@ -97,6 +99,8 @@ export async function serveChClientGateway(
         url.searchParams.get(GROUP_TURN_NOTIFICATIONS_CAPABILITY) === "1";
       const supportsHarnessAccountsChanged =
         url.searchParams.get(HARNESS_ACCOUNTS_CHANGED_CAPABILITY) === "1";
+      const supportsRelatedThreadsChanged =
+        url.searchParams.get(RELATED_THREADS_CHANGED_CAPABILITY) === "1";
       const stop = channel.subscribe((event) => {
         if (event.type === "connection") {
           if (!event.online && !response.writableEnded && !response.destroyed) {
@@ -127,7 +131,8 @@ export async function serveChClientGateway(
           (event.type === "groups-changed" && !supportsGroups) ||
           (event.type === "roles-changed" && !supportsRoles) ||
           (event.type === "group-turn-notification" && !supportsGroupTurnNotifications) ||
-          (event.type === "harness-accounts-changed" && !supportsHarnessAccountsChanged);
+          (event.type === "harness-accounts-changed" && !supportsHarnessAccountsChanged) ||
+          (event.type === "related-threads-changed" && !supportsRelatedThreadsChanged);
         const frame = hidden
           ? { type: "hello", version: 1, cursor: event.cursor, reset: true }
           : event;
@@ -176,6 +181,15 @@ export async function serveChClientGateway(
           error: {
             code: -32601,
             message: "Peer delegation must use /api/peer/v1/delegation",
+          },
+        });
+        return;
+      }
+      if (input.method === RELATED_THREADS_HOST_READ_METHOD) {
+        await reply(403, {
+          error: {
+            code: -32601,
+            message: "Related Thread Host read is internal to the Web server",
           },
         });
         return;

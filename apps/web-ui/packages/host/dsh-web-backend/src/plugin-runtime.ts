@@ -11,6 +11,8 @@ import { resolve as resolveImport } from "import-meta-resolve";
 import { pathToFileURL } from "node:url";
 import { readWebPluginBundle, type WebPluginBundle } from "./plugin-bundles.ts";
 import { sharePluginRuntime } from "./plugin-resolution.ts";
+import { DiskBackedClientAssets } from "./disk-client-assets.ts";
+import type { ClientAssets } from "./client-assets.ts";
 
 /** Per-installation entry ownership; patch files remain original, read-only package inputs. */
 class PackageTree extends EntryTree {
@@ -73,6 +75,10 @@ export async function mountWebPlugins(
 ): Promise<WebPluginRuntime> {
   let scope!: Context;
   let events!: WebRoute["handler"];
+  let clients!: ClientAssets;
+  let diskClients: DiskBackedClientAssets | undefined;
+  const watchBundles = options.watchBundles ?? true;
+  const diskBackedBuiltins = options.diskBackedBuiltins === true;
   const lifetime = ctx.plugin(async (child: Context) => {
     scope = child;
     await child.plugin(Loader, { baseUrl: new URL(".", import.meta.url).href });
@@ -85,22 +91,38 @@ export async function mountWebPlugins(
       ...(options.reserved === undefined ? {} : { reserved: options.reserved }),
     });
     // No second HTTP listener: the carrier serves this registry through its public API.
-    await child.plugin(ClientModules, { sources: options.builtins, registerWeb: false });
+    await child.plugin(ClientModules, {
+      sources: diskBackedBuiltins ? [] : options.builtins,
+      registerWeb: false,
+    });
+    const rawClients = child.get("clientModules") as ClientModules;
+    if (diskBackedBuiltins) {
+      diskClients = new DiskBackedClientAssets({
+        sources: options.builtins,
+        externalClients: rawClients,
+      });
+      clients = diskClients;
+    } else {
+      clients = rawClients;
+    }
     // Only the built-in transport receives this route port. User packages retain the
     // reserved-path WebServer above, including its /plugins protection.
-    await child.isolate("webServer").plugin(async (transport: Context) => {
+    const transportScope = diskBackedBuiltins
+      ? child.isolate("webServer").isolate("clientModules")
+      : child.isolate("webServer");
+    await transportScope.plugin(async (transport: Context) => {
+      if (diskBackedBuiltins) transport.provide("clientModules", clients);
       transport.provide("webServer", {
         register(route: WebRoute) {
           events = route.handler;
           return () => {};
         },
       });
-      await transport.plugin(ClientHmr);
+      await transport.plugin(ClientHmr, { watchBundles });
     });
   });
   try {
     await lifetime;
-    const clients = scope.get("clientModules") as ClientModules;
     const webServer = scope.get("webServer") as WebServer;
     const loader = scope.get("loader") as Loader;
     const remove = async (id: string): Promise<void> => {
@@ -162,9 +184,13 @@ export async function mountWebPlugins(
       handle: (req, res) => webServer.handle(req, res),
       upgrade: (req, socket, head) => webServer.upgrade(req, socket, head),
       renderIndex: (html) => webServer.renderIndex(html),
-      close: () => lifetime.dispose(),
+      close: async () => {
+        diskClients?.dispose();
+        await lifetime.dispose();
+      },
     };
   } catch (error) {
+    diskClients?.dispose();
     await lifetime.dispose();
     throw error;
   }

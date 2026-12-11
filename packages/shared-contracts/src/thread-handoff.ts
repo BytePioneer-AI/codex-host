@@ -6,9 +6,8 @@ const nonBlankTextSchema = z.string().refine((value) => value.trim().length > 0,
   message: "Value must not be empty or whitespace",
 });
 
-export const THREAD_HANDOFF_METHOD = "codexhost/thread/handoff";
+export { THREAD_HANDOFF_METHOD, WEB_HANDOFF_PROJECTION } from "./web-constants.js";
 export const THREAD_HANDOFF_CAPABILITIES_METHOD = "codexhost/thread/handoff/capabilities";
-export const WEB_HANDOFF_PROJECTION = "codexhostHandoff";
 
 export const threadHandoffCapabilitiesResultSchema = z.object({ watchRebindV1: z.boolean() });
 export type ThreadHandoffCapabilitiesResult = z.infer<typeof threadHandoffCapabilitiesResultSchema>;

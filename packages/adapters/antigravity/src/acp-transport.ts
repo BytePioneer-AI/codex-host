@@ -96,6 +96,38 @@ async function sweepPosixProcessGroup(pid: number, timeoutMs: number): Promise<v
   }
 }
 
+const ACTIVE_ACP_CHILDREN = new Set<ChildProcessWithoutNullStreams>();
+let parentExitHookInstalled = false;
+
+function cleanupActiveAcpChildrenOnParentExit(): void {
+  for (const child of ACTIVE_ACP_CHILDREN) {
+    if (child.exitCode === null && child.signalCode === null) {
+      try {
+        signalProcessGroup(child, "SIGTERM");
+      } catch {
+        // Best-effort orphan prevention during synchronous process exit.
+      }
+    }
+  }
+  ACTIVE_ACP_CHILDREN.clear();
+}
+
+function trackActiveAcpChild(child: ChildProcessWithoutNullStreams): void {
+  ACTIVE_ACP_CHILDREN.add(child);
+  if (!parentExitHookInstalled) {
+    parentExitHookInstalled = true;
+    process.once("exit", cleanupActiveAcpChildrenOnParentExit);
+  }
+}
+
+function untrackActiveAcpChild(child: ChildProcessWithoutNullStreams): void {
+  ACTIVE_ACP_CHILDREN.delete(child);
+  if (ACTIVE_ACP_CHILDREN.size === 0 && parentExitHookInstalled) {
+    parentExitHookInstalled = false;
+    process.off("exit", cleanupActiveAcpChildrenOnParentExit);
+  }
+}
+
 export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
   readonly skipPermissions: boolean;
   #child: ChildProcessWithoutNullStreams | null = null;
@@ -165,19 +197,22 @@ export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
         windowsVerbatimArguments: invocation.windowsVerbatimArguments,
       });
       this.#child = child;
+      trackActiveAcpChild(child);
       child.stderr.on("data", (chunk: Buffer) => {
         this.#stderrRaw = (this.#stderrRaw + chunk.toString()).slice(-32_000);
       });
-      child.on("error", (error: NodeJS.ErrnoException) =>
+      child.on("error", (error: NodeJS.ErrnoException) => {
+        untrackActiveAcpChild(child);
         this.#fault(
           new AntigravityTransportError(
             error.code === "ENOENT" ? "notInstalled" : "unavailable",
             error.message,
             { diagnostic: this.#stderr },
           ),
-        ),
-      );
+        );
+      });
       child.on("exit", (code, signal) => {
+        untrackActiveAcpChild(child);
         // Sweep immediately on unexpected exit so orphan grandchildren cannot survive
         // and the group PID is reaped once before the OS can recycle it.
         void this.#sweepProcessGroupOnce(child.pid, this.options.closeTimeoutMs ?? 2000).catch(
@@ -546,6 +581,7 @@ export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
         }
       }
       await this.#sweepProcessGroupOnce(pid, timeout);
+      untrackActiveAcpChild(child);
     }
     this.#connection = null;
     this.#child = null;

@@ -2221,7 +2221,8 @@ export class PiAdapter implements HarnessAdapter {
   readonly liveCommandCatalog = true;
   readonly harnessId: HarnessId = piHarnessId;
   readonly subagents: HarnessSubagentCapability = {
-    readSnapshot: async ({ parent, nativeSubagentId, cwd }) => {
+    supportsAvailableOnly: true,
+    readSnapshot: async ({ parent, nativeSubagentId, cwd, availableOnly }) => {
       let transport: PiTurnTransport | undefined;
       try {
         if (this.#closePromise || parent.harnessId !== this.harnessId) {
@@ -2233,15 +2234,27 @@ export class PiAdapter implements HarnessAdapter {
         const live = [...this.#sessions].find((session) =>
           session.ownsNativeSession(parent.nativeSessionId),
         );
+        if (live && gotgenes) return await live.readGotgenesChild(gotgenes, cwd);
+        if (live && workflow)
+          return await readPiWorkflowChild(
+            await live.readSubagentHistory(cwd),
+            parent.nativeSessionId,
+            workflow,
+          );
+        // Native async inspection can reconcile run state even on an existing transport.
+        if (availableOnly)
+          return {
+            ok: false,
+            error: {
+              code: "unsupported",
+              message: live
+                ? "Pi async Subagent inspection may update native state"
+                : "Pi Subagent requires a live parent transport",
+              retryable: false,
+            },
+          };
         let reply: PiSubagentInspection;
         if (live) {
-          if (gotgenes) return await live.readGotgenesChild(gotgenes, cwd);
-          if (workflow)
-            return await readPiWorkflowChild(
-              await live.readSubagentHistory(cwd),
-              parent.nativeSessionId,
-              workflow,
-            );
           reply = await live.inspectSubagent(nativeSubagentId, cwd);
         } else {
           const sessionFile = sessionFileFromRef(parent);

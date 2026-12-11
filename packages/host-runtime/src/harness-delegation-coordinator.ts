@@ -753,14 +753,12 @@ export class HarnessDelegationCoordinator {
     }
     const { thread, turns, busy } = source;
     const snapshot = projectDelegationThreadSnapshot({
+      ...input,
       threadId: thread.id,
       harnessId: thread.harnessId,
       thread: thread.thread,
       turns,
       running: busy,
-      view: input.view,
-      ...(input.from !== undefined ? { from: input.from } : {}),
-      ...(input.to !== undefined ? { to: input.to } : {}),
     });
     const delegation = await this.#repository.getDelegationByChild(
       hostThreadIdSchema.parse(thread.id),

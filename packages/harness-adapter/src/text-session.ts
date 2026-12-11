@@ -731,10 +731,15 @@ export interface HarnessSession {
 }
 
 export interface HarnessSubagentCapability {
+  /** Opts into availableOnly reads. Older plugins must never be called with this restriction. */
+  readonly supportsAvailableOnly?: true;
   readSnapshot(input: {
     parent: NativeSessionRef;
     nativeSubagentId: string;
     cwd: string;
+    /** Use only existing native state or durable transcripts. Return unsupported if reading
+     * would require starting/resuming a Session, transport or broker, or writing native state. */
+    availableOnly?: true;
   }): Promise<HarnessResult<HostThreadSnapshot>>;
 }
 

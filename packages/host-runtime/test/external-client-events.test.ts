@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, open, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -12,6 +12,7 @@ import {
   type DelegationThreadSnapshot,
   type DelegationThreadStatus,
 } from "../src/delegation-types.js";
+import { watchSetRecord } from "../src/delegation-watch-set.js";
 import { DelegationWatchService } from "../src/delegation-watch.js";
 import { ClientEventLog, type NewClientEvent } from "../src/external-client-events.js";
 import { externalClientEventStream, externalClientRouter } from "../src/external-client-routes.js";
@@ -56,6 +57,70 @@ describe("client event log", () => {
     // Each client sees only its own log.
     expect((await log.read("other", 0)).events).toEqual([]);
   });
+
+  it.each(["mkdir", "append"] as const)(
+    "handles a watch set event failure at %s",
+    async (stage) => {
+      const log = new ClientEventLog({ directory, retentionDays: 7 });
+      let completed = false;
+      const service = new DelegationWatchService(
+        {
+          send: async () => {
+            throw new Error("unexpected send");
+          },
+          read: async ({ threadId }) => ({
+            threadId,
+            harnessId: "pi",
+            status: completed ? "completed" : "running",
+            turn: null,
+            progress: [],
+            result: { availability: "pending" },
+          }),
+        },
+        { pollIntervalMs: 20, clientEvents: log },
+      );
+      const clientPath = path.join(directory, "bot");
+      const probe = await open(path.join(directory, "probe"), "w");
+      const prototype = Object.getPrototypeOf(probe) as typeof probe;
+      await probe.close();
+      const write = vi.spyOn(prototype, "appendFile");
+      try {
+        if (stage === "mkdir") await writeFile(clientPath, "occupied");
+        else write.mockRejectedValueOnce(new Error("append outcome unknown"));
+        const input = {
+          notifyThreadId: "client:bot",
+          members: [{ threadId: "a" }],
+        };
+        const result = await service.watchAll(watchSetRecord(input));
+        const query = () => service.getWatchSetSnapshot(result);
+        completed = true;
+        if (stage === "mkdir") {
+          // Wait for the refused attempt to return from inFlight to pendingDelivery.
+          await vi.waitFor(async () => {
+            const row = await query();
+            expect(row.deliveryState).toBe("pendingDelivery");
+            expect(row.revision).toBeGreaterThanOrEqual(5);
+          });
+          await rm(clientPath);
+          await vi.waitFor(async () =>
+            expect(await query()).toMatchObject({ deliveryState: "delivered" }),
+          );
+          expect((await log.read("bot", 0)).events).toMatchObject([
+            { type: "watch-all", reason: "allCompleted" },
+          ]);
+        } else {
+          await vi.waitFor(async () =>
+            expect(await query()).toMatchObject({ deliveryState: "deliveryUnknown" }),
+          );
+          service.nudge();
+          expect(write).toHaveBeenCalledTimes(1);
+        }
+      } finally {
+        service.close();
+        write.mockRestore();
+      }
+    },
+  );
 
   it("persists the captured Question identity in a named client's needsInput event", async () => {
     const log = new ClientEventLog({ directory, retentionDays: 7 });

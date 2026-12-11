@@ -1,5 +1,5 @@
 import { spawnSync, type ChildProcess } from "node:child_process";
-import { readFileSync, readlinkSync } from "node:fs";
+import { readFileSync, readlinkSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import {
@@ -10,8 +10,7 @@ import {
   withNodeRuntimeOnPath,
 } from "@codexhost/harness-discovery";
 
-const WINDOWS_DESKTOP_UNINSTALL_KEY =
-  "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\1bf39983-50d0-5fe0-9ef4-cece76f67c5e";
+const WINDOWS_DESKTOP_UNINSTALL_GUID = "1bf39983-50d0-5fe0-9ef4-cece76f67c5e";
 const WINDOWS_REGISTRY_QUERY_TIMEOUT_MS = 2_000;
 const WINDOWS_DESKTOP_CLI_RELATIVE_PATH = [
   "resources",
@@ -19,6 +18,32 @@ const WINDOWS_DESKTOP_CLI_RELATIVE_PATH = [
   "cli",
   "bin",
   "dsh.cmd",
+] as const;
+const WINDOWS_DESKTOP_REGISTRY_QUERIES = [
+  {
+    key: "HKCU\\Software\\DeepSeekHarness\\Command",
+    header: "HKEY_CURRENT_USER\\Software\\DeepSeekHarness\\Command",
+    valueName: "Directory",
+    relativePath: ["dsh.cmd"] as readonly string[],
+  },
+  {
+    key: `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${WINDOWS_DESKTOP_UNINSTALL_GUID}`,
+    header: `HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${WINDOWS_DESKTOP_UNINSTALL_GUID}`,
+    valueName: "InstallLocation",
+    relativePath: WINDOWS_DESKTOP_CLI_RELATIVE_PATH,
+  },
+  {
+    key: `HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${WINDOWS_DESKTOP_UNINSTALL_GUID}`,
+    header: `HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${WINDOWS_DESKTOP_UNINSTALL_GUID}`,
+    valueName: "InstallLocation",
+    relativePath: WINDOWS_DESKTOP_CLI_RELATIVE_PATH,
+  },
+  {
+    key: `HKLM\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${WINDOWS_DESKTOP_UNINSTALL_GUID}`,
+    header: `HKEY_LOCAL_MACHINE\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${WINDOWS_DESKTOP_UNINSTALL_GUID}`,
+    valueName: "InstallLocation",
+    relativePath: WINDOWS_DESKTOP_CLI_RELATIVE_PATH,
+  },
 ] as const;
 const MACOS_DESKTOP_APP_NAME = "DeepSeek Harness.app";
 const MACOS_DESKTOP_CLI_RELATIVE_PATH = [
@@ -29,6 +54,8 @@ const MACOS_DESKTOP_CLI_RELATIVE_PATH = [
   "bin",
   "dsh",
 ] as const;
+const LINUX_DESKTOP_CLI_RELATIVE_PATH = ["resources", "runtime", "cli", "bin", "dsh"] as const;
+const MAX_SYMLINK_HOPS = 16;
 
 function environmentValue(environment: NodeJS.ProcessEnv, name: string): string | undefined {
   return Object.entries(environment).find(([key]) => key.toLowerCase() === name.toLowerCase())?.[1];
@@ -59,28 +86,57 @@ function resolveWindowsSystem32Executable(
   return path.win32.join(systemRoot, "System32", executable);
 }
 
-function parseWindowsRegistryStringValue(stdout: string, valueName: string): string | undefined {
+function parseWindowsRegistryStringValue(line: string, valueName: string): string | undefined {
   const pattern = new RegExp(String.raw`^\s*${valueName}\s+REG_(?:EXPAND_)?SZ\s+(.+?)\s*$`, "iu");
-  for (const line of stdout.split(/\r?\n/u)) {
-    const match = pattern.exec(line);
-    const raw = match?.[1]?.trim();
-    if (!raw) continue;
-    const value =
-      raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"') ? raw.slice(1, -1).trim() : raw;
-    if (value && /^[A-Za-z]:[\\/]/u.test(value)) return value;
-  }
-  return undefined;
+  const match = pattern.exec(line);
+  const raw = match?.[1]?.trim();
+  if (!raw) return undefined;
+  const value =
+    raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"') ? raw.slice(1, -1).trim() : raw;
+  return value && /^[A-Za-z]:[\\/]/u.test(value) ? value : undefined;
 }
 
-function readWindowsDesktopInstallLocation(environment: NodeJS.ProcessEnv): string | undefined {
+function parseWindowsDesktopRegistryCandidates(stdout: string): string[] {
+  const valuesByHeader = new Map<string, string>();
+  let currentHeader: string | undefined;
+  for (const line of stdout.split(/\r?\n/u)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (/^HKEY_[A-Z_]+\\/iu.test(trimmed)) {
+      currentHeader = trimmed.toLowerCase();
+      continue;
+    }
+    if (!currentHeader) continue;
+    const query = WINDOWS_DESKTOP_REGISTRY_QUERIES.find(
+      (entry) => entry.header.toLowerCase() === currentHeader,
+    );
+    if (!query || valuesByHeader.has(currentHeader)) continue;
+    const parsed = parseWindowsRegistryStringValue(line, query.valueName);
+    if (parsed) valuesByHeader.set(currentHeader, parsed);
+  }
+  const candidates: string[] = [];
+  for (const query of WINDOWS_DESKTOP_REGISTRY_QUERIES) {
+    const value = valuesByHeader.get(query.header.toLowerCase());
+    if (value) {
+      candidates.push(path.win32.join(value, ...query.relativePath));
+    }
+  }
+  return candidates;
+}
+
+function readWindowsDesktopRegistryCandidates(environment: NodeJS.ProcessEnv): string[] {
   const cmdPath = resolveWindowsSystem32Executable(environment, "cmd.exe");
   const chcpPath = resolveWindowsSystem32Executable(environment, "chcp.com");
   const regPath = resolveWindowsSystem32Executable(environment, "reg.exe");
-  if (!cmdPath || !chcpPath || !regPath) return undefined;
-  // Switch the hidden child console to UTF-8 (CP 65001) before running reg.exe
-  // so non-ASCII install paths (e.g. Chinese user directories) decode reliably
-  // regardless of the system OEM codepage.
-  const commandLine = `${quoteWindowsCmdArgument(chcpPath)} 65001>nul && ${quoteWindowsCmdArgument(regPath)} query ${quoteWindowsCmdArgument(WINDOWS_DESKTOP_UNINSTALL_KEY)} /v InstallLocation`;
+  if (!cmdPath || !chcpPath || !regPath) return [];
+  // Switch the hidden child console to UTF-8 (CP 65001) once and query all
+  // desktop registry locations in one bounded command so missing keys never
+  // stack timeouts.
+  const queries = WINDOWS_DESKTOP_REGISTRY_QUERIES.map(
+    (entry) =>
+      `${quoteWindowsCmdArgument(regPath)} query ${quoteWindowsCmdArgument(entry.key)} /v ${entry.valueName}`,
+  ).join(" & ");
+  const commandLine = `${quoteWindowsCmdArgument(chcpPath)} 65001>nul && (${queries})`;
   const result = spawnSync(cmdPath, ["/d", "/v:off", "/s", "/c", `"${commandLine}"`], {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "ignore"],
@@ -88,16 +144,16 @@ function readWindowsDesktopInstallLocation(environment: NodeJS.ProcessEnv): stri
     windowsVerbatimArguments: true,
     timeout: WINDOWS_REGISTRY_QUERY_TIMEOUT_MS,
   });
-  if (
-    !result ||
-    result.error ||
-    result.signal ||
-    result.status !== 0 ||
-    typeof result.stdout !== "string"
-  ) {
-    return undefined;
+  if (!result || result.error || result.signal || typeof result.stdout !== "string") {
+    return [];
   }
-  return parseWindowsRegistryStringValue(result.stdout, "InstallLocation");
+  return parseWindowsDesktopRegistryCandidates(result.stdout);
+}
+
+function appendUniqueWindowsCandidate(candidates: string[], candidate: string): void {
+  if (!candidates.some((entry) => entry.toLowerCase() === candidate.toLowerCase())) {
+    candidates.push(candidate);
+  }
 }
 
 function resolveDeepSeekDesktopCommand(
@@ -106,21 +162,27 @@ function resolveDeepSeekDesktopCommand(
 ): string | undefined {
   if (platform === "win32") {
     const candidates: string[] = [];
-    const installLocation = readWindowsDesktopInstallLocation(environment);
-    if (installLocation) {
-      candidates.push(path.win32.join(installLocation, ...WINDOWS_DESKTOP_CLI_RELATIVE_PATH));
+    for (const candidate of readWindowsDesktopRegistryCandidates(environment)) {
+      appendUniqueWindowsCandidate(candidates, candidate);
     }
     const localAppData = environmentValue(environment, "LOCALAPPDATA");
     if (localAppData && /^[A-Za-z]:[\\/]/u.test(localAppData)) {
-      const defaultCandidate = path.win32.join(
-        localAppData,
-        "Programs",
-        "DeepSeek Harness",
-        ...WINDOWS_DESKTOP_CLI_RELATIVE_PATH,
+      appendUniqueWindowsCandidate(
+        candidates,
+        path.win32.join(
+          localAppData,
+          "Programs",
+          "DeepSeek Harness",
+          ...WINDOWS_DESKTOP_CLI_RELATIVE_PATH,
+        ),
       );
-      if (!candidates.some((entry) => entry.toLowerCase() === defaultCandidate.toLowerCase())) {
-        candidates.push(defaultCandidate);
-      }
+    }
+    const programFiles = environmentValue(environment, "ProgramFiles");
+    if (programFiles && /^[A-Za-z]:[\\/]/u.test(programFiles)) {
+      appendUniqueWindowsCandidate(
+        candidates,
+        path.win32.join(programFiles, "DeepSeek Harness", ...WINDOWS_DESKTOP_CLI_RELATIVE_PATH),
+      );
     }
     return candidates.find((candidate) => isExecutableFile(candidate, "win32"));
   }
@@ -143,10 +205,58 @@ function resolveDeepSeekDesktopCommand(
   return undefined;
 }
 
+function isDirectoryPath(candidate: string): boolean {
+  try {
+    return statSync(candidate).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function resolveConfiguredDesktopDirectory(
+  directory: string,
+  platform: NodeJS.Platform,
+): string | null {
+  const candidate =
+    platform === "darwin"
+      ? path.posix.join(directory, ...MACOS_DESKTOP_CLI_RELATIVE_PATH)
+      : platform === "win32"
+        ? path.win32.join(directory, ...WINDOWS_DESKTOP_CLI_RELATIVE_PATH)
+        : path.posix.join(directory, ...LINUX_DESKTOP_CLI_RELATIVE_PATH);
+  return isExecutableFile(candidate, platform) ? candidate : null;
+}
+
+function resolveSymlinkTarget(command: string, platform: NodeJS.Platform): string {
+  if (platform === "win32") return command;
+  let current = command;
+  for (let depth = 0; depth < MAX_SYMLINK_HOPS; depth += 1) {
+    let target: string;
+    try {
+      target = readlinkSync(current);
+    } catch {
+      break;
+    }
+    current = path.posix.resolve(path.posix.dirname(current), target);
+  }
+  return current;
+}
+
+function isDeepSeekDesktopCliPath(command: string, platform: NodeJS.Platform): boolean {
+  const resolved = resolveSymlinkTarget(command, platform);
+  if (platform === "win32") {
+    return /(?:^|\/)resources\/runtime\/cli\/bin\/dsh\.cmd$/iu.test(resolved.replaceAll("\\", "/"));
+  }
+  if (platform === "darwin") {
+    return /(?:^|\/)Contents\/Resources\/runtime\/cli\/bin\/dsh$/iu.test(resolved);
+  }
+  return /(?:^|\/)resources\/runtime\/cli\/bin\/dsh$/u.test(resolved);
+}
+
 export interface DeepSeekCommandInvocation {
   command: string;
   arguments: string[];
   kind: "configured" | "dsh" | "npx";
+  desktopBundle?: true;
 }
 
 function linkedNodeDirectory(command: string, platform: NodeJS.Platform): string | undefined {
@@ -210,12 +320,26 @@ export function resolveDeepSeekCommand(
   configured: string | undefined,
   environment: NodeJS.ProcessEnv,
 ): DeepSeekCommandInvocation | null {
-  if (configured) {
+  const platform = process.platform;
+  const explicit = configured?.trim();
+  if (explicit) {
+    if (isDirectoryPath(explicit)) {
+      const bundled = resolveConfiguredDesktopDirectory(explicit, platform);
+      return bundled
+        ? { command: bundled, arguments: [], kind: "configured", desktopBundle: true }
+        : null;
+    }
     const command = resolveHarnessExecutable(
       { id: "deepseek-harness", command: "dsh" },
-      { command: configured, environment },
+      { command: explicit, environment },
     )?.executable;
-    return command ? { command, arguments: [], kind: "configured" } : null;
+    if (!command) return null;
+    return {
+      command,
+      arguments: [],
+      kind: "configured",
+      ...(isDeepSeekDesktopCliPath(command, platform) ? { desktopBundle: true as const } : {}),
+    };
   }
   const dsh = resolveHarnessExecutable(
     {
@@ -234,11 +358,18 @@ export function resolveDeepSeekCommand(
     },
     { environment },
   )?.executable;
-  if (dsh) return { command: dsh, arguments: [], kind: "dsh" };
-  const desktop = resolveDeepSeekDesktopCommand(environment, process.platform);
-  if (desktop) return { command: desktop, arguments: [], kind: "dsh" };
+  if (dsh) {
+    return {
+      command: dsh,
+      arguments: [],
+      kind: "dsh",
+      ...(isDeepSeekDesktopCliPath(dsh, platform) ? { desktopBundle: true as const } : {}),
+    };
+  }
+  const desktop = resolveDeepSeekDesktopCommand(environment, platform);
+  if (desktop) return { command: desktop, arguments: [], kind: "dsh", desktopBundle: true };
   const npx = resolveHarnessExecutable(
-    { id: "deepseek-harness", command: process.platform === "win32" ? "npx.cmd" : "npx" },
+    { id: "deepseek-harness", command: platform === "win32" ? "npx.cmd" : "npx" },
     { environment },
   )?.executable;
   return npx

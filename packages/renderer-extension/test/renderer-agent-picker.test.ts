@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { createAgentGroupPreferenceStore } from "../src/agent-group-preference.js";
 import { isNativeModelControlCandidate } from "../src/renderer-composer-dom.js";
 import { codexAccountDisplayName } from "../src/renderer-codex-account-options.js";
 import {
@@ -406,6 +407,127 @@ describe("Renderer Agent picker presentation", () => {
       });
       expect(control.iconSlot.querySelector("[data-codexhost-sidebar-role-avatar]")).toBeNull();
       expect(control.trigger.title).toMatch(/^Agent: /);
+    } finally {
+      control.dispose();
+    }
+  });
+
+  it("renders an optional Settings entry with update status in the Agent menu and closes on click", () => {
+    const control = mountRendererAgentPicker(
+      "composer-settings",
+      ["codex", "pi"],
+      () => {},
+      () => {},
+    );
+    document.body.append(control.root);
+    try {
+      const section = control.menu.querySelector<HTMLElement>("[data-codexhost-picker-settings]");
+      const button = control.menu.querySelector<HTMLButtonElement>(
+        "[data-codexhost-picker-settings-button]",
+      );
+      const label = control.menu.querySelector<HTMLElement>(
+        "[data-codexhost-picker-settings-label]",
+      );
+      const updateLabel = control.menu.querySelector<HTMLElement>(
+        "[data-codexhost-picker-settings-update-label]",
+      );
+      const updateDot = control.menu.querySelector<HTMLElement>(
+        "[data-codexhost-picker-settings-update-dot]",
+      );
+      expect(section?.hidden).toBe(true);
+
+      const onOpen = vi.fn();
+      control.setSettingsEntry?.({
+        label: "CodexHost 设置",
+        updateLabel: null,
+        onOpen,
+      });
+      expect(section?.hidden).toBe(false);
+      expect(label?.textContent).toBe("CodexHost 设置");
+      expect(updateLabel?.style.display).toBe("none");
+      expect(updateDot?.style.display).toBe("none");
+
+      control.setSettingsEntry?.({
+        label: "CodexHost 设置",
+        updateLabel: "重启以更新到 v0.9.0",
+        onOpen,
+      });
+      expect(updateLabel?.textContent).toBe("重启以更新到 v0.9.0");
+      expect(updateLabel?.style.display).toBe("block");
+      expect(updateDot?.style.display).toBe("inline-block");
+      expect(button?.hasAttribute("data-update-available")).toBe(true);
+
+      // Open menu, click Settings entry -> closes menu and invokes onOpen.
+      control.trigger.click();
+      expect(control.menu.hidden).toBe(false);
+      button?.click();
+      expect(control.menu.hidden).toBe(true);
+      expect(onOpen).toHaveBeenCalledTimes(1);
+
+      // Passing null hides the entry again.
+      control.setSettingsEntry?.(null);
+      expect(section?.hidden).toBe(true);
+    } finally {
+      control.dispose();
+    }
+  });
+
+  it("follows custom Harness order and Main/More grouping for Codex in the Desktop picker", () => {
+    const store = createAgentGroupPreferenceStore(null);
+    store.setSyncStatus("ready");
+    store.setWriter((entries) => store.replace(entries));
+    const control = mountRendererAgentPicker(
+      "composer-codex-order",
+      ["codex", "pi", "claude-code"],
+      () => {},
+      () => {},
+      undefined,
+      store,
+      [
+        { id: "pi", name: "Pi", version: "1.0.0" },
+        { id: "claude-code", name: "Claude Code", version: "1.0.0" },
+      ],
+    );
+    document.body.append(control.root);
+    const catalog = [
+      { id: "codex", name: "Codex" },
+      { id: "pi", name: "Pi" },
+      { id: "claude-code", name: "Claude Code" },
+    ];
+    const sectionOrder = () => {
+      const options = [...control.menu.querySelectorAll<HTMLButtonElement>("[data-agent]")];
+      const main: string[] = [];
+      const more: string[] = [];
+      for (const option of options) {
+        const agent = option.dataset.agent!;
+        const inMore =
+          option.parentElement?.parentElement?.parentElement?.style.paddingLeft === "8px";
+        (inMore ? more : main).push(agent);
+      }
+      return { main, more };
+    };
+    try {
+      // Default order: Codex leads Main.
+      expect(sectionOrder()).toEqual({ main: ["codex", "pi", "claude-code"], more: [] });
+
+      // Legacy saved config without Codex keeps Codex leading Main.
+      store.replace([
+        { agent: "claude-code", section: "main" },
+        { agent: "pi", section: "main" },
+      ]);
+      expect(sectionOrder()).toEqual({ main: ["codex", "claude-code", "pi"], more: [] });
+
+      // Moving Codex below Claude Code reorders Codex in Main.
+      store.moveAgent("codex", "main", "pi", catalog);
+      expect(sectionOrder()).toEqual({ main: ["claude-code", "codex", "pi"], more: [] });
+
+      // Moving Codex to More folds it into More Agents.
+      store.moveAgent("codex", "more", null, catalog);
+      expect(sectionOrder()).toEqual({ main: ["claude-code", "pi"], more: ["codex"] });
+
+      // Reset restores Codex to the top of Main.
+      store.resetToDefault();
+      expect(sectionOrder()).toEqual({ main: ["codex", "pi", "claude-code"], more: [] });
     } finally {
       control.dispose();
     }

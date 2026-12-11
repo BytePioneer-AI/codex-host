@@ -16,9 +16,9 @@
   max-height: calc(100% - 68px);
   display: flex;
   flex-direction: column;
-  padding: 14px 0;
+  padding: 10px 0;
   border: 0;
-  border-radius: 22px;
+  border-radius: 16px;
   background: var(--csp-bg);
   box-shadow:
     0 0 0 1px var(--csp-ring),
@@ -98,7 +98,7 @@
 .sectionList {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 0;
 }
 
 .section {
@@ -106,6 +106,13 @@
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+  padding: 6px 0;
+}
+
+.section + .section {
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+  margin-top: 2px;
+  padding-top: 10px;
 }
 
 .sectionHeader {
@@ -261,6 +268,93 @@
   color: var(--dsw-alias-file-diff-deleted-marker, #dc2626);
 }
 
+.subagentBtn {
+  gap: 8px;
+  min-height: 28px;
+  padding: 4px 0;
+}
+
+.subagentAvatars {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.subagentSummary {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13.5px;
+  line-height: 20px;
+  font-weight: 430;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.itemBtn:hover:not(:disabled) .subagentSummary {
+  color: var(--dsw-alias-label-primary);
+}
+
+.subagentDot {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.subagentWorkingShimmer {
+  position: relative;
+  display: inline-block;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.subagentWorkingShimmer::after {
+  content: attr(data-text);
+  position: absolute;
+  inset: 0;
+  color: var(--dsw-alias-label-primary);
+  pointer-events: none;
+  mask-image: linear-gradient(
+    90deg,
+    transparent 0%,
+    #000 24%,
+    #000 32%,
+    transparent 56%,
+    transparent 100%
+  );
+  mask-size: 260% 100%;
+  mask-position: 125% 0;
+  -webkit-mask-image: linear-gradient(
+    90deg,
+    transparent 0%,
+    #000 24%,
+    #000 32%,
+    transparent 56%,
+    transparent 100%
+  );
+  -webkit-mask-size: 260% 100%;
+  -webkit-mask-position: 125% 0;
+  animation: summary-subagent-shimmer 3000ms steps(48, end) infinite;
+}
+
+@keyframes summary-subagent-shimmer {
+  0% {
+    mask-position: 125% 0;
+    -webkit-mask-position: 125% 0;
+  }
+  33.33% {
+    mask-position: -50% 0;
+    -webkit-mask-position: -50% 0;
+  }
+  100% {
+    mask-position: -50% 0;
+    -webkit-mask-position: -50% 0;
+  }
+}
+
 .overflowRow {
   padding: 2px 0 2px 26px;
   font-size: 12px;
@@ -321,55 +415,97 @@
   line-height: 16px;
 }
 
-.islandCompact .overflowRow {
+.islandCompact .subagentBtn {
+  gap: 8px;
+  min-height: 28px;
+  padding: 4px 0;
+}
+
+.subagentAvatars {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.subagentSummary {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13.5px;
+  line-height: 20px;
+  font-weight: 430;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.itemBtn:hover:not(:disabled) .subagentSummary {
+  color: var(--dsw-alias-label-primary);
+}
+
+.subagentDot {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.subagentWorkingShimmer {
+  position: relative;
+  display: inline-block;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.subagentWorkingShimmer::after {
+  content: attr(data-text);
+  position: absolute;
+  inset: 0;
+  color: var(--dsw-alias-label-primary);
+  pointer-events: none;
+  mask-image: linear-gradient(
+    90deg,
+    transparent 0%,
+    #000 24%,
+    #000 32%,
+    transparent 56%,
+    transparent 100%
+  );
+  mask-size: 260% 100%;
+  mask-position: 125% 0;
+  -webkit-mask-image: linear-gradient(
+    90deg,
+    transparent 0%,
+    #000 24%,
+    #000 32%,
+    transparent 56%,
+    transparent 100%
+  );
+  -webkit-mask-size: 260% 100%;
+  -webkit-mask-position: 125% 0;
+  animation: summary-subagent-shimmer 3000ms steps(48, end) infinite;
+}
+
+@keyframes summary-subagent-shimmer {
+  0% {
+    mask-position: 125% 0;
+    -webkit-mask-position: 125% 0;
+  }
+  33.33% {
+    mask-position: -50% 0;
+    -webkit-mask-position: -50% 0;
+  }
+  100% {
+    mask-position: -50% 0;
+    -webkit-mask-position: -50% 0;
+  }
+}
+
+.overflowRow {
   padding: 1px 0 1px 22px;
   font-size: 11px;
   line-height: 15px;
-}
-
-/* ==================== Header Toggle Button (28px Round Ghost) ==================== */
-
-.toggleBtn {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  corner-shape: round;
-  background: transparent;
-  color: var(--dsw-alias-label-secondary);
-  cursor: pointer;
-  transition:
-    background-color 180ms ease,
-    color 180ms ease,
-    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.toggleBtn:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-primary);
-}
-
-.toggleBtn:active {
-  transform: scale(0.92);
-}
-
-.toggleBtnActive {
-  background: color-mix(in srgb, var(--dsw-alias-label-primary) 7.5%, transparent);
-  color: var(--dsw-alias-label-primary);
-}
-
-:global(body[data-ds-dark-theme]) .toggleBtnActive {
-  background: color-mix(in srgb, var(--dsw-alias-label-primary) 13%, transparent);
-}
-
-.toggleBtn:focus-visible {
-  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-  outline-offset: 1px;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -378,9 +514,13 @@
   .itemBtn,
   .itemBtn::before,
   .itemIcon,
-  .toggleBtn {
+  .subagentWorkingShimmer::after {
     transition: none;
     animation: none;
+  }
+
+  .subagentWorkingShimmer::after {
+    display: none;
   }
 
   .island {

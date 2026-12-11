@@ -2744,6 +2744,7 @@ export class OmpAdapter implements HarnessAdapter {
   }
 
   readonly subagents: HarnessSubagentCapability = {
+    supportsAvailableOnly: true,
     readSnapshot: async (input) => {
       if (
         input.parent.harnessId !== this.harnessId ||
@@ -2777,6 +2778,15 @@ export class OmpAdapter implements HarnessAdapter {
           });
           return { ok: true, value: snapshot };
         }
+        if (input.availableOnly)
+          return {
+            ok: false,
+            error: {
+              code: "unsupported",
+              message: "Omp Subagent transcript is not available on disk",
+              retryable: false,
+            },
+          };
         transport = this.#createTransport({
           cwd: input.cwd,
           sessionFile: sessionFileFromRef(input.parent),

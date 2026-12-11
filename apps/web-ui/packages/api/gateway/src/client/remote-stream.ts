@@ -16,6 +16,9 @@ export interface RemoteStreamItem<Item> {
   accept(): void;
 }
 
+type RemoteStreamConnection = Pick<ConnectionHandle, "generation"> & {
+  readonly state?: ConnectionHandle["state"];
+};
 /** Domain-owned operations used by {@link RemoteStream}. */
 export interface RemoteStreamOptions<Item> {
   /** Diagnostic owner name used for cancellation failures. */
@@ -49,7 +52,7 @@ export class RemoteStream<Item> implements AsyncIterable<RemoteStreamItem<Item>>
    * @param options - domain stream opener, end classification, and diagnostics.
    */
   constructor(
-    private readonly connection: Pick<ConnectionHandle, "generation">,
+    private readonly connection: RemoteStreamConnection,
     private readonly options: RemoteStreamOptions<Item>,
   ) {}
 
@@ -157,59 +160,136 @@ export class RemoteStream<Item> implements AsyncIterable<RemoteStreamItem<Item>>
   }
 }
 
-async function waitForRemoteStreamRetry(
-  connection: Pick<ConnectionHandle, "generation">,
-  attempt: number,
+async function waitMicrotask(signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const finish = (error?: unknown): void => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener("abort", aborted);
+      if (error === undefined) resolve();
+      else
+        reject(
+          error instanceof Error
+            ? error
+            : new Error("Remote stream retry aborted", { cause: error }),
+        );
+    };
+    const aborted = (): void => {
+      finish(signal.reason);
+    };
+    signal.addEventListener("abort", aborted, { once: true });
+    queueMicrotask(() => {
+      if (signal.aborted) finish(signal.reason);
+      else finish();
+    });
+  });
+}
+
+async function waitUntilReconnectStarts(
+  connection: RemoteStreamConnection,
   signal: AbortSignal,
 ): Promise<void> {
   signal.throwIfAborted();
-  if (connection.generation.getSnapshot() !== undefined) {
-    // The mux can fail before the event stream withdraws the Host generation,
-    // or while that generation remains healthy. Neither makes a carrier error
-    // terminal. Back off instead of abandoning the only projection consumer.
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(
-        () => {
-          signal.removeEventListener("abort", aborted);
-          resolve();
-        },
-        Math.min(100 * 2 ** Math.min(attempt - 1, 5), 3000),
-      );
-      const aborted = (): void => {
-        clearTimeout(timer);
-        signal.removeEventListener("abort", aborted);
-        reject(signal.reason);
-      };
-      signal.addEventListener("abort", aborted, { once: true });
-      if (signal.aborted) aborted();
-    });
-    return;
-  }
+  const isDisconnected = (): boolean =>
+    connection.state?.getSnapshot() === "disconnected" &&
+    connection.generation.getSnapshot() === undefined;
+  if (!isDisconnected()) return;
   await new Promise<void>((resolve, reject) => {
     const subscription: {
-      dispose?: () => void;
+      disposeState?: () => void;
+      disposeGeneration?: () => void;
       finished: boolean;
     } = { finished: false };
     const finish = (failure?: Error): void => {
       if (subscription.finished) return;
       subscription.finished = true;
-      subscription.dispose?.();
+      subscription.disposeState?.();
+      subscription.disposeGeneration?.();
       signal.removeEventListener("abort", aborted);
       if (failure === undefined) resolve();
       else reject(failure);
     };
     const inspect = (): void => {
-      if (connection.generation.getSnapshot() !== undefined) finish();
+      if (!isDisconnected()) finish();
     };
     const aborted = (): void => {
       finish(new Error("Remote stream retry aborted", { cause: signal.reason }));
     };
-    const dispose = connection.generation.subscribe(inspect);
-    subscription.dispose = dispose;
-    if (subscription.finished) dispose();
+    const disposeState = connection.state?.subscribe(inspect);
+    const disposeGeneration = connection.generation.subscribe(inspect);
+    subscription.disposeState = disposeState;
+    subscription.disposeGeneration = disposeGeneration;
+    if (subscription.finished) {
+      disposeState?.();
+      disposeGeneration?.();
+    }
     signal.addEventListener("abort", aborted, { once: true });
     if (signal.aborted) aborted();
     else inspect();
+  });
+}
+
+async function waitForRemoteStreamRetry(
+  connection: RemoteStreamConnection,
+  attempt: number,
+  signal: AbortSignal,
+): Promise<void> {
+  signal.throwIfAborted();
+  // Park only while the browser is offline (`disconnected`); wake as soon as reconnect starts
+  // (`connecting`) instead of waiting for `$events` `ready`, so active streams pipeline with
+  // `$events` in the initial `/api/remote.mux` open burst (1 RTT).
+  if (connection.state?.getSnapshot() === "disconnected") {
+    await waitUntilReconnectStarts(connection, signal);
+    return;
+  }
+  if (attempt === 1) {
+    // Yield one microtask so a synchronous dispose() or offline transition settles before
+    // reopening, without paying a 100ms timer penalty when the mux socket drops or promotes.
+    await waitMicrotask(signal);
+    if (connection.state?.getSnapshot() === "disconnected") {
+      await waitUntilReconnectStarts(connection, signal);
+    }
+    return;
+  }
+  const initialGenId = connection.generation.getSnapshot()?.id;
+  await new Promise<void>((resolve, reject) => {
+    let finished = false;
+    const finish = (failure?: Error): void => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      disposeGeneration();
+      disposeState?.();
+      signal.removeEventListener("abort", aborted);
+      if (failure === undefined) resolve();
+      else reject(failure);
+    };
+    const timer = setTimeout(
+      () => {
+        finish();
+      },
+      Math.min(100 * 2 ** Math.min(attempt - 2, 5), 3_000),
+    );
+    const aborted = (): void => {
+      finish(new Error("Remote stream retry aborted", { cause: signal.reason }));
+    };
+    const disposeGeneration = connection.generation.subscribe(() => {
+      const nextGenId = connection.generation.getSnapshot()?.id;
+      if (nextGenId !== undefined && nextGenId !== initialGenId) finish();
+    });
+    let sawDisconnected = connection.state?.getSnapshot() === "disconnected";
+    const disposeState = connection.state?.subscribe(() => {
+      const nextState = connection.state?.getSnapshot();
+      if (nextState === "disconnected") {
+        sawDisconnected = true;
+      } else if (sawDisconnected && (nextState === "connecting" || nextState === "connected")) {
+        finish();
+      }
+    });
+    signal.addEventListener("abort", aborted, { once: true });
+    if (signal.aborted) aborted();
   });
 }
 

@@ -142,6 +142,9 @@ function projectRemoteMember(hostId: string, member: GroupMember): GroupMember {
   return {
     ...member,
     threadId: hostThreadIdSchema.parse(remoteSessionId(hostId, member.threadId)),
+    formerThreadIds: (member.formerThreadIds ?? []).map((id) =>
+      hostThreadIdSchema.parse(remoteSessionId(hostId, id)),
+    ),
   };
 }
 

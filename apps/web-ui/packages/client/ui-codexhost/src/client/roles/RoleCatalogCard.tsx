@@ -1,7 +1,8 @@
 /** Frosted collectible card for curated Role catalog entries in the Discover tab. */
 import type { ReactNode } from "react";
 import clsx from "clsx";
-import { ROLE_LIKES_MAX_PER_ROLE, type RoleCatalogEntry } from "@codexhost/shared-contracts";
+import { ROLE_LIKES_MAX_PER_ROLE } from "@codexhost/shared-contracts/roles";
+import type { RoleCatalogEntry } from "@codexhost/shared-contracts";
 import {
   IconPlusOutlineRegular,
   ROLE_ACCENT_SWATCHES,

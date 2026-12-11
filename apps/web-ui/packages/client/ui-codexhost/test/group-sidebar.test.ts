@@ -17,6 +17,7 @@ import {
   canConfigureGroupSharedMemoryMaxBytes,
   canToggleMemberSidebarVisibility,
   createRoomMemoryMaxBytesCoordinator,
+  deriveSessionGroupPrefixes,
   deriveSidebarGroupRooms,
   groupMemoryMaxBytesToKb,
   isGroupMemberVisibleInSidebar,
@@ -47,6 +48,7 @@ function makeRoom(
   members: ReadonlyArray<{
     readonly memberId: string;
     readonly threadId: string;
+    readonly formerThreadIds?: string[];
     readonly status?: "active" | "muted" | "removed";
     readonly showInSidebar?: boolean;
   }>,
@@ -70,6 +72,7 @@ function makeRoom(
     members: members.map((member) => ({
       memberId: member.memberId,
       threadId: member.threadId,
+      ...(member.formerThreadIds !== undefined ? { formerThreadIds: member.formerThreadIds } : {}),
       handle: member.memberId,
       displayName: member.memberId,
       harnessId: "claude-code",
@@ -188,6 +191,45 @@ describe("SessionGroupPrefix", () => {
   });
 });
 
+describe("deriveSessionGroupPrefixes", () => {
+  it("keeps each former seat once, including the last and earlier threads of removed seats", () => {
+    const rooms = [
+      makeRoom("room-a", "Shared name", [
+        { memberId: "seat-1", threadId: "former", status: "removed" },
+        { memberId: "seat-2", threadId: "current", formerThreadIds: ["former", "former"] },
+      ]),
+      makeRoom("room-b", "Shared name", [
+        { memberId: "seat-2", threadId: "last", status: "removed", formerThreadIds: ["former"] },
+      ]),
+    ];
+    for (const showInSidebar of [true, false]) {
+      const prefixes = deriveSessionGroupPrefixes(rooms, showInSidebar);
+      expect(prefixes.get("former")).toEqual({
+        formerSeats: [
+          { roomId: "room-a", memberId: "seat-1" },
+          { roomId: "room-a", memberId: "seat-2" },
+          { roomId: "room-b", memberId: "seat-2" },
+        ],
+      });
+      expect(prefixes.get("last")).toEqual({
+        formerSeats: [{ roomId: "room-b", memberId: "seat-2" }],
+      });
+    }
+  });
+
+  it("gives a current seat priority even when its room title is empty or its prefix is hidden", () => {
+    const rooms = [
+      makeRoom("old", "Old room", [{ memberId: "seat-1", threadId: "thread", status: "removed" }]),
+      makeRoom("current", "", [{ memberId: "seat-2", threadId: "thread" }]),
+    ];
+    expect(deriveSessionGroupPrefixes(rooms, true).get("thread")).toEqual({
+      roomId: "current",
+      title: "",
+    });
+    expect(deriveSessionGroupPrefixes(rooms, false).has("thread")).toBe(false);
+  });
+});
+
 describe("deriveSidebarGroupRooms", () => {
   it("keeps legacy members without showInSidebar visible and hides only explicit showInSidebar: false", () => {
     expect(isGroupMemberVisibleInSidebar({})).toBe(true);
@@ -197,7 +239,13 @@ describe("deriveSidebarGroupRooms", () => {
     const rooms = deriveSidebarGroupRooms([
       makeRoom("room-1", "Ops", [
         { memberId: "m-legacy", threadId: "t-legacy", status: "active" },
-        { memberId: "m-hidden", threadId: "t-hidden", status: "muted", showInSidebar: false },
+        {
+          memberId: "m-hidden",
+          threadId: "t-hidden",
+          formerThreadIds: ["t-former"],
+          status: "muted",
+          showInSidebar: false,
+        },
         { memberId: "m-visible", threadId: "t-visible", status: "active", showInSidebar: true },
         { memberId: "m-removed", threadId: "t-removed", status: "removed", showInSidebar: false },
       ]),

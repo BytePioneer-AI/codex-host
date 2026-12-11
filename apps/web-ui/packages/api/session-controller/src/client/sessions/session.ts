@@ -5,7 +5,7 @@ import {
   WEB_ACTIVE_TURN_PROJECTION,
   WEB_FOLLOW_PROJECTION_KEYS,
   type WebToolOutputReference,
-} from "@codexhost/shared-contracts";
+} from "@codexhost/shared-contracts/constants";
 import { ToolOutputCache } from "../tool-output.ts";
 import { estimateJournalBytes, estimateUnknownBytes } from "../memory-budget.ts";
 import type { InboxState, InboxTarget } from "@deepseek-ai/dsh-agent/types";

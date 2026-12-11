@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import clsx from "clsx";
 import type { WorkspaceId } from "@deepseek-ai/dsh-workspace/types";
 import { workspaceDisplayTitle } from "@deepseek-ai/dsh-api-workspace-controller/default-workspace";
+import type { InputState } from "../contract/input.ts";
 import type {
   ConversationContentProps,
   ConversationViewsProps,
@@ -21,6 +22,19 @@ function ConversationSessionView({ renderSlot }: ConversationViewsProps) {
   return renderSlot("conversation.session", {});
 }
 
+function sameDockInput(prev: InputState | undefined, next: InputState | undefined): boolean {
+  if (prev === next) return true;
+  if (prev === undefined || next === undefined) return false;
+  return (
+    prev.phase === next.phase &&
+    prev.queue === next.queue &&
+    prev.attachmentIds === next.attachmentIds &&
+    prev.responseAnnotations === next.responseAnnotations &&
+    prev.claim === next.claim &&
+    prev.primaryAction === next.primaryAction
+  );
+}
+
 function ConversationInputDock({
   session,
   useInput,
@@ -28,7 +42,7 @@ function ConversationInputDock({
 }: Pick<ConversationContentProps, "useInput" | "renderSlot"> & {
   session: InputZone["session"] | undefined;
 }) {
-  const input = useInput((snapshot) => snapshot);
+  const input = useInput((snapshot) => snapshot, sameDockInput);
   if (session === undefined || input === undefined) return null;
   return renderSlot("conversation.input.dock", { session, input });
 }

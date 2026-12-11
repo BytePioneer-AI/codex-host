@@ -54,6 +54,7 @@ export class CodeBuddyAdapter implements HarnessAdapter {
   readonly sessionImport: CodeBuddySessionImport;
   readonly usageStatistics: ReturnType<typeof createCodeBuddyUsageStatistics>;
   readonly subagents: HarnessSubagentCapability = {
+    supportsAvailableOnly: true,
     readSnapshot: async ({ parent, nativeSubagentId, cwd }) => {
       try {
         if (this.#closed) return failure("invalidState", "Adapter is closed", this.#profile);

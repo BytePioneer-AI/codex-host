@@ -1,8 +1,34 @@
-import { memo, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import {
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+  type TransitionEvent,
+} from "react";
 import clsx from "clsx";
-import { IconChevronDownOutlineRegular, IconChevronUpOutlineRegular } from "./icons/index.tsx";
+import { IconChevronDownOutlineRegular } from "./icons/index.tsx";
 import { TextShimmer } from "./TextShimmer.tsx";
 import css from "./DisclosureRow.module.css";
+
+type DisclosurePhase = "closed" | "entering" | "open" | "closing";
+
+const CLOSE_FALLBACK_MS = 230;
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
+function hasRenderableContent(node: ReactNode): boolean {
+  return node !== null && node !== undefined && node !== false;
+}
 
 /** Shared 24px process row: tertiary text and icons, secondary on hover. */
 export interface DisclosureRowProps {
@@ -58,6 +84,78 @@ export const DisclosureRow = memo(function DisclosureRow({
   chevronClassName,
   titleClassName,
 }: DisclosureRowProps) {
+  const [phase, setPhase] = useState<DisclosurePhase>(() => (open ? "open" : "closed"));
+  const prevOpenRef = useRef(open);
+  const retainedChildrenRef = useRef<ReactNode>(open ? children : null);
+  const panelRef = useRef<HTMLDivElement>(null);
+
+  if (open && hasRenderableContent(children)) {
+    retainedChildrenRef.current = children;
+  }
+
+  useLayoutEffect(() => {
+    const wasOpen = prevOpenRef.current;
+    prevOpenRef.current = open;
+    if (open === wasOpen) return;
+
+    if (open) {
+      if (prefersReducedMotion() || !hasRenderableContent(children)) {
+        setPhase("open");
+      } else {
+        setPhase("entering");
+      }
+      return;
+    }
+
+    if (prefersReducedMotion() || !hasRenderableContent(retainedChildrenRef.current)) {
+      retainedChildrenRef.current = null;
+      setPhase("closed");
+    } else {
+      setPhase("closing");
+    }
+  }, [open, children]);
+
+  useEffect(() => {
+    if (phase === "entering") {
+      let innerFrame = 0;
+      const outerFrame = requestAnimationFrame(() => {
+        // Force style flush on the 0fr entering state before advancing to 1fr.
+        panelRef.current?.getBoundingClientRect();
+        innerFrame = requestAnimationFrame(() => {
+          setPhase("open");
+        });
+      });
+      return () => {
+        cancelAnimationFrame(outerFrame);
+        cancelAnimationFrame(innerFrame);
+      };
+    }
+
+    if (phase === "closing") {
+      const timer = setTimeout(() => {
+        retainedChildrenRef.current = null;
+        setPhase("closed");
+      }, CLOSE_FALLBACK_MS);
+      return () => {
+        clearTimeout(timer);
+      };
+    }
+
+    return undefined;
+  }, [phase]);
+
+  const handlePanelTransitionEnd = (event: TransitionEvent<HTMLDivElement>) => {
+    if (
+      phase !== "closing" ||
+      event.target !== event.currentTarget ||
+      event.propertyName !== "grid-template-rows"
+    ) {
+      return;
+    }
+    retainedChildrenRef.current = null;
+    setPhase("closed");
+  };
+
   const rowExpands = expandable && expandOnRowClick;
   const toggleFromLeading = (event: MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
@@ -68,22 +166,29 @@ export const DisclosureRow = memo(function DisclosureRow({
     event.preventDefault();
     onToggle();
   };
-  const collapsedLeading = previewChevron ? (
+
+  const leading = expandable ? (
     <>
       <span className={css.iconIdle}>{icon}</span>
-      <IconChevronDownOutlineRegular className={clsx(chevronClassName, css.chevronHover)} />
+      <IconChevronDownOutlineRegular
+        className={clsx(chevronClassName, css.chevron)}
+        aria-hidden="true"
+      />
     </>
   ) : (
     icon
   );
-  const leading = open ? (
-    <IconChevronUpOutlineRegular className={chevronClassName} />
-  ) : (
-    collapsedLeading
-  );
+
+  const panelContent = phase === "closing" ? retainedChildrenRef.current : children;
+  const showPanel = phase !== "closed" && hasRenderableContent(panelContent);
+  const isClosing = phase === "closing";
 
   return (
-    <div className={clsx(css.root, className)} data-open={open || undefined}>
+    <div
+      className={clsx(css.root, className)}
+      data-open={open || undefined}
+      data-preview-chevron={(expandable && previewChevron) || undefined}
+    >
       <div
         className={clsx(css.row, rowClassName)}
         data-disclosure-row
@@ -116,7 +221,18 @@ export const DisclosureRow = memo(function DisclosureRow({
           {(keepContentWhenOpen || !open) && collapsedContent}
         </TextShimmer>
       </div>
-      {open && children}
+      {showPanel && (
+        <div
+          ref={panelRef}
+          className={css.panel}
+          data-phase={phase}
+          aria-hidden={isClosing || undefined}
+          {...(isClosing ? { inert: "" } : {})}
+          onTransitionEnd={handlePanelTransitionEnd}
+        >
+          <div className={css.panelInner}>{panelContent}</div>
+        </div>
+      )}
     </div>
   );
 });

@@ -114,7 +114,11 @@ export interface IWorkspaces {
   /** Pin or unpin a Workspace in the shared sidebar projection. */
   setWorkspacePinned?(workspaceId: WorkspaceId, pinned: boolean): Promise<void>;
   /** Place a local project in a sidebar section, or return it to Workspaces. */
-  moveWorkspaceToSection?(workspaceId: WorkspaceId, sectionId: string | null): Promise<void>;
+  moveWorkspaceToSection?(
+    workspaceId: WorkspaceId,
+    sectionId: string | null,
+    beforeWorkspaceId?: WorkspaceId | null,
+  ): Promise<void>;
   moveSessionToSection?(
     sessionId: SessionId,
     sectionId: string | null,
@@ -242,8 +246,16 @@ export class WorkspaceController extends Service implements IWorkspaces {
       throw new Error("The requested section change was not confirmed.");
   }
 
-  async moveWorkspaceToSection(workspaceId: WorkspaceId, sectionId: string | null): Promise<void> {
-    const result = await this.model.moveWorkspaceToSection({ workspaceId, sectionId });
+  async moveWorkspaceToSection(
+    workspaceId: WorkspaceId,
+    sectionId: string | null,
+    beforeWorkspaceId?: WorkspaceId | null,
+  ): Promise<void> {
+    const result = await this.model.moveWorkspaceToSection({
+      workspaceId,
+      sectionId,
+      ...(beforeWorkspaceId !== undefined && { beforeWorkspaceId }),
+    });
     if (!result.ok) throw commandError("move project to section", result.error);
     if (result.value.sectionId !== sectionId)
       throw new Error("The requested section change was not confirmed.");

@@ -88,6 +88,8 @@ export function MenuView({
   const listboxId = useId();
   const listRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
+  const pillRef = useRef<HTMLDivElement>(null);
+  const pillReadyRef = useRef(false);
   const [hasOverflowBelow, setHasOverflowBelow] = useState(false);
   // The list is bottom-anchored above the composer; clamp the design cap to
   // the space above it on open and anchor/viewport resize without re-measuring
@@ -138,6 +140,49 @@ export function MenuView({
   }, [state.open, state.groups, maxHeight, updateOverflowHint]);
   useStickyMenuGroups(viewportRef, stickyGroupKey);
   const highlight = state.open ? state.highlight : null;
+  // Glide the decorative highlight pill to the active option using unscaled
+  // offsetTop coordinates so the menu's entrance scale never skews placement.
+  useLayoutEffect(() => {
+    const pill = pillRef.current;
+    const viewport = viewportRef.current;
+    if (!state.open || highlight === null || pill === null || viewport === null) {
+      pillReadyRef.current = false;
+      if (pill !== null) pill.style.opacity = "0";
+      return;
+    }
+    const activeEl = document.getElementById(optionId(highlight.source, highlight.index));
+    if (activeEl === null || !viewport.contains(activeEl)) {
+      pillReadyRef.current = false;
+      pill.style.opacity = "0";
+      return;
+    }
+    let y = 0;
+    let node: HTMLElement | null = activeEl;
+    while (node !== null && node !== viewport) {
+      y += node.offsetTop;
+      node = node.offsetParent as HTMLElement | null;
+    }
+    if (node !== viewport) {
+      y =
+        activeEl.getBoundingClientRect().top -
+        viewport.getBoundingClientRect().top +
+        viewport.scrollTop;
+    }
+    const h = activeEl.offsetHeight;
+    if (!pillReadyRef.current) {
+      pill.style.transition = "none";
+      pill.style.transform = `translate3d(0, ${y}px, 0)`;
+      pill.style.height = `${h}px`;
+      pill.style.opacity = "1";
+      void pill.offsetHeight;
+      pill.style.transition = "";
+      pillReadyRef.current = true;
+    } else {
+      pill.style.transform = `translate3d(0, ${y}px, 0)`;
+      pill.style.height = `${h}px`;
+      pill.style.opacity = "1";
+    }
+  }, [state.open, highlight, renderedSections, maxHeight]);
   // Focus stays in the textarea (combobox pattern), so the browser never
   // scrolls the active option into view on keyboard moves — do it here.
   useEffect(() => {
@@ -250,6 +295,7 @@ export function MenuView({
         ref={viewportRef}
         id={listboxId}
         className={css.viewport}
+        data-highlight-pill={highlight !== null ? "" : undefined}
         role="listbox"
         aria-label={t("suggestions.aria")}
         aria-activedescendant={
@@ -257,6 +303,7 @@ export function MenuView({
         }
         onScroll={updateOverflowHint}
       >
+        <div ref={pillRef} className={css.highlightPill} aria-hidden="true" />
         {activeLauncher !== null &&
           state.groups.every((group) => group.status === "ready" && group.items.length === 0) && (
             <div className={css.empty} role="status">

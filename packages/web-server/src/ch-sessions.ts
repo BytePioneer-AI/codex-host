@@ -82,6 +82,7 @@ import {
   nativeUserInput,
 } from "./native-user-input.ts";
 import { forkChThread, forkUnavailable } from "./ch-thread-fork.ts";
+import { ChHandoffState, registerHandback } from "./ch-thread-handback.ts";
 import { handoffChThread, handoffUnavailable } from "./ch-thread-handoff.ts";
 import { ChPinnedThreads } from "./ch-pinned-threads.ts";
 import { guardHiddenDirectSessionLookup } from "./related-threads-relation.ts";
@@ -204,6 +205,7 @@ export class ChSessions {
   private readonly editing = new ChThreadEditing();
   private readonly pins: ChPinnedThreads;
   private readonly tree: ChThreadTree;
+  private readonly handoffState: ChHandoffState;
   private readonly attachments: ChAttachments | undefined;
   private readonly fileInputs: ChFileInputs | undefined;
   private rows = new Map<string, ChThread>();
@@ -318,6 +320,11 @@ export class ChSessions {
     });
     this.pins = new ChPinnedThreads(host, workspaces);
     this.tree = new ChThreadTree(host);
+    this.handoffState = new ChHandoffState(
+      host,
+      async (id) => threadListTitle(this.rows.get(id) ?? (await this.readThread(id)).thread),
+      (id) => this.harnessDisplayName(id),
+    );
     workspaces.setReferenceArchives([]);
     this.interactions = host.realtime
       ? new ChInteractions(host.realtime, events, (id, message) => {
@@ -345,6 +352,7 @@ export class ChSessions {
             await this.refreshing?.catch(() => undefined);
             await this.refresh(undefined, false, undefined, undefined, requireSections);
           },
+          treeChanged: () => this.refreshOpenHandoffs(),
           catalogInvalidated: () => {
             this.catalogDirty = true;
             this.catalogMutationSeq += 1;
@@ -388,6 +396,7 @@ export class ChSessions {
               for (const view of this.threads.newHostGeneration()) view.log.reconnectFollowers();
             }
             this.hostEpoch = epoch;
+            this.refreshOpenHandoffs();
           },
           error: (id, error) => {
             if (error instanceof RpcError && error.code === "host/resync") return;
@@ -1203,6 +1212,11 @@ export class ChSessions {
           this.ownerConfigurations.delete(id);
           this.events.emit("api-session/removed", id);
         }
+  }
+  private refreshOpenHandoffs(): void {
+    for (const [, view] of this.threads.views()) {
+      if (view.log.hasFollowers) this.handoffState.refresh(view);
+    }
   }
   private async readOwnership(id: string) {
     const resolved = this.id(id);
@@ -3078,6 +3092,16 @@ export class ChSessions {
       await this.refresh().catch(() => undefined);
       return result;
     });
+    registerHandback(
+      rpc,
+      this.host,
+      (id) => this.id(id),
+      (result) => {
+        const target = this.threads.view(result.threadId);
+        if (target) this.handoffState.applied(target, result);
+        this.refreshOpenHandoffs();
+      },
+    );
     rpc.register("session/handoff", async (args) => {
       const request = requestOf<{
         sessionId: string;
@@ -3882,6 +3906,7 @@ export class ChSessions {
         cachedState!.historyReadAt = followAt;
         scheduleFollowUsage(cachedView);
         cachedView.log.follow(toolOutputSink(cachedView.log, sink), request);
+        this.handoffState.refresh(cachedView);
         // Push the cached window immediately (SWR) and reconcile against Host in the background
         // so changes made while unfollowed stream in cursor order without blocking first paint.
         const onReconcileError = (error: unknown) => {
@@ -3929,6 +3954,7 @@ export class ChSessions {
       if (tracked && tracked.view === view) tracked.followedOnce = true;
       scheduleFollowUsage(view);
       view.log.follow(toolOutputSink(view.log, sink), request);
+      this.handoffState.refresh(view);
       // Publish first; prefetch just one older page, never drain all history.
       const prefetch = setImmediate(() => {
         if (!sink.closed && !this.closed) void view.prefetchOlder().catch(() => {});
@@ -3939,6 +3965,7 @@ export class ChSessions {
       const poll = setInterval(() => {
         if (busy || sink.closed) return;
         busy = true;
+        this.handoffState.refresh(view);
         void this.view(view.thread.id, true)
           .catch(() => sink.fail("host/disconnected", "CH is unavailable; refresh to reconnect."))
           .finally(() => {

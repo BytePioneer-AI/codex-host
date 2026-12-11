@@ -5,6 +5,10 @@ import { join } from "node:path";
 import { it, type TestContext } from "node:test";
 import {
   THREAD_HANDOFF_METHOD,
+  THREAD_HANDOFF_CHAIN_METHOD,
+  THREAD_HANDOFF_RETURN_METHOD,
+  THREAD_HANDOFF_RETURN_PREVIEW_METHOD,
+  WEB_HANDOFF_STATE_PROJECTION,
   WEB_HANDOFF_PROJECTION,
   harnessIdSchema,
   hostThreadIdSchema,
@@ -12,6 +16,7 @@ import {
   type ThreadHandoffGroupRebindFailure,
   type ThreadHandoffMetadata,
   type ThreadHandoffReboundGroup,
+  type WebHandoffState,
 } from "@codexhost/shared-contracts";
 import type { ChHostClient } from "../src/ch-host-client.ts";
 import { ChSessions } from "../src/ch-sessions.ts";
@@ -381,3 +386,108 @@ it("rejects drafts, invalid params, empty histories, and retired views without c
     false,
   );
 });
+
+it(
+  "follows a plugin handoff and projects a handback only after Host confirmation",
+  { timeout: 5000 },
+  async (t) => {
+    const { host, source: original, makeSessions } = fixture(t, 1);
+    const relay = host.add("relay", original.cwd, "Release notes");
+    const metadata = {
+      sourceThreadId: relay.id,
+      sourceHarnessId: "fake",
+      targetHarnessId: "fake",
+      includedTurns: 1,
+      omittedTurns: 0,
+      preview: "The draft is ready.",
+      createdAtMs: 80,
+    };
+    const request = host.request.bind(host);
+    let returned = false;
+    host.request = async <T>(method: string, params: Record<string, unknown>) => {
+      if (method === THREAD_HANDOFF_CHAIN_METHOD)
+        return {
+          headThreadId: returned ? original.id : relay.id,
+          threads: [{ threadId: original.id }, { threadId: relay.id }],
+          links: [
+            {
+              kind: "handoff",
+              sourceThreadId: original.id,
+              targetThreadId: relay.id,
+              provider: "example-plugin",
+              createdAtMs: 50,
+            },
+            ...(returned
+              ? [
+                  {
+                    kind: "return",
+                    sourceThreadId: relay.id,
+                    targetThreadId: original.id,
+                    createdAtMs: 80,
+                  },
+                ]
+              : []),
+          ],
+        } as T;
+      if (method === THREAD_HANDOFF_RETURN_PREVIEW_METHOD)
+        return {
+          handoffReturn: metadata,
+          legCount: 1,
+          lastTurnId: "latest",
+          canRebindGroupMembers: false,
+        } as T;
+      if (method === THREAD_HANDOFF_RETURN_METHOD) {
+        if (params.lastTurnId !== "latest") throw new Error("The selected Turn changed.");
+        returned = true;
+        return { threadId: original.id, handoffReturn: metadata } as T;
+      }
+      const value = await request<T>(method, params);
+      return method === "codexhost/thread/inspect" && returned && params.threadId === original.id
+        ? { ...value, handoffReturn: metadata }
+        : value;
+    };
+    const { handlers, call, rpc } = makeSessions();
+    const shown = Promise.withResolvers<WebHandoffState>();
+    const applied = Promise.withResolvers<WebHandoffState>();
+    const cleanup: Array<() => void> = [];
+    t.after(() => {
+      for (const close of cleanup) close();
+    });
+    const sink: StreamSink = {
+      id: "handback-view",
+      closed: false,
+      end() {},
+      fail() {},
+      onClose: (listener) => {
+        cleanup.push(listener);
+      },
+      push: (raw) => {
+        const event = raw as { type: string; key?: string; value?: WebHandoffState };
+        if (
+          event.type !== "projection" ||
+          event.key !== WEB_HANDOFF_STATE_PROJECTION ||
+          !event.value
+        )
+          return;
+        if (event.value.head) shown.resolve(event.value);
+        if (event.value.received) applied.resolve(event.value);
+      },
+    };
+    await defined(handlers.get("session/follow"))(
+      { request: { address: { sessionId: original.id } } },
+      sink,
+    );
+    assert.equal((await shown.promise).head?.title, relay.name);
+    const pair = { sourceThreadId: relay.id, targetThreadId: original.id };
+    const preview = await call<{ lastTurnId: string }>("session/handbackPreview", pair);
+    assert.equal(returned, false);
+    const stale = await rpc.dispatch("session/handback", {
+      args: { request: { ...pair, lastTurnId: "stale" } },
+    });
+    assert.equal(stale.ok, false);
+    assert.equal(stale.error.message, "The selected Turn changed.");
+    assert.equal(returned, false);
+    await call("session/handback", { ...pair, lastTurnId: preview.lastTurnId });
+    assert.deepEqual(await applied.promise, { received: metadata });
+  },
+);

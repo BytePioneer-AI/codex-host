@@ -11,6 +11,67 @@ import { FakeChChannel } from "./support/ch-channel.ts";
 import { FakeChHost } from "./support/ch-host.ts";
 import { nativeCodex } from "./support/native-codex.ts";
 
+it("resumes the latest interrupted Turn using native Codex context or external Harness text", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "web-codex-resume-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const host = nativeCodex(new FakeChHost());
+  const thread = host.add("native-interrupted", root);
+  thread.modelProvider = "openai";
+  const turn = thread.turns[0]!;
+  turn.status = "interrupted";
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+  );
+  t.after(() => sessions.close());
+  const rpc = new RpcRegistry();
+  sessions.register(rpc, new StreamRegistry());
+  const resume = (sessionId: string, turnId: string) =>
+    rpc.dispatch("codexhost/resumeInterruptedTurn", { args: { sessionId, turnId } });
+
+  assert.equal((await resume(thread.id, "older-turn")).ok, false);
+  const result = await resume(thread.id, turn.id);
+  assert.ok(result.ok, result.ok ? undefined : result.error.message);
+  assert.equal((await resume(thread.id, turn.id)).ok, false);
+  const external = host.add("external-interrupted", root);
+  external.turns[0]!.status = "interrupted";
+  const externalResult = await resume(external.id, external.turns[0]!.id);
+  assert.ok(externalResult.ok, externalResult.ok ? undefined : externalResult.error.message);
+  assert.equal((await resume(external.id, external.turns[0]!.id)).ok, false);
+  const readOnly = host.add("external-read-only", root);
+  readOnly.canAcceptDirectInput = false;
+  readOnly.turns[0]!.status = "interrupted";
+  assert.equal((await resume(readOnly.id, readOnly.turns[0]!.id)).ok, false);
+  assert.deepEqual(
+    host.requests.filter((entry) => entry.method === "turn/start").map((r) => r.params),
+    [
+      {
+        threadId: thread.id,
+        input: [],
+        turnTrigger: "resume_interrupted_task",
+        toolOutput: {
+          namespace: "codexhost",
+          name: "resume_interrupted_task",
+          output:
+            "The user selected Resume for the interrupted task. Continue the unfinished request in this conversation from its last confirmed progress, checking pending operations before retrying them.",
+        },
+      },
+      {
+        threadId: external.id,
+        turnTrigger: "resume_interrupted_task",
+        input: [
+          {
+            type: "text",
+            text: "[CodexHost Resume] The user selected Resume for the interrupted task. Continue the unfinished request in this conversation from its last confirmed progress, checking pending operations before retrying them.",
+            text_elements: [],
+          },
+        ],
+      },
+    ],
+  );
+});
+
 it("lists native and external Threads and continues native history with its original identity", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "web-native-codex-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

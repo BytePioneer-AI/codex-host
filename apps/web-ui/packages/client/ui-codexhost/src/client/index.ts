@@ -73,6 +73,7 @@ import { en as groupsEn, zh as groupsZh, type GroupsLocaleKey } from "./groups/l
 import {
   desktopScreenshotApi,
   handoffApi,
+  interruptedTurnResumeApi,
   queueMessageEditApi,
   sentMessageEditApi,
   turnDiffsApi,
@@ -450,6 +451,7 @@ export function apply(ctx: ClientContext): void {
       "ui-codexhost: shell menu commands",
     );
   });
+  ctx.provide("interruptedTurnResume", interruptedTurnResumeApi);
   ctx.provide("chatMessageEditing", sentMessageEditApi);
   ctx.provide("chatFileMentions", chatFileMentions);
   ctx.provide("queueMessageEditing", queueMessageEditApi);

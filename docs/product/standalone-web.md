@@ -2,6 +2,8 @@
 
 Web 与 Codex Desktop 在同一仓库开发，浏览器通过 `packages/web-server` 的独立 Node 服务访问。默认 `codexhost` 会话来源按需启动或连接独立的本地 CH 后台，复用 CH 的 Thread 目录、创建、读取和操作；Web 网关不直接读写 Mapping Store、不为外部 Threads 启动第二份 Adapter，也不登记 Desktop 进程所有权。主列表同时展示本机原生 Codex Threads 和共享外部 Harness Threads，不按原生会话的 Model Provider 排除会话。原生 Codex 保留原始 Thread ID，通过共享 Host 使用 Desktop 相同的官方 app-server；外部 Harness 继续由共享后台的外部 Thread 运行时执行。Web 与 PWA 共用响应式界面；桌面端另有基于 Tauri v2 的独立原生桌面壳（`apps/desktop-shell/src-tauri`，与官方 Codex Desktop 共用同一本机 Host 与 Web 服务，并按规范化数据目录单实例运行），Android 提供免应用商店的轻量原生 APK 壳（`apps/android-shell/`），iOS 继续使用 Safari「添加到主屏幕」独立窗口。
 
+本机可写的主对话停止在中断的 Turn 后，空输入框右下角会显示「继续任务」。原生 Codex 在同一 Thread 发起空输入 Turn，并附上续跑事件。外部 Harness 在同一 Thread 收到后台续跑指令，对话界面直接显示接续的执行进度。输入文字或添加附件后，按钮切换为发送。
+
 ### 本机原生 Codex 会话
 
 原生 Codex 自动化的有效 heartbeat 回执在聊天中显示可读正文：优先保留回执外的说明，否则显示 `message` 内容。协议包装在流式接收时暂缓展示，完成后统一解析；原始 Thread 记录保持不变。此规则仅用于原生 Codex 的最终回复，不影响其他 Harness、用户消息、代码示例或格式不完整的已结束回复，也不改变系统通知和调度器的决策。

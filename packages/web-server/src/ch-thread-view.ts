@@ -21,6 +21,7 @@ import {
 } from "@codexhost/shared-contracts";
 import { externalImportHistoryItems } from "./ch-external-import-history.ts";
 import { nativeHeartbeatText } from "./native-heartbeat.ts";
+import { EXTERNAL_RESUME_TEXT } from "./ch-resume.ts";
 import {
   normalizeCollabAgentToolCall,
   normalizeNativeSubAgentSpawn,
@@ -1157,7 +1158,22 @@ export class ChThreadView {
 
   private displayItems(turn: ChTurn): ChItem[] {
     const items = conversationItems(turn);
-    if (this.harnessId !== "codex") return items;
+    if (this.harnessId !== "codex") {
+      const opening = turn.items[0];
+      const content = opening?.content;
+      if (
+        opening?.type === "userMessage" &&
+        opening.clientId == null &&
+        Array.isArray(content) &&
+        content.length === 1 &&
+        isRecord(content[0]) &&
+        content[0].type === "text" &&
+        content[0].text === EXTERNAL_RESUME_TEXT
+      ) {
+        return items.filter((item) => item !== opening);
+      }
+      return items;
+    }
     return externalImportHistoryItems(turn, items).map((item) => {
       if (item.type !== "agentMessage" || (item.phase != null && item.phase !== "final_answer"))
         return item;

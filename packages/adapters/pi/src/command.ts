@@ -26,13 +26,21 @@ export const piDiscoverySpec: HarnessDiscoverySpec = {
   commandEnvironmentVariable: "PI_COMMAND",
   installRoots: {
     posix: [
+      "${PI_CODING_AGENT_DIR}/bin",
+      "~/.pi/agent/bin",
       "~/.npm-global/bin",
       "~/.local/bin",
       VERSION_MANAGER_ROOTS,
       "/opt/homebrew/bin",
       "/usr/local/bin",
     ],
-    windows: ["${APPDATA}/npm", "~/.local/bin", VERSION_MANAGER_ROOTS],
+    windows: [
+      "${PI_CODING_AGENT_DIR}/bin",
+      "~/.pi/agent/bin",
+      "${APPDATA}/npm",
+      "~/.local/bin",
+      VERSION_MANAGER_ROOTS,
+    ],
   },
 };
 

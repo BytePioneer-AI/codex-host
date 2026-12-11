@@ -2,7 +2,12 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { findPiCliEntry, findPiPackageDirectory, withPiNodeRuntimeOnPath } from "../src/command.js";
+import {
+  findPiCliEntry,
+  findPiPackageDirectory,
+  resolvePiExecutable,
+  withPiNodeRuntimeOnPath,
+} from "../src/command.js";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -81,6 +86,90 @@ describe("Pi package discovery", () => {
     );
 
     expect(findPiPackageDirectory(executable)).toBeUndefined();
+  });
+});
+
+describe("Pi managed installation discovery", () => {
+  const HOME = "/home/test";
+  const managedBin = `${HOME}/.pi/agent/bin`;
+
+  function only(...executables: string[]) {
+    return { isExecutable: (candidate: string) => executables.includes(candidate) };
+  }
+
+  it("finds the managed installation ahead of legacy install roots", () => {
+    const resolution = resolvePiExecutable(
+      { environment: { PATH: "" } },
+      {
+        platform: "linux",
+        homeDirectory: HOME,
+        ...only(
+          `${managedBin}/pi`,
+          `${HOME}/.npm-global/bin/pi`,
+          `${HOME}/.local/bin/pi`,
+          "/opt/homebrew/bin/pi",
+        ),
+      },
+    );
+    expect(resolution).toBe(`${managedBin}/pi`);
+  });
+
+  it("finds the Windows managed pi.cmd under the default agent directory", () => {
+    const home = "C:\\Users\\test";
+    const resolution = resolvePiExecutable(
+      { environment: { PATH: "" } },
+      {
+        platform: "win32",
+        homeDirectory: home,
+        ...only(`${home}\\.pi\\agent\\bin\\pi.cmd`),
+      },
+    );
+    expect(resolution).toBe(`${home}\\.pi\\agent\\bin\\pi.cmd`);
+  });
+
+  it("prefers PI_CODING_AGENT_DIR over the default agent directory", () => {
+    const relocated = "/opt/pi-agent";
+    const resolution = resolvePiExecutable(
+      { environment: { PATH: "", PI_CODING_AGENT_DIR: relocated } },
+      {
+        platform: "linux",
+        homeDirectory: HOME,
+        ...only(`${relocated}/bin/pi`, `${managedBin}/pi`),
+      },
+    );
+    expect(resolution).toBe(`${relocated}/bin/pi`);
+  });
+
+  it("falls back to the default agent directory when PI_CODING_AGENT_DIR has no pi", () => {
+    const relocated = "/opt/pi-agent";
+    const resolution = resolvePiExecutable(
+      { environment: { PATH: "", PI_CODING_AGENT_DIR: relocated } },
+      { platform: "linux", homeDirectory: HOME, ...only(`${managedBin}/pi`) },
+    );
+    expect(resolution).toBe(`${managedBin}/pi`);
+  });
+
+  it("keeps PATH ahead of the managed installation", () => {
+    const resolution = resolvePiExecutable(
+      { environment: { PATH: "/usr/bin" } },
+      { platform: "linux", homeDirectory: HOME, ...only("/usr/bin/pi", `${managedBin}/pi`) },
+    );
+    expect(resolution).toBe("/usr/bin/pi");
+  });
+
+  it("does not fall back to install roots for an explicit command or PI_COMMAND", () => {
+    expect(
+      resolvePiExecutable(
+        { environment: { PATH: "", PI_COMMAND: "pi" } },
+        { platform: "linux", homeDirectory: HOME, ...only(`${managedBin}/pi`) },
+      ),
+    ).toBe("pi");
+    expect(
+      resolvePiExecutable(
+        { command: "pi", environment: { PATH: "" } },
+        { platform: "linux", homeDirectory: HOME, ...only(`${managedBin}/pi`) },
+      ),
+    ).toBe("pi");
   });
 });
 

@@ -31,6 +31,7 @@ function slashChoice(value, name, providerId, modelId, variant) {
 const configOptions = () => [
   {
     id: "model",
+    name: "Model",
     type: "select",
     currentValue: model,
     options: slashModels
@@ -56,6 +57,7 @@ const configOptions = () => [
   },
   {
     id: "thinkingEffort",
+    name: "Thinking effort",
     type: "select",
     currentValue: "low",
     options: [
@@ -65,6 +67,7 @@ const configOptions = () => [
   },
   {
     id: "permissionMode",
+    name: "Permission mode",
     type: "select",
     currentValue: mode,
     options: [
@@ -442,6 +445,12 @@ if (process.argv.includes("--version")) {
           },
           agentCapabilities: { loadSession: true, sessionCapabilities: { close: {} } },
         });
+        if (existsSync("prewarm-config")) {
+          const options = configOptions().map((option) =>
+            option.id === "permissionMode" ? { ...option, currentValue: "auto" } : option,
+          );
+          update({ sessionUpdate: "config_option_update", configOptions: options });
+        }
         break;
       case "session/new":
         commands([

@@ -7,6 +7,7 @@ import type {
   CreateElicitationResponse,
   RequestPermissionRequest,
   RequestPermissionResponse,
+  SessionConfigOption,
   SessionNotification,
 } from "@agentclientprotocol/sdk";
 import {
@@ -161,6 +162,7 @@ export class MiniMaxSession implements HarnessSession {
   readonly #interactions = new Map<string, PendingInteraction>();
   readonly #pastNotifications = new Set<string>();
   #configuration = new Configuration(undefined);
+  #pendingConfigOptions: SessionConfigOption[] | undefined;
   #opening = true;
   #newSessionObservations: NativeObservation[] | undefined;
   #sessionId?: string;
@@ -260,6 +262,11 @@ export class MiniMaxSession implements HarnessSession {
       if (sessionId === this.#sessionId) this.#observe(event);
     }
     this.#configuration = new Configuration(response.configOptions);
+    if (this.#pendingConfigOptions) {
+      this.#configuration = new Configuration(this.#pendingConfigOptions);
+      if (this.#configUnsupported) this.#configuration.disableWrites();
+      this.#pendingConfigOptions = undefined;
+    }
     if (input.model)
       await this.#setConfiguration(
         "model",
@@ -735,19 +742,25 @@ export class MiniMaxSession implements HarnessSession {
       }
       return;
     }
-    if (params.sessionId !== this.#sessionId) return;
     if (kind === "config_option_update") {
-      if (!this.#active && !this.#nativeRef) return;
       if (
         params.update.sessionUpdate !== "config_option_update" ||
         !Array.isArray(params.update.configOptions)
       )
         throw new Error();
+      if (!this.#active && !this.#nativeRef) {
+        // Prewarm Sessions receive the native default configuration before a
+        // native Session exists; cache it so the first Turn's create can apply
+        // it instead of dropping the update.
+        this.#pendingConfigOptions = params.update.configOptions;
+        return;
+      }
       this.#configuration = new Configuration(params.update.configOptions);
       if (this.#configUnsupported) this.#configuration.disableWrites();
       this.#stateChanged();
       return;
     }
+    if (params.sessionId !== this.#sessionId) return;
     if (!REALTIME_KINDS.has(kind)) return;
     const turn = this.#active;
     if (kind === "agent_message_chunk" && update.messageId === undefined) {

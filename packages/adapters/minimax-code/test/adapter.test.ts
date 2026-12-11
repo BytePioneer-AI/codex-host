@@ -863,6 +863,17 @@ test("treats a not-yet-persisted durable history as a retryable unavailable fail
   await session.close();
 });
 
+test("keeps a prewarm configuration update and applies it when the first Turn creates the Session", async () => {
+  await writeFile(join(cwd, "prewarm-config"), "");
+  const session = value(await adapter.open({ kind: "create", cwd, prewarm: true }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute(start("usage snapshot")));
+  const result = await completed(outputs);
+  expect(result.outcome.status).toBe("succeeded");
+  expect(session.initialState.effectivePermissionModeId).toBe("auto");
+  await session.close();
+});
+
 test.each(["owned", "foreign", "ambiguous", "unclaimed"])(
   "retains an output-free failure's identity only with unique current-process ownership (%s)",
   async (ownership) => {

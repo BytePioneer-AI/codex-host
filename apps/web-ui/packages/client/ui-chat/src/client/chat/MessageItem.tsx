@@ -416,7 +416,15 @@ function UserStyleBubble({
                     if (event.detail >= 2) clampMultiClickSelection(event.currentTarget);
                   }}
                 >
-                  {projectUserText(text, referenceLabels, skillNames, "skill", references, true)}
+                  {projectUserText(
+                    text,
+                    referenceLabels,
+                    skillNames,
+                    "skill",
+                    references,
+                    true,
+                    true,
+                  )}
                   {rest.map((block, i) => (
                     <JsonBlock
                       key={i}

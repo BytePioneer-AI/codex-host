@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import {
+  groupMemberThreadKey,
   groupRoomSchema,
   hostThreadIdSchema,
   type AgentRole,
@@ -10,13 +11,18 @@ import {
   type GroupRoom,
   type HarnessPermissionModeId,
   type HostThreadId,
+  type RemotePeerHostId,
+  type ThreadRoleSnapshot,
 } from "@codexhost/shared-contracts";
 import { DelegationControlError } from "./delegation-types.js";
 import { startWithDelegationWorktree } from "./delegation-worktree.js";
 import { groupRosterFits } from "./group-context-packer.js";
+import type { RemoteNewGroupThread } from "./group-remote-members.js";
 import { roleSnapshot } from "./role-threads.js";
 
-type MemberThread = Pick<GroupMember, "threadId" | "harnessId" | "roleSnapshot">;
+type MemberThread = Pick<GroupMember, "threadId" | "harnessId" | "roleSnapshot"> & {
+  cwd?: string | undefined;
+};
 export type NewGroupThread = Pick<GroupMember, "harnessId"> & {
   cwd: string;
   title: string;
@@ -31,9 +37,25 @@ export interface GroupMemberThreads {
   getRole(slug: string): Promise<AgentRole | null>;
   getThread(threadId: HostThreadId): Promise<MemberThread | null>;
   createThread(input: NewGroupThread): Promise<{ threadId: HostThreadId }>;
+  getRemoteRole?(hostId: RemotePeerHostId, slug: string): Promise<AgentRole | null>;
+  getRemoteThread?(hostId: RemotePeerHostId, threadId: HostThreadId): Promise<MemberThread | null>;
+  createRemoteThread?(input: RemoteNewGroupThread): Promise<{
+    threadId: HostThreadId;
+    cwd?: string | undefined;
+    projectless?: boolean | undefined;
+    roleSnapshot?: ThreadRoleSnapshot | undefined;
+  }>;
 }
 
-type MemberPlan = { member: GroupMember; start?: () => Promise<{ threadId: HostThreadId }> };
+type MemberPlan = {
+  member: GroupMember;
+  start?: () => Promise<{
+    threadId: HostThreadId;
+    cwd?: string | undefined;
+    projectless?: boolean | undefined;
+    roleSnapshot?: ThreadRoleSnapshot | undefined;
+  }>;
+};
 const invalid = (message: string) => new DelegationControlError("INVALID_ARGUMENT", message);
 
 function uniqueDisplayName(base: string, taken: ReadonlySet<string>): string {
@@ -106,55 +128,108 @@ export async function planGroupMember(
   if (input.handle && takenHandles.has(input.handle.toLowerCase()))
     throw invalid(`Group handle @${input.handle} is already taken or reserved`);
 
+  const targetHostId = input.hostId;
   let role: AgentRole | undefined;
   let thread: MemberThread;
   let start: MemberPlan["start"];
+  let initialCwd: string | undefined;
   if (input.kind === "existing") {
-    if (bound.some((m) => m.threadId === input.threadId))
+    const candidateKey = groupMemberThreadKey(targetHostId, input.threadId);
+    if (bound.some((m) => groupMemberThreadKey(m.hostId, m.threadId) === candidateKey))
       throw invalid("This Thread is already a member of the room");
-    const existing = await threads.getThread(input.threadId);
+    let existing: MemberThread | null;
+    if (targetHostId !== undefined) {
+      if (!threads.getRemoteThread) {
+        throw new DelegationControlError(
+          "UNSUPPORTED",
+          "Remote group members are not supported on this Host",
+        );
+      }
+      existing = await threads.getRemoteThread(targetHostId, input.threadId);
+    } else {
+      existing = await threads.getThread(input.threadId);
+    }
     if (!existing)
       throw new DelegationControlError("THREAD_NOT_FOUND", "Member Thread is unavailable");
     thread = existing;
+    initialCwd = existing.cwd;
   } else {
     let harnessId: GroupMember["harnessId"];
     if (input.kind === "role") {
-      role = (await threads.getRole(input.roleSlug)) ?? undefined;
+      if (targetHostId !== undefined) {
+        if (!threads.getRemoteRole) {
+          throw new DelegationControlError(
+            "UNSUPPORTED",
+            "Remote group members are not supported on this Host",
+          );
+        }
+        role = (await threads.getRemoteRole(targetHostId, input.roleSlug)) ?? undefined;
+      } else {
+        role = (await threads.getRole(input.roleSlug)) ?? undefined;
+      }
       if (!role)
         throw new DelegationControlError("ROLE_NOT_FOUND", `Role not found: ${input.roleSlug}`);
       harnessId = role.harnessId;
     } else harnessId = input.harnessId;
     const title = input.displayName ?? role?.name ?? harnessId;
     thread = { threadId: hostThreadIdSchema.parse(memberId), harnessId };
-    start = () =>
-      startWithDelegationWorktree(
-        {
-          cwd: room.defaultCwd,
-          environment: threads.environment,
-          ...(input.worktree
-            ? {
-                branch: `codexhost-group-${memberId}`,
-                autoInitGit: true,
-                ...(room.projectlessWorkspace
-                  ? { ceilingDirectory: path.dirname(room.defaultCwd) }
-                  : {}),
-              }
+    initialCwd = input.cwd;
+    if (targetHostId !== undefined) {
+      if (!threads.createRemoteThread) {
+        throw new DelegationControlError(
+          "UNSUPPORTED",
+          "Remote group members are not supported on this Host",
+        );
+      }
+      const createRemoteThread = threads.createRemoteThread.bind(threads);
+      start = () =>
+        createRemoteThread({
+          hostId: targetHostId,
+          harnessId,
+          ...(input.kind === "role" ? { roleSlug: input.roleSlug } : {}),
+          ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
+          title,
+          model: input.model ?? role?.model,
+          thinkingOptionId: input.thinkingOptionId ?? role?.thinkingOptionId,
+          ...(input.permissionModeId ? { permissionModeId: input.permissionModeId } : {}),
+          ...(input.worktree === true
+            ? { worktree: true, branch: `codexhost-group-${memberId}` }
             : {}),
-        },
-        (cwd) =>
-          threads.createThread({
-            harnessId,
-            cwd: cwd ?? room.defaultCwd,
-            title,
-            role,
-            model: input.model ?? role?.model,
-            thinkingOptionId: input.thinkingOptionId ?? role?.thinkingOptionId,
-            ...(input.permissionModeId ? { permissionModeId: input.permissionModeId } : {}),
-            ...(room.projectlessWorkspace
-              ? { projectlessWorkspace: room.projectlessWorkspace }
+          ...(input.cwd === undefined ? { projectlessPrompt: room.title || title } : {}),
+        });
+    } else {
+      start = () => {
+        const targetCwd = input.cwd ?? room.defaultCwd;
+        return startWithDelegationWorktree(
+          {
+            cwd: targetCwd,
+            environment: threads.environment,
+            ...(input.worktree
+              ? {
+                  branch: `codexhost-group-${memberId}`,
+                  autoInitGit: true,
+                  ...(room.projectlessWorkspace && input.cwd === undefined
+                    ? { ceilingDirectory: path.dirname(room.defaultCwd) }
+                    : {}),
+                }
               : {}),
-          }),
-      );
+          },
+          (cwd) =>
+            threads.createThread({
+              harnessId,
+              cwd: cwd ?? targetCwd,
+              title,
+              role,
+              model: input.model ?? role?.model,
+              thinkingOptionId: input.thinkingOptionId ?? role?.thinkingOptionId,
+              ...(input.permissionModeId ? { permissionModeId: input.permissionModeId } : {}),
+              ...(room.projectlessWorkspace && input.cwd === undefined
+                ? { projectlessWorkspace: room.projectlessWorkspace }
+                : {}),
+            }),
+        );
+      };
+    }
   }
   const snapshot = role ? roleSnapshot(role) : thread.roleSnapshot;
   const note = input.note ?? (role?.description.trim() ? role.description : undefined);
@@ -170,13 +245,19 @@ export async function planGroupMember(
   const member: GroupMember = {
     memberId,
     threadId: thread.threadId,
+    ...(targetHostId !== undefined ? { hostId: targetHostId } : {}),
+    ...(initialCwd !== undefined ? { cwd: initialCwd } : {}),
     harnessId: thread.harnessId,
     handle: input.handle ?? newHandle(snapshot?.slug ?? thread.harnessId, takenHandles),
     displayName,
     ...(note === undefined ? {} : { note }),
     ...(snapshot ? { roleSlug: snapshot.slug, roleSnapshot: snapshot } : {}),
     status: "active",
-    ...(input.kind !== "existing" && room.projectlessWorkspace ? { projectless: true } : {}),
+    ...(input.kind !== "existing" &&
+    ((targetHostId === undefined && room.projectlessWorkspace && input.cwd === undefined) ||
+      (targetHostId !== undefined && input.cwd === undefined))
+      ? { projectless: true }
+      : {}),
     showInSidebar: input.kind === "existing",
     joinedAtSeq: room.lastSeq,
     lastDeliveredSeq:

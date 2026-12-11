@@ -359,7 +359,11 @@ async function runWithConsoleControl(
     ? await startClientChannelServer({
         target: host,
         peerDelegation: (params) => registry.handlePeerDelegationChannelRequest(params),
-        peerWatchNudge: (params) => registry.handlePeerWatchNudgeChannelRequest(params),
+        peerWatchNudge: (params) => {
+          const result = registry.handlePeerWatchNudgeChannelRequest(params);
+          host.observeRemotePeerEvent(params);
+          return result;
+        },
         environment,
       }).catch((error: unknown) => {
         process.stderr.write(

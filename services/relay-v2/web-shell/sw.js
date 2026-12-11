@@ -64,7 +64,15 @@ const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
 const clientTunnels = new Map();
 // Pending SW_NEED_BIND waiters keyed by clientId: Map<clientId, Array<{ resolve, timer }>>
 const clientTunnelWaiters = new Map();
+// Clients that already have an in-flight SW_NEED_BIND request awaiting BIND_TUNNEL.
+const pendingRebindClients = new Set();
 const casAccessOrder = new Map();
+
+function createTunnelReboundError() {
+  const err = new Error("Tunnel rebound");
+  err.code = "TUNNEL_REBOUND";
+  return err;
+}
 
 function getRebindTimeoutMs() {
   return typeof self.__CODEXHOST_SW_REBIND_TIMEOUT_MS__ === "number" &&
@@ -81,6 +89,7 @@ function getPendingHeadTimeoutMs() {
 }
 
 function resolveTunnelWaiters(clientId, entry) {
+  pendingRebindClients.delete(clientId);
   const waiters = clientTunnelWaiters.get(clientId);
   if (!waiters || waiters.length === 0) return;
   clientTunnelWaiters.delete(clientId);
@@ -106,7 +115,10 @@ function waitForTunnelPort(clientId, timeoutMs = getRebindTimeoutMs()) {
       if (current) {
         const idx = current.indexOf(waiter);
         if (idx >= 0) current.splice(idx, 1);
-        if (current.length === 0) clientTunnelWaiters.delete(clientId);
+        if (current.length === 0) {
+          clientTunnelWaiters.delete(clientId);
+          pendingRebindClients.delete(clientId);
+        }
       }
       resolve(clientTunnels.get(clientId) || null);
     }, timeoutMs);
@@ -261,8 +273,9 @@ self.addEventListener("message", (event) => {
   if (!clientId) return;
 
   if (data.type === "BIND_TUNNEL" && event.ports && event.ports[0]) {
+    pendingRebindClients.delete(clientId);
     if (clientTunnels.has(clientId)) {
-      destroyClientTunnel(clientId, new Error("Tunnel rebound"));
+      destroyClientTunnel(clientId, createTunnelReboundError());
     }
 
     const port = event.ports[0];
@@ -575,18 +588,76 @@ async function ensureClientTunnel(clientId) {
   const existing = clientTunnels.get(clientId);
   if (existing) return existing;
 
-  void pruneDeadClientTunnels();
+  const alreadyRequested = pendingRebindClients.has(clientId);
   const waiterPromise = waitForTunnelPort(clientId);
+  if (alreadyRequested) {
+    return await waiterPromise;
+  }
+
+  pendingRebindClients.add(clientId);
+  void pruneDeadClientTunnels();
   const hasClient = await requestTunnelRebind(clientId);
   if (!hasClient) {
+    pendingRebindClients.delete(clientId);
     resolveTunnelWaiters(clientId, null);
     return null;
   }
-  return await waiterPromise;
+  const bound = await waiterPromise;
+  if (!bound) {
+    pendingRebindClients.delete(clientId);
+  }
+  return bound;
 }
 
-async function fetchViaTunnel(entry, request, overridePath = null) {
+async function resolveClientTunnelForFetch(clientId) {
+  if (clientId) {
+    return await ensureClientTunnel(clientId);
+  }
+  // Safari/WebKit can emit empty event.clientId for dynamically inserted stylesheets
+  // or module preloads; route unambiguously only when a single tab owns this worker.
+  await pruneDeadClientTunnels();
+  if (clientTunnels.size === 1) {
+    return clientTunnels.values().next().value || null;
+  }
+  if (clientTunnels.size > 1) {
+    return null;
+  }
+  if (self.clients && typeof self.clients.matchAll === "function") {
+    try {
+      const windows = await self.clients.matchAll({
+        type: "window",
+        includeUncontrolled: false,
+      });
+      if (
+        windows.length === 1 &&
+        windows[0] &&
+        typeof windows[0].id === "string" &&
+        windows[0].id
+      ) {
+        return await ensureClientTunnel(windows[0].id);
+      }
+    } catch {
+      // Best-effort single-window fallback.
+    }
+  }
+  return null;
+}
+
+function canRetryAfterTunnelRebind(entry, request, retried) {
+  if (retried || !entry) return null;
+  if (request.method !== "GET" && request.method !== "HEAD") return null;
+  const replacement = clientTunnels.get(entry.clientId);
+  if (!replacement || replacement === entry) return null;
+  if (replacement.hostId !== entry.hostId) return null;
+  return replacement;
+}
+
+async function fetchViaTunnel(entry, request, overridePath = null, retried = false) {
   if (!entry || clientTunnels.get(entry.clientId) !== entry) {
+    const replacement = canRetryAfterTunnelRebind(entry, request, retried);
+    if (replacement) {
+      return await fetchViaTunnel(replacement, request, overridePath, true);
+    }
     return new Response("Remote host tunnel is not connected.", {
       status: 503,
       headers: { "content-type": "text/plain; charset=utf-8" },
@@ -627,92 +698,103 @@ async function fetchViaTunnel(entry, request, overridePath = null) {
   const id = entry.nextReqId++;
   const signal = request.signal;
   const headTimeoutMs = getPendingHeadTimeoutMs();
-  const reply = await new Promise((resolve, reject) => {
-    let headTimer = null;
-    const onAbort = () => {
-      if (entry.pendingRequests.delete(id)) {
-        cleanup();
-        if (clientTunnels.get(entry.clientId) === entry) {
-          try {
-            entry.port.postMessage({ type: "HTTP_ABORT", id });
-          } catch {
-            // ignore
-          }
-        }
-        reject(new DOMException("Aborted", "AbortError"));
-      }
-    };
-    const cleanup = () => {
-      if (headTimer !== null) {
-        clearTimeout(headTimer);
-        headTimer = null;
-      }
-      if (signal) signal.removeEventListener("abort", onAbort);
-    };
-    if (signal) {
-      if (signal.aborted) {
-        reject(new DOMException("Aborted", "AbortError"));
-        return;
-      }
-      signal.addEventListener("abort", onAbort, { once: true });
-    }
-    headTimer = setTimeout(() => {
-      headTimer = null;
-      if (!entry.pendingRequests.delete(id)) return;
-      cleanup();
-      void Promise.resolve(self.clients?.get?.(entry.clientId))
-        .then((client) => {
-          if (!client) {
-            destroyClientTunnel(entry.clientId, new Error("Client tab closed"), entry);
-            reject(new Error("Client tab closed"));
-          } else {
+  let reply;
+  try {
+    reply = await new Promise((resolve, reject) => {
+      let headTimer = null;
+      const onAbort = () => {
+        if (entry.pendingRequests.delete(id)) {
+          cleanup();
+          if (clientTunnels.get(entry.clientId) === entry) {
             try {
-              client.postMessage({ type: "SW_NEED_BIND" });
+              entry.port.postMessage({ type: "HTTP_ABORT", id });
             } catch {
               // ignore
             }
-            reject(new Error("Tunnel response head timed out"));
           }
-        })
-        .catch(() => {
-          destroyClientTunnel(entry.clientId, new Error("Tunnel response head timed out"), entry);
-          reject(new Error("Tunnel response head timed out"));
-        });
-    }, headTimeoutMs);
+          reject(new DOMException("Aborted", "AbortError"));
+        }
+      };
+      const cleanup = () => {
+        if (headTimer !== null) {
+          clearTimeout(headTimer);
+          headTimer = null;
+        }
+        if (signal) signal.removeEventListener("abort", onAbort);
+      };
+      if (signal) {
+        if (signal.aborted) {
+          reject(new DOMException("Aborted", "AbortError"));
+          return;
+        }
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+      headTimer = setTimeout(() => {
+        headTimer = null;
+        if (!entry.pendingRequests.delete(id)) return;
+        cleanup();
+        void Promise.resolve(self.clients?.get?.(entry.clientId))
+          .then((client) => {
+            if (!client) {
+              destroyClientTunnel(entry.clientId, new Error("Client tab closed"), entry);
+              reject(new Error("Client tab closed"));
+            } else {
+              try {
+                client.postMessage({ type: "SW_NEED_BIND" });
+              } catch {
+                // ignore
+              }
+              reject(new Error("Tunnel response head timed out"));
+            }
+          })
+          .catch(() => {
+            destroyClientTunnel(entry.clientId, new Error("Tunnel response head timed out"), entry);
+            reject(new Error("Tunnel response head timed out"));
+          });
+      }, headTimeoutMs);
 
-    entry.pendingRequests.set(id, {
-      resolve(val) {
-        cleanup();
-        resolve(val);
-      },
-      reject(err) {
-        cleanup();
+      entry.pendingRequests.set(id, {
+        resolve(val) {
+          cleanup();
+          resolve(val);
+        },
+        reject(err) {
+          cleanup();
+          reject(err);
+        },
+      });
+      const msg = {
+        type: "HTTP_REQ",
+        id,
+        method: request.method,
+        path,
+        headers: reqHeaders,
+        body: bodyBuf,
+      };
+      try {
+        if (bodyBuf) {
+          entry.port.postMessage(msg, [bodyBuf]);
+        } else {
+          entry.port.postMessage(msg);
+        }
+      } catch (err) {
+        if (entry.pendingRequests.delete(id)) {
+          cleanup();
+        }
+        destroyClientTunnel(entry.clientId, err, entry);
+        void requestTunnelRebind(entry.clientId);
         reject(err);
-      },
+      }
     });
-    const msg = {
-      type: "HTTP_REQ",
-      id,
-      method: request.method,
-      path,
-      headers: reqHeaders,
-      body: bodyBuf,
-    };
-    try {
-      if (bodyBuf) {
-        entry.port.postMessage(msg, [bodyBuf]);
-      } else {
-        entry.port.postMessage(msg);
+  } catch (err) {
+    if (err?.code === "TUNNEL_REBOUND") {
+      const replacement = canRetryAfterTunnelRebind(entry, request, retried);
+      if (replacement) {
+        return await fetchViaTunnel(replacement, request, overridePath, true);
       }
-    } catch (err) {
-      if (entry.pendingRequests.delete(id)) {
-        cleanup();
-      }
-      destroyClientTunnel(entry.clientId, err, entry);
-      void requestTunnelRebind(entry.clientId);
-      reject(err);
     }
-  });
+    throw err;
+  }
 
   const status = typeof reply.status === "number" ? reply.status : 502;
   const isNullBody = NULL_BODY_STATUSES.has(status) || request.method === "HEAD";
@@ -874,7 +956,7 @@ async function handleProxiedFetch(request, url, clientId) {
   const isDynamicOrWrite =
     isDynamicPath(url.pathname) || (request.method !== "GET" && request.method !== "HEAD");
 
-  const entry = await ensureClientTunnel(clientId);
+  const entry = await resolveClientTunnelForFetch(clientId);
   if (!entry) {
     if (isDynamicOrWrite) {
       return new Response(JSON.stringify({ error: "Tunnel unavailable" }), {

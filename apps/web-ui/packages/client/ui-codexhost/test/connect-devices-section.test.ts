@@ -7,6 +7,11 @@ import {
   setConnectDevicesTab,
 } from "../src/client/ConnectDevicesSection.tsx";
 import {
+  LazyConnectDevicesSection,
+  loadConnectDevicesSectionWithRetry,
+  resetLazyConnectDevicesCacheForTests,
+} from "../src/client/LazyConnectDevicesSection.tsx";
+import {
   createDesktopConnectDevicesHostAdapter,
   type ConnectDevicesHostAdapter,
 } from "../src/client/connect-devices-host-adapter.ts";
@@ -28,6 +33,7 @@ afterEach(() => {
   container?.remove();
   container = undefined;
   clearRemotePeersCache();
+  resetLazyConnectDevicesCacheForTests();
   setConnectDevicesTab("share");
   vi.restoreAllMocks();
 });
@@ -148,5 +154,121 @@ describe("ConnectDevicesSection desktop peers scope hint", () => {
     });
     expect(el.querySelector("[data-remote-peers-panel]")).not.toBeNull();
     expect(el.querySelector("[data-desktop-peers-scope-hint]")).toBeNull();
+  });
+});
+
+describe("LazyConnectDevicesSection resilience", () => {
+  it("retries transient dynamic-import failures before succeeding", async () => {
+    let attempts = 0;
+    const loaded = await loadConnectDevicesSectionWithRetry(async () => {
+      attempts += 1;
+      if (attempts < 3) {
+        throw new Error("Unable to preload CSS for /assets/SegmentedTabs.css");
+      }
+      return ConnectDevicesSection;
+    }, [0, 0]);
+    expect(attempts).toBe(3);
+    expect(loaded).toBe(ConnectDevicesSection);
+  });
+
+  it("renders a visible loading status instead of blank and mounts ConnectDevicesSection", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("auth/status")) {
+        return new Response(JSON.stringify({ authenticated: true, local: false }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("remote-peers/list")) {
+        return new Response(JSON.stringify({ result: { ok: true, value: { peers: [] } } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          result: {
+            ok: true,
+            value: {
+              secret: "fixture-token",
+              lastUsedAt: null,
+              networkUrls: [],
+              tailscale: { status: "not-installed" },
+            },
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(createElement(LazyConnectDevicesSection, { t: createTranslator(zh) }));
+    });
+    expect(container.querySelector("[data-connect-devices-loading]")?.textContent).toBe(
+      zh["connectDevices.loading"],
+    );
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(container.querySelector("[data-connect-devices]")).not.toBeNull();
+  });
+
+  it("shows an inline retryable error instead of turning blank when chunk load fails, then recovers on Retry", async () => {
+    let fail = true;
+    resetLazyConnectDevicesCacheForTests({
+      retryDelaysMs: [0],
+      loader: async () => {
+        if (fail) throw new Error("Tunnel rebound");
+        return ConnectDevicesSection;
+      },
+    });
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          result: {
+            ok: true,
+            value: {
+              secret: "fixture-token",
+              lastUsedAt: null,
+              networkUrls: [],
+              tailscale: { status: "not-installed" },
+            },
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(createElement(LazyConnectDevicesSection, { t: createTranslator(zh) }));
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    const errBox = container.querySelector("[data-connect-devices-error='load']");
+    expect(errBox).not.toBeNull();
+    expect(errBox?.textContent).toContain("Tunnel rebound");
+
+    fail = false;
+    const retryBtn = errBox?.querySelector("button");
+    expect(retryBtn).not.toBeNull();
+    act(() => {
+      retryBtn!.click();
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    expect(container.querySelector("[data-connect-devices-error]")).toBeNull();
+    expect(container.querySelector("[data-connect-devices]")).not.toBeNull();
   });
 });

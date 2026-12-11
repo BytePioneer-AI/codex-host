@@ -988,17 +988,27 @@ const earlySwRegisterPromise = swRegistrationController.kickOffEarly();
 /**
  * Register `/sw.js` and bind a MessageChannel bridging HTTP fetches to `session`.
  */
-async function registerAndBindServiceWorker(
+export async function registerAndBindServiceWorker(
   session,
-  { appVersion, hostId = "", cdnBaseUrl = "", assetIntegrity = {} },
+  { appVersion, hostId = "", cdnBaseUrl = "", assetIntegrity = {}, serviceWorker = null },
 ) {
-  if (!("serviceWorker" in navigator) || swRegistrationController.isPermanentlyBlocked()) {
+  const sw =
+    serviceWorker ||
+    (typeof navigator !== "undefined" && "serviceWorker" in navigator
+      ? navigator.serviceWorker
+      : null);
+  if (!sw || (!serviceWorker && swRegistrationController.isPermanentlyBlocked())) {
     throw new Error("Service Worker is required for Relay v2 remote access");
   }
 
-  const earlyRegistration = earlySwRegisterPromise ? await earlySwRegisterPromise : null;
-  const registration = earlyRegistration || (await swRegistrationController.register());
-  const readyReg = await navigator.serviceWorker.ready;
+  const earlyRegistration =
+    !serviceWorker && earlySwRegisterPromise ? await earlySwRegisterPromise : null;
+  const registration =
+    earlyRegistration ||
+    (serviceWorker
+      ? await sw.register("/sw.js", { scope: "/" })
+      : await swRegistrationController.register());
+  const readyReg = await sw.ready;
   const worker =
     readyReg.active || registration.active || registration.installing || registration.waiting;
   if (!worker) {
@@ -1006,10 +1016,10 @@ async function registerAndBindServiceWorker(
   }
 
   // Wait briefly for clients.claim() to take control on first visit.
-  if (!navigator.serviceWorker.controller) {
+  if (!sw.controller) {
     await new Promise((resolve) => {
       const timer = setTimeout(resolve, 1500);
-      navigator.serviceWorker.addEventListener(
+      sw.addEventListener(
         "controllerchange",
         () => {
           clearTimeout(timer);
@@ -1026,6 +1036,11 @@ async function registerAndBindServiceWorker(
   let currentAssetIntegrity = mergeIntegrityMaps(assetIntegrity);
   const activeCancels = new Map();
   let unbound = false;
+  let inFlightBind = null;
+  let inFlightVerify = null;
+  let bindGeneration = 0;
+  let lastBoundAt = 0;
+  const REBIND_COALESCE_MS = 500;
 
   const isStreamingContentType = (rawHeaders) => {
     if (!rawHeaders || typeof rawHeaders !== "object") return false;
@@ -1058,190 +1073,223 @@ async function registerAndBindServiceWorker(
       ? chunk.buffer
       : chunk.buffer.slice(chunk.byteOffset, chunk.byteOffset + chunk.byteLength);
 
-  const bindToWorker = async (targetWorker) => {
+  const bindToWorker = async (targetWorker, options = {}) => {
+    const force = Boolean(options.force);
     if (unbound || !targetWorker) return;
-    activeWorker = targetWorker;
-    if (currentPort) {
-      try {
-        currentPort.close();
-      } catch {
-        // ignore
-      }
-      currentPort = null;
+    if (inFlightBind && inFlightBind.worker === targetWorker) {
+      return await inFlightBind.promise;
+    }
+    if (
+      !force &&
+      currentPort &&
+      activeWorker === targetWorker &&
+      Date.now() - lastBoundAt < REBIND_COALESCE_MS
+    ) {
+      return;
     }
 
-    const channel = new MessageChannel();
-    const pagePort = channel.port1;
-    currentPort = pagePort;
-
-    pagePort.onmessage = (event) => {
-      const msg = event.data;
-      if (!msg || typeof msg !== "object") return;
-      if (msg.type === "HTTP_ABORT" && typeof msg.id === "number") {
-        const cancel = activeCancels.get(msg.id);
-        if (cancel) {
-          activeCancels.delete(msg.id);
-          cancel();
+    bindGeneration += 1;
+    const run = (async () => {
+      activeWorker = targetWorker;
+      if (currentPort) {
+        try {
+          currentPort.close();
+        } catch {
+          // ignore
         }
-        return;
+        currentPort = null;
       }
-      if (msg.type !== "HTTP_REQ") return;
 
-      let streaming = false;
-      let status = 200;
-      let resHeaders = {};
-      const chunks = [];
-      let totalLen = 0;
+      const channel = new MessageChannel();
+      const pagePort = channel.port1;
+      currentPort = pagePort;
 
-      const startStreaming = () => {
-        if (streaming) return;
-        streaming = true;
-        pagePort.postMessage({
-          type: "RES_STREAM_HEAD",
-          id: msg.id,
-          status,
-          headers: resHeaders,
-        });
-        for (const buffered of chunks.splice(0)) {
-          const buf = toTransferBuffer(buffered);
-          pagePort.postMessage({ type: "RES_STREAM_CHUNK", id: msg.id, chunk: buf }, [buf]);
-        }
-      };
-
-      const cancel = session.openHttpStream({
-        method: msg.method,
-        path: msg.path,
-        headers: msg.headers,
-        body: msg.body ? new Uint8Array(msg.body) : null,
-        onHead(head) {
-          status = head.status;
-          resHeaders = head.headers;
-          if (
-            isStreamingContentType(resHeaders) ||
-            parseContentLength(resHeaders) > STREAM_BODY_THRESHOLD
-          ) {
-            startStreaming();
+      pagePort.onmessage = (event) => {
+        const msg = event.data;
+        if (!msg || typeof msg !== "object") return;
+        if (msg.type === "HTTP_ABORT" && typeof msg.id === "number") {
+          const cancel = activeCancels.get(msg.id);
+          if (cancel) {
+            activeCancels.delete(msg.id);
+            cancel();
           }
-        },
-        onChunk(chunk) {
-          if (streaming) {
-            const buf = toTransferBuffer(chunk);
+          return;
+        }
+        if (msg.type !== "HTTP_REQ") return;
+
+        let streaming = false;
+        let status = 200;
+        let resHeaders = {};
+        const chunks = [];
+        let totalLen = 0;
+
+        const startStreaming = () => {
+          if (streaming) return;
+          streaming = true;
+          pagePort.postMessage({
+            type: "RES_STREAM_HEAD",
+            id: msg.id,
+            status,
+            headers: resHeaders,
+          });
+          for (const buffered of chunks.splice(0)) {
+            const buf = toTransferBuffer(buffered);
             pagePort.postMessage({ type: "RES_STREAM_CHUNK", id: msg.id, chunk: buf }, [buf]);
-            return;
           }
-          chunks.push(chunk);
-          totalLen += chunk.byteLength;
-          if (totalLen > STREAM_BODY_THRESHOLD) {
-            startStreaming();
-          }
-        },
-        onEnd() {
-          activeCancels.delete(msg.id);
-          if (streaming) {
-            pagePort.postMessage({ type: "RES_STREAM_END", id: msg.id });
-            return;
-          }
-          const merged = new Uint8Array(totalLen);
-          let offset = 0;
-          for (const part of chunks) {
-            merged.set(part, offset);
-            offset += part.byteLength;
-          }
-          const buf = merged.buffer;
-          pagePort.postMessage(
-            {
-              id: msg.id,
-              ok: true,
-              status,
-              headers: resHeaders,
-              body: buf,
-            },
-            [buf],
-          );
-        },
-        onError(err) {
-          activeCancels.delete(msg.id);
-          const errorText = err && err.message ? err.message : String(err);
-          if (streaming) {
-            pagePort.postMessage({ type: "RES_STREAM_ERR", id: msg.id, error: errorText });
-          } else {
-            pagePort.postMessage({ id: msg.id, ok: false, error: errorText });
-          }
-        },
-      });
-      activeCancels.set(msg.id, cancel);
-    };
-    pagePort.start();
+        };
 
-    await new Promise((resolve) => {
-      const onMsg = (ev) => {
-        if (ev.data && ev.data.type === "TUNNEL_BOUND") {
-          navigator.serviceWorker.removeEventListener("message", onMsg);
-          resolve();
-        }
+        const cancel = session.openHttpStream({
+          method: msg.method,
+          path: msg.path,
+          headers: msg.headers,
+          body: msg.body ? new Uint8Array(msg.body) : null,
+          onHead(head) {
+            status = head.status;
+            resHeaders = head.headers;
+            if (
+              isStreamingContentType(resHeaders) ||
+              parseContentLength(resHeaders) > STREAM_BODY_THRESHOLD
+            ) {
+              startStreaming();
+            }
+          },
+          onChunk(chunk) {
+            if (streaming) {
+              const buf = toTransferBuffer(chunk);
+              pagePort.postMessage({ type: "RES_STREAM_CHUNK", id: msg.id, chunk: buf }, [buf]);
+              return;
+            }
+            chunks.push(chunk);
+            totalLen += chunk.byteLength;
+            if (totalLen > STREAM_BODY_THRESHOLD) {
+              startStreaming();
+            }
+          },
+          onEnd() {
+            activeCancels.delete(msg.id);
+            if (streaming) {
+              pagePort.postMessage({ type: "RES_STREAM_END", id: msg.id });
+              return;
+            }
+            const merged = new Uint8Array(totalLen);
+            let offset = 0;
+            for (const part of chunks) {
+              merged.set(part, offset);
+              offset += part.byteLength;
+            }
+            const buf = merged.buffer;
+            pagePort.postMessage(
+              {
+                id: msg.id,
+                ok: true,
+                status,
+                headers: resHeaders,
+                body: buf,
+              },
+              [buf],
+            );
+          },
+          onError(err) {
+            activeCancels.delete(msg.id);
+            const errorText = err && err.message ? err.message : String(err);
+            if (streaming) {
+              pagePort.postMessage({ type: "RES_STREAM_ERR", id: msg.id, error: errorText });
+            } else {
+              pagePort.postMessage({ id: msg.id, ok: false, error: errorText });
+            }
+          },
+        });
+        activeCancels.set(msg.id, cancel);
       };
-      navigator.serviceWorker.addEventListener("message", onMsg);
-      targetWorker.postMessage(
-        {
-          type: "BIND_TUNNEL",
-          hostId: hostId || session.hostId || "",
-          appVersion,
-          cdnBaseUrl: currentCdnBaseUrl,
-          assetIntegrity: currentAssetIntegrity,
-        },
-        [channel.port2],
-      );
-      setTimeout(() => {
-        navigator.serviceWorker.removeEventListener("message", onMsg);
-        resolve();
-      }, 1000);
-    });
+      pagePort.start();
+
+      await new Promise((resolve) => {
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          sw.removeEventListener("message", onMsg);
+          resolve();
+        };
+        const onMsg = (ev) => {
+          if (ev.data && ev.data.type === "TUNNEL_BOUND") {
+            done();
+          }
+        };
+        const timer = setTimeout(done, 1000);
+        sw.addEventListener("message", onMsg);
+        targetWorker.postMessage(
+          {
+            type: "BIND_TUNNEL",
+            hostId: hostId || session.hostId || "",
+            appVersion,
+            cdnBaseUrl: currentCdnBaseUrl,
+            assetIntegrity: currentAssetIntegrity,
+          },
+          [channel.port2],
+        );
+      });
+      if (!unbound && currentPort === pagePort) {
+        lastBoundAt = Date.now();
+      }
+    })();
+
+    const pending = { worker: targetWorker, promise: run };
+    inFlightBind = pending;
+    try {
+      await run;
+    } finally {
+      if (inFlightBind === pending) {
+        inFlightBind = null;
+      }
+    }
   };
 
   const onControllerChange = () => {
     if (unbound) return;
-    const nextController = navigator.serviceWorker.controller;
+    const nextController = sw.controller;
     if (nextController) {
-      void bindToWorker(nextController);
+      void bindToWorker(nextController, { force: true });
     }
   };
   const onWorkerMessage = (event) => {
     if (unbound || !event.data || event.data.type !== "SW_NEED_BIND") return;
-    const target = event.source || navigator.serviceWorker.controller || activeWorker || worker;
+    const target = event.source || sw.controller || activeWorker || worker;
     if (target) {
       void bindToWorker(target);
     }
   };
-  navigator.serviceWorker.addEventListener("controllerchange", onControllerChange);
-  navigator.serviceWorker.addEventListener("message", onWorkerMessage);
+  sw.addEventListener("controllerchange", onControllerChange);
+  sw.addEventListener("message", onWorkerMessage);
 
-  await bindToWorker(navigator.serviceWorker.controller || worker);
+  await bindToWorker(sw.controller || worker, { force: true });
 
   const setIntegrity = async (integrityMap) => {
     if (unbound) return;
     currentAssetIntegrity = mergeIntegrityMaps(currentAssetIntegrity, integrityMap);
-    const target = navigator.serviceWorker.controller || activeWorker || worker;
+    const target = sw.controller || activeWorker || worker;
     if (!target || Object.keys(currentAssetIntegrity).length === 0) return;
     await new Promise((resolve) => {
       const onMsg = (ev) => {
         if (ev.data && ev.data.type === "INTEGRITY_UPDATED") {
-          navigator.serviceWorker.removeEventListener("message", onMsg);
+          sw.removeEventListener("message", onMsg);
           resolve();
         }
       };
-      navigator.serviceWorker.addEventListener("message", onMsg);
+      sw.addEventListener("message", onMsg);
       try {
         target.postMessage({
           type: "SET_INTEGRITY",
           assetIntegrity: currentAssetIntegrity,
         });
       } catch {
-        navigator.serviceWorker.removeEventListener("message", onMsg);
+        sw.removeEventListener("message", onMsg);
         resolve();
         return;
       }
       setTimeout(() => {
-        navigator.serviceWorker.removeEventListener("message", onMsg);
+        sw.removeEventListener("message", onMsg);
         resolve();
       }, 250);
     });
@@ -1252,7 +1300,7 @@ async function registerAndBindServiceWorker(
     const trimmed = typeof nextCdnBaseUrl === "string" ? nextCdnBaseUrl.trim() : "";
     if (!trimmed || trimmed === currentCdnBaseUrl) return;
     currentCdnBaseUrl = trimmed;
-    const target = navigator.serviceWorker.controller || activeWorker || worker;
+    const target = sw.controller || activeWorker || worker;
     try {
       target?.postMessage({ type: "SET_CDN_BASE_URL", cdnBaseUrl: currentCdnBaseUrl });
     } catch {
@@ -1262,6 +1310,7 @@ async function registerAndBindServiceWorker(
 
   const suspend = () => {
     if (unbound) return;
+    lastBoundAt = 0;
     for (const cancel of activeCancels.values()) {
       try {
         cancel();
@@ -1273,7 +1322,7 @@ async function registerAndBindServiceWorker(
     try {
       currentPort?.close();
       currentPort = null;
-      (navigator.serviceWorker.controller || activeWorker || worker)?.postMessage({
+      (sw.controller || activeWorker || worker)?.postMessage({
         type: "UNBIND_TUNNEL",
       });
     } catch {
@@ -1283,42 +1332,65 @@ async function registerAndBindServiceWorker(
 
   const verifyOrRebind = async () => {
     if (unbound) return;
-    const target = navigator.serviceWorker.controller || activeWorker || worker;
-    if (!target) return;
-    if (!currentPort || target !== activeWorker) {
-      await bindToWorker(target);
-      return;
+    if (inFlightVerify) {
+      return await inFlightVerify;
     }
-    const alive = await new Promise((resolve) => {
-      let settled = false;
-      const done = (ok) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        navigator.serviceWorker.removeEventListener("message", onMsg);
-        resolve(ok);
-      };
-      const onMsg = (ev) => {
-        if (ev.data?.type === "TUNNEL_ALIVE") done(true);
-        else if (ev.data?.type === "SW_NEED_BIND") done(false);
-      };
-      const timer = setTimeout(() => done(false), 400);
-      navigator.serviceWorker.addEventListener("message", onMsg);
-      try {
-        target.postMessage({ type: "VERIFY_TUNNEL" });
-      } catch {
-        done(false);
+    const task = (async () => {
+      if (inFlightBind) {
+        await inFlightBind.promise;
+        return;
       }
-    });
-    if (!alive && !unbound) {
-      await bindToWorker(navigator.serviceWorker.controller || activeWorker || worker);
+      const target = sw.controller || activeWorker || worker;
+      if (!target) return;
+      if (!currentPort || target !== activeWorker) {
+        await bindToWorker(target, { force: true });
+        return;
+      }
+      const genBefore = bindGeneration;
+      const alive = await new Promise((resolve) => {
+        let settled = false;
+        const done = (ok) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          sw.removeEventListener("message", onMsg);
+          resolve(ok);
+        };
+        const onMsg = (ev) => {
+          if (ev.data?.type === "TUNNEL_ALIVE") done(true);
+          else if (ev.data?.type === "SW_NEED_BIND") done(false);
+        };
+        const timer = setTimeout(() => done(false), 400);
+        sw.addEventListener("message", onMsg);
+        try {
+          target.postMessage({ type: "VERIFY_TUNNEL" });
+        } catch {
+          done(false);
+        }
+      });
+      if (!alive && !unbound) {
+        if (inFlightBind) {
+          await inFlightBind.promise;
+        } else if (bindGeneration === genBefore) {
+          await bindToWorker(sw.controller || activeWorker || worker, { force: true });
+        }
+      }
+    })();
+    inFlightVerify = task;
+    try {
+      await task;
+    } finally {
+      if (inFlightVerify === task) {
+        inFlightVerify = null;
+      }
     }
   };
 
   const unbind = () => {
     unbound = true;
-    navigator.serviceWorker.removeEventListener("controllerchange", onControllerChange);
-    navigator.serviceWorker.removeEventListener("message", onWorkerMessage);
+    lastBoundAt = 0;
+    sw.removeEventListener("controllerchange", onControllerChange);
+    sw.removeEventListener("message", onWorkerMessage);
     for (const cancel of activeCancels.values()) {
       try {
         cancel();
@@ -1330,7 +1402,7 @@ async function registerAndBindServiceWorker(
     try {
       currentPort?.close();
       currentPort = null;
-      (navigator.serviceWorker.controller || activeWorker || worker)?.postMessage({
+      (sw.controller || activeWorker || worker)?.postMessage({
         type: "UNBIND_TUNNEL",
       });
     } catch {

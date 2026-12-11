@@ -81,6 +81,7 @@ import {
   installNoSwDomProxies,
   parseFragmentProfile,
   parseSrcsetCandidates,
+  registerAndBindServiceWorker,
   renameHost,
   sanitizeRemoteHostName,
   shouldAdoptAutoHostName,
@@ -2516,6 +2517,228 @@ describe("Relay v2 Service Worker per-clientId routing, idle-rebind, Content-Len
     assert.equal(apiRes.responded, true);
     assert.deepEqual(await apiRes.response.json(), { proxied: "/api/health" });
     assert.deepEqual(tunnelPaths, ["/api/health"]);
+  });
+
+  it("deduplicates concurrent SW_NEED_BIND bursts on idle-kill and retries GET once across same-host rebinds", async () => {
+    const sw = createSwTestSandbox();
+    let swNeedBindCount = 0;
+    let bindCount = 0;
+
+    const tab = sw.addClient("safari-tab-1", {
+      onMessage(msg, client) {
+        if (msg.type !== "SW_NEED_BIND") return;
+        swNeedBindCount += 1;
+        const myBind = ++bindCount;
+        setTimeout(() => {
+          const pair = sw.createPortPair();
+          pair.port1.onmessage = ({ data }) => {
+            if (data.type !== "HTTP_REQ") return;
+            setTimeout(() => {
+              pair.port1.postMessage({
+                id: data.id,
+                ok: true,
+                status: 200,
+                headers: { "content-type": "text/javascript; charset=utf-8" },
+                body: utf8Encode(`/* ok:${data.path} */`).buffer,
+              });
+            }, 10);
+          };
+          void sw.dispatchMessage(
+            client,
+            { type: "BIND_TUNNEL", hostId: "host-mobile", appVersion: "0.43.0" },
+            [pair.port2],
+          );
+        }, myBind * 2);
+      },
+    });
+
+    // 1. Simulate 14 parallel lazy-chunk & CSS fetches hitting an idle-killed SW (ConnectDevicesSection).
+    const paths = Array.from({ length: 14 }, (_, i) => `/assets/chunk-${i}.js`);
+    const burst = await Promise.all(
+      paths.map((p) => sw.dispatchFetch(new Request(`https://app.chost.dev${p}`), tab.id)),
+    );
+    assert.equal(swNeedBindCount, 1, "concurrent fetches must trigger only one SW_NEED_BIND");
+    assert.equal(bindCount, 1);
+    for (const [i, res] of burst.entries()) {
+      assert.equal(res.responded, true);
+      assert.equal(res.response.status, 200, `chunk ${i} should succeed instead of 503`);
+    }
+
+    // 2. If a legitimate same-host BIND_TUNNEL supersedes an in-flight GET, SW retries once on the new port.
+    const pairSlow = sw.createPortPair();
+    let slowSeen = false;
+    pairSlow.port1.onmessage = ({ data }) => {
+      if (data.type === "HTTP_REQ") {
+        slowSeen = true;
+        // Intentionally stall until a same-host rebind replaces this port.
+      }
+    };
+    await sw.dispatchMessage(
+      tab,
+      { type: "BIND_TUNNEL", hostId: "host-mobile", appVersion: "0.43.0" },
+      [pairSlow.port2],
+    );
+
+    const getPromise = sw.dispatchFetch(
+      new Request("https://app.chost.dev/assets/ConnectDevicesSection-test.js"),
+      tab.id,
+    );
+    const postPromise = sw.dispatchFetch(
+      new Request("https://app.chost.dev/api/mutate", { method: "POST", body: "{}" }),
+      tab.id,
+    );
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(slowSeen, true);
+
+    const pairFresh = sw.createPortPair();
+    pairFresh.port1.onmessage = ({ data }) => {
+      if (data.type !== "HTTP_REQ") return;
+      pairFresh.port1.postMessage({
+        id: data.id,
+        ok: true,
+        status: 200,
+        headers: { "content-type": "text/javascript; charset=utf-8" },
+        body: utf8Encode("/* recovered */").buffer,
+      });
+    };
+    await sw.dispatchMessage(
+      tab,
+      { type: "BIND_TUNNEL", hostId: "host-mobile", appVersion: "0.43.0" },
+      [pairFresh.port2],
+    );
+
+    const [getRes, postRes] = await Promise.all([getPromise, postPromise]);
+    assert.equal(getRes.response.status, 200);
+    assert.equal(await getRes.response.text(), "/* recovered */");
+    assert.equal(postRes.response.status, 503, "non-idempotent POST must not retry on rebind");
+  });
+
+  it("routes empty event.clientId unambiguously for single-tab Safari fetches while preserving multi-tab isolation", async () => {
+    const sw = createSwTestSandbox();
+    const tabA = sw.addClient("tab-solo", {
+      onMessage(msg, client) {
+        if (msg.type !== "SW_NEED_BIND") return;
+        const pair = sw.createPortPair();
+        pair.port1.onmessage = ({ data }) => {
+          if (data.type !== "HTTP_REQ") return;
+          pair.port1.postMessage({
+            id: data.id,
+            ok: true,
+            status: 200,
+            headers: { "content-type": "text/css; charset=utf-8" },
+            body: utf8Encode(`/* ${data.path} */`).buffer,
+          });
+        };
+        void sw.dispatchMessage(
+          client,
+          { type: "BIND_TUNNEL", hostId: "host-solo", appVersion: "0.43.0" },
+          [pair.port2],
+        );
+      },
+    });
+
+    // 1. Unbound single window + empty clientId triggers rebind via sole window client.
+    const cssRes1 = await sw.dispatchFetch(
+      new Request("https://app.chost.dev/assets/SegmentedTabs-test.css"),
+      "",
+    );
+    assert.equal(cssRes1.response.status, 200);
+    assert.equal(await cssRes1.response.text(), "/* /assets/SegmentedTabs-test.css */");
+
+    // 2. Bound single tab + empty clientId routes directly to the sole bound tunnel.
+    const cssRes2 = await sw.dispatchFetch(
+      new Request("https://app.chost.dev/assets/Checkbox-test.css"),
+      "",
+    );
+    assert.equal(cssRes2.response.status, 200);
+    assert.equal(await cssRes2.response.text(), "/* /assets/Checkbox-test.css */");
+
+    // 3. Once a second tab is bound, empty clientId must fail closed (503) to avoid cross-host leakage.
+    const tabB = sw.addClient("tab-second");
+    const pairB = sw.createPortPair();
+    await sw.dispatchMessage(
+      tabB,
+      { type: "BIND_TUNNEL", hostId: "host-other", appVersion: "0.43.0" },
+      [pairB.port2],
+    );
+    const ambiguous = await sw.dispatchFetch(
+      new Request("https://app.chost.dev/assets/Checkbox-test.css"),
+      "",
+    );
+    assert.equal(ambiguous.response.status, 503);
+    void tabA;
+  });
+
+  it("coalesces concurrent SW_NEED_BIND and verifyOrRebind calls in registerAndBindServiceWorker", async () => {
+    const swListeners = new Map();
+    const postedMessages = [];
+    const emitSwMessage = (data, source = worker) => {
+      for (const fn of [...(swListeners.get("message") || [])]) {
+        fn({ data, source });
+      }
+    };
+    const worker = {
+      postMessage(msg, ports) {
+        postedMessages.push({ msg, ports });
+        if (msg.type === "BIND_TUNNEL") {
+          setTimeout(() => emitSwMessage({ type: "TUNNEL_BOUND" }, worker), 5);
+        } else if (msg.type === "VERIFY_TUNNEL") {
+          setTimeout(() => emitSwMessage({ type: "SW_NEED_BIND" }, worker), 2);
+        }
+      },
+    };
+    const fakeSw = {
+      controller: worker,
+      ready: Promise.resolve({ active: worker }),
+      register: async () => ({ active: worker }),
+      addEventListener(type, fn) {
+        if (!swListeners.has(type)) swListeners.set(type, new Set());
+        swListeners.get(type).add(fn);
+      },
+      removeEventListener(type, fn) {
+        swListeners.get(type)?.delete(fn);
+      },
+    };
+    const fakeSession = {
+      hostId: "host-rebind-test",
+      openHttpStream: () => () => {},
+    };
+
+    const bridge = await registerAndBindServiceWorker(fakeSession, {
+      appVersion: "0.43.0",
+      hostId: "host-rebind-test",
+      serviceWorker: fakeSw,
+    });
+    const bindCount = () =>
+      postedMessages.filter((entry) => entry.msg.type === "BIND_TUNNEL").length;
+    assert.equal(bindCount(), 1, "initial bind sends exactly one BIND_TUNNEL");
+
+    // Simulate pagehide -> suspend(), followed by concurrent pageshow + visibilitychange + SW_NEED_BIND burst.
+    bridge.suspend();
+    const verify1 = bridge.verifyOrRebind();
+    const verify2 = bridge.verifyOrRebind();
+    for (let i = 0; i < 10; i += 1) {
+      emitSwMessage({ type: "SW_NEED_BIND" }, worker);
+    }
+    await Promise.all([verify1, verify2]);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(
+      bindCount(),
+      2,
+      "concurrent resume + SW_NEED_BIND burst must coalesce into one rebind",
+    );
+
+    // Simulate VERIFY_TUNNEL replying SW_NEED_BIND (must not double-bind via onWorkerMessage + verifyOrRebind).
+    await new Promise((r) => setTimeout(r, 520));
+    await bridge.verifyOrRebind();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(
+      bindCount(),
+      3,
+      "VERIFY_TUNNEL -> SW_NEED_BIND must produce exactly one BIND_TUNNEL",
+    );
+
+    bridge.unbind();
   });
 });
 

@@ -431,6 +431,7 @@ export function AppFrame({
       data-phone={phone || undefined}
       data-sidebar-collapsed={sidebarCollapsed || undefined}
       data-sidebar-hidden={sidebarHidden || undefined}
+      data-sidebar-zero={(!phone && cols.sidebar === 0) || undefined}
       data-rightbar-collapsed={cols.rightbar === 0 || undefined}
       data-rightbar-fullscreen={layoutInfo.rightbarFullscreen || undefined}
       data-rightbar-instant={layoutInfo.rightbarInstant || undefined}

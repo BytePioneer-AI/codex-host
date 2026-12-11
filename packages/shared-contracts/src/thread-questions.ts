@@ -41,9 +41,13 @@ export const threadQuestionSchema = z
     title: z.string().optional(),
     questions: z.array(field).min(1),
   })
-  .refine(({ questions }) => questions.some((q) => q.type === "choice" && q.multiple), {
-    message: "Shared cards require at least one multi-select question",
-  });
+  .refine(
+    ({ questions }) =>
+      questions.some((q) => q.type === "text" || (q.type === "choice" && q.multiple)),
+    {
+      message: "Shared cards require at least one text or multi-select question",
+    },
+  );
 export type ThreadQuestion = z.infer<typeof threadQuestionSchema>;
 export const threadQuestionsListParamsSchema = z.strictObject({ threadId: z.string().min(1) });
 export const threadQuestionsResultSchema = z.object({ questions: z.array(threadQuestionSchema) });

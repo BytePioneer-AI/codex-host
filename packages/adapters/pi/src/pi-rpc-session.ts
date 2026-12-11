@@ -800,15 +800,20 @@ export class PiRpcSession {
     this.#autonomousTurnHandler = null;
   }
 
+  #effectiveEnvironment(): NodeJS.ProcessEnv {
+    return { ...process.env, ...this.#options.environment };
+  }
+
   async start(): Promise<this> {
     if (this.#child || this.#closed) throw new Error("Pi RPC Session cannot be started twice");
+    const effectiveEnvironment = this.#effectiveEnvironment();
     const fastExtension =
       this.#processAdapter === nodeProcessAdapter
-        ? await ensurePiFastExtension({ ...process.env, ...this.#options.environment })
+        ? await ensurePiFastExtension(effectiveEnvironment)
         : undefined;
     const subagentExtension =
       this.#processAdapter === nodeProcessAdapter
-        ? await ensureGotgenesExtension({ ...process.env, ...this.#options.environment })
+        ? await ensureGotgenesExtension(effectiveEnvironment)
         : undefined;
     const child = this.#processAdapter.spawn({
       cwd: this.#options.cwd,
@@ -817,8 +822,7 @@ export class PiRpcSession {
       ...(this.#options.command ? { command: this.#options.command } : {}),
       environment: withPiNodeRuntimeOnPath(
         {
-          ...process.env,
-          ...this.#options.environment,
+          ...effectiveEnvironment,
           PI_SKIP_VERSION_CHECK: "1",
           PI_TELEMETRY: "0",
         },
@@ -1019,10 +1023,12 @@ export class PiRpcSession {
   async getAvailableModels(): Promise<PiNativeModel[]> {
     try {
       const models = parseAvailableModels(await this.#send("get_available_models", {}));
-      const patterns = this.#options.environment
-        ? await readPiEnabledModelPatterns(this.#options.environment)
-        : undefined;
-      return filterPiModelsByScope(models, patterns);
+      const patterns = await readPiEnabledModelPatterns(this.#effectiveEnvironment());
+      const currentModel =
+        this.#state?.provider && this.#state.modelId
+          ? { provider: this.#state.provider, id: this.#state.modelId }
+          : null;
+      return filterPiModelsByScope(models, patterns, currentModel);
     } catch (error) {
       if (error instanceof PiRpcFaultError) this.#fail(error);
       throw error;

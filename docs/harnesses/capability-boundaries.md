@@ -56,7 +56,7 @@ Pi 当前 Model 同时具备 Codex OAuth、Codex API 和本地 `priority` 元数
 
 ## Pi 模型目录范围
 
-Pi Adapter 读取用户级 `<agent-dir>/settings.json`（遵循 `PI_CODING_AGENT_DIR`）中的 `enabledModels`，按 Pi 原生 `/scoped-models` 的 pattern 语义（`provider/modelId`、裸 `modelId`、glob/fuzzy，以及可选的 `:thinking` 后缀）过滤模型目录。`enabledModels` 为空、未配置或所有 pattern 都未匹配时保留全部可用模型，避免目录意外为空。该范围只影响 CodexHost 展示的模型目录；原生 Provider、Model 与 Thinking 能力仍由 Pi 决定，不因过滤而改写 Pi 配置。
+Pi Adapter 仅读取用户级 `<agent-dir>/settings.json`（遵循 `PI_CODING_AGENT_DIR`，不读取项目级 `.pi/settings.json` 覆盖）中的 `enabledModels`，按 Pi 原生 `/scoped-models` 的 pattern 语义（`provider/modelId`、裸 `modelId`、glob/fuzzy，以及可选的 `:thinking` 后缀）过滤模型目录；当前生效模型若不在范围内，仍会保留其完整原生条目与能力（如 Fast）。`enabledModels` 为空、未配置或所有 pattern 都未匹配时保留全部可用模型，避免目录意外为空。该范围只影响 CodexHost 展示的模型目录；原生 Provider、Model 与 Thinking 能力仍由 Pi 决定，不因过滤而改写 Pi 配置。
 
 ## OMP 的 ChatGPT Fast 开关
 

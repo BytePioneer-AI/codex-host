@@ -149,6 +149,11 @@ class FakePiRpcProcess extends EventEmitter {
     this.#modelId = modelId;
   }
 
+  availableModels: Record<string, unknown>[] | null = null;
+  setSessionFile(file: string | null): void {
+    this.#sessionFile = file;
+  }
+
   constructor(scenario: Scenario, compactionDelayMs?: number) {
     super();
     this.#scenario = scenario;
@@ -456,8 +461,9 @@ class FakePiRpcProcess extends EventEmitter {
     }
     if (command.type === "get_available_models") {
       this.#respond(command, {
-        models:
-          this.#scenario === "malformed-catalog"
+        models: this.availableModels
+          ? this.availableModels
+          : this.#scenario === "malformed-catalog"
             ? [{ id: "missing-provider", reasoning: true }]
             : this.#scenario === "per-model-thinking"
               ? [
@@ -1017,6 +1023,7 @@ function session(
     commandTimeoutMs?: number;
     nativeCompactionDelayMs?: number;
     cancelTimeoutMs?: number | "default";
+    environment?: NodeJS.ProcessEnv;
   } = {},
 ): PiRpcSession {
   const processAdapter: PiRpcProcessAdapter = {
@@ -1030,6 +1037,10 @@ function session(
   return new PiRpcSession(
     {
       cwd: process.cwd(),
+      environment: {
+        PI_CODING_AGENT_DIR: path.join(tmpdir(), "codexhost-pi-rpc-session-isolated-agent"),
+        ...options.environment,
+      },
       commandTimeoutMs: options.commandTimeoutMs ?? 2_000,
       ...(options.cancelTimeoutMs === "default"
         ? {}
@@ -3309,33 +3320,170 @@ describe("Pi RPC Turn aggregation", () => {
     await rpc.close();
   });
 
-  it("filters get_available_models by Pi enabledModels from the agent settings", async () => {
+  it("filters get_available_models by Pi enabledModels from the merged effective environment", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "pi-enabled-models-"));
+    const inheritedAgentDir = path.join(root, "inherited-agent");
+    const overrideAgentDir = path.join(root, "override-agent");
+    mkdirSync(inheritedAgentDir, { recursive: true });
+    mkdirSync(overrideAgentDir, { recursive: true });
+    writeFileSync(
+      path.join(inheritedAgentDir, "settings.json"),
+      JSON.stringify({ enabledModels: ["synthetic-provider/synthetic-model"] }),
+    );
+    writeFileSync(
+      path.join(overrideAgentDir, "settings.json"),
+      JSON.stringify({ enabledModels: ["other/provider/family/model"] }),
+    );
+    const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+    process.env.PI_CODING_AGENT_DIR = inheritedAgentDir;
+
+    const createRpc = (environment?: NodeJS.ProcessEnv) =>
+      new PiRpcSession(
+        {
+          cwd: process.cwd(),
+          ...(environment ? { environment } : {}),
+          commandTimeoutMs: 2_000,
+          closeTimeoutMs: 500,
+        },
+        {
+          spawn: () =>
+            new FakePiRpcProcess("final-only") as unknown as ChildProcessWithoutNullStreams,
+        },
+      );
+
+    const omittedEnvRpc = createRpc();
+    const partialEnvRpc = createRpc({ CODEXHOST_DELEGATED: "1" });
+    const overrideEnvRpc = createRpc({ PI_CODING_AGENT_DIR: overrideAgentDir });
+    try {
+      await omittedEnvRpc.start();
+      await expect(omittedEnvRpc.getAvailableModels()).resolves.toEqual([
+        { provider: "synthetic-provider", id: "synthetic-model", reasoning: true },
+      ]);
+
+      await partialEnvRpc.start();
+      await expect(partialEnvRpc.getAvailableModels()).resolves.toEqual([
+        { provider: "synthetic-provider", id: "synthetic-model", reasoning: true },
+      ]);
+
+      await overrideEnvRpc.start();
+      await expect(overrideEnvRpc.getAvailableModels()).resolves.toEqual([
+        { provider: "synthetic-provider", id: "synthetic-model", reasoning: true },
+        { provider: "other/provider", id: "family/model", reasoning: false },
+      ]);
+    } finally {
+      if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+      else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+      await omittedEnvRpc.close();
+      await partialEnvRpc.close();
+      await overrideEnvRpc.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves full native metadata for an out-of-scope active Model so Fast works across inspect, resume, and toggle", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "pi-out-of-scope-fast-"));
     const agentDirectory = path.join(root, "agent");
+    const sessionFile = path.join(root, "session.jsonl");
     mkdirSync(agentDirectory, { recursive: true });
     writeFileSync(
       path.join(agentDirectory, "settings.json"),
       JSON.stringify({ enabledModels: ["other/provider/family/model"] }),
     );
-    const rpc = new PiRpcSession(
+    writeFileSync(
+      path.join(agentDirectory, "auth.json"),
+      JSON.stringify({
+        "synthetic-provider": {
+          type: "oauth",
+          access: "synthetic-access",
+          refresh: "synthetic-refresh",
+          expires: Date.now() + 3_600_000,
+        },
+      }),
+    );
+    writeFileSync(
+      sessionFile,
+      `${JSON.stringify({ type: "session", version: 3, id: "synthetic-session", cwd: root })}\n`,
+    );
+
+    const fakes: FakePiRpcProcess[] = [];
+    const adapter = new PiAdapter(
+      { environment: { PI_CODING_AGENT_DIR: agentDirectory }, closeTimeoutMs: 500 },
       {
-        cwd: process.cwd(),
-        environment: { PI_CODING_AGENT_DIR: agentDirectory },
-        commandTimeoutMs: 2_000,
-        closeTimeoutMs: 500,
-      },
-      {
-        spawn: () =>
-          new FakePiRpcProcess("final-only") as unknown as ChildProcessWithoutNullStreams,
+        createTransport: (options) =>
+          new PiRpcSession(
+            {
+              ...options,
+              environment: { PI_CODING_AGENT_DIR: agentDirectory, ...options.environment },
+              commandTimeoutMs: 2_000,
+              closeTimeoutMs: 500,
+            },
+            {
+              spawn: () => {
+                const fake = new FakePiRpcProcess("fast");
+                fake.setNativeModel("synthetic-provider", "synthetic-gpt-model");
+                fake.setSessionFile(sessionFile);
+                fake.availableModels = [
+                  {
+                    provider: "synthetic-provider",
+                    id: "synthetic-gpt-model",
+                    api: "openai-codex-responses",
+                    reasoning: true,
+                  },
+                  { provider: "other/provider", id: "family/model", reasoning: false },
+                  { provider: "other/provider", id: "excluded-model", reasoning: false },
+                ];
+                fakes.push(fake);
+                return fake as unknown as ChildProcessWithoutNullStreams;
+              },
+            },
+          ),
       },
     );
+
     try {
-      await rpc.start();
-      await expect(rpc.getAvailableModels()).resolves.toEqual([
-        { provider: "other/provider", id: "family/model", reasoning: false },
+      const inspection = await adapter.inspect({ cwd: root });
+      expect(inspection.status).toBe("ready");
+      if (inspection.status !== "ready") return;
+      expect(inspection.catalog.models.map(({ ref }) => ref.id)).toEqual([
+        "other/provider/family/model",
+        "synthetic-provider/synthetic-gpt-model",
       ]);
+      const activeEntry = inspection.catalog.models.find(
+        ({ ref }) => ref.id === "synthetic-provider/synthetic-gpt-model",
+      );
+      expect(activeEntry?.fastModel).toBeDefined();
+      const fastRef = activeEntry?.fastModel;
+      if (!fastRef) return;
+
+      const resumed = await adapter.open({
+        kind: "resume",
+        cwd: root,
+        nativeRef: {
+          formatVersion: 1,
+          harnessId: "pi",
+          nativeSessionId: "synthetic-session",
+          locator: { sessionFile },
+        },
+        model: fastRef,
+      });
+      expect(resumed.ok).toBe(true);
+      if (!resumed.ok) return;
+      expect(fakes.at(-1)?.fastEnabled).toBe(true);
+      await expect(
+        resumed.value.execute({ type: "model.select", model: activeEntry.ref }),
+      ).resolves.toMatchObject({
+        ok: true,
+      });
+      expect(fakes.at(-1)?.fastEnabled).toBe(false);
+      await expect(
+        resumed.value.execute({ type: "model.select", model: fastRef }),
+      ).resolves.toMatchObject({
+        ok: true,
+      });
+      expect(fakes.at(-1)?.fastEnabled).toBe(true);
+      await resumed.value.close();
     } finally {
-      await rpc.close();
+      await adapter.close();
       rmSync(root, { recursive: true, force: true });
     }
   });

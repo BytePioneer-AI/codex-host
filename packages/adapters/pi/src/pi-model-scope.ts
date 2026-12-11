@@ -1,14 +1,28 @@
 import { readFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 
-import type { PiNativeModel } from "./pi-model-catalog.js";
+import type { PiNativeModel, PiNativeModelRef } from "./pi-model-catalog.js";
 
 const PI_THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
+function expandDirectory(value: string, home: string): string {
+  return path.resolve(
+    value === "~"
+      ? home
+      : value.startsWith(`~${path.sep}`) || value.startsWith("~/")
+        ? path.join(home, value.slice(2))
+        : value,
+  );
+}
+
 function agentDirectory(environment: NodeJS.ProcessEnv): string | undefined {
+  const home =
+    (process.platform === "win32"
+      ? environment.USERPROFILE?.trim() || environment.HOME?.trim()
+      : environment.HOME?.trim() || environment.USERPROFILE?.trim()) || os.homedir();
   const configured = environment.PI_CODING_AGENT_DIR?.trim();
-  if (configured) return configured;
-  const home = environment.HOME?.trim() || environment.USERPROFILE?.trim();
+  if (configured) return expandDirectory(configured, home);
   return home ? path.join(home, ".pi", "agent") : undefined;
 }
 
@@ -82,33 +96,54 @@ function globPattern(pattern: string): RegExp | undefined {
   }
 }
 
-function matchesPattern(model: PiNativeModel, pattern: string): boolean {
-  const providerModel = `${model.provider}/${model.id}`;
-  const comparable = pattern.toLowerCase();
-  if (providerModel.toLowerCase() === comparable || model.id.toLowerCase() === comparable)
-    return true;
+function resolvePatternMatches(models: readonly PiNativeModel[], pattern: string): PiNativeModel[] {
   const glob = globPattern(pattern);
-  if (glob) return glob.test(providerModel) || glob.test(model.id);
-  return (
-    providerModel.toLowerCase().includes(comparable) || model.id.toLowerCase().includes(comparable)
+  if (glob) {
+    return models.filter(
+      (model) => glob.test(`${model.provider}/${model.id}`) || glob.test(model.id),
+    );
+  }
+  const comparable = pattern.toLowerCase();
+  const exact = models.filter(
+    (model) =>
+      `${model.provider}/${model.id}`.toLowerCase() === comparable ||
+      model.id.toLowerCase() === comparable,
+  );
+  if (exact.length > 0) return exact;
+  return models.filter(
+    (model) =>
+      `${model.provider}/${model.id}`.toLowerCase().includes(comparable) ||
+      model.id.toLowerCase().includes(comparable),
   );
 }
 
 /**
  * Filter Pi's available Models to the user's `enabledModels` scope. Pi treats an absent/empty
- * scope as "all available Models"; keep that behavior when no pattern resolves.
+ * scope as "all available Models"; keep that behavior when no pattern resolves, and preserve
+ * the active Model's full native entry when it falls outside the configured scope.
  */
 export function filterPiModelsByScope(
   models: readonly PiNativeModel[],
   patterns: readonly string[] | undefined,
+  currentModel?: Pick<PiNativeModelRef, "provider" | "id"> | null,
 ): PiNativeModel[] {
   if (!patterns || patterns.length === 0) return [...models];
-  const patternsWithoutThinking = patterns.map((pattern) => {
-    const separator = thinkingSuffixSeparator(pattern);
-    return separator === -1 ? pattern : pattern.slice(0, separator).trim();
-  });
-  const matched = models.filter((model) =>
-    patternsWithoutThinking.some((pattern) => pattern.length > 0 && matchesPattern(model, pattern)),
-  );
-  return matched.length > 0 ? matched : [...models];
+  const matched = new Set<PiNativeModel>();
+  for (const rawPattern of patterns) {
+    const separator = thinkingSuffixSeparator(rawPattern);
+    const pattern = separator === -1 ? rawPattern : rawPattern.slice(0, separator).trim();
+    if (pattern.length === 0) continue;
+    for (const model of resolvePatternMatches(models, pattern)) {
+      matched.add(model);
+    }
+  }
+  if (matched.size === 0) return [...models];
+  if (currentModel) {
+    for (const model of models) {
+      if (model.provider === currentModel.provider && model.id === currentModel.id) {
+        matched.add(model);
+      }
+    }
+  }
+  return models.filter((model) => matched.has(model));
 }

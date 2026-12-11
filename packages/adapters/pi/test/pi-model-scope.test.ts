@@ -44,15 +44,65 @@ describe("filterPiModelsByScope", () => {
     ]);
   });
 
+  it("resolves exact non-glob matches across the full pool before falling back to fuzzy matching", () => {
+    const overlapping: PiNativeModel[] = [
+      { provider: "openai", id: "gpt-5", reasoning: true },
+      { provider: "openai", id: "gpt-5-mini", reasoning: true },
+      { provider: "openai", id: "o3", reasoning: true },
+      { provider: "openai", id: "o3-pro", reasoning: true },
+      { provider: "anthropic", id: "claude-sonnet-4-5", reasoning: true },
+      { provider: "anthropic", id: "claude-sonnet-4-5-20250929", reasoning: true },
+    ];
+    expect(labels(filterPiModelsByScope(overlapping, ["openai/gpt-5"]))).toEqual(["openai/gpt-5"]);
+    expect(labels(filterPiModelsByScope(overlapping, ["gpt-5"]))).toEqual(["openai/gpt-5"]);
+    expect(
+      labels(filterPiModelsByScope(overlapping, ["openai/o3:high", "anthropic/claude-sonnet-4-5"])),
+    ).toEqual(["openai/o3", "anthropic/claude-sonnet-4-5"]);
+    expect(labels(filterPiModelsByScope(overlapping, ["gpt-5-m"]))).toEqual(["openai/gpt-5-mini"]);
+  });
+
+  it("preserves the full native entry for an out-of-scope current Model", () => {
+    const pool: PiNativeModel[] = [
+      {
+        provider: "openai-codex",
+        id: "gpt-5.4",
+        reasoning: true,
+        api: "openai-codex-responses",
+      },
+      { provider: "zai-coding-cn", id: "glm-5.4", reasoning: true },
+      { provider: "zai-coding-cn", id: "glm-5.3", reasoning: true },
+    ];
+    expect(
+      filterPiModelsByScope(pool, ["zai-coding-cn/glm-5.4"], {
+        provider: "openai-codex",
+        id: "gpt-5.4",
+      }),
+    ).toEqual([
+      {
+        provider: "openai-codex",
+        id: "gpt-5.4",
+        reasoning: true,
+        api: "openai-codex-responses",
+      },
+      { provider: "zai-coding-cn", id: "glm-5.4", reasoning: true },
+    ]);
+    expect(
+      filterPiModelsByScope(pool, ["missing/model"], {
+        provider: "openai-codex",
+        id: "gpt-5.4",
+      }),
+    ).toEqual(pool);
+  });
+
   it("falls back to every Model when no pattern resolves", () => {
     expect(filterPiModelsByScope(models, ["missing/model"])).toEqual(models);
   });
 });
 
 describe("readPiEnabledModelPatterns", () => {
-  it("reads user-level enabledModels and drops blank entries", async () => {
+  it("reads user-level enabledModels, expands ~, and drops blank entries", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "pi-model-scope-"));
-    const agentDirectory = path.join(root, "agent");
+    const agentDirectory = path.join(root, "custom-agent");
     try {
       await mkdir(agentDirectory, { recursive: true });
       await writeFile(
@@ -61,6 +111,13 @@ describe("readPiEnabledModelPatterns", () => {
       );
       await expect(
         readPiEnabledModelPatterns({ PI_CODING_AGENT_DIR: agentDirectory }),
+      ).resolves.toEqual(["zai-coding-cn/glm-5.4", "google-ai-ultra/*"]);
+      await expect(
+        readPiEnabledModelPatterns({
+          HOME: root,
+          USERPROFILE: root,
+          PI_CODING_AGENT_DIR: "~/custom-agent",
+        }),
       ).resolves.toEqual(["zai-coding-cn/glm-5.4", "google-ai-ultra/*"]);
     } finally {
       await rm(root, { recursive: true, force: true });

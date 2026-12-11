@@ -76,6 +76,7 @@ export const InputBar = memo(function InputBar({
   retryFileUpload,
   revealResponseAnnotation,
   toggleCommandMenu,
+  resumeInterruptedTurn,
   stop,
   t,
   renderSlot,
@@ -640,26 +641,39 @@ export const InputBar = memo(function InputBar({
   // describes a delivery the click cannot or does not perform; every other
   // state keeps plain Send. A continuable child keeps Send primary and
   // exposes Stop independently.
+  const resumableTurnId = useProjection("codexhostResumableTurnId");
+  const [resumingTurn, setResumingTurn] = useState<string | null>(null);
+  const primaryResumes =
+    primaryAction === undefined &&
+    !running &&
+    empty &&
+    !!resumableTurnId &&
+    !!resumeInterruptedTurn;
   const primaryStops =
     primaryAction === undefined && running && subagent === null && (empty || blocked !== undefined);
   // Disabled native buttons may omit mouseleave; their tooltip must close from state.
   const primaryDisabled = primaryStops
     ? stop === undefined
-    : (primaryAction === undefined ? empty : primaryAction.disabled) || disabled || machineBusy;
+    : (primaryAction === undefined ? empty && !primaryResumes : primaryAction.disabled) ||
+      disabled ||
+      machineBusy ||
+      (primaryResumes && resumingTurn === resumableTurnId);
   const interruptible = running && continuable;
   const primarySubmitMode = resolveSubmitMode(busyEnter, running, "enter", steeringAvailable);
   const plainMessageDraft =
     !empty && input?.phase === "plain" && !draft.trimStart().startsWith("/");
   const primaryLabel = primaryStops
     ? t("input.stop")
-    : primaryAction === undefined &&
-        running &&
-        steeringAvailable &&
-        !disabled &&
-        !uploadsFailed &&
-        plainMessageDraft
-      ? t(primarySubmitMode === "steer" ? "input.send.steer" : "input.send.queue")
-      : t("input.send");
+    : primaryResumes
+      ? t("input.resume")
+      : primaryAction === undefined &&
+          running &&
+          steeringAvailable &&
+          !disabled &&
+          !uploadsFailed &&
+          plainMessageDraft
+        ? t(primarySubmitMode === "steer" ? "input.send.steer" : "input.send.queue")
+        : t("input.send");
   const dismissTouchDraftFocus = (): void => {
     if (!shouldAutoFocusTextInput()) blurDraftEditor(editor);
   };
@@ -670,6 +684,29 @@ export const InputBar = memo(function InputBar({
   const onPrimary = (): void => {
     if (primaryStops) {
       onStop();
+      return;
+    }
+    if (primaryResumes) {
+      if (!primaryDisabled) {
+        dismissTouchDraftFocus();
+        setResumingTurn(resumableTurnId);
+        void resumeInterruptedTurn(resumableTurnId)
+          .catch((error: unknown) => {
+            console.warn("Could not resume interrupted task", error);
+            if (
+              error instanceof Error &&
+              "code" in error &&
+              error.code === "session/turn-changed"
+            ) {
+              showToast(t("error.resumeTurnChanged"));
+            } else {
+              showToast(
+                t(error instanceof TypeError ? "error.resumeNetwork" : "error.resumeFailed"),
+              );
+            }
+          })
+          .finally(() => setResumingTurn(null));
+      }
       return;
     }
     if (uploadsFailed) {
@@ -1003,7 +1040,7 @@ export const InputBar = memo(function InputBar({
                     <button
                       type="button"
                       className={css.primary}
-                      data-primary-mode={primaryStops ? "stop" : "send"}
+                      data-primary-mode={primaryStops ? "stop" : primaryResumes ? "resume" : "send"}
                       aria-label={primaryLabel}
                       disabled={primaryDisabled}
                       onMouseDown={keepPrimaryFocus}
@@ -1030,6 +1067,21 @@ export const InputBar = memo(function InputBar({
                           aria-hidden="true"
                         >
                           <rect x="3" y="3" width="10" height="10" rx="3" fill="currentColor" />
+                        </svg>
+                        <svg
+                          className={clsx(css.primaryGlyph, css.primaryGlyphResume)}
+                          viewBox="0 0 16 16"
+                          width="14"
+                          height="14"
+                          aria-hidden="true"
+                        >
+                          <path
+                            d="M4.7 1.85a1 1 0 0 0-1.5.86v10.58a1 1 0 0 0 1.5.86l9.1-5.29a1 1 0 0 0 0-1.72z"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.6"
+                            strokeLinejoin="round"
+                          />
                         </svg>
                       </span>
                     </button>

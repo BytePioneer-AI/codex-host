@@ -78,6 +78,7 @@ export type DroppedDirectories = ReadonlyMap<File, FileSystemDirectoryEntry | un
 
 declare module "@deepseek-ai/cordis" {
   interface Context {
+    interruptedTurnResume?: { resume(sessionId: string, turnId: string): Promise<void> };
     /** Host lookup of a dropped folder the browser reports without a path. */
     droppedFolderResolution?: {
       resolve(
@@ -612,6 +613,7 @@ export interface ComposerBarInjected {
   revealResponseAnnotation: ((id: DraftAttachmentId) => void) | undefined;
   /** Toggle the existing command menu at the editor selection. */
   toggleCommandMenu: ((selection: EditSelection) => void) | undefined;
+  resumeInterruptedTurn?: (turnId: string) => Promise<void>;
   stop: (() => void) | undefined;
   hooks: {
     /** Live plain-text content of the pending New Session draft. */

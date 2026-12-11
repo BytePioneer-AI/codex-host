@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import { webToolOutputPreviews } from "@codexhost/shared-contracts";
 import { ChThreadHistory } from "../src/ch-thread-history.ts";
+import { EXTERNAL_RESUME_TEXT } from "../src/ch-resume.ts";
 import { RpcError } from "../src/transport.ts";
 import { FakeChHost } from "./support/ch-host.ts";
 import { FakeChChannel } from "./support/ch-channel.ts";
@@ -100,6 +101,45 @@ it("keeps unknown historical outcomes distinct from success without hiding the a
         event.type === "assistant/message" && JSON.stringify(event.data).includes("Answer 0"),
     ),
   );
+});
+
+it("shows the output of an external resume without publishing its generated input", async () => {
+  const { host, row, view } = fixture(7);
+  for (const index of [0, 6]) {
+    defined(row.turns[index]?.items[0]).content = [{ type: "text", text: EXTERNAL_RESUME_TEXT }];
+  }
+  const actualMessage = defined(row.turns[5]?.items[0]);
+  actualMessage.content = [{ type: "text", text: EXTERNAL_RESUME_TEXT }];
+  actualMessage.clientId = "composer-input";
+  const resumed = defined(row.turns[6]);
+  resumed.status = "inProgress";
+  row.status = { type: "active" };
+
+  const userMessages = (history: ChThreadHistory) =>
+    history.log.events.filter((event) => event.type === "user/message");
+  await view.refresh();
+  assert.equal(userMessages(view).length, 4);
+  assert.ok(
+    userMessages(view).some((event) => JSON.stringify(event.data).includes(EXTERNAL_RESUME_TEXT)),
+  );
+
+  resumed.status = "completed";
+  row.status = { type: "idle" };
+  await view.refresh(true);
+  await view.loadOlder();
+  assert.equal(userMessages(view).length, 5);
+  for (const answer of ["Answer 0", "Answer 6"])
+    assert.ok(
+      view.log.events.some(
+        (event) =>
+          event.type === "assistant/message" && JSON.stringify(event.data).includes(answer),
+      ),
+    );
+  const reopened = new ChThreadHistory(host, row, "fake", () => {});
+  await reopened.refresh();
+  const displayedInputs = (history: ChThreadHistory) =>
+    userMessages(history).map((event) => (event.data as { content: unknown }).content);
+  assert.deepEqual(displayedInputs(reopened), displayedInputs(view).slice(-4));
 });
 
 it("preserves native message times across paging, refreshes and reopening", async (t) => {

@@ -54,12 +54,11 @@ export function registerRelatedThreads(
   const store = sharedStore ?? new RelatedThreadsStore();
   const t = ctx.locale.bind(RELATED_THREADS_LOCALE_NS);
 
-  ctx.effect(
-    () => ctx.locale.register(RELATED_THREADS_LOCALE_NS, { zh, en }),
-    "ui-codexhost: related-threads dictionaries",
-  );
-
   if (ownsStore) {
+    ctx.effect(
+      () => ctx.locale.register(RELATED_THREADS_LOCALE_NS, { zh, en }),
+      "ui-codexhost: related-threads dictionaries",
+    );
     ctx.effect(() => () => store.dispose(), "ui-codexhost: related-threads store");
   }
 
@@ -130,6 +129,9 @@ export function registerRelatedThreads(
             name: "sidebar.right.pane.tab",
             key: RELATED_THREAD_TAB_ID,
             locale: RELATED_THREADS_LOCALE_NS,
+            children: {
+              "conversation.chat.readonly": { kind: "single", scope: "session" },
+            },
             inject: (): RelatedThreadViewerInjected => viewerInject,
           },
           RelatedThreadViewer,

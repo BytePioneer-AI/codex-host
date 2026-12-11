@@ -39,7 +39,7 @@ export function isLocalOwnerRequest(
   authEnabled: boolean,
   requestAuth: Pick<RequestAuth, "credential" | "local"> | undefined,
 ): boolean {
-  if (trust.relaySockets.has(request.socket)) return false;
+  if (trust.isRelay(request)) return false;
   if (!isLocalConnection(request)) return false;
   if (authEnabled) {
     return requestAuth?.local === true && requestAuth.credential === LOCAL_CREDENTIAL;

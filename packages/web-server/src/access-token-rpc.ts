@@ -46,7 +46,9 @@ export function registerAccessTokenRpc(
       // A browser may be signed in with the token it replaces; keep its response open and rotate
       // its cookie so the caller stays signed in while every other session is revoked.
       context.auth?.release();
-      const next = store.regenerate();
+      const next = store.regenerate(
+        context.afterResponse ? { afterResponse: context.afterResponse } : undefined,
+      );
       context.auth?.renewCookie?.(next.secret);
       return { ...next, ...(await listener.access()) };
     },

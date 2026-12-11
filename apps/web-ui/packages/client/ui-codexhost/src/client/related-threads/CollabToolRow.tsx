@@ -146,14 +146,17 @@ export function CollabToolRow({
     getReceiverSnapshot,
   );
 
-  const isLocalParent = !sessionId.startsWith("web-remote:") && !sessionId.startsWith("draft-");
+  const isLocalParent =
+    !sessionId.startsWith("web-remote:") &&
+    !sessionId.startsWith("draft-") &&
+    !sessionId.startsWith("readonly:");
 
-  // When a new spawn/delegation card appears on a local parent, ensure the private catalog refreshes.
+  // When a new spawn/delegation card appears on a local parent, coalesce catalog loading without mount storms.
   const receiverSignature = collab ? collab.receiverThreadIds.join(",") : "";
   useEffect(() => {
     if (!collab || !isLocalParent) return;
     if (collab.tool === "spawnAgent" || collab.tool === "resumeAgent") {
-      store.refreshCatalog(sessionId, "subagent");
+      store.ensureCatalogForReceivers(sessionId, collab.receiverThreadIds);
     } else {
       store.ensureLoaded(sessionId, "subagent");
     }

@@ -24,6 +24,7 @@ import {
   type StoredTurnMappingV1,
   type StoredTurnTimingV1,
   type ThreadMetadataPatch,
+  type UpsertTurnMappingsMetadataBatch,
 } from "@codexhost/mapping-store";
 import type { JsonObject, TodoPlan } from "@codexhost/protocol-core";
 import {
@@ -54,6 +55,10 @@ export type FailedTurn = NonNullable<StoredThreadRecordV1["failedTurns"]>[number
 export interface ExternalThreadStore extends GroupRoomStore {
   initialize(): Promise<void>;
   getThread(hostThreadId: HostThreadId): Promise<StoredThreadRecordV1 | null>;
+  getThreadSummary?(
+    hostThreadId: HostThreadId,
+    options?: { readonly?: boolean },
+  ): StoredThreadSummaryV1 | null;
   listThreads(): Promise<StoredThreadRecordV1[]>;
   listThreadSummaries(options?: { readonly?: boolean }): Promise<StoredThreadSummaryV1[]>;
   findSubagentThread?(
@@ -98,6 +103,7 @@ export interface ExternalThreadStore extends GroupRoomStore {
   upsertTurnMappings(
     hostThreadId: HostThreadId,
     mappings: StoredTurnMappingV1[],
+    batch?: UpsertTurnMappingsMetadataBatch,
   ): Promise<StoredThreadRecordV1>;
   saveFailedTurn(hostThreadId: HostThreadId, failure: FailedTurn): Promise<StoredThreadRecordV1>;
   repairAntigravityTurnMappings: MappingStore["repairAntigravityTurnMappings"];
@@ -335,6 +341,16 @@ export class ExternalThreadRepository {
     return parsed.success ? this.store.getThread(parsed.data) : null;
   }
 
+  /** Fast O(1) in-memory summary lookup when Turn mappings are not needed. */
+  async findSummary(threadId: string): Promise<StoredThreadSummaryV1 | null> {
+    const parsed = hostThreadIdSchema.safeParse(threadId);
+    if (!parsed.success) return null;
+    if (this.store.getThreadSummary) {
+      return this.store.getThreadSummary(parsed.data, { readonly: true });
+    }
+    return this.store.getThread(parsed.data);
+  }
+
   list(): Promise<StoredThreadRecordV1[]> {
     return this.store.listThreads();
   }
@@ -538,6 +554,10 @@ export class ExternalThreadRepository {
     nativeTurnRef: NativeTurnRef,
     nativeCheckpointRef?: NativeCheckpointRef,
     timing?: { startedAtMs: number; completedAtMs: number },
+    options?: {
+      usageMeasurements?: UsageMeasurementsSnapshot;
+      metadataPatch?: ThreadMetadataPatch;
+    },
   ): Promise<StoredThreadRecordV1> {
     if (
       record.state !== "ready" ||
@@ -550,16 +570,38 @@ export class ExternalThreadRepository {
     ) {
       throw new Error("Live Turn identity does not belong to the stored Thread");
     }
-    const updated = await this.store.upsertTurnMappings(record.hostThreadId, [
-      {
-        hostTurnId,
-        nativeTurnRef,
-        ...(nativeCheckpointRef ? { nativeCheckpointRef } : {}),
-      },
-    ]);
     const normalizedTiming = normalizeTurnTiming(timing);
-    if (!normalizedTiming || updated.turnTimes?.[hostTurnId]) return updated;
-    return this.#saveTurnTimesBestEffort(updated, { [hostTurnId]: normalizedTiming });
+    const turnTimes =
+      normalizedTiming && !record.turnTimes?.[hostTurnId]
+        ? { [hostTurnId]: normalizedTiming }
+        : undefined;
+    const usageMeasurements = options?.usageMeasurements
+      ? {
+          expectedNativeSessionRef: record.nativeSessionRef,
+          values: options.usageMeasurements,
+        }
+      : undefined;
+    const metadataPatch = options?.metadataPatch;
+    const batch: UpsertTurnMappingsMetadataBatch | undefined =
+      turnTimes || usageMeasurements || metadataPatch
+        ? {
+            ...(turnTimes ? { turnTimes } : {}),
+            ...(usageMeasurements ? { usageMeasurements } : {}),
+            ...(metadataPatch ? { metadataPatch } : {}),
+            onMetadataError: (error) => this.diagnose?.(error),
+          }
+        : undefined;
+    return this.store.upsertTurnMappings(
+      record.hostThreadId,
+      [
+        {
+          hostTurnId,
+          nativeTurnRef,
+          ...(nativeCheckpointRef ? { nativeCheckpointRef } : {}),
+        },
+      ],
+      batch,
+    );
   }
 
   saveFailedTurn(record: StoredThreadRecordV1, failure: FailedTurn): Promise<StoredThreadRecordV1> {

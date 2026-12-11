@@ -259,6 +259,7 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
   revealNodeKey,
   hiddenByAncestor,
   deferParentHydrated,
+  readOnly,
   groupPart,
   nodeStore,
   useChatNode,
@@ -444,6 +445,7 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
       node === undefined
         ? null
         : {
+            ...(readOnly === undefined ? {} : { readOnly }),
             ...(groupPart === undefined ? {} : { groupPart }),
             cwd,
             openFile,
@@ -461,6 +463,7 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
           },
     [
       node,
+      readOnly,
       groupPart,
       cwd,
       openFile,

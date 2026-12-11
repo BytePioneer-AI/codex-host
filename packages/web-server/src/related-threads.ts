@@ -9,6 +9,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename } from "node:path";
 import type { HostClientUpdate } from "@codexhost/desktop-control";
 import {
+  RELATED_THREADS_CHANGED_EVENT,
   RELATED_THREADS_FOLLOW_METHOD,
   RELATED_THREADS_HOST_READ_METHOD,
   RELATED_THREADS_LIST_METHOD,
@@ -29,6 +30,7 @@ import {
   type RelatedThreadReadResponse,
   type RelatedThreadStatus,
   type RelatedThreadSummary,
+  type RelatedThreadsChangedEvent,
 } from "@codexhost/shared-contracts";
 import type { ChHostClient } from "./ch-host-client.ts";
 import { threadRecencyMs } from "./ch-thread-time.ts";
@@ -53,7 +55,13 @@ import {
   sourceKindLabel,
 } from "./related-threads-relation.ts";
 import { relatedThreadRequestOf } from "./related-threads-request.ts";
-import { RpcError, type RpcRegistry, type StreamRegistry, type StreamSink } from "./transport.ts";
+import {
+  RpcError,
+  type EventHub,
+  type RpcRegistry,
+  type StreamRegistry,
+  type StreamSink,
+} from "./transport.ts";
 import {
   inspectImage,
   isSafeLocalImagePath,
@@ -172,6 +180,12 @@ function resolveSubagentIdentityTitle(
   return nickname ?? pathLabel ?? role;
 }
 
+const GENERIC_SUBAGENT_TOOL_NAMES = new Set(["invoke_subagent", "send_message"]);
+
+function isGenericSubagentToolName(value: string | undefined): boolean {
+  return value !== undefined && GENERIC_SUBAGENT_TOOL_NAMES.has(value.trim().toLowerCase());
+}
+
 function resolveRelatedThreadTitle(
   kind: RelatedThreadKind,
   thread: ChThread,
@@ -182,17 +196,17 @@ function resolveRelatedThreadTitle(
   },
 ): string {
   const explicitName = nonEmptyString(thread.name);
-  if (explicitName) return explicitName;
+  if (explicitName && !(kind === "subagent" && isGenericSubagentToolName(explicitName))) {
+    return explicitName;
+  }
   if (kind === "subagent") {
-    const subagentTitle = resolveSubagentIdentityTitle(
-      identity.nickname,
-      identity.pathLabel,
-      identity.role,
-    );
+    const nickname = isGenericSubagentToolName(identity.nickname) ? undefined : identity.nickname;
+    const subagentTitle = resolveSubagentIdentityTitle(nickname, identity.pathLabel, identity.role);
     if (subagentTitle) return subagentTitle;
     const preview = nonEmptyString(thread.preview);
     if (preview) return threadListTitle({ id: thread.id, preview });
   }
+  if (explicitName) return explicitName;
   return threadListTitle(thread);
 }
 
@@ -212,6 +226,8 @@ interface WatchedChild {
   readonly controller: AbortController;
   ready?: Promise<boolean>;
   liveActive: boolean;
+  retryAttempt: number;
+  connectedAt?: number;
   timer?: ReturnType<typeof setTimeout>;
   retryTimer?: ReturnType<typeof setTimeout>;
   readonly pending: Set<ChildFollower>;
@@ -220,6 +236,7 @@ interface WatchedChild {
 
 export interface RelatedThreadsServiceOptions {
   readonly host: ChHostClient;
+  readonly events?: Pick<EventHub, "emit">;
   readonly resolveAlias?: (id: string) => string;
   readonly harnessName?: (harnessId: string) => Promise<string>;
   readonly isHostOnline?: () => boolean;
@@ -234,6 +251,8 @@ const MAX_IMAGE_TOKENS = 256;
 const MAX_IMAGE_VIEW_OBSERVATIONS = 4096;
 const MAX_INFLIGHT_IMAGE_READS = 4;
 const MAX_INFLIGHT_IMAGE_BYTES = 32 * 1024 * 1024;
+const MAX_FOLLOW_RETRY_MS = 30_000;
+const ARCHIVED_PHASE_START_CURSOR = "__archived_start__";
 
 interface RelatedImageTokenEntry {
   readonly parentId: string;
@@ -255,6 +274,7 @@ interface ImageViewObservationEntry {
 
 export class RelatedThreadsService {
   private readonly host: ChHostClient;
+  private readonly events?: Pick<EventHub, "emit">;
   private readonly resolveAlias: (id: string) => string;
   private readonly harnessName: (harnessId: string) => Promise<string>;
   private readonly isHostOnline: () => boolean;
@@ -267,6 +287,11 @@ export class RelatedThreadsService {
   private readonly debounceMs: number;
   private readonly followRetryMs: number;
   private readonly watched = new Map<string, WatchedChild>();
+  private readonly knownChildren = new Map<
+    string,
+    { readonly parentId: string; readonly kind: RelatedThreadKind }
+  >();
+  private readonly catalogChangeTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly imageTokensById = new Map<string, RelatedImageTokenEntry>();
   private readonly imageViewFingerprints = new Map<string, ImageViewObservationEntry>();
   private readonly imageSalt = randomBytes(16).toString("hex");
@@ -279,6 +304,7 @@ export class RelatedThreadsService {
 
   constructor(options: RelatedThreadsServiceOptions) {
     this.host = options.host;
+    if (options.events) this.events = options.events;
     this.resolveAlias = options.resolveAlias ?? ((id) => id);
     this.harnessName =
       options.harnessName ?? (async (harnessId) => (harnessId === "codex" ? "Codex" : harnessId));
@@ -321,8 +347,33 @@ export class RelatedThreadsService {
       watched.followers.clear();
     }
     this.watched.clear();
+    this.knownChildren.clear();
+    for (const timer of this.catalogChangeTimers.values()) clearTimeout(timer);
+    this.catalogChangeTimers.clear();
     this.imageTokensById.clear();
     this.imageViewFingerprints.clear();
+  }
+
+  private scheduleCatalogChanged(
+    parentId: string,
+    kind: RelatedThreadKind,
+    childId?: string,
+  ): void {
+    if (this.closed || !this.events) return;
+    const key = `${parentId}\0${kind}`;
+    const existing = this.catalogChangeTimers.get(key);
+    if (existing) clearTimeout(existing);
+    const timer = setTimeout(() => {
+      this.catalogChangeTimers.delete(key);
+      if (this.closed) return;
+      const payload: RelatedThreadsChangedEvent = {
+        parentId,
+        kind,
+        ...(childId ? { childId } : {}),
+      };
+      this.events?.emit(RELATED_THREADS_CHANGED_EVENT, payload);
+    }, this.debounceMs);
+    this.catalogChangeTimers.set(key, timer);
   }
 
   private purgeImageTokensForThread(threadId: string, deleted: boolean): void {
@@ -577,6 +628,16 @@ export class RelatedThreadsService {
       });
       response.end("not found");
     };
+    const serviceUnavailable = () => {
+      if (isResponseClosed()) return;
+      response.writeHead(503, {
+        ...PEER_IMAGE_SECURITY_HEADERS,
+        "content-type": "text/plain; charset=utf-8",
+        "cache-control": "private, no-store",
+        "retry-after": "1",
+      });
+      response.end("service unavailable");
+    };
 
     if (isResponseClosed()) return;
     response.once?.("close", onClose);
@@ -623,6 +684,10 @@ export class RelatedThreadsService {
         return;
       }
       const read = await this.readBoundedLocalImage(entry.path, { holdBytes: true });
+      if (read.status === "busy") {
+        serviceUnavailable();
+        return;
+      }
       if (read.status !== "ok") {
         notFound();
         return;
@@ -1042,6 +1107,86 @@ export class RelatedThreadsService {
     return { thread, owner: childOwner!, harnessId };
   }
 
+  private async listRelatedPartitionPage(input: {
+    parentId: string;
+    kind: RelatedThreadKind;
+    archived: boolean;
+    limit: number;
+    rawCursor: string | undefined;
+    requestEpoch: string | null;
+    seenIds: Set<string>;
+  }): Promise<{ items: RelatedThreadSummary[]; nextRawCursor: string | null }> {
+    const listParams: Record<string, unknown> =
+      input.kind === "subagent"
+        ? {
+            parentThreadId: input.parentId,
+            archived: input.archived,
+            sourceKinds: [...SUBAGENT_LIST_SOURCE_KINDS],
+            limit: input.limit,
+            sortKey: "recency_at",
+            sortDirection: "desc",
+            modelProviders: [],
+            ...(input.rawCursor ? { cursor: input.rawCursor } : {}),
+          }
+        : {
+            attachedToThreadId: input.parentId,
+            archived: input.archived,
+            limit: input.limit,
+            sortKey: "recency_at",
+            sortDirection: "desc",
+            modelProviders: [],
+            ...(input.rawCursor ? { cursor: input.rawCursor } : {}),
+          };
+
+    const page = await this.host.request<ThreadListPageResponse>("thread/list", listParams);
+    this.assertEpochUnchanged(input.requestEpoch, "listing related Threads");
+
+    const candidates: ChThread[] = [];
+    for (const row of page.data ?? []) {
+      if (!row || typeof row.id !== "string" || !row.id || row.id === input.parentId) continue;
+      if (input.seenIds.has(row.id)) continue;
+      const classification = classifyThreadVisibility(row);
+      if (
+        classification.visibility !== "viewable" ||
+        classification.kind !== input.kind ||
+        classification.parentId !== input.parentId
+      ) {
+        continue;
+      }
+      input.seenIds.add(row.id);
+      candidates.push(row);
+    }
+
+    const ownerships = await this.readOwnerships(candidates.map((row) => row.id));
+    this.assertEpochUnchanged(input.requestEpoch, "verifying related Thread ownership");
+
+    const items: RelatedThreadSummary[] = [];
+    for (const row of candidates) {
+      const entry = ownerships.get(row.id);
+      if (!entry) continue;
+      if ((entry.owner === "external") !== (row.modelProvider === "codexhost")) continue;
+      const harnessId = entry.owner === "codex" ? "codex" : entry.harnessId;
+      if (!harnessId) continue;
+      this.knownChildren.set(row.id, { parentId: input.parentId, kind: input.kind });
+      items.push(await this.buildSummary(input.parentId, input.kind, row, harnessId));
+    }
+
+    this.assertEpochUnchanged(input.requestEpoch, "finalizing related Thread list");
+
+    if (page.nextCursor && page.nextCursor === input.rawCursor) {
+      throw new RpcError(
+        "related-thread/invalid-cursor",
+        "Host thread/list cursor did not advance.",
+      );
+    }
+
+    return {
+      items,
+      nextRawCursor:
+        typeof page.nextCursor === "string" && page.nextCursor.length > 0 ? page.nextCursor : null,
+    };
+  }
+
   async handleList(raw: Record<string, unknown>): Promise<RelatedThreadListResponse> {
     this.assertOnline();
     const parsed = relatedThreadListRequestSchema.safeParse(raw);
@@ -1067,92 +1212,132 @@ export class RelatedThreadsService {
     await this.verifyVisibleParent(parentId);
     this.assertEpochUnchanged(requestEpoch, "verifying parent visibility");
 
-    const listParams: Record<string, unknown> =
-      kind === "subagent"
-        ? {
-            parentThreadId: parentId,
-            archived: includeArchived,
-            sourceKinds: [...SUBAGENT_LIST_SOURCE_KINDS],
-            limit,
-            sortKey: "recency_at",
-            sortDirection: "desc",
-            modelProviders: [],
-            ...(decodedCursor ? { cursor: decodedCursor.rawCursor } : {}),
-          }
-        : {
-            attachedToThreadId: parentId,
-            archived: includeArchived,
-            limit,
-            sortKey: "recency_at",
-            sortDirection: "desc",
-            modelProviders: [],
-            ...(decodedCursor ? { cursor: decodedCursor.rawCursor } : {}),
-          };
-
-    const page = await this.host.request<ThreadListPageResponse>("thread/list", listParams);
-    this.assertEpochUnchanged(requestEpoch, "listing related Threads");
-
-    const candidates: ChThread[] = [];
     const seenIds = new Set<string>();
-    for (const row of page.data ?? []) {
-      if (!row || typeof row.id !== "string" || !row.id || row.id === parentId) continue;
-      if (seenIds.has(row.id)) continue;
-      const classification = classifyThreadVisibility(row);
-      if (
-        classification.visibility !== "viewable" ||
-        classification.kind !== kind ||
-        classification.parentId !== parentId
-      ) {
-        continue;
-      }
-      seenIds.add(row.id);
-      candidates.push(row);
+    const encodeListCursor = (rawCursor: string, phase?: "active" | "archived"): string =>
+      encodeBoundCursor({
+        v: 1,
+        scope: "list",
+        hostId,
+        epoch: requestEpoch,
+        parentId,
+        kind,
+        includeArchived,
+        ...(phase !== undefined ? { phase } : {}),
+        mode: "native",
+        rawCursor,
+      });
+
+    if (!includeArchived) {
+      const active = await this.listRelatedPartitionPage({
+        parentId,
+        kind,
+        archived: false,
+        limit,
+        rawCursor: decodedCursor?.rawCursor,
+        requestEpoch,
+        seenIds,
+      });
+      return {
+        hostId,
+        parentId,
+        kind,
+        epoch: requestEpoch,
+        items: active.items,
+        nextCursor: active.nextRawCursor ? encodeListCursor(active.nextRawCursor) : null,
+      };
     }
 
-    const ownerships = await this.readOwnerships(candidates.map((row) => row.id));
-    this.assertEpochUnchanged(requestEpoch, "verifying related Thread ownership");
-
-    const items: RelatedThreadSummary[] = [];
-    for (const row of candidates) {
-      const entry = ownerships.get(row.id);
-      if (!entry) continue;
-      if ((entry.owner === "external") !== (row.modelProvider === "codexhost")) continue;
-      const harnessId = entry.owner === "codex" ? "codex" : entry.harnessId;
-      if (!harnessId) continue;
-      items.push(await this.buildSummary(parentId, kind, row, harnessId));
+    const phase = decodedCursor?.phase ?? "active";
+    if (phase === "archived") {
+      const rawCursor =
+        decodedCursor?.rawCursor === ARCHIVED_PHASE_START_CURSOR
+          ? undefined
+          : decodedCursor?.rawCursor;
+      const archived = await this.listRelatedPartitionPage({
+        parentId,
+        kind,
+        archived: true,
+        limit,
+        rawCursor,
+        requestEpoch,
+        seenIds,
+      });
+      return {
+        hostId,
+        parentId,
+        kind,
+        epoch: requestEpoch,
+        items: archived.items,
+        nextCursor: archived.nextRawCursor
+          ? encodeListCursor(archived.nextRawCursor, "archived")
+          : null,
+      };
     }
 
-    this.assertEpochUnchanged(requestEpoch, "finalizing related Thread list");
-
-    if (page.nextCursor && page.nextCursor === decodedCursor?.rawCursor) {
-      throw new RpcError(
-        "related-thread/invalid-cursor",
-        "Host thread/list cursor did not advance.",
-      );
+    const active = await this.listRelatedPartitionPage({
+      parentId,
+      kind,
+      archived: false,
+      limit,
+      rawCursor: decodedCursor?.rawCursor,
+      requestEpoch,
+      seenIds,
+    });
+    if (active.nextRawCursor) {
+      return {
+        hostId,
+        parentId,
+        kind,
+        epoch: requestEpoch,
+        items: active.items,
+        nextCursor: encodeListCursor(active.nextRawCursor, "active"),
+      };
     }
 
-    const nextCursor =
-      typeof page.nextCursor === "string" && page.nextCursor.length > 0
-        ? encodeBoundCursor({
-            v: 1,
-            scope: "list",
-            hostId,
-            epoch: requestEpoch,
-            parentId,
-            kind,
-            includeArchived,
-            mode: "native",
-            rawCursor: page.nextCursor,
-          })
-        : null;
+    const remaining = limit - active.items.length;
+    if (remaining > 0) {
+      const archived = await this.listRelatedPartitionPage({
+        parentId,
+        kind,
+        archived: true,
+        limit: remaining,
+        rawCursor: undefined,
+        requestEpoch,
+        seenIds,
+      });
+      return {
+        hostId,
+        parentId,
+        kind,
+        epoch: requestEpoch,
+        items: [...active.items, ...archived.items],
+        nextCursor: archived.nextRawCursor
+          ? encodeListCursor(archived.nextRawCursor, "archived")
+          : null,
+      };
+    }
 
+    // Active partition filled this page exactly; probe archived partition with limit=1 so we only
+    // advertise a follow-up cursor when archived children actually exist.
+    const archivedProbe = await this.listRelatedPartitionPage({
+      parentId,
+      kind,
+      archived: true,
+      limit: 1,
+      rawCursor: undefined,
+      requestEpoch,
+      seenIds: new Set(seenIds),
+    });
     return {
       hostId,
       parentId,
       kind,
       epoch: requestEpoch,
-      items,
-      nextCursor,
+      items: active.items,
+      nextCursor:
+        archivedProbe.items.length > 0
+          ? encodeListCursor(ARCHIVED_PHASE_START_CURSOR, "archived")
+          : null,
     };
   }
 
@@ -1249,6 +1434,7 @@ export class RelatedThreadsService {
       parentId,
       kind,
       owner: owner.owner,
+      harnessId,
       cursor: decodedCursor,
       limit,
       resolveImage: (source, name, context) =>
@@ -1348,6 +1534,7 @@ export class RelatedThreadsService {
         followers: new Set(),
         controller: new AbortController(),
         liveActive: false,
+        retryAttempt: 0,
         pending: new Set(),
       };
       this.watched.set(childId, watched);
@@ -1391,17 +1578,28 @@ export class RelatedThreadsService {
       if (this.watched.get(watched.childId) !== watched || watched.ready !== ready) return;
       delete watched.ready;
       watched.liveActive = false;
+      if (
+        watched.connectedAt !== undefined &&
+        Date.now() - watched.connectedAt >= this.followRetryMs
+      ) {
+        watched.retryAttempt = 0;
+      }
+      delete watched.connectedAt;
+      const maxDelayMs = Math.max(this.followRetryMs, MAX_FOLLOW_RETRY_MS);
+      const delayMs = Math.min(this.followRetryMs * 2 ** watched.retryAttempt, maxDelayMs);
+      watched.retryAttempt += 1;
       // History invalidations still run at their normal cadence during attach backoff.
       watched.retryTimer = setTimeout(() => {
         delete watched.retryTimer;
         void this.queueSnapshots(watched, watched.followers);
-      }, this.followRetryMs);
+      }, delayMs);
     };
     const ready: Promise<boolean> = this.host.realtime
       .followThread(watched.childId, watched.controller.signal, retry)
       .then(() => {
         if (this.watched.get(watched.childId) === watched && watched.ready === ready) {
           watched.liveActive = true;
+          watched.connectedAt = Date.now();
           return true;
         }
         return false;
@@ -1522,13 +1720,38 @@ export class RelatedThreadsService {
     if (event.type === "hello") {
       this.epoch = event.cursor.epoch;
       this.realtimeOnline = true;
+      this.knownChildren.clear();
       this.purgeImageTokensForOldEpochs();
-      for (const childId of this.watched.keys()) {
+      for (const [childId, watched] of this.watched) {
+        watched.retryAttempt = 0;
         this.scheduleRefresh(childId, this.debounceMs);
       }
+      this.events?.emit(RELATED_THREADS_CHANGED_EVENT, {} satisfies RelatedThreadsChangedEvent);
+      return;
+    }
+    if (event.type === "related-threads-changed") {
+      if (event.childId) {
+        this.knownChildren.set(event.childId, { parentId: event.parentId, kind: event.kind });
+      }
+      this.scheduleCatalogChanged(event.parentId, event.kind, event.childId);
       return;
     }
     if (event.type === "changed") {
+      const knownChild = this.knownChildren.get(event.threadId);
+      if (
+        knownChild &&
+        (event.method === "thread/started" ||
+          event.method === "thread/status/changed" ||
+          event.method === "thread/name/updated" ||
+          event.method === "thread/archived" ||
+          event.method === "thread/unarchived" ||
+          event.method === "thread/deleted" ||
+          event.method === "turn/started" ||
+          event.method === "turn/completed")
+      ) {
+        if (event.method === "thread/deleted") this.knownChildren.delete(event.threadId);
+        this.scheduleCatalogChanged(knownChild.parentId, knownChild.kind, event.threadId);
+      }
       if (event.method === "thread/deleted" || event.method === "thread/archived") {
         this.purgeImageTokensForThread(event.threadId, event.method === "thread/deleted");
       }

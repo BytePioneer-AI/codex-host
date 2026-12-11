@@ -11,6 +11,7 @@ import {
   GROUP_ROOMS_CAPABILITY,
   GROUP_TURN_NOTIFICATIONS_CAPABILITY,
   HARNESS_ACCOUNTS_CHANGED_CAPABILITY,
+  LIVE_DELTA_CAPABILITY,
   THREAD_SECTION_CAPABILITY,
   jsonRpcErrorSchema,
   type ClientChannelDescriptor,
@@ -66,7 +67,7 @@ export class HostClientChannel {
   private history: Array<Exclude<ClientChannelEvent, { type: "hello" }>> = [];
   private controller: AbortController | undefined;
   private retry: ReturnType<typeof setTimeout> | undefined;
-  private listeners = new Set<(update: HostClientUpdate) => void>();
+  private listeners = new Map<(update: HostClientUpdate) => void, { liveDelta: boolean }>();
   private stopped = false;
   private online = false;
   private generation = 0;
@@ -79,7 +80,12 @@ export class HostClientChannel {
   ) {
     this.descriptor = descriptor;
   }
-  subscribe(listener: (update: HostClientUpdate) => void, after?: ClientChannelCursor): () => void {
+  subscribe(
+    listener: (update: HostClientUpdate) => void,
+    after?: ClientChannelCursor,
+    options?: { liveDelta?: boolean },
+  ): () => void {
+    const liveDelta = options?.liveDelta === true;
     listener({ type: "connection", online: this.online });
     const cursor = this.cursor;
     if (this.online && cursor) {
@@ -91,13 +97,16 @@ export class HostClientChannel {
       listener({ type: "hello", version: 1, cursor, reset: !replay });
       if (replay)
         for (const event of this.history)
-          if (event.cursor.sequence > after.sequence) listener(event);
+          if (event.cursor.sequence > after.sequence && (event.type !== "item-delta" || liveDelta))
+            listener(event);
     }
-    this.listeners.add(listener);
+    this.listeners.set(listener, { liveDelta });
     return () => this.listeners.delete(listener);
   }
   private publish(update: HostClientUpdate) {
-    for (const listener of this.listeners) {
+    const isDelta = update.type === "item-delta";
+    for (const [listener, options] of this.listeners) {
+      if (isDelta && !options.liveDelta) continue;
       try {
         listener(update);
       } catch {
@@ -154,6 +163,7 @@ export class HostClientChannel {
       url.searchParams.set(AGENT_ROLES_CAPABILITY, "1");
       url.searchParams.set(GROUP_TURN_NOTIFICATIONS_CAPABILITY, "1");
       url.searchParams.set(HARNESS_ACCOUNTS_CHANGED_CAPABILITY, "1");
+      url.searchParams.set(LIVE_DELTA_CAPABILITY, "1");
       if (this.cursor) {
         url.searchParams.set("epoch", this.cursor.epoch);
         url.searchParams.set("after", String(this.cursor.sequence));
@@ -197,6 +207,20 @@ export class HostClientChannel {
             this.online = true;
             this.ready.resolve(undefined);
             this.publish({ type: "connection", online: true });
+            this.publish(event);
+          } else if (event.type === "item-delta") {
+            if (
+              !this.cursor ||
+              event.cursor.epoch !== this.cursor.epoch ||
+              (event.cursor.sequence !== this.cursor.sequence &&
+                event.cursor.sequence !== this.cursor.sequence + 1)
+            )
+              throw new Error("Host event sequence gap");
+            if (event.cursor.sequence === this.cursor.sequence + 1) {
+              this.cursor = event.cursor;
+              this.history.push(event);
+              if (this.history.length > 512) this.history.shift();
+            }
             this.publish(event);
           } else {
             if (

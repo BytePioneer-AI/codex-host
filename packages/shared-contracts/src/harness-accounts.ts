@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { harnessIdSchema } from "./ids.js";
+import { HARNESS_ACCOUNTS_CHANGED_METHOD } from "./web-constants.js";
 import { accountBalanceSnapshotSchema, accountCreditsSnapshotSchema } from "./thread-usage.js";
 
 export { accountBalanceSnapshotSchema, type AccountBalanceSnapshot } from "./thread-usage.js";
@@ -75,7 +76,6 @@ export const harnessAccountListResultSchema = z
   .strict();
 export type HarnessAccountListResult = z.infer<typeof harnessAccountListResultSchema>;
 
-/** Notification that the Host refreshed an external Harness Account cache; re-read it without `refresh`. */
-export const HARNESS_ACCOUNTS_CHANGED_METHOD = "codexhost/harness/accounts/changed";
+export { HARNESS_ACCOUNTS_CHANGED_METHOD };
 export const harnessAccountsChangedSchema = z.object({ harnessId: harnessIdSchema.optional() });
 export type HarnessAccountsChanged = z.infer<typeof harnessAccountsChangedSchema>;

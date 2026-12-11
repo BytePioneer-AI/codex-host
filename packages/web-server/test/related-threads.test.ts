@@ -814,7 +814,7 @@ it("drops an old follow read across a same-epoch reconnect", async (t) => {
   );
 });
 
-it("preserves the attach retry interval while still refreshing snapshot-only history", async (t) => {
+it("backs off attach retries while still refreshing snapshot-only history", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const mock = createMockHost({ failFirstFollowAttempts: 2 });
   const { child, open } = followFixture(t, mock, { debounceMs: 10, followRetryMs: 100 });
@@ -835,7 +835,11 @@ it("preserves the attach retry interval while still refreshing snapshot-only his
   await settle();
   assert.deepEqual(live(), [false, false, false]);
   assert.equal(snapshots(viewer).at(-1)?.turns.at(-1)?.id, "two");
+  // The second failed attach doubles the retry delay to 200ms.
   t.mock.timers.tick(89);
+  await settle();
+  assert.deepEqual(live(), [false, false, false]);
+  t.mock.timers.tick(100);
   await settle();
   assert.deepEqual(live(), [false, false, false, true]);
 });
@@ -2234,7 +2238,8 @@ it("enforces pure Windows/POSIX path safety, in-flight revocation, Web-owned tex
     { method: "GET", url: structuredUrl, headers: {} } as never,
     blockedByBudget.mockRes,
   );
-  assert.equal(blockedByBudget.result().status, 404);
+  assert.equal(blockedByBudget.result().status, 503);
+  assert.equal(blockedByBudget.result().headers["retry-after"], "1");
   // Emitting 'finish' releases the reserved bytes; subsequent request succeeds.
   heldResp.emitter.emit("finish");
   const afterFinish = makeEmitterResponse();
@@ -2402,4 +2407,72 @@ it("keeps observed imageViews immutable after the per-epoch observation limit", 
   assert.equal((await fixture.read())[0]?.available, false);
   fixture.hello("observation-epoch-2");
   assert.equal((await fixture.read())[0]?.available, true);
+});
+
+it("includeArchived=true returns both active and archived related threads across paginated partitions", async (t) => {
+  const mock = createMockHost();
+  const rpc = new RpcRegistry();
+  const svc = new RelatedThreadsService({ host: mock.host });
+  t.after(() => svc.close());
+  svc.register(rpc, new CapturingStreams());
+  mock.emit({ type: "hello", cursor: { epoch: "ep-arch", seq: 1 } });
+
+  const parent = mock.add("parent-arch", tmpdir());
+  mock.add("side-active", tmpdir(), {
+    attachedToThreadId: parent.id,
+    archived: false,
+    updatedAt: 300,
+    name: "Active Side",
+  });
+  mock.add("side-archived-1", tmpdir(), {
+    attachedToThreadId: parent.id,
+    archived: true,
+    updatedAt: 200,
+    name: "Archived Side 1",
+  });
+  mock.add("side-archived-2", tmpdir(), {
+    attachedToThreadId: parent.id,
+    archived: true,
+    updatedAt: 100,
+    name: "Archived Side 2",
+  });
+
+  const activeOnly = (await svc.handleList({
+    hostId: "local",
+    parentId: parent.id,
+    kind: "sidechat",
+    includeArchived: false,
+  })) as RelatedThreadListResponse;
+  assert.deepEqual(
+    activeOnly.items.map((item) => item.childId),
+    ["side-active"],
+  );
+  assert.equal(activeOnly.nextCursor, null);
+
+  const page1 = (await svc.handleList({
+    hostId: "local",
+    parentId: parent.id,
+    kind: "sidechat",
+    includeArchived: true,
+    limit: 2,
+  })) as RelatedThreadListResponse;
+  assert.deepEqual(
+    page1.items.map((item) => item.childId),
+    ["side-active", "side-archived-1"],
+  );
+  assert.ok(page1.nextCursor);
+
+  const page2 = (await svc.handleList({
+    hostId: "local",
+    parentId: parent.id,
+    kind: "sidechat",
+    includeArchived: true,
+    limit: 2,
+    cursor: page1.nextCursor,
+  })) as RelatedThreadListResponse;
+  assert.deepEqual(
+    page2.items.map((item) => item.childId),
+    ["side-archived-2"],
+  );
+  assert.equal(page2.nextCursor, null);
 });

@@ -449,4 +449,127 @@ describe("related navigation", () => {
       vi.useRealTimers();
     }
   });
+
+  it("refreshes only subscribed catalogs on handleServerChanged and coalesces burst notifications", async () => {
+    const first = Promise.withResolvers<RelatedThreadListResponse>();
+    let calls = 0;
+    const store = new RelatedThreadsStore({
+      list: async (req) => {
+        calls += 1;
+        if (calls === 1) return first.promise;
+        return {
+          hostId: "local",
+          parentId: req.parentId,
+          kind: req.kind,
+          epoch: "e1",
+          items: [
+            {
+              hostId: "local",
+              parentId: req.parentId,
+              childId: "child-live-1",
+              kind: req.kind,
+              title: "AI News Researcher",
+              harnessId: "antigravity",
+              harnessName: "Antigravity CLI",
+              status: "running",
+              updatedAt: 20,
+            },
+          ],
+          nextCursor: null,
+        };
+      },
+      read: async () => {
+        throw new Error("unused");
+      },
+    });
+    const unsub = store.subscribeCatalog("parent-live", "subagent", () => {});
+    store.ensureLoaded("parent-live", "subagent");
+    // Unrelated parent event should be ignored
+    store.handleServerChanged({ parentId: "other-parent", kind: "subagent" });
+    // Burst of matching server push events while first load is in flight coalesces into 1 trailing refresh
+    store.handleServerChanged({
+      parentId: "parent-live",
+      kind: "subagent",
+      childId: "child-live-1",
+    });
+    store.handleServerChanged({
+      parentId: "parent-live",
+      kind: "subagent",
+      childId: "child-live-2",
+    });
+    expect(calls).toBe(1);
+    first.resolve({
+      hostId: "local",
+      parentId: "parent-live",
+      kind: "subagent",
+      epoch: "e1",
+      items: [],
+      nextCursor: null,
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(calls).toBe(2);
+    expect(store.getCatalogSnapshot("parent-live", "subagent").items.map((i) => i.title)).toEqual([
+      "AI News Researcher",
+    ]);
+    unsub();
+    store.dispose();
+  });
+
+  it("coalesces concurrent CollabToolRow mounts into one request and skips refresh when receivers are verified", async () => {
+    const first = Promise.withResolvers<RelatedThreadListResponse>();
+    let calls = 0;
+    const store = new RelatedThreadsStore({
+      list: async (req) => {
+        calls += 1;
+        if (calls === 1) return first.promise;
+        return {
+          hostId: "local",
+          parentId: req.parentId,
+          kind: req.kind,
+          epoch: "e1",
+          items: [],
+          nextCursor: null,
+        };
+      },
+      read: async () => {
+        throw new Error("unused");
+      },
+    });
+    // Simulate 5 sibling CollabToolRow cards mounting in the same render frame.
+    store.ensureCatalogForReceivers("parent-burst", ["child-1"]);
+    store.ensureCatalogForReceivers("parent-burst", ["child-2"]);
+    store.ensureCatalogForReceivers("parent-burst", ["child-3"]);
+    store.ensureCatalogForReceivers("parent-burst", ["child-4"]);
+    store.ensureCatalogForReceivers("parent-burst", ["child-5"]);
+    expect(calls).toBe(1);
+
+    first.resolve({
+      hostId: "local",
+      parentId: "parent-burst",
+      kind: "subagent",
+      epoch: "e1",
+      items: [
+        {
+          hostId: "local",
+          parentId: "parent-burst",
+          childId: "child-1",
+          kind: "subagent",
+          title: "Worker 1",
+          harnessId: "codex",
+          harnessName: "Codex",
+          status: "completed",
+          updatedAt: 10,
+        },
+      ],
+      nextCursor: null,
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    // Re-mounting a row whose receiver is already verified triggers zero extra requests.
+    store.ensureCatalogForReceivers("parent-burst", ["child-1"]);
+    expect(calls).toBe(1);
+    // Only an unverified receiver triggers a fresh request.
+    store.ensureCatalogForReceivers("parent-burst", ["child-unknown"]);
+    expect(calls).toBe(2);
+    store.dispose();
+  });
 });

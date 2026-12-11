@@ -14,6 +14,18 @@
   line-height: 16px;
   cursor: pointer;
   white-space: nowrap;
+  pointer-events: auto;
+  flex-shrink: 0;
+}
+
+:global([data-phone]) .trigger {
+  height: 30px;
+  padding: 0 7px;
+  gap: 4px;
+}
+
+:global([data-phone]) .triggerLabel {
+  display: none;
 }
 
 .trigger:hover {
@@ -29,10 +41,11 @@
   height: 16px;
   padding: 0 4px;
   border-radius: 999px;
-  background: var(--dsw-alias-bg-layer-2);
+  background: var(--dsw-alias-markdown-tag, var(--dsw-alias-bg-layer-2));
   color: var(--dsw-alias-label-secondary);
   font-size: 11px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 .runningDot {
@@ -52,7 +65,7 @@
   border-radius: var(--dsw-radius-md);
   border: 0.5px solid var(--dsw-alias-border-l2);
   background: var(--dsw-alias-bg-base);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.16);
+  box-shadow: var(--dsw-elevation-prominent);
   padding: 8px;
   display: flex;
   flex-direction: column;
@@ -80,6 +93,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  font-variant-numeric: tabular-nums;
 }
 
 .iconButton {
@@ -189,5 +203,10 @@
   .loadMore {
     min-width: 44px;
     min-height: 44px;
+  }
+
+  :global([data-phone]) .trigger {
+    min-width: 36px;
+    min-height: 36px;
   }
 }

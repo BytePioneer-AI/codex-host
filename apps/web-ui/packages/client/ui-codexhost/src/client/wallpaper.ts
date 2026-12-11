@@ -6,11 +6,25 @@
  * image bytes or mutating Host/server settings.
  */
 
+import { scopeRelayV2StorageKey } from "@deepseek-ai/dsh-client-store";
+
 export const WALLPAPER_DB_NAME = "codexhost.web.wallpaper.v1";
 const WALLPAPER_STORE_NAME = "wallpaper";
 const WALLPAPER_RECORD_KEY = "current";
 export const WALLPAPER_META_STORAGE_KEY = "codexhost.web.wallpaper-meta.v1";
 const WALLPAPER_CHANNEL_NAME = "codexhost.web.wallpaper.v1";
+
+function wallpaperDbName(): string {
+  return scopeRelayV2StorageKey(WALLPAPER_DB_NAME);
+}
+
+function wallpaperMetaStorageKey(): string {
+  return scopeRelayV2StorageKey(WALLPAPER_META_STORAGE_KEY);
+}
+
+function wallpaperChannelName(): string {
+  return scopeRelayV2StorageKey(WALLPAPER_CHANNEL_NAME);
+}
 
 export const WALLPAPER_ACTIVE_ATTRIBUTE = "data-codexhost-wallpaper";
 export const WALLPAPER_PREVIEWING_ATTRIBUTE = "data-codexhost-wallpaper-previewing";
@@ -70,7 +84,7 @@ function clampOpacity(value: unknown): number {
 
 function readMetaStorage(): StoredWallpaperMeta | null {
   try {
-    const raw = localStorage.getItem(WALLPAPER_META_STORAGE_KEY);
+    const raw = localStorage.getItem(wallpaperMetaStorageKey());
     if (!raw) return null;
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== "object" || parsed === null) return null;
@@ -89,7 +103,7 @@ function readMetaStorage(): StoredWallpaperMeta | null {
 
 function writeMetaStorage(meta: StoredWallpaperMeta): void {
   try {
-    localStorage.setItem(WALLPAPER_META_STORAGE_KEY, JSON.stringify(meta));
+    localStorage.setItem(wallpaperMetaStorageKey(), JSON.stringify(meta));
   } catch {
     // Quota or private-mode restrictions on localStorage do not block IndexedDB.
   }
@@ -101,7 +115,7 @@ function openWallpaperDb(): Promise<IDBDatabase> {
       reject(new Error("IndexedDB unavailable"));
       return;
     }
-    const request = indexedDB.open(WALLPAPER_DB_NAME, 1);
+    const request = indexedDB.open(wallpaperDbName(), 1);
     request.onupgradeneeded = () => {
       const db = request.result;
       if (!db.objectStoreNames.contains(WALLPAPER_STORE_NAME)) {
@@ -222,7 +236,7 @@ export class WallpaperController {
 
     if (typeof BroadcastChannel !== "undefined") {
       try {
-        this.channel = new BroadcastChannel(WALLPAPER_CHANNEL_NAME);
+        this.channel = new BroadcastChannel(wallpaperChannelName());
         this.channel.onmessage = (event: MessageEvent<unknown>) => {
           this.handleChannelMessage(event.data);
         };
@@ -393,7 +407,7 @@ export class WallpaperController {
   }
 
   private readonly handleStorageEvent = (event: StorageEvent): void => {
-    if (this.disposed || event.key !== WALLPAPER_META_STORAGE_KEY) return;
+    if (this.disposed || event.key !== wallpaperMetaStorageKey()) return;
     const meta = readMetaStorage();
     if (!meta || meta.updatedAt <= this.lastUpdatedAt) return;
     if (meta.hasImage !== this.snapshot.hasImage) {

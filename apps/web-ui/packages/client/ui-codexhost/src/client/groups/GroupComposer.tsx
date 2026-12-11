@@ -15,15 +15,15 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import {
-  composeAnnotatedMessage,
-  GROUP_MEMBER_MENTION_ALL_TARGET,
-  type GroupAttachment,
-  type GroupMember,
-  type GroupMessage,
-  type GroupRoom,
-  type GroupsUpdateParams,
-  type ResponseAnnotation,
+import { composeAnnotatedMessage } from "@codexhost/shared-contracts/annotations";
+import { GROUP_MEMBER_MENTION_ALL_TARGET } from "@codexhost/shared-contracts/group-chat";
+import type {
+  GroupAttachment,
+  GroupMember,
+  GroupMessage,
+  GroupRoom,
+  GroupsUpdateParams,
+  ResponseAnnotation,
 } from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
@@ -51,13 +51,8 @@ import {
 import { MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import { useImeGuard } from "./ime-guard.ts";
 import { groupAnnotationTrayLabels } from "./locales.ts";
-import {
-  groupVoiceKey,
-  type VoiceComposerActions,
-  type VoiceInput,
-  type VoiceInputState,
-  type VoiceInsertionSpan,
-} from "../voice-input.ts";
+import type { VoiceComposerActions, VoiceInputState, VoiceInsertionSpan } from "../voice-input.ts";
+import { groupVoiceKey, IDLE_VOICE_STATE, type VoiceInputLike } from "../voice-status-store.ts";
 import {
   fallbackVoiceTranslate,
   resolveVoicePrimaryAction,
@@ -79,7 +74,6 @@ import {
 } from "./reply-target.ts";
 import css from "./GroupChatPage.module.css";
 
-const IDLE_VOICE_STATE: VoiceInputState = Object.freeze({ phase: "idle", seconds: 0 });
 const noopVoiceSubscribe = (): (() => void) => () => {};
 
 export interface GroupComposerReplyFocusRequest {
@@ -115,7 +109,7 @@ export interface GroupComposerProps {
   readonly onChangePolicy: (
     patch: Pick<GroupsUpdateParams, "unmentionedPolicy" | "unmentionedMemberId">,
   ) => Promise<void>;
-  readonly voice?: VoiceInput | undefined;
+  readonly voice?: VoiceInputLike | undefined;
   readonly voiceT?: TranslateNS<"codexhostImport"> | undefined;
   readonly t: TranslateNS<"codexhostGroups">;
 }

@@ -14,7 +14,11 @@ import type {
   SessionTarget,
   SessionListState,
 } from "@deepseek-ai/dsh-api-session-controller/client";
-import { createSnapshotStore, type ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
+import {
+  createSnapshotStore,
+  scopeRelayV2StorageKey,
+  type ObservableSnapshot,
+} from "@deepseek-ai/dsh-client-store";
 import type { SubagentAddress } from "@deepseek-ai/dsh-subagent/client";
 import type {
   IWorkspaces,
@@ -252,7 +256,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   private relatedThreadRedirect?: RelatedThreadRedirect;
   private readonly selection = createSnapshotStore<MainSelection>(
     {},
-    { persist: { name: "dsh.sessions.current" } },
+    { persist: { name: scopeRelayV2StorageKey("dsh.sessions.current") } },
   );
   private mainReference: SessionReference | undefined;
   private mainIsRemote = false;
@@ -725,6 +729,9 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       const hiddenOutcome = hiddenRelatedThreadOf(error, sessionId);
       if (hiddenOutcome !== undefined && this.relatedThreadRedirect !== undefined) {
         clear();
+        if (onMissing !== undefined && hiddenOutcome.kind === "unavailable") {
+          onMissing();
+        }
         this.relatedThreadRedirect(hiddenOutcome, signal);
         return;
       }
@@ -1434,6 +1441,7 @@ function isMissingSessionError(error: unknown): boolean {
   const code = remoteFailureCode(error);
   return (
     code === "session/not-found" ||
+    code === "session/related-thread-hidden" ||
     code === "remote/not-found" ||
     code === "remote/identity-invalid"
   );

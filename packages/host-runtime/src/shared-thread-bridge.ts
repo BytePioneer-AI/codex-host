@@ -90,9 +90,28 @@ const LIST_CHANGING_METHODS = new Set([
 export class SharedThreadBridge {
   readonly #known = new Set<string>();
   #localProbe: ((threadId: string) => Promise<boolean>) | undefined;
+  #directOwnershipLookup:
+    | ((
+        threadIds: string[],
+        includeRoleSnapshots: boolean,
+      ) => Promise<Map<string, ThreadOwnership> | null>)
+    | undefined;
 
   setLocalOwnershipProbe(probe: (threadId: string) => Promise<boolean>): void {
     this.#localProbe = probe;
+  }
+
+  /**
+   * In-process ownership lookup backed by the shared MappingStore. Returning
+   * `null` signals that the in-process owner is closed and falls back to RPC.
+   */
+  setDirectOwnershipLookup(
+    lookup: (
+      threadIds: string[],
+      includeRoleSnapshots: boolean,
+    ) => Promise<Map<string, ThreadOwnership> | null>,
+  ): void {
+    this.#directOwnershipLookup = lookup;
   }
 
   #treeListener: ((snapshot: ThreadTreeSnapshot | null) => void) | undefined;
@@ -345,6 +364,19 @@ export class SharedThreadBridge {
     return this.#ownershipEntries(threadIds, requireComplete, true);
   }
 
+  async #lookupDirectOwnership(
+    threadIds: string[],
+    includeRoleSnapshots: boolean,
+  ): Promise<Map<string, ThreadOwnership> | null> {
+    if (!this.#directOwnershipLookup) return null;
+    const direct = await this.#directOwnershipLookup(threadIds, includeRoleSnapshots);
+    if (!direct) return null;
+    for (const [threadId, entry] of direct) {
+      if (entry.owner === "external") this.#known.add(threadId);
+    }
+    return direct;
+  }
+
   async #ownershipEntries(
     threadIds: string[],
     requireComplete: boolean,
@@ -352,6 +384,8 @@ export class SharedThreadBridge {
   ): Promise<Map<string, ThreadOwnership>> {
     if (threadIds.length === 0) return new Map();
     try {
+      const direct = await this.#lookupDirectOwnership(threadIds, includeRoleSnapshots);
+      if (direct !== null) return direct;
       const peer = await this.#connect();
       if (!peer) {
         if (requireComplete && !this.#peerMayExist && !this.options.delegateCreates)
@@ -451,7 +485,8 @@ export class SharedThreadBridge {
             typeof beforeThreadId === "string" && beforeThreadId !== threadId
               ? [threadId, beforeThreadId]
               : [threadId];
-          owned = (await this.#readOwnership(peer, ids)).has(threadId);
+          const direct = await this.#lookupDirectOwnership(ids, false);
+          owned = (direct ?? (await this.#readOwnership(peer, ids))).has(threadId);
         }
       }
     } catch (error) {

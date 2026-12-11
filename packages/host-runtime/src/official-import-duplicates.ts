@@ -1,4 +1,4 @@
-import { open } from "node:fs/promises";
+import { open, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import type { StoredThreadSummaryV1 } from "@codexhost/mapping-store";
@@ -6,6 +6,8 @@ import type { JsonObject } from "@codexhost/protocol-core";
 
 const IMPORT_INDEX_FILE = "external_agent_session_imports.json";
 const IMPORT_INDEX_MAX_BYTES = 32 * 1024 * 1024;
+const IMPORT_INDEX_MAX_BYTES_BIGINT = BigInt(IMPORT_INDEX_MAX_BYTES);
+const MAX_CACHED_IMPORT_INDEXES = 64;
 const CLAUDE_PROJECTS_SEGMENT = `${path.sep}.claude${path.sep}projects${path.sep}`;
 
 /** Official Thread ID → seconds when Codex imported the Harness Native Session as that Thread. */
@@ -15,6 +17,24 @@ interface ImportRecord {
   sourcePath: string;
   importedThreadId: string;
   importedAt: number;
+}
+
+interface CachedImportIndex {
+  readonly mtimeNs: bigint;
+  readonly size: bigint;
+  readonly records: readonly ImportRecord[];
+}
+
+const importIndexCache = new Map<string, CachedImportIndex>();
+
+function setCachedImportIndex(filePath: string, entry: CachedImportIndex): void {
+  importIndexCache.delete(filePath);
+  importIndexCache.set(filePath, entry);
+  while (importIndexCache.size > MAX_CACHED_IMPORT_INDEXES) {
+    const oldest = importIndexCache.keys().next().value;
+    if (oldest === undefined) break;
+    importIndexCache.delete(oldest);
+  }
 }
 
 function sourcePathKey(file: string): string {
@@ -46,17 +66,50 @@ function importRecords(parsed: unknown): ImportRecord[] {
 }
 
 /** A missing, oversized, or malformed index means "nothing known to hide". */
-async function readImportIndex(codexHome: string): Promise<ImportRecord[]> {
+async function readImportIndex(codexHome: string): Promise<readonly ImportRecord[]> {
+  const filePath = path.resolve(codexHome, IMPORT_INDEX_FILE);
   try {
-    const handle = await open(path.join(codexHome, IMPORT_INDEX_FILE), "r");
+    const fileStat = await stat(filePath, { bigint: true });
+    if (!fileStat.isFile() || fileStat.size > IMPORT_INDEX_MAX_BYTES_BIGINT) {
+      setCachedImportIndex(filePath, {
+        mtimeNs: fileStat.mtimeNs,
+        size: fileStat.size,
+        records: [],
+      });
+      return [];
+    }
+    const cached = importIndexCache.get(filePath);
+    if (cached && cached.mtimeNs === fileStat.mtimeNs && cached.size === fileStat.size) {
+      return cached.records;
+    }
+    const handle = await open(filePath, "r");
     try {
-      const stat = await handle.stat();
-      if (!stat.isFile() || stat.size > IMPORT_INDEX_MAX_BYTES) return [];
-      return importRecords(JSON.parse(await handle.readFile("utf8")));
+      const handleStat = await handle.stat({ bigint: true });
+      if (!handleStat.isFile() || handleStat.size > IMPORT_INDEX_MAX_BYTES_BIGINT) {
+        setCachedImportIndex(filePath, {
+          mtimeNs: handleStat.mtimeNs,
+          size: handleStat.size,
+          records: [],
+        });
+        return [];
+      }
+      let records: ImportRecord[] = [];
+      try {
+        records = importRecords(JSON.parse(await handle.readFile("utf8")));
+      } catch {
+        records = [];
+      }
+      setCachedImportIndex(filePath, {
+        mtimeNs: handleStat.mtimeNs,
+        size: handleStat.size,
+        records,
+      });
+      return records;
     } finally {
       await handle.close();
     }
   } catch {
+    importIndexCache.delete(filePath);
     return [];
   }
 }

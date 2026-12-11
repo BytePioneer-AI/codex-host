@@ -13,6 +13,7 @@ import { TerminalCloseRequests, type TerminalCloseRequest } from "./close-reques
 import { TerminalWindowHold } from "./retention.ts";
 import { TerminalBindings } from "./bindings.ts";
 import { TerminalInventory } from "./inventory.ts";
+import { TERMINAL_CLIENT_REMOTE } from "./remote-descriptor.ts";
 
 export type {
   TerminalView,
@@ -341,13 +342,18 @@ export class ClientTerminals extends Service {
   }
 }
 
-/** Required Client transport and terminal namespace. */
-export const inject = ["remote", "remote.terminal", "connection"];
+/** Required Client transport; mounts `remote.terminal` lazily when absent. */
+export const inject = ["remote", "connection"];
 
 /**
- * Install the Client terminal models.
+ * Install the Client terminal models and lazily mount `remote.terminal`.
  * @param ctx - Client root Context.
  */
-export function apply(ctx: Context): void {
-  new ClientTerminals(ctx, ctx.remote.terminal);
+export async function apply(ctx: Context): Promise<void> {
+  if (ctx.get("remote.terminal" as never) === undefined) {
+    await ctx.remote.$mount(TERMINAL_CLIENT_REMOTE);
+  }
+  ctx.inject(["remote.terminal"], (scoped) => {
+    new ClientTerminals(scoped, scoped.remote.terminal);
+  });
 }

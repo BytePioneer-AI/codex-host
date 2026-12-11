@@ -2,6 +2,7 @@
  * Strictly read-only turn projection, bound pagination cursors (including legacy full-history
  * backward pagination by turn ID anchor), and constrained Host history loading for related Threads.
  */
+import { createHash } from "node:crypto";
 import { basename } from "node:path";
 import { z } from "zod";
 import {
@@ -13,11 +14,18 @@ import {
   type RelatedThreadImage,
   type RelatedThreadItem,
   type RelatedThreadKind,
+  type RelatedThreadProjectedTurn,
   type RelatedThreadTurn,
 } from "@codexhost/shared-contracts";
 import { stripDelegationFooter } from "./ch-external-import-history.ts";
 import type { ChHostClient } from "./ch-host-client.ts";
-import type { ChItem, ChThread, ChTurn } from "./ch-thread-view.ts";
+import {
+  ChThreadView,
+  imageViewProjectionKey,
+  type ChItem,
+  type ChThread,
+  type ChTurn,
+} from "./ch-thread-view.ts";
 import {
   isRecord,
   nonEmptyString,
@@ -71,6 +79,8 @@ const boundCursorSchema = z.strictObject({
   kind: relatedThreadKindSchema,
   childId: z.string().min(1).optional(),
   includeArchived: z.boolean().optional(),
+  // Optional list phase when includeArchived is true: active page(s) first, then archived page(s).
+  phase: z.enum(["active", "archived"]).optional(),
   // An omitted v1 mode denotes native Host pagination.
   mode: z.enum(["native", "legacy"]).optional(),
   rawCursor: z.string().min(1),
@@ -79,6 +89,7 @@ export type BoundCursorPayload = z.infer<typeof boundCursorSchema>;
 
 export interface DecodedBoundCursor {
   readonly mode: "native" | "legacy";
+  readonly phase?: "active" | "archived" | undefined;
   readonly rawCursor: string;
 }
 
@@ -100,7 +111,7 @@ export function encodeBoundCursor(payload: BoundCursorPayload): string {
 
 export function decodeBoundCursor(
   token: string | null | undefined,
-  expected: Omit<BoundCursorPayload, "v" | "rawCursor" | "mode">,
+  expected: Omit<BoundCursorPayload, "v" | "rawCursor" | "mode" | "phase">,
 ): DecodedBoundCursor | null {
   // The wire API uses all three forms for the first page. Never trim a nonempty token.
   if (token == null || token === "") return null;
@@ -121,7 +132,8 @@ export function decodeBoundCursor(
     parsed.kind !== expected.kind ||
     parsed.childId !== expected.childId ||
     parsed.includeArchived !== expected.includeArchived ||
-    (parsed.scope === "list" && parsed.mode === "legacy")
+    (parsed.scope === "list" && parsed.mode === "legacy") ||
+    (parsed.phase !== undefined && (parsed.scope !== "list" || parsed.includeArchived !== true))
   ) {
     throw new RpcError(
       "related-thread/invalid-cursor",
@@ -134,7 +146,11 @@ export function decodeBoundCursor(
       "Pagination cursor belongs to an earlier Host generation.",
     );
   }
-  return { mode: parsed.mode ?? "native", rawCursor: parsed.rawCursor };
+  return {
+    mode: parsed.mode ?? "native",
+    ...(parsed.phase !== undefined ? { phase: parsed.phase } : {}),
+    rawCursor: parsed.rawCursor,
+  };
 }
 
 function nativeSecondsToMs(seconds: number | null | undefined): number | undefined {
@@ -194,6 +210,7 @@ async function extractUserMessage(
   itemId: string,
   resolveImage: RelatedThreadImageResolver,
   budget: PageImageBudget,
+  resolvedImagesByKey?: Map<string, RelatedThreadImage>,
 ): Promise<{ text: string; images: RelatedThreadImage[]; files: string[] }> {
   const entries =
     typeof content === "string"
@@ -215,6 +232,7 @@ async function extractUserMessage(
     { kind: hasStructuredImage ? "userStructured" : "userEnvelope", turnId, itemId },
     resolveImage,
     budget,
+    resolvedImagesByKey,
   );
 }
 
@@ -223,6 +241,7 @@ async function collectUserParts(
   imageContext: RelatedImageResolveContext,
   resolveImage: RelatedThreadImageResolver,
   budget: PageImageBudget,
+  resolvedImagesByKey?: Map<string, RelatedThreadImage>,
 ): Promise<{ text: string; images: RelatedThreadImage[]; files: string[] }> {
   const textParts: string[] = [];
   const rawImages: NativeImage[] = [];
@@ -262,7 +281,15 @@ async function collectUserParts(
 
   const images: RelatedThreadImage[] = [];
   for (const img of rawImages) {
-    images.push(await resolveWithBudget(img.source, img.name, imageContext, resolveImage, budget));
+    const resolved = await resolveWithBudget(
+      img.source,
+      img.name,
+      imageContext,
+      resolveImage,
+      budget,
+    );
+    images.push(resolved);
+    resolvedImagesByKey?.set(canonicalImageKey(img.source), resolved);
   }
   return {
     text: textParts.join("\n").trim(),
@@ -302,10 +329,154 @@ function extractToolOutputText(item: ChItem): string {
   return "";
 }
 
+function projectTurnWithMainView(
+  turn: ChTurn,
+  threadShell: ChThread | undefined,
+  harnessId: string,
+  resolvedUserImages: ReadonlyMap<string, RelatedThreadImage>,
+  resolvedViewImages: ReadonlyMap<string, RelatedThreadImage>,
+): RelatedThreadProjectedTurn | undefined {
+  try {
+    const shell: ChThread = threadShell
+      ? { ...threadShell, turns: [] }
+      : {
+          id: `related-${turn.id}`,
+          preview: "",
+          modelProvider: harnessId === "codex" ? "openai" : "codexhost",
+          createdAt: turn.startedAt ?? 0,
+          updatedAt: turn.completedAt ?? turn.startedAt ?? 0,
+          status: { type: "idle" },
+          cwd: "",
+          turns: [],
+        };
+    let turnTime: { start: number | null; end: number | null } | undefined;
+    let turnChanges: unknown[] | undefined;
+    const images: Record<string, RelatedThreadImage> = {};
+    let imageCounter = 0;
+    const nextAttachmentId = () => `rt-img:${turn.id}:${String(++imageCounter)}`;
+    const view = new ChThreadView(
+      shell,
+      harnessId,
+      (_id, key, value) => {
+        if (key === "codexhostTurnTimes" && isRecord(value)) {
+          const entry = value["1"];
+          if (isRecord(entry)) {
+            turnTime = {
+              start: typeof entry.start === "number" ? entry.start : null,
+              end: typeof entry.end === "number" ? entry.end : null,
+            };
+          }
+        } else if (key === "codexhostTurnChanges" && isRecord(value)) {
+          const entry = value["1"];
+          if (Array.isArray(entry)) turnChanges = entry;
+        }
+      },
+      0,
+      0,
+      () => false,
+      (content) =>
+        nativeUserInput(content).map((part) => {
+          if (part.type === "other") return part.value;
+          if (part.type === "text") return { ...part, text: stripDelegationFooter(part.text) };
+          if (part.type === "nativeFile") {
+            const hash = createHash("sha256")
+              .update(JSON.stringify([turn.id, part]))
+              .digest("hex")
+              .slice(0, 16);
+            return {
+              type: "file",
+              attachment: {
+                attachmentId: `rt-file:${hash}`,
+                name: part.name,
+                nativePath: part.path,
+                bytes: 0,
+                mediaType: "application/octet-stream",
+                ...(part.startLine !== undefined
+                  ? { startLine: part.startLine, endLine: part.endLine }
+                  : {}),
+              },
+            };
+          }
+          const resolved = resolvedUserImages.get(canonicalImageKey(part.source));
+          const attachmentId = nextAttachmentId();
+          if (resolved) images[attachmentId] = resolved;
+          return {
+            type: "image",
+            attachment: {
+              attachmentId,
+              name: resolved?.name ?? part.name ?? "image",
+              mediaType: "image/png",
+              bytes: 0,
+              width: 64,
+              height: 64,
+            },
+          };
+        }),
+      (_path, projectionKey) => {
+        const resolved = resolvedViewImages.get(projectionKey);
+        const attachmentId = nextAttachmentId();
+        if (resolved) images[attachmentId] = resolved;
+        return {
+          attachmentId,
+          name: resolved?.name ?? "image",
+          mediaType: "image/png",
+          bytes: 0,
+          width: 64,
+          height: 64,
+        };
+      },
+    );
+    view.update({ ...shell, turns: [turn] });
+    const anchorTs = nativeSecondsToMs(turn.startedAt) ?? nativeSecondsToMs(turn.completedAt) ?? 0;
+    const attemptMap = new Map<string, string>();
+    const stableAttemptId = (raw: string): string => {
+      let mapped = attemptMap.get(raw);
+      if (mapped === undefined) {
+        mapped = `rt-attempt:${turn.id}:${String(attemptMap.size + 1)}`;
+        attemptMap.set(raw, mapped);
+      }
+      return mapped;
+    };
+    const stableEvents = view.log.events.map((rawEvent) => {
+      const ev = rawEvent as unknown as Record<string, unknown>;
+      const seqNum = typeof ev.seq === "number" ? ev.seq : 0;
+      const rawData = isRecord(ev.data) ? { ...ev.data } : undefined;
+      if (rawData) {
+        if (typeof rawData.attemptId === "string") {
+          rawData.attemptId = stableAttemptId(rawData.attemptId);
+        }
+        if (typeof rawData.id === "string") {
+          rawData.id = `rt-msg:${turn.id}:${String(seqNum)}`;
+        }
+        if (isRecord(rawData.message)) {
+          const msg = { ...rawData.message };
+          if (typeof msg.id === "string") msg.id = `rt-msg:${turn.id}:${String(seqNum)}`;
+          if (typeof msg.timestamp === "number") msg.timestamp = anchorTs;
+          rawData.message = msg;
+        }
+      }
+      return {
+        ...ev,
+        time: anchorTs,
+        ...(rawData !== undefined ? { data: rawData } : {}),
+      };
+    });
+    return {
+      events: stableEvents,
+      ...(turnTime ? { turnTime } : {}),
+      ...(turnChanges && turnChanges.length > 0 ? { turnChanges } : {}),
+      ...(Object.keys(images).length > 0 ? { images } : {}),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 export async function projectReadOnlyTurn(
   turn: ChTurn,
   resolveImage: RelatedThreadImageResolver = defaultResolveImage,
   budget: PageImageBudget = { images: 0, dataUrlBytes: 0 },
+  context?: { readonly thread?: ChThread; readonly harnessId?: string },
 ): Promise<RelatedThreadTurn> {
   const reasoningPreviewIds = new Set<string>();
   for (const item of turn.items ?? []) {
@@ -314,12 +485,21 @@ export async function projectReadOnlyTurn(
     }
   }
 
+  const resolvedUserImages = new Map<string, RelatedThreadImage>();
+  const resolvedViewImages = new Map<string, RelatedThreadImage>();
   const items: RelatedThreadItem[] = [];
   for (const item of turn.items ?? []) {
     const itemId = String(item.id ?? "");
     switch (item.type) {
       case "userMessage": {
-        const user = await extractUserMessage(item.content, turn.id, itemId, resolveImage, budget);
+        const user = await extractUserMessage(
+          item.content,
+          turn.id,
+          itemId,
+          resolveImage,
+          budget,
+          resolvedUserImages,
+        );
         if (user.text || user.images.length > 0 || user.files.length > 0) {
           items.push({
             type: "userMessage",
@@ -334,16 +514,18 @@ export async function projectReadOnlyTurn(
       case "imageView": {
         const path = typeof item.path === "string" ? localImagePath(item.path) : undefined;
         if (path !== undefined) {
+          const resolved = await resolveWithBudget(
+            { path },
+            undefined,
+            { kind: "imageView", turnId: turn.id, itemId },
+            resolveImage,
+            budget,
+          );
+          resolvedViewImages.set(imageViewProjectionKey(turn.id, itemId), resolved);
           items.push({
             type: "imageView",
             itemId,
-            image: await resolveWithBudget(
-              { path },
-              undefined,
-              { kind: "imageView", turnId: turn.id, itemId },
-              resolveImage,
-              budget,
-            ),
+            image: resolved,
           });
         }
         break;
@@ -480,6 +662,13 @@ export async function projectReadOnlyTurn(
 
   const startedAt = nativeSecondsToMs(turn.startedAt);
   const completedAt = nativeSecondsToMs(turn.completedAt);
+  const projected = projectTurnWithMainView(
+    turn,
+    context?.thread,
+    context?.harnessId ?? "codex",
+    resolvedUserImages,
+    resolvedViewImages,
+  );
   return {
     id: turn.id,
     status: turn.status,
@@ -487,6 +676,7 @@ export async function projectReadOnlyTurn(
     ...(completedAt !== undefined ? { completedAt } : {}),
     ...(turn.error?.message ? { errorMessage: turn.error.message } : {}),
     items,
+    ...(projected ? { projected } : {}),
   };
 }
 
@@ -497,11 +687,12 @@ export async function projectReadOnlyTurn(
 async function projectTurnsSequentially(
   turns: readonly ChTurn[],
   resolveImage: RelatedThreadImageResolver,
+  context?: { readonly thread?: ChThread; readonly harnessId?: string },
 ): Promise<RelatedThreadTurn[]> {
   const budget: PageImageBudget = { images: 0, dataUrlBytes: 0 };
   const projected: RelatedThreadTurn[] = [];
   for (const turn of turns) {
-    projected.push(await projectReadOnlyTurn(turn, resolveImage, budget));
+    projected.push(await projectReadOnlyTurn(turn, resolveImage, budget, context));
   }
   return projected;
 }
@@ -511,6 +702,7 @@ export async function paginateLegacyTurns(
   cursor: DecodedBoundCursor | null,
   limit: number,
   resolveImage: RelatedThreadImageResolver = defaultResolveImage,
+  context?: { readonly thread?: ChThread; readonly harnessId?: string },
 ): Promise<SafeHistoryPageResult> {
   if (cursor !== null) {
     if (cursor.mode !== "legacy") {
@@ -530,7 +722,7 @@ export async function paginateLegacyTurns(
     const slice = allTurns.slice(start, anchorIdx);
     const nextRawCursor = start > 0 && slice[0] ? slice[0].id : null;
     return {
-      turns: await projectTurnsSequentially(slice, resolveImage),
+      turns: await projectTurnsSequentially(slice, resolveImage, context),
       nextRawCursor,
       cursorMode: "legacy",
     };
@@ -540,7 +732,7 @@ export async function paginateLegacyTurns(
   const slice = allTurns.slice(start);
   const nextRawCursor = start > 0 && slice[0] ? slice[0].id : null;
   return {
-    turns: await projectTurnsSequentially(slice, resolveImage),
+    turns: await projectTurnsSequentially(slice, resolveImage, context),
     nextRawCursor,
     cursorMode: "legacy",
   };
@@ -589,12 +781,14 @@ export async function readSafeRelatedHistoryPage(input: {
   parentId: string;
   kind: RelatedThreadKind;
   owner: "codex" | "external";
+  harnessId?: string;
   cursor: DecodedBoundCursor | null;
   limit: number;
   resolveImage?: RelatedThreadImageResolver;
 }): Promise<SafeHistoryPageResult> {
   const { host, thread, owner, cursor, limit } = input;
   const resolveImage = input.resolveImage ?? defaultResolveImage;
+  const projectionContext = { thread, harnessId: input.harnessId ?? "codex" };
 
   if (owner === "external") {
     if (cursor !== null && cursor.mode !== "native") {
@@ -666,7 +860,7 @@ export async function readSafeRelatedHistoryPage(input: {
       );
     }
     return {
-      turns: await projectTurnsSequentially([...data].reverse(), resolveImage),
+      turns: await projectTurnsSequentially([...data].reverse(), resolveImage, projectionContext),
       nextRawCursor: nextCursor,
       cursorMode: "native",
     };
@@ -704,7 +898,7 @@ export async function readSafeRelatedHistoryPage(input: {
       );
     }
     return {
-      turns: await projectTurnsSequentially([...data].reverse(), resolveImage),
+      turns: await projectTurnsSequentially([...data].reverse(), resolveImage, projectionContext),
       nextRawCursor:
         typeof page.nextCursor === "string" && page.nextCursor.length > 0 ? page.nextCursor : null,
       cursorMode: "native",
@@ -723,5 +917,5 @@ export async function readSafeRelatedHistoryPage(input: {
   if (new Set(allTurns.map((turn) => turn.id)).size !== allTurns.length) {
     throw new RpcError("related-thread/history-invalid", "Host returned duplicate Turn IDs.");
   }
-  return await paginateLegacyTurns(allTurns, cursor, limit, resolveImage);
+  return await paginateLegacyTurns(allTurns, cursor, limit, resolveImage, projectionContext);
 }

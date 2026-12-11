@@ -2,6 +2,7 @@ import type {
   RelatedThreadBodyUnavailableReason,
   RelatedThreadFollowFrame,
   RelatedThreadKind,
+  RelatedThreadsChangedEvent,
   RelatedThreadSummary,
   RelatedThreadTarget,
   RelatedThreadTurn,
@@ -137,6 +138,8 @@ interface CatalogEntry {
   listeners: Set<() => void>;
   requestToken: number;
   abort?: AbortController;
+  inFlightHead?: boolean;
+  pendingHeadRefresh?: boolean;
 }
 
 interface ViewerEntry {
@@ -342,6 +345,33 @@ export class RelatedThreadsStore {
     }
   }
 
+  /** Refresh subscribed catalogs when Host reports related-thread creations or lifecycle changes. */
+  handleServerChanged(payload?: RelatedThreadsChangedEvent): void {
+    if (this.disposed) return;
+    const targetParent = payload?.parentId;
+    const targetKind = payload?.kind;
+    for (const [key, entry] of this.catalogs) {
+      if (entry.listeners.size === 0) continue;
+      const sep = key.indexOf("\0");
+      if (sep <= 0) continue;
+      const parentId = key.slice(0, sep);
+      const kind = key.slice(sep + 1) as RelatedThreadKind;
+      if (targetParent && parentId !== targetParent) continue;
+      if (targetKind && kind !== targetKind) continue;
+      this.refreshCatalogCoalesced(parentId, kind);
+    }
+  }
+
+  private refreshCatalogCoalesced(parentId: string, kind: RelatedThreadKind): void {
+    if (this.disposed || !isEligibleLocalParent(parentId)) return;
+    const entry = this.entryForCatalog(parentId, kind);
+    if (entry.inFlightHead) {
+      entry.pendingHeadRefresh = true;
+      return;
+    }
+    void this.fetchCatalogPage(parentId, kind, null, false);
+  }
+
   private retireCatalog(key: string, entry: CatalogEntry): void {
     entry.abort?.abort();
     this.catalogs.delete(key);
@@ -482,8 +512,26 @@ export class RelatedThreadsStore {
   ensureLoaded(parentId: string, kind: RelatedThreadKind): void {
     if (this.disposed || !isEligibleLocalParent(parentId)) return;
     const entry = this.entryForCatalog(parentId, kind);
+    if (entry.inFlightHead) return;
     if (entry.snapshot.status !== "idle" && entry.snapshot.status !== "error") return;
     void this.fetchCatalogPage(parentId, kind, null, false);
+  }
+
+  /**
+   * Coalesced catalog load/refresh for inline `CollabToolRow` mounts: skips when a head refresh is
+   * already in flight or when every referenced receiver is already verified in the catalog.
+   */
+  ensureCatalogForReceivers(parentId: string, receiverIds: readonly string[]): void {
+    if (this.disposed || !isEligibleLocalParent(parentId)) return;
+    const entry = this.entryForCatalog(parentId, "subagent");
+    if (entry.inFlightHead) return;
+    if (entry.snapshot.status === "idle" || entry.snapshot.status === "error") {
+      void this.fetchCatalogPage(parentId, "subagent", null, false);
+      return;
+    }
+    if (receiverIds.some((id) => !this.findVerifiedChild(parentId, "subagent", id))) {
+      void this.fetchCatalogPage(parentId, "subagent", null, false);
+    }
   }
 
   refreshCatalog(parentId: string, kind?: RelatedThreadKind): void {
@@ -512,6 +560,10 @@ export class RelatedThreadsStore {
     entry.abort?.abort();
     const controller = new AbortController();
     entry.abort = controller;
+    if (!append) {
+      entry.inFlightHead = true;
+      entry.pendingHeadRefresh = false;
+    }
 
     entry.snapshot = append
       ? { ...entry.snapshot, loadingMore: true, error: undefined }
@@ -619,6 +671,14 @@ export class RelatedThreadsStore {
         error: error instanceof Error ? error.message : String(error),
       };
       this.emitCatalog(entry);
+    } finally {
+      if (!append && entry.requestToken === token) {
+        entry.inFlightHead = false;
+        if (entry.pendingHeadRefresh && !this.disposed && entry.listeners.size > 0) {
+          entry.pendingHeadRefresh = false;
+          void this.fetchCatalogPage(parentId, kind, null, false);
+        }
+      }
     }
   }
 

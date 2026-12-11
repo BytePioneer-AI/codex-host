@@ -71,7 +71,11 @@ export interface ChHostClient {
     followThread?:
       | ((threadId: string, signal: AbortSignal, onDisconnect: () => void) => Promise<void>)
       | undefined;
-    subscribe(listener: (event: HostClientUpdate) => void, after?: ClientChannelCursor): () => void;
+    subscribe(
+      listener: (event: HostClientUpdate) => void,
+      after?: ClientChannelCursor,
+      options?: { liveDelta?: boolean },
+    ): () => void;
     request<T = unknown>(
       method: string,
       params: Record<string, unknown>,
@@ -410,7 +414,7 @@ export async function createChHostClient(
       get followThread() {
         return channel.nativeThreadFollowSupported ? followThread : undefined;
       },
-      subscribe: (listener, after) => channel.subscribe(listener, after),
+      subscribe: (listener, after, options) => channel.subscribe(listener, after, options),
       request: realtimeRequest,
       snapshot: (threadId, options) => hostOperation(channel.snapshot(threadId, options)),
       respond: (input) => hostOperation(channel.respond(input)),

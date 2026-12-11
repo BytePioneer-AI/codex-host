@@ -333,10 +333,33 @@ it("keeps a newer main session when a cached related child verifies late, and op
 
 const recoveryCases = [
   ["session/not-found", "draft-expired", "Draft Session is no longer available."],
+  ["session/related-thread-hidden", "hidden-subagent", "Related thread is hidden"],
   ["remote/not-found", "web-remote:missing", "Remote Thread not found"],
   ["remote/identity-invalid", "web-remote:invalid", "Invalid remote Thread identity"],
   ["remote/offline", "web-remote:offline", "Remote peer is not connected"],
 ] as const;
+
+it("clears stale saved selection and notifies when startup hits an unavailable hidden related thread", async () => {
+  const hidden = SessionId("hidden-unavailable-subagent");
+  const freshDraft = SessionId("draft-after-hidden");
+  const redirects: Array<unknown> = [];
+  const h = createHarness({
+    savedSessionId: hidden,
+    createdIds: [freshDraft],
+    loadSummary: async () => {
+      throw remoteError("session/related-thread-hidden", "Related thread is hidden");
+    },
+  });
+  h.service.setRelatedThreadRedirect((target) => {
+    redirects.push(target);
+  });
+
+  await flushMicrotasks();
+
+  assert.deepEqual(h.retainedMain, [freshDraft]);
+  assert.equal(h.storage.get("dsh.sessions.current"), JSON.stringify({ sessionId: freshDraft }));
+  assert.deepEqual(redirects, [{ kind: "unavailable", childId: hidden }]);
+});
 
 for (const [code, sessionId, message] of recoveryCases) {
   it(`falls back to a local draft when startup receives ${code}`, async () => {

@@ -37,6 +37,8 @@ export function GroupSidebarSection({
   groupStore,
   sessionsList,
   sessionStatus,
+  loadSessionSummary,
+  startGroupConversation,
   groupPanelId,
   usePanelInfo,
   t,
@@ -217,6 +219,8 @@ export function GroupSidebarSection({
               groupStore={groupStore}
               sessionsList={sessionsList}
               sessionStatus={sessionStatus}
+              loadSessionSummary={loadSessionSummary}
+              startGroupConversation={startGroupConversation}
               groupPanelId={groupPanelId}
               t={t}
             />

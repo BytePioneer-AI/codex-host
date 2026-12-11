@@ -137,12 +137,13 @@ export interface SessionRowScheduleOwnerProps {
   readonly sessionId: SessionId;
 }
 
-/** Lightweight group-chat metadata projected into Pinned and Recent sidebar sections. */
+/** Lightweight group-chat metadata projected into Pinned, Project, and Recent sidebar sections. */
 export interface SidebarGroupRoomItem {
   readonly roomId: string;
   readonly title: string;
   readonly pinned: boolean;
   readonly updatedAt: number;
+  readonly defaultCwd?: string | undefined;
   readonly memberThreadIds?: readonly SessionId[] | undefined;
   readonly hiddenMemberThreadIds?: readonly SessionId[] | undefined;
   readonly remote?:
@@ -174,11 +175,11 @@ export interface SidebarGroupSectionOwnerProps {
   readonly scopedRemoteHostIds?: readonly string[] | undefined;
 }
 
-/** Owner share for a single Group Chat row rendered inside Pinned or Recent. */
+/** Owner share for a single Group Chat row rendered inside a Project, Pinned, or Recent list. */
 export interface SidebarGroupRowOwnerProps {
   readonly roomId: string;
   readonly rowKey: string;
-  readonly placement: "pinned" | "recent";
+  readonly placement: "section" | "project" | "pinned" | "recent";
   readonly showHost?: boolean | undefined;
 }
 
@@ -296,7 +297,7 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
       scope: "root";
       owner: SidebarGroupSectionOwnerProps;
     };
-    /** Single Group Chat row projected into Pinned or interleaved into Recent. */
+    /** Single Group Chat row projected into a Project, Pinned, or Recent list. */
     "sidebar.workspaces.groups.row": {
       kind: "single";
       scope: "root";
@@ -358,9 +359,13 @@ export type WorkspaceBrowserInjected = {
     groupRooms: HostObservable<readonly SidebarGroupRoomItem[]>;
     /** Loading / remote-failure status for Group Chat listing. */
     groupListStatus: HostObservable<SidebarGroupListStatus>;
+    /** Whether creating a Group Chat directly from a Project row is wired. */
+    canCreateProjectGroup?: HostObservable<boolean>;
     /** Active sidebar host & workspace scope filter state. */
     hostScopeFilter: HostObservable<HostScopeFilterState>;
   };
+  /** Start a new Group Chat prefilled with a local Project's working directory. */
+  createProjectGroup?: ((cwd: string) => void) | undefined;
   /** Persist and publish a host & workspace scope filter update. */
   setHostScopeFilter: (
     next: HostScopeFilterState | ((prev: HostScopeFilterState) => HostScopeFilterState),

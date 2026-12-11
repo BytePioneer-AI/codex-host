@@ -316,6 +316,9 @@ export function deriveSidebarGroupRooms(
       updatedAt: roomTimestampMs(room.updatedAt),
       memberThreadIds: activeMembers.map((member) => member.threadId as SessionId),
       hiddenMemberThreadIds,
+      ...(room.projectlessWorkspace === undefined && room.defaultCwd.trim().length > 0
+        ? { defaultCwd: room.defaultCwd }
+        : {}),
       ...(room.remote !== undefined ? { remote: room.remote } : {}),
     };
   });

@@ -52,7 +52,7 @@
 
 ## Thread 创建、首轮注入与不可变快照
 
-- **创建入口**：`thread/start` 接受可选 `roleSlug`；Host 解析角色配置并按 `调用显式覆盖 > 角色配置 > Harness 默认值` 解析最终 `harnessId` / `model` / `thinkingOptionId`。
+- **创建入口**：`thread/start` 接受可选 `roleSlug`；Host 解析角色配置并按 `调用显式覆盖 > 角色配置 > Harness 默认值` 解析最终 `harnessId` / `model` / `thinkingOptionId`。远程 Peer 新建会话同样支持从目标 Peer 按 `hostId` 拉取该远程主机自身的角色（与本机及其他远程 Host 独立隔离，互不串台；离线或旧版不支持 `codexhost/roles/list` 的远程 Peer 优雅降级为空列表），选中后在远程草稿上绑定 `draftRoleSlug` 并在首轮 `startSelected` -> `thread/start` 透传 `roleSlug`（不覆盖远程 Peer 的全局默认模型偏好），同时订阅远程 Peer 的 `roles-changed` 事件按 `hostId` 定向热刷新。
 - **首轮指令送达**：
   - **外部 Harness Thread**：通过 `MappingStore` 的 `pendingInjectedText` 在首轮以 `<codexhost_role>` 隐藏前缀送达底层 Session，不在可见用户消息气泡中重复展开长指令。
   - **官方 Codex Thread**：在 `thread/start` 阶段通过官方原生 `developerInstructions` 注入角色指令。

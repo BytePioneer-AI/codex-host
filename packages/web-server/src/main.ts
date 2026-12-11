@@ -748,6 +748,7 @@ streams.setFallback((endpoint, args, sink) => {
 preferences.register(rpc);
 const roles = new WebRoles(chHost, events, {
   peer: (hostId) => peerManager.groupPeer(hostId),
+  subscribe: (listener) => peerManager.onRolesChange(listener),
 });
 roles.register(rpc);
 new WebGit(

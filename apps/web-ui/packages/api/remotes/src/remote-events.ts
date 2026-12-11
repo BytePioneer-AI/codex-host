@@ -23,8 +23,8 @@ declare module "@deepseek-ai/cordis" {
     "codexhost/session-bound"(draftId: string, threadId: string): void;
     "codexhost/preferences-changed"(): void;
     "codexhost/skills/changed"(cwd?: string): void;
-    /** A Role was saved or deleted through the shared Host. */
-    "codexhost/roles/changed"(): void;
+    /** A Role was saved or deleted on the local Host or a paired remote Peer. */
+    "codexhost/roles/changed"(payload?: { hostId?: string }): void;
     /** A Group Chat room, roster, or timeline changed on the shared Host. */
     "codexhost/groups/changed"(payload?: string | { roomId?: string }): void;
     /** Interactive SSH authentication prompt emitted while connecting/installing an SSH peer. */

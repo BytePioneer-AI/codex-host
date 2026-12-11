@@ -2,6 +2,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
 import { AcpTransport } from "../src/acp-transport.js";
+import { MiniMaxError } from "../src/native.js";
 
 const handler = {
   sessionUpdate: () => {},
@@ -45,6 +46,31 @@ test("closes promptly when the process cannot spawn", async () => {
   const started = performance.now();
   await transport.close();
   expect(performance.now() - started).toBeLessThan(650);
+});
+
+test("keeps a sanitized stderr tail and attaches it to faults", async () => {
+  const faults: MiniMaxError[] = [];
+  const transport = new AcpTransport(
+    {
+      executable: process.execPath,
+      args: [
+        "-e",
+        `process.stderr.write("diagnostic canary\\n"); process.stderr.write("api_key=secret-value\\n"); setInterval(() => {}, 1000);`,
+      ],
+    },
+    process.cwd(),
+    process.env,
+    handler,
+    (error) => faults.push(error),
+  );
+  try {
+    await vi.waitFor(() => expect(transport.stderrTail).toContain("diagnostic canary"));
+    expect(transport.stderrTail).not.toContain("secret-value");
+    transport.fault(new MiniMaxError("processExited", "boom"));
+    expect(faults[0]?.stderrTail).toBe(transport.stderrTail);
+  } finally {
+    await transport.close();
+  }
 });
 
 test("closes the ACP launcher and its running descendant", async () => {

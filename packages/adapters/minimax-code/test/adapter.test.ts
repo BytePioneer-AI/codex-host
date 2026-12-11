@@ -20,7 +20,7 @@ import type { HarnessOutput, HarnessResult, HostSubagentState } from "@codexhost
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { projectMiniMaxSessionObservation } from "../src/acp-transport.js";
 import { Configuration } from "../src/configuration.js";
-import { nativeError, supportsCliVersion } from "../src/native.js";
+import { MiniMaxError, nativeError, supportsCliVersion } from "../src/native.js";
 import { createHarnessAdapter } from "../src/plugin.js";
 
 const nativeSessionId = `mvs_${"1".repeat(32)}`;
@@ -889,6 +889,11 @@ test("preserves native request failure reasons without copying credentials or RP
   expect(nativeError(new Error("private transport details")).message).toBe(
     "MiniMax Code reported a native failure",
   );
+});
+
+test("carries the captured stderr tail through the native error mapping", () => {
+  const mapped = nativeError(new MiniMaxError("processExited", "boom", "last stderr lines"));
+  expect(mapped.stderrTail).toBe("last stderr lines");
 });
 
 test.each([

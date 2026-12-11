@@ -28,11 +28,14 @@ export function isSessionId(value: unknown): value is string {
 }
 
 export class MiniMaxError extends Error {
+  stderrTail?: string;
   constructor(
     readonly code: HarnessErrorCode,
     message: string,
+    stderrTail?: string,
   ) {
     super(message);
+    if (stderrTail) this.stderrTail = stderrTail;
   }
 }
 
@@ -65,7 +68,13 @@ export function nativeError(error: unknown): HarnessError {
       message = "MiniMax Code rejected the request parameters";
     }
   }
-  return { code, message, retryable: code === "unavailable" || code === "sessionBusy" };
+  const mapped: HarnessError = {
+    code,
+    message,
+    retryable: code === "unavailable" || code === "sessionBusy",
+  };
+  if (error instanceof MiniMaxError && error.stderrTail) mapped.stderrTail = error.stderrTail;
+  return mapped;
 }
 
 export function failure(error: unknown): HarnessResult<never> {

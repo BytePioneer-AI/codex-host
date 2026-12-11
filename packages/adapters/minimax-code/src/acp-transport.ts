@@ -11,6 +11,7 @@ import {
 } from "@agentclientprotocol/sdk";
 import {
   parseHostUsage,
+  sanitizeDiagnosticTail,
   type HostUsage,
   type LiveHarnessCommand,
 } from "@codexhost/harness-adapter";
@@ -143,6 +144,7 @@ export class AcpTransport {
   readonly #pending = new Set<(error: MiniMaxError) => void>();
   #closing?: Promise<void>;
   #failure?: MiniMaxError;
+  #stderrTail = "";
   readonly #reportFault;
 
   constructor(
@@ -164,6 +166,7 @@ export class AcpTransport {
     this.#reportFault = (error: MiniMaxError) => {
       if (this.#failure) return;
       this.#failure = error;
+      if (this.#stderrTail) error.stderrTail = this.#stderrTail;
       for (const reject of this.#pending) reject(error);
       if (!this.#closing) onFault(error);
     };
@@ -178,13 +181,22 @@ export class AcpTransport {
     });
     child.once("close", exited);
     child.stdin.on("error", exited);
-    child.stderr.resume();
+    // Keep the last stderr segment for fault diagnostics only; the tail is
+    // redacted and length-capped by sanitizeDiagnosticTail and never enters
+    // the normal turn path.
+    child.stderr.on("data", (chunk: Buffer | string) => {
+      this.#stderrTail = sanitizeDiagnosticTail(`${this.#stderrTail}${chunk.toString()}`);
+    });
     this.connection = new ClientSideConnection(() => handler, acpStream(child, this.#reportFault));
     void this.connection.closed.then(exited, exited);
   }
 
   get failure(): MiniMaxError | undefined {
     return this.#failure;
+  }
+
+  get stderrTail(): string {
+    return this.#stderrTail;
   }
 
   get pid(): number | undefined {
@@ -204,7 +216,14 @@ export class AcpTransport {
       else this.#pending.add(reject);
       if (timeoutMs !== undefined) {
         timer = setTimeout(
-          () => reject(new MiniMaxError("unavailable", "MiniMax Code ACP request timed out")),
+          () =>
+            reject(
+              new MiniMaxError(
+                "unavailable",
+                "MiniMax Code ACP request timed out",
+                this.#stderrTail || undefined,
+              ),
+            ),
           timeoutMs,
         );
       }

@@ -572,17 +572,20 @@ export class DelegationWatchService {
       const { record } = barrier;
       if (barrier.initial || record.notifyThreadId !== source) return [];
       const state = record.deliveryState;
-      const inFlight = state === "inFlight";
+      const deliveryRow = this.#watches.find((row) => row.barrier === barrier && !row.member);
+      const inFlight = state === "inFlight" && (!deliveryRow || !!deliveryRow.sendStarted);
+      const pending = state === "pendingDelivery" || (state === "inFlight" && !inFlight);
       if (
         !inFlight &&
         state !== "watching" &&
-        !(state === "pendingDelivery" && Date.now() < (record.deliveryDeadline ?? Infinity))
+        !(pending && Date.now() < (record.deliveryDeadline ?? Infinity))
       )
         return [];
       return [
         {
           barrier,
-          previousState: state,
+          deliveryRow,
+          previousState: pending ? "pendingDelivery" : state,
           inFlight,
           identity: {
             id: record.watchSetId,
@@ -639,17 +642,28 @@ export class DelegationWatchService {
           // Include watches registered while the target was being created.
           for (const item of this.#closed ? subscriptions : this.#handoffSubscriptions(source)) {
             const { identity, previousState } = item;
-            if (inFlightIds.has(identity.id)) continue;
+            if (item.inFlight || inFlightIds.has(identity.id)) {
+              if (item.inFlight && !inFlightIds.has(identity.id)) {
+                inFlightIds.add(identity.id);
+                inFlightWatches.push({ ...identity, reason: "Notification send already started" });
+              }
+              continue;
+            }
             try {
               this.#closeAbort.signal.throwIfAborted();
               if ("barrier" in item) {
                 const { barrier } = item;
                 const nextRecord = structuredClone(barrier.record);
                 nextRecord.notifyThreadId = target;
+                if (nextRecord.deliveryState === "inFlight")
+                  nextRecord.deliveryState = "pendingDelivery";
                 await this.#setStore?.save(nextRecord, () =>
                   this.#closeAbort.signal.throwIfAborted(),
                 );
                 barrier.record.notifyThreadId = target;
+                if (barrier.record.deliveryState === "inFlight")
+                  barrier.record.deliveryState = "pendingDelivery";
+                if (item.deliveryRow) delete item.deliveryRow.delivering;
                 barrier.rebindPending = true;
                 movedSets.push(barrier);
                 for (const row of this.#watches) {

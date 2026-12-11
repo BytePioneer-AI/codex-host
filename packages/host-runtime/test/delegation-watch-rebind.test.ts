@@ -752,4 +752,72 @@ describe("delegation watch handoff", () => {
       await rm(directory, { recursive: true, force: true });
     }
   });
+
+  it("rebinds a watch-all set paused in pre-send persistence instead of treating it as inFlight", async () => {
+    const api = runtime();
+    const records = new Map<string, PersistedWatchSet>();
+    const savedStatesForNew: string[] = [];
+    const preSendStarted = Promise.withResolvers<void>();
+    const releasePreSend = Promise.withResolvers<void>();
+    let pausedOnce = false;
+    const setStore = {
+      adopt: async () => [],
+      save: async (r: PersistedWatchSet, beforePublish?: () => void) => {
+        if (!pausedOnce && r.deliveryState === "inFlight") {
+          pausedOnce = true;
+          preSendStarted.resolve();
+          await releasePreSend.promise;
+        }
+        beforePublish?.();
+        if (r.notifyThreadId === "new") savedStatesForNew.push(r.deliveryState);
+        records.set(r.watchSetId, structuredClone(r));
+      },
+      remove: async (id: string) => {
+        records.delete(id);
+      },
+    };
+    const service = new DelegationWatchService(api, { setStore, pollIntervalMs: 100 });
+    const set = watchSetRecord({ notifyThreadId: "old", members: [{ threadId: "a" }] });
+    try {
+      await service.watchAll(set);
+      api.completed.add("a");
+      service.nudge();
+      await vi.advanceTimersByTimeAsync(2);
+      await preSendStarted.promise;
+
+      const hold = await service.beginWatchRebind("old");
+      expect(hold.items).toMatchObject([
+        { id: set.watchSetId, kind: "watchSet", previousState: "pendingDelivery" },
+      ]);
+      const applying = hold.apply("new");
+      releasePreSend.resolve();
+      const result = await applying;
+      expect(result).toMatchObject({
+        reboundWatches: [
+          {
+            id: set.watchSetId,
+            kind: "watchSet",
+            previousState: "pendingDelivery",
+            status: "rebound",
+          },
+        ],
+        inFlightWatches: [],
+        watchRebindFailures: [],
+      });
+      expect(records.get(set.watchSetId)).toMatchObject({
+        notifyThreadId: "new",
+        deliveryState: "pendingDelivery",
+      });
+      expect(new Set(savedStatesForNew)).toEqual(new Set(["pendingDelivery"]));
+      expect(api.send).not.toHaveBeenCalled();
+
+      hold.release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(api.send).toHaveBeenCalledTimes(1);
+      expect(api.send.mock.calls[0]?.[0]).toMatchObject({ threadId: "new" });
+    } finally {
+      releasePreSend.resolve();
+      service.close();
+    }
+  });
 });

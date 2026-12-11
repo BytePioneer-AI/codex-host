@@ -33,6 +33,8 @@ const SHELL_PATHS = new Set([
   "/mux.js",
   "/qr.js",
   "/styles.css",
+  "/cove-otter-day.webp",
+  "/cove-otter-night.webp",
 ]);
 const SUPPORTS_GZIP_DECOMPRESS = typeof DecompressionStream === "function";
 const HOP_BY_HOP_HEADERS = new Set([

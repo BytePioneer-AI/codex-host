@@ -73,8 +73,21 @@ export interface ServerHelloMeta {
   protocol: 2;
   appVersion: string;
   hostId: string;
+  hostName?: string | undefined;
   peerId?: string | undefined;
   tunnelSessionId?: string | undefined;
+}
+
+export function sanitizeRelayHostName(raw: string | undefined): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const cleaned = raw
+    .replace(/[\u0000-\u001f\u007f]+/gu, " ")
+    .trim()
+    .replace(/\.(?:local|lan)$/iu, "")
+    .trim()
+    .slice(0, 64)
+    .trim();
+  return cleaned.length > 0 ? cleaned : undefined;
 }
 
 export type ResumeRejectReason = "unknown" | "expired" | "overflow" | "auth" | "format";
@@ -400,6 +413,7 @@ export function completeServerHandshake(options: {
   hostId: string;
   pskCandidates: readonly string[];
   appVersion: string;
+  hostName?: string | undefined;
   peerId?: string | undefined;
   tunnelSessionId?: string | undefined;
   serverNonce?: Buffer;
@@ -452,11 +466,13 @@ export function completeServerHandshake(options: {
   );
 
   const tunnelSessionId = options.tunnelSessionId ?? randomBytes(16).toString("base64url");
+  const sanitizedHostName = sanitizeRelayHostName(options.hostName);
   const meta: ServerHelloMeta = {
     protocol: 2,
     appVersion: options.appVersion,
     hostId: options.hostId,
     tunnelSessionId,
+    ...(sanitizedHostName !== undefined ? { hostName: sanitizedHostName } : {}),
     ...(options.peerId !== undefined ? { peerId: options.peerId } : {}),
   };
   const encryptedMeta = encryptAesGcm(keyH2C, 0n, Buffer.from(JSON.stringify(meta), "utf8"));
@@ -582,10 +598,13 @@ export function completeClientHandshake(options: {
   if (record.hostId !== options.hostId) {
     throw new RelayV2CryptoError("auth", "ServerHello hostId mismatch");
   }
+  const parsedHostName =
+    typeof record.hostName === "string" ? sanitizeRelayHostName(record.hostName) : undefined;
   const meta: ServerHelloMeta = {
     protocol: 2,
     appVersion: record.appVersion,
     hostId: record.hostId,
+    ...(parsedHostName !== undefined ? { hostName: parsedHostName } : {}),
     ...(typeof record.peerId === "string" ? { peerId: record.peerId } : {}),
     ...(typeof record.tunnelSessionId === "string" && record.tunnelSessionId.length > 0
       ? { tunnelSessionId: record.tunnelSessionId }

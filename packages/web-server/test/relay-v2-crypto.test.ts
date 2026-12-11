@@ -48,6 +48,7 @@ import {
   parseServerHello,
   RelayV2CryptoError,
   RelayV2ReplayRing,
+  sanitizeRelayHostName,
   splitMuxChunks,
   verifyResumeHelloProof,
   type MuxFrame,
@@ -81,6 +82,7 @@ it("completes 1-RTT E2EE handshake and encrypts/decrypts bidirectionally", () =>
     hostId: HOST_ID,
     pskCandidates: ["other_old_token", VALID_PSK],
     appVersion: "1.2.3",
+    hostName: "Office-Mac-Studio.local",
     peerId: "node-alpha",
   });
   assert.equal(server.matchedPsk, VALID_PSK);
@@ -88,6 +90,7 @@ it("completes 1-RTT E2EE handshake and encrypts/decrypts bidirectionally", () =>
   assert.equal(server.meta.protocol, 2);
   assert.equal(server.meta.appVersion, "1.2.3");
   assert.equal(server.meta.hostId, HOST_ID);
+  assert.equal(server.meta.hostName, "Office-Mac-Studio");
   assert.equal(server.meta.peerId, "node-alpha");
 
   const parsedServerHello = parseServerHello(server.serverHelloFrame);
@@ -543,4 +546,43 @@ it("negotiates gzip WS compression, fragments multi-part UTF-8/gzip frames, and 
     }),
     { status: "error", closeCode: 1002, reason: "invalid gzip websocket payload" },
   );
+});
+
+it("round-trips optional hostName in ServerHello across Node and WebCrypto and remains backward-compatible when absent", async () => {
+  assert.equal(sanitizeRelayHostName("  Work-MacBook.LOCAL  "), "Work-MacBook");
+  assert.equal(sanitizeRelayHostName("lab-box.lan"), "lab-box");
+  assert.equal(sanitizeRelayHostName("   "), undefined);
+  assert.equal(sanitizeRelayHostName("a".repeat(80))?.length, 64);
+
+  // Present hostName: sanitized and decrypted by both Node and WebCrypto clients.
+  const webClient = await webCreateClientHandshake({ hostId: HOST_ID, psk: VALID_PSK });
+  const serverWithHost = completeServerHandshake({
+    clientHelloFrame: Buffer.from(webClient.clientHello),
+    hostId: HOST_ID,
+    pskCandidates: [VALID_PSK],
+    appVersion: "2.0.0",
+    hostName: "Studio-Mac.lan",
+  });
+  assert.equal(serverWithHost.meta.hostName, "Studio-Mac");
+  const webRes = await webClient.finish(serverWithHost.serverHelloFrame);
+  assert.equal(webRes.meta.hostName, "Studio-Mac");
+
+  // Absent hostName: omitted cleanly from ServerHelloMeta (backward compatibility).
+  const nodeClient = createClientHello({ hostId: HOST_ID, psk: VALID_PSK });
+  const serverWithoutHost = completeServerHandshake({
+    clientHelloFrame: nodeClient.frame,
+    hostId: HOST_ID,
+    pskCandidates: [VALID_PSK],
+    appVersion: "2.0.0",
+  });
+  assert.equal("hostName" in serverWithoutHost.meta, false);
+  const nodeRes = completeClientHandshake({
+    serverHelloFrame: serverWithoutHost.serverHelloFrame,
+    hostId: HOST_ID,
+    psk: VALID_PSK,
+    ecdh: nodeClient.ecdh,
+    clientPub: nodeClient.clientPub,
+    clientNonce: nodeClient.clientNonce,
+  });
+  assert.equal("hostName" in nodeRes.meta, false);
 });

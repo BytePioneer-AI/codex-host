@@ -3,7 +3,7 @@ import { createHash, createPublicKey, randomBytes, randomUUID, verify } from "no
 import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { tmpdir } from "node:os";
+import { hostname as osHostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
 import { deflateSync, gzipSync } from "node:zlib";
@@ -71,6 +71,7 @@ import {
   RELAY_V2_MAX_FRAME_BYTES,
   parseAndVerifyResumeOk,
   parseResumeReject,
+  sanitizeRelayHostName,
   type MuxFrame,
   type RelayV2Cipher,
 } from "../src/remote-relay-v2/crypto.ts";
@@ -389,6 +390,7 @@ async function openDirectE2eeClient(options: {
   resumeKey: Buffer;
   tunnelSessionId: string | undefined;
   appVersion: string;
+  hostName: string | undefined;
   sendMux(frame: MuxFrame): void;
   nextMux(timeoutMs?: number): Promise<MuxFrame>;
   close(): void;
@@ -462,6 +464,7 @@ async function openDirectE2eeClient(options: {
     resumeKey,
     tunnelSessionId: meta.tunnelSessionId,
     appVersion: meta.appVersion,
+    hostName: meta.hostName,
     sendMux(frame) {
       ws.send(cipher.encryptMuxFrame(frame), { binary: true });
     },
@@ -2394,4 +2397,64 @@ it("compresses WS text when acceptEncoding includes gzip, blocks inbound zip bom
     total: uploadPayload.length,
     sha256: expectedSha,
   });
+});
+
+it("includes sanitized os.hostname() or explicit hostName override in ServerHello metadata", async (t) => {
+  const relayServer = await startMockRelayV2(t);
+  const psk = "ch_hostname_test_psk_0123456789abcdef";
+
+  // 1) Default: advertises sanitized os.hostname()
+  const dataDefault = createTempData(t, "relay-v2-hostname-default-");
+  const idDefault = relayIdentity(dataDefault);
+  let defaultReady = false;
+  const clientDefault = connectRelayV2({
+    relayUrl: relayServer.baseUrl,
+    identity: idDefault,
+    appVersion: "1.2.3",
+    localPort: () => undefined,
+    getPskCandidates: () => [psk],
+    connecting() {},
+    registered() {
+      defaultReady = true;
+    },
+    stopped() {},
+  });
+  t.after(() => clientDefault.close());
+  await until(() => defaultReady);
+
+  const peerDefault = await openDirectE2eeClient({
+    relayUrl: relayServer.baseUrl,
+    hostId: idDefault.id,
+    psk,
+  });
+  t.after(() => peerDefault.close());
+  assert.equal(peerDefault.hostName, sanitizeRelayHostName(osHostname()));
+
+  // 2) Explicit override: strips trailing .local / .lan and trims cleanly
+  const dataOverride = createTempData(t, "relay-v2-hostname-override-");
+  const idOverride = relayIdentity(dataOverride);
+  let overrideReady = false;
+  const clientOverride = connectRelayV2({
+    relayUrl: relayServer.baseUrl,
+    identity: idOverride,
+    appVersion: "1.2.3",
+    hostName: "  Studio-MacBook.local  ",
+    localPort: () => undefined,
+    getPskCandidates: () => [psk],
+    connecting() {},
+    registered() {
+      overrideReady = true;
+    },
+    stopped() {},
+  });
+  t.after(() => clientOverride.close());
+  await until(() => overrideReady);
+
+  const peerOverride = await openDirectE2eeClient({
+    relayUrl: relayServer.baseUrl,
+    hostId: idOverride.id,
+    psk,
+  });
+  t.after(() => peerOverride.close());
+  assert.equal(peerOverride.hostName, "Studio-MacBook");
 });

@@ -1,4 +1,5 @@
 import { sign } from "node:crypto";
+import { hostname as osHostname } from "node:os";
 import { WebSocket, type RawData } from "ws";
 import type { relayIdentity } from "../remote-relay/identity.ts";
 import { attachRelayV2Bridge, type RelayV2BridgeHandle } from "./bridge.ts";
@@ -8,6 +9,7 @@ import {
   PACKET_RESUME_HELLO,
   parseResumeHello,
   RELAY_V2_MAX_FRAME_BYTES,
+  sanitizeRelayHostName,
 } from "./crypto.ts";
 import { buildRelayV2WsUrl, createRelayV2WsOptions, fetchRelayV2Info } from "./links.ts";
 
@@ -40,6 +42,7 @@ export interface ConnectRelayV2Options {
   accessKey?: string | undefined;
   pin?: string | undefined;
   appVersion: string;
+  hostName?: string | undefined;
   region?: string | undefined;
   peerId?: string | undefined;
   localPort: () => number | undefined;
@@ -73,6 +76,16 @@ export function buildRelayV2StandbySignBytes(hostId: string, nonce: string): Buf
   return Buffer.from(`codexhost-relay-v2\nstandby\n${hostId}\n${nonce}`, "utf8");
 }
 
+function resolveRelayHostName(override?: string): string | undefined {
+  const fromOverride = sanitizeRelayHostName(override);
+  if (fromOverride !== undefined) return fromOverride;
+  try {
+    return sanitizeRelayHostName(osHostname());
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Connects this computer to a Relay v2 server (`/v2/host`), authenticates with its Ed25519
  * identity, maintains pre-warmed `/v2/standby/{hostId}` sockets when supported, accepts paired
@@ -81,6 +94,7 @@ export function buildRelayV2StandbySignBytes(hostId: string, nonce: string): Buf
  */
 export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHandle {
   const hostWsUrl = buildRelayV2WsUrl(options.relayUrl, "/v2/host");
+  const resolvedHostName = resolveRelayHostName(options.hostName);
   const maxActivePairs = options.maxActivePairs ?? DEFAULT_MAX_ACTIVE_PAIRS;
   const activeBridges = new Set<RelayV2BridgeHandle>();
   const bridgesBySessionId = new Map<string, RelayV2BridgeHandle>();
@@ -260,6 +274,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
           hostId: options.identity.id,
           pskCandidates: candidates,
           appVersion: options.appVersion,
+          hostName: resolvedHostName,
           peerId: options.peerId,
         });
         serverHelloFrame = result.serverHelloFrame;

@@ -69,6 +69,7 @@ import {
 } from "./mux.js";
 import {
   ShellApp,
+  clearAllHosts,
   createProxiedWebSocketClass,
   createProxiedWorkerClass,
   createProxiedXMLHttpRequestClass,
@@ -80,6 +81,9 @@ import {
   installNoSwDomProxies,
   parseFragmentProfile,
   parseSrcsetCandidates,
+  renameHost,
+  sanitizeRemoteHostName,
+  shouldAdoptAutoHostName,
   shouldProxySameOriginPath,
 } from "./boot.js";
 import { decodeQrFromRgba, decodeQrMatrix } from "./qr.js";
@@ -4258,6 +4262,231 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
       assert.match(fakeRoot.innerHTML, /data-action="close-qr-scanner"/);
       app._stopQrScanner();
       assert.equal(app.qrScannerOpen, false);
+    } finally {
+      if (prevStorage === undefined) delete globalThis.localStorage;
+      else globalThis.localStorage = prevStorage;
+      if (prevGlobal === undefined) delete globalThis.__CODEXHOST_RELAY_V2__;
+      else globalThis.__CODEXHOST_RELAY_V2__ = prevGlobal;
+      if (prevDoc === undefined) delete globalThis.document;
+      else globalThis.document = prevDoc;
+    }
+  });
+
+  it("supports inline rename, auto hostname adoption without overwriting customLabel, delete, clear all, and ephemeral sessions", async () => {
+    const store = new Map();
+    const prevStorage = globalThis.localStorage;
+    const prevGlobal = globalThis.__CODEXHOST_RELAY_V2__;
+    const prevDoc = globalThis.document;
+    globalThis.localStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+    };
+
+    const fakeRoot = {
+      innerHTML: "",
+      onclick: null,
+      querySelector() {
+        return null;
+      },
+      querySelectorAll() {
+        return [];
+      },
+      contains() {
+        return true;
+      },
+    };
+    globalThis.document = {
+      documentElement: { lang: "en" },
+      title: "",
+      getElementById(id) {
+        return id === "shell-root" ? fakeRoot : null;
+      },
+    };
+
+    class InertWs {
+      constructor() {
+        this.readyState = 0;
+        this.closed = false;
+      }
+      close() {
+        this.closed = true;
+        this.readyState = 3;
+      }
+    }
+
+    try {
+      assert.equal(sanitizeRemoteHostName("  MacBook-Pro.local "), "MacBook-Pro");
+      assert.equal(sanitizeRemoteHostName("lab-server.LAN"), "lab-server");
+      assert.equal(
+        shouldAdoptAutoHostName({ hostId: "3vgt64az999999", label: "Host 3vgt64az" }),
+        true,
+      );
+      assert.equal(
+        shouldAdoptAutoHostName({
+          hostId: "3vgt64az999999",
+          label: "Host 3vgt64az",
+          customLabel: true,
+        }),
+        false,
+      );
+      assert.equal(
+        shouldAdoptAutoHostName({
+          hostId: "3vgt64az999999",
+          label: "Studio Mac",
+          customLabel: false,
+        }),
+        false,
+      );
+
+      const app = new ShellApp({ WebSocketImpl: InertWs });
+      const bridge = globalThis.__CODEXHOST_RELAY_V2__;
+
+      // 1) Empty state (0 hosts) lands directly on pairing screen without back link.
+      app.render();
+      assert.match(fakeRoot.innerHTML, /\/cove-otter-day\.webp/);
+      assert.match(fakeRoot.innerHTML, /\/cove-otter-night\.webp/);
+      assert.doesNotMatch(fakeRoot.innerHTML, /class="back-row"/);
+      assert.match(fakeRoot.innerHTML, /name="paste"/);
+      assert.match(fakeRoot.innerHTML, /id="sync-hub"/);
+
+      // 2) Ephemeral session leaves ZERO localStorage writes across connect, ready (auto-hostname), updateCurrentHostKey, and signOut.
+      app.connect({
+        relayUrl: "https://ws.chost.dev",
+        hostId: "3vgt64az1234567890",
+        key: "ephemeral-secret-key",
+        label: "Host 3vgt64az",
+        customLabel: false,
+        ephemeral: true,
+      });
+      assert.equal(store.has("codexhost.relayV2.hosts.v1"), false);
+      assert.equal(store.has("codexhost.relayV2.activeHost.v1"), false);
+      assert.equal(bridge.getState().ephemeral, true);
+
+      // Simulate ready with ServerHello hostName while appMounted=true so SW/DOM mount is skipped.
+      app.appMounted = true;
+      await app._onSessionState(app.session, {
+        state: "ready",
+        resumed: true,
+        meta: { appVersion: "1.9.0", hostName: "Shared-MacBook-Pro.local" },
+      });
+      assert.equal(bridge.getCurrentHostName(), "Shared-MacBook-Pro");
+      assert.equal(store.has("codexhost.relayV2.hosts.v1"), false);
+      assert.equal(store.has("codexhost.relayV2.activeHost.v1"), false);
+
+      // updateCurrentHostKey on ephemeral session updates memory only, zero localStorage writes.
+      assert.equal(bridge.updateCurrentHostKey("ephemeral-rotated-key"), true);
+      assert.equal(app.session.key, "ephemeral-rotated-key");
+      assert.equal(store.has("codexhost.relayV2.hosts.v1"), false);
+
+      app.appMounted = false;
+      bridge.signOut();
+      assert.equal(store.has("codexhost.relayV2.hosts.v1"), false);
+      assert.equal(store.has("codexhost.relayV2.activeHost.v1"), false);
+
+      // 3) Saved host: auto-hostname adopts real hostname on ready, then inline rename sets customLabel=true
+      //    and subsequent ready events with another hostName NEVER overwrite the user's custom label.
+      app.connect({
+        relayUrl: "https://ws.chost.dev",
+        hostId: "3vgt64az1234567890",
+        key: "saved-secret-01",
+        label: "Host 3vgt64az",
+        customLabel: false,
+      });
+      app.appMounted = true;
+      await app._onSessionState(app.session, {
+        state: "ready",
+        resumed: true,
+        meta: { appVersion: "2.0.0", hostName: "Mac-Studio.local" },
+      });
+      assert.equal(bridge.getCurrentHostName(), "Mac-Studio");
+      let savedHosts = JSON.parse(store.get("codexhost.relayV2.hosts.v1"));
+      assert.equal(savedHosts.length, 1);
+      assert.equal(savedHosts[0].label, "Mac-Studio");
+      assert.equal(savedHosts[0].customLabel, false);
+
+      // Inline rename persists customLabel: true and updates getCurrentHostName() immediately.
+      const renamed = app.renameSavedHost(
+        "3vgt64az1234567890",
+        "https://ws.chost.dev",
+        "Office Mac Studio",
+      );
+      assert.equal(renamed.label, "Office Mac Studio");
+      assert.equal(renamed.customLabel, true);
+      assert.equal(bridge.getCurrentHostName(), "Office Mac Studio");
+      savedHosts = JSON.parse(store.get("codexhost.relayV2.hosts.v1"));
+      assert.equal(savedHosts[0].label, "Office Mac Studio");
+      assert.equal(savedHosts[0].customLabel, true);
+
+      // Even if a future ServerHello reports another hostName, customLabel is never overwritten.
+      await app._onSessionState(app.session, {
+        state: "ready",
+        resumed: true,
+        meta: { appVersion: "2.0.1", hostName: "Different-Name" },
+      });
+      assert.equal(bridge.getCurrentHostName(), "Office Mac Studio");
+      savedHosts = JSON.parse(store.get("codexhost.relayV2.hosts.v1"));
+      assert.equal(savedHosts[0].label, "Office Mac Studio");
+      assert.equal(savedHosts[0].customLabel, true);
+
+      // switchHost preserves saved hosts while clearing active ref.
+      app.appMounted = false;
+      bridge.switchHost();
+      assert.equal(store.get("codexhost.relayV2.activeHost.v1"), undefined);
+      assert.equal(JSON.parse(store.get("codexhost.relayV2.hosts.v1")).length, 1);
+
+      // Ephemeral signOut for same hostId must NOT delete the previously saved host entry.
+      app.connect({
+        relayUrl: "https://ws.chost.dev",
+        hostId: "3vgt64az1234567890",
+        key: "ephemeral-temp-key",
+        label: "Temp",
+        ephemeral: true,
+      });
+      bridge.signOut();
+      assert.equal(JSON.parse(store.get("codexhost.relayV2.hosts.v1")).length, 1);
+
+      // Add a second saved host -> hosts list renders adaptive 2-host grid + "clear all" button.
+      store.set(
+        "codexhost.relayV2.hosts.v1",
+        JSON.stringify([
+          ...JSON.parse(store.get("codexhost.relayV2.hosts.v1")),
+          {
+            hostId: "9zxy1234567890abcd",
+            relayUrl: "https://relay.lab.internal",
+            key: "secret-02",
+            pin: "",
+            label: "Lab Server",
+            customLabel: false,
+            lastConnectedAt: Date.now() - 60_000,
+            lastAppVersion: "2.0.0",
+          },
+        ]),
+      );
+      app.render();
+      assert.match(fakeRoot.innerHTML, /data-count="2"/);
+      assert.match(fakeRoot.innerHTML, /data-action="prompt-clear-all"/);
+      assert.match(fakeRoot.innerHTML, /data-action="start-rename"/);
+      assert.match(fakeRoot.innerHTML, /data-action="prompt-delete"/);
+
+      // Direct renameHost helper validates non-empty input and updates persisted entry.
+      assert.equal(renameHost("9zxy1234567890abcd", "https://relay.lab.internal", "   "), null);
+      assert.equal(
+        renameHost("9zxy1234567890abcd", "https://relay.lab.internal", "Home Lab")?.customLabel,
+        true,
+      );
+
+      // Clear all saved hosts wipes localStorage and transitions directly back to Empty State.
+      app.clearAllSavedHosts();
+      app.render();
+      assert.deepEqual(JSON.parse(store.get("codexhost.relayV2.hosts.v1")), []);
+      assert.equal(store.get("codexhost.relayV2.activeHost.v1"), undefined);
+      assert.match(fakeRoot.innerHTML, /name="paste"/);
+      assert.doesNotMatch(fakeRoot.innerHTML, /class="back-row"/);
+
+      // clearAllHosts export works cleanly too.
+      clearAllHosts();
+      assert.deepEqual(JSON.parse(store.get("codexhost.relayV2.hosts.v1")), []);
     } finally {
       if (prevStorage === undefined) delete globalThis.localStorage;
       else globalThis.localStorage = prevStorage;

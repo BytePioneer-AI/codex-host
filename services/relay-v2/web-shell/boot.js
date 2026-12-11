@@ -91,17 +91,92 @@ const HTTP_STATUS_TEXT = {
 
 const I18N = {
   zh: {
-    trustBadge: "端到端加密",
-    stepRelay: "连接中转节点",
-    stepHandshake: "端到端加密握手",
-    stepLoad: "加载匹配版本界面",
-    stepDoneRelay: "已连接",
-    stepDoneHandshake: "已验证",
-    stepActive: "进行中",
-    statusConnecting: "正在连接 {host}…",
-    statusHandshaking: "正在验证加密通道…",
-    statusLoading: "正在加载界面",
-    statusLoadingGeneric: "正在加载界面…",
+    pageTitle: "CodexHost — 远程连接",
+    langToggleAria: "切换语言",
+    hubLabel: "端到端加密",
+    hubSub: "中转仅转发密文，密钥留存本机",
+    hostsTitle: "已保存的电脑",
+    btnAddHost: "添加电脑",
+    officialBadge: "官方中转",
+    selfHostedBadge: "自建中转",
+    renameAria: "重命名电脑",
+    renameSaveAria: "保存名称",
+    renameCancelAria: "取消重命名",
+    deleteAria: "移除电脑",
+    deleteConfirmMsg: "移除本地密钥？",
+    btnConfirm: "确认",
+    btnCancel: "取消",
+    hostsFoot1: "点击电脑卡片即可连接",
+    hostsFoot2: "点击名称旁编辑按钮可随时修改备注",
+    clearAllBtn: "清除全部已保存电脑",
+    clearAllConfirmMsg: "清除全部 {n} 台电脑的本地密钥？",
+    clearAllConfirmBtn: "确认清除",
+    backHosts: "已保存的电脑",
+    addTitle: "添加电脑",
+    addEmptyTitle: "连接你的电脑",
+    addSub: "在电脑端「设置 → 连接设备」复制配对链接或扫码",
+    pasteLinkLabel: "粘贴配对链接",
+    pasteLinkMeta: "自动识别官方与自建中转",
+    pasteLinkPlaceholder: "https://app.chost.dev/#v=2…",
+    btnPaste: "粘贴",
+    orQr: "或通过二维码配对",
+    btnScanQr: "扫码添加",
+    scanQrDesc: "调用相机扫描二维码",
+    btnUploadQr: "识别二维码图片",
+    pickQrDesc: "从相册或截图导入",
+    pasteInvalidLink: "未识别为有效的配对链接，请确认包含 #v=2 配对参数。",
+    qrTitle: "扫码添加",
+    qrStatusStarting: "正在开启摄像头…",
+    qrStatusScanning: "正在扫描",
+    qrStatusError: "摄像头不可用",
+    qrHint: "将电脑端「设置 → 连接设备」中的配对二维码置于框内",
+    qrChooseImage: "从相册选择二维码",
+    qrBackToPaste: "返回",
+    qrCameraDenied: "无法访问摄像头，请允许相机权限，或直接选择二维码图片。",
+    qrCameraUnavailable: "当前浏览器或环境无法开启摄像头，请直接选择二维码图片或粘贴链接。",
+    qrNotFound: "未在图片中识别到二维码，请换一张清晰截图重试。",
+    qrInvalidLink: "二维码内容不是有效的 CodexHost 配对链接。",
+    manualToggle: "手动填写电脑 ID 与密钥",
+    manualDefaultRoute: "默认 ws.chost.dev",
+    relayModeLabel: "中转类型",
+    relayOfficialSeg: "官方中转 (ws.chost.dev)",
+    relaySelfHosted: "自建中转",
+    relaySelfLabel: "中转服务器地址",
+    relaySelfHint: "支持域名或 IP:端口",
+    relaySelfPlaceholder: "https://relay.example.com 或 https://198.51.100.24:8443",
+    pinLabel: "检测到 IP 中转 · TLS SPKI 证书指纹",
+    pinPlaceholder: "base64url SPKI 指纹",
+    hostLabel: "电脑 ID",
+    hostPlaceholder: "26 位 Host ID",
+    keyLabel: "配对密钥",
+    keyPlaceholder: "端到端访问密钥",
+    nameLabel: "备注名称",
+    nameOptionalLabel: "备注名称（可选）",
+    nameEditableHint: "可直接修改，方便在列表中区分",
+    namePlaceholder: "例如：办公室 Mac Studio",
+    ephemeralLabel: "仅本次会话（不保存密钥）",
+    ephemeralHint: "密钥仅留存内存，关闭页面后不写入本机浏览器",
+    ephemeralBadge: "临时会话",
+    manualSubmit: "保存并连接",
+    ephemeralSubmit: "仅本次连接",
+    parsedBanner: "已识别配对链接",
+    parsedReset: "重新输入",
+    parsedEditRaw: "修改原始参数",
+    sumRouteK: "中转路由",
+    sumHostK: "电脑 ID",
+    sumKeyK: "配对密钥",
+    sumPinK: "TLS 证书指纹",
+    sumE2eeK: "传输安全",
+    sumE2eeV: "端到端密钥握手 (E2EE)",
+    invalidForm: "请填写有效的中转地址、电脑 ID 与配对密钥。",
+    loadingTitle: "正在建立加密连接",
+    loadingStageRelay: "连接中转节点",
+    loadingStageHandshake: "端到端密钥握手",
+    loadingStageLoad: "加载界面",
+    loadingDesc: "正在连接 {host} · {stage}",
+    btnSwitchHost: "切换电脑",
+    btnRetryNow: "立即重试",
+    btnClose: "关闭",
     statusOfflineTitle: "电脑当前离线",
     statusOfflineDesc: "等待目标电脑上线，{sec} 秒后自动重连。",
     statusDrainingTitle: "中转节点维护中",
@@ -131,95 +206,104 @@ const I18N = {
     recTooMany: "关闭其他设备多余远程标签页|释放后将自动重连",
     recTransient: "保持页面打开将自动重连|或点击「立即重试」",
     recError: "确认网络可访问上方中转|重试或切换其他电脑",
-    btnRetryNow: "立即重试",
-    btnSwitchHost: "切换电脑",
-    btnConnect: "连接",
-    btnRemove: "移除",
-    btnAddHost: "添加电脑",
-    btnBack: "返回",
-    btnClose: "关闭",
-    btnCancel: "取消",
-    btnPaste: "粘贴",
-    hostsTitle: "已保存的电脑",
-    hostsSavedCount: "已保存 {n} 台",
-    addTitle: "添加电脑",
-    addEmptyTitle: "连接你的电脑",
-    pasteLinkLabel: "粘贴配对链接",
-    pasteLinkMeta: "自动识别官方与自建链路",
-    pasteLinkPlaceholder: "app.chost.dev/#v=2...",
-    pasteLinkHint: "在电脑端「设置 → 远程访问」复制配对链接，粘贴即可连接",
-    pasteInvalidLink: "未识别到有效的配对链接，请确认包含 #v=2 配对参数。",
-    btnScanQr: "扫码添加",
-    btnUploadQr: "识别二维码图片",
-    qrTitle: "扫码添加",
-    qrStatusStarting: "正在开启摄像头…",
-    qrStatusScanning: "正在扫描",
-    qrStatusError: "摄像头不可用",
-    qrHint: "将电脑端「设置 → 远程访问」中的配对二维码置于框内",
-    qrChooseImage: "从相册选择二维码",
-    qrBackToPaste: "返回粘贴",
-    qrCameraDenied: "无法访问摄像头，请允许相机权限，或直接选择二维码图片。",
-    qrCameraUnavailable: "当前浏览器或环境无法开启摄像头，请直接选择二维码图片或粘贴链接。",
-    qrNotFound: "未在图片中识别到二维码，请换一张清晰截图重试。",
-    qrInvalidLink: "二维码内容不是有效的 CodexHost 配对链接。",
-    manualToggle: "手动填写电脑 ID 与密钥",
-    relayModeLabel: "中转线路",
-    relayOfficial: "官方中转",
-    relaySelfHosted: "自建中转",
-    relaySelfLabel: "中转地址",
-    relaySelfPlaceholder: "https://relay.example.com",
-    relaySelfHint: "支持域名、IP 或自定义端口。",
-    pinLabel: "SPKI 证书指纹",
-    pinIpAuto: "IP 直连自动启用",
-    pinPlaceholder: "Base64 编码的 SHA-256 指纹",
-    pinHint: "用于校验自签名 TLS 证书，防止中间人劫持。",
-    hostLabel: "电脑 ID",
-    hostPlaceholder: "例如 a7f9c2e1b4d806319542ab",
-    keyLabel: "访问密钥",
-    keyPlaceholder: "输入目标电脑的访问密钥",
-    nameLabel: "备注名称",
-    nameEditableHint: "可顺手修改",
-    optionalLabel: "可选",
-    namePlaceholder: "例如 办公室 Mac Studio",
-    manualSubmit: "保存并连接",
-    hintOfficialReady: "默认走官方中转 · 零配置",
-    hintSelfHosted: "连接至自定义自建中转",
-    hintParsedReady: "端到端密钥校验就绪",
-    parsedBanner: "已识别配对链接",
-    parsedRepaste: "重新粘贴 / 重新扫码",
-    parsedReady: "就绪",
-    parsedRelayOfficial: "官方默认",
-    parsedRelaySelf: "自建中转",
-    parsedRelaySpki: "SPKI 已固定",
-    parsedEditRaw: "修改原始参数",
-    parsedPinLabel: "SPKI 指纹",
-    invalidForm: "请填写有效的中转地址、电脑 ID 与访问密钥。",
     timeJustNow: "刚刚",
     timeMinAgo: "{n} 分钟前",
     timeHourAgo: "{n} 小时前",
     timeDayAgo: "{n} 天前",
     neverConnected: "尚未连接",
-    sourceCdn: "CDN 加速",
-    sourceTunnel: "加密隧道",
     bannerReconnecting: "连接已断开，正在重连…",
     bannerOffline: "电脑离线，等待上线…",
     bannerAuthError: "密钥失效，请重新扫码",
     bannerRetry: "重试",
     bannerSwitch: "切换电脑",
-    securityNote: "密钥仅保存在本机浏览器，中转仅转发密文。",
   },
   en: {
-    trustBadge: "E2EE",
-    stepRelay: "Connect to relay",
-    stepHandshake: "End-to-end encrypted handshake",
-    stepLoad: "Load version-matched UI",
-    stepDoneRelay: "Connected",
-    stepDoneHandshake: "Verified",
-    stepActive: "In progress",
-    statusConnecting: "Connecting to {host}…",
-    statusHandshaking: "Verifying encrypted channel…",
-    statusLoading: "Loading interface",
-    statusLoadingGeneric: "Loading interface…",
+    pageTitle: "CodexHost — Remote Connect",
+    langToggleAria: "Switch language",
+    hubLabel: "End-to-End Encrypted",
+    hubSub: "Relay forwards ciphertext only; keys stay on device",
+    hostsTitle: "Saved Computers",
+    btnAddHost: "Add Computer",
+    officialBadge: "Official Relay",
+    selfHostedBadge: "Self-Hosted",
+    renameAria: "Rename computer",
+    renameSaveAria: "Save name",
+    renameCancelAria: "Cancel rename",
+    deleteAria: "Remove computer",
+    deleteConfirmMsg: "Remove local key?",
+    btnConfirm: "Remove",
+    btnCancel: "Cancel",
+    hostsFoot1: "Click any computer card to connect",
+    hostsFoot2: "Edit remarks inline anytime",
+    clearAllBtn: "Clear all saved",
+    clearAllConfirmMsg: "Remove saved keys for all {n} computers?",
+    clearAllConfirmBtn: "Clear all",
+    backHosts: "Saved Computers",
+    addTitle: "Add Computer",
+    addEmptyTitle: "Connect your computer",
+    addSub: "Copy the pairing link or QR code from Settings → Connect devices on your computer",
+    pasteLinkLabel: "Paste pairing link",
+    pasteLinkMeta: "Auto-detects official or self-hosted relay",
+    pasteLinkPlaceholder: "https://app.chost.dev/#v=2…",
+    btnPaste: "Paste",
+    orQr: "Or pair with QR code",
+    btnScanQr: "Scan QR Code",
+    scanQrDesc: "Use camera to scan your screen",
+    btnUploadQr: "Import QR Image",
+    pickQrDesc: "Choose a screenshot or photo",
+    pasteInvalidLink: "Not a valid Relay v2 pairing link (#v=2 required).",
+    qrTitle: "Scan QR Code",
+    qrStatusStarting: "Starting camera…",
+    qrStatusScanning: "Scanning",
+    qrStatusError: "Camera unavailable",
+    qrHint: "Align the QR code from Settings → Connect devices inside the frame.",
+    qrChooseImage: "Choose QR image",
+    qrBackToPaste: "Back",
+    qrCameraDenied: "Camera access denied. Allow permission or choose a QR image instead.",
+    qrCameraUnavailable: "Camera scanning is unavailable here. Choose a QR image or paste a link.",
+    qrNotFound: "No QR code found in this image. Try a clearer screenshot.",
+    qrInvalidLink: "This QR code is not a valid CodexHost pairing link.",
+    manualToggle: "Enter Computer ID & Key manually",
+    manualDefaultRoute: "Default ws.chost.dev",
+    relayModeLabel: "Relay type",
+    relayOfficialSeg: "Official (ws.chost.dev)",
+    relaySelfHosted: "Self-Hosted",
+    relaySelfLabel: "Relay server URL",
+    relaySelfHint: "Supports domain or IP:port",
+    relaySelfPlaceholder: "https://relay.example.com or https://198.51.100.24:8443",
+    pinLabel: "IP relay detected · TLS SPKI Pin",
+    pinPlaceholder: "base64url SPKI pin",
+    hostLabel: "Computer ID",
+    hostPlaceholder: "26-char Host ID",
+    keyLabel: "Pairing key",
+    keyPlaceholder: "End-to-end access key",
+    nameLabel: "Remark name",
+    nameOptionalLabel: "Remark name (optional)",
+    nameEditableHint: "Editable label to recognize this computer",
+    namePlaceholder: "e.g. Office Mac Studio",
+    ephemeralLabel: "This session only (don't save key)",
+    ephemeralHint: "Key stays in memory and is cleared when this tab closes",
+    ephemeralBadge: "Ephemeral",
+    manualSubmit: "Save & Connect",
+    ephemeralSubmit: "Connect for this session",
+    parsedBanner: "Pairing link recognized",
+    parsedReset: "Re-enter",
+    parsedEditRaw: "Edit raw fields",
+    sumRouteK: "Relay route",
+    sumHostK: "Computer ID",
+    sumKeyK: "Pairing key",
+    sumPinK: "TLS certificate pin",
+    sumE2eeK: "Transport security",
+    sumE2eeV: "End-to-end key handshake (E2EE)",
+    invalidForm: "Enter a valid relay URL, computer ID, and pairing key.",
+    loadingTitle: "Establishing encrypted tunnel",
+    loadingStageRelay: "Connecting to relay",
+    loadingStageHandshake: "E2EE key handshake",
+    loadingStageLoad: "Loading interface",
+    loadingDesc: "Connecting to {host} · {stage}",
+    btnSwitchHost: "Switch Computer",
+    btnRetryNow: "Retry now",
+    btnClose: "Close",
     statusOfflineTitle: "Computer is offline",
     statusOfflineDesc: "Waiting for your computer to come online. Retrying in {sec}s.",
     statusDrainingTitle: "Relay restarting",
@@ -242,11 +326,11 @@ const I18N = {
     diagRelay: "Relay node",
     diagHostId: "Host ID",
     diagStatus: "Status",
-    recoveryTitle: "NEXT STEPS",
+    recoveryTitle: "Next steps",
     recOffline:
-      "Confirm the computer is awake and CodexHost is running|Check Relay v2 in Settings → Connect Devices",
+      "Confirm the computer is awake and CodexHost is running|Check Relay v2 in Settings → Connect devices",
     recAuth:
-      "Open Settings → Connect Devices on the desktop|Scan the fresh QR code or paste the new link",
+      "Open Settings → Connect devices on the desktop|Scan the fresh QR code or paste the new link",
     recNoSw:
       "Open in standard Safari or a desktop browser|Configure a static asset CDN on self-hosted relays",
     recTooMany: "Close unused remote tabs on other devices|This tab reconnects once a slot opens",
@@ -254,82 +338,16 @@ const I18N = {
       "Keep this tab open for automatic retry|Select Retry now to reconnect immediately",
     recError:
       "Confirm your network reaches the relay above|Retry now or switch to another computer",
-    btnRetryNow: "Retry now",
-    btnSwitchHost: "Switch computer",
-    btnConnect: "Connect",
-    btnRemove: "Remove",
-    btnAddHost: "Add computer",
-    btnBack: "Back",
-    btnClose: "Close",
-    btnCancel: "Cancel",
-    btnPaste: "Paste",
-    hostsTitle: "Saved computers",
-    hostsSavedCount: "{n} saved",
-    addTitle: "Add computer",
-    addEmptyTitle: "Connect your computer",
-    pasteLinkLabel: "Paste pairing link",
-    pasteLinkMeta: "Auto-detects official & self-hosted",
-    pasteLinkPlaceholder: "app.chost.dev/#v=2...",
-    pasteLinkHint: "Copy a pairing link from Settings → Remote Access on your computer.",
-    pasteInvalidLink: "Not a valid pairing link. Make sure it includes #v=2 parameters.",
-    btnScanQr: "Scan QR code",
-    btnUploadQr: "Upload QR image",
-    qrTitle: "Scan QR code",
-    qrStatusStarting: "Starting camera…",
-    qrStatusScanning: "Scanning",
-    qrStatusError: "Camera unavailable",
-    qrHint: "Align the QR code from Settings → Remote Access inside the frame.",
-    qrChooseImage: "Choose QR image",
-    qrBackToPaste: "Back",
-    qrCameraDenied: "Camera access denied. Allow permission or choose a QR image instead.",
-    qrCameraUnavailable: "Camera scanning is unavailable here. Choose a QR image or paste a link.",
-    qrNotFound: "No QR code found in this image. Try a clearer screenshot.",
-    qrInvalidLink: "This QR code is not a valid CodexHost pairing link.",
-    manualToggle: "Enter computer ID & key manually",
-    relayModeLabel: "Relay",
-    relayOfficial: "Official",
-    relaySelfHosted: "Self-hosted",
-    relaySelfLabel: "Relay URL",
-    relaySelfPlaceholder: "https://relay.example.com",
-    relaySelfHint: "Supports domain, IP literal, or custom port.",
-    pinLabel: "SPKI pin",
-    pinIpAuto: "Auto-enabled for IP",
-    pinPlaceholder: "Base64 SHA-256 SPKI pin",
-    pinHint: "Verifies a self-signed TLS certificate against tampering.",
-    hostLabel: "Computer ID",
-    hostPlaceholder: "e.g. a7f9c2e1b4d806319542ab",
-    keyLabel: "Access key",
-    keyPlaceholder: "Enter computer access key",
-    nameLabel: "Label",
-    nameEditableHint: "Editable",
-    optionalLabel: "optional",
-    namePlaceholder: "e.g. Office Mac Studio",
-    manualSubmit: "Save & connect",
-    hintOfficialReady: "Official relay · zero setup",
-    hintSelfHosted: "Custom self-hosted relay",
-    hintParsedReady: "Encrypted credentials ready",
-    parsedBanner: "Pairing link recognized",
-    parsedRepaste: "Re-paste / re-scan",
-    parsedReady: "Ready",
-    parsedRelayOfficial: "Official",
-    parsedRelaySelf: "Self-hosted",
-    parsedRelaySpki: "SPKI pinned",
-    parsedEditRaw: "Edit raw fields",
-    parsedPinLabel: "SPKI pin",
-    invalidForm: "Enter a valid relay URL, computer ID, and access key.",
     timeJustNow: "Just now",
-    timeMinAgo: "{n}m ago",
-    timeHourAgo: "{n}h ago",
-    timeDayAgo: "{n}d ago",
-    neverConnected: "Not connected",
-    sourceCdn: "CDN",
-    sourceTunnel: "E2EE tunnel",
+    timeMinAgo: "{n} min ago",
+    timeHourAgo: "{n} hr ago",
+    timeDayAgo: "{n} days ago",
+    neverConnected: "Never connected",
     bannerReconnecting: "Connection lost — reconnecting…",
     bannerOffline: "Computer offline — waiting…",
     bannerAuthError: "Key invalid — re-scan required",
     bannerRetry: "Retry",
     bannerSwitch: "Switch",
-    securityNote: "Keys stay in this browser. The relay only forwards ciphertext.",
   },
 };
 
@@ -340,7 +358,7 @@ function detectLang() {
   } catch {
     // ignore
   }
-  const nav = (navigator.language || "en").toLowerCase();
+  const nav = (typeof navigator !== "undefined" ? navigator.language || "en" : "en").toLowerCase();
   return nav.startsWith("zh") ? "zh" : "en";
 }
 
@@ -353,6 +371,34 @@ function t(key, vars = {}) {
     str = str.replaceAll(`{${k}}`, String(v));
   }
   return str;
+}
+
+export function sanitizeRemoteHostName(raw) {
+  if (typeof raw !== "string") return "";
+  return raw
+    .replace(/[\u0000-\u001f\u007f]+/gu, " ")
+    .trim()
+    .replace(/\.(?:local|lan)$/iu, "")
+    .trim()
+    .slice(0, 64)
+    .trim();
+}
+
+function isDefaultGeneratedLabel(label, hostId = "") {
+  const trimmed = String(label || "").trim();
+  if (!trimmed) return true;
+  if (/^Host\s+/i.test(trimmed)) return true;
+  if (hostId && trimmed === hostId) return true;
+  return false;
+}
+
+export function shouldAdoptAutoHostName(profile) {
+  if (!profile || profile.customLabel) return false;
+  return isDefaultGeneratedLabel(profile.label, profile.hostId);
+}
+
+function hostProfileKey(hostId, relayUrl) {
+  return `${relayUrl || ""}\0${hostId || ""}`;
 }
 
 /**
@@ -446,12 +492,17 @@ function upsertHost(profile) {
     (h) => h.hostId === profile.hostId && h.relayUrl === profile.relayUrl,
   );
   const existing = idx >= 0 ? hosts[idx] : null;
+  const rawLabel = typeof profile.label === "string" ? profile.label.trim().slice(0, 64) : "";
+  const label = rawLabel || existing?.label || shortHostLabel(profile.hostId);
+  const customLabel =
+    typeof profile.customLabel === "boolean" ? profile.customLabel : Boolean(existing?.customLabel);
   const entry = {
     hostId: profile.hostId,
     relayUrl: profile.relayUrl,
     key: profile.key,
     pin: profile.pin ?? existing?.pin ?? "",
-    label: profile.label || existing?.label || shortHostLabel(profile.hostId),
+    label,
+    customLabel,
     lastConnectedAt: profile.lastConnectedAt ?? existing?.lastConnectedAt ?? null,
     lastAppVersion: profile.lastAppVersion ?? existing?.lastAppVersion ?? "",
   };
@@ -461,6 +512,31 @@ function upsertHost(profile) {
   hosts.unshift(entry);
   saveHosts(hosts.slice(0, 20));
   return entry;
+}
+
+export function renameHost(hostId, relayUrl, nextLabel) {
+  const cleaned = String(nextLabel || "")
+    .replace(/[\u0000-\u001f\u007f]+/gu, " ")
+    .trim()
+    .slice(0, 64)
+    .trim();
+  if (!cleaned) return null;
+  const hosts = loadSavedHosts();
+  const idx = hosts.findIndex((h) => h.hostId === hostId && h.relayUrl === relayUrl);
+  if (idx < 0) return null;
+  const updated = {
+    ...hosts[idx],
+    label: cleaned,
+    customLabel: true,
+  };
+  hosts[idx] = updated;
+  saveHosts(hosts);
+  return updated;
+}
+
+export function clearAllHosts() {
+  saveHosts([]);
+  saveActiveHostRef(null);
 }
 
 function loadActiveHostRef() {
@@ -513,6 +589,18 @@ function formatRelayHost(relayUrl) {
   } catch {
     return relayUrl;
   }
+}
+
+function inferDeviceKind(label, official) {
+  const text = String(label || "");
+  if (/macbook|laptop|notebook|thinkpad|surface|air\b/i.test(text)) return "laptop";
+  if (
+    !official ||
+    /server|linux|ubuntu|debian|centos|rack|vps|cloud|node|lab|nas|box/i.test(text)
+  ) {
+    return "server";
+  }
+  return "desktop";
 }
 
 function maskAccessKey(key) {
@@ -5050,9 +5138,37 @@ export class ShellApp {
     this.formError = "";
     this.parsedFromLink = false;
     this.editingParsed = false;
-    this.formState = { paste: "", relayUrl: "", hostId: "", key: "", pin: "", label: "" };
+    this.editingHostKey = null;
+    this.editingDraft = "";
+    this.confirmDeleteKey = null;
+    this.confirmClearAll = false;
+    this.formState = {
+      paste: "",
+      relayUrl: "",
+      hostId: "",
+      key: "",
+      pin: "",
+      label: "",
+      ephemeral: false,
+    };
     this.view = { kind: "hosts" }; // hosts | connecting | offline | auth-error | error
     this.bannerHost = null;
+    this._beamRaf = null;
+    this._beamHovered = -1;
+    this._beamCardNodes = [];
+    this._beamLens = [80, 54, 80];
+    this._beamWave = {
+      active: false,
+      mode: "broadcast",
+      src: 0,
+      start: 0,
+      dur: 1500,
+      pulsed: false,
+      hit: [false, false, false],
+    };
+    this._beamNextAuto = 0;
+    this._beamCycle = 0;
+    this._onResizeBound = () => this._layoutBeams();
 
     this.root = typeof document !== "undefined" ? document.getElementById("shell-root") : null;
     this._bindGlobalHandle();
@@ -5082,6 +5198,7 @@ export class ShellApp {
         assetSource: app.assetSource,
         hostId: app.activeProfile?.hostId || "",
         noSw: Boolean(app.noSw),
+        ephemeral: Boolean(app.activeProfile?.ephemeral),
       }),
     };
   }
@@ -5090,12 +5207,14 @@ export class ShellApp {
     window.addEventListener("hashchange", () => {
       this._consumeLocationHash();
     });
+    window.addEventListener("resize", this._onResizeBound);
     const probeForeground = () => {
       void this.session?.probeLiveness();
       void this.swBridge?.verifyOrRebind();
     };
     const suspendBridge = () => {
       this._stopQrScanner();
+      this._stopBeams();
       this.swBridge?.suspend();
     };
     document.addEventListener("visibilitychange", () => {
@@ -5155,7 +5274,9 @@ export class ShellApp {
       // ignore
     }
     if (!hashProfile) return false;
-    const saved = upsertHost(hashProfile);
+    const customLabel =
+      Boolean(hashProfile.label) && !isDefaultGeneratedLabel(hashProfile.label, hashProfile.hostId);
+    const saved = upsertHost({ ...hashProfile, customLabel });
     this.connect(saved);
     return true;
   }
@@ -5165,19 +5286,48 @@ export class ShellApp {
     const trimmed = nextSecret.trim();
     if (!trimmed || !this.activeProfile) return false;
     this.activeProfile = { ...this.activeProfile, key: trimmed };
-    upsertHost(this.activeProfile);
+    if (!this.activeProfile.ephemeral) {
+      upsertHost(this.activeProfile);
+    }
     if (this.session) {
       this.session.key = trimmed;
     }
     return true;
   }
 
+  renameSavedHost(hostId, relayUrl, nextLabel) {
+    const updated = renameHost(hostId, relayUrl, nextLabel);
+    if (!updated) return null;
+    if (
+      this.activeProfile &&
+      this.activeProfile.hostId === hostId &&
+      this.activeProfile.relayUrl === relayUrl
+    ) {
+      this.activeProfile = {
+        ...this.activeProfile,
+        label: updated.label,
+        customLabel: true,
+      };
+    }
+    return updated;
+  }
+
+  clearAllSavedHosts() {
+    clearAllHosts();
+    this.editingHostKey = null;
+    this.confirmDeleteKey = null;
+    this.confirmClearAll = false;
+    this.showManualForm = false;
+    this._resetForm();
+  }
+
   signOut() {
     this._stopQrScanner();
     this._stopCountdown();
+    this._stopBeams();
     const profile = this.activeProfile;
     saveActiveHostRef(null);
-    if (profile) {
+    if (profile && !profile.ephemeral) {
       removeHost(profile.hostId, profile.relayUrl);
     }
     if (this.session) {
@@ -5197,6 +5347,9 @@ export class ShellApp {
       }
       return;
     }
+    this.editingHostKey = null;
+    this.confirmDeleteKey = null;
+    this.confirmClearAll = false;
     this.view = { kind: "hosts" };
     this.render();
   }
@@ -5204,6 +5357,7 @@ export class ShellApp {
   switchHost() {
     this._stopQrScanner();
     this._stopCountdown();
+    this._stopBeams();
     saveActiveHostRef(null);
     if (this.session) {
       this.session.close();
@@ -5220,6 +5374,9 @@ export class ShellApp {
       return;
     }
     this.activeProfile = null;
+    this.editingHostKey = null;
+    this.confirmDeleteKey = null;
+    this.confirmClearAll = false;
     this.view = { kind: "hosts" };
     this.render();
   }
@@ -5227,17 +5384,23 @@ export class ShellApp {
   connect(profile) {
     this._stopQrScanner();
     this._stopCountdown();
+    this._stopBeams();
     if (this.session) {
       this.session.close();
       this.session = null;
     }
     this.activeProfile = profile;
-    saveActiveHostRef(profile);
+    if (!profile.ephemeral) {
+      saveActiveHostRef(profile);
+    }
     this.noSw = false;
     this.cdnBaseUrl = "";
     this.assetSource = "";
     this.assetIntegrity = {};
     this._infoFallbackStarted = false;
+    this.editingHostKey = null;
+    this.confirmDeleteKey = null;
+    this.confirmClearAll = false;
     this.view = { kind: "connecting", step: "relay", version: profile.lastAppVersion || "" };
     this.render();
 
@@ -5297,11 +5460,27 @@ export class ShellApp {
         this.swBridge?.setCdnBaseUrl(this.cdnBaseUrl);
       }
 
-      upsertHost({
-        ...this.activeProfile,
-        lastConnectedAt: Date.now(),
-        lastAppVersion: appVersion,
-      });
+      const remoteHostName = sanitizeRemoteHostName(ev.meta?.hostName);
+      if (remoteHostName && shouldAdoptAutoHostName(this.activeProfile)) {
+        this.activeProfile = {
+          ...this.activeProfile,
+          label: remoteHostName,
+        };
+      }
+
+      if (this.activeProfile?.ephemeral) {
+        this.activeProfile = {
+          ...this.activeProfile,
+          lastConnectedAt: Date.now(),
+          lastAppVersion: appVersion,
+        };
+      } else if (this.activeProfile) {
+        this.activeProfile = upsertHost({
+          ...this.activeProfile,
+          lastConnectedAt: Date.now(),
+          lastAppVersion: appVersion,
+        });
+      }
 
       // Seamless 60s E2EE session continuity: keep the mounted SPA and active streams intact,
       // while proactively verifying the SW port survived idle sleep.
@@ -5488,9 +5667,9 @@ export class ShellApp {
           : t("bannerReconnecting");
     const isError = mode === "auth-error";
     const shadow = this.bannerHost.shadowRoot;
-    const dot = isError ? "#dc2626" : "#d97706";
-    const dotDark = isError ? "#f87171" : "#f59e0b";
-    shadow.innerHTML = `<style>:host{color-scheme:light dark;--bg:rgba(255,255,255,.92);--fg:#111318;--muted:#525866;--bd:rgba(15,17,21,.095);--sep:rgba(15,17,21,.1);--hv:rgba(15,17,21,.05);--acc:#2563eb;--acc-h:#1d4ed8;--afg:#fff;--dot:${dot}}@media (prefers-color-scheme:dark){:host{--bg:rgba(21,22,26,.92);--fg:#f3f4f6;--muted:#a8aebc;--bd:rgba(255,255,255,.11);--sep:rgba(255,255,255,.11);--hv:rgba(255,255,255,.07);--acc:#2f6feb;--acc-h:#3b7bf6;--afg:#fff;--dot:${dotDark}}}.bar{position:fixed;top:max(12px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);z-index:2147483646;display:inline-flex;align-items:center;gap:9px;max-width:calc(100vw - 24px);padding:4px 4px 4px 12px;border-radius:10px;border:1px solid var(--bd);background:var(--bg);color:var(--fg);box-shadow:0 1px 2px rgba(0,0,0,.04),0 10px 26px -10px rgba(0,0,0,.22);font:500 12.5px/18px -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI","PingFang SC",sans-serif;letter-spacing:-0.01em;-webkit-font-smoothing:antialiased;backdrop-filter:blur(16px) saturate(150%);-webkit-backdrop-filter:blur(16px) saturate(150%)}.dot{width:6px;height:6px;border-radius:50%;flex:none;background:var(--dot);${!isError ? "animation:p 1.6s ease-in-out infinite;" : ""}}.msg{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.sep{width:1px;height:14px;background:var(--sep);flex:none}.act{display:inline-flex;align-items:center;gap:3px;flex:none}button{height:28px;border:none;background:transparent;color:var(--muted);border-radius:6px;padding:0 10px;font-family:inherit;font-size:12px;line-height:16px;font-weight:500;cursor:pointer;white-space:nowrap;touch-action:manipulation;user-select:none;-webkit-user-select:none;transition:background-color 130ms ease,color 130ms ease}button.primary{background:var(--acc);color:var(--afg)}button:active{transform:scale(.97)}button:focus-visible{outline:2px solid var(--acc);outline-offset:1px}@media (hover:hover) and (pointer:fine){button:hover{background:var(--hv);color:var(--fg)}button.primary:hover{background:var(--acc-h);color:var(--afg)}}@media (prefers-reduced-transparency:reduce){.bar{background:#fff;backdrop-filter:none;-webkit-backdrop-filter:none}}@media (prefers-reduced-transparency:reduce) and (prefers-color-scheme:dark){.bar{background:#15161a}}@media (prefers-reduced-motion:reduce){.dot{animation:none}}@keyframes p{0%,100%{opacity:1}50%{opacity:.38}}</style><div class="bar" role="status"><span class="dot" aria-hidden="true"></span><span class="msg">${escapeHtml(text)}</span><span class="sep" aria-hidden="true"></span><span class="act">${!isError ? `<button type="button" class="primary" id="retry">${escapeHtml(t("bannerRetry"))}</button>` : ""}<button type="button" class="${isError ? "primary" : ""}" id="switch">${escapeHtml(t("bannerSwitch"))}</button></span></div>`;
+    const dot = isError ? "#c83e49" : "#b4720d";
+    const dotDark = isError ? "#ef6a74" : "#e5a93c";
+    shadow.innerHTML = `<style>:host{color-scheme:light dark;--bg:rgba(255,255,255,.92);--fg:#14171c;--muted:#5c6472;--bd:rgba(15,23,42,.1);--sep:rgba(15,23,42,.12);--hv:rgba(15,23,42,.05);--acc:#1e6b61;--acc-h:#195c53;--afg:#fff;--dot:${dot}}@media (prefers-color-scheme:dark){:host{--bg:rgba(20,22,27,.92);--fg:#eef1f5;--muted:#98a1b0;--bd:rgba(255,255,255,.11);--sep:rgba(255,255,255,.11);--hv:rgba(255,255,255,.07);--acc:#1f8274;--acc-h:#259585;--afg:#fff;--dot:${dotDark}}}.bar{position:fixed;top:max(12px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);z-index:2147483646;display:inline-flex;align-items:center;gap:9px;max-width:calc(100vw - 24px);padding:5px 5px 5px 13px;border-radius:999px;border:.5px solid var(--bd);background:var(--bg);color:var(--fg);box-shadow:0 1px 2px rgba(0,0,0,.05),0 12px 28px -12px rgba(0,0,0,.22);font:500 12.5px/18px -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Segoe UI",sans-serif;letter-spacing:-0.01em;-webkit-font-smoothing:antialiased;backdrop-filter:blur(16px) saturate(150%);-webkit-backdrop-filter:blur(16px) saturate(150%)}.dot{width:6px;height:6px;border-radius:50%;flex:none;background:var(--dot);${!isError ? "animation:p 1.6s ease-in-out infinite;" : ""}}.msg{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.sep{width:1px;height:14px;background:var(--sep);flex:none}.act{display:inline-flex;align-items:center;gap:4px;flex:none}button{height:28px;border:none;background:transparent;color:var(--muted);border-radius:999px;padding:0 11px;font-family:inherit;font-size:12px;line-height:16px;font-weight:500;cursor:pointer;white-space:nowrap;touch-action:manipulation;user-select:none;-webkit-user-select:none;transition:background-color 140ms ease,color 140ms ease}button.primary{background:var(--acc);color:var(--afg)}button:active{transform:scale(.97)}button:focus-visible{outline:2px solid var(--acc);outline-offset:1px}@media (hover:hover) and (pointer:fine){button:hover{background:var(--hv);color:var(--fg)}button.primary:hover{background:var(--acc-h);color:var(--afg)}}@media (prefers-reduced-transparency:reduce){.bar{background:#fff;backdrop-filter:none;-webkit-backdrop-filter:none}}@media (prefers-reduced-transparency:reduce) and (prefers-color-scheme:dark){.bar{background:#14161b}}@media (prefers-reduced-motion:reduce){.dot{animation:none}}@keyframes p{0%,100%{opacity:1}50%{opacity:.38}}</style><div class="bar" role="status"><span class="dot" aria-hidden="true"></span><span class="msg">${escapeHtml(text)}</span><span class="sep" aria-hidden="true"></span><span class="act">${!isError ? `<button type="button" class="primary" id="retry">${escapeHtml(t("bannerRetry"))}</button>` : ""}<button type="button" class="${isError ? "primary" : ""}" id="switch">${escapeHtml(t("bannerSwitch"))}</button></span></div>`;
     shadow.getElementById("retry")?.addEventListener("click", () => this.session?.retryNow());
     shadow.getElementById("switch")?.addEventListener("click", () => this.switchHost());
   }
@@ -5514,7 +5693,15 @@ export class ShellApp {
     this.qrError = "";
     this.parsedFromLink = false;
     this.editingParsed = false;
-    this.formState = { paste: "", relayUrl: "", hostId: "", key: "", pin: "", label: "" };
+    this.formState = {
+      paste: "",
+      relayUrl: "",
+      hostId: "",
+      key: "",
+      pin: "",
+      label: "",
+      ephemeral: false,
+    };
   }
 
   _stopQrScanner() {
@@ -5681,109 +5868,414 @@ export class ShellApp {
     return true;
   }
 
+  _stopBeams() {
+    if (this._beamRaf !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(this._beamRaf);
+    }
+    this._beamRaf = null;
+    this._beamCardNodes = [];
+    this._beamHovered = -1;
+  }
+
+  _getBottomRowCards(gridEl) {
+    if (!gridEl || typeof gridEl.querySelectorAll !== "function") return [];
+    const cards = Array.from(gridEl.querySelectorAll("[data-host-card]"));
+    if (cards.length <= 3) return cards;
+    let maxBottom = -Infinity;
+    const rects = cards.map((card) => {
+      const rect = card.getBoundingClientRect();
+      if (rect.bottom > maxBottom) maxBottom = rect.bottom;
+      return { card, rect };
+    });
+    const bottomRow = rects
+      .filter((entry) => Math.abs(entry.rect.bottom - maxBottom) <= 12)
+      .map((entry) => entry.card);
+    return (bottomRow.length > 0 ? bottomRow : cards).slice(0, 3);
+  }
+
+  _layoutBeams() {
+    if (!this.root || typeof this.root.querySelector !== "function") return;
+    const beamBand = this.root.querySelector("#beam-band");
+    const gridEl = this.root.querySelector("#hosts-grid");
+    if (!beamBand || !gridEl) return;
+    const W = beamBand.offsetWidth;
+    const H = beamBand.offsetHeight;
+    if (!W || !H) return;
+
+    const cards = this._getBottomRowCards(gridEl);
+    this._beamCardNodes = cards;
+    const gr = gridEl.getBoundingClientRect();
+    const cx = W / 2;
+    const count = Math.min(3, cards.length);
+    const hubOff = count === 3 ? [-20, 0, 20] : count === 2 ? [-14, 14] : [0];
+
+    for (let i = 0; i < 3; i += 1) {
+      const tr = this.root.querySelector(`#bt-${i}`);
+      const hv = this.root.querySelector(`#bh-${i}`);
+      const gl = this.root.querySelector(`#bgl-${i}`);
+      const co = this.root.querySelector(`#bco-${i}`);
+      const pt = this.root.querySelector(`#bp-${i}`);
+      const rp = this.root.querySelector(`#br-${i}`);
+      if (!tr || !hv || !gl || !co) continue;
+
+      const card = cards[i];
+      if (!card || i >= count) {
+        tr.setAttribute("d", "");
+        hv.setAttribute("d", "");
+        gl.setAttribute("d", "");
+        co.setAttribute("d", "");
+        if (pt) pt.style.display = "none";
+        if (rp) rp.style.display = "none";
+        continue;
+      }
+
+      if (pt) pt.style.display = "";
+      if (rp) rp.style.display = "";
+      const r = card.getBoundingClientRect();
+      const xCard = r.left - gr.left + r.width / 2;
+      const xHub = cx + hubOff[i];
+      const isStraight = Math.abs(xCard - xHub) < 8;
+      const d = isStraight
+        ? `M ${xHub} ${H} L ${xCard + 0.05} 0`
+        : `M ${xHub} ${H} C ${xHub} ${H * 0.48}, ${xCard} ${H * 0.52}, ${xCard} 0`;
+      tr.setAttribute("d", d);
+      hv.setAttribute("d", d);
+      gl.setAttribute("d", d);
+      co.setAttribute("d", d);
+      this._beamLens[i] = typeof tr.getTotalLength === "function" ? tr.getTotalLength() || 60 : 60;
+      if (pt) {
+        pt.setAttribute("cx", String(xCard));
+        pt.setAttribute("cy", "0");
+      }
+      if (rp) {
+        rp.setAttribute("cx", String(xCard));
+        rp.setAttribute("cy", "0");
+      }
+    }
+  }
+
+  _syncBeamHover() {
+    if (!this.root || typeof this.root.querySelector !== "function") return;
+    for (let i = 0; i < 3; i += 1) {
+      const st = this._beamHovered === -1 ? "idle" : this._beamHovered === i ? "active" : "peer";
+      const hv = this.root.querySelector(`#bh-${i}`);
+      if (hv) hv.setAttribute("data-state", st);
+      const pt = this.root.querySelector(`#bp-${i}`);
+      if (pt) pt.setAttribute("data-state", st);
+    }
+  }
+
+  _setBeamSegment(i, tailF, headF, op) {
+    if (!this.root || typeof this.root.querySelector !== "function") return;
+    const g = this.root.querySelector(`#bgl-${i}`);
+    const c = this.root.querySelector(`#bco-${i}`);
+    const gr = this.root.querySelector(`#bg-${i}`);
+    const tr = this.root.querySelector(`#bt-${i}`);
+    const L = this._beamLens[i];
+    if (
+      !g ||
+      !c ||
+      !gr ||
+      !tr ||
+      !tr.getAttribute("d") ||
+      typeof tr.getPointAtLength !== "function"
+    ) {
+      return;
+    }
+    if (op <= 0.01 || Math.abs(headF - tailF) < 0.01) {
+      g.style.opacity = "0";
+      c.style.opacity = "0";
+      return;
+    }
+    const p1 = tr.getPointAtLength(Math.max(0, Math.min(1, tailF)) * L);
+    const p2 = tr.getPointAtLength(Math.max(0, Math.min(1, headF)) * L);
+    gr.setAttribute("x1", String(p1.x));
+    gr.setAttribute("y1", String(p1.y));
+    gr.setAttribute("x2", String(p2.x));
+    gr.setAttribute("y2", String(p2.y));
+    const a = Math.min(tailF, headF) * L;
+    const b = Math.max(tailF, headF) * L;
+    const dash = `${Math.max(1, b - a)} ${L + 40}`;
+    g.setAttribute("stroke-dasharray", dash);
+    g.setAttribute("stroke-dashoffset", String(-a));
+    g.style.opacity = String(op * 0.62);
+    c.setAttribute("stroke-dasharray", dash);
+    c.setAttribute("stroke-dashoffset", String(-a));
+    c.style.opacity = String(op);
+  }
+
+  _setBeamRipple(i, p) {
+    if (!this.root || typeof this.root.querySelector !== "function") return;
+    const rp = this.root.querySelector(`#br-${i}`);
+    if (!rp) return;
+    if (p <= 0 || p >= 1) {
+      rp.style.opacity = "0";
+      return;
+    }
+    rp.setAttribute("r", String(3.2 + p * 8.5));
+    rp.style.opacity = String((1 - p) * 0.72);
+  }
+
+  _pulseHub() {
+    const hub = this.root?.querySelector?.("#sync-hub");
+    if (!hub) return;
+    hub.classList.add("is-pulsing");
+    setTimeout(() => hub.classList.remove("is-pulsing"), 360);
+  }
+
+  _flashBeamCard(i) {
+    const card = this._beamCardNodes[i];
+    if (!card) return;
+    card.classList.add("is-synced");
+    setTimeout(() => card.classList.remove("is-synced"), 420);
+  }
+
+  _startBeamWave(mode, src = -1) {
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+    this._beamWave = {
+      active: true,
+      mode,
+      src,
+      start: now,
+      dur: mode === "broadcast" ? 1450 : 1650,
+      pulsed: false,
+      hit: [false, false, false],
+    };
+    this._beamNextAuto = now + (mode === "broadcast" ? 2600 : 2800);
+  }
+
+  _startBeams() {
+    this._stopBeams();
+    if (typeof window === "undefined" || typeof requestAnimationFrame !== "function") return;
+    if (!this.root?.querySelector?.("#beam-band")) return;
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+    this._beamNextAuto = now + 520;
+    requestAnimationFrame(() => {
+      this._layoutBeams();
+      this._syncBeamHover();
+    });
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) {
+      return;
+    }
+    const tick = () => {
+      if (!this.root?.querySelector?.("#beam-band")) {
+        this._beamRaf = null;
+        return;
+      }
+      const tNow = typeof performance !== "undefined" ? performance.now() : Date.now();
+      const count = Math.min(3, this._beamCardNodes.length);
+      if (count > 0) {
+        if (!this._beamWave.active && tNow >= this._beamNextAuto) {
+          if (this._beamCycle % 2 === 0 || count === 1) {
+            this._startBeamWave("broadcast", -1);
+          } else {
+            this._startBeamWave("relay", Math.floor(this._beamCycle / 2) % count);
+          }
+          this._beamCycle += 1;
+        }
+        if (this._beamWave.active) {
+          const w = this._beamWave;
+          const p = (tNow - w.start) / w.dur;
+          if (p >= 1) {
+            w.active = false;
+            for (let k = 0; k < 3; k += 1) {
+              this._setBeamSegment(k, 0, 0, 0);
+              this._setBeamRipple(k, 0);
+            }
+          } else if (w.mode === "broadcast") {
+            if (!w.pulsed) {
+              w.pulsed = true;
+              this._pulseHub();
+            }
+            const pb = easeInOutCubic(Math.min(1, p / 0.78));
+            const fadeB = p < 0.08 ? p / 0.08 : p > 0.74 ? Math.max(0, (0.86 - p) / 0.12) : 1;
+            for (let b = 0; b < count; b += 1) {
+              if (p <= 0.86) this._setBeamSegment(b, Math.max(0, pb - 0.38), pb, fadeB);
+              else this._setBeamSegment(b, 0, 0, 0);
+              if (p >= 0.72 && !w.hit[b]) {
+                w.hit[b] = true;
+                this._flashBeamCard(b);
+              }
+              if (p >= 0.68) this._setBeamRipple(b, Math.min(1, (p - 0.68) / 0.32));
+            }
+          } else {
+            if (p <= 0.44) {
+              const pin = easeInOutCubic(Math.min(1, p / 0.41));
+              const hd = 1 - pin;
+              const tl = Math.min(1, hd + 0.36);
+              const fIn = p < 0.06 ? p / 0.06 : p > 0.39 ? (0.44 - p) / 0.05 : 1;
+              this._setBeamSegment(w.src, tl, hd, fIn);
+              for (let o = 0; o < 3; o += 1) {
+                if (o !== w.src) this._setBeamSegment(o, 0, 0, 0);
+              }
+            }
+            if (p >= 0.39 && !w.pulsed) {
+              w.pulsed = true;
+              this._pulseHub();
+            }
+            if (p >= 0.44) {
+              const poutR = (p - 0.44) / 0.44;
+              const pout = easeInOutCubic(Math.min(1, Math.max(0, poutR)));
+              const fOut =
+                poutR < 0.08 ? poutR / 0.08 : poutR > 0.85 ? Math.max(0, (1 - poutR) / 0.15) : 1;
+              this._setBeamSegment(w.src, 0, 0, 0);
+              for (let j = 0; j < count; j += 1) {
+                if (j === w.src) continue;
+                if (poutR <= 1) this._setBeamSegment(j, Math.max(0, pout - 0.36), pout, fOut);
+                else this._setBeamSegment(j, 0, 0, 0);
+                if (poutR >= 0.85 && !w.hit[j]) {
+                  w.hit[j] = true;
+                  this._flashBeamCard(j);
+                }
+                if (poutR >= 0.8) this._setBeamRipple(j, Math.min(1, (poutR - 0.8) / 0.4));
+              }
+            }
+          }
+        }
+      }
+      this._beamRaf = requestAnimationFrame(tick);
+    };
+    this._beamRaf = requestAnimationFrame(tick);
+  }
+
+  _renderLangToggle() {
+    return `
+      <div class="lang-toggle" role="group" aria-label="${escapeAttr(t("langToggleAria"))}">
+        <button type="button" class="lang-option" data-action="set-lang" data-lang="zh" data-active="${currentLang === "zh"}" aria-pressed="${currentLang === "zh"}">中文</button>
+        <button type="button" class="lang-option" data-action="set-lang" data-lang="en" data-active="${currentLang === "en"}" aria-pressed="${currentLang === "en"}">EN</button>
+      </div>
+    `;
+  }
+
+  _renderE2eeHub(spaced = false) {
+    return `
+      <div class="hub-row${spaced ? " hub-row--spaced" : ""}">
+        <div class="sync-hub" id="sync-hub">
+          <span class="hub-core-dot" aria-hidden="true"></span>
+          <span class="hub-label">${escapeHtml(t("hubLabel"))}</span>
+          <span class="hub-sep" aria-hidden="true"></span>
+          <span class="hub-sub">${escapeHtml(t("hubSub"))}</span>
+        </div>
+      </div>
+    `;
+  }
+
+  _renderEphemeralToggle() {
+    const checked = Boolean(this.formState.ephemeral);
+    return `
+      <label class="ephemeral-row${checked ? " is-checked" : ""}" data-ephemeral-row>
+        <input type="checkbox" name="ephemeral" class="ephemeral-check" ${checked ? "checked" : ""} />
+        <span class="ephemeral-copy">
+          <span class="ephemeral-title">${escapeHtml(t("ephemeralLabel"))}</span>
+          <span class="ephemeral-hint">${escapeHtml(t("ephemeralHint"))}</span>
+        </span>
+      </label>
+    `;
+  }
+
   render() {
     if (!this.root) return;
-    document.documentElement.lang = currentLang === "zh" ? "zh-CN" : "en";
-
-    let panelClass = "panel";
-    let bodyHtml = "";
-    if (this.view.kind === "connecting") {
-      panelClass = "panel load-panel";
-      bodyHtml = this._renderConnectingView();
-    } else if (this.view.kind === "hosts") {
-      const hosts = loadSavedHosts();
-      if (hosts.length > 0 && !this.showManualForm) {
-        panelClass = "panel";
-        bodyHtml = this._renderHostsList(hosts);
-      } else {
-        panelClass = "panel add-panel";
-        bodyHtml = this._renderAddView(hosts);
-      }
-    } else {
-      panelClass = "panel err-panel";
-      bodyHtml = this._renderStatusView();
+    if (document.documentElement) {
+      document.documentElement.lang = currentLang === "zh" ? "zh-CN" : "en";
+    }
+    if (typeof document !== "undefined" && "title" in document) {
+      document.title = t("pageTitle");
     }
 
-    const trustClass = currentLang === "en" ? "uc" : "";
+    if (this.view.kind === "connecting") {
+      this._stopBeams();
+      this.root.innerHTML = this._renderConnectingView();
+      this._wireEvents();
+      return;
+    }
 
-    this.root.innerHTML = `
-      <main class="stage">
-        <header class="topbar">
-          <div class="brand">
-            <span class="mark" aria-hidden="true">${BRAND_SVG}</span>
-            <span class="bname">CodexHost</span>
+    if (this.view.kind !== "hosts") {
+      this._stopBeams();
+      this.root.innerHTML = this._renderStatusView();
+      this._wireEvents();
+      return;
+    }
+
+    const hosts = loadSavedHosts();
+    const isHostsList = hosts.length > 0 && !this.showManualForm;
+    const immersiveView = isHostsList ? "hosts" : "add";
+    const stageHtml = isHostsList ? this._renderHostsList(hosts) : this._renderAddView(hosts);
+
+    const existingImmersive = this.root.querySelector?.("[data-immersive-shell]");
+    const existingStageSlot = existingImmersive?.querySelector?.("[data-stage-slot]");
+    if (existingImmersive && existingStageSlot) {
+      existingImmersive.setAttribute("data-view", immersiveView);
+      const topLangSlot = existingImmersive.querySelector?.("[data-top-lang-slot]");
+      if (topLangSlot) {
+        topLangSlot.innerHTML = this._renderLangToggle();
+      }
+      existingStageSlot.innerHTML = stageHtml;
+    } else {
+      this.root.innerHTML = `
+        <div class="immersive-shell" data-immersive-shell data-view="${immersiveView}">
+          <div class="hero">
+            <img class="hero-img hero-img--day" src="/cove-otter-day.webp" alt="" decoding="async" />
+            <img class="hero-img hero-img--night" src="/cove-otter-night.webp" alt="" decoding="async" />
+            <div class="hero-melt"></div>
+            <header class="top-bar">
+              <div class="brand-pill">
+                <span class="brand-icon" aria-hidden="true">${OTTER_SVG}</span>
+                <span>CodexHost</span>
+              </div>
+              <div data-top-lang-slot>${this._renderLangToggle()}</div>
+            </header>
           </div>
-          <div class="topmeta">
-            <span class="status-ind"><span class="sdot ok" aria-hidden="true"></span><span class="${trustClass}">${escapeHtml(t("trustBadge"))}</span></span>
-            <span class="topsep" aria-hidden="true"></span>
-            <div class="ltoggle" role="group" aria-label="Language">
-              <button type="button" class="lbtn ${currentLang === "zh" ? "on" : ""}" data-action="set-lang" data-lang="zh" aria-pressed="${currentLang === "zh"}">中文</button>
-              <span class="lslash" aria-hidden="true">/</span>
-              <button type="button" class="lbtn en ${currentLang === "en" ? "on" : ""}" data-action="set-lang" data-lang="en" aria-pressed="${currentLang === "en"}">EN</button>
-            </div>
-          </div>
-        </header>
-
-        <section class="${panelClass}" aria-live="polite">${bodyHtml}</section>
-
-        <footer class="foot">
-          <p><span class="ficon" aria-hidden="true">${LOCK_SVG}</span>${escapeHtml(t("securityNote"))}</p>
-        </footer>
-      </main>
-    `;
+          <div class="shell-stage-slot" data-stage-slot>${stageHtml}</div>
+        </div>
+      `;
+    }
 
     this._wireEvents();
+    if (isHostsList) {
+      this._startBeams();
+    } else {
+      this._stopBeams();
+    }
   }
 
   _renderConnectingView() {
     const profile = this.activeProfile;
     const step = this.view.step;
-    const relayDone = step === "handshake" || step === "load";
-    const handshakeDone = step === "load";
-    const progress = step === "load" ? 0.86 : step === "handshake" ? 0.56 : 0.24;
-    const relayHost = formatRelayHost(profile?.relayUrl || "");
+    const official = isOfficialRelayUrl(profile?.relayUrl || "");
+    const relayHost = formatRelayHost(profile?.relayUrl || OFFICIAL_RELAY_URL);
     const hostName = profile?.label || shortHostLabel(profile?.hostId);
-
-    const showVersion = step === "load" && this.view.version;
-    const headline =
-      step === "relay"
-        ? t("statusConnecting", { host: hostName })
-        : step === "handshake"
-          ? t("statusHandshaking")
-          : showVersion
-            ? t("statusLoading")
-            : t("statusLoadingGeneric");
-
-    const loadDetail =
-      step === "load" ? (this.view.hasCdn ? t("sourceCdn") : t("sourceTunnel")) : "";
+    const versionSuffix = step === "load" && this.view.version ? ` v${this.view.version}` : "";
+    const stageText =
+      step === "handshake"
+        ? t("loadingStageHandshake")
+        : step === "load"
+          ? `${t("loadingStageLoad")}${versionSuffix}`
+          : t("loadingStageRelay");
+    const routeLabel = `${official ? t("officialBadge") : t("selfHostedBadge")} · ${relayHost}`;
+    const routeSuffix = profile?.ephemeral ? ` · ${t("ephemeralBadge")}` : "";
 
     return `
-      <div class="load-head">
-        <div class="load-title-row">
-          <span class="spin-wrap" aria-hidden="true">${SPINNER_SVG}</span>
-          <h1 class="ptitle">${escapeHtml(headline)}</h1>
-          ${showVersion ? `<span class="ver mono">v${escapeHtml(this.view.version)}</span>` : ""}
-        </div>
-        <p class="pmeta tabular">
-          <span class="mhost">${escapeHtml(hostName)}</span>
-          <span class="sep" aria-hidden="true">/</span>
-          <span class="mrel mono">${escapeHtml(relayHost)}</span>
-        </p>
-      </div>
-
-      <div class="track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(progress * 100)}">
-        <div class="tfill" style="--p:${progress}"></div>
-      </div>
-
-      <ol class="steps" aria-label="Connection progress">
-        ${renderStep(t("stepRelay"), relayDone ? t("stepDoneRelay") : relayHost, relayDone ? "ok" : "on", !relayDone)}
-        ${renderStep(t("stepHandshake"), handshakeDone ? t("stepDoneHandshake") : step === "handshake" ? t("stepActive") : "", handshakeDone ? "ok" : step === "handshake" ? "on" : "wait", false)}
-        ${renderStep(t("stepLoad"), loadDetail, step === "load" ? "on" : "wait", false)}
-      </ol>
-
-      <div class="load-act">
-        <button type="button" class="btn sec sm" data-action="switch-host">${escapeHtml(t("btnSwitchHost"))}</button>
-      </div>
+      <main class="connecting-stage">
+        <section class="loading-card" data-status="connecting" aria-live="polite">
+          <div class="loading-lang-corner">${this._renderLangToggle()}</div>
+          <div class="loading-emblem" aria-hidden="true">${OTTER_SVG}</div>
+          <h1 class="loading-title">${escapeHtml(t("loadingTitle"))}</h1>
+          <p class="loading-description tnum">${escapeHtml(t("loadingDesc", { host: hostName, stage: stageText }))}</p>
+          <div class="loading-route-chip">
+            <span class="loading-route-dot" aria-hidden="true"></span>
+            <span class="mono">${escapeHtml(routeLabel + routeSuffix)}</span>
+          </div>
+          <div class="loading-bar" role="progressbar" aria-label="${escapeAttr(t("loadingTitle"))}"></div>
+          <div class="loading-actions">
+            <button type="button" class="btn btn--secondary" data-action="switch-host">
+              ${SWITCH_SVG}<span>${escapeHtml(t("btnSwitchHost"))}</span>
+            </button>
+            <button type="button" class="btn btn--ghost" data-action="switch-host">
+              <span>${escapeHtml(t("btnCancel"))}</span>
+            </button>
+          </div>
+        </section>
+      </main>
     `;
   }
 
@@ -5808,7 +6300,7 @@ export class ShellApp {
     const [titleKey, badgeKey, baseCode, recKey] = STATUS_SPECS[key];
     const diagCode = key === "error" && reason === "boot-failed" ? "SHELL_BOOT_ERROR" : baseCode;
     const desc = isAuth ? t("statusAuthDesc") : this._statusDescText();
-    const tone = isAuth || kind === "error" ? "err" : "warn";
+    const isErrTone = isAuth || kind === "error";
     const hostName = profile?.label || shortHostLabel(profile?.hostId);
     const relayHost = formatRelayHost(profile?.relayUrl || "");
     const hostIdText = truncateHostId(profile?.hostId || "");
@@ -5819,90 +6311,217 @@ export class ShellApp {
       ...(hostIdText
         ? [[t("diagHostId"), `<span class="mono">${escapeHtml(hostIdText)}</span>`]]
         : []),
-      [
-        t("diagStatus"),
-        `<span class="diag-code mono"><span class="sdot ${tone}" aria-hidden="true"></span><span>${escapeHtml(diagCode)}</span></span>`,
-      ],
+      [t("diagStatus"), `<span class="mono">${escapeHtml(diagCode)}</span>`],
     ];
 
-    const rtitleClass = currentLang === "en" ? "rtitle uc" : "rtitle";
-
     return `
-      <div class="err-head">
-        <div class="err-top">
-          <h1 class="ptitle">${escapeHtml(t(titleKey))}</h1>
-          <span class="status-ind"><span class="sdot ${tone}" aria-hidden="true"></span><span>${escapeHtml(t(badgeKey))}</span></span>
-        </div>
-        <p class="desc tabular" data-retry-desc>${escapeHtml(desc)}</p>
-      </div>
+      <main class="connecting-stage">
+        <section class="loading-card status-card" aria-live="polite">
+          <div class="loading-lang-corner">${this._renderLangToggle()}</div>
+          <div class="status-head">
+            <div class="status-head-main">
+              <span class="icon-tile ${isErrTone ? "icon-tile--error" : "icon-tile--warn"}" aria-hidden="true">${ALERT_SM_SVG}</span>
+              <div class="status-title-col">
+                <div class="status-title-row">
+                  <h1 class="status-title">${escapeHtml(t(titleKey))}</h1>
+                  <span class="status-badge ${isErrTone ? "status-badge--err" : "status-badge--warn"}">
+                    <span class="sdot ${isErrTone ? "sdot--err" : "sdot--warn"}" aria-hidden="true"></span>
+                    <span>${escapeHtml(t(badgeKey))}</span>
+                  </span>
+                </div>
+                <p class="status-desc tnum" data-retry-desc>${escapeHtml(desc)}</p>
+              </div>
+            </div>
+          </div>
 
-      <dl class="diag">
-        ${rows.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${v}</dd>`).join("")}
-      </dl>
+          <div class="summary-grid">
+            ${rows
+              .map(
+                ([k, v]) =>
+                  `<div class="summary-row"><span class="summary-key">${escapeHtml(k)}</span><span class="summary-val">${v}</span></div>`,
+              )
+              .join("")}
+          </div>
 
-      <div class="rec">
-        <p class="${rtitleClass}">${escapeHtml(t("recoveryTitle"))}</p>
-        <ul>
-          ${t(recKey)
-            .split("|")
-            .map(
-              (line) =>
-                `<li><span class="rdot" aria-hidden="true"></span><span>${escapeHtml(line)}</span></li>`,
-            )
-            .join("")}
-        </ul>
-      </div>
+          <div class="rec-box">
+            <p class="rec-title">${escapeHtml(t("recoveryTitle"))}</p>
+            <ul class="rec-list">
+              ${t(recKey)
+                .split("|")
+                .map(
+                  (line) =>
+                    `<li><span class="rec-dot" aria-hidden="true"></span><span>${escapeHtml(line)}</span></li>`,
+                )
+                .join("")}
+            </ul>
+          </div>
 
-      <div class="err-act">
-        ${!isAuth ? `<button type="button" class="btn pri" data-action="retry-now">${RETRY_SVG}<span>${escapeHtml(t("btnRetryNow"))}</span></button>` : ""}
-        <button type="button" class="btn ${isAuth ? "pri" : "sec"}" data-action="switch-host">${escapeHtml(t("btnSwitchHost"))}</button>
-      </div>
+          <div class="status-actions">
+            ${!isAuth ? `<button type="button" class="btn btn--primary" data-action="retry-now">${RETRY_SVG}<span>${escapeHtml(t("btnRetryNow"))}</span></button>` : ""}
+            <button type="button" class="btn ${isAuth ? "btn--primary" : "btn--secondary"}" data-action="switch-host">${escapeHtml(t("btnSwitchHost"))}</button>
+          </div>
+        </section>
+      </main>
     `;
   }
 
   _renderHostsList(hosts) {
+    const countMode = hosts.length === 1 ? "1" : hosts.length === 2 ? "2" : "many";
+    const bodyMod =
+      hosts.length === 1 ? " body--hosts-1" : hosts.length === 2 ? " body--hosts-2" : "";
+
+    const cardsHtml = hosts
+      .map((host, idx) => {
+        const key = hostProfileKey(host.hostId, host.relayUrl);
+        const isEditing = this.editingHostKey === key;
+        const isConfirmDelete = this.confirmDeleteKey === key;
+        const name = host.label || shortHostLabel(host.hostId);
+        const official = isOfficialRelayUrl(host.relayUrl);
+        const relayHost = formatRelayHost(host.relayUrl);
+        const seen = host.lastConnectedAt
+          ? formatRelativeTime(host.lastConnectedAt)
+          : t("neverConnected");
+        const deviceKind = inferDeviceKind(name, official);
+
+        const headHtml = isEditing
+          ? `
+            <form class="rename-form" data-rename-form data-idx="${idx}">
+              <input type="text" class="rename-input" data-rename-input value="${escapeAttr(this.editingDraft)}" maxlength="64" aria-label="${escapeAttr(t("renameAria"))}" ${NO_AUTO} />
+              <button type="submit" class="icon-action icon-action--save" aria-label="${escapeAttr(t("renameSaveAria"))}" title="${escapeAttr(t("renameSaveAria"))}">${CHECK_SVG}</button>
+              <button type="button" class="icon-action" data-action="cancel-rename" aria-label="${escapeAttr(t("renameCancelAria"))}" title="${escapeAttr(t("renameCancelAria"))}">${CLOSE_SM_SVG}</button>
+            </form>
+          `
+          : `
+            <h2 class="c-card-title">${escapeHtml(name)}</h2>
+            <button type="button" class="icon-action icon-action--rename" data-action="start-rename" data-idx="${idx}" aria-label="${escapeAttr(t("renameAria"))}" title="${escapeAttr(t("renameAria"))}">${PENCIL_SVG}</button>
+          `;
+
+        const routeBadge = official
+          ? `<span class="c-card-tag c-card-tag--accent">${escapeHtml(t("officialBadge"))}</span>`
+          : `<span class="c-card-tag">${LOCK_SM_SVG}<span>${escapeHtml(t("selfHostedBadge"))}</span></span>`;
+
+        const footerHtml = isConfirmDelete
+          ? `
+            <div class="delete-confirm-bar" data-delete-confirm>
+              <span class="delete-confirm-msg">${escapeHtml(t("deleteConfirmMsg"))}</span>
+              <span class="delete-confirm-actions">
+                <button type="button" class="confirm-btn confirm-btn--danger" data-action="confirm-delete" data-idx="${idx}">${escapeHtml(t("btnConfirm"))}</button>
+                <button type="button" class="confirm-btn confirm-btn--cancel" data-action="cancel-delete">${escapeHtml(t("btnCancel"))}</button>
+              </span>
+            </div>
+          `
+          : `
+            <div class="c-card-meta">
+              <span class="meta-left tnum">${CLOCK_SVG}<span>${escapeHtml(seen)}</span></span>
+              <span class="meta-id mono">${escapeHtml(shortHostId(host.hostId))}</span>
+            </div>
+          `;
+
+        return `
+          <div class="c-card" role="listitem" tabindex="${isEditing || isConfirmDelete ? "-1" : "0"}" data-host-card data-idx="${idx}" data-editing="${isEditing}" data-confirm-delete="${isConfirmDelete}">
+            <div class="c-card-top">
+              <span class="icon-tile ${official ? "icon-tile--official" : "icon-tile--selfhosted"}" aria-hidden="true">${deviceIconSvg(deviceKind)}</span>
+              <span class="c-card-top-r">
+                <button type="button" class="icon-action icon-action--delete${isConfirmDelete ? " is-active" : ""}" data-action="${isConfirmDelete ? "cancel-delete" : "prompt-delete"}" data-idx="${idx}" aria-label="${escapeAttr(t("deleteAria"))}" title="${escapeAttr(t("deleteAria"))}">${TRASH_SVG}</button>
+                ${isConfirmDelete ? "" : `<span aria-hidden="true">${ARROW_RIGHT_SVG}</span>`}
+              </span>
+            </div>
+            <div class="c-card-head">${headHtml}</div>
+            <div class="route-row">
+              ${routeBadge}
+              <span class="route-addr mono">${escapeHtml(relayHost)}</span>
+            </div>
+            ${footerHtml}
+          </div>
+        `;
+      })
+      .join("");
+
+    const clearAllHtml =
+      hosts.length >= 2
+        ? this.confirmClearAll
+          ? `
+            <div class="clear-all-confirm" data-clear-all-confirm>
+              <span>${escapeHtml(t("clearAllConfirmMsg", { n: hosts.length }))}</span>
+              <button type="button" class="confirm-btn confirm-btn--danger" data-action="confirm-clear-all">${escapeHtml(t("clearAllConfirmBtn"))}</button>
+              <button type="button" class="confirm-btn confirm-btn--cancel" data-action="cancel-clear-all">${escapeHtml(t("btnCancel"))}</button>
+            </div>
+          `
+          : `
+            <button type="button" class="foot-clear-btn" data-action="prompt-clear-all">${escapeHtml(t("clearAllBtn"))}</button>
+          `
+        : "";
+
     return `
-      <div class="hosts-head">
-        <div class="tgroup">
-          <h1 class="ptitle">${escapeHtml(t("hostsTitle"))}</h1>
-          <span class="mcount tabular">${hosts.length}</span>
+      <main id="view-hosts" class="body${bodyMod}">
+        <div class="stage-header">
+          <div class="stage-title-group">
+            <h1 id="hosts-heading" class="heading">${escapeHtml(t("hostsTitle"))}</h1>
+            <span class="heading-count tnum">${hosts.length}</span>
+          </div>
+          <button type="button" class="btn btn--primary" data-action="toggle-manual">
+            ${PLUS_SVG}<span>${escapeHtml(t("btnAddHost"))}</span>
+          </button>
         </div>
-        <button type="button" class="btn pri sm" data-action="toggle-manual">
-          ${PLUS_SVG}<span>${escapeHtml(t("btnAddHost"))}</span>
-        </button>
-      </div>
-      <ul class="hosts">
-        ${hosts
-          .map((host, idx) => {
-            const name = host.label || shortHostLabel(host.hostId);
-            const seen = host.lastConnectedAt
-              ? formatRelativeTime(host.lastConnectedAt)
-              : t("neverConnected");
-            const dotTone = host.lastConnectedAt ? "ok" : "";
-            return `
-          <li class="host-row">
-            <div class="hid">
-              <span class="hdot-col" aria-hidden="true"><span class="sdot ${dotTone}"></span></span>
-              <div class="hmain">
-                <div class="htrow">
-                  <span class="hname">${escapeHtml(name)}</span>
-                  ${host.lastAppVersion ? `<span class="ver mono">v${escapeHtml(host.lastAppVersion)}</span>` : ""}
-                </div>
-                <div class="hmeta tabular">
-                  <span class="hrel mono">${escapeHtml(formatRelayHost(host.relayUrl))}</span>
-                  <span class="sep" aria-hidden="true">/</span>
-                  <span class="hseen">${escapeHtml(seen)}</span>
-                </div>
-              </div>
-            </div>
-            <div class="hact">
-              <button type="button" class="btn sec sm" data-action="connect-host" data-idx="${idx}">${escapeHtml(t("btnConnect"))}</button>
-              <button type="button" class="btn ico" data-action="remove-host" data-idx="${idx}" aria-label="${escapeAttr(t("btnRemove"))}" title="${escapeAttr(t("btnRemove"))}">${TRASH_SVG}</button>
-            </div>
-          </li>`;
-          })
-          .join("")}
-      </ul>
+
+        <div class="sync-zone">
+          <div id="hosts-grid" class="cards-grid" data-count="${countMode}" role="list" aria-labelledby="hosts-heading">${cardsHtml}</div>
+
+          <div id="beam-band" class="beam-band" aria-hidden="true">
+            <svg id="beam-svg">
+              <defs>
+                <linearGradient id="bg-0" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="var(--accent)" stop-opacity="0" />
+                  <stop offset="48%" stop-color="var(--accent)" stop-opacity="0.92" />
+                  <stop offset="82%" stop-color="var(--accent-bright)" stop-opacity="1" />
+                  <stop offset="100%" stop-color="var(--accent-bright)" stop-opacity="0" />
+                </linearGradient>
+                <linearGradient id="bg-1" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="var(--accent)" stop-opacity="0" />
+                  <stop offset="48%" stop-color="var(--accent)" stop-opacity="0.92" />
+                  <stop offset="82%" stop-color="var(--accent-bright)" stop-opacity="1" />
+                  <stop offset="100%" stop-color="var(--accent-bright)" stop-opacity="0" />
+                </linearGradient>
+                <linearGradient id="bg-2" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="var(--accent)" stop-opacity="0" />
+                  <stop offset="48%" stop-color="var(--accent)" stop-opacity="0.92" />
+                  <stop offset="82%" stop-color="var(--accent-bright)" stop-opacity="1" />
+                  <stop offset="100%" stop-color="var(--accent-bright)" stop-opacity="0" />
+                </linearGradient>
+              </defs>
+              <path class="b-track" id="bt-0" />
+              <path class="b-track" id="bt-1" />
+              <path class="b-track" id="bt-2" />
+              <path class="b-hover" id="bh-0" />
+              <path class="b-hover" id="bh-1" />
+              <path class="b-hover" id="bh-2" />
+              <path class="b-glow" id="bgl-0" stroke="url(#bg-0)" />
+              <path class="b-core" id="bco-0" stroke="url(#bg-0)" />
+              <path class="b-glow" id="bgl-1" stroke="url(#bg-1)" />
+              <path class="b-core" id="bco-1" stroke="url(#bg-1)" />
+              <path class="b-glow" id="bgl-2" stroke="url(#bg-2)" />
+              <path class="b-core" id="bco-2" stroke="url(#bg-2)" />
+              <circle class="b-rip" id="br-0" r="3.5" />
+              <circle class="b-port" id="bp-0" r="3" />
+              <circle class="b-rip" id="br-1" r="3.5" />
+              <circle class="b-port" id="bp-1" r="3" />
+              <circle class="b-rip" id="br-2" r="3.5" />
+              <circle class="b-port" id="bp-2" r="3" />
+            </svg>
+          </div>
+
+          ${this._renderE2eeHub(false)}
+        </div>
+
+        <div class="card-foot">
+          <div class="card-foot-line">
+            <span>${escapeHtml(t("hostsFoot1"))}</span>
+            <span class="foot-dot" aria-hidden="true">·</span>
+            <span>${escapeHtml(t("hostsFoot2"))}</span>
+          </div>
+          ${clearAllHtml}
+        </div>
+      </main>
     `;
   }
 
@@ -5914,11 +6533,30 @@ export class ShellApp {
       (isIpLiteralUrl(this.formState.relayUrl) || Boolean(this.formState.pin.trim()));
     const canSubmit = this._canSubmitManual();
     const showParsedSummary = this.parsedFromLink && !this.editingParsed;
+    const submitLabel = this.formState.ephemeral ? t("ephemeralSubmit") : t("manualSubmit");
+
+    const backRowHtml = hasSaved
+      ? `
+        <div class="back-row">
+          <button type="button" class="back-btn" data-action="toggle-manual">
+            ${BACK_SVG}<span>${escapeHtml(t("backHosts"))}</span>
+          </button>
+        </div>
+      `
+      : "";
+
+    const headerHtml = `
+      ${backRowHtml}
+      <div class="stage-header stage-header--add">
+        <h1 class="heading">${escapeHtml(hasSaved ? t("addTitle") : t("addEmptyTitle"))}</h1>
+        <p class="subheading">${escapeHtml(t("addSub"))}</p>
+      </div>
+    `;
 
     if (this.qrScannerOpen) {
       const isScanning = this.qrStatus === "scanning";
       const isError = this.qrStatus === "error";
-      const statusDot = isScanning ? "ok" : isError ? "err" : "warn";
+      const statusDot = isScanning ? "sdot--ok" : isError ? "sdot--err" : "sdot--warn";
       const statusText = isScanning
         ? t("qrStatusScanning")
         : isError
@@ -5926,90 +6564,76 @@ export class ShellApp {
           : t("qrStatusStarting");
 
       return `
-        <div class="add-head">
-          <div class="add-head-left">
-            <h1 class="ptitle">${escapeHtml(t("qrTitle"))}</h1>
-            <span class="status-ind"><span class="sdot ${statusDot}" aria-hidden="true"></span><span>${escapeHtml(statusText)}</span></span>
-          </div>
-          <button type="button" class="close-btn" data-action="close-qr-scanner" aria-label="${escapeAttr(t("btnClose"))}" title="${escapeAttr(t("btnClose"))}">${CLOSE_SVG}</button>
-        </div>
-
-        <div class="qr-scanner">
-          <div class="qr-stage">
-            <video class="qr-video" data-qr-video playsinline muted autoplay ${isScanning ? "" : "hidden"}></video>
-            ${
-              isScanning
-                ? `
-              <div class="qr-reticle-wrap" aria-hidden="true">
-                <div class="qr-reticle">
-                  <span class="qr-corner tl"></span>
-                  <span class="qr-corner tr"></span>
-                  <span class="qr-corner bl"></span>
-                  <span class="qr-corner br"></span>
-                  <span class="qr-scanline"></span>
-                </div>
+        <main id="view-add" class="body body--narrow">
+          ${headerHtml}
+          <section class="panel-card qr-scanner" aria-label="${escapeAttr(t("qrTitle"))}">
+            <div class="qr-head">
+              <div class="qr-head-left">
+                <h2 class="qr-title">${escapeHtml(t("qrTitle"))}</h2>
+                <span class="qr-status-pill">
+                  <span class="sdot ${statusDot}" aria-hidden="true"></span>
+                  <span>${escapeHtml(statusText)}</span>
+                </span>
               </div>
-            `
-                : isError
+              <button type="button" class="icon-action" data-action="close-qr-scanner" aria-label="${escapeAttr(t("btnClose"))}" title="${escapeAttr(t("btnClose"))}">${CLOSE_SVG}</button>
+            </div>
+
+            <div class="qr-stage">
+              <video class="qr-video" data-qr-video playsinline muted autoplay ${isScanning ? "" : "hidden"}></video>
+              ${
+                isScanning
                   ? `
-              <div class="qr-placeholder">
-                <span class="qr-placeholder-ico" aria-hidden="true">${CAM_OFF_SVG}</span>
-                <p class="qr-placeholder-txt">${escapeHtml(this.qrError || t("qrCameraUnavailable"))}</p>
-              </div>
-            `
-                  : `
-              <div class="qr-placeholder">
-                <span class="spin-wrap qr-spin" aria-hidden="true">${SPINNER_SVG}</span>
-                <p class="qr-placeholder-txt">${escapeHtml(t("qrStatusStarting"))}</p>
-              </div>
-            `
-            }
-          </div>
+                <div class="qr-reticle-wrap" aria-hidden="true">
+                  <div class="qr-reticle">
+                    <span class="qr-corner tl"></span>
+                    <span class="qr-corner tr"></span>
+                    <span class="qr-corner bl"></span>
+                    <span class="qr-corner br"></span>
+                    <span class="qr-scanline"></span>
+                  </div>
+                </div>
+              `
+                  : isError
+                    ? `
+                <div class="qr-placeholder">
+                  <span class="qr-placeholder-ico" aria-hidden="true">${CAM_OFF_SVG}</span>
+                  <p class="qr-placeholder-txt">${escapeHtml(this.qrError || t("qrCameraUnavailable"))}</p>
+                </div>
+              `
+                    : `
+                <div class="qr-placeholder">
+                  <span aria-hidden="true">${SPINNER_SVG}</span>
+                  <p class="qr-placeholder-txt">${escapeHtml(t("qrStatusStarting"))}</p>
+                </div>
+              `
+              }
+            </div>
 
-          <p class="fnote">${escapeHtml(t("qrHint"))}</p>
+            <p class="qr-hint">${escapeHtml(t("qrHint"))}</p>
 
-          <div class="notice err" role="alert" data-qr-inline-err ${this.formError ? "" : "hidden"}>
-            <span class="notice-main"><span class="bico" aria-hidden="true">${ALERT_SM_SVG}</span><span data-qr-inline-err-text>${escapeHtml(this.formError)}</span></span>
-          </div>
+            <div class="feedback-banner feedback-banner--error" role="alert" data-qr-inline-err ${this.formError ? "" : "hidden"}>
+              ${ALERT_SM_SVG}<span data-qr-inline-err-text>${escapeHtml(this.formError)}</span>
+            </div>
 
-          <input type="file" accept="image/*" hidden data-qr-file />
+            <input type="file" accept="image/*" hidden data-qr-file />
 
-          <div class="qr-foot">
-            <button type="button" class="btn ${isError ? "pri" : "sec"}" data-action="pick-qr-image">
-              ${IMAGE_SVG}<span>${escapeHtml(t("qrChooseImage"))}</span>
-            </button>
-            <button type="button" class="btn sec" data-action="close-qr-scanner">${escapeHtml(t("qrBackToPaste"))}</button>
-          </div>
-        </div>
+            <div class="qr-foot">
+              <button type="button" class="btn ${isError ? "btn--primary" : "btn--secondary"}" data-action="pick-qr-image">
+                ${IMAGE_SM_SVG}<span>${escapeHtml(t("qrChooseImage"))}</span>
+              </button>
+              <button type="button" class="btn btn--ghost" data-action="close-qr-scanner">${escapeHtml(t("qrBackToPaste"))}</button>
+            </div>
+          </section>
+          ${this._renderE2eeHub(true)}
+        </main>
       `;
     }
-
-    const headHtml = hasSaved
-      ? `
-        <div class="add-head">
-          <div class="add-head-left">
-            <button type="button" class="back-btn" data-action="toggle-manual" aria-label="${escapeAttr(t("btnBack"))}" title="${escapeAttr(t("btnBack"))}">${BACK_SVG}</button>
-            <h1 class="ptitle">${escapeHtml(t("addTitle"))}</h1>
-          </div>
-          <span class="mcount tabular">${escapeHtml(t("hostsSavedCount", { n: hosts.length }))}</span>
-        </div>
-      `
-      : `
-        <div class="add-head">
-          <h1 class="ptitle">${escapeHtml(t("addEmptyTitle"))}</h1>
-        </div>
-      `;
 
     if (showParsedSummary) {
       const effectiveRelay = isSelfHosted ? this.formState.relayUrl.trim() : OFFICIAL_RELAY_URL;
       const relayHost = formatRelayHost(effectiveRelay);
       const hasPin = Boolean(this.formState.pin.trim());
-      const relayTagText = !isSelfHosted
-        ? t("parsedRelayOfficial")
-        : hasPin
-          ? t("parsedRelaySpki")
-          : t("parsedRelaySelf");
-      const relayDotTone = !isSelfHosted || hasPin ? "ok" : "";
+      const routeText = `${!isSelfHosted ? t("officialBadge") : t("selfHostedBadge")} · ${relayHost}`;
       const existingHost = hosts.find(
         (h) => h.hostId === this.formState.hostId && h.relayUrl === effectiveRelay,
       );
@@ -6018,131 +6642,154 @@ export class ShellApp {
       const keyDisplay = this.showKey ? this.formState.key : maskAccessKey(this.formState.key);
 
       return `
-        ${headHtml}
-        <form class="add-form" data-manual-form>
-          <div class="notice ok" role="status">
-            <span class="notice-main"><span class="bico" aria-hidden="true">${CHECK_SVG}</span><span>${escapeHtml(t("parsedBanner"))}</span></span>
-            <span class="notice-tag">${escapeHtml(t("parsedReady"))}</span>
-          </div>
+        <main id="view-add" class="body body--narrow">
+          ${headerHtml}
+          <form class="add-form" data-manual-form>
+            <section class="panel-card confirm-stage" aria-label="${escapeAttr(t("parsedBanner"))}">
+              <div class="parsed-banner" role="status">
+                <span class="parsed-banner-left">
+                  ${CHECK_CIRCLE_SVG}<span>${escapeHtml(t("parsedBanner"))}</span>
+                </span>
+                <button type="button" class="parsed-reset" data-action="repaste-link">${escapeHtml(t("parsedReset"))}</button>
+              </div>
 
-          <div class="parsed-name-fld">
-            <div class="flbl-row">
-              <label class="flbl" for="ch-parsed-label">${escapeHtml(t("nameLabel"))}</label>
-              <span class="fopt">${escapeHtml(t("nameEditableHint"))}</span>
-            </div>
-            <div class="iwrap">
-              <span class="ilead" aria-hidden="true">${COMPUTER_SVG}</span>
-              <input id="ch-parsed-label" type="text" name="label" class="inp lead trail" value="${escapeAttr(displayName)}" placeholder="${escapeAttr(t("namePlaceholder"))}" autocomplete="off" enterkeyhint="go" />
-              <button type="button" class="itrail" data-action="focus-label" aria-label="${escapeAttr(t("nameLabel"))}" title="${escapeAttr(t("nameEditableHint"))}">${EDIT_SVG}</button>
-            </div>
-          </div>
+              <div>
+                <div class="field-label-row">
+                  <label for="ch-parsed-label" class="field-label">${escapeHtml(t("nameLabel"))}</label>
+                  <span class="field-hint">${escapeHtml(t("nameEditableHint"))}</span>
+                </div>
+                <div class="remark-field">
+                  <button type="button" class="icon-action" data-action="focus-label" aria-label="${escapeAttr(t("nameLabel"))}">${PENCIL_SVG}</button>
+                  <input id="ch-parsed-label" name="label" type="text" value="${escapeAttr(displayName)}" placeholder="${escapeAttr(t("namePlaceholder"))}" autocomplete="off" enterkeyhint="go" />
+                </div>
+              </div>
 
-          <dl class="diag">
-            <dt>${escapeHtml(t("relayModeLabel"))}</dt>
-            <dd>
-              <span class="mono">${escapeHtml(relayHost)}</span>
-              <span class="status-ind"><span class="sdot ${relayDotTone}" aria-hidden="true"></span><span>${escapeHtml(relayTagText)}</span></span>
-            </dd>
-            <dt>${escapeHtml(t("hostLabel"))}</dt>
-            <dd><span class="mono">${escapeHtml(this.formState.hostId)}</span></dd>
-            <dt>${escapeHtml(t("keyLabel"))}</dt>
-            <dd>
-              <span class="key-inline">
-                <span class="mono" data-parsed-key>${escapeHtml(keyDisplay)}</span>
-                <button type="button" class="eye-inline" data-action="toggle-key-visibility" aria-label="${escapeAttr(t("keyLabel"))}" aria-pressed="${this.showKey}">${this.showKey ? EYE_OFF_SVG : EYE_SVG}</button>
-              </span>
-            </dd>
-            ${
-              hasPin
-                ? `<dt>${escapeHtml(t("parsedPinLabel"))}</dt><dd><span class="mono">${escapeHtml(truncateHostId(this.formState.pin.trim()))}</span></dd>`
-                : ""
-            }
-          </dl>
+              <div class="summary-grid">
+                <div class="summary-row">
+                  <span class="summary-key">${escapeHtml(t("sumRouteK"))}</span>
+                  <span class="summary-val">${escapeHtml(routeText)}</span>
+                </div>
+                <div class="summary-row">
+                  <span class="summary-key">${escapeHtml(t("sumHostK"))}</span>
+                  <span class="summary-val mono">${escapeHtml(shortHostId(this.formState.hostId))}</span>
+                </div>
+                <div class="summary-row">
+                  <span class="summary-key">${escapeHtml(t("sumKeyK"))}</span>
+                  <span class="summary-val">
+                    <span class="mono" data-parsed-key>${escapeHtml(keyDisplay)}</span>
+                    <button type="button" class="eye-inline" data-action="toggle-key-visibility" aria-label="${escapeAttr(t("keyLabel"))}" aria-pressed="${this.showKey}">${this.showKey ? EYE_OFF_SVG : EYE_SVG}</button>
+                  </span>
+                </div>
+                ${
+                  hasPin
+                    ? `
+                  <div class="summary-row">
+                    <span class="summary-key">${escapeHtml(t("sumPinK"))}</span>
+                    <span class="summary-val mono">${escapeHtml(truncateHostId(this.formState.pin.trim()))}</span>
+                  </div>
+                `
+                    : ""
+                }
+                <div class="summary-row">
+                  <span class="summary-key">${escapeHtml(t("sumE2eeK"))}</span>
+                  <span class="summary-val">${escapeHtml(t("sumE2eeV"))}</span>
+                </div>
+              </div>
 
-          <div class="parsed-util">
-            <button type="button" class="link-btn muted" data-action="edit-parsed">${escapeHtml(t("parsedEditRaw"))}</button>
-            <button type="button" class="link-btn muted" data-action="repaste-link">${escapeHtml(t("parsedRepaste"))}</button>
-          </div>
+              ${this._renderEphemeralToggle()}
 
-          ${this.formError ? `<div class="notice err" role="alert"><span class="notice-main"><span class="bico" aria-hidden="true">${ALERT_SM_SVG}</span><span>${escapeHtml(this.formError)}</span></span></div>` : ""}
+              <div class="parsed-util">
+                <button type="button" class="text-link-btn" data-action="edit-parsed">${escapeHtml(t("parsedEditRaw"))}</button>
+              </div>
 
-          <div class="act-row">
-            <span class="act-hint">${escapeHtml(t("hintParsedReady"))}</span>
-            <div class="act-btns">
-              ${hasSaved ? `<button type="button" class="btn sec" data-action="toggle-manual">${escapeHtml(t("btnCancel"))}</button>` : ""}
-              <button type="submit" class="btn pri" data-submit-btn>${escapeHtml(t("manualSubmit"))}</button>
-            </div>
-          </div>
-        </form>
+              ${this.formError ? `<div class="feedback-banner feedback-banner--error" role="alert">${ALERT_SM_SVG}<span>${escapeHtml(this.formError)}</span></div>` : ""}
+
+              <div class="confirm-actions">
+                <button type="submit" class="btn btn--primary btn--lg" data-submit-btn>
+                  <span data-submit-label>${escapeHtml(submitLabel)}</span>
+                </button>
+              </div>
+            </section>
+          </form>
+          ${this._renderE2eeHub(true)}
+        </main>
       `;
     }
 
     return `
-      ${headHtml}
-      <form class="add-form" data-manual-form>
-        <div class="fld">
-          <div class="flbl-row">
-            <label class="flbl" for="ch-paste">${escapeHtml(t("pasteLinkLabel"))}</label>
-            <span class="fopt">${escapeHtml(t("pasteLinkMeta"))}</span>
-          </div>
-          <div class="iwrap">
-            <span class="ilead" aria-hidden="true">${LINK_SVG}</span>
-            <input id="ch-paste" type="text" name="paste" class="inp lead trail-txt mono" value="${escapeAttr(this.formState.paste)}" placeholder="${escapeAttr(t("pasteLinkPlaceholder"))}" ${NO_AUTO} enterkeyhint="go" />
-            <button type="button" class="itrail paste-btn" data-action="paste-clipboard">${escapeHtml(t("btnPaste"))}</button>
-          </div>
-          <span class="fnote">${escapeHtml(t("pasteLinkHint"))}</span>
-        </div>
+      <main id="view-add" class="body body--narrow">
+        ${headerHtml}
+        <form class="add-form" data-manual-form>
+          <section class="panel-card">
+            <div class="field-label-row">
+              <label for="ch-paste" class="field-label">${escapeHtml(t("pasteLinkLabel"))}</label>
+              <span class="field-hint">${escapeHtml(t("pasteLinkMeta"))}</span>
+            </div>
+            <div class="paste-box">
+              ${LINK_SVG}
+              <input id="ch-paste" name="paste" class="paste-input" type="text" value="${escapeAttr(this.formState.paste)}" placeholder="${escapeAttr(t("pasteLinkPlaceholder"))}" ${NO_AUTO} enterkeyhint="go" />
+              <button type="button" class="btn btn--secondary paste-btn" data-action="paste-clipboard">
+                ${CLIPBOARD_SVG}<span>${escapeHtml(t("btnPaste"))}</span>
+              </button>
+            </div>
 
-        <div class="qr-actions">
-          <button type="button" class="btn sec qr-act-btn" data-action="open-qr-scanner">
-            ${QR_SVG}<span>${escapeHtml(t("btnScanQr"))}</span>
-          </button>
-          <button type="button" class="btn sec qr-act-btn" data-action="pick-qr-image">
-            ${IMAGE_SVG}<span>${escapeHtml(t("btnUploadQr"))}</span>
-          </button>
-          <input type="file" accept="image/*" hidden data-qr-file />
-        </div>
+            <div class="or-divider"><span>${escapeHtml(t("orQr"))}</span></div>
 
-        ${
-          !this.manualExpanded && this.formError
-            ? `<div class="notice err" role="alert"><span class="notice-main"><span class="bico" aria-hidden="true">${ALERT_SM_SVG}</span><span>${escapeHtml(this.formError)}</span></span></div>`
-            : ""
-        }
+            <div class="qr-grid">
+              <button type="button" class="qr-tile" data-action="open-qr-scanner">
+                <span class="icon-tile icon-tile--official" aria-hidden="true">${QR_SVG}</span>
+                <span class="qr-tile-copy">
+                  <span class="qr-tile-title">${escapeHtml(t("btnScanQr"))}</span>
+                  <span class="qr-tile-desc">${escapeHtml(t("scanQrDesc"))}</span>
+                </span>
+              </button>
+              <button type="button" class="qr-tile" data-action="pick-qr-image">
+                <span class="icon-tile icon-tile--selfhosted" aria-hidden="true">${IMAGE_SVG}</span>
+                <span class="qr-tile-copy">
+                  <span class="qr-tile-title">${escapeHtml(t("btnUploadQr"))}</span>
+                  <span class="qr-tile-desc">${escapeHtml(t("pickQrDesc"))}</span>
+                </span>
+              </button>
+            </div>
+            <input type="file" accept="image/*" hidden data-qr-file />
 
-        <div class="manual-wrap">
-          <button type="button" class="disclosure-btn" data-action="toggle-manual-fields" aria-expanded="${this.manualExpanded}" aria-controls="ch-manual-section">
-            <span>${escapeHtml(t("manualToggle"))}</span>
-            <span class="disclosure-chev" aria-hidden="true">${CHEVRON_SVG}</span>
-          </button>
+            ${
+              !this.manualExpanded && this.formError
+                ? `<div class="feedback-banner feedback-banner--error" role="alert">${ALERT_SM_SVG}<span>${escapeHtml(this.formError)}</span></div>`
+                : ""
+            }
+          </section>
 
-          ${
-            this.manualExpanded
-              ? `
-            <div class="manual-body" id="ch-manual-section">
-              <div class="mode-row">
-                <div class="mode-left">
-                  <span class="flbl">${escapeHtml(t("relayModeLabel"))}</span>
-                  ${
-                    !isSelfHosted
-                      ? `<span class="status-ind"><span class="sdot ok" aria-hidden="true"></span><span class="mono">${OFFICIAL_RELAY_HOST}</span></span>`
-                      : ""
-                  }
+          <section class="disclosure-card">
+            <button type="button" class="disclosure-trigger" data-action="toggle-manual-fields" aria-expanded="${this.manualExpanded}" aria-controls="ch-manual-section">
+              <span class="disclosure-left">
+                ${KEY_SVG}<span>${escapeHtml(t("manualToggle"))}</span>
+              </span>
+              <span class="disclosure-right">
+                <span class="default-route-pill mono">${escapeHtml(t("manualDefaultRoute"))}</span>
+                ${CHEVRON_DOWN_SVG}
+              </span>
+            </button>
+
+            ${
+              this.manualExpanded
+                ? `
+              <div class="disclosure-body" id="ch-manual-section">
+                <div class="segmented" role="group" aria-label="${escapeAttr(t("relayModeLabel"))}">
+                  <button type="button" class="seg-btn" aria-pressed="${!isSelfHosted}" data-action="set-relay-mode" data-mode="official">${escapeHtml(t("relayOfficialSeg"))}</button>
+                  <button type="button" class="seg-btn" aria-pressed="${isSelfHosted}" data-action="set-relay-mode" data-mode="self-hosted">${escapeHtml(t("relaySelfHosted"))}</button>
                 </div>
-                <div class="seg" role="tablist" aria-label="${escapeAttr(t("relayModeLabel"))}">
-                  <button type="button" role="tab" class="seg-btn ${!isSelfHosted ? "on" : ""}" aria-selected="${!isSelfHosted}" data-action="set-relay-mode" data-mode="official">${escapeHtml(t("relayOfficial"))}</button>
-                  <button type="button" role="tab" class="seg-btn ${isSelfHosted ? "on" : ""}" aria-selected="${isSelfHosted}" data-action="set-relay-mode" data-mode="self-hosted">${escapeHtml(t("relaySelfHosted"))}</button>
-                </div>
-              </div>
 
-              <div class="fields-stack">
                 ${
                   isSelfHosted
                     ? `
-                  <label class="fld">
-                    <span class="flbl">${escapeHtml(t("relaySelfLabel"))}</span>
-                    <input type="url" name="relayUrl" class="inp mono" value="${escapeAttr(this.formState.relayUrl)}" placeholder="${escapeAttr(t("relaySelfPlaceholder"))}" ${NO_AUTO} required />
-                    <span class="fnote">${escapeHtml(t("relaySelfHint"))}</span>
-                  </label>
+                  <div>
+                    <div class="field-label-row">
+                      <label for="ch-relay-url" class="field-label">${escapeHtml(t("relaySelfLabel"))}</label>
+                      <span class="field-hint">${escapeHtml(t("relaySelfHint"))}</span>
+                    </div>
+                    <input id="ch-relay-url" name="relayUrl" class="text-input mono" type="url" value="${escapeAttr(this.formState.relayUrl)}" placeholder="${escapeAttr(t("relaySelfPlaceholder"))}" ${NO_AUTO} required />
+                  </div>
                 `
                     : ""
                 }
@@ -6150,52 +6797,57 @@ export class ShellApp {
                 ${
                   showPin
                     ? `
-                  <label class="fld">
-                    <div class="flbl-row">
-                      <span class="flbl">${escapeHtml(t("pinLabel"))}</span>
-                      <span class="fopt">${escapeHtml(t("pinIpAuto"))}</span>
+                  <div class="spki-box">
+                    <div class="spki-head">
+                      <span>${escapeHtml(t("pinLabel"))}</span>
+                      <span class="mono">SHA-256</span>
                     </div>
-                    <input type="text" name="pin" class="inp mono" value="${escapeAttr(this.formState.pin)}" placeholder="${escapeAttr(t("pinPlaceholder"))}" ${NO_AUTO} />
-                    <span class="fnote">${escapeHtml(t("pinHint"))}</span>
-                  </label>
+                    <input id="ch-spki-pin" name="pin" class="text-input mono" type="text" value="${escapeAttr(this.formState.pin)}" placeholder="${escapeAttr(t("pinPlaceholder"))}" ${NO_AUTO} />
+                  </div>
                 `
                     : ""
                 }
 
-                <label class="fld">
-                  <span class="flbl">${escapeHtml(t("hostLabel"))}</span>
-                  <input type="text" name="hostId" class="inp mono" value="${escapeAttr(this.formState.hostId)}" placeholder="${escapeAttr(t("hostPlaceholder"))}" ${NO_AUTO} required />
-                </label>
-
-                <label class="fld">
-                  <span class="flbl">${escapeHtml(t("keyLabel"))}</span>
-                  <div class="iwrap">
-                    <input type="${this.showKey ? "text" : "password"}" name="key" class="inp mono trail" value="${escapeAttr(this.formState.key)}" placeholder="${escapeAttr(t("keyPlaceholder"))}" ${NO_AUTO} required />
-                    <button type="button" class="itrail" data-action="toggle-key-visibility" aria-label="${escapeAttr(t("keyLabel"))}" aria-pressed="${this.showKey}">${this.showKey ? EYE_OFF_SVG : EYE_SVG}</button>
+                <div class="form-grid-2">
+                  <div>
+                    <div class="field-label-row">
+                      <label for="ch-host-id" class="field-label">${escapeHtml(t("hostLabel"))}</label>
+                    </div>
+                    <input id="ch-host-id" name="hostId" class="text-input mono" type="text" value="${escapeAttr(this.formState.hostId)}" placeholder="${escapeAttr(t("hostPlaceholder"))}" ${NO_AUTO} required />
                   </div>
-                </label>
-
-                <label class="fld">
-                  <span class="flbl-left"><span class="flbl">${escapeHtml(t("nameLabel"))}</span><span class="fopt">${escapeHtml(t("optionalLabel"))}</span></span>
-                  <input type="text" name="label" class="inp" value="${escapeAttr(this.formState.label)}" placeholder="${escapeAttr(t("namePlaceholder"))}" autocomplete="off" enterkeyhint="go" />
-                </label>
-              </div>
-
-              ${this.formError ? `<div class="notice err" role="alert"><span class="notice-main"><span class="bico" aria-hidden="true">${ALERT_SM_SVG}</span><span>${escapeHtml(this.formError)}</span></span></div>` : ""}
-
-              <div class="act-row">
-                <span class="act-hint">${escapeHtml(isSelfHosted ? t("hintSelfHosted") : t("hintOfficialReady"))}</span>
-                <div class="act-btns">
-                  <button type="button" class="btn sec" data-action="${hasSaved ? "toggle-manual" : "toggle-manual-fields"}">${escapeHtml(t("btnCancel"))}</button>
-                  <button type="submit" class="btn pri" data-submit-btn ${canSubmit ? "" : "disabled"}>${escapeHtml(t("manualSubmit"))}</button>
+                  <div>
+                    <div class="field-label-row">
+                      <label for="ch-key" class="field-label">${escapeHtml(t("keyLabel"))}</label>
+                    </div>
+                    <div class="input-wrap">
+                      <input id="ch-key" name="key" class="text-input text-input--trail mono" type="${this.showKey ? "text" : "password"}" value="${escapeAttr(this.formState.key)}" placeholder="${escapeAttr(t("keyPlaceholder"))}" ${NO_AUTO} required />
+                      <button type="button" class="input-trail-btn" data-action="toggle-key-visibility" aria-label="${escapeAttr(t("keyLabel"))}" aria-pressed="${this.showKey}">${this.showKey ? EYE_OFF_SVG : EYE_SVG}</button>
+                    </div>
+                  </div>
                 </div>
+
+                <div>
+                  <div class="field-label-row">
+                    <label for="ch-label" class="field-label">${escapeHtml(t("nameOptionalLabel"))}</label>
+                  </div>
+                  <input id="ch-label" name="label" class="text-input" type="text" value="${escapeAttr(this.formState.label)}" placeholder="${escapeAttr(t("namePlaceholder"))}" autocomplete="off" enterkeyhint="go" />
+                </div>
+
+                ${this._renderEphemeralToggle()}
+
+                ${this.formError ? `<div class="feedback-banner feedback-banner--error" role="alert">${ALERT_SM_SVG}<span>${escapeHtml(this.formError)}</span></div>` : ""}
+
+                <button type="submit" class="btn btn--primary btn--lg" data-submit-btn ${canSubmit ? "" : "disabled"}>
+                  <span data-submit-label>${escapeHtml(submitLabel)}</span>
+                </button>
               </div>
-            </div>
-          `
-              : ""
-          }
-        </div>
-      </form>
+            `
+                : ""
+            }
+          </section>
+        </form>
+        ${this._renderE2eeHub(true)}
+      </main>
     `;
   }
 
@@ -6204,111 +6856,243 @@ export class ShellApp {
 
     this.root.onclick = (event) => {
       const btn = event.target?.closest?.("[data-action]");
-      if (!btn || !this.root.contains(btn)) return;
-      const action = btn.getAttribute("data-action");
-      if (action === "set-lang") {
-        const nextLang = btn.getAttribute("data-lang");
-        if (nextLang !== "zh" && nextLang !== "en") return;
-        if (nextLang === currentLang) return;
-        currentLang = nextLang;
-        try {
-          localStorage.setItem(LANG_STORAGE_KEY, currentLang);
-        } catch {
-          // ignore
-        }
-        this.render();
-      } else if (action === "retry-now") {
-        this.session?.retryNow();
-      } else if (action === "switch-host") {
-        this.switchHost();
-      } else if (action === "toggle-manual") {
-        this.showManualForm = !this.showManualForm;
-        this._resetForm();
-        this.render();
-      } else if (action === "toggle-manual-fields") {
-        this.manualExpanded = !this.manualExpanded;
-        this.formError = "";
-        this.render();
-      } else if (action === "open-qr-scanner") {
-        void this._startQrScanner();
-      } else if (action === "close-qr-scanner") {
-        this._stopQrScanner();
-        this.formError = "";
-        this.render();
-      } else if (action === "pick-qr-image") {
-        const fileInput = this.root.querySelector("[data-qr-file]");
-        if (fileInput) {
-          fileInput.value = "";
-          fileInput.click();
-        }
-      } else if (action === "focus-label") {
-        const labelInput = this.root.querySelector('input[name="label"]');
-        if (labelInput) {
-          labelInput.focus();
-          labelInput.select?.();
-        }
-      } else if (action === "set-relay-mode") {
-        const mode = btn.getAttribute("data-mode");
-        if (mode !== "official" && mode !== "self-hosted") return;
-        if (mode === this.relayMode) return;
-        this.relayMode = mode;
-        this.formError = "";
-        this.render();
-      } else if (action === "paste-clipboard") {
-        const pasteInput = this.root.querySelector('input[name="paste"]');
-        if (navigator.clipboard?.readText) {
-          void navigator.clipboard
-            .readText()
-            .then((text) => {
-              const cleaned = (text || "").trim();
-              if (!cleaned) {
-                pasteInput?.focus();
-                return;
-              }
-              this.formState.paste = cleaned;
-              if (!this._applyParsedLink(cleaned)) {
-                this.formError = t("pasteInvalidLink");
-                this.render();
-                this.root?.querySelector('input[name="paste"]')?.focus();
-              }
-            })
-            .catch(() => {
-              pasteInput?.focus();
-            });
-        } else {
-          pasteInput?.focus();
-        }
-      } else if (action === "repaste-link") {
-        this._resetForm();
-        this.render();
-        this.root.querySelector('input[name="paste"]')?.focus();
-      } else if (action === "edit-parsed") {
-        this.editingParsed = true;
-        this.manualExpanded = true;
-        this.render();
-      } else if (action === "connect-host" || action === "remove-host") {
-        const host = loadSavedHosts()[Number(btn.getAttribute("data-idx"))];
-        if (!host) return;
-        if (action === "connect-host") {
-          this.connect(host);
-        } else {
-          removeHost(host.hostId, host.relayUrl);
+      if (btn && this.root.contains(btn)) {
+        const action = btn.getAttribute("data-action");
+        if (action === "set-lang") {
+          const nextLang = btn.getAttribute("data-lang");
+          if (nextLang !== "zh" && nextLang !== "en") return;
+          if (nextLang === currentLang) return;
+          currentLang = nextLang;
+          try {
+            localStorage.setItem(LANG_STORAGE_KEY, currentLang);
+          } catch {
+            // ignore
+          }
           this.render();
+        } else if (action === "retry-now") {
+          this.session?.retryNow();
+        } else if (action === "switch-host") {
+          this.switchHost();
+        } else if (action === "toggle-manual") {
+          this.showManualForm = !this.showManualForm;
+          this.editingHostKey = null;
+          this.confirmDeleteKey = null;
+          this.confirmClearAll = false;
+          this._resetForm();
+          this.render();
+        } else if (action === "toggle-manual-fields") {
+          this.manualExpanded = !this.manualExpanded;
+          this.formError = "";
+          this.render();
+        } else if (action === "open-qr-scanner") {
+          void this._startQrScanner();
+        } else if (action === "close-qr-scanner") {
+          this._stopQrScanner();
+          this.formError = "";
+          this.render();
+        } else if (action === "pick-qr-image") {
+          const fileInput = this.root.querySelector("[data-qr-file]");
+          if (fileInput) {
+            fileInput.value = "";
+            fileInput.click();
+          }
+        } else if (action === "focus-label") {
+          const labelInput = this.root.querySelector('input[name="label"]');
+          if (labelInput) {
+            labelInput.focus();
+            labelInput.select?.();
+          }
+        } else if (action === "set-relay-mode") {
+          const mode = btn.getAttribute("data-mode");
+          if (mode !== "official" && mode !== "self-hosted") return;
+          if (mode === this.relayMode) return;
+          this.relayMode = mode;
+          this.formError = "";
+          this.render();
+        } else if (action === "paste-clipboard") {
+          const pasteInput = this.root.querySelector('input[name="paste"]');
+          if (navigator.clipboard?.readText) {
+            void navigator.clipboard
+              .readText()
+              .then((text) => {
+                const cleaned = (text || "").trim();
+                if (!cleaned) {
+                  pasteInput?.focus();
+                  return;
+                }
+                this.formState.paste = cleaned;
+                if (!this._applyParsedLink(cleaned)) {
+                  this.formError = t("pasteInvalidLink");
+                  this.render();
+                  this.root?.querySelector('input[name="paste"]')?.focus();
+                }
+              })
+              .catch(() => {
+                pasteInput?.focus();
+              });
+          } else {
+            pasteInput?.focus();
+          }
+        } else if (action === "repaste-link") {
+          this._resetForm();
+          this.render();
+          this.root.querySelector('input[name="paste"]')?.focus();
+        } else if (action === "edit-parsed") {
+          this.editingParsed = true;
+          this.manualExpanded = true;
+          this.render();
+        } else if (action === "start-rename") {
+          const host = loadSavedHosts()[Number(btn.getAttribute("data-idx"))];
+          if (!host) return;
+          const targetKey = hostProfileKey(host.hostId, host.relayUrl);
+          if (this.confirmDeleteKey === targetKey) this.confirmDeleteKey = null;
+          this.confirmClearAll = false;
+          this.editingHostKey = targetKey;
+          this.editingDraft = host.label || shortHostLabel(host.hostId);
+          this.render();
+          const renameInput = this.root.querySelector?.("[data-rename-input]");
+          if (renameInput) {
+            renameInput.focus();
+            renameInput.select?.();
+          }
+        } else if (action === "cancel-rename") {
+          this.editingHostKey = null;
+          this.render();
+        } else if (action === "prompt-delete") {
+          const host = loadSavedHosts()[Number(btn.getAttribute("data-idx"))];
+          if (!host) return;
+          const targetKey = hostProfileKey(host.hostId, host.relayUrl);
+          if (this.editingHostKey === targetKey) this.editingHostKey = null;
+          this.confirmClearAll = false;
+          this.confirmDeleteKey = targetKey;
+          this.render();
+        } else if (action === "cancel-delete") {
+          this.confirmDeleteKey = null;
+          this.render();
+        } else if (action === "confirm-delete" || action === "remove-host") {
+          const host = loadSavedHosts()[Number(btn.getAttribute("data-idx"))];
+          if (!host) return;
+          removeHost(host.hostId, host.relayUrl);
+          this.confirmDeleteKey = null;
+          this.render();
+        } else if (action === "prompt-clear-all") {
+          this.editingHostKey = null;
+          this.confirmDeleteKey = null;
+          this.confirmClearAll = true;
+          this.render();
+        } else if (action === "cancel-clear-all") {
+          this.confirmClearAll = false;
+          this.render();
+        } else if (action === "confirm-clear-all") {
+          this.clearAllSavedHosts();
+          this.render();
+        } else if (action === "connect-host") {
+          const host = loadSavedHosts()[Number(btn.getAttribute("data-idx"))];
+          if (host) this.connect(host);
+        } else if (action === "toggle-key-visibility") {
+          this.showKey = !this.showKey;
+          const keyInput = this.root.querySelector('input[name="key"]');
+          if (keyInput) keyInput.type = this.showKey ? "text" : "password";
+          const parsedKeyEl = this.root.querySelector("[data-parsed-key]");
+          if (parsedKeyEl) {
+            parsedKeyEl.textContent = this.showKey
+              ? this.formState.key
+              : maskAccessKey(this.formState.key);
+          }
+          btn.setAttribute("aria-pressed", String(this.showKey));
+          btn.innerHTML = this.showKey ? EYE_OFF_SVG : EYE_SVG;
         }
-      } else if (action === "toggle-key-visibility") {
-        this.showKey = !this.showKey;
-        const keyInput = this.root.querySelector('input[name="key"]');
-        if (keyInput) keyInput.type = this.showKey ? "text" : "password";
-        const parsedKeyEl = this.root.querySelector("[data-parsed-key]");
-        if (parsedKeyEl) {
-          parsedKeyEl.textContent = this.showKey
-            ? this.formState.key
-            : maskAccessKey(this.formState.key);
+        return;
+      }
+
+      if (event.target?.closest?.("[data-rename-form],[data-delete-confirm]")) {
+        return;
+      }
+
+      const card = event.target?.closest?.("[data-host-card]");
+      if (card && this.root.contains(card)) {
+        if (card.getAttribute("data-editing") === "true") return;
+        if (card.getAttribute("data-confirm-delete") === "true") {
+          this.confirmDeleteKey = null;
+          this.render();
+          return;
         }
-        btn.setAttribute("aria-pressed", String(this.showKey));
-        btn.innerHTML = this.showKey ? EYE_OFF_SVG : EYE_SVG;
+        const host = loadSavedHosts()[Number(card.getAttribute("data-idx"))];
+        if (host) {
+          this.connect(host);
+        }
       }
     };
+
+    const cards = this.root.querySelectorAll?.("[data-host-card]") || [];
+    cards.forEach((card) => {
+      card.addEventListener("pointerenter", () => {
+        const beamIdx = this._beamCardNodes.indexOf(card);
+        if (beamIdx >= 0) {
+          this._beamHovered = beamIdx;
+          this._syncBeamHover();
+          if (this._beamCardNodes.length > 1) {
+            this._startBeamWave("relay", beamIdx);
+          }
+        }
+      });
+      card.addEventListener("pointerleave", () => {
+        this._beamHovered = -1;
+        this._syncBeamHover();
+      });
+      card.addEventListener("keydown", (ev) => {
+        if (card.getAttribute("data-editing") === "true") return;
+        if (card.getAttribute("data-confirm-delete") === "true") {
+          if (ev.key === "Escape") {
+            ev.preventDefault();
+            this.confirmDeleteKey = null;
+            this.render();
+          }
+          return;
+        }
+        if (ev.key === "Enter" || ev.key === " ") {
+          if (ev.target !== card) return;
+          ev.preventDefault();
+          const host = loadSavedHosts()[Number(card.getAttribute("data-idx"))];
+          if (host) this.connect(host);
+        }
+      });
+    });
+
+    const renameForm = this.root.querySelector?.("[data-rename-form]");
+    if (renameForm) {
+      const renameInput = renameForm.querySelector("[data-rename-input]");
+      const commitRename = () => {
+        const idx = Number(renameForm.getAttribute("data-idx"));
+        const host = loadSavedHosts()[idx];
+        const nextVal = renameInput ? renameInput.value.trim() : this.editingDraft.trim();
+        if (host && nextVal) {
+          this.renameSavedHost(host.hostId, host.relayUrl, nextVal);
+        }
+        this.editingHostKey = null;
+        this.render();
+      };
+      if (renameInput) {
+        renameInput.addEventListener("input", () => {
+          this.editingDraft = renameInput.value;
+        });
+        renameInput.addEventListener("keydown", (ev) => {
+          if (ev.isComposing) return;
+          if (ev.key === "Enter") {
+            ev.preventDefault();
+            commitRename();
+          } else if (ev.key === "Escape") {
+            ev.preventDefault();
+            this.editingHostKey = null;
+            this.render();
+          }
+        });
+      }
+      renameForm.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        commitRename();
+      });
+    }
 
     const qrVideo = this.root.querySelector("[data-qr-video]");
     if (qrVideo && this.qrScannerOpen && this._qrStream) {
@@ -6330,10 +7114,23 @@ export class ShellApp {
 
     const form = this.root.querySelector("[data-manual-form]");
     if (form) {
+      form.addEventListener("change", (event) => {
+        const target = event.target;
+        if (target?.name === "ephemeral") {
+          this.formState.ephemeral = Boolean(target.checked);
+          const row = form.querySelector("[data-ephemeral-row]");
+          if (row) row.classList.toggle("is-checked", this.formState.ephemeral);
+          const lbl = form.querySelector("[data-submit-label]");
+          if (lbl) {
+            lbl.textContent = this.formState.ephemeral ? t("ephemeralSubmit") : t("manualSubmit");
+          }
+        }
+      });
+
       form.addEventListener("input", (event) => {
         const target = event.target;
         const name = target?.name;
-        if (!name || !(name in this.formState)) return;
+        if (!name || name === "ephemeral" || !(name in this.formState)) return;
 
         const prevPinVisible =
           this.relayMode === "self-hosted" &&
@@ -6345,7 +7142,7 @@ export class ShellApp {
           if (this._applyParsedLink(target.value)) return;
           if (this.formError) {
             this.formError = "";
-            const errEl = form.querySelector(".notice.err");
+            const errEl = form.querySelector(".feedback-banner--error");
             if (errEl) errEl.remove();
           }
           if (this.parsedFromLink) {
@@ -6399,6 +7196,7 @@ export class ShellApp {
         const key = this.formState.key.trim();
         const label = this.formState.label.trim();
         const pin = this.relayMode === "self-hosted" ? this.formState.pin.trim() : "";
+        const ephemeral = Boolean(this.formState.ephemeral);
 
         let validUrl = false;
         try {
@@ -6413,13 +7211,33 @@ export class ShellApp {
           return;
         }
 
-        const saved = upsertHost({ relayUrl, hostId, key, pin, label });
+        const customLabel = Boolean(label) && !isDefaultGeneratedLabel(label, hostId);
+        let profile;
+        if (ephemeral) {
+          profile = {
+            relayUrl,
+            hostId,
+            key,
+            pin,
+            label: label || shortHostLabel(hostId),
+            customLabel,
+            ephemeral: true,
+            lastConnectedAt: null,
+            lastAppVersion: "",
+          };
+        } else {
+          profile = upsertHost({ relayUrl, hostId, key, pin, label, customLabel });
+        }
         this.showManualForm = false;
         this._resetForm();
-        this.connect(saved);
+        this.connect(profile);
       });
     }
   }
+}
+
+function easeInOutCubic(x) {
+  return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
 }
 
 function formatRelativeTime(ts) {
@@ -6433,21 +7251,15 @@ function formatRelativeTime(ts) {
   return t("timeDayAgo", { n: days });
 }
 
+function shortHostId(id) {
+  if (!id || id.length <= 12) return id || "";
+  return `${id.slice(0, 6)}…${id.slice(-4)}`;
+}
+
 function truncateHostId(hostId) {
   if (!hostId) return "";
   if (hostId.length <= 16) return hostId;
   return `${hostId.slice(0, 8)}…${hostId.slice(-6)}`;
-}
-
-function renderStep(label, value, status, monoValue = false) {
-  const markInner =
-    status === "ok"
-      ? CHECK_SM_SVG
-      : status === "on"
-        ? '<span class="pulse"></span>'
-        : '<span class="wdot"></span>';
-  const valCls = monoValue ? "sval mono" : "sval tabular";
-  return `<li class="s-${status}"><span class="smark" aria-hidden="true">${markInner}</span><span class="slbl">${escapeHtml(label)}</span>${value ? `<span class="${valCls}">${escapeHtml(value)}</span>` : ""}</li>`;
 }
 
 function escapeHtml(str) {
@@ -6462,57 +7274,92 @@ function escapeAttr(str) {
   return escapeHtml(str).replaceAll("'", "&#39;");
 }
 
-/* Monochrome crisp inline SVG icons (consistent stroke weight) */
-const svgIcon = (d, s = 18, w = 1.8) =>
-  `<svg viewBox="0 0 24 24" width="${s}" height="${s}" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
-const BRAND_SVG = svgIcon(
-  '<rect x="3" y="4" width="18" height="12" rx="2.5"/><path d="M8 20h8M12 16v4M8.5 9.5l2 2-2 2M12.5 13.5h3"/>',
+function deviceIconSvg(kind) {
+  if (kind === "laptop") {
+    return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="11" rx="2"/><path d="M2.5 19h19"/></svg>';
+  }
+  if (kind === "server") {
+    return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4.5" width="16" height="6" rx="1.6"/><rect x="4" y="13.5" width="16" height="6" rx="1.6"/><circle cx="7.5" cy="7.5" r="0.8" fill="currentColor" stroke="none"/><circle cx="7.5" cy="16.5" r="0.8" fill="currentColor" stroke="none"/></svg>';
+  }
+  return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="11.5" rx="2.2"/><path d="M8.5 19.5h7"/><path d="M12 16v3.5"/></svg>';
+}
+
+const OTTER_SVG =
+  '<svg viewBox="28 8 328 368" focusable="false"><path class="otter-body" fill-rule="evenodd" d="M 152.500 10.075 C 129.025 14.023, 104.595 27.399, 95.563 41.250 C 94.051 43.569, 93.073 44, 89.320 44 C 71.027 44, 63.404 62.631, 76.952 74.227 C 80.957 77.655, 80.957 77.655, 78.826 84.578 C 77.038 90.382, 76.648 94.489, 76.413 110 L 76.132 128.500 64.714 152 C 41.628 199.516, 33.823 235.669, 38.117 275.211 C 42.456 315.166, 60.630 343.145, 92.810 359.411 C 118.968 372.632, 173.494 379.565, 208.895 374.170 C 219.397 372.569, 219.476 361.316, 209.058 350.898 C 202.120 343.960, 196.931 342.052, 182.500 341.135 C 177 340.786, 172.634 340.172, 172.797 339.771 C 172.960 339.370, 174.022 336.943, 175.157 334.379 C 185.925 310.036, 176.859 284.223, 153.603 273.007 C 144.240 268.491, 138.780 267.059, 130.799 267.024 C 113.376 266.950, 97.903 275.331, 87.455 290.501 C 85.372 293.526, 83.536 295.869, 83.375 295.709 C 82.253 294.586, 86.406 282.928, 89.560 278.348 C 94.785 270.762, 107.797 261, 112.683 261 C 115.145 261, 114.931 259.022, 111.951 254.228 C 108.884 249.294, 108.884 249.294, 99.192 248.664 C 80.845 247.473, 65.485 240.122, 60.519 230.157 C 58.194 225.493, 58.692 225.513, 66.274 230.390 C 81.511 240.192, 107.139 244.317, 131.678 240.916 C 148.025 238.650, 154.372 233.751, 154.623 223.203 C 154.891 211.913, 151.463 207.610, 138.500 202.970 C 135.200 201.788, 130.475 199.902, 128 198.778 C 125.525 197.654, 121.649 195.937, 119.388 194.962 C 114.653 192.921, 102.571 182.005, 100.401 177.808 C 96.661 170.577, 107.506 152.012, 120.854 142.792 C 123.207 141.167, 123.207 141.167, 119.975 134.601 C 117.063 128.685, 116.866 127.739, 117.982 125.043 C 119.734 120.815, 127.191 114.260, 133.575 111.337 C 138.979 108.863, 140.126 107.179, 137.750 105.208 C 134.476 102.492, 112.886 113.199, 103.250 122.317 C 100.217 125.187, 100 125.249, 100 123.248 C 100 120.647, 109.225 109.310, 112.587 107.778 C 113.914 107.174, 115 106.378, 115 106.010 C 115 105.141, 122.782 101.608, 130.987 98.752 C 138.540 96.123, 140.156 93.485, 134.812 92.509 C 128.753 91.403, 116.219 94.594, 105.165 100.056 C 99.481 102.865, 94.655 104.988, 94.441 104.775 C 94.227 104.561, 95.953 102.290, 98.276 99.730 C 106.009 91.205, 121.186 85.063, 134.628 85.017 C 137.812 85.007, 140.200 84.463, 140.930 83.584 C 143.855 80.060, 156.139 72.964, 163 70.835 C 177.789 66.246, 200.577 67.946, 208.571 74.235 C 210.996 76.142, 211.681 76.233, 215.642 75.173 C 218.055 74.528, 221.574 74, 223.463 74 C 227.711 74, 241.366 78.270, 245.750 80.970 C 248.732 82.806, 248.999 82.828, 248.993 81.235 C 248.983 78.712, 245.165 63.178, 244.038 61.070 C 243.293 59.680, 243.660 58.739, 245.668 56.888 C 253.535 49.635, 252.566 36.463, 243.759 30.937 C 241.124 29.283, 239.256 28.963, 234 29.268 C 227.544 29.642, 227.457 29.611, 221.138 24.783 C 211.089 17.102, 200.215 12.468, 186.566 10.051 C 179.695 8.834, 159.795 8.848, 152.500 10.075 M 206.655 52.829 C 201.815 58.177, 209.347 66.510, 214.429 61.429 C 216.701 59.156, 216.476 53.325, 214.066 52.035 C 211.182 50.492, 208.511 50.778, 206.655 52.829 M 130.228 60.107 C 126.349 61.549, 125.352 66.523, 128.296 69.750 C 130.847 72.547, 132.976 72.593, 136.365 69.927 C 141.897 65.576, 136.924 57.618, 130.228 60.107 M 170 76.577 C 164.501 78.022, 160 81.620, 160 84.570 C 160 87.230, 166.425 92.916, 171.500 94.747 C 177.094 96.765, 178.267 99.526, 175.929 105.172 C 174.227 109.281, 165.836 113.978, 160.177 113.991 C 154.668 114.003, 154.553 117.015, 160.011 118.361 C 164.807 119.544, 170.663 117.786, 176.137 113.521 C 180.625 110.024, 180.625 110.024, 184.524 112.012 C 189.204 114.398, 195 114.569, 199.113 112.441 C 203.543 110.151, 202.268 108.550, 196.268 108.869 C 182.432 109.603, 178.867 100.798, 189.070 91.090 C 194.710 85.723, 195.117 85.039, 194.820 81.430 C 194.576 78.466, 193.908 77.248, 192 76.288 C 188.683 74.618, 176.862 74.774, 170 76.577 M 218 82.354 C 215.683 83.231, 214.500 84.324, 214.500 85.589 C 214.500 87.235, 215.505 87.590, 221.736 88.146 C 229.250 88.818, 240.850 93.682, 245.684 98.188 C 247.867 100.224, 247.867 100.224, 248.511 96.795 C 250.095 88.347, 249.198 86.732, 241.500 84.173 C 232.924 81.321, 222.801 80.538, 218 82.354 M 215.162 97.033 C 215.433 98.882, 216.757 99.759, 221.835 101.450 C 228.312 103.607, 236 109.646, 236 112.577 C 236 113.767, 235.257 113.661, 232.022 112.011 C 228.043 109.981, 228.043 109.981, 225.459 115.081 C 224.038 117.886, 221.103 122.103, 218.937 124.452 C 214.116 129.682, 214.077 128.895, 219.499 135.551 C 226.900 144.638, 228.056 147.784, 229.748 163.433 C 230.585 171.170, 231.623 177.892, 232.056 178.371 C 232.495 178.858, 234.860 178.554, 237.421 177.682 C 239.939 176.824, 242 176.450, 242 176.852 C 242 179.011, 232.214 186.397, 223.141 191.087 C 211.431 197.140, 207.405 201.119, 206.433 207.595 C 204.593 219.868, 212.158 227.267, 229.386 230.046 C 249.355 233.267, 264.421 228.151, 270.391 216.120 C 279.018 198.735, 275.222 178.470, 258.474 152.500 C 253.212 144.341, 247.317 131.998, 244.995 124.280 C 242.824 117.060, 242.824 117.060, 244.912 111.026 C 246.060 107.707, 247 104.748, 247 104.450 C 247 104.152, 243.147 102.059, 238.439 99.800 C 227.428 94.517, 214.571 92.988, 215.162 97.033 M 306.986 162.517 C 306.031 163.668, 305.941 166.135, 306.614 172.767 C 307.869 185.132, 307.574 210.440, 306.096 217.276 C 296.787 260.333, 263.769 303.618, 231.967 314.458 C 227.500 315.981, 227.500 315.981, 230 313.923 C 246.782 300.107, 257.533 289.291, 263.481 280.239 C 266.128 276.210, 266.251 275.528, 265.741 267.739 C 264.829 253.795, 258.847 244.491, 248.382 240.740 C 238.577 237.225, 238.238 237.495, 237.844 249.143 C 237.500 259.286, 237.500 259.286, 234 261.893 C 220.563 271.901, 215.211 279.679, 201.928 308.500 C 198.179 316.635, 194.149 322.783, 188.657 328.750 C 186.506 331.087, 184.915 333.037, 185.123 333.082 C 185.330 333.127, 186.850 333.369, 188.500 333.620 C 210.412 336.946, 222.715 347.490, 223.820 363.890 L 224.251 370.280 232.875 369.703 C 243.458 368.995, 251.665 367.118, 264.586 362.452 C 330.014 338.826, 363.830 263.317, 338.235 198 C 329.100 174.688, 312.515 155.855, 306.986 162.517"/><path class="otter-accent" fill-rule="evenodd" d="M 208 147.673 C 196.334 149.545, 164.145 154.396, 149.500 156.489 C 122.830 160.300, 123.891 159.337, 126.429 177.418 C 128.742 193.901, 128.373 193.300, 138.181 196.524 C 154.885 202.015, 162 209.476, 162 221.500 C 162 232.829, 156.432 239.510, 143 244.299 C 136.500 246.617, 136.500 246.617, 136.809 251.058 C 137.196 256.617, 140.797 260.411, 144.868 259.551 C 146.316 259.245, 153.125 258.139, 160 257.094 C 233.547 245.912, 230 246.775, 230 240.045 C 230 236.400, 230 236.400, 223.804 235.120 C 207.987 231.853, 199.599 223.464, 199.670 210.983 C 199.730 200.457, 205.028 193.222, 216.660 187.778 C 220.146 186.147, 223.251 184.402, 223.562 183.900 C 224.309 182.692, 220.166 153.178, 218.923 150.856 C 217.114 147.476, 214.314 146.660, 208 147.673"/></svg>';
+
+const svg16 = (d, w = 1.65, cls = "") =>
+  `<svg${cls ? ` class="${cls}"` : ""} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+const svg24 = (d, s = 18, w = 1.8) =>
+  `<svg viewBox="0 0 24 24" width="${s}" height="${s}" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+
+const PLUS_SVG = svg16('<path d="M8 3.2v9.6"/><path d="M3.2 8h9.6"/>', 1.8);
+const BACK_SVG = svg16('<path d="M10.5 3.5 6 8l4.5 4.5"/>', 1.7);
+const PENCIL_SVG = svg16(
+  '<path d="M11.3 2.7a1.5 1.5 0 0 1 2.1 2.1L5.8 12.4l-2.9.8.8-2.9 7.6-7.6Z"/>',
+  1.6,
+);
+const TRASH_SVG = svg16(
+  '<path d="M2.8 4.4h10.4"/><path d="M6.2 2.6h3.6"/><path d="M4.2 4.4l.6 8.2a1.3 1.3 0 0 0 1.3 1.2h3.8a1.3 1.3 0 0 0 1.3-1.2l.6-8.2"/>',
+  1.55,
+);
+const ARROW_RIGHT_SVG = svg16(
+  '<path d="M3.5 8h9"/><path d="M8.5 4 12.5 8 8.5 12"/>',
+  1.7,
+  "arrow-ic",
+);
+const CHECK_SVG = svg16('<path d="M3.6 8.3 6.6 11.3 12.6 5"/>', 1.9);
+const CHECK_CIRCLE_SVG = svg16(
+  '<circle cx="8" cy="8" r="6.25"/><path d="M5.4 8.2 7.2 10 10.7 6.3"/>',
+  1.8,
+);
+const CLOSE_SM_SVG = svg16('<path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>', 1.75);
+const CLOSE_SVG = svg24('<path d="M18 6L6 18M6 6l12 12"/>', 15, 1.9);
+const LOCK_SM_SVG = svg16(
+  '<rect x="3.5" y="7.2" width="9" height="6.2" rx="1.5"/><path d="M5.6 7.2V5.4a2.4 2.4 0 0 1 4.8 0v1.8"/>',
+  1.6,
+);
+const CLOCK_SVG = svg16('<circle cx="8" cy="8" r="5.8"/><path d="M8 5v3.2l2.1 1.3"/>', 1.55);
+const LINK_SVG = svg16(
+  '<path d="M6.8 9.2a3.2 3.2 0 0 0 4.5 0l1.6-1.6a3.2 3.2 0 0 0-4.5-4.5l-.9.9"/><path d="M9.2 6.8a3.2 3.2 0 0 0-4.5 0L3.1 8.4a3.2 3.2 0 0 0 4.5 4.5l.9-.9"/>',
+  1.6,
+  "paste-box-icon",
+);
+const CLIPBOARD_SVG = svg16(
+  '<path d="M6 3.2H4.6A1.4 1.4 0 0 0 3.2 4.6v8a1.4 1.4 0 0 0 1.4 1.4h6.8a1.4 1.4 0 0 0 1.4-1.4v-8a1.4 1.4 0 0 0-1.4-1.4H10"/><rect x="5.8" y="2" width="4.4" height="2.4" rx="0.8"/>',
+  1.55,
+);
+const KEY_SVG = svg16(
+  '<circle cx="5.4" cy="8" r="2.7"/><path d="M8.1 8h5.4"/><path d="M11.6 8v2.1"/><path d="M13.5 8v1.5"/>',
+  1.6,
+);
+const CHEVRON_DOWN_SVG = svg16('<path d="M4.2 6.2 8 10l3.8-3.8"/>', 1.7, "chevron-ic");
+const SWITCH_SVG = svg16('<path d="M3 5.2h8.8L9.6 3"/><path d="M13 10.8H4.2l2.2 2.2"/>', 1.65);
+const ALERT_SM_SVG = svg16(
+  '<circle cx="8" cy="8" r="6.25"/><path d="M8 5v3.4"/><circle cx="8" cy="10.9" r="0.55" fill="currentColor" stroke="none"/>',
+  1.7,
+);
+const RETRY_SVG = svg24('<path d="M21 12a9 9 0 1 1-2.64-6.36L21 8M21 3v5h-5"/>', 14, 1.9);
+const QR_SVG = svg24(
+  '<path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><rect x="8" y="8" width="3" height="3" rx="0.6"/><rect x="13" y="8" width="3" height="3" rx="0.6"/><rect x="8" y="13" width="3" height="3" rx="0.6"/><path d="M13 13h3v3"/>',
   18,
+  1.8,
 );
-const SPINNER_SVG = `<svg class="spin" viewBox="0 0 24 24" width="16" height="16" fill="none"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-opacity="0.18" stroke-width="2.2"/><path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>`;
-const P_CHECK = '<path d="M5 12.5l4.5 4.5L19 7.5"/>';
-const P_ALERT = '<circle cx="12" cy="12" r="9"/><path d="M12 8v4M12 16h.01"/>';
-const LOCK_SVG = svgIcon(
-  '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
-  12,
-);
-const CHECK_SVG = svgIcon(P_CHECK, 14, 2.2);
-const CHECK_SM_SVG = svgIcon(P_CHECK, 13, 2.4);
-const COMPUTER_SVG = svgIcon(
-  '<rect x="3" y="4" width="18" height="12" rx="2.2"/><path d="M8 20h8M12 16v4"/>',
-  17,
+const IMAGE_SVG = svg24(
+  '<rect x="3.5" y="4.5" width="17" height="15" rx="2.6"/><circle cx="9" cy="9.5" r="1.4"/><path d="m20.5 15.5-4.3-4.3a1.4 1.4 0 0 0-2 0L6.5 19"/>',
+  18,
   1.75,
 );
-const PLUS_SVG = svgIcon('<path d="M12 5v14M5 12h14"/>', 14, 2);
-const BACK_SVG = svgIcon('<path d="M15 18l-6-6 6-6"/>', 16, 1.9);
-const LINK_SVG = svgIcon(
-  '<path d="M10 13a5 5 0 0 0 7.07 0l2.83-2.83a5 5 0 0 0-7.07-7.07L11.2 4.7M14 11a5 5 0 0 0-7.07 0L4.1 13.83a5 5 0 0 0 7.07 7.07l1.6-1.6"/>',
+const IMAGE_SM_SVG = svg24(
+  '<rect x="3.5" y="4.5" width="17" height="15" rx="2.6"/><circle cx="9" cy="9.5" r="1.4"/><path d="m20.5 15.5-4.3-4.3a1.4 1.4 0 0 0-2 0L6.5 19"/>',
   14,
+  1.8,
 );
-const TRASH_SVG = svgIcon(
-  '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-13M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3"/>',
-  14.5,
-);
-const RETRY_SVG = svgIcon('<path d="M21 12a9 9 0 1 1-2.64-6.36L21 8M21 3v5h-5"/>', 14, 1.9);
-const ALERT_SM_SVG = svgIcon(P_ALERT, 15);
 const P_EYE = '<path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"/>';
-const EYE_SVG = svgIcon(`${P_EYE}<circle cx="12" cy="12" r="3"/>`, 14.5);
-const EYE_OFF_SVG = svgIcon(`${P_EYE}<path d="M3 3l18 18"/>`, 14.5);
-const QR_SVG = svgIcon(
-  '<path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M4 16v2a2 2 0 0 0 2 2h2M16 20h2a2 2 0 0 0 2-2v-2"/><rect x="8" y="8" width="3" height="3" rx="0.5"/><rect x="13" y="8" width="3" height="3" rx="0.5"/><rect x="8" y="13" width="3" height="3" rx="0.5"/><path d="M13 13h3v3"/>',
-  15,
-);
-const IMAGE_SVG = svgIcon(
-  '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="M21 15l-4.5-4.5L9 18"/>',
-  15,
-);
-const CHEVRON_SVG = svgIcon('<path d="M9 6l6 6-6 6"/>', 14, 1.9);
-const EDIT_SVG = svgIcon(
-  '<path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L8 18l-4 1 1-4 11.5-11.5z"/>',
-  13.5,
-);
-const CLOSE_SVG = svgIcon('<path d="M18 6L6 18M6 6l12 12"/>', 15, 1.9);
-const CAM_OFF_SVG = svgIcon(
+const EYE_SVG = svg24(`${P_EYE}<circle cx="12" cy="12" r="3"/>`, 14.5, 1.8);
+const EYE_OFF_SVG = svg24(`${P_EYE}<path d="M3 3l18 18"/>`, 14.5, 1.8);
+const SPINNER_SVG =
+  '<svg class="spin" viewBox="0 0 24 24" width="22" height="22" fill="none"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-opacity="0.22" stroke-width="2.2"/><path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>';
+const CAM_OFF_SVG = svg24(
   '<path d="M2 2l20 20M10.5 6h5.5l2 2h2a2 2 0 0 1 2 2v7.5M18 18H4a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2h2.5"/><path d="M14.5 14.5A3 3 0 0 1 9.5 10.5"/>',
   26,
   1.6,

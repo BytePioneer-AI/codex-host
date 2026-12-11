@@ -245,16 +245,28 @@ func writeNotFoundText(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func isImmutableShellAsset(urlPath string) bool {
+	clean := strings.TrimPrefix(urlPath, "/")
+	return clean == "cove-otter-day.webp" || clean == "cove-otter-night.webp"
+}
+
+func shellContentType(ext string) string {
+	if strings.EqualFold(ext, ".webp") {
+		return "image/webp"
+	}
+	return mime.TypeByExtension(ext)
+}
+
 func serveWebDirFile(w http.ResponseWriter, r *http.Request, target string, urlPath string) {
 	w.Header().Add("Vary", "Accept-Encoding")
-	if strings.Contains(urlPath, "/assets/") || strings.Contains(urlPath, "/preview/") {
+	if strings.Contains(urlPath, "/assets/") || strings.Contains(urlPath, "/preview/") || isImmutableShellAsset(urlPath) {
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	}
 	ae := r.Header.Get("Accept-Encoding")
 	if !strings.HasSuffix(target, ".br") && !strings.HasSuffix(target, ".gz") {
 		if strings.Contains(ae, "br") {
 			if info, err := os.Stat(target + ".br"); err == nil && !info.IsDir() {
-				if ct := mime.TypeByExtension(filepath.Ext(target)); ct != "" {
+				if ct := shellContentType(filepath.Ext(target)); ct != "" {
 					w.Header().Set("Content-Type", ct)
 				}
 				w.Header().Set("Content-Encoding", "br")
@@ -264,7 +276,7 @@ func serveWebDirFile(w http.ResponseWriter, r *http.Request, target string, urlP
 		}
 		if strings.Contains(ae, "gzip") {
 			if info, err := os.Stat(target + ".gz"); err == nil && !info.IsDir() {
-				if ct := mime.TypeByExtension(filepath.Ext(target)); ct != "" {
+				if ct := shellContentType(filepath.Ext(target)); ct != "" {
 					w.Header().Set("Content-Type", ct)
 				}
 				w.Header().Set("Content-Encoding", "gzip")
@@ -272,6 +284,9 @@ func serveWebDirFile(w http.ResponseWriter, r *http.Request, target string, urlP
 				return
 			}
 		}
+	}
+	if strings.EqualFold(filepath.Ext(target), ".webp") {
+		w.Header().Set("Content-Type", "image/webp")
 	}
 	http.ServeFile(w, r, target)
 }
@@ -291,6 +306,15 @@ func (s *Server) handleWebShell(w http.ResponseWriter, r *http.Request) {
 				if info, err := os.Stat(target); err == nil && !info.IsDir() {
 					serveWebDirFile(w, r, target, clean)
 					return
+				}
+			}
+			if isImmutableShellAsset(rel) {
+				assetTarget := filepath.Join(absRoot, "assets", filepath.FromSlash(rel))
+				if isWithinDir(absRoot, assetTarget) {
+					if info, err := os.Stat(assetTarget); err == nil && !info.IsDir() {
+						serveWebDirFile(w, r, assetTarget, clean)
+						return
+					}
 				}
 			}
 			if isReservedHostPath(clean) {
@@ -352,6 +376,8 @@ func buildCachedEmbeddedAsset(rel string, data []byte) *cachedEmbeddedAsset {
 	cacheControl := "public, max-age=300, stale-while-revalidate=86400"
 	if rel == "sw.js" || rel == "index.html" {
 		cacheControl = "no-cache"
+	} else if isImmutableShellAsset(rel) {
+		cacheControl = "public, max-age=31536000, immutable"
 	}
 	var gzBytes []byte
 	if len(data) >= 512 && isCompressibleShellExt(path.Ext(rel)) {
@@ -363,7 +389,7 @@ func buildCachedEmbeddedAsset(rel string, data []byte) *cachedEmbeddedAsset {
 		}
 	}
 	return &cachedEmbeddedAsset{
-		contentType:  mime.TypeByExtension(path.Ext(rel)),
+		contentType:  shellContentType(path.Ext(rel)),
 		cacheControl: cacheControl,
 		etag:         etag,
 		raw:          data,
@@ -387,7 +413,7 @@ func preloadEmbeddedAssets(fsys fs.FS) map[string]*cachedEmbeddedAsset {
 	})
 	// Custom embedded FS wrappers (such as webShellFS) may expose known entrypoints
 	// without supporting directory listing on ".".
-	for _, rel := range []string{"index.html", "sw.js"} {
+	for _, rel := range []string{"index.html", "sw.js", "cove-otter-day.webp", "cove-otter-night.webp"} {
 		if _, exists := cache[rel]; exists {
 			continue
 		}

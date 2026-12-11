@@ -49,6 +49,10 @@ HTTP 与 MCP 的以下参数及 JSON 结果和 CLI 对齐（HTTP 用 `threadId`�
 | HTTP | MCP | 参数与结果 |
 | --- | --- | --- |
 | `POST /v1/thread/send` | `thread_send` | `message`、可选布尔值 `interrupt`、`steer` 与 `mailbox`、`watch` 及正整数 `watchTimeoutMs` |
+| `POST /v1/thread/handoff/return` | `thread_handback` | `sourceThreadId` 把进展交回给 `targetThreadId`。可选 `lastTurnId` 和 `rebindGroupMembers`，需要 `dispatch` 权限 |
+| `POST /v1/thread/handoff/link` | `thread_handoff_link` | 插件提供 `sourceThreadId`、`targetThreadId`、`provider` 和可选的 `createdAtMs` 登记交接，需要 `dispatch` 权限 |
+| `POST /v1/thread/handoff/unlink` | `thread_handoff_unlink` | 按 `targetThreadId` 和 `provider` 撤下该插件登记的交接，需要 `dispatch` 权限 |
+| `POST /v1/thread/handoff/chain` | `thread_handoff_chain` | 传入本机 Thread，返回主对话、成员和连线，`read` 权限即可使用 |
 | `POST /v1/delegate/start` | `delegate_start` | 可选 `worktree`（新分支名）、`base`（Git ref）、`watch` 及 `watchTimeoutMs` |
 | `POST /v1/thread/watches` | `thread_watches` | 原样返回 Host 的 watches，含 `taskName`、`threadStatus`、`watchedForMs` |
 | `POST /v1/thread/unwatch` | `thread_unwatch` | 可选 `threadId`；HTTP 可给 `notifyThreadId`（只能是调用客户端或 Thread，省略时为调用客户端），MCP 固定为调用客户端；返回 `removed` 与 `inFlight` |
@@ -105,7 +109,7 @@ Rarely needed: debugging only. Exports the full Thread to a JSON file and return
 ## 登记与认证
 
 - `codexhost client add <name> [--scope read|dispatch]` 生成 `chc_` 开头的随机令牌并只输出一次；`client list` 列出名称、登记时间与权限范围；`client set <name> --scope read|dispatch` 修改权限范围，令牌不变，下一次请求生效；`client remove` 立即吊销。
-- 权限范围在执行前由外部监听的路由统一检查，HTTP 与 MCP 工具走同一处。`read` 只能使用 `host info`、`project list`、`harness list`、`harness inspect`、`harness account list`、`thread read`、`thread file`、`thread wait`、`thread watches`、`thread list` 与事件（`/v1/events`、`/v1/events/poll`）；其余路由（`delegate start`、`thread send`、`answer`、`export`、`cancel`、`watch`、`unwatch`、`harness recycle`，以及以后新增的路由）需要 `dispatch`，`read` 客户端调用时返回 `FORBIDDEN`，不改变任何 Thread。
+- 权限范围在执行前由外部监听的路由统一检查，HTTP 与 MCP 工具走同一处。`read` 可以使用 `host info`、`project list`、`harness list`、`harness inspect`、`harness account list`、`thread read`、`thread file`、`thread wait`、`thread watches`、`thread list`、交接链查询与事件（`/v1/events`、`/v1/events/poll`）。修改会话、订阅或交接关系需要 `dispatch`。权限不足时返回 `FORBIDDEN`。
 - `client add` 默认 `dispatch`；权限范围出现之前登记的客户端与自动认证的 `local-cli` 都按 `dispatch` 处理。
 - 登记保存在 `<数据目录>/external-clients.json`（默认 `~/.codexhost`，仅当前用户可读写），只存加盐 SHA-256 摘要。CLI 直接编辑该文件，因此 Runtime 未运行时也能登记；Runtime 按文件修改时间重读，删除在下一次请求生效。
 - 名称只允许小写字母、数字和连字符，同时用作事件日志的目录名；`local-cli` 保留给自动认证的本机 CLI。

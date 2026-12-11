@@ -13,6 +13,7 @@ const FREE_TEXT_OPTIONS: ReadonlySet<string> = new Set([
 const BOOLEAN_SWITCH_OPTIONS: ReadonlySet<string> = new Set(["--interrupt", "--notice", "--clear"]);
 /** Boolean options that are `true` alone and take `true`/`false` only when that word follows. */
 const BOOLEAN_VALUE_OR_SWITCH_OPTIONS: ReadonlySet<string> = new Set([
+  "--rebind-group-members",
   "--refresh",
   "--refresh-account",
 ]);

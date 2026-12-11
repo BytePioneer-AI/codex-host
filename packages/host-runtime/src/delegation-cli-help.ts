@@ -40,7 +40,7 @@ Read a file explicitly linked in the latest final report, inside the Thread work
 Register a named external client for HTTP/MCP or a separate CLI identity. Normal same-user CLI calls authenticate automatically and do not need registration. Prints the client token once; it is not stored in a readable form and cannot be shown again.
 The client sets CODEXHOST_CLIENT_TOKEN (or CODEXHOST_CLIENT_TOKEN_FILE) and then uses the same delegate, thread and harness commands, or the MCP endpoint, against the external client listener (127.0.0.1:4398 unless CODEXHOST_EXTERNAL_CLIENT_PORT says otherwise).
 Names use lowercase letters, digits and hyphens; local-cli is reserved.
---scope read allows host info, project list, harness list, inspect and account list, thread read, file, wait, list and watches, group list, read and memory read, and events only. dispatch (default) also allows delegate start, thread send, answer, export, cancel and watch, harness recycle, and group post, reset, member rebind, member reset and memory update; a read client gets FORBIDDEN for those.`,
+--scope read allows host info, project list, harness list, inspect and account list, thread read, file, wait, list, handoff chain and watches, group list, read and memory read, and events only. dispatch (default) also allows delegate start, thread send, handback, handoff link/unlink, answer, export, cancel and watch, harness recycle, and group post, reset, member rebind, member reset and memory update; a read client gets FORBIDDEN for those.`,
   "client set": `codexhost client set <name> --scope read|dispatch
 Change a client's scope. Takes effect on its next request; the token stays the same.`,
   events: `codexhost events [--after <id>] [--limit <n>] [--follow true|false]
@@ -85,6 +85,9 @@ In a managed session (Host Runtime credentials with a calling Thread), --watch d
 --ref records where the work came from, such as an issue URL; repeat it for several. Absolute URIs only, at most 16 per Thread; credentials in a URI are removed. A child inherits its parent Thread's references.
 An external client that omits --parent-thread starts the work as itself (parent client:<name>) and must pass --cwd.
 The response confirms cwd and parent. Use its Thread reference with thread read, wait, send, cancel, or watch.`,
+  "thread handback": `codexhost thread handback <source> --to <target> [--last-turn-id <id>] [--rebind-group-members [true|false]] [--format json|compact|text]
+把本机交接链上的最新进展交回给较早的空闲对话。目标重新成为主对话，下次发送消息时继续工作。--last-turn-id 校验来源最后一个已完成的轮次。--rebind-group-members 同步换回目标原有的群聊座位。
+Return progress since the last handoff to an earlier idle Thread in the same local chain. The target becomes the head and resumes work on its next message. --last-turn-id checks the last completed source Turn. --rebind-group-members also restores the target's original group seats.`,
   "thread send": `codexhost thread send <thread> (--message <text> | --message-file <path|->) [--host <hostId>] [--interrupt] [--steer true|false] [--mailbox true|false] [--watch true|false] [--watch-timeout-ms <n>] [--format json|compact|text]
 Start a new Turn in a writable Thread and return after submission. Accepts thread://<id>?hostId=<encoded-host-id> or --host <remote-peer:id> for paired Peers.
 A Desktop SSH link also works from a Codex or external Harness Thread when the Runtime confirms that the caller is running on the same SSH Host. Use a local Thread ID for --watch on that Host.
@@ -174,6 +177,7 @@ export const DELEGATION_HELP = `usage:
   codexhost delegate start (--harness <id> | --role <slug>) (--task <text> | --task-file <path|->)
   codexhost thread send <thread> (--message <text> | --message-file <path|->) [--interrupt] [--steer true|false] [--mailbox true] [--watch true]
   codexhost thread cancel <thread>
+  codexhost thread handback <source> --to <target>
   codexhost thread read <thread>
   codexhost thread export <thread> (rarely needed)
   codexhost thread wait <thread>

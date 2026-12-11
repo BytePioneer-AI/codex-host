@@ -64,6 +64,7 @@ describe("delegation Skill installation", () => {
   });
 
   it.each([
+    ["v17 Skill before thread handback", "codexhost-delegation-v17.md"],
     [
       "v16 Skill before default delegate watch and watch-all guidance",
       "codexhost-delegation-v16.md",
@@ -126,7 +127,7 @@ describe("delegation Skill installation", () => {
   });
 
   it("scopes delegation requests to CodexHost and points execution to the authoritative help", () => {
-    expect(CODEXHOST_DELEGATION_SKILL).toContain("version: 17");
+    expect(CODEXHOST_DELEGATION_SKILL).toContain("version: 18");
     expect(CODEXHOST_DELEGATION_SKILL).toContain("Use in a CodexHost-managed session");
     expect(CODEXHOST_DELEGATION_SKILL).toContain(
       "when the user explicitly requests\n  delegation or Thread operations through the codexhost CLI bridge",

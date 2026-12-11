@@ -570,6 +570,13 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
     );
   }
 
+  get handoffs() {
+    return (
+      this.#harnessCatalog?.handoffs ??
+      [...this.#registrations].find((registration) => registration.handoffs)?.handoffs
+    );
+  }
+
   get size(): number {
     return this.#registrations.size;
   }
@@ -1115,6 +1122,10 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
           ? authContext.boundThreadId
           : callerThreadId;
     return this.#watchService.mail({ ...local, ...(from ? { from } : {}) });
+  }
+
+  handoffNotifications(sourceId: string, targetId: string, runningChildIds: readonly string[]) {
+    return this.#watchService.handoffNotifications(sourceId, targetId, runningChildIds);
   }
 
   /** Stops watching in this process; stored watches resume in the next Runtime. */

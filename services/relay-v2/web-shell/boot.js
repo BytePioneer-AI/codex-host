@@ -18,6 +18,7 @@ import {
   verifySha256Sri,
 } from "./crypto.js";
 import { RelayV2MuxSession, buildRelayInfoUrl } from "./mux.js";
+import { decodeQrFromImageFile, decodeQrFromSource } from "./qr.js";
 
 const STORAGE_KEY = "codexhost.relayV2.hosts.v1";
 const ACTIVE_HOST_KEY = "codexhost.relayV2.activeHost.v1";
@@ -136,22 +137,36 @@ const I18N = {
     btnRemove: "移除",
     btnAddHost: "添加电脑",
     btnBack: "返回",
+    btnClose: "关闭",
     btnCancel: "取消",
     btnPaste: "粘贴",
     hostsTitle: "已保存的电脑",
     hostsSavedCount: "已保存 {n} 台",
     addTitle: "添加电脑",
     addEmptyTitle: "连接你的电脑",
-    addEmptyDesc: "在桌面端「设置 → 连接设备」复制配对链接，或填写下方凭证。",
     pasteLinkLabel: "粘贴配对链接",
-    pasteLinkMeta: "自动识别参数",
+    pasteLinkMeta: "自动识别官方与自建链路",
     pasteLinkPlaceholder: "app.chost.dev/#v=2...",
-    pasteLinkHint: "官方中转与自建中转链接均可自动识别。",
-    orManual: "或手动填写凭证",
+    pasteLinkHint: "在电脑端「设置 → 远程访问」复制配对链接，粘贴即可连接",
+    pasteInvalidLink: "未识别到有效的配对链接，请确认包含 #v=2 配对参数。",
+    btnScanQr: "扫码添加",
+    btnUploadQr: "识别二维码图片",
+    qrTitle: "扫码添加",
+    qrStatusStarting: "正在开启摄像头…",
+    qrStatusScanning: "正在扫描",
+    qrStatusError: "摄像头不可用",
+    qrHint: "将电脑端「设置 → 远程访问」中的配对二维码置于框内",
+    qrChooseImage: "从相册选择二维码",
+    qrBackToPaste: "返回粘贴",
+    qrCameraDenied: "无法访问摄像头，请允许相机权限，或直接选择二维码图片。",
+    qrCameraUnavailable: "当前浏览器或环境无法开启摄像头，请直接选择二维码图片或粘贴链接。",
+    qrNotFound: "未在图片中识别到二维码，请换一张清晰截图重试。",
+    qrInvalidLink: "二维码内容不是有效的 CodexHost 配对链接。",
+    manualToggle: "手动填写电脑 ID 与密钥",
     relayModeLabel: "中转线路",
     relayOfficial: "官方中转",
     relaySelfHosted: "自建中转",
-    relaySelfLabel: "自建中转地址",
+    relaySelfLabel: "中转地址",
     relaySelfPlaceholder: "https://relay.example.com",
     relaySelfHint: "支持域名、IP 或自定义端口。",
     pinLabel: "SPKI 证书指纹",
@@ -163,18 +178,19 @@ const I18N = {
     keyLabel: "访问密钥",
     keyPlaceholder: "输入目标电脑的访问密钥",
     nameLabel: "备注名称",
+    nameEditableHint: "可顺手修改",
     optionalLabel: "可选",
     namePlaceholder: "例如 办公室 Mac Studio",
     manualSubmit: "保存并连接",
     hintOfficialReady: "默认走官方中转 · 零配置",
     hintSelfHosted: "连接至自定义自建中转",
     hintParsedReady: "端到端密钥校验就绪",
-    parsedBanner: "已自动识别配对链接，确认后即可直连",
-    parsedRepaste: "重新粘贴",
-    parsedReady: "参数就绪",
+    parsedBanner: "已识别配对链接",
+    parsedRepaste: "重新粘贴 / 重新扫码",
+    parsedReady: "就绪",
     parsedRelayOfficial: "官方默认",
     parsedRelaySelf: "自建中转",
-    parsedSaveNote: "确认无误后将保存至本机浏览器",
+    parsedRelaySpki: "SPKI 已固定",
     parsedEditRaw: "修改原始参数",
     parsedPinLabel: "SPKI 指纹",
     invalidForm: "请填写有效的中转地址、电脑 ID 与访问密钥。",
@@ -244,23 +260,36 @@ const I18N = {
     btnRemove: "Remove",
     btnAddHost: "Add computer",
     btnBack: "Back",
+    btnClose: "Close",
     btnCancel: "Cancel",
     btnPaste: "Paste",
     hostsTitle: "Saved computers",
     hostsSavedCount: "{n} saved",
     addTitle: "Add computer",
     addEmptyTitle: "Connect your computer",
-    addEmptyDesc:
-      "Copy a pairing link from desktop Settings → Connect Devices, or enter credentials below.",
     pasteLinkLabel: "Paste pairing link",
-    pasteLinkMeta: "Auto-detect",
+    pasteLinkMeta: "Auto-detects official & self-hosted",
     pasteLinkPlaceholder: "app.chost.dev/#v=2...",
-    pasteLinkHint: "Works with both official and self-hosted relay links.",
-    orManual: "or enter credentials manually",
+    pasteLinkHint: "Copy a pairing link from Settings → Remote Access on your computer.",
+    pasteInvalidLink: "Not a valid pairing link. Make sure it includes #v=2 parameters.",
+    btnScanQr: "Scan QR code",
+    btnUploadQr: "Upload QR image",
+    qrTitle: "Scan QR code",
+    qrStatusStarting: "Starting camera…",
+    qrStatusScanning: "Scanning",
+    qrStatusError: "Camera unavailable",
+    qrHint: "Align the QR code from Settings → Remote Access inside the frame.",
+    qrChooseImage: "Choose QR image",
+    qrBackToPaste: "Back",
+    qrCameraDenied: "Camera access denied. Allow permission or choose a QR image instead.",
+    qrCameraUnavailable: "Camera scanning is unavailable here. Choose a QR image or paste a link.",
+    qrNotFound: "No QR code found in this image. Try a clearer screenshot.",
+    qrInvalidLink: "This QR code is not a valid CodexHost pairing link.",
+    manualToggle: "Enter computer ID & key manually",
     relayModeLabel: "Relay",
     relayOfficial: "Official",
     relaySelfHosted: "Self-hosted",
-    relaySelfLabel: "Self-hosted relay URL",
+    relaySelfLabel: "Relay URL",
     relaySelfPlaceholder: "https://relay.example.com",
     relaySelfHint: "Supports domain, IP literal, or custom port.",
     pinLabel: "SPKI pin",
@@ -272,18 +301,19 @@ const I18N = {
     keyLabel: "Access key",
     keyPlaceholder: "Enter computer access key",
     nameLabel: "Label",
+    nameEditableHint: "Editable",
     optionalLabel: "optional",
     namePlaceholder: "e.g. Office Mac Studio",
     manualSubmit: "Save & connect",
     hintOfficialReady: "Official relay · zero setup",
     hintSelfHosted: "Custom self-hosted relay",
     hintParsedReady: "Encrypted credentials ready",
-    parsedBanner: "Pairing link detected — confirm to connect",
-    parsedRepaste: "Re-paste",
+    parsedBanner: "Pairing link recognized",
+    parsedRepaste: "Re-paste / re-scan",
     parsedReady: "Ready",
     parsedRelayOfficial: "Official",
     parsedRelaySelf: "Self-hosted",
-    parsedSaveNote: "Saved locally in this browser after confirmation",
+    parsedRelaySpki: "SPKI pinned",
     parsedEditRaw: "Edit raw fields",
     parsedPinLabel: "SPKI pin",
     invalidForm: "Enter a valid relay URL, computer ID, and access key.",
@@ -4698,6 +4728,15 @@ export class ShellApp {
     this.retryCountdownTimer = null;
     this.retryRemainingSec = 0;
     this.showManualForm = false;
+    this.manualExpanded = false;
+    this.qrScannerOpen = false;
+    this.qrStatus = "idle"; // idle | starting | scanning | error
+    this.qrError = "";
+    this._qrStream = null;
+    this._qrTimer = null;
+    this._qrCanvas = null;
+    this._qrScanBusy = false;
+    this._qrScanToken = 0;
     this.relayMode = "official"; // "official" | "self-hosted"
     this.showKey = false;
     this.formError = "";
@@ -4748,6 +4787,7 @@ export class ShellApp {
       void this.swBridge?.verifyOrRebind();
     };
     const suspendBridge = () => {
+      this._stopQrScanner();
       this.swBridge?.suspend();
     };
     document.addEventListener("visibilitychange", () => {
@@ -4825,6 +4865,7 @@ export class ShellApp {
   }
 
   signOut() {
+    this._stopQrScanner();
     this._stopCountdown();
     const profile = this.activeProfile;
     saveActiveHostRef(null);
@@ -4853,6 +4894,7 @@ export class ShellApp {
   }
 
   switchHost() {
+    this._stopQrScanner();
     this._stopCountdown();
     saveActiveHostRef(null);
     if (this.session) {
@@ -4875,6 +4917,7 @@ export class ShellApp {
   }
 
   connect(profile) {
+    this._stopQrScanner();
     this._stopCountdown();
     if (this.session) {
       this.session.close();
@@ -5154,17 +5197,162 @@ export class ShellApp {
   }
 
   _resetForm() {
+    this._stopQrScanner();
+    this.manualExpanded = false;
     this.relayMode = "official";
     this.showKey = false;
     this.formError = "";
+    this.qrError = "";
     this.parsedFromLink = false;
     this.editingParsed = false;
     this.formState = { paste: "", relayUrl: "", hostId: "", key: "", pin: "", label: "" };
   }
 
+  _stopQrScanner() {
+    this._qrScanToken += 1;
+    if (this._qrTimer !== null) {
+      clearTimeout(this._qrTimer);
+      this._qrTimer = null;
+    }
+    if (this._qrStream) {
+      try {
+        for (const track of this._qrStream.getTracks()) {
+          track.stop();
+        }
+      } catch {
+        // ignore
+      }
+      this._qrStream = null;
+    }
+    this._qrScanBusy = false;
+    this.qrScannerOpen = false;
+    this.qrStatus = "idle";
+  }
+
+  async _startQrScanner() {
+    this._stopQrScanner();
+    const token = ++this._qrScanToken;
+    this.qrScannerOpen = true;
+    this.qrStatus = "starting";
+    this.qrError = "";
+    this.formError = "";
+    this.render();
+
+    const getUserMedia = navigator?.mediaDevices?.getUserMedia?.bind(navigator.mediaDevices);
+    if (!getUserMedia) {
+      if (token !== this._qrScanToken || !this.qrScannerOpen) return;
+      this.qrStatus = "error";
+      this.qrError = t("qrCameraUnavailable");
+      this.render();
+      return;
+    }
+
+    let stream = null;
+    try {
+      try {
+        stream = await getUserMedia({
+          video: { facingMode: { ideal: "environment" } },
+          audio: false,
+        });
+      } catch (firstErr) {
+        if (firstErr?.name === "NotAllowedError" || firstErr?.name === "PermissionDeniedError") {
+          throw firstErr;
+        }
+        stream = await getUserMedia({ video: true, audio: false });
+      }
+    } catch (err) {
+      if (token !== this._qrScanToken || !this.qrScannerOpen) return;
+      const denied = err?.name === "NotAllowedError" || err?.name === "PermissionDeniedError";
+      this.qrStatus = "error";
+      this.qrError = denied ? t("qrCameraDenied") : t("qrCameraUnavailable");
+      this.render();
+      return;
+    }
+
+    if (token !== this._qrScanToken || !this.qrScannerOpen) {
+      try {
+        for (const track of stream.getTracks()) track.stop();
+      } catch {
+        // ignore
+      }
+      return;
+    }
+
+    this._qrStream = stream;
+    this.qrStatus = "scanning";
+    this.render();
+    this._scheduleQrFrame(token);
+  }
+
+  _scheduleQrFrame(token) {
+    if (token !== this._qrScanToken || !this.qrScannerOpen || this.qrStatus !== "scanning") return;
+    if (this._qrTimer !== null) clearTimeout(this._qrTimer);
+    this._qrTimer = setTimeout(() => {
+      this._qrTimer = null;
+      void this._scanQrVideoTick(token);
+    }, 150);
+  }
+
+  async _scanQrVideoTick(token) {
+    if (token !== this._qrScanToken || !this.qrScannerOpen || this.qrStatus !== "scanning") return;
+    if (this._qrScanBusy) {
+      this._scheduleQrFrame(token);
+      return;
+    }
+    const video = this.root?.querySelector("[data-qr-video]");
+    if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
+      this._scheduleQrFrame(token);
+      return;
+    }
+    this._qrScanBusy = true;
+    try {
+      if (!this._qrCanvas && typeof document !== "undefined") {
+        this._qrCanvas = document.createElement("canvas");
+      }
+      const decoded = await decodeQrFromSource(video, { maxDim: 800, canvas: this._qrCanvas });
+      if (token !== this._qrScanToken || !this.qrScannerOpen) return;
+      if (decoded) {
+        if (this._applyParsedLink(decoded)) return;
+        this.formError = t("qrInvalidLink");
+        const errBox = this.root?.querySelector("[data-qr-inline-err]");
+        const errText = this.root?.querySelector("[data-qr-inline-err-text]");
+        if (errBox && errText) {
+          errText.textContent = this.formError;
+          errBox.hidden = false;
+        }
+      }
+    } catch {
+      // Ignore transient frame read failures and continue scanning.
+    } finally {
+      this._qrScanBusy = false;
+    }
+    this._scheduleQrFrame(token);
+  }
+
+  async _handleQrImageFile(file) {
+    if (!file) return;
+    this.formError = "";
+    try {
+      const decoded = await decodeQrFromImageFile(file);
+      if (!decoded) {
+        this.formError = t("qrNotFound");
+        this.render();
+        return;
+      }
+      if (!this._applyParsedLink(decoded)) {
+        this.formError = t("qrInvalidLink");
+        this.render();
+      }
+    } catch {
+      this.formError = t("qrNotFound");
+      this.render();
+    }
+  }
+
   _applyParsedLink(rawValue) {
     const parsed = parseFragmentProfile(rawValue);
     if (!parsed) return false;
+    this._stopQrScanner();
     const official = isOfficialRelayUrl(parsed.relayUrl);
     this.relayMode = official ? "official" : "self-hosted";
     Object.assign(this.formState, {
@@ -5177,7 +5365,9 @@ export class ShellApp {
     });
     this.parsedFromLink = true;
     this.editingParsed = false;
+    this.manualExpanded = false;
     this.formError = "";
+    this.qrError = "";
     this.render();
     return true;
   }
@@ -5416,6 +5606,75 @@ export class ShellApp {
     const canSubmit = this._canSubmitManual();
     const showParsedSummary = this.parsedFromLink && !this.editingParsed;
 
+    if (this.qrScannerOpen) {
+      const isScanning = this.qrStatus === "scanning";
+      const isError = this.qrStatus === "error";
+      const statusDot = isScanning ? "ok" : isError ? "err" : "warn";
+      const statusText = isScanning
+        ? t("qrStatusScanning")
+        : isError
+          ? t("qrStatusError")
+          : t("qrStatusStarting");
+
+      return `
+        <div class="add-head">
+          <div class="add-head-left">
+            <h1 class="ptitle">${escapeHtml(t("qrTitle"))}</h1>
+            <span class="status-ind"><span class="sdot ${statusDot}" aria-hidden="true"></span><span>${escapeHtml(statusText)}</span></span>
+          </div>
+          <button type="button" class="close-btn" data-action="close-qr-scanner" aria-label="${escapeAttr(t("btnClose"))}" title="${escapeAttr(t("btnClose"))}">${CLOSE_SVG}</button>
+        </div>
+
+        <div class="qr-scanner">
+          <div class="qr-stage">
+            <video class="qr-video" data-qr-video playsinline muted autoplay ${isScanning ? "" : "hidden"}></video>
+            ${
+              isScanning
+                ? `
+              <div class="qr-reticle-wrap" aria-hidden="true">
+                <div class="qr-reticle">
+                  <span class="qr-corner tl"></span>
+                  <span class="qr-corner tr"></span>
+                  <span class="qr-corner bl"></span>
+                  <span class="qr-corner br"></span>
+                  <span class="qr-scanline"></span>
+                </div>
+              </div>
+            `
+                : isError
+                  ? `
+              <div class="qr-placeholder">
+                <span class="qr-placeholder-ico" aria-hidden="true">${CAM_OFF_SVG}</span>
+                <p class="qr-placeholder-txt">${escapeHtml(this.qrError || t("qrCameraUnavailable"))}</p>
+              </div>
+            `
+                  : `
+              <div class="qr-placeholder">
+                <span class="spin-wrap qr-spin" aria-hidden="true">${SPINNER_SVG}</span>
+                <p class="qr-placeholder-txt">${escapeHtml(t("qrStatusStarting"))}</p>
+              </div>
+            `
+            }
+          </div>
+
+          <p class="fnote">${escapeHtml(t("qrHint"))}</p>
+
+          <div class="notice err" role="alert" data-qr-inline-err ${this.formError ? "" : "hidden"}>
+            <span class="notice-main"><span class="bico" aria-hidden="true">${ALERT_SM_SVG}</span><span data-qr-inline-err-text>${escapeHtml(this.formError)}</span></span>
+          </div>
+
+          <input type="file" accept="image/*" hidden data-qr-file />
+
+          <div class="qr-foot">
+            <button type="button" class="btn ${isError ? "pri" : "sec"}" data-action="pick-qr-image">
+              ${IMAGE_SVG}<span>${escapeHtml(t("qrChooseImage"))}</span>
+            </button>
+            <button type="button" class="btn sec" data-action="close-qr-scanner">${escapeHtml(t("qrBackToPaste"))}</button>
+          </div>
+        </div>
+      `;
+    }
+
     const headHtml = hasSaved
       ? `
         <div class="add-head">
@@ -5427,17 +5686,26 @@ export class ShellApp {
         </div>
       `
       : `
-        <div class="load-head">
+        <div class="add-head">
           <h1 class="ptitle">${escapeHtml(t("addEmptyTitle"))}</h1>
-          <p class="desc">${escapeHtml(t("addEmptyDesc"))}</p>
         </div>
       `;
 
     if (showParsedSummary) {
       const effectiveRelay = isSelfHosted ? this.formState.relayUrl.trim() : OFFICIAL_RELAY_URL;
       const relayHost = formatRelayHost(effectiveRelay);
-      const relayTagText = isSelfHosted ? t("parsedRelaySelf") : t("parsedRelayOfficial");
-      const displayName = this.formState.label || shortHostLabel(this.formState.hostId);
+      const hasPin = Boolean(this.formState.pin.trim());
+      const relayTagText = !isSelfHosted
+        ? t("parsedRelayOfficial")
+        : hasPin
+          ? t("parsedRelaySpki")
+          : t("parsedRelaySelf");
+      const relayDotTone = !isSelfHosted || hasPin ? "ok" : "";
+      const existingHost = hosts.find(
+        (h) => h.hostId === this.formState.hostId && h.relayUrl === effectiveRelay,
+      );
+      const displayName =
+        this.formState.label || existingHost?.label || shortHostLabel(this.formState.hostId);
       const keyDisplay = this.showKey ? this.formState.key : maskAccessKey(this.formState.key);
 
       return `
@@ -5445,22 +5713,26 @@ export class ShellApp {
         <form class="add-form" data-manual-form>
           <div class="notice ok" role="status">
             <span class="notice-main"><span class="bico" aria-hidden="true">${CHECK_SVG}</span><span>${escapeHtml(t("parsedBanner"))}</span></span>
-            <button type="button" class="link-btn" data-action="repaste-link">${escapeHtml(t("parsedRepaste"))}</button>
+            <span class="notice-tag">${escapeHtml(t("parsedReady"))}</span>
           </div>
 
-          <div class="parsed-head">
-            <div class="parsed-name-wrap">
-              <span class="parsed-ico" aria-hidden="true">${COMPUTER_SVG}</span>
-              <input type="text" name="label" class="parsed-name-inp" value="${escapeAttr(displayName)}" aria-label="${escapeAttr(t("nameLabel"))}" autocomplete="off" enterkeyhint="go" />
+          <div class="parsed-name-fld">
+            <div class="flbl-row">
+              <label class="flbl" for="ch-parsed-label">${escapeHtml(t("nameLabel"))}</label>
+              <span class="fopt">${escapeHtml(t("nameEditableHint"))}</span>
             </div>
-            <span class="status-ind"><span class="sdot ok" aria-hidden="true"></span><span>${escapeHtml(t("parsedReady"))}</span></span>
+            <div class="iwrap">
+              <span class="ilead" aria-hidden="true">${COMPUTER_SVG}</span>
+              <input id="ch-parsed-label" type="text" name="label" class="inp lead trail" value="${escapeAttr(displayName)}" placeholder="${escapeAttr(t("namePlaceholder"))}" autocomplete="off" enterkeyhint="go" />
+              <button type="button" class="itrail" data-action="focus-label" aria-label="${escapeAttr(t("nameLabel"))}" title="${escapeAttr(t("nameEditableHint"))}">${EDIT_SVG}</button>
+            </div>
           </div>
 
           <dl class="diag">
             <dt>${escapeHtml(t("relayModeLabel"))}</dt>
             <dd>
               <span class="mono">${escapeHtml(relayHost)}</span>
-              <span class="status-ind"><span class="sdot ${isSelfHosted ? "" : "ok"}" aria-hidden="true"></span><span>${escapeHtml(relayTagText)}</span></span>
+              <span class="status-ind"><span class="sdot ${relayDotTone}" aria-hidden="true"></span><span>${escapeHtml(relayTagText)}</span></span>
             </dd>
             <dt>${escapeHtml(t("hostLabel"))}</dt>
             <dd><span class="mono">${escapeHtml(this.formState.hostId)}</span></dd>
@@ -5472,15 +5744,15 @@ export class ShellApp {
               </span>
             </dd>
             ${
-              this.formState.pin.trim()
+              hasPin
                 ? `<dt>${escapeHtml(t("parsedPinLabel"))}</dt><dd><span class="mono">${escapeHtml(truncateHostId(this.formState.pin.trim()))}</span></dd>`
                 : ""
             }
           </dl>
 
           <div class="parsed-util">
-            <span>${escapeHtml(t("parsedSaveNote"))}</span>
             <button type="button" class="link-btn muted" data-action="edit-parsed">${escapeHtml(t("parsedEditRaw"))}</button>
+            <button type="button" class="link-btn muted" data-action="repaste-link">${escapeHtml(t("parsedRepaste"))}</button>
           </div>
 
           ${this.formError ? `<div class="notice err" role="alert"><span class="notice-main"><span class="bico" aria-hidden="true">${ALERT_SM_SVG}</span><span>${escapeHtml(this.formError)}</span></span></div>` : ""}
@@ -5506,84 +5778,113 @@ export class ShellApp {
           </div>
           <div class="iwrap">
             <span class="ilead" aria-hidden="true">${LINK_SVG}</span>
-            <input id="ch-paste" type="text" name="paste" class="inp lead trail-txt mono" value="${escapeAttr(this.formState.paste)}" placeholder="${escapeAttr(t("pasteLinkPlaceholder"))}" ${NO_AUTO} enterkeyhint="next" />
+            <input id="ch-paste" type="text" name="paste" class="inp lead trail-txt mono" value="${escapeAttr(this.formState.paste)}" placeholder="${escapeAttr(t("pasteLinkPlaceholder"))}" ${NO_AUTO} enterkeyhint="go" />
             <button type="button" class="itrail paste-btn" data-action="paste-clipboard">${escapeHtml(t("btnPaste"))}</button>
           </div>
           <span class="fnote">${escapeHtml(t("pasteLinkHint"))}</span>
         </div>
 
-        <div class="ordiv" aria-hidden="true"><span>${escapeHtml(t("orManual"))}</span></div>
-
-        <div class="mode-row">
-          <div class="mode-left">
-            <span class="flbl">${escapeHtml(t("relayModeLabel"))}</span>
-            ${
-              !isSelfHosted
-                ? `<span class="status-ind"><span class="sdot ok" aria-hidden="true"></span><span class="mono">${OFFICIAL_RELAY_HOST}</span></span>`
-                : ""
-            }
-          </div>
-          <div class="seg" role="tablist" aria-label="${escapeAttr(t("relayModeLabel"))}">
-            <button type="button" role="tab" class="seg-btn ${!isSelfHosted ? "on" : ""}" aria-selected="${!isSelfHosted}" data-action="set-relay-mode" data-mode="official">${escapeHtml(t("relayOfficial"))}</button>
-            <button type="button" role="tab" class="seg-btn ${isSelfHosted ? "on" : ""}" aria-selected="${isSelfHosted}" data-action="set-relay-mode" data-mode="self-hosted">${escapeHtml(t("relaySelfHosted"))}</button>
-          </div>
+        <div class="qr-actions">
+          <button type="button" class="btn sec qr-act-btn" data-action="open-qr-scanner">
+            ${QR_SVG}<span>${escapeHtml(t("btnScanQr"))}</span>
+          </button>
+          <button type="button" class="btn sec qr-act-btn" data-action="pick-qr-image">
+            ${IMAGE_SVG}<span>${escapeHtml(t("btnUploadQr"))}</span>
+          </button>
+          <input type="file" accept="image/*" hidden data-qr-file />
         </div>
 
-        <div class="fields-stack">
-          ${
-            isSelfHosted
-              ? `
-            <label class="fld">
-              <span class="flbl">${escapeHtml(t("relaySelfLabel"))}</span>
-              <input type="url" name="relayUrl" class="inp mono" value="${escapeAttr(this.formState.relayUrl)}" placeholder="${escapeAttr(t("relaySelfPlaceholder"))}" ${NO_AUTO} required />
-              <span class="fnote">${escapeHtml(t("relaySelfHint"))}</span>
-            </label>
-          `
-              : ""
-          }
+        ${
+          !this.manualExpanded && this.formError
+            ? `<div class="notice err" role="alert"><span class="notice-main"><span class="bico" aria-hidden="true">${ALERT_SM_SVG}</span><span>${escapeHtml(this.formError)}</span></span></div>`
+            : ""
+        }
+
+        <div class="manual-wrap">
+          <button type="button" class="disclosure-btn" data-action="toggle-manual-fields" aria-expanded="${this.manualExpanded}" aria-controls="ch-manual-section">
+            <span>${escapeHtml(t("manualToggle"))}</span>
+            <span class="disclosure-chev" aria-hidden="true">${CHEVRON_SVG}</span>
+          </button>
 
           ${
-            showPin
+            this.manualExpanded
               ? `
-            <label class="fld">
-              <div class="flbl-row">
-                <span class="flbl">${escapeHtml(t("pinLabel"))}</span>
-                <span class="fopt">${escapeHtml(t("pinIpAuto"))}</span>
+            <div class="manual-body" id="ch-manual-section">
+              <div class="mode-row">
+                <div class="mode-left">
+                  <span class="flbl">${escapeHtml(t("relayModeLabel"))}</span>
+                  ${
+                    !isSelfHosted
+                      ? `<span class="status-ind"><span class="sdot ok" aria-hidden="true"></span><span class="mono">${OFFICIAL_RELAY_HOST}</span></span>`
+                      : ""
+                  }
+                </div>
+                <div class="seg" role="tablist" aria-label="${escapeAttr(t("relayModeLabel"))}">
+                  <button type="button" role="tab" class="seg-btn ${!isSelfHosted ? "on" : ""}" aria-selected="${!isSelfHosted}" data-action="set-relay-mode" data-mode="official">${escapeHtml(t("relayOfficial"))}</button>
+                  <button type="button" role="tab" class="seg-btn ${isSelfHosted ? "on" : ""}" aria-selected="${isSelfHosted}" data-action="set-relay-mode" data-mode="self-hosted">${escapeHtml(t("relaySelfHosted"))}</button>
+                </div>
               </div>
-              <input type="text" name="pin" class="inp mono" value="${escapeAttr(this.formState.pin)}" placeholder="${escapeAttr(t("pinPlaceholder"))}" ${NO_AUTO} />
-              <span class="fnote">${escapeHtml(t("pinHint"))}</span>
-            </label>
+
+              <div class="fields-stack">
+                ${
+                  isSelfHosted
+                    ? `
+                  <label class="fld">
+                    <span class="flbl">${escapeHtml(t("relaySelfLabel"))}</span>
+                    <input type="url" name="relayUrl" class="inp mono" value="${escapeAttr(this.formState.relayUrl)}" placeholder="${escapeAttr(t("relaySelfPlaceholder"))}" ${NO_AUTO} required />
+                    <span class="fnote">${escapeHtml(t("relaySelfHint"))}</span>
+                  </label>
+                `
+                    : ""
+                }
+
+                ${
+                  showPin
+                    ? `
+                  <label class="fld">
+                    <div class="flbl-row">
+                      <span class="flbl">${escapeHtml(t("pinLabel"))}</span>
+                      <span class="fopt">${escapeHtml(t("pinIpAuto"))}</span>
+                    </div>
+                    <input type="text" name="pin" class="inp mono" value="${escapeAttr(this.formState.pin)}" placeholder="${escapeAttr(t("pinPlaceholder"))}" ${NO_AUTO} />
+                    <span class="fnote">${escapeHtml(t("pinHint"))}</span>
+                  </label>
+                `
+                    : ""
+                }
+
+                <label class="fld">
+                  <span class="flbl">${escapeHtml(t("hostLabel"))}</span>
+                  <input type="text" name="hostId" class="inp mono" value="${escapeAttr(this.formState.hostId)}" placeholder="${escapeAttr(t("hostPlaceholder"))}" ${NO_AUTO} required />
+                </label>
+
+                <label class="fld">
+                  <span class="flbl">${escapeHtml(t("keyLabel"))}</span>
+                  <div class="iwrap">
+                    <input type="${this.showKey ? "text" : "password"}" name="key" class="inp mono trail" value="${escapeAttr(this.formState.key)}" placeholder="${escapeAttr(t("keyPlaceholder"))}" ${NO_AUTO} required />
+                    <button type="button" class="itrail" data-action="toggle-key-visibility" aria-label="${escapeAttr(t("keyLabel"))}" aria-pressed="${this.showKey}">${this.showKey ? EYE_OFF_SVG : EYE_SVG}</button>
+                  </div>
+                </label>
+
+                <label class="fld">
+                  <span class="flbl-left"><span class="flbl">${escapeHtml(t("nameLabel"))}</span><span class="fopt">${escapeHtml(t("optionalLabel"))}</span></span>
+                  <input type="text" name="label" class="inp" value="${escapeAttr(this.formState.label)}" placeholder="${escapeAttr(t("namePlaceholder"))}" autocomplete="off" enterkeyhint="go" />
+                </label>
+              </div>
+
+              ${this.formError ? `<div class="notice err" role="alert"><span class="notice-main"><span class="bico" aria-hidden="true">${ALERT_SM_SVG}</span><span>${escapeHtml(this.formError)}</span></span></div>` : ""}
+
+              <div class="act-row">
+                <span class="act-hint">${escapeHtml(isSelfHosted ? t("hintSelfHosted") : t("hintOfficialReady"))}</span>
+                <div class="act-btns">
+                  <button type="button" class="btn sec" data-action="${hasSaved ? "toggle-manual" : "toggle-manual-fields"}">${escapeHtml(t("btnCancel"))}</button>
+                  <button type="submit" class="btn pri" data-submit-btn ${canSubmit ? "" : "disabled"}>${escapeHtml(t("manualSubmit"))}</button>
+                </div>
+              </div>
+            </div>
           `
               : ""
           }
-
-          <label class="fld">
-            <span class="flbl">${escapeHtml(t("hostLabel"))}</span>
-            <input type="text" name="hostId" class="inp mono" value="${escapeAttr(this.formState.hostId)}" placeholder="${escapeAttr(t("hostPlaceholder"))}" ${NO_AUTO} required />
-          </label>
-
-          <label class="fld">
-            <span class="flbl">${escapeHtml(t("keyLabel"))}</span>
-            <div class="iwrap">
-              <input type="${this.showKey ? "text" : "password"}" name="key" class="inp mono trail" value="${escapeAttr(this.formState.key)}" placeholder="${escapeAttr(t("keyPlaceholder"))}" ${NO_AUTO} required />
-              <button type="button" class="itrail" data-action="toggle-key-visibility" aria-label="${escapeAttr(t("keyLabel"))}" aria-pressed="${this.showKey}">${this.showKey ? EYE_OFF_SVG : EYE_SVG}</button>
-            </div>
-          </label>
-
-          <label class="fld">
-            <span class="flbl-left"><span class="flbl">${escapeHtml(t("nameLabel"))}</span><span class="fopt">${escapeHtml(t("optionalLabel"))}</span></span>
-            <input type="text" name="label" class="inp" value="${escapeAttr(this.formState.label)}" placeholder="${escapeAttr(t("namePlaceholder"))}" autocomplete="off" enterkeyhint="go" />
-          </label>
-        </div>
-
-        ${this.formError ? `<div class="notice err" role="alert"><span class="notice-main"><span class="bico" aria-hidden="true">${ALERT_SM_SVG}</span><span>${escapeHtml(this.formError)}</span></span></div>` : ""}
-
-        <div class="act-row">
-          <span class="act-hint">${escapeHtml(isSelfHosted ? t("hintSelfHosted") : t("hintOfficialReady"))}</span>
-          <div class="act-btns">
-            ${hasSaved ? `<button type="button" class="btn sec" data-action="toggle-manual">${escapeHtml(t("btnCancel"))}</button>` : ""}
-            <button type="submit" class="btn pri" data-submit-btn ${canSubmit ? "" : "disabled"}>${escapeHtml(t("manualSubmit"))}</button>
-          </div>
         </div>
       </form>
     `;
@@ -5615,6 +5916,28 @@ export class ShellApp {
         this.showManualForm = !this.showManualForm;
         this._resetForm();
         this.render();
+      } else if (action === "toggle-manual-fields") {
+        this.manualExpanded = !this.manualExpanded;
+        this.formError = "";
+        this.render();
+      } else if (action === "open-qr-scanner") {
+        void this._startQrScanner();
+      } else if (action === "close-qr-scanner") {
+        this._stopQrScanner();
+        this.formError = "";
+        this.render();
+      } else if (action === "pick-qr-image") {
+        const fileInput = this.root.querySelector("[data-qr-file]");
+        if (fileInput) {
+          fileInput.value = "";
+          fileInput.click();
+        }
+      } else if (action === "focus-label") {
+        const labelInput = this.root.querySelector('input[name="label"]');
+        if (labelInput) {
+          labelInput.focus();
+          labelInput.select?.();
+        }
       } else if (action === "set-relay-mode") {
         const mode = btn.getAttribute("data-mode");
         if (mode !== "official" && mode !== "self-hosted") return;
@@ -5635,10 +5958,9 @@ export class ShellApp {
               }
               this.formState.paste = cleaned;
               if (!this._applyParsedLink(cleaned)) {
-                if (pasteInput) {
-                  pasteInput.value = cleaned;
-                  pasteInput.focus();
-                }
+                this.formError = t("pasteInvalidLink");
+                this.render();
+                this.root?.querySelector('input[name="paste"]')?.focus();
               }
             })
             .catch(() => {
@@ -5653,6 +5975,7 @@ export class ShellApp {
         this.root.querySelector('input[name="paste"]')?.focus();
       } else if (action === "edit-parsed") {
         this.editingParsed = true;
+        this.manualExpanded = true;
         this.render();
       } else if (action === "connect-host" || action === "remove-host") {
         const host = loadSavedHosts()[Number(btn.getAttribute("data-idx"))];
@@ -5678,6 +6001,24 @@ export class ShellApp {
       }
     };
 
+    const qrVideo = this.root.querySelector("[data-qr-video]");
+    if (qrVideo && this.qrScannerOpen && this._qrStream) {
+      if (qrVideo.srcObject !== this._qrStream) {
+        qrVideo.srcObject = this._qrStream;
+      }
+      void qrVideo.play?.().catch(() => {});
+    }
+
+    const qrFileInput = this.root.querySelector("[data-qr-file]");
+    if (qrFileInput) {
+      qrFileInput.onchange = (event) => {
+        const file = event.target?.files?.[0];
+        if (file) {
+          void this._handleQrImageFile(file);
+        }
+      };
+    }
+
     const form = this.root.querySelector("[data-manual-form]");
     if (form) {
       form.addEventListener("input", (event) => {
@@ -5693,6 +6034,11 @@ export class ShellApp {
 
         if (name === "paste") {
           if (this._applyParsedLink(target.value)) return;
+          if (this.formError) {
+            this.formError = "";
+            const errEl = form.querySelector(".notice.err");
+            if (errEl) errEl.remove();
+          }
           if (this.parsedFromLink) {
             this.parsedFromLink = false;
             this.editingParsed = false;
@@ -5731,6 +6077,13 @@ export class ShellApp {
 
       form.addEventListener("submit", (event) => {
         event.preventDefault();
+        if (!this.manualExpanded && !(this.parsedFromLink && !this.editingParsed)) {
+          const rawPaste = this.formState.paste.trim();
+          if (rawPaste && this._applyParsedLink(rawPaste)) return;
+          this.formError = t("pasteInvalidLink");
+          this.render();
+          return;
+        }
         const relayUrl =
           this.relayMode === "official" ? OFFICIAL_RELAY_URL : this.formState.relayUrl.trim();
         const hostId = this.formState.hostId.trim();
@@ -5836,6 +6189,25 @@ const ALERT_SM_SVG = svgIcon(P_ALERT, 15);
 const P_EYE = '<path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"/>';
 const EYE_SVG = svgIcon(`${P_EYE}<circle cx="12" cy="12" r="3"/>`, 14.5);
 const EYE_OFF_SVG = svgIcon(`${P_EYE}<path d="M3 3l18 18"/>`, 14.5);
+const QR_SVG = svgIcon(
+  '<path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M4 16v2a2 2 0 0 0 2 2h2M16 20h2a2 2 0 0 0 2-2v-2"/><rect x="8" y="8" width="3" height="3" rx="0.5"/><rect x="13" y="8" width="3" height="3" rx="0.5"/><rect x="8" y="13" width="3" height="3" rx="0.5"/><path d="M13 13h3v3"/>',
+  15,
+);
+const IMAGE_SVG = svgIcon(
+  '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="M21 15l-4.5-4.5L9 18"/>',
+  15,
+);
+const CHEVRON_SVG = svgIcon('<path d="M9 6l6 6-6 6"/>', 14, 1.9);
+const EDIT_SVG = svgIcon(
+  '<path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L8 18l-4 1 1-4 11.5-11.5z"/>',
+  13.5,
+);
+const CLOSE_SVG = svgIcon('<path d="M18 6L6 18M6 6l12 12"/>', 15, 1.9);
+const CAM_OFF_SVG = svgIcon(
+  '<path d="M2 2l20 20M10.5 6h5.5l2 2h2a2 2 0 0 1 2 2v7.5M18 18H4a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2h2.5"/><path d="M14.5 14.5A3 3 0 0 1 9.5 10.5"/>',
+  26,
+  1.6,
+);
 
 const NO_AUTO = 'autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"';
 const STATUS_SPECS = {

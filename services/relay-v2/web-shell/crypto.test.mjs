@@ -6,6 +6,7 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { gzipSync } from "node:zlib";
+import { encode as encodeQr } from "uqr";
 import {
   MAX_HTTP_BODY_CHUNK,
   MUX_ACK,
@@ -76,9 +77,11 @@ import {
   fetchOverSessionNoSw,
   installFileUploadHook,
   installNoSwDomProxies,
+  parseFragmentProfile,
   parseSrcsetCandidates,
   shouldProxySameOriginPath,
 } from "./boot.js";
+import { decodeQrFromRgba, decodeQrMatrix } from "./qr.js";
 
 const WEB_SHELL_DIR = dirname(fileURLToPath(import.meta.url));
 
@@ -485,8 +488,8 @@ describe("Relay v2 WebCrypto E2EE primitives", () => {
 describe("Relay v2 URL builders and Mux session manager", () => {
   it("builds connect WebSocket and info URLs preserving ports, IP literals, and prefixes", () => {
     assert.equal(
-      buildRelayConnectWsUrl("https://relay.chost.dev", "host123"),
-      "wss://relay.chost.dev/v2/connect/host123",
+      buildRelayConnectWsUrl("https://ws.chost.dev", "host123"),
+      "wss://ws.chost.dev/v2/connect/host123",
     );
     assert.equal(
       buildRelayConnectWsUrl("https://192.168.1.10:8443/relay-prefix/", "host 1"),
@@ -3522,6 +3525,234 @@ describe("Relay v2 __CODEXHOST_RELAY_V2__ global bridge contract", () => {
       else globalThis.localStorage = prevStorage;
       if (prevGlobal === undefined) delete globalThis.__CODEXHOST_RELAY_V2__;
       else globalThis.__CODEXHOST_RELAY_V2__ = prevGlobal;
+    }
+  });
+});
+
+describe("Relay v2 pure-JS QR decoder fallback (qr.js)", () => {
+  function rasterizeQrRgba(text, options = {}) {
+    const {
+      ecc = "M",
+      border = 2,
+      scale = 5,
+      padX = 0,
+      padY = 0,
+      invert = false,
+      tilt = 0,
+      corruptModules = 0,
+      outerBg = 255,
+    } = options;
+    const qr = encodeQr(text, { ecc, border });
+    const n = qr.size;
+    const grid = qr.data.map((row) => row.slice());
+    for (let i = 0; i < corruptModules; i += 1) {
+      const ry = border + 10 + i;
+      const rx = border + 10 + ((i * 3) % Math.max(1, n - 2 * border - 12));
+      if (ry < n - border && rx < n - border) grid[ry][rx] = !grid[ry][rx];
+    }
+
+    if (tilt > 0) {
+      const w = 520;
+      const h = 520;
+      const rgba = new Uint8ClampedArray(w * h * 4);
+      for (let y = 0; y < h; y += 1) {
+        for (let x = 0; x < w; x += 1) {
+          const nx = (x - w / 2) / 160;
+          const ny = (y - h / 2) / 160;
+          const z = 1 + tilt * nx + tilt * ny;
+          const mx = Math.floor((nx / z + 1) * 0.5 * n);
+          const my = Math.floor((ny / z + 1) * 0.5 * n);
+          let lum = outerBg;
+          if (mx >= 0 && mx < n && my >= 0 && my < n) {
+            lum = grid[my][mx] ? 16 : 246;
+          }
+          const idx = (y * w + x) * 4;
+          rgba[idx] = rgba[idx + 1] = rgba[idx + 2] = lum;
+          rgba[idx + 3] = 255;
+        }
+      }
+      return { rgba, width: w, height: h, qr };
+    }
+
+    const width = n * scale + padX * 2;
+    const height = n * scale + padY * 2;
+    const rgba = new Uint8ClampedArray(width * height * 4);
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const mx = Math.floor((x - padX) / scale);
+        const my = Math.floor((y - padY) / scale);
+        let lum = outerBg;
+        if (mx >= 0 && mx < n && my >= 0 && my < n) {
+          lum = grid[my][mx] ? 0 : 255;
+          if (invert) lum = 255 - lum;
+        }
+        const idx = (y * width + x) * 4;
+        rgba[idx] = rgba[idx + 1] = rgba[idx + 2] = lum;
+        rgba[idx + 3] = 255;
+      }
+    }
+    return { rgba, width, height, qr };
+  }
+
+  it("decodes real generated CodexHost official and self-hosted pairing QR codes", () => {
+    const officialUrl =
+      "https://app.chost.dev/#v=2&relay=https%3A%2F%2Fws.chost.dev&host=a7f9c2e1b4d806319542ab3c4d&key=k_9f8e7d6c5b4a3210fedcba9876543210abcdef123456";
+    const selfHostedUrl =
+      "https://app.chost.dev/#v=2&relay=https%3A%2F%2F198.51.100.42%3A8443&host=f4e3d2c1b0a987654321fe&key=k_selfhosted_secret_9876543210&pin=47DEQpj8HBSa%2B%2FTImW%2B5JCeuQeRkm5NMpJWZG3hSuFU%3D&name=%E5%8A%9E%E5%85%AC%E5%AE%A4%20Mac%20Studio";
+
+    // Direct matrix decode (borderless)
+    const rawQr = encodeQr(officialUrl, { ecc: "M", border: 0 });
+    const flatMatrix = new Uint8Array(rawQr.size * rawQr.size);
+    for (let r = 0; r < rawQr.size; r += 1) {
+      for (let c = 0; c < rawQr.size; c += 1) {
+        flatMatrix[r * rawQr.size + c] = rawQr.data[r][c] ? 1 : 0;
+      }
+    }
+    assert.equal(decodeQrMatrix(flatMatrix, rawQr.size), officialUrl);
+
+    // Real RGBA decoding across official, dark screenshot plate, inverted, RS-corrupted, and keystone tilt
+    const officialImg = rasterizeQrRgba(officialUrl, { ecc: "M", border: 2, scale: 5 });
+    const decodedOfficial = decodeQrFromRgba(
+      officialImg.rgba,
+      officialImg.width,
+      officialImg.height,
+    );
+    assert.equal(decodedOfficial, officialUrl);
+    const parsedOfficial = parseFragmentProfile(decodedOfficial);
+    assert.deepEqual(parsedOfficial, {
+      relayUrl: "https://ws.chost.dev",
+      hostId: "a7f9c2e1b4d806319542ab3c4d",
+      key: "k_9f8e7d6c5b4a3210fedcba9876543210abcdef123456",
+      pin: "",
+      label: "",
+    });
+
+    const selfImg = rasterizeQrRgba(selfHostedUrl, {
+      ecc: "M",
+      border: 2,
+      scale: 5,
+      padX: 120,
+      padY: 80,
+      outerBg: 21,
+    });
+    const decodedSelf = decodeQrFromRgba(selfImg.rgba, selfImg.width, selfImg.height);
+    assert.equal(decodedSelf, selfHostedUrl);
+    const parsedSelf = parseFragmentProfile(decodedSelf);
+    assert.equal(parsedSelf.relayUrl, "https://198.51.100.42:8443");
+    assert.equal(parsedSelf.pin, "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=");
+    assert.equal(parsedSelf.label, "办公室 Mac Studio");
+
+    // Perspective keystone tilt + Reed-Solomon error correction + inverted polarity
+    const tilted = rasterizeQrRgba(officialUrl, { tilt: 0.14, outerBg: 230 });
+    assert.equal(decodeQrFromRgba(tilted.rgba, tilted.width, tilted.height), officialUrl);
+
+    const corrupted = rasterizeQrRgba(officialUrl, { corruptModules: 6, scale: 5 });
+    assert.equal(decodeQrFromRgba(corrupted.rgba, corrupted.width, corrupted.height), officialUrl);
+
+    const inverted = rasterizeQrRgba(officialUrl, { invert: true, scale: 5 });
+    assert.equal(decodeQrFromRgba(inverted.rgba, inverted.width, inverted.height), officialUrl);
+  });
+});
+
+describe("Relay v2 Add Computer minimal UI state machine", () => {
+  it("starts with manual credentials collapsed, expands cleanly, and shows parsed confirmation card", async () => {
+    const store = new Map();
+    const prevStorage = globalThis.localStorage;
+    const prevGlobal = globalThis.__CODEXHOST_RELAY_V2__;
+    const prevDoc = globalThis.document;
+    globalThis.localStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+    };
+
+    const fakeRoot = {
+      innerHTML: "",
+      onclick: null,
+      querySelector() {
+        return null;
+      },
+      contains() {
+        return true;
+      },
+    };
+    globalThis.document = {
+      documentElement: { lang: "en" },
+      getElementById(id) {
+        return id === "shell-root" ? fakeRoot : null;
+      },
+    };
+
+    class InertWs {
+      close() {}
+    }
+
+    try {
+      const app = new ShellApp({ WebSocketImpl: InertWs });
+      app.showManualForm = true;
+      app.render();
+
+      // Default view: paste input + QR actions + COLLAPSED manual disclosure (no hostId/key fields).
+      assert.equal(app.manualExpanded, false);
+      assert.match(fakeRoot.innerHTML, /name="paste"/);
+      assert.match(fakeRoot.innerHTML, /data-action="open-qr-scanner"/);
+      assert.match(fakeRoot.innerHTML, /data-action="pick-qr-image"/);
+      assert.match(
+        fakeRoot.innerHTML,
+        /data-action="toggle-manual-fields"[^>]*aria-expanded="false"/,
+      );
+      assert.doesNotMatch(fakeRoot.innerHTML, /name="hostId"/);
+      assert.doesNotMatch(fakeRoot.innerHTML, /name="key"/);
+      assert.doesNotMatch(fakeRoot.innerHTML, /relay\.chost\.dev/);
+
+      // Expanding manual credentials reveals official ws.chost.dev route and credential inputs.
+      app.manualExpanded = true;
+      app.render();
+      assert.match(
+        fakeRoot.innerHTML,
+        /data-action="toggle-manual-fields"[^>]*aria-expanded="true"/,
+      );
+      assert.match(fakeRoot.innerHTML, /ws\.chost\.dev/);
+      assert.match(fakeRoot.innerHTML, /name="hostId"/);
+      assert.match(fakeRoot.innerHTML, /name="key"/);
+      assert.doesNotMatch(fakeRoot.innerHTML, /name="pin"/);
+
+      // Switching to self-hosted + IP literal auto-reveals SPKI pin input.
+      app.relayMode = "self-hosted";
+      app.formState.relayUrl = "https://198.51.100.42:8443";
+      app.render();
+      assert.match(fakeRoot.innerHTML, /name="relayUrl"/);
+      assert.match(fakeRoot.innerHTML, /name="pin"/);
+
+      // Applying a parsed pairing link transitions immediately to the Parsed Confirmation Card
+      // with editable label, official ws.chost.dev metadata, and edit/repaste escape hatches.
+      const applied = app._applyParsedLink(
+        "https://app.chost.dev/#v=2&relay=https%3A%2F%2Fws.chost.dev&host=a7f9c2e1b4d806319542ab&key=k_secret_9876543210&name=Studio%20Mac",
+      );
+      assert.equal(applied, true);
+      assert.equal(app.parsedFromLink, true);
+      assert.equal(app.manualExpanded, false);
+      assert.match(fakeRoot.innerHTML, /id="ch-parsed-label"[^>]*value="Studio Mac"/);
+      assert.match(fakeRoot.innerHTML, /ws\.chost\.dev/);
+      assert.match(fakeRoot.innerHTML, /data-action="edit-parsed"/);
+      assert.match(fakeRoot.innerHTML, /data-action="repaste-link"/);
+      assert.doesNotMatch(fakeRoot.innerHTML, /name="paste"/);
+
+      // QR scanner without mediaDevices falls back gracefully with Choose QR image action.
+      await app._startQrScanner();
+      assert.equal(app.qrScannerOpen, true);
+      assert.equal(app.qrStatus, "error");
+      assert.match(fakeRoot.innerHTML, /data-action="pick-qr-image"/);
+      assert.match(fakeRoot.innerHTML, /data-action="close-qr-scanner"/);
+      app._stopQrScanner();
+      assert.equal(app.qrScannerOpen, false);
+    } finally {
+      if (prevStorage === undefined) delete globalThis.localStorage;
+      else globalThis.localStorage = prevStorage;
+      if (prevGlobal === undefined) delete globalThis.__CODEXHOST_RELAY_V2__;
+      else globalThis.__CODEXHOST_RELAY_V2__ = prevGlobal;
+      if (prevDoc === undefined) delete globalThis.document;
+      else globalThis.document = prevDoc;
     }
   });
 });

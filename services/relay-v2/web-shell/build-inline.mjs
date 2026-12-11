@@ -3,7 +3,7 @@
  * Zero-dependency single-document inline builder for Relay v2 Web Shell.
  *
  * Compiles the readable source files (`index.html`, `styles.css`, `crypto.js`,
- * `mux.js`, `boot.js`) into a single self-contained `embedded/index.html` while
+ * `mux.js`, `qr.js`, `boot.js`) into a single self-contained `embedded/index.html` while
  * `sw.js` remains standalone for Service Worker registration.
  *
  * Usage:
@@ -23,7 +23,7 @@ const OUT_DIR = join(ROOT, "embedded");
 function stripLocalImportsAndExports(source) {
   // Remove relative imports between sibling web-shell modules (single or multi-line).
   let out = source.replace(
-    /^import\s+[\s\S]*?\s+from\s+["']\.\/(?:crypto|mux|boot)\.js["'];?\s*$/gm,
+    /^import\s+[\s\S]*?\s+from\s+["']\.\/(?:crypto|mux|qr|boot)\.js["'];?\s*$/gm,
     "",
   );
   // Strip top-level `export ` modifiers while keeping declarations intact in module scope.
@@ -88,6 +88,7 @@ export function buildInlinedWebShell() {
   const cssSrc = readFileSync(join(ROOT, "styles.css"), "utf8");
   const cryptoSrc = readFileSync(join(ROOT, "crypto.js"), "utf8");
   const muxSrc = readFileSync(join(ROOT, "mux.js"), "utf8");
+  const qrSrc = readFileSync(join(ROOT, "qr.js"), "utf8");
   const bootSrc = readFileSync(join(ROOT, "boot.js"), "utf8");
   const swSrc = readFileSync(join(ROOT, "sw.js"), "utf8");
 
@@ -95,6 +96,7 @@ export function buildInlinedWebShell() {
     [
       stripLocalImportsAndExports(cryptoSrc),
       stripLocalImportsAndExports(muxSrc),
+      stripLocalImportsAndExports(qrSrc),
       stripLocalImportsAndExports(bootSrc),
     ].join("\n"),
   );
@@ -117,7 +119,7 @@ export function buildInlinedWebShell() {
   }
 
   let inlinedHtml = htmlSrc
-    .replace(/\s*<link\s+rel="modulepreload"\s+href="\.?\/(?:boot|mux|crypto)\.js"\s*\/?>/g, "")
+    .replace(/\s*<link\s+rel="modulepreload"\s+href="\.?\/(?:boot|mux|crypto|qr)\.js"\s*\/?>/g, "")
     .replace(stylesLinkRe, `<style id="shell-styles">${minifiedCss}</style>`)
     .replace(bootScriptRe, () => `<script type="module">\n${safeInlineJs}\n</script>`);
 

@@ -26,7 +26,14 @@ const LEGACY_CACHE_PREFIX = "codexhost-v2-assets-";
 const MAX_CAS_ENTRIES = 200;
 const DEFAULT_REBIND_TIMEOUT_MS = 2000;
 const DEFAULT_PENDING_HEAD_TIMEOUT_MS = 30_000;
-const SHELL_PATHS = new Set(["/sw.js", "/boot.js", "/crypto.js", "/mux.js", "/styles.css"]);
+const SHELL_PATHS = new Set([
+  "/sw.js",
+  "/boot.js",
+  "/crypto.js",
+  "/mux.js",
+  "/qr.js",
+  "/styles.css",
+]);
 const SUPPORTS_GZIP_DECOMPRESS = typeof DecompressionStream === "function";
 const HOP_BY_HOP_HEADERS = new Set([
   "connection",

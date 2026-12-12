@@ -120,10 +120,10 @@ export function pendingStashItems(
   statuses: SessionStatuses,
   { projects, sections, rooms }: Pick<SidebarLayout, "projects" | "sections" | "rooms">,
 ) {
-  const result = new Map<string, SessionPendingInteractionStatus>();
-  if (!statuses.size) return result;
+  if (!statuses.size) return;
   const pending = pendingSidebarSessions(list, statuses);
-  if (!pending.size) return result;
+  if (!pending.size) return;
+  const result = new Map<string, SessionPendingInteractionStatus>();
   const memberReason = (ids: readonly string[] | undefined, source = pending) => {
     for (const id of ids ?? []) {
       const reason = source.get(id);
@@ -156,5 +156,5 @@ export function pendingStashItems(
       if (reason) result.set(`section:${section.id}`, reason);
     }
   }
-  return result;
+  return result.size ? result : undefined;
 }

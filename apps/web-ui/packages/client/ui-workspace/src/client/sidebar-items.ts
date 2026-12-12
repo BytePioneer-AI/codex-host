@@ -162,7 +162,22 @@ export class SidebarItems {
       setStashed: (items: readonly WebExtensionStashedItem[], error = "") => {
         signal.throwIfAborted();
         if (typeof error !== "string") throw new TypeError("Invalid stash sync error");
-        const records = items.map(({ kind, id, title, harnessId, projectTitle, dueAt }) => {
+        const previous = source.items;
+        let sameKeys = items.length === previous.length;
+        let records: WebExtensionStashedItem[] | undefined;
+        for (let i = 0; i < items.length; i++) {
+          const { kind, id, title, harnessId, projectTitle, dueAt } = items[i]!;
+          const old = previous[i];
+          if (!old || old.kind !== kind || old.id !== id) sameKeys = false;
+          else if (
+            old.title === title &&
+            old.harnessId === harnessId &&
+            old.projectTitle === projectTitle &&
+            old.dueAt === dueAt
+          ) {
+            records?.push(old);
+            continue;
+          }
           if (
             typeof title !== "string" ||
             (harnessId !== undefined && typeof harnessId !== "string") ||
@@ -170,9 +185,18 @@ export class SidebarItems {
             (dueAt !== null && (!Number.isSafeInteger(dueAt) || Math.abs(dueAt) > 8.64e15))
           )
             throw new TypeError("Invalid stashed item");
-          return { kind, id, title, harnessId, projectTitle, dueAt };
-        });
-        replace(records, records, error);
+          records ??= previous.slice(0, i);
+          records.push({ kind, id, title, harnessId, projectTitle, dueAt });
+        }
+        // An empty stash can also replace a nonempty setHidden contribution.
+        if (!sameKeys || (!items.length && source.mask)) {
+          const next = records ?? previous.slice(0, items.length);
+          replace(next, next, error);
+        } else if (records || error !== source.error) {
+          source.items = records ?? previous;
+          source.error = error;
+          publish();
+        }
       },
     };
   }

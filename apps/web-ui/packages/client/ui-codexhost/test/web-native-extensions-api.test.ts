@@ -147,6 +147,29 @@ it("targets the clicked thread and retires only the owning activation's sidebar 
 });
 
 describe("Web extension sidebar contributions", () => {
+  it("keeps unchanged projections stable without dropping edits, removals or sync errors", () => {
+    const store = new SidebarItems();
+    const sidebar = store.bind("notes", new AbortController().signal);
+    const command = { title: () => "Save", run: vi.fn() };
+    sidebar.registerAction("save", { ...command, restore: command });
+    const row = { kind: "thread", id: "a", title: "Review", dueAt: null } as const;
+    const next = { ...row, id: "b" };
+    sidebar.setStashed([row, next]);
+    const first = store.getSnapshot();
+    sidebar.setStashed([{ ...row }, { ...next }]);
+    expect(store.getSnapshot()).toBe(first);
+    const edited = { ...row, dueAt: 123, harnessId: "agent", projectTitle: "Work" };
+    sidebar.setStashed([edited, next]);
+    expect(store.getSnapshot().stash?.entries.get("thread:a")?.item).toEqual(edited);
+    sidebar.setStashed([edited], "offline");
+    expect(store.getSnapshot().hidden.thread.has("b")).toBe(false);
+    expect(store.getSnapshot().stash?.error).toBe("offline");
+    sidebar.setStashed([edited]);
+    expect(store.getSnapshot().stash?.error).toBe("");
+    sidebar.setHidden([next]);
+    sidebar.setStashed([]);
+    expect(store.getSnapshot().hidden.thread.size).toBe(0);
+  });
   it("unloading one activation removes only its menus and hidden items", () => {
     const store = new SidebarItems();
     const ctx = createMockCtx({ uiWorkspace: { openSession() {}, sidebarItems: store } });

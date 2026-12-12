@@ -20,7 +20,7 @@ export const SidebarActionsContext = createContext<{
   t?: WorkspaceBrowserProps["t"];
 }>(NO_SIDEBAR_ACTIONS);
 
-const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "short", timeStyle: "short" });
+let dateFormat: Intl.DateTimeFormat | undefined;
 
 export function StashMark({
   kind,
@@ -58,7 +58,13 @@ export function StashMark({
         } as const
       )[reason],
     );
-  const when = item.dueAt === null ? t("stash.manual") : dateFormat.format(item.dueAt);
+  const when =
+    item.dueAt === null
+      ? t("stash.manual")
+      : (dateFormat ??= new Intl.DateTimeFormat(undefined, {
+          dateStyle: "short",
+          timeStyle: "short",
+        })).format(item.dueAt);
   const title = [label, state, when, t("stash.change")].filter(Boolean).join(" · ");
   return createElement(
     "button",

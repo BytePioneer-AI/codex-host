@@ -3682,9 +3682,10 @@ function WorkspaceBrowserContent({
     if (!setScopedSessionIds) return;
     // Section step commands use the same visible anchors as drag-and-drop, not the search catalog.
     const hidden = sidebarItems.hidden.thread;
-    setScopedSessionIds(
-      hidden.size ? new Set(scopedList.ids.filter((id) => !hidden.has(id))) : scopedSessionIds,
-    );
+    if (!hidden.size) return setScopedSessionIds(scopedSessionIds);
+    const visible = new Set<SessionId>();
+    for (const id of scopedList.ids) if (!hidden.has(id)) visible.add(id);
+    setScopedSessionIds(visible);
   }, [setScopedSessionIds, scopedSessionIds, scopedList.ids, sidebarItems.hidden.thread]);
   useEffect(
     () => () => {

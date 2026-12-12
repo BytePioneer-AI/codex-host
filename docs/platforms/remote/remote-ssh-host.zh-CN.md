@@ -54,7 +54,9 @@ Windows 原生 codexhost 不会发现 WSL 内安装的 Harness。如果本地连
 
 如果 Desktop 或 Web 使用自定义 Host 数据目录，在该机器执行 `codexhost remote install --shared-data /绝对路径/host-data`，然后重启 SSH 监听器。未传选项时，安装会读取 `CODEXHOST_SHARED_DATA_DIR` 或非 SSH 环境中的 `CODEXHOST_DATA_DIR`；重新安装会保留已保存的选择。共享目录写入远程 manifest 和 SSH profile，不覆盖独立的 SSH 专用数据目录。原生 Agent 对共享会话的委派读取、发送、取消和等待也路由到共享执行方；历史 SSH 会话作为父会话时仍保留原有委派归属。
 
-如需让 SSH 项目中的原生 Codex 与本机 Desktop、Web 共用执行方，在远端执行 `codexhost remote install --native-host shared`，然后重启 SSH 监听器。两端运行时都需支持原生转发。每个客户端独立接入同一个原生后端。共享 Host 不可用时，原生请求会报错，历史 SSH 专用外部会话保留原归属。
+**SSH 上的原生 Codex**。使用默认的 `$HOME/.codex` 时，通过「安装并连接」新装的远端服务会与 Desktop 和 Web 共用原生 Codex 后台。即使尚未打开 Desktop 或 Web，SSH 也能启动共享 Host。各客户端独立连接同一后台。共享 Host 不可用时，请求会报错，避免另起进程争用会话。自定义 `CODEX_HOME` 和手动命令行安装沿用原来的默认行为。更新和修复会保留已安装的模式。
+
+如果旧安装在 SSH 和 Web 间切换时提示 `already has an active writer`，先确认两端使用同一 Codex 目录和 Host 数据目录。重启会中断正在执行的任务，请等任务结束后在远端依次运行 `codexhost remote install --native-host shared` 和 `codexhost remote restart`。两端运行时都需支持原生转发。要恢复独立执行，可改用 `--native-host ssh` 并再次重启。历史 SSH 专用外部会话保留原归属。
 
 ### 图片与文件附件
 

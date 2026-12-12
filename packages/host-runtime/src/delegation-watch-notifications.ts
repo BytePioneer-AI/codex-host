@@ -52,13 +52,14 @@ export class SuppressedWatchTurns {
       if (!turn.owners.delete(owner)) continue;
       this.#associations--;
       const receiver = "stillWaiting" in owner ? owner : undefined;
+      const discardOtherOwners =
+        outcome === "unknown" || (outcome === "delivered" && receiver === undefined);
+      if (turn.owners.size > 0 && !discardOtherOwners) continue;
+      this.#associations -= turn.owners.size;
+      this.#turns.delete(turn);
       const restore =
         outcome === "permanent" ||
         (receiver !== undefined && outcome === "delivered" && turn.turnId === startedTurnId);
-      if ((restore || outcome === "removed" || outcome === "rejected") && turn.owners.size > 0)
-        continue;
-      this.#associations -= turn.owners.size;
-      this.#turns.delete(turn);
       if (restore) {
         try {
           if (!receiver?.stillWaiting()) turn.notify(turn.threadId, turn.turnId, turn.status);

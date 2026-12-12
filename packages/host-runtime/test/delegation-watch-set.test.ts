@@ -176,6 +176,46 @@ describe.each(["watch", "watch-all"])("%s receiver notifications", (kind) => {
   );
 });
 
+it.each([
+  {
+    name: "restores the old receiver turn when its upstream watch permanently fails",
+    watchesT1: true,
+  },
+  { name: "discards the old receiver turn when delivery was its only owner", watchesT1: false },
+])("$name", async ({ watchesT1 }) => {
+  const { service, pages, send } = setup();
+  const notify = vi.fn();
+  const watchLead = () =>
+    service.watch({ threadId: "lead", notifyThreadId: "upper", timeoutMs: 500 });
+  let suppressed: boolean | undefined;
+  try {
+    pages.set("lead", state("lead", "running", "T1"));
+    if (watchesT1) await watchLead();
+    await service.watch({ threadId: "child", notifyThreadId: "lead", timeoutMs: 500 });
+    send.mockImplementationOnce(async () => {
+      pages.set("lead", state("lead", "completed", "T1"));
+      suppressed = service.suppressesTurnNotification("lead", "T1", "completed", notify);
+      pages.set("lead", state("lead", "running", "T2"));
+      return { turnId: "T2" };
+    });
+    pages.set("child", state("child", "completed"));
+    await vi.advanceTimersByTimeAsync(25);
+    expect(suppressed).toBe(true);
+    expect(notify.mock.calls).toEqual([]);
+
+    if (!watchesT1) await watchLead();
+    send.mockRejectedValueOnce(new DelegationControlError("THREAD_NOT_FOUND", "Missing upper"));
+    pages.set("lead", state("lead", "completed", "T2"));
+    await vi.advanceTimersByTimeAsync(25);
+    await expect(service.watches("upper")).resolves.toMatchObject({
+      watches: [{ threadId: "lead", notifyThreadId: "upper", state: "undeliverable" }],
+    });
+    expect(notify.mock.calls).toEqual(watchesT1 ? [["lead", "T1", "completed"]] : []);
+  } finally {
+    service.close();
+  }
+});
+
 it("releases only suppressed member turns when a watch set cannot be delivered", async () => {
   const { service, register, pages, send } = setup();
   const notify = vi.fn();

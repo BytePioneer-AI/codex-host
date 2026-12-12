@@ -30,6 +30,8 @@ export interface PersistedWatch extends ThreadWatchEntry {
   watchAfterDelivery?: { notifyThreadId: string; timeoutMs: number; deadline?: number };
   /** Delivered with the next mailbox or watch wake. It cannot start a Turn on its own. */
   handoffNotice?: true;
+  /** Operation ID of the latest retired handback notice for this Thread. */
+  handoffNoticeReceipt?: string;
 }
 
 export type DelegationWatchStore = RecordStore<PersistedWatch>;
@@ -55,6 +57,7 @@ const watchSchema = entrySchema
     deadline: z.number(),
     deliveryDeadline: z.number().optional(),
     handoffNotice: z.literal(true).optional(),
+    handoffNoticeReceipt: z.string().min(1).optional(),
     mailDelivered: z.literal(true).optional(),
     delivering: z.boolean().optional(),
     restartNote: optionalText,

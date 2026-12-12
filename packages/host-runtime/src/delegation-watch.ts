@@ -1,3 +1,4 @@
+import { HandoffNotices } from "./handoff-notices.js";
 import {
   setNotice,
   formatSetNotice,
@@ -289,7 +290,7 @@ export class DelegationWatchService {
   readonly #rebindHolds = new Map<string, PromiseWithResolvers<void> & { applying: boolean }>();
   readonly #deliveredWatchTurns = new Set<string>();
   readonly #suppressedTurns: SuppressedWatchTurns;
-  readonly #handoffNotices = new Map<string, Watch>();
+  readonly #handoffNotices: HandoffNotices;
   readonly #cancelling = new Map<string, number>();
   readonly #inFlightTargets = new Set<string>();
   readonly #closeAbort = new AbortController();
@@ -330,6 +331,7 @@ export class DelegationWatchService {
     this.#diagnose = options.diagnose ?? (() => undefined);
     this.#suppressedTurns = new SuppressedWatchTurns(this.#diagnose);
     this.#store = options.store;
+    this.#handoffNotices = new HandoffNotices(options.store, this.#diagnose);
     this.#clientEvents = options.clientEvents;
     this.#restoreGraceMs = options.restoreGraceMs ?? DEFAULT_RESTORE_GRACE_MS;
     this.#setStore = options.setStore;
@@ -879,38 +881,17 @@ export class DelegationWatchService {
     return { ...result, state: "watching" };
   }
 
-  async handoffNotifications(sourceId: string, targetId: string): Promise<void> {
+  async handoffNotifications(
+    source: string,
+    target: string,
+    operationId?: string,
+    beforePublish?: () => void,
+  ) {
     await this.#ready;
     if (this.#closed) throw new DelegationControlError("INTERNAL_ERROR", "Host Runtime is closing");
-    this.#removeHandoffNotice(this.#handoffNotices.get(targetId));
-    this.#removeHandoffNotice(this.#handoffNotices.get(sourceId));
-    const message = `This task was handed back to [the main conversation](thread://${targetId}). If you are woken again, reply only: Handed back.`;
-    try {
-      const now = Date.now();
-      const notice: Watch = {
-        id: randomUUID(),
-        threadId: sourceId,
-        notifyThreadId: sourceId,
-        from: targetId,
-        state: "pendingDelivery",
-        registeredAt: new Date(now).toISOString(),
-        deadline: now,
-        timeoutMs: 0,
-        message,
-        handoffNotice: true,
-      };
-      this.#handoffNotices.set(sourceId, notice);
-      void this.#write((store) => store.save(persisted(notice)));
-    } catch (error) {
-      this.#diagnose(error);
-    }
-    await this.#writes;
-  }
-
-  #removeHandoffNotice(notice: Watch | undefined): void {
-    if (!notice || this.#handoffNotices.get(notice.threadId) !== notice) return;
-    this.#handoffNotices.delete(notice.threadId);
-    void this.#write((store) => store.remove(notice.id));
+    await this.#enqueue(() =>
+      this.#handoffNotices.register(source, target, operationId, beforePublish),
+    );
   }
 
   /**
@@ -1003,7 +984,10 @@ export class DelegationWatchService {
 
   async watches(receiver?: string): Promise<ThreadWatchListResult> {
     await this.#ready;
-    const watches = [...this.#watches.filter((w) => !w.barrier), ...this.#handoffNotices.values()];
+    const watches = [
+      ...this.#watches.filter((w) => !w.barrier),
+      ...this.#handoffNotices.active.values(),
+    ];
     const targets = new Map(watches.map((w) => [targetKey(w.hostId, w.threadId), w]));
     const snapshots = new Map(
       await Promise.all(
@@ -1031,7 +1015,8 @@ export class DelegationWatchService {
       watches: watches
         .filter(
           (watch) =>
-            this.#watches.includes(watch) || watch === this.#handoffNotices.get(watch.threadId),
+            this.#watches.includes(watch) ||
+            watch === this.#handoffNotices.active.get(watch.threadId),
         )
         .map((w) => {
           const page = snapshots.get(targetKey(w.hostId, w.threadId)),
@@ -1287,7 +1272,6 @@ export class DelegationWatchService {
     this.#watches.length = 0;
     this.#deliveredWatchTurns.clear();
     this.#suppressedTurns.clear();
-    this.#handoffNotices.clear();
   }
 
   async #restore() {
@@ -1338,9 +1322,10 @@ export class DelegationWatchService {
         );
       } else if (sending) void this.#persist(watch);
     };
+    const noticeRecords: PersistedWatch[] = [];
     await Promise.all([
       adopt(this.#store, (r) => {
-        if (r.handoffNotice) this.#handoffNotices.set(r.threadId, r);
+        if (r.handoffNotice || r.handoffNoticeReceipt) noticeRecords.push(r);
         else resume({ ...r });
       }),
       adopt(this.#setStore, (record) => {
@@ -1358,12 +1343,14 @@ export class DelegationWatchService {
         this.#sets.set(record.watchSetId, barrier);
       }),
     ]);
+    for (const record of this.#handoffNotices.restore(noticeRecords)) resume(record);
     this.#trimUndeliverable();
   }
 
   #nextScheduleDelayMs(): number | undefined {
     const now = Date.now();
-    let nextDelay = this.#unsaved.size ? this.#pollIntervalMs : undefined;
+    let nextDelay =
+      this.#unsaved.size || this.#handoffNotices.needsCheckpoint ? this.#pollIntervalMs : undefined;
     for (const watch of this.#watches) {
       if (watch.state === "undeliverable" || watch.barrier?.initial) continue;
       let delay = this.#pollIntervalMs;
@@ -1418,6 +1405,8 @@ export class DelegationWatchService {
 
   async #tick(scheduledAt?: number): Promise<void> {
     const now = Date.now();
+    if (this.#handoffNotices.needsCheckpoint)
+      await this.#enqueue(() => this.#handoffNotices.retry()).catch(() => {});
     for (const watch of [...this.#watches]) {
       if (this.#closed) return;
       if (watch.mailDelivered) {
@@ -1696,10 +1685,18 @@ export class DelegationWatchService {
       ),
     );
     if (pending.length === 0) return;
+    let candidate: PersistedWatch | undefined;
     for (const watch of pending) watch.delivering = true;
     // Recorded before sending, so a restart during the send delivers again instead of losing it.
     try {
       await Promise.all(pending.map((watch) => this.#persist(watch, !!watch.barrier)));
+      if (client === undefined && this.#handoffNotices.active.has(notifyThreadId)) {
+        candidate = await this.#enqueue(async () => {
+          const current = this.#handoffNotices.active.get(notifyThreadId);
+          if (current) await this.#handoffNotices.sending(current, true);
+          return current;
+        });
+      }
     } catch (error) {
       for (const w of pending) {
         delete w.delivering;
@@ -1718,8 +1715,14 @@ export class DelegationWatchService {
         (watch) => watch.notifyThreadId === notifyThreadId && this.#deliverable(watch),
       ),
     );
-    if (pending.length === 0) return;
-    const notice = client === undefined ? this.#handoffNotices.get(notifyThreadId) : undefined;
+    const notice =
+      candidate && this.#handoffNotices.active.get(notifyThreadId) === candidate
+        ? candidate
+        : undefined;
+    if (pending.length === 0) {
+      if (notice) await this.#enqueue(() => this.#handoffNotices.sending(notice, false));
+      return;
+    }
     try {
       for (const watch of pending) watch.sendStarted = true;
       if (client !== undefined) await this.#deliverToClient(client, pending);
@@ -1732,18 +1735,22 @@ export class DelegationWatchService {
             remote: this.#remoteUnreadableGraceMs,
           }),
         });
-        this.#removeHandoffNotice(notice);
       }
     } catch (error) {
       if (client !== undefined) this.#diagnose(error);
       const failure = deliveryFailure(error);
       const message = error instanceof Error ? error.message : String(error);
-      if (notice && failure !== "rejected" && this.#handoffNotices.get(notifyThreadId) === notice) {
-        // The notice went out with this batch. Keep its terminal outcome across restarts.
-        this.#handoffNotices.delete(notifyThreadId);
-        delete notice.handoffNotice;
-        this.#watches.push(notice);
-        pending.push(notice);
+      if (notice) {
+        if (failure === "rejected")
+          await this.#enqueue(() => this.#handoffNotices.sending(notice, false)).catch(() => {});
+        else if (this.#handoffNotices.active.get(notifyThreadId) === notice) {
+          const reason =
+            failure === "unknown"
+              ? `Delivery outcome unknown; the handback notice may already have reached the Thread (${message})`
+              : message;
+          this.#watches.push({ ...notice, state: "undeliverable", reason });
+          await this.#enqueue(() => this.#handoffNotices.settle(notice, reason)).catch(() => {});
+        }
       }
       for (const watch of pending) {
         delete watch.sendStarted;
@@ -1791,6 +1798,7 @@ export class DelegationWatchService {
         if (!watch.receiptWritePending) await this.#finishReceipt(watch);
       } else this.#remove(watch, "delivered");
     }
+    if (notice) await this.#enqueue(() => this.#handoffNotices.settle(notice)).catch(() => {});
   }
 
   async #checkpointDeliveredMail(mail: Watch) {

@@ -153,6 +153,106 @@ describe("DelegationWatchService across a Host Runtime restart", () => {
     }
   });
 
+  it("retries an unsaved handback operation after restart without exposing it as pending", async () => {
+    const store = memoryStore();
+    const fake = runtime({ source: { status: "completed" } });
+    vi.spyOn(store, "save").mockRejectedValueOnce(new Error("notice storage failed"));
+    const first = service(fake, store);
+    await expect(first.handoffNotifications("source", "target", "return-one")).rejects.toThrow(
+      "notice storage failed",
+    );
+    expect((await first.watches()).watches).toEqual([]);
+    first.close();
+    const next = service(fake, store);
+    try {
+      await next.handoffNotifications("source", "target", "return-one");
+      await next.handoffNotifications("source", "target", "return-one");
+      expect([...store.records.values()].filter((w) => w.handoffNotice)).toHaveLength(1);
+      expect((await next.watches()).watches).toMatchObject([
+        { threadId: "source", message: expect.stringContaining("thread://target") },
+      ]);
+    } finally {
+      next.close();
+    }
+  });
+
+  it("leaves the current passive notice intact when a queued handback loses its chain before publication", async () => {
+    const store = memoryStore();
+    const fake = runtime({ source: { status: "completed" } });
+    const serviceInstance = service(fake, store);
+    const paused = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    let current = true;
+    try {
+      await serviceInstance.handoffNotifications("source", "first", "initial-return");
+      const save = store.save.bind(store);
+      store.save = async (record, beforePublish) => {
+        if (record.id === "initial-return" && record.mailDelivered) {
+          paused.resolve();
+          await resume.promise;
+        }
+        beforePublish?.();
+        await save(record);
+      };
+      const retry = serviceInstance.handoffNotifications(
+        "source",
+        "other",
+        "obsolete-return",
+        () => {
+          if (!current) throw new Error("chain changed");
+        },
+      );
+      await paused.promise;
+      current = false;
+      resume.resolve();
+      await expect(retry).rejects.toThrow("chain changed");
+      expect((await serviceInstance.watches()).watches).toMatchObject([
+        { message: expect.stringContaining("thread://first") },
+      ]);
+    } finally {
+      resume.resolve();
+      serviceInstance.close();
+    }
+  });
+
+  it("retains a rejected handback notice and never delivers its acknowledged operation again after cleanup fails", async () => {
+    const store = memoryStore();
+    const fake = runtime({ source: { status: "completed" }, child: { status: "running" } });
+    const first = service(fake, store);
+    const operation = "return-once";
+    await first.handoffNotifications("source", "target", operation);
+    const noticeId = [...store.records.values()].find((w) => w.handoffNotice)!.id;
+    const remove = store.remove.bind(store);
+    store.remove = async (id) => {
+      if (id === noticeId) throw new Error("notice file is busy");
+      await remove(id);
+    };
+    await first.watch({ threadId: "child", notifyThreadId: "source", timeoutMs: 60_000 });
+    fake.update("child", { status: "completed" });
+    fake.send.mockRejectedValueOnce(new DelegationControlError("THREAD_BUSY", "busy"));
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(fake.sent).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(fake.sent[0]?.message).toContain("thread://target");
+    first.close();
+    const next = service(fake, store);
+    try {
+      await next.handoffNotifications("source", "target", operation);
+      fake.update("child", { status: "running", turnId: "another" });
+      await next.watch({ threadId: "child", notifyThreadId: "source", timeoutMs: 60_000 });
+      fake.update("child", { status: "completed" });
+      await vi.advanceTimersByTimeAsync(POLL_MS);
+      expect(fake.sent).toHaveLength(2);
+      expect(fake.sent[1]?.message).not.toContain("thread://target");
+      await next.handoffNotifications("source", "another-target", "return-next");
+      expect((await next.watches()).watches).toMatchObject([
+        { message: expect.stringContaining("thread://another-target") },
+      ]);
+    } finally {
+      next.close();
+    }
+  });
+
   it("removes a superseded watching record from memory and storage even during observation", async () => {
     const store = memoryStore();
     const pending: Record<string, DelegationPendingQuestion[]> = {};

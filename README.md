@@ -221,6 +221,8 @@ In addition to one-click peering, you can also reuse official Codex Desktop remo
 
 Windows WinGet: `winget install --id BytePioneer-AI.CodexHost --exact`
 
+You can [configure a separate proxy](docs/platforms/windows/desktop-proxy.md) for official Codex Desktop launched by CodexHost on Windows.
+
 macOS one-line install (recommended, no Gatekeeper prompt):
 
 ```bash

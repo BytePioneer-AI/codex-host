@@ -7,6 +7,7 @@ import { retainNativeRpcInteractions } from "./renderer-native-rpc-interactions.
 import { createDraftPrewarmPolicyBridge } from "./renderer-draft-prewarm-runtime.js";
 import { retainRendererHostResponses } from "./renderer-host-response-ownership.js";
 import { isolateRendererPrewarmConsumption } from "./renderer-prewarm-consumption.js";
+import { applyRendererDraftRole } from "./renderer-draft-role.js";
 
 interface RendererClient {
   evaluate<T>(expression: string): Promise<T>;
@@ -50,7 +51,9 @@ export async function installNativeRpcRemoteControlDirect(
         functionDeclaration: `function() {
           if (this.document !== document) return false;
           const retainRendererHostResponses = ${retainRendererHostResponses.toString()};
-          const isolateRendererPrewarmConsumption = ${isolateRendererPrewarmConsumption.toString()};
+          const applyRendererDraftRole = ${applyRendererDraftRole.toString()};
+          const isolateRendererPrewarmConsumption = (manager, discard) =>
+            (${isolateRendererPrewarmConsumption.toString()})(manager, discard, applyRendererDraftRole);
           return (${installNativeRpcRemoteControl.toString()})(this, window, {
             createPolicy: ${createDraftPrewarmPolicyBridge.toString()},
             createManager: ${createNativeRemoteManager.toString()},

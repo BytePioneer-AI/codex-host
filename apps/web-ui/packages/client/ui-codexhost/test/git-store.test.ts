@@ -400,4 +400,175 @@ describe("GitWorkbenchStore", () => {
     expect(store.getSnapshot("s1").activeRepoRoot).toBe("/repo");
     expect(store.getSnapshot("s1").selectedTarget).toBeUndefined();
   });
+
+  it("evicts idle session caches beyond maxCachedSessions while protecting subscribed sessions", async () => {
+    const api = createFakeApi();
+    const store = new GitWorkbenchStore({ api, storage: null, maxCachedSessions: 3 });
+
+    const unsubscribeS1 = store.subscribe("s1", () => {});
+    await store.refreshStatus("s1");
+    await store.refreshStatus("s2");
+    await store.refreshStatus("s3");
+    expect(store.cachedSessionCount).toBe(3);
+
+    // Adding s4 evicts oldest unsubscribed session (s2), keeping actively subscribed s1.
+    await store.refreshStatus("s4");
+    expect(store.cachedSessionCount).toBe(3);
+    expect(store.getSnapshot("s1").reposLoaded).toBe(true);
+    expect(store.getSnapshot("s2").reposLoaded).toBe(false);
+    expect(store.getSnapshot("s3").reposLoaded).toBe(true);
+    expect(store.getSnapshot("s4").reposLoaded).toBe(true);
+
+    // Adding s5 evicts s3; unsubscribing s1 and adding s6 then evicts s1.
+    await store.refreshStatus("s5");
+    expect(store.getSnapshot("s3").reposLoaded).toBe(false);
+    expect(store.getSnapshot("s1").reposLoaded).toBe(true);
+
+    unsubscribeS1();
+    await store.refreshStatus("s6");
+    expect(store.cachedSessionCount).toBe(3);
+    expect(store.getSnapshot("s1").reposLoaded).toBe(false);
+    expect(store.getSnapshot("s6").reposLoaded).toBe(true);
+  });
+
+  it("drops stale in-flight loadCommits responses after a session record is evicted", async () => {
+    let resolvePage2!: (value: WebGitLogResult) => void;
+    let logCalls = 0;
+    const api = createFakeApi({
+      log: vi.fn(async () => {
+        logCalls += 1;
+        if (logCalls === 1) {
+          return {
+            commits: [
+              {
+                sha: "1111111111111111111111111111111111111111",
+                shortSha: "1111111",
+                parents: [],
+                subject: "first commit",
+                author: "Dev",
+                committedAt: 1,
+                refs: [],
+              },
+            ],
+            hasMore: true,
+          };
+        }
+        if (logCalls === 2) {
+          return await new Promise<WebGitLogResult>((resolve) => {
+            resolvePage2 = resolve;
+          });
+        }
+        return {
+          commits: [
+            {
+              sha: "1111111111111111111111111111111111111111",
+              shortSha: "1111111",
+              parents: [],
+              subject: "first commit",
+              author: "Dev",
+              committedAt: 1,
+              refs: [],
+            },
+          ],
+          hasMore: true,
+        };
+      }),
+    });
+    const store = new GitWorkbenchStore({ api, storage: null, maxCachedSessions: 2 });
+
+    await store.refreshStatus("s1");
+    await store.loadCommits("s1", { reset: true });
+    expect(store.getSnapshot("s1").commits.map((c) => c.shortSha)).toEqual(["1111111"]);
+
+    // Kick off page 2, then evict s1 before page 2 resolves.
+    const page2Promise = store.loadCommits("s1");
+    await store.refreshStatus("s2");
+    await store.refreshStatus("s3");
+    expect(store.cachedSessionCount).toBe(2);
+
+    resolvePage2({
+      commits: [
+        {
+          sha: "2222222222222222222222222222222222222222",
+          shortSha: "2222222",
+          parents: [],
+          subject: "second commit",
+          author: "Dev",
+          committedAt: 0,
+          refs: [],
+        },
+      ],
+      hasMore: false,
+    });
+    await page2Promise;
+
+    // Stale page-2 response must not recreate a partial record for s1.
+    expect(store.cachedSessionCount).toBe(2);
+    expect(store.getSnapshot("s1").commitsLoaded).toBe(false);
+    expect(store.getSnapshot("s1").commits).toEqual([]);
+
+    // Revisiting s1 loads cleanly from page 1.
+    await store.loadCommits("s1");
+    expect(store.getSnapshot("s1").commits.map((c) => c.shortSha)).toEqual(["1111111"]);
+  });
+
+  it("converges cachedSessionCount back to <= 8 after 10 concurrent refreshStatus calls settle", async () => {
+    const resolvers: Array<() => void> = [];
+    const api = createFakeApi({
+      status: vi.fn(async (_sessionId: string) => {
+        await new Promise<void>((resolve) => {
+          resolvers.push(resolve);
+        });
+        return createStatus();
+      }),
+    });
+    const store = new GitWorkbenchStore({ api, storage: null });
+
+    const pending = Array.from({ length: 10 }, (_, idx) =>
+      store.refreshStatus(`concurrent-${idx + 1}`),
+    );
+    // Allow listRepos microtasks to complete so all 10 status requests are concurrently in-flight.
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(resolvers).toHaveLength(10);
+    expect(store.cachedSessionCount).toBe(10);
+
+    for (const resolve of resolvers) resolve();
+    await Promise.all(pending);
+
+    expect(store.cachedSessionCount).toBe(8);
+  });
+
+  it("evicts overflow sessions after a busyAction finishes and releases protection", async () => {
+    let resolveStage!: () => void;
+    const api = createFakeApi({
+      stage: vi.fn(async () => {
+        await new Promise<void>((resolve) => {
+          resolveStage = resolve;
+        });
+        return { ok: true as const };
+      }),
+    });
+    const store = new GitWorkbenchStore({ api, storage: null, maxCachedSessions: 2 });
+
+    await store.refreshStatus("b1");
+    const busyPromise = store.stage("b1", ["README.md"]);
+    await Promise.resolve();
+    expect(store.getSnapshot("b1").busyAction).toBe("stage");
+
+    // Subscribe to b2 and b3 so all 3 sessions are protected while b1's busyAction is in-flight.
+    const unsubB2 = store.subscribe("b2", () => {});
+    const unsubB3 = store.subscribe("b3", () => {});
+    await store.refreshStatus("b2");
+    await store.refreshStatus("b3");
+    expect(store.cachedSessionCount).toBe(3);
+
+    resolveStage();
+    await busyPromise;
+
+    expect(store.cachedSessionCount).toBe(2);
+    expect(store.getSnapshot("b1").reposLoaded).toBe(false);
+    unsubB2();
+    unsubB3();
+  });
 });

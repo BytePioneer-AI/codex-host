@@ -3,10 +3,12 @@ import {
   formatGroupMemberMentionLink,
   maskGroupMentionCode,
   splitGroupMentionSegments,
-  type GroupMember,
-  type GroupRoom,
-  type GroupUnmentionedPolicy,
-  type GroupsUpdateParams,
+} from "@codexhost/shared-contracts/group-chat";
+import type {
+  GroupMember,
+  GroupRoom,
+  GroupUnmentionedPolicy,
+  GroupsUpdateParams,
 } from "@codexhost/shared-contracts";
 
 export interface ComposerMentionSpan {

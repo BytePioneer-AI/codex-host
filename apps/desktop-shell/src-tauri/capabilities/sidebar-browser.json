@@ -1,0 +1,16 @@
+{
+  "identifier": "sidebar-browser",
+  "description": "Controlled native sidebar child Webview lifecycle commands for the main desktop shell window on the local loopback Web UI only.",
+  "webviews": ["main"],
+  "local": false,
+  "remote": {
+    "urls": ["http://127.0.0.1:*/*", "http://localhost:*/*"]
+  },
+  "permissions": [
+    "allow-sidebar-browser-ensure",
+    "allow-sidebar-browser-navigate",
+    "allow-sidebar-browser-set-bounds",
+    "allow-sidebar-browser-nav-action",
+    "allow-sidebar-browser-close"
+  ]
+}

@@ -301,20 +301,31 @@
   grid-area: 1 / 1;
   align-items: center;
   justify-content: center;
+  transition:
+    opacity 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.compactionContextIcon {
+  opacity: 1;
+  transform: scale(1);
 }
 
 .compactionDisclosureIcon {
   opacity: 0;
+  transform: scale(0.84);
 }
 
 .compactionButton:not(:disabled):hover .compactionContextIcon,
 .compactionButton:not(:disabled):focus-visible .compactionContextIcon {
   opacity: 0;
+  transform: scale(0.84);
 }
 
 .compactionButton:not(:disabled):hover .compactionDisclosureIcon,
 .compactionButton:not(:disabled):focus-visible .compactionDisclosureIcon {
   opacity: 1;
+  transform: scale(1);
 }
 
 .compactionTitle {
@@ -385,7 +396,7 @@
   border-bottom: 1.5px solid currentcolor;
   content: "";
   transform: rotate(-45deg);
-  transition: transform 120ms ease;
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .retrySummary:hover {
@@ -393,7 +404,12 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .compactionButton {
+  .compactionButton,
+  .compactionContextIcon,
+  .compactionDisclosureIcon,
+  .retrySummary::after,
+  button.fileCard,
+  .editAction {
     transition: none;
   }
 }
@@ -503,6 +519,9 @@
 
 button.fileCard {
   cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    transform 100ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -517,7 +536,7 @@ button.fileCard:focus-visible {
 }
 
 button.fileCard:active {
-  opacity: 0.72;
+  transform: scale(0.985);
 }
 
 .fileIcon {
@@ -564,10 +583,17 @@ button.fileCard:active {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  transition:
+    background-color 140ms ease,
+    transform 100ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .editAction:hover {
   background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.editAction:active {
+  transform: scale(0.92);
 }
 
 .editAction svg {

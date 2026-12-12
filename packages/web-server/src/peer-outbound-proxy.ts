@@ -595,6 +595,154 @@ function getProxyHttpsAgent(proxy: URL): ProxyHttpsAgent {
   return agent;
 }
 
+class ProxyHttpConnectAgent extends HttpAgent {
+  constructor(private readonly proxy: URL) {
+    super({ keepAlive: false, proxyEnv: {} });
+  }
+
+  override createConnection(
+    options: HttpRequestOptions & { [CONNECT_SIGNAL]?: AbortSignal; [CONNECT_TIMEOUT]?: number },
+    callback?: (error: Error | null, socket: Duplex) => void,
+  ): undefined {
+    const connectSignal = options[CONNECT_SIGNAL];
+    if (connectSignal?.aborted) {
+      callback?.(toAbortError(connectSignal), undefined as unknown as Duplex);
+      return undefined;
+    }
+    const connectTimeoutMs = options[CONNECT_TIMEOUT] ?? CONNECT_TIMEOUT_MS;
+    const targetHost = String(options.hostname || options.host || "localhost");
+    const targetPort = Number(options.port || 80);
+    const bareTarget = stripBrackets(targetHost);
+    const authority = bareTarget.includes(":")
+      ? `[${bareTarget}]:${targetPort}`
+      : `${bareTarget}:${targetPort}`;
+    let proxyAuth: string | undefined;
+    try {
+      proxyAuth = proxyAuthorizationHeader(this.proxy);
+    } catch (err) {
+      callback?.(
+        err instanceof Error ? err : new Error(String(err)),
+        undefined as unknown as Duplex,
+      );
+      return undefined;
+    }
+    const bareProxy = stripBrackets(this.proxy.hostname);
+    const connectReq = (this.proxy.protocol === "https:" ? httpsRequest : httpRequest)({
+      protocol: this.proxy.protocol,
+      hostname: bareProxy,
+      port: Number(this.proxy.port || defaultPort(this.proxy.protocol)),
+      method: "CONNECT",
+      path: authority,
+      agent:
+        this.proxy.protocol === "https:" ? directNoKeepAliveHttpsAgent : directNoKeepAliveHttpAgent,
+      headers: {
+        host: authority,
+        ...(proxyAuth ? { "proxy-authorization": proxyAuth } : {}),
+      },
+      ...(this.proxy.protocol === "https:" ? httpsProxyTlsOptions(bareProxy) : {}),
+      timeout: connectTimeoutMs,
+    });
+
+    let settled = false;
+    let connectTimer: ReturnType<typeof setTimeout> | undefined;
+    const cleanup = () => {
+      if (connectTimer !== undefined) {
+        clearTimeout(connectTimer);
+        connectTimer = undefined;
+      }
+      connectSignal?.removeEventListener("abort", onAbort);
+    };
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      connectReq.destroy();
+      callback?.(err, undefined as unknown as Duplex);
+    };
+    const onAbort = () => fail(toAbortError(connectSignal));
+
+    connectTimer = setTimeout(() => fail(new Error("Proxy CONNECT timed out")), connectTimeoutMs);
+    connectSignal?.addEventListener("abort", onAbort, { once: true });
+    connectReq.once("timeout", () => fail(new Error("Proxy CONNECT timed out")));
+    connectReq.once("error", fail);
+    connectReq.once("connect", (res, socket, head) => {
+      if (settled) {
+        socket.destroy();
+        return;
+      }
+      if (res.statusCode !== 200) {
+        socket.destroy();
+        fail(new Error(`Proxy CONNECT returned HTTP ${res.statusCode ?? 0}`));
+        return;
+      }
+      settled = true;
+      cleanup();
+      connectReq.setTimeout(0);
+      socket.setTimeout(0);
+      if (head.length > 0) socket.unshift(head);
+      callback?.(null, socket);
+    });
+    connectReq.end();
+    return undefined;
+  }
+}
+
+export interface PeerWebSocketDialConfig {
+  readonly url: string;
+  readonly agent: HttpAgent | HttpsAgent;
+  readonly lookup?: LookupFunction;
+  readonly servername?: string;
+  readonly cleanup: () => void;
+}
+
+/**
+ * Resolve SSRF-validated outbound WebSocket dial options for a Remote Peer HTTP(S) target URL,
+ * reusing the same managed SSH loopback, DNS pinning, and HTTP/HTTPS proxy routing as `peerOutboundFetch`.
+ */
+export async function resolvePeerWebSocketDial(
+  targetHttpUrl: URL,
+  options: {
+    allowLoopback?: boolean | undefined;
+    managedLoopbackPort?: (() => number | undefined) | undefined;
+    dnsLookup?: PeerDnsLookup | undefined;
+    resolvedAddresses?: readonly PeerResolvedAddress[] | undefined;
+    signal?: AbortSignal | undefined;
+  } = {},
+): Promise<PeerWebSocketDialConfig> {
+  if (targetHttpUrl.protocol !== "http:" && targetHttpUrl.protocol !== "https:") {
+    throw new PeerHostPolicyError("Peer WebSocket target must use http or https origin");
+  }
+  const route = await resolvePeerOutboundRoute(targetHttpUrl, options);
+  const wsUrl = new URL(targetHttpUrl.href);
+  wsUrl.protocol = targetHttpUrl.protocol === "https:" ? "wss:" : "ws:";
+  const bareTarget = stripBrackets(targetHttpUrl.hostname);
+  const servername =
+    targetHttpUrl.protocol === "https:" && isIP(bareTarget) === 0 ? bareTarget : undefined;
+
+  if (route.proxy) {
+    const ephemeralAgent =
+      targetHttpUrl.protocol === "https:"
+        ? new ProxyHttpsAgent(route.proxy, false)
+        : new ProxyHttpConnectAgent(route.proxy);
+    return {
+      url: wsUrl.href,
+      agent: ephemeralAgent,
+      ...(servername === undefined ? {} : { servername }),
+      cleanup: () => ephemeralAgent.destroy(),
+    };
+  }
+  return {
+    url: wsUrl.href,
+    agent:
+      targetHttpUrl.protocol === "https:"
+        ? directNoKeepAliveHttpsAgent
+        : directNoKeepAliveHttpAgent,
+    ...(route.lookup === undefined ? {} : { lookup: route.lookup }),
+    ...(servername === undefined ? {} : { servername }),
+    cleanup: () => {},
+  };
+}
+
 /** Open an HTTP or HTTPS `ClientRequest` to `target` via `proxy` (when defined) or directly. */
 export function openPeerHttpRequest(
   target: URL,

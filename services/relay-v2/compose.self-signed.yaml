@@ -1,0 +1,27 @@
+# Standalone Relay v2 Compose deployment for bare-IP / no-domain servers
+# using a persisted self-signed TLS certificate and SPKI pin.
+#
+# Start:
+#   docker compose -f compose.self-signed.yaml up -d --build
+# Print pairing link:
+#   docker compose -f compose.self-signed.yaml run --rm relay link --data-dir /data --tls-self-signed --public-url https://<your-server-ip>:18443
+
+services:
+  relay:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - "${RELAY_PORT:-18443}:18443"
+    volumes:
+      - relay-v2-data:/data
+    command:
+      - "--listen"
+      - ":18443"
+      - "--data-dir"
+      - "/data"
+      - "--tls-self-signed"
+
+volumes:
+  relay-v2-data:

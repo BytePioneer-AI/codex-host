@@ -12,10 +12,12 @@
  *   downloads and remove it automatically once `#root` mounts.
  */
 export const BOOT_RECOVERY_SCRIPT = `(() => {
+  // The Tauri desktop shell is intentionally absent from this list: its WKWebView/WebView2
+  // window has no address bar or reload control, so a failed entry bundle strands it exactly
+  // like a PWA. Shells that carry their own native recovery stay excluded.
   if (
     "dshDesktop" in globalThis ||
     "dshDesktopBoot" in globalThis ||
-    globalThis.__CODEXHOST_DESKTOP_SHELL__ === true ||
     globalThis.__CODEXHOST_NATIVE_SHELL__ === true
   ) {
     return;
@@ -126,8 +128,9 @@ export const BOOT_RECOVERY_SCRIPT = `(() => {
     const overlay = document.createElement("div");
     overlay.id = OVERLAY_ID;
     overlay.setAttribute("role", "alert");
+    // Keep Windows window controls clickable above the recovery overlay.
     overlay.style.cssText =
-      "position:fixed;inset:0;z-index:2147483646;display:grid;place-items:center;padding:24px;" +
+      "position:fixed;inset:0;z-index:2147483635;display:grid;place-items:center;padding:24px;" +
       "background:" +
       (dark ? "#151517" : "#ffffff") +
       ";color:" +
@@ -204,6 +207,12 @@ export const BOOT_RECOVERY_SCRIPT = `(() => {
     if (!target || target.tagName !== "SCRIPT") return false;
     const raw = target.getAttribute?.("src") || target.src;
     if (!raw) return false;
+    if (
+      target.getAttribute?.("data-codexhost-boot-script") === "1" ||
+      target.dataset?.codexhostBootScript === "1"
+    ) {
+      return true;
+    }
     try {
       const url = new URL(raw, document.baseURI || location.href);
       if (url.origin !== location.origin) return false;

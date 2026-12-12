@@ -47,12 +47,15 @@
   user-select: none;
   -webkit-tap-highlight-color: transparent;
   transition:
-    background-color 120ms ease,
-    border-color 120ms ease;
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    border-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    box-shadow var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
 }
 
 .themeCube:active:not(.selected) {
   background: var(--dsw-alias-interactive-bg-active);
+  transform: scale(var(--dsw-press-scale));
 }
 
 /* Selected cube: #F5F6F7 fill + #ADB2B8 border (static token — the bluish-400
@@ -60,6 +63,7 @@
 .selected {
   background: var(--dsw-alias-bg-module-platform);
   border-color: var(--dsw-static-neutral-bluish-400);
+  box-shadow: var(--dsw-control-shadow);
 }
 
 @media (hover: hover) and (pointer: fine) {

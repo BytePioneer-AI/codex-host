@@ -1,5 +1,28 @@
 import { isIP } from "node:net";
-import { IceCandidate, type RTCIceTransport } from "werift";
+import type { IceCandidate, RTCIceTransport } from "werift";
+
+type CandidateParser = (line: string) => IceCandidate | undefined;
+
+function parseCandidateLine(line: string):
+  | {
+      type: string;
+      ip: string;
+      port: number;
+      protocol: string;
+    }
+  | undefined {
+  const tokens = line
+    .replace(/^candidate:/u, "")
+    .trim()
+    .split(/\s+/u);
+  if (tokens.length < 8 || tokens[6] !== "typ") return undefined;
+  const protocol = tokens[2];
+  const ip = tokens[4];
+  const port = Number(tokens[5]);
+  const type = tokens[7];
+  if (!protocol || !ip || !type || !Number.isFinite(port)) return undefined;
+  return { type, ip, port, protocol };
+}
 
 const counts = () => ({ host: 0, srflx: 0, prflx: 0 });
 
@@ -27,13 +50,15 @@ export class SidebarBrowserIceSummary {
   private readonly remote = new Candidates();
   private remoteSrflxReceived = false;
 
-  received(candidate: IceCandidate): void {
+  constructor(private readonly parseCandidate?: CandidateParser) {}
+
+  received(candidate: Pick<IceCandidate, "type" | "ip" | "port" | "protocol">): void {
     this.remote.add(candidate.type, candidate.ip, candidate.port, candidate.protocol);
     if (candidate.type === "srflx") this.remoteSrflxReceived = true;
   }
 
   receivedLine(line: string): void {
-    const candidate = IceCandidate.fromJSON({ candidate: line });
+    const candidate = this.parseCandidate ? this.parseCandidate(line) : parseCandidateLine(line);
     if (candidate) this.received(candidate);
   }
 

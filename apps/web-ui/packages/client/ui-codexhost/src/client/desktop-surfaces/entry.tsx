@@ -355,7 +355,11 @@ function DesktopRolesApp({
           harnessCatalog={stores.harnessCatalog}
           locale={localeSource}
           startChatWithRole={async (role) => {
-            await adapter.startRoleThread(role.slug);
+            try {
+              await adapter.openRoleDraft(role);
+            } catch (error) {
+              if (!(error instanceof DOMException && error.name === "AbortError")) throw error;
+            }
           }}
           t={t}
         />

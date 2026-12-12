@@ -1,86 +1,72 @@
-import { useRef, type ReactNode } from "react";
-import {
-  closestCenter,
-  DndContext,
-  KeyboardSensor,
-  PointerSensor,
-  useSensor,
-  useSensors,
-  type Modifier,
-  type UniqueIdentifier,
-} from "@dnd-kit/core";
-import {
-  arrayMove,
-  SortableContext,
-  sortableKeyboardCoordinates,
-  useSortable,
-  verticalListSortingStrategy,
-} from "@dnd-kit/sortable";
-import { CSS } from "@dnd-kit/utilities";
+/**
+ * Lightweight queue wrapper that keeps `@dnd-kit/*` out of the main bundle and
+ * dynamically imports `SortableQueueDnd` only once at least two reorderable
+ * items are queued (`ids.length >= 2`).
+ */
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { IconQueueOutlineRegular } from "@deepseek-ai/dsh-client-ui-primitives";
-import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
-import type { MessageId } from "@deepseek-ai/dsh-llm/brand";
+import type { SortableQueueProps, SortableQueueRowProps } from "./SortableQueueDnd.tsx";
 import css from "./QueueDock.module.css";
 
-const verticalOnly: Modifier[] = [({ transform }) => ({ ...transform, x: 0 })];
+type SortableDndModule = typeof import("./SortableQueueDnd.tsx");
 
-export function SortableQueue({
-  ids,
-  t,
-  onMove,
-  children,
-}: {
-  ids: MessageId[];
-  t: PropsLocale<"conversation">["t"];
-  onMove: (itemId: MessageId, order: MessageId[]) => void;
-  children: ReactNode;
-}) {
-  const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+let cachedDndModule: SortableDndModule | null = null;
+let pendingDndLoad: Promise<SortableDndModule> | null = null;
+
+function loadSortableDnd(): Promise<SortableDndModule> {
+  if (cachedDndModule !== null) return Promise.resolve(cachedDndModule);
+  if (pendingDndLoad === null) {
+    pendingDndLoad = import("./SortableQueueDnd.tsx").then(
+      (mod) => {
+        cachedDndModule = mod;
+        return mod;
+      },
+      (error) => {
+        pendingDndLoad = null;
+        throw error;
+      },
+    );
+  }
+  return pendingDndLoad;
+}
+
+const SortableRowContext = createContext<SortableDndModule["DndSortableQueueRow"] | null>(null);
+
+export function SortableQueue({ ids, t, onMove, children }: SortableQueueProps): ReactNode {
+  const canDrag = ids.length >= 2;
+  const [dndMod, setDndMod] = useState<SortableDndModule | null>(() =>
+    canDrag ? cachedDndModule : null,
   );
-  const startOrder = useRef(ids);
-  const sameOrder = () =>
-    startOrder.current.length === ids.length && startOrder.current.every((id, i) => id === ids[i]);
-  const announcePosition = (
-    key: "queue.pickup" | "queue.move" | "queue.drop",
-    id: UniqueIdentifier,
-  ) => {
-    const index = ids.findIndex((item) => item === id);
-    return index < 0 ? undefined : t(key, { position: index + 1, count: ids.length });
-  };
+
+  useEffect(() => {
+    if (!canDrag) return;
+    if (cachedDndModule !== null) {
+      setDndMod(cachedDndModule);
+      return;
+    }
+    let alive = true;
+    void loadSortableDnd().then(
+      (mod) => {
+        if (alive) setDndMod(mod);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, [canDrag]);
+
+  if (!canDrag || dndMod === null) {
+    return <SortableRowContext.Provider value={null}>{children}</SortableRowContext.Provider>;
+  }
+
+  const { DndSortableQueue, DndSortableQueueRow } = dndMod;
   return (
-    <DndContext
-      sensors={sensors}
-      collisionDetection={closestCenter}
-      modifiers={verticalOnly}
-      accessibility={{
-        screenReaderInstructions: { draggable: t("queue.reorderInstructions") },
-        announcements: {
-          onDragStart: ({ active }) => announcePosition("queue.pickup", active.id),
-          onDragOver: ({ over }) =>
-            over && sameOrder() ? announcePosition("queue.move", over.id) : undefined,
-          onDragEnd: ({ over }) =>
-            over && sameOrder()
-              ? announcePosition("queue.drop", over.id)
-              : t("queue.reorderCanceled"),
-          onDragCancel: () => t("queue.reorderCanceled"),
-        },
-      }}
-      onDragStart={() => {
-        startOrder.current = ids;
-      }}
-      onDragEnd={({ active, over }) => {
-        if (!over || active.id === over.id || !sameOrder()) return;
-        const from = ids.findIndex((id) => id === active.id);
-        const to = ids.findIndex((id) => id === over.id);
-        if (from !== -1 && to !== -1) onMove(ids[from]!, arrayMove(ids, from, to));
-      }}
-    >
-      <SortableContext items={ids} strategy={verticalListSortingStrategy}>
+    <SortableRowContext.Provider value={DndSortableQueueRow}>
+      <DndSortableQueue ids={ids} t={t} onMove={onMove}>
         {children}
-      </SortableContext>
-    </DndContext>
+      </DndSortableQueue>
+    </SortableRowContext.Provider>
   );
 }
 
@@ -89,40 +75,20 @@ export function SortableQueueRow({
   label,
   disabled,
   children,
-}: {
-  id: MessageId;
-  label: string;
-  disabled: boolean;
-  children: ReactNode;
-}) {
-  const {
-    attributes,
-    listeners,
-    setNodeRef,
-    setActivatorNodeRef,
-    transform,
-    transition,
-    isDragging,
-  } = useSortable({ id, disabled });
+}: SortableQueueRowProps): ReactNode {
+  const DndRow = useContext(SortableRowContext);
+  if (DndRow !== null) {
+    return (
+      <DndRow id={id} label={label} disabled={disabled}>
+        {children}
+      </DndRow>
+    );
+  }
   return (
-    <li
-      ref={setNodeRef}
-      className={css.row}
-      data-dragging={isDragging || undefined}
-      style={{ transform: CSS.Translate.toString(transform), transition }}
-    >
-      <button
-        type="button"
-        ref={setActivatorNodeRef}
-        className={css.handle}
-        {...attributes}
-        {...listeners}
-        aria-label={label}
-        title={label}
-      >
-        <span className={css.grip} aria-hidden />
+    <li className={css.row}>
+      <span className={css.lead} aria-hidden>
         <IconQueueOutlineRegular />
-      </button>
+      </span>
       {children}
     </li>
   );

@@ -32,6 +32,19 @@
   --dsw-menu-surface-fill: rgb(248, 249, 250);
   --dsw-specific-menu: var(--dsw-menu-surface-fill);
   --dsw-alias-menu-group-header-fill: var(--dsw-menu-surface-fill);
+  transform-origin: bottom center;
+  animation: dsh-trigger-menu-in 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes dsh-trigger-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
 :global(body[data-ds-dark-theme]) .menu {
@@ -87,12 +100,33 @@
 }
 
 .viewport {
+  position: relative;
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   min-height: 0;
   overflow-y: auto;
   /* Keep keyboard-highlighted rows below the shared 22px sticky heading. */
   scroll-padding-top: 22px;
+}
+
+/* Sliding highlight pill behind active option rows (z-index -1 inside the
+   isolated viewport keeps it behind both item text and sticky group headers). */
+.highlightPill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: -1;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-interactive-bg-hover);
+  opacity: 0;
+  pointer-events: none;
+  will-change: transform, height;
+  transition:
+    transform 130ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 130ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 100ms ease;
 }
 
 .item {
@@ -113,9 +147,14 @@
 }
 
 /* One shared highlight: pointer motion parks it here through the hover event,
-   so there is no separate :hover tint competing with the keyboard's. */
+   so there is no separate :hover tint competing with the keyboard's. When the
+   sliding pill is active it owns the fill so there is no double-painted tint. */
 .item.active {
   background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.viewport[data-highlight-pill] .item.active {
+  background: transparent;
 }
 
 .itemIcon {
@@ -339,4 +378,18 @@
 }
 .item[aria-disabled="true"] .itemDescription {
   white-space: normal;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .menu {
+    animation: none;
+  }
+
+  .highlightPill {
+    display: none;
+  }
+
+  .viewport[data-highlight-pill] .item.active {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
 }

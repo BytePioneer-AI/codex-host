@@ -21,11 +21,18 @@
   color: var(--dsw-alias-label-primary);
   cursor: pointer;
   touch-action: manipulation;
+  transition:
+    background-color 120ms ease,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .trigger:hover:not(:disabled),
 .trigger[aria-expanded="true"] {
   background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.trigger:active:not(:disabled) {
+  transform: scale(0.94);
 }
 
 .trigger:focus-visible {
@@ -498,5 +505,13 @@
 
   .manageLink {
     min-height: 36px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .trigger,
+  .rowButton,
+  .handoffIcon {
+    transition: none;
   }
 }

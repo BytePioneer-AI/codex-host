@@ -1,6 +1,28 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { Writable } from "node:stream";
 
 import { parseJsonFrame, type JsonObject } from "@codexhost/protocol-core";
+
+interface OfficialStatusProbeState {
+  skippedHistory: boolean;
+}
+const officialStatusProbeContext = new AsyncLocalStorage<OfficialStatusProbeState>();
+/** Maximum age before an active watch performs a bounded full Turn history reconciliation. */
+const OFFICIAL_HISTORY_SYNC_MAX_AGE_MS = 60_000;
+
+/**
+ * Mark an ongoing watch observation as a lightweight status probe: `OfficialRuntimeClient`
+ * uses `thread/read` with `includeTurns: false` only after Turn history has been reconciled in the
+ * current official generation, falling back to full history when terminal, waiting, updated, or stale.
+ */
+export function runInOfficialStatusProbe<T>(operation: () => Promise<T>): Promise<T> {
+  return officialStatusProbeContext.run({ skippedHistory: false }, operation);
+}
+
+/** True when the enclosing lightweight status probe intentionally omitted Turn history. */
+export function wasOfficialStatusProbeHistorySkipped(): boolean {
+  return officialStatusProbeContext.getStore()?.skippedHistory === true;
+}
 
 import type { OfficialAppServerConnection } from "../official-app-server-connection.js";
 import { NativeAsyncQuestions } from "../native-async-questions.js";
@@ -249,18 +271,87 @@ export class OfficialRuntimeClient {
   knowsThread(threadId: string): boolean {
     return this.#session.knowsThread(threadId);
   }
+  hasProtocolInitialization(): boolean {
+    return !this.#closed && this.#session.hasProtocolInitialization();
+  }
   /** Idle release has its own diagnostic deadline. Preserve the reply until it settles. */
   unsubscribeIdleThread(threadId: string): Promise<JsonObject> {
     return this.#session.unsubscribeIdleThread(threadId);
   }
 
   request(method: string, params: JsonObject, beforeSend?: () => void): Promise<JsonObject> {
+    const dispatch = (): Promise<JsonObject> => {
+      const probeState = officialStatusProbeContext.getStore();
+      if (probeState !== undefined && method === "thread/read" && params.includeTurns === true) {
+        return this.#probeOfficialThreadRead(params, probeState, beforeSend);
+      }
+      return this.#session.request(method, params, beforeSend);
+    };
     if (this.#refreshBeforeRequests) {
       const refreshing = this.#scope.refreshBeforeRequest();
-      if (refreshing)
-        return refreshing.then(() => this.#session.request(method, params, beforeSend));
+      if (refreshing) return refreshing.then(dispatch);
     }
-    return this.#session.request(method, params, beforeSend);
+    return dispatch();
+  }
+
+  async #probeOfficialThreadRead(
+    params: JsonObject,
+    probeState: OfficialStatusProbeState,
+    beforeSend?: () => void,
+  ): Promise<JsonObject> {
+    const threadId = typeof params.threadId === "string" ? params.threadId : undefined;
+    if (
+      threadId === undefined ||
+      !this.#scope.asyncQuestions.hasFreshHistorySync(threadId, OFFICIAL_HISTORY_SYNC_MAX_AGE_MS)
+    ) {
+      probeState.skippedHistory = false;
+      return this.#session.request("thread/read", params, beforeSend);
+    }
+    const lightReply = await this.#session.request(
+      "thread/read",
+      { ...params, includeTurns: false },
+      beforeSend,
+    );
+    const result =
+      typeof lightReply.result === "object" &&
+      lightReply.result !== null &&
+      !Array.isArray(lightReply.result)
+        ? (lightReply.result as JsonObject)
+        : undefined;
+    const thread =
+      result &&
+      typeof result.thread === "object" &&
+      result.thread !== null &&
+      !Array.isArray(result.thread)
+        ? (result.thread as JsonObject)
+        : undefined;
+    const status =
+      thread &&
+      typeof thread.status === "object" &&
+      thread.status !== null &&
+      !Array.isArray(thread.status)
+        ? (thread.status as JsonObject)
+        : undefined;
+    const activeFlags = Array.isArray(status?.activeFlags) ? status.activeFlags : [];
+    const hasPendingAsyncQuestion = this.#scope.asyncQuestions.pending(threadId, "").length > 0;
+    const historyStillFresh = this.#scope.asyncQuestions.hasFreshHistorySync(
+      threadId,
+      OFFICIAL_HISTORY_SYNC_MAX_AGE_MS,
+      thread?.updatedAt,
+    );
+    if (
+      status?.type === "active" &&
+      !activeFlags.includes("waitingOnUserInput") &&
+      !activeFlags.includes("waitingOnApproval") &&
+      !hasPendingAsyncQuestion &&
+      historyStillFresh
+    ) {
+      probeState.skippedHistory = true;
+      return lightReply;
+    }
+    probeState.skippedHistory = false;
+    // Thread reached a terminal/interactive state or updated since last sync: fetch full turns.
+    return this.#session.request("thread/read", params, beforeSend);
   }
   send(value: JsonObject): Promise<void> {
     if (this.#closed) return Promise.reject(new Error("Official Codex is unavailable"));

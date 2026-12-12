@@ -3,6 +3,7 @@
  * workspace scope filter. Keeps storage parsing defensive and preserves saved
  * per-host workspace subsets when a remote host disconnects or disappears.
  */
+import { scopeRelayV2StorageKey } from "@deepseek-ai/dsh-client-store";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { WorkspaceView } from "@deepseek-ai/dsh-api-workspace-controller/client";
 
@@ -655,7 +656,9 @@ export function loadHostScopeFilter(
     const target =
       storage !== undefined ? storage : typeof window !== "undefined" ? window.localStorage : null;
     if (target === null) return resetHostScopeFilter();
-    return parseHostScopeFilter(target.getItem(HOST_SCOPE_FILTER_STORAGE_KEY));
+    return parseHostScopeFilter(
+      target.getItem(scopeRelayV2StorageKey(HOST_SCOPE_FILTER_STORAGE_KEY)),
+    );
   } catch {
     return resetHostScopeFilter();
   }
@@ -670,7 +673,7 @@ export function saveHostScopeFilter(
     const target =
       storage !== undefined ? storage : typeof window !== "undefined" ? window.localStorage : null;
     if (target === null) return;
-    target.setItem(HOST_SCOPE_FILTER_STORAGE_KEY, JSON.stringify(state));
+    target.setItem(scopeRelayV2StorageKey(HOST_SCOPE_FILTER_STORAGE_KEY), JSON.stringify(state));
   } catch {
     // Ignore storage quota or privacy-mode failures.
   }

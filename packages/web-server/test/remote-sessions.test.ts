@@ -7570,3 +7570,358 @@ it("cleanly removes remote peer threads when thread/archive returns { deleted: t
   assert.equal(workspaces.pinnedSessionIds().includes(rootDeletedId), false);
   assert.ok(removedEvents.includes(rootDeletedId));
 });
+
+it("retries an invalidated peer initial refresh instead of returning an unloaded empty view", async (t) => {
+  const hostId = "remote-peer:unloaded-retry";
+  const epoch = "00000000-0000-4000-8000-000000000001";
+  const remoteThread: ChThread = {
+    id: "peer-thread-1",
+    name: "Peer Thread",
+    cwd: "/remote/project",
+    modelProvider: "codexhost",
+    createdAt: 1,
+    updatedAt: 20,
+    status: { type: "idle" },
+    turns: [],
+  };
+  const loadedTurn = {
+    id: "turn-1",
+    status: "completed",
+    items: [
+      { id: "u1", type: "userMessage", content: [{ type: "text", text: "Remote Q" }] },
+      { id: "a1", type: "agentMessage", text: "Remote A" },
+    ],
+  };
+  let snapshotCalls = 0;
+  let source!: PeerThreadSource;
+  const transport: PeerChTransport = {
+    manifest: () => ({
+      version: "1",
+      epoch,
+      projects: [
+        { id: "proj-1", name: "project", path: "/remote/project", threadIds: ["peer-thread-1"] },
+      ],
+      capabilities: { workspaceFiles: 1 },
+    }),
+    subscribe: (listener) => {
+      listener({ type: "connection", online: true });
+      listener({ type: "hello", version: 1, cursor: { epoch, sequence: 1 }, reset: false });
+      return () => {};
+    },
+    post: async <T>(route: "rpc" | "snapshot" | "respond", body: object): Promise<T> => {
+      if (route === "snapshot") {
+        snapshotCalls += 1;
+        if (snapshotCalls === 1) {
+          // Simulate an in-flight invalidation on the unloaded history without bumping peerResetRevisions.
+          source
+            .history("peer-thread-1", remoteSessionId(hostId, "peer-thread-1"))
+            .invalidateRefresh();
+        }
+        return {
+          cursor: { epoch, sequence: snapshotCalls },
+          activeTurnId: null,
+          thread: remoteThread,
+          turnsPage: { data: [loadedTurn], nextCursor: null },
+          configuration: {},
+          queue: { items: [], pausedReason: null },
+          interactions: [],
+        } as T;
+      }
+      const { method } = body as { method: string };
+      if (method === "codexhost/thread/catalog/read") {
+        return {
+          threads: [remoteThread],
+          ownership: [{ threadId: "peer-thread-1", owner: "external", harnessId: "antigravity" }],
+          officialCursor: { live: null },
+          archivedThreadIds: [],
+        } as T;
+      }
+      if (method === "codexhost/thread/tree/read") return { parents: {} } as T;
+      if (method === "codexhost/thread/inspect") {
+        return { owner: "external", harnessId: "antigravity" } as T;
+      }
+      if (method === "codexhost/harness/plugins/list") {
+        return { plugins: [{ id: "antigravity", name: "Antigravity" }] } as T;
+      }
+      return {} as T;
+    },
+  };
+
+  const root = mkdtempSync(join(tmpdir(), "remote-unloaded-retry-"));
+  const workspaces = new Workspaces(new DataDir(root), root);
+  const events = new EventHub("remote-unloaded-retry");
+  source = new PeerThreadSource({
+    hostId,
+    host: new PeerChHostClient(transport),
+    onCatalogChanged: () => undefined,
+    onThreadChanged: () => undefined,
+    onConnection: () => undefined,
+  });
+  const remote = new RemoteSessions(
+    events,
+    async (op) => {
+      if (op.kind === "hosts") {
+        return [
+          {
+            hostId,
+            online: true,
+            epoch,
+            displayName: "peer-box",
+            projects: [
+              {
+                id: "proj-1",
+                name: "project",
+                path: "/remote/project",
+                threadIds: ["peer-thread-1"],
+              },
+            ],
+          },
+        ];
+      }
+      throw new Error(`Unexpected op: ${op.kind}`);
+    },
+    workspaces,
+    { source: (id) => (id === hostId ? source : undefined) },
+  );
+  t.after(() => {
+    remote.close();
+    source.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const rpc = new RpcRegistry();
+  const streams = new StreamRegistry();
+  rpc.register("session/list", () => ({ items: [] }));
+  remote.install(rpc, streams);
+  await remote.refresh();
+
+  const sessionId = remoteSessionId(hostId, "peer-thread-1");
+  const view = await remote.read(sessionId);
+  assert.equal(snapshotCalls, 2, "must retry once after stale invalidation left history unloaded");
+  assert.ok(view.log.events.length > 0, "returned peer view must have loaded events");
+  assert.match(JSON.stringify(view.log.events), /Remote A/);
+});
+
+it("creates a remote peer Role session without overwriting peer defaults and projects roleSnapshot", async (t) => {
+  const hostId = "remote-peer:peer-role-draft";
+  const epoch = "88888888-8888-4888-8888-888888888888";
+  const roleSnapshot = {
+    slug: "remote-reviewer",
+    name: "Remote Reviewer",
+    avatar: "builtin:reviewer-otter",
+    accentColor: "sage",
+  } as const;
+  const writes: RemoteSessionOperation[] = [];
+  let preferencePatches = 0;
+
+  const transport: PeerChTransport = {
+    async post<T>(_route: "rpc" | "snapshot" | "respond", input: object): Promise<T> {
+      const { method, params } = input as { method: string; params?: Record<string, unknown> };
+      const args = params ?? {};
+      if (method === "codexhost/harness/plugins/list") {
+        return { plugins: [{ id: "pi", name: "Pi", version: "1" }] } as T;
+      }
+      if (method === "codexhost/harness/inspect") {
+        if (args.harnessId === "codex") {
+          return {
+            status: "ready",
+            catalog: {
+              models: [{ ref: { id: "gpt-5.4" }, label: "GPT-5.4" }],
+              defaultModel: { id: "gpt-5.4" },
+              thinkingOptions: [{ id: "high", label: "High" }],
+            },
+            capabilities: {
+              configuration: {
+                selectModel: true,
+                selectThinkingOption: true,
+                selectPermissionMode: false,
+              },
+              history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
+            },
+          } as T;
+        }
+        return {
+          status: "ready",
+          catalog: {
+            models: [
+              {
+                ref: { id: "claude-sonnet" },
+                label: "Claude Sonnet",
+                supportedThinkingOptionIds: ["high"],
+              },
+            ],
+            defaultModel: { id: "claude-sonnet" },
+            thinkingOptions: [{ id: "high", label: "High" }],
+          },
+          capabilities: {
+            configuration: {
+              selectModel: true,
+              selectThinkingOption: true,
+              selectPermissionMode: false,
+            },
+            history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
+          },
+        } as T;
+      }
+      if (method === "codexhost/thread/catalog/read") {
+        return { threads: [], ownership: [], officialCursor: { live: null } } as T;
+      }
+      if (method === "codexhost/thread/tree/read") return { parents: {} } as T;
+      if (method === "codexhost/harness/preferences/get") {
+        return {
+          scope: "external",
+          revision: 1,
+          values: { favorites: {}, newThread: { byHarness: {} } },
+        } as T;
+      }
+      if (method === "codexhost/harness/preferences/patch") {
+        preferencePatches += 1;
+        return {
+          scope: "external",
+          revision: 2,
+          values: { favorites: {}, newThread: { byHarness: {} } },
+        } as T;
+      }
+      return {} as T;
+    },
+    subscribe(listener) {
+      listener({ type: "connection", online: true });
+      return () => undefined;
+    },
+    manifest: () => undefined,
+  };
+
+  const root = mkdtempSync(join(tmpdir(), "remote-role-draft-"));
+  const workspaces = new Workspaces(new DataDir(root), root);
+  const events = new EventHub("remote-role-draft");
+  const addedSummaries: Array<{
+    sessionId: string;
+    projections?: { values?: Record<string, unknown> };
+  }> = [];
+  const originalEmit = events.emit.bind(events);
+  events.emit = (event, ...args) => {
+    if (event === "api-session/added") {
+      addedSummaries.push(
+        args[0] as { sessionId: string; projections?: { values?: Record<string, unknown> } },
+      );
+    }
+    originalEmit(event, ...args);
+  };
+  const source = new PeerThreadSource({
+    hostId,
+    host: new PeerChHostClient(transport),
+    onCatalogChanged: () => undefined,
+    onThreadChanged: () => undefined,
+    onConnection: () => undefined,
+  });
+  const remote = new RemoteSessions(
+    events,
+    async (op) => {
+      if (op.kind === "hosts") {
+        return [
+          {
+            hostId,
+            online: true,
+            epoch,
+            displayName: "home",
+            projects: [{ id: "proj-1", name: "demo", path: "/remote/demo", threadIds: [] }],
+          },
+        ];
+      }
+      writes.push(op);
+      if (op.kind === "startSelected") {
+        return {
+          thread: {
+            id: "remote-role-thread-1",
+            cwd: "/remote/demo",
+            modelProvider: "codexhost",
+            cliVersion: "codexhost",
+            createdAt: 1,
+            updatedAt: 2,
+            status: { type: "idle" },
+            roleSnapshot,
+          },
+        };
+      }
+      if (op.kind === "prompt") return { turn: { id: "turn-1" } };
+      throw new Error(`Unexpected op: ${op.kind}`);
+    },
+    workspaces,
+    { source: (id) => (id === hostId ? source : undefined) },
+  );
+  t.after(() => {
+    remote.close();
+    source.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const rpc = new RpcRegistry();
+  const streams = new StreamRegistry();
+  rpc.register("session/list", () => ({ items: [] }));
+  for (const method of [
+    "session/create",
+    "session/selectModel",
+    "session/projections",
+    "session/prompt",
+  ]) {
+    rpc.register(method, () => {
+      throw new Error(`local ${method} should not be called for remote sessions`);
+    });
+  }
+  remote.install(rpc, streams);
+  await remote.refresh();
+
+  const workspaceId = workspaces.list().find((item) => item.remote?.hostId === hostId)?.workspaceId;
+  assert.ok(workspaceId);
+  const created = await rpc.dispatch("session/create", { args: { request: { workspaceId } } });
+  assert.equal(created.ok, true);
+  const draftId = (created.value as { sessionId: string }).sessionId;
+
+  const selected = await rpc.dispatch("session/selectModel", {
+    args: {
+      request: {
+        sessionId: draftId,
+        provider: "pi",
+        model: "claude-sonnet",
+        roleSlug: roleSnapshot.slug,
+      },
+    },
+  });
+  assert.equal(selected.ok, true, selected.ok ? undefined : selected.error.message);
+  assert.equal(preferencePatches, 0, "selecting a Role must not overwrite remote Peer defaults");
+
+  const draftProj = await rpc.dispatch("session/projections", {
+    args: { request: { sessionId: draftId } },
+  });
+  assert.equal(draftProj.ok, true);
+  assert.equal(
+    (draftProj.value as { values: Record<string, unknown> }).values.draftRoleSlug,
+    roleSnapshot.slug,
+  );
+
+  // Starting a fresh default session must not adopt a draft bound to a Role.
+  const reuse = await rpc.dispatch("session/create", {
+    args: { request: { workspaceId, sessionId: draftId, matchProjectDefault: true } },
+  });
+  assert.equal(reuse.ok, false);
+  if (!reuse.ok) assert.equal(reuse.error.code, "session/writer-held");
+
+  const prompt = await rpc.dispatch("session/prompt", {
+    args: {
+      request: {
+        sessionId: draftId,
+        requestId: "req-role-1",
+        content: [{ type: "text", text: "review remote code" }],
+      },
+    },
+  });
+  assert.equal(prompt.ok, true, prompt.ok ? undefined : prompt.error.message);
+  const startOp = writes.find((op) => op.kind === "startSelected");
+  assert.ok(startOp && startOp.kind === "startSelected");
+  assert.equal((startOp as { roleSlug?: string }).roleSlug, roleSnapshot.slug);
+  assert.equal((startOp as { thinkingOptionId?: null }).thinkingOptionId, null);
+
+  const canonicalId = remoteSessionId(hostId, "remote-role-thread-1");
+  const createdSummary = addedSummaries.find((item) => item.sessionId === canonicalId);
+  assert.deepEqual(createdSummary?.projections?.values?.roleSnapshot, roleSnapshot);
+});

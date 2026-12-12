@@ -1,9 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { fetchHostExtensionCatalog, readHostExtension } from "@codexhost/harness-plugin-files";
+import {
+  discoverHostExtensions,
+  fetchHostExtensionCatalog,
+  readHostExtension,
+} from "@codexhost/harness-plugin-files";
 import type {
   ExtensionAutoStarState,
+  ExtensionStarBackfillResult,
+  ExtensionStarBackfillState,
   GitHubStarState,
   HostExtensionInstallation,
 } from "@codexhost/shared-contracts";
@@ -16,7 +22,11 @@ const REPOSITORY = /^[a-z0-9-]+\/[a-z0-9_.-]+$/iu;
 
 interface StoredChoice {
   enabled?: boolean;
+  /** Set once the installed-plugins Star prompt has been shown; it never shows again. */
+  backfillPrompted?: boolean;
 }
+
+const BACKFILL_HIDDEN: ExtensionStarBackfillState = Object.freeze({ show: false, count: 0 });
 
 /**
  * Normalizes a GitHub `owner/repo` string or `https://github.com/owner/repo` URL.
@@ -90,8 +100,45 @@ export class ExtensionGitHubStars {
 
   /** Saves the user's "Don't ask again" preference (`true` = always star, `false` = never star). */
   async set(dataDir: string, enabled: boolean): Promise<ExtensionAutoStarState> {
-    await this.#write(dataDir, { enabled });
+    await this.#update(dataDir, (choice) => ({ ...choice, enabled }));
     return this.state(dataDir);
+  }
+
+  /**
+   * Whether to show the one-time prompt for plugins installed before the install-time prompt.
+   * Hidden once shown, when the user chose "never star", when `gh` is unavailable, or when every
+   * installed `catalog` / `github` repository is already starred.
+   */
+  async backfillState(dataDir: string): Promise<ExtensionStarBackfillState> {
+    const choice = await readChoice(dataDir);
+    if (choice.backfillPrompted || choice.enabled === false) return BACKFILL_HIDDEN;
+    if (!(await this.probe()).ghAvailable) return BACKFILL_HIDDEN;
+    const pending = await unstarredRepositories(this.baseEnv, dataDir);
+    if (!pending?.length) return BACKFILL_HIDDEN;
+    return { show: true, count: pending.length };
+  }
+
+  /**
+   * Records that the prompt was shown, and for `star` stars every installed plugin repository the
+   * user has not starred yet. Repositories already starred are left alone, and a "never star"
+   * choice saved while this runs stops the remaining PUTs.
+   */
+  async backfill(dataDir: string, action: "shown" | "star"): Promise<ExtensionStarBackfillResult> {
+    await this.#update(dataDir, (choice) => ({ ...choice, backfillPrompted: true }));
+    if (action === "shown") return { status: "done", starred: 0 };
+    return this.#serial(async () => {
+      const pending = await unstarredRepositories(this.baseEnv, dataDir);
+      if (!pending) return { status: "failed", starred: 0 };
+      let starred = 0;
+      let failed = 0;
+      for (const repository of pending) {
+        if ((await readChoice(dataDir)).enabled === false) break;
+        if ((await ghStarRequest(this.baseEnv, repository, "PUT")) === "starred") starred += 1;
+        else failed += 1;
+      }
+      const status = failed === 0 ? "done" : starred === 0 ? "failed" : "partial";
+      return { status, starred };
+    });
   }
 
   installed(
@@ -124,8 +171,10 @@ export class ExtensionGitHubStars {
     return run;
   }
 
-  #write(dataDir: string, choice: StoredChoice): Promise<void> {
-    const run = this.#writes.then(() => writeChoice(dataDir, choice));
+  #update(dataDir: string, change: (choice: StoredChoice) => StoredChoice): Promise<void> {
+    const run = this.#writes.then(async () =>
+      writeChoice(dataDir, change(await readChoice(dataDir))),
+    );
     this.#writes = run.catch(() => undefined);
     return run;
   }
@@ -144,12 +193,43 @@ async function catalogRepository(
   return catalog?.extensions.find((entry) => entry.id === installation.id)?.repository;
 }
 
+/**
+ * Distinct repositories of installed `catalog` / `github` plugins that the user has not starred.
+ * `undefined` when the plugins cannot be read or `gh` cannot answer for every repository.
+ */
+async function unstarredRepositories(
+  baseEnv: NodeJS.ProcessEnv,
+  dataDir: string,
+): Promise<string[] | undefined> {
+  const discovery = await discoverHostExtensions(dataDir).catch(() => undefined);
+  if (!discovery) return undefined;
+  const repositories = new Map<string, string>();
+  for (const installation of discovery.installations) {
+    const repository = extensionGitHubRepository(
+      installation,
+      await catalogRepository(dataDir, installation),
+    );
+    if (repository) repositories.set(repository.toLowerCase(), repository);
+  }
+  const results = await Promise.all(
+    [...repositories.values()].map(async (repository) => ({
+      repository,
+      state: await ghStarRequest(baseEnv, repository, "GET"),
+    })),
+  );
+  if (results.some(({ state }) => state === "unavailable")) return undefined;
+  return results.filter(({ state }) => state === "unstarred").map(({ repository }) => repository);
+}
+
 async function readChoice(dataDir: string): Promise<StoredChoice> {
   try {
     const value: unknown = JSON.parse(await readFile(join(dataDir, STATE_FILE), "utf8"));
     if (typeof value !== "object" || value === null) return {};
-    const { enabled } = value as Record<string, unknown>;
-    return typeof enabled === "boolean" ? { enabled } : {};
+    const { enabled, backfillPrompted } = value as Record<string, unknown>;
+    return {
+      ...(typeof enabled === "boolean" ? { enabled } : {}),
+      ...(backfillPrompted === true ? { backfillPrompted } : {}),
+    };
   } catch {
     return {};
   }

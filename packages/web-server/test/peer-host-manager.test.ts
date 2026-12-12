@@ -916,9 +916,11 @@ it("starts new Codex & external threads without bogus thread/resume and retains 
     cwd: root,
     harnessId: "codex",
     model: "gpt-5.4",
+    permissionModeId: ":workspace",
   });
   const startCall = rpcCalls.find((c) => c.method === "thread/start");
   assert.ok(startCall);
+  assert.equal(startCall.params.permissions, ":workspace");
   assert.equal("config" in startCall.params, false);
   assert.equal("serviceTier" in startCall.params, false);
 
@@ -943,7 +945,7 @@ it("starts new Codex & external threads without bogus thread/resume and retains 
   assert.equal(postList.rows[0]?.id, "codex-thread-1");
   assert.equal(postList.harnessIds.get("codex-thread-1"), "codex");
 
-  // 2. External Harness startSelected + prompt also succeeds cleanly.
+  // 2. External Harness startSelected + prompt also succeeds cleanly (and forwards roleSlug/thinkingOptionId).
   await call({
     kind: "startSelected",
     hostId,
@@ -951,7 +953,14 @@ it("starts new Codex & external threads without bogus thread/resume and retains 
     cwd: root,
     harnessId: "claude-code",
     model: "codexhost-harness:claude-code:haiku",
-  });
+    roleSlug: "remote-reviewer",
+    thinkingOptionId: null,
+  } as Parameters<typeof call>[0]);
+  const extStartCall = rpcCalls.find(
+    (c) => c.method === "thread/start" && c.params.model === "codexhost-harness:claude-code:haiku",
+  );
+  assert.equal(extStartCall?.params.roleSlug, "remote-reviewer");
+  assert.equal(extStartCall?.params.thinkingOptionId, null);
   await call({
     kind: "prompt",
     hostId,

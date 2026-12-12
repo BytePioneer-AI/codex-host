@@ -792,3 +792,135 @@ it("projects running tool output and individual completion without rebroadcastin
   view.update(structuredClone(row));
   assert.equal(view.log.events.filter((event) => event.type === "tool/result").length, 1);
 });
+
+it("retries an invalidated initial refresh instead of delivering an empty session/follow snapshot", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-unloaded-follow-"));
+  const host = new FakeChChannel();
+  const row = host.add("unloaded-follow", root);
+  row.turns = [
+    {
+      id: "turn-1",
+      status: "completed",
+      startedAt: 1_700_000_000,
+      completedAt: 1_700_000_010,
+      items: [
+        { id: "u1", type: "userMessage", content: [{ type: "text", text: "Hello" }] },
+        { id: "a1", type: "agentMessage", text: "World" },
+      ],
+    },
+  ];
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+  );
+  const rpc = new RpcRegistry();
+  const streams = new Streams();
+  const follower = sink();
+  t.after(async () => {
+    if (!follower.sink.closed) follower.sink.end();
+    await sessions.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  sessions.register(rpc, streams);
+  await rpc.dispatch("session/list", { args: {} });
+
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let snapshotCalls = 0;
+  host.delaySnapshot = async () => {
+    snapshotCalls += 1;
+    if (snapshotCalls === 1) {
+      started.resolve();
+      await release.promise;
+    }
+  };
+
+  const follow = defined(streams.endpoints.get("session/follow"));
+  const opening = follow(
+    { request: { address: { sessionId: row.id }, assistantStream: true } },
+    follower.sink,
+  );
+  await started.promise;
+  // Same-epoch reset invalidates the in-flight initial refresh before turns are applied.
+  host.connection(false);
+  host.connection(true);
+  release.resolve();
+  await opening;
+
+  const firstSnapshot = defined(
+    follower.frames.find(
+      (frame): frame is { type: "snapshot"; cursor: number; records: unknown[] } =>
+        typeof frame === "object" &&
+        frame !== null &&
+        (frame as { type?: unknown }).type === "snapshot",
+    ),
+  );
+  assert.ok(
+    firstSnapshot.records.length > 0,
+    `opening snapshot must include loaded records, got ${firstSnapshot.records.length}`,
+  );
+  assert.notEqual(firstSnapshot.cursor, -1);
+});
+
+it("flushes dirty watched threads queued while offline once connection(true) arrives", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-realtime-dirty-online-"));
+  const host = new FakeChChannel();
+  const row = host.add("dirty-online", root);
+  row.turns = [
+    {
+      id: "turn-1",
+      status: "completed",
+      items: [
+        { id: "u1", type: "userMessage", content: [{ type: "text", text: "Q1" }] },
+        { id: "a1", type: "agentMessage", text: "A1" },
+      ],
+    },
+  ];
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+  );
+  const rpc = new RpcRegistry();
+  const streams = new Streams();
+  const follower = sink();
+  t.after(async () => {
+    if (!follower.sink.closed) follower.sink.end();
+    await sessions.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  sessions.register(rpc, streams);
+  await rpc.dispatch("session/list", { args: {} });
+  const follow = defined(streams.endpoints.get("session/follow"));
+  await follow(
+    { request: { address: { sessionId: row.id }, assistantStream: true } },
+    follower.sink,
+  );
+  const readsBefore = host.snapshots;
+
+  row.turns.push({
+    id: "turn-2",
+    status: "completed",
+    items: [
+      { id: "u2", type: "userMessage", content: [{ type: "text", text: "Q2" }] },
+      { id: "a2", type: "agentMessage", text: "A2" },
+    ],
+  });
+  // Queue a dirty invalidation while offline, then emit connection(true) without a trailing hello.
+  host.online = false;
+  for (const listener of host.listeners) listener({ type: "connection", online: false });
+  for (const listener of host.listeners) {
+    listener({
+      type: "changed",
+      cursor: { epoch: host.epoch, sequence: ++host.sequence },
+      threadId: row.id,
+      method: "turn/completed",
+    });
+  }
+  host.online = true;
+  for (const listener of host.listeners) listener({ type: "connection", online: true });
+
+  await wait(() => host.snapshots > readsBefore);
+  assert.match(JSON.stringify(follower.frames), /A2/);
+});

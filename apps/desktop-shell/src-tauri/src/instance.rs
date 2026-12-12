@@ -23,6 +23,7 @@ const READ_POLL_INTERVAL: Duration = Duration::from_millis(50);
 pub(crate) enum Activation {
     Onboarding,
     Show,
+    Tray,
     Route(String),
 }
 
@@ -360,7 +361,9 @@ fn read_live_record(data_dir: &Path) -> RecordState {
 
 fn activate(record: &InstanceRecord, action: Activation) -> Result<(), String> {
     #[cfg(target_os = "windows")]
-    allow_forwarded_window_activation(record.pid);
+    if !matches!(action, Activation::Tray) {
+        allow_forwarded_window_activation(record.pid);
+    }
 
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, record.port));
     let mut stream = TcpStream::connect_timeout(&address, IO_TIMEOUT)
@@ -631,6 +634,14 @@ mod tests {
         assert_eq!(
             activations.recv_timeout(Duration::from_secs(1)).unwrap(),
             Activation::Show
+        );
+        assert!(matches!(
+            claim_with(&alias_data, Activation::Tray, test_retry(), || {}).unwrap(),
+            Claim::Forwarded
+        ));
+        assert_eq!(
+            activations.recv_timeout(Duration::from_secs(1)).unwrap(),
+            Activation::Tray
         );
         let route = Activation::Route("/?session=example%231".into());
         assert!(matches!(

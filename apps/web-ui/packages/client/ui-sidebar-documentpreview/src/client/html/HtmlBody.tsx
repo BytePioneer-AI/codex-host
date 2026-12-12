@@ -4,12 +4,10 @@ import type { ReactNode } from "react";
 import type { InjectFace, PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type { ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
 import type { DocumentPreviewProps } from "../document/contract.ts";
-import { LoadingIndicator } from "../LoadingIndicator.tsx";
 import { createHtmlDocument } from "./bootstrap.ts";
 import { createBasicHtmlDocument } from "./basic-document.ts";
 import { packHtml } from "./pack.ts";
-import { createReadHtmlRelative } from "./read-relative.ts";
-import type { ReadHtmlRelated } from "./read-relative.ts";
+import type { ReadHtmlRelated, createReadHtmlRelative } from "./read-relative.ts";
 import type {} from "./locales.ts";
 import css from "./HtmlBody.module.css";
 
@@ -32,6 +30,8 @@ type FrameInput = Pick<
   readonly data: Uint8Array<ArrayBuffer>;
   readonly signal: AbortSignal;
   readonly frameName: string;
+  readonly loading: ReactNode;
+  readonly createReadRelative: typeof createReadHtmlRelative;
 };
 
 type FrameState = Pick<FrameInput, "data" | "readRelated"> & { readonly url: string | undefined };
@@ -45,13 +45,15 @@ function HtmlFrame({
   setResources,
   signal,
   frameName,
+  loading,
+  createReadRelative,
   t,
 }: FrameInput & { t: HtmlBodyProps["t"] }): ReactNode {
   const [frame, setFrame] = useState<FrameState>();
   useEffect(() => {
     const controller = new AbortController();
     const resources = new Set<string>();
-    const readRelative = createReadHtmlRelative(readRelated, resourceAddress, signal, (address) => {
+    const readRelative = createReadRelative(readRelated, resourceAddress, signal, (address) => {
       resources.add(address);
       addResource(address);
     });
@@ -73,10 +75,10 @@ function HtmlFrame({
       controller.abort();
       if (url !== undefined) URL.revokeObjectURL(url);
     };
-  }, [data, readRelated, resourceAddress, addResource, setResources, signal]);
+  }, [data, readRelated, resourceAddress, addResource, setResources, signal, createReadRelative]);
 
   if (frame?.data !== data || frame.readRelated !== readRelated) {
-    return <LoadingIndicator label={t("loading")} />;
+    return loading;
   }
   if (frame.url === undefined)
     return (
@@ -111,7 +113,12 @@ export function HtmlBody({
   addResource,
   setResources,
   t,
-}: HtmlBodyProps): ReactNode {
+  loading,
+  createReadRelative,
+}: HtmlBodyProps & {
+  readonly loading: ReactNode;
+  readonly createReadRelative: typeof createReadHtmlRelative;
+}): ReactNode {
   const interactivePreview = useInteractivePreview((value) => value);
   const { tab } = useTabInfo();
   useEffect(() => {
@@ -129,6 +136,8 @@ export function HtmlBody({
       readRelated={readRelated}
       signal={tab.signal}
       frameName={frameName}
+      loading={loading}
+      createReadRelative={createReadRelative}
       addResource={addResource}
       setResources={setResources}
       t={t}

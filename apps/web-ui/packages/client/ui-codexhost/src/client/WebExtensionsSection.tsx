@@ -25,6 +25,7 @@ import {
   EXTENSION_LIKES_MAX_PER_EXTENSION,
   resolveLocalizedExtensionText,
   type DesktopExtensionCategory,
+  type ExtensionStarBackfillResult,
   type HostExtensionCatalogEntry,
   type HostExtensionInstallSource,
   type HostExtensionInstallation,
@@ -79,6 +80,7 @@ import {
   type InstallWebExtensionRequest,
 } from "./InstallWebExtensionDialog.tsx";
 import { ExtensionInstallStarModal } from "./ExtensionInstallStarModal.tsx";
+import { ExtensionStarBackfillCard } from "./ExtensionStarBackfillCard.tsx";
 import { CreateWebExtensionDialog } from "./CreateWebExtensionDialog.tsx";
 import css from "./WebExtensionsSection.module.css";
 
@@ -109,6 +111,8 @@ type SelectedRef =
 type Feedback = ExtensionsFeedback;
 
 const INSTALL_STAR_PRECHECK_TIMEOUT_MS = 3_500;
+/** Waits after each failed attempt to record the installed-plugins Star prompt as shown. */
+const STAR_BACKFILL_SHOWN_RETRY_MS = [1_000, 3_000, 0] as const;
 
 type PendingStarInstall =
   | {
@@ -394,6 +398,8 @@ export function WebExtensionsSection({
   const [recoverOpen, setRecoverOpen] = useState(false);
   const [selectedRef, setSelectedRef] = useState<SelectedRef | null>(null);
   const [pendingStarInstall, setPendingStarInstall] = useState<PendingStarInstall | null>(null);
+  const [starBackfillCount, setStarBackfillCount] = useState(0);
+  const starBackfillShownRef = useRef(false);
 
   const [pendingById, setPendingById] = useState<ReadonlyMap<string, ExtensionPendingAction>>(
     () => new Map(),
@@ -433,6 +439,73 @@ export function WebExtensionsSection({
       }
     };
   }, []);
+
+  // One-time offer to star plugins installed before the install-time prompt. The card records
+  // itself as shown once it renders, so it never appears again whether the user stars,
+  // dismisses, or leaves; a standalone plugin page does not use up that one showing.
+  useEffect(() => {
+    const { getStarBackfill, setStarBackfill } = transport;
+    if (!getStarBackfill || !setStarBackfill) return;
+    const controller = new AbortController();
+    getStarBackfill(controller.signal).then(
+      (state) => {
+        if (!controller.signal.aborted && state.show) setStarBackfillCount(state.count);
+      },
+      () => undefined,
+    );
+    return () => controller.abort();
+  }, [transport]);
+
+  // A standalone plugin page unmounts the card but keeps this section; once the card was seen,
+  // leaving the list consumes it so coming back does not show it again.
+  useEffect(() => {
+    if (selectedPage !== null && starBackfillShownRef.current) setStarBackfillCount(0);
+  }, [selectedPage]);
+
+  const handleStarBackfillShown = useCallback(() => {
+    starBackfillShownRef.current = true;
+    const record = async () => {
+      // The write is idempotent; retry a dropped connection a few times so the card stays one-time.
+      for (const delay of STAR_BACKFILL_SHOWN_RETRY_MS) {
+        try {
+          await transport.setStarBackfill?.({ action: "shown" });
+          return;
+        } catch {
+          await new Promise((resolve) => setTimeout(resolve, delay));
+        }
+      }
+    };
+    void record();
+  }, [transport]);
+
+  const handleStarBackfill = async (): Promise<void> => {
+    let result: ExtensionStarBackfillResult = { status: "failed", starred: 0 };
+    try {
+      result = (await transport.setStarBackfill?.({ action: "star" })) ?? result;
+    } catch {
+      // Reported as failed below.
+    }
+    if (!mountedRef.current) return;
+    setStarBackfillCount(0);
+    const { status, starred } = result;
+    setFeedback(
+      status === "failed"
+        ? { tone: "warning", text: t("extensions.starBackfill.failed") }
+        : status === "partial"
+          ? { tone: "warning", text: t("extensions.starBackfill.partial", { count: starred }) }
+          : starred === 0
+            ? { tone: "success", text: t("extensions.starBackfill.alreadyDone") }
+            : {
+                tone: "success",
+                text: t(
+                  starred === 1
+                    ? "extensions.starBackfill.doneOne"
+                    : "extensions.starBackfill.done",
+                  { count: starred },
+                ),
+              },
+    );
+  };
 
   useEffect(() => {
     return adapter.subscribeCustomSettingsPages?.(() => {
@@ -2513,6 +2586,14 @@ export function WebExtensionsSection({
         }
         onClose={handleDismissStarPrompt}
         onChoose={handleConfirmStarPrompt}
+      />
+
+      <ExtensionStarBackfillCard
+        t={t}
+        count={starBackfillCount}
+        onShown={handleStarBackfillShown}
+        onClose={() => setStarBackfillCount(0)}
+        onStar={handleStarBackfill}
       />
 
       <Modal

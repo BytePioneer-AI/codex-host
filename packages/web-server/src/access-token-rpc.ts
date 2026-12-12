@@ -1,5 +1,5 @@
 /** Access token RPCs, available when authentication is enabled. */
-import type { WebAccessState } from "@codexhost/shared-contracts";
+import type { WebAccessState, WebTailscaleState } from "@codexhost/shared-contracts";
 import { z } from "zod";
 import { setTailscaleServe } from "./tailscale-serve.ts";
 
@@ -28,12 +28,24 @@ export function registerAccessTokenRpc(
         "networkUrls" | "directCandidates" | "tailscale" | "background" | "relay"
       >
     >;
+    onTailscaleState?: (state: WebTailscaleState) => void;
+    setTailscaleServe?: (
+      port: number,
+      enabled: boolean,
+    ) => Promise<{ state: WebTailscaleState; error?: string }>;
   },
 ): void {
   rpc.register("codexhost/tailscaleServeSet", async (args) => {
     managedAccessTokens(tokens);
     const { enabled } = z.object({ enabled: z.boolean() }).strict().parse(args);
-    return setTailscaleServe(listener.port(), enabled);
+    const result = await (listener.setTailscaleServe ?? setTailscaleServe)(
+      listener.port(),
+      enabled,
+    );
+    if (result.error === undefined || result.state.status !== "error") {
+      listener.onTailscaleState?.(result.state);
+    }
+    return result;
   });
   rpc.register("codexhost/accessTokenGet", async (): Promise<WebAccessState> => {
     const store = managedAccessTokens(tokens);
@@ -46,7 +58,9 @@ export function registerAccessTokenRpc(
       // A browser may be signed in with the token it replaces; keep its response open and rotate
       // its cookie so the caller stays signed in while every other session is revoked.
       context.auth?.release();
-      const next = store.regenerate();
+      const next = store.regenerate(
+        context.afterResponse ? { afterResponse: context.afterResponse } : undefined,
+      );
       context.auth?.renewCookie?.(next.secret);
       return { ...next, ...(await listener.access()) };
     },

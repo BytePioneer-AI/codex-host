@@ -68,6 +68,11 @@
   transform: translateY(0.5px);
 }
 
+.diffAdded,
+.diffRemoved {
+  transition: color 140ms ease;
+}
+
 .row:is(:hover, [aria-expanded="true"]) .diffAdded {
   color: var(--dsw-alias-state-success-primary);
 }
@@ -148,6 +153,7 @@
 .bodyWrap {
   display: flex;
   flex-direction: column;
+  animation: dsh-tool-body-reveal 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /* Hover-revealed jump to the trajectory record: a small pill in real flow
@@ -172,12 +178,22 @@
   line-height: 16px;
   cursor: pointer;
   opacity: 0;
-  transition: opacity 100ms ease;
+  transform: translateY(1px);
+  transition:
+    opacity 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 140ms ease,
+    color 140ms ease;
 }
 
 .root:hover .inspectButton,
 .inspectButton:focus-visible {
   opacity: 1;
+  transform: translateY(0);
+}
+
+.inspectButton:active {
+  transform: scale(0.95);
 }
 
 .detailsBodyWrap {
@@ -348,4 +364,25 @@
   overflow: hidden;
   clip: rect(0 0 0 0);
   white-space: nowrap;
+}
+
+@keyframes dsh-tool-body-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .diffAdded,
+  .diffRemoved,
+  .bodyWrap,
+  .inspectButton {
+    transition: none;
+    animation: none;
+  }
 }

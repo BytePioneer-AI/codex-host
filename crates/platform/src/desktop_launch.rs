@@ -103,6 +103,58 @@ mod node_repl_override_tests {
     use super::*;
 
     #[test]
+    fn desktop_proxy_arguments_reach_windows_spawn_commands() {
+        let current_exe = std::env::current_exe().unwrap();
+        let installation = DesktopInstallation {
+            identity: DesktopIdentity::WindowsPackage {
+                package_name: "OpenAI.Codex".into(),
+                package_family_name: "OpenAI.Codex_test".into(),
+                appx_activation: None,
+            },
+            version: "1.0.0".into(),
+            build: "1.0.0".into(),
+            asar_integrity: "sha256:test".into(),
+            install_root: current_exe.parent().unwrap().to_owned(),
+            desktop_launcher: current_exe.with_file_name("launcher.exe"),
+            desktop_executable: current_exe.with_file_name("desktop.exe"),
+            packaged_codex_cli: current_exe.with_file_name("codex.exe"),
+            executable_codex_cli: current_exe.with_file_name("codex.exe"),
+        };
+        let arguments = [
+            OsString::from("--inspect=127.0.0.1:43123"),
+            OsString::from(r"--user-data-dir=C:\synthetic profile"),
+            OsString::from("--proxy-server=http://127.0.0.1:8080"),
+            OsString::from("--proxy-bypass-list=intranet.example; *.lab.example"),
+        ];
+        for (mode, program) in [
+            (
+                DesktopLaunchMode::WindowsDirect,
+                &installation.desktop_executable,
+            ),
+            (
+                DesktopLaunchMode::DirectExecutable,
+                &installation.desktop_launcher,
+            ),
+        ] {
+            let command = desktop_launch_command_with_removed_environment(
+                &installation,
+                &current_exe,
+                mode,
+                &arguments,
+                &[],
+                &[],
+            )
+            .unwrap();
+            assert_eq!(command.get_program(), program.as_os_str());
+            assert!(
+                command
+                    .get_args()
+                    .eq(arguments.iter().map(OsString::as_os_str))
+            );
+        }
+    }
+
+    #[test]
     fn appx_environment_preserves_explicit_node_repl_override() {
         const CHILD: &str = "CODEXHOST_TEST_APPX_NODE_REPL_ENV";
         if std::env::var_os(CHILD).is_none() {

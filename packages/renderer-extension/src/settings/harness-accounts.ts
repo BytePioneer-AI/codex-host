@@ -4,6 +4,7 @@ import type {
   HarnessAccountListParams,
   HarnessAccountListResult,
   HarnessAccountSourceListResult,
+  HarnessAccountsChanged,
 } from "@codexhost/shared-contracts";
 
 export interface RendererHarnessAccountClient {
@@ -11,6 +12,7 @@ export interface RendererHarnessAccountClient {
   inspectHarnessAccount?(input: HarnessAccountInspectParams): Promise<HarnessAccountInspectResult>;
   /** Compatibility fallback for Hosts that predate progressive account inspection. */
   listHarnessAccounts?(input?: HarnessAccountListParams): Promise<HarnessAccountListResult>;
+  subscribeHarnessAccounts?(listener: (event: HarnessAccountsChanged) => void): () => void;
 }
 
 type HarnessAccount = HarnessAccountListResult["accounts"][number];
@@ -41,12 +43,18 @@ export function createHarnessAccounts(
 ) {
   let accounts: HarnessAccount[] = [];
   let refreshing = false;
+  let silentRefreshing = false;
+  /** The newest refresh owns the list; a superseded refresh discards its late results. */
+  let currentRefresh = 0;
+  let pendingSilentRefresh = false;
 
   const loadProgressively = async (
     client: Required<
       Pick<RendererHarnessAccountClient, "listHarnessAccountSources" | "inspectHarnessAccount">
     >,
     force: boolean,
+    silent: boolean,
+    isCurrent: () => boolean,
   ): Promise<boolean> => {
     let sources: HarnessAccountSourceListResult;
     try {
@@ -54,7 +62,7 @@ export function createHarnessAccounts(
     } catch {
       return false;
     }
-    if (signal.aborted) return true;
+    if (!isCurrent()) return true;
     const byAccount = new Map(accounts.map((account) => [accountKey(account), account]));
     await Promise.all(
       sources.sources.map(async (source) => {
@@ -62,8 +70,9 @@ export function createHarnessAccounts(
           const result = await client.inspectHarnessAccount({
             harnessId: source.harnessId,
             ...(force ? { refresh: true } : {}),
+            ...(silent ? { allowCredentialRefresh: false } : {}),
           });
-          if (signal.aborted || result.harnessId !== source.harnessId) return;
+          if (!isCurrent() || result.harnessId !== source.harnessId) return;
           for (const key of [...byAccount.keys()]) {
             if (byAccount.get(key)?.harnessId === result.harnessId) byAccount.delete(key);
           }
@@ -77,19 +86,76 @@ export function createHarnessAccounts(
             byAccount.set(accountKey(row), row);
           }
         } catch {
-          if (!signal.aborted) {
+          if (isCurrent()) {
             for (const key of [...byAccount.keys()]) {
               if (byAccount.get(key)?.harnessId === source.harnessId) byAccount.delete(key);
             }
           }
         }
-        if (!signal.aborted) {
+        if (isCurrent()) {
           accounts = sortedAccounts(byAccount.values());
           onChange();
         }
       }),
     );
     return true;
+  };
+
+  /**
+   * `silent` re-reads what the Host already has without clearing the list or
+   * blocking the manual action, for a Host notification that its cache changed.
+   */
+  const refresh = async (force = false, options?: { silent?: boolean }): Promise<void> => {
+    if (signal.aborted) return;
+    const silent = options?.silent === true;
+    if (refreshing || (silent && silentRefreshing)) {
+      // A notification that lands mid-refresh is replayed once, after that refresh.
+      if (silent) pendingSilentRefresh = true;
+      return;
+    }
+    const client = getClient();
+    if (!client) return;
+    const refreshId = ++currentRefresh;
+    const isCurrent = (): boolean => refreshId === currentRefresh && !signal.aborted;
+    if (silent) silentRefreshing = true;
+    else refreshing = true;
+    if (!silent) {
+      accounts = [];
+      onChange();
+    }
+    try {
+      const progressive =
+        client.listHarnessAccountSources && client.inspectHarnessAccount
+          ? await loadProgressively(
+              {
+                listHarnessAccountSources: client.listHarnessAccountSources.bind(client),
+                inspectHarnessAccount: client.inspectHarnessAccount.bind(client),
+              },
+              force,
+              silent,
+              isCurrent,
+            )
+          : false;
+      if (progressive || !isCurrent()) return;
+      if (!client.listHarnessAccounts) return;
+      const result = await client.listHarnessAccounts({
+        ...(force ? { refresh: true } : {}),
+        ...(silent ? { allowCredentialRefresh: false } : {}),
+      });
+      if (isCurrent()) accounts = sortedAccounts(result.accounts);
+    } catch {
+      // Do not keep stale identities after authentication changes or a failed query.
+      // A silent re-read keeps the list that is already shown.
+      if (isCurrent() && !silent) accounts = [];
+    } finally {
+      if (silent) silentRefreshing = false;
+      else refreshing = false;
+      if (isCurrent()) onChange();
+      if (pendingSilentRefresh && !refreshing && !silentRefreshing && !signal.aborted) {
+        pendingSilentRefresh = false;
+        void refresh(false, { silent: true });
+      }
+    }
   };
 
   return {
@@ -99,35 +165,6 @@ export function createHarnessAccounts(
     get refreshing() {
       return refreshing;
     },
-    async refresh(force = false): Promise<void> {
-      if (refreshing || signal.aborted) return;
-      const client = getClient();
-      if (!client) return;
-      refreshing = true;
-      accounts = [];
-      onChange();
-      try {
-        const progressive =
-          client.listHarnessAccountSources && client.inspectHarnessAccount
-            ? await loadProgressively(
-                {
-                  listHarnessAccountSources: client.listHarnessAccountSources.bind(client),
-                  inspectHarnessAccount: client.inspectHarnessAccount.bind(client),
-                },
-                force,
-              )
-            : false;
-        if (progressive || signal.aborted) return;
-        if (!client.listHarnessAccounts) return;
-        const result = await client.listHarnessAccounts(force ? { refresh: true } : {});
-        if (!signal.aborted) accounts = sortedAccounts(result.accounts);
-      } catch {
-        // Do not keep stale identities after authentication changes or a failed query.
-        if (!signal.aborted) accounts = [];
-      } finally {
-        refreshing = false;
-        if (!signal.aborted) onChange();
-      }
-    },
+    refresh,
   };
 }

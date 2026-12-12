@@ -43,10 +43,15 @@
   touch-action: manipulation;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    opacity var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
 }
 
 .save:active:not(:disabled) {
-  opacity: 0.86;
+  opacity: 0.88;
+  transform: scale(var(--dsw-press-scale));
 }
 
 .save:disabled {
@@ -84,5 +89,11 @@
     min-height: 44px;
     font-size: 15px;
     font-weight: 500;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .save {
+    transition: none;
   }
 }

@@ -1,7 +1,16 @@
 import { execFile, type ExecFileException } from "node:child_process";
-import { GITHUB_STAR_ADD_METHOD, GITHUB_STAR_STATUS_METHOD } from "@codexhost/shared-contracts";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  GITHUB_STAR_ADD_METHOD,
+  GITHUB_STAR_PROMPT_ACTION_METHOD,
+  GITHUB_STAR_PROMPT_GET_METHOD,
+  GITHUB_STAR_STATUS_METHOD,
+} from "@codexhost/shared-contracts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { GitHubStar } from "../src/github-star.js";
+import { GitHubStarPromptStore } from "../src/github-star-prompt.js";
 import { createFixture, stopFixture } from "./app-server-host-fixture.js";
 
 vi.mock("node:child_process", async (importOriginal) => ({
@@ -120,7 +129,115 @@ it("serves both parameterless RPCs on the shared Host channel", async () => {
     expect(await fixture.host.handleClientRequest(GITHUB_STAR_ADD_METHOD, {})).toEqual({
       result: starred,
     });
+    expect(
+      await fixture.host.handleClientRequest(GITHUB_STAR_PROMPT_ACTION_METHOD, { action: "other" }),
+    ).toMatchObject({ error: { code: -32602 } });
+    expect(await fixture.host.handleClientRequest(GITHUB_STAR_PROMPT_GET_METHOD, {})).toEqual({
+      result: { ghAvailable: true, starred: true, showCard: false },
+    });
   } finally {
     await stopFixture(fixture);
+  }
+});
+
+it("shows the sidebar card in 3 stages (3 turns -> 3d+10 turns -> 14d+20 turns) and retires on 3 dismissals, open, or star", async () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const dir = mkdtempSync(join(tmpdir(), "codexhost-star-prompt-"));
+  try {
+    let clock = new Date(2026, 4, 1, 10, 0, 0).getTime();
+    let probeResult = unstarred;
+    const store = new GitHubStarPromptStore(
+      () => Promise.resolve(probeResult),
+      () => clock,
+    );
+
+    // Stage 1: appears on the same day after 3 completed turns.
+    await store.recordCompletedTurn(dir);
+    await store.recordCompletedTurn(dir);
+    expect(await store.state(dir)).toEqual({ ghAvailable: true, starred: false, showCard: false });
+    await store.recordCompletedTurn(dir);
+    expect(await store.state(dir)).toEqual({ ghAvailable: true, starred: false, showCard: true });
+
+    // 1st dismissal -> Stage 2 requires both >= 3 days and >= 10 more turns.
+    expect(await store.applyAction(dir, "dismiss")).toEqual({
+      ghAvailable: true,
+      starred: false,
+      showCard: false,
+    });
+    for (let i = 0; i < 10; i += 1) await store.recordCompletedTurn(dir);
+    clock += 2 * DAY;
+    expect(await store.state(dir)).toEqual({ ghAvailable: true, starred: false, showCard: false });
+    clock += DAY;
+    expect(await store.state(dir)).toEqual({ ghAvailable: true, starred: false, showCard: true });
+
+    // 2nd dismissal -> Stage 3 requires both >= 14 days and >= 20 more turns.
+    expect(await store.applyAction(dir, "dismiss")).toEqual({
+      ghAvailable: true,
+      starred: false,
+      showCard: false,
+    });
+    clock += 14 * DAY;
+    for (let i = 0; i < 19; i += 1) await store.recordCompletedTurn(dir);
+    expect(await store.state(dir)).toEqual({ ghAvailable: true, starred: false, showCard: false });
+    await store.recordCompletedTurn(dir);
+    expect(await store.state(dir)).toEqual({ ghAvailable: true, starred: false, showCard: true });
+
+    // 3rd dismissal retires permanently.
+    expect(await store.applyAction(dir, "dismiss")).toEqual({
+      ghAvailable: true,
+      starred: false,
+      showCard: false,
+    });
+    clock += 90 * DAY;
+    for (let i = 0; i < 50; i += 1) await store.recordCompletedTurn(dir);
+    expect(await store.state(dir)).toEqual({ ghAvailable: true, starred: false, showCard: false });
+
+    // Opening GitHub retires immediately (including when gh is unavailable).
+    const dir2 = mkdtempSync(join(tmpdir(), "codexhost-star-prompt-open-"));
+    try {
+      probeResult = unavailable;
+      for (let i = 0; i < 3; i += 1) await store.recordCompletedTurn(dir2);
+      expect(await store.state(dir2)).toEqual({
+        ghAvailable: false,
+        starred: false,
+        showCard: true,
+      });
+      expect(await store.applyAction(dir2, "opened")).toEqual({
+        ghAvailable: false,
+        starred: false,
+        showCard: false,
+      });
+      clock += 30 * DAY;
+      for (let i = 0; i < 30; i += 1) await store.recordCompletedTurn(dir2);
+      expect(await store.state(dir2)).toEqual({
+        ghAvailable: false,
+        starred: false,
+        showCard: false,
+      });
+    } finally {
+      rmSync(dir2, { recursive: true, force: true });
+    }
+
+    // Already starred via gh hides permanently even if gh becomes unavailable later.
+    const dir3 = mkdtempSync(join(tmpdir(), "codexhost-star-prompt-gh-"));
+    try {
+      probeResult = starred;
+      for (let i = 0; i < 3; i += 1) await store.recordCompletedTurn(dir3);
+      expect(await store.state(dir3)).toEqual({
+        ghAvailable: true,
+        starred: true,
+        showCard: false,
+      });
+      probeResult = unavailable;
+      expect(await store.state(dir3)).toEqual({
+        ghAvailable: false,
+        starred: true,
+        showCard: false,
+      });
+    } finally {
+      rmSync(dir3, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

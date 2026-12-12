@@ -13,6 +13,7 @@
   inset: 0;
   background: var(--dsw-alias-bg-mask-1);
   backdrop-filter: var(--dsw-mask-blur);
+  animation: lightbox-fade var(--dsw-duration-normal) var(--dsw-ease-out);
 }
 
 .image {
@@ -24,6 +25,7 @@
   background: var(--dsw-specific-input-major);
   border: 0;
   box-shadow: var(--dsw-elevation-prominent);
+  animation: lightbox-zoom 220ms var(--dsw-ease-out);
 }
 
 .close {
@@ -40,11 +42,57 @@
   corner-shape: round;
   background: var(--dsw-specific-input-major);
   color: var(--dsw-alias-label-primary);
+  box-shadow: var(--dsw-elevation-panel);
   cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .close:hover {
+    background: var(--dsw-alias-interactive-bg-hover-solid);
+  }
+}
+
+.close:active {
+  transform: scale(var(--dsw-press-scale-sm));
 }
 
 .close:focus-visible {
   outline: var(--dsw-focus-ring-width) solid
     var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: 3px;
+}
+
+@keyframes lightbox-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes lightbox-zoom {
+  from {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mask,
+  .image {
+    animation: none;
+  }
+
+  .close {
+    transition: none;
+  }
 }

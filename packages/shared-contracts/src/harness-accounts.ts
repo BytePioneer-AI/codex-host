@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { harnessIdSchema } from "./ids.js";
+import { HARNESS_ACCOUNTS_CHANGED_METHOD } from "./web-constants.js";
 import { accountBalanceSnapshotSchema, accountCreditsSnapshotSchema } from "./thread-usage.js";
 
 export { accountBalanceSnapshotSchema, type AccountBalanceSnapshot } from "./thread-usage.js";
@@ -43,7 +44,12 @@ export const harnessAccountSourceListResultSchema = z
 export type HarnessAccountSourceListResult = z.infer<typeof harnessAccountSourceListResultSchema>;
 
 export const harnessAccountInspectParamsSchema = z
-  .object({ harnessId: harnessIdSchema, refresh: z.boolean().optional() })
+  .object({
+    harnessId: harnessIdSchema,
+    refresh: z.boolean().optional(),
+    /** Notification-driven reads set this false so a cache re-read cannot rotate credentials. */
+    allowCredentialRefresh: z.boolean().optional(),
+  })
   .strict();
 export type HarnessAccountInspectParams = z.infer<typeof harnessAccountInspectParamsSchema>;
 
@@ -58,7 +64,7 @@ export const harnessAccountInspectResultSchema = z
 export type HarnessAccountInspectResult = z.infer<typeof harnessAccountInspectResultSchema>;
 
 export const harnessAccountListParamsSchema = z
-  .object({ refresh: z.boolean().optional() })
+  .object({ refresh: z.boolean().optional(), allowCredentialRefresh: z.boolean().optional() })
   .strict();
 export type HarnessAccountListParams = z.infer<typeof harnessAccountListParamsSchema>;
 export const harnessAccountListResultSchema = z
@@ -69,3 +75,7 @@ export const harnessAccountListResultSchema = z
   })
   .strict();
 export type HarnessAccountListResult = z.infer<typeof harnessAccountListResultSchema>;
+
+export { HARNESS_ACCOUNTS_CHANGED_METHOD };
+export const harnessAccountsChangedSchema = z.object({ harnessId: harnessIdSchema.optional() });
+export type HarnessAccountsChanged = z.infer<typeof harnessAccountsChangedSchema>;

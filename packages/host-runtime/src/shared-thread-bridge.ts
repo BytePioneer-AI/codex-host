@@ -5,6 +5,7 @@ import type { JsonObject, JsonRpcRequest } from "@codexhost/protocol-core";
 import { classifyCreateRequestRoute } from "./app-server-host.js";
 import {
   threadOwnershipListResultSchema,
+  type ThreadOwnership,
   THREAD_TREE_SNAPSHOT_METHOD,
   THREAD_TREE_UNWATCH_METHOD,
   THREAD_TREE_WATCH_METHOD,
@@ -12,9 +13,11 @@ import {
   type ThreadTreeSnapshot,
   LOADED_SESSIONS_METHOD,
   IDLE_RELEASE_SETTINGS_METHOD,
+  SESSIONS_RECYCLE_METHOD,
   USAGE_STATISTICS_METHOD,
   SKILLS_LIST_METHOD,
   THREAD_HANDOFF_METHOD,
+  RELATED_THREADS_HOST_READ_METHOD,
 } from "@codexhost/shared-contracts";
 import {
   storedSectionPlacementV1Schema,
@@ -87,9 +90,28 @@ const LIST_CHANGING_METHODS = new Set([
 export class SharedThreadBridge {
   readonly #known = new Set<string>();
   #localProbe: ((threadId: string) => Promise<boolean>) | undefined;
+  #directOwnershipLookup:
+    | ((
+        threadIds: string[],
+        includeRoleSnapshots: boolean,
+      ) => Promise<Map<string, ThreadOwnership> | null>)
+    | undefined;
 
   setLocalOwnershipProbe(probe: (threadId: string) => Promise<boolean>): void {
     this.#localProbe = probe;
+  }
+
+  /**
+   * In-process ownership lookup backed by the shared MappingStore. Returning
+   * `null` signals that the in-process owner is closed and falls back to RPC.
+   */
+  setDirectOwnershipLookup(
+    lookup: (
+      threadIds: string[],
+      includeRoleSnapshots: boolean,
+    ) => Promise<Map<string, ThreadOwnership> | null>,
+  ): void {
+    this.#directOwnershipLookup = lookup;
   }
 
   #treeListener: ((snapshot: ThreadTreeSnapshot | null) => void) | undefined;
@@ -327,15 +349,50 @@ export class SharedThreadBridge {
   }
 
   async ownership(threadIds: string[], requireComplete = false): Promise<Map<string, string>> {
+    const details = await this.#ownershipEntries(threadIds, requireComplete, false);
+    const owners = new Map<string, string>();
+    for (const [threadId, entry] of details) {
+      if (entry.owner === "external") owners.set(threadId, entry.harnessId);
+    }
+    return owners;
+  }
+
+  async ownershipDetails(
+    threadIds: string[],
+    requireComplete = false,
+  ): Promise<Map<string, ThreadOwnership>> {
+    return this.#ownershipEntries(threadIds, requireComplete, true);
+  }
+
+  async #lookupDirectOwnership(
+    threadIds: string[],
+    includeRoleSnapshots: boolean,
+  ): Promise<Map<string, ThreadOwnership> | null> {
+    if (!this.#directOwnershipLookup) return null;
+    const direct = await this.#directOwnershipLookup(threadIds, includeRoleSnapshots);
+    if (!direct) return null;
+    for (const [threadId, entry] of direct) {
+      if (entry.owner === "external") this.#known.add(threadId);
+    }
+    return direct;
+  }
+
+  async #ownershipEntries(
+    threadIds: string[],
+    requireComplete: boolean,
+    includeRoleSnapshots: boolean,
+  ): Promise<Map<string, ThreadOwnership>> {
     if (threadIds.length === 0) return new Map();
     try {
+      const direct = await this.#lookupDirectOwnership(threadIds, includeRoleSnapshots);
+      if (direct !== null) return direct;
       const peer = await this.#connect();
       if (!peer) {
         if (requireComplete && !this.#peerMayExist && !this.options.delegateCreates)
           return new Map();
         throw new Error("Shared Thread Host is disconnected");
       }
-      return await this.#readOwnership(peer, threadIds, requireComplete);
+      return await this.#readOwnership(peer, threadIds, requireComplete, includeRoleSnapshots);
     } catch (error) {
       if (requireComplete) throw error;
       if (threadIds.some((id) => this.#known.has(id))) throw error;
@@ -354,11 +411,18 @@ export class SharedThreadBridge {
     peer: SharedThreadPeer,
     threadIds: string[],
     requireComplete = false,
-  ): Promise<Map<string, string>> {
-    const response = await peer.request(
-      requireComplete ? SHARED_THREAD_OWNERSHIP_METHOD : "codexhost/thread/ownership/list",
-      { threadIds },
+    includeRoleSnapshots = false,
+  ): Promise<Map<string, ThreadOwnership>> {
+    const method = requireComplete
+      ? SHARED_THREAD_OWNERSHIP_METHOD
+      : "codexhost/thread/ownership/list";
+    let response = await peer.request(
+      method,
+      includeRoleSnapshots ? { threadIds, includeRoleSnapshots: true } : { threadIds },
     );
+    if (includeRoleSnapshots && object(response.error) && response.error.code === -32602) {
+      response = await peer.request(method, { threadIds });
+    }
     const result = threadOwnershipListResultSchema.parse(response.result);
     if (requireComplete) {
       const requested = new Set(threadIds);
@@ -368,14 +432,16 @@ export class SharedThreadBridge {
       )
         throw new Error("Incomplete shared Thread ownership");
     }
-    const owners = new Map<string, string>();
+    const entries = new Map<string, ThreadOwnership>();
     for (const thread of result.threads) {
       if (thread.owner === "external") {
-        owners.set(thread.threadId, thread.harnessId);
+        entries.set(thread.threadId, thread);
         this.#known.add(thread.threadId);
+      } else if (includeRoleSnapshots && thread.roleSnapshot !== undefined) {
+        entries.set(thread.threadId, thread);
       }
     }
-    return owners;
+    return entries;
   }
 
   handlesControl(method: string): boolean {
@@ -384,6 +450,7 @@ export class SharedThreadBridge {
       [
         LOADED_SESSIONS_METHOD,
         IDLE_RELEASE_SETTINGS_METHOD,
+        SESSIONS_RECYCLE_METHOD,
         USAGE_STATISTICS_METHOD,
         SKILLS_LIST_METHOD,
         THREAD_HANDOFF_METHOD,
@@ -417,7 +484,8 @@ export class SharedThreadBridge {
             typeof beforeThreadId === "string" && beforeThreadId !== threadId
               ? [threadId, beforeThreadId]
               : [threadId];
-          owned = (await this.#readOwnership(peer, ids)).has(threadId);
+          const direct = await this.#lookupDirectOwnership(ids, false);
+          owned = (direct ?? (await this.#readOwnership(peer, ids))).has(threadId);
         }
       }
     } catch (error) {
@@ -450,9 +518,11 @@ export class SharedThreadBridge {
     const routedThreadId =
       typeof params.threadId === "string"
         ? params.threadId
-        : request.method === THREAD_HANDOFF_METHOD && typeof params.sourceThreadId === "string"
-          ? params.sourceThreadId
-          : null;
+        : request.method === RELATED_THREADS_HOST_READ_METHOD && typeof params.childId === "string"
+          ? params.childId
+          : request.method === THREAD_HANDOFF_METHOD && typeof params.sourceThreadId === "string"
+            ? params.sourceThreadId
+            : null;
     if (!shared && routedThreadId !== null) {
       shared =
         this.#known.has(routedThreadId) ||

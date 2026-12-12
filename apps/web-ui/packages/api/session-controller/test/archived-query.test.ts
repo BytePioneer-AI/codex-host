@@ -1021,3 +1021,196 @@ it("paginates unloaded descendants via loadMoreChildren, skips head-overlapping 
     await manager.dispose();
   }
 });
+
+it.each(["head refresh", "archive scope change", "reconnect"] as const)(
+  "restarts child pagination after %s and ignores the old last page",
+  async (reset) => {
+    const { manager, list } = fixture();
+    const oldLastPage = Promise.withResolvers<RemoteResult<SessionListValue>>();
+    const previousChild = SessionId("previous-child");
+    const recoveredChild = SessionId("recovered-child");
+    try {
+      await manager.refreshList();
+      list.mockResolvedValueOnce(paged([row(ordinary), row(previousChild)], "child-cursor"));
+      await manager.loadMoreChildren(ordinary);
+      list.mockReturnValueOnce(oldLastPage.promise);
+      const pending = manager.loadMoreChildren(ordinary);
+      expect(list).toHaveBeenLastCalledWith({
+        parentSessionId: ordinary,
+        cursor: "child-cursor",
+        includeArchived: false,
+        limit: 25,
+      });
+
+      const includeArchived = reset === "archive scope change";
+      if (includeArchived) await manager.setIncludeArchived(true);
+      else {
+        if (reset === "reconnect") manager.handleConnected();
+        await manager.refreshList();
+      }
+      expect(manager.getListSnapshot().parentChildrenHistory[ordinary]).toBeUndefined();
+
+      list.mockResolvedValueOnce(paged([row(ordinary), row(recoveredChild)], null));
+      await manager.loadMoreChildren(ordinary);
+      expect(list).toHaveBeenLastCalledWith({
+        parentSessionId: ordinary,
+        includeArchived,
+        limit: 25,
+      });
+      oldLastPage.resolve(paged([row(ordinary), row(deleted)], null));
+      await pending;
+      expect(ids(manager)).toEqual(expect.arrayContaining([ordinary, recoveredChild]));
+      expect(ids(manager)).not.toContain(deleted);
+      expect(ids(manager).filter((id) => id === ordinary)).toHaveLength(1);
+      expect(manager.getListSnapshot().parentChildrenHistory[ordinary]).toBe("done");
+    } finally {
+      oldLastPage.resolve(paged([], null));
+      await manager.dispose();
+    }
+  },
+);
+
+it("skips redundant session/list reloads on reconnect when catalogRev is unchanged and falls back when stateVector is absent", async () => {
+  const active = SessionId("active-sv");
+  const list = vi.fn().mockResolvedValue(paged([row(active)]));
+  const manager = new SessionManager({ session: { list } } as unknown as SessionRemotes);
+  const baseVector = {
+    catalogRev: 5,
+    workspaceRev: 1,
+    settingsRev: 1,
+    modelsRev: 1,
+    extensionsRev: 1,
+    groupsRev: 1,
+    permissionsRev: 1,
+  };
+  try {
+    // Initial connect loads the session catalog once.
+    manager.handleConnected({ stateVector: baseVector });
+    await vi.waitFor(() => expect(manager.getListSnapshot().phase).toBe("ready"));
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(ids(manager)).toEqual([active]);
+
+    // Reconnect with identical catalogRev: 0 redundant session/list RPCs and preserved catalog.
+    manager.handleConnected({
+      stateVector: { ...baseVector },
+      changedSubsystems: new Set(),
+    });
+    await Promise.resolve();
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(ids(manager)).toEqual([active]);
+
+    // Reconnect with bumped catalogRev: refreshes session/list.
+    manager.handleConnected({
+      stateVector: { ...baseVector, catalogRev: 6 },
+      changedSubsystems: new Set(["catalogRev"]),
+    });
+    await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+
+    // Reconnect against an older server without stateVector: falls back to legacy reload.
+    manager.handleConnected();
+    await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(3));
+  } finally {
+    await manager.dispose();
+  }
+});
+
+it("preserves sidebar identity and tree display projections as cached across reconnects and lets newer frames overwrite them", async () => {
+  const sessionId = SessionId("sidebar-reconnect");
+  const list = vi.fn().mockResolvedValue(paged([row(sessionId)]));
+  const manager = new SessionManager({ session: { list } } as unknown as SessionRemotes);
+  const baseVector = {
+    catalogRev: 10,
+    workspaceRev: 1,
+    settingsRev: 1,
+    modelsRev: 1,
+    extensionsRev: 1,
+    groupsRev: 1,
+    permissionsRev: 1,
+  };
+  try {
+    manager.handleConnected({ stateVector: baseVector });
+    await vi.waitFor(() => expect(manager.getListSnapshot().phase).toBe("ready"));
+
+    // Seed sequenced sidebar identity, role, remote host, tree, and behavioral projections.
+    manager.handleControlFrame({
+      type: "baseline",
+      value: {
+        projections: {
+          [sessionId]: {
+            asOfSeq: 12,
+            values: {
+              title: "Original Title",
+              harnessIdentity: { id: "antigravity", name: "Antigravity" },
+              roleSnapshot: { slug: "designer", name: "Designer" },
+              draftRoleSlug: "architect",
+              remoteHost: { hostId: "peer-1", label: "Work Mac" },
+              threadTreeParent: { parentSessionId: "parent-1" },
+              threadTreeDescendantCount: 3,
+              threadReference: { kind: "handoff", sourceSessionId: "src-1" },
+              sessionListMetadata: { blank: false, lastPromptAt: 1000 },
+              permissions: { pending: [{ id: "perm-1" }] },
+            },
+          },
+        },
+      },
+    } as Parameters<SessionManager["handleControlFrame"]>[0]);
+
+    // Hold the reconnect session/list response so we can inspect state mid-reconnect.
+    const nextList = Promise.withResolvers<ReturnType<typeof paged>>();
+    list.mockReturnValueOnce(nextList.promise);
+
+    manager.handleConnected({
+      stateVector: { ...baseVector, catalogRev: 11 },
+      changedSubsystems: new Set(["catalogRev"]),
+    });
+
+    // Display projections stay populated (demoted to cached, never deleted) while behavioral keys clear.
+    const duringReconnect = manager.projectionValues(sessionId) as Record<string, unknown>;
+    expect(duringReconnect.title).toBe("Original Title");
+    expect(duringReconnect.harnessIdentity).toEqual({ id: "antigravity", name: "Antigravity" });
+    expect(duringReconnect.roleSnapshot).toEqual({ slug: "designer", name: "Designer" });
+    expect(duringReconnect.draftRoleSlug).toBe("architect");
+    expect(duringReconnect.remoteHost).toEqual({ hostId: "peer-1", label: "Work Mac" });
+    expect(duringReconnect.threadTreeParent).toEqual({ parentSessionId: "parent-1" });
+    expect(duringReconnect.threadTreeDescendantCount).toBe(3);
+    expect(duringReconnect.threadReference).toEqual({
+      kind: "handoff",
+      sourceSessionId: "src-1",
+    });
+    expect(duringReconnect.sessionListMetadata).toEqual({ blank: false, lastPromptAt: 1000 });
+    expect(duringReconnect.permissions).toBeUndefined();
+
+    // Demoted cached rows yield seamlessly even to a fresh frame with a lower seq (seq 1 < old seq 12).
+    manager.handleControlFrame({
+      type: "projection",
+      sessionId,
+      key: "harnessIdentity",
+      value: { id: "claude-code", name: "Claude Code" },
+      seq: 1,
+    } as Parameters<SessionManager["handleControlFrame"]>[0]);
+    manager.handleControlFrame({
+      type: "projection",
+      sessionId,
+      key: "roleSnapshot",
+      value: { slug: "reviewer", name: "Reviewer" },
+      seq: 1,
+    } as Parameters<SessionManager["handleControlFrame"]>[0]);
+    manager.handleControlFrame({
+      type: "projection",
+      sessionId,
+      key: "remoteHost",
+      value: { hostId: "peer-2", label: "Studio" },
+      seq: 1,
+    } as Parameters<SessionManager["handleControlFrame"]>[0]);
+
+    const afterFreshFrame = manager.projectionValues(sessionId) as Record<string, unknown>;
+    expect(afterFreshFrame.harnessIdentity).toEqual({ id: "claude-code", name: "Claude Code" });
+    expect(afterFreshFrame.roleSnapshot).toEqual({ slug: "reviewer", name: "Reviewer" });
+    expect(afterFreshFrame.remoteHost).toEqual({ hostId: "peer-2", label: "Studio" });
+
+    nextList.resolve(paged([row(sessionId)]));
+    await vi.waitFor(() => expect(manager.getListSnapshot().state).toBe("idle"));
+  } finally {
+    await manager.dispose();
+  }
+});

@@ -1,8 +1,17 @@
+import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 
+import { runDelegationCli } from "../src/delegation-cli.js";
 import { startDelegationControlServer } from "../src/delegation-control-server.js";
 import { projectDelegationThreadSnapshot } from "../src/delegation-snapshot.js";
-import type { ThreadReadInput, ThreadWaitInput } from "../src/delegation-types.js";
+import {
+  DEFAULT_WATCH_TIMEOUT_MS,
+  DELEGATION_RUNTIME_ENDPOINT_ENV,
+  DELEGATION_RUNTIME_TOKEN_ENV,
+  DELEGATION_THREAD_ID_ENV,
+  type ThreadReadInput,
+  type ThreadWaitInput,
+} from "../src/delegation-types.js";
 
 const token = "synthetic-token";
 
@@ -436,6 +445,258 @@ describe("delegation control server", () => {
     } finally {
       await server.close();
       await unsupported.close();
+    }
+  });
+
+  it("auto-watches managed CLI delegate start, allows --watch false before watch-all, and degrades cleanly without watchApi", async () => {
+    let counter = 0;
+    const start = vi.fn(async (input: { parentThreadId?: string }) => {
+      counter += 1;
+      const threadId = `child-${counter}`;
+      return {
+        delegationId: `delegation-${counter}`,
+        threadId,
+        turnId: `turn-${counter}`,
+        harnessId: "pi" as const,
+        deepLink: `codex://threads/${threadId}`,
+        status: "running" as const,
+        parentThreadId: input.parentThreadId,
+        next: { read: "read", wait: "wait" },
+      };
+    });
+    const watch = vi.fn(
+      async (input: { threadId: string; notifyThreadId: string; timeoutMs: number }) => ({
+        ...input,
+        state: "watching" as const,
+        status: "running" as const,
+      }),
+    );
+    const watchAll = vi.fn(
+      async (input: { members: { threadId: string }[]; notifyThreadId: string }) => ({
+        watchSetId: "set-1",
+        notifyThreadId: input.notifyThreadId,
+        deliveryState: "watching" as const,
+        members: input.members.map(({ threadId }) => ({ threadId, state: "running" as const })),
+      }),
+    );
+    const api = {
+      listHarnesses: vi.fn(),
+      inspect: vi.fn(),
+      start,
+      send: vi.fn(),
+      cancel: vi.fn(),
+      answer: vi.fn(),
+      read: vi.fn(),
+      wait: vi.fn(),
+      list: vi.fn(),
+    };
+    const server = await startDelegationControlServer({
+      token,
+      api,
+      watchApi: {
+        watch,
+        watchAll,
+        watches: vi.fn(async () => ({ watches: [] })),
+        unwatch: vi.fn(),
+        mail: vi.fn(),
+      },
+    });
+    const withoutWatchApi = await startDelegationControlServer({ token, api });
+    const run = async (endpoint: string, args: string[]) => {
+      const output = new PassThrough();
+      const diagnosticOutput = new PassThrough();
+      const code = await runDelegationCli({
+        arguments: args,
+        environment: {
+          [DELEGATION_RUNTIME_ENDPOINT_ENV]: endpoint,
+          [DELEGATION_RUNTIME_TOKEN_ENV]: token,
+          [DELEGATION_THREAD_ID_ENV]: "parent",
+        },
+        output,
+        diagnosticOutput,
+      });
+      const text = (code === 0 ? output : diagnosticOutput).read()?.toString() ?? "";
+      return { code, body: JSON.parse(text) as Record<string, unknown> };
+    };
+    try {
+      const defaultWatched = await run(server.endpoint, [
+        "delegate",
+        "start",
+        "--harness",
+        "pi",
+        "--task",
+        "single",
+      ]);
+      expect(defaultWatched.code).toBe(0);
+      expect(defaultWatched.body).toMatchObject({
+        threadId: "child-1",
+        watch: {
+          state: "watching",
+          threadId: "child-1",
+          notifyThreadId: "parent",
+          timeoutMs: DEFAULT_WATCH_TIMEOUT_MS,
+        },
+      });
+      expect(watch).toHaveBeenCalledTimes(1);
+
+      const first = await run(server.endpoint, [
+        "delegate",
+        "start",
+        "--harness",
+        "pi",
+        "--task",
+        "parallel-a",
+        "--watch",
+        "false",
+      ]);
+      const second = await run(server.endpoint, [
+        "delegate",
+        "start",
+        "--harness",
+        "pi",
+        "--task",
+        "parallel-b",
+        "--watch",
+        "false",
+      ]);
+      expect(first.code).toBe(0);
+      expect(second.code).toBe(0);
+      expect(first.body).not.toHaveProperty("watch");
+      expect(second.body).not.toHaveProperty("watch");
+      expect(watch).toHaveBeenCalledTimes(1);
+
+      const batch = await run(server.endpoint, [
+        "thread",
+        "watch-all",
+        String(first.body.threadId),
+        String(second.body.threadId),
+      ]);
+      expect(batch.code).toBe(0);
+      expect(watchAll).toHaveBeenCalledWith(
+        expect.objectContaining({
+          notifyThreadId: "parent",
+          members: [{ threadId: "child-2" }, { threadId: "child-3" }],
+        }),
+      );
+
+      // A Runtime without watchApi still completes delegate start and reports watch notRegistered.
+      const degraded = await run(withoutWatchApi.endpoint, [
+        "delegate",
+        "start",
+        "--harness",
+        "pi",
+        "--task",
+        "no-watch-api",
+      ]);
+      expect(degraded.code).toBe(0);
+      expect(degraded.body).toMatchObject({
+        threadId: "child-4",
+        watch: { state: "notRegistered", reason: "This Runtime does not support watches" },
+      });
+    } finally {
+      await server.close();
+      await withoutWatchApi.close();
+    }
+  });
+
+  it("dispatches idle Session recycle and Account reads, and refuses invalid arguments", async () => {
+    const recycleHarness = vi.fn(
+      async (input?: { harnessId?: string; refreshAccount?: boolean }) => ({
+        released: [],
+        skipped: [],
+        prewarmsDiscarded: [],
+        prewarmsSkipped: [],
+        harnesses: [{ harnessId: "pi", status: "recycled" as const }],
+        ...(input?.refreshAccount ? { accounts: [] } : {}),
+      }),
+    );
+    const listHarnessAccounts = vi.fn(async () => ({ accounts: [] }));
+    const server = await startDelegationControlServer({
+      token,
+      api: {
+        listHarnesses: vi.fn(),
+        inspect: vi.fn(),
+        start: vi.fn(),
+        send: vi.fn(),
+        cancel: vi.fn(),
+        answer: vi.fn(),
+        read: vi.fn(),
+        wait: vi.fn(),
+        list: vi.fn(),
+        recycleHarness,
+        listHarnessAccounts,
+      },
+    });
+    const withoutSupport = await startDelegationControlServer({
+      token,
+      api: {
+        listHarnesses: vi.fn(),
+        inspect: vi.fn(),
+        start: vi.fn(),
+        send: vi.fn(),
+        cancel: vi.fn(),
+        answer: vi.fn(),
+        read: vi.fn(),
+        wait: vi.fn(),
+        list: vi.fn(),
+      },
+    });
+    try {
+      const post = (base: string, path: string, body: unknown) =>
+        fetch(`${base}${path}`, authorized(body));
+
+      const recycled = await post(server.endpoint, "/v1/harness/recycle", {
+        harnessId: "pi",
+        refreshAccount: true,
+      });
+      expect(recycled.status).toBe(200);
+      await expect(recycled.json()).resolves.toMatchObject({
+        harnesses: [{ harnessId: "pi", status: "recycled" }],
+        accounts: [],
+      });
+      expect(recycleHarness).toHaveBeenCalledWith({ harnessId: "pi", refreshAccount: true });
+      // Every field is optional, so an empty body recycles all external Harnesses.
+      expect((await post(server.endpoint, "/v1/harness/recycle", {})).status).toBe(200);
+      expect(recycleHarness).toHaveBeenLastCalledWith({});
+
+      for (const body of [{ harnessId: "" }, { harnessId: 7 }, { refreshAccount: "true" }]) {
+        const invalid = await post(server.endpoint, "/v1/harness/recycle", body);
+        expect(invalid.status, JSON.stringify(body)).toBe(400);
+        await expect(invalid.json()).resolves.toMatchObject({
+          error: { code: "INVALID_ARGUMENT" },
+        });
+      }
+      expect(recycleHarness).toHaveBeenCalledTimes(2);
+
+      const accounts = await post(server.endpoint, "/v1/harness/accounts", {
+        harnessId: "pi",
+        refresh: true,
+      });
+      expect(accounts.status).toBe(200);
+      await expect(accounts.json()).resolves.toEqual({ accounts: [] });
+      expect(listHarnessAccounts).toHaveBeenCalledWith({ harnessId: "pi", refresh: true });
+      expect((await post(server.endpoint, "/v1/harness/accounts", {})).status).toBe(200);
+      expect(listHarnessAccounts).toHaveBeenLastCalledWith({});
+      for (const body of [{ harnessId: "" }, { harnessId: 7 }, { refresh: "yes" }]) {
+        const invalid = await post(server.endpoint, "/v1/harness/accounts", body);
+        expect(invalid.status, JSON.stringify(body)).toBe(400);
+        await expect(invalid.json()).resolves.toMatchObject({
+          error: { code: "INVALID_ARGUMENT" },
+        });
+      }
+      expect(listHarnessAccounts).toHaveBeenCalledTimes(2);
+
+      // A Runtime without either operation answers UNSUPPORTED instead of silently succeeding.
+      for (const path of ["/v1/harness/recycle", "/v1/harness/accounts"]) {
+        const unsupported = await post(withoutSupport.endpoint, path, {});
+        expect(unsupported.status, path).toBe(400);
+        await expect(unsupported.json()).resolves.toMatchObject({
+          error: { code: "UNSUPPORTED" },
+        });
+      }
+    } finally {
+      await server.close();
+      await withoutSupport.close();
     }
   });
 });

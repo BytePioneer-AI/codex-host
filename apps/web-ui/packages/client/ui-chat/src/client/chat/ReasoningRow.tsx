@@ -1,5 +1,5 @@
 /** Assistant reasoning disclosure, independent of Tool-call presentation. */
-import { memo, useMemo } from "react";
+import { memo, useMemo, useRef } from "react";
 import {
   DisclosureRow,
   IconThinkOutlineRegular,
@@ -18,22 +18,119 @@ function firstLine(text: string): string {
   return newline === -1 ? text : text.slice(0, newline);
 }
 
-function latestCompletedParagraphFirstLine(text: string): string {
-  let summary = "";
-  let paragraphStart = 0;
-  const separator = /\r?\n(?:[\t ]*\r?\n)+/g;
-  while (true) {
-    const nextParagraph = separator.exec(text);
-    const paragraphEnd =
-      nextParagraph === null ? text.length : nextParagraph.index + nextParagraph[0].indexOf("\n");
-    const newline = text.indexOf("\n", paragraphStart);
-    if (newline !== -1 && newline <= paragraphEnd) {
-      const candidate = text.slice(paragraphStart, newline).trim();
-      if (candidate !== "") summary = candidate;
-    }
-    if (nextParagraph === null) return summary;
-    paragraphStart = nextParagraph.index + nextParagraph[0].length;
+const SAMPLE_BOUNDARY_CHARS = 32;
+
+function isSeparatorBlankLine(text: string, start: number, end: number): boolean {
+  for (let i = start; i < end; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code !== 32 && code !== 9) return false;
   }
+  return true;
+}
+
+/**
+ * Incremental O(1)-per-chunk scanner for the latest completed paragraph's first line.
+ * Equivalent to scanning `/\r?\n(?:[\t ]*\r?\n)+/g` from offset 0, while resuming from
+ * the last processed newline whenever streaming appends new characters.
+ */
+export class ReasoningSummaryTracker {
+  private lastText = "";
+  private lastLength = 0;
+  private headSample = "";
+  private tailSample = "";
+  private midChar = -1;
+  private lineStart = 0;
+  private scannedOffset = 0;
+  private currentLineNonBlank = false;
+  private summary = "";
+  private atParagraphStart = true;
+  private seenAnyNewline = false;
+  private totalScannedChars = 0;
+
+  /** Total characters scanned across all `update()` calls (for O(N) regression tests). */
+  get scannedChars(): number {
+    return this.totalScannedChars;
+  }
+
+  /** Advance the incremental summary for `text` and return the latest completed paragraph head. */
+  update(text: string): string {
+    if (text === this.lastText) return this.summary;
+    if (!this.isIncrementalAppend(text)) {
+      this.lineStart = 0;
+      this.scannedOffset = 0;
+      this.currentLineNonBlank = false;
+      this.summary = "";
+      this.atParagraphStart = true;
+      this.seenAnyNewline = false;
+    }
+    const len = text.length;
+    // Back up by 1 char only if the previous chunk ended right on a '\r' so a split "\r" + "\n"
+    // is still recognized as CRLF without marking the line non-blank.
+    let searchFrom =
+      this.scannedOffset > this.lineStart && text.charCodeAt(this.scannedOffset - 1) === 13
+        ? this.scannedOffset - 1
+        : this.scannedOffset;
+    const scanStart = searchFrom;
+    while (searchFrom < len) {
+      const nl = text.indexOf("\n", searchFrom);
+      if (nl === -1) {
+        // Check only the newly arrived suffix for non-blank characters (excluding a trailing '\r'
+        // that may pair with a '\n' in the next chunk).
+        const checkEnd = len > this.lineStart && text.charCodeAt(len - 1) === 13 ? len - 1 : len;
+        if (!this.currentLineNonBlank && checkEnd > searchFrom) {
+          this.currentLineNonBlank = !isSeparatorBlankLine(text, searchFrom, checkEnd);
+        }
+        searchFrom = len;
+        break;
+      }
+      const lineEnd = nl > this.lineStart && text.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
+      if (!this.currentLineNonBlank && lineEnd > searchFrom) {
+        this.currentLineNonBlank = !isSeparatorBlankLine(text, searchFrom, lineEnd);
+      }
+      if (this.seenAnyNewline && !this.currentLineNonBlank) {
+        this.atParagraphStart = true;
+      } else {
+        if (this.atParagraphStart) {
+          const candidate = text.slice(this.lineStart, lineEnd).trim();
+          if (candidate !== "") this.summary = candidate;
+          this.atParagraphStart = false;
+        }
+        this.seenAnyNewline = true;
+      }
+      this.lineStart = nl + 1;
+      searchFrom = nl + 1;
+      this.currentLineNonBlank = false;
+    }
+    this.totalScannedChars += Math.max(0, len - scanStart);
+    this.scannedOffset = len;
+    this.lastText = text;
+    this.lastLength = len;
+    this.headSample = text.slice(0, SAMPLE_BOUNDARY_CHARS);
+    this.tailSample =
+      len <= SAMPLE_BOUNDARY_CHARS ? text : text.slice(len - SAMPLE_BOUNDARY_CHARS, len);
+    this.midChar = len === 0 ? -1 : text.charCodeAt(len >>> 1);
+    return this.summary;
+  }
+
+  private isIncrementalAppend(text: string): boolean {
+    const prevLen = this.lastLength;
+    if (prevLen === 0 || text.length < prevLen) return false;
+    const headLen = this.headSample.length;
+    for (let i = 0; i < headLen; i += 1) {
+      if (text.charCodeAt(i) !== this.headSample.charCodeAt(i)) return false;
+    }
+    const tailLen = this.tailSample.length;
+    const tailOffset = prevLen - tailLen;
+    for (let i = 0; i < tailLen; i += 1) {
+      if (text.charCodeAt(tailOffset + i) !== this.tailSample.charCodeAt(i)) return false;
+    }
+    return text.charCodeAt(prevLen >>> 1) === this.midChar;
+  }
+}
+
+export function latestCompletedParagraphFirstLine(text: string): string {
+  const tracker = new ReasoningSummaryTracker();
+  return tracker.update(text);
 }
 
 /**
@@ -64,7 +161,10 @@ export const ReasoningRow = memo(function ReasoningRow({
 }) {
   const { expanded, toggle } = useDisclosure();
   const labels = useMemo(() => markdownLabels(t), [t]);
-  const summaryText = running ? latestCompletedParagraphFirstLine(text) : firstLine(text);
+  const summaryTrackerRef = useRef<ReasoningSummaryTracker | null>(null);
+  const summaryText = running
+    ? (summaryTrackerRef.current ??= new ReasoningSummaryTracker()).update(text)
+    : firstLine(text);
   const summary = useMemo(() => summaryText.replaceAll("**", ""), [summaryText]);
   const preview = usePresentation(
     (policy) => !expanded && summary !== "" && (running || policy.settledReasoningPreview),

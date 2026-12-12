@@ -1594,6 +1594,85 @@ describe("Host runtime idle background output on a completed Turn", () => {
     }
   });
 
+  it("does not emit premature turn/completed or thread idle when turn.autonomous.completed arrives during an active foreground Turn", async () => {
+    const fixture = createFixture();
+    try {
+      const threadId = await startPiThread(fixture);
+      await completePiTurn(fixture, threadId, 2);
+      const session = fixture.adapter.sessions[0];
+      const first = session?.persistedSnapshot().turns[0];
+      if (!session || !first) throw new Error("Missing persisted user Turn");
+
+      const foreground = await startPiTurn(fixture, threadId, 3);
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/started", foreground));
+      const duringStartIndex = fixture.collector.messages.length;
+
+      const wake = wakeSnapshot(first, "wake-during-foreground");
+      const originalRead = session.readSnapshot.bind(session);
+      session.readSnapshot = async () => {
+        const result = await originalRead();
+        if (result.ok) result.value.turns.splice(1, 0, wake);
+        return result;
+      };
+      session.emitEvent({
+        type: "turn.autonomous.completed",
+        snapshot: wake,
+      });
+      session.appendText("still working on foreground");
+      await fixture.collector.waitFor(
+        (message) =>
+          message.method === "item/agentMessage/delta" &&
+          (message.params as JsonObject | undefined)?.turnId === foreground &&
+          (message.params as JsonObject | undefined)?.delta === "still working on foreground",
+      );
+
+      const duringForeground = fixture.collector.messages.slice(duringStartIndex);
+      expect(
+        duringForeground.filter(
+          (message) =>
+            message.method === "turn/completed" &&
+            (message.params as JsonObject | undefined)?.threadId === threadId,
+        ),
+      ).toEqual([]);
+      expect(
+        duringForeground.filter(
+          (message) =>
+            message.method === "thread/status/changed" &&
+            (message.params as JsonObject | undefined)?.threadId === threadId &&
+            ((message.params as JsonObject | undefined)?.status as JsonObject | undefined)?.type ===
+              "idle",
+        ),
+      ).toEqual([]);
+
+      session.succeedTurn();
+      await fixture.collector.waitFor((message) =>
+        turnEvent(message, "turn/completed", foreground),
+      );
+      const turns = await readHistoryTurns(fixture, threadId, 4);
+      expect(turns.some((turn) => JSON.stringify(turn).includes("wake-during-foreground"))).toBe(
+        true,
+      );
+      expect(
+        turns.some((turn) => JSON.stringify(turn).includes("still working on foreground")),
+      ).toBe(true);
+
+      // Once idle, a subsequent autonomous completion still notifies clients normally.
+      session.emitEvent({
+        type: "turn.autonomous.completed",
+        snapshot: wakeSnapshot(first, "wake-while-idle"),
+      });
+      const idleItem = await fixture.collector.waitFor((message) =>
+        itemCompleted(message, "wake-while-idle"),
+      );
+      const idleTurnId = (idleItem.params as { turnId: string }).turnId;
+      await fixture.collector.waitFor((message) =>
+        turnEvent(message, "turn/completed", idleTurnId),
+      );
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
+
   it("promotes a trailing idle background agentMessage to final_answer and preserves the earlier answer", async () => {
     const fixture = createFixture();
     try {

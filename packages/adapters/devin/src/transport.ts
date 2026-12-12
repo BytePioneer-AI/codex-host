@@ -16,6 +16,8 @@ import { listDevinSessions } from "./sessions.js";
 
 /** Devin's agent-type auth method; accepts `_meta.api_key` in place of its PKCE flow. */
 const DEVIN_API_KEY_AUTH_METHOD = "devin-browser";
+/** Client identity reported to Devin over ACP and to its API server. */
+export const DEVIN_CLIENT_INFO = { name: "codexhost", version: "0.9.0" } as const;
 const DEFAULT_TIMEOUT_MS = 30_000;
 const OPTIONAL_LIST_STEPS_TIMEOUT_MS = 2_000;
 
@@ -99,7 +101,7 @@ export class DevinTransport {
         connection.initialize({
           protocolVersion: 1,
           clientCapabilities: { _meta: { "cognition.ai/revert": true } },
-          clientInfo: { name: "codexhost", version: "0.9.0" },
+          clientInfo: DEVIN_CLIENT_INFO,
         }),
         timeoutMs,
       );

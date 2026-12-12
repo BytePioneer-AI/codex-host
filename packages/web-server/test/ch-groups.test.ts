@@ -45,7 +45,7 @@ const MEMBER_ID = "22222222-2222-4222-8222-222222222222";
 const EPOCH = "44444444-4444-4444-8444-444444444444";
 const TIMESTAMP = "2026-12-02T00:00:00.000Z";
 
-const MEMBER: GroupMember = {
+const LEGACY_MEMBER: GroupMember = {
   memberId: MEMBER_ID,
   threadId: "thread-1",
   handle: "reviewer",
@@ -60,6 +60,7 @@ const MEMBER: GroupMember = {
   lastMemoryVersion: 0,
   createdAt: TIMESTAMP,
 };
+const MEMBER: GroupMember = { ...LEGACY_MEMBER, formerThreadIds: [] };
 
 const ROOM: GroupRoom = {
   roomId: ROOM_ID,
@@ -506,13 +507,18 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
   const REMOTE_THREAD_ID = "remote-thread-1";
   const PROJECTED_ROOM_ID = remoteGroupRoomId(REMOTE_HOST_ID, REMOTE_ROOM_ID);
   const PROJECTED_THREAD_ID = remoteSessionId(REMOTE_HOST_ID, REMOTE_THREAD_ID);
+  const formerThreadIds = ["shared-old", "remote-old"];
 
+  const localRoom: GroupRoom = {
+    ...ROOM,
+    members: [{ ...MEMBER, formerThreadIds: ["shared-old", "local-old"] }],
+  };
   const remoteRoom: GroupRoom = {
     ...ROOM,
     roomId: REMOTE_ROOM_ID,
     title: "Home Remote Group",
     updatedAt: "2026-12-03T00:00:00.000Z",
-    members: [{ ...MEMBER, threadId: REMOTE_THREAD_ID }],
+    members: [{ ...MEMBER, threadId: REMOTE_THREAD_ID, formerThreadIds, showInSidebar: false }],
   };
   const remoteMessage: GroupMessage = {
     ...MESSAGE,
@@ -522,6 +528,7 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
     senderThreadId: REMOTE_THREAD_ID,
   };
 
+  const localCalls: string[] = [];
   const remoteCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
   const emitted: Array<{ event: string; args: unknown[] }> = [];
   let peerOnline = true;
@@ -612,7 +619,8 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
   const groups = new WebGroups(
     {
       request: async <T>(method: string) => {
-        if (method === GROUPS_LIST_METHOD) return { rooms: [ROOM] } as T;
+        localCalls.push(method);
+        if (method === GROUPS_LIST_METHOD) return { rooms: [localRoom] } as T;
         throw new Error(`unexpected local method ${method}`);
       },
     },
@@ -638,6 +646,14 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
   assert.equal(listed.length, 2);
   assert.equal(listed[0]?.roomId, PROJECTED_ROOM_ID);
   assert.equal(listed[0]?.members[0]?.threadId, PROJECTED_THREAD_ID);
+  assert.deepEqual(
+    listed[0]?.members[0]?.formerThreadIds,
+    formerThreadIds.map((id) => remoteSessionId(REMOTE_HOST_ID, id)),
+  );
+  assert.deepEqual(groups.sidebarVisibility(), {
+    hiddenIds: new Set([PROJECTED_THREAD_ID]),
+    visibleIds: new Set([MEMBER.threadId]),
+  });
   assert.deepEqual(listed[0]?.remote, {
     hostId: REMOTE_HOST_ID,
     displayName: "home",
@@ -650,6 +666,9 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
   });
   assert.equal(listed[1]?.roomId, ROOM_ID);
   assert.equal(listed[1]?.remote, undefined);
+  assert.deepEqual(listed[1]?.members[0]?.formerThreadIds, ["shared-old", "local-old"]);
+  assert.deepEqual(localCalls, [GROUPS_LIST_METHOD]);
+  assert.deepEqual(remoteCalls, [{ method: GROUPS_LIST_METHOD, params: {} }]);
 
   const updateMemoryMaxResult = await rpc.dispatch(GROUPS_UPDATE_METHOD, {
     args: { roomId: PROJECTED_ROOM_ID, memoryMaxBytes: 16_384 },
@@ -747,6 +766,7 @@ it("keeps pinned default member rooms compatible with v0.34.0 remote listing and
   const PROJECTED_ROOM_ID = remoteGroupRoomId(REMOTE_HOST_ID, REMOTE_ROOM_ID);
   const pinnedRemoteRoom: GroupRoom = {
     ...ROOM,
+    members: [LEGACY_MEMBER],
     roomId: REMOTE_ROOM_ID,
     unmentionedPolicy: "none",
     unmentionedMemberId: MEMBER_ID,
@@ -786,6 +806,7 @@ it("keeps pinned default member rooms compatible with v0.34.0 remote listing and
   const [listedRoom] = (listResult.value as { rooms: GroupRoom[] }).rooms;
   assert.equal(listedRoom?.unmentionedPolicy, "none");
   assert.equal(listedRoom?.unmentionedMemberId, MEMBER_ID);
+  assert.deepEqual(listedRoom?.members[0]?.formerThreadIds, []);
 
   rejectUpdates = true;
   const failedUpdate = await rpc.dispatch(GROUPS_UPDATE_METHOD, {

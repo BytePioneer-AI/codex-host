@@ -221,6 +221,114 @@ describe("CodeBuddy native Adapter", () => {
     });
   });
 
+  it("keeps a light probe separate, reuses full inspections, and clears both on refresh", async () => {
+    const initialized = vi.fn(async () => ({ protocolVersion: 1 }));
+    const opened = vi.fn();
+    const { adapter, native } = setup({}, (client) => {
+      vi.spyOn(client, "initialize").mockImplementation(initialized);
+      const open = client.open.bind(client);
+      vi.spyOn(client, "open").mockImplementation((...args) => {
+        opened(...args);
+        return open(...args);
+      });
+    });
+    const cwd = process.cwd();
+    const light = { cwd, purpose: "availability" as const };
+    const lightResult = { status: "ready", catalog: { models: [], thinkingOptions: [] } };
+    await expect(adapter.inspect(light)).resolves.toMatchObject(lightResult);
+    expect(initialized).toHaveBeenCalledOnce();
+    expect(opened).not.toHaveBeenCalled();
+    expect(native.clients).toMatchObject([{ closed: true }]);
+
+    const full = adapter.inspect({ cwd });
+    await expect(adapter.inspect(light)).resolves.toMatchObject(lightResult);
+    const fullResult = { status: "ready", catalog: { defaultModel: { id: "native/model" } } };
+    await expect(full).resolves.toMatchObject(fullResult);
+    await expect(adapter.inspect(light)).resolves.toMatchObject(lightResult);
+    expect(native.clients).toHaveLength(2);
+    expect(opened).toHaveBeenCalledExactlyOnceWith(cwd);
+
+    const refreshed = adapter.inspect({ ...light, refresh: true });
+    await expect(refreshed).resolves.toMatchObject(lightResult);
+    expect(adapter.inspect(light)).toBe(refreshed);
+    expect(native.clients).toHaveLength(3);
+    expect(opened).toHaveBeenCalledTimes(1);
+    await expect(adapter.inspect({ cwd })).resolves.toMatchObject(fullResult);
+    expect(native.clients).toHaveLength(4);
+    expect(opened).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([false, true])(
+    "shares the handshake without waiting for the Model catalog (catalog failure: %s)",
+    async (failCatalog) => {
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const { adapter, native } = setup({}, (client) => {
+        const open = client.open.bind(client);
+        vi.spyOn(client, "open").mockImplementation(async (...args) => {
+          entered.resolve();
+          await release.promise;
+          if (failCatalog) throw new CodeBuddyError("nativeFailure", "Model catalog failed");
+          return open(...args);
+        });
+      });
+      const fullSettled = vi.fn();
+      const full = adapter.inspect().then((result) => {
+        fullSettled(result);
+        return result;
+      });
+      await entered.promise;
+      const availability = adapter.inspect({ purpose: "availability" });
+      const available = vi.fn();
+      void availability.then(available);
+      try {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(available).toHaveBeenCalledWith(
+          expect.objectContaining({
+            status: "ready",
+            catalog: { models: [], thinkingOptions: [] },
+          }),
+        );
+        expect(fullSettled).not.toHaveBeenCalled();
+        release.resolve();
+        await expect(full).resolves.toMatchObject({
+          status: failCatalog ? "unavailable" : "ready",
+        });
+        expect(native.clients).toMatchObject([{ closed: true }]);
+      } finally {
+        release.resolve();
+        await full;
+        await availability;
+      }
+    },
+  );
+
+  it.each([
+    [
+      Object.assign(new Error("Sign in again"), { code: -32000 }),
+      "unavailable",
+      "authenticationRequired",
+    ],
+    [
+      new CodeBuddyError("unsupported", "ACP v1 with session/load is required"),
+      "unavailable",
+      "unsupported",
+    ],
+    [Object.assign(new Error("CLI missing"), { code: "ENOENT" }), "notInstalled", "notInstalled"],
+  ])("classifies an initialize failure as %s", async (error, status, code) => {
+    const open = vi.fn();
+    const { adapter, native } = setup({}, (client) => {
+      vi.spyOn(client, "initialize").mockRejectedValue(error);
+      vi.spyOn(client, "open").mockImplementation(open);
+    });
+    await expect(adapter.inspect({ purpose: "availability" })).resolves.toMatchObject({
+      status,
+      error: { code, message: `CodeBuddy: ${error.message}` },
+    });
+    expect(open).not.toHaveBeenCalled();
+    expect(native.clients).toMatchObject([{ closed: true }]);
+  });
+
   it("reports missing CLI and caches failure until explicit refresh", async () => {
     const factory = vi.fn(() => {
       throw new CodeBuddyError("notInstalled", "CLI missing");

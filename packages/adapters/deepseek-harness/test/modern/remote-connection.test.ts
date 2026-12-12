@@ -1208,7 +1208,7 @@ describe("DeepSeek Harness Modern Web Remote connection", () => {
     expect(spawnedCommand).toBe(environment.ComSpec);
     expect(spawnedArguments.slice(0, 4)).toEqual(["/d", "/v:off", "/s", "/c"]);
     expect(spawnedArguments.at(-1)).toContain(
-      String.raw`"C:\Program Files\100%% tools\dsh.cmd" "--offline" "--no-install" "@deepseek-ai/dsh" "web" "--no-open" "--host" "127.0.0.1" "--port" "0"`,
+      String.raw`"C:\Program Files\100"^%" tools\dsh.cmd" "--offline" "--no-install" "@deepseek-ai/dsh" "web" "--no-open" "--host" "127.0.0.1" "--port" "0"`,
     );
     expect(spawnedOptions).toMatchObject({ windowsVerbatimArguments: true, detached: false });
     await connection.close();

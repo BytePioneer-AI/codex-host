@@ -458,19 +458,89 @@ function visiblePendingKind(kind: string | undefined): SessionPendingInteraction
   }
 }
 
+const delegatedChildrenCache = new WeakMap<SessionListState, Map<SessionId, SessionSummary[]>>();
+
+/** Index delegated child sessions by parent id once per SessionListState snapshot. */
+export function delegatedChildrenByParent(
+  list: SessionListState,
+): Map<SessionId, SessionSummary[]> {
+  const cached = delegatedChildrenCache.get(list);
+  if (cached !== undefined) return cached;
+  const byParent = new Map<SessionId, SessionSummary[]>();
+  for (const summary of Object.values(list.byId)) {
+    const parentId = threadTreeParentOf(summary, list);
+    if (parentId === null || parentId === summary.id) continue;
+    const key = SessionId(parentId);
+    const children = byParent.get(key);
+    if (children === undefined) byParent.set(key, [summary]);
+    else children.push(summary);
+  }
+  delegatedChildrenCache.set(list, byParent);
+  return byParent;
+}
+
+function ancestorsOf(list: SessionListState, sessionId: SessionId): Set<SessionId> {
+  const ancestors = new Set<SessionId>([sessionId]);
+  let current = list.byId[sessionId];
+  while (current !== undefined) {
+    const parentId = threadTreeParentOf(current, list);
+    if (parentId === null) break;
+    const key = SessionId(parentId);
+    if (ancestors.has(key)) break;
+    ancestors.add(key);
+    current = list.byId[key];
+  }
+  return ancestors;
+}
+
 function runningChildCount(
   list: SessionListState,
   parentId: SessionId,
   statuses: SessionStatuses,
 ): number {
-  return (
-    list.projectionsBySession[parentId]?.values.subagentCatalog?.reduce(
-      (count, child) =>
-        count +
-        ((statuses.get(child.id)?.running ?? list.byId[child.id]?.running) === true ? 1 : 0),
-      0,
-    ) ?? 0
-  );
+  const catalog = list.projectionsBySession[parentId]?.values.subagentCatalog;
+  if (!catalog || catalog.length === 0) return 0;
+  const seen = new Set<SessionId>();
+  let count = 0;
+  for (const child of catalog) {
+    if (child.id === parentId || seen.has(child.id)) continue;
+    seen.add(child.id);
+    if ((statuses.get(child.id)?.running ?? list.byId[child.id]?.running) === true) count += 1;
+  }
+  return count;
+}
+
+function hasRunningDelegatedChild(
+  list: SessionListState,
+  parentId: SessionId,
+  statuses: SessionStatuses,
+  archived?: ReadonlySet<SessionId>,
+  childrenByParent?: ReadonlyMap<SessionId, readonly SessionSummary[]>,
+): boolean {
+  const byParent = childrenByParent ?? delegatedChildrenByParent(list);
+  const direct = byParent.get(parentId);
+  if (direct === undefined || direct.length === 0) return false;
+  const visited = ancestorsOf(list, parentId);
+  const stack: SessionSummary[] = [...direct];
+  while (stack.length > 0) {
+    const child = stack.pop()!;
+    if (visited.has(child.id)) continue;
+    visited.add(child.id);
+    if (
+      !archived?.has(child.id) &&
+      ((statuses.get(child.id)?.running ?? child.running) === true ||
+        runningChildCount(list, child.id, statuses) > 0)
+    ) {
+      return true;
+    }
+    const nested = byParent.get(child.id);
+    if (nested !== undefined) {
+      for (const next of nested) {
+        if (!visited.has(next.id)) stack.push(next);
+      }
+    }
+  }
+  return false;
 }
 
 /** Existing list/status facts shared by sidebar and visit-only navigation, without opening a Session. */
@@ -478,6 +548,8 @@ export function sessionActivity(
   summary: SessionSummary,
   list: SessionListState,
   statuses: SessionStatuses,
+  archived?: ReadonlySet<SessionId>,
+  childrenByParent?: ReadonlyMap<SessionId, readonly SessionSummary[]>,
 ): Pick<SessionNode, "pendingInteraction" | "running" | "runningSubagentCount" | "completed"> {
   const status = statuses.get(summary.id);
   const pendingInteraction = visiblePendingKind(status?.pendingInteraction?.kind);
@@ -489,6 +561,7 @@ export function sessionActivity(
     completed:
       !running &&
       runningSubagentCount === 0 &&
+      !hasRunningDelegatedChild(list, summary.id, statuses, archived, childrenByParent) &&
       status?.pendingInteraction === undefined &&
       status?.completionUnread === true,
     ...(pendingInteraction === undefined ? {} : { pendingInteraction }),
@@ -502,8 +575,9 @@ function sessionNode(
   pinned: ReadonlySet<SessionId>,
   archived: ReadonlySet<SessionId>,
   includeServerDescendantCount: boolean,
+  childrenByParent: ReadonlyMap<SessionId, readonly SessionSummary[]>,
 ): SessionNode {
-  const activity = sessionActivity(s, list, statuses);
+  const activity = sessionActivity(s, list, statuses, archived, childrenByParent);
   const isArchived = archived.has(s.id);
   const rawServerCount = s.projectionValues?.threadTreeDescendantCount;
   const serverDescendantCount =
@@ -550,16 +624,159 @@ export function threadTreeParentOf(
   return host === parentHost ? parentId : null;
 }
 
+const MAX_DEFAULT_FOREST_NODE_CACHE = 8_192;
+const defaultForestNodeCache = new Map<SessionId, SessionNode>();
+const defaultPrunedForestNodeCache = new Map<SessionId, SessionNode>();
+
+function sameRemote(
+  a: WorkspaceView["remote"] | undefined,
+  b: WorkspaceView["remote"] | undefined,
+): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  return (
+    a.hostId === b.hostId &&
+    a.displayName === b.displayName &&
+    a.state === b.state &&
+    a.color === b.color &&
+    a.filePreview === b.filePreview &&
+    a.workspaceFiles === b.workspaceFiles &&
+    a.officePreview === b.officePreview
+  );
+}
+
+function sameThreadReference(
+  a: ThreadReference | undefined,
+  b: ThreadReference | undefined,
+): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  return a.hostId === b.hostId && a.threadId === b.threadId && a.title === b.title;
+}
+
+function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function sameNodeArray(a: readonly SessionNode[], b: readonly SessionNode[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function sameSessionNodeOwnFields(a: SessionNode, b: SessionNode): boolean {
+  return (
+    a.id === b.id &&
+    a.title === b.title &&
+    a.cwd === b.cwd &&
+    a.blank === b.blank &&
+    a.pendingInteraction === b.pendingInteraction &&
+    a.running === b.running &&
+    a.runningSubagentCount === b.runningSubagentCount &&
+    a.completed === b.completed &&
+    a.pinned === b.pinned &&
+    a.archived === b.archived &&
+    a.updatedAt === b.updatedAt &&
+    a.serverDescendantCount === b.serverDescendantCount &&
+    sameRemote(a.remote, b.remote) &&
+    sameThreadReference(a.reference, b.reference)
+  );
+}
+
+function sameTreeInfo(
+  a: ThreadTreeInfo<SessionNode> | undefined,
+  b: ThreadTreeInfo<SessionNode> | undefined,
+): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  return (
+    a.depth === b.depth &&
+    a.parentId === b.parentId &&
+    a.descendantCount === b.descendantCount &&
+    a.unarchivedDescendantCount === b.unarchivedDescendantCount &&
+    a.updatedAt === b.updatedAt &&
+    a.activity.running === b.activity.running &&
+    a.activity.pendingInteraction === b.activity.pendingInteraction &&
+    a.activity.completed === b.activity.completed &&
+    sameStringArray(a.descendantIds, b.descendantIds) &&
+    sameNodeArray(a.children, b.children)
+  );
+}
+
+function reconcileForestNodes(
+  roots: SessionNode[],
+  cache: Map<SessionId, SessionNode>,
+  pruneAbsent: boolean,
+): SessionNode[] {
+  const seen = pruneAbsent ? new Set<SessionId>() : undefined;
+  const reconcile = (node: SessionNode): SessionNode => {
+    seen?.add(node.id);
+    const info = node.tree;
+    let candidate = node;
+    if (info !== undefined && info.children.length > 0) {
+      let anyChildReplaced = false;
+      const children = info.children.map((child) => {
+        const reconciledChild = reconcile(child);
+        if (reconciledChild !== child) anyChildReplaced = true;
+        return reconciledChild as typeof child;
+      });
+      if (anyChildReplaced) {
+        candidate = { ...node, tree: { ...info, children } };
+      }
+    }
+    const previous = cache.get(candidate.id);
+    if (
+      previous !== undefined &&
+      sameSessionNodeOwnFields(previous, candidate) &&
+      sameTreeInfo(previous.tree, candidate.tree)
+    ) {
+      // Refresh recency when using bounded default caches.
+      if (!pruneAbsent) {
+        cache.delete(candidate.id);
+        cache.set(candidate.id, previous);
+      }
+      return previous;
+    }
+    cache.delete(candidate.id);
+    cache.set(candidate.id, candidate);
+    return candidate;
+  };
+  const reconciled = roots.map(reconcile);
+  if (seen !== undefined) {
+    for (const id of cache.keys()) {
+      if (!seen.has(id)) cache.delete(id);
+    }
+  } else if (cache.size > MAX_DEFAULT_FOREST_NODE_CACHE) {
+    let excess = cache.size - MAX_DEFAULT_FOREST_NODE_CACHE;
+    for (const id of cache.keys()) {
+      if (excess <= 0) break;
+      cache.delete(id);
+      excess -= 1;
+    }
+  }
+  return reconciled;
+}
+
 /** Build once across Workspaces so children follow their root's group. */
 export function deriveThreadForest(
   list: SessionListState,
   rowState: SessionRowState,
   statuses: SessionStatuses,
   hiddenSessionIds?: ReadonlySet<string>,
+  previousNodes?: Map<SessionId, SessionNode>,
 ): SessionNode[] {
   const archived = new Set(rowState.archivedSessionIds);
   const pinned = new Set(rowState.pinnedSessionIds);
   const includeServerDescendantCount = rowState.archivedFilter !== "only";
+  const childrenByParent = delegatedChildrenByParent(list);
   const rows = visibleSessionIds(
     list,
     rowState.archivedSessionIds,
@@ -568,16 +785,29 @@ export function deriveThreadForest(
     const summary = list.byId[id];
     return summary === undefined
       ? []
-      : [sessionNode(summary, list, statuses, pinned, archived, includeServerDescendantCount)];
+      : [
+          sessionNode(
+            summary,
+            list,
+            statuses,
+            pinned,
+            archived,
+            includeServerDescendantCount,
+            childrenByParent,
+          ),
+        ];
   });
   const forest = buildThreadTree(rows, (row) => {
     if (rowState.sectionedSessionIds?.has(row.id)) return null;
     const summary = list.byId[row.id];
     return summary === undefined ? null : threadTreeParentOf(summary, list);
   });
-  return hiddenSessionIds && hiddenSessionIds.size > 0
-    ? pruneThreadTree(forest, (node) => !node.pinned && hiddenSessionIds.has(node.id))
+  const pruned = Boolean(hiddenSessionIds && hiddenSessionIds.size > 0);
+  const result = pruned
+    ? pruneThreadTree(forest, (node) => !node.pinned && hiddenSessionIds!.has(node.id))
     : forest;
+  const cache = previousNodes ?? (pruned ? defaultPrunedForestNodeCache : defaultForestNodeCache);
+  return reconcileForestNodes(result, cache, previousNodes !== undefined);
 }
 
 /**
@@ -831,11 +1061,12 @@ export function deriveSearchResults(
       include(summary);
   }
 
+  const childrenByParent = delegatedChildrenByParent(list);
   return {
     items: ordered.slice(0, limit).map((summary) => {
       const match = contentBySession.get(summary.id);
-      const status = statuses.get(summary.id);
-      const pendingInteraction = visiblePendingKind(status?.pendingInteraction?.kind);
+      const activity = sessionActivity(summary, list, statuses, archived, childrenByParent);
+      const isArchived = archived.has(summary.id);
       const parentId = threadTreeParentOf(summary, list);
       return {
         id: summary.id,
@@ -847,11 +1078,13 @@ export function deriveSearchResults(
               parentTitle: list.byId[SessionId(parentId)]?.title ?? "",
             }),
         remote: summary.projectionValues?.remoteHost ?? undefined,
-        running: status?.running ?? summary.running,
-        runningSubagentCount: runningChildCount(list, summary.id, statuses),
-        ...(pendingInteraction === undefined ? {} : { pendingInteraction }),
-        completed: status?.completionUnread === true,
-        archived: archived.has(summary.id),
+        running: activity.running,
+        runningSubagentCount: activity.runningSubagentCount,
+        ...(activity.pendingInteraction === undefined
+          ? {}
+          : { pendingInteraction: activity.pendingInteraction }),
+        completed: !isArchived && activity.completed,
+        archived: isArchived,
         ...(match === undefined ? {} : { snippet: match.snippet }),
       };
     }),

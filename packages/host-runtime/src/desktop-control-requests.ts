@@ -1,3 +1,10 @@
+import {
+  HARNESS_ENABLEMENT_GET_METHOD,
+  HARNESS_ENABLEMENT_SET_METHOD,
+  harnessEnablementGetParamsSchema,
+  harnessEnablementSetParamsSchema,
+} from "@codexhost/shared-contracts";
+import { HarnessEnablementError, type HarnessEnablement } from "./harness-enablement.js";
 import type { HarnessAdapter } from "@codexhost/harness-adapter";
 import {
   HarnessPreferenceConflict,
@@ -20,9 +27,16 @@ import {
   EXTENSION_AUTO_STAR_SET_METHOD,
   extensionAutoStarGetParamsSchema,
   extensionAutoStarSetParamsSchema,
+  EXTENSION_STAR_BACKFILL_GET_METHOD,
+  EXTENSION_STAR_BACKFILL_SET_METHOD,
+  extensionStarBackfillGetParamsSchema,
+  extensionStarBackfillSetParamsSchema,
   GITHUB_STAR_ADD_METHOD,
+  GITHUB_STAR_PROMPT_ACTION_METHOD,
+  GITHUB_STAR_PROMPT_GET_METHOD,
   GITHUB_STAR_STATUS_METHOD,
   githubStarParamsSchema,
+  githubStarPromptActionParamsSchema,
   HARNESS_DISPLAY_CAPABILITIES_METHOD,
   HARNESS_DISPLAY_GET_METHOD,
   HARNESS_DISPLAY_SET_METHOD,
@@ -55,6 +69,9 @@ import {
   PRODUCT_TELEMETRY_SET_METHOD,
   RELEASE_ANNOUNCEMENT_GET_METHOD,
   RELEASE_ANNOUNCEMENT_ACKNOWLEDGE_METHOD,
+  SESSIONS_RECYCLE_METHOD,
+  sessionsRecycleParamsSchema,
+  sessionsRecycleResultSchema,
   USAGE_STATISTICS_METHOD,
   usageStatisticsParamsSchema,
   type HarnessModelCatalog,
@@ -62,12 +79,17 @@ import {
   type HarnessPluginDescriptor,
   type HarnessPreferenceSnapshot,
   type LoadedSession,
+  type SessionsRecycleParams,
+  type SessionsRecycleResult,
 } from "@codexhost/shared-contracts";
 
 import { storedPreferenceModelMigration } from "./stored-harness-preferences.js";
+import { DelegationControlError } from "./delegation-types.js";
 import { handleRoleRequest, isRoleMethod } from "./roles-host.js";
 import { extensionGitHubStars } from "./extension-github-stars.js";
 import { githubStar } from "./github-star.js";
+import { githubStarPrompt } from "./github-star-prompt.js";
+import { codexhostDataDirectory } from "./external-clients.js";
 import { isGroupMethod } from "./group-room-requests.js";
 import type { RoleCatalogService } from "./role-catalog.js";
 import type { RoleStore } from "./role-store.js";
@@ -112,6 +134,7 @@ export interface DesktopControlRequestHost {
   inspectCodexModels(): Promise<HarnessModelCatalog | undefined>;
   readonly displaySettings: HarnessDisplaySettingsStore;
   readonly launchSettings: HarnessLaunchSettingsStore;
+  readonly enablement: HarnessEnablement;
   readonly modelPrices: ModelPriceCatalog;
   readonly usageStatistics: UsageStatistics | undefined;
   readonly externalAdapters: ReadonlyMap<ExternalHarnessId, HarnessAdapter>;
@@ -123,7 +146,9 @@ export interface DesktopControlRequestHost {
   inspectHarnessAccount(
     adapter: HarnessAdapter,
     refresh?: boolean,
+    allowCredentialRefresh?: boolean,
   ): Promise<HarnessAccountInspectResult>;
+  recycleSessions(params: SessionsRecycleParams): Promise<SessionsRecycleResult>;
   readonly releaseAnnouncement: HostReleaseAnnouncement | undefined;
   readonly productTelemetry: HostProductTelemetry | undefined;
   roles: RoleStore;
@@ -182,10 +207,54 @@ export class DesktopControlRequests {
           await this.#host.writeJson(rpcError(request, -32602, "GitHub Star params must be empty"));
           return;
         }
-        const result =
-          this.#host.environment.CODEXHOST_REMOTE_SSH_MANAGED === "1"
-            ? { ghAvailable: false, starred: false }
-            : await (method === GITHUB_STAR_ADD_METHOD ? githubStar.star() : githubStar.status());
+        const remoteManaged = this.#host.environment.CODEXHOST_REMOTE_SSH_MANAGED === "1";
+        const result = remoteManaged
+          ? { ghAvailable: false, starred: false }
+          : await (method === GITHUB_STAR_ADD_METHOD ? githubStar.star() : githubStar.status());
+        if (!remoteManaged && result.starred) {
+          const dataDir =
+            this.#host.hostExtensions?.dataDir ?? codexhostDataDirectory(this.#host.environment);
+          await githubStarPrompt.markStarred(dataDir).catch(() => undefined);
+        }
+        await this.#host.writeJson(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
+      });
+      return true;
+    }
+    if (method === GITHUB_STAR_PROMPT_GET_METHOD || method === GITHUB_STAR_PROMPT_ACTION_METHOD) {
+      this.#host.dispatchReply(request, async () => {
+        const input = request.params === undefined ? {} : request.params;
+        const parsed =
+          method === GITHUB_STAR_PROMPT_ACTION_METHOD
+            ? githubStarPromptActionParamsSchema.safeParse(input)
+            : githubStarParamsSchema.safeParse(input);
+        if (!parsed.success) {
+          await this.#host.writeJson(
+            rpcError(request, -32602, "Invalid GitHub Star prompt params"),
+          );
+          return;
+        }
+        const remoteManaged = this.#host.environment.CODEXHOST_REMOTE_SSH_MANAGED === "1";
+        const dataDir =
+          this.#host.hostExtensions?.dataDir ?? codexhostDataDirectory(this.#host.environment);
+        const result = remoteManaged
+          ? { ghAvailable: false, starred: false, showCard: false }
+          : "action" in parsed.data
+            ? await githubStarPrompt.applyAction(dataDir, parsed.data.action)
+            : await githubStarPrompt.state(dataDir);
+        if (!remoteManaged && "action" in parsed.data) {
+          const telemetry = this.#host.productTelemetry;
+          if (parsed.data.action === "shown") {
+            telemetry?.recordStarPromptEvent("shown");
+          } else if (parsed.data.action === "starred") {
+            telemetry?.recordStarPromptEvent("clicked");
+            telemetry?.recordStarPromptEvent("starred-gh");
+          } else if (parsed.data.action === "opened") {
+            telemetry?.recordStarPromptEvent("clicked");
+            telemetry?.recordStarPromptEvent("opened-browser");
+          } else if (parsed.data.action === "dismiss") {
+            telemetry?.recordStarPromptEvent("dismissed");
+          }
+        }
         await this.#host.writeJson(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
       });
       return true;
@@ -209,6 +278,34 @@ export class DesktopControlRequests {
             : "enabled" in parsed.data
               ? await extensionGitHubStars.set(manager.dataDir, parsed.data.enabled)
               : await extensionGitHubStars.state(manager.dataDir, parsed.data.repository);
+        await this.#host.writeJson(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
+      });
+      return true;
+    }
+    if (
+      method === EXTENSION_STAR_BACKFILL_GET_METHOD ||
+      method === EXTENSION_STAR_BACKFILL_SET_METHOD
+    ) {
+      this.#host.dispatchReply(request, async () => {
+        const input = request.params === undefined ? {} : request.params;
+        const parsed =
+          method === EXTENSION_STAR_BACKFILL_SET_METHOD
+            ? extensionStarBackfillSetParamsSchema.safeParse(input)
+            : extensionStarBackfillGetParamsSchema.safeParse(input);
+        if (!parsed.success) {
+          await this.#host.writeJson(rpcError(request, -32602, "Invalid extension Star params"));
+          return;
+        }
+        const manager = this.#host.hostExtensions;
+        const allowGitHubStar = this.#host.environment.CODEXHOST_REMOTE_SSH_MANAGED !== "1";
+        const result =
+          "action" in parsed.data
+            ? !manager || !allowGitHubStar
+              ? { status: "failed", starred: 0 }
+              : await extensionGitHubStars.backfill(manager.dataDir, parsed.data.action)
+            : !manager || !allowGitHubStar
+              ? { show: false, count: 0 }
+              : await extensionGitHubStars.backfillState(manager.dataDir);
         await this.#host.writeJson(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
       });
       return true;
@@ -333,6 +430,35 @@ export class DesktopControlRequests {
     }
     if (request.method === LOADED_SESSIONS_METHOD) {
       await this.#host.writeJson(rpcEnvelope(request, { result: this.#host.listLoadedSessions() }));
+      return true;
+    }
+    if (request.method === SESSIONS_RECYCLE_METHOD) {
+      this.#host.dispatchReply(request, async () => {
+        const params = sessionsRecycleParamsSchema.safeParse(request.params ?? {});
+        if (!params.success) {
+          await this.#host.writeJson(rpcError(request, -32602, "Invalid session recycle params"));
+          return;
+        }
+        await this.#host.waitForPlugins();
+        try {
+          const result = sessionsRecycleResultSchema.parse(
+            await this.#host.recycleSessions(params.data),
+          );
+          await this.#host.writeJson(
+            rpcEnvelope(request, { result: jsonValueSchema.parse(result) }),
+          );
+        } catch (error) {
+          await this.#host.writeJson(
+            rpcError(
+              request,
+              error instanceof DelegationControlError && error.code === "HARNESS_NOT_FOUND"
+                ? -32077
+                : -32000,
+              errorMessage(error),
+            ),
+          );
+        }
+      });
       return true;
     }
     if (request.method === IDLE_RELEASE_SETTINGS_METHOD) {
@@ -478,7 +604,11 @@ export class DesktopControlRequests {
           return;
         }
         const result = harnessAccountInspectResultSchema.parse(
-          await this.#host.inspectHarnessAccount(adapter, params.data.refresh === true),
+          await this.#host.inspectHarnessAccount(
+            adapter,
+            params.data.refresh === true,
+            params.data.allowCredentialRefresh,
+          ),
         );
         await this.#host.writeJson(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
       });
@@ -496,7 +626,11 @@ export class DesktopControlRequests {
         await this.#host.waitForPlugins();
         const inspections = await Promise.all(
           [...this.#host.externalAdapters.values()].map((adapter) =>
-            this.#host.inspectHarnessAccount(adapter, params.data.refresh === true),
+            this.#host.inspectHarnessAccount(
+              adapter,
+              params.data.refresh === true,
+              params.data.allowCredentialRefresh,
+            ),
           ),
         );
         const result = harnessAccountListResultSchema.parse({
@@ -649,6 +783,42 @@ export class DesktopControlRequests {
               request,
               -32602,
               "Could not read or save launch settings. Use an existing absolute installation directory on this Host, without arguments, and check configuration permissions.",
+            ),
+          );
+        }
+      });
+      return true;
+    }
+    if (
+      request.method === HARNESS_ENABLEMENT_GET_METHOD ||
+      request.method === HARNESS_ENABLEMENT_SET_METHOD
+    ) {
+      this.#host.dispatchReply(request, async () => {
+        try {
+          let result;
+          if (request.method === HARNESS_ENABLEMENT_GET_METHOD) {
+            if (!harnessEnablementGetParamsSchema.safeParse(request.params ?? {}).success)
+              throw new HarnessEnablementError(-32602, "Invalid Harness enablement request");
+            result = await this.#host.enablement.get();
+          } else {
+            const parsed = harnessEnablementSetParamsSchema.safeParse(request.params);
+            if (!parsed.success)
+              throw new HarnessEnablementError(-32602, "Invalid Harness enablement request");
+            await this.#host.waitForPlugins();
+            result = await this.#host.enablement.set(parsed.data.harnessId, parsed.data.enabled);
+          }
+          await this.#host.writeJson(
+            rpcEnvelope(request, { result: jsonValueSchema.parse(result) }),
+          );
+        } catch (error) {
+          if (!(error instanceof HarnessEnablementError)) this.#host.diagnose(error);
+          await this.#host.writeJson(
+            rpcError(
+              request,
+              error instanceof HarnessEnablementError ? error.code : -32077,
+              error instanceof HarnessEnablementError
+                ? error.message
+                : "Could not change Harness enablement",
             ),
           );
         }

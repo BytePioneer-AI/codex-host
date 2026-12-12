@@ -10,6 +10,7 @@ import type {
 import type { DraftPrewarmPolicyTarget } from "./renderer-draft-prewarm-runtime.js";
 import type { RendererHostDiscovery, RendererHostRoot } from "./renderer-host-discovery.js";
 import type { RendererConnectionGeneration } from "./renderer-connection-generation.js";
+import type { applyRendererDraftRole, RendererDraftRole } from "./renderer-draft-role.js";
 import type {
   RendererHostRoute,
   RendererHostRouting,
@@ -18,6 +19,7 @@ import type {
 } from "./renderer-host-routing.js";
 
 interface RendererHostRpcDependencies {
+  applyDraftRole: typeof applyRendererDraftRole;
   findStore: typeof findRendererAppScopeStore;
   findFamily: typeof findRendererHostRpcFamily;
   resolve: typeof resolveRendererHostRpc;
@@ -110,6 +112,7 @@ export function installRendererHostRpcRouting(
   // codexhost carrier never reaches the native collaboration mode. The Renderer
   // still issues each creation call; the selected carrier is applied to that call.
   const externalDrafts = new Map<string, { model: string; owner: RendererHostRoutePolicy }>();
+  const roleDrafts = new Map<string, RendererDraftRole>();
   const selectedModels = new Map<string, string>();
   const prewarmCarrier = (carrier: string): string | null => {
     const prefix = "codexhost/plugin-v1@";
@@ -157,14 +160,19 @@ export function installRendererHostRpcRouting(
     const [, importId, path, args] = expression as [unknown, unknown, unknown, unknown];
     if (!Array.isArray(path) || path.length !== 1 || !Array.isArray(args)) return message;
     const [input, options] = args as unknown[];
-    if (!isRecord(input) || !isRecord(input.collaborationMode)) return message;
-    const settings = input.collaborationMode.settings;
-    if (!isRecord(settings)) return message;
+    if (!isRecord(input)) return message;
+    const draftId = isRecord(options) ? options.clientThreadId : null;
+    const role =
+      path[0] === "startConversation" && typeof draftId === "string"
+        ? roleDrafts.get(draftId)
+        : undefined;
+    const mode = isRecord(input.collaborationMode) ? input.collaborationMode : null;
+    const settings = mode && isRecord(mode.settings) ? mode.settings : null;
+    if (!settings && !role) return message;
     // A creation can omit its native Model; a registered external draft still needs its carrier.
-    const nativeModel = typeof settings.model === "string" ? settings.model : null;
+    const nativeModel = typeof settings?.model === "string" ? settings.model : null;
     let model: string | null = null;
     if (path[0] === "startConversation") {
-      const draftId = isRecord(options) ? options.clientThreadId : null;
       model = typeof draftId === "string" ? (externalDrafts.get(draftId)?.model ?? null) : null;
     } else if (path[0] === "prewarmConversation") {
       // Desktop prewarms only local drafts; the pool is keyed by workspace, not Model.
@@ -175,7 +183,7 @@ export function installRendererHostRpcRouting(
       const carrier = nativeModel?.startsWith("codexhost/") ? nativeModel : selected;
       model = carrier ? prewarmCarrier(carrier) : null;
     }
-    if (!model) return message;
+    if (!model && !role) return message;
     // A creation that names a different external carrier keeps it.
     if (path[0] === "startConversation" && nativeModel?.startsWith("codexhost/"))
       model = nativeModel;
@@ -188,20 +196,22 @@ export function installRendererHostRpcRouting(
         : isRecord(input.config)
           ? { model, ...input.config }
           : input.config;
+    const routed =
+      model && mode && settings
+        ? {
+            ...input,
+            ...(path[0] === "startConversation" ? { config } : {}),
+            collaborationMode: { ...mode, settings: { ...settings, model } },
+          }
+        : input;
+    if (!role && routed === input) return message;
     return [
       "push",
       [
         "pipeline",
         importId,
         path,
-        [
-          {
-            ...input,
-            ...(path[0] === "startConversation" ? { config } : {}),
-            collaborationMode: { ...input.collaborationMode, settings: { ...settings, model } },
-          },
-          ...args.slice(1),
-        ],
+        [role ? dependencies.applyDraftRole(routed, role) : routed, ...args.slice(1)],
       ],
     ];
   };
@@ -331,7 +341,12 @@ export function installRendererHostRpcRouting(
         if (!isCurrent()) throw new Error("Renderer request manager is retired");
         return manager;
       },
-      select(model: string | null, draftId?: string): boolean {
+      select(
+        model: string | null,
+        draftId?: string,
+        _creationModes?: readonly Record<string, unknown>[],
+        deferPrewarm = false,
+      ): boolean {
         if (!isCurrent()) throw new Error("Renderer request manager is retired");
         if (model !== null && (typeof model !== "string" || !model.startsWith("codexhost/"))) {
           throw new Error("Draft route Model must be a codexhost transport carrier");
@@ -345,19 +360,27 @@ export function installRendererHostRpcRouting(
             throw new Error("External draft route is missing its client Thread identity");
           externalDrafts.set(draftId, { model, owner: policy });
         }
-        if ((selectedModels.get(hostId) ?? null) === model) return false;
-        if (model === null) selectedModels.delete(hostId);
-        else selectedModels.set(hostId, model);
+        const prewarmModel = deferPrewarm ? null : model;
+        if ((selectedModels.get(hostId) ?? null) === prewarmModel) return false;
+        if (prewarmModel === null) selectedModels.delete(hostId);
+        else selectedModels.set(hostId, prewarmModel);
         // Main-process prewarms are keyed by workspace, not Model. Calls arrive in
         // order, so this discards any prewarm requested for the previous selection.
         void clear().catch(() => undefined);
         return true;
+      },
+      selectRole(draftId: string, role: RendererDraftRole | null): void {
+        if (hostId !== "local" || !isCurrent())
+          throw new Error("Local Renderer draft routing is unavailable");
+        if (role) roleDrafts.set(draftId, role);
+        else roleDrafts.delete(draftId);
       },
       clear,
       dispose() {
         if (retired) return;
         retired = true;
         clearDrafts();
+        if (hostId === "local") roleDrafts.clear();
         selectedModels.delete(hostId);
       },
     });

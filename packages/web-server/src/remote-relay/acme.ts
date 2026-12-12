@@ -3,7 +3,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { Agent } from "node:https";
 import { setTimeout as sleep } from "node:timers/promises";
-import * as acme from "acme-client";
+import type * as AcmeClient from "acme-client";
 import type { DataDir } from "../store.ts";
 import type { RelayTls } from "./tls.ts";
 import {
@@ -123,45 +123,59 @@ export class AcmeRound {
 
 const rounds = new AsyncLocalStorage<AcmeRound>();
 const requests = new WeakMap<object, AcmeRound>();
-(
-  acme.axios.defaults as typeof acme.axios.defaults & { acmeSettings: { retryMaxAttempts: number } }
-).acmeSettings.retryMaxAttempts = 0;
-acme.axios.defaults.timeout = 30_000;
-// Allow slower IPv4 connections to finish before falling back to a possibly unavailable IPv6 route.
-acme.axios.defaults.httpsAgent = new Agent({
-  keepAlive: true,
-  autoSelectFamilyAttemptTimeout: 2_000,
-});
-acme.axios.interceptors.request.use((config) => {
-  const round = rounds.getStore();
-  if (round) {
-    round.assertActive();
-    requests.set(config, round);
-    config.signal = round.controller.signal;
-    if (round.transport) {
-      config.httpsAgent = round.transport;
-      config.proxy = false;
-    }
-  }
-  return config;
-});
-acme.axios.interceptors.response.use((response) => {
-  const round = requests.get(response.config);
-  if (round) {
-    const header = response.headers["retry-after"] as string | undefined;
-    round.retryAfter = retryAfter(header);
-    round.responseFailure =
-      response.status >= 200 && response.status < 300
-        ? undefined
-        : {
-            status: response.status,
-            type: response.data?.type,
-            detail: response.data?.detail,
-            retryAfter: round.retryAfter,
-          };
-  }
-  return response;
-});
+let acmeModulePromise: Promise<typeof AcmeClient> | undefined;
+
+function loadAcme(): Promise<typeof AcmeClient> {
+  return (acmeModulePromise ??= import("acme-client")
+    .then((acme) => {
+      (
+        acme.axios.defaults as typeof acme.axios.defaults & {
+          acmeSettings: { retryMaxAttempts: number };
+        }
+      ).acmeSettings.retryMaxAttempts = 0;
+      acme.axios.defaults.timeout = 30_000;
+      // Allow slower IPv4 connections to finish before falling back to a possibly unavailable IPv6 route.
+      acme.axios.defaults.httpsAgent = new Agent({
+        keepAlive: true,
+        autoSelectFamilyAttemptTimeout: 2_000,
+      });
+      acme.axios.interceptors.request.use((config) => {
+        const round = rounds.getStore();
+        if (round) {
+          round.assertActive();
+          requests.set(config, round);
+          config.signal = round.controller.signal;
+          if (round.transport) {
+            config.httpsAgent = round.transport;
+            config.proxy = false;
+          }
+        }
+        return config;
+      });
+      acme.axios.interceptors.response.use((response) => {
+        const round = requests.get(response.config);
+        if (round) {
+          const header = response.headers["retry-after"] as string | undefined;
+          round.retryAfter = retryAfter(header);
+          round.responseFailure =
+            response.status >= 200 && response.status < 300
+              ? undefined
+              : {
+                  status: response.status,
+                  type: response.data?.type,
+                  detail: response.data?.detail,
+                  retryAfter: round.retryAfter,
+                };
+        }
+        return response;
+      });
+      return acme;
+    })
+    .catch((error) => {
+      acmeModulePromise = undefined;
+      throw error;
+    }));
+}
 
 /** One order, with all HTTP requests (including library nonce requests) bound to its round. */
 export async function issueCertificate(
@@ -171,6 +185,7 @@ export async function issueCertificate(
   directory: string,
   validated: () => void,
 ): Promise<string> {
+  const acme = await loadAcme();
   return rounds.run(round, async () => {
     round.assertActive();
     const options = {
@@ -220,12 +235,12 @@ export async function issueCertificate(
     for (const url of order.authorizations) {
       let authz = (
         await client.getAuthorizations({ ...order, authorizations: [url] })
-      )[0] as acme.Authorization;
+      )[0] as AcmeClient.Authorization;
       round.assertActive();
       if (authz.status === "pending") {
         const challenge = authz.challenges.find(
           (value) => String(value.type) === "tls-alpn-01",
-        ) as acme.Authorization["challenges"][number];
+        ) as AcmeClient.Authorization["challenges"][number];
         const authorization = await client.getChallengeKeyAuthorization(challenge);
         round.assertActive();
         const challengeKey = await acme.crypto.createPrivateEcdsaKey("P-256");
@@ -246,7 +261,7 @@ export async function issueCertificate(
         await round.wait();
         authz = (
           await client.getAuthorizations({ ...order, authorizations: [url] })
-        )[0] as acme.Authorization;
+        )[0] as AcmeClient.Authorization;
         round.assertActive();
       }
     }

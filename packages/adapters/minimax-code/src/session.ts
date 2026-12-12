@@ -7,6 +7,7 @@ import type {
   CreateElicitationResponse,
   RequestPermissionRequest,
   RequestPermissionResponse,
+  SessionConfigOption,
   SessionNotification,
 } from "@agentclientprotocol/sdk";
 import {
@@ -43,6 +44,7 @@ import {
   type NativeTurnRef,
 } from "@codexhost/shared-contracts";
 import {
+  AcpRequestTimeoutError,
   AcpTransport,
   projectMiniMaxSessionObservation,
   type MiniMaxSessionObservation,
@@ -74,6 +76,16 @@ import { DELEGATION_UPDATE, MiniMaxSubagents } from "./subagents.js";
 
 const CANCEL_GRACE_MS = 5_000;
 const QUESTION_READY_MS = 5_000;
+// A Turn prompt has no other RPC guard: if the native process stays alive but
+// never replies (deadlock, stalled upstream gateway), the Turn would otherwise
+// hang until the Host reclaims an idle Session after its default 10-minute
+// inactive timer (`IDLE_RELEASE_TIMEOUT_MINUTES_DEFAULT = 10`). Other RPCs
+// carry 5–30s guards; a Turn is a longer operation, so this backstop is an
+// order of magnitude above normal interactive Turn length while still bounding
+// a silent hang. Trade-off: a legitimately multi-minute Turn that produces no
+// streamed chunk near the limit could be failed early; raise the constant if
+// real long Turns hit it.
+const PROMPT_TIMEOUT_MS = 10 * 60_000;
 const REALTIME_KINDS = new Set([
   "agent_message_chunk",
   "agent_thought_chunk",
@@ -81,6 +93,20 @@ const REALTIME_KINDS = new Set([
   "tool_call_update",
 ]);
 const CANCELLED_PERMISSION = { outcome: { outcome: "cancelled" } } as const;
+// Upper bound on remembered message/tool/questionnaire notification IDs. The
+// set only deduplicates late notifications, so the oldest entries may be
+// evicted once the cap is reached without affecting the live Turn.
+export const MAX_PAST_NOTIFICATIONS = 4_096;
+
+/** Remember a notification ID, evicting the oldest entry if the cap is full. */
+export function rememberPastNotification(remembered: Set<string>, key: string): void {
+  if (remembered.has(key)) return;
+  if (remembered.size >= MAX_PAST_NOTIFICATIONS) {
+    const oldest = remembered.keys().next().value;
+    if (oldest !== undefined) remembered.delete(oldest);
+  }
+  remembered.add(key);
+}
 // MiniMax Code 0.7.1 直接在 ACP 中处理这些命令，不创建 journal Turn。
 const LOCAL_COMMAND_PROMPT = /^\/(?:help|status|doctor|context|skills|usage|compact)(?:\s|$)/u;
 
@@ -137,6 +163,7 @@ export class MiniMaxSession implements HarnessSession {
   readonly #interactions = new Map<string, PendingInteraction>();
   readonly #pastNotifications = new Set<string>();
   #configuration = new Configuration(undefined);
+  #pendingConfigOptions: SessionConfigOption[] | undefined;
   #opening = true;
   #newSessionObservations: NativeObservation[] | undefined;
   #sessionId?: string;
@@ -236,6 +263,11 @@ export class MiniMaxSession implements HarnessSession {
       if (sessionId === this.#sessionId) this.#observe(event);
     }
     this.#configuration = new Configuration(response.configOptions);
+    if (this.#pendingConfigOptions) {
+      this.#configuration = new Configuration(this.#pendingConfigOptions);
+      if (this.#configUnsupported) this.#configuration.disableWrites();
+      this.#pendingConfigOptions = undefined;
+    }
     if (input.model)
       await this.#setConfiguration(
         "model",
@@ -518,6 +550,7 @@ export class MiniMaxSession implements HarnessSession {
     try {
       const response = await this.#transport.rpc(
         this.#transport.connection.prompt({ sessionId, prompt }),
+        PROMPT_TIMEOUT_MS,
       );
       metadata = response?._meta;
       switch (response?.stopReason) {
@@ -546,16 +579,22 @@ export class MiniMaxSession implements HarnessSession {
           };
       }
     } catch (error) {
+      if (error instanceof AcpRequestTimeoutError) this.#transport.fault(error);
       outcome = { status: "failed", error: nativeError(error) };
     }
     turn.settled = true;
-    for (const id of turn.messageIds) this.#pastNotifications.add(`message:${id}`);
-    for (const id of turn.tools.keys()) this.#pastNotifications.add(`tool:${id}`);
+    for (const id of turn.messageIds)
+      rememberPastNotification(this.#pastNotifications, `message:${id}`);
+    for (const id of turn.tools.keys())
+      rememberPastNotification(this.#pastNotifications, `tool:${id}`);
     for (const id of turn.questionnaireCalls.keys())
-      this.#pastNotifications.add(`questionnaire:${id}`);
+      rememberPastNotification(this.#pastNotifications, `questionnaire:${id}`);
     clearTimeout(turn.cancelTimer);
     this.#closeInteractions();
     let nativeTurnRef: NativeTurnRef | undefined;
+    // True while correlation could not complete because the native history was
+    // still absent or mid-flight, as opposed to definitively ambiguous.
+    let historyPending = false;
     const terminal =
       outcome.status === "succeeded"
         ? "completed"
@@ -580,7 +619,12 @@ export class MiniMaxSession implements HarnessSession {
           } catch (error) {
             if (!(error instanceof MiniMaxError) || error.code !== "sessionNotFound") throw error;
           }
-          if (nativeTurnRef || Date.now() >= until) break;
+          if (nativeTurnRef) break;
+          // The native ledger/SQLite row has not landed yet (or the Turn row is
+          // still incomplete); keep polling rather than treating this as a
+          // failed correlation.
+          historyPending = true;
+          if (Date.now() >= until) break;
           await delay(50);
         } while (true);
       } else if (outcome.status === "failed" && before && this.#transport.pid !== undefined) {
@@ -606,8 +650,10 @@ export class MiniMaxSession implements HarnessSession {
         status: "failed",
         error: nativeError(
           new MiniMaxError(
-            "protocolError",
-            "MiniMax Code completed without a uniquely correlated durable Turn",
+            historyPending ? "unavailable" : "protocolError",
+            historyPending
+              ? "MiniMax Code durable history has not landed yet; the Turn may be retried"
+              : "MiniMax Code completed without a uniquely correlated durable Turn",
           ),
         ),
       };
@@ -698,19 +744,26 @@ export class MiniMaxSession implements HarnessSession {
       }
       return;
     }
-    if (params.sessionId !== this.#sessionId) return;
     if (kind === "config_option_update") {
-      if (!this.#active && !this.#nativeRef) return;
       if (
         params.update.sessionUpdate !== "config_option_update" ||
         !Array.isArray(params.update.configOptions)
       )
         throw new Error();
+      if (this.#sessionId !== undefined && params.sessionId !== this.#sessionId) return;
+      if (!this.#active && !this.#nativeRef) {
+        // Prewarm Sessions receive the native default configuration before a
+        // native Session exists; cache it so the first Turn's create can apply
+        // it instead of dropping the update.
+        this.#pendingConfigOptions = params.update.configOptions;
+        return;
+      }
       this.#configuration = new Configuration(params.update.configOptions);
       if (this.#configUnsupported) this.#configuration.disableWrites();
       this.#stateChanged();
       return;
     }
+    if (params.sessionId !== this.#sessionId) return;
     if (!REALTIME_KINDS.has(kind)) return;
     const turn = this.#active;
     if (kind === "agent_message_chunk" && update.messageId === undefined) {
@@ -738,8 +791,9 @@ export class MiniMaxSession implements HarnessSession {
         ? questionnaireRequestId(update.rawOutput)
         : undefined;
     if (!turn || turn.settled) {
-      this.#pastNotifications.add(notificationKey);
-      if (requestId) this.#pastNotifications.add(`questionnaire:${requestId}`);
+      rememberPastNotification(this.#pastNotifications, notificationKey);
+      if (requestId)
+        rememberPastNotification(this.#pastNotifications, `questionnaire:${requestId}`);
       return;
     }
     // A fresh ask_user or task call can reuse the model's tool ID. Their native request / child IDs are independent.

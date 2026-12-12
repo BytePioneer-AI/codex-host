@@ -18,9 +18,13 @@ import { RequestError } from "@agentclientprotocol/sdk";
 import { hostTurnIdSchema } from "@codexhost/shared-contracts";
 import type { HarnessOutput, HarnessResult, HostSubagentState } from "@codexhost/harness-adapter";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { projectMiniMaxSessionObservation } from "../src/acp-transport.js";
+import {
+  AcpRequestTimeoutError,
+  AcpTransport,
+  projectMiniMaxSessionObservation,
+} from "../src/acp-transport.js";
 import { Configuration } from "../src/configuration.js";
-import { nativeError, supportsCliVersion } from "../src/native.js";
+import { MiniMaxError, nativeError, supportsCliVersion } from "../src/native.js";
 import { createHarnessAdapter } from "../src/plugin.js";
 
 const nativeSessionId = `mvs_${"1".repeat(32)}`;
@@ -850,6 +854,67 @@ test.each([
   expect(result.nativeTurnRef).toBeUndefined();
 });
 
+// This Turn exercises the not-yet-persisted history path: the fixture never
+// writes a ledger row, so the adapter waits out the full 5s correlation window
+// before failing retryable. That real wall-clock wait plus subprocess spawn and
+// RPC handoff can exceed the Linux CI default 5s test timeout, so this case
+// gets an explicit longer cap; it still drives the real session and transport.
+test("treats a not-yet-persisted durable history as a retryable unavailable failure", async () => {
+  const session = value(await adapter.open({ kind: "create", cwd, prewarm: true }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute(start("missing ledger")));
+  const result = await completed(outputs);
+  expect(result.outcome).toMatchObject({
+    status: "failed",
+    error: { code: "unavailable", retryable: true },
+  });
+  expect(result.nativeTurnRef).toBeUndefined();
+  await session.close();
+}, 20_000);
+
+test("keeps a prewarm configuration update and applies it when the first Turn creates the Session", async () => {
+  await writeFile(join(cwd, "prewarm-config"), "");
+  const session = value(await adapter.open({ kind: "create", cwd, prewarm: true }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute(start("usage snapshot")));
+  const result = await completed(outputs);
+  expect(result.outcome.status).toBe("succeeded");
+  expect(session.initialState.effectivePermissionModeId).toBe("auto");
+  await session.close();
+});
+
+test("ignores a config update from another bound Session", async () => {
+  const session = value(await adapter.open({ kind: "create", cwd }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute(start("foreign config")));
+  const result = await completed(outputs);
+  expect(result.outcome.status).toBe("succeeded");
+  expect(session.initialState.effectivePermissionModeId).toBe("default");
+  await session.close();
+});
+
+test("faults the transport when the prompt RPC times out", async () => {
+  const session = value(await adapter.open({ kind: "create", cwd }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  const rpc = vi
+    .spyOn(AcpTransport.prototype, "rpc")
+    .mockRejectedValueOnce(new AcpRequestTimeoutError());
+  const fault = vi.spyOn(AcpTransport.prototype, "fault");
+  try {
+    value(await session.execute(start("timeout")));
+    const result = await completed(outputs);
+    expect(result.outcome).toMatchObject({
+      status: "failed",
+      error: { code: "unavailable", retryable: true },
+    });
+    expect(fault).toHaveBeenCalledWith(expect.any(AcpRequestTimeoutError));
+  } finally {
+    rpc.mockRestore();
+    fault.mockRestore();
+    await session.close();
+  }
+});
+
 test.each(["owned", "foreign", "ambiguous", "unclaimed"])(
   "retains an output-free failure's identity only with unique current-process ownership (%s)",
   async (ownership) => {
@@ -889,6 +954,11 @@ test("preserves native request failure reasons without copying credentials or RP
   expect(nativeError(new Error("private transport details")).message).toBe(
     "MiniMax Code reported a native failure",
   );
+});
+
+test("carries the captured stderr tail through the native error mapping", () => {
+  const mapped = nativeError(new MiniMaxError("processExited", "boom", "last stderr lines"));
+  expect(mapped.stderrTail).toBe("last stderr lines");
 });
 
 test.each([

@@ -31,6 +31,7 @@ function slashChoice(value, name, providerId, modelId, variant) {
 const configOptions = () => [
   {
     id: "model",
+    name: "Model",
     type: "select",
     currentValue: model,
     options: slashModels
@@ -56,6 +57,7 @@ const configOptions = () => [
   },
   {
     id: "thinkingEffort",
+    name: "Thinking effort",
     type: "select",
     currentValue: "low",
     options: [
@@ -65,6 +67,7 @@ const configOptions = () => [
   },
   {
     id: "permissionMode",
+    name: "Permission mode",
     type: "select",
     currentValue: mode,
     options: [
@@ -442,6 +445,12 @@ if (process.argv.includes("--version")) {
           },
           agentCapabilities: { loadSession: true, sessionCapabilities: { close: {} } },
         });
+        if (existsSync("prewarm-config")) {
+          const options = configOptions().map((option) =>
+            option.id === "permissionMode" ? { ...option, currentValue: "auto" } : option,
+          );
+          update({ sessionUpdate: "config_option_update", configOptions: options });
+        }
         break;
       case "session/new":
         commands([
@@ -545,6 +554,19 @@ if (process.argv.includes("--version")) {
           result(id, { stopReason: "end_turn" });
           break;
         }
+        if (input === "foreign config") {
+          const options = configOptions().map((option) =>
+            option.id === "permissionMode" ? { ...option, currentValue: "auto" } : option,
+          );
+          update(
+            { sessionUpdate: "config_option_update", configOptions: options },
+            `mvs_${"9".repeat(32)}`,
+          );
+          journal("foreign-config", "foreign-config-output", input);
+          text("foreign-config-output", "answer");
+          result(id, { stopReason: "end_turn" });
+          break;
+        }
         if (input === "replacement" || input === "declared turns" || input === "foreign update") {
           journal("initial", "initial-output", input);
           if (input === "replacement") replacementNotice();
@@ -577,6 +599,24 @@ if (process.argv.includes("--version")) {
         }
         if (input === "missing-message-id") {
           text(undefined, "ordinary output");
+          result(id, { stopReason: "end_turn" });
+          break;
+        }
+        if (input === "missing ledger") {
+          update({
+            sessionUpdate: "tool_call",
+            toolCallId: "ledger-tool",
+            name: "read",
+            kind: "other",
+          });
+          update({
+            sessionUpdate: "tool_call_update",
+            toolCallId: "ledger-tool",
+            status: "completed",
+            rawInput: {},
+            rawOutput: {},
+          });
+          text("ledger-output", "answer");
           result(id, { stopReason: "end_turn" });
           break;
         }
@@ -630,6 +670,7 @@ if (process.argv.includes("--version")) {
           send({ id, error: { code: -32603, message: "sensitive native error" } });
           break;
         }
+        if (input === "timeout") break;
         if (input.startsWith("question")) {
           ask(input);
           break;

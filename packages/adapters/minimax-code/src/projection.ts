@@ -7,6 +7,12 @@ export function itemId(kind: string, id: string) {
   return hostItemIdSchema.parse(`${kind}:${id}`);
 }
 
+// Content blocks: ACP's ContentBlock schema defines image/audio/resource
+// variants alongside text, but no MiniMax Code native sample emitting a
+// non-text block has been observed, and the persisted journal only carries
+// text. The host contract can render image blocks, but projecting unverified
+// wire shapes here would be speculative; revisit once a real native sample
+// exists (audit F-08).
 function output(value: unknown): HostToolOutput | undefined {
   if (!Array.isArray(value)) return;
   const content: HostToolOutput["content"] = [];

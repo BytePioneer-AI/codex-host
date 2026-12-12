@@ -748,10 +748,13 @@ export function installCurrentRendererAdapter(): {
   const idleReleaseSync = installIdleReleasePreferenceSync(window);
   const preferencesSync = installRendererHarnessPreferenceSync(window);
   const clients = createRendererHostClients(() => window.__codexhostHostRoutingV1, window);
+  // Harness order and Main/More layout belong to the Composer's Host, or to the
+  // local Host when no Composer Host is connected, like the Settings page catalog.
+  let groupHostId = "local";
   const stopGroupSync = startAgentGroupSync(
     getSharedAgentGroupPreferenceStore(),
-    () => (disposed ? null : clients.forHost("local")),
-    { migrateLegacy: true },
+    () => (disposed ? null : clients.forHost(groupHostId)),
+    { migrateLegacy: true, hostId: () => groupHostId },
   );
   // Host discovery walks React fibers synchronously; a walk that hit its bound
   // explains why no route was found, instead of a generic unavailable policy.
@@ -777,6 +780,7 @@ export function installCurrentRendererAdapter(): {
     // client keeps updating a page that stays open.
     harnessAccountsSubscription.connect(client ?? localClient);
     idleReleaseSync.connect(localClient);
+    groupHostId = client && route ? route.hostId : "local";
     stopGroupSync.connect();
     preferencesSync.connect("local", localClient);
     if (route?.hostId && route.hostId !== "local") preferencesSync.connect(route.hostId, client);

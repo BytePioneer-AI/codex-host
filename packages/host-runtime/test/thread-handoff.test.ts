@@ -1,5 +1,5 @@
 import type { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -7,6 +7,7 @@ import { FakeHarnessAdapter, type FakeHarnessSession } from "@codexhost/harness-
 import { MappingStore } from "@codexhost/mapping-store";
 import type { JsonObject } from "@codexhost/protocol-core";
 import {
+  DELEGATION_READ_METHOD,
   REASONING_TRANSCRIPT_COMMAND,
   THREAD_HANDOFF_HISTORY_METHOD,
   THREAD_HANDOFF_METHOD,
@@ -25,6 +26,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppServerHost } from "../src/app-server-host.js";
 import { ClientChannelEvents } from "../src/client-channel-events.js";
 import { ClientChannelHost } from "../src/client-channel-host.js";
+import type { DelegationControlRegistration } from "../src/delegation-types.js";
 import { withInjectedText } from "../src/external-thread-side-chat.js";
 import { SHARED_SECTIONS_WATCH_METHOD } from "../src/external-thread-sections.js";
 import { SharedThreadBridge } from "../src/shared-thread-bridge.js";
@@ -1360,18 +1362,23 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
     expect(forwarded).toHaveLength(2);
   });
 
-  it("aligns handoff history turn numbering with ownTurns for persistent Side Chat sources (loaded and cold)", async () => {
+  it("aligns handoff history and delegation read with ownTurns while keeping full native turns in exportThread (loaded and cold)", async () => {
     const storeDir = mkdtempSync(path.join(tmpdir(), "side-chat-handoff-history-"));
     cleanups.push(() => rmSync(storeDir, { recursive: true, force: true }));
 
     const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
     const claudeAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
+    let loadedApi: DelegationControlRegistration | undefined;
     const fixture = createFixture({
       mappingStoreDirectory: storeDir,
       externalAdapters: new Map([
         ["pi", piAdapter],
         ["claude-code", claudeAdapter],
       ]),
+      onDelegationApi: (api) => {
+        loadedApi = api;
+        return undefined;
+      },
     });
     cleanups.push(() => stopFixture(fixture));
 
@@ -1426,7 +1433,8 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
     expect(handoff.handoff.totalTurns).toBe(1);
     expect(handoff.handoff.boundaryTurnNumber).toBe(1);
 
-    // 4. Loaded read: handoff history must return own Turn 1 (U1), NEVER inherited P1/P2.
+    // 4. Loaded read: handoff history and delegation read return own Turn 1 (U1) only,
+    //    while thread export preserves all 3 native turns (P1, P2, U1).
     const loadedPage = threadHandoffHistoryPageSchema.parse(
       (
         await callDesktop(fixture, 7, THREAD_HANDOFF_HISTORY_METHOD, {
@@ -1447,9 +1455,41 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
       nextBeforeTurn: null,
       sourceHandoff: null,
     });
+    const loadedRead = (
+      await callDesktop(fixture, 71, DELEGATION_READ_METHOD, {
+        threadId: sideChatId,
+        view: "messages",
+        from: 1,
+        to: 5,
+      })
+    ).result as { turns: Array<{ turnNumber: number; messages: Array<{ text: string }> }> };
+    expect(loadedRead.turns).toHaveLength(1);
+    expect(loadedRead.turns[0]?.turnNumber).toBe(1);
+    expect(loadedRead.turns[0]?.messages.map((message) => message.text)).toEqual([
+      "Side chat own question",
+      "Side chat own answer",
+    ]);
 
-    // 5. Cold read (fresh Host on the same MappingStore with readHistory returning full native snapshot):
-    //    must also exclude inherited P1/P2 and return only own Turn 1 (U1).
+    const loadedExportPath = path.join(storeDir, "loaded-export.json");
+    const loadedExport = await loadedApi?.exportThread?.({
+      threadId: sideChatId,
+      out: loadedExportPath,
+    });
+    expect(loadedExport).toMatchObject({
+      threadId: sideChatId,
+      turns: 3,
+      complete: true,
+    });
+    const loadedExportJson = JSON.parse(readFileSync(loadedExportPath, "utf8")) as {
+      turns: JsonObject[];
+    };
+    expect(loadedExportJson.turns).toHaveLength(3);
+    expect(JSON.stringify(loadedExportJson.turns)).toContain("Parent turn 1");
+    expect(JSON.stringify(loadedExportJson.turns)).toContain("Parent turn 2");
+    expect(JSON.stringify(loadedExportJson.turns)).toContain("Side chat own question");
+
+    // 5. Cold read (fresh Host on the same MappingStore with readSnapshot returning full native snapshot):
+    //    handoff history & delegation read return only own Turn 1 (U1), while export preserves P1, P2, U1.
     const savedSide = await fixture.mappingStore.getThread(hostThreadIdSchema.parse(sideChatId));
     const nativeSessionId = savedSide?.nativeSessionRef?.nativeSessionId;
     if (!nativeSessionId) throw new Error("Expected Side Chat nativeSessionId");
@@ -1462,12 +1502,17 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
       }
       return { ok: false, error: { code: "session_not_found", message: "missing" } };
     };
+    let coldApi: DelegationControlRegistration | undefined;
     const coldFixture = createFixture({
       mappingStoreDirectory: storeDir,
       externalAdapters: new Map([
         ["pi", coldPiAdapter],
         ["claude-code", new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"))],
       ]),
+      onDelegationApi: (api) => {
+        coldApi = api;
+        return undefined;
+      },
     });
     cleanups.push(() => stopFixture(coldFixture));
     await coldFixture.ready;
@@ -1492,5 +1537,37 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
       nextBeforeTurn: null,
       sourceHandoff: null,
     });
+    const coldRead = (
+      await callDesktop(coldFixture, 81, DELEGATION_READ_METHOD, {
+        threadId: sideChatId,
+        view: "messages",
+        from: 1,
+        to: 5,
+      })
+    ).result as { turns: Array<{ turnNumber: number; messages: Array<{ text: string }> }> };
+    expect(coldRead.turns).toHaveLength(1);
+    expect(coldRead.turns[0]?.turnNumber).toBe(1);
+    expect(coldRead.turns[0]?.messages.map((message) => message.text)).toEqual([
+      "Side chat own question",
+      "Side chat own answer",
+    ]);
+
+    const coldExportPath = path.join(storeDir, "cold-export.json");
+    const coldExport = await coldApi?.exportThread?.({
+      threadId: sideChatId,
+      out: coldExportPath,
+    });
+    expect(coldExport).toMatchObject({
+      threadId: sideChatId,
+      turns: 3,
+      complete: true,
+    });
+    const coldExportJson = JSON.parse(readFileSync(coldExportPath, "utf8")) as {
+      turns: JsonObject[];
+    };
+    expect(coldExportJson.turns).toHaveLength(3);
+    expect(JSON.stringify(coldExportJson.turns)).toContain("Parent turn 1");
+    expect(JSON.stringify(coldExportJson.turns)).toContain("Parent turn 2");
+    expect(JSON.stringify(coldExportJson.turns)).toContain("Side chat own question");
   });
 });

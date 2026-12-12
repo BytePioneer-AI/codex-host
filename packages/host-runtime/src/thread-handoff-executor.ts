@@ -15,6 +15,7 @@ import {
   harnessModelRefFromKey,
   harnessThinkingOptionIdSchema,
   hostThreadIdSchema,
+  parseRoleModelRef,
   threadHandoffMetadataSchema,
   threadHandoffResultSchema,
   type AgentRole,
@@ -177,12 +178,32 @@ export async function executeThreadHandoff(
   }
 
   const targetHarnessId = params.targetHarnessId;
+  let targetRole: AgentRole | undefined;
+  if (params.targetRoleSlug !== undefined) {
+    const resolved = await resolveTargetRole(input, params.targetRoleSlug, targetHarnessId);
+    if (!resolved.ok) return resolved;
+    targetRole = resolved.role;
+    if (targetModelRef === undefined && targetRole.model !== undefined) {
+      try {
+        targetModelRef = parseRoleModelRef(targetRole.model);
+      } catch {
+        return { ok: false, error: { code: -32602, message: "Role Model is invalid" } };
+      }
+    }
+    targetThinkingOptionId ??= targetRole.thinkingOptionId;
+  }
+
   const targetAdapter =
     targetHarnessId === "codex" ? undefined : adapters.get(targetHarnessId as ExternalHarnessId);
   if (targetHarnessId !== "codex" && !targetAdapter) {
     return {
       ok: false,
-      error: { code: -32070, message: `External Harness '${targetHarnessId}' is unavailable` },
+      error: {
+        code: -32070,
+        message: targetRole
+          ? `Role '${targetRole.name}' uses Harness '${targetHarnessId}', which is not installed or is disabled`
+          : `External Harness '${targetHarnessId}' is unavailable`,
+      },
     };
   }
 
@@ -270,12 +291,16 @@ export async function executeThreadHandoff(
   }
 
   let sourceRole: AgentRole | undefined;
-  if (sourceRoleSnapshot && input.getRole) {
+  if (!targetRole && sourceRoleSnapshot && input.getRole) {
     sourceRole = (await input.getRole(sourceRoleSnapshot.slug).catch(() => null)) ?? undefined;
     if (sourceRole) {
       sourceRoleSnapshot = buildRoleSnapshot(sourceRole);
     }
   }
+
+  // A target Role replaces the source Role; otherwise the source Role carries over.
+  const role = targetRole ?? sourceRole;
+  const roleSnapshot = targetRole ? buildRoleSnapshot(targetRole) : sourceRoleSnapshot;
 
   const targetHarnessLabel = input.harnessLabel(targetHarnessId);
   const built = buildThreadHandoffPackage({
@@ -302,8 +327,8 @@ export async function executeThreadHandoff(
       ...(title ? { title } : {}),
       ...(targetModelRef ? { targetModelRef } : {}),
       ...(targetThinkingOptionId ? { targetThinkingOptionId } : {}),
-      ...(sourceRole ? { role: sourceRole } : {}),
-      ...(sourceRoleSnapshot ? { roleSnapshot: sourceRoleSnapshot } : {}),
+      ...(role ? { role } : {}),
+      ...(roleSnapshot ? { roleSnapshot } : {}),
       contextText: built.value.contextText,
       metadata: built.value.metadata,
       sourceThreadId: params.sourceThreadId,
@@ -327,8 +352,8 @@ export async function executeThreadHandoff(
     ...(title ? { title } : {}),
     ...(targetModelRef ? { targetModelRef } : {}),
     ...(targetThinkingOptionId ? { targetThinkingOptionId } : {}),
-    ...(sourceRole ? { role: sourceRole } : {}),
-    ...(sourceRoleSnapshot ? { roleSnapshot: sourceRoleSnapshot } : {}),
+    ...(role ? { role } : {}),
+    ...(roleSnapshot ? { roleSnapshot } : {}),
     ...(sourceProjectlessWorkspace ? { projectlessWorkspace: sourceProjectlessWorkspace } : {}),
     contextText: built.value.contextText,
     metadata: built.value.metadata,
@@ -337,6 +362,27 @@ export async function executeThreadHandoff(
     environment,
     registerExternalThread: input.registerExternalThread,
   });
+}
+
+async function resolveTargetRole(
+  input: Pick<ExecuteThreadHandoffInput, "getRole">,
+  slug: string,
+  targetHarnessId: HarnessId,
+): Promise<{ ok: true; role: AgentRole } | { ok: false; error: ExternalThreadRpcError }> {
+  const role = input.getRole ? await input.getRole(slug).catch(() => null) : null;
+  if (!role) {
+    return { ok: false, error: { code: -32602, message: `Role '${slug}' was not found` } };
+  }
+  if (role.harnessId !== targetHarnessId) {
+    return {
+      ok: false,
+      error: {
+        code: -32602,
+        message: `Role '${role.name}' now uses Harness '${role.harnessId}'. Choose the Role again.`,
+      },
+    };
+  }
+  return { ok: true, role };
 }
 
 async function createOfficialHandoffTarget(input: {

@@ -9533,8 +9533,20 @@ export class AppServerHost {
       await this.#writer.json(rpcError(request, -32602, "Thread handoff request is invalid"));
       return;
     }
+    // A Group seat keeps its own Role identity, so a Role handoff never moves a seat.
+    const targetsRole = parsed.data.targetRoleSlug !== undefined;
+    if (
+      targetsRole &&
+      (parsed.data.rebindGroupMembers === true || parsed.data.expectedGroupMember !== undefined)
+    ) {
+      await this.#writer.json(
+        rpcError(request, -32602, "A Role handoff cannot update a Group Chat seat"),
+      );
+      return;
+    }
     await this.#waitForPlugins();
     const shouldRebindGroups =
+      !targetsRole &&
       parsed.data.rebindGroupMembers !== false &&
       !this.#options.sharedThreads?.options.delegateCreates;
     // Older clients (<= v0.35.1) parse `codexhost/thread/handoff` results with `.strict()`,

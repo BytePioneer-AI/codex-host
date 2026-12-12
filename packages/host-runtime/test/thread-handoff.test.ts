@@ -8,6 +8,7 @@ import { MappingStore } from "@codexhost/mapping-store";
 import type { JsonObject } from "@codexhost/protocol-core";
 import {
   REASONING_TRANSCRIPT_COMMAND,
+  ROLES_SAVE_METHOD,
   THREAD_HANDOFF_METHOD,
   harnessCommandDescriptorSchema,
   harnessIdSchema,
@@ -16,6 +17,7 @@ import {
   threadHandoffMetadataSchema,
   threadHandoffParamsSchema,
   threadHandoffResultSchema,
+  rolesSaveResultSchema,
   threadInspectionSchema,
 } from "@codexhost/shared-contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -670,6 +672,125 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
     await expect(
       fixture.mappingStore.getThreadHandoff?.(hostThreadIdSchema.parse(parsed.threadId)),
     ).resolves.toBeNull();
+  });
+
+  it("hands off to a configured Role with its Harness, Model, Thinking option, prompt, and identity", async () => {
+    const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+    const fixture = createFixture({ externalAdapters: new Map([["pi", piAdapter]]) });
+    cleanups.push(() => stopFixture(fixture));
+    const officialState = {
+      threads: new Map<string, JsonObject>(),
+      injected: [] as Array<{ threadId: string; items: unknown }>,
+      renamed: [] as Array<{ threadId: string; name: string }>,
+      deleted: [] as string[],
+      startedParams: [] as JsonObject[],
+      counter: 0,
+    };
+    attachOfficialResponder(fixture.official, officialState);
+
+    const sourceId = await startExternalThread(fixture, "codexhost/pi-native", 1, {
+      historyMode: "paginated",
+    });
+    await completePiTurn(fixture, sourceId, 2);
+    const saveRole = async (id: number, params: JsonObject) =>
+      rolesSaveResultSchema.parse(
+        (await callDesktop(fixture, id, ROLES_SAVE_METHOD, params)).result,
+      ).role;
+    const roleFields = {
+      description: "Reviews changes",
+      avatar: "builtin:reviewer-otter",
+      accentColor: "sage",
+      instructions: "Review the diff first.",
+    };
+    const piRole = await saveRole(3, {
+      ...roleFields,
+      name: "Pi Reviewer",
+      harnessId: "pi",
+      model: "fake-model-v1.primary",
+      thinkingOptionId: "high",
+    });
+    const codexRole = await saveRole(4, {
+      ...roleFields,
+      name: "Codex Reviewer",
+      harnessId: "codex",
+      model: "gpt-5.4~fast",
+      thinkingOptionId: "low",
+    });
+    const missingHarnessRole = await saveRole(5, {
+      ...roleFields,
+      name: "Claude Reviewer",
+      harnessId: "claude-code",
+    });
+
+    // Role on an external Harness: the target uses the Role's selection, prompt, and identity.
+    const toPiRole = threadHandoffResultSchema.parse(
+      (
+        await callDesktop(fixture, 6, THREAD_HANDOFF_METHOD, {
+          sourceThreadId: sourceId,
+          targetHarnessId: "pi",
+          targetRoleSlug: piRole.slug,
+          rebindGroupMembers: false,
+        })
+      ).result,
+    );
+    expect(piAdapter.sessions.at(-1)?.initialState).toMatchObject({
+      effectiveModel: { id: "fake-model-v1.primary" },
+      effectiveThinkingOptionId: "high",
+    });
+    const stored = await fixture.mappingStore.getThread(toPiRole.threadId);
+    expect(stored?.roleSnapshot).toEqual({
+      slug: piRole.slug,
+      name: "Pi Reviewer",
+      avatar: "builtin:reviewer-otter",
+      accentColor: "sage",
+    });
+    expect(stored?.pendingInjectedText?.[0]).toContain(`<codexhost_role slug="${piRole.slug}"`);
+    expect(stored?.pendingInjectedText?.[0]).toContain("Review the diff first.");
+    expect(stored?.pendingInjectedText?.[1]).toContain("<handoff_context>");
+
+    // Role on official Codex: model, service tier, effort, and developer instructions come from the Role.
+    const toCodexRole = threadHandoffResultSchema.parse(
+      (
+        await callDesktop(fixture, 7, THREAD_HANDOFF_METHOD, {
+          sourceThreadId: sourceId,
+          targetHarnessId: "codex",
+          targetRoleSlug: codexRole.slug,
+        })
+      ).result,
+    );
+    expect(toCodexRole.handoff.targetHarnessId).toBe("codex");
+    expect(officialState.startedParams.at(-1)).toMatchObject({
+      model: "gpt-5.4",
+      config: { model_reasoning_effort: "low" },
+      developerInstructions: expect.stringContaining("Review the diff first."),
+    });
+
+    // Failures are explicit and create no target Thread.
+    const startedBefore = officialState.startedParams.length;
+    const sessionsBefore = piAdapter.sessions.length;
+    const failures: Array<[JsonObject, number, string]> = [
+      [{ targetHarnessId: "pi", targetRoleSlug: "no-such-role" }, -32602, "was not found"],
+      [{ targetHarnessId: "codex", targetRoleSlug: piRole.slug }, -32602, "now uses Harness 'pi'"],
+      [
+        { targetHarnessId: "claude-code", targetRoleSlug: missingHarnessRole.slug },
+        -32070,
+        "not installed or is disabled",
+      ],
+      [
+        { targetHarnessId: "pi", targetRoleSlug: piRole.slug, rebindGroupMembers: true },
+        -32602,
+        "cannot update a Group Chat seat",
+      ],
+    ];
+    for (const [index, [params, code, message]] of failures.entries()) {
+      const response = await callDesktop(fixture, 8 + index, THREAD_HANDOFF_METHOD, {
+        sourceThreadId: sourceId,
+        ...params,
+      });
+      expect(response.error).toMatchObject({ code, message: expect.stringContaining(message) });
+    }
+    expect(officialState.startedParams.length).toBe(startedBefore);
+    expect(piAdapter.sessions.length).toBe(sessionsBefore);
   });
 
   it("supports External -> Codex, Codex -> External, Codex -> Codex, and cold inspect without waking Codex", async () => {

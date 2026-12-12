@@ -248,6 +248,7 @@ export function ChatView({
   loadHandoffGroupBindings,
   clearHandoffRequest,
   loadModelCatalog,
+  loadHandoffRoles,
   loadTurnDiffs,
   editMessage,
   fileMentions,
@@ -762,6 +763,7 @@ export function ChatView({
           groupBindingsState={handoffGroupBindings?.()}
           loadGroupBindings={loadHandoffGroupBindings}
           loadModelCatalog={loadModelCatalog}
+          loadRoles={loadHandoffRoles}
           onSubmit={handoff}
           onClose={closeHandoffModal}
           t={t}

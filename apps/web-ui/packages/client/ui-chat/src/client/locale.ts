@@ -242,6 +242,13 @@ export const zh = {
     "正在检查该会话关联的群聊成员…开启将在交接后自动同步切换，关闭则保留原群聊绑定。",
   "handoff.modal.rebindGroupUnknownDesc":
     "暂无法确认该会话是否绑定了群聊；开启将在交接后同步切换可能关联的群成员座位，关闭则保留原群聊绑定。",
+  "handoff.modal.targetKind": "交接目标类型",
+  "handoff.modal.targetKindAgent": "Agent",
+  "handoff.modal.targetKindRole": "角色",
+  "handoff.modal.loadingRoles": "正在加载角色…",
+  "handoff.modal.rolesError": "加载角色失败：{message}",
+  "handoff.modal.roleHarnessUnavailable": "{harness} 未安装或已停用",
+  "handoff.modal.roleKeepsGroupSeat": "交接给角色时，群聊成员座位保留在当前会话。",
   "message.retry.active": "正在重试模型请求",
   "message.retry.cancelled": "模型请求重试已取消",
   "message.retry.started": "已重试模型请求",
@@ -515,6 +522,14 @@ export const en = {
     "Checking Group Chat memberships for this session… Keep on to sync linked seats after handoff, or turn off to preserve existing bindings.",
   "handoff.modal.rebindGroupUnknownDesc":
     "Could not verify whether this session belongs to a Group Chat. Keep on to sync any linked group seats, or turn off to preserve existing bindings.",
+  "handoff.modal.targetKind": "Handoff target type",
+  "handoff.modal.targetKindAgent": "Agent",
+  "handoff.modal.targetKindRole": "Role",
+  "handoff.modal.loadingRoles": "Loading Roles…",
+  "handoff.modal.rolesError": "Failed to load Roles: {message}",
+  "handoff.modal.roleHarnessUnavailable": "{harness} is not installed or is disabled",
+  "handoff.modal.roleKeepsGroupSeat":
+    "A Role handoff keeps Group Chat seats on the current session.",
   "message.retry.active": "Retrying model request",
   "message.retry.cancelled": "Model request retry cancelled",
   "message.retry.started": "Retried model request",

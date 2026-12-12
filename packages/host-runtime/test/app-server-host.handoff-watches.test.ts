@@ -1,8 +1,13 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { MappingStore } from "@codexhost/mapping-store";
 import type { JsonObject } from "@codexhost/protocol-core";
 import {
   GROUPS_CREATE_METHOD,
   THREAD_HANDOFF_CAPABILITIES_METHOD,
   THREAD_HANDOFF_METHOD,
+  THREAD_HANDOFF_RETURN_METHOD,
   groupsCreateResultSchema,
   threadHandoffResultSchema,
 } from "@codexhost/shared-contracts";
@@ -28,9 +33,13 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-function watchFixture(watchStore?: DelegationWatchStore) {
+function watchFixture(
+  watchStore?: DelegationWatchStore,
+  mapping?: { mappingStore: MappingStore; mappingStoreDirectory: string },
+) {
   const registry = new DelegationControlRegistry(watchStore ? { watchStore } : {});
   const fixture = createFixture({
+    ...mapping,
     onDelegationApi: (api) => registry.register(api),
     watchRebindRegistry: registry,
   });
@@ -158,12 +167,122 @@ it("holds the source through target creation, preserves historical and legacy ha
   ]);
 });
 
+async function startHandbackPair({ fixture, call }: ReturnType<typeof watchFixture>) {
+  const targetThreadId = await startPiThread(fixture);
+  await completePiTurn(fixture, targetThreadId, 2);
+  const { threadId: sourceThreadId } = threadHandoffResultSchema.parse(
+    await call(THREAD_HANDOFF_METHOD, { sourceThreadId: targetThreadId, targetHarnessId: "pi" }),
+  );
+  await completePiTurn(fixture, sourceThreadId, 3, 1);
+  return { sourceThreadId, targetThreadId, rebindWatches: true };
+}
+
+it.each(["sourceThreadId", "targetThreadId"] as const)(
+  "rejects a handback while a forward handoff owns its %s",
+  async (endpoint) => {
+    const context = watchFixture();
+    const { fixture } = context;
+    const params = await startHandbackPair(context);
+    const forward = fixture.host.handleClientRequest(THREAD_HANDOFF_METHOD, {
+      sourceThreadId: params[endpoint],
+      targetHarnessId: "codex",
+      rebindWatches: true,
+    });
+    const start = await readJsonLine(fixture.official.stdin);
+    try {
+      expect(start.method).toBe("thread/start");
+      writeRequest(fixture.desktopInput, {
+        id: "return",
+        method: THREAD_HANDOFF_RETURN_METHOD,
+        params,
+      });
+      const response = await fixture.collector.waitFor((message) => message.id === "return");
+      expect(response).toMatchObject({ error: { code: -32000, data: { code: "THREAD_BUSY" } } });
+    } finally {
+      writeRequest(fixture.official.stdout, {
+        id: start.id,
+        error: { code: -32000, message: "Target unavailable" },
+      });
+      await forward;
+    }
+  },
+);
+
+it("rejects forward handoffs on both ends during handback injection and releases both after rejection", async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), "handback-watch-"));
+  const injecting = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let rejectTarget: string | undefined;
+  const context = watchFixture(undefined, {
+    mappingStoreDirectory: directory,
+    mappingStore: new MappingStore({
+      directory,
+      async beforeReplace(record) {
+        if (
+          record.hostThreadId !== rejectTarget ||
+          !record.pendingInjectedText?.at(-1)?.startsWith("<handoff_context>")
+        )
+          return;
+        rejectTarget = undefined;
+        injecting.resolve();
+        await release.promise;
+        throw new Error("Injected context write rejected");
+      },
+    }),
+  });
+  const { fixture, call, registry, watch } = context;
+  const params = await startHandbackPair(context);
+  const child = await watch(params.sourceThreadId, 4);
+  rejectTarget = params.targetThreadId;
+  const returning = fixture.host.handleClientRequest(THREAD_HANDOFF_RETURN_METHOD, params);
+  try {
+    await Promise.race([
+      injecting.promise,
+      returning.then((reply) => {
+        throw new Error("error" in reply ? reply.error.message : "Handback missed the injection");
+      }),
+    ]);
+    for (const endpoint of ["sourceThreadId", "targetThreadId"] as const) {
+      writeRequest(fixture.desktopInput, {
+        id: endpoint,
+        method: THREAD_HANDOFF_METHOD,
+        params: {
+          sourceThreadId: params[endpoint],
+          targetHarnessId: "pi",
+          rebindWatches: true,
+        },
+      });
+      const forward = await fixture.collector.waitFor(
+        (message) => message.id === endpoint,
+        process.platform === "win32" ? 5_000 : 2_000,
+      );
+      expect(forward).toMatchObject({
+        error: { code: -32000, message: expect.stringMatching(/watch handoff busy/i) },
+      });
+    }
+  } finally {
+    release.resolve();
+    await returning;
+  }
+  await expect(returning).resolves.toMatchObject({
+    error: { code: -32000, message: "Mapping Store atomic replacement failed" },
+  });
+  expect((await registry.watches()).watches).toMatchObject([
+    { threadId: child, notifyThreadId: params.sourceThreadId },
+  ]);
+  await expect(call(THREAD_HANDOFF_RETURN_METHOD, params)).resolves.toMatchObject({
+    reboundWatches: [{ threadId: child, status: "rebound" }],
+  });
+  expect((await registry.watches()).watches).toMatchObject([
+    { threadId: child, notifyThreadId: params.targetThreadId },
+  ]);
+});
+
 it("returns group and per-watch persistence failures alongside the new target and successful rebinds", async () => {
-  let failWatch: string | undefined;
   const { fixture, registry, call, watch } = watchFixture({
     adopt: async () => [],
     save: async (record) => {
-      if (record.threadId === failWatch && record.notifyThreadId !== sourceThreadId)
+      if (record.notifyThreadId !== sourceThreadId && record.threadId === failWatch)
         throw new Error("watch write failed");
     },
     remove: async () => {},
@@ -178,7 +297,7 @@ it("returns group and per-watch persistence failures alongside the new target an
   );
   const sourceThreadId = room.members[0]!.threadId;
   await completePiTurn(fixture, sourceThreadId, 1);
-  failWatch = await watch(sourceThreadId, 2);
+  const failWatch = await watch(sourceThreadId, 2);
   const goodWatch = await watch(sourceThreadId, 4);
 
   vi.spyOn(fixture.mappingStore, "saveGroupRoom").mockRejectedValueOnce(

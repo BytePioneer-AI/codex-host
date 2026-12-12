@@ -68,6 +68,7 @@ export type { ChatPresentationPolicy } from "./presentation-policy.ts";
 export type {
   AssistantActionOwnerProps,
   ChatFileMentions,
+  ChatHandbackRequest,
   ChatHandoffInput,
   ChatHandoffRequest,
   ChatHandoffResult,

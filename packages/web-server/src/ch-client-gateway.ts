@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   clientChannelCursorSchema,
   clientChannelResponseSchema,
+  confirmedBusyTurnRejection,
   clientSnapshotRequestSchema,
   CLIENT_REQUEST_LIMIT_BYTES,
   AGENT_ROLES_CAPABILITY,
@@ -24,6 +25,8 @@ import {
   isHostExtensionManagementMethod,
   PEER_DELEGATION_CHANNEL_METHOD,
   PEER_WATCH_NUDGE_METHOD,
+  PEER_INPUT_ORIGIN_PARAM,
+  handoffReturnErrorData,
   RELATED_THREADS_HOST_READ_METHOD,
   PRODUCT_TELEMETRY_SET_METHOD,
   PRODUCT_TELEMETRY_SIGNAL_METHOD,
@@ -33,6 +36,7 @@ import type { ChHostClient } from "./ch-host-client.ts";
 import { compressResponse } from "./compression.ts";
 import { isLocalConnection, type RequestTrust } from "./request-trust.ts";
 import { RpcError } from "./transport.ts";
+import { PEER_INPUT_HEADER, peerInputMethods, peerInputParams } from "./peer-input.ts";
 
 export function isLocalOwnerRequest(
   request: IncomingMessage,
@@ -82,6 +86,7 @@ export async function serveChClientGateway(
     });
     return;
   }
+  let rpcMethod: string | undefined;
   try {
     const url = new URL(request.url ?? "/", "http://localhost");
     const route = url.pathname.slice("/api/ch".length);
@@ -277,7 +282,17 @@ export async function serveChClientGateway(
         });
         return;
       }
-      const result = await channel.request(input.method, input.params as Record<string, unknown>);
+      const params = input.params as Record<string, unknown>;
+      if (peerInputMethods.has(input.method)) {
+        // Establish provenance at the receiving endpoint, including old Peers without the header.
+        delete params[PEER_INPUT_ORIGIN_PARAM];
+        Object.assign(
+          params,
+          peerInputParams(request.headers[PEER_INPUT_HEADER], params.clientUserMessageId),
+        );
+      }
+      rpcMethod = input.method;
+      const result = await channel.request(input.method, params);
       if (input.method === HARNESS_ENABLEMENT_GET_METHOD) {
         const inventory = harnessEnablementGetResultSchema.parse(result);
         await reply(200, {
@@ -298,10 +313,15 @@ export async function serveChClientGateway(
         : error instanceof Error && "code" in error
           ? error.code
           : undefined;
+    const data =
+      error instanceof RpcError &&
+      (confirmedBusyTurnRejection(error.details) ??
+        handoffReturnErrorData(rpcMethod, error.details));
     await reply(400, {
       error: {
         code: typeof code === "number" ? code : -32603,
         message: error instanceof Error ? error.message : "Client operation failed",
+        ...(data && { data }),
       },
     });
   }

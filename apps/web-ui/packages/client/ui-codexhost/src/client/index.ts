@@ -576,6 +576,14 @@ export function apply(ctx: ClientContext): void {
   };
   ctx.provide("chatHandoff", {
     handoff: handoffApi.handoff,
+    handback: {
+      preview: handoffApi.previewReturn,
+      submit: async (request) => {
+        const result = await handoffApi.handback(request);
+        if (result.reboundGroups?.length) void activeGroupStore?.refreshRooms().catch(() => {});
+        return result;
+      },
+    },
     groupMemberships: (sessionId) =>
       activeGroupStore
         ? activeGroupStore.getGroupBindingsState(sessionId)

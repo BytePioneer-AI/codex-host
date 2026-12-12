@@ -4,13 +4,18 @@ import {
   harnessModelRefSchema,
   harnessThinkingOptionIdSchema,
   hostThreadIdSchema,
+  hostTurnIdSchema,
   type HarnessInspection,
   type HarnessPluginDescriptor,
   type ThreadHandoffMetadata,
+  type ThreadHandoffChainResult,
+  type ThreadHandoffReturnPreviewResult,
+  type ThreadHandoffReturnResult,
   type ThreadHandoffResult,
   type ThreadInspection,
+  type ThreadTreeSnapshot,
 } from "@codexhost/shared-contracts";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
   HANDOFF_CONTROL_ATTRIBUTE,
@@ -18,6 +23,7 @@ import {
   HANDOFF_POPOVER_ATTRIBUTE,
   installRendererHandoffControl,
 } from "../src/renderer-handoff-control.js";
+import { watchRendererHandoffReturn } from "../src/renderer-handoff-return.js";
 import { formatRendererHandoffTurnsSummary } from "../src/renderer-harness-localization.js";
 import {
   THREAD_HANDOFF_METHOD,
@@ -225,9 +231,537 @@ describe("RendererModelClient.handoffThread", () => {
 });
 
 describe("installRendererHandoffControl", () => {
+  beforeAll(() => {
+    if (!HTMLDialogElement.prototype.close) {
+      HTMLDialogElement.prototype.close = function () {
+        this.open = false;
+        this.dispatchEvent(new Event("close"));
+      };
+    }
+  });
   afterEach(() => {
     document.body.innerHTML = "";
     document.head.innerHTML = "";
+  });
+
+  const original = hostThreadIdSchema.parse("original");
+  const successor = hostThreadIdSchema.parse("successor");
+  const metadata = {
+    sourceThreadId: successor,
+    sourceHarnessId: harnessIdSchema.parse("pi"),
+    targetHarnessId: harnessIdSchema.parse("codex"),
+    includedTurns: 1,
+    omittedTurns: 0,
+    preview: "Reviewed the draft",
+    createdAtMs: 20,
+  };
+  const ordinaryPreview = {
+    handoffReturn: metadata,
+    canRebindGroupMembers: true,
+    legCount: 1,
+    lastTurnId: hostTurnIdSchema.parse("latest"),
+    previewRevision: "a".repeat(64),
+  };
+  const chain: ThreadHandoffChainResult = {
+    headThreadId: successor,
+    threads: [{ threadId: original }, { threadId: successor }],
+    links: [
+      { kind: "handoff", sourceThreadId: original, targetThreadId: successor, createdAtMs: 10 },
+    ],
+  };
+  function handbackView(overrides: Partial<RendererModelClient> = {}) {
+    if (!HTMLDialogElement.prototype.showModal)
+      HTMLDialogElement.prototype.showModal = function () {
+        this.open = true;
+      };
+    const { composer } = createConversationDom(original);
+    let publish!: (tree: ThreadTreeSnapshot) => void;
+    const client = createMockClient({
+      readHandoffChain: async () => chain,
+      previewHandoffReturn: async () => ordinaryPreview,
+      returnHandoff: vi.fn().mockResolvedValue({ threadId: original, handoffReturn: metadata }),
+      watchThreadTree(receive) {
+        publish = receive;
+        return () => {};
+      },
+      ...overrides,
+    });
+    const controller = watchRendererHandoffReturn({
+      document,
+      client,
+      threadId: original,
+      getLocale: () => "zh-CN",
+      plugins: () => [],
+      openThread: () => {},
+    });
+    controller.mount(composer);
+    const snapshot: ThreadTreeSnapshot = { nodes: {}, parents: {}, truncated: false, revision: 1 };
+    const button = (label: string) =>
+      [...document.querySelectorAll("button")].find((el) => el.textContent === label)!;
+    return { client, controller, publish, snapshot, button };
+  }
+
+  it("invalidates an open return confirmation when another Thread becomes head", async () => {
+    let current = chain;
+    const { client, controller, publish, snapshot, button } = handbackView({
+      readHandoffChain: async () => current,
+    });
+    try {
+      await flush();
+      button("交回此对话").click();
+      await flush();
+      const stale = button("确认交回");
+      const next = hostThreadIdSchema.parse("latest-owner");
+      current = {
+        ...chain,
+        headThreadId: next,
+        threads: [...chain.threads, { threadId: next }],
+        links: [
+          ...chain.links,
+          { kind: "handoff", sourceThreadId: successor, targetThreadId: next, createdAtMs: 30 },
+        ],
+      };
+      publish({
+        ...snapshot,
+        handoffs: { [next]: { sourceThreadId: successor, createdAtMs: 30 } },
+      });
+      await flush();
+      stale.click();
+      expect(client.returnHandoff).not.toHaveBeenCalled();
+      expect(document.querySelector("dialog")).toBeNull();
+    } finally {
+      controller.dispose();
+    }
+  });
+
+  it("keeps keyboard focus on the same handback action when a title refreshes", async () => {
+    const { controller, publish, snapshot, button } = handbackView();
+    try {
+      await flush();
+      button("交回此对话").focus();
+      publish({
+        ...snapshot,
+        nodes: {
+          [successor]: {
+            title: "Updated title",
+            harnessId: harnessIdSchema.parse("codex"),
+            status: "idle",
+            archived: false,
+          },
+        },
+      });
+      await flush();
+      expect(document.activeElement).toBe(button("交回此对话"));
+    } finally {
+      controller.dispose();
+    }
+  });
+
+  it("closes a cancelled modal so keyboard focus goes back to the handback action", async () => {
+    const { controller, button } = handbackView();
+    try {
+      await flush();
+      const opener = button("交回此对话");
+      opener.focus();
+      opener.click();
+      await flush();
+      const dialog = document.querySelector("dialog")!;
+      // jsdom has no native dialog close/focus implementation.
+      dialog.close = () => {
+        dialog.open = false;
+        opener.focus();
+        dialog.dispatchEvent(new Event("close"));
+      };
+      button("取消").focus();
+      button("取消").click();
+      expect(document.activeElement).toBe(opener);
+      expect(dialog.isConnected).toBe(false);
+    } finally {
+      controller.dispose();
+    }
+  });
+
+  it("reports a published handback after the head changes and resumes with the original request", async () => {
+    const first = Promise.withResolvers<ThreadHandoffReturnResult>();
+    let current = chain;
+    const retry = vi
+      .fn()
+      .mockImplementationOnce(() => first.promise)
+      .mockResolvedValue({ threadId: original, handoffReturn: metadata, reboundWatches: [] });
+    const { controller, publish, snapshot, button } = handbackView({
+      readHandoffChain: async () => current,
+      returnHandoff: retry,
+      inspectThread: async () => ({ owner: "codex", locked: true, handoffReturn: metadata }),
+    });
+    try {
+      await flush();
+      button("交回此对话").click();
+      await flush();
+      button("确认交回").click();
+      current = {
+        ...chain,
+        headThreadId: original,
+        links: [
+          ...chain.links,
+          { kind: "return", sourceThreadId: successor, targetThreadId: original, createdAtMs: 20 },
+        ],
+      };
+      publish({
+        ...snapshot,
+        handoffReturns: { [original]: { sourceThreadId: successor, createdAtMs: 20 } },
+      });
+      await flush();
+      first.reject(
+        Object.assign(new Error("Raw delivery failure"), {
+          data: { code: "DELEGATION_FAILED", published: true, retryable: true },
+        }),
+      );
+      await flush();
+      expect(document.body.textContent).toContain("上下文已交回");
+      expect(document.body.textContent).not.toContain("Raw delivery failure");
+      button("继续收尾").click();
+      await flush();
+      expect(retry.mock.calls[1]).toEqual(retry.mock.calls[0]);
+      expect(document.body.textContent).not.toContain("继续收尾");
+    } finally {
+      controller.dispose();
+    }
+  });
+
+  it("keeps the committed watch result when the new head arrives before the handback response", async () => {
+    const response = Promise.withResolvers<ThreadHandoffReturnResult>();
+    let current = chain;
+    const { controller, publish, snapshot, button } = handbackView({
+      readHandoffChain: async () => current,
+      returnHandoff: async () => response.promise,
+      inspectThread: async () => ({ owner: "codex", locked: true, handoffReturn: metadata }),
+    });
+    try {
+      await flush();
+      button("交回此对话").click();
+      await flush();
+      button("确认交回").click();
+      current = {
+        ...chain,
+        headThreadId: original,
+        links: [
+          ...chain.links,
+          { kind: "return", sourceThreadId: successor, targetThreadId: original, createdAtMs: 20 },
+        ],
+      };
+      publish({
+        ...snapshot,
+        handoffReturns: { [original]: { sourceThreadId: successor, createdAtMs: 20 } },
+      });
+      await flush();
+      response.resolve({ threadId: original, handoffReturn: metadata, reboundWatches: [] });
+      await flush();
+      expect(
+        document.querySelector('[data-codexhost-handback="panel"] [role=status]')?.textContent,
+      ).toContain("已转移 0 项");
+    } finally {
+      controller.dispose();
+    }
+  });
+
+  it("recovers a return receipt omitted by both the capped chain and truncated Thread tree", async () => {
+    const threads = Array.from({ length: 32 }, (_, i) => ({
+      threadId: i === 0 ? original : hostThreadIdSchema.parse(`member-${i}`),
+    }));
+    const { controller, publish, snapshot } = handbackView({
+      readHandoffChain: async () => ({ headThreadId: original, threads, links: [] }),
+      inspectThread: async () => ({ owner: "codex", locked: true, handoffReturn: metadata }),
+    });
+    try {
+      publish({ ...snapshot, truncated: true });
+      await flush();
+      expect(document.querySelector("[data-codexhost-handoff-divider]")?.textContent).toContain(
+        "上下文交回",
+      );
+    } finally {
+      controller.dispose();
+    }
+  });
+
+  it.each([true, false])(
+    "submits the frozen seat choice (%s) and revision from the preview",
+    async (choice) => {
+      const { client, controller, button } = handbackView({
+        previewHandoffReturn: async () => ({
+          ...ordinaryPreview,
+          canRebindGroupMembers: choice,
+          pendingRebindWatches: false,
+          pendingRebindGroupMembers: choice,
+        }),
+      });
+      try {
+        await flush();
+        button("交回此对话").click();
+        await flush();
+        const seat = [...document.querySelectorAll("dialog label")].find((el) =>
+          el.textContent?.includes("同步换回群聊成员座位"),
+        )!;
+        const checkbox = seat.querySelector("input")!;
+        expect(seat.hidden).toBe(false);
+        expect(checkbox.disabled).toBe(true);
+        expect(checkbox.checked).toBe(choice);
+        checkbox.click();
+        button("确认交回").click();
+        expect(client.returnHandoff).toHaveBeenCalledWith(
+          expect.objectContaining({
+            previewRevision: ordinaryPreview.previewRevision,
+            rebindGroupMembers: choice,
+          }),
+        );
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
+
+  it("restores the handback banner after a transient chain read with unchanged edges", async () => {
+    vi.useFakeTimers();
+    const threadId = hostThreadIdSchema.parse("original");
+    const head = hostThreadIdSchema.parse("successor");
+    const snapshot: ThreadTreeSnapshot = {
+      revision: 1,
+      parents: {},
+      nodes: {},
+      truncated: false,
+    };
+    let publish!: (tree: ThreadTreeSnapshot) => void;
+    const client = createMockClient({
+      readHandoffChain: vi
+        .fn()
+        .mockRejectedValueOnce(new Error("Host reconnecting"))
+        .mockResolvedValue({
+          headThreadId: head,
+          threads: [{ threadId }, { threadId: head }],
+          links: [],
+        }),
+      watchThreadTree(receive) {
+        publish = receive;
+        receive(snapshot);
+        return () => {};
+      },
+    });
+    const { composer } = createConversationDom(threadId);
+    const handback = watchRendererHandoffReturn({
+      document,
+      client,
+      threadId,
+      getLocale: () => "en",
+      plugins: () => [],
+      openThread: () => {},
+    });
+    try {
+      handback.mount(composer);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(document.querySelector(".codexhost-handback-banner")).toBeNull();
+      publish({ ...snapshot, revision: 2 });
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(document.querySelector(".codexhost-handback-banner")?.textContent).toContain(
+        "Return to this conversation",
+      );
+    } finally {
+      handback.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("previews a plugin handoff, preserves watch choices on retry, and reports watch transfers", async () => {
+    const origin = hostThreadIdSchema.parse("original");
+    const next = hostThreadIdSchema.parse("continuation");
+    const dom = createConversationDom(origin);
+    if (!HTMLDialogElement.prototype.showModal) {
+      HTMLDialogElement.prototype.showModal = function () {
+        this.open = true;
+      };
+    }
+    const handoffReturn = {
+      sourceThreadId: next,
+      sourceHarnessId: harnessIdSchema.parse("pi"),
+      targetHarnessId: harnessIdSchema.parse("codex"),
+      includedTurns: 2,
+      omittedTurns: 0,
+      preview: "Reviewed two cases",
+      createdAtMs: 4,
+    };
+    const preview: ThreadHandoffReturnPreviewResult = {
+      handoffReturn,
+      lastTurnId: hostTurnIdSchema.parse("latest"),
+      legCount: 1,
+      canRebindGroupMembers: true,
+    };
+    let returned = false;
+    const client = createMockClient({
+      readHandoffChain: async () => ({
+        headThreadId: returned ? origin : next,
+        threads: [{ threadId: origin }, { threadId: next }],
+        links: [
+          {
+            kind: "handoff",
+            sourceThreadId: origin,
+            targetThreadId: next,
+            provider: "example-plugin",
+            createdAtMs: 1,
+          },
+          ...(returned
+            ? [
+                {
+                  kind: "return" as const,
+                  sourceThreadId: next,
+                  targetThreadId: origin,
+                  createdAtMs: 4,
+                },
+              ]
+            : []),
+        ],
+      }),
+      previewHandoffReturn: vi
+        .fn(async () => preview)
+        .mockResolvedValueOnce({ ...preview, pendingRebindWatches: false }),
+      returnHandoff: vi
+        .fn()
+        .mockRejectedValueOnce(
+          Object.assign(new Error("Host diagnostic"), { data: { code: "THREAD_BUSY" } }),
+        )
+        .mockImplementationOnce(async () => {
+          returned = true;
+          return {
+            threadId: origin,
+            handoffReturn,
+            reboundWatches: [],
+            inFlightWatches: [
+              {
+                id: "started",
+                provider: "thread-watch",
+                kind: "watch",
+                threadId: next,
+                reason: "Send started",
+              },
+            ],
+            watchRebindFailures: [{ id: "write-error", message: "Watch store unavailable" }],
+          };
+        }),
+      inspectThread: vi.fn(async ({ threadId }): Promise<ThreadInspection> =>
+        threadId === next
+          ? { owner: "codex", locked: true, resolvedModelLabel: "fixture-model" }
+          : { owner: "codex", locked: true, ...(returned ? { handoffReturn } : {}) },
+      ),
+      watchThreadTree: (receive) => {
+        receive({
+          revision: 1,
+          parents: {},
+          handoffs: { [next]: { sourceThreadId: origin, createdAtMs: 1 } },
+          nodes: {
+            [next]: {
+              harnessId: harnessIdSchema.parse("codex"),
+              title: "Continuation",
+              status: "idle",
+              archived: false,
+            },
+            [origin]: {
+              harnessId: harnessIdSchema.parse("codex"),
+              title: "Original",
+              status: "idle",
+              archived: false,
+            },
+          },
+          truncated: false,
+        });
+        return () => {};
+      },
+    });
+    const control = installRendererHandoffControl({
+      getClient: () => client,
+      getLocale: () => "zh-CN",
+    });
+    try {
+      await flushFrame();
+      const button = (text: string) =>
+        [...document.querySelectorAll("button")].find((button) => button.textContent === text)!;
+      expect(dom.shell.textContent).toContain(
+        "这段工作已交接给「Continuation」（Codex · fixture-model）",
+      );
+      button("交回此对话").click();
+      await flush();
+      const watchOption = () =>
+        [...document.querySelectorAll("dialog label")]
+          .find((label) => label.textContent?.trim() === "同时把仍在运行的子任务通知转给此对话")
+          ?.querySelector("input");
+      expect(client.previewHandoffReturn).toHaveBeenLastCalledWith({
+        sourceThreadId: next,
+        targetThreadId: origin,
+        rebindWatches: true,
+      });
+      expect(watchOption()?.disabled).toBe(true);
+      expect(watchOption()?.checked).toBe(false);
+      expect(document.querySelector<HTMLInputElement>("dialog input")?.disabled).toBe(true);
+      button("取消").click();
+      button("交回此对话").click();
+      await flush();
+      expect(watchOption()?.disabled).toBe(false);
+      expect(watchOption()?.checked).toBe(true);
+      expect(document.querySelector("dialog")?.textContent).toContain("1 棒");
+      expect(document.querySelector("dialog pre")?.textContent).toBe(preview.handoffReturn.preview);
+      document.querySelector<HTMLInputElement>("dialog input")!.click();
+      watchOption()!.click();
+      expect(button("确认交回").disabled).toBe(true);
+      await flush();
+      expect(client.previewHandoffReturn).toHaveBeenLastCalledWith({
+        sourceThreadId: next,
+        targetThreadId: origin,
+      });
+      button("确认交回").click();
+      await flush();
+      expect(document.querySelector("dialog [role=alert]")?.textContent).toContain("稍后重试");
+      expect(dom.shell.textContent).toContain("这段工作已交接给");
+      expect(client.returnHandoff).toHaveBeenLastCalledWith({
+        sourceThreadId: next,
+        targetThreadId: origin,
+        lastTurnId: "latest",
+        rebindGroupMembers: false,
+      });
+      watchOption()!.click();
+      await flush();
+      button("确认交回").click();
+      await flushFrame();
+      expect(client.returnHandoff).toHaveBeenLastCalledWith({
+        sourceThreadId: next,
+        targetThreadId: origin,
+        lastTurnId: "latest",
+        rebindGroupMembers: false,
+        rebindWatches: true,
+      });
+      expect(document.querySelector("dialog")).toBeNull();
+      expect(dom.shell.textContent).toContain("子任务通知已转移 0 项，投递中 1 项，失败 1 项。");
+      const details = dom.shell.querySelector("details")!;
+      const disclosure = details.querySelector("summary")!;
+      expect(disclosure.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+      expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+      disclosure.click();
+      await vi.waitFor(() => expect(disclosure.getAttribute("aria-expanded")).toBe("true"));
+      expect(details.open).toBe(true);
+      disclosure.click();
+      await vi.waitFor(() => expect(disclosure.getAttribute("aria-expanded")).toBe("false"));
+      expect(details.open).toBe(false);
+      expect(details.textContent).toContain("started");
+      expect(details.textContent).toContain("通知已开始投递");
+      expect(details.textContent).not.toContain("Send started");
+      expect(details.textContent).toContain("write-error");
+      expect(details.textContent).toContain("未能转移这项通知");
+      expect(details.textContent).not.toContain("Watch store unavailable");
+      expect(dom.shell.textContent).not.toContain("这段工作已交接给");
+      expect(dom.shell.textContent).toContain("上下文交回");
+      expect(dom.shell.querySelector("pre")?.textContent).toBe(preview.handoffReturn.preview);
+      dom.setThreadId(next);
+      control.refresh();
+      await flushFrame();
+      expect(dom.shell.textContent).toContain("已交回「Original」");
+    } finally {
+      control.dispose();
+    }
   });
 
   it("renders top handoff divider, caches inspectThread per thread, expands preview, opens source thread, and unmounts on switch/dispose", async () => {

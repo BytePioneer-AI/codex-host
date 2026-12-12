@@ -313,7 +313,6 @@ async function createMixedTestHarness(options?: {
   let localThreadSeq = 0;
   let localTurnSeq = 0;
 
-  let host!: GroupRoomHost;
   const coordinator = new RemoteGroupMemberCoordinator({
     bridge: createMultiPeerBridge(peers),
     callbacks: {
@@ -335,7 +334,7 @@ async function createMixedTestHarness(options?: {
     diagnose: () => {},
   });
 
-  host = new GroupRoomHost({
+  const host: GroupRoomHost = new GroupRoomHost({
     store,
     getRole: async () => null,
     getThread: async (threadId) => {
@@ -1480,6 +1479,32 @@ describe("Cross-Host Mixed Group Chat (GroupRoomHost + RemoteGroupMemberCoordina
         member: { kind: "role", hostId: PEER_A, roleSlug: "drifting", cwd: "/srv/a" },
       }),
     ).rejects.toMatchObject({ code: "DELEGATION_FAILED" });
+  });
+
+  it("clears the outgoing seat directory when returning to a Thread without a known cwd", async () => {
+    const h = await createHarness();
+    const harnessId = harnessIdSchema.parse("pi");
+    const { room } = await h.host.create({
+      title: "Return",
+      defaultCwd: "/workspace",
+      members: [{ kind: "harness", harnessId, displayName: "Reviewer", cwd: "/successor" }],
+    });
+    const seat = room.members[0]!;
+    const original = hostThreadIdSchema.parse("original");
+    await h.store.saveGroupRoom({
+      ...room,
+      members: [{ ...seat, formerThreadIds: [original] }],
+    });
+    expect(seat.cwd).toBe("/successor");
+    const result = await h.host.rebindThreadsForHandoff({
+      sourceThreadId: seat.threadId,
+      targetThread: { threadId: original, harnessId },
+      returnToFormerSeat: true,
+    });
+    expect(result.reboundGroups).toMatchObject([{ memberId: seat.memberId }]);
+    const saved = (await h.store.getGroupRoom(room.roomId))!.members[0]!;
+    expect(saved.threadId).toBe(original);
+    expect(saved.cwd).toBeUndefined();
   });
 
   it("clears previous Host cwd on cross-host rebind when target Thread omits cwd (#09)", async () => {

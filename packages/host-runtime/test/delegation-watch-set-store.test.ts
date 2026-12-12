@@ -1,4 +1,5 @@
 import { mkdtemp, readFile, writeFile, readdir, stat, rm } from "node:fs/promises";
+import type * as FsPromises from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
@@ -12,7 +13,7 @@ import {
   FileDelegationWatchStore,
 } from "../src/delegation-watch-store.js";
 vi.mock("node:fs/promises", async (importOriginal) => {
-  const fs = await importOriginal<typeof import("node:fs/promises")>();
+  const fs = await importOriginal<typeof FsPromises>();
   return { ...fs, readFile: vi.fn(fs.readFile), rm: vi.fn(fs.rm) };
 });
 
@@ -119,7 +120,7 @@ it("preserves a record on a read I/O error and quarantines confirmed invalid con
 it("releases concurrent locks for distinct watch sets in the same process", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "watch-set-locks-"));
   const store = new FileDelegationWatchSetStore(directory);
-  const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+  const fs = await vi.importActual<typeof FsPromises>("node:fs/promises");
   const holdRemoval = async (id: string) => {
     const entered = Promise.withResolvers<void>();
     const resume = Promise.withResolvers<void>();

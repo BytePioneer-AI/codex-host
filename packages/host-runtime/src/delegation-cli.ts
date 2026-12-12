@@ -19,6 +19,7 @@ import { assertDelegationTextCommand, textDelegationOutput } from "./delegation-
 import { resolveRuntimeConnection, usesExternalClient } from "./delegation-runtime-connection.js";
 import { runClientCommand } from "./external-client-cli.js";
 import { runGroupCli } from "./group-cli.js";
+import { handoffRoutes, localHandoffThreadId } from "./delegation-handoff.js";
 import { runRoleCli } from "./role-cli.js";
 import { originClientName } from "./external-client-origin.js";
 import { isRemoteHostId, isRemotePeerHostId } from "./remote-peer-delegation.js";
@@ -750,6 +751,37 @@ export async function runDelegationCli(input: {
               ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
             }),
         ),
+      );
+      return 0;
+    }
+    if (group === "thread" && command === "handback") {
+      rejectUnknown(parsed, [
+        "--to",
+        "--last-turn-id",
+        "--rebind-group-members",
+        "--rebind-watches",
+      ]);
+      const [source] = parsed.positionals;
+      const target = value(parsed, "--to");
+      if (parsed.positionals.length !== 1 || !source || !target)
+        throw new DelegationControlError(
+          "INVALID_ARGUMENT",
+          "thread handback requires <source> --to <target>",
+        );
+      writeResult(
+        "thread handback",
+        await requestRuntime({
+          environment,
+          path: handoffRoutes.handback,
+          body: {
+            sourceThreadId: localHandoffThreadId(source),
+            targetThreadId: localHandoffThreadId(target),
+            lastTurnId: value(parsed, "--last-turn-id"),
+            rebindGroupMembers: optionalBoolean(parsed, "--rebind-group-members"),
+            ...(optionalBoolean(parsed, "--rebind-watches") ? { rebindWatches: true } : {}),
+          },
+          ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+        }),
       );
       return 0;
     }

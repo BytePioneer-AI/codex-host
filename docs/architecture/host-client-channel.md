@@ -95,6 +95,19 @@ Desktop、共享 external 与 SSH WebSocket 的输出流按发送完成回调推
 
 POST 使用 JSON，正文上限 128 MiB（`CLIENT_REQUEST_LIMIT_BYTES`，与桌面 WebSocket 一致，可容纳内联图片）；返回 `{result: …}` 或 `{error: {code, message}}`。RPC 参数为 `{method, params}`，快照参数为 `{threadId, knownTurns?, truncateToolOutput?}`（可选项见下文“快照的可选精简”），回答参数为 `{epoch, threadId, requestId, result}`。可用 RPC 在 `CLIENT_CHANNEL_METHODS` 中；支持官方 Codex 创建、恢复、Fork、最后已结束 Turn 回退及本地 external Thread 操作。具体 Harness 能力仍须通过已有 inspect 契约查询，不能因 RPC 在名单内便假定该 Harness 支持它。
 
+App 通过公开 RPC 发送私聊时，在请求头声明 `x-codexhost-peer-input: private`。这适用于 `turn/start`、`turn/steer`、`thread/queue/add`、`thread/queue/update`、`thread/queue/start` 和 `codexhost/thread/queue/send-now`。例如，已登录的同源 App 可以这样启动一轮私聊，并让宿主带上这个会话待发的交回上下文。
+
+```js
+await fetch("/api/ch/v1/rpc", {
+  method: "POST",
+  credentials: "same-origin",
+  headers: { "content-type": "application/json", "x-codexhost-peer-input": "private" },
+  body: JSON.stringify({ method: "turn/start", params: { threadId, input: [{ type: "text", text: message }] } }),
+});
+```
+
+群聊投递使用同名请求头，值为 `group`。有效的 `group-wake:<uuid-v4>` 消息编号优先按群聊处理。缺少或无法识别来源时，宿主保留私聊上下文，等下一条已声明来源的私聊输入再投递。此规则同样适用于旧 Peer。消息来源声明沿用调用方原有的鉴权。
+
 client channel 透传既有的 `thread/revert {threadId, beforeTurnId}`。它与 GUI 共用分页历史回退路由；请求携带 canonical Turn ID，过期边界或活动 Turn 由 Host 拒绝。Web 编辑只对当前 Thread 声明 `history.rollbackLastTurn` 的最后一轮开放，回退确认后再通过 `turn/start` 重跑；这两个操作不构成新的原子编辑契约，结果未知不重试。详见[独立 Web 的已发送消息编辑](../product/standalone-web.md#编辑已发送消息)。
 
 本地 `thread/start` 可传 `{model, projectlessWorkspace: {prompt?}}` 明确不选项目，由执行 Host 在创建时独占分配默认 `~/Documents/Codex/<日期>/<名称>/`；不能同时传 cwd 或 ephemeral，客户端不能指定生成根目录。cwd 是会话目录，`outputs/`、`work/` 只是其子目录。外部 Harness 将路径/无项目事实写入现有 Mapping Store metadata sidecar 后发布 Thread，官方 Thread 由官方协议保存；普通选中目录仍传 cwd，真实 Harness 的执行与权限能力不改变。Web 在首次发送前仅持有无 cwd 草稿，不自行分配目录、不注册生成目录为项目；不读取或修改 Electron 私有根目录设置。创建结果未知不重发，也不自动删除可能已被 Native Session 引用的路径。详细目录/侧栏行为见[独立 Web](../product/standalone-web.md#新会话与无工作区目录)。

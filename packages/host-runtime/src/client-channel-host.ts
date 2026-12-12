@@ -27,7 +27,9 @@ import {
   type ClientChannelResponse,
   type ClientSnapshotOptions,
   type ClientThreadSnapshot,
+  THREAD_HANDOFF_CHAIN_METHOD,
   type ThreadHandoffMetadata,
+  type ThreadHandoffReturnMetadata,
   type ThreadRoleSnapshot,
 } from "@codexhost/shared-contracts";
 import { NativeThreadTitles, type NativeTitleDiagnostic } from "./native-thread-title.js";
@@ -98,6 +100,7 @@ const OFFICIAL_METHODS: Readonly<Record<string, "native" | "host">> = {
   "codexhost/thread/pins/set": "host",
   "codexhost/thread/usage/inspect": "host",
   "codexhost/thread/inspect": "native",
+  [THREAD_HANDOFF_CHAIN_METHOD]: "host",
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -159,6 +162,7 @@ export interface ClientChannelHostDependencies {
   clientHistoryTurns(thread: ExternalThread): JsonObject[];
   queueSnapshot(threadId: string): ExternalThreadQueueSnapshot;
   /** Reads persisted handoff provenance without waking a cold Thread. */
+  readThreadHandoffReturn?(threadId: string): Promise<ThreadHandoffReturnMetadata | null>;
   readThreadHandoff?(threadId: string): Promise<ThreadHandoffMetadata | null>;
   /** Reads persisted official Codex Role identity without waking a cold Thread. */
   readThreadRoleSnapshot?(threadId: string): Promise<ThreadRoleSnapshot | null>;
@@ -565,16 +569,21 @@ export class ClientChannelHost {
       throw new ClientChannelRequestError(location.error.code, location.error.message);
     if (location.kind === "official") {
       if (!this.#native) throw new Error("Thread is not owned by this local Host");
+      const handoffReturn = this.#host
+        .readThreadHandoffReturn?.(threadId)
+        .then((value) => value ?? undefined);
       const handoff = this.#host.readThreadHandoff?.(threadId).then((value) => value ?? undefined);
       const roleSnapshot = this.#host
         .readThreadRoleSnapshot?.(threadId)
         .then((value) => value ?? undefined);
       // Absorb early rejections if `snapshot()` throws before awaiting these in `Promise.all`.
+      handoffReturn?.catch(() => {});
       handoff?.catch(() => {});
       roleSnapshot?.catch(() => {});
       return this.#native.snapshot(threadId, options, {
         includeQueue: true,
         handoff,
+        handoffReturn,
         roleSnapshot,
         clientIdForTurn: (turnId) => this.#clientReceipts.clientIdForTurn(threadId, turnId),
       });
@@ -588,7 +597,10 @@ export class ClientChannelHost {
       if (cold.kind === "loaded") {
         thread = cold.thread;
       } else if (cold.kind === "cold") {
-        const handoff = (await this.#host.readThreadHandoff?.(threadId)) ?? undefined;
+        const [handoff, handoffReturn] = await Promise.all([
+          this.#host.readThreadHandoff?.(threadId),
+          this.#host.readThreadHandoffReturn?.(threadId),
+        ]);
         const snapshot = clientThreadSnapshotSchema.parse(
           copyAsJson({
             cursor: this.clientEvents.cursor,
@@ -603,6 +615,7 @@ export class ClientChannelHost {
             queue: this.#host.queueSnapshot(threadId),
             interactions: [],
             ...(handoff ? { handoff } : {}),
+            ...(handoffReturn ? { handoffReturn } : {}),
           }),
         );
         for (const turn of snapshot.turnsPage.data) {
@@ -631,7 +644,10 @@ export class ClientChannelHost {
     if (!thread.historyHydrated && !thread.running && !thread.admittingTurnId) {
       await this.#host.refreshExternalThread?.(thread);
     }
-    const handoff = (await this.#host.readThreadHandoff?.(threadId)) ?? undefined;
+    const [handoff, handoffReturn] = await Promise.all([
+      this.#host.readThreadHandoff?.(threadId),
+      this.#host.readThreadHandoffReturn?.(threadId),
+    ]);
     // Keep section changes that arrive during the placement read replayable.
     const cursor = this.clientEvents.cursor;
     let placements: readonly StoredSectionPlacementV1[] | undefined;
@@ -703,6 +719,7 @@ export class ClientChannelHost {
         queue: this.#host.queueSnapshot(threadId),
         interactions,
         ...(handoff ? { handoff } : {}),
+        ...(handoffReturn ? { handoffReturn } : {}),
       }),
     );
     // Native history may be refreshed after terminal output. Preserve this

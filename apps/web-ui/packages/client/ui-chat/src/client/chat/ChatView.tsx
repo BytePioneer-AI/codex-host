@@ -47,12 +47,14 @@ import {
   REMOTE_PEER_FILE_PROXY_PATH,
   REMOTE_PEER_HOST_ID_PREFIX,
   WEB_HANDOFF_PROJECTION,
+  WEB_HANDOFF_STATE_PROJECTION,
 } from "@codexhost/shared-contracts/constants";
-import type { ThreadHandoffMetadata } from "@codexhost/shared-contracts";
+import type { ThreadHandoffMetadata, WebHandoffState } from "@codexhost/shared-contracts";
 import { fileMediaUrl, resolveWorkspacePath } from "@deepseek-ai/dsh-util-workspace-path";
 import { useSentMessageEditing } from "./SentMessageEditor.tsx";
 import { SelectionActions } from "./SelectionActions.tsx";
 import { ChatMarkdown } from "./ChatMarkdown.tsx";
+import { insertHandbackMarkers } from "./handback-timeline.tsx";
 import { HandoffDivider } from "./HandoffDivider.tsx";
 import { HandoffModal } from "./HandoffModal.tsx";
 import { useNearViewport } from "./near-viewport.ts";
@@ -142,6 +144,7 @@ export type ChatNodeListProps = Omit<
   readonly useChatGroup: ChatViewSlotProps["useChatGroup"];
   readonly pendingInputs: readonly PendingInput[];
   readonly lastInputTurn: number | undefined;
+  readonly handback?: { state: WebHandoffState; openSession: (id: string) => void } | undefined;
 };
 
 export const ChatNodeList = memo(function ChatNodeList({
@@ -149,6 +152,7 @@ export const ChatNodeList = memo(function ChatNodeList({
   useChatGroup,
   pendingInputs,
   lastInputTurn,
+  handback,
   ...seatProps
 }: ChatNodeListProps) {
   const rows = entries.map((entry) => {
@@ -209,6 +213,7 @@ export const ChatNodeList = memo(function ChatNodeList({
     );
     if (index !== -1) rows.splice(rows.length - 1, 0, ...pendingRows.splice(index, 1));
   }
+  if (handback) insertHandbackMarkers(rows, entries, seatProps.nodeStore, handback, seatProps.t);
   return [...rows, ...pendingRows];
 });
 
@@ -346,6 +351,14 @@ export function ChatView({
   const recoveryLasting = useSustainedRecovery(carrier !== "connected");
   const compacting = useProjection("compacting");
   const handoffMeta = useProjection(WEB_HANDOFF_PROJECTION);
+  const handoffState = useProjection(WEB_HANDOFF_STATE_PROJECTION);
+  const handback = useMemo(
+    () =>
+      handoffState?.received || handoffState?.sent
+        ? { state: handoffState, openSession }
+        : undefined,
+    [handoffState, openSession],
+  );
   const pendingHandoffRequest = useHandoffRequest((request) => request);
   const [handoffTarget, setHandoffTarget] = useState<{
     readonly sessionId: string;
@@ -672,6 +685,7 @@ export function ChatView({
             >
               <ChatNodeList
                 entries={visibleEntries}
+                handback={handback}
                 pendingInputs={pendingInputs}
                 lastInputTurn={lastInputTurn}
                 revealNodeKey={revealNodeKey}

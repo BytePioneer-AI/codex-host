@@ -49,7 +49,11 @@ import { THREAD_ARCHIVE_CONFIRM_METHOD } from "./thread-archive-confirm.js";
 import {
   THREAD_HANDOFF_CAPABILITIES_METHOD,
   THREAD_HANDOFF_METHOD,
+  THREAD_HANDOFF_CHAIN_METHOD,
+  THREAD_HANDOFF_RETURN_METHOD,
+  THREAD_HANDOFF_RETURN_PREVIEW_METHOD,
   threadHandoffMetadataSchema,
+  threadHandoffReturnMetadataSchema,
 } from "./thread-handoff.js";
 import {
   PRODUCT_TELEMETRY_GET_METHOD,
@@ -236,6 +240,9 @@ export const CLIENT_CHANNEL_METHODS = [
   "codexhost/thread/fork",
   THREAD_HANDOFF_CAPABILITIES_METHOD,
   THREAD_HANDOFF_METHOD,
+  THREAD_HANDOFF_CHAIN_METHOD,
+  THREAD_HANDOFF_RETURN_METHOD,
+  THREAD_HANDOFF_RETURN_PREVIEW_METHOD,
   "codexhost/harness/session-import/sources",
   "codexhost/harness/session-import/list",
   "codexhost/harness/session-import/import",
@@ -734,6 +741,7 @@ export const clientThreadSnapshotSchema = z.object({
     .optional(),
   interactions: z.array(clientInteractionSchema),
   handoff: threadHandoffMetadataSchema.optional(),
+  handoffReturn: threadHandoffReturnMetadataSchema.optional(),
 });
 export type ClientThreadSnapshot = z.infer<typeof clientThreadSnapshotSchema>;
 export type ClientFileOperation = NonNullable<

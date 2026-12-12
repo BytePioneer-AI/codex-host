@@ -22,6 +22,8 @@ import {
   type ExternalThreadForkParams,
   type GitHubStarPromptActionParams,
   type ThreadHandoffParams,
+  type ThreadHandoffChainParams,
+  type ThreadHandoffReturnParams,
   type HarnessModelRef,
   type HarnessPermissionModeId,
   type HarnessThinkingOptionId,
@@ -850,6 +852,11 @@ export function installCurrentRendererAdapter(): {
     },
     forkThread: (input: ExternalThreadForkParams) => currentModelClient().forkThread(input),
     handoffThread: (input: ThreadHandoffParams) => currentModelClient().handoffThread(input),
+    readHandoffChain: (input: ThreadHandoffChainParams) =>
+      currentModelClient().readHandoffChain(input),
+    previewHandoffReturn: (input: ThreadHandoffReturnParams) =>
+      currentModelClient().previewHandoffReturn(input),
+    returnHandoff: (input: ThreadHandoffReturnParams) => currentModelClient().returnHandoff(input),
     inspectHarness: (...args: Parameters<RendererModelClient["inspectHarness"]>) =>
       currentModelClient().inspectHarness(...args),
     inspectCodexStatus: async (

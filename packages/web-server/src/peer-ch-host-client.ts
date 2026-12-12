@@ -10,13 +10,19 @@ import {
 } from "@codexhost/shared-contracts";
 import type { ChHostClient, ChPinChange, ChProjectSnapshot } from "./ch-host-client.ts";
 import { RpcError } from "./transport.ts";
+import type { PeerInputOrigin } from "./peer-input.ts";
+
+export interface PeerChRequestOptions {
+  timeoutMs?: number;
+  inputOrigin?: PeerInputOrigin;
+}
 
 export interface PeerChTransport {
   /** POST /api/ch/v1/<route>, returning the JSON `result`; errors map to RpcError via peerFetch. */
   post<T>(
     route: "rpc" | "snapshot" | "respond",
     body: object,
-    options?: { timeoutMs?: number },
+    options?: PeerChRequestOptions,
   ): Promise<T>;
   /** Fed by PeerHostClient's /api/ch/v1/events loop. */
   subscribe(listener: (update: HostClientUpdate) => void): () => void;
@@ -74,7 +80,7 @@ export class PeerChHostClient implements ChHostClient {
   async request<T = unknown>(
     method: string,
     params: Record<string, unknown>,
-    timeoutMs?: number,
+    options?: number | PeerChRequestOptions,
   ): Promise<T> {
     this.ensureOpen();
     let outgoingParams = params;
@@ -90,7 +96,7 @@ export class PeerChHostClient implements ChHostClient {
     return this.transport.post<T>(
       "rpc",
       { method, params: outgoingParams },
-      timeoutMs === undefined ? undefined : { timeoutMs },
+      typeof options === "number" ? { timeoutMs: options } : options,
     );
   }
 

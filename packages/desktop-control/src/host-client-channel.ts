@@ -5,6 +5,8 @@ import {
   clientChannelDescriptorSchema,
   clientChannelEventSchema,
   clientThreadSnapshotSchema,
+  confirmedBusyTurnRejection,
+  handoffReturnErrorData,
   harnessInstallationRequestTimeoutMs,
   hostExtensionRequestTimeoutMs,
   AGENT_ROLES_CAPABILITY,
@@ -244,7 +246,12 @@ export class HostClientChannel {
       controller.abort();
     }
   }
-  private async post<T>(route: string, body: unknown, timeoutMs = 120_000): Promise<T> {
+  private async post<T>(
+    route: string,
+    body: unknown,
+    timeoutMs = 120_000,
+    method?: string,
+  ): Promise<T> {
     const connection = this.controller;
     if (this.stopped || !this.online || !connection || connection.signal.aborted)
       throw Object.assign(
@@ -285,8 +292,15 @@ export class HostClientChannel {
       });
     if (Object.hasOwn(value, "error") && !Object.hasOwn(value, "result")) {
       const error = jsonRpcErrorSchema.safeParse(value.error);
-      if (error.success)
-        throw Object.assign(new Error(error.data.message), { code: error.data.code });
+      if (error.success) {
+        const data =
+          confirmedBusyTurnRejection(error.data.data) ??
+          handoffReturnErrorData(method, error.data.data);
+        throw Object.assign(new Error(error.data.message), {
+          code: error.data.code,
+          ...(data && { data }),
+        });
+      }
     }
     if (!response.ok || Object.hasOwn(value, "error") || !Object.hasOwn(value, "result"))
       throw Object.assign(new Error("Invalid Host reply; operation outcome may be unknown"), {
@@ -302,6 +316,7 @@ export class HostClientChannel {
         harnessInstallationRequestTimeoutMs(method, params) ??
         hostExtensionRequestTimeoutMs(method) ??
         120_000,
+      method,
     );
   }
   async followThread(

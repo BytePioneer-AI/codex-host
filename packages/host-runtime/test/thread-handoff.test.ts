@@ -1,5 +1,5 @@
-import type { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { execFileSync, type spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -7,8 +7,15 @@ import { FakeHarnessAdapter, type FakeHarnessSession } from "@codexhost/harness-
 import { MappingStore } from "@codexhost/mapping-store";
 import type { JsonObject } from "@codexhost/protocol-core";
 import {
+  PEER_INPUT_ORIGIN_PARAM,
   REASONING_TRANSCRIPT_COMMAND,
   THREAD_HANDOFF_METHOD,
+  THREAD_HANDOFF_RETURN_METHOD,
+  THREAD_HANDOFF_RETURN_PREVIEW_METHOD,
+  THREAD_HANDOFF_LINK_METHOD,
+  THREAD_HANDOFF_CHAIN_METHOD,
+  THREAD_QUEUE_START_IF_EMPTY_PARAM,
+  threadHandoffReturnResultSchema,
   harnessCommandDescriptorSchema,
   harnessIdSchema,
   hostItemIdSchema,
@@ -21,6 +28,10 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { AppServerHost } from "../src/app-server-host.js";
+import {
+  AUTOMATIC_THREAD_DELIVERY,
+  type DelegationControlRegistration,
+} from "../src/delegation-types.js";
 import { ClientChannelEvents } from "../src/client-channel-events.js";
 import { ClientChannelHost } from "../src/client-channel-host.js";
 import { withInjectedText } from "../src/external-thread-side-chat.js";
@@ -515,7 +526,9 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
     official: ReturnType<typeof createFixture>["official"],
     state: {
       threads: Map<string, JsonObject>;
+      readErrors?: Map<string, string>;
       injected: Array<{ threadId: string; items: unknown }>;
+      holdInjection?: Promise<void>;
       renamed: Array<{ threadId: string; name: string }>;
       deleted: string[];
       startedParams: JsonObject[];
@@ -534,10 +547,11 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
         let result: JsonObject = {};
         if (method === "thread/read") {
           const thread = state.threads.get(String(params.threadId));
-          if (!thread) {
+          const failure = state.readErrors?.get(String(params.threadId));
+          if (!thread || failure) {
             if (message.id !== undefined) {
               official.stdout.write(
-                `${JSON.stringify({ id: message.id, error: { code: -32000, message: "Not found" } })}\n`,
+                `${JSON.stringify({ id: message.id, error: { code: -32000, message: failure ?? "Thread not found" } })}\n`,
               );
             }
             continue;
@@ -558,8 +572,16 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
           };
           state.threads.set(id, thread);
           result = { thread, model: typeof params.model === "string" ? params.model : "gpt-5.4" };
+        } else if (method === "thread/resume") {
+          result = { thread: state.threads.get(String(params.threadId)) ?? null };
         } else if (method === "thread/inject_items") {
           state.injected.push({ threadId: String(params.threadId), items: params.items });
+          if (state.holdInjection) {
+            void state.holdInjection.then(() =>
+              official.stdout.write(JSON.stringify({ id: message.id, result: {} }) + "\n"),
+            );
+            continue;
+          }
           result = {};
         } else if (method === "thread/name/set") {
           state.renamed.push({
@@ -724,6 +746,24 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
       handoff: parsed.handoff,
     });
 
+    const back = await callDesktop(fixture, 70, THREAD_HANDOFF_RETURN_METHOD, {
+      sourceThreadId: parsed.threadId,
+      targetThreadId: sourceId,
+      lastTurnId: normalTurnId,
+    });
+    expect(back).not.toHaveProperty("error");
+    const returned = threadHandoffReturnResultSchema.parse(back.result);
+    expect(returned.threadId).toBe(sourceId);
+    expect(returned.handoffReturn.preview).toContain("Checked /tmp");
+    expect(returned.handoffReturn.preview).not.toContain(parsed.handoff.preview);
+    expect(
+      (await fixture.mappingStore.getThread(hostThreadIdSchema.parse(sourceId)))
+        ?.pendingInjectedText,
+    ).toEqual([returned.handoffReturn.preview]);
+    expect(
+      (await callDesktop(fixture, 71, "codexhost/thread/inspect", { threadId: sourceId })).result,
+    ).toMatchObject({ handoffReturn: returned.handoffReturn });
+
     // Deleting the target thread cleans up persisted handoff metadata.
     await callDesktop(fixture, 8, "thread/delete", { threadId: parsed.threadId });
     expect(fixture.mappingStore.getThreadHandoff).toBeDefined();
@@ -731,6 +771,432 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
       fixture.mappingStore.getThreadHandoff?.(hostThreadIdSchema.parse(parsed.threadId)),
     ).resolves.toBeNull();
   });
+
+  it.each([
+    [
+      "legacy text wake",
+      { clientUserMessageId: "group-wake:89941fd5-164f-4b69-a561-7b9069ea672d" },
+      "direct",
+    ],
+    ["explicit peer group text", { [PEER_INPUT_ORIGIN_PARAM]: "group" }, "direct"],
+    ["unclassified peer attachment", { [PEER_INPUT_ORIGIN_PARAM]: "unknown" }, "image"],
+    ["queued peer input", { [PEER_INPUT_ORIGIN_PARAM]: "unknown" }, "enqueue"],
+    ["peer-started queue entry", { [PEER_INPUT_ORIGIN_PARAM]: "unknown" }, "dequeue"],
+  ] as const)(
+    "preserves private injections for the target's next local message after %s",
+    async (_label, peerParams, delivery) => {
+      const fixture = createFixture();
+      cleanups.push(() => stopFixture(fixture));
+      const target = await startExternalThread(fixture, "codexhost/pi-native", 1);
+      const source = await startExternalThread(fixture, "codexhost/pi-native", 2);
+      const link = await callDesktop(fixture, 3, THREAD_HANDOFF_LINK_METHOD, {
+        sourceThreadId: target,
+        targetThreadId: source,
+        provider: "example-plugin",
+        createdAtMs: 1,
+      });
+      expect(link.error).toBeUndefined();
+      await completePiTurn(fixture, source, 4, 1);
+      const privateText = "Private notes for the next one-to-one message";
+      const injected = await callDesktop(fixture, 5, "thread/inject_items", {
+        threadId: target,
+        items: [
+          { type: "message", role: "user", content: [{ type: "input_text", text: privateText }] },
+        ],
+      });
+      expect(injected.error).toBeUndefined();
+      const back = await callDesktop(fixture, 6, THREAD_HANDOFF_RETURN_METHOD, {
+        sourceThreadId: source,
+        targetThreadId: target,
+        rebindGroupMembers: delivery === "image",
+      });
+      const { handoffReturn } = threadHandoffReturnResultSchema.parse(back.result);
+      const session = fixture.adapter.sessions[0]!;
+      const completedInput = async (result: unknown) => {
+        session.succeedTurn();
+        const turnId = ((result as JsonObject).turn as JsonObject).id as string;
+        await fixture.collector.waitFor((m) => turnEvent(m, "turn/completed", turnId));
+        const snapshot = await session.readSnapshot();
+        if (!snapshot.ok) throw new Error(snapshot.error.message);
+        return snapshot.value.turns.at(-1)?.input[0]?.text;
+      };
+      const input = [
+        { type: "text", text: "Room update" },
+        ...(delivery === "image" ? [{ type: "localImage", path: "/synthetic/diagram.png" }] : []),
+      ];
+      const queued = delivery === "enqueue" || delivery === "dequeue";
+      if (queued) {
+        const added = await fixture.host.handleClientRequest("thread/queue/add", {
+          threadId: target,
+          input,
+          ...(delivery === "enqueue" ? peerParams : {}),
+        });
+        expect(added).toMatchObject({ result: { queuedSubmission: { id: expect.any(String) } } });
+      }
+      const wake = queued
+        ? await fixture.host.handleClientRequest("thread/queue/start", {
+            threadId: target,
+            ...(delivery === "dequeue" ? peerParams : {}),
+          })
+        : await fixture.host.handleClientRequest("turn/start", {
+            ...peerParams,
+            threadId: target,
+            input,
+          });
+      if ("error" in wake) throw new Error(wake.error.message);
+      const sent = await completedInput(wake.result);
+      expect(sent).toContain("Room update");
+      if (delivery === "image") expect(sent).toContain("/synthetic/diagram.png");
+      expect(sent).not.toContain(privateText);
+      expect(sent).not.toContain(handoffReturn.preview);
+      const followUp = await fixture.host.handleClientRequest("turn/start", {
+        threadId: target,
+        input: [{ type: "text", text: "Resume here" }],
+      });
+      if ("error" in followUp) throw new Error(followUp.error.message);
+      expect(await completedInput(followUp.result)).toBe(
+        [privateText, handoffReturn.preview, "Resume here"].join("\n\n"),
+      );
+    },
+  );
+
+  it.each(["commits", "rejects"] as const)(
+    "keeps send-now retryable and starts queued external input once the handback %s",
+    async (outcome) => {
+      const directory = mkdtempSync(path.join(tmpdir(), "queued-handback-"));
+      const writing = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      let pendingTarget: string | undefined;
+      const fixture = createFixture({
+        mappingStoreDirectory: directory,
+        mappingStore: new MappingStore({
+          directory,
+          async beforeReplace(record) {
+            if (
+              record.hostThreadId !== pendingTarget ||
+              !record.pendingInjectedText?.at(-1)?.startsWith("<handoff_context>")
+            )
+              return;
+            pendingTarget = undefined;
+            writing.resolve();
+            await release.promise;
+            if (outcome === "rejects") throw new Error("Synthetic write failure");
+          },
+        }),
+      });
+      cleanups.push(() => stopFixture(fixture));
+      const target = await startExternalThread(fixture, "codexhost/pi-native", 1);
+      await completePiTurn(fixture, target, 2);
+      const transfer = await callDesktop(fixture, 3, THREAD_HANDOFF_METHOD, {
+        sourceThreadId: target,
+        targetHarnessId: "pi",
+      });
+      const { threadId: source } = threadHandoffResultSchema.parse(transfer.result);
+      await completePiTurn(fixture, source, 4, 1);
+      pendingTarget = target;
+      const returning = callDesktop(fixture, 5, THREAD_HANDOFF_RETURN_METHOD, {
+        sourceThreadId: source,
+        targetThreadId: target,
+      });
+      try {
+        await writing.promise;
+        const wake = await fixture.host.handleClientRequest("turn/start", {
+          threadId: target,
+          input: [{ type: "text", text: "Room update" }],
+          clientUserMessageId: "group-wake:72bb4b6e-706e-4c77-9b5c-8261bca69657",
+        });
+        expect(wake).toMatchObject({
+          error: { code: -32072, data: { code: "THREAD_BUSY", notStarted: true } },
+        });
+        const queued = await callDesktop(fixture, 6, "thread/queue/add", {
+          threadId: target,
+          input: [{ type: "text", text: "Follow up after handback" }],
+          [THREAD_QUEUE_START_IF_EMPTY_PARAM]: true,
+        });
+        expect(queued.result).toHaveProperty("queuedSubmission");
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        const { id: itemId } = (queued.result as { queuedSubmission: { id: string } })
+          .queuedSubmission;
+        const send = await fixture.host.handleClientRequest("codexhost/thread/queue/send-now", {
+          threadId: target,
+          itemId,
+        });
+        expect(send).toMatchObject({ error: { data: { code: "THREAD_BUSY", notStarted: true } } });
+        expect((await fixture.host.clientSnapshot(target)).queue).toMatchObject({
+          pausedReason: null,
+          items: [{ id: itemId }],
+        });
+      } finally {
+        release.resolve();
+      }
+      const result = await returning;
+      expect(result).toHaveProperty(outcome === "commits" ? "result" : "error");
+      const session = fixture.adapter.sessions[0]!;
+      await vi.waitFor(async () => {
+        expect(
+          await fixture.host.handleClientRequest("thread/queue/list", { threadId: target }),
+        ).toMatchObject({ result: { data: [] } });
+      });
+      session.succeedTurn();
+      const snapshot = await session.readSnapshot();
+      if (!snapshot.ok) throw new Error(snapshot.error.message);
+      expect(snapshot.value.turns.map((turn) => turn.input[0]?.text)).toEqual([
+        "synthetic",
+        outcome === "commits"
+          ? expect.stringMatching(/<handoff_context>[\s\S]*Follow up after handback$/u)
+          : "Follow up after handback",
+      ]);
+    },
+  );
+
+  it("omits a missing delegated child from handback and identifies other child read failures", async () => {
+    const fixture = createFixture();
+    cleanups.push(() => stopFixture(fixture));
+    const alive = hostThreadIdSchema.parse("active-review");
+    const missing = hostThreadIdSchema.parse("deleted-review");
+    const readErrors = new Map<string, string>();
+    attachOfficialResponder(fixture.official, {
+      threads: new Map([
+        [alive, { id: alive, name: "Live review", status: { type: "active" }, turns: [] }],
+      ]),
+      readErrors,
+      injected: [],
+      renamed: [],
+      deleted: [],
+      startedParams: [],
+      counter: 0,
+    });
+    const targetThreadId = await startExternalThread(fixture, "codexhost/pi-native", 1);
+    await completePiTurn(fixture, targetThreadId, 2);
+    const forward = await callDesktop(fixture, 3, THREAD_HANDOFF_METHOD, {
+      sourceThreadId: targetThreadId,
+      targetHarnessId: "pi",
+    });
+    const { threadId: sourceThreadId } = threadHandoffResultSchema.parse(forward.result);
+    await completePiTurn(fixture, sourceThreadId, 4, 1);
+    for (const child of [missing, alive]) {
+      await fixture.mappingStore.createDelegation({
+        delegationId: hostThreadIdSchema.parse(`task-${child}`),
+        parentHostThreadId: sourceThreadId,
+        childHostThreadId: child,
+        sourceHarnessId: harnessIdSchema.parse("pi"),
+        targetHarnessId: harnessIdSchema.parse("codex"),
+        status: "running",
+        taskDigest: "a".repeat(64),
+      });
+    }
+    const params = { sourceThreadId, targetThreadId };
+    const preview = await callDesktop(fixture, 5, THREAD_HANDOFF_RETURN_PREVIEW_METHOD, params);
+    expect(preview).toHaveProperty("result");
+    const packet = (preview.result as { handoffReturn: { preview: string } }).handoffReturn.preview;
+    expect(packet).toContain(`thread://${alive}`);
+    expect(packet).not.toContain(missing);
+    readErrors.set(alive, "Synthetic history failure");
+    const unavailable = await callDesktop(fixture, 6, THREAD_HANDOFF_RETURN_PREVIEW_METHOD, params);
+    expect(unavailable.error).toMatchObject({ message: expect.stringContaining(alive) });
+    readErrors.clear();
+    expect(await callDesktop(fixture, 7, THREAD_HANDOFF_RETURN_METHOD, params)).toHaveProperty(
+      "result",
+    );
+  });
+
+  it.each(["Desktop", "Web"] as const)(
+    "rejects a reserved native %s start before dispatch and forwards after handback",
+    async (surface) => {
+      let delegation!: DelegationControlRegistration;
+      const fixture = createFixture({
+        externalOnly: surface === "Web",
+        onDelegationApi(api) {
+          delegation = api;
+          return undefined;
+        },
+      });
+      cleanups.push(() => stopFixture(fixture));
+      const o = "handoff-origin",
+        n = "handoff-successor";
+      const cutoff = Date.now() - 4000;
+      const sessions = path.join(fixture.mappingStoreDirectory, ".codex", "sessions");
+      mkdirSync(sessions, { recursive: true });
+      const rollout = path.join(sessions, "return-origin.jsonl");
+      writeFileSync(rollout, JSON.stringify({ type: "session_meta", payload: { id: o } }) + "\n");
+      const cwd = mkdtempSync(path.join(fixture.mappingStoreDirectory, "work-"));
+      const git = (...args: string[]) =>
+        execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
+      git("init", "--quiet", "-b", "draft");
+      writeFileSync(path.join(cwd, "notes.txt"), "Initial draft\n");
+      git("add", "--force", "--", "notes.txt");
+      git(
+        "-c",
+        "user.name=Example",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "core.hooksPath=",
+        "commit",
+        "--quiet",
+        "-m",
+        "Initial draft",
+      );
+      writeFileSync(path.join(cwd, "notes.txt"), "Initial draft\nReview notes\n");
+      const native = (id: string, time: number) => ({
+        id,
+        ...(id === o ? { path: rollout } : {}),
+        cwd,
+        status: { type: "idle" },
+        turns: [
+          {
+            ...makeTurn(1, id === o ? "Draft" : "Review", id === o ? "Prior work" : "New progress"),
+            completedAt: Math.floor(time / 1000),
+          },
+        ],
+      });
+      let releaseInjection!: () => void;
+      const holdInjection = new Promise<void>((resolve) => {
+        releaseInjection = resolve;
+      });
+      const state = {
+        holdInjection,
+        threads: new Map<string, JsonObject>([
+          [o, native(o, cutoff - 2000)],
+          [n, native(n, cutoff + 2000)],
+        ]),
+        counter: 0,
+        deleted: [],
+        injected: [] as { threadId: string; items: unknown }[],
+        renamed: [],
+        startedParams: [],
+      };
+      attachOfficialResponder(fixture.official, state);
+      const calls: string[] = [];
+      const nativeTurnParams: JsonObject[] = [];
+      fixture.official.stdin.on("data", (chunk: Buffer) => {
+        for (const line of chunk.toString().trim().split("\n")) {
+          const request = JSON.parse(line);
+          calls.push(request.method);
+          if (request.method === "turn/start") nativeTurnParams.push(request.params);
+        }
+      });
+      expect(
+        (
+          await callDesktop(fixture, 1, THREAD_HANDOFF_LINK_METHOD, {
+            sourceThreadId: o,
+            targetThreadId: n,
+            provider: "example-plugin",
+            createdAtMs: cutoff,
+          })
+        ).result,
+      ).toEqual({});
+      state.threads.set("review-child", {
+        ...native("review-child", cutoff),
+        name: "Independent review",
+        attachedToThreadId: n,
+        status: { type: "active", activeFlags: [] },
+      });
+      fixture.official.stdout.write(
+        JSON.stringify({
+          method: "turn/started",
+          params: {
+            threadId: "review-child",
+            turn: { id: "review-turn", status: "inProgress", items: [] },
+          },
+        }) + "\n",
+      );
+      const params = { sourceThreadId: n, targetThreadId: o };
+      const start = (id: number, text: string) => {
+        const input = { threadId: o, input: [{ type: "text", text }] };
+        return surface === "Desktop"
+          ? callDesktop(fixture, id, "turn/start", input)
+          : fixture.host.handleClientRequest("turn/start", {
+              ...input,
+              [PEER_INPUT_ORIGIN_PARAM]: "group",
+            });
+      };
+      const before = await start(12, "Before handback");
+      expect(before).toHaveProperty("result");
+      expect(nativeTurnParams).toMatchObject([{ threadId: o }]);
+      const preview = await callDesktop(fixture, 2, THREAD_HANDOFF_RETURN_PREVIEW_METHOD, params);
+      expect(preview.error).toBeUndefined();
+      expect(
+        (preview.result as { handoffReturn: { preview: string } }).handoffReturn.preview,
+      ).toContain("Independent review · codex · running: thread://review-child");
+      expect(preview.result).toMatchObject({ legCount: 1, lastTurnId: "turn-1" });
+      const stale = await callDesktop(fixture, 3, THREAD_HANDOFF_RETURN_METHOD, {
+        ...params,
+        lastTurnId: "stale",
+      });
+      expect(stale.error).toMatchObject({ data: { code: "CONFLICT" } });
+      for (const method of [THREAD_HANDOFF_RETURN_METHOD, THREAD_HANDOFF_RETURN_PREVIEW_METHOD]) {
+        expect(
+          await fixture.host.handleClientRequest(method, { ...params, lastTurnId: "obsolete" }),
+        ).toMatchObject({
+          error: { data: { code: "CONFLICT" } },
+        });
+      }
+      expect(state.injected).toHaveLength(0);
+
+      const returning = Promise.all(
+        [4, 5].map((id) =>
+          callDesktop(fixture, id, THREAD_HANDOFF_RETURN_METHOD, {
+            ...params,
+            lastTurnId: "turn-1",
+          }),
+        ),
+      );
+      let concurrent;
+      try {
+        await vi.waitFor(() => expect(state.injected).toHaveLength(1));
+        await expect(
+          delegation.send({
+            threadId: o,
+            message: "Watch notification",
+            [AUTOMATIC_THREAD_DELIVERY]: true,
+          }),
+        ).rejects.toMatchObject({ code: "THREAD_BUSY" });
+        concurrent = await start(7, "During handback");
+      } finally {
+        releaseInjection();
+      }
+      const results = await returning;
+      expect(concurrent).toMatchObject({
+        error: { code: -32072, data: { code: "THREAD_BUSY", notStarted: true } },
+      });
+      const success = results.find((r) => r.result);
+      expect(results.filter((r) => r.error)).toHaveLength(1);
+      const result = threadHandoffReturnResultSchema.parse(success?.result);
+      expect(result.handoffReturn.preview).toContain("Branch: draft");
+      expect(result.handoffReturn.preview).toContain("HEAD: " + git("rev-parse", "HEAD"));
+      expect(result.handoffReturn.preview).toContain("M notes.txt");
+      expect(result.handoffReturn.preview).toContain("1 insertion");
+      expect(result.handoffReturn.preview).toContain("New progress");
+      expect(state.injected).toEqual([
+        {
+          threadId: o,
+          items: [
+            {
+              type: "message",
+              role: "user",
+              content: [{ type: "input_text", text: result.handoffReturn.preview }],
+            },
+          ],
+        },
+      ]);
+      expect(calls.filter((method) => method === "turn/start")).toHaveLength(1);
+      expect(await start(8, "After handback")).toHaveProperty("result");
+      expect(nativeTurnParams).toMatchObject([{ threadId: o }, { threadId: o }]);
+      expect(nativeTurnParams[1]).not.toHaveProperty(PEER_INPUT_ORIGIN_PARAM);
+      expect(
+        (await callDesktop(fixture, 6, THREAD_HANDOFF_CHAIN_METHOD, { threadId: n })).result,
+      ).toMatchObject({
+        headThreadId: o,
+        links: [
+          { kind: "handoff", provider: "example-plugin" },
+          { kind: "return", targetThreadId: o },
+        ],
+      });
+    },
+  );
 
   it("supports External -> Codex, Codex -> External, Codex -> Codex, and cold inspect without waking Codex", async () => {
     const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));

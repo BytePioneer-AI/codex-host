@@ -2,6 +2,7 @@ import { parseThreadWatchNotice } from "@codexhost/shared-contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  AUTOMATIC_THREAD_DELIVERY,
   DelegationControlError,
   type DelegationPendingQuestion,
   type DelegationThreadSnapshot,
@@ -9,6 +10,9 @@ import {
   type ThreadSendInput,
 } from "../src/delegation-types.js";
 import { DelegationWatchService } from "../src/delegation-watch.js";
+import { HandoffNotices } from "../src/handoff-notices.js";
+import { watchSetRecord } from "../src/delegation-watch-set.js";
+import type { PersistedWatchSet } from "../src/delegation-watch-set-store.js";
 import type { DelegationWatchStore, PersistedWatch } from "../src/delegation-watch-store.js";
 
 const POLL_MS = 1_000;
@@ -20,6 +24,7 @@ function memoryStore(): DelegationWatchStore & { records: Map<string, PersistedW
   return {
     records,
     adopt: async () => [...records.values()].map((record) => structuredClone(record)),
+    read: async (id: string) => structuredClone(records.get(id)),
     save: async (watch) => {
       records.set(watch.id, structuredClone(watch));
     },
@@ -87,6 +92,622 @@ describe("DelegationWatchService across a Host Runtime restart", () => {
   });
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("leaves the existing receiver in place when only a handback notice is requested", async () => {
+    const store = memoryStore();
+    const fake = runtime({
+      child: { status: "running" },
+      source: { status: "completed" },
+      target: { status: "completed" },
+    });
+    const watches = service(fake, store);
+    try {
+      await watches.watch({ threadId: "child", notifyThreadId: "source", timeoutMs: 60_000 });
+      await watches.handoffNotifications("source", "target");
+      await watches.handoffNotifications("source", "target");
+      fake.update("child", { status: "completed" });
+      await vi.advanceTimersByTimeAsync(POLL_MS);
+      const notice =
+        "This task was handed back to [the main conversation](thread://target). If you are woken again, reply only: Handed back.";
+      expect(fake.sent.map((input) => input.threadId)).toEqual(["source"]);
+      expect(fake.sent[0]?.message.split(notice)).toHaveLength(2);
+    } finally {
+      watches.close();
+    }
+  });
+
+  it("keeps idle mailbox sends private and delivers the handback notice on the next automatic wake", async () => {
+    const store = memoryStore();
+    const fake = runtime({
+      old: { status: "completed" },
+      current: { status: "completed" },
+      child: { status: "running" },
+    });
+    const first = service(fake, store);
+    await first.handoffNotifications("old", "current");
+    first.close();
+    const next = service(fake, store);
+    try {
+      expect((await next.watches()).watches).toMatchObject([
+        {
+          threadId: "old",
+          state: "pendingDelivery",
+          message: expect.stringContaining("thread://current"),
+        },
+      ]);
+      next.nudge();
+      await vi.advanceTimersByTimeAsync(7 * 60 * 60_000);
+      expect(fake.sent).toEqual([]);
+      await next.handoffNotifications("current", "old");
+      await next.mail({ threadId: "old", message: "continue" });
+      expect(fake.sent.map((m) => m.message)).toEqual(["continue"]);
+      const direct = await next.mail({ threadId: "current", message: "private update" });
+      expect(direct.delivery).toBe("started");
+      expect(fake.sent[1]?.[AUTOMATIC_THREAD_DELIVERY]).toBeUndefined();
+      expect(fake.sent[1]?.message).toBe("private update");
+      await next.watch({ threadId: "child", notifyThreadId: "current", timeoutMs: 60_000 });
+      fake.update("child", { status: "completed" });
+      await vi.advanceTimersByTimeAsync(POLL_MS);
+      expect(fake.sent[2]?.[AUTOMATIC_THREAD_DELIVERY]).toBe(true);
+      expect(fake.sent[2]?.message).toContain("thread://old");
+      expect(fake.sent[2]?.message).not.toContain("private update");
+    } finally {
+      next.close();
+    }
+  });
+
+  it("retries an unsaved handback operation after restart without exposing it as pending", async () => {
+    const store = memoryStore();
+    const fake = runtime({ source: { status: "completed" } });
+    vi.spyOn(store, "save").mockRejectedValueOnce(new Error("notice storage failed"));
+    const first = service(fake, store);
+    await expect(first.handoffNotifications("source", "target", "return-one")).rejects.toThrow(
+      "notice storage failed",
+    );
+    expect((await first.watches()).watches).toEqual([]);
+    first.close();
+    const next = service(fake, store);
+    try {
+      await next.handoffNotifications("source", "target", "return-one");
+      await next.handoffNotifications("source", "target", "return-one");
+      expect([...store.records.values()].filter((w) => w.handoffNotice)).toHaveLength(1);
+      expect((await next.watches()).watches).toMatchObject([
+        { threadId: "source", message: expect.stringContaining("thread://target") },
+      ]);
+    } finally {
+      next.close();
+    }
+  });
+
+  it("leaves the current passive notice intact when a queued handback loses its chain before publication", async () => {
+    const store = memoryStore();
+    const fake = runtime({ source: { status: "completed" } });
+    const serviceInstance = service(fake, store);
+    const paused = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    let current = true;
+    try {
+      await serviceInstance.handoffNotifications("source", "first", "initial-return");
+      const save = store.save.bind(store);
+      store.save = async (record, beforePublish) => {
+        if (record.id === "initial-return" && record.mailDelivered) {
+          paused.resolve();
+          await resume.promise;
+        }
+        beforePublish?.();
+        await save(record);
+      };
+      const retry = serviceInstance.handoffNotifications(
+        "source",
+        "other",
+        "obsolete-return",
+        () => {
+          if (!current) throw new Error("chain changed");
+        },
+      );
+      await paused.promise;
+      current = false;
+      resume.resolve();
+      await expect(retry).rejects.toThrow("chain changed");
+      expect((await serviceInstance.watches()).watches).toMatchObject([
+        { message: expect.stringContaining("thread://first") },
+      ]);
+    } finally {
+      resume.resolve();
+      serviceInstance.close();
+    }
+  });
+
+  it.each([
+    {
+      name: "resumes an unsent watch-all after the handback notice checkpoint fails",
+      dispatch: false,
+    },
+    {
+      name: "sends watch-all summaries alone if the final handback dispatch checkpoint fails",
+      dispatch: true,
+    },
+  ])("$name", async ({ dispatch }) => {
+    const store = memoryStore();
+    const fake = runtime({ source: { status: "completed" }, child: { status: "running" } });
+    const sets = new Map<string, PersistedWatchSet>();
+    const setStore = {
+      adopt: async () => structuredClone([...sets.values()]),
+      save: async (record: PersistedWatchSet, beforePublish?: () => void) => {
+        beforePublish?.();
+        sets.set(record.watchSetId, structuredClone(record));
+      },
+      remove: async (id: string) => {
+        sets.delete(id);
+      },
+    };
+    const options = { store, setStore, pollIntervalMs: POLL_MS };
+    let watches = new DelegationWatchService(fake, options);
+    try {
+      const watchSet = () =>
+        watches.watchAll(
+          watchSetRecord({ notifyThreadId: "source", members: [{ threadId: "child" }] }),
+        );
+      const setsBefore = [await watchSet(), await watchSet()];
+      await watches.handoffNotifications("source", "target", "set-return");
+      let noticePreparationFailed = false;
+      const save = store.save.bind(store);
+      store.save = async (record) => {
+        if (record.handoffNotice && !record.mailDelivered && !!record.delivering === dispatch) {
+          noticePreparationFailed = true;
+          throw new Error("notice checkpoint failed");
+        }
+        await save(record);
+      };
+      fake.update("child", { status: "completed" });
+      watches.nudge("child");
+      await vi.advanceTimersByTimeAsync(2 * POLL_MS);
+      expect(noticePreparationFailed).toBe(true);
+      if (dispatch) {
+        expect(fake.sent).toHaveLength(1);
+        expect(fake.sent[0]?.message).not.toContain("thread://target");
+        for (const set of setsBefore)
+          expect(fake.sent[0]?.message).toContain(`Watch set ${set.watchSetId}:`);
+      } else expect(fake.sent).toEqual([]);
+      const durableStates = setsBefore.map(({ watchSetId }) => sets.get(watchSetId)?.deliveryState);
+      watches.close();
+      store.save = save;
+      watches = new DelegationWatchService(fake, options);
+      await vi.advanceTimersByTimeAsync(2 * POLL_MS);
+      expect(fake.sent).toHaveLength(1);
+      if (dispatch) {
+        expect(durableStates).toEqual([undefined, undefined]);
+        fake.update("child", { status: "running", turnId: "new" });
+        await watches.watch({ threadId: "child", notifyThreadId: "source", timeoutMs: 60_000 });
+        fake.update("child", { status: "completed" });
+        await vi.advanceTimersByTimeAsync(2 * POLL_MS);
+        expect(fake.sent).toHaveLength(2);
+      } else {
+        for (const set of setsBefore)
+          expect(fake.sent[0]?.message).toContain(`Watch set ${set.watchSetId}:`);
+        expect(durableStates).toEqual(["pendingDelivery", "pendingDelivery"]);
+      }
+      expect(fake.sent.at(-1)?.message).toContain("thread://target");
+    } finally {
+      watches.close();
+    }
+  });
+
+  it("recovers a prepared handback notice when the Host exits during batch persistence", async () => {
+    const store = memoryStore();
+    const fake = runtime({ source: { status: "completed" }, child: { status: "running" } });
+    let watches = service(fake, store);
+    const paused = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    try {
+      await watches.handoffNotifications("source", "target", "interrupted-prepare");
+      await watches.watch({ threadId: "child", notifyThreadId: "source", timeoutMs: 60_000 });
+      const save = store.save.bind(store);
+      store.save = async (record) => {
+        if (record.threadId === "child" && record.delivering) {
+          paused.resolve();
+          await release.promise;
+        }
+        await save(record);
+      };
+      fake.update("child", { status: "completed" });
+      await vi.advanceTimersByTimeAsync(POLL_MS);
+      await paused.promise;
+      expect(fake.sent).toEqual([]);
+      const snapshot = memoryStore();
+      for (const record of store.records.values()) await snapshot.save(structuredClone(record));
+      watches.close();
+      release.resolve();
+      watches = service(fake, snapshot);
+      await vi.advanceTimersByTimeAsync(2 * POLL_MS);
+      expect(fake.sent.map(({ message }) => message)).toEqual([
+        expect.stringContaining("thread://target"),
+      ]);
+    } finally {
+      release.resolve();
+      watches.close();
+    }
+  });
+
+  it("checkpoints other handback notices while one source's receipt cannot be saved", async () => {
+    const store = memoryStore();
+    const fake = runtime({
+      a: { status: "completed" },
+      b: { status: "completed" },
+      child: { status: "running" },
+    });
+    const watches = service(fake, store);
+    const blocked = new Set(["return-a", "return-b"]);
+    const save = store.save.bind(store);
+    store.save = async (record) => {
+      if (record.handoffNoticeReceipt && blocked.has(record.handoffNoticeReceipt))
+        throw new Error("receipt file unavailable");
+      await save(record);
+    };
+    try {
+      for (const source of ["a", "b"]) {
+        await watches.handoffNotifications(source, "target", `return-${source}`);
+        await watches.watch({ threadId: "child", notifyThreadId: source, timeoutMs: 60_000 });
+      }
+      fake.update("child", { status: "completed" });
+      await vi.advanceTimersByTimeAsync(POLL_MS);
+      expect(fake.sent.map((s) => s.threadId).sort()).toEqual(["a", "b"]);
+      expect(store.records.get("return-a")?.mailDelivered).toBe(true);
+      expect(store.records.get("return-b")?.mailDelivered).toBe(true);
+      blocked.delete("return-b");
+      await vi.advanceTimersByTimeAsync(POLL_MS);
+      expect(store.records.has("return-b")).toBe(false);
+      expect([...store.records.values()].some((r) => r.handoffNoticeReceipt === "return-b")).toBe(
+        true,
+      );
+      expect(store.records.has("return-a")).toBe(true);
+      blocked.clear();
+      await vi.advanceTimersByTimeAsync(POLL_MS);
+      expect(store.records.has("return-a")).toBe(false);
+      expect(fake.sent).toHaveLength(2);
+    } finally {
+      watches.close();
+    }
+  });
+
+  it.each(["split owners", "single-owner store without point reads"])(
+    "recovers a rejected notice without replaying a later unacknowledged send (%s)",
+    async (owners) => {
+      const store = memoryStore();
+      if (owners !== "split owners") delete store.read;
+      const operation = "rejected-return";
+      const first = runtime({ source: { status: "completed" }, child: { status: "running" } });
+      let refused = false;
+      let blockReset = true;
+      const save = store.save.bind(store);
+      store.save = async (record) => {
+        if (refused && blockReset && record.id === operation && !record.delivering)
+          throw new Error("notice reset failed");
+        await save(record);
+      };
+      let watches = service(first, store);
+      const releaseSend = Promise.withResolvers<void>();
+      try {
+        await watches.handoffNotifications("source", "target", operation);
+        await watches.watch({ threadId: "child", notifyThreadId: "source", timeoutMs: 60_000 });
+        first.send.mockImplementationOnce(async () => {
+          refused = true;
+          throw new DelegationControlError("THREAD_BUSY", "not started");
+        });
+        first.update("child", { status: "completed" });
+        await vi.advanceTimersByTimeAsync(POLL_MS);
+        expect(refused).toBe(true);
+        expect(store.records.get(operation)?.delivering).toBe(true);
+        watches.close();
+
+        blockReset = false;
+        const adopt = store.adopt.bind(store);
+        const retrySnapshot = (await adopt()).find((r) => r.handoffNoticeRetry === operation)!;
+        if (owners === "split owners") {
+          const markerOwner = service(runtime({}), {
+            ...store,
+            adopt: async () => [structuredClone(retrySnapshot)],
+          });
+          expect((await markerOwner.watches()).watches).toEqual([]);
+          markerOwner.close();
+          store.adopt = async () => (await adopt()).filter((r) => !r.handoffNoticeRetry);
+        }
+        const second = runtime({ source: { status: "completed" }, child: { status: "completed" } });
+        const accept = second.send.getMockImplementation()!;
+        let allowCleanup = false;
+        const remove = store.remove.bind(store);
+        store.remove = async (id) => {
+          if (!allowCleanup && store.records.get(id)?.handoffNoticeRetry === operation)
+            throw new Error("retry marker still locked");
+          await remove(id);
+        };
+        watches = service(second, store);
+        await vi.advanceTimersByTimeAsync(2 * POLL_MS);
+        expect(second.sent).toHaveLength(1);
+        expect(second.sent[0]?.message).toContain("thread://child");
+        expect(second.sent[0]?.message).not.toContain("thread://target");
+        allowCleanup = true;
+        await vi.advanceTimersByTimeAsync(2 * POLL_MS);
+        expect(second.sent).toHaveLength(1);
+        second.update("child", { status: "running", turnId: "next" });
+        await watches.watch({ threadId: "child", notifyThreadId: "source", timeoutMs: 60_000 });
+        second.send.mockImplementationOnce(async (input) => {
+          await releaseSend.promise;
+          return accept(input);
+        });
+        second.update("child", { status: "completed" });
+        await vi.advanceTimersByTimeAsync(2 * POLL_MS);
+        expect(second.send.mock.calls.at(-1)?.[0].message).toContain("thread://target");
+        // The owner accepted this new attempt but has not yet acknowledged its Turn.
+        expect(store.records.get(operation)?.delivering).toBe(true);
+        watches.close();
+
+        // The marker-only owner saw this older file before the payload owner cleared it.
+        if (owners === "split owners")
+          store.adopt = async () => [...(await adopt()), structuredClone(retrySnapshot)];
+        const third = runtime({ source: { status: "completed" }, child: { status: "completed" } });
+        watches = service(third, store);
+        await vi.advanceTimersByTimeAsync(2 * POLL_MS);
+        expect(third.sent).toHaveLength(1);
+        expect(third.sent[0]?.message).not.toContain("thread://target");
+        expect((await watches.watches()).watches).toMatchObject([
+          { state: "undeliverable", reason: expect.stringMatching(/unknown/i) },
+        ]);
+      } finally {
+        watches.close();
+        releaseSend.resolve();
+      }
+    },
+  );
+
+  it.each([false, true])(
+    "retries cleanup of a retired notice's rejection marker after restart (history trimmed: %s)",
+    async (trimHistory) => {
+      const store = memoryStore();
+      const notices = new HandoffNotices(store, () => {});
+      const op = "finished-after-refusal";
+      await notices.register("source", "target", op);
+      const note = notices.active.get("source")!;
+      await notices.dispatch(note, () => true);
+      const save = store.save.bind(store);
+      store.save = async (record) => {
+        if (record.id === op && !record.delivering) throw new Error("notice file locked");
+        await save(record);
+      };
+      await notices.rejected(note);
+      const marker = [...store.records.values()].find((r) => r.handoffNoticeRetry === op)!;
+      store.save = save;
+      const remove = store.remove.bind(store);
+      let locked = true;
+      store.remove = async (id) => {
+        if (id === marker.id && locked) throw new Error("retry marker locked");
+        await remove(id);
+      };
+      // The terminal payload and receipt survive the failure to remove their older refusal marker.
+      await notices.settle(note, "Terminal delivery outcome");
+      expect(store.records.get(op)?.state).toBe("undeliverable");
+      expect([...store.records.values()].some((r) => r.handoffNoticeReceipt === op)).toBe(true);
+      expect(store.records.has(marker.id)).toBe(true);
+      const children = Array.from({ length: trimHistory ? 50 : 0 }, (_, i) => `history-${i}`);
+      const fake = runtime({
+        source: { status: "completed" },
+        ...Object.fromEntries(children.map((id) => [id, { status: "running" }])),
+      });
+      let watches = service(fake, store);
+      try {
+        if (trimHistory) {
+          for (const id of children)
+            await watches.watch({ threadId: id, notifyThreadId: "source", timeoutMs: 60_000 });
+          fake.send.mockRejectedValue(new Error("Acknowledgement lost"));
+          for (const id of children) fake.update(id, { status: "completed" });
+          watches.nudge();
+          await vi.advanceTimersByTimeAsync(1);
+          const recent = (await watches.watches()).watches;
+          expect(recent.map((w) => w.threadId).sort()).toEqual([...children].sort());
+          expect(recent.every((w) => w.state === "undeliverable")).toBe(true);
+          watches.close();
+          watches = service(fake, store);
+        }
+        await vi.advanceTimersByTimeAsync(POLL_MS);
+        if (trimHistory) {
+          expect(store.records.get(op)).toMatchObject({
+            state: "undeliverable",
+            handoffNotice: true,
+          });
+          expect(store.records.get(op)).not.toHaveProperty("message");
+          expect((await watches.watches()).watches).toHaveLength(50);
+        }
+        locked = false;
+        await vi.advanceTimersByTimeAsync(2 * POLL_MS);
+        expect(store.records.has(marker.id)).toBe(false);
+        if (trimHistory) {
+          expect(store.records.has(op)).toBe(false);
+          expect((await watches.watches()).watches.map((w) => w.threadId).sort()).toEqual(
+            [...children].sort(),
+          );
+          expect(
+            fake.send.mock.calls.every(([input]) => !input.message.includes("thread://target")),
+          ).toBe(true);
+        } else expect(store.records.get(op)?.state).toBe("undeliverable");
+        expect(fake.sent).toEqual([]);
+      } finally {
+        watches.close();
+      }
+    },
+  );
+
+  it("uses a terminal receipt held by another Runtime when a handback is restored or registered again", async () => {
+    const store = memoryStore();
+    const operation = "finished-return";
+    const fake = runtime({ source: { status: "completed" }, child: { status: "running" } });
+    let watches = service(fake, store);
+    try {
+      await watches.handoffNotifications("source", "target", operation);
+      const oldPayload = structuredClone(store.records.get(operation)!);
+      await watches.watch({ threadId: "child", notifyThreadId: "source", timeoutMs: 60_000 });
+      fake.update("child", { status: "completed" });
+      await vi.advanceTimersByTimeAsync(POLL_MS);
+      expect(fake.sent[0]?.message).toContain("thread://target");
+      expect(store.records.has(operation)).toBe(false);
+      watches.close();
+      const split = { ...store, adopt: async () => [oldPayload] };
+      watches = service(fake, split);
+      expect(
+        (await watches.watches()).watches.filter((r) => r.state === "pendingDelivery"),
+      ).toEqual([]);
+      watches.close();
+      watches = service(fake, { ...store, adopt: async () => [] });
+      await watches.handoffNotifications("source", "target", operation);
+      expect((await watches.watches()).watches).toEqual([]);
+      expect(store.records.has(operation)).toBe(false);
+    } finally {
+      watches.close();
+    }
+  });
+
+  it.each(["receipt", "retry"] as const)(
+    "defers a never-sent notice while its %s evidence is unreadable",
+    async (fault) => {
+      const store = memoryStore();
+      const fake = runtime({ source: { status: "completed" }, child: { status: "running" } });
+      const first = service(fake, store);
+      await first.handoffNotifications("source", "original", "never-sent");
+      first.close();
+      let blocked = true;
+      const read = store.read!;
+      const next = service(fake, {
+        ...store,
+        read: async (id) => {
+          const retry = id.startsWith("handback-retry-");
+          if (blocked && (fault === "retry" ? retry : !retry))
+            throw new Error("temporarily unavailable");
+          return read(id);
+        },
+      });
+      try {
+        await next.watch({ threadId: "child", notifyThreadId: "source", timeoutMs: 60_000 });
+        fake.update("child", { status: "completed" });
+        await vi.advanceTimersByTimeAsync(2 * POLL_MS);
+        expect(fake.sent).toHaveLength(1);
+        expect(fake.sent[0]?.message).not.toContain("thread://original");
+        expect(store.records.get("never-sent")).toMatchObject({ state: "pendingDelivery" });
+        if (fault === "retry")
+          await expect(
+            next.handoffNotifications("new-source", "source", "later-op"),
+          ).rejects.toThrow();
+        blocked = false;
+        await vi.advanceTimersByTimeAsync(2 * POLL_MS);
+        expect((await next.watches()).watches).toMatchObject([
+          { message: expect.stringContaining("thread://original") },
+        ]);
+        if (fault === "retry") await next.handoffNotifications("source", "replacement", "later-op");
+        fake.update("child", { status: "running", turnId: "later" });
+        await next.watch({ threadId: "child", notifyThreadId: "source", timeoutMs: 60_000 });
+        fake.update("child", { status: "completed" });
+        await vi.advanceTimersByTimeAsync(2 * POLL_MS);
+        expect(fake.sent).toHaveLength(2);
+        expect(fake.sent[1]?.message).toContain(
+          fault === "retry" ? "thread://replacement" : "thread://original",
+        );
+        if (fault === "retry") expect(fake.sent[1]?.message).not.toContain("thread://original");
+      } finally {
+        next.close();
+      }
+    },
+  );
+
+  it.each(["unreadable", "wrong owner"] as const)(
+    "stays silent when the live refusal record is %s",
+    async (fault) => {
+      const store = memoryStore();
+      const fake = runtime({ source: { status: "completed" }, child: { status: "running" } });
+      const first = service(fake, store);
+      await first.handoffNotifications("source", "target", "uncertain");
+      const payload = store.records.get("uncertain")!;
+      payload.delivering = true;
+      first.close();
+
+      const stale = {
+        ...payload,
+        id: "old-marker",
+        state: "undeliverable" as const,
+        handoffNoticeRetry: payload.id,
+      };
+      delete stale.handoffNotice;
+      delete stale.message;
+      let readable = false;
+      const next = service(fake, {
+        ...store,
+        adopt: async () => [structuredClone(payload), stale],
+        read: async (id) => {
+          if (!id.startsWith("handback-retry-")) return store.read!(id);
+          if (fault === "unreadable") {
+            if (!readable) throw new Error("refusal record inaccessible");
+            return store.read!(id);
+          }
+          return { ...stale, id, threadId: "another-source" };
+        },
+      });
+      try {
+        const visible = (await next.watches()).watches;
+        if (fault === "unreadable") expect(visible).toEqual([]);
+        else
+          expect(visible).toMatchObject([
+            { state: "undeliverable", reason: expect.stringMatching(/unknown/i) },
+          ]);
+        await next.watch({ threadId: "child", notifyThreadId: "source", timeoutMs: 60_000 });
+        fake.update("child", { status: "completed" });
+        await vi.advanceTimersByTimeAsync(POLL_MS);
+        expect(fake.sent).toHaveLength(1);
+        expect(fake.sent[0]?.message).not.toContain("thread://target");
+        readable = true;
+        await vi.advanceTimersByTimeAsync(2 * POLL_MS);
+        expect((await next.watches()).watches).toMatchObject([
+          { state: "undeliverable", reason: expect.stringMatching(/unknown/i) },
+        ]);
+      } finally {
+        next.close();
+      }
+    },
+  );
+
+  it("retains a rejected handback notice and never delivers its acknowledged operation again after cleanup fails", async () => {
+    const store = memoryStore();
+    const fake = runtime({ source: { status: "completed" }, child: { status: "running" } });
+    const first = service(fake, store);
+    const operation = "return-once";
+    await first.handoffNotifications("source", "target", operation);
+    const noticeId = [...store.records.values()].find((w) => w.handoffNotice)!.id;
+    const remove = store.remove.bind(store);
+    store.remove = async (id) => {
+      if (id === noticeId) throw new Error("notice file is busy");
+      await remove(id);
+    };
+    await first.watch({ threadId: "child", notifyThreadId: "source", timeoutMs: 60_000 });
+    fake.update("child", { status: "completed" });
+    fake.send.mockRejectedValueOnce(new DelegationControlError("THREAD_BUSY", "busy"));
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(fake.sent).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(fake.sent[0]?.message).toContain("thread://target");
+    first.close();
+    const next = service(fake, store);
+    try {
+      await next.handoffNotifications("source", "target", operation);
+      fake.update("child", { status: "running", turnId: "another" });
+      await next.watch({ threadId: "child", notifyThreadId: "source", timeoutMs: 60_000 });
+      fake.update("child", { status: "completed" });
+      await vi.advanceTimersByTimeAsync(POLL_MS);
+      expect(fake.sent).toHaveLength(2);
+      expect(fake.sent[1]?.message).not.toContain("thread://target");
+      await next.handoffNotifications("source", "another-target", "return-next");
+      expect((await next.watches()).watches).toMatchObject([
+        { message: expect.stringContaining("thread://another-target") },
+      ]);
+    } finally {
+      next.close();
+    }
   });
 
   it("removes a superseded watching record from memory and storage even during observation", async () => {
@@ -573,25 +1194,37 @@ describe("DelegationWatchService across a Host Runtime restart", () => {
     expect([...store.records.values()]).toMatchObject([{ state: "undeliverable" }]);
   });
 
-  it("keeps a send with an unknown outcome undeliverable across a restart", async () => {
+  it("keeps the entire batch including the handback notice undeliverable after an unknown send", async () => {
     const store = memoryStore();
     const before = runtime({ child: { status: "running" }, parent: { status: "completed" } });
     before.send.mockRejectedValue(new Error("Official app-server request timed out"));
     const first = service(before, store);
     await first.watch({ threadId: "child", notifyThreadId: "parent", timeoutMs: 60_000 });
+    await first.handoffNotifications("parent", "returned");
     before.update("child", { status: "completed" });
     await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(before.send.mock.calls[0]?.[0].message).toContain("thread://returned");
     first.close();
 
     const after = runtime({ child: { status: "completed" }, parent: { status: "completed" } });
     const second = service(after, store);
     await vi.advanceTimersByTimeAsync(5 * POLL_MS);
     expect(after.send).not.toHaveBeenCalled();
-    await expect(second.watches()).resolves.toMatchObject({
-      watches: [
-        { state: "undeliverable", reason: expect.stringContaining("Delivery outcome unknown") },
-      ],
-    });
+    const { watches } = await second.watches();
+    expect(watches).toHaveLength(2);
+    for (const notice of watches) {
+      expect(notice).toMatchObject({
+        state: "undeliverable",
+        reason: expect.stringContaining("Delivery outcome unknown"),
+      });
+    }
+    after.update("child", { status: "running", turnId: "next" });
+    await second.watch({ threadId: "child", notifyThreadId: "parent", timeoutMs: 60_000 });
+    after.update("child", { status: "completed" });
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(after.sent).toHaveLength(1);
+    expect(after.sent[0]?.message).not.toContain("thread://returned");
+    second.close();
   });
 
   it("rejects an unsaved watch and allows registration to be retried", async () => {

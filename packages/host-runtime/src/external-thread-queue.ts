@@ -20,6 +20,7 @@ export interface ExternalQueuedSubmission extends JsonObject {
   input: JsonObject[];
   presentationInput: JsonObject[] | null;
   sourceHostId: string | null;
+  holdPrivateInjections?: boolean;
 }
 
 export interface ExternalThreadQueueSnapshot {
@@ -92,6 +93,7 @@ export class ExternalThreadQueue {
     clientUserMessageId?: string,
     presentationInput?: JsonObject[],
     sourceHostId?: unknown,
+    holdPrivateInjections = false,
   ): ExternalQueuedSubmission {
     input = restoreExternalSkillInput(input);
     if (presentationInput) presentationInput = restoreExternalSkillInput(presentationInput);
@@ -103,6 +105,7 @@ export class ExternalThreadQueue {
           JSON.stringify(existing.presentationInput) !== JSON.stringify(presentationInput ?? null)
         )
           throw new Error("Message ID was already used with different input");
+        if (holdPrivateInjections) existing.holdPrivateInjections = true;
         return structuredClone(existing);
       }
     }
@@ -115,6 +118,7 @@ export class ExternalThreadQueue {
       input: structuredClone(input),
       presentationInput: presentationInput ? structuredClone(presentationInput) : null,
       sourceHostId: typeof sourceHostId === "string" ? sourceHostId : null,
+      ...(holdPrivateInjections ? { holdPrivateInjections: true } : {}),
     };
     state.items.push(item);
     if (clientUserMessageId) {
@@ -132,6 +136,7 @@ export class ExternalThreadQueue {
     itemId: string,
     input: JsonObject[],
     presentationInput?: JsonObject[],
+    holdPrivateInjections = false,
   ): ExternalQueuedSubmission | null {
     input = restoreExternalSkillInput(input);
     if (presentationInput) presentationInput = restoreExternalSkillInput(presentationInput);
@@ -140,10 +145,12 @@ export class ExternalThreadQueue {
     if (!item) return null;
     item.input = structuredClone(input);
     item.presentationInput = presentationInput ? structuredClone(presentationInput) : null;
+    if (holdPrivateInjections) item.holdPrivateInjections = true;
     const receipt = this.#receipts.get(this.#receiptKey(threadId, item.clientUserMessageId));
     if (receipt) {
       receipt.input = structuredClone(input);
       receipt.presentationInput = presentationInput ? structuredClone(presentationInput) : null;
+      if (item.holdPrivateInjections) receipt.holdPrivateInjections = true;
     }
     return structuredClone(item);
   }

@@ -41,6 +41,7 @@ export {
   WEB_CONNECT_DEVICES_METHOD,
   WEB_FOLLOW_PROJECTION_KEYS,
   WEB_HANDOFF_PROJECTION,
+  WEB_HANDOFF_STATE_PROJECTION,
   WEB_OPEN_METHOD,
   webToolOutputPreviews,
   type WebConnectDevicesAllowedMethod,
@@ -49,6 +50,8 @@ export {
   type WebTurnFileSummary,
 } from "./web-constants.js";
 export * from "./thread-handoff.js";
+export * from "./handoff-return.js";
+export type { WebHandoffState } from "./web-handoff-state.js";
 export {
   BUILTIN_ROLE_AVATAR_IDS,
   ROLE_ACCENT_COLORS,

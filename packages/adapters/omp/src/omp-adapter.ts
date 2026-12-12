@@ -37,6 +37,7 @@ import {
   type HarnessThinkingOptionId,
   type InspectHarnessInput,
   type HostAgentMessageItem,
+  type HostApprovalAction,
   type HostApprovalInteraction,
   type HostCommand,
   type HostCommandExecutionItem,
@@ -45,6 +46,7 @@ import {
   type HostFileChange,
   type HostItem,
   type HostItemOutcome,
+  type HostQuestion,
   type HostQuestionInteraction,
   type HostReasoningItem,
   type HostSubagentStatus,
@@ -227,6 +229,81 @@ interface ActiveTool {
   nativeName: string;
   arguments: JsonValue;
   startedAtMs: number;
+}
+
+function approvalActions(
+  request: Extract<OmpInteractionRequest, { method: "select" }>,
+): HostApprovalAction[] | undefined {
+  const { options, approval } = request;
+  const legacy = options.length === 2 && options[0] === "Approve" && options[1] === "Deny";
+  if (!(approval ?? legacy)) return;
+
+  // With cached grants "Approve" can persist a choice. Only "Approve Once" is single-use there.
+  const once = options.includes("Approve Once") ? "Approve Once" : "Approve";
+  if (!options.includes(once) || !options.includes("Deny")) return;
+  const actions: HostApprovalAction[] = [];
+  for (const [index, label] of options.entries()) {
+    if (label === once) actions.push({ id: "allow-once", label, effect: "allowOnce" });
+    else if (label === "Deny") actions.push({ id: "deny", label, effect: "deny" });
+    else if (
+      /^Approve .+ for this session$/u.test(label) ||
+      (once === "Approve Once" && /^Approve(?: File| Directory: .+)?$/u.test(label))
+    ) {
+      actions.push({ id: `session-${index}`, label, effect: "allowForSession" });
+    } else if (
+      once === "Approve Once" &&
+      /^Always Approve(?: File| Directory: .+)?$/u.test(label)
+    ) {
+      actions.push({ id: `always-${index}`, label, effect: "allowAlways" });
+    } else return;
+  }
+  return actions;
+}
+
+function ompQuestions(request: OmpInteractionRequest): HostQuestion[] {
+  if (request.method === "form") return request.form.questions;
+  const base = { id: "answer", prompt: request.title, optional: false };
+  if (request.method === "select") {
+    return [
+      {
+        ...base,
+        type: "choice",
+        multiple: false,
+        allowOther: false,
+        options: request.options.map((option, index) => {
+          const description = request.optionDetails?.[index]?.description;
+          return { value: option, label: option, ...(description ? { description } : {}) };
+        }),
+      },
+    ];
+  }
+  if (request.method === "confirm") {
+    return [
+      {
+        ...base,
+        type: "choice",
+        prompt: request.message || request.title,
+        options: [
+          { value: "yes", label: "Yes" },
+          { value: "no", label: "No" },
+        ],
+        multiple: false,
+        allowOther: false,
+      },
+    ];
+  }
+  return [
+    {
+      ...base,
+      type: "text",
+      multiline: request.method === "editor",
+      secret: false,
+      ...(request.method === "input" && request.placeholder
+        ? { placeholder: request.placeholder }
+        : {}),
+      ...(request.method === "editor" && request.prefill ? { prefill: request.prefill } : {}),
+    },
+  ];
 }
 
 interface ActiveInteraction {
@@ -1871,9 +1948,10 @@ class OmpHarnessSession implements HarnessSession {
       }
       const validation = validateHostApprovalResponse(pending.interaction, command.response);
       if (validation) return { ok: false, error: validation };
+      const { actionId } = command.response;
       response = {
         requestId: pending.nativeRequest.requestId,
-        value: command.response.actionId === "allow-once" ? "Approve" : "Deny",
+        value: pending.interaction.actions.find((action) => action.id === actionId)!.label,
       };
     } else {
       if (command.response.type !== "question") {
@@ -1891,6 +1969,15 @@ class OmpHarnessSession implements HarnessSession {
       const answers = command.response.answers.answer ?? [];
       if (command.response.cancelled) {
         response = { requestId: pending.nativeRequest.requestId, cancelled: true };
+      } else if (pending.nativeRequest.method === "form") {
+        const data = pending.nativeRequest.form.decode(command.response.answers);
+        if (!data) {
+          return {
+            ok: false,
+            error: { code: "invalidRequest", message: "Invalid Omp form answer", retryable: false },
+          };
+        }
+        response = { requestId: pending.nativeRequest.requestId, data };
       } else if (pending.nativeRequest.method === "confirm") {
         response = {
           requestId: pending.nativeRequest.requestId,
@@ -2462,83 +2549,31 @@ class OmpHarnessSession implements HarnessSession {
       throw new Error("Omp Interaction started more than once");
     }
     const interactionId = hostInteractionIdSchema.parse(randomUUID());
+    const base = {
+      interactionId,
+      turnId: active.command.turnId,
+      ...(request.timeoutMs !== undefined
+        ? { expiresAt: new Date(Date.now() + request.timeoutMs).toISOString() }
+        : {}),
+    };
+    const actions = request.method === "select" ? approvalActions(request) : undefined;
     let interaction: HostApprovalInteraction | HostQuestionInteraction;
-    if (
-      request.method === "select" &&
-      request.options.length === 2 &&
-      request.options[0] === "Approve" &&
-      request.options[1] === "Deny"
-    ) {
+    if (request.method === "select" && actions) {
       interaction = {
+        ...base,
         type: "approval",
-        interactionId,
-        turnId: active.command.turnId,
         title: request.title,
         subject: { type: "nativeAction" },
-        actions: [
-          { id: "allow-once", label: "Approve", effect: "allowOnce" },
-          { id: "deny", label: "Deny", effect: "deny" },
-        ],
-        ...(request.timeoutMs !== undefined
-          ? { expiresAt: new Date(Date.now() + request.timeoutMs).toISOString() }
-          : {}),
+        actions,
       };
     } else {
-      const question =
-        request.method === "select"
-          ? {
-              id: "answer",
-              type: "choice" as const,
-              prompt: request.title,
-              options: request.options.map((option, index) => ({
-                value: option,
-                label: option,
-                ...(request.optionDetails?.[index]?.description
-                  ? { description: request.optionDetails[index].description }
-                  : {}),
-              })),
-              multiple: false,
-              allowOther: false,
-              optional: false,
-            }
-          : request.method === "confirm"
-            ? {
-                id: "answer",
-                type: "choice" as const,
-                prompt: request.message || request.title,
-                options: [
-                  { value: "yes", label: "Yes" },
-                  { value: "no", label: "No" },
-                ],
-                multiple: false,
-                allowOther: false,
-                optional: false,
-              }
-            : {
-                id: "answer",
-                type: "text" as const,
-                prompt: request.title,
-                multiline: request.method === "editor",
-                secret: false,
-                optional: false,
-                ...(request.method === "input" && request.placeholder
-                  ? { placeholder: request.placeholder }
-                  : {}),
-                ...(request.method === "editor" && request.prefill
-                  ? { prefill: request.prefill }
-                  : {}),
-              };
       const associatedTool = active.tools.size === 1 ? [...active.tools.values()][0] : undefined;
       interaction = {
+        ...base,
         type: "question",
-        interactionId,
-        turnId: active.command.turnId,
         ...(associatedTool ? { itemId: associatedTool.item.itemId } : {}),
         title: "OMP",
-        questions: [question],
-        ...(request.timeoutMs !== undefined
-          ? { expiresAt: new Date(Date.now() + request.timeoutMs).toISOString() }
-          : {}),
+        questions: ompQuestions(request),
       };
     }
     active.interactions.set(interactionId, { interaction, nativeRequest: request });

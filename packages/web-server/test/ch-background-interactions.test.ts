@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { it } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import type { ClientInteraction } from "@codexhost/shared-contracts";
+import { ChInteractions } from "../src/ch-interactions.ts";
 import { ChSessions } from "../src/ch-sessions.ts";
 import type { PeerChHostClient } from "../src/peer-ch-host-client.ts";
 import { PeerThreadSource } from "../src/peer-thread-source.ts";
@@ -97,6 +98,55 @@ function makeQuestion(threadId: string, requestId: string | number): ClientInter
     },
   };
 }
+
+it("answers only an explicit Web dismissal, not a client abort or a withdrawn question", async (t) => {
+  const host = new FakeChChannel();
+  host.add("thread", "/synthetic");
+  host.pending = ["aborted", "dismissed", "async", "mcp", "withdrawn"].map((id) =>
+    makeQuestion("thread", id),
+  );
+  host.pending[2]!.request = {
+    method: "request_user_input_async",
+    params: { questionItemId: "q1" },
+  };
+  host.pending[3]!.request = {
+    method: "mcpServer/elicitation/request",
+    params: { requestedSchema: { type: "object", properties: { q1: { type: "string" } } } },
+  };
+  const events = new EventHub("/synthetic");
+  const client = eventSink();
+  events.handler({}, client.sink);
+  t.after(() => client.sink.end());
+  const interactions = new ChInteractions(host.realtime, events, () => {});
+  t.after(() => interactions.clear());
+  interactions.update(await host.snapshot("thread"));
+  const requests = client.frames.filter((frame) => frame.type === "waterfall");
+  const withdrawn = requests.pop();
+  for (const [index, request] of requests.entries()) {
+    const code = index === 0 ? "ASK_ABORTED" : "ASK_CANCELLED";
+    events.settle({
+      eventId: String(request.eventId),
+      outcome: { kind: "rejected", error: { code } },
+    });
+  }
+  await waitFor(() => host.answers.length >= 3);
+  interactions.clear();
+  events.settle({
+    eventId: String(withdrawn?.eventId),
+    outcome: { kind: "rejected", error: { code: "ASK_CANCELLED" } },
+  });
+  await Promise.resolve();
+  assert.deepEqual(host.answers, [
+    { epoch: host.epoch, threadId: "thread", requestId: "dismissed", result: { answers: {} } },
+    {
+      epoch: host.epoch,
+      threadId: "thread",
+      requestId: "async",
+      result: { answers: { q1: { answers: [] } } },
+    },
+    { epoch: host.epoch, threadId: "thread", requestId: "mcp", result: { action: "cancel" } },
+  ]);
+});
 
 it("discovers, answers, and withdraws pending interactions on unwatched local threads without session/follow", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "ch-bg-interactions-"));

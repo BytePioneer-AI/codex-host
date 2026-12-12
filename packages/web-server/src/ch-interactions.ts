@@ -1,6 +1,6 @@
 import type { ClientInteraction, ClientThreadSnapshot } from "@codexhost/shared-contracts";
 import type { ChHostClient } from "./ch-host-client.ts";
-import type { EventHub } from "./transport.ts";
+import { type EventHub, RpcError } from "./transport.ts";
 
 type Answer = { answers?: Array<{ id: string; selected?: string[]; custom?: string }> };
 type ApprovalEffect = "allowOnce" | "allowForSession" | "allowAlways" | "deny";
@@ -202,6 +202,11 @@ function presentation(
         : {}),
     })),
     result(value) {
+      // Native async messages are dismissed with a per-question Skip, not a tool cancellation.
+      if (value === null && pending.request.method === "request_user_input_async")
+        return { answers: { [interaction.questions[0]!.id]: { answers: [] } } };
+      if (value === null && pending.request.method === "mcpServer/elicitation/request")
+        return { action: "cancel" };
       const answers: Record<string, { answers: string[] }> = {};
       for (const answer of (value as Answer | undefined)?.answers ?? []) {
         const question = interaction.questions.find((question) => question.id === answer.id);
@@ -263,33 +268,34 @@ export class ChInteractions {
         (this.sessionVersions.get(sessionId) ?? 0) === sessionVersion &&
         this.sessionEpochs.get(sessionId) === epoch;
       this.pending.set(key, pending);
-      void invocation.result.then(
-        async (answer) => {
-          if (this.pending.get(key) !== pending || !isCurrent()) return;
-          try {
-            await this.host.respond({
-              epoch,
-              requestId: request.requestId,
-              threadId,
-              result: view.result(answer),
-            });
-            if (isCurrent()) this.error(sessionId, null);
-          } catch (error) {
-            if (this.pending.get(key) === pending) this.pending.delete(key);
-            if (!isCurrent()) return;
-            this.error(
-              sessionId,
-              error instanceof Error ? error.message : "Interaction response failed",
-            );
-            // Read-only reconciliation, never resend an answer after an unknown outcome.
-            const current = await this.host.snapshot(threadId).catch(() => undefined);
-            if (current && isCurrent() && current.cursor.epoch === epoch) {
-              this.update(current, sessionId);
-            }
+      const respond = async (answer: unknown) => {
+        if (this.pending.get(key) !== pending || !isCurrent()) return;
+        try {
+          await this.host.respond({
+            epoch,
+            requestId: request.requestId,
+            threadId,
+            result: view.result(answer),
+          });
+          if (isCurrent()) this.error(sessionId, null);
+        } catch (error) {
+          if (this.pending.get(key) === pending) this.pending.delete(key);
+          if (!isCurrent()) return;
+          this.error(
+            sessionId,
+            error instanceof Error ? error.message : "Interaction response failed",
+          );
+          // Read-only reconciliation, never resend an answer after an unknown outcome.
+          const current = await this.host.snapshot(threadId).catch(() => undefined);
+          if (current && isCurrent() && current.cursor.epoch === epoch) {
+            this.update(current, sessionId);
           }
-        },
-        () => {},
-      );
+        }
+      };
+      void invocation.result.then(respond, (error: unknown) => {
+        // Only an explicit dismissal answers the Host; withdrawing a card is not a reply.
+        if (error instanceof RpcError && error.code === "ASK_CANCELLED") return respond(null);
+      });
     }
     this.pruneSessionTracking();
   }

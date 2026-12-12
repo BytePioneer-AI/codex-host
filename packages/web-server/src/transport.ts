@@ -628,7 +628,7 @@ export class EventHub {
   settle(value: {
     clientId?: string;
     eventId?: string;
-    outcome?: { kind?: string; value?: unknown; error?: { message?: string } };
+    outcome?: { kind?: string; value?: unknown; error?: { code?: string; message?: string } };
   }): null {
     const waterfall = this.pending.get(String(value.eventId ?? ""));
     if (waterfall === undefined) return null;
@@ -643,7 +643,9 @@ export class EventHub {
       if (clientId !== value.clientId) sink.push({ type: "cancel", eventId: waterfall.eventId });
     }
     if (outcome?.kind === "rejected")
-      waterfall.reject(new Error(outcome.error?.message ?? "rejected"));
+      waterfall.reject(
+        new RpcError(outcome.error?.code ?? "rejected", outcome.error?.message ?? "rejected"),
+      );
     else waterfall.resolve(outcome?.value);
     return null;
   }

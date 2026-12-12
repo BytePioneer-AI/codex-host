@@ -290,11 +290,16 @@ cpSync(
   join(repoRoot, "node_modules/werift/THIRD_PARTY_LICENSES_LIBWEBRTC.txt"),
   join(out, "licenses/werift-libwebrtc-NOTICES.txt"),
 );
-for (const [name, file] of [
-  ["js-yaml", "LICENSE"],
-  ["import-meta-resolve", "license"],
+for (const [name, file, license] of [
+  ["js-yaml", "LICENSE", "MIT"],
+  ["import-meta-resolve", "license", "MIT"],
+  ["entities", "LICENSE", "BSD-2-Clause"],
+  ["parse5", "LICENSE", "MIT"],
 ] as const) {
-  cpSync(join(repoRoot, "node_modules", name, file), join(out, "licenses", `${name}-MIT.txt`));
+  cpSync(
+    join(repoRoot, "node_modules", name, file),
+    join(out, "licenses", `${name}-${license}.txt`),
+  );
 }
 for (const [name, file] of [
   ["@deepseek-ai/libreoffice-kit", "LICENSE"],

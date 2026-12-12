@@ -656,6 +656,7 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
         control: this.#control,
         eventGateway: this.#events,
         modelCatalog: catalog,
+        refreshModelCatalog: () => this.#loadCatalog(true),
         permissionModes,
         sessionId,
         flushSession: () => this.#connection.flushSession(sessionId),

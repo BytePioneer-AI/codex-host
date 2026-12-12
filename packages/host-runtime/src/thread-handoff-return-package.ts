@@ -138,13 +138,14 @@ export function buildHandoffReturn(input: {
     );
   if (!latest)
     throw new DelegationControlError("INVALID_ARGUMENT", "The source Thread has no finished Turn.");
-  const completedId = source.turns.findLast((turn) => turn.status === "completed")?.id;
-  const lastTurnId =
-    typeof completedId === "string" ? hostTurnIdSchema.parse(completedId) : undefined;
+  const parsedTurnId = hostTurnIdSchema.safeParse(latest.id);
+  if (!parsedTurnId.success)
+    throw new DelegationControlError("UNSUPPORTED", "The latest source Turn has no stable ID.");
+  const lastTurnId = parsedTurnId.data;
   if (params.lastTurnId !== undefined && params.lastTurnId !== lastTurnId)
     throw new DelegationControlError(
       "CONFLICT",
-      "The last completed source Turn changed. Reopen the preview.",
+      "The last source Turn changed. Reopen the preview.",
     );
 
   const parallel =
@@ -256,5 +257,5 @@ export function buildHandoffReturn(input: {
     preview,
     createdAtMs: Math.max(Date.now(), edges.at(-1)!.createdAtMs),
   });
-  return { handoffReturn, legCount: lastByLeg.size, ...(lastTurnId ? { lastTurnId } : {}) };
+  return { handoffReturn, legCount: lastByLeg.size, lastTurnId };
 }

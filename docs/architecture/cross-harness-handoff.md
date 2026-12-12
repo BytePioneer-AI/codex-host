@@ -44,7 +44,7 @@
 
 打开已经交出工作的会话时，Web 在输入框上方显示当前主对话的标题、Agent 和可用的模型名称。用户可以打开主对话，也可以选择「交回此对话」。确认框从 Host 读取本次增量包的预览、参与棒数和轮数。若来源仍坐在目标原先的群成员座位上，确认框还提供换回座位的开关。提交失败时，确认框保留宿主错误。成功后，目标记录显示可展开的「上下文交回」，来源记录提供返回目标的链接。Desktop 的入口复用当前 Composer 和 Host 连接。
 
-交回支持官方 Codex 和本机的外部 Harness。Host RPC 为 `codexhost/thread/handoff/return`，公开接口为 `POST /v1/thread/handoff/return`。两端必须存在且不同，目标必须是曾承担这项工作的链成员、尚未归档且空闲。待回答问题和待审批请求也会阻止交回。来源最后一轮须已结束。提供 `lastTurnId` 时，Host 核对来源最近一次完成的轮次。预览使用只读 Host RPC `codexhost/thread/handoff/return/preview`。CLI 可指定来源、目标、用于并发校验的轮次，以及是否换回群成员座位。
+交回支持官方 Codex 和本机的外部 Harness。Host RPC 为 `codexhost/thread/handoff/return`，公开接口为 `POST /v1/thread/handoff/return`。两端必须存在且不同，目标必须是曾承担这项工作的链成员、尚未归档且空闲。待回答问题和待审批请求也会阻止交回。来源最后一轮须已结束。提供 `lastTurnId` 时，Host 核对来源最后一轮的 ID，包括中断或失败的轮次。预览之后新增任何一轮都需要重新确认。预览使用只读 Host RPC `codexhost/thread/handoff/return/preview`。CLI 可指定来源、目标、用于并发校验的轮次，以及是否换回群成员座位。
 
 ```sh
 codexhost thread handback <source> --to <target> [--last-turn-id <turn>] [--rebind-group-members]

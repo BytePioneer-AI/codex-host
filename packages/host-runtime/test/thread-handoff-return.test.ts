@@ -113,6 +113,17 @@ describe("handoff return", () => {
     expect(preview).not.toMatch(/first trip|intermediate progress|also produced/u);
   });
 
+  it.each(["interrupted", "failed"])("pins the preview to the latest %s source Turn", (status) => {
+    const last = turn("last-settled", 60, "check progress", "partial output", status);
+    const rows = [...histories.slice(0, 2), history(source, [last])];
+    expect(build(rows).lastTurnId).toBe("last-settled");
+    const prior = build().lastTurnId;
+    const advanced = [...histories.slice(0, 2), history(source, [...histories[2]!.turns, last])];
+    expect(() => build(advanced, links, { lastTurnId: prior })).toThrow(
+      expect.objectContaining({ code: "CONFLICT" }),
+    );
+  });
+
   it("retains a plugin Thread's first new user request even when it is a Markdown document", () => {
     const task = "# Changelog\n\n## Scope\nAlso verify the migration guide.";
     const rows = [histories[0]!, histories[1]!, history(source, [turn("work", 40, task, "done")])];
@@ -139,7 +150,7 @@ describe("handoff return", () => {
   it.each([
     ["identical endpoints", { sourceThreadId: origin }, /different/i],
     ["already returned", { sourceThreadId: middle, targetThreadId: source }, /head/i],
-    ["stale turn", { lastTurnId: "earlier" }, /last completed/i],
+    ["stale turn", { lastTurnId: "earlier" }, /last source Turn/i],
   ])("rejects %s", (_label, params, message) => {
     expect(() => build(histories, links, params as object)).toThrow(message as RegExp);
   });

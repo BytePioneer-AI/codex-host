@@ -367,7 +367,9 @@ const TOOLS: Tool[] = [
       type: "object",
       properties: {
         ...localHandoffThreads,
-        lastTurnId: string("Expected last completed Turn in the source Thread"),
+        lastTurnId: string(
+          "Expected last Turn in the source Thread, including an interrupted or failed Turn",
+        ),
         rebindGroupMembers: {
           type: "boolean",
           description: "Restore the target Thread's original group seats",

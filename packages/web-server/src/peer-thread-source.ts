@@ -47,6 +47,7 @@ export interface PeerThreadSourceOptions {
   onCatalogChanged(): unknown;
   onThreadChanged(threadId: string): unknown;
   onThreadInteraction?: (threadId: string) => unknown;
+  onThreadStatusChanged?: (threadId: string) => unknown;
   onThreadConfigurationChanged?: (threadId: string) => void;
   onUsageChanged?: (threadId: string) => void;
   onCatalogInspectionChanged?: () => void;
@@ -220,6 +221,9 @@ export class PeerThreadSource {
         },
         interaction: async (threadId) => {
           await options.onThreadInteraction?.(threadId);
+        },
+        status: async (threadId) => {
+          await options.onThreadStatusChanged?.(threadId);
         },
         usage: (threadId) => {
           options.onUsageChanged?.(threadId);

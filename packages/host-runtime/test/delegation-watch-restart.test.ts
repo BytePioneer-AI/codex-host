@@ -218,7 +218,16 @@ describe("DelegationWatchService across a Host Runtime restart", () => {
     }
   });
 
-  it("resumes an unsent watch-all after the handback notice checkpoint fails", async () => {
+  it.each([
+    {
+      name: "resumes an unsent watch-all after the handback notice checkpoint fails",
+      dispatch: false,
+    },
+    {
+      name: "sends watch-all summaries alone if the final handback dispatch checkpoint fails",
+      dispatch: true,
+    },
+  ])("$name", async ({ dispatch }) => {
     const store = memoryStore();
     const fake = runtime({ source: { status: "completed" }, child: { status: "running" } });
     const sets = new Map<string, PersistedWatchSet>();
@@ -244,7 +253,7 @@ describe("DelegationWatchService across a Host Runtime restart", () => {
       let noticePreparationFailed = false;
       const save = store.save.bind(store);
       store.save = async (record) => {
-        if (record.handoffNotice && record.delivering) {
+        if (record.handoffNotice && !record.mailDelivered && !!record.delivering === dispatch) {
           noticePreparationFailed = true;
           throw new Error("notice checkpoint failed");
         }
@@ -254,18 +263,68 @@ describe("DelegationWatchService across a Host Runtime restart", () => {
       watches.nudge("child");
       await vi.advanceTimersByTimeAsync(2 * POLL_MS);
       expect(noticePreparationFailed).toBe(true);
-      expect(fake.sent).toEqual([]);
+      if (dispatch) {
+        expect(fake.sent).toHaveLength(1);
+        expect(fake.sent[0]?.message).not.toContain("thread://target");
+        for (const set of setsBefore)
+          expect(fake.sent[0]?.message).toContain(`Watch set ${set.watchSetId}:`);
+      } else expect(fake.sent).toEqual([]);
       const durableStates = setsBefore.map(({ watchSetId }) => sets.get(watchSetId)?.deliveryState);
       watches.close();
       store.save = save;
       watches = new DelegationWatchService(fake, options);
       await vi.advanceTimersByTimeAsync(2 * POLL_MS);
       expect(fake.sent).toHaveLength(1);
-      for (const set of setsBefore)
-        expect(fake.sent[0]?.message).toContain(`Watch set ${set.watchSetId}:`);
-      expect(fake.sent[0]?.message).toContain("thread://target");
-      expect(durableStates).toEqual(["pendingDelivery", "pendingDelivery"]);
+      if (dispatch) {
+        expect(durableStates).toEqual([undefined, undefined]);
+        fake.update("child", { status: "running", turnId: "new" });
+        await watches.watch({ threadId: "child", notifyThreadId: "source", timeoutMs: 60_000 });
+        fake.update("child", { status: "completed" });
+        await vi.advanceTimersByTimeAsync(2 * POLL_MS);
+        expect(fake.sent).toHaveLength(2);
+      } else {
+        for (const set of setsBefore)
+          expect(fake.sent[0]?.message).toContain(`Watch set ${set.watchSetId}:`);
+        expect(durableStates).toEqual(["pendingDelivery", "pendingDelivery"]);
+      }
+      expect(fake.sent.at(-1)?.message).toContain("thread://target");
     } finally {
+      watches.close();
+    }
+  });
+
+  it("recovers a prepared handback notice when the Host exits during batch persistence", async () => {
+    const store = memoryStore();
+    const fake = runtime({ source: { status: "completed" }, child: { status: "running" } });
+    let watches = service(fake, store);
+    const paused = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    try {
+      await watches.handoffNotifications("source", "target", "interrupted-prepare");
+      await watches.watch({ threadId: "child", notifyThreadId: "source", timeoutMs: 60_000 });
+      const save = store.save.bind(store);
+      store.save = async (record) => {
+        if (record.threadId === "child" && record.delivering) {
+          paused.resolve();
+          await release.promise;
+        }
+        await save(record);
+      };
+      fake.update("child", { status: "completed" });
+      await vi.advanceTimersByTimeAsync(POLL_MS);
+      await paused.promise;
+      expect(fake.sent).toEqual([]);
+      const snapshot = memoryStore();
+      for (const record of store.records.values()) await snapshot.save(structuredClone(record));
+      watches.close();
+      release.resolve();
+      watches = service(fake, snapshot);
+      await vi.advanceTimersByTimeAsync(2 * POLL_MS);
+      expect(fake.sent.map(({ message }) => message)).toEqual([
+        expect.stringContaining("thread://target"),
+      ]);
+    } finally {
+      release.resolve();
       watches.close();
     }
   });

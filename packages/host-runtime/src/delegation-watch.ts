@@ -1767,21 +1767,15 @@ export class DelegationWatchService {
     if (pending.length === 0) return;
     const client = originClientName(notifyThreadId);
     if (client === undefined && !(await this.#subscriberReady(notifyThreadId, pending))) return;
-    pending = this.#expirePending(
-      pending.filter(
-        (watch) => watch.notifyThreadId === notifyThreadId && this.#deliverable(watch),
-      ),
-    );
+    const eligible = (watch: Watch) =>
+      watch.notifyThreadId === notifyThreadId && this.#deliverable(watch);
+    pending = this.#expirePending(pending.filter(eligible));
     if (pending.length === 0) return;
     let candidate: PersistedWatch | undefined;
     if (client === undefined && this.#handoffNotices.active.has(notifyThreadId)) {
       candidate = await this.#enqueue(() => this.#handoffNotices.prepare(notifyThreadId));
       // A handback may have moved the batch while its passive notice was being saved.
-      pending = this.#expirePending(
-        pending.filter(
-          (watch) => watch.notifyThreadId === notifyThreadId && this.#deliverable(watch),
-        ),
-      );
+      pending = this.#expirePending(pending.filter(eligible));
     }
     for (const watch of pending) watch.delivering = true;
     try {
@@ -1791,29 +1785,36 @@ export class DelegationWatchService {
         delete w.delivering;
         if (w.barrier) w.barrier.record.deliveryState = "pendingDelivery";
       }
-      if (candidate) {
-        const notice = candidate;
-        await this.#enqueue(() => this.#handoffNotices.rejected(notice));
-      }
       throw error;
     }
-    for (const watch of pending) {
-      if (watch.notifyThreadId !== notifyThreadId || !this.#deliverable(watch)) {
-        delete watch.delivering;
-        void this.#persist(watch);
+    const recheck = () => {
+      for (const watch of pending) {
+        if (!eligible(watch)) {
+          delete watch.delivering;
+          void this.#persist(watch);
+        }
       }
+      pending = this.#expirePending(pending.filter(eligible));
+    };
+    recheck();
+    let notice: PersistedWatch | undefined;
+    if (pending.length && candidate) {
+      const prepared = candidate;
+      notice = await this.#enqueue(() =>
+        this.#handoffNotices.dispatch(prepared, () =>
+          pending.some(
+            (watch) => eligible(watch) && Date.now() < (watch.deliveryDeadline ?? Infinity),
+          ),
+        ),
+      );
+      recheck();
+      if (notice && this.#handoffNotices.active.get(notifyThreadId) !== notice) notice = undefined;
     }
-    pending = this.#expirePending(
-      pending.filter(
-        (watch) => watch.notifyThreadId === notifyThreadId && this.#deliverable(watch),
-      ),
-    );
-    const notice =
-      candidate && this.#handoffNotices.active.get(notifyThreadId) === candidate
-        ? candidate
-        : undefined;
-    if (pending.length === 0) {
-      if (notice) await this.#enqueue(() => this.#handoffNotices.rejected(notice));
+    if (!pending.length) {
+      if (notice) {
+        const unsent = notice;
+        await this.#enqueue(() => this.#handoffNotices.rejected(unsent));
+      }
       return;
     }
     const receiver =

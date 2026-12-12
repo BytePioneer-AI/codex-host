@@ -116,7 +116,22 @@ export class HandoffNotices {
     const notice = this.active.get(source);
     // A retry checkpoint must clear the previous refusal before this notice can join another wake.
     if (!notice || this.#settling.has(notice.id)) return;
-    await this.store?.save({ ...notice, delivering: true });
+    // This checkpoint precedes the batch writes. The notice is still eligible after a restart.
+    await this.store?.save({ ...notice });
+    return notice;
+  }
+
+  async dispatch(notice: PersistedWatch, hasPending: () => boolean) {
+    if (this.active.get(notice.threadId) !== notice || !hasPending()) return;
+    const stale = new Error("The handback notice batch changed");
+    try {
+      await this.store?.save({ ...notice, delivering: true }, () => {
+        if (!hasPending()) throw stale;
+      });
+    } catch (error) {
+      if (error !== stale) this.diagnose(error);
+      return;
+    }
     notice.delivering = true;
     return notice;
   }

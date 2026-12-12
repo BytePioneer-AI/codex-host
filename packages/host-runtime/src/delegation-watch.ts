@@ -18,6 +18,7 @@ import { randomUUID } from "node:crypto";
 import {
   formatThreadWatchNotice,
   type ThreadHandoffReboundWatch,
+  type ThreadHandoffInFlightWatch,
   type ThreadHandoffWatchRebindFailure,
 } from "@codexhost/shared-contracts";
 
@@ -699,15 +700,27 @@ export class DelegationWatchService {
     const hold = { ...Promise.withResolvers<void>(), applying: false };
     this.#rebindHolds.set(source, hold);
     const { subscriptions, items } = this.#rebindSnapshot(source);
-    const inFlightWatches = subscriptions
-      .filter((item) => item.inFlight)
-      .map(({ identity }) => ({ ...identity, reason: "Notification send already started" }));
-    const inFlightIds = new Set(inFlightWatches.map((item) => item.id));
+    const inFlightWatches: ThreadHandoffInFlightWatch[] = [];
+    const inFlightIds = new Set<string>();
+    const retainInFlight = ({ identity, inFlight }: (typeof subscriptions)[number]) => {
+      if (!inFlight || inFlightIds.has(identity.id)) return;
+      inFlightIds.add(identity.id);
+      inFlightWatches.push({ ...identity, reason: "Notification send already started" });
+    };
+    const cut = (active: typeof subscriptions) => {
+      active.forEach(retainInFlight);
+      // A send can finish and disappear from the live rows while injection is being accepted.
+      return {
+        watchIds: [...new Set([...active.map(({ identity }) => identity.id), ...inFlightIds])],
+        inFlightWatches: [...inFlightWatches],
+      };
+    };
     const movedSets: Barrier[] = [];
     let needsImmediateTick = subscriptions.length > 0;
     return {
       items,
-      watchIds: subscriptions.map(({ identity }) => identity.id),
+      ...cut(subscriptions),
+      snapshotForReturn: () => cut(this.#handoffSubscriptions(source)),
       release: () => {
         if (this.#rebindHolds.get(source) !== hold) return;
         this.#rebindHolds.delete(source);
@@ -740,13 +753,8 @@ export class DelegationWatchService {
           for (const item of active) {
             const { identity, previousState } = item;
             if (!movingIds.has(identity.id)) continue;
-            if (item.inFlight || inFlightIds.has(identity.id)) {
-              if (item.inFlight && !inFlightIds.has(identity.id)) {
-                inFlightIds.add(identity.id);
-                inFlightWatches.push({ ...identity, reason: "Notification send already started" });
-              }
-              continue;
-            }
+            retainInFlight(item);
+            if (inFlightIds.has(identity.id)) continue;
             try {
               this.#closeAbort.signal.throwIfAborted();
               const checkTarget = () => {

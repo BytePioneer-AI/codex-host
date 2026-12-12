@@ -143,6 +143,10 @@ describe("delegation watch handoff", () => {
       completeSend.resolve();
       await vi.advanceTimersByTimeAsync(0);
       expect(store.records.has(flight.id)).toBe(false);
+      expect(handoff.inFlightWatches).toMatchObject([{ id: flight.id }]);
+      const cut = handoff.snapshotForReturn();
+      expect(cut.watchIds).toContain(flight.id);
+      expect(cut.inFlightWatches).toEqual(handoff.inFlightWatches);
       const result = await handoff.apply("new");
       expect(result.watchRebindFailures).toEqual([]);
       expect(result.inFlightWatches).toEqual([
@@ -353,6 +357,11 @@ describe("delegation watch handoff", () => {
       await vi.advanceTimersByTimeAsync(100);
       expect(api.send).not.toHaveBeenCalled();
       await service.watch({ threadId: "late-child", notifyThreadId: "old", timeoutMs: 5000 });
+      expect(hold.watchIds).toEqual(["child"]);
+      expect(hold.snapshotForReturn()).toEqual({
+        watchIds: [...store.records.keys()],
+        inFlightWatches: [],
+      });
       await expect(hold.apply("new")).resolves.toMatchObject({
         reboundWatches: [{ threadId: "child" }, { threadId: "late-child" }],
       });

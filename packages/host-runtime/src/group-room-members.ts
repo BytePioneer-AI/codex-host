@@ -87,6 +87,18 @@ function newHandle(base: string, taken: ReadonlySet<string>): string {
 
 const RESERVED_MENTION_NAMES = new Set(["all", "所有人"]);
 
+/** A remote seat with the same IDs is reportable on handback, but only a local seat can move. */
+export function handoffSeatHost(
+  member: GroupMember,
+  sourceThreadId: HostThreadId,
+  formerThreadId?: HostThreadId,
+): "local" | "remote" | undefined {
+  if (member.status === "removed" || member.threadId !== sourceThreadId) return;
+  if (formerThreadId !== undefined && !member.formerThreadIds?.includes(formerThreadId)) return;
+  if (member.hostId === undefined) return "local";
+  return formerThreadId === undefined ? undefined : "remote";
+}
+
 export function validateGroupRoster(room: GroupRoom): void {
   const active = room.members.filter((m) => m.status !== "removed");
   if (active.some((m) => m.handle === "all"))

@@ -86,6 +86,7 @@ import { GroupWakeSuperseded } from "./group-native-turns.js";
 import type { GroupTurnFinalResult } from "./group-turn-text.js";
 import {
   planGroupMember,
+  handoffSeatHost,
   validateGroupRoster,
   type GroupMemberThreads,
   type NewGroupThread,
@@ -1808,13 +1809,12 @@ export class GroupRoomHost {
   }
 
   /**
-   * Rebind every non-removed group member seat currently pointing at `sourceThreadId`
-   * to the freshly handed-off `targetThread`, preserving seat identity, sidebar visibility,
-   * unread message cursor, and queued wakes while returning per-room failures explicitly.
+   * Move local seats on handoff or handback, preserving seat identity, sidebar visibility,
+   * the unread message cursor and queued wakes. Handback requires a former binding to the target.
    */
   async rebindThreadsForHandoff(input: {
     sourceThreadId: HostThreadId;
-    targetThread: { threadId: HostThreadId; harnessId: HarnessId };
+    targetThread: { threadId: HostThreadId; harnessId: HarnessId; cwd?: string | undefined };
     returnToFormerSeat?: boolean;
     handbackInjection?: number;
     expectedGroupMember?: ThreadHandoffExpectedGroupMember | undefined;
@@ -1849,37 +1849,40 @@ export class GroupRoomHost {
       };
     }
     const expected = input.expectedGroupMember;
-    const matches = (member: GroupMember) =>
-      member.hostId === undefined &&
-      member.status !== "removed" &&
-      member.threadId === input.sourceThreadId &&
-      (!input.returnToFormerSeat ||
-        member.formerThreadIds?.includes(input.targetThread.threadId) === true);
-    const matchingRooms: Array<{
-      roomId: string;
-      roomTitle: string;
-      memberId: string;
-      displayName: string;
-    }> = [];
+    const seatHost = (member: GroupMember) =>
+      handoffSeatHost(
+        member,
+        input.sourceThreadId,
+        input.returnToFormerSeat ? input.targetThread.threadId : undefined,
+      );
+    const matchingRooms: ThreadHandoffReboundGroup[] = [];
+    const failures: ThreadHandoffGroupRebindFailure[] = [];
     for (const room of rooms) {
-      const member =
-        expected?.roomId === room.roomId
-          ? room.members.find((m) => matches(m) && m.memberId === expected.memberId)
-          : room.members.find(matches);
-      if (member) {
-        matchingRooms.push({
+      for (const member of room.members) {
+        if (expected?.roomId === room.roomId && member.memberId !== expected.memberId) continue;
+        const location = seatHost(member);
+        if (location === undefined) continue;
+        const candidate = {
           roomId: room.roomId,
           roomTitle: room.title,
           memberId: member.memberId,
           displayName: member.displayName,
-        });
+        };
+        if (location === "remote") {
+          failures.push({
+            ...candidate,
+            message:
+              "This seat is bound to a remote member. Rebind it manually on the group's coordinating Host.",
+          });
+        } else {
+          matchingRooms.push(candidate);
+        }
       }
     }
     const reboundGroups: ThreadHandoffReboundGroup[] = [];
-    const failures: ThreadHandoffGroupRebindFailure[] = [];
     if (
       expected !== undefined &&
-      !matchingRooms.some(
+      ![...matchingRooms, ...failures].some(
         (candidate) =>
           candidate.roomId === expected.roomId && candidate.memberId === expected.memberId,
       )
@@ -1906,7 +1909,7 @@ export class GroupRoomHost {
           > => {
             const room = await this.options.store.getGroupRoom(candidate.roomId);
             const member = room?.members.find(
-              (m) => m.memberId === candidate.memberId && matches(m),
+              (m) => m.memberId === candidate.memberId && seatHost(m) === "local",
             );
             if (!room || !member) {
               return {
@@ -1968,8 +1971,11 @@ export class GroupRoomHost {
               }
             }
             replaceSeatThread(member, input.targetThread);
-            if (input.returnToFormerSeat && input.handbackInjection !== undefined) {
-              member.handbackInjection = input.handbackInjection;
+            if (input.returnToFormerSeat) {
+              if (input.targetThread.cwd?.trim()) member.cwd = input.targetThread.cwd;
+              else delete member.cwd;
+              if (input.handbackInjection !== undefined)
+                member.handbackInjection = input.handbackInjection;
             }
             member.lastDeliveredSeq = nextDeliveredSeq;
             room.rosterVersion++;

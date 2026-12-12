@@ -30,6 +30,7 @@ import { DelegationControlError } from "./delegation-types.js";
 import { errorMessage, rpcEnvelope } from "./desktop-rpc.js";
 import type { ExternalThreadRepository } from "./external-thread-repository.js";
 import type { GroupRoomHost } from "./group-room-host.js";
+import { handoffSeatHost } from "./group-room-members.js";
 import { handbackRolloutCursor, rolloutContainsHandback } from "./native-handoff-receipt.js";
 import { gitOutput } from "./git-output.js";
 import { buildThreadHandoffChain } from "./thread-handoff-chain.js";
@@ -192,10 +193,7 @@ export class ThreadHandoffReturns {
     });
     const canRebindGroupMembers = rooms.some((room) =>
       room.members.some(
-        (member) =>
-          member.status !== "removed" &&
-          member.threadId === source.threadId &&
-          member.formerThreadIds?.includes(target.threadId),
+        (member) => handoffSeatHost(member, source.threadId, target.threadId) === "local",
       ),
     );
     return {
@@ -390,7 +388,7 @@ export class ThreadHandoffReturns {
         reservations.delete(targetThreadId);
         released.resolve();
       }
-      return await this.#finish(params, handoffReturn, handbackInjection, watches);
+      return await this.#finish(params, handoffReturn, handbackInjection, watches, target.cwd);
     } finally {
       release();
     }
@@ -401,6 +399,7 @@ export class ThreadHandoffReturns {
     handoffReturn: ThreadHandoffReturnMetadata,
     handbackInjection: number | undefined,
     watches?: WatchRebindGuard,
+    knownTargetCwd?: string,
   ): Promise<ThreadHandoffReturnResult> {
     const { sourceThreadId, targetThreadId } = params;
     this.host.changed(targetThreadId);
@@ -408,9 +407,18 @@ export class ThreadHandoffReturns {
     const result: ThreadHandoffReturnResult = { threadId: targetThreadId, handoffReturn };
     if (params.rebindGroupMembers) {
       try {
+        let cwd = knownTargetCwd;
+        if (cwd === undefined) {
+          // A recovered journal has the accepted packet, but no working directory for the seat.
+          try {
+            cwd = (await this.host.history(targetThreadId)).cwd;
+          } catch (error) {
+            this.host.diagnose(error);
+          }
+        }
         const { reboundGroups, failures } = await this.host.groups.rebindThreadsForHandoff({
           sourceThreadId,
-          targetThread: { threadId: targetThreadId, harnessId: handoffReturn.targetHarnessId },
+          targetThread: { threadId: targetThreadId, harnessId: handoffReturn.targetHarnessId, cwd },
           returnToFormerSeat: true,
           ...(typeof handbackInjection === "number" ? { handbackInjection } : {}),
         });

@@ -712,7 +712,27 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
   it.each(["commits", "rejects"] as const)(
     "starts queued external input once the handback %s and releases the reservation",
     async (outcome) => {
-      const fixture = createFixture();
+      const directory = mkdtempSync(path.join(tmpdir(), "queued-handback-"));
+      const writing = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      let pendingTarget: string | undefined;
+      const fixture = createFixture({
+        mappingStoreDirectory: directory,
+        mappingStore: new MappingStore({
+          directory,
+          async beforeReplace(record) {
+            if (
+              record.hostThreadId !== pendingTarget ||
+              !record.pendingInjectedText?.at(-1)?.startsWith("<handoff_context>")
+            )
+              return;
+            pendingTarget = undefined;
+            writing.resolve();
+            await release.promise;
+            if (outcome === "rejects") throw new Error("Synthetic write failure");
+          },
+        }),
+      });
       cleanups.push(() => stopFixture(fixture));
       const target = await startExternalThread(fixture, "codexhost/pi-native", 1);
       await completePiTurn(fixture, target, 2);
@@ -722,17 +742,7 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
       });
       const { threadId: source } = threadHandoffResultSchema.parse(transfer.result);
       await completePiTurn(fixture, source, 4, 1);
-      const writing = Promise.withResolvers<void>();
-      const release = Promise.withResolvers<void>();
-      const append = fixture.mappingStore.appendPendingInjectedText.bind(fixture.mappingStore);
-      vi.spyOn(fixture.mappingStore, "appendPendingInjectedText").mockImplementationOnce(
-        async (...args) => {
-          writing.resolve();
-          await release.promise;
-          if (outcome === "rejects") throw new Error("Synthetic write failure");
-          return append(...args);
-        },
-      );
+      pendingTarget = target;
       const returning = callDesktop(fixture, 5, THREAD_HANDOFF_RETURN_METHOD, {
         sourceThreadId: source,
         targetThreadId: target,

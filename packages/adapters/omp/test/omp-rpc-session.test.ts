@@ -13,6 +13,7 @@ import {
   type OmpRpcProcessAdapter,
   type OmpTurnEvent,
 } from "../src/omp-rpc-session.js";
+import { parseOmpForm } from "../src/omp-form.js";
 import { hookStatus, ompHookSource } from "../src/omp-native-extension.js";
 import { OmpSubagentLifecycle } from "../src/omp-subagent-lifecycle.js";
 import type { HostEvent } from "@codexhost/harness-adapter";
@@ -2829,14 +2830,16 @@ describe("OMP RPC session", () => {
         type: "choice",
         prompt: "Choose & review",
         multiple: true,
-        options: [{ value: "src" }, { value: "docs" }],
+        options: [{ label: "Source" }, { label: "Docs" }],
       },
       { type: "text", prompt: "Note", multiline: true },
     ]);
     const [scope, note] = questions;
-    expect(decode({ [scope!.id]: ["private"] })).toBeNull();
-    expect(decode({ [scope!.id]: ["src", "src"] })).toBeNull();
-    const data = decode({ [scope!.id]: ["src", "custom"], [note!.id]: ["ok"] });
+    if (scope?.type !== "choice") throw new Error("Missing scope choices");
+    const source = scope.options[0]!.value;
+    expect(decode({ [scope.id]: ["private"] })).toBeNull();
+    expect(decode({ [scope.id]: [source, source] })).toBeNull();
+    const data = decode({ [scope.id]: [source, "custom"], [note!.id]: ["ok"] });
     if (!data) throw new Error("Missing answer");
     await session.respondToInteraction({ requestId: "scope", data });
     await turn;
@@ -2848,6 +2851,28 @@ describe("OMP RPC session", () => {
       },
     ]);
     await session.close();
+  });
+
+  it("distinguishes selecting an empty native value from skipping the question", () => {
+    const form = parseOmpForm(`<form><select name="color">
+      <option value="">No preference</option><option value="blue">Blue</option>
+    </select></form>`)!;
+    const question = form.questions[0];
+    if (question?.type !== "choice") throw new Error("Missing color choices");
+    const choice = question.options.find((option) => option.label === "No preference")!;
+    expect(choice.value.trim()).not.toBe("");
+    expect(form.decode({ [question.id]: [choice.value] })).toEqual({ color: "" });
+    expect(form.decode({ [question.id]: [] })).toEqual({});
+  });
+
+  it("uses card overrides before deck labels without changing the verdict", () => {
+    const form = parseOmpForm(`<form><booldeck yes="Keep" no="Pass">
+      <card name="draft" yes="Drop">Discard draft?</card>
+    </booldeck></form>`)!;
+    const question = form.questions[0];
+    if (question?.type !== "choice") throw new Error("Missing verdict");
+    expect(question.options.map((option) => option.label)).toEqual(["Drop", "Pass"]);
+    expect(form.decode({ [question.id]: [question.options[0]!.value] })).toEqual({ draft: true });
   });
 
   it("retains aligned native question descriptions", async () => {

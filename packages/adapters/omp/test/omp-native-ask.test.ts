@@ -138,11 +138,7 @@ describe.skipIf(!native)("OMP native ask", () => {
             if (!question || question.type !== "choice") throw new Error("Missing choice question");
             const selected = question.options.find((option) => option.label.includes("TypeScript"));
             if (!selected) throw new Error("Missing native option");
-            if (usesForm) {
-              expect(selected.value).toBe("ts");
-            } else {
-              expect(selected.description).toBe("Typed JavaScript");
-            }
+            if (!usesForm) expect(selected.description).toBe("Typed JavaScript");
             const result = await session.execute({
               type: "interaction.respond",
               interactionId: output.interaction.interactionId,

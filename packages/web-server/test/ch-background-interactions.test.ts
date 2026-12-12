@@ -102,7 +102,13 @@ function makeQuestion(threadId: string, requestId: string | number): ClientInter
 it("answers only an explicit Web dismissal, not a client abort or a withdrawn question", async (t) => {
   const host = new FakeChChannel();
   host.add("thread", "/synthetic");
-  host.pending = ["aborted", "dismissed", "withdrawn"].map((id) => makeQuestion("thread", id));
+  host.pending = ["aborted", "dismissed", "async", "withdrawn"].map((id) =>
+    makeQuestion("thread", id),
+  );
+  host.pending[2]!.request = {
+    method: "request_user_input_async",
+    params: { questionItemId: "q1" },
+  };
   const events = new EventHub("/synthetic");
   const client = eventSink();
   events.handler({}, client.sink);
@@ -111,21 +117,27 @@ it("answers only an explicit Web dismissal, not a client abort or a withdrawn qu
   t.after(() => interactions.clear());
   interactions.update(await host.snapshot("thread"));
   const requests = client.frames.filter((frame) => frame.type === "waterfall");
-  for (const [index, code] of ["ASK_ABORTED", "ASK_CANCELLED"].entries()) {
+  for (const [index, code] of ["ASK_ABORTED", "ASK_CANCELLED", "ASK_CANCELLED"].entries()) {
     events.settle({
       eventId: String(requests[index]?.eventId),
       outcome: { kind: "rejected", error: { code } },
     });
   }
-  await waitFor(() => host.answers.length > 0);
+  await waitFor(() => host.answers.length >= 2);
   interactions.clear();
   events.settle({
-    eventId: String(requests[2]?.eventId),
+    eventId: String(requests[3]?.eventId),
     outcome: { kind: "rejected", error: { code: "ASK_CANCELLED" } },
   });
   await Promise.resolve();
   assert.deepEqual(host.answers, [
     { epoch: host.epoch, threadId: "thread", requestId: "dismissed", result: { answers: {} } },
+    {
+      epoch: host.epoch,
+      threadId: "thread",
+      requestId: "async",
+      result: { answers: { q1: { answers: [] } } },
+    },
   ]);
 });
 

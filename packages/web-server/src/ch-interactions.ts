@@ -202,6 +202,9 @@ function presentation(
         : {}),
     })),
     result(value) {
+      // Native async messages are dismissed with a per-question Skip, not a tool cancellation.
+      if (value === null && pending.request.method === "request_user_input_async")
+        return { answers: { [interaction.questions[0]!.id]: { answers: [] } } };
       const answers: Record<string, { answers: string[] }> = {};
       for (const answer of (value as Answer | undefined)?.answers ?? []) {
         const question = interaction.questions.find((question) => question.id === answer.id);

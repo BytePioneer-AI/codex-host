@@ -99,7 +99,12 @@ export function parseOmpForm(html: string): OmpForm | null {
   }
 
   const questions: HostQuestion[] = [];
-  const bindings: { name: string; card: boolean; disabled?: Set<string> }[] = [];
+  const bindings: {
+    name: string;
+    card: boolean;
+    choices?: Map<string, string>;
+    disabled?: Set<string>;
+  }[] = [];
   for (const [name, { controls, context }] of fields) {
     const control = controls[0]!;
     const tag = control.tagName;
@@ -116,6 +121,7 @@ export function parseOmpForm(html: string): OmpForm | null {
     const binding = { name, card: tag === "card" };
     if (tag === "card") {
       const deck = ancestor(control, "booldeck");
+      const side = (key: string) => attr(control, key)?.trim() || (deck && attr(deck, key)?.trim());
       bindings.push(binding);
       questions.push({
         id,
@@ -125,8 +131,8 @@ export function parseOmpForm(html: string): OmpForm | null {
         optional: true,
         allowOther: false,
         options: [
-          { value: "true", label: (deck && attr(deck, "yes")) || "Yes" },
-          { value: "false", label: (deck && attr(deck, "no")) || "No" },
+          { value: "true", label: side("yes") || "Yes" },
+          { value: "false", label: side("no") || "No" },
         ],
       });
     } else if (group || tag === "select") {
@@ -136,7 +142,8 @@ export function parseOmpForm(html: string): OmpForm | null {
       const multiple =
         choices.length > 1 && (type === "checkbox" || attr(control, "multiple") !== undefined);
       const options: Extract<HostQuestion, { type: "choice" }>["options"] = [];
-      const used = new Set<string>();
+      // Host choice keys must be non-empty; native values may be empty or repeated.
+      const byLabel = new Map<string, string>();
       const blocked = new Set<string>();
       let allowOther = group && choices.length > 1;
       for (const choice of choices) {
@@ -147,16 +154,20 @@ export function parseOmpForm(html: string): OmpForm | null {
           blocked.add(value);
           continue;
         }
-        if (!value.trim()) continue;
-        const base = title || value;
+        const base = title || value.trim();
+        if (!base) continue;
         let display = base;
-        for (let n = 2; used.has(display); n++) display = `${base} (${n})`;
-        used.add(display);
+        for (let n = 2; byLabel.has(display); n++) display = `${base} (${n})`;
+        byLabel.set(display, value);
         const checked = attr(choice, group ? "checked" : "selected") !== undefined;
-        options.push({ value, label: display, ...(checked ? { description: "Default" } : {}) });
+        options.push({
+          value: display,
+          label: display,
+          ...(checked ? { description: "Default" } : {}),
+        });
       }
       if (!options.length) return null;
-      bindings.push({ ...binding, disabled: blocked });
+      bindings.push({ ...binding, choices: byLabel, disabled: blocked });
       questions.push({ id, prompt, type: "choice", options, multiple, optional, allowOther });
     } else {
       bindings.push(binding);
@@ -181,21 +192,25 @@ export function parseOmpForm(html: string): OmpForm | null {
   function decode(answers: HostQuestionResponse["answers"]): OmpFormData | null {
     const data: OmpFormData = Object.create(null);
     for (const [index, question] of questions.entries()) {
-      const values = answers[question.id];
-      if (!values?.length) continue;
-      const { name, card, disabled } = bindings[index]!;
-      if (question.type === "choice" && question.allowOther) {
-        let other = false;
-        for (const value of values) {
-          if (question.options.some((option) => option.value === value)) continue;
-          if (other || disabled?.has(value)) return null;
+      const answersForField = answers[question.id];
+      if (!answersForField?.length) continue;
+      const { name, card, choices, disabled } = bindings[index]!;
+      if (!choices || question.type !== "choice") {
+        data[name] = card ? answersForField[0] === "true" : answersForField[0]!;
+        continue;
+      }
+      const values: string[] = [];
+      let other = false;
+      for (const answer of answersForField) {
+        const value = choices.get(answer);
+        if (value === undefined) {
+          if (!question.allowOther || other || disabled?.has(answer)) return null;
           other = true;
         }
+        values.push(value ?? answer);
       }
       if (values.length > 1 && new Set(values).size !== values.length) return null;
-      if (card) data[name] = values[0] === "true";
-      else if (question.type === "choice" && question.multiple) data[name] = values;
-      else data[name] = values[0]!;
+      data[name] = question.multiple ? values : values[0]!;
     }
     return data;
   }

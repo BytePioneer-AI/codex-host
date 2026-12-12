@@ -83,6 +83,7 @@ describe("FileDelegationWatchStore", () => {
   it.each([
     { title: "审查最近PR · 委派" },
     {},
+    { state: "undeliverable" as const, handoffNoticeRetry: "rejected-return" },
     {
       state: "pendingDelivery" as const,
       message: "合入了\n第二行",

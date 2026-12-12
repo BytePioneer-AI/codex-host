@@ -32,6 +32,8 @@ export interface PersistedWatch extends ThreadWatchEntry {
   handoffNotice?: true;
   /** Operation ID of the latest retired handback notice for this Thread. */
   handoffNoticeReceipt?: string;
+  /** Operation whose last send was definitively refused but whose payload reset failed. */
+  handoffNoticeRetry?: string;
 }
 
 export type DelegationWatchStore = RecordStore<PersistedWatch>;
@@ -58,6 +60,7 @@ const watchSchema = entrySchema
     deliveryDeadline: z.number().optional(),
     handoffNotice: z.literal(true).optional(),
     handoffNoticeReceipt: z.string().min(1).optional(),
+    handoffNoticeRetry: z.string().min(1).optional(),
     mailDelivered: z.literal(true).optional(),
     delivering: z.boolean().optional(),
     restartNote: optionalText,

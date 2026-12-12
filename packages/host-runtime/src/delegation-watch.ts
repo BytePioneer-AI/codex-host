@@ -1412,7 +1412,8 @@ export class DelegationWatchService {
     const noticeRecords: PersistedWatch[] = [];
     await Promise.all([
       adopt(this.#store, (r) => {
-        if (r.handoffNotice || r.handoffNoticeReceipt) noticeRecords.push(r);
+        if (r.handoffNotice || r.handoffNoticeReceipt || r.handoffNoticeRetry)
+          noticeRecords.push(r);
         else resume({ ...r });
       }),
       adopt(this.#setStore, (record) => {
@@ -1796,7 +1797,7 @@ export class DelegationWatchService {
       }
       if (candidate) {
         const notice = candidate;
-        await this.#enqueue(() => this.#handoffNotices.sending(notice, false)).catch(() => {});
+        await this.#enqueue(() => this.#handoffNotices.sending(notice, false));
       }
       throw error;
     }
@@ -1864,7 +1865,7 @@ export class DelegationWatchService {
       const message = error instanceof Error ? error.message : String(error);
       if (notice) {
         if (failure === "rejected")
-          await this.#enqueue(() => this.#handoffNotices.sending(notice, false)).catch(() => {});
+          await this.#enqueue(() => this.#handoffNotices.sending(notice, false));
         else if (this.#handoffNotices.active.get(notifyThreadId) === notice) {
           const reason =
             failure === "unknown"

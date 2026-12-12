@@ -1,6 +1,25 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { DelegationWatchStore, PersistedWatch } from "./delegation-watch-store.js";
 
+function operationMarker(
+  record: PersistedWatch,
+  field: "handoffNoticeReceipt" | "handoffNoticeRetry",
+): PersistedWatch {
+  const receipt = field === "handoffNoticeReceipt";
+  const key = receipt ? record.threadId : record.id;
+  const prefix = receipt ? "handback-" : "handback-retry-";
+  return {
+    id: prefix + createHash("sha256").update(key).digest("hex").slice(0, 48),
+    threadId: record.threadId,
+    notifyThreadId: record.threadId,
+    state: "undeliverable",
+    registeredAt: record.registeredAt,
+    deadline: record.deadline,
+    timeoutMs: 0,
+    [field]: record.id,
+  };
+}
+
 /** Called on the watch store's write queue. The latest operation receipt survives payload cleanup. */
 export class HandoffNotices {
   readonly active = new Map<string, PersistedWatch>();
@@ -58,9 +77,21 @@ export class HandoffNotices {
 
   async sending(notice: PersistedWatch, sending: boolean) {
     if (this.active.get(notice.threadId) !== notice) return;
-    if (sending) notice.delivering = true;
-    else delete notice.delivering;
-    await this.store?.save({ ...notice });
+    if (sending) {
+      // A later unknown send must never be mistaken for an earlier definite refusal.
+      if (this.#settling.has(notice.id)) await this.#checkpoint(notice);
+      await this.store?.save({ ...notice, delivering: true });
+      notice.delivering = true;
+      return;
+    }
+    delete notice.delivering;
+    try {
+      await this.store?.save({ ...notice });
+    } catch (error) {
+      this.diagnose(error);
+      this.#settling.set(notice.id, notice);
+      await this.store?.save(operationMarker(notice, "handoffNoticeRetry")).catch(this.diagnose);
+    }
   }
 
   async settle(notice: PersistedWatch, reason?: string, beforePublish?: () => void) {
@@ -87,18 +118,14 @@ export class HandoffNotices {
   async #checkpoint(record: PersistedWatch, alreadySaved = false) {
     // Each payload is safe to adopt even if unlink fails and a later receipt replaces this one.
     if (!alreadySaved) await this.store?.save(record);
+    if (this.active.get(record.threadId) === record) {
+      await this.store?.remove(operationMarker(record, "handoffNoticeRetry").id);
+      this.#settling.delete(record.id);
+      return;
+    }
     const current = this.#receipts.get(record.threadId);
     if (!current || current.registeredAt < record.registeredAt) {
-      const receipt: PersistedWatch = {
-        id: "handback-" + createHash("sha256").update(record.threadId).digest("hex").slice(0, 48),
-        threadId: record.threadId,
-        notifyThreadId: record.threadId,
-        state: "undeliverable",
-        registeredAt: record.registeredAt,
-        deadline: record.deadline,
-        timeoutMs: 0,
-        handoffNoticeReceipt: record.id,
-      };
+      const receipt = operationMarker(record, "handoffNoticeReceipt");
       await this.store?.save(receipt);
       this.#receipts.set(record.threadId, receipt);
     }
@@ -108,9 +135,23 @@ export class HandoffNotices {
 
   restore(records: PersistedWatch[]): PersistedWatch[] {
     for (const r of records) if (r.handoffNoticeReceipt) this.#receipts.set(r.threadId, r);
+    const resets = new Set(
+      records.flatMap((r) => (r.handoffNoticeRetry ? [r.handoffNoticeRetry] : [])),
+    );
     const history: PersistedWatch[] = [];
     for (const r of records) {
       if (!r.handoffNotice) continue;
+      if (
+        resets.has(r.id) &&
+        r.state === "pendingDelivery" &&
+        !r.mailDelivered &&
+        this.#receipts.get(r.threadId)?.handoffNoticeReceipt !== r.id
+      ) {
+        delete r.delivering;
+        this.active.set(r.threadId, r);
+        this.#settling.set(r.id, r);
+        continue;
+      }
       if (r.delivering && !r.mailDelivered && r.state !== "undeliverable") {
         r.state = "undeliverable";
         r.reason =

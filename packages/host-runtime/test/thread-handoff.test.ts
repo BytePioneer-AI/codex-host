@@ -937,7 +937,22 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
     const sharedPiAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
     const sharedOfficial = new FakeOfficialProcess();
     const sharedOfficialState = {
-      threads: new Map<string, JsonObject>(),
+      threads: new Map<string, JsonObject>([
+        [
+          "shared-official-source",
+          {
+            id: "shared-official-source",
+            cwd: "/official-shared",
+            name: "Shared Official Source",
+            modelProvider: "openai",
+            model: "gpt-5.4",
+            createdAt: 1000,
+            updatedAt: 1001,
+            status: { type: "idle" },
+            turns: [makeTurn(1, "Official shared prompt", "Official shared answer")],
+          },
+        ],
+      ]),
       injected: [] as Array<{ threadId: string; items: unknown }>,
       renamed: [] as Array<{ threadId: string; name: string }>,
       deleted: [] as string[],
@@ -977,7 +992,7 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
       delegateCreates: true,
       diagnose: () => undefined,
     });
-    const gui = createFixture({ sharedThreads: bridge });
+    const gui = createFixture({ sharedThreads: bridge, externalAdapters: new Map() });
     cleanups.push(() => stopFixture(gui));
 
     const guiOfficialReads: JsonObject[] = [];
@@ -1065,6 +1080,29 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
           messages: [
             { id: expect.any(String), role: "user", text: "Summarize shared state" },
             { id: expect.any(String), role: "agent", text: "Shared state ready" },
+          ],
+        },
+      ],
+      nextBeforeTurn: null,
+      sourceHandoff: null,
+    });
+
+    // Codex -> External across Shared Host must also read Codex source history cleanly through the Shared Host owner.
+    const codexToSharedExtReply = await callDesktop(gui, 53, THREAD_HANDOFF_METHOD, {
+      sourceThreadId: "shared-official-source",
+      targetHarnessId: "pi",
+    });
+    const codexToSharedExt = threadHandoffResultSchema.parse(codexToSharedExtReply.result);
+    const codexSourceHistoryReply = await callDesktop(gui, 54, THREAD_HANDOFF_HISTORY_METHOD, {
+      targetThreadId: codexToSharedExt.threadId,
+    });
+    expect(threadHandoffHistoryPageSchema.parse(codexSourceHistoryReply.result)).toEqual({
+      turns: [
+        {
+          turnNumber: 1,
+          messages: [
+            { id: "u-1", role: "user", text: "Official shared prompt" },
+            { id: "a-1", role: "agent", text: "Official shared answer" },
           ],
         },
       ],
@@ -1360,6 +1398,233 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
     });
     expect(routedOfficialHistory).toBeNull();
     expect(forwarded).toHaveLength(2);
+  });
+
+  it("reads handoff history across a real SharedThreadOwner in delegateCreates=false mode for Codex targets, Codex sources, and local-only chains", async () => {
+    const sharedDir = mkdtempSync(path.join(tmpdir(), "shared-handoff-dcf-"));
+    const owner = new SharedThreadOwner();
+    const sharedPiAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+    const sharedOfficial = new FakeOfficialProcess();
+    const sharedOfficialState = {
+      threads: new Map<string, JsonObject>([
+        [
+          "shared-codex-source",
+          {
+            id: "shared-codex-source",
+            cwd: "/shared-workspace",
+            name: "Shared Codex Source",
+            modelProvider: "openai",
+            model: "gpt-5.4",
+            createdAt: 1000,
+            updatedAt: 1001,
+            status: { type: "idle" },
+            turns: [makeTurn(1, "Codex source prompt", "Codex source answer")],
+          },
+        ],
+      ]),
+      injected: [] as Array<{ threadId: string; items: unknown }>,
+      renamed: [] as Array<{ threadId: string; name: string }>,
+      deleted: [] as string[],
+      startedParams: [] as JsonObject[],
+      counter: 0,
+    };
+    attachOfficialResponder(sharedOfficial, sharedOfficialState);
+    const sharedHost = new AppServerHost({
+      stockCodexPath: "/unused",
+      arguments: [],
+      externalOnly: true,
+      environment: {
+        HOME: sharedDir,
+        CODEX_HOME: path.join(sharedDir, "codex"),
+        CODEXHOST_DATA_DIR: sharedDir,
+      },
+      desktopInput: owner.input,
+      desktopOutput: owner.output,
+      diagnosticOutput: new PassThrough(),
+      mappingStore: new MappingStore({ directory: sharedDir }),
+      externalAdapters: new Map([["pi", sharedPiAdapter]]),
+      spawnOfficial: (() => sharedOfficial) as unknown as typeof spawn,
+      officialCloseTimeoutMs: 50,
+    });
+    const sharedRun = sharedHost.run();
+    cleanups.push(async () => {
+      sharedHost.close();
+      await sharedRun;
+      owner.close();
+      owner.output.end();
+      rmSync(sharedDir, { recursive: true, force: true });
+    });
+
+    // Seed one shared external Pi thread + one Codex -> shared Pi handoff directly on the shared owner.
+    const ownerPeer = owner.connect();
+    cleanups.push(() => ownerPeer.close());
+    const piStartReply = await ownerPeer.request("thread/start", {
+      cwd: "/shared-workspace",
+      model: "codexhost/pi-native",
+      ephemeral: false,
+      historyMode: "paginated",
+    });
+    const sharedPiSourceId = ((piStartReply.result as JsonObject).thread as JsonObject)
+      .id as string;
+    const piTurnDone = Promise.withResolvers<undefined>();
+    const unsubOwner = ownerPeer.subscribe((message) => {
+      if (message.method === "turn/completed") piTurnDone.resolve(undefined);
+    });
+    cleanups.push(unsubOwner);
+    await ownerPeer.request("turn/start", {
+      threadId: sharedPiSourceId,
+      input: [{ type: "text", text: "Shared external question" }],
+    });
+    const sharedPiSession = sharedPiAdapter.sessions[0];
+    if (!sharedPiSession) throw new Error("Expected shared Pi session");
+    sharedPiSession.appendText("Shared external answer");
+    sharedPiSession.succeedTurn();
+    await piTurnDone.promise;
+
+    const codexToSharedPiReply = await ownerPeer.request(THREAD_HANDOFF_METHOD, {
+      sourceThreadId: "shared-codex-source",
+      targetHarnessId: "pi",
+    });
+    const codexToSharedPi = threadHandoffResultSchema.parse(codexToSharedPiReply.result);
+
+    // Local Desktop Host with delegateCreates=false and ZERO local external adapters.
+    const bridge = new SharedThreadBridge({
+      connect: async () => owner.connect(),
+      delegateCreates: false,
+      diagnose: () => undefined,
+    });
+    const desktop = createFixture({
+      sharedThreads: bridge,
+      externalAdapters: new Map(),
+    });
+    cleanups.push(() => stopFixture(desktop));
+    const localOfficialState = {
+      threads: new Map<string, JsonObject>([
+        [
+          "local-codex-source",
+          {
+            id: "local-codex-source",
+            cwd: "/local-workspace",
+            name: "Local Codex Source",
+            modelProvider: "openai",
+            model: "gpt-5.4",
+            createdAt: 1000,
+            updatedAt: 1001,
+            status: { type: "idle" },
+            turns: [makeTurn(1, "Local codex prompt", "Local codex answer")],
+          },
+        ],
+      ]),
+      injected: [] as Array<{ threadId: string; items: unknown }>,
+      renamed: [] as Array<{ threadId: string; name: string }>,
+      deleted: [] as string[],
+      startedParams: [] as JsonObject[],
+      counter: 0,
+    };
+    attachOfficialResponder(desktop.official, localOfficialState);
+    await desktop.ready;
+
+    // 1. Live Shared External (Pi) -> Official Codex handoff via desktop (separate in-memory MappingStore):
+    //    handoff routes to owner by sourceThreadId; history falls back to connected owner and returns Turn 1.
+    const extToCodexReply = await callDesktop(desktop, 1, THREAD_HANDOFF_METHOD, {
+      sourceThreadId: sharedPiSourceId,
+      targetHarnessId: "codex",
+    });
+    const extToCodex = threadHandoffResultSchema.parse(extToCodexReply.result);
+    const liveExtHistory = threadHandoffHistoryPageSchema.parse(
+      (
+        await callDesktop(desktop, 2, THREAD_HANDOFF_HISTORY_METHOD, {
+          targetThreadId: extToCodex.threadId,
+        })
+      ).result,
+    );
+    expect(liveExtHistory).toEqual({
+      turns: [
+        {
+          turnNumber: 1,
+          messages: [
+            { id: expect.any(String), role: "user", text: "Shared external question" },
+            { id: expect.any(String), role: "agent", text: "Shared external answer" },
+          ],
+        },
+      ],
+      nextBeforeTurn: null,
+      sourceHandoff: null,
+    });
+
+    // 2. Local persisted handoff (Codex target -> Shared External source):
+    //    desktop finds handoff in its own MappingStore and routes DELEGATION_READ_METHOD to the real owner.
+    await desktop.mappingStore.saveThreadHandoff(
+      hostThreadIdSchema.parse(extToCodex.threadId),
+      extToCodex.handoff,
+    );
+    const routeSpy = vi.spyOn(bridge, "route");
+    const persistedExtHistory = threadHandoffHistoryPageSchema.parse(
+      (
+        await callDesktop(desktop, 3, THREAD_HANDOFF_HISTORY_METHOD, {
+          targetThreadId: extToCodex.threadId,
+        })
+      ).result,
+    );
+    expect(persistedExtHistory).toEqual(liveExtHistory);
+    expect(
+      routeSpy.mock.calls.some(
+        ([req]) =>
+          req.method === DELEGATION_READ_METHOD &&
+          (req.params as JsonObject | undefined)?.threadId === sharedPiSourceId,
+      ),
+    ).toBe(true);
+    routeSpy.mockClear();
+
+    // 3. Codex -> Shared External (Pi): targetThreadId is owned by owner, so desktop routes to owner
+    //    and receives the Codex source history.
+    const codexToSharedHistory = threadHandoffHistoryPageSchema.parse(
+      (
+        await callDesktop(desktop, 4, THREAD_HANDOFF_HISTORY_METHOD, {
+          targetThreadId: codexToSharedPi.threadId,
+        })
+      ).result,
+    );
+    expect(codexToSharedHistory).toEqual({
+      turns: [
+        {
+          turnNumber: 1,
+          messages: [
+            { id: "u-1", role: "user", text: "Codex source prompt" },
+            { id: "a-1", role: "agent", text: "Codex source answer" },
+          ],
+        },
+      ],
+      nextBeforeTurn: null,
+      sourceHandoff: null,
+    });
+
+    // 4. Local Codex -> Local Codex: stays entirely on desktop's local official runtime.
+    const localToLocalReply = await callDesktop(desktop, 5, THREAD_HANDOFF_METHOD, {
+      sourceThreadId: "local-codex-source",
+      targetHarnessId: "codex",
+    });
+    const localToLocal = threadHandoffResultSchema.parse(localToLocalReply.result);
+    const localHistory = threadHandoffHistoryPageSchema.parse(
+      (
+        await callDesktop(desktop, 6, THREAD_HANDOFF_HISTORY_METHOD, {
+          targetThreadId: localToLocal.threadId,
+        })
+      ).result,
+    );
+    expect(localHistory).toEqual({
+      turns: [
+        {
+          turnNumber: 1,
+          messages: [
+            { id: "u-1", role: "user", text: "Local codex prompt" },
+            { id: "a-1", role: "agent", text: "Local codex answer" },
+          ],
+        },
+      ],
+      nextBeforeTurn: null,
+      sourceHandoff: null,
+    });
   });
 
   it("aligns handoff history and delegation read with ownTurns while keeping full native turns in exportThread (loaded and cold)", async () => {

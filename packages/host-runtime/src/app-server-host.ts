@@ -3480,30 +3480,55 @@ export class AppServerHost {
       }
       const { targetThreadId, beforeTurn } = parsed.data;
       const handoff = await this.#repository.getThreadHandoff(targetThreadId);
+      if (!handoff && this.#options.sharedThreads) {
+        try {
+          const shared = await this.#options.sharedThreads.requestIfConnected(request.method, {
+            targetThreadId,
+            ...(beforeTurn !== undefined ? { beforeTurn } : {}),
+          });
+          if (shared) {
+            await this.#writer.json({ ...shared, id: request.id });
+            return;
+          }
+        } catch (error) {
+          await this.#writer.json(rpcError(request, -32090, errorMessage(error)));
+          return;
+        }
+      }
       if (!handoff || handoff.sourceThreadId === targetThreadId) {
         await this.#writer.json(rpcError(request, -32078, "Handoff source is unavailable"));
         return;
       }
       await this.#waitForPlugins();
+      let sharedSourceFailure: { code: number; message: string } | undefined;
       const readSource = async (input: ThreadReadInput): Promise<DelegationThreadSnapshot> => {
         if (this.#options.sharedThreads) {
-          const shared = await this.#options.sharedThreads.route({
-            id: request.id,
-            method: DELEGATION_READ_METHOD,
-            params: {
-              threadId: input.threadId,
-              view: input.view,
-              ...(input.from !== undefined ? { from: input.from } : {}),
-              ...(input.to !== undefined ? { to: input.to } : {}),
-            },
-          });
+          let shared: JsonObject | null;
+          try {
+            shared = await this.#options.sharedThreads.route({
+              id: request.id,
+              method: DELEGATION_READ_METHOD,
+              params: {
+                threadId: input.threadId,
+                view: input.view,
+                ...(input.from !== undefined ? { from: input.from } : {}),
+                ...(input.to !== undefined ? { to: input.to } : {}),
+              },
+            });
+          } catch (error) {
+            sharedSourceFailure = { code: -32090, message: errorMessage(error) };
+            throw error;
+          }
           if (shared) {
             if (isRecord(shared.error)) {
-              throw new Error(
-                typeof shared.error.message === "string"
-                  ? shared.error.message
-                  : "Shared handoff source read failed",
-              );
+              sharedSourceFailure = {
+                code: typeof shared.error.code === "number" ? shared.error.code : -32090,
+                message:
+                  typeof shared.error.message === "string"
+                    ? shared.error.message
+                    : "Shared handoff source read failed",
+              };
+              throw new Error(sharedSourceFailure.message);
             }
             if (!isRecord(shared.result)) {
               throw new Error("Invalid shared handoff source response");
@@ -3513,10 +3538,23 @@ export class AppServerHost {
         }
         return this.#delegationCoordinator.read(input);
       };
-      const page = await readThreadHandoffHistoryPage(handoff, beforeTurn, readSource, (threadId) =>
-        this.#repository.getThreadHandoff(threadId),
-      );
-      await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(page) }));
+      let page: JsonValue;
+      try {
+        page = jsonValueSchema.parse(
+          await readThreadHandoffHistoryPage(handoff, beforeTurn, readSource, (threadId) =>
+            this.#repository.getThreadHandoff(threadId),
+          ),
+        );
+      } catch (error) {
+        if (sharedSourceFailure) {
+          await this.#writer.json(
+            rpcError(request, sharedSourceFailure.code, sharedSourceFailure.message),
+          );
+          return;
+        }
+        throw error;
+      }
+      await this.#writer.json(rpcEnvelope(request, { result: page }));
       return;
     }
     if (request.method === DELEGATION_READ_METHOD) {

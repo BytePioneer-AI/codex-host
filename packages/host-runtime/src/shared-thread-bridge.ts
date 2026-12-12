@@ -492,6 +492,14 @@ export class SharedThreadBridge {
     return reply;
   }
 
+  async requestIfConnected(method: string, params: JsonObject): Promise<JsonObject | null> {
+    const peer = await this.#connect();
+    if (!peer) return null;
+    const reply = await peer.request(method, params);
+    if (LIST_CHANGING_METHODS.has(method)) this.#invalidateLists();
+    return reply;
+  }
+
   async routeSectionWrite(
     request: JsonRpcRequest,
     isLocalNativeThread: (threadId: string) => Promise<boolean>,

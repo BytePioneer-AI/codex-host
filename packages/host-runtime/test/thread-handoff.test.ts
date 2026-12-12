@@ -1429,6 +1429,7 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
       counter: 0,
     };
     attachOfficialResponder(sharedOfficial, sharedOfficialState);
+    const sharedMappingStore = new MappingStore({ directory: sharedDir });
     const sharedHost = new AppServerHost({
       stockCodexPath: "/unused",
       arguments: [],
@@ -1441,7 +1442,7 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
       desktopInput: owner.input,
       desktopOutput: owner.output,
       diagnosticOutput: new PassThrough(),
-      mappingStore: new MappingStore({ directory: sharedDir }),
+      mappingStore: sharedMappingStore,
       externalAdapters: new Map([["pi", sharedPiAdapter]]),
       spawnOfficial: (() => sharedOfficial) as unknown as typeof spawn,
       officialCloseTimeoutMs: 50,
@@ -1519,18 +1520,26 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
       renamed: [] as Array<{ threadId: string; name: string }>,
       deleted: [] as string[],
       startedParams: [] as JsonObject[],
-      counter: 0,
+      counter: 10,
     };
     attachOfficialResponder(desktop.official, localOfficialState);
     await desktop.ready;
 
-    // 1. Live Shared External (Pi) -> Official Codex handoff via desktop (separate in-memory MappingStore):
+    // 1. Live Shared External (Pi) -> Official Codex handoff via desktop (separate MappingStores):
     //    handoff routes to owner by sourceThreadId; history falls back to connected owner and returns Turn 1.
     const extToCodexReply = await callDesktop(desktop, 1, THREAD_HANDOFF_METHOD, {
       sourceThreadId: sharedPiSourceId,
       targetHarnessId: "codex",
     });
     const extToCodex = threadHandoffResultSchema.parse(extToCodexReply.result);
+    const inspectedExtToCodex = await callDesktop(desktop, 20, "codexhost/thread/inspect", {
+      threadId: extToCodex.threadId,
+    });
+    expect(threadInspectionSchema.parse(inspectedExtToCodex.result)).toEqual({
+      owner: "codex",
+      locked: true,
+      handoff: extToCodex.handoff,
+    });
     const liveExtHistory = threadHandoffHistoryPageSchema.parse(
       (
         await callDesktop(desktop, 2, THREAD_HANDOFF_HISTORY_METHOD, {
@@ -1551,6 +1560,67 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
       nextBeforeTurn: null,
       sourceHandoff: null,
     });
+
+    // 1b. Multi-hop A (shared Pi on owner) -> B (owner-created Codex) -> C (local-created Codex):
+    //     C's handoff lives only in desktop's MappingStore while B's handoff lives only in owner's.
+    //     Reading C must return B's turns AND sourceHandoff (B -> A), allowing A's history to expand.
+    localOfficialState.threads.set(extToCodex.threadId, {
+      id: extToCodex.threadId,
+      cwd: "/shared-workspace",
+      name: "Chain B Official",
+      modelProvider: "openai",
+      model: "gpt-5.4",
+      createdAt: 1002,
+      updatedAt: 1003,
+      status: { type: "idle" },
+      turns: [makeTurn(1, "Chain B prompt", "Chain B answer")],
+    });
+    const bToCReply = await callDesktop(desktop, 21, THREAD_HANDOFF_METHOD, {
+      sourceThreadId: extToCodex.threadId,
+      targetHarnessId: "codex",
+    });
+    const bToC = threadHandoffResultSchema.parse(bToCReply.result);
+    expect(bToC.threadId).not.toBe(extToCodex.threadId);
+    expect(
+      await desktop.mappingStore.getThreadHandoff(hostThreadIdSchema.parse(extToCodex.threadId)),
+    ).toBeNull();
+    expect(
+      await desktop.mappingStore.getThreadHandoff(hostThreadIdSchema.parse(bToC.threadId)),
+    ).toEqual(bToC.handoff);
+    expect(
+      await sharedMappingStore.getThreadHandoff(hostThreadIdSchema.parse(extToCodex.threadId)),
+    ).toEqual(extToCodex.handoff);
+    expect(
+      await sharedMappingStore.getThreadHandoff(hostThreadIdSchema.parse(bToC.threadId)),
+    ).toBeNull();
+    const chainCHistory = threadHandoffHistoryPageSchema.parse(
+      (
+        await callDesktop(desktop, 22, THREAD_HANDOFF_HISTORY_METHOD, {
+          targetThreadId: bToC.threadId,
+        })
+      ).result,
+    );
+    expect(chainCHistory).toEqual({
+      turns: [
+        {
+          turnNumber: 1,
+          messages: [
+            { id: "u-1", role: "user", text: "Chain B prompt" },
+            { id: "a-1", role: "agent", text: "Chain B answer" },
+          ],
+        },
+      ],
+      nextBeforeTurn: null,
+      sourceHandoff: extToCodex.handoff,
+    });
+    const expandedAHistory = threadHandoffHistoryPageSchema.parse(
+      (
+        await callDesktop(desktop, 23, THREAD_HANDOFF_HISTORY_METHOD, {
+          targetThreadId: bToC.handoff.sourceThreadId,
+        })
+      ).result,
+    );
+    expect(expandedAHistory).toEqual(liveExtHistory);
 
     // 2. Local persisted handoff (Codex target -> Shared External source):
     //    desktop finds handoff in its own MappingStore and routes DELEGATION_READ_METHOD to the real owner.

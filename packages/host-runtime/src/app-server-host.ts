@@ -248,6 +248,7 @@ import {
   threadInspectionParamsSchema,
   threadInspectionSchema,
   threadHandoffParamsSchema,
+  type ThreadHandoffMetadata,
   type ThreadHandoffParams,
   threadModelSelectParamsSchema,
   threadUsageInspectionParamsSchema,
@@ -3538,12 +3539,13 @@ export class AppServerHost {
         }
         return this.#delegationCoordinator.read(input);
       };
+      const readHandoff = async (threadId: HostThreadId) =>
+        (await this.#repository.getThreadHandoff(threadId)) ??
+        (await this.#readSharedThreadHandoff(threadId));
       let page: JsonValue;
       try {
         page = jsonValueSchema.parse(
-          await readThreadHandoffHistoryPage(handoff, beforeTurn, readSource, (threadId) =>
-            this.#repository.getThreadHandoff(threadId),
-          ),
+          await readThreadHandoffHistoryPage(handoff, beforeTurn, readSource, readHandoff),
         );
       } catch (error) {
         if (sharedSourceFailure) {
@@ -7707,6 +7709,22 @@ export class AppServerHost {
     if (response.importedThread) await this.#notifyExternalThreadStarted(response.importedThread);
   }
 
+  async #readSharedThreadHandoff(threadId: HostThreadId): Promise<ThreadHandoffMetadata | null> {
+    const shared = this.#options.sharedThreads;
+    if (!shared) return null;
+    try {
+      const sharedReply = shared.options.delegateCreates
+        ? await shared.request("codexhost/thread/inspect", { threadId })
+        : await shared.requestIfConnected("codexhost/thread/inspect", { threadId });
+      if (!sharedReply) return null;
+      const sharedInspection = threadInspectionSchema.safeParse(sharedReply.result);
+      return sharedInspection.success ? (sharedInspection.data.handoff ?? null) : null;
+    } catch (error) {
+      this.#diagnose(error);
+      return null;
+    }
+  }
+
   async #inspectThread(request: JsonRpcRequest): Promise<void> {
     const params = threadInspectionParamsSchema.safeParse(request.params);
     if (!params.success) {
@@ -7725,21 +7743,8 @@ export class AppServerHost {
         : location.record.roleSnapshot;
     const roleFields = snapshot ? { roleSnapshot: snapshot } : {};
     if (location.kind === "official") {
-      if (!handoff && this.#options.sharedThreads?.options.delegateCreates) {
-        try {
-          const sharedReply = await this.#options.sharedThreads.request(
-            "codexhost/thread/inspect",
-            {
-              threadId: params.data.threadId,
-            },
-          );
-          const sharedInspection = threadInspectionSchema.safeParse(sharedReply.result);
-          if (sharedInspection.success && sharedInspection.data.handoff) {
-            handoff = sharedInspection.data.handoff;
-          }
-        } catch (error) {
-          this.#diagnose(error);
-        }
+      if (!handoff) {
+        handoff = (await this.#readSharedThreadHandoff(params.data.threadId)) ?? undefined;
       }
       const supportsThreadReferences =
         params.data.includeReferenceCapability === true &&

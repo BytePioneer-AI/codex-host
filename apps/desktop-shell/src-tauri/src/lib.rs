@@ -18,6 +18,7 @@ mod startup_log;
 mod tray;
 mod visibility;
 mod web_content_recovery;
+mod window_state;
 #[cfg(target_os = "windows")]
 mod windows_file_drop;
 mod zoom;
@@ -643,6 +644,7 @@ fn create_main_window(app: &AppHandle, initial_path: &str) -> tauri::Result<()> 
         })
         .on_download(download::handler)
         .build()?;
+    window_state::restore(&window);
     context_menu::install(&window)?;
     // With Tauri's `unstable` multi-webview feature enabled, the initial
     // webview is built as a child webview and skips initial undecorated
@@ -1607,6 +1609,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             match event {
                 WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
+                    window_state::save(window);
                     set_visible(window.app_handle(), false);
                 }
                 // Reconcile actual OS visibility/minimized state on resize or focus
@@ -1614,6 +1617,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 // report visible=true and minimized=false, so they stay unpaused.
                 WindowEvent::Resized(_) => {
                     refresh_window_hidden(window);
+                    window_state::save(window);
+                }
+                WindowEvent::Moved(_) => {
+                    window_state::save(window);
                 }
                 WindowEvent::Focused(true) => {
                     let visible = window.is_visible().unwrap_or(true);

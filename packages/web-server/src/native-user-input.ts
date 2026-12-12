@@ -143,6 +143,11 @@ function envelope(text: string): { attachments: Attachment[]; request: string } 
   return { attachments, request: body.slice(marker.index + marker[0].length) };
 }
 
+/** Keep unrecognized Markdown intact when extracting a native prompt for display. */
+export function nativeRequestText(text: string): string {
+  return envelope(text)?.request ?? text;
+}
+
 /** Structured image inputs take precedence over redundant serialized image/file metadata. */
 export function nativeUserInput(content: readonly unknown[]): NativeUserPart[] {
   const structured: NativeImage[] = [];

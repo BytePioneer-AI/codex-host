@@ -1,4 +1,5 @@
 import { basename, win32 } from "node:path";
+import { nativeRequestText } from "./native-user-input.ts";
 
 /**
  * Display title for a CH thread row: the stored name, then the first prompt
@@ -14,7 +15,9 @@ export function threadListTitle(row: {
 }): string {
   const name = row.name?.trim();
   if (name) return name;
-  const preview = row.preview?.replace(/\s+/gu, " ").trim();
+  const preview = nativeRequestText(row.preview ?? "")
+    .replace(/\s+/gu, " ")
+    .trim();
   if (preview) {
     const characters = Array.from(preview);
     return characters.length > 80 ? `${characters.slice(0, 80).join("")}…` : preview;

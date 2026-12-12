@@ -2,13 +2,18 @@ import type { DelegationTurnNotifier } from "./delegation-types.js";
 import type { PersistedWatchSet } from "./delegation-watch-set-store.js";
 import type { PersistedWatch } from "./delegation-watch-store.js";
 
-type Owner = PersistedWatch | PersistedWatchSet;
+export interface ReceiverDelivery {
+  threadId: string;
+  stillWaiting: () => boolean;
+}
+
+export type SuppressionOwner = PersistedWatch | PersistedWatchSet | ReceiverDelivery;
 interface SuppressedTurn {
   threadId: string;
   turnId: string;
   status: "completed" | "failed";
   notify: DelegationTurnNotifier;
-  owners: Set<Owner>;
+  owners: Set<SuppressionOwner>;
 }
 
 // Bound watch-to-turn associations, including overlapping watches and separate Host journals.
@@ -38,16 +43,25 @@ export class SuppressedWatchTurns {
     return true;
   }
 
-  finish(owner: Owner, outcome: "delivered" | "unknown" | "permanent" | "removed"): void {
+  finish(
+    owner: SuppressionOwner,
+    outcome: "delivered" | "unknown" | "permanent" | "removed" | "rejected",
+    startedTurnId?: string,
+  ): void {
     for (const turn of this.#turns) {
       if (!turn.owners.delete(owner)) continue;
       this.#associations--;
-      if ((outcome === "permanent" || outcome === "removed") && turn.owners.size > 0) continue;
+      const receiver = "stillWaiting" in owner ? owner : undefined;
+      const restore =
+        outcome === "permanent" ||
+        (receiver !== undefined && outcome === "delivered" && turn.turnId === startedTurnId);
+      if ((restore || outcome === "removed" || outcome === "rejected") && turn.owners.size > 0)
+        continue;
       this.#associations -= turn.owners.size;
       this.#turns.delete(turn);
-      if (outcome === "permanent") {
+      if (restore) {
         try {
-          turn.notify(turn.threadId, turn.turnId, turn.status);
+          if (!receiver?.stillWaiting()) turn.notify(turn.threadId, turn.turnId, turn.status);
         } catch (error) {
           this.diagnose(error);
         }

@@ -1,6 +1,7 @@
 import {
   setNotice,
   formatSetNotice,
+  isActiveWatchSet,
   readMemberTurn,
   roster,
   snapshot,
@@ -10,7 +11,11 @@ import {
   type WatchSetSnapshot,
 } from "./delegation-watch-set.js";
 import type { DelegationWatchSetStore, PersistedWatchSet } from "./delegation-watch-set-store.js";
-import { SuppressedWatchTurns } from "./delegation-watch-notifications.js";
+import {
+  SuppressedWatchTurns,
+  type ReceiverDelivery,
+  type SuppressionOwner,
+} from "./delegation-watch-notifications.js";
 import { Buffer } from "node:buffer";
 import { randomUUID } from "node:crypto";
 
@@ -138,6 +143,19 @@ function targetKey(hostId: string | undefined, threadId: string): string {
 
 function terminal(status: DelegationThreadSnapshot["status"]): boolean {
   return status === "completed" || status === "failed" || status === "interrupted";
+}
+
+function isActiveWatch(watch: Watch, now: number): boolean {
+  return (
+    (watch.state === "watching" && watch.deadline > now) ||
+    (watch.state === "pendingDelivery" &&
+      (watch.delivering === true || (watch.deliveryDeadline ?? 0) > now))
+  );
+}
+
+interface DeliveryResult {
+  outcome: "delivered" | "rejected" | "permanent" | "unknown";
+  turnId?: string | undefined;
 }
 
 function errorMessage(error: unknown): string {
@@ -280,6 +298,8 @@ export class DelegationWatchService {
   readonly #watches: Watch[] = [];
   readonly #deliveredWatchTurns = new Set<string>();
   readonly #suppressedTurns: SuppressedWatchTurns;
+  // The watch tick awaits each receiver's batched send before starting the next one.
+  #receiverDelivery: ReceiverDelivery | undefined;
   readonly #cancelling = new Map<string, number>();
   readonly #inFlightTargets = new Set<string>();
   readonly #closeAbort = new AbortController();
@@ -853,21 +873,24 @@ export class DelegationWatchService {
     if (this.#closed) return false;
     if (this.#deliveredWatchTurns.has(JSON.stringify([threadId, turnId, status]))) return true;
     const now = Date.now();
-    const owners = new Set<PersistedWatch | PersistedWatchSet>();
+    const owners = new Set<SuppressionOwner>();
+    const delivery =
+      status === "completed" && this.#receiverDelivery?.threadId === threadId
+        ? this.#receiverDelivery
+        : undefined;
+    let receiverInFlight = false;
     let watchedTurn = false;
     for (const watch of this.#watches) {
       if (watch.barrier || isSyntheticOrigin(watch.notifyThreadId)) continue;
-      const watching = watch.state === "watching" && watch.deadline > now;
-      const pending =
-        watch.state === "pendingDelivery" &&
-        (watch.delivering || (watch.deliveryDeadline ?? 0) > now);
-      if (!watching && !pending) continue;
+      if (!isActiveWatch(watch, now)) continue;
       if (watch.notifyThreadId === threadId) {
-        if (status === "completed" && !watch.delivering) owners.add(watch);
+        if (delivery && watch.delivering) receiverInFlight = true;
+        else if (status === "completed") owners.add(watch);
       } else if (
         !watch.hostId &&
         watch.threadId === threadId &&
-        ((watching && !this.#held(watch)) || (watch.turnId === turnId && watch.outcome === status))
+        ((watch.state === "watching" && !this.#held(watch)) ||
+          (watch.turnId === turnId && watch.outcome === status))
       ) {
         owners.add(watch);
         watchedTurn = true;
@@ -886,16 +909,38 @@ export class DelegationWatchService {
         )
       ) {
         if (record.deliveryState === "delivered") return true;
-        owners.add(record);
+        if (delivery && record.notifyThreadId === threadId && record.deliveryState === "inFlight")
+          receiverInFlight = true;
+        else owners.add(record);
         if (record.notifyThreadId !== threadId) watchedTurn = true;
       }
     }
+    if (receiverInFlight && delivery) {
+      // Other receiver waits can change before send acknowledges the turn.
+      if (!watchedTurn) owners.clear();
+      owners.add(delivery);
+    }
     return (
       owners.size > 0 &&
-      (!watchedTurn ||
+      ((!watchedTurn && !receiverInFlight) ||
         !notify ||
         this.#suppressedTurns.retain({ threadId, turnId, status, notify, owners }))
     );
+  }
+
+  #receiverStillWaiting(threadId: string): boolean {
+    const now = Date.now();
+    if (
+      this.#watches.some(
+        (w) => !w.barrier && w.notifyThreadId === threadId && isActiveWatch(w, now),
+      )
+    )
+      return true;
+    for (const { initial, record } of this.#sets.values()) {
+      if (!initial && record.notifyThreadId === threadId && isActiveWatchSet(record, now))
+        return true;
+    }
+    return false;
   }
 
   /** Triggers an immediate check when a watched or notified Thread becomes idle, or a remote Peer emits an event. */
@@ -1317,23 +1362,49 @@ export class DelegationWatchService {
     if (client === undefined && !(await this.#subscriberReady(notifyThreadId, pending))) return;
     pending = this.#expirePending(pending.filter((watch) => this.#deliverable(watch)));
     if (pending.length === 0) return;
-    for (const watch of pending) watch.delivering = true;
+    const receiver: ReceiverDelivery | undefined =
+      client === undefined
+        ? {
+            threadId: notifyThreadId,
+            stillWaiting: () => this.#receiverStillWaiting(notifyThreadId),
+          }
+        : undefined;
+    this.#receiverDelivery = receiver;
+    let result: DeliveryResult = { outcome: "rejected" };
+    try {
+      result = await this.#sendPending(notifyThreadId, client, pending);
+    } finally {
+      this.#receiverDelivery = undefined;
+      if (receiver) this.#suppressedTurns.finish(receiver, result.outcome, result.turnId);
+    }
+  }
+
+  async #sendPending(
+    notifyThreadId: string,
+    client: string | undefined,
+    batch: Watch[],
+  ): Promise<DeliveryResult> {
+    for (const watch of batch) watch.delivering = true;
     // Recorded before sending, so a restart during the send delivers again instead of losing it.
     try {
-      await Promise.all(pending.map((watch) => this.#persist(watch, !!watch.barrier)));
+      await Promise.all(batch.map((watch) => this.#persist(watch, !!watch.barrier)));
     } catch (error) {
-      for (const w of pending) {
+      for (const w of batch) {
         delete w.delivering;
         if (w.barrier) w.barrier.record.deliveryState = "pendingDelivery";
       }
       throw error;
     }
-    pending = this.#expirePending(pending.filter((watch) => this.#deliverable(watch)));
-    if (pending.length === 0) return;
+    const pending = this.#expirePending(batch.filter((watch) => this.#deliverable(watch)));
+    if (pending.length === 0)
+      return {
+        outcome: batch.every((watch) => watch.state === "undeliverable") ? "permanent" : "rejected",
+      };
     try {
+      let turnId: string | undefined;
       if (client !== undefined) await this.#deliverToClient(client, pending);
-      else
-        await this.#api.send({
+      else {
+        const sent = await this.#api.send({
           [AUTOMATIC_THREAD_DELIVERY]: true,
           threadId: notifyThreadId,
           message: deliveryText(pending, {
@@ -1341,6 +1412,8 @@ export class DelegationWatchService {
             remote: this.#remoteUnreadableGraceMs,
           }),
         });
+        turnId = sent.turnId;
+      }
       // Registered before the messages are removed, so a restart cannot drop a promised watch.
       for (const { watchAfterDelivery } of pending) {
         if (!watchAfterDelivery) continue;
@@ -1362,6 +1435,7 @@ export class DelegationWatchService {
         }
         this.#remove(watch, "delivered");
       }
+      return { outcome: "delivered", turnId };
     } catch (error) {
       if (client !== undefined) this.#diagnose(error);
       const failure = deliveryFailure(error);
@@ -1385,6 +1459,12 @@ export class DelegationWatchService {
         }
       }
       this.#trimUndeliverable();
+      return {
+        outcome:
+          failure === "rejected" && pending.every((watch) => watch.state === "undeliverable")
+            ? "permanent"
+            : failure,
+      };
     }
   }
 

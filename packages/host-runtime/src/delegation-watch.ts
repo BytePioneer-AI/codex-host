@@ -886,7 +886,6 @@ export class DelegationWatchService {
     this.#removeHandoffNotice(this.#handoffNotices.get(sourceId));
     const message = `This task was handed back to [the main conversation](thread://${targetId}). If you are woken again, reply only: Handed back.`;
     try {
-      this.#assertMailboxCapacity(sourceId, message);
       const now = Date.now();
       const notice: Watch = {
         id: randomUUID(),
@@ -2009,8 +2008,6 @@ export class DelegationWatchService {
       ...queued.filter((entry) => entry.delivering),
       ...this.#expirePending(queued.filter((entry) => !entry.delivering)),
     ];
-    const notice = this.#handoffNotices.get(threadId);
-    if (notice) active.push(notice);
     const messageBytes = Buffer.byteLength(message, "utf8");
     const currentMessages = active.length;
     if (currentMessages >= MAX_MAILBOX_MESSAGES_PER_THREAD) {

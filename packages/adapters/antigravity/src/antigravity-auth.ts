@@ -37,6 +37,10 @@ const antigravityHarnessId = harnessIdSchema.parse("antigravity");
 const executeFile = promisify(execFile);
 
 export const ANTIGRAVITY_OAUTH_METHOD_ID = "agy-oauth";
+const ANTIGRAVITY_LOGIN_ARGS = ["login", "--no-browser"] as const;
+const ANTIGRAVITY_LEGACY_LOGIN_ARGS = ["acp", "--login"] as const;
+const LEGACY_LOGIN_FALLBACK_PATTERN =
+  /unknown\s+(?:sub)?command|flag provided but not defined|unknown flag|unrecognized\s+(?:command|option|flag)/iu;
 
 const ANSI_ESCAPE_PATTERN =
   // eslint-disable-next-line no-control-regex
@@ -90,6 +94,8 @@ interface PendingAntigravityLogin {
   readonly loginId: string;
   readonly child: ChildProcess;
   readonly backupLivePayload: AntigravityOAuthTokenPayload | null;
+  readonly addAsNewSlot: boolean;
+  readonly previousActiveSlotId: string | undefined;
   state: HarnessAuthActiveLogin["state"];
   verificationUri?: string;
   instructions?: string;
@@ -547,27 +553,59 @@ export class AntigravityAuthController implements HarnessAuthCapability {
     // Sync and back up live Keyring so cancel/failure can restore it verbatim and switching back works.
     await this.#syncLiveKeyringIntoIndex();
     const backupLivePayload = await this.#storage.readLiveCredential();
-    if (backupLivePayload) {
-      await this.#slotStore.withLock(async () => {
-        const index = await this.#slotStore.readIndex();
-        if (index.activeSlotId) {
-          await this.#storage.saveSlotPayload(
-            this.#slotStore,
-            index.activeSlotId,
-            backupLivePayload,
-          );
-        }
-      });
-    }
+    let previousActiveSlotId: string | undefined;
+    await this.#slotStore.withLock(async () => {
+      const index = await this.#slotStore.readIndex();
+      previousActiveSlotId = index.activeSlotId;
+      if (backupLivePayload && index.activeSlotId) {
+        await this.#storage.saveSlotPayload(this.#slotStore, index.activeSlotId, backupLivePayload);
+      }
+    });
 
-    // Force `SSH_CLIENT=1` so `agy acp --login` prints the Google OAuth URL instead of opening
-    // a server-side browser and reads the authorization code or callback URL from stdin.
+    const addAsNewSlot = params.addAsNewSlot === true;
+
+    // Prefer `agy login --no-browser` (agy >= 1.5.28, required when a unified Google session is
+    // active) and fall back to legacy `agy acp --login` with `SSH_CLIENT=1` on older CLIs.
     const loginEnv: NodeJS.ProcessEnv = {
       ...this.#environment,
       SSH_CLIENT: this.#environment.SSH_CLIENT || "1",
     };
 
-    const child = this.#spawnLoginProcess(executable, ["acp", "--login"], {
+    const initial = await this.#startLoginAttempt(
+      executable,
+      ANTIGRAVITY_LOGIN_ARGS,
+      loginEnv,
+      backupLivePayload,
+      addAsNewSlot,
+      previousActiveSlotId,
+    );
+    if (
+      initial.state === "failed" &&
+      !initial.cancelled &&
+      !initial.verificationUri &&
+      LEGACY_LOGIN_FALLBACK_PATTERN.test(`${initial.stderrTail}\n${initial.stdoutTail}`)
+    ) {
+      await this.#startLoginAttempt(
+        executable,
+        ANTIGRAVITY_LEGACY_LOGIN_ARGS,
+        loginEnv,
+        backupLivePayload,
+        addAsNewSlot,
+        previousActiveSlotId,
+      );
+    }
+    return this.#handleStatus();
+  }
+
+  async #startLoginAttempt(
+    executable: string,
+    args: readonly string[],
+    loginEnv: NodeJS.ProcessEnv,
+    backupLivePayload: AntigravityOAuthTokenPayload | null,
+    addAsNewSlot: boolean,
+    previousActiveSlotId: string | undefined,
+  ): Promise<PendingAntigravityLogin> {
+    const child = this.#spawnLoginProcess(executable, args, {
       env: loginEnv,
       detached: this.#storage.platform !== "win32",
     });
@@ -582,6 +620,8 @@ export class AntigravityAuthController implements HarnessAuthCapability {
       loginId,
       child,
       backupLivePayload,
+      addAsNewSlot,
+      previousActiveSlotId,
       state: "starting",
       instructions:
         "Open the Google sign-in link in your browser, then paste the authorization code or full callback URL below.",
@@ -641,7 +681,7 @@ export class AntigravityAuthController implements HarnessAuthCapability {
           login.error = `Antigravity login failed: ${detail}`;
           return;
         }
-        await this.#finalizeSuccessfulLogin();
+        await this.#finalizeSuccessfulLogin(login);
         login.state = "succeeded";
       } catch (error) {
         await this.#restoreLiveBackup(login);
@@ -670,7 +710,7 @@ export class AntigravityAuthController implements HarnessAuthCapability {
     });
 
     await this.#waitForUrlOrExit(login, this.#initialUrlWaitMs);
-    return this.#handleStatus();
+    return login;
   }
 
   async #waitForUrlOrExit(login: PendingAntigravityLogin, timeoutMs: number): Promise<void> {
@@ -692,7 +732,7 @@ export class AntigravityAuthController implements HarnessAuthCapability {
     });
   }
 
-  async #finalizeSuccessfulLogin(): Promise<void> {
+  async #finalizeSuccessfulLogin(login: PendingAntigravityLogin): Promise<void> {
     const fresh = await this.#storage.readLiveCredential();
     if (!fresh) {
       throw new Error(
@@ -724,7 +764,18 @@ export class AntigravityAuthController implements HarnessAuthCapability {
       } else {
         index.slots.push(metadata);
       }
-      index.activeSlotId = slotId;
+
+      if (
+        login.addAsNewSlot &&
+        login.backupLivePayload &&
+        login.previousActiveSlotId &&
+        login.previousActiveSlotId !== slotId
+      ) {
+        await this.#storage.writeLiveCredential(login.backupLivePayload);
+        index.activeSlotId = login.previousActiveSlotId;
+      } else {
+        index.activeSlotId = slotId;
+      }
       await this.#slotStore.writeIndex(index);
     });
 

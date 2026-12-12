@@ -15,6 +15,7 @@ import {
   ANTIGRAVITY_KEYRING_ACCOUNT,
   ANTIGRAVITY_KEYRING_SERVICE,
   ANTIGRAVITY_OAUTH_METHOD_ID,
+  ANTIGRAVITY_UNIFIED_KEYRING_ACCOUNT,
   AntigravityAdapter,
   AntigravityAuthController,
   AntigravityAuthStorage,
@@ -22,6 +23,7 @@ import {
   GO_KEYRING_BASE64_PREFIX,
   GO_KEYRING_ENCODED_PREFIX,
   antigravitySlotKeychainService,
+  antigravityUnifiedSessionMarkerPath,
   buildAntigravitySecurityUpsertCommand,
   decodeAntigravityKeyringPayload,
   decodeJwtEmail,
@@ -412,7 +414,7 @@ describe("AntigravityAuthController 6-step switch & zero-PTY login", () => {
     await controller.dispose();
   });
 
-  it("runs zero-PTY agy acp --login with SSH_CLIENT=1, handles loginSubmit, and restores live Keyring on cancel", async () => {
+  it("runs zero-PTY agy login --no-browser with SSH_CLIENT=1, handles loginSubmit, and restores live Keyring on cancel", async () => {
     const home = await makeTempDir("cx-agy-login-");
     const slotsDir = await makeTempDir("cx-agy-login-slots-");
     const keyring = createMockMacKeyring();
@@ -441,7 +443,7 @@ describe("AntigravityAuthController 6-step switch & zero-PTY login", () => {
         initialUrlWaitMs: 500,
         submitSettleWaitMs: 500,
         spawnLoginProcess: (_exec, args, options) => {
-          expect(args).toEqual(["acp", "--login"]);
+          expect(args).toEqual(["login", "--no-browser"]);
           lastSpawnEnv = options.env;
           const child = new FakeChildProcess();
           lastChild = child;
@@ -520,6 +522,161 @@ describe("AntigravityAuthController 6-step switch & zero-PTY login", () => {
     expect(keyring.items.has(liveKey)).toBe(false);
     expect(loggedOut.activeAccountId).toBeUndefined();
 
+    await controller.dispose();
+  });
+
+  it("supports unified Google sessions (antigravity-unified Keyring account) across login, switch, and logout", async () => {
+    const home = await makeTempDir("cx-agy-unified-");
+    const slotsDir = await makeTempDir("cx-agy-unified-slots-");
+    const markerPath = antigravityUnifiedSessionMarkerPath(home);
+    await mkdir(path.dirname(markerPath), { recursive: true });
+    await writeFile(markerPath, "");
+
+    const keyring = createMockMacKeyring();
+    const unifiedLiveKey = `${ANTIGRAVITY_KEYRING_SERVICE}\0${ANTIGRAVITY_UNIFIED_KEYRING_ACCOUNT}`;
+    const payloadA: AntigravityOAuthTokenPayload = {
+      id_token_email: "unified-a@example.com",
+      unified: true,
+      auth_method: "google",
+      token: { access_token: "acc-ua", refresh_token: "ref-ua" },
+    };
+    const payloadB: AntigravityOAuthTokenPayload = {
+      id_token_email: "unified-b@example.com",
+      unified: true,
+      auth_method: "google",
+      token: { access_token: "acc-ub", refresh_token: "ref-ub" },
+    };
+    keyring.items.set(unifiedLiveKey, encodeGoKeyringBase64(payloadA));
+
+    const controller = new AntigravityAuthController({
+      environment: { HOME: home },
+      authSlotsDir: slotsDir,
+      hasActiveTurn: () => false,
+      closeIdleSessions: async () => undefined,
+      onAuthChanged: () => undefined,
+      dependencies: {
+        storage: { platform: "darwin", homeDirectory: home, runCommand: keyring.runner },
+        resolveExecutable: () => "/fake/agy",
+        initialUrlWaitMs: 500,
+        submitSettleWaitMs: 500,
+        spawnLoginProcess: (_exec, args) => {
+          expect(args).toEqual(["login", "--no-browser"]);
+          const child = new FakeChildProcess();
+          let buf = "";
+          child.stdin.setEncoding("utf8");
+          child.stdin.on("data", (chunk: string) => {
+            buf += chunk;
+            if (buf.includes("code-b\n")) {
+              keyring.items.set(unifiedLiveKey, encodeGoKeyringBase64(payloadB));
+              child.finish(0);
+            }
+          });
+          setImmediate(() => {
+            child.stdout.write(
+              "Open https://accounts.google.com/o/oauth2/auth?client_id=agy&scope=flexible-api\n",
+            );
+          });
+          return child as unknown as ChildProcess;
+        },
+      },
+    });
+
+    const initial = await controller.handle({ harnessId: agyId, action: "status" });
+    expect(initial.authenticated).toBe(true);
+    expect(initial.accounts).toHaveLength(1);
+    expect(initial.accounts[0]!.email).toBe("unified-a@example.com");
+    const slotAId = initial.accounts[0]!.id;
+
+    const started = await controller.handle({
+      harnessId: agyId,
+      action: "loginStart",
+      methodId: ANTIGRAVITY_OAUTH_METHOD_ID,
+      addAsNewSlot: true,
+    });
+    expect(started.activeLogin?.state).toBe("waiting");
+
+    const afterAdd = await controller.handle({
+      harnessId: agyId,
+      action: "loginSubmit",
+      loginId: started.activeLogin!.loginId,
+      input: "code-b",
+    });
+    expect(afterAdd.accounts).toHaveLength(2);
+    // addAsNewSlot keeps Account A active and restores A to the live Keyring
+    expect(afterAdd.activeAccountId).toBe(slotAId);
+    expect(afterAdd.accounts.find((a) => a.active)?.email).toBe("unified-a@example.com");
+    expect(decodeAntigravityKeyringPayload(keyring.items.get(unifiedLiveKey)!)).toEqual(payloadA);
+
+    const slotBId = afterAdd.accounts.find((a) => a.email === "unified-b@example.com")!.id;
+    const switchedToB = await controller.handle({
+      harnessId: agyId,
+      action: "switchAccount",
+      accountId: slotBId,
+    });
+    expect(switchedToB.activeAccountId).toBe(slotBId);
+    expect(decodeAntigravityKeyringPayload(keyring.items.get(unifiedLiveKey)!)).toEqual(payloadB);
+
+    const switchedBack = await controller.handle({
+      harnessId: agyId,
+      action: "switchAccount",
+      accountId: slotAId,
+    });
+    expect(switchedBack.activeAccountId).toBe(slotAId);
+    expect(decodeAntigravityKeyringPayload(keyring.items.get(unifiedLiveKey)!)).toEqual(payloadA);
+
+    await controller.handle({ harnessId: agyId, action: "logout" });
+    expect(keyring.items.has(unifiedLiveKey)).toBe(false);
+    await controller.dispose();
+  });
+
+  it("falls back to legacy agy acp --login when agy login --no-browser is unsupported", async () => {
+    const home = await makeTempDir("cx-agy-legacy-");
+    const slotsDir = await makeTempDir("cx-agy-legacy-slots-");
+    const keyring = createMockMacKeyring();
+    const seenArgs: string[][] = [];
+
+    const controller = new AntigravityAuthController({
+      environment: { HOME: home },
+      authSlotsDir: slotsDir,
+      hasActiveTurn: () => false,
+      closeIdleSessions: async () => undefined,
+      onAuthChanged: () => undefined,
+      dependencies: {
+        storage: { platform: "darwin", homeDirectory: home, runCommand: keyring.runner },
+        resolveExecutable: () => "/fake/agy",
+        initialUrlWaitMs: 500,
+        submitSettleWaitMs: 500,
+        spawnLoginProcess: (_exec, args) => {
+          seenArgs.push([...args]);
+          const child = new FakeChildProcess();
+          if (args[0] === "login") {
+            setImmediate(() => {
+              child.stderr.write('Error: unknown command "login" for "agy"\n');
+              child.finish(1);
+            });
+          } else {
+            setImmediate(() => {
+              child.stdout.write(
+                "Open https://accounts.google.com/o/oauth2/v2/auth?client_id=legacy\n",
+              );
+            });
+          }
+          return child as unknown as ChildProcess;
+        },
+      },
+    });
+
+    const started = await controller.handle({
+      harnessId: agyId,
+      action: "loginStart",
+      methodId: ANTIGRAVITY_OAUTH_METHOD_ID,
+    });
+    expect(seenArgs).toEqual([
+      ["login", "--no-browser"],
+      ["acp", "--login"],
+    ]);
+    expect(started.activeLogin?.state).toBe("waiting");
+    expect(started.activeLogin?.verificationUri).toContain("client_id=legacy");
     await controller.dispose();
   });
 

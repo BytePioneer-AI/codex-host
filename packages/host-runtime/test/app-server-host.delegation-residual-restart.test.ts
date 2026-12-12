@@ -19,7 +19,15 @@ const cleanup: Array<() => Promise<void>> = [];
 
 afterEach(async () => {
   vi.restoreAllMocks();
-  for (const close of cleanup.splice(0)) await close();
+  let firstError: unknown;
+  for (const close of cleanup.splice(0).reverse()) {
+    try {
+      await close();
+    } catch (error) {
+      firstError ??= error;
+    }
+  }
+  if (firstError) throw firstError;
 });
 
 // The catalog merges local external threads with official Desktop rows; these tests
@@ -174,6 +182,7 @@ it("does not converge the owner's running Delegation from a Viewer attached to t
       return undefined;
     },
   });
+  cleanup.push(() => stopFixture(owner));
   await owner.ready;
   const ownerApi = await ownerRegistration.promise;
   const parentThreadId = await startPiThread(owner);
@@ -189,26 +198,18 @@ it("does not converge the owner's running Delegation from a Viewer attached to t
   // The Viewer shares the owner's Mapping Store and reads through the live owner
   // adapter. It has no runtime of its own, so it must not run the startup
   // convergence — doing so would interrupt Delegations the owner is still running.
-  const viewerOwner = {
-    isClosed: () => false,
-    listRuntimeState: () => null,
-    projectSectionPlacements: (placements) => placements,
-  };
+  const viewerOwner = owner.host.sharedExternalStoreOwner();
   const viewer = createFixture({
     mappingStore: owner.mappingStore,
     closeMappingStoreOnExit: false,
     sharedExternalStoreOwner: viewerOwner,
   });
-  try {
-    await viewer.ready;
+  cleanup.push(() => stopFixture(viewer));
+  await viewer.ready;
 
-    // The owner's still-running Delegation survives the Viewer startup untouched.
-    const delegation = await owner.mappingStore.getDelegationByChild(
-      hostThreadIdSchema.parse(started.threadId),
-    );
-    expect(delegation).toMatchObject({ status: "running" });
-  } finally {
-    await stopFixture(viewer);
-    await stopFixture(owner);
-  }
+  // The owner's still-running Delegation survives the Viewer startup untouched.
+  const delegation = await owner.mappingStore.getDelegationByChild(
+    hostThreadIdSchema.parse(started.threadId),
+  );
+  expect(delegation).toMatchObject({ status: "running" });
 });

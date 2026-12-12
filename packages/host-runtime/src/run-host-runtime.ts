@@ -745,6 +745,7 @@ export async function runHostRuntime(input: {
               ...installedHarnessPluginOptions(delegationEnvironment, true, input.hostRuntimeUrl),
               mappingStore,
               closeMappingStoreOnExit: false,
+              sharedExternalStoreOwner: externalHost.sharedExternalStoreOwner(),
               officialRuntimeScope,
               accountControl,
               onDelegationApi: (api) => registry.register(api),

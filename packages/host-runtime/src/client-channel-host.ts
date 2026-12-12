@@ -17,6 +17,7 @@ import {
   clientThreadSnapshotSchema,
   threadTitleInputSchema,
   clientProjectlessWorkspaceSchema,
+  clientWorkspaceReadCapabilitiesSchema,
   harnessModelRefSchema,
   sameHarnessModelRef,
   restoreHarnessCommandMentions,
@@ -337,6 +338,9 @@ export class ClientChannelHost {
         result: jsonValueSchema.parse(await transcribeVoice(params, this.#host.environment())),
       };
     if (method === "codexhost/workspace/read") {
+      const capabilities = clientWorkspaceReadCapabilitiesSchema.safeParse(params);
+      if (!capabilities.success)
+        return { error: { code: -32602, message: "Invalid workspace read capabilities" } };
       await this.#host.waitForPlugins();
       const nativeThreadIds = Array.isArray(params.threadIds)
         ? params.threadIds.filter((value): value is string => typeof value === "string")
@@ -354,6 +358,7 @@ export class ClientChannelHost {
             nativeThreadIds,
             projects,
             (await this.#host.listProjectlessThreadIds?.()) ?? [],
+            capabilities.data.allowEmptyNativeFallback,
           ),
         ),
       };

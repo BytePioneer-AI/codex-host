@@ -321,6 +321,10 @@ export const clientProjectlessWorkspaceSchema = z
   })
   .strict();
 
+export const clientWorkspaceReadCapabilitiesSchema = z.object({
+  allowEmptyNativeFallback: z.boolean().optional(),
+});
+
 export const clientWorkspaceSnapshotSchema = z.object({
   projects: z.array(
     z.object({
@@ -331,6 +335,8 @@ export const clientWorkspaceSnapshotSchema = z.object({
     }),
   ),
   nativeProjects: z.literal(true).optional(),
+  /** The native catalog was confirmed empty and projects contains Desktop's legacy definitions. */
+  nativeProjectsEmpty: z.literal(true).optional(),
   assignments: z.record(z.string(), z.string()),
   projectless: z.array(z.string()),
   /** Canonical external pin membership; pins/list provides the native merged order. */

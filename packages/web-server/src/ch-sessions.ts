@@ -892,10 +892,15 @@ export class ChSessions {
     const assignments = await timing.measure("projects", () =>
       this.host.projects([...rows.keys()]),
     );
-    const pinnedProjects = assignments.pinnedProjects ?? definitions.pinnedProjects;
+    // Across an empty-catalog fallback, use definitions and assignments from the same read.
+    const projectDefinitions =
+      definitions.nativeProjectsEmpty || assignments.nativeProjectsEmpty
+        ? assignments
+        : definitions;
+    const pinnedProjects = assignments.pinnedProjects ?? projectDefinitions.pinnedProjects;
     const projects = {
       ...assignments,
-      projects: definitions.projects,
+      projects: projectDefinitions.projects,
       ...(pinnedProjects !== undefined ? { pinnedProjects } : {}),
     };
     if (this.closed) return;
@@ -918,7 +923,10 @@ export class ChSessions {
     await this.syncWorkspace(timing, projects);
     if (this.closed) return;
     const projectedSections =
-      threadSections && (!this.workspaces.usesNativeProjects || projects.nativeProjects)
+      threadSections &&
+      (!this.workspaces.usesNativeProjects ||
+        projects.nativeProjects ||
+        projects.nativeProjectsEmpty)
         ? threadSections
         : undefined;
     const before = this.publishedCatalog;
@@ -948,8 +956,8 @@ export class ChSessions {
             (id) => !archived.has(id) && !deletedIds.has(id) && this.publishedCatalog?.has(id),
           ),
         })),
-        definitions.projects,
-        definitions.sectionProjects,
+        projectDefinitions.projects,
+        projectDefinitions.sectionProjects,
         threadSectionsV1,
       );
     } else if (sectionsUnsupported || (threadSections && !threadSectionsV1)) {
@@ -1000,7 +1008,14 @@ export class ChSessions {
         this.workspaces.setReferencePinnedProjects(projects.projects, projects.pinnedProjects);
         return;
       }
-      if (this.workspaces.usesNativeProjects) return;
+      if (this.workspaces.usesNativeProjects) {
+        // A confirmed empty catalog retires the old rows while keeping native mode active.
+        if (projects.nativeProjectsEmpty) {
+          this.workspaces.syncNativeProjects([], groups, {}, new Map());
+          this.workspaces.setReferencePinnedProjects();
+        }
+        return;
+      }
       const references: Array<{ sessionId: string; cwd: string; title?: string }> = [];
       const rootTitles = projectRootTitles(projects.projects);
       const knownProjectRoots = new Set<string>();

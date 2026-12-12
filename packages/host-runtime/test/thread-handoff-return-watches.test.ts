@@ -4,9 +4,11 @@ import {
   THREAD_HANDOFF_METHOD,
   THREAD_HANDOFF_RETURN_METHOD,
   THREAD_HANDOFF_RETURN_PREVIEW_METHOD,
+  TURN_NOTIFICATION_METHOD,
   threadHandoffResultSchema,
   threadHandoffReturnPreviewResultSchema,
   threadHandoffReturnResultSchema,
+  type ClientChannelEvent,
 } from "@codexhost/shared-contracts";
 import { expect, it, vi } from "vitest";
 import { DelegationControlRegistry } from "../src/delegation-control-registry.js";
@@ -20,6 +22,116 @@ import {
   stopFixture,
   turnEvent,
 } from "./app-server-host-fixture.js";
+
+it.each(["watch", "watchSet"] as const)(
+  "restores the former head's upstream notification exactly once after a handback moves its %s",
+  async (kind) => {
+    const registry = new DelegationControlRegistry({ watchOptions: { pollIntervalMs: 20 } });
+    const fixture = createFixture({
+      watchRebindRegistry: registry,
+      handoffNotifications: registry.handoffNotifications.bind(registry),
+      onDelegationApi: (api) => registry.register(api),
+    });
+    let requestId = 3;
+    const startTurn = async (threadId: string) => {
+      const id = await startPiTurn(fixture, threadId, requestId++);
+      await fixture.collector.waitFor((event) => turnEvent(event, "turn/started", id));
+      return id;
+    };
+    try {
+      const target = await startPiThread(fixture);
+      await completePiTurn(fixture, target, 2);
+      const forward = await fixture.host.handleClientRequest(THREAD_HANDOFF_METHOD, {
+        sourceThreadId: target,
+        targetHarnessId: "pi",
+      });
+      if ("error" in forward) throw new Error(forward.error.message);
+      const { threadId: source } = threadHandoffResultSchema.parse(forward.result);
+      const sourceTurn = await startTurn(source);
+      const sourceSession = fixture.adapter.sessions.at(-1)!;
+      const child = await startExternalThread(fixture, "codexhost/pi-native", requestId++);
+      const childTurn = await startTurn(child);
+      const childSession = fixture.adapter.sessions.at(-1)!;
+      const upstream = await startExternalThread(fixture, "codexhost/pi-native", requestId++);
+      await startTurn(upstream);
+      if (kind === "watch") {
+        await registry.watch({ threadId: child, notifyThreadId: source, timeoutMs: 60_000 });
+      } else {
+        await registry.watchAll({
+          callerThreadId: source,
+          members: [{ threadId: child, turnId: childTurn }],
+        });
+      }
+      await registry.watch({ threadId: source, notifyThreadId: upstream, timeoutMs: 60_000 });
+
+      const events: Extract<ClientChannelEvent, { type: "changed" }>[] = [];
+      fixture.host.clientEvents.subscribe((event) => {
+        if (event.type === "changed" && event.threadId === source && event.completedTurn)
+          events.push(event);
+      });
+      sourceSession.succeedTurn();
+      await fixture.collector.waitFor((event) => turnEvent(event, "turn/completed", sourceTurn));
+      expect(events).toMatchObject([
+        { completedTurn: { id: sourceTurn }, delegationNotificationSuppressed: true },
+      ]);
+      const returned = await fixture.host.handleClientRequest(THREAD_HANDOFF_RETURN_METHOD, {
+        sourceThreadId: source,
+        targetThreadId: target,
+        rebindWatches: true,
+      });
+      expect(returned).toMatchObject({ result: { reboundWatches: [{ kind }] } });
+      childSession.succeedTurn();
+      await vi.waitFor(async () => {
+        const { watches, watchSets } = await registry.watches({ callerThreadId: target });
+        expect(watches.some((w) => w.threadId === child)).toBe(false);
+        expect(watchSets ?? []).toHaveLength(0);
+        expect(watches).toContainEqual(
+          expect.objectContaining({
+            threadId: source,
+            notifyThreadId: upstream,
+            state: "pendingDelivery",
+            turnId: sourceTurn,
+          }),
+        );
+      });
+      const restored = () => events.filter((e) => e.method === TURN_NOTIFICATION_METHOD);
+      expect(restored()).toEqual([]);
+
+      // The upstream recipient stayed busy through its six-hour delivery window.
+      const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 6 * 60 * 60_000 + 1);
+      await vi.waitFor(async () => {
+        const { watches } = await registry.watches();
+        expect(watches).toContainEqual(
+          expect.objectContaining({
+            threadId: source,
+            notifyThreadId: upstream,
+            state: "undeliverable",
+          }),
+        );
+        expect(watches).toContainEqual(
+          expect.objectContaining({
+            threadId: source,
+            message: expect.stringContaining(`thread://${target}`),
+          }),
+        );
+      });
+      clock.mockRestore();
+      const privateTurn = await startTurn(source);
+      sourceSession.succeedTurn();
+      await fixture.collector.waitFor((event) => turnEvent(event, "turn/completed", privateTurn));
+      const lastReply = events.find((event) => event.completedTurn?.id === privateTurn);
+      expect(lastReply?.method).toBe("turn/completed");
+      expect(lastReply?.delegationNotificationSuppressed).not.toBe(true);
+      expect(restored()).toMatchObject([
+        { completedTurn: { id: sourceTurn, status: "completed" } },
+      ]);
+    } finally {
+      vi.restoreAllMocks();
+      registry.close();
+      await stopFixture(fixture);
+    }
+  },
+);
 
 it.each([true, false])(
   "routes round-trip child notifications to exactly one receiver with rebindWatches=%s",

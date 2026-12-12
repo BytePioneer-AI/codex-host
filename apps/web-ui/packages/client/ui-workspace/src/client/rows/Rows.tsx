@@ -65,6 +65,7 @@ import {
 } from "./thread-tree-presentation.ts";
 import { isSectionRowMoving } from "./section-dnd.ts";
 import { useTouchWorkspaceDrag } from "./use-touch-workspace-drag.ts";
+import { useSidebarMenuActions } from "./sidebar-actions.tsx";
 
 /**
  * Whether a pointer event landed on an interactive in-row control (collapse
@@ -326,8 +327,10 @@ export function ProjectRowItem({
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
   const pinLabel = t(pin?.pinned ? "menu.unpinWorkspace" : "menu.pinWorkspace");
   const PinIcon = pin?.pinned ? IconPinFillRegular : IconPinOutlineRegular;
+  const sidebarActions = useSidebarMenuActions("project");
   const workspaceMenuItems = [
     ...(pin ? [{ id: "pin", label: pinLabel, icon: <PinIcon /> }] : []),
+    ...(row.workspaceId && !isRemoteFallback ? sidebarActions : []),
     ...(row.cwd !== undefined && row.cwd.trim() !== ""
       ? [
           {
@@ -472,6 +475,11 @@ export function ProjectRowItem({
             items={workspaceMenuItems}
             onSelect={(id) => {
               setMenuOpen(false);
+              if (row.workspaceId && !isRemoteFallback) {
+                sidebarActions
+                  .find((action) => action.id === id)
+                  ?.run({ kind: "project", id: row.workspaceId, title: label });
+              }
               if (id === "pin") pin?.toggle();
               if (id === "copy-working-directory" && row.cwd !== undefined)
                 copyWorkingDirectory(row.cwd);

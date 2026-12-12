@@ -68,6 +68,7 @@ import type { WorkspaceShortcutState } from "../shortcuts.ts";
 import type { EmptySectionHiddenReason, HostScopeFilterState } from "../rows/host-scope-filter.ts";
 import type { SectionMoveOutcome, SectionMovePayload } from "../rows/section-dnd.ts";
 import type { createWorkspaceViewStore } from "../stores.ts";
+import type { SidebarMenuAction } from "../rows/sidebar-actions.tsx";
 import type { ThreadSectionManageRequest } from "../session-actions/ManageThreadSection.tsx";
 
 /**
@@ -354,6 +355,7 @@ export type WorkspaceBrowserInjected = {
     nativeThreads: HostObservable<ReadonlySet<SessionId>>;
     /** Session IDs that currently have an in-flight custom section move request. */
     movingSectionSessions: HostObservable<ReadonlySet<SessionId>>;
+    sidebarActions: HostObservable<readonly SidebarMenuAction[]>;
     /** Active Group Chat rooms projected into Pinned and Recent sidebar sections. */
     groupRooms: HostObservable<readonly SidebarGroupRoomItem[]>;
     /** Loading / remote-failure status for Group Chat listing. */

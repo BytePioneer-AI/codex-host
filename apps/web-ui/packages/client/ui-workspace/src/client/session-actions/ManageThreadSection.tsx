@@ -18,6 +18,7 @@ import type {
   WorkspaceThreadSection,
   WorkspaceUpdateThreadSectionValue,
 } from "@deepseek-ai/dsh-api-workspace-controller/types";
+import { useSidebarMenuActions } from "../rows/sidebar-actions.tsx";
 import css from "../rows/WorkspaceBrowser.module.css";
 
 export type ThreadSectionManageRequest =
@@ -50,6 +51,7 @@ export function ThreadSectionActions({
 }) {
   const [open, setOpen] = useState(false);
   const label = t("actions.section.aria", { name: section.name });
+  const sidebarActions = useSidebarMenuActions("section");
   return (
     <Menu
       open={open}
@@ -66,6 +68,7 @@ export function ThreadSectionActions({
             ]
           : []),
         { id: "rename", label: t("section.rename.title"), icon: <IconEditOutlineRegular /> },
+        ...sidebarActions,
         {
           id: "delete",
           label: t("section.delete.title"),
@@ -80,6 +83,11 @@ export function ThreadSectionActions({
           return;
         }
         if (id === "rename" || id === "delete") request({ mode: id, section });
+        else {
+          sidebarActions
+            .find((action) => action.id === id)
+            ?.run({ kind: "section", id: section.id, title: section.name });
+        }
       }}
       align="end"
       dense

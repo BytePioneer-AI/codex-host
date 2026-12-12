@@ -71,6 +71,7 @@ import { workspaceDisplayTitle } from "@deepseek-ai/dsh-api-workspace-controller
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { ShortcutCatalogEntry } from "@deepseek-ai/dsh-client-shortcuts/client";
 import type { PropsRenderSlots } from "@deepseek-ai/dsh-client-ui-slots";
+import { SidebarActionsProvider } from "./sidebar-actions.tsx";
 import type {
   SessionOpenOptions,
   SidebarGroupRoomItem,
@@ -2701,9 +2702,12 @@ function SearchResults({
  * @returns the region element tree.
  */
 export function WorkspaceBrowser(props: WorkspaceBrowserProps) {
+  const actions = props.useSidebarActions((items) => items);
   return (
     <ThreadTreeViewProvider browser={props}>
-      <WorkspaceBrowserContent {...props} />
+      <SidebarActionsProvider actions={actions}>
+        <WorkspaceBrowserContent {...props} />
+      </SidebarActionsProvider>
     </ThreadTreeViewProvider>
   );
 }

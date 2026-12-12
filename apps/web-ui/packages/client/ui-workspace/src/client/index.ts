@@ -65,6 +65,7 @@ import {
 } from "./contract/slots.ts";
 import { createWorkspaceShortcutControls, installWorkspaceShortcuts } from "./shortcuts.ts";
 import { UiWorkspaceService } from "./navigation.ts";
+import { ThreadSidebarActions } from "./rows/sidebar-actions.tsx";
 import { registerRecentNavigation } from "./recent-navigation.ts";
 import { registerWorkspacePreferences } from "./workspace-preferences.ts";
 import { createWorkspaceViewStore } from "./stores.ts";
@@ -134,6 +135,7 @@ import {
   runningSubagentsInThreadSubtree,
 } from "./thread-tree-catalog.ts";
 
+export { SidebarActionButtons, type SidebarMenuAction } from "./rows/sidebar-actions.tsx";
 export { ReferenceSessionMenuItem } from "./session-actions/ReferenceSession.tsx";
 export type {
   SessionCreationFailureReason,
@@ -764,6 +766,7 @@ export function apply(ctx: Context): void {
       shortcuts: ctx.shortcuts.catalog,
       nativeThreads: nativeThreadIds,
       movingSectionSessions: sectionMoveCoordinator.movingSessionIds,
+      sidebarActions: uiWorkspace.sidebarActions,
       groupRooms: uiWorkspace.groupRooms,
       groupListStatus: uiWorkspace.groupListStatus,
       hostScopeFilter: hostScopeFilterStore,
@@ -929,6 +932,15 @@ export function apply(ctx: Context): void {
         inject: copyWorkingDirectoryInjected,
       },
       CopyWorkingDirectoryMenuItem,
+    );
+    yield ctx.slots.register(
+      {
+        name: "sidebar.workspaces.session.menu.item",
+        id: "extension-actions",
+        order: 380,
+        locale: NS,
+      },
+      ThreadSidebarActions,
     );
     yield ctx.slots.register(
       {

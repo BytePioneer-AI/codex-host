@@ -5,6 +5,7 @@ import type {
   HostExtensionRuntimeEntry,
   WebExtensionActiveSession,
 } from "@codexhost/shared-contracts";
+import type { SidebarMenuAction } from "@deepseek-ai/dsh-client-ui-workspace/client";
 import { createWebExtensionApi } from "../src/client/native-extensions/api.ts";
 import type { WebNativeExtensionRpcClient } from "../src/client/native-extensions/rpc.ts";
 
@@ -91,6 +92,54 @@ function createMockCtx(services: Record<string, unknown>): ClientContext {
     },
   } as unknown as ClientContext;
 }
+
+it("targets the clicked thread and retires only the owning activation's sidebar commands", () => {
+  const sidebarActions = createStore<readonly SidebarMenuAction[]>([]);
+  const ctx = createMockCtx({
+    uiWorkspace: { openSession: vi.fn(), sidebarActions },
+    sessions: {
+      list: createStore({
+        byId: {
+          a: { displayTitle: "Review", retainedBy: { mainView: 1 } },
+          b: { displayTitle: "Review", projectionValues: { harnessIdentity: { id: "other" } } },
+        },
+      }),
+    },
+  });
+  const activate = (id: string) =>
+    createWebExtensionApi({
+      ctx,
+      document,
+      entry: { ...createEntry(), id },
+      rpc: createMockRpc(),
+      onSettingsRevisionObserved: () => undefined,
+    });
+  const first = activate("first");
+  const second = activate("second");
+  const action = { id: "pin", title: { en: "Save", "zh-CN": "保存" }, run: vi.fn() };
+  const remove = first.api.sidebar!.registerAction(action);
+  expect(() => first.api.sidebar!.registerAction(action)).toThrow(/Duplicate sidebar action/);
+  const other = vi.fn();
+  second.api.sidebar!.registerAction({ ...action, run: other });
+  const [a, b] = sidebarActions.getSnapshot();
+  const item = { kind: "thread", id: "b", title: "Review" } as const;
+  a!.run(item);
+  expect(action.run).toHaveBeenCalledWith({ ...item, harnessId: "other" });
+  remove();
+  first.api.sidebar!.registerAction(action);
+  remove();
+  a!.run(item);
+  expect(action.run).toHaveBeenCalledTimes(1);
+  expect(sidebarActions.getSnapshot()).toHaveLength(2);
+  first.reclaim();
+  expect(sidebarActions.getSnapshot()).toEqual([b]);
+  b!.run(item);
+  expect(other).toHaveBeenCalledOnce();
+  second.reclaim();
+  b!.run(item);
+  expect(other).toHaveBeenCalledOnce();
+  expect(sidebarActions.getSnapshot()).toEqual([]);
+});
 
 describe("WebExtensionApi session context and composer-dock region", () => {
   it("returns null when sessions service is absent or no session is retained by mainView", () => {

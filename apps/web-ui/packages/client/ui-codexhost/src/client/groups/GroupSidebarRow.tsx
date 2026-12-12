@@ -18,6 +18,7 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
 import type { GroupRoom } from "@codexhost/shared-contracts";
+import { SidebarActionButtons } from "@deepseek-ai/dsh-client-ui-workspace/client";
 import type { GroupStore } from "./store.ts";
 import { deriveRoomActivity, formatGroupRelativeTime, roomRemoteHostSummaries } from "./derive.ts";
 import { GroupAvatarStack } from "./GroupAvatarStack.tsx";
@@ -248,6 +249,12 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
           >
             {t("row.rename")}
           </MenuItemButton>
+          {menuOpen && (
+            <SidebarActionButtons
+              item={{ kind: "group", id: room.roomId, title: room.title }}
+              close={() => setMenuOpen(false)}
+            />
+          )}
           <MenuItemButton
             separatorBefore
             danger

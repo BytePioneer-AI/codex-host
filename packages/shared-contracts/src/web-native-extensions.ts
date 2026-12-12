@@ -89,6 +89,23 @@ export interface WebExtensionRightSidebarApi {
   toggleTab(id: string, options?: WebExtensionRightSidebarOpenOptions): boolean;
 }
 
+export interface WebExtensionSidebarItem {
+  readonly kind: "thread" | "group" | "project" | "section";
+  /** Opaque row identity, independent of the active session and the display title. */
+  readonly id: string;
+  readonly title: string;
+  /** Available for threads with a known harness. */
+  readonly harnessId?: string;
+}
+
+export interface WebExtensionSidebarAction {
+  readonly id: string;
+  readonly title: WebExtensionLocalizedText;
+  /** Omit to contribute to all four kinds of row menu. */
+  readonly kind?: WebExtensionSidebarItem["kind"];
+  run(item: WebExtensionSidebarItem): void;
+}
+
 export interface WebExtensionApi {
   readonly id: string;
   readonly signal: AbortSignal;
@@ -132,6 +149,10 @@ export interface WebExtensionApi {
   settings: { registerPage(page: WebExtensionContribution): () => void };
   panels: {
     register(panel: WebExtensionContribution & { placement: "main" | "sidebar" }): () => void;
+  };
+  sidebar?: {
+    /** The callback receives only the selected row. Disposed automatically on deactivation. */
+    registerAction(action: WebExtensionSidebarAction): () => void;
   };
   rightSidebar?: WebExtensionRightSidebarApi;
 }

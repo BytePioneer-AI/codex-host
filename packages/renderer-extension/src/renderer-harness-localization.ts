@@ -3,6 +3,7 @@ import {
   type HarnessCommandDescriptor,
   type HarnessPermissionMode,
   type ThreadHandoffReturnErrorCode,
+  type HandoffReturnIssue,
 } from "@codexhost/shared-contracts";
 
 import type { RendererSettingsLocale } from "./settings/localization.js";
@@ -48,11 +49,13 @@ export interface RendererHarnessMessages {
   readonly handbackLoading: string;
   readonly handbackRetry: string;
   readonly handbackErrors: Readonly<Record<ThreadHandoffReturnErrorCode | "unknown", string>>;
+  readonly handbackIssueReasons: Readonly<Record<HandoffReturnIssue, string>>;
+  readonly handbackPublished: string;
+  readonly handbackResume: string;
+  readonly handbackDismiss: string;
   readonly handbackRebind: string;
   readonly handbackRebindWatches: string;
   readonly handbackWatchResult: (moved: number, inFlight: number, failed: number) => string;
-  readonly handbackWatchInFlight: string;
-  readonly handbackWatchFailed: string;
   readonly handbackBanner: (title: string, agent: string) => string;
   readonly handbackSent: (title: string) => string;
   readonly handbackTurns: (included: number, omitted: number, legs?: number) => string;
@@ -103,6 +106,7 @@ const ENGLISH_HARNESS_MESSAGES: RendererHarnessMessages = Object.freeze({
   handbackErrors: {
     CONFLICT: "The conversation changed. Refresh the preview before confirming.",
     THREAD_BUSY: "The conversation is busy. Try again shortly.",
+    RUNTIME_UNREACHABLE: "The Host is temporarily unavailable. Try again shortly.",
     THREAD_NOT_FOUND: "A conversation could not be found. Reopen the conversation.",
     INVALID_ARGUMENT:
       "The current conversation or selected range cannot be handed back. Refresh the preview.",
@@ -113,8 +117,18 @@ const ENGLISH_HARNESS_MESSAGES: RendererHarnessMessages = Object.freeze({
   handbackRebindWatches: "Also move running child-task notifications here",
   handbackWatchResult: (moved: number, inFlight: number, failed: number) =>
     `Notifications moved: ${moved} · In flight: ${inFlight} · Failed: ${failed}`,
-  handbackWatchInFlight: "In flight",
-  handbackWatchFailed: "Transfer failed",
+  handbackPublished:
+    "The context was handed back. Notification or group updates are still pending.",
+  handbackResume: "Finish handback",
+  handbackDismiss: "Dismiss",
+  handbackIssueReasons: {
+    inFlight: "Delivery has started. The source conversation is still the recipient.",
+    watchConflict: "This subscription conflicts with one on the target conversation.",
+    watchUnknown: "The Host could not confirm whether this notification moved.",
+    watchFailed:
+      "This notification could not be moved. Check the source conversation’s subscriptions.",
+    seatFailed: "This seat could not be restored. Check the group members.",
+  },
   handbackBanner: (title: string, agent: string) =>
     `This work was handed off to “${title}”${agent ? ` (${agent})` : ""}`,
   handbackSent: (title: string) => `Returned to “${title}”`,
@@ -172,6 +186,7 @@ const CHINESE_HARNESS_MESSAGES: RendererHarnessMessages = Object.freeze({
   handbackErrors: {
     CONFLICT: "对话进展已变化，请重新读取预览后再确认。",
     THREAD_BUSY: "对话正在处理其他操作，请稍后重试。",
+    RUNTIME_UNREACHABLE: "宿主暂时不可用，请稍后重试。",
     THREAD_NOT_FOUND: "找不到要交回的对话，请重新打开会话。",
     INVALID_ARGUMENT: "当前对话或所选范围无法交回，请重新查看预览。",
     UNSUPPORTED: "当前宿主或智能体不支持这项交回操作。",
@@ -181,8 +196,16 @@ const CHINESE_HARNESS_MESSAGES: RendererHarnessMessages = Object.freeze({
   handbackRebindWatches: "同时把仍在运行的子任务通知转给此对话",
   handbackWatchResult: (moved: number, inFlight: number, failed: number) =>
     `子任务通知已转移 ${moved} 项，投递中 ${inFlight} 项，失败 ${failed} 项。`,
-  handbackWatchInFlight: "投递中",
-  handbackWatchFailed: "转移失败",
+  handbackPublished: "上下文已交回，通知或群聊更新尚未完成。",
+  handbackResume: "继续收尾",
+  handbackDismiss: "关闭",
+  handbackIssueReasons: {
+    inFlight: "通知已开始投递，收件人仍是来源对话。",
+    watchConflict: "这项订阅与目标对话的订阅冲突。",
+    watchUnknown: "宿主未能确认这项通知是否已转移。",
+    watchFailed: "未能转移这项通知，请检查来源对话的订阅。",
+    seatFailed: "未能换回这个席位，请核对群聊成员。",
+  },
   handbackBanner: (title: string, agent: string) =>
     `这段工作已交接给「${title}」${agent ? `（${agent}）` : ""}`,
   handbackSent: (title: string) => `已交回「${title}」`,

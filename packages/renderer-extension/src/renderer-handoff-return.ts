@@ -1,15 +1,19 @@
 import {
   THREAD_HANDOFF_CHAIN_MAX_THREADS,
   THREAD_HANDOFF_CHAIN_METHOD,
+  describeHandoffReturnIssues,
   handoffReturnConfirmation,
   handoffReturnErrorCode,
   pendingHandoffReturnSeats,
+  publishedHandoffReturn,
 } from "@codexhost/shared-contracts";
 import type {
   HarnessPluginDescriptor,
   HostThreadId,
   ThreadHandoffChainResult,
   ThreadHandoffReturnMetadata,
+  ThreadHandoffReturnErrorCode,
+  ThreadHandoffReturnParams,
   ThreadHandoffReturnPreviewResult,
   ThreadHandoffReturnResult,
   ThreadInspection,
@@ -57,6 +61,7 @@ function confirmReturn(input: {
   targetThreadId: HostThreadId;
   locale: RendererSettingsLocale;
   complete(result: ThreadHandoffReturnResult): void;
+  published(request: ThreadHandoffReturnParams): void;
 }): HTMLDialogElement {
   const { document, client, sourceThreadId, targetThreadId } = input;
   const text = rendererHarnessMessages(input.locale);
@@ -91,7 +96,7 @@ function confirmReturn(input: {
     targetThreadId,
     ...(watches.checked ? { rebindWatches: true } : {}),
   });
-  const cancel = action(document, text.handoffCancel, () => dialog.remove());
+  const cancel = action(document, text.handoffCancel, () => dialog.close());
   const confirm = action(
     document,
     text.handbackConfirm,
@@ -101,24 +106,31 @@ function confirmReturn(input: {
       confirm.disabled = cancel.disabled = rebind.disabled = watches.disabled = true;
       error.hidden = true;
       retry.hidden = true;
-      void client
-        .returnHandoff({
-          ...params(),
-          ...handoffReturnConfirmation(staged, rebind.checked),
-        })
-        .then(
-          (result) => {
+      const request = { ...params(), ...handoffReturnConfirmation(staged, rebind.checked) };
+      void client.returnHandoff(request).then(
+        (result) => {
+          dialog.remove();
+          input.complete(result);
+        },
+        (cause: unknown) => {
+          if (
+            publishedHandoffReturn(
+              typeof cause === "object" && cause !== null && "data" in cause
+                ? cause.data
+                : undefined,
+            )
+          ) {
             dialog.remove();
-            input.complete(result);
-          },
-          (cause: unknown) => {
-            if (!dialog.isConnected) return;
-            submitting = false;
-            cancel.disabled = false;
-            showError(cause);
-            readPreview();
-          },
-        );
+            input.published(request);
+            return;
+          }
+          if (!dialog.isConnected) return;
+          submitting = false;
+          cancel.disabled = false;
+          showError(cause);
+          readPreview();
+        },
+      );
     },
     { primary: true },
   );
@@ -210,6 +222,9 @@ export function watchRendererHandoffReturn(input: {
   let sentTo: HostThreadId | undefined;
   let received: ThreadHandoffReturnMetadata | undefined;
   let submitted: ThreadHandoffReturnResult | undefined;
+  let unfinished: ThreadHandoffReturnParams | undefined;
+  let resuming = false;
+  let resumeError: ThreadHandoffReturnErrorCode | "unknown" | undefined;
   let disposed = false;
   let generation = 0;
   const retry = createRendererReadRetry();
@@ -218,7 +233,7 @@ export function watchRendererHandoffReturn(input: {
 
   const draw = () => {
     if (disposed) return;
-    if (!head && !sentTo && !received) {
+    if (!head && !sentTo && !received && !unfinished) {
       panel.remove();
       rendered = "";
       return;
@@ -245,26 +260,21 @@ export function watchRendererHandoffReturn(input: {
       submitted.handoffReturn.sourceThreadId === received.sourceThreadId
         ? submitted
         : {};
-    const status = [
+    const issues = describeHandoffReturnIssues(
+      { inFlightWatches, watchRebindFailures, groupRebindFailures },
+      (reason) => text.handbackIssueReasons[reason],
+    );
+    const status =
       reboundWatches || inFlightWatches || watchRebindFailures
         ? text.handbackWatchResult(
             reboundWatches?.length ?? 0,
             inFlightWatches?.length ?? 0,
             watchRebindFailures?.length ?? 0,
           )
-        : undefined,
-      ...(groupRebindFailures ?? []).map((failure) => failure.message),
-    ]
-      .filter(Boolean)
-      .join("\n");
-    const watchDetails = [
-      ...(inFlightWatches ?? []).map(({ id, reason }) => [text.handbackWatchInFlight, id, reason]),
-      ...(watchRebindFailures ?? []).map(({ id, threadId, message }) => [
-        text.handbackWatchFailed,
-        id ?? threadId,
-        message,
-      ]),
-    ].map((parts) => parts.filter(Boolean).join(" · "));
+        : issues.groups.length
+          ? text.handbackRebind
+          : "";
+    const watchDetails = [...issues.inFlight, ...issues.watches, ...issues.groups];
     const signature = JSON.stringify([
       locale,
       head,
@@ -276,6 +286,9 @@ export function watchRendererHandoffReturn(input: {
       received?.sourceThreadId,
       status,
       watchDetails,
+      Boolean(unfinished),
+      resuming,
+      resumeError,
     ]);
     if (signature !== rendered) {
       rendered = signature;
@@ -322,11 +335,11 @@ export function watchRendererHandoffReturn(input: {
                   locale,
                   sourceThreadId: source,
                   targetThreadId: threadId,
-                  complete(result) {
+                  complete,
+                  published(request) {
                     if (disposed) return;
-                    if (head === source) head = undefined;
-                    received = result.handoffReturn;
-                    submitted = result;
+                    unfinished = request;
+                    resumeError = undefined;
                     draw();
                     refresh();
                   },
@@ -353,12 +366,59 @@ export function watchRendererHandoffReturn(input: {
           panel.append(summary);
         }
       }
+      if (unfinished) {
+        const button = action(document, text.handbackResume, resume);
+        const dismiss = action(document, text.handbackDismiss, () => {
+          unfinished = undefined;
+          resumeError = undefined;
+          draw();
+        });
+        button.disabled = dismiss.disabled = resuming;
+        panel.append(
+          h(
+            document,
+            "div",
+            { className: "codexhost-handoff-detail" },
+            h(document, "span", { role: "status" }, text.handbackPublished),
+            button,
+            dismiss,
+          ),
+        );
+        if (resumeError)
+          panel.append(h(document, "p", { role: "alert" }, text.handbackErrors[resumeError]));
+      }
       if (focusAction)
         [...panel.querySelectorAll<HTMLButtonElement>(".codexhost-handback-banner button")]
           .find((button) => button.name === focusAction)
           ?.focus({ preventScroll: true });
     }
     if (composer?.isConnected && panel.nextElementSibling !== composer) composer.before(panel);
+  };
+
+  const complete = (result: ThreadHandoffReturnResult) => {
+    if (disposed) return;
+    if (head === result.handoffReturn.sourceThreadId) head = undefined;
+    unfinished = undefined;
+    resumeError = undefined;
+    resuming = false;
+    received = result.handoffReturn;
+    submitted = result;
+    draw();
+    refresh();
+  };
+  const resume = () => {
+    if (!unfinished || resuming || disposed) return;
+    resuming = true;
+    resumeError = undefined;
+    draw();
+    void client.returnHandoff(unfinished).then(complete, (cause: unknown) => {
+      if (disposed) return;
+      const data =
+        typeof cause === "object" && cause !== null && "data" in cause ? cause.data : undefined;
+      resuming = false;
+      if (!publishedHandoffReturn(data)) resumeError = handoffReturnErrorCode(data) ?? "unknown";
+      draw();
+    });
   };
 
   const read = async () => {

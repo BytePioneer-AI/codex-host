@@ -222,6 +222,7 @@ export const zh = {
   "handback.loading": "正在读取交接后的进展…",
   "handback.error.CONFLICT": "对话进展已变化，请重新读取预览后再确认。",
   "handback.error.THREAD_BUSY": "对话正在处理其他操作，请稍后重试。",
+  "handback.error.RUNTIME_UNREACHABLE": "宿主暂时不可用，请稍后重试。",
   "handback.error.THREAD_NOT_FOUND": "找不到要交回的对话，请重新打开会话。",
   "handback.error.INVALID_ARGUMENT": "当前对话或所选范围无法交回，请重新查看预览。",
   "handback.error.UNSUPPORTED": "当前宿主或智能体不支持这项交回操作。",
@@ -231,6 +232,13 @@ export const zh = {
   "handback.rebindWatches": "同时把仍在运行的子任务通知转给此对话",
   "handback.watchResult": "子任务通知已转移 {moved} 项，投递中 {inFlight} 项，失败 {failed} 项。",
   "handback.inFlight": "投递中",
+  "handback.issue.inFlight": "通知已开始投递，收件人仍是来源对话。",
+  "handback.issue.watchConflict": "这项订阅与目标对话的订阅冲突。",
+  "handback.issue.watchUnknown": "宿主未能确认这项通知是否已转移。",
+  "handback.issue.watchFailed": "未能转移这项通知，请检查来源对话的订阅。",
+  "handback.issue.seatFailed": "未能换回这个席位，请核对群聊成员。",
+  "handback.published": "上下文已交回，通知或群聊更新尚未完成。",
+  "handback.resume": "继续收尾",
   "handback.confirm": "确认交回",
   "handback.submitting": "正在交回…",
   "handback.divider": "上下文交回",
@@ -519,6 +527,7 @@ export const en = {
   "handback.loading": "Loading progress since the handoff…",
   "handback.error.CONFLICT": "The conversation changed. Refresh the preview before confirming.",
   "handback.error.THREAD_BUSY": "The conversation is busy. Try again shortly.",
+  "handback.error.RUNTIME_UNREACHABLE": "The Host is temporarily unavailable. Try again shortly.",
   "handback.error.THREAD_NOT_FOUND": "A conversation could not be found. Reopen the conversation.",
   "handback.error.INVALID_ARGUMENT":
     "The current conversation or selected range cannot be handed back. Refresh the preview.",
@@ -530,6 +539,17 @@ export const en = {
   "handback.rebindWatches": "Also move running child-task notifications here",
   "handback.watchResult": "Notifications moved: {moved} · In flight: {inFlight} · Failed: {failed}",
   "handback.inFlight": "In flight",
+  "handback.issue.inFlight":
+    "Delivery has started. The source conversation is still the recipient.",
+  "handback.issue.watchConflict":
+    "This subscription conflicts with one on the target conversation.",
+  "handback.issue.watchUnknown": "The Host could not confirm whether this notification moved.",
+  "handback.issue.watchFailed":
+    "This notification could not be moved. Check the source conversation’s subscriptions.",
+  "handback.issue.seatFailed": "This seat could not be restored. Check the group members.",
+  "handback.published":
+    "The context was handed back. Notification or group updates are still pending.",
+  "handback.resume": "Finish handback",
   "handback.confirm": "Hand back",
   "handback.submitting": "Handing back…",
   "handback.divider": "Context handback",

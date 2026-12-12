@@ -15,7 +15,7 @@ import {
   type ThreadInspection,
   type ThreadTreeSnapshot,
 } from "@codexhost/shared-contracts";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
   HANDOFF_CONTROL_ATTRIBUTE,
@@ -231,6 +231,14 @@ describe("RendererModelClient.handoffThread", () => {
 });
 
 describe("installRendererHandoffControl", () => {
+  beforeAll(() => {
+    if (!HTMLDialogElement.prototype.close) {
+      HTMLDialogElement.prototype.close = function () {
+        this.open = false;
+        this.dispatchEvent(new Event("close"));
+      };
+    }
+  });
   afterEach(() => {
     document.body.innerHTML = "";
     document.head.innerHTML = "";
@@ -344,6 +352,77 @@ describe("installRendererHandoffControl", () => {
       });
       await flush();
       expect(document.activeElement).toBe(button("交回此对话"));
+    } finally {
+      controller.dispose();
+    }
+  });
+
+  it("closes a cancelled modal so keyboard focus goes back to the handback action", async () => {
+    const { controller, button } = handbackView();
+    try {
+      await flush();
+      const opener = button("交回此对话");
+      opener.focus();
+      opener.click();
+      await flush();
+      const dialog = document.querySelector("dialog")!;
+      // jsdom has no native dialog close/focus implementation.
+      dialog.close = () => {
+        dialog.open = false;
+        opener.focus();
+        dialog.dispatchEvent(new Event("close"));
+      };
+      button("取消").focus();
+      button("取消").click();
+      expect(document.activeElement).toBe(opener);
+      expect(dialog.isConnected).toBe(false);
+    } finally {
+      controller.dispose();
+    }
+  });
+
+  it("reports a published handback after the head changes and resumes with the original request", async () => {
+    const first = Promise.withResolvers<ThreadHandoffReturnResult>();
+    let current = chain;
+    const retry = vi
+      .fn()
+      .mockImplementationOnce(() => first.promise)
+      .mockResolvedValue({ threadId: original, handoffReturn: metadata, reboundWatches: [] });
+    const { controller, publish, snapshot, button } = handbackView({
+      readHandoffChain: async () => current,
+      returnHandoff: retry,
+      inspectThread: async () => ({ owner: "codex", locked: true, handoffReturn: metadata }),
+    });
+    try {
+      await flush();
+      button("交回此对话").click();
+      await flush();
+      button("确认交回").click();
+      current = {
+        ...chain,
+        headThreadId: original,
+        links: [
+          ...chain.links,
+          { kind: "return", sourceThreadId: successor, targetThreadId: original, createdAtMs: 20 },
+        ],
+      };
+      publish({
+        ...snapshot,
+        handoffReturns: { [original]: { sourceThreadId: successor, createdAtMs: 20 } },
+      });
+      await flush();
+      first.reject(
+        Object.assign(new Error("Raw delivery failure"), {
+          data: { code: "DELEGATION_FAILED", published: true, retryable: true },
+        }),
+      );
+      await flush();
+      expect(document.body.textContent).toContain("上下文已交回");
+      expect(document.body.textContent).not.toContain("Raw delivery failure");
+      button("继续收尾").click();
+      await flush();
+      expect(retry.mock.calls[1]).toEqual(retry.mock.calls[0]);
+      expect(document.body.textContent).not.toContain("继续收尾");
     } finally {
       controller.dispose();
     }
@@ -659,9 +738,11 @@ describe("installRendererHandoffControl", () => {
       expect(dom.shell.textContent).toContain("子任务通知已转移 0 项，投递中 1 项，失败 1 项。");
       const details = dom.shell.querySelector("details");
       expect(details?.textContent).toContain("started");
-      expect(details?.textContent).toContain("Send started");
+      expect(details?.textContent).toContain("通知已开始投递");
+      expect(details?.textContent).not.toContain("Send started");
       expect(details?.textContent).toContain("write-error");
-      expect(details?.textContent).toContain("Watch store unavailable");
+      expect(details?.textContent).toContain("未能转移这项通知");
+      expect(details?.textContent).not.toContain("Watch store unavailable");
       expect(dom.shell.textContent).not.toContain("这段工作已交接给");
       expect(dom.shell.textContent).toContain("上下文交回");
       expect(dom.shell.querySelector("pre")?.textContent).toBe(preview.handoffReturn.preview);

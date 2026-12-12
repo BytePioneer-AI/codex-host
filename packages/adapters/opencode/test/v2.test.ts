@@ -1263,6 +1263,14 @@ describe("OpenCode v2 Adapter open", () => {
         sessionID: sessionInfo.id,
         model: { providerID: "provider-1", id: "model-added" },
       });
+      // Selecting Thinking on the newly added variant-capable model works even though open saw no variants.
+      expect(resumed.value.capabilities.configuration.selectThinkingOption).toBe(true);
+      await expect(
+        resumed.value.execute({
+          type: "thinking.select",
+          thinkingOptionId: encodeOpenCodeVariant("high"),
+        }),
+      ).resolves.toEqual({ ok: true, value: { completed: true } });
 
       // Unknown model refreshes at most once and returns invalidRequest.
       const missingRef = encodeOpenCodeModelRef({

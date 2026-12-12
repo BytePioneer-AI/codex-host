@@ -367,11 +367,10 @@ class OpenCodeHarnessSession implements HarnessSession, OpenCodeTransportListene
     this.initialState = this.#state;
     this.#usage = input.projection.usage;
     this.initialUsage = this.#usage;
-    const thinkingSelectable = this.#modelCatalog.catalog.thinkingOptions.length > 1;
     this.capabilities = {
       configuration: {
         selectModel: this.#modelCatalog.catalog.models.length > 0,
-        selectThinkingOption: thinkingSelectable,
+        selectThinkingOption: true,
         selectPermissionMode: true,
         permissionModeScope: "live",
       },

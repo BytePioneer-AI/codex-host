@@ -79,7 +79,7 @@ export function v2Capabilities(catalog: HarnessModelCatalog): HarnessSessionCapa
   return {
     configuration: {
       selectModel: catalog.models.length > 0,
-      selectThinkingOption: catalog.thinkingOptions.length > 1,
+      selectThinkingOption: true,
       selectPermissionMode: true,
       permissionModeScope: "live",
     },

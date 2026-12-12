@@ -63,7 +63,7 @@ import {
 
 import { deepSeekHarnessCommandCatalog, parseDeepSeekHarnessCommand } from "../harness-commands.js";
 import { isRecord, parseArguments, projectToolResult, structuredDiffs } from "../projection.js";
-import type { ModernModelCatalogSnapshot } from "./catalog.js";
+import { ModernModelCatalogError, type ModernModelCatalogSnapshot } from "./catalog.js";
 import {
   MODERN_CONTEXT_PRESSURE_KEY,
   modernCompactionOutcome,
@@ -1228,19 +1228,27 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
       }
     }
     return this.#runConfiguration(async (signal) => {
+      let catalog = this.#modelCatalog;
       let requested = initial;
       if (!requested) {
-        this.#modelCatalog = await this.#refreshModelCatalog!();
-        requested = modernSelectionForModel(this.#modelCatalog, command.model);
+        let refreshed: ModernModelCatalogSnapshot;
+        try {
+          refreshed = await this.#refreshModelCatalog!();
+        } catch (error) {
+          throw new ModernCatalogRefreshError(catalogRefreshError(error));
+        }
+        requested = modernSelectionForModel(refreshed, command.model);
+        catalog = refreshed;
       }
       const selected = await selectModernModel(
         this.#remote,
         this.#control,
         this.#sessionId,
-        this.#modelCatalog,
+        catalog,
         requested,
         signal,
       );
+      this.#modelCatalog = catalog;
       return { value: { completed: true } as const, changed: selected.changed };
     });
   }
@@ -3383,7 +3391,48 @@ function busyError(operation: string): HarnessError {
   };
 }
 
+class ModernCatalogRefreshError extends Error {
+  constructor(readonly harnessError: HarnessError) {
+    super(harnessError.message);
+    this.name = "ModernCatalogRefreshError";
+  }
+}
+
+function catalogRefreshError(error: unknown): HarnessError {
+  if (error instanceof ModernModelCatalogError) {
+    const code: HarnessError["code"] =
+      error.code === "authenticationRequired" ||
+      error.code === "notInstalled" ||
+      error.code === "processExited" ||
+      error.code === "protocolError" ||
+      error.code === "unavailable"
+        ? error.code
+        : error.code === "remoteError"
+          ? "nativeFailure"
+          : error.code === "limitExceeded"
+            ? "protocolError"
+            : "unavailable";
+    return sanitizedHarnessError({
+      code,
+      message: error.message,
+      retryable: code === "unavailable" || code === "nativeFailure",
+      ...(error.nativeCode ? { diagnostic: error.nativeCode } : {}),
+    });
+  }
+  return sanitizedHarnessError({
+    code: "unavailable",
+    message:
+      error instanceof Error && error.message.length > 0
+        ? error.message
+        : "DeepSeek Harness model catalog refresh failed",
+    retryable: true,
+  });
+}
+
 function configurationOrProtocolError(error: unknown, message: string): HarnessError {
+  if (error instanceof ModernCatalogRefreshError) {
+    return sanitizedHarnessError(error.harnessError);
+  }
   if (error instanceof ModernConfigurationError) {
     return sanitizedHarnessError(modernConfigurationHarnessError(error));
   }
@@ -3405,6 +3454,7 @@ function configurationOrProtocolError(error: unknown, message: string): HarnessE
 }
 
 function configurationFailureRequiresSessionFault(error: unknown): boolean {
+  if (error instanceof ModernCatalogRefreshError) return false;
   if (error instanceof ModernConfigurationError) {
     return ![
       "invalidRequest",

@@ -2899,21 +2899,54 @@ describe("OMP Adapter Subagents", () => {
       reasoning: true,
     };
     let configUpdated = false;
-    const created: Array<{ transport: RestartableOmpTransport; options: OmpRpcSessionOptions }> =
-      [];
+    let sharedHistory: OmpSessionHistory = { entries: [], leafId: null };
+    let nextTurnOrdinal = 0;
+    const created: Array<{
+      transport: RestartableOmpTransport;
+      options: OmpRpcSessionOptions;
+      completeTurn: (text: string) => void;
+    }> = [];
     const adapter = new OmpAdapter(
       {},
       {
         createTransport: (options) => {
           const transport = new RestartableOmpTransport();
           transport.autoCompleteTurn = false;
+          transport.history = structuredClone(sharedHistory);
           const hasNewModel = configUpdated;
           vi.spyOn(transport, "getAvailableModels").mockResolvedValue(
             hasNewModel
               ? [{ provider: "synthetic", id: "model", reasoning: true }, addedModel]
               : [{ provider: "synthetic", id: "model", reasoning: true }],
           );
-          created.push({ transport, options });
+          const completeTurn = (text: string) => {
+            nextTurnOrdinal += 1;
+            const userId = `user-${nextTurnOrdinal}`;
+            const assistantId = `assistant-${nextTurnOrdinal}`;
+            const entries = [
+              ...transport.history.entries,
+              {
+                id: userId,
+                parentId: transport.history.leafId,
+                type: "message",
+                message: { role: "user", content: [{ type: "text", text }] },
+              },
+              {
+                id: assistantId,
+                parentId: userId,
+                type: "message",
+                message: {
+                  role: "assistant",
+                  content: [{ type: "text", text }],
+                  stopReason: "stop",
+                },
+              },
+            ];
+            transport.history = { entries, leafId: assistantId };
+            sharedHistory = structuredClone(transport.history);
+            transport.completeWithoutHistory({ text, cancelled: false, agentInvoked: true });
+          };
+          created.push({ transport, options, completeTurn });
           return transport;
         },
       },
@@ -2921,6 +2954,13 @@ describe("OMP Adapter Subagents", () => {
     const opened = await adapter.open({ kind: "create", cwd: "/synthetic" });
     if (!opened.ok) throw new Error(opened.error.message);
     const session = opened.value;
+    const iterator = session.outputs[Symbol.asyncIterator]();
+    const waitTurnCompleted = async () => {
+      for (;;) {
+        const event = await nextEvent(iterator);
+        if (event.type === "turn.completed") return event;
+      }
+    };
 
     // Run one Turn so the session has persisted history on sessionFile.
     await session.execute({
@@ -2928,10 +2968,11 @@ describe("OMP Adapter Subagents", () => {
       turnId: "omp-before-config" as HostTurnId,
       input: [{ type: "text", text: "first" }],
     });
-    created[0]?.transport.succeed("first");
-    await vi.waitFor(async () => {
-      const snap = await session.readSnapshot();
-      expect(snap.ok).toBe(true);
+    created[0]?.completeTurn("first");
+    expect(await waitTurnCompleted()).toMatchObject({
+      type: "turn.completed",
+      turnId: "omp-before-config",
+      outcome: { status: "succeeded" },
     });
 
     // User adds a new model to OMP config and refreshes.
@@ -2951,10 +2992,11 @@ describe("OMP Adapter Subagents", () => {
       error: { code: "sessionBusy", retryable: true },
     });
     expect(created[0]?.transport.closed).toBe(false);
-    created[0]?.transport.succeed("busy");
-    await vi.waitFor(async () => {
-      const snap = await session.readSnapshot();
-      expect(snap.ok).toBe(true);
+    created[0]?.completeTurn("busy");
+    expect(await waitTurnCompleted()).toMatchObject({
+      type: "turn.completed",
+      turnId: "omp-busy-turn",
+      outcome: { status: "succeeded" },
     });
 
     // Once idle, switching to the newly added Model restarts on the same sessionFile and succeeds.
@@ -2965,10 +3007,14 @@ describe("OMP Adapter Subagents", () => {
     expect(created[0]?.transport.closed).toBe(true);
     expect(created).toHaveLength(2);
     expect(created[1]?.options.sessionFile).toBe("/synthetic/omp-parent.jsonl");
-    await expect(session.readSnapshot()).resolves.toMatchObject({
+    const afterRestart = await session.readSnapshot();
+    expect(afterRestart).toMatchObject({
       ok: true,
       value: { state: { effectiveModel: newModelRef } },
     });
+    if (afterRestart.ok) {
+      expect(afterRestart.value.turns).toHaveLength(2);
+    }
 
     // A genuinely invalid Model restarts at most once and returns invalidRequest cleanly.
     const invalidRef = encodeOmpModelRef({ provider: "cpa", id: "missing-model" });
@@ -2982,6 +3028,92 @@ describe("OMP Adapter Subagents", () => {
     expect(created[2]?.options.sessionFile).toBe("/synthetic/omp-parent.jsonl");
     await session.close();
     await adapter.close();
+  });
+
+  it("preserves draft Model selection on invalid reload and keeps recovered OMP Session alive after candidate RPC fault", async () => {
+    const modelA: OmpNativeModel = { provider: "synthetic", id: "model", reasoning: true };
+    const modelB: OmpNativeModel = { provider: "synthetic", id: "other", reasoning: true };
+    const draftTransports: RestartableOmpTransport[] = [];
+    const draftAdapter = new OmpAdapter(
+      {},
+      {
+        createTransport: () => {
+          const transport = new RestartableOmpTransport();
+          vi.spyOn(transport, "getAvailableModels").mockResolvedValue([modelA, modelB]);
+          draftTransports.push(transport);
+          return transport;
+        },
+      },
+    );
+    const draftOpened = await draftAdapter.open({ kind: "create", cwd: "/synthetic" });
+    if (!draftOpened.ok) throw new Error(draftOpened.error.message);
+    const draftSession = draftOpened.value;
+    const refB = encodeOmpModelRef(modelB);
+    await expect(draftSession.execute({ type: "model.select", model: refB })).resolves.toEqual({
+      ok: true,
+      value: { completed: true },
+    });
+    // Invalid model on an unpersisted draft must restore model B rather than resetting to default model A.
+    await expect(
+      draftSession.execute({
+        type: "model.select",
+        model: encodeOmpModelRef({ provider: "cpa", id: "missing" }),
+      }),
+    ).resolves.toMatchObject({ ok: false, error: { code: "invalidRequest" } });
+    expect(draftTransports).toHaveLength(2);
+    expect(draftTransports[1]?.state.modelId).toBe("other");
+    await expect(draftSession.readSnapshot()).resolves.toMatchObject({
+      ok: true,
+      value: { state: { effectiveModel: refB } },
+    });
+    await draftAdapter.close();
+
+    // Candidate OmpRpcFaultError when recovery succeeds must NOT fault or close the recovered Session.
+    const recoveryTransports: RestartableOmpTransport[] = [];
+    const recoveryAdapter = new OmpAdapter(
+      {},
+      {
+        createTransport: () => {
+          const transport = new RestartableOmpTransport();
+          transport.autoCompleteTurn = false;
+          if (recoveryTransports.length === 1) {
+            vi.spyOn(transport, "getAvailableModels").mockRejectedValueOnce(
+              new OmpRpcFaultError("protocolError", "candidate missing models"),
+            );
+          } else {
+            vi.spyOn(transport, "getAvailableModels").mockResolvedValue([modelA, modelB]);
+          }
+          recoveryTransports.push(transport);
+          return transport;
+        },
+      },
+    );
+    const recOpened = await recoveryAdapter.open({ kind: "create", cwd: "/synthetic" });
+    if (!recOpened.ok) throw new Error(recOpened.error.message);
+    const recSession = recOpened.value;
+    await recSession.execute({
+      type: "turn.start",
+      turnId: "rec-turn-1" as HostTurnId,
+      input: [{ type: "text", text: "hi" }],
+    });
+    recoveryTransports[0]?.succeed("hi");
+    await vi.waitFor(async () => {
+      expect((await recSession.readSnapshot()).ok).toBe(true);
+    });
+    await expect(
+      recSession.execute({
+        type: "model.select",
+        model: encodeOmpModelRef({ provider: "cpa", id: "unlisted" }),
+      }),
+    ).resolves.toMatchObject({ ok: false, error: { code: "protocolError" } });
+    // Recovery transport (index 2) remains open and usable.
+    expect(recoveryTransports).toHaveLength(3);
+    expect(recoveryTransports[2]?.closed).toBe(false);
+    await expect(recSession.execute({ type: "model.select", model: refB })).resolves.toEqual({
+      ok: true,
+      value: { completed: true },
+    });
+    await recoveryAdapter.close();
   });
 
   it("projects OMP tool approval requests and returns the selected native option", async () => {

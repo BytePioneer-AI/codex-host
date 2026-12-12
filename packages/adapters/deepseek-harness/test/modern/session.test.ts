@@ -24,7 +24,7 @@ import {
 } from "../../src/modern/journal.js";
 import { DEEPSEEK_V4_PROFILE, type DeepSeekModernProfile } from "../../src/profiles/profile.js";
 import type { DeepSeekAssistantFrame } from "../../src/profiles/v4.js";
-import { parseModernModelCatalog } from "../../src/modern/catalog.js";
+import { ModernModelCatalogError, parseModernModelCatalog } from "../../src/modern/catalog.js";
 import type {
   ModernControlJsonValue,
   ModernProjectionRow,
@@ -3592,7 +3592,21 @@ describe("DeepSeek Harness Modern Session", () => {
       },
     });
 
-    // A genuinely invalid Model refreshes at most once and returns invalidRequest without faulting.
+    // A refreshed catalog that omits the current provider must NOT be committed if selection fails,
+    // and a read-only refresh error must NOT fault the Session.
+    const providerBOnlyCatalog = parseModernModelCatalog({
+      default: { provider: "other", model: "other-v1" },
+      routableProviders: ["other"],
+      groups: [
+        {
+          id: "other",
+          name: "Other",
+          models: [{ id: "other-v1", name: "Other V1" }],
+        },
+      ],
+      failures: [],
+    });
+    refreshModelCatalog.mockResolvedValueOnce(providerBOnlyCatalog);
     await expect(
       test.session.execute({
         type: "model.select",
@@ -3603,6 +3617,23 @@ describe("DeepSeek Harness Modern Session", () => {
       error: { code: "invalidRequest" },
     });
     expect(refreshModelCatalog).toHaveBeenCalledTimes(2);
+    await expect(test.session.readSnapshot()).resolves.toMatchObject({ ok: true });
+
+    refreshModelCatalog.mockRejectedValueOnce(
+      new ModernModelCatalogError("remoteError", "gateway/internal", "gateway/internal"),
+    );
+    await expect(
+      test.session.execute({
+        type: "model.select",
+        model: { id: "deepseek/still-missing" } as never,
+      }),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "nativeFailure", retryable: true },
+    });
+    expect(refreshModelCatalog).toHaveBeenCalledTimes(3);
+    // Session was NOT faulted by the read-only catalog query failure.
+    await expect(test.session.readSnapshot()).resolves.toMatchObject({ ok: true });
     await test.session.close();
     await expect(outputs.next()).resolves.toEqual({ done: true, value: undefined });
   });

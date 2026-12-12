@@ -236,42 +236,62 @@ describe("shared Harness preferences", () => {
     }
   });
 
-  it("persists groupChatsSidebar outside scopes.external so v0.33.0 strict readers stay compatible", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "harness-pref-group-sidebar-"));
-    const store = new HarnessPreferencesStore(directory);
-    const patch = (input: unknown) => store.patch(harnessPreferencePatchSchema.parse(input));
-    try {
-      const hidden = await patch({
-        operations: [{ kind: "groupChatsSidebar", visible: false }],
-      });
-      expect(hidden.revision).toBe(1);
-      expect(hidden.values.showGroupChatsInSidebar).toBe(false);
+  it.each([
+    {
+      name: "groupChatsSidebar",
+      prefix: "harness-pref-group-sidebar-",
+      firstOp: { kind: "groupChatsSidebar" as const, visible: false },
+      initOp: { kind: "groupChatsSidebar" as const, visible: true },
+      valueKey: "showGroupChatsInSidebar" as const,
+      retainedScope: "group-chats-sidebar-v1",
+      retainedValue: { visible: false },
+    },
+    {
+      name: "subConversationBadge",
+      prefix: "harness-pref-subconv-badge-",
+      firstOp: { kind: "subConversationBadge" as const, exclude: false },
+      initOp: { kind: "subConversationBadge" as const, exclude: true },
+      valueKey: "excludeSubConversationsFromBadge" as const,
+      retainedScope: "sub-conversation-badge-v1",
+      retainedValue: { exclude: false },
+    },
+  ])(
+    "persists $name outside scopes.external so v0.33.0 strict readers stay compatible",
+    async ({ prefix, firstOp, initOp, valueKey, retainedScope, retainedValue }) => {
+      const directory = await mkdtemp(join(tmpdir(), prefix));
+      const store = new HarnessPreferencesStore(directory);
+      const patch = (input: unknown) => store.patch(harnessPreferencePatchSchema.parse(input));
+      try {
+        const updated = await patch({ operations: [firstOp] });
+        expect(updated.revision).toBe(1);
+        expect(updated.values[valueKey]).toBe(false);
 
-      // Persisted `scopes.external` must only carry keys known to v0.33.0's strictObject schema.
-      const saved = JSON.parse(await readFile(store.file, "utf8")) as {
-        version: number;
-        revision: number;
-        scopes: Record<string, Record<string, unknown>>;
-      };
-      expect(saved.scopes.external).not.toHaveProperty("showGroupChatsInSidebar");
-      expect(Object.keys(saved.scopes.external ?? {}).sort()).toEqual(["favorites"]);
-      expect(saved.scopes["group-chats-sidebar-v1"]).toEqual({ visible: false });
+        // Persisted `scopes.external` must only carry keys known to v0.33.0's strictObject schema.
+        const saved = JSON.parse(await readFile(store.file, "utf8")) as {
+          version: number;
+          revision: number;
+          scopes: Record<string, Record<string, unknown>>;
+        };
+        expect(saved.scopes.external).not.toHaveProperty(valueKey);
+        expect(Object.keys(saved.scopes.external ?? {}).sort()).toEqual(["favorites"]);
+        expect(saved.scopes[retainedScope]).toEqual(retainedValue);
 
-      // initializeOnly must not overwrite an existing value.
-      const kept = await patch({
-        initializeOnly: true,
-        operations: [{ kind: "groupChatsSidebar", visible: true }],
-      });
-      expect(kept.revision).toBe(1);
-      expect(kept.values.showGroupChatsInSidebar).toBe(false);
+        // initializeOnly must not overwrite an existing value.
+        const kept = await patch({
+          initializeOnly: true,
+          operations: [initOp],
+        });
+        expect(kept.revision).toBe(1);
+        expect(kept.values[valueKey]).toBe(false);
 
-      await store.close();
-      const reopened = new HarnessPreferencesStore(directory);
-      expect((await reopened.get()).values.showGroupChatsInSidebar).toBe(false);
-      await reopened.close();
-    } finally {
-      await store.close();
-      await rm(directory, { recursive: true, force: true });
-    }
-  });
+        await store.close();
+        const reopened = new HarnessPreferencesStore(directory);
+        expect((await reopened.get()).values[valueKey]).toBe(false);
+        await reopened.close();
+      } finally {
+        await store.close();
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+  );
 });

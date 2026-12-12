@@ -50,6 +50,7 @@ export const harnessPreferenceValuesSchema = z.object({
   newThread: newThreadDefaultsSchema.optional(),
   delegation: delegationDefaultsSchema.optional(),
   showGroupChatsInSidebar: z.boolean().optional(),
+  excludeSubConversationsFromBadge: z.boolean().optional(),
 });
 export const harnessPreferenceSnapshotSchema = z.strictObject({
   scope: harnessPreferenceScopeSchema,
@@ -86,6 +87,10 @@ export const harnessPreferenceOperationSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("groupChatsSidebar"),
     visible: z.boolean(),
+  }),
+  z.strictObject({
+    kind: z.literal("subConversationBadge"),
+    exclude: z.boolean(),
   }),
 ]);
 export const harnessPreferencePatchSchema = z

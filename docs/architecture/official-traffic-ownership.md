@@ -106,6 +106,7 @@ Desktop 原生「永久删除」通过 `thread/delete` 删除 codexhost 的 Thre
 ## 已知例外
 
 - Mapping Store 读取失败时，带 `threadId` 的请求返回 `-32081`，不放行官方，避免外部 Thread 请求误发官方。
+- Desktop 应用图标未读角标（`electron-set-badge-count`）：当通用设置中的「应用角标排除子会话未读」（默认开启，持久化于 `harness-preferences-v1.json` 的独立保留作用域 `sub-conversation-badge-v1`）启用时，Renderer 扩展在本地窗口优先通过 `NativeMessageBus` 拦截 `electron-set-badge-count`（总线缺失时回退到 `codex-message-from-view` 与 `electronBridge` 补发），仅扣除 `codexhost/thread/tree/watch` 中未置顶、处于侧栏可见集合、非自动化未读任务且在当前工作模式下实际计入角标的未读委派子会话；不改写 Desktop 自身的持久化未读标记，任一未读计数所需原生绑定无法确认时按扣除 `0` 静默回落原生计数，卸载或关闭开关时立即恢复原生角标计数。
 
 ## 请求必有回应
 

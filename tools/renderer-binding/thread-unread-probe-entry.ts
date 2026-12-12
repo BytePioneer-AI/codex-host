@@ -8,6 +8,7 @@ import {
   isNativeSidebarUnread,
   isNativeThreadReadState,
 } from "../../packages/renderer-extension/src/codex-thread-unread.js";
+import { inspectDesktopBadgeBindings } from "../../packages/renderer-extension/src/codex-app-badge.js";
 import { loadCodexNativeServices } from "../../packages/renderer-extension/src/codex-native-services.js";
 
 /** Observe existing native state without changing markers, navigation, policies or UI.
@@ -53,7 +54,9 @@ export async function inspect() {
         timer = setTimeout(resolve, 5_000);
       }),
     ]);
-    const unknown = ids.filter((id) => typeof latest[id] !== "boolean").length;
+    const badge = await inspectDesktopBadgeBindings(window);
+    const snapshot = latest;
+    const unknown = ids.filter((id) => typeof snapshot[id] !== "boolean").length;
     if (unknown)
       return {
         state: "unverified",
@@ -61,13 +64,31 @@ export async function inspect() {
         requested: ids.length,
         unknown,
       };
-    const mismatches = ids.filter((id) => latest[id] !== reader(scope.get, `local:${id}`)).length;
+    const mismatches = ids.filter((id) => snapshot[id] !== reader(scope.get, `local:${id}`)).length;
+    const badgeBindings = {
+      messageBus: badge.messageBus !== null,
+      sidebarKeys: badge.sidebarKeysSelector !== null,
+      automationUnread: badge.automationUnreadSelector !== null,
+      productMode: badge.productMode,
+      workVisibility: badge.workVisibilityFamily !== null,
+      workLocalThreadsAllowed: badge.workLocalThreadsAllowed,
+      mountedBadgeCount: badge.mountedBadgeCount,
+    };
+    const badgeReady =
+      badgeBindings.messageBus &&
+      badgeBindings.sidebarKeys &&
+      badgeBindings.automationUnread &&
+      (badge.productMode === "codex" ||
+        (badge.productMode === "work" && typeof badge.workLocalThreadsAllowed === "boolean")) &&
+      badgeBindings.mountedBadgeCount !== null;
     return {
-      state: mismatches ? "mismatch" : "pass",
+      state: mismatches ? "mismatch" : badgeReady ? "pass" : "unverified",
+      ...(badgeReady ? {} : { reason: "app-badge-binding-unavailable" }),
       requested: ids.length,
       unmounted: ids.filter((id) => !mounted.has(id)).length,
-      unread: ids.filter((id) => latest[id] === true).length,
+      unread: ids.filter((id) => snapshot[id] === true).length,
       mismatches,
+      badgeBindings,
     };
   } finally {
     clearTimeout(timer);

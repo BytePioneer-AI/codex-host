@@ -24,6 +24,7 @@ import { h } from "./console/dom.js";
 import { rendererAgentLabel } from "./renderer-agent-icon.js";
 import { rendererHarnessMessages } from "./renderer-harness-localization.js";
 import {
+  createChevronIcon,
   createHandoffDividerElement,
   ensureRendererHandoffStyle,
   HANDOFF_RETURN_ATTRIBUTE,
@@ -293,7 +294,8 @@ export function watchRendererHandoffReturn(input: {
     if (signature !== rendered) {
       rendered = signature;
       ensureRendererHandoffStyle(document);
-      const expanded = panel.querySelector("[aria-expanded=true]") !== null;
+      const expanded = panel.querySelector("button[aria-expanded=true]") !== null;
+      const outcomesOpen = panel.querySelector("details")?.open ?? false;
       const focusAction = panel.querySelector<HTMLButtonElement>(
         ".codexhost-handback-banner button:focus",
       )?.name;
@@ -353,15 +355,27 @@ export function watchRendererHandoffReturn(input: {
       if (status) {
         const summary = h(document, "span", { role: "status" }, status);
         if (watchDetails.length) {
-          panel.append(
-            h(
-              document,
-              "details",
-              {},
-              h(document, "summary", {}, summary),
-              h(document, "ul", {}, ...watchDetails.map((row) => h(document, "li", {}, row))),
-            ),
+          const toggle = h(
+            document,
+            "summary",
+            {
+              className: "codexhost-handoff-divider-button",
+              "aria-expanded": String(outcomesOpen),
+            },
+            summary,
+            createChevronIcon(document),
           );
+          const details = h(
+            document,
+            "details",
+            { open: outcomesOpen },
+            toggle,
+            h(document, "ul", {}, ...watchDetails.map((row) => h(document, "li", {}, row))),
+          );
+          details.addEventListener("toggle", () =>
+            toggle.setAttribute("aria-expanded", String(details.open)),
+          );
+          panel.append(details);
         } else {
           panel.append(summary);
         }

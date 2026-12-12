@@ -77,7 +77,7 @@ export function createSwapIcon(ownerDocument: Document, size = 14): SVGSVGElemen
   return svg;
 }
 
-function createChevronIcon(ownerDocument: Document): SVGSVGElement {
+export function createChevronIcon(ownerDocument: Document): SVGSVGElement {
   const svg = ownerDocument.createElementNS(SVG_NS, "svg");
   svg.setAttribute("viewBox", "0 0 16 16");
   svg.setAttribute("width", "12");
@@ -179,6 +179,9 @@ export function ensureRendererHandoffStyle(ownerDocument: Document): void {
     .codexhost-handoff-divider-button:hover,
     .codexhost-handoff-divider-button[aria-expanded="true"] {
       background: light-dark(rgba(15, 23, 42, 0.045), rgba(255, 255, 255, 0.07));
+    }
+    summary.codexhost-handoff-divider-button::-webkit-details-marker {
+      display: none;
     }
     .codexhost-handoff-divider-button:focus-visible {
       outline: 2px solid light-dark(#3b82f6, #60a5fa);

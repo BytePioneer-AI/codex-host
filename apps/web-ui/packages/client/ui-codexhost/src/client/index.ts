@@ -52,6 +52,7 @@ import type { RolesPageFace } from "./roles/RolesPage.tsx";
 import { LazyRolesPage } from "./roles/LazyRolesPage.tsx";
 import { registerRoleMentionDiscovery } from "./roles/role-mention-discovery.tsx";
 import { en as rolesEn, zh as rolesZh, type RolesLocaleKey } from "./roles/locales.ts";
+import { groupsApi, hasCustomGroupRpcTransport } from "./groups/api.ts";
 import { GroupStoreCore } from "./groups/store-core.ts";
 import { startGroupListRecovery } from "./groups/recovery.ts";
 import type { GroupChatPageFace } from "./groups/GroupChatPage.tsx";
@@ -1131,7 +1132,11 @@ export function apply(ctx: ClientContext): void {
     const searchLocalSessions = async (
       query: string,
       signal: AbortSignal,
+      hostId?: string,
     ): Promise<readonly { readonly sessionId: SessionId; readonly snippet: string }[]> => {
+      if (!hasCustomGroupRpcTransport()) {
+        return groupsApi.searchSessions(query, signal, hostId);
+      }
       const result = await scope.sessions.search(query, signal);
       return result.ok ? result.value.items : [];
     };

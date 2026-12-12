@@ -3863,6 +3863,61 @@ export class RemoteSessions {
       if (!currentSource) return undefined;
       const currentEpoch = requireOnline();
       const currentHost = this.hosts.get(hostId);
+      const tryDirectGroupMemberSnapshot = async (): Promise<Entry | undefined> => {
+        // A room can bind a native Thread before its first Turn makes it catalog-visible
+        // (or while the peer's full sidebar catalog refresh is still retrying).
+        // Only registered group members get a targeted read for a missing catalog entry.
+        const groupMembers = this.hiddenGroupVisibilityProvider?.();
+        if (
+          !groupMembers ||
+          (!groupMembers.hiddenIds.has(id) && !groupMembers.visibleIds.has(id))
+        ) {
+          return undefined;
+        }
+        const identity = remoteSessionIdentity(id);
+        if (
+          !identity ||
+          identity.hostId !== hostId ||
+          this.peerArchivedIds.get(hostId)?.has(identity.threadId)
+        ) {
+          return undefined;
+        }
+        const resetRevision = this.peerResetRevisions.get(hostId) ?? 0;
+        const snapshot = await source.host.realtime.snapshot(identity.threadId, {
+          truncateToolOutput: true,
+        });
+        if (
+          this.peers?.source(hostId) !== source ||
+          requireOnline() !== currentEpoch ||
+          (this.peerResetRevisions.get(hostId) ?? 0) !== resetRevision ||
+          (currentEpoch !== undefined && snapshot.cursor.epoch !== currentEpoch) ||
+          snapshot.thread.id !== identity.threadId
+        ) {
+          throw new RpcError(
+            "remote/connection-changed",
+            "Remote group Thread changed during lookup",
+          );
+        }
+        const latestMembers = this.hiddenGroupVisibilityProvider?.();
+        if (
+          !latestMembers ||
+          (!latestMembers.hiddenIds.has(id) && !latestMembers.visibleIds.has(id))
+        ) {
+          return undefined;
+        }
+        const existing = this.entries.get(id);
+        if (existing) return existing;
+        const unlisted: Entry = {
+          identity,
+          row: { ...snapshot.thread, turns: [] } as ChThread,
+          online: true,
+          configurationRevision: 0,
+          epoch: snapshot.cursor.epoch,
+          createdEpoch: snapshot.cursor.epoch,
+        };
+        this.entries.set(id, unlisted);
+        return unlisted;
+      };
       if (
         confirmed &&
         currentSource === source &&
@@ -3870,7 +3925,22 @@ export class RemoteSessions {
         (currentEpoch === undefined || currentHost.epoch === currentEpoch) &&
         this.isPeerSynced(currentHost, source)
       ) {
-        return this.entries.get(id);
+        const listed = this.entries.get(id);
+        if (listed) return listed;
+        return tryDirectGroupMemberSnapshot();
+      }
+      if (
+        currentSource === source &&
+        currentHost?.online &&
+        (currentEpoch === undefined || currentHost.epoch === currentEpoch)
+      ) {
+        const listed = this.entries.get(id);
+        if (listed) return listed;
+        const direct = await tryDirectGroupMemberSnapshot().catch((error: unknown) => {
+          if (error instanceof RpcError && error.code === "remote/connection-changed") throw error;
+          return undefined;
+        });
+        if (direct) return direct;
       }
       if (
         attempt === 0 &&
@@ -3937,6 +4007,10 @@ export class RemoteSessions {
           throw new RpcError("harness/invalid", "Invalid Harness inspection request");
         }
         const { hostId: _omitted, ...rest } = args;
+        if (rawHostId === "local") {
+          delete args.hostId;
+          return next();
+        }
         const params = harnessInspectParamsSchema.safeParse(rest);
         if (!params.success) {
           throw new RpcError("harness/invalid", "Invalid Harness inspection request");
@@ -4227,18 +4301,41 @@ export class RemoteSessions {
     args: Record<string, unknown>,
     next: () => Promise<unknown>,
   ): Promise<{ items: Array<{ sessionId: string; snippet: string }>; hasMore: boolean }> {
-    const rawQuery = requestOf<{ query?: unknown }>(args).query;
+    const req = requestOf<{ query?: unknown; hostId?: unknown }>(args);
+    const rawQuery = req.query;
+    const rawHostId = typeof req.hostId === "string" ? req.hostId.trim() : "";
     const needle = typeof rawQuery === "string" ? rawQuery.toLowerCase() : "";
-    const local = (await next()) as {
-      items?: Array<{ sessionId: string; snippet: string }>;
-      hasMore?: boolean;
-    };
+    const limit = 20;
+
+    if (rawHostId === "local") {
+      const local = (await next()) as {
+        items?: Array<{ sessionId: string; snippet: string }>;
+        hasMore?: boolean;
+      };
+      const localItems = Array.isArray(local?.items) ? local.items : [];
+      return {
+        items: localItems.slice(0, limit),
+        hasMore: local?.hasMore === true || localItems.length > limit,
+      };
+    }
+
+    const remoteHostFilter = rawHostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX)
+      ? rawHostId
+      : undefined;
+    const local =
+      remoteHostFilter === undefined
+        ? ((await next()) as {
+            items?: Array<{ sessionId: string; snippet: string }>;
+            hasMore?: boolean;
+          })
+        : undefined;
     const localItems = Array.isArray(local?.items) ? local.items : [];
     const localHasMore = local?.hasMore === true;
     const seen = new Set(localItems.map((item) => item.sessionId));
     const remoteMatches: Array<{ sessionId: string; snippet: string; updatedAt: number }> = [];
     for (const [id, entry] of this.entries) {
       if (seen.has(id)) continue;
+      if (remoteHostFilter !== undefined && entry.identity.hostId !== remoteHostFilter) continue;
       const snippet = threadListTitle({ ...entry.row, id: entry.identity.threadId });
       if (snippet.toLowerCase().includes(needle)) {
         remoteMatches.push({ sessionId: id, snippet, updatedAt: threadRecencyMs(entry.row) });
@@ -4246,6 +4343,7 @@ export class RemoteSessions {
     }
     for (const draft of this.drafts.values()) {
       if (draft.canonicalId || seen.has(draft.id)) continue;
+      if (remoteHostFilter !== undefined && draft.target.hostId !== remoteHostFilter) continue;
       const values = this.draftSummary(draft).projections.values as Record<string, unknown>;
       const title = values.title;
       if (typeof title === "string" && title.trim() && title.toLowerCase().includes(needle)) {
@@ -4253,7 +4351,14 @@ export class RemoteSessions {
       }
     }
     remoteMatches.sort((a, b) => b.updatedAt - a.updatedAt);
-    const limit = 20;
+    if (remoteHostFilter !== undefined) {
+      return {
+        items: remoteMatches
+          .slice(0, limit)
+          .map(({ sessionId, snippet }) => ({ sessionId, snippet })),
+        hasMore: remoteMatches.length > limit,
+      };
+    }
     if (localItems.length + remoteMatches.length <= limit) {
       return {
         items: [

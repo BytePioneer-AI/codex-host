@@ -364,18 +364,20 @@ class BrokerConnection {
       throw classifyConnectFailure(error);
     }
     const connection = new BrokerConnection(descriptor, socket);
-    const hello = connection.#waitForHello();
-    await Promise.all([
-      hello,
-      writeBrokerFrame(socket, {
+    try {
+      const write = writeBrokerFrame(socket, {
         version: HARNESS_BROKER_PROTOCOL_VERSION,
         generation: descriptor.generation,
         sequence: 1,
         kind: "hello",
         token: descriptor.token,
         maxResponseBytes: HARNESS_BROKER_MAX_RESPONSE_BYTES,
-      }),
-    ]);
+      });
+      await Promise.all([connection.#waitForHello(), write]);
+    } catch (error) {
+      connection.close();
+      throw error;
+    }
     return connection;
   }
 
@@ -1024,6 +1026,7 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
           // disconnect may have created a native Session, so it is reported, not repeated.
           if (
             attempt > 0 ||
+            this.#closed ||
             !(
               error instanceof BrokerRetiringError ||
               error instanceof BrokerRequestNotDeliveredError
@@ -1095,7 +1098,7 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
           error instanceof BrokerRetiringError ||
           error instanceof BrokerRequestNotDeliveredError ||
           (idempotent && connection.closed);
-        if (attempt > 0 || !retryable) throw error;
+        if (attempt > 0 || !retryable || this.#closed) throw error;
         this.#connection = null;
       }
     }

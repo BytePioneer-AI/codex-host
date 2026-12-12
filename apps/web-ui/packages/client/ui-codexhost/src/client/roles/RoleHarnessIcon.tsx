@@ -9,19 +9,21 @@ import {
 
 export interface RoleHarnessIconProps {
   readonly harnessId?: string | undefined;
+  readonly hostId?: string | undefined;
   readonly size?: number;
   readonly className?: string | undefined;
 }
 
 export function RoleHarnessIcon({
   harnessId,
+  hostId,
   size = 14,
   className,
 }: RoleHarnessIconProps): ReactNode {
   if (!harnessId) {
     return <RoleBadgeGlyph size={size} className={className} />;
   }
-  const icon = harnessIconSources(harnessId);
+  const icon = harnessIconSources(harnessId, hostId);
   if (harnessId === "codex") {
     return (
       <img

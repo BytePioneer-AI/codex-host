@@ -276,7 +276,11 @@ export async function runSharedHostService(
             },
             peerDelegation: (params) => registry.handlePeerDelegationChannelRequest(params),
             watchSets: registry,
-            peerWatchNudge: (params) => registry.handlePeerWatchNudgeChannelRequest(params),
+            peerWatchNudge: (params) => {
+              const result = registry.handlePeerWatchNudgeChannelRequest(params);
+              host.observeRemotePeerEvent(params);
+              return result;
+            },
           });
           console = await startConsoleControlServer({
             environment: env,

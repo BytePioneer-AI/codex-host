@@ -7,13 +7,13 @@ export function ThreadTreeSummaryContent({
   activity,
   t,
 }: {
-  count: number;
+  count: number | null;
   activity: ThreadTreeActivity;
   t: WorkspaceBrowserProps["t"];
 }) {
   return (
     <>
-      {t("threadTree.children", { n: count })}
+      {count === null ? t("threadTree.childrenUncounted") : t("threadTree.children", { n: count })}
       {threadActivitySegments(activity)
         .filter((s) => s.count > 0)
         .map((s) => (

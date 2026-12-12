@@ -38,6 +38,8 @@ import {
   runningThreadSubtree,
 } from "../src/client/thread-tree-catalog.ts";
 import { sidebarWindow } from "../src/client/rows/sidebar-window.ts";
+import { SidebarItems } from "../src/client/sidebar-items.ts";
+import { stashSidebarView } from "../src/client/sidebar-tree.ts";
 import { createWorkspaceViewStore } from "../src/client/stores.ts";
 import { pinOrderAccounts, pinOrderSource } from "../src/client/pin-order.ts";
 
@@ -77,6 +79,128 @@ const state: SessionRowState = {
   archivedSessionIds: [],
   archivedFilter: "default",
 };
+
+it("keeps promoted children restorable in the stash-only tree without exposing siblings", () => {
+  const list = catalog(row("parent"), row("child", "parent"), row("sibling", "parent"));
+  const hidden = new Set(["parent"]);
+  const forest = deriveThreadForest(list, state, new Map(), hidden);
+  const store = new SidebarItems();
+  const sidebar = store.bind("test", new AbortController().signal);
+  const command = { title: () => "Stash", run() {} };
+  sidebar.registerAction("stash", { ...command, restore: command });
+  sidebar.setStashed([{ kind: "thread", id: "child", title: "Child", dueAt: null }]);
+  const view = stashSidebarView(
+    store.getSnapshot(),
+    {
+      groupBy: "workspace",
+      forest,
+      rooms: [],
+      sections: [],
+      projects: [],
+      pinnedWorkspaceIds: [],
+    },
+    "only",
+  );
+  const roots = deriveThreadForest(
+    list,
+    { ...state, sidebarHiddenThreads: view.hidden.thread },
+    new Map(),
+    hidden,
+  );
+  assert.deepEqual(
+    roots.map((node) => node.id),
+    ["child"],
+  );
+  assert.equal(view.only?.recent.has("child"), true);
+  assert.deepEqual(view.only?.unplaced, []);
+});
+
+it("excludes hidden archived threads from stash-only unplaced while keeping show-archived, unloaded items and non-thread kinds", () => {
+  const list = catalog(row("archived-loaded"), row("active"));
+  const archivedSessionIds = [id("archived-loaded"), id("archived-unloaded")];
+  const archivedSet = new Set<string>(archivedSessionIds);
+  const store = new SidebarItems();
+  const sidebar = store.bind("test", new AbortController().signal);
+  const cmd = { title: () => "Stash", run() {} };
+  sidebar.registerAction("stash", { ...cmd, restore: cmd });
+  const entry = (kind: "thread" | "project" | "group" | "section", key: string) => ({
+    kind,
+    id: key,
+    title: key,
+    dueAt: null,
+  });
+  const archived = [entry("thread", "archived-loaded"), entry("thread", "archived-unloaded")];
+  const kept = [
+    entry("thread", "unloaded-active"),
+    entry("project", "archived-loaded"),
+    entry("group", "archived-loaded"),
+    entry("section", "archived-loaded"),
+  ];
+  const keptKeys = kept.map(({ kind, id: key }) => `${kind}:${key}`);
+  const unplaced = (v: ReturnType<typeof stashSidebarView>) =>
+    v.only?.unplaced.map(({ item: { kind, id: key } }) => `${kind}:${key}`);
+  const base = { rooms: [], sections: [], projects: [], pinnedWorkspaceIds: [] };
+  const view = (filter: "default" | "show", groupBy: "workspace" | "flat" = "workspace") => {
+    const rowState = { ...state, archivedSessionIds, archivedFilter: filter };
+    const layout = { ...base, groupBy, forest: deriveThreadForest(list, rowState, new Map()) };
+    const hidden = filter === "default" ? archivedSet : undefined;
+    return stashSidebarView(store.getSnapshot(), layout, "only", hidden);
+  };
+
+  sidebar.setStashed([...archived, ...kept]);
+  const hidden = view("default");
+  assert.deepEqual(unplaced(hidden), keptKeys);
+  assert.equal(hidden.only?.recent.size, 0);
+
+  const shown = view("show");
+  assert.equal(shown.only?.recent.has("archived-loaded"), true);
+  assert.equal(shown.hidden.thread.has("archived-loaded"), false);
+  assert.deepEqual(unplaced(shown), ["thread:archived-unloaded", ...keptKeys]);
+
+  sidebar.setStashed(archived);
+  const empty = view("default", "flat");
+  assert.deepEqual(empty.only?.unplaced, []);
+  assert.deepEqual([empty.only?.recent.size, empty.only?.rooms.size], [0, 0]);
+});
+
+it("excludes an explicitly hidden branch from descendant badges, keyboard rows and server overflow", () => {
+  const root = row("parent");
+  const helper = row("helper", "parent");
+  const list = catalog(
+    { ...root, projectionValues: { ...root.projectionValues, threadTreeDescendantCount: 5 } },
+    { ...helper, projectionValues: { ...helper.projectionValues, threadTreeDescendantCount: 3 } },
+    row("grandchild", "helper"),
+    row("sibling", "parent"),
+  );
+  const hidden = new Set(["helper"]);
+  const node = deriveThreadForest(list, { ...state, sidebarHiddenThreads: hidden }, new Map())[0]!;
+  assert.equal(effectiveThreadDescendantCount(node), 1);
+  assert.equal(threadChildrenMoreInfo(node, 0).visible, false);
+  assert.deepEqual(
+    visibleThreadRowKeys([node], { parent: true }, (key) => key),
+    ["parent", "sibling"],
+  );
+  assert.equal(effectiveThreadDescendantCount(deriveThreadForest(list, state, new Map())[0]!), 5);
+});
+
+it("keeps remote pagination but defers visible counts until a synced hidden child is loaded", () => {
+  const root = row("parent");
+  const parent = {
+    ...root,
+    projectionValues: { ...root.projectionValues, threadTreeDescendantCount: 1 },
+  };
+  const hidden = { ...state, sidebarHiddenThreads: new Set(["remote-child"]) };
+  const before = deriveThreadForest(catalog(parent), hidden, new Map())[0]!;
+  assert.equal(before.tree?.unknownVisibleCount, true);
+  assert.equal(threadChildrenMoreInfo(before, 0).needsServerFetch, true);
+  const loaded = deriveThreadForest(
+    catalog(parent, row("remote-child", "parent")),
+    hidden,
+    new Map(),
+  )[0]!;
+  assert.equal(effectiveThreadDescendantCount(loaded), 0);
+  assert.equal(threadChildrenMoreInfo(loaded, 0).visible, false);
+});
 
 it("shows project history in Recents once its workspace is removed", () => {
   const list = {

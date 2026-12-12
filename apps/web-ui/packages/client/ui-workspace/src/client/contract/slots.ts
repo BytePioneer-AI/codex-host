@@ -55,6 +55,7 @@ import type {
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar/client";
 import type {} from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type {} from "@deepseek-ai/dsh-client-ui-layout/client";
+import type { ReactNode } from "react";
 import type { SessionSearchResultItem } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { RemoteHostFacts } from "@deepseek-ai/dsh-api-remotes/client";
 import type {
@@ -68,6 +69,7 @@ import type { WorkspaceShortcutState } from "../shortcuts.ts";
 import type { EmptySectionHiddenReason, HostScopeFilterState } from "../rows/host-scope-filter.ts";
 import type { SectionMoveOutcome, SectionMovePayload } from "../rows/section-dnd.ts";
 import type { createWorkspaceViewStore } from "../stores.ts";
+import type { SidebarItems, SidebarItemsSnapshot } from "../sidebar-items.ts";
 import type { ThreadSectionManageRequest } from "../session-actions/ManageThreadSection.tsx";
 
 /**
@@ -162,8 +164,16 @@ export interface SidebarGroupListStatus {
   readonly failedHostIds: readonly string[];
 }
 
+/** Shared group rows also render on Desktop, outside the Web workspace. */
+interface GroupSidebarItems {
+  readonly hiddenThreads: ReadonlySet<string>;
+  readonly actionsFor: (id: string) => SidebarItemsSnapshot["actions"];
+  readonly renderMark: (id: string) => ReactNode;
+}
+
 /** Owner share for the collapsible Group Chats sidebar section between Pinned and Workspaces. */
 export interface SidebarGroupSectionOwnerProps {
+  readonly sidebarItems?: GroupSidebarItems | undefined;
   readonly expanded: boolean;
   readonly onToggle: () => void;
   readonly rowKey: string;
@@ -176,6 +186,7 @@ export interface SidebarGroupSectionOwnerProps {
 
 /** Owner share for a single Group Chat row rendered inside Pinned or Recent. */
 export interface SidebarGroupRowOwnerProps {
+  readonly sidebarItems?: GroupSidebarItems | undefined;
   readonly roomId: string;
   readonly rowKey: string;
   readonly placement: "pinned" | "recent";
@@ -338,6 +349,7 @@ export interface SessionOpenOptions {
  * browsing region drives.
  */
 export type WorkspaceBrowserInjected = {
+  sidebarItems: Pick<SidebarItems, "subscribe" | "getSnapshot">;
   setThreadTreeCollapseStyle: (style: ThreadTreeCollapseStyle) => Promise<boolean>;
   hooks: DirectoryPickingInjected["hooks"] & {
     workspacePreferences: HostObservable<ConfigFormSnapshot<WorkspacePreferences>>;

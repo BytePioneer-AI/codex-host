@@ -130,11 +130,22 @@ export function deriveRoomNeedsYou(
   return items;
 }
 
+/** Only the sidebar preview loses hidden seats; the Group's roster and live timeline stay intact. */
+export function sidebarRoomPreview(
+  room: GroupRoom,
+  hiddenThreads?: ReadonlySet<string>,
+): GroupRoom {
+  if (!hiddenThreads?.size || !room.members.some((member) => hiddenThreads.has(member.threadId)))
+    return room;
+  return { ...room, members: room.members.filter((member) => !hiddenThreads.has(member.threadId)) };
+}
+
 /** Summarize room counts and running members (including delegated subsessions) for sidebar badges and live timeline footer. */
 export function deriveRoomActivity(
   room: GroupRoom,
   sessionList: SessionListState,
   sessionStatuses: SessionStatusSnapshot,
+  hiddenThreads?: ReadonlySet<string>,
 ): GroupRoomActivitySummary {
   let activeCount = 0;
   let memberRunningCount = 0;
@@ -151,7 +162,12 @@ export function deriveRoomActivity(
       runningMembers.push(member);
     }
   }
-  const delegated = deriveRoomDelegatedThreads(room, sessionList, sessionStatuses);
+  const delegated = deriveRoomDelegatedThreads(
+    room,
+    sessionList,
+    sessionStatuses,
+    hiddenThreads?.size ? hiddenThreads : undefined,
+  );
   return {
     activeCount,
     runningCount: memberRunningCount + delegated.runningCount,

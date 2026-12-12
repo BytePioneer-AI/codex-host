@@ -30,6 +30,7 @@ import {
   IconTrashOutlineRegular,
   IconUnarchiveOutlineRegular,
   Menu,
+  MenuItemButton,
   relativeTime,
   StateDot,
   Tooltip,
@@ -65,6 +66,13 @@ import {
 } from "./thread-tree-presentation.ts";
 import { isSectionRowMoving } from "./section-dnd.ts";
 import { useTouchWorkspaceDrag } from "./use-touch-workspace-drag.ts";
+import { sidebarActionsFor } from "../sidebar-items.ts";
+import {
+  sidebarMenuAction,
+  sidebarMenuEntries,
+  StashMark,
+  useSidebarActions,
+} from "./sidebar-actions.tsx";
 
 /**
  * Whether a pointer event landed on an interactive in-row control (collapse
@@ -109,6 +117,39 @@ type RowRenderSlots = PropsRenderSlots<
   | "sidebar.session.row.leading"
   | "sidebar.session.row.hover"
 >["renderSlot"];
+
+function ThreadSidebarActions({
+  node,
+  title,
+  close,
+}: {
+  node: Pick<SessionNode, "id" | "harnessId">;
+  title: string;
+  close: () => void;
+}) {
+  const { actions, workspaces } = useSidebarActions();
+  return sidebarActionsFor(actions, "thread", node.id).map((action) => (
+    <MenuItemButton
+      key={action.key}
+      onSelect={() => {
+        close();
+        const project = workspaces.find(
+          (workspace) =>
+            workspace.sessionIds.includes(node.id) && !isRemoteFallbackWorkspace(workspace),
+        );
+        action.run({
+          kind: "thread",
+          id: node.id,
+          title,
+          ...(node.harnessId ? { harnessId: node.harnessId } : {}),
+          ...(project ? { projectTitle: project.title } : {}),
+        });
+      }}
+    >
+      {action.title()}
+    </MenuItemButton>
+  ));
+}
 
 /** Row display title: blank rows show the localized New Session label. */
 function displayTitle(node: SessionNode, t: RowTranslate): string {
@@ -298,6 +339,7 @@ export function ProjectRowItem({
   t: RowTranslate;
 }) {
   const row = group;
+  const sidebarActions = sidebarActionsFor(useSidebarActions().actions, "project", row.workspaceId);
   // Same priority as a folded Thread tree: a pending interaction, then running, then unread.
   const activityState =
     foldedActivity === undefined
@@ -327,6 +369,9 @@ export function ProjectRowItem({
   const pinLabel = t(pin?.pinned ? "menu.unpinWorkspace" : "menu.pinWorkspace");
   const PinIcon = pin?.pinned ? IconPinFillRegular : IconPinOutlineRegular;
   const workspaceMenuItems = [
+    ...(row.workspaceId && !isRemoteFallback && sidebarActions.length
+      ? sidebarMenuEntries(sidebarActions)
+      : []),
     ...(pin ? [{ id: "pin", label: pinLabel, icon: <PinIcon /> }] : []),
     ...(row.cwd !== undefined && row.cwd.trim() !== ""
       ? [
@@ -451,6 +496,7 @@ export function ProjectRowItem({
           </span>
         </span>
       )}
+      <StashMark kind="project" id={row.workspaceId} />
       {activityState !== undefined && foldedActivity !== undefined && (
         <span className={css.projectActivity} data-project-activity={activityState}>
           <StateDot state={activityState} size={activityState === "ongoing" ? 16 : undefined} />
@@ -462,7 +508,7 @@ export function ProjectRowItem({
           </span>
         </span>
       )}
-      <span className={css.rowActions}>
+      <span className={css.rowActions} onClick={(event) => event.stopPropagation()}>
         {workspaceMenuItems.length > 0 && (
           <Menu
             open={menuOpen}
@@ -470,8 +516,16 @@ export function ProjectRowItem({
               setMenuOpen(false);
             }}
             items={workspaceMenuItems}
+            phoneSidebarTitle={label}
+            phoneSidebarFooterBackLabel={t("session.backToList")}
             onSelect={(id) => {
               setMenuOpen(false);
+              if (row.workspaceId && !isRemoteFallback)
+                sidebarMenuAction(sidebarActions, id)?.run({
+                  kind: "project",
+                  id: row.workspaceId,
+                  title: label,
+                });
               if (id === "pin") pin?.toggle();
               if (id === "copy-working-directory" && row.cwd !== undefined)
                 copyWorkingDirectory(row.cwd);
@@ -658,6 +712,9 @@ export function SearchResultItem({
   t: RowTranslate;
 }) {
   const selected = result.id === currentId;
+  const [menuOpen, setMenuOpen] = useState(false);
+  const stashed = useSidebarActions().stash?.entries.has(`thread:${result.id}`);
+  const title = result.title || t("session.untitled");
   const statuses = sessionStatuses(result, t);
   const primaryStatus = statuses[0];
   return (
@@ -666,6 +723,7 @@ export function SearchResultItem({
         css.searchResultRow,
         selected && css.selected,
         result.archived && css.archived,
+        menuOpen && css.menuOpen,
       )}
       role="treeitem"
       aria-selected={selected}
@@ -678,8 +736,9 @@ export function SearchResultItem({
     >
       <span className={css.searchResultHeading}>
         <span className={css.slot} />
+        <StashMark kind="thread" id={result.id} />
         <span className={css.searchResultTitle}>
-          <span className={css.titleText}>{result.title || t("session.untitled")}</span>
+          <span className={css.titleText}>{title}</span>
         </span>
         {result.remote && <HostBadge host={result.remote} variant="session" t={t} />}
         {!result.archived && primaryStatus.state !== "idle" && (
@@ -687,21 +746,50 @@ export function SearchResultItem({
             <SessionStatusDots statuses={statuses} />
           </span>
         )}
-        {result.archived && (
-          <span className={css.rowActions}>
-            <Tooltip label={t("actions.unarchive")} side="bottom" align="end" delayMs={500}>
-              <button
-                type="button"
-                className={css.iconButton}
-                aria-label={t("menu.unarchiveSession")}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onUnarchive(result.id);
-                }}
+        {(result.archived || stashed) && (
+          <span className={css.rowActions} onClick={(event) => event.stopPropagation()}>
+            {result.archived && (
+              <Tooltip label={t("actions.unarchive")} side="bottom" align="end" delayMs={500}>
+                <button
+                  type="button"
+                  className={css.iconButton}
+                  aria-label={t("menu.unarchiveSession")}
+                  onClick={() => onUnarchive(result.id)}
+                >
+                  <IconUnarchiveOutlineRegular size={16} />
+                </button>
+              </Tooltip>
+            )}
+            {stashed && (
+              <Menu
+                open={menuOpen}
+                onClose={() => setMenuOpen(false)}
+                portal
+                autoFocus
+                phoneSidebarTitle={title}
+                phoneSidebarFooterBackLabel={t("session.backToList")}
+                anchor={
+                  <button
+                    type="button"
+                    className={css.iconButton}
+                    aria-label={t("actions.session.aria", { name: title })}
+                    aria-haspopup="menu"
+                    aria-expanded={menuOpen}
+                    onClick={() => setMenuOpen((open) => !open)}
+                  >
+                    <IconEllipsisOutlineRegular />
+                  </button>
+                }
               >
-                <IconUnarchiveOutlineRegular size={16} />
-              </button>
-            </Tooltip>
+                {menuOpen && (
+                  <ThreadSidebarActions
+                    node={result}
+                    title={title}
+                    close={() => setMenuOpen(false)}
+                  />
+                )}
+              </Menu>
+            )}
           </span>
         )}
       </span>
@@ -788,7 +876,9 @@ export const SessionNodeItem = memo(
     const childGroupId = useThreadChildGroup();
     const tree = node.tree;
     const depth = tree?.depth ?? 0;
-    const descendantCount = effectiveThreadDescendantCount(node, childrenLoadState(node.id));
+    const loadState = childrenLoadState(node.id);
+    const descendantCount = effectiveThreadDescendantCount(node, loadState);
+    const displayCount = tree?.unknownVisibleCount && loadState !== "done" ? null : descendantCount;
     const treeActivity = tree?.activity ?? EMPTY_TREE_ACTIVITY;
     const markChildThreadsRead =
       !row.archived && tree !== undefined && tree.activity.completed > 0
@@ -1050,11 +1140,11 @@ export const SessionNodeItem = memo(
                 ? !expanded && collapseStyle === "ring"
                   ? t("threadTree.expandSummary", {
                       title,
-                      summary: threadTreeSummary(descendantCount, treeActivity, t),
+                      summary: threadTreeSummary(displayCount, treeActivity, t),
                     })
-                  : t(expanded ? "threadTree.collapse" : "threadTree.expand", {
-                      n: descendantCount,
-                    })
+                  : displayCount === null
+                    ? t(expanded ? "threadTree.collapseUncounted" : "threadTree.expandUncounted")
+                    : t(expanded ? "threadTree.collapse" : "threadTree.expand", { n: displayCount })
                 : undefined
             }
             identityExpanded={descendantCount > 0 ? expanded : undefined}
@@ -1080,7 +1170,12 @@ export const SessionNodeItem = memo(
               !showStatus &&
               renderSlot("sidebar.session.row.leading", { sessionId: node.id })
             }
-            titlePrefix={renderSlot("sidebar.session.row.titlePrefix", { sessionId: node.id })}
+            titlePrefix={
+              <>
+                {renderSlot("sidebar.session.row.titlePrefix", { sessionId: node.id })}
+                <StashMark kind="thread" id={node.id} />
+              </>
+            }
             title={title}
             onIdentityClick={
               descendantCount > 0
@@ -1173,6 +1268,13 @@ export const SessionNodeItem = memo(
                       },
                       { hookContext: menuOpenState },
                     )}
+                    {menuOpen && (
+                      <ThreadSidebarActions
+                        node={node}
+                        title={title}
+                        close={() => setMenuOpen(false)}
+                      />
+                    )}
                   </Menu>
                   <span className={css.quickActions}>
                     {renderSlot("sidebar.workspaces.session.row.action", {
@@ -1189,7 +1291,7 @@ export const SessionNodeItem = memo(
         {!expanded && collapseStyle === "summary" && (
           <ThreadTreeSummary
             node={node}
-            count={descendantCount}
+            count={displayCount}
             title={title}
             toggle={() => toggle(node.id, true, childGroupId)}
             t={t}

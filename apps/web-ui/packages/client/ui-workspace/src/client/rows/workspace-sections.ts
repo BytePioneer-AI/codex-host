@@ -60,6 +60,41 @@ export function computeWorkspaceParents(
   );
 }
 
+/** A pinned project starts a new path, independent of its original section. */
+export function visibleWorkspaceRoot(
+  key: string,
+  parents: ReadonlyMap<string, string | undefined>,
+  sectionOf: ReadonlyMap<string, string>,
+  hiddenProjects: ReadonlySet<string>,
+  hiddenSections: ReadonlySet<string>,
+): string | undefined {
+  if (key === UNGROUPED_KEY) return key;
+  let root = key;
+  for (let id: string | undefined = key; id !== undefined; id = parents.get(id)) {
+    if (hiddenProjects.has(id)) return undefined;
+    root = id;
+  }
+  const section = sectionOf.get(root);
+  return section === undefined || section === PINNED_SECTION_KEY || !hiddenSections.has(section)
+    ? root
+    : undefined;
+}
+
+/** Keep placement ownership intact: a missing ancestor must not promote its subtree. */
+export function visibleWorkspaceGroups<T extends { readonly key: string }>(
+  groups: T[],
+  parents: ReadonlyMap<string, string | undefined>,
+  sectionOf: ReadonlyMap<string, string>,
+  hiddenProjects: ReadonlySet<string>,
+  hiddenSections: ReadonlySet<string>,
+): T[] {
+  if (!hiddenProjects.size && !hiddenSections.size) return groups;
+  return groups.filter(
+    ({ key }) =>
+      visibleWorkspaceRoot(key, parents, sectionOf, hiddenProjects, hiddenSections) !== undefined,
+  );
+}
+
 /**
  * Partition root Workspace groups into Pinned (in `pinnedWorkspaceIds` order), native custom
  * sections (in each section's order, excluding pinned Workspaces), and the default Workspaces

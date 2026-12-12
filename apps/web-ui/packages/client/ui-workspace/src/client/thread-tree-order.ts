@@ -1,6 +1,7 @@
 /** Browser-local ordering includes roots only; descendants contribute aggregate recency. */
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
+import type { WorkspaceView } from "@deepseek-ai/dsh-api-workspace-controller/types";
 import {
   deriveThreadForest,
   sessionMemberIds,
@@ -39,6 +40,28 @@ export function threadTreeOrderSource(
       summaries[root.id] = { ...summary, updatedAt: root.tree?.updatedAt ?? root.updatedAt };
   }
   return { rootIds, rootOf, summaries };
+}
+
+/** A linked placement needs at least one still-visible descendant belonging to this project. */
+export function hiddenLinkedPlacements(
+  source: readonly WorkspaceView[],
+  linkedRoots: ReadonlyMap<string, ReadonlySet<SessionId>>,
+  roots: ReadonlyMap<SessionId, SessionNode>,
+): ReadonlyMap<string, ReadonlySet<SessionId>> {
+  const hidden = new Map<string, Set<SessionId>>();
+  for (const project of source) {
+    const links = linkedRoots.get(project.workspaceId);
+    if (!links?.size) continue;
+    const own = new Set<string>(project.sessionIds);
+    for (const id of links) {
+      const root = roots.get(id);
+      if (!root || root.tree?.descendantIds.some((child) => own.has(child))) continue;
+      const excluded = hidden.get(project.workspaceId);
+      if (excluded) excluded.add(id);
+      else hidden.set(project.workspaceId, new Set([id]));
+    }
+  }
+  return hidden;
 }
 
 /**

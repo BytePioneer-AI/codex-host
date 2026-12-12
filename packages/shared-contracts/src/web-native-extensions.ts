@@ -89,6 +89,43 @@ export interface WebExtensionRightSidebarApi {
   toggleTab(id: string, options?: WebExtensionRightSidebarOpenOptions): boolean;
 }
 
+/** IDs are canonical in this Host's CH catalog, including its projected remote IDs. */
+export interface WebExtensionSidebarKey {
+  readonly kind: "thread" | "group" | "project" | "section";
+  readonly id: string;
+}
+
+export interface WebExtensionSidebarItem extends WebExtensionSidebarKey {
+  readonly title: string;
+  readonly harnessId?: string | undefined;
+  readonly projectTitle?: string | undefined;
+}
+
+export interface WebExtensionSidebarAction {
+  readonly id: string;
+  readonly title: WebExtensionLocalizedText;
+  readonly kind?: WebExtensionSidebarKey["kind"];
+  run(item: WebExtensionSidebarItem): void;
+  /** Opt this activation's hidden keys into the sidebar stash filter and its reverse action. */
+  readonly restore?: {
+    readonly title: WebExtensionLocalizedText;
+    run(item: WebExtensionSidebarItem): void;
+  };
+}
+
+export interface WebExtensionStashedItem extends WebExtensionSidebarItem {
+  /** Epoch milliseconds, or null for manual restoration. */
+  readonly dueAt: number | null;
+}
+
+export interface WebExtensionSidebarApi {
+  registerAction(action: WebExtensionSidebarAction): () => void;
+  /** Replace this activation's filter in the ordinary sidebar; does not affect search or the catalog. */
+  setHidden(keys: readonly WebExtensionSidebarKey[]): void;
+  /** Replace this activation's stash. The badge invokes the action to edit, the menu invokes restore. */
+  setStashed(items: readonly WebExtensionStashedItem[], syncError?: string): void;
+}
+
 export interface WebExtensionApi {
   readonly id: string;
   readonly signal: AbortSignal;
@@ -133,6 +170,7 @@ export interface WebExtensionApi {
   panels: {
     register(panel: WebExtensionContribution & { placement: "main" | "sidebar" }): () => void;
   };
+  sidebar?: WebExtensionSidebarApi;
   rightSidebar?: WebExtensionRightSidebarApi;
 }
 export interface WebExtensionModule {

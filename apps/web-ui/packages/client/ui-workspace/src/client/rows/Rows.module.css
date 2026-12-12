@@ -885,7 +885,7 @@
 
 .projectRow:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .rowActions,
 .sessionRow:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .rowActions,
-.searchResultRow:is(:hover, :focus-visible, :has(:focus-visible)) .rowActions {
+.searchResultRow:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .rowActions {
   visibility: visible;
   pointer-events: auto;
 }

@@ -127,6 +127,73 @@
   min-width: 200px;
 }
 
+.listArea [data-sidebar-stashed] {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 22px;
+  min-height: 22px;
+  padding: 0 3px;
+  border: 0;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-secondary);
+  background: transparent;
+}
+
+.listArea button[data-sidebar-stashed] {
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.listArea button[data-sidebar-stashed]:hover,
+.listArea button[data-sidebar-stashed]:focus-visible {
+  color: var(--dsw-alias-link);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.listArea [data-sidebar-stashed][data-pending] {
+  color: var(--dsw-alias-state-warn-primary);
+}
+
+@media (pointer: coarse) {
+  .listArea button[data-sidebar-stashed] {
+    min-width: 44px;
+    min-height: 44px;
+    margin-block: -8px;
+  }
+}
+
+.stashRow {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+  font-size: 13px;
+}
+
+.stashName {
+  flex: 1;
+  min-width: 0;
+}
+
+.stashName > span {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.stashName > span + span {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+}
+
 /* Section header: title, an inline search control, and the two trailing
    actions. Expanding search collapses the action cluster and takes its room. */
 .sectionHeader {

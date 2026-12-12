@@ -18,7 +18,8 @@ import {
   type WebExtensionMount,
   type WebExtensionRegion,
 } from "@codexhost/shared-contracts";
-import { ExtensionContributionRegistry } from "./contributions.ts";
+import type { SidebarItems } from "@deepseek-ai/dsh-client-ui-workspace/client";
+import { ExtensionContributionRegistry, resolveContributionTitle } from "./contributions.ts";
 import { ExtensionRightSidebarRegistry } from "./right-sidebar.tsx";
 import type { WebNativeExtensionRpcClient } from "./rpc.ts";
 import { createTabIconContribution } from "./tab-icon.ts";
@@ -69,6 +70,7 @@ interface SessionsServiceLike {
 
 interface UiWorkspaceServiceLike {
   openSession(sessionId: string): void;
+  readonly sidebarItems?: Pick<SidebarItems, "bind">;
 }
 
 interface ModelDirectoriesServiceLike {
@@ -333,6 +335,7 @@ export function createWebExtensionApi(
   const hasBackend = Boolean(entry.manifest.backend);
   const controller = new AbortController();
   const contributions = new ExtensionContributionRegistry(ctx, id, controller.signal);
+  const sidebarItems = getUiWorkspaceService(ctx)?.sidebarItems?.bind(id, controller.signal);
   const rightSidebar = new ExtensionRightSidebarRegistry({
     ctx,
     document: doc,
@@ -543,14 +546,49 @@ export function createWebExtensionApi(
     }
   };
 
-  const runDisposer = (disposer: WebExtensionDispose, label: string): void => {
+  const runSafely = (callback: WebExtensionDispose, label: string): void => {
     try {
-      void Promise.resolve(disposer()).catch((error: unknown) => {
+      void Promise.resolve(callback()).catch((error: unknown) => {
         console.error(`[web-native-extensions] ${label} failed (${id})`, error);
       });
     } catch (error) {
       console.error(`[web-native-extensions] ${label} failed (${id})`, error);
     }
+  };
+
+  const sidebar: WebExtensionApi["sidebar"] = sidebarItems && {
+    setStashed: sidebarItems.setStashed,
+    setHidden: sidebarItems.setHidden,
+    registerAction(action) {
+      guard();
+      const { restore } = action;
+      if (typeof action.run !== "function" || (restore && typeof restore.run !== "function"))
+        throw new TypeError("Invalid sidebar action");
+      let active = true;
+      const command = (target: Pick<typeof action, "title" | "run">) => ({
+        title: () => resolveContributionTitle(ctx, target.title),
+        run(item: Parameters<typeof action.run>[0]) {
+          if (!active || controller.signal.aborted) return;
+          const list =
+            item.kind === "thread" && !item.harnessId
+              ? getSessionsService(ctx)?.list.getSnapshot()
+              : undefined;
+          const harnessId =
+            list?.byId[item.id]?.projectionValues?.harnessIdentity?.id ??
+            list?.projectionsBySession?.[item.id]?.values?.harnessIdentity?.id;
+          runSafely(() => target.run(harnessId ? { ...item, harnessId } : item), "sidebar action");
+        },
+      });
+      const remove = sidebarItems.registerAction(action.id.trim(), {
+        ...command(action),
+        kind: action.kind,
+        ...(restore && { restore: command(restore) }),
+      });
+      return () => {
+        active = false;
+        remove();
+      };
+    },
   };
 
   const api: WebExtensionApi = {
@@ -831,6 +869,7 @@ export function createWebExtensionApi(
         return contributions.registerPanel(panel);
       },
     },
+    ...(sidebar && { sidebar }),
     rightSidebar: {
       registerTab(tab) {
         guard();
@@ -865,12 +904,12 @@ export function createWebExtensionApi(
 
     // Run activate() disposer and tracked disposers (LIFO) with full isolation.
     if (typeof activateDispose === "function") {
-      runDisposer(activateDispose, "activate disposer");
+      runSafely(activateDispose, "activate disposer");
     }
     const disposers = [...trackedDisposers].reverse();
     trackedDisposers.clear();
     for (const disposer of disposers) {
-      runDisposer(disposer, "tracked disposer");
+      runSafely(disposer, "tracked disposer");
     }
 
     // Remove all host-owned mount containers.

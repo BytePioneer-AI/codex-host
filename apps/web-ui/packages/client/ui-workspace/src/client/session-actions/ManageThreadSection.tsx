@@ -19,6 +19,12 @@ import type {
   WorkspaceUpdateThreadSectionValue,
 } from "@deepseek-ai/dsh-api-workspace-controller/types";
 import css from "../rows/WorkspaceBrowser.module.css";
+import { sidebarActionsFor } from "../sidebar-items.ts";
+import {
+  sidebarMenuEntries,
+  sidebarMenuAction,
+  useSidebarActions,
+} from "../rows/sidebar-actions.tsx";
 
 export type ThreadSectionManageRequest =
   | { readonly mode: "create" }
@@ -45,15 +51,19 @@ export function ThreadSectionActions({
   t,
 }: Pick<ManageProps, "t"> & {
   section: WorkspaceThreadSection;
-  request: (request: ThreadSectionManageRequest) => void;
+  request?: ((request: ThreadSectionManageRequest) => void) | undefined;
   onAddProject?: (sectionId: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const label = t("actions.section.aria", { name: section.name });
+  const sidebarActions = sidebarActionsFor(useSidebarActions().actions, "section", section.id);
+  if (!request && !onAddProject && !sidebarActions.length) return null;
   return (
     <Menu
       open={open}
       onClose={() => setOpen(false)}
+      phoneSidebarTitle={section.name}
+      phoneSidebarFooterBackLabel={t("session.backToList")}
       items={[
         ...(onAddProject
           ? [
@@ -65,13 +75,18 @@ export function ThreadSectionActions({
               { type: "separator" as const, id: "add-project-separator" },
             ]
           : []),
-        { id: "rename", label: t("section.rename.title"), icon: <IconEditOutlineRegular /> },
-        {
-          id: "delete",
-          label: t("section.delete.title"),
-          icon: <IconTrashOutlineRegular />,
-          danger: true,
-        },
+        ...sidebarMenuEntries(sidebarActions),
+        ...(request
+          ? [
+              { id: "rename", label: t("section.rename.title"), icon: <IconEditOutlineRegular /> },
+              {
+                id: "delete",
+                label: t("section.delete.title"),
+                icon: <IconTrashOutlineRegular />,
+                danger: true,
+              },
+            ]
+          : []),
       ]}
       onSelect={(id) => {
         setOpen(false);
@@ -79,7 +94,13 @@ export function ThreadSectionActions({
           onAddProject?.(section.id);
           return;
         }
-        if (id === "rename" || id === "delete") request({ mode: id, section });
+        if (id === "rename" || id === "delete") request?.({ mode: id, section });
+        else
+          sidebarMenuAction(sidebarActions, id)?.run({
+            kind: "section",
+            id: section.id,
+            title: section.name,
+          });
       }}
       align="end"
       dense

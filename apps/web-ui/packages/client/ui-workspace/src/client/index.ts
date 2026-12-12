@@ -134,6 +134,7 @@ import {
   runningSubagentsInThreadSubtree,
 } from "./thread-tree-catalog.ts";
 
+export type { SidebarItems } from "./sidebar-items.ts";
 export { ReferenceSessionMenuItem } from "./session-actions/ReferenceSession.tsx";
 export type {
   SessionCreationFailureReason,
@@ -689,6 +690,7 @@ export function apply(ctx: Context): void {
     },
   });
   const browserInjected = (): WorkspaceBrowserInjected => ({
+    sidebarItems: uiWorkspace.sidebarItems,
     // Explicit group actions keep their target; unscoped New Session inherits
     // the current Session Workspace before the recent-Workspace fallback.
     startSession: (workspaceId, options) => {

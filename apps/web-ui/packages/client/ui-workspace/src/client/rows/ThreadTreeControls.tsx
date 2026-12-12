@@ -166,7 +166,11 @@ function ThreadTreeBranch({
                   parentId={node.id}
                   parentRowKey={rowKeyOf(node.id)}
                   depth={depth}
-                  remainingCount={moreInfo.remainingCount}
+                  remainingCount={
+                    node.tree?.unknownVisibleCount && moreInfo.unloadedCount > 0
+                      ? 0
+                      : moreInfo.remainingCount
+                  }
                   loading={moreInfo.loading}
                   retry={moreInfo.retry}
                   onShowMore={() =>
@@ -195,7 +199,7 @@ export function ThreadTreeSummary({
   t,
 }: {
   node: SessionNode;
-  count: number;
+  count: number | null;
   title: string;
   toggle: () => void;
   t: WorkspaceBrowserProps["t"];

@@ -142,6 +142,9 @@ Web 与 `web` 入口共用 `extensions-changed` 订阅和快照对账；Desktop 
 - 浏览器宿主通过 `codexhost/extensions/snapshot` 获取当前已启用快照，并订阅 `GET /api/ch/v1/events` 的 `extensions-changed` 事件驱动对账（单标签页引用计数复用，且在支持 Web Locks + `BroadcastChannel` 的同源多标签页间共享 1 条事件流，避免耗尽 HTTP/1.1 连接池），仅激活含 `manifest.web` 的条目；同代次仅设置修订变化时原地通知 `storage.onChange` 而不重建 DOM。
 - 传统 DSH Web 插件的独立管理/恢复入口（`WebUiExtensions` / `/extensions`）与之隔离并保持独立可用。
 - `api.tabIcon?.set(pngDataUrl | null)` 提交属于当前扩展的标签页图标贡献。仅接受小于 128 KiB 的 PNG data URL；传 `null` 清除本扩展贡献。宿主在文档隐藏（`visibilityState === "hidden"`）、显式清除或扩展卸载时按原 DOM 顺序恢复原有 `link[rel~="icon"]` 节点，多个 Web 扩展之间保持独立所有权并在全部释放后自动清理监听器。该接口仅作用于当前 CodexHost 文档。
+- `api.sidebar?.registerAction({ id, title, kind?, run, restore? })` 向 CH Web 和独立 Desktop Shell 的侧栏行菜单添加操作。`kind` 可指定 `thread`（会话）、`group`（群聊）、`project`（项目）或 `section`（自定义分区），省略则用于全部四类。用户选择操作后，`run` 收到该行的 `{ kind, id, title }`，有已知 Agent 的会话还附带 `harnessId`，已知项目名时附带 `projectTitle`。用 `kind` 和 `id` 标识目标，不依赖标题或当前打开的会话。操作 ID 在扩展内唯一，调用返回的函数或停用扩展会移除操作。
+- `api.sidebar?.setHidden([{ kind, id }])` 替换本扩展在普通侧栏隐藏的条目，不修改目录、归档或原生搜索。传 `[]` 或停用扩展会撤销本扩展的隐藏，不影响其他扩展。
+- 暂存类扩展注册一项带 `restore: { title, run }` 的操作，用 `api.sidebar?.setStashed([{ kind, id, title, harnessId?, projectTitle?, dueAt }], syncError?)` 替换当前暂存列表。它和 `setHidden` 共用本扩展的可见性集合。原生筛选可显示或仅显示暂存，匹配的行菜单改为恢复，侧栏与搜索结果中的时钟调用原操作以编辑。`dueAt` 为毫秒时间戳，`null` 表示手动恢复；扩展负责保存、跨端同步及到期时更新列表。
 - `api.rightSidebar?.registerTab(spec)` / `openTab(id, options?)` / `toggleTab(id, options?)` 向 CH Web 与独立 Desktop Shell 的右侧工作区面板注册原生一等标签页（旧宿主可能无此属性，扩展应先检查可用性）：
   - **强命名空间隔离**：底层注册到 `sidebarRightTabs` 的类型标识固定为宿主托管的 `cx-ext-right-tab:<extensionId>:<id>`，不可覆盖或抢占 `files`、`terminal`、`browser`、`plan`、`guide` 等内置标签类型；传入 `spec.id` 为扩展内稳定注册 ID，渲染回调 `context.tabId` 为运行期具体标签实例 ID。
   - **入口与顶栏按钮**：`showInGuide`（默认 `true`）在右侧栏「开始」页渲染原生入口卡片（排在内置入口之后）；`pinInStrip: true` 在右侧栏顶栏快捷区渲染常驻切换按钮，快捷区带最大宽度与横向滚动约束，窄分栏与移动端下始终保证内置分栏/全屏/收起按钮可达；支持通过 `openTab` / `toggleTab` 传入 `params` 并自动展开折叠中的右侧栏。

@@ -56,6 +56,7 @@ const ThreadTreeContext = createContext<{
   dismissStylePrompt: () => void;
   setCollapseStyle: (style: ThreadTreeCollapseStyle) => Promise<boolean>;
   rootId: (id: SessionId) => SessionId;
+  branchHidden: (id: SessionId, hidden: ReadonlySet<string>) => boolean;
   reveal: (id: SessionId) => void;
   selectSidebarRow: (id: SessionId) => void;
   isSidebarSelection: (id: SessionId) => boolean;
@@ -78,6 +79,7 @@ const ThreadTreeContext = createContext<{
   dismissStylePrompt: () => {},
   setCollapseStyle: async () => false,
   rootId: (id) => id,
+  branchHidden: (id, hidden) => hidden.has(id),
   reveal: () => {},
   selectSidebarRow: () => {},
   isSidebarSelection: () => false,
@@ -318,6 +320,10 @@ export function ThreadTreeViewProvider({
       dismissStylePrompt,
       setCollapseStyle: setThreadTreeCollapseStyle,
       rootId: (id: SessionId) => targets.get(id)?.root.id ?? id,
+      branchHidden: (id: SessionId, hidden: ReadonlySet<string>) =>
+        hidden.size > 0 &&
+        (hidden.has(id) ||
+          targets.get(id)?.ancestors.some((parent) => hidden.has(parent)) === true),
       reveal,
       selectSidebarRow,
       isSidebarSelection,

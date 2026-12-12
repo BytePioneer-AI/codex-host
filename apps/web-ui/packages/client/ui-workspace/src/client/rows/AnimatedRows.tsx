@@ -38,6 +38,8 @@ interface AnimatedRowsProps {
   ready: boolean;
   /** Changes that replace the view or reveal hidden rows settle immediately. */
   resetKey: string;
+  /** Hidden rows must disappear immediately rather than lingering as animated exit copies. */
+  visibilityMask?: object;
   scrollRef?: RefObject<HTMLDivElement>;
   onScroll?: UIEventHandler<HTMLDivElement>;
 }
@@ -56,6 +58,10 @@ interface RowSnapshot {
   anchorKey: string | null;
   /** False before the first interaction or under prefers-reduced-motion: scroll still compensates, motion does not run. */
   animate: boolean;
+}
+
+function projectionChanged(previous: AnimatedRowsProps, next: AnimatedRowsProps): boolean {
+  return previous.resetKey !== next.resetKey || previous.visibilityMask !== next.visibilityMask;
 }
 
 function sameRows(previous: AnimatedRowsProps, next: AnimatedRowsProps): boolean {
@@ -114,6 +120,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
     // otherwise jump the list because native scroll anchoring is disabled for
     // the browser's own drift.
     const animate =
+      previous.visibilityMask === this.props.visibilityMask &&
       this.armed &&
       typeof list.animate === "function" &&
       shouldAnimateFlip(previous.rowKeys.length, this.props.rowKeys.length) &&
@@ -171,20 +178,15 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
     snapshot: RowSnapshot | null,
   ): void {
     syncSidebarTabStop(this.list.current);
-    const listChanged =
-      !sameRows(previous, this.props) || previous.resetKey !== this.props.resetKey;
+    const listChanged = !sameRows(previous, this.props) || projectionChanged(previous, this.props);
     if (listChanged) this.hideGlide();
     if (snapshot === null) {
-      if (
-        !sameRows(previous, this.props) ||
-        previous.resetKey !== this.props.resetKey ||
-        previous.ready !== this.props.ready
-      )
-        this.clear();
+      if (listChanged || previous.ready !== this.props.ready) this.clear();
       return;
     }
 
-    this.cancelMovements();
+    if (previous.visibilityMask !== this.props.visibilityMask) this.clear();
+    else this.cancelMovements();
     const list = this.list.current as HTMLDivElement;
     const overlay = this.overlay.current as HTMLDivElement;
     this.restoreScroll(snapshot, list);

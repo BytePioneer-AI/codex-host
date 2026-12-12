@@ -315,6 +315,7 @@ export interface ModernHarnessSessionOptions {
   readonly journal: ModernJournal;
   readonly control: ModernSessionControl;
   readonly modelCatalog: ModernModelCatalogSnapshot;
+  readonly refreshModelCatalog?: () => Promise<ModernModelCatalogSnapshot>;
   readonly permissionModes: HarnessPermissionModeCatalog | null;
   readonly eventGateway: ModernEventGateway;
   readonly sessionId: string;
@@ -361,7 +362,8 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
   #journal: ModernJournal;
   readonly #profile: DeepSeekModernProfile;
   readonly #control: ModernSessionControl;
-  readonly #modelCatalog: ModernModelCatalogSnapshot;
+  #modelCatalog: ModernModelCatalogSnapshot;
+  readonly #refreshModelCatalog: (() => Promise<ModernModelCatalogSnapshot>) | undefined;
   readonly #permissionModes: HarnessPermissionModeCatalog | null;
   readonly #detachEvents: () => Promise<void>;
   readonly #sessionId: string;
@@ -436,6 +438,7 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
     this.#profile = options.journal.profile ?? DEEPSEEK_V4_PROFILE;
     this.#control = options.control;
     this.#modelCatalog = options.modelCatalog;
+    this.#refreshModelCatalog = options.refreshModelCatalog;
     this.#permissionModes = options.permissionModes;
     this.#sessionId = options.sessionId;
     this.#randomUUID = options.randomUUID ?? nodeRandomUUID;
@@ -1216,13 +1219,20 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
   async #selectModel(command: ModelSelectCommand): Promise<HarnessResult<ModelSelectCompleted>> {
     const busy = this.#configurationBusy("a Model", true);
     if (busy) return { ok: false, error: busy };
-    let requested;
+    let initial: ReturnType<typeof modernSelectionForModel> | undefined;
     try {
-      requested = modernSelectionForModel(this.#modelCatalog, command.model);
+      initial = modernSelectionForModel(this.#modelCatalog, command.model);
     } catch (error) {
-      return { ok: false, error: configurationOrProtocolError(error, "Model selection failed") };
+      if (!this.#refreshModelCatalog) {
+        return { ok: false, error: configurationOrProtocolError(error, "Model selection failed") };
+      }
     }
     return this.#runConfiguration(async (signal) => {
+      let requested = initial;
+      if (!requested) {
+        this.#modelCatalog = await this.#refreshModelCatalog!();
+        requested = modernSelectionForModel(this.#modelCatalog, command.model);
+      }
       const selected = await selectModernModel(
         this.#remote,
         this.#control,

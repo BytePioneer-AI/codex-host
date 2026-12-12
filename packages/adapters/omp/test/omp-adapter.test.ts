@@ -2892,6 +2892,98 @@ describe("OMP Adapter Subagents", () => {
     await adapter.close();
   });
 
+  it("restarts an idle OMP Session on the same sessionFile to pick up newly configured Models, preserves busy Turns, and avoids retry loops on invalid Models", async () => {
+    const addedModel: OmpNativeModel = {
+      provider: "cpa",
+      id: "gpt-6.3-astra",
+      reasoning: true,
+    };
+    let configUpdated = false;
+    const created: Array<{ transport: RestartableOmpTransport; options: OmpRpcSessionOptions }> =
+      [];
+    const adapter = new OmpAdapter(
+      {},
+      {
+        createTransport: (options) => {
+          const transport = new RestartableOmpTransport();
+          transport.autoCompleteTurn = false;
+          const hasNewModel = configUpdated;
+          vi.spyOn(transport, "getAvailableModels").mockResolvedValue(
+            hasNewModel
+              ? [{ provider: "synthetic", id: "model", reasoning: true }, addedModel]
+              : [{ provider: "synthetic", id: "model", reasoning: true }],
+          );
+          created.push({ transport, options });
+          return transport;
+        },
+      },
+    );
+    const opened = await adapter.open({ kind: "create", cwd: "/synthetic" });
+    if (!opened.ok) throw new Error(opened.error.message);
+    const session = opened.value;
+
+    // Run one Turn so the session has persisted history on sessionFile.
+    await session.execute({
+      type: "turn.start",
+      turnId: "omp-before-config" as HostTurnId,
+      input: [{ type: "text", text: "first" }],
+    });
+    created[0]?.transport.succeed("first");
+    await vi.waitFor(async () => {
+      const snap = await session.readSnapshot();
+      expect(snap.ok).toBe(true);
+    });
+
+    // User adds a new model to OMP config and refreshes.
+    configUpdated = true;
+    const newModelRef = encodeOmpModelRef(addedModel);
+
+    // While busy, selecting an unlisted Model must return sessionBusy and keep the running process.
+    await session.execute({
+      type: "turn.start",
+      turnId: "omp-busy-turn" as HostTurnId,
+      input: [{ type: "text", text: "busy" }],
+    });
+    await expect(
+      session.execute({ type: "model.select", model: newModelRef }),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "sessionBusy", retryable: true },
+    });
+    expect(created[0]?.transport.closed).toBe(false);
+    created[0]?.transport.succeed("busy");
+    await vi.waitFor(async () => {
+      const snap = await session.readSnapshot();
+      expect(snap.ok).toBe(true);
+    });
+
+    // Once idle, switching to the newly added Model restarts on the same sessionFile and succeeds.
+    await expect(session.execute({ type: "model.select", model: newModelRef })).resolves.toEqual({
+      ok: true,
+      value: { completed: true },
+    });
+    expect(created[0]?.transport.closed).toBe(true);
+    expect(created).toHaveLength(2);
+    expect(created[1]?.options.sessionFile).toBe("/synthetic/omp-parent.jsonl");
+    await expect(session.readSnapshot()).resolves.toMatchObject({
+      ok: true,
+      value: { state: { effectiveModel: newModelRef } },
+    });
+
+    // A genuinely invalid Model restarts at most once and returns invalidRequest cleanly.
+    const invalidRef = encodeOmpModelRef({ provider: "cpa", id: "missing-model" });
+    await expect(
+      session.execute({ type: "model.select", model: invalidRef }),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "invalidRequest" },
+    });
+    expect(created).toHaveLength(3);
+    expect(created[2]?.options.sessionFile).toBe("/synthetic/omp-parent.jsonl");
+    await session.close();
+    await adapter.close();
+  });
+
   it("projects OMP tool approval requests and returns the selected native option", async () => {
     const transport = new FakeOmpTransport();
     transport.autoCompleteTurn = false;

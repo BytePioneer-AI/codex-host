@@ -3377,6 +3377,171 @@ describe("Pi HarnessAdapter Session", () => {
     await expect(iterator.next()).resolves.toEqual({ done: true, value: undefined });
   });
 
+  it("restarts an idle Pi Session on the same sessionFile to pick up newly configured Models, preserves busy Turns, and avoids retry loops on invalid Models", async () => {
+    const transports: FakePiTransport[] = [];
+    const addedModel = {
+      provider: "cpa",
+      id: "gpt-6.3-astra",
+      reasoning: true,
+      api: "openai-codex-responses",
+    };
+    let configUpdated = false;
+    const dependencies: PiAdapterDependencies = {
+      createTransport: vi.fn((options: PiRpcSessionOptions) => {
+        const transport = new FakePiTransport();
+        transport.options = options;
+        const hasNewModel = configUpdated;
+        transport.getAvailableModels.mockImplementation(async () =>
+          hasNewModel
+            ? [
+                {
+                  provider: "synthetic-provider",
+                  id: "synthetic-model",
+                  reasoning: true,
+                  api: "openai-codex-responses",
+                },
+                {
+                  provider: "synthetic-provider",
+                  id: "alternate-model",
+                  reasoning: false,
+                  api: "openai-codex-responses",
+                },
+                addedModel,
+              ]
+            : [
+                {
+                  provider: "synthetic-provider",
+                  id: "synthetic-model",
+                  reasoning: true,
+                  api: "openai-codex-responses",
+                },
+                {
+                  provider: "synthetic-provider",
+                  id: "alternate-model",
+                  reasoning: false,
+                  api: "openai-codex-responses",
+                },
+              ],
+        );
+        transport.getAvailableThinkingLevels.mockImplementation(async () =>
+          transport.state.modelId === "gpt-6.3-astra"
+            ? [
+                harnessThinkingOptionIdSchema.parse("off"),
+                harnessThinkingOptionIdSchema.parse("medium"),
+                harnessThinkingOptionIdSchema.parse("high"),
+              ]
+            : [
+                harnessThinkingOptionIdSchema.parse("off"),
+                harnessThinkingOptionIdSchema.parse("low"),
+                harnessThinkingOptionIdSchema.parse("high"),
+              ],
+        );
+        transport.selectModel.mockImplementation(async (model) => {
+          transport.state = {
+            ...transport.state,
+            fast: false,
+            provider: model.provider,
+            modelId: model.id,
+            thinkingLevel: harnessThinkingOptionIdSchema.parse(
+              model.id === "gpt-6.3-astra" ? "medium" : "high",
+            ),
+          };
+          return transport.state;
+        });
+        transport.usage = { totalTokens: hasNewModel ? 45 : 30 };
+        transports.push(transport);
+        return transport;
+      }),
+    };
+    const adapter = new PiAdapter({}, dependencies);
+    const session = await openSession(adapter);
+    const iterator = session.outputs[Symbol.asyncIterator]();
+
+    // Start the old session before models.json is updated.
+    await session.execute(textTurn("before-config-edit"));
+    await nextEvent(iterator); // session.state.changed
+    await nextEvent(iterator); // turn.started
+    await nextEvent(iterator); // item.started
+    transports[0]?.succeed("before-config-edit");
+    await nextEvent(iterator); // item.completed
+    await nextEvent(iterator); // turn.completed
+    await nextEvent(iterator); // session.usage.changed
+
+    // User adds cpa/gpt-6.3-astra and clicks Refresh in the UI.
+    configUpdated = true;
+    const refreshed = await adapter.inspect({ cwd: "/synthetic", refresh: true });
+    expect(refreshed.status).toBe("ready");
+    const newModelRef = encodePiModelRef(addedModel);
+
+    // Selecting the new Model while a Turn is active must NOT kill the running transport.
+    await session.execute(textTurn("busy-turn"));
+    await nextEvent(iterator); // turn.started
+    await nextEvent(iterator); // item.started
+    await expect(
+      session.execute({ type: "model.select", model: newModelRef }),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "sessionBusy", retryable: true },
+    });
+    expect(transports[0]?.close).not.toHaveBeenCalled();
+    transports[0]?.succeed("busy-turn");
+    await nextEvent(iterator); // item.completed
+    await nextEvent(iterator); // turn.completed
+
+    // Once idle, switching to the newly added Model restarts on the same sessionFile and succeeds.
+    const transportCountBeforeSwitch = transports.length;
+    const selecting = session.execute({ type: "model.select", model: newModelRef });
+    expect(await nextEvent(iterator)).toMatchObject({
+      type: "session.state.changed",
+      state: {
+        effectiveModel: newModelRef,
+        effectiveThinkingOptionId: "medium",
+        availableThinkingOptions: [
+          { id: "off", label: "Off" },
+          { id: "medium", label: "Medium" },
+          { id: "high", label: "High" },
+        ],
+      },
+    });
+    await expect(selecting).resolves.toEqual({ ok: true, value: { completed: true } });
+    expect(await nextEvent(iterator)).toEqual({ type: "session.usage.changed", usage: null });
+    expect(await nextEvent(iterator)).toMatchObject({
+      type: "session.usage.changed",
+      usage: { totalTokens: 45 },
+    });
+    expect(transports[0]?.close).toHaveBeenCalledTimes(1);
+    const restarted = transports[transportCountBeforeSwitch];
+    expect(restarted?.options?.sessionFile).toBe("/synthetic/pi-session.jsonl");
+    expect(restarted?.options?.cwd).toBe("/synthetic");
+    expect(restarted?.selectModel).toHaveBeenCalledWith({
+      provider: "cpa",
+      id: "gpt-6.3-astra",
+    });
+
+    // A genuinely invalid Model restarts at most once, fails cleanly, and keeps the Session healthy.
+    const countBeforeInvalid = transports.length;
+    const invalidModelRef = encodePiModelRef({ provider: "cpa", id: "does-not-exist" });
+    await expect(
+      session.execute({ type: "model.select", model: invalidModelRef }),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "invalidRequest" },
+    });
+    expect(transports.length).toBe(countBeforeInvalid + 1);
+    // Session remains usable on the restarted transport.
+    const afterInvalid = transports.at(-1);
+    expect(afterInvalid?.options?.sessionFile).toBe("/synthetic/pi-session.jsonl");
+    await expect(
+      session.execute({
+        type: "model.select",
+        model: encodePiModelRef({ provider: "synthetic-provider", id: "alternate-model" }),
+      }),
+    ).resolves.toEqual({ ok: true, value: { completed: true } });
+
+    await session.close();
+    await adapter.close();
+  });
+
   it("rejects startup before Turn acceptance without lifecycle events", async () => {
     const { adapter, dependencies, transports } = fixture();
     const session = await openSession(adapter);

@@ -847,6 +847,7 @@ class OmpHarnessSession implements HarnessSession {
   #modelStateWrites = Promise.resolve();
   #phase: SessionPhase = "open";
   #starting: Promise<OmpTurnTransport> | null = null;
+  #restarting: Promise<void> | null = null;
   #state: HarnessSessionState = {};
   #transport: OmpTurnTransport | null = null;
   #usage: HostUsage | null;
@@ -982,8 +983,11 @@ class OmpHarnessSession implements HarnessSession {
     return this.#phase === "open" && key === this.#displayedAccount() ? credits : null;
   }
 
-  handleTransportFault(error: OmpRpcFaultError): void {
-    queueMicrotask(() => this.#fault(error));
+  handleTransportFault(error: OmpRpcFaultError, transport?: OmpTurnTransport): void {
+    queueMicrotask(() => {
+      if (transport && this.#transport !== transport) return;
+      this.#fault(error);
+    });
   }
 
   handleTransportEvent(event: OmpTurnEvent): void {
@@ -1339,6 +1343,106 @@ class OmpHarnessSession implements HarnessSession {
     return result;
   }
 
+  async #restartTransportForCatalogRefresh(current: OmpTurnTransport): Promise<{
+    transport: OmpTurnTransport;
+    models: OmpNativeModel[];
+    index: ReturnType<typeof createOmpModelIndex>;
+  } | null> {
+    const persisted = this.#mayHaveTurns;
+    const sessionFile = persisted ? current.state.sessionFile : null;
+    if (persisted && !sessionFile) return null;
+    const nativeSessionId = current.state.sessionId;
+    const createForMode = (mode: OmpPermissionMode, file: string | null): OmpTurnTransport => {
+      const next = this.#createTransport({
+        cwd: this.#cwd,
+        ...(file ? { sessionFile: file } : {}),
+        permissionMode: mode,
+        onFault: (error) => this.handleTransportFault(error, next),
+        onSubagentEvent: (event) => this.handleTransportEvent(event),
+        onAssistantStart: (message) => this.handleAssistantStart(message),
+        onAssistantSummary: (messages) => this.handleAssistantSummary(messages),
+        onUsage: (observation) => this.handleTransportUsage(observation),
+      });
+      return next;
+    };
+    let resolveRestart = (): void => undefined;
+    const restarting = new Promise<void>((resolve) => {
+      resolveRestart = resolve;
+    });
+    this.#restarting = restarting;
+    let replacement: OmpTurnTransport | null = null;
+    try {
+      this.#transport = null;
+      await current.close();
+      if (this.#phase !== "open") {
+        throw new OmpAdapterFaultError(
+          invalidState("Omp Session closed during Model catalog reload"),
+        );
+      }
+      replacement = createForMode(this.#permissionMode, sessionFile);
+      await replacement.start();
+      if (this.#phase !== "open") {
+        throw new OmpAdapterFaultError(
+          invalidState("Omp Session closed during Model catalog reload"),
+        );
+      }
+      if (persisted && replacement.state.sessionId !== nativeSessionId) {
+        throw new Error("Omp Model catalog reload changed the Native Session identity");
+      }
+      const models = await replacement.getAvailableModels();
+      if (this.#phase !== "open") {
+        throw new OmpAdapterFaultError(
+          invalidState("Omp Session closed during Model catalog reload"),
+        );
+      }
+      const index = createOmpModelIndex(models);
+      await this.#restoreAfterRestart(replacement);
+      if (this.#phase !== "open") {
+        throw new OmpAdapterFaultError(
+          invalidState("Omp Session closed during Model catalog reload"),
+        );
+      }
+      this.#transport = replacement;
+      this.#modelIndex = index;
+      return { transport: replacement, models, index };
+    } catch (error) {
+      await replacement?.close().catch(() => undefined);
+      if (this.#phase === "open") {
+        if (persisted && sessionFile) {
+          let recovery: OmpTurnTransport | null = null;
+          try {
+            recovery = createForMode(this.#permissionMode, sessionFile);
+            await recovery.start();
+            if (recovery.state.sessionId !== nativeSessionId) {
+              throw new Error("Omp Model catalog recovery changed the Native Session identity");
+            }
+            const thinkingLevels = await recovery.getAvailableThinkingLevels();
+            await this.#restoreAfterRestart(recovery);
+            this.#transport = recovery;
+            this.#publishTransportState(recovery.state, thinkingLevels);
+          } catch (recoveryError) {
+            await recovery?.close().catch(() => undefined);
+            this.#transport = null;
+            this.#fault(
+              new OmpAdapterFaultError({
+                code: "nativeFailure",
+                message: `Omp Model catalog reload failed and the previous Session could not be recovered: ${errorMessage(recoveryError)}`,
+                retryable: true,
+              }),
+            );
+          }
+        } else {
+          this.#transport = null;
+          this.#fault(error);
+        }
+      }
+      throw error;
+    } finally {
+      if (this.#restarting === restarting) this.#restarting = null;
+      resolveRestart();
+    }
+  }
+
   async #applyModelSelection(
     command: ModelSelectCommand,
   ): Promise<HarnessResult<ModelSelectCompleted>> {
@@ -1355,14 +1459,38 @@ class OmpHarnessSession implements HarnessSession {
         this.#requestedModel = model;
         return { ok: true, value: { completed: true } };
       }
+      let activeTransport = transport;
+      let index: ReturnType<typeof createOmpModelIndex>;
+      try {
+        index = createOmpModelIndex(await activeTransport.getAvailableModels());
+      } catch (error) {
+        return { ok: false, error: normalizedError(error, "invalidRequest") };
+      }
+      if (!index.byId.has(model.id)) {
+        if (this.#active) {
+          return {
+            ok: false,
+            error: {
+              code: "sessionBusy",
+              message: "Omp Session cannot reload its Model catalog while a Turn is active",
+              retryable: true,
+            },
+          };
+        }
+        const reloaded = await this.#restartTransportForCatalogRefresh(activeTransport);
+        if (reloaded) {
+          activeTransport = reloaded.transport;
+          index = reloaded.index;
+        }
+      }
       let requested: OmpNativeModelRef;
       try {
-        this.#modelIndex = createOmpModelIndex(await transport.getAvailableModels());
+        this.#modelIndex = index;
         requested = resolveOmpModelRef(model, this.#modelIndex);
       } catch (error) {
         return { ok: false, error: normalizedError(error, "invalidRequest") };
       }
-      const previousModel = nativeModelFromState(transport.state);
+      const previousModel = nativeModelFromState(activeTransport.state);
       const changingModel = !sameOmpModel(previousModel, requested);
       if (
         this.#active &&
@@ -1380,13 +1508,13 @@ class OmpHarnessSession implements HarnessSession {
           },
         };
       }
-      await applyOmpModel(transport, requested, this.#fastModelId, async (selection) => {
-        const current = transport.state;
+      await applyOmpModel(activeTransport, requested, this.#fastModelId, async (selection) => {
+        const current = activeTransport.state;
         const reconciled = changingModel
           ? await reconcileThinkingLevel(
-              transport,
+              activeTransport,
               current,
-              await transport.getAvailableThinkingLevels(),
+              await activeTransport.getAvailableThinkingLevels(),
             )
           : { state: current, thinkingLevels: current.availableThinkingLevels };
         const state = this.#projectState(reconciled.state, reconciled.thinkingLevels);
@@ -1920,7 +2048,7 @@ class OmpHarnessSession implements HarnessSession {
     if (this.#starting) return this.#starting;
     const transport = this.#createTransport({
       cwd: this.#cwd,
-      onFault: (error) => queueMicrotask(() => this.#fault(error)),
+      onFault: (error) => this.handleTransportFault(error, transport),
       onSubagentEvent: (event) => this.handleTransportEvent(event),
       onAssistantStart: (message) => this.handleAssistantStart(message),
       onAssistantSummary: (messages) => this.handleAssistantSummary(messages),
@@ -2639,6 +2767,7 @@ class OmpHarnessSession implements HarnessSession {
     if (this.#phase === "closed") return;
     const wasFaulted = this.#phase === "faulted";
     if (!wasFaulted) this.#phase = "closing";
+    if (this.#restarting) await this.#restarting.catch(() => undefined);
     const transport =
       this.#transport ?? (this.#starting ? await this.#starting.catch(() => null) : null);
     const active = this.#active;
@@ -3137,19 +3266,20 @@ export class OmpAdapter implements HarnessAdapter {
       const callbacks = {
         cwd: input.cwd,
         environment,
-        onFault: (error: OmpRpcFaultError) => session?.handleTransportFault(error),
+        onFault: (error: OmpRpcFaultError) => session?.handleTransportFault(error, openedTransport),
         onSubagentEvent: (event: OmpTurnEvent) => session?.handleTransportEvent(event),
         onAssistantStart: (message: unknown) => session?.handleAssistantStart(message),
         onAssistantSummary: (messages: readonly unknown[]) =>
           session?.handleAssistantSummary(messages),
         onUsage: (observation: OmpUsageObservation) => session?.handleTransportUsage(observation),
       };
-      transport = this.#createTransport({
+      const openedTransport = this.#createTransport({
         ...callbacks,
         ...(input.kind === "resume"
           ? { sessionFile: sourceSessionFile }
           : { forkSessionFile: sourceSessionFile }),
       });
+      transport = openedTransport;
       await transport.start();
 
       if (input.kind === "resume") {

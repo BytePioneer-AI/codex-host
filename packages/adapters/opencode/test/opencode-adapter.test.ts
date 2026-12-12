@@ -963,6 +963,54 @@ describe("OpenCode HarnessAdapter", () => {
     await adapter.close();
   });
 
+  it("refreshes the OpenCode Provider catalog once when selecting a newly added Model", async () => {
+    const transport = new FakeOpenCodeTransport();
+    const { adapter, session } = await openFixture(transport);
+    const iterator = session.outputs[Symbol.asyncIterator]();
+    const updatedCatalog = providerCatalog();
+    const addedProvider = updatedCatalog.all[0];
+    if (!addedProvider) throw new Error("Missing synthetic provider");
+    const baseModel = addedProvider.models["model-1"];
+    if (!baseModel) throw new Error("Missing synthetic base model");
+    addedProvider.models["model-added"] = {
+      ...baseModel,
+      id: "model-added",
+      api: { ...baseModel.api, id: "model-added" },
+      name: "Added Model",
+      variants: { high: {} },
+    };
+    const providersSpy = vi.spyOn(transport, "providers").mockResolvedValue(updatedCatalog);
+
+    const addedRef = encodeOpenCodeModelRef({
+      providerID: addedProvider.id,
+      modelID: "model-added",
+    });
+    await expect(session.execute({ type: "model.select", model: addedRef })).resolves.toEqual({
+      ok: true,
+      value: { completed: true },
+    });
+    expect(providersSpy).toHaveBeenCalledTimes(1);
+    expect(await nextEvent(iterator)).toMatchObject({
+      type: "session.state.changed",
+      state: { effectiveModel: addedRef },
+    });
+
+    // A genuinely invalid Model refreshes at most once and returns invalidRequest.
+    const missingRef = encodeOpenCodeModelRef({
+      providerID: addedProvider.id,
+      modelID: "does-not-exist",
+    });
+    await expect(
+      session.execute({ type: "model.select", model: missingRef }),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "invalidRequest" },
+    });
+    expect(providersSpy).toHaveBeenCalledTimes(2);
+    await session.close();
+    await adapter.close();
+  });
+
   it("restores persisted Model and Thinking after reopening the Session", async () => {
     const transport = new FakeOpenCodeTransport();
     const { adapter, session } = await openFixture(transport);

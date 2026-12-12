@@ -508,6 +508,7 @@ function setup(
   replacementFeeds: AsyncIterable<unknown>[] = [],
   profile: DeepSeekModernProfile = DEEPSEEK_V4_PROFILE,
   maxBufferedLiveBytes?: number,
+  refreshModelCatalog?: () => Promise<typeof MODEL_CATALOG>,
 ): {
   feed: EventFeed;
   remote: FakeRemote;
@@ -556,6 +557,7 @@ function setup(
     control,
     eventGateway: new ModernEventGateway(remote),
     modelCatalog: MODEL_CATALOG,
+    ...(refreshModelCatalog ? { refreshModelCatalog } : {}),
     permissionModes,
     sessionId: SESSION_ID,
     randomUUID: () => uuids[uuidIndex++] ?? `uuid-${uuidIndex}`,
@@ -3489,6 +3491,118 @@ describe("DeepSeek Harness Modern Session", () => {
       type: "session.state.changed",
       state: test.session.initialState,
     });
+    await test.session.close();
+    await expect(outputs.next()).resolves.toEqual({ done: true, value: undefined });
+  });
+
+  it("refreshes the Modern model catalog once when selecting a newly added Model and fails cleanly on invalid Models", async () => {
+    const updatedCatalog = parseModernModelCatalog({
+      default: { provider: "deepseek", model: "deepseek-v4" },
+      routableProviders: ["deepseek"],
+      groups: [
+        {
+          id: "deepseek",
+          name: "DeepSeek",
+          models: [
+            {
+              id: "deepseek-v4",
+              name: "DeepSeek V4",
+              reasoning: {
+                efforts: [
+                  { id: "off", name: "Off" },
+                  { id: "high", name: "High" },
+                ],
+                defaultEffort: "high",
+              },
+            },
+            {
+              id: "deepseek-v5",
+              name: "DeepSeek V5",
+              reasoning: {
+                efforts: [
+                  { id: "off", name: "Off" },
+                  { id: "medium", name: "Medium" },
+                ],
+                defaultEffort: "medium",
+              },
+            },
+          ],
+        },
+      ],
+      failures: [],
+    });
+    const refreshModelCatalog = vi.fn(async () => updatedCatalog);
+    const addedRef = updatedCatalog.catalog.models.find(
+      ({ ref }) => ref.id === "deepseek/deepseek-v5",
+    )?.ref;
+    if (!addedRef) throw new Error("Missing synthetic added Model");
+
+    const selected = {
+      provider: "deepseek",
+      model: "deepseek-v5",
+      reasoningEffort: "medium",
+    };
+    const test = setup(
+      [
+        (endpoint, args) => {
+          expect(endpoint).toBe("session/selectModel");
+          expect(args).toMatchObject({
+            request: {
+              sessionId: SESSION_ID,
+              provider: "deepseek",
+              model: "deepseek-v5",
+              reasoningEffort: "medium",
+            },
+          });
+          test.control.update(
+            "modelSelection",
+            { lastUsed: null, next: selected } as ModernControlJsonValue,
+            1,
+          );
+          return { ok: true, value: { selected } };
+        },
+      ],
+      [],
+      ["autonomous-1"],
+      5_000,
+      null,
+      undefined,
+      MODERN_ACCEPTED_CORRELATION_TIMEOUT_MS,
+      [],
+      DEEPSEEK_V4_PROFILE,
+      undefined,
+      refreshModelCatalog,
+    );
+    const outputs = lifecycleOutputs(test.session);
+
+    await expect(test.session.execute({ type: "model.select", model: addedRef })).resolves.toEqual({
+      ok: true,
+      value: { completed: true },
+    });
+    expect(refreshModelCatalog).toHaveBeenCalledTimes(1);
+    expect(await nextEvent(outputs)).toMatchObject({
+      type: "session.state.changed",
+      state: {
+        effectiveModel: addedRef,
+        effectiveThinkingOptionId: "medium",
+        availableThinkingOptions: [
+          { id: "off", label: "Off" },
+          { id: "medium", label: "Medium" },
+        ],
+      },
+    });
+
+    // A genuinely invalid Model refreshes at most once and returns invalidRequest without faulting.
+    await expect(
+      test.session.execute({
+        type: "model.select",
+        model: { id: "deepseek/nonexistent-model" } as never,
+      }),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "invalidRequest" },
+    });
+    expect(refreshModelCatalog).toHaveBeenCalledTimes(2);
     await test.session.close();
     await expect(outputs.next()).resolves.toEqual({ done: true, value: undefined });
   });

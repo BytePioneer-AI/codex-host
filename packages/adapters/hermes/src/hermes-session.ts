@@ -457,9 +457,12 @@ export class HermesSession implements HarnessSession {
     );
     this.#transport.onFault = (error) => this.#fault(transportErrorToHarness(error));
     this.#transport.onUsage = (usage) => this.#usage.observe(usage);
-    options.watchNativeTitle?.((title) => {
-      if (!this.#closed && !this.#faulted) this.#emit({ type: "session.title.changed", title });
-    });
+    if (options.watchNativeTitle) {
+      this.capabilities.nativeAutoTitle = true;
+      options.watchNativeTitle((title) => {
+        if (!this.#closed && !this.#faulted) this.#emit({ type: "session.title.changed", title });
+      });
+    }
     void this.refreshUsage();
   }
 

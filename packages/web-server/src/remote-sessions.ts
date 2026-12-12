@@ -2079,7 +2079,9 @@ export class RemoteSessions {
       const reply = await this.invoke(operation, () => {
         dispatched = true;
       });
-      const result = z.object({ thread: rowSchema }).safeParse(reply);
+      const result = z
+        .object({ thread: rowSchema, nativeAutoTitle: z.boolean().optional() })
+        .safeParse(reply);
       if (!result.success || this.closed)
         throw new RpcError(
           "remote/outcome-unknown",
@@ -2134,7 +2136,7 @@ export class RemoteSessions {
         this.pendingFirstTurns.delete(id);
       }
       const peerSource = isPeer ? this.peers?.source(host.hostId) : undefined;
-      if (peerSource) {
+      if (peerSource && !result.data.nativeAutoTitle) {
         const titlePrompt =
           usePeerAttachments && peerPromptContent !== undefined
             ? peerPromptContent

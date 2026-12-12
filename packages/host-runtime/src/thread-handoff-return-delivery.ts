@@ -122,7 +122,7 @@ export async function finishPublishedHandback(
     throw new DelegationControlError(
       "DELEGATION_FAILED",
       `Handback ${operationId} was published. Retry the original handback to finish delivery: ${errorMessage(error)}`,
-      { retryable: true },
+      { published: true, retryable: true },
     );
   }
 }

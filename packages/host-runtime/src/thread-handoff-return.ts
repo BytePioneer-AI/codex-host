@@ -6,6 +6,7 @@ import {
   THREAD_HANDOFF_RETURN_METHOD,
   THREAD_HANDOFF_RETURN_PREVIEW_METHOD,
   THREAD_HANDOFF_UNLINK_METHOD,
+  handoffReturnErrorData,
   threadHandoffChainParamsSchema,
   threadHandoffLinkParamsSchema,
   threadHandoffUnlinkParamsSchema,
@@ -609,8 +610,12 @@ export class ThreadHandoffReturns {
               : "INTERNAL_ERROR";
       const message =
         error instanceof ZodError ? "Invalid Thread handoff parameters." : errorMessage(error);
+      const data = handoffReturnErrorData(request.method, {
+        ...((error instanceof DelegationControlError && error.details) || {}),
+        code,
+      }) ?? { code };
       return rpcEnvelope(request, {
-        error: { code: code === "INVALID_ARGUMENT" ? -32602 : -32000, message, data: { code } },
+        error: { code: code === "INVALID_ARGUMENT" ? -32602 : -32000, message, data },
       });
     }
   }

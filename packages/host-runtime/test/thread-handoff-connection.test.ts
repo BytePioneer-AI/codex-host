@@ -158,11 +158,19 @@ it.each(["a restart", "a transient write failure"] as const)(
     let runtime = start();
     try {
       const params = await startPair(runtime.fixture);
+      expect(
+        await runtime.fixture.host.handleClientRequest(THREAD_HANDOFF_RETURN_METHOD, {
+          ...params,
+          lastTurnId: "outdated",
+        }),
+      ).toMatchObject({ error: { data: { code: "CONFLICT" } } });
       const result = await runtime.fixture.host.handleClientRequest(
         THREAD_HANDOFF_RETURN_METHOD,
         params,
       );
-      expect(result).toHaveProperty("error");
+      expect(result).toMatchObject({
+        error: { data: { code: "DELEGATION_FAILED", published: true, retryable: true } },
+      });
       expect(
         await runtime.fixture.mappingStore.getThreadHandoffReturn?.(params.targetThreadId),
       ).toMatchObject({

@@ -75,7 +75,11 @@ Host 从目标最近一次交出工作的时刻起，按时间整理其他成员
 
 交回复用正向交接的订阅守卫。Host 在注入前占用来源和目标，两端任一已有重绑时返回可重试的 `THREAD_BUSY`。校验和注入均成功、交回关系落盘后，Host 才按原 ID 将活动订阅改为通知目标。集合保留成员状态、指定轮次与截止时间；信箱正文继续发往原收件人。已开始投递的通知由来源接收。提交回执中的 `reboundWatches`、`inFlightWatches`、`watchRebindFailures` 分别给出实际搬运、在途和失败的条目。若目标已有相同订阅、搬运会造成自订阅或写入失败，该项保留原归属。详见[异步 Thread 观察](thread-watch.md#交接承接)。
 
-来源空闲时，直接发给它的私聊信箱消息照常单独送达。下次订阅通知或已排队的信箱消息自动唤醒来源时，才会一起送达英文留言 `This task was handed back to [the main conversation](thread://<id>). If you are woken again, reply only: Handed back.`，其中 `<id>` 是交回目标的 Thread ID。通知失败记录到诊断日志。启用群聊换座时，Host 检查座位的现任会话和历史成员，只处理来源当前占用且目标曾占用的座位，按房间返回 `reboundGroups` 与 `groupRebindFailures`。外部 Harness 只有在成员座位实际换回，且待发队列位置和已保存的交回预览都匹配时，才将这个包交给该座位的群唤醒。其他私聊注入保留在原队列。手动换座会清除旧绑定的授权。
+来源空闲时，直接发给它的私聊信箱消息照常单独送达。下次订阅通知或已排队的信箱消息自动唤醒来源时，才会一起送达英文留言 `This task was handed back to [the main conversation](thread://<id>). If you are woken again, reply only: Handed back.`，其中 `<id>` 是交回目标的 Thread ID。通知失败记录到诊断日志。
+
+启用群聊换座时，Host 只自动更新本机协调房间里的本机成员。混合群的本机座位也可换回。预览与提交按当前来源和原座位历史匹配，取得房间锁后再核对同一个成员。换座成功时更新目标工作目录，无法核实时清除旧目录。回执在 `reboundGroups` 中列出已换回的座位，在 `groupRebindFailures` 中说明已变更的候选，以及本机房间中与这次交回匹配但由 Peer 执行的座位。其他主机协调的房间由各自的协调者管理。
+
+外部 Harness 的本机群唤醒只有在成员座位实际换回，且待发队列位置和已保存的交回预览都匹配时，才能携带这个包。手动换座会清除旧绑定的授权。远程群唤醒的文本和附件都由成员 Host 过滤，私聊待发内容留给下一次私聊。新的 Hub 显式区分群唤醒和直接输入。新的 Peer 也识别以前的 `group-wake:<uuid>` 请求，无法判定来源时保留待发交回包。旧 Peer 可以继续使用原有的混合群聊。
 
 ### 注入后恢复关系记录
 

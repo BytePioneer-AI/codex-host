@@ -1431,7 +1431,7 @@ export class DelegationWatchService {
         this.#sets.set(record.watchSetId, barrier);
       }),
     ]);
-    for (const record of this.#handoffNotices.restore(noticeRecords)) resume(record);
+    for (const record of await this.#handoffNotices.restore(noticeRecords)) resume(record);
     this.#trimUndeliverable();
   }
 

@@ -36,7 +36,8 @@ export interface PersistedWatch extends ThreadWatchEntry {
   handoffNoticeRetry?: string;
 }
 
-export type DelegationWatchStore = RecordStore<PersistedWatch>;
+export type DelegationWatchStore = RecordStore<PersistedWatch> &
+  Partial<Pick<OwnedRecordFileStore<PersistedWatch>, "read">>;
 const optionalText = z.string().optional();
 const entrySchema = z.object({
   threadId: z.string(),

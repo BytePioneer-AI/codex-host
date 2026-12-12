@@ -23,6 +23,7 @@ function memoryStore(): DelegationWatchStore & { records: Map<string, PersistedW
   return {
     records,
     adopt: async () => [...records.values()].map((record) => structuredClone(record)),
+    read: async (id: string) => structuredClone(records.get(id)),
     save: async (watch) => {
       records.set(watch.id, structuredClone(watch));
     },
@@ -308,72 +309,162 @@ describe("DelegationWatchService across a Host Runtime restart", () => {
     }
   });
 
-  it("recovers a rejected notice after its reset write fails without replaying a later unacknowledged send", async () => {
+  it.each(["split owners", "single-owner store without point reads"])(
+    "recovers a rejected notice without replaying a later unacknowledged send (%s)",
+    async (owners) => {
+      const store = memoryStore();
+      if (owners !== "split owners") delete store.read;
+      const operation = "rejected-return";
+      const first = runtime({ source: { status: "completed" }, child: { status: "running" } });
+      let refused = false;
+      let blockReset = true;
+      const save = store.save.bind(store);
+      store.save = async (record) => {
+        if (refused && blockReset && record.id === operation && !record.delivering)
+          throw new Error("notice reset failed");
+        await save(record);
+      };
+      let watches = service(first, store);
+      const releaseSend = Promise.withResolvers<void>();
+      try {
+        await watches.handoffNotifications("source", "target", operation);
+        await watches.watch({ threadId: "child", notifyThreadId: "source", timeoutMs: 60_000 });
+        first.send.mockImplementationOnce(async () => {
+          refused = true;
+          throw new DelegationControlError("THREAD_BUSY", "not started");
+        });
+        first.update("child", { status: "completed" });
+        await vi.advanceTimersByTimeAsync(POLL_MS);
+        expect(refused).toBe(true);
+        expect(store.records.get(operation)?.delivering).toBe(true);
+        watches.close();
+
+        blockReset = false;
+        const adopt = store.adopt.bind(store);
+        const retrySnapshot = (await adopt()).find((r) => r.handoffNoticeRetry === operation)!;
+        if (owners === "split owners") {
+          const markerOwner = service(runtime({}), {
+            ...store,
+            adopt: async () => [structuredClone(retrySnapshot)],
+          });
+          expect((await markerOwner.watches()).watches).toEqual([]);
+          markerOwner.close();
+          store.adopt = async () => (await adopt()).filter((r) => !r.handoffNoticeRetry);
+        }
+        const second = runtime({ source: { status: "completed" }, child: { status: "completed" } });
+        const accept = second.send.getMockImplementation()!;
+        second.send.mockImplementationOnce(async (input) => {
+          await releaseSend.promise;
+          return accept(input);
+        });
+        let allowCleanup = false;
+        const remove = store.remove.bind(store);
+        store.remove = async (id) => {
+          if (!allowCleanup && store.records.get(id)?.handoffNoticeRetry === operation)
+            throw new Error("retry marker still locked");
+          await remove(id);
+        };
+        watches = service(second, store);
+        await vi.advanceTimersByTimeAsync(2 * POLL_MS);
+        expect(second.send).not.toHaveBeenCalled();
+        allowCleanup = true;
+        await vi.advanceTimersByTimeAsync(2 * POLL_MS);
+        expect(second.send.mock.calls.map(([input]) => input.message)).toEqual([
+          expect.stringContaining("thread://target"),
+        ]);
+        // The owner accepted this new attempt but has not yet acknowledged its Turn.
+        expect(store.records.get(operation)?.delivering).toBe(true);
+        watches.close();
+
+        // The marker-only owner saw this older file before the payload owner cleared it.
+        if (owners === "split owners")
+          store.adopt = async () => [...(await adopt()), structuredClone(retrySnapshot)];
+        const third = runtime({ source: { status: "completed" }, child: { status: "completed" } });
+        watches = service(third, store);
+        await vi.advanceTimersByTimeAsync(2 * POLL_MS);
+        expect(third.sent).toHaveLength(1);
+        expect(third.sent[0]?.message).not.toContain("thread://target");
+        expect((await watches.watches()).watches).toMatchObject([
+          { state: "undeliverable", reason: expect.stringMatching(/unknown/i) },
+        ]);
+      } finally {
+        watches.close();
+        releaseSend.resolve();
+      }
+    },
+  );
+
+  it("uses a terminal receipt held by another Runtime when a handback is restored or registered again", async () => {
     const store = memoryStore();
-    const operation = "rejected-return";
-    const first = runtime({ source: { status: "completed" }, child: { status: "running" } });
-    let refused = false;
-    let blockReset = true;
-    const save = store.save.bind(store);
-    store.save = async (record) => {
-      if (refused && blockReset && record.id === operation && !record.delivering)
-        throw new Error("notice reset failed");
-      await save(record);
-    };
-    let watches = service(first, store);
-    const releaseSend = Promise.withResolvers<void>();
+    const operation = "finished-return";
+    const fake = runtime({ source: { status: "completed" }, child: { status: "running" } });
+    let watches = service(fake, store);
     try {
       await watches.handoffNotifications("source", "target", operation);
+      const oldPayload = structuredClone(store.records.get(operation)!);
       await watches.watch({ threadId: "child", notifyThreadId: "source", timeoutMs: 60_000 });
-      first.send.mockImplementationOnce(async () => {
-        refused = true;
-        throw new DelegationControlError("THREAD_BUSY", "not started");
-      });
-      first.update("child", { status: "completed" });
+      fake.update("child", { status: "completed" });
       await vi.advanceTimersByTimeAsync(POLL_MS);
-      expect(refused).toBe(true);
-      expect(store.records.get(operation)?.delivering).toBe(true);
+      expect(fake.sent[0]?.message).toContain("thread://target");
+      expect(store.records.has(operation)).toBe(false);
       watches.close();
-
-      blockReset = false;
-      const second = runtime({ source: { status: "completed" }, child: { status: "completed" } });
-      const accept = second.send.getMockImplementation()!;
-      second.send.mockImplementationOnce(async (input) => {
-        await releaseSend.promise;
-        return accept(input);
-      });
-      let allowCleanup = false;
-      const remove = store.remove.bind(store);
-      store.remove = async (id) => {
-        if (!allowCleanup && store.records.get(id)?.handoffNoticeRetry === operation)
-          throw new Error("retry marker still locked");
-        await remove(id);
-      };
-      watches = service(second, store);
-      await vi.advanceTimersByTimeAsync(2 * POLL_MS);
-      expect(second.send).not.toHaveBeenCalled();
-      allowCleanup = true;
-      await vi.advanceTimersByTimeAsync(2 * POLL_MS);
-      expect(second.send.mock.calls.map(([input]) => input.message)).toEqual([
-        expect.stringContaining("thread://target"),
-      ]);
-      // The owner accepted this new attempt but has not yet acknowledged its Turn.
-      expect(store.records.get(operation)?.delivering).toBe(true);
+      const split = { ...store, adopt: async () => [oldPayload] };
+      watches = service(fake, split);
+      expect(
+        (await watches.watches()).watches.filter((r) => r.state === "pendingDelivery"),
+      ).toEqual([]);
       watches.close();
-
-      const third = runtime({ source: { status: "completed" }, child: { status: "completed" } });
-      watches = service(third, store);
-      await vi.advanceTimersByTimeAsync(2 * POLL_MS);
-      expect(third.sent).toHaveLength(1);
-      expect(third.sent[0]?.message).not.toContain("thread://target");
-      expect((await watches.watches()).watches).toMatchObject([
-        { state: "undeliverable", reason: expect.stringMatching(/unknown/i) },
-      ]);
+      watches = service(fake, { ...store, adopt: async () => [] });
+      await watches.handoffNotifications("source", "target", operation);
+      expect((await watches.watches()).watches).toEqual([]);
+      expect(store.records.has(operation)).toBe(false);
     } finally {
       watches.close();
-      releaseSend.resolve();
     }
   });
+
+  it.each(["unreadable", "wrong owner"] as const)(
+    "stays silent when the live refusal record is %s",
+    async (fault) => {
+      const store = memoryStore();
+      const fake = runtime({ source: { status: "completed" }, child: { status: "running" } });
+      const first = service(fake, store);
+      await first.handoffNotifications("source", "target", "uncertain");
+      const payload = store.records.get("uncertain")!;
+      payload.delivering = true;
+      first.close();
+
+      const stale = {
+        ...payload,
+        id: "old-marker",
+        state: "undeliverable" as const,
+        handoffNoticeRetry: payload.id,
+      };
+      delete stale.handoffNotice;
+      delete stale.message;
+      const next = service(fake, {
+        ...store,
+        adopt: async () => [structuredClone(payload), stale],
+        read: async (id) => {
+          if (!id.startsWith("handback-retry-")) return store.read!(id);
+          if (fault === "unreadable") throw new Error("refusal record inaccessible");
+          return { ...stale, id, threadId: "another-source" };
+        },
+      });
+      try {
+        expect((await next.watches()).watches).toMatchObject([
+          { state: "undeliverable", reason: expect.stringMatching(/unknown/i) },
+        ]);
+        await next.watch({ threadId: "child", notifyThreadId: "source", timeoutMs: 60_000 });
+        fake.update("child", { status: "completed" });
+        await vi.advanceTimersByTimeAsync(POLL_MS);
+        expect(fake.sent).toHaveLength(1);
+        expect(fake.sent[0]?.message).not.toContain("thread://target");
+      } finally {
+        next.close();
+      }
+    },
+  );
 
   it("retains a rejected handback notice and never delivers its acknowledged operation again after cleanup fails", async () => {
     const store = memoryStore();

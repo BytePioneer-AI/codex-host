@@ -1,15 +1,16 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { DelegationWatchStore, PersistedWatch } from "./delegation-watch-store.js";
 
-function operationMarker(
-  record: PersistedWatch,
-  field: "handoffNoticeReceipt" | "handoffNoticeRetry",
-): PersistedWatch {
-  const receipt = field === "handoffNoticeReceipt";
-  const key = receipt ? record.threadId : record.id;
-  const prefix = receipt ? "handback-" : "handback-retry-";
+type MarkerField = "handoffNoticeReceipt" | "handoffNoticeRetry";
+
+function markerId(field: MarkerField, key: string): string {
+  const prefix = field === "handoffNoticeReceipt" ? "handback-" : "handback-retry-";
+  return prefix + createHash("sha256").update(key).digest("hex").slice(0, 48);
+}
+
+function operationMarker(record: PersistedWatch, field: MarkerField): PersistedWatch {
   return {
-    id: prefix + createHash("sha256").update(key).digest("hex").slice(0, 48),
+    id: markerId(field, field === "handoffNoticeReceipt" ? record.threadId : record.id),
     threadId: record.threadId,
     notifyThreadId: record.threadId,
     state: "undeliverable",
@@ -35,6 +36,41 @@ export class HandoffNotices {
     return this.#settling.size > 0;
   }
 
+  async #readMarker(
+    field: MarkerField,
+    source: string,
+    adopted?: PersistedWatch,
+    operationId?: string,
+  ) {
+    const id = markerId(field, operationId ?? source);
+    const record = this.store?.read ? await this.store.read(id) : adopted;
+    if (
+      record &&
+      (record.id !== id ||
+        record.threadId !== source ||
+        record.notifyThreadId !== source ||
+        record.state !== "undeliverable" ||
+        record.handoffNotice ||
+        record.message !== undefined ||
+        (record.handoffNoticeRetry !== undefined && record.handoffNoticeReceipt !== undefined) ||
+        !record[field] ||
+        (operationId !== undefined && record[field] !== operationId))
+    )
+      throw new Error("Invalid handback notice marker");
+    return record;
+  }
+
+  async #receipt(source: string) {
+    const current = await this.#readMarker(
+      "handoffNoticeReceipt",
+      source,
+      this.#receipts.get(source),
+    );
+    if (current) this.#receipts.set(source, current);
+    else this.#receipts.delete(source);
+    return current;
+  }
+
   async register(
     source: string,
     target: string,
@@ -42,9 +78,10 @@ export class HandoffNotices {
     beforePublish?: () => void,
   ) {
     beforePublish?.();
+    const receipt = await this.#receipt(source);
     if (
       this.active.get(source)?.id === operationId ||
-      this.#receipts.get(source)?.handoffNoticeReceipt === operationId ||
+      receipt?.handoffNoticeReceipt === operationId ||
       this.#settling.has(operationId)
     )
       return;
@@ -123,7 +160,7 @@ export class HandoffNotices {
       this.#settling.delete(record.id);
       return;
     }
-    const current = this.#receipts.get(record.threadId);
+    const current = await this.#receipt(record.threadId);
     if (!current || current.registeredAt < record.registeredAt) {
       const receipt = operationMarker(record, "handoffNoticeReceipt");
       await this.store?.save(receipt);
@@ -133,26 +170,45 @@ export class HandoffNotices {
     this.#settling.delete(record.id);
   }
 
-  restore(records: PersistedWatch[]): PersistedWatch[] {
-    for (const r of records) if (r.handoffNoticeReceipt) this.#receipts.set(r.threadId, r);
-    const resets = new Set(
-      records.flatMap((r) => (r.handoffNoticeRetry ? [r.handoffNoticeRetry] : [])),
-    );
+  async restore(records: PersistedWatch[]): Promise<PersistedWatch[]> {
+    const resets = new Map<string, PersistedWatch>();
+    for (const r of records) {
+      if (r.handoffNoticeReceipt) this.#receipts.set(r.threadId, r);
+      if (r.handoffNoticeRetry) resets.set(r.handoffNoticeRetry, r);
+    }
     const history: PersistedWatch[] = [];
     for (const r of records) {
       if (!r.handoffNotice) continue;
-      if (
-        resets.has(r.id) &&
-        r.state === "pendingDelivery" &&
-        !r.mailDelivered &&
-        this.#receipts.get(r.threadId)?.handoffNoticeReceipt !== r.id
-      ) {
-        delete r.delivering;
-        this.active.set(r.threadId, r);
-        this.#settling.set(r.id, r);
-        continue;
+      let uncertain = r.delivering;
+      if (r.state === "pendingDelivery" && !r.mailDelivered) {
+        try {
+          // Other Runtimes can adopt each file independently. Only the payload owner
+          // decides whether to send, using current evidence after it gained ownership.
+          if ((await this.#receipt(r.threadId))?.handoffNoticeReceipt === r.id) {
+            delete r.delivering;
+            r.mailDelivered = true;
+          } else {
+            const reset = await this.#readMarker(
+              "handoffNoticeRetry",
+              r.threadId,
+              resets.get(r.id),
+              r.id,
+            );
+            if (reset && reset.registeredAt !== r.registeredAt)
+              throw new Error("Mismatched handback notice retry record");
+            if (reset) {
+              delete r.delivering;
+              this.active.set(r.threadId, r);
+              this.#settling.set(r.id, r);
+              continue;
+            }
+          }
+        } catch (error) {
+          this.diagnose(error);
+          uncertain = true;
+        }
       }
-      if (r.delivering && !r.mailDelivered && r.state !== "undeliverable") {
+      if (uncertain && !r.mailDelivered && r.state !== "undeliverable") {
         r.state = "undeliverable";
         r.reason =
           "Delivery outcome unknown; the Host restarted before the handback notice was acknowledged.";

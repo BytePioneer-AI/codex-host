@@ -102,12 +102,16 @@ function makeQuestion(threadId: string, requestId: string | number): ClientInter
 it("answers only an explicit Web dismissal, not a client abort or a withdrawn question", async (t) => {
   const host = new FakeChChannel();
   host.add("thread", "/synthetic");
-  host.pending = ["aborted", "dismissed", "async", "withdrawn"].map((id) =>
+  host.pending = ["aborted", "dismissed", "async", "mcp", "withdrawn"].map((id) =>
     makeQuestion("thread", id),
   );
   host.pending[2]!.request = {
     method: "request_user_input_async",
     params: { questionItemId: "q1" },
+  };
+  host.pending[3]!.request = {
+    method: "mcpServer/elicitation/request",
+    params: { requestedSchema: { type: "object", properties: { q1: { type: "string" } } } },
   };
   const events = new EventHub("/synthetic");
   const client = eventSink();
@@ -117,16 +121,18 @@ it("answers only an explicit Web dismissal, not a client abort or a withdrawn qu
   t.after(() => interactions.clear());
   interactions.update(await host.snapshot("thread"));
   const requests = client.frames.filter((frame) => frame.type === "waterfall");
-  for (const [index, code] of ["ASK_ABORTED", "ASK_CANCELLED", "ASK_CANCELLED"].entries()) {
+  const withdrawn = requests.pop();
+  for (const [index, request] of requests.entries()) {
+    const code = index === 0 ? "ASK_ABORTED" : "ASK_CANCELLED";
     events.settle({
-      eventId: String(requests[index]?.eventId),
+      eventId: String(request.eventId),
       outcome: { kind: "rejected", error: { code } },
     });
   }
-  await waitFor(() => host.answers.length >= 2);
+  await waitFor(() => host.answers.length >= 3);
   interactions.clear();
   events.settle({
-    eventId: String(requests[3]?.eventId),
+    eventId: String(withdrawn?.eventId),
     outcome: { kind: "rejected", error: { code: "ASK_CANCELLED" } },
   });
   await Promise.resolve();
@@ -138,6 +144,7 @@ it("answers only an explicit Web dismissal, not a client abort or a withdrawn qu
       requestId: "async",
       result: { answers: { q1: { answers: [] } } },
     },
+    { epoch: host.epoch, threadId: "thread", requestId: "mcp", result: { action: "cancel" } },
   ]);
 });
 

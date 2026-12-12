@@ -1081,7 +1081,11 @@ export function apply(ctx: ClientContext): void {
     const searchLocalSessions = async (
       query: string,
       signal: AbortSignal,
+      hostId?: string,
     ): Promise<readonly { readonly sessionId: SessionId; readonly snippet: string }[]> => {
+      if (hostId !== undefined) {
+        return groupsApi.searchSessions(query, signal, hostId);
+      }
       const result = await scope.sessions.search(query, signal);
       return result.ok ? result.value.items : [];
     };

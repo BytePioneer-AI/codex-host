@@ -590,7 +590,10 @@ export type RemotePeerGroupUploadResult = z.infer<typeof remotePeerGroupUploadRe
 export const remotePeerPromptResultSchema = z.union([
   z.object({
     ok: z.literal(true),
-    value: z.object({ accepted: z.literal(true) }),
+    value: z.object({
+      accepted: z.literal(true),
+      turnId: z.string().min(1).optional(),
+    }),
   }),
   remotePeerErrorEnvelopeSchema,
 ]);

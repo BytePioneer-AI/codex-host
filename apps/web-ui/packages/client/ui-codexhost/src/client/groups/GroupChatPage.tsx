@@ -122,6 +122,7 @@ export interface GroupChatPageFace {
     | ((
         query: string,
         signal: AbortSignal,
+        hostId?: string,
       ) => Promise<readonly { readonly sessionId: SessionId; readonly snippet: string }[]>)
     | undefined;
   readonly loadSessionSummary?: ((sessionId: SessionId) => Promise<void>) | undefined;

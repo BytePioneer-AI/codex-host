@@ -149,6 +149,7 @@ export interface GroupEditorModalProps {
     | ((
         query: string,
         signal: AbortSignal,
+        hostId?: string,
       ) => Promise<readonly { readonly sessionId: SessionId; readonly snippet: string }[]>)
     | undefined;
   readonly loadSessionSummary?: ((sessionId: SessionId) => Promise<void>) | undefined;
@@ -913,8 +914,13 @@ function GroupEditorModalContent({
     const normalized = trimmed.toLowerCase();
     const controller = new AbortController();
     setRemoteHits({ query: normalized, loading: true, items: [] });
+    const searchHostScope = isRemoteRoom
+      ? remoteHostId
+      : effectiveHostScope === "all"
+        ? undefined
+        : effectiveHostScope;
     const timer = window.setTimeout(() => {
-      searchSessions(trimmed, controller.signal)
+      searchSessions(trimmed, controller.signal, searchHostScope)
         .then((items) => {
           if (controller.signal.aborted) return;
           setRemoteHits({ query: normalized, loading: false, items });

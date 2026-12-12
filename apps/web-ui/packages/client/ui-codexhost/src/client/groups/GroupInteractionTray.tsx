@@ -27,6 +27,17 @@ import {
   type RemotePeerSummaryLike,
 } from "./derive.ts";
 import { MemberAvatar } from "./GroupAvatarStack.tsx";
+import {
+  buildQuestionAnswerPayload,
+  emptyQuestionDraftMap,
+  getQuestionDraft,
+  questionAllowsCustomText,
+  setQuestionCustomDraft,
+  toggleQuestionOptionDraft,
+  toggleQuestionSkipDraft,
+  type InteractionQuestionItemLike,
+  type QuestionDraftEntry,
+} from "./group-interaction-drafts.ts";
 import { useImeGuard } from "./ime-guard.ts";
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import css from "./GroupInteractionTray.module.css";
@@ -34,11 +45,6 @@ import css from "./GroupInteractionTray.module.css";
 interface PendingApprovalActionLike {
   readonly label: string;
   readonly effect: ApprovalCardActionEffect;
-}
-
-interface PendingQuestionOptionLike {
-  readonly label: string;
-  readonly description?: string | undefined;
 }
 
 interface PendingQuestionIntentLike {
@@ -50,13 +56,7 @@ interface PendingQuestionIntentLike {
   readonly approve?: string | undefined;
 }
 
-interface PendingQuestionItemLike {
-  readonly id: string;
-  readonly header?: string | undefined;
-  readonly question: string;
-  readonly detail?: string | undefined;
-  readonly multiSelect?: boolean | undefined;
-  readonly options?: readonly PendingQuestionOptionLike[] | undefined;
+interface PendingQuestionItemLike extends InteractionQuestionItemLike {
   readonly intent?: PendingQuestionIntentLike | undefined;
 }
 
@@ -100,6 +100,10 @@ function isPendingApprovalLike(value: unknown): value is PendingApprovalLike {
   );
 }
 
+function ownStringValue(record: Readonly<Record<string, string>>, key: string): string | undefined {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
 function localizedDisplayReason(
   displayReason: Readonly<Record<string, string>> | undefined,
   fallback: string | undefined,
@@ -107,7 +111,12 @@ function localizedDisplayReason(
   if (displayReason === undefined) return fallback;
   const lang = typeof document !== "undefined" ? document.documentElement.lang || "en" : "en";
   const base = lang.split("-")[0] ?? "en";
-  return displayReason[lang] ?? displayReason[base] ?? displayReason.en ?? fallback;
+  return (
+    ownStringValue(displayReason, lang) ??
+    ownStringValue(displayReason, base) ??
+    ownStringValue(displayReason, "en") ??
+    fallback
+  );
 }
 
 function extractApprovalReview(questions: readonly PendingQuestionItemLike[]) {
@@ -175,12 +184,6 @@ export interface GroupInteractionTrayProps {
   readonly t: TranslateNS<"codexhostGroups">;
 }
 
-interface QuestionDraftEntry {
-  readonly selected: readonly string[];
-  readonly custom: string;
-  readonly skipped?: boolean | undefined;
-}
-
 function MemberInteractionCard({
   room,
   item,
@@ -206,7 +209,8 @@ function MemberInteractionCard({
 }): ReactNode {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [draftsById, setDraftsById] = useState<Record<string, QuestionDraftEntry>>({});
+  const [draftsById, setDraftsById] =
+    useState<ReadonlyMap<string, QuestionDraftEntry>>(emptyQuestionDraftMap);
   const host = resolveMemberHost(item.member, room, workspacesSnapshot, peersByHostId);
   const showHostPill = host.isRemote || mixedRoom;
   const cardIdentity =
@@ -244,13 +248,14 @@ function MemberInteractionCard({
           ))}
         <span className={css.kindTag}>{t(`needsYou.${item.kind}`)}</span>
       </div>
-      <button
-        type="button"
+      <Button
+        variant="outline"
+        size="sm"
         className={css.openThreadBtn}
         onClick={() => onJumpThread(item.member.threadId)}
       >
         {t("interaction.openThread")}
-      </button>
+      </Button>
     </div>
   );
 
@@ -351,6 +356,7 @@ function MemberInteractionCard({
                 <Button
                   variant="outline"
                   size="sm"
+                  className={css.trayActionBtn}
                   disabled={busy}
                   onClick={() => answerPlan(planReview.decline!.label)}
                 >
@@ -360,6 +366,7 @@ function MemberInteractionCard({
               <Button
                 variant="primary"
                 size="sm"
+                className={css.trayActionBtn}
                 disabled={busy}
                 onClick={() => answerPlan(planReview.approve.label)}
               >
@@ -374,68 +381,22 @@ function MemberInteractionCard({
     // 3. Generic interactive User Question(s)
     const toggleOption = (q: PendingQuestionItemLike, label: string): void => {
       setError(null);
-      setDraftsById((prev) => {
-        const current = prev[q.id] ?? { selected: [], custom: "" };
-        if (q.multiSelect === true) {
-          const exists = current.selected.includes(label);
-          const selected = exists
-            ? current.selected.filter((x) => x !== label)
-            : [...current.selected, label];
-          return { ...prev, [q.id]: { ...current, selected, skipped: false } };
-        }
-        return { ...prev, [q.id]: { selected: [label], custom: "", skipped: false } };
-      });
+      setDraftsById((prev) => toggleQuestionOptionDraft(prev, q, label));
     };
 
     const setCustomText = (q: PendingQuestionItemLike, value: string): void => {
       setError(null);
-      setDraftsById((prev) => {
-        const current = prev[q.id] ?? { selected: [], custom: "" };
-        return {
-          ...prev,
-          [q.id]: {
-            selected: q.multiSelect === true ? current.selected : [],
-            custom: value,
-            skipped: false,
-          },
-        };
-      });
+      setDraftsById((prev) => setQuestionCustomDraft(prev, q, value));
     };
 
     const toggleSkipQuestion = (q: PendingQuestionItemLike): void => {
       setError(null);
-      setDraftsById((prev) => {
-        const current = prev[q.id] ?? { selected: [], custom: "" };
-        const nextSkipped = current.skipped !== true;
-        return {
-          ...prev,
-          [q.id]: nextSkipped
-            ? { selected: [], custom: "", skipped: true }
-            : { ...current, skipped: false },
-        };
-      });
+      setDraftsById((prev) => toggleQuestionSkipDraft(prev, q));
     };
 
     const submitQuestion = (): void => {
       if (busy) return;
-      const answers = pending.questions.map((q) => {
-        const entry = draftsById[q.id] ?? { selected: [], custom: "" };
-        if (entry.skipped === true) {
-          return { id: q.id, selected: [] as readonly string[] };
-        }
-        const custom = entry.custom.trim();
-        return {
-          id: q.id,
-          selected: custom === "" || q.multiSelect === true ? entry.selected : [],
-          ...(custom === "" ? {} : { custom }),
-        };
-      });
-      const hasMissing = pending.questions.some((q, idx) => {
-        const entry = draftsById[q.id];
-        if (entry?.skipped === true) return false;
-        const ans = answers[idx]!;
-        return ans.selected.length === 0 && (ans.custom === undefined || ans.custom === "");
-      });
+      const { answers, hasMissing } = buildQuestionAnswerPayload(pending.questions, draftsById);
       if (hasMissing) {
         setError(t("interaction.answerIncomplete"));
         return;
@@ -467,16 +428,18 @@ function MemberInteractionCard({
         {renderMemberHeader()}
         <div className={css.questionBody}>
           {pending.questions.map((q) => {
-            const entry = draftsById[q.id] ?? { selected: [], custom: "" };
+            const entry = getQuestionDraft(draftsById, q.id);
             const options = q.options ?? [];
+            const allowsCustom = questionAllowsCustomText(q);
             return (
               <div key={q.id} className={css.questionItem}>
                 {q.header && <div className={css.questionHeader}>{q.header}</div>}
                 <div className={css.questionPrompt}>{q.question}</div>
                 {pending.questions.length > 1 && (
                   <Button
-                    variant={entry.skipped === true ? "secondary" : "ghost"}
+                    variant={entry.skipped === true ? "outline" : "ghost"}
                     size="sm"
+                    className={css.trayActionBtn}
                     disabled={busy}
                     aria-pressed={entry.skipped === true}
                     data-group-question-skip={q.id}
@@ -491,9 +454,9 @@ function MemberInteractionCard({
                     {options.map((opt) => {
                       const active = entry.selected.includes(opt.label);
                       return (
-                        <button
+                        <Button
                           key={opt.label}
-                          type="button"
+                          variant="outline"
                           className={clsx(css.optionBtn, active && css.optionBtnSelected)}
                           aria-pressed={active}
                           disabled={busy}
@@ -503,29 +466,31 @@ function MemberInteractionCard({
                           {opt.description && (
                             <span className={css.optionDesc}>{opt.description}</span>
                           )}
-                        </button>
+                        </Button>
                       );
                     })}
                   </div>
                 )}
-                <input
-                  type="text"
-                  className={css.customInput}
-                  value={entry.custom}
-                  disabled={busy}
-                  placeholder={t("interaction.otherPlaceholder")}
-                  aria-label={q.question}
-                  onChange={(e) => setCustomText(q, e.target.value)}
-                  onCompositionStart={ime.onCompositionStart}
-                  onCompositionEnd={ime.onCompositionEnd}
-                  onBlur={ime.onBlur}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !ime.isComposing(e)) {
-                      e.preventDefault();
-                      submitQuestion();
-                    }
-                  }}
-                />
+                {allowsCustom && (
+                  <input
+                    type="text"
+                    className={css.customInput}
+                    value={entry.custom}
+                    disabled={busy}
+                    placeholder={t("interaction.otherPlaceholder")}
+                    aria-label={q.question}
+                    onChange={(e) => setCustomText(q, e.target.value)}
+                    onCompositionStart={ime.onCompositionStart}
+                    onCompositionEnd={ime.onCompositionEnd}
+                    onBlur={ime.onBlur}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !ime.isComposing(e)) {
+                        e.preventDefault();
+                        submitQuestion();
+                      }
+                    }}
+                  />
+                )}
               </div>
             );
           })}
@@ -539,6 +504,7 @@ function MemberInteractionCard({
               <Button
                 variant="outline"
                 size="sm"
+                className={css.trayActionBtn}
                 disabled={busy}
                 onClick={() => {
                   setBusy(true);
@@ -557,6 +523,7 @@ function MemberInteractionCard({
             <Button
               variant="primary"
               size="sm"
+              className={css.trayActionBtn}
               disabled={busy}
               data-group-interaction-submit={item.member.memberId}
               onClick={submitQuestion}

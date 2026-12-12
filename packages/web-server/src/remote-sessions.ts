@@ -3878,12 +3878,14 @@ export class RemoteSessions {
         ) {
           return undefined;
         }
+        const resetRevision = this.peerResetRevisions.get(hostId) ?? 0;
         const snapshot = await source.host.realtime.snapshot(identity.threadId, {
           truncateToolOutput: true,
         });
         if (
           this.peers?.source(hostId) !== source ||
           requireOnline() !== currentEpoch ||
+          (this.peerResetRevisions.get(hostId) ?? 0) !== resetRevision ||
           (currentEpoch !== undefined && snapshot.cursor.epoch !== currentEpoch) ||
           snapshot.thread.id !== identity.threadId
         ) {
@@ -3923,7 +3925,10 @@ export class RemoteSessions {
       ) {
         const listed = this.entries.get(id);
         if (listed) return listed;
-        const direct = await tryDirectGroupMemberSnapshot().catch(() => undefined);
+        const direct = await tryDirectGroupMemberSnapshot().catch((error: unknown) => {
+          if (error instanceof RpcError && error.code === "remote/connection-changed") throw error;
+          return undefined;
+        });
         if (direct) return direct;
       }
       if (
@@ -4278,18 +4283,41 @@ export class RemoteSessions {
     args: Record<string, unknown>,
     next: () => Promise<unknown>,
   ): Promise<{ items: Array<{ sessionId: string; snippet: string }>; hasMore: boolean }> {
-    const rawQuery = requestOf<{ query?: unknown }>(args).query;
+    const req = requestOf<{ query?: unknown; hostId?: unknown }>(args);
+    const rawQuery = req.query;
+    const rawHostId = typeof req.hostId === "string" ? req.hostId.trim() : "";
     const needle = typeof rawQuery === "string" ? rawQuery.toLowerCase() : "";
-    const local = (await next()) as {
-      items?: Array<{ sessionId: string; snippet: string }>;
-      hasMore?: boolean;
-    };
+    const limit = 20;
+
+    if (rawHostId === "local") {
+      const local = (await next()) as {
+        items?: Array<{ sessionId: string; snippet: string }>;
+        hasMore?: boolean;
+      };
+      const localItems = Array.isArray(local?.items) ? local.items : [];
+      return {
+        items: localItems.slice(0, limit),
+        hasMore: local?.hasMore === true || localItems.length > limit,
+      };
+    }
+
+    const remoteHostFilter = rawHostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX)
+      ? rawHostId
+      : undefined;
+    const local =
+      remoteHostFilter === undefined
+        ? ((await next()) as {
+            items?: Array<{ sessionId: string; snippet: string }>;
+            hasMore?: boolean;
+          })
+        : undefined;
     const localItems = Array.isArray(local?.items) ? local.items : [];
     const localHasMore = local?.hasMore === true;
     const seen = new Set(localItems.map((item) => item.sessionId));
     const remoteMatches: Array<{ sessionId: string; snippet: string; updatedAt: number }> = [];
     for (const [id, entry] of this.entries) {
       if (seen.has(id)) continue;
+      if (remoteHostFilter !== undefined && entry.identity.hostId !== remoteHostFilter) continue;
       const snippet = threadListTitle({ ...entry.row, id: entry.identity.threadId });
       if (snippet.toLowerCase().includes(needle)) {
         remoteMatches.push({ sessionId: id, snippet, updatedAt: threadRecencyMs(entry.row) });
@@ -4297,6 +4325,7 @@ export class RemoteSessions {
     }
     for (const draft of this.drafts.values()) {
       if (draft.canonicalId || seen.has(draft.id)) continue;
+      if (remoteHostFilter !== undefined && draft.target.hostId !== remoteHostFilter) continue;
       const values = this.draftSummary(draft).projections.values as Record<string, unknown>;
       const title = values.title;
       if (typeof title === "string" && title.trim() && title.toLowerCase().includes(needle)) {
@@ -4304,7 +4333,14 @@ export class RemoteSessions {
       }
     }
     remoteMatches.sort((a, b) => b.updatedAt - a.updatedAt);
-    const limit = 20;
+    if (remoteHostFilter !== undefined) {
+      return {
+        items: remoteMatches
+          .slice(0, limit)
+          .map(({ sessionId, snippet }) => ({ sessionId, snippet })),
+        hasMore: remoteMatches.length > limit,
+      };
+    }
     if (localItems.length + remoteMatches.length <= limit) {
       return {
         items: [

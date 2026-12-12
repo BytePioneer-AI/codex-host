@@ -1177,6 +1177,11 @@ export class GroupRoomHost {
     if (input.roleSlug !== undefined && !role) {
       throw new DelegationControlError("ROLE_NOT_FOUND", `Role not found: ${input.roleSlug}`);
     }
+    if (role && input.harnessId !== undefined && role.harnessId !== input.harnessId) {
+      throw invalid(
+        `Role '${role.slug}' uses Harness '${role.harnessId}', which does not match requested Harness '${input.harnessId}'.`,
+      );
+    }
     const harnessId = role?.harnessId ?? input.harnessId;
     if (!harnessId) {
       throw invalid("Provide harnessId or roleSlug");
@@ -1336,6 +1341,18 @@ export class GroupRoomHost {
         if (start) {
           try {
             const created = await start();
+            if (created.harnessId !== undefined && created.harnessId !== member.harnessId) {
+              createdThreads.push({
+                memberIndex,
+                displayName: member.displayName,
+                threadId: created.threadId,
+                ...(member.hostId !== undefined ? { hostId: member.hostId } : {}),
+              });
+              throw new DelegationControlError(
+                "DELEGATION_FAILED",
+                `Remote Thread creation returned Harness '${created.harnessId}' instead of '${member.harnessId}'.`,
+              );
+            }
             member.threadId = created.threadId;
             if (created.cwd !== undefined) member.cwd = created.cwd;
             if (created.projectless !== undefined) member.projectless = created.projectless;
@@ -1591,6 +1608,22 @@ export class GroupRoomHost {
       validateGroupRoster(room);
       if (start) {
         const created = await start();
+        if (created.harnessId !== undefined && created.harnessId !== member.harnessId) {
+          throw new DelegationControlError(
+            "DELEGATION_FAILED",
+            `Remote Thread creation returned Harness '${created.harnessId}' instead of '${member.harnessId}'.`,
+            {
+              createdThreads: [
+                {
+                  memberIndex: room.members.indexOf(member),
+                  displayName: member.displayName,
+                  threadId: created.threadId,
+                  ...(member.hostId !== undefined ? { hostId: member.hostId } : {}),
+                },
+              ],
+            },
+          );
+        }
         member.threadId = created.threadId;
         if (created.cwd !== undefined) member.cwd = created.cwd;
         if (created.projectless !== undefined) member.projectless = created.projectless;
@@ -2141,7 +2174,7 @@ export class GroupRoomHost {
     if (target.hostId !== undefined) member.hostId = target.hostId;
     else delete member.hostId;
     if (target.cwd !== undefined) member.cwd = target.cwd;
-    else if (target.hostId === undefined) delete member.cwd;
+    else delete member.cwd;
     const nextKey = memberThreadKey(member);
     if (options.preserveSidebarVisibility !== true) member.showInSidebar = true;
     if (options.keepCursor !== true) {

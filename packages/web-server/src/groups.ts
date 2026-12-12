@@ -993,8 +993,10 @@ export class WebGroups {
               ...result,
               room: projectRemoteRoom(peer, result.room),
               member: projectRemoteMember(peer.hostId, result.member),
-              previousThreadId: hostThreadIdSchema.parse(
-                remoteSessionId(peer.hostId, result.previousThreadId),
+              previousThreadId: projectRemoteOwnedThreadId(
+                peer.hostId,
+                result.previousHostId,
+                result.previousThreadId,
               ),
             };
       this.emitChangedAfterWrite(
@@ -1036,8 +1038,10 @@ export class WebGroups {
               ...result,
               room: projectRemoteRoom(peer, result.room),
               member: projectRemoteMember(peer.hostId, result.member),
-              previousThreadId: hostThreadIdSchema.parse(
-                remoteSessionId(peer.hostId, result.previousThreadId),
+              previousThreadId: projectRemoteOwnedThreadId(
+                peer.hostId,
+                result.member.hostId,
+                result.previousThreadId,
               ),
             };
       this.emitChangedAfterWrite(
@@ -1199,12 +1203,19 @@ export class WebGroups {
           throw error;
         }
       }
-      const target = parsed.roomId !== undefined ? this.resolveTarget(parsed.roomId) : undefined;
-      if (parsed.hostId === "local" && target?.peer !== undefined) {
+      if (parsed.hostId === "local") {
+        const localRoomId =
+          parsed.roomId !== undefined && !parsed.roomId.startsWith(REMOTE_GROUP_PREFIX)
+            ? parsed.roomId
+            : undefined;
         return groupsInspectCwdResultSchema.parse(
-          await this.host.request(GROUPS_INSPECT_CWD_METHOD, { cwd: parsed.cwd }),
+          await this.host.request(GROUPS_INSPECT_CWD_METHOD, {
+            cwd: parsed.cwd,
+            ...(localRoomId !== undefined ? { roomId: localRoomId } : {}),
+          }),
         );
       }
+      const target = parsed.roomId !== undefined ? this.resolveTarget(parsed.roomId) : undefined;
       const raw = await (target?.peer?.host ?? this.host).request(GROUPS_INSPECT_CWD_METHOD, {
         cwd: parsed.cwd,
         ...(target !== undefined ? { roomId: target.nativeRoomId } : {}),
@@ -1442,7 +1453,7 @@ export class WebGroups {
       return {
         ...result,
         roomId: parsed.roomId,
-        threadId: hostThreadIdSchema.parse(remoteSessionId(peer.hostId, result.threadId)),
+        threadId: projectRemoteOwnedThreadId(peer.hostId, result.hostId, result.threadId),
       };
     });
   }

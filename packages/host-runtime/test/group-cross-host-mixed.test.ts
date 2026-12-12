@@ -24,6 +24,7 @@ import {
   type RemoteGroupMemberBridge,
 } from "../src/group-remote-members.js";
 import { GroupRoomHost } from "../src/group-room-host.js";
+import { NativeClientChannel } from "../src/native-client-channel.js";
 
 const PEER_A = "remote-peer:peer-a" as RemotePeerHostId;
 const PEER_B = "remote-peer:peer-b" as RemotePeerHostId;
@@ -31,7 +32,7 @@ const PEER_B = "remote-peer:peer-b" as RemotePeerHostId;
 interface SimulatedRemoteThread {
   readonly threadId: HostThreadId;
   readonly harnessId: HarnessId;
-  readonly cwd: string;
+  readonly cwd?: string;
   readonly title: string;
   readonly model?: unknown;
   readonly thinkingOptionId?: unknown;
@@ -120,7 +121,7 @@ function createMultiPeerBridge(
             thread: {
               threadId: thread.threadId,
               harnessId: thread.harnessId,
-              cwd: thread.cwd,
+              ...(thread.cwd !== undefined ? { cwd: thread.cwd } : {}),
             },
           };
         }
@@ -128,10 +129,10 @@ function createMultiPeerBridge(
           peer.createdCount += 1;
           const roleSlug = typeof input.roleSlug === "string" ? input.roleSlug : undefined;
           const role = roleSlug ? peer.roles.get(roleSlug) : undefined;
+          // Mirror real peer-group-member-bridge precedence: Role's Harness wins over explicit harnessId.
           const harnessId = harnessIdSchema.parse(
-            typeof input.harnessId === "string"
-              ? input.harnessId
-              : (role?.harnessId ?? "antigravity"),
+            role?.harnessId ??
+              (typeof input.harnessId === "string" ? input.harnessId : "antigravity"),
           );
           const threadId = hostThreadIdSchema.parse(
             typeof input.title === "string" && input.title.includes("__SAME_ID__")
@@ -1262,5 +1263,367 @@ describe("Cross-Host Mixed Group Chat (GroupRoomHost + RemoteGroupMemberCoordina
     expect(reset2.member.harnessId).toBe("antigravity");
     expect(reset2.member.threadId).not.toBe(reset1.member.threadId);
     expect(h.peerA.threads.get(reset2.member.threadId)?.harnessId).toBe("antigravity");
+  });
+
+  it("discards stale in-flight poll results after a flight is cancelled and member is re-bound (#06)", async () => {
+    let resolveStalePoll: ((value: unknown) => void) | undefined;
+    let pollCount = 0;
+    const threadId = hostThreadIdSchema.parse("thr-rebind-race");
+    const threadKey = groupMemberThreadKey(PEER_A, threadId);
+
+    const coordinator = new RemoteGroupMemberCoordinator({
+      bridge: {
+        call: async ({ operation }) => {
+          if (operation === "readTurnState") {
+            pollCount += 1;
+            if (pollCount === 1) {
+              // Preflight idle
+              return { online: true, busy: false, activeTurnId: null, blocked: false };
+            }
+            // In-flight flight poll held open until after untrack + re-track
+            return new Promise((resolve) => {
+              resolveStalePoll = resolve;
+            });
+          }
+          if (operation === "startTurn") {
+            return { turnId: "turn-old-1" };
+          }
+          throw new Error(`unexpected ${operation}`);
+        },
+      },
+      callbacks: {
+        onTurnCompleted: () => {},
+        onThreadIdle: () => {},
+        onThreadCompacted: () => {},
+        onThreadDeleted: () => {},
+        diagnose: () => {},
+      },
+      pollDelaysMs: [5],
+    });
+    try {
+      await coordinator.startTurn({
+        hostId: PEER_A,
+        threadId,
+        roomId: "room-race",
+        memberId: "m-race",
+        context: "hello",
+        claimWake: () => true,
+      });
+      await waitFor(() => resolveStalePoll !== undefined);
+
+      // Simulate removing the member (untracking) and re-adding the same remote Thread
+      coordinator.untrackMember(threadKey);
+      coordinator.trackMember(PEER_A, threadId);
+
+      // Late poll response arrives reporting busy=true and online=false from the cancelled flight
+      resolveStalePoll!({ online: false, busy: true, activeTurnId: "turn-old-1", blocked: true });
+      await new Promise((r) => setTimeout(r, 20));
+
+      // Must NOT poison the newly registered member's busy/blocked/online state!
+      expect(coordinator.activeTurn(threadKey)).toBeUndefined();
+      expect(coordinator.isBlocked(threadKey)).toBe(false);
+      expect(coordinator.isPeerKnownOffline(PEER_A)).toBe(false);
+    } finally {
+      coordinator.close();
+    }
+  });
+
+  it("resyncs blocked members without flights on both online and host-wide reconnect nudges (#07)", async () => {
+    const threadA = hostThreadIdSchema.parse("thr-blocked-cleared");
+    const threadB = hostThreadIdSchema.parse("thr-still-blocked");
+    const keyA = groupMemberThreadKey(PEER_A, threadA);
+    const keyB = groupMemberThreadKey(PEER_A, threadB);
+    const idleKeys: string[] = [];
+    let threadABlocked = true;
+    let threadBBlocked = true;
+
+    const coordinator = new RemoteGroupMemberCoordinator({
+      bridge: {
+        call: async ({ operation, input }) => {
+          if (operation === "readTurnState") {
+            const isA = input.threadId === threadA;
+            return {
+              online: true,
+              busy: false,
+              activeTurnId: null,
+              blocked: isA ? threadABlocked : threadBBlocked,
+            };
+          }
+          throw new Error(`unexpected ${operation}`);
+        },
+      },
+      callbacks: {
+        onTurnCompleted: () => {},
+        onThreadIdle: (k) => idleKeys.push(k),
+        onThreadCompacted: () => {},
+        onThreadDeleted: () => {},
+        diagnose: () => {},
+      },
+    });
+    try {
+      coordinator.trackMember(PEER_A, threadA);
+      coordinator.trackMember(PEER_A, threadB);
+      await coordinator.readTurnState({ hostId: PEER_A, threadId: threadA });
+      await coordinator.readTurnState({ hostId: PEER_A, threadId: threadB });
+      expect(coordinator.isBlocked(keyA)).toBe(true);
+      expect(coordinator.isBlocked(keyB)).toBe(true);
+
+      // Disconnect, resolve A's approval while offline, keep B pending approval
+      coordinator.observeRemotePeerEvent({ hostId: PEER_A, event: "offline" });
+      threadABlocked = false;
+
+      // Host-wide nudge without explicit event (same code path as reconnect)
+      coordinator.observeRemotePeerEvent({ hostId: PEER_A });
+      await waitFor(() => idleKeys.includes(keyA));
+      await new Promise((r) => setTimeout(r, 20));
+
+      expect(coordinator.isBlocked(keyA)).toBe(false);
+      expect(coordinator.isBlocked(keyB)).toBe(true);
+      expect(idleKeys).toEqual([keyA]);
+
+      // Now resolve B offline and send explicit online event
+      threadBBlocked = false;
+      coordinator.observeRemotePeerEvent({ hostId: PEER_A, event: "online" });
+      await waitFor(() => idleKeys.includes(keyB));
+      expect(coordinator.isBlocked(keyB)).toBe(false);
+    } finally {
+      coordinator.close();
+    }
+  });
+
+  it("rejects mismatched Role/Harness in createMemberThread and rejects drifted Harness in create/addMember (#08)", async () => {
+    const h = await createHarness();
+    // 1. createMemberThread on target Host rejects mismatched (roleSlug, harnessId) before creating a Thread
+    const localRole: AgentRole = {
+      slug: "architect",
+      name: "Architect",
+      description: "Uses opencode",
+      avatar: "builtin:pm-otter",
+      accentColor: "aqua",
+      harnessId: harnessIdSchema.parse("opencode"),
+      instructions: "Design systems",
+      createdAt: "2026-04-01T00:00:00.000Z",
+      updatedAt: "2026-04-01T00:00:00.000Z",
+    };
+    const tmpDir = mkdtempSync(path.join(tmpdir(), "codexhost-role-guard-"));
+    const store = new MappingStore({ directory: tmpDir });
+    await store.initialize();
+    let createCalls = 0;
+    const hostWithRole = new GroupRoomHost({
+      store,
+      getRole: async (slug) => (slug === "architect" ? localRole : null),
+      getThread: async () => null,
+      createThread: async () => {
+        createCalls += 1;
+        return { threadId: hostThreadIdSchema.parse("local-created") };
+      },
+      startTurn: async () => "t-1",
+      activeTurn: () => undefined,
+      changed: () => {},
+      diagnose: () => {},
+    });
+    try {
+      await expect(
+        hostWithRole.createMemberThread({
+          roleSlug: "architect",
+          harnessId: harnessIdSchema.parse("antigravity"),
+          cwd: "/local",
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      expect(createCalls).toBe(0);
+    } finally {
+      hostWithRole.close();
+      await store.close();
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+
+    // 2. create() and addMember() reject when remote creation returns a mismatched Harness
+    h.peerA.roles.set("drifting", {
+      slug: "drifting",
+      name: "Drifting Role",
+      description: "Starts on antigravity",
+      avatar: "builtin:pm-otter",
+      accentColor: "aqua",
+      harnessId: harnessIdSchema.parse("antigravity"),
+      instructions: "Help",
+      createdAt: "2026-04-01T00:00:00.000Z",
+      updatedAt: "2026-04-01T00:00:00.000Z",
+    });
+    const originalCreate = h.coordinator.createThread.bind(h.coordinator);
+    let forceDrift = true;
+    h.coordinator.createThread = async (req) => {
+      const res = await originalCreate(req);
+      if (forceDrift) {
+        return { ...res, harnessId: harnessIdSchema.parse("opencode") };
+      }
+      return res;
+    };
+
+    await expect(
+      h.host.create({
+        title: "Create Drift Rejection",
+        defaultCwd: "/local",
+        members: [{ kind: "role", hostId: PEER_A, roleSlug: "drifting", cwd: "/srv/a" }],
+      }),
+    ).rejects.toMatchObject({ code: "DELEGATION_FAILED" });
+
+    forceDrift = false;
+    const { room } = await h.host.create({
+      title: "AddMember Drift Rejection",
+      defaultCwd: "/local",
+      members: [{ kind: "harness", harnessId: harnessIdSchema.parse("codex") }],
+    });
+    forceDrift = true;
+    await expect(
+      h.host.addMember({
+        roomId: room.roomId,
+        member: { kind: "role", hostId: PEER_A, roleSlug: "drifting", cwd: "/srv/a" },
+      }),
+    ).rejects.toMatchObject({ code: "DELEGATION_FAILED" });
+  });
+
+  it("clears previous Host cwd on cross-host rebind when target Thread omits cwd (#09)", async () => {
+    const h = await createHarness();
+    const peerBThreadId = hostThreadIdSchema.parse("peer-b-no-cwd");
+    h.peerB.threads.set(peerBThreadId, {
+      threadId: peerBThreadId,
+      harnessId: harnessIdSchema.parse("opencode"),
+      title: "Peer B Thread Without CWD",
+      deleted: false,
+      busy: false,
+      blocked: false,
+      activeTurnId: null,
+      turns: [],
+    });
+
+    const { room } = await h.host.create({
+      title: "Cross-Host Rebind CWD Clear",
+      defaultCwd: "/local",
+      members: [
+        {
+          kind: "harness",
+          hostId: PEER_A,
+          harnessId: harnessIdSchema.parse("antigravity"),
+          cwd: "/srv/peer-a/repo",
+          displayName: "Worker",
+        },
+      ],
+    });
+    const member = room.members[0]!;
+    expect(member.cwd).toBe("/srv/peer-a/repo");
+
+    const rebound = await h.host.rebindMember({
+      roomId: room.roomId,
+      memberId: member.memberId,
+      hostId: PEER_B,
+      threadId: peerBThreadId,
+    });
+    expect(rebound.member.hostId).toBe(PEER_B);
+    expect(rebound.member.cwd).toBeUndefined();
+  });
+
+  it("keeps monitoring an accepted attachment Turn without turnId across a brief disconnect (#16)", async () => {
+    const threadId = hostThreadIdSchema.parse("thr-att-accepted");
+    let readCalls = 0;
+    let capturedClientId: string | undefined;
+    const completed: Array<{ turnId: string; text?: string }> = [];
+
+    const coordinator = new RemoteGroupMemberCoordinator({
+      bridge: {
+        call: async ({ operation, input }) => {
+          if (operation === "startTurn") {
+            capturedClientId = String(input.clientUserMessageId);
+            // Legacy Peer confirmed acceptance without returning a Turn ID
+            return { accepted: true };
+          }
+          if (operation === "readTurnState") {
+            readCalls += 1;
+            if (readCalls === 1) {
+              return { online: true, busy: false, activeTurnId: null, blocked: false };
+            }
+            if (readCalls <= 3) {
+              // Peer briefly offline during initial recovery probe
+              return { online: false, busy: false, activeTurnId: null, blocked: false };
+            }
+            expect(input.clientUserMessageId).toBe(capturedClientId);
+            return {
+              online: true,
+              busy: false,
+              activeTurnId: null,
+              blocked: false,
+              turn: {
+                id: "real-remote-turn-99",
+                status: "completed",
+                finalResult: { text: "Analyzed the attached screenshot." },
+              },
+            };
+          }
+          throw new Error(`unexpected ${operation}`);
+        },
+      },
+      callbacks: {
+        onTurnCompleted: (_key, turnId, finalResult) => {
+          completed.push({ turnId, text: finalResult?.text });
+        },
+        onThreadIdle: () => {},
+        onThreadCompacted: () => {},
+        onThreadDeleted: () => {},
+        diagnose: () => {},
+      },
+      recoveryDelaysMs: [0],
+      pollDelaysMs: [5],
+    });
+    try {
+      const returnedTurnId = await coordinator.startTurn({
+        hostId: PEER_A,
+        threadId,
+        roomId: "room-att",
+        memberId: "m-att",
+        context: "Look at image",
+        claimWake: () => true,
+        imagePaths: ["/tmp/fake.png"],
+      });
+      expect(returnedTurnId).toBe(`pending:${capturedClientId}`);
+      await waitFor(() => completed.length === 1);
+      expect(completed[0]).toEqual({
+        turnId: returnedTurnId,
+        text: "Analyzed the attached screenshot.",
+      });
+    } finally {
+      coordinator.close();
+    }
+  });
+
+  it("publishes thread/compacted from NativeClientChannel when Codex emits item/completed contextCompaction (#17)", () => {
+    const published: Array<{ threadId: string; method: string }> = [];
+    const channel = new NativeClientChannel({
+      events: {
+        changed: (threadId, method) => {
+          published.push({ threadId, method });
+        },
+        relatedThreadsChanged: () => {},
+        itemDelta: () => {},
+        interaction: () => {},
+        clearInteraction: () => {},
+        interactionError: () => {},
+        epoch: () => "epoch-1",
+      } as never,
+      requestOfficial: async () => ({}),
+      respondOfficial: () => {},
+      diagnose: () => {},
+    } as never);
+
+    channel.observeMessage({
+      method: "item/completed",
+      params: {
+        threadId: "codex-thr-1",
+        item: { id: "cmp-1", type: "contextCompaction" },
+      },
+    });
+
+    expect(published).toContainEqual({
+      threadId: "codex-thr-1",
+      method: "thread/compacted",
+    });
   });
 });

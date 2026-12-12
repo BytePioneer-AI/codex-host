@@ -18,7 +18,10 @@ import {
   GROUPS_LIST_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
+  GROUPS_REBIND_MEMBER_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_RESET_MEMBER_METHOD,
+  GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
   GROUP_MEMBER_MENTION_ALL_TARGET,
   REMOTE_PEERS_METHODS,
   decodeHarnessPluginRoute,
@@ -40,9 +43,10 @@ import { handlePeerGroupMemberBridgeRequest } from "../src/peer-group-member-bri
 import { attachPeerWatchNudge } from "../src/peer-watch-nudge.ts";
 import { PeerHostManager } from "../src/peer-host-manager.ts";
 import { PeerHostStore } from "../src/peer-host-store.ts";
-import { remoteSessionId } from "../src/remote-sessions.ts";
+import { RemoteSessions, remoteSessionId } from "../src/remote-sessions.ts";
 import { DataDir } from "../src/store.ts";
-import { EventHub, RpcError, RpcRegistry } from "../src/transport.ts";
+import { EventHub, RpcError, RpcRegistry, StreamRegistry } from "../src/transport.ts";
+import { Workspaces } from "../src/workspaces.ts";
 
 interface MockPeerThread {
   readonly id: string;
@@ -1181,5 +1185,671 @@ it("attachPeerWatchNudge preserves queued compacted and deleted lifecycle events
     );
   } finally {
     handle.close();
+  }
+});
+
+it("readTurnState requests itemsView:'full' on thread/turns/list, suppresses 1:1 follow-up leaks, and rejects summary turns (#13)", async () => {
+  const seenParams: Array<Record<string, unknown>> = [];
+  let pageTurn: Record<string, unknown> = {
+    id: "turn-priv-1",
+    status: "completed",
+    itemsView: "full",
+    items: [
+      {
+        id: "u1",
+        type: "userMessage",
+        clientId: "group-wake:priv-1",
+        content: [{ type: "text", text: "Group ask" }],
+      },
+      { id: "a1", type: "agentMessage", text: "Group answer" },
+      { id: "u2", type: "userMessage", content: [{ type: "text", text: "Private 1:1 follow-up" }] },
+      { id: "a2", type: "agentMessage", text: "Secret 1:1 answer" },
+    ],
+  };
+
+  const runRead = () =>
+    handlePeerGroupMemberBridgeRequest(
+      {
+        operation: "readTurnState",
+        hostId: "remote-peer:peer-priv" as RemotePeerHostId,
+        input: { threadId: "t-priv", turnId: "turn-priv-1" },
+      },
+      {
+        peerManager: {
+          client: () =>
+            ({ record: { enabled: true, name: "Peer Priv" }, isHttpReady: true }) as never,
+          peerHost: () =>
+            ({
+              realtime: {
+                snapshot: async () => ({
+                  thread: { id: "t-priv", status: { type: "idle" } },
+                  activeTurnId: null,
+                  turnsPage: { data: [], nextCursor: null },
+                  interactions: [],
+                }),
+              },
+              request: async (method: string, params: Record<string, unknown>) => {
+                if (method === "thread/turns/list") {
+                  seenParams.push(params);
+                  return { data: [pageTurn], nextCursor: null };
+                }
+                throw new Error(`unexpected ${method}`);
+              },
+            }) as never,
+        },
+      },
+    );
+
+  // 1. Full turn with a 1:1 follow-up user message -> must NOT publish private 1:1 reply
+  const res1 = await runRead();
+  assert.equal(res1.ok, true);
+  assert.equal(seenParams[0]?.itemsView, "full");
+  const final1 = (
+    res1.value as { turn?: { finalResult?: { text?: string; commentaryFallback?: string } } }
+  ).turn?.finalResult;
+  assert.equal(final1?.text, undefined);
+  assert.equal(final1?.commentaryFallback, undefined);
+
+  // 2. Legacy/non-compliant Peer returns itemsView:'summary' -> must NOT publish from summary
+  pageTurn = {
+    id: "turn-priv-1",
+    status: "completed",
+    itemsView: "summary",
+    items: [
+      { id: "u1", type: "userMessage", content: [{ type: "text", text: "Group ask" }] },
+      { id: "a2", type: "agentMessage", text: "Could be 1:1 answer" },
+    ],
+  };
+  const res2 = await runRead();
+  assert.equal(res2.ok, true);
+  assert.equal((res2.value as { turn?: { finalResult?: unknown } }).turn?.finalResult, undefined);
+
+  // 3. Clean full turn without 1:1 follow-up -> recovers reply normally
+  pageTurn = {
+    id: "turn-priv-1",
+    status: "completed",
+    itemsView: "full",
+    items: [
+      { id: "u1", type: "userMessage", content: [{ type: "text", text: "Group ask" }] },
+      { id: "a1", type: "agentMessage", text: "Clean recovered group reply" },
+    ],
+  };
+  const res3 = await runRead();
+  assert.equal(res3.ok, true);
+  assert.equal(
+    (res3.value as { turn?: { finalResult?: { text?: string } } }).turn?.finalResult?.text,
+    "Clean recovered group reply",
+  );
+});
+
+it("legacy createThread enforces Harness owner confirmation and distinguishes archive failure (#14/#15)", async () => {
+  const callLegacyCreate = (options: {
+    inspectImpl: () => Promise<unknown>;
+    archiveImpl?: () => Promise<unknown>;
+  }) =>
+    handlePeerGroupMemberBridgeRequest(
+      {
+        operation: "createThread",
+        hostId: "remote-peer:peer-legacy" as RemotePeerHostId,
+        input: { harnessId: "opencode", cwd: "/srv/repo", title: "Legacy Member" },
+      },
+      {
+        peerManager: {
+          client: () =>
+            ({
+              record: { enabled: true, name: "Legacy Peer" },
+              isHttpReady: true,
+              manifest: {},
+            }) as never,
+          peerHost: () =>
+            ({
+              request: async (method: string) => {
+                if (method === GROUPS_CREATE_MEMBER_THREAD_METHOD) {
+                  throw Object.assign(new Error("Method not found"), { code: -32601 });
+                }
+                if (method === "thread/start") {
+                  return { thread: { id: "legacy-thr-1", cwd: "/srv/repo" } };
+                }
+                if (method === "codexhost/thread/inspect") {
+                  return options.inspectImpl();
+                }
+                if (method === "thread/archive") {
+                  return options.archiveImpl ? options.archiveImpl() : {};
+                }
+                return {};
+              },
+            }) as never,
+        },
+      },
+    );
+
+  // 1. Harness mismatch + archive succeeds -> HARNESS_NOT_FOUND with notStarted: true
+  const archivedMismatch = await callLegacyCreate({
+    inspectImpl: async () => ({ owner: "codex" }),
+    archiveImpl: async () => ({}),
+  });
+  assert.equal(archivedMismatch.ok, false);
+  assert.equal(archivedMismatch.error.code, "HARNESS_NOT_FOUND");
+  assert.equal(archivedMismatch.error.details?.notStarted, true);
+
+  // 2. Harness mismatch + archive fails -> must NOT report notStarted: true
+  const unconfirmedCleanup = await callLegacyCreate({
+    inspectImpl: async () => ({ owner: "codex" }),
+    archiveImpl: async () => {
+      throw new Error("archive RPC failed");
+    },
+  });
+  assert.equal(unconfirmedCleanup.ok, false);
+  assert.equal(unconfirmedCleanup.error.code, "HARNESS_NOT_FOUND");
+  assert.notEqual(unconfirmedCleanup.error.details?.notStarted, true);
+  assert.equal(unconfirmedCleanup.error.details?.cleanupUnconfirmed, true);
+  assert.equal(unconfirmedCleanup.error.details?.createdThreadId, "legacy-thr-1");
+
+  // 3. Inspect times out/errors -> must NOT report creation succeeded
+  const inspectTimedOut = await callLegacyCreate({
+    inspectImpl: async () => {
+      throw new Error("inspect timed out");
+    },
+    archiveImpl: async () => {
+      throw new Error("archive also timed out");
+    },
+  });
+  assert.equal(inspectTimedOut.ok, false);
+  assert.equal(inspectTimedOut.error.code, "DELEGATION_FAILED");
+  assert.equal(inspectTimedOut.error.details?.cleanupUnconfirmed, true);
+
+  // 4. Inspect returns unrecognized owner -> must NOT report creation succeeded
+  const unknownOwner = await callLegacyCreate({
+    inspectImpl: async () => ({ owner: "external" }),
+    archiveImpl: async () => ({}),
+  });
+  assert.equal(unknownOwner.ok, false);
+  assert.equal(unknownOwner.error.code, "DELEGATION_FAILED");
+  assert.equal(unknownOwner.error.details?.archived, true);
+});
+
+it("startTurn with attachments returns confirmed turnId or accepted:true instead of forcing unknown error (#16)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "codexhost-att-ok-"));
+  try {
+    const imgPath = join(dir, "shot.png");
+    writeFileSync(imgPath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+
+    const runWithPromptResult = (promptResult: { accepted: true; turnId?: string }) =>
+      handlePeerGroupMemberBridgeRequest(
+        {
+          operation: "startTurn",
+          hostId: "remote-peer:peer-att-ok" as RemotePeerHostId,
+          input: {
+            threadId: "t-att",
+            context: "Inspect image",
+            clientUserMessageId: "group-wake:att-ok-1",
+            imagePaths: [imgPath],
+          },
+        },
+        {
+          peerManager: {
+            client: () =>
+              ({
+                record: { enabled: true, name: "Peer Att" },
+                isHttpReady: true,
+                manifest: { capabilities: { attachments: 1 } },
+              }) as never,
+            peerHost: () =>
+              ({
+                realtime: {
+                  snapshot: async () => ({
+                    thread: { id: "t-att", status: { type: "idle" } },
+                    activeTurnId: null,
+                    turnsPage: { data: [], nextCursor: null },
+                    interactions: [],
+                  }),
+                },
+                request: async () => ({}),
+              }) as never,
+          },
+          peerAttachments: {
+            upload: async () => ({ receiptId: "rcpt-1" }),
+            prompt: async () => promptResult,
+          },
+        },
+      );
+
+    // 1. New Peer returns turnId directly
+    const withTurnId = await runWithPromptResult({ accepted: true, turnId: "turn-att-77" });
+    assert.equal(withTurnId.ok, true);
+    assert.deepEqual(withTurnId.value, { turnId: "turn-att-77" });
+
+    // 2. Older Peer confirms { accepted: true } without turnId -> returns accepted:true (not error)
+    const legacyAccepted = await runWithPromptResult({ accepted: true });
+    assert.equal(legacyAccepted.ok, true);
+    assert.deepEqual(legacyAccepted.value, { accepted: true });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("GROUPS_INSPECT_CWD_METHOD with explicit hostId:'local' succeeds even when roomId's remote Peer is offline (#11)", async () => {
+  const rpc = new RpcRegistry();
+  const events = new EventHub(mkdtempSync(join(tmpdir(), "codexhost-cwd-local-")));
+  const localCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const groups = new WebGroups(
+    {
+      request: async <T>(method: string, params?: Record<string, unknown>) => {
+        localCalls.push({ method, params: params ?? {} });
+        return {
+          cwd: String(params?.cwd ?? ""),
+          isGitRepo: true,
+          hasCommits: true,
+          hasHeadCommit: true,
+          autoInitGitSupported: true,
+        } as T;
+      },
+    },
+    events,
+    {
+      list: () => [
+        {
+          hostId: "remote-peer:offline-box",
+          displayName: "Offline Box",
+          state: "offline",
+          online: false,
+          host: {
+            request: async () => {
+              throw new Error("should not call offline peer");
+            },
+          },
+        },
+      ],
+      peer: () => ({
+        hostId: "remote-peer:offline-box",
+        displayName: "Offline Box",
+        state: "offline",
+        online: false,
+        host: {
+          request: async () => {
+            throw new Error("should not call offline peer");
+          },
+        },
+      }),
+    } as never,
+  );
+  groups.register(rpc);
+  try {
+    const offlineRemoteRoomId = remoteGroupRoomId("remote-peer:offline-box", randomUUID());
+    const reply = await rpc.dispatch(GROUPS_INSPECT_CWD_METHOD, {
+      args: { cwd: "/local/project", hostId: "local", roomId: offlineRemoteRoomId },
+    });
+    assert.equal(reply.ok, true);
+    assert.equal(localCalls.length, 1);
+    assert.deepEqual(localCalls[0], {
+      method: GROUPS_INSPECT_CWD_METHOD,
+      params: { cwd: "/local/project" },
+    });
+  } finally {
+    groups.close();
+  }
+});
+
+it("WebGroups projects nested Peer C Thread IDs consistently for remote rebind, reset, and config update (Outside-diff #1-#3)", async () => {
+  const rpc = new RpcRegistry();
+  const events = new EventHub(mkdtempSync(join(tmpdir(), "codexhost-nested-proj-")));
+  const peerB = "remote-peer:peer-b" as RemotePeerHostId;
+  const peerC = "remote-peer:peer-c" as RemotePeerHostId;
+  const rawRoomId = randomUUID();
+  const memberId = randomUUID();
+  const baseMember = {
+    memberId,
+    threadId: hostThreadIdSchema.parse("thr-shared"),
+    hostId: peerC,
+    handle: "worker-c",
+    displayName: "Worker C",
+    harnessId: harnessIdSchema.parse("opencode"),
+    status: "active" as const,
+    joinedAtSeq: 0,
+    lastDeliveredSeq: 0,
+    lastRosterVersion: 1,
+    lastMemoryVersion: 0,
+    createdAt: "2026-12-01T00:00:00.000Z",
+  };
+  const baseRoom: GroupRoom = {
+    roomId: rawRoomId,
+    title: "Peer B Mixed Room",
+    defaultCwd: "/srv/b",
+    unmentionedPolicy: "none",
+    allowAgentMentions: true,
+    maxAgentHops: 10,
+    lastSeq: 0,
+    rosterVersion: 1,
+    memoryVersion: 0,
+    humanEpoch: 0,
+    relayPaused: false,
+    pinned: false,
+    createdAt: "2026-12-01T00:00:00.000Z",
+    updatedAt: "2026-12-01T00:00:00.000Z",
+    members: [baseMember],
+  };
+  const peerRecord = {
+    hostId: peerB,
+    displayName: "Peer B",
+    state: "connected",
+    online: true,
+    host: {
+      request: async (method: string) => {
+        if (method === GROUPS_REBIND_MEMBER_METHOD) {
+          return {
+            room: baseRoom,
+            member: baseMember,
+            previousThreadId: "thr-old-c",
+            previousHostId: peerC,
+            awakened: false,
+          };
+        }
+        if (method === GROUPS_RESET_MEMBER_METHOD) {
+          return {
+            room: baseRoom,
+            member: baseMember,
+            previousThreadId: "thr-old-c",
+          };
+        }
+        if (method === GROUPS_UPDATE_MEMBER_CONFIG_METHOD) {
+          return {
+            roomId: rawRoomId,
+            memberId,
+            threadId: "thr-shared",
+            hostId: peerC,
+            configuration: {},
+          };
+        }
+        throw new Error(`unexpected ${method}`);
+      },
+    },
+  };
+  const groups = new WebGroups({ request: async () => ({}) }, events, {
+    list: () => [peerRecord],
+    peer: (id: string) => (id === peerB ? peerRecord : undefined),
+  } as never);
+  groups.register(rpc);
+  try {
+    const projectedRoomId = remoteGroupRoomId(peerB, rawRoomId);
+    const expectedOldC = remoteSessionId(peerB, `${peerC}\0thr-old-c`);
+    const expectedSharedC = remoteSessionId(peerB, `${peerC}\0thr-shared`);
+
+    const rebindReply = await rpc.dispatch(GROUPS_REBIND_MEMBER_METHOD, {
+      args: { roomId: projectedRoomId, memberId, threadId: remoteSessionId(peerB, "thr-new-b") },
+    });
+    assert.equal(rebindReply.ok, true);
+    assert.equal(
+      (rebindReply.value as { previousThreadId: string }).previousThreadId,
+      expectedOldC,
+    );
+
+    const resetReply = await rpc.dispatch(GROUPS_RESET_MEMBER_METHOD, {
+      args: { roomId: projectedRoomId, memberId },
+    });
+    assert.equal(resetReply.ok, true);
+    assert.equal((resetReply.value as { previousThreadId: string }).previousThreadId, expectedOldC);
+
+    const configReply = await rpc.dispatch(GROUPS_UPDATE_MEMBER_CONFIG_METHOD, {
+      args: { roomId: projectedRoomId, memberId, thinkingOptionId: "high" },
+    });
+    assert.equal(configReply.ok, true);
+    assert.equal((configReply.value as { threadId: string }).threadId, expectedSharedC);
+  } finally {
+    groups.close();
+  }
+});
+
+it("attachPeerWatchNudge retries legacy format on -32602 for changed nudges without downgrading offline/deleted (#12)", async () => {
+  const listeners = new Set<(event: unknown) => void>();
+  const attempts: Array<Record<string, unknown>> = [];
+  const handle = attachPeerWatchNudge({
+    hostId: "remote-peer:peer-legacy-host" as RemotePeerHostId,
+    peerRealtime: {
+      subscribe: (fn) => {
+        listeners.add(fn as (event: unknown) => void);
+        return () => listeners.delete(fn as (event: unknown) => void);
+      },
+    },
+    sendNudge: async (params) => {
+      attempts.push(params as unknown as Record<string, unknown>);
+      if ("event" in params || "method" in params) {
+        throw Object.assign(new Error("Invalid peer watch nudge parameters"), { code: -32602 });
+      }
+      return { ok: true };
+    },
+    coalesceMs: 0,
+    includeGroupEvents: true,
+  });
+  try {
+    const emit = (ev: unknown) => {
+      for (const fn of listeners) fn(ev);
+    };
+    emit({ type: "changed", threadId: "t-1", method: "turn/completed" });
+    emit({ type: "changed", threadId: "t-del", method: "thread/deleted" });
+    emit({ type: "connection", online: false });
+
+    await waitFor(() => attempts.length >= 4);
+    await new Promise((r) => setTimeout(r, 20));
+
+    // Normal changed retried in legacy format `{ hostId, threadId }`
+    assert.ok(
+      attempts.some((a) => a.threadId === "t-1" && a.event === undefined && a.method === undefined),
+    );
+    // Deleted & offline were NEVER downgraded into plain changed nudges
+    assert.equal(
+      attempts.some((a) => a.threadId === "t-del" && a.event === undefined),
+      false,
+    );
+    assert.equal(
+      attempts.some((a) => a.threadId === undefined && a.event === undefined),
+      false,
+    );
+  } finally {
+    handle.close();
+  }
+});
+
+it("RemoteSessions filters session/search by hostId before applying the 20-item cap (#01)", async () => {
+  const root = mkdtempSync(join(tmpdir(), "codexhost-search-scope-"));
+  const data = new DataDir(root);
+  const events = new EventHub(root);
+  const workspaces = new Workspaces(data, root);
+  const rpc = new RpcRegistry();
+  const streams = new StreamRegistry();
+
+  rpc.register("session/search", async () => ({
+    items: [{ sessionId: "local-build-1", snippet: "Build local app" }],
+    hasMore: false,
+  }));
+
+  const hostA = "remote-peer:peer-a";
+  const hostB = "remote-peer:peer-b";
+  const peerARows = Array.from({ length: 25 }, (_, i) => ({
+    id: `a-${i}`,
+    name: `Build Peer A #${i}`,
+    cwd: "/srv/a",
+    modelProvider: "openai",
+    createdAt: 1000 + i,
+    updatedAt: 2000 + i,
+    status: { type: "idle" },
+    turns: [],
+  }));
+  const peerBRows = [
+    {
+      id: "b-1",
+      name: "Build Peer B Target",
+      cwd: "/srv/b",
+      modelProvider: "openai",
+      createdAt: 500,
+      updatedAt: 500,
+      status: { type: "idle" },
+      turns: [],
+    },
+  ];
+
+  const remote = new RemoteSessions(
+    events,
+    async (op) => {
+      if (op.kind === "hosts") {
+        return [
+          { hostId: hostA, online: true },
+          { hostId: hostB, online: true },
+        ];
+      }
+      if (op.kind === "list") {
+        return { data: op.hostId === hostA ? peerARows : peerBRows, nextCursor: null };
+      }
+      return {};
+    },
+    workspaces,
+  );
+  remote.install(rpc, streams);
+  try {
+    await remote.refresh();
+
+    // Global search is filled by newer Peer A matches (25 > 20 cap) and hides older Peer B match
+    const globalRes = await rpc.dispatch("session/search", {
+      args: { request: { query: "Build" } },
+    });
+    assert.equal(globalRes.ok, true);
+    const globalIds = (globalRes.value as { items: Array<{ sessionId: string }> }).items.map(
+      (i) => i.sessionId,
+    );
+    assert.equal(globalIds.includes(remoteSessionId(hostB, "b-1")), false);
+
+    // Scoped search for Peer B returns Peer B's match without being crowded out by Peer A
+    const peerBRes = await rpc.dispatch("session/search", {
+      args: { request: { query: "Build", hostId: hostB } },
+    });
+    assert.equal(peerBRes.ok, true);
+    assert.deepEqual(
+      (peerBRes.value as { items: Array<{ sessionId: string }> }).items.map((i) => i.sessionId),
+      [remoteSessionId(hostB, "b-1")],
+    );
+
+    // Scoped search for local returns only local matches
+    const localRes = await rpc.dispatch("session/search", {
+      args: { request: { query: "Build", hostId: "local" } },
+    });
+    assert.equal(localRes.ok, true);
+    assert.deepEqual(
+      (localRes.value as { items: Array<{ sessionId: string }> }).items.map((i) => i.sessionId),
+      ["local-build-1"],
+    );
+  } finally {
+    remote.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("RemoteSessions rejects stale direct group-member snapshot when a same-epoch full reset occurs in flight (#18)", async () => {
+  const root = mkdtempSync(join(tmpdir(), "codexhost-reset-rev-"));
+  const data = new DataDir(root);
+  const events = new EventHub(root);
+  const workspaces = new Workspaces(data, root);
+  const rpc = new RpcRegistry();
+  const streams = new StreamRegistry();
+  const hostId = "remote-peer:peer-reset";
+  const rawThreadId = "unlisted-group-thr";
+  const sid = remoteSessionId(hostId, rawThreadId);
+  const epoch = "11111111-1111-4111-8111-111111111111";
+
+  let releaseSnapshot: ((val: unknown) => void) | undefined;
+  let listener: ((ev: unknown) => void) | undefined;
+
+  const source = {
+    hostId,
+    generation: 1,
+    catalog: {
+      list: async () => [],
+      cachedList: () => [],
+    },
+    listThreads: async () => ({
+      rows: [],
+      archivedIds: new Set<string>(),
+      harnessIds: new Map<string, string>(),
+      ownershipAvailable: false,
+    }),
+    host: {
+      manifestEpoch: () => epoch,
+      realtime: {
+        subscribe: (fn: (ev: unknown) => void) => {
+          listener = fn;
+          return () => {
+            listener = undefined;
+          };
+        },
+        snapshot: async () =>
+          new Promise((resolve) => {
+            releaseSnapshot = resolve;
+          }),
+      },
+      request: async () => ({ data: [], nextCursor: null }),
+    },
+  };
+  const peers: {
+    list: () => Array<unknown>;
+    client: (id: string) => unknown;
+    source: (id: string) => unknown;
+    onReset?: (hostId: string, epoch: string, full: boolean) => void;
+  } = {
+    list: () => [{ hostId, state: "connected", manifest: { epoch } }],
+    client: (id: string) =>
+      id === hostId ? { hostId, state: "connected", manifest: { epoch } } : undefined,
+    source: (id: string) => (id === hostId ? source : undefined),
+  };
+
+  const remote = new RemoteSessions(
+    events,
+    async (op) => {
+      if (op.kind === "hosts") return [{ hostId, online: true, epoch }];
+      if (op.kind === "list") return { data: [], nextCursor: null };
+      return {};
+    },
+    workspaces,
+    peers as never,
+  );
+  remote.setHiddenGroupVisibilityProvider(() => ({
+    hiddenIds: new Set<string>(),
+    visibleIds: new Set<string>([sid]),
+  }));
+  rpc.register("session/list", async () => ({ items: [], hasMore: false }));
+  remote.install(rpc, streams);
+  try {
+    await remote.refresh();
+    // Trigger targeted lookup for unlisted registered group member -> starts direct snapshot
+    const readPromise = rpc.dispatch("session/list", { args: { request: { sessionId: sid } } });
+    await waitFor(() => releaseSnapshot !== undefined);
+
+    // Trigger a same-epoch full reset while the snapshot is in flight (increments peerResetRevisions)
+    peers.onReset?.(hostId, epoch, true);
+    void listener;
+
+    releaseSnapshot!({
+      cursor: { epoch, seq: 1 },
+      thread: {
+        id: rawThreadId,
+        name: "Pre-Reset Stale Title",
+        cwd: "/srv/repo",
+        modelProvider: "openai",
+        createdAt: 1,
+        updatedAt: 2,
+        status: { type: "idle" },
+        turns: [],
+      },
+      activeTurnId: null,
+      turnsPage: { data: [], nextCursor: null },
+      interactions: [],
+    });
+
+    const result = await readPromise;
+    assert.equal(result.ok, false);
+    assert.equal(result.error.code, "remote/connection-changed");
+    // Ensure the stale pre-reset snapshot was NOT committed into RemoteSessions cache
+    const cached = (remote as unknown as { entries: Map<string, unknown> }).entries.get(sid);
+    assert.equal(cached, undefined);
+  } finally {
+    remote.close();
+    rmSync(root, { recursive: true, force: true });
   }
 });

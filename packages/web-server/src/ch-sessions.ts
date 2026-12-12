@@ -3393,6 +3393,7 @@ export class ChSessions {
           : await this.owner(threadId));
       if (this.planChanges.has(threadId))
         throw new RpcError("session/busy", "Wait for Codex to confirm plan mode before sending.");
+      let startedTurnId: string | undefined;
       if (steerTurnId) {
         await this.host.request("turn/steer", {
           threadId,
@@ -3401,8 +3402,9 @@ export class ChSessions {
           ...(owner.owner === "external" ? { [THREAD_STEER_STRICT_TARGET_PARAM]: true } : {}),
           ...(request.requestId ? { clientUserMessageId: request.requestId } : {}),
         });
+        startedTurnId = steerTurnId;
       } else {
-        await this.host.request("turn/start", {
+        const startedRaw = await this.host.request("turn/start", {
           threadId,
           input,
           ...(request.mode === "queue"
@@ -3410,6 +3412,18 @@ export class ChSessions {
             : {}),
           ...(request.requestId ? { clientUserMessageId: request.requestId } : {}),
         });
+        if (typeof startedRaw === "object" && startedRaw !== null) {
+          const rec = startedRaw as Record<string, unknown>;
+          const turn =
+            typeof rec.turn === "object" && rec.turn !== null
+              ? (rec.turn as Record<string, unknown>)
+              : undefined;
+          if (typeof turn?.id === "string" && turn.id.length > 0) {
+            startedTurnId = turn.id;
+          } else if (typeof rec.turnId === "string" && rec.turnId.length > 0) {
+            startedTurnId = rec.turnId;
+          }
+        }
       }
       // Record only accepted user submissions, including continuations of existing Threads.
       const row = this.rows.get(threadId);
@@ -3462,7 +3476,7 @@ export class ChSessions {
       } else if (this.threads.view(threadId)) {
         void this.view(threadId).catch(() => undefined);
       }
-      return { accepted: true };
+      return { accepted: true, ...(startedTurnId !== undefined ? { turnId: startedTurnId } : {}) };
     });
     rpc.register("session/toolOutput", async (args) => {
       const parsed = webToolOutputReferenceSchema.safeParse(requestOf(args));

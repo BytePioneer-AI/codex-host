@@ -54,9 +54,37 @@ export function attachPeerWatchNudge(options: {
   >();
   let timer: ReturnType<typeof setTimeout> | undefined;
 
+  const isLegacyRejectedChangedError = (error: unknown): boolean => {
+    if (typeof error === "object" && error !== null) {
+      const code = (error as { code?: unknown }).code;
+      if (code === -32602 || code === "-32602") return true;
+    }
+    const message = error instanceof Error ? error.message : String(error ?? "");
+    return /invalid peer watch nudge parameters|invalid params|unrecognized key/iu.test(message);
+  };
+
   const fire = (params: PeerWatchNudgeParams): void => {
     try {
-      void Promise.resolve(sendNudge(params)).catch(() => undefined);
+      void Promise.resolve(sendNudge(params)).catch((error: unknown) => {
+        // Older local Hosts validate peer watch nudges with a strict schema that rejects
+        // the newer `event` / `method` fields. Retry ONLY plain thread-change nudges in the
+        // legacy `{ hostId, threadId }` format; never downgrade `offline`, `deleted`, or
+        // `compacted` lifecycle events into plain changes.
+        if (
+          !closed &&
+          params.threadId !== undefined &&
+          params.event === "changed" &&
+          isLegacyRejectedChangedError(error)
+        ) {
+          try {
+            void Promise.resolve(
+              sendNudge({ hostId: params.hostId, threadId: params.threadId }),
+            ).catch(() => undefined);
+          } catch {
+            // Best-effort fallback wakeup.
+          }
+        }
+      });
     } catch {
       // Best-effort wakeup; Host Runtime fallback polling covers transient delivery errors.
     }

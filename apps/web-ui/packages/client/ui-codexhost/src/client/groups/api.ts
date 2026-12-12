@@ -4,6 +4,7 @@
  */
 import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import type { ModelCatalog } from "@deepseek-ai/dsh-api-remotes/client";
+import type { SessionId } from "@deepseek-ai/dsh-api-session-controller/client";
 import {
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_CANCEL_WAKE_METHOD,
@@ -444,5 +445,46 @@ export const groupsApi = {
       params,
       READ_CALL_OPTIONS,
     );
+  },
+  async searchSessions(
+    query: string,
+    signal: AbortSignal,
+    hostId?: string,
+  ): Promise<readonly { readonly sessionId: SessionId; readonly snippet: string }[]> {
+    const request: { query: string; hostId?: string } = {
+      query,
+      ...(hostId !== undefined ? { hostId } : {}),
+    };
+    if (customTransport !== undefined) {
+      const value = await customTransport<{
+        items?: readonly { readonly sessionId: SessionId; readonly snippet: string }[];
+      }>("session/search", { request });
+      return Array.isArray(value?.items) ? value.items : [];
+    }
+    const response = await fetch("api/session/search", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json" },
+      signal,
+      body: JSON.stringify({
+        type: "client-request",
+        rpcId: randomUUID(),
+        method: "session/search",
+        payload: { args: { request } },
+      }),
+    });
+    if (!response.ok) return [];
+    const envelope = (await response.json()) as {
+      result?:
+        | {
+            ok: true;
+            value: {
+              items?: readonly { readonly sessionId: SessionId; readonly snippet: string }[];
+            };
+          }
+        | { ok: false };
+    };
+    if (!envelope.result || !envelope.result.ok) return [];
+    return Array.isArray(envelope.result.value?.items) ? envelope.result.value.items : [];
   },
 };

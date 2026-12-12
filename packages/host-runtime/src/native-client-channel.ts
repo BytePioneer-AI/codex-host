@@ -605,12 +605,18 @@ export class NativeClientChannel {
         if (pending) pending.firstTurn = "started";
       }
       if (!statusUnloaded) {
+        const isContextCompaction =
+          value.method === "item/completed" &&
+          isRecord(params.item) &&
+          params.item.type === "contextCompaction";
         if (
           value.method === "turn/completed" &&
           typeof endedTurn === "string" &&
           endedTurn.length > 0
         ) {
           this.#host.events.changed(threadId, value.method, endedTurn, completedTurn?.status);
+        } else if (isContextCompaction) {
+          this.#host.events.changed(threadId, "thread/compacted");
         } else {
           this.#host.events.changed(threadId, value.method);
         }

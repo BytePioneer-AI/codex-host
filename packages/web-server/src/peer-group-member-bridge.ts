@@ -189,6 +189,7 @@ async function findTurnInPaginatedHistory(
         threadId,
         limit: TURN_HISTORY_PAGE_LIMIT,
         sortDirection: "desc",
+        itemsView: "full",
         ...(cursor !== null ? { cursor } : {}),
       });
     } catch (error) {
@@ -423,13 +424,21 @@ async function legacyCreateRemoteThread(
     );
   }
   const roleSlug = parseOptionalString(input.roleSlug);
+  const requestedHarnessRaw = parseOptionalString(input.harnessId);
   const role = roleSlug !== undefined ? await resolveRemoteRole(peerHost, roleSlug) : null;
   if (roleSlug !== undefined && role === null) {
     throw new BridgeError("ROLE_NOT_FOUND", `Role not found on remote peer: ${roleSlug}`, {
       notStarted: true,
     });
   }
-  const harnessIdRaw = role?.harnessId ?? parseOptionalString(input.harnessId);
+  if (role && requestedHarnessRaw !== undefined && role.harnessId !== requestedHarnessRaw) {
+    throw new BridgeError(
+      "INVALID_ARGUMENT",
+      `Role '${role.slug}' uses Harness '${role.harnessId}', which does not match requested Harness '${requestedHarnessRaw}'.`,
+      { notStarted: true },
+    );
+  }
+  const harnessIdRaw = role?.harnessId ?? requestedHarnessRaw;
   if (!harnessIdRaw) {
     throw new BridgeError("INVALID_ARGUMENT", "harnessId or roleSlug is required");
   }
@@ -502,23 +511,71 @@ async function legacyCreateRemoteThread(
   const threadId = c.hostThreadIdSchema.parse(threadIdRaw);
   const resolvedCwd = parseOptionalString(startedThread?.cwd) ?? explicitCwd;
 
-  // Verify the selected Harness actually owns the thread (prevents silent fallback to another Harness).
+  // Require positive Harness owner verification before reporting creation succeeded
+  // (prevents silent fallback to another Harness or binding an unverified Thread).
+  let actualHarness: string | undefined;
   try {
     const inspected = await peerHost.request("codexhost/thread/inspect", { threadId });
     if (isPlainRecord(inspected)) {
-      const actualHarness =
+      actualHarness =
         inspected.owner === "codex" ? "codex" : parseOptionalString(inspected.harnessId);
-      if (actualHarness !== undefined && actualHarness !== harnessId) {
-        await peerHost.request("thread/archive", { threadId }).catch(() => undefined);
-        throw new BridgeError(
-          "HARNESS_NOT_FOUND",
-          `Requested Harness '${harnessId}' is unavailable on remote peer "${client.record.name}".`,
-          { notStarted: true },
-        );
-      }
     }
   } catch (error) {
-    if (error instanceof BridgeError) throw error;
+    let archived = false;
+    try {
+      await peerHost.request("thread/archive", { threadId });
+      archived = true;
+    } catch {
+      archived = false;
+    }
+    throw new BridgeError(
+      "DELEGATION_FAILED",
+      archived
+        ? `Created Thread '${threadId}' on remote peer "${client.record.name}", but could not verify its Harness owner (${sanitizeBridgeMessage(error, "inspect failed")}); the Thread was archived.`
+        : `Created Thread '${threadId}' on remote peer "${client.record.name}", but could not verify its Harness owner (${sanitizeBridgeMessage(error, "inspect failed")}) and cleanup could not be confirmed; archive or remove it on that Host.`,
+      archived
+        ? { createdThreadId: threadId, archived: true }
+        : { createdThreadId: threadId, cleanupUnconfirmed: true },
+    );
+  }
+  if (actualHarness === undefined) {
+    let archived = false;
+    try {
+      await peerHost.request("thread/archive", { threadId });
+      archived = true;
+    } catch {
+      archived = false;
+    }
+    throw new BridgeError(
+      "DELEGATION_FAILED",
+      archived
+        ? `Created Thread '${threadId}' on remote peer "${client.record.name}", but the Peer did not report a recognizable Harness owner; the Thread was archived.`
+        : `Created Thread '${threadId}' on remote peer "${client.record.name}", but the Peer did not report a recognizable Harness owner and cleanup could not be confirmed; archive or remove it on that Host.`,
+      archived
+        ? { createdThreadId: threadId, archived: true }
+        : { createdThreadId: threadId, cleanupUnconfirmed: true },
+    );
+  }
+  if (actualHarness !== harnessId) {
+    let archived = false;
+    try {
+      await peerHost.request("thread/archive", { threadId });
+      archived = true;
+    } catch {
+      archived = false;
+    }
+    if (archived) {
+      throw new BridgeError(
+        "HARNESS_NOT_FOUND",
+        `Requested Harness '${harnessId}' is unavailable on remote peer "${client.record.name}".`,
+        { notStarted: true },
+      );
+    }
+    throw new BridgeError(
+      "HARNESS_NOT_FOUND",
+      `Requested Harness '${harnessId}' is unavailable on remote peer "${client.record.name}", and cleanup of created Thread '${threadId}' could not be confirmed; archive or remove it on that Host.`,
+      { createdThreadId: threadId, cleanupUnconfirmed: true },
+    );
   }
 
   if (title) {
@@ -918,8 +975,14 @@ export async function handlePeerGroupMemberBridgeRequest(
           const errorMessage =
             status === "failed" ? extractTurnErrorMessage(matchedTurn.error) : undefined;
           const items = Array.isArray(matchedTurn.items) ? matchedTurn.items : [];
+          // Summary/notLoaded turn views drop intermediate user messages, so publishing from them
+          // could leak a 1:1 follow-up reply into the Group Chat. Only extract when full items are present.
+          const hasCompleteItems =
+            matchedTurn.itemsView !== "summary" && matchedTurn.itemsView !== "notLoaded";
           const finalResult =
-            status === "completed" ? extractGroupTurnFinalFromItems(items) : undefined;
+            status === "completed" && hasCompleteItems
+              ? extractGroupTurnFinalFromItems(items)
+              : undefined;
           turnPayload = {
             id: matchedTurn.id,
             status,
@@ -1062,17 +1125,36 @@ export async function handlePeerGroupMemberBridgeRequest(
             }
           }
           throwIfBridgeAborted(deps.signal);
-          await deps.peerAttachments
+          const promptResult = await deps.peerAttachments
             .prompt(client, {
               threadId,
               requestId: clientUserMessageId,
               content: [{ type: "text", text: translatedContext }, ...uploadedFiles],
             })
             .catch(preserveUnknownTurnOutcome);
-          throw new BridgeError(
-            "RUNTIME_UNREACHABLE",
-            "Remote peer accepted the attachments; awaiting Turn confirmation.",
-          );
+          if (typeof promptResult.turnId === "string" && promptResult.turnId.length > 0) {
+            return { ok: true, value: { turnId: promptResult.turnId } };
+          }
+          // Legacy Peers confirm `{ accepted: true }` without returning a Turn ID.
+          // Resolve the Turn ID opportunistically if already visible; otherwise return
+          // `{ accepted: true }` so the coordinator keeps monitoring without treating an
+          // accepted submission as an unknown failure.
+          try {
+            const afterPrompt = await peerHost.realtime.snapshot(threadId, {
+              truncateToolOutput: true,
+            });
+            const acceptedTurn = findMatchingTurn(
+              afterPrompt.turnsPage.data,
+              undefined,
+              clientUserMessageId,
+            );
+            if (acceptedTurn && typeof acceptedTurn.id === "string" && acceptedTurn.id.length > 0) {
+              return { ok: true, value: { turnId: acceptedTurn.id } };
+            }
+          } catch {
+            // Fall through and let coordinator monitor by clientUserMessageId.
+          }
+          return { ok: true, value: { accepted: true } };
         }
 
         throwIfBridgeAborted(deps.signal);

@@ -246,7 +246,7 @@ describe.skipIf(!RUN_REAL)("ClaudeCodeAdapter real SDK integration", () => {
             turns: [
               {
                 input: [{ type: "text", text: prompts.first }],
-                outcome: { status: "unknown" },
+                outcome: { status: "succeeded" },
               },
             ],
           },

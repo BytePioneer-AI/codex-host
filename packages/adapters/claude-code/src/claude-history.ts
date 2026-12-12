@@ -406,10 +406,21 @@ function turnOutcome(messages: ClaudeHistoryMessage[]): HistoricalTurnOutcome {
   }
   const final = assistants.at(-1);
   if (!final) return { status: "unknown", reason: "Claude history has no Assistant terminal" };
-  return {
-    status: "unknown",
-    reason: "Claude history does not include complete Result terminal evidence",
-  };
+  const finalRootAssistantIndex = messages.findLastIndex(
+    (message) => message.type === "assistant" && !message.nested,
+  );
+  const terminalRootAssistant =
+    finalRootAssistantIndex > messages.findLastIndex(({ type }) => type === "steering") &&
+    finalRootAssistantIndex > messages.findLastIndex(hasRootToolResult) &&
+    ["end_turn", "stop_sequence"].includes(
+      String(messages[finalRootAssistantIndex]?.message.stop_reason),
+    );
+  if (!terminalRootAssistant)
+    return {
+      status: "unknown",
+      reason: "Claude history does not include complete Result terminal evidence",
+    };
+  return { status: "succeeded" };
 }
 
 function itemOutcome(outcome: HistoricalTurnOutcome): HostItemOutcome {

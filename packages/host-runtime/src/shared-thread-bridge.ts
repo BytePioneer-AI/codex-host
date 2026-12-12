@@ -96,6 +96,20 @@ const LIST_CHANGING_METHODS = new Set([
   THREAD_HANDOFF_UNLINK_METHOD,
 ]);
 
+function routingThreadIds(method: string, params: JsonObject): string[] {
+  if (typeof params.threadId === "string") return [params.threadId];
+  if (returnMethods.some((value) => value === method)) {
+    return [params.sourceThreadId, params.targetThreadId].filter(
+      (id): id is string => typeof id === "string",
+    );
+  }
+  if (method === THREAD_HANDOFF_METHOD && typeof params.sourceThreadId === "string")
+    return [params.sourceThreadId];
+  if (method === RELATED_THREADS_HOST_READ_METHOD && typeof params.childId === "string")
+    return [params.childId];
+  return [];
+}
+
 /** A GUI keeps its native Codex connection and forwards only shared external Threads. */
 export class SharedThreadBridge {
   readonly #known = new Set<string>();
@@ -545,18 +559,11 @@ export class SharedThreadBridge {
       (create !== null && create.selectedHarness !== "codex") ||
       (this.options.delegateCreates && request.method.startsWith("codexhost/harness/")) ||
       this.handlesControl(request.method);
-    const routedThreadId =
-      typeof params.threadId === "string"
-        ? params.threadId
-        : request.method === RELATED_THREADS_HOST_READ_METHOD && typeof params.childId === "string"
-          ? params.childId
-          : request.method === THREAD_HANDOFF_METHOD && typeof params.sourceThreadId === "string"
-            ? params.sourceThreadId
-            : null;
-    if (!shared && routedThreadId !== null) {
-      shared =
-        this.#known.has(routedThreadId) ||
-        (await this.ownership([routedThreadId])).has(routedThreadId);
+    if (!shared) {
+      const ids = routingThreadIds(request.method, params);
+      if (ids.length > 0) {
+        shared = ids.some((id) => this.#known.has(id)) || (await this.ownership(ids)).size > 0;
+      }
     }
     if (!shared) return null;
     const peer = await this.#connect();

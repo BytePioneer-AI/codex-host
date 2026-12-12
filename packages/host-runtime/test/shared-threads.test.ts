@@ -9,6 +9,11 @@ import { MappingStore } from "@codexhost/mapping-store";
 import {
   HARNESS_ACCOUNTS_CHANGED_METHOD,
   SESSIONS_RECYCLE_METHOD,
+  THREAD_HANDOFF_CHAIN_METHOD,
+  THREAD_HANDOFF_LINK_METHOD,
+  THREAD_HANDOFF_RETURN_METHOD,
+  THREAD_HANDOFF_RETURN_PREVIEW_METHOD,
+  THREAD_HANDOFF_UNLINK_METHOD,
   harnessIdSchema,
   type ClientChannelEvent,
   type HarnessAccountSnapshot,
@@ -308,6 +313,64 @@ describe("shared external Threads", () => {
       result: { questions: [] },
     });
     session(adapter).succeedTurn();
+  });
+
+  it("routes plugin links, preview and handback by endpoint ownership when Desktop creates locally", async () => {
+    const { front, adapter } = setup();
+    const owner = front(true);
+    const desktop = front(false);
+    const original = await startExternalThread(owner, "codexhost/pi-native", 31);
+    const successor = await startExternalThread(owner, "codexhost/pi-native", 32);
+    const linked = {
+      sourceThreadId: original,
+      targetThreadId: successor,
+      provider: "example-plugin",
+      createdAtMs: 1,
+    };
+    expect(await rpc(desktop, 33, THREAD_HANDOFF_LINK_METHOD, linked)).toMatchObject({
+      result: {},
+    });
+    expect(await rpc(owner, 34, THREAD_HANDOFF_CHAIN_METHOD, { threadId: original })).toMatchObject(
+      { result: { headThreadId: successor } },
+    );
+    expect(
+      await rpc(desktop, 35, THREAD_HANDOFF_UNLINK_METHOD, {
+        targetThreadId: successor,
+        provider: linked.provider,
+      }),
+    ).toMatchObject({ result: {} });
+    expect(await rpc(owner, 36, THREAD_HANDOFF_CHAIN_METHOD, { threadId: original })).toMatchObject(
+      { result: { links: [] } },
+    );
+    await rpc(owner, 37, THREAD_HANDOFF_LINK_METHOD, linked);
+    const lastTurnId = await startPiTurn(owner, successor, 38);
+    const live = adapter.sessions.at(-1)!;
+    live.appendText("Progress from the shared owner");
+    live.succeedTurn();
+    await owner.collector.waitFor((m) => m.method === "turn/completed");
+    const returning = { sourceThreadId: successor, targetThreadId: original, lastTurnId };
+    expect(await rpc(desktop, 39, THREAD_HANDOFF_RETURN_PREVIEW_METHOD, returning)).toMatchObject({
+      result: { lastTurnId, handoffReturn: { includedTurns: 1 } },
+    });
+    expect(await rpc(desktop, 40, THREAD_HANDOFF_RETURN_METHOD, returning)).toMatchObject({
+      result: { threadId: original },
+    });
+    expect(
+      await rpc(owner, 41, THREAD_HANDOFF_CHAIN_METHOD, { threadId: successor }),
+    ).toMatchObject({ result: { headThreadId: original } });
+
+    const localA = await startExternalThread(desktop, "codexhost/pi-native", 42);
+    const localB = await startExternalThread(desktop, "codexhost/pi-native", 43);
+    expect(
+      await rpc(desktop, 44, THREAD_HANDOFF_LINK_METHOD, {
+        ...linked,
+        sourceThreadId: localA,
+        targetThreadId: localB,
+      }),
+    ).toMatchObject({ result: {} });
+    expect(await rpc(desktop, 45, THREAD_HANDOFF_CHAIN_METHOD, { threadId: localA })).toMatchObject(
+      { result: { headThreadId: localB } },
+    );
   });
 
   it("shows one approval on both GUIs and accepts only one answer", async () => {

@@ -294,7 +294,11 @@ interface CancellationRecovery {
  */
 interface PendingSteer {
   text: string;
+  /** Text Pi actually queued after input hooks, skills, or prompt-template expansion. */
+  queuedText: string | null;
   seenQueued: boolean;
+  /** A `clear_queue` withdrawal is in flight; its empty queue update must not look consumed. */
+  withdrawing: boolean;
   settled: boolean;
   promise: Promise<void>;
   resolve(): void;
@@ -1205,11 +1209,16 @@ export class PiRpcSession {
     const deferred = Promise.withResolvers<void>();
     // A settled handler may reject before the awaiting continuation attaches; mark it as handled.
     void deferred.promise.catch(() => undefined);
+    const exact = this.#queueSteering?.includes(text) ?? false;
     const pending: PendingSteer = {
       text,
+      // Native input hooks may expand this text before Pi queues it; the queue update tells us the
+      // text Pi actually holds, so keep the raw text only as a fallback until then.
+      queuedText: exact ? text : null,
       // The enqueue `queue_update` usually precedes the RPC response; seed from the snapshot so a
       // later dequeue can still be attributed to this message.
-      seenQueued: this.#queueSteering?.includes(text) ?? false,
+      seenQueued: exact,
+      withdrawing: false,
       settled: false,
       promise: deferred.promise,
       resolve: () => {
@@ -1227,6 +1236,19 @@ export class PiRpcSession {
     return pending;
   }
 
+  /** The entries newly present after a queue update; Pi appends steering messages. */
+  #addedQueueEntries(before: readonly string[] | null, after: readonly string[]): string[] {
+    if (!before) return [];
+    const remaining = [...before];
+    const added: string[] = [];
+    for (const text of after) {
+      const index = remaining.indexOf(text);
+      if (index >= 0) remaining.splice(index, 1);
+      else added.push(text);
+    }
+    return added;
+  }
+
   /** `queue_update` is the authoritative queue snapshot: leaving it means Pi delivered the text. */
   #noteQueueUpdate(value: Record<string, unknown>): void {
     const steering = stringArray(value.steering);
@@ -1234,21 +1256,34 @@ export class PiRpcSession {
     if (!steering || !followUp) {
       throw new PiRpcFaultError("protocolError", "Pi RPC returned an invalid queue update");
     }
+    const previous = this.#queueSteering;
     this.#queueSteering = steering;
     this.#queueFollowUp = followUp;
     const pending = this.#pendingSteer;
     if (!pending || pending.settled) return;
-    if (steering.includes(pending.text)) {
+    if (pending.queuedText === null) {
+      const added = this.#addedQueueEntries(previous, steering);
+      const addedText = added[0];
+      const only = steering[0];
+      if (added.length === 1 && addedText !== undefined) pending.queuedText = addedText;
+      else if (previous === null && steering.length === 1 && only !== undefined)
+        pending.queuedText = only;
+      else if (steering.includes(pending.text)) pending.queuedText = pending.text;
+    }
+    if (pending.queuedText !== null && steering.includes(pending.queuedText)) {
       pending.seenQueued = true;
       return;
     }
+    // clear_queue emits an empty queue update before its response. That is not consumption; the
+    // response decides whether only this message was removed.
+    if (pending.withdrawing) return;
     if (pending.seenQueued) pending.resolve();
   }
 
   #noteUserMessage(message: Record<string, unknown>): void {
     const pending = this.#pendingSteer;
     if (!pending || pending.settled) return;
-    if (userMessageText(message) === pending.text) pending.resolve();
+    if (userMessageText(message) === (pending.queuedText ?? pending.text)) pending.resolve();
   }
 
   /**
@@ -1259,20 +1294,23 @@ export class PiRpcSession {
   async #settlePendingSteer(): Promise<void> {
     const pending = this.#pendingSteer;
     if (!pending || pending.settled) return;
+    // A withdrawal already owns the queue snapshot and its response.
+    if (pending.withdrawing) return;
     // Admission is still in flight; the steer continuation decides once its response lands.
     if (this.#hasPendingCommand(["steer"])) return;
     const queued = this.#queueSteering;
-    if (queued === null) {
+    if (queued === null || pending.queuedText === null) {
       await this.#rejectPendingSteerUnknown(
         pending,
         "Pi did not report queue state for the steering message",
       );
       return;
     }
-    if (!queued.includes(pending.text)) {
+    if (queued.length !== 1 || queued[0] !== pending.queuedText) {
+      // clear_queue is all-or-nothing; it must not remove another client's steering input.
       await this.#rejectPendingSteerUnknown(
         pending,
-        "Pi steering message left the queue without reaching this Turn",
+        "Pi steering queue does not contain only this message",
       );
       return;
     }
@@ -1285,12 +1323,15 @@ export class PiRpcSession {
       return;
     }
     let response: Record<string, unknown>;
+    pending.withdrawing = true;
     try {
       response = await this.#send("clear_queue", {});
     } catch (error) {
+      pending.withdrawing = false;
       await this.#rejectPendingSteerUnknown(pending, `Pi clear_queue failed: ${message(error)}`);
       return;
     }
+    pending.withdrawing = false;
     const data = isRecord(response.data) ? response.data : null;
     const cleared = data ? stringArray(data.steering) : null;
     const followUp = data ? stringArray(data.followUp) : null;
@@ -1298,7 +1339,7 @@ export class PiRpcSession {
       cleared &&
       followUp &&
       cleared.length === 1 &&
-      cleared[0] === pending.text &&
+      cleared[0] === pending.queuedText &&
       followUp.length === 0
     ) {
       this.#queueSteering = [];
@@ -1497,6 +1538,9 @@ export class PiRpcSession {
       this.#compactionTurn = null;
       active.onEvent({ type: "compaction.completed", outcome: "cancelled" });
     }
+    const pendingSteer = this.#pendingSteer;
+    this.#pendingSteer = null;
+    pendingSteer?.reject(fault);
     this.#closeInteractions(active, "cancelled");
     if (active.origin === "autonomous") {
       this.#emitAutonomousTurn(active, {
@@ -2647,6 +2691,10 @@ export class PiRpcSession {
       pending.reject(error);
     }
     this.#pending.clear();
+    const pendingSteer = this.#pendingSteer;
+    this.#pendingSteer = null;
+    pendingSteer?.reject(error);
+    this.#queueSteering = null;
     const manual = this.#manualCompaction;
     this.#manualCompaction = null;
     manual?.reject(error);

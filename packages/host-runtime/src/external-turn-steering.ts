@@ -254,6 +254,8 @@ interface PendingSteer {
  */
 export class ExternalTurnSteering<Thread extends SteeringThread = SteeringThread> {
   readonly #pending = new Map<string, PendingSteer>();
+  /** Turns the user stopped while a presented steer was waiting for its natural end. */
+  readonly #interruptedTurns = new Set<string>();
   readonly #receipts = new Map<
     string,
     { fingerprint: string; settled: boolean; result: Promise<ExternalSteerStarted> }
@@ -458,9 +460,22 @@ export class ExternalTurnSteering<Thread extends SteeringThread = SteeringThread
   ): Promise<ExternalSteerStarted> {
     if (input.strictTarget)
       throw new ExternalSteerError(-32074, "External steering target is no longer active", true);
+    if (this.#interruptedTurns.delete(`${thread.id}\u0000${input.expectedTurnId}`))
+      throw new ExternalSteerError(
+        -32074,
+        "External steering target was stopped before the presented input could start",
+        true,
+      );
+    let failureReason: Error | null = null;
     const assertActive = (): void => {
+      if (failureReason) throw failureReason;
       if (this.#closed)
         throw new ExternalSteerError(-32074, "External steering connection is closed");
+      if (thread.persistenceError)
+        throw new ExternalSteerError(
+          -32074,
+          "Previous External Turn identity could not be persisted",
+        );
     };
     if (!thread.running && !thread.activeTurnId) {
       // The Turn ended while the refusal travelled: nothing is left to stop.
@@ -471,7 +486,6 @@ export class ExternalTurnSteering<Thread extends SteeringThread = SteeringThread
       throw new ExternalSteerError(-32074, "External steering target is no longer active", true);
     const terminal = Promise.withResolvers<TurnOutcome>();
     const failure = Promise.withResolvers<never>();
-    let failureReason: Error | null = null;
     const pending: PendingSteer = {
       turnId: input.expectedTurnId,
       strictTarget: false,
@@ -485,6 +499,8 @@ export class ExternalTurnSteering<Thread extends SteeringThread = SteeringThread
         failure.reject(error);
       },
     };
+    if (this.hasPending(thread.id))
+      throw new ExternalSteerError(-32072, "External Thread is already changing direction", true);
     this.#pending.set(thread.id, pending);
     const timeout = setTimeout(
       () =>
@@ -501,12 +517,13 @@ export class ExternalTurnSteering<Thread extends SteeringThread = SteeringThread
       const outcome = await Promise.race([terminal.promise, failure.promise]);
       clearTimeout(timeout);
       assertActive();
-      if (outcome.status === "failed") throw new ExternalSteerError(-32074, outcome.error.message);
-      if (thread.persistenceError)
+      if (outcome.status === "cancelled")
         throw new ExternalSteerError(
           -32074,
-          "Previous External Turn identity could not be persisted",
+          "External Turn was stopped before the presented input could start",
+          true,
         );
+      if (outcome.status === "failed") throw new ExternalSteerError(-32074, outcome.error.message);
       if (thread.running || thread.activeTurnId || thread.admittingTurnId)
         throw new ExternalSteerError(
           -32072,
@@ -545,6 +562,7 @@ export class ExternalTurnSteering<Thread extends SteeringThread = SteeringThread
   }
 
   interrupt(threadId: string, turnId: string): void {
+    this.#interruptedTurns.add(`${threadId}\u0000${turnId}`);
     if (this.#pending.get(threadId)?.turnId === turnId) {
       this.fault(
         threadId,
@@ -559,6 +577,7 @@ export class ExternalTurnSteering<Thread extends SteeringThread = SteeringThread
 
   close(): void {
     this.#closed = true;
+    this.#interruptedTurns.clear();
     for (const pending of this.#pending.values()) {
       pending.reject(
         new ExternalSteerError(-32074, "External steering connection closed before replacement"),
@@ -593,6 +612,8 @@ export class ExternalTurnSteering<Thread extends SteeringThread = SteeringThread
       },
     };
     // Register before cancel: an Adapter may publish its terminal event synchronously.
+    if (this.hasPending(thread.id))
+      throw new ExternalSteerError(-32072, "External Thread is already changing direction", true);
     this.#pending.set(thread.id, pending);
     const timeout = setTimeout(
       () =>

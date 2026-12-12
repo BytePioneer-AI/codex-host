@@ -587,6 +587,36 @@ describe("Pi RPC steer", () => {
     await rpc.close();
   });
 
+  it("matches a steer after Pi expands the input text before queueing it", async () => {
+    const fake = new FakePiProcess();
+    fake.steerTransform = (text) => `expanded: ${text}`;
+    const rpc = new PiRpcSession(
+      { cwd: process.cwd(), commandTimeoutMs: 2_000, closeTimeoutMs: 500 },
+      { spawn: () => fake as unknown as ChildProcessWithoutNullStreams },
+    );
+    await rpc.start();
+    const running = rpc.runTurn("run the tool", () => undefined);
+    await expect(rpc.steer("reply pong")).resolves.toBeUndefined();
+    await expect(running).resolves.toMatchObject({ text: "pong", cancelled: false });
+    expect(fake.steered).toEqual(["reply pong"]);
+    await rpc.close();
+  });
+
+  it("does not clear a steering queue that holds another client's input", async () => {
+    const fake = new FakePiProcess();
+    fake.steerOutcome = "queue-has-others";
+    const rpc = new PiRpcSession(
+      { cwd: process.cwd(), commandTimeoutMs: 2_000, closeTimeoutMs: 500 },
+      { spawn: () => fake as unknown as ChildProcessWithoutNullStreams },
+    );
+    await rpc.start();
+    const running = rpc.runTurn("run the tool", () => undefined);
+    await expect(rpc.steer("reply pong")).rejects.toBeInstanceOf(PiRpcSteerTargetEndedError);
+    expect(fake.clearQueueRequests).toBe(0);
+    await expect(running).resolves.toMatchObject({ text: "original answer", cancelled: false });
+    await rpc.close();
+  });
+
   it.each(["withdraw-with-others", "withdraw-empty", "no-queue"])(
     "reports an unknown steer outcome when clear_queue shows %s",
     async (outcome) => {
@@ -682,12 +712,20 @@ class FakePiProcess extends EventEmitter {
   exitCode: number | null = null;
   signalCode: NodeJS.Signals | null = null;
   readonly steered: string[] = [];
+  clearQueueRequests = 0;
   rejectSteer: string | null = null;
   entriesError: string | null = null;
   steerReceipt = "queued";
+  /** Simulate Pi's input hooks, skill expansion, or prompt templates changing the queued text. */
+  steerTransform: ((text: string) => string) | null = null;
   /** How the fake native side treats a queued steer at the Turn boundary. */
-  steerOutcome: "consume" | "withdraw" | "withdraw-with-others" | "withdraw-empty" | "no-queue" =
-    "consume";
+  steerOutcome:
+    | "consume"
+    | "withdraw"
+    | "withdraw-with-others"
+    | "withdraw-empty"
+    | "queue-has-others"
+    | "no-queue" = "consume";
   consumeDelayMs = 0;
   history: PiSessionHistory = { entries: [], leafId: null };
   #buffer = Buffer.alloc(0);
@@ -779,7 +817,9 @@ class FakePiProcess extends EventEmitter {
         setTimeout(() => this.#respond(command, { disposition: "queued" }), 10);
         return;
       }
-      const message = String(command.message);
+      const message = this.steerTransform
+        ? this.steerTransform(String(command.message))
+        : String(command.message);
       const finalAssistant = {
         role: "assistant",
         content: [{ type: "text", text: "original answer" }],
@@ -792,6 +832,7 @@ class FakePiProcess extends EventEmitter {
         return;
       }
       this.#queued.push(message);
+      if (this.steerOutcome === "queue-has-others") this.#queued.push("other client");
       this.#output({ type: "queue_update", steering: [...this.#queued], followUp: [] });
       this.#respond(command, { disposition: "queued" });
       if (this.steerOutcome !== "consume") {
@@ -820,6 +861,7 @@ class FakePiProcess extends EventEmitter {
       return;
     }
     if (command.type === "clear_queue") {
+      this.clearQueueRequests += 1;
       const steering =
         this.steerOutcome === "withdraw-with-others"
           ? [...this.#queued, "other client"]
@@ -827,6 +869,8 @@ class FakePiProcess extends EventEmitter {
             ? []
             : [...this.#queued];
       this.#queued = [];
+      // Real Pi 1.8.0 emits the empty queue update synchronously before the RPC response.
+      this.#output({ type: "queue_update", steering: [], followUp: [] });
       this.#respond(command, { steering, followUp: [] });
       return;
     }

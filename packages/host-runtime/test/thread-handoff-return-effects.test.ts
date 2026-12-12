@@ -1,4 +1,5 @@
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { mkdirSync, renameSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { JsonObject } from "@codexhost/protocol-core";
@@ -44,6 +45,7 @@ async function actors() {
   let onHistory: ((id: string) => void) | undefined;
   const roomLocks = new Map<string, Promise<unknown>>();
   let beforeReply: (() => Promise<void>) | undefined;
+  let onRoomChange: ((roomId: string) => void) | undefined;
   const watches = new DelegationWatchService({
     read: async ({ threadId }) => ({
       threadId,
@@ -71,7 +73,9 @@ async function actors() {
       },
       startTurn: async () => null,
       activeTurn: () => undefined,
-      changed() {},
+      changed(id) {
+        onRoomChange?.(id);
+      },
       diagnose() {},
     });
     const service = new ThreadHandoffReturns({
@@ -144,6 +148,9 @@ async function actors() {
     },
     setBeforeReply(fn: () => Promise<void>) {
       beforeReply = fn;
+    },
+    onRoomChange(fn?: (id: string) => void) {
+      onRoomChange = fn;
     },
     get service() {
       return host.service;
@@ -422,25 +429,114 @@ it.each(["after publication", "mail"] as const)(
   },
 );
 
+async function bindFormerSeat(h: Awaited<ReturnType<typeof actors>>, title: string) {
+  const { room } = await h.groups.create({
+    title,
+    defaultCwd: "/workspace",
+    members: [{ kind: "existing", threadId: original }],
+  });
+  const seat = { roomId: room.roomId, memberId: room.members[0]!.memberId };
+  await h.groups.rebindMember({ ...seat, threadId: next });
+  return seat;
+}
+
+it.each(["still bound", "removed"] as const)(
+  "checks the saved seat is %s when replaying a committed room write without its checkpoint",
+  async (state) => {
+    const h = await actors();
+    try {
+      const seat = await bindFormerSeat(h, "Former seat");
+      let journal: string | undefined;
+      h.setBeforeReply(async () => {
+        const directory = path.join(h.directory, "handoffs");
+        const name = (await readdir(directory)).find((file) => file.startsWith("pending-return-"));
+        if (!name) throw new Error("Expected a prepared handback journal");
+        journal = path.join(directory, name);
+        const checkpoint = journal;
+        h.onRoomChange((id) => {
+          if (id !== seat.roomId) return;
+          h.onRoomChange();
+          renameSync(checkpoint, checkpoint + ".prior");
+          mkdirSync(checkpoint);
+        });
+      });
+      const request = { ...params, rebindGroupMembers: true };
+      await expect(h.service.handback(request)).rejects.toThrow("was published");
+      const rebound = (await h.groups.get({ roomId: seat.roomId })).room!;
+      expect(rebound.members[0]).toMatchObject({
+        threadId: original,
+        handbackOperationId: expect.any(String),
+      });
+      await rm(journal!, { recursive: true });
+      await rename(journal! + ".prior", journal!);
+      if (state === "removed") await h.groups.removeMember(seat);
+      const saved = (await h.groups.get({ roomId: seat.roomId })).room!;
+      await h.restart();
+      const result = await h.service.handback(request);
+      if (state === "removed") {
+        expect(result.reboundGroups ?? []).toEqual([]);
+        expect(result.groupRebindFailures).toMatchObject([
+          { ...seat, message: expect.stringMatching(/seat changed/i) },
+        ]);
+      } else {
+        expect(result.reboundGroups).toMatchObject([seat]);
+        expect(result.groupRebindFailures ?? []).toEqual([]);
+      }
+      expect((await h.groups.get({ roomId: seat.roomId })).room).toEqual(saved);
+      expect(h.packets).toHaveLength(1);
+    } finally {
+      await h.close();
+    }
+  },
+);
+
+it("retries an unfinished room after its storage recovers without moving the first seat again", async () => {
+  const h = await actors();
+  try {
+    await bindFormerSeat(h, "First candidate");
+    await bindFormerSeat(h, "Second candidate");
+    const [first, second] = await h.repository.listGroupRooms();
+    const file = path.join(h.directory, "groups", second!.roomId + ".json");
+    h.setBeforeReply(async () => {
+      await rename(file, file + ".prior");
+      await mkdir(file);
+    });
+    const request = { ...params, rebindGroupMembers: true };
+    await expect(h.service.handback(request)).rejects.toThrow("was published");
+    const alreadySaved = (await h.groups.get({ roomId: first!.roomId })).room!;
+    expect(alreadySaved.members[0]).toMatchObject({
+      threadId: original,
+      handbackOperationId: expect.any(String),
+    });
+    expect(
+      (await h.repository.getPendingThreadHandoffReturn(original))?.effects?.groups,
+    ).toBeUndefined();
+    await rm(file, { recursive: true });
+    await rename(file + ".prior", file);
+    expect((await h.groups.get({ roomId: second!.roomId })).room?.members[0]?.threadId).toBe(next);
+    await h.restart();
+    const result = await h.service.handback(request);
+    expect(result.reboundGroups?.map((s) => s.roomId)).toEqual([first!.roomId, second!.roomId]);
+    expect(result.groupRebindFailures ?? []).toEqual([]);
+    expect((await h.groups.get({ roomId: first!.roomId })).room).toEqual(alreadySaved);
+    expect((await h.groups.get({ roomId: second!.roomId })).room?.members[0]?.threadId).toBe(
+      original,
+    );
+    expect(h.packets).toHaveLength(1);
+  } finally {
+    await h.close();
+  }
+});
+
 it("recovery preserves a manual replacement and ignores group seats created after publication", async () => {
   const h = await actors();
-  const bind = async (title: string) => {
-    const { room } = await h.groups.create({
-      title,
-      defaultCwd: "/workspace",
-      members: [{ kind: "existing", threadId: original }],
-    });
-    const seat = { roomId: room.roomId, memberId: room.members[0]!.memberId };
-    await h.groups.rebindMember({ ...seat, threadId: next });
-    return seat;
-  };
   try {
-    const existing = await bind("Existing");
+    const existing = await bindFormerSeat(h, "Existing");
     h.failAt("after publication");
     const request = { ...params, rebindGroupMembers: true };
     await expect(h.service.handback(request)).rejects.toThrow();
     await h.restart();
-    const newer = await bind("New");
+    const newer = await bindFormerSeat(h, "New");
     await h.groups.rebindMember({ ...existing, threadId: latest });
     const result = await h.service.handback(request);
     expect(result.reboundGroups ?? []).toEqual([]);

@@ -1839,6 +1839,7 @@ export class GroupRoomHost {
     try {
       rooms = input.returnSeats ? [] : await this.options.store.listGroupRooms();
     } catch (error) {
+      if (input.handbackOperationId) throw error;
       this.options.diagnose(error);
       return {
         reboundGroups: [],
@@ -1918,6 +1919,7 @@ export class GroupRoomHost {
             if (
               input.handbackOperationId &&
               member?.handbackOperationId === input.handbackOperationId &&
+              member.status !== "removed" &&
               member.hostId === undefined &&
               member.threadId === input.targetThread.threadId
             ) {
@@ -2040,6 +2042,12 @@ export class GroupRoomHost {
           failures.push(outcome.failure);
         }
       } catch (error) {
+        // A failed room write can be retried from the published handback's original seat list.
+        if (
+          input.handbackOperationId &&
+          !(error instanceof DelegationControlError && error.code === "INVALID_ARGUMENT")
+        )
+          throw error;
         this.options.diagnose(error);
         failures.push({
           roomId: candidate.roomId,

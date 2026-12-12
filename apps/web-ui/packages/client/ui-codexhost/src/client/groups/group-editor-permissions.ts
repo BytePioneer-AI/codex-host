@@ -44,13 +44,15 @@ export function findHighestPermissionModeId(
 export function reconcileDefaultHighestPermissionModes<T extends GroupEditorPermissionDraft>(
   drafts: readonly T[],
   permissionModes: GroupEditorPermissionModesByHarness,
+  keyOf?: (draft: T) => string,
 ): readonly T[] {
   let changed = false;
   const next = drafts.map((draft) => {
     if (draft.kind === "existing" || draft.permissionTouched === true || !draft.harnessId) {
       return draft;
     }
-    const modes = permissionModes.get(draft.harnessId);
+    const lookupKey = keyOf ? keyOf(draft) : draft.harnessId;
+    const modes = permissionModes.get(lookupKey);
     if (!Array.isArray(modes)) return draft;
     const highestModeId = findHighestPermissionModeId(modes);
     if (draft.permissionModeId === highestModeId) return draft;

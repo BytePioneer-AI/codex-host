@@ -534,11 +534,29 @@ export class GroupLiveObserver {
       changed = true;
     }
 
-    // 3. Allocate freed retain slots to active members without a ref, then recompute.
-    for (const [memberId, slot] of this.slots) {
-      if (!slot.activeTarget) continue;
+    // 3. Allocate freed retain slots to active members without a ref, prioritizing `needs-you`
+    // members so remote/local approval & question interactions stay hydrated even in large groups.
+    const activeEntries = Array.from(this.slots.entries()).filter(([, slot]) => slot.activeTarget);
+    activeEntries.sort(([, a], [, b]) => {
+      const aNeeds = a.pendingKind !== undefined ? 0 : 1;
+      const bNeeds = b.pendingKind !== undefined ? 0 : 1;
+      if (aNeeds !== bNeeds) return aNeeds - bNeeds;
+      return a.rosterIndex - b.rosterIndex;
+    });
+    for (const [memberId, slot] of activeEntries) {
       const hadRef = slot.ref !== null;
       if (!hadRef && this.sessions !== undefined) {
+        if (slot.pendingKind !== undefined && this.activeRetainCount() >= this.maxRetains()) {
+          const evictable = Array.from(this.slots.values()).find(
+            (candidate) =>
+              candidate.memberId !== memberId &&
+              candidate.ref !== null &&
+              candidate.pendingKind === undefined,
+          );
+          if (evictable !== undefined) {
+            this.releaseSlotRef(evictable);
+          }
+        }
         this.tryAttachRetain(slot);
       }
       const refAttached = !hadRef && slot.ref !== null;

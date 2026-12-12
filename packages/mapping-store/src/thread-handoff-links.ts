@@ -12,6 +12,13 @@ import {
   type ThreadHandoffUnlinkParams,
 } from "@codexhost/shared-contracts";
 import { z } from "zod";
+import {
+  PendingHandoffReturns,
+  UnconfirmedHandoffInjection,
+  handoffChainRevision,
+  threadHandoffComponentLinks,
+  type HandoffReturnContext,
+} from "./pending-handoff-returns.js";
 import { MappingStoreError } from "./mapping-store-error.js";
 import { readHandoffFile, writeHandoffFile } from "./thread-handoffs.js";
 
@@ -23,6 +30,7 @@ const entrySchema = z.discriminatedUnion("kind", [
   }),
   z.object({
     kind: z.literal("return"),
+    operationId: z.uuid().optional(),
     targetThreadId: hostThreadIdSchema,
     handoffReturn: threadHandoffReturnMetadataSchema,
   }),
@@ -34,11 +42,17 @@ const fileSchema = z.object({ formatVersion: z.literal(1), entries: z.array(entr
  * insertion order across native handoffs, plugin links and returns without duplicating it. */
 export class ThreadHandoffLinks {
   #entries: Entry[] = [];
+  readonly #pending: PendingHandoffReturns;
 
   constructor(
     private readonly file: string,
     private readonly native: () => ReadonlyMap<HostThreadId, ThreadHandoffMetadata>,
-  ) {}
+    private readonly externalReceipt: (
+      target: HostThreadId,
+    ) => { operationId: string; groupPosition?: number | undefined } | undefined,
+  ) {
+    this.#pending = new PendingHandoffReturns(path.dirname(file));
+  }
 
   async load(quarantine: string): Promise<void> {
     this.#entries = [];
@@ -132,15 +146,108 @@ export class ThreadHandoffLinks {
     return latest ? { ...latest } : null;
   }
 
+  async pendingReturn(target: HostThreadId) {
+    const op = await this.#pending.get(target);
+    if (
+      !op ||
+      this.#entries.some((entry) => entry.kind === "return" && entry.operationId === op.operationId)
+    )
+      return undefined;
+    if (!op.receipt && op.handoffReturn.targetHarnessId !== "codex") {
+      // The external queue and its operation receipt share one atomic Thread record write.
+      const saved = this.externalReceipt(target);
+      if (saved?.operationId !== op.operationId) return undefined;
+      op.receipt = saved.groupPosition === undefined ? {} : { groupPosition: saved.groupPosition };
+    }
+    return op;
+  }
+
   async saveReturn(
     targetThreadId: HostThreadId,
     handoffReturn: ThreadHandoffReturnMetadata,
-    beforeCommit?: () => Promise<void>,
-  ): Promise<void> {
-    await this.#write(
-      [...this.#ordered(), { kind: "return", targetThreadId, handoffReturn }],
-      beforeCommit,
-    );
+    inject?: (operationId: string) => Promise<number | void>,
+    context?: HandoffReturnContext,
+    confirmedOperationId?: string,
+  ): Promise<number | undefined> {
+    if (
+      context &&
+      context.chainRevision !==
+        handoffChainRevision(threadHandoffComponentLinks(targetThreadId, this.list()))
+    )
+      throw new MappingStoreError(
+        "MAPPING_CONFLICT",
+        "The handoff chain changed before the operation could publish. Reopen the preview.",
+      );
+    let op = await this.pendingReturn(targetThreadId);
+    if (op && context && confirmedOperationId === undefined)
+      throw new MappingStoreError(
+        "MAPPING_CONFLICT",
+        "An existing handback must be recovered first. Reopen the preview.",
+      );
+    if (op && op.handoffReturn.sourceThreadId !== handoffReturn.sourceThreadId)
+      throw new MappingStoreError(
+        "MAPPING_CONFLICT",
+        "A handback from a different source awaits publication.",
+      );
+    if (confirmedOperationId !== undefined && op?.operationId !== confirmedOperationId)
+      throw new MappingStoreError(
+        "MAPPING_CONFLICT",
+        "The pending handback changed. Reopen the conversation.",
+      );
+    if (op && !op.receipt && confirmedOperationId !== op.operationId)
+      throw new UnconfirmedHandoffInjection(
+        `Handback ${op.operationId} has no confirmed injection receipt. Check the target history before retrying.`,
+      );
+
+    if (!op && !inject) {
+      await this.#write([...this.#ordered(), { kind: "return", targetThreadId, handoffReturn }]);
+      return undefined;
+    }
+    if (!op) op = this.#pending.prepare(targetThreadId, handoffReturn, context);
+    const operation = op;
+    try {
+      await this.#write(
+        [
+          ...this.#ordered(),
+          {
+            kind: "return",
+            targetThreadId,
+            handoffReturn: operation.handoffReturn,
+            operationId: operation.operationId,
+          },
+        ],
+        async () => {
+          if (operation.receipt || confirmedOperationId) {
+            await this.#pending.accepted(operation, operation.receipt?.groupPosition);
+            return;
+          }
+          let position: number | void;
+          try {
+            await this.#pending.persist(operation);
+            position = await inject!(operation.operationId);
+          } catch (error) {
+            if (
+              !(error instanceof UnconfirmedHandoffInjection) &&
+              this.externalReceipt(targetThreadId)?.operationId !== operation.operationId
+            )
+              await this.#pending.clear(operation);
+            throw error;
+          }
+          await this.#pending.accepted(operation, position);
+        },
+      );
+    } catch (error) {
+      if (operation.receipt)
+        throw new MappingStoreError(
+          "IO_ERROR",
+          `Handback ${operation.operationId} was injected. Retry the original handback to finish publishing its record.`,
+          { cause: error },
+        );
+      throw error;
+    }
+    // The published operation ID also proves completion if journal cleanup fails or the process stops here.
+    await this.#pending.published(operation).catch(() => undefined);
+    return operation.receipt?.groupPosition;
   }
 
   async forgetNativeTarget(targetThreadId: HostThreadId): Promise<void> {
@@ -150,6 +257,7 @@ export class ThreadHandoffLinks {
   }
 
   async forget(threadId: HostThreadId): Promise<void> {
+    await this.#pending.forget(threadId);
     await this.#removeWhere((entry) => {
       if (entry.targetThreadId === threadId) return true;
       if (entry.kind === "native")

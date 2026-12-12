@@ -1,3 +1,4 @@
+import type { FileHandle } from "node:fs/promises";
 import type { JsonObject, JsonRpcRequest } from "@codexhost/protocol-core";
 import {
   THREAD_HANDOFF_CHAIN_METHOD,
@@ -15,16 +16,22 @@ import {
   type ThreadHandoffLinkParams,
   type ThreadHandoffReturnParams,
   type ThreadHandoffReturnResult,
+  type ThreadHandoffReturnMetadata,
   type ThreadHandoffUnlinkParams,
 } from "@codexhost/shared-contracts";
-import { MappingStoreError } from "@codexhost/mapping-store";
+import {
+  MappingStoreError,
+  handoffChainRevision,
+  threadHandoffComponentLinks,
+} from "@codexhost/mapping-store";
 import { ZodError } from "zod";
 import { DelegationControlError } from "./delegation-types.js";
 import { errorMessage, rpcEnvelope } from "./desktop-rpc.js";
 import type { ExternalThreadRepository } from "./external-thread-repository.js";
 import type { GroupRoomHost } from "./group-room-host.js";
+import { handbackRolloutCursor, rolloutContainsHandback } from "./native-handoff-receipt.js";
 import { gitOutput } from "./git-output.js";
-import { buildThreadHandoffChain, threadHandoffComponentLinks } from "./thread-handoff-chain.js";
+import { buildThreadHandoffChain } from "./thread-handoff-chain.js";
 import {
   buildHandoffReturn,
   returnDeparture,
@@ -51,7 +58,13 @@ interface ReturnHost {
   local(threadId: HostThreadId): Promise<boolean>;
   history(threadId: HostThreadId, cutoffMs?: number): Promise<ReturnHistory>;
   children(threadId: HostThreadId): Promise<HandoffChild[]>;
-  inject(target: ReturnHistory, text: string, rebindGroupMembers: boolean): Promise<number | void>;
+  nativeRollout(threadId: HostThreadId): Promise<FileHandle | undefined>;
+  inject(
+    target: ReturnHistory,
+    text: string,
+    rebindGroupMembers: boolean,
+    operationId: string,
+  ): Promise<number | void>;
   changed(threadId: HostThreadId): void;
   notify?(source: string, target: string, runningChildren: readonly string[]): Promise<void>;
   diagnose(error: unknown): void;
@@ -170,10 +183,49 @@ export class ThreadHandoffReturns {
           member.formerThreadIds?.includes(target.threadId),
       ),
     );
-    return { source, target, children, preview: { ...packet, canRebindGroupMembers } };
+    return {
+      source,
+      target,
+      children,
+      revision: handoffChainRevision(links),
+      preview: { ...packet, canRebindGroupMembers },
+    };
+  }
+
+  async #pending(params: ThreadHandoffReturnParams) {
+    const op = await this.host.repository.getPendingThreadHandoffReturn(params.targetThreadId);
+    if (!op) return undefined;
+    const context = op.context;
+    const links = threadHandoffComponentLinks(
+      params.targetThreadId,
+      await this.host.repository.listHandoffLinks(),
+    );
+    if (
+      !context ||
+      op.handoffReturn.sourceThreadId !== params.sourceThreadId ||
+      (params.lastTurnId !== undefined && params.lastTurnId !== context.lastTurnId) ||
+      context.chainRevision !== handoffChainRevision(links)
+    )
+      throw new DelegationControlError(
+        "CONFLICT",
+        `Handback ${op.operationId} from thread://${op.handoffReturn.sourceThreadId} to thread://${op.targetThreadId} awaits publication. Check the chain head and retry the original source Turn.`,
+      );
+    await Promise.all([
+      this.#requireLocal(params.sourceThreadId),
+      this.#requireLocal(params.targetThreadId),
+    ]);
+    return { ...op, context };
   }
 
   async preview(params: ThreadHandoffReturnParams) {
+    const pending = await this.#pending(params);
+    if (pending)
+      return {
+        handoffReturn: pending.handoffReturn,
+        ...(pending.context.lastTurnId ? { lastTurnId: pending.context.lastTurnId } : {}),
+        legCount: pending.context.legCount,
+        canRebindGroupMembers: pending.context.rebindGroupMembers,
+      };
     return (await this.#prepare(params)).preview;
   }
 
@@ -185,9 +237,57 @@ export class ThreadHandoffReturns {
         rebindGroupMembers: params.rebindGroupMembers === true,
       });
       try {
-        const { source, target, children, preview } = await this.#prepare(params);
+        const pending = await this.#pending(params);
+        if (pending) {
+          if (params.lastTurnId === undefined && pending.context.lastTurnId !== undefined) {
+            const source = await this.host.history(sourceThreadId);
+            if (source.turns.at(-1)?.id !== pending.context.lastTurnId)
+              throw new DelegationControlError(
+                "CONFLICT",
+                `Source progress changed. Reopen the handback preview or retry with --last-turn-id ${pending.context.lastTurnId} to publish the previously accepted packet.`,
+              );
+          }
+          if ((params.rebindGroupMembers === true) !== pending.context.rebindGroupMembers)
+            throw new DelegationControlError(
+              "CONFLICT",
+              "Retry the pending handback with its original group seat setting.",
+            );
+          if (!pending.receipt) {
+            const cursor = pending.context.nativeCursor;
+            const recorded =
+              cursor &&
+              (await this.host
+                .nativeRollout(targetThreadId)
+                .then((file) =>
+                  rolloutContainsHandback(file, cursor, pending.handoffReturn.preview),
+                )
+                .catch(() => false));
+            if (!recorded)
+              throw new DelegationControlError(
+                "CONFLICT",
+                `Codex did not confirm handback ${pending.operationId}. Check thread://${targetThreadId} for the packet shown in the preview. No second injection was attempted.`,
+              );
+          }
+          const position = await this.host.repository.saveThreadHandoffReturn(
+            targetThreadId,
+            pending.handoffReturn,
+            undefined,
+            pending.context,
+            pending.operationId,
+          );
+          return await this.#finish(
+            params,
+            pending.handoffReturn,
+            pending.context.runningChildren,
+            position,
+          );
+        }
+        const { source, target, children, preview, revision } = await this.#prepare(params);
         const { handoffReturn } = preview;
-        let handbackInjection: number | void = undefined;
+        const runningChildren = children
+          .filter((child) => child.status === "running")
+          .map((child) => child.threadId);
+        let handbackInjection: number | undefined;
         const reservations = this.host.reservations;
         if (reservations.has(sourceThreadId) || reservations.has(targetThreadId))
           throw new DelegationControlError("THREAD_BUSY", "A handback is already in progress.");
@@ -219,15 +319,30 @@ export class ThreadHandoffReturns {
                 "Thread history changed while preparing the handback. Reopen the preview.",
               );
           }
-          await this.host.repository.saveThreadHandoffReturn(
+          const nativeCursor =
+            target.harnessId === "codex"
+              ? await this.host
+                  .nativeRollout(targetThreadId)
+                  .then(handbackRolloutCursor)
+                  .catch(() => undefined)
+              : undefined;
+          handbackInjection = await this.host.repository.saveThreadHandoffReturn(
             targetThreadId,
             handoffReturn,
-            async () => {
-              handbackInjection = await this.host.inject(
+            (operationId) =>
+              this.host.inject(
                 target,
                 handoffReturn.preview,
                 params.rebindGroupMembers === true,
-              );
+                operationId,
+              ),
+            {
+              chainRevision: revision,
+              legCount: preview.legCount,
+              lastTurnId: preview.lastTurnId,
+              runningChildren,
+              rebindGroupMembers: params.rebindGroupMembers === true,
+              nativeCursor,
             },
           );
         } finally {
@@ -235,36 +350,42 @@ export class ThreadHandoffReturns {
           reservations.delete(targetThreadId);
           released.resolve();
         }
-        this.host.changed(targetThreadId);
-        this.host.changed(sourceThreadId);
-        const result: ThreadHandoffReturnResult = { threadId: targetThreadId, handoffReturn };
-        if (params.rebindGroupMembers) {
-          try {
-            const { reboundGroups, failures } = await this.host.groups.rebindThreadsForHandoff({
-              sourceThreadId,
-              targetThread: { threadId: targetThreadId, harnessId: target.harnessId },
-              returnToFormerSeat: true,
-              ...(typeof handbackInjection === "number" ? { handbackInjection } : {}),
-            });
-            if (reboundGroups.length) result.reboundGroups = reboundGroups;
-            if (failures.length) result.groupRebindFailures = failures;
-          } catch (error) {
-            this.host.diagnose(error);
-            result.groupRebindFailures = [{ message: errorMessage(error) }];
-          }
-        }
-        await this.host
-          .notify?.(
-            sourceThreadId,
-            targetThreadId,
-            children.filter((c) => c.status === "running").map((c) => c.threadId),
-          )
-          .catch(this.host.diagnose);
-        return result;
+        return await this.#finish(params, handoffReturn, runningChildren, handbackInjection);
       } finally {
         release();
       }
     });
+  }
+
+  async #finish(
+    params: ThreadHandoffReturnParams,
+    handoffReturn: ThreadHandoffReturnMetadata,
+    runningChildren: readonly string[],
+    handbackInjection: number | undefined,
+  ): Promise<ThreadHandoffReturnResult> {
+    const { sourceThreadId, targetThreadId } = params;
+    this.host.changed(targetThreadId);
+    this.host.changed(sourceThreadId);
+    const result: ThreadHandoffReturnResult = { threadId: targetThreadId, handoffReturn };
+    if (params.rebindGroupMembers) {
+      try {
+        const { reboundGroups, failures } = await this.host.groups.rebindThreadsForHandoff({
+          sourceThreadId,
+          targetThread: { threadId: targetThreadId, harnessId: handoffReturn.targetHarnessId },
+          returnToFormerSeat: true,
+          ...(typeof handbackInjection === "number" ? { handbackInjection } : {}),
+        });
+        if (reboundGroups.length) result.reboundGroups = reboundGroups;
+        if (failures.length) result.groupRebindFailures = failures;
+      } catch (error) {
+        this.host.diagnose(error);
+        result.groupRebindFailures = [{ message: errorMessage(error) }];
+      }
+    }
+    await this.host
+      .notify?.(sourceThreadId, targetThreadId, runningChildren)
+      .catch(this.host.diagnose);
+    return result;
   }
 
   async handle(request: JsonRpcRequest): Promise<JsonObject> {
@@ -296,7 +417,9 @@ export class ThreadHandoffReturns {
           ? "INVALID_ARGUMENT"
           : error instanceof DelegationControlError
             ? error.code
-            : "INTERNAL_ERROR";
+            : error instanceof MappingStoreError && error.code === "MAPPING_CONFLICT"
+              ? "CONFLICT"
+              : "INTERNAL_ERROR";
       const message =
         error instanceof ZodError ? "Invalid Thread handoff parameters." : errorMessage(error);
       return rpcEnvelope(request, {

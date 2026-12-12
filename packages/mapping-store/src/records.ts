@@ -104,6 +104,10 @@ const storedThreadCoreV1Shape = {
     .catch(undefined),
   /** How many held texts were released. A Turn releases by position, never by content. */
   releasedInjectedTexts: z.number().int().nonnegative().optional().catch(undefined),
+  /** Kept after queue consumption to prove that this handback already reached the Thread. */
+  lastHandoffInjection: z
+    .object({ operationId: z.uuid(), groupPosition: z.int().positive().optional() })
+    .optional(),
   /** One-based queue position of a handback that may be delivered to a restored group seat. */
   pendingGroupHandback: z.int().positive().optional().catch(undefined),
   /**

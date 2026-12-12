@@ -1,10 +1,11 @@
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
 import {
   harnessIdSchema,
   hostThreadIdSchema,
+  hostTurnIdSchema,
   nativeSessionRefSchema,
   threadHandoffMetadataSchema,
   threadHandoffReturnMetadataSchema,
@@ -177,6 +178,110 @@ describe("Mapping Store thread handoffs", () => {
     await reopened.saveThreadHandoff(middle, first);
     expect(await reopened.listHandoffLinks()).toEqual([...links.slice(1), links[0]]);
     await reopened.close();
+  });
+
+  it("publishes a previously injected handback once when the link rename is retried after restart", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "codexhost-handback-recovery-"));
+    temporaryDirectories.push(directory);
+    const first = await openStore(directory, "first");
+    const target = hostThreadIdSchema.parse("original");
+    const handback = threadHandoffReturnMetadataSchema.parse({
+      sourceThreadId: "successor",
+      sourceHarnessId: piHarness,
+      targetHarnessId: codexHarness,
+      includedTurns: 1,
+      omittedTurns: 0,
+      createdAtMs: 100,
+      preview: "Reviewed the plan",
+    });
+    const delivered: string[] = [];
+    const linksFile = path.join(directory, "handoffs", "links.json");
+    try {
+      await expect(
+        first.saveThreadHandoffReturn(target, handback, async () => {
+          delivered.push(handback.preview);
+          // A directory at the destination prevents publishing the edge after injection.
+          await mkdir(linksFile);
+        }),
+      ).rejects.toThrow();
+      expect(await first.getThreadHandoffReturn(target)).toBeNull();
+    } finally {
+      await first.close();
+    }
+    await rm(linksFile, { recursive: true });
+    const reopened = await openStore(directory, "second");
+    try {
+      await reopened.saveThreadHandoffReturn(
+        target,
+        { ...handback, createdAtMs: 200 },
+        async () => {
+          delivered.push(handback.preview);
+        },
+      );
+      expect(delivered).toEqual([handback.preview]);
+      expect(await reopened.getThreadHandoffReturn(target)).toEqual(handback);
+      expect(await reopened.listHandoffLinks()).toEqual([
+        {
+          kind: "return",
+          targetThreadId: target,
+          sourceThreadId: handback.sourceThreadId,
+          createdAtMs: handback.createdAtMs,
+        },
+      ]);
+    } finally {
+      await reopened.close();
+    }
+  });
+
+  it("uses the external queue receipt even after the packet was consumed and the Host restarted", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "handback-queue-recovery-"));
+    temporaryDirectories.push(directory);
+    const store = await openStore(directory, "first");
+    const target = await createExternalThread(store, "original");
+    const handback = threadHandoffReturnMetadataSchema.parse({
+      sourceThreadId: "successor",
+      sourceHarnessId: codexHarness,
+      targetHarnessId: piHarness,
+      includedTurns: 1,
+      omittedTurns: 0,
+      createdAtMs: 100,
+      preview: "Checked",
+    });
+    const delivered: string[] = [];
+    try {
+      await expect(
+        store.saveThreadHandoffReturn(target, handback, async (id) => {
+          const record = await store.appendPendingInjectedText(
+            target,
+            [handback.preview],
+            true,
+            id,
+          );
+          expect(record.lastHandoffInjection?.groupPosition).toBe(1);
+          delivered.push(handback.preview);
+          throw new Error("Restarted before the journal recorded acceptance");
+        }),
+      ).rejects.toThrow("Restarted");
+      await store.consumePendingInjectedText(target, 1, {
+        hostTurnId: hostTurnIdSchema.parse("next-turn"),
+        length: 7,
+        sha256: "a".repeat(64),
+      });
+      expect((await store.getThread(target))?.pendingInjectedText).toBeUndefined();
+    } finally {
+      await store.close();
+    }
+    const reopened = await openStore(directory, "second");
+    try {
+      const position = await reopened.saveThreadHandoffReturn(target, handback, async () => {
+        delivered.push(handback.preview);
+      });
+      expect(position).toBe(1);
+      expect(delivered).toEqual(["Checked"]);
+      expect(await reopened.getThreadHandoffReturn(target)).toEqual(handback);
+    } finally {
+      await reopened.close();
+    }
   });
 
   it("keeps one source per target and permits only its registering provider to remove it", async () => {

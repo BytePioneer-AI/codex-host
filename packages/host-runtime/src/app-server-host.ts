@@ -191,6 +191,7 @@ import type {
   HarnessUsageStatisticsAdapter,
 } from "@codexhost/harness-adapter/plugin";
 import {
+  UnconfirmedHandoffInjection,
   storedThreadMetadataV1Schema,
   type StoredSectionPlacementV1,
   type StoredThreadSection,
@@ -281,6 +282,7 @@ import {
   injectOfficialHandoff,
 } from "./thread-handoff-executor.js";
 import { relatedRelationFromNativeThread } from "./native-client-channel.js";
+import { openNativeRollout } from "./native-rollout.js";
 import { nativeHandoffTurnTimes } from "./native-handoff-turn-times.js";
 import { ThreadHandoffReturns, returnMethods } from "./thread-handoff-return.js";
 import type { ReturnHistory, HandoffChild } from "./thread-handoff-return-package.js";
@@ -2007,7 +2009,14 @@ export class AppServerHost {
       local: (id) => this.#hasLocalThread(id),
       history: (id, cutoffMs) => this.#readHandoffReturnHistory(id, cutoffMs),
       children: (id) => this.#handoffChildren(id),
-      inject: async (target, text, rebindGroupMembers) => {
+      nativeRollout: async (threadId) => {
+        const row = await this.#readLocalNativeThread(threadId);
+        if (typeof row?.path !== "string") return undefined;
+        return (
+          await openNativeRollout(this.#officialRuntimeScope.permanentHome, threadId, row.path)
+        )?.file;
+      },
+      inject: async (target, text, rebindGroupMembers, operationId) => {
         if (target.harnessId === "codex") {
           const resumed = await this.#requestOfficial("thread/resume", {
             threadId: target.threadId,
@@ -2021,7 +2030,20 @@ export class AppServerHost {
           if (officialThreadBusy(thread) || this.#threadHasInteractions(target.threadId))
             throw new DelegationControlError("THREAD_BUSY", "The target Thread must be idle.");
           await injectOfficialHandoff(
-            (method, params) => this.#requestOfficial(method, params),
+            async (method, params) => {
+              let dispatched = false;
+              try {
+                return await this.#requestOfficial(method, params, true, () => {
+                  dispatched = true;
+                });
+              } catch (error) {
+                if (!dispatched) throw error;
+                throw new UnconfirmedHandoffInjection(
+                  `Codex did not confirm handback ${operationId}. Reopen the preview to check the target's recorded history.`,
+                  { cause: error },
+                );
+              }
+            },
             target.threadId,
             text,
           );
@@ -2030,10 +2052,11 @@ export class AppServerHost {
             target.threadId,
             [text],
             rebindGroupMembers,
+            operationId,
           );
           const live = this.#externalRuntime.get(target.threadId);
           if (live) live.record = record;
-          return record.pendingGroupHandback;
+          return record.lastHandoffInjection?.groupPosition;
         }
       },
       changed: (id) => this.clientEvents.changed(id, "codexhost/thread/tree/changed"),

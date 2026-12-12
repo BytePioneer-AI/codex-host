@@ -1,32 +1,10 @@
+import { threadHandoffComponentLinks } from "@codexhost/mapping-store";
 import {
   THREAD_HANDOFF_CHAIN_MAX_THREADS,
   type HostThreadId,
   type ThreadHandoffChainLink,
   type ThreadHandoffChainResult,
 } from "@codexhost/shared-contracts";
-
-/** Edges are undirected for membership. Keep their creation order to resolve tied receipts. */
-export function threadHandoffComponentLinks(
-  threadId: HostThreadId,
-  links: readonly ThreadHandoffChainLink[],
-): ThreadHandoffChainLink[] {
-  const neighbors = new Map<HostThreadId, HostThreadId[]>();
-  for (const { sourceThreadId, targetThreadId } of links) {
-    for (const [a, b] of [
-      [sourceThreadId, targetThreadId],
-      [targetThreadId, sourceThreadId],
-    ] as const) {
-      const adjacent = neighbors.get(a);
-      if (adjacent) adjacent.push(b);
-      else neighbors.set(a, [b]);
-    }
-  }
-  const members = new Set([threadId]);
-  for (const id of members) {
-    for (const neighbor of neighbors.get(id) ?? []) members.add(neighbor);
-  }
-  return links.filter((link) => members.has(link.targetThreadId));
-}
 
 export function buildThreadHandoffChain(
   threadId: HostThreadId,

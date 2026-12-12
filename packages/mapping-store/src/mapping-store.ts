@@ -89,6 +89,7 @@ import {
 } from "./lock-file.js";
 
 import { MappingStoreError } from "./mapping-store-error.js";
+import type { HandoffReturnContext } from "./pending-handoff-returns.js";
 import { ThreadHandoffLinks } from "./thread-handoff-links.js";
 
 export { MappingStoreError, type MappingStoreErrorCode } from "./mapping-store-error.js";
@@ -395,6 +396,7 @@ export class MappingStore {
     this.#handoffLinks = new ThreadHandoffLinks(
       path.join(this.#handoffsDirectory, "links.json"),
       () => this.#threadHandoffs,
+      (target) => this.#records.get(target)?.lastHandoffInjection,
     );
     this.#backupsDirectory = path.join(this.#directory, "backups");
     this.#quarantineDirectory = path.join(this.#directory, "quarantine");
@@ -1366,11 +1368,16 @@ export class MappingStore {
     hostThreadId: HostThreadId,
     texts: readonly string[],
     forHandbackSeat?: boolean,
+    operationId?: string,
   ): Promise<StoredThreadRecordV1> {
     return this.#update(
       hostThreadId,
       (current) => {
-        if (texts.length === 0) return null;
+        if (
+          texts.length === 0 ||
+          (operationId && current.lastHandoffInjection?.operationId === operationId)
+        )
+          return null;
         const pending = [...(current.pendingInjectedText ?? []), ...texts];
         if (pending.length > MAX_PENDING_INJECTED_TEXTS) {
           throw new MappingStoreError(
@@ -1382,6 +1389,13 @@ export class MappingStore {
         if (forHandbackSeat)
           next.pendingGroupHandback = (current.releasedInjectedTexts ?? 0) + pending.length;
         else if (forHandbackSeat === false) delete next.pendingGroupHandback;
+        if (operationId)
+          next.lastHandoffInjection = {
+            operationId,
+            ...(next.pendingGroupHandback === undefined
+              ? {}
+              : { groupPosition: next.pendingGroupHandback }),
+          };
         return next;
       },
       true,
@@ -1651,15 +1665,32 @@ export class MappingStore {
     return this.#handoffLinks.latestReturn(targetThreadId);
   }
 
+  async getPendingThreadHandoffReturn(targetThreadId: HostThreadId) {
+    this.#requireInitialized();
+    // Wait for an in-flight writer before interpreting a missing external queue receipt.
+    await this.#globalWriteTail;
+    return this.#handoffLinks.pendingReturn(targetThreadId);
+  }
+
   async saveThreadHandoffReturn(
     targetThreadId: HostThreadId,
     handback: ThreadHandoffReturnMetadata,
-    beforeCommit?: () => Promise<void>,
-  ): Promise<void> {
+    inject?: (operationId: string) => Promise<number | void>,
+    context?: HandoffReturnContext,
+    confirmedOperationId?: string,
+  ): Promise<number | undefined> {
     this.#requireInitialized();
-    await this.#enqueue(() =>
-      this.#handoffLinks.saveReturn(targetThreadId, handback, beforeCommit),
-    );
+    let position: number | undefined;
+    await this.#enqueue(async () => {
+      position = await this.#handoffLinks.saveReturn(
+        targetThreadId,
+        handback,
+        inject,
+        context,
+        confirmedOperationId,
+      );
+    });
+    return position;
   }
 
   /** Drop incoming and outgoing records for a deleted official or external Thread. */

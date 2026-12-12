@@ -27,6 +27,7 @@ import {
   type StoredSectionPlacementV1,
   type StoredThreadHandoffV1,
   type StoredThreadRecordV1,
+  type HandoffReturnContext,
   type StoredThreadSummaryV1,
   type StoredTurnMappingV1,
   type StoredTurnTimingV1,
@@ -130,6 +131,7 @@ export interface ExternalThreadStore extends GroupRoomStore {
     hostThreadId: HostThreadId,
     texts: readonly string[],
     forHandbackSeat?: boolean,
+    operationId?: string,
   ): Promise<StoredThreadRecordV1>;
   consumePendingInjectedText(
     hostThreadId: HostThreadId,
@@ -155,6 +157,7 @@ export interface ExternalThreadStore extends GroupRoomStore {
   listHandoffLinks?: MappingStore["listHandoffLinks"];
   linkThreadHandoff?: MappingStore["linkThreadHandoff"];
   unlinkThreadHandoff?: MappingStore["unlinkThreadHandoff"];
+  getPendingThreadHandoffReturn?: MappingStore["getPendingThreadHandoffReturn"];
   getThreadHandoffReturn?: MappingStore["getThreadHandoffReturn"];
   saveThreadHandoffReturn?: MappingStore["saveThreadHandoffReturn"];
   removeHandoffLinksForThread?: MappingStore["removeHandoffLinksForThread"];
@@ -439,14 +442,26 @@ export class ExternalThreadRepository {
     return this.store.getThreadHandoffReturn(parsed.data);
   }
 
+  async getPendingThreadHandoffReturn(targetThreadId: HostThreadId) {
+    return this.store.getPendingThreadHandoffReturn?.(targetThreadId);
+  }
+
   async saveThreadHandoffReturn(
     targetThreadId: HostThreadId,
     handoffReturn: ThreadHandoffReturnMetadata,
-    beforeCommit?: () => Promise<void>,
-  ): Promise<void> {
+    inject?: (operationId: string) => Promise<number | void>,
+    context?: HandoffReturnContext,
+    confirmedOperationId?: string,
+  ): Promise<number | undefined> {
     if (!this.store.saveThreadHandoffReturn)
       throw new Error("Thread handoff return storage is unavailable");
-    await this.store.saveThreadHandoffReturn(targetThreadId, handoffReturn, beforeCommit);
+    return this.store.saveThreadHandoffReturn(
+      targetThreadId,
+      handoffReturn,
+      inject,
+      context,
+      confirmedOperationId,
+    );
   }
 
   async removeHandoffLinksForThread(threadId: string): Promise<void> {
@@ -572,8 +587,9 @@ export class ExternalThreadRepository {
     hostThreadId: HostThreadId,
     texts: readonly string[],
     forHandbackSeat?: boolean,
+    operationId?: string,
   ): Promise<StoredThreadRecordV1> {
-    return this.store.appendPendingInjectedText(hostThreadId, texts, forHandbackSeat);
+    return this.store.appendPendingInjectedText(hostThreadId, texts, forHandbackSeat, operationId);
   }
 
   consumePendingInjectedText(

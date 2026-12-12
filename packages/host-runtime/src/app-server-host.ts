@@ -3557,7 +3557,7 @@ export class AppServerHost {
         request.method,
       )
     ) {
-      await this.#writer.json(rpcError(request, -32072, "Thread handback is in progress."));
+      await this.#writer.json(rpcEnvelope(request, { error: handbackBusyError }));
       return;
     }
     // Desktop's extension create wraps the ordinary thread/start parameters.
@@ -4301,6 +4301,10 @@ export class AppServerHost {
       if (request.method === "turn/start") {
         this.#pendingOfficialTurnStarts.delete(request.id);
         this.#signalActiveWorkChanged();
+      }
+      if (error instanceof OfficialAdmissionError && error.code === "busy") {
+        await this.#writer.json(rpcEnvelope(request, { error: handbackBusyError }));
+        return;
       }
       await this.#writer.json(
         error instanceof DelegationControlError

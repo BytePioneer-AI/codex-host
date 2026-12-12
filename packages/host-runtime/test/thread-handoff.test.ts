@@ -1,5 +1,5 @@
 import { execFileSync, type spawn } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -549,7 +549,7 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
           if (!thread) {
             if (message.id !== undefined) {
               official.stdout.write(
-                `${JSON.stringify({ id: message.id, error: { code: -32000, message: "Not found" } })}\n`,
+                `${JSON.stringify({ id: message.id, error: { code: -32000, message: "Thread not found" } })}\n`,
               );
             }
             continue;
@@ -947,191 +947,203 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
     },
   );
 
-  it("applies one native return and rejects concurrent automatic delivery as retryable before turn/start", async () => {
-    let delegation!: DelegationControlRegistration;
-    const fixture = createFixture({
-      externalOnly: true,
-      onDelegationApi(api) {
-        delegation = api;
-        return undefined;
-      },
-    });
-    cleanups.push(() => stopFixture(fixture));
-    const o = "handoff-origin",
-      n = "handoff-successor";
-    const cutoff = Date.now() - 4000;
-    const cwd = mkdtempSync(path.join(fixture.mappingStoreDirectory, "work-"));
-    const git = (...args: string[]) =>
-      execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
-    git("init", "--quiet", "-b", "draft");
-    writeFileSync(path.join(cwd, "notes.txt"), "Initial draft\n");
-    git("add", "--", "notes.txt");
-    git(
-      "-c",
-      "user.name=Example",
-      "-c",
-      "user.email=test@example.invalid",
-      "-c",
-      "commit.gpgsign=false",
-      "-c",
-      "core.hooksPath=",
-      "commit",
-      "--quiet",
-      "-m",
-      "Initial draft",
-    );
-    writeFileSync(path.join(cwd, "notes.txt"), "Initial draft\nReview notes\n");
-    const native = (id: string, time: number) => ({
-      id,
-      cwd,
-      status: { type: "idle" },
-      turns: [
-        {
-          ...makeTurn(1, id === o ? "Draft" : "Review", id === o ? "Prior work" : "New progress"),
-          completedAt: Math.floor(time / 1000),
+  it.each(["Desktop", "Web"] as const)(
+    "rejects a reserved native %s start before dispatch and forwards after handback",
+    async (surface) => {
+      let delegation!: DelegationControlRegistration;
+      const fixture = createFixture({
+        externalOnly: surface === "Web",
+        onDelegationApi(api) {
+          delegation = api;
+          return undefined;
         },
-      ],
-    });
-    let releaseInjection!: () => void;
-    const holdInjection = new Promise<void>((resolve) => {
-      releaseInjection = resolve;
-    });
-    const state = {
-      holdInjection,
-      threads: new Map<string, JsonObject>([
-        [o, native(o, cutoff - 2000)],
-        [n, native(n, cutoff + 2000)],
-      ]),
-      counter: 0,
-      deleted: [],
-      injected: [] as { threadId: string; items: unknown }[],
-      renamed: [],
-      startedParams: [],
-    };
-    attachOfficialResponder(fixture.official, state);
-    const calls: string[] = [];
-    const nativeTurnParams: JsonObject[] = [];
-    fixture.official.stdin.on("data", (chunk: Buffer) => {
-      for (const line of chunk.toString().trim().split("\n")) {
-        const request = JSON.parse(line);
-        calls.push(request.method);
-        if (request.method === "turn/start") nativeTurnParams.push(request.params);
-      }
-    });
-    expect(
-      (
-        await callDesktop(fixture, 1, THREAD_HANDOFF_LINK_METHOD, {
-          sourceThreadId: o,
-          targetThreadId: n,
-          provider: "example-plugin",
-          createdAtMs: cutoff,
-        })
-      ).result,
-    ).toEqual({});
-    state.threads.set("review-child", {
-      ...native("review-child", cutoff),
-      name: "Independent review",
-      attachedToThreadId: n,
-      status: { type: "active", activeFlags: [] },
-    });
-    fixture.official.stdout.write(
-      JSON.stringify({
-        method: "turn/started",
-        params: {
-          threadId: "review-child",
-          turn: { id: "review-turn", status: "inProgress", items: [] },
-        },
-      }) + "\n",
-    );
-    const params = { sourceThreadId: n, targetThreadId: o };
-    const preview = await callDesktop(fixture, 2, THREAD_HANDOFF_RETURN_PREVIEW_METHOD, params);
-    expect(preview.error).toBeUndefined();
-    expect(
-      (preview.result as { handoffReturn: { preview: string } }).handoffReturn.preview,
-    ).toContain("Independent review · codex · running: thread://review-child");
-    expect(preview.result).toMatchObject({ legCount: 1, lastTurnId: "turn-1" });
-    const stale = await callDesktop(fixture, 3, THREAD_HANDOFF_RETURN_METHOD, {
-      ...params,
-      lastTurnId: "stale",
-    });
-    expect(stale.error).toMatchObject({ data: { code: "CONFLICT" } });
-    for (const method of [THREAD_HANDOFF_RETURN_METHOD, THREAD_HANDOFF_RETURN_PREVIEW_METHOD]) {
-      expect(
-        await fixture.host.handleClientRequest(method, { ...params, lastTurnId: "obsolete" }),
-      ).toMatchObject({
-        error: { data: { code: "CONFLICT" } },
       });
-    }
-    expect(state.injected).toHaveLength(0);
-
-    const returning = Promise.all(
-      [4, 5].map((id) =>
-        callDesktop(fixture, id, THREAD_HANDOFF_RETURN_METHOD, { ...params, lastTurnId: "turn-1" }),
-      ),
-    );
-    let concurrent;
-    try {
-      await vi.waitFor(() => expect(state.injected).toHaveLength(1));
-      await expect(
-        delegation.send({
-          threadId: o,
-          message: "Watch notification",
-          [AUTOMATIC_THREAD_DELIVERY]: true,
-        }),
-      ).rejects.toMatchObject({ code: "THREAD_BUSY" });
-      await expect(
-        fixture.host.handleClientRequest("turn/start", {
-          threadId: o,
-          input: [{ type: "text", text: "Remote room update" }],
-        }),
-      ).resolves.toMatchObject({ error: { data: { code: "THREAD_BUSY", notStarted: true } } });
-      concurrent = await callDesktop(fixture, 7, "turn/start", {
-        threadId: o,
-        input: [{ type: "text", text: "concurrent" }],
-      });
-    } finally {
-      releaseInjection();
-    }
-    const results = await returning;
-    expect(concurrent.error).toBeDefined();
-    const success = results.find((r) => r.result);
-    expect(results.filter((r) => r.error)).toHaveLength(1);
-    const result = threadHandoffReturnResultSchema.parse(success?.result);
-    expect(result.handoffReturn.preview).toContain("Branch: draft");
-    expect(result.handoffReturn.preview).toContain("HEAD: " + git("rev-parse", "HEAD"));
-    expect(result.handoffReturn.preview).toContain("M notes.txt");
-    expect(result.handoffReturn.preview).toContain("1 insertion");
-    expect(result.handoffReturn.preview).toContain("New progress");
-    expect(state.injected).toEqual([
-      {
-        threadId: o,
-        items: [
+      cleanups.push(() => stopFixture(fixture));
+      const o = "handoff-origin",
+        n = "handoff-successor";
+      const cutoff = Date.now() - 4000;
+      const sessions = path.join(fixture.mappingStoreDirectory, ".codex", "sessions");
+      mkdirSync(sessions, { recursive: true });
+      const rollout = path.join(sessions, "return-origin.jsonl");
+      writeFileSync(rollout, JSON.stringify({ type: "session_meta", payload: { id: o } }) + "\n");
+      const cwd = mkdtempSync(path.join(fixture.mappingStoreDirectory, "work-"));
+      const git = (...args: string[]) =>
+        execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
+      git("init", "--quiet", "-b", "draft");
+      writeFileSync(path.join(cwd, "notes.txt"), "Initial draft\n");
+      git("add", "--", "notes.txt");
+      git(
+        "-c",
+        "user.name=Example",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "core.hooksPath=",
+        "commit",
+        "--quiet",
+        "-m",
+        "Initial draft",
+      );
+      writeFileSync(path.join(cwd, "notes.txt"), "Initial draft\nReview notes\n");
+      const native = (id: string, time: number) => ({
+        id,
+        ...(id === o ? { path: rollout } : {}),
+        cwd,
+        status: { type: "idle" },
+        turns: [
           {
-            type: "message",
-            role: "user",
-            content: [{ type: "input_text", text: result.handoffReturn.preview }],
+            ...makeTurn(1, id === o ? "Draft" : "Review", id === o ? "Prior work" : "New progress"),
+            completedAt: Math.floor(time / 1000),
           },
         ],
-      },
-    ]);
-    expect(calls).not.toContain("turn/start");
-    await fixture.host.handleClientRequest("turn/start", {
-      threadId: o,
-      input: [{ type: "text", text: "Public message after release" }],
-      [PEER_INPUT_ORIGIN_PARAM]: "group",
-    });
-    expect(nativeTurnParams).toMatchObject([{ threadId: o }]);
-    expect(nativeTurnParams[0]).not.toHaveProperty(PEER_INPUT_ORIGIN_PARAM);
-    expect(
-      (await callDesktop(fixture, 6, THREAD_HANDOFF_CHAIN_METHOD, { threadId: n })).result,
-    ).toMatchObject({
-      headThreadId: o,
-      links: [
-        { kind: "handoff", provider: "example-plugin" },
-        { kind: "return", targetThreadId: o },
-      ],
-    });
-  });
+      });
+      let releaseInjection!: () => void;
+      const holdInjection = new Promise<void>((resolve) => {
+        releaseInjection = resolve;
+      });
+      const state = {
+        holdInjection,
+        threads: new Map<string, JsonObject>([
+          [o, native(o, cutoff - 2000)],
+          [n, native(n, cutoff + 2000)],
+        ]),
+        counter: 0,
+        deleted: [],
+        injected: [] as { threadId: string; items: unknown }[],
+        renamed: [],
+        startedParams: [],
+      };
+      attachOfficialResponder(fixture.official, state);
+      const calls: string[] = [];
+      const nativeTurnParams: JsonObject[] = [];
+      fixture.official.stdin.on("data", (chunk: Buffer) => {
+        for (const line of chunk.toString().trim().split("\n")) {
+          const request = JSON.parse(line);
+          calls.push(request.method);
+          if (request.method === "turn/start") nativeTurnParams.push(request.params);
+        }
+      });
+      expect(
+        (
+          await callDesktop(fixture, 1, THREAD_HANDOFF_LINK_METHOD, {
+            sourceThreadId: o,
+            targetThreadId: n,
+            provider: "example-plugin",
+            createdAtMs: cutoff,
+          })
+        ).result,
+      ).toEqual({});
+      state.threads.set("review-child", {
+        ...native("review-child", cutoff),
+        name: "Independent review",
+        attachedToThreadId: n,
+        status: { type: "active", activeFlags: [] },
+      });
+      fixture.official.stdout.write(
+        JSON.stringify({
+          method: "turn/started",
+          params: {
+            threadId: "review-child",
+            turn: { id: "review-turn", status: "inProgress", items: [] },
+          },
+        }) + "\n",
+      );
+      const params = { sourceThreadId: n, targetThreadId: o };
+      const start = (id: number, text: string) => {
+        const input = { threadId: o, input: [{ type: "text", text }] };
+        return surface === "Desktop"
+          ? callDesktop(fixture, id, "turn/start", input)
+          : fixture.host.handleClientRequest("turn/start", {
+              ...input,
+              [PEER_INPUT_ORIGIN_PARAM]: "group",
+            });
+      };
+      const before = await start(12, "Before handback");
+      expect(before).toHaveProperty("result");
+      expect(nativeTurnParams).toMatchObject([{ threadId: o }]);
+      const preview = await callDesktop(fixture, 2, THREAD_HANDOFF_RETURN_PREVIEW_METHOD, params);
+      expect(preview.error).toBeUndefined();
+      expect(
+        (preview.result as { handoffReturn: { preview: string } }).handoffReturn.preview,
+      ).toContain("Independent review · codex · running: thread://review-child");
+      expect(preview.result).toMatchObject({ legCount: 1, lastTurnId: "turn-1" });
+      const stale = await callDesktop(fixture, 3, THREAD_HANDOFF_RETURN_METHOD, {
+        ...params,
+        lastTurnId: "stale",
+      });
+      expect(stale.error).toMatchObject({ data: { code: "CONFLICT" } });
+      for (const method of [THREAD_HANDOFF_RETURN_METHOD, THREAD_HANDOFF_RETURN_PREVIEW_METHOD]) {
+        expect(
+          await fixture.host.handleClientRequest(method, { ...params, lastTurnId: "obsolete" }),
+        ).toMatchObject({
+          error: { data: { code: "CONFLICT" } },
+        });
+      }
+      expect(state.injected).toHaveLength(0);
+
+      const returning = Promise.all(
+        [4, 5].map((id) =>
+          callDesktop(fixture, id, THREAD_HANDOFF_RETURN_METHOD, {
+            ...params,
+            lastTurnId: "turn-1",
+          }),
+        ),
+      );
+      let concurrent;
+      try {
+        await vi.waitFor(() => expect(state.injected).toHaveLength(1));
+        await expect(
+          delegation.send({
+            threadId: o,
+            message: "Watch notification",
+            [AUTOMATIC_THREAD_DELIVERY]: true,
+          }),
+        ).rejects.toMatchObject({ code: "THREAD_BUSY" });
+        concurrent = await start(7, "During handback");
+      } finally {
+        releaseInjection();
+      }
+      const results = await returning;
+      expect(concurrent).toMatchObject({
+        error: { code: -32072, data: { code: "THREAD_BUSY", notStarted: true } },
+      });
+      const success = results.find((r) => r.result);
+      expect(results.filter((r) => r.error)).toHaveLength(1);
+      const result = threadHandoffReturnResultSchema.parse(success?.result);
+      expect(result.handoffReturn.preview).toContain("Branch: draft");
+      expect(result.handoffReturn.preview).toContain("HEAD: " + git("rev-parse", "HEAD"));
+      expect(result.handoffReturn.preview).toContain("M notes.txt");
+      expect(result.handoffReturn.preview).toContain("1 insertion");
+      expect(result.handoffReturn.preview).toContain("New progress");
+      expect(state.injected).toEqual([
+        {
+          threadId: o,
+          items: [
+            {
+              type: "message",
+              role: "user",
+              content: [{ type: "input_text", text: result.handoffReturn.preview }],
+            },
+          ],
+        },
+      ]);
+      expect(calls.filter((method) => method === "turn/start")).toHaveLength(1);
+      expect(await start(8, "After handback")).toHaveProperty("result");
+      expect(nativeTurnParams).toMatchObject([{ threadId: o }, { threadId: o }]);
+      expect(nativeTurnParams[1]).not.toHaveProperty(PEER_INPUT_ORIGIN_PARAM);
+      expect(
+        (await callDesktop(fixture, 6, THREAD_HANDOFF_CHAIN_METHOD, { threadId: n })).result,
+      ).toMatchObject({
+        headThreadId: o,
+        links: [
+          { kind: "handoff", provider: "example-plugin" },
+          { kind: "return", targetThreadId: o },
+        ],
+      });
+    },
+  );
 
   it("supports External -> Codex, Codex -> External, Codex -> Codex, and cold inspect without waking Codex", async () => {
     const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));

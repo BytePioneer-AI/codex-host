@@ -50,6 +50,7 @@ import {
   normalizeRemoteDirectoryListing,
   resolveInitialHostTarget,
   type CreateWorkspaceHostTarget,
+  type CreateWorkspaceOpenOptions,
   type UnifiedDirectoryListing,
 } from "./create-workspace-model.ts";
 import {
@@ -147,6 +148,7 @@ export function RemoteWorkspaceDialog({
           setPeersError(extractErrorMessage(cause));
           if (!hostSelectedByUserRef.current) {
             setSelectedHost(LOCAL_HOST_TARGET);
+            setProjectless(false);
           }
         })
         .finally(() => {
@@ -223,6 +225,8 @@ export function RemoteWorkspaceDialog({
     !isLocal &&
     isRemotePeerConnected &&
     activePeer?.supportsProjectlessWorkspaces === true;
+  // A no-project choice only holds while the current host still offers it.
+  const projectlessSelected = projectless && canStartProjectless;
   const isWaitingForInitialPeer = !isLocal && activePeer === null && peersLoading;
   const isRemotePeerOffline = !isLocal && !isWaitingForInitialPeer && !isRemotePeerConnected;
   const canBrowseActiveHost = isLocal ? listLocalDirectory !== undefined : isRemotePeerConnected;
@@ -337,7 +341,7 @@ export function RemoteWorkspaceDialog({
     !submitting &&
     !isRemotePeerOffline &&
     !isWaitingForInitialPeer &&
-    (projectless || effectivePath.trim() !== "") &&
+    (projectlessSelected || effectivePath.trim() !== "") &&
     !localNameConflict;
 
   const handleSubmit = async (): Promise<void> => {
@@ -369,8 +373,8 @@ export function RemoteWorkspaceDialog({
       }
 
       if (activePeer === null) return;
-      if (projectless) {
-        if (!canStartProjectless || startRemoteProjectlessSession === undefined) return;
+      if (projectlessSelected) {
+        if (startRemoteProjectlessSession === undefined) return;
         // No project is registered: the draft opens now and the peer allocates its directory
         // when the first message starts the Thread.
         await startRemoteProjectlessSession(activePeer.hostId);
@@ -543,7 +547,7 @@ export function RemoteWorkspaceDialog({
       </div>
 
       <div className={css.body}>
-        {!projectless && (
+        {!projectlessSelected && (
           <div className={css.nameFieldGroup}>
             <label htmlFor={nameInputId} className={css.srOnly}>
               {t("createWorkspace.nameLabel")}
@@ -699,7 +703,7 @@ export function RemoteWorkspaceDialog({
                   </div>
                 </div>
               </div>
-            ) : projectless ? (
+            ) : projectlessSelected ? (
               <div className={css.emptyCardBody}>
                 {renderHostSwitcher(false)}
                 <p className={css.offlineDesc}>{t("createWorkspace.projectlessSelected")}</p>
@@ -781,7 +785,7 @@ export function RemoteWorkspaceDialog({
         >
           {submitting
             ? t("createWorkspace.creating")
-            : projectless
+            : projectlessSelected
               ? t("createWorkspace.submitProjectless")
               : t("createWorkspace.submit")}
         </Button>

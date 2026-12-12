@@ -98,6 +98,8 @@
 }
 
 .statusTag {
+  display: block;
+  box-sizing: border-box;
   flex: none;
   max-width: 120px;
   overflow: hidden;
@@ -237,6 +239,8 @@
 }
 
 .roleTag {
+  display: block;
+  box-sizing: border-box;
   flex: 0 1 auto;
   min-width: 0;
   max-width: 96px;
@@ -291,7 +295,7 @@
   }
 
   .roleTag {
-    max-width: 68px;
+    display: none;
   }
 
   .memberRow {

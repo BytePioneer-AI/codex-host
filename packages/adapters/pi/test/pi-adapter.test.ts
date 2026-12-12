@@ -4371,10 +4371,15 @@ describe("Pi HarnessAdapter Session", () => {
     expect(dependencies.createTransport).not.toHaveBeenCalled();
 
     await session.execute(textTurn("native-capabilities-only"));
-    expect(transports[0]?.options).toMatchObject({ cwd: "/synthetic" });
-    expect(transports[0]?.options).not.toHaveProperty("extensionPath");
-    transports[0]?.succeed("done");
-    await session.close();
+    const transport = transports[0];
+    if (!transport) throw new Error("Missing transport");
+    expect(transport.options).toMatchObject({ cwd: "/synthetic" });
+    expect(transport.options).not.toHaveProperty("extensionPath");
+    transport.succeed("done");
+    transport.close.mockRejectedValueOnce(new Error("synthetic close failure"));
+    await expect(session.close()).rejects.toThrow("synthetic close failure");
+    await expect(session.close()).resolves.toBeUndefined();
+    expect(transport.close).toHaveBeenCalledTimes(2);
   });
 
   it("does not create a transport for unused prewarm and closes idempotently", async () => {

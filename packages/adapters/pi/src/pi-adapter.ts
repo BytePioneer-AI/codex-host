@@ -821,7 +821,10 @@ class PiHarnessSession implements HarnessSession {
 
   close(): Promise<void> {
     if (!this.#closePromise) {
-      this.#closePromise = this.#close().finally(this.#onClosed);
+      this.#closePromise = this.#close().then(this.#onClosed, (error: unknown) => {
+        this.#closePromise = null;
+        throw error;
+      });
     }
     return this.#closePromise;
   }

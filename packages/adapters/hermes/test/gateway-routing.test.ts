@@ -82,6 +82,48 @@ describe("Hermes Gateway-only chat routing", () => {
     }
   });
 
+  it("keeps the Google AI Ultra provider out of the Gemini model name", async () => {
+    const provider = "google-ai-ultra";
+    const model = "gemini-4-neon";
+    const ref = { id: `${provider}:${model}` };
+    vi.spyOn(inventory, "readHermesModelInventory").mockResolvedValue({
+      currentModelId: ref.id,
+      models: [{ modelId: ref.id, label: model, provider: "Google AI Ultra plan" }],
+    });
+    vi.spyOn(HermesGatewayTransport, "probe").mockResolvedValue("/supported/python");
+    vi.spyOn(HermesGatewayTransport.prototype, "prepareSession").mockResolvedValue();
+    vi.spyOn(HermesGatewayTransport.prototype, "start").mockResolvedValue();
+    vi.spyOn(HermesGatewayTransport.prototype, "close").mockResolvedValue();
+    const cwd = process.cwd();
+    vi.spyOn(HermesGatewayTransport.prototype, "request").mockImplementation(
+      async (method, params) => {
+        if (method === "session.create") {
+          expect(params).toEqual({ cwd, provider, model });
+          return {
+            session_id: "runtime",
+            stored_session_id: "saved",
+            revision: 0,
+            execution_generation: 0,
+            info: { cwd, provider, model },
+          };
+        }
+        if (method === "session.mutate") {
+          expect(params.payload).toEqual({ provider, model });
+          return { provider, model, revision: 1 };
+        }
+        return { value: "low" };
+      },
+    );
+    const adapter = new HermesAdapter({ command: process.execPath });
+    try {
+      const opened = await adapter.open({ kind: "create", cwd, model: ref });
+      if (!opened.ok) throw new Error(opened.error.message);
+      expect(opened.value.initialState.effectiveModel).toEqual(ref);
+    } finally {
+      await adapter.close();
+    }
+  });
+
   it.each([undefined, 7, 999])("resumes saved gateway contract metadata %s", async (contract) => {
     const cwd = process.cwd();
     const transport = new HermesGatewayTransport("unused", cwd, {});

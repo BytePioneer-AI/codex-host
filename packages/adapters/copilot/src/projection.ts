@@ -1,4 +1,4 @@
-import type { SessionEvent } from "@github/copilot-sdk";
+import type { SessionEvent } from "@microsoft/copilot-sdk";
 import type {
   HistoricalTurnOutcome,
   HostEvent,
@@ -26,13 +26,14 @@ const nativeFailure = {
 export function toolEventCallId(event: SessionEvent): string | undefined {
   switch (event.type) {
     case "tool.execution_start":
-    case "tool.execution_partial_result":
     case "tool.shell_output":
     case "tool.execution_progress":
     case "tool.execution_complete":
       return event.data.toolCallId;
     default:
-      return undefined;
+      return (event as { type: string }).type === "tool.execution_partial_result"
+        ? (event as { data?: { toolCallId?: string } }).data?.toolCallId
+        : undefined;
   }
 }
 

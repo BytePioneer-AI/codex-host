@@ -1,0 +1,129 @@
+.avatar {
+  display: inline-block;
+  flex: none;
+  vertical-align: middle;
+  overflow: visible;
+}
+
+/* 12 soft frosted-glass geometric palettes tuned for both Light (#fff) and Dark (#212121) surfaces. */
+.p0 {
+  --sa-1: #9370f6;
+  --sa-2: #c4b0ff;
+  --sa-3: #6c47dc;
+}
+.p1 {
+  --sa-1: #ec6ca6;
+  --sa-2: #f8b1d1;
+  --sa-3: #d34484;
+}
+.p2 {
+  --sa-1: #8b87f2;
+  --sa-2: #c6c4fb;
+  --sa-3: #6560d8;
+}
+.p3 {
+  --sa-1: #4b8ff7;
+  --sa-2: #9cc4ff;
+  --sa-3: #2a6cd4;
+}
+.p4 {
+  --sa-1: #f2be2e;
+  --sa-2: #fae187;
+  --sa-3: #d7970d;
+}
+.p5 {
+  --sa-1: #34b885;
+  --sa-2: #8ee0be;
+  --sa-3: #1b9467;
+}
+.p6 {
+  --sa-1: #2ba9bd;
+  --sa-2: #88d8e5;
+  --sa-3: #178296;
+}
+.p7 {
+  --sa-1: #f07b62;
+  --sa-2: #f8baac;
+  --sa-3: #d3543a;
+}
+.p8 {
+  --sa-1: #6b7bf7;
+  --sa-2: #b4bdfc;
+  --sa-3: #4959dc;
+}
+.p9 {
+  --sa-1: #e56b7d;
+  --sa-2: #f6b0bb;
+  --sa-3: #c54558;
+}
+.p10 {
+  --sa-1: #45a7ec;
+  --sa-2: #9fd4f9;
+  --sa-3: #2484ca;
+}
+.p11 {
+  --sa-1: #5cb96b;
+  --sa-2: #a5e0ae;
+  --sa-3: #3c954b;
+}
+
+:global(body[data-ds-dark-theme]) .p0 {
+  --sa-1: #a88bfa;
+  --sa-2: #d3c2ff;
+  --sa-3: #7d5ae6;
+}
+:global(body[data-ds-dark-theme]) .p1 {
+  --sa-1: #f27fb5;
+  --sa-2: #fbc0dc;
+  --sa-3: #d95292;
+}
+:global(body[data-ds-dark-theme]) .p2 {
+  --sa-1: #a19ef6;
+  --sa-2: #d2d0fc;
+  --sa-3: #7672e0;
+}
+:global(body[data-ds-dark-theme]) .p3 {
+  --sa-1: #64a2fa;
+  --sa-2: #add0ff;
+  --sa-3: #3b7de0;
+}
+:global(body[data-ds-dark-theme]) .p4 {
+  --sa-1: #f6cb4b;
+  --sa-2: #fce89f;
+  --sa-3: #dba01d;
+}
+:global(body[data-ds-dark-theme]) .p5 {
+  --sa-1: #49c998;
+  --sa-2: #9de8ca;
+  --sa-3: #28a374;
+}
+:global(body[data-ds-dark-theme]) .p6 {
+  --sa-1: #44bdd0;
+  --sa-2: #99e1ec;
+  --sa-3: #2295a8;
+}
+:global(body[data-ds-dark-theme]) .p7 {
+  --sa-1: #f48e78;
+  --sa-2: #fac8bd;
+  --sa-3: #db664d;
+}
+:global(body[data-ds-dark-theme]) .p8 {
+  --sa-1: #8290fa;
+  --sa-2: #c3cafd;
+  --sa-3: #5b6be3;
+}
+:global(body[data-ds-dark-theme]) .p9 {
+  --sa-1: #ec7f90;
+  --sa-2: #f8bfc7;
+  --sa-3: #cf5668;
+}
+:global(body[data-ds-dark-theme]) .p10 {
+  --sa-1: #5db7f2;
+  --sa-2: #b0defb;
+  --sa-3: #3393d6;
+}
+:global(body[data-ds-dark-theme]) .p11 {
+  --sa-1: #72c880;
+  --sa-2: #b5e7bd;
+  --sa-3: #4ea55d;
+}

@@ -1,6 +1,7 @@
 import type { AttachmentId, ImageAttachmentRef } from "@deepseek-ai/dsh-attachment";
-import { WEB_ACTIVE_TURN_PROJECTION } from "@codexhost/shared-contracts";
+import { WEB_ACTIVE_TURN_PROJECTION } from "@codexhost/shared-contracts/constants";
 import { SessionId, SessionSeq } from "@deepseek-ai/dsh-session/types";
+import { carrierFailure } from "@deepseek-ai/dsh-api-gateway/client";
 import { RemoteError } from "@deepseek-ai/dsh-typert-protocol";
 import { LlmAttemptId, MessageId } from "@deepseek-ai/dsh-llm/brand";
 import { expect, it, vi } from "vitest";
@@ -12,6 +13,7 @@ import { Session } from "../src/client/sessions/session.ts";
 // The browser export is a loader bundle. Load the same Gateway source in Node.
 vi.mock("@deepseek-ai/dsh-api-gateway/client", () => import("../../gateway/src/client/index.ts"));
 
+const lostReply = carrierFailure("session/prompt", new Error("HTTP 503")).error;
 const sessionId = SessionId("thread");
 const text = "Steer the visible Turn";
 const content = [{ type: "text" as const, text }];
@@ -124,7 +126,11 @@ it("routes an in-flight prompt rejection to its canonical echo", async () => {
   await canonical.dispose();
 });
 
-it("retires a transferred echo once when the canonical history already contains its message", async () => {
+it.each([
+  new RemoteError("remote/outcome-unknown", "Disconnected", {}),
+  lostReply,
+  new RemoteError("host/rejected", "Timeout", { hostCode: -32093 }),
+])("retires a transferred echo once when history confirms the send before %s", async (error) => {
   const { session: draft, prompt } = fixture(SessionId("draft-thread"));
   const { session: canonical } = fixture(SessionId("canonical-thread"));
   let complete!: (value: Awaited<ReturnType<typeof prompt>>) => void;
@@ -166,12 +172,44 @@ it("retires a transferred echo once when the canonical history already contains 
   await vi.waitFor(() => expect(canonical.getSnapshot().pendingSubmissions).toEqual([]));
   expect(retired).toEqual([{ reason: "observed", attachments: [] }]);
   canonical.eventSource.replace([], false);
-  complete({ ok: false, error: new RemoteError("remote/outcome-unknown", "Disconnected", {}) });
+  complete({ ok: false, error });
   await expect(sending).resolves.toEqual({ ok: true, value: { accepted: true } });
   expect(canonical.getSnapshot().promptError).toBeNull();
   submission.abandon();
   await canonical.dispose();
   expect(retired).toHaveLength(1);
+});
+
+it.each([
+  [lostReply, true],
+  [new RemoteError("host/rejected", "Timeout", { hostCode: -32093 }), true],
+  [new RemoteError("host/rejected", "Unavailable", { hostCode: -32090 }), true],
+  [new RemoteError("host/rejected", "Busy", { hostCode: -32072 }), false],
+  [new RemoteError("gateway/internal", "Dispatch failed", {}), false],
+] as const)("reconciles only uncertain sends for %s", async (error, uncertain) => {
+  const { session, projections, prompt } = fixture();
+  const submission = session.beginSubmission({ mode: "queue", text, attachments: [] });
+  prompt.mockResolvedValue({ ok: false, error });
+  await session.prompt(content, "queue", undefined, submission.requestId);
+
+  const receipt = (rpcId: string, seq: number) =>
+    projections.apply(
+      "inbox",
+      {
+        "next-turn": [
+          { id: MessageId("queued"), role: "user", content, source: { kind: "user", rpcId } },
+        ],
+        "next-step": [],
+      },
+      SessionSeq(seq),
+    );
+  receipt("another-send", 1);
+  await Promise.resolve();
+  expect(session.getSnapshot().promptError?.error).toBe(error);
+  receipt(submission.requestId, 2);
+  await Promise.resolve();
+  expect(session.getSnapshot().promptError?.error).toBe(uncertain ? undefined : error);
+  await session.dispose();
 });
 
 it("preserves the remote delivery fields in the strict prompt wire codecs", () => {
@@ -711,4 +749,59 @@ it("still replaces eventSource on 0-delta resume when transient assistant chunks
   } finally {
     await session.dispose();
   }
+});
+
+it("suppresses promptError when options.suppressError returns true, while still retiring the failed echo and forwarding across handoff", async () => {
+  const { session: draft, prompt: draftPrompt } = fixture(SessionId("draft-suppress"));
+  const { session: canonical, prompt: canonicalPrompt } = fixture(SessionId("canonical-suppress"));
+  const fileNotStaged = new RemoteError(
+    "session/attachment-invalid",
+    "File was not uploaded for this session.",
+    { reason: "FILE_NOT_STAGED" },
+  );
+  canonicalPrompt
+    .mockResolvedValueOnce({ ok: false, error: fileNotStaged })
+    .mockResolvedValueOnce({ ok: false, error: fileNotStaged });
+  draftPrompt.mockResolvedValueOnce({ ok: false, error: fileNotStaged });
+
+  const retired: unknown[] = [];
+  const first = canonical.beginSubmission({
+    mode: "queue",
+    text,
+    attachments: [],
+    onRetire: (result) => retired.push(result),
+  });
+  const firstResult = await canonical.prompt(content, "queue", undefined, first.requestId, {
+    suppressError: (error) =>
+      error.code === "session/attachment-invalid" && error.details.reason === "FILE_NOT_STAGED",
+  });
+  expect(firstResult.ok).toBe(false);
+  expect(canonical.getSnapshot().pendingSubmissions).toEqual([]);
+  expect(retired).toEqual([{ reason: "failed" }]);
+  expect(canonical.getSnapshot().promptError).toBeNull();
+
+  // When suppressError returns false, promptError is populated normally.
+  const second = canonical.beginSubmission({ mode: "queue", text, attachments: [] });
+  await canonical.prompt(content, "queue", undefined, second.requestId, {
+    suppressError: () => false,
+  });
+  expect(canonical.getSnapshot().promptError).toMatchObject({
+    op: "send",
+    requestId: second.requestId,
+    error: { code: "session/attachment-invalid", details: { reason: "FILE_NOT_STAGED" } },
+  });
+
+  // Handoff forwards options.suppressError to the canonical target.
+  canonicalPrompt.mockResolvedValueOnce({ ok: false, error: fileNotStaged });
+  const handed = draft.beginSubmission({ mode: "queue", text, attachments: [] });
+  draft.handoffSubmissions(canonical);
+  await draft.prompt(content, "queue", undefined, handed.requestId, {
+    suppressError: (error) =>
+      error.code === "session/attachment-invalid" && error.details.reason === "FILE_NOT_STAGED",
+  });
+  expect(canonical.getSnapshot().promptError).toBeNull();
+  expect(draftPrompt).not.toHaveBeenCalled();
+
+  await draft.dispose();
+  await canonical.dispose();
 });

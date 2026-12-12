@@ -18,6 +18,7 @@ import {
   peerImageCacheHeaders,
 } from "./peer-image-http.ts";
 import { RpcError, type RpcRegistry } from "./transport.ts";
+import { PEER_PROMPT_INCLUDE_TURN_ID } from "./ch-sessions.ts";
 import type { WebFiles } from "./web-files.ts";
 import { inspectImage, WEB_IMAGE_LIMITS, type WebImages } from "./web-images.ts";
 
@@ -461,17 +462,20 @@ async function handlePrompt(
   if (scope !== undefined) {
     deps.files.bind(`${PEER_UPLOAD_SCOPE_PREFIX}${scope}`, threadId);
   }
-  const reply = await deps.rpc.dispatch("session/prompt", {
-    args: {
-      request: {
-        sessionId: threadId,
-        ...(requestId !== undefined ? { requestId } : {}),
-        ...(mode !== undefined ? { mode } : {}),
-        ...(expectedTurnId !== undefined ? { expectedTurnId } : {}),
-        content,
-      },
+  const promptArgs: Record<string, unknown> = {
+    request: {
+      sessionId: threadId,
+      ...(requestId !== undefined ? { requestId } : {}),
+      ...(mode !== undefined ? { mode } : {}),
+      ...(expectedTurnId !== undefined ? { expectedTurnId } : {}),
+      content,
     },
+  };
+  Object.defineProperty(promptArgs, PEER_PROMPT_INCLUDE_TURN_ID, {
+    value: true,
+    enumerable: false,
   });
+  const reply = await deps.rpc.dispatch("session/prompt", { args: promptArgs });
   if (reply.ok) {
     const envelope = c.remotePeerPromptResultSchema.safeParse(reply);
     if (envelope.success) {

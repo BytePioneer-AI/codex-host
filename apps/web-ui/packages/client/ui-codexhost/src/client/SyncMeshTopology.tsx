@@ -12,9 +12,8 @@ import {
 import {
   resolveRemotePeerColor,
   type RemotePeerColor,
-  type RemotePeerPairingReport,
-  type RemotePeerSyncLinkMode,
-} from "@codexhost/shared-contracts";
+} from "@codexhost/shared-contracts/remote-peers";
+import type { RemotePeerPairingReport, RemotePeerSyncLinkMode } from "@codexhost/shared-contracts";
 import {
   detectFallbackHostPlatform,
   hostPlatformLabel,

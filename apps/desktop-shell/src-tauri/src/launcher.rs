@@ -16,6 +16,7 @@ const STDERR_DRAIN_GRACE: Duration = Duration::from_millis(250);
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Options {
     pub onboarding: bool,
+    pub tray: bool,
     pub route: Option<String>,
     pub data_dir: PathBuf,
     /// True when the data directory came from `--data-dir` or an absolute
@@ -30,12 +31,14 @@ impl Options {
         home: Option<OsString>,
     ) -> Result<Self, String> {
         let mut onboarding = false;
+        let mut tray = false;
         let mut route = None;
         let mut data_dir = None;
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             match arg.to_str() {
                 Some("--onboarding") if !onboarding => onboarding = true,
+                Some("--tray") if !tray => tray = true,
                 Some("--route") if route.is_none() => {
                     route = Some(
                         args.next()
@@ -53,13 +56,19 @@ impl Options {
                 }
                 _ => {
                     return Err(
-                        "Usage: codexhost-shell [--onboarding] [--data-dir <absolute path>] [--route <relative route>]".into(),
+                        "Usage: codexhost-shell [--onboarding | --tray] [--data-dir <absolute path>] [--route <relative route>]".into(),
                     );
                 }
             }
         }
+        if onboarding && tray {
+            return Err("--tray cannot be combined with --onboarding".into());
+        }
         if onboarding && route.is_some() {
             return Err("--route cannot be combined with --onboarding".into());
+        }
+        if tray && route.is_some() {
+            return Err("--route cannot be combined with --tray".into());
         }
         let explicit_data_dir = data_dir.is_some()
             || data_env
@@ -79,6 +88,7 @@ impl Options {
             .ok_or("Cannot locate the CodexHost data directory")?;
         Ok(Self {
             onboarding,
+            tray,
             route,
             data_dir,
             explicit_data_dir,
@@ -229,11 +239,23 @@ impl Launcher {
         });
         let mut last = None;
         let mut last_primary = None;
+        let mut node_error = None;
         for line in candidates {
             last = Some(line);
-            if !Self::is_secondary_console_error(line) {
-                last_primary = Some(line);
+            if Self::is_secondary_console_error(line) {
+                continue;
             }
+            // Node ends an uncaught exception with a version banner after the stack.
+            if line.starts_with("Node.js v") {
+                last_primary = node_error.take().or(last_primary);
+                continue;
+            }
+            if let Some((kind, _)) = line.split_once(':')
+                && (kind.ends_with("Error") || kind.contains("Error [ERR_"))
+            {
+                node_error = Some(line);
+            }
+            last_primary = Some(line);
         }
         let line = last_primary.or(last)?;
         let cleaned = line
@@ -475,6 +497,21 @@ mod tests {
             .unwrap(),
             Options {
                 onboarding: true,
+                tray: false,
+                route: None,
+                data_dir: cli.clone(),
+                explicit_data_dir: true,
+            }
+        );
+        assert_eq!(
+            parse(
+                vec!["--tray".into(), "--data-dir".into(), cli.clone().into()],
+                Some(&env)
+            )
+            .unwrap(),
+            Options {
+                onboarding: false,
+                tray: true,
                 route: None,
                 data_dir: cli,
                 explicit_data_dir: true,
@@ -499,7 +536,10 @@ mod tests {
             vec!["--data-dir"],
             vec!["--data-dir", "relative"],
             vec!["--onboarding", "--onboarding"],
+            vec!["--tray", "--tray"],
+            vec!["--onboarding", "--tray"],
             vec!["--onboarding", "--route", "/?session=thread-1"],
+            vec!["--tray", "--route", "/?session=thread-1"],
             vec!["--route", "/settings"],
             vec!["unexpected"],
         ] {
@@ -619,6 +659,13 @@ exit 1
 
     #[test]
     fn summarizes_launcher_stderr_without_node_warnings_or_tokens() {
+        assert_eq!(
+            Launcher::summarize_stderr(
+                b"node:internal/modules/cjs/loader:123\n  throw err;\nError: Cannot find module 'console.js'\n    at Module._load (loader:123:1)\n\nNode.js v22.22.3\ncodexhost launcher: codexhost console could not be started\n"
+            )
+            .as_deref(),
+            Some("Error: Cannot find module 'console.js'")
+        );
         let stderr = b"(node:123) [UNDICI-EHPA] Warning: EnvHttpProxyAgent is experimental\n(Use `node --trace-warnings ...` to show where the warning was created)\ncodexhost launcher: Web port 4400 is in use; see http://127.0.0.1:4400/?token=secret123&x=1\n";
         assert_eq!(
             Launcher::summarize_stderr(stderr).as_deref(),

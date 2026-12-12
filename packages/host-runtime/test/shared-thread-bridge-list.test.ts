@@ -1,4 +1,8 @@
-import { THREAD_TREE_WATCH_METHOD, threadTreeWatchParamsSchema } from "@codexhost/shared-contracts";
+import {
+  RELATED_THREADS_HOST_READ_METHOD,
+  THREAD_TREE_WATCH_METHOD,
+  threadTreeWatchParamsSchema,
+} from "@codexhost/shared-contracts";
 import { expect, it, vi } from "vitest";
 import type { JsonObject } from "@codexhost/protocol-core";
 import { SharedThreadBridge } from "../src/shared-thread-bridge.js";
@@ -86,6 +90,58 @@ it("serves every page of a client catalog from one shared walk", async () => {
   expect(shared.listCalls).toHaveLength(0);
 });
 
+it("routes the scoped related history request to the shared child owner", async () => {
+  const shared = fakePeer(1);
+  const request = shared.peer.request;
+  shared.peer.request = async (method, params) => {
+    if (method === RELATED_THREADS_HOST_READ_METHOD) {
+      return { result: { parent: params.parentId, child: params.childId, kind: params.kind } };
+    }
+    if (method === "codexhost/thread/ownership/list") {
+      return {
+        result: {
+          threads: Array.isArray(params.threadIds)
+            ? params.threadIds.map((threadId) => ({
+                threadId,
+                owner: threadId === "shared-0" ? "external" : "codex",
+              }))
+            : [],
+        },
+      };
+    }
+    return request(method, params);
+  };
+  const bridge = bridgeFor(shared.peer);
+  try {
+    await bridge.list(query);
+    await expect(
+      bridge.route({
+        id: 5,
+        method: RELATED_THREADS_HOST_READ_METHOD,
+        params: { mode: "readHistory", parentId: "parent", childId: "shared-0", kind: "sidechat" },
+      }),
+    ).resolves.toEqual({
+      id: 5,
+      result: { parent: "parent", child: "shared-0", kind: "sidechat" },
+    });
+    await expect(
+      bridge.route({
+        id: 6,
+        method: RELATED_THREADS_HOST_READ_METHOD,
+        params: {
+          mode: "readHistory",
+          parentId: "parent",
+          childId: "local-unmigrated",
+          kind: "sidechat",
+        },
+      }),
+    ).resolves.toBeNull();
+    await bridge.list(query);
+    expect(shared.listCalls).toHaveLength(1);
+  } finally {
+    bridge.close();
+  }
+});
 it("reads a large history without publishing it as newly started Threads", async () => {
   const shared = fakePeer(3_000);
   const bridge = bridgeFor(shared.peer);

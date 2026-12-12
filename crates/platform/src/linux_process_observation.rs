@@ -321,7 +321,7 @@ fn inspect_image(
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(super) struct ProcessEnvMarkers {
     pub desktop: Option<String>,
     pub service: Option<String>,
@@ -650,6 +650,23 @@ pub(super) fn tree_snapshots_with_mode(
         process_group,
         desktop,
         collect_all,
+        || {},
+    )
+}
+
+/// Reuse the registry and procfs sampling order without enumerating /proc
+/// or discovering new processes during a failed launch rollback.
+pub(super) fn known_snapshots(
+    root: &ProcessSnapshot,
+    ids: &HashSet<u32>,
+) -> Result<ProcessScan, PlatformError> {
+    scan_pids_with_desktop_id(
+        || Ok(ids.iter().copied()),
+        root,
+        ids.iter().copied(),
+        None,
+        None,
+        false,
         || {},
     )
 }

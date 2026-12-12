@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import type { CodexhostRelayV2Global } from "@deepseek-ai/dsh-client-store";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar/client";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import { Tooltip } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -13,6 +14,7 @@ interface AndroidHostSwitcherBridge {
 declare global {
   interface Window {
     __codexhostAndroidHostSwitcher?: AndroidHostSwitcherBridge;
+    __CODEXHOST_RELAY_V2__?: CodexhostRelayV2Global;
   }
 }
 
@@ -20,14 +22,19 @@ export function AndroidHostSwitcherAction({
   wide,
   t,
 }: PropsRuntime<"sidebar.footer.action"> & PropsLocale<"codexhostImport">) {
-  const bridge = window.__codexhostAndroidHostSwitcher;
+  const androidBridge = window.__codexhostAndroidHostSwitcher;
+  const relayBridge = window.__CODEXHOST_RELAY_V2__;
   useEffect(() => {
-    bridge?.registerMounted?.();
-  }, [bridge]);
+    androidBridge?.registerMounted?.();
+  }, [androidBridge]);
 
-  if (bridge === undefined) return null;
+  if (androidBridge === undefined && relayBridge?.switchHost === undefined) return null;
 
-  const hostName = bridge.getCurrentHostName?.()?.trim() ?? "";
+  const hostName = (
+    androidBridge?.getCurrentHostName?.() ??
+    relayBridge?.getCurrentHostName?.() ??
+    ""
+  ).trim();
   const label = t("android.switchHost");
   const ariaLabel = hostName ? `${label} · ${hostName}` : label;
 
@@ -38,7 +45,13 @@ export function AndroidHostSwitcherAction({
         className={css.trigger}
         data-wide={wide}
         aria-label={ariaLabel}
-        onClick={() => bridge.openHostSwitcher?.()}
+        onClick={() => {
+          if (androidBridge !== undefined) {
+            androidBridge.openHostSwitcher?.();
+          } else {
+            relayBridge?.switchHost?.();
+          }
+        }}
       >
         <span className={css.icon} aria-hidden="true">
           <svg

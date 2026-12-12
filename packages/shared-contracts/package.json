@@ -3,6 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "sideEffects": false,
   "files": [
     "dist"
   ],
@@ -22,6 +23,38 @@
     "./sidebar-browser": {
       "types": "./dist/sidebar-browser.d.ts",
       "import": "./dist/sidebar-browser.js"
+    },
+    "./constants": {
+      "types": "./dist/constants.d.ts",
+      "import": "./dist/constants.js"
+    },
+    "./annotations": {
+      "types": "./dist/response-annotation.d.ts",
+      "import": "./dist/response-annotation.js"
+    },
+    "./mentions": {
+      "types": "./dist/delegation-mention.d.ts",
+      "import": "./dist/delegation-mention.js"
+    },
+    "./skill-reference": {
+      "types": "./dist/skill-reference.d.ts",
+      "import": "./dist/skill-reference.js"
+    },
+    "./roles": {
+      "types": "./dist/roles-pure.d.ts",
+      "import": "./dist/roles-pure.js"
+    },
+    "./remote-peers": {
+      "types": "./dist/remote-peers-pure.d.ts",
+      "import": "./dist/remote-peers-pure.js"
+    },
+    "./group-chat": {
+      "types": "./dist/group-chat-pure.d.ts",
+      "import": "./dist/group-chat-pure.js"
+    },
+    "./schemas": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
     }
   },
   "scripts": {

@@ -619,6 +619,7 @@ describe("Pi HarnessAdapter Session", () => {
         parent,
         nativeSubagentId: gotgenesId(native.id),
         cwd: "/synthetic",
+        availableOnly: true,
       });
       expect(read).toMatchObject({ ok: true });
       expect(JSON.stringify(read)).toContain("Live child evidence");
@@ -749,6 +750,7 @@ describe("Pi HarnessAdapter Session", () => {
       parent,
       nativeSubagentId: piWorkflowSubagentId({ workflowRunId: "parent-call", childId: "review" }),
       cwd: "/synthetic",
+      availableOnly: true,
     });
     expect(read).toMatchObject({ ok: true });
     expect(JSON.stringify(read)).toContain("child failed validation");
@@ -893,7 +895,7 @@ describe("Pi HarnessAdapter Session", () => {
     }
   });
 
-  it("reads a live parent's child without opening another Pi process and rejects a different cwd", async () => {
+  it("keeps async child inspection out of available-only reads even with a live parent", async () => {
     const { adapter, transports } = fixture();
     const session = await openSession(adapter);
     await session.readSnapshot();
@@ -904,12 +906,13 @@ describe("Pi HarnessAdapter Session", () => {
       locator: { sessionFile: "/synthetic/pi-session.jsonl" },
     });
     const nativeSubagentId = piSubagentId({ runId: "run-1" });
-    const result = await adapter.subagents.readSnapshot({
-      parent,
-      nativeSubagentId,
-      cwd: "/synthetic",
+    const input = { parent, nativeSubagentId, cwd: "/synthetic" };
+    expect(await adapter.subagents.readSnapshot({ ...input, availableOnly: true })).toMatchObject({
+      ok: false,
+      error: { code: "unsupported" },
     });
-    expect(result).toMatchObject({
+    expect(transports[0]?.inspectSubagent).not.toHaveBeenCalled();
+    expect(await adapter.subagents.readSnapshot(input)).toMatchObject({
       ok: true,
       value: { turns: [{ items: [{ item: { text: "child answer" } }] }] },
     });
@@ -918,6 +921,12 @@ describe("Pi HarnessAdapter Session", () => {
       await adapter.subagents.readSnapshot({ parent, nativeSubagentId, cwd: "/foreign" }),
     ).toMatchObject({ ok: false });
     expect(transports[0]?.inspectSubagent).toHaveBeenCalledTimes(1);
+    await session.close();
+    expect(await adapter.subagents.readSnapshot({ ...input, availableOnly: true })).toMatchObject({
+      ok: false,
+      error: { code: "unsupported" },
+    });
+    expect(transports).toHaveLength(1);
     await adapter.close();
   });
 
@@ -3366,6 +3375,405 @@ describe("Pi HarnessAdapter Session", () => {
       error: { code: "protocolError" },
     });
     await expect(iterator.next()).resolves.toEqual({ done: true, value: undefined });
+  });
+
+  it("restarts an idle Pi Session on the same sessionFile to pick up newly configured Models, preserves busy Turns, and avoids retry loops on invalid Models", async () => {
+    const sessionDir = await mkdtemp(path.join(os.tmpdir(), "codexhost-pi-reload-"));
+    const persistedSessionFile = path.join(sessionDir, "pi-session.jsonl");
+    await writeFile(
+      persistedSessionFile,
+      `${JSON.stringify({
+        type: "session",
+        version: 3,
+        id: "pi-session-1",
+        timestamp: "2026-01-01T00:00:00.000Z",
+        cwd: "/synthetic",
+      })}\n${JSON.stringify({
+        id: "user-1",
+        parentId: null,
+        type: "message",
+        message: { role: "user", content: [{ type: "text", text: "before-config-edit" }] },
+      })}\n`,
+      "utf8",
+    );
+    const transports: FakePiTransport[] = [];
+    const addedModel = {
+      provider: "cpa",
+      id: "gpt-6.3-astra",
+      reasoning: true,
+      api: "openai-codex-responses",
+    };
+    let configUpdated = false;
+    const dependencies: PiAdapterDependencies = {
+      createTransport: vi.fn((options: PiRpcSessionOptions) => {
+        const transport = new FakePiTransport();
+        transport.options = options;
+        transport.state = { ...transport.state, sessionFile: persistedSessionFile };
+        const hasNewModel = configUpdated;
+        transport.getAvailableModels.mockImplementation(async () =>
+          hasNewModel
+            ? [
+                {
+                  provider: "synthetic-provider",
+                  id: "synthetic-model",
+                  reasoning: true,
+                  api: "openai-codex-responses",
+                },
+                {
+                  provider: "synthetic-provider",
+                  id: "alternate-model",
+                  reasoning: false,
+                  api: "openai-codex-responses",
+                },
+                addedModel,
+              ]
+            : [
+                {
+                  provider: "synthetic-provider",
+                  id: "synthetic-model",
+                  reasoning: true,
+                  api: "openai-codex-responses",
+                },
+                {
+                  provider: "synthetic-provider",
+                  id: "alternate-model",
+                  reasoning: false,
+                  api: "openai-codex-responses",
+                },
+              ],
+        );
+        transport.getAvailableThinkingLevels.mockImplementation(async () =>
+          transport.state.modelId === "gpt-6.3-astra"
+            ? [
+                harnessThinkingOptionIdSchema.parse("off"),
+                harnessThinkingOptionIdSchema.parse("medium"),
+                harnessThinkingOptionIdSchema.parse("high"),
+              ]
+            : [
+                harnessThinkingOptionIdSchema.parse("off"),
+                harnessThinkingOptionIdSchema.parse("low"),
+                harnessThinkingOptionIdSchema.parse("high"),
+              ],
+        );
+        transport.selectModel.mockImplementation(async (model) => {
+          transport.state = {
+            ...transport.state,
+            fast: false,
+            provider: model.provider,
+            modelId: model.id,
+            thinkingLevel: harnessThinkingOptionIdSchema.parse(
+              model.id === "gpt-6.3-astra" ? "medium" : "high",
+            ),
+          };
+          return transport.state;
+        });
+        transport.usage = { totalTokens: hasNewModel ? 45 : 30 };
+        transports.push(transport);
+        return transport;
+      }),
+    };
+    const adapter = new PiAdapter({}, dependencies);
+    try {
+      const session = await openSession(adapter);
+      const iterator = session.outputs[Symbol.asyncIterator]();
+
+      // Start the old session before models.json is updated.
+      await session.execute(textTurn("before-config-edit"));
+      await nextEvent(iterator); // session.state.changed
+      await nextEvent(iterator); // turn.started
+      await nextEvent(iterator); // item.started
+      transports[0]?.succeed("before-config-edit");
+      await nextEvent(iterator); // item.completed
+      await nextEvent(iterator); // turn.completed
+      await nextEvent(iterator); // session.usage.changed
+
+      // User adds cpa/gpt-6.3-astra and clicks Refresh in the UI.
+      configUpdated = true;
+      const refreshed = await adapter.inspect({ cwd: "/synthetic", refresh: true });
+      expect(refreshed.status).toBe("ready");
+      const newModelRef = encodePiModelRef(addedModel);
+
+      // Selecting the new Model while a Turn is active must NOT kill the running transport.
+      await session.execute(textTurn("busy-turn"));
+      await nextEvent(iterator); // turn.started
+      await nextEvent(iterator); // item.started
+      await expect(
+        session.execute({ type: "model.select", model: newModelRef }),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code: "sessionBusy", retryable: true },
+      });
+      expect(transports[0]?.close).not.toHaveBeenCalled();
+      transports[0]?.succeed("busy-turn");
+      await nextEvent(iterator); // item.completed
+      await nextEvent(iterator); // turn.completed
+
+      // Once idle, switching to the newly added Model restarts on the same sessionFile and succeeds.
+      const transportCountBeforeSwitch = transports.length;
+      const selecting = session.execute({ type: "model.select", model: newModelRef });
+      expect(await nextEvent(iterator)).toMatchObject({
+        type: "session.state.changed",
+        state: {
+          effectiveModel: newModelRef,
+          effectiveThinkingOptionId: "medium",
+          availableThinkingOptions: [
+            { id: "off", label: "Off" },
+            { id: "medium", label: "Medium" },
+            { id: "high", label: "High" },
+          ],
+        },
+      });
+      await expect(selecting).resolves.toEqual({ ok: true, value: { completed: true } });
+      expect(await nextEvent(iterator)).toEqual({ type: "session.usage.changed", usage: null });
+      expect(await nextEvent(iterator)).toMatchObject({
+        type: "session.usage.changed",
+        usage: { totalTokens: 45 },
+      });
+      expect(transports[0]?.close).toHaveBeenCalledTimes(1);
+      const restarted = transports[transportCountBeforeSwitch];
+      expect(restarted?.options?.sessionFile).toBe(persistedSessionFile);
+      expect(restarted?.options?.cwd).toBe("/synthetic");
+      expect(restarted?.selectModel).toHaveBeenCalledWith({
+        provider: "cpa",
+        id: "gpt-6.3-astra",
+      });
+
+      // A genuinely invalid Model restarts at most once, fails cleanly, and keeps the Session healthy.
+      const countBeforeInvalid = transports.length;
+      const invalidModelRef = encodePiModelRef({ provider: "cpa", id: "does-not-exist" });
+      await expect(
+        session.execute({ type: "model.select", model: invalidModelRef }),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code: "invalidRequest" },
+      });
+      expect(transports.length).toBe(countBeforeInvalid + 1);
+      // Session remains usable on the restarted transport.
+      const afterInvalid = transports.at(-1);
+      expect(afterInvalid?.options?.sessionFile).toBe(persistedSessionFile);
+      await expect(
+        session.execute({
+          type: "model.select",
+          model: encodePiModelRef({ provider: "synthetic-provider", id: "alternate-model" }),
+        }),
+      ).resolves.toEqual({ ok: true, value: { completed: true } });
+
+      await session.close();
+    } finally {
+      await adapter.close();
+      await rm(sessionDir, { recursive: true, force: true });
+    }
+  });
+
+  it("guards Pi Model catalog reload against missing sessionFile, candidate faults, concurrent close failures, and unrecoverable Fast", async () => {
+    const sessionDir = await mkdtemp(path.join(os.tmpdir(), "codexhost-pi-reload-edge-"));
+    const existingFile = path.join(sessionDir, "persisted.jsonl");
+    const missingFile = path.join(sessionDir, "unflushed.jsonl");
+    await writeFile(
+      existingFile,
+      `${JSON.stringify({
+        type: "session",
+        version: 3,
+        id: "pi-session-1",
+        timestamp: "2026-01-01T00:00:00.000Z",
+        cwd: "/synthetic",
+      })}\n${JSON.stringify({
+        id: "user-1",
+        parentId: null,
+        type: "message",
+        message: { role: "user", content: [{ type: "text", text: "hi" }] },
+      })}\n`,
+      "utf8",
+    );
+    try {
+      // 1. Missing sessionFile on disk keeps baseline invalidRequest without closing or faulting.
+      const unpersistedTransports: FakePiTransport[] = [];
+      const unpersistedAdapter = new PiAdapter(
+        {},
+        {
+          createTransport: (options) => {
+            const transport = new FakePiTransport();
+            transport.options = options;
+            transport.state = { ...transport.state, sessionFile: missingFile };
+            unpersistedTransports.push(transport);
+            return transport;
+          },
+        },
+      );
+      const unpersistedSession = await openSession(unpersistedAdapter);
+      await unpersistedSession.readSnapshot();
+      await expect(
+        unpersistedSession.execute({
+          type: "model.select",
+          model: encodePiModelRef({ provider: "cpa", id: "unlisted" }),
+        }),
+      ).resolves.toMatchObject({ ok: false, error: { code: "invalidRequest" } });
+      expect(unpersistedTransports).toHaveLength(1);
+      expect(unpersistedTransports[0]?.close).not.toHaveBeenCalled();
+      await expect(unpersistedSession.readSnapshot()).resolves.toMatchObject({ ok: true });
+      await unpersistedAdapter.close();
+
+      // 2. Candidate fault arriving right after getAvailableModels() must not install a faulted process.
+      const faultTransports: FakePiTransport[] = [];
+      const faultAdapter = new PiAdapter(
+        {},
+        {
+          createTransport: (options) => {
+            const transport = new FakePiTransport();
+            transport.options = options;
+            transport.state = { ...transport.state, sessionFile: existingFile };
+            if (faultTransports.length === 1) {
+              transport.getAvailableModels.mockImplementationOnce(async () => {
+                options.onFault?.(new PiRpcFaultError("protocolError", "candidate crashed"));
+                return [
+                  {
+                    provider: "synthetic-provider",
+                    id: "synthetic-model",
+                    reasoning: true,
+                    api: "openai-codex-responses",
+                  },
+                ];
+              });
+            }
+            faultTransports.push(transport);
+            return transport;
+          },
+        },
+      );
+      const faultSession = await openSession(faultAdapter);
+      const faultIterator = faultSession.outputs[Symbol.asyncIterator]();
+      await faultSession.readSnapshot();
+      await nextEvent(faultIterator); // session.state.changed
+      await expect(
+        faultSession.execute({
+          type: "model.select",
+          model: encodePiModelRef({ provider: "cpa", id: "missing" }),
+        }),
+      ).resolves.toMatchObject({ ok: false, error: { code: "protocolError" } });
+      expect(await nextEvent(faultIterator)).toMatchObject({
+        type: "session.faulted",
+        error: { code: "protocolError" },
+      });
+      expect(faultTransports[1]?.close).toHaveBeenCalled();
+      await faultAdapter.close();
+
+      // 3. Unrecoverable Fast after restart on an invalid selection publishes actual standard state.
+      const fastTransports: FakePiTransport[] = [];
+      const fastModel = {
+        provider: "openai-codex",
+        id: "gpt-5.4",
+        reasoning: true,
+        api: "openai-codex-responses",
+      };
+      const fastAdapter = new PiAdapter(
+        {},
+        {
+          createTransport: (options) => {
+            const transport = new FakePiTransport();
+            transport.options = options;
+            const fastSupported = fastTransports.length === 0;
+            transport.state = {
+              ...transport.state,
+              sessionFile: existingFile,
+              provider: fastModel.provider,
+              modelId: fastModel.id,
+              fast: false,
+            };
+            transport.supportsFastMode.mockResolvedValue(fastSupported);
+            transport.getAvailableModels.mockResolvedValue([fastModel]);
+            fastTransports.push(transport);
+            return transport;
+          },
+        },
+      );
+      const fastSession = await openSession(fastAdapter);
+      const fastIterator = fastSession.outputs[Symbol.asyncIterator]();
+      await fastSession.readSnapshot();
+      await nextEvent(fastIterator); // initial session.state.changed
+      const fastRef = encodePiModelRef({ ...fastModel, fast: true });
+      const baseRef = encodePiModelRef(fastModel);
+      await expect(fastSession.execute({ type: "model.select", model: fastRef })).resolves.toEqual({
+        ok: true,
+        value: { completed: true },
+      });
+      await nextEvent(fastIterator); // session.state.changed (fast)
+      await expect(
+        fastSession.execute({
+          type: "model.select",
+          model: encodePiModelRef({ provider: "cpa", id: "still-missing" }),
+        }),
+      ).resolves.toMatchObject({ ok: false, error: { code: "invalidRequest" } });
+      let nextFastEvent = await nextEvent(fastIterator);
+      while (nextFastEvent.type === "session.usage.changed") {
+        nextFastEvent = await nextEvent(fastIterator);
+      }
+      expect(nextFastEvent).toMatchObject({
+        type: "session.state.changed",
+        state: { effectiveModel: baseRef },
+      });
+      await expect(fastSession.readSnapshot()).resolves.toMatchObject({
+        ok: true,
+        value: { state: { effectiveModel: baseRef } },
+      });
+      await fastAdapter.close();
+
+      // 4. Concurrent session.close() propagates old transport close failure instead of succeeding.
+      const closeTransports: FakePiTransport[] = [];
+      let failClose!: (error: Error) => void;
+      const closeAdapter = new PiAdapter(
+        {},
+        {
+          createTransport: (options) => {
+            const transport = new FakePiTransport();
+            transport.options = options;
+            transport.state = { ...transport.state, sessionFile: existingFile };
+            if (closeTransports.length === 0) {
+              transport.close.mockImplementationOnce(
+                () =>
+                  new Promise<void>((_resolve, reject) => {
+                    failClose = reject;
+                  }),
+              );
+            }
+            closeTransports.push(transport);
+            return transport;
+          },
+        },
+      );
+      const closeSession = await openSession(closeAdapter);
+      await closeSession.readSnapshot();
+      const selecting = closeSession.execute({
+        type: "model.select",
+        model: encodePiModelRef({ provider: "cpa", id: "unlisted" }),
+      });
+      await vi.waitFor(() => expect(failClose).toBeDefined());
+      // During restart, parent ownership remains intact (no duplicate cold-start Pi process).
+      const availableOnlyRead = await closeAdapter.subagents.readSnapshot({
+        parent: nativeSessionRefSchema.parse({
+          harnessId: "pi",
+          nativeSessionId: "pi-session-1",
+          locator: { sessionFile: existingFile },
+          formatVersion: 1,
+        }),
+        nativeSubagentId: piSubagentId({ runId: "run-1" }),
+        cwd: "/synthetic",
+        availableOnly: true,
+      });
+      expect(availableOnlyRead).toMatchObject({
+        ok: false,
+        error: {
+          code: "unsupported",
+          message: "Pi async Subagent inspection may update native state",
+        },
+      });
+      const closing = closeSession.close();
+      failClose(new Error("old pi process did not exit"));
+      await expect(closing).rejects.toThrow("old pi process did not exit");
+      await expect(selecting).resolves.toMatchObject({ ok: false });
+      expect(closeTransports).toHaveLength(1);
+    } finally {
+      await rm(sessionDir, { recursive: true, force: true });
+    }
   });
 
   it("rejects startup before Turn acceptance without lifecycle events", async () => {

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { CopilotClient, SessionConfig, SessionEvent } from "@github/copilot-sdk";
+import type { CopilotClient, CreateSessionOptions, SessionEvent } from "@microsoft/copilot-sdk";
 import { hostTurnIdSchema, harnessThinkingOptionIdSchema } from "@codexhost/shared-contracts";
 import type { HarnessOutput } from "@codexhost/harness-adapter";
 import { CodexTurnProjector } from "@codexhost/protocol-core";
@@ -75,11 +75,11 @@ function fixtureClient() {
       },
     },
     deleteSession: vi.fn(async () => {}),
-    createSession: vi.fn(async (config: SessionConfig) => {
+    createSession: vi.fn(async (config: CreateSessionOptions) => {
       native.sessionId = config.sessionId ?? "";
       emit = (value) => {
         history.push(value);
-        config.onEvent?.(value);
+        config.events?.onEvent?.(value);
       };
       return native;
     }),
@@ -356,11 +356,13 @@ describe("Copilot public Session lifecycle (synthetic races)", () => {
           ).ok,
         ).toBe(true);
         const config = client.createSession.mock.calls[0]?.[0];
-        if (!config?.onUserInputRequest || !config.onPermissionRequest)
+        const onUserInputRequest = config?.interaction?.onUserInputRequest;
+        const onPermissionRequest = config?.permissions?.onRequest;
+        if (!onUserInputRequest || !onPermissionRequest)
           throw new Error("Missing native callbacks");
         const context = { sessionId: client.native.sessionId };
         const oldAnswer = Promise.resolve(
-          config.onUserInputRequest({ question: "Old question" }, context),
+          onUserInputRequest({ question: "Old question" }, context),
         ).catch((error: unknown) => error);
         await vi.waitFor(() =>
           expect(outputs.filter((o) => o.kind === "interaction")).toHaveLength(1),
@@ -389,10 +391,10 @@ describe("Copilot public Session lifecycle (synthetic races)", () => {
           );
         const answer = Promise.resolve(
           interaction === "question"
-            ? config.onUserInputRequest({ question: "New question" }, context)
-            : config.onPermissionRequest(
+            ? onUserInputRequest({ question: "New question" }, context)
+            : onPermissionRequest(
                 { kind: "shell", fullCommandText: "echo approved" } as Parameters<
-                  NonNullable<SessionConfig["onPermissionRequest"]>
+                  NonNullable<NonNullable<CreateSessionOptions["permissions"]>["onRequest"]>
                 >[0],
                 context,
               ),
@@ -862,7 +864,7 @@ describe("Copilot public Session lifecycle (synthetic races)", () => {
       return "question-message";
     });
     await session.execute({ type: "turn.start", turnId, input: [{ type: "text", text: "hello" }] });
-    const handler = client.createSession.mock.calls[0]?.[0].onUserInputRequest;
+    const handler = client.createSession.mock.calls[0]?.[0].interaction?.onUserInputRequest;
     if (!handler) throw new Error("Missing native input callback");
     const waiting = Promise.resolve(
       handler({ question: "Choose" }, { sessionId: client.native.sessionId }),
@@ -890,7 +892,7 @@ describe("Copilot public Session lifecycle (synthetic races)", () => {
       turnId,
       input: [{ type: "text", text: "question" }],
     });
-    const handler = client.createSession.mock.calls[0]?.[0].onUserInputRequest;
+    const handler = client.createSession.mock.calls[0]?.[0].interaction?.onUserInputRequest;
     if (!handler) throw new Error("Missing question callback");
     const waiting = Promise.resolve(
       handler({ question: "Choose" }, { sessionId: client.native.sessionId }),

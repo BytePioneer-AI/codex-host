@@ -11,6 +11,7 @@ import {
   CONSOLE_OPEN_METHOD,
   DESKTOP_SHELL_OPEN_METHOD,
   HOST_EXTENSIONS_RPC,
+  RELATED_THREADS_HOST_READ_METHOD,
   encodeHarnessPluginRoute,
   harnessIdSchema,
   hostThreadIdSchema,
@@ -39,6 +40,7 @@ import { sharedHostDesktop } from "../src/shared-host-desktop.js";
 import { prepareLocalCodex } from "../src/native-account-host.js";
 import { ModelPriceCatalog } from "../src/model-prices.js";
 import { readNativeWorkspaceSnapshot } from "../src/native-workspace-snapshot.js";
+import { resolveDelegatedProjectId } from "../src/delegation-project.js";
 import {
   createFixture,
   JsonLineCollector,
@@ -123,6 +125,43 @@ async function setup(
   return { root, owner, adapter, host, server, web, store, gui, stop };
 }
 
+it("reads a related side chat through the shared owner from Web and Desktop", async () => {
+  const { web, adapter, gui } = await setup();
+  const model = encodeHarnessPluginRoute({ harnessId: harnessIdSchema.parse("pi") });
+  const parent = await web.request<{ thread: { id: string } }>("thread/start", {
+    model,
+    cwd: "/synthetic",
+    historyMode: "paginated",
+  });
+  const parentId = parent.thread.id;
+  const child = await web.request<{ thread: { id: string } }>("thread/fork", {
+    threadId: parentId,
+    attachToSource: true,
+    excludeTurns: true,
+  });
+  const childId = child.thread.id;
+  await web.request("turn/start", {
+    threadId: childId,
+    input: [{ type: "text", text: "Side input" }],
+  });
+  const session = adapter.sessions[1]!;
+  session.appendText("Only the owner has this live reply");
+  const target = { mode: "readHistory", parentId, childId, kind: "sidechat" };
+  await vi.waitFor(async () => {
+    const page = await web.request(RELATED_THREADS_HOST_READ_METHOD, target);
+    expect(JSON.stringify(page)).toContain("Only the owner has this live reply");
+  });
+
+  const { viewer } = gui();
+  await viewer.ready;
+  const fromDesktop = await viewer.host.handleClientRequest(
+    RELATED_THREADS_HOST_READ_METHOD,
+    target,
+  );
+  expect(fromDesktop).toMatchObject({ result: { owner: "external", bodyAvailable: true } });
+  expect(JSON.stringify(fromDesktop)).toContain("Only the owner has this live reply");
+  session.succeedTurn();
+});
 it("lists Host extensions through the local shared Host client channel", async () => {
   const { web } = await setup();
   await expect(web.request(HOST_EXTENSIONS_RPC.list, {})).resolves.toMatchObject({
@@ -718,7 +757,22 @@ it("reads projects and pins with no Desktop and never rewrites native metadata",
     projectless: ["unselected"],
     pinned: [],
   });
-  expect((await readNativeWorkspaceSnapshot(environment, [])).assignments).toEqual({});
+  await expect(readNativeWorkspaceSnapshot(environment, [])).resolves.toEqual({
+    projects: [],
+    nativeProjects: true,
+    assignments: {},
+    projectless: ["unselected"],
+    pinned: [],
+  });
+  await expect(
+    resolveDelegatedProjectId({
+      environment,
+      parentThreadId: "thread",
+      parent: { cwd: selected.rootPaths[0] },
+      selectedCwd: path.join(root, "outside-worktree"),
+      listNativeProjects: async () => [],
+    }),
+  ).resolves.toBeUndefined();
   expect(readFileSync(file, "utf8")).toBe(JSON.stringify(migrated));
   const pinnedState = {
     ...migrated,

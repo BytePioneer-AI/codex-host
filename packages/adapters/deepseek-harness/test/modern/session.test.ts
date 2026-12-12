@@ -24,7 +24,7 @@ import {
 } from "../../src/modern/journal.js";
 import { DEEPSEEK_V4_PROFILE, type DeepSeekModernProfile } from "../../src/profiles/profile.js";
 import type { DeepSeekAssistantFrame } from "../../src/profiles/v4.js";
-import { parseModernModelCatalog } from "../../src/modern/catalog.js";
+import { ModernModelCatalogError, parseModernModelCatalog } from "../../src/modern/catalog.js";
 import type {
   ModernControlJsonValue,
   ModernProjectionRow,
@@ -508,6 +508,7 @@ function setup(
   replacementFeeds: AsyncIterable<unknown>[] = [],
   profile: DeepSeekModernProfile = DEEPSEEK_V4_PROFILE,
   maxBufferedLiveBytes?: number,
+  refreshModelCatalog?: () => Promise<typeof MODEL_CATALOG>,
 ): {
   feed: EventFeed;
   remote: FakeRemote;
@@ -556,6 +557,7 @@ function setup(
     control,
     eventGateway: new ModernEventGateway(remote),
     modelCatalog: MODEL_CATALOG,
+    ...(refreshModelCatalog ? { refreshModelCatalog } : {}),
     permissionModes,
     sessionId: SESSION_ID,
     randomUUID: () => uuids[uuidIndex++] ?? `uuid-${uuidIndex}`,
@@ -1016,6 +1018,34 @@ describe("DeepSeek Harness automatic compaction", () => {
 });
 
 describe("DeepSeek Harness Modern Session", () => {
+  it.each(["live", "resume"])(
+    "publishes the native %s title without the provisional prompt",
+    async (mode) => {
+      const titles = [
+        event(0, "session/title", {
+          title: "# Files mentioned",
+          messageSeqs: [0],
+          source: { kind: "fallback" },
+        }),
+        event(1, "session/title", {
+          title: " Spring   flowers ",
+          messageSeqs: [0],
+          source: { kind: "provider", provider: "first-prompt-llm" },
+        }),
+      ];
+      const { session, feed } = setup([], mode === "resume" ? titles : []);
+      if (mode === "live") for (const entry of titles) feed.push(entry);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await session.close();
+      const published = [];
+      for await (const output of session.outputs) {
+        if (output.kind === "event" && output.event.type === "session.title.changed")
+          published.push(output.event.title);
+      }
+      expect(published).toEqual(["Spring flowers"]);
+    },
+  );
+
   it.each(["status", "providerRetryAfterMs"])(
     "does not reconnect when a finish chunk contains an invalid %s",
     async (field) => {
@@ -3461,6 +3491,149 @@ describe("DeepSeek Harness Modern Session", () => {
       type: "session.state.changed",
       state: test.session.initialState,
     });
+    await test.session.close();
+    await expect(outputs.next()).resolves.toEqual({ done: true, value: undefined });
+  });
+
+  it("refreshes the Modern model catalog once when selecting a newly added Model and fails cleanly on invalid Models", async () => {
+    const updatedCatalog = parseModernModelCatalog({
+      default: { provider: "deepseek", model: "deepseek-v4" },
+      routableProviders: ["deepseek"],
+      groups: [
+        {
+          id: "deepseek",
+          name: "DeepSeek",
+          models: [
+            {
+              id: "deepseek-v4",
+              name: "DeepSeek V4",
+              reasoning: {
+                efforts: [
+                  { id: "off", name: "Off" },
+                  { id: "high", name: "High" },
+                ],
+                defaultEffort: "high",
+              },
+            },
+            {
+              id: "deepseek-v5",
+              name: "DeepSeek V5",
+              reasoning: {
+                efforts: [
+                  { id: "off", name: "Off" },
+                  { id: "medium", name: "Medium" },
+                ],
+                defaultEffort: "medium",
+              },
+            },
+          ],
+        },
+      ],
+      failures: [],
+    });
+    const refreshModelCatalog = vi.fn(async () => updatedCatalog);
+    const addedRef = updatedCatalog.catalog.models.find(
+      ({ ref }) => ref.id === "deepseek/deepseek-v5",
+    )?.ref;
+    if (!addedRef) throw new Error("Missing synthetic added Model");
+
+    const selected = {
+      provider: "deepseek",
+      model: "deepseek-v5",
+      reasoningEffort: "medium",
+    };
+    const test = setup(
+      [
+        (endpoint, args) => {
+          expect(endpoint).toBe("session/selectModel");
+          expect(args).toMatchObject({
+            request: {
+              sessionId: SESSION_ID,
+              provider: "deepseek",
+              model: "deepseek-v5",
+              reasoningEffort: "medium",
+            },
+          });
+          test.control.update(
+            "modelSelection",
+            { lastUsed: null, next: selected } as ModernControlJsonValue,
+            1,
+          );
+          return { ok: true, value: { selected } };
+        },
+      ],
+      [],
+      ["autonomous-1"],
+      5_000,
+      null,
+      undefined,
+      MODERN_ACCEPTED_CORRELATION_TIMEOUT_MS,
+      [],
+      DEEPSEEK_V4_PROFILE,
+      undefined,
+      refreshModelCatalog,
+    );
+    const outputs = lifecycleOutputs(test.session);
+
+    await expect(test.session.execute({ type: "model.select", model: addedRef })).resolves.toEqual({
+      ok: true,
+      value: { completed: true },
+    });
+    expect(refreshModelCatalog).toHaveBeenCalledTimes(1);
+    expect(await nextEvent(outputs)).toMatchObject({
+      type: "session.state.changed",
+      state: {
+        effectiveModel: addedRef,
+        effectiveThinkingOptionId: "medium",
+        availableThinkingOptions: [
+          { id: "off", label: "Off" },
+          { id: "medium", label: "Medium" },
+        ],
+      },
+    });
+
+    // A refreshed catalog that omits the current provider must NOT be committed if selection fails,
+    // and a read-only refresh error must NOT fault the Session.
+    const providerBOnlyCatalog = parseModernModelCatalog({
+      default: { provider: "other", model: "other-v1" },
+      routableProviders: ["other"],
+      groups: [
+        {
+          id: "other",
+          name: "Other",
+          models: [{ id: "other-v1", name: "Other V1" }],
+        },
+      ],
+      failures: [],
+    });
+    refreshModelCatalog.mockResolvedValueOnce(providerBOnlyCatalog);
+    await expect(
+      test.session.execute({
+        type: "model.select",
+        model: { id: "deepseek/nonexistent-model" } as never,
+      }),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "invalidRequest" },
+    });
+    expect(refreshModelCatalog).toHaveBeenCalledTimes(2);
+    await expect(test.session.readSnapshot()).resolves.toMatchObject({ ok: true });
+
+    refreshModelCatalog.mockRejectedValueOnce(
+      new ModernModelCatalogError("remoteError", "gateway/internal", "gateway/internal"),
+    );
+    await expect(
+      test.session.execute({
+        type: "model.select",
+        model: { id: "deepseek/still-missing" } as never,
+      }),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "nativeFailure", retryable: true },
+    });
+    expect(refreshModelCatalog).toHaveBeenCalledTimes(3);
+    // Session was NOT faulted by the read-only catalog query failure.
+    await expect(test.session.readSnapshot()).resolves.toMatchObject({ ok: true });
     await test.session.close();
     await expect(outputs.next()).resolves.toEqual({ done: true, value: undefined });
   });

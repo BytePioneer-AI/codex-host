@@ -1,40 +1,56 @@
 .frame {
-  --dsh-main-seam-radius: 14px;
-  --dsh-main-seam-border: color-mix(in srgb, var(--dsw-alias-border-l3) 44%, transparent);
+  --dsh-shell-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --dsh-shell-duration: 280ms;
+  --dsh-canvas-inset: 8px;
+  --dsh-canvas-gap: 8px;
+  --dsh-main-seam-radius: 13px;
+  --dsh-shell-surface: var(--dsw-specific-sidebar-fill);
+  --dsh-main-seam-border: color-mix(in srgb, var(--dsw-alias-border-l3) 26%, transparent);
+  --dsh-canvas-shadow: none;
+  --dsh-canvas-highlight: inset 0 0 0 0 transparent;
   position: relative; /* anchors the drag handles, which straddle column borders */
   display: grid;
   grid-template-rows: minmax(0, 1fr) auto;
   height: 100%;
   overflow: hidden;
-  background: var(--dsw-specific-sidebar-fill);
+  background: var(--dsh-shell-surface);
 }
 
 :global(body[data-ds-dark-theme]) .frame {
-  --dsh-main-seam-border: color-mix(in srgb, var(--dsw-alias-border-l3) 42%, transparent);
+  --dsh-shell-surface: var(--dsw-specific-sidebar-fill);
+  --dsh-main-seam-border: color-mix(in srgb, var(--dsw-alias-border-l1) 44%, transparent);
+  --dsh-canvas-shadow: none;
+  --dsh-canvas-highlight: inset 0 0 0 0 transparent;
 }
 
 @media (min-resolution: 2dppx) {
   .frame {
-    --dsh-main-seam-border: color-mix(in srgb, var(--dsw-alias-border-l3) 60%, transparent);
+    --dsh-main-seam-border: color-mix(in srgb, var(--dsw-alias-border-l3) 34%, transparent);
   }
 
   :global(body[data-ds-dark-theme]) .frame {
-    --dsh-main-seam-border: color-mix(in srgb, var(--dsw-alias-border-l3) 56%, transparent);
+    --dsh-main-seam-border: color-mix(in srgb, var(--dsw-alias-border-l1) 56%, transparent);
   }
 }
 
 /* Only a discrete collapse/expand toggle eases the tracks (the TSX holds
-   data-animating across the toggle on the deepsuite sider curve). Steady-state
-   tracks move only with the viewport, and those updates must land instantly:
-   an eased track chases the live window edge and the centre column visibly
-   rubber-bands while the user resizes the window. */
+   data-animating across the toggle). Steady-state tracks move only with the
+   viewport, and those updates must land instantly: an eased track chases the
+   live window edge and the centre column visibly rubber-bands while resizing. */
 .frame[data-animating] {
-  transition: grid-template-columns var(--ds-transition-duration-slow) var(--ds-ease-in-out);
+  transition: grid-template-columns var(--dsh-shell-duration) var(--dsh-shell-ease);
+}
+
+.frame[data-animating] .centerCol {
+  transition:
+    margin var(--dsh-shell-duration) var(--dsh-shell-ease),
+    border-radius var(--dsh-shell-duration) var(--dsh-shell-ease);
 }
 
 /* Dragging writes widths at pointer cadence; easing them would detach the
    column from the handle. */
-.frame[data-dragging] {
+.frame[data-dragging],
+.frame[data-dragging] .centerCol {
   transition: none;
 }
 
@@ -81,7 +97,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .frame[data-animating] {
+  .frame[data-animating],
+  .frame[data-animating] .centerCol {
     transition: none;
   }
 }
@@ -95,49 +112,80 @@
 .centerCol {
   position: relative;
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
+  margin: var(--dsh-canvas-inset) var(--dsh-canvas-inset) var(--dsh-canvas-inset) 0;
   overflow: hidden;
   background: var(--dsw-alias-bg-base);
-  border-radius: var(--dsh-main-seam-radius) 0 0 var(--dsh-main-seam-radius);
+  border-radius: var(--dsh-main-seam-radius);
   corner-shape: round;
+  box-shadow: var(--dsh-canvas-shadow);
 }
 
-/* Hairline border overlay on the main surface: wraps the top-left and
-   bottom-left circular curves without shifting child layout or being painted
-   over by opaque main-panel backgrounds. On 2x+ displays, an inset 0.5px
-   box-shadow paints a 1-physical-pixel hairline at 1x box size across both
-   WebKit and Chromium, while extending right by 1px lets .centerCol's
-   overflow: hidden clip the right edge. */
+.frame:not([data-rightbar-collapsed]):not([data-rightbar-fullscreen]):not([data-phone]) .centerCol {
+  margin-right: calc(var(--dsh-canvas-gap) / 2);
+}
+
+/* Multi-session split mode: drop the outer canvas card shell while preserving
+   the outer 8px breathing margins so each split conversation pane floats
+   directly on the shell tray with shared 8px gutters and no nested frames. */
+.centerCol:has([data-split-pane="true"]) {
+  overflow: visible;
+  background: transparent;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.centerCol:has([data-split-pane="true"])::after {
+  display: none;
+}
+
+:global([data-windows-titlebar]) .centerCol {
+  margin-top: 0;
+}
+
+/* Hairline border overlay on the floating main canvas: wraps all four rounded
+   corners without shifting child layout or being painted over by opaque panel
+   backgrounds. On 2x+ displays, an inset 0.5px box-shadow paints a 1-physical-
+   pixel hairline plus a faint top catchlight across both WebKit and Chromium. */
 .centerCol::after {
   content: "";
   position: absolute;
   inset: 0;
   box-sizing: border-box;
-  border-radius: var(--dsh-main-seam-radius) 0 0 var(--dsh-main-seam-radius);
+  border-radius: var(--dsh-main-seam-radius);
   corner-shape: round;
-  border-top: 1px solid var(--dsh-main-seam-border);
-  border-left: 1px solid var(--dsh-main-seam-border);
-  border-bottom: 1px solid var(--dsh-main-seam-border);
+  border: 1px solid var(--dsh-main-seam-border);
+  box-shadow: var(--dsh-canvas-highlight);
   pointer-events: none;
   z-index: 6;
 }
 
 @media (min-resolution: 2dppx) {
   .centerCol::after {
-    inset: 0 -1px 0 0;
     border: none;
-    box-shadow: inset 0 0 0 0.5px var(--dsh-main-seam-border);
+    box-shadow:
+      inset 0 0 0 0.5px var(--dsh-main-seam-border),
+      var(--dsh-canvas-highlight);
   }
 }
 
-/* Collapsed sidebar and phone layouts keep the main surface flush to the
-   viewport edge with no corner cutout or left seam. */
-.frame:is([data-sidebar-collapsed], [data-sidebar-hidden], [data-phone]) {
+/* Zero-width collapsed desktop sidebar (macOS/Windows hidden chrome) and phone
+   layouts keep the main surface flush to the viewport edge so window controls
+   and mobile safe-area chrome stay aligned. */
+.frame:is([data-sidebar-zero], [data-phone]) {
   --dsh-main-seam-radius: 0px;
+  --dsh-canvas-inset: 0px;
+  --dsh-canvas-gap: 0px;
 }
 
-.frame:is([data-sidebar-collapsed], [data-sidebar-hidden], [data-phone]) .centerCol::after {
+.frame:is([data-sidebar-zero], [data-phone]) .centerCol {
+  margin: 0;
+  box-shadow: none;
+}
+
+.frame:is([data-sidebar-zero], [data-phone]) .centerCol::after {
   display: none;
 }
 
@@ -198,11 +246,20 @@
    divider next to the frosted sidebar. */
 :global(body[data-codexhost-wallpaper]) .frame {
   --dsh-main-seam-radius: 0px;
+  --dsh-canvas-inset: 0px;
+  --dsh-canvas-gap: 0px;
+}
+
+:global(body[data-codexhost-wallpaper]) .centerCol {
+  margin: 0;
+  box-shadow: none;
 }
 
 :global(body[data-codexhost-wallpaper]) .centerCol::after {
   border-top: none;
+  border-right: none;
   border-bottom: none;
+  box-shadow: none;
 }
 
 @media (min-resolution: 2dppx) {
@@ -401,11 +458,10 @@
 }
 
 /* Drag handles are frame children (columns clip overflow): an 8px hit strip
-   centered on the column border via inline left, above column content. No
-   handle draws a visible pill: the details column was the only one that did,
-   and the right column never had one. The right handle sits above the right
-   panel (which states z-index 10) so it stays grabbable when the panel hangs
-   over the centre. */
+   centered on the column border via inline left, above column content.
+   Resting handles stay invisible; hover reveals a slender centered grip pill,
+   and active dragging accents both the grip pill and a subtle vertical guide
+   rail spanning the floating canvas height. */
 .handle {
   position: absolute;
   grid-area: 1 / 1 / 2 / -1;
@@ -418,11 +474,66 @@
   touch-action: none;
 }
 
-/* Rides the same curve as the tracks so the pill stays on the moving border
+.handle::before {
+  content: "";
+  position: absolute;
+  top: var(--dsh-canvas-inset);
+  bottom: var(--dsh-canvas-inset);
+  left: 50%;
+  width: 2px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 26%, transparent);
+  opacity: 0;
+  transform: translateX(-50%) scaleY(0.96);
+  pointer-events: none;
+  transition:
+    opacity 150ms ease,
+    transform 180ms var(--dsh-shell-ease);
+}
+
+.handle::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 3px;
+  height: 34px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dsw-alias-label-tertiary) 56%, transparent);
+  opacity: 0;
+  transform: translate(-50%, -50%) scaleY(0.76);
+  pointer-events: none;
+  transition:
+    opacity 150ms ease,
+    transform 180ms var(--dsh-shell-ease),
+    height 180ms var(--dsh-shell-ease),
+    background-color 150ms ease;
+}
+
+@media (hover: hover) {
+  .handle:hover::after {
+    opacity: 1;
+    transform: translate(-50%, -50%) scaleY(1);
+  }
+}
+
+.handle[data-dragging]::before {
+  opacity: 1;
+  transform: translateX(-50%) scaleY(1);
+}
+
+.handle[data-dragging]::after {
+  opacity: 1;
+  height: 48px;
+  background: var(--dsw-alias-state-business-primary);
+  transform: translate(-50%, -50%) scaleY(1);
+}
+
+/* Rides the same curve as the tracks so the handle stays on the moving border
    during collapse/expand; instant at steady state (viewport-driven moves)
    and while dragging. */
 .frame[data-animating] .handle {
-  transition: left var(--ds-transition-duration-slow) var(--ds-ease-in-out);
+  transition: left var(--dsh-shell-duration) var(--dsh-shell-ease);
 }
 
 .frame[data-dragging] .handle {
@@ -431,14 +542,18 @@
 
 /* Fullscreen covers the frame while its underlying columns enter or exit. */
 .frame[data-rightbar-fullscreen],
+.frame[data-rightbar-fullscreen] .centerCol,
 .frame[data-rightbar-fullscreen] .handle,
 .frame[data-rightbar-instant],
+.frame[data-rightbar-instant] .centerCol,
 .frame[data-rightbar-instant] .handle {
   transition: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .frame[data-animating] .handle {
+  .frame[data-animating] .handle,
+  .handle::before,
+  .handle::after {
     transition: none;
   }
 }
@@ -446,47 +561,15 @@
 /*
  * The right column never clips: its occupant anchors a fixed-width panel to the
  * column's right edge (the frame's edge, which never moves) and lets the track
- * decide whether the centre makes room. With no track the panel hangs over the
- * centre from a zero-width column, and while the track animates the panel stays
- * where it is. The occupant draws its own left border, while the track itself
- * paints the base surface so centre + rightbar read as one continuous plane.
+ * decide whether the centre makes room. The track itself stays transparent so
+ * the outer shell tray frames both the main canvas and the floating right
+ * inspector card cleanly.
  */
 .rightbarCol {
   position: relative;
   min-width: 0;
   overflow: visible;
-  background: var(--dsw-alias-bg-base);
-}
-
-.frame:not([data-sidebar-collapsed]):not([data-sidebar-hidden]):not([data-phone]):not(
-    [data-rightbar-fullscreen]
-  )
-  .rightbarCol::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  box-sizing: border-box;
-  border-top: 1px solid var(--dsh-main-seam-border);
-  border-bottom: 1px solid var(--dsh-main-seam-border);
-  pointer-events: none;
-  z-index: 10;
-}
-
-@media (min-resolution: 2dppx) {
-  .frame:not([data-sidebar-collapsed]):not([data-sidebar-hidden]):not([data-phone]):not(
-      [data-rightbar-fullscreen]
-    )
-    .rightbarCol::after {
-    border-top: none;
-    border-bottom: none;
-    box-shadow:
-      inset 0 0.5px 0 0 var(--dsh-main-seam-border),
-      inset 0 -0.5px 0 0 var(--dsh-main-seam-border);
-  }
-}
-
-:global(body[data-codexhost-wallpaper]) .rightbarCol::after {
-  display: none;
+  background: transparent;
 }
 
 .bottomRow {

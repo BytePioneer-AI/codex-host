@@ -17,13 +17,14 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
+import { splitAnnotatedMessage } from "@codexhost/shared-contracts/annotations";
 import {
-  splitAnnotatedMessage,
   splitGroupMentionSegments,
   stripGroupMentionLinks,
-  type GroupRoom,
-} from "@codexhost/shared-contracts";
+} from "@codexhost/shared-contracts/group-chat";
+import type { GroupRoom } from "@codexhost/shared-contracts";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
+import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
@@ -38,6 +39,7 @@ import {
   Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { MemberAvatar } from "./GroupAvatarStack.tsx";
+import { isMemberHostOffline, type RemotePeerSummaryLike } from "./derive.ts";
 import { useImeGuard } from "./ime-guard.ts";
 import {
   buildEditedQueuedMessage,
@@ -55,6 +57,8 @@ export interface GroupQueueDockProps {
   readonly dispatching: boolean;
   readonly paused?: boolean | undefined;
   readonly remotePeerOffline?: boolean | undefined;
+  readonly workspacesSnapshot?: Pick<WorkspaceSnapshot, "items"> | undefined;
+  readonly peersByHostId?: ReadonlyMap<string, RemotePeerSummaryLike> | undefined;
   readonly editingId: string | null;
   readonly cancellingMemberIds?: ReadonlySet<string> | undefined;
   readonly sessionList: SessionListState;
@@ -170,6 +174,8 @@ export const GroupQueueDock = memo(function GroupQueueDock({
   dispatching,
   paused = false,
   remotePeerOffline = false,
+  workspacesSnapshot,
+  peersByHostId,
   editingId,
   cancellingMemberIds,
   sessionList,
@@ -556,12 +562,19 @@ export const GroupQueueDock = memo(function GroupQueueDock({
             const hasRunning = waitingMembers.some((entry) => entry.reason === "running");
             const hasError =
               item.error !== null && item.error !== undefined && item.error.length > 0;
+            const itemTargetsOffline =
+              remotePeerOffline ||
+              (room.remote === undefined &&
+                (evaluation?.target.members.length ?? 0) > 0 &&
+                evaluation!.target.members.every((member) =>
+                  isMemberHostOffline(member, room, workspacesSnapshot, peersByHostId),
+                ));
             const badgeState = resolveQueuedItemBadgeState({
               index,
               hasError,
               paused,
               isEditing,
-              remotePeerOffline,
+              remotePeerOffline: itemTargetsOffline,
               waitingMembers,
               t,
             });

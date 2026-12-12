@@ -247,6 +247,16 @@ test(
         await realpath(file),
       ]);
       assert.deepEqual(await applications(file, true), { ok: true, value: [] });
+      assert.deepEqual(
+        await rpc.dispatch(
+          "session/workspacePathApplications",
+          { args: { request: { path: file } } },
+          { credential: "remote-token", local: false, release() {} },
+          undefined,
+          false,
+        ),
+        { ok: true, value: [] },
+      );
       const openPath = (
         path: string,
         action?: string,
@@ -291,6 +301,13 @@ test(
       ]);
       for (const rejected of [
         await openPath(file, "reveal", true),
+        await rpc.dispatch(
+          "session/openWorkspacePath",
+          { args: { request: { sessionId: "local-thread", path: file } } },
+          { credential: "remote-token", local: false, release() {} },
+          undefined,
+          false,
+        ),
         await openPath(file, "other"),
         await openPath(file, undefined, false, null),
         await openPath(file, undefined, false, "unknown-local"),

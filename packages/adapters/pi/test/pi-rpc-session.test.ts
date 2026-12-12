@@ -63,6 +63,7 @@ type Scenario =
   | "unsupported-thinking"
   | "stats-full"
   | "stats-cache-hit"
+  | "cache-hit-abort"
   | "stats-context-only"
   | "stats-malformed"
   | "stats-unsupported"
@@ -443,8 +444,14 @@ class FakePiRpcProcess extends EventEmitter {
         },
       };
       this.#respond(command, {
-        entries: this.#scenario === "stats-cache-hit" ? [user, assistant] : [user],
-        leafId: this.#scenario === "stats-cache-hit" ? "assistant-1" : "user-1",
+        entries:
+          this.#scenario === "stats-cache-hit" || this.#scenario === "cache-hit-abort"
+            ? [user, assistant]
+            : [user],
+        leafId:
+          this.#scenario === "stats-cache-hit" || this.#scenario === "cache-hit-abort"
+            ? "assistant-1"
+            : "user-1",
       });
       return;
     }
@@ -653,6 +660,18 @@ class FakePiRpcProcess extends EventEmitter {
     }
     if (command.type !== "prompt") return;
     this.#promptCount += 1;
+    if (this.#scenario === "cache-hit-abort") {
+      const message = {
+        role: "assistant",
+        content: [{ type: "text", text: "partial answer" }],
+        stopReason: "aborted",
+        usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+      };
+      this.#output({ type: "message_start", message });
+      this.#output({ type: "message_end", message });
+      this.#settleAgent();
+      return;
+    }
     if (this.#scenario === "manual-run") return;
     if (this.#scenario === "compact-native-wire") {
       // Captured from Pi 1.4: message_update has neither message nor partial.
@@ -3330,6 +3349,17 @@ describe("Pi RPC Turn aggregation", () => {
       cacheHitRatePercent: 99.9,
     });
     await cacheHit.close();
+
+    const cacheHitAbort = session("cache-hit-abort");
+    await cacheHitAbort.start();
+    await expect(cacheHitAbort.getSessionUsage()).resolves.toMatchObject({
+      cacheHitRatePercent: 99.9,
+    });
+    await cacheHitAbort.runTurn("interrupt", () => undefined).catch(() => undefined);
+    await expect(cacheHitAbort.getSessionUsage()).resolves.toMatchObject({
+      cacheHitRatePercent: 99.9,
+    });
+    await cacheHitAbort.close();
 
     const contextOnly = session("stats-context-only");
     await contextOnly.start();

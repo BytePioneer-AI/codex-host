@@ -1025,11 +1025,8 @@ function __codexhostDesktopShellInit(config) {
       .catch(() => {});
   };
 
-  // The webview's default menu is a browser's (Back, Reload, Inspect), which
-  // has no place in an app window. Menus the page builds itself have already
-  // called preventDefault by the time this bubbles up; of the rest, keep only
-  // the text-editing menu over fields and the Copy / Look Up menu over a
-  // selection.
+  // Preserve page-owned menus and native editing/selection actions. The macOS
+  // background menu reloads the main page without restarting services.
   window.addEventListener("contextmenu", (event) => {
     if (event.defaultPrevented) return;
     const target = event.target instanceof Element ? event.target : null;
@@ -1039,6 +1036,12 @@ function __codexhostDesktopShellInit(config) {
     const selection = window.getSelection?.();
     if (selection && !selection.isCollapsed && selection.toString().trim() !== "") return;
     event.preventDefault();
+    if (
+      isMacos &&
+      !target?.closest("a, button, select, img, video, audio, canvas, iframe, object, embed")
+    ) {
+      invoke("show_page_menu", { x: event.clientX, y: event.clientY })?.catch?.(() => {});
+    }
   });
 
   if (isWindows || isMacos) {

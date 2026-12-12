@@ -35,4 +35,15 @@ class OriginTest {
             assertFalse(selected.allowsWebRequest("https://desktop.example/chat", isMainFrame))
         }
     }
+
+    @Test fun `relay v2 allows configured relay origin for subresources only`() {
+        val entry = Origin.parse("https://app.chost.dev")!!
+        val relay = Origin.parse("https://ws.chost.dev")!!
+        val extra = setOf(relay)
+
+        assertTrue(entry.allowsWebRequest("https://app.chost.dev/", isMainFrame = true, extra))
+        assertTrue(entry.allowsWebRequest("https://ws.chost.dev/v2/info", isMainFrame = false, extra))
+        assertFalse(entry.allowsWebRequest("https://ws.chost.dev/", isMainFrame = true, extra))
+        assertFalse(entry.allowsWebRequest("https://evil.example/v2/info", isMainFrame = false, extra))
+    }
 }

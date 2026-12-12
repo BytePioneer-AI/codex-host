@@ -5,7 +5,7 @@ import {
   WEB_ACTIVE_TURN_PROJECTION,
   WEB_FOLLOW_PROJECTION_KEYS,
   type WebToolOutputReference,
-} from "@codexhost/shared-contracts";
+} from "@codexhost/shared-contracts/constants";
 import { ToolOutputCache } from "../tool-output.ts";
 import { estimateJournalBytes, estimateUnknownBytes } from "../memory-budget.ts";
 import type { InboxState, InboxTarget } from "@deepseek-ai/dsh-agent/types";
@@ -33,6 +33,7 @@ import type {
 import type {
   BeginSubmissionInput,
   PendingSubmissionRetirement,
+  PromptOptions,
   SessionFace,
   SubmissionHandle,
 } from "../contract/session.ts";
@@ -69,6 +70,15 @@ function toRemoteOpenFailure(error: unknown, fallbackMessage: string): RemoteFai
         ? error
         : fallbackMessage;
   return new RemoteError("gateway/internal", message, {}, { cause: error });
+}
+
+/** The gateway also forwards Host error codes outside the local Remote vocabulary. */
+function isUnconfirmedSend(error: RemoteFailure): boolean {
+  if (error.code === "gateway/internal") return error.details.carrierFailure === true;
+  const code: string = error.code;
+  if (code === "remote/outcome-unknown") return true;
+  if (code !== "host/rejected" || !("hostCode" in error.details)) return false;
+  return error.details.hostCode === -32090 || error.details.hostCode === -32093;
 }
 
 function projectionsBaseline(value: SessionProjectionBaseline): ProjectionsBaseline {
@@ -369,21 +379,24 @@ export class Session implements SessionFace {
   }
 
   /**
-   * Send (queue/steer passed through 1:1); failures land in the snapshot's promptError.
+   * Send (queue/steer passed through 1:1); failures land in the snapshot's promptError
+   * unless suppressed by `options.suppressError`.
    * @param content - text, browser-owned temporary image uploads, and staged-file receipts.
    * @param mode - queue appends after the current turn; steer interrupts it.
    * @param signal - optional caller cancellation for the complete admission round-trip.
    * @param requestId - identity from {@link beginSubmission}; a failed identified prompt retires its echo.
-   * @returns the prompt result (also mirrored into promptError on failure).
+   * @param options - optional delivery controls.
+   * @returns the prompt result (also mirrored into promptError on unsuppressed failure).
    */
   async prompt(
     content: PromptContentPart[],
     mode: "queue" | "steer",
     signal?: AbortSignal,
     requestId?: SessionRequestId,
+    options?: PromptOptions,
   ): Promise<RemoteResult<SessionPromptValue>> {
     if (this.submissionTarget !== undefined)
-      return this.submissionTarget.prompt(content, mode, signal, requestId);
+      return this.submissionTarget.prompt(content, mode, signal, requestId, options);
     const submittedRequestId = requestId ?? (randomUUID() as SessionRequestId);
     this.promptError = null;
     this.lastAgentError = null;
@@ -459,13 +472,15 @@ export class Session implements SessionFace {
       const owner = this.submissionOwner();
       if (
         !result.ok &&
-        result.error.code === "remote/outcome-unknown" &&
+        isUnconfirmedSend(result.error) &&
         owner.hasObservedPrompt(submittedRequestId)
       )
         result = { ok: true, value: { accepted: true } };
       if (!result.ok) {
         if (requestId !== undefined) owner.retireFailedSubmission(requestId);
-        owner.promptError = { op: "send", error: result.error, requestId: submittedRequestId };
+        if (!options?.suppressError?.(result.error)) {
+          owner.promptError = { op: "send", error: result.error, requestId: submittedRequestId };
+        }
         owner.notifier.markDirty();
         return result;
       }
@@ -513,7 +528,7 @@ export class Session implements SessionFace {
     if (inFlight) inFlight.observed = true;
     if (
       this.promptError?.op !== "send" ||
-      this.promptError.error.code !== "remote/outcome-unknown" ||
+      !isUnconfirmedSend(this.promptError.error) ||
       this.promptError.requestId !== requestId
     )
       return;

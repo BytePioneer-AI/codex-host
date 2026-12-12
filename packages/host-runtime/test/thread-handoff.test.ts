@@ -1055,6 +1055,13 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
       lastTurnId: "stale",
     });
     expect(stale.error).toMatchObject({ data: { code: "CONFLICT" } });
+    for (const method of [THREAD_HANDOFF_RETURN_METHOD, THREAD_HANDOFF_RETURN_PREVIEW_METHOD]) {
+      expect(
+        await fixture.host.handleClientRequest(method, { ...params, lastTurnId: "obsolete" }),
+      ).toMatchObject({
+        error: { data: { code: "CONFLICT" } },
+      });
+    }
     expect(state.injected).toHaveLength(0);
 
     const returning = Promise.all(

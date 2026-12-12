@@ -169,6 +169,7 @@ import { nativeThreadSupportsReferences } from "./native-thread-reference-capabi
 import { normalizeDesktopTitleMcp } from "./native-title-mcp.js";
 import {
   confirmedBusyTurnRejection,
+  handoffReturnErrorData,
   PEER_INPUT_ORIGIN_PARAM,
   THREAD_REFERENCE_SOURCE_HOST_PARAM,
   threadReferenceSourceHost,
@@ -3154,12 +3155,13 @@ export class AppServerHost {
         return { result: (message.result ?? null) as JsonValue };
       }
       const error = isRecord(message) && isRecord(message.error) ? message.error : undefined;
-      const busy = confirmedBusyTurnRejection(error?.data);
+      const data =
+        confirmedBusyTurnRejection(error?.data) ?? handoffReturnErrorData(method, error?.data);
       return {
         error: {
           code: typeof error?.code === "number" ? error.code : -32603,
           message: typeof error?.message === "string" ? error.message : "Host request failed",
-          ...(busy && { data: busy }),
+          ...(data && { data }),
         },
       };
     } finally {

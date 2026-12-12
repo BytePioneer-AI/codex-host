@@ -143,6 +143,26 @@ function envelope(text: string): { attachments: Attachment[]; request: string } 
   return { attachments, request: body.slice(marker.index + marker[0].length) };
 }
 
+/** Host folds attachment-only previews into one line. Restore just the structural
+ * breaks for validation, never for message rendering or editing. */
+export function nativePreviewText(text: string): string {
+  if (
+    (text.startsWith(FILES) || text.startsWith(PASTED)) &&
+    !/[\r\n]/u.test(text) &&
+    (text.endsWith(` ${ISOLATION} ## My request:`) ||
+      text.endsWith(` ${ISOLATION} ## My request for Codex:`))
+  ) {
+    const restored = text
+      .replaceAll(" ## ", "\n## ")
+      .replaceAll(` ${FILES}`, `\n${FILES}`)
+      .replaceAll(` ${PASTED}`, `\n${PASTED}`)
+      .replaceAll(" Image attachment: true", "\nImage attachment: true")
+      .replaceAll(` ${ISOLATION}`, `\n${ISOLATION}`);
+    return envelope(restored)?.request === "" ? "" : text;
+  }
+  return envelope(text)?.request ?? text;
+}
+
 /** Structured image inputs take precedence over redundant serialized image/file metadata. */
 export function nativeUserInput(content: readonly unknown[]): NativeUserPart[] {
   const structured: NativeImage[] = [];

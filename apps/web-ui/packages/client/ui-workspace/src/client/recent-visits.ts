@@ -105,17 +105,23 @@ export class RecentVisits {
 
   /** Continue in the existing tab position after the Host confirms a new native Thread. */
   replace(sourceId: SessionId, targetId: SessionId): void {
-    const visit: RecentVisit = { sessionId: targetId, target: targetId, lastVisitedAt: Date.now() };
+    const now = Date.now();
+    const visit: RecentVisit = { sessionId: targetId, target: targetId, lastVisitedAt: now };
     if (!this.formal(visit)) {
       this.close(sourceId);
       this.visit(targetId, targetId);
       return;
     }
+    const departed =
+      this.current?.sessionId !== sourceId && this.current?.sessionId !== targetId
+        ? this.depart(now)
+        : undefined;
+    if (departed !== undefined) this.remember(departed);
     const replacement = { sourceId, visit };
     this.current = visit;
     this.awaitingFormalSession = false;
     this.records = replaceRecentVisit(this.records, replacement);
-    this.cache.update([], undefined, replacement);
+    this.cache.update(departed === undefined ? [] : [departed], undefined, replacement);
     this.publish();
   }
 

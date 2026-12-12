@@ -652,28 +652,6 @@ export function ChatView({
                 )}
               </div>
             )}
-            {showHandoffDivider && (
-              <div ref={handoffGateRef} data-chat-near-viewport-gate="">
-                {handoffHistory ? (
-                  <HandoffHistory
-                    key={sessionId}
-                    targetId={sessionId}
-                    handoff={handoffMeta}
-                    readHistory={handoffHistory}
-                    hostId={remoteHostId}
-                    onOpenSource={openSession}
-                    t={t}
-                  />
-                ) : (
-                  <HandoffDivider
-                    handoff={handoffMeta}
-                    hostId={remoteHostId}
-                    onOpenSource={openSession}
-                    t={t}
-                  />
-                )}
-              </div>
-            )}
             <ChatMarkdown
               key={sessionId}
               openExternalLink={openExternalLink}
@@ -684,6 +662,28 @@ export function ChatView({
               fileImages={fileImages}
               t={t}
             >
+              {showHandoffDivider && (
+                <div ref={handoffGateRef} data-chat-near-viewport-gate="">
+                  {handoffHistory ? (
+                    <HandoffHistory
+                      key={sessionId}
+                      targetId={sessionId}
+                      handoff={handoffMeta}
+                      readHistory={handoffHistory}
+                      hostId={remoteHostId}
+                      onOpenSource={openSession}
+                      t={t}
+                    />
+                  ) : (
+                    <HandoffDivider
+                      handoff={handoffMeta}
+                      hostId={remoteHostId}
+                      onOpenSource={openSession}
+                      t={t}
+                    />
+                  )}
+                </div>
+              )}
               <ChatNodeList
                 entries={visibleEntries}
                 pendingInputs={pendingInputs}

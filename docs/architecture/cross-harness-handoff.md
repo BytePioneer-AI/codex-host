@@ -50,7 +50,7 @@ Host 在当前 Runtime 中为源 Thread 设置内存守卫，拟承接订阅的�
 
 - **Web 网关与前端**（`packages/web-server/src/ch-thread-handoff.ts`、`apps/web-ui`）：
   - `session/handoff` 解析消息边界 `atSeq`（缺省时取最新已完成轮次）并透传 `rebindGroupMembers` 与可选 `expectedGroupMember`，调用 `codexhost/thread/handoff`，刷新会话后通过 `codexhostHandoff` 投影持续展示；若源会话为群成员（或群列表状态尚未确认），交接弹窗默认展示「同步切换群成员会话」开关，本地群聊页成员操作菜单亦提供「交接至其他 Agent」直接入口；席位重绑成功后无需移出重加即可继续在群聊中正常对话，若目标会话已创建但席位重绑部分或全部失败，前端保留目标会话并提示用户打开新会话或进入单独重试重绑恢复流程。
-  - 已绑定本地会话的 Composer Harness 选择器（`HarnessSelect`）列出可接手的 Harness，打开弹窗后自动预选其默认模型。消息尾操作栏也可从已完成轮次交接。交接确认后，Web 在原标签页位置接续，按时间显示交接前的消息、交接分割线和接手后的消息。重新打开旧会话入口时，Web 根据已保存的交接关系打开最新接手的 Thread。群聊侧栏中同时存在交接前后两个 Thread 时，显示当前会话及仍在执行或等待确认的源 Thread。多次交接沿各段的交接点向前分页。输入框和交互直接使用当前 Harness 的原生 Thread。分割线提供交接上下文预览和源 Thread 的入口。
+  - 已绑定本地会话的 Composer Harness 选择器（`HarnessSelect`）列出可接手的 Harness，打开弹窗后自动预选其默认模型。消息尾操作栏也可从已完成轮次交接。交接确认后，Web 在原标签页位置接续，按时间显示交接前的消息、交接分割线和接手后的消息。重新打开旧会话入口时，Web 根据已保存的交接关系打开最新接手的 Thread。会话侧栏中同时存在交接前后两个 Thread 时，显示当前会话及仍在执行或等待确认的源 Thread。多次交接沿各段的交接点向前分页。输入框和交互直接使用当前 Harness 的原生 Thread。分割线提供交接上下文预览和源 Thread 的入口。
 - **Codex Desktop 扩展**（`packages/renderer-extension/src/renderer-agent-picker.ts`、`renderer-handoff-control.ts`、`renderer-handoff-view.ts`）：
   - 与 Web 端保持一致：已绑定会话的 Composer Agent 选择器不再锁死，展开后顶部显示当前 Agent（`✓`），下方列出可交接目标（含折叠的「更多 Agent」与未安装引导），点击目标后按当前 Host 路由（`clientForHost`）打开目标选择弹窗并自动预选该 Harness（模型选项保留 `harnessModelRefKey`），确认后通过 `openRendererThread` 切入新会话。
   - 打开带 `handoff` 元数据的会话时，在首轮消息前（空会话回退至 Composer 上方）渲染居中可折叠的交接分割条，支持跳回源会话与只读预览，切换会话或卸载时完整清理。

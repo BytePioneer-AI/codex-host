@@ -127,6 +127,69 @@ it("resolves earlier conversation entries to the current handoff after a cold li
   assert.equal(direct.items[0]?.projections.values.codexhostHandoffTarget, "current");
 });
 
+it("falls back to empty tree params only on -32602 and preserves confirmed handoffs on transient errors", async (t) => {
+  const { host, add, list, dispatch, call } = fixture(t);
+  for (const id of ["source", "current", "child", "parent"]) add(id);
+  host.parents = { child: "parent" };
+  host.handoffs = { current: { sourceThreadId: "source", createdAtMs: 2 } };
+  const initial = await list();
+  assert.equal(
+    initial.items.find((row) => row.sessionId === "source")?.projections.values
+      .codexhostHandoffTarget,
+    "current",
+  );
+
+  // Transient error on includeHandoffs must propagate without falling back to {} or clearing confirmed handoffs.
+  const baseRequest = host.request.bind(host);
+  let treeMode: "transient" | "legacy" | "normal" = "transient";
+  host.requests.length = 0;
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/thread/tree/read" && params.includeHandoffs === true) {
+      host.requests.push({ method, params: structuredClone(params) });
+      if (treeMode === "transient") {
+        throw new RpcError("host/rejected", "Temporary tree I/O error", { hostCode: -32603 });
+      }
+      if (treeMode === "legacy") {
+        throw new RpcError("host/rejected", "Invalid Thread tree parameters.", {
+          hostCode: -32602,
+        });
+      }
+    }
+    return baseRequest<T>(method, params);
+  };
+  const transient = await dispatch("session/list", { sessionId: "source" });
+  assert.equal(transient.ok, false);
+  assert.deepEqual(
+    host.requests
+      .filter((request) => request.method === "codexhost/thread/tree/read")
+      .map((request) => request.params),
+    [{ includeHandoffs: true }],
+  );
+  const projections = await call<TreeProjections>("session/projections", { sessionId: "source" });
+  assert.equal(projections.values.codexhostHandoffTarget, "current");
+
+  // Legacy Host rejecting includeHandoffs with -32602 falls back cleanly to {}.
+  treeMode = "legacy";
+  host.requests.length = 0;
+  const legacyPage = await list({ sessionId: "child" });
+  assert.deepEqual(
+    host.requests
+      .filter((request) => request.method === "codexhost/thread/tree/read")
+      .map((request) => request.params),
+    [{ includeHandoffs: true }, {}],
+  );
+  assert.equal(
+    legacyPage.items.find((row) => row.sessionId === "child")?.projections.values.threadTreeParent,
+    "parent",
+  );
+  const legacySource = await list({ sessionId: "source" });
+  assert.equal(
+    legacySource.items.find((row) => row.sessionId === "source")?.projections.values
+      .codexhostHandoffTarget,
+    null,
+  );
+});
+
 it("supplements a first-page child with deduplicated multilevel ancestors and keeps direct input", async (t) => {
   const { host, add, list, call } = fixture(t);
   for (const id of ["child", "sibling", "parent", "grandparent"]) add(id);

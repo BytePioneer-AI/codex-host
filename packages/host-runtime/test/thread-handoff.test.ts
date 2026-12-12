@@ -1052,9 +1052,32 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
     });
     expect(guiWriteSpy).not.toHaveBeenCalled();
 
-    // If Shared Host goes offline, official inspect degrades gracefully without failing.
+    // Reading handoff history through the GUI Host (no external plugins) must route to the Shared Host owner.
+    const sharedHistoryReply = await callDesktop(gui, 51, THREAD_HANDOFF_HISTORY_METHOD, {
+      targetThreadId: handoffResult.threadId,
+    });
+    expect(threadHandoffHistoryPageSchema.parse(sharedHistoryReply.result)).toEqual({
+      turns: [
+        {
+          turnNumber: 1,
+          messages: [
+            { id: expect.any(String), role: "user", text: "Summarize shared state" },
+            { id: expect.any(String), role: "agent", text: "Shared state ready" },
+          ],
+        },
+      ],
+      nextBeforeTurn: null,
+      sourceHandoff: null,
+    });
+
+    // If Shared Host goes offline, official inspect degrades gracefully without failing,
+    // while handoff history returns -32090 instead of falling through to a local plugin-less read.
     allowConnect = false;
     bridge.close();
+    const offlineHistory = await callDesktop(gui, 52, THREAD_HANDOFF_HISTORY_METHOD, {
+      targetThreadId: handoffResult.threadId,
+    });
+    expect(offlineHistory).toMatchObject({ error: { code: -32090 } });
     const offlineInspected = await callDesktop(gui, 6, "codexhost/thread/inspect", {
       threadId: handoffResult.threadId,
     });
@@ -1316,5 +1339,158 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
     });
     expect(routedOfficial).toBeNull();
     expect(forwarded).toHaveLength(1);
+
+    const routedSharedHistory = await bridge.route({
+      id: 3,
+      method: THREAD_HANDOFF_HISTORY_METHOD,
+      params: { targetThreadId: sharedSourceId },
+    });
+    expect(routedSharedHistory).toEqual({ id: 3, result: { threadId: "new-shared-target" } });
+    expect(forwarded).toContainEqual({
+      method: THREAD_HANDOFF_HISTORY_METHOD,
+      params: { targetThreadId: sharedSourceId },
+    });
+
+    const routedOfficialHistory = await bridge.route({
+      id: 4,
+      method: THREAD_HANDOFF_HISTORY_METHOD,
+      params: { targetThreadId: localOfficialId },
+    });
+    expect(routedOfficialHistory).toBeNull();
+    expect(forwarded).toHaveLength(2);
+  });
+
+  it("aligns handoff history turn numbering with ownTurns for persistent Side Chat sources (loaded and cold)", async () => {
+    const storeDir = mkdtempSync(path.join(tmpdir(), "side-chat-handoff-history-"));
+    cleanups.push(() => rmSync(storeDir, { recursive: true, force: true }));
+
+    const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+    const claudeAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
+    const fixture = createFixture({
+      mappingStoreDirectory: storeDir,
+      externalAdapters: new Map([
+        ["pi", piAdapter],
+        ["claude-code", claudeAdapter],
+      ]),
+    });
+    cleanups.push(() => stopFixture(fixture));
+
+    // 1. Create a parent Pi thread with 2 completed turns (P1, P2).
+    const parentId = await startExternalThread(fixture, "codexhost/pi-native", 1, {
+      historyMode: "paginated",
+    });
+    const parentSession = piAdapter.sessions[0];
+    if (!parentSession) throw new Error("Expected parent Pi session");
+    for (const [id, prompt, reply] of [
+      [2, "Parent turn 1", "Parent answer 1"],
+      [3, "Parent turn 2", "Parent answer 2"],
+    ] as const) {
+      const started = await callDesktop(fixture, id, "turn/start", {
+        threadId: parentId,
+        input: [{ type: "text", text: prompt }],
+      });
+      const turnId = ((started.result as JsonObject).turn as JsonObject).id as string;
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/started", turnId));
+      parentSession.appendText(reply);
+      parentSession.succeedTurn();
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
+    }
+
+    // 2. Fork a persistent Side Chat attached to parent (inheritedTurnCount = 2) and run 1 own turn (U1).
+    const forked = await callDesktop(fixture, 4, "thread/fork", {
+      threadId: parentId,
+      attachToSource: true,
+      excludeTurns: true,
+    });
+    const sideChatId = ((forked.result as JsonObject).thread as JsonObject).id as string;
+    const sideSession = piAdapter.sessions[1];
+    if (!sideSession) throw new Error("Expected Side Chat Pi session");
+    const sideStart = await callDesktop(fixture, 5, "turn/start", {
+      threadId: sideChatId,
+      input: [{ type: "text", text: "Side chat own question" }],
+    });
+    const sideTurnId = ((sideStart.result as JsonObject).turn as JsonObject).id as string;
+    await fixture.collector.waitFor((message) => turnEvent(message, "turn/started", sideTurnId));
+    sideSession.appendText("Side chat own answer");
+    sideSession.succeedTurn();
+    await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", sideTurnId));
+    const sideSnapshot = await sideSession.readSnapshot();
+    if (!sideSnapshot.ok) throw new Error("Expected Side Chat snapshot");
+
+    // 3. Hand off the persistent Side Chat to Claude Code: boundaryTurnNumber must be 1 (own turn U1).
+    const handoffReply = await callDesktop(fixture, 6, THREAD_HANDOFF_METHOD, {
+      sourceThreadId: sideChatId,
+      targetHarnessId: "claude-code",
+    });
+    const handoff = threadHandoffResultSchema.parse(handoffReply.result);
+    expect(handoff.handoff.totalTurns).toBe(1);
+    expect(handoff.handoff.boundaryTurnNumber).toBe(1);
+
+    // 4. Loaded read: handoff history must return own Turn 1 (U1), NEVER inherited P1/P2.
+    const loadedPage = threadHandoffHistoryPageSchema.parse(
+      (
+        await callDesktop(fixture, 7, THREAD_HANDOFF_HISTORY_METHOD, {
+          targetThreadId: handoff.threadId,
+        })
+      ).result,
+    );
+    expect(loadedPage).toEqual({
+      turns: [
+        {
+          turnNumber: 1,
+          messages: [
+            { id: expect.any(String), role: "user", text: "Side chat own question" },
+            { id: expect.any(String), role: "agent", text: "Side chat own answer" },
+          ],
+        },
+      ],
+      nextBeforeTurn: null,
+      sourceHandoff: null,
+    });
+
+    // 5. Cold read (fresh Host on the same MappingStore with readHistory returning full native snapshot):
+    //    must also exclude inherited P1/P2 and return only own Turn 1 (U1).
+    const savedSide = await fixture.mappingStore.getThread(hostThreadIdSchema.parse(sideChatId));
+    const nativeSessionId = savedSide?.nativeSessionRef?.nativeSessionId;
+    if (!nativeSessionId) throw new Error("Expected Side Chat nativeSessionId");
+    await closeFixture(fixture);
+
+    const coldPiAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+    coldPiAdapter.readSnapshot = async (input) => {
+      if (input.nativeRef.nativeSessionId === nativeSessionId) {
+        return { ok: true, value: sideSnapshot.value };
+      }
+      return { ok: false, error: { code: "session_not_found", message: "missing" } };
+    };
+    const coldFixture = createFixture({
+      mappingStoreDirectory: storeDir,
+      externalAdapters: new Map([
+        ["pi", coldPiAdapter],
+        ["claude-code", new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"))],
+      ]),
+    });
+    cleanups.push(() => stopFixture(coldFixture));
+    await coldFixture.ready;
+
+    const coldPage = threadHandoffHistoryPageSchema.parse(
+      (
+        await callDesktop(coldFixture, 8, THREAD_HANDOFF_HISTORY_METHOD, {
+          targetThreadId: handoff.threadId,
+        })
+      ).result,
+    );
+    expect(coldPage).toEqual({
+      turns: [
+        {
+          turnNumber: 1,
+          messages: [
+            { id: expect.any(String), role: "user", text: "Side chat own question" },
+            { id: expect.any(String), role: "agent", text: "Side chat own answer" },
+          ],
+        },
+      ],
+      nextBeforeTurn: null,
+      sourceHandoff: null,
+    });
   });
 });

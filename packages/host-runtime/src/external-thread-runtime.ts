@@ -1539,9 +1539,12 @@ export class ExternalThreadRuntime {
     const loaded = this.get(threadId);
     const record = loaded?.record ?? (await this.#repository.find(threadId));
     if (!record || loaded?.activeTurnId || loaded?.admittingTurnId) return;
-    const turns = this.#mergeFailedTurns(
+    const turns = ownTurns(
       record,
-      record.turnMappings.map(({ hostTurnId }) => ({ id: hostTurnId })),
+      this.#mergeFailedTurns(
+        record,
+        record.turnMappings.map(({ hostTurnId }) => ({ id: hostTurnId })),
+      ),
     );
     const latest = turns.at(-1);
     if (latest?.status !== "failed" || (loaded && loaded.projectedTerminalTurnId !== latest.id))

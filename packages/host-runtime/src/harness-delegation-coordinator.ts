@@ -61,6 +61,7 @@ import { normalizeStoredModelRef } from "./stored-model-ref.js";
 import { isPeerOrigin, isSyntheticOrigin, originClientName } from "./external-client-origin.js";
 import { delegationTitle } from "./delegation-title.js";
 import { projectDelegationThreadSnapshot, validateReadOptions } from "./delegation-snapshot.js";
+import { ownTurns } from "./external-thread-side-chat.js";
 import {
   createExternalThreadRecordInput,
   externalThreadValue,
@@ -842,7 +843,7 @@ export class HarnessDelegationCoordinator {
           kind: "cold" as const,
           record: cold.record,
           thread: cold.thread,
-          turns: cold.turns,
+          turns: ownTurns(cold.record, cold.turns),
         };
       }
     }
@@ -863,15 +864,13 @@ export class HarnessDelegationCoordinator {
         (last.status === "completed" || last.status === "failed" || last.status === "interrupted");
       if (error && !projectedTerminal) throw externalThreadError(error);
     }
+    const own = ownTurns(thread.record, thread.turns);
     const projector = thread.activeTurnId
       ? thread.projectedTurns.get(thread.activeTurnId)?.projector
       : undefined;
     const turns = thread.activeTurnId
-      ? [
-          ...thread.turns,
-          (includeLiveItems ? projector?.snapshotTurn() : projector?.pendingTurn()) ?? {},
-        ]
-      : thread.turns;
+      ? [...own, (includeLiveItems ? projector?.snapshotTurn() : projector?.pendingTurn()) ?? {}]
+      : own;
     return { kind: "loaded" as const, thread, turns, busy: this.#externalThreadBusy(thread) };
   }
 

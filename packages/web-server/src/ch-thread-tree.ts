@@ -40,13 +40,22 @@ export class ChThreadTree {
 
   async refresh(isCurrent: () => boolean = () => true): Promise<boolean> {
     const method = "codexhost/thread/tree/read";
-    const tree = clientThreadTreeSchema.parse(
-      this.includeHandoffs
-        ? await this.host
-            .request(method, { includeHandoffs: true })
-            .catch(() => this.host.request(method, {}))
-        : await this.host.request(method, {}),
-    );
+    let raw: unknown;
+    if (this.includeHandoffs) {
+      try {
+        raw = await this.host.request(method, { includeHandoffs: true });
+      } catch (error) {
+        const hostCode =
+          error instanceof RpcError
+            ? (error.details as { hostCode?: unknown } | undefined)?.hostCode
+            : undefined;
+        if (hostCode !== -32602) throw error;
+        raw = await this.host.request(method, {});
+      }
+    } else {
+      raw = await this.host.request(method, {});
+    }
+    const tree = clientThreadTreeSchema.parse(raw);
     if (!isCurrent()) return false;
     this.parents = tree.parents;
     this.handoffs = tree.handoffs ?? {};

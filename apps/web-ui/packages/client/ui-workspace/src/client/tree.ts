@@ -785,13 +785,15 @@ export function deriveThreadForest(
   ).flatMap((id) => {
     const summary = list.byId[id];
     const continuation = summary?.projectionValues?.codexhostHandoffTarget;
+    const status = statuses.get(id);
     if (
       continuation &&
       list.byId[continuation] &&
       !archived.has(continuation) &&
       !archived.has(id) &&
       !pinned.has(id) &&
-      !summary?.running
+      !(status?.running ?? summary?.running) &&
+      status?.pendingInteraction === undefined
     ) {
       return [];
     }

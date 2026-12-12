@@ -17,6 +17,7 @@ import {
   USAGE_STATISTICS_METHOD,
   SKILLS_LIST_METHOD,
   THREAD_HANDOFF_CAPABILITIES_METHOD,
+  THREAD_HANDOFF_HISTORY_METHOD,
   THREAD_HANDOFF_METHOD,
   RELATED_THREADS_HOST_READ_METHOD,
   THREAD_QUESTIONS_PENDING_METHOD,
@@ -477,6 +478,7 @@ export class SharedThreadBridge {
         SKILLS_LIST_METHOD,
         THREAD_HANDOFF_METHOD,
         THREAD_HANDOFF_CAPABILITIES_METHOD,
+        THREAD_HANDOFF_HISTORY_METHOD,
         THREAD_QUESTIONS_PENDING_METHOD,
       ].some((value) => value === method)
     );
@@ -548,7 +550,10 @@ export class SharedThreadBridge {
                 request.method === THREAD_HANDOFF_CAPABILITIES_METHOD) &&
               typeof params.sourceThreadId === "string"
             ? params.sourceThreadId
-            : null;
+            : request.method === THREAD_HANDOFF_HISTORY_METHOD &&
+                typeof params.targetThreadId === "string"
+              ? params.targetThreadId
+              : null;
     if (!shared && routedThreadId !== null) {
       shared =
         this.#known.has(routedThreadId) ||

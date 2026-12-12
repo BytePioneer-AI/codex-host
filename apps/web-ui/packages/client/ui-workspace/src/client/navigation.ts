@@ -28,6 +28,7 @@ import type {
 } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type {} from "@deepseek-ai/dsh-client-ui-layout/client";
+import type {} from "@deepseek-ai/dsh-client-ui-session/client";
 import type { DraftInitializationOptions } from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type { RowToast, SidebarGroupListStatus, SidebarGroupRoomItem } from "./contract/slots.ts";
 import type { HostObservable } from "@deepseek-ai/dsh-client-ui-slots";
@@ -290,6 +291,8 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   private disposeGroupRoomsSource: (() => void) | undefined;
   /** Blanks this client pointed at a section; a plain New Session reusing one clears it. */
   private readonly sectionTargetedDrafts = new Set<SessionId>();
+  /** Handed-off source sessions explicitly opened by the user so their open tabs remain switchable. */
+  private readonly explicitSourceTabs = new Set<SessionId>();
 
   /**
    * @param ctx - Client root Context.
@@ -621,6 +624,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     const openInMain = (): void => {
       const openDirect = (): void => {
         if (navigation.aborted) return;
+        if (original && typeof target === "string") this.explicitSourceTabs.add(target);
         this.replaceMain(target, navigation, continuation === undefined ? "reveal" : "preserve");
         if (continuation !== undefined) this.ctx.layout.selectPanel(null, navigation);
       };
@@ -703,8 +707,33 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   private handoffContinuation(sourceId: SessionId): SessionId | undefined {
     const source = this.sessions.list.getSnapshot().byId[sourceId];
     const next = source?.projectionValues?.codexhostHandoffTarget;
-    if (!next || next === sourceId || source?.running) return undefined;
+    const status = this.ctx.uiSession?.sessionStatus.getSnapshot().get(sourceId);
+    if (
+      !next ||
+      next === sourceId ||
+      (status?.running ?? source?.running) ||
+      status?.pendingInteraction !== undefined
+    )
+      return undefined;
     return this.workspaces.list.getSnapshot().archivedSessionIds.includes(next) ? undefined : next;
+  }
+
+  /** Switch to an open tab, keeping explicitly opened handed-off source tabs usable. */
+  openRecentTab(target: SessionTarget): void {
+    const keepOriginal =
+      typeof target === "string" &&
+      (this.explicitSourceTabs.has(target) || this.hasOpenContinuationTab(target));
+    this.openSession(target, undefined, keepOriginal);
+  }
+
+  private hasOpenContinuationTab(sourceId: SessionId): boolean {
+    const next = this.handoffContinuation(sourceId);
+    if (next === undefined) return false;
+    const entries = this.recentVisits.entries.getSnapshot();
+    return (
+      entries.some((entry) => entry.sessionId === sourceId) &&
+      entries.some((entry) => entry.sessionId === next)
+    );
   }
 
   async continueSession(sourceId: SessionId, targetId: SessionId): Promise<void> {
@@ -719,6 +748,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
         this.notify({ kind: "archivedNotOpenable" });
         return;
       }
+      this.explicitSourceTabs.delete(sourceId);
       this.replaceMain(targetId, navigation, "preserve", undefined, false, sourceId);
     };
     if (
@@ -744,11 +774,13 @@ class UiWorkspaceService extends Service implements UiWorkspace {
 
   /** Remove only the tab entry; keep the current conversation and navigation unchanged. */
   closeSessionTab(sessionId: SessionId): void {
+    this.explicitSourceTabs.delete(sessionId);
     this.recentVisits.close(sessionId);
   }
 
   /** Remove all tab entries without changing the current conversation or navigation. */
   closeAllSessionTabs(): void {
+    this.explicitSourceTabs.clear();
     this.recentVisits.closeAll();
   }
 

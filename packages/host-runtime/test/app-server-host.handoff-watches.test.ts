@@ -2,6 +2,7 @@ import type { JsonObject } from "@codexhost/protocol-core";
 import {
   GROUPS_CREATE_METHOD,
   THREAD_HANDOFF_CAPABILITIES_METHOD,
+  THREAD_HANDOFF_HISTORY_METHOD,
   THREAD_HANDOFF_METHOD,
   groupsCreateResultSchema,
   threadHandoffResultSchema,
@@ -258,11 +259,17 @@ it("keeps SSH listener handoffs on the independent owner when its runtime is una
     sharedThreads: createRemoteSharedExternalBridge(undefined, {}, "unused"),
   });
   cleanups.push(() => stopFixture(fixture));
-  for (const method of [THREAD_HANDOFF_CAPABILITIES_METHOD, THREAD_HANDOFF_METHOD]) {
+  for (const method of [
+    THREAD_HANDOFF_CAPABILITIES_METHOD,
+    THREAD_HANDOFF_METHOD,
+    THREAD_HANDOFF_HISTORY_METHOD,
+  ]) {
     const params =
       method === THREAD_HANDOFF_METHOD
         ? { sourceThreadId: "native", targetHarnessId: "pi", rebindWatches: true }
-        : { sourceThreadId: "native" };
+        : method === THREAD_HANDOFF_HISTORY_METHOD
+          ? { targetThreadId: "native" }
+          : { sourceThreadId: "native" };
     writeRequest(fixture.desktopInput, { id: method, method, params });
     const reply = await fixture.collector.waitFor((message) => message.id === method);
     expect(reply).toMatchObject({ error: { code: -32090 } });

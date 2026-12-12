@@ -3466,6 +3466,18 @@ export class AppServerHost {
         await this.#writer.json(rpcError(request, -32602, "Invalid handoff history request"));
         return;
       }
+      if (this.#options.sharedThreads) {
+        try {
+          const shared = await this.#options.sharedThreads.route(request);
+          if (shared) {
+            await this.#writer.json(shared);
+            return;
+          }
+        } catch (error) {
+          await this.#writer.json(rpcError(request, -32090, errorMessage(error)));
+          return;
+        }
+      }
       const { targetThreadId, beforeTurn } = parsed.data;
       const handoff = await this.#repository.getThreadHandoff(targetThreadId);
       if (!handoff || handoff.sourceThreadId === targetThreadId) {
@@ -3473,11 +3485,36 @@ export class AppServerHost {
         return;
       }
       await this.#waitForPlugins();
-      const page = await readThreadHandoffHistoryPage(
-        handoff,
-        beforeTurn,
-        (input) => this.#delegationCoordinator.read(input),
-        (threadId) => this.#repository.getThreadHandoff(threadId),
+      const readSource = async (input: ThreadReadInput): Promise<DelegationThreadSnapshot> => {
+        if (this.#options.sharedThreads) {
+          const shared = await this.#options.sharedThreads.route({
+            id: request.id,
+            method: DELEGATION_READ_METHOD,
+            params: {
+              threadId: input.threadId,
+              view: input.view,
+              ...(input.from !== undefined ? { from: input.from } : {}),
+              ...(input.to !== undefined ? { to: input.to } : {}),
+            },
+          });
+          if (shared) {
+            if (isRecord(shared.error)) {
+              throw new Error(
+                typeof shared.error.message === "string"
+                  ? shared.error.message
+                  : "Shared handoff source read failed",
+              );
+            }
+            if (!isRecord(shared.result)) {
+              throw new Error("Invalid shared handoff source response");
+            }
+            return shared.result as unknown as DelegationThreadSnapshot;
+          }
+        }
+        return this.#delegationCoordinator.read(input);
+      };
+      const page = await readThreadHandoffHistoryPage(handoff, beforeTurn, readSource, (threadId) =>
+        this.#repository.getThreadHandoff(threadId),
       );
       await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(page) }));
       return;

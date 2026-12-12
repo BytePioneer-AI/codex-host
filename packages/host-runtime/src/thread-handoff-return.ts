@@ -78,7 +78,7 @@ export const returnMethods = [
   THREAD_HANDOFF_CHAIN_METHOD,
 ] as const;
 
-/** All relation writes on the owning Host share one queue, including native forward handoffs. */
+/** Serialize returns and plugin link changes on this Host. */
 export class ThreadHandoffReturns {
   #writes: Promise<void> = Promise.resolve();
   constructor(private readonly host: ReturnHost) {}

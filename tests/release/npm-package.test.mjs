@@ -403,6 +403,14 @@ describe("npm package release", () => {
     const shell = commands.find((command) => command.label === "Desktop shell release build");
     expect(shell.args).toContain("apps/desktop-shell/src-tauri/Cargo.toml");
     expect(shell.args).toContain("aarch64-apple-darwin");
+    const reusedJs = npmReleaseBuildCommands(
+      releaseTarget("linux-x64"),
+      "linux",
+      {},
+      "/usr/bin/node",
+      { skipJsBuild: true },
+    );
+    expect(reusedJs.map((command) => command.label)).toEqual(["Rust release build"]);
   });
 
   it("links Linux native binaries at the glibc baseline instead of the build host's glibc", () => {

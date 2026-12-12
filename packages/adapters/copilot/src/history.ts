@@ -1,4 +1,4 @@
-import type { CopilotClient, SessionEvent } from "@github/copilot-sdk";
+import type { CopilotClient, SessionEvent } from "@microsoft/copilot-sdk";
 
 /** A complete journal generation; an expired cursor never becomes an empty successful page. */
 export async function readPersistedEvents(

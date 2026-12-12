@@ -72,6 +72,15 @@ function toRemoteOpenFailure(error: unknown, fallbackMessage: string): RemoteFai
   return new RemoteError("gateway/internal", message, {}, { cause: error });
 }
 
+/** The gateway also forwards Host error codes outside the local Remote vocabulary. */
+function isUnconfirmedSend(error: RemoteFailure): boolean {
+  if (error.code === "gateway/internal") return error.details.carrierFailure === true;
+  const code: string = error.code;
+  if (code === "remote/outcome-unknown") return true;
+  if (code !== "host/rejected" || !("hostCode" in error.details)) return false;
+  return error.details.hostCode === -32090 || error.details.hostCode === -32093;
+}
+
 function projectionsBaseline(value: SessionProjectionBaseline): ProjectionsBaseline {
   return {
     ...value,
@@ -463,7 +472,7 @@ export class Session implements SessionFace {
       const owner = this.submissionOwner();
       if (
         !result.ok &&
-        result.error.code === "remote/outcome-unknown" &&
+        isUnconfirmedSend(result.error) &&
         owner.hasObservedPrompt(submittedRequestId)
       )
         result = { ok: true, value: { accepted: true } };
@@ -519,7 +528,7 @@ export class Session implements SessionFace {
     if (inFlight) inFlight.observed = true;
     if (
       this.promptError?.op !== "send" ||
-      this.promptError.error.code !== "remote/outcome-unknown" ||
+      !isUnconfirmedSend(this.promptError.error) ||
       this.promptError.requestId !== requestId
     )
       return;

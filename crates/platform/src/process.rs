@@ -88,6 +88,14 @@ pub fn process_snapshot(process_id: u32) -> Result<ProcessSnapshot, PlatformErro
         .find(|process| process.id == process_id)
         .ok_or_else(|| PlatformError::NotFound(format!("cannot inspect PID {process_id}")))?
         .parent_id;
+    windows_process_snapshot(process_id, parent_id)
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn windows_process_snapshot(
+    process_id: u32,
+    parent_id: u32,
+) -> Result<ProcessSnapshot, PlatformError> {
     let executable = windows_process::process_image_path(process_id).map_err(|source| {
         PlatformError::ProcessInspection {
             process_id,
@@ -95,14 +103,7 @@ pub fn process_snapshot(process_id: u32) -> Result<ProcessSnapshot, PlatformErro
             source,
         }
     })?;
-    let started_at_micros =
-        windows_process::process_started_at_micros(process_id).map_err(|source| {
-            PlatformError::ProcessInspection {
-                process_id,
-                operation: "read start time",
-                source,
-            }
-        })?;
+    let started_at_micros = process_started_at_micros(process_id)?;
     Ok(ProcessSnapshot {
         id: process_id,
         parent_id,

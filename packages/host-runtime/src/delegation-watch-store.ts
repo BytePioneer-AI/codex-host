@@ -18,6 +18,7 @@ export interface PersistedWatch extends ThreadWatchEntry {
   deliveryDeadline?: number;
   /** A send was started and its outcome was not recorded; deliver again after a restart. */
   delivering?: boolean;
+  mailDelivered?: true;
   /** Why an `interrupted` outcome was decided after a restart, for the notification. */
   restartNote?: string;
   /** Last observed title, used as the notification link label. */
@@ -26,7 +27,7 @@ export interface PersistedWatch extends ThreadWatchEntry {
   harnessId?: string;
   refs?: string[];
   /** Mailbox message: watch the Turn that delivers it, notifying this Thread. */
-  watchAfterDelivery?: { notifyThreadId: string; timeoutMs: number };
+  watchAfterDelivery?: { notifyThreadId: string; timeoutMs: number; deadline?: number };
   /** Delivered with the next mailbox or watch wake. It cannot start a Turn on its own. */
   handoffNotice?: true;
 }
@@ -47,19 +48,24 @@ const entrySchema = z.object({
   from: optionalText,
 });
 export const watchEntry = (value: unknown) => entrySchema.parse(value) as ThreadWatchEntry;
-const watchSchema = entrySchema.extend({
-  id: z.string().regex(/^[a-zA-Z0-9-]{1,64}$/u),
-  timeoutMs: z.int(),
-  deadline: z.number(),
-  deliveryDeadline: z.number().optional(),
-  delivering: z.boolean().optional(),
-  restartNote: optionalText,
-  title: optionalText,
-  harnessId: optionalText,
-  refs: z.array(z.string()).optional(),
-  watchAfterDelivery: z.object({ notifyThreadId: z.string(), timeoutMs: z.int() }).optional(),
-  handoffNotice: z.literal(true).optional(),
-});
+const watchSchema = entrySchema
+  .extend({
+    id: z.string().regex(/^[a-zA-Z0-9-]{1,64}$/u),
+    timeoutMs: z.int(),
+    deadline: z.number(),
+    deliveryDeadline: z.number().optional(),
+    handoffNotice: z.literal(true).optional(),
+    mailDelivered: z.literal(true).optional(),
+    delivering: z.boolean().optional(),
+    restartNote: optionalText,
+    title: optionalText,
+    harnessId: optionalText,
+    refs: z.array(z.string()).optional(),
+    watchAfterDelivery: z
+      .object({ notifyThreadId: z.string(), timeoutMs: z.int(), deadline: z.number().optional() })
+      .optional(),
+  })
+  .refine((record) => !record.mailDelivered || typeof record.message === "string");
 // The persisted projection excludes transient observer and barrier state.
 export const persistedWatch = (value: unknown) => watchSchema.parse(value) as PersistedWatch;
 export function defaultDelegationWatchDirectory(environment: NodeJS.ProcessEnv): string {

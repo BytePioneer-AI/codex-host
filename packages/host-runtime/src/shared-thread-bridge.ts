@@ -17,6 +17,7 @@ import {
   SESSIONS_RECYCLE_METHOD,
   USAGE_STATISTICS_METHOD,
   SKILLS_LIST_METHOD,
+  THREAD_HANDOFF_CAPABILITIES_METHOD,
   THREAD_HANDOFF_METHOD,
   THREAD_HANDOFF_RETURN_METHOD,
   THREAD_HANDOFF_LINK_METHOD,
@@ -103,7 +104,10 @@ function routingThreadIds(method: string, params: JsonObject): string[] {
       (id): id is string => typeof id === "string",
     );
   }
-  if (method === THREAD_HANDOFF_METHOD && typeof params.sourceThreadId === "string")
+  if (
+    (method === THREAD_HANDOFF_METHOD || method === THREAD_HANDOFF_CAPABILITIES_METHOD) &&
+    typeof params.sourceThreadId === "string"
+  )
     return [params.sourceThreadId];
   if (method === RELATED_THREADS_HOST_READ_METHOD && typeof params.childId === "string")
     return [params.childId];
@@ -496,6 +500,7 @@ export class SharedThreadBridge {
         USAGE_STATISTICS_METHOD,
         SKILLS_LIST_METHOD,
         THREAD_HANDOFF_METHOD,
+        THREAD_HANDOFF_CAPABILITIES_METHOD,
         THREAD_QUESTIONS_PENDING_METHOD,
         ...returnMethods,
       ].some((value) => value === method)

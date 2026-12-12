@@ -80,6 +80,7 @@ import type {
   WebFileDiff,
   WebRelayState,
   WebTailscaleState,
+  WebThreadMarkdownResult,
 } from "@codexhost/shared-contracts";
 
 import type { ChatHandbackRequest } from "@deepseek-ai/dsh-client-ui-chat/client";
@@ -655,6 +656,14 @@ export const turnDiffsApi = {
         request: { sessionId, turn, ...(path === undefined ? {} : { path }) },
       })
     ).diffs,
+};
+
+/** Full chronological conversation transcript formatted as Markdown for clipboard export. */
+export const threadMarkdownApi = {
+  read: (sessionId: string): Promise<WebThreadMarkdownResult> =>
+    call<WebThreadMarkdownResult>("codexhost/threadMarkdown", {
+      request: { sessionId },
+    }),
 };
 
 /** Edits address a displayed occurrence; the gateway resolves its native identity. */

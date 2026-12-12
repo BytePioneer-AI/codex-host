@@ -46,6 +46,7 @@ import {
 } from "./group-chat.js";
 import { THREAD_ARCHIVE_CONFIRM_METHOD } from "./thread-archive-confirm.js";
 import {
+  THREAD_HANDOFF_CAPABILITIES_METHOD,
   THREAD_HANDOFF_METHOD,
   THREAD_HANDOFF_CHAIN_METHOD,
   THREAD_HANDOFF_RETURN_METHOD,
@@ -235,6 +236,7 @@ export const CLIENT_CHANNEL_METHODS = [
   "codexhost/harness/commands/inspect",
   "codexhost/thread/command/execute",
   "codexhost/thread/fork",
+  THREAD_HANDOFF_CAPABILITIES_METHOD,
   THREAD_HANDOFF_METHOD,
   THREAD_HANDOFF_CHAIN_METHOD,
   THREAD_HANDOFF_RETURN_METHOD,

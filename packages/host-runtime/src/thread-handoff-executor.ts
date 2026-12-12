@@ -41,7 +41,7 @@ import type {
 } from "./external-thread-runtime.js";
 import { officialCodexModelSelection } from "./official-codex-model-ref.js";
 import { roleInstructions, roleSnapshot as buildRoleSnapshot } from "./role-threads.js";
-import { buildThreadHandoffPackage } from "./thread-handoff.js";
+import { buildThreadHandoffPackage, type BuildThreadHandoffInput } from "./thread-handoff.js";
 
 function isRecord(value: unknown): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -139,6 +139,7 @@ export type ThreadHandoffExecutionResult =
 
 export interface ExecuteThreadHandoffInput {
   params: ThreadHandoffParams;
+  beginWatchRebind?: () => Promise<NonNullable<BuildThreadHandoffInput["watchSnapshot"]>>;
   adapters: ReadonlyMap<ExternalHarnessId, HarnessAdapter>;
   repository: ExternalThreadRepository;
   runtime: ExternalThreadRuntime;
@@ -278,6 +279,19 @@ export async function executeThreadHandoff(
   }
 
   const targetHarnessLabel = input.harnessLabel(targetHarnessId);
+  let watchSnapshot: BuildThreadHandoffInput["watchSnapshot"];
+  const latest = turns.at(-1);
+  if (
+    input.beginWatchRebind &&
+    latest?.status === "completed" &&
+    (params.lastTurnId === undefined || params.lastTurnId === latest.id)
+  ) {
+    try {
+      watchSnapshot = await input.beginWatchRebind();
+    } catch (error) {
+      return { ok: false, error: { code: -32000, message: errorMessage(error) } };
+    }
+  }
   const built = buildThreadHandoffPackage({
     sourceThreadId: params.sourceThreadId,
     sourceHarnessId,
@@ -290,6 +304,7 @@ export async function executeThreadHandoff(
     ...(title ? { title } : {}),
     turns,
     ...(params.lastTurnId ? { lastTurnId: params.lastTurnId } : {}),
+    ...(watchSnapshot ? { watchSnapshot } : {}),
     latestPlan,
   });
   if (!built.ok) {

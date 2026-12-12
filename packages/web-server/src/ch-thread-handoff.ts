@@ -1,16 +1,16 @@
 /** Cross-Harness context handoff: Host owns extraction, creation, injection, and persistence. */
 import {
+  THREAD_HANDOFF_CAPABILITIES_METHOD,
   THREAD_HANDOFF_METHOD,
+  threadHandoffCapabilitiesResultSchema,
   threadHandoffParamsSchema,
   threadHandoffResultSchema,
   type ThreadHandoffExpectedGroupMember,
-  type ThreadHandoffGroupRebindFailure,
-  type ThreadHandoffMetadata,
-  type ThreadHandoffReboundGroup,
+  type ThreadHandoffResult,
 } from "@codexhost/shared-contracts";
 import type { ChHostClient } from "./ch-host-client.ts";
 import type { ChThreadView } from "./ch-thread-view.ts";
-import { RpcError } from "./transport.ts";
+import { RpcError, isMethodUnavailableError } from "./transport.ts";
 
 export interface HandoffChThreadInput {
   atSeq?: number;
@@ -18,6 +18,7 @@ export interface HandoffChThreadInput {
   targetModel?: string;
   targetThinkingOptionId?: string;
   rebindGroupMembers?: boolean;
+  rebindWatches?: boolean;
   expectedGroupMember?: ThreadHandoffExpectedGroupMember;
 }
 
@@ -25,16 +26,21 @@ export function handoffUnavailable(sessionId: string, message: string): never {
   throw new RpcError("session/handoff-unavailable", message, { sessionId });
 }
 
+async function supportsWatchRebind(host: ChHostClient, sourceThreadId: string): Promise<boolean> {
+  try {
+    const raw = await host.request(THREAD_HANDOFF_CAPABILITIES_METHOD, { sourceThreadId });
+    return threadHandoffCapabilitiesResultSchema.parse(raw).watchRebindV1;
+  } catch (error) {
+    if (isMethodUnavailableError(error)) return false;
+    throw error;
+  }
+}
+
 export async function handoffChThread(
   host: ChHostClient,
   view: ChThreadView,
   input: HandoffChThreadInput,
-): Promise<{
-  sessionId: string;
-  handoff: ThreadHandoffMetadata;
-  reboundGroups?: ThreadHandoffReboundGroup[];
-  groupRebindFailures?: ThreadHandoffGroupRebindFailure[];
-}> {
+): Promise<Omit<ThreadHandoffResult, "threadId"> & { sessionId: string }> {
   const threadId = view.thread.id;
   // Resolve boundary from the current view so a retired window cannot hand off a stale cut.
   const lastTurnId = view.forkTurnId(input.atSeq);
@@ -48,6 +54,7 @@ export async function handoffChThread(
     sourceThreadId: threadId,
     lastTurnId,
     targetHarnessId: input.targetHarnessId,
+    ...(input.rebindWatches !== undefined ? { rebindWatches: input.rebindWatches } : {}),
     ...(input.targetModel !== undefined ? { targetModel: input.targetModel } : {}),
     ...(input.targetThinkingOptionId !== undefined
       ? { targetThinkingOptionId: input.targetThinkingOptionId }
@@ -61,6 +68,18 @@ export async function handoffChThread(
   });
   if (!params.success) {
     throw new RpcError("session/handoff-invalid", "Invalid handoff request.");
+  }
+  if (
+    params.data.rebindWatches !== undefined &&
+    !(await supportsWatchRebind(host, params.data.sourceThreadId))
+  ) {
+    if (params.data.rebindWatches) {
+      return handoffUnavailable(
+        threadId,
+        "This Host does not support watch rebinding. Update the Host or disable watch rebinding to hand off.",
+      );
+    }
+    delete params.data.rebindWatches;
   }
   const raw = await host.request(THREAD_HANDOFF_METHOD, params.data);
   const result = threadHandoffResultSchema.parse(raw);
@@ -78,5 +97,8 @@ export async function handoffChThread(
     ...(result.groupRebindFailures?.length
       ? { groupRebindFailures: result.groupRebindFailures }
       : {}),
+    ...(result.reboundWatches && { reboundWatches: result.reboundWatches }),
+    ...(result.inFlightWatches && { inFlightWatches: result.inFlightWatches }),
+    ...(result.watchRebindFailures && { watchRebindFailures: result.watchRebindFailures }),
   };
 }

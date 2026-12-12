@@ -10,12 +10,14 @@ import {
   type HarnessCommandCatalog,
   type SkillsListParams,
   type SkillsListResult,
+  type WebThreadMarkdownResult,
 } from "@codexhost/shared-contracts";
 import { ChHarnessCatalog } from "./ch-harness-catalog.ts";
 import { requireDirectCommand } from "./ch-harness-commands.ts";
 import { ChRealtime } from "./ch-realtime.ts";
 import { nextCatalogCursor, readSessionPage } from "./ch-session-page.ts";
 import { ChThreadHistory } from "./ch-thread-history.ts";
+import { readThreadMarkdown } from "./ch-thread-markdown.ts";
 import type { ChThread } from "./ch-thread-view.ts";
 import { ChThreadTree } from "./ch-thread-tree.ts";
 import { harnessIconStyles } from "./harness-icon-styles.ts";
@@ -23,7 +25,7 @@ import type { PeerChHostClient } from "./peer-ch-host-client.ts";
 import { remoteThreadRowSchema } from "./remote-session-history.ts";
 import type { ProjectionListener } from "./session-log.ts";
 import { SessionListTiming } from "./session-list-timing.ts";
-import { EventHub, isMethodUnavailableError, RpcError } from "./transport.ts";
+import { EventHub, RpcError, isMethodUnavailableError } from "./transport.ts";
 import { WebHarnessPreferences } from "./harness-preferences.ts";
 
 const MAX_CATALOG_PAGES = 100;
@@ -803,6 +805,10 @@ export class PeerThreadSource {
       }
       throw error;
     }
+  }
+
+  readThreadMarkdown(threadId: string): Promise<WebThreadMarkdownResult> {
+    return readThreadMarkdown(this.host, threadId);
   }
 
   discard(threadId: string): void {

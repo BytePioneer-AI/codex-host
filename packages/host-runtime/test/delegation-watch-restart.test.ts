@@ -558,6 +558,48 @@ describe("DelegationWatchService across a Host Runtime restart", () => {
     expect(store.records.size).toBe(0);
   });
 
+  it("restores a delivered receipt with the local watch restart grace and its original deadline", async () => {
+    const store = memoryStore();
+    const deadline = Date.now() - POLL_MS;
+    await store.save({
+      id: "receipt",
+      state: "pendingDelivery",
+      threadId: "child",
+      notifyThreadId: "child",
+      message: "work",
+      mailDelivered: true,
+      registeredAt: new Date(deadline - 60_000).toISOString(),
+      timeoutMs: 60_000,
+      deadline,
+      watchAfterDelivery: { notifyThreadId: "parent", timeoutMs: 60_000, deadline },
+    });
+    const after = runtime({});
+    const restored = service(after, store);
+    try {
+      await vi.advanceTimersByTimeAsync(3 * POLL_MS);
+      expect(after.sent).toEqual([]);
+      expect(store.records.get("receipt")).toMatchObject({ state: "watching", deadline });
+
+      after.threads.child = { status: "completed" };
+      await vi.advanceTimersByTimeAsync(POLL_MS);
+      expect(store.records.get("receipt")).toMatchObject({
+        state: "pendingDelivery",
+        outcome: "interrupted",
+      });
+      expect(after.sent).toEqual([]);
+
+      after.threads.parent = { status: "completed" };
+      await vi.advanceTimersByTimeAsync(POLL_MS);
+      expect(after.sent.map(({ threadId }) => threadId)).toEqual(["parent"]);
+      expect(parseThreadWatchNotice(after.sent[0]!.message)).toMatchObject([
+        { threadId: "child", outcome: "interrupted" },
+      ]);
+      expect(store.records.size).toBe(0);
+    } finally {
+      restored.close();
+    }
+  });
+
   it("holds a restored notification until the notified Thread is reachable", async () => {
     const store = memoryStore();
     const before = runtime({ child: { status: "running" }, parent: { status: "running" } });

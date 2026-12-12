@@ -8,7 +8,7 @@ import { it, type TestContext } from "node:test";
 import { createRequire } from "node:module";
 import type { WebSocket } from "ws";
 import { deriveId } from "@codexhost/remote-relay/protocol";
-import { connectRelay } from "../src/remote-relay/client.ts";
+import { connectRelay, RELAY_ATTEMPT_DEADLINE_MS } from "../src/remote-relay/client.ts";
 import { relayIdentity } from "../src/remote-relay/identity.ts";
 import { credentials, delay, relayData, startRelay, until } from "./support/relay.ts";
 
@@ -223,15 +223,23 @@ it("uses an HTTP CONNECT proxy with TLS verification and the configured SNI", as
 for (const stage of ["proxy", "upgrade"] as const) {
   it(
     `abandons a stalled ${stage} after the 30-second attempt deadline and retries`,
-    { timeout: 40_000 },
+    { timeout: 10_000 },
     async (t) => {
+      assert.equal(RELAY_ATTEMPT_DEADLINE_MS, 30_000);
+      const attemptDeadlineMs = 750;
       const server = stage === "proxy" ? createHttpServer() : createHttpsServer(credentials);
       const sockets = new Set<Duplex>();
+      const firstSocketClosed = Promise.withResolvers<void>();
       let attempts = 0;
       server.on(stage === "proxy" ? "connect" : "upgrade", (_request, socket: Duplex) => {
         attempts++;
         sockets.add(socket);
         socket.on("error", () => {});
+        if (attempts === 1) {
+          socket.once("end", () => firstSocketClosed.resolve());
+          socket.once("close", () => firstSocketClosed.resolve());
+        }
+        socket.resume();
       });
       server.listen(0, "localhost");
       await once(server, "listening");
@@ -242,9 +250,10 @@ for (const stage of ["proxy", "upgrade"] as const) {
       const address = `localhost:${(server.address() as { port: number }).port}`;
       proxyEnvironment(t, stage === "proxy" ? `http://${address}` : "");
       const started = performance.now();
-      const a = client(t, address);
-      await until(() => attempts === 2, 35_000);
-      assert.ok(performance.now() - started >= 30_000);
+      const a = client(t, address, { attemptDeadlineMs });
+      await firstSocketClosed.promise;
+      assert.ok(performance.now() - started >= attemptDeadlineMs - 5);
+      await until(() => attempts >= 2, 5_000);
       assert.equal(a.registrations.length, 0);
       assert.equal(a.stopped.length, 0);
       assert.deepEqual(a.reasons.slice(0, 3), [undefined, "unreachable", "unreachable"]);

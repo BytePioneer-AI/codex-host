@@ -3,7 +3,7 @@ import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import type { SessionEvent } from "@github/copilot-sdk";
+import type { SessionEvent } from "@microsoft/copilot-sdk";
 import { createCopilotClient } from "../src/client.js";
 import { nativeError } from "../src/errors.js";
 
@@ -12,7 +12,7 @@ const root = () =>
 const resumeConfig = {
   workingDirectory: process.cwd(),
   allowTranscriptRecovery: false,
-  onPermissionRequest: () => ({ kind: "denied-interactively-by-user" as const }),
+  permissions: { onRequest: () => ({ kind: "denied-interactively-by-user" as const }) },
 };
 
 describe.runIf(process.env.CODEXHOST_COPILOT_NATIVE_TEST === "1")(

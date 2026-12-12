@@ -4923,6 +4923,49 @@ it("reports explicit groupRebindFailures while preserving the created target Thr
   expect(blankHandedOff.groupRebindFailures?.[0]?.message.trim().length).toBeGreaterThan(0);
 });
 
+it("reports a selected handback seat that was manually rebound before its room lock", async () => {
+  const { fixture, create } = await setup();
+  const room = await create([{ kind: "harness", harnessId: "pi", displayName: "Reader" }]);
+  const seat = room.members[0]!;
+  const source = hostThreadIdSchema.parse("successor");
+  const alternate = hostThreadIdSchema.parse("manual-choice");
+  const harnessId = harnessIdSchema.parse("pi");
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async (threadId) => ({ threadId, harnessId }),
+    createThread: async () => {
+      throw new Error("Unexpected thread creation");
+    },
+    startTurn: async () => null,
+    activeTurn: () => null,
+    changed: () => {},
+    diagnose: () => {},
+  });
+  try {
+    const binding = { roomId: room.roomId, memberId: seat.memberId };
+    await host.rebindMember({ ...binding, threadId: source });
+    const list = fixture.mappingStore.listGroupRooms.bind(fixture.mappingStore);
+    vi.spyOn(fixture.mappingStore, "listGroupRooms").mockImplementationOnce(async () => {
+      const selected = await list();
+      await host.rebindMember({ ...binding, threadId: alternate });
+      return selected;
+    });
+    const result = await host.rebindThreadsForHandoff({
+      sourceThreadId: source,
+      targetThread: { threadId: seat.threadId, harnessId },
+      returnToFormerSeat: true,
+    });
+    expect(result).toMatchObject({
+      reboundGroups: [],
+      failures: [{ ...binding, message: expect.stringMatching(/seat changed/i) }],
+    });
+    expect((await host.get({ roomId: room.roomId })).room?.members[0]?.threadId).toBe(alternate);
+  } finally {
+    host.close();
+  }
+});
+
 it("does not rebind a replacement seat in expectedGroupMember's room and pauses source wakes during handoff guard", async () => {
   const { fixture, create } = await setup();
   const roomA = await create(

@@ -1695,43 +1695,22 @@ export class GroupRoomHost {
           candidate.roomId,
           async (): Promise<
             | { ok: true; entry: ThreadHandoffReboundGroup }
-            | { ok: false; failure?: ThreadHandoffGroupRebindFailure }
+            | { ok: false; failure: ThreadHandoffGroupRebindFailure }
           > => {
             const room = await this.options.store.getGroupRoom(candidate.roomId);
-            if (!room) {
-              if (expected?.roomId === candidate.roomId) {
-                return {
-                  ok: false,
-                  failure: {
-                    roomId: candidate.roomId,
-                    roomTitle: candidate.roomTitle,
-                    memberId: candidate.memberId,
-                    displayName: candidate.displayName,
-                    message: "Group room no longer exists.",
-                  },
-                };
-              }
-              return { ok: false };
-            }
-            const isExpectedRoom = expected?.roomId === room.roomId;
-            const member = isExpectedRoom
-              ? room.members.find((m) => matches(m) && m.memberId === expected.memberId)
-              : room.members.find(matches);
-            if (!member) {
-              if (isExpectedRoom && expected.memberId === candidate.memberId) {
-                return {
-                  ok: false,
-                  failure: {
-                    roomId: room.roomId,
-                    roomTitle: room.title,
-                    memberId: candidate.memberId,
-                    displayName: candidate.displayName,
-                    message:
-                      "Group member seat changed during handoff; target session was created without updating the seat.",
-                  },
-                };
-              }
-              return { ok: false };
+            const member = room?.members.find(
+              (m) => m.memberId === candidate.memberId && matches(m),
+            );
+            if (!room || !member) {
+              return {
+                ok: false,
+                failure: {
+                  ...candidate,
+                  message: room
+                    ? "Group member seat changed before it could be rebound."
+                    : "Group room no longer exists.",
+                },
+              };
             }
             if (
               room.members.some(
@@ -1823,7 +1802,7 @@ export class GroupRoomHost {
         );
         if (outcome.ok) {
           reboundGroups.push(outcome.entry);
-        } else if (outcome.failure) {
+        } else {
           failures.push(outcome.failure);
         }
       } catch (error) {

@@ -1,5 +1,6 @@
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import fs, { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { mkdirSync, renameSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { JsonObject } from "@codexhost/protocol-core";
@@ -490,19 +491,28 @@ it.each(["still bound", "removed"] as const)(
   },
 );
 
-it("rebinds a healthy room immediately and retries only the earlier unavailable seat", async () => {
+it("rebinds a healthy room immediately and retries only the earlier failed room rename", async () => {
   const h = await actors();
   try {
     await bindFormerSeat(h, "First candidate");
     await bindFormerSeat(h, "Second candidate");
     const [unavailable, healthy] = await h.repository.listGroupRooms();
     const file = path.join(h.directory, "groups", unavailable!.roomId + ".json");
-    h.setBeforeReply(async () => {
-      await rename(file, file + ".prior");
-      await mkdir(file);
-    });
     const request = { ...params, rebindGroupMembers: true };
-    await expect(h.service.handback(request)).rejects.toThrow("was published");
+    const realRename = fs.rename;
+    const fault = vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
+      if (to === file && typeof from === "string" && from.startsWith(file + ".tmp-"))
+        await rm(from);
+      return realRename(from, to);
+    });
+    syncBuiltinESMExports();
+    try {
+      await expect(h.service.handback(request)).rejects.toThrow(/was published.*ENOENT/u);
+      expect(JSON.parse(await readFile(file, "utf8")).members[0].threadId).toBe(next);
+    } finally {
+      fault.mockRestore();
+      syncBuiltinESMExports();
+    }
     const alreadySaved = (await h.groups.get({ roomId: healthy!.roomId })).room!;
     expect(alreadySaved.members[0]).toMatchObject({
       threadId: original,
@@ -511,8 +521,6 @@ it("rebinds a healthy room immediately and retries only the earlier unavailable 
     expect(
       (await h.repository.getPendingThreadHandoffReturn(original))?.effects?.groups,
     ).toBeUndefined();
-    await rm(file, { recursive: true });
-    await rename(file + ".prior", file);
     expect((await h.groups.get({ roomId: unavailable!.roomId })).room?.members[0]?.threadId).toBe(
       next,
     );

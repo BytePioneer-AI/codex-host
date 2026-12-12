@@ -11,6 +11,7 @@ import {
   REASONING_TRANSCRIPT_COMMAND,
   THREAD_HANDOFF_HISTORY_METHOD,
   THREAD_HANDOFF_METHOD,
+  clientThreadTreeSchema,
   harnessCommandDescriptorSchema,
   harnessIdSchema,
   hostItemIdSchema,
@@ -1110,14 +1111,35 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
       sourceHandoff: null,
     });
 
+    const onlineSharedTree = await gui.host.handleClientRequest("codexhost/thread/tree/read", {
+      includeHandoffs: true,
+    });
+    expect("result" in onlineSharedTree).toBe(true);
+    if ("result" in onlineSharedTree) {
+      expect(clientThreadTreeSchema.parse(onlineSharedTree.result).handoffs).toEqual({
+        [handoffResult.threadId]: {
+          sourceThreadId: handoffResult.handoff.sourceThreadId,
+          createdAtMs: handoffResult.handoff.createdAtMs,
+        },
+        [codexToSharedExt.threadId]: {
+          sourceThreadId: codexToSharedExt.handoff.sourceThreadId,
+          createdAtMs: codexToSharedExt.handoff.createdAtMs,
+        },
+      });
+    }
+
     // If Shared Host goes offline, official inspect degrades gracefully without failing,
-    // while handoff history returns -32090 instead of falling through to a local plugin-less read.
+    // while handoff history and tree handoff reads return -32090 instead of treating a local view as complete.
     allowConnect = false;
     bridge.close();
     const offlineHistory = await callDesktop(gui, 52, THREAD_HANDOFF_HISTORY_METHOD, {
       targetThreadId: handoffResult.threadId,
     });
     expect(offlineHistory).toMatchObject({ error: { code: -32090 } });
+    const offlineSharedTree = await gui.host.handleClientRequest("codexhost/thread/tree/read", {
+      includeHandoffs: true,
+    });
+    expect(offlineSharedTree).toMatchObject({ error: { code: -32090 } });
     const offlineInspected = await callDesktop(gui, 6, "codexhost/thread/inspect", {
       threadId: handoffResult.threadId,
     });
@@ -1489,8 +1511,9 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
     const codexToSharedPi = threadHandoffResultSchema.parse(codexToSharedPiReply.result);
 
     // Local Desktop Host with delegateCreates=false and ZERO local external adapters.
+    let allowConnect = true;
     const bridge = new SharedThreadBridge({
-      connect: async () => owner.connect(),
+      connect: async () => (allowConnect ? owner.connect() : null),
       delegateCreates: false,
       diagnose: () => undefined,
     });
@@ -1622,6 +1645,34 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
     );
     expect(expandedAHistory).toEqual(liveExtHistory);
 
+    // 1c. codexhost/thread/tree/read with includeHandoffs:true must merge owner's handoffs (B -> A)
+    //     with desktop's local handoffs (C -> B) while plain {} requests omit handoffs.
+    const mergedTreeReply = await desktop.host.handleClientRequest("codexhost/thread/tree/read", {
+      includeHandoffs: true,
+    });
+    expect("result" in mergedTreeReply).toBe(true);
+    if ("result" in mergedTreeReply) {
+      expect(clientThreadTreeSchema.parse(mergedTreeReply.result).handoffs).toEqual({
+        [codexToSharedPi.threadId]: {
+          sourceThreadId: "shared-codex-source",
+          createdAtMs: codexToSharedPi.handoff.createdAtMs,
+        },
+        [extToCodex.threadId]: {
+          sourceThreadId: sharedPiSourceId,
+          createdAtMs: extToCodex.handoff.createdAtMs,
+        },
+        [bToC.threadId]: {
+          sourceThreadId: extToCodex.threadId,
+          createdAtMs: bToC.handoff.createdAtMs,
+        },
+      });
+    }
+    const plainTreeReply = await desktop.host.handleClientRequest("codexhost/thread/tree/read", {});
+    expect("result" in plainTreeReply).toBe(true);
+    if ("result" in plainTreeReply) {
+      expect(clientThreadTreeSchema.parse(plainTreeReply.result).handoffs).toBeUndefined();
+    }
+
     // 2. Local persisted handoff (Codex target -> Shared External source):
     //    desktop finds handoff in its own MappingStore and routes DELEGATION_READ_METHOD to the real owner.
     await desktop.mappingStore.saveThreadHandoff(
@@ -1695,6 +1746,99 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
       nextBeforeTurn: null,
       sourceHandoff: null,
     });
+
+    // 5. Once the shared owner disconnects after previously connecting, includeHandoffs:true must
+    //    fail with -32090 instead of returning a partial local index that would wipe owner edges.
+    allowConnect = false;
+    bridge.close();
+    const disconnectedTreeReply = await desktop.host.handleClientRequest(
+      "codexhost/thread/tree/read",
+      { includeHandoffs: true },
+    );
+    expect(disconnectedTreeReply).toMatchObject({ error: { code: -32090 } });
+  });
+
+  it("handles standalone, legacy-owner (-32602/-32601), and transient-error shared handoff tree reads", async () => {
+    const localHandoff = threadHandoffMetadataSchema.parse({
+      sourceThreadId: "local-src",
+      sourceHarnessId: harnessIdSchema.parse("codex"),
+      targetHarnessId: harnessIdSchema.parse("codex"),
+      totalTurns: 1,
+      boundaryTurnNumber: 1,
+      includedTurnNumbers: [1],
+      omittedTurns: 0,
+      preview: "<handoff_context>local</handoff_context>",
+      createdAtMs: 1_764_300_000_000,
+    });
+    const localTargetId = hostThreadIdSchema.parse("local-target");
+
+    // 1. Standalone delegateCreates=false (no shared peer ever existed) succeeds with local handoffs.
+    const standalone = createFixture({
+      sharedThreads: new SharedThreadBridge({
+        connect: async () => null,
+        delegateCreates: false,
+        diagnose: () => undefined,
+      }),
+    });
+    cleanups.push(() => stopFixture(standalone));
+    await standalone.ready;
+    await standalone.mappingStore.saveThreadHandoff(localTargetId, localHandoff);
+    const standaloneReply = await standalone.host.handleClientRequest(
+      "codexhost/thread/tree/read",
+      { includeHandoffs: true },
+    );
+    expect("result" in standaloneReply).toBe(true);
+    if ("result" in standaloneReply) {
+      expect(clientThreadTreeSchema.parse(standaloneReply.result).handoffs).toEqual({
+        [localTargetId]: { sourceThreadId: "local-src", createdAtMs: localHandoff.createdAtMs },
+      });
+    }
+
+    // 2. Legacy shared owner rejecting includeHandoffs (-32602 / -32601) degrades to local handoffs;
+    //    transient owner error (-32603) fails with -32090 rather than returning partial local data.
+    let ownerTreeErrorCode: number = -32602;
+    const closed = Promise.withResolvers<void>();
+    const peer: SharedThreadPeer = {
+      request: async (method) => {
+        if (method === "codexhost/thread/tree/read") {
+          return { id: 1, error: { code: ownerTreeErrorCode, message: "owner tree reply" } };
+        }
+        return { id: 1, result: {} };
+      },
+      respond: async () => undefined,
+      subscribe: () => () => undefined,
+      close: () => closed.resolve(),
+      closed: closed.promise,
+    };
+    const withOwner = createFixture({
+      sharedThreads: new SharedThreadBridge({
+        connect: async () => peer,
+        delegateCreates: false,
+        diagnose: () => undefined,
+      }),
+    });
+    cleanups.push(() => stopFixture(withOwner));
+    await withOwner.ready;
+    await withOwner.mappingStore.saveThreadHandoff(localTargetId, localHandoff);
+
+    for (const compatCode of [-32602, -32601]) {
+      ownerTreeErrorCode = compatCode;
+      const legacyReply = await withOwner.host.handleClientRequest("codexhost/thread/tree/read", {
+        includeHandoffs: true,
+      });
+      expect("result" in legacyReply).toBe(true);
+      if ("result" in legacyReply) {
+        expect(clientThreadTreeSchema.parse(legacyReply.result).handoffs).toEqual({
+          [localTargetId]: { sourceThreadId: "local-src", createdAtMs: localHandoff.createdAtMs },
+        });
+      }
+    }
+
+    ownerTreeErrorCode = -32603;
+    const transientReply = await withOwner.host.handleClientRequest("codexhost/thread/tree/read", {
+      includeHandoffs: true,
+    });
+    expect(transientReply).toMatchObject({ error: { code: -32090 } });
   });
 
   it("aligns handoff history and delegation read with ownTurns while keeping full native turns in exportThread (loaded and cold)", async () => {

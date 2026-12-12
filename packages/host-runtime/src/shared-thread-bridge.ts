@@ -4,8 +4,10 @@ import { homedir } from "node:os";
 import type { JsonObject, JsonRpcRequest } from "@codexhost/protocol-core";
 import { classifyCreateRequestRoute } from "./app-server-host.js";
 import {
+  clientThreadTreeSchema,
   threadOwnershipListResultSchema,
   type ThreadOwnership,
+  type ThreadTreeHandoff,
   THREAD_TREE_SNAPSHOT_METHOD,
   THREAD_TREE_UNWATCH_METHOD,
   THREAD_TREE_WATCH_METHOD,
@@ -657,6 +659,32 @@ export class SharedThreadBridge {
       this.options.diagnose(error);
       return [];
     }
+  }
+
+  async readHandoffs(): Promise<Record<string, ThreadTreeHandoff>> {
+    const peer = await this.#connect();
+    if (!peer) {
+      if (this.#peerMayExist || this.options.delegateCreates) {
+        throw new Error("Shared Thread Host is disconnected");
+      }
+      return {};
+    }
+    const reply = await peer.request("codexhost/thread/tree/read", { includeHandoffs: true });
+    if (reply.error !== undefined) {
+      if (object(reply.error) && (reply.error.code === -32602 || reply.error.code === -32601)) {
+        return {};
+      }
+      const message =
+        object(reply.error) && typeof reply.error.message === "string"
+          ? reply.error.message
+          : "Shared Thread handoff tree read failed";
+      throw new Error(message);
+    }
+    const parsed = clientThreadTreeSchema.safeParse(reply.result);
+    if (!parsed.success) {
+      throw new Error("Invalid shared Thread tree response");
+    }
+    return parsed.data.handoffs ?? {};
   }
 
   async placements(requireComplete = false): Promise<StoredSectionPlacementV1[]> {

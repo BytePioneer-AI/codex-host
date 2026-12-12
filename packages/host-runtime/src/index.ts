@@ -48,6 +48,20 @@ export { runDelegationCli, DELEGATION_HELP } from "./delegation-cli.js";
 export { DelegationControlRegistry } from "./delegation-control-registry.js";
 export { createRemotePeerDelegationClient } from "./remote-peer-delegation.js";
 export type { RemotePeerDelegationClient } from "./remote-peer-delegation.js";
+export {
+  RemoteGroupMemberCoordinator,
+  createRemoteGroupMemberBridge,
+} from "./group-remote-members.js";
+export { GroupRoomHost } from "./group-room-host.js";
+export type {
+  RemoteGroupHostStatus,
+  RemoteGroupMemberBridge,
+  RemoteGroupMemberCoordinatorCallbacks,
+  RemoteGroupMemberCoordinatorOptions,
+  RemoteGroupThreadInfo,
+  RemoteGroupTurnState,
+  RemoteNewGroupThread,
+} from "./group-remote-members.js";
 export { startDelegationControlServer } from "./delegation-control-server.js";
 export { installDelegationSkills, CODEXHOST_DELEGATION_SKILL } from "./delegation-skill.js";
 export {

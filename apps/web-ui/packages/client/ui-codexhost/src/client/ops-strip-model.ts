@@ -65,6 +65,8 @@ export interface OpsQuotaPeriodLabels {
   readonly sevenDay: string;
   readonly sevenDayShort: string;
   readonly sevenDayCompact?: string;
+  readonly daily: string;
+  readonly dailyShort: string;
   readonly weekly: string;
   readonly weeklyShort: string;
   readonly weeklyCompact?: string;
@@ -201,6 +203,7 @@ function extractCreditsWindows(
   const periodLabel = (period: AccountCreditsSnapshot["periodType"]): string => {
     if (period === "five_hour") return labels.fiveHour;
     if (period === "seven_day") return labels.sevenDay;
+    if (period === "daily") return labels.daily;
     if (period === "weekly") return labels.weekly;
     if (period === "monthly") return labels.monthly;
     return labels.fallback;
@@ -208,6 +211,7 @@ function extractCreditsWindows(
   const groupedPeriodLabel = (period: AccountCreditsSnapshot["periodType"]): string => {
     if (period === "five_hour") return labels.fiveHourShort;
     if (period === "seven_day") return labels.sevenDayShort;
+    if (period === "daily") return labels.dailyShort;
     if (period === "weekly") return labels.weeklyShort;
     if (period === "monthly") return labels.monthlyShort;
     return labels.fallback;

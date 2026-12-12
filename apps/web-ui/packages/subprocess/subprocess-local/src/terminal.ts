@@ -411,6 +411,11 @@ export class LocalTerminalHandle implements SubprocessTerminalHandle {
     }
     if (!this.exited) {
       try {
+        this.descendants(this.inspector.snapshot());
+      } catch (_preTermSnapshotUnavailable) {
+        // Best-effort adoption before signalling the root shell.
+      }
+      try {
         this.terminal.kill("SIGTERM");
       } catch (_topLevelAlreadyExitedDuringTerm) {
         // The exit callback is authoritative.
@@ -418,6 +423,11 @@ export class LocalTerminalHandle implements SubprocessTerminalHandle {
       await Promise.race([this.done.then(() => undefined), delay(this.graceMs)]);
     }
     if (!this.exited) {
+      try {
+        this.descendants(this.inspector.snapshot());
+      } catch (_preKillSnapshotUnavailable) {
+        // Best-effort adoption before force-killing the root shell.
+      }
       try {
         this.terminal.kill("SIGKILL");
       } catch (_topLevelAlreadyExitedDuringKill) {
@@ -500,14 +510,12 @@ export class LocalTerminalHandle implements SubprocessTerminalHandle {
       }
       return;
     }
-    let survivors = await this.stopDescendants();
-    if (survivors.length > 0) {
-      throw new Error(
-        `terminal cleanup failed; surviving pids: ${survivors.map((member) => member.pid).join(", ")}`,
-      );
-    }
+    // A live shell (for example, running /etc/profile right after spawn) can fork a new child
+    // during pre-shell descendant teardown. Stop the shell before enforcing zero survivors, then
+    // sweep all tracked descendants a second time and fail if any process still survives.
+    await this.stopDescendants();
     await this.stopShell();
-    survivors = await this.stopDescendants();
+    const survivors = await this.stopDescendants();
     if (survivors.length > 0) {
       throw new Error(
         `terminal cleanup failed; surviving pids: ${survivors.map((member) => member.pid).join(", ")}`,

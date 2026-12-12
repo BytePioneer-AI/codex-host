@@ -1,7 +1,9 @@
-import type { SessionEvent } from "@github/copilot-sdk";
+import type { SessionEvent } from "@microsoft/copilot-sdk";
 import type { HostUsage } from "@codexhost/harness-adapter";
 
-type Receipt = Extract<SessionEvent, { type: "assistant.usage" }>["data"];
+type Receipt = Extract<SessionEvent, { type: "assistant.usage" }>["data"] & {
+  parentToolCallId?: string;
+};
 export type LiveUsage = Pick<
   HostUsage,
   "outputTokensPerSecond" | "apiOutputTokensPerSecond" | "cacheHitRatePercent"
@@ -51,7 +53,12 @@ export class CopilotUsageTelemetry {
     return this.consume(call);
   }
   receive(receipt: Receipt): boolean {
-    if (!receipt.apiCallId || receipt.parentToolCallId || receipt.initiator === "sub-agent")
+    if (
+      !receipt.apiCallId ||
+      receipt.parentToolCallId ||
+      receipt.initiator === "sub-agent" ||
+      receipt.interactionType === "conversation-subagent"
+    )
       return false;
     const call = this.entry(receipt.apiCallId);
     if (call.receipt) return false;

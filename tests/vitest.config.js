@@ -69,12 +69,12 @@ export default defineConfig({
       "packages/host-runtime/test/native/**",
       ...(platformOnly ? platformIndependentFiles() : []),
     ],
-    maxWorkers: 4,
+    // Hosted Windows runners (4 vCPUs + real-time scanning) contend heavily on
+    // disk fsync and child process spawns at 4 workers, pushing unrelated
+    // suites past 20s. Cap Windows at 2 workers with higher timeouts while
+    // keeping Linux/macOS defaults tight so real hangs still fail fast.
+    maxWorkers: process.platform === "win32" ? 2 : 4,
     passWithNoTests: false,
-    // Hosted Windows runners have highly variable disk latency (fsync + rename
-    // under real-time scanning): the same Mapping Store suite ranges from
-    // ~0.4s to ~10s between runs. Keep the default elsewhere so real hangs
-    // still fail fast.
-    ...(process.platform === "win32" ? { testTimeout: 20_000, hookTimeout: 30_000 } : {}),
+    ...(process.platform === "win32" ? { testTimeout: 45_000, hookTimeout: 45_000 } : {}),
   },
 });

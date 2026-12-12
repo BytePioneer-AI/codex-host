@@ -96,6 +96,7 @@ export class Certificates {
     private readonly changed: () => void,
     private readonly now = Date.now,
     private readonly random = Math.random,
+    private readonly requestTimeoutMs?: number,
   ) {}
 
   get state(): WebRelayCertificate {
@@ -212,7 +213,7 @@ export class Certificates {
     }
     const action = nextAction(this.now(), this.certificate, this.record);
     if (!this.round && action !== undefined && action <= this.now()) {
-      const round = new AcmeRound(this.tls, this.relay);
+      const round = new AcmeRound(this.tls, this.relay, this.requestTimeoutMs);
       this.round = round;
       void this.issue(round, this.hostname).finally(() => {
         if (this.round === round) {

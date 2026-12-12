@@ -529,6 +529,31 @@ export class PeerHostManager {
     return client === undefined ? undefined : this.toGroupPeer(client);
   }
 
+  peerHost(hostId: string): PeerChHostClient | undefined {
+    const peerId = c.peerIdFromRemoteHostId(hostId);
+    return peerId === undefined ? undefined : this.peerHosts.get(peerId);
+  }
+
+  /**
+   * Live display metadata for a configured remote Peer — including offline, connecting,
+   * auth-error, or disabled states — used to annotate remote members inside local mixed rooms.
+   */
+  memberHostMeta(hostId: string): c.GroupMemberRemoteHost | undefined {
+    const client = this.client(hostId);
+    if (!client) return undefined;
+    const online = client.record.enabled && client.state === "connected" && client.isStreamOnline;
+    return {
+      hostId: client.hostId,
+      displayName: client.record.name,
+      state: client.record.enabled ? client.state : "disabled",
+      ...(client.record.color !== undefined ? { color: client.record.color } : {}),
+      online,
+      ...(client.manifest?.capabilities?.groupAttachments === 1 ? { attachments: true } : {}),
+      ...(client.manifest?.capabilities?.attachments === 1 ? { filePreview: true } : {}),
+      ...(client.lastError !== undefined ? { lastError: client.lastError } : {}),
+    };
+  }
+
   private toGroupPeer(client: PeerHostClient): RemoteGroupPeer | undefined {
     if (!client.record.enabled) return undefined;
     const host = this.peerHosts.get(client.record.peerId);

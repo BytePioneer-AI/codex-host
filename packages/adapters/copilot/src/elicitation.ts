@@ -1,8 +1,8 @@
-import type { SessionConfig } from "@github/copilot-sdk";
+import type { ElicitationHandler } from "@microsoft/copilot-sdk";
 import type { HostQuestion, HostQuestionResponse } from "@codexhost/harness-adapter";
 import { CopilotOperationError } from "./errors.js";
 
-type Handler = NonNullable<SessionConfig["onElicitationRequest"]>;
+type Handler = ElicitationHandler;
 export type ElicitationContext = Parameters<Handler>[0];
 export type ElicitationResult = Awaited<ReturnType<Handler>>;
 type Field = NonNullable<ElicitationContext["requestedSchema"]>["properties"][string];

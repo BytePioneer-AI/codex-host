@@ -1,12 +1,12 @@
 # Copilot 原生 Harness
 
-`copilot` 插件通过官方 `@github/copilot-sdk` 的 headless stdio 接口连接目标 Host 安装的独立 Copilot CLI。实现、状态投影和 SDK 依赖位于 `packages/adapters/copilot`；Host/Renderer 使用公共插件目录和 Thread 契约，没有 Copilot 专用分支。当前验收基线为 SDK 1.0.25、CLI 1.0.102、macOS arm64。
+`copilot` 插件通过官方 `@microsoft/copilot-sdk` 的 headless stdio 接口连接目标 Host 安装的独立 Copilot CLI。实现、状态投影和 SDK 依赖位于 `packages/adapters/copilot`；Host/Renderer 使用公共插件目录和 Thread 契约，没有 Copilot 专用分支。当前验收基线为 `@microsoft/copilot-sdk` 2.0.11（protocol v4，适配 CLI 1.0.113+，实测至 1.0.125-1）、macOS arm64。
 
 ## 安装与认证
 
 安装独立 CLI：`npm install -g @github/copilot`。插件不会自动下载 SDK 配对 runtime；显式路径通过 `CODEXHOST_COPILOT_COMMAND` 指定，指定路径失效时不会寻找另一份安装。版本检查读取实际 CLI，仅已识别的 npm 全局安装可使用原 prefix 更新；其他渠道使用原包管理器。
 
-SDK 使用 `mode: copilot-cli` 和 `useLoggedInUser: true`，保留目标用户的 HOME、COPILOT_HOME、原生配置和凭据库。插件不读取、导出、复制或保存 Token。VS Code 扩展和独立 CLI 的登录来源不能混为一谈：本机实测原生报告 `gh-cli`，没有额外 `/login` 也能执行请求；这证明 GitHub CLI 登录复用，不证明 VS Code 凭据共享。只有 CLI 确实缺少认证时才需要在原生 CLI 中登录。
+SDK 使用 `mode: coding-agent` 和 `github: { useLoggedInUser: true }`，保留目标用户的 HOME、COPILOT_HOME、原生配置和凭据库。插件不读取、导出、复制或保存 Token。VS Code 扩展和独立 CLI 的登录来源不能混为一谈：本机实测原生报告 `gh-cli`，没有额外 `/login` 也能执行请求；这证明 GitHub CLI 登录复用，不证明 VS Code 凭据共享。只有 CLI 确实缺少认证时才需要在原生 CLI 中登录。
 
 工厂环境与每次 open 的 environment 合并，Session 覆盖优先，undefined 删除变量。create、resume、Fork 和 Rollback 都使用目标 Host 的环境；本机认证不复制到 SSH。
 

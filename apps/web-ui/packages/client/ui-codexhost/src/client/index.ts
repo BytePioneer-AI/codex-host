@@ -37,6 +37,7 @@ import { registerThreadReferenceDiscovery } from "./thread-reference-discovery.t
 import { registerDroppedFolders } from "./dropped-folders.ts";
 import { registerThreadReferenceAction } from "./thread-reference-action.ts";
 import { registerSplitPaneSidebarAction } from "./split-pane-action.tsx";
+import { registerCopyConversationMarkdownAction } from "./copy-conversation-markdown-action.tsx";
 import { GIT_TAB_KIND, registerGitSidebar } from "./git/register-git-sidebar.ts";
 import { LazyGitWorkbenchStore } from "./git/git-store-loader.ts";
 import {
@@ -50,6 +51,7 @@ import type { RolesPageFace } from "./roles/RolesPage.tsx";
 import { LazyRolesPage } from "./roles/LazyRolesPage.tsx";
 import { registerRoleMentionDiscovery } from "./roles/role-mention-discovery.tsx";
 import { en as rolesEn, zh as rolesZh, type RolesLocaleKey } from "./roles/locales.ts";
+import { groupsApi, hasCustomGroupRpcTransport } from "./groups/api.ts";
 import { GroupStoreCore } from "./groups/store-core.ts";
 import { startGroupListRecovery } from "./groups/recovery.ts";
 import type { GroupChatPageFace } from "./groups/GroupChatPage.tsx";
@@ -73,6 +75,7 @@ import { en as groupsEn, zh as groupsZh, type GroupsLocaleKey } from "./groups/l
 import {
   desktopScreenshotApi,
   handoffApi,
+  interruptedTurnResumeApi,
   queueMessageEditApi,
   sentMessageEditApi,
   turnDiffsApi,
@@ -450,6 +453,7 @@ export function apply(ctx: ClientContext): void {
       "ui-codexhost: shell menu commands",
     );
   });
+  ctx.provide("interruptedTurnResume", interruptedTurnResumeApi);
   ctx.provide("chatMessageEditing", sentMessageEditApi);
   ctx.provide("chatFileMentions", chatFileMentions);
   ctx.provide("queueMessageEditing", queueMessageEditApi);
@@ -667,7 +671,7 @@ export function apply(ctx: ClientContext): void {
   const navigateRelated = (
     input: string | RelatedThreadTarget,
     navigation = ctx.layout.beginNavigation(),
-    onUnavailable?: () => void,
+    onUnavailable?: (offline?: { message: string }) => void,
   ): void => {
     void navigateRelatedLink(input, AbortSignal.any([navigation, relatedLifetime.signal]), {
       openSession: (id) => face.openSession(id),
@@ -690,7 +694,11 @@ export function apply(ctx: ClientContext): void {
             return;
           }
         }
-        onUnavailable?.();
+        onUnavailable?.(
+          offline
+            ? { message: ctx.locale.bind(RELATED_THREADS_LOCALE_NS)("deeplink.offline") }
+            : undefined,
+        );
         showRelatedUnavailable(offline);
       },
     });
@@ -698,6 +706,7 @@ export function apply(ctx: ClientContext): void {
   ctx.inject(["conversation", "uiSession"], registerThreadReferenceAction);
   ctx.inject(["conversation", "uiSession", "layout"], registerSplitPaneSidebarAction);
   const summaryController = createSessionSummaryIslandController();
+  registerCopyConversationMarkdownAction(ctx);
   ctx.inject(["sidebarRight", "sidebarRightTabs"], (scope) => {
     registerGitSidebar(scope, gitStore);
     relatedController = registerRelatedThreads(scope, relatedStore);
@@ -1075,7 +1084,11 @@ export function apply(ctx: ClientContext): void {
     const searchLocalSessions = async (
       query: string,
       signal: AbortSignal,
+      hostId?: string,
     ): Promise<readonly { readonly sessionId: SessionId; readonly snippet: string }[]> => {
+      if (!hasCustomGroupRpcTransport()) {
+        return groupsApi.searchSessions(query, signal, hostId);
+      }
       const result = await scope.sessions.search(query, signal);
       return result.ok ? result.value.items : [];
     };

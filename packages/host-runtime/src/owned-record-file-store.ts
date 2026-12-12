@@ -72,7 +72,7 @@ export class OwnedRecordFileStore<T> {
         renameSync(temporary, target);
       } else await rename(temporary, target);
     } catch (error) {
-      await rm(temporary, { force: true });
+      await rm(temporary, { force: true }).catch(this.diagnose);
       throw error;
     }
   }

@@ -507,8 +507,12 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
   const REMOTE_THREAD_ID = "remote-thread-1";
   const PROJECTED_ROOM_ID = remoteGroupRoomId(REMOTE_HOST_ID, REMOTE_ROOM_ID);
   const PROJECTED_THREAD_ID = remoteSessionId(REMOTE_HOST_ID, REMOTE_THREAD_ID);
-  const formerThreadIds = ["remote-old-1", "remote-old-2"];
+  const formerThreadIds = ["shared-old", "remote-old"];
 
+  const localRoom: GroupRoom = {
+    ...ROOM,
+    members: [{ ...MEMBER, formerThreadIds: ["shared-old", "local-old"] }],
+  };
   const remoteRoom: GroupRoom = {
     ...ROOM,
     roomId: REMOTE_ROOM_ID,
@@ -524,6 +528,7 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
     senderThreadId: REMOTE_THREAD_ID,
   };
 
+  const localCalls: string[] = [];
   const remoteCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
   const emitted: Array<{ event: string; args: unknown[] }> = [];
   let peerOnline = true;
@@ -614,7 +619,8 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
   const groups = new WebGroups(
     {
       request: async <T>(method: string) => {
-        if (method === GROUPS_LIST_METHOD) return { rooms: [ROOM] } as T;
+        localCalls.push(method);
+        if (method === GROUPS_LIST_METHOD) return { rooms: [localRoom] } as T;
         throw new Error(`unexpected local method ${method}`);
       },
     },
@@ -660,6 +666,9 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
   });
   assert.equal(listed[1]?.roomId, ROOM_ID);
   assert.equal(listed[1]?.remote, undefined);
+  assert.deepEqual(listed[1]?.members[0]?.formerThreadIds, ["shared-old", "local-old"]);
+  assert.deepEqual(localCalls, [GROUPS_LIST_METHOD]);
+  assert.deepEqual(remoteCalls, [{ method: GROUPS_LIST_METHOD, params: {} }]);
 
   const updateMemoryMaxResult = await rpc.dispatch(GROUPS_UPDATE_METHOD, {
     args: { roomId: PROJECTED_ROOM_ID, memoryMaxBytes: 16_384 },

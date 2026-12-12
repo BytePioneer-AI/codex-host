@@ -79,9 +79,11 @@ import {
   encodeCompactRelayV2Fragment,
   extractDownloadFilename,
   fetchOverSessionNoSw,
+  inferHostPlatform,
   installFileUploadHook,
   installNoSwDomProxies,
   isFixedOriginShellLink,
+  normalizeRemotePlatform,
   parseFragmentProfile,
   parsePasteInput,
   parseSrcsetCandidates,
@@ -2673,6 +2675,302 @@ describe("Relay v2 Service Worker per-clientId routing, idle-rebind, Content-Len
     void tabA;
   });
 
+  it("caches immutable /role-avatars/builtin?v= and host-scoped /role-avatars/custom in CAS without cross-host leakage", async () => {
+    const sw = createSwTestSandbox();
+    const tabA = sw.addClient("tab-avatar-a");
+    const tabB = sw.addClient("tab-avatar-b");
+    const pairA = sw.createPortPair();
+    const pairB = sw.createPortPair();
+    const requestsA = [];
+    const requestsB = [];
+
+    pairA.port1.onmessage = ({ data }) => {
+      if (data.type !== "HTTP_REQ") return;
+      requestsA.push(data.path);
+      pairA.port1.postMessage({
+        id: data.id,
+        ok: true,
+        status: 200,
+        headers: {
+          "content-type": "image/png",
+          "cache-control": data.path.startsWith("/role-avatars/custom/")
+            ? "private, max-age=31536000, immutable"
+            : "public, max-age=31536000, immutable",
+        },
+        body: utf8Encode(`host-a:${data.path}`).buffer,
+      });
+    };
+    pairB.port1.onmessage = ({ data }) => {
+      if (data.type !== "HTTP_REQ") return;
+      requestsB.push(data.path);
+      pairB.port1.postMessage({
+        id: data.id,
+        ok: true,
+        status: 200,
+        headers: {
+          "content-type": "image/png",
+          "cache-control": data.path.startsWith("/role-avatars/custom/")
+            ? "private, max-age=31536000, immutable"
+            : "public, max-age=31536000, immutable",
+        },
+        body: utf8Encode(`host-b:${data.path}`).buffer,
+      });
+    };
+
+    await sw.dispatchMessage(tabA, { type: "BIND_TUNNEL", hostId: "host-a", appVersion: "1.0.0" }, [
+      pairA.port2,
+    ]);
+    await sw.dispatchMessage(tabB, { type: "BIND_TUNNEL", hostId: "host-b", appVersion: "1.0.0" }, [
+      pairB.port2,
+    ]);
+
+    // 1. Immutable builtin avatar with ?v= hits CAS on repeat fetch without a second tunnel fetch.
+    const builtin1 = await sw.dispatchFetch(
+      new Request("https://app.chost.dev/role-avatars/builtin/architect.webp?v=2"),
+      tabA.id,
+    );
+    assert.equal(builtin1.response.status, 200);
+    assert.equal(await builtin1.response.text(), "host-a:/role-avatars/builtin/architect.webp?v=2");
+    await new Promise((r) => setTimeout(r, 10));
+
+    const builtin2 = await sw.dispatchFetch(
+      new Request("https://app.chost.dev/role-avatars/builtin/architect.webp?v=2"),
+      tabA.id,
+    );
+    assert.equal(builtin2.response.status, 200);
+    assert.equal(await builtin2.response.text(), "host-a:/role-avatars/builtin/architect.webp?v=2");
+    assert.equal(
+      requestsA.filter((p) => p === "/role-avatars/builtin/architect.webp?v=2").length,
+      1,
+      "immutable builtin avatar must serve from CAS on second fetch",
+    );
+
+    // 2. Custom avatar hits CAS on repeat fetch for the same host, but isolates across hosts.
+    const customA1 = await sw.dispatchFetch(
+      new Request("https://app.chost.dev/role-avatars/custom/shared-name.png"),
+      tabA.id,
+    );
+    assert.equal(await customA1.response.text(), "host-a:/role-avatars/custom/shared-name.png");
+    await new Promise((r) => setTimeout(r, 10));
+
+    const customA2 = await sw.dispatchFetch(
+      new Request("https://app.chost.dev/role-avatars/custom/shared-name.png"),
+      tabA.id,
+    );
+    assert.equal(await customA2.response.text(), "host-a:/role-avatars/custom/shared-name.png");
+    assert.equal(
+      requestsA.filter((p) => p === "/role-avatars/custom/shared-name.png").length,
+      1,
+      "custom avatar must serve from CAS on repeat fetch for the same host",
+    );
+
+    const customB1 = await sw.dispatchFetch(
+      new Request("https://app.chost.dev/role-avatars/custom/shared-name.png"),
+      tabB.id,
+    );
+    assert.equal(
+      await customB1.response.text(),
+      "host-b:/role-avatars/custom/shared-name.png",
+      "custom avatar cache must be isolated by hostId",
+    );
+    assert.equal(requestsB.filter((p) => p === "/role-avatars/custom/shared-name.png").length, 1);
+  });
+
+  it("caches /harness-icons and /role-avatars/catalog|peer per host, skips stale/no-store, coalesces concurrent GETs, and revalidates via SWR", async () => {
+    const sw = createSwTestSandbox();
+    const tabA = sw.addClient("tab-icon-a");
+    const tabB = sw.addClient("tab-icon-b");
+    const pairA = sw.createPortPair();
+    const pairB = sw.createPortPair();
+    const requestsA = [];
+    const requestsB = [];
+    let swrVersion = 1;
+
+    pairA.port1.onmessage = ({ data }) => {
+      if (data.type !== "HTTP_REQ") return;
+      requestsA.push({ path: data.path, headers: data.headers || {} });
+      if (data.path === "/harness-icons/antigravity") {
+        setTimeout(() => {
+          pairA.port1.postMessage({
+            id: data.id,
+            ok: true,
+            status: 200,
+            headers: {
+              "content-type": "image/svg+xml",
+              "cache-control": "private, max-age=86400, stale-while-revalidate=604800",
+              etag: 'W/"ag-v1"',
+            },
+            body: utf8Encode("<svg>host-a-ag</svg>").buffer,
+          });
+        }, 15);
+        return;
+      }
+      if (data.path === "/harness-icons/peer/peer-1/codex") {
+        pairA.port1.postMessage({
+          id: data.id,
+          ok: true,
+          status: 200,
+          headers: {
+            "content-type": "image/png",
+            "cache-control": "no-store",
+            "x-codexhost-icon-stale": "1",
+          },
+          body: utf8Encode("stale-peer-icon").buffer,
+        });
+        return;
+      }
+      if (data.path === "/harness-icons/swr-plugin") {
+        if (data.headers?.["if-none-match"] === 'W/"swr-1"') {
+          swrVersion = 2;
+          pairA.port1.postMessage({
+            id: data.id,
+            ok: true,
+            status: 200,
+            headers: {
+              "content-type": "image/svg+xml",
+              "cache-control": "private, max-age=86400, stale-while-revalidate=604800",
+              etag: 'W/"swr-2"',
+            },
+            body: utf8Encode("<svg>swr-v2</svg>").buffer,
+          });
+          return;
+        }
+        pairA.port1.postMessage({
+          id: data.id,
+          ok: true,
+          status: 200,
+          headers: {
+            "content-type": "image/svg+xml",
+            "cache-control": "private, max-age=0, stale-while-revalidate=60",
+            etag: 'W/"swr-1"',
+          },
+          body: utf8Encode(`<svg>swr-v${swrVersion}</svg>`).buffer,
+        });
+        return;
+      }
+      pairA.port1.postMessage({
+        id: data.id,
+        ok: true,
+        status: 200,
+        headers: {
+          "content-type": "image/png",
+          "cache-control": "private, max-age=86400",
+        },
+        body: utf8Encode(`host-a:${data.path}`).buffer,
+      });
+    };
+
+    pairB.port1.onmessage = ({ data }) => {
+      if (data.type !== "HTTP_REQ") return;
+      requestsB.push({ path: data.path, headers: data.headers || {} });
+      pairB.port1.postMessage({
+        id: data.id,
+        ok: true,
+        status: 200,
+        headers: {
+          "content-type": "image/svg+xml",
+          "cache-control": "private, max-age=86400, stale-while-revalidate=604800",
+        },
+        body: utf8Encode("<svg>host-b-ag</svg>").buffer,
+      });
+    };
+
+    await sw.dispatchMessage(tabA, { type: "BIND_TUNNEL", hostId: "host-a", appVersion: "1.0.0" }, [
+      pairA.port2,
+    ]);
+    await sw.dispatchMessage(tabB, { type: "BIND_TUNNEL", hostId: "host-b", appVersion: "1.0.0" }, [
+      pairB.port2,
+    ]);
+
+    // 1. 10 concurrent sidebar requests for /harness-icons/antigravity coalesce to 1 tunnel GET.
+    const burst = await Promise.all(
+      Array.from({ length: 10 }, () =>
+        sw.dispatchFetch(new Request("https://app.chost.dev/harness-icons/antigravity"), tabA.id),
+      ),
+    );
+    for (const item of burst) {
+      assert.equal(item.response.status, 200);
+      assert.equal(await item.response.text(), "<svg>host-a-ag</svg>");
+    }
+    assert.equal(
+      requestsA.filter((r) => r.path === "/harness-icons/antigravity").length,
+      1,
+      "10 concurrent cold icon GETs must coalesce into 1 tunnel request",
+    );
+    await new Promise((r) => setTimeout(r, 15));
+
+    // 2. Subsequent fetch for host-a hits cache directly with 0 tunnel requests.
+    const warmA = await sw.dispatchFetch(
+      new Request("https://app.chost.dev/harness-icons/antigravity"),
+      tabA.id,
+    );
+    assert.equal(await warmA.response.text(), "<svg>host-a-ag</svg>");
+    assert.equal(requestsA.filter((r) => r.path === "/harness-icons/antigravity").length, 1);
+
+    // 3. Different host (host-b) does NOT receive host-a's cached icon.
+    const iconB = await sw.dispatchFetch(
+      new Request("https://app.chost.dev/harness-icons/antigravity"),
+      tabB.id,
+    );
+    assert.equal(await iconB.response.text(), "<svg>host-b-ag</svg>");
+    assert.equal(requestsB.filter((r) => r.path === "/harness-icons/antigravity").length, 1);
+
+    // 4. Stale / no-store peer icon is never cached.
+    await sw.dispatchFetch(
+      new Request("https://app.chost.dev/harness-icons/peer/peer-1/codex"),
+      tabA.id,
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    await sw.dispatchFetch(
+      new Request("https://app.chost.dev/harness-icons/peer/peer-1/codex"),
+      tabA.id,
+    );
+    assert.equal(
+      requestsA.filter((r) => r.path === "/harness-icons/peer/peer-1/codex").length,
+      2,
+      "responses with x-codexhost-icon-stale: 1 / no-store must skip SW cache",
+    );
+
+    // 5. /role-avatars/catalog/* and /role-avatars/peer/* serve from host-scoped SW cache on repeat.
+    for (const path of [
+      "/role-avatars/catalog/dev.png",
+      "/role-avatars/peer/peer-1/custom/a.png",
+    ]) {
+      const first = await sw.dispatchFetch(new Request(`https://app.chost.dev${path}`), tabA.id);
+      assert.equal(await first.response.text(), `host-a:${path}`);
+      await new Promise((r) => setTimeout(r, 10));
+      const second = await sw.dispatchFetch(new Request(`https://app.chost.dev${path}`), tabA.id);
+      assert.equal(await second.response.text(), `host-a:${path}`);
+      assert.equal(requestsA.filter((r) => r.path === path).length, 1);
+    }
+
+    // 6. Stale-while-revalidate serves cached v1 immediately and refreshes to v2 in background.
+    const swrCold = await sw.dispatchFetch(
+      new Request("https://app.chost.dev/harness-icons/swr-plugin"),
+      tabA.id,
+    );
+    assert.equal(await swrCold.response.text(), "<svg>swr-v1</svg>");
+    await new Promise((r) => setTimeout(r, 15));
+
+    const swrStaleHit = await sw.dispatchFetch(
+      new Request("https://app.chost.dev/harness-icons/swr-plugin"),
+      tabA.id,
+    );
+    assert.equal(await swrStaleHit.response.text(), "<svg>swr-v1</svg>");
+    await new Promise((r) => setTimeout(r, 25));
+
+    const swrRevalReqs = requestsA.filter((r) => r.path === "/harness-icons/swr-plugin");
+    assert.equal(swrRevalReqs.length, 2);
+    assert.equal(swrRevalReqs[1].headers["if-none-match"], 'W/"swr-1"');
+
+    const swrFreshHit = await sw.dispatchFetch(
+      new Request("https://app.chost.dev/harness-icons/swr-plugin"),
+      tabA.id,
+    );
+    assert.equal(await swrFreshHit.response.text(), "<svg>swr-v2</svg>");
+    assert.equal(requestsA.filter((r) => r.path === "/harness-icons/swr-plugin").length, 2);
+  });
+
   it("coalesces concurrent SW_NEED_BIND and verifyOrRebind calls in registerAndBindServiceWorker", async () => {
     const swListeners = new Map();
     const postedMessages = [];
@@ -4703,13 +5001,14 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
       await app._onSessionState(app.session, {
         state: "ready",
         resumed: true,
-        meta: { appVersion: "2.0.0", hostName: "Mac-Studio.local" },
+        meta: { appVersion: "2.0.0", hostName: "Mac-Studio.local", platform: "darwin" },
       });
       assert.equal(bridge.getCurrentHostName(), "Mac-Studio");
       let savedHosts = JSON.parse(store.get("codexhost.relayV2.hosts.v1"));
       assert.equal(savedHosts.length, 1);
       assert.equal(savedHosts[0].label, "Mac-Studio");
       assert.equal(savedHosts[0].customLabel, false);
+      assert.equal(savedHosts[0].platform, "mac");
 
       // Inline rename persists customLabel: true and updates getCurrentHostName() immediately.
       const renamed = app.renameSavedHost(
@@ -4719,20 +5018,33 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
       );
       assert.equal(renamed.label, "Office Mac Studio");
       assert.equal(renamed.customLabel, true);
+      assert.equal(renamed.platform, "mac");
       assert.equal(bridge.getCurrentHostName(), "Office Mac Studio");
       savedHosts = JSON.parse(store.get("codexhost.relayV2.hosts.v1"));
       assert.equal(savedHosts[0].label, "Office Mac Studio");
       assert.equal(savedHosts[0].customLabel, true);
 
-      // Even if a future ServerHello reports another hostName, customLabel is never overwritten.
+      // Even if a future ServerHello reports another hostName and updated platform, customLabel is never overwritten
+      // while platform persists cleanly.
       await app._onSessionState(app.session, {
         state: "ready",
         resumed: true,
-        meta: { appVersion: "2.0.1", hostName: "Different-Name" },
+        meta: { appVersion: "2.0.1", hostName: "Different-Name", platform: "win32" },
       });
       assert.equal(bridge.getCurrentHostName(), "Office Mac Studio");
       savedHosts = JSON.parse(store.get("codexhost.relayV2.hosts.v1"));
       assert.equal(savedHosts[0].label, "Office Mac Studio");
+      assert.equal(savedHosts[0].customLabel, true);
+      assert.equal(savedHosts[0].platform, "windows");
+
+      // Restore mac platform for subsequent assertions.
+      await app._onSessionState(app.session, {
+        state: "ready",
+        resumed: true,
+        meta: { appVersion: "2.0.2", platform: "darwin" },
+      });
+      savedHosts = JSON.parse(store.get("codexhost.relayV2.hosts.v1"));
+      assert.equal(savedHosts[0].platform, "mac");
       assert.equal(savedHosts[0].customLabel, true);
 
       // switchHost preserves saved hosts while clearing active ref.
@@ -4777,6 +5089,8 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
       assert.match(fakeRoot.innerHTML, /data-action="prompt-delete"/);
       assert.doesNotMatch(fakeRoot.innerHTML, /ws\.chost\.dev/);
       assert.match(fakeRoot.innerHTML, /relay\.lab\.internal/);
+      assert.match(fakeRoot.innerHTML, /data-os="mac"/);
+      assert.match(fakeRoot.innerHTML, /data-os="linux"/);
 
       // Direct renameHost helper validates non-empty input and updates persisted entry.
       assert.equal(renameHost("9zxy1234567890abcd", "https://relay.lab.internal", "   "), null);
@@ -4804,6 +5118,34 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
       if (prevDoc === undefined) delete globalThis.document;
       else globalThis.document = prevDoc;
     }
+  });
+
+  it("normalizes ServerHello OS platforms and infers mac/windows/linux/unknown fallbacks for legacy hosts", () => {
+    assert.equal(normalizeRemotePlatform("darwin"), "mac");
+    assert.equal(normalizeRemotePlatform("win32"), "windows");
+    assert.equal(normalizeRemotePlatform("linux"), "linux");
+    assert.equal(normalizeRemotePlatform("mac"), "mac");
+    assert.equal(normalizeRemotePlatform("windows"), "windows");
+    assert.equal(normalizeRemotePlatform("freebsd"), "");
+    assert.equal(normalizeRemotePlatform(undefined), "");
+
+    // Explicit platform always wins over label text.
+    assert.equal(inferHostPlatform({ platform: "windows", label: "Ubuntu Server" }), "windows");
+    assert.equal(inferHostPlatform({ platform: "darwin", label: "DESKTOP-WIN11" }), "mac");
+    assert.equal(inferHostPlatform({ platform: "linux", label: "MacBook Pro" }), "linux");
+
+    // Heuristic fallbacks when platform is absent (e.g. hosts <= 0.43.1).
+    assert.equal(inferHostPlatform({ label: "Office Mac Studio" }), "mac");
+    assert.equal(inferHostPlatform({ label: "AlexdeMacBook-Pro" }), "mac");
+    assert.equal(inferHostPlatform({ label: "iMac 24" }), "mac");
+    assert.equal(inferHostPlatform({ label: "Windows Workstation" }), "windows");
+    assert.equal(inferHostPlatform({ label: "DESKTOP-9K2L8M" }), "windows");
+    assert.equal(inferHostPlatform({ label: "ThinkPad X1" }), "windows");
+    assert.equal(inferHostPlatform({ label: "Ubuntu Production Server" }), "linux");
+    assert.equal(inferHostPlatform({ label: "Self-hosted Edge Node" }), "linux");
+    assert.equal(inferHostPlatform({ label: "vm-build-01" }), "linux");
+    assert.equal(inferHostPlatform({ label: "Home Desk" }), "unknown");
+    assert.equal(inferHostPlatform({}), "unknown");
   });
 
   it("decodes compact #2.<64c> links, bare 2.<64c> codes, self-hosted &r/&p/&n, and legacy #v=2 links", () => {

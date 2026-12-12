@@ -21,8 +21,10 @@ import {
 import {
   RELATED_THREADS_HOST_READ_METHOD,
   THREAD_ARCHIVE_CONFIRM_METHOD,
+  THREAD_HANDOFF_CAPABILITIES_METHOD,
   THREAD_HANDOFF_METHOD,
   THREAD_QUESTIONS_LIST_METHOD,
+  THREAD_QUESTIONS_PENDING_METHOD,
   THREAD_QUESTION_RESPOND_METHOD,
   harnessCommandsInspectParamsSchema,
   type HarnessId,
@@ -78,6 +80,7 @@ type ExternalLocation = Extract<ExternalThreadLocation, { kind: "external" }>;
 
 /** The Host state and Thread handlers that Desktop Thread routing dispatches to. */
 export interface DesktopThreadRoutingHost {
+  readonly watchRebindV1: boolean;
   writeJson(value: JsonValue): Promise<void>;
   /** Detaches `run` so it answers `request`, keeping the Host's failure fallback. */
   dispatchReply(request: JsonRpcRequest, run: () => Promise<void>, threadId?: string): void;
@@ -124,6 +127,7 @@ export interface DesktopThreadRoutingHost {
   confirmThreadArchived(request: JsonRpcRequest): Promise<void>;
   inspectThreadSteering(request: JsonRpcRequest): Promise<void>;
   handleSharedQuestionRequest(request: JsonRpcRequest): Promise<void>;
+  handleSharedQuestionsPending(request: JsonRpcRequest): Promise<void>;
   selectThreadModel(request: JsonRpcRequest): Promise<void>;
   selectThreadThinking(request: JsonRpcRequest): Promise<void>;
   selectThreadPermissionMode(request: JsonRpcRequest): Promise<void>;
@@ -249,6 +253,12 @@ export class DesktopThreadRouting {
       await this.#host.forkExternalThreadFromRenderer(request);
       return true;
     }
+    if (request.method === THREAD_HANDOFF_CAPABILITIES_METHOD) {
+      await this.#host.writeJson(
+        rpcEnvelope(request, { result: { watchRebindV1: this.#host.watchRebindV1 } }),
+      );
+      return true;
+    }
     if (request.method === THREAD_HANDOFF_METHOD) {
       this.#host.dispatchReply(request, () => this.#host.handoffThread(request));
       return true;
@@ -267,6 +277,10 @@ export class DesktopThreadRouting {
     }
     if (request.method === RELATED_THREADS_HOST_READ_METHOD) {
       await this.#host.readRelatedThreadForHost(request);
+      return true;
+    }
+    if (request.method === THREAD_QUESTIONS_PENDING_METHOD) {
+      this.#host.dispatchReply(request, () => this.#host.handleSharedQuestionsPending(request));
       return true;
     }
     if (

@@ -2255,10 +2255,15 @@ export class PiRpcSession {
     }
 
     active.failure = failure;
-    if (active.origin === "autonomous" && piAssistantWasAborted(value)) {
+    const nativeAborted = piAssistantWasAborted(value);
+    if (active.origin === "autonomous" && nativeAborted) {
       active.nativeCancellationObserved = true;
     }
-    this.#latestCacheHitRatePercent = cacheHitRatePercent;
+    // An aborted Assistant is a partial request, not a completed model response. Its usage can
+    // carry cacheRead=0 and would otherwise overwrite the last completed request's cache hit rate.
+    if (!nativeAborted && cacheHitRatePercent !== null) {
+      this.#latestCacheHitRatePercent = cacheHitRatePercent;
+    }
     const messageId = this.#ensureAssistantMessage(active, value);
     const content = (value as { content: unknown[] }).content;
     if (failure === null || !active.sawStreamedMessageReasoning) {

@@ -3,6 +3,7 @@ import { isolateRendererPrewarmConsumption } from "../src/renderer-prewarm-consu
 import {
   createScopedDraftModelWriter,
   findScopedDraftModelBinding,
+  seedScopedDraftRoleSettings,
 } from "../src/renderer-scoped-draft-model.js";
 
 const mode = (model: string) => ({ collaborationMode: { settings: { model } } });
@@ -539,6 +540,7 @@ it.each([false, true])(
     expect(binding).toEqual({
       update,
       usesAccountPreferences,
+      modelSettings: projected,
       creationModes: [activeMode],
     });
     if (!binding) throw new Error("Missing Desktop 26.1204 draft binding");
@@ -616,6 +618,102 @@ it("keeps drafts independent and restores native settings without default persis
   expect((b.modelSettings as { model: string }).model).toBe("codexhost/claude-code-native");
   writer.dispose();
   expect(b.modelSettings).toBe(original.modelSettings);
+});
+
+it("seeds Standard and the Role settings in the native draft while retaining later explicit changes", () => {
+  let draft: Record<string, unknown> = {
+    modelSettings: { model: "original", reasoningEffort: "high" },
+    serviceTier: { value: "priority" },
+  };
+  const restore = seedScopedDraftRoleSettings(
+    {
+      usesAccountPreferences: false,
+      update: (change) => {
+        draft = change(draft);
+      },
+    },
+    { id: "role-model" },
+    "medium",
+  );
+  expect(draft).toMatchObject({
+    modelSettings: { model: "role-model", reasoningEffort: "medium" },
+    modelSettingsPersistAsDefault: false,
+    serviceTier: { value: "default" },
+  });
+  const manualSettings = { model: "user-selected", reasoningEffort: "low" };
+  draft = { ...draft, modelSettings: manualSettings };
+  restore?.restore();
+  expect(draft).toMatchObject({
+    modelSettings: manualSettings,
+    serviceTier: { value: "priority" },
+  });
+});
+
+it.each([
+  { model: undefined, effort: "medium", expectedModel: "account-model", expectedEffort: "medium" },
+  { model: { id: "role-a" }, effort: undefined, expectedModel: "role-a", expectedEffort: null },
+])(
+  "replaces Role defaults using the account settings before React commits",
+  ({ model, effort, expectedModel, expectedEffort }) => {
+    let draft: Record<string, unknown> = {
+      modelSettings: null,
+      serviceTier: { value: "priority" },
+    };
+    const update = (apply: (draft: Record<string, unknown>) => Record<string, unknown>) => {
+      draft = apply(draft);
+    };
+    const roleA = seedScopedDraftRoleSettings(
+      {
+        update,
+        usesAccountPreferences: false,
+        modelSettings: { model: "account-model", reasoningEffort: "low" },
+      },
+      { id: "role-a" },
+      "high",
+    );
+    const roleB = seedScopedDraftRoleSettings(
+      {
+        update,
+        usesAccountPreferences: false,
+        modelSettings: { model: "role-a", reasoningEffort: "high" },
+      },
+      model,
+      effort,
+      roleA,
+    );
+    expect(draft.modelSettings).toMatchObject({
+      model: expectedModel,
+      reasoningEffort: expectedEffort,
+    });
+    roleB?.restore();
+    expect(draft).toMatchObject({ modelSettings: null, serviceTier: { value: "priority" } });
+  },
+);
+
+it("keeps the native model when restoring an external carrier before a Thinking-only Role", () => {
+  const draftId = "client-new-thread:role";
+  const writer = createScopedDraftModelWriter();
+  let draft: Record<string, unknown> = { modelSettings: null };
+  const binding = {
+    usesAccountPreferences: false,
+    modelSettings: { model: "account-model", reasoningEffort: "low" },
+    update: (apply: (draft: Record<string, unknown>) => Record<string, unknown>) => {
+      draft = apply(draft);
+    },
+  };
+  writer.apply(draftId, binding, "codexhost/pi-native");
+  const staleBinding = {
+    ...binding,
+    modelSettings: { model: "codexhost/pi-native", reasoningEffort: "low" },
+  };
+  const restoredDefaults = writer.apply(draftId, staleBinding, null);
+  expect(draft.modelSettings).toBeNull();
+  seedScopedDraftRoleSettings(
+    { ...staleBinding, modelSettings: restoredDefaults ?? staleBinding.modelSettings },
+    undefined,
+    "high",
+  );
+  expect(draft.modelSettings).toMatchObject({ model: "account-model", reasoningEffort: "high" });
 });
 
 it.each(["restore", "dispose"])(

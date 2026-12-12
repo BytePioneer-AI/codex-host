@@ -1016,6 +1016,34 @@ describe("DeepSeek Harness automatic compaction", () => {
 });
 
 describe("DeepSeek Harness Modern Session", () => {
+  it.each(["live", "resume"])(
+    "publishes the native %s title without the provisional prompt",
+    async (mode) => {
+      const titles = [
+        event(0, "session/title", {
+          title: "# Files mentioned",
+          messageSeqs: [0],
+          source: { kind: "fallback" },
+        }),
+        event(1, "session/title", {
+          title: " Spring   flowers ",
+          messageSeqs: [0],
+          source: { kind: "provider", provider: "first-prompt-llm" },
+        }),
+      ];
+      const { session, feed } = setup([], mode === "resume" ? titles : []);
+      if (mode === "live") for (const entry of titles) feed.push(entry);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await session.close();
+      const published = [];
+      for await (const output of session.outputs) {
+        if (output.kind === "event" && output.event.type === "session.title.changed")
+          published.push(output.event.title);
+      }
+      expect(published).toEqual(["Spring flowers"]);
+    },
+  );
+
   it.each(["status", "providerRetryAfterMs"])(
     "does not reconnect when a finish chunk contains an invalid %s",
     async (field) => {

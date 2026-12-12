@@ -35,7 +35,7 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
       subscribeHarnessCatalog,
       getWorkspaceRoots: () => [],
       openNativeThread: vi.fn(async () => {}),
-      startRoleThread: vi.fn(async () => {}),
+      openRoleDraft: vi.fn(async () => {}),
       onOpenGroupModal,
       ...overrides,
     };

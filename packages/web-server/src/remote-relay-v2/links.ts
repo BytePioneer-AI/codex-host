@@ -8,8 +8,217 @@ import { webRelayPinSchema, webRelayUrlSchema } from "@codexhost/shared-contract
 
 export const OFFICIAL_RELAY_V2_URL = "https://ws.chost.dev";
 export const OFFICIAL_RELAY_V2_WEB_ENTRY_URL = "https://app.chost.dev";
+const OFFICIAL_RELAY_V2_ENTRY_HOST = "app.chost.dev";
 
 const HOST_ID_PATTERN = /^[a-z2-7]{26}$/;
+const CANONICAL_KEY_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+const COMPACT_BLOB_PATTERN = /^[A-Za-z0-9_-]{64}$/;
+const BASE32_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567";
+const BASE32_DECODE = new Map<string, number>([...BASE32_ALPHABET].map((ch, idx) => [ch, idx]));
+
+function encodeBase32HostId(bytes: Uint8Array): string {
+  let bits = 0;
+  let value = 0;
+  let out = "";
+  for (const byte of bytes) {
+    value = (value << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      bits -= 5;
+      out += BASE32_ALPHABET[(value >>> bits) & 31];
+    }
+  }
+  if (bits > 0) out += BASE32_ALPHABET[(value << (5 - bits)) & 31];
+  return out;
+}
+
+function decodeBase32HostId(hostId: string): Buffer | undefined {
+  if (!HOST_ID_PATTERN.test(hostId)) return undefined;
+  const out = Buffer.alloc(16);
+  let bits = 0;
+  let value = 0;
+  let offset = 0;
+  for (let i = 0; i < hostId.length; i += 1) {
+    const idx = BASE32_DECODE.get(hostId[i]!);
+    if (idx === undefined) return undefined;
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) {
+      bits -= 8;
+      if (offset >= 16) return undefined;
+      out[offset] = (value >>> bits) & 0xff;
+      offset += 1;
+    }
+  }
+  if (offset !== 16 || bits !== 2 || (value & 0x3) !== 0) return undefined;
+  return encodeBase32HostId(out) === hostId ? out : undefined;
+}
+
+function decodeCanonicalBase64UrlKey(key: string): Buffer | undefined {
+  if (!CANONICAL_KEY_PATTERN.test(key)) return undefined;
+  const bytes = Buffer.from(key, "base64url");
+  if (bytes.length !== 32) return undefined;
+  return bytes.toString("base64url") === key ? bytes : undefined;
+}
+
+function toHttpRelayUrl(raw: string): string {
+  const normalized = normalizeRelayV2BaseUrl(raw);
+  return normalized.replace(/^wss:/iu, "https:").replace(/^ws:/iu, "http:");
+}
+
+function isOfficialEntryUrl(rawEntryUrl: string): boolean {
+  try {
+    return new URL(rawEntryUrl).hostname.toLowerCase() === OFFICIAL_RELAY_V2_ENTRY_HOST;
+  } catch {
+    return false;
+  }
+}
+
+function isOfficialRelayBaseUrl(rawRelayUrl: string): boolean {
+  try {
+    return toHttpRelayUrl(rawRelayUrl).toLowerCase() === OFFICIAL_RELAY_V2_URL;
+  } catch {
+    return false;
+  }
+}
+
+function encodeShortRelayParam(relayUrl: string): string {
+  const httpRelay = toHttpRelayUrl(relayUrl);
+  const shortVal = httpRelay.startsWith("https://")
+    ? httpRelay.slice("https://".length)
+    : httpRelay;
+  return encodeURIComponent(shortVal).replace(/%3A/gi, ":").replace(/%2F/gi, "/");
+}
+
+function decodeShortRelayParam(rawRelay: string): string {
+  const trimmed = rawRelay.trim();
+  const withScheme = /^(?:https?|wss?):\/\//iu.test(trimmed) ? trimmed : `https://${trimmed}`;
+  return normalizeRelayV2BaseUrl(withScheme);
+}
+
+function defaultRelayUrlForEntry(entryUrl?: string): string {
+  if (!entryUrl) return OFFICIAL_RELAY_V2_URL;
+  try {
+    const parsed = new URL(entryUrl);
+    if (parsed.hostname.toLowerCase() === OFFICIAL_RELAY_V2_ENTRY_HOST) {
+      return OFFICIAL_RELAY_V2_URL;
+    }
+    const basePath = parsed.pathname.replace(/\/index\.html$/iu, "").replace(/\/+$/u, "");
+    return `${parsed.origin}${basePath}`;
+  } catch {
+    return OFFICIAL_RELAY_V2_URL;
+  }
+}
+
+export interface CompactRelayV2FragmentOptions {
+  hostId: string;
+  key: string;
+  relayUrl?: string | undefined;
+  webEntryUrl?: string | undefined;
+  pin?: string | undefined;
+  name?: string | undefined;
+}
+
+/**
+ * Encode a Relay v2 access fragment into the compact `#2.<64c>[&r=...][&p=...][&n=...]` form
+ * (returning the fragment string without leading `#`). Returns `undefined` when `hostId` is not
+ * canonical 26-char RFC 4648 Base32 or `key` does not round-trip as canonical 32-byte unpadded Base64url.
+ */
+export function encodeCompactRelayV2Fragment(
+  options: CompactRelayV2FragmentOptions,
+): string | undefined {
+  const hostBytes = decodeBase32HostId(options.hostId);
+  const keyBytes = decodeCanonicalBase64UrlKey(options.key);
+  if (!hostBytes || !keyBytes) return undefined;
+
+  const blob = Buffer.concat([hostBytes, keyBytes]).toString("base64url");
+  if (!COMPACT_BLOB_PATTERN.test(blob)) return undefined;
+
+  // Strict round-trip verification before emitting compact format.
+  const verify = Buffer.from(blob, "base64url");
+  if (
+    verify.length !== 48 ||
+    encodeBase32HostId(verify.subarray(0, 16)) !== options.hostId ||
+    verify.subarray(16, 48).toString("base64url") !== options.key
+  ) {
+    return undefined;
+  }
+
+  const parts = [`2.${blob}`];
+  if (options.relayUrl) {
+    const normalizedRelay = toHttpRelayUrl(options.relayUrl);
+    const normalizedEntry = options.webEntryUrl ? toHttpRelayUrl(options.webEntryUrl) : undefined;
+    const isOfficial = normalizedRelay.toLowerCase() === OFFICIAL_RELAY_V2_URL;
+    const entryIsOfficial = normalizedEntry ? isOfficialEntryUrl(normalizedEntry) : true;
+    const sameAsEntry = normalizedEntry !== undefined && normalizedRelay === normalizedEntry;
+    const omitRelay = (isOfficial && entryIsOfficial) || sameAsEntry;
+    if (!omitRelay) {
+      parts.push(`r=${encodeShortRelayParam(normalizedRelay)}`);
+    }
+  }
+  if (options.pin) {
+    const validatedPin = webRelayPinSchema.parse(options.pin);
+    parts.push(`p=${encodeURIComponent(validatedPin)}`);
+  }
+  const trimmedName = options.name?.trim();
+  if (trimmedName) {
+    parts.push(`n=${encodeURIComponent(trimmedName)}`);
+  }
+  return parts.join("&");
+}
+
+export interface DecodedCompactRelayV2Fragment {
+  relayUrl: string;
+  hostId: string;
+  key: string;
+  pin?: string | undefined;
+  name?: string | undefined;
+}
+
+/**
+ * Decode a compact Relay v2 fragment (`2.<64c>[&r=...][&p=...][&n=...]`, with or without leading `#`).
+ * Returns `undefined` when the input is not a compact `2.` fragment; throws when `2.` payload or params are malformed.
+ */
+export function decodeCompactRelayV2Fragment(
+  rawFragment: string,
+  options: { entryUrl?: string | undefined } = {},
+): DecodedCompactRelayV2Fragment | undefined {
+  const fragment = rawFragment.trim().replace(/^#/, "");
+  if (!fragment.startsWith("2.")) return undefined;
+
+  const ampIndex = fragment.indexOf("&");
+  const blob = ampIndex >= 0 ? fragment.slice(2, ampIndex) : fragment.slice(2);
+  const rest = ampIndex >= 0 ? fragment.slice(ampIndex + 1) : "";
+  if (!COMPACT_BLOB_PATTERN.test(blob)) {
+    throw new Error("Invalid compact Relay v2 fragment payload");
+  }
+  const bytes = Buffer.from(blob, "base64url");
+  if (bytes.length !== 48 || bytes.toString("base64url") !== blob) {
+    throw new Error("Invalid compact Relay v2 fragment payload");
+  }
+  const hostId = encodeBase32HostId(bytes.subarray(0, 16));
+  const key = bytes.subarray(16, 48).toString("base64url");
+  if (!HOST_ID_PATTERN.test(hostId) || !CANONICAL_KEY_PATTERN.test(key)) {
+    throw new Error("Invalid compact Relay v2 fragment payload");
+  }
+
+  const params = rest ? new URLSearchParams(rest) : new URLSearchParams();
+  const rawRelay = (params.get("r") ?? params.get("relay") ?? "").trim();
+  const rawPin = (params.get("p") ?? params.get("pin") ?? "").trim();
+  const rawName = (params.get("n") ?? params.get("name") ?? "").trim();
+
+  const relayUrl = rawRelay
+    ? decodeShortRelayParam(rawRelay)
+    : defaultRelayUrlForEntry(options.entryUrl);
+  const pin = rawPin ? webRelayPinSchema.parse(rawPin) : undefined;
+  return {
+    relayUrl,
+    hostId,
+    key,
+    ...(pin !== undefined ? { pin } : {}),
+    ...(rawName ? { name: rawName } : {}),
+  };
+}
 
 export function normalizeRelayV2BaseUrl(raw: string): string {
   const validated = webRelayUrlSchema.parse(raw);
@@ -65,15 +274,34 @@ export function formatRelayV2AccessUrl(options: {
   hostId: string;
   key?: string | undefined;
   pin?: string | undefined;
+  name?: string | undefined;
+  compact?: boolean | undefined;
 }): string {
   const entry = new URL(normalizeRelayV2BaseUrl(options.webEntryUrl));
   const basePath = entry.pathname.replace(/\/+$/u, "");
+  const normalizedRelay = normalizeRelayV2BaseUrl(options.relayUrl);
+  const useCompact =
+    options.key !== undefined && (options.compact ?? isOfficialRelayBaseUrl(normalizedRelay));
+  if (useCompact && options.key !== undefined) {
+    const compactFragment = encodeCompactRelayV2Fragment({
+      webEntryUrl: `${entry.origin}${basePath}`,
+      relayUrl: normalizedRelay,
+      hostId: options.hostId,
+      key: options.key,
+      pin: options.pin,
+      name: options.name,
+    });
+    if (compactFragment !== undefined) {
+      return `${entry.origin}${basePath}/#${compactFragment}`;
+    }
+  }
   const params = new URLSearchParams();
   params.set("v", "2");
-  params.set("relay", normalizeRelayV2BaseUrl(options.relayUrl));
+  params.set("relay", normalizedRelay);
   params.set("host", options.hostId);
   if (options.key) params.set("key", options.key);
   if (options.pin) params.set("pin", options.pin);
+  if (options.name?.trim()) params.set("name", options.name.trim());
   return `${entry.origin}${basePath}/#${params.toString()}`;
 }
 
@@ -82,34 +310,53 @@ export interface ParsedRelayV2PeerLink {
   hostId: string;
   key?: string | undefined;
   pin?: string | undefined;
+  name?: string | undefined;
   webEntryOrigin: string;
 }
 
 /**
- * Detect and parse a Relay v2 pairing/access URL:
- * `https://<entry>/#v=2&relay=<url>&host=<hostId>&key=<secret>[&pin=<spki-sha256>]`
+ * Detect and parse a Relay v2 pairing/access URL in either compact (`#2.<64c>[&r=...][&p=...][&n=...]`)
+ * or legacy (`#v=2&relay=<url>&host=<hostId>&key=<secret>[&pin=<spki-sha256>][&name=...]`) format.
  * Returns `undefined` when the input is not a Relay v2 link.
  */
 export function parseRelayV2PeerLink(raw: string): ParsedRelayV2PeerLink | undefined {
   const parsed = URL.parse(raw.trim());
   if (!parsed || !parsed.hash || parsed.hash.length <= 1) return undefined;
-  const hashParams = new URLSearchParams(parsed.hash.slice(1));
+  const rawFragment = parsed.hash.slice(1);
+  const entryUrl = `${parsed.origin}${parsed.pathname.replace(/\/index\.html$/iu, "").replace(/\/+$/u, "")}`;
+
+  if (rawFragment.startsWith("2.")) {
+    const compact = decodeCompactRelayV2Fragment(rawFragment, { entryUrl });
+    if (!compact) return undefined;
+    return {
+      relayUrl: compact.relayUrl,
+      hostId: compact.hostId,
+      key: compact.key,
+      ...(compact.pin !== undefined ? { pin: compact.pin } : {}),
+      ...(compact.name !== undefined ? { name: compact.name } : {}),
+      webEntryOrigin: parsed.origin,
+    };
+  }
+
+  const hashParams = new URLSearchParams(rawFragment);
   if (hashParams.get("v") !== "2") return undefined;
 
   const rawRelay = hashParams.get("relay")?.trim();
   const hostId = hashParams.get("host")?.trim();
   const rawPin = hashParams.get("pin")?.trim();
+  const rawName = hashParams.get("name")?.trim();
   const key = hashParams.get("key") ?? hashParams.get("token") ?? undefined;
-  if (!rawRelay || !hostId || !HOST_ID_PATTERN.test(hostId)) {
+  if (!hostId || !HOST_ID_PATTERN.test(hostId)) {
     throw new Error("Invalid Relay v2 peer link");
   }
-  const relayUrl = normalizeRelayV2BaseUrl(rawRelay);
+  const relayUrl = rawRelay ? normalizeRelayV2BaseUrl(rawRelay) : defaultRelayUrlForEntry(entryUrl);
   const pin = rawPin ? webRelayPinSchema.parse(rawPin) : undefined;
   return {
     relayUrl,
     hostId,
     ...(key !== undefined ? { key } : {}),
     ...(pin !== undefined ? { pin } : {}),
+    ...(rawName ? { name: rawName } : {}),
     webEntryOrigin: parsed.origin,
   };
 }

@@ -143,7 +143,9 @@ function subagentMaterializer(
         !isGenericSubagentToolTitle(child.description) &&
         child.description.trim().length > 0
           ? await store
-              .setTitle(existing.hostThreadId, child.description.trim())
+              .setTitle(existing.hostThreadId, child.description.trim(), {
+                expectedTitle: existing.title,
+              })
               .catch(() => existing)
           : existing;
       if (upgraded.nativeSessionRef?.nativeSessionId === nativeRef.nativeSessionId) return upgraded;

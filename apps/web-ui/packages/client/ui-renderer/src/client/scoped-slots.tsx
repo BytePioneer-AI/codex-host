@@ -1603,7 +1603,7 @@ function RootOutlet({ ownerProps }: { ownerProps: object }) {
 /** Render an already-declared slot outlet inside an isolated ScopeBindingProvider. */
 export function renderDeclaredSlot(
   slotKey: string,
-  ownerProps?: object,
+  ownerProps: object = {},
   opts?: RenderOpts,
 ): ReactNode {
   return <SlotOutlet slotKey={slotKey} ownerProps={ownerProps} opts={opts} />;

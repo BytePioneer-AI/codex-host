@@ -6,6 +6,7 @@ if (scenario === "serve-banner")
 for await (const line of createInterface({ input: process.stdin })) {
   const message = JSON.parse(line);
   if (message.id === undefined) continue;
+  if (scenario === `stall:${message.method}`) continue;
   let result = {};
   if (message.method === "initialize")
     result = { protocolVersion: 1, agentCapabilities: { loadSession: true } };

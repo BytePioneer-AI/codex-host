@@ -569,11 +569,13 @@ export async function runHostRuntime(input: {
               ...(webOpener ? { webOpener } : {}),
               ...(desktopShellOpener ? { desktopShellOpener } : {}),
             };
+            const roomLocks = new Map<string, Promise<unknown>>();
             const host = new AppServerHost({
               ...(runtimeMaintenance ? { runtimeMaintenance } : {}),
               modelPrices,
               usageStatistics,
               ...common,
+              remoteControlGroupRooms: { locks: roomLocks, primary: true },
               arguments: input.arguments,
               // Every Remote Control client shares this backend and Mapping Store.
               onDelegationApi: (api) => registry.register(api, { harnessCatalog: true }),
@@ -587,6 +589,7 @@ export async function runHostRuntime(input: {
                   modelPrices,
                   usageStatistics,
                   ...common,
+                  remoteControlGroupRooms: { locks: roomLocks, primary: false },
                   hostExtensions: host.hostExtensions,
                   arguments: [],
                   desktopInput,

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -234,6 +234,9 @@ describe("release Host and independent plugin Bundles", () => {
         repositoryRoot,
         outputDirectory: path.join(app, "plugins"),
       });
+      const sharedChunks = await readdir(path.join(app, "plugins", "_shared"));
+      expect(sharedChunks.length).toBeGreaterThan(0);
+      expect(sharedChunks.every((name) => /^[A-Za-z0-9._-]+\.mjs$/u.test(name))).toBe(true);
       const preinstalled = preinstalledHarnessPlugins();
       const expectedIds = preinstalled.configuration.enabled;
       // Desktop hides Web-only Harnesses; the client channel would still list them.

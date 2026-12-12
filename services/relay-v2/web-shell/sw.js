@@ -22,8 +22,12 @@
  */
 
 const CAS_CACHE_NAME = "codexhost-v2-cas-v1";
+const HOST_MEDIA_CACHE_NAME = "codexhost-v2-media-v1";
 const LEGACY_CACHE_PREFIX = "codexhost-v2-assets-";
 const MAX_CAS_ENTRIES = 200;
+const MAX_HOST_MEDIA_ENTRIES = 200;
+const DEFAULT_MEDIA_MAX_AGE_SECONDS = 300;
+const DEFAULT_MEDIA_SWR_SECONDS = 7 * 24 * 60 * 60;
 const DEFAULT_REBIND_TIMEOUT_MS = 2000;
 const DEFAULT_PENDING_HEAD_TIMEOUT_MS = 30_000;
 const SHELL_PATHS = new Set([
@@ -35,6 +39,16 @@ const SHELL_PATHS = new Set([
   "/styles.css",
   "/cove-otter-day.webp",
   "/cove-otter-night.webp",
+  "/apple-touch-icon.png",
+  "/apple-touch-icon-precomposed.png",
+  "/apple-touch-icon-180x180.png",
+  "/apple-touch-icon-180x180-precomposed.png",
+  "/manifest.webmanifest",
+  "/icon-192.png",
+  "/icon-512.png",
+  "/favicon.svg",
+  "/favicon-dark.svg",
+  "/favicon.ico",
 ]);
 const SUPPORTS_GZIP_DECOMPRESS = typeof DecompressionStream === "function";
 const HOP_BY_HOP_HEADERS = new Set([
@@ -64,7 +78,16 @@ const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
 const clientTunnels = new Map();
 // Pending SW_NEED_BIND waiters keyed by clientId: Map<clientId, Array<{ resolve, timer }>>
 const clientTunnelWaiters = new Map();
+// Clients that already have an in-flight SW_NEED_BIND request awaiting BIND_TUNNEL.
+const pendingRebindClients = new Set();
 const casAccessOrder = new Map();
+const hostMediaAccessOrder = new Map();
+
+function createTunnelReboundError() {
+  const err = new Error("Tunnel rebound");
+  err.code = "TUNNEL_REBOUND";
+  return err;
+}
 
 function getRebindTimeoutMs() {
   return typeof self.__CODEXHOST_SW_REBIND_TIMEOUT_MS__ === "number" &&
@@ -81,6 +104,7 @@ function getPendingHeadTimeoutMs() {
 }
 
 function resolveTunnelWaiters(clientId, entry) {
+  pendingRebindClients.delete(clientId);
   const waiters = clientTunnelWaiters.get(clientId);
   if (!waiters || waiters.length === 0) return;
   clientTunnelWaiters.delete(clientId);
@@ -106,7 +130,10 @@ function waitForTunnelPort(clientId, timeoutMs = getRebindTimeoutMs()) {
       if (current) {
         const idx = current.indexOf(waiter);
         if (idx >= 0) current.splice(idx, 1);
-        if (current.length === 0) clientTunnelWaiters.delete(clientId);
+        if (current.length === 0) {
+          clientTunnelWaiters.delete(clientId);
+          pendingRebindClients.delete(clientId);
+        }
       }
       resolve(clientTunnels.get(clientId) || null);
     }, timeoutMs);
@@ -250,7 +277,12 @@ self.addEventListener("message", (event) => {
   if (!data || typeof data !== "object") return;
 
   if (data.type === "codexhost/clear-shell-cache") {
-    const task = caches.delete(CAS_CACHE_NAME).catch(() => false);
+    casAccessOrder.clear();
+    hostMediaAccessOrder.clear();
+    const task = Promise.all([
+      caches.delete(CAS_CACHE_NAME).catch(() => false),
+      caches.delete(HOST_MEDIA_CACHE_NAME).catch(() => false),
+    ]);
     if (typeof event.waitUntil === "function") {
       event.waitUntil(task);
     }
@@ -261,8 +293,9 @@ self.addEventListener("message", (event) => {
   if (!clientId) return;
 
   if (data.type === "BIND_TUNNEL" && event.ports && event.ports[0]) {
+    pendingRebindClients.delete(clientId);
     if (clientTunnels.has(clientId)) {
-      destroyClientTunnel(clientId, new Error("Tunnel rebound"));
+      destroyClientTunnel(clientId, createTunnelReboundError());
     }
 
     const port = event.ports[0];
@@ -275,6 +308,8 @@ self.addEventListener("message", (event) => {
       assetIntegrity: new Map(),
       pendingRequests: new Map(),
       activeStreams: new Map(),
+      inFlightMediaFetches: new Map(),
+      inFlightMediaRevalidations: new Set(),
       nextReqId: 1,
     };
     applyIntegrityMap(entry.assetIntegrity, data.assetIntegrity, true);
@@ -439,31 +474,58 @@ async function pruneLegacyCaches() {
   }
 }
 
-function touchCasEntry(keyUrl) {
-  casAccessOrder.delete(keyUrl);
-  casAccessOrder.set(keyUrl, Date.now());
+function touchCacheEntry(accessOrder, keyUrl) {
+  accessOrder.delete(keyUrl);
+  accessOrder.set(keyUrl, Date.now());
 }
 
-async function putCasEntry(cache, cacheKey, response) {
+async function putBoundedCacheEntry(cache, accessOrder, maxEntries, cacheKey, response) {
   const keyUrl = cacheKey.url;
   await cache.put(cacheKey, response);
-  touchCasEntry(keyUrl);
+  touchCacheEntry(accessOrder, keyUrl);
   const existingKeys = await cache.keys();
-  if (existingKeys.length <= MAX_CAS_ENTRIES) return;
-  const excess = existingKeys.length - MAX_CAS_ENTRIES;
+  if (existingKeys.length <= maxEntries) return;
+  const excess = existingKeys.length - maxEntries;
   // Evict least-recently-used entries (entries never touched in this SW lifetime have rank 0).
   const ranked = existingKeys
     .map((req, index) => ({
       req,
-      touched: casAccessOrder.get(req.url) ?? 0,
+      touched: accessOrder.get(req.url) ?? 0,
       index,
     }))
     .sort((a, b) => a.touched - b.touched || a.index - b.index);
   for (let i = 0; i < excess; i += 1) {
     const victim = ranked[i].req;
-    casAccessOrder.delete(victim.url);
+    accessOrder.delete(victim.url);
     await cache.delete(victim);
   }
+}
+
+function getHostCacheScope(entry) {
+  if (entry && typeof entry.hostId === "string" && entry.hostId) {
+    return entry.hostId;
+  }
+  return "";
+}
+
+function isBuiltinImmutableAvatarPath(url) {
+  return url.pathname.startsWith("/role-avatars/builtin/") && Boolean(url.searchParams.get("v"));
+}
+
+function isHostScopedImmutableAvatarPath(url) {
+  return url.pathname.startsWith("/role-avatars/custom/");
+}
+
+function isHostMediaCacheablePath(url) {
+  return (
+    url.pathname.startsWith("/harness-icons/") ||
+    url.pathname.startsWith("/role-avatars/catalog/") ||
+    url.pathname.startsWith("/role-avatars/peer/")
+  );
+}
+
+function isCoalescedMediaPath(url) {
+  return url.pathname.startsWith("/harness-icons/") || url.pathname.startsWith("/role-avatars/");
 }
 
 function isCasEligiblePath(url, entry = null) {
@@ -476,6 +538,8 @@ function isCasEligiblePath(url, entry = null) {
     return true;
   }
   if (url.pathname.startsWith("/plugins/") && Boolean(url.searchParams.get("rev"))) return true;
+  if (isBuiltinImmutableAvatarPath(url)) return true;
+  if (isHostScopedImmutableAvatarPath(url) && Boolean(getHostCacheScope(entry))) return true;
   return false;
 }
 
@@ -575,18 +639,76 @@ async function ensureClientTunnel(clientId) {
   const existing = clientTunnels.get(clientId);
   if (existing) return existing;
 
-  void pruneDeadClientTunnels();
+  const alreadyRequested = pendingRebindClients.has(clientId);
   const waiterPromise = waitForTunnelPort(clientId);
+  if (alreadyRequested) {
+    return await waiterPromise;
+  }
+
+  pendingRebindClients.add(clientId);
+  void pruneDeadClientTunnels();
   const hasClient = await requestTunnelRebind(clientId);
   if (!hasClient) {
+    pendingRebindClients.delete(clientId);
     resolveTunnelWaiters(clientId, null);
     return null;
   }
-  return await waiterPromise;
+  const bound = await waiterPromise;
+  if (!bound) {
+    pendingRebindClients.delete(clientId);
+  }
+  return bound;
 }
 
-async function fetchViaTunnel(entry, request, overridePath = null) {
+async function resolveClientTunnelForFetch(clientId) {
+  if (clientId) {
+    return await ensureClientTunnel(clientId);
+  }
+  // Safari/WebKit can emit empty event.clientId for dynamically inserted stylesheets
+  // or module preloads; route unambiguously only when a single tab owns this worker.
+  await pruneDeadClientTunnels();
+  if (clientTunnels.size === 1) {
+    return clientTunnels.values().next().value || null;
+  }
+  if (clientTunnels.size > 1) {
+    return null;
+  }
+  if (self.clients && typeof self.clients.matchAll === "function") {
+    try {
+      const windows = await self.clients.matchAll({
+        type: "window",
+        includeUncontrolled: false,
+      });
+      if (
+        windows.length === 1 &&
+        windows[0] &&
+        typeof windows[0].id === "string" &&
+        windows[0].id
+      ) {
+        return await ensureClientTunnel(windows[0].id);
+      }
+    } catch {
+      // Best-effort single-window fallback.
+    }
+  }
+  return null;
+}
+
+function canRetryAfterTunnelRebind(entry, request, retried) {
+  if (retried || !entry) return null;
+  if (request.method !== "GET" && request.method !== "HEAD") return null;
+  const replacement = clientTunnels.get(entry.clientId);
+  if (!replacement || replacement === entry) return null;
+  if (replacement.hostId !== entry.hostId) return null;
+  return replacement;
+}
+
+async function fetchViaTunnel(entry, request, overridePath = null, retried = false) {
   if (!entry || clientTunnels.get(entry.clientId) !== entry) {
+    const replacement = canRetryAfterTunnelRebind(entry, request, retried);
+    if (replacement) {
+      return await fetchViaTunnel(replacement, request, overridePath, true);
+    }
     return new Response("Remote host tunnel is not connected.", {
       status: 503,
       headers: { "content-type": "text/plain; charset=utf-8" },
@@ -627,92 +749,103 @@ async function fetchViaTunnel(entry, request, overridePath = null) {
   const id = entry.nextReqId++;
   const signal = request.signal;
   const headTimeoutMs = getPendingHeadTimeoutMs();
-  const reply = await new Promise((resolve, reject) => {
-    let headTimer = null;
-    const onAbort = () => {
-      if (entry.pendingRequests.delete(id)) {
-        cleanup();
-        if (clientTunnels.get(entry.clientId) === entry) {
-          try {
-            entry.port.postMessage({ type: "HTTP_ABORT", id });
-          } catch {
-            // ignore
-          }
-        }
-        reject(new DOMException("Aborted", "AbortError"));
-      }
-    };
-    const cleanup = () => {
-      if (headTimer !== null) {
-        clearTimeout(headTimer);
-        headTimer = null;
-      }
-      if (signal) signal.removeEventListener("abort", onAbort);
-    };
-    if (signal) {
-      if (signal.aborted) {
-        reject(new DOMException("Aborted", "AbortError"));
-        return;
-      }
-      signal.addEventListener("abort", onAbort, { once: true });
-    }
-    headTimer = setTimeout(() => {
-      headTimer = null;
-      if (!entry.pendingRequests.delete(id)) return;
-      cleanup();
-      void Promise.resolve(self.clients?.get?.(entry.clientId))
-        .then((client) => {
-          if (!client) {
-            destroyClientTunnel(entry.clientId, new Error("Client tab closed"), entry);
-            reject(new Error("Client tab closed"));
-          } else {
+  let reply;
+  try {
+    reply = await new Promise((resolve, reject) => {
+      let headTimer = null;
+      const onAbort = () => {
+        if (entry.pendingRequests.delete(id)) {
+          cleanup();
+          if (clientTunnels.get(entry.clientId) === entry) {
             try {
-              client.postMessage({ type: "SW_NEED_BIND" });
+              entry.port.postMessage({ type: "HTTP_ABORT", id });
             } catch {
               // ignore
             }
-            reject(new Error("Tunnel response head timed out"));
           }
-        })
-        .catch(() => {
-          destroyClientTunnel(entry.clientId, new Error("Tunnel response head timed out"), entry);
-          reject(new Error("Tunnel response head timed out"));
-        });
-    }, headTimeoutMs);
+          reject(new DOMException("Aborted", "AbortError"));
+        }
+      };
+      const cleanup = () => {
+        if (headTimer !== null) {
+          clearTimeout(headTimer);
+          headTimer = null;
+        }
+        if (signal) signal.removeEventListener("abort", onAbort);
+      };
+      if (signal) {
+        if (signal.aborted) {
+          reject(new DOMException("Aborted", "AbortError"));
+          return;
+        }
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+      headTimer = setTimeout(() => {
+        headTimer = null;
+        if (!entry.pendingRequests.delete(id)) return;
+        cleanup();
+        void Promise.resolve(self.clients?.get?.(entry.clientId))
+          .then((client) => {
+            if (!client) {
+              destroyClientTunnel(entry.clientId, new Error("Client tab closed"), entry);
+              reject(new Error("Client tab closed"));
+            } else {
+              try {
+                client.postMessage({ type: "SW_NEED_BIND" });
+              } catch {
+                // ignore
+              }
+              reject(new Error("Tunnel response head timed out"));
+            }
+          })
+          .catch(() => {
+            destroyClientTunnel(entry.clientId, new Error("Tunnel response head timed out"), entry);
+            reject(new Error("Tunnel response head timed out"));
+          });
+      }, headTimeoutMs);
 
-    entry.pendingRequests.set(id, {
-      resolve(val) {
-        cleanup();
-        resolve(val);
-      },
-      reject(err) {
-        cleanup();
+      entry.pendingRequests.set(id, {
+        resolve(val) {
+          cleanup();
+          resolve(val);
+        },
+        reject(err) {
+          cleanup();
+          reject(err);
+        },
+      });
+      const msg = {
+        type: "HTTP_REQ",
+        id,
+        method: request.method,
+        path,
+        headers: reqHeaders,
+        body: bodyBuf,
+      };
+      try {
+        if (bodyBuf) {
+          entry.port.postMessage(msg, [bodyBuf]);
+        } else {
+          entry.port.postMessage(msg);
+        }
+      } catch (err) {
+        if (entry.pendingRequests.delete(id)) {
+          cleanup();
+        }
+        destroyClientTunnel(entry.clientId, err, entry);
+        void requestTunnelRebind(entry.clientId);
         reject(err);
-      },
+      }
     });
-    const msg = {
-      type: "HTTP_REQ",
-      id,
-      method: request.method,
-      path,
-      headers: reqHeaders,
-      body: bodyBuf,
-    };
-    try {
-      if (bodyBuf) {
-        entry.port.postMessage(msg, [bodyBuf]);
-      } else {
-        entry.port.postMessage(msg);
+  } catch (err) {
+    if (err?.code === "TUNNEL_REBOUND") {
+      const replacement = canRetryAfterTunnelRebind(entry, request, retried);
+      if (replacement) {
+        return await fetchViaTunnel(replacement, request, overridePath, true);
       }
-    } catch (err) {
-      if (entry.pendingRequests.delete(id)) {
-        cleanup();
-      }
-      destroyClientTunnel(entry.clientId, err, entry);
-      void requestTunnelRebind(entry.clientId);
-      reject(err);
     }
-  });
+    throw err;
+  }
 
   const status = typeof reply.status === "number" ? reply.status : 502;
   const isNullBody = NULL_BODY_STATUSES.has(status) || request.method === "HEAD";
@@ -758,7 +891,12 @@ function buildDirectAssetUrl(entry, pathname) {
   }
 }
 
-function buildCasCacheKey(parsedTarget, expectedSri) {
+function buildCasCacheKey(parsedTarget, expectedSri, entry = null) {
+  if (isHostScopedImmutableAvatarPath(parsedTarget)) {
+    const keyUrl = new URL(parsedTarget.toString());
+    keyUrl.searchParams.set("__codexhost_host__", getHostCacheScope(entry));
+    return new Request(keyUrl.toString(), { method: "GET" });
+  }
   if (
     expectedSri &&
     (parsedTarget.pathname === "/codexhost-settings.js" ||
@@ -771,6 +909,193 @@ function buildCasCacheKey(parsedTarget, expectedSri) {
   return new Request(parsedTarget.toString(), { method: "GET" });
 }
 
+function buildHostMediaCacheKey(parsedTarget, hostScope) {
+  const keyUrl = new URL(parsedTarget.toString());
+  keyUrl.searchParams.set("__codexhost_host__", hostScope);
+  return new Request(keyUrl.toString(), { method: "GET" });
+}
+
+function parseMediaCachePolicy(response) {
+  if (response.headers.get("x-codexhost-icon-stale") === "1") {
+    return { cacheable: false, maxAgeMs: 0, swrMs: 0 };
+  }
+  const cacheControl = (response.headers.get("cache-control") || "").toLowerCase();
+  if (cacheControl.includes("no-store") || cacheControl.includes("no-cache")) {
+    return { cacheable: false, maxAgeMs: 0, swrMs: 0 };
+  }
+  const maxAgeMatch = /(?:^|,)\s*max-age=(\d+)/.exec(cacheControl);
+  const swrMatch = /(?:^|,)\s*stale-while-revalidate=(\d+)/.exec(cacheControl);
+  const maxAgeSec = maxAgeMatch ? Number(maxAgeMatch[1]) : DEFAULT_MEDIA_MAX_AGE_SECONDS;
+  const swrSec = swrMatch
+    ? Number(swrMatch[1])
+    : cacheControl.includes("must-revalidate")
+      ? 0
+      : DEFAULT_MEDIA_SWR_SECONDS;
+  if (maxAgeSec <= 0 && swrSec <= 0) {
+    return { cacheable: false, maxAgeMs: 0, swrMs: 0 };
+  }
+  return {
+    cacheable: true,
+    maxAgeMs: maxAgeSec * 1000,
+    swrMs: swrSec * 1000,
+  };
+}
+
+async function stampMediaCacheResponse(response) {
+  const headers = new Headers(response.headers);
+  headers.set("x-codexhost-sw-cached-at", String(Date.now()));
+  const body = NULL_BODY_STATUSES.has(response.status) ? null : await response.arrayBuffer();
+  return new Response(body, { status: response.status, headers });
+}
+
+async function fetchCoalescedMediaViaTunnel(entry, parsedTarget, targetPath, signal) {
+  if (signal?.aborted) {
+    throw new DOMException("Aborted", "AbortError");
+  }
+  let shared = entry.inFlightMediaFetches.get(targetPath);
+  if (!shared) {
+    const sharedReq = new Request(parsedTarget.toString(), { method: "GET" });
+    shared = (async () => {
+      const res = await fetchViaTunnel(entry, sharedReq, targetPath);
+      const body = NULL_BODY_STATUSES.has(res.status) ? null : await res.arrayBuffer();
+      const headers = Array.from(res.headers.entries());
+      return { status: res.status, headers, body };
+    })();
+    entry.inFlightMediaFetches.set(targetPath, shared);
+    void shared.then(
+      () => {
+        if (entry.inFlightMediaFetches.get(targetPath) === shared) {
+          entry.inFlightMediaFetches.delete(targetPath);
+        }
+      },
+      () => {
+        if (entry.inFlightMediaFetches.get(targetPath) === shared) {
+          entry.inFlightMediaFetches.delete(targetPath);
+        }
+      },
+    );
+  }
+  const result = await shared;
+  if (signal?.aborted) {
+    throw new DOMException("Aborted", "AbortError");
+  }
+  return new Response(result.body, {
+    status: result.status,
+    headers: new Headers(result.headers),
+  });
+}
+
+async function revalidateHostMediaInBackground(
+  entry,
+  cache,
+  cacheKey,
+  parsedTarget,
+  targetPath,
+  cachedSnapshot,
+) {
+  if (entry.inFlightMediaRevalidations.has(targetPath)) return;
+  entry.inFlightMediaRevalidations.add(targetPath);
+  try {
+    const etag = cachedSnapshot.headers.get("etag");
+    const headers = etag ? { "if-none-match": etag } : undefined;
+    const revalReq = new Request(parsedTarget.toString(), { method: "GET", headers });
+    const revalRes = await fetchViaTunnel(entry, revalReq, targetPath);
+    if (revalRes.status === 304) {
+      const nextHeaders = new Headers(cachedSnapshot.headers);
+      const nextCacheControl = revalRes.headers.get("cache-control");
+      if (nextCacheControl) nextHeaders.set("cache-control", nextCacheControl);
+      const nextEtag = revalRes.headers.get("etag");
+      if (nextEtag) nextHeaders.set("etag", nextEtag);
+      nextHeaders.set("x-codexhost-sw-cached-at", String(Date.now()));
+      const body = await cachedSnapshot.arrayBuffer();
+      await putBoundedCacheEntry(
+        cache,
+        hostMediaAccessOrder,
+        MAX_HOST_MEDIA_ENTRIES,
+        cacheKey,
+        new Response(body, { status: 200, headers: nextHeaders }),
+      );
+      return;
+    }
+    if (revalRes.status === 200 && parseMediaCachePolicy(revalRes).cacheable) {
+      const stamped = await stampMediaCacheResponse(revalRes);
+      await putBoundedCacheEntry(
+        cache,
+        hostMediaAccessOrder,
+        MAX_HOST_MEDIA_ENTRIES,
+        cacheKey,
+        stamped,
+      );
+    }
+  } catch {
+    // Background revalidation is best-effort.
+  } finally {
+    entry.inFlightMediaRevalidations.delete(targetPath);
+  }
+}
+
+async function fetchHostMediaAsset(entry, request, parsedTarget, targetPath) {
+  const hostScope = getHostCacheScope(entry);
+  let cache = null;
+  let cacheKey = null;
+  if (hostScope) {
+    cacheKey = buildHostMediaCacheKey(parsedTarget, hostScope);
+    try {
+      cache = await caches.open(HOST_MEDIA_CACHE_NAME);
+      const cached = await cache.match(cacheKey);
+      if (cached) {
+        touchCacheEntry(hostMediaAccessOrder, cacheKey.url);
+        const policy = parseMediaCachePolicy(cached);
+        const cachedAt = Number(cached.headers.get("x-codexhost-sw-cached-at") || 0);
+        const ageMs = cachedAt > 0 ? Math.max(0, Date.now() - cachedAt) : Number.POSITIVE_INFINITY;
+        if (policy.cacheable && ageMs < policy.maxAgeMs) {
+          return cached;
+        }
+        if (policy.cacheable && policy.swrMs > 0 && ageMs < policy.maxAgeMs + policy.swrMs) {
+          if (!entry.inFlightMediaRevalidations.has(targetPath)) {
+            const cachedForReval = cached.clone();
+            void revalidateHostMediaInBackground(
+              entry,
+              cache,
+              cacheKey,
+              parsedTarget,
+              targetPath,
+              cachedForReval,
+            );
+          }
+          return cached;
+        }
+      }
+    } catch {
+      cache = null;
+    }
+  }
+
+  const tunnelRes = await fetchCoalescedMediaViaTunnel(
+    entry,
+    parsedTarget,
+    targetPath,
+    request.signal,
+  );
+  if (hostScope && tunnelRes.status === 200 && parseMediaCachePolicy(tunnelRes).cacheable) {
+    try {
+      const targetCache = cache || (await caches.open(HOST_MEDIA_CACHE_NAME));
+      const targetKey = cacheKey || buildHostMediaCacheKey(parsedTarget, hostScope);
+      const stamped = await stampMediaCacheResponse(tunnelRes.clone());
+      putBoundedCacheEntry(
+        targetCache,
+        hostMediaAccessOrder,
+        MAX_HOST_MEDIA_ENTRIES,
+        targetKey,
+        stamped,
+      ).catch(() => {});
+    } catch {
+      // Cache write is best-effort.
+    }
+  }
+  return tunnelRes;
+}
+
 async function fetchStaticAsset(entry, request, targetPath, options = {}) {
   const parsedTarget = new URL(targetPath, self.location.origin);
   const isGet = request.method === "GET";
@@ -778,7 +1103,7 @@ async function fetchStaticAsset(entry, request, targetPath, options = {}) {
   const casEligible = isGet && isCasEligiblePath(parsedTarget, entry);
   const allowDirect =
     isGet && options.allowDirect !== false && isDirectEligiblePath(parsedTarget.pathname, entry);
-  const cacheKey = buildCasCacheKey(parsedTarget, expectedSri);
+  const cacheKey = buildCasCacheKey(parsedTarget, expectedSri, entry);
 
   let cache = null;
   if (casEligible) {
@@ -786,7 +1111,7 @@ async function fetchStaticAsset(entry, request, targetPath, options = {}) {
       cache = await caches.open(CAS_CACHE_NAME);
       const cached = await cache.match(cacheKey);
       if (cached) {
-        touchCasEntry(cacheKey.url);
+        touchCacheEntry(casAccessOrder, cacheKey.url);
         return cached;
       }
     } catch {
@@ -820,7 +1145,13 @@ async function fetchStaticAsset(entry, request, targetPath, options = {}) {
 
           const cleanRes = new Response(buf, { status: directRes.status, headers });
           if (cache && directRes.status === 200) {
-            putCasEntry(cache, cacheKey, cleanRes.clone()).catch(() => {});
+            putBoundedCacheEntry(
+              cache,
+              casAccessOrder,
+              MAX_CAS_ENTRIES,
+              cacheKey,
+              cleanRes.clone(),
+            ).catch(() => {});
           }
           return cleanRes;
         }
@@ -836,15 +1167,23 @@ async function fetchStaticAsset(entry, request, targetPath, options = {}) {
   }
 
   // 2. Fallback to E2EE HTTP Mux tunnel from the user's computer.
-  const tunnelRes = await fetchViaTunnel(entry, request, targetPath);
+  const tunnelRes =
+    isGet && isCoalescedMediaPath(parsedTarget)
+      ? await fetchCoalescedMediaViaTunnel(entry, parsedTarget, targetPath, request.signal)
+      : await fetchViaTunnel(entry, request, targetPath);
   if (isGet && tunnelRes.status === 200) {
     const cacheControl = (tunnelRes.headers.get("cache-control") || "").toLowerCase();
-    const shouldCache =
-      !cacheControl.includes("no-store") && (casEligible || cacheControl.includes("immutable"));
+    const shouldCache = casEligible && !cacheControl.includes("no-store");
     if (shouldCache) {
       try {
         const targetCache = cache || (await caches.open(CAS_CACHE_NAME));
-        putCasEntry(targetCache, cacheKey, tunnelRes.clone()).catch(() => {});
+        putBoundedCacheEntry(
+          targetCache,
+          casAccessOrder,
+          MAX_CAS_ENTRIES,
+          cacheKey,
+          tunnelRes.clone(),
+        ).catch(() => {});
       } catch {
         // Cache write is best-effort.
       }
@@ -874,7 +1213,7 @@ async function handleProxiedFetch(request, url, clientId) {
   const isDynamicOrWrite =
     isDynamicPath(url.pathname) || (request.method !== "GET" && request.method !== "HEAD");
 
-  const entry = await ensureClientTunnel(clientId);
+  const entry = await resolveClientTunnelForFetch(clientId);
   if (!entry) {
     if (isDynamicOrWrite) {
       return new Response(JSON.stringify({ error: "Tunnel unavailable" }), {
@@ -901,9 +1240,15 @@ async function handleProxiedFetch(request, url, clientId) {
     return await fetchViaTunnel(entry, request);
   }
 
-  // Static assets, /preview/*, /codexhost-settings.js, & rev-pinned plugin bundles:
-  // CAS -> SRI-verified direct HTTPS -> E2EE tunnel.
+  // Host-scoped bounded cache (fresh hit + stale-while-revalidate + in-flight coalescing)
+  // for /harness-icons/*, /role-avatars/catalog/*, and /role-avatars/peer/*.
   const targetPath = `${url.pathname}${url.search}`;
+  if (request.method === "GET" && isHostMediaCacheablePath(url)) {
+    return await fetchHostMediaAsset(entry, request, url, targetPath);
+  }
+
+  // Static assets, /preview/*, /codexhost-settings.js, rev-pinned plugin bundles,
+  // and immutable role avatars: CAS -> SRI-verified direct HTTPS -> E2EE tunnel.
   const isPluginBundle = url.pathname.startsWith("/plugins/");
   return await fetchStaticAsset(entry, request, targetPath, {
     allowDirect: !isPluginBundle,

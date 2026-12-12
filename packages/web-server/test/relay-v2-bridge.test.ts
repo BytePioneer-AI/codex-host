@@ -89,7 +89,15 @@ import {
   installFileUploadHook,
 } from "../../../services/relay-v2/web-shell/boot.js";
 import { RelayV2MuxSession } from "../../../services/relay-v2/web-shell/mux.js";
-import { buildRelayV2WsUrl, parseRelayV2SetupLink } from "../src/remote-relay-v2/links.ts";
+import {
+  buildRelayV2WsUrl,
+  decodeCompactRelayV2Fragment,
+  encodeCompactRelayV2Fragment,
+  formatRelayV2AccessUrl,
+  OFFICIAL_RELAY_V2_URL,
+  parseRelayV2PeerLink,
+  parseRelayV2SetupLink,
+} from "../src/remote-relay-v2/links.ts";
 import { WsFragmentAssembler } from "../src/remote-relay-v2/ws-fragments.ts";
 import { DataDir } from "../src/store.ts";
 import { EventHub, RpcRegistry, StreamRegistry } from "../src/transport.ts";
@@ -2457,4 +2465,126 @@ it("includes sanitized os.hostname() or explicit hostName override in ServerHell
   });
   t.after(() => peerOverride.close());
   assert.equal(peerOverride.hostName, "Studio-MacBook");
+});
+
+it("encodes and decodes Tier 1C compact #2.<64c> links across official, self-hosted, IP+pin, name, and legacy fallback cases", () => {
+  const hostId = deriveId(randomBytes(32));
+  const key = randomBytes(32).toString("base64url");
+  const pin = randomBytes(32).toString("base64url");
+
+  // 1) Official Relay v2: exactly 89 chars, omits ws.chost.dev completely.
+  const officialUrl = formatRelayV2AccessUrl({
+    webEntryUrl: OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
+    relayUrl: OFFICIAL_RELAY_V2_URL,
+    hostId,
+    key,
+  });
+  assert.equal(officialUrl.length, 89);
+  assert.match(officialUrl, /^https:\/\/app\.chost\.dev\/#2\.[A-Za-z0-9_-]{64}$/);
+  assert.equal(officialUrl.includes("ws.chost.dev"), false);
+  assert.deepEqual(parseRelayV2PeerLink(officialUrl), {
+    relayUrl: OFFICIAL_RELAY_V2_URL,
+    hostId,
+    key,
+    webEntryOrigin: OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
+  });
+  assert.deepEqual(parseConnectionLink(officialUrl), {
+    origin: `relay-v2://${hostId}@ws.chost.dev`,
+    token: key,
+    transportKind: "relay-v2",
+    encrypted: true,
+    relayV2: { relayUrl: OFFICIAL_RELAY_V2_URL, hostId },
+  });
+
+  // 2) Self-hosted domain same-origin with compact: true omits &r=.
+  const selfSameOrigin = formatRelayV2AccessUrl({
+    webEntryUrl: "https://relay.example.com:8443/edge",
+    relayUrl: "https://relay.example.com:8443/edge",
+    hostId,
+    key,
+    compact: true,
+  });
+  assert.match(selfSameOrigin, /^https:\/\/relay\.example\.com:8443\/edge\/#2\.[A-Za-z0-9_-]{64}$/);
+  assert.deepEqual(parseRelayV2PeerLink(selfSameOrigin), {
+    relayUrl: "https://relay.example.com:8443/edge",
+    hostId,
+    key,
+    webEntryOrigin: "https://relay.example.com:8443",
+  });
+
+  // 3) Self-hosted IP + SPKI pin + optional name via official entry: omits https:// in &r=, keeps &p= and &n= outside binary blob.
+  const selfIpPin = formatRelayV2AccessUrl({
+    webEntryUrl: OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
+    relayUrl: "https://198.51.100.42:8443",
+    hostId,
+    key,
+    pin,
+    name: "Studio Mac",
+    compact: true,
+  });
+  assert.ok(selfIpPin.startsWith("https://app.chost.dev/#2."));
+  assert.ok(selfIpPin.includes("&r=198.51.100.42:8443"));
+  assert.ok(selfIpPin.includes(`&p=${pin}`));
+  assert.ok(selfIpPin.includes("&n=Studio%20Mac"));
+  assert.deepEqual(parseRelayV2PeerLink(selfIpPin), {
+    relayUrl: "https://198.51.100.42:8443",
+    hostId,
+    key,
+    pin,
+    name: "Studio Mac",
+    webEntryOrigin: OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
+  });
+
+  // 4) Self-hosted HTTP preserves explicit http:// in &r=.
+  const selfHttp = formatRelayV2AccessUrl({
+    webEntryUrl: OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
+    relayUrl: "http://198.51.100.42:8080",
+    hostId,
+    key,
+    compact: true,
+  });
+  assert.ok(selfHttp.includes("&r=http://198.51.100.42:8080"));
+  assert.deepEqual(parseRelayV2PeerLink(selfHttp), {
+    relayUrl: "http://198.51.100.42:8080",
+    hostId,
+    key,
+    webEntryOrigin: OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
+  });
+
+  // 5) Non-canonical key / hostId safely falls back to legacy #v=2&...
+  assert.equal(encodeCompactRelayV2Fragment({ hostId, key: "short-fixture-key" }), undefined);
+  assert.equal(encodeCompactRelayV2Fragment({ hostId: "not-a-base32-id", key }), undefined);
+  const fallbackUrl = formatRelayV2AccessUrl({
+    webEntryUrl: OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
+    relayUrl: OFFICIAL_RELAY_V2_URL,
+    hostId,
+    key: "short-fixture-key",
+  });
+  assert.ok(fallbackUrl.includes("#v=2&"));
+  assert.deepEqual(parseRelayV2PeerLink(fallbackUrl), {
+    relayUrl: OFFICIAL_RELAY_V2_URL,
+    hostId,
+    key: "short-fixture-key",
+    webEntryOrigin: OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
+  });
+
+  // 6) Legacy #v=2&... with omitted relay defaults to official on app.chost.dev and current origin on self-hosted.
+  assert.deepEqual(parseRelayV2PeerLink(`https://app.chost.dev/#v=2&host=${hostId}&key=${key}`), {
+    relayUrl: OFFICIAL_RELAY_V2_URL,
+    hostId,
+    key,
+    webEntryOrigin: OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
+  });
+  assert.deepEqual(
+    parseRelayV2PeerLink(`https://relay.example.com:8443/#v=2&host=${hostId}&key=${key}`),
+    {
+      relayUrl: "https://relay.example.com:8443",
+      hostId,
+      key,
+      webEntryOrigin: "https://relay.example.com:8443",
+    },
+  );
+
+  // 7) Direct bare fragment decode rejects malformed 2. payloads.
+  assert.throws(() => decodeCompactRelayV2Fragment("2.too-short"), /Invalid compact/);
 });

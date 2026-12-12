@@ -692,10 +692,7 @@ it("gates related-threads-changed behind relatedThreadsChangedV1", async (t) => 
   }
 
   const [legacyFrames, capableFrames] = await Promise.all([readThree(legacy), readThree(capable)]);
-  assert.deepEqual(legacyFrames.slice(1), [
-    { type: "hello", version: 1, reset: true, cursor },
-    changed,
-  ]);
+  assert.deepEqual(legacyFrames.slice(1), [{ type: "projects-changed", cursor }, changed]);
   assert.deepEqual(capableFrames.slice(1), [event, changed]);
 });
 

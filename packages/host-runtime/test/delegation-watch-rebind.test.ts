@@ -213,7 +213,7 @@ describe("delegation watch handoff", () => {
   });
 
   it("migrates a notification while the pre-send checkpoint is pending", async () => {
-    const store = memoryStore([pending("child")]);
+    const store = memoryStore([pending("child", { turnId: "child-turn" })]);
     const api = runtime();
     const service = new DelegationWatchService(api, { store, pollIntervalMs: 100 });
     const gate = Promise.withResolvers<void>();
@@ -234,6 +234,7 @@ describe("delegation watch handoff", () => {
       hold.release();
       await vi.advanceTimersByTimeAsync(100);
       expect(api.send.mock.calls.map(([input]) => input.threadId)).toEqual(["new"]);
+      expect(service.suppressesTurnNotification("child", "child-turn", "completed")).toBe(true);
     } finally {
       gate.resolve();
       service.close();
@@ -404,6 +405,7 @@ describe("delegation watch handoff", () => {
         mailDelivered: true,
         watchAfterDelivery: { deadline },
       });
+      expect(service.suppressesTurnNotification("recipient", "delivered", "completed")).toBe(false);
       expect(await hold.apply("new")).toMatchObject({ reboundWatches: [{ id: mail.id }] });
       hold.release();
       await vi.advanceTimersByTimeAsync(100);

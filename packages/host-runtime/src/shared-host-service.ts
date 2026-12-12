@@ -194,7 +194,17 @@ export async function runSharedHostService(
           ...(updateCoordinator ? { updateCoordinator } : {}),
           ...installed,
           ...(values.plugins
-            ? { pluginRoots: [values.plugins, ...installed.pluginRoots.slice(1)] }
+            ? (() => {
+                const resolvedPlugins = path.resolve(values.plugins);
+                const knownSharedRoots = new Set([
+                  path.resolve(installed.pluginRoots[0] ?? ""),
+                  path.resolve(path.dirname(fileURLToPath(runtimeUrl)), "..", "adapters"),
+                ]);
+                return {
+                  pluginRoots: [values.plugins, ...installed.pluginRoots.slice(1)],
+                  sharedPluginRoots: knownSharedRoots.has(resolvedPlugins) ? [values.plugins] : [],
+                };
+              })()
             : {}),
           onDelegationApi: (api) => {
             delegation = api;

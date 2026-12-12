@@ -1,7 +1,7 @@
 /** Default packaging must consume plugins built from the same checkout. */
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { it } from "node:test";
@@ -36,7 +36,13 @@ it(
     });
     assert.deepEqual(
       readdirSync(join(output, "adapters")).sort(),
-      ["claude-code", "pi", "enabled.json", ...usageIds].sort(),
+      [
+        "claude-code",
+        "pi",
+        "enabled.json",
+        ...(existsSync(join(sourceRoot, "_shared")) ? ["_shared"] : []),
+        ...usageIds,
+      ].sort(),
     );
     assert.deepEqual(JSON.parse(readFileSync(join(output, "adapters/enabled.json"), "utf8")), {
       version: 1,

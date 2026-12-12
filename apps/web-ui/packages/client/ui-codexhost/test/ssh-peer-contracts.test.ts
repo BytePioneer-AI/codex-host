@@ -11,6 +11,7 @@ import {
 } from "@codexhost/shared-contracts";
 import {
   DEFAULT_SSH_USER,
+  formatPeerEndpointDisplay,
   isSshCodexhostInstallRequired,
   parseRemotePeerListResultWithSsh,
   parseRemotePeerSummaryWithSsh,
@@ -569,5 +570,37 @@ describe("parseSshAuthPromptEvent", () => {
       expect(remotePeerSshAuthPromptSchema.safeParse(bad).success).toBe(false);
       expect(parseSshAuthPromptEvent(bad)).toBeNull();
     }
+  });
+});
+
+describe("formatPeerEndpointDisplay", () => {
+  it("hides official Relay v2 domain and keeps custom host for self-hosted Relay v2", () => {
+    const officialPeer = makeBasePeer({
+      origin: `relay-v2://${VALID_RELAY_V2_HOST_ID}@ws.chost.dev`,
+      transportKind: "relay-v2",
+      relayV2: {
+        relayUrl: "https://ws.chost.dev",
+        hostId: VALID_RELAY_V2_HOST_ID,
+      },
+    });
+    expect(formatPeerEndpointDisplay(officialPeer, { officialRelayLabel: "官方中转" })).toBe(
+      "官方中转",
+    );
+    expect(formatPeerEndpointDisplay(officialPeer, { officialRelayLabel: "Official relay" })).toBe(
+      "Official relay",
+    );
+    expect(formatPeerEndpointDisplay(officialPeer)).toBe("");
+
+    const selfHostedPeer = makeBasePeer({
+      origin: `relay-v2://${VALID_RELAY_V2_HOST_ID}@relay.example.com:18443`,
+      transportKind: "relay-v2",
+      relayV2: {
+        relayUrl: "https://relay.example.com:18443",
+        hostId: VALID_RELAY_V2_HOST_ID,
+      },
+    });
+    expect(
+      formatPeerEndpointDisplay(selfHostedPeer, { officialRelayLabel: "Official relay" }),
+    ).toBe("relay.example.com:18443");
   });
 });

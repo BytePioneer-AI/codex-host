@@ -64,6 +64,10 @@ import type { TurnNotificationClassification } from "./client-channel-events.js"
 import { canAutoInitGitDirectory, inspectGitWorkingTree } from "./delegation-worktree.js";
 import { packGroupContextWithImages, type GroupMemberActivity } from "./group-context-packer.js";
 import {
+  backfillFormerSeatThreads,
+  FORMER_SEAT_HISTORY_VERSION,
+} from "./group-former-seat-backfill.js";
+import {
   inspectGroupMembersConfig,
   updateGroupMemberConfig,
   type GroupMemberConfigAccess,
@@ -86,17 +90,20 @@ import {
 export type GroupRoomStore = Pick<
   MappingStore,
   | "listGroupRooms"
+  | "listGroupRoomIds"
   | "getGroupRoom"
   | "saveGroupRoom"
   | "deleteGroupRoom"
   | "appendGroupMessage"
   | "readGroupMessages"
+  | "readFormerGroupSeatThreads"
   | "readGroupMemory"
   | "writeGroupMemory"
 >;
 
 interface GroupRoomHostOptions extends GroupMemberThreads {
   store: GroupRoomStore;
+  roomLocks?: Map<string, Promise<unknown>> | undefined;
   allocateDefaultCwd?: (prompt: string) => Promise<ProjectlessWorkspace>;
   startTurn(
     threadId: string,
@@ -330,7 +337,8 @@ function normalizeComparableGroupText(
 }
 
 export class GroupRoomHost {
-  readonly #locks = new Map<string, Promise<unknown>>();
+  readonly #locks: Map<string, Promise<unknown>>;
+  readonly #backfillAbort = new AbortController();
   readonly #pending = new Map<string, Map<string, Wake>>();
   readonly #flights = new Map<string, Flight>();
   readonly #stickyReplies = new Map<string, StickyReplyTarget>();
@@ -372,10 +380,23 @@ export class GroupRoomHost {
   #pendingCompactionSync: Promise<void> = Promise.resolve();
   #closed = false;
 
-  constructor(private readonly options: GroupRoomHostOptions) {}
+  constructor(private readonly options: GroupRoomHostOptions) {
+    this.#locks = options.roomLocks ?? new Map();
+  }
+
+  backfillFormerSeatThreads(): Promise<void> {
+    return backfillFormerSeatThreads(
+      this.options.store,
+      (roomId, work) => this.#lock(roomId, work),
+      this.#backfillAbort.signal,
+      this.options.changed,
+      this.options.diagnose,
+    );
+  }
 
   close(): void {
     this.#closed = true;
+    this.#backfillAbort.abort();
     this.#clearAllRetries();
     this.#pending.clear();
     this.#flights.clear();
@@ -1117,6 +1138,7 @@ export class GroupRoomHost {
       ...encodeGroupMaxAgentHops(input.maxAgentHops ?? DEFAULT_GROUP_MAX_AGENT_HOPS),
       lastSeq: 0,
       rosterVersion: 1,
+      formerSeatHistoryVersion: FORMER_SEAT_HISTORY_VERSION,
       memoryVersion: 0,
       ...(input.memoryMaxBytes !== undefined && input.memoryMaxBytes !== GROUP_MEMORY_MAX_BYTES
         ? { memoryMaxBytes: input.memoryMaxBytes }

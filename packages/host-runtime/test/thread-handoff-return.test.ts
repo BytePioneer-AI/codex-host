@@ -77,6 +77,30 @@ function build(rows = histories, chain = links, params = {}) {
 }
 
 describe("handoff return", () => {
+  it("rejects a confirmed packet after an intermediate leg advances with the same source Turn", () => {
+    const preview = build();
+    const changed = [
+      histories[0]!,
+      history(middle, [
+        ...histories[1]!.turns,
+        turn("later-work", 42, "check once more", "new result"),
+      ]),
+      histories[2]!,
+    ];
+    expect(() =>
+      build(changed, links, {
+        lastTurnId: preview.lastTurnId,
+        previewRevision: preview.previewRevision,
+      }),
+    ).toThrow(expect.objectContaining({ code: "CONFLICT" }));
+  });
+
+  it("rejects a previous head after its work is handed off again", () => {
+    const newest = hostThreadIdSchema.parse("newest");
+    expect(() =>
+      build([...histories, history(newest, [])], [...links, edge(source, newest, 50)]),
+    ).toThrow(expect.objectContaining({ code: "CONFLICT" }));
+  });
   it("returns the chronological delta across two legs, retaining interrupted progress and noting parallel work", () => {
     const { handoffReturn, legCount, lastTurnId } = build();
     expect({ legCount, lastTurnId }).toEqual({ legCount: 2, lastTurnId: "latest-turn" });

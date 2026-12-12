@@ -54,6 +54,7 @@ export function handoffChainRevision(links: readonly ThreadHandoffChainLink[]) {
 const cursor = z.object({ device: z.string(), inode: z.string(), offset: z.int().nonnegative() });
 const context = z.object({
   chainRevision: z.string(),
+  previewRevision: z.string().optional(),
   lastTurnId: hostTurnIdSchema.optional(),
   legCount: z.int().nonnegative(),
   rebindGroupMembers: z.boolean(),

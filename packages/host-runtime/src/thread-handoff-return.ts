@@ -36,6 +36,7 @@ import { gitOutput } from "./git-output.js";
 import { buildThreadHandoffChain } from "./thread-handoff-chain.js";
 import {
   buildHandoffReturn,
+  handbackProgressRevision,
   returnDeparture,
   type HandoffChild,
   type ReturnHistory,
@@ -156,6 +157,7 @@ export class ThreadHandoffReturns {
     const ids = new Set(edges.flatMap((e) => [e.sourceThreadId, e.targetThreadId]));
     ids.delete(params.targetThreadId);
     const histories = [target];
+    const cutoffs = new Map([[target.threadId, departure.createdAtMs]]);
     // A chain can outgrow the 32-member public view. Read it in full without waking all
     // Harnesses at once, or forwarding progress from a partial component.
     for (const id of ids) {
@@ -163,6 +165,7 @@ export class ThreadHandoffReturns {
         (edge) => edge.kind === "handoff" && edge.targetThreadId === id,
       );
       const cutoff = Math.max(departure.createdAtMs, firstReceipt?.createdAtMs ?? 0);
+      cutoffs.set(id, cutoff);
       histories.push(await this.host.history(id, cutoff));
     }
     const source = histories.find((h) => h.threadId === params.sourceThreadId)!;
@@ -199,6 +202,8 @@ export class ThreadHandoffReturns {
     return {
       source,
       target,
+      cutoffs,
+      links,
       revision: handoffChainRevision(links),
       preview: { ...packet, canRebindGroupMembers },
     };
@@ -216,6 +221,8 @@ export class ThreadHandoffReturns {
       !context ||
       op.handoffReturn.sourceThreadId !== params.sourceThreadId ||
       (params.lastTurnId !== undefined && params.lastTurnId !== context.lastTurnId) ||
+      (params.previewRevision !== undefined &&
+        params.previewRevision !== context.previewRevision) ||
       context.chainRevision !== handoffChainRevision(links)
     )
       throw new DelegationControlError(
@@ -236,6 +243,8 @@ export class ThreadHandoffReturns {
         handoffReturn: pending.handoffReturn,
         ...(pending.context.lastTurnId ? { lastTurnId: pending.context.lastTurnId } : {}),
         legCount: pending.context.legCount,
+        previewRevision: pending.context.previewRevision,
+        pendingRebindGroupMembers: pending.context.rebindGroupMembers,
         canRebindGroupMembers: pending.context.rebindGroupMembers,
         pendingRebindWatches: pending.context.rebindWatches === true,
       };
@@ -321,40 +330,34 @@ export class ThreadHandoffReturns {
         );
         return await this.#finish(params, pending.handoffReturn, position, watches);
       }
-      const { source, target, preview, revision } = await this.#prepare(params, watches);
+      const { target, preview, revision, cutoffs, links } = await this.#prepare(params, watches);
       const { handoffReturn } = preview;
       let handbackInjection: number | undefined;
       const reservations = this.host.reservations;
-      if (reservations.has(sourceThreadId) || reservations.has(targetThreadId))
+      if ([...cutoffs.keys()].some((id) => reservations.has(id)))
         throw new DelegationControlError("THREAD_BUSY", "A handback is already in progress.");
       const released = Promise.withResolvers<void>();
-      reservations.set(sourceThreadId, released.promise);
-      reservations.set(targetThreadId, released.promise);
+      for (const id of cutoffs.keys()) reservations.set(id, released.promise);
       try {
         // History reads, worktree inspection and fsync can span a Turn transition.
-        const [currentSource, currentTarget] = await Promise.all([
-          this.host.history(sourceThreadId),
-          this.host.history(targetThreadId),
-        ]);
-        if (currentTarget.archived || currentTarget.busy || currentSource.busy)
-          throw new DelegationControlError(
-            "THREAD_BUSY",
-            "The source or target changed while preparing the handback. Reopen the preview.",
-          );
-        for (const [before, now] of [
-          [source, currentSource],
-          [target, currentTarget],
-        ] as const) {
+        const current = [];
+        for (const [id, cutoff] of cutoffs) {
+          const now = await this.host.history(id, cutoff);
           if (
-            before.turns.length !== now.turns.length ||
-            before.turns.at(-1)?.id !== now.turns.at(-1)?.id ||
-            before.turns.at(-1)?.status !== now.turns.at(-1)?.status
+            (id === targetThreadId && (now.archived || now.busy)) ||
+            (id === sourceThreadId && now.busy)
           )
             throw new DelegationControlError(
-              "CONFLICT",
-              "Thread history changed while preparing the handback. Reopen the preview.",
+              "THREAD_BUSY",
+              "The source or target changed while preparing the handback. Reopen the preview.",
             );
+          current.push(now);
         }
+        if (handbackProgressRevision(links, current) !== preview.previewRevision)
+          throw new DelegationControlError(
+            "CONFLICT",
+            "Thread history changed while preparing the handback. Reopen the preview.",
+          );
         const nativeCursor =
           target.harnessId === "codex"
             ? await this.host
@@ -374,6 +377,7 @@ export class ThreadHandoffReturns {
             ),
           {
             chainRevision: revision,
+            previewRevision: preview.previewRevision,
             legCount: preview.legCount,
             lastTurnId: preview.lastTurnId,
             // Older journals require this list for their former copy-on-return behavior.
@@ -384,8 +388,7 @@ export class ThreadHandoffReturns {
           },
         );
       } finally {
-        reservations.delete(sourceThreadId);
-        reservations.delete(targetThreadId);
+        for (const id of cutoffs.keys()) reservations.delete(id);
         released.resolve();
       }
       return await this.#finish(params, handoffReturn, handbackInjection, watches, target.cwd);

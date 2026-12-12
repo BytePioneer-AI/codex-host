@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import type { JsonObject } from "@codexhost/protocol-core";
+import { handoffChainRevision } from "@codexhost/mapping-store";
 import {
   hostTurnIdSchema,
   threadHandoffReturnMetadataSchema,
@@ -61,6 +63,11 @@ export function returnDeparture(
   if (edges.at(-1)?.targetThreadId === targetThreadId) {
     throw new DelegationControlError("CONFLICT", "The target Thread is already the chain head.");
   }
+  if (edges.at(-1)?.targetThreadId !== sourceThreadId)
+    throw new DelegationControlError(
+      "CONFLICT",
+      "The source Thread is no longer the chain head. Reopen the preview.",
+    );
   const lastReceipt = edges.findLastIndex((edge) => edge.targetThreadId === targetThreadId);
   const afterReceipt = edges.slice(lastReceipt + 1);
   const departure =
@@ -91,6 +98,28 @@ function progressTime(turn: JsonObject): number | undefined {
   return Math.max(itemTime, typeof seconds === "number" ? seconds * 1000 : 0) || undefined;
 }
 
+/** Hash the same authored progress the packer reads, including Turns omitted by its byte budget. */
+export function handbackProgressRevision(
+  links: readonly ThreadHandoffChainLink[],
+  histories: ReturnHistory[],
+) {
+  const hash = createHash("sha256").update(handoffChainRevision(links));
+  for (const history of histories) {
+    hash.update(JSON.stringify([history.threadId, history.harnessId, history.model, history.cwd]));
+    for (const [i, turn] of history.turns.entries()) {
+      hash.update(
+        JSON.stringify([
+          turn.id,
+          turn.status,
+          progressTime(turn),
+          extractTurn(turn, i + 1, history.cwd),
+        ]),
+      );
+    }
+  }
+  return hash.digest("hex");
+}
+
 function bound(text: string, bytes: number) {
   const clipped = cutStartUtf8(text, bytes - 3);
   return clipped.truncated ? clipped.text + "…" : text;
@@ -117,6 +146,12 @@ export function buildHandoffReturn(input: {
   const { params, histories } = input;
   const { edges, departure } = returnDeparture(params, input.links);
   const since = departure.createdAtMs;
+  const previewRevision = handbackProgressRevision(input.links, histories);
+  if (params.previewRevision !== undefined && params.previewRevision !== previewRevision)
+    throw new DelegationControlError(
+      "CONFLICT",
+      "The handoff chain or its progress changed. Reopen the handback preview.",
+    );
   const source = histories.find((h) => h.threadId === params.sourceThreadId);
   const target = histories.find((h) => h.threadId === params.targetThreadId);
   if (!source || !target)
@@ -262,5 +297,5 @@ export function buildHandoffReturn(input: {
     preview,
     createdAtMs: Math.max(Date.now(), edges.at(-1)!.createdAtMs),
   });
-  return { handoffReturn, legCount: lastByLeg.size, lastTurnId };
+  return { handoffReturn, legCount: lastByLeg.size, lastTurnId, previewRevision };
 }

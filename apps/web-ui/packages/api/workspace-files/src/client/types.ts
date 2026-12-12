@@ -21,6 +21,37 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
 export interface WorkspaceFileParams {
   /** 1-based line to scroll into view; absent leaves the position alone. */
   readonly line?: number;
+  /**
+   * Diff evidence from the Chat entry that opened this file. This is transient
+   * navigation data, not a Git working-tree or commit comparison.
+   */
+  readonly change?: WorkspaceFileChangeEvidence;
+}
+
+/** One file fragment from the originating Chat card's diff. */
+export interface WorkspaceFileChangeHunk {
+  readonly path: string;
+  readonly oldText: string | null;
+  readonly newText: string;
+  readonly stats?:
+    | {
+        readonly added: number;
+        readonly removed: number;
+        readonly bytes?: number | undefined;
+      }
+    | undefined;
+}
+
+/** One Chat card's original file diff, carried into a Sidebar preview. */
+export interface WorkspaceFileChangeEvidence {
+  /** The exact card that supplied these hunks. */
+  readonly origin:
+    | { readonly kind: "turn"; readonly turn: number }
+    | { readonly kind: "tool-call"; readonly callId: string };
+  /** Turn-summary revision used to refresh evidence when the Turn changes. */
+  readonly revision?: string;
+  /** Hunks for this file, in the order reported by that card. */
+  readonly diffs: readonly WorkspaceFileChangeHunk[];
 }
 
 declare module "@deepseek-ai/dsh-typert-protocol" {

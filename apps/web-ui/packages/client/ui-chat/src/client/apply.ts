@@ -314,6 +314,7 @@ export function apply(ctx: Context): void {
                 cwd,
                 path,
                 options?.line,
+                options?.change,
               );
             },
             openSkill: (name) => {

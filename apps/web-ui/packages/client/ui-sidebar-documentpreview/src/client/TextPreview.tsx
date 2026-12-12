@@ -47,6 +47,7 @@ import type { DocumentContent } from "./document/contract.ts";
 import { binaryDocumentPath, matchingDocumentPreviews } from "./document/registry.ts";
 import type { DocumentPreviewDefinition } from "./document/registry.ts";
 import { unviewableBinaryPath } from "./document/unviewable.ts";
+import { FileChangeDiffView, FileChangeTabs, type FileViewMode } from "./document/change-view.tsx";
 import { PLAIN_BODY_ID } from "./text/index.ts";
 import { loadedPages, lastLineLoaded, scrollToLine } from "./text/lines.ts";
 import css from "./TextPreview.module.css";
@@ -131,6 +132,11 @@ export function TextPreview({
   const remoteBlockKey = remoteWorkspacePreviewBlockKey(file.sessionId, remoteHost);
   const canRead = meta.status !== "none" && remoteBlockKey === undefined;
   const state = useStore((s) => s.byTab[tab.id]);
+  const [fileView, setFileView] = useState<{ revision: number; mode: FileViewMode }>(() => ({
+    revision: navigation.revision,
+    mode: "file",
+  }));
+  const fileViewMode = fileView.revision === navigation.revision ? fileView.mode : "file";
   const definitions = useDocumentPreviews((value) => value);
   const unviewable = useMemo(() => unviewableBinaryPath(file.path), [file.path]);
   const candidates = useMemo(() => {
@@ -208,6 +214,19 @@ export function TextPreview({
     navigation.params !== undefined && "line" in navigation.params
       ? navigation.params.line
       : undefined;
+  const change =
+    navigation.params !== undefined && "change" in navigation.params
+      ? navigation.params.change
+      : undefined;
+  const canViewChanges = change !== undefined && change.diffs.length > 0;
+  const viewTabs = canViewChanges ? (
+    <FileChangeTabs
+      id={`file-changes-${tab.id}`}
+      value={fileViewMode}
+      onChange={(mode) => setFileView({ revision: navigation.revision, mode })}
+      t={t}
+    />
+  ) : null;
   const pages = current?.pages;
   const loaded = useMemo(() => loadedPages(pages ?? {}), [pages]);
   const loadedThrough = lastLineLoaded(loaded);
@@ -257,6 +276,7 @@ export function TextPreview({
   // loaded pages. A line navigation not answered yet positions the body itself.
   // Scroll writes preserve every identity here, so they never re-land.
   useEffect(() => {
+    if (fileViewMode !== "file") return;
     const body = scrollportRef.current;
     if (!hasContent || body === null || state === undefined) return;
     if (mode === "text-pages" && line !== undefined && current?.revision !== navigation.revision)
@@ -273,7 +293,7 @@ export function TextPreview({
     ) {
       loadPage(tab.id, file, loadedThrough + 1, signal, meta.value?.version);
     }
-  }, [hasContent, selected?.id, pages, current?.revision]);
+  }, [hasContent, selected?.id, pages, current?.revision, fileViewMode]);
 
   // Answer a navigation once: a line the pages do not reach yet loads the next
   // page (again, until the pages cover it or the file ends); a line they hold
@@ -397,6 +417,23 @@ export function TextPreview({
     tab.id,
   ]);
 
+  if (change !== undefined && change.diffs.length > 0 && fileViewMode === "changes") {
+    return (
+      <div
+        className={css.preview}
+        data-textpreview-state="changes"
+        data-textpreview-url={tab.contentId}
+      >
+        <div className={css.header}>
+          {pathLabel}
+          {viewTabs}
+          {renderSlot("sidebar.right.tab.document.actions", fileOwner)}
+        </div>
+        <FileChangeDiffView change={change} t={t} />
+      </div>
+    );
+  }
+
   // A known binary suffix with no matching renderer never reads: no plain-text
   // fallback, no viewer control, only the path, the unsupported line, and the
   // contributions that hand the file to the Host.
@@ -411,6 +448,7 @@ export function TextPreview({
       >
         <div className={css.header}>
           {pathLabel}
+          {viewTabs}
           {renderSlot("sidebar.right.tab.document.actions", fileOwner)}
         </div>
         <div className={css.body} data-textpreview-body>
@@ -439,7 +477,10 @@ export function TextPreview({
         data-textpreview-state="text"
         data-textpreview-url={tab.contentId}
       >
-        <div className={css.header}>{pathLabel}</div>
+        <div className={css.header}>
+          {pathLabel}
+          {viewTabs}
+        </div>
         <div className={css.body} data-textpreview-body>
           <div className={css.empty} data-textpreview-failed="remote/workspace-files-unsupported">
             <FileTypeIcon
@@ -455,12 +496,18 @@ export function TextPreview({
   }
   if (state === undefined || selected === undefined) {
     return (
-      <div className={css.status} data-textpreview-state="loading">
-        {meta.status === "none" ? (
-          <p className={css.statusLine}>{t("resourceUnavailable")}</p>
-        ) : (
-          <LoadingIndicator label={t("loading")} />
-        )}
+      <div className={css.preview} data-textpreview-state="loading">
+        <div className={css.header}>
+          {pathLabel}
+          {viewTabs}
+        </div>
+        <div className={clsx(css.status, css.loadingBody)}>
+          {meta.status === "none" ? (
+            <p className={css.statusLine}>{t("resourceUnavailable")}</p>
+          ) : (
+            <LoadingIndicator label={t("loading")} />
+          )}
+        </div>
       </div>
     );
   }
@@ -505,6 +552,7 @@ export function TextPreview({
       )}
       <div className={css.header}>
         {pathLabel}
+        {viewTabs}
         {candidates.length > 1 && (
           <Menu
             open={menuOpen}

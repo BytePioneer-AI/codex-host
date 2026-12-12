@@ -9,9 +9,9 @@ import {
   type DiffBlockLabels,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ChatNodeStore } from "../contract/snapshot.ts";
-import type { ChatViewSlotProps } from "../contract/slots.ts";
+import type { ChatViewSlotProps, OpenFileOptions } from "../contract/slots.ts";
 import { ChangeStat } from "./ChangeStat.tsx";
-import { baseName, sumChanges, useTurnFileChanges } from "./turn-file-changes.ts";
+import { baseName, sumChanges, useTurnFileChanges, type FileChange } from "./turn-file-changes.ts";
 import { useTurnDiffs } from "./use-turn-diffs.ts";
 import a11yCss from "./accessibility.module.css";
 import css from "./TurnChangesCard.module.css";
@@ -23,7 +23,7 @@ interface TurnChangesCardProps {
   readonly useProjection: ChatViewSlotProps["useProjection"];
   readonly loadTurnDiffs?: ChatViewSlotProps["loadTurnDiffs"];
   /** Open a changed file's current content; absent = paths are not openable. */
-  readonly openFile?: ((path: string) => void) | undefined;
+  readonly openFile?: ((path: string, options?: OpenFileOptions) => void) | undefined;
 }
 
 /**
@@ -49,6 +49,7 @@ export const TurnChangesCard = memo(function TurnChangesCard({
   }, [files]);
   const [expandedPaths, setExpandedPaths] = useState<ReadonlySet<string>>(() => new Set());
   const [showAllFiles, setShowAllFiles] = useState(false);
+  const [openChangeFailed, setOpenChangeFailed] = useState(false);
   const full = useTurnDiffs(turn, files, expandedPaths, loadTurnDiffs);
   const labels = useMemo<DiffBlockLabels>(
     () => ({
@@ -74,6 +75,47 @@ export const TurnChangesCard = memo(function TurnChangesCard({
   const open = files.some((file) => expandedPaths.has(file.path));
   const visibleFiles = showAllFiles ? files : files.slice(0, 3);
   const hiddenCount = files.length - visibleFiles.length;
+  const openChangedFile = (file: FileChange): void => {
+    if (openFile === undefined) return;
+    const loaded = full.diffs(file);
+    if (loaded !== undefined) {
+      setOpenChangeFailed(false);
+      openFile(file.path, {
+        change: {
+          origin: { kind: "turn", turn },
+          ...(file.revision === undefined ? {} : { revision: file.revision }),
+          diffs: loaded,
+        },
+      });
+      return;
+    }
+    setOpenChangeFailed(false);
+    if (loadTurnDiffs === undefined) {
+      openFile(file.path);
+      return;
+    }
+    void loadTurnDiffs(turn, file.path).then(
+      (diffs) => {
+        const matching = diffs.filter((diff) => diff.path === file.path);
+        if (matching.length === 0) {
+          setOpenChangeFailed(true);
+          openFile(file.path);
+          return;
+        }
+        openFile(file.path, {
+          change: {
+            origin: { kind: "turn", turn },
+            ...(file.revision === undefined ? {} : { revision: file.revision }),
+            diffs: matching,
+          },
+        });
+      },
+      () => {
+        setOpenChangeFailed(true);
+        openFile(file.path);
+      },
+    );
+  };
   return (
     <section className={css.card} data-turn-changes={turn}>
       <div className={css.header}>
@@ -86,7 +128,7 @@ export const TurnChangesCard = memo(function TurnChangesCard({
               type="button"
               className={`${css.title} ${css.titleLink}`}
               title={t("chat.openFile", { path: only.path })}
-              onClick={() => openFile(only.path)}
+              onClick={() => openChangedFile(only)}
             >
               {title}
             </button>
@@ -113,6 +155,11 @@ export const TurnChangesCard = memo(function TurnChangesCard({
           <IconChevronDownOutlineRegular size={16} className={css.mobileChevron} data-open={open} />
         </button>
       </div>
+      {openChangeFailed && (
+        <p role="alert" className={css.diffStatus}>
+          {t("chat.changeLoadFailed")}
+        </p>
+      )}
       {(files.length > 1 || open) && (
         <ul className={css.files}>
           {visibleFiles.map((file) => {
@@ -161,7 +208,7 @@ export const TurnChangesCard = memo(function TurnChangesCard({
                         className={css.openFile}
                         aria-label={t("chat.openFile", { path: file.path })}
                         title={t("chat.openFile", { path: file.path })}
-                        onClick={() => openFile(file.path)}
+                        onClick={() => openChangedFile(file)}
                       >
                         <IconRightUpOutlineRegular size={16} />
                       </button>

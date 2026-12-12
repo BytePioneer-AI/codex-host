@@ -717,7 +717,7 @@ export class DelegationWatchService {
           this.#schedule(0);
         }
       },
-      apply: async (target: string, watchIds?: readonly string[]) => {
+      apply: async (target: string, watchIds?: readonly string[], beforePublish?: () => void) => {
         hold.applying = true;
         const registrations = [...this.#sets.values()].flatMap(({ record, registration }) =>
           record.notifyThreadId === source && registration ? [registration] : [],
@@ -725,6 +725,7 @@ export class DelegationWatchService {
         // Registration checkpoints use the same write queue; wait before entering it.
         if (registrations.length) await Promise.allSettled(registrations);
         return this.#enqueue(async () => {
+          beforePublish?.();
           const reboundWatches: ThreadHandoffReboundWatch[] = [];
           const watchRebindFailures: ThreadHandoffWatchRebindFailure[] = [];
           const active = this.#closed ? subscriptions : this.#handoffSubscriptions(source);
@@ -748,12 +749,14 @@ export class DelegationWatchService {
             }
             try {
               this.#closeAbort.signal.throwIfAborted();
-              const checkTarget = () =>
+              const checkTarget = () => {
+                beforePublish?.();
                 this.#checkRebindTarget(
                   target,
                   "barrier" in item ? item.barrier : item.watch,
                   movingIds,
                 );
+              };
               if ("barrier" in item) {
                 const { barrier } = item;
                 const expired = () =>
@@ -803,6 +806,7 @@ export class DelegationWatchService {
               reboundWatches.push({ ...identity, previousState, status: "rebound" });
               needsImmediateTick = true;
             } catch (error) {
+              beforePublish?.();
               watchRebindFailures.push({
                 ...identity,
                 ...(error instanceof DelegationControlError ? { code: error.code } : {}),

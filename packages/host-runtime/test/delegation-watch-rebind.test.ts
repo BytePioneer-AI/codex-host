@@ -303,6 +303,37 @@ describe("delegation watch handoff", () => {
     }
   });
 
+  it("stops a recovered watch move when the chain changes before publication", async () => {
+    const backing = memoryStore([record("first"), record("second"), record("third")]);
+    let current = true;
+    const service = new DelegationWatchService(runtime(), {
+      store: {
+        ...backing,
+        async save(record, beforePublish) {
+          if (record.id === "second" && record.notifyThreadId === "new") current = false;
+          beforePublish?.();
+          await backing.save(record);
+        },
+      },
+    });
+    try {
+      const hold = await service.beginWatchRebind("old");
+      await expect(
+        hold.apply("new", hold.watchIds, () => {
+          if (!current) throw new Error("chain changed");
+        }),
+      ).rejects.toThrow("chain changed");
+      expect([...backing.records.values()].map((record) => record.notifyThreadId)).toEqual([
+        "new",
+        "old",
+        "old",
+      ]);
+      hold.release();
+    } finally {
+      service.close();
+    }
+  });
+
   it("migrates a notification while the pre-send checkpoint is pending", async () => {
     const store = memoryStore([pending("child", { turnId: "child-turn" })]);
     const api = runtime();

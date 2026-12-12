@@ -75,6 +75,7 @@ func runLink(args []string, stdout, stderr io.Writer) error {
 func runServe(args []string, stdout, stderr io.Writer) error {
 	cfg := relay.DefaultConfig()
 	cfg.EmbeddedWebFS = relayv2.WebShellFS()
+	cfg.ErrorWriter = stderr
 	var showVersion bool
 
 	fs := flag.NewFlagSet("codexhost-relay-v2", flag.ContinueOnError)
@@ -89,7 +90,7 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 	fs.IntVar(&cfg.BillingDay, "billing-day", cfg.BillingDay, "UTC billing-cycle start day of month (1..28, default 1)")
 	fs.StringVar(&dailyQuotaStr, "daily-quota", "0", "per-host UTC daily relay traffic cap (e.g. 10GB, 0 = unlimited)")
 	fs.StringVar(&rateStr, "rate", "0", "per-host bidirectional throughput cap in bytes/sec (e.g. 10MB, 0 = unlimited)")
-	fs.StringVar(&cfg.AdminListen, "admin-listen", "", "optional separate HTTP listen address for protected admin API and /status (recommended loopback, e.g. 127.0.0.1:8444)")
+	fs.StringVar(&cfg.AdminListen, "admin-listen", "", "optional loopback-only HTTP listen address for admin API and /status (e.g. 127.0.0.1:8444)")
 	fs.StringVar(&cfg.AdminToken, "admin-token", "", "optional bearer token protecting /api/* endpoints on --admin-listen")
 	fs.BoolVar(&cfg.AdminHostStats, "admin-host-stats", false, "opt-in per-host operational metrics and disable/enable controls on --admin-listen only")
 	fs.StringVar(&cfg.StatusPath, "status-path", "", "optional path on main listener for aggregate-only HTML status page (e.g. /status-secret)")
@@ -116,6 +117,9 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 	}
 	if err := relay.ValidateBillingDay(cfg.BillingDay); err != nil {
 		return fmt.Errorf("invalid --billing-day: %w", err)
+	}
+	if err := relay.ValidateAdminListen(cfg.AdminListen); err != nil {
+		return err
 	}
 
 	srv, err := relay.NewServer(cfg)
@@ -203,13 +207,15 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 		if adminServer != nil {
 			_ = adminServer.Shutdown(shutdownCtx)
 		}
-		srv.Drain(shutdownCtx)
+		if drainErr := srv.Drain(shutdownCtx); drainErr != nil {
+			return errors.Join(err, drainErr)
+		}
 		return err
 	case <-sigCtx.Done():
 		fmt.Fprintln(stderr, "received shutdown signal, draining active connections...")
 		drainCtx, cancelDrain := context.WithTimeout(context.Background(), cfg.DrainGracePeriod+time.Second)
 		defer cancelDrain()
-		srv.Drain(drainCtx)
+		drainErr := srv.Drain(drainCtx)
 
 		shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancelShutdown()
@@ -217,6 +223,6 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 		if adminServer != nil {
 			_ = adminServer.Shutdown(shutdownCtx)
 		}
-		return nil
+		return drainErr
 	}
 }

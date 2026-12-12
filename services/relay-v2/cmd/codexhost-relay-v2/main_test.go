@@ -92,6 +92,11 @@ func TestServeFlagValidation(t *testing.T) {
 		{"--billing-day", "29"},
 		{"--open", "--data-dir", t.TempDir(), "--status-path", "/v2/status"},
 		{"--open", "--data-dir", t.TempDir(), "--status-path", "/healthz"},
+		{"--open", "--data-dir", t.TempDir(), "--admin-listen", ":8444"},
+		{"--open", "--data-dir", t.TempDir(), "--admin-listen", "0.0.0.0:8444"},
+		{"--open", "--data-dir", t.TempDir(), "--admin-listen", "[::]:8444"},
+		{"--open", "--data-dir", t.TempDir(), "--admin-listen", "10.0.0.5:8444"},
+		{"--open", "--data-dir", t.TempDir(), "--admin-listen", "admin.example.com:8444"},
 	}
 	for _, args := range cases {
 		var stdout, stderr bytes.Buffer

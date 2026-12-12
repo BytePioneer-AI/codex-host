@@ -677,26 +677,24 @@ func TestSoftDrainAt90PercentAndRecovery(t *testing.T) {
 		t.Fatalf("read 120B: mt=%d len=%d err=%v", mt, len(got), err)
 	}
 
-	// Host control and active pair sockets must receive soft-drain broadcast once.
+	// Host control receives non-disconnecting quota_warning once; active data tunnel receives no spurious text frame.
 	expectSoftDrainMsg := func(label string, c *websocket.Conn) {
 		t.Helper()
 		_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
 		mt, raw, err := c.ReadMessage()
 		_ = c.SetReadDeadline(time.Time{})
 		if err != nil || mt != websocket.TextMessage {
-			t.Fatalf("%s expected text drain frame, got mt=%d err=%v", label, mt, err)
+			t.Fatalf("%s expected text quota_warning frame, got mt=%d err=%v", label, mt, err)
 		}
-		var dm DrainMessage
-		if err := json.Unmarshal(raw, &dm); err != nil {
-			t.Fatalf("%s decode drain: %v (%s)", label, err, string(raw))
+		var qm QuotaWarningMessage
+		if err := json.Unmarshal(raw, &qm); err != nil {
+			t.Fatalf("%s decode quota_warning: %v (%s)", label, err, string(raw))
 		}
-		if dm.Type != "drain" || dm.RetryAfterMs != SoftDrainRetryAfterMs || dm.Reason != "monthly_quota_draining" {
-			t.Fatalf("%s unexpected drain message: %+v", label, dm)
+		if qm.Type != "quota_warning" || qm.RetryAfterMs != SoftDrainRetryAfterMs || qm.Reason != "monthly_quota_draining" {
+			t.Fatalf("%s unexpected quota_warning message: %+v", label, qm)
 		}
 	}
 	expectSoftDrainMsg("hostCtrl", hostCtrl)
-	expectSoftDrainMsg("clientConn", clientConn)
-	expectSoftDrainMsg("acceptConn", acceptConn)
 
 	// /v2/info & StatsSnapshot reflect soft-drain.
 	if info := readInfo(); !info.QuotaDraining || info.QuotaExceeded {
@@ -751,13 +749,13 @@ func TestSoftDrainAt90PercentAndRecovery(t *testing.T) {
 	}
 	env.srv.EnforceActiveQuotas()
 	expectSoftDrainMsg("hostCtrl-reenter", hostCtrl)
-	expectSoftDrainMsg("clientConn-reenter", clientConn)
-	expectSoftDrainMsg("acceptConn-reenter", acceptConn)
 
 	if err := acceptConn.WriteMessage(websocket.BinaryMessage, bytes.Repeat([]byte("D"), 60)); err != nil {
 		t.Fatalf("write 60B to hit 100%% cap: %v", err)
 	}
-	_, _, _ = clientConn.ReadMessage()
+	if mt, got, err := clientConn.ReadMessage(); err != nil || mt != websocket.BinaryMessage || len(got) != 60 {
+		t.Fatalf("expected final boundary binary frame without stray text frame: mt=%d len=%d err=%v", mt, len(got), err)
+	}
 	expectCloseCode(t, clientConn, CloseTooMany)
 	expectCloseCode(t, acceptConn, CloseTooMany)
 	if info := readInfo(); !info.QuotaExceeded || info.QuotaDraining {
@@ -772,4 +770,318 @@ func TestSoftDrainAt90PercentAndRecovery(t *testing.T) {
 	c3, a3 := pairHostAndClient(t, env, hostCtrl, id.hostID)
 	_ = c3.Close()
 	_ = a3.Close()
+}
+
+func TestRateLimitPacingPreservesHeartbeat(t *testing.T) {
+	env := startTestRelay(t, Config{
+		Open:              true,
+		RateBytesPerSec:   1024, // 256B burst; 768B frame waits ~500ms (> 3 * 70ms heartbeat budget)
+		HeartbeatInterval: 70 * time.Millisecond,
+	})
+
+	id := newTestHostIdentity(t)
+	hostCtrl, _ := registerHost(t, env, id, "")
+	defer func() { _ = hostCtrl.Close() }()
+
+	clientConn, acceptConn := pairHostAndClient(t, env, hostCtrl, id.hostID)
+	defer func() { _ = clientConn.Close() }()
+	defer func() { _ = acceptConn.Close() }()
+
+	// Drain burst and send a paced frame whose wait exceeds (MaxMissedPongs+1)*HeartbeatInterval.
+	payload := bytes.Repeat([]byte("P"), 768)
+	if err := acceptConn.WriteMessage(websocket.BinaryMessage, payload); err != nil {
+		t.Fatalf("write paced frame: %v", err)
+	}
+	_ = clientConn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	mt, got, err := clientConn.ReadMessage()
+	_ = clientConn.SetReadDeadline(time.Time{})
+	if err != nil || mt != websocket.BinaryMessage || len(got) != len(payload) {
+		t.Fatalf("paced transfer should not fail heartbeat timeout: mt=%d len=%d err=%v", mt, len(got), err)
+	}
+
+	// Tunnel must remain healthy for subsequent traffic after pacing finishes.
+	followUp := []byte("after-pacing")
+	if err := clientConn.WriteMessage(websocket.BinaryMessage, followUp); err != nil {
+		t.Fatalf("write followUp: %v", err)
+	}
+	_ = acceptConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	mt, got, err = acceptConn.ReadMessage()
+	_ = acceptConn.SetReadDeadline(time.Time{})
+	if err != nil || mt != websocket.BinaryMessage || !bytes.Equal(got, followUp) {
+		t.Fatalf("expected healthy tunnel after pacing, got mt=%d len=%d err=%v", mt, len(got), err)
+	}
+}
+
+func TestLedgerConnCountSyncedOnDisconnectAcrossMidnight(t *testing.T) {
+	var clockMu sync.Mutex
+	curTime := time.Date(2026, 12, 11, 23, 55, 0, 0, time.UTC)
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curTime
+	}
+
+	env := startTestRelay(t, Config{
+		Open: true,
+		Now:  nowFn,
+	})
+
+	id := newTestHostIdentity(t)
+	hostCtrl, _ := registerHost(t, env, id, "")
+	_ = hostCtrl.Close()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for env.srv.ActiveConns() != 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if env.srv.ActiveConns() != 0 {
+		t.Fatalf("expected 0 activeConns after close, got %d", env.srv.ActiveConns())
+	}
+
+	// Advance into next UTC day with zero active connections.
+	clockMu.Lock()
+	curTime = time.Date(2026, 12, 12, 0, 5, 0, 0, time.UTC)
+	clockMu.Unlock()
+
+	snap := env.srv.StatsSnapshot(7, "", false)
+	var day2Peak int64 = -1
+	for _, d := range snap.Daily {
+		if d.Day == "2026-12-12" {
+			day2Peak = d.PeakConns
+		}
+	}
+	if day2Peak != 0 {
+		t.Fatalf("expected idle day 2026-12-12 peakConns == 0, got %d", day2Peak)
+	}
+}
+
+func TestPolicyPersistFailureDoesNotMutateMemory(t *testing.T) {
+	dir := t.TempDir()
+	pm, err := NewPolicyManager(dir, 1000, 2000, 3000, 5, time.Now)
+	if err != nil {
+		t.Fatalf("NewPolicyManager: %v", err)
+	}
+	if _, err := pm.DisableHost("host-existing", "initial"); err != nil {
+		t.Fatalf("seed DisableHost: %v", err)
+	}
+
+	// Replace admin-policy.json with a directory so subsequent atomic writes fail.
+	policyPath := filepath.Join(dir, "admin-policy.json")
+	if err := os.Remove(policyPath); err != nil {
+		t.Fatalf("remove seeded policy: %v", err)
+	}
+	if err := os.Mkdir(policyPath, 0o700); err != nil {
+		t.Fatalf("mkdir blocker: %v", err)
+	}
+
+	newRate := int64(500)
+	newDay := 15
+	if _, err := pm.UpdateLimits(&newRate, nil, nil, &newDay); err == nil {
+		t.Fatalf("expected UpdateLimits persistence error")
+	}
+	if pm.RateBytesPerSec() != 1000 || pm.BillingDay() != 5 {
+		t.Fatalf("memory mutated after failed UpdateLimits: rate=%d billingDay=%d", pm.RateBytesPerSec(), pm.BillingDay())
+	}
+
+	if _, err := pm.DisableHost("host-a", "abuse"); err == nil {
+		t.Fatalf("expected DisableHost persistence error")
+	}
+	if pm.IsHostDisabled("host-a") {
+		t.Fatalf("memory mutated after failed DisableHost")
+	}
+
+	if err := pm.EnableHost("host-existing"); err == nil {
+		t.Fatalf("expected EnableHost persistence error")
+	}
+	if !pm.IsHostDisabled("host-existing") {
+		t.Fatalf("memory mutated after failed EnableHost")
+	}
+}
+
+func TestWaitRateRefundsTokensOnCancel(t *testing.T) {
+	pm, err := NewPolicyManager("", 1024, 0, 0, 1, time.Now)
+	if err != nil {
+		t.Fatalf("NewPolicyManager: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if _, err := pm.WaitRate(ctx, "host-refund", 64*1024); err == nil {
+		t.Fatalf("expected context deadline exceeded for 64KiB under 1KiB/s")
+	}
+
+	// Subsequent small frame must proceed immediately without waiting ~64 seconds.
+	start := time.Now()
+	fastCtx, fastCancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer fastCancel()
+	if _, err := pm.WaitRate(fastCtx, "host-refund", 128); err != nil {
+		t.Fatalf("expected immediate pass after cancelled reservation refund: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
+		t.Fatalf("expected refunded bucket to pass fast, took %v", elapsed)
+	}
+}
+
+func TestStandbyHostExitCancelsBlockedClientWaitRate(t *testing.T) {
+	env := startTestRelay(t, Config{
+		Open:            true,
+		RateBytesPerSec: 1024, // 64KiB client frame would otherwise wait ~64s
+	})
+
+	id := newTestHostIdentity(t)
+	hostCtrl, _ := registerHost(t, env, id, "")
+	defer func() { _ = hostCtrl.Close() }()
+
+	standbyConn := openStandbySocket(t, env, id)
+	clientConn := dialWS(t, env.baseWS+"/v2/connect/"+id.hostID)
+	defer func() { _ = clientConn.Close() }()
+
+	// Wait for paired on both sides.
+	readPaired := func(c *websocket.Conn) {
+		t.Helper()
+		_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+		mt, raw, err := c.ReadMessage()
+		_ = c.SetReadDeadline(time.Time{})
+		if err != nil || mt != websocket.TextMessage || !strings.Contains(string(raw), `"paired"`) {
+			t.Fatalf("expected paired frame, got mt=%d raw=%q err=%v", mt, string(raw), err)
+		}
+	}
+	readPaired(standbyConn)
+	readPaired(clientConn)
+
+	// Client sends a large frame so relayStandbyPair's client pump blocks in WaitRate for ~64s.
+	if err := clientConn.WriteMessage(websocket.BinaryMessage, bytes.Repeat([]byte("R"), 64*1024)); err != nil {
+		t.Fatalf("write 64KiB: %v", err)
+	}
+	time.Sleep(40 * time.Millisecond)
+
+	// Host standby disconnects -> pair.ctx must cancel immediately and release connections promptly.
+	start := time.Now()
+	_ = standbyConn.Close()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for env.srv.liveStats().ActivePairs != 0 && time.Now().Before(deadline) {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if env.srv.liveStats().ActivePairs != 0 {
+		t.Fatalf("expected standby pair cleanup after host exit, still %d active pairs after %v", env.srv.liveStats().ActivePairs, time.Since(start))
+	}
+}
+
+func TestAtomicQuotaReservationAndMonthlyClosesAllTunnels(t *testing.T) {
+	// Unit test atomic reservation: at most one boundary-crossing frame is admitted.
+	ledger, err := NewStatsLedger("", false, time.Now)
+	if err != nil {
+		t.Fatalf("NewStatsLedger: %v", err)
+	}
+	ledger.RecordRelayBytes("h1", 800, 0, true)
+
+	res1, reason1 := ledger.ReserveRelayQuota("h1", 250, 1000, 0)
+	if reason1 != "" || !res1.active {
+		t.Fatalf("expected first boundary frame reservation to succeed, got reason=%q", reason1)
+	}
+	_, reason2 := ledger.ReserveRelayQuota("h1", 200, 1000, 0)
+	if reason2 != "monthly_quota_exceeded" {
+		t.Fatalf("expected second concurrent frame to be rejected, got %q", reason2)
+	}
+	// Releasing res1 (e.g. peer write failure) frees capacity cleanly without billing bytes.
+	ledger.ReleaseRelayQuota(res1)
+	if ledger.CurrentMonthBytes() != 800 {
+		t.Fatalf("expected released reservation not to bill bytes, got %d", ledger.CurrentMonthBytes())
+	}
+	res3, reason3 := ledger.ReserveRelayQuota("h1", 200, 1000, 0)
+	if reason3 != "" {
+		t.Fatalf("expected reservation to succeed after release, got %q", reason3)
+	}
+	ledger.CommitRelayQuota(res3, 200, 0)
+
+	// Integration test: crossing monthly hard cap on tunnel A closes idle tunnel B with 4429 too.
+	env := startTestRelay(t, Config{
+		Open:              true,
+		MonthlyQuotaBytes: 1000,
+	})
+	id1 := newTestHostIdentity(t)
+	ctrl1, _ := registerHost(t, env, id1, "")
+	defer func() { _ = ctrl1.Close() }()
+	c1, a1 := pairHostAndClient(t, env, ctrl1, id1.hostID)
+	defer func() { _ = c1.Close(); _ = a1.Close() }()
+
+	id2 := newTestHostIdentity(t)
+	ctrl2, _ := registerHost(t, env, id2, "")
+	defer func() { _ = ctrl2.Close() }()
+	c2, a2 := pairHostAndClient(t, env, ctrl2, id2.hostID)
+	defer func() { _ = c2.Close(); _ = a2.Close() }()
+
+	if err := a1.WriteMessage(websocket.BinaryMessage, bytes.Repeat([]byte("M"), 1100)); err != nil {
+		t.Fatalf("write 1100B on tunnel 1: %v", err)
+	}
+	_, _, _ = c1.ReadMessage()
+	expectCloseCode(t, c1, CloseTooMany)
+	expectCloseCode(t, a1, CloseTooMany)
+	expectCloseCode(t, c2, CloseTooMany)
+	expectCloseCode(t, a2, CloseTooMany)
+}
+
+func TestStatsSaveFailurePreservesHostsDirtyAndDrainReturnsError(t *testing.T) {
+	dir := t.TempDir()
+	ledger, err := NewStatsLedger(dir, true, time.Now)
+	if err != nil {
+		t.Fatalf("NewStatsLedger: %v", err)
+	}
+	ledger.RecordRelayBytes("host-z", 512, 0, true)
+
+	// Block stats.json with a directory so node save fails before host-stats.json is written.
+	statsPath := filepath.Join(dir, "stats.json")
+	if err := os.Mkdir(statsPath, 0o700); err != nil {
+		t.Fatalf("mkdir stats.json blocker: %v", err)
+	}
+	if err := ledger.Save(); err == nil {
+		t.Fatalf("expected Save to fail when stats.json is a directory")
+	}
+
+	// Remove blocker and retry Save with no new host mutations -> both files must now be written.
+	if err := os.Remove(statsPath); err != nil {
+		t.Fatalf("remove blocker: %v", err)
+	}
+	if err := ledger.Save(); err != nil {
+		t.Fatalf("expected retry Save to succeed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "host-stats.json")); err != nil {
+		t.Fatalf("expected host-stats.json to be persisted after retry: %v", err)
+	}
+
+	// Drain must return final stats save error and log to ErrorWriter.
+	dir2 := t.TempDir()
+	var errBuf bytes.Buffer
+	srv, err := NewServer(Config{
+		Open:        true,
+		DataDir:     dir2,
+		ErrorWriter: &errBuf,
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	srv.stats.RecordRelayBytes("host-d", 100, 0, false)
+	if err := os.Mkdir(filepath.Join(dir2, "stats.json"), 0o700); err != nil {
+		t.Fatalf("mkdir stats.json blocker2: %v", err)
+	}
+	if err := srv.Drain(context.Background()); err == nil {
+		t.Fatalf("expected Drain to return error when final stats save fails")
+	}
+	if !strings.Contains(errBuf.String(), "final stats save failed") {
+		t.Fatalf("expected operational error log on ErrorWriter, got %q", errBuf.String())
+	}
+}
+
+func TestValidateAdminListenLoopbackOnly(t *testing.T) {
+	for _, good := range []string{"", "127.0.0.1:8444", "[::1]:8444", "localhost:8444", "127.0.0.2:0"} {
+		if err := ValidateAdminListen(good); err != nil {
+			t.Fatalf("expected loopback %q to pass, got %v", good, err)
+		}
+	}
+	for _, bad := range []string{":8444", "0.0.0.0:8444", "[::]:8444", "192.168.1.10:8444", "relay.example.com:8444", "not-a-hostport"} {
+		if err := ValidateAdminListen(bad); err == nil {
+			t.Fatalf("expected non-loopback %q to fail", bad)
+		}
+	}
 }

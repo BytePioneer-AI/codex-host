@@ -3,6 +3,7 @@ package relay
 import (
 	"crypto/tls"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/url"
@@ -52,6 +53,9 @@ type Config struct {
 
 	// Now overrides the wall clock for deterministic tests when non-nil.
 	Now func() time.Time
+
+	// ErrorWriter receives PII-free operational error logs (e.g. periodic stats save failures).
+	ErrorWriter io.Writer
 }
 
 // DefaultConfig returns a Config populated with Relay v2 protocol defaults.
@@ -119,6 +123,29 @@ func ValidateBillingDay(day int) error {
 		return fmt.Errorf("billing day %d out of range (%d..%d)", day, MinBillingDay, MaxBillingDay)
 	}
 	return nil
+}
+
+// ValidateAdminListen ensures --admin-listen binds strictly to a loopback address.
+// An empty address disables the admin listener and returns nil.
+func ValidateAdminListen(addr string) error {
+	trimmed := strings.TrimSpace(addr)
+	if trimmed == "" {
+		return nil
+	}
+	host, _, err := net.SplitHostPort(trimmed)
+	if err != nil {
+		return fmt.Errorf("invalid --admin-listen %q: %w", addr, err)
+	}
+	if host == "" {
+		return fmt.Errorf("invalid --admin-listen %q: must bind to a loopback address (e.g. 127.0.0.1:8444 or [::1]:8444)", addr)
+	}
+	if strings.EqualFold(host, "localhost") {
+		return nil
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return nil
+	}
+	return fmt.Errorf("invalid --admin-listen %q: must bind to a loopback address (e.g. 127.0.0.1:8444 or [::1]:8444)", addr)
 }
 
 // NormalizeStatusPath validates and normalizes --status-path.

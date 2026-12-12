@@ -102,8 +102,16 @@ type PairedMessage struct {
 	CDNBaseURL string `json:"cdnBaseUrl,omitempty"`
 }
 
-// DrainMessage notifies active control and paired sockets that the relay is shutting down or draining.
+// DrainMessage notifies active control and paired sockets that the relay is shutting down.
 type DrainMessage struct {
+	Type         string `json:"type"`
+	RetryAfterMs int    `json:"retryAfterMs"`
+	Reason       string `json:"reason,omitempty"`
+}
+
+// QuotaWarningMessage notifies host control channels that the relay entered soft-drain
+// (e.g. 90% monthly quota) without causing existing clients to disconnect immediately.
+type QuotaWarningMessage struct {
 	Type         string `json:"type"`
 	RetryAfterMs int    `json:"retryAfterMs"`
 	Reason       string `json:"reason,omitempty"`

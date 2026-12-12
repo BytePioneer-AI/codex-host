@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"mime"
 	"net/http"
@@ -71,6 +72,9 @@ type Server struct {
 
 	softDrainMu          sync.Mutex
 	softDrainBroadcasted atomic.Bool
+	softDrainWG          sync.WaitGroup
+
+	adminPolicyMu sync.Mutex
 
 	embeddedMu    sync.RWMutex
 	embeddedCache map[string]*cachedEmbeddedAsset
@@ -162,7 +166,9 @@ func (s *Server) runStatsFlusher() {
 	for {
 		select {
 		case <-ticker.C:
-			_ = s.stats.Save()
+			if err := s.stats.Save(); err != nil {
+				s.logOperationalError("periodic stats save failed", err)
+			}
 			s.policy.PruneIdleLimiters()
 		case <-s.stopFlush:
 			return
@@ -170,14 +176,26 @@ func (s *Server) runStatsFlusher() {
 	}
 }
 
-func (s *Server) stopBackgroundAndSave() {
+func (s *Server) logOperationalError(contextMsg string, err error) {
+	if s.cfg.ErrorWriter == nil || err == nil {
+		return
+	}
+	_, _ = fmt.Fprintf(s.cfg.ErrorWriter, "codexhost-relay-v2: %s: %v\n", contextMsg, err)
+}
+
+func (s *Server) stopBackgroundAndSave() error {
 	s.stopOnce.Do(func() {
 		if s.stopFlush != nil {
 			close(s.stopFlush)
 			<-s.flushDone
 		}
 	})
-	_ = s.stats.Save()
+	s.softDrainWG.Wait()
+	if err := s.stats.Save(); err != nil {
+		s.logOperationalError("final stats save failed", err)
+		return err
+	}
+	return nil
 }
 
 // SaveStats flushes and persists current metrics to disk immediately.
@@ -251,23 +269,119 @@ func (s *Server) syncSoftDrainState() {
 	s.broadcastSoftDrain()
 }
 
+const (
+	softDrainBroadcastMaxWorkers = 16
+	softDrainBroadcastTimeout    = 5 * time.Second
+)
+
 func (s *Server) broadcastSoftDrain() {
 	s.mu.Lock()
-	var sockets []*wsConn
+	if s.draining {
+		s.mu.Unlock()
+		return
+	}
+	// Notify host control channels with a non-disconnecting quota_warning frame.
+	// Active data tunnels and standby sockets stay untouched so existing clients
+	// continue seamlessly until the 100% hard cap.
+	sockets := make([]*wsConn, 0, len(s.hosts))
 	for _, h := range s.hosts {
 		sockets = append(sockets, h.conn)
-		for _, slot := range h.standby {
-			sockets = append(sockets, slot.conn)
-		}
-	}
-	for p := range s.activePairs {
-		sockets = append(sockets, p.client, p.host)
 	}
 	s.mu.Unlock()
 
-	for _, c := range sockets {
-		c.SendDrainWithReason(SoftDrainRetryAfterMs, "monthly_quota_draining")
+	if len(sockets) == 0 {
+		return
 	}
+
+	s.softDrainWG.Add(1)
+	go func(targets []*wsConn) {
+		defer s.softDrainWG.Done()
+		deadline := time.Now().Add(softDrainBroadcastTimeout)
+		workers := softDrainBroadcastMaxWorkers
+		if len(targets) < workers {
+			workers = len(targets)
+		}
+		jobs := make(chan *wsConn, len(targets))
+		for _, c := range targets {
+			jobs <- c
+		}
+		close(jobs)
+
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for range workers {
+			go func() {
+				defer wg.Done()
+				for c := range jobs {
+					if time.Now().After(deadline) {
+						return
+					}
+					c.SendQuotaWarning(SoftDrainRetryAfterMs, "monthly_quota_draining", deadline)
+				}
+			}()
+		}
+		wg.Wait()
+	}(sockets)
+}
+
+func (s *Server) closeActivePairsForMonthlyQuota(exclude *activePair) {
+	s.mu.Lock()
+	var toClose []*activePair
+	for p := range s.activePairs {
+		if p == exclude {
+			continue
+		}
+		toClose = append(toClose, p)
+	}
+	s.mu.Unlock()
+	s.closeQuotaPairs(toClose, "monthly_quota_exceeded")
+}
+
+func (s *Server) closeActivePairsForHostDailyQuota(hostID string, exclude *activePair) {
+	if hostID == "" {
+		return
+	}
+	s.mu.Lock()
+	var toClose []*activePair
+	for p := range s.activePairs {
+		if p == exclude || p.hostID != hostID {
+			continue
+		}
+		toClose = append(toClose, p)
+	}
+	s.mu.Unlock()
+	s.closeQuotaPairs(toClose, "daily_quota_exceeded")
+}
+
+func (s *Server) closeQuotaPairs(pairs []*activePair, reason string) {
+	if len(pairs) == 0 {
+		return
+	}
+	workers := softDrainBroadcastMaxWorkers
+	if len(pairs) < workers {
+		workers = len(pairs)
+	}
+	jobs := make(chan *activePair, len(pairs))
+	for _, p := range pairs {
+		s.stats.RecordQuotaRejected(p.hostID)
+		if p.cancel != nil {
+			p.cancel()
+		}
+		jobs <- p
+	}
+	close(jobs)
+
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for p := range jobs {
+				closePairWithCode(p.client, p.host, CloseTooMany, reason)
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 func (s *Server) isHighLoad() bool {
@@ -923,29 +1037,29 @@ func (s *Server) beginConn() (ok bool, draining bool) {
 	if s.draining {
 		return false, true
 	}
-	for {
-		cur := s.activeConns.Load()
-		if cur >= int64(s.cfg.MaxConns) {
-			return false, false
-		}
-		if s.activeConns.CompareAndSwap(cur, cur+1) {
-			s.wg.Add(1)
-			s.stats.OnConnCount(cur + 1)
-			return true, false
-		}
+	cur := s.activeConns.Load()
+	if cur >= int64(s.cfg.MaxConns) {
+		return false, false
 	}
+	next := s.activeConns.Add(1)
+	s.wg.Add(1)
+	s.stats.OnConnCount(next)
+	return true, false
 }
 
 func (s *Server) endConn() {
-	s.activeConns.Add(-1)
+	s.mu.Lock()
+	next := s.activeConns.Add(-1)
+	s.stats.OnConnCount(next)
+	s.mu.Unlock()
 	s.wg.Done()
 }
 
 // Drain transitions the server into draining mode, notifies all active host control
 // sockets and paired/pending sockets with {"type":"drain","retryAfterMs":1000},
 // waits up to the drain grace period (or ctx cancellation) for sockets to exit cleanly,
-// and closes any remaining sockets before returning.
-func (s *Server) Drain(ctx context.Context) {
+// closes any remaining sockets, and persists the final metrics snapshot.
+func (s *Server) Drain(ctx context.Context) error {
 	s.mu.Lock()
 	s.draining = true
 
@@ -993,8 +1107,7 @@ func (s *Server) Drain(ctx context.Context) {
 
 	select {
 	case <-done:
-		s.stopBackgroundAndSave()
-		return
+		return s.stopBackgroundAndSave()
 	case <-timer.C:
 	case <-ctx.Done():
 	}
@@ -1024,5 +1137,5 @@ func (s *Server) Drain(ctx context.Context) {
 		c.CloseWithCode(websocket.CloseGoingAway, "draining")
 	}
 	<-done
-	s.stopBackgroundAndSave()
+	return s.stopBackgroundAndSave()
 }

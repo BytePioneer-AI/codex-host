@@ -247,6 +247,13 @@ func (p *PolicyManager) Snapshot() PolicySnapshot {
 // UpdateLimits applies and persists runtime policy overrides for any non-nil fields.
 // A nil or 0 billingDay keeps the existing billing day.
 func (p *PolicyManager) UpdateLimits(rate, dailyQuota, monthlyQuota *int64, billingDay *int) (PolicySnapshot, error) {
+	return p.UpdateLimitsAndRun(rate, dailyQuota, monthlyQuota, billingDay, nil)
+}
+
+// UpdateLimitsAndRun persists candidate policy overrides to disk before publishing them in memory.
+// If persistence fails, in-memory state remains untouched. When non-nil, onCommitted runs while
+// policy commits are serialized so dependent components observe the exact commit order.
+func (p *PolicyManager) UpdateLimitsAndRun(rate, dailyQuota, monthlyQuota *int64, billingDay *int, onCommitted func(PolicySnapshot)) (PolicySnapshot, error) {
 	if rate != nil && *rate < 0 {
 		return PolicySnapshot{}, errors.New("rateBytesPerSec must be >= 0")
 	}
@@ -262,29 +269,48 @@ func (p *PolicyManager) UpdateLimits(rate, dailyQuota, monthlyQuota *int64, bill
 		}
 	}
 
-	p.mu.Lock()
+	p.saveMu.Lock()
+	defer p.saveMu.Unlock()
+
+	p.mu.RLock()
+	nextRate := cloneInt64Ptr(p.overrideRate)
+	nextDaily := cloneInt64Ptr(p.overrideDailyQuota)
+	nextMonthly := cloneInt64Ptr(p.overrideMonthlyQuota)
+	nextBillingDay := cloneIntPtr(p.overrideBillingDay)
 	if rate != nil {
 		v := *rate
-		p.overrideRate = &v
+		nextRate = &v
 	}
 	if dailyQuota != nil {
 		v := *dailyQuota
-		p.overrideDailyQuota = &v
+		nextDaily = &v
 	}
 	if monthlyQuota != nil {
 		v := *monthlyQuota
-		p.overrideMonthlyQuota = &v
+		nextMonthly = &v
 	}
 	if billingDay != nil && *billingDay != 0 {
 		v := *billingDay
-		p.overrideBillingDay = &v
+		nextBillingDay = &v
 	}
+	candidate := p.buildPersistedFileLocked(nextRate, nextDaily, nextMonthly, nextBillingDay, p.disabledHosts)
+	p.mu.RUnlock()
+
+	if err := p.writePolicyFile(candidate); err != nil {
+		return PolicySnapshot{}, err
+	}
+
+	p.mu.Lock()
+	p.overrideRate = nextRate
+	p.overrideDailyQuota = nextDaily
+	p.overrideMonthlyQuota = nextMonthly
+	p.overrideBillingDay = nextBillingDay
 	p.syncAtomicsLocked()
 	snap := p.Snapshot()
 	p.mu.Unlock()
 
-	if err := p.saveToDisk(); err != nil {
-		return snap, err
+	if onCommitted != nil {
+		onCommitted(snap)
 	}
 	return snap, nil
 }
@@ -311,7 +337,7 @@ func (p *PolicyManager) DisabledHostsCopy() map[string]DisabledHostEntry {
 	return out
 }
 
-// DisableHost marks hostID as disabled and persists the policy file.
+// DisableHost persists hostID as disabled before publishing the change in memory.
 func (p *PolicyManager) DisableHost(hostID, reason string) (DisabledHostEntry, error) {
 	if strings.TrimSpace(hostID) == "" {
 		return DisabledHostEntry{}, errors.New("hostId is required")
@@ -320,25 +346,56 @@ func (p *PolicyManager) DisableHost(hostID, reason string) (DisabledHostEntry, e
 		Reason:     strings.TrimSpace(reason),
 		DisabledAt: p.nowFn().UTC().Format(time.RFC3339),
 	}
+
+	p.saveMu.Lock()
+	defer p.saveMu.Unlock()
+
+	p.mu.RLock()
+	nextDisabled := make(map[string]DisabledHostEntry, len(p.disabledHosts)+1)
+	for k, v := range p.disabledHosts {
+		nextDisabled[k] = v
+	}
+	nextDisabled[hostID] = entry
+	candidate := p.buildPersistedFileLocked(p.overrideRate, p.overrideDailyQuota, p.overrideMonthlyQuota, p.overrideBillingDay, nextDisabled)
+	p.mu.RUnlock()
+
+	if err := p.writePolicyFile(candidate); err != nil {
+		return DisabledHostEntry{}, err
+	}
+
 	p.mu.Lock()
 	p.disabledHosts[hostID] = entry
 	p.mu.Unlock()
-
-	if err := p.saveToDisk(); err != nil {
-		return entry, err
-	}
 	return entry, nil
 }
 
-// EnableHost removes hostID from the disabled hosts map and persists the policy file.
+// EnableHost persists removal of hostID from disabled hosts before publishing the change in memory.
 func (p *PolicyManager) EnableHost(hostID string) error {
 	if strings.TrimSpace(hostID) == "" {
 		return errors.New("hostId is required")
 	}
+
+	p.saveMu.Lock()
+	defer p.saveMu.Unlock()
+
+	p.mu.RLock()
+	nextDisabled := make(map[string]DisabledHostEntry, len(p.disabledHosts))
+	for k, v := range p.disabledHosts {
+		if k != hostID {
+			nextDisabled[k] = v
+		}
+	}
+	candidate := p.buildPersistedFileLocked(p.overrideRate, p.overrideDailyQuota, p.overrideMonthlyQuota, p.overrideBillingDay, nextDisabled)
+	p.mu.RUnlock()
+
+	if err := p.writePolicyFile(candidate); err != nil {
+		return err
+	}
+
 	p.mu.Lock()
 	delete(p.disabledHosts, hostID)
 	p.mu.Unlock()
-	return p.saveToDisk()
+	return nil
 }
 
 // WaitRate paces n bytes for hostID according to the active per-host token bucket.
@@ -393,6 +450,26 @@ func (p *PolicyManager) WaitRate(ctx context.Context, hostID string, n int64) (b
 	case <-timer.C:
 		return true, nil
 	case <-ctx.Done():
+		// Refund this cancelled frame's reservation so unsent bytes do not penalize subsequent traffic.
+		b.mu.Lock()
+		cancelNow := p.nowFn()
+		curRate := p.RateBytesPerSec()
+		if curRate <= 0 {
+			curRate = b.lastRate
+		}
+		if curRate > 0 {
+			curBurst := tokenBucketBurst(curRate)
+			if elapsed := cancelNow.Sub(b.lastTime); elapsed > 0 {
+				b.tokens += elapsed.Seconds() * float64(curRate)
+				b.lastTime = cancelNow
+			}
+			b.tokens += float64(n)
+			if b.tokens > curBurst {
+				b.tokens = curBurst
+			}
+			b.lastRate = curRate
+		}
+		b.mu.Unlock()
 		return false, ctx.Err()
 	}
 }
@@ -477,30 +554,28 @@ func (p *PolicyManager) loadFromDisk() error {
 	return nil
 }
 
-func (p *PolicyManager) saveToDisk() error {
-	if p.dataDir == "" {
-		return nil
-	}
-	p.saveMu.Lock()
-	defer p.saveMu.Unlock()
-
-	p.mu.RLock()
+func (p *PolicyManager) buildPersistedFileLocked(rate, daily, monthly *int64, billingDay *int, disabled map[string]DisabledHostEntry) persistedPolicyFile {
 	f := persistedPolicyFile{
 		SchemaVersion:     policySchemaVersion,
 		UpdatedAt:         p.nowFn().UTC().Format(time.RFC3339),
-		RateBytesPerSec:   cloneInt64Ptr(p.overrideRate),
-		DailyQuotaBytes:   cloneInt64Ptr(p.overrideDailyQuota),
-		MonthlyQuotaBytes: cloneInt64Ptr(p.overrideMonthlyQuota),
-		BillingDay:        cloneIntPtr(p.overrideBillingDay),
+		RateBytesPerSec:   cloneInt64Ptr(rate),
+		DailyQuotaBytes:   cloneInt64Ptr(daily),
+		MonthlyQuotaBytes: cloneInt64Ptr(monthly),
+		BillingDay:        cloneIntPtr(billingDay),
 	}
-	if len(p.disabledHosts) > 0 {
-		f.DisabledHosts = make(map[string]DisabledHostEntry, len(p.disabledHosts))
-		for k, v := range p.disabledHosts {
+	if len(disabled) > 0 {
+		f.DisabledHosts = make(map[string]DisabledHostEntry, len(disabled))
+		for k, v := range disabled {
 			f.DisabledHosts[k] = v
 		}
 	}
-	p.mu.RUnlock()
+	return f
+}
 
+func (p *PolicyManager) writePolicyFile(f persistedPolicyFile) error {
+	if p.dataDir == "" {
+		return nil
+	}
 	data, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal admin-policy.json: %w", err)

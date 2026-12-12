@@ -280,6 +280,13 @@ type StatsLedger struct {
 	// and adminHostStats == false; never persisted or exposed.
 	ephemeralDailyHostBytes map[string]int64
 
+	// In-flight quota reservations preventing concurrent pumps from overshooting
+	// monthly or daily hard caps with multiple simultaneous boundary-crossing frames.
+	reservedCycleStart     string
+	reservedMonthBytes     int64
+	reservedDayKey         string
+	reservedHostDailyBytes map[string]int64
+
 	dirty      bool
 	hostsDirty bool
 	everSaved  bool
@@ -293,14 +300,15 @@ func NewStatsLedger(dataDir string, adminHostStats bool, nowFn func() time.Time)
 	now := nowFn().UTC()
 
 	l := &StatsLedger{
-		dataDir:        dataDir,
-		adminHostStats: adminHostStats,
-		nowFn:          nowFn,
-		startedAt:      now,
-		billingDay:     DefaultBillingDay,
-		daily:          make(map[string]*DailyStats),
-		activeHosts:    make(map[uint64]*activeDurationSession),
-		activePairs:    make(map[uint64]*activeDurationSession),
+		dataDir:                dataDir,
+		adminHostStats:         adminHostStats,
+		nowFn:                  nowFn,
+		startedAt:              now,
+		billingDay:             DefaultBillingDay,
+		daily:                  make(map[string]*DailyStats),
+		activeHosts:            make(map[uint64]*activeDurationSession),
+		activePairs:            make(map[uint64]*activeDurationSession),
+		reservedHostDailyBytes: make(map[string]int64),
 	}
 	if adminHostStats {
 		l.hosts = make(map[string]*hostRuntimeRecord)
@@ -395,7 +403,11 @@ func (l *StatsLedger) ensureDayLocked(now time.Time) {
 		if l.ephemeralDailyHostBytes != nil {
 			clear(l.ephemeralDailyHostBytes)
 		}
+		clear(l.reservedHostDailyBytes)
+		l.reservedDayKey = dayKey
 		l.pruneDailyLocked(now)
+	} else if l.reservedDayKey == "" {
+		l.reservedDayKey = dayKey
 	}
 
 	b, ok := l.daily[dayKey]
@@ -436,6 +448,10 @@ func (l *StatsLedger) recomputeMonthLocked(now time.Time) {
 	l.monthKey = now.UTC().Format("2006-01")
 	l.cycleStart = cycleStart
 	l.cycleEnd = cycleEnd
+	if l.reservedCycleStart != cycleStart {
+		l.reservedCycleStart = cycleStart
+		l.reservedMonthBytes = 0
+	}
 	l.monthBytesVal = totalBytes
 	l.monthUpload = up
 	l.monthDownload = down
@@ -502,15 +518,10 @@ func (l *StatsLedger) CurrentMonthBytes() int64 {
 	return l.monthBytesVal
 }
 
-// HostTodayBytes returns a host's current UTC day relay traffic in bytes.
-func (l *StatsLedger) HostTodayBytes(hostID string) int64 {
+func (l *StatsLedger) hostTodayLocked(hostID string) int64 {
 	if hostID == "" {
 		return 0
 	}
-	now := l.now()
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.ensureDayLocked(now)
 	if l.adminHostStats {
 		h, ok := l.hosts[hostID]
 		if !ok {
@@ -522,6 +533,121 @@ func (l *StatsLedger) HostTodayBytes(hostID string) int64 {
 		return 0
 	}
 	return l.ephemeralDailyHostBytes[hostID]
+}
+
+// HostTodayBytes returns a host's current UTC day relay traffic in bytes.
+func (l *StatsLedger) HostTodayBytes(hostID string) int64 {
+	if hostID == "" {
+		return 0
+	}
+	now := l.now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.ensureDayLocked(now)
+	return l.hostTodayLocked(hostID)
+}
+
+// QuotaReservation holds an in-flight monthly/daily quota reservation for a single binary frame.
+type QuotaReservation struct {
+	active     bool
+	hostID     string
+	bytes      int64
+	cycleStart string
+	dayKey     string
+	trackMonth bool
+	trackDaily bool
+}
+
+// ReserveRelayQuota atomically checks monthly and daily hard caps (including in-flight reservations)
+// and reserves n bytes for one frame. At most one boundary-crossing frame is admitted across concurrent
+// pumps before the cap is reached. Returns ("", ok) or a non-empty rejection reason.
+func (l *StatsLedger) ReserveRelayQuota(hostID string, n, monthlyQuota, dailyQuota int64) (QuotaReservation, string) {
+	if n <= 0 || (monthlyQuota <= 0 && dailyQuota <= 0) {
+		return QuotaReservation{
+			hostID:     hostID,
+			bytes:      n,
+			trackDaily: dailyQuota > 0,
+		}, ""
+	}
+	now := l.now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.ensureDayLocked(now)
+
+	if monthlyQuota > 0 && (l.monthBytesVal+l.reservedMonthBytes) >= monthlyQuota {
+		return QuotaReservation{}, "monthly_quota_exceeded"
+	}
+	if dailyQuota > 0 && hostID != "" && (l.hostTodayLocked(hostID)+l.reservedHostDailyBytes[hostID]) >= dailyQuota {
+		return QuotaReservation{}, "daily_quota_exceeded"
+	}
+
+	trackMonth := monthlyQuota > 0
+	if trackMonth {
+		l.reservedMonthBytes += n
+	}
+	trackDaily := dailyQuota > 0 && hostID != ""
+	if trackDaily {
+		l.reservedHostDailyBytes[hostID] += n
+	}
+	return QuotaReservation{
+		active:     true,
+		hostID:     hostID,
+		bytes:      n,
+		cycleStart: l.cycleStart,
+		dayKey:     l.todayKey,
+		trackMonth: trackMonth,
+		trackDaily: trackDaily,
+	}, ""
+}
+
+func (l *StatsLedger) releaseReservationLocked(res QuotaReservation) {
+	if !res.active || res.bytes <= 0 {
+		return
+	}
+	if res.trackMonth && res.cycleStart == l.reservedCycleStart && l.reservedMonthBytes > 0 {
+		l.reservedMonthBytes -= res.bytes
+		if l.reservedMonthBytes < 0 {
+			l.reservedMonthBytes = 0
+		}
+	}
+	if res.trackDaily && res.dayKey == l.reservedDayKey && res.hostID != "" {
+		rem := l.reservedHostDailyBytes[res.hostID] - res.bytes
+		if rem <= 0 {
+			delete(l.reservedHostDailyBytes, res.hostID)
+		} else {
+			l.reservedHostDailyBytes[res.hostID] = rem
+		}
+	}
+}
+
+// ReleaseRelayQuota cancels an uncommitted quota reservation (for example on peer write failure).
+func (l *StatsLedger) ReleaseRelayQuota(res QuotaReservation) {
+	if !res.active {
+		return
+	}
+	l.mu.Lock()
+	l.releaseReservationLocked(res)
+	l.mu.Unlock()
+}
+
+// CommitRelayQuota releases res and atomically records the successfully forwarded bytes.
+func (l *StatsLedger) CommitRelayQuota(res QuotaReservation, upload, download int64) (int64, int64) {
+	total := upload + download
+	if total <= 0 {
+		if res.active {
+			l.ReleaseRelayQuota(res)
+		}
+		return l.CurrentMonthBytes(), 0
+	}
+	now := l.now()
+	nowSec := now.Unix()
+
+	l.mu.Lock()
+	l.ensureDayLocked(now)
+	l.releaseReservationLocked(res)
+	monthTotal, hostToday := l.recordRelayBytesLocked(nowSec, res.hostID, upload, download, res.trackDaily)
+	l.mu.Unlock()
+	return monthTotal, hostToday
 }
 
 // RecordRelayBytes records forwarded binary frame bytes (upload = host->client, download = client->host).
@@ -536,6 +662,13 @@ func (l *StatsLedger) RecordRelayBytes(hostID string, upload, download int64, tr
 
 	l.mu.Lock()
 	l.ensureDayLocked(now)
+	monthTotal, hostToday := l.recordRelayBytesLocked(nowSec, hostID, upload, download, trackEphemeralDaily)
+	l.mu.Unlock()
+	return monthTotal, hostToday
+}
+
+func (l *StatsLedger) recordRelayBytesLocked(nowSec int64, hostID string, upload, download int64, trackEphemeralDaily bool) (int64, int64) {
+	total := upload + download
 
 	l.totals.Upload += upload
 	l.totals.Download += download
@@ -582,9 +715,7 @@ func (l *StatsLedger) RecordRelayBytes(hostID string, upload, download int64, tr
 	}
 
 	l.dirty = true
-	monthTotal := l.monthBytesVal
-	l.mu.Unlock()
-	return monthTotal, hostToday
+	return l.monthBytesVal, hostToday
 }
 
 // RecordCDNBytes records HTTP static/CDN response bytes served on the main listener.
@@ -1186,6 +1317,9 @@ func (l *StatsLedger) Save() error {
 		if err := writeFileAtomic(filepath.Join(l.dataDir, "stats.json"), statsPayload, 0o600); err != nil {
 			l.mu.Lock()
 			l.dirty = true
+			if len(hostsPayload) > 0 {
+				l.hostsDirty = true
+			}
 			l.mu.Unlock()
 			return fmt.Errorf("persist stats.json: %w", err)
 		}

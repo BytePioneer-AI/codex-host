@@ -271,6 +271,7 @@ func (s *Server) handleStandby(w http.ResponseWriter, r *http.Request, hostID st
 		s.mu.Unlock()
 		if h := slot.handoff.Load(); h != nil {
 			h.firstFrameTimer.Stop()
+			h.pair.cancel()
 			h.markDone()
 		}
 	}()
@@ -300,6 +301,7 @@ func (s *Server) handleStandby(w http.ResponseWriter, r *http.Request, hostID st
 			} else if !h.keepalive.Load().isTimedOut() && h.pair.ctx.Err() == nil && !(!h.gotFirstFrame.Load() && h.timedOut.Load()) {
 				handleRelayReadError(err, conn, h.client)
 			}
+			h.pair.cancel()
 			h.markDone()
 			return
 		}
@@ -311,6 +313,7 @@ func (s *Server) handleStandby(w http.ResponseWriter, r *http.Request, hostID st
 				conn.CloseWithCode(CloseBadRequest, "binary_only")
 				h.client.CloseWithCode(CloseBadRequest, "binary_only")
 			}
+			h.pair.cancel()
 			h.markDone()
 			return
 		}
@@ -473,6 +476,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request, hostID st
 				slot.conn.CloseWithCode(CloseTimeout, "first_frame_timeout")
 				if handoff.state.Load() == standbyStateCommitted {
 					client.CloseWithCode(CloseTimeout, "first_frame_timeout")
+					pair.cancel()
 				}
 			}
 		})
@@ -829,13 +833,28 @@ func (s *Server) forwardPairFrame(pair *activePair, hostID string, isUpload bool
 	}
 
 	n := int64(len(data))
-	if throttled, err := s.policy.WaitRate(pair.ctx, hostID, n); err != nil {
+	src.BeginPacing()
+	throttled, waitErr := s.policy.WaitRate(pair.ctx, hostID, n)
+	src.EndPacing()
+	if waitErr != nil {
 		return false
-	} else if throttled {
+	}
+	if throttled {
 		s.stats.RecordRateLimited()
 	}
 
+	monthlyQuota := s.policy.MonthlyQuotaBytes()
+	dailyQuota := s.policy.DailyQuotaBytes()
+	res, rejectReason := s.stats.ReserveRelayQuota(hostID, n, monthlyQuota, dailyQuota)
+	if rejectReason != "" {
+		s.stats.RecordQuotaRejected(hostID)
+		pair.cancel()
+		closePairWithCode(src, dst, CloseTooMany, rejectReason)
+		return false
+	}
+
 	if err := dst.WriteBinary(data); err != nil {
+		s.stats.ReleaseRelayQuota(res)
 		src.CloseWithCode(websocket.CloseGoingAway, "peer_write_error")
 		return false
 	}
@@ -846,44 +865,62 @@ func (s *Server) forwardPairFrame(pair *activePair, hostID string, isUpload bool
 	} else {
 		down = n
 	}
-	dailyQuota := s.policy.DailyQuotaBytes()
-	monthBytes, hostTodayBytes := s.stats.RecordRelayBytes(hostID, up, down, dailyQuota > 0)
+	monthBytes, hostTodayBytes := s.stats.CommitRelayQuota(res, up, down)
 
 	if monthlyQuota := s.policy.MonthlyQuotaBytes(); monthlyQuota > 0 {
 		if monthBytes >= monthlyQuota {
 			s.stats.RecordQuotaRejected(hostID)
 			pair.cancel()
 			closePairWithCode(src, dst, CloseTooMany, "monthly_quota_exceeded")
+			s.closeActivePairsForMonthlyQuota(pair)
 			return false
 		}
 		if monthBytes >= SoftDrainThresholdBytes(monthlyQuota) {
 			s.syncSoftDrainState()
 		}
 	}
-	if dailyQuota > 0 && hostTodayBytes >= dailyQuota {
+	if dailyQuota := s.policy.DailyQuotaBytes(); dailyQuota > 0 && hostTodayBytes >= dailyQuota {
 		s.stats.RecordQuotaRejected(hostID)
 		pair.cancel()
 		closePairWithCode(src, dst, CloseTooMany, "daily_quota_exceeded")
+		s.closeActivePairsForHostDailyQuota(hostID, pair)
 		return false
 	}
 	return true
 }
 
 type pingTracker struct {
-	conn          *wsConn
-	awaitingPong  bool
-	lastPongCount uint64
-	missedPongs   int
+	conn            *wsConn
+	awaitingPong    bool
+	lastPongCount   uint64
+	lastPacingEpoch uint64
+	missedPongs     int
 }
 
 func newPingTracker(conn *wsConn) pingTracker {
 	return pingTracker{
-		conn:          conn,
-		lastPongCount: conn.PongCount(),
+		conn:            conn,
+		lastPongCount:   conn.PongCount(),
+		lastPacingEpoch: conn.PacingEpoch(),
 	}
 }
 
 func (p *pingTracker) tick(timeoutReason, failReason string) (string, bool) {
+	pacing := p.conn.IsPacing()
+	epoch := p.conn.PacingEpoch()
+	if pacing || epoch != p.lastPacingEpoch {
+		// While the reader goroutine is intentionally paused in WaitRate (or just exited it),
+		// incoming pongs wait in the socket buffer. Keep sending pings to detect write errors,
+		// without counting missed pongs against a healthy paced tunnel.
+		p.missedPongs = 0
+		p.lastPongCount = p.conn.PongCount()
+		p.lastPacingEpoch = epoch
+		p.awaitingPong = !pacing
+		if err := p.conn.WritePing(); err != nil {
+			return failReason, false
+		}
+		return "", true
+	}
 	if p.awaitingPong {
 		cur := p.conn.PongCount()
 		if cur != p.lastPongCount {

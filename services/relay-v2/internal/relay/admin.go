@@ -154,13 +154,23 @@ func (s *Server) handleAdminPolicy(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	updated, err := s.policy.UpdateLimits(req.RateBytesPerSec, req.DailyQuotaBytes, req.MonthlyQuotaBytes, req.BillingDay)
+	s.adminPolicyMu.Lock()
+	updated, err := s.policy.UpdateLimitsAndRun(
+		req.RateBytesPerSec,
+		req.DailyQuotaBytes,
+		req.MonthlyQuotaBytes,
+		req.BillingDay,
+		func(committed PolicySnapshot) {
+			s.stats.SetBillingDay(committed.BillingDay)
+		},
+	)
 	if err != nil {
+		s.adminPolicyMu.Unlock()
 		writeAdminJSONError(w, http.StatusInternalServerError, "failed to persist policy: "+err.Error())
 		return
 	}
-	s.stats.SetBillingDay(updated.BillingDay)
 	s.EnforceActiveQuotas()
+	s.adminPolicyMu.Unlock()
 	writeAdminJSON(w, http.StatusOK, updated)
 }
 

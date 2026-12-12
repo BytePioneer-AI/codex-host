@@ -178,6 +178,7 @@ export interface AntigravityAcpTransportOptions {
   command?: string;
   environment?: NodeJS.ProcessEnv;
   skipPermissions?: boolean;
+  initializeTimeoutMs?: number;
   commandTimeoutMs?: number;
   closeTimeoutMs?: number;
   onFault?: (error: AntigravityTransportError) => void;

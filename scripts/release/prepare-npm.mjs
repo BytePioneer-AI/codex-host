@@ -174,16 +174,21 @@ export function npmReleaseBuildCommands(
   platform = process.platform,
   environment = process.env,
   nodePath = process.execPath,
+  { skipJsBuild = false } = {},
 ) {
   return [
-    {
-      label: "TypeScript build",
-      ...npmReleaseCommand(["run", "build:typescript"], platform, environment, nodePath),
-    },
-    {
-      label: "Renderer build",
-      ...npmReleaseCommand(["run", "build:renderer"], platform, environment, nodePath),
-    },
+    ...(skipJsBuild
+      ? []
+      : [
+          {
+            label: "TypeScript build",
+            ...npmReleaseCommand(["run", "build:typescript"], platform, environment, nodePath),
+          },
+          {
+            label: "Renderer build",
+            ...npmReleaseCommand(["run", "build:renderer"], platform, environment, nodePath),
+          },
+        ]),
     {
       label: "Rust release build",
       command: "cargo",
@@ -1243,6 +1248,7 @@ export async function prepareNpmPackage({
   version,
   root = repositoryRoot,
   skipBuild = false,
+  skipJsBuild = false,
 }) {
   if (target.hostPlatform !== process.platform) {
     throw new Error(
@@ -1251,7 +1257,10 @@ export async function prepareNpmPackage({
   }
 
   if (!skipBuild) {
-    for (const command of npmReleaseBuildCommands(target)) await runCommand(command, root);
+    for (const command of npmReleaseBuildCommands(target, undefined, undefined, undefined, {
+      skipJsBuild,
+    }))
+      await runCommand(command, root);
   }
 
   const packageVersion = await resolveNpmPackageVersion(root, version);

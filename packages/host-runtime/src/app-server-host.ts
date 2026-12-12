@@ -1861,7 +1861,12 @@ export class AppServerHost {
           await this.#readFullOfficialDelegationThread(input.threadId),
           this.#options.environment ?? process.env,
         ),
-      sendOfficial: (input) => this.#sendOfficialDelegationThread(input),
+      sendOfficial: (input) =>
+        this.#sendOfficialDelegationThread(input).catch((error: unknown) => {
+          if (error instanceof OfficialAdmissionError && error.code === "busy")
+            throw new DelegationControlError("THREAD_BUSY", error.message, { notStarted: true });
+          throw error;
+        }),
       cancelOfficial: (input) => this.#cancelOfficialDelegationThread(input),
       startOfficial: (input, resolveConfiguration, readParent, role) =>
         this.#startOfficialDelegation(input, resolveConfiguration, readParent, role),

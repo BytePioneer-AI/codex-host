@@ -26,6 +26,10 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { AppServerHost } from "../src/app-server-host.js";
+import {
+  AUTOMATIC_THREAD_DELIVERY,
+  type DelegationControlRegistration,
+} from "../src/delegation-types.js";
 import { ClientChannelEvents } from "../src/client-channel-events.js";
 import { ClientChannelHost } from "../src/client-channel-host.js";
 import { withInjectedText } from "../src/external-thread-side-chat.js";
@@ -504,6 +508,8 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
           };
           state.threads.set(id, thread);
           result = { thread, model: typeof params.model === "string" ? params.model : "gpt-5.4" };
+        } else if (method === "thread/resume") {
+          result = { thread: state.threads.get(String(params.threadId)) ?? null };
         } else if (method === "thread/inject_items") {
           state.injected.push({ threadId: String(params.threadId), items: params.items });
           if (state.holdInjection) {
@@ -702,8 +708,14 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
     ).resolves.toBeNull();
   });
 
-  it("applies one return for concurrent requests on a plugin-linked native chain without starting a Turn", async () => {
-    const fixture = createFixture();
+  it("applies one native return and rejects concurrent automatic delivery as retryable before turn/start", async () => {
+    let delegation!: DelegationControlRegistration;
+    const fixture = createFixture({
+      onDelegationApi(api) {
+        delegation = api;
+        return undefined;
+      },
+    });
     cleanups.push(() => stopFixture(fixture));
     const o = "handoff-origin",
       n = "handoff-successor";
@@ -808,6 +820,13 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
     let concurrent;
     try {
       await vi.waitFor(() => expect(state.injected).toHaveLength(1));
+      await expect(
+        delegation.send({
+          threadId: o,
+          message: "Watch notification",
+          [AUTOMATIC_THREAD_DELIVERY]: true,
+        }),
+      ).rejects.toMatchObject({ code: "THREAD_BUSY" });
       concurrent = await callDesktop(fixture, 7, "turn/start", {
         threadId: o,
         input: [{ type: "text", text: "concurrent" }],

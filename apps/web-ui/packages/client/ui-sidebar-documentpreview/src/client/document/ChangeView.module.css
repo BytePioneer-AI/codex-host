@@ -1,0 +1,19 @@
+.switch {
+  flex: none;
+}
+
+.body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  background: var(--dsw-alias-bg-document-preview);
+  --dsh-diff-inline-padding: 16px;
+  --dsh-diff-body-padding: 6px 0 20px;
+}
+
+.diff {
+  min-height: 100%;
+  margin: 0;
+  border-radius: 0;
+  background: transparent;
+}

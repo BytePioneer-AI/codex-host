@@ -42,6 +42,7 @@ import type {
   MarkdownLinkResolver,
   DiffHunk,
 } from "@deepseek-ai/dsh-client-ui-primitives";
+import type { WorkspaceFileChangeEvidence } from "@deepseek-ai/dsh-api-workspace-files/client";
 import type {} from "@deepseek-ai/dsh-client-ui-layout/client";
 import type { createChatStore } from "../stores.ts";
 import type { ChatKey } from "../locale.ts";
@@ -76,6 +77,8 @@ export type UsePresentation = SnapshotSelectorHook<ChatPresentationPolicy>;
 export interface OpenFileOptions {
   /** 1-based line to reveal; absent = the file's beginning. */
   readonly line?: number;
+  /** Original Chat-card diff evidence to expose beside the file in Sidebar. */
+  readonly change?: WorkspaceFileChangeEvidence;
   /** Hand the original file to the Host operating system's default application. */
   readonly external?: boolean;
   /** Reveal the original file's containing folder on the Host desktop. */

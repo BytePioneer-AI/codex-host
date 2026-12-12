@@ -18,7 +18,7 @@ const DEEPSEEK_API_KEY_REF = "DEEPSEEK_API_KEY";
 const REQUEST_TIMEOUT_MS = 10_000;
 const MAX_BALANCE_ACCOUNTS = 4;
 
-function dshHome(environment: NodeJS.ProcessEnv): string {
+export function dshHome(environment: NodeJS.ProcessEnv): string {
   const configured = environment.DSH_HOME?.trim();
   if (configured) return configured;
   return path.join(environment.HOME || environment.USERPROFILE || os.homedir(), ".dsh");
@@ -195,6 +195,7 @@ export class DeepSeekBalanceCache {
   #value: AccountBalanceSnapshot | null = null;
   #fetchedAt = Number.NEGATIVE_INFINITY;
   #flight: Promise<readonly HarnessAccountSnapshot[]> | undefined;
+  #generation = 0;
   #closed = false;
 
   constructor(
@@ -207,21 +208,34 @@ export class DeepSeekBalanceCache {
     return this.#closed ? null : this.#value;
   }
 
+  /** Clears cached balance and invalidates any in-flight fetch after credential changes. */
+  invalidate(): void {
+    this.#generation += 1;
+    this.#value = null;
+    this.#fetchedAt = Number.NEGATIVE_INFINITY;
+    this.#flight = undefined;
+  }
+
   /** Fresh rows for the settings page; also updates the composer value. */
   inspect(): Promise<readonly HarnessAccountSnapshot[]> {
     if (this.#closed) return Promise.resolve([]);
-    this.#flight ??= this.fetchBalances()
-      .catch(() => [] as readonly HarnessAccountSnapshot[])
-      .then((accounts) => {
-        // A result that arrives after close belongs to no one.
-        if (this.#closed) return [];
-        this.#value = accounts[0]?.balance ?? null;
-        this.#fetchedAt = this.now();
-        return accounts;
-      })
-      .finally(() => {
-        this.#flight = undefined;
-      });
+    if (!this.#flight) {
+      const generation = this.#generation;
+      this.#flight = this.fetchBalances()
+        .catch(() => [] as readonly HarnessAccountSnapshot[])
+        .then((accounts) => {
+          // A result that arrives after close or auth invalidation belongs to no one.
+          if (this.#closed || generation !== this.#generation) return [];
+          this.#value = accounts[0]?.balance ?? null;
+          this.#fetchedAt = this.now();
+          return accounts;
+        })
+        .finally(() => {
+          if (generation === this.#generation) {
+            this.#flight = undefined;
+          }
+        });
+    }
     return this.#flight;
   }
 

@@ -23,6 +23,12 @@ import {
   WEB_OPEN_METHOD,
   CREDENTIAL_IMPORTS_METHOD,
   credentialImportsParamsSchema,
+  HARNESS_AUTH_METHOD,
+  harnessAuthParamsSchema,
+  harnessAuthStatusSchema,
+  HERMES_SOLSTICE_METHOD,
+  hermesSolsticeParamsSchema,
+  hermesSolsticeStatusSchema,
   EXTENSION_AUTO_STAR_GET_METHOD,
   EXTENSION_AUTO_STAR_SET_METHOD,
   extensionAutoStarGetParamsSchema,
@@ -74,6 +80,7 @@ import {
   sessionsRecycleResultSchema,
   USAGE_STATISTICS_METHOD,
   usageStatisticsParamsSchema,
+  type HarnessAuthParams,
   type HarnessModelCatalog,
   type HarnessAccountInspectResult,
   type HarnessPluginDescriptor,
@@ -148,6 +155,7 @@ export interface DesktopControlRequestHost {
     refresh?: boolean,
     allowCredentialRefresh?: boolean,
   ): Promise<HarnessAccountInspectResult>;
+  notifyHarnessAuthChanged(harnessId: string): void;
   recycleSessions(params: SessionsRecycleParams): Promise<SessionsRecycleResult>;
   readonly releaseAnnouncement: HostReleaseAnnouncement | undefined;
   readonly productTelemetry: HostProductTelemetry | undefined;
@@ -165,6 +173,39 @@ export interface DesktopControlRequestHost {
   handleSessionImport(request: JsonRpcRequest): Promise<void>;
 }
 
+const AUTH_SECRET_PATTERNS: readonly RegExp[] = [
+  /Bearer\s+[A-Za-z0-9._~+/-]+=*/giu,
+  /\b(?:sk|xai|ghp|gho|ghu|ghs|ghr|AIza|ya29)[-_A-Za-z0-9]{8,}\b/gu,
+  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/gu,
+  /([?&](?:code|token|access_token|refresh_token|api_key|secret|password|key)=)[^&\s]+/giu,
+  /((?:api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password|token)\s*[:=]\s*["']?)[^\s"',;]+/giu,
+];
+
+function sanitizeAuthErrorMessage(error: unknown, params: HarnessAuthParams): string {
+  const raw = error instanceof Error ? error.message : "";
+  if (!raw.trim()) return "Harness authentication operation failed";
+  let sanitized = raw.replace(/[\r\n\t]+/gu, " ").trim();
+  const submittedSecrets =
+    params.action === "loginStart"
+      ? Object.values(params.secrets ?? {})
+      : params.action === "loginSubmit"
+        ? [params.input]
+        : [];
+  for (const secret of submittedSecrets) {
+    const trimmed = secret.trim();
+    if (trimmed.length >= 3) {
+      sanitized = sanitized.split(trimmed).join("[redacted]");
+    }
+  }
+  for (const pattern of AUTH_SECRET_PATTERNS) {
+    sanitized = sanitized.replace(pattern, (match, prefix?: string) =>
+      typeof prefix === "string" ? `${prefix}[redacted]` : "[redacted]",
+    );
+  }
+  sanitized = sanitized.slice(0, 512).trim();
+  return sanitized || "Harness authentication operation failed";
+}
+
 /**
  * Host-level Desktop requests that are not about one Thread: Harness preferences, display and
  * launch settings, accounts, installation, plugin list, usage statistics, updates and announcements.
@@ -173,6 +214,7 @@ export class DesktopControlRequests {
   readonly #host: DesktopControlRequestHost;
   readonly #installationTasks = new HarnessInstallationTasks();
   readonly #codexInstallationTasks = new CodexInstallationTasks();
+  readonly #authAuthenticated = new Map<string, boolean>();
 
   constructor(host: DesktopControlRequestHost) {
     this.#host = host;
@@ -563,6 +605,112 @@ export class DesktopControlRequests {
               request,
               -32077,
               "Credential operation failed. Check the source login, choose an unused Provider name, and verify Pi configuration access.",
+            ),
+          );
+        }
+      });
+      return true;
+    }
+    if (request.method === HARNESS_AUTH_METHOD) {
+      this.#host.dispatchReply(request, async () => {
+        const params = harnessAuthParamsSchema.safeParse(request.params);
+        if (!params.success) {
+          await this.#host.writeJson(
+            rpcError(request, -32602, "Invalid Harness authentication request"),
+          );
+          return;
+        }
+        await this.#host.waitForPlugins();
+        const { harnessId } = params.data;
+        const adapter = this.#host.externalAdapters.get(harnessId);
+        if (!adapter?.auth) {
+          await this.#host.writeJson(
+            rpcError(
+              request,
+              -32078,
+              `Harness in-app authentication is unavailable for '${harnessId}'`,
+            ),
+          );
+          return;
+        }
+        try {
+          const activeInstallation = this.#installationTasks.activeAction(harnessId);
+          const handled = await adapter.auth.handle(params.data);
+          const result = harnessAuthStatusSchema.parse({
+            ...handled,
+            ...(activeInstallation ? { activeInstallation } : {}),
+          });
+          const previousAuthenticated = this.#authAuthenticated.get(harnessId);
+          this.#authAuthenticated.set(harnessId, result.authenticated);
+          const authChanged =
+            params.data.action === "switchAccount" ||
+            params.data.action === "logout" ||
+            params.data.action === "loginSubmit" ||
+            (params.data.action === "loginStart" &&
+              (!result.activeLogin || result.activeLogin.state === "succeeded")) ||
+            (params.data.action === "loginStatus" &&
+              (result.activeLogin?.state === "succeeded" ||
+                (previousAuthenticated !== undefined &&
+                  previousAuthenticated !== result.authenticated) ||
+                (!result.activeLogin && result.authenticated && previousAuthenticated !== true)));
+          if (authChanged) {
+            this.#host.notifyHarnessAuthChanged(harnessId);
+          }
+          await this.#host.writeJson(
+            rpcEnvelope(request, { result: jsonValueSchema.parse(result) }),
+          );
+        } catch (error) {
+          await this.#host.writeJson(
+            rpcError(request, -32077, sanitizeAuthErrorMessage(error, params.data)),
+          );
+        }
+      });
+      return true;
+    }
+    if (request.method === HERMES_SOLSTICE_METHOD) {
+      this.#host.dispatchReply(request, async () => {
+        const params = hermesSolsticeParamsSchema.safeParse(request.params);
+        if (!params.success) {
+          await this.#host.writeJson(rpcError(request, -32602, "Invalid Hermes Solstice request"));
+          return;
+        }
+        await this.#host.waitForPlugins();
+        const adapter = [...this.#host.externalAdapters.values()].find(
+          (candidate) => candidate.solstice !== undefined,
+        );
+        if (!adapter?.solstice) {
+          await this.#host.writeJson(
+            rpcEnvelope(request, {
+              result: jsonValueSchema.parse(
+                hermesSolsticeStatusSchema.parse({
+                  phase: "unavailable",
+                  pluginInstalled: false,
+                  authenticated: false,
+                  models: [],
+                }),
+              ),
+            }),
+          );
+          return;
+        }
+        try {
+          const activeInstallation = this.#installationTasks.activeAction("hermes");
+          const handled = await adapter.solstice.handle(params.data);
+          const result = hermesSolsticeStatusSchema.parse({
+            ...handled,
+            ...(activeInstallation ? { activeInstallation } : {}),
+          });
+          await this.#host.writeJson(
+            rpcEnvelope(request, { result: jsonValueSchema.parse(result) }),
+          );
+        } catch (error) {
+          await this.#host.writeJson(
+            rpcError(
+              request,
+              -32077,
+              error instanceof Error && error.message
+                ? error.message
+                : "Hermes Solstice operation failed",
             ),
           );
         }

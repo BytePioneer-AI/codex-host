@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type {
   HarnessAdapter,
+  HarnessAuthCapability,
   HarnessError,
   HarnessInspection,
   HarnessResult,
@@ -54,12 +55,15 @@ import { QoderSessionImport } from "./qoder-session-import.js";
 import { createQoderUsageStatistics } from "./qoder-usage-statistics.js";
 
 import { QODER_RUNTIMES, qoderAuthForEnvironment, type QoderVariant } from "./qoder-runtime.js";
+import { createQoderAuth, type QoderAuthController, type QoderSpawnLogin } from "./qoder-auth.js";
 
 export interface QoderAdapterOptions {
   variant?: QoderVariant;
   commandOverride?: string;
   environment?: Record<string, string | undefined>;
+  authSlotsDir?: string;
   platform?: NodeJS.Platform;
+  spawnLogin?: QoderSpawnLogin;
   queryFactory?: QoderQueryFactory;
   forkSession?: (sessionId: string, options?: ForkSessionOptions) => Promise<ForkSessionResult>;
   getSessionMessages?: (
@@ -88,6 +92,8 @@ type QoderInspection =
 export class QoderAdapter implements HarnessAdapter {
   readonly normalizeStoredModelRef = normalizeStoredQoderModelRef;
   readonly harnessId: HarnessId;
+  readonly auth: HarnessAuthCapability;
+  readonly #auth: QoderAuthController;
   readonly #variant: QoderVariant;
   readonly commandCatalog = QODER_FALLBACK_COMMAND_CATALOG;
   readonly liveCommandCatalog = true;
@@ -154,6 +160,23 @@ export class QoderAdapter implements HarnessAdapter {
       options.resolveExecutable ??
       ((input, dependencies) =>
         resolveQoderExecutable({ ...input, variant: this.#variant }, dependencies));
+    this.#auth = createQoderAuth({
+      variant: this.#variant,
+      ...(options.authSlotsDir ? { authSlotsDir: options.authSlotsDir } : {}),
+      environment: this.#environment,
+      resolveExecutable: () =>
+        this.#resolveExecutable({
+          ...(this.#commandOverride ? { command: this.#commandOverride } : {}),
+          environment: this.#environment as NodeJS.ProcessEnv,
+          platform: this.#platform,
+        }),
+      ...(options.spawnLogin ? { spawnLogin: options.spawnLogin } : {}),
+      onAuthChanged: () => {
+        this.#inspections.clear();
+        this.#inFlightInspections.clear();
+      },
+    });
+    this.auth = this.#auth;
   }
 
   /** Leases a daemon owning this launch config, or undefined when daemons are not managed. */
@@ -175,12 +198,13 @@ export class QoderAdapter implements HarnessAdapter {
   #probeLaunchOptions(
     lease: QoderDaemonLease | undefined,
     executable: string | undefined,
+    environment: Record<string, string | undefined>,
   ): Partial<QoderOptions> {
     if (lease) return { daemon: lease.daemon };
     return {
       ...(executable ? { pathToQoderCLIExecutable: executable } : {}),
-      env: this.#environment,
-      auth: qoderAuthForEnvironment(this.#variant, this.#environment),
+      env: environment,
+      auth: qoderAuthForEnvironment(this.#variant, environment),
     };
   }
 
@@ -189,20 +213,21 @@ export class QoderAdapter implements HarnessAdapter {
     let lease: QoderDaemonLease | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
+      const environment = qoderEnvironment(await this.#auth.resolveEnvironment(this.#environment));
       const executable = this.#resolveExecutable({
         ...(this.#commandOverride ? { command: this.#commandOverride } : {}),
-        environment: this.#environment as NodeJS.ProcessEnv,
+        environment: environment as NodeJS.ProcessEnv,
         platform: this.#platform,
       });
       lease = await this.#leaseDaemon({
-        environment: this.#environment,
+        environment,
         pathToQoderCLIExecutable: executable,
       });
       probe = this.#queryFactory({
         prompt: "",
         options: {
           cwd: process.cwd(),
-          ...this.#probeLaunchOptions(lease, executable),
+          ...this.#probeLaunchOptions(lease, executable, environment),
         },
       });
       return await Promise.race([
@@ -248,9 +273,12 @@ export class QoderAdapter implements HarnessAdapter {
 
     const task = Promise.resolve().then(async (): Promise<QoderInspection> => {
       try {
+        const environment = qoderEnvironment(
+          await this.#auth.resolveEnvironment(this.#environment),
+        );
         const executable = this.#resolveExecutable({
           ...(this.#commandOverride ? { command: this.#commandOverride } : {}),
-          environment: this.#environment as NodeJS.ProcessEnv,
+          environment: environment as NodeJS.ProcessEnv,
           platform: this.#platform,
         });
 
@@ -270,7 +298,7 @@ export class QoderAdapter implements HarnessAdapter {
           let lease: QoderDaemonLease | undefined;
           try {
             lease = await this.#leaseDaemon({
-              environment: this.#environment,
+              environment,
               pathToQoderCLIExecutable: executable,
             });
             const controller = new AbortController();
@@ -282,7 +310,7 @@ export class QoderAdapter implements HarnessAdapter {
                 stderr: (chunk) => {
                   stderr = (stderr + chunk).slice(-8192);
                 },
-                ...this.#probeLaunchOptions(lease, executable),
+                ...this.#probeLaunchOptions(lease, executable, environment),
               },
             });
             try {
@@ -307,8 +335,8 @@ export class QoderAdapter implements HarnessAdapter {
               qoderLoginRequired(stderr + (lease?.stderr() ?? "")) ||
               (error instanceof Error &&
                 error.message === "Transport closed" &&
-                qoderAuthForEnvironment(this.#variant, this.#environment).type === "qodercli" &&
-                (await checkQoderLogin(executable, this.#environment, input?.cwd)));
+                qoderAuthForEnvironment(this.#variant, environment).type === "qodercli" &&
+                (await checkQoderLogin(executable, environment, input?.cwd)));
             const result: QoderInspection = {
               status: "unavailable",
               error: needsLogin
@@ -407,7 +435,9 @@ export class QoderAdapter implements HarnessAdapter {
       }
       permissionModeId = harnessPermissionModeIdSchema.parse("bypassPermissions");
     }
-    const environment = qoderEnvironment(input.environment ?? this.#environment);
+    const environment = qoderEnvironment(
+      await this.#auth.resolveEnvironment(this.#environment, input.environment),
+    );
     let pathToQoderCLIExecutable: string | undefined;
     try {
       pathToQoderCLIExecutable = this.#resolveExecutable({
@@ -653,7 +683,11 @@ export class QoderAdapter implements HarnessAdapter {
     this.#sessions.clear();
     this.#inspections.clear();
     this.#inFlightInspections.clear();
-    await Promise.all([this.sessionImport.close(), ...sessions.map((s) => s.close())]);
+    await Promise.all([
+      this.sessionImport.close(),
+      Promise.resolve(this.#auth.dispose?.()),
+      ...sessions.map((s) => s.close()),
+    ]);
     await this.#daemons?.close();
     await Promise.all(inspections);
   }

@@ -1,17 +1,27 @@
-import type {
-  CodexAccountChanged,
-  CodexAccountListResult,
-  CodexAccountSummary,
-  CodexAccountUsageParams,
-  CodexAccountUsageResult,
-  HarnessPluginDescriptor,
-  HarnessPluginListResult,
+import {
+  harnessIdSchema,
+  type CodexAccountChanged,
+  type CodexAccountListResult,
+  type CodexAccountSummary,
+  type CodexAccountUsageParams,
+  type CodexAccountUsageResult,
+  type HarnessId,
+  type HarnessPluginDescriptor,
+  type HarnessPluginListResult,
 } from "@codexhost/shared-contracts";
 
+import { rendererAgentLabel } from "../renderer-agent-icon.js";
 import {
   mountCredentialImports,
   type RendererCredentialImportClient,
 } from "./credential-imports.js";
+import { requestConnectionsPageFocus } from "./connections-page.js";
+import {
+  mountHarnessAuthAccountsSection,
+  type HarnessAuthCandidate,
+  type RendererHarnessAuthClient,
+} from "./harness-auth.js";
+import { mountHermesSolsticeCard, type RendererHermesSolsticeClient } from "./hermes-solstice.js";
 import { codexAccountDisplayName } from "../renderer-codex-account-options.js";
 import {
   accountListFocusRestorer,
@@ -29,7 +39,11 @@ import type { RendererSettingsMessages } from "./localization.js";
 import { shouldApplyCodexAccountSnapshot } from "../renderer-codex-account-state.js";
 
 export interface RendererCodexAccountClient
-  extends RendererHarnessAccountClient, RendererCredentialImportClient {
+  extends
+    RendererHarnessAccountClient,
+    RendererHarnessAuthClient,
+    RendererCredentialImportClient,
+    RendererHermesSolsticeClient {
   listHarnessPlugins?(): Promise<HarnessPluginListResult>;
   listCodexAccounts(): Promise<CodexAccountListResult>;
   refreshCodexAccounts?(): Promise<CodexAccountListResult>;
@@ -123,6 +137,8 @@ export function createAccountsSettingsPage(
       privacyToggle.addEventListener("click", () => {
         hideEmails = !hideEmails;
         updatePrivacyToggle();
+        harnessAuthSection.setHideEmails(hideEmails);
+        hermesSolstice.setHideEmails(hideEmails);
         credentialImports.setHideEmails(hideEmails);
         render();
       });
@@ -130,6 +146,8 @@ export function createAccountsSettingsPage(
         usageByAccountId.clear();
         loadUsage(accounts);
         void harnessAccounts?.refresh(true);
+        void harnessAuthSection.refresh(true);
+        void hermesSolstice.refresh(true);
         void credentialImports.refresh();
       });
       search.addEventListener("input", () => render());
@@ -140,6 +158,45 @@ export function createAccountsSettingsPage(
       list.append(table);
       let plugins: readonly HarnessPluginDescriptor[] = [];
       const pluginFor = (id: string) => plugins.find((plugin) => plugin.id === id);
+      const harnessAuthSection = mountHarnessAuthAccountsSection(
+        context.content,
+        context.signal,
+        getClient,
+        messages.harnessAuth,
+        {
+          onAuthChanged: () => {
+            void harnessAccounts.refresh(true);
+          },
+          onSupportedChanged: () => {
+            render();
+          },
+          ...(context.navigateToPage
+            ? {
+                onNavigateToHarness: (harnessId: HarnessId) => {
+                  requestConnectionsPageFocus(harnessId);
+                  context.navigateToPage?.("connections");
+                },
+              }
+            : {}),
+        },
+      );
+      const hermesSolstice = mountHermesSolsticeCard(
+        context.content,
+        context.signal,
+        getClient,
+        messages.hermesSolstice,
+        {
+          pluginFor,
+          ...(context.navigateToPage
+            ? {
+                onNavigateToHermes: () => {
+                  requestConnectionsPageFocus("hermes");
+                  context.navigateToPage?.("connections");
+                },
+              }
+            : {}),
+        },
+      );
       const credentialImports = mountCredentialImports(
         context.content,
         context.signal,
@@ -148,7 +205,15 @@ export function createAccountsSettingsPage(
         () => render(),
         pluginFor,
       );
-      context.content.append(header, status, toolbar, list, credentialImports.section);
+      context.content.append(
+        header,
+        status,
+        toolbar,
+        list,
+        harnessAuthSection.section,
+        hermesSolstice.section,
+        credentialImports.section,
+      );
       const stopCountdowns = mountAccountResetCountdowns(list, messages, context.signal);
 
       let accounts: readonly CodexAccountSummary[] = [];
@@ -221,6 +286,18 @@ export function createAccountsSettingsPage(
           );
         }
         for (const account of visibleHarnessAccounts) {
+          let manageAction: HTMLButtonElement | null = null;
+          if (harnessAuthSection.supports(account.harnessId)) {
+            manageAction = document.createElement("button");
+            manageAction.type = "button";
+            manageAction.dataset.harnessAuthManage = account.harnessId;
+            manageAction.className =
+              "inline-flex cursor-pointer items-center gap-1 rounded-md border border-settings-border bg-settings-surface px-2 py-0.5 text-[11px] leading-4 font-medium text-settings-muted transition-colors hover:bg-settings-hover hover:text-settings-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-settings-focus";
+            manageAction.textContent = messages.harnessAuth.manageAction;
+            manageAction.addEventListener("click", () => {
+              harnessAuthSection.focusHarness(account.harnessId);
+            });
+          }
           body.append(
             ...renderHarnessAccountRows(
               document,
@@ -233,6 +310,7 @@ export function createAccountsSettingsPage(
               ),
               hideEmails,
               pluginFor(account.harnessId),
+              manageAction,
             ),
           );
         }
@@ -349,7 +427,32 @@ export function createAccountsSettingsPage(
       } catch {
         // The page remains usable through list and refresh.
       }
-      const harnessAccounts = createHarnessAccounts(context.signal, getClient, render);
+      const syncHarnessAuthCandidates = (): void => {
+        const byId = new Map<HarnessId, HarnessAuthCandidate>();
+        for (const account of harnessAccounts.accounts) {
+          const parsed = harnessIdSchema.safeParse(account.harnessId);
+          if (!parsed.success || byId.has(parsed.data)) continue;
+          const plugin = pluginFor(parsed.data);
+          byId.set(parsed.data, {
+            id: parsed.data,
+            name: account.harnessName || rendererAgentLabel(parsed.data, plugin),
+            ...(plugin ? { plugin } : {}),
+          });
+        }
+        for (const plugin of plugins) {
+          if (plugin.kind === "usage" || byId.has(plugin.id)) continue;
+          byId.set(plugin.id, {
+            id: plugin.id,
+            name: rendererAgentLabel(plugin.id, plugin),
+            plugin,
+          });
+        }
+        harnessAuthSection.setCandidates([...byId.values()]);
+      };
+      const harnessAccounts = createHarnessAccounts(context.signal, getClient, () => {
+        syncHarnessAuthCandidates();
+        render();
+      });
       try {
         unsubscribeHarnessAccounts = getClient()?.subscribeHarnessAccounts?.(() => {
           // The Host refreshed its cache: read it back without asking for another probe.
@@ -364,14 +467,18 @@ export function createAccountsSettingsPage(
         .then(({ plugins: next }) => {
           if (context.signal.aborted || getClient() !== directoryClient) return;
           plugins = next;
+          syncHarnessAuthCandidates();
           render();
+          hermesSolstice.render();
           void credentialImports.refresh();
         })
         .catch(() => undefined);
       void harnessAccounts.refresh();
+      void hermesSolstice.refresh();
       void credentialImports.refresh();
       load();
       return () => {
+        harnessAuthSection.dispose();
         stopCountdowns();
         unsubscribeAccounts?.();
         unsubscribeHarnessAccounts?.();

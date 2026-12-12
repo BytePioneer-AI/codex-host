@@ -15,6 +15,7 @@ import {
   validateHostApprovalResponse,
   validateHostQuestionResponse,
   type HarnessAdapter,
+  type HarnessAuthCapability,
   type HarnessCommandCapability,
   type HarnessError,
   type HarnessInspection,
@@ -66,6 +67,7 @@ import {
   type NativeSessionRef,
   type NativeTurnRef,
 } from "@codexhost/shared-contracts";
+import { AntigravityAuthController, type AntigravityAuthDependencies } from "./antigravity-auth.js";
 import { AntigravityAcpTransport } from "./acp-transport.js";
 import {
   ANTIGRAVITY_MIN_ACP_VERSION,
@@ -163,6 +165,8 @@ export const antigravitySessionCapabilities: HarnessSessionCapabilities = {
 export interface AntigravityAdapterOptions {
   command?: string;
   environment?: NodeJS.ProcessEnv;
+  authSlotsDir?: string;
+  authDependencies?: AntigravityAuthDependencies;
   inspectTimeoutMs?: number;
   commandTimeoutMs?: number;
   closeTimeoutMs?: number;
@@ -2560,6 +2564,7 @@ function mergePromptUsage(
 
 export class AntigravityAdapter implements HarnessAdapter {
   readonly harnessId = harnessId;
+  readonly auth: HarnessAuthCapability;
   readonly commandCatalog = ANTIGRAVITY_COMMAND_CATALOG;
   readonly liveCommandCatalog = true;
   readonly normalizeStoredModelRef = normalizeAntigravityStoredModelRef;
@@ -2575,13 +2580,35 @@ export class AntigravityAdapter implements HarnessAdapter {
   #quota: AntigravityQuotaReading | null = null;
   #quotaFetchedAt = Number.NEGATIVE_INFINITY;
   #quotaFailureCount = 0;
+  #quotaGeneration = 0;
   #quotaRefresh: Promise<AntigravityQuotaReading | null> | undefined;
   #quotaRefreshForce = false;
   #quotaCwd = process.cwd();
   constructor(readonly options: AntigravityAdapterOptions = {}) {
     this.#environment = options.environment ?? process.env;
+    this.auth = new AntigravityAuthController({
+      ...(options.command ? { command: options.command } : {}),
+      environment: this.#environment,
+      ...(options.authSlotsDir ? { authSlotsDir: options.authSlotsDir } : {}),
+      ...(options.authDependencies ? { dependencies: options.authDependencies } : {}),
+      hasActiveTurn: () => [...this.#sessions].some((session) => session.hasActiveTurn),
+      closeIdleSessions: async () => {
+        const sessions = [...this.#sessions];
+        await Promise.all(sessions.map((session) => session.close()));
+      },
+      onAuthChanged: () => this.#invalidateAuthCaches(),
+    });
     this.sessionImport = new AntigravitySessionImport(this.#environment);
     this.usageStatistics = createAntigravityUsageStatistics(this.#environment);
+  }
+  #invalidateAuthCaches(): void {
+    this.#cache.clear();
+    this.#inflight.clear();
+    this.#quotaGeneration += 1;
+    this.#quota = null;
+    this.#quotaFetchedAt = Number.NEGATIVE_INFINITY;
+    this.#quotaFailureCount = 0;
+    this.#quotaRefreshForce = false;
   }
   #knownCatalog(cwd: string): HarnessModelCatalog | undefined {
     const exact = this.#cache.get(`${path.resolve(cwd)}\0catalog`);
@@ -2894,6 +2921,7 @@ export class AntigravityAdapter implements HarnessAdapter {
       }
     }
     if (force) this.#quotaRefreshForce = true;
+    const generation = this.#quotaGeneration;
     const flight = (this.#quotaRefresh ??= (async () => {
       const command = resolveAntigravityExecutable({
         ...(this.options.command ? { command: this.options.command } : {}),
@@ -2915,7 +2943,7 @@ export class AntigravityAdapter implements HarnessAdapter {
             ),
           )
         : null;
-      if (!this.#closed) {
+      if (!this.#closed && generation === this.#quotaGeneration) {
         if (quota) {
           this.#quota = quota;
           this.#quotaFailureCount = 0;
@@ -2927,9 +2955,9 @@ export class AntigravityAdapter implements HarnessAdapter {
           );
         }
       }
-      return this.#closed ? null : quota;
+      return this.#closed || generation !== this.#quotaGeneration ? null : quota;
     })().finally(() => {
-      if (!this.#closed) this.#quotaFetchedAt = Date.now();
+      if (!this.#closed && generation === this.#quotaGeneration) this.#quotaFetchedAt = Date.now();
       this.#quotaRefresh = undefined;
       this.#quotaRefreshForce = false;
     }));
@@ -2960,10 +2988,12 @@ export class AntigravityAdapter implements HarnessAdapter {
     this.#abort.abort();
     this.#cache.clear();
     this.#inflight.clear();
+    this.#quotaGeneration += 1;
     this.#quota = null;
     this.#quotaFetchedAt = Number.NEGATIVE_INFINITY;
     this.#quotaFailureCount = 0;
     this.#quotaRefreshForce = false;
+    await Promise.resolve(this.auth.dispose?.()).catch(() => undefined);
     await Promise.all([...this.#sessions].map((session) => session.close()));
     this.#sessions.clear();
   }

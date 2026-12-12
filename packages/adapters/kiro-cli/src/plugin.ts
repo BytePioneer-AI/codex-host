@@ -14,6 +14,7 @@ export function createHarnessAdapter(context: HarnessPluginContext): KiroAdapter
         ? { command: environment[CODEXHOST_KIRO_COMMAND] }
         : {}),
       environment,
+      ...(context.authSlotsDir ? { authSlotsDir: context.authSlotsDir } : {}),
     }),
     {
       installation: createKiroInstallation(environment, environment[CODEXHOST_KIRO_COMMAND]),

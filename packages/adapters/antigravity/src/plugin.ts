@@ -71,6 +71,7 @@ export function createHarnessAdapter(context: HarnessPluginContext): HarnessAdap
     ? Object.assign(
         new BrokeredHarnessAdapter({
           harnessId: "antigravity",
+          auth: true,
           sessionImport: true,
           refreshNativeCredits: true,
           forwardDelegationEnvironment: true,
@@ -91,6 +92,7 @@ export function createHarnessAdapter(context: HarnessPluginContext): HarnessAdap
           ? { command: environment[ANTIGRAVITY_COMMAND_ENV] }
           : {}),
         environment: antigravityProcessEnvironment(environment, context.platform),
+        ...(context.authSlotsDir ? { authSlotsDir: context.authSlotsDir } : {}),
       });
   return Object.assign(adapter, {
     install: createHarnessInstaller(environment, {

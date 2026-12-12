@@ -2328,6 +2328,7 @@ export class AppServerHost {
       attachUsageStatistics: () => this.#attachUsageStatistics(),
       inspectHarnessAccount: (adapter, refresh, allowCredentialRefresh) =>
         this.#inspectHarnessAccount(adapter, refresh, allowCredentialRefresh),
+      notifyHarnessAuthChanged: (harnessId) => this.notifyHarnessAuthChanged(harnessId),
       recycleSessions: (params) => this.recycleSessions(params),
       releaseAnnouncement: options.releaseAnnouncement,
       productTelemetry: options.productTelemetry,
@@ -2504,13 +2505,19 @@ export class AppServerHost {
   }
 
   #pluginContext(): HarnessPluginContext {
-    return (
-      this.#options.pluginContext ?? {
-        environment: this.#options.environment ?? process.env,
-        platform: process.platform,
-        managedRemoteHost: false,
-      }
-    );
+    if (this.#options.pluginContext) return this.#options.pluginContext;
+    const environment = this.#options.environment ?? process.env;
+    return {
+      environment,
+      platform: process.platform,
+      managedRemoteHost: false,
+      authSlotsDir: path.join(
+        environment.CODEXHOST_DATA_DIR
+          ? path.resolve(environment.CODEXHOST_DATA_DIR)
+          : path.join(os.homedir(), ".codexhost"),
+        "auth-slots",
+      ),
+    };
   }
 
   async #applyHarnessEnablement(id: HarnessId, enabled: boolean): Promise<void> {
@@ -2600,7 +2607,9 @@ export class AppServerHost {
     const results = await Promise.allSettled([
       this.#plugins?.close(),
       ...[...new Set(this.#options.externalAdapters?.values())].map((adapter) =>
-        Promise.resolve().then(() => adapter.close()),
+        Promise.resolve()
+          .then(() => adapter.auth?.dispose?.())
+          .finally(() => adapter.close()),
       ),
     ]);
     for (const result of results) {
@@ -2622,6 +2631,24 @@ export class AppServerHost {
     void this.#writer
       .json({ method: ROLES_CHANGED_EVENT, params: {} })
       .catch((error: unknown) => this.#diagnose(error));
+  }
+
+  notifyHarnessAuthChanged(harnessId: string): void {
+    const externalId = harnessId as ExternalHarnessId;
+    void this.#options.availabilityCache?.invalidate(harnessId);
+    this.#accountInspections.invalidate(harnessId as HarnessId);
+    invalidateHarnessInstallationCache(harnessId, this.#externalAdapters.get(externalId));
+    this.#memberHarnessInspector?.invalidate(harnessId as HarnessId);
+    this.clientEvents.harnessInspectionChanged(harnessId);
+    void this.#writer
+      .json({ method: HARNESS_INSPECTION_CHANGED_METHOD, params: { harnessId } })
+      .catch((error: unknown) => this.#diagnose(error));
+    if (this.#externalAdapters.has(externalId)) {
+      void this.recycleSessions({
+        harnessId: harnessId as HarnessId,
+        refreshAccount: true,
+      }).catch((error: unknown) => this.#diagnose(error));
+    }
   }
 
   async run(): Promise<number> {

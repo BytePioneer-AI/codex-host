@@ -9,6 +9,7 @@ import {
   HarnessOutputChannel,
   parseHostUsage,
   type HarnessAdapter,
+  type HarnessAuthCapability,
   type HarnessCommandAccepted,
   type HarnessCommandCapability,
   type HarnessCommandInvocation,
@@ -46,6 +47,9 @@ import {
   type HarnessId,
   harnessAccountSnapshotSchema,
   type HarnessAccountSnapshot,
+  harnessAuthStatusSchema,
+  type HarnessAuthParams,
+  type HarnessAuthStatus,
   accountCreditsSnapshotSchema,
   type AccountCreditsSnapshot,
   harnessInspectionSchema,
@@ -224,6 +228,8 @@ class HarnessNotInstalledError extends Error {}
 const BROKER_NOT_RUNNING_CODES = new Set(["ENOENT", "ECONNREFUSED"]);
 const BROKER_START_TIMEOUT_MS = 15_000;
 const BROKER_START_POLL_MS = 250;
+/** Longer timeout for mutating auth RPCs (e.g. macOS Keychain first-time unlock prompts). */
+const BROKER_AUTH_MUTATION_TIMEOUT_MS = 60_000;
 
 function classifyConnectFailure(error: unknown): Error {
   if (error instanceof BrokerNotRunningError) return error;
@@ -421,6 +427,14 @@ class BrokerConnection {
       throw new Error("Aqua Harness broker request limit exceeded");
     }
     this.#requestCount += 1;
+    if (method === "adapter.auth.handle") {
+      // Interactive auth RPCs run off state.queue on the server so they never block sessions or loginCancel.
+      try {
+        return await this.#sendRequest(method, params, timeoutMs);
+      } finally {
+        this.#requestCount -= 1;
+      }
+    }
     const previous = this.#requestQueue;
     const next = Promise.withResolvers<void>();
     this.#requestQueue = next.promise;
@@ -809,6 +823,7 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
   readonly commandCatalog?: HarnessCommandCatalog;
   readonly liveCommandCatalog?: boolean;
   readonly harnessId: HarnessId;
+  readonly auth?: HarnessAuthCapability;
   readonly availabilityTimeoutMs?: number;
   readonly #availabilityRequestTimeoutMs?: number;
   readonly sessionImport?: HarnessSessionImportCapability;
@@ -867,6 +882,8 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
       refreshNativeCredits?: boolean;
       /** Enable only when the plugin implements native Session import in its broker. */
       sessionImport?: boolean;
+      /** Enable when the plugin exposes unified in-app auth in its broker. */
+      auth?: boolean;
       forwardDelegationEnvironment?: boolean;
       descriptorPath?: string;
       environment?: NodeJS.ProcessEnv;
@@ -887,6 +904,29 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
     } = {},
   ) {
     this.harnessId = harnessPluginIdSchema.parse(input.harnessId ?? "claude-code");
+    if (input.auth) {
+      this.auth = {
+        handle: async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+          const idempotent = params.action === "status" || params.action === "loginStatus";
+          const timeoutMs = idempotent
+            ? HARNESS_BROKER_REQUEST_TIMEOUT_MS
+            : BROKER_AUTH_MUTATION_TIMEOUT_MS;
+          const value = await this.#request("adapter.auth.handle", params, idempotent, timeoutMs);
+          const status = harnessAuthStatusSchema.parse(value);
+          if (
+            params.action === "switchAccount" ||
+            params.action === "logout" ||
+            status.activeLogin?.state === "succeeded" ||
+            ((params.action === "loginStart" || params.action === "loginSubmit") &&
+              !status.activeLogin &&
+              status.authenticated)
+          ) {
+            this.#credits = null;
+          }
+          return status;
+        },
+      };
+    }
     const availabilityTimeoutMs = input.availabilityTimeoutMs;
     if (
       availabilityTimeoutMs !== undefined &&
@@ -967,6 +1007,20 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
       return harnessAccountSnapshotSchema.nullable().parse(value);
     } catch {
       return null;
+    }
+  }
+
+  async inspectAccounts(
+    input: InspectHarnessAccountInput = {},
+  ): Promise<readonly HarnessAccountSnapshot[]> {
+    if (this.#closed) return [];
+    try {
+      const value = await this.#request("adapter.inspectAccounts", { ...input }, true);
+      if (!Array.isArray(value)) return [];
+      return value.map((entry) => harnessAccountSnapshotSchema.parse(entry));
+    } catch {
+      const account = await this.inspectAccount(input);
+      return account ? [account] : [];
     }
   }
 

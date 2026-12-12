@@ -1,5 +1,94 @@
-import { createInstallationManager, runInstallationCommand } from "@codexhost/harness-discovery";
+import { spawn } from "node:child_process";
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import {
+  createInstallationManager,
+  fetchInstallationText,
+  runInstallationCommand,
+} from "@codexhost/harness-discovery";
+import type { HermesSolsticeInstallProgress } from "@codexhost/shared-contracts";
 import { resolveHermesExecutable } from "./command.js";
+
+let activeInstallProgress: HermesSolsticeInstallProgress | undefined;
+
+export function getHermesInstallProgress(): HermesSolsticeInstallProgress | undefined {
+  return activeInstallProgress ? { ...activeInstallProgress } : undefined;
+}
+
+function setHermesInstallStage(
+  action: "install" | "update",
+  stage: NonNullable<HermesSolsticeInstallProgress["stage"]>,
+): void {
+  activeInstallProgress = { action, stage };
+}
+
+function runStreamingCommand(
+  command: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  timeoutMs: number,
+  onOutput: (chunk: string) => void,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    let stderrTail = "";
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // Ignore already-exited child.
+      }
+      reject(new Error(`${command} timed out after ${Math.round(timeoutMs / 1_000)}s`));
+    }, timeoutMs);
+    const handleChunk = (buf: Buffer, isErr: boolean): void => {
+      const text = buf.toString("utf8");
+      if (isErr) stderrTail = (stderrTail + text).slice(-2_000);
+      onOutput(text);
+    };
+    child.stdout?.on("data", (buf: Buffer) => handleChunk(buf, false));
+    child.stderr?.on("data", (buf: Buffer) => handleChunk(buf, true));
+    child.once("error", (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.once("close", (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (code === 0) {
+        resolve();
+      } else {
+        const line = stderrTail
+          .split(/\r?\n/u)
+          .map((item) => item.trim())
+          .filter(Boolean)
+          .at(-1);
+        reject(new Error(line || `${command} exited with code ${code ?? "unknown"}`));
+      }
+    });
+  });
+}
+
+function parseInstallerScriptStage(action: "install" | "update", chunk: string): void {
+  const lower = chunk.toLowerCase();
+  if (
+    /source_completion|launcher|skills|default-plugin|plugin-catalog|complete|installed/u.test(
+      lower,
+    )
+  ) {
+    setHermesInstallStage(action, "finalizing");
+  }
+}
 
 export function createHermesInstallation(environment: NodeJS.ProcessEnv, command?: string) {
   let executable: string;
@@ -87,12 +176,139 @@ export function createHermesInstallation(environment: NodeJS.ProcessEnv, command
       };
     },
     async update() {
-      await runInstallationCommand(
-        executable,
-        ["update", "--yes", "--no-gateway-restart"],
-        environment,
-        300_000,
-      );
+      setHermesInstallStage("update", "installing");
+      try {
+        await runInstallationCommand(
+          executable,
+          ["update", "--yes", "--no-gateway-restart"],
+          environment,
+          300_000,
+        );
+      } finally {
+        activeInstallProgress = undefined;
+      }
     },
   });
+}
+
+const HERMES_INSTALL_SH_URL = "https://hermes-agent.nousresearch.com/install.sh";
+const HERMES_INSTALL_PS1_URL = "https://hermes-agent.nousresearch.com/install.ps1";
+const HERMES_REPO_URL = "https://github.com/NousResearch/hermes-agent.git";
+
+/**
+ * Installs Hermes non-interactively using its official installer, skipping optional heavy
+ * browser/computer-use packages and pre-cloning the latest release shallowly on POSIX to avoid
+ * multi-hundred-MB full-history clone timeouts.
+ */
+export function createHermesInstaller(environment: NodeJS.ProcessEnv): () => Promise<void> {
+  return async () => {
+    if (!["darwin", "linux", "win32"].includes(process.platform)) {
+      throw new Error("Unsupported installation platform");
+    }
+    const windows = process.platform === "win32";
+    const env = { ...process.env, ...environment };
+
+    activeInstallProgress = undefined;
+    setHermesInstallStage("install", "checking");
+    try {
+      if (!windows) {
+        const home = env.HOME || os.homedir();
+        const hermesHome = env.HERMES_HOME?.trim() || path.join(home, ".hermes");
+        const targetDir = path.join(hermesHome, "hermes-agent");
+        const exists = await stat(targetDir).then(
+          () => true,
+          () => false,
+        );
+        const validCheckout =
+          exists &&
+          (await stat(path.join(targetDir, "pyproject.toml")).then(
+            () => true,
+            () => false,
+          ));
+        if (exists && !validCheckout) {
+          await rm(targetDir, { recursive: true, force: true }).catch(() => undefined);
+        }
+        if (!validCheckout) {
+          try {
+            const tags = await runInstallationCommand(
+              "git",
+              ["ls-remote", "--tags", "--refs", "--sort=-v:refname", HERMES_REPO_URL, "v*"],
+              env,
+              30_000,
+            );
+            const latestTag = tags
+              .split(/\r?\n/u)
+              .map((line) =>
+                line
+                  .split("\t")[1]
+                  ?.replace(/^refs\/tags\//u, "")
+                  .trim(),
+              )
+              .find((tag) => Boolean(tag && /^v\d+\.\d+\.\d+$/u.test(tag)));
+            if (latestTag) {
+              setHermesInstallStage("install", "cloning");
+              await runInstallationCommand(
+                "git",
+                [
+                  "-c",
+                  "http.postBuffer=524288000",
+                  "clone",
+                  "--depth",
+                  "1",
+                  "--branch",
+                  latestTag,
+                  HERMES_REPO_URL,
+                  targetDir,
+                ],
+                env,
+                420_000,
+              );
+            }
+          } catch {
+            // Fall back to install.sh's built-in clone if shallow pre-clone is unavailable.
+            await rm(targetDir, { recursive: true, force: true }).catch(() => undefined);
+          }
+        }
+      }
+
+      setHermesInstallStage("install", "installing");
+      const url = windows ? HERMES_INSTALL_PS1_URL : HERMES_INSTALL_SH_URL;
+      const script = await fetchInstallationText(url);
+      const directory = await mkdtemp(path.join(os.tmpdir(), "codexhost-hermes-installer-"));
+      try {
+        const file = path.join(directory, windows ? "install.ps1" : "install.sh");
+        await writeFile(file, script, { mode: 0o600 });
+        await runStreamingCommand(
+          windows ? "powershell.exe" : "bash",
+          windows
+            ? [
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                file,
+                "-NonInteractive",
+                "-NoGatewayService",
+                "-SkipBrowser",
+                "-SkipComputerUse",
+              ]
+            : [
+                file,
+                "--non-interactive",
+                "--no-gateway-service",
+                "--skip-browser",
+                "--skip-computer-use",
+              ],
+          env,
+          600_000,
+          (chunk) => parseInstallerScriptStage("install", chunk),
+        );
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    } finally {
+      activeInstallProgress = undefined;
+    }
+  };
 }

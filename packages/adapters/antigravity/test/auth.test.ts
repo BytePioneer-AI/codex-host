@@ -1,0 +1,587 @@
+import { EventEmitter } from "node:events";
+import { randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { PassThrough } from "node:stream";
+import type { ChildProcess } from "node:child_process";
+
+import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
+import { startHarnessBrokerServer } from "@codexhost/harness-broker";
+import { harnessAuthStatusSchema, harnessIdSchema } from "@codexhost/shared-contracts";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import {
+  ANTIGRAVITY_KEYRING_ACCOUNT,
+  ANTIGRAVITY_KEYRING_SERVICE,
+  ANTIGRAVITY_OAUTH_METHOD_ID,
+  AntigravityAdapter,
+  AntigravityAuthController,
+  AntigravityAuthStorage,
+  AntigravityKeyringError,
+  GO_KEYRING_BASE64_PREFIX,
+  GO_KEYRING_ENCODED_PREFIX,
+  antigravitySlotKeychainService,
+  buildAntigravitySecurityUpsertCommand,
+  decodeAntigravityKeyringPayload,
+  decodeJwtEmail,
+  detectActiveExternalAntigravityWriters,
+  detectAntigravityEnvOverrides,
+  encodeGoKeyringBase64,
+  extractAntigravityEmail,
+  type AntigravityCommandOutput,
+  type AntigravityOAuthTokenPayload,
+  type AntigravityProcessRunner,
+} from "../src/index.js";
+import { createHarnessAdapter } from "../src/plugin.js";
+
+const agyId = harnessIdSchema.parse("antigravity");
+
+function makeJwtWithEmail(email: string): string {
+  const header = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })).toString("base64url");
+  const payload = Buffer.from(JSON.stringify({ sub: "123", email })).toString("base64url");
+  return `${header}.${payload}.sig`;
+}
+
+interface MockKeyring {
+  items: Map<string, string>;
+  writeCalls: Array<{ command: string; args: readonly string[]; stdin?: string }>;
+  forcedReadErrorCode?: number;
+  tamperReadAfterNextLiveWrite?: () => string;
+  runner: AntigravityProcessRunner;
+}
+
+function createMockMacKeyring(): MockKeyring {
+  const items = new Map<string, string>();
+  const writeCalls: Array<{ command: string; args: readonly string[]; stdin?: string }> = [];
+  let armedTamper: (() => string) | undefined;
+
+  const state: MockKeyring = {
+    items,
+    writeCalls,
+    runner: async (command, args, options = {}): Promise<AntigravityCommandOutput> => {
+      if (command === "/usr/bin/security" && args[0] === "find-generic-password") {
+        if (state.forcedReadErrorCode !== undefined) {
+          return {
+            exitCode: state.forcedReadErrorCode,
+            stdout: "",
+            stderr: `security: error ${state.forcedReadErrorCode}`,
+          };
+        }
+        const service = args[args.indexOf("-s") + 1] ?? "";
+        const account = args[args.indexOf("-a") + 1] ?? "";
+        if (
+          service === ANTIGRAVITY_KEYRING_SERVICE &&
+          account === ANTIGRAVITY_KEYRING_ACCOUNT &&
+          armedTamper
+        ) {
+          const fn = armedTamper;
+          armedTamper = undefined;
+          return { exitCode: 0, stdout: `${fn()}\n`, stderr: "" };
+        }
+        const value = items.get(`${service}\0${account}`);
+        if (value === undefined) {
+          return { exitCode: 44, stdout: "", stderr: "not found" };
+        }
+        return { exitCode: 0, stdout: `${value}\n`, stderr: "" };
+      }
+      if (command === "/usr/bin/security" && args[0] === "-i") {
+        writeCalls.push({
+          command,
+          args,
+          ...(options.stdin !== undefined ? { stdin: options.stdin } : {}),
+        });
+        const line = (options.stdin ?? "").trim();
+        const match = /^add-generic-password -U -s '([^']+)' -a '([^']+)' -w '([^']+)'$/u.exec(
+          line,
+        );
+        if (!match) {
+          return { exitCode: 1, stdout: "", stderr: "security: syntax error" };
+        }
+        const [, service, account, value] = match;
+        items.set(`${service}\0${account}`, value!);
+        if (
+          service === ANTIGRAVITY_KEYRING_SERVICE &&
+          account === ANTIGRAVITY_KEYRING_ACCOUNT &&
+          state.tamperReadAfterNextLiveWrite
+        ) {
+          armedTamper = state.tamperReadAfterNextLiveWrite;
+          state.tamperReadAfterNextLiveWrite = undefined;
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      }
+      if (command === "/usr/bin/security" && args[0] === "delete-generic-password") {
+        const service = args[args.indexOf("-s") + 1] ?? "";
+        const account = args[args.indexOf("-a") + 1] ?? "";
+        const key = `${service}\0${account}`;
+        if (!items.has(key)) {
+          return { exitCode: 44, stdout: "", stderr: "not found" };
+        }
+        items.delete(key);
+        return { exitCode: 0, stdout: "", stderr: "" };
+      }
+      return { exitCode: 1, stdout: "", stderr: `unsupported: ${command} ${args.join(" ")}` };
+    },
+  };
+  return state;
+}
+
+class FakeChildProcess extends EventEmitter {
+  readonly stdin = new PassThrough();
+  readonly stdout = new PassThrough();
+  readonly stderr = new PassThrough();
+  readonly pid = 888888;
+  exitCode: number | null = null;
+  signalCode: NodeJS.Signals | null = null;
+  killed = false;
+
+  kill(signal?: NodeJS.Signals | number): boolean {
+    this.killed = true;
+    this.signalCode = typeof signal === "string" ? signal : "SIGKILL";
+    this.emit("close", null, this.signalCode);
+    return true;
+  }
+
+  finish(code: number): void {
+    this.exitCode = code;
+    this.emit("close", code, null);
+  }
+}
+
+const tempDirs: string[] = [];
+
+async function makeTempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }
+});
+
+describe("Antigravity auth storage & Keyring codecs", () => {
+  it("encodes go-keyring-base64 via security -i stdin and decodes go-keyring-base64, go-keyring-encoded, and raw JSON", () => {
+    const payload: AntigravityOAuthTokenPayload = {
+      id_token_email: "alice@example.com",
+      token: { access_token: "acc-1", refresh_token: "ref-1" },
+    };
+    const encoded = encodeGoKeyringBase64(payload);
+    expect(encoded.startsWith(GO_KEYRING_BASE64_PREFIX)).toBe(true);
+    expect(buildAntigravitySecurityUpsertCommand("gemini", "antigravity", encoded)).toBe(
+      `add-generic-password -U -s 'gemini' -a 'antigravity' -w '${encoded}'\n`,
+    );
+
+    expect(decodeAntigravityKeyringPayload(encoded)).toEqual(payload);
+    const legacyEncoded = `${GO_KEYRING_ENCODED_PREFIX}${Buffer.from(JSON.stringify(payload), "utf8").toString("base64")}`;
+    expect(decodeAntigravityKeyringPayload(legacyEncoded)).toEqual(payload);
+    expect(decodeAntigravityKeyringPayload(JSON.stringify(payload))).toEqual(payload);
+  });
+
+  it("extracts email strictly via id_token_email || decodeJwtEmail(id_token)", () => {
+    const jwt = makeJwtWithEmail("jwt-user@example.com");
+    expect(decodeJwtEmail(jwt)).toBe("jwt-user@example.com");
+    expect(decodeJwtEmail("not-a-jwt")).toBeUndefined();
+
+    expect(extractAntigravityEmail({ id_token_email: "direct@example.com", id_token: jwt })).toBe(
+      "direct@example.com",
+    );
+    expect(extractAntigravityEmail({ id_token: jwt })).toBe("jwt-user@example.com");
+    expect(extractAntigravityEmail({ id_token_email: "", id_token: jwt })).toBe(
+      "jwt-user@example.com",
+    );
+  });
+
+  it("aborts immediately on macOS Keychain non-44 errors", async () => {
+    const keyring = createMockMacKeyring();
+    keyring.forcedReadErrorCode = 36;
+    const storage = new AntigravityAuthStorage(
+      {},
+      { platform: "darwin", runCommand: keyring.runner },
+    );
+    await expect(storage.readLiveCredential()).rejects.toThrow(AntigravityKeyringError);
+  });
+
+  it("uses secret-tool on Linux with D-Bus (non-WSL) and 0o600 file fallback on Linux without D-Bus or WSL", async () => {
+    const home = await makeTempDir("cx-agy-linux-");
+    const secretStore = new Map<string, string>();
+    const linuxRunner: AntigravityProcessRunner = async (command, args, options = {}) => {
+      expect(command).toBe("secret-tool");
+      if (args[0] === "store") {
+        secretStore.set("gemini:antigravity", options.stdin ?? "");
+        return { exitCode: 0, stdout: "", stderr: "" };
+      }
+      if (args[0] === "lookup") {
+        const val = secretStore.get("gemini:antigravity");
+        return val
+          ? { exitCode: 0, stdout: val, stderr: "" }
+          : { exitCode: 1, stdout: "", stderr: "" };
+      }
+      if (args[0] === "clear") {
+        secretStore.delete("gemini:antigravity");
+        return { exitCode: 0, stdout: "", stderr: "" };
+      }
+      return { exitCode: 1, stdout: "", stderr: "unknown" };
+    };
+
+    const dbusStorage = new AntigravityAuthStorage(
+      { HOME: home, DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus" },
+      { platform: "linux", homeDirectory: home, isWsl: async () => false, runCommand: linuxRunner },
+    );
+    const payload: AntigravityOAuthTokenPayload = {
+      id_token_email: "linux@example.com",
+      token: { refresh_token: "ref-linux" },
+    };
+    await dbusStorage.writeLiveCredential(payload);
+    expect(secretStore.get("gemini:antigravity")).toBe(JSON.stringify(payload));
+    expect(await dbusStorage.readLiveCredential()).toEqual(payload);
+    await dbusStorage.deleteLiveCredential();
+    expect(await dbusStorage.readLiveCredential()).toBeNull();
+
+    // WSL falls back to 0o600 file even when DBUS_SESSION_BUS_ADDRESS is set
+    const wslStorage = new AntigravityAuthStorage(
+      {
+        HOME: home,
+        DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
+        WSL_DISTRO_NAME: "Ubuntu",
+      },
+      { platform: "linux", homeDirectory: home, isWsl: async () => true },
+    );
+    await wslStorage.writeLiveCredential(payload);
+    const tokenFile = wslStorage.fallbackTokenFilePath;
+    expect(JSON.parse(await readFile(tokenFile, "utf8"))).toEqual(payload);
+    if (process.platform !== "win32") {
+      expect((await stat(tokenFile)).mode & 0o777).toBe(0o600);
+    }
+  });
+
+  it("detects env overrides and scans active non-empty .db-wal files while filtering size === 0 and stale WALs", async () => {
+    expect(
+      detectAntigravityEnvOverrides({
+        GEMINI_API_KEY: "key",
+        GOOGLE_GENAI_USE_VERTEXAI: "false",
+      }),
+    ).toEqual(["GEMINI_API_KEY"]);
+    expect(
+      detectAntigravityEnvOverrides({
+        GOOGLE_API_KEY: "k",
+        AGY_ADC_AUTH: "1",
+        GOOGLE_GENAI_USE_VERTEXAI: "true",
+      }),
+    ).toEqual(["GOOGLE_API_KEY", "AGY_ADC_AUTH", "GOOGLE_GENAI_USE_VERTEXAI"]);
+
+    const home = await makeTempDir("cx-agy-wal-");
+    const convDir = path.join(home, ".gemini", "antigravity-insiders", "conversations");
+    await mkdir(convDir, { recursive: true });
+    const emptyWal = path.join(convDir, "empty.db-wal");
+    const staleWal = path.join(convDir, "stale.db-wal");
+    const activeWal = path.join(convDir, "active.db-wal");
+
+    const nowMs = 1_700_000_000_000;
+    await writeFile(emptyWal, Buffer.alloc(0));
+    await utimes(emptyWal, nowMs / 1000, nowMs / 1000);
+    await writeFile(staleWal, Buffer.from("stale-pages"));
+    await utimes(staleWal, (nowMs - 120_000) / 1000, (nowMs - 120_000) / 1000);
+    await writeFile(activeWal, Buffer.from("live-wal-frame"));
+    await utimes(activeWal, (nowMs - 5_000) / 1000, (nowMs - 5_000) / 1000);
+
+    const active = await detectActiveExternalAntigravityWriters(home, nowMs);
+    expect(active).toHaveLength(1);
+    expect(active[0]!.filePath).toBe(activeWal);
+  });
+});
+
+describe("AntigravityAuthController 6-step switch & zero-PTY login", () => {
+  it("enforces active turn guard, external WAL guard, idle session close, readback verification with rollback, and cache invalidation", async () => {
+    const home = await makeTempDir("cx-agy-switch-");
+    const slotsDir = await makeTempDir("cx-agy-slots-");
+    const keyring = createMockMacKeyring();
+
+    const payloadA: AntigravityOAuthTokenPayload = {
+      id_token: makeJwtWithEmail("alice@example.com"),
+      token: { access_token: "acc-a", refresh_token: "ref-a" },
+    };
+    const payloadB: AntigravityOAuthTokenPayload = {
+      id_token_email: "bob@example.com",
+      token: { access_token: "acc-b", refresh_token: "ref-b" },
+    };
+
+    const liveKey = `${ANTIGRAVITY_KEYRING_SERVICE}\0${ANTIGRAVITY_KEYRING_ACCOUNT}`;
+    keyring.items.set(liveKey, encodeGoKeyringBase64(payloadA));
+
+    let hasActiveTurn = false;
+    const callOrder: string[] = [];
+    const closeIdleSessions = vi.fn(async () => {
+      callOrder.push("closeIdleSessions");
+    });
+    const onAuthChanged = vi.fn(() => {
+      callOrder.push("onAuthChanged");
+    });
+
+    const controller = new AntigravityAuthController({
+      environment: { HOME: home },
+      authSlotsDir: slotsDir,
+      hasActiveTurn: () => hasActiveTurn,
+      closeIdleSessions,
+      onAuthChanged,
+      dependencies: {
+        storage: { platform: "darwin", homeDirectory: home, runCommand: keyring.runner },
+        resolveExecutable: () => "/fake/agy",
+      },
+    });
+
+    // Adopt Account A (via JWT email fallback!)
+    const statusA = harnessAuthStatusSchema.parse(
+      await controller.handle({ harnessId: agyId, action: "status" }),
+    );
+    expect(statusA.authenticated).toBe(true);
+    expect(statusA.accounts).toHaveLength(1);
+    expect(statusA.accounts[0]!.email).toBe("alice@example.com");
+    const slotAId = statusA.accounts[0]!.id;
+
+    // Seed Account B via status + swap back to A using login or direct slot store seeding
+    keyring.items.set(liveKey, encodeGoKeyringBase64(payloadB));
+    const statusB = await controller.handle({ harnessId: agyId, action: "status" });
+    const slotBId = statusB.accounts.find((a) => a.email === "bob@example.com")!.id;
+    // Save slot B & restore live to A, make A active
+    keyring.items.set(
+      `${antigravitySlotKeychainService(slotBId)}\0${ANTIGRAVITY_KEYRING_ACCOUNT}`,
+      encodeGoKeyringBase64(payloadB),
+    );
+    keyring.items.set(liveKey, encodeGoKeyringBase64(payloadA));
+    await controller.handle({ harnessId: agyId, action: "status" });
+
+    // Guard 1: Active Turn blocks switch
+    hasActiveTurn = true;
+    await expect(
+      controller.handle({ harnessId: agyId, action: "switchAccount", accountId: slotBId }),
+    ).rejects.toThrow(/Turn is running/iu);
+    expect(closeIdleSessions).not.toHaveBeenCalled();
+    hasActiveTurn = false;
+
+    // Guard 2: Active non-empty external WAL blocks switch
+    const walDir = path.join(home, ".gemini", "antigravity", "conversations");
+    await mkdir(walDir, { recursive: true });
+    const walPath = path.join(walDir, "external.db-wal");
+    await writeFile(walPath, Buffer.from("wal-bytes"));
+    await expect(
+      controller.handle({ harnessId: agyId, action: "switchAccount", accountId: slotBId }),
+    ).rejects.toThrow(/actively writing/iu);
+    expect(closeIdleSessions).not.toHaveBeenCalled();
+    await rm(walPath, { force: true });
+
+    // Guard 5: Readback mismatch immediately rolls back live Keyring to Account A!
+    keyring.tamperReadAfterNextLiveWrite = () =>
+      encodeGoKeyringBase64({
+        id_token_email: "bob@example.com",
+        token: { refresh_token: "corrupted-refresh-token" },
+      });
+    await expect(
+      controller.handle({ harnessId: agyId, action: "switchAccount", accountId: slotBId }),
+    ).rejects.toThrow(/readback verification failed/iu);
+    // Live Keyring was rolled back to Account A!
+    const rolledBack = decodeAntigravityKeyringPayload(keyring.items.get(liveKey)!);
+    expect(rolledBack.token?.refresh_token).toBe("ref-a");
+    expect(onAuthChanged).not.toHaveBeenCalled();
+
+    // Clean switch A -> B succeeds and clears caches
+    closeIdleSessions.mockClear();
+    callOrder.length = 0;
+    const switched = await controller.handle({
+      harnessId: agyId,
+      action: "switchAccount",
+      accountId: slotBId,
+    });
+    expect(switched.activeAccountId).toBe(slotBId);
+    expect(closeIdleSessions).toHaveBeenCalledOnce();
+    expect(callOrder).toEqual(["closeIdleSessions", "onAuthChanged"]);
+    // Slot A backup is preserved in its dedicated macOS Keychain item
+    const backedUpA = decodeAntigravityKeyringPayload(
+      keyring.items.get(
+        `${antigravitySlotKeychainService(slotAId)}\0${ANTIGRAVITY_KEYRING_ACCOUNT}`,
+      )!,
+    );
+    expect(backedUpA.token?.refresh_token).toBe("ref-a");
+    expect(decodeAntigravityKeyringPayload(keyring.items.get(liveKey)!).token?.refresh_token).toBe(
+      "ref-b",
+    );
+
+    await controller.dispose();
+  });
+
+  it("runs zero-PTY agy acp --login with SSH_CLIENT=1, handles loginSubmit, and restores live Keyring on cancel", async () => {
+    const home = await makeTempDir("cx-agy-login-");
+    const slotsDir = await makeTempDir("cx-agy-login-slots-");
+    const keyring = createMockMacKeyring();
+    const liveKey = `${ANTIGRAVITY_KEYRING_SERVICE}\0${ANTIGRAVITY_KEYRING_ACCOUNT}`;
+    const originalPayload: AntigravityOAuthTokenPayload = {
+      id_token_email: "original@example.com",
+      token: { refresh_token: "ref-original" },
+    };
+    keyring.items.set(liveKey, encodeGoKeyringBase64(originalPayload));
+
+    const closeIdleSessions = vi.fn(async () => undefined);
+    const onAuthChanged = vi.fn();
+    let lastChild: FakeChildProcess | undefined;
+    let lastSpawnEnv: NodeJS.ProcessEnv | undefined;
+    let receivedStdin = "";
+
+    const controller = new AntigravityAuthController({
+      environment: { HOME: home },
+      authSlotsDir: slotsDir,
+      hasActiveTurn: () => false,
+      closeIdleSessions,
+      onAuthChanged,
+      dependencies: {
+        storage: { platform: "darwin", homeDirectory: home, runCommand: keyring.runner },
+        resolveExecutable: () => "/fake/agy",
+        initialUrlWaitMs: 500,
+        submitSettleWaitMs: 500,
+        spawnLoginProcess: (_exec, args, options) => {
+          expect(args).toEqual(["acp", "--login"]);
+          lastSpawnEnv = options.env;
+          const child = new FakeChildProcess();
+          lastChild = child;
+          receivedStdin = "";
+          child.stdin.setEncoding("utf8");
+          child.stdin.on("data", (chunk: string) => {
+            receivedStdin += chunk;
+            if (receivedStdin.includes("auth-code-123\n")) {
+              keyring.items.set(
+                liveKey,
+                encodeGoKeyringBase64({
+                  id_token_email: "newuser@example.com",
+                  token: { refresh_token: "ref-newuser" },
+                }),
+              );
+              child.finish(0);
+            }
+          });
+          setImmediate(() => {
+            child.stdout.write(
+              "Open https://accounts.google.com/o/oauth2/v2/auth?client_id=agy&redirect_uri=http://localhost:9000\n",
+            );
+          });
+          return child as unknown as ChildProcess;
+        },
+      },
+    });
+
+    // 1. Start login then cancel -> must kill child and restore original live Keyring!
+    const startedCancel = await controller.handle({
+      harnessId: agyId,
+      action: "loginStart",
+      methodId: ANTIGRAVITY_OAUTH_METHOD_ID,
+    });
+    expect(lastSpawnEnv?.SSH_CLIENT).toBe("1");
+    expect(closeIdleSessions).toHaveBeenCalledOnce();
+    expect(startedCancel.activeLogin?.state).toBe("waiting");
+    expect(startedCancel.activeLogin?.canSubmitCode).toBe(true);
+    expect(startedCancel.activeLogin?.canSubmitCallback).toBe(true);
+    expect(startedCancel.activeLogin?.verificationUri).toContain("https://accounts.google.com/");
+
+    // Simulate partial overwrite by agy during login before user cancels
+    keyring.items.delete(liveKey);
+    const cancelled = await controller.handle({
+      harnessId: agyId,
+      action: "loginCancel",
+      loginId: startedCancel.activeLogin!.loginId,
+    });
+    expect(cancelled.activeLogin).toBeUndefined();
+    expect(lastChild?.killed).toBe(true);
+    expect(decodeAntigravityKeyringPayload(keyring.items.get(liveKey)!)).toEqual(originalPayload);
+
+    // 2. Start login again and submit code -> saves & activates new slot
+    const startedOk = await controller.handle({
+      harnessId: agyId,
+      action: "loginStart",
+      methodId: ANTIGRAVITY_OAUTH_METHOD_ID,
+    });
+    const completed = await controller.handle({
+      harnessId: agyId,
+      action: "loginSubmit",
+      loginId: startedOk.activeLogin!.loginId,
+      input: "auth-code-123",
+    });
+    expect(receivedStdin).toBe("auth-code-123\n");
+    expect(completed.authenticated).toBe(true);
+    expect(completed.accounts.map((a) => a.email)).toEqual(
+      expect.arrayContaining(["original@example.com", "newuser@example.com"]),
+    );
+    const newSlot = completed.accounts.find((a) => a.email === "newuser@example.com")!;
+    expect(completed.activeAccountId).toBe(newSlot.id);
+    expect(onAuthChanged).toHaveBeenCalled();
+
+    // 3. Logout clears live Keyring
+    const loggedOut = await controller.handle({ harnessId: agyId, action: "logout" });
+    expect(keyring.items.has(liveKey)).toBe(false);
+    expect(loggedOut.activeAccountId).toBeUndefined();
+
+    await controller.dispose();
+  });
+
+  it("refuses Keyring slot overwrite when env override is set", async () => {
+    const home = await makeTempDir("cx-agy-env-");
+    const slotsDir = await makeTempDir("cx-agy-env-slots-");
+    const adapter = new AntigravityAdapter({
+      environment: { HOME: home, GEMINI_API_KEY: "env-api-key" },
+      authSlotsDir: slotsDir,
+      authDependencies: {
+        storage: { platform: "linux", homeDirectory: home, isWsl: async () => true },
+      },
+    });
+
+    const status = await adapter.auth.handle({ harnessId: agyId, action: "status" });
+    expect(status.authenticated).toBe(true);
+    expect(status.error).toContain("GEMINI_API_KEY");
+    await expect(
+      adapter.auth.handle({
+        harnessId: agyId,
+        action: "loginStart",
+        methodId: ANTIGRAVITY_OAUTH_METHOD_ID,
+      }),
+    ).rejects.toThrow(/GEMINI_API_KEY/iu);
+    await adapter.close();
+  });
+
+  it("forwards auth through BrokeredHarnessAdapter via plugin.ts", async () => {
+    const root = await makeTempDir("cx-agy-broker-auth-");
+    const descriptorPath = path.join(root, "broker.json");
+    const native = new FakeHarnessAdapter(agyId);
+    const authHandle = vi.fn(async () => ({
+      harnessId: agyId,
+      mode: "single-slot" as const,
+      authenticated: true,
+      accounts: [],
+      methods: [],
+    }));
+    Object.assign(native, { auth: { handle: authHandle } });
+
+    const server = await startHarnessBrokerServer({
+      adapter: native,
+      descriptorPath,
+      socketPath:
+        process.platform === "win32"
+          ? `\\\\.\\pipe\\cx-agy-auth-${randomUUID()}`
+          : path.join(root, "b.sock"),
+    });
+    const client = createHarnessAdapter({
+      platform: "darwin",
+      managedRemoteHost: true,
+      brokerDescriptorPath: descriptorPath,
+      environment: {},
+    });
+    try {
+      expect(client.auth).toBeDefined();
+      const status = await client.auth!.handle({ harnessId: agyId, action: "status" });
+      expect(status.authenticated).toBe(true);
+      expect(authHandle).toHaveBeenCalledWith({ harnessId: agyId, action: "status" });
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+});

@@ -21,23 +21,21 @@ export function installedHarnessPluginOptions(
 } {
   const opener = managedRemoteHost ? undefined : createLauncherUrlOpener(environment);
   const openLocalPage = managedRemoteHost ? undefined : createLocalPageOpener(environment);
+  const dataDirectory = environment.CODEXHOST_DATA_DIR
+    ? path.resolve(environment.CODEXHOST_DATA_DIR)
+    : path.join(os.homedir(), ".codexhost");
   const preinstalledRoot = path.join(path.dirname(fileURLToPath(hostRuntimeUrl)), "plugins");
   return {
     pluginRoots: [
       preinstalledRoot,
-      environment[HARNESS_PLUGIN_DIRECTORY_ENV] ??
-        path.join(
-          environment.CODEXHOST_DATA_DIR
-            ? path.resolve(environment.CODEXHOST_DATA_DIR)
-            : path.join(os.homedir(), ".codexhost"),
-          "plugins",
-        ),
+      environment[HARNESS_PLUGIN_DIRECTORY_ENV] ?? path.join(dataDirectory, "plugins"),
     ],
     sharedPluginRoots: [preinstalledRoot],
     pluginContext: {
       environment,
       platform: process.platform,
       managedRemoteHost,
+      authSlotsDir: path.join(dataDirectory, "auth-slots"),
       ...(opener ? { openLocalUrl: (url: string) => opener(new URL(url)) } : {}),
       ...(openLocalPage ? { openLocalPage } : {}),
     },

@@ -1,5 +1,12 @@
 export { QoderAdapter, type QoderAdapterOptions } from "./qoder-adapter.js";
 export {
+  QODER_CN_PAT_METHOD_ID,
+  QODER_OAUTH_METHOD_ID,
+  QODER_PAT_METHOD_ID,
+  type QoderLoginProcess,
+  type QoderSpawnLogin,
+} from "./qoder-auth.js";
+export {
   CODEXHOST_QODER_COMMAND,
   QoderExecutableError,
   qoderDiscoverySpec,

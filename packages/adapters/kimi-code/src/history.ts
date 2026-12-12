@@ -72,10 +72,14 @@ export function getKimiCodeHome(
   homeDirectory?: string,
   environment: NodeJS.ProcessEnv = process.env,
 ): string {
-  return (
-    environment.KIMI_CODE_HOME ||
-    (homeDirectory ? path.join(homeDirectory, ".kimi-code") : path.join(os.homedir(), ".kimi-code"))
-  );
+  const explicit = environment.KIMI_CODE_HOME?.trim();
+  if (explicit) return explicit;
+  const home =
+    homeDirectory?.trim() ||
+    environment.HOME?.trim() ||
+    environment.USERPROFILE?.trim() ||
+    os.homedir();
+  return path.join(home, ".kimi-code");
 }
 
 export interface KimiSessionIndexEntry {

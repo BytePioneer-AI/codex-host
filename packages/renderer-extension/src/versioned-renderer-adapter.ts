@@ -977,6 +977,21 @@ export function installCurrentRendererAdapter(): {
       if (!client.credentialImports) throw new Error("Credential imports are unavailable");
       return client.credentialImports(request, targetHarnessId);
     },
+    harnessAuth: (params: Parameters<NonNullable<RendererModelClient["harnessAuth"]>>[0]) => {
+      const client = settingsModelClient();
+      if (!client.harnessAuth) throw new Error("Harness authentication is unavailable");
+      return client.harnessAuth(params);
+    },
+    hermesSolstice: (params: Parameters<NonNullable<RendererModelClient["hermesSolstice"]>>[0]) => {
+      const client = settingsModelClient();
+      if (!client.hermesSolstice) throw new Error("Hermes Solstice is unavailable");
+      return client.hermesSolstice(params);
+    },
+    installation: (input: Parameters<NonNullable<RendererModelClient["installation"]>>[0]) => {
+      const client = settingsModelClient();
+      if (!client.installation) throw new Error("Harness installation is unavailable");
+      return client.installation(input);
+    },
     listCodexAccounts: () => settingsModelClient().listCodexAccounts(),
     refreshCodexAccounts: () => {
       const client = settingsModelClient();

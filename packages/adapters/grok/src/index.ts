@@ -1,13 +1,14 @@
 import { WORKSPACE_CONTRACT_VERSION } from "@codexhost/shared-contracts";
 
 export { GrokAdapter } from "./grok-adapter.js";
+export { GrokAuthCapability, extractGrokAuthIdentity, parseGrokDeviceLoginOutput } from "./auth.js";
 export type {
   GrokAdapterDependencies,
   GrokAdapterOptions,
   GrokAcpTransportLike,
 } from "./grok-adapter.js";
 export { GrokSessionImport } from "./session-import.js";
-export { fetchGrokCredits, parseGrokCreditsResponse } from "./grok-credits.js";
+export { fetchGrokCredits, parseGrokCreditsResponse, resolveGrokHome } from "./grok-credits.js";
 export type { GrokCreditsSnapshot, GrokProductUsage } from "./grok-credits.js";
 export {
   GrokAcpTransport,

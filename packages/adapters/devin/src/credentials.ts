@@ -17,14 +17,27 @@ export function devinDataDirectory(
   environment: NodeJS.ProcessEnv,
   platform: NodeJS.Platform = process.platform,
 ): string {
-  if (platform === "win32")
-    return path.join(environment.APPDATA ?? path.join(os.homedir(), "AppData", "Roaming"), "devin");
+  if (platform === "win32") {
+    const appData =
+      environment.APPDATA?.trim() ||
+      path.join(environment.USERPROFILE?.trim() || os.homedir(), "AppData", "Roaming");
+    return path.join(appData, "devin");
+  }
   // The XDG spec ignores relative paths.
-  const xdg = environment.XDG_DATA_HOME;
+  const xdg = environment.XDG_DATA_HOME?.trim();
   return path.join(
-    xdg && path.isAbsolute(xdg) ? xdg : path.join(os.homedir(), ".local", "share"),
+    xdg && path.isAbsolute(xdg)
+      ? xdg
+      : path.join(environment.HOME?.trim() || os.homedir(), ".local", "share"),
     "devin",
   );
+}
+
+export function devinCredentialsPath(
+  environment: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  return path.join(devinDataDirectory(environment, platform), "credentials.toml");
 }
 
 /**
@@ -42,7 +55,7 @@ export async function devinCredentials(
   const explicit = environment.CODEXHOST_DEVIN_API_KEY?.trim() || environment.DEVIN_API_KEY?.trim();
   if (explicit) return { apiKey: explicit, source: "environment" };
   try {
-    const file = path.join(devinDataDirectory(environment, platform), "credentials.toml");
+    const file = devinCredentialsPath(environment, platform);
     const parsed = parse(await readFile(file, "utf8"));
     const key = parsed["windsurf_api_key"];
     if (typeof key !== "string" || !key.trim()) return undefined;
@@ -57,6 +70,9 @@ export async function devinCredentials(
   }
 }
 
-export async function devinApiKey(environment: NodeJS.ProcessEnv): Promise<string | undefined> {
-  return (await devinCredentials(environment))?.apiKey;
+export async function devinApiKey(
+  environment: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+): Promise<string | undefined> {
+  return (await devinCredentials(environment, platform))?.apiKey;
 }

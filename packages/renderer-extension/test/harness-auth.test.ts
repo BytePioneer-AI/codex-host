@@ -1,0 +1,954 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  HARNESS_AUTH_METHOD,
+  HARNESS_AUTH_MUTATION_TIMEOUT_MS,
+  type HarnessAuthParams,
+  type HarnessAuthStatus,
+  type HarnessId,
+} from "@codexhost/shared-contracts";
+
+import { createRendererModelClient } from "../src/renderer-model-client.js";
+import { createConnectionsSettingsPage } from "../src/settings/connections-page.js";
+import { harnessAuthChinese, harnessAuthEnglish } from "../src/settings/harness-auth-messages.js";
+import {
+  mountHarnessAuthAccountsSection,
+  mountHarnessAuthPanel,
+} from "../src/settings/harness-auth.js";
+import { rendererSettingsMessages } from "../src/settings/localization.js";
+
+function flushMicrotasks(): Promise<void> {
+  return Promise.resolve().then(() => Promise.resolve());
+}
+
+function makeDoc(title: string): Document {
+  return document.implementation.createHTMLDocument(title);
+}
+
+describe("Harness Auth client bridge and unified UI", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("bridges harnessAuth on RendererModelClient with schema validation and mutation timeout", async () => {
+    const sendRequest = vi.fn(async (_method: string, params: unknown) => {
+      const p = params as HarnessAuthParams;
+      return {
+        harnessId: p.harnessId,
+        mode: "single-slot",
+        authenticated: false,
+        accounts: [],
+        methods: [],
+      } satisfies HarnessAuthStatus;
+    });
+
+    const client = createRendererModelClient([{ sendRequest }]);
+    expect(client?.harnessAuth).toBeTypeOf("function");
+
+    await client!.harnessAuth!({ harnessId: "pi" as HarnessId, action: "status" });
+    expect(sendRequest).toHaveBeenLastCalledWith(HARNESS_AUTH_METHOD, {
+      harnessId: "pi",
+      action: "status",
+    });
+
+    await client!.harnessAuth!({
+      harnessId: "pi" as HarnessId,
+      action: "loginStart",
+      methodId: "oauth",
+      addAsNewSlot: true,
+    });
+    expect(sendRequest).toHaveBeenLastCalledWith(
+      HARNESS_AUTH_METHOD,
+      {
+        harnessId: "pi",
+        action: "loginStart",
+        methodId: "oauth",
+        addAsNewSlot: true,
+      },
+      {
+        priority: "interactive",
+        timeoutMs: HARNESS_AUTH_MUTATION_TIMEOUT_MS,
+      },
+    );
+  });
+
+  it("renders device-code primitive with copy, verification link, cancel, and 1.5s loginStatus polling", async () => {
+    vi.useFakeTimers();
+    const doc = makeDoc("device-code");
+    const root = doc.createElement("div");
+    const controller = new AbortController();
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(globalThis.navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    let pollCount = 0;
+    const onAuthChanged = vi.fn();
+    const harnessAuth = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.action === "loginStart") {
+        return {
+          harnessId: "claude-code" as HarnessId,
+          mode: "single-slot",
+          authenticated: false,
+          accounts: [],
+          methods: [{ id: "device", label: "Device sign-in", primitive: "device-code" }],
+          activeLogin: {
+            loginId: "dev-1",
+            methodId: "device",
+            primitive: "device-code",
+            state: "waiting",
+            verificationUri: "https://example.com/activate",
+            userCode: "ABCD-1234",
+          },
+        };
+      }
+      if (params.action === "loginStatus") {
+        pollCount += 1;
+        if (pollCount === 1) {
+          return {
+            harnessId: "claude-code" as HarnessId,
+            mode: "single-slot",
+            authenticated: true,
+            activeAccountId: "acc-1",
+            accounts: [
+              {
+                id: "acc-1",
+                label: "Alice",
+                email: "alice@example.com",
+                authKind: "oauth",
+                active: true,
+              },
+            ],
+            methods: [{ id: "device", label: "Device sign-in", primitive: "device-code" }],
+            activeLogin: {
+              loginId: "dev-1",
+              methodId: "device",
+              primitive: "device-code",
+              state: "succeeded",
+            },
+          };
+        }
+      }
+      return {
+        harnessId: "claude-code" as HarnessId,
+        mode: "single-slot",
+        authenticated: false,
+        accounts: [],
+        methods: [{ id: "device", label: "Device sign-in", primitive: "device-code" }],
+      };
+    });
+
+    const panel = mountHarnessAuthPanel(
+      root,
+      controller.signal,
+      () => ({ harnessAuth }),
+      harnessAuthChinese,
+      { harnessId: "claude-code" as HarnessId, onAuthChanged },
+    );
+    root.append(panel.element);
+
+    await panel.refresh();
+    const startBtn = panel.element.querySelector<HTMLButtonElement>(
+      '[data-harness-auth-action="start-login"]',
+    );
+    expect(startBtn).toBeTruthy();
+    startBtn!.click();
+    await flushMicrotasks();
+
+    expect(panel.element.querySelector('[data-harness-auth-code="ABCD-1234"]')?.textContent).toBe(
+      "ABCD-1234",
+    );
+    expect(panel.element.querySelector('a[href="https://example.com/activate"]')).toBeTruthy();
+
+    const copyBtn = panel.element.querySelector<HTMLButtonElement>(
+      '[data-harness-auth-action="copy-code"]',
+    );
+    copyBtn!.click();
+    await flushMicrotasks();
+    expect(writeText).toHaveBeenCalledWith("ABCD-1234");
+    expect(panel.element.textContent).toContain("已复制");
+
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(harnessAuth).toHaveBeenCalledWith({
+      harnessId: "claude-code",
+      action: "loginStatus",
+      loginId: "dev-1",
+    });
+    expect(onAuthChanged).toHaveBeenCalledTimes(1);
+    expect(panel.element.textContent).toContain("已登录");
+    controller.abort();
+  });
+
+  it("renders browser-oauth primitive with collapsible callback submission and cancel", async () => {
+    const doc = makeDoc("browser-oauth");
+    const root = doc.createElement("div");
+    const controller = new AbortController();
+    const onAuthChanged = vi.fn();
+
+    const harnessAuth = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.action === "loginStart") {
+        return {
+          harnessId: "pi" as HarnessId,
+          mode: "coexistence",
+          authenticated: false,
+          accounts: [],
+          methods: [{ id: "google", label: "Google OAuth", primitive: "browser-oauth" }],
+          activeLogin: {
+            loginId: "oauth-1",
+            methodId: "google",
+            primitive: "browser-oauth",
+            state: "waiting",
+            verificationUri: "https://accounts.example.com/authorize",
+            canSubmitCallback: true,
+          },
+        };
+      }
+      if (params.action === "loginSubmit") {
+        return {
+          harnessId: "pi" as HarnessId,
+          mode: "coexistence",
+          authenticated: true,
+          accounts: [
+            {
+              id: "g-1",
+              label: "bob@example.com",
+              email: "bob@example.com",
+              authKind: "oauth",
+              active: true,
+            },
+          ],
+          methods: [{ id: "google", label: "Google OAuth", primitive: "browser-oauth" }],
+        };
+      }
+      return {
+        harnessId: "pi" as HarnessId,
+        mode: "coexistence",
+        authenticated: false,
+        accounts: [],
+        methods: [{ id: "google", label: "Google OAuth", primitive: "browser-oauth" }],
+      };
+    });
+
+    const panel = mountHarnessAuthPanel(
+      root,
+      controller.signal,
+      () => ({ harnessAuth }),
+      harnessAuthChinese,
+      { harnessId: "pi" as HarnessId, onAuthChanged },
+    );
+    root.append(panel.element);
+    await panel.refresh();
+
+    panel.element
+      .querySelector<HTMLButtonElement>('[data-harness-auth-action="start-login"]')!
+      .click();
+    await flushMicrotasks();
+
+    expect(
+      panel.element.querySelector('a[href="https://accounts.example.com/authorize"]'),
+    ).toBeTruthy();
+    const toggle = panel.element.querySelector<HTMLButtonElement>(
+      '[data-harness-auth-action="toggle-callback"]',
+    );
+    expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+    toggle!.click();
+
+    const input = panel.element.querySelector<HTMLInputElement>(
+      'input[data-harness-auth-field="callback-input"]',
+    );
+    expect(input).toBeTruthy();
+    input!.value = "http://127.0.0.1:4321/callback?code=xyz";
+    input!.dispatchEvent(new Event("input"));
+
+    const form = input!.closest("form")!;
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+    await flushMicrotasks();
+
+    expect(harnessAuth).toHaveBeenCalledWith({
+      harnessId: "pi",
+      action: "loginSubmit",
+      loginId: "oauth-1",
+      input: "http://127.0.0.1:4321/callback?code=xyz",
+    });
+    expect(onAuthChanged).toHaveBeenCalledTimes(1);
+    controller.abort();
+  });
+
+  it("renders qr-image primitive with white quiet zone, refresh, and cancel", async () => {
+    const doc = makeDoc("qr-image");
+    const root = doc.createElement("div");
+    const controller = new AbortController();
+    const qrDataUrl =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+    const harnessAuth = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.action === "loginStart") {
+        return {
+          harnessId: "deepseek-harness" as HarnessId,
+          mode: "single-slot",
+          authenticated: false,
+          accounts: [],
+          methods: [{ id: "qr", label: "QR Login", primitive: "qr-image" }],
+          activeLogin: {
+            loginId: "qr-1",
+            methodId: "qr",
+            primitive: "qr-image",
+            state: "waiting",
+            qrDataUrl,
+          },
+        };
+      }
+      if (params.action === "loginCancel") {
+        return {
+          harnessId: "deepseek-harness" as HarnessId,
+          mode: "single-slot",
+          authenticated: false,
+          accounts: [],
+          methods: [{ id: "qr", label: "QR Login", primitive: "qr-image" }],
+        };
+      }
+      return {
+        harnessId: "deepseek-harness" as HarnessId,
+        mode: "single-slot",
+        authenticated: false,
+        accounts: [],
+        methods: [{ id: "qr", label: "QR Login", primitive: "qr-image" }],
+      };
+    });
+
+    const panel = mountHarnessAuthPanel(
+      root,
+      controller.signal,
+      () => ({ harnessAuth }),
+      harnessAuthChinese,
+      { harnessId: "deepseek-harness" as HarnessId },
+    );
+    root.append(panel.element);
+    await panel.refresh();
+
+    panel.element
+      .querySelector<HTMLButtonElement>('[data-harness-auth-action="start-login"]')!
+      .click();
+    await flushMicrotasks();
+
+    const img = panel.element.querySelector<HTMLImageElement>("img");
+    expect(img?.src).toBe(qrDataUrl);
+    expect(img?.parentElement?.className).toContain("bg-white");
+
+    panel.element
+      .querySelector<HTMLButtonElement>('[data-harness-auth-action="refresh-qr"]')!
+      .click();
+    await flushMicrotasks();
+    expect(harnessAuth.mock.calls.filter(([p]) => p.action === "loginStart").length).toBe(2);
+
+    panel.element
+      .querySelector<HTMLButtonElement>('[data-harness-auth-action="cancel-login"]')!
+      .click();
+    await flushMicrotasks();
+    expect(harnessAuth).toHaveBeenCalledWith({
+      harnessId: "deepseek-harness",
+      action: "loginCancel",
+      loginId: "qr-1",
+    });
+    expect(panel.element.querySelector("img")).toBeNull();
+    controller.abort();
+  });
+
+  it("renders secret-form with select/text/password fields and wipes secrets immediately on submit", async () => {
+    const doc = makeDoc("secret-form");
+    const root = doc.createElement("div");
+    const controller = new AbortController();
+
+    let resolveSubmit!: (status: HarnessAuthStatus) => void;
+    const baseMethod = {
+      id: "api-key",
+      label: "API Key",
+      primitive: "secret-form" as const,
+      fields: [
+        {
+          id: "provider",
+          label: "Provider",
+          type: "select" as const,
+          defaultValue: "openai",
+          options: [
+            { value: "openai", label: "OpenAI" },
+            { value: "anthropic", label: "Anthropic" },
+          ],
+        },
+        { id: "baseUrl", label: "Base URL", type: "text" as const, placeholder: "https://..." },
+        { id: "apiKey", label: "API Key", type: "secret" as const, required: true },
+      ],
+    };
+
+    const harnessAuth = vi.fn((params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.action === "loginStart") {
+        return new Promise((resolve) => {
+          resolveSubmit = resolve;
+        });
+      }
+      return Promise.resolve({
+        harnessId: "opencode" as HarnessId,
+        mode: "coexistence",
+        authenticated: false,
+        accounts: [],
+        methods: [baseMethod],
+      });
+    });
+
+    const panel = mountHarnessAuthPanel(
+      root,
+      controller.signal,
+      () => ({ harnessAuth }),
+      harnessAuthEnglish,
+      { harnessId: "opencode" as HarnessId },
+    );
+    root.append(panel.element);
+    await panel.refresh();
+
+    const select = panel.element.querySelector<HTMLSelectElement>(
+      'select[data-harness-auth-field="provider"]',
+    );
+    const textInput = panel.element.querySelector<HTMLInputElement>(
+      'input[data-harness-auth-field="baseUrl"]',
+    );
+    const secretInput = panel.element.querySelector<HTMLInputElement>(
+      'input[data-harness-auth-field="apiKey"]',
+    );
+    expect(select).toBeTruthy();
+    expect(textInput?.type).toBe("text");
+    expect(secretInput?.type).toBe("password");
+
+    select!.value = "anthropic";
+    select!.dispatchEvent(new Event("change"));
+    textInput!.value = "https://api.anthropic.example";
+    textInput!.dispatchEvent(new Event("input"));
+    secretInput!.value = "sk-ant-top-secret-value";
+    secretInput!.dispatchEvent(new Event("input"));
+
+    const form = secretInput!.closest("form")!;
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+
+    // Secret DOM value must be wiped synchronously on submit, even before the RPC resolves.
+    expect(secretInput!.value).toBe("");
+    const rerenderedSecret = panel.element.querySelector<HTMLInputElement>(
+      'input[data-harness-auth-field="apiKey"]',
+    );
+    expect(rerenderedSecret?.value ?? "").toBe("");
+    expect(panel.element.innerHTML).not.toContain("sk-ant-top-secret-value");
+
+    expect(harnessAuth).toHaveBeenCalledWith({
+      harnessId: "opencode",
+      action: "loginStart",
+      methodId: "api-key",
+      options: { provider: "anthropic", baseUrl: "https://api.anthropic.example" },
+      secrets: { apiKey: "sk-ant-top-secret-value" },
+    });
+
+    // Even if server returns an error and form stays visible, secret draft stays empty.
+    resolveSubmit({
+      harnessId: "opencode" as HarnessId,
+      mode: "coexistence",
+      authenticated: false,
+      accounts: [],
+      methods: [baseMethod],
+      error: "Invalid key",
+    });
+    await flushMicrotasks();
+
+    const afterErrorSecret = panel.element.querySelector<HTMLInputElement>(
+      'input[data-harness-auth-field="apiKey"]',
+    );
+    expect(afterErrorSecret?.value).toBe("");
+    expect(panel.element.textContent).toContain("Invalid key");
+    controller.abort();
+  });
+
+  it("renders external-app-handoff primitive with Open app and Check again actions", async () => {
+    const doc = makeDoc("external-app");
+    const root = doc.createElement("div");
+    const controller = new AbortController();
+    const onAuthChanged = vi.fn();
+
+    const harnessAuth = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.action === "status" && params.refresh) {
+        return {
+          harnessId: "workbuddy" as HarnessId,
+          mode: "external-app",
+          authenticated: true,
+          externalAppName: "WorkBuddy",
+          accounts: [{ id: "wb-1", label: "carol@corp.com", authKind: "desktop", active: true }],
+          methods: [{ id: "open", label: "Open WorkBuddy", primitive: "external-app-handoff" }],
+        };
+      }
+      return {
+        harnessId: "workbuddy" as HarnessId,
+        mode: "external-app",
+        authenticated: false,
+        externalAppName: "WorkBuddy",
+        accounts: [],
+        methods: [{ id: "open", label: "Open WorkBuddy", primitive: "external-app-handoff" }],
+      };
+    });
+
+    const panel = mountHarnessAuthPanel(
+      root,
+      controller.signal,
+      () => ({ harnessAuth }),
+      harnessAuthChinese,
+      { harnessId: "workbuddy" as HarnessId, onAuthChanged },
+    );
+    root.append(panel.element);
+    await panel.refresh();
+
+    const openBtn = panel.element.querySelector<HTMLButtonElement>(
+      '[data-harness-auth-action="open-external-app"]',
+    );
+    expect(openBtn?.textContent).toContain("打开 WorkBuddy");
+    openBtn!.click();
+    await flushMicrotasks();
+    expect(harnessAuth).toHaveBeenCalledWith({
+      harnessId: "workbuddy",
+      action: "loginStart",
+      methodId: "open",
+    });
+
+    const recheckBtn = panel.element.querySelector<HTMLButtonElement>(
+      '[data-harness-auth-action="recheck"]',
+    );
+    expect(recheckBtn?.textContent).toContain("重新检测");
+    recheckBtn!.click();
+    await flushMicrotasks();
+    expect(harnessAuth).toHaveBeenCalledWith({
+      harnessId: "workbuddy",
+      action: "status",
+      refresh: true,
+    });
+    expect(onAuthChanged).toHaveBeenCalledTimes(1);
+    expect(panel.element.textContent).toContain("carol@corp.com");
+    controller.abort();
+  });
+
+  it("supports single-slot account switching, adding a new slot with addAsNewSlot, removing slot, and sign out", async () => {
+    const doc = makeDoc("single-slot");
+    const root = doc.createElement("div");
+    const controller = new AbortController();
+    const onAuthChanged = vi.fn();
+
+    let activeId = "slot-1";
+    let slots = [
+      { id: "slot-1", label: "Work", email: "work@example.com", authKind: "oauth", active: true },
+      {
+        id: "slot-2",
+        label: "Personal",
+        email: "me@example.com",
+        authKind: "oauth",
+        active: false,
+      },
+    ];
+    const buildStatus = (): HarnessAuthStatus => ({
+      harnessId: "claude-code" as HarnessId,
+      mode: "single-slot",
+      authenticated: activeId !== "",
+      ...(activeId ? { activeAccountId: activeId } : {}),
+      accounts: slots.map((s) => ({ ...s, active: s.id === activeId })),
+      methods: [{ id: "oauth", label: "Claude OAuth", primitive: "browser-oauth" }],
+    });
+
+    const harnessAuth = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.action === "switchAccount") {
+        activeId = params.accountId;
+      } else if (params.action === "logout" && params.accountId) {
+        slots = slots.filter((s) => s.id !== params.accountId);
+      } else if (params.action === "logout") {
+        activeId = "";
+      }
+      return buildStatus();
+    });
+
+    const panel = mountHarnessAuthPanel(
+      root,
+      controller.signal,
+      () => ({ harnessAuth }),
+      harnessAuthChinese,
+      { harnessId: "claude-code" as HarnessId, onAuthChanged },
+    );
+    root.append(panel.element);
+    await panel.refresh();
+
+    // Active slot shows Current badge; inactive slot shows Switch and Remove.
+    const slot1Row = panel.element.querySelector('[data-harness-auth-account="slot-1"]')!;
+    const slot2Row = panel.element.querySelector('[data-harness-auth-account="slot-2"]')!;
+    expect(slot1Row.querySelector('[data-harness-auth-current="true"]')?.textContent).toContain(
+      "当前",
+    );
+    expect(slot1Row.querySelector('[data-harness-auth-action="switch"]')).toBeNull();
+
+    const switchBtn = slot2Row.querySelector<HTMLButtonElement>(
+      '[data-harness-auth-action="switch"]',
+    );
+    expect(switchBtn?.textContent).toBe("切换");
+    switchBtn!.click();
+    await flushMicrotasks();
+
+    expect(harnessAuth).toHaveBeenCalledWith({
+      harnessId: "claude-code",
+      action: "switchAccount",
+      accountId: "slot-2",
+    });
+    expect(
+      panel.element.querySelector(
+        '[data-harness-auth-account="slot-2"] [data-harness-auth-current="true"]',
+      ),
+    ).toBeTruthy();
+
+    // Add account passes addAsNewSlot: true.
+    panel.element
+      .querySelector<HTMLButtonElement>('[data-harness-auth-action="add-account"]')!
+      .click();
+    await flushMicrotasks();
+    expect(harnessAuth).toHaveBeenCalledWith({
+      harnessId: "claude-code",
+      action: "loginStart",
+      methodId: "oauth",
+      addAsNewSlot: true,
+    });
+
+    // Remove inactive slot requires inline confirm then calls logout with accountId.
+    panel.element
+      .querySelector<HTMLButtonElement>(
+        '[data-harness-auth-account="slot-1"] [data-harness-auth-action="remove"]',
+      )!
+      .click();
+    panel.element
+      .querySelector<HTMLButtonElement>(
+        '[data-harness-auth-account="slot-1"] [data-harness-auth-action="confirm-remove"]',
+      )!
+      .click();
+    await flushMicrotasks();
+    expect(harnessAuth).toHaveBeenCalledWith({
+      harnessId: "claude-code",
+      action: "logout",
+      accountId: "slot-1",
+    });
+    expect(panel.element.querySelector('[data-harness-auth-account="slot-1"]')).toBeNull();
+
+    // Sign out current account calls logout without accountId.
+    panel.element
+      .querySelector<HTMLButtonElement>('[data-harness-auth-action="sign-out"]')!
+      .click();
+    await flushMicrotasks();
+    expect(harnessAuth).toHaveBeenCalledWith({
+      harnessId: "claude-code",
+      action: "logout",
+    });
+    controller.abort();
+  });
+
+  it("supports coexistence mode with add and remove but no switch, and respects hideEmails masking", async () => {
+    const doc = makeDoc("coexistence");
+    const root = doc.createElement("div");
+    const controller = new AbortController();
+
+    let accounts = [
+      {
+        id: "p-1",
+        label: "alice@example.com",
+        email: "alice@example.com",
+        authKind: "oauth",
+        active: true,
+      },
+      {
+        id: "p-2",
+        label: "bob@example.com",
+        email: "bob@example.com",
+        authKind: "api-key",
+        active: true,
+      },
+    ];
+    const harnessAuth = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.action === "logout" && params.accountId) {
+        accounts = accounts.filter((a) => a.id !== params.accountId);
+      }
+      return {
+        harnessId: "pi" as HarnessId,
+        mode: "coexistence",
+        authenticated: accounts.length > 0,
+        accounts,
+        methods: [{ id: "oauth", label: "Add OAuth", primitive: "browser-oauth" }],
+      };
+    });
+
+    const panel = mountHarnessAuthPanel(
+      root,
+      controller.signal,
+      () => ({ harnessAuth }),
+      harnessAuthChinese,
+      { harnessId: "pi" as HarnessId },
+    );
+    root.append(panel.element);
+    await panel.refresh();
+
+    expect(panel.element.querySelector('[data-harness-auth-action="switch"]')).toBeNull();
+    expect(panel.element.textContent).toContain("alice@example.com");
+
+    // Mask emails when hideEmails is enabled.
+    panel.setHideEmails(true);
+    expect(panel.element.textContent).not.toContain("alice@example.com");
+    expect(panel.element.textContent).toContain("@example.com");
+
+    // Add account in coexistence mode does NOT send addAsNewSlot.
+    panel.element
+      .querySelector<HTMLButtonElement>('[data-harness-auth-action="add-account"]')!
+      .click();
+    await flushMicrotasks();
+    expect(harnessAuth).toHaveBeenCalledWith({
+      harnessId: "pi",
+      action: "loginStart",
+      methodId: "oauth",
+    });
+
+    // Remove account with 2-step confirm.
+    panel.element
+      .querySelector<HTMLButtonElement>(
+        '[data-harness-auth-account="p-1"] [data-harness-auth-action="remove"]',
+      )!
+      .click();
+    panel.element
+      .querySelector<HTMLButtonElement>(
+        '[data-harness-auth-account="p-1"] [data-harness-auth-action="confirm-remove"]',
+      )!
+      .click();
+    await flushMicrotasks();
+    expect(harnessAuth).toHaveBeenCalledWith({
+      harnessId: "pi",
+      action: "logout",
+      accountId: "p-1",
+    });
+    expect(panel.element.querySelector('[data-harness-auth-account="p-1"]')).toBeNull();
+    controller.abort();
+  });
+
+  it("preserves activeLogin across tab remounts on the same Document and resumes loginStatus polling", async () => {
+    vi.useFakeTimers();
+    const doc = makeDoc("remount-active-login");
+    const activeStatus: HarnessAuthStatus = {
+      harnessId: "grok" as HarnessId,
+      mode: "single-slot",
+      authenticated: false,
+      accounts: [],
+      methods: [{ id: "dev", label: "Device Code", primitive: "device-code" }],
+      activeLogin: {
+        loginId: "persist-42",
+        methodId: "dev",
+        primitive: "device-code",
+        state: "waiting",
+        verificationUri: "https://example.com/verify",
+        userCode: "WXYZ-9876",
+      },
+    };
+    const harnessAuth = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.action === "loginStart" || params.action === "loginStatus") {
+        return activeStatus;
+      }
+      return {
+        harnessId: "grok" as HarnessId,
+        mode: "single-slot",
+        authenticated: false,
+        accounts: [],
+        methods: [{ id: "dev", label: "Device Code", primitive: "device-code" }],
+      };
+    });
+
+    const c1 = new AbortController();
+    const r1 = doc.createElement("div");
+    const panel1 = mountHarnessAuthPanel(
+      r1,
+      c1.signal,
+      () => ({ harnessAuth }),
+      harnessAuthChinese,
+      { harnessId: "grok" as HarnessId },
+    );
+    r1.append(panel1.element);
+    await panel1.refresh();
+
+    panel1.element
+      .querySelector<HTMLButtonElement>('[data-harness-auth-action="start-login"]')!
+      .click();
+    await flushMicrotasks();
+    expect(panel1.element.querySelector('[data-harness-auth-code="WXYZ-9876"]')).toBeTruthy();
+
+    // Unmount panel 1 (simulate switching to another settings page).
+    c1.abort();
+
+    // Remount panel 2 on the same document.
+    const c2 = new AbortController();
+    const r2 = doc.createElement("div");
+    const panel2 = mountHarnessAuthPanel(
+      r2,
+      c2.signal,
+      () => ({ harnessAuth }),
+      harnessAuthChinese,
+      { harnessId: "grok" as HarnessId },
+    );
+    r2.append(panel2.element);
+
+    // Immediately hydrated with activeLogin before any new RPC completes.
+    expect(panel2.element.hidden).toBe(false);
+    expect(panel2.element.querySelector('[data-harness-auth-code="WXYZ-9876"]')).toBeTruthy();
+    expect(panel2.element.querySelector('[data-harness-auth-login-id="persist-42"]')).toBeTruthy();
+
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(harnessAuth).toHaveBeenCalledWith({
+      harnessId: "grok",
+      action: "loginStatus",
+      loginId: "persist-42",
+    });
+    c2.abort();
+  });
+
+  it("hides quietly without error when Host returns -32078 (auth unsupported)", async () => {
+    const doc = makeDoc("unsupported-32078");
+    const root = doc.createElement("div");
+    const controller = new AbortController();
+    const harnessAuth = vi.fn(async () => {
+      throw Object.assign(new Error("Auth is not supported by this adapter"), { code: -32078 });
+    });
+
+    const panel = mountHarnessAuthPanel(
+      root,
+      controller.signal,
+      () => ({ harnessAuth }),
+      harnessAuthChinese,
+      { harnessId: "omp" as HarnessId },
+    );
+    root.append(panel.element);
+
+    await panel.refresh();
+    expect(panel.element.hidden).toBe(true);
+    expect(panel.element.querySelector('[role="alert"]')).toBeNull();
+    controller.abort();
+  });
+
+  it("mounts unified auth panel in connections inspector under authenticationRequired and ready, and skips -32078 harnesses in accounts section", async () => {
+    const doc = makeDoc("integration");
+    const content = doc.createElement("div");
+    const controller = new AbortController();
+
+    const refreshDiagnostics = vi.fn(async () => undefined);
+    const harnessAuth = vi.fn(
+      async (_hostId: string, params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+        if (params.action === "loginStart") {
+          return {
+            harnessId: params.harnessId,
+            mode: "single-slot",
+            authenticated: true,
+            activeAccountId: "a1",
+            accounts: [{ id: "a1", label: "ok@example.com", authKind: "oauth", active: true }],
+            methods: [{ id: "oauth", label: "OAuth", primitive: "browser-oauth" }],
+          };
+        }
+        return {
+          harnessId: params.harnessId,
+          mode: "single-slot",
+          authenticated: false,
+          accounts: [],
+          methods: [{ id: "oauth", label: "OAuth", primitive: "browser-oauth" }],
+        };
+      },
+    );
+
+    const page = createConnectionsSettingsPage(rendererSettingsMessages("zh-CN"), () => ({
+      snapshot: () => ({
+        adapter: { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+        hosts: [
+          {
+            hostId: "local",
+            active: true,
+            agents: [
+              {
+                agent: "claude-code",
+                availability: "error",
+                error: {
+                  code: "authenticationRequired",
+                  message: "Please sign in",
+                  retryable: false,
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      refresh: refreshDiagnostics,
+      harnessAuth,
+      subscribe: () => () => undefined,
+    }));
+
+    const cleanup = page.mount({
+      content,
+      signal: controller.signal,
+      runLatest: async (task, handlers) => {
+        try {
+          handlers.success(await task());
+        } catch (error) {
+          handlers.failure(error);
+        }
+      },
+    });
+    await flushMicrotasks();
+
+    const authPanel = content.querySelector<HTMLElement>('[data-harness-auth-panel="claude-code"]');
+    expect(authPanel).toBeTruthy();
+    expect(authPanel?.hidden).toBe(false);
+
+    // Accounts multi-harness section skips -32078 harnesses silently.
+    const accountsRoot = doc.createElement("div");
+    const accountsSection = mountHarnessAuthAccountsSection(
+      accountsRoot,
+      controller.signal,
+      () => ({
+        harnessAuth: async (params) => {
+          if (params.harnessId === ("legacy" as HarnessId)) {
+            throw Object.assign(new Error("Unsupported"), { code: -32078 });
+          }
+          return {
+            harnessId: params.harnessId,
+            mode: "coexistence",
+            authenticated: true,
+            accounts: [
+              {
+                id: "u1",
+                label: "user@example.com",
+                email: "user@example.com",
+                authKind: "oauth",
+                active: true,
+              },
+            ],
+            methods: [{ id: "m1", label: "OAuth", primitive: "browser-oauth" }],
+          };
+        },
+      }),
+      harnessAuthChinese,
+    );
+    accountsRoot.append(accountsSection.section);
+    accountsSection.setCandidates([
+      { id: "legacy" as HarnessId, name: "Legacy" },
+      { id: "pi" as HarnessId, name: "Pi" },
+    ]);
+    await accountsSection.refresh();
+    await flushMicrotasks();
+
+    expect(accountsSection.section.hidden).toBe(false);
+    expect(accountsSection.supports("legacy")).toBe(false);
+    expect(accountsSection.supports("pi")).toBe(true);
+    expect(accountsSection.section.querySelector('[data-harness-auth-tab="legacy"]')).toBeNull();
+    expect(accountsSection.section.querySelector('[data-harness-auth-tab="pi"]')).toBeTruthy();
+
+    accountsSection.setHideEmails(true);
+    expect(accountsSection.section.textContent).not.toContain("user@example.com");
+
+    cleanup?.();
+    controller.abort();
+  });
+});

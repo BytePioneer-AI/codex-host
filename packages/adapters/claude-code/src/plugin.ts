@@ -1,3 +1,5 @@
+import { statSync } from "node:fs";
+
 import type { HarnessAdapter } from "@codexhost/harness-adapter";
 import type { HarnessPluginContext } from "@codexhost/harness-adapter/plugin";
 import { BrokeredHarnessAdapter } from "@codexhost/harness-broker";
@@ -11,10 +13,28 @@ import { withUserShellEnvironment } from "./user-shell-environment.js";
 
 export const CLAUDE_CODE_COMMAND_ENV = "CODEXHOST_CLAUDE_COMMAND";
 
+function usesDesktopBroker(context: HarnessPluginContext): boolean {
+  if (context.platform !== "darwin") return false;
+  if (context.managedRemoteHost) return true;
+  const env = context.environment;
+  const sshSharedHost =
+    env.CODEXHOST_UPDATE_SERVICE === "1" &&
+    Boolean(env.SSH_CONNECTION || env.SSH_CLIENT || env.SSH_TTY);
+  if (!sshSharedHost) return false;
+  if (context.brokerDescriptorPath) return true;
+  const uid = process.getuid?.();
+  return (
+    uid !== undefined &&
+    uid !== 0 &&
+    statSync("/dev/console", { throwIfNoEntry: false })?.uid === uid
+  );
+}
+
 export async function createHarnessAdapter(context: HarnessPluginContext): Promise<HarnessAdapter> {
   const environment = await withUserShellEnvironment({ ...context.environment });
-  if (context.platform === "darwin" && context.managedRemoteHost) {
+  if (usesDesktopBroker({ ...context, environment })) {
     return new BrokeredHarnessAdapter({
+      auth: true,
       sessionImport: true,
       forwardDelegationEnvironment: true,
       commandCatalog: claudeCommandCatalog,
@@ -42,6 +62,7 @@ export async function createHarnessAdapter(context: HarnessPluginContext): Promi
         ? { command: environment[CLAUDE_CODE_COMMAND_ENV] }
         : {}),
       environment,
+      ...(context.authSlotsDir ? { authSlotsDir: context.authSlotsDir } : {}),
     }),
     {
       installation: createClaudeInstallation(environment, environment[CLAUDE_CODE_COMMAND_ENV]),

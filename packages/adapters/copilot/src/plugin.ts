@@ -4,7 +4,12 @@ import { createCopilotInstallation } from "./installation.js";
 
 export function createHarnessAdapter(context: HarnessPluginContext): CopilotAdapter {
   const environment = { ...context.environment };
-  return Object.assign(new CopilotAdapter(environment), {
-    installation: createCopilotInstallation(environment),
-  });
+  return Object.assign(
+    new CopilotAdapter(environment, {
+      ...(context.authSlotsDir ? { authSlotsDir: context.authSlotsDir } : {}),
+    }),
+    {
+      installation: createCopilotInstallation(environment),
+    },
+  );
 }

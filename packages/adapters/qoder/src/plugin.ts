@@ -18,6 +18,7 @@ export function createHarnessAdapter(
   return Object.assign(
     new QoderAdapter({
       ...(command ? { commandOverride: command } : {}),
+      ...(context.authSlotsDir ? { authSlotsDir: context.authSlotsDir } : {}),
       variant,
       environment,
       platform: context.platform as NodeJS.Platform,

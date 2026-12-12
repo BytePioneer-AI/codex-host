@@ -8,6 +8,16 @@ import {
   type CredentialImportMessages,
 } from "./credential-import-messages.js";
 import {
+  harnessAuthEnglish,
+  harnessAuthChinese,
+  type HarnessAuthMessages,
+} from "./harness-auth-messages.js";
+import {
+  hermesSolsticeEnglish,
+  hermesSolsticeChinese,
+  type HermesSolsticeMessages,
+} from "./hermes-solstice-messages.js";
+import {
   delegationEnglish,
   delegationChinese,
   type DelegationMessages,
@@ -234,6 +244,8 @@ const codexEngineChinese: CodexEngineMessages = Object.freeze({
 export interface RendererSettingsMessages {
   readonly codexEngine: CodexEngineMessages;
   readonly credentialImports: CredentialImportMessages;
+  readonly harnessAuth: HarnessAuthMessages;
+  readonly hermesSolstice: HermesSolsticeMessages;
   readonly delegation: DelegationMessages;
   readonly desktopExtensions: DesktopExtensionsMessages;
   readonly locale: RendererSettingsLocale;
@@ -545,6 +557,8 @@ export interface RendererSettingsMessages {
 const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   codexEngine: codexEngineEnglish,
   credentialImports: credentialImportEnglish,
+  harnessAuth: harnessAuthEnglish,
+  hermesSolstice: hermesSolsticeEnglish,
   delegation: delegationEnglish,
   desktopExtensions: desktopExtensionsEnglish,
   locale: "en",
@@ -921,6 +935,8 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
 const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   codexEngine: codexEngineChinese,
   credentialImports: credentialImportChinese,
+  harnessAuth: harnessAuthChinese,
+  hermesSolstice: hermesSolsticeChinese,
   delegation: delegationChinese,
   desktopExtensions: desktopExtensionsChinese,
   locale: "zh-CN",

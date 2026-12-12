@@ -7,6 +7,7 @@ import {
   validateHostApprovalResponse,
   validateHostQuestionResponse,
   type HarnessAdapter,
+  type HarnessAuthCapability,
   type HarnessError,
   type HarnessInspection,
   type HarnessOutput,
@@ -89,10 +90,12 @@ import {
   type QwenCodeProjectedToolItem,
 } from "./qwen-tool-output.js";
 import { combineUsage, usageFromMetadata } from "./qwen-usage.js";
+import { createQwenCodeAuth, type QwenCodeAuthController } from "./qwen-auth.js";
 
 export interface QwenCodeAdapterOptions {
   command?: string;
   environment?: NodeJS.ProcessEnv;
+  authSlotsDir?: string;
   commandTimeoutMs?: number;
   closeTimeoutMs?: number;
   toolOutputLimit?: number;
@@ -155,13 +158,6 @@ type SessionPhase = "open" | "closing" | "closed" | "faulted";
 const qwenCodeHarnessId = harnessIdSchema.parse("qwen-code");
 const qwenCodeUnattendedPermissionModeId = harnessPermissionModeIdSchema.parse("yolo");
 const DEFAULT_CLOSE_TIMEOUT_MS = 2_000;
-function mergeEnvironment(
-  base: NodeJS.ProcessEnv | undefined,
-  session: Record<string, string | undefined> | undefined,
-): NodeJS.ProcessEnv | undefined {
-  if (!base && !session) return undefined;
-  return { ...base, ...session };
-}
 
 function invalidState(message: string): HarnessError {
   return { code: "invalidState", message, retryable: false };
@@ -918,6 +914,8 @@ class QwenCodeHarnessSession implements HarnessSession {
 export class QwenCodeAdapter implements HarnessAdapter {
   readonly normalizeStoredModelRef = normalizeStoredQwenCodeModelRef;
   readonly harnessId: HarnessId = qwenCodeHarnessId;
+  readonly auth: HarnessAuthCapability;
+  readonly #auth: QwenCodeAuthController;
   readonly #closeTimeoutMs: number;
   readonly #dependencies: QwenCodeAdapterDependencies;
   readonly #environment: NodeJS.ProcessEnv | undefined;
@@ -931,6 +929,15 @@ export class QwenCodeAdapter implements HarnessAdapter {
     this.#closeTimeoutMs = options.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS;
     this.#environment = options.environment;
     this.#toolOutputLimit = options.toolOutputLimit ?? DEFAULT_QWEN_CODE_TOOL_OUTPUT_LIMIT;
+    this.#auth = createQwenCodeAuth({
+      ...(options.authSlotsDir ? { authSlotsDir: options.authSlotsDir } : {}),
+      ...(options.environment ? { environment: options.environment } : {}),
+      onAuthChanged: () => {
+        this.#inspectionCache.clear();
+        this.#inspectionGeneration++;
+      },
+    });
+    this.auth = this.#auth;
     this.#dependencies = dependencies ?? {
       randomUUID,
       createTransport: (transportOptions) =>
@@ -954,9 +961,10 @@ export class QwenCodeAdapter implements HarnessAdapter {
     const startedAt = Date.now();
     let stage = "spawn";
     try {
+      const environment = await this.#auth.resolveEnvironment(this.#environment);
       transport = this.#dependencies.createTransport({
         cwd,
-        ...(this.#environment ? { environment: this.#environment } : {}),
+        ...(environment ? { environment } : {}),
       });
       stage = "startup";
       const inspected = await transport.inspect();
@@ -1017,7 +1025,10 @@ export class QwenCodeAdapter implements HarnessAdapter {
       };
     }
     const cwd = path.resolve(input.cwd);
-    const sessionEnvironment = mergeEnvironment(this.#environment, input.environment);
+    const sessionEnvironment = await this.#auth.resolveEnvironment(
+      this.#environment,
+      input.environment,
+    );
     let initialPermissionModeId = QWEN_CODE_DEFAULT_PERMISSION_MODE_ID;
     if (input.kind === "create") {
       const requested =

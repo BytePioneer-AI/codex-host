@@ -306,9 +306,9 @@ class OpenCodeHarnessSession implements HarnessSession, OpenCodeTransportListene
   readonly outputs: AsyncIterable<HarnessOutput>;
   readonly #channel = new HarnessOutputChannel<HarnessOutput>();
   readonly #closeTimeoutMs: number;
-  readonly #modelCatalog: ReturnType<typeof normalizeOpenCodeModelCatalog>;
+  #modelCatalog: ReturnType<typeof normalizeOpenCodeModelCatalog>;
   readonly #onClosed: () => void;
-  readonly #providerCatalog: OpenCodeProviderCatalog;
+  #providerCatalog: OpenCodeProviderCatalog;
   readonly #toolOutputLimit: number;
   readonly #transport: OpenCodeTransport;
   readonly #connection: OpenCodeServerConnectionLike;
@@ -367,11 +367,10 @@ class OpenCodeHarnessSession implements HarnessSession, OpenCodeTransportListene
     this.initialState = this.#state;
     this.#usage = input.projection.usage;
     this.initialUsage = this.#usage;
-    const thinkingSelectable = this.#modelCatalog.catalog.thinkingOptions.length > 1;
     this.capabilities = {
       configuration: {
         selectModel: this.#modelCatalog.catalog.models.length > 0,
-        selectThinkingOption: thinkingSelectable,
+        selectThinkingOption: true,
         selectPermissionMode: true,
         permissionModeScope: "live",
       },
@@ -674,14 +673,26 @@ class OpenCodeHarnessSession implements HarnessSession, OpenCodeTransportListene
         },
       };
     }
-    let native: OpenCodeNativeModelRef;
-    try {
-      native = decodeOpenCodeModelRef(command.model, this.#modelCatalog.index);
-    } catch (error) {
-      return { ok: false, error: normalizeError(error, "invalidRequest") };
-    }
     this.#configuring = true;
     try {
+      let native: OpenCodeNativeModelRef;
+      try {
+        native = decodeOpenCodeModelRef(command.model, this.#modelCatalog.index);
+      } catch {
+        let providers: OpenCodeProviderCatalog;
+        try {
+          providers = await this.#transport.providers();
+        } catch (error) {
+          return { ok: false, error: normalizeError(error, "nativeFailure") };
+        }
+        this.#providerCatalog = providers;
+        this.#modelCatalog = normalizeOpenCodeModelCatalog(providers);
+        try {
+          native = decodeOpenCodeModelRef(command.model, this.#modelCatalog.index);
+        } catch (error) {
+          return { ok: false, error: normalizeError(error, "invalidRequest") };
+        }
+      }
       this.#session = await this.#transport.updateSessionMetadata(
         this.#session.id,
         selectionMetadata(this.#session, native, undefined),

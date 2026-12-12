@@ -218,11 +218,6 @@
   transform-origin: 50% 56%;
 }
 
-.runningIconCore {
-  transform-box: fill-box;
-  transform-origin: center;
-}
-
 @keyframes runningReveal {
   from {
     opacity: 0;

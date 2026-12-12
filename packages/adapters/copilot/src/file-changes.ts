@@ -1,4 +1,4 @@
-import type { SessionEvent } from "@github/copilot-sdk";
+import type { SessionEvent } from "@microsoft/copilot-sdk";
 import type { HostFileChange } from "@codexhost/harness-adapter";
 
 type Completion = Extract<SessionEvent, { type: "tool.execution_complete" }>["data"];

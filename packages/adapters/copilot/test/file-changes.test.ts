@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import type { SessionEvent } from "@github/copilot-sdk";
+import type { SessionEvent } from "@microsoft/copilot-sdk";
 import { nativeFileChanges } from "../src/file-changes.js";
 const events: SessionEvent[] = JSON.parse(
   readFileSync(new URL("./fixtures/file-change.json", import.meta.url), "utf8"),

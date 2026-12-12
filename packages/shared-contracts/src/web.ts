@@ -32,6 +32,15 @@ export const webTurnDiffsRequestSchema = z.object({
 });
 export const webTurnDiffsResultSchema = z.object({ diffs: z.array(webFileDiffSchema) });
 
+export const webThreadMarkdownRequestSchema = z.object({
+  sessionId: z.string().min(1),
+});
+export const webThreadMarkdownResultSchema = z.object({
+  markdown: z.string(),
+  turnCount: z.number().int().nonnegative(),
+});
+export type WebThreadMarkdownResult = z.infer<typeof webThreadMarkdownResultSchema>;
+
 export const webOpenParamsSchema = z.strictObject({
   /** Start or reuse background Web without opening an external browser window. */
   backgroundOnly: z.boolean().optional(),

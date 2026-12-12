@@ -31,7 +31,11 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { CSSProperties, ReactNode, RefObject } from "react";
 import type { ShortcutCatalogEntry } from "@deepseek-ai/dsh-client-shortcuts/client";
 import type { SplitWorkspaceSummary } from "@deepseek-ai/dsh-client-ui-conversation/client";
-import { IconPanelLeftOutlineRegular, Tooltip } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  IconPanelLeftOutlineRegular,
+  Tooltip,
+  useBackDismiss,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
   HostObservable,
   InjectFace,
@@ -633,6 +637,12 @@ export function RightbarSeat({
     previousTrackRef.current = shown ? track : undefined;
   }, [shown, track]);
   const panelRef = useRef<HTMLDivElement | null>(null);
+  useBackDismiss(
+    panelRef,
+    shown && (fullscreen || overlay),
+    () => actions.setExpanded(sessionId, false),
+    "drawer",
+  );
   const swipe = useRef<ReturnType<RightbarSeatProps["bindSwipeNavigation"]> | null>(null);
   const expanded = surface?.layout.expanded ?? false;
   const expandedRef = useRef(expanded);

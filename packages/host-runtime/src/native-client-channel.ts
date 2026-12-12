@@ -578,8 +578,9 @@ export class NativeClientChannel {
         this.#knownQueueEmpty.delete(threadId);
         this.#deltaTracker.clearThread(threadId);
       }
-      const endedTurn =
-        value.method === "turn/completed" && isRecord(params.turn) ? params.turn.id : undefined;
+      const completedTurn =
+        value.method === "turn/completed" && isRecord(params.turn) ? params.turn : undefined;
+      const endedTurn = completedTurn?.id;
       if (value.method === "turn/completed") {
         // Wait for an explicit idle status/read before treating the Thread as idle again.
         this.#knownRuntimeStatus.delete(threadId);
@@ -604,12 +605,18 @@ export class NativeClientChannel {
         if (pending) pending.firstTurn = "started";
       }
       if (!statusUnloaded) {
+        const isContextCompaction =
+          value.method === "item/completed" &&
+          isRecord(params.item) &&
+          params.item.type === "contextCompaction";
         if (
           value.method === "turn/completed" &&
           typeof endedTurn === "string" &&
           endedTurn.length > 0
         ) {
-          this.#host.events.changed(threadId, value.method, endedTurn);
+          this.#host.events.changed(threadId, value.method, endedTurn, completedTurn?.status);
+        } else if (isContextCompaction) {
+          this.#host.events.changed(threadId, "thread/compacted");
         } else {
           this.#host.events.changed(threadId, value.method);
         }
@@ -776,9 +783,14 @@ export class NativeClientChannel {
     }
     if (method === "thread/list") {
       const data = resultObject(reply)?.data;
-      if (Array.isArray(data))
-        for (const item of data)
-          if (isRecord(item) && typeof item.id === "string") this.noteThread(item.id);
+      if (Array.isArray(data)) {
+        for (const item of data) {
+          if (!isRecord(item) || typeof item.id !== "string") continue;
+          this.noteThread(item.id);
+          const related = relatedRelationFromNativeThread(item);
+          if (related) this.#relatedChildren.set(item.id, related);
+        }
+      }
     }
   }
 

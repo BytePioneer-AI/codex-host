@@ -22,6 +22,20 @@ import {
   stateVectorKeysForRpcMutation,
 } from "./state-vector.ts";
 
+export function isMethodUnavailableError(error: unknown): boolean {
+  if (error instanceof RpcError) {
+    if (error.code === "host/method-unavailable") return true;
+    const hostCode = (error.details as { hostCode?: unknown }).hostCode;
+    if (hostCode === -32601) return true;
+  }
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error.code === -32601 || error.code === "host/method-unavailable")
+  );
+}
+
 export interface RpcContext {
   readonly method: string;
   readonly relay: boolean;

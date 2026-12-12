@@ -58,6 +58,7 @@ import {
   shouldAutoFocusTextInput,
   StateDot,
   Toast,
+  useBackDismiss,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type { ModelSelectInjected } from "./slots.ts";
@@ -362,8 +363,6 @@ export function ModelSelect({
   }, [open, pane, state, query]);
   /* jscpd:ignore-end */
 
-  if (!available) return null;
-
   const show = (): void => {
     setSelectionFocus(false);
     triggerRef.current?.focus();
@@ -417,6 +416,14 @@ export function ModelSelect({
     setPane("root");
   };
 
+  const dismissMenu = (): void => {
+    if (pane === "model" && state.current !== null) back();
+    else close(true);
+  };
+  useBackDismiss(menuRef, available && open, dismissMenu);
+
+  if (!available) return null;
+
   const moveFocus = (offset: number): void => {
     const inModel =
       pane === "model" &&
@@ -441,9 +448,7 @@ export function ModelSelect({
     if (event.nativeEvent.isComposing) return;
     if (event.key === "Escape" && open) {
       event.preventDefault();
-      // Escape backs out of the Model sibling first, then closes.
-      if (pane === "model" && state.current !== null) back();
-      else close(true);
+      dismissMenu();
       return;
     }
     if (!open) return;

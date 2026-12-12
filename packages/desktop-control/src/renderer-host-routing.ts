@@ -11,6 +11,7 @@ import type {
   RendererDraftBridgePolicy,
 } from "./renderer-draft-prewarm-runtime.js";
 import type { RendererConnectionGeneration } from "./renderer-connection-generation.js";
+import type { RendererDraftRole } from "./renderer-draft-role.js";
 
 /** A main-process AppServerManager reached through its Renderer RPC client. It
  * exposes only Host requests and notifications, never native manager internals. */
@@ -47,7 +48,13 @@ export interface RendererHostRoutePolicy {
     model: string | null,
     draftId?: string,
     creationModes?: readonly Record<string, unknown>[],
+    deferPrewarm?: boolean,
   ): boolean;
+  selectRole(
+    draftId: string,
+    role: RendererDraftRole | null,
+    creationModes?: readonly Record<string, unknown>[],
+  ): void;
   clear(): Promise<void>;
   dispose(): void;
 }

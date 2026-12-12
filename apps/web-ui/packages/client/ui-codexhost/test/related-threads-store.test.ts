@@ -419,6 +419,53 @@ describe("related navigation", () => {
     store.dispose();
   });
 
+  it.each(["during", "after"] as const)(
+    "refreshes a known receiver on remount after a notice %s catalog read",
+    async (timing) => {
+      const first = Promise.withResolvers<RelatedThreadListResponse>();
+      const page: RelatedThreadListResponse = {
+        hostId: "local",
+        parentId: TARGET.parentId,
+        kind: "subagent",
+        epoch: "e1",
+        items: [SUMMARY],
+        nextCursor: null,
+      };
+      const updated = { ...SUMMARY, title: "New title" };
+      const list = vi
+        .fn()
+        .mockReturnValueOnce(first.promise)
+        .mockResolvedValue({ ...page, items: [updated] });
+      const store = new RelatedThreadsStore({
+        list,
+        read: async () => {
+          throw new Error("unused");
+        },
+      });
+      const unsub = store.subscribeCatalog(TARGET.parentId, "subagent", () => {});
+      store.ensureCatalogForReceivers(TARGET.parentId, [TARGET.childId]);
+      if (timing === "during") store.handleServerChanged(TARGET);
+      unsub();
+      first.resolve(page);
+      await vi.waitFor(() =>
+        expect(store.findVerifiedChild(TARGET.parentId, "subagent", TARGET.childId)).toEqual(
+          SUMMARY,
+        ),
+      );
+      if (timing === "after") store.handleServerChanged(TARGET);
+      expect(list).toHaveBeenCalledTimes(1);
+      const resub = store.subscribeCatalog(TARGET.parentId, "subagent", () => {});
+      store.ensureCatalogForReceivers(TARGET.parentId, [TARGET.childId]);
+      await vi.waitFor(() =>
+        expect(store.findVerifiedChild(TARGET.parentId, "subagent", TARGET.childId)).toEqual(
+          updated,
+        ),
+      );
+      resub();
+      store.dispose();
+    },
+  );
+
   it("coalesces concurrent CollabToolRow mounts into one request and skips refresh when receivers are verified", async () => {
     const first = Promise.withResolvers<RelatedThreadListResponse>();
     let calls = 0;

@@ -13,11 +13,48 @@ export const PEER_DELEGATION_CHANNEL_METHOD = "codexhost/peer/delegation";
 /** Internal loopback Client Channel method from A-side Web server to wake remote Peer watches. */
 export const PEER_WATCH_NUDGE_METHOD = "codexhost/peer/watch-nudge";
 
+export const peerWatchNudgeEventSchema = z.enum([
+  "changed",
+  "compacted",
+  "deleted",
+  "online",
+  "offline",
+]);
+export type PeerWatchNudgeEvent = z.infer<typeof peerWatchNudgeEventSchema>;
+
 export const peerWatchNudgeParamsSchema = z.strictObject({
   hostId: remotePeerHostIdSchema,
   threadId: z.string().min(1).max(1024).optional(),
+  event: peerWatchNudgeEventSchema.optional(),
+  method: z.string().min(1).max(128).optional(),
 });
 export type PeerWatchNudgeParams = z.infer<typeof peerWatchNudgeParamsSchema>;
+
+/** Local loopback bridge route exposed by Web server for Host Runtime mixed group member operations. */
+export const PEER_GROUP_MEMBER_BRIDGE_ROUTE = "/v1/peer/group-member";
+
+export const PEER_GROUP_MEMBER_OPERATIONS = [
+  "hostStatus",
+  "getRole",
+  "getThread",
+  "createThread",
+  "inspectCwd",
+  "inspectMemberConfig",
+  "updateMemberConfig",
+  "readTurnState",
+  "startTurn",
+] as const;
+
+export const peerGroupMemberOperationSchema = z.enum(PEER_GROUP_MEMBER_OPERATIONS);
+export type PeerGroupMemberOperation = z.infer<typeof peerGroupMemberOperationSchema>;
+
+export const peerGroupMemberBridgeRequestSchema = z.strictObject({
+  operation: peerGroupMemberOperationSchema,
+  hostId: remotePeerHostIdSchema,
+  timeoutMs: z.number().int().min(1).max(120_000).optional(),
+  input: jsonObjectSchema,
+});
+export type PeerGroupMemberBridgeRequest = z.infer<typeof peerGroupMemberBridgeRequestSchema>;
 
 /** Subdirectory under the codexhost data directory holding per-instance bridge descriptors. */
 export const PEER_DELEGATION_BRIDGE_DIR = "peer-delegation-bridges";
@@ -67,6 +104,18 @@ export const peerDelegationResponseSchema = z.union([
   }),
 ]);
 export type PeerDelegationResponse = z.infer<typeof peerDelegationResponseSchema>;
+
+export const peerGroupMemberBridgeResponseSchema = z.union([
+  z.strictObject({
+    ok: z.literal(true),
+    value: jsonValueSchema,
+  }),
+  z.strictObject({
+    ok: z.literal(false),
+    error: peerDelegationErrorSchema,
+  }),
+]);
+export type PeerGroupMemberBridgeResponse = z.infer<typeof peerGroupMemberBridgeResponseSchema>;
 
 export const peerDelegationHostProjectSchema = z.strictObject({
   id: z.string().min(1).max(1024),

@@ -301,6 +301,60 @@ describe("OMP session files", () => {
     });
   });
 
+  it("keeps the result text of a completed historical task delegation", () => {
+    const snapshot = mapOmpSnapshot(
+      {
+        entries: [
+          {
+            type: "message",
+            id: "u",
+            parentId: null,
+            message: { role: "user", content: "Inspect the repository" },
+          },
+          {
+            type: "message",
+            id: "a",
+            parentId: "u",
+            message: {
+              role: "assistant",
+              content: [{ type: "toolCall", id: "call-task", name: "task", arguments: {} }],
+            },
+          },
+          {
+            type: "message",
+            id: "r",
+            parentId: "a",
+            message: {
+              role: "toolResult",
+              toolCallId: "call-task",
+              toolName: "task",
+              isError: false,
+              content: [{ type: "text", text: "Repository inspection result" }],
+              details: { results: [{ id: "scout", agent: "scout", exitCode: 0 }] },
+            },
+          },
+          {
+            type: "message",
+            id: "final",
+            parentId: "r",
+            message: {
+              role: "assistant",
+              stopReason: "stop",
+              content: [{ type: "text", text: "Done." }],
+            },
+          },
+        ],
+        leafId: "final",
+      },
+      { sessionId: "omp-session", model: null },
+    );
+    expect(
+      snapshot.turns[0]?.items?.find(({ item }) => item.type === "subagentDelegation")?.item,
+    ).toMatchObject({
+      subagents: [{ nativeSubagentId: "scout", resultSummary: "Repository inspection result" }],
+    });
+  });
+
   it("projects persisted async task delegations with final wait state as subagentDelegation items", () => {
     const snapshot = mapOmpSnapshot(
       {

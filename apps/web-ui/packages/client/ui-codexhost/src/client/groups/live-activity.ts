@@ -2,6 +2,7 @@
  * Pure derivation of per-member live progress and streaming reply state from
  * SessionEventSource entries, plus compact work-duration formatting.
  */
+import { isGroupNoReply, stripGroupMentionLinks } from "@codexhost/shared-contracts";
 import type { SessionEventLikeEntry } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import type { GroupPendingInteractionKind } from "./derive.ts";
@@ -11,6 +12,12 @@ export type GroupLiveToolCategory =
 
 export type GroupMemberLivePhase = "starting" | "thinking" | "tool" | "streaming" | "needs-you";
 
+export interface GroupLiveProgressUpdate {
+  readonly id: string;
+  readonly text: string;
+  readonly timestampMs?: number | undefined;
+}
+
 export interface GroupMemberLiveActivity {
   readonly phase: GroupMemberLivePhase;
   readonly startedAtMs: number;
@@ -19,6 +26,7 @@ export interface GroupMemberLiveActivity {
   readonly toolTarget?: string | undefined;
   readonly reasoningHeadline?: string | undefined;
   readonly streamingText?: string | undefined;
+  readonly progressUpdates?: readonly GroupLiveProgressUpdate[] | undefined;
   readonly pendingKind?: GroupPendingInteractionKind | undefined;
   readonly turnClosed: boolean;
 }
@@ -54,6 +62,89 @@ const TARGET_SEGMENTER = new Intl.Segmenter(undefined, { granularity: "grapheme"
 const MAX_BASENAME_CHARS = 40;
 const MAX_DETAIL_CHARS = 36;
 const MAX_REASONING_HEADLINE_CHARS = 48;
+const MAX_PROGRESS_UPDATES = 20;
+const MAX_PROGRESS_UPDATE_CHARS = 4_000;
+
+/** True when text is solely a group `[[NO_REPLY]]` silence marker (with optional wrappers/punctuation). */
+export function isNoReplyMarker(text: string): boolean {
+  if (isGroupNoReply(text)) return true;
+  const trimmed = text.trim();
+  const withoutTrailingPunct = trimmed.replace(/[.。!！]+$/u, "");
+  return withoutTrailingPunct !== trimmed && isGroupNoReply(withoutTrailingPunct);
+}
+
+const STREAMING_PROMOTE_MIN_CHARS = 120;
+const STREAMING_PROMOTE_MIN_LINES = 3;
+
+/**
+ * Decide whether in-flight streaming prose should promote from the compact 2-line progress card
+ * to a full streaming reply bubble. Short 1–2 sentence status remarks stay inside the card.
+ */
+export function shouldPromoteStreamingReply(text: string): boolean {
+  if (!text.trim() || isNoReplyMarker(text)) return false;
+  const normalized = stripGroupMentionLinks(text).trim();
+  if (normalized.length >= STREAMING_PROMOTE_MIN_CHARS) return true;
+  if (/\r?\n[ \t]*\r?\n/u.test(normalized)) return true;
+  let nonEmptyLines = 0;
+  for (const line of normalized.split(/\r?\n/u)) {
+    if (line.trim().length > 0) {
+      nonEmptyLines += 1;
+      if (nonEmptyLines >= STREAMING_PROMOTE_MIN_LINES) return true;
+    }
+  }
+  if (/^[ \t]*#{1,6}[ \t]+/mu.test(normalized)) return true;
+  if (/^[ \t]*(?:`{3,}|~{3,})/mu.test(normalized)) return true;
+  if (/^[ \t]*(?:[-*+]|\d+[.)])[ \t]+/mu.test(normalized)) return true;
+  return false;
+}
+
+function normalizePositiveMs(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+function clampProgressText(text: string): string {
+  if (text.length <= MAX_PROGRESS_UPDATE_CHARS) return text;
+  let end = MAX_PROGRESS_UPDATE_CHARS - 1;
+  const code = text.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) {
+    end -= 1;
+  }
+  return `${text.slice(0, end).trimEnd()}…`;
+}
+
+/** Flatten markdown prose into clean single-paragraph plain text for the 2-line preview. */
+export function formatLiveProgressPreview(text: string): string {
+  return stripGroupMentionLinks(text)
+    .replace(/^[ \t]*(?:`{3,}|~{3,})[^\r\n]*$/gmu, "")
+    .replace(/!\[([^\]]*)\]\([^)\n]+\)/gu, "$1")
+    .replace(/\[([^\]]+)\]\([^)\n]+\)/gu, "$1")
+    .replace(/^[ \t]*#{1,6}[ \t]+/gmu, "")
+    .replace(/^[ \t]*>[ \t]?/gmu, "")
+    .replace(/^[ \t]*[-*+][ \t]+/gmu, "")
+    .replace(/`([^`\r\n]+)`/gu, "$1")
+    .replace(/\*\*([^*\r\n]+)\*\*/gu, "$1")
+    .replace(/__([^_\r\n]+)__/gu, "$1")
+    .replace(/~~([^~\r\n]+)~~/gu, "$1")
+    .replace(
+      /(^|[\s([{"'（【「『])\*([^*\r\n]+)\*(?=$|[\s)\]}"'.,!?;:。！？；：）】」』])/gu,
+      "$1$2",
+    )
+    .replace(/\s+/gu, " ")
+    .trim();
+}
+
+/** Format an update's relative offset from turn start (e.g. `+0s`, `+18s`, `+2m14s`, `+1h5m`). */
+export function formatLiveProgressOffset(
+  timestampMs: number | undefined,
+  startedAtMs: number,
+): string | undefined {
+  if (timestampMs === undefined || !Number.isFinite(timestampMs) || !Number.isFinite(startedAtMs)) {
+    return undefined;
+  }
+  const deltaMs = Math.max(0, timestampMs - startedAtMs);
+  if (deltaMs < 1_000) return "+0s";
+  return `+${formatWorkDuration(deltaMs).replaceAll(" ", "")}`;
+}
 
 function truncateGraphemes(text: string, maxChars: number): string {
   const normalized = text.replace(/\s+/gu, " ").trim();
@@ -309,6 +400,16 @@ export class LiveActivityTracker {
   private hasThinkingSignal = false;
   private cachedReasoningText: string | undefined;
   private cachedReasoningHeadline: string | undefined;
+  private progressUpdates: GroupLiveProgressUpdate[] = [];
+  private nextProgressUpdateSeq = 0;
+  private lastArchivedDraft: {
+    index: number;
+    readonly attemptKey: string | undefined;
+    readonly step: number | undefined;
+  } | null = null;
+  private stepTextTimestampMs: number | undefined;
+  private stepTextStep: number | undefined;
+  private cachedProgressUpdatesSnapshot: readonly GroupLiveProgressUpdate[] | undefined;
 
   getLatestTurn(): TrackedLatestTurnInfo | null {
     return this.latestTurn;
@@ -328,14 +429,17 @@ export class LiveActivityTracker {
   private resetOpenTurnState(): void {
     this.completedCallIds.clear();
     this.activeTools.clear();
-    this.clearStreamText();
+    this.clearStepText();
     this.streamReasoningByIndex.clear();
     this.currentAttemptId = undefined;
-    this.settledText = undefined;
     this.settledReasoning = undefined;
     this.hasThinkingSignal = false;
     this.cachedReasoningText = undefined;
     this.cachedReasoningHeadline = undefined;
+    this.progressUpdates = [];
+    this.nextProgressUpdateSeq = 0;
+    this.lastArchivedDraft = null;
+    this.cachedProgressUpdatesSnapshot = undefined;
   }
 
   private clearStreamText(): void {
@@ -345,17 +449,141 @@ export class LiveActivityTracker {
 
   private clearStepText(): void {
     this.settledText = undefined;
+    this.stepTextTimestampMs = undefined;
+    this.stepTextStep = undefined;
     this.clearStreamText();
   }
 
   private resolveStreamingText(): string | undefined {
     if (this.nonBlankStreamTextIndices.size > 0) {
-      return joinOrderedChunkMap(this.streamTextByIndex);
+      const text = joinOrderedChunkMap(this.streamTextByIndex);
+      return isNoReplyMarker(text) ? undefined : text;
     }
-    if (this.settledText !== undefined && this.settledText.trim().length > 0) {
+    if (
+      this.settledText !== undefined &&
+      this.settledText.trim().length > 0 &&
+      !isNoReplyMarker(this.settledText)
+    ) {
       return this.settledText;
     }
     return undefined;
+  }
+
+  private snapshotProgressUpdates(): readonly GroupLiveProgressUpdate[] | undefined {
+    if (this.progressUpdates.length === 0) return undefined;
+    if (this.cachedProgressUpdatesSnapshot === undefined) {
+      this.cachedProgressUpdatesSnapshot = [...this.progressUpdates];
+    }
+    return this.cachedProgressUpdatesSnapshot;
+  }
+
+  private archiveProgressUpdate(
+    rawText: string,
+    meta: {
+      readonly timestampMs?: number | undefined;
+      readonly attemptKey?: string | undefined;
+      readonly step?: number | undefined;
+      readonly isSettled: boolean;
+    },
+  ): boolean {
+    const trimmed = rawText.trim();
+    const lastIndex = this.progressUpdates.length - 1;
+    const lastItem = lastIndex >= 0 ? this.progressUpdates[lastIndex] : undefined;
+
+    if (!trimmed || isNoReplyMarker(trimmed)) {
+      if (
+        meta.isSettled &&
+        this.lastArchivedDraft !== null &&
+        this.lastArchivedDraft.index === lastIndex
+      ) {
+        const draft = this.lastArchivedDraft;
+        const sameAttempt = meta.attemptKey !== undefined && draft.attemptKey === meta.attemptKey;
+        const sameStep =
+          meta.step !== undefined && draft.step !== undefined && draft.step === meta.step;
+        if (sameAttempt || sameStep) {
+          this.progressUpdates.pop();
+          this.lastArchivedDraft = null;
+          this.cachedProgressUpdatesSnapshot = undefined;
+          return true;
+        }
+      }
+      return false;
+    }
+
+    const text = clampProgressText(trimmed);
+
+    if (
+      meta.isSettled &&
+      this.lastArchivedDraft !== null &&
+      this.lastArchivedDraft.index === lastIndex &&
+      lastItem !== undefined
+    ) {
+      const draft = this.lastArchivedDraft;
+      const sameAttempt = meta.attemptKey !== undefined && draft.attemptKey === meta.attemptKey;
+      const sameStep =
+        meta.step !== undefined && draft.step !== undefined && draft.step === meta.step;
+      if (sameAttempt || sameStep || lastItem.text === text) {
+        this.lastArchivedDraft = null;
+        const nextTimestampMs = lastItem.timestampMs ?? meta.timestampMs;
+        if (lastItem.text === text && lastItem.timestampMs === nextTimestampMs) {
+          return false;
+        }
+        this.progressUpdates[lastIndex] = {
+          id: lastItem.id,
+          text,
+          ...(nextTimestampMs !== undefined ? { timestampMs: nextTimestampMs } : {}),
+        };
+        this.cachedProgressUpdatesSnapshot = undefined;
+        return true;
+      }
+    }
+
+    if (lastItem !== undefined && lastItem.text === text) {
+      if (meta.isSettled) this.lastArchivedDraft = null;
+      return false;
+    }
+
+    if (this.progressUpdates.length >= MAX_PROGRESS_UPDATES) {
+      this.progressUpdates.shift();
+      if (this.lastArchivedDraft !== null) {
+        this.lastArchivedDraft.index -= 1;
+        if (this.lastArchivedDraft.index < 0) {
+          this.lastArchivedDraft = null;
+        }
+      }
+    }
+
+    const item: GroupLiveProgressUpdate = {
+      id: `p-${String(++this.nextProgressUpdateSeq)}`,
+      text,
+      ...(meta.timestampMs !== undefined ? { timestampMs: meta.timestampMs } : {}),
+    };
+    this.progressUpdates.push(item);
+    this.lastArchivedDraft = meta.isSettled
+      ? null
+      : {
+          index: this.progressUpdates.length - 1,
+          attemptKey: meta.attemptKey,
+          step: meta.step,
+        };
+    this.cachedProgressUpdatesSnapshot = undefined;
+    return true;
+  }
+
+  private archiveCurrentStepText(meta: {
+    readonly timestampMs?: number | undefined;
+    readonly attemptKey?: string | undefined;
+    readonly step?: number | undefined;
+    readonly isSettled: boolean;
+  }): boolean {
+    const currentText = this.resolveStreamingText();
+    if (currentText === undefined) return false;
+    return this.archiveProgressUpdate(currentText, {
+      timestampMs: this.stepTextTimestampMs ?? meta.timestampMs,
+      attemptKey: meta.attemptKey,
+      step: meta.step ?? this.stepTextStep,
+      isSettled: meta.isSettled,
+    });
   }
 
   private closeLatestTurn(): void {
@@ -527,12 +755,17 @@ export class LiveActivityTracker {
 
   private applyOpenTurnEntry(entry: SessionEventLikeEntry): LiveTrackerApplyKind {
     if (entry.type === "transient") {
-      const { attemptId, chunk } = entry.event.data;
+      const { attemptId, chunk, step } = entry.event.data;
       const attemptKey = String(attemptId);
+      const eventTime = normalizePositiveMs(entry.event.time);
       const switchedAttempt = this.currentAttemptId !== attemptKey;
       if (switchedAttempt) {
         this.currentAttemptId = attemptKey;
         this.clearStreamText();
+        if (this.settledText === undefined) {
+          this.stepTextTimestampMs = undefined;
+          this.stepTextStep = undefined;
+        }
         this.streamReasoningByIndex.clear();
         // Drop undispatched streaming-only tool calls from a superseded attempt.
         for (const [id, tool] of this.activeTools) {
@@ -558,6 +791,10 @@ export class LiveActivityTracker {
           const chunkHasContent = chunk.text.trim().length > 0;
           if (chunkHasContent) {
             this.nonBlankStreamTextIndices.add(chunk.index);
+            if (this.stepTextTimestampMs === undefined) {
+              this.stepTextTimestampMs = eventTime;
+            }
+            this.stepTextStep = step;
           }
           const nowStreamingText =
             this.activeTools.size === 0 && (hadStreamingText || chunkHasContent);
@@ -576,6 +813,12 @@ export class LiveActivityTracker {
         }
         case "tool-call-delta": {
           const callId = String(chunk.id) || `${attemptKey}:${String(chunk.index)}`;
+          const archived = this.archiveCurrentStepText({
+            timestampMs: eventTime,
+            attemptKey,
+            step,
+            isSettled: false,
+          });
           this.clearStepText();
           const { structural } = this.upsertActiveTool(callId, {
             name: chunk.name,
@@ -583,19 +826,29 @@ export class LiveActivityTracker {
             attemptId: attemptKey,
             streamingOnly: true,
           });
-          return switchedAttempt || structural ? "lifecycle" : "delta";
+          return switchedAttempt || structural || archived ? "lifecycle" : "delta";
         }
         case "block-end": {
           if (chunk.block.type === "text") {
             this.streamTextByIndex.set(chunk.index, [chunk.block.text]);
             if (chunk.block.text.trim().length > 0) {
               this.nonBlankStreamTextIndices.add(chunk.index);
+              if (this.stepTextTimestampMs === undefined) {
+                this.stepTextTimestampMs = eventTime;
+              }
+              this.stepTextStep = step;
             } else {
               this.nonBlankStreamTextIndices.delete(chunk.index);
             }
           } else if (chunk.block.type === "reasoning") {
             this.streamReasoningByIndex.set(chunk.index, [chunk.block.text]);
           } else if (chunk.block.type === "tool-call") {
+            this.archiveCurrentStepText({
+              timestampMs: eventTime,
+              attemptKey,
+              step,
+              isSettled: false,
+            });
             this.clearStepText();
             this.upsertActiveTool(String(chunk.block.id), {
               name: chunk.block.name,
@@ -612,19 +865,28 @@ export class LiveActivityTracker {
     }
 
     const event = entry.event;
+    const eventTime = normalizePositiveMs(event.time);
     if (event.seq > this.lastDurableSeqInTurn) {
       this.lastDurableSeqInTurn = event.seq;
     }
     switch (event.type) {
       case "step/start": {
         this.hasThinkingSignal = true;
+        this.archiveCurrentStepText({
+          timestampMs: eventTime,
+          attemptKey: this.currentAttemptId,
+          step: this.stepTextStep,
+          isSettled: true,
+        });
+        this.lastArchivedDraft = null;
         this.currentAttemptId = undefined;
-        this.clearStreamText();
+        this.clearStepText();
         this.streamReasoningByIndex.clear();
         this.settledReasoning = undefined;
         return "lifecycle";
       }
       case "assistant/message": {
+        const settlingAttemptKey = this.currentAttemptId;
         this.hasThinkingSignal = true;
         this.currentAttemptId = undefined;
         this.clearStreamText();
@@ -650,18 +912,40 @@ export class LiveActivityTracker {
         if (reasoningJoined.trim().length > 0) {
           this.settledReasoning = reasoningJoined;
         }
+        const textJoined = textParts.join("");
         if (hasToolCalls) {
           this.settledText = undefined;
+          this.stepTextTimestampMs = undefined;
+          this.stepTextStep = undefined;
+          this.archiveProgressUpdate(textJoined, {
+            timestampMs: eventTime,
+            attemptKey: settlingAttemptKey,
+            step: event.data.step,
+            isSettled: true,
+          });
+          this.lastArchivedDraft = null;
         } else {
-          const textJoined = textParts.join("");
-          if (textJoined.trim().length > 0) {
+          this.lastArchivedDraft = null;
+          if (textJoined.trim().length > 0 && !isNoReplyMarker(textJoined)) {
             this.settledText = textJoined;
+            this.stepTextTimestampMs = eventTime;
+            this.stepTextStep = event.data.step;
+          } else {
+            this.settledText = undefined;
+            this.stepTextTimestampMs = undefined;
+            this.stepTextStep = undefined;
           }
         }
         return "lifecycle";
       }
       case "tool/call": {
         this.hasThinkingSignal = true;
+        this.archiveCurrentStepText({
+          timestampMs: eventTime,
+          attemptKey: this.currentAttemptId,
+          step: event.data.step,
+          isSettled: true,
+        });
         this.clearStepText();
         this.upsertActiveTool(String(event.data.callId), {
           name: event.data.name,
@@ -675,6 +959,13 @@ export class LiveActivityTracker {
         const callId = String(event.data.message.toolCallId);
         this.completedCallIds.add(callId);
         this.activeTools.delete(callId);
+        this.archiveCurrentStepText({
+          timestampMs: eventTime,
+          attemptKey: this.currentAttemptId,
+          step: event.data.step,
+          isSettled: true,
+        });
+        this.lastArchivedDraft = null;
         this.clearStepText();
         this.settledReasoning = undefined;
         this.streamReasoningByIndex.clear();
@@ -721,7 +1012,9 @@ export class LiveActivityTracker {
       return null;
     }
 
-    // Priority 1 (after needs-you): active tool calls always fall back to 1-line tool progress.
+    const progressUpdates = this.snapshotProgressUpdates();
+
+    // Priority 1 (after needs-you): active tool calls report tool progress while retaining archived updates.
     if (this.activeTools.size > 0) {
       let latestTool: ActiveToolRecord | undefined;
       for (const tool of this.activeTools.values()) latestTool = tool;
@@ -747,6 +1040,7 @@ export class LiveActivityTracker {
           toolCategory,
           ...(toolName ? { toolName } : {}),
           ...(toolTarget !== undefined ? { toolTarget } : {}),
+          ...(progressUpdates !== undefined ? { progressUpdates } : {}),
           turnClosed: false,
         };
       }
@@ -759,6 +1053,7 @@ export class LiveActivityTracker {
         phase: "streaming",
         startedAtMs,
         streamingText: effectiveText,
+        ...(progressUpdates !== undefined ? { progressUpdates } : {}),
         turnClosed: false,
       };
     }
@@ -782,6 +1077,7 @@ export class LiveActivityTracker {
         phase: "thinking",
         startedAtMs,
         ...(reasoningHeadline !== undefined ? { reasoningHeadline } : {}),
+        ...(progressUpdates !== undefined ? { progressUpdates } : {}),
         turnClosed: false,
       };
     }
@@ -789,6 +1085,7 @@ export class LiveActivityTracker {
     return {
       phase: "starting",
       startedAtMs,
+      ...(progressUpdates !== undefined ? { progressUpdates } : {}),
       turnClosed: false,
     };
   }
@@ -811,6 +1108,27 @@ export function deriveLiveActivityFromEvents(
   return tracker.derive(pendingKind, fallbackStartedAtMs);
 }
 
+function isSameProgressUpdates(
+  a: readonly GroupLiveProgressUpdate[] | undefined,
+  b: readonly GroupLiveProgressUpdate[] | undefined,
+): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i]!;
+    const right = b[i]!;
+    if (
+      left.id !== right.id ||
+      left.text !== right.text ||
+      left.timestampMs !== right.timestampMs
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /** Semantic equality check used by the live observer to avoid redundant React notifications. */
 export function isSameLiveActivity(
   a: GroupMemberLiveActivity | undefined,
@@ -826,6 +1144,7 @@ export function isSameLiveActivity(
     a.toolTarget === b.toolTarget &&
     a.reasoningHeadline === b.reasoningHeadline &&
     a.streamingText === b.streamingText &&
+    isSameProgressUpdates(a.progressUpdates, b.progressUpdates) &&
     a.pendingKind === b.pendingKind &&
     a.turnClosed === b.turnClosed
   );

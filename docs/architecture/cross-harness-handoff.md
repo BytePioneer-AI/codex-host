@@ -5,13 +5,28 @@
 ## 契约与持久化
 
 - **共享契约**（`packages/shared-contracts/src/thread-handoff.ts`）：
-  - Host RPC：`codexhost/thread/handoff`（`THREAD_HANDOFF_METHOD`），参数为 `sourceThreadId`、可选 `lastTurnId`、`targetHarnessId`、可选 `targetModel`（原始模型 ID 或 `harnessModelRefKey`）、可选 `targetThinkingOptionId`、可选 `rebindGroupMembers`（默认 `true`）与可选 `expectedGroupMember`（`{ roomId, memberId }`，用于群内发起交接时前置校验目标座位尚未切换至其他 Thread）。
-  - 返回 `{ threadId, handoff, reboundGroups?, groupRebindFailures? }`，其中 `handoff`（`ThreadHandoffMetadata`）记录来源与目标 Harness/Model、总轮数、交接点轮次号、携带轮次列表、省略轮次数、`<handoff_context>` 预览文本与创建时间；当源 Thread 属于群聊的非移出成员且未关闭 `rebindGroupMembers` 时，Host 先在构建交接包前拒绝仍有进行中 Turn 或座位已变更的请求，创建目标 Thread 后再自动将对应群成员座位重绑至目标 Thread（保留身份、角色、`showInSidebar` 与未读游标，迁移旧 Thread 上待处理唤醒至目标 Thread，并在 `reboundGroups` / `groupRebindFailures` 中显式返回成功与失败房间）。为兼容 `v0.35.1` 等以 `.strict()` 解析 `{ threadId, handoff }` 的旧版客户端，当请求同时省略 `rebindGroupMembers` 与 `expectedGroupMember` 时，Host 仍默认执行群席位重绑并广播 `GROUPS_CHANGED_EVENT`，但响应仅返回 `{ threadId, handoff }`；新版 Web 前端始终显式传递 `rebindGroupMembers` 以获取完整重绑结果。
+  - Host RPC：`codexhost/thread/handoff`（`THREAD_HANDOFF_METHOD`），参数为 `sourceThreadId`、可选 `lastTurnId`、`targetHarnessId`、可选 `targetModel`（原始模型 ID 或 `harnessModelRefKey`）、可选 `targetThinkingOptionId`、可选 `rebindWatches`（默认关闭）、可选 `rebindGroupMembers`（默认 `true`）与可选 `expectedGroupMember`（`{ roomId, memberId }`，用于群内发起交接时前置校验目标座位尚未切换至其他 Thread）。
+  - 返回必填的 `{ threadId, handoff }` 及按请求提供的重绑清单，其中 `handoff`（`ThreadHandoffMetadata`）记录来源与目标 Harness/Model、总轮数、交接点轮次号、携带轮次列表、省略轮次数、`<handoff_context>` 预览文本与创建时间；当源 Thread 属于群聊的非移出成员且未关闭 `rebindGroupMembers` 时，Host 先在构建交接包前拒绝仍有进行中 Turn 或座位已变更的请求，创建目标 Thread 后再自动将对应群成员座位重绑至目标 Thread（保留身份、角色、`showInSidebar` 与未读游标，迁移旧 Thread 上待处理唤醒至目标 Thread，并在 `reboundGroups` / `groupRebindFailures` 中显式返回成功与失败房间）。为兼容 `v0.35.1` 等以 `.strict()` 解析 `{ threadId, handoff }` 的旧版客户端，当请求同时省略 `rebindGroupMembers`、`expectedGroupMember` 与 `rebindWatches` 时，Host 仍默认执行群席位重绑并广播 `GROUPS_CHANGED_EVENT`，但响应仅返回 `{ threadId, handoff }`；新版 Web 前端始终显式传递 `rebindGroupMembers` 以获取完整重绑结果。
   - `codexhost/thread/inspect` 与 `ClientThreadSnapshot` 均携带可选 `handoff` 字段；Web 端投影键为 `codexhostHandoff`（`WEB_HANDOFF_PROJECTION`）。
   - Web 的 `session/handoff/history` 通过 `codexhost/thread/handoff/history` 读取上一段原生会话。Host 根据目标 Thread 的已保存交接记录确定来源和轮次边界，每次最多读取 5 轮用户消息及最终回复。请求接受目标 Thread 和分页位置。历史随源 Thread 当前可读记录读取，工具过程和附件可在源 Thread 中查看。
 - **元数据持久化**（`packages/mapping-store/src/thread-handoffs.ts`）：
   - 以目标 `targetThreadId` 为键写入 `<store>/handoffs/handoffs.json`，官方 Codex 与外部 Harness 目标统一保存。
   - 删除目标 Thread 时自动清理对应交接记录；读取该元数据不唤醒冷态会话。
+
+## 活跃 watch 承接
+
+`rebindWatches: true` 承接源 Thread 在交接时持有的活跃订阅。仅在交接点位于源 Thread 的最新轮次时迁移。历史切点保留源 Thread 的活跃订阅。省略此参数或传 `false` 时，现有 watch 继续通知源 Thread，返回值省略 watch 清单。
+
+Web 网关收到显式布尔值时，用同一源 Thread 路由调用只读方法 `codexhost/thread/handoff/capabilities`。确认 `watchRebindV1: true` 后可发送新字段。旧 Host 缺少该能力时，显式开启会在创建目标前报错，显式关闭会省略新字段。未提供参数的客户端按原协议直接交接。
+
+Host 在当前 Runtime 中为源 Thread 设置内存守卫，拟承接订阅的摘要计入上下文字节预算。另一笔同源承接在创建目标前返回冲突。目标上下文就绪后，群席位与 watch 分别执行重绑。已建目标的结果可以同时包含成功项和失败项：
+
+- `reboundWatches` 含订阅标识、观察对象、原状态，以及成功改写的状态 `rebound`。
+- 集合条目使用 `provider: "thread-watch"`、`kind: "watchSet"`、集合 ID 和成员数 `memberCount`。交接摘要按集合展示，整个交接包上限为 16,000 个 UTF-8 字节。
+- `inFlightWatches` 记录已经向源 Thread 发起投递的单路通知，以及已开始发送或缺少投递行的 `inFlight` 集合；尚处于发送前写盘中的集合仍按待投递迁移。
+- `watchRebindFailures` 记录条件冲突或写入失败等原因。
+
+订阅范围、信箱承诺和重启时序见[异步 Thread 观察](thread-watch.md#交接承接)。
 
 ## 上下文打包规则
 

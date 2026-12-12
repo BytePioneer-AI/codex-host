@@ -7,7 +7,11 @@ const nonBlankTextSchema = z.string().refine((value) => value.trim().length > 0,
 });
 
 export { THREAD_HANDOFF_METHOD, WEB_HANDOFF_PROJECTION } from "./web-constants.js";
+export const THREAD_HANDOFF_CAPABILITIES_METHOD = "codexhost/thread/handoff/capabilities";
 export const THREAD_HANDOFF_HISTORY_METHOD = "codexhost/thread/handoff/history";
+
+export const threadHandoffCapabilitiesResultSchema = z.object({ watchRebindV1: z.boolean() });
+export type ThreadHandoffCapabilitiesResult = z.infer<typeof threadHandoffCapabilitiesResultSchema>;
 
 export const threadHandoffExpectedGroupMemberSchema = z
   .object({
@@ -31,6 +35,7 @@ export const threadHandoffParamsSchema = z
       .regex(/^[A-Za-z0-9._~-]+$/u, "Thinking option ID must use transport-safe characters")
       .optional(),
     rebindGroupMembers: z.boolean().optional(),
+    rebindWatches: z.boolean().optional(),
     expectedGroupMember: threadHandoffExpectedGroupMemberSchema.optional(),
   })
   .strict();
@@ -55,6 +60,40 @@ export const threadHandoffGroupRebindFailureSchema = z.object({
 });
 
 export type ThreadHandoffGroupRebindFailure = z.infer<typeof threadHandoffGroupRebindFailureSchema>;
+
+const watchIdentitySchema = z.object({
+  id: nonBlankTextSchema,
+  provider: nonBlankTextSchema.max(128),
+  kind: nonBlankTextSchema.max(128),
+  threadId: nonBlankTextSchema.optional(),
+  memberCount: z.int().positive().optional(),
+  hostId: nonBlankTextSchema.optional(),
+});
+
+function hasWatchThread(item: { kind: string; threadId?: string | undefined }) {
+  return item.kind === "watchSet" || item.threadId !== undefined;
+}
+
+export const threadHandoffReboundWatchSchema = watchIdentitySchema
+  .extend({
+    previousState: nonBlankTextSchema,
+    status: z.enum(["rebound"]),
+  })
+  .refine(hasWatchThread, "A single watch requires a Thread identifier");
+export type ThreadHandoffReboundWatch = z.infer<typeof threadHandoffReboundWatchSchema>;
+
+export const threadHandoffInFlightWatchSchema = watchIdentitySchema
+  .extend({
+    reason: nonBlankTextSchema,
+  })
+  .refine(hasWatchThread, "A single watch requires a Thread identifier");
+export type ThreadHandoffInFlightWatch = z.infer<typeof threadHandoffInFlightWatchSchema>;
+
+export const threadHandoffWatchRebindFailureSchema = watchIdentitySchema.partial().extend({
+  code: nonBlankTextSchema.optional(),
+  message: nonBlankTextSchema,
+});
+export type ThreadHandoffWatchRebindFailure = z.infer<typeof threadHandoffWatchRebindFailureSchema>;
 
 export const threadHandoffMetadataSchema = z
   .object({
@@ -105,6 +144,9 @@ export const threadHandoffResultSchema = z.object({
   handoff: threadHandoffMetadataSchema,
   reboundGroups: z.array(threadHandoffReboundGroupSchema).optional(),
   groupRebindFailures: z.array(threadHandoffGroupRebindFailureSchema).optional(),
+  reboundWatches: z.array(threadHandoffReboundWatchSchema).optional(),
+  inFlightWatches: z.array(threadHandoffInFlightWatchSchema).optional(),
+  watchRebindFailures: z.array(threadHandoffWatchRebindFailureSchema).optional(),
 });
 
 export type ThreadHandoffResult = z.infer<typeof threadHandoffResultSchema>;

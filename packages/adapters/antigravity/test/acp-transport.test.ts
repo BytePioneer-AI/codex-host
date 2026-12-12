@@ -186,6 +186,7 @@ function transport(
 ) {
   const value = new AntigravityAcpTransport({
     cwd: process.cwd(),
+    initializeTimeoutMs: 5000,
     commandTimeoutMs: 1500,
     closeTimeoutMs: 100,
     environment: { AGY_TEST_SCENARIO: scenario },
@@ -492,9 +493,14 @@ describe("native ACP stdio transport", () => {
     expect(onFault.mock.calls[0]?.[0].diagnostic).not.toContain("super-secret-token");
   });
   it("times out initialization and retires the process", async () => {
-    const value = transport("stall-init", { commandTimeoutMs: 200 });
+    const value = transport("stall-init", { initializeTimeoutMs: 200, commandTimeoutMs: 200 });
     await expect(value.initialize()).rejects.toThrow("timed out");
     expect(value.isClosed).toBe(true);
+    const child = fixture.children.at(-1);
+    expect(child).toBeDefined();
+    await vi.waitFor(() =>
+      expect(child?.exitCode !== null || child?.signalCode !== null).toBe(true),
+    );
   });
   it("does not apply the command timeout while waiting for a user answer", async () => {
     const value = transport("callbacks", { commandTimeoutMs: 300 });
@@ -534,8 +540,18 @@ describe("native ACP stdio transport", () => {
   it("retire-on-timeout applies to config requests too", async () => {
     const value = transport("normal", { commandTimeoutMs: 200 });
     await open(value);
-    await expect(value.setConfigOption("model", "stall")).rejects.toThrow("timed out");
-    await value.close();
+    const child = fixture.children.at(-1);
+    expect(child).toBeDefined();
+    await expect(value.setConfigOption("model", "stall")).rejects.toThrow(
+      "session/set_config_option timed out after 200ms",
+    );
+    expect(value.isClosed).toBe(true);
+    await vi.waitFor(() =>
+      expect(child?.exitCode !== null || child?.signalCode !== null).toBe(true),
+    );
+    await expect(value.setConfigOption("model", "normal")).rejects.toMatchObject({
+      kind: "unavailable",
+    });
   });
   it("passes raw native permission and array-oneOf elicitation fields to callbacks", async () => {
     const value = transport("answer-callbacks");

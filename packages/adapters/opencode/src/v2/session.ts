@@ -79,7 +79,7 @@ export function v2Capabilities(catalog: HarnessModelCatalog): HarnessSessionCapa
   return {
     configuration: {
       selectModel: catalog.models.length > 0,
-      selectThinkingOption: catalog.thinkingOptions.length > 1,
+      selectThinkingOption: true,
       selectPermissionMode: true,
       permissionModeScope: "live",
     },
@@ -121,10 +121,11 @@ export class V2Session implements HarnessSession {
     readonly client: OpenCodeClient,
     readonly connection: Pick<V2Connection, "options" | "close">,
     private info: SessionInfo,
-    private readonly models: OpenCodeModelCatalogSnapshot,
+    private models: OpenCodeModelCatalogSnapshot,
     readonly policy: HarnessExecutionPolicy,
     readonly limit: number,
     readonly onClosed: () => void,
+    readonly refreshModels?: () => Promise<OpenCodeModelCatalogSnapshot>,
   ) {
     this.initialState = v2State(info, models, policy);
     this.initialUsage = v2Usage(info);
@@ -266,7 +267,14 @@ export class V2Session implements HarnessSession {
       } else {
         let model = this.info.model;
         if (command.type === "model.select") {
-          const decoded = decodeOpenCodeModelRef(command.model, this.models.index);
+          let decoded: ReturnType<typeof decodeOpenCodeModelRef>;
+          try {
+            decoded = decodeOpenCodeModelRef(command.model, this.models.index);
+          } catch (error) {
+            if (!this.refreshModels) throw error;
+            this.models = await this.refreshModels();
+            decoded = decodeOpenCodeModelRef(command.model, this.models.index);
+          }
           model = { providerID: decoded.providerID, id: decoded.modelID };
         } else {
           if (!model) throw new Error("Select a Model before a Thinking option");

@@ -47,6 +47,7 @@ import {
   ROLES_LIST_METHOD,
   ROLES_SAVE_METHOD,
   THREAD_ARCHIVE_CONFIRM_METHOD,
+  THREAD_HANDOFF_CAPABILITIES_METHOD,
   THREAD_HANDOFF_HISTORY_METHOD,
   THREAD_HANDOFF_METHOD,
   clientThreadPinsSchema,
@@ -97,6 +98,7 @@ export interface ChPinChange {
 export interface ChProjectSnapshot {
   projects: ClientWorkspaceSnapshot["projects"];
   nativeProjects?: true | undefined;
+  nativeProjectsEmpty?: true | undefined;
   assignments: Record<string, string>;
   projectless: string[];
   /** Projects in each native custom section, keyed by official section ID; shared Host only. */
@@ -164,6 +166,7 @@ const METHODS = new Set([
   "codexhost/skills/list",
   "codexhost/thread/command/execute",
   "codexhost/thread/fork",
+  THREAD_HANDOFF_CAPABILITIES_METHOD,
   THREAD_HANDOFF_HISTORY_METHOD,
   THREAD_HANDOFF_METHOD,
   "codexhost/harness/session-import/sources",
@@ -428,6 +431,7 @@ export async function createChHostClient(
         ? channel.request<ClientWorkspaceSnapshot>("codexhost/workspace/read", {
             threadIds: ids,
             nativeProjects: true,
+            allowEmptyNativeFallback: true,
           })
         : desktop.projects(ids),
     pins: (change) => requestPins((method, params) => channel.request(method, params), change),

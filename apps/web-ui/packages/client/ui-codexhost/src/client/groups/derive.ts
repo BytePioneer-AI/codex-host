@@ -13,6 +13,7 @@ import {
   GROUP_MEMORY_MIN_KB,
   MAX_GROUP_AGENT_HOPS,
 } from "@codexhost/shared-contracts/group-chat";
+import { REMOTE_PEER_HOST_ID_PREFIX } from "@codexhost/shared-contracts/remote-peers";
 import type { GroupMember, GroupRoom } from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
@@ -199,6 +200,162 @@ export function canConfigureGroupLeaderMode(room: Pick<GroupRoom, "remote">): bo
 /** Whether per-room shared memory max size configuration is supported for this room. */
 export function canConfigureGroupSharedMemoryMaxBytes(room: Pick<GroupRoom, "remote">): boolean {
   return room.remote === undefined || room.remote.sharedMemoryMaxBytes === true;
+}
+
+/** Lightweight remote peer summary accepted by cross-host member derivations. */
+export interface RemotePeerSummaryLike {
+  readonly hostId: string;
+  readonly peerId?: string | undefined;
+  readonly displayName: string;
+  readonly state: string;
+  readonly online: boolean;
+  readonly color?: string | undefined;
+  readonly lastError?: string | undefined;
+}
+
+/** Resolved host identity and connectivity for one Group Chat member. */
+export interface ResolvedMemberHost {
+  readonly isRemote: boolean;
+  readonly hostId?: string | undefined;
+  readonly peerId?: string | undefined;
+  readonly displayName: string;
+  readonly color?: string | undefined;
+  readonly state?: string | undefined;
+  readonly online: boolean;
+  readonly filePreview?: boolean | undefined;
+  readonly lastError?: string | undefined;
+}
+
+/** Extract the raw `peerId` from a `remote-peer:<peerId>` host ID. */
+export function remotePeerIdFromHostId(hostId: string | undefined): string | undefined {
+  if (hostId === undefined || !hostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX)) return undefined;
+  const peerId = hostId.slice(REMOTE_PEER_HOST_ID_PREFIX.length).trim();
+  return peerId.length > 0 ? peerId : undefined;
+}
+
+/** Return the remote `hostId` of a member belonging to a remote Peer in a local mixed room. */
+export function memberRemoteHostIdOf(
+  member: Pick<GroupMember, "hostId" | "remote" | "threadId">,
+  room?: Pick<GroupRoom, "remote"> | undefined,
+): string | undefined {
+  if (room?.remote !== undefined) return room.remote.hostId;
+  return member.hostId ?? member.remote?.hostId ?? remoteSessionHostIdOf(member.threadId);
+}
+
+/** True when a local Group Chat contains at least one non-removed member hosted on a remote Peer. */
+export function isMixedHostRoom(room: Pick<GroupRoom, "remote" | "members">): boolean {
+  if (room.remote !== undefined) return false;
+  return room.members.some(
+    (member) =>
+      member.status !== "removed" &&
+      (member.hostId !== undefined ||
+        member.remote !== undefined ||
+        remoteSessionHostIdOf(member.threadId) !== undefined),
+  );
+}
+
+/** Resolve a member's owning host metadata and live connectivity across room, peer list, and workspaces. */
+export function resolveMemberHost(
+  member: Pick<GroupMember, "hostId" | "remote" | "threadId">,
+  room?: Pick<GroupRoom, "remote"> | undefined,
+  workspaces?: Pick<WorkspaceSnapshot, "items"> | undefined,
+  peersByHostId?: ReadonlyMap<string, RemotePeerSummaryLike> | undefined,
+): ResolvedMemberHost {
+  const hostId = memberRemoteHostIdOf(member, room);
+  if (hostId === undefined) {
+    return {
+      isRemote: false,
+      displayName: "",
+      online: true,
+    };
+  }
+  const peerInfo = peersByHostId?.get(hostId);
+  const memberRemote = member.remote;
+  const roomRemote = room?.remote?.hostId === hostId ? room.remote : undefined;
+  const peerWorkspaces =
+    workspaces === undefined
+      ? []
+      : workspaces.items.filter((item) => item.remote?.hostId === hostId);
+  const wsRemote = peerWorkspaces[0]?.remote;
+
+  const state =
+    peerInfo?.state ??
+    memberRemote?.state ??
+    roomRemote?.state ??
+    wsRemote?.state ??
+    (memberRemote?.online === false ? "offline" : "connected");
+
+  const workspaceSaysOffline =
+    peerWorkspaces.length > 0 && peerWorkspaces.every((item) => item.remote?.state !== "connected");
+
+  let online: boolean;
+  if (peerInfo !== undefined) {
+    online = peerInfo.online && !workspaceSaysOffline;
+  } else if (memberRemote?.online !== undefined) {
+    online = memberRemote.online && !workspaceSaysOffline;
+  } else if (state !== undefined) {
+    online = state === "connected" && !workspaceSaysOffline;
+  } else {
+    online = !workspaceSaysOffline;
+  }
+
+  const peerId = peerInfo?.peerId ?? remotePeerIdFromHostId(hostId);
+  const displayName =
+    peerInfo?.displayName ||
+    memberRemote?.displayName ||
+    roomRemote?.displayName ||
+    wsRemote?.displayName ||
+    peerId ||
+    hostId;
+  const color = peerInfo?.color ?? memberRemote?.color ?? roomRemote?.color ?? wsRemote?.color;
+  const lastError = peerInfo?.lastError ?? memberRemote?.lastError;
+  const filePreview = memberRemote?.filePreview ?? roomRemote?.filePreview;
+
+  return {
+    isRemote: true,
+    hostId,
+    ...(peerId !== undefined ? { peerId } : {}),
+    displayName,
+    ...(color !== undefined ? { color } : {}),
+    state,
+    online,
+    ...(filePreview !== undefined ? { filePreview } : {}),
+    ...(lastError !== undefined ? { lastError } : {}),
+  };
+}
+
+/** True when this specific member's owning remote Peer is offline/unavailable. */
+export function isMemberHostOffline(
+  member: Pick<GroupMember, "hostId" | "remote" | "threadId">,
+  room?: Pick<GroupRoom, "remote"> | undefined,
+  workspaces?: Pick<WorkspaceSnapshot, "items"> | undefined,
+  peersByHostId?: ReadonlyMap<string, RemotePeerSummaryLike> | undefined,
+): boolean {
+  if (room?.remote !== undefined) {
+    const peerInfo = peersByHostId?.get(room.remote.hostId);
+    if (peerInfo !== undefined && !peerInfo.online) return true;
+    return isRemoteGroupPeerOffline(room, workspaces);
+  }
+  const resolved = resolveMemberHost(member, room, workspaces, peersByHostId);
+  return resolved.isRemote && !resolved.online;
+}
+
+/** Unique remote hosts represented by active/muted members of a local mixed Group Chat. */
+export function roomRemoteHostSummaries(
+  room: Pick<GroupRoom, "remote" | "members">,
+  workspaces?: Pick<WorkspaceSnapshot, "items"> | undefined,
+  peersByHostId?: ReadonlyMap<string, RemotePeerSummaryLike> | undefined,
+): readonly ResolvedMemberHost[] {
+  if (room.remote !== undefined) return [];
+  const seen = new Map<string, ResolvedMemberHost>();
+  for (const member of room.members) {
+    if (member.status === "removed") continue;
+    const host = resolveMemberHost(member, room, workspaces, peersByHostId);
+    if (host.isRemote && host.hostId !== undefined && !seen.has(host.hostId)) {
+      seen.set(host.hostId, host);
+    }
+  }
+  return Array.from(seen.values());
 }
 
 /** True when a remote Group Chat's owning Peer is known to be offline or disconnected. */

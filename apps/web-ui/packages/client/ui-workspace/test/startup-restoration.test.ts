@@ -361,33 +361,43 @@ it("clears stale saved selection and notifies when startup hits an unavailable h
   assert.deepEqual(redirects, [{ kind: "unavailable", childId: hidden }]);
 });
 
-it("falls back to startup restoration when a hidden related redirect fails parent verification", async () => {
-  const hidden = SessionId("hidden-archived-parent-child");
-  const parent = SessionId("archived-parent");
-  const freshDraft = SessionId("draft-after-archived-parent");
-  const h = createHarness({
-    savedSessionId: hidden,
-    createdIds: [freshDraft],
-    loadSummary: async () => {
-      throw Object.assign(
-        remoteError("session/related-thread-hidden", "Related thread is hidden"),
-        {
-          details: {
-            relatedThread: { hostId: "local", parentId: parent, childId: hidden, kind: "subagent" },
+for (const unavailable of [undefined, { message: "Host reconnecting" }]) {
+  it(`restores the fallback view when hidden relation verification is ${unavailable ? "temporarily offline" : "definitively unavailable"}`, async () => {
+    const hidden = SessionId("hidden-archived-parent-child");
+    const parent = SessionId("archived-parent");
+    const freshDraft = SessionId("draft-after-archived-parent");
+    const h = createHarness({
+      savedSessionId: hidden,
+      createdIds: [freshDraft],
+      loadSummary: async () => {
+        throw Object.assign(
+          remoteError("session/related-thread-hidden", "Related thread is hidden"),
+          {
+            details: {
+              relatedThread: {
+                hostId: "local",
+                parentId: parent,
+                childId: hidden,
+                kind: "subagent",
+              },
+            },
           },
-        },
-      );
-    },
-  });
-  h.service.setRelatedThreadRedirect((_target, _signal, onUnavailable) => {
-    onUnavailable?.();
-  });
+        );
+      },
+    });
+    h.service.setRelatedThreadRedirect((_target, _signal, onUnavailable) => {
+      onUnavailable?.(unavailable);
+    });
 
-  await flushMicrotasks();
+    await flushMicrotasks();
 
-  assert.deepEqual(h.retainedMain, [freshDraft]);
-  assert.equal(h.storage.get("dsh.sessions.current"), JSON.stringify({ sessionId: freshDraft }));
-});
+    assert.deepEqual(h.retainedMain, [freshDraft]);
+    assert.equal(
+      h.storage.get("dsh.sessions.current"),
+      JSON.stringify({ sessionId: unavailable ? hidden : freshDraft }),
+    );
+  });
+}
 
 for (const [code, sessionId, message] of recoveryCases) {
   it(`falls back to a local draft when startup receives ${code}`, async () => {

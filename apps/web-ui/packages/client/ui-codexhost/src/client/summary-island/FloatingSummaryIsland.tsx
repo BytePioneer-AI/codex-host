@@ -190,6 +190,9 @@ function SubagentsSection({
               <span className={css.subagentDot}>·</span>
             ) : null}
             {sidechatText ? <span>{sidechatText}</span> : null}
+            {!workingText && !doneText && !sidechatText ? (
+              <span>{labels.subagentsTitle ?? "Subagents"}</span>
+            ) : null}
           </span>
         </button>
       </div>

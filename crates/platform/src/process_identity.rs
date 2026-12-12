@@ -167,53 +167,106 @@ fn windows_executable_name_matches(observed: &str, expected: &str) -> bool {
 }
 
 #[cfg(any(target_os = "windows", test))]
-fn observe_expected_process_identity_with(
+fn observe_expected_windows_process_with<T>(
     process_id: u32,
     expected: ProcessIdentityExpectation<'_>,
     attempts: usize,
     mut lookup_entry: impl FnMut(u32) -> Result<Option<(u32, String)>, PlatformError>,
-    mut read_started_at: impl FnMut(u32) -> Result<u64, PlatformError>,
+    mut inspect: impl FnMut(u32, u32) -> Result<Option<T>, PlatformError>,
     mut has_exited: impl FnMut(u32) -> bool,
     mut wait: impl FnMut(),
-) -> Result<Option<ProcessIdentity>, PlatformError> {
-    assert!(attempts > 0, "process identity attempts must be positive");
+) -> Result<Option<T>, PlatformError> {
+    assert!(
+        attempts > 0,
+        "process observation attempts must be positive"
+    );
     for attempt in 0..attempts {
-        let Some((parent_id, exe)) = lookup_entry(process_id)? else {
-            return Ok(None);
+        let (parent_id, exe) = match lookup_entry(process_id) {
+            Ok(Some(entry)) => entry,
+            Ok(None) => return Ok(None),
+            Err(_) if attempt + 1 < attempts => {
+                wait();
+                continue;
+            }
+            Err(error) => return Err(error),
         };
-        let started = read_started_at(process_id);
+        let observed = inspect(process_id, parent_id);
         if has_exited(process_id) {
             return Ok(None);
         }
-        let code = match &started {
-            Err(PlatformError::ProcessInspection { source, .. } | PlatformError::Io(source)) => {
+        let error = match observed {
+            Ok(observed) => return Ok(observed),
+            Err(PlatformError::NotFound(_)) => return Ok(None),
+            Err(error) => error,
+        };
+        let code = match &error {
+            PlatformError::ProcessInspection { source, .. } | PlatformError::Io(source) => {
                 source.raw_os_error()
             }
             _ => None,
         };
-        let disproved = expected.parent_id.is_some_and(|p| parent_id != p)
-            || expected
-                .executable_name
-                .filter(|n| !n.is_empty())
-                .is_some_and(|n| !exe.is_empty() && !windows_executable_name_matches(&exe, n));
-        match started {
-            Ok(started_at_micros) => {
-                return Ok(Some(ProcessIdentity {
-                    id: process_id,
-                    parent_id,
-                    started_at_micros,
-                }));
-            }
-            Err(PlatformError::NotFound(_)) => return Ok(None),
-            Err(_) if process_id != 0 && code == Some(87) => return Ok(None),
+        let disproved = || {
+            expected.parent_id.is_some_and(|p| parent_id != p)
+                || expected
+                    .executable_name
+                    .filter(|n| !n.is_empty())
+                    .is_some_and(|n| !exe.is_empty() && !windows_executable_name_matches(&exe, n))
+        };
+        match code {
+            Some(87) if process_id != 0 => return Ok(None),
             // Toolhelp parent PID and image name are immutable on Windows: a mismatch on
             // ERROR_ACCESS_DENIED (5) proves PID reuse; a matching process fails closed.
-            Err(_) if code == Some(5) && disproved => return Ok(None),
-            Err(_) if matches!(code, Some(5 | 31)) && attempt + 1 < attempts => wait(),
-            Err(error) => return Err(error),
+            Some(5) if disproved() => return Ok(None),
+            Some(5 | 31) if attempt + 1 < attempts => wait(),
+            _ => return Err(error),
         }
     }
-    unreachable!("positive process identity attempts always return")
+    unreachable!("positive process observation attempts always return")
+}
+
+#[cfg(target_os = "windows")]
+fn observe_expected_windows_process<T>(
+    process_id: u32,
+    expected: ProcessIdentityExpectation<'_>,
+    inspect: impl FnMut(u32, u32) -> Result<Option<T>, PlatformError>,
+) -> Result<Option<T>, PlatformError> {
+    observe_expected_windows_process_with(
+        process_id,
+        expected,
+        5,
+        |pid| {
+            Ok(super::windows_process::process_entries()?
+                .into_iter()
+                .find(|p| p.id == pid)
+                .map(|p| (p.parent_id, p.executable_name())))
+        },
+        inspect,
+        super::windows_process::process_has_exited,
+        || std::thread::sleep(std::time::Duration::from_millis(20)),
+    )
+}
+
+/// Observes a full Windows process snapshot, optionally requiring a recorded start time.
+/// `None` means confirmed absence, a different start time, or a Toolhelp mismatch on
+/// `ERROR_ACCESS_DENIED`. Matching metadata alone never supplies a snapshot.
+#[cfg(target_os = "windows")]
+pub fn observe_expected_process_snapshot(
+    process_id: u32,
+    expected: ProcessIdentityExpectation<'_>,
+    expected_started_at_micros: Option<u64>,
+) -> Result<Option<ProcessSnapshot>, PlatformError> {
+    observe_expected_windows_process(process_id, expected, |id, parent_id| {
+        // A recorded PID can be disproved without trying to read its executable path.
+        if let Some(expected) = expected_started_at_micros
+            && super::process::process_started_at_micros(id)? != expected
+        {
+            return Ok(None);
+        }
+        let snapshot = super::process::windows_process_snapshot(id, parent_id)?;
+        Ok(expected_started_at_micros
+            .is_none_or(|expected| snapshot.started_at_micros == expected)
+            .then_some(snapshot))
+    })
 }
 
 /// On Windows, uses immutable Toolhelp metadata to prove PID reuse on `ERROR_ACCESS_DENIED`
@@ -224,20 +277,13 @@ pub fn observe_expected_process_identity(
 ) -> Result<Option<ProcessIdentity>, PlatformError> {
     #[cfg(target_os = "windows")]
     {
-        observe_expected_process_identity_with(
-            process_id,
-            expected,
-            5,
-            |pid| {
-                Ok(super::windows_process::process_entries()?
-                    .into_iter()
-                    .find(|p| p.id == pid)
-                    .map(|p| (p.parent_id, p.executable_name())))
-            },
-            super::process::process_started_at_micros,
-            super::windows_process::process_has_exited,
-            || std::thread::sleep(std::time::Duration::from_millis(20)),
-        )
+        observe_expected_windows_process(process_id, expected, |id, parent_id| {
+            Ok(Some(ProcessIdentity {
+                id,
+                parent_id,
+                started_at_micros: super::process::process_started_at_micros(id)?,
+            }))
+        })
     }
     #[cfg(not(target_os = "windows"))]
     {

@@ -309,6 +309,8 @@ export interface ReadOnlyChatOwnerProps {
   readonly readOnlyId: string;
   /** Monotonic DSH SessionEvent[] transcript (projected via ChThreadView). */
   readonly events: readonly import("@deepseek-ai/dsh-session/types").SessionEvent[];
+  /** Source turn IDs in transcript order, including turns without a displayed reply. */
+  readonly turnIds?: readonly string[];
   /** Whether the underlying related Thread is actively running. */
   readonly running: boolean;
   readonly cwd?: string | undefined;

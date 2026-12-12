@@ -1,4 +1,5 @@
 import type { HostClientUpdate } from "@codexhost/desktop-control";
+import { TURN_NOTIFICATION_METHOD } from "@codexhost/shared-contracts";
 import type { ChHostClient } from "./ch-host-client.ts";
 import type { PushMessage, PushNotifier } from "./push.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
@@ -86,6 +87,8 @@ export class ChPushNotifications {
         if (event.groupNotificationPending === true || event.groupNotificationSuppressed === true) {
           return;
         }
+      } else if (event.method === TURN_NOTIFICATION_METHOD) {
+        if (!event.completedTurn) return;
       } else if (!INTERACTION_METHODS.has(event.method)) {
         return;
       }
@@ -120,14 +123,19 @@ export class ChPushNotifications {
     const rawRoomId = event.type === "group-turn-notification" ? event.roomId : undefined;
     const roomId = rawRoomId === undefined ? undefined : this.mapRoomId(rawRoomId);
     const messages: Array<{ key: string; message: PushMessage; roomId?: string }> = [];
-    if (event.type === "group-turn-notification" || event.method === "turn/completed") {
-      // The channel carries invalidations, not a Turn payload. Its page is newest first.
+    if (
+      event.type === "group-turn-notification" ||
+      event.method === TURN_NOTIFICATION_METHOD ||
+      (event.method === "turn/completed" && !event.delegationNotificationSuppressed)
+    ) {
+      // Older Hosts only invalidate the snapshot. Its Turn page is newest first.
       const turn =
         event.type === "group-turn-notification"
           ? snapshot.turnsPage.data.find(
               (value) => value.id === event.turnId && value.status !== "inProgress",
             )
-          : snapshot.turnsPage.data.find((value) => value.status !== "inProgress");
+          : (event.completedTurn ??
+            snapshot.turnsPage.data.find((value) => value.status !== "inProgress"));
       const status =
         turn !== undefined
           ? turn.status
@@ -149,7 +157,7 @@ export class ChPushNotifications {
         });
       }
     }
-    if (event.type === "changed") {
+    if (event.type === "changed" && event.method !== TURN_NOTIFICATION_METHOD) {
       for (const pending of snapshot.interactions)
         messages.push({
           key: JSON.stringify([

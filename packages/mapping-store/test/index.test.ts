@@ -851,6 +851,12 @@ describe("mapping-store package", () => {
       ]);
       expect(renamed).toMatchObject({ title: "User title", updatedAt: now.toISOString() });
       expect(native).toEqual(renamed);
+      await expect(
+        store.setTitle(id, "Late delegation title", { expectedTitle: "First native title" }),
+      ).resolves.toEqual(renamed);
+      await expect(
+        store.setTitle(id, "Improved delegation title", { expectedTitle: "User title" }),
+      ).resolves.toMatchObject({ title: "Improved delegation title" });
     } finally {
       await store.close();
     }

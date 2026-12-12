@@ -98,7 +98,12 @@ function firstNonEmptyLine(value: string, maxLength: number): string {
   for (const rawLine of value.split(/\r?\n/u)) {
     const trimmed = rawLine.trim();
     if (!trimmed) continue;
-    return trimmed.length <= maxLength ? trimmed : `${trimmed.slice(0, maxLength - 1)}…`;
+    // Count code points, as the host's other clamps do, so the cut never keeps half of an
+    // emoji's surrogate pair.
+    const characters = Array.from(trimmed);
+    return characters.length <= maxLength
+      ? trimmed
+      : `${characters.slice(0, maxLength - 1).join("")}…`;
   }
   return "";
 }

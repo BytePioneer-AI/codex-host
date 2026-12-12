@@ -107,7 +107,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
     const list = this.list.current;
     if (
       sameRows(previous, this.props) ||
-      projectionChanged(previous, this.props) ||
+      previous.resetKey !== this.props.resetKey ||
       !previous.ready ||
       !this.props.ready ||
       list === null
@@ -120,6 +120,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
     // otherwise jump the list because native scroll anchoring is disabled for
     // the browser's own drift.
     const animate =
+      previous.visibilityMask === this.props.visibilityMask &&
       this.armed &&
       typeof list.animate === "function" &&
       shouldAnimateFlip(previous.rowKeys.length, this.props.rowKeys.length) &&
@@ -184,7 +185,8 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
       return;
     }
 
-    this.cancelMovements();
+    if (previous.visibilityMask !== this.props.visibilityMask) this.clear();
+    else this.cancelMovements();
     const list = this.list.current as HTMLDivElement;
     const overlay = this.overlay.current as HTMLDivElement;
     this.restoreScroll(snapshot, list);

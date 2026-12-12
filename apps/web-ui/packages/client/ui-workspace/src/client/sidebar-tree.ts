@@ -30,7 +30,6 @@ interface SidebarLayout {
 export function stashSidebarView(
   snapshot: SidebarItemsSnapshot,
   layout: SidebarLayout,
-  sessionIds: readonly string[],
   mode: "default" | "show" | "only",
 ): SidebarItemsSnapshot {
   const { stash } = snapshot;
@@ -101,7 +100,13 @@ export function stashSidebarView(
   const omit = (kind: keyof typeof hidden, id: string) => {
     if (!keep[kind].has(id) || other[kind].has(id)) hidden[kind].add(id);
   };
-  for (const id of sessionIds) omit("thread", id);
+  // Native member pruning promotes children. Mask only the projected tree, not
+  // removed parents whose branches still contain those children in the catalog.
+  for (const root of layout.forest) {
+    omit("thread", root.id);
+    for (const id of root.tree?.descendantIds ?? []) omit("thread", id);
+  }
+  for (const id of other.thread) hidden.thread.add(id);
   for (const { workspaceId } of projects) omit("project", workspaceId);
   for (const { roomId } of layout.rooms) omit("group", roomId);
   for (const { id } of sections) omit("section", id);

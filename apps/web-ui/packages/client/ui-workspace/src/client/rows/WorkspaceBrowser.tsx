@@ -4,6 +4,7 @@ import {
   partitionRootWorkspaceGroups,
   resolveWorkspaceSectionOwners,
   visibleWorkspaceGroups,
+  visibleWorkspaceRoot,
 } from "./workspace-sections.ts";
 /**
  * The workspace/session browsing region filling the sidebar shell's
@@ -668,6 +669,7 @@ type SessionTreeProps = Pick<
     setAllWorkspacesShown: (shown: boolean) => void;
     /** Nest Workspaces under their nearest registered ancestors. */
     nestWorkspaces: boolean;
+    placement: ReturnType<typeof useWorkspacePlacement>;
     /** Explicit persisted group expansion, including descendants in tree mode. */
     groupExpansion: Readonly<Record<string, boolean>>;
     /** Persist one Workspace group's expansion. */
@@ -861,6 +863,7 @@ function SessionTree({
   insertWorkspaceBefore,
   moveWorkspaceToSection,
   nestWorkspaces,
+  placement: { pinnedWorkspaces, nativeSectionOf, sectionOf, parents },
   groupExpansion,
   setGroupExpanded,
   sectionExpansion,
@@ -1011,11 +1014,6 @@ function SessionTree({
     current === undefined || !workspaceReady
       ? undefined
       : owningGroupKey(ownWorkspaces, threadView.rootId(current));
-  const pinnedWorkspaces = useMemo(() => new Set(pinnedWorkspaceIds), [pinnedWorkspaceIds]);
-  const { nativeSectionOf, sectionOf } = useMemo(
-    () => resolveWorkspaceSectionOwners(nativeSections, pinnedWorkspaces),
-    [nativeSections, pinnedWorkspaces],
-  );
   const [sectionMoveId, setSectionMoveId] = useState<WorkspaceId>();
   const [sectionMoveError, setSectionMoveError] = useState(false);
   const sectionProjects = useMemo(
@@ -1066,10 +1064,6 @@ function SessionTree({
       },
     };
   };
-  const parents = useMemo(
-    () => computeWorkspaceParents(workspaces, nestWorkspaces, nativeSectionOf, pinnedWorkspaces),
-    [nestWorkspaces, nativeSectionOf, pinnedWorkspaces, workspaces],
-  );
   const reorderParents = useMemo(
     () =>
       allWorkspaces === workspaces
@@ -1111,10 +1105,10 @@ function SessionTree({
       {
         expandedGroups,
         excludePinned: true,
-        hiddenSessionIds: hiddenGroupMemberIds,
+        ...(!only && { hiddenSessionIds: hiddenGroupMemberIds }),
         hiddenLinkedPlacements: hiddenLinks,
       },
-      forestRoots,
+      only ? visibleForestRoots : forestRoots,
     );
     if (
       !only &&
@@ -1158,6 +1152,7 @@ function SessionTree({
     canStartProjectless,
     recentGroupRooms.length,
     forestRoots,
+    visibleForestRoots,
   ]);
   const sessionWindow = (group: GroupNode) =>
     sidebarWindow(
@@ -1437,6 +1432,7 @@ function SessionTree({
             current,
             revealSessionId,
             sidebarItems.hidden.group,
+            sidebarItems.only ? EMPTY_HIDDEN_MEMBER_IDS : hiddenGroupMemberIds,
           )
         : null;
     const visible = recentWindow === null ? sessionWindow(group) : null;
@@ -2735,6 +2731,24 @@ interface RemoteSearchState {
   hasMore: boolean;
 }
 
+function useWorkspacePlacement(
+  workspaces: readonly WorkspaceView[],
+  nativeSections: readonly WorkspaceThreadSection[],
+  pinnedWorkspaceIds: readonly string[],
+  nestWorkspaces: boolean,
+) {
+  const pinnedWorkspaces = useMemo(() => new Set(pinnedWorkspaceIds), [pinnedWorkspaceIds]);
+  const { nativeSectionOf, sectionOf } = useMemo(
+    () => resolveWorkspaceSectionOwners(nativeSections, pinnedWorkspaces),
+    [nativeSections, pinnedWorkspaces],
+  );
+  const parents = useMemo(
+    () => computeWorkspaceParents(workspaces, nestWorkspaces, nativeSectionOf, pinnedWorkspaces),
+    [nestWorkspaces, nativeSectionOf, pinnedWorkspaces, workspaces],
+  );
+  return { pinnedWorkspaces, nativeSectionOf, sectionOf, parents };
+}
+
 /** Flat search body: local metadata matches plus the current Host result page. */
 function SearchResults({
   useSessions,
@@ -2743,6 +2757,7 @@ function SearchResults({
   onUnarchive,
   workspaces,
   archivedSessionIds,
+  archivedSessionSet,
   archivedFilter,
   stash,
   query,
@@ -2757,6 +2772,7 @@ function SearchResults({
   ScrollBinding & {
     workspaces: readonly WorkspaceView[];
     archivedSessionIds: readonly SessionNode["id"][];
+    archivedSessionSet: ReadonlySet<string>;
     /** Search matches follow the archived filter selected for the list. */
     archivedFilter: ArchivedFilter;
     stash: SidebarItemsSnapshot["stash"];
@@ -2811,12 +2827,17 @@ function SearchResults({
     const matches: StashEntry[] = [];
     for (const entry of stash.entries.values()) {
       const { kind, id, title, projectTitle, harnessId } = entry.item;
-      if (stash.other[kind].has(id) || (kind === "thread" && shown.has(id))) continue;
+      if (stash.other[kind].has(id)) continue;
+      if (kind === "thread") {
+        if (shown.has(id)) continue;
+        if (archivedFilter !== "show" && archivedSessionSet.has(id) !== (archivedFilter === "only"))
+          continue;
+      }
       if ([title, projectTitle, harnessId, id].some((value) => value?.toLowerCase().includes(term)))
         matches.push(entry);
     }
     return matches;
-  }, [stash, results.items, query]);
+  }, [stash, results.items, query, archivedFilter, archivedSessionSet]);
   const pending = currentRemote.status === "loading";
   const currentId = panelActive
     ? undefined
@@ -3254,8 +3275,8 @@ function WorkspaceBrowserContent({
     () =>
       archivedFilter === "only"
         ? EMPTY_SIDEBAR_ITEMS
-        : stashSidebarView(snapshot, sidebarLayout, list.ids, stashFilter),
-    [archivedFilter, snapshot, sidebarLayout, list.ids, stashFilter],
+        : stashSidebarView(snapshot, sidebarLayout, stashFilter),
+    [archivedFilter, snapshot, sidebarLayout, stashFilter],
   );
   const sidebarRowState = useMemo(
     () =>
@@ -3643,6 +3664,12 @@ function WorkspaceBrowserContent({
     () => new Set<string>(archivedSessionIds),
     [archivedSessionIds],
   );
+  const placement = useWorkspacePlacement(
+    scopedWorkspaces,
+    scopedNativeSections,
+    pinnedWorkspaceIds,
+    wide && groupBy === "workspace-tree",
+  );
   const rawScopedWorkspaces = useMemo(
     () =>
       hostScopeFiltered
@@ -3851,13 +3878,55 @@ function WorkspaceBrowserContent({
   ]);
   const composingRef = useRef(false);
 
+  const { parents, sectionOf } = placement;
+  const revealTarget = useCallback(
+    (sessionId: SessionId) => {
+      const hidden = sidebarItems.hidden;
+      const root = threadView.rootId(sessionId);
+      const workspace = workspaces.find((item) => item.sessionIds.includes(root));
+      if (threadView.branchHidden(sessionId, hidden.thread)) return { workspace, visible: false };
+      if (pinnedSessionIds.includes(root))
+        return { workspace, visible: true, section: PINNED_SECTION_KEY };
+      const direct = nativeSections.find(({ threadIds }) => threadIds.includes(root));
+      if (direct)
+        return {
+          workspace,
+          visible: !hidden.section.has(direct.id),
+          section: `native-section:${direct.id}`,
+        };
+      if (!workspace || groupBy === "flat") return { workspace, visible: true };
+      const key = visibleWorkspaceRoot(
+        workspace.workspaceId,
+        parents,
+        sectionOf,
+        hidden.project,
+        hidden.section,
+      );
+      const owner = key === undefined ? undefined : sectionOf.get(key);
+      return {
+        workspace,
+        visible: key !== undefined,
+        section:
+          owner === undefined || owner === PINNED_SECTION_KEY ? owner : `native-section:${owner}`,
+      };
+    },
+    [
+      sidebarItems.hidden,
+      threadView,
+      workspaces,
+      pinnedSessionIds,
+      nativeSections,
+      groupBy,
+      parents,
+      sectionOf,
+    ],
+  );
   const openSearchResult = (sessionId: SessionId, options?: SessionOpenOptions): void => {
-    if (archivedSessionIds.includes(sessionId)) {
+    if (archivedSessionSet.has(sessionId)) {
       notifyArchivedNotOpenable();
       return;
     }
-    const rootId = threadView.rootId(sessionId);
-    const owningWorkspace = workspaces.find((workspace) => workspace.sessionIds.includes(rootId));
+    const { workspace: owningWorkspace, visible: reveal, section } = revealTarget(sessionId);
     if (hostScopeFiltered) {
       const nextFilter = ensureWorkspaceVisibleInHostScope(
         effectiveHostScopeFilter,
@@ -3868,19 +3937,7 @@ function WorkspaceBrowserContent({
         updateHostScopeFilter(nextFilter);
       }
     }
-    // Grouped views also show a section's Workspaces, and their Sessions, inside it.
-    const workspaceId = groupBy === "flat" ? undefined : owningWorkspace?.workspaceId;
-    const section =
-      nativeSections.find(({ threadIds }) => threadIds.includes(rootId)) ??
-      (workspaceId === undefined
-        ? undefined
-        : nativeSections.find(({ workspaceIds }) => workspaceIds?.includes(workspaceId) === true));
-    const hidden = sidebarItems.hidden;
-    const reveal =
-      !threadView.branchHidden(sessionId, hidden.thread) &&
-      !(section && hidden.section.has(section.id)) &&
-      !(workspaceId && hidden.project.has(workspaceId));
-    if (reveal && section) actions.setSectionExpanded(`native-section:${section.id}`, true);
+    if (reveal && section) actions.setSectionExpanded(section, true);
     setActivityViewOpen(false);
     setRevealSessionId(reveal ? sessionId : undefined);
     setQuery("");
@@ -3899,13 +3956,10 @@ function WorkspaceBrowserContent({
     setRevealSessionId((current) => (current === sessionId ? undefined : current));
   };
   useEffect(() => {
-    if (
-      normalizedQuery !== "" ||
-      (revealSessionId && threadView.branchHidden(revealSessionId, sidebarItems.hidden.thread))
-    ) {
+    if (normalizedQuery !== "" || (revealSessionId && !revealTarget(revealSessionId).visible)) {
       setRevealSessionId(undefined);
     }
-  }, [normalizedQuery, revealSessionId, threadView, sidebarItems.hidden.thread]);
+  }, [normalizedQuery, revealSessionId, revealTarget]);
 
   // Rail search = expand + land in the search box: the flag arms before the
   // expand request; once the shell flips wide the input mounts and takes focus.
@@ -4400,6 +4454,7 @@ function WorkspaceBrowserContent({
                 onUnarchive={onSessionUnarchive}
                 workspaces={workspaces}
                 archivedSessionIds={archivedSessionIds}
+                archivedSessionSet={archivedSessionSet}
                 archivedFilter={archivedFilter}
                 stash={sidebarItems.only ? sidebarItems.stash : undefined}
                 query={normalizedQuery}
@@ -4490,6 +4545,7 @@ function WorkspaceBrowserContent({
                 canStartProjectless={scopedCanStartProjectless}
                 workspaceReady={workspaceReady}
                 nestWorkspaces={groupBy === "workspace-tree"}
+                placement={placement}
                 animationResetKey={animationResetKey}
                 groupExpansion={groupExpansion}
                 setGroupExpanded={actions.setGroupExpanded}

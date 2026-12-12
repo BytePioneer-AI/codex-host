@@ -209,22 +209,30 @@ export class SidebarItems {
     let entries: Map<string, StashEntry> | undefined,
       error = "";
     for (const source of this.sources) {
-      let reversible = false;
+      let fallback: Action | undefined;
+      let specific: Partial<Record<keyof Mask, Action>> | undefined;
       for (const action of source.actions.values()) {
         actions.push(action.restore && source.mask ? { ...action, owned: source.mask } : action);
-        if (!action.restore || reversible) continue;
-        reversible = true;
-        entries ??= new Map();
-        error ||= source.error;
-        for (const item of source.items) {
+        if (!action.restore) continue;
+        if (action.kind) (specific ??= {})[action.kind] ??= action;
+        else fallback ??= action;
+      }
+      if (!specific && !fallback) {
+        if (source.mask) other.push(source.mask);
+        continue;
+      }
+      if (source.mask) stashed.push(source.mask);
+      entries ??= new Map();
+      error ||= source.error;
+      for (const item of source.items) {
+        const action = specific?.[item.kind] ?? fallback;
+        if (action?.restore)
           entries.set(`${item.kind}:${item.id}`, {
             item,
             edit: action.run,
             restore: action.restore,
           });
-        }
       }
-      if (source.mask) (reversible ? stashed : other).push(source.mask);
     }
     const keys = union(stashed),
       permanent = union(other);

@@ -500,6 +500,24 @@ it("prunes nested hidden group members and promotes visible non-member descendan
   assert.equal(parentEntry.node.tree?.children?.[0]?.tree?.parentId, "solo-parent");
   assert.equal(parentEntry.node.tree?.activity.running, 0);
 
+  const hidden = recentSidebarWindow(
+    [standaloneParent, hiddenRoot],
+    rooms,
+    GROUP_INITIAL_ROWS,
+    undefined,
+    undefined,
+    new Set(["room-nested"]),
+  );
+  assert.deepEqual(
+    hidden.entries.map(
+      (entry) => entry.kind === "session" && [entry.node.id, entry.node.tree?.descendantIds],
+    ),
+    [
+      ["solo-child-of-hidden-root", []],
+      ["solo-parent", ["solo-grandchild"]],
+    ],
+  );
+
   const promotedEntry = result.entries.find(
     (entry) => entry.kind === "session" && entry.node.id === "solo-child-of-hidden-root",
   );

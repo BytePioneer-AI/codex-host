@@ -123,7 +123,7 @@ function ThreadSidebarActions({
   title,
   close,
 }: {
-  node: SessionNode;
+  node: Pick<SessionNode, "id" | "harnessId">;
   title: string;
   close: () => void;
 }) {
@@ -712,6 +712,9 @@ export function SearchResultItem({
   t: RowTranslate;
 }) {
   const selected = result.id === currentId;
+  const [menuOpen, setMenuOpen] = useState(false);
+  const stashed = useSidebarActions().stash?.entries.has(`thread:${result.id}`);
+  const title = result.title || t("session.untitled");
   const statuses = sessionStatuses(result, t);
   const primaryStatus = statuses[0];
   return (
@@ -720,6 +723,7 @@ export function SearchResultItem({
         css.searchResultRow,
         selected && css.selected,
         result.archived && css.archived,
+        menuOpen && css.menuOpen,
       )}
       role="treeitem"
       aria-selected={selected}
@@ -734,7 +738,7 @@ export function SearchResultItem({
         <span className={css.slot} />
         <StashMark kind="thread" id={result.id} />
         <span className={css.searchResultTitle}>
-          <span className={css.titleText}>{result.title || t("session.untitled")}</span>
+          <span className={css.titleText}>{title}</span>
         </span>
         {result.remote && <HostBadge host={result.remote} variant="session" t={t} />}
         {!result.archived && primaryStatus.state !== "idle" && (
@@ -742,21 +746,50 @@ export function SearchResultItem({
             <SessionStatusDots statuses={statuses} />
           </span>
         )}
-        {result.archived && (
-          <span className={css.rowActions}>
-            <Tooltip label={t("actions.unarchive")} side="bottom" align="end" delayMs={500}>
-              <button
-                type="button"
-                className={css.iconButton}
-                aria-label={t("menu.unarchiveSession")}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onUnarchive(result.id);
-                }}
+        {(result.archived || stashed) && (
+          <span className={css.rowActions} onClick={(event) => event.stopPropagation()}>
+            {result.archived && (
+              <Tooltip label={t("actions.unarchive")} side="bottom" align="end" delayMs={500}>
+                <button
+                  type="button"
+                  className={css.iconButton}
+                  aria-label={t("menu.unarchiveSession")}
+                  onClick={() => onUnarchive(result.id)}
+                >
+                  <IconUnarchiveOutlineRegular size={16} />
+                </button>
+              </Tooltip>
+            )}
+            {stashed && (
+              <Menu
+                open={menuOpen}
+                onClose={() => setMenuOpen(false)}
+                portal
+                autoFocus
+                phoneSidebarTitle={title}
+                phoneSidebarFooterBackLabel={t("session.backToList")}
+                anchor={
+                  <button
+                    type="button"
+                    className={css.iconButton}
+                    aria-label={t("actions.session.aria", { name: title })}
+                    aria-haspopup="menu"
+                    aria-expanded={menuOpen}
+                    onClick={() => setMenuOpen((open) => !open)}
+                  >
+                    <IconEllipsisOutlineRegular />
+                  </button>
+                }
               >
-                <IconUnarchiveOutlineRegular size={16} />
-              </button>
-            </Tooltip>
+                {menuOpen && (
+                  <ThreadSidebarActions
+                    node={result}
+                    title={title}
+                    close={() => setMenuOpen(false)}
+                  />
+                )}
+              </Menu>
+            )}
           </span>
         )}
       </span>

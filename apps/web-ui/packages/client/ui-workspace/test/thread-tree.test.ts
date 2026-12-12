@@ -38,6 +38,8 @@ import {
   runningThreadSubtree,
 } from "../src/client/thread-tree-catalog.ts";
 import { sidebarWindow } from "../src/client/rows/sidebar-window.ts";
+import { SidebarItems } from "../src/client/sidebar-items.ts";
+import { stashSidebarView } from "../src/client/sidebar-tree.ts";
 import { createWorkspaceViewStore } from "../src/client/stores.ts";
 import { pinOrderAccounts, pinOrderSource } from "../src/client/pin-order.ts";
 
@@ -77,6 +79,41 @@ const state: SessionRowState = {
   archivedSessionIds: [],
   archivedFilter: "default",
 };
+
+it("keeps promoted children restorable in the stash-only tree without exposing siblings", () => {
+  const list = catalog(row("parent"), row("child", "parent"), row("sibling", "parent"));
+  const hidden = new Set(["parent"]);
+  const forest = deriveThreadForest(list, state, new Map(), hidden);
+  const store = new SidebarItems();
+  const sidebar = store.bind("test", new AbortController().signal);
+  const command = { title: () => "Stash", run() {} };
+  sidebar.registerAction("stash", { ...command, restore: command });
+  sidebar.setStashed([{ kind: "thread", id: "child", title: "Child", dueAt: null }]);
+  const view = stashSidebarView(
+    store.getSnapshot(),
+    {
+      groupBy: "workspace",
+      forest,
+      rooms: [],
+      sections: [],
+      projects: [],
+      pinnedWorkspaceIds: [],
+    },
+    "only",
+  );
+  const roots = deriveThreadForest(
+    list,
+    { ...state, sidebarHiddenThreads: view.hidden.thread },
+    new Map(),
+    hidden,
+  );
+  assert.deepEqual(
+    roots.map((node) => node.id),
+    ["child"],
+  );
+  assert.equal(view.only?.recent.has("child"), true);
+  assert.deepEqual(view.only?.unplaced, []);
+});
 
 it("excludes an explicitly hidden branch from descendant badges, keyboard rows and server overflow", () => {
   const root = row("parent");

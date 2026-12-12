@@ -147,6 +147,42 @@ it("targets the clicked thread and retires only the owning activation's sidebar 
 });
 
 describe("Web extension sidebar contributions", () => {
+  it("routes badge edits and recovery by kind, with a generic fallback", () => {
+    const store = new SidebarItems();
+    const sidebar = store.bind("test", new AbortController().signal);
+    const calls: string[] = [];
+    const register = (name: string, kind?: "thread" | "project") =>
+      sidebar.registerAction(name, {
+        kind,
+        title: () => name,
+        run: () => calls.push(`edit:${name}`),
+        restore: { title: () => "Restore", run: () => calls.push(`restore:${name}`) },
+      });
+    register("thread", "thread");
+    register("default");
+    register("project", "project");
+    sidebar.setStashed(
+      (["thread", "project", "section"] as const).map((kind) => ({
+        kind,
+        id: "same",
+        title: "Same",
+        dueAt: null,
+      })),
+    );
+    for (const entry of store.getSnapshot().stash!.entries.values()) {
+      entry.edit(entry.item);
+      entry.restore.run(entry.item);
+    }
+    expect(calls).toEqual([
+      "edit:thread",
+      "restore:thread",
+      "edit:project",
+      "restore:project",
+      "edit:default",
+      "restore:default",
+    ]);
+  });
+
   it("keeps unchanged projections stable without dropping edits, removals or sync errors", () => {
     const store = new SidebarItems();
     const sidebar = store.bind("notes", new AbortController().signal);

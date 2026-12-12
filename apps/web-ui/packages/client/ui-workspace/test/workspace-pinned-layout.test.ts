@@ -7,6 +7,7 @@ import {
   partitionRootWorkspaceGroups,
   resolveWorkspaceSectionOwners,
   visibleWorkspaceGroups,
+  visibleWorkspaceRoot,
 } from "../src/client/rows/workspace-sections.ts";
 import { UNGROUPED_KEY } from "../src/client/tree.ts";
 
@@ -32,6 +33,19 @@ it("a hidden native section does not suppress the independent pinned placement o
   assert.deepEqual(
     visibleWorkspaceGroups(groups, parents, sectionOf, new Set(["parent"]), new Set()),
     [{ key: "other" }],
+  );
+  assert.equal(
+    visibleWorkspaceRoot("child", parents, sectionOf, new Set(["parent"]), new Set()),
+    undefined,
+  );
+  assert.equal(
+    visibleWorkspaceRoot("child", parents, sectionOf, new Set(), new Set(["design"])),
+    "parent",
+  );
+  const detached = computeWorkspaceParents(roots, true, nativeSectionOf, new Set(["child"]));
+  assert.equal(
+    visibleWorkspaceRoot("child", detached, sectionOf, new Set(["parent"]), new Set()),
+    "child",
   );
   assert.equal(visibleWorkspaceGroups(groups, parents, sectionOf, new Set(), new Set()), groups);
 });

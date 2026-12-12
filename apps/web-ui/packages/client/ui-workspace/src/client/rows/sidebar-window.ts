@@ -144,11 +144,11 @@ export function recentSidebarWindow<T extends RecentSidebarRow, R extends Recent
   currentId?: string,
   revealId?: string,
   hiddenRooms?: ReadonlySet<string>,
+  hiddenMemberIds = collectHiddenGroupMemberIds(rooms),
 ): { entries: readonly RecentWindowEntry<T, R>[]; hiddenCount: number; ordinaryCount: number } {
   const visibleRooms = hiddenRooms?.size
     ? rooms.filter((room) => !hiddenRooms.has(room.roomId))
     : rooms;
-  const hiddenMemberIds = collectHiddenGroupMemberIds(visibleRooms);
   const roomIdBySessionId = new Map<string, string>();
   // Prefer visible placements. Members exclusive to omitted rooms must not become standalone rows.
   const assignMembers = (room: R) => {

@@ -2171,6 +2171,9 @@ export class ExternalThreadRuntime {
           event.outcome.checkpoint,
           timing,
           {
+            ...(thread.harnessId === "claude-code" && event.outcome.status !== "failed"
+              ? { liveOutcome: event.outcome.status }
+              : {}),
             ...(usageMeasurements ? { usageMeasurements } : {}),
             ...(metadataPatch ? { metadataPatch } : {}),
           },

@@ -558,6 +558,7 @@ export class ExternalThreadRepository {
     nativeCheckpointRef?: NativeCheckpointRef,
     timing?: { startedAtMs: number; completedAtMs: number },
     options?: {
+      liveOutcome?: StoredTurnMappingV1["liveOutcome"];
       usageMeasurements?: UsageMeasurementsSnapshot;
       metadataPatch?: ThreadMetadataPatch;
     },
@@ -601,6 +602,7 @@ export class ExternalThreadRepository {
           hostTurnId,
           nativeTurnRef,
           ...(nativeCheckpointRef ? { nativeCheckpointRef } : {}),
+          ...(options?.liveOutcome ? { liveOutcome: options.liveOutcome } : {}),
         },
       ],
       batch,
@@ -695,6 +697,7 @@ export class ExternalThreadRepository {
       }
       return {
         hostTurnId: previous.hostTurnId,
+        ...(previous.liveOutcome ? { liveOutcome: previous.liveOutcome } : {}),
         nativeTurnRef: turn.nativeTurnRef,
         ...(turn.checkpoint ? { nativeCheckpointRef: turn.checkpoint } : {}),
       };
@@ -741,6 +744,7 @@ export class ExternalThreadRepository {
       }
       return {
         hostTurnId: previous.hostTurnId,
+        ...(previous.liveOutcome ? { liveOutcome: previous.liveOutcome } : {}),
         nativeTurnRef: turn.nativeTurnRef,
         ...(turn.checkpoint ? { nativeCheckpointRef: turn.checkpoint } : {}),
       };

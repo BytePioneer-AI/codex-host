@@ -2,6 +2,7 @@ import { parseThreadWatchNotice } from "@codexhost/shared-contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  AUTOMATIC_THREAD_DELIVERY,
   DelegationControlError,
   type DelegationPendingQuestion,
   type DelegationThreadSnapshot,
@@ -122,9 +123,13 @@ describe("DelegationWatchService across a Host Runtime restart", () => {
     }
   });
 
-  it("persists a passive handback note without waking the old owner and clears it on return", async () => {
+  it("keeps idle mailbox sends private and delivers the handback notice on the next automatic wake", async () => {
     const store = memoryStore();
-    const fake = runtime({ old: { status: "completed" }, current: { status: "completed" } });
+    const fake = runtime({
+      old: { status: "completed" },
+      current: { status: "completed" },
+      child: { status: "running" },
+    });
     const first = service(fake, store);
     await first.handoffNotifications("old", "current", []);
     first.close();
@@ -143,10 +148,16 @@ describe("DelegationWatchService across a Host Runtime restart", () => {
       await next.handoffNotifications("current", "old", []);
       await next.mail({ threadId: "old", message: "continue" });
       expect(fake.sent.map((m) => m.message)).toEqual(["continue"]);
-      await next.mail({ threadId: "current", message: "status" });
+      const direct = await next.mail({ threadId: "current", message: "private update" });
+      expect(direct.delivery).toBe("started");
+      expect(fake.sent[1]?.[AUTOMATIC_THREAD_DELIVERY]).toBeUndefined();
+      expect(fake.sent[1]?.message).toBe("private update");
+      await next.watch({ threadId: "child", notifyThreadId: "current", timeoutMs: 60_000 });
+      fake.update("child", { status: "completed" });
       await vi.advanceTimersByTimeAsync(POLL_MS);
-      expect(fake.sent[1]?.message).toContain("thread://old");
-      expect(fake.sent[1]?.message).toContain("status");
+      expect(fake.sent[2]?.[AUTOMATIC_THREAD_DELIVERY]).toBe(true);
+      expect(fake.sent[2]?.message).toContain("thread://old");
+      expect(fake.sent[2]?.message).not.toContain("private update");
     } finally {
       next.close();
     }

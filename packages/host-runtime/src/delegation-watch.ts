@@ -667,7 +667,6 @@ export class DelegationWatchService {
     }
     // Messages already waiting go first, and so does an interrupt between its stop and resend.
     const waiting =
-      this.#handoffNotices.has(threadId) ||
       this.#cancelling.has(threadId) ||
       this.#watches.some(
         (pending) => pending.state === "pendingDelivery" && pending.notifyThreadId === threadId,

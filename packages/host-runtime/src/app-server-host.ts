@@ -675,7 +675,12 @@ export interface AppServerHostOptions {
   consoleOpener?: HostConsoleOpener;
   webOpener?: HostWebOpener;
   desktopShellOpener?: HostDesktopShellOpener;
-  handoffNotifications?(source: string, target: string, operationId?: string): Promise<void>;
+  handoffNotifications?(
+    source: string,
+    target: string,
+    operationId?: string,
+    beforePublish?: () => void,
+  ): Promise<void>;
   /** Remote Control connections sharing the same Mapping Store receive its handoff changes. */
   handoffObservers?: Set<ClientChannelEvents>;
   watchRebindRegistry?: Pick<DelegationControlRegistry, "beginWatchRebind" | "previewWatchRebind">;

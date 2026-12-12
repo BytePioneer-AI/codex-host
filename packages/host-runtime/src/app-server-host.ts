@@ -316,6 +316,7 @@ import {
   threadSectionFields,
   type ExternalThreadStore,
 } from "./external-thread-repository.js";
+import { firstUserMessagePreview } from "./external-thread-preview.js";
 import {
   ExternalThreadRuntime,
   persistedThreadUsage,
@@ -454,6 +455,7 @@ import { ClientChannelEvents } from "./client-channel-events.js";
 import { ClientChannelHost, prepareClientNativeThreadStart } from "./client-channel-host.js";
 import {
   ExternalTurnProjection,
+  activePreviewFields,
   hasOpenDetachedCommands,
   hasOpenDetachedItems,
   projectedTurn,
@@ -6439,6 +6441,7 @@ export class AppServerHost {
     const running = this.#threadStatusActive(thread);
     return {
       running,
+      ...activePreviewFields(thread),
       ...(running ? { activeFlags: this.#activeFlagsForThread(thread) } : {}),
       hasSubmittedTurn:
         !thread.unsubmittedPrewarm &&
@@ -10098,7 +10101,7 @@ export class AppServerHost {
     try {
       const thread = {
         ...(location.thread
-          ? { ...location.thread.thread, turns: [] }
+          ? { ...location.thread.thread, ...activePreviewFields(location.thread), turns: [] }
           : externalThreadValue({
               record: location.record,
               turns: [],
@@ -10140,6 +10143,7 @@ export class AppServerHost {
         result: {
           thread: {
             ...thread.thread,
+            ...activePreviewFields(thread),
             ...(await this.#externalSectionFields(thread.record.hostThreadId)),
             turns: readTurns,
           },
@@ -10268,6 +10272,7 @@ export class AppServerHost {
     const turns = [...this.#externalHistoryTurns(thread)];
     const responseThread = {
       ...(await this.#withExternalSection(thread.thread)),
+      ...activePreviewFields(thread),
       turns: params.excludeTurns === true ? [] : turns,
     };
     const result = threadForkResult(responseThread, {
@@ -11592,6 +11597,17 @@ export class AppServerHost {
           true,
           "sessionBusy",
         );
+      }
+      // Capture only the visible first input, before Harness output or steering can add Items.
+      if (
+        !hideInput &&
+        thread.session.capabilities.nativeAutoTitle === true &&
+        thread.record.preview === undefined &&
+        thread.record.turnMappings.length === 0 &&
+        thread.turns.length === 0
+      ) {
+        const preview = firstUserMessagePreview([projection.projector.snapshotTurn()]);
+        if (preview) projection.pendingPreview = preview;
       }
       assertActive?.();
       if (!preserveGroupSticky) {

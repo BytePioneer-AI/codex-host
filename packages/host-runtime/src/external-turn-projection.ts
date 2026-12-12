@@ -21,6 +21,14 @@ import type { ExternalTurnSteering } from "./external-turn-steering.js";
 export interface ProjectedTurn {
   projector: CodexTurnProjector;
   startedAtMs?: number;
+  pendingPreview?: string;
+}
+
+/** Only the active Turn can supply a temporary preview. Successful completion owns persistence. */
+export function activePreviewFields(thread: ExternalThread): { preview?: string } {
+  if (!thread.activeTurnId || thread.record.preview !== undefined) return {};
+  const preview = thread.projectedTurns.get(thread.activeTurnId)?.pendingPreview;
+  return preview ? { preview } : {};
 }
 
 export type ExternalThreadActiveFlag = "waitingOnApproval" | "waitingOnUserInput";

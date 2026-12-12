@@ -53,6 +53,7 @@ import type {
   ExternalThreadLocation,
 } from "./external-thread-runtime.js";
 import { ownTurns } from "./external-thread-side-chat.js";
+import { activePreviewFields } from "./external-turn-projection.js";
 import { threadSectionFields } from "./external-thread-repository.js";
 import { readExternalWorkspaceSnapshot } from "./native-workspace-snapshot.js";
 import { listNativeProjects } from "./native-project-list.js";
@@ -686,6 +687,7 @@ export class ClientChannelHost {
           : undefined,
         thread: {
           ...thread.thread,
+          ...activePreviewFields(thread),
           section: sectionFields?.section,
           sectionEnteredAt: sectionFields?.sectionEnteredAt,
           turns: [],

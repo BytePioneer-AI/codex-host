@@ -16,7 +16,6 @@ import {
   decodeExternalTransportSelection,
   encodeExternalTransportSelection,
   mapExternalThreadHarnessError,
-  type CodexTurnProjector,
   type ExternalConfigurationSelection,
   type ExternalHarnessId,
   type ExternalThreadRpcError,
@@ -52,6 +51,7 @@ import {
   withFailedTurns,
   hasOpenDetachedCommands,
   type LiveFailedTurn,
+  type ProjectedTurn,
 } from "./external-turn-projection.js";
 import { ownTurns } from "./external-thread-side-chat.js";
 import { reconcileExternalTurnItemIds } from "./external-turn-item-ids.js";
@@ -107,7 +107,7 @@ export interface ExternalThread {
   /** Host metering for the current Session only; replaced with it. */
   usageMeter: UsageMeter;
   usageTurnId: HostTurnId | null;
-  projectedTurns: Map<HostTurnId, { projector: CodexTurnProjector }>;
+  projectedTurns: Map<HostTurnId, ProjectedTurn>;
   responseGates: Map<HostTurnId, TurnProjectionGate>;
   pendingSteerProjections: Set<Promise<void>>;
   ephemeralTurnIds: Set<HostTurnId>;

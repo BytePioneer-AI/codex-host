@@ -23,6 +23,7 @@ export interface SubagentExpandedRow {
   readonly role: string | null;
   readonly model: string | null;
   readonly statusBucket: SubagentStatusBucketKey;
+  readonly operationStatus: string;
   readonly rawStatus: string;
   readonly statusMessage: string | null;
   readonly prompt: string | null;
@@ -247,6 +248,7 @@ export function buildSubagentGroupModel(
         role: null,
         model: collab.model ?? null,
         statusBucket: bucket,
+        operationStatus: collab.status,
         rawStatus: collab.status,
         statusMessage: null,
         prompt: cleanedPrompt,
@@ -284,6 +286,7 @@ export function buildSubagentGroupModel(
         role: resolvedAgentRole(verified),
         model: verified?.model ?? collab.model ?? null,
         statusBucket,
+        operationStatus: collab.status,
         rawStatus: effectiveRawStatus,
         statusMessage: cleanSingleLine(agentState?.message),
         prompt: cleanedPrompt,

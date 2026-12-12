@@ -371,6 +371,32 @@ describe("Related Threads Host Read-Only RPC", () => {
       expect(openSpy).toHaveBeenCalledWith(expect.objectContaining({ kind: "resume" }));
       const turns = (desktopTurns.result as { data: JsonObject[] }).data;
       expect(turns).toHaveLength(1);
+
+      await closeFixture(fixture);
+      const turnAdapter = new ResumeOnlyAdapter(saved);
+      fixture = createFixture({
+        mappingStoreDirectory: dir,
+        externalAdapters: new Map([["pi", turnAdapter]]),
+        externalOnly: true,
+      });
+      const started = await call(fixture, 12, "turn/start", {
+        threadId: sideId,
+        input: [{ type: "text", text: "Side chat follow-up" }],
+      });
+      const turnId = ((started.result as JsonObject).turn as JsonObject).id as string;
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/started", turnId));
+      const partial = await fixture.host.handleClientRequest(RELATED_THREADS_HOST_READ_METHOD, {
+        mode: "readHistory",
+        parentId,
+        childId: sideId,
+        kind: "sidechat",
+      });
+      expect(partial.result).toMatchObject({
+        bodyAvailable: false,
+        reason: "cold-read-unsupported",
+      });
+      turnAdapter.sessions[0]!.succeedTurn();
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
     } finally {
       await closeFixture(fixture);
       rmSync(dir, { recursive: true, force: true });

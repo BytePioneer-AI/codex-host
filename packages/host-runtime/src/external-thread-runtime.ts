@@ -108,6 +108,8 @@ export interface ExternalThread {
   usageMeter: UsageMeter;
   usageTurnId: HostTurnId | null;
   projectedTurns: Map<HostTurnId, ProjectedTurn>;
+  /** Display-only first input retained after an unsuccessful Turn. */
+  retainedPreview?: string;
   responseGates: Map<HostTurnId, TurnProjectionGate>;
   pendingSteerProjections: Set<Promise<void>>;
   ephemeralTurnIds: Set<HostTurnId>;

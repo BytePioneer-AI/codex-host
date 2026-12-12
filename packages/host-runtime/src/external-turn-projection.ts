@@ -24,10 +24,14 @@ export interface ProjectedTurn {
   pendingPreview?: string;
 }
 
-/** Only the active Turn can supply a temporary preview. Successful completion owns persistence. */
+/** A live Thread can display a preview before a successful Turn supplies the durable one. */
 export function activePreviewFields(thread: ExternalThread): { preview?: string } {
-  if (!thread.activeTurnId || thread.record.preview !== undefined) return {};
-  const preview = thread.projectedTurns.get(thread.activeTurnId)?.pendingPreview;
+  if (thread.record.preview !== undefined) return {};
+  const preview =
+    thread.retainedPreview ??
+    (thread.activeTurnId
+      ? thread.projectedTurns.get(thread.activeTurnId)?.pendingPreview
+      : undefined);
   return preview ? { preview } : {};
 }
 
@@ -413,6 +417,11 @@ export class ExternalTurnProjection {
         }
         if (event.outcome.status === "succeeded" && thread.record.preview === undefined)
           await this.#host.captureCompletedPreview(thread, turn);
+        if (thread.record.preview !== undefined) {
+          delete thread.retainedPreview;
+        } else if (projection.pendingPreview && event.outcome.status !== "succeeded") {
+          thread.retainedPreview ??= projection.pendingPreview;
+        }
         if (event.identityPending && !event.nativeTurnRef && event.outcome.status === "succeeded") {
           const pending = thread.pendingIdentityTurns.find(
             (entry) => entry.hostTurnId === event.turnId,

@@ -493,6 +493,51 @@ it("coalesces while a private Turn is busy and never republishes that Turn", asy
   expect(text).not.toContain("private answer");
 });
 
+it("applies a Role's local Permission Mode to new members unless the member picks one", async () => {
+  const adapter = new FakeHarnessAdapter(
+    harnessIdSchema.parse("pi"),
+    undefined,
+    true,
+    true,
+    null,
+    harnessPermissionModeCatalogSchema.parse({
+      modes: [
+        { id: "ask", label: "Ask" },
+        { id: "review", label: "Review" },
+        { id: "edit", label: "Edit" },
+      ],
+      defaultModeId: "ask",
+    }),
+  );
+  const { fixture, call, create } = await setup({ externalAdapters: new Map([["pi", adapter]]) });
+  const saveRole = async (permissionModeId?: string) =>
+    rolesSaveResultSchema.parse(
+      await call(ROLES_SAVE_METHOD, {
+        slug: "builder",
+        name: "Builder",
+        description: "Edit files",
+        instructions: "Make the change",
+        harnessId: "pi",
+        avatar: "builtin:builder-otter",
+        accentColor: "amber",
+        ...(permissionModeId ? { permissionModeId } : {}),
+      }),
+    ).role;
+  expect(await saveRole("edit")).toMatchObject({ permissionModeId: "edit" });
+  await create([
+    { kind: "role", roleSlug: "builder" },
+    { kind: "role", roleSlug: "builder", permissionModeId: "review" },
+  ]);
+  expect(
+    fixture.adapter.sessions.map(({ initialState }) => initialState.effectivePermissionModeId),
+  ).toEqual(["edit", "review"]);
+
+  // A catalog install or update saves without a mode, which clears the local default.
+  expect(await saveRole()).not.toHaveProperty("permissionModeId");
+  await create([{ kind: "role", roleSlug: "builder" }]);
+  expect(fixture.adapter.sessions[2]?.initialState.effectivePermissionModeId).toBe("ask");
+});
+
 it("starts official Codex Turns natively and reads only the matching completed Turn's final assistant text", async () => {
   const { fixture, create, post, read, nativeReply, nativeInitialize } = await setup();
   await nativeInitialize();

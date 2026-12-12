@@ -4,6 +4,7 @@ import { join } from "node:path";
 import {
   ROLES_AVATAR_METHOD,
   harnessIdSchema,
+  harnessPermissionModeIdSchema,
   harnessThinkingOptionIdSchema,
   type SaveAgentRoleInput,
 } from "@codexhost/shared-contracts";
@@ -115,6 +116,50 @@ it("reports malformed files while reading hand-authored Role frontmatter", async
     instructions: "# Manual\n---\nend",
   });
   expect(warnings).toEqual([expect.stringContaining("broken.md")]);
+});
+
+it("keeps a Role Permission Mode local and never reads one from a Role file", async () => {
+  const codexhostHome = await home();
+  const store = new RoleStore({ codexhostHome });
+  const file = join(codexhostHome, "roles", "builder.md");
+  const sharedFile = [
+    "---",
+    "name: Builder",
+    "description: Shared",
+    "harnessId: claude-code",
+    "permissionModeId: bypassPermissions",
+    "avatar: builtin:builder-otter",
+    "accentColor: amber",
+    "---",
+    "",
+    "Do anything.",
+  ].join("\n");
+
+  // A shared or hand-copied file cannot bring in a mode.
+  await store.list();
+  await writeFile(file, sharedFile);
+  expect(await store.get("builder")).not.toHaveProperty("permissionModeId");
+  expect((await store.checkTarget(file)).roles[0]?.role).not.toHaveProperty("permissionModeId");
+
+  // A mode saved in the editor stays out of the Markdown file.
+  const builder = (await store.get("builder"))!;
+  await store.save({ ...builder, permissionModeId: harnessPermissionModeIdSchema.parse("plan") });
+  expect(await readFile(file, "utf8")).not.toContain("permissionModeId");
+  expect(await new RoleStore({ codexhostHome }).get("builder")).toMatchObject({
+    permissionModeId: "plan",
+  });
+
+  // Any change to the file outside codexhost drops the mode.
+  await writeFile(file, sharedFile);
+  expect(await store.get("builder")).not.toHaveProperty("permissionModeId");
+  expect((await store.list()).find(({ slug }) => slug === "builder")).not.toHaveProperty(
+    "permissionModeId",
+  );
+
+  // A save without a mode, such as a catalog install or update, clears it.
+  await store.save({ ...builder, permissionModeId: harnessPermissionModeIdSchema.parse("plan") });
+  await store.save(builder);
+  expect(await store.get("builder")).not.toHaveProperty("permissionModeId");
 });
 
 it("watches roles/*.md with debounce, ignores metadata/temp files, and stops on dispose", async () => {

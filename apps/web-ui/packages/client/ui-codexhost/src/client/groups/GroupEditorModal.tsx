@@ -56,6 +56,7 @@ import {
   type GroupEditorCwdInspection,
 } from "./derive.ts";
 import {
+  effectivePermissionModeId,
   findHighestPermissionModeId,
   isDangerousPermissionMode,
   reconcileDefaultHighestPermissionModes,
@@ -84,6 +85,7 @@ interface DraftMember {
   readonly thinkingOptionId?: string | undefined;
   readonly permissionModeId?: HarnessPermissionModeId | undefined;
   readonly permissionTouched?: boolean | undefined;
+  readonly rolePermissionModeId?: HarnessPermissionModeId | undefined;
   readonly worktree: boolean;
 }
 
@@ -804,9 +806,10 @@ function GroupEditorModalContent({
 
   const addRoleMember = (role: AgentRole): void => {
     setError(null);
-    const highestPermissionModeId = findHighestPermissionModeId(
-      permissionModes.get(role.harnessId),
-    );
+    // A Role default wins over the highest mode; the Host applies it at creation.
+    const highestPermissionModeId = role.permissionModeId
+      ? undefined
+      : findHighestPermissionModeId(permissionModes.get(role.harnessId));
     setSelected((prev) => {
       const displayName = nextUniqueDisplayName(role.name, prev, existingMemberNames);
       return [
@@ -822,6 +825,7 @@ function GroupEditorModalContent({
           harnessLabel: harnessDisplayName(effectiveCatalog, role.harnessId),
           defaultName: displayName,
           displayName,
+          ...(role.permissionModeId ? { rolePermissionModeId: role.permissionModeId } : {}),
           ...(highestPermissionModeId ? { permissionModeId: highestPermissionModeId } : {}),
           worktree: false,
         },
@@ -968,11 +972,13 @@ function GroupEditorModalContent({
       return;
     }
 
-    const invalidMember = selected.find(
-      ({ permissionModeId, harnessId }) =>
-        permissionModeId !== undefined &&
-        !permissionModes.get(harnessId ?? "")?.some(({ id }) => id === permissionModeId),
-    );
+    const invalidMember = selected.find((item) => {
+      const permissionModeId = effectivePermissionModeId(item);
+      const modes = permissionModes.get(item.harnessId ?? "");
+      // The Host checks a Role default again; block here only when the loaded modes lack it.
+      if (item.permissionModeId === undefined && !Array.isArray(modes)) return false;
+      return permissionModeId !== undefined && !modes?.some(({ id }) => id === permissionModeId);
+    });
     if (invalidMember) {
       setError(
         t("editor.permissionInvalid", {
@@ -1572,13 +1578,21 @@ function GroupEditorModalContent({
                   : undefined;
                 const showPermissionRetry = memberModes === null;
                 const chosenPermission = item.permissionModeId ?? "";
+                const rolePermission = item.kind === "role" ? item.rolePermissionModeId : undefined;
+                const effectivePermission = effectivePermissionModeId(item) ?? "";
                 const selectedPermissionMode =
-                  chosenPermission !== ""
-                    ? memberModes?.find(({ id }) => id === chosenPermission)
+                  effectivePermission !== ""
+                    ? memberModes?.find(({ id }) => id === effectivePermission)
                     : undefined;
                 const isDangerousPermission = isDangerousPermissionMode(selectedPermissionMode);
+                // A Role default counts as unavailable only after the modes load.
                 const permissionUnavailable =
-                  chosenPermission !== "" && selectedPermissionMode === undefined;
+                  effectivePermission !== "" &&
+                  selectedPermissionMode === undefined &&
+                  (chosenPermission !== "" || Array.isArray(memberModes));
+                const rolePermissionMode = rolePermission
+                  ? memberModes?.find(({ id }) => id === rolePermission)
+                  : undefined;
                 const showPermission = Boolean(memberModes?.length) || permissionUnavailable;
                 const showWorktree = item.kind !== "existing" && canUseWorktree;
 
@@ -1605,7 +1619,19 @@ function GroupEditorModalContent({
                     value={chosenPermission}
                     invalid={permissionUnavailable}
                     options={[
-                      { value: "", label: t("editor.permissionDefault") },
+                      {
+                        value: "",
+                        label: rolePermission
+                          ? t("editor.permissionRoleDefault", {
+                              mode: rolePermissionMode
+                                ? localizeHarnessPresentation(
+                                    rolePermissionMode,
+                                    document.documentElement.lang || "en",
+                                  ).label
+                                : t("editor.permissionUnavailable"),
+                            })
+                          : t("editor.permissionDefault"),
+                      },
                       ...(memberModes ?? []).map((permission) => {
                         const { label, description } = localizeHarnessPresentation(
                           permission,
@@ -1627,7 +1653,7 @@ function GroupEditorModalContent({
                           ...(description !== undefined ? { description } : {}),
                         };
                       }),
-                      ...(permissionUnavailable
+                      ...(permissionUnavailable && chosenPermission !== ""
                         ? [
                             {
                               value: chosenPermission,

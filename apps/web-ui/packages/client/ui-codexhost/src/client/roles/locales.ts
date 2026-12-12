@@ -83,6 +83,17 @@ export const en = {
   "editor.speedHarnessUnsupported": "This Harness has no Fast mode.",
   "editor.speedSavedUnsupported": "This model does not support the saved speed.",
   "editor.speedUnavailable": "{speed} (unavailable)",
+  "editor.permission": "Permission",
+  "editor.permissionDefault": "Harness default",
+  "editor.permissionUnavailable": "{mode} (unavailable)",
+  "editor.permissionHint":
+    "Used when this Role joins a group chat. It stays on this device: catalog and shared Role files never set it.",
+  "editor.permissionLoadFailed":
+    "Could not load the permission modes of this Harness. Open the editor again to retry.",
+  "editor.permissionSavedUnavailable":
+    "This Harness no longer offers the saved permission mode. Choose a different one.",
+  "editor.permissionHarnessUnsupported":
+    "codexhost cannot choose a permission mode for this Harness. New sessions use its own settings.",
   "editor.default": "Default",
   "editor.instructions": "Instructions",
   "editor.instructionsHint": "Markdown. Delivered on the first turn of each new chat.",
@@ -151,6 +162,8 @@ export const en = {
   "catalog.installFailed": "Couldn’t add this Role. {message}",
   "catalog.installedNotice": "Added “{name}” to My Roles.",
   "catalog.updatedNotice": "Updated “{name}” in My Roles.",
+  "catalog.updatedPermissionResetNotice":
+    "Updated “{name}” in My Roles. Its permission mode is now the Harness default. Read the new instructions, then set it again in the editor.",
   "submitModal.title": "Submit a Role to Discover",
   "submitModal.intro":
     "Pick one of your local Roles to pre-fill the GitHub submission form automatically. Either Chinese or English works—we complete bilingual copy during review.",
@@ -272,6 +285,14 @@ export const zh: Record<RolesLocaleKey, string> = {
   "editor.speedHarnessUnsupported": "该 Harness 不支持快速模式。",
   "editor.speedSavedUnsupported": "该模型不支持已保存的速度。",
   "editor.speedUnavailable": "{speed}（不可用）",
+  "editor.permission": "权限模式",
+  "editor.permissionDefault": "Harness 默认",
+  "editor.permissionUnavailable": "{mode}（不可用）",
+  "editor.permissionHint": "角色加入群聊时生效。仅保存在本机，角色目录和分享的角色文件不会带入。",
+  "editor.permissionLoadFailed": "无法加载该 Harness 的权限模式，重新打开编辑器即可重试。",
+  "editor.permissionSavedUnavailable": "该 Harness 已不提供保存的权限模式，请重新选择。",
+  "editor.permissionHarnessUnsupported":
+    "codexhost 无法为该 Harness 选择权限模式，新会话沿用其原生配置。",
   "editor.default": "默认",
   "editor.instructions": "指令",
   "editor.instructionsHint": "支持 Markdown，在每个新对话的第一轮送达。",
@@ -337,6 +358,8 @@ export const zh: Record<RolesLocaleKey, string> = {
   "catalog.installFailed": "无法添加角色。{message}",
   "catalog.installedNotice": "已将“{name}”添加到我的角色。",
   "catalog.updatedNotice": "已更新本地角色“{name}”。",
+  "catalog.updatedPermissionResetNotice":
+    "已更新本地角色“{name}”。其权限模式已恢复为 Harness 默认，请先阅读新的指令，再到编辑器中重新设置。",
   "submitModal.title": "投稿角色到精选库",
   "submitModal.intro":
     "选择一个你打磨好的本地角色，点击提交会自动预填 GitHub 表单。只需中文或英文即可，另一语言审阅上架时由我们补齐。",

@@ -281,7 +281,7 @@ describe("DelegationWatchService across a Host Runtime restart", () => {
     const blocked = new Set(["return-a", "return-b"]);
     const save = store.save.bind(store);
     store.save = async (record) => {
-      if (record.mailDelivered && blocked.has(record.id))
+      if (record.handoffNoticeReceipt && blocked.has(record.handoffNoticeReceipt))
         throw new Error("receipt file unavailable");
       await save(record);
     };
@@ -293,6 +293,8 @@ describe("DelegationWatchService across a Host Runtime restart", () => {
       fake.update("child", { status: "completed" });
       await vi.advanceTimersByTimeAsync(POLL_MS);
       expect(fake.sent.map((s) => s.threadId).sort()).toEqual(["a", "b"]);
+      expect(store.records.get("return-a")?.mailDelivered).toBe(true);
+      expect(store.records.get("return-b")?.mailDelivered).toBe(true);
       blocked.delete("return-b");
       await vi.advanceTimersByTimeAsync(POLL_MS);
       expect(store.records.has("return-b")).toBe(false);

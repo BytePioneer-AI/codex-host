@@ -20,7 +20,7 @@ Desktop 处理 `turn/completed` 时只读取状态、错误和耗时，不读取
 - Desktop 可见的最后一个条目是 `agentMessage`，其自身结果为成功且文本非空；
 - 满足时把该消息投影为 `final_answer`，其余消息保持 `phase: null`。推断只影响消息阶段，不改变回合结果。
 
-历史回合的 `unknown` 表示原生历史没有记录终止证据，而不是失败或取消；有证据时 Adapter 会给出 `failed` 或 `cancelled`。Claude Code 的会话记录不保存 SDK Result，按其规范历史回合一律为 `unknown`；Hermes 与 Cursor CLI 的历史同样不记录回合结果。Grok、CodeBuddy / WorkBuddy、Kiro CLI、Kimi Code、Qoder、Pi、OMP、OpenCode 仅在缺少终止证据时给出 `unknown`；DeepSeek Harness 不产生 `unknown`。
+历史回合的 `unknown` 表示原生历史没有记录终止证据，而不是失败或取消；有证据时 Adapter 会给出 `failed` 或 `cancelled`。Hermes 与 Cursor CLI 的历史不记录回合结果。Grok、CodeBuddy / WorkBuddy、Kiro CLI、Kimi Code、Qoder、Pi、OMP、OpenCode 仅在缺少终止证据时给出 `unknown`；DeepSeek Harness 不产生 `unknown`。Claude Code 的会话记录不保存 SDK Result：末条根级 assistant 带终态 stop_reason（`end_turn` / `stop_sequence`）且其后无未处理插话或工具结果时判 `succeeded`，其余保持 `unknown`。
 
 “可见条目”按 Desktop 实际收到的顺序计算：Todo 工具、无法解析的文件写入工具和空 Reasoning 不计入；同一回合的文件变更合并为一个汇总条目，位置在首次文件变更处。
 

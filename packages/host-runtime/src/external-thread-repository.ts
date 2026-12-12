@@ -1063,6 +1063,7 @@ export function externalThreadValue(input: {
   running?: boolean;
   activeFlags?: readonly ("waitingOnApproval" | "waitingOnUserInput")[];
   loaded?: boolean;
+  fallbackPreview?: string | undefined;
   placement?: StoredSectionPlacementV1;
 }): JsonObject {
   const { record } = input;
@@ -1072,6 +1073,7 @@ export function externalThreadValue(input: {
   // here may still include the history it inherited.
   const previewText =
     record.preview ??
+    input.fallbackPreview ??
     (record.attachedToThreadId ? undefined : firstUserMessagePreview(input.turns)) ??
     "";
   return {

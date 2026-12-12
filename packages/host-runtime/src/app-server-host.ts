@@ -6437,7 +6437,10 @@ export class AppServerHost {
     const subagentStatus = this.#subagentThreadStatuses.get(threadId);
     if (subagentStatus) return { running: subagentStatus === "active" };
     const thread = this.#externalRuntime.get(threadId);
-    if (!thread) return null;
+    if (!thread) {
+      const preview = this.#externalRuntime.detachedPreview(threadId);
+      return preview ? { running: false, loaded: false, preview } : null;
+    }
     const running = this.#threadStatusActive(thread);
     return {
       running,
@@ -10106,6 +10109,7 @@ export class AppServerHost {
               record: location.record,
               turns: [],
               sessionId: await this.#repository.sessionTreeId(location.record),
+              fallbackPreview: this.#externalRuntime.detachedPreview(location.record.hostThreadId),
             })),
         ...(await this.#externalSectionFields(location.record.hostThreadId)),
       };

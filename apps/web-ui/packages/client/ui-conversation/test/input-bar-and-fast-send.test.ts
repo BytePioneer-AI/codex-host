@@ -101,6 +101,9 @@ describe("Track 5 typing isolation & non-blocking send", () => {
     const useInput = bindSnapshotSelector(inputStore);
     const pendingDraftStore = createSnapshotStore("");
     const usePendingDraftText = bindSnapshotSelector(pendingDraftStore);
+    const usePendingResumes = bindSnapshotSelector(
+      createSnapshotStore<readonly { sessionId: string; turnId: string }[]>([]),
+    );
     const sessionStore = createSnapshotStore({
       promptError: null,
       running: false,
@@ -158,6 +161,7 @@ describe("Track 5 typing isolation & non-blocking send", () => {
       t: ((key: string) => key) as ComposerBarProps["t"],
       renderSlot: renderSlot as unknown as ComposerBarProps["renderSlot"],
       usePendingDraftText: usePendingDraftText as ComposerBarProps["usePendingDraftText"],
+      usePendingResumes,
       useBusyEnter: useBusyEnter as ComposerBarProps["useBusyEnter"],
       useFileUploads: useFileUploads as ComposerBarProps["useFileUploads"],
       useNotices: useNotices as ComposerBarProps["useNotices"],

@@ -302,7 +302,10 @@ export class ExternalThreadRepository {
   }
 
   listGroupRooms: GroupRoomStore["listGroupRooms"] = () => this.store.listGroupRooms();
+  listGroupRoomIds: GroupRoomStore["listGroupRoomIds"] = () => this.store.listGroupRoomIds();
   getGroupRoom: GroupRoomStore["getGroupRoom"] = (id) => this.store.getGroupRoom(id);
+  readFormerGroupSeatThreads: GroupRoomStore["readFormerGroupSeatThreads"] = (room, signal) =>
+    this.store.readFormerGroupSeatThreads(room, signal);
   saveGroupRoom: GroupRoomStore["saveGroupRoom"] = (room) => this.store.saveGroupRoom(room);
   deleteGroupRoom: GroupRoomStore["deleteGroupRoom"] = (id) => this.store.deleteGroupRoom(id);
   appendGroupMessage: GroupRoomStore["appendGroupMessage"] = (message) =>
@@ -1058,6 +1061,7 @@ export function externalThreadValue(input: {
   turns: JsonObject[];
   sessionId: string;
   running?: boolean;
+  activeFlags?: readonly ("waitingOnApproval" | "waitingOnUserInput")[];
   loaded?: boolean;
   placement?: StoredSectionPlacementV1;
 }): JsonObject {
@@ -1100,7 +1104,7 @@ export function externalThreadValue(input: {
       input.loaded === false
         ? { type: "notLoaded" }
         : input.running
-          ? { type: "active", activeFlags: [] }
+          ? { type: "active", activeFlags: input.activeFlags ? [...input.activeFlags] : [] }
           : { type: "idle" },
     turns: input.turns,
     preview: previewText,

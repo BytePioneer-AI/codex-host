@@ -1554,10 +1554,15 @@ describe("public authenticated owner channel", () => {
       threadId: "a",
       method: "thread/name/updated",
     };
-    const folded = { type: "hello", version: 1, cursor: relatedCursor, reset: true };
+    const folded = { type: "projects-changed", cursor: relatedCursor };
 
     expect((await legacy.next()).value).toEqual(folded);
-    expect((await legacy.next()).value).toEqual({ ...folded, cursor: watchEvent.cursor });
+    expect((await legacy.next()).value).toEqual({
+      type: "hello",
+      version: 1,
+      cursor: watchEvent.cursor,
+      reset: true,
+    });
     expect((await legacy.next()).value).toEqual(changed);
     expect((await capable.next()).value).toEqual(relatedEvent);
     expect((await capable.next()).value).toEqual(watchEvent);

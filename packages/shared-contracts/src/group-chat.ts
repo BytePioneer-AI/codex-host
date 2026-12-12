@@ -62,6 +62,7 @@ export {
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
   LEGACY_MAX_GROUP_AGENT_HOPS,
+  MAX_FORMER_THREAD_IDS_PER_SEAT,
   MAX_GROUP_AGENT_HOPS,
   formatGroupMemberMentionLink,
   formerThreadIdsAfterRebind,
@@ -164,6 +165,7 @@ const groupRoomObjectSchema = z
     lastSeq: nonnegativeInteger,
     lastSpeakerMemberId: groupMemberIdSchema.optional(),
     rosterVersion: nonnegativeInteger,
+    formerSeatHistoryVersion: nonnegativeInteger.optional(),
     memoryVersion: nonnegativeInteger.default(0),
     memorySha256: z
       .string()

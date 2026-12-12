@@ -661,7 +661,7 @@ export function deriveRelatedSubagentsSummary(
       activeCount += 1;
       activeItems.push(item);
     } else {
-      doneCount += 1;
+      if (item.status === "completed") doneCount += 1;
       doneItems.push(item);
     }
   }

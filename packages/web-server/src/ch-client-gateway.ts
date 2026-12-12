@@ -135,9 +135,11 @@ export async function serveChClientGateway(
           (event.type === "harness-accounts-changed" && !supportsHarnessAccountsChanged) ||
           event.type === "watch-sets-changed" ||
           (event.type === "related-threads-changed" && !supportsRelatedThreadsChanged);
-        const frame = hidden
-          ? { type: "hello", version: 1, cursor: event.cursor, reset: true }
-          : event;
+        const frame = !hidden
+          ? event
+          : event.type === "related-threads-changed"
+            ? { type: "projects-changed", cursor: event.cursor }
+            : { type: "hello", version: 1, cursor: event.cursor, reset: true };
         response.write(JSON.stringify(frame) + "\n");
       }, after);
       const heartbeat = setInterval(() => {

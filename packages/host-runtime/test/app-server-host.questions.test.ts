@@ -2,10 +2,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostChoiceQuestion } from "@codexhost/harness-adapter";
 import {
   THREAD_QUESTIONS_LIST_METHOD,
+  THREAD_QUESTIONS_PENDING_METHOD,
+  THREAD_QUESTIONS_UPDATED_METHOD,
   THREAD_QUESTION_RESPOND_METHOD,
   hostItemIdSchema,
   hostTurnIdSchema,
+  threadQuestionsPendingResultSchema,
   threadQuestionsResultSchema,
+  threadQuestionsUpdatedParamsSchema,
   type JsonObject,
 } from "@codexhost/shared-contracts";
 import {
@@ -353,5 +357,263 @@ describe("shared multi-select Questions", () => {
       result: { questions: [] },
     });
     expect(forward).not.toHaveBeenCalled();
+  });
+
+  it("pushes question updates, sets waitingOnUserInput status, and serves pending snapshots", async () => {
+    const { fixture, rpc, respond, threadId, turnId, interactionId } = await setup();
+
+    // Shared question pushes update notification and marks the running Thread as waitingOnUserInput
+    // without ever emitting a duplicate native item/tool/requestUserInput request.
+    expect(fixture.collector.messages.some((m) => method(m, "item/tool/requestUserInput"))).toBe(
+      false,
+    );
+    const updatedMessages = () =>
+      fixture.collector.messages
+        .filter((m) => method(m, THREAD_QUESTIONS_UPDATED_METHOD))
+        .map((m) => threadQuestionsUpdatedParamsSchema.parse(m.params));
+    await vi.waitFor(() =>
+      expect(updatedMessages()).toContainEqual(
+        expect.objectContaining({
+          threadId,
+          questions: [
+            expect.objectContaining({
+              interactionId,
+              turnId,
+              questionCount: 1,
+            }),
+          ],
+        }),
+      ),
+    );
+    const statusChanges = () =>
+      fixture.collector.messages
+        .filter(
+          (m) =>
+            method(m, "thread/status/changed") && (m.params as JsonObject)?.threadId === threadId,
+        )
+        .map((m) => (m.params as JsonObject).status);
+    expect(statusChanges()).toContainEqual({
+      type: "active",
+      activeFlags: ["waitingOnUserInput"],
+    });
+
+    // thread/list also exposes waitingOnUserInput for loaded running external Threads.
+    const onOfficialList = (chunk: Buffer) => {
+      for (const line of chunk.toString("utf8").split("\n")) {
+        if (!line.trim()) continue;
+        const req = JSON.parse(line) as JsonObject;
+        if (req.method !== "thread/list") continue;
+        fixture.official.stdout.write(
+          `${JSON.stringify({ id: req.id, result: { data: [], nextCursor: null, backwardsCursor: null } })}\n`,
+        );
+      }
+    };
+    fixture.official.stdin.on("data", onOfficialList);
+    const listed = await rpc("thread/list", {});
+    fixture.official.stdin.off("data", onOfficialList);
+    const threadEntry = ((listed.result as JsonObject).data as JsonObject[]).find(
+      (entry) => entry.id === threadId,
+    );
+    expect(threadEntry?.status).toEqual({
+      type: "active",
+      activeFlags: ["waitingOnUserInput"],
+    });
+
+    // Cold-attach pending hydration returns the active shared question without hitting official runtime.
+    const forward = vi.fn();
+    fixture.official.stdin.on("data", forward);
+    const pendingBefore = threadQuestionsPendingResultSchema.parse(
+      (await rpc(THREAD_QUESTIONS_PENDING_METHOD, {})).result,
+    );
+    expect(pendingBefore.threads).toEqual([
+      expect.objectContaining({
+        threadId,
+        questions: [expect.objectContaining({ interactionId, turnId, questionCount: 1 })],
+      }),
+    ]);
+    expect(forward).not.toHaveBeenCalled();
+
+    // Answering clears both the updated notification stream and waitingOnUserInput while Turn stays active.
+    expect(await respond()).toMatchObject({ result: { accepted: true } });
+    expect(updatedMessages().at(-1)).toEqual(
+      expect.objectContaining({
+        threadId,
+        questions: [],
+      }),
+    );
+    expect(statusChanges().at(-1)).toEqual({
+      type: "active",
+      activeFlags: [],
+    });
+    const pendingAfter = threadQuestionsPendingResultSchema.parse(
+      (await rpc(THREAD_QUESTIONS_PENDING_METHOD, {})).result,
+    );
+    expect(pendingAfter.threads).toEqual([]);
+  });
+
+  it("clears pushed questions on withdrawal, expiry, Turn completion, and Session fault", async () => {
+    const expired = await setup({ expiresInMs: 400 });
+    await vi.waitFor(() => {
+      const updates = expired.fixture.collector.messages
+        .filter((m) => method(m, THREAD_QUESTIONS_UPDATED_METHOD))
+        .map((m) => threadQuestionsUpdatedParamsSchema.parse(m.params));
+      expect(updates.at(-1)).toEqual(
+        expect.objectContaining({ threadId: expired.threadId, questions: [] }),
+      );
+    });
+
+    const withdrawn = await setup();
+    withdrawn.session.expireQuestion(withdrawn.interactionId);
+    await vi.waitFor(() => {
+      const updates = withdrawn.fixture.collector.messages
+        .filter((m) => method(m, THREAD_QUESTIONS_UPDATED_METHOD))
+        .map((m) => threadQuestionsUpdatedParamsSchema.parse(m.params));
+      expect(updates.at(-1)).toEqual(
+        expect.objectContaining({ threadId: withdrawn.threadId, questions: [] }),
+      );
+    });
+
+    const completed = await setup();
+    completed.session.expireQuestion(completed.interactionId);
+    await completed.completeTurn("succeeded");
+    expect(
+      completed.fixture.collector.messages.find((m) =>
+        turnEvent(m, "turn/completed", completed.turnId),
+      ),
+    ).toMatchObject({ params: { turn: { status: "completed" } } });
+    await vi.waitFor(() => {
+      const updates = completed.fixture.collector.messages
+        .filter((m) => method(m, THREAD_QUESTIONS_UPDATED_METHOD))
+        .map((m) => threadQuestionsUpdatedParamsSchema.parse(m.params));
+      expect(updates.at(-1)).toEqual(
+        expect.objectContaining({ threadId: completed.threadId, questions: [] }),
+      );
+      const statuses = completed.fixture.collector.messages
+        .filter(
+          (m) =>
+            method(m, "thread/status/changed") &&
+            (m.params as JsonObject)?.threadId === completed.threadId,
+        )
+        .map((m) => (m.params as JsonObject).status);
+      expect(statuses.at(-1)).toEqual({ type: "idle" });
+    });
+
+    const faulted = await setup();
+    faulted.session.emitEvent({
+      type: "session.faulted",
+      error: { code: "nativeFailure", message: "boom", retryable: false },
+    });
+    await vi.waitFor(() => {
+      const updates = faulted.fixture.collector.messages
+        .filter((m) => method(m, THREAD_QUESTIONS_UPDATED_METHOD))
+        .map((m) => threadQuestionsUpdatedParamsSchema.parse(m.params));
+      expect(updates.at(-1)).toEqual(
+        expect.objectContaining({ threadId: faulted.threadId, questions: [] }),
+      );
+    });
+  });
+
+  it("retires detached-owner shared questions on clean idle Session EOF", async () => {
+    const question = await setup({ detachedOwner: true });
+    await question.completeTurn();
+    expect(await question.list()).toHaveLength(1);
+    // Clean EOF without interaction.closed or session.faulted must still clear pushed state.
+    await question.session.close();
+    await vi.waitFor(() => {
+      const updates = question.fixture.collector.messages
+        .filter((m) => method(m, THREAD_QUESTIONS_UPDATED_METHOD))
+        .map((m) => threadQuestionsUpdatedParamsSchema.parse(m.params));
+      expect(updates.at(-1)).toEqual(
+        expect.objectContaining({ threadId: question.threadId, questions: [] }),
+      );
+    });
+    const pendingAfterEof = threadQuestionsPendingResultSchema.parse(
+      (await question.rpc(THREAD_QUESTIONS_PENDING_METHOD, {})).result,
+    );
+    expect(pendingAfterEof.threads).toEqual([]);
+  });
+
+  it("keeps detached-owner shared questions in pending while Thread stays idle and clears them cleanly before detached item completion", async () => {
+    const question = await setup({ detachedOwner: true });
+    await question.completeTurn();
+
+    // Thread transitions to idle so follow-up turns remain submittable, while detached question remains pending.
+    const statusChanges = () =>
+      question.fixture.collector.messages
+        .filter(
+          (m) =>
+            method(m, "thread/status/changed") &&
+            (m.params as JsonObject)?.threadId === question.threadId,
+        )
+        .map((m) => (m.params as JsonObject).status);
+    await vi.waitFor(() => expect(statusChanges().at(-1)).toEqual({ type: "idle" }));
+
+    const pendingAfterTurn = threadQuestionsPendingResultSchema.parse(
+      (await question.rpc(THREAD_QUESTIONS_PENDING_METHOD, {})).result,
+    );
+    expect(pendingAfterTurn.threads).toHaveLength(1);
+    expect(pendingAfterTurn.threads[0]?.questions[0]?.interactionId).toBe(question.interactionId);
+
+    // Real Adapters close the open interaction before completing its owning detached Item.
+    question.session.expireQuestion(question.interactionId);
+    question.session.emitEvent({
+      type: "item.completed",
+      turnId: question.turnId,
+      snapshot: {
+        item: {
+          type: "toolExecution",
+          itemId: question.detachedOwner!,
+          namespace: "codexhost",
+          toolName: "ask_question",
+          arguments: {},
+        },
+        outcome: { status: "succeeded" },
+      },
+    });
+    await question.fixture.collector.waitFor(
+      (m) =>
+        method(m, "item/completed") &&
+        ((m.params as JsonObject).item as JsonObject | undefined)?.id === question.detachedOwner,
+    );
+    await vi.waitFor(() => {
+      const updates = question.fixture.collector.messages
+        .filter((m) => method(m, THREAD_QUESTIONS_UPDATED_METHOD))
+        .map((m) => threadQuestionsUpdatedParamsSchema.parse(m.params));
+      expect(updates.at(-1)).toEqual(
+        expect.objectContaining({ threadId: question.threadId, questions: [] }),
+      );
+    });
+    const pendingAfterDetached = threadQuestionsPendingResultSchema.parse(
+      (await question.rpc(THREAD_QUESTIONS_PENDING_METHOD, {})).result,
+    );
+    expect(pendingAfterDetached.threads).toEqual([]);
+    // Session remained healthy (no output-failure recovery closed it) and accepts another Turn.
+    const nextTurnId = await startPiTurn(question.fixture, question.threadId);
+    expect(typeof nextTurnId).toBe("string");
+  });
+
+  it("returns accepted to in-process clients and cancels expired questions even when Desktop stdout has ended", async () => {
+    const answered = await setup();
+    const snapshot = await answered.fixture.host.clientSnapshot(answered.threadId);
+    const pending = snapshot.interactions[0];
+    if (!pending) throw new Error("Expected pending shared question in client snapshot");
+    answered.fixture.desktopOutput.end();
+    const reply = await answered.fixture.host.respondClient({
+      epoch: answered.fixture.host.clientEvents.epoch,
+      requestId: pending.requestId,
+      threadId: answered.threadId,
+      result: { answers: { platform: { answers: ["macOS"] } } },
+    });
+    expect(reply).toEqual({ resolved: true });
+    expect(answered.session.interactionResponses).toHaveLength(1);
+    expect(answered.session.interactionResponses[0]?.response).toMatchObject({
+      answers: { platform: ["mac"] },
+      cancelled: false,
+    });
+
+    const expired = await setup({ expiresInMs: 250 });
+    expired.fixture.desktopOutput.end();
+    await vi.waitFor(() => expect(expired.session.interactionResponses).toHaveLength(1));
+    expect(expired.session.interactionResponses[0]?.response).toMatchObject({ cancelled: true });
   });
 });

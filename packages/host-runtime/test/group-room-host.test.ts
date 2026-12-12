@@ -6042,6 +6042,8 @@ it("preserves memberId identity during CLI/turn dedup, serializes dedup inside r
   >();
   let memoryOnlyRoomId: string | null = null;
   const wrappedStore = {
+    listGroupRoomIds: async () => [...(await rawStore.listGroupRoomIds()), ...memoryRooms.keys()],
+    readFormerGroupSeatThreads: rawStore.readFormerGroupSeatThreads.bind(rawStore),
     listGroupRooms: async () => {
       const diskRooms = await rawStore.listGroupRooms();
       return [...diskRooms, ...memoryRooms.values().map((r) => structuredClone(r))];
@@ -6996,7 +6998,12 @@ it("suppresses failure notices when a single member turn fails after turn/interr
 });
 
 it("tags group turn completions with roomId, suppresses [[NO_REPLY]], and keeps 1:1 turns unrouted", async () => {
-  const { fixture, create, post, started, answer } = await setup();
+  const { fixture, create, post, started, answer } = await setup({
+    onDelegationApi: (registration) => {
+      registration.setTurnNotificationFilter?.(() => true);
+      return undefined;
+    },
+  });
   const events: ClientChannelEvent[] = [];
   const stop = fixture.host.clientEvents.subscribe((event) => events.push(event));
   try {
@@ -7022,14 +7029,14 @@ it("tags group turn completions with roomId, suppresses [[NO_REPLY]], and keeps 
         }),
       );
     });
-    expect(events).toContainEqual(
-      expect.objectContaining({
-        type: "changed",
-        threadId: piMember.threadId,
-        method: "turn/completed",
-        groupNotificationPending: true,
-      }),
+    const groupChanged = events.find(
+      (event) =>
+        event.type === "changed" &&
+        event.threadId === piMember.threadId &&
+        event.method === "turn/completed",
     );
+    expect(groupChanged).toMatchObject({ groupNotificationPending: true });
+    expect(groupChanged).not.toHaveProperty("delegationNotificationSuppressed");
 
     // 2. Group-awakened silent [[NO_REPLY]] -> group-turn-notification with silent: true.
     events.length = 0;
@@ -7062,6 +7069,7 @@ it("tags group turn completions with roomId, suppresses [[NO_REPLY]], and keeps 
     expect(directChanged).not.toHaveProperty("groupRoomId");
     expect(directChanged).not.toHaveProperty("groupNotificationPending");
     expect(directChanged).not.toHaveProperty("groupNotificationSuppressed");
+    expect(directChanged).toHaveProperty("delegationNotificationSuppressed", true);
     expect(events.some((event) => event.type === "group-turn-notification")).toBe(false);
 
     // 4. Group-awakened failed turn -> non-silent group-turn-notification with roomId and failed: true.

@@ -705,11 +705,7 @@ it("gates related thread changes and always hides watch set changes on the publi
   }
 
   const [legacyFrames, capableFrames] = await Promise.all([readFour(legacy), readFour(capable)]);
-  assert.deepEqual(legacyFrames.slice(1), [
-    { type: "hello", version: 1, reset: true, cursor },
-    hidden,
-    changed,
-  ]);
+  assert.deepEqual(legacyFrames.slice(1), [{ type: "projects-changed", cursor }, hidden, changed]);
   assert.deepEqual(capableFrames.slice(1), [event, hidden, changed]);
 });
 

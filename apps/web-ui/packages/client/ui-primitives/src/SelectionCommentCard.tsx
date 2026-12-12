@@ -9,6 +9,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode, RefObject } from "react";
 import { observeComposition } from "./keyboard-composition.ts";
+import { useBackDismiss } from "./useModalLayer.ts";
 import css from "./SelectionCommentCard.module.css";
 
 /** Approximate drawn height in px (excerpt + single-row input), used before measurement. */
@@ -67,6 +68,7 @@ export function SelectionCommentCard({
   const [unavailable, setUnavailable] = useState(false);
   const compositionRef = useRef<ReturnType<typeof observeComposition> | null>(null);
   const comment = value.trim();
+  useBackDismiss(fieldRef, true, onCancel);
 
   useEffect(() => {
     // The card is placed from the selection's rect; letting focus scroll the

@@ -1,4 +1,4 @@
-import { cp, mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -6,6 +6,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { harnessIdSchema } from "@codexhost/shared-contracts";
 
 import { loadHarnessPlugins, type HarnessPluginDiagnostic } from "../src/harness-plugin-loader.js";
+import { copyPreinstalledPlugin } from "./preinstalled-plugin-fixture.js";
 
 /**
  * Real-loader acceptance for the Hermes harness plugin:
@@ -15,7 +16,6 @@ import { loadHarnessPlugins, type HarnessPluginDiagnostic } from "../src/harness
  * Inspection creates no persisted native Session.
  */
 const repoRoot = path.resolve(import.meta.dirname, "../../..");
-const pluginSource = path.join(repoRoot, "packages/host-runtime/dist/plugins/hermes");
 
 let root: string | undefined;
 const diagnostics: HarnessPluginDiagnostic[] = [];
@@ -30,7 +30,7 @@ async function installHermesPlugin(): Promise<string> {
     path.join(root, "enabled.json"),
     JSON.stringify({ version: 1, enabled: ["hermes"] }),
   );
-  await cp(pluginSource, path.join(root, "hermes"), { recursive: true });
+  await copyPreinstalledPlugin("hermes", root);
   return root;
 }
 
@@ -46,6 +46,7 @@ describe.skipIf(process.env.CODEXHOST_RUN_HERMES_LIVE !== "1")(
         const pluginRoot = await installHermesPlugin();
         const registry = await loadHarnessPlugins({
           roots: [pluginRoot],
+          sharedChunkRoots: [pluginRoot],
           context: {
             environment: process.env,
             platform: process.platform,

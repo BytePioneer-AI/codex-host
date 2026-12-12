@@ -183,6 +183,49 @@ describe("release Payload", () => {
         validatePayload({ payloadRoot: root, target, root: "/repo/source" }),
       ).rejects.toThrow("non-allowlist");
       await rm(wrongPty);
+      const claudeEntry = path.join(root, "app/plugins/claude-code/plugin.mjs");
+      const originalClaudeEntry = await readFile(claudeEntry, "utf8");
+      const sharedChunk = path.join(root, "app/plugins/_shared/chunk-ABCD1234.mjs");
+      const nestedChunk = path.join(root, "app/plugins/_shared/chunk-NESTED56.mjs");
+      await mkdir(path.dirname(sharedChunk), { recursive: true });
+      await writeFile(claudeEntry, 'import "../_shared/chunk-ABCD1234.mjs";\n');
+      await writeFile(sharedChunk, 'import "./chunk-NESTED56.mjs";\nexport const shared = 1;\n');
+      await writeFile(nestedChunk, "export const nested = 2;\n");
+      const validatedWithChunks = await validatePayload({
+        payloadRoot: root,
+        target,
+        root: "/repo/source",
+      });
+      expect(validatedWithChunks).toContain("app/plugins/_shared/chunk-ABCD1234.mjs");
+      expect(validatedWithChunks).toContain("app/plugins/_shared/chunk-NESTED56.mjs");
+      await rm(nestedChunk);
+      await expect(
+        validatePayload({ payloadRoot: root, target, root: "/repo/source" }),
+      ).rejects.toThrow(
+        "missing referenced shared plugin chunks: app/plugins/_shared/chunk-NESTED56.mjs",
+      );
+      await writeFile(nestedChunk, "export const nested = 2;\n");
+      const orphanChunk = path.join(root, "app/plugins/_shared/orphan-9999.mjs");
+      await writeFile(orphanChunk, "export const unused = 0;\n");
+      await expect(
+        validatePayload({ payloadRoot: root, target, root: "/repo/source" }),
+      ).rejects.toThrow("unreferenced shared plugin chunks: app/plugins/_shared/orphan-9999.mjs");
+      await rm(orphanChunk);
+      for (const disallowed of [
+        "app/plugins/_shared/chunk-ABCD1234.mjs.map",
+        "app/plugins/_shared/manifest.json",
+        "app/plugins/_shared/nested/chunk.mjs",
+      ]) {
+        const badPath = path.join(root, ...disallowed.split("/"));
+        await mkdir(path.dirname(badPath), { recursive: true });
+        await writeFile(badPath, "unexpected");
+        await expect(
+          validatePayload({ payloadRoot: root, target, root: "/repo/source" }),
+        ).rejects.toThrow(`non-allowlist files: ${disallowed}`);
+        await rm(badPath);
+      }
+      await writeFile(claudeEntry, originalClaudeEntry);
+      await rm(path.join(root, "app/plugins/_shared"), { recursive: true });
       await writeFile(path.join(root, "app/host-runtime.js.map"), "unexpected");
       await expect(
         validatePayload({ payloadRoot: root, target, root: "/repo/source" }),

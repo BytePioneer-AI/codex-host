@@ -85,6 +85,94 @@ it("reports failures, ignores interrupted turns and deduplicates terminal invali
   );
 });
 
+it("delivers restored notifications once per original turn", async (t) => {
+  const f = fixture();
+  t.after(() => f.notifications.close());
+  const emit = (method: string, status: string) =>
+    f.emit({
+      type: "changed",
+      cursor: { epoch: f.host.epoch, sequence: ++f.host.sequence },
+      threadId: f.row.id,
+      method,
+      completedTurn: { id: status, status },
+    });
+  for (const status of ["failed", "completed"]) emit("codexhost/turn/notification", status);
+  await delay(0);
+  assert.deepEqual(
+    f.messages.map(({ kind }) => kind),
+    ["error", "turn"],
+  );
+  emit("turn/completed", "failed");
+  emit("codexhost/turn/notification", "completed");
+  await delay(0);
+  assert.equal(f.messages.length, 2);
+});
+
+it("reports the parent's failure if a suppressed success overtakes its snapshot read", async (t) => {
+  const f = fixture();
+  t.after(() => f.notifications.close());
+  const failure = { id: "draft", status: "failed" };
+  const success = { id: "follow-up", status: "completed" };
+  for (const turn of [failure, success]) {
+    f.row.turns.push({ ...turn, items: [] });
+    f.emit({
+      type: "changed",
+      cursor: { epoch: f.host.epoch, sequence: ++f.host.sequence },
+      threadId: f.row.id,
+      method: "turn/completed",
+      completedTurn: turn,
+      ...(turn === success ? { delegationNotificationSuppressed: true } : {}),
+    });
+  }
+  await delay(0);
+  assert.deepEqual(
+    f.messages.map(({ kind }) => kind),
+    ["error"],
+  );
+});
+
+it("keeps pending interactions on delegation-suppressed completions for online and push subscribers", async (t) => {
+  const online: PushMessage[] = [];
+  const f = fixture({ onNotification: (message) => online.push(message) });
+  t.after(() => f.notifications.close());
+  for (const status of ["completed", "failed"] as const) {
+    f.row.turns = [{ id: status, status, items: [] }];
+    f.host.pending =
+      status === "completed"
+        ? [
+            {
+              threadId: f.row.id,
+              requestId: 1,
+              kind: "approval",
+              interaction: { type: "approval", title: "Allow?", actions: [] },
+              request: { method: "item/commandExecution/requestApproval" },
+            },
+          ]
+        : [
+            {
+              threadId: f.row.id,
+              requestId: 2,
+              kind: "question",
+              interaction: { type: "question", title: "Which option?", questions: [] },
+              request: { method: "item/tool/requestUserInput" },
+            },
+          ];
+    f.emit({
+      type: "changed",
+      cursor: { epoch: f.host.epoch, sequence: ++f.host.sequence },
+      threadId: f.row.id,
+      method: "turn/completed",
+      delegationNotificationSuppressed: true,
+    });
+    await delay(0);
+  }
+  assert.deepEqual(
+    f.messages.map(({ kind }) => kind),
+    ["approval", "question"],
+  );
+  assert.deepEqual(online, f.messages);
+});
+
 for (const [method, kind] of [
   ["item/commandExecution/requestApproval", "approval"],
   ["item/fileChange/requestApproval", "approval"],

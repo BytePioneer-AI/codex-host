@@ -1206,7 +1206,8 @@ export class RelatedThreadsService {
       };
     }
 
-    const phase = decodedCursor?.phase ?? "active";
+    // A cursor from the original includeArchived API continues its archived-only partition.
+    const phase = decodedCursor ? (decodedCursor.phase ?? "archived") : "active";
     if (phase === "archived") {
       const rawCursor =
         decodedCursor?.rawCursor === ARCHIVED_PHASE_START_CURSOR

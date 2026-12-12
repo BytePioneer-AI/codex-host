@@ -375,6 +375,12 @@ function projectTurnWithMainView(
     let turnChanges: unknown[] | undefined;
     const images: Record<string, RelatedThreadImage> = {};
     const imageLocations: Record<string, RelatedThreadProjectedImageLocation> = {};
+    const projectedImage = (image: RelatedThreadImage): RelatedThreadImage => {
+      // Inline bytes already travel in the original item at imageLocations[attachmentId].
+      return image.url?.startsWith("data:")
+        ? { name: image.name, available: image.available }
+        : image;
+    };
     let imageCounter = 0;
     const nextAttachmentId = () => `rt-img:${turn.id}:${String(++imageCounter)}`;
     let userMessageCursor = 0;
@@ -421,62 +427,63 @@ function projectTurnWithMainView(
       () => false,
       (content) => {
         const messageImages = resolveUserMessageImages(content);
-        const attachmentIdByKey = new Map<string, string>();
-        return nativeUserInput(content).map((part) => {
-          if (part.type === "other") return part.value;
-          if (part.type === "text") return { ...part, text: stripDelegationFooter(part.text) };
+        const seenImages = new Set<string>();
+        return nativeUserInput(content).flatMap((part): unknown[] => {
+          if (part.type === "other") return [part.value];
+          if (part.type === "text") return [{ ...part, text: stripDelegationFooter(part.text) }];
           if (part.type === "nativeFile") {
             const hash = createHash("sha256")
               .update(JSON.stringify([turn.id, part]))
               .digest("hex")
               .slice(0, 16);
-            return {
-              type: "file",
-              attachment: {
-                attachmentId: `rt-file:${hash}`,
-                name: part.name,
-                nativePath: part.path,
-                bytes: 0,
-                mediaType: "application/octet-stream",
-                ...(part.startLine !== undefined
-                  ? { startLine: part.startLine, endLine: part.endLine }
-                  : {}),
+            return [
+              {
+                type: "file",
+                attachment: {
+                  attachmentId: `rt-file:${hash}`,
+                  name: part.name,
+                  nativePath: part.path,
+                  bytes: 0,
+                  mediaType: "application/octet-stream",
+                  ...(part.startLine !== undefined
+                    ? { startLine: part.startLine, endLine: part.endLine }
+                    : {}),
+                },
               },
-            };
+            ];
           }
           const key = canonicalImageKey(part.source);
+          if (seenImages.has(key)) return [];
+          seenImages.add(key);
+          const attachmentId = nextAttachmentId();
           const resolvedEntry = messageImages?.byKey.get(key);
-          // Deduplicate repeated references within one message so projected.images stays within page budget.
-          let attachmentId = attachmentIdByKey.get(key);
-          if (attachmentId === undefined) {
-            attachmentId = nextAttachmentId();
-            attachmentIdByKey.set(key, attachmentId);
-            if (resolvedEntry) {
-              images[attachmentId] = resolvedEntry.image;
-              imageLocations[attachmentId] = {
-                itemId: resolvedEntry.itemId,
-                index: resolvedEntry.index,
-              };
-            }
+          if (resolvedEntry) {
+            images[attachmentId] = projectedImage(resolvedEntry.image);
+            imageLocations[attachmentId] = {
+              itemId: resolvedEntry.itemId,
+              index: resolvedEntry.index,
+            };
           }
-          return {
-            type: "image",
-            attachment: {
-              attachmentId,
-              name: resolvedEntry?.image.name ?? part.name ?? "image",
-              mediaType: "image/png",
-              bytes: 0,
-              width: 64,
-              height: 64,
+          return [
+            {
+              type: "image",
+              attachment: {
+                attachmentId,
+                name: resolvedEntry?.image.name ?? part.name ?? "image",
+                mediaType: "image/png",
+                bytes: 0,
+                width: 0,
+                height: 0,
+              },
             },
-          };
+          ];
         });
       },
       (_path, projectionKey) => {
         const resolvedEntry = resolvedViewImages.get(projectionKey);
         const attachmentId = nextAttachmentId();
         if (resolvedEntry) {
-          images[attachmentId] = resolvedEntry.image;
+          images[attachmentId] = projectedImage(resolvedEntry.image);
           imageLocations[attachmentId] = { itemId: resolvedEntry.itemId };
         }
         return {
@@ -484,8 +491,8 @@ function projectTurnWithMainView(
           name: resolvedEntry?.image.name ?? "image",
           mediaType: "image/png",
           bytes: 0,
-          width: 64,
-          height: 64,
+          width: 0,
+          height: 0,
         };
       },
     );

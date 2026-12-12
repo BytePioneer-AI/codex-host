@@ -29,6 +29,16 @@ export class ModernJournalError extends Error {
   }
 }
 
+/**
+ * Classification of a Session created from another one; ordinary Sessions have none.
+ * DSH 0.3.0 adds `side` conversations and `rewind` children that replace their source.
+ */
+export type ModernSessionOrigin = "subagent" | "side" | "rewind";
+
+export function isModernSessionOrigin(value: unknown): value is ModernSessionOrigin {
+  return value === "subagent" || value === "side" || value === "rewind";
+}
+
 export function parseEvent(value: unknown): ModernJournalEvent {
   if (
     !isRecord(value) ||

@@ -75,6 +75,7 @@ import {
   type ModernRemoteCallOptions,
   type ModernRemoteConnectionOptions,
 } from "./remote-connection.js";
+import { canonicalSessionDirectory } from "./session-directory.js";
 import { modernSessionCapabilities, ModernHarnessSession } from "./session.js";
 import { loadModernSessionCandidates, ModernSessionListError } from "./session-list.js";
 import {
@@ -582,21 +583,13 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
         }
       }
 
-      journal = await openModernJournal(
-        this.#connection,
-        { sessionId, cwd },
-        this.#journalOptions(),
-      );
+      journal = await this.#openJournal(sessionId, cwd);
       this.#assertAccepting();
       if (forkExpectation) {
         await this.#verifyForkJournal(forkExpectation, journal, cwd, catalog);
         if (await clearInheritedForkInbox(this.#connection, journal, this.#lifetime.signal)) {
           await journal.close();
-          journal = await openModernJournal(
-            this.#connection,
-            { sessionId, cwd },
-            this.#journalOptions(),
-          );
+          journal = await this.#openJournal(sessionId, cwd);
           await this.#verifyForkJournal(forkExpectation, journal, cwd, catalog);
           if (pendingForkInboxIds(journal).length !== 0) throw forkProtocolError();
           await this.#connection.flushSession(sessionId, this.#lifetime.signal);
@@ -803,11 +796,7 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
     cwd: string,
     catalog: ModernModelCatalogSnapshot,
   ): Promise<ModernRollbackPlan> {
-    const source = await openModernJournal(
-      this.#connection,
-      { sessionId: sourceSessionId, cwd },
-      this.#journalOptions(),
-    );
+    const source = await this.#openJournal(sourceSessionId, cwd);
     try {
       const projected = projectModernHistory({
         modelIndex: catalog.index,
@@ -859,14 +848,7 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
     cwd: string,
     catalog: ModernModelCatalogSnapshot,
   ): Promise<ModernForkExpectation> {
-    const source = await openModernJournal(
-      this.#connection,
-      {
-        sessionId: input.sourceSessionId,
-        cwd,
-      },
-      this.#journalOptions(),
-    );
+    const source = await this.#openJournal(input.sourceSessionId, cwd);
     let atSeq: number;
     let seedLength: number;
     try {
@@ -931,22 +913,16 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
       // inherited prefix below is still compared event by event.
       (child.header.parentSession !== undefined &&
         child.header.parentSession !== expected.sourceSessionId) ||
-      child.header.cwd !== cwd ||
       seedLength !== expected.seedLength
     ) {
       throw forkProtocolError();
     }
 
-    const source = await openModernJournal(
-      this.#connection,
-      {
-        sessionId: expected.sourceSessionId,
-        cwd,
-      },
-      this.#journalOptions(),
-    );
+    const source = await this.#openJournal(expected.sourceSessionId, cwd);
     try {
-      if (source.events.length < seedLength) throw forkProtocolError();
+      // A Fork keeps the directory spelling its source recorded.
+      if (child.header.cwd !== source.header.cwd || source.events.length < seedLength)
+        throw forkProtocolError();
       const inherited = source.events.slice(0, seedLength);
       const boundary = resolveModernForkBoundary(inherited, expected.checkpointId, this.#profile);
       if (!boundary || boundary.atSeq !== expected.atSeq || boundary.events.length !== seedLength) {
@@ -996,6 +972,16 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
     }
   }
 
+  /** Open a Session created in `cwd`, whose header may record the resolved spelling of it. */
+  async #openJournal(sessionId: string, cwd: string): Promise<ModernJournal> {
+    const canonicalCwd = await canonicalSessionDirectory(cwd);
+    return openModernJournal(
+      this.#connection,
+      { sessionId, cwd, canonicalCwd },
+      this.#journalOptions(),
+    );
+  }
+
   #journalOptions(): ModernJournalOptions {
     return {
       profile: this.#profile,
@@ -1016,7 +1002,7 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
   #loadCatalog(refresh: boolean): Promise<ModernModelCatalogSnapshot> {
     if (this.#catalog && !refresh) return Promise.resolve(this.#catalog);
     if (this.#catalogPromise) return this.#catalogPromise;
-    const operation = loadModernModelCatalog(this.#connection)
+    const operation = loadModernModelCatalog(this.#connection, this.#profile.version)
       .then((catalog) => {
         this.#catalog = catalog;
         return catalog;

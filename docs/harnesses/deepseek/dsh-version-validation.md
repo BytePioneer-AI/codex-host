@@ -31,11 +31,15 @@ codexhost 只对接写 Session Format V4 的 DSH，最低版本为 `0.1.7-rc.1`�
 | `0.2.1-rc.5` | `b830ec950faba0a46dda564be3e2d854afed94f1` | |
 | `0.2.2-rc.1` | `66491b05e3f05ad35bcdd4f6cd7ed26041d9e3db` | 多键投影帧、分页回显截止点、普通 Fork 不记来源、follow 显式激活、模型 badge、授权提问 |
 | `0.2.2-rc.2` | `ddac96760b6edf8fa0fe17cbdcf0b512f4c12b2c` | 子代理目录第 3 版带名称、Team 模式记录 `team/mode`、Team 任务记录 `ownerName` |
+| `0.2.2-rc.3` | `38a6a5c965aa99ab525161efb7cc5cf1fe62fced` | |
+| `0.2.2-rc.4` | `3f321d32bfe382212a8ed8785c1d47a5a300aa23` | |
+| `0.2.2-rc.5` | `9c2670d3bce5275e0d1610272958121af87787bb` | Thread 委派凭据桥接的最低版本 |
+| `0.3.0-rc.1` | `bb6cdc38265d7e445b9ae6e18ff025cc918a9b87` | 登录 cookie 带设备信息、`models/catalog`、会话目录记真实路径、`workspace-root/change` 与 `action-cards/decision`、会话来源 `side` 与 `rewind`、授权提问的 `remember` |
 
 - 版本门槛只拦低版本，不拦高版本。
-- `dsh --version` 必须输出单行规范 SemVer。低于 `0.1.7-rc.1` 的版本（包括 `0.1.7-alpha.*` 等更早的预发布）在启动托管 Web 前返回 `unsupported`：stage 为 `version`，不可重试。中英双语提示依次说明当前版本低于最低版本、列出上表十一个支持版本、说明高于 `0.2.2-rc.2` 的版本可以尝试连接但适配度可能有限，最后给出升级命令 `npm install -g @deepseek-ai/dsh@latest`。支持版本列表由 `generation-selector.ts` 维护；升级命令与首次安装、连接页的“更新 CLI”保持一致，跟随 npm `latest`，不因验证了 `next` 上的版本而切换安装渠道。
-- 不低于门槛但未验证的版本（例如以后的 `0.2.2` 正式版）按 V4 尝试。托管 Web、Remote、历史和流式数据仍逐项严格校验，不符合就明确失败。设置 → 连接只列出十一个支持版本，并提示高于 `0.2.2-rc.2` 的版本可以尝试连接、但适配度可能有限。`0.2.0-rc.2` 与 `0.2.1-rc.1` 之间的 `0.2.1-alpha.*`、`0.2.1-rc.5` 与 `0.2.2-rc.1` 之间的 `0.2.2-alpha.*` 不低于门槛，会按 V4 尝试，但未经验证。
-- 首次安装、安装指引及连接页的“更新 CLI”均跟随 npm `latest`；保留既有安装管理策略，不因协议合并重新固定版本。安装最新版不代表已验证兼容，连接仍须通过 V4 协议校验。截至 2026-11-11，`latest` 与 `next` 均为 `0.2.2-rc.1`，`alpha` 为 `0.2.2-alpha.3`；`0.2.2-rc.2` 只发布了 GitHub Release（没有附件），尚未发布到 npm。
+- `dsh --version` 必须输出单行规范 SemVer。低于 `0.1.7-rc.1` 的版本（包括 `0.1.7-alpha.*` 等更早的预发布）在启动托管 Web 前返回 `unsupported`：stage 为 `version`，不可重试。中英双语提示依次说明当前版本低于最低版本、列出上表十五个支持版本、说明高于 `0.3.0-rc.1` 的版本可以尝试连接但适配度可能有限，最后给出升级命令 `npm install -g @deepseek-ai/dsh@latest`。支持版本列表由 `generation-selector.ts` 维护；升级命令与首次安装、连接页的“更新 CLI”保持一致，跟随 npm `latest`，不因验证了 `next` 上的版本而切换安装渠道。
+- 不低于门槛但未验证的版本（例如以后的 `0.3.0` 正式版）按 V4 尝试。托管 Web、Remote、历史和流式数据仍逐项严格校验，不符合就明确失败。设置 → 连接只列出十五个支持版本，并提示高于 `0.3.0-rc.1` 的版本可以尝试连接、但适配度可能有限。`0.2.0-rc.2` 与 `0.2.1-rc.1` 之间的 `0.2.1-alpha.*`、`0.2.1-rc.5` 与 `0.2.2-rc.1` 之间的 `0.2.2-alpha.*`，以及 `0.2.2-rc.5` 与 `0.3.0-rc.1` 之间的 `0.2.3-alpha.*`、`0.3.0-alpha.*` 不低于门槛，会按 V4 尝试，但未经验证。
+- 首次安装、安装指引及连接页的“更新 CLI”均跟随 npm `latest`；保留既有安装管理策略，不因协议合并重新固定版本。安装最新版不代表已验证兼容，连接仍须通过 V4 协议校验。截至 2026-12-12，`latest` 为 `0.2.2-rc.5`，`next` 为 `0.3.0-rc.1`（当天发布），`alpha` 为 `0.3.0-alpha.1`。
 - 旧 Session Ref 没有 locator（V0 时期）或带任意合法 SemVer locator（V3/V4 时期）时，都可以尝试恢复。Fork checkpoint 必须带 `v4-turn-end:` 前缀，且 locator 与当前 CLI 版本一致。
 
 ## Thread 委派凭据桥接（0.2.2-rc.5 起）
@@ -62,6 +66,77 @@ Session 自发故障时，后台清理立即接收 Promise 拒绝，保留绑定
 - Remote 定向回归覆盖撤销失败后以不完整环境复用 Session 时再次发送清除请求、清除失败向上传播，以及服务恢复后的清除成功；Adapter 生命周期测试确认撤销失败使关闭操作拒绝，清理失败的恢复操作不会交付 Session。局部日志故障与撤销失败同时发生时，延迟关闭不会产生未处理的 Promise 拒绝，重复关闭仍报告原撤销错误。
 - 真实 DSH 的故障注入在 Adapter HTTP 边界阻断撤销并返回 503：撤销未完成时，同 ID 恢复返回 sessionBusy；撤销失败使关闭操作拒绝；持续清除失败时不交付恢复的 Session；恢复 HTTP 后可重新绑定同一原生 Session 并关闭。
 - 真实 DSH 进程已启动的情况下，在进程管理依赖边界模拟 SIGTERM 无效和进程树终止 EPERM，确认连接关闭返回错误、进程仍存活且临时桥接文件已删除，再由探针直接终止隔离进程。此测试没有制造操作系统实际拒绝 kill 的权限条件，也不覆盖全部 Fork 路径。
+
+## 0.2.2-rc.3 至 0.3.0-rc.1 源码审计
+
+审计按固定 tag 进行。`dsh-v0.2.2-rc.2` → `dsh-v0.3.0-rc.1` 共 5019 个提交（3767 个非合并提交），其中 `0.2.2-rc.2` → `0.2.2-rc.5` 只有 19 个，前一个 tag 都是后一个的祖先。四个版本的 `session-format-catalog` 仍为 `currentVersion: 4`，迁移链没有新增版本。
+
+### 0.2.2-rc.3 至 rc.5
+
+`docs/persistence-schema.json` 的 66 个持久化根与 `0.2.2-rc.2` 完全相同，codexhost 使用的接口没有变化，三个版本都不需要改动：
+
+- `0.2.2-rc.3`：新增导入 DeepSeek 官网对话的实验插件，调整网页端工作区选择与会话导出归档。
+- `0.2.2-rc.4`：模型因内容安全拒答时，请求以 `CONTENT_REFUSED` 失败，并带上拒答说明。codexhost 按普通模型失败处理。
+- `0.2.2-rc.5`：未指定搜索提供方时，DeepSeek 模型路由上的会话改用 Messages 搜索，多写一条 `web/deepseek-search-llm-request`；该事件 Adapter 早已接受。
+
+### 0.3.0-rc.1
+
+持久化根由 66 个变为 68 个：新增 `action-cards/decision` 与 `workspace-root/change`；`JsonlHeaderLine`、`SessionHeader`、`agent/inbox/spliced`、`developer/message`、`session/title-llm-request`、`system/message`、`user/message` 七条变化，没有删除。对应 DSH `docs/persistence-changes/` 中 16 条同版本变更。
+
+括号中先写变化首次出现的预发布版本，再写 DSH 升级指南的条目；条目目录名是升级前的版本，所以可能早于前者。
+
+| 对接点 | 0.2.2-rc.5 → 0.3.0-rc.1 | codexhost 处理 |
+| --- | --- | --- |
+| token 换 cookie | cookie 名、前缀 `v1` 与签名内容的 `version: 1` 不变，签名内容新增 `deviceKind`、`nonce`、`loginAt`（`0.3.0-alpha.1`，DSH `ebc989b996`，升级指南没有提到） | **需要**：仍校验版本、授权地址与有效期，不再因其他成员拒绝。DSH 自己的解码器也把它们当作可选 |
+| 模型目录 | `session/modelCatalog` 删除，改为 `models/catalog`，返回结构不变（`0.2.3-alpha.4`，`v0.2.3-alpha.3/models-remote`） | **需要**：按 `dsh --version` 选择端点 |
+| 会话 header 的 `cwd` | 新建会话记录 `realpath` 后的目录，以前记录请求中的原样路径；旧会话不改写，Fork 沿用源会话的值（`0.2.3-alpha.2`） | **需要**：header 等于请求的目录或其真实路径都接受，其他值仍拒绝；Fork 子会话的目录与源会话比较 |
+| `workspace-root/change` | 新增的必需事件 `{cwd, host?: {id, cwd}}`，记录进出 worktree 等 Host 操作对会话目录的改动；模型工具 `working_directory` 移除（`0.2.3-alpha.2`，`v0.2.2-rc.3/working-directory-tool-removed`）。`0.2.3-alpha.*` 曾把 `host` 写作 `environment`，DSH 仍能读 | **需要**：按形状接受，两种写法都认，不生成 Item；之后的相对媒体路径按新目录解析 |
+| `action-cards/decision` | 新增的必需事件 `{cardId, action, phase, data?}`，记录推荐卡片的忽略与进度；所属插件在 Web 默认组合中（`0.2.3-alpha.2`） | **需要**：按形状接受，不生成 Item |
+| 会话 `origin` | 除 `subagent` 外新增 `side`（旁支对话，`0.2.3-alpha.3`）与 `rewind`（回退产生的替代会话，`0.3.0-alpha.1`），出现在 header 与 `session/list` | **需要**：三种都接受，其他值仍拒绝。导入列表不列 `side`，与 `subagent` 相同，也与 DSH 侧栏一致；`rewind` 按普通会话列出 |
+| 授权提问 | intent 用可选的 `remember: {approve, reject}` 取代 `always`，选项随之多出一对（`0.3.0-alpha.1`，DSH `6b3127bf88`）；目前只由 CUA 插件发出 | **需要**：接受 `remember`，选项必须与动作一一对应；`always` 保留给旧版本 |
+| `dsh web` 启动参数、就绪行、401 指纹、`HEAD /api/session.export` flush、`/api/remote.mux` 帧格式、`$events` 的转发事件清单 | 不变；mux 的写入改为按连接排队 | 无 |
+| `session/create`、`follow`、`page`、`control`、`prompt`、`selectModel`、`commands/execute`、`userQuestions/answer` | codexhost 使用的参数与返回值不变 | 无 |
+| `session/fork` | 新增可选 `origin: "side"` | 无：codexhost 不传 |
+| `permissionPresets` | 新增 `set` | 无：继续用 `/permission` 命令 |
+| `session/control` 投影 | 一批追加的事件合并为一帧，新增 `workingDirectory`、`actionCards` 等投影 | 无：按通用键值保存 |
+| 消息来源 | 新增插件引用、IM、CUA、自动恢复、待办提醒等来源 | 无：来源只要求非空且不是 `plugin` 的 kind，只有 `kind: "user"` 投影为用户输入 |
+| Thread 委派凭据桥接 | `shellEnv` 扩展不变；插件路由默认要求登录 | 无：Adapter 的请求本来就带登录 cookie |
+| Node.js | `engines` 提高到 `^24.22.3 \|\| >=26.13.1` | 无：由安装 DSH 的用户满足 |
+
+## 0.2.2-rc.3 至 0.3.0-rc.1 真实 CLI 验证
+
+环境：macOS 27.2（arm64）、Node.js `v24.23.0`、npm `11.21.3`、Vitest `4.1.10`。五个版本都从 npm 隔离安装，`dsh --version` 与目标版本一致，`dsh-*` 子包各为同一版本（`0.3.0-rc.1` 为 379 个）。`0.3.0-rc.1` 在审计时尚未发布到 npm，单项对照用的是从 tag 源码构建打包安装的版本，方法同 `0.2.2-rc.2`，另需给 `scripts/build.ts` 加 `--stage-dsh-docs`，否则 `release:pack` 拒绝打包。npm 11 安装脚本的处理同 `0.2.1-rc.1`。全部验证都用本地 Messages SSE 模型桩和隔离的 `DSH_HOME`，不调用真实计费模型。
+
+| 生命周期 Gate | 修复前 Adapter（upstream main `d835e16d`） | 修复后 Adapter |
+| --- | --- | --- |
+| `0.2.2-rc.2` | 1 次通过，约 7.0 秒 | 连续 3 次通过，约 5.6–5.7 秒 |
+| `0.2.2-rc.3` | 1 次通过，约 7.0 秒 | 连续 3 次通过，约 5.7 秒 |
+| `0.2.2-rc.4` | 1 次通过，约 7.1 秒 | 连续 3 次通过，约 5.7 秒 |
+| `0.2.2-rc.5` | 1 次通过，约 7.1 秒 | 连续 3 次通过，约 5.7–5.9 秒 |
+| `0.3.0-rc.1` | 连接诊断即失败：`protocolError`，“Modern DSH Web returned an invalid session cookie”，stage 为 `startup` | 连续 10 次通过，约 3.9–4.0 秒 |
+
+`0.3.0-rc.1` 的第一处不兼容会挡住后面的，所以另用逐项加上修复的 Adapter 副本对照，右栏是最终代码在 npm 包上的结果：
+
+| 场景（DSH `0.3.0-rc.1`） | 缺少对应修复 | 完整修复 |
+| --- | --- | --- |
+| 只修 cookie，跑 Gate | 连接诊断失败：`unavailable`，`session/modelCatalog` 返回 HTTP 404，stage 为 `model-catalog` | 通过 |
+| 项目路径经过符号链接 | 新建即失败：“journal opening snapshot failed: DSH V4 journal header is malformed”。`0.2.2-rc.2` 上正常 | 新建、回合、冷恢复都成功 |
+| 项目路径的大小写与磁盘不一致（默认的 macOS 卷） | 同上 | 新建、回合、最后回合回滚、冷恢复都成功 |
+| 启用实验插件 `experimental-worktree` 与 `experimental-tool-worktree`，模型调用 `enter_worktree` | 回合中途故障：“Modern history contains an unknown required event”，冷恢复同样失败 | 回合、冷恢复与继续的回合都成功 |
+| 用原生 `session/fork` 建一个 `side` 会话 | 导入列表整个失败：“returned an invalid Session origin” | 列表正常，不含 `side` 会话；直接打开它成功 |
+
+修复后在 `0.3.0-rc.1` 上另外确认：子代理回合、冷恢复与继续；提问投影为选择题并可取消；委派桥接注入四个 `DSH_CODEXHOST_*` 变量，Thread ID 正确；在 `0.2.2-rc.2`、`0.2.2-rc.5` 上建的会话换到 `0.3.0-rc.1` 后冷恢复并继续。
+
+探测是一次性脚本，没有纳入仓库。另外用 codexhost 的 V4 历史投影回放 DSH 自带的全部 `*.v4.jsonl`，口径同 `0.2.2-rc.2` 一节；那一节失败的 2 个 `offloadImages` 快照已由 #1993 修复：
+
+| 快照 | 修复前 | 修复后 |
+| --- | --- | --- |
+| `0.2.2-rc.2` | 294/295 | 294/295 |
+| `0.2.2-rc.3` | 295/296 | 295/296 |
+| `0.2.2-rc.4`、`0.2.2-rc.5` | 296/297 | 296/297 |
+| `0.3.0-rc.1` | 379/393：8 个卡在 `workspace-root/change`，3 个卡在 `action-cards/decision`，1 个卡在 `side` header | 391/393 |
+
+剩下的失败是手写快照（`recording: authored`）`session/web-search-account-billing`，`0.3.0-rc.1` 另有 `session/web-search-account-signout`。两者的 finish reason 都不在 DSH 的 `FinishReasonMap` 中，不是兼容问题。
 
 ## 0.2.2-rc.2 源码审计
 
@@ -381,6 +456,21 @@ CodeRabbit 在 #412 上建议拒绝 catalog `options` 中的 `auto`，本变更�
 
 `npm run test:deepseek:coverage` 先构建 TypeScript，再运行整个 DSH Adapter。统计范围为 `packages/adapters/deepseek-harness/src/**/*.ts`，包含未执行文件，四项门槛均为 80%。HTML 与 JSON 摘要生成到 `coverage/deepseek-harness/`，不纳入 Git。
 
+### 0.3.0-rc.1 对接（含 0.2.2-rc.3 至 rc.5）
+
+在本次对接的最终代码上运行：**32 个文件、1209 项测试全部通过**。
+
+| 指标 | 覆盖率 | 已覆盖 / 总数 |
+| --- | --- | --- |
+| 语句 | 88.95% | 6830 / 7678 |
+| 分支 | 84.36% | 5827 / 6907 |
+| 函数 | 93.96% | 1090 / 1160 |
+| 行 | 91.82% | 6328 / 6891 |
+
+同一代码上，DSH Adapter 与设置页测试一起运行 56 个文件、1464 项通过；`npm run lint`、`npm run typecheck`、`prettier --check .`、`npm run build:renderer` 与 `git diff --check` 均通过。本次未改动 Rust。
+
+新增的定向测试覆盖上文六处改动的正反例，以及按版本选择模型目录端点、符号链接项目目录的恢复与 Fork。在改动前的源码上保留这些测试（Adapter 源码、manifest 与 Renderer 文案换回 upstream main），共 27 项失败：协议相关 14 项，版本列表相关 13 项。
+
 ### 0.2.2-rc.2 对接
 
 在本次对接的最终代码上运行：**28 个文件、1043 项测试全部通过**。
@@ -492,14 +582,15 @@ V4 回放夹具 `packages/adapters/deepseek-harness/test/fixtures/dsh-020rc2-too
 ## 未验证的边界
 
 - 除上述 Thread 委派链路的真实模型验收外，其余版本对接场景未使用真实计费模型；Desktop 端到端显示（权限选择器、PTC 子调用卡片、回合继续输出时仍打开的提问、崩溃恢复后的 Thread、`unsupported` 提示）需人工在 Desktop 中验证。
-- 0.2.0 系列的真实 CLI 验证只在 Linux 上运行；`0.2.1` 系列、`0.2.2-rc.1`、`0.2.2-rc.2` 以及 `0.2.0-rc.2`、`0.1.7-rc.1` 的复验只在 macOS arm64 上运行，没有在 Windows 或 Linux 上复验 `0.2.1` 与 `0.2.2` 系列。
+- 0.2.0 系列的真实 CLI 验证只在 Linux 上运行；`0.2.1` 系列、`0.2.2` 系列、`0.3.0-rc.1` 以及 `0.2.0-rc.2`、`0.1.7-rc.1` 的复验只在 macOS arm64 上运行，没有在 Windows 或 Linux 上复验 `0.2.1`、`0.2.2` 与 `0.3.0` 系列。
+- `0.3.0-rc.1` 的授权提问 `remember`（需启用 CUA 插件）与会话来源 `rewind`（产生它的插件已在 rc.1 移除）只由单元测试覆盖；`action-cards/decision` 由单元测试与快照回放覆盖，没有在 DSH Web 中点击推荐卡片；`workspace-root/change` 只用 `enter_worktree` 触发，没有覆盖 SSH 等远程执行主机（`host`）。
+- 会话目录只在打开时解析一次真实路径。Thread 建立后把项目路径上的符号链接改指别处，或目录删除后原有链接也不在，`0.3.0` 起新建的会话会因 header 不一致而拒绝打开，没有单独处理。
 - `0.2.1-rc.1` 的 PTC 子调用 `meta` 与外部 Agent 子代理目录项只由 DSH 快照回放和单元测试覆盖，没有用真实 CLI 触发；Desktop 中 `0.2.1` 系列会话的显示未手测。
 - `0.2.2-rc.1` 的模型 badge 与授权提问（`kind: "approval"`）只由单元测试覆盖：前者需要官方 `/models` 下发声明，后者由需手动启用、仅限 macOS 的实验性 CUA 插件发出。Desktop 的模型选择器不显示 badge。
 - `0.2.2-rc.2` 由源码打包安装，不是 npm 上发布的产物；npm 发布后的包没有复验。Team 模式只用 `defaultEnabled` 配置触发，没有在 DSH Web 中手动切换；`team/task` 的 `ownerName` 与 mode 为 `external` 的第 3 版目录项只由单元测试与快照回放覆盖。Desktop 中子代理结果投递触发的回合如何显示，没有手测。
 - `0.2.2-rc.1` 的 follow `activate` 在崩溃恢复与冷恢复后继续对话的探测中没有观察到可见差别，只按 DSH 升级指南与旧版本行为保留。
 - `0.2.1-rc.2` 的搜索探测使用默认的 `web-search-deepseek` 提供者和本地桩。新增的 DeepSeek Search/Fetch API（Web search 设置开关，默认关闭）没有用真实 CLI 触发，只有 `deepseek-fetch` 快照回放；两个版本之间的 schema 比对显示它没有新增记录类型。
 - `subagent/catalog` 第 1 版（DSH 迁移为未知子代理写入，0.1.7 起即存在）只由单元测试覆盖，没有用真实 CLI 触发迁移出这类目录项。
-- `assistant/attempt` 的失败诊断带 `offloadImages`（图片超出路由预算、DSH 需要卸载最旧图片后重试，`IMAGE_OFFLOAD_REQUIRED`）会被拒绝：`profiles/validation.ts` 只允许 `message`、`code`、`status`、`providerRetryAfterMs`、`requestId`。该成员在 DSH `0.1.7-rc.2`、`0.2.0-rc.2`、`0.2.1-rc.1`、`0.2.1-rc.2`、`0.2.1-rc.5`、`0.2.2-rc.1`、`0.2.2-rc.2` 的源码中都存在，`sdk` 目录的 `inline-image-prompt`、`minimal-image-compaction` 快照因此回放失败；它与本次版本变化无关，未在本次对接中处理，也没有用真实 CLI 触发。
 - 原生执行可能仍在时（例如托管 `dsh web` 被杀）关闭故障的 Session，`close()` 返回的拒绝要晚一步才有处理器，Node 先报告一次未处理的 Promise 拒绝（随后提示已异步处理）。`0.2.1-rc.5` 与 `0.2.2-rc.1` 上都复现，修复前的 Adapter 同样如此；在默认设置的独立 Node 进程中，它会使进程退出。Host Runtime 中的影响没有验证，未在本次对接中处理。
 - 未用真实 CLI 触发 PTC 模式、失败的 step，以及 Fork 种子里的补写结果；Auto review 插件未启用。
 - 不把默认配置下的验证推广到任意非默认 preset 或 profile；不证明独立第三方客户端或任意后台工具进程的退出。

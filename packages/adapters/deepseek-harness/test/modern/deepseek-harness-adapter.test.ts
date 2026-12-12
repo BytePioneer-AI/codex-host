@@ -1,5 +1,5 @@
 import type { HarnessOutput, HarnessSession } from "@codexhost/harness-adapter";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -2635,6 +2635,42 @@ describe("Modern DeepSeek Harness Adapter", () => {
     });
     if (opened.ok) await opened.value.close();
     await adapter.close();
+  });
+
+  it("opens and forks a Session whose header records the resolved project directory", async () => {
+    const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "codexhost-dsh-cwd-")));
+    const { adapter, connection } = setup();
+    try {
+      const project = path.join(root, "project");
+      const cwd = path.join(root, "link");
+      mkdirSync(project);
+      symlinkSync(project, cwd, "junction");
+      const inherited = forkSourceEvents().slice(0, 3);
+      const source = { sessionId: "session-source", events: inherited };
+      const child = {
+        sessionId: "session-forked",
+        isSeeded: true,
+        events: [...inherited, exactJournalEvent(3, "session/end-seed", { inherited: true })],
+      };
+      const snapshots = connection.journalSnapshots;
+      snapshots.set(source.sessionId, exactJournalSnapshot({ ...source, cwd: project }));
+      snapshots.set(child.sessionId, exactJournalSnapshot({ ...child, cwd: project }));
+      const refs = forkRefs(source.sessionId, 2);
+
+      const resumed = await adapter.open({ kind: "resume", cwd, nativeRef: refs.sourceRef });
+      expect(resumed).toMatchObject({ ok: true });
+      if (resumed.ok) await resumed.value.close();
+      const forked = await adapter.open({ kind: "fork", ...refs, cwd });
+      expect(forked).toMatchObject({ ok: true });
+      if (forked.ok) await forked.value.close();
+
+      // DSH copies the source's spelling, so a child that differs is not this Fork.
+      snapshots.set(child.sessionId, exactJournalSnapshot({ ...child, cwd }));
+      expect(await adapter.open({ kind: "fork", ...refs, cwd })).toMatchObject({ ok: false });
+    } finally {
+      await adapter.close();
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("rolls back a multi-Turn Session through the penultimate native checkpoint", async () => {

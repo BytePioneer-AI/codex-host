@@ -47,6 +47,7 @@ function sessionCookie(
     readonly issuedAt?: number;
     readonly expiresAt?: number;
     readonly payloadAuthority?: string;
+    readonly metadata?: Readonly<Record<string, unknown>>;
   } = {},
 ): { readonly cookie: string; readonly setCookie: string } {
   const issuedAt = options.issuedAt ?? COOKIE_ISSUED_AT;
@@ -57,6 +58,7 @@ function sessionCookie(
       authority: options.payloadAuthority ?? authority,
       issuedAt,
       expiresAt,
+      ...options.metadata,
     }),
   ).toString("base64url");
   const signature = createHmac("sha256", COOKIE_SECRET).update(body).digest("base64url");
@@ -1308,6 +1310,13 @@ describe("DeepSeek Harness Modern Web Remote connection", () => {
         "invalid session cookie",
       );
     }
+  });
+
+  it("accepts the login metadata DSH 0.3.0 signs into the cookie payload", () => {
+    const { cookie, setCookie } = sessionCookie(AUTHORITY, {
+      metadata: { deviceKind: "unknown", nonce: "A".repeat(22), loginAt: COOKIE_ISSUED_AT },
+    });
+    expect(parseSessionCookie(new Headers({ "set-cookie": setCookie }), AUTHORITY)).toBe(cookie);
   });
 
   it("accepts a dsh-purge port-less cookie name only for the same host", () => {

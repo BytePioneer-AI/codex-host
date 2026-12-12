@@ -2724,10 +2724,17 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
         memoizedProps: { value: { navigationType: "PUSH", location: { pathname: "/" } } },
       },
     });
-    const route = { policy: { hostId: "local", scopedCreation: true, selectRole } };
+    const route = {
+      hostId: "local",
+      manager: { sendRequest: async () => ({ threads: [] }) },
+      policy: { hostId: "local", scopedCreation: true, selectRole },
+    };
     Object.assign(window, {
       document,
-      __codexhostHostRoutingV1: { forComposer: () => route, forHost: () => route },
+      __codexhostHostRoutingV1: {
+        forComposer: () => route,
+        forHost: (hostId: string) => (hostId === "local" ? route : null),
+      },
     });
   }
 

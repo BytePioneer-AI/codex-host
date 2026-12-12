@@ -64,7 +64,8 @@
   color: var(--dsw-alias-label-primary);
 }
 @media (pointer: coarse) {
-  .actions button {
+  .actions button,
+  .retry {
     min-height: 44px;
     min-width: 44px;
   }

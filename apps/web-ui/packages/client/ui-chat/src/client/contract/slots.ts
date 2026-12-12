@@ -258,6 +258,7 @@ export interface ChatHandbackRequest {
   sourceThreadId: string;
   targetThreadId: string;
   lastTurnId?: string;
+  previewRevision?: string;
   rebindGroupMembers?: boolean;
   rebindWatches?: boolean;
 }

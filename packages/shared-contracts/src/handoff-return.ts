@@ -2,6 +2,7 @@ import {
   THREAD_HANDOFF_RETURN_METHOD,
   THREAD_HANDOFF_RETURN_PREVIEW_METHOD,
 } from "./web-constants.js";
+import type { ThreadHandoffReturnPreviewResult } from "./thread-handoff.js";
 
 /** Only these handback diagnostics have client-facing recovery instructions. */
 export function handoffReturnErrorCode(data: unknown) {
@@ -25,4 +26,24 @@ export function handoffReturnErrorData(method: unknown, data: unknown) {
     return undefined;
   const code = handoffReturnErrorCode(data);
   return code === undefined ? undefined : { code };
+}
+
+/** Older recovery previews encode the frozen seat choice in canRebindGroupMembers. */
+export function pendingHandoffReturnSeats(preview: ThreadHandoffReturnPreviewResult) {
+  return (
+    preview.pendingRebindGroupMembers ??
+    (preview.pendingRebindWatches === undefined ? undefined : preview.canRebindGroupMembers)
+  );
+}
+
+export function handoffReturnConfirmation(
+  preview: ThreadHandoffReturnPreviewResult,
+  rebindSeats: boolean,
+) {
+  return {
+    ...(preview.lastTurnId !== undefined && { lastTurnId: preview.lastTurnId }),
+    ...(preview.previewRevision !== undefined && { previewRevision: preview.previewRevision }),
+    rebindGroupMembers:
+      pendingHandoffReturnSeats(preview) ?? (preview.canRebindGroupMembers && rebindSeats),
+  };
 }

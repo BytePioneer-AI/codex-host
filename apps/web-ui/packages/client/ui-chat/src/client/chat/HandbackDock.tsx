@@ -1,5 +1,9 @@
 import { useEffect, useState } from "react";
-import { WEB_HANDOFF_STATE_PROJECTION } from "@codexhost/shared-contracts/constants";
+import {
+  WEB_HANDOFF_STATE_PROJECTION,
+  handoffReturnConfirmation,
+  pendingHandoffReturnSeats,
+} from "@codexhost/shared-contracts/constants";
 import type {
   ThreadHandoffReturnPreviewResult,
   ThreadHandoffReturnResult,
@@ -15,6 +19,7 @@ import {
   Toast,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ChatHandback } from "../contract/slots.ts";
+import { handbackErrorKey } from "./handback-error.ts";
 import { formatHandoffEndpointLabel, HandoffSwapIcon } from "./handoff-utils.tsx";
 import css from "./HandbackDock.module.css";
 import modal from "./HandoffModal.module.css";
@@ -139,11 +144,12 @@ function HandbackBanner({
   const [open, setOpen] = useState(false);
   const [revision, setRevision] = useState(0);
   const [preview, setPreview] = useState<ThreadHandoffReturnPreviewResult>();
-  const [error, setError] = useState<string>();
+  const [error, setError] = useState<ReturnType<typeof handbackErrorKey>>();
   const [submitting, setSubmitting] = useState(false);
   const [rebind, setRebind] = useState(true);
   const [rebindWatches, setRebindWatches] = useState(true);
   const moveWatches = preview?.pendingRebindWatches ?? rebindWatches;
+  const pendingSeats = preview && pendingHandoffReturnSeats(preview);
 
   useEffect(() => {
     if (!open) return;
@@ -157,7 +163,7 @@ function HandbackBanner({
           if (current) setPreview(result);
         },
         (reason: unknown) => {
-          if (current) setError(reason instanceof Error ? reason.message : String(reason));
+          if (current) setError(handbackErrorKey(reason));
         },
       );
     return () => {
@@ -173,14 +179,13 @@ function HandbackBanner({
       const result = await handback.submit({
         sourceThreadId: head.threadId,
         targetThreadId: targetId,
-        ...(preview.lastTurnId ? { lastTurnId: preview.lastTurnId } : {}),
-        rebindGroupMembers: preview.canRebindGroupMembers && rebind,
+        ...handoffReturnConfirmation(preview, rebind),
         rebindWatches: moveWatches,
       });
       setOpen(false);
       onComplete(result);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      setError(handbackErrorKey(reason));
       setPreview(undefined);
     } finally {
       setSubmitting(false);
@@ -246,8 +251,8 @@ function HandbackBanner({
         <div className={modal.sections} data-handback-modal="">
           {error !== undefined ? (
             <div className={modal.errorBox} role="alert">
-              <span className={modal.errorText}>{error}</span>
-              <Button size="sm" onClick={() => setRevision((n) => n + 1)}>
+              <span className={modal.errorText}>{t(error)}</span>
+              <Button className={css.retry} size="sm" onClick={() => setRevision((n) => n + 1)}>
                 {t("retry")}
               </Button>
             </div>
@@ -274,13 +279,13 @@ function HandbackBanner({
                   {preview.handoffReturn.preview}
                 </div>
               </section>
-              {preview.canRebindGroupMembers && (
+              {(pendingSeats !== undefined || preview.canRebindGroupMembers) && (
                 <div className={modal.groupRebindRow}>
                   <span className={modal.groupRebindTitle}>{t("handback.rebind")}</span>
                   <Switch
                     label={t("handback.rebind")}
-                    checked={rebind}
-                    disabled={submitting}
+                    checked={pendingSeats ?? rebind}
+                    disabled={submitting || pendingSeats !== undefined}
                     onChange={setRebind}
                   />
                 </div>

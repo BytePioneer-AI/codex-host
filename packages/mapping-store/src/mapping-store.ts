@@ -1322,11 +1322,17 @@ export class MappingStore {
   async setTitle(
     hostThreadId: HostThreadId,
     title: string,
-    options?: { ifUnnamed?: boolean; source?: "prompt-fallback" | "native" },
+    options?: {
+      ifUnnamed?: boolean;
+      expectedTitle?: string | undefined;
+      source?: "prompt-fallback" | "native";
+    },
   ): Promise<StoredThreadRecordV1> {
     return this.#update(
       hostThreadId,
       (current) => {
+        if (options && "expectedTitle" in options && current.title !== options.expectedTitle)
+          return null;
         if (
           options?.ifUnnamed &&
           current.title &&
@@ -1566,6 +1572,11 @@ export class MappingStore {
     return this.#groupRooms.list();
   }
 
+  async listGroupRoomIds(): Promise<string[]> {
+    this.#requireInitialized();
+    return this.#groupRooms.listIds();
+  }
+
   async getGroupRoom(roomId: string): Promise<GroupRoom | null> {
     this.#requireInitialized();
     return this.#groupRooms.get(roomId);
@@ -1594,6 +1605,14 @@ export class MappingStore {
   ): Promise<{ messages: GroupMessage[]; hasMore: boolean }> {
     this.#requireInitialized();
     return this.#groupRooms.readMessages(roomId, options);
+  }
+
+  async readFormerGroupSeatThreads(
+    room: GroupRoom,
+    signal: AbortSignal,
+  ): Promise<ReadonlyMap<string, readonly HostThreadId[]>> {
+    this.#requireInitialized();
+    return this.#groupRooms.readFormerSeatThreads(room, signal);
   }
 
   async readGroupMemory(roomId: string): Promise<string> {

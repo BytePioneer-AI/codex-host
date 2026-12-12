@@ -59,21 +59,9 @@ export async function copyConversationMarkdownToClipboard(
   loadMarkdown: () => Promise<string | null>,
   fallbackWrite: (text: string) => Promise<boolean> = writeClipboard,
 ): Promise<CopyMarkdownOutcome> {
-  let state: "ready" | "empty" | "load-failed" = "ready";
-  let loaded: string | null = null;
   const resolved = loadMarkdown().then(
-    (text) => {
-      if (text === null || text.trim() === "") {
-        state = "empty";
-        return null;
-      }
-      loaded = text;
-      return text;
-    },
-    () => {
-      state = "load-failed";
-      return null;
-    },
+    (text) => (text?.trim() ? text : null),
+    () => undefined,
   );
 
   if (
@@ -83,7 +71,7 @@ export async function copyConversationMarkdownToClipboard(
   ) {
     try {
       const blobPromise = resolved.then((text) => {
-        if (text === null) throw new Error("No Markdown content to copy");
+        if (text == null) throw new Error("No Markdown content to copy");
         return new Blob([text], { type: "text/plain" });
       });
       // Prevent an unhandled rejection if clipboard.write() rejects before consuming the Blob promise.
@@ -92,16 +80,13 @@ export async function copyConversationMarkdownToClipboard(
       await navigator.clipboard.write([item]);
       return "copied";
     } catch {
-      await resolved;
-      if (state === "empty") return "empty";
-      if (state === "load-failed" || loaded === null) return "failed";
-      return (await fallbackWrite(loaded)) ? "copied" : "failed";
+      // Fall back to the same loaded content if ClipboardItem cannot be used.
     }
   }
 
   const text = await resolved;
-  if (state === "empty") return "empty";
-  if (state === "load-failed" || text === null) return "failed";
+  if (text === null) return "empty";
+  if (text === undefined) return "failed";
   return (await fallbackWrite(text)) ? "copied" : "failed";
 }
 

@@ -81,6 +81,7 @@ interface PendingRelayV2Migration {
   pinProvided: boolean;
   webEntryUrlProvided: boolean;
   handle?: RelayV2ClientHandle | undefined;
+  supportsCompactLink?: boolean | undefined;
   state: WebRelayState;
 }
 
@@ -93,6 +94,7 @@ export class RemoteRelay {
   state: WebRelayState = { status: "off" };
   private disconnect: (() => void) | undefined;
   private v2Handle: RelayV2ClientHandle | undefined;
+  private v2SupportsCompactLink = false;
   private pendingV2Migration: PendingRelayV2Migration | undefined;
   private drainingV1: { disconnect: () => void; timer: NodeJS.Timeout } | undefined;
   private readonly v2RevocationTimers = new Set<NodeJS.Timeout>();
@@ -312,6 +314,7 @@ export class RemoteRelay {
     const accessKey = selfHosted ? saved.relayV2AccessKey : undefined;
     const webEntryUrl = relayV2WebEntryUrl(saved);
     const connectV2 = this.v2Options?.connectV2 ?? connectRelayV2;
+    this.v2SupportsCompactLink = false;
     const handle = connectV2({
       relayUrl: url,
       identity: relayIdentity(this.data),
@@ -321,6 +324,11 @@ export class RemoteRelay {
       peerId: this.v2Options?.peerId,
       localPort: this.resolveLocalPort,
       getPskCandidates: this.resolvePskCandidates,
+      featuresUpdated: (features) => {
+        if (this.v2Handle === handle) {
+          this.v2SupportsCompactLink = features.includes("compact-link");
+        }
+      },
       connecting: (reason) => {
         this.state = { status: "connecting", protocol: "v2", ...(reason ? { reason } : {}) };
       },
@@ -482,6 +490,14 @@ export class RemoteRelay {
       peerId: this.v2Options?.peerId,
       localPort: this.resolveLocalPort,
       getPskCandidates: this.resolvePskCandidates,
+      featuresUpdated: (features) => {
+        const supports = features.includes("compact-link");
+        if (this.pendingV2Migration === pending) {
+          pending.supportsCompactLink = supports;
+        } else if (this.v2Handle === handle) {
+          this.v2SupportsCompactLink = supports;
+        }
+      },
       connecting: (reason) => {
         const nextState: WebRelayState = {
           status: "connecting",
@@ -643,9 +659,13 @@ export class RemoteRelay {
 
     // Promote the already-connected v2 handle immediately.
     this.v2Handle = handle;
+    this.v2SupportsCompactLink = Boolean(pending.supportsCompactLink);
     this.disconnect = () => {
       handle.close();
-      if (this.v2Handle === handle) this.v2Handle = undefined;
+      if (this.v2Handle === handle) {
+        this.v2Handle = undefined;
+        this.v2SupportsCompactLink = false;
+      }
     };
     this.state = pending.state;
 
@@ -702,6 +722,7 @@ export class RemoteRelay {
         hostId: pending.hostId,
         key: secret,
         pin: pending.pin,
+        ...(pending.supportsCompactLink ? { compact: true } : {}),
       });
     }
     if (this.state.status === "connected" && this.state.protocol === "v2") {
@@ -832,6 +853,7 @@ export class RemoteRelay {
         hostId,
         key: secret,
         pin,
+        ...(this.v2SupportsCompactLink ? { compact: true } : {}),
       });
     }
     return this.state.url;

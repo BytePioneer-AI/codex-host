@@ -23,6 +23,7 @@ import {
   THREAD_ARCHIVE_CONFIRM_METHOD,
   THREAD_HANDOFF_METHOD,
   THREAD_QUESTIONS_LIST_METHOD,
+  THREAD_QUESTIONS_PENDING_METHOD,
   THREAD_QUESTION_RESPOND_METHOD,
   harnessCommandsInspectParamsSchema,
   type HarnessId,
@@ -124,6 +125,7 @@ export interface DesktopThreadRoutingHost {
   confirmThreadArchived(request: JsonRpcRequest): Promise<void>;
   inspectThreadSteering(request: JsonRpcRequest): Promise<void>;
   handleSharedQuestionRequest(request: JsonRpcRequest): Promise<void>;
+  handleSharedQuestionsPending(request: JsonRpcRequest): Promise<void>;
   selectThreadModel(request: JsonRpcRequest): Promise<void>;
   selectThreadThinking(request: JsonRpcRequest): Promise<void>;
   selectThreadPermissionMode(request: JsonRpcRequest): Promise<void>;
@@ -267,6 +269,10 @@ export class DesktopThreadRouting {
     }
     if (request.method === RELATED_THREADS_HOST_READ_METHOD) {
       await this.#host.readRelatedThreadForHost(request);
+      return true;
+    }
+    if (request.method === THREAD_QUESTIONS_PENDING_METHOD) {
+      this.#host.dispatchReply(request, () => this.#host.handleSharedQuestionsPending(request));
       return true;
     }
     if (

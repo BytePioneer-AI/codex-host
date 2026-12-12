@@ -105,7 +105,7 @@ Desktop / CH 的公开插件目录、外部 Harness 路由、Broker 和会话导
 - 命令目录由可选的静态 `HarnessAdapter.commandCatalog` 声明，通过 `codexhost/harness/commands/inspect` 查询；读取目录不检查原生运行时、不连接原生服务、不创建或恢复 Session。未声明时返回空目录，不通过启动会话回退发现。执行仍走 `session.commands`。
 - Host 按 Harness 缓存无工作目录限制的可用性检查结果，启动后可先响应 12 小时内的磁盘记录，再在后台以 Adapter `refresh` 复查（绕过 Adapter 自身缓存）；超过 12 小时的过期记录同样以 `refresh` 重新检查。探测结果在当前进程中可直接复用 5 秒。磁盘只保留就绪结果和不可重试的失败。Adapter 返回可重试的失败时，Host 移除原有磁盘记录，该失败仅在 5 秒内从内存返回；后台复查抛错时移除缓存条目。显式刷新和交互式凭据访问等待实时结果，并取代同一 Harness 的旧探测对缓存的更新权；只有最新探测可写入缓存。带工作目录的检查不缓存，但同样合并在途探测并受并发和超时约束。
 - 缓存实例同时是探测的所有者，同一进程内的所有 Host 连接共用：同一 Harness 与工作目录的在途探测只运行一次，缓存答案改变或被移除时向每个连接发送 `codexhost/harness/inspection/changed`（客户端通道与 Desktop JSON-RPC 通知各一条）。比较时忽略失败结果的耗时、stderr 等易变诊断。
-- 进程内同时运行最多 4 个可用性探测。15 秒预算从探测取得并发名额后开始计算，排队时间不计入。超出预算时调用方得到可重试的 `timeout`，探测随即归还名额但继续运行；之后重复的请求加入该探测；探测结束后其结果仍按上述规则写入缓存，并且无论答案是否改变都通知客户端重新读取。
+- 进程内同时运行最多 4 个可用性探测。Host 默认使用 15 秒，缓存实例可显式设置探测上限。Adapter 声明 `availabilityTimeoutMs` 时使用声明值，若实例也设置了上限则取两者中较短的值。broker 请求同样默认等待 15 秒，插件可为 availability inspection 单独声明请求预算，代理向 Host 声明的预算包含额外的连接时间。预算从探测取得并发名额后开始计算，排队时间不计入。超出预算时调用方得到可重试的 `timeout`，探测随即归还名额但继续运行；之后重复的请求沿用同一次探测的预算；探测结束后其结果仍按上述规则写入缓存，并且无论答案是否改变都通知客户端重新读取。
 - 冷外部 Thread 的被动 `codexhost/thread/inspect` 最多等待 400 毫秒获取 Harness 历史能力。超时先返回保守的历史能力，后台获取到能力后通知客户端重新读取。Desktop 与 Web 的 Fork、Web 的编辑最后一条消息等需要确定能力的调用带 `awaitHistoryCapabilities: true`，等待实际查询结果而不使用保守回退；仅当旧版 Host 以 -32602 拒绝该参数时去掉参数重试一次，其他错误照常返回。
 
 入口导出 [`HarnessPluginModule`](../../packages/harness-adapter/src/plugin.ts) 定义的工厂，不通过模块全局副作用注册：
@@ -367,9 +367,9 @@ Web 右栏读取未加载的原生 Subagent 时，只有声明 `subagents.suppor
 
 `npm run build:typescript` 在 TypeScript 编译后执行 `npm run build:plugins`，按发行清单生成 Host 的相邻插件目录。`npm start` 沿用这个构建路径；`--no-build` 需要之前已生成插件产物。根目录普通发行构建包含预装插件，核心 Host 自身则不依赖这些 Adapter 包。
 
-[`build-plugin.mjs`](../../packages/harness-adapter/scripts/build-plugin.mjs) 将每个插件入口及其经审查的 JavaScript 运行依赖分别打成 `plugin.mjs`，并复制 Manifest 和图标；不打包原生 Harness 可执行文件或登录态。[`harness-plugins.mjs`](../../scripts/release/harness-plugins.mjs) 负责发行集合编排、文件清单与启用配置。构建输出是可重建的产物目录，不应指向用户插件目录。
+[`build-plugin.mjs`](../../packages/harness-adapter/scripts/build-plugin.mjs) 提供两种构建形态：独立插件通过 `buildHarnessPlugin` 打成自包含的单文件 `plugin.mjs`；发行预装集合通过 `buildSharedHarnessPlugins` 以多入口 ESM 代码分割（`splitting: true` + `minify`）将各插件的公共运行依赖（如 `zod`、`@agentclientprotocol/sdk` 等）提取到相邻 `_shared/*.mjs`，同时各自保留 `<id>/plugin.mjs`、Manifest 和图标，不打包原生 Harness 可执行文件或登录态。[`harness-plugins.mjs`](../../scripts/release/harness-plugins.mjs) 负责发行集合编排、共享块引用闭包校验与启用配置。构建输出是可重建的产物目录，不应指向用户插件目录；单独复制或搬移预装插件时必须一并携带 `_shared/` 目录。
 
-Host release Bundle 不再包含 Adapter 或 Harness SDK；Bundle 审计拒绝它们重新泄漏进核心。npm 和 Installer 的文件白名单包含每个插件的入口、Manifest、图标及根目录启用文件，现有第三方许可声明继续随发行版交付。
+`_shared` 仅在显式标记为共享块根的预装/打包插件根目录保留为共享模块目录（加载前在 `importGate` 内复核无符号链接逃逸）；用户自定义插件根目录保持既有发现规则，允许普通目录名与 Manifest ID 不同（包括名为 `_shared` 且含有效 `manifest.json` 的普通插件目录）。Host release Bundle 不包含 Adapter 或 Harness SDK；Bundle 审计拒绝它们泄漏进核心。npm 和 Installer 的文件白名单包含每个插件的入口、Manifest、图标、根目录启用文件以及经入口静态/动态导入闭包核验的 `_shared/*.mjs`（拒绝缺失或孤立文件），现有第三方许可声明继续随发行版交付。
 
 DeepSeek 插件通过自身的 HTTP/WebSocket 实现连接受支持的本机 DSH，不打包 DSH CLI。Legacy 专用的 `@deepseek-ai/dsh-apiproxy`、`@deepseek-ai/dsh-session` SDK 及其打包项已移除；只有 V0/V3 `settings/describe` 权限解析使用的 `schemastery` 也随这两个 profile 移除，插件运行依赖只剩 `diff`、`ws` 和 `zod`。V4 profile 和 Assistant 流解析属于插件，不进入 Host 或 Renderer；V4 的 `developer/message`、surface 引用和 Fork closer 也不会泄漏到公共契约。
 

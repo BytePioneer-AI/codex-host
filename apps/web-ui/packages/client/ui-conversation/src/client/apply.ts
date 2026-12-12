@@ -301,6 +301,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
       });
   };
   const stopShortcut = createSnapshotStore<readonly string[]>([]);
+  const pendingResumes = createSnapshotStore<readonly { sessionId: string; turnId: string }[]>([]);
   ctx.inject(["shortcuts"], (scope) => {
     const fixedInputs: readonly ShortcutFixedCommand[] = [
       {
@@ -737,6 +738,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
               stop: undefined,
               hooks: {
                 pendingDraftText: pendingDraft.text,
+                pendingResumes,
                 stopShortcut,
                 busyEnter: submissionPolicy.busyEnter,
                 fileUploads: ABSENT_FILE_UPLOADS,
@@ -750,7 +752,24 @@ export function apply(ctx: Context, config: Config = Config({})): void {
           const shell = inputHub.shell(sessionId);
           const inputTriggers = inputHub.inputTriggers(sessionId);
           const bridge = hostPathBridge();
+          const resume = ctx.get("interruptedTurnResume");
           return {
+            ...(resume && {
+              resumeInterruptedTurn: async (turnId: string) => {
+                const pending = pendingResumes.getSnapshot();
+                if (
+                  pending.some((entry) => entry.sessionId === sessionId && entry.turnId === turnId)
+                )
+                  return;
+                const entry = { sessionId, turnId };
+                pendingResumes.set([...pending, entry]);
+                try {
+                  await resume.resume(sessionId, turnId);
+                } finally {
+                  pendingResumes.set(pendingResumes.getSnapshot().filter((item) => item !== entry));
+                }
+              },
+            }),
             keyboard: shell,
             pendingDraft: undefined,
             registerFileIntake,
@@ -858,6 +877,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
             },
             hooks: {
               pendingDraftText: ABSENT_PENDING_DRAFT_TEXT,
+              pendingResumes,
               stopShortcut,
               busyEnter: submissionPolicy.busyEnter,
               fileUploads: conversation.fileUploads,

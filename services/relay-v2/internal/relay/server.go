@@ -204,7 +204,7 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 	resp := InfoResponse{
 		Protocol:          ProtocolVersion,
 		Version:           Version,
-		Features:          []string{"e2ee", "drain", "web-shell", "standby-pool"},
+		Features:          []string{"e2ee", "drain", "web-shell", "standby-pool", "compact-link"},
 		AccessKeyRequired: s.accessKeyRequired,
 		CDNBaseURL:        s.cfg.CDNBaseURL,
 		Regions:           []string{},
@@ -251,11 +251,55 @@ func isImmutableShellAsset(urlPath string) bool {
 	return clean == "cove-otter-day.webp" || clean == "cove-otter-night.webp"
 }
 
-func shellContentType(ext string) string {
-	if strings.EqualFold(ext, ".webp") {
-		return "image/webp"
+func shellAssetFileName(urlPath string) (string, bool) {
+	switch strings.TrimPrefix(urlPath, "/") {
+	case "cove-otter-day.webp":
+		return "cove-otter-day.webp", true
+	case "cove-otter-night.webp":
+		return "cove-otter-night.webp", true
+	case "apple-touch-icon.png",
+		"apple-touch-icon-precomposed.png",
+		"apple-touch-icon-180x180.png",
+		"apple-touch-icon-180x180-precomposed.png":
+		return "apple-touch-icon.png", true
+	case "icon-192.png":
+		return "icon-192.png", true
+	case "icon-512.png":
+		return "icon-512.png", true
+	case "favicon.svg", "favicon-dark.svg":
+		return "favicon.svg", true
+	case "favicon.ico":
+		return "favicon.ico", true
+	case "manifest.webmanifest":
+		return "manifest.webmanifest", true
+	default:
+		return "", false
 	}
-	return mime.TypeByExtension(ext)
+}
+
+func shellContentType(ext string) string {
+	switch strings.ToLower(ext) {
+	case ".webp":
+		return "image/webp"
+	case ".png":
+		return "image/png"
+	case ".svg":
+		return "image/svg+xml"
+	case ".ico":
+		return "image/x-icon"
+	case ".webmanifest":
+		return "application/manifest+json; charset=utf-8"
+	case ".html":
+		return "text/html; charset=utf-8"
+	case ".js", ".mjs":
+		return "text/javascript; charset=utf-8"
+	case ".css":
+		return "text/css; charset=utf-8"
+	case ".json":
+		return "application/json; charset=utf-8"
+	default:
+		return mime.TypeByExtension(ext)
+	}
 }
 
 func isImmutableWebDirPath(urlPath string) bool {
@@ -302,8 +346,11 @@ func serveWebDirFile(w http.ResponseWriter, r *http.Request, target string, urlP
 			}
 		}
 	}
-	if strings.EqualFold(filepath.Ext(target), ".webp") {
-		w.Header().Set("Content-Type", "image/webp")
+	if ct := shellContentType(filepath.Ext(target)); ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
+	if urlPath == "/manifest.webmanifest" {
+		w.Header().Set("Cache-Control", "no-cache")
 	}
 	http.ServeFile(w, r, target)
 }
@@ -325,13 +372,21 @@ func (s *Server) handleWebShell(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
-			if isImmutableShellAsset(rel) {
-				assetTarget := filepath.Join(absRoot, "assets", filepath.FromSlash(rel))
-				if isWithinDir(absRoot, assetTarget) {
-					if info, err := os.Stat(assetTarget); err == nil && !info.IsDir() {
-						serveWebDirFile(w, r, assetTarget, clean)
-						return
+			if canonical, ok := shellAssetFileName(rel); ok {
+				for _, candidate := range []string{
+					filepath.Join(absRoot, filepath.FromSlash(canonical)),
+					filepath.Join(absRoot, "assets", filepath.FromSlash(canonical)),
+				} {
+					if isWithinDir(absRoot, candidate) {
+						if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+							serveWebDirFile(w, r, candidate, clean)
+							return
+						}
 					}
+				}
+				if asset, ok := s.embeddedAsset(rel); ok {
+					serveCachedAsset(w, r, asset)
+					return
 				}
 			}
 			if isReservedHostPath(clean) {
@@ -391,7 +446,7 @@ func buildCachedEmbeddedAsset(rel string, data []byte) *cachedEmbeddedAsset {
 	sum := sha256.Sum256(data)
 	etag := `"` + hex.EncodeToString(sum[:8]) + `"`
 	cacheControl := "public, max-age=300, stale-while-revalidate=86400"
-	if rel == "sw.js" || rel == "index.html" {
+	if rel == "sw.js" || rel == "index.html" || rel == "manifest.webmanifest" {
 		cacheControl = "no-cache"
 	} else if isImmutableShellAsset(rel) {
 		cacheControl = "public, max-age=31536000, immutable"
@@ -430,7 +485,22 @@ func preloadEmbeddedAssets(fsys fs.FS) map[string]*cachedEmbeddedAsset {
 	})
 	// Custom embedded FS wrappers (such as webShellFS) may expose known entrypoints
 	// without supporting directory listing on ".".
-	for _, rel := range []string{"index.html", "sw.js", "cove-otter-day.webp", "cove-otter-night.webp"} {
+	for _, rel := range []string{
+		"index.html",
+		"sw.js",
+		"cove-otter-day.webp",
+		"cove-otter-night.webp",
+		"apple-touch-icon.png",
+		"apple-touch-icon-precomposed.png",
+		"apple-touch-icon-180x180.png",
+		"apple-touch-icon-180x180-precomposed.png",
+		"icon-192.png",
+		"icon-512.png",
+		"favicon.svg",
+		"favicon-dark.svg",
+		"favicon.ico",
+		"manifest.webmanifest",
+	} {
 		if _, exists := cache[rel]; exists {
 			continue
 		}

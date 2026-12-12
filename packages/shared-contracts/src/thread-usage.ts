@@ -178,6 +178,7 @@ export type ThreadUsageSnapshot = z.infer<typeof threadUsageSnapshotSchema>;
 const usagePercentSchema = z.number().finite().min(0).max(100);
 
 export const accountCreditsPeriodSchema = z.enum([
+  "daily",
   "weekly",
   "monthly",
   "five_hour",

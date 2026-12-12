@@ -14,12 +14,17 @@ export function installedHarnessPluginOptions(
   environment: NodeJS.ProcessEnv,
   managedRemoteHost = false,
   hostRuntimeUrl: string = import.meta.url,
-): { pluginRoots: readonly string[]; pluginContext: HarnessPluginContext } {
+): {
+  pluginRoots: readonly string[];
+  sharedPluginRoots: readonly string[];
+  pluginContext: HarnessPluginContext;
+} {
   const opener = managedRemoteHost ? undefined : createLauncherUrlOpener(environment);
   const openLocalPage = managedRemoteHost ? undefined : createLocalPageOpener(environment);
+  const preinstalledRoot = path.join(path.dirname(fileURLToPath(hostRuntimeUrl)), "plugins");
   return {
     pluginRoots: [
-      path.join(path.dirname(fileURLToPath(hostRuntimeUrl)), "plugins"),
+      preinstalledRoot,
       environment[HARNESS_PLUGIN_DIRECTORY_ENV] ??
         path.join(
           environment.CODEXHOST_DATA_DIR
@@ -28,6 +33,7 @@ export function installedHarnessPluginOptions(
           "plugins",
         ),
     ],
+    sharedPluginRoots: [preinstalledRoot],
     pluginContext: {
       environment,
       platform: process.platform,

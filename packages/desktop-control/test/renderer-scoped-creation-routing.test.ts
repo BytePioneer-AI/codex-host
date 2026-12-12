@@ -7,19 +7,29 @@ const mode = (model: string) => ({
 });
 const draft = "client-new-thread:external";
 
-function fixture() {
+function fixture(warmedThread: string | null = null) {
   const started = vi.fn<(input: unknown, options: unknown) => Promise<unknown>>(
     async (input) => input,
   );
   const creation = {
     params: {
       prewarmedThreadManager: {
-        hasPrewarmedThread: () => false,
-        consumePrewarmedThread: async () => null,
+        hasPrewarmedThread: () => warmedThread !== null,
+        consumePrewarmedThread: async () => warmedThread,
         deletePrewarmedThread: vi.fn(),
       },
     },
-    createConversation: vi.fn(),
+    createConversation: vi.fn(function (this: {
+      params: {
+        prewarmedThreadManager: {
+          hasPrewarmedThread(): boolean;
+          consumePrewarmedThread(): Promise<string | null>;
+        };
+      };
+    }) {
+      const pool = this.params.prewarmedThreadManager;
+      return pool.hasPrewarmedThread() ? pool.consumePrewarmedThread() : null;
+    }),
   };
   const manager = { threadCreation: creation, startConversation: started };
   const control = isolateRendererPrewarmConsumption(manager, vi.fn());
@@ -28,6 +38,47 @@ function fixture() {
 }
 
 describe("draft-scoped native creation routing", () => {
+  it("keeps the external Role and carrier together when native creation uses a background identity", async () => {
+    const f = fixture();
+    const source = mode("official");
+    f.control.selectDraft(draft, "codexhost/pi-native", [source]);
+    f.control.selectRole(draft, { slug: "frontend-designer" });
+    await expect(
+      f.manager.startConversation(
+        { collaborationMode: { ...source } },
+        { clientThreadId: "client-new-thread:background" },
+      ),
+    ).resolves.toMatchObject({
+      collaborationMode: mode("codexhost/pi-native"),
+      config: { codexhostRoleSlug: "frontend-designer" },
+    });
+  });
+
+  it("binds a background Codex Role start to its draft without consuming an ordinary prewarm", async () => {
+    const f = fixture("plain-thread");
+    f.started.mockImplementation(async (input) => ({
+      input,
+      warmedThread: await Reflect.apply(f.creation.createConversation, f.creation, [input]),
+    }));
+    const source = mode("user-selected");
+    f.control.selectRole(draft, { slug: "reviewer" }, [source]);
+    f.control.selectDraft(draft, null, [source]);
+    const input = { collaborationMode: { ...source } };
+    const options = { clientThreadId: "client-new-thread:background" };
+    await expect(f.manager.startConversation(input, options)).resolves.toMatchObject({
+      input: {
+        collaborationMode: source,
+        config: { codexhostRoleSlug: "reviewer" },
+      },
+      warmedThread: null,
+    });
+    f.control.selectRole(draft, null);
+    await expect(f.manager.startConversation(input, options)).resolves.toEqual({
+      input,
+      warmedThread: "plain-thread",
+    });
+  });
+
   it("restores only the identified draft's route and preserves other creation inputs", async () => {
     const f = fixture();
     f.control.selectDraft(draft, "codexhost/pi-native");

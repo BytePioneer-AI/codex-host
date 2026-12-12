@@ -508,7 +508,13 @@ export class WebAssets {
   /** Static file from the Vite shell output. */
   dist(pathname: string): AssetResponse | undefined {
     const effectivePathname =
-      pathname === "/__codexhost_asset_integrity__" ? "/asset-integrity.json" : pathname;
+      pathname === "/__codexhost_asset_integrity__"
+        ? "/asset-integrity.json"
+        : pathname === "/apple-touch-icon-precomposed.png" ||
+            pathname === "/apple-touch-icon-180x180.png" ||
+            pathname === "/apple-touch-icon-180x180-precomposed.png"
+          ? "/apple-touch-icon.png"
+          : pathname;
     let decoded: string;
     try {
       decoded = decodeURIComponent(effectivePathname);

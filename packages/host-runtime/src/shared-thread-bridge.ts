@@ -18,6 +18,9 @@ import {
   SKILLS_LIST_METHOD,
   THREAD_HANDOFF_METHOD,
   RELATED_THREADS_HOST_READ_METHOD,
+  THREAD_QUESTIONS_PENDING_METHOD,
+  threadQuestionsPendingResultSchema,
+  type ThreadQuestionsUpdatedParams,
 } from "@codexhost/shared-contracts";
 import {
   storedSectionPlacementV1Schema,
@@ -444,6 +447,24 @@ export class SharedThreadBridge {
     return entries;
   }
 
+  async pendingSharedQuestions(): Promise<readonly ThreadQuestionsUpdatedParams[]> {
+    const peer = await this.#connect();
+    if (!peer) return [];
+    const reply = await peer.request(THREAD_QUESTIONS_PENDING_METHOD, {});
+    if (reply.error !== undefined) {
+      if (object(reply.error) && reply.error.code === -32601) return [];
+      const message =
+        object(reply.error) && typeof reply.error.message === "string"
+          ? reply.error.message
+          : "Shared pending Questions request failed";
+      throw new Error(message);
+    }
+    const parsed = threadQuestionsPendingResultSchema.safeParse(reply.result);
+    if (!parsed.success) throw new Error("Invalid shared pending Questions snapshot");
+    for (const entry of parsed.data.threads) this.#known.add(entry.threadId);
+    return parsed.data.threads;
+  }
+
   handlesControl(method: string): boolean {
     return (
       this.options.delegateCreates &&
@@ -454,6 +475,7 @@ export class SharedThreadBridge {
         USAGE_STATISTICS_METHOD,
         SKILLS_LIST_METHOD,
         THREAD_HANDOFF_METHOD,
+        THREAD_QUESTIONS_PENDING_METHOD,
       ].some((value) => value === method)
     );
   }

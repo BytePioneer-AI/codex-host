@@ -144,8 +144,28 @@ it("records original imageLocations, deduplicates repeated message images, and i
   const [user2Id, user2Img] = entries[1]!;
   const [view1Id] = entries[2]!;
   assert.equal(user1Img.available, true);
+  assert.equal(user1Img.url, undefined);
   assert.equal(user2Img.available, false);
   assert.deepEqual(projected.imageLocations[user1Id], { itemId: "user-1", index: 0 });
   assert.deepEqual(projected.imageLocations[user2Id], { itemId: "user-2", index: 0 });
   assert.deepEqual(projected.imageLocations[view1Id], { itemId: "view-1" });
+  const first = turn.items[0];
+  assert.equal(first?.type === "userMessage" ? first.images?.[0]?.url : undefined, bigDataUrl);
+  assert.equal(JSON.stringify(turn).split(bigDataUrl).length, 2);
+  const messages = projected.events.filter(
+    (
+      event,
+    ): event is {
+      type: "user/message";
+      data: { content: Array<{ type: string; attachment?: unknown }> };
+    } => !!event && typeof event === "object" && "type" in event && event.type === "user/message",
+  );
+  const images = messages.map((event) =>
+    event.data.content.filter((part) => part.type === "image"),
+  );
+  assert.deepEqual(
+    images.map((parts) => parts.length),
+    [1, 1],
+  );
+  assert.match(JSON.stringify(images[0]?.[0]?.attachment), /"width":0,"height":0/u);
 });

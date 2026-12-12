@@ -74,6 +74,7 @@ import { en as groupsEn, zh as groupsZh, type GroupsLocaleKey } from "./groups/l
 import {
   desktopScreenshotApi,
   handoffApi,
+  interruptedTurnResumeApi,
   queueMessageEditApi,
   sentMessageEditApi,
   turnDiffsApi,
@@ -451,6 +452,7 @@ export function apply(ctx: ClientContext): void {
       "ui-codexhost: shell menu commands",
     );
   });
+  ctx.provide("interruptedTurnResume", interruptedTurnResumeApi);
   ctx.provide("chatMessageEditing", sentMessageEditApi);
   ctx.provide("chatFileMentions", chatFileMentions);
   ctx.provide("queueMessageEditing", queueMessageEditApi);
@@ -668,7 +670,7 @@ export function apply(ctx: ClientContext): void {
   const navigateRelated = (
     input: string | RelatedThreadTarget,
     navigation = ctx.layout.beginNavigation(),
-    onUnavailable?: () => void,
+    onUnavailable?: (offline?: { message: string }) => void,
   ): void => {
     void navigateRelatedLink(input, AbortSignal.any([navigation, relatedLifetime.signal]), {
       openSession: (id) => face.openSession(id),
@@ -691,7 +693,11 @@ export function apply(ctx: ClientContext): void {
             return;
           }
         }
-        onUnavailable?.();
+        onUnavailable?.(
+          offline
+            ? { message: ctx.locale.bind(RELATED_THREADS_LOCALE_NS)("deeplink.offline") }
+            : undefined,
+        );
         showRelatedUnavailable(offline);
       },
     });

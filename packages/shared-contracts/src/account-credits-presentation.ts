@@ -45,10 +45,11 @@ export function accountCreditsWindowLabel(
 
 function periodOrder(periodType: AccountCreditsSnapshot["periodType"] | undefined): number {
   if (periodType === "five_hour") return 0;
-  if (periodType === "seven_day") return 1;
-  if (periodType === "weekly") return 2;
-  if (periodType === "monthly") return 3;
-  return 4;
+  if (periodType === "daily") return 1;
+  if (periodType === "seven_day") return 2;
+  if (periodType === "weekly") return 3;
+  if (periodType === "monthly") return 4;
+  return 5;
 }
 
 /**

@@ -205,6 +205,14 @@ function numericIdentifiers(value: string): [number, number, number] {
   return [parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0];
 }
 
+// Build metadata starts at the first "+" and the prerelease at the first "-" before it; both may
+// hold more hyphens, as in 1.2.3-rc-1+sha-abc.
+function prereleaseOf(version: string): string | undefined {
+  const withoutBuild = version.split("+", 1)[0] ?? "";
+  const dash = withoutBuild.indexOf("-");
+  return dash < 0 ? undefined : withoutBuild.slice(dash + 1);
+}
+
 export function compareSemanticVersions(leftValue: string, rightValue: string): number {
   const left = requireSemanticVersion(leftValue);
   const right = requireSemanticVersion(rightValue);
@@ -214,8 +222,8 @@ export function compareSemanticVersions(leftValue: string, rightValue: string): 
     const difference = (leftNumbers[index] ?? 0) - (rightNumbers[index] ?? 0);
     if (difference !== 0) return difference < 0 ? -1 : 1;
   }
-  const leftPrerelease = left.split("-", 2)[1]?.split("+")[0];
-  const rightPrerelease = right.split("-", 2)[1]?.split("+")[0];
+  const leftPrerelease = prereleaseOf(left);
+  const rightPrerelease = prereleaseOf(right);
   if (leftPrerelease === rightPrerelease) return 0;
   if (leftPrerelease === undefined) return 1;
   if (rightPrerelease === undefined) return -1;

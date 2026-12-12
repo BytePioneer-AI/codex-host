@@ -57,6 +57,7 @@ import {
 import type { ChHostClient, ChProjectSnapshot } from "./ch-host-client.ts";
 import { ChHarnessCatalog, type ModelSelection } from "./ch-harness-catalog.ts";
 import type { ChItemDeltaEvent, ChThread, ChTurn } from "./ch-thread-view.ts";
+import { EXTERNAL_RESUME_TEXT, RESUME_INSTRUCTION } from "./ch-resume.ts";
 import type { Inspection } from "./harnesses.ts";
 import { nativePermissionView } from "./session-presentation.ts";
 import {
@@ -893,10 +894,15 @@ export class ChSessions {
     const assignments = await timing.measure("projects", () =>
       this.host.projects([...rows.keys()]),
     );
-    const pinnedProjects = assignments.pinnedProjects ?? definitions.pinnedProjects;
+    // Across an empty-catalog fallback, use definitions and assignments from the same read.
+    const projectDefinitions =
+      definitions.nativeProjectsEmpty || assignments.nativeProjectsEmpty
+        ? assignments
+        : definitions;
+    const pinnedProjects = assignments.pinnedProjects ?? projectDefinitions.pinnedProjects;
     const projects = {
       ...assignments,
-      projects: definitions.projects,
+      projects: projectDefinitions.projects,
       ...(pinnedProjects !== undefined ? { pinnedProjects } : {}),
     };
     if (this.closed) return;
@@ -919,7 +925,10 @@ export class ChSessions {
     await this.syncWorkspace(timing, projects);
     if (this.closed) return;
     const projectedSections =
-      threadSections && (!this.workspaces.usesNativeProjects || projects.nativeProjects)
+      threadSections &&
+      (!this.workspaces.usesNativeProjects ||
+        projects.nativeProjects ||
+        projects.nativeProjectsEmpty)
         ? threadSections
         : undefined;
     const before = this.publishedCatalog;
@@ -949,8 +958,8 @@ export class ChSessions {
             (id) => !archived.has(id) && !deletedIds.has(id) && this.publishedCatalog?.has(id),
           ),
         })),
-        definitions.projects,
-        definitions.sectionProjects,
+        projectDefinitions.projects,
+        projectDefinitions.sectionProjects,
         threadSectionsV1,
       );
     } else if (sectionsUnsupported || (threadSections && !threadSectionsV1)) {
@@ -1001,7 +1010,14 @@ export class ChSessions {
         this.workspaces.setReferencePinnedProjects(projects.projects, projects.pinnedProjects);
         return;
       }
-      if (this.workspaces.usesNativeProjects) return;
+      if (this.workspaces.usesNativeProjects) {
+        // A confirmed empty catalog retires the old rows while keeping native mode active.
+        if (projects.nativeProjectsEmpty) {
+          this.workspaces.syncNativeProjects([], groups, {}, new Map());
+          this.workspaces.setReferencePinnedProjects();
+        }
+        return;
+      }
       const references: Array<{ sessionId: string; cwd: string; title?: string }> = [];
       const rootTitles = projectRootTitles(projects.projects);
       const knownProjectRoots = new Set<string>();
@@ -1457,6 +1473,18 @@ export class ChSessions {
     view.log.setProjection(
       "nativeDiscovery",
       !view.thread.parentThreadId && view.thread.canAcceptDirectInput !== false,
+    );
+    const lastTurn = view.thread.turns.at(-1);
+    view.log.setProjection(
+      "codexhostResumableTurnId",
+      !view.thread.parentThreadId &&
+        view.thread.canAcceptDirectInput !== false &&
+        !view.thread.archived &&
+        !view.ownerSnapshot?.activeTurnId &&
+        view.thread.status.type === "idle" &&
+        lastTurn?.status === "interrupted"
+        ? lastTurn.id
+        : null,
     );
     view.log.setProjection("roleSnapshot", this.roleSnapshotOf(view.thread));
     if (view.ownerSnapshot) {
@@ -2516,6 +2544,35 @@ export class ChSessions {
       if (this.drafts.has(id)) return { markdown: "", turnCount: 0 };
       await this.readOwnership(id);
       return readThreadMarkdown(this.host, id);
+    });
+    rpc.register("codexhost/resumeInterruptedTurn", async (args) => {
+      const { sessionId, turnId } = requestOf<{ sessionId: string; turnId: string }>(args);
+      if (typeof sessionId !== "string" || !sessionId || typeof turnId !== "string" || !turnId)
+        throw new RpcError("session/resume-invalid", "Expected a Thread and an interrupted Turn.");
+      const view = await this.view(sessionId);
+      if (view.log.projections.codexhostResumableTurnId !== turnId)
+        throw new RpcError("session/turn-changed", "This Turn is no longer available to resume.");
+      const threadId = view.thread.id;
+      await this.host.request("turn/start", {
+        threadId,
+        turnTrigger: "resume_interrupted_task",
+        ...(this.threads.harnessId(threadId) === "codex"
+          ? {
+              input: [],
+              toolOutput: {
+                namespace: "codexhost",
+                name: "resume_interrupted_task",
+                output: RESUME_INSTRUCTION,
+              },
+            }
+          : {
+              input: [{ type: "text", text: EXTERNAL_RESUME_TEXT, text_elements: [] }],
+            }),
+      });
+      if (view.log.projections.codexhostResumableTurnId === turnId)
+        view.log.setProjection("codexhostResumableTurnId", null);
+      if (!this.realtime) await this.view(threadId).catch(() => undefined);
+      return { accepted: true };
     });
     rpc.register("codexhost/editMessage", async (args) => {
       const request = requestOf<{ sessionId: string; atSeq: number; text: string }>(args);

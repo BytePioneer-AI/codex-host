@@ -688,22 +688,8 @@ fn cleanup_failed_desktop_launch(
     observed_members: &[ProcessSnapshot],
 ) -> Result<(), PlatformError> {
     signal_processes_exact(observed_members, nix::sys::signal::Signal::SIGKILL)?;
-    let _ = launch_process.wait();
+    launch_process.wait()?;
     Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn cleanup_failed_desktop_launch_preserving_conflict(
-    launch_process: &mut Child,
-    observed_members: &[ProcessSnapshot],
-    conflict: PlatformError,
-) -> PlatformError {
-    match cleanup_failed_desktop_launch(launch_process, observed_members) {
-        Ok(()) => conflict,
-        Err(cleanup_error) => PlatformError::Invalid(format!(
-            "{conflict}; additionally failed to clean up this launch: {cleanup_error}"
-        )),
-    }
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -718,16 +704,24 @@ fn rollback_desktop_launch(
     tree: &mut ObservedProcessTree,
     conflict: PlatformError,
 ) -> PlatformError {
-    let observation = match tree.observe() {
-        Ok(confirmed) => {
-            return cleanup_failed_desktop_launch_preserving_conflict(
-                launch_process,
-                &confirmed,
-                conflict,
-            );
-        }
-        Err(error) => error,
-    };
+    // The exact cleanup pass can itself fail before sending any signal.
+    // Do not let either failure bypass the direct child's reap.
+    let rollback = tree
+        .observe()
+        .and_then(|confirmed| cleanup_failed_desktop_launch(launch_process, &confirmed));
+    match rollback {
+        Ok(()) => conflict,
+        Err(error) => finish_incomplete_desktop_rollback(launch_process, tree, conflict, error),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn finish_incomplete_desktop_rollback(
+    launch_process: &mut Child,
+    tree: &mut ObservedProcessTree,
+    conflict: PlatformError,
+    failure: PlatformError,
+) -> PlatformError {
     let helpers = tree.rollback_launch_helpers();
     // An unreaped direct child cannot have its PID reused. Keep the handle
     // until the kernel confirms exit, even when the tree cannot be classified.
@@ -745,7 +739,7 @@ fn rollback_desktop_launch(
         detail.push_str(&format!("; helper cleanup: {error}"));
     }
     PlatformError::Invalid(format!(
-        "{conflict}; incomplete Desktop rollback ({detail}): {observation}"
+        "{conflict}; incomplete Desktop rollback ({detail}): {failure}"
     ))
 }
 
@@ -2182,19 +2176,38 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn cleanup_failure_does_not_hide_an_unmanaged_desktop_conflict() {
-        let launcher = snapshot(10, 1, 10, "/usr/lib/chatgpt/codex-launcher", 100);
-        let result = super::cleanup_failed_desktop_launch_preserving_conflict(
-            &mut Command::new("/bin/true")
+        use nix::errno::Errno;
+        use nix::sys::wait::{WaitPidFlag, waitpid};
+        use nix::unistd::Pid;
+        let worker = || {
+            Command::new("/bin/cat")
+                .stdin(Stdio::piped())
                 .spawn()
-                .expect("spawn cleanup fixture"),
-            std::slice::from_ref(&launcher),
+                .unwrap()
+        };
+        let mut launcher = worker();
+        let mut unrelated = worker();
+        let root = process_snapshot(launcher.id()).unwrap();
+        let mut tree = ObservedProcessTree::new(root.clone());
+        let mut stale = process_snapshot(unrelated.id()).unwrap();
+        stale.started_at_micros += 1;
+        let failure =
+            super::cleanup_failed_desktop_launch(&mut launcher, &[root, stale]).unwrap_err();
+        let result = super::finish_incomplete_desktop_rollback(
+            &mut launcher,
+            &mut tree,
             PlatformError::UnmanagedDesktopConflict,
+            failure,
+        )
+        .to_string();
+        assert!(unrelated.wait().unwrap().success());
+        assert!(result.contains("outside codexhost"), "{result}");
+        assert!(result.contains("was reused before cleanup"), "{result}");
+        let status = waitpid(
+            Pid::from_raw(launcher.id().try_into().unwrap()),
+            Some(WaitPidFlag::WNOHANG),
         );
-        assert!(match result {
-            PlatformError::UnmanagedDesktopConflict => true,
-            PlatformError::Invalid(message) => message.contains("outside codexhost"),
-            _ => false,
-        });
+        assert_eq!(status, Err(Errno::ECHILD));
     }
 
     #[cfg(target_os = "linux")]

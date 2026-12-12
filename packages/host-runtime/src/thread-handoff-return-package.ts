@@ -12,8 +12,10 @@ import {
   cutStartUtf8,
   extractTurn,
   fitTurnToBudget,
+  formatWatchSnapshot,
   MAX_HANDOFF_BYTES,
   utf8ByteLength,
+  type BuildThreadHandoffInput,
 } from "./thread-handoff.js";
 
 export interface ReturnHistory {
@@ -108,6 +110,7 @@ export function buildHandoffReturn(input: {
   histories: ReturnHistory[];
   workspace: string;
   children: HandoffChild[];
+  watchSnapshot?: BuildThreadHandoffInput["watchSnapshot"];
   /** Native forward metadata records the exact source length when it handed off. */
   targetTurnsAtDeparture?: number;
 }) {
@@ -214,11 +217,13 @@ export function buildHandoffReturn(input: {
     (child) =>
       `- ${bound(child.title || child.threadId, 180)} · ${child.harnessId} · ${child.status}: thread://${child.threadId}`,
   );
+  const watchSection = formatWatchSnapshot(input.watchSnapshot, "handback");
   const footer =
     "\n\nWorkspace snapshot:\n" +
     bound(input.workspace, 2200) +
     "\n\nRunning or waiting child Threads:\n" +
     bound(children.join("\n") || "(none)", 2200) +
+    (watchSection ? "\n\n" + watchSection : "") +
     "\n</handoff_context>";
   let remaining = MAX_HANDOFF_BYTES - utf8ByteLength(header + footer);
   const blocks = new Map<number, string>();

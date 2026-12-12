@@ -660,12 +660,8 @@ export interface AppServerHostOptions {
   consoleOpener?: HostConsoleOpener;
   webOpener?: HostWebOpener;
   desktopShellOpener?: HostDesktopShellOpener;
-  handoffNotifications?(
-    source: string,
-    target: string,
-    runningChildren: readonly string[],
-  ): Promise<void>;
-  watchRebindRegistry?: Pick<DelegationControlRegistry, "beginWatchRebind">;
+  handoffNotifications?(source: string, target: string): Promise<void>;
+  watchRebindRegistry?: Pick<DelegationControlRegistry, "beginWatchRebind" | "previewWatchRebind">;
   onDelegationApi?: (api: DelegationControlRegistration) => (() => void) | undefined;
   /** Shared by all Hosts of one runtime; defaults to the bundled snapshot only. */
   modelPrices?: ModelPriceCatalog;
@@ -2062,6 +2058,7 @@ export class AppServerHost {
         }
       },
       changed: (id) => this.clientEvents.changed(id, "codexhost/thread/tree/changed"),
+      ...(options.watchRebindRegistry ? { watchRebindRegistry: options.watchRebindRegistry } : {}),
       ...(options.handoffNotifications ? { notify: options.handoffNotifications } : {}),
       diagnose: (error) => this.#diagnose(error),
     });

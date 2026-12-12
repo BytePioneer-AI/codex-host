@@ -103,7 +103,7 @@ vi.mock("../src/remote-app-server.js", async (importOriginal) => ({
         diagnosticOutput: new PassThrough(),
       });
       const connection = state.hosts.at(-1)!;
-      await connection.handoffNotifications?.("former-owner", "recipient", []);
+      await connection.handoffNotifications?.("former-owner", "recipient");
       const inbox = await state.watches!.watches();
       state.notices = inbox.watches.flatMap((watch) =>
         watch.threadId === "former-owner" && watch.message ? [watch.message] : [],

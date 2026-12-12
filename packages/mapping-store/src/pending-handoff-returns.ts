@@ -57,6 +57,7 @@ const context = z.object({
   lastTurnId: hostTurnIdSchema.optional(),
   legCount: z.int().nonnegative(),
   rebindGroupMembers: z.boolean(),
+  rebindWatches: z.boolean().optional(),
   runningChildren: z.array(z.string()),
   nativeCursor: cursor.optional(),
 });

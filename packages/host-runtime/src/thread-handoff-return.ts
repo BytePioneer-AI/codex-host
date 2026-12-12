@@ -25,6 +25,7 @@ import {
   threadHandoffComponentLinks,
 } from "@codexhost/mapping-store";
 import { ZodError } from "zod";
+import type { DelegationControlRegistry } from "./delegation-control-registry.js";
 import { DelegationControlError } from "./delegation-types.js";
 import { errorMessage, rpcEnvelope } from "./desktop-rpc.js";
 import type { ExternalThreadRepository } from "./external-thread-repository.js";
@@ -51,6 +52,8 @@ async function workspaceSnapshot(cwd: string) {
   return `Branch: ${branch ?? "unavailable"}\nHEAD: ${head ?? "unavailable"}\nChange summary: ${changes === undefined ? "unavailable" : changes || "No tracked changes"}\nStatus: ${status === undefined ? "unavailable" : status || "clean"}`;
 }
 
+type WatchRebindGuard = Awaited<ReturnType<DelegationControlRegistry["beginWatchRebind"]>>;
+
 interface ReturnHost {
   repository: ExternalThreadRepository;
   groups: GroupRoomHost;
@@ -66,7 +69,8 @@ interface ReturnHost {
     operationId: string,
   ): Promise<number | void>;
   changed(threadId: HostThreadId): void;
-  notify?(source: string, target: string, runningChildren: readonly string[]): Promise<void>;
+  watchRebindRegistry?: Pick<DelegationControlRegistry, "beginWatchRebind" | "previewWatchRebind">;
+  notify?(source: string, target: string): Promise<void>;
   diagnose(error: unknown): void;
 }
 
@@ -82,7 +86,7 @@ export const returnMethods = [
 export class ThreadHandoffReturns {
   #writes: Promise<void> = Promise.resolve();
   constructor(private readonly host: ReturnHost) {}
-  write<T>(action: () => Promise<T>): Promise<T> {
+  #write<T>(action: () => Promise<T>): Promise<T> {
     const result = this.#writes.then(action);
     this.#writes = result.then(
       () => {},
@@ -104,7 +108,7 @@ export class ThreadHandoffReturns {
   }
 
   link(params: ThreadHandoffLinkParams) {
-    return this.write(async () => {
+    return this.#write(async () => {
       if (params.sourceThreadId === params.targetThreadId)
         throw new DelegationControlError(
           "INVALID_ARGUMENT",
@@ -121,7 +125,7 @@ export class ThreadHandoffReturns {
   }
 
   unlink(params: ThreadHandoffUnlinkParams) {
-    return this.write(async () => {
+    return this.#write(async () => {
       await this.#requireLocal(params.targetThreadId);
       await this.host.repository.unlinkThreadHandoff(params).catch(mapConflict);
       this.host.changed(params.targetThreadId);
@@ -129,7 +133,14 @@ export class ThreadHandoffReturns {
     });
   }
 
-  async #prepare(params: ThreadHandoffReturnParams) {
+  #watchRegistry() {
+    const registry = this.host.watchRebindRegistry;
+    if (!registry)
+      throw new DelegationControlError("UNSUPPORTED", "Watch rebind registry is unavailable");
+    return registry;
+  }
+
+  async #prepare(params: ThreadHandoffReturnParams, watches?: WatchRebindGuard) {
     const { repository } = this.host;
     const links = threadHandoffComponentLinks(
       params.targetThreadId,
@@ -154,7 +165,7 @@ export class ThreadHandoffReturns {
       histories.push(await this.host.history(id, cutoff));
     }
     const source = histories.find((h) => h.threadId === params.sourceThreadId)!;
-    const [children, workspace, rooms, forward] = await Promise.all([
+    const [children, workspace, rooms, forward, watchSnapshot] = await Promise.all([
       this.host.children(source.threadId),
       workspaceSnapshot(source.cwd),
       this.host.repository.listGroupRooms().catch((error) => {
@@ -166,6 +177,9 @@ export class ThreadHandoffReturns {
       !departure.provider
         ? repository.getThreadHandoff(departure.targetThreadId)
         : null,
+      params.rebindWatches
+        ? (watches?.items ?? this.#watchRegistry().previewWatchRebind(source.threadId))
+        : undefined,
     ]);
     const packet = buildHandoffReturn({
       params,
@@ -173,6 +187,7 @@ export class ThreadHandoffReturns {
       histories,
       workspace,
       children,
+      watchSnapshot,
       ...(forward ? { targetTurnsAtDeparture: forward.totalTurns } : {}),
     });
     const canRebindGroupMembers = rooms.some((room) =>
@@ -186,7 +201,6 @@ export class ThreadHandoffReturns {
     return {
       source,
       target,
-      children,
       revision: handoffChainRevision(links),
       preview: { ...packet, canRebindGroupMembers },
     };
@@ -225,143 +239,168 @@ export class ThreadHandoffReturns {
         ...(pending.context.lastTurnId ? { lastTurnId: pending.context.lastTurnId } : {}),
         legCount: pending.context.legCount,
         canRebindGroupMembers: pending.context.rebindGroupMembers,
+        pendingRebindWatches: pending.context.rebindWatches === true,
       };
     return (await this.#prepare(params)).preview;
   }
 
-  handback(params: ThreadHandoffReturnParams): Promise<ThreadHandoffReturnResult> {
-    return this.write(async () => {
-      const { sourceThreadId, targetThreadId } = params;
-      const release = await this.host.groups.beginGroupHandoffGuard({
-        sourceThreadId,
-        rebindGroupMembers: params.rebindGroupMembers === true,
-      });
-      try {
-        const pending = await this.#pending(params);
-        if (pending) {
-          if (params.lastTurnId === undefined && pending.context.lastTurnId !== undefined) {
-            const source = await this.host.history(sourceThreadId);
-            if (source.turns.at(-1)?.id !== pending.context.lastTurnId)
-              throw new DelegationControlError(
-                "CONFLICT",
-                `Source progress changed. Reopen the handback preview or retry with --last-turn-id ${pending.context.lastTurnId} to publish the previously accepted packet.`,
-              );
-          }
-          if ((params.rebindGroupMembers === true) !== pending.context.rebindGroupMembers)
+  async handback(params: ThreadHandoffReturnParams): Promise<ThreadHandoffReturnResult> {
+    if (!params.rebindWatches) return this.#write(() => this.#handback(params));
+    if (params.sourceThreadId === params.targetThreadId)
+      throw new DelegationControlError(
+        "INVALID_ARGUMENT",
+        "Source and target must be different Threads.",
+      );
+    const registry = this.#watchRegistry();
+    const guards: WatchRebindGuard[] = [];
+    try {
+      // Claim both existing recipients before the write queue so competing handoffs fail fast.
+      const source = await registry.beginWatchRebind(params.sourceThreadId);
+      guards.push(source);
+      guards.push(await registry.beginWatchRebind(params.targetThreadId));
+      return await this.#write(() => this.#handback(params, source));
+    } finally {
+      for (const guard of guards.reverse()) {
+        try {
+          guard.release();
+        } catch (error) {
+          this.host.diagnose(error);
+        }
+      }
+    }
+  }
+
+  async #handback(
+    params: ThreadHandoffReturnParams,
+    watches?: WatchRebindGuard,
+  ): Promise<ThreadHandoffReturnResult> {
+    const { sourceThreadId, targetThreadId } = params;
+    const release = await this.host.groups.beginGroupHandoffGuard({
+      sourceThreadId,
+      rebindGroupMembers: params.rebindGroupMembers === true,
+    });
+    try {
+      const pending = await this.#pending(params);
+      if (pending) {
+        if (params.lastTurnId === undefined && pending.context.lastTurnId !== undefined) {
+          const source = await this.host.history(sourceThreadId);
+          if (source.turns.at(-1)?.id !== pending.context.lastTurnId)
             throw new DelegationControlError(
               "CONFLICT",
-              "Retry the pending handback with its original group seat setting.",
+              `Source progress changed. Reopen the handback preview or retry with --last-turn-id ${pending.context.lastTurnId} to publish the previously accepted packet.`,
             );
-          if (!pending.receipt) {
-            const cursor = pending.context.nativeCursor;
-            const recorded =
-              cursor &&
-              (await this.host
-                .nativeRollout(targetThreadId)
-                .then((file) =>
-                  rolloutContainsHandback(file, cursor, pending.handoffReturn.preview),
-                )
-                .catch(() => false));
-            if (!recorded)
-              throw new DelegationControlError(
-                "CONFLICT",
-                `Codex did not confirm handback ${pending.operationId}. Check thread://${targetThreadId} for the packet shown in the preview. No second injection was attempted.`,
-              );
-          }
-          const position = await this.host.repository.saveThreadHandoffReturn(
-            targetThreadId,
-            pending.handoffReturn,
-            undefined,
-            pending.context,
-            pending.operationId,
-          );
-          return await this.#finish(
-            params,
-            pending.handoffReturn,
-            pending.context.runningChildren,
-            position,
-          );
         }
-        const { source, target, children, preview, revision } = await this.#prepare(params);
-        const { handoffReturn } = preview;
-        const runningChildren = children
-          .filter((child) => child.status === "running")
-          .map((child) => child.threadId);
-        let handbackInjection: number | undefined;
-        const reservations = this.host.reservations;
-        if (reservations.has(sourceThreadId) || reservations.has(targetThreadId))
-          throw new DelegationControlError("THREAD_BUSY", "A handback is already in progress.");
-        const released = Promise.withResolvers<void>();
-        reservations.set(sourceThreadId, released.promise);
-        reservations.set(targetThreadId, released.promise);
-        try {
-          // History reads, worktree inspection and fsync can span a Turn transition.
-          const [currentSource, currentTarget] = await Promise.all([
-            this.host.history(sourceThreadId),
-            this.host.history(targetThreadId),
-          ]);
-          if (currentTarget.archived || currentTarget.busy || currentSource.busy)
+        if ((params.rebindGroupMembers === true) !== pending.context.rebindGroupMembers)
+          throw new DelegationControlError(
+            "CONFLICT",
+            "Retry the pending handback with its original group seat setting.",
+          );
+        if ((params.rebindWatches === true) !== (pending.context.rebindWatches === true))
+          throw new DelegationControlError(
+            "CONFLICT",
+            "Retry the pending handback with its original watch transfer setting.",
+          );
+        if (!pending.receipt) {
+          const cursor = pending.context.nativeCursor;
+          const recorded =
+            cursor &&
+            (await this.host
+              .nativeRollout(targetThreadId)
+              .then((file) => rolloutContainsHandback(file, cursor, pending.handoffReturn.preview))
+              .catch(() => false));
+          if (!recorded)
             throw new DelegationControlError(
-              "THREAD_BUSY",
-              "The source or target changed while preparing the handback. Reopen the preview.",
+              "CONFLICT",
+              `Codex did not confirm handback ${pending.operationId}. Check thread://${targetThreadId} for the packet shown in the preview. No second injection was attempted.`,
             );
-          for (const [before, now] of [
-            [source, currentSource],
-            [target, currentTarget],
-          ] as const) {
-            if (
-              before.turns.length !== now.turns.length ||
-              before.turns.at(-1)?.id !== now.turns.at(-1)?.id ||
-              before.turns.at(-1)?.status !== now.turns.at(-1)?.status
-            )
-              throw new DelegationControlError(
-                "CONFLICT",
-                "Thread history changed while preparing the handback. Reopen the preview.",
-              );
-          }
-          const nativeCursor =
-            target.harnessId === "codex"
-              ? await this.host
-                  .nativeRollout(targetThreadId)
-                  .then(handbackRolloutCursor)
-                  .catch(() => undefined)
-              : undefined;
-          handbackInjection = await this.host.repository.saveThreadHandoffReturn(
-            targetThreadId,
-            handoffReturn,
-            (operationId) =>
-              this.host.inject(
-                target,
-                handoffReturn.preview,
-                params.rebindGroupMembers === true,
-                operationId,
-              ),
-            {
-              chainRevision: revision,
-              legCount: preview.legCount,
-              lastTurnId: preview.lastTurnId,
-              runningChildren,
-              rebindGroupMembers: params.rebindGroupMembers === true,
-              nativeCursor,
-            },
-          );
-        } finally {
-          reservations.delete(sourceThreadId);
-          reservations.delete(targetThreadId);
-          released.resolve();
         }
-        return await this.#finish(params, handoffReturn, runningChildren, handbackInjection);
-      } finally {
-        release();
+        const position = await this.host.repository.saveThreadHandoffReturn(
+          targetThreadId,
+          pending.handoffReturn,
+          undefined,
+          pending.context,
+          pending.operationId,
+        );
+        return await this.#finish(params, pending.handoffReturn, position, watches);
       }
-    });
+      const { source, target, preview, revision } = await this.#prepare(params, watches);
+      const { handoffReturn } = preview;
+      let handbackInjection: number | undefined;
+      const reservations = this.host.reservations;
+      if (reservations.has(sourceThreadId) || reservations.has(targetThreadId))
+        throw new DelegationControlError("THREAD_BUSY", "A handback is already in progress.");
+      const released = Promise.withResolvers<void>();
+      reservations.set(sourceThreadId, released.promise);
+      reservations.set(targetThreadId, released.promise);
+      try {
+        // History reads, worktree inspection and fsync can span a Turn transition.
+        const [currentSource, currentTarget] = await Promise.all([
+          this.host.history(sourceThreadId),
+          this.host.history(targetThreadId),
+        ]);
+        if (currentTarget.archived || currentTarget.busy || currentSource.busy)
+          throw new DelegationControlError(
+            "THREAD_BUSY",
+            "The source or target changed while preparing the handback. Reopen the preview.",
+          );
+        for (const [before, now] of [
+          [source, currentSource],
+          [target, currentTarget],
+        ] as const) {
+          if (
+            before.turns.length !== now.turns.length ||
+            before.turns.at(-1)?.id !== now.turns.at(-1)?.id ||
+            before.turns.at(-1)?.status !== now.turns.at(-1)?.status
+          )
+            throw new DelegationControlError(
+              "CONFLICT",
+              "Thread history changed while preparing the handback. Reopen the preview.",
+            );
+        }
+        const nativeCursor =
+          target.harnessId === "codex"
+            ? await this.host
+                .nativeRollout(targetThreadId)
+                .then(handbackRolloutCursor)
+                .catch(() => undefined)
+            : undefined;
+        handbackInjection = await this.host.repository.saveThreadHandoffReturn(
+          targetThreadId,
+          handoffReturn,
+          (operationId) =>
+            this.host.inject(
+              target,
+              handoffReturn.preview,
+              params.rebindGroupMembers === true,
+              operationId,
+            ),
+          {
+            chainRevision: revision,
+            legCount: preview.legCount,
+            lastTurnId: preview.lastTurnId,
+            // Older journals require this list for their former copy-on-return behavior.
+            runningChildren: [],
+            rebindGroupMembers: params.rebindGroupMembers === true,
+            rebindWatches: params.rebindWatches === true,
+            nativeCursor,
+          },
+        );
+      } finally {
+        reservations.delete(sourceThreadId);
+        reservations.delete(targetThreadId);
+        released.resolve();
+      }
+      return await this.#finish(params, handoffReturn, handbackInjection, watches);
+    } finally {
+      release();
+    }
   }
 
   async #finish(
     params: ThreadHandoffReturnParams,
     handoffReturn: ThreadHandoffReturnMetadata,
-    runningChildren: readonly string[],
     handbackInjection: number | undefined,
+    watches?: WatchRebindGuard,
   ): Promise<ThreadHandoffReturnResult> {
     const { sourceThreadId, targetThreadId } = params;
     this.host.changed(targetThreadId);
@@ -382,9 +421,17 @@ export class ThreadHandoffReturns {
         result.groupRebindFailures = [{ message: errorMessage(error) }];
       }
     }
-    await this.host
-      .notify?.(sourceThreadId, targetThreadId, runningChildren)
-      .catch(this.host.diagnose);
+    if (watches) {
+      try {
+        Object.assign(result, await watches.apply(targetThreadId));
+      } catch (error) {
+        this.host.diagnose(error);
+        result.watchRebindFailures = [
+          { message: errorMessage(error).trim() || "Watch rebind failed" },
+        ];
+      }
+    }
+    await this.host.notify?.(sourceThreadId, targetThreadId).catch(this.host.diagnose);
     return result;
   }
 

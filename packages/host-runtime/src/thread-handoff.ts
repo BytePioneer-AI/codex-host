@@ -303,9 +303,12 @@ function formatPlanSection(
   return body ? `${heading}${body}` : "";
 }
 
-function formatWatchSnapshot(items: BuildThreadHandoffInput["watchSnapshot"]): string {
-  if (!items?.length) return "";
-  let section = `## Watch snapshot (proposed takeover at handoff)
+export function formatWatchSnapshot(
+  items: BuildThreadHandoffInput["watchSnapshot"],
+  operation: "handoff" | "handback" = "handoff",
+): string {
+  if (!items || (!items.length && operation === "handoff")) return "";
+  let section = `## Watch snapshot (proposed takeover at ${operation})
 Entries: ${items.length}`;
   let bytes = utf8ByteLength(section);
   const omission = (remaining: number) => (remaining ? `\n${remaining} omitted` : "");

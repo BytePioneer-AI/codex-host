@@ -704,8 +704,7 @@ export async function runHostRuntime(input: {
           closeMappingStoreOnExit: false,
           officialRuntimeScope,
           accountControl,
-          handoffNotifications: (source, target, children) =>
-            registry.handoffNotifications(source, target, children),
+          handoffNotifications: registry.handoffNotifications.bind(registry),
           onDelegationApi: (api) => {
             sharedDelegation = api;
             return registry.register(api, { harnessCatalog: true });

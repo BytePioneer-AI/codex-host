@@ -4,6 +4,7 @@ import path from "node:path";
 import { MappingStore, UnconfirmedHandoffInjection } from "@codexhost/mapping-store";
 import { harnessIdSchema, hostThreadIdSchema, hostTurnIdSchema } from "@codexhost/shared-contracts";
 import { expect, it } from "vitest";
+import { DelegationControlRegistry } from "../src/delegation-control-registry.js";
 import { ExternalThreadRepository } from "../src/external-thread-repository.js";
 import { GroupRoomHost } from "../src/group-room-host.js";
 import { ThreadHandoffReturns } from "../src/thread-handoff-return.js";
@@ -18,7 +19,7 @@ it.each(["lost injection reply", "failed link rename"] as const)(
     const firstTurn = hostTurnIdSchema.parse("first-turn");
     const nextTurn = hostTurnIdSchema.parse("next-turn");
     const sent: string[] = [];
-    const notified: string[] = [];
+    const notified: string[][] = [];
     const packet = (text: string) =>
       JSON.stringify({
         type: "response_item",
@@ -51,7 +52,9 @@ it.each(["lost injection reply", "failed link rename"] as const)(
         changed() {},
         diagnose() {},
       });
+      const watches = new DelegationControlRegistry();
       const service = new ThreadHandoffReturns({
+        watchRebindRegistry: watches,
         repository,
         groups,
         reservations: new Map(),
@@ -86,8 +89,8 @@ it.each(["lost injection reply", "failed link rename"] as const)(
           await mkdir(linksFile);
         },
         changed() {},
-        notify: async (_source, _target, children) => {
-          notified.push(...children);
+        notify: async (source, target) => {
+          notified.push([source, target]);
         },
         diagnose() {},
       });
@@ -95,12 +98,19 @@ it.each(["lost injection reply", "failed link rename"] as const)(
         repository,
         service,
         close: async () => {
+          await watches.close();
           groups.close();
           if (!shared) await repository.close();
         },
       };
     };
-    const params = { sourceThreadId: successor, targetThreadId: original, lastTurnId: firstTurn };
+    const rebindWatches = failure === "failed link rename";
+    const params = {
+      sourceThreadId: successor,
+      targetThreadId: original,
+      lastTurnId: firstTurn,
+      rebindWatches,
+    };
     let runtime = await start();
     try {
       await runtime.service.link({
@@ -153,7 +163,11 @@ it.each(["lost injection reply", "failed link rename"] as const)(
       await expect(runtime.service.handback(params)).rejects.toMatchObject({ code: "CONFLICT" });
       await runtime.service.unlink({ targetThreadId: other, provider: "example-plugin" });
 
-      const frozen = await runtime.service.preview(params);
+      const frozen = await runtime.service.preview({ ...params, rebindWatches: !rebindWatches });
+      expect(frozen).toMatchObject({ pendingRebindWatches: rebindWatches });
+      await expect(
+        runtime.service.handback({ ...params, rebindWatches: !rebindWatches }),
+      ).rejects.toMatchObject({ code: "CONFLICT" });
       const secondHost = await start(runtime.repository);
       try {
         const attempts = await Promise.allSettled([
@@ -168,7 +182,7 @@ it.each(["lost injection reply", "failed link rename"] as const)(
       }
       expect((await runtime.service.chain({ threadId: original })).headThreadId).toBe(original);
       expect(sent).toHaveLength(1);
-      expect(notified).toEqual(["child"]);
+      expect(notified).toEqual([[successor, original]]);
     } finally {
       await runtime.close();
       await rm(directory, { recursive: true, force: true });

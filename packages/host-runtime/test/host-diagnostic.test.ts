@@ -532,4 +532,31 @@ describe("Host diagnostic formatting", () => {
   ])("ends a URL at a comma-joined URL and redacts its credentials in %s", (input, expected) => {
     expect(formatHostDiagnostic(new Error(input))).toBe(expected);
   });
+
+  it.each([
+    ['Authorization: ["Bearer synthetic-bearer-value"]', "Authorization: [redacted]"],
+    ["Authorization: [ 'Bearer synthetic-bearer-value' ]", "Authorization: [redacted]"],
+    [
+      '{"Authorization":["Bearer a\\"b]c","Basic synthetic-basic-value"],"ok":1}',
+      '{"Authorization":[redacted],"ok":1}',
+    ],
+    [
+      '{"err":"Authorization: [\\"Bearer synthetic-bearer-value\\"]"}',
+      '{"err":"Authorization: [redacted]"}',
+    ],
+    [
+      'connect https://example.invalid;Authorization=["Bearer synthetic-bearer-value"]?email=private-value',
+      "connect https://example.invalid;Authorization=[redacted]?email=[redacted]",
+    ],
+    [
+      'connect https://example.invalid/Authorization=["Bearer synthetic-bearer-value"]',
+      "connect https://example.invalid/Authorization=[redacted]",
+    ],
+    [
+      "Authorization: [unclosed next [tag] state=ok",
+      "Authorization: [redacted] next [tag] state=ok",
+    ],
+  ])("redacts bracketed credential arrays in %s", (input, expected) => {
+    expect(formatHostDiagnostic(new Error(input))).toBe(expected);
+  });
 });

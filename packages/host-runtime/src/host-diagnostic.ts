@@ -19,14 +19,18 @@ const CREDENTIAL_KIND = String.raw`(?:api[-_]?key|(?:(?:access|auth|refresh)[-_]
 const CREDENTIAL_NAME = String.raw`(?:[\w-]*[-_])?${CREDENTIAL_KIND}`;
 const CREDENTIAL_SCHEME = String.raw`(?:(?:Bearer|Basic|Token)\s+)?`;
 const QUOTED_CREDENTIAL_VALUE = String.raw`(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')`;
-const CREDENTIAL_VALUE = String.raw`${CREDENTIAL_SCHEME}(?:${QUOTED_CREDENTIAL_VALUE}|[^\s,;]+)`;
+// Keep bracketed header/JSON arrays (e.g. Authorization: ["Bearer ..."]) single-level outside
+// quotes so an unclosed `[` stops at the next `[` instead of rescanning or swallowing later logs.
+const ARRAY_CREDENTIAL_VALUE = String.raw`\[(?:${QUOTED_CREDENTIAL_VALUE}|\\.|[^\[\]"'\\])*\]`;
+const SPANNED_CREDENTIAL_VALUE = String.raw`(?:${QUOTED_CREDENTIAL_VALUE}|${ARRAY_CREDENTIAL_VALUE})`;
+const CREDENTIAL_VALUE = String.raw`${CREDENTIAL_SCHEME}(?:${SPANNED_CREDENTIAL_VALUE}|[^\s,;]+)`;
 // Try the unbounded name and scheme patterns only at the start of a token.
 const FLAG_ARGUMENT = String.raw`(?=[\w-]*--)[\w-]*[-_]${CREDENTIAL_KIND}(?:=|\s+)`;
 const CREDENTIAL_ASSIGNMENT = String.raw`((?<![\w-])(?:${FLAG_ARGUMENT}|${CREDENTIAL_NAME}\s*[:=]\s*)|["']${CREDENTIAL_NAME}["']\s*:\s*)`;
 const CREDENTIAL_ARGUMENT = String.raw`${CREDENTIAL_ASSIGNMENT}${CREDENTIAL_VALUE}`;
 const SENSITIVE_ARGUMENT = new RegExp(CREDENTIAL_ARGUMENT, "giu");
-const QUOTED_SENSITIVE_ARGUMENT = new RegExp(
-  `${CREDENTIAL_ASSIGNMENT}${CREDENTIAL_SCHEME}${QUOTED_CREDENTIAL_VALUE}`,
+const SPANNED_SENSITIVE_ARGUMENT = new RegExp(
+  `${CREDENTIAL_ASSIGNMENT}${CREDENTIAL_SCHEME}${SPANNED_CREDENTIAL_VALUE}`,
   "giu",
 );
 // Consume punctuation before the first possible scheme while keeping credential assignments first.
@@ -259,7 +263,7 @@ function redactDiagnosticUrl(
 }
 
 function redactDiagnostic(text: string): string {
-  const quotedSpans = Array.from(text.matchAll(QUOTED_SENSITIVE_ARGUMENT), (match) => ({
+  const quotedSpans = Array.from(text.matchAll(SPANNED_SENSITIVE_ARGUMENT), (match) => ({
     start: match.index,
     end: match.index + match[0].length,
   }));

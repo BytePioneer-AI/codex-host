@@ -288,19 +288,30 @@ export class DesktopChHostClient implements ChHostClient {
       throw new RpcError("host/method-unavailable", `Unsupported CH method: ${method}`);
     const client = await this.connect();
     // JSON literals only, never interpolate a path, model ID or user message as executable code.
-    const expression = `(async () => { const route = window.__codexhostHostRoutingV1?.forHost('local'); if (!route) return {ok:false,error:'Local Host unavailable'}; try { return {ok:true,value:await route.manager.sendRequest(${JSON.stringify(method)},${JSON.stringify(params)})}; } catch(error) { return {ok:false,error:String(error?.message ?? error),code:error?.code ?? error?.jsonRpcCode,domainCode:error?.data?.code}; } })()`;
+    const expression = `(async () => {
+      const route = window.__codexhostHostRoutingV1?.forHost('local');
+      if (!route) return {ok:false,error:'Local Host unavailable'};
+      try {
+        return {ok:true,value:await route.manager.sendRequest(${JSON.stringify(method)},${JSON.stringify(params)})};
+      } catch(error) {
+        const data = error?.data;
+        return {ok:false,error:String(error?.message ?? error),code:error?.code ?? error?.jsonRpcCode,
+          data:{code:typeof data?.code==='string' ? data.code : undefined, notStarted:data?.notStarted===true,
+            published:data?.published===true, retryable:data?.retryable===true}};
+      }
+    })()`;
     try {
       const reply = await client.evaluate<{
         ok: boolean;
         value?: T;
         error?: string;
         code?: number;
-        domainCode?: unknown;
+        data?: unknown;
       }>(expression);
       if (!reply.ok)
         throw new RpcError("host/rejected", reply.error ?? "CH rejected the operation.", {
           ...(reply.code !== undefined && { hostCode: reply.code }),
-          ...handoffReturnErrorData(method, { code: reply.domainCode }),
+          ...(confirmedBusyTurnRejection(reply.data) ?? handoffReturnErrorData(method, reply.data)),
         });
       return reply.value as T;
     } catch (error) {
@@ -407,7 +418,7 @@ export async function createChHostClient(
       const data = error instanceof Error && "data" in error ? error.data : undefined;
       throw new RpcError(code === -32094 ? "host/resync" : "host/rejected", message, {
         ...(code !== undefined && { hostCode: code }),
-        ...(handoffReturnErrorData(method, data) ?? confirmedBusyTurnRejection(data)),
+        ...(confirmedBusyTurnRejection(data) ?? handoffReturnErrorData(method, data)),
       });
     }
   }

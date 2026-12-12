@@ -26,6 +26,7 @@ import {
   PEER_DELEGATION_CHANNEL_METHOD,
   PEER_WATCH_NUDGE_METHOD,
   PEER_INPUT_ORIGIN_PARAM,
+  handoffReturnErrorData,
   RELATED_THREADS_HOST_READ_METHOD,
   PRODUCT_TELEMETRY_SET_METHOD,
   PRODUCT_TELEMETRY_SIGNAL_METHOD,
@@ -85,6 +86,7 @@ export async function serveChClientGateway(
     });
     return;
   }
+  let rpcMethod: string | undefined;
   try {
     const url = new URL(request.url ?? "/", "http://localhost");
     const route = url.pathname.slice("/api/ch".length);
@@ -289,6 +291,7 @@ export async function serveChClientGateway(
           peerInputParams(request.headers[PEER_INPUT_HEADER], params.clientUserMessageId),
         );
       }
+      rpcMethod = input.method;
       const result = await channel.request(input.method, params);
       if (input.method === HARNESS_ENABLEMENT_GET_METHOD) {
         const inventory = harnessEnablementGetResultSchema.parse(result);
@@ -310,7 +313,10 @@ export async function serveChClientGateway(
         : error instanceof Error && "code" in error
           ? error.code
           : undefined;
-    const data = error instanceof RpcError && confirmedBusyTurnRejection(error.details);
+    const data =
+      error instanceof RpcError &&
+      (confirmedBusyTurnRejection(error.details) ??
+        handoffReturnErrorData(rpcMethod, error.details));
     await reply(400, {
       error: {
         code: typeof code === "number" ? code : -32603,

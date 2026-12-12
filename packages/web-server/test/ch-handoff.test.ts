@@ -778,7 +778,7 @@ it("classifies both Peer input routes at the receiver and preserves direct priva
   );
 });
 
-it("forwards only a confirmed pre-dispatch busy receipt to a Peer", async (t) => {
+it("forwards confirmed busy and published handback receipts only for the matching public RPC", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "peer-busy-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const epoch = randomUUID();
@@ -817,11 +817,11 @@ it("forwards only a confirmed pre-dispatch busy receipt to a Peer", async (t) =>
   });
   const host = await createChHostClient({ directory });
   t.after(() => host.close());
-  const submit = () =>
+  const submit = (method = "turn/start") =>
     peerInputRequest(
       "/api/ch/v1/rpc",
       {
-        method: "turn/start",
+        method,
         params: { threadId: "worker", input: [] },
       },
       "group",
@@ -834,4 +834,8 @@ it("forwards only a confirmed pre-dispatch busy receipt to a Peer", async (t) =>
   });
   data = { code: "THREAD_BUSY", notStarted: false };
   assert.deepEqual((await submit()).error, { code: -32072, message: "Original message" });
+  const published = { code: "DELEGATION_FAILED", published: true, retryable: true };
+  data = { ...published, diagnostic: "internal detail" };
+  assert.deepEqual((await submit(THREAD_HANDOFF_RETURN_METHOD)).error.data, published);
+  assert.equal((await submit()).error.data, undefined);
 });

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { it, type TestContext } from "node:test";
 import {
   CLIENT_THREAD_SECTION_MUTATIONS,
+  THREAD_HANDOFF_RETURN_METHOD,
   RELATED_THREADS_HOST_READ_METHOD,
   RELATED_THREADS_READ_METHOD,
 } from "@codexhost/shared-contracts";
@@ -182,6 +183,68 @@ it("preserves a handback error code across the Host channel without exposing unr
     assert.deepEqual(result.error.details, { hostCode: -32000 });
   }
 });
+
+const publishedHandback = { code: "DELEGATION_FAILED", published: true, retryable: true };
+const confirmedBusy = { code: "THREAD_BUSY", notStarted: true };
+const retryableOutage = { code: "RUNTIME_UNREACHABLE", retryable: true };
+for (const [name, cases] of [
+  [
+    "a retryable handback admission outage",
+    [
+      [THREAD_HANDOFF_RETURN_METHOD, { ...retryableOutage, published: true }, retryableOutage],
+      [THREAD_HANDOFF_RETURN_METHOD, { ...retryableOutage, retryable: false }, {}],
+      ["turn/start", retryableOutage, {}],
+    ],
+  ],
+  [
+    "a published handback",
+    [
+      [THREAD_HANDOFF_RETURN_METHOD, publishedHandback, publishedHandback],
+      [THREAD_HANDOFF_RETURN_METHOD, { ...publishedHandback, published: false }, {}],
+      [THREAD_HANDOFF_RETURN_METHOD, { ...publishedHandback, retryable: false }, {}],
+      ["turn/start", publishedHandback, {}],
+    ],
+  ],
+  [
+    "a confirmed pre-dispatch busy rejection",
+    [
+      ["turn/start", confirmedBusy, confirmedBusy],
+      [THREAD_HANDOFF_RETURN_METHOD, confirmedBusy, confirmedBusy],
+      ["turn/start", { ...confirmedBusy, notStarted: false }, {}],
+    ],
+  ],
+] as const) {
+  it(`preserves ${name} on the service and legacy CDP transports`, async (t) => {
+    const host = new FakeChHost();
+    const cdp = await startFakeChDebugger(host);
+    const client = await createChHostClient({ cdp: cdp.endpoint });
+    t.after(async () => {
+      client.close();
+      await cdp.close();
+    });
+    const { client: serviceClient, host: serviceHost } = await channelFixture(t);
+    for (const [target, transport] of [
+      [host, client],
+      [serviceHost, serviceClient],
+    ] as const) {
+      let wire: Record<string, unknown> = {};
+      t.mock.method(target, "request", async () => {
+        throw Object.assign(new Error("Host diagnostic"), {
+          code: -32000,
+          data: { ...wire, diagnostic: "internal detail" },
+        });
+      });
+      for (const [method, data, expected] of cases) {
+        wire = data;
+        await assert.rejects(transport.request(method, {}), (error: unknown) => {
+          assert.ok(error instanceof Error && "details" in error);
+          assert.deepEqual(error.details, { hostCode: -32000, ...expected });
+          return true;
+        });
+      }
+    }
+  });
+}
 
 const relatedRequest = {
   hostId: "local",

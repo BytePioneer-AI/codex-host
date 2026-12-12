@@ -294,8 +294,8 @@ export class HostClientChannel {
       const error = jsonRpcErrorSchema.safeParse(value.error);
       if (error.success) {
         const data =
-          handoffReturnErrorData(method, error.data.data) ??
-          confirmedBusyTurnRejection(error.data.data);
+          confirmedBusyTurnRejection(error.data.data) ??
+          handoffReturnErrorData(method, error.data.data);
         throw Object.assign(new Error(error.data.message), {
           code: error.data.code,
           ...(data && { data }),

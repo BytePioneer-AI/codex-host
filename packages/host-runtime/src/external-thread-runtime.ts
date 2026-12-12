@@ -614,13 +614,22 @@ export class ExternalThreadRuntime {
     });
   }
 
-  #withLifecycle<T>(threadId: string, operation: () => Promise<T>): Promise<T> {
+  #withLifecycle<T>(
+    threadId: string,
+    operation: () => Promise<T>,
+    options?: { retryFailedRelease?: boolean },
+  ): Promise<T> {
     return this.#lifecycle.run(threadId, async () => {
       // Idle release may already own the Session. New idle releases are excluded by busy().
       await this.idleRelease.waitForClose(threadId);
       const thread = this.#threads.get(threadId);
       const failure = thread && this.idleRelease.failure(thread);
-      if (thread && failure && !(await this.idleRelease.retryFailedRelease(thread))) {
+      if (
+        options?.retryFailedRelease !== false &&
+        thread &&
+        failure &&
+        !(await this.idleRelease.retryFailedRelease(thread))
+      ) {
         throw new ExternalSessionReleaseError(undefined, failure);
       }
       return operation();
@@ -1137,6 +1146,7 @@ export class ExternalThreadRuntime {
           }
           return { kind: "ephemeral-needed" };
         },
+        { retryFailedRelease: !options?.readOnlyProjection },
       );
       if (initial.kind !== "ephemeral-needed") return initial;
       // Acquire the restore slot outside the per-Thread lifecycle lane so gate saturation or

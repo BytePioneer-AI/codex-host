@@ -511,4 +511,25 @@ describe("Host diagnostic formatting", () => {
   ])("redacts credentials and URL values in %s", (input, expected) => {
     expect(formatHostDiagnostic(new Error(input))).toBe(expected);
   });
+
+  it.each([
+    [
+      "connect https://one.example/path,https://alice:synthetic-secret@two.example/path",
+      "connect https://one.example/path,https://two.example/path",
+    ],
+    [
+      "connect https://one.example/path;HTTPS://alice:synthetic-secret@two.example/path",
+      "connect https://one.example/path;HTTPS://two.example/path",
+    ],
+    [
+      'https://one.example/a;token="secret",HTTPS://alice:synthetic-secret@two.example/x?y=1',
+      "https://one.example/a;token=[redacted],HTTPS://two.example/x?y=[redacted]",
+    ],
+    [
+      "https://one.example/path?next=https://alice:synthetic-secret@two.example/path",
+      "https://one.example/path?next=[redacted]",
+    ],
+  ])("ends a URL at a comma-joined URL and redacts its credentials in %s", (input, expected) => {
+    expect(formatHostDiagnostic(new Error(input))).toBe(expected);
+  });
 });

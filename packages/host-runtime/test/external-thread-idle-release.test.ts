@@ -1300,6 +1300,30 @@ describe("external Thread idle release", () => {
     f.idle.stop();
   });
 
+  it("keeps a failed close out of a read-only projection while an ordinary read still retries it", async () => {
+    const f = await fixture();
+    f.close.mockRejectedValue(new Error("close failed"));
+    await f.idle.releaseIdle();
+    expect(f.idle.list()).toMatchObject([
+      { threadId: f.id, state: "failed", reason: "closeFailed" },
+    ]);
+    const failedCloses = f.close.mock.calls.length;
+
+    expect(await f.runtime.readCold(f.id, { readOnlyProjection: true })).toEqual({
+      kind: "unsupported",
+    });
+    expect(f.close).toHaveBeenCalledTimes(failedCloses);
+    expect(f.onClosed).not.toHaveBeenCalled();
+    expect(f.runtime.get(f.id)).toBe(f.thread);
+
+    expect(await f.runtime.readCold(f.id)).toMatchObject({
+      kind: "error",
+      error: { code: -32075 },
+    });
+    expect(f.close).toHaveBeenCalledTimes(failedCloses + 1);
+    f.idle.stop();
+  });
+
   it("keeps list() blocker precedence: running over persistence, identity, operation and background", async () => {
     const f = await fixture();
     f.canRelease.mockReturnValue(false);

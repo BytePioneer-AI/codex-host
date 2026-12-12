@@ -34,6 +34,7 @@ const URL_SCHEME = String.raw`(?<![a-z\d+.-])(?:[+\d.-]|(?<=\w)[a-z])*(\b(?!${CR
 const DIAGNOSTIC_TOKEN = new RegExp(`${CREDENTIAL_ARGUMENT}|${URL_SCHEME}`, "giu");
 const URL_ADJACENT_ASSIGNMENT = new RegExp(CREDENTIAL_ASSIGNMENT, "iuy");
 const URL_ADJACENT_SCHEME = /(?:Bearer|Basic|Token)\s+/iuy;
+const URL_ADJACENT_URL = new RegExp(URL_SCHEME, "iuy");
 const URL_QUOTES = new Set(["'", '"', "`"]);
 const URL_HOST_START = /[^/?#@\s<>'"`(),;:]/u;
 const QUOTE_END_FOLLOWERS = new Set([",", ";", ")", "]", "}"]);
@@ -41,7 +42,7 @@ const QUOTE_END_FOLLOWERS = new Set([",", ";", ")", "]", "}"]);
 // text cannot contain a tab, and it is removed before the URL leaves the scan.
 const HIDDEN_VALUE = "[redacted]\t";
 // Locates the next URL scheme after a hidden quoted value.
-const URL_NEXT_SCHEME = new RegExp(URL_SCHEME, "gu");
+const URL_NEXT_SCHEME = new RegExp(URL_SCHEME, "giu");
 
 function redactUrlParameters(parameters: string): string {
   return parameters.replace(/(^[?#]|&)([^&]*)/gu, (_, separator: string, parameter: string) => {
@@ -174,6 +175,13 @@ function redactDiagnosticUrl(
     }
     if (!",;?&#/".includes(separator)) continue;
     const start = i + 1;
+    if (!inParameters && (separator === "," || separator === ";")) {
+      URL_ADJACENT_URL.lastIndex = start;
+      if (URL_ADJACENT_URL.test(text)) {
+        end = i;
+        break;
+      }
+    }
     URL_ADJACENT_ASSIGNMENT.lastIndex = start;
     const assignment = URL_ADJACENT_ASSIGNMENT.exec(text);
     if (!assignment) continue;

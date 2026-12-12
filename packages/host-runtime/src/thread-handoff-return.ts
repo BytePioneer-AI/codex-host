@@ -47,7 +47,7 @@ async function workspaceSnapshot(cwd: string) {
 interface ReturnHost {
   repository: ExternalThreadRepository;
   groups: GroupRoomHost;
-  reservations: Set<string>;
+  reservations: Map<string, Promise<void>>;
   local(threadId: HostThreadId): Promise<boolean>;
   history(threadId: HostThreadId, cutoffMs?: number): Promise<ReturnHistory>;
   children(threadId: HostThreadId): Promise<HandoffChild[]>;
@@ -191,8 +191,9 @@ export class ThreadHandoffReturns {
         const reservations = this.host.reservations;
         if (reservations.has(sourceThreadId) || reservations.has(targetThreadId))
           throw new DelegationControlError("THREAD_BUSY", "A handback is already in progress.");
-        reservations.add(sourceThreadId);
-        reservations.add(targetThreadId);
+        const released = Promise.withResolvers<void>();
+        reservations.set(sourceThreadId, released.promise);
+        reservations.set(targetThreadId, released.promise);
         try {
           // History reads, worktree inspection and fsync can span a Turn transition.
           const [currentSource, currentTarget] = await Promise.all([
@@ -232,6 +233,7 @@ export class ThreadHandoffReturns {
         } finally {
           reservations.delete(sourceThreadId);
           reservations.delete(targetThreadId);
+          released.resolve();
         }
         this.host.changed(targetThreadId);
         this.host.changed(sourceThreadId);

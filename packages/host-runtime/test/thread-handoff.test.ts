@@ -13,6 +13,7 @@ import {
   THREAD_HANDOFF_RETURN_PREVIEW_METHOD,
   THREAD_HANDOFF_LINK_METHOD,
   THREAD_HANDOFF_CHAIN_METHOD,
+  THREAD_QUEUE_START_IF_EMPTY_PARAM,
   threadHandoffReturnResultSchema,
   harnessCommandDescriptorSchema,
   harnessIdSchema,
@@ -707,6 +708,66 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
       fixture.mappingStore.getThreadHandoff?.(hostThreadIdSchema.parse(parsed.threadId)),
     ).resolves.toBeNull();
   });
+
+  it.each(["commits", "rejects"] as const)(
+    "starts queued external input once the handback %s and releases the reservation",
+    async (outcome) => {
+      const fixture = createFixture();
+      cleanups.push(() => stopFixture(fixture));
+      const target = await startExternalThread(fixture, "codexhost/pi-native", 1);
+      await completePiTurn(fixture, target, 2);
+      const transfer = await callDesktop(fixture, 3, THREAD_HANDOFF_METHOD, {
+        sourceThreadId: target,
+        targetHarnessId: "pi",
+      });
+      const { threadId: source } = threadHandoffResultSchema.parse(transfer.result);
+      await completePiTurn(fixture, source, 4, 1);
+      const writing = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const append = fixture.mappingStore.appendPendingInjectedText.bind(fixture.mappingStore);
+      vi.spyOn(fixture.mappingStore, "appendPendingInjectedText").mockImplementationOnce(
+        async (...args) => {
+          writing.resolve();
+          await release.promise;
+          if (outcome === "rejects") throw new Error("Synthetic write failure");
+          return append(...args);
+        },
+      );
+      const returning = callDesktop(fixture, 5, THREAD_HANDOFF_RETURN_METHOD, {
+        sourceThreadId: source,
+        targetThreadId: target,
+      });
+      try {
+        await writing.promise;
+        const queued = await callDesktop(fixture, 6, "thread/queue/add", {
+          threadId: target,
+          input: [{ type: "text", text: "Follow up after handback" }],
+          [THREAD_QUEUE_START_IF_EMPTY_PARAM]: true,
+        });
+        expect(queued.result).toHaveProperty("queuedSubmission");
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      } finally {
+        release.resolve();
+      }
+      const result = await returning;
+      expect(result).toHaveProperty(outcome === "commits" ? "result" : "error");
+      const session = fixture.adapter.sessions[0]!;
+      await vi.waitFor(async () => {
+        expect(
+          await fixture.host.handleClientRequest("thread/queue/list", { threadId: target }),
+        ).toMatchObject({ result: { data: [] } });
+      });
+      session.succeedTurn();
+      const snapshot = await session.readSnapshot();
+      if (!snapshot.ok) throw new Error(snapshot.error.message);
+      expect(snapshot.value.turns.map((turn) => turn.input[0]?.text)).toEqual([
+        "synthetic",
+        outcome === "commits"
+          ? expect.stringMatching(/<handoff_context>[\s\S]*Follow up after handback$/u)
+          : "Follow up after handback",
+      ]);
+    },
+  );
 
   it("applies one native return and rejects concurrent automatic delivery as retryable before turn/start", async () => {
     let delegation!: DelegationControlRegistration;

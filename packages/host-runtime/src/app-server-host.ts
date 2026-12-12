@@ -709,6 +709,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+class ExternalHandoffBusy extends ExternalSteerError {
+  constructor(readonly released: Promise<void>) {
+    super(-32072, "Thread handback is in progress.", true, "sessionBusy");
+  }
+}
+
 function isUnacceptedSessionBusyError(error: unknown): boolean {
   return (
     (error instanceof ExternalSteerError || error instanceof ExternalCommandError) &&
@@ -8412,7 +8418,7 @@ export class AppServerHost {
       } catch (error) {
         this.#diagnose(error);
         await this.#writer.json(
-          error instanceof ExternalCommandError
+          error instanceof ExternalCommandError || error instanceof ExternalHandoffBusy
             ? rpcError(request, error.code, error.message)
             : rpcError(request, -32073, `External Harness command failed: ${errorMessage(error)}`),
         );
@@ -8420,6 +8426,11 @@ export class AppServerHost {
     } finally {
       this.#pendingExternalCommandRequests.delete(thread.id);
     }
+  }
+
+  #checkExternalHandoffReservation(threadId: string): void {
+    const released = this.#officialRuntimeScope.owner.handoffReservations.get(threadId);
+    if (released) throw new ExternalHandoffBusy(released);
   }
 
   async #beginExternalCommand(
@@ -8443,12 +8454,8 @@ export class AppServerHost {
     }
     // Admission belongs to the caller. A steering replacement retains its
     // reservation until this command starts, after the old Turn has stopped.
-    if (
-      this.#officialRuntimeScope.owner.handoffReservations.has(thread.id) ||
-      thread.running ||
-      thread.activeTurnId ||
-      thread.admittingTurnId
-    ) {
+    this.#checkExternalHandoffReservation(thread.id);
+    if (thread.running || thread.activeTurnId || thread.admittingTurnId) {
       throw new ExternalCommandError(
         -32072,
         "External Thread already has an active operation",
@@ -10918,6 +10925,10 @@ export class AppServerHost {
       });
       started.gate.resolve();
     } catch (error) {
+      if (error instanceof ExternalHandoffBusy) {
+        await error.released;
+        return this.#startNextQueuedExternalTurn(thread, next.id);
+      }
       if (
         isUnacceptedSessionBusyError(error) &&
         (await this.#waitForAutonomousOccupation(thread, autonomousBefore))
@@ -11624,8 +11635,8 @@ export class AppServerHost {
     if (!this.#externalSessionAvailable(thread)) {
       throw new ExternalSteerError(-32073, "External Thread is no longer available");
     }
+    this.#checkExternalHandoffReservation(thread.id);
     if (
-      this.#officialRuntimeScope.owner.handoffReservations.has(thread.id) ||
       thread.running ||
       thread.activeTurnId ||
       thread.admittingTurnId ||

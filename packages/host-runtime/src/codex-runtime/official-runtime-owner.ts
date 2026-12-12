@@ -98,7 +98,7 @@ const RESUME_FIELDS = new Set([
 /** One process owner, many native client connections; never a per-Account pool. */
 export class OfficialRuntimeOwner {
   /** Shared with Desktop, Web, and delegation admissions while a handback commits. */
-  readonly handoffReservations = new Set<string>();
+  readonly handoffReservations = new Map<string, Promise<void>>();
   readonly gate: OfficialWorkGate;
   readonly #factory: () => OwnedOfficialBackend;
   readonly #diagnosticOutput: Writable;

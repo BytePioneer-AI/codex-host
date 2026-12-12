@@ -966,6 +966,7 @@ function GroupEditorModalContent({
           : workspacesSnapshot.items.filter((item) => item.remote?.hostId === effectiveHostScope);
     const workspaceNameBySession = new Map<string, string>();
     for (const ws of targetWorkspaces) {
+      if (ws.remote && !ws.path) continue;
       const label = ws.title || workspaceTitleOf(ws.path ?? "") || ws.path || "";
       for (const sid of ws.sessionIds) workspaceNameBySession.set(sid, label);
     }
@@ -1002,7 +1003,7 @@ function GroupEditorModalContent({
         summary.projectionValues?.remoteHost?.hostId ?? remoteSessionHostIdOf(sid);
       if (!sessionMatchesHostScope(sid, summaryHostId)) return null;
       const label = summary.displayTitle || sid;
-      const wsName =
+      const rawWsName =
         workspaceNameBySession.get(id) ?? (summary.cwd ? workspaceTitleOf(summary.cwd) : "");
       const harness = summary.projectionValues?.harnessIdentity;
       const roleSnap = summary.projectionValues?.roleSnapshot ?? undefined;
@@ -1011,6 +1012,11 @@ function GroupEditorModalContent({
         summary.projectionValues?.remoteHost?.displayName,
         summary.projectionValues?.remoteHost?.color,
       );
+      const wsName =
+        hostMeta?.displayName !== undefined &&
+        rawWsName.trim().toLowerCase() === hostMeta.displayName.trim().toLowerCase()
+          ? ""
+          : rawWsName;
       const rowCatalog = catalogForHost(summaryHostId);
       return {
         id,
@@ -2352,8 +2358,24 @@ function GroupEditorModalContent({
                   });
                 }
 
+                const normalizedHostName = (itemHostName ?? "").trim().toLowerCase();
+                const showDraftCwdTag =
+                  item.kind !== "existing" &&
+                  Boolean(item.cwdLabel) &&
+                  (!showDraftHostPill ||
+                    item.cwdLabel!.trim().toLowerCase() !== normalizedHostName);
+                const showDraftWorkspaceTag =
+                  item.kind === "existing" &&
+                  Boolean(item.workspaceLabel) &&
+                  (!showDraftHostPill ||
+                    item.workspaceLabel!.trim().toLowerCase() !== normalizedHostName);
+                const showDraftMetaRow =
+                  showDraftHostPill ||
+                  item.kind !== "harness" ||
+                  showDraftCwdTag ||
+                  showDraftWorkspaceTag;
                 const hasSecondaryRow = paramEntries.length > 0;
-                const isCompactCard = !hasSecondaryRow;
+                const isCompactCard = !hasSecondaryRow && !showDraftMetaRow;
                 const showHeadControls = showWorktree || (mode === "create" && leaderModeEnabled);
 
                 return (
@@ -2406,52 +2428,6 @@ function GroupEditorModalContent({
                             onBlur={ime.onBlur}
                           />
                         </div>
-
-                        {(item.kind !== "harness" || showDraftHostPill) && (
-                          <div className={css.headMeta}>
-                            {showDraftHostPill && item.hostId !== undefined && (
-                              <span
-                                className={clsx(
-                                  css.remoteHostPill,
-                                  css.draftHostPill,
-                                  itemHostOffline && css.draftHostOffline,
-                                )}
-                                data-color={resolveRemotePeerColor(item.hostId, itemHostColor)}
-                                data-group-draft-host={item.hostId}
-                                title={itemHostName}
-                              >
-                                <span className={css.remoteHostPillDot} aria-hidden="true" />
-                                <span className={css.remoteHostPillName}>{itemHostName}</span>
-                              </span>
-                            )}
-                            {item.kind !== "harness" && (
-                              <span className={css.headMetaHarness} title={item.harnessLabel}>
-                                <RoleHarnessIcon
-                                  harnessId={item.harnessId ?? "codex"}
-                                  hostId={itemHostId}
-                                  size={11}
-                                  className={css.metaHarnessIcon}
-                                />
-                                <span className={css.metaText}>{item.harnessLabel}</span>
-                              </span>
-                            )}
-                            {item.kind === "role" && item.roleModelLabel && (
-                              <span className={css.metaSubtleTag} title={item.roleModelLabel}>
-                                {item.roleModelLabel}
-                              </span>
-                            )}
-                            {item.kind !== "existing" && item.cwdLabel && (
-                              <span className={css.metaSubtleTag} title={item.cwd}>
-                                {item.cwdLabel}
-                              </span>
-                            )}
-                            {item.kind === "existing" && item.workspaceLabel && (
-                              <span className={css.metaSubtleTag} title={item.workspaceLabel}>
-                                {item.workspaceLabel}
-                              </span>
-                            )}
-                          </div>
-                        )}
                       </div>
 
                       {showHeadControls && (
@@ -2515,6 +2491,52 @@ function GroupEditorModalContent({
                         <IconCloseOutlineRegular size={12} />
                       </button>
                     </div>
+
+                    {showDraftMetaRow && (
+                      <div className={css.selectedMetaRow}>
+                        {showDraftHostPill && item.hostId !== undefined && (
+                          <span
+                            className={clsx(
+                              css.remoteHostPill,
+                              css.draftHostPill,
+                              itemHostOffline && css.draftHostOffline,
+                            )}
+                            data-color={resolveRemotePeerColor(item.hostId, itemHostColor)}
+                            data-group-draft-host={item.hostId}
+                            title={itemHostName}
+                          >
+                            <span className={css.remoteHostPillDot} aria-hidden="true" />
+                            <span className={css.remoteHostPillName}>{itemHostName}</span>
+                          </span>
+                        )}
+                        {item.kind !== "harness" && (
+                          <span className={css.headMetaHarness} title={item.harnessLabel}>
+                            <RoleHarnessIcon
+                              harnessId={item.harnessId ?? "codex"}
+                              hostId={itemHostId}
+                              size={11}
+                              className={css.metaHarnessIcon}
+                            />
+                            <span className={css.metaText}>{item.harnessLabel}</span>
+                          </span>
+                        )}
+                        {item.kind === "role" && item.roleModelLabel && (
+                          <span className={css.metaSubtleTag} title={item.roleModelLabel}>
+                            {item.roleModelLabel}
+                          </span>
+                        )}
+                        {showDraftCwdTag && item.cwdLabel && (
+                          <span className={css.metaSubtleTag} title={item.cwd}>
+                            {item.cwdLabel}
+                          </span>
+                        )}
+                        {showDraftWorkspaceTag && item.workspaceLabel && (
+                          <span className={css.metaSubtleTag} title={item.workspaceLabel}>
+                            {item.workspaceLabel}
+                          </span>
+                        )}
+                      </div>
+                    )}
 
                     {hasSecondaryRow && (
                       <div className={css.inlineParamsBar}>

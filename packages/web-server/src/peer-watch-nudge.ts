@@ -121,7 +121,10 @@ export function attachPeerWatchNudge(options: {
       });
     }
     for (const [threadId, entry] of changedEntries) {
-      if (lifecycleEntries.some(([id]) => id === threadId)) continue;
+      if (
+        lifecycleEntries.some(([id, lifecycle]) => id === threadId && lifecycle.event === "deleted")
+      )
+        continue;
       fire({
         hostId,
         threadId,

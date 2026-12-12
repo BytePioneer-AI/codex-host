@@ -3894,6 +3894,13 @@ export class RemoteSessions {
             "Remote group Thread changed during lookup",
           );
         }
+        const latestMembers = this.hiddenGroupVisibilityProvider?.();
+        if (
+          !latestMembers ||
+          (!latestMembers.hiddenIds.has(id) && !latestMembers.visibleIds.has(id))
+        ) {
+          return undefined;
+        }
         const existing = this.entries.get(id);
         if (existing) return existing;
         const unlisted: Entry = {

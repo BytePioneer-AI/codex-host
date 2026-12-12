@@ -15,6 +15,8 @@ import {
   resolveMemberHost,
   type RemotePeerSummaryLike,
 } from "../src/client/groups/derive.ts";
+import { formatGroupSystemNotice } from "../src/client/groups/group-system-notice.ts";
+import { en as groupsEn, zh as groupsZh } from "../src/client/groups/locales.ts";
 import {
   buildQuestionAnswerPayload,
   emptyQuestionDraftMap,
@@ -364,5 +366,168 @@ describe("cross-host mixed group chat pure logic", () => {
         { id: "note", selected: [] },
       ],
     });
+  });
+
+  it("localizes offline and disconnected remote-member timeline notices and never exposes raw remote-peer IDs", () => {
+    const room = makeMixedRoom();
+    const workspaces = makeWorkspaces();
+    const peersByHostId = makePeersByHostId();
+    const makeT =
+      (dict: Record<string, string>) =>
+      (key: string, params?: Record<string, unknown>): string => {
+        const template = dict[key] ?? key;
+        if (!params) return template;
+        return template.replace(/\{(\w+)\}/gu, (_m, k: string) => String(params[k] ?? ""));
+      };
+    const tZh = makeT(groupsZh as unknown as Record<string, string>) as never;
+    const tEn = makeT(groupsEn as unknown as Record<string, string>) as never;
+
+    const rawOffline = `Ops Bot failed to reply: Remote peer '${PEER_B_HOST_ID}' is offline; reconnect it to resume replies.`;
+    const zhOffline = formatGroupSystemNotice(rawOffline, room, tZh, workspaces, peersByHostId);
+    const enOffline = formatGroupSystemNotice(rawOffline, room, tEn, workspaces, peersByHostId);
+    expect(zhOffline.isError).toBe(true);
+    expect(zhOffline.text).toContain("Ops Bot");
+    expect(zhOffline.text).toContain("Linux Worker B");
+    expect(zhOffline.text).not.toContain("remote-peer:");
+    expect(enOffline.isError).toBe(true);
+    expect(enOffline.text).toContain("Ops Bot");
+    expect(enOffline.text).toContain("Linux Worker B");
+    expect(enOffline.text).not.toContain("remote-peer:");
+
+    const rawDisconnected =
+      "Ops Bot failed to reply: Remote peer disconnected while waiting for reply.";
+    const zhDisc = formatGroupSystemNotice(rawDisconnected, room, tZh, workspaces, peersByHostId);
+    expect(zhDisc).toEqual({
+      text: groupsZh["timeline.memberRemoteDisconnectedGeneric"].replace("{name}", "Ops Bot"),
+      isError: true,
+    });
+    expect(zhDisc.text).not.toContain("remote-peer:");
+
+    const rawUnavailable = `Ops Bot failed to reply: Remote peer '${PEER_B_HOST_ID}' is disabled; enable it in Settings -> Remote Hosts.`;
+    const zhUnavail = formatGroupSystemNotice(rawUnavailable, room, tZh, workspaces, peersByHostId);
+    expect(zhUnavail.isError).toBe(true);
+    expect(zhUnavail.text).toContain("Linux Worker B");
+    expect(zhUnavail.text).not.toContain("remote-peer:");
+
+    const rawHop = "Automatic relay reached the 5-hop limit. Waiting for human input.";
+    const zhHop = formatGroupSystemNotice(rawHop, room, tZh, workspaces, peersByHostId);
+    expect(zhHop.isError).toBe(false);
+    expect(zhHop.text).toContain("5");
+
+    const rawGeneric = `Ops Bot failed to reply: Host ${PEER_B_HOST_ID} timed out`;
+    const zhGeneric = formatGroupSystemNotice(rawGeneric, room, tZh, workspaces, peersByHostId);
+    expect(zhGeneric.isError).toBe(true);
+    expect(zhGeneric.text).toContain("Linux Worker B");
+    expect(zhGeneric.text).not.toContain("remote-peer:");
+  });
+
+  it("keeps explicit hostId strictly scoped and renders generic localized notice when hostId is absent", () => {
+    const makeT =
+      (dict: Record<string, string>) =>
+      (key: string, params?: Record<string, unknown>): string => {
+        const template = dict[key] ?? key;
+        if (!params) return template;
+        return template.replace(/\{(\w+)\}/gu, (_m, k: string) => String(params[k] ?? ""));
+      };
+    const tZh = makeT(groupsZh as unknown as Record<string, string>) as never;
+    const tEn = makeT(groupsEn as unknown as Record<string, string>) as never;
+    const baseRoom = makeMixedRoom();
+    const expectedGenericEn = groupsEn["timeline.memberRemoteDisconnectedGeneric"].replace(
+      "{name}",
+      "Bot",
+    );
+    const expectedGenericZh = groupsZh["timeline.memberRemoteDisconnectedGeneric"].replace(
+      "{name}",
+      "Bot",
+    );
+
+    // 1. Even after a member is rebound across hosts (Host A -> Host B) or replaced with the same
+    //    name, a hostless disconnect notice never guesses a host name and stays localized & safe.
+    const reboundRoom: GroupRoom = {
+      ...baseRoom,
+      members: [
+        {
+          ...baseRoom.members[1]!,
+          memberId: "aaaa1111-1111-4111-8111-111111111111",
+          hostId: PEER_A_HOST_ID,
+          displayName: "Bot",
+          handle: "bot-old",
+          status: "removed",
+          remote: {
+            hostId: PEER_A_HOST_ID,
+            displayName: "Mac Studio A",
+            online: true,
+            state: "connected",
+          },
+        },
+        {
+          ...baseRoom.members[2]!,
+          memberId: "bbbb2222-2222-4222-8222-222222222222",
+          hostId: PEER_B_HOST_ID,
+          displayName: "Bot",
+          handle: "bot-new",
+          status: "active",
+          remote: {
+            hostId: PEER_B_HOST_ID,
+            displayName: "Linux Worker B",
+            online: false,
+            state: "offline",
+          },
+        },
+      ],
+    };
+    const hostlessZh = formatGroupSystemNotice(
+      "Bot failed to reply: Remote peer disconnected while waiting for reply.",
+      reboundRoom,
+      tZh,
+      undefined,
+      makePeersByHostId(),
+    );
+    expect(hostlessZh).toEqual({ text: expectedGenericZh, isError: true });
+    expect(hostlessZh.text).not.toContain("Mac Studio A");
+    expect(hostlessZh.text).not.toContain("Linux Worker B");
+
+    const singleReboundMemberRoom: GroupRoom = {
+      ...baseRoom,
+      members: [reboundRoom.members[1]!],
+    };
+    const hostlessEn = formatGroupSystemNotice(
+      "Bot failed to reply: Remote peer disconnected while waiting for reply.",
+      singleReboundMemberRoom,
+      tEn,
+      undefined,
+      makePeersByHostId(),
+    );
+    expect(hostlessEn).toEqual({ text: expectedGenericEn, isError: true });
+    expect(hostlessEn.text).not.toContain("Linux Worker B");
+
+    // 2. Explicit hostId takes strict precedence over earlier removed same-name member on another host
+    //    even when peersByHostId does not contain the target hostId.
+    const explicitHostNotice = formatGroupSystemNotice(
+      `Bot failed to reply: Remote peer '${PEER_B_HOST_ID}' is offline; reconnect it to resume replies.`,
+      reboundRoom,
+      tZh,
+      undefined,
+      new Map(),
+    );
+    expect(explicitHostNotice.isError).toBe(true);
+    expect(explicitHostNotice.text).toContain("Linux Worker B");
+    expect(explicitHostNotice.text).not.toContain("Mac Studio A");
+    expect(explicitHostNotice.text).not.toContain("remote-peer:");
+
+    // 2b. Unknown explicit hostId never borrows a same-name member's host label
+    const unknownHostId = "remote-peer:unknown-c" as RemotePeerHostId;
+    const unknownExplicitNotice = formatGroupSystemNotice(
+      `Bot failed to reply: Remote peer '${unknownHostId}' is offline; reconnect it to resume replies.`,
+      reboundRoom,
+      tEn,
+      undefined,
+      new Map(),
+    );
+    expect(unknownExplicitNotice.isError).toBe(true);
+    expect(unknownExplicitNotice.text).toContain("unknown-c");
+    expect(unknownExplicitNotice.text).not.toContain("Mac Studio A");
+    expect(unknownExplicitNotice.text).not.toContain("Linux Worker B");
+    expect(unknownExplicitNotice.text).not.toContain("remote-peer:");
   });
 });

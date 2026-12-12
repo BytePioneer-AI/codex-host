@@ -2107,6 +2107,7 @@ export class GroupRoomHost {
         threadId: HostThreadId;
         harnessId: HarnessId;
         cwd?: string | undefined;
+        roleSnapshot?: GroupMember["roleSnapshot"];
       } | null;
       if (input.hostId !== undefined) {
         if (!this.options.getRemoteThread) {
@@ -2130,6 +2131,7 @@ export class GroupRoomHost {
           harnessId: existing.harnessId,
           ...(input.hostId !== undefined ? { hostId: input.hostId } : {}),
           ...(existing.cwd !== undefined ? { cwd: existing.cwd } : {}),
+          ...(existing.roleSnapshot !== undefined ? { roleSnapshot: existing.roleSnapshot } : {}),
         },
         {
           ...(input.redeliverFrom !== undefined ? { redeliverFrom: input.redeliverFrom } : {}),
@@ -2155,6 +2157,7 @@ export class GroupRoomHost {
       harnessId: HarnessId;
       hostId?: RemotePeerHostId | undefined;
       cwd?: string | undefined;
+      roleSnapshot?: GroupMember["roleSnapshot"];
     },
     options: {
       readonly keepCursor?: boolean;
@@ -2170,6 +2173,16 @@ export class GroupRoomHost {
     replaceSeatThread(member, target);
     if (previousHostId !== target.hostId) {
       delete member.formerThreadIds;
+      if (target.roleSnapshot !== undefined) {
+        member.roleSlug = target.roleSnapshot.slug;
+        member.roleSnapshot = target.roleSnapshot;
+      } else {
+        delete member.roleSlug;
+        delete member.roleSnapshot;
+      }
+    } else if (target.roleSnapshot !== undefined) {
+      member.roleSlug = target.roleSnapshot.slug;
+      member.roleSnapshot = target.roleSnapshot;
     }
     if (target.hostId !== undefined) member.hostId = target.hostId;
     else delete member.hostId;

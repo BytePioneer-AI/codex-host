@@ -43,6 +43,7 @@ import {
 } from "./api.ts";
 import type { GroupComposerDraftStore } from "./composer-drafts.ts";
 import { MemberAvatar } from "./GroupAvatarStack.tsx";
+import type { FormattedGroupSystemNotice } from "./group-system-notice.ts";
 import { formatMessageClock } from "./derive.ts";
 import type { GroupPreviewImageState } from "./GroupLinkMenu.tsx";
 import {
@@ -102,6 +103,7 @@ function ReplyActionIcon(): ReactNode {
 
 export interface GroupTimelineRowProps {
   readonly msg: GroupMessage;
+  readonly systemNotice?: FormattedGroupSystemNotice | undefined;
   readonly memberVisual: GroupTimelineMemberVisual | undefined;
   readonly fallbackAccent: string;
   readonly resolvedThreadId: string | undefined;
@@ -146,6 +148,7 @@ export interface GroupTimelineRowProps {
 
 export const GroupTimelineRow = memo(function GroupTimelineRow({
   msg,
+  systemNotice,
   memberVisual,
   fallbackAccent,
   resolvedThreadId,
@@ -213,14 +216,19 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
 
   if (msg.senderType === "system") {
     const hopLimitMatch =
-      /^Automatic relay reached the (\d+)-hop limit\. Waiting for human input\.$/u.exec(
-        msg.content.trim(),
-      );
-    const systemText = hopLimitMatch
-      ? t("timeline.hopLimitReached", { hops: hopLimitMatch[1] ?? "" })
-      : msg.content;
+      systemNotice === undefined
+        ? /^Automatic relay reached the (\d+)-hop limit\. Waiting for human input\.$/u.exec(
+            msg.content.trim(),
+          )
+        : null;
+    const systemText =
+      systemNotice?.text ??
+      (hopLimitMatch
+        ? t("timeline.hopLimitReached", { hops: hopLimitMatch[1] ?? "" })
+        : msg.content);
     const isErrorSystem =
-      /^(?:Could not deliver|Delivery failed|Failed to deliver|Remote host )/iu.test(
+      systemNotice?.isError ??
+      /^(?:Could not deliver|Delivery failed|Failed to deliver|Remote host )|failed to reply\b/iu.test(
         msg.content.trim(),
       );
     return (

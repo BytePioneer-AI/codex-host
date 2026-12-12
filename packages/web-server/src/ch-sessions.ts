@@ -198,6 +198,13 @@ function modelSupportsThinkingOption(
   return inspection.catalog.thinkingOptionsScope === "activeModel";
 }
 
+/**
+ * Internal non-wire marker passed only by `peer-attachments-http.ts` so Peer prompt
+ * replies can return the started `turnId` without altering the public Web `session/prompt`
+ * `{ accepted: true }` response contract.
+ */
+export const PEER_PROMPT_INCLUDE_TURN_ID = Symbol("codexhost.peerPromptIncludeTurnId");
+
 export class ChSessions {
   private readonly fileReferences: WebFileReferences;
   readonly catalog: ChHarnessCatalog;
@@ -3476,7 +3483,11 @@ export class ChSessions {
       } else if (this.threads.view(threadId)) {
         void this.view(threadId).catch(() => undefined);
       }
-      return { accepted: true, ...(startedTurnId !== undefined ? { turnId: startedTurnId } : {}) };
+      const includeTurnId =
+        (args as Record<PropertyKey, unknown>)[PEER_PROMPT_INCLUDE_TURN_ID] === true;
+      return includeTurnId && startedTurnId !== undefined
+        ? { accepted: true, turnId: startedTurnId }
+        : { accepted: true };
     });
     rpc.register("session/toolOutput", async (args) => {
       const parsed = webToolOutputReferenceSchema.safeParse(requestOf(args));

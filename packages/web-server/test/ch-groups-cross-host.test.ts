@@ -38,6 +38,8 @@ import {
   createRemoteGroupMemberBridge,
 } from "@codexhost/host-runtime";
 import { WebGroups, remoteGroupRoomId } from "../src/groups.ts";
+import { PEER_PROMPT_INCLUDE_TURN_ID } from "../src/ch-sessions.ts";
+import { servePeerAttachments } from "../src/peer-attachments-http.ts";
 import { startPeerDelegationBridge } from "../src/peer-delegation-bridge.ts";
 import { handlePeerGroupMemberBridgeRequest } from "../src/peer-group-member-bridge.ts";
 import { attachPeerWatchNudge } from "../src/peer-watch-nudge.ts";
@@ -1846,6 +1848,288 @@ it("RemoteSessions rejects stale direct group-member snapshot when a same-epoch 
     assert.equal(result.ok, false);
     assert.equal(result.error.code, "remote/connection-changed");
     // Ensure the stale pre-reset snapshot was NOT committed into RemoteSessions cache
+    const cached = (remote as unknown as { entries: Map<string, unknown> }).entries.get(sid);
+    assert.equal(cached, undefined);
+  } finally {
+    remote.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("servePeerAttachments opts into turnId via non-enumerable symbol without altering public session/prompt args", async () => {
+  const seenKeys: string[][] = [];
+  const seenSymbolFlags: boolean[] = [];
+  const rpc = new RpcRegistry();
+  rpc.register("session/prompt", (args) => {
+    const record = args as Record<PropertyKey, unknown>;
+    seenKeys.push(Object.keys(record));
+    const includeTurnId = record[PEER_PROMPT_INCLUDE_TURN_ID] === true;
+    seenSymbolFlags.push(includeTurnId);
+    return includeTurnId ? { accepted: true, turnId: "turn-peer-42" } : { accepted: true };
+  });
+
+  // 1. Public Web call receives strictly `{ accepted: true }`
+  const publicRes = await rpc.dispatch("session/prompt", {
+    args: {
+      request: {
+        sessionId: "thr-1",
+        requestId: "req-public",
+        content: [{ type: "text", text: "hi" }],
+      },
+    },
+  });
+  assert.deepEqual(publicRes, { ok: true, value: { accepted: true } });
+
+  // 2. Peer attachment HTTP `/api/peer/v1/prompt` sets non-enumerable symbol and receives `turnId`
+  const server = createServer((req, res) => {
+    void servePeerAttachments(req, res, "prompt", {
+      sessions: {
+        uploadFile: async () => {
+          throw new Error("unused");
+        },
+        localWorkspaceRoot: () => null,
+      },
+      files: {
+        upload: async () => {
+          throw new Error("unused");
+        },
+        bind: async () => {
+          throw new Error("unused");
+        },
+        reference: async () => {
+          throw new Error("unused");
+        },
+      },
+      images: {
+        idForPath: () => null,
+      },
+      rpc,
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const port = (server.address() as AddressInfo).port;
+    const response = await fetch(`http://127.0.0.1:${port}/api/peer/v1/prompt`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        threadId: "thr-1",
+        requestId: "req-peer",
+        content: [{ type: "text", text: "from peer" }],
+      }),
+    });
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as {
+      ok: boolean;
+      value: { accepted: boolean; turnId?: string };
+    };
+    assert.deepEqual(body, { ok: true, value: { accepted: true, turnId: "turn-peer-42" } });
+    assert.deepEqual(seenSymbolFlags, [false, true]);
+    assert.deepEqual(seenKeys[1], ["request"]);
+  } finally {
+    server.close();
+  }
+});
+
+it("peer-group-member-bridge treats remote/read-failed as transient recovery and rejects invalid createThread params", async () => {
+  const hostId = "remote-peer:peer-bridge-checks" as RemotePeerHostId;
+  let threadStartCalls = 0;
+  const deps = {
+    peerManager: {
+      client: () =>
+        ({
+          record: { enabled: true, name: "Peer Checks" },
+          isHttpReady: true,
+          manifest: { capabilities: { groupMemberThreadCreate: true } },
+        }) as never,
+      peerHost: () =>
+        ({
+          request: async (method: string) => {
+            if (method === "turn/start") {
+              throw new RpcError("remote/read-failed", "socket closed waiting for reply");
+            }
+            if (method === GROUPS_CREATE_MEMBER_THREAD_METHOD) {
+              throw new RpcError("gateway/arguments-invalid", "worktree must be a boolean");
+            }
+            if (method === "thread/start") {
+              threadStartCalls += 1;
+              return { thread: { id: "should-not-run" } };
+            }
+            return {};
+          },
+          realtime: {
+            snapshot: async () => ({
+              thread: { id: "t1", status: { type: "idle" }, turns: [] },
+              turnsPage: { data: [], nextCursor: null },
+              interactions: [],
+              activeTurnId: null,
+            }),
+          },
+        }) as never,
+    },
+    groups: {
+      readRoomForBridge: async () => undefined,
+    },
+  } as never;
+
+  const startRes = await handlePeerGroupMemberBridgeRequest(
+    {
+      operation: "startTurn",
+      hostId,
+      input: {
+        threadId: "t1",
+        context: "hello",
+        clientUserMessageId: "cid-1",
+      },
+    },
+    deps,
+  );
+  assert.equal(startRes.ok, false);
+  if (!startRes.ok) {
+    assert.equal(startRes.error.code, "RUNTIME_UNREACHABLE");
+    assert.notEqual(startRes.error.details?.notStarted, true);
+  }
+
+  const createRes = await handlePeerGroupMemberBridgeRequest(
+    {
+      operation: "createThread",
+      hostId,
+      input: {
+        harnessId: "codex",
+        cwd: "/srv/repo",
+        title: "Bad Params",
+        worktree: "true",
+      },
+    },
+    deps,
+  );
+  assert.equal(createRes.ok, false);
+  if (!createRes.ok) {
+    assert.equal(createRes.error.code, "INVALID_ARGUMENT");
+    assert.equal(createRes.error.details?.notStarted, true);
+  }
+  assert.equal(threadStartCalls, 0);
+});
+
+it("attachPeerWatchNudge preserves both compacted and changed nudges in the same debounce batch", async () => {
+  const delivered: Array<{ hostId: string; event?: string; threadId?: string }> = [];
+  let onEvent: ((ev: { type: "changed"; method: string; threadId: string }) => void) | undefined;
+  const handle = attachPeerWatchNudge({
+    hostId: "remote-peer:peer-nudge",
+    peerRealtime: {
+      subscribe: (fn) => {
+        onEvent = fn as typeof onEvent;
+        return () => {
+          onEvent = undefined;
+        };
+      },
+    } as never,
+    sendNudge: (nudge) => {
+      delivered.push(nudge);
+    },
+    coalesceMs: 5,
+    includeGroupEvents: true,
+  });
+  try {
+    onEvent?.({ type: "changed", method: "thread/compacted", threadId: "thr-9" });
+    onEvent?.({ type: "changed", method: "turn/completed", threadId: "thr-9" });
+    await waitFor(() => delivered.length === 2);
+    assert.deepEqual(delivered.map((d) => `${d.event}:${d.threadId}`).sort(), [
+      "changed:thr-9",
+      "compacted:thr-9",
+    ]);
+  } finally {
+    handle.close();
+  }
+});
+
+it("RemoteSessions re-checks group membership before committing an unlisted direct snapshot", async () => {
+  const root = mkdtempSync(join(tmpdir(), "codexhost-vis-race-"));
+  const data = new DataDir(root);
+  const events = new EventHub(root);
+  const workspaces = new Workspaces(data, root);
+  const rpc = new RpcRegistry();
+  const streams = new StreamRegistry();
+  const hostId = "remote-peer:peer-vis";
+  const rawThreadId = "unlisted-vis-thr";
+  const sid = remoteSessionId(hostId, rawThreadId);
+  const epoch = "22222222-2222-4222-8222-222222222222";
+
+  let releaseSnapshot: ((val: unknown) => void) | undefined;
+  let registered = true;
+
+  const source = {
+    hostId,
+    generation: 1,
+    catalog: { list: async () => [], cachedList: () => [] },
+    listThreads: async () => ({
+      rows: [],
+      archivedIds: new Set<string>(),
+      harnessIds: new Map<string, string>(),
+      ownershipAvailable: false,
+    }),
+    host: {
+      manifestEpoch: () => epoch,
+      realtime: {
+        subscribe: () => () => {},
+        snapshot: async () =>
+          new Promise((resolve) => {
+            releaseSnapshot = resolve;
+          }),
+      },
+      request: async () => ({ data: [], nextCursor: null }),
+    },
+  };
+  const peers = {
+    list: () => [{ hostId, state: "connected", manifest: { epoch } }],
+    client: (id: string) =>
+      id === hostId ? { hostId, state: "connected", manifest: { epoch } } : undefined,
+    source: (id: string) => (id === hostId ? source : undefined),
+  };
+
+  const remote = new RemoteSessions(
+    events,
+    async (op) => {
+      if (op.kind === "hosts") return [{ hostId, online: true, epoch }];
+      if (op.kind === "list") return { data: [], nextCursor: null };
+      return {};
+    },
+    workspaces,
+    peers as never,
+  );
+  remote.setHiddenGroupVisibilityProvider(() => ({
+    hiddenIds: new Set<string>(),
+    visibleIds: registered ? new Set<string>([sid]) : new Set<string>(),
+  }));
+  rpc.register("session/list", async () => ({ items: [], hasMore: false }));
+  remote.install(rpc, streams);
+  try {
+    await remote.refresh();
+    const readPromise = rpc.dispatch("session/list", { args: { request: { sessionId: sid } } });
+    await waitFor(() => releaseSnapshot !== undefined);
+
+    // Member is removed from the group while the direct snapshot is in flight.
+    registered = false;
+    releaseSnapshot!({
+      cursor: { epoch, seq: 1 },
+      thread: {
+        id: rawThreadId,
+        name: "Now Removed Member",
+        cwd: "/srv/repo",
+        modelProvider: "openai",
+        createdAt: 1,
+        updatedAt: 2,
+        status: { type: "idle" },
+        turns: [],
+      },
+      activeTurnId: null,
+      turnsPage: { data: [], nextCursor: null },
+      interactions: [],
+    });
+
+    const result = await readPromise;
+    assert.equal(result.ok, false);
     const cached = (remote as unknown as { entries: Map<string, unknown> }).entries.get(sid);
     assert.equal(cached, undefined);
   } finally {

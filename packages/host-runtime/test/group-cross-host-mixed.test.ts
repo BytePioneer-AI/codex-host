@@ -1626,4 +1626,127 @@ describe("Cross-Host Mixed Group Chat (GroupRoomHost + RemoteGroupMemberCoordina
       method: "thread/compacted",
     });
   });
+
+  it("clears stale Role metadata on cross-host rebind when target Thread has no Role", async () => {
+    const h = await createHarness();
+    h.peerA.roles.set("reviewer", {
+      slug: "reviewer",
+      name: "Reviewer",
+      avatar: "builtin:reviewer-otter",
+      accentColor: "amber",
+      harnessId: harnessIdSchema.parse("claude"),
+      description: "Code reviewer",
+      instructions: "Review carefully",
+      builtin: false,
+      createdAt: "2026-04-01T00:00:00.000Z",
+      updatedAt: "2026-04-01T00:00:00.000Z",
+    });
+    const { room } = await h.host.create({
+      title: "Cross-Host Rebind Role Room",
+      defaultCwd: "/local",
+      members: [{ kind: "role", hostId: PEER_A, roleSlug: "reviewer", displayName: "Reviewer" }],
+    });
+    const member = room.members[0]!;
+    expect(member.hostId).toBe(PEER_A);
+    expect(member.roleSlug).toBe("reviewer");
+    expect(member.roleSnapshot?.slug).toBe("reviewer");
+
+    const plainLocalThreadId = hostThreadIdSchema.parse("local-plain-thr");
+    h.localThreads.set(plainLocalThreadId, {
+      harnessId: harnessIdSchema.parse("codex"),
+      cwd: "/local/repo",
+      activeTurnId: null,
+    });
+
+    const rebound = await h.host.rebindMember({
+      roomId: room.roomId,
+      memberId: member.memberId,
+      threadId: plainLocalThreadId,
+    });
+    const updated = rebound.room.members.find((m) => m.memberId === member.memberId)!;
+    expect(updated.hostId).toBeUndefined();
+    expect(updated.threadId).toBe(plainLocalThreadId);
+    expect(updated.roleSlug).toBeUndefined();
+    expect(updated.roleSnapshot).toBeUndefined();
+  });
+
+  it("prevents inspectThread from poisoning busy state and ignores stale out-of-order resync reads", async () => {
+    const threadId = hostThreadIdSchema.parse("thr-order");
+    const threadKey = groupMemberThreadKey(PEER_A, threadId);
+    let resolveFirstResync: ((v: unknown) => void) | undefined;
+    let resyncCount = 0;
+    let idleCount = 0;
+
+    const coordinator = new RemoteGroupMemberCoordinator({
+      bridge: {
+        call: async ({ operation }) => {
+          if (operation === "inspectMemberConfig") {
+            return {
+              harnessId: "codex",
+              running: true,
+              editable: true,
+              permissionModes: [],
+            };
+          }
+          if (operation === "readTurnState") {
+            resyncCount += 1;
+            if (resyncCount === 1) {
+              return new Promise((resolve) => {
+                resolveFirstResync = resolve;
+              });
+            }
+            return { online: true, busy: false, activeTurnId: null, blocked: false };
+          }
+          throw new Error(`unexpected ${operation}`);
+        },
+      },
+      callbacks: {
+        onTurnCompleted: () => {},
+        onThreadIdle: () => {
+          idleCount += 1;
+        },
+        onThreadCompacted: () => {},
+        onThreadDeleted: () => {},
+      },
+      diagnose: () => {},
+    });
+    try {
+      // 1. inspectThread returning running: true must NOT poison local activeTurn without recovery
+      await coordinator.inspectThread({
+        memberId: "11111111-1111-4111-8111-111111111111",
+        threadId,
+        hostId: PEER_A,
+        handle: "remote",
+        displayName: "Remote",
+        harnessId: harnessIdSchema.parse("codex"),
+        status: "active",
+        joinedAtSeq: 0,
+        lastDeliveredSeq: 0,
+        lastRosterVersion: 1,
+        lastMemoryVersion: 0,
+        createdAt: "2026-04-01T00:00:00.000Z",
+      });
+      expect(coordinator.activeTurn(threadKey) ?? null).toBeNull();
+
+      // 2. Two overlapping watch nudges: 1st read hangs (stale busy), 2nd finishes idle first.
+      coordinator.trackMember(PEER_A, threadId);
+      coordinator.observeRemotePeerEvent({ hostId: PEER_A, kind: "changed", threadId });
+      await waitFor(() => resolveFirstResync !== undefined);
+      coordinator.observeRemotePeerEvent({ hostId: PEER_A, kind: "changed", threadId });
+      await waitFor(() => resyncCount === 2);
+
+      // Now let the older 1st read resolve with stale busy=true -> must be ignored!
+      resolveFirstResync!({
+        online: true,
+        busy: true,
+        activeTurnId: "stale-turn-1",
+        blocked: false,
+      });
+      await new Promise((r) => setTimeout(r, 10));
+      expect(coordinator.activeTurn(threadKey) ?? null).toBeNull();
+      expect(idleCount).toBe(1);
+    } finally {
+      coordinator.close();
+    }
+  });
 });

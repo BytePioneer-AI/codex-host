@@ -999,6 +999,7 @@ export class WebGroups {
                 result.previousThreadId,
               ),
             };
+      this.recordRoomVisibility(projected.room);
       this.emitChangedAfterWrite(
         projected.room.roomId,
         watermark,
@@ -1044,6 +1045,7 @@ export class WebGroups {
                 result.previousThreadId,
               ),
             };
+      this.recordRoomVisibility(projected.room);
       this.emitChangedAfterWrite(
         projected.room.roomId,
         watermark,
@@ -1069,6 +1071,7 @@ export class WebGroups {
         peer === undefined
           ? { ...result, room: this.projectLocalMixedRoom(result.room) }
           : { ...result, room: projectRemoteRoom(peer, result.room) };
+      this.recordRoomVisibility(projected.room);
       this.emitChangedAfterWrite(
         projected.room.roomId,
         watermark,
@@ -1187,8 +1190,19 @@ export class WebGroups {
         if (!peer || !peer.online) {
           throw new RpcError("remote/offline", "Remote peer is offline.");
         }
+        const parsedRoom =
+          parsed.roomId !== undefined && parsed.roomId.startsWith(REMOTE_GROUP_PREFIX)
+            ? remoteGroupRoomIdentity(parsed.roomId)
+            : undefined;
+        const matchingNativeRoomId =
+          parsedRoom !== undefined && parsedRoom.hostId === parsed.hostId
+            ? parsedRoom.roomId
+            : undefined;
         try {
-          const raw = await peer.host.request(GROUPS_INSPECT_CWD_METHOD, { cwd: parsed.cwd });
+          const raw = await peer.host.request(GROUPS_INSPECT_CWD_METHOD, {
+            cwd: parsed.cwd,
+            ...(matchingNativeRoomId !== undefined ? { roomId: matchingNativeRoomId } : {}),
+          });
           return groupsInspectCwdResultSchema.parse(raw);
         } catch (error) {
           if (isUnsupportedGroupMethodError(error)) {

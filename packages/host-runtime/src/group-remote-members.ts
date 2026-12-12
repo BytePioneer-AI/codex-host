@@ -189,6 +189,7 @@ interface RemoteMemberRuntimeState {
   readonly hostId: RemotePeerHostId;
   readonly threadId: HostThreadId;
   readonly generation: number;
+  lastReadSeq: number;
   busy: boolean;
   activeTurnId: string | null;
   blocked: boolean;
@@ -270,7 +271,7 @@ async function requestBridge(
   const parsed = peerGroupMemberBridgeResponseSchema.safeParse(raw);
   if (!parsed.success) {
     throw new DelegationControlError(
-      "INTERNAL_ERROR",
+      "RUNTIME_UNREACHABLE",
       "Remote peer bridge returned an invalid envelope",
     );
   }
@@ -439,6 +440,7 @@ export class RemoteGroupMemberCoordinator {
   readonly #recoveryDelaysMs: readonly number[];
   readonly #busyRecoveryPollMs: number;
   #nextMemberGeneration = 0;
+  #nextReadSeq = 0;
   #closed = false;
 
   constructor(private readonly options: RemoteGroupMemberCoordinatorOptions) {
@@ -470,6 +472,7 @@ export class RemoteGroupMemberCoordinator {
         hostId,
         threadId,
         generation: ++this.#nextMemberGeneration,
+        lastReadSeq: 0,
         busy: false,
         activeTurnId: null,
         blocked: false,
@@ -505,11 +508,19 @@ export class RemoteGroupMemberCoordinator {
     entry.timer = setTimeout(() => {
       entry.timer = undefined;
       const current = this.#members.get(threadKey);
-      if (this.#closed || this.#flights.has(threadKey) || !current) {
-        this.#busyRecoveryTimers.delete(threadKey);
+      if (
+        this.#closed ||
+        this.#flights.has(threadKey) ||
+        !current ||
+        this.#busyRecoveryTimers.get(threadKey) !== entry
+      ) {
+        if (this.#busyRecoveryTimers.get(threadKey) === entry) {
+          this.#busyRecoveryTimers.delete(threadKey);
+        }
         return;
       }
       const memberGeneration = current.generation;
+      const readSeq = ++this.#nextReadSeq;
       entry.attempts += 1;
       void this.#fetchTurnState({ hostId, threadId })
         .then((state) => {
@@ -518,12 +529,15 @@ export class RemoteGroupMemberCoordinator {
             this.#closed ||
             this.#flights.has(threadKey) ||
             !latest ||
-            latest.generation !== memberGeneration
+            latest.generation !== memberGeneration ||
+            this.#busyRecoveryTimers.get(threadKey) !== entry
           ) {
-            this.#busyRecoveryTimers.delete(threadKey);
+            if (this.#busyRecoveryTimers.get(threadKey) === entry) {
+              this.#busyRecoveryTimers.delete(threadKey);
+            }
             return;
           }
-          this.#commitTurnState(hostId, latest, state);
+          this.#commitTurnState(hostId, latest, state, readSeq);
           if (state.threadMissing) {
             this.#busyRecoveryTimers.delete(threadKey);
             this.options.callbacks.onThreadDeleted(threadKey);
@@ -542,9 +556,12 @@ export class RemoteGroupMemberCoordinator {
             this.#closed ||
             this.#flights.has(threadKey) ||
             !latest ||
-            latest.generation !== memberGeneration
+            latest.generation !== memberGeneration ||
+            this.#busyRecoveryTimers.get(threadKey) !== entry
           ) {
-            this.#busyRecoveryTimers.delete(threadKey);
+            if (this.#busyRecoveryTimers.get(threadKey) === entry) {
+              this.#busyRecoveryTimers.delete(threadKey);
+            }
             return;
           }
           this.options.callbacks.diagnose(error);
@@ -720,11 +737,8 @@ export class RemoteGroupMemberCoordinator {
       const current = this.#members.get(key);
       if (trackedBefore === undefined || current?.generation === trackedBefore.generation) {
         this.#peerOnline.set(member.hostId, true);
-        const state =
-          current ?? this.#members.get(this.trackMember(member.hostId, member.threadId));
-        if (state && typeof raw.running === "boolean" && !this.#flights.has(key)) {
-          state.busy = raw.running;
-          if (!raw.running) state.activeTurnId = null;
+        if (current === undefined) {
+          this.trackMember(member.hostId, member.threadId);
         }
       }
     }
@@ -811,11 +825,21 @@ export class RemoteGroupMemberCoordinator {
     hostId: RemotePeerHostId,
     memberState: RemoteMemberRuntimeState,
     parsed: RemoteGroupTurnState,
-  ): void {
+    readSeq?: number,
+  ): boolean {
+    if (readSeq !== undefined && readSeq < memberState.lastReadSeq) {
+      return false;
+    }
+    if (readSeq !== undefined) {
+      memberState.lastReadSeq = readSeq;
+    } else {
+      memberState.lastReadSeq = ++this.#nextReadSeq;
+    }
     this.#peerOnline.set(hostId, parsed.online);
     memberState.busy = parsed.busy;
     memberState.activeTurnId = parsed.activeTurnId;
     memberState.blocked = parsed.blocked;
+    return true;
   }
 
   async readTurnState(input: {
@@ -826,14 +850,15 @@ export class RemoteGroupMemberCoordinator {
   }): Promise<RemoteGroupTurnState> {
     const key = groupMemberThreadKey(input.hostId, input.threadId);
     const trackedBefore = this.#members.get(key);
+    const readSeq = ++this.#nextReadSeq;
     const parsed = await this.#fetchTurnState(input);
     if (!this.#closed) {
       const current = this.#members.get(key);
       if (trackedBefore === undefined) {
         const state = current ?? this.#members.get(this.trackMember(input.hostId, input.threadId));
-        if (state) this.#commitTurnState(input.hostId, state, parsed);
+        if (state) this.#commitTurnState(input.hostId, state, parsed, readSeq);
       } else if (current && current.generation === trackedBefore.generation) {
-        this.#commitTurnState(input.hostId, current, parsed);
+        this.#commitTurnState(input.hostId, current, parsed, readSeq);
       }
     }
     return parsed;
@@ -1211,6 +1236,7 @@ export class RemoteGroupMemberCoordinator {
   #resyncTrackedMember(threadKey: string, tracked: RemoteMemberRuntimeState): void {
     const memberGeneration = tracked.generation;
     const { hostId, threadId } = tracked;
+    const readSeq = ++this.#nextReadSeq;
     void this.#fetchTurnState({ hostId, threadId })
       .then((state) => {
         const current = this.#members.get(threadKey);
@@ -1222,7 +1248,9 @@ export class RemoteGroupMemberCoordinator {
         ) {
           return;
         }
-        this.#commitTurnState(hostId, current, state);
+        if (!this.#commitTurnState(hostId, current, state, readSeq)) {
+          return;
+        }
         if (state.threadMissing) {
           this.#cancelBusyRecovery(threadKey);
           this.options.callbacks.onThreadDeleted(threadKey);

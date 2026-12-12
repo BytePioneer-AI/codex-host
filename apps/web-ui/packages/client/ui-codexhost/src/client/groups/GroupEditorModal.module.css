@@ -989,13 +989,14 @@
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-business-primary) 14%, transparent);
 }
 
-.headMeta {
-  display: inline-flex;
+.selectedMetaRow {
+  display: flex;
   align-items: center;
-  gap: 4px;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding-left: 32px;
+  padding-top: 2px;
   min-width: 0;
-  max-width: 48%;
-  flex: 0 2 auto;
 }
 
 .headMetaHarness {
@@ -1003,12 +1004,11 @@
   align-items: center;
   gap: 3px;
   height: 18px;
-  padding: 0 6px;
+  padding: 0 7px;
   border-radius: 999px;
   background: var(--ge-pill-bg);
-  min-width: 0;
-  flex: 0 1 auto;
-  overflow: hidden;
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .headControls {
@@ -1780,8 +1780,8 @@
 
 .draftHostPill {
   height: 18px;
-  max-width: 126px;
-  padding: 0 6px;
+  max-width: 180px;
+  padding: 0 7px;
   font-size: 10.5px;
 }
 
@@ -1807,11 +1807,14 @@
     margin: 6px 14px 2px;
     flex-wrap: wrap;
   }
-}
 
-@media (pointer: coarse) {
-  .hostChip {
-    min-height: 36px;
+  .selectedHead {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+
+  .selectedMetaRow {
+    padding-left: 0;
   }
 }
 

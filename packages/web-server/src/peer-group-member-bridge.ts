@@ -276,7 +276,13 @@ function rpcHttpStatus(error: RpcError): number | undefined {
 
 function isTransientRemoteTransportError(error: unknown): boolean {
   if (!(error instanceof RpcError)) return false;
-  if (error.code === "remote/offline" || error.code === "remote/timeout") return true;
+  if (
+    error.code === "remote/offline" ||
+    error.code === "remote/timeout" ||
+    error.code === "remote/read-failed"
+  ) {
+    return true;
+  }
   if (error.code === "remote/request-failed") {
     const details = isPlainRecord(error.details) ? error.details : undefined;
     if (details?.hostCode !== undefined) return false;
@@ -719,20 +725,30 @@ export async function handlePeerGroupMemberBridgeRequest(
         throwIfBridgeAborted(deps.signal);
         const { client, peerHost } = requireReadyPeer(deps, hostId);
         const createParams = c.groupsCreateMemberThreadParamsSchema.safeParse(input);
-        if (createParams.success) {
-          try {
-            throwIfBridgeAborted(deps.signal);
-            const raw = await peerHost.request(
-              c.GROUPS_CREATE_MEMBER_THREAD_METHOD,
-              createParams.data as Record<string, unknown>,
-            );
-            const parsed = c.groupsCreateMemberThreadResultSchema.parse(raw);
-            return { ok: true, value: parsed as unknown as c.JsonValue };
-          } catch (error) {
-            if (!isUnsupportedRpcError(error)) throw error;
-          }
+        if (!createParams.success) {
+          throw new BridgeError(
+            "INVALID_ARGUMENT",
+            createParams.error.issues[0]?.message ?? "Invalid createThread parameters",
+            { notStarted: true },
+          );
         }
-        const value = await legacyCreateRemoteThread(client, peerHost, input, deps.signal);
+        try {
+          throwIfBridgeAborted(deps.signal);
+          const raw = await peerHost.request(
+            c.GROUPS_CREATE_MEMBER_THREAD_METHOD,
+            createParams.data as Record<string, unknown>,
+          );
+          const parsed = c.groupsCreateMemberThreadResultSchema.parse(raw);
+          return { ok: true, value: parsed as unknown as c.JsonValue };
+        } catch (error) {
+          if (!isUnsupportedRpcError(error)) throw error;
+        }
+        const value = await legacyCreateRemoteThread(
+          client,
+          peerHost,
+          createParams.data as unknown as c.JsonObject,
+          deps.signal,
+        );
         return { ok: true, value };
       }
 
@@ -1136,24 +1152,8 @@ export async function handlePeerGroupMemberBridgeRequest(
             return { ok: true, value: { turnId: promptResult.turnId } };
           }
           // Legacy Peers confirm `{ accepted: true }` without returning a Turn ID.
-          // Resolve the Turn ID opportunistically if already visible; otherwise return
-          // `{ accepted: true }` so the coordinator keeps monitoring without treating an
-          // accepted submission as an unknown failure.
-          try {
-            const afterPrompt = await peerHost.realtime.snapshot(threadId, {
-              truncateToolOutput: true,
-            });
-            const acceptedTurn = findMatchingTurn(
-              afterPrompt.turnsPage.data,
-              undefined,
-              clientUserMessageId,
-            );
-            if (acceptedTurn && typeof acceptedTurn.id === "string" && acceptedTurn.id.length > 0) {
-              return { ok: true, value: { turnId: acceptedTurn.id } };
-            }
-          } catch {
-            // Fall through and let coordinator monitor by clientUserMessageId.
-          }
+          // Return immediately so the coordinator tracks the accepted Turn by clientUserMessageId
+          // without risking a loopback timeout from an extra snapshot round-trip.
           return { ok: true, value: { accepted: true } };
         }
 

@@ -592,6 +592,11 @@ export const en = {
     "{name} is on offline host {host}. Reconnect {host} or remove this member before continuing.",
   "composer.targetsOfflineWarning":
     "{names} on offline remote host ({hosts}) — messages will fail for offline members until reconnected.",
+  "timeline.memberRemoteOffline":
+    "{name} couldn’t reply — remote host {host} is offline. Reconnect and try again.",
+  "timeline.memberRemoteUnavailable": "{name} couldn’t reply — remote host {host} is unavailable.",
+  "timeline.memberRemoteDisconnectedGeneric":
+    "{name} couldn’t reply — remote host disconnected while waiting for a response.",
   "interaction.trayAria": "Pending approvals and questions",
   "interaction.openThread": "Open Thread ↗",
   "interaction.allowOnce": "Allow once",
@@ -1183,6 +1188,11 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "editor.draftHostOffline": "成员「{name}」所在的远程主机「{host}」已离线，请先重连或移除该成员。",
   "composer.targetsOfflineWarning":
     "{names} 所在远程主机（{hosts}）已离线 — 重连前无法向离线成员投递消息。",
+  "timeline.memberRemoteOffline":
+    "「{name}」未能回复：远程主机「{host}」已离线，请重新连接后重试。",
+  "timeline.memberRemoteUnavailable": "「{name}」未能回复：远程主机「{host}」当前不可用。",
+  "timeline.memberRemoteDisconnectedGeneric":
+    "「{name}」未能回复：等待回复期间远程主机连接已断开。",
   "interaction.trayAria": "待处理的权限审批与提问",
   "interaction.openThread": "打开会话 ↗",
   "interaction.allowOnce": "允许一次",

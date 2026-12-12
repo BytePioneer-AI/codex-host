@@ -57,6 +57,7 @@ import {
   type GroupOpenFileOptions,
 } from "./GroupMessageMarkdown.tsx";
 import { GroupTimelineRow, type GroupTimelineMemberVisual } from "./GroupTimelineRow.tsx";
+import { formatGroupSystemNotice } from "./group-system-notice.ts";
 import type { GroupLiveMemberEntry, GroupLiveObserver } from "./live-observer.ts";
 import { groupAnnotationLabels, groupMarkdownLabels, groupSelectionLabels } from "./locales.ts";
 import { GroupFileOpenTimeoutError, GroupSidebarUnavailableError } from "./open-file.ts";
@@ -1947,10 +1948,16 @@ export const GroupTimeline = memo(function GroupTimeline({
                     : "");
               }
 
+              const systemNotice =
+                msg.senderType === "system"
+                  ? formatGroupSystemNotice(msg.content, room, t, workspacesSnapshot, peersByHostId)
+                  : undefined;
+
               return (
                 <GroupTimelineRow
                   key={msg.messageId}
                   msg={msg}
+                  systemNotice={systemNotice}
                   memberVisual={memberVisual}
                   fallbackAccent={PLAIN_HARNESS_ACCENT}
                   resolvedThreadId={resolvedThreadId}

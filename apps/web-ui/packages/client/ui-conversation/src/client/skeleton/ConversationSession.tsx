@@ -134,6 +134,7 @@ export function ConversationSessionHeader({
                   }
                 }}
               >
+                {renderSlot("conversation.session.header.titleMenu", {})}
                 <nav className={css.crumbs} aria-label={t("session.hierarchy")}>
                   {ancestry.map((summary, index) => {
                     const last = index === ancestry.length - 1;

@@ -259,6 +259,12 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
       scope: "session";
       owner: ConversationHeaderLineageOwnerProps;
     };
+    /** Menu trigger left of the Session title; the occupant houses the Session's menu actions. */
+    "conversation.session.header.titleMenu": {
+      kind: "single";
+      scope: "session";
+      owner: ConversationHeaderActionOwnerProps;
+    };
     /** Title-adjacent Session actions in ascending order. */
     "conversation.session.header.actions": {
       kind: "list";

@@ -2,10 +2,18 @@ import { useEffect, useState } from "react";
 import { WEB_HANDOFF_STATE_PROJECTION } from "@codexhost/shared-contracts/constants";
 import type {
   ThreadHandoffReturnPreviewResult,
+  ThreadHandoffReturnResult,
   WebHandoffState,
 } from "@codexhost/shared-contracts";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
-import { Button, Checkbox, Modal, StateDot, Switch } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  Button,
+  Checkbox,
+  Modal,
+  StateDot,
+  Switch,
+  Toast,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ChatHandback } from "../contract/slots.ts";
 import { formatHandoffEndpointLabel, HandoffSwapIcon } from "./handoff-utils.tsx";
 import css from "./HandbackDock.module.css";
@@ -31,16 +39,86 @@ export function HandbackDock({
   t,
 }: PropsRuntime<"conversation.input.dock"> & PropsLocale<"chat"> & HandbackDockProps) {
   const head = useProjection(WEB_HANDOFF_STATE_PROJECTION)?.head;
-  if (!head || !handback || !sessionId || String(sessionId).startsWith("web-remote:")) return null;
+  const [receipt, setReceipt] = useState<{ viewId: string; result: ThreadHandoffReturnResult }>();
+  if (!handback || !sessionId || String(sessionId).startsWith("web-remote:")) return null;
   return (
-    <HandbackBanner
-      key={JSON.stringify([sessionId, head.threadId])}
-      targetId={sessionId}
-      head={head}
-      handback={handback}
-      openSession={openSession}
-      t={t}
-    />
+    <>
+      {head && (
+        <HandbackBanner
+          key={JSON.stringify([sessionId, head.threadId])}
+          targetId={sessionId}
+          head={head}
+          handback={handback}
+          openSession={openSession}
+          onComplete={(result) => setReceipt({ viewId: sessionId, result })}
+          t={t}
+        />
+      )}
+      {receipt?.viewId === sessionId && (
+        <HandbackReceipt result={receipt.result} onClose={() => setReceipt(undefined)} t={t} />
+      )}
+    </>
+  );
+}
+
+function HandbackReceipt({
+  result,
+  onClose,
+  t,
+}: {
+  result: ThreadHandoffReturnResult;
+  onClose: () => void;
+} & PropsLocale<"chat">) {
+  const { reboundWatches, inFlightWatches, watchRebindFailures, groupRebindFailures } = result;
+  const summary =
+    reboundWatches || inFlightWatches || watchRebindFailures
+      ? t("handback.watchResult", {
+          moved: reboundWatches?.length ?? 0,
+          inFlight: inFlightWatches?.length ?? 0,
+          failed: watchRebindFailures?.length ?? 0,
+        })
+      : "";
+  const groups = groupRebindFailures?.map(({ message }) => message) ?? [];
+  if (!inFlightWatches?.length && !watchRebindFailures?.length) {
+    const notice = [summary, ...groups].filter(Boolean).join("\n");
+    return notice ? <Toast text={notice} onDone={onClose} /> : null;
+  }
+  const sections = [
+    [
+      t("handback.inFlight"),
+      (inFlightWatches ?? []).map((watch) => [watch.threadId ?? watch.id, watch.reason]),
+    ],
+    [
+      t("message.watch.failed"),
+      (watchRebindFailures ?? []).map((watch) => [watch.threadId ?? watch.id, watch.message]),
+    ],
+    [t("handback.rebind"), groups.map((message) => [message])],
+  ] as const;
+  return (
+    <Modal
+      open
+      title={t("handback.divider")}
+      description={summary}
+      className={css.dialog}
+      closeLabel={t("close")}
+      onClose={onClose}
+    >
+      <div className={css.outcomes}>
+        {sections.map(
+          ([title, items]) =>
+            items.length > 0 && (
+              <section key={title}>
+                <strong>{title}</strong>
+                <ul>
+                  {items.map((fields, index) => (
+                    <li key={index}>{fields.filter(Boolean).join(" · ")}</li>
+                  ))}
+                </ul>
+              </section>
+            ),
+        )}
+      </div>
+    </Modal>
   );
 }
 
@@ -49,12 +127,14 @@ function HandbackBanner({
   targetId,
   handback,
   openSession,
+  onComplete,
   t,
 }: {
   head: NonNullable<WebHandoffState["head"]>;
   targetId: string;
   handback: ChatHandback;
   openSession: (threadId: string) => void;
+  onComplete: (result: ThreadHandoffReturnResult) => void;
 } & PropsLocale<"chat">) {
   const [open, setOpen] = useState(false);
   const [revision, setRevision] = useState(0);
@@ -90,7 +170,7 @@ function HandbackBanner({
     setSubmitting(true);
     setError(undefined);
     try {
-      await handback.submit({
+      const result = await handback.submit({
         sourceThreadId: head.threadId,
         targetThreadId: targetId,
         ...(preview.lastTurnId ? { lastTurnId: preview.lastTurnId } : {}),
@@ -98,6 +178,7 @@ function HandbackBanner({
         rebindWatches: moveWatches,
       });
       setOpen(false);
+      onComplete(result);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
       setPreview(undefined);

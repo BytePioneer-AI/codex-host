@@ -580,16 +580,6 @@ export function apply(ctx: ClientContext): void {
       submit: async (request) => {
         const result = await handoffApi.handback(request);
         if (result.reboundGroups?.length) void activeGroupStore?.refreshRooms().catch(() => {});
-        const notices = result.groupRebindFailures?.map(({ message }) => message) ?? [];
-        if (result.reboundWatches || result.inFlightWatches || result.watchRebindFailures)
-          notices.unshift(
-            ctx.locale.bind("chat")("handback.watchResult", {
-              moved: result.reboundWatches?.length ?? 0,
-              inFlight: result.inFlightWatches?.length ?? 0,
-              failed: result.watchRebindFailures?.length ?? 0,
-            }),
-          );
-        if (notices.length) activeGroupStore?.showNotice(notices.join("\n"));
         return result;
       },
     },

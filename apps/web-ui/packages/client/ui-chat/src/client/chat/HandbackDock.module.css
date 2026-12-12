@@ -38,6 +38,17 @@
 .dialog {
   width: min(540px, 100%);
 }
+.outcomes {
+  display: grid;
+  gap: 12px;
+  overflow-wrap: anywhere;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: 1.5;
+}
+.outcomes ul {
+  margin: 4px 0 0;
+  padding-inline-start: 18px;
+}
 .previewHeader {
   display: flex;
   flex-wrap: wrap;

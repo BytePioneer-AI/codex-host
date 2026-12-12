@@ -10,6 +10,7 @@ var Version = "0.1.0"
 const (
 	CloseBadRequest   = 4400
 	CloseUnauthorized = 4401
+	CloseForbidden    = 4403
 	CloseNotFound     = 4404
 	CloseTimeout      = 4408
 	CloseReplaced     = 4409
@@ -25,6 +26,11 @@ const (
 	DefaultMaxStandbyPerHost = 2
 	MaxMissedPongs           = 2 // disconnect on the 3rd missed pong
 	DrainRetryAfterMs        = 1000
+	SoftDrainRetryAfterMs    = 60000
+	SoftDrainThresholdPct    = 90
+	DefaultBillingDay        = 1
+	MinBillingDay            = 1
+	MaxBillingDay            = 28
 	AccessKeyPrefix          = "chrv2_"
 )
 
@@ -36,6 +42,8 @@ type InfoResponse struct {
 	AccessKeyRequired bool     `json:"accessKeyRequired"`
 	CDNBaseURL        string   `json:"cdnBaseUrl"`
 	Regions           []string `json:"regions"`
+	QuotaDraining     bool     `json:"quotaDraining,omitempty"`
+	QuotaExceeded     bool     `json:"quotaExceeded,omitempty"`
 }
 
 // ChallengeMessage is sent by the relay on /v2/host immediately after upgrade.
@@ -98,4 +106,13 @@ type PairedMessage struct {
 type DrainMessage struct {
 	Type         string `json:"type"`
 	RetryAfterMs int    `json:"retryAfterMs"`
+	Reason       string `json:"reason,omitempty"`
+}
+
+// QuotaWarningMessage notifies host control channels that the relay entered soft-drain
+// (e.g. 90% monthly quota) without causing existing clients to disconnect immediately.
+type QuotaWarningMessage struct {
+	Type         string `json:"type"`
+	RetryAfterMs int    `json:"retryAfterMs"`
+	Reason       string `json:"reason,omitempty"`
 }

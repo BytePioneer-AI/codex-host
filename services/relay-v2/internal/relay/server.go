@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"mime"
 	"net/http"
@@ -62,8 +63,36 @@ type Server struct {
 	activeConns atomic.Int64
 	wg          sync.WaitGroup
 
+	stats      *StatsLedger
+	policy     *PolicyManager
+	statusPath string
+	stopFlush  chan struct{}
+	flushDone  chan struct{}
+	stopOnce   sync.Once
+
+	softDrainMu          sync.Mutex
+	softDrainBroadcasted atomic.Bool
+	softDrainWG          sync.WaitGroup
+
+	adminPolicyMu sync.Mutex
+
 	embeddedMu    sync.RWMutex
 	embeddedCache map[string]*cachedEmbeddedAsset
+}
+
+type countingResponseWriter struct {
+	http.ResponseWriter
+	n int64
+}
+
+func (c *countingResponseWriter) Write(p []byte) (int, error) {
+	n, err := c.ResponseWriter.Write(p)
+	c.n += int64(n)
+	return n, err
+}
+
+func (c *countingResponseWriter) Unwrap() http.ResponseWriter {
+	return c.ResponseWriter
 }
 
 type cachedEmbeddedAsset struct {
@@ -78,11 +107,28 @@ type cachedEmbeddedAsset struct {
 // If cfg.Open is false and cfg.AccessKey is empty, the key is loaded from or created in cfg.DataDir.
 func NewServer(cfg Config) (*Server, error) {
 	cfg.normalize()
+	if err := ValidateBillingDay(cfg.BillingDay); err != nil {
+		return nil, err
+	}
+	statusPath, err := NormalizeStatusPath(cfg.StatusPath)
+	if err != nil {
+		return nil, err
+	}
 	accessKey, required, err := ResolveAccessKey(cfg)
 	if err != nil {
 		return nil, err
 	}
-	return &Server{
+	stats, err := NewStatsLedger(cfg.DataDir, cfg.AdminHostStats, cfg.Now)
+	if err != nil {
+		return nil, err
+	}
+	policy, err := NewPolicyManager(cfg.DataDir, cfg.RateBytesPerSec, cfg.DailyQuotaBytes, cfg.MonthlyQuotaBytes, cfg.BillingDay, cfg.Now)
+	if err != nil {
+		return nil, err
+	}
+	stats.SetBillingDay(policy.BillingDay())
+
+	s := &Server{
 		cfg:               cfg,
 		accessKey:         accessKey,
 		accessKeyRequired: required,
@@ -98,8 +144,380 @@ func NewServer(cfg Config) (*Server, error) {
 		hostPairCounts: make(map[string]int),
 		pendingPairs:   make(map[string]*pendingPair),
 		activePairs:    make(map[*activePair]struct{}),
+		stats:          stats,
+		policy:         policy,
+		statusPath:     statusPath,
 		embeddedCache:  preloadEmbeddedAssets(cfg.EmbeddedWebFS),
-	}, nil
+	}
+
+	if cfg.DataDir != "" {
+		s.stopFlush = make(chan struct{})
+		s.flushDone = make(chan struct{})
+		go s.runStatsFlusher()
+	}
+
+	return s, nil
+}
+
+func (s *Server) runStatsFlusher() {
+	defer close(s.flushDone)
+	ticker := time.NewTicker(s.cfg.StatsFlushInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
+			if err := s.stats.Save(); err != nil {
+				s.logOperationalError("periodic stats save failed", err)
+			}
+			s.policy.PruneIdleLimiters()
+		case <-s.stopFlush:
+			return
+		}
+	}
+}
+
+func (s *Server) logOperationalError(contextMsg string, err error) {
+	if s.cfg.ErrorWriter == nil || err == nil {
+		return
+	}
+	_, _ = fmt.Fprintf(s.cfg.ErrorWriter, "codexhost-relay-v2: %s: %v\n", contextMsg, err)
+}
+
+func (s *Server) stopBackgroundAndSave() error {
+	s.stopOnce.Do(func() {
+		if s.stopFlush != nil {
+			close(s.stopFlush)
+			<-s.flushDone
+		}
+	})
+	s.softDrainWG.Wait()
+	if err := s.stats.Save(); err != nil {
+		s.logOperationalError("final stats save failed", err)
+		return err
+	}
+	return nil
+}
+
+// SaveStats flushes and persists current metrics to disk immediately.
+func (s *Server) SaveStats() error {
+	return s.stats.Save()
+}
+
+// NodeID returns the stable random node identifier persisted in stats.json.
+func (s *Server) NodeID() string {
+	return s.stats.NodeID()
+}
+
+func (s *Server) isMonthlyQuotaExceeded() bool {
+	quota := s.policy.MonthlyQuotaBytes()
+	return quota > 0 && s.stats.CurrentMonthBytes() >= quota
+}
+
+func (s *Server) isMonthlyQuotaDraining() bool {
+	quota := s.policy.MonthlyQuotaBytes()
+	if quota <= 0 {
+		if s.softDrainBroadcasted.Load() {
+			s.softDrainMu.Lock()
+			s.softDrainBroadcasted.Store(false)
+			s.softDrainMu.Unlock()
+		}
+		return false
+	}
+	used := s.stats.CurrentMonthBytes()
+	if used < SoftDrainThresholdBytes(quota) {
+		if s.softDrainBroadcasted.Load() {
+			s.softDrainMu.Lock()
+			s.softDrainBroadcasted.Store(false)
+			s.softDrainMu.Unlock()
+		}
+		return false
+	}
+	return used < quota
+}
+
+func (s *Server) syncSoftDrainState() {
+	quota := s.policy.MonthlyQuotaBytes()
+	if quota <= 0 {
+		if s.softDrainBroadcasted.Load() {
+			s.softDrainMu.Lock()
+			s.softDrainBroadcasted.Store(false)
+			s.softDrainMu.Unlock()
+		}
+		return
+	}
+	used := s.stats.CurrentMonthBytes()
+	if used < SoftDrainThresholdBytes(quota) {
+		if s.softDrainBroadcasted.Load() {
+			s.softDrainMu.Lock()
+			s.softDrainBroadcasted.Store(false)
+			s.softDrainMu.Unlock()
+		}
+		return
+	}
+	if used >= quota {
+		return
+	}
+
+	s.softDrainMu.Lock()
+	if s.softDrainBroadcasted.Load() {
+		s.softDrainMu.Unlock()
+		return
+	}
+	s.softDrainBroadcasted.Store(true)
+	s.softDrainMu.Unlock()
+
+	s.broadcastSoftDrain()
+}
+
+const (
+	softDrainBroadcastMaxWorkers = 16
+	softDrainBroadcastTimeout    = 5 * time.Second
+)
+
+func (s *Server) broadcastSoftDrain() {
+	s.mu.Lock()
+	if s.draining {
+		s.mu.Unlock()
+		return
+	}
+	// Notify host control channels with a non-disconnecting quota_warning frame.
+	// Active data tunnels and standby sockets stay untouched so existing clients
+	// continue seamlessly until the 100% hard cap.
+	sockets := make([]*wsConn, 0, len(s.hosts))
+	for _, h := range s.hosts {
+		sockets = append(sockets, h.conn)
+	}
+	s.mu.Unlock()
+
+	if len(sockets) == 0 {
+		return
+	}
+
+	s.softDrainWG.Add(1)
+	go func(targets []*wsConn) {
+		defer s.softDrainWG.Done()
+		deadline := time.Now().Add(softDrainBroadcastTimeout)
+		workers := softDrainBroadcastMaxWorkers
+		if len(targets) < workers {
+			workers = len(targets)
+		}
+		jobs := make(chan *wsConn, len(targets))
+		for _, c := range targets {
+			jobs <- c
+		}
+		close(jobs)
+
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for range workers {
+			go func() {
+				defer wg.Done()
+				for c := range jobs {
+					if time.Now().After(deadline) {
+						return
+					}
+					c.SendQuotaWarning(SoftDrainRetryAfterMs, "monthly_quota_draining", deadline)
+				}
+			}()
+		}
+		wg.Wait()
+	}(sockets)
+}
+
+func (s *Server) closeActivePairsForMonthlyQuota(exclude *activePair) {
+	s.mu.Lock()
+	var toClose []*activePair
+	for p := range s.activePairs {
+		if p == exclude {
+			continue
+		}
+		toClose = append(toClose, p)
+	}
+	s.mu.Unlock()
+	s.closeQuotaPairs(toClose, "monthly_quota_exceeded")
+}
+
+func (s *Server) closeActivePairsForHostDailyQuota(hostID string, exclude *activePair) {
+	if hostID == "" {
+		return
+	}
+	s.mu.Lock()
+	var toClose []*activePair
+	for p := range s.activePairs {
+		if p == exclude || p.hostID != hostID {
+			continue
+		}
+		toClose = append(toClose, p)
+	}
+	s.mu.Unlock()
+	s.closeQuotaPairs(toClose, "daily_quota_exceeded")
+}
+
+func (s *Server) closeQuotaPairs(pairs []*activePair, reason string) {
+	if len(pairs) == 0 {
+		return
+	}
+	workers := softDrainBroadcastMaxWorkers
+	if len(pairs) < workers {
+		workers = len(pairs)
+	}
+	jobs := make(chan *activePair, len(pairs))
+	for _, p := range pairs {
+		s.stats.RecordQuotaRejected(p.hostID)
+		if p.cancel != nil {
+			p.cancel()
+		}
+		jobs <- p
+	}
+	close(jobs)
+
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for p := range jobs {
+				closePairWithCode(p.client, p.host, CloseTooMany, reason)
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func (s *Server) isHighLoad() bool {
+	maxC := int64(s.cfg.MaxConns)
+	if maxC <= 0 {
+		return false
+	}
+	threshold := (maxC * 3) / 4
+	if threshold < 1 {
+		threshold = 1
+	}
+	return s.activeConns.Load() >= threshold
+}
+
+func writeBusyRejection(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Retry-After", "5")
+	http.Error(w, msg, status)
+}
+
+func (s *Server) isHostDailyQuotaExceeded(hostID string) bool {
+	quota := s.policy.DailyQuotaBytes()
+	return quota > 0 && s.stats.HostTodayBytes(hostID) >= quota
+}
+
+func (s *Server) liveStats() LiveStats {
+	s.mu.Lock()
+	onlineHosts := len(s.hosts)
+	activePairs := len(s.activePairs)
+	standbyConns := 0
+	for _, h := range s.hosts {
+		standbyConns += len(h.standby)
+	}
+	s.mu.Unlock()
+
+	return LiveStats{
+		OnlineHosts:  onlineHosts,
+		ActivePairs:  activePairs,
+		StandbyConns: standbyConns,
+		ActiveConns:  s.activeConns.Load(),
+		MaxConns:     s.cfg.MaxConns,
+	}
+}
+
+// StatsSnapshot returns a point-in-time node metrics snapshot.
+// Per-host fields are included only when both cfg.AdminHostStats and includeHosts are true.
+func (s *Server) StatsSnapshot(days int, day string, includeHosts bool) StatsSnapshot {
+	opts := SnapshotOptions{
+		Days:         days,
+		Day:          day,
+		Live:         s.liveStats(),
+		Policy:       s.policy.Snapshot(),
+		IncludeHosts: includeHosts && s.cfg.AdminHostStats,
+	}
+	if opts.IncludeHosts {
+		opts.DisabledHosts = s.policy.DisabledHostsCopy()
+	}
+	return s.stats.Snapshot(opts)
+}
+
+// DisconnectHost closes all active control, standby, pending, and paired connections for hostID.
+func (s *Server) DisconnectHost(hostID string, code int, reason string) {
+	var sockets []*wsConn
+	var pendingList []*pendingPair
+	var pairs []*activePair
+
+	s.mu.Lock()
+	if h, ok := s.hosts[hostID]; ok {
+		h.setDisconnectReason(reason)
+		delete(s.hosts, hostID)
+		sockets = append(sockets, h.conn)
+		for _, slot := range h.standby {
+			sockets = append(sockets, slot.conn)
+		}
+		h.standby = nil
+	}
+	for token, p := range s.pendingPairs {
+		if p.hostID == hostID {
+			delete(s.pendingPairs, token)
+			pendingList = append(pendingList, p)
+			sockets = append(sockets, p.client)
+		}
+	}
+	for p := range s.activePairs {
+		if p.hostID == hostID {
+			pairs = append(pairs, p)
+		}
+	}
+	s.mu.Unlock()
+
+	for _, p := range pairs {
+		if p.cancel != nil {
+			p.cancel()
+		}
+		closePairWithCode(p.client, p.host, code, reason)
+	}
+	for _, c := range sockets {
+		c.CloseWithCode(code, reason)
+	}
+	for _, p := range pendingList {
+		p.cancelOffline()
+	}
+}
+
+// EnforceActiveQuotas updates soft-drain state and closes any active data tunnels
+// that violate newly lowered hard quota policies.
+func (s *Server) EnforceActiveQuotas() {
+	s.syncSoftDrainState()
+	monthlyExceeded := s.isMonthlyQuotaExceeded()
+	dailyQuota := s.policy.DailyQuotaBytes()
+	if !monthlyExceeded && dailyQuota <= 0 {
+		return
+	}
+
+	type pairClose struct {
+		pair   *activePair
+		reason string
+	}
+	var toClose []pairClose
+
+	s.mu.Lock()
+	for p := range s.activePairs {
+		if monthlyExceeded {
+			toClose = append(toClose, pairClose{pair: p, reason: "monthly_quota_exceeded"})
+		} else if dailyQuota > 0 && s.stats.HostTodayBytes(p.hostID) >= dailyQuota {
+			toClose = append(toClose, pairClose{pair: p, reason: "daily_quota_exceeded"})
+		}
+	}
+	s.mu.Unlock()
+
+	for _, item := range toClose {
+		s.stats.RecordQuotaRejected(item.pair.hostID)
+		if item.pair.cancel != nil {
+			item.pair.cancel()
+		}
+		closePairWithCode(item.pair.client, item.pair.host, CloseTooMany, item.reason)
+	}
 }
 
 // AccessKey returns the effective access key (empty in open mode).
@@ -120,7 +538,7 @@ func (s *Server) ActiveConns() int64 {
 // ServeHTTP dispatches HTTP and WebSocket endpoints.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.isDraining() {
-		http.Error(w, "server draining", http.StatusServiceUnavailable)
+		writeBusyRejection(w, http.StatusServiceUnavailable, "server draining")
 		return
 	}
 
@@ -162,6 +580,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case p == "/v2" || strings.HasPrefix(p, "/v2/"):
 		http.NotFound(w, r)
+		return
+	case s.statusPath != "" && (p == s.statusPath || strings.TrimSuffix(p, "/") == s.statusPath):
+		s.handleStatusPage(w, r)
 		return
 	default:
 		s.handleWebShell(w, r)
@@ -208,6 +629,8 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 		AccessKeyRequired: s.accessKeyRequired,
 		CDNBaseURL:        s.cfg.CDNBaseURL,
 		Regions:           []string{},
+		QuotaDraining:     s.isMonthlyQuotaDraining(),
+		QuotaExceeded:     s.isMonthlyQuotaExceeded(),
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -360,6 +783,13 @@ func (s *Server) handleWebShell(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	cw := &countingResponseWriter{ResponseWriter: w}
+	defer func() {
+		if cw.n > 0 {
+			s.stats.RecordCDNBytes(cw.n)
+		}
+	}()
+	w = cw
 	clean := path.Clean("/" + r.URL.Path)
 	rel := strings.TrimPrefix(clean, "/")
 	if s.cfg.WebDir != "" {
@@ -607,33 +1037,36 @@ func (s *Server) beginConn() (ok bool, draining bool) {
 	if s.draining {
 		return false, true
 	}
-	for {
-		cur := s.activeConns.Load()
-		if cur >= int64(s.cfg.MaxConns) {
-			return false, false
-		}
-		if s.activeConns.CompareAndSwap(cur, cur+1) {
-			s.wg.Add(1)
-			return true, false
-		}
+	cur := s.activeConns.Load()
+	if cur >= int64(s.cfg.MaxConns) {
+		return false, false
 	}
+	next := s.activeConns.Add(1)
+	s.wg.Add(1)
+	s.stats.OnConnCount(next)
+	return true, false
 }
 
 func (s *Server) endConn() {
-	s.activeConns.Add(-1)
+	s.mu.Lock()
+	next := s.activeConns.Add(-1)
+	s.stats.OnConnCount(next)
+	s.mu.Unlock()
 	s.wg.Done()
 }
 
 // Drain transitions the server into draining mode, notifies all active host control
 // sockets and paired/pending sockets with {"type":"drain","retryAfterMs":1000},
 // waits up to the drain grace period (or ctx cancellation) for sockets to exit cleanly,
-// and closes any remaining sockets before returning.
-func (s *Server) Drain(ctx context.Context) {
+// closes any remaining sockets, and persists the final metrics snapshot.
+func (s *Server) Drain(ctx context.Context) error {
 	s.mu.Lock()
 	s.draining = true
 
 	var sockets []*wsConn
+	var cancelPairs []context.CancelFunc
 	for _, h := range s.hosts {
+		h.setDisconnectReason("draining")
 		sockets = append(sockets, h.conn)
 		for _, slot := range h.standby {
 			sockets = append(sockets, slot.conn)
@@ -645,10 +1078,16 @@ func (s *Server) Drain(ctx context.Context) {
 		pendingList = append(pendingList, p)
 	}
 	for p := range s.activePairs {
+		if p.cancel != nil {
+			cancelPairs = append(cancelPairs, p.cancel)
+		}
 		sockets = append(sockets, p.client, p.host)
 	}
 	s.mu.Unlock()
 
+	for _, cancel := range cancelPairs {
+		cancel()
+	}
 	for _, c := range sockets {
 		c.SendDrain(DrainRetryAfterMs)
 	}
@@ -668,7 +1107,7 @@ func (s *Server) Drain(ctx context.Context) {
 
 	select {
 	case <-done:
-		return
+		return s.stopBackgroundAndSave()
 	case <-timer.C:
 	case <-ctx.Done():
 	}
@@ -677,6 +1116,7 @@ func (s *Server) Drain(ctx context.Context) {
 	s.mu.Lock()
 	var remaining []*wsConn
 	for _, h := range s.hosts {
+		h.setDisconnectReason("draining")
 		remaining = append(remaining, h.conn)
 		for _, slot := range h.standby {
 			remaining = append(remaining, slot.conn)
@@ -686,6 +1126,9 @@ func (s *Server) Drain(ctx context.Context) {
 		remaining = append(remaining, p.client)
 	}
 	for p := range s.activePairs {
+		if p.cancel != nil {
+			p.cancel()
+		}
 		remaining = append(remaining, p.client, p.host)
 	}
 	s.mu.Unlock()
@@ -694,4 +1137,5 @@ func (s *Server) Drain(ctx context.Context) {
 		c.CloseWithCode(websocket.CloseGoingAway, "draining")
 	}
 	<-done
+	return s.stopBackgroundAndSave()
 }

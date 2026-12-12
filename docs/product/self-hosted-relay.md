@@ -162,8 +162,18 @@ codexhost-relay-v2 link \
 - **访问保护**：默认自动生成并持久化 `chrv2_` 访问密钥（`/var/lib/codexhost-relay-v2/access-key`，`0600` 权限；Docker 部署位于 `/data/access-key`），未经授权的电脑无法注册；仅在完全内网或由外部网关控制准入时才使用 `--open`。
 - **单二进制升级**：重新执行第一步的 `curl` 命令替换 `/usr/local/bin/codexhost-relay-v2`，再运行 `systemctl restart codexhost-relay-v2` 即可，数据目录中的访问密钥和自签证书不受影响。
 - **静态前端与按版本 CDN**：二进制默认内置 E2EE 引导壳；可通过 `--cdn-base-url` 指定按电脑版本号托管的前端静态资源基址（找不到对应版本、未配置 CDN 或浏览器处于自签 No-SW 模式时，自动回退经加密隧道从电脑拉取），也可通过 `--web-dir` 覆盖内置目录。
-- **连接限额**：可通过 `--max-conns` 限制总 WebSocket 连接数、通过 `--max-clients-per-host` 限制单台电脑的并发客户端数。
-- **优雅重启（Drain）**：发送 `SIGTERM` / `SIGINT` 时，中转会先向在线电脑与客户端广播 `drain` 通知并拒收新连接（`503`），等待客户端平滑重连后再退出。
+- **连接限额与流量/速率保护**：
+  - `--max-conns`、`--max-clients-per-host`：限制总 WebSocket 连接数与单台电脑并发客户端数。
+  - `--monthly-quota <size>`（如 `850GB`，默认 `0` 不限）与 `--billing-day <1..28>`（默认 `1`，按 UTC 计费周期起算日统计）：节点级计费周期转发流量保护，适合自建或社区捐赠节点匹配 VPS 账单日并防止超额计费。用量达到 **90%** 时进入软排空（`/v2/info` 返回 `"quotaDraining": true`，向在线主机控制通道发送 `quota_warning` 软排空通知并拒绝新 `/v2/connect/*` 隧道，存量隧道不受影响可平稳完成），达到 **100%** 硬上限后 `/v2/info` 返回 `"quotaExceeded": true` 并以 `4429`（`monthly_quota_exceeded`）关闭全部活动数据隧道；已用流量持久化在 `<data-dir>/stats.json`，重启不丢账，进入下个计费周期或调高配额后自动恢复。
+  - `--daily-quota <size>`（如 `10GB`，默认 `0` 不限）：单台电脑 UTC 日转发流量上限；超限仅关闭该电脑数据隧道（`4429` `daily_quota_exceeded`），保持控制连接在线避免重连风暴。
+  - `--rate <size>`（如 `10MB`，默认 `0` 不限）：单台电脑双向令牌桶限速（字节/秒），支持 `KB`/`MB`/`GB`/`TB` 与 `KiB`/`MiB`/`GiB`/`TiB`。
+- **持久化统计、纯聚合状态页与管理接口**：
+  - 节点级聚合流量与运行时长每 30 秒及优雅退出时原子落盘至 `<data-dir>/stats.json`（`0600` 权限，保留最近 90 个 UTC 日分桶与稳定 `nodeId`）。
+  - `--status-path <path>`（如 `/status-secret`，不可与 `/`、`/v2/*`、`/cdn/*`、`/healthz` 冲突）可在主监听端口挂载零 JS 的 HTML + 内联 SVG 状态页；配合 `--status-token <token>` 可通过 HTTP Basic Auth 或 `?token=`（换取 `HttpOnly; SameSite=Strict` Cookie）鉴权。
+  - `--admin-listen <addr>` **强制仅允许绑定回环地址**（如 `127.0.0.1:8444`、`[::1]:8444` 或 `localhost:8444`，非回环地址会在启动时拒绝）。管理监听器的 `/api/*`（`GET /api/stats`、`POST /api/policy` 等）由可选的 `--admin-token <token>`（Bearer Token）保护（未设置 `--admin-token` 时仅依赖本机回环隔离，不要求 Bearer 头）；管理监听器上的 `/status` 不使用 `--admin-token`，而是与主端口状态页一样由可选的 `--status-token <token>` 单独保护。例如同时启用回环隔离与两类令牌：
+    `codexhost-relay-v2 --listen :8080 --data-dir /var/lib/codexhost-relay-v2 --admin-listen 127.0.0.1:8444 --admin-token <admin-secret> --status-token <status-secret>`。通过 API 修改的限额/禁用策略保存在 `<data-dir>/admin-policy.json`（`0600`）并在重启后优先于 CLI 默认值生效。
+  - **社区/捐赠节点隐私保障**：默认模式绝不持久化或暴露任何单个 `hostId` 列表、按主机明细或客户端来源 IP；仅在显式开启 `--admin-host-stats` 时才于回环管理接口启用分主机指标（独立存储于 `<data-dir>/host-stats.json`）及 `/api/hosts/{hostId}/disable|enable`。**公开状态页在任何配置下始终严格只展示节点级聚合数据。**
+- **优雅重启（Drain）**：发送 `SIGTERM` / `SIGINT` 时，中转会先向在线电脑与客户端广播 `drain` 通知并拒收新连接（`503`），等待客户端平滑重连并落盘最新统计后再退出。
 
 <details>
 <summary>备选方式：Docker Compose 部署</summary>

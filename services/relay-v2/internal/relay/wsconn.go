@@ -16,6 +16,8 @@ type wsConn struct {
 	writeMu      sync.Mutex
 	closeOnce    sync.Once
 	pongCount    atomic.Uint64
+	pacing       atomic.Int32
+	pacingEpoch  atomic.Uint64
 }
 
 func newWSConn(conn *websocket.Conn, writeTimeout time.Duration) *wsConn {
@@ -42,6 +44,29 @@ func newWSConn(conn *websocket.Conn, writeTimeout time.Duration) *wsConn {
 // PongCount returns the total number of WebSocket Pong control frames received on this connection.
 func (w *wsConn) PongCount() uint64 {
 	return w.pongCount.Load()
+}
+
+// BeginPacing marks this connection's reader goroutine as intentionally paused for rate limiting.
+func (w *wsConn) BeginPacing() {
+	w.pacing.Add(1)
+	w.pacingEpoch.Add(1)
+}
+
+// EndPacing clears the intentional rate-limiting pause mark on this connection.
+func (w *wsConn) EndPacing() {
+	w.pacingEpoch.Add(1)
+	w.pacing.Add(-1)
+}
+
+// IsPacing reports whether this connection's reader goroutine is currently paused for rate limiting.
+func (w *wsConn) IsPacing() bool {
+	return w.pacing.Load() > 0
+}
+
+// PacingEpoch monotonically changes on every pacing enter/exit so keepalive can tolerate
+// ticks that straddle intentional rate-limit pauses.
+func (w *wsConn) PacingEpoch() uint64 {
+	return w.pacingEpoch.Load()
 }
 
 func (w *wsConn) WriteJSON(v any) error {
@@ -73,9 +98,14 @@ func (w *wsConn) WritePing() error {
 }
 
 func (w *wsConn) SendDrain(retryAfterMs int) {
+	w.SendDrainWithReason(retryAfterMs, "")
+}
+
+func (w *wsConn) SendDrainWithReason(retryAfterMs int, reason string) {
 	payload, err := json.Marshal(DrainMessage{
 		Type:         "drain",
 		RetryAfterMs: retryAfterMs,
+		Reason:       reason,
 	})
 	if err != nil {
 		return
@@ -83,6 +113,32 @@ func (w *wsConn) SendDrain(retryAfterMs int) {
 	w.writeMu.Lock()
 	defer w.writeMu.Unlock()
 	_ = w.conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+	_ = w.conn.WriteMessage(websocket.TextMessage, payload)
+}
+
+// SendQuotaWarning sends a non-disconnecting quota soft-drain notice bounded by deadline.
+func (w *wsConn) SendQuotaWarning(retryAfterMs int, reason string, deadline time.Time) {
+	if time.Now().After(deadline) {
+		return
+	}
+	payload, err := json.Marshal(QuotaWarningMessage{
+		Type:         "quota_warning",
+		RetryAfterMs: retryAfterMs,
+		Reason:       reason,
+	})
+	if err != nil {
+		return
+	}
+	w.writeMu.Lock()
+	defer w.writeMu.Unlock()
+	if time.Now().After(deadline) {
+		return
+	}
+	writeDeadline := time.Now().Add(2 * time.Second)
+	if deadline.Before(writeDeadline) {
+		writeDeadline = deadline
+	}
+	_ = w.conn.SetWriteDeadline(writeDeadline)
 	_ = w.conn.WriteMessage(websocket.TextMessage, payload)
 }
 

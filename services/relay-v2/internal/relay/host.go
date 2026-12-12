@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"sync"
@@ -22,6 +23,26 @@ type hostSession struct {
 	standby    []*standbySlot
 	done       chan struct{}
 	closeDone  sync.Once
+
+	reasonMu         sync.Mutex
+	disconnectReason string
+}
+
+func (h *hostSession) setDisconnectReason(reason string) {
+	if reason == "" {
+		return
+	}
+	h.reasonMu.Lock()
+	if h.disconnectReason == "" {
+		h.disconnectReason = reason
+	}
+	h.reasonMu.Unlock()
+}
+
+func (h *hostSession) getDisconnectReason() string {
+	h.reasonMu.Lock()
+	defer h.reasonMu.Unlock()
+	return h.disconnectReason
 }
 
 func (h *hostSession) markDone() {
@@ -37,7 +58,7 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 	}
 	ok, _ := s.beginConn()
 	if !ok {
-		http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+		writeBusyRejection(w, http.StatusServiceUnavailable, "service unavailable")
 		return
 	}
 	defer s.endConn()
@@ -99,6 +120,10 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 		conn.CloseWithCode(CloseUnauthorized, "invalid_access_key")
 		return
 	}
+	if s.policy.IsHostDisabled(reg.HostID) {
+		conn.CloseWithCode(CloseForbidden, "disabled")
+		return
+	}
 
 	session := &hostSession{
 		hostID:     reg.HostID,
@@ -111,6 +136,7 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 
 	var replaced *hostSession
 	var replacedStandby []*standbySlot
+	var onlineCount int
 	s.mu.Lock()
 	if s.draining {
 		s.mu.Unlock()
@@ -118,13 +144,22 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 		conn.CloseWithCode(websocket.CloseGoingAway, "draining")
 		return
 	}
+	if s.policy.IsHostDisabled(reg.HostID) {
+		s.mu.Unlock()
+		conn.CloseWithCode(CloseForbidden, "disabled")
+		return
+	}
 	if prev, exists := s.hosts[reg.HostID]; exists {
+		prev.setDisconnectReason("replaced")
 		replaced = prev
 		replacedStandby = prev.standby
 		prev.standby = nil
 	}
 	s.hosts[reg.HostID] = session
+	onlineCount = len(s.hosts)
 	s.mu.Unlock()
+
+	statsSID := s.stats.OnHostOnline(session.hostID, session.appVersion, replaced != nil, onlineCount)
 
 	if replaced != nil {
 		replaced.conn.CloseWithCode(CloseReplaced, "replaced")
@@ -137,6 +172,7 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 		session.markDone()
 		var orphaned []*pendingPair
 		var orphanedStandby []*standbySlot
+		var remainingHosts int
 		s.mu.Lock()
 		orphanedStandby = session.standby
 		session.standby = nil
@@ -149,7 +185,9 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		remainingHosts = len(s.hosts)
 		s.mu.Unlock()
+		s.stats.OnHostOffline(statsSID, session.getDisconnectReason(), remainingHosts)
 		for _, p := range orphaned {
 			p.cancelOffline()
 		}
@@ -187,12 +225,14 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 			case <-ticker.C:
 				if awaitingPong.Load() {
 					if int(missedPongs.Add(1)) > MaxMissedPongs {
+						session.setDisconnectReason("heartbeat_timeout")
 						conn.CloseWithCode(CloseTimeout, "heartbeat_timeout")
 						return
 					}
 				}
 				awaitingPong.Store(true)
 				if err := conn.WritePing(); err != nil {
+					session.setDisconnectReason("ping_failed")
 					conn.CloseWithCode(CloseTimeout, "ping_failed")
 					return
 				}
@@ -205,6 +245,16 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 	// Drain incoming frames so gorilla invokes PongHandler and detects disconnect.
 	for {
 		if _, _, err := rawConn.ReadMessage(); err != nil {
+			var ce *websocket.CloseError
+			if errors.As(err, &ce) {
+				if ce.Text != "" {
+					session.setDisconnectReason(ce.Text)
+				} else {
+					session.setDisconnectReason(fmt.Sprintf("close_%d", ce.Code))
+				}
+			} else {
+				session.setDisconnectReason("closed")
+			}
 			break
 		}
 	}

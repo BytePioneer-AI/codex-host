@@ -215,11 +215,7 @@ export function buildHandoffReturn(input: {
   const parallel =
     (input.targetTurnsAtDeparture !== undefined &&
       target.turns.length > input.targetTurnsAtDeparture) ||
-    target.turns.some(
-      (turn) =>
-        (progressTime(turn, input.targetTurnsAtDeparture === undefined ? since : undefined) ?? 0) >
-        since,
-    );
+    target.turns.some((turn) => (progressTime(turn, since) ?? 0) > since);
   const uncertainTarget =
     input.targetTurnsAtDeparture === undefined &&
     target.turns.some((turn) => progressTime(turn) === undefined);

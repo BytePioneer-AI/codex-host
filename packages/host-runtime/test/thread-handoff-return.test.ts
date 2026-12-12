@@ -66,20 +66,25 @@ const histories = [
   ]),
   history(source, [turn("latest-turn", 40, "verify", "verification passed")]),
 ];
-function build(rows = histories, chain = links, params = {}) {
+function build(rows = histories, chain = links, params = {}, targetTurnsAtDeparture?: number) {
   return buildHandoffReturn({
     params: { sourceThreadId: source, targetThreadId: origin, ...params },
     links: chain,
     histories: rows,
+    ...(targetTurnsAtDeparture !== undefined ? { targetTurnsAtDeparture } : {}),
     workspace: "Git status: clean",
     children: [{ threadId: "child", title: "Review", harnessId: "pi", status: "waiting" }],
   });
 }
 
 describe("handoff return", () => {
-  it.each(["source", "target"] as const)(
-    "rejects a plugin boundary in the same second as an imprecisely timed %s Turn",
-    (side) => {
+  it.each([
+    ["source", false],
+    ["target", false],
+    ["target", true],
+  ] as const)(
+    "requires a precise completion at a same-second %s boundary (known count: %s)",
+    (side, knownCount) => {
       const ambiguous: JsonObject = {
         ...turn("ambiguous", 45, "same-second request", "same-second result"),
         completedAt: at / 1000,
@@ -89,9 +94,14 @@ describe("handoff return", () => {
         side === "source"
           ? [histories[0]!, histories[1]!, history(source, [ambiguous, ...histories[2]!.turns])]
           : [history(origin, [ambiguous]), ...histories.slice(1)];
-      expect(() => build(rows)).toThrow(expect.objectContaining({ code: "UNSUPPORTED" }));
+      const count = knownCount ? rows[0]!.turns.length : undefined;
+      const chain =
+        count === undefined ? links : [{ ...links[0]!, provider: undefined }, links[1]!];
+      expect(() => build(rows, chain, {}, count)).toThrow(
+        expect.objectContaining({ code: "UNSUPPORTED" }),
+      );
       ambiguous.completedAtMs = at + 45;
-      expect(build(rows).handoffReturn.preview).toContain(
+      expect(build(rows, chain, {}, count).handoffReturn.preview).toContain(
         side === "source" ? "same-second result" : "also produced new turns",
       );
     },

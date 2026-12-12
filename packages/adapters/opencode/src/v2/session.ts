@@ -128,7 +128,7 @@ export class V2Session implements HarnessSession {
   ) {
     this.initialState = v2State(info, models, policy);
     this.initialUsage = v2Usage(info);
-    this.capabilities = v2Capabilities(models.catalog);
+    this.capabilities = { ...v2Capabilities(models.catalog), nativeAutoTitle: true };
     this.commands = {
       list: async () => ({ ok: true, value: openCodeCommandCatalog }),
       execute: async (command) => {

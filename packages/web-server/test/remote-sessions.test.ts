@@ -7738,11 +7738,13 @@ it("creates a remote peer Role session without overwriting peer defaults and pro
   } as const;
   const writes: RemoteSessionOperation[] = [];
   let preferencePatches = 0;
+  let titleRequested = false;
 
   const transport: PeerChTransport = {
     async post<T>(_route: "rpc" | "snapshot" | "respond", input: object): Promise<T> {
       const { method, params } = input as { method: string; params?: Record<string, unknown> };
       const args = params ?? {};
+      if (method === "codexhost/thread/title/generate") titleRequested = true;
       if (method === "codexhost/harness/plugins/list") {
         return { plugins: [{ id: "pi", name: "Pi", version: "1" }] } as T;
       }
@@ -7856,6 +7858,7 @@ it("creates a remote peer Role session without overwriting peer defaults and pro
       writes.push(op);
       if (op.kind === "startSelected") {
         return {
+          nativeAutoTitle: true,
           thread: {
             id: "remote-role-thread-1",
             cwd: "/remote/demo",
@@ -7941,6 +7944,7 @@ it("creates a remote peer Role session without overwriting peer defaults and pro
     },
   });
   assert.equal(prompt.ok, true, prompt.ok ? undefined : prompt.error.message);
+  assert.equal(titleRequested, false);
   const startOp = writes.find((op) => op.kind === "startSelected");
   assert.ok(startOp && startOp.kind === "startSelected");
   assert.equal((startOp as { roleSlug?: string }).roleSlug, roleSnapshot.slug);

@@ -7691,6 +7691,7 @@ export class AppServerHost {
         ...(effectivePermissionModeId ? { effectivePermissionModeId } : {}),
         ...(sessionCatalog ? { catalog: sessionCatalog } : {}),
         history: thread.session.capabilities.history,
+        ...(thread.session.capabilities.nativeAutoTitle === true ? { nativeAutoTitle: true } : {}),
         ...roleFields,
         ...(threadUsage ? { usage: threadUsage } : {}),
         ...(handoff ? { handoff } : {}),

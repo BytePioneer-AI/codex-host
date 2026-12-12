@@ -116,7 +116,10 @@ import {
   relatedThreadHostReadParamsSchema,
   relatedThreadHostReadResultSchema,
   SESSIONS_RECYCLE_METHOD,
+  groupMemberThreadKey,
+  peerWatchNudgeParamsSchema,
   sessionsRecycleParamsSchema,
+  type RemotePeerHostId,
 } from "@codexhost/shared-contracts";
 import {
   attachDelegationSkillInput,
@@ -132,6 +135,11 @@ import { RoleStore } from "./role-store.js";
 import { isRoleMethod } from "./roles-host.js";
 import { githubStarPrompt } from "./github-star-prompt.js";
 import { GroupRoomHost, extractGroupTurnCompletion } from "./group-room-host.js";
+import {
+  RemoteGroupMemberCoordinator,
+  createRemoteGroupMemberBridge,
+  type RemoteGroupMemberBridge,
+} from "./group-remote-members.js";
 import type { NewGroupThread } from "./group-room-members.js";
 import { handleGroupRoomRequest, isGroupMethod } from "./group-room-requests.js";
 import {
@@ -636,6 +644,8 @@ export interface AppServerHostOptions {
   remoteControlGroupRooms?: { locks: Map<string, Promise<unknown>>; primary: boolean };
   /** Defaults to true. A listener that shares one store across sessions owns closing it. */
   closeMappingStoreOnExit?: boolean;
+  /** Optional override for the loopback remote group-member bridge (defaults to auto-discovery). */
+  remoteGroupMemberBridge?: RemoteGroupMemberBridge | undefined;
   spawnOfficial?: typeof spawn;
   /** Grace period for each official app-server stop step. Tests shorten it. */
   officialCloseTimeoutMs?: number;
@@ -1312,6 +1322,7 @@ export class AppServerHost {
   #unwatchRoles: (() => void) | undefined;
   readonly #groups: GroupRoomHost;
   readonly #handoffReturns: ThreadHandoffReturns;
+  readonly #remoteGroupMembers: RemoteGroupMemberCoordinator;
   readonly #unsubscribeGroupTurns: () => void;
   #pendingDesktopApprovals = new Map<HostApprovalRequestId, PendingDesktopApproval>();
   // Shared multi-select cards retain the upstream Host-value reply protocol.
@@ -1634,7 +1645,9 @@ export class AppServerHost {
         // A retired process can neither answer nor resolve its server requests.
         this.#officialServerRequests.clear();
         this.#officialBlockingRequests.clear();
-        this.#groups?.releaseFlights((threadId) => !this.#externalRuntime.get(threadId));
+        this.#groups?.releaseFlights(
+          (threadId) => !threadId.includes("\0") && !this.#externalRuntime.get(threadId),
+        );
         void this.#questions.closeWhere((request) => request.harnessId === "codex");
       },
       output: async (output) =>
@@ -1942,22 +1955,68 @@ export class AppServerHost {
     const groupProxy = options.sharedThreads?.options.delegateCreates
       ? options.sharedThreads
       : undefined;
+    const hostEnv = this.#options.environment ?? process.env;
+    this.#remoteGroupMembers = new RemoteGroupMemberCoordinator({
+      bridge:
+        this.#options.remoteGroupMemberBridge ??
+        createRemoteGroupMemberBridge(hostEnv, {
+          diagnose: (error) => this.#diagnose(error),
+        }),
+      callbacks: {
+        onTurnCompleted: (threadKey, turnId, finalResult, details) => {
+          this.#groups.turnCompleted(threadKey, turnId, () => finalResult, details);
+        },
+        onThreadIdle: (threadKey) => {
+          this.#groups.threadIdle(threadKey);
+        },
+        onThreadCompacted: (threadKey) => {
+          this.#groups.threadCompacted(threadKey);
+        },
+        onThreadDeleted: (threadKey) => {
+          this.#groups.forgetThread(threadKey);
+        },
+        diagnose: (error) => this.#diagnose(error),
+      },
+    });
     this.#groups = new GroupRoomHost({
       store: this.#repository,
       roomLocks: options.remoteControlGroupRooms?.locks,
-      environment: this.#options.environment ?? process.env,
-      allocateDefaultCwd: (prompt) =>
-        allocateProjectlessWorkspace(this.#options.environment ?? process.env, prompt),
+      environment: hostEnv,
+      allocateDefaultCwd: (prompt) => allocateProjectlessWorkspace(hostEnv, prompt),
       getRole: (slug) => this.#roles.get(slug),
       getThread: (id) => this.#getGroupThread(id),
       createThread: (input) => maintenanceOperation(() => this.#createGroupThread(input)),
+      getRemoteRole: (hostId, slug) => this.#remoteGroupMembers.getRole(hostId, slug),
+      getRemoteThread: (hostId, id) => this.#remoteGroupMembers.getThread(hostId, id),
+      createRemoteThread: (input) =>
+        maintenanceOperation(() => this.#remoteGroupMembers.createThread(input)),
       startTurn: (id, context, claimWake, imagePaths, handbackInjection) =>
         maintenanceOperation(() =>
           this.#startGroupTurn(id, context, claimWake, imagePaths, handbackInjection),
         ),
+      startRemoteTurn: (input) =>
+        maintenanceOperation(() => this.#remoteGroupMembers.startTurn(input)),
+      inspectRemoteCwd: (hostId, cwd) => this.#remoteGroupMembers.inspectCwd(hostId, cwd),
+      trackRemoteMember: (hostId, id) => {
+        this.#remoteGroupMembers.trackMember(hostId, id);
+      },
+      untrackRemoteMember: (threadKey) => {
+        this.#remoteGroupMembers.untrackMember(threadKey);
+      },
+      cancelRemoteMonitor: (threadKey) => {
+        this.#remoteGroupMembers.cancelMonitor(threadKey);
+      },
+      cancelRemoteRoomMonitors: (roomId) => {
+        this.#remoteGroupMembers.cancelRoomMonitors(roomId);
+      },
       activeTurn: (id) =>
-        this.#externalRuntime.get(id)?.activeTurnId ?? this.#liveActiveOfficialTurnId(id),
-      isBlocked: (id) => this.#threadHasInteractions(id),
+        id.includes("\0")
+          ? this.#remoteGroupMembers.activeTurn(id)
+          : (this.#externalRuntime.get(id)?.activeTurnId ?? this.#liveActiveOfficialTurnId(id)),
+      isBlocked: (id) =>
+        id.includes("\0")
+          ? this.#remoteGroupMembers.isBlocked(id)
+          : this.#threadHasInteractions(id),
       memberConfig: this.#groupMemberConfigAccess(),
       changed: (roomId) => {
         this.clientEvents.groupsChanged(roomId);
@@ -1969,6 +2028,7 @@ export class AppServerHost {
           .catch((error) => this.#diagnose(error));
       },
       onTurnNotification: (event) => {
+        if (event.threadId.includes("\0")) return;
         this.clientEvents.groupTurnNotification(event);
       },
       diagnose: (error) => this.#diagnose(error),
@@ -2476,7 +2536,15 @@ export class AppServerHost {
     void this.#closeOfficialRuntime().catch((error: unknown) => this.#diagnose(error));
   }
 
+  /** Forward a remote Peer realtime nudge from the local Web server to cross-host group monitors. */
+  observeRemotePeerEvent(params: unknown): void {
+    const parsed = peerWatchNudgeParamsSchema.safeParse(params);
+    if (!parsed.success) return;
+    this.#remoteGroupMembers.observeRemotePeerEvent(parsed.data);
+  }
+
   async #closeOfficialRuntime(): Promise<void> {
+    this.#remoteGroupMembers.close();
     this.#groups.close();
     this.#unsubscribeGroupTurns();
     this.#nativeAccountObserver?.close();
@@ -2806,6 +2874,7 @@ export class AppServerHost {
       return this.#closeRequested ? 0 : 1;
     } finally {
       this.#desktopInputEnded = true;
+      this.#remoteGroupMembers.close();
       this.#groups.close();
       this.#unsubscribeGroupTurns();
       clearTimeout(this.#sectionReconcileTimer);
@@ -4814,6 +4883,9 @@ export class AppServerHost {
     };
     return {
       inspectThread: async (member: GroupMember): Promise<InspectedGroupMemberThread> => {
+        if (member.hostId !== undefined) {
+          return this.#remoteGroupMembers.inspectThread(member);
+        }
         const live = this.#externalRuntime.get(member.threadId);
         if (live) {
           const saved = decodeExternalTransportSelection(live.harnessId, live.transportModelId);
@@ -4891,9 +4963,20 @@ export class AppServerHost {
           error: message,
         };
       },
-      inspectHarness: (harnessId: HarnessId, cwd?: string): Promise<HarnessInspection> => {
+      inspectHarness: (
+        harnessId: HarnessId,
+        cwd?: string,
+        hostId?: RemotePeerHostId,
+      ): Promise<HarnessInspection> => {
         this.#memberHarnessInspector ??= createCachedMemberHarnessInspector(
-          async (targetHarnessId, targetCwd) => {
+          async (targetHarnessId, targetCwd, targetHostId) => {
+            if (targetHostId !== undefined) {
+              return this.#remoteGroupMembers.inspectHarness(
+                targetHostId,
+                targetHarnessId,
+                targetCwd,
+              );
+            }
             const reply = await this.#handleControlRequest(
               "codexhost/harness/inspect",
               {
@@ -4910,9 +4993,14 @@ export class AppServerHost {
             );
           },
         );
-        return this.#memberHarnessInspector.inspect(harnessId, cwd);
+        return this.#memberHarnessInspector.inspect(harnessId, cwd, hostId);
       },
-      isBusy: (threadId: HostThreadId): boolean => {
+      isBusy: (threadId: HostThreadId, hostId?: RemotePeerHostId): boolean => {
+        if (hostId !== undefined) {
+          return Boolean(
+            this.#remoteGroupMembers.activeTurn(groupMemberThreadKey(hostId, threadId)),
+          );
+        }
         const live = this.#externalRuntime.get(threadId);
         if (live) return this.#externalThreadBusy(live);
         return this.#liveActiveOfficialTurnId(threadId) !== undefined;
@@ -4920,7 +5008,11 @@ export class AppServerHost {
       selectModel: async (
         threadId: HostThreadId,
         model: HarnessModelRef,
+        hostId?: RemotePeerHostId,
       ): Promise<HarnessConfigurationState> => {
+        if (hostId !== undefined) {
+          return this.#remoteGroupMembers.selectModel(hostId, threadId, model);
+        }
         const reply = await this.#handleControlRequest(
           "codexhost/thread/model/select",
           {
@@ -4939,7 +5031,11 @@ export class AppServerHost {
       selectThinking: async (
         threadId: HostThreadId,
         thinkingOptionId: string,
+        hostId?: RemotePeerHostId,
       ): Promise<HarnessConfigurationState> => {
+        if (hostId !== undefined) {
+          return this.#remoteGroupMembers.selectThinking(hostId, threadId, thinkingOptionId);
+        }
         const reply = await this.#handleControlRequest(
           "codexhost/thread/thinking/select",
           {
@@ -4958,7 +5054,11 @@ export class AppServerHost {
       selectPermissionMode: async (
         threadId: HostThreadId,
         permissionModeId: string,
+        hostId?: RemotePeerHostId,
       ): Promise<HarnessConfigurationState> => {
+        if (hostId !== undefined) {
+          return this.#remoteGroupMembers.selectPermissionMode(hostId, threadId, permissionModeId);
+        }
         const reply = await this.#handleControlRequest(
           "codexhost/thread/permission-mode/select",
           {

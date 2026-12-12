@@ -369,6 +369,7 @@ export class GroupRooms {
     signal.throwIfAborted();
     const file = this.messageFile(room.roomId);
     const parse = this.messageLineParser(room.roomId, file);
+    const hostBySeat = new Map(room.members.map((m) => [m.memberId, m.hostId]));
     const excludedBySeat = new Map(
       room.members.map((m) => [m.memberId, new Set([m.threadId, ...(m.formerThreadIds ?? [])])]),
     );
@@ -380,6 +381,7 @@ export class GroupRooms {
       const { senderMemberId, senderThreadId } = message;
       const excluded = excludedBySeat.get(senderMemberId);
       if (!excluded || excluded.has(senderThreadId)) return;
+      if (message.senderHostId !== hostBySeat.get(senderMemberId)) return;
       const ids = candidates.get(senderMemberId) ?? [];
       const previous = ids.indexOf(senderThreadId);
       if (previous !== -1) ids.splice(previous, 1);

@@ -2677,6 +2677,38 @@ describe("OMP RPC session", () => {
     }
   });
 
+  it.each(["aborted", "error"])(
+    "honors a native %s after a tool call even when both messages have empty text",
+    async (stopReason) => {
+      const process = new FakeOmpProcess();
+      process.promptHandler = (command) => {
+        process.sendFrame({ type: "response", id: command.id, command: "prompt", success: true });
+        process.sendFrame({
+          type: "message_end",
+          message: {
+            role: "assistant",
+            content: [{ type: "toolCall", name: "ask" }],
+            stopReason: "toolUse",
+          },
+        });
+        process.sendFrame({
+          type: "agent_end",
+          messages: [{ role: "assistant", content: [], stopReason, errorMessage: "Native stop" }],
+        });
+      };
+      const session = new OmpRpcSession({ cwd: "/synthetic" }, { spawn: () => process as never });
+      try {
+        await session.start();
+        const turn = session.runTurn("ask", () => {});
+        if (stopReason === "aborted")
+          await expect(turn).resolves.toEqual({ text: "", cancelled: true, agentInvoked: true });
+        else await expect(turn).rejects.toThrow("Native stop");
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
   it("does not replay Assistant messages from agent_end after message_end", async () => {
     const process = new FakeOmpProcess("complete", undefined, "replay");
     const adapter: OmpRpcProcessAdapter = { spawn: () => process as never };
@@ -2752,6 +2784,72 @@ describe("OMP RPC session", () => {
     await session.close();
   });
 
+  it("closes only the withdrawn form and answers the other once, using native field names", async () => {
+    const process = new FakeOmpProcess("complete", undefined, "approval", "none", undefined, {
+      method: "form",
+      title: undefined,
+      html: '<form><input name="old"></form>',
+    });
+    const session = new OmpRpcSession({ cwd: "/synthetic" }, { spawn: () => process as never });
+    await session.start();
+    const events: OmpTurnEvent[] = [];
+    const turn = session.runTurn("ask", (event) => events.push(event));
+    await vi.waitFor(() =>
+      expect(events.some((event) => event.type === "interaction.requested")).toBe(true),
+    );
+    process.sendFrame({
+      type: "extension_ui_request",
+      method: "form",
+      id: "scope",
+      html: `<form><fieldset><legend>Choose &amp; review</legend>
+        <label><input type="checkbox" name="scope" value="src">Source</label>
+        <label><input type="checkbox" name="scope" value="docs">Docs</label>
+        <label><input type="checkbox" name="scope" value="private" disabled>Private</label>
+        </fieldset><label>Note<textarea name="__proto__"></textarea></label></form>`,
+    });
+    const cancel = {
+      type: "extension_ui_request",
+      method: "cancel",
+      id: "withdraw",
+      targetId: "approval-1",
+    };
+    process.sendFrame(cancel);
+    process.sendFrame(cancel);
+    expect(events.filter((event) => event.type === "interaction.closed")).toEqual([
+      { type: "interaction.closed", requestId: "approval-1", reason: "cancelled" },
+    ]);
+    await expect(
+      session.respondToInteraction({ requestId: "approval-1", data: {} }),
+    ).rejects.toThrow("not pending");
+    const opened = events.findLast((event) => event.type === "interaction.requested");
+    if (opened?.request.method !== "form") throw new Error("Missing form");
+    const { questions, decode } = opened.request.form;
+    expect(questions).toMatchObject([
+      {
+        type: "choice",
+        prompt: "Choose & review",
+        multiple: true,
+        options: [{ value: "src" }, { value: "docs" }],
+      },
+      { type: "text", prompt: "Note", multiline: true },
+    ]);
+    const [scope, note] = questions;
+    expect(decode({ [scope!.id]: ["private"] })).toBeNull();
+    expect(decode({ [scope!.id]: ["src", "src"] })).toBeNull();
+    const data = decode({ [scope!.id]: ["src", "custom"], [note!.id]: ["ok"] });
+    if (!data) throw new Error("Missing answer");
+    await session.respondToInteraction({ requestId: "scope", data });
+    await turn;
+    expect(process.commands.filter((item) => item.type === "extension_ui_response")).toEqual([
+      {
+        type: "extension_ui_response",
+        id: "scope",
+        data: { scope: ["src", "custom"], ["__proto__"]: "ok" },
+      },
+    ]);
+    await session.close();
+  });
+
   it("retains aligned native question descriptions", async () => {
     const process = new FakeOmpProcess("complete", undefined, "approval", "none", undefined, {
       title: "Choose a storage format",
@@ -2800,12 +2898,16 @@ describe("OMP RPC session", () => {
     await session.close();
   });
 
-  it.each([true, false])(
-    "distinguishes question expiry from cancellation: expired=%s",
-    async (expired) => {
+  it.each(
+    [
+      { method: "input", title: "Name?" },
+      { method: "form", title: undefined, html: '<form><input name="name"></form>' },
+    ].flatMap((request) => [true, false].map((expired) => ({ ...request, expired }))),
+  )(
+    "distinguishes $method expiry from cancellation: expired=$expired",
+    async ({ expired, ...request }) => {
       const process = new FakeOmpProcess("complete", undefined, "approval", "none", undefined, {
-        method: "input",
-        title: "Name?",
+        ...request,
         ...(expired ? { timeout: 10 } : {}),
       });
       const session = new OmpRpcSession(

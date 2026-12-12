@@ -1,7 +1,7 @@
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { harnessModelRefSchema } from "@codexhost/shared-contracts";
+import { harnessModelRefSchema, harnessThinkingOptionIdSchema } from "@codexhost/shared-contracts";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
@@ -133,6 +133,57 @@ describe("parseOmpModelList", () => {
     expect(
       normalizeOmpModelCatalog([routed], routed, null, null, true).models[0]?.fastModel,
     ).toBeUndefined();
+  });
+
+  it("applies per-Model supported Thinking levels for listed and effective Models", () => {
+    const low = harnessThinkingOptionIdSchema.parse("low");
+    const high = harnessThinkingOptionIdSchema.parse("high");
+    const xhigh = harnessThinkingOptionIdSchema.parse("xhigh");
+    const catalog = normalizeOmpModelCatalog(
+      [
+        {
+          provider: "provider",
+          id: "model-a",
+          reasoning: true,
+          supportedThinkingOptionIds: [low, high],
+        },
+        {
+          provider: "provider",
+          id: "model-b",
+          reasoning: true,
+          supportedThinkingOptionIds: [high, xhigh],
+        },
+        {
+          provider: "provider",
+          id: "model-unmapped",
+          reasoning: true,
+        },
+        {
+          provider: "provider",
+          id: "model-plain",
+          reasoning: false,
+        },
+      ],
+      { provider: "provider", id: "model-a" },
+      [low, high],
+      high,
+    );
+    const byLabel = new Map(catalog.models.map((m) => [m.label, m]));
+    expect(byLabel.get("provider / model-a")?.supportedThinkingOptionIds).toEqual(["low", "high"]);
+    expect(byLabel.get("provider / model-b")?.supportedThinkingOptionIds).toEqual([
+      "high",
+      "xhigh",
+    ]);
+    expect(byLabel.get("provider / model-unmapped")?.supportedThinkingOptionIds).toEqual([
+      "off",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ]);
+    expect(byLabel.get("provider / model-plain")?.supportedThinkingOptionIds).toEqual(["off"]);
   });
 
   it.each(["not json", "{}", '{"models":[{"provider":"p","id":"m"}]}', '{"models":[{"id":"m"}]}'])(

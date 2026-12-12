@@ -11,6 +11,8 @@ import {
   GROUP_ROOMS_CAPABILITY,
   GROUP_TURN_NOTIFICATIONS_CAPABILITY,
   HARNESS_ACCOUNTS_CHANGED_CAPABILITY,
+  LIVE_DELTA_CAPABILITY,
+  RELATED_THREADS_CHANGED_CAPABILITY,
   THREAD_SECTION_CAPABILITY,
   jsonRpcErrorSchema,
   type ClientChannelDescriptor,
@@ -59,12 +61,14 @@ export async function discoverHostClientChannel(
 
 /** Read-only reconnects and bounded invalidation replay. Mutations are never retried. */
 export class HostClientChannel {
+  /** Local pre-send failure, distinct from numeric Host replies and uncertain in-flight outcomes. */
+  static readonly disconnectedCode = "host/disconnected";
   private descriptor: ClientChannelDescriptor;
   private cursor: ClientChannelCursor | undefined;
   private history: Array<Exclude<ClientChannelEvent, { type: "hello" }>> = [];
   private controller: AbortController | undefined;
   private retry: ReturnType<typeof setTimeout> | undefined;
-  private listeners = new Set<(update: HostClientUpdate) => void>();
+  private listeners = new Map<(update: HostClientUpdate) => void, { liveDelta: boolean }>();
   private stopped = false;
   private online = false;
   private generation = 0;
@@ -77,7 +81,12 @@ export class HostClientChannel {
   ) {
     this.descriptor = descriptor;
   }
-  subscribe(listener: (update: HostClientUpdate) => void, after?: ClientChannelCursor): () => void {
+  subscribe(
+    listener: (update: HostClientUpdate) => void,
+    after?: ClientChannelCursor,
+    options?: { liveDelta?: boolean },
+  ): () => void {
+    const liveDelta = options?.liveDelta === true;
     listener({ type: "connection", online: this.online });
     const cursor = this.cursor;
     if (this.online && cursor) {
@@ -89,13 +98,16 @@ export class HostClientChannel {
       listener({ type: "hello", version: 1, cursor, reset: !replay });
       if (replay)
         for (const event of this.history)
-          if (event.cursor.sequence > after.sequence) listener(event);
+          if (event.cursor.sequence > after.sequence && (event.type !== "item-delta" || liveDelta))
+            listener(event);
     }
-    this.listeners.add(listener);
+    this.listeners.set(listener, { liveDelta });
     return () => this.listeners.delete(listener);
   }
   private publish(update: HostClientUpdate) {
-    for (const listener of this.listeners) {
+    const isDelta = update.type === "item-delta";
+    for (const [listener, options] of this.listeners) {
+      if (isDelta && !options.liveDelta) continue;
       try {
         listener(update);
       } catch {
@@ -113,14 +125,37 @@ export class HostClientChannel {
   private async connect(): Promise<void> {
     if (this.stopped) return;
     const controller = new AbortController();
+    const { signal } = controller;
     this.controller = controller;
     this.generation++;
     let deadline: ReturnType<typeof setTimeout> | undefined;
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    // Retire the connection on abort even if the transport never settles a pending read.
+    signal.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(deadline);
+        if (this.controller !== controller) return;
+        this.controller = undefined;
+        this.online = false;
+        this.ready.reject(new Error("Host event connection unavailable"));
+        if (!this.stopped) {
+          this.retry = setTimeout(() => {
+            void this.connect();
+          }, 1000);
+          this.retry.unref();
+          this.publish({ type: "connection", online: false });
+        }
+        void reader?.cancel().catch(() => {});
+      },
+      { once: true },
+    );
     try {
       await this.ensureOwner?.();
-      if (this.stopped) return;
+      signal.throwIfAborted();
       deadline = setTimeout(() => controller.abort(), 5000);
       const descriptor = await discoverHostClientChannel(this.directory);
+      signal.throwIfAborted();
       if (!descriptor) throw new Error("Host unavailable");
       this.descriptor = descriptor;
       const url = new URL(`http://127.0.0.1:${descriptor.port}/v1/events`);
@@ -129,6 +164,8 @@ export class HostClientChannel {
       url.searchParams.set(AGENT_ROLES_CAPABILITY, "1");
       url.searchParams.set(GROUP_TURN_NOTIFICATIONS_CAPABILITY, "1");
       url.searchParams.set(HARNESS_ACCOUNTS_CHANGED_CAPABILITY, "1");
+      url.searchParams.set(RELATED_THREADS_CHANGED_CAPABILITY, "1");
+      url.searchParams.set(LIVE_DELTA_CAPABILITY, "1");
       if (this.cursor) {
         url.searchParams.set("epoch", this.cursor.epoch);
         url.searchParams.set("after", String(this.cursor.sequence));
@@ -136,23 +173,28 @@ export class HostClientChannel {
       const response = await fetch(url, {
         redirect: "error",
         headers: { authorization: `Bearer ${descriptor.token}` },
-        signal: controller.signal,
+        signal,
       });
+      if (signal.aborted) {
+        void response.body?.cancel().catch(() => {});
+        return;
+      }
       clearTimeout(deadline);
       deadline = setTimeout(() => controller.abort(), 45_000);
       if (!response.ok || !response.body) throw new Error("Host event channel refused");
-      const reader = response.body.getReader();
+      reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
-      for (;;) {
+      while (!signal.aborted) {
         const chunk = await reader.read();
+        signal.throwIfAborted();
         if (chunk.done) throw new Error("Host event channel ended");
         clearTimeout(deadline);
         deadline = setTimeout(() => controller.abort(), 45_000);
         buffer += decoder.decode(chunk.value, { stream: true });
         if (buffer.length > 256 * 1024) throw new Error("Host event frame exceeds limit");
         let end: number;
-        while ((end = buffer.indexOf("\n")) !== -1) {
+        while (!signal.aborted && (end = buffer.indexOf("\n")) !== -1) {
           const line = buffer.slice(0, end);
           buffer = buffer.slice(end + 1);
           if (!line.trim()) continue;
@@ -167,6 +209,20 @@ export class HostClientChannel {
             this.online = true;
             this.ready.resolve(undefined);
             this.publish({ type: "connection", online: true });
+            this.publish(event);
+          } else if (event.type === "item-delta") {
+            if (
+              !this.cursor ||
+              event.cursor.epoch !== this.cursor.epoch ||
+              (event.cursor.sequence !== this.cursor.sequence &&
+                event.cursor.sequence !== this.cursor.sequence + 1)
+            )
+              throw new Error("Host event sequence gap");
+            if (event.cursor.sequence === this.cursor.sequence + 1) {
+              this.cursor = event.cursor;
+              this.history.push(event);
+              if (this.history.length > 512) this.history.shift();
+            }
             this.publish(event);
           } else {
             if (
@@ -183,26 +239,20 @@ export class HostClientChannel {
         }
       }
     } catch {
-      this.ready.reject(new Error("Host event connection unavailable"));
-      if (!this.stopped) {
-        this.online = false;
-        this.publish({ type: "connection", online: false });
-      }
+      // Transport errors and timeouts share the abort cleanup above.
     } finally {
-      clearTimeout(deadline);
       controller.abort();
-      if (!this.stopped) {
-        this.retry = setTimeout(() => {
-          void this.connect();
-        }, 1000);
-        this.retry.unref();
-      }
     }
   }
   private async post<T>(route: string, body: unknown, timeoutMs = 120_000): Promise<T> {
     const connection = this.controller;
     if (this.stopped || !this.online || !connection || connection.signal.aborted)
-      throw new Error("CH is disconnected; reconnect before submitting an operation");
+      throw Object.assign(
+        new Error("CH is disconnected; reconnect before submitting an operation"),
+        {
+          code: HostClientChannel.disconnectedCode,
+        },
+      );
     const generation = this.generation;
     let response: Response;
     let value: { result?: T; error?: { code?: number; message?: string } };
@@ -259,7 +309,7 @@ export class HostClientChannel {
     signal: AbortSignal,
     onDisconnect?: () => void,
   ): Promise<void> {
-    if (this.descriptor.capabilities?.nativeThreadFollow !== 1) return;
+    if (!this.nativeThreadFollowSupported) return;
     const connection = this.controller;
     if (!this.online || !connection) throw new Error("CH is disconnected");
     const url = new URL(`http://127.0.0.1:${this.descriptor.port}/v1/follow`);
@@ -285,6 +335,9 @@ export class HostClientChannel {
     void drain().then(disconnected, disconnected);
   }
 
+  get nativeThreadFollowSupported(): boolean {
+    return this.descriptor.capabilities?.nativeThreadFollow === 1;
+  }
   get peerDelegationSupported(): boolean {
     return this.descriptor.capabilities?.peerDelegation === 1;
   }

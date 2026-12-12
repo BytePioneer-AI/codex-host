@@ -113,7 +113,8 @@ export class CursorAdapter implements HarnessAdapter {
   readonly commandCatalog = CURSOR_COMMAND_CATALOG;
   readonly liveCommandCatalog = true;
   readonly subagents: HarnessSubagentCapability = {
-    readSnapshot: async ({ parent, nativeSubagentId, cwd }) => {
+    supportsAvailableOnly: true,
+    readSnapshot: async ({ parent, nativeSubagentId, cwd, availableOnly }) => {
       if (parent.harnessId !== this.harnessId || this.#closed)
         return rejected("invalidRequest", "Invalid Cursor parent");
       let replay: CursorTransport | undefined;
@@ -126,6 +127,7 @@ export class CursorAdapter implements HarnessAdapter {
           return rejected("invalidRequest", "Cursor parent workspace does not match");
         const active = session?.subagentSnapshot(nativeSubagentId);
         if (active) return { ok: true, value: active };
+        if (availableOnly) return rejected("unsupported", "Cursor Subagent requires replay");
         await this.auth.ensureEnvironmentLoaded();
         const options = session?.transport.options ?? this.transportOptions(cwd);
         const before = readCursorNativeTurns(parent.nativeSessionId, cwd, options.environment);

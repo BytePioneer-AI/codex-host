@@ -9,13 +9,20 @@ const mocks = vi.hoisted(() => ({
   resolve: vi.fn(),
   update: vi.fn(),
   fetch: vi.fn(),
+  isExecutableFile: vi.fn(),
 }));
-vi.mock("@codexhost/harness-discovery", async (original) => ({
-  ...(await original<object>()),
-  runInstallationCommand: mocks.run,
-  npmInstallation: mocks.npm,
-  fetchInstallationText: mocks.fetch,
-}));
+vi.mock("@codexhost/harness-discovery", async (original) => {
+  const actual = await original<typeof import("@codexhost/harness-discovery")>();
+  mocks.isExecutableFile.mockImplementation(actual.isExecutableFile);
+  return {
+    ...actual,
+    runInstallationCommand: mocks.run,
+    npmInstallation: mocks.npm,
+    fetchInstallationText: mocks.fetch,
+    isExecutableFile: (...args: Parameters<typeof actual.isExecutableFile>) =>
+      mocks.isExecutableFile(...args),
+  };
+});
 vi.mock("../src/executable.js", async (original) => ({
   ...(await original<typeof executable>()),
   resolveDeepSeekCommand: mocks.resolve,
@@ -110,6 +117,14 @@ describe("DeepSeek installation", () => {
       environment = { HOME: directory, PATH: directory, CODEXHOST_DATA_DIR: directory };
       npx = path.join(directory, process.platform === "win32" ? "npx.cmd" : "npx");
       await writeFile(npx, "", { mode: 0o700 });
+      const actualDiscovery = await vi.importActual<typeof import("@codexhost/harness-discovery")>(
+        "@codexhost/harness-discovery",
+      );
+      // Isolate npx fallback tests from any real DSH Desktop app installed on the host.
+      mocks.isExecutableFile.mockImplementation(
+        (file: string, platform?: NodeJS.Platform) =>
+          file.startsWith(directory) && actualDiscovery.isExecutableFile(file, platform),
+      );
       ({ resolveDeepSeekCommand: resolve } =
         await vi.importActual<typeof executable>("../src/executable.js"));
       mocks.resolve.mockImplementation(resolve);
@@ -221,5 +236,37 @@ describe("DeepSeek installation", () => {
       latestVersion: "0.2.1-rc.3",
       updateAvailable: true,
     });
+  });
+
+  it("reports application version and skips npm registry checks for desktop-bundled CLI", async () => {
+    mocks.resolve.mockReturnValue({
+      command: "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh",
+      arguments: [],
+      kind: "dsh",
+      desktopBundle: true,
+    });
+    mocks.run.mockResolvedValue("0.2.2-rc.1");
+
+    const installation = createDeepSeekInstallation({});
+    await expect(installation("check")).resolves.toEqual({
+      currentVersion: "0.2.2-rc.1",
+      versionKind: "application",
+      latestVersion: "Unknown",
+      latestVersionKind: "unknown",
+      updateAvailable: false,
+      canUpdate: false,
+      messageCode: "deepseek-desktop-updater",
+      notice: {
+        en: expect.stringContaining("DeepSeek Harness desktop app"),
+        "zh-CN": expect.stringContaining("DeepSeek Harness"),
+      },
+      message: expect.stringContaining("DeepSeek Harness desktop app"),
+    });
+    expect(mocks.fetch).not.toHaveBeenCalled();
+    expect(mocks.npm).not.toHaveBeenCalled();
+
+    await expect(installation("update")).rejects.toThrow("DeepSeek Harness desktop app");
+    expect(mocks.fetch).not.toHaveBeenCalled();
+    expect(mocks.npm).not.toHaveBeenCalled();
   });
 });

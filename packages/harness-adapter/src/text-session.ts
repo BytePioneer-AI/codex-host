@@ -647,6 +647,8 @@ export interface TurnCompletedEvent {
   nativeTurnRef?: NativeTurnRef;
   /** Native operation completed without a history Turn; project without persisting an identity. */
   ephemeral?: true;
+  /** Native Turn likely committed asynchronously; retain live output and reconcile on next history read. */
+  identityPending?: true;
   outcome: TurnOutcome;
 }
 
@@ -738,10 +740,15 @@ export interface HarnessSession {
 }
 
 export interface HarnessSubagentCapability {
+  /** Opts into availableOnly reads. Older plugins must never be called with this restriction. */
+  readonly supportsAvailableOnly?: true;
   readSnapshot(input: {
     parent: NativeSessionRef;
     nativeSubagentId: string;
     cwd: string;
+    /** Use only existing native state or durable transcripts. Return unsupported if reading
+     * would require starting/resuming a Session, transport or broker, or writing native state. */
+    availableOnly?: true;
   }): Promise<HarnessResult<HostThreadSnapshot>>;
 }
 
@@ -804,6 +811,13 @@ export interface HarnessAdapter {
   readonly auth?: HarnessAuthCapability;
   readonly solstice?: HarnessSolsticeCapability;
   readonly harnessId: HarnessId;
+  /**
+   * Budget the Host grants one `purpose: "availability"` probe of this Harness.
+   * A cold native CLI start can outlast the Host default, so an Adapter whose
+   * probe still starts a native process declares its own budget here. Omitted
+   * means the Host default applies. Hosts without this field ignore it.
+   */
+  readonly availabilityTimeoutMs?: number;
   /** Static command metadata. Reading it must not inspect, connect to, or open a Native Session. */
   readonly commandCatalog?: HarnessCommandCatalog;
   /**

@@ -56,15 +56,15 @@ describe("Harness auth cache invalidation and plugin context", () => {
     expect(await cache.inspect({ harnessId: "pi" }, probe)).toEqual(authRequired);
     expect(await cache.get("pi")).toBeDefined();
 
-    cache.invalidate("pi");
+    await cache.invalidate("pi");
     expect(await cache.get("pi")).toBeUndefined();
 
-    // Stale in-flight probe must not repopulate cache after invalidate().
+    // Stale in-flight probe must be fenced and must not repopulate cache after invalidate().
     const staleProbe = Promise.withResolvers<HarnessInspection>();
     const inFlight = cache.inspect({ harnessId: "pi" }, () => staleProbe.promise);
-    cache.invalidate("pi");
+    await cache.invalidate("pi");
     staleProbe.resolve(authRequired);
-    await inFlight;
+    await expect(inFlight).rejects.toThrow("Harness availability check was invalidated");
     expect(await cache.get("pi")).toBeUndefined();
 
     expect(await cache.inspect({ harnessId: "pi" }, async () => ready)).toEqual(ready);

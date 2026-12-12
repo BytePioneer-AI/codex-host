@@ -91,6 +91,14 @@
   color: inherit;
   cursor: pointer;
   font: inherit;
+  transition:
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    opacity var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+.copyButton:active {
+  transform: scale(var(--dsw-press-scale-sm));
 }
 
 /* Consumers may turn the stable content node into a viewport without changing
@@ -219,13 +227,18 @@
   font: var(--dsl-code-block-banner-font);
   cursor: pointer;
   transition:
-    background-color 120ms ease,
-    color 120ms ease;
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
 }
 
 .foldButton:hover {
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
+}
+
+.foldButton:active {
+  background: var(--dsw-alias-interactive-bg-active);
 }
 
 .foldButton:focus-visible {
@@ -249,5 +262,12 @@
 
   .bannerWrap > :global([data-code-block-banner]) {
     border-radius: var(--dsl-code-block-border-radius) var(--dsl-code-block-border-radius) 0 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .copyButton,
+  .foldButton {
+    transition: none;
   }
 }

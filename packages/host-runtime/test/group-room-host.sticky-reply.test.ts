@@ -418,13 +418,19 @@ it("applies restart fallback only for un-detached single-room pure group members
     detachedPureThreadId = room1.members[1]!.threadId;
     sharedPureThreadId = room1.members[2]!.threadId;
 
-    // Attach sharedPureThreadId to a second room so it belongs to 2 rooms.
-    await first.host.create({
+    // Only the current second-room binding makes a background reply ambiguous.
+    const { room: second } = await first.host.create({
       defaultCwd: "/synthetic",
       members: [
-        { kind: "existing", threadId: sharedPureThreadId, handle: "shared", displayName: "Shared" },
+        { kind: "existing", threadId: pureThreadId, handle: "shared", displayName: "Shared" },
       ],
     });
+    const rebound = await first.host.rebindMember({
+      roomId: second.roomId,
+      memberId: second.members[0]!.memberId,
+      threadId: sharedPureThreadId,
+    });
+    expect(rebound.member.formerThreadIds).toEqual([pureThreadId]);
 
     // Wake all members in room1 once so lastDeliveredSeq > 0.
     await first.host.post({ roomId: room1Id, content: "initialize", mentionAll: true });

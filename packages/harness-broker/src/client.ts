@@ -320,6 +320,8 @@ class BrokerConnection {
   readonly #socket: Socket;
   readonly #pending = new Map<string, PendingRequest>();
   readonly #sessions = new Map<string, BrokeredHarnessSession>();
+  #requestQueue: Promise<void> = Promise.resolve();
+  #requestCount = 0;
   #inputSequence = 1;
   #outputSequence = 0;
   #closed = false;
@@ -368,16 +370,20 @@ class BrokerConnection {
       throw classifyConnectFailure(error);
     }
     const connection = new BrokerConnection(descriptor, socket);
-    const hello = connection.#waitForHello();
-    await writeBrokerFrame(socket, {
-      version: HARNESS_BROKER_PROTOCOL_VERSION,
-      generation: descriptor.generation,
-      sequence: 1,
-      kind: "hello",
-      token: descriptor.token,
-      maxResponseBytes: HARNESS_BROKER_MAX_RESPONSE_BYTES,
-    });
-    await hello;
+    try {
+      const write = writeBrokerFrame(socket, {
+        version: HARNESS_BROKER_PROTOCOL_VERSION,
+        generation: descriptor.generation,
+        sequence: 1,
+        kind: "hello",
+        token: descriptor.token,
+        maxResponseBytes: HARNESS_BROKER_MAX_RESPONSE_BYTES,
+      });
+      await Promise.all([connection.#waitForHello(), write]);
+    } catch (error) {
+      connection.close();
+      throw error;
+    }
     return connection;
   }
 
@@ -417,9 +423,38 @@ class BrokerConnection {
     timeoutMs = HARNESS_BROKER_REQUEST_TIMEOUT_MS,
   ): Promise<unknown> {
     if (this.#closed) throw new Error("Aqua Harness broker connection is closed");
-    if (this.#pending.size >= HARNESS_BROKER_MAX_PENDING_REQUESTS) {
+    if (this.#requestCount >= HARNESS_BROKER_MAX_PENDING_REQUESTS) {
       throw new Error("Aqua Harness broker request limit exceeded");
     }
+    this.#requestCount += 1;
+    if (method === "adapter.auth.handle") {
+      // Interactive auth RPCs run off state.queue on the server so they never block sessions or loginCancel.
+      try {
+        return await this.#sendRequest(method, params, timeoutMs);
+      } finally {
+        this.#requestCount -= 1;
+      }
+    }
+    const previous = this.#requestQueue;
+    const next = Promise.withResolvers<void>();
+    this.#requestQueue = next.promise;
+    try {
+      // The server is serial too; queue waiting must not consume the request's budget.
+      await previous;
+      return await this.#sendRequest(method, params, timeoutMs);
+    } finally {
+      this.#requestCount -= 1;
+      next.resolve();
+    }
+  }
+
+  async #sendRequest(
+    method: HarnessBrokerMethod,
+    params: unknown,
+    timeoutMs: number,
+  ): Promise<unknown> {
+    if (this.#closed)
+      throw new BrokerRequestNotDeliveredError("Aqua Harness broker connection is closed");
     this.#inputSequence += 1;
     const id = randomUUID();
     const response = new Promise<unknown>((resolve, reject) => {
@@ -429,6 +464,9 @@ class BrokerConnection {
       }, timeoutMs);
       this.#pending.set(id, { resolve, reject, timeout });
     });
+    // A disconnect can reject the response before the socket write callback runs.
+    // Observe it now, but return the original promise so the caller still sees the error.
+    response.catch(() => undefined);
     try {
       await writeBrokerFrame(this.#socket, {
         version: HARNESS_BROKER_PROTOCOL_VERSION,
@@ -443,7 +481,6 @@ class BrokerConnection {
       const pending = this.#pending.get(id);
       if (pending) clearTimeout(pending.timeout);
       this.#pending.delete(id);
-      response.catch(() => undefined);
       throw new BrokerRequestNotDeliveredError(
         error instanceof Error ? error.message : String(error),
       );
@@ -787,6 +824,8 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
   readonly liveCommandCatalog?: boolean;
   readonly harnessId: HarnessId;
   readonly auth?: HarnessAuthCapability;
+  readonly availabilityTimeoutMs?: number;
+  readonly #availabilityRequestTimeoutMs?: number;
   readonly sessionImport?: HarnessSessionImportCapability;
   readonly credits?: () => AccountCreditsSnapshot | null;
   readonly refreshCredits?: () => Promise<AccountCreditsSnapshot | null>;
@@ -850,6 +889,8 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
       environment?: NodeJS.ProcessEnv;
       commandCatalog?: HarnessCommandCatalog;
       liveCommandCatalog?: boolean;
+      /** Broker request budget for availability inspections. */
+      availabilityTimeoutMs?: number;
       /** Cheap local check; a broker is never started for a CLI that is not installed. */
       isInstalled?: () => boolean;
       /**
@@ -885,6 +926,16 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
           return status;
         },
       };
+    }
+    const availabilityTimeoutMs = input.availabilityTimeoutMs;
+    if (
+      availabilityTimeoutMs !== undefined &&
+      Number.isFinite(availabilityTimeoutMs) &&
+      availabilityTimeoutMs > 0
+    ) {
+      this.#availabilityRequestTimeoutMs = availabilityTimeoutMs;
+      // The Host timer also includes connecting to the broker before the request starts.
+      this.availabilityTimeoutMs = availabilityTimeoutMs + 15_000;
     }
     if (input.sessionImport) {
       this.sessionImport = createBrokerSessionImportCapability({
@@ -976,7 +1027,11 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
   async inspect(input: InspectHarnessInput = {}): Promise<HarnessInspection> {
     if (this.#closed) return failedInspection("Aqua Harness broker adapter is closed");
     try {
-      return harnessInspectionSchema.parse(await this.#request("adapter.inspect", input, true));
+      const timeoutMs =
+        input.purpose === "availability" ? this.#availabilityRequestTimeoutMs : undefined;
+      return harnessInspectionSchema.parse(
+        await this.#request("adapter.inspect", input, true, timeoutMs),
+      );
     } catch (error) {
       this.#connection = null;
       if (error instanceof HarnessNotInstalledError)
@@ -1025,6 +1080,7 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
           // disconnect may have created a native Session, so it is reported, not repeated.
           if (
             attempt > 0 ||
+            this.#closed ||
             !(
               error instanceof BrokerRetiringError ||
               error instanceof BrokerRequestNotDeliveredError
@@ -1096,7 +1152,7 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
           error instanceof BrokerRetiringError ||
           error instanceof BrokerRequestNotDeliveredError ||
           (idempotent && connection.closed);
-        if (attempt > 0 || !retryable) throw error;
+        if (attempt > 0 || !retryable || this.#closed) throw error;
         this.#connection = null;
       }
     }

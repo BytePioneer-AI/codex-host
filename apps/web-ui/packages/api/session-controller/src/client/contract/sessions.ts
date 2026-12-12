@@ -77,6 +77,11 @@ export interface ISessions {
    */
   retainInfo(id: SessionId): ObservableSnapshot<SessionRetainInfo>;
   /**
+   * Read current local reference counts once without allocating a persistent `retainInfo` observer.
+   * @param id - explicit Session identity; Host existence is not implied.
+   */
+  retainSnapshot?(id: SessionId): SessionRetainInfo;
+  /**
    * The `session.search` result bound the wire schema fixes, exposed to
    * presentation as injected data. Not per-connection state: every transport
    * (fixture included) reports the same number.

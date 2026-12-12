@@ -1,21 +1,31 @@
 import type { KeyboardEvent } from "react";
 
-/** Only real, visible navigation rows; exit-animation clones and collapsed subtrees are skipped without forcing layout. */
-function rowsIn(tree: HTMLElement): HTMLElement[] {
-  return [...tree.querySelectorAll<HTMLElement>("[data-row-key]")].filter(
-    (row) => !row.closest("[hidden], [inert]") && !row.matches(":disabled"),
-  );
+const rowSelector = "[data-row-key]";
+
+function isNavigableRow(row: HTMLElement): boolean {
+  if (row.closest("[hidden], [inert]") || row.matches(":disabled")) return false;
+  if (typeof row.checkVisibility === "function")
+    return row.checkVisibility({ checkVisibilityCSS: true });
+
+  // Older WebViews lack checkVisibility. Check styles without measuring row geometry.
+  const { display, visibility } = getComputedStyle(row);
+  if (display === "none" || display === "contents" || visibility !== "visible") return false;
+  for (let parent = row.parentElement; parent; parent = parent.parentElement) {
+    const style = getComputedStyle(parent);
+    if (style.display === "none" || style.contentVisibility === "hidden") return false;
+  }
+  return true;
 }
 
 /** One Tab entry per tree. Tab within a focused row still reaches its actions. */
 export function syncSidebarTabStop(tree: HTMLElement | null): void {
   if (!tree) return;
-  const rows = rowsIn(tree);
-  const focused = document.activeElement?.closest<HTMLElement>("[data-row-key]");
+  const rows = [...tree.querySelectorAll<HTMLElement>(rowSelector)];
+  const focused = document.activeElement?.closest<HTMLElement>(rowSelector);
   const entry =
-    rows.find((row) => row === focused) ??
-    rows.find((row) => row.getAttribute("aria-selected") === "true") ??
-    rows[0];
+    rows.find((row) => row === focused && isNavigableRow(row)) ??
+    rows.find((row) => row.getAttribute("aria-selected") === "true" && isNavigableRow(row)) ??
+    rows.find(isNavigableRow);
   for (const row of rows) {
     const next = row === entry ? 0 : -1;
     if (!row.hasAttribute("tabindex") || row.tabIndex !== next) row.tabIndex = next;
@@ -36,9 +46,8 @@ export function navigateSidebar(event: KeyboardEvent<HTMLDivElement>): void {
   const tree = event.currentTarget;
   const row = event.target;
   // Menu buttons and portaled menu items own their keyboard behavior.
-  if (!(row instanceof HTMLElement) || !row.matches("[data-row-key]") || !tree.contains(row))
-    return;
-  const rows = rowsIn(tree);
+  if (!(row instanceof HTMLElement) || !row.matches(rowSelector) || !tree.contains(row)) return;
+  const rows = [...tree.querySelectorAll<HTMLElement>(rowSelector)].filter(isNavigableRow);
   const index = rows.indexOf(row);
   if (index < 0) return;
   const groupRow = row.matches('[role="treeitem"][aria-expanded]');

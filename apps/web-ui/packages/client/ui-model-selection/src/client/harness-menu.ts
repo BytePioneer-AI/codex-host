@@ -112,7 +112,7 @@ export function buildHarnessMenuLayout(input: BuildHarnessMenuLayoutInput): Harn
   const rawMain: HarnessMenuEntry[] = [];
   const rawMore: HarnessMenuEntry[] = [];
   for (const entry of remaining) {
-    const inMore = entry.id !== "codex" && moreIds.has(entry.id);
+    const inMore = moreIds.has(entry.id);
     (inMore ? rawMore : rawMain).push(entry);
   }
 

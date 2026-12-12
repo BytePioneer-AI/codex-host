@@ -690,9 +690,11 @@ describe("Renderer fixed Model request client", () => {
       "forkThread",
       "getExtensionAutoStar",
       "getExtensionStarBackfill",
+      "getGitHubStarPrompt",
       "getGitHubStarStatus",
       "getHarnessDisplayCapabilities",
       "getHarnessDisplaySettings",
+      "getHarnessEnablement",
       "getHarnessLaunchSettings",
       "getHarnessPreferences",
       "getHostExtensionSettings",
@@ -746,9 +748,11 @@ describe("Renderer fixed Model request client", () => {
       "selectThreadPermissionMode",
       "selectThreadThinking",
       "sendDesktopSurfaceRequest",
+      "sendGitHubStarPromptAction",
       "setExtensionAutoStar",
       "setExtensionStarBackfill",
       "setHarnessDisplaySettings",
+      "setHarnessEnablement",
       "setHarnessLaunchSettings",
       "setHostExtensionSettings",
       "setIdleReleaseSettings",
@@ -756,7 +760,6 @@ describe("Renderer fixed Model request client", () => {
       "setupSsh",
       "snapshotHostExtensions",
       "starGitHubRepository",
-      "startRoleThread",
       "startUpdate",
       "subscribeCodexAccounts",
       "subscribeGroupsChanged",
@@ -1473,8 +1476,7 @@ describe("Renderer fixed Model request client", () => {
         threadId: "thread-1",
         configuration: { effectivePermissionModeId: ":workspace" },
       })
-      .mockResolvedValueOnce({ parents: { "t-2": "t-1" } })
-      .mockResolvedValueOnce({ thread: { id: "thread-role-1" } });
+      .mockResolvedValueOnce({ parents: { "t-2": "t-1" } });
     let capturedHandler: ((notification: unknown) => void) | undefined;
     const addNotificationCallback = vi.fn(
       (_method: string, handler: (notification: unknown) => void) => {
@@ -1510,10 +1512,6 @@ describe("Renderer fixed Model request client", () => {
     await expect(client.sendDesktopSurfaceRequest?.("arbitrary/evil/method", {})).rejects.toThrow(
       /Unsupported Desktop surface method/u,
     );
-    await expect(
-      client.startRoleThread?.({ roleSlug: "reviewer", cwd: "/repo/a" }),
-    ).resolves.toEqual({ threadId: "thread-role-1" });
-    await expect(client.startRoleThread?.({ roleSlug: "INVALID SLUG" })).rejects.toThrow();
     expect(sendRequest.mock.calls).toEqual([
       ["codexhost/groups/list", {}],
       [
@@ -1529,7 +1527,6 @@ describe("Renderer fixed Model request client", () => {
         },
       ],
       ["codexhost/thread/tree/read", {}],
-      ["thread/start", { roleSlug: "reviewer", cwd: "/repo/a" }],
     ]);
 
     const received: { roomId?: string }[] = [];
@@ -1581,6 +1578,48 @@ describe("Renderer fixed Model request client", () => {
     expect(sendRequest).toHaveBeenCalledWith("thread/read", {
       threadId: "ext-side-chat",
       includeTurns: false,
+    });
+  });
+
+  it("falls back once on -32602 when an older Host rejects includeRoleSnapshots in ownership/list", async () => {
+    const sendRequest = vi
+      .fn()
+      .mockRejectedValueOnce(Object.assign(new Error("Invalid params"), { code: -32602 }))
+      .mockResolvedValueOnce({
+        threads: [{ threadId: "thread-1", owner: "external", harnessId: "pi" }],
+      })
+      .mockResolvedValueOnce({
+        threads: [{ threadId: "thread-2", owner: "codex" }],
+      });
+    const client = createRendererModelClient([{ sendRequest }]);
+    if (!client) throw new Error("Client was not created");
+
+    await expect(
+      client.listThreadOwnership({
+        threadIds: [hostThreadIdSchema.parse("thread-1")],
+        includeRoleSnapshots: true,
+      }),
+    ).resolves.toEqual({
+      threads: [{ threadId: "thread-1", owner: "external", harnessId: "pi" }],
+    });
+    await expect(
+      client.listThreadOwnership({
+        threadIds: [hostThreadIdSchema.parse("thread-2")],
+        includeRoleSnapshots: true,
+      }),
+    ).resolves.toEqual({
+      threads: [{ threadId: "thread-2", owner: "codex" }],
+    });
+
+    expect(sendRequest).toHaveBeenNthCalledWith(1, THREAD_OWNERSHIP_LIST_METHOD, {
+      threadIds: ["thread-1"],
+      includeRoleSnapshots: true,
+    });
+    expect(sendRequest).toHaveBeenNthCalledWith(2, THREAD_OWNERSHIP_LIST_METHOD, {
+      threadIds: ["thread-1"],
+    });
+    expect(sendRequest).toHaveBeenNthCalledWith(3, THREAD_OWNERSHIP_LIST_METHOD, {
+      threadIds: ["thread-2"],
     });
   });
 });

@@ -100,6 +100,15 @@ describe("GitHub Release update discovery", () => {
     expect(compareSemanticVersions("1.2.3+one", "1.2.3+two")).toBe(0);
   });
 
+  it("reads hyphens inside prerelease and build identifiers as SemVer does", () => {
+    expect(compareSemanticVersions("1.2.3+build-5", "1.2.3")).toBe(0);
+    expect(compareSemanticVersions("1.2.3", "1.2.3+build-5")).toBe(0);
+    expect(compareSemanticVersions("1.2.3-rc-1", "1.2.3-rc-2")).toBeLessThan(0);
+    expect(compareSemanticVersions("1.2.3-rc-2", "1.2.3-rc-1")).toBeGreaterThan(0);
+    expect(compareSemanticVersions("1.2.3-rc-1+sha-abc", "1.2.3-rc-1")).toBe(0);
+    expect(compareSemanticVersions("1.2.3-rc-1", "1.2.3")).toBeLessThan(0);
+  });
+
   it("requests only the fixed GitHub latest endpoint", async () => {
     const fetchImpl = vi.fn(
       async () =>

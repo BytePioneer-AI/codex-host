@@ -86,6 +86,14 @@ export const TELEMETRY_REMOTE_ACCESS_CHANNELS = [
   "remote-peer",
 ] as const;
 
+export const TELEMETRY_STAR_PROMPT_EVENTS = [
+  "shown",
+  "clicked",
+  "starred-gh",
+  "opened-browser",
+  "dismissed",
+] as const;
+
 const telemetryVersionSchema = z
   .string()
   .min(1)
@@ -96,11 +104,13 @@ export const telemetrySurfaceSchema = z.enum(TELEMETRY_SURFACES);
 export const telemetryUiLanguageSchema = z.enum(TELEMETRY_UI_LANGUAGES);
 export const telemetryHarnessSchema = z.enum(TELEMETRY_OFFICIAL_HARNESSES);
 export const telemetryRemoteAccessChannelSchema = z.enum(TELEMETRY_REMOTE_ACCESS_CHANNELS);
+export const telemetryStarPromptEventSchema = z.enum(TELEMETRY_STAR_PROMPT_EVENTS);
 
 export type TelemetrySurface = z.infer<typeof telemetrySurfaceSchema>;
 export type TelemetryUiLanguage = z.infer<typeof telemetryUiLanguageSchema>;
 export type TelemetryHarness = z.infer<typeof telemetryHarnessSchema>;
 export type TelemetryRemoteAccessChannel = z.infer<typeof telemetryRemoteAccessChannelSchema>;
+export type TelemetryStarPromptEvent = z.infer<typeof telemetryStarPromptEventSchema>;
 
 const officialHarnessSet: ReadonlySet<string> = new Set(TELEMETRY_OFFICIAL_HARNESSES);
 const uiLanguageSet: ReadonlySet<string> = new Set(TELEMETRY_UI_LANGUAGES);
@@ -142,6 +152,7 @@ export const productTelemetrySignalParamsSchema = z
     surfaces: z.array(telemetrySurfaceSchema).max(12).optional(),
     harnesses: z.array(telemetryHarnessSchema).max(32).optional(),
     remoteAccess: z.array(telemetryRemoteAccessChannelSchema).max(12).optional(),
+    starPromptEvents: z.array(telemetryStarPromptEventSchema).max(8).optional(),
   })
   .strict();
 
@@ -164,6 +175,7 @@ export const productTelemetryHeartbeatSchema = z
     surfaces: z.array(telemetrySurfaceSchema).min(1).max(12).optional(),
     harnesses: z.array(telemetryHarnessSchema).min(1).max(32).optional(),
     remoteAccess: z.array(telemetryRemoteAccessChannelSchema).min(1).max(12).optional(),
+    starPromptEvents: z.array(telemetryStarPromptEventSchema).min(1).max(8).optional(),
   })
   .strict()
   .refine((value) => Object.keys(value).length > 0, {

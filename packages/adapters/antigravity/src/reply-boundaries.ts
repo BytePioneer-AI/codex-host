@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
-import { DatabaseSync, type StatementSync } from "node:sqlite";
+import { DatabaseSync } from "node:sqlite";
 import { projectReplayedEventsToTurns } from "./acp-projection.js";
+import { readNativeDbFingerprintSync } from "./native-db-fingerprint.js";
 import { decodeNativeHistory } from "./native-replay.js";
 import type { AntigravityPromptWindow } from "./prompt-windows.js";
 
@@ -9,10 +10,14 @@ interface ReplyMessage {
   final: boolean;
 }
 
-/** ACP text deltas have no reply identity. Use committed native responses, never an idle timer. */
+/**
+ * ACP text deltas have no reply identity. Use committed native responses, never an idle timer.
+ * Each read opens and closes a short-lived `DatabaseSync` only when the on-disk fingerprint
+ * changes, so SQLite's process-wide WAL `-shm` mapping cannot stay pinned to an unlinked inode
+ * when the native writer recycles its idle connection.
+ */
 export class AntigravityReplyBoundaries {
-  #db: { handle: DatabaseSync; dataVersion: StatementSync } | undefined;
-  #version: number | undefined;
+  #cacheKey: string | undefined;
   #messages: ReplyMessage[] = [];
   #warned = false;
 
@@ -24,23 +29,28 @@ export class AntigravityReplyBoundaries {
 
   read(promptWindows: readonly AntigravityPromptWindow[]): readonly ReplyMessage[] {
     try {
-      if (!this.#db) {
-        if (!existsSync(this.dbPath)) return this.#messages;
-        const handle = new DatabaseSync(this.dbPath, { readOnly: true });
-        this.#db = { handle, dataVersion: handle.prepare("PRAGMA data_version") };
-      }
-      const { handle, dataVersion } = this.#db;
-      const version = Number(dataVersion.get()?.data_version);
-      if (version === this.#version) return this.#messages;
-      handle.exec("BEGIN");
+      if (!existsSync(this.dbPath)) return this.#messages;
+      const fingerprint = readNativeDbFingerprintSync(this.dbPath);
+      const lastWindow = promptWindows.at(-1);
+      const cacheKey =
+        fingerprint === null
+          ? null
+          : `${fingerprint}|${promptWindows.length}:${lastWindow?.submittedAtMs ?? ""}:${lastWindow?.returnedAtMs ?? ""}`;
+      if (cacheKey !== null && cacheKey === this.#cacheKey) return this.#messages;
+      const handle = new DatabaseSync(this.dbPath, { readOnly: true });
       let events: ReturnType<typeof decodeNativeHistory>["events"];
       try {
-        ({ events } = decodeNativeHistory(handle, {
-          afterStepIndex: this.afterStepIndex,
-          promptWindows,
-        }));
+        handle.exec("BEGIN");
+        try {
+          ({ events } = decodeNativeHistory(handle, {
+            afterStepIndex: this.afterStepIndex,
+            promptWindows,
+          }));
+        } finally {
+          handle.exec("ROLLBACK");
+        }
       } finally {
-        handle.exec("ROLLBACK");
+        handle.close();
       }
       const messages = projectReplayedEventsToTurns({
         nativeSessionId: "reply-boundaries",
@@ -56,7 +66,7 @@ export class AntigravityReplyBoundaries {
       // Only consume the prefix ending in a committed, text-only planner response.
       const last = messages.findLastIndex((message) => message.final);
       this.#messages = messages.slice(0, last + 1);
-      this.#version = version;
+      if (cacheKey !== null) this.#cacheKey = cacheKey;
     } catch {
       if (!this.#warned) {
         this.#warned = true;
@@ -66,10 +76,5 @@ export class AntigravityReplyBoundaries {
       }
     }
     return this.#messages;
-  }
-
-  close(): void {
-    this.#db?.handle.close();
-    this.#db = undefined;
   }
 }

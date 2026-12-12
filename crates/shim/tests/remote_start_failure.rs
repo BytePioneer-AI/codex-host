@@ -10,6 +10,7 @@ use codexhost_platform::{ProcessSnapshot, process_snapshot, terminate_process_in
 
 struct Fixture {
     directory: PathBuf,
+    codex_path: PathBuf,
 }
 
 impl Fixture {
@@ -18,24 +19,36 @@ impl Fixture {
         fs::create_dir(&directory).unwrap();
         fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
         fs::create_dir(directory.join("data")).unwrap();
-        let script = directory.join("codex");
-        fs::write(
-            &script,
-            r#"#!/usr/bin/python3
+        #[cfg(feature = "test-utils")]
+        let codex_path = PathBuf::from(env!("CARGO_BIN_EXE_fake-codex-cli"));
+        #[cfg(not(feature = "test-utils"))]
+        let codex_path = {
+            let script = directory.join("codex");
+            fs::write(
+                &script,
+                r#"#!/usr/bin/python3
 import os, signal, time
 child = os.fork()
 if child == 0:
     os.setsid()
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    with open(os.environ['FAILURE_READY'], 'w') as f:
+    ready = os.environ['FAILURE_READY']
+    tmp = ready + '.tmp'
+    with open(tmp, 'w') as f:
         f.write(str(os.getppid()) + '\n' + str(os.getpid()))
+    os.replace(tmp, ready)
 while True:
     time.sleep(1)
 "#,
-        )
-        .unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
-        Self { directory }
+            )
+            .unwrap();
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+            script
+        };
+        Self {
+            directory,
+            codex_path,
+        }
     }
 
     fn command(&self) -> Command {
@@ -47,7 +60,7 @@ while True:
         }
         command
             .args(["app-server", "--listen", "unix://"])
-            .env("CODEXHOST_STOCK_CODEX_PATH", self.directory.join("codex"))
+            .env("CODEXHOST_STOCK_CODEX_PATH", &self.codex_path)
             .env("CODEXHOST_REMOTE_SSH_MANAGED", "1")
             .env("CODEXHOST_DATA_DIR", self.directory.join("data"))
             .env("CODEX_HOME", &self.directory)
@@ -60,9 +73,12 @@ while True:
     }
 
     fn descendants(&self) -> Vec<ProcessSnapshot> {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let started = Instant::now();
+        let deadline = started + Duration::from_secs(5);
+        let ready_path = self.directory.join("ready");
         loop {
-            if let Ok(text) = fs::read_to_string(self.directory.join("ready")) {
+            let last_ready = fs::read_to_string(&ready_path).ok();
+            if let Some(text) = &last_ready {
                 let snapshots: Vec<_> = text
                     .lines()
                     .filter_map(|line| line.parse().ok())
@@ -72,8 +88,14 @@ while True:
                     return snapshots;
                 }
             }
-            assert!(Instant::now() < deadline, "fixture did not start");
-            std::thread::sleep(Duration::from_millis(20));
+            assert!(
+                Instant::now() < deadline,
+                "fixture did not start within {:?} (codex={:?}, ready={:?})",
+                started.elapsed(),
+                self.codex_path,
+                last_ready,
+            );
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 }

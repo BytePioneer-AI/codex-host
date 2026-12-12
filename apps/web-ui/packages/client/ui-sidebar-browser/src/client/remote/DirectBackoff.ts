@@ -1,3 +1,5 @@
+import { scopeRelayV2StorageKey } from "@deepseek-ai/dsh-client-store";
+
 const STORAGE_KEY = "codexhost.direct.v1";
 const MINUTE = 60_000;
 const COOLDOWNS = [10 * MINUTE, 60 * MINUTE, 360 * MINUTE, 1440 * MINUTE] as const;
@@ -86,10 +88,9 @@ export class DirectBackoff {
   private read(): Map<string, Target> | undefined {
     if (this.memoryOnly) return undefined;
     try {
-      const entries = JSON.parse(this.storage().getItem(STORAGE_KEY) ?? "{}") as Record<
-        string,
-        Target
-      >;
+      const entries = JSON.parse(
+        this.storage().getItem(scopeRelayV2StorageKey(STORAGE_KEY)) ?? "{}",
+      ) as Record<string, Target>;
       return new Map(
         Object.entries(entries).filter(
           ([, entry]) =>
@@ -106,7 +107,10 @@ export class DirectBackoff {
     if (stored === undefined) return;
     stored.set(target, entry);
     try {
-      this.storage().setItem(STORAGE_KEY, JSON.stringify(Object.fromEntries(stored)));
+      this.storage().setItem(
+        scopeRelayV2StorageKey(STORAGE_KEY),
+        JSON.stringify(Object.fromEntries(stored)),
+      );
     } catch {
       this.memoryOnly = true;
     }

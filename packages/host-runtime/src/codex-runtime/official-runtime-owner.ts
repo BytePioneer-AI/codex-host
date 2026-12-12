@@ -29,6 +29,7 @@ export interface OwnedOfficialBackend {
 export interface OfficialClientSession {
   configure(params: JsonObject): void;
   initialize(params: JsonObject): Promise<JsonObject>;
+  hasProtocolInitialization(): boolean;
   request(method: string, params: JsonObject, beforeSend?: () => void): Promise<JsonObject>;
   unsubscribeIdleThread(threadId: string): Promise<JsonObject>;
   knowsThread(threadId: string): boolean;
@@ -351,6 +352,7 @@ export class OfficialRuntimeOwner {
     return {
       configure: (params) => this.#configure(client, params),
       initialize: (params) => this.#initialize(client, params),
+      hasProtocolInitialization: () => client.initialization !== undefined,
       request: (method, params, beforeSend) =>
         this.#request(client, method, structuredClone(params), beforeSend),
       unsubscribeIdleThread: (threadId) =>

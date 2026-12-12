@@ -1,6 +1,6 @@
 import path from "node:path";
 import { realpath, stat } from "node:fs/promises";
-import type { CopilotClient } from "@github/copilot-sdk";
+import type { CopilotClient } from "@microsoft/copilot-sdk";
 import type {
   HarnessAdapter,
   HarnessError,

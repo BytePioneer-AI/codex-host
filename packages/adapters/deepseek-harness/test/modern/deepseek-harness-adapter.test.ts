@@ -1,4 +1,6 @@
 import type { HarnessOutput, HarnessSession } from "@codexhost/harness-adapter";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
@@ -4172,6 +4174,320 @@ describe("Modern DeepSeek Harness Adapter", () => {
       await expect(adapter.close()).rejects.toThrow("process tree survived");
     } finally {
       process.off("unhandledRejection", unhandled);
+    }
+  });
+
+  it("explains Desktop/Web profile separation when Web has no providers but Desktop profile exists", async () => {
+    const dshHome = mkdtempSync(path.join(os.tmpdir(), "codexhost-dsh-profile-"));
+    try {
+      mkdirSync(path.join(dshHome, "profiles", "desktop"), { recursive: true });
+      writeFileSync(path.join(dshHome, "profiles", "desktop", "cordis.patch.yml"), "- id: ui\n");
+      const { adapter, connection } = setup(["empty-web"], {
+        environment: { DSH_HOME: dshHome },
+        openWebUi: () => Promise.resolve(),
+      });
+      const originalCall = connection.call.bind(connection);
+      connection.call = (endpoint, args) => {
+        if (endpoint === "session/modelCatalog") {
+          return Promise.resolve({
+            ok: true,
+            value: {
+              default: { provider: "deepseek", model: "deepseek-chat" },
+              routableProviders: [],
+              groups: [],
+              failures: [],
+            },
+          });
+        }
+        return originalCall(endpoint, args);
+      };
+
+      const inspected = await adapter.inspect();
+      expect(inspected).toMatchObject({
+        status: "ready",
+        catalog: { models: [], thinkingOptions: [] },
+        webUi: { open: true },
+      });
+
+      const opened = await adapter.open({ kind: "create", cwd: path.resolve("fixture-empty-web") });
+      expect(opened).toMatchObject({
+        ok: false,
+        error: {
+          code: "configurationRequired",
+          retryable: true,
+          message: expect.stringContaining("DSH 桌面端与 Web profile 的 Provider 配置相互独立"),
+        },
+      });
+      await adapter.close();
+    } finally {
+      rmSync(dshHome, { recursive: true, force: true });
+    }
+  });
+
+  it("refreshes a cached empty model catalog on open so retrying after configuring Web UI succeeds", async () => {
+    const dshHome = mkdtempSync(path.join(os.tmpdir(), "codexhost-dsh-profile-retry-"));
+    try {
+      mkdirSync(path.join(dshHome, "profiles", "desktop"), { recursive: true });
+      writeFileSync(path.join(dshHome, "profiles", "desktop", "cordis.patch.yml"), "- id: ui\n");
+      const cwd = path.resolve("fixture-empty-web-retry");
+      const { adapter, connection } = setup(["first-empty", "after-config", "cached-follow-up"], {
+        environment: { DSH_HOME: dshHome },
+        openWebUi: () => Promise.resolve(),
+      });
+      connection.expectedCwds.set("session-after-config", cwd);
+      connection.expectedCwds.set("session-cached-follow-up", cwd);
+
+      let configured = false;
+      const originalCall = connection.call.bind(connection);
+      connection.call = (endpoint, args) => {
+        if (endpoint === "session/modelCatalog" && !configured) {
+          connection.calls.push({ endpoint, args });
+          return Promise.resolve({
+            ok: true,
+            value: {
+              default: { provider: "deepseek", model: "deepseek-chat" },
+              routableProviders: [],
+              groups: [],
+              failures: [],
+            },
+          });
+        }
+        return originalCall(endpoint, args);
+      };
+
+      const inspected = await adapter.inspect();
+      expect(inspected).toMatchObject({
+        status: "ready",
+        catalog: { models: [], thinkingOptions: [] },
+      });
+
+      const failedOpen = await adapter.open({ kind: "create", cwd });
+      expect(failedOpen).toMatchObject({
+        ok: false,
+        error: {
+          code: "configurationRequired",
+          retryable: true,
+        },
+      });
+
+      configured = true;
+      const recovered = await adapter.open({ kind: "create", cwd });
+      expect(recovered.ok).toBe(true);
+      if (!recovered.ok) return;
+
+      const catalogCallsAfterRecovery = connection.calls.filter(
+        ({ endpoint }) => endpoint === "session/modelCatalog",
+      ).length;
+      const cachedOpen = await adapter.open({ kind: "create", cwd });
+      expect(cachedOpen.ok).toBe(true);
+      if (!cachedOpen.ok) return;
+      expect(
+        connection.calls.filter(({ endpoint }) => endpoint === "session/modelCatalog").length,
+      ).toBe(catalogCallsAfterRecovery);
+
+      await recovered.value.close();
+      await cachedOpen.value.close();
+      await adapter.close();
+    } finally {
+      rmSync(dshHome, { recursive: true, force: true });
+    }
+  });
+
+  it("auto-closes managed connection after 60s with 0 active sessions and reconnects transparently", async () => {
+    vi.useFakeTimers();
+    const connections: FakeConnection[] = [];
+    const cwd = path.resolve("fixture-idle-autoclose");
+    const ids = ["idle-1", "idle-2"];
+    const adapter = new ModernDeepSeekHarnessAdapter(
+      { command: "dsh", version: DSH_VERSION, idleCloseMs: 60_000 },
+      {
+        randomUUID: () => ids.shift() ?? "extra",
+        createConnection: () => {
+          const conn = new FakeConnection();
+          conn.expectedCwds.set("session-idle-1", cwd);
+          conn.expectedCwds.set("session-idle-2", cwd);
+          connections.push(conn);
+          return conn;
+        },
+      },
+    );
+    try {
+      const first = await adapter.open({ kind: "create", cwd });
+      expect(first.ok).toBe(true);
+      if (!first.ok) return;
+      expect(connections).toHaveLength(1);
+      expect(connections[0]?.connectCalls).toBe(1);
+
+      // Active session prevents idle auto-close even past 60s.
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(connections[0]?.closeCalls).toBe(0);
+
+      // Closing the last active session starts the 60s idle auto-close timer.
+      await first.value.close();
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(connections[0]?.closeCalls).toBe(0);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(connections[0]?.closeCalls).toBe(1);
+
+      // Opening a new session transparently spawns a fresh managed connection.
+      const second = await adapter.open({ kind: "create", cwd });
+      expect(second.ok).toBe(true);
+      if (!second.ok) return;
+      expect(connections).toHaveLength(2);
+      expect(connections[1]?.connectCalls).toBe(1);
+
+      await second.value.close();
+      await adapter.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("preserves idle-close cleanup errors when processStopped is true and reports them on adapter.close()", async () => {
+    vi.useFakeTimers();
+    const connections: FakeConnection[] = [];
+    const cwd = path.resolve("fixture-idle-cleanup-error");
+    const ids = ["cleanup-1", "cleanup-2"];
+    const adapter = new ModernDeepSeekHarnessAdapter(
+      { command: "dsh", version: DSH_VERSION, idleCloseMs: 60_000 },
+      {
+        randomUUID: () => ids.shift() ?? "extra",
+        createConnection: () => {
+          const conn = new FakeConnection();
+          conn.expectedCwds.set("session-cleanup-1", cwd);
+          conn.expectedCwds.set("session-cleanup-2", cwd);
+          connections.push(conn);
+          return conn;
+        },
+      },
+    );
+    try {
+      const first = await adapter.open({ kind: "create", cwd });
+      expect(first.ok).toBe(true);
+      if (!first.ok) return;
+      const firstConn = connections[0]!;
+      firstConn.close = async () => {
+        firstConn.closeCalls += 1;
+        firstConn.processStopped = true;
+        throw new Error("bridge dir cleanup failed");
+      };
+
+      await first.value.close();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(firstConn.closeCalls).toBe(1);
+
+      // Transport can still reconnect cleanly after processStopped === true.
+      const second = await adapter.open({ kind: "create", cwd });
+      expect(second.ok).toBe(true);
+      if (!second.ok) return;
+      await second.value.close();
+
+      // Final close still surfaces the preserved idle-close cleanup error.
+      await expect(adapter.close()).rejects.toThrow("bridge dir cleanup failed");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("pins managed connection after webUi.open() until adapter.close(), while pure sessions still idle-close and handle concurrent reconnect", async () => {
+    vi.useFakeTimers();
+    const connections: FakeConnection[] = [];
+    const cwd = path.resolve("fixture-webui-pin");
+    const ids = ["pin-1", "pin-2"];
+    const adapter = new ModernDeepSeekHarnessAdapter(
+      {
+        command: "dsh",
+        version: DSH_VERSION,
+        idleCloseMs: 60_000,
+        openWebUi: () => Promise.resolve(),
+      },
+      {
+        randomUUID: () => ids.shift() ?? "extra",
+        createConnection: () => {
+          const conn = new FakeConnection();
+          conn.expectedCwds.set("session-pin-1", cwd);
+          conn.expectedCwds.set("session-pin-2", cwd);
+          connections.push(conn);
+          return conn;
+        },
+      },
+    );
+    try {
+      expect(adapter.webUi).toBeDefined();
+      await expect(adapter.webUi?.open()).resolves.toEqual({ ok: true, value: undefined });
+      expect(connections).toHaveLength(1);
+      expect(connections[0]?.openWebUi).toHaveBeenCalledTimes(1);
+
+      // Well past 60s and even hours later: webUi.open() pins the managed process indefinitely.
+      await vi.advanceTimersByTimeAsync(2 * 60 * 60_000);
+      expect(connections[0]?.closeCalls).toBe(0);
+
+      // Opening and closing a session still respects #webUiPinned until adapter.close().
+      const opened = await adapter.open({ kind: "create", cwd });
+      expect(opened.ok).toBe(true);
+      if (!opened.ok) return;
+      await opened.value.close();
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      expect(connections[0]?.closeCalls).toBe(0);
+
+      await adapter.close();
+      expect(connections[0]?.closeCalls).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("serializes concurrent reconnect during in-flight idle auto-close without spawning overlapping connections", async () => {
+    vi.useFakeTimers();
+    const connections: FakeConnection[] = [];
+    const cwd = path.resolve("fixture-idle-concurrent-reconnect");
+    const ids = ["reconn-1", "reconn-2"];
+    const adapter = new ModernDeepSeekHarnessAdapter(
+      { command: "dsh", version: DSH_VERSION, idleCloseMs: 60_000 },
+      {
+        randomUUID: () => ids.shift() ?? "extra",
+        createConnection: () => {
+          const conn = new FakeConnection();
+          conn.expectedCwds.set("session-reconn-1", cwd);
+          conn.expectedCwds.set("session-reconn-2", cwd);
+          connections.push(conn);
+          return conn;
+        },
+      },
+    );
+    try {
+      const first = await adapter.open({ kind: "create", cwd });
+      expect(first.ok).toBe(true);
+      if (!first.ok) return;
+      const closeGate = Promise.withResolvers<void>();
+      const firstConn = connections[0]!;
+      firstConn.close = async () => {
+        firstConn.closeCalls += 1;
+        await closeGate.promise;
+        firstConn.processStopped = true;
+      };
+
+      await first.value.close();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(firstConn.closeCalls).toBe(1);
+
+      // Concurrent open() arrives while firstConn.close() is still in flight.
+      const reconnectPromise = adapter.open({ kind: "create", cwd });
+      await Promise.resolve();
+      expect(connections).toHaveLength(1);
+
+      closeGate.resolve();
+      const second = await reconnectPromise;
+      expect(second.ok).toBe(true);
+      if (!second.ok) return;
+      expect(connections).toHaveLength(2);
+      expect(connections[1]?.connectCalls).toBe(1);
+
+      await second.value.close();
+      await adapter.close();
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

@@ -221,6 +221,8 @@ Mac、Linux、Windows 一键双向互通，不同机器上的不同 Agent 可直
 
 Windows WinGet：`winget install --id BytePioneer-AI.CodexHost --exact`
 
+通过 CodexHost 启动的 Windows 官方 Codex Desktop 可以[单独设置代理](../platforms/windows/desktop-proxy.md)。
+
 macOS 一键安装（推荐，免验证弹窗）：
 
 ```bash

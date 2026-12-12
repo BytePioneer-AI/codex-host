@@ -200,6 +200,8 @@ export interface WorkspaceMoveSessionToSectionRequest {
 export interface WorkspaceMoveWorkspaceToSectionRequest {
   readonly workspaceId: WorkspaceId;
   readonly sectionId: string | null;
+  /** Reorder within the current section. A null anchor appends. */
+  readonly beforeWorkspaceId?: WorkspaceId | null;
 }
 
 export interface WorkspaceMoveToSectionValue {

@@ -2,9 +2,22 @@ import { z } from "zod";
 
 export const GITHUB_STAR_STATUS_METHOD = "codexhost/githubStar/status";
 export const GITHUB_STAR_ADD_METHOD = "codexhost/githubStar/star";
+export const GITHUB_STAR_PROMPT_GET_METHOD = "codexhost/githubStar/prompt/get";
+export const GITHUB_STAR_PROMPT_ACTION_METHOD = "codexhost/githubStar/prompt/action";
 export const githubStarParamsSchema = z.object({}).strict();
 export const githubStarStateSchema = z.object({ ghAvailable: z.boolean(), starred: z.boolean() });
 export type GitHubStarState = z.infer<typeof githubStarStateSchema>;
+export const githubStarPromptActionParamsSchema = z
+  .object({ action: z.enum(["shown", "starred", "dismiss", "opened"]) })
+  .strict();
+export type GitHubStarPromptActionParams = z.infer<typeof githubStarPromptActionParamsSchema>;
+export const githubStarPromptStateSchema = z.object({
+  ghAvailable: z.boolean(),
+  starred: z.boolean(),
+  /** True once local usage crosses the threshold and the user has not starred, opened, or dismissed. */
+  showCard: z.boolean(),
+});
+export type GitHubStarPromptState = z.infer<typeof githubStarPromptStateSchema>;
 
 /** Reads plugin GitHub star preference, local `gh` availability, and optional target repo status. */
 export const EXTENSION_AUTO_STAR_GET_METHOD = "codexhost/githubStar/extensions/get";

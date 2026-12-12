@@ -1,9 +1,9 @@
 /** Stable tab siblings in one horizontal Grid, including viewport-positioned floats. */
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { MutableRefObject, ReactNode } from "react";
+import type { ReactNode } from "react";
 import clsx from "clsx";
 import type { DockIntents } from "../contract/adapter.ts";
-import type { LayoutState, PaneNode, TabId, TabRecord } from "../contract/types.ts";
+import type { LayoutState, PaneNode, TabRecord } from "../contract/types.ts";
 import { findTabPane, floatRect, getNode, getPane } from "../engine/tree.ts";
 import type { SizePreview } from "./PaneTree.tsx";
 import type { PaneCallbacks } from "./render.ts";
@@ -31,13 +31,50 @@ interface TabHostProps extends LayoutProps {
   readonly pane: PaneNode;
   readonly column: number;
   readonly floats: ReturnType<typeof useFloatGestures>;
-  readonly focusRequest: MutableRefObject<TabFocusRequest | undefined>;
 }
 
-interface TabFocusRequest {
-  readonly tabId: TabId | undefined;
-  readonly paneId: PaneNode["id"];
-  readonly origin: Element | null;
+interface DockedPaneHeaderProps {
+  readonly state: LayoutState;
+  readonly pane: PaneNode;
+  readonly column: number;
+  readonly callbacks: PaneCallbacks;
+  readonly active: boolean;
+}
+
+/** Persistent row-1 tab strip for a docked pane, kept mounted across tab switches. */
+function DockedPaneHeader({
+  state,
+  pane,
+  column,
+  callbacks,
+  active,
+}: DockedPaneHeaderProps): ReactNode {
+  const visible = active && state.expanded;
+  const headerRef = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    const header = headerRef.current;
+    if (header === null) return;
+    header.inert = !visible;
+    const focused = document.activeElement;
+    if (!visible && focused instanceof HTMLElement && header.contains(focused)) focused.blur();
+  }, [visible]);
+  return (
+    <div
+      ref={headerRef}
+      tabIndex={-1}
+      className={css.paneHeaderCell}
+      aria-hidden={!visible || undefined}
+      data-dockkit-pane-header={pane.id}
+      data-dockkit-pane-active={state.activePaneId === pane.id || undefined}
+      data-dockkit-column={column}
+      style={{ gridColumn: column * 2 + 1, gridRow: 1 }}
+      onClick={() => {
+        if (state.activePaneId !== pane.id) callbacks.onFocusPane(pane.id);
+      }}
+    >
+      <TabStrip state={state} pane={pane} callbacks={callbacks} active={visible} />
+    </div>
+  );
 }
 
 /** A tab's ancestors stay identical across selection, pane moves and floating. */
@@ -49,7 +86,6 @@ function TabHost({
   pane,
   column,
   floats,
-  focusRequest,
   keepMounted,
   active = true,
 }: TabHostProps): ReactNode {
@@ -67,23 +103,7 @@ function TabHost({
     section.inert = !visible;
     const focused = document.activeElement;
     if (!visible && focused instanceof HTMLElement && section.contains(focused)) focused.blur();
-    const request = focusRequest.current;
-    if (!visible || request?.paneId !== pane.id) return;
-    focusRequest.current = undefined;
-    // Preserve deliberate focus taken by another control or the newly shown body.
-    if (
-      focused !== null &&
-      focused !== document.body &&
-      focused !== document.documentElement &&
-      focused !== request.origin
-    )
-      return;
-    const strip = section.querySelector("[data-dockkit-strip]");
-    const chip = [...(strip?.querySelectorAll<HTMLElement>("[data-dockkit-tab]") ?? [])].find(
-      (element) => element.dataset.dockkitTab === (request.tabId ?? tab.id),
-    );
-    chip?.focus({ preventScroll: true });
-  }, [visible, tab.id, pane.id, pane.tabs, focusRequest]);
+  }, [visible]);
   // Electron emits a non-bubbling focus event on the webview element.
   useEffect(() => {
     const element = body.current as HTMLDivElement;
@@ -106,7 +126,11 @@ function TabHost({
       hidden={!selected}
       data-dockkit-host={floating ? "float" : "dock"}
       data-dockkit-column={floating ? undefined : column}
-      style={{ gridColumn: floating ? 1 : column * 2 + 1, gridRow: 1, order: floating ? depth : 0 }}
+      style={{
+        gridColumn: floating ? 1 : column * 2 + 1,
+        gridRow: floating ? 1 : 2,
+        order: floating ? depth : 0,
+      }}
     >
       <section
         ref={host}
@@ -136,30 +160,19 @@ function TabHost({
           if (!floating && state.activePaneId !== pane.id) callbacks.onFocusPane(pane.id);
         }}
       >
-        <div className={css.tabHostHeader}>
-          {selected &&
-            (floating ? (
-              <FloatHeader
-                paneId={pane.id}
-                tab={tab}
-                labels={callbacks.labels}
-                intents={intents}
-                renderTabTitle={callbacks.renderTabTitle}
-                canCloseTab={callbacks.canCloseTab}
-                drag={floats.drag}
-              />
-            ) : (
-              <TabStrip
-                state={state}
-                pane={pane}
-                callbacks={callbacks}
-                active={visible}
-                onStripReplacement={(tabId, origin) => {
-                  focusRequest.current = { tabId, paneId: pane.id, origin };
-                }}
-              />
-            ))}
-        </div>
+        {floating && (
+          <div className={css.tabHostHeader}>
+            <FloatHeader
+              paneId={pane.id}
+              tab={tab}
+              labels={callbacks.labels}
+              intents={intents}
+              renderTabTitle={callbacks.renderTabTitle}
+              canCloseTab={callbacks.canCloseTab}
+              drag={floats.drag}
+            />
+          </div>
+        )}
         <div ref={body} className={clsx(css.tabHostBody, floating ? css.floatBody : css.paneBody)}>
           {visited && (retained || (active && selected)) ? callbacks.renderTab(tab) : null}
           {!floating && <PaneDropHints pane={pane} callbacks={callbacks} />}
@@ -185,20 +198,7 @@ function TabHost({
  * @throws if the docked tree is not one pane or two horizontal panes.
  */
 export function TabLayout(props: LayoutProps): ReactNode {
-  const { state, callbacks, preview } = props;
-  const focusRequest = useRef<TabFocusRequest>();
-  const tabCallbacks: PaneCallbacks = {
-    ...callbacks,
-    onFocusTab: (tabId) => {
-      // Only changing the selected body replaces its strip; pane-only focus does not.
-      const pane = findTabPane(state, tabId);
-      focusRequest.current =
-        pane.activeTabId === tabId
-          ? undefined
-          : { tabId, paneId: pane.id, origin: document.activeElement };
-      callbacks.onFocusTab(tabId);
-    },
-  };
+  const { state, callbacks, preview, active = true } = props;
   const root = getNode(state, state.rootId);
   if (root.kind === "split" && (root.axis !== "row" || root.children.length !== 2)) {
     throw new Error("DockLayout requires one pane or two horizontally split panes");
@@ -223,15 +223,37 @@ export function TabLayout(props: LayoutProps): ReactNode {
             <TabHost
               key={tab.id}
               {...props}
-              callbacks={tabCallbacks}
               tab={tab}
               pane={pane}
               column={panes.findIndex((candidate) => candidate.id === pane.id)}
               floats={floats}
-              focusRequest={focusRequest}
             />
           );
         })}
+      {panes
+        .filter((pane) => pane.tabs.length > 0)
+        .map((pane) => (
+          <DockedPaneHeader
+            key={pane.id}
+            state={state}
+            pane={pane}
+            column={panes.indexOf(pane)}
+            callbacks={callbacks}
+            active={active}
+          />
+        ))}
+      {panes
+        .filter((pane) => pane.tabs.length > 0)
+        .map((pane) => (
+          <div
+            key={`frame:${pane.id}`}
+            className={css.paneFrame}
+            data-dockkit-pane-frame={pane.id}
+            data-dockkit-column={panes.indexOf(pane)}
+            aria-hidden="true"
+            style={{ gridColumn: panes.indexOf(pane) * 2 + 1, gridRow: "1 / -1" }}
+          />
+        ))}
       {panes
         .filter((pane) => pane.tabs.length === 0)
         .map((pane) => (
@@ -239,7 +261,8 @@ export function TabLayout(props: LayoutProps): ReactNode {
             key={pane.id}
             className={css.emptyTabHost}
             data-dockkit-empty
-            style={{ gridColumn: panes.indexOf(pane) * 2 + 1, gridRow: 1 }}
+            data-dockkit-column={panes.indexOf(pane)}
+            style={{ gridColumn: panes.indexOf(pane) * 2 + 1, gridRow: "1 / -1" }}
           >
             <TabPanel state={state} pane={pane} callbacks={callbacks} />
           </div>
@@ -248,7 +271,7 @@ export function TabLayout(props: LayoutProps): ReactNode {
         <div
           className={clsx(css.divider, css.tabLayoutDivider)}
           data-dockkit-divider={`${root.id}:0`}
-          style={{ gridColumn: 2, gridRow: 1 }}
+          style={{ gridColumn: 2, gridRow: "1 / -1" }}
           onPointerDown={(event) => {
             callbacks.onDividerPressed(root.id, 0, event);
           }}

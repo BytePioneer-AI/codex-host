@@ -9,8 +9,8 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
+import { ROLE_LIKES_MAX_PER_ROLE } from "@codexhost/shared-contracts/roles";
 import {
-  ROLE_LIKES_MAX_PER_ROLE,
   roleModelToSelectionKey,
   type AgentRole,
   type LocalizedRoleText,
@@ -36,6 +36,7 @@ import { RoleEditorDrawer, type RoleEditorTarget } from "./RoleEditorDrawer.tsx"
 import { RolePromptPopover } from "./RolePromptPopover.tsx";
 import { RoleSubmitModal } from "./RoleSubmitModal.tsx";
 import { compareCatalogRole } from "./role-diff.ts";
+import { roleModelDisplayLabel } from "./role-model-speed.ts";
 import css from "./RolesPage.module.css";
 
 export interface RolesPageStoreState {
@@ -292,7 +293,7 @@ export function RolesPage({
     } catch {
       /* display raw modelId when unparseable */
     }
-    return group?.models.find((item) => item.id === key)?.name ?? modelId;
+    return roleModelDisplayLabel(group?.models ?? [], key) ?? modelId;
   };
 
   const handleStartChat = async (role: AgentRole) => {

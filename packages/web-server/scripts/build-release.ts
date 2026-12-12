@@ -21,7 +21,14 @@ const browserBuild = mkdtempSync(join(tmpdir(), "codexhost-release-browser-"));
 try {
   execFileSync(
     process.execPath,
-    ["--import", "tsx", "apps/web-ui/scripts/build.ts", "--output", browserBuild],
+    [
+      "--max-old-space-size=4096",
+      "--import",
+      "tsx",
+      "apps/web-ui/scripts/build.ts",
+      "--output",
+      browserBuild,
+    ],
     {
       cwd: root,
       stdio: "inherit",

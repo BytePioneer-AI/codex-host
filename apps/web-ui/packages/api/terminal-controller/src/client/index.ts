@@ -13,6 +13,7 @@ import { TerminalCloseRequests, type TerminalCloseRequest } from "./close-reques
 import { TerminalWindowHold } from "./retention.ts";
 import { TerminalBindings } from "./bindings.ts";
 import { TerminalInventory } from "./inventory.ts";
+import { TERMINAL_CLIENT_REMOTE } from "./remote-descriptor.ts";
 
 export type {
   TerminalView,
@@ -42,6 +43,13 @@ export interface TerminalCloseFailure {
   readonly message: string;
 }
 
+/** Maximum idle terminal-session caches retained in LRU order after tabs are closed. */
+export const DEFAULT_MAX_CACHED_TERMINAL_SESSIONS = 8;
+
+export interface ClientTerminalsOptions {
+  readonly maxCachedSessions?: number;
+}
+
 /** Session and occurrence lookup, independent tab and terminal identities and background cleanup. */
 export class ClientTerminals extends Service {
   /** Failed cleanup tasks; successful and in-progress closes have no visible notification. */
@@ -59,6 +67,7 @@ export class ClientTerminals extends Service {
   private readonly bindings = new TerminalBindings();
   private readonly holds = new Map<SessionId, Map<WebTerminalId, TerminalWindowHold>>();
   private readonly releasing = new Set<Promise<void>>();
+  private readonly maxCachedSessions: number;
   private openTabs: readonly { sessionId: SessionId; tabId: string; contentId: string }[] = [];
 
   /**
@@ -68,8 +77,13 @@ export class ClientTerminals extends Service {
   constructor(
     ctx: Context,
     private readonly remote: TerminalRemote,
+    options: ClientTerminalsOptions = {},
   ) {
     super(ctx, "webTerminals");
+    this.maxCachedSessions = Math.max(
+      1,
+      options.maxCachedSessions ?? DEFAULT_MAX_CACHED_TERMINAL_SESSIONS,
+    );
     const connection = ctx.get("connection") as ConnectionHandle;
     let connected = connection.generation.getSnapshot() !== undefined;
     ctx.on("connection/reset", () => {
@@ -134,8 +148,10 @@ export class ClientTerminals extends Service {
     let views = this.views.get(sessionId);
     if (views === undefined) {
       views = new Map();
-      this.views.set(sessionId, views);
+    } else {
+      this.views.delete(sessionId);
     }
+    this.views.set(sessionId, views);
     let view = views.get(key);
     if (view === undefined) {
       const saved = terminalId ?? this.bindings.get(sessionId, contentId);
@@ -155,6 +171,7 @@ export class ClientTerminals extends Service {
       this.reconcileHolds();
       void view.refresh();
     }
+    this.evictIdleSessions(sessionId);
     return view;
   }
 
@@ -162,9 +179,83 @@ export class ClientTerminals extends Service {
     let inventory = this.inventories.get(sessionId);
     if (inventory === undefined) {
       inventory = new TerminalInventory(() => this.remote.list(sessionId));
-      this.inventories.set(sessionId, inventory);
+    } else {
+      this.inventories.delete(sessionId);
     }
+    this.inventories.set(sessionId, inventory);
+    this.evictIdleSessions(sessionId);
     return inventory;
+  }
+
+  /** Number of sessions currently holding terminal views or inventories in memory. */
+  get cachedSessionCount(): number {
+    return new Set([...this.views.keys(), ...this.inventories.keys()]).size;
+  }
+
+  private isSessionProtected(sessionId: SessionId, protectedSessionId?: SessionId): boolean {
+    if (sessionId === protectedSessionId) return true;
+    if (this.holds.has(sessionId)) return true;
+    if (this.openTabs.some((tab) => tab.sessionId === sessionId)) return true;
+    const sessionViews = this.views.get(sessionId);
+    if (sessionViews !== undefined) {
+      for (const view of sessionViews.values()) {
+        if (view.isMounted || this.closing.has(view.id)) return true;
+      }
+    }
+    return false;
+  }
+
+  private evictIdleSessions(protectedSessionId?: SessionId): void {
+    if (this.disposed) return;
+    while (this.views.size > this.maxCachedSessions) {
+      let victim: SessionId | undefined;
+      for (const candidate of this.views.keys()) {
+        if (!this.isSessionProtected(candidate, protectedSessionId)) {
+          victim = candidate;
+          break;
+        }
+      }
+      if (victim === undefined) break;
+      const sessionViews = this.views.get(victim);
+      this.views.delete(victim);
+      if (sessionViews !== undefined) {
+        for (const view of sessionViews.values()) {
+          const disposing = view.dispose().finally(() => {
+            this.releasing.delete(disposing);
+          });
+          this.releasing.add(disposing);
+          void disposing.catch(() => {});
+        }
+      }
+      const inventory = this.inventories.get(victim);
+      if (inventory !== undefined) {
+        this.inventories.delete(victim);
+        const disposing = inventory.dispose().finally(() => {
+          this.releasing.delete(disposing);
+        });
+        this.releasing.add(disposing);
+        void disposing.catch(() => {});
+      }
+    }
+    while (this.inventories.size > this.maxCachedSessions) {
+      let victim: SessionId | undefined;
+      for (const candidate of this.inventories.keys()) {
+        if (!this.views.has(candidate) && !this.isSessionProtected(candidate, protectedSessionId)) {
+          victim = candidate;
+          break;
+        }
+      }
+      if (victim === undefined) break;
+      const inventory = this.inventories.get(victim);
+      this.inventories.delete(victim);
+      if (inventory !== undefined) {
+        const disposing = inventory.dispose().finally(() => {
+          this.releasing.delete(disposing);
+        });
+        this.releasing.add(disposing);
+        void disposing.catch(() => {});
+      }
+    }
   }
 
   /**
@@ -216,6 +307,7 @@ export class ClientTerminals extends Service {
     if (views?.size === 0) this.views.delete(sessionId);
     this.cleanup(request, view);
     this.reconcileHolds();
+    this.evictIdleSessions();
   }
 
   /**
@@ -225,6 +317,7 @@ export class ClientTerminals extends Service {
   retainTabs(tabs: readonly { sessionId: SessionId; tabId: string; contentId: string }[]): void {
     this.openTabs = tabs;
     this.reconcileHolds();
+    this.evictIdleSessions();
   }
 
   private hold(sessionId: SessionId, id: WebTerminalId): TerminalWindowHold {
@@ -341,13 +434,18 @@ export class ClientTerminals extends Service {
   }
 }
 
-/** Required Client transport and terminal namespace. */
-export const inject = ["remote", "remote.terminal", "connection"];
+/** Required Client transport; mounts `remote.terminal` lazily when absent. */
+export const inject = ["remote", "connection"];
 
 /**
- * Install the Client terminal models.
+ * Install the Client terminal models and lazily mount `remote.terminal`.
  * @param ctx - Client root Context.
  */
-export function apply(ctx: Context): void {
-  new ClientTerminals(ctx, ctx.remote.terminal);
+export async function apply(ctx: Context): Promise<void> {
+  if (ctx.get("remote.terminal" as never) === undefined) {
+    await ctx.remote.$mount(TERMINAL_CLIENT_REMOTE);
+  }
+  ctx.inject(["remote.terminal"], (scoped) => {
+    new ClientTerminals(scoped, scoped.remote.terminal);
+  });
 }

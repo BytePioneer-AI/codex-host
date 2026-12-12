@@ -335,7 +335,7 @@ dependencies = [
 
 [[package]]
 name = "codexhost-gate-a-native"
-version = "0.40.0"
+version = "0.44.0"
 dependencies = [
  "codexhost-platform",
  "codexhost-shim",
@@ -343,7 +343,7 @@ dependencies = [
 
 [[package]]
 name = "codexhost-launcher"
-version = "0.40.0"
+version = "0.44.0"
 dependencies = [
  "codexhost-platform",
  "fs2",
@@ -354,12 +354,13 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "url",
  "winresource",
 ]
 
 [[package]]
 name = "codexhost-platform"
-version = "0.40.0"
+version = "0.44.0"
 dependencies = [
  "libproc",
  "nix",
@@ -376,7 +377,7 @@ dependencies = [
 
 [[package]]
 name = "codexhost-screenshot"
-version = "0.40.0"
+version = "0.44.0"
 dependencies = [
  "codexhost-platform",
  "windows",
@@ -386,7 +387,7 @@ dependencies = [
 
 [[package]]
 name = "codexhost-shim"
-version = "0.40.0"
+version = "0.44.0"
 dependencies = [
  "codexhost-platform",
  "fs2",
@@ -397,7 +398,7 @@ dependencies = [
 
 [[package]]
 name = "codexhost-updater"
-version = "0.40.0"
+version = "0.44.0"
 dependencies = [
  "codexhost-platform",
  "serde",

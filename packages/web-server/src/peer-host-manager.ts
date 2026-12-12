@@ -6,15 +6,21 @@ import type { RemoteGroupPeer } from "./groups.ts";
 import { PeerChHostClient } from "./peer-ch-host-client.ts";
 import { PeerHostClient } from "./peer-host-client.ts";
 import {
+  classifyPeerTransport,
+  formatRelayV2PeerOrigin,
   formatSshPeerOrigin,
   resolveAndValidatePeerHost,
+  isRelayV2PeerRecord,
   isSshPeerRecord,
   parseConnectionLink,
   PeerHostPolicyError,
+  validateRelayV2UrlPolicy,
   type PeerDnsLookup,
   type PeerHostStore,
   type PeerRecord,
 } from "./peer-host-store.ts";
+import { PeerRelayV2Tunnel } from "./peer-relay-v2-tunnel.ts";
+import { parseRelayV2PeerLink } from "./remote-relay-v2/links.ts";
 import { PeerEndpointError } from "./peer-manifest.ts";
 import { sanitizePairingError, syncPeerMesh, type ResolvePeerSelfShare } from "./peer-pairing.ts";
 import { PendingSshPeerKeys } from "./peer-ssh-pending-keys.ts";
@@ -118,9 +124,17 @@ export interface PeerHostRegisterOptions {
   localHarnesses?: () => Promise<c.DelegationHostHarnessOption[]>;
 }
 
+const peerManagersByRpc = new WeakMap<RpcRegistry, PeerHostManager>();
+
+/** Look up the `PeerHostManager` registered on a given `RpcRegistry`, if any. */
+export function peerManagerForRpc(rpc: RpcRegistry): PeerHostManager | undefined {
+  return peerManagersByRpc.get(rpc);
+}
+
 export class PeerHostManager {
   private clients = new Map<string, PeerHostClient>();
   private tunnels = new Map<string, SshTunnel>();
+  private relayV2Tunnels = new Map<string, PeerRelayV2Tunnel>();
   private peerGenerations = new Map<string, number>();
   private reconnectInFlight = new Map<
     string,
@@ -131,6 +145,7 @@ export class PeerHostManager {
   private peerRealtimeCleanups = new Map<string, () => void>();
   private peerGroupCleanups = new Map<string, () => void>();
   private groupChangeListeners = new Set<(event: { hostId: string; roomId?: string }) => void>();
+  private roleChangeListeners = new Set<(event: { hostId: string }) => void>();
   private readonly allowLoopback: boolean;
   private readonly localNodeId: string | undefined;
   private readonly streamIdleTimeoutMs: number | undefined;
@@ -300,13 +315,33 @@ export class PeerHostManager {
     return created;
   }
 
+  private createRelayV2Tunnel(record: PeerRecord): PeerRelayV2Tunnel {
+    if (!record.relayV2) {
+      throw new RpcError(
+        "remote/invalid-config",
+        "Relay v2 peer is missing Relay v2 configuration",
+      );
+    }
+    return new PeerRelayV2Tunnel({
+      relayUrl: record.relayV2.relayUrl,
+      hostId: record.relayV2.hostId,
+      token: record.token,
+      pin: record.relayV2.pin,
+      allowLoopback: this.allowLoopback,
+      dnsLookup: this.dnsLookup,
+    });
+  }
+
   private createClient(
     record: PeerRecord,
     initialManifest?: c.RemotePeerManifest,
     tunnel?: SshTunnel,
+    relayV2Tunnel?: PeerRelayV2Tunnel,
   ) {
+    const activeTunnel = tunnel ?? relayV2Tunnel;
     return new PeerHostClient(record, this.changed, {
-      allowLoopback: tunnel ? false : this.allowLoopback,
+      allowLoopback: activeTunnel ? false : this.allowLoopback,
+      allowLoopbackShareOrigins: this.allowLoopback,
       ...(tunnel
         ? {
             managedLoopbackPort: () => tunnel.livePort(),
@@ -315,7 +350,15 @@ export class PeerHostManager {
             },
             stopOnAuthError: true,
           }
-        : {}),
+        : relayV2Tunnel
+          ? {
+              managedLoopbackPort: () => relayV2Tunnel.livePort(),
+              prepareConnection: async (signal) => {
+                await relayV2Tunnel.ensureConnected(signal);
+              },
+              stopOnAuthError: true,
+            }
+          : {}),
       ...(this.dnsLookup === undefined ? {} : { dnsLookup: this.dnsLookup }),
       ...(this.streamIdleTimeoutMs === undefined
         ? {}
@@ -328,19 +371,31 @@ export class PeerHostManager {
     });
   }
 
-  private install(record: PeerRecord, client?: PeerHostClient, tunnel?: SshTunnel) {
+  private install(
+    record: PeerRecord,
+    client?: PeerHostClient,
+    tunnel?: SshTunnel,
+    relayV2Tunnel?: PeerRelayV2Tunnel,
+  ) {
     this.bumpPeerGeneration(record.peerId);
     this.cancelInFlightReconnect(record.peerId);
     const previous = this.clients.get(record.peerId);
     const previousTunnel = this.tunnels.get(record.peerId);
+    const previousRelayV2Tunnel = this.relayV2Tunnels.get(record.peerId);
     const inheritedManifest =
       !client && record.enabled && previous && previous.record.origin === record.origin
         ? previous.manifest
         : undefined;
     const isSsh = isSshPeerRecord(record);
+    const isRelayV2 = isRelayV2PeerRecord(record);
     const nextTunnel =
       isSsh && record.enabled && record.ssh ? (tunnel ?? this.createTunnel(record)) : undefined;
-    const next = client ?? this.createClient(record, inheritedManifest, nextTunnel);
+    const nextRelayV2Tunnel =
+      isRelayV2 && record.enabled && record.relayV2
+        ? (relayV2Tunnel ?? this.createRelayV2Tunnel(record))
+        : undefined;
+    const next =
+      client ?? this.createClient(record, inheritedManifest, nextTunnel, nextRelayV2Tunnel);
     this.peerRealtimeCleanups.get(record.peerId)?.();
     this.peerRealtimeCleanups.delete(record.peerId);
     this.peerGroupCleanups.get(record.peerId)?.();
@@ -352,10 +407,18 @@ export class PeerHostManager {
     if (previousTunnel && previousTunnel !== nextTunnel) {
       previousTunnel.close();
     }
+    if (previousRelayV2Tunnel && previousRelayV2Tunnel !== nextRelayV2Tunnel) {
+      previousRelayV2Tunnel.close();
+    }
     if (nextTunnel) {
       this.tunnels.set(record.peerId, nextTunnel);
     } else {
       this.tunnels.delete(record.peerId);
+    }
+    if (nextRelayV2Tunnel) {
+      this.relayV2Tunnels.set(record.peerId, nextRelayV2Tunnel);
+    } else {
+      this.relayV2Tunnels.delete(record.peerId);
     }
     this.clients.set(record.peerId, next);
     if (record.enabled) {
@@ -406,8 +469,11 @@ export class PeerHostManager {
               hostId: next.hostId,
               ...(event.roomId !== undefined ? { roomId: event.roomId } : {}),
             });
+          } else if (event.type === "roles-changed") {
+            this.emitRoleChange({ hostId: next.hostId });
           } else if (event.type === "hello") {
             this.emitGroupChange({ hostId: next.hostId });
+            this.emitRoleChange({ hostId: next.hostId });
           }
         }),
       );
@@ -436,6 +502,19 @@ export class PeerHostManager {
     };
   }
 
+  private emitRoleChange(event: { hostId: string }): void {
+    for (const listener of this.roleChangeListeners) {
+      listener(event);
+    }
+  }
+
+  onRolesChange(listener: (event: { hostId: string }) => void): () => void {
+    this.roleChangeListeners.add(listener);
+    return () => {
+      this.roleChangeListeners.delete(listener);
+    };
+  }
+
   groupPeers(): RemoteGroupPeer[] {
     const peers: RemoteGroupPeer[] = [];
     for (const client of this.clients.values()) {
@@ -448,6 +527,31 @@ export class PeerHostManager {
   groupPeer(hostId: string): RemoteGroupPeer | undefined {
     const client = this.client(hostId);
     return client === undefined ? undefined : this.toGroupPeer(client);
+  }
+
+  peerHost(hostId: string): PeerChHostClient | undefined {
+    const peerId = c.peerIdFromRemoteHostId(hostId);
+    return peerId === undefined ? undefined : this.peerHosts.get(peerId);
+  }
+
+  /**
+   * Live display metadata for a configured remote Peer — including offline, connecting,
+   * auth-error, or disabled states — used to annotate remote members inside local mixed rooms.
+   */
+  memberHostMeta(hostId: string): c.GroupMemberRemoteHost | undefined {
+    const client = this.client(hostId);
+    if (!client) return undefined;
+    const online = client.record.enabled && client.state === "connected" && client.isStreamOnline;
+    return {
+      hostId: client.hostId,
+      displayName: client.record.name,
+      state: client.record.enabled ? client.state : "disabled",
+      ...(client.record.color !== undefined ? { color: client.record.color } : {}),
+      online,
+      ...(client.manifest?.capabilities?.groupAttachments === 1 ? { attachments: true } : {}),
+      ...(client.manifest?.capabilities?.attachments === 1 ? { filePreview: true } : {}),
+      ...(client.lastError !== undefined ? { lastError: client.lastError } : {}),
+    };
   }
 
   private toGroupPeer(client: PeerHostClient): RemoteGroupPeer | undefined {
@@ -472,6 +576,96 @@ export class PeerHostManager {
 
   selfNodeId(): string | undefined {
     return this.localNodeId;
+  }
+
+  get eventHub(): EventHub {
+    return this.events;
+  }
+
+  enabledPeerClients(): PeerHostClient[] {
+    return [...this.clients.values()].filter((client) => client.record.enabled);
+  }
+
+  peerUpgradeState(peerId: string): c.RemotePeerUpgradeState | undefined {
+    return this.upgrades.stateOf(peerId);
+  }
+
+  upgradePeer(
+    params: c.RemotePeerUpgradeParams,
+    signal?: AbortSignal,
+  ): Promise<c.RemotePeerUpgradeResult> {
+    return this.upgrades.upgrade(params, signal);
+  }
+
+  /**
+   * Switch an existing enabled peer record to a live-verified Relay v2 tunnel in place, preserving
+   * `peerId`, display metadata, and saved configuration if the new Relay v2 probe fails.
+   */
+  async switchPeerRecordToRelayV2(
+    peerId: string,
+    rawRelayV2: c.RemotePeerRelayV2Config,
+    signal?: AbortSignal,
+  ): Promise<PeerHostClient> {
+    const client = this.get(peerId);
+    const old = client.record;
+    if (!old.enabled) {
+      throw new RpcError("remote/offline", "Remote peer is disabled");
+    }
+    const relayV2 = c.remotePeerRelayV2ConfigSchema.parse(rawRelayV2);
+    validateRelayV2UrlPolicy(relayV2.relayUrl, { allowLoopback: this.allowLoopback });
+    const nextOrigin = formatRelayV2PeerOrigin(relayV2);
+    await this.check(nextOrigin, relayV2);
+    if (this.clients.get(peerId) !== client) {
+      throw new RpcError("remote/offline", "Remote peer changed during Relay v2 switch");
+    }
+    const expectedNodeId = peerNodeId(client);
+    const now = new Date().toISOString();
+    const nextRecord: PeerRecord = {
+      ...old,
+      origin: nextOrigin,
+      transportKind: "relay-v2",
+      relayV2,
+      updatedAt: now,
+    };
+    delete nextRecord.ssh;
+    delete nextRecord.sshKeyPath;
+    delete nextRecord.sshIntroduced;
+
+    const candidateTunnel = this.createRelayV2Tunnel(nextRecord);
+    const candidateClient = this.createClient(nextRecord, undefined, undefined, candidateTunnel);
+    let installedClient: PeerHostClient | undefined;
+    try {
+      await candidateTunnel.ensureConnected(signal);
+      await candidateClient.probe(signal);
+      const verifiedNodeId = candidateClient.manifest?.nodeId;
+      if (
+        expectedNodeId !== undefined &&
+        verifiedNodeId !== undefined &&
+        verifiedNodeId !== expectedNodeId
+      ) {
+        throw new RpcError(
+          "remote/identity-mismatch",
+          "Relay v2 tunnel did not match the expected remote peer identity",
+        );
+      }
+      if (verifiedNodeId !== undefined) {
+        nextRecord.nodeId = verifiedNodeId;
+      }
+      if (this.clients.get(peerId) !== client) {
+        throw new RpcError("remote/offline", "Remote peer changed during Relay v2 switch");
+      }
+      this.assertUniquePeer(nextRecord.origin, peerId, nextRecord.nodeId);
+      this.store.save(this.records().map((r) => (r.peerId === peerId ? nextRecord : r)));
+      installedClient = this.install(nextRecord, candidateClient, undefined, candidateTunnel);
+      this.upgrades.clearPeer(peerId);
+      this.changed(installedClient.hostId);
+      return installedClient;
+    } finally {
+      if (installedClient === undefined) {
+        candidateClient.close();
+        candidateTunnel.close();
+      }
+    }
   }
 
   /** Anonymous `remote-peer:<peerId> -> nodeId` map for enabled Peers, preferring connected entries. */
@@ -523,6 +717,26 @@ export class PeerHostManager {
       }
     }
     return [...tokens];
+  }
+
+  /** Active local loopback ports owned by managed SSH tunnels (including in-flight reconnects). */
+  managedLoopbackPorts(): number[] {
+    const ports = new Set<number>();
+    const addPort = (port: number | undefined): void => {
+      if (typeof port === "number" && Number.isInteger(port) && port >= 1 && port <= 65535) {
+        ports.add(port);
+      }
+    };
+    for (const tunnel of this.tunnels.values()) {
+      addPort(tunnel.livePort());
+    }
+    for (const tunnel of this.relayV2Tunnels.values()) {
+      addPort(tunnel.livePort());
+    }
+    for (const entry of this.reconnectInFlight.values()) {
+      addPort(entry.tunnel.livePort());
+    }
+    return [...ports];
   }
 
   source(hostId: string): PeerThreadSource | undefined {
@@ -675,9 +889,31 @@ export class PeerHostManager {
     return [...this.clients.values()].map((p) => p.record);
   }
 
-  private async check(origin: string) {
-    if ((await this.origins()).some((s) => URL.parse(s)?.origin === origin))
+  private async check(origin: string, relayV2?: c.RemotePeerRelayV2Config) {
+    const localOrigins = await this.origins();
+    if (localOrigins.some((s) => URL.parse(s)?.origin === origin)) {
       throw new PeerEndpointError(400, "Cannot pair this server with itself");
+    }
+    if (relayV2 !== undefined) {
+      const targetKey = formatRelayV2PeerOrigin(relayV2);
+      for (const localUrl of localOrigins) {
+        try {
+          const parsed = parseRelayV2PeerLink(localUrl);
+          if (
+            parsed !== undefined &&
+            formatRelayV2PeerOrigin({
+              relayUrl: parsed.relayUrl,
+              hostId: parsed.hostId,
+              ...(parsed.pin !== undefined ? { pin: parsed.pin } : {}),
+            }) === targetKey
+          ) {
+            throw new PeerEndpointError(400, "Cannot pair this server with itself");
+          }
+        } catch (error) {
+          if (error instanceof PeerEndpointError) throw error;
+        }
+      }
+    }
   }
 
   private assertUniquePeer(origin: string, peerId?: string, nodeId?: string) {
@@ -860,7 +1096,11 @@ export class PeerHostManager {
     let conn: ReturnType<typeof parseConnectionLink>;
     try {
       conn = parseConnectionLink(
-        { origin: input.origin, token: input.token },
+        {
+          origin: input.origin,
+          token: input.token,
+          ...(input.relayV2 !== undefined ? { relayV2: input.relayV2 } : {}),
+        },
         { allowLoopback: this.allowLoopback },
       );
     } catch (error) {
@@ -870,22 +1110,30 @@ export class PeerHostManager {
         error instanceof Error ? error.message : "Invalid peer connection",
       );
     }
-    await this.check(conn.origin);
+    await this.check(conn.origin, conn.relayV2);
     const now = new Date().toISOString();
+    const defaultName = conn.relayV2
+      ? conn.relayV2.hostId.slice(0, 12)
+      : new URL(conn.origin).hostname.slice(0, 120);
     const record: PeerRecord = {
       peerId: randomUUID(),
-      name: input.name ?? new URL(conn.origin).hostname.slice(0, 120),
+      name: input.name ?? defaultName,
       color: input.color,
       origin: conn.origin,
       token: conn.token,
       enabled: true,
+      ...(conn.relayV2 !== undefined
+        ? { transportKind: "relay-v2" as const, relayV2: conn.relayV2 }
+        : {}),
       createdAt: now,
       updatedAt: now,
     };
-    const candidate = this.createClient(record);
+    const relayV2Tunnel = record.relayV2 ? this.createRelayV2Tunnel(record) : undefined;
+    const candidate = this.createClient(record, undefined, undefined, relayV2Tunnel);
     try {
       try {
-        await candidate.probe();
+        if (relayV2Tunnel) await relayV2Tunnel.ensureConnected(signal);
+        await candidate.probe(signal);
       } catch (error) {
         if (
           error instanceof PeerHostPolicyError ||
@@ -905,6 +1153,7 @@ export class PeerHostManager {
         (client) =>
           normalizedPeerOrigin(client.record.origin) === conn.origin &&
           client.record.token === conn.token &&
+          client.record.relayV2?.pin === conn.relayV2?.pin &&
           (nodeId === undefined ||
             peerNodeId(client) === undefined ||
             peerNodeId(client) === nodeId),
@@ -926,12 +1175,44 @@ export class PeerHostManager {
         const sameBinding =
           normalizedPeerOrigin(old.origin) === conn.origin &&
           old.token === conn.token &&
+          old.relayV2?.pin === conn.relayV2?.pin &&
           (nodeId === undefined || existingNodeId === undefined || existingNodeId === nodeId);
-        if (!sameBinding) {
+        const isAuthorizedRelayV2Upgrade =
+          !sameBinding &&
+          conn.relayV2 !== undefined &&
+          old.enabled &&
+          !isSshPeerRecord(old) &&
+          old.token === conn.token &&
+          nodeId !== undefined &&
+          existingNodeId !== undefined &&
+          existingNodeId === nodeId &&
+          (input.replaceTransport === "relay-v2" ||
+            classifyPeerTransport(old.origin).transportKind === "relay" ||
+            isRelayV2PeerRecord(old));
+        if (!sameBinding && !isAuthorizedRelayV2Upgrade) {
           throw new PeerEndpointError(
             409,
             "An existing peer already uses this identity or origin with different connection details; update it locally instead",
           );
+        }
+        if (isAuthorizedRelayV2Upgrade) {
+          const upgradedRecord: PeerRecord = {
+            ...old,
+            origin: conn.origin,
+            token: conn.token,
+            transportKind: "relay-v2",
+            relayV2: conn.relayV2,
+            enabled: true,
+            updatedAt: now,
+            nodeId,
+          };
+          candidate.record = upgradedRecord;
+          this.store.save(
+            this.records().map((r) => (r.peerId === old.peerId ? candidate.record : r)),
+          );
+          this.install(candidate.record, candidate, undefined, relayV2Tunnel);
+          this.changed(candidate.hostId);
+          return { status: "updated", ...result };
         }
         if (old.enabled) {
           // Keep the running client, but publish a freshly verified identity if it was not known.
@@ -949,7 +1230,7 @@ export class PeerHostManager {
         };
         const records = this.records();
         this.store.save(records.map((r) => (r.peerId === old.peerId ? candidate.record : r)));
-        this.install(candidate.record, candidate);
+        this.install(candidate.record, candidate, undefined, relayV2Tunnel);
         this.changed(candidate.hostId);
         return { status: "updated", ...result };
       }
@@ -959,11 +1240,14 @@ export class PeerHostManager {
         nodeId,
       };
       this.store.save([...this.records(), candidate.record]);
-      this.install(candidate.record, candidate);
+      this.install(candidate.record, candidate, undefined, relayV2Tunnel);
       this.changed(candidate.hostId);
       return { status: "added", ...result };
     } finally {
       if (this.clients.get(candidate.record.peerId) !== candidate) candidate.close();
+      if (relayV2Tunnel && this.relayV2Tunnels.get(candidate.record.peerId) !== relayV2Tunnel) {
+        relayV2Tunnel.close();
+      }
     }
   }
 
@@ -1198,6 +1482,7 @@ export class PeerHostManager {
   }
 
   register(rpc: RpcRegistry, options: PeerHostRegisterOptions = {}) {
+    peerManagersByRpc.set(rpc, this);
     rpc.register(c.DELEGATION_REMOTE_HOSTS_METHOD, async (args, ctx) => {
       if (!ctx.auth) throw new RpcError("auth/required", "Authentication required");
       const { sessionHostId } = c.delegationRemoteHostsParamsSchema.parse(requestOf(args));
@@ -1475,26 +1760,36 @@ export class PeerHostManager {
           await this.check(conn.origin);
           if (add) this.assertUniquePeer(conn.origin);
           const now = new Date().toISOString();
+          const defaultName = conn.relayV2
+            ? conn.relayV2.hostId.slice(0, 12)
+            : new URL(conn.origin).hostname.slice(0, 120);
           const record: PeerRecord = {
             peerId: randomUUID(),
-            name: add?.name ?? new URL(conn.origin).hostname.slice(0, 120),
+            name: add?.name ?? defaultName,
             color: add?.color,
             origin: conn.origin,
             token: conn.token,
             enabled: true,
+            ...(conn.relayV2 !== undefined
+              ? { transportKind: "relay-v2" as const, relayV2: conn.relayV2 }
+              : {}),
             createdAt: now,
             updatedAt: now,
           };
-          const client = this.createClient(record);
+          const relayV2Tunnel = record.relayV2 ? this.createRelayV2Tunnel(record) : undefined;
+          const client = this.createClient(record, undefined, undefined, relayV2Tunnel);
           try {
+            if (relayV2Tunnel) await relayV2Tunnel.ensureConnected(ctx.signal);
             await client.probe();
           } catch (e) {
             client.close();
+            relayV2Tunnel?.close();
             if (!add) return { ok: false, error: e instanceof Error ? e.message : "Probe failed" };
             throw e;
           }
           if (!add) {
             client.close();
+            relayV2Tunnel?.close();
             return c.remotePeerTestResultSchema.parse({
               ...client.summary(),
               projects: client.manifest?.projects.map(({ id, name, path }) => ({
@@ -1512,9 +1807,10 @@ export class PeerHostManager {
             this.store.save([...this.records(), record]);
           } catch (error) {
             client.close();
+            relayV2Tunnel?.close();
             throw error;
           }
-          const installed = this.install(record, client);
+          const installed = this.install(record, client, undefined, relayV2Tunnel);
           this.changed(installed.hostId);
           if (add.pairBack === true || add.meshPeerIds?.length) {
             const pairing = await this.syncMesh(
@@ -1546,6 +1842,8 @@ export class PeerHostManager {
             this.peerHosts.delete(peerId);
             this.tunnels.get(peerId)?.close();
             this.tunnels.delete(peerId);
+            this.relayV2Tunnels.get(peerId)?.close();
+            this.relayV2Tunnels.delete(peerId);
             client.close();
             removeSshKeyFiles(client.record.sshKeyPath);
             this.clients.delete(peerId);
@@ -1597,6 +1895,9 @@ export class PeerHostManager {
                       : {
                           origin: p.origin ?? old.origin,
                           token: p.token ?? (p.origin ? undefined : old.token),
+                          ...(p.origin === undefined && old.relayV2 !== undefined
+                            ? { relayV2: old.relayV2 }
+                            : {}),
                         },
                     linkOptions,
                   )
@@ -1615,29 +1916,42 @@ export class PeerHostManager {
               name: p.name ?? old.name,
               updatedAt: new Date().toISOString(),
             };
+            if (conn.relayV2 !== undefined) {
+              record.transportKind = "relay-v2";
+              record.relayV2 = conn.relayV2;
+            } else {
+              delete record.relayV2;
+              if (record.transportKind === "relay-v2") delete record.transportKind;
+            }
             if (nextColor !== undefined) {
               record.color = nextColor;
             } else {
               delete record.color;
             }
             let probedClient: PeerHostClient | undefined;
+            let probedRelayV2Tunnel: PeerRelayV2Tunnel | undefined;
             if (
               record.enabled &&
               (conn.origin !== old.origin || conn.token !== old.token || !old.enabled)
             ) {
-              const candidate = this.createClient(record);
+              const candidateTunnel = record.relayV2 ? this.createRelayV2Tunnel(record) : undefined;
+              const candidate = this.createClient(record, undefined, undefined, candidateTunnel);
               try {
+                if (candidateTunnel) await candidateTunnel.ensureConnected(ctx.signal);
                 await candidate.probe();
                 record.nodeId = candidate.manifest?.nodeId;
                 probedClient = candidate;
+                probedRelayV2Tunnel = candidateTunnel;
               } catch (e) {
                 candidate.close();
+                candidateTunnel?.close();
                 if (e instanceof Error && e.message === "Cannot pair this server with itself") {
                   throw e;
                 }
               }
               if (this.clients.get(peerId) !== client) {
                 probedClient?.close();
+                probedRelayV2Tunnel?.close();
                 throw Error("Peer changed");
               }
             }
@@ -1646,6 +1960,7 @@ export class PeerHostManager {
               this.store.save(this.records().map((r) => (r.peerId === peerId ? record : r)));
             } catch (error) {
               probedClient?.close();
+              probedRelayV2Tunnel?.close();
               throw error;
             }
             if (
@@ -1658,7 +1973,7 @@ export class PeerHostManager {
               this.changed(client.hostId);
               return { peer: this.summarize(client) };
             }
-            const next = this.install(record, probedClient);
+            const next = this.install(record, probedClient, undefined, probedRelayV2Tunnel);
             if (!record.enabled || record.origin !== old.origin) this.upgrades.clearPeer(peerId);
             this.changed(next.hostId);
             return { peer: this.summarize(next) };
@@ -1729,12 +2044,15 @@ export class PeerHostManager {
     for (const stop of this.peerGroupCleanups.values()) stop();
     this.peerGroupCleanups.clear();
     this.groupChangeListeners.clear();
+    this.roleChangeListeners.clear();
     for (const s of this.sources.values()) s.close();
     this.sources.clear();
     this.peerHosts.clear();
     for (const p of this.clients.values()) p.close();
     for (const t of this.tunnels.values()) t.close();
     this.tunnels.clear();
+    for (const t of this.relayV2Tunnels.values()) t.close();
+    this.relayV2Tunnels.clear();
     this.askpass.close();
   }
 }

@@ -11,13 +11,14 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import {
-  stripGroupMentionLinks,
-  type GroupAttachment,
-  type GroupMember,
-  type GroupMessage,
-  type GroupRoom,
+import { stripGroupMentionLinks } from "@codexhost/shared-contracts/group-chat";
+import type {
+  GroupAttachment,
+  GroupMember,
+  GroupMessage,
+  GroupRoom,
 } from "@codexhost/shared-contracts";
+import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   IconChevronDownOutlineRegular,
@@ -32,6 +33,7 @@ import {
   isDirectGroupAttachmentId,
   isGroupAttachmentsEnabled,
 } from "./api.ts";
+import { remoteSessionHostIdOf, resolveMemberHost, type RemotePeerSummaryLike } from "./derive.ts";
 import type { GroupDraftAnnotation } from "./composer-drafts.ts";
 import {
   GroupAvatarStack,
@@ -55,6 +57,7 @@ import {
   type GroupOpenFileOptions,
 } from "./GroupMessageMarkdown.tsx";
 import { GroupTimelineRow, type GroupTimelineMemberVisual } from "./GroupTimelineRow.tsx";
+import { formatGroupSystemNotice } from "./group-system-notice.ts";
 import type { GroupLiveMemberEntry, GroupLiveObserver } from "./live-observer.ts";
 import { groupAnnotationLabels, groupMarkdownLabels, groupSelectionLabels } from "./locales.ts";
 import { GroupFileOpenTimeoutError, GroupSidebarUnavailableError } from "./open-file.ts";
@@ -105,6 +108,8 @@ export interface GroupTimelineProps {
   readonly liveObserver?: GroupLiveObserver | undefined;
   readonly hasLiveEntries?: boolean | undefined;
   readonly harnessLabelOf: (harnessId: string) => string;
+  readonly workspacesSnapshot?: Pick<WorkspaceSnapshot, "items"> | undefined;
+  readonly peersByHostId?: ReadonlyMap<string, RemotePeerSummaryLike> | undefined;
   readonly cwdOfThread?: ((threadId: string) => string | undefined) | undefined;
   readonly groupStore: GroupStore;
   readonly revealAnnotationRequest?: GroupRevealAnnotationRequest | null | undefined;
@@ -225,6 +230,8 @@ export const GroupTimeline = memo(function GroupTimeline({
   liveObserver,
   hasLiveEntries,
   harnessLabelOf,
+  workspacesSnapshot,
+  peersByHostId,
   cwdOfThread,
   groupStore,
   revealAnnotationRequest = null,
@@ -516,23 +523,35 @@ export const GroupTimeline = memo(function GroupTimeline({
   const openImageLightbox = useCallback(
     (path: string, effectiveCwd: string, threadId?: string): boolean => {
       if (!isInlinePreviewableImagePath(path)) return false;
+      const threadRemoteHostId = threadId ? remoteSessionHostIdOf(threadId) : undefined;
+      const isRemoteContext = isRemoteRoom || threadRemoteHostId !== undefined;
+      const matchedMember =
+        threadId !== undefined ? room.members.find((m) => m.threadId === threadId) : undefined;
+      const effectiveRemoteFilePreview = isRemoteRoom
+        ? remoteFilePreview
+        : matchedMember !== undefined
+          ? resolveMemberHost(matchedMember, room, workspacesSnapshot, peersByHostId)
+              .filePreview === true
+          : false;
       const imageUrl = resolveGroupFileImageUrl({
         baseUri: typeof document === "undefined" ? undefined : document.baseURI,
         room: {
           defaultCwd: room.defaultCwd,
-          ...(isRemoteRoom
+          ...(isRemoteContext
             ? {
                 remote: {
-                  hostId: "",
+                  hostId: threadRemoteHostId ?? "",
                   displayName: "",
                   state: "connected",
-                  ...(remoteFilePreview ? { filePreview: true } : {}),
+                  ...(effectiveRemoteFilePreview ? { filePreview: true } : {}),
                 },
               }
             : {}),
         },
         senderThreadId: threadId,
-        remoteProxySessionId,
+        remoteProxySessionId: isRemoteContext
+          ? (threadId ?? remoteProxySessionId)
+          : remoteProxySessionId,
         cwd: effectiveCwd,
         rawPath: path,
       });
@@ -540,7 +559,14 @@ export const GroupTimeline = memo(function GroupTimeline({
       setPreviewImage({ url: imageUrl, name: fileNameOfPath(path) });
       return true;
     },
-    [room.defaultCwd, isRemoteRoom, remoteFilePreview, remoteProxySessionId],
+    [
+      room,
+      isRemoteRoom,
+      remoteFilePreview,
+      remoteProxySessionId,
+      workspacesSnapshot,
+      peersByHostId,
+    ],
   );
   const invokeOpenFile = useCallback(
     (path: string, options?: GroupOpenFileOptions) => {
@@ -707,11 +733,18 @@ export const GroupTimeline = memo(function GroupTimeline({
     const nextCache = new Map<string, GroupTimelineMemberVisual>();
     for (const member of room.members) {
       const accent = resolveMemberAccent(member);
+      const host = resolveMemberHost(member, room, workspacesSnapshot, peersByHostId);
+      const hostId = !isRemoteRoom && host.isRemote ? host.hostId : undefined;
+      const hostDisplayName = hostId !== undefined ? host.displayName : undefined;
+      const hostColor = hostId !== undefined ? host.color : undefined;
       const prev = prevCache.get(member.memberId);
       if (
         prev !== undefined &&
         prev.displayName === member.displayName &&
         prev.harnessId === member.harnessId &&
+        prev.hostId === hostId &&
+        prev.hostDisplayName === hostDisplayName &&
+        prev.hostColor === hostColor &&
         prev.roleSlug === member.roleSlug &&
         prev.accent === accent &&
         sameRoleSnapshotVisual(prev.roleSnapshot, member.roleSnapshot)
@@ -721,6 +754,9 @@ export const GroupTimeline = memo(function GroupTimeline({
         nextCache.set(member.memberId, {
           displayName: member.displayName,
           harnessId: member.harnessId,
+          ...(hostId !== undefined ? { hostId } : {}),
+          ...(hostDisplayName !== undefined ? { hostDisplayName } : {}),
+          ...(hostColor !== undefined ? { hostColor } : {}),
           ...(member.roleSlug !== undefined ? { roleSlug: member.roleSlug } : {}),
           ...(member.roleSnapshot !== undefined ? { roleSnapshot: member.roleSnapshot } : {}),
           accent,
@@ -729,7 +765,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     }
     memberVisualCacheRef.current = nextCache;
     return nextCache;
-  }, [room.members]);
+  }, [room, isRemoteRoom, workspacesSnapshot, peersByHostId]);
 
   const messageBySeq = useMemo(() => new Map(messages.map((m) => [m.seq, m])), [messages]);
 
@@ -1849,8 +1885,31 @@ export const GroupTimeline = memo(function GroupTimeline({
                 : undefined;
               const harnessId = memberVisual?.harnessId ?? "codex";
               const resolvedThreadId = msg.senderThreadId ?? member?.threadId;
+              const senderHost =
+                member !== undefined
+                  ? resolveMemberHost(member, room, workspacesSnapshot, peersByHostId)
+                  : undefined;
+              const rowIsRemoteSender =
+                isRemoteRoom ||
+                senderHost?.isRemote === true ||
+                msg.senderHostId !== undefined ||
+                (resolvedThreadId !== undefined &&
+                  remoteSessionHostIdOf(resolvedThreadId) !== undefined);
+              const rowRemoteFilePreview = isRemoteRoom
+                ? remoteFilePreview
+                : senderHost?.filePreview === true;
+              const rowCanOpenFiles =
+                msg.senderType === "user"
+                  ? canOpenFiles
+                  : !rowIsRemoteSender || rowRemoteFilePreview;
+              const rowHideLocalFileActions =
+                msg.senderType === "user"
+                  ? effectiveHideLocalFileActions
+                  : effectiveHideLocalFileActions || rowIsRemoteSender;
               const messageCwd =
-                (resolvedThreadId ? cwdOfThread?.(resolvedThreadId) : undefined) ?? room.defaultCwd;
+                (resolvedThreadId ? cwdOfThread?.(resolvedThreadId) : undefined) ??
+                member?.cwd ??
+                room.defaultCwd;
 
               let replyToSender: string | undefined;
               let replyToExcerpt: string | undefined;
@@ -1889,10 +1948,16 @@ export const GroupTimeline = memo(function GroupTimeline({
                     : "");
               }
 
+              const systemNotice =
+                msg.senderType === "system"
+                  ? formatGroupSystemNotice(msg.content, room, t, workspacesSnapshot, peersByHostId)
+                  : undefined;
+
               return (
                 <GroupTimelineRow
                   key={msg.messageId}
                   msg={msg}
+                  systemNotice={systemNotice}
                   memberVisual={memberVisual}
                   fallbackAccent={PLAIN_HARNESS_ACCENT}
                   resolvedThreadId={resolvedThreadId}
@@ -1902,11 +1967,16 @@ export const GroupTimeline = memo(function GroupTimeline({
                   replyToExcerpt={replyToExcerpt}
                   defaultCwd={room.defaultCwd}
                   isRemoteRoom={isRemoteRoom}
+                  isRemoteSender={rowIsRemoteSender}
                   remoteAttachments={remoteAttachments}
-                  remoteFilePreview={remoteFilePreview}
-                  remoteProxySessionId={remoteProxySessionId}
-                  canOpenFiles={canOpenFiles}
-                  effectiveHideLocalFileActions={effectiveHideLocalFileActions}
+                  remoteFilePreview={rowRemoteFilePreview}
+                  remoteProxySessionId={
+                    rowIsRemoteSender
+                      ? (resolvedThreadId ?? remoteProxySessionId)
+                      : remoteProxySessionId
+                  }
+                  canOpenFiles={rowCanOpenFiles}
+                  effectiveHideLocalFileActions={rowHideLocalFileActions}
                   mdLabels={mdLabels}
                   annotationLabels={annotationLabels}
                   draftStore={groupStore.composerDrafts}
@@ -1933,6 +2003,9 @@ export const GroupTimeline = memo(function GroupTimeline({
 
             <GroupLiveStack
               roomId={room.roomId}
+              roomRemote={room.remote}
+              workspacesSnapshot={workspacesSnapshot}
+              peersByHostId={peersByHostId}
               liveObserver={liveObserver}
               liveEntries={liveEntries}
               selectedSenderIds={activeFilterIds}

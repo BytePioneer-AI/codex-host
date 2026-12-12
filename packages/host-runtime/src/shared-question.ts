@@ -3,7 +3,11 @@ import {
   type HostQuestionInteraction,
   type HostQuestionResponse,
 } from "@codexhost/harness-adapter";
-import { threadQuestionSchema } from "@codexhost/shared-contracts";
+import {
+  threadQuestionSchema,
+  threadQuestionSummarySchema,
+  type ThreadQuestionSummary,
+} from "@codexhost/shared-contracts";
 
 export function usesSharedQuestionCard(interaction: HostQuestionInteraction): boolean {
   return interaction.questions.some((question) => question.type === "choice" && question.multiple);
@@ -11,6 +15,20 @@ export function usesSharedQuestionCard(interaction: HostQuestionInteraction): bo
 
 export function sharedQuestion(interaction: HostQuestionInteraction) {
   return threadQuestionSchema.parse(interaction);
+}
+
+export function summarizeSharedQuestion(
+  interaction: HostQuestionInteraction,
+): ThreadQuestionSummary {
+  const title = interaction.title?.trim();
+  const firstQuestion = interaction.questions[0]?.prompt.trim();
+  return threadQuestionSummarySchema.parse({
+    interactionId: interaction.interactionId,
+    turnId: interaction.turnId,
+    ...(title ? { title } : {}),
+    questionCount: interaction.questions.length,
+    ...(firstQuestion ? { firstQuestion } : {}),
+  });
 }
 
 /** Answers carry Host values, unlike the native Desktop path's option labels. */

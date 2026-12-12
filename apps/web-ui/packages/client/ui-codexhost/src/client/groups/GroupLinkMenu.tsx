@@ -2,6 +2,7 @@
 import { useCallback, useLayoutEffect, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { GroupRoom } from "@codexhost/shared-contracts";
+import { isRelayV2NoSw } from "@deepseek-ai/dsh-client-store";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   classifyLinkPath,
@@ -17,6 +18,7 @@ import {
   useModalLayer,
   usePortalContainer,
 } from "@deepseek-ai/dsh-client-ui-primitives";
+import { downloadViaBlobFetch } from "../relay-v2-download.ts";
 import {
   fileNameOfPath,
   isInlinePreviewableImagePath,
@@ -163,6 +165,10 @@ export function GroupLinkMenu({
 
   const triggerDownload = (url: string, fileName?: string): void => {
     if (typeof document === "undefined") return;
+    if (isRelayV2NoSw()) {
+      void downloadViaBlobFetch(url, fileName).catch(() => undefined);
+      return;
+    }
     const anchor = document.createElement("a");
     anchor.href = url;
     if (fileName) anchor.download = fileName;

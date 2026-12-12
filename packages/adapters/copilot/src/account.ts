@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import os from "node:os";
-import type { CopilotClient, CopilotSession, GetAuthStatusResponse } from "@github/copilot-sdk";
+import type { CopilotClient, CopilotSession, GetAuthStatusResponse } from "@microsoft/copilot-sdk";
 import type { AccountCreditsSnapshot, HarnessAccountSnapshot } from "@codexhost/shared-contracts";
 import { createCopilotClient } from "./client.js";
 import { bounded, nativeError } from "./errors.js";
@@ -92,10 +92,10 @@ export class CopilotAccount {
         client.createSession({
           sessionId: ownedId,
           enableConfigDiscovery: false,
-          enableSkills: false,
-          enableFileHooks: false,
-          enableHostGitOperations: false,
-          onPermissionRequest: () => ({ kind: "denied-interactively-by-user" }),
+          skills: { enabled: false },
+          hooks: { enableRepositoryHooks: false },
+          git: { enableHostGitOperations: false },
+          permissions: { onRequest: () => ({ kind: "denied-interactively-by-user" }) },
         }),
         8_000,
       );

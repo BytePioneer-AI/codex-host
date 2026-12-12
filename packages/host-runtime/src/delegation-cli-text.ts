@@ -134,6 +134,8 @@ export function assertDelegationTextCommand(command: string): void {
     case "thread read":
     case "thread wait":
     case "thread answer":
+    case "thread unwatch-all":
+    case "thread watch-all":
     case "thread watch":
     case "thread unwatch":
     case "thread watches":
@@ -160,9 +162,11 @@ export function textDelegationOutput(
     return accountLines(body as { accounts: HarnessAccountInspectResult[] }).join("\n");
   const compact = compactDelegationOutput(command, body, view);
   if (command === "thread watches") {
-    const { watches } = compact as { watches: unknown[] };
+    const { watches, watchSets = [] } = compact as { watches: unknown[]; watchSets?: unknown[] };
     // Watch metadata is kept on one physical line; Thread bodies use snapshotText verbatim.
-    return watches.map((watch) => fields(watch).map(singleLine).join("   ")).join("\n");
+    return [...watches, ...watchSets]
+      .map((watch) => fields(watch).map(singleLine).join("   "))
+      .join("\n");
   }
   return fields(compact).join("\n");
 }

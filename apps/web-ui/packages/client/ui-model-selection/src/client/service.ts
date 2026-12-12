@@ -48,8 +48,20 @@ export class ModelDirectoryResolver extends Service {
     return this.catalog.store;
   }
 
-  /** Page-wide Role directory shared by the Roles gallery, Harness picker, and `@` menu. */
+  /** Page-wide local Host Role directory shared by the Roles gallery, Harness picker, and `@` menu. */
   readonly roles = new AgentRoleStore();
+  private readonly remoteRoles = new Map<string, AgentRoleStore>();
+
+  /** Host-scoped Role directory; remote Peers stay isolated from the local Host Role registry. */
+  rolesForHost(hostId: string): AgentRoleStore {
+    if (hostId === "local") return this.roles;
+    let store = this.remoteRoles.get(hostId);
+    if (store === undefined) {
+      store = new AgentRoleStore(hostId);
+      this.remoteRoles.set(hostId, store);
+    }
+    return store;
+  }
 
   /**
    * Resolve the ready model selection for a Role before creating a blank draft.
@@ -95,7 +107,14 @@ export class ModelDirectoryResolver extends Service {
     ctx.remote.$on("codexhost/preferences-changed", () => this.refreshCatalogs());
     ctx.remote.$on("codexhost/display-settings-changed", () => this.refreshCatalogs());
     ctx.remote.$on("codexhost/harness-inspection-changed", () => this.catalog.refresh());
-    ctx.remote.$on("codexhost/roles/changed", () => {
+    ctx.remote.$on("codexhost/roles/changed", (payload) => {
+      const hostId = payload?.hostId;
+      if (typeof hostId === "string" && hostId !== "local") {
+        const store = this.remoteRoles.get(hostId);
+        if (store !== undefined && store.store.getSnapshot().status !== "idle")
+          void store.refresh().catch(() => undefined);
+        return;
+      }
       void this.roles.refresh().catch(() => undefined);
     });
     ctx.effect(() => {
@@ -120,6 +139,10 @@ export class ModelDirectoryResolver extends Service {
       this.catalog.resetGeneration();
       if (this.roles.store.getSnapshot().status !== "idle")
         void this.roles.refresh().catch(() => undefined);
+      for (const store of this.remoteRoles.values()) {
+        if (store.store.getSnapshot().status !== "idle")
+          void store.refresh().catch(() => undefined);
+      }
       for (const catalog of this.remoteCatalogs) catalog.resetGeneration();
       for (const directory of this.live.directories.values) directory.resetConnected();
     });

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent } from "react";
 import { createPortal } from "react-dom";
+import { useBackDismiss } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { DesktopScreenshotDisplay } from "@codexhost/shared-contracts/desktop-screenshot";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
@@ -141,6 +142,7 @@ export function DesktopScreenshotViewer({
   const canvas = useRef<HTMLCanvasElement>(null);
   const areaRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const resize = (): void => setView(viewportRect(typing));
@@ -196,18 +198,22 @@ export function DesktopScreenshotViewer({
 
   const key = useRef({ annotating, cropping, pendingText, onClose });
   key.current = { annotating, cropping, pendingText, onClose };
+  const dismissStep = useCallback(() => {
+    if (key.current.pendingText !== undefined) setPendingText(undefined);
+    else if (key.current.annotating) setAnnotating(false);
+    else if (key.current.cropping) cancelCrop();
+    else key.current.onClose();
+  }, []);
+  useBackDismiss(dialogRef, true, dismissStep);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key !== "Escape") return;
       event.stopPropagation();
-      if (key.current.pendingText !== undefined) setPendingText(undefined);
-      else if (key.current.annotating) setAnnotating(false);
-      else if (key.current.cropping) cancelCrop();
-      else key.current.onClose();
+      dismissStep();
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, []);
+  }, [dismissStep]);
 
   // Scale the image to fit the stage; the stage is rotated as a whole.
   const scale =
@@ -645,7 +651,13 @@ export function DesktopScreenshotViewer({
   };
 
   return createPortal(
-    <div className={css.root} role="dialog" aria-modal="true" aria-label={t("desktop.label")}>
+    <div
+      ref={dialogRef}
+      className={css.root}
+      role="dialog"
+      aria-modal="true"
+      aria-label={t("desktop.label")}
+    >
       <div className={css.stage} style={stage}>
         <div className={`${css.bar} ${css.top} ${chrome || editing ? "" : css.hidden}`}>
           {cropping ? (

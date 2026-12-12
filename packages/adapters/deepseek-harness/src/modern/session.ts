@@ -1,6 +1,7 @@
 import { deepSeekUsageHistory, deepSeekUsageRecord } from "./usage-metering.js";
 import { randomUUID as nodeRandomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { sessionImportTitle } from "@codexhost/harness-adapter/session-import";
 
 import {
   unsupportedSteer,
@@ -384,6 +385,7 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
   readonly #channel = new HarnessOutputChannel<HarnessOutput>();
   readonly #validator: ModernEventValidator;
   readonly #events: ModernJournalEvent[];
+  #publishedTitle: string | undefined;
   readonly #journalLifetime = new AbortController();
   readonly #pendingByRequestId = new Map<string, PendingPrompt>();
   readonly #boundRequestIds = new Set<string>();
@@ -507,6 +509,12 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
     this.#fallbackThinkingOptionId = configuration.state.effectiveThinkingOptionId;
     this.capabilities = modernSessionCapabilities(this.#permissionModes);
     this.outputs = this.#channel.outputs;
+    // A fork's inherited journal can contain the parent Session's title.
+    const latestTitle = this.#events.findLast(
+      (event) =>
+        event.type === "session/title" && event.seq >= (this.#journal.inheritedEventCount ?? 0),
+    );
+    if (latestTitle) this.#publishTitle(latestTitle);
     // Every request already in the journal, replayed for Host usage metering.
     const usageHistory = deepSeekUsageHistory(this.#events);
     for (const request of usageHistory.requests) this.#emit({ type: "usage.request", request });
@@ -2130,7 +2138,17 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
     }
   }
 
+  #publishTitle({ data }: ModernJournalEvent): void {
+    if (!isRecord(data) || !isRecord(data.source) || data.source.kind === "fallback") return;
+    const title = sessionImportTitle(data.title);
+    if (!title || title === this.#publishedTitle) return;
+    this.#publishedTitle = title;
+    this.#emit({ type: "session.title.changed", title });
+  }
+
   #receive(event: ModernJournalEvent): void {
+    // Native title generation can finish after turn/end.
+    if (event.type === "session/title") this.#publishTitle(event);
     this.#observePromptAdmission(event);
     if (event.type === "turn/start") {
       if (this.#buffer) throw new ModernHistoryError("protocolError", "Modern Turns overlap");

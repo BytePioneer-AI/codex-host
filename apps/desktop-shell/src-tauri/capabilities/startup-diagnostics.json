@@ -1,0 +1,10 @@
+{
+  "identifier": "startup-diagnostics",
+  "description": "Startup diagnostic reporting for the main desktop shell window on the local loopback Web UI only.",
+  "webviews": ["main"],
+  "local": false,
+  "remote": {
+    "urls": ["http://127.0.0.1:*/*", "http://localhost:*/*"]
+  },
+  "permissions": ["allow-startup-diagnostic-report"]
+}

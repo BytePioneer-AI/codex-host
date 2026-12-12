@@ -1,9 +1,6 @@
 /** Pure comparison & unified line-diff helpers for curated Role catalog updates. */
-import {
-  materializedCatalogAvatar,
-  type AgentRole,
-  type RoleCatalogEntry,
-} from "@codexhost/shared-contracts";
+import { materializedCatalogAvatar } from "@codexhost/shared-contracts/roles";
+import type { AgentRole, RoleCatalogEntry } from "@codexhost/shared-contracts";
 
 export type RoleCatalogInstallState = "new" | "installed" | "update";
 

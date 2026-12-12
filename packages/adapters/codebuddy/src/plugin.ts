@@ -2,6 +2,7 @@ import { createHarnessInstaller, resolveHarnessExecutable } from "@codexhost/har
 import { codeBuddyDiscoverySpec } from "./command.js";
 import { CODEBUDDY_COMMAND_CATALOG } from "./slash-commands.js";
 import type { HarnessPluginContext } from "@codexhost/harness-adapter/plugin";
+import { CODEBUDDY_AVAILABILITY_TIMEOUT_MS } from "./acp-client.js";
 import { CodeBuddyAdapter } from "./codebuddy-adapter.js";
 import { createCodeBuddyInstallation } from "./installation.js";
 import { BrokeredHarnessAdapter } from "@codexhost/harness-broker";
@@ -14,6 +15,7 @@ export function createHarnessAdapter(context: HarnessPluginContext) {
       accountCredits: false,
       auth: true,
       harnessId: "codebuddy",
+      availabilityTimeoutMs: CODEBUDDY_AVAILABILITY_TIMEOUT_MS,
       forwardDelegationEnvironment: true,
       commandCatalog: CODEBUDDY_COMMAND_CATALOG,
       liveCommandCatalog: true,

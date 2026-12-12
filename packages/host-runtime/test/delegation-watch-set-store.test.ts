@@ -27,7 +27,6 @@ it("keeps single and set files separate and gives a dead owner's set to one adop
       store = new FileDelegationWatchSetStore(sets);
     const r: PersistedWatchSet = {
       watchSetId: "a",
-      handoffOriginSetId: "original-set",
       notifyThreadId: "lead",
       revision: 1,
       deliveryState: "watching",

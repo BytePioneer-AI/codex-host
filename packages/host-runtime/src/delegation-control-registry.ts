@@ -1128,8 +1128,8 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
     return this.#watchService.mail({ ...local, ...(from ? { from } : {}) });
   }
 
-  handoffNotifications(sourceId: string, targetId: string, runningChildIds: readonly string[]) {
-    return this.#watchService.handoffNotifications(sourceId, targetId, runningChildIds);
+  handoffNotifications(sourceId: string, targetId: string) {
+    return this.#watchService.handoffNotifications(sourceId, targetId);
   }
 
   /** Stops watching in this process; stored watches resume in the next Runtime. */

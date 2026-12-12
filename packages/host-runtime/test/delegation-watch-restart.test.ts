@@ -90,34 +90,24 @@ describe("DelegationWatchService across a Host Runtime restart", () => {
     vi.useRealTimers();
   });
 
-  it("copies only the current child's watch and attaches a handback note to a later wake", async () => {
+  it("leaves the existing receiver in place when only a handback notice is requested", async () => {
     const store = memoryStore();
     const fake = runtime({
       child: { status: "running" },
-      other: { status: "running" },
       source: { status: "completed" },
       target: { status: "completed" },
     });
     const watches = service(fake, store);
     try {
       await watches.watch({ threadId: "child", notifyThreadId: "source", timeoutMs: 60_000 });
-      await watches.watch({ threadId: "other", notifyThreadId: "source", timeoutMs: 60_000 });
-      await vi.advanceTimersByTimeAsync(500);
-      await watches.handoffNotifications("source", "target", ["child"]);
-      await watches.handoffNotifications("source", "target", ["child"]);
-      const copies = [...store.records.values()].filter((w) => w.notifyThreadId === "target");
-      expect(copies.map((w) => [w.threadId, w.deadline - Date.now()])).toEqual([["child", 59_500]]);
-      await vi.advanceTimersByTimeAsync(POLL_MS);
-      expect(fake.sent).toEqual([]);
-
+      await watches.handoffNotifications("source", "target");
+      await watches.handoffNotifications("source", "target");
       fake.update("child", { status: "completed" });
       await vi.advanceTimersByTimeAsync(POLL_MS);
-      expect(fake.sent.map((m) => m.threadId).sort()).toEqual(["source", "target"]);
-      const source = fake.sent.find((m) => m.threadId === "source")!;
       const notice =
         "This task was handed back to [the main conversation](thread://target). If you are woken again, reply only: Handed back.";
-      expect(source.message.split(notice)).toHaveLength(2);
-      expect(fake.sent.find((m) => m.threadId === "target")?.message).not.toContain(notice);
+      expect(fake.sent.map((input) => input.threadId)).toEqual(["source"]);
+      expect(fake.sent[0]?.message.split(notice)).toHaveLength(2);
     } finally {
       watches.close();
     }
@@ -131,7 +121,7 @@ describe("DelegationWatchService across a Host Runtime restart", () => {
       child: { status: "running" },
     });
     const first = service(fake, store);
-    await first.handoffNotifications("old", "current", []);
+    await first.handoffNotifications("old", "current");
     first.close();
     const next = service(fake, store);
     try {
@@ -145,7 +135,7 @@ describe("DelegationWatchService across a Host Runtime restart", () => {
       next.nudge();
       await vi.advanceTimersByTimeAsync(7 * 60 * 60_000);
       expect(fake.sent).toEqual([]);
-      await next.handoffNotifications("current", "old", []);
+      await next.handoffNotifications("current", "old");
       await next.mail({ threadId: "old", message: "continue" });
       expect(fake.sent.map((m) => m.message)).toEqual(["continue"]);
       const direct = await next.mail({ threadId: "current", message: "private update" });
@@ -653,7 +643,7 @@ describe("DelegationWatchService across a Host Runtime restart", () => {
     before.send.mockRejectedValue(new Error("Official app-server request timed out"));
     const first = service(before, store);
     await first.watch({ threadId: "child", notifyThreadId: "parent", timeoutMs: 60_000 });
-    await first.handoffNotifications("parent", "returned", []);
+    await first.handoffNotifications("parent", "returned");
     before.update("child", { status: "completed" });
     await vi.advanceTimersByTimeAsync(POLL_MS);
     expect(before.send.mock.calls[0]?.[0].message).toContain("thread://returned");

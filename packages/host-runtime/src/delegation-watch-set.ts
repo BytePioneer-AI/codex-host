@@ -87,13 +87,10 @@ export function watchSetSuppressesTurn(
   });
 }
 
-export type WatchSetSnapshot = Omit<PersistedWatchSet, "handoffOriginSetId"> & {
-  completedCount: number;
-};
+export type WatchSetSnapshot = PersistedWatchSet & { completedCount: number };
 export function snapshot(record: PersistedWatchSet): WatchSetSnapshot {
-  const { handoffOriginSetId: _origin, ...visible } = record;
   return structuredClone({
-    ...visible,
+    ...record,
     completedCount: record.members.filter((m) => m.state === "completed").length,
   });
 }

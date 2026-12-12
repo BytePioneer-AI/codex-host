@@ -26,12 +26,9 @@ const memberSchema = z
     note: z.string().optional(),
   })
   .refine((m) => m.state !== "needsInput" || Boolean(m.turnId && m.interactionId));
-const setIdSchema = z.string().regex(/^[a-zA-Z0-9-]{1,64}$/u);
 const recordSchema = z
   .object({
-    watchSetId: setIdSchema,
-    /** Host-only identity shared by handback copies of the original set. */
-    handoffOriginSetId: setIdSchema.optional(),
+    watchSetId: z.string().regex(/^[a-zA-Z0-9-]{1,64}$/u),
     requestId: z.string().min(1).optional(),
     notifyThreadId: z.string().min(1),
     revision: z.number().int().positive(),

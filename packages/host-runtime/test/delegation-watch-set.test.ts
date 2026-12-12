@@ -180,9 +180,24 @@ it.each([
   {
     name: "restores the old receiver turn when its upstream watch permanently fails",
     watchesT1: true,
+    lostAck: false,
   },
-  { name: "discards the old receiver turn when delivery was its only owner", watchesT1: false },
-])("$name", async ({ watchesT1 }) => {
+  {
+    name: "discards the old receiver turn when delivery was its only owner",
+    watchesT1: false,
+    lostAck: false,
+  },
+  {
+    name: "unknown receiver delivery preserves the upstream fallback",
+    watchesT1: true,
+    lostAck: true,
+  },
+  {
+    name: "unknown receiver delivery alone leaves the old turn silent",
+    watchesT1: false,
+    lostAck: true,
+  },
+])("$name", async ({ watchesT1, lostAck }) => {
   const { service, pages, send } = setup();
   const notify = vi.fn();
   const watchLead = () =>
@@ -196,6 +211,7 @@ it.each([
       pages.set("lead", state("lead", "completed", "T1"));
       suppressed = service.suppressesTurnNotification("lead", "T1", "completed", notify);
       pages.set("lead", state("lead", "running", "T2"));
+      if (lostAck) throw new Error("Receiver acknowledgement lost");
       return { turnId: "T2" };
     });
     pages.set("child", state("child", "completed"));
@@ -207,9 +223,19 @@ it.each([
     send.mockRejectedValueOnce(new DelegationControlError("THREAD_NOT_FOUND", "Missing upper"));
     pages.set("lead", state("lead", "completed", "T2"));
     await vi.advanceTimersByTimeAsync(25);
-    await expect(service.watches("upper")).resolves.toMatchObject({
-      watches: [{ threadId: "lead", notifyThreadId: "upper", state: "undeliverable" }],
-    });
+    const { watches } = await service.watches();
+    expect(watches).toHaveLength(lostAck ? 2 : 1);
+    expect(watches.filter((w) => w.notifyThreadId === "upper")).toMatchObject([
+      { threadId: "lead", state: "undeliverable", reason: "Missing upper" },
+    ]);
+    if (lostAck)
+      expect(watches.filter((w) => w.notifyThreadId === "lead")).toMatchObject([
+        {
+          threadId: "child",
+          state: "undeliverable",
+          reason: expect.stringContaining("Delivery outcome unknown"),
+        },
+      ]);
     expect(notify.mock.calls).toEqual(watchesT1 ? [["lead", "T1", "completed"]] : []);
   } finally {
     service.close();

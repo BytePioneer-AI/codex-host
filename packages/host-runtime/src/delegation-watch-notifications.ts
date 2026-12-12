@@ -53,7 +53,7 @@ export class SuppressedWatchTurns {
       this.#associations--;
       const receiver = "stillWaiting" in owner ? owner : undefined;
       const discardOtherOwners =
-        outcome === "unknown" || (outcome === "delivered" && receiver === undefined);
+        receiver === undefined && (outcome === "delivered" || outcome === "unknown");
       if (turn.owners.size > 0 && !discardOtherOwners) continue;
       this.#associations -= turn.owners.size;
       this.#turns.delete(turn);

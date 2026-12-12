@@ -364,11 +364,8 @@ class BrokerConnection {
       throw classifyConnectFailure(error);
     }
     const connection = new BrokerConnection(descriptor, socket);
-    const hello = connection.#waitForHello();
-    // Own any early close/error rejection while writeBrokerFrame is still in flight.
-    hello.catch(() => undefined);
     try {
-      await writeBrokerFrame(socket, {
+      const write = writeBrokerFrame(socket, {
         version: HARNESS_BROKER_PROTOCOL_VERSION,
         generation: descriptor.generation,
         sequence: 1,
@@ -376,11 +373,11 @@ class BrokerConnection {
         token: descriptor.token,
         maxResponseBytes: HARNESS_BROKER_MAX_RESPONSE_BYTES,
       });
+      await Promise.all([connection.#waitForHello(), write]);
     } catch (error) {
       connection.close();
       throw error;
     }
-    await hello;
     return connection;
   }
 
@@ -453,8 +450,8 @@ class BrokerConnection {
       }, timeoutMs);
       this.#pending.set(id, { resolve, reject, timeout });
     });
-    // On Windows named pipes, the server can read the frame and close() can reject
-    // `response` before the write completion callback returns `response` to the caller.
+    // A disconnect can reject the response before the socket write callback runs.
+    // Observe it now, but return the original promise so the caller still sees the error.
     response.catch(() => undefined);
     try {
       await writeBrokerFrame(this.#socket, {

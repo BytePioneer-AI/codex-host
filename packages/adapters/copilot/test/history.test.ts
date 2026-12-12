@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { CopilotClient, SessionEvent } from "@github/copilot-sdk";
+import type { CopilotClient, SessionEvent } from "@microsoft/copilot-sdk";
 import { readPersistedEvents } from "../src/history.js";
 const entry = (id: string) =>
   ({

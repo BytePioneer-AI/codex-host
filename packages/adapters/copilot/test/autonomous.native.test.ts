@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import type { CopilotSession } from "@github/copilot-sdk";
+import type { CopilotSession } from "@microsoft/copilot-sdk";
 import type { HarnessOutput } from "@codexhost/harness-adapter";
 import { CopilotAdapter } from "../src/adapter.js";
 import { modelRef } from "../src/configuration.js";

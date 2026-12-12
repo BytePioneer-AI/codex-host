@@ -612,13 +612,82 @@ export class DelegationWatchService {
     return [...singles, ...sets];
   }
 
+  #rebindSnapshot(source: string) {
+    const subscriptions = this.#handoffSubscriptions(source);
+    const items = subscriptions
+      .filter((item) => !item.inFlight)
+      .map((item) => ({
+        ...item.identity,
+        previousState: item.previousState,
+        ...("watch" in item ? { outcome: item.watch.outcome } : {}),
+      }));
+    return { subscriptions, items };
+  }
+
+  async previewWatchRebind(source: string) {
+    await this.#ready;
+    if (this.#closed) throw new Error("Host Runtime is closing");
+    return this.#rebindSnapshot(source).items;
+  }
+
+  #checkRebindTarget(target: string, owner: Watch | Barrier): void {
+    if ("record" in owner) {
+      const { record } = owner;
+      if (record.members.some((member) => !member.hostId && member.threadId === target))
+        throw new DelegationControlError(
+          "CONFLICT",
+          "The target Thread is a member of this watch set.",
+        );
+      if (
+        record.requestId &&
+        [...this.#sets.values()].some(
+          ({ record: other }) =>
+            other !== record &&
+            other.notifyThreadId === target &&
+            other.requestId === record.requestId,
+        )
+      )
+        throw new DelegationControlError(
+          "CONFLICT",
+          "The target Thread already owns a set with this requestId.",
+        );
+      return;
+    }
+    if (!owner.hostId && owner.threadId === target)
+      throw new DelegationControlError("CONFLICT", "The target Thread cannot watch itself.");
+    // Distinct terminal results can coexist. A promised watch is deduplicated when its mail arrives.
+    if (
+      owner.message === undefined &&
+      this.#watches.some(
+        (other) =>
+          other !== owner &&
+          !other.barrier &&
+          other.message === undefined &&
+          other.hostId === owner.hostId &&
+          other.threadId === owner.threadId &&
+          other.notifyThreadId === target &&
+          other.state === owner.state &&
+          (owner.state === "watching" ||
+            (owner.turnId === other.turnId &&
+              owner.outcome === other.outcome &&
+              owner.interactionId === other.interactionId &&
+              (other.sendStarted || (other.deliveryDeadline ?? Infinity) > Date.now()))),
+      )
+    )
+      throw new DelegationControlError(
+        "CONFLICT",
+        "The target Thread already owns a matching watch.",
+      );
+  }
+
   async beginWatchRebind(source: string) {
     await this.#ready;
     if (this.#closed) throw new Error("Host Runtime is closing");
-    if (this.#rebindHolds.has(source)) throw new Error("Watch handoff busy for this source Thread");
+    if (this.#rebindHolds.has(source))
+      throw new DelegationControlError("THREAD_BUSY", "Watch handoff busy for this source Thread");
     const hold = { ...Promise.withResolvers<void>(), applying: false };
     this.#rebindHolds.set(source, hold);
-    const subscriptions = this.#handoffSubscriptions(source);
+    const { subscriptions, items } = this.#rebindSnapshot(source);
     const inFlightWatches = subscriptions
       .filter((item) => item.inFlight)
       .map(({ identity }) => ({ ...identity, reason: "Notification send already started" }));
@@ -626,13 +695,7 @@ export class DelegationWatchService {
     const movedSets: Barrier[] = [];
     let needsImmediateTick = subscriptions.length > 0;
     return {
-      items: subscriptions
-        .filter((item) => !item.inFlight)
-        .map((item) => ({
-          ...item.identity,
-          previousState: item.previousState,
-          ...("watch" in item ? { outcome: item.watch.outcome } : {}),
-        })),
+      items,
       release: () => {
         if (this.#rebindHolds.get(source) !== hold) return;
         this.#rebindHolds.delete(source);
@@ -664,6 +727,8 @@ export class DelegationWatchService {
             }
             try {
               this.#closeAbort.signal.throwIfAborted();
+              const checkTarget = () =>
+                this.#checkRebindTarget(target, "barrier" in item ? item.barrier : item.watch);
               if ("barrier" in item) {
                 const { barrier } = item;
                 const expired = () =>
@@ -671,6 +736,7 @@ export class DelegationWatchService {
                     barrier.record.deliveryState === "inFlight") &&
                   Date.now() >= (barrier.record.deliveryDeadline ?? Infinity);
                 if (expired()) continue;
+                checkTarget();
                 const nextRecord = structuredClone(barrier.record);
                 nextRecord.notifyThreadId = target;
                 if (nextRecord.deliveryState === "inFlight")
@@ -683,6 +749,7 @@ export class DelegationWatchService {
                       expiredBeforePublish = true;
                       throw new Error("Watch set delivery window expired");
                     }
+                    checkTarget();
                   });
                 } catch (error) {
                   if (expiredBeforePublish) continue;
@@ -702,9 +769,10 @@ export class DelegationWatchService {
                 }
               } else {
                 if (!this.#watches.includes(item.watch)) continue;
+                checkTarget();
                 const record = persisted(item.watch);
                 (record.watchAfterDelivery ?? record).notifyThreadId = target;
-                await this.#store?.save(record);
+                await this.#store?.save(record, checkTarget);
                 if (!this.#watches.includes(item.watch)) continue;
                 item.subscriber.notifyThreadId = target;
               }
@@ -713,6 +781,7 @@ export class DelegationWatchService {
             } catch (error) {
               watchRebindFailures.push({
                 ...identity,
+                ...(error instanceof DelegationControlError ? { code: error.code } : {}),
                 message: errorMessage(error).trim() || "Watch write failed",
               });
             }

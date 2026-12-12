@@ -205,6 +205,10 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
     });
   }
 
+  previewWatchRebind(sourceThreadId: string) {
+    return this.#watchService.previewWatchRebind(sourceThreadId);
+  }
+
   beginWatchRebind(sourceThreadId: string) {
     return this.#watchService.beginWatchRebind(sourceThreadId);
   }

@@ -48,6 +48,7 @@ import { SKILLS_LIST_METHOD, SKILLS_CHANGED_METHOD } from "@codexhost/shared-con
 import { handleSkillsList } from "./skill-library-host.js";
 import {
   EXTERNAL_RESUME_INTERRUPTED_UNSUPPORTED,
+  RESUME_INTERRUPTED_TASK_TRIGGER,
   externalTurnInputText,
   isInputlessInterruptedTaskResume,
 } from "./external-turn-input.js";
@@ -10477,14 +10478,20 @@ export class AppServerHost {
       return;
     }
     try {
-      const started = await this.#beginExternalInputTurn(
-        thread,
-        text,
-        undefined,
-        typeof params.clientUserMessageId === "string" ? params.clientUserMessageId : undefined,
-        clientRequest,
-        threadReferenceSourceHost(params),
-      );
+      const sourceHostId = threadReferenceSourceHost(params);
+      const started =
+        params.turnTrigger === RESUME_INTERRUPTED_TASK_TRIGGER
+          ? await this.#beginExternalTurn(thread, text, { sourceHostId, hideInput: true })
+          : await this.#beginExternalInputTurn(
+              thread,
+              text,
+              undefined,
+              typeof params.clientUserMessageId === "string"
+                ? params.clientUserMessageId
+                : undefined,
+              clientRequest,
+              sourceHostId,
+            );
       try {
         await this.#writer.json(rpcEnvelope(request, { result: { turn: started.turn } }));
       } finally {
@@ -11180,17 +11187,16 @@ export class AppServerHost {
       throw new ExternalSteerError(-32070, "Harness is unavailable");
     const text = restoreHarnessCommandMentions(inputText);
     const commands = thread.session.commands;
+    const turnOptions = {
+      clientUserMessageId,
+      publishInput,
+      sourceHostId,
+      assertActive,
+      preserveGroupSticky,
+    };
     if (!commands || !isExternalCommandCandidate(text)) {
       assertActive?.();
-      return this.#beginExternalTurn(
-        thread,
-        text,
-        clientUserMessageId,
-        publishInput,
-        sourceHostId,
-        assertActive,
-        preserveGroupSticky,
-      );
+      return this.#beginExternalTurn(thread, text, turnOptions);
     }
     this.#pendingExternalCommandRequests.add(thread.id);
     let busyRefusal = false;
@@ -11204,15 +11210,7 @@ export class AppServerHost {
       assertActive?.();
       if (!command) {
         this.#pendingExternalCommandRequests.delete(thread.id);
-        return await this.#beginExternalTurn(
-          thread,
-          text,
-          clientUserMessageId,
-          publishInput,
-          sourceHostId,
-          assertActive,
-          preserveGroupSticky,
-        );
+        return await this.#beginExternalTurn(thread, text, turnOptions);
       }
       return await this.#beginExternalCommand(
         thread,
@@ -11270,11 +11268,21 @@ export class AppServerHost {
   async #beginExternalTurn(
     thread: ExternalThread,
     text: string,
-    clientUserMessageId?: string,
-    publishInput = false,
-    sourceHostId?: unknown,
-    assertActive?: () => void,
-    preserveGroupSticky = false,
+    {
+      clientUserMessageId,
+      publishInput,
+      sourceHostId,
+      assertActive,
+      preserveGroupSticky,
+      hideInput = false,
+    }: {
+      clientUserMessageId?: string | undefined;
+      publishInput?: boolean;
+      sourceHostId?: unknown;
+      assertActive?: (() => void) | undefined;
+      preserveGroupSticky?: boolean;
+      hideInput?: boolean;
+    },
   ): Promise<{
     turnId: HostTurnId;
     turn: JsonObject;
@@ -11298,6 +11306,7 @@ export class AppServerHost {
     }
     const turnId = hostTurnIdSchema.parse(randomUUID());
     const startedAtMs = Date.now();
+    const input = hideInput ? [] : [{ type: "text" as const, text }];
     const projection: ProjectedTurn = {
       startedAtMs,
       projector: new CodexTurnProjector({
@@ -11305,11 +11314,9 @@ export class AppServerHost {
         turnId,
         cwd: thread.cwd,
         startedAtMs,
-        snapshotInput: [{ type: "text", text }],
+        snapshotInput: input,
         ...(clientUserMessageId ? { clientUserMessageId } : {}),
-        ...(this.#options.externalOnly || publishInput
-          ? { initialInput: [{ type: "text" as const, text }] }
-          : {}),
+        ...(this.#options.externalOnly || publishInput ? { initialInput: input } : {}),
       }),
     };
     const gate = turnProjectionGate();
@@ -11327,6 +11334,7 @@ export class AppServerHost {
       const injected = withInjectedText(
         stored,
         await this.#rewriteExternalDelegationMentions(text),
+        hideInput,
       );
       await this.#drainPendingAutonomousOutputs(thread);
       if (
@@ -11363,7 +11371,8 @@ export class AppServerHost {
       if (thread.admittingTurnId === turnId) thread.admittingTurnId = null;
       thread.running = true;
       thread.activeTurnId = turnId;
-      void this.#releaseInjectedText(thread, turnId, injected);
+      if (hideInput) await this.#releaseInjectedText(thread, turnId, injected);
+      else void this.#releaseInjectedText(thread, turnId, injected);
       return { turnId, turn: projection.projector.pendingTurn(), gate };
     } catch (error) {
       restoreExecutionHost();

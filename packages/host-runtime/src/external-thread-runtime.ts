@@ -2171,6 +2171,7 @@ export class ExternalThreadRuntime {
           event.outcome.checkpoint,
           timing,
           {
+            ...(event.outcome.status !== "failed" ? { liveOutcome: event.outcome.status } : {}),
             ...(usageMeasurements ? { usageMeasurements } : {}),
             ...(metadataPatch ? { metadataPatch } : {}),
           },

@@ -1,5 +1,5 @@
 import { type ChildProcess } from "node:child_process";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { EventEmitter } from "node:events";
@@ -311,6 +311,44 @@ describe("DeepSeek executable generation probe", () => {
     close(child, 0);
 
     await expect(pending).rejects.toMatchObject({ code: "unsupported", retryable: false });
+  });
+
+  it("directs desktop-bundled low-version installs to update the desktop app instead of npm", async () => {
+    expect(() => classifyDeepSeekVersionOutput("0.1.5-rc.2\n", { desktopBundle: true })).toThrow(
+      /Update the DeepSeek Harness desktop app/u,
+    );
+    try {
+      classifyDeepSeekVersionOutput("0.1.5-rc.2\n", { desktopBundle: true });
+      throw new Error("expected unsupported version error");
+    } catch (error) {
+      expect(error).toMatchObject({ code: "unsupported", retryable: false });
+      expect((error as Error).message).toContain("DeepSeek Harness 桌面应用");
+      expect((error as Error).message).not.toContain("npm install -g");
+    }
+
+    const root = mkdtempSync(path.join(os.tmpdir(), "codexhost-dsh-desktop-"));
+    temporaryDirectories.push(root);
+    const relative =
+      process.platform === "darwin"
+        ? ["Contents", "Resources", "runtime", "cli", "bin", "dsh"]
+        : process.platform === "win32"
+          ? ["resources", "runtime", "cli", "bin", "dsh.cmd"]
+          : ["resources", "runtime", "cli", "bin", "dsh"];
+    const bundled = path.join(root, ...relative);
+    mkdirSync(path.dirname(bundled), { recursive: true });
+    writeFileSync(bundled, "fixture");
+    chmodSync(bundled, 0o755);
+
+    const child = childProcess();
+    const pending = probeDeepSeekExecutableGeneration({ command: root }, dependencies(child));
+    child.stdout.emit("data", "0.1.5-rc.2\n");
+    close(child, 0);
+
+    await expect(pending).rejects.toMatchObject({
+      code: "unsupported",
+      retryable: false,
+      message: expect.stringContaining("DeepSeek Harness 桌面应用"),
+    });
   });
 
   it("classifies missing commands and spawn ENOENT as not installed", async () => {

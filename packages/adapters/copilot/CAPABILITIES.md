@@ -5,8 +5,8 @@
 | 项 | 内容 |
 |---|---|
 | Harness ID | `copilot`（独立预装插件） |
-| 原生接口与传输方式 | 首选官方 `@github/copilot-sdk`，显式连接用户安装的 Copilot CLI，通过 headless stdio JSON-RPC 通信；不使用 ACP |
-| 已验证的原生版本 | SDK `1.0.25` + CLI `1.0.102`，macOS arm64 / Node 24.18.0 / local / gh-cli；其他平台与认证来源未实测 |
+| 原生接口与传输方式 | 首选官方 `@microsoft/copilot-sdk`，显式连接用户安装的 Copilot CLI，通过 headless stdio JSON-RPC 通信；不使用 ACP |
+| 已验证的原生版本 | `@microsoft/copilot-sdk` `2.0.11`（protocol v4，适配 CLI `1.0.113+`，实测至 CLI `1.0.125-1`），macOS arm64 / Node 24.15.0 / local / gh-cli；其他平台与认证来源未实测 |
 | 交付范围 | 仓库内预装、原生会话后端及接收委派已有实现；Desktop 验收和剩余 P0/P1 矩阵仍在进行。向下委派属于 P2 |
 | 参考插件 | Claude Code：SDK 生命周期和双向交互；Qoder：SDK 插件工厂、Catalog 和安装管理；Pi：稳定历史、Rollback 与用量；OMP：恢复配置和自主 Turn。只参考对应职责 |
 | 最后验证 | 2026-10-22；执行真实 SDK/CLI 请求、隔离 Loader/Bundle、聚焦测试；只读取脱敏认证状态，不读取凭据 |
@@ -53,7 +53,7 @@
 | C6 | 会话导入 | 可选 | P2 | 待验证 | 未实现 | S1：listSessions；S4：持久事件只读读取 | 只读 resolve 后返回完整 nativeRef；列表可见不代表一定可恢复，运行状态未知用 null |
 | C7 | 全局用量统计 | 可选 | P2 | 待验证 | 未实现 | S3：用量事件；原生存储格式尚未验证 | 必须直接只读本地存储，不为全局统计启动 SDK/CLI；验证跨 Fork 的去重身份 |
 | C8 | 账号额度 | 可选 | P2 | 支持 | src/account.ts、src/account-usage.ts | 原生 quota.refresh/providerQuotas；account.test.ts、account.native.test.ts；公共 Host 账号接口 | 新鲜查询与 15 秒浮窗缓存；明确 AI Credits/requests 单位，不把会话花费当余额；查询草稿清理，无模型 Turn |
-| D1 | Workspace / 构建 | 预装时必做 | P1 | 支持 | package.json、tsconfig.json；根 tsconfig.json、package-lock.json | npm run build:typescript；npm run typecheck | 固定 SDK 1.0.25；原生 CLI 独立安装 |
+| D1 | Workspace / 构建 | 预装时必做 | P1 | 支持 | package.json、tsconfig.json；根 tsconfig.json、package-lock.json | npm run build:typescript；npm run typecheck | 固定 `@microsoft/copilot-sdk` 2.0.11；原生 CLI 独立安装 |
 | D2 | 预装清单 | 预装时必做 | P1 | 支持 | scripts/release/harness-plugins.json、prepare-payload.mjs | 实际 macOS arm64 payload + Node 24.13.1 仓库外加载；发行测试 | 依赖和许可证随 payload；未制作/发布其他平台安装包 |
 | D3 | 加载测试 | 预装时必做 | P1 | 支持 | packages/host-runtime/test/installed-harness-plugins.test.ts | 真实 Loader、仓库外搬移 Bundle 测试 | 无 workspace 依赖；显式缺失 CLI 返回 notInstalled |
 | D4 | 文档 | 预装时必做 | P1 | 支持 | docs/harnesses/copilot/copilot-harness-integration.md；docs/index.md；README | 能力清单、原生记录、设计和任务同步 | 区分后端/协议验证与真实 UI；未完成项保持未勾选 |

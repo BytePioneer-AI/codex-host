@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { CopilotClient, ResumeSessionConfig, SessionEvent } from "@github/copilot-sdk";
+import type { CopilotClient, ResumeSessionOptions, SessionEvent } from "@microsoft/copilot-sdk";
 import type { HarnessOutput } from "@codexhost/harness-adapter";
 import { CopilotHarnessSession } from "../src/session.js";
 import { createCopilotClient } from "../src/client.js";
@@ -40,7 +40,7 @@ function fixture() {
     ping: vi.fn(async () => ({})),
     createSession: vi.fn(),
     deleteSession: vi.fn(),
-    resumeSession: vi.fn<(id: string, config: ResumeSessionConfig) => Promise<typeof native>>(
+    resumeSession: vi.fn<(id: string, config: ResumeSessionOptions) => Promise<typeof native>>(
       async () => native,
     ),
     rpc: {

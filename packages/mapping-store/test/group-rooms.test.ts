@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -137,6 +137,83 @@ describe("MappingStore Group Rooms", () => {
     await expect(store.readGroupMessages(roomId, { beforeSeq: 5, limit: 2 })).resolves.toEqual({
       messages: [third, fourth],
       hasMore: true,
+    });
+  });
+
+  it("recovers only a seat's confirmed former threads, bounded by their last valid agent message", async () => {
+    const active = {
+      memberId: randomUUID(),
+      threadId: "current",
+      formerThreadIds: ["already-saved"],
+      harnessId,
+      handle: "active",
+      displayName: "Active",
+      status: "active",
+      joinedAtSeq: 0,
+      lastDeliveredSeq: 0,
+      lastRosterVersion: 0,
+      createdAt: timestamp,
+    };
+    const removed = { ...active, memberId: randomUUID(), threadId: "removed", status: "removed" };
+    const room = groupRoomSchema.parse({ ...sampleRoom(), members: [active, removed] });
+    let seq = 0;
+    const line = (threadId: string | undefined, overrides: Record<string, unknown> = {}) =>
+      JSON.stringify({
+        ...sampleMessage(room.roomId, ++seq),
+        senderType: "agent",
+        senderMemberId: active.memberId,
+        senderThreadId: threadId,
+        ...overrides,
+      });
+    const threads = Array.from({ length: 34 }, (_, i) => `former-${i}`);
+    const lines = [
+      ...threads.map((id) => line(id)),
+      "{bad json",
+      line("other-room", { roomId: randomUUID(), seq: 1000 }),
+      line("out-of-order", { seq: 1 }),
+      line("user", { senderType: "user" }),
+      line("system", { senderType: "system" }),
+      line("missing-seat", { senderMemberId: undefined }),
+      line("unknown-seat", { senderMemberId: randomUUID() }),
+      line(undefined),
+      line("  "),
+      line(active.threadId),
+      line(active.formerThreadIds[0]),
+      line(removed.threadId, { senderMemberId: removed.memberId }),
+      line(threads[2], { content: "文".repeat(25_000) }),
+      line(threads[0]),
+      line(threads[2], { senderMemberId: removed.memberId }),
+    ];
+    await writeFile(groupFile(`${room.roomId}.messages.jsonl`), lines.join("\n"));
+
+    const found = await store.readFormerGroupSeatThreads(room, new AbortController().signal);
+    expect(found).toEqual(
+      new Map([
+        [active.memberId, [...threads.slice(4), threads[2], threads[0]]],
+        [removed.memberId, [threads[2]]],
+      ]),
+    );
+  });
+
+  it("distinguishes a missing message log from a failed or cancelled backfill read", async () => {
+    const room = sampleRoom();
+    const log = groupFile(`${room.roomId}.messages.jsonl`);
+    const controller = new AbortController();
+    await expect(store.readFormerGroupSeatThreads(room, controller.signal)).resolves.toEqual(
+      new Map(),
+    );
+    await mkdir(log);
+    await expect(store.readFormerGroupSeatThreads(room, controller.signal)).rejects.toThrow();
+    await rm(log, { recursive: true });
+    await writeFile(log, "");
+    await expect(store.readFormerGroupSeatThreads(room, controller.signal)).resolves.toEqual(
+      new Map(),
+    );
+
+    await writeFile(log, "{broken json}\n");
+    const rooms = new GroupRooms(path.dirname(log), () => controller.abort());
+    await expect(rooms.readFormerSeatThreads(room, controller.signal)).rejects.toMatchObject({
+      name: "AbortError",
     });
   });
 

@@ -18,7 +18,9 @@ import { pathToFileURL } from "node:url";
 import { writeDistributionMetadata } from "./distribution-metadata.mjs";
 import {
   buildPreinstalledHarnessPlugins,
+  isPreinstalledHarnessPluginSharedChunk,
   preinstalledHarnessPluginPaths,
+  validatePreinstalledHarnessPluginSharedChunks,
 } from "./harness-plugins.mjs";
 import { linuxGlibcCargoArguments, stripLinuxDebugInfo } from "./linux-glibc.mjs";
 import { MACOS_SHELL_BUNDLE_PATHS, stageMacosShellBundle } from "./macos-shell-bundle.mjs";
@@ -172,16 +174,21 @@ export function npmReleaseBuildCommands(
   platform = process.platform,
   environment = process.env,
   nodePath = process.execPath,
+  { skipJsBuild = false } = {},
 ) {
   return [
-    {
-      label: "TypeScript build",
-      ...npmReleaseCommand(["run", "build:typescript"], platform, environment, nodePath),
-    },
-    {
-      label: "Renderer build",
-      ...npmReleaseCommand(["run", "build:renderer"], platform, environment, nodePath),
-    },
+    ...(skipJsBuild
+      ? []
+      : [
+          {
+            label: "TypeScript build",
+            ...npmReleaseCommand(["run", "build:typescript"], platform, environment, nodePath),
+          },
+          {
+            label: "Renderer build",
+            ...npmReleaseCommand(["run", "build:renderer"], platform, environment, nodePath),
+          },
+        ]),
     {
       label: "Rust release build",
       command: "cargo",
@@ -592,7 +599,8 @@ const updateEnvironment = {
 const remoteSshBootstrapEnvironment = [
   "CODEX_INSTALL_DIR",
   "CODEXHOST_DATA_DIR",
-  // Retired; older remote profile blocks still export it.
+  // Strip retired CODEXHOST_DEFAULT_AGENT from legacy managed SSH login profiles;
+  // removable once managed SSH profiles are regenerated without it.
   "CODEXHOST_DEFAULT_AGENT",
   "CODEXHOST_HOST_NODE_PATH",
   "CODEXHOST_HOST_RUNTIME_PATH",
@@ -1103,7 +1111,10 @@ export async function validateNpmPackage({ packageRoot, target, root }) {
   const actual = files.map((file) => file.relative).sort();
   const missing = expected.filter((relative) => !actual.includes(relative));
   const extra = actual.filter(
-    (relative) => !expected.includes(relative) && !isWebResource(relative, target),
+    (relative) =>
+      !expected.includes(relative) &&
+      !isWebResource(relative, target) &&
+      !isPreinstalledHarnessPluginSharedChunk(relative),
   );
   if (missing.length > 0) {
     throw new Error(`npm package is missing files: ${missing.join(", ")}`);
@@ -1111,6 +1122,11 @@ export async function validateNpmPackage({ packageRoot, target, root }) {
   if (extra.length > 0) {
     throw new Error(`npm package contains non-allowlist files: ${extra.join(", ")}`);
   }
+  await validatePreinstalledHarnessPluginSharedChunks({
+    rootDirectory: packageRoot,
+    actualFiles: actual,
+    label: "npm package",
+  });
 
   for (const file of files.filter((entry) => /\.(?:js|md|mjs|txt)$/u.test(entry.relative))) {
     const text = await readFile(file.absolute, "utf8");
@@ -1232,6 +1248,7 @@ export async function prepareNpmPackage({
   version,
   root = repositoryRoot,
   skipBuild = false,
+  skipJsBuild = false,
 }) {
   if (target.hostPlatform !== process.platform) {
     throw new Error(
@@ -1240,7 +1257,10 @@ export async function prepareNpmPackage({
   }
 
   if (!skipBuild) {
-    for (const command of npmReleaseBuildCommands(target)) await runCommand(command, root);
+    for (const command of npmReleaseBuildCommands(target, undefined, undefined, undefined, {
+      skipJsBuild,
+    }))
+      await runCommand(command, root);
   }
 
   const packageVersion = await resolveNpmPackageVersion(root, version);

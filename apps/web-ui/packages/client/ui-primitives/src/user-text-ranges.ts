@@ -1,4 +1,5 @@
-import { harnessCommandReferences, skillReferences } from "@codexhost/shared-contracts";
+import { harnessCommandReferences } from "@codexhost/shared-contracts/mentions";
+import { skillReferences } from "@codexhost/shared-contracts/skill-reference";
 import type { Root, RootContent } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmFromMarkdown } from "mdast-util-gfm";

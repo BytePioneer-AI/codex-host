@@ -601,6 +601,8 @@ function formatDisplayPath(
   return { name, displayPath };
 }
 
+const MAX_ALLOWED_REPOS_CACHE = 128;
+
 export class WebGit {
   private readonly dataDir: DataDir | undefined;
   private readonly readTimeoutMs: number;
@@ -1033,10 +1035,10 @@ export class WebGit {
     const task = this.computeDiscoverRepos(sessionId)
       .then((result) => {
         if (result.workspaceRoot && result.repos.length > 0) {
-          this.allowedReposCache.set(`${sessionId}\0${result.workspaceRoot}`, {
-            expiresAt: Date.now() + 3_000,
-            roots: new Set(result.repos.map((entry) => entry.repoRoot)),
-          });
+          this.setAllowedReposCache(
+            `${sessionId}\0${result.workspaceRoot}`,
+            new Set(result.repos.map((entry) => entry.repoRoot)),
+          );
         }
         return result;
       })
@@ -1047,6 +1049,20 @@ export class WebGit {
       });
     this.discoverInFlight.set(sessionId, task);
     return task;
+  }
+
+  private setAllowedReposCache(key: string, roots: ReadonlySet<string>): void {
+    const now = Date.now();
+    this.allowedReposCache.delete(key);
+    for (const [entryKey, entry] of this.allowedReposCache) {
+      if (entry.expiresAt <= now) this.allowedReposCache.delete(entryKey);
+    }
+    while (this.allowedReposCache.size >= MAX_ALLOWED_REPOS_CACHE) {
+      const oldestKey = this.allowedReposCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.allowedReposCache.delete(oldestKey);
+    }
+    this.allowedReposCache.set(key, { expiresAt: now + 3_000, roots });
   }
 
   private async computeDiscoverRepos(
@@ -1321,9 +1337,14 @@ export class WebGit {
       return { kind: "invalid-repo" };
     }
 
-    const cached = this.allowedReposCache.get(`${sessionId}\0${ws.workspaceRoot}`);
-    if (cached && cached.expiresAt > Date.now() && cached.roots.has(canonicalRequested)) {
-      return { kind: "repo", repoRoot: canonicalRequested };
+    const cacheKey = `${sessionId}\0${ws.workspaceRoot}`;
+    const cached = this.allowedReposCache.get(cacheKey);
+    if (cached) {
+      if (cached.expiresAt <= Date.now()) {
+        this.allowedReposCache.delete(cacheKey);
+      } else if (cached.roots.has(canonicalRequested)) {
+        return { kind: "repo", repoRoot: canonicalRequested };
+      }
     }
 
     const discovered = await this.discoverRepos(sessionId, signal);

@@ -13,19 +13,49 @@ export interface SidebarSessionViewSnapshot {
   readonly retainTab: SidebarSessionView["retainTab"];
 }
 
+/** Maximum number of inactive retained Sidebar Session views kept warm in LRU order. */
+export const MAX_INACTIVE_RETAINED_SIDEBAR_VIEWS = 2;
+
+/** Time-to-live (ms) for an inactive retained Sidebar Session view after switching away. */
+export const INACTIVE_RETAINED_SIDEBAR_VIEW_TTL_MS = 60_000;
+
+export interface SidebarSessionViewsOptions {
+  readonly maxInactiveRetained?: number;
+  readonly inactiveTtlMs?: number;
+}
+
 /** Selects and retires views; the Sidebar plugin's injected dependencies own global teardown. */
 export class SidebarSessionViews {
   /** Selected and retained View targets observed by the root renderer. */
   readonly source = createSnapshotStore<readonly SidebarSessionViewSnapshot[]>([]);
   private readonly views = new Map<SessionId, SidebarSessionView>();
   private readonly viewsByReference = new Map<SessionReference, SidebarSessionView>();
+  /** Inactive retained views in LRU order (oldest first), with optional TTL timers. */
+  private readonly inactiveRetained = new Map<
+    SessionId,
+    ReturnType<typeof setTimeout> | undefined
+  >();
+  private readonly maxInactiveRetained: number;
+  private readonly inactiveTtlMs: number;
   private selected: SessionId | undefined;
   private closed = false;
 
-  constructor(private readonly sessions: ISessions) {}
+  constructor(
+    private readonly sessions: ISessions,
+    options: SidebarSessionViewsOptions = {},
+  ) {
+    this.maxInactiveRetained = Math.max(
+      0,
+      options.maxInactiveRetained ?? MAX_INACTIVE_RETAINED_SIDEBAR_VIEWS,
+    );
+    this.inactiveTtlMs = Math.max(
+      0,
+      options.inactiveTtlMs ?? INACTIVE_RETAINED_SIDEBAR_VIEW_TTL_MS,
+    );
+  }
 
   /**
-   * Change the foreground Session while preserving retained background Views.
+   * Change the foreground Session while preserving a bounded LRU of retained background Views.
    * @param sessionId - main selection, or absence.
    */
   select(sessionId: SessionId | undefined): void {
@@ -37,15 +67,36 @@ export class SidebarSessionViews {
         (disposed) => {
           this.viewsByReference.delete(disposed.reference);
         },
-        (released) => {
-          this.prune(released);
+        (changed) => {
+          this.reconcileRetention(changed);
         },
       );
       this.views.set(sessionId, view);
       this.viewsByReference.set(view.reference, view);
     }
+    const previous = this.selected;
     this.selected = sessionId;
-    for (const view of this.views.values()) this.prune(view);
+    if (sessionId !== undefined) {
+      this.clearInactiveEntry(sessionId);
+    }
+    if (previous !== undefined && previous !== sessionId) {
+      const previousView = this.views.get(previous);
+      if (previousView !== undefined) {
+        if (previousView.hasPinnedTabs) {
+          this.clearInactiveEntry(previousView.sessionId);
+        } else if (previousView.hasRetainedTabs) {
+          this.markInactiveRetained(previousView);
+        } else {
+          this.prune(previousView);
+        }
+      }
+    }
+    for (const view of [...this.views.values()]) {
+      if (view.sessionId !== this.selected && !view.hasRetainedTabs) {
+        this.prune(view);
+      }
+    }
+    this.enforceInactiveLimit();
     this.publish();
   }
 
@@ -75,9 +126,80 @@ export class SidebarSessionViews {
   /** Plugin shutdown releases every view, including any awaiting a React unmount. */
   dispose(): void {
     this.closed = true;
+    for (const timer of this.inactiveRetained.values()) {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+    this.inactiveRetained.clear();
     this.views.clear();
     this.source.set([]);
     for (const view of this.viewsByReference.values()) view.dispose();
+  }
+
+  private clearInactiveEntry(sessionId: SessionId): void {
+    const timer = this.inactiveRetained.get(sessionId);
+    if (timer !== undefined) clearTimeout(timer);
+    this.inactiveRetained.delete(sessionId);
+  }
+
+  private markInactiveRetained(view: SidebarSessionView): void {
+    this.clearInactiveEntry(view.sessionId);
+    if (this.maxInactiveRetained === 0 || this.inactiveTtlMs === 0) {
+      this.evictView(view);
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (this.closed || this.selected === view.sessionId) return;
+      this.inactiveRetained.delete(view.sessionId);
+      if (this.views.get(view.sessionId) === view && !view.hasPinnedTabs) {
+        this.evictView(view);
+      }
+    }, this.inactiveTtlMs);
+    (timer as { unref?: () => void }).unref?.();
+    this.inactiveRetained.set(view.sessionId, timer);
+  }
+
+  private enforceInactiveLimit(): void {
+    while (this.inactiveRetained.size > this.maxInactiveRetained) {
+      const oldest = this.inactiveRetained.keys().next();
+      if (oldest.done) break;
+      const sessionId = oldest.value;
+      this.clearInactiveEntry(sessionId);
+      const view = this.views.get(sessionId);
+      if (view !== undefined && sessionId !== this.selected && !view.hasPinnedTabs) {
+        this.evictView(view);
+      }
+    }
+  }
+
+  private evictView(view: SidebarSessionView): void {
+    if (this.views.get(view.sessionId) !== view) return;
+    this.clearInactiveEntry(view.sessionId);
+    this.views.delete(view.sessionId);
+    // Render targets must be withdrawn before an unmounted view can release its reference.
+    this.publish();
+    view.retire();
+  }
+
+  private reconcileRetention(view: SidebarSessionView): void {
+    if (
+      this.closed ||
+      view.sessionId === this.selected ||
+      this.views.get(view.sessionId) !== view
+    ) {
+      return;
+    }
+    if (!view.hasRetainedTabs) {
+      this.evictView(view);
+      return;
+    }
+    if (view.hasPinnedTabs) {
+      this.clearInactiveEntry(view.sessionId);
+      return;
+    }
+    if (!this.inactiveRetained.has(view.sessionId)) {
+      this.markInactiveRetained(view);
+      this.enforceInactiveLimit();
+    }
   }
 
   private prune(view: SidebarSessionView): void {
@@ -87,10 +209,7 @@ export class SidebarSessionViews {
       this.views.get(view.sessionId) !== view
     )
       return;
-    this.views.delete(view.sessionId);
-    // Render targets must be withdrawn before an unmounted view can release its reference.
-    this.publish();
-    view.retire();
+    this.evictView(view);
   }
 
   private publish(): void {

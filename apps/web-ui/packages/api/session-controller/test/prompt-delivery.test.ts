@@ -1,6 +1,7 @@
 import type { AttachmentId, ImageAttachmentRef } from "@deepseek-ai/dsh-attachment";
-import { WEB_ACTIVE_TURN_PROJECTION } from "@codexhost/shared-contracts";
+import { WEB_ACTIVE_TURN_PROJECTION } from "@codexhost/shared-contracts/constants";
 import { SessionId, SessionSeq } from "@deepseek-ai/dsh-session/types";
+import { carrierFailure } from "@deepseek-ai/dsh-api-gateway/client";
 import { RemoteError } from "@deepseek-ai/dsh-typert-protocol";
 import { LlmAttemptId, MessageId } from "@deepseek-ai/dsh-llm/brand";
 import { expect, it, vi } from "vitest";
@@ -12,6 +13,7 @@ import { Session } from "../src/client/sessions/session.ts";
 // The browser export is a loader bundle. Load the same Gateway source in Node.
 vi.mock("@deepseek-ai/dsh-api-gateway/client", () => import("../../gateway/src/client/index.ts"));
 
+const lostReply = carrierFailure("session/prompt", new Error("HTTP 503")).error;
 const sessionId = SessionId("thread");
 const text = "Steer the visible Turn";
 const content = [{ type: "text" as const, text }];
@@ -124,7 +126,11 @@ it("routes an in-flight prompt rejection to its canonical echo", async () => {
   await canonical.dispose();
 });
 
-it("retires a transferred echo once when the canonical history already contains its message", async () => {
+it.each([
+  new RemoteError("remote/outcome-unknown", "Disconnected", {}),
+  lostReply,
+  new RemoteError("host/rejected", "Timeout", { hostCode: -32093 }),
+])("retires a transferred echo once when history confirms the send before %s", async (error) => {
   const { session: draft, prompt } = fixture(SessionId("draft-thread"));
   const { session: canonical } = fixture(SessionId("canonical-thread"));
   let complete!: (value: Awaited<ReturnType<typeof prompt>>) => void;
@@ -166,12 +172,44 @@ it("retires a transferred echo once when the canonical history already contains 
   await vi.waitFor(() => expect(canonical.getSnapshot().pendingSubmissions).toEqual([]));
   expect(retired).toEqual([{ reason: "observed", attachments: [] }]);
   canonical.eventSource.replace([], false);
-  complete({ ok: false, error: new RemoteError("remote/outcome-unknown", "Disconnected", {}) });
+  complete({ ok: false, error });
   await expect(sending).resolves.toEqual({ ok: true, value: { accepted: true } });
   expect(canonical.getSnapshot().promptError).toBeNull();
   submission.abandon();
   await canonical.dispose();
   expect(retired).toHaveLength(1);
+});
+
+it.each([
+  [lostReply, true],
+  [new RemoteError("host/rejected", "Timeout", { hostCode: -32093 }), true],
+  [new RemoteError("host/rejected", "Unavailable", { hostCode: -32090 }), true],
+  [new RemoteError("host/rejected", "Busy", { hostCode: -32072 }), false],
+  [new RemoteError("gateway/internal", "Dispatch failed", {}), false],
+] as const)("reconciles only uncertain sends for %s", async (error, uncertain) => {
+  const { session, projections, prompt } = fixture();
+  const submission = session.beginSubmission({ mode: "queue", text, attachments: [] });
+  prompt.mockResolvedValue({ ok: false, error });
+  await session.prompt(content, "queue", undefined, submission.requestId);
+
+  const receipt = (rpcId: string, seq: number) =>
+    projections.apply(
+      "inbox",
+      {
+        "next-turn": [
+          { id: MessageId("queued"), role: "user", content, source: { kind: "user", rpcId } },
+        ],
+        "next-step": [],
+      },
+      SessionSeq(seq),
+    );
+  receipt("another-send", 1);
+  await Promise.resolve();
+  expect(session.getSnapshot().promptError?.error).toBe(error);
+  receipt(submission.requestId, 2);
+  await Promise.resolve();
+  expect(session.getSnapshot().promptError?.error).toBe(uncertain ? undefined : error);
+  await session.dispose();
 });
 
 it("preserves the remote delivery fields in the strict prompt wire codecs", () => {

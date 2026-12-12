@@ -359,7 +359,11 @@ async function runWithConsoleControl(
     ? await startClientChannelServer({
         target: host,
         peerDelegation: (params) => registry.handlePeerDelegationChannelRequest(params),
-        peerWatchNudge: (params) => registry.handlePeerWatchNudgeChannelRequest(params),
+        peerWatchNudge: (params) => {
+          const result = registry.handlePeerWatchNudgeChannelRequest(params);
+          host.observeRemotePeerEvent(params);
+          return result;
+        },
         environment,
       }).catch((error: unknown) => {
         process.stderr.write(
@@ -518,6 +522,7 @@ export async function runHostRuntime(input: {
                   false,
                   input.hostRuntimeUrl,
                 ),
+                watchRebindRegistry: registry,
                 onDelegationApi,
                 ...announcementOptions,
                 ...(updateCoordinator ? { updateCoordinator } : {}),
@@ -553,6 +558,7 @@ export async function runHostRuntime(input: {
           try {
             await mappingStore.initialize();
             const common = {
+              watchRebindRegistry: registry,
               harnessEnablementWritable: false,
               stockCodexPath,
               environment: delegationEnvironment,
@@ -567,11 +573,13 @@ export async function runHostRuntime(input: {
               ...(webOpener ? { webOpener } : {}),
               ...(desktopShellOpener ? { desktopShellOpener } : {}),
             };
+            const roomLocks = new Map<string, Promise<unknown>>();
             const host = new AppServerHost({
               ...(runtimeMaintenance ? { runtimeMaintenance } : {}),
               modelPrices,
               usageStatistics,
               ...common,
+              remoteControlGroupRooms: { locks: roomLocks, primary: true },
               arguments: input.arguments,
               // Every Remote Control client shares this backend and Mapping Store.
               onDelegationApi: (api) => registry.register(api, { harnessCatalog: true }),
@@ -585,6 +593,7 @@ export async function runHostRuntime(input: {
                   modelPrices,
                   usageStatistics,
                   ...common,
+                  remoteControlGroupRooms: { locks: roomLocks, primary: false },
                   hostExtensions: host.hostExtensions,
                   arguments: [],
                   desktopInput,

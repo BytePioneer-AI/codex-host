@@ -21,7 +21,7 @@ const FAILURE_LIMIT = 10;
 const FAILURE_WINDOW_MS = 60_000;
 /** Static shell assets carry no data, so they load without a token and never count as failures. */
 const PUBLIC_ASSET =
-  /^\/(assets\/.*|favicon[^/]*\.svg|manifest\.webmanifest|apple-touch-icon\.png|icon-\d+\.png|sw\.js)$/u;
+  /^\/(assets\/.*|favicon[^/]*\.(?:svg|ico|png)|manifest\.webmanifest|apple-touch-icon(?:-\d+x\d+)?(?:-precomposed)?\.png|icon-\d+\.png|sw\.js)$/u;
 
 /** Credential id of the local token; the access token uses its own id. */
 export const LOCAL_CREDENTIAL = "local";

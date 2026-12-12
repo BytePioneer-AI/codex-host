@@ -19,6 +19,7 @@ export interface AcmeRequest {
 export async function acmeServer(
   t: TestContext,
   handle: (request: AcmeRequest) => boolean = () => false,
+  { keepAlive = false } = {},
 ) {
   const requests: AcmeRequest[] = [];
   let url = "";
@@ -106,7 +107,7 @@ export async function acmeServer(
     all_proxy: "",
   });
   const previous = acme.axios.defaults.httpsAgent;
-  const agent = new Agent({ ca: credentials.cert });
+  const agent = new Agent({ ca: credentials.cert, keepAlive });
   acme.axios.defaults.httpsAgent = agent;
   t.after(async () => {
     acme.axios.defaults.httpsAgent = previous;

@@ -2357,4 +2357,73 @@ describe("ExternalThreadRuntime cold ephemeral read", () => {
 
     await adapter.close();
   });
+
+  it("skips synchronous session.readSnapshot during cold resolve with skipInitialSnapshot and hydrates in background", async () => {
+    const adapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+    const created = await adapter.open({ kind: "create", cwd: "/synthetic" });
+    if (!created.ok || !(created.value instanceof FakeHarnessSession)) {
+      throw new Error("Fake Session did not open");
+    }
+    const nativeRef = created.value.initialState.nativeRef!;
+    const readSessionSnapshot = vi.spyOn(created.value, "readSnapshot");
+    vi.spyOn(adapter, "open").mockResolvedValue({ ok: true, value: created.value });
+    const bgSnapshotDeferred = Promise.withResolvers<{
+      ok: true;
+      value: { turns: [] };
+    }>();
+    adapter.readSnapshot = vi.fn(() => bgSnapshotDeferred.promise);
+
+    const stored: StoredThreadRecordV1 = {
+      ...record(),
+      nativeSessionRef: nativeRef,
+      turnMappings: [
+        {
+          hostTurnId: hostTurnIdSchema.parse("turn-prior"),
+          nativeTurnRef: {
+            harnessId: harnessIdSchema.parse("pi"),
+            nativeSessionId: nativeRef.nativeSessionId,
+            nativeTurnKey: "native-prior",
+            formatVersion: 1,
+          },
+        },
+      ],
+    };
+    const repository = {
+      find: async () => stored,
+      alignSnapshot: async (current: StoredThreadRecordV1) => ({
+        record: current,
+        turns: [{ id: "turn-prior", status: "completed", items: [] }],
+        historicalPlans: new Map(),
+      }),
+      sessionTreeId: async () => hostThreadId,
+      setTransportModelId: vi.fn(async (_id: string, transportModelId: string) => ({
+        ...stored,
+        transportModelId,
+      })),
+    } as unknown as ExternalThreadRepository;
+    const onHistoryHydrated = vi.fn();
+    const runtime = new ExternalThreadRuntime({
+      adapters: new Map<ExternalHarnessId, FakeHarnessAdapter>([["pi", adapter]]),
+      repository,
+      consumeOutputs: async () => undefined,
+      onHistoryHydrated,
+      diagnose: () => undefined,
+    });
+
+    const resolved = await runtime.resolve(hostThreadId, { skipInitialSnapshot: true });
+    expect(resolved.kind).toBe("external");
+    if (resolved.kind !== "external") return;
+    // Synchronous session.readSnapshot was skipped completely so turn/start is unblocked.
+    expect(readSessionSnapshot).not.toHaveBeenCalled();
+    expect(resolved.historyFresh).toBe(false);
+    expect(resolved.thread.historyHydrated).toBe(false);
+
+    // Background stateless hydration finishes asynchronously and notifies listeners.
+    bgSnapshotDeferred.resolve({ ok: true, value: { turns: [] } });
+    await vi.waitFor(() => expect(resolved.thread.historyHydrated).toBe(true));
+    expect(resolved.thread.turns).toMatchObject([{ id: "turn-prior" }]);
+    expect(onHistoryHydrated).toHaveBeenCalledWith(hostThreadId);
+
+    await adapter.close();
+  });
 });

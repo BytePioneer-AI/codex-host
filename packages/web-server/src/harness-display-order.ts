@@ -19,18 +19,6 @@ export async function readHarnessDisplayEntries(directory: string): Promise<Harn
   }
 }
 
-/**
- * Official Codex leads when available; absent entries never lead.
- */
-const WEB_LEADING_HARNESS = "codex";
-
-function leadingFirst<T extends { id: string }>(items: readonly T[]): T[] {
-  return [
-    ...items.filter((item) => item.id === WEB_LEADING_HARNESS),
-    ...items.filter((item) => item.id !== WEB_LEADING_HARNESS),
-  ];
-}
-
 export function withHarnessDisplayOrder<
   T extends {
     groups: Array<{ id: string; name: string }>;
@@ -41,13 +29,13 @@ export function withHarnessDisplayOrder<
   const notInstalled = catalog.notInstalled ?? [];
   const notInstalledIds = new Set(notInstalled.map((item) => item.id));
   const sectionByAgent = new Map(entries.map((entry) => [entry.agent, entry.section]));
-  const ordered = leadingFirst(
-    orderHarnessDisplay([...catalog.groups, ...catalog.failures, ...notInstalled], entries),
+  const ordered = orderHarnessDisplay(
+    [...catalog.groups, ...catalog.failures, ...notInstalled],
+    entries,
   );
   const rank = new Map(ordered.map((item, index) => [item.id, index]));
   const moreHarnesses = ordered
     .filter((item) => {
-      if (item.id === WEB_LEADING_HARNESS) return false;
       const section = sectionByAgent.get(item.id);
       return section && section !== "auto" ? section === "more" : notInstalledIds.has(item.id);
     })

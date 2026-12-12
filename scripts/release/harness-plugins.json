@@ -27,8 +27,8 @@
   "runtimePackages": [
     "@agentclientprotocol/sdk",
     "@anthropic-ai/claude-agent-sdk",
-    "@github/copilot-sdk",
     "@hono/node-server",
+    "@microsoft/copilot-sdk",
     "@modelcontextprotocol/sdk",
     "@opencode-ai/sdk",
     "@opencode/client",
@@ -44,6 +44,7 @@
     "hono",
     "json-schema-traverse",
     "koffi",
+    "lossless-json",
     "smol-toml",
     "vscode-jsonrpc",
     "ws",

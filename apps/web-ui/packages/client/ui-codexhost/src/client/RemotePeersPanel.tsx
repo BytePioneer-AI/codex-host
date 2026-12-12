@@ -21,9 +21,11 @@ import {
   isRemotePeerVersionOutdated,
   resolveRemotePeerColor,
   type RemotePeerColor,
-  type RemotePeerPairingReport,
-  type RemotePeerState,
-  type RemotePeerUpgradeState,
+} from "@codexhost/shared-contracts/remote-peers";
+import type {
+  RemotePeerPairingReport,
+  RemotePeerState,
+  RemotePeerUpgradeState,
 } from "@codexhost/shared-contracts";
 import { remotePeersApi } from "./api.ts";
 import {
@@ -782,7 +784,9 @@ export function RemotePeersPanel({
               (peer.state === "offline" || peer.state === "auth-error") &&
               peer.lastError !== undefined &&
               peer.lastError !== "";
-            const endpointDisplay = formatPeerEndpointDisplay(peer);
+            const endpointDisplay = formatPeerEndpointDisplay(peer, {
+              officialRelayLabel: t("remotePeers.pairing.selfKind.officialRelay"),
+            });
             const metaLine = [
               endpointDisplay,
               peerVersion ? `v${peerVersion}` : undefined,

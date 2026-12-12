@@ -14,7 +14,12 @@ type QuestionState = {
   answeredIn?: Set<string | undefined>;
   dismissed?: Set<string>;
 };
-type ThreadQuestions = { revision: number; questions: Map<string, QuestionState> };
+type ThreadQuestions = {
+  revision: number;
+  questions: Map<string, QuestionState>;
+  historySyncedAt?: number;
+  historySyncedUpdatedAt?: unknown;
+};
 const object = (value: unknown): value is JsonObject =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const keyOf = (threadId: string, questionId: string) => JSON.stringify([threadId, questionId]);
@@ -134,7 +139,11 @@ export class NativeAsyncQuestions {
     if (method === "thread/reverted") {
       // The native notification invalidates reads but does not identify the removed Turn.
       const thread = this.#threads.get(threadId);
-      if (thread) thread.revision++;
+      if (thread) {
+        thread.revision++;
+        delete thread.historySyncedAt;
+        delete thread.historySyncedUpdatedAt;
+      }
     }
     if ((method === "item/started" || method === "item/completed") && object(params.item)) {
       return this.#observeItem(
@@ -150,6 +159,8 @@ export class NativeAsyncQuestions {
     const thread = this.#threads.get(threadId);
     if (!thread) return false;
     thread.revision++;
+    delete thread.historySyncedAt;
+    delete thread.historySyncedUpdatedAt;
     let changed = false;
     for (const [id, state] of thread.questions) {
       if (state.source?.turnId === turnId) {
@@ -165,18 +176,40 @@ export class NativeAsyncQuestions {
   }
 
   /** Capture before reading history. Never replay a page across a revert, close or reset. */
-  captureHistory(threadId: string): (turns: JsonValue[]) => boolean {
+  captureHistory(
+    threadId: string,
+  ): (turns: JsonValue[], options?: { updatedAt?: unknown }) => boolean {
     const thread = this.#thread(threadId);
     const { revision } = thread;
-    return (turns) => {
+    return (turns, options) => {
       if (this.#threads.get(threadId) !== thread || thread.revision !== revision) return false;
       for (const turn of turns)
         if (object(turn) && Array.isArray(turn.items))
           for (const item of turn.items)
             if (object(item))
               this.#observeItem(threadId, item, typeof turn.id === "string" ? turn.id : undefined);
+      thread.historySyncedAt = Date.now();
+      thread.historySyncedUpdatedAt = options?.updatedAt;
       return true;
     };
+  }
+
+  /**
+   * Whether Turn history for `threadId` has been reconciled in the current official generation
+   * within `maxAgeMs` and without an intervening `updatedAt` advance.
+   */
+  hasFreshHistorySync(threadId: string, maxAgeMs: number, updatedAt?: unknown): boolean {
+    const thread = this.#threads.get(threadId);
+    if (!thread || thread.historySyncedAt === undefined) return false;
+    if (Date.now() - thread.historySyncedAt >= maxAgeMs) return false;
+    if (
+      updatedAt !== undefined &&
+      thread.historySyncedUpdatedAt !== undefined &&
+      updatedAt !== thread.historySyncedUpdatedAt
+    ) {
+      return false;
+    }
+    return true;
   }
 
   pending(threadId: string, prefix: string): (Pending & { requestId: string })[] {

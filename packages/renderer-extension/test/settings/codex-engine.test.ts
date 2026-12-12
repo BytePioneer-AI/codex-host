@@ -11,11 +11,16 @@ import { RendererMethodUnavailableError } from "../../src/renderer-request-sende
 import { createAgentGroupPreferenceStore } from "../../src/agent-group-preference.js";
 import {
   createConnectionsSettingsPage,
+  requestConnectionsPageFocus,
   type RendererConnectionCodexSnapshot,
   type RendererConnectionDiagnostics,
   type RendererConnectionSnapshot,
 } from "../../src/settings/connections-page.js";
 import { RendererSettingsPageScope } from "../../src/settings/core.js";
+import {
+  createRendererSettingsIcon,
+  isRendererSettingsIconName,
+} from "../../src/settings/icons.js";
 import { rendererSettingsMessages } from "../../src/settings/localization.js";
 
 function mountConnectionsPage(
@@ -25,7 +30,9 @@ function mountConnectionsPage(
   const root = document.createElement("div");
   document.body.replaceChildren(root);
   const scope = new RendererSettingsPageScope();
-  const groupStore = createAgentGroupPreferenceStore();
+  const groupStore = createAgentGroupPreferenceStore(null);
+  groupStore.setSyncStatus("ready");
+  groupStore.setWriter((entries) => groupStore.replace(entries));
   const page = createConnectionsSettingsPage(
     rendererSettingsMessages(locale),
     () => diagnostics,
@@ -38,6 +45,7 @@ function mountConnectionsPage(
   });
   return {
     root,
+    groupStore,
     dispose() {
       scope.dispose();
       cleanup?.();
@@ -119,8 +127,8 @@ function makeDiagnostics(options: {
   return diagnostics;
 }
 
-describe("Settings → Agents pinned Codex engine row and inspector", () => {
-  it("pins Codex at the top outside Main/More drag sorting and includes npm CLI updates in Update all", async () => {
+describe("Settings → Agents Codex engine row and inspector", () => {
+  it("groups Codex with other Harnesses for drag sorting and Main/More toggling while keeping Renderer adapter pinned and npm CLI updates in Update all", async () => {
     const cliStatus: CodexStatusResult = {
       status: "ready",
       source: "cli",
@@ -178,16 +186,79 @@ describe("Settings → Agents pinned Codex engine row and inspector", () => {
     });
     const mounted = mountConnectionsPage(diagnostics, "zh-CN");
     try {
-      const rows = [...mounted.root.querySelectorAll<HTMLElement>("[data-connection-item]")];
-      expect(rows.map((row) => row.dataset.connectionItem)).toEqual([
-        "codex",
-        "renderer-adapter",
-        "pi",
+      const rowKeys = () =>
+        [...mounted.root.querySelectorAll<HTMLElement>("[data-connection-item]")].map(
+          (row) => row.dataset.connectionItem,
+        );
+      const rowOf = (key: string) =>
+        mounted.root.querySelector<HTMLElement>(`[data-connection-item="${key}"]`);
+      expect(rowKeys()).toEqual(["renderer-adapter", "codex", "pi"]);
+      // Renderer adapter stays pinned outside Main/More; Codex participates equally with other Harnesses.
+      expect(rowOf("renderer-adapter")?.draggable).toBe(false);
+      expect(
+        rowOf("renderer-adapter")?.querySelector(".settings-connection-row__handle"),
+      ).toBeNull();
+      expect(
+        rowOf("renderer-adapter")?.querySelector(".settings-connection-row__group-toggle"),
+      ).toBeNull();
+      expect(rowOf("codex")?.draggable).toBe(true);
+      expect(rowOf("codex")?.dataset.connectionGroupSection).toBe("main");
+      expect(rowOf("codex")?.querySelector(".settings-connection-row__handle")).not.toBeNull();
+      expect(
+        rowOf("codex")?.querySelector(
+          '.settings-connection-row__group-toggle[aria-pressed="true"] svg[data-settings-icon="pin-filled"]',
+        ),
+      ).not.toBeNull();
+      expect(isRendererSettingsIconName("pin")).toBe(true);
+      expect(isRendererSettingsIconName("pin-filled")).toBe(true);
+      expect(createRendererSettingsIcon("pin", 15).querySelectorAll("path").length).toBeGreaterThan(
+        0,
+      );
+      expect(
+        createRendererSettingsIcon("pin-filled", 15).querySelector('path[fill="currentColor"]'),
+      ).not.toBeNull();
+      expect(
+        rowOf("pi")?.querySelector(
+          '.settings-connection-row__group-toggle[aria-pressed="true"] svg[data-settings-icon="pin-filled"]',
+        ),
+      ).not.toBeNull();
+
+      // Reorder Codex below Pi, then move Codex into More, then restore default order.
+      mounted.groupStore.moveAgent("codex", "main", null, [
+        { id: "codex", name: "Codex" },
+        { id: "pi", name: "Pi" },
       ]);
-      // Pinned Codex row must NOT be draggable or have Main/More controls.
-      expect(rows[0]?.draggable).toBe(false);
-      expect(rows[0]?.querySelector(".settings-connection-row__handle")).toBeNull();
-      expect(rows[0]?.querySelector(".settings-connection-row__group-toggle")).toBeNull();
+      await vi.waitFor(() => {
+        expect(rowKeys()).toEqual(["renderer-adapter", "pi", "codex"]);
+      });
+
+      rowOf("codex")
+        ?.querySelector<HTMLButtonElement>(".settings-connection-row__group-toggle")
+        ?.click();
+      await vi.waitFor(() => {
+        expect(rowOf("codex")?.dataset.connectionGroupSection).toBe("more");
+        expect(
+          rowOf("codex")?.querySelector(
+            '.settings-connection-row__group-toggle[aria-pressed="false"] svg[data-settings-icon="pin"]',
+          ),
+        ).not.toBeNull();
+      });
+      const moreZone = mounted.root.querySelector<HTMLElement>(".settings-connection-group-more");
+      expect(moreZone?.hidden).toBe(true);
+
+      // Focus request for Codex while folded into More auto-expands More and selects Codex.
+      requestConnectionsPageFocus("codex");
+      await vi.waitFor(() => {
+        expect(moreZone?.hidden).toBe(false);
+        expect(rowOf("codex")?.dataset.connectionSelected).toBe("true");
+      });
+
+      // Reset order restores Codex to the top of Main.
+      mounted.root.querySelector<HTMLButtonElement>(".settings-connection-group-reset")?.click();
+      await vi.waitFor(() => {
+        expect(rowKeys()).toEqual(["renderer-adapter", "codex", "pi"]);
+        expect(rowOf("codex")?.dataset.connectionGroupSection).toBe("main");
+      });
 
       // Wait for version check to enable Update all (1) for npm Codex CLI.
       await vi.waitFor(() => {
@@ -337,6 +408,17 @@ describe("Settings → Agents pinned Codex engine row and inspector", () => {
     });
     const mounted = mountConnectionsPage(diagnostics, "zh-CN");
     try {
+      const codexRow = mounted.root.querySelector<HTMLElement>('[data-connection-item="codex"]');
+      const moreZone = mounted.root.querySelector<HTMLElement>(".settings-connection-group-more");
+      // Uninstalled Codex auto-folds into More like other uninstalled Harnesses.
+      expect(codexRow?.dataset.connectionGroupSection).toBe("more");
+      expect(moreZone?.hidden).toBe(true);
+      mounted.root
+        .querySelector<HTMLButtonElement>(".settings-connection-group-divider--toggle")
+        ?.click();
+      expect(moreZone?.hidden).toBe(false);
+      codexRow?.click();
+
       await vi.waitFor(() => {
         expect(mounted.root.querySelector('[data-codex-action="install"]')).not.toBeNull();
       });
@@ -351,6 +433,7 @@ describe("Settings → Agents pinned Codex engine row and inspector", () => {
         expect(codexInstallation).toHaveBeenCalledWith("local", "install", undefined);
         expect(mounted.root.textContent).toContain("Codex CLI (npm)");
         expect(mounted.root.textContent).toContain("/usr/local/bin/codex");
+        expect(codexRow?.dataset.connectionGroupSection).toBe("main");
       });
     } finally {
       mounted.dispose();

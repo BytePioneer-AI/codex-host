@@ -14,6 +14,7 @@ export class SidebarSessionView {
   /** Session reference released exclusively by this View. */
   readonly reference: SessionReference;
   private readonly tabs = new Map<TabId, number>();
+  private readonly pinnedTabs = new Map<TabId, number>();
   private mounts = 0;
   private retired = false;
   private disposed = false;
@@ -22,13 +23,13 @@ export class SidebarSessionView {
    * @param sessionId - Session displayed by this view.
    * @param sessions - allocator for this view's independent reference.
    * @param onDispose - removes this view from the collection's index before reference release.
-   * @param onTabRelease - reconsiders retention after a body releases its hold.
+   * @param onTabRetentionChange - reconsiders retention after a body acquires or releases a hold.
    */
   constructor(
     readonly sessionId: SessionId,
     sessions: ISessions,
     private readonly onDispose: (view: SidebarSessionView) => void,
-    private readonly onTabRelease: (view: SidebarSessionView) => void,
+    private readonly onTabRetentionChange: (view: SidebarSessionView) => void,
   ) {
     this.reference = sessions.retain(sessionId, { source: "sidebarView" });
     void this.reference.ready.catch((error: unknown) => {
@@ -39,6 +40,11 @@ export class SidebarSessionView {
   /** Whether an initialized retained body still needs this view. */
   get hasRetainedTabs(): boolean {
     return this.tabs.size > 0;
+  }
+
+  /** Whether an initialized body requires DOM persistence across background eviction (e.g. Electron webview). */
+  get hasPinnedTabs(): boolean {
+    return this.pinnedTabs.size > 0;
   }
 
   /**
@@ -57,11 +63,21 @@ export class SidebarSessionView {
    * Hold an initialized body until unmount or occurrence cancellation.
    * @param tabId - initialized body identity.
    * @param signal - occurrence lifetime; closing and undoing a tab creates a new lifetime.
+   * @param options - optional pin protecting the view against background LRU/TTL eviction.
    * @returns idempotent release of this body's hold.
    */
-  readonly retainTab = (tabId: TabId, signal: AbortSignal): (() => void) => {
+  readonly retainTab = (
+    tabId: TabId,
+    signal: AbortSignal,
+    options?: { readonly pin?: boolean },
+  ): (() => void) => {
     if (signal.aborted || this.disposed) return () => {};
+    const pinned = options?.pin === true;
     this.tabs.set(tabId, (this.tabs.get(tabId) ?? 0) + 1);
+    if (pinned) {
+      this.pinnedTabs.set(tabId, (this.pinnedTabs.get(tabId) ?? 0) + 1);
+    }
+    this.onTabRetentionChange(this);
     let held = true;
     const release = (): void => {
       if (!held) return;
@@ -70,7 +86,12 @@ export class SidebarSessionView {
       const count = this.tabs.get(tabId) as number;
       if (count === 1) this.tabs.delete(tabId);
       else this.tabs.set(tabId, count - 1);
-      this.onTabRelease(this);
+      if (pinned) {
+        const pinnedCount = this.pinnedTabs.get(tabId) as number;
+        if (pinnedCount === 1) this.pinnedTabs.delete(tabId);
+        else this.pinnedTabs.set(tabId, pinnedCount - 1);
+      }
+      this.onTabRetentionChange(this);
     };
     signal.addEventListener("abort", release, { once: true });
     return release;

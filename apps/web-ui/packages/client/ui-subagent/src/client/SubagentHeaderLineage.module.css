@@ -24,6 +24,9 @@
   font-size: 12px;
   line-height: 18px;
   cursor: pointer;
+  transition:
+    color 140ms ease,
+    transform 110ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .trigger {
@@ -79,9 +82,14 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
+.trigger:active,
+.switcherTrigger:active {
+  transform: scale(0.98);
+}
+
 .trigger svg,
 .switcherTrigger svg {
-  transition: transform 120ms ease;
+  transition: transform 175ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .triggerOpen {
@@ -104,6 +112,15 @@
   --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
   --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
   box-shadow: var(--dsw-elevation-prominent);
+  transform-origin: top left;
+  animation: lineage-menu-in 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes lineage-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+  }
 }
 
 /* The menu skin lives on a pseudo-element: backdrop-filter on the menu itself
@@ -122,6 +139,8 @@
 }
 
 .menuBody {
+  position: relative;
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
@@ -129,10 +148,46 @@
   overflow: auto;
 }
 
+.menuGlidePill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  width: var(--lineage-glide-w, 0px);
+  height: var(--lineage-glide-h, 0px);
+  border-radius: var(--dsw-radius-lg);
+  background: var(--dsw-alias-interactive-bg-hover);
+  pointer-events: none;
+  opacity: 0;
+  transform: translate3d(var(--lineage-glide-x, 0px), var(--lineage-glide-y, 0px), 0);
+  will-change: transform, width, height, opacity;
+  transition:
+    transform 165ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 165ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 165ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 120ms ease;
+}
+
+.menuGlidePill[data-visible="true"] {
+  opacity: 1;
+}
+
+.menuGlidePill[data-instant="true"] {
+  transition: opacity 110ms ease;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .menuGlidePill {
+    display: none;
+  }
+}
+
 .node {
   position: relative;
+  z-index: 1;
   min-width: 0;
 }
+
 .menuBody > .node {
   margin-left: -2px;
 }
@@ -157,7 +212,7 @@
   outline: none;
 }
 
-.row:hover > .clickarea,
+.menuBody:not([data-glide-active="true"]) .row:hover > .clickarea,
 .row:focus-visible > .clickarea {
   background: var(--dsw-alias-interactive-bg-hover);
 }
@@ -173,6 +228,7 @@
   margin: -6px -7px -6px;
   padding: 6px 7px;
   border-radius: var(--dsw-radius-lg);
+  transition: background-color 140ms ease;
 }
 
 .rowActivitySlot {
@@ -200,7 +256,9 @@
   background: transparent;
   color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
-  transition: transform 120ms ease;
+  transition:
+    transform 175ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 130ms ease;
 }
 
 .disclosure svg {
@@ -278,6 +336,10 @@
   background: transparent;
   color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
+  transition:
+    background-color 130ms ease,
+    color 130ms ease,
+    transform 110ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .sidebarButton:hover,
@@ -286,10 +348,22 @@
   color: var(--dsw-alias-label-primary);
 }
 
+.sidebarButton:active {
+  transform: scale(0.92);
+}
+
 .children {
   position: relative;
   margin-left: 16px;
   padding-left: 3px;
+  animation: lineage-branch-in 175ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes lineage-branch-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
 }
 
 .children::before,
@@ -356,6 +430,7 @@
   background: transparent;
   color: inherit;
   cursor: pointer;
+  transition: background-color 130ms ease;
 }
 
 .refresh svg {
@@ -365,4 +440,29 @@
 
 .refresh:hover {
   background: var(--dsw-alias-interactive-bg-hover);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .trigger,
+  .switcherTrigger,
+  .trigger svg,
+  .switcherTrigger svg,
+  .menuGlidePill,
+  .clickarea,
+  .disclosure,
+  .sidebarButton,
+  .refresh {
+    transition: none;
+  }
+
+  .menu,
+  .children {
+    animation: none;
+  }
+
+  .trigger:active,
+  .switcherTrigger:active,
+  .sidebarButton:active {
+    transform: none;
+  }
 }

@@ -36,6 +36,7 @@ export const en = {
   collapse: "Collapse",
   expand: "Expand",
   back: "Back",
+  backAgainToExit: "Press back again to exit",
   "brand.localBuild": "DSH Local Build",
   "workspace.defaultName": "Default workspace",
   unknown: "Unknown",

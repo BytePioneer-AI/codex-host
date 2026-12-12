@@ -621,6 +621,63 @@ describe("tool lifecycle and file changes", () => {
       });
     },
   );
+  it("extracts PascalCase Antigravity Role, TypeName, and Prompt instead of falling back to invoke_subagent", () => {
+    const { tools } = tracker();
+    const id = "22345678-1234-1234-1234-123456789abc";
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "agy-sub",
+      name: "invoke_subagent",
+      title: "invoke_subagent",
+      args: {
+        Role: "AI News Researcher",
+        TypeName: "self",
+        Prompt: "Research recent AI developments\nand summarize findings.",
+        Model: "inherit",
+      },
+    });
+    tools.handleToolEvent({
+      type: "tool.update",
+      toolCallId: "agy-sub",
+      rawOutput: { conversation_id: id },
+      status: "completed",
+    });
+    expect(tools.completedSnapshots()[0]).toMatchObject({
+      item: {
+        type: "subagentDelegation",
+        operation: "spawn",
+        prompt: "Research recent AI developments\nand summarize findings.",
+        subagents: [
+          {
+            nativeSubagentId: id,
+            description: "AI News Researcher",
+            role: "self",
+            status: "completed",
+          },
+        ],
+      },
+    });
+  });
+  it("cuts a long prompt headline on a whole character", () => {
+    const { tools } = tracker();
+    const prompt = `${"a".repeat(78)}\u{1F600}${"b".repeat(10)}`;
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "agy-sub-emoji",
+      name: "invoke_subagent",
+      title: "invoke_subagent",
+      args: { Prompt: prompt },
+    });
+    tools.handleToolEvent({
+      type: "tool.update",
+      toolCallId: "agy-sub-emoji",
+      rawOutput: { conversation_id: "32345678-1234-1234-1234-123456789abc" },
+      status: "completed",
+    });
+    const item = tools.completedSnapshots()[0]?.item as { subagents: { description: string }[] };
+    // 79 characters and the ellipsis: the emoji is the 79th, so it is kept whole.
+    expect(item.subagents[0]?.description).toBe(`${"a".repeat(78)}\u{1F600}…`);
+  });
 });
 
 describe("history replay", () => {

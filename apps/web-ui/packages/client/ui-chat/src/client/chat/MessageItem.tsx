@@ -3,11 +3,11 @@ import type { ReactNode } from "react";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import {
   parseAnnotatedMessage,
-  parseGroupContextMessage,
-  parseThreadWatchNotice,
   responseAnnotationsOf,
-} from "@codexhost/shared-contracts";
-import type { ResponseAnnotation } from "@codexhost/shared-contracts";
+  type ResponseAnnotation,
+} from "@codexhost/shared-contracts/annotations";
+import { parseGroupContextMessage } from "@codexhost/shared-contracts/group-chat";
+import { parseThreadWatchNotice } from "@codexhost/shared-contracts/constants";
 import { ResponseAnnotationChip } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ResponseAnnotationLabels } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
@@ -45,6 +45,7 @@ import { useTurnMessageTime } from "./turn-message-time.ts";
 import { SentMessageEditor } from "./SentMessageEditor.tsx";
 import { fileNativePath, sentFileOpenPath, sentFileSizeLabel } from "./sent-file-open.ts";
 import { useUserBubbleCollapse } from "./use-user-bubble-collapse.ts";
+import { userBubbleText } from "./user-bubble-text.ts";
 import css from "./MessageItem.module.css";
 
 type UserImage = Extract<UserMessageNode["content"][number], { type: "image" }>;
@@ -295,8 +296,8 @@ function UserStyleBubble({
   sessionId?: SessionId | undefined;
   editor?: ReactNode;
   renderMessageImages: ChatNodeOwnerProps["renderMessageImages"];
-  /** Optional IconActions (or similar) below the bubble; receives the joined text. */
-  actions?: (text: string) => ReactNode;
+  /** Copy the displayed text, but keep the original input for editing. */
+  actions?: (copyText: string, sourceText: string) => ReactNode;
   /** Whether this is the Host-authoritative pre-admission steering projection. */
   pending?: boolean;
   /** Whether this is a local submission echo (invisible marker; the echo renders exactly like its durable replacement). */
@@ -313,6 +314,7 @@ function UserStyleBubble({
   t: ChatViewSlotProps["t"];
 }): ReactNode {
   const { text, attachments: contentAttachments, rest } = contentParts(content);
+  const { copyText, replies } = userBubbleText(text);
   const attachments = previewAttachments ?? contentAttachments;
   const compactImages = attachments.length > 1;
   const truncated = (total: number): string => t("json.truncated", { total });
@@ -416,7 +418,14 @@ function UserStyleBubble({
                     if (event.detail >= 2) clampMultiClickSelection(event.currentTarget);
                   }}
                 >
-                  {projectUserText(text, referenceLabels, skillNames, "skill", references, true)}
+                  {replies
+                    ? replies.map(({ question, answer }, index) => (
+                        <div className={css.questionReply} key={index}>
+                          <div className={css.quotedQuestion}>{question}</div>
+                          {answer}
+                        </div>
+                      ))
+                    : projectUserText(text, referenceLabels, skillNames, "skill", references, true)}
                   {rest.map((block, i) => (
                     <JsonBlock
                       key={i}
@@ -461,7 +470,7 @@ function UserStyleBubble({
           </div>
         )}
       </div>
-      {!notice && actions?.(text)}
+      {!notice && actions?.(copyText, text)}
     </div>
   );
 }
@@ -620,7 +629,7 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
       {...(data.referenceLabels === undefined ? {} : { referenceLabels: data.referenceLabels })}
       {...(data.skillNames === undefined ? {} : { skillNames: data.skillNames })}
       t={t}
-      actions={(text) => (
+      actions={(text, sourceText) => (
         <MessageIconActions
           extraActions={
             node.kind === "user" &&
@@ -632,7 +641,7 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
                 aria-label={t("message.edit")}
                 title={t("message.edit")}
                 onClick={() =>
-                  messageEditing.begin(data.seq, text, data.content, data.responseAnnotations)
+                  messageEditing.begin(data.seq, sourceText, data.content, data.responseAnnotations)
                 }
               >
                 <IconEditOutlineRegular />

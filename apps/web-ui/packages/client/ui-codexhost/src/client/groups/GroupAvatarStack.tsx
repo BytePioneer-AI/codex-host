@@ -14,6 +14,7 @@ import {
   subscribeRoleAvatars,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
+import { remoteSessionHostIdOf } from "./derive.ts";
 import css from "./GroupAvatarStack.module.css";
 
 /** Warm cool-mist blue used for plain Harness members without a Role accent. */
@@ -87,7 +88,11 @@ export function RoleBezelAvatar({
       aria-hidden="true"
     >
       {fallback ?? (
-        <RoleHarnessIcon harnessId={harnessId} size={Math.max(10, Math.round(size * 0.58))} />
+        <RoleHarnessIcon
+          harnessId={harnessId}
+          hostId={hostId}
+          size={Math.max(10, Math.round(size * 0.58))}
+        />
       )}
     </span>
   );
@@ -111,7 +116,12 @@ export function RoleBezelAvatar({
 }
 
 export interface MemberAvatarProps {
-  readonly member: Pick<GroupMember, "roleSnapshot" | "roleSlug" | "harnessId" | "displayName">;
+  readonly member: Pick<GroupMember, "roleSnapshot" | "roleSlug" | "harnessId" | "displayName"> & {
+    readonly hostId?: string | undefined;
+    readonly threadId?: string | undefined;
+    readonly remote?: { readonly hostId: string } | undefined;
+  };
+  readonly hostId?: string | undefined;
   readonly size?: number;
   /** Wrap portrait in a single-layer porcelain halo ring. */
   readonly framed?: boolean;
@@ -122,6 +132,7 @@ export interface MemberAvatarProps {
 /** Renders a member's otter Role portrait when backed by a Role, or its Harness icon in a squircle/circular chip. */
 export function MemberAvatar({
   member,
+  hostId,
   size = 20,
   framed = false,
   shape = "squircle",
@@ -132,6 +143,11 @@ export function MemberAvatar({
     member.roleSnapshot ??
     (member.roleSlug !== undefined ? knownRoleAvatar(member.roleSlug) : undefined);
   const accent = resolveAccentHex(roleIdentity?.accentColor);
+  const resolvedHostId =
+    hostId ??
+    member.hostId ??
+    member.remote?.hostId ??
+    (member.threadId !== undefined ? remoteSessionHostIdOf(member.threadId) : undefined);
 
   const harnessNode = (
     <span
@@ -145,6 +161,7 @@ export function MemberAvatar({
     >
       <RoleHarnessIcon
         harnessId={member.harnessId}
+        hostId={resolvedHostId}
         size={Math.max(10, Math.round(size * (framed ? 0.58 : 0.62)))}
       />
     </span>
@@ -154,6 +171,7 @@ export function MemberAvatar({
     roleIdentity !== undefined ? (
       <RoleAvatar
         avatar={roleIdentity.avatar}
+        hostId={resolvedHostId}
         accentColor={roleIdentity.accentColor}
         size={size}
         shape={shape}

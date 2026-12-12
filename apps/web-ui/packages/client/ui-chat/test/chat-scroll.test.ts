@@ -979,6 +979,7 @@ describe("useChatScroll own-input near-bottom follow policy", () => {
   });
 
   interface HarnessProps {
+    readonly displayReady?: boolean | undefined;
     readonly order: readonly string[];
     readonly lastKey: string | null;
     readonly lastIsUser: boolean;
@@ -1047,7 +1048,7 @@ describe("useChatScroll own-input near-bottom follow policy", () => {
     function Probe(props: HarnessProps) {
       const input: ChatScrollInput = {
         chatScroll,
-        displayReady: true,
+        displayReady: props.displayReady ?? true,
         historyReady: true,
         firstSeq: 1,
         hasMore: false,
@@ -1719,6 +1720,165 @@ describe("useChatScroll own-input near-bottom follow policy", () => {
       reading.dispose();
       viewport.detach();
       dom.cleanup();
+    }
+  });
+
+  it("keeps following tail when a near-bottom micro-scroll coincides with content growth, yet detaches on >24px upward scroll", async () => {
+    const harness = setupUseChatScrollHarness(null);
+    try {
+      const baseProps: HarnessProps = {
+        order: ["node-0", "node-1"],
+        lastKey: "node-1",
+        lastIsUser: false,
+        submissionId: null,
+        steeringId: null,
+        running: false,
+        tailEndIndex: null,
+        tailHydrating: false,
+      };
+      await harness.render(baseProps);
+      // floor = 2000 - 600 = 1400; landed at bottom.
+      expect(harness.getScrollTop()).toBe(1400);
+      expect(harness.getState().followingTail).toBe(true);
+
+      // Content grows by +350px (new message / async image) AND reader nudges -4px (within 24px threshold)
+      // before ResizeObserver or scrollend runs.
+      harness.setScrollHeight(2350); // floor = 1750
+      harness.setScrollTop(1396); // 4px above pre-growth floor 1400
+      act(() => {
+        harness.scroller.dispatchEvent(new Event("scroll"));
+        harness.fireResize();
+      });
+      expect(harness.getState().followingTail).toBe(true);
+      expect(harness.getScrollTop()).toBe(1750);
+      expect(harness.getSaved()).toBeNull();
+
+      // Same micro-nudge settled via scrollend before ResizeObserver runs.
+      harness.setScrollHeight(2700); // floor = 2100
+      harness.setScrollTop(1744); // 6px above pre-growth floor 1750
+      act(() => {
+        harness.scroller.dispatchEvent(new Event("scroll"));
+        harness.scroller.dispatchEvent(new Event("scrollend"));
+      });
+      expect(harness.getState().followingTail).toBe(true);
+      expect(harness.getScrollTop()).toBe(2100);
+      expect(harness.getSaved()).toBeNull();
+
+      // Genuine >24px upward scroll while content grows must still detach and save reading anchor.
+      harness.setScrollHeight(3000); // floor = 2400
+      harness.setScrollTop(2000); // 100px above pre-growth floor 2100 (> 24px)
+      act(() => {
+        harness.scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, bubbles: true }));
+        harness.scroller.dispatchEvent(new Event("scroll"));
+        harness.fireResize();
+        harness.scroller.dispatchEvent(new Event("scrollend"));
+      });
+      expect(harness.getState().followingTail).toBe(false);
+      expect(harness.getScrollTop()).toBe(2000);
+      expect(harness.getSaved()).not.toBeNull();
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("ignores passive shrink-then-grow scrollTop clamping with no reader intent, yet detaches on real wheel scroll during floor change", async () => {
+    const harness = setupUseChatScrollHarness(null);
+    try {
+      const baseProps: HarnessProps = {
+        order: ["node-0", "node-1"],
+        lastKey: "node-1",
+        lastIsUser: false,
+        submissionId: null,
+        steeringId: null,
+        running: false,
+        tailEndIndex: null,
+        tailHydrating: false,
+      };
+      await harness.render(baseProps);
+      expect(harness.getScrollTop()).toBe(1400);
+      expect(harness.getState().followingTail).toBe(true);
+
+      // Layout shrinks (clamping scrollTop 1400 -> 500) then grows (floor -> 1600) before the
+      // queued scroll event fires, with ZERO reader input.
+      harness.setScrollHeight(1100); // floor = 500 -> clamps scrollTop
+      harness.setScrollTop(500);
+      harness.setScrollHeight(2200); // floor = 1600 before scroll event runs
+      act(() => {
+        harness.scroller.dispatchEvent(new Event("scroll"));
+        harness.scroller.dispatchEvent(new Event("scrollend"));
+      });
+      expect(harness.getState().followingTail).toBe(true);
+      expect(harness.getScrollTop()).toBe(1600);
+      expect(harness.getSaved()).toBeNull();
+
+      // If the reader genuinely wheels upward during a floor change, it must detach.
+      harness.setScrollHeight(2400); // floor = 1800
+      harness.setScrollTop(1200);
+      act(() => {
+        harness.scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true }));
+        harness.scroller.dispatchEvent(new Event("scroll"));
+        harness.scroller.dispatchEvent(new Event("scrollend"));
+      });
+      expect(harness.getState().followingTail).toBe(false);
+      expect(harness.getScrollTop()).toBe(1200);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("ignores residual scroller events before a cold session opens, and flushes pending near-bottom return on unmount", async () => {
+    const initialSaved: ChatScrollPosition = { anchorKey: "missing", anchorTop: 0, scrollTop: 950 };
+    const harness = setupUseChatScrollHarness(initialSaved);
+    try {
+      // Mount cold (displayReady: false) with residual scrollTop=0 from previous session clamping.
+      harness.setScrollHeight(600);
+      harness.setScrollTop(0);
+      await harness.render({
+        displayReady: false,
+        order: [],
+        lastKey: null,
+        lastIsUser: false,
+        submissionId: null,
+        steeringId: null,
+        running: false,
+        tailEndIndex: null,
+        tailHydrating: false,
+      });
+
+      // Residual scroll event on shared resident scroller before displayReady must not start sampling or clobber savedScroll.
+      act(() => {
+        harness.scroller.dispatchEvent(new Event("scroll"));
+        vi.advanceTimersByTime(500);
+      });
+      expect(harness.getSaved()).toEqual(initialSaved);
+
+      // History arrives -> displayReady flips true -> restores saved mid-history scrollTop=950 (not clobbered 0).
+      harness.setScrollHeight(2000); // floor = 1400
+      await harness.render({
+        displayReady: true,
+        order: ["node-0", "node-1"],
+        lastKey: "node-1",
+        lastIsUser: false,
+        submissionId: null,
+        steeringId: null,
+        running: false,
+        tailEndIndex: null,
+        tailHydrating: false,
+      });
+      expect(harness.getScrollTop()).toBe(950);
+      expect(harness.getState().followingTail).toBe(false);
+
+      // Reader scrolls back down near bottom (floor - 10px, inside 24px follow threshold) and
+      // immediately switches sessions (unmounts) BEFORE the 500ms sampling timer fires.
+      harness.setScrollTop(1390);
+      act(() => {
+        harness.scroller.dispatchEvent(new Event("scroll"));
+      });
+      // Unmount before 500ms timer fires -> flushForDetach must clear the stale savedScroll!
+      await harness.cleanup();
+      expect(harness.getSaved()).toBeNull();
+    } finally {
+      harness.scroller.remove();
     }
   });
 });

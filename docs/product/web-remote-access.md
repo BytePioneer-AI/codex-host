@@ -11,7 +11,7 @@
 | [同一 Wi-Fi](#同一-wi-fi) | 在家或办公室，临时连接 | 无 | 否（HTTP） | 同一网络的设备 | 页面点击启用 |
 | [Tailscale HTTPS](#tailscale-https推荐) | 只有自己的设备，跨网络使用（推荐） | 手机和电脑都装 Tailscale | 是 | tailnet 策略允许的设备 | 页面点击启用 |
 | [Tailscale IP](#tailscale-ip) | 已有 Tailscale，暂未开启 HTTPS | 手机和电脑都装 Tailscale | Tailscale 网络加密，Web 本身是 HTTP | tailnet 策略允许的设备 | 页面点击启用 |
-| [Relay 中转](#relay-中转) | 跨网络使用，手机不装 App | 官方中转，或自备 Relay、域名和公网 443；电脑自动申请证书 | 是，TLS 在电脑上解开 | 互联网上的任何人 | 连接设备页选择官方或自建中转并启用 |
+| [Relay 中转](#relay-中转) | 跨网络使用，手机不装 App | 官方中转，或自建 Relay v2（支持域名或纯 IP，无需独占 443） | 是，端到端加密，仅在电脑解密 | 互联网上的任何人 | 远程访问页选择官方或自建中转并启用 |
 | [Cloudflare Tunnel](#cloudflare-tunnel) | 有 Cloudflare 域名，手机不想装 App | 域名、`cloudflared` | 是 | 互联网上的任何人 | 命令行 |
 | [Tailscale Funnel](#tailscale-funnel) | 手机不装 Tailscale，也没有域名 | 电脑装 Tailscale，策略允许 Funnel | 是 | 互联网上的任何人 | 命令行 |
 | [nginx](#nginx) | 已有证书和反向代理 | nginx、域名、证书 | 是 | 取决于 DNS 和防火墙 | 配置文件 |
@@ -85,6 +85,8 @@ codexhost web pair --public-url https://code.example.com --trusted-proxy 127.0.0
 
 > **HTTP 不加密。** 内容以明文传输，只在你信任的网络中使用。
 
+**只接受本地网络。** 监听所有网卡时，Web 只接受来自本机、局域网（`10/8`、`172.16/12`、`192.168/16`、链路本地）、经本机 Tailscale 地址到达的 Tailscale 设备，以及 IPv6 唯一本地 / 链路本地地址的直连；其他公网地址在认证前即返回 403，说明改用加密中转、Tailscale 或 `--public-url`。`100.64.0.0/10` 同时被 Tailscale 和运营商级 NAT 使用，只有在 `tailscale status` 报告的本机 Tailscale 地址上收到的连接才算 Tailscale；网卡上的其他 `100.64.0.0/10` 地址和公网 IP 都不出现在连接地址中。codexhost 中转、`--trusted-proxy` 列出的代理和本机回环上的隧道不受影响。确需让公网设备直连时，配置 `--public-url`。该选项只影响链接、二维码和公网直连准入，不会启用 TLS：使用 `https://` 地址时，须在 Web 前部署 TLS 终止的反向代理或隧道（见下文[使用自己的域名或隧道](#使用自己的域名或隧道)），否则该地址无法连接；同时 Web 的 HTTP 端口会接受公网设备并以明文传输令牌，应只对代理开放该端口（例如让 Web 只监听 `127.0.0.1`）。
+
 前台 Web 不能在页面上更改监听地址，可以使用已有地址或 Tailscale HTTPS。
 
 ### Tailscale HTTPS（推荐）
@@ -121,6 +123,20 @@ Web 本身走 HTTP，由 Tailscale 网络加密传输。能开启 HTTPS 时优�
 
 ### Relay 中转
 
+codexhost 当前支持 **Relay v2（轻量端到端加密，推荐）** 与 **Relay v1（TLS 透传，兼容旧版）** 双轨并存：
+
+#### Relay v2（单域名 E2EE + 按版本加载，推荐）
+
+- **零电脑证书、任意小机可自建**：电脑通过单个固定 WebSocket 入口注册（Ed25519 挑战签名），不再为每台电脑申请独立子域和公网 TLS 证书，开启后立即就绪；支持挂在 Cloudflare、现有 Nginx/Caddy 或非 443 端口后。自建部署见 [自建中转（Relay v2）](self-hosted-relay.md#relay-v2-部署go-单二进制推荐)。
+- **固定入口与防白屏加载**：手机扫码链接格式为 `https://<入口域名>/#v=2&relay=<中转地址>&host=<电脑ID>&key=<访问令牌>`，`#` 后参数仅保留在浏览器本地、不会发给中转服务器，并在读取后立即从地址栏清除。浏览器与电脑完成 1-RTT 端到端加密握手（P-256 ECDH + PSK HKDF-SHA256 + AES-256-GCM）并拿到电脑版本号后，优先按版本号从 CDN 秒拉匹配的前端静态资源并缓存；若该版本未发布（如本地开发版）或未配置 CDN，则透明回退经加密隧道从电脑拉取并缓存，确保前后端始终同版本且消除拉包白屏。
+- **跨电脑 Peer 互联**：添加远程主机时可直接粘贴 Relay v2 连接链接（`transportKind: "relay-v2"`），本机通过本地环回桥接透明走端到端加密隧道，无需远端主机具备公网子域证书。
+- **本地 / 内网 / Tailscale 独立不变**：本地、局域网与 Tailscale 访问仍直接加载本机页面与原生 HTTP，不经过任何中转或外部入口。
+- **后续规划（Phase 2，协议字段已预留）**：
+  - 多区域节点目录（`GET /v2/regions` 及 `/v2/info` 中预留的 `regions` 字段、电脑注册预留的 `region` 字段）；
+  - **社区贡献中转节点**：允许社区成员用单二进制贡献闲置小机分担流量并降低国内延迟。社区节点严格无状态且**不托管前端网页**（始终由官方固定入口提供静态壳），仅转发端到端加密密文；官方维护自动探活剔除故障/被墙节点，并在设置页提供明确开关让用户选择「仅使用官方节点」或「允许社区贡献节点（中转仅可见来源 IP 与流量元数据，不可见任何业务内容）」。
+
+#### Relay v1（兼容旧版，TLS 透传）
+
 已认证访问统计与原始网络连接分开：Web 在访问令牌/登录 Cookie 校验通过或已认证 WebSocket 升级时，才通过签名控制连接向 Relay 确认对应的转发连接；同一连接每个 UTC 日最多确认一次，跨日须再次出现已认证请求。Relay 使用自身观测的来源 IP，不信任浏览器的转发头；报告不包含令牌、Cookie、请求路径或内容。未认证的扫描和 ACME 验证不计入已认证访问，旧版本及历史连接不作认证推断。没有报告能力的旧 Relay 仍能连接，报告失败也不阻断登录；总流量继续包含所有转发字节。已认证连接数不等于用户数或登录操作次数。
 
 电脑主动连接 Relay，手机通过 `https://<地址名>.<中转域名>/` 访问，不需要安装额外 App。Relay 转发加密字节，TLS 在电脑上的 Web 进程解开，不新开本地监听端口。公网 443 上的 Let's Encrypt 证书签发已验证可用。用自己的域名和服务器部署中转，见[自建中转](self-hosted-relay.md)。示例从源码通过 `docker compose up -d --build` 部署，只需一条 `*.example.com` 通配 DNS 指向服务器和公网可直达的 TCP 443，无需开放 80 或额外证书工具。控制地址默认 `relay.example.com`，由中转自动申请及续期 Let's Encrypt 证书；账户密钥、证书私钥和证书保存在容器 `/data` 的持久卷中，重启复用。Let's Encrypt 有频率限制，不要反复删除卷；已有证书时可选成对提供 `--cert/--key`。电脑地址可自选为 `<name>.example.com`，留空时使用 `<id>.example.com`。已有记录（如 `www`、根域）照常使用，通配只覆盖没有单独记录的子域；默认电脑地址使用 26 位公钥派生 ID；自选名称时需避开已有的独立 DNS 记录。Cloudflare 必须选“仅 DNS”；只在 IPv6 同样可达时添加 AAAA 记录。
@@ -156,7 +172,7 @@ Web 本身走 HTTP，由 Tailscale 网络加密传输。能开启 HTTPS 时优�
 | 参数 | 作用 | 注意 |
 | --- | --- | --- |
 | `--host 127.0.0.1` | Web 只监听本机，由代理转发 | Web 的 HTTP 端口不要对公网开放 |
-| `--public-url https://code.example.com` | 让链接和二维码使用这个地址 | 只影响地址显示，不会自动信任代理 |
+| `--public-url https://code.example.com` | 让链接和二维码使用这个地址，并允许公网设备直连 | 不会自动信任代理；未配置时公网直连在认证前被拒绝 |
 | `--trusted-proxy 127.0.0.1` | 指定**直接连接 Web 的代理 IP** | 不要填浏览器、域名或上游 CDN 的地址 |
 
 `codexhost web` 会把这些参数保存到 Web 数据目录的 `service.json`，后续启动沿用。配置后，页面在“其他连接方式”中显示“公开地址”，并优先选中它。
@@ -397,7 +413,7 @@ Web 的 HTTP/1.1 空闲保持时间为 120 秒，本机、局域网、Tailscale�
 
 ### 地址规则
 
-- **`--public-url`：** 只接受 `http`、`https` 的根地址（可带端口和结尾 `/`），不允许用户信息、路径、查询或片段，无效值使启动失败。HTTP 可用，但以明文传输。它只用于链接和二维码，不会成为可信代理、同源白名单或本机访问。
+- **`--public-url`：** 只接受 `http`、`https` 的根地址（可带端口和结尾 `/`），不允许用户信息、路径、查询或片段，无效值使启动失败。HTTP 可用，但以明文传输。它用于链接和二维码，并允许公网设备直连（未配置时公网直连在认证前被拒绝）；不会成为可信代理、同源白名单或本机访问。
 - **参数来源：** 后台 Web 读取保存的设置，不沿用 Web 环境变量。源码入口 `npm start web -- --public-url ...`、`node preview.mjs --public-url ...` 和直接入口 `node app/server.mjs --public-url ...` 支持参数或 `CODEXHOST_WEB_PUBLIC_URL`，命令行优先；preview 在清理环境前把环境变量转成参数。`--trusted-proxy` 接受逗号分隔的多个 IP；直接入口也接受 `CODEXHOST_WEB_TRUSTED_PROXIES`，preview 使用命令行参数。
 - **页面默认选择：** 公开地址、已启用的官方或自建中转（准备中也选中对应卡片以显示状态）、Funnel、Serve HTTPS、Tailscale IP、局域网、虚拟网卡。没有可用入口时优先预览局域网候选地址，否则显示 HTTPS 设置。同一方式有多个地址时提供下拉选择。
 - **终端地址顺序：** 公开地址、启动输出时已连接的中转地址、Funnel、Serve HTTPS、Tailscale IP、局域网；只有没有其他地址时才显示虚拟网卡。

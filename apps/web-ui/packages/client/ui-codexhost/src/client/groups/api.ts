@@ -4,6 +4,7 @@
  */
 import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import type { ModelCatalog } from "@deepseek-ai/dsh-api-remotes/client";
+import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import {
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_CANCEL_WAKE_METHOD,
@@ -25,51 +26,53 @@ import {
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
-  ROLES_LIST_METHOD,
-  harnessInspectionSchema,
-  type AgentRole,
-  type HarnessPermissionMode,
-  type GroupAttachment,
-  type GroupsAddMemberParams,
-  type GroupsAddMemberResult,
-  type GroupsCancelWakeParams,
-  type GroupsCancelWakeResult,
-  type GroupsCreateParams,
-  type GroupsCreateResult,
-  type GroupsDeleteParams,
-  type GroupsDeleteResult,
-  type GroupsGetParams,
-  type GroupsGetResult,
-  type GroupsInspectCwdParams,
-  type GroupsInspectCwdResult,
-  type GroupsInspectMemberConfigParams,
-  type GroupsInspectMemberConfigResult,
-  type GroupsListParams,
-  type GroupsListResult,
-  type GroupsPostMessageParams,
-  type GroupsPostMessageResult,
-  type GroupsReadMemoryParams,
-  type GroupsReadMemoryResult,
-  type GroupsReadMessagesParams,
-  type GroupsReadMessagesResult,
-  type GroupsRebindMemberParams,
-  type GroupsRebindMemberResult,
-  type GroupsRemoveMemberParams,
-  type GroupsRemoveMemberResult,
-  type GroupsResetMemberParams,
-  type GroupsResetMemberResult,
-  type GroupsResetMembersResult,
-  type GroupsStopParams,
-  type GroupsStopResult,
-  type GroupsUpdateMemberConfigParams,
-  type GroupsUpdateMemberConfigResult,
-  type GroupsUpdateMemberParams,
-  type GroupsUpdateMemberResult,
-  type GroupsUpdateMemoryParams,
-  type GroupsUpdateMemoryResult,
-  type GroupsUpdateParams,
-  type GroupsUpdateResult,
-  type RolesListResult,
+} from "@codexhost/shared-contracts/group-chat";
+import { ROLES_LIST_METHOD } from "@codexhost/shared-contracts/roles";
+import type {
+  AgentRole,
+  HarnessInspection,
+  HarnessPermissionMode,
+  GroupAttachment,
+  GroupsAddMemberParams,
+  GroupsAddMemberResult,
+  GroupsCancelWakeParams,
+  GroupsCancelWakeResult,
+  GroupsCreateParams,
+  GroupsCreateResult,
+  GroupsDeleteParams,
+  GroupsDeleteResult,
+  GroupsGetParams,
+  GroupsGetResult,
+  GroupsInspectCwdParams,
+  GroupsInspectCwdResult,
+  GroupsInspectMemberConfigParams,
+  GroupsInspectMemberConfigResult,
+  GroupsListParams,
+  GroupsListResult,
+  GroupsPostMessageParams,
+  GroupsPostMessageResult,
+  GroupsReadMemoryParams,
+  GroupsReadMemoryResult,
+  GroupsReadMessagesParams,
+  GroupsReadMessagesResult,
+  GroupsRebindMemberParams,
+  GroupsRebindMemberResult,
+  GroupsRemoveMemberParams,
+  GroupsRemoveMemberResult,
+  GroupsResetMemberParams,
+  GroupsResetMemberResult,
+  GroupsResetMembersResult,
+  GroupsStopParams,
+  GroupsStopResult,
+  GroupsUpdateMemberConfigParams,
+  GroupsUpdateMemberConfigResult,
+  GroupsUpdateMemberParams,
+  GroupsUpdateMemberResult,
+  GroupsUpdateMemoryParams,
+  GroupsUpdateMemoryResult,
+  GroupsUpdateParams,
+  GroupsUpdateResult,
+  RolesListResult,
 } from "@codexhost/shared-contracts";
 
 export const GROUP_REQUEST_TIMEOUT_MS = 15_000;
@@ -85,6 +88,11 @@ let attachmentsUploadEnabled = true;
 /** Override the Group Chat RPC transport (e.g. Codex Desktop Host IPC instead of Web HTTP). */
 export function setGroupRpcTransport(transport: GroupRpcTransport | undefined): void {
   customTransport = transport;
+}
+
+/** Whether a custom non-HTTP Group Chat RPC transport is installed. */
+export function hasCustomGroupRpcTransport(): boolean {
+  return customTransport !== undefined;
 }
 
 /** Enable or disable HTTP attachment uploads (disabled in hosts without Web upload routes). */
@@ -368,17 +376,15 @@ export const groupsApi = {
     refresh: boolean,
     hostId?: string,
   ): Promise<readonly HarnessPermissionMode[] | undefined> {
-    const inspection = harnessInspectionSchema.parse(
-      await groupCall(
-        "codexhost/harness/inspect",
-        {
-          harnessId,
-          ...(cwd ? { cwd } : {}),
-          ...(refresh ? { refresh: true } : {}),
-          ...(hostId ? { hostId } : {}),
-        },
-        READ_CALL_OPTIONS,
-      ),
+    const inspection = await groupCall<HarnessInspection>(
+      "codexhost/harness/inspect",
+      {
+        harnessId,
+        ...(cwd ? { cwd } : {}),
+        ...(refresh ? { refresh: true } : {}),
+        ...(hostId ? { hostId } : {}),
+      },
+      READ_CALL_OPTIONS,
     );
     return inspection.status === "ready" ? (inspection.permissionModes?.modes ?? []) : undefined;
   },
@@ -439,5 +445,46 @@ export const groupsApi = {
       params,
       READ_CALL_OPTIONS,
     );
+  },
+  async searchSessions(
+    query: string,
+    signal: AbortSignal,
+    hostId?: string,
+  ): Promise<readonly { readonly sessionId: SessionId; readonly snippet: string }[]> {
+    const request: { query: string; hostId?: string } = {
+      query,
+      ...(hostId !== undefined ? { hostId } : {}),
+    };
+    if (customTransport !== undefined) {
+      const value = await customTransport<{
+        items?: readonly { readonly sessionId: SessionId; readonly snippet: string }[];
+      }>("session/search", { request });
+      return Array.isArray(value?.items) ? value.items : [];
+    }
+    const response = await fetch("api/session/search", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json" },
+      signal,
+      body: JSON.stringify({
+        type: "client-request",
+        rpcId: randomUUID(),
+        method: "session/search",
+        payload: { args: { request } },
+      }),
+    });
+    if (!response.ok) return [];
+    const envelope = (await response.json()) as {
+      result?:
+        | {
+            ok: true;
+            value: {
+              items?: readonly { readonly sessionId: SessionId; readonly snippet: string }[];
+            };
+          }
+        | { ok: false };
+    };
+    if (!envelope.result || !envelope.result.ok) return [];
+    return Array.isArray(envelope.result.value?.items) ? envelope.result.value.items : [];
   },
 };

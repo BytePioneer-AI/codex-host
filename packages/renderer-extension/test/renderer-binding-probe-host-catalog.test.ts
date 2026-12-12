@@ -48,6 +48,8 @@ const testState = vi.hoisted(() => ({
   sendButton: null as unknown as HTMLButtonElement,
   renderedModelViews: [] as RendererModelControlView[],
   selectAgent: null as null | Parameters<typeof RendererComposerDom.mountComposerAgentControl>[4],
+  selectRole: null as null | ((roleSlug: string) => void),
+  showSwitchFailure: vi.fn(),
   refreshModels: null as null | (() => void),
   selectPermissionMode: null as null | ((permissionModeId: string) => void),
   renderedPermissionMode: null as
@@ -98,8 +100,11 @@ vi.mock("../src/renderer-composer-dom.js", async (importOriginal) => {
       const createPicker = () => {
         const picker = {
           root: { isConnected: true },
-          setRoles: vi.fn(),
+          setRoles: vi.fn((roles: readonly unknown[], select: (roleSlug: string) => void) => {
+            testState.selectRole = roles.length ? select : null;
+          }),
           setSettingsEntry: vi.fn(),
+          showSwitchFailure: testState.showSwitchFailure,
         };
         testState.mountedPickers.push(picker);
         return picker;
@@ -296,6 +301,7 @@ function installFakeBrowser(): void {
   testState.sendButton = sendButton;
   testState.renderedModelViews = [];
   testState.selectAgent = null;
+  testState.selectRole = null;
   testState.refreshModels = null;
   testState.selectPermissionMode = null;
   testState.renderedPermissionMode = null;
@@ -2655,14 +2661,21 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
 
   /** A probe on one local Host whose Model client reports background availability changes. */
   async function installChangeNotifyingProbe(
-    inspect: (request: { harnessId: string; refresh?: boolean }) => Promise<unknown>,
+    inspect: (request: {
+      harnessId: string;
+      refresh?: boolean;
+      purpose?: string;
+    }) => Promise<unknown>,
     overrides: {
       listHarnessPlugins?: typeof listHarnessPlugins;
       getHarnessEnablement?: () => Promise<unknown>;
       inspectCodexStatus?: (request: { refresh?: boolean }) => Promise<unknown>;
+      sendDesktopSurfaceRequest?: () => Promise<unknown>;
     } = {},
+    prepareDraft?: () => void,
   ) {
     installFakeBrowser();
+    prepareDraft?.();
     let notifyChanged: ((harnessId: string, directoryChanged?: boolean) => void) | undefined;
     const client = {
       listHarnessPlugins,
@@ -2701,6 +2714,30 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
     };
   }
 
+  function prepareLocalRoleDraft(
+    selectRole: (draftId: string, role: { slug: string } | null) => void = () => {},
+  ) {
+    testState.modelTarget = ["default", "client-new-thread:role"];
+    Object.assign(testState.editor, { focus: () => {} });
+    Object.assign(testState.composer, {
+      __reactFiber$draft: {
+        memoizedProps: { value: { navigationType: "PUSH", location: { pathname: "/" } } },
+      },
+    });
+    const route = {
+      hostId: "local",
+      manager: { sendRequest: async () => ({ threads: [] }) },
+      policy: { hostId: "local", scopedCreation: true, selectRole },
+    };
+    Object.assign(window, {
+      document,
+      __codexhostHostRoutingV1: {
+        forComposer: () => route,
+        forHost: (hostId: string) => (hostId === "local" ? route : null),
+      },
+    });
+  }
+
   it("rebuilds the Host execution directory and discards inspections for a disabled Harness", async () => {
     const plugin = { id: "claude-code", name: "Claude Code", version: "1" };
     let enabled = true;
@@ -2734,6 +2771,112 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
     notifyChanged(true);
     await vi.waitFor(() => expect(availability()).toBe("ready"));
     expect(inspect).toHaveBeenCalledTimes(2);
+  });
+
+  it("reapplies the bound Role's model and Thinking after its Harness is re-enabled", async () => {
+    const plugin = { id: "claude-code", name: "Claude Code", version: "1" };
+    const role = {
+      slug: "reviewer",
+      name: "Reviewer",
+      harnessId: plugin.id,
+      model: "role-model",
+      thinkingOptionId: "high",
+      avatar: "builtin:reviewer-otter",
+    };
+    const inspection = readyInspection("default-model");
+    const ref = harnessModelRefSchema.parse({ id: role.model });
+    const high = harnessThinkingOptionIdSchema.parse("high");
+    const low = harnessThinkingOptionIdSchema.parse("low");
+    const catalog = {
+      ...inspection.catalog,
+      models: [
+        ...inspection.catalog.models,
+        { ref, label: role.model, supportedThinkingOptionIds: [low, high] },
+      ],
+      thinkingOptions: [
+        { id: low, label: "Low" },
+        { id: high, label: "High" },
+      ],
+      defaultThinkingOptionId: low,
+    };
+    inspection.capabilities.configuration.selectThinkingOption = true;
+    let enabled = true;
+    const { availability, notifyChanged } = await installChangeNotifyingProbe(
+      async () => ({ ...inspection, catalog }),
+      {
+        listHarnessPlugins: async () => ({ plugins: enabled ? [plugin] : [] }),
+        sendDesktopSurfaceRequest: async () => ({ roles: [role] }),
+      },
+      prepareLocalRoleDraft,
+    );
+    await vi.waitFor(() => {
+      expect(availability()).toBe("ready");
+      expect(testState.selectRole).not.toBeNull();
+    });
+    testState.selectRole?.(role.slug);
+    const expectRoleConfiguration = () =>
+      expect(testState.renderedModelViews.at(-1)).toMatchObject({
+        status: "ready",
+        selected: ref,
+        selectedThinkingOptionId: high,
+      });
+    await vi.waitFor(expectRoleConfiguration);
+
+    enabled = false;
+    notifyChanged(true);
+    await vi.waitFor(() => {
+      expect(availability()).toBeUndefined();
+      expect(testState.renderedModelViews.at(-1)?.status).toBe("idle");
+    });
+    enabled = true;
+    notifyChanged(true);
+    await vi.waitFor(expectRoleConfiguration);
+  });
+
+  it("loads the restored Role's catalog when a replacement invalidates its pending inspection", async () => {
+    const plugin = { id: "claude-code", name: "Claude Code", version: "1" };
+    const role = {
+      slug: "reviewer",
+      name: "Reviewer",
+      harnessId: plugin.id,
+      model: "role-model",
+      avatar: "builtin:reviewer-otter",
+    };
+    const replacement = { ...role, slug: "broken", name: "Broken" };
+    const inspection = readyInspection(role.model);
+    const pending = Promise.withResolvers<ReturnType<typeof readyInspection>>();
+    const initialCatalog = vi.fn(() => pending.promise);
+    const { availability } = await installChangeNotifyingProbe(
+      async ({ purpose }) => {
+        if (purpose !== "availability" && initialCatalog.mock.calls.length === 0)
+          return initialCatalog();
+        return inspection;
+      },
+      {
+        listHarnessPlugins: async () => ({ plugins: [plugin] }),
+        sendDesktopSurfaceRequest: async () => ({ roles: [role, replacement] }),
+      },
+      () =>
+        prepareLocalRoleDraft((_draftId, selected) => {
+          if (selected?.slug === replacement.slug) throw new Error("Draft routing is unavailable");
+        }),
+    );
+    await vi.waitFor(() => {
+      expect(availability()).toBe("ready");
+      expect(testState.selectRole).not.toBeNull();
+    });
+    testState.selectRole?.(role.slug);
+    await vi.waitFor(() => expect(initialCatalog).toHaveBeenCalledOnce());
+    expect(testState.renderedModelViews.at(-1)?.status).toBe("loading");
+    testState.selectRole?.(replacement.slug);
+    await vi.waitFor(() => expect(testState.showSwitchFailure).toHaveBeenCalledOnce());
+    pending.resolve(inspection);
+    await vi.waitFor(() =>
+      expect(testState.renderedModelViews.at(-1)).toMatchObject({
+        status: "ready",
+        selected: { id: role.model },
+      }),
+    );
   });
 
   it("queues directory changes independently on a replacement connection", async () => {

@@ -90,3 +90,106 @@ it("does not leave completionUnread set when api-session/status(id, false) races
   list.set(makeList(false, true));
   expect(status()).toMatchObject({ running: false, completionUnread: false });
 });
+
+it("does not allocate retainInfo observers across idle catalog sessions during status publication", () => {
+  const ids = Array.from({ length: 200 }, (_, i) => SessionId(`catalog-${i}`));
+  const byId = Object.fromEntries(
+    ids.map((id) => [
+      id,
+      {
+        id,
+        running: false,
+        agentAvailable: true,
+        displayTitle: `Session ${id}`,
+        retainedBy: {},
+        blank: false,
+        updatedAt: 1,
+      },
+    ]),
+  );
+  const list = createSnapshotStore<SessionListState>({
+    ids,
+    phase: "ready",
+    projectionsBySession: {},
+    byId,
+  });
+  const retainInfoCalls: SessionId[] = [];
+  const ctx = new Context();
+  ctx.provide("remote", { $on: () => () => {} } as Context["remote"]);
+  new UiSession(ctx, {
+    list,
+    retainInfo: (id: SessionId) => {
+      retainInfoCalls.push(id);
+      return createSnapshotStore<SessionRetainInfo>({ referenceCount: 0, retainedBy: {} });
+    },
+    binding: () => undefined,
+  } as unknown as ISessions);
+  expect(retainInfoCalls).toEqual([]);
+});
+
+it("uses retainSnapshot in isMain without allocating retainInfo observers during background status transitions", () => {
+  const ids = Array.from({ length: 50 }, (_, i) => SessionId(`bg-${i}`));
+  const mainId = ids[0]!;
+  let emitRemoteStatus: ((sessionId: SessionId, running: boolean) => void) | undefined;
+  const byId = Object.fromEntries(
+    ids.map((id) => [
+      id,
+      {
+        id,
+        running: true,
+        agentAvailable: true,
+        displayTitle: `Session ${id}`,
+        retainedBy: {},
+        blank: false,
+        updatedAt: 1,
+      },
+    ]),
+  );
+  const list = createSnapshotStore<SessionListState>({
+    ids,
+    phase: "ready",
+    projectionsBySession: {},
+    byId,
+  });
+  const retainInfoCalls: SessionId[] = [];
+  const retainSnapshotCalls: SessionId[] = [];
+  const ctx = new Context();
+  ctx.provide("remote", {
+    $on: (event: string, listener: (sessionId: SessionId, running: boolean) => void) => {
+      if (event === "api-session/status") emitRemoteStatus = listener;
+      return () => {};
+    },
+  } as Context["remote"]);
+  const ui = new UiSession(ctx, {
+    list,
+    retainInfo: (id: SessionId) => {
+      retainInfoCalls.push(id);
+      return createSnapshotStore<SessionRetainInfo>({ referenceCount: 0, retainedBy: {} });
+    },
+    retainSnapshot: (id: SessionId): SessionRetainInfo => {
+      retainSnapshotCalls.push(id);
+      return id === mainId
+        ? { referenceCount: 1, retainedBy: { mainView: 1 } }
+        : { referenceCount: 0, retainedBy: {} };
+    },
+    binding: () => undefined,
+  } as unknown as ISessions);
+
+  for (const id of ids) {
+    emitRemoteStatus?.(id, false);
+  }
+
+  // mainId raced with list update but retainSnapshot detected mainView -> not marked unread.
+  expect(ui.sessionStatus.getSnapshot().get(mainId)).toMatchObject({
+    running: false,
+    completionUnread: false,
+  });
+  // Other background sessions transition to unread normally.
+  expect(ui.sessionStatus.getSnapshot().get(ids[1]!)).toMatchObject({
+    running: false,
+    completionUnread: true,
+  });
+  // Zero persistent retainInfo observers were created across all 50 status transitions.
+  expect(retainInfoCalls).toEqual([]);
+  expect(retainSnapshotCalls.length).toBeGreaterThanOrEqual(ids.length);
+});

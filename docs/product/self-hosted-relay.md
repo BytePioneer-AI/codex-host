@@ -1,8 +1,219 @@
 # 自建中转
 
-给自己的 codexhost Web 搭一个中转，手机不用装 App。中转只转发加密字节，手机的 TLS 在电脑上解开；控制地址的证书由中转自动申请和续期。完整参数见 [Relay README](../../packages/remote-relay/README.md)。
+给自己的 codexhost Web 搭一个中转，手机不用装 App。中转只转发加密字节，不解密业务数据。
 
-自建中转需要自己的域名，不支持只用 IP。没有域名时，推荐用 [Tailscale](web-remote-access.md#tailscale-https推荐) 或官方中转；能接受 Cloudflare 看到内容时，也可以用 [Cloudflare Tunnel](web-remote-access.md#cloudflare-tunnel)。
+codexhost 当前支持两代自建中转：
+- **Relay v2（推荐，Go 静态单二进制）**：无需 Node.js、无需通配域名 `*.example.com`、无需独占 443 端口；可直接挂在现有 Nginx/Caddy、Cloudflare 或 NAT 非 443 端口后，内置固定入口端到端加密（E2EE）网页壳，256–512 MB 内存的小型服务器即可流畅运行。
+- **Relay v1（兼容旧版，Node.js TLS 透传）**：需要独立域名与通配解析并独占公网 443，由电脑自行申请公网 TLS 证书；适合兼容尚未升级的旧客户端。
+
+## Relay v2 部署（预编译 Go 单二进制，推荐）
+
+源码位于 `services/relay-v2/`（独立 `go.mod`，内嵌 `web-shell/`），每次 GitHub Release 自动附带 Linux `amd64` / `arm64` 约 8 MB 的静态单二进制——**零 Docker、零 Go、零 `git clone`**，内存占用约 20–30 MB RSS。
+
+### 最快开始：一键脚本安装（Linux）
+
+SSH 登录 Linux 服务器，运行一条命令即可自动下载二进制、配置 `systemd` 后台常驻并打印配对链接（重复运行可平滑升级，保留已有密钥与证书）：
+
+```bash
+# 纯 IP 无域名（默认自签 TLS，监听 TCP 18443；请在防火墙/云安全组放行 TCP 18443）
+curl -fsSL https://raw.githubusercontent.com/BytePioneer-AI/codex-host/main/services/relay-v2/install.sh | sudo bash
+
+# 有域名，挂在 Nginx / Caddy / Cloudflare 反向代理后（监听 127.0.0.1:8080）
+curl -fsSL https://raw.githubusercontent.com/BytePioneer-AI/codex-host/main/services/relay-v2/install.sh | sudo bash -s -- --domain relay.example.com
+```
+
+脚本支持 `--port <端口>`、`--public-url <地址>`、`--version <版本>`、`--data-dir <目录>` 等参数（完整源码见 [`services/relay-v2/install.sh`](../../services/relay-v2/install.sh)）。如果希望手动逐步控制每一步，可按下方手动部署步骤操作。
+
+### 手动部署：第一步：下载预编译单二进制
+
+SSH 登录 Linux 服务器，直接下载最新预编译静态二进制（非 root 用户在命令前加 `sudo`）：
+
+```bash
+# x86_64 (amd64)；ARM64 服务器将 amd64 替换为 arm64
+curl -fsSL https://github.com/BytePioneer-AI/codex-host/releases/latest/download/codexhost-relay-v2-linux-amd64 -o /usr/local/bin/codexhost-relay-v2
+chmod +x /usr/local/bin/codexhost-relay-v2
+```
+
+### 场景 A：有域名，挂在现有 Nginx / Caddy / Cloudflare 后（无需独占 443）
+
+**1. 创建并启动 `systemd` 服务**（将 `relay.example.com` 替换为你的域名；仅监听本机 `127.0.0.1:8080`，状态持久化在 `/var/lib/codexhost-relay-v2`）：
+
+```bash
+cat <<'EOF' > /etc/systemd/system/codexhost-relay-v2.service
+[Unit]
+Description=CodexHost Relay v2
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+StateDirectory=codexhost-relay-v2
+ExecStart=/usr/local/bin/codexhost-relay-v2 --listen 127.0.0.1:8080 --data-dir /var/lib/codexhost-relay-v2 --public-url https://relay.example.com
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl daemon-reload
+systemctl enable --now codexhost-relay-v2
+```
+
+如需临时前台运行验证，可直接执行：
+
+```bash
+codexhost-relay-v2 \
+  --listen 127.0.0.1:8080 \
+  --data-dir /var/lib/codexhost-relay-v2 \
+  --public-url https://relay.example.com
+```
+
+**2. 配置反向代理**，将 `/` 与 WebSocket 路径（`/v2/host`、`/v2/connect/*`、`/v2/accept/*`、`/v2/standby/*`）转发到 `127.0.0.1:8080`；`/healthz` 可用于健康检查，`/v2/info` 返回协议信息。
+
+最小 Nginx 示例：
+
+```nginx
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    '' close;
+}
+
+server {
+    listen 443 ssl;
+    server_name relay.example.com;
+    ssl_certificate /path/to/fullchain.pem;
+    ssl_certificate_key /path/to/privkey.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+    }
+}
+```
+
+最小 Caddy 示例（自动签发 HTTPS 证书并原生支持 WebSocket）：
+
+```text
+relay.example.com {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+**3. 打印配对链接：**
+
+```bash
+codexhost-relay-v2 link \
+  --data-dir /var/lib/codexhost-relay-v2 \
+  --public-url https://relay.example.com
+```
+
+### 场景 B：纯 IP 无域名（自签证书 + SPKI Pin）
+
+无需域名，直接监听公网非 443 端口（默认 TCP `18443`）：
+
+1. 在服务器防火墙和云安全组放行 **TCP 18443** 端口。
+2. 创建并启动 `systemd` 服务（或直接前台运行 `codexhost-relay-v2 --listen :18443 --data-dir /var/lib/codexhost-relay-v2 --tls-self-signed`）：
+
+```bash
+cat <<'EOF' > /etc/systemd/system/codexhost-relay-v2.service
+[Unit]
+Description=CodexHost Relay v2 (Self-Signed TLS)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+StateDirectory=codexhost-relay-v2
+ExecStart=/usr/local/bin/codexhost-relay-v2 --listen :18443 --data-dir /var/lib/codexhost-relay-v2 --tls-self-signed
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl daemon-reload
+systemctl enable --now codexhost-relay-v2
+```
+
+3. 打印带证书指纹（`pin`）的配对链接（将 `<your-server-ip>` 替换为公网 IP）：
+
+```bash
+codexhost-relay-v2 link \
+  --data-dir /var/lib/codexhost-relay-v2 \
+  --tls-self-signed \
+  --public-url https://<your-server-ip>:18443
+```
+
+> 纯 IP 自签模式无需额外静态 CDN 即可开箱即用：当手机浏览器在自签证书来源下无法启用 Service Worker 时，内置引导壳会自动切换为纯加密隧道（No-SW）模式，通过端到端加密隧道直接拉取前端资源；首次访问在浏览器确认信任自签证书即可。
+
+### 在电脑端填入配对链接
+
+`link` 命令会打印 `https://relay.example.com#accessKey=chrv2_...`（自签模式附带 `&pin=...`）。在电脑端打开 **「远程访问」**（或 **「设置 → 远程访问」**），选择 **「自建加密中转」**，中转模式保持 **「远程访问 v2（推荐）」**，把该链接直接粘贴到 **「中转地址或配对链接」**（系统会自动拆分地址、访问密钥与证书指纹），点击 **「启用中转」** 即可立即连接；电脑不再需要申请公网 TLS 证书。
+
+### 访问保护、升级与运维说明
+
+- **访问保护**：默认自动生成并持久化 `chrv2_` 访问密钥（`/var/lib/codexhost-relay-v2/access-key`，`0600` 权限；Docker 部署位于 `/data/access-key`），未经授权的电脑无法注册；仅在完全内网或由外部网关控制准入时才使用 `--open`。
+- **单二进制升级**：重新执行第一步的 `curl` 命令替换 `/usr/local/bin/codexhost-relay-v2`，再运行 `systemctl restart codexhost-relay-v2` 即可，数据目录中的访问密钥和自签证书不受影响。
+- **静态前端与按版本 CDN**：二进制默认内置 E2EE 引导壳；可通过 `--cdn-base-url` 指定按电脑版本号托管的前端静态资源基址（找不到对应版本、未配置 CDN 或浏览器处于自签 No-SW 模式时，自动回退经加密隧道从电脑拉取），也可通过 `--web-dir` 覆盖内置目录。
+- **连接限额**：可通过 `--max-conns` 限制总 WebSocket 连接数、通过 `--max-clients-per-host` 限制单台电脑的并发客户端数。
+- **优雅重启（Drain）**：发送 `SIGTERM` / `SIGINT` 时，中转会先向在线电脑与客户端广播 `drain` 通知并拒收新连接（`503`），等待客户端平滑重连后再退出。
+
+<details>
+<summary>备选方式：Docker Compose 部署</summary>
+
+仓库提供多阶段最小镜像 [`services/relay-v2/Dockerfile`](../../services/relay-v2/Dockerfile)（`FROM scratch`，非 root 用户 `65532:65532` 运行，数据持久化在 `/data`）及两份 Compose 模板：
+
+```sh
+git clone https://github.com/BytePioneer-AI/codex-host.git /opt/codexhost
+cd /opt/codexhost/services/relay-v2
+
+# 场景 A：有域名，使用 compose.yaml（默认监听 127.0.0.1:8080，可通过 RELAY_BIND / RELAY_PORT 调整）
+docker compose up -d --build
+docker compose run --rm relay link \
+  --data-dir /data \
+  --public-url https://relay.example.com
+
+# 场景 B：纯 IP 无域名，使用 compose.self-signed.yaml（默认映射 TCP 18443，可通过 RELAY_PORT 调整）
+docker compose -f compose.self-signed.yaml up -d --build
+docker compose -f compose.self-signed.yaml run --rm relay link \
+  --data-dir /data \
+  --tls-self-signed \
+  --public-url https://<your-server-ip>:18443
+```
+
+如将 Docker 命名卷 `relay-v2-data` 改为宿主机目录挂载，需确保该目录对 UID/GID `65532` 可写。
+
+</details>
+
+<details>
+<summary>备选方式：从源码编译（go build）</summary>
+
+需要 Go 1.24+，可本地编译或交叉编译为静态单二进制：
+
+```sh
+git clone https://github.com/BytePioneer-AI/codex-host.git /opt/codexhost
+cd /opt/codexhost/services/relay-v2
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+  go build -trimpath -ldflags="-s -w" \
+  -o /usr/local/bin/codexhost-relay-v2 ./cmd/codexhost-relay-v2
+```
+
+</details>
+
+---
+
+## Relay v1 部署（兼容旧版，Node.js TLS 透传）
+
+完整参数见 [Relay README](../../packages/remote-relay/README.md)。
+
+Relay v1 需要自己的域名，不支持只用 IP。没有域名时，推荐用 Relay v2、[Tailscale](web-remote-access.md#tailscale-https推荐) 或官方中转；能接受 Cloudflare 看到内容时，也可以用 [Cloudflare Tunnel](web-remote-access.md#cloudflare-tunnel)。
 
 ## 部署
 

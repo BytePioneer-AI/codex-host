@@ -16,6 +16,7 @@ const entries = [
     entry: "src/production-entry.ts",
     format: "iife",
     outfile: "dist/production.js",
+    minify: true,
     define: builtinRoleAvatarsDefine,
   },
   {
@@ -25,7 +26,7 @@ const entries = [
     define: builtinRoleAvatarsDefine,
   },
   { entry: "src/audit-entry.ts", format: "iife", outfile: "dist/contract-audit.js" },
-  { entry: "src/console-entry.ts", format: "iife", outfile: "dist/console.js" },
+  { entry: "src/console-entry.ts", format: "iife", outfile: "dist/console.js", minify: true },
   {
     entry: "src/web-settings-entry.ts",
     format: "iife",

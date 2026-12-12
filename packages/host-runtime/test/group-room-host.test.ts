@@ -1140,6 +1140,7 @@ it("rebinds a member seat while preserving identity, clearing old queued wakes, 
       roleSnapshot: { slug: role.slug, name: role.name },
       joinedAtSeq: reviewer!.joinedAtSeq,
       threadId: "replacement-codex-thread",
+      formerThreadIds: [reviewer!.threadId],
       harnessId: "codex",
       lastRosterVersion: 0,
       lastDeliveredSeq: 3,
@@ -1161,7 +1162,18 @@ it("rebinds a member seat while preserving identity, clearing old queued wakes, 
     previousThreadId: "replacement-codex-thread",
     awakened: false,
     room: { rosterVersion: initialRosterVersion + 2 },
-    member: { threadId: reviewer!.threadId, harnessId: "pi", lastDeliveredSeq: 3 },
+    member: {
+      threadId: reviewer!.threadId,
+      formerThreadIds: ["replacement-codex-thread"],
+      harnessId: "pi",
+      lastDeliveredSeq: 3,
+    },
+  });
+  const roomFile = path.join(fixture.mappingStoreDirectory, "groups", `${roomId}.json`);
+  expect(JSON.parse(readFileSync(roomFile, "utf8")).members[0]).toMatchObject({
+    memberId: reviewer!.memberId,
+    threadId: reviewer!.threadId,
+    formerThreadIds: ["replacement-codex-thread"],
   });
 
   // Finish the old Thread's private Turn: its queued room wake MUST have been cleared.
@@ -1200,6 +1212,7 @@ it("rebinds a member seat while preserving identity, clearing old queued wakes, 
       roleSnapshot: { slug: role.slug, name: role.name },
       joinedAtSeq: reviewer!.joinedAtSeq,
       threadId: replacementPiThread,
+      formerThreadIds: ["replacement-codex-thread", reviewer!.threadId],
       harnessId: "pi",
       lastRosterVersion: 0,
       lastDeliveredSeq: 1,
@@ -1500,6 +1513,7 @@ it("resets member sessions in place: keeps seat identity, sidebar choice, cursor
       room: { roomId: room.roomId, rosterVersion: rosterVersionBefore + 1, memoryVersion: 1 },
       member: {
         memberId: reviewer!.memberId,
+        formerThreadIds: [reviewerThread],
         handle: reviewer!.handle,
         displayName: reviewer!.displayName,
         roleSlug: role.slug,
@@ -1597,7 +1611,10 @@ it("resets member sessions in place: keeps seat identity, sidebar choice, cursor
     ]);
     expect(reportedThreads[0]!.threadId).not.toBe(result.member.threadId);
     expect(created).toHaveLength(createdBeforeGuards + 2);
-    expect((await seat()).threadId).toBe(result.member.threadId);
+    expect(await seat()).toMatchObject({
+      threadId: result.member.threadId,
+      formerThreadIds: [reviewerThread],
+    });
 
     // Room-wide reset walks the seats in order: running members are skipped, other failures are
     // reported, removed members are left alone, and the result carries the latest room snapshot.
@@ -1669,6 +1686,7 @@ it("resets member sessions in place: keeps seat identity, sidebar choice, cursor
       showInSidebar: true,
       lastRosterVersion: 0,
       threadId: expect.stringContaining("thread-reset-"),
+      formerThreadIds: [idle!.threadId],
     });
     expect(
       batch.room.members.find((member) => member.memberId === idle!.memberId)?.threadId,
@@ -3023,6 +3041,7 @@ it("guards stale turn commits and compaction markers with binding generations an
       expect(m.lastMemoryVersion).toBe(1);
     });
 
+    host.threadCompacted(threadU);
     await host.post({
       roomId,
       content: `${formatGroupMemberMentionLink("a", member!.memberId)} steady state after ABA`,
@@ -4410,6 +4429,7 @@ it("auto-rebinds group members on cross-harness handoff, delivers role + handoff
     roleSnapshot: { slug: role.slug, name: role.name },
     showInSidebar: false,
     threadId: handedOff.threadId,
+    formerThreadIds: [worker.threadId],
     harnessId: "claude-code",
     lastRosterVersion: 0,
     lastMemoryVersion: 0,
@@ -4717,12 +4737,29 @@ it("migrates queued pending wakes to the target Thread and excludes prior-thread
     expect(outcome.failures).toEqual([]);
     expect(outcome.reboundGroups).toHaveLength(1);
 
+    const formerSource = await host.rebindThreadsForHandoff({
+      sourceThreadId: memberA.threadId,
+      targetThread: { threadId: "target-thread-unseated", harnessId: "claude-code" },
+    });
+    expect(formerSource).toEqual({ reboundGroups: [], failures: [] });
+
     await vi.waitFor(() => expect(delivered).toHaveLength(1));
     expect(delivered[0]?.threadId).toBe("target-thread-migrated");
     expect(delivered[0]?.context).toContain("MemberB broadcast");
     expect(delivered[0]?.context).toContain("queued before handoff");
     // MemberA's own reply from its old thread (seq 2) must NOT be redelivered as unread.
     expect(delivered[0]?.context).not.toContain("MemberA old-thread reply");
+    await host.post({
+      roomId: room.roomId,
+      content: "new wake",
+      targetMemberIds: [memberA.memberId],
+    });
+    await vi.waitFor(() =>
+      expect(delivered.map(({ threadId }) => threadId)).toEqual([
+        "target-thread-migrated",
+        "target-thread-migrated",
+      ]),
+    );
   } finally {
     host.close();
   }
@@ -6005,6 +6042,8 @@ it("preserves memberId identity during CLI/turn dedup, serializes dedup inside r
   >();
   let memoryOnlyRoomId: string | null = null;
   const wrappedStore = {
+    listGroupRoomIds: async () => [...(await rawStore.listGroupRoomIds()), ...memoryRooms.keys()],
+    readFormerGroupSeatThreads: rawStore.readFormerGroupSeatThreads.bind(rawStore),
     listGroupRooms: async () => {
       const diskRooms = await rawStore.listGroupRooms();
       return [...diskRooms, ...memoryRooms.values().map((r) => structuredClone(r))];
@@ -6959,7 +6998,12 @@ it("suppresses failure notices when a single member turn fails after turn/interr
 });
 
 it("tags group turn completions with roomId, suppresses [[NO_REPLY]], and keeps 1:1 turns unrouted", async () => {
-  const { fixture, create, post, started, answer } = await setup();
+  const { fixture, create, post, started, answer } = await setup({
+    onDelegationApi: (registration) => {
+      registration.setTurnNotificationFilter?.(() => true);
+      return undefined;
+    },
+  });
   const events: ClientChannelEvent[] = [];
   const stop = fixture.host.clientEvents.subscribe((event) => events.push(event));
   try {
@@ -6985,14 +7029,14 @@ it("tags group turn completions with roomId, suppresses [[NO_REPLY]], and keeps 
         }),
       );
     });
-    expect(events).toContainEqual(
-      expect.objectContaining({
-        type: "changed",
-        threadId: piMember.threadId,
-        method: "turn/completed",
-        groupNotificationPending: true,
-      }),
+    const groupChanged = events.find(
+      (event) =>
+        event.type === "changed" &&
+        event.threadId === piMember.threadId &&
+        event.method === "turn/completed",
     );
+    expect(groupChanged).toMatchObject({ groupNotificationPending: true });
+    expect(groupChanged).not.toHaveProperty("delegationNotificationSuppressed");
 
     // 2. Group-awakened silent [[NO_REPLY]] -> group-turn-notification with silent: true.
     events.length = 0;
@@ -7025,6 +7069,7 @@ it("tags group turn completions with roomId, suppresses [[NO_REPLY]], and keeps 
     expect(directChanged).not.toHaveProperty("groupRoomId");
     expect(directChanged).not.toHaveProperty("groupNotificationPending");
     expect(directChanged).not.toHaveProperty("groupNotificationSuppressed");
+    expect(directChanged).toHaveProperty("delegationNotificationSuppressed", true);
     expect(events.some((event) => event.type === "group-turn-notification")).toBe(false);
 
     // 4. Group-awakened failed turn -> non-silent group-turn-notification with roomId and failed: true.

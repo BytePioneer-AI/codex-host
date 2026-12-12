@@ -61,33 +61,8 @@ function subscribeGroupSidebarRequest(listener: () => void): () => void {
   };
 }
 
-/**
- * Pick the backing Session for a Group Room's right workspace sidebar.
- * Prefers an explicitly requested member thread (when still in the room), then a non-removed
- * member whose cwd matches `room.defaultCwd`, then the first non-removed member.
- */
-export function resolveGroupWorkspaceSessionId(
-  room: GroupRoom | undefined,
-  getSessionCwd: (sessionId: SessionId) => string | undefined,
-  preferredThreadId?: string | undefined,
-): SessionId | undefined {
-  if (room === undefined) return undefined;
-  if (room.remote !== undefined && room.remote.filePreview !== true) return undefined;
-  if (preferredThreadId !== undefined) {
-    const preferredActive = room.members.find(
-      (m) => m.status !== "removed" && m.threadId === preferredThreadId,
-    );
-    if (preferredActive !== undefined) return preferredActive.threadId as SessionId;
-    const preferredAny = room.members.find((m) => m.threadId === preferredThreadId);
-    if (preferredAny !== undefined) return preferredAny.threadId as SessionId;
-  }
-  const activeMembers = room.members.filter((m) => m.status !== "removed");
-  const matchingDefaultCwd = activeMembers.find(
-    (m) => getSessionCwd(m.threadId as SessionId) === room.defaultCwd,
-  );
-  const chosen = matchingDefaultCwd ?? activeMembers[0] ?? room.members[0];
-  return chosen === undefined ? undefined : (chosen.threadId as SessionId);
-}
+import { resolveGroupWorkspaceSessionId } from "./open-file-session.ts";
+export { resolveGroupWorkspaceSessionId };
 
 export interface OpenGroupWorkspaceFileDeps {
   readonly getActiveRoom: () => GroupRoom | undefined;

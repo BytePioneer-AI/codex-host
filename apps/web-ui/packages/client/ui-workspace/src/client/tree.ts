@@ -458,7 +458,14 @@ function visiblePendingKind(kind: string | undefined): SessionPendingInteraction
   }
 }
 
-function delegatedChildrenByParent(list: SessionListState): Map<SessionId, SessionSummary[]> {
+const delegatedChildrenCache = new WeakMap<SessionListState, Map<SessionId, SessionSummary[]>>();
+
+/** Index delegated child sessions by parent id once per SessionListState snapshot. */
+export function delegatedChildrenByParent(
+  list: SessionListState,
+): Map<SessionId, SessionSummary[]> {
+  const cached = delegatedChildrenCache.get(list);
+  if (cached !== undefined) return cached;
   const byParent = new Map<SessionId, SessionSummary[]>();
   for (const summary of Object.values(list.byId)) {
     const parentId = threadTreeParentOf(summary, list);
@@ -468,6 +475,7 @@ function delegatedChildrenByParent(list: SessionListState): Map<SessionId, Sessi
     if (children === undefined) byParent.set(key, [summary]);
     else children.push(summary);
   }
+  delegatedChildrenCache.set(list, byParent);
   return byParent;
 }
 
@@ -616,12 +624,154 @@ export function threadTreeParentOf(
   return host === parentHost ? parentId : null;
 }
 
+const MAX_DEFAULT_FOREST_NODE_CACHE = 8_192;
+const defaultForestNodeCache = new Map<SessionId, SessionNode>();
+const defaultPrunedForestNodeCache = new Map<SessionId, SessionNode>();
+
+function sameRemote(
+  a: WorkspaceView["remote"] | undefined,
+  b: WorkspaceView["remote"] | undefined,
+): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  return (
+    a.hostId === b.hostId &&
+    a.displayName === b.displayName &&
+    a.state === b.state &&
+    a.color === b.color &&
+    a.filePreview === b.filePreview &&
+    a.workspaceFiles === b.workspaceFiles &&
+    a.officePreview === b.officePreview
+  );
+}
+
+function sameThreadReference(
+  a: ThreadReference | undefined,
+  b: ThreadReference | undefined,
+): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  return a.hostId === b.hostId && a.threadId === b.threadId && a.title === b.title;
+}
+
+function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function sameNodeArray(a: readonly SessionNode[], b: readonly SessionNode[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function sameSessionNodeOwnFields(a: SessionNode, b: SessionNode): boolean {
+  return (
+    a.id === b.id &&
+    a.title === b.title &&
+    a.cwd === b.cwd &&
+    a.blank === b.blank &&
+    a.pendingInteraction === b.pendingInteraction &&
+    a.running === b.running &&
+    a.runningSubagentCount === b.runningSubagentCount &&
+    a.completed === b.completed &&
+    a.pinned === b.pinned &&
+    a.archived === b.archived &&
+    a.updatedAt === b.updatedAt &&
+    a.serverDescendantCount === b.serverDescendantCount &&
+    sameRemote(a.remote, b.remote) &&
+    sameThreadReference(a.reference, b.reference)
+  );
+}
+
+function sameTreeInfo(
+  a: ThreadTreeInfo<SessionNode> | undefined,
+  b: ThreadTreeInfo<SessionNode> | undefined,
+): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  return (
+    a.depth === b.depth &&
+    a.parentId === b.parentId &&
+    a.descendantCount === b.descendantCount &&
+    a.unarchivedDescendantCount === b.unarchivedDescendantCount &&
+    a.updatedAt === b.updatedAt &&
+    a.activity.running === b.activity.running &&
+    a.activity.pendingInteraction === b.activity.pendingInteraction &&
+    a.activity.completed === b.activity.completed &&
+    sameStringArray(a.descendantIds, b.descendantIds) &&
+    sameNodeArray(a.children, b.children)
+  );
+}
+
+function reconcileForestNodes(
+  roots: SessionNode[],
+  cache: Map<SessionId, SessionNode>,
+  pruneAbsent: boolean,
+): SessionNode[] {
+  const seen = pruneAbsent ? new Set<SessionId>() : undefined;
+  const reconcile = (node: SessionNode): SessionNode => {
+    seen?.add(node.id);
+    const info = node.tree;
+    let candidate = node;
+    if (info !== undefined && info.children.length > 0) {
+      let anyChildReplaced = false;
+      const children = info.children.map((child) => {
+        const reconciledChild = reconcile(child);
+        if (reconciledChild !== child) anyChildReplaced = true;
+        return reconciledChild as typeof child;
+      });
+      if (anyChildReplaced) {
+        candidate = { ...node, tree: { ...info, children } };
+      }
+    }
+    const previous = cache.get(candidate.id);
+    if (
+      previous !== undefined &&
+      sameSessionNodeOwnFields(previous, candidate) &&
+      sameTreeInfo(previous.tree, candidate.tree)
+    ) {
+      // Refresh recency when using bounded default caches.
+      if (!pruneAbsent) {
+        cache.delete(candidate.id);
+        cache.set(candidate.id, previous);
+      }
+      return previous;
+    }
+    cache.delete(candidate.id);
+    cache.set(candidate.id, candidate);
+    return candidate;
+  };
+  const reconciled = roots.map(reconcile);
+  if (seen !== undefined) {
+    for (const id of cache.keys()) {
+      if (!seen.has(id)) cache.delete(id);
+    }
+  } else if (cache.size > MAX_DEFAULT_FOREST_NODE_CACHE) {
+    let excess = cache.size - MAX_DEFAULT_FOREST_NODE_CACHE;
+    for (const id of cache.keys()) {
+      if (excess <= 0) break;
+      cache.delete(id);
+      excess -= 1;
+    }
+  }
+  return reconciled;
+}
+
 /** Build once across Workspaces so children follow their root's group. */
 export function deriveThreadForest(
   list: SessionListState,
   rowState: SessionRowState,
   statuses: SessionStatuses,
   hiddenSessionIds?: ReadonlySet<string>,
+  previousNodes?: Map<SessionId, SessionNode>,
 ): SessionNode[] {
   const archived = new Set(rowState.archivedSessionIds);
   const pinned = new Set(rowState.pinnedSessionIds);
@@ -652,9 +802,12 @@ export function deriveThreadForest(
     const summary = list.byId[row.id];
     return summary === undefined ? null : threadTreeParentOf(summary, list);
   });
-  return hiddenSessionIds && hiddenSessionIds.size > 0
-    ? pruneThreadTree(forest, (node) => !node.pinned && hiddenSessionIds.has(node.id))
+  const pruned = Boolean(hiddenSessionIds && hiddenSessionIds.size > 0);
+  const result = pruned
+    ? pruneThreadTree(forest, (node) => !node.pinned && hiddenSessionIds!.has(node.id))
     : forest;
+  const cache = previousNodes ?? (pruned ? defaultPrunedForestNodeCache : defaultForestNodeCache);
+  return reconcileForestNodes(result, cache, previousNodes !== undefined);
 }
 
 /**

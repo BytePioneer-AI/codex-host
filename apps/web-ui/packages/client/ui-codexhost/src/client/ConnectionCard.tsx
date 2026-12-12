@@ -6,14 +6,24 @@ import {
   IconCheckOutlineRegular,
   IconChevronDownOutlineRegular,
   IconCopyOutlineRegular,
+  IconRightUpOutlineRegular,
   IconShieldOutlineRegular,
   Menu,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
-import type { WebAccessState, WebNetworkAccessUrl } from "@codexhost/shared-contracts";
+import type {
+  WebAccessState,
+  WebNetworkAccessUrl,
+  WebRelayProtocol,
+} from "@codexhost/shared-contracts";
 import { useConnectDevicesAdapter } from "./connect-devices-host-adapter.ts";
 import { QrCode } from "./QrCode.tsx";
 import { RelayControl } from "./RelayControl.tsx";
+import {
+  buildRelayV2AccessLink,
+  formatRelayV2LinkDisplay,
+  type WebRelaySetSettings,
+} from "./relay-v2-link.ts";
 import { SelfHostedRelayHelp } from "./SelfHostedRelayHelp.tsx";
 import css from "./ConnectDevicesSection.module.css";
 
@@ -58,17 +68,18 @@ export function ConnectionCard({
   onEnable,
   onRelay,
   onRefresh,
+  onOpenV2Migration,
+  v2MigrationPeerHint,
   t,
 }: {
   data: WebAccessState;
   busy: boolean;
   restarting: boolean;
   onEnable: (method: "direct" | "https") => void;
-  onRelay: (
-    enabled: boolean,
-    settings?: { name?: string; invite?: string; kind?: "official" | "self-hosted"; host?: string },
-  ) => void;
+  onRelay: (enabled: boolean, settings?: WebRelaySetSettings) => void;
   onRefresh: () => void;
+  onOpenV2Migration?: (() => void) | undefined;
+  v2MigrationPeerHint?: string | undefined;
   t: Translate;
 }): ReactNode {
   const adapter = useConnectDevicesAdapter();
@@ -81,11 +92,15 @@ export function ConnectionCard({
     ),
   ];
   const [chosenMethod, setMethod] = useState<Kind>();
+  const [chosenProtocol, setChosenProtocol] = useState<WebRelayProtocol>();
   // An enabled relay is shown while it prepares, before its address becomes usable.
   const isRelay = (kind: Kind) => kind === "relay" || kind === "self-hosted-relay";
   const relayOn =
     relay !== undefined &&
     (relay.enabled || (relay.state.status === "off" && relay.state.reason !== undefined));
+  const activeRelayProtocol: WebRelayProtocol = relay?.enabled
+    ? (relay.state.protocol ?? relay.protocol ?? "v1")
+    : (chosenProtocol ?? relay?.protocol ?? "v2");
   const method =
     (chosenMethod !== undefined && isRelay(chosenMethod) && relay === undefined
       ? undefined
@@ -105,11 +120,37 @@ export function ConnectionCard({
     entry.kind === "relay" ? method === relayMethod : entry.kind === method,
   );
   const selected = choices.find((entry) => entry.url === selectedUrl) ?? choices[0];
+  const relayV2Connected =
+    isRelay(method) &&
+    relay !== undefined &&
+    method === relayMethod &&
+    relay.state.status === "connected" &&
+    (relay.state.protocol === "v2" || relay.protocol === "v2");
+  const relayV2EntryUrl = relayV2Connected
+    ? (selected?.url ??
+      (relay.state.status === "connected" ? relay.state.url : undefined) ??
+      relay.v2OfficialWebEntryUrl)
+    : undefined;
   const ready =
     !restarting &&
-    selected !== undefined &&
-    networkUrls.some((entry) => entry.url === selected.url);
-  const link = ready ? `${selected.url}#token=${secret}` : undefined;
+    (relayV2Connected
+      ? relayV2EntryUrl !== undefined
+      : selected !== undefined && networkUrls.some((entry) => entry.url === selected.url));
+  const link = !ready
+    ? undefined
+    : relayV2Connected && relayV2EntryUrl !== undefined && relay.state.status === "connected"
+      ? buildRelayV2AccessLink({
+          entryUrl: relayV2EntryUrl,
+          relayUrl:
+            relay.state.relayUrl ??
+            (relay.kind === "official" ? relay.v2OfficialUrl : relay.v2CustomUrl),
+          hostId: relay.state.hostId,
+          secret,
+          pin: relay.kind === "self-hosted" ? relay.v2CustomPin : undefined,
+        })
+      : selected !== undefined
+        ? `${selected.url}#token=${secret}`
+        : undefined;
   const revealed = link !== undefined && revealedLink === link;
   const hint = ready ? HINT[method] : undefined;
   const https = method === "tailscale-https";
@@ -158,7 +199,13 @@ export function ConnectionCard({
   };
 
   const routeHost = (kind: Kind): string | undefined => {
-    if (isRelay(kind)) return kind === "relay" ? relay?.officialHost : relay?.customHost;
+    if (isRelay(kind)) {
+      if (kind === "relay") return undefined;
+      if (activeRelayProtocol === "v2") {
+        return relay?.v2CustomUrl ?? relay?.customHost;
+      }
+      return relay?.customHost;
+    }
     const shown =
       kind === "tailscale-https" && tailscaleChosen
         ? selected
@@ -297,9 +344,13 @@ export function ConnectionCard({
               key={method}
               kind={method === "relay" ? "official" : "self-hosted"}
               relay={relay}
+              protocol={activeRelayProtocol}
+              onProtocolChange={setChosenProtocol}
               busy={busy}
               onChange={onRelay}
               onRefresh={onRefresh}
+              onOpenV2Migration={onOpenV2Migration}
+              v2MigrationPeerHint={v2MigrationPeerHint}
               t={t}
             />
           )}
@@ -390,7 +441,7 @@ export function ConnectionCard({
               )}
             </div>
           )}
-          {selected !== undefined && (
+          {(selected !== undefined || (relayV2Connected && link !== undefined)) && (
             <div className={css.addressBlock}>
               {ready && !isRelay(method) && hint === undefined && (
                 <p className={css.ready}>
@@ -399,7 +450,21 @@ export function ConnectionCard({
                 </p>
               )}
               <div className={css.addressRow}>
-                {choices.length > 1 ? (
+                {relayV2Connected && link !== undefined ? (
+                  <a
+                    aria-label={t("connectDevices.relay.openLink")}
+                    className={`${css.input} ${css.relayAccessLink}`}
+                    href={link}
+                    target="_blank"
+                    rel="noreferrer"
+                    title={t("connectDevices.relay.openLink")}
+                  >
+                    <span className={css.relayAccessLinkText}>
+                      {formatRelayV2LinkDisplay(link)}
+                    </span>
+                    <IconRightUpOutlineRegular size={14} />
+                  </a>
+                ) : choices.length > 1 && selected !== undefined ? (
                   <Menu
                     open={addressMenu}
                     onClose={() => setAddressMenu(false)}
@@ -429,14 +494,14 @@ export function ConnectionCard({
                       setSelectedUrl(url);
                     }}
                   />
-                ) : (
+                ) : selected !== undefined ? (
                   <input
                     aria-label={t("connectDevices.address")}
                     className={css.input}
                     value={new URL(selected.url).host}
                     readOnly
                   />
-                )}
+                ) : null}
                 {link !== undefined && (
                   <Button
                     variant="primary"
@@ -467,7 +532,11 @@ export function ConnectionCard({
               </div>
             </div>
           )}
-          {method === "self-hosted-relay" && relay !== undefined && <SelfHostedRelayHelp t={t} />}
+          {method === "self-hosted-relay" &&
+            relay !== undefined &&
+            activeRelayProtocol !== "v2" && (
+              <SelfHostedRelayHelp t={t} protocol={activeRelayProtocol} />
+            )}
         </div>
       </div>
       {extras.length > 0 && (

@@ -107,11 +107,10 @@ import { deriveActivityView } from "../activity-view.ts";
 import { threadTreeOrderSource, workspaceTreeMembers } from "../thread-tree-order.ts";
 import { ActivityFilterIcon, ActivityViewList } from "./ActivityViewList.tsx";
 import { ThreadTreeViewProvider, useThreadTreeView } from "./ThreadTreeView.tsx";
-import { ProjectRowItem, SearchResultItem, SessionNodeItem } from "./Rows.tsx";
+import { ProjectRowItem, type RowDragProps, SearchResultItem, SessionNodeItem } from "./Rows.tsx";
 import { ProjectDefaultHarnessDialog } from "./ProjectDefaultHarnessDialog.tsx";
 import { ThreadTreeRows } from "./ThreadTreeControls.tsx";
 import { AnimatedRows } from "./AnimatedRows.tsx";
-import { useRelativeTimeNow } from "./relative-time-clock.ts";
 import { navigateSidebar, syncSidebarTabStop } from "./sidebar-keyboard.ts";
 import { PinnedSection, type SectionDragInteraction } from "./PinnedSection.tsx";
 import { SessionListError } from "./SessionListError.tsx";
@@ -126,6 +125,7 @@ import {
   type SectionMovePayload,
 } from "./section-dnd.ts";
 import { useFinePointer, useSectionDrag } from "./use-section-drag.ts";
+import { touchWorkspaceDropHalf } from "./use-touch-workspace-drag.ts";
 import { projectMoveTargets } from "../session-actions/project-move.ts";
 import {
   APPLY_HOST_SCOPE_WORKSPACE_SELECTION_EVENT,
@@ -353,6 +353,183 @@ interface WorkspaceDragState {
   over: { id: WorkspaceId; half: "before" | "after" } | null;
 }
 
+interface StableRowDragMeta {
+  readonly accountKey: string;
+  readonly sessionId: SessionId;
+  readonly pinned: boolean;
+  readonly blank: boolean;
+  readonly canLocalReorder: boolean;
+  readonly canSectionDragRow: boolean;
+  readonly canProjectDragRow: boolean;
+}
+
+interface StableRowDragHandlers {
+  readonly start: () => void;
+  readonly hover: (half: "before" | "after") => void;
+  readonly drop: (half: "before" | "after") => void;
+  readonly end: (copied?: boolean) => void;
+}
+
+interface CachedStableRowDrag {
+  readonly mode: "local" | "sectionOrProject";
+  readonly canDrag: boolean | undefined;
+  readonly active: boolean;
+  readonly marker: "before" | "after" | null;
+  readonly value: RowDragProps;
+}
+
+interface StableRowDragContext {
+  readonly drag: DragState | null;
+  readonly sectionDrag: ReturnType<typeof useSectionDrag>;
+  readonly dropCommitted: RefObject<boolean>;
+  readonly setDrag: Dispatch<SetStateAction<DragState | null>>;
+  readonly setProjectDrag?: Dispatch<
+    SetStateAction<{ sessionId: SessionId; over: WorkspaceId | null } | null>
+  >;
+  readonly commitDrag: (activeDrag: DragState, over: NonNullable<DragState["over"]>) => void;
+}
+
+/**
+ * Stabilize per-row `RowDragProps` identity so `SessionNodeItem`'s `React.memo`
+ * comparator (`prev.drag === next.drag`) stays valid during idle renders and
+ * session selection switches. Callbacks read latest drag/row metadata through
+ * refs and are allocated once per row key.
+ */
+function useStableRowDragRegistry(
+  context: StableRowDragContext,
+  liveById: SessionListState["byId"],
+) {
+  const ctxRef = useRef(context);
+  ctxRef.current = context;
+  const metaRef = useRef(new Map<string, StableRowDragMeta>());
+  const handlersRef = useRef(new Map<string, StableRowDragHandlers>());
+  const cacheRef = useRef(new Map<string, CachedStableRowDrag>());
+
+  useEffect(() => {
+    for (const [key, meta] of metaRef.current) {
+      if (liveById[meta.sessionId] === undefined) {
+        metaRef.current.delete(key);
+        handlersRef.current.delete(key);
+        cacheRef.current.delete(key);
+      }
+    }
+  }, [liveById]);
+
+  const getHandlers = (key: string): StableRowDragHandlers => {
+    let handlers = handlersRef.current.get(key);
+    if (handlers !== undefined) return handlers;
+    handlers = {
+      start: () => {
+        const meta = metaRef.current.get(key);
+        if (meta === undefined) return;
+        const ctx = ctxRef.current;
+        if (meta.canProjectDragRow) {
+          ctx.setProjectDrag?.({ sessionId: meta.sessionId, over: null });
+        }
+        if (meta.canLocalReorder) {
+          (ctx.dropCommitted as { current: boolean }).current = false;
+          ctx.setDrag({
+            accountKey: meta.accountKey,
+            sessionId: meta.sessionId,
+            pinned: meta.pinned,
+            over: null,
+          });
+          if (meta.canSectionDragRow) ctx.sectionDrag.startFromUnsectioned(meta.sessionId);
+          else ctx.sectionDrag.end();
+        } else if (meta.canSectionDragRow) {
+          ctx.sectionDrag.startFromUnsectioned(meta.sessionId);
+        }
+      },
+      hover: (half) => {
+        const meta = metaRef.current.get(key);
+        if (meta === undefined || !meta.canLocalReorder) return;
+        const ctx = ctxRef.current;
+        const normalized = meta.blank ? "after" : half;
+        ctx.sectionDrag.clearHover();
+        ctx.setDrag((current) =>
+          current === null
+            ? current
+            : {
+                ...current,
+                over: { id: meta.sessionId, half: normalized },
+              },
+        );
+      },
+      drop: (half) => {
+        const meta = metaRef.current.get(key);
+        if (meta === undefined || !meta.canLocalReorder) return;
+        const ctx = ctxRef.current;
+        const normalized = meta.blank ? "after" : half;
+        ctx.sectionDrag.end();
+        if (ctx.drag === null) return;
+        ctx.commitDrag(ctx.drag, { id: meta.sessionId, half: normalized });
+      },
+      end: (copied) => {
+        const meta = metaRef.current.get(key);
+        if (meta === undefined) return;
+        const ctx = ctxRef.current;
+        if (meta.canProjectDragRow) ctx.setProjectDrag?.(null);
+        if (meta.canLocalReorder) {
+          const canFinish = ctx.sectionDrag.canFinishLocalDrop(copied);
+          ctx.sectionDrag.end();
+          if (canFinish && ctx.drag?.over) ctx.commitDrag(ctx.drag, ctx.drag.over);
+          else ctx.setDrag(null);
+          (ctx.dropCommitted as { current: boolean }).current = false;
+        } else {
+          ctx.sectionDrag.end();
+        }
+      },
+    };
+    handlersRef.current.set(key, handlers);
+    return handlers;
+  };
+
+  return (
+    key: string,
+    meta: StableRowDragMeta,
+    active: boolean,
+    marker: "before" | "after" | null,
+  ): RowDragProps | undefined => {
+    metaRef.current.set(key, meta);
+    if (!meta.canLocalReorder && !meta.canSectionDragRow && !meta.canProjectDragRow) {
+      cacheRef.current.delete(key);
+      return undefined;
+    }
+    const mode: "local" | "sectionOrProject" = meta.canLocalReorder ? "local" : "sectionOrProject";
+    const canDrag = mode === "sectionOrProject" ? true : undefined;
+    const effectiveActive = mode === "local" ? active : false;
+    const effectiveMarker = mode === "local" ? marker : null;
+    const cached = cacheRef.current.get(key);
+    if (
+      cached !== undefined &&
+      cached.mode === mode &&
+      cached.canDrag === canDrag &&
+      cached.active === effectiveActive &&
+      cached.marker === effectiveMarker
+    ) {
+      return cached.value;
+    }
+    const handlers = getHandlers(key);
+    const value: RowDragProps = {
+      ...(canDrag === undefined ? {} : { canDrag }),
+      start: handlers.start,
+      active: effectiveActive,
+      marker: effectiveMarker,
+      hover: handlers.hover,
+      drop: handlers.drop,
+      end: handlers.end,
+    };
+    cacheRef.current.set(key, {
+      mode,
+      canDrag,
+      active: effectiveActive,
+      marker: effectiveMarker,
+      value,
+    });
+    return value;
+  };
+}
+
 /** Resolve an insertion side across the Workspace header, descendants, and Sessions. */
 function workspaceGroupHalf(e: {
   clientY: number;
@@ -360,6 +537,25 @@ function workspaceGroupHalf(e: {
 }): "before" | "after" {
   const rect = e.currentTarget.getBoundingClientRect();
   return e.clientY < rect.top + rect.height / 2 ? "before" : "after";
+}
+
+/** Resolve the Workspace row under a touch drag pointer, including its session area. */
+function touchWorkspaceDropTarget(input: {
+  readonly tree: HTMLElement | null;
+  readonly clientX: number;
+  readonly clientY: number;
+}): { id: WorkspaceId; half: "before" | "after" } | null {
+  const tree = input.tree;
+  const hit = document.elementFromPoint(input.clientX, input.clientY);
+  const group = hit instanceof Element ? hit.closest<HTMLElement>("[data-sidebar-group]") : null;
+  if (tree === null || group === null || !tree.contains(group)) return null;
+  const id = group.dataset.sidebarGroup as WorkspaceId | undefined;
+  const row = group.querySelector<HTMLElement>("[data-workspace-drag-row]");
+  if (id === undefined || row === null) return null;
+  return {
+    id,
+    half: touchWorkspaceDropHalf(row.getBoundingClientRect(), input.clientY),
+  };
 }
 
 type ScrollBinding = Required<Pick<ComponentProps<typeof AnimatedRows>, "scrollRef" | "onScroll">>;
@@ -638,8 +834,9 @@ function SessionTree({
         : collectHiddenGroupMemberIds(groupRooms),
     [groupRooms, rowState.archivedFilter],
   );
+  const forestCacheRef = useRef(new Map<SessionId, SessionNode>());
   const rawForest = useMemo(
-    () => deriveThreadForest(list, rowState, statuses),
+    () => deriveThreadForest(list, rowState, statuses, undefined, forestCacheRef.current),
     [list, rowState, statuses],
   );
   const forestRoots = useMemo(() => new Map(rawForest.map((node) => [node.id, node])), [rawForest]);
@@ -851,7 +1048,6 @@ function SessionTree({
     groupRooms.length,
     forestRoots,
   ]);
-  const now = useRelativeTimeNow();
   const sessionWindow = (group: GroupNode) =>
     sidebarWindow(
       group.sessions,
@@ -881,6 +1077,17 @@ function SessionTree({
     );
     if (nextOrder !== undefined) setSessionOrder(activeDrag.accountKey, nextOrder);
   };
+  const resolveSessionDragProps = useStableRowDragRegistry(
+    {
+      drag,
+      sectionDrag,
+      dropCommitted: sessionDropCommitted,
+      setDrag,
+      setProjectDrag,
+      commitDrag: commitSessionDrag,
+    },
+    list.byId,
+  );
   const commitWorkspaceDrag = (
     activeDrag: WorkspaceDragState,
     over: NonNullable<WorkspaceDragState["over"]>,
@@ -910,6 +1117,56 @@ function SessionTree({
     ).catch((reason: unknown) => {
       console.warn("workspace reorder rejected:", reason);
     });
+  };
+  const resolveTouchWorkspaceTarget = (
+    workspaceId: WorkspaceId,
+    clientX: number,
+    clientY: number,
+  ): { id: WorkspaceId; half: "before" | "after" } | null => {
+    const target = touchWorkspaceDropTarget({
+      tree: treeBody.current,
+      clientX,
+      clientY,
+    });
+    return target !== null &&
+      canReorderWorkspaces(allWorkspaces, workspaceId, target.id, {
+        sectionOf,
+        parents: reorderParents,
+      })
+      ? target
+      : null;
+  };
+  const beginWorkspaceDrag = (workspaceId: WorkspaceId): void => {
+    workspaceDropCommitted.current = false;
+    setWorkspaceDrag({ workspaceId, over: null });
+  };
+  const moveTouchWorkspaceDrag = (
+    workspaceId: WorkspaceId,
+    clientX: number,
+    clientY: number,
+  ): void => {
+    if (workspaceDropCommitted.current) return;
+    setWorkspaceDrag({
+      workspaceId,
+      over: resolveTouchWorkspaceTarget(workspaceId, clientX, clientY),
+    });
+  };
+  const finishTouchWorkspaceDrag = (
+    workspaceId: WorkspaceId,
+    clientX: number,
+    clientY: number,
+  ): void => {
+    const over = resolveTouchWorkspaceTarget(workspaceId, clientX, clientY);
+    if (over === null) {
+      workspaceDropCommitted.current = true;
+      setWorkspaceDrag(null);
+      return;
+    }
+    commitWorkspaceDrag({ workspaceId, over: null }, over);
+  };
+  const cancelTouchWorkspaceDrag = (): void => {
+    workspaceDropCommitted.current = true;
+    setWorkspaceDrag(null);
   };
   const childrenByParent = useMemo(() => {
     const rendered = new Set(groups.map((group) => group.key));
@@ -1143,8 +1400,7 @@ function SessionTree({
         ? undefined
         : {
             start: () => {
-              workspaceDropCommitted.current = false;
-              setWorkspaceDrag({ workspaceId, over: null });
+              beginWorkspaceDrag(workspaceId);
             },
             end: () => {
               if (!sectioned && workspaceDrag?.over) {
@@ -1154,6 +1410,24 @@ function SessionTree({
               }
               workspaceDropCommitted.current = false;
             },
+            // A sectioned Workspace keeps mouse dragging for moving between
+            // sections; touch dragging only reorders and has no valid drop there.
+            ...(sectioned
+              ? {}
+              : {
+                  touch: {
+                    start: () => {
+                      beginWorkspaceDrag(workspaceId);
+                    },
+                    move: (clientX: number, clientY: number) => {
+                      moveTouchWorkspaceDrag(workspaceId, clientX, clientY);
+                    },
+                    finish: (clientX: number, clientY: number) => {
+                      finishTouchWorkspaceDrag(workspaceId, clientX, clientY);
+                    },
+                    cancel: cancelTouchWorkspaceDrag,
+                  },
+                }),
           };
     const hoverWorkspace =
       workspaceId === undefined || !compatibleDrag
@@ -1176,8 +1450,6 @@ function SessionTree({
       // rows reorder only within their leading pinned block.
       const sameGroupDrag = drag !== null && drag.accountKey === group.key;
       const compatibleTarget = sameGroupDrag && drag.pinned === node.pinned;
-      const normalizeHalf = (half: "before" | "after"): "before" | "after" =>
-        node.blank ? "after" : half;
       const canLocalReorder =
         workspaceId !== undefined && !group.remote && (node.tree?.depth ?? 0) === 0;
       const canSectionDragRow = sectionDrag.canDragRow(node, Boolean(group.remote));
@@ -1188,79 +1460,22 @@ function SessionTree({
         !node.archived &&
         (node.tree?.depth ?? 0) === 0 &&
         nativeThreadIds.has(node.id);
-      const baseDragProps = canLocalReorder
-        ? {
-            start: () => {
-              sessionDropCommitted.current = false;
-              setDrag({
-                accountKey: group.key,
-                sessionId: node.id,
-                pinned: node.pinned,
-                over: null,
-              });
-              if (canSectionDragRow) sectionDrag.startFromUnsectioned(node.id);
-              else sectionDrag.end();
-            },
-            active: compatibleTarget,
-            marker:
-              !sectionDrag.hasSectionTarget && sameGroupDrag && drag.over?.id === node.id
-                ? drag.over.half
-                : null,
-            hover: (half: "before" | "after") => {
-              sectionDrag.clearHover();
-              /* v8 ignore next -- narrowing guard: Rows gates hover on `active`, which is false while the drag state is null. */
-              setDrag((d) =>
-                d === null
-                  ? d
-                  : {
-                      ...d,
-                      over: { id: node.id, half: normalizeHalf(half) },
-                    },
-              );
-            },
-            drop: (half: "before" | "after") => {
-              /* v8 ignore next -- narrowing guard: Rows gates drop on `active`, which is false while the drag state is null. */
-              sectionDrag.end();
-              if (drag === null) return;
-              commitSessionDrag(drag, { id: node.id, half: normalizeHalf(half) });
-            },
-            end: (copied?: boolean) => {
-              const canFinish = sectionDrag.canFinishLocalDrop(copied);
-              sectionDrag.end();
-              if (canFinish && drag?.over) commitSessionDrag(drag, drag.over);
-              else setDrag(null);
-              sessionDropCommitted.current = false;
-            },
-          }
-        : canSectionDragRow || canProjectDragRow
-          ? {
-              canDrag: true,
-              start: () => {
-                if (canSectionDragRow) sectionDrag.startFromUnsectioned(node.id);
-              },
-              active: false,
-              marker: null,
-              hover: () => {},
-              drop: () => {},
-              end: () => {
-                sectionDrag.end();
-              },
-            }
-          : undefined;
-      const dragProps =
-        baseDragProps === undefined || !canProjectDragRow
-          ? baseDragProps
-          : {
-              ...baseDragProps,
-              start: () => {
-                setProjectDrag({ sessionId: node.id, over: null });
-                baseDragProps.start();
-              },
-              end: (copied?: boolean) => {
-                setProjectDrag(null);
-                baseDragProps.end(copied);
-              },
-            };
+      const dragProps = resolveSessionDragProps(
+        `${group.key}:${node.id}`,
+        {
+          accountKey: group.key,
+          sessionId: node.id,
+          pinned: node.pinned,
+          blank: node.blank,
+          canLocalReorder,
+          canSectionDragRow,
+          canProjectDragRow,
+        },
+        compatibleTarget,
+        !sectionDrag.hasSectionTarget && sameGroupDrag && drag.over?.id === node.id
+          ? drag.over.half
+          : null,
+      );
       return (
         <SessionNodeItem
           key={node.id}
@@ -1268,7 +1483,6 @@ function SessionTree({
           showHost={!group.remote && !(workspaceId === undefined && singleRemoteHostScoped)}
           node={node}
           currentId={current}
-          now={now}
           onOpen={open}
           onRenameRequest={onSessionRenameRequest}
           renderSlot={renderSlot}
@@ -1292,6 +1506,7 @@ function SessionTree({
       <div
         key={group.key}
         data-sidebar-group={group.key}
+        data-workspace-drop={workspaceMarker ?? undefined}
         style={{ "--dsh-workspace-indent": `${depth * 12}px` } as CSSProperties}
         className={clsx(
           css.groupSection,
@@ -1661,7 +1876,6 @@ function SessionTree({
           }
           sectionDrag={sectionDrag.interaction}
           currentId={current}
-          now={now}
           showHost={!singleRemoteHostScoped}
           onOpen={open}
           onRenameRequest={onSessionRenameRequest}
@@ -1698,7 +1912,6 @@ function SessionTree({
           onSectionAddProject={onSectionAddProject}
           sectionDrag={sectionRowDrag}
           currentId={current}
-          now={now}
           showHost={!singleRemoteHostScoped}
           onOpen={open}
           onRenameRequest={onSessionRenameRequest}
@@ -1989,13 +2202,17 @@ function FlatList({
         : collectHiddenGroupMemberIds(groupRooms),
     [groupRooms, rowState.archivedFilter],
   );
+  const flatForestCacheRef = useRef(new Map<SessionId, SessionNode>());
   const visibleForestRoots = useMemo(
     () =>
       new Map(
-        deriveThreadForest(list, rowState, statuses, hiddenGroupMemberIds).map((node) => [
-          node.id,
-          node,
-        ]),
+        deriveThreadForest(
+          list,
+          rowState,
+          statuses,
+          hiddenGroupMemberIds,
+          flatForestCacheRef.current,
+        ).map((node) => [node.id, node]),
       ),
     [list, rowState, statuses, hiddenGroupMemberIds],
   );
@@ -2083,7 +2300,16 @@ function FlatList({
     const nextOrder = sessionDragOrder(sessionIds, rows, activeDrag, over, false);
     if (nextOrder !== undefined) setSessionOrder(FLAT_SESSION_ORDER_KEY, nextOrder);
   };
-  const now = useRelativeTimeNow();
+  const resolveFlatDragProps = useStableRowDragRegistry(
+    {
+      drag,
+      sectionDrag,
+      dropCommitted,
+      setDrag,
+      commitDrag,
+    },
+    list.byId,
+  );
   return (
     <div
       className={clsx(css.treeBody, css.wide)}
@@ -2156,7 +2382,6 @@ function FlatList({
           }
           sectionDrag={sectionDrag.interaction}
           currentId={currentId}
-          now={now}
           showHost={!singleRemoteHostScoped}
           onOpen={open}
           onRenameRequest={onSessionRenameRequest}
@@ -2189,7 +2414,6 @@ function FlatList({
           onSectionAddProject={onSectionAddProject}
           sectionDrag={sectionDrag.interaction}
           currentId={currentId}
-          now={now}
           showHost={!singleRemoteHostScoped}
           onOpen={open}
           onRenameRequest={onSessionRenameRequest}
@@ -2286,9 +2510,23 @@ function FlatList({
             <ThreadTreeRows roots={visible.rows} rowKeyOf={(id) => `recent:${id}`}>
               {(node) => {
                 const active = drag !== null;
-                const normalizeHalf = (half: "before" | "after"): "before" | "after" =>
-                  node.blank ? "after" : half;
                 const canSectionDragRow = sectionDrag.canDragRow(node);
+                const dragProps = resolveFlatDragProps(
+                  `recent:${node.id}`,
+                  {
+                    accountKey: FLAT_SESSION_ORDER_KEY,
+                    sessionId: node.id,
+                    pinned: node.pinned,
+                    blank: node.blank,
+                    canLocalReorder: true,
+                    canSectionDragRow,
+                    canProjectDragRow: false,
+                  },
+                  active,
+                  !sectionDrag.hasSectionTarget && active && drag.over?.id === node.id
+                    ? drag.over.half
+                    : null,
+                );
                 return (
                   <SessionNodeItem
                     key={node.id}
@@ -2296,7 +2534,6 @@ function FlatList({
                     node={node}
                     showHost={!singleRemoteHostScoped}
                     currentId={currentId}
-                    now={now}
                     onOpen={open}
                     onRenameRequest={onSessionRenameRequest}
                     renderSlot={renderSlot}
@@ -2307,47 +2544,7 @@ function FlatList({
                           }
                         : undefined
                     }
-                    drag={{
-                      start: () => {
-                        dropCommitted.current = false;
-                        setDrag({
-                          accountKey: FLAT_SESSION_ORDER_KEY,
-                          sessionId: node.id,
-                          pinned: node.pinned,
-                          over: null,
-                        });
-                        if (canSectionDragRow) sectionDrag.startFromUnsectioned(node.id);
-                        else sectionDrag.end();
-                      },
-                      active,
-                      marker:
-                        !sectionDrag.hasSectionTarget && active && drag.over?.id === node.id
-                          ? drag.over.half
-                          : null,
-                      hover: (half) => {
-                        sectionDrag.clearHover();
-                        setDrag((current) =>
-                          current === null
-                            ? current
-                            : {
-                                ...current,
-                                over: { id: node.id, half: normalizeHalf(half) },
-                              },
-                        );
-                      },
-                      drop: (half) => {
-                        sectionDrag.end();
-                        if (drag !== null)
-                          commitDrag(drag, { id: node.id, half: normalizeHalf(half) });
-                      },
-                      end: (copied?: boolean) => {
-                        const canFinish = sectionDrag.canFinishLocalDrop(copied);
-                        sectionDrag.end();
-                        if (canFinish && drag?.over) commitDrag(drag, drag.over);
-                        else setDrag(null);
-                        dropCommitted.current = false;
-                      },
-                    }}
+                    drag={dragProps}
                     useMovingSectionSessions={useMovingSectionSessions}
                     t={t}
                   />
@@ -2693,24 +2890,44 @@ function WorkspaceBrowserContent({
     [cancelPendingOpen, startSession],
   );
   // Archived sessions are not openable: the row stays visible under the
-  // filter but a click explains instead of navigating.
+  // filter but a click explains instead of navigating. Read live deps through
+  // a ref so switching sessions keeps `guardedOpen` identity stable for row memos.
+  const guardedOpenDepsRef = useRef({
+    acknowledgeCompletionsRead,
+    archivedSessionIds,
+    mainSessionId,
+    notifyArchivedNotOpenable,
+    open,
+    panelActive,
+    threadView,
+  });
+  guardedOpenDepsRef.current = {
+    acknowledgeCompletionsRead,
+    archivedSessionIds,
+    mainSessionId,
+    notifyArchivedNotOpenable,
+    open,
+    panelActive,
+    threadView,
+  };
   const guardedOpen = useCallback(
     (sessionId: SessionId, options?: SessionOpenOptions): void => {
-      if (archivedSessionIds.includes(sessionId)) {
-        notifyArchivedNotOpenable();
+      const deps = guardedOpenDepsRef.current;
+      if (deps.archivedSessionIds.includes(sessionId)) {
+        deps.notifyArchivedNotOpenable();
         return;
       }
-      threadView.selectSidebarRow(sessionId);
-      acknowledgeCompletionsRead([sessionId]);
+      deps.threadView.selectSidebarRow(sessionId);
+      deps.acknowledgeCompletionsRead([sessionId]);
       if (
         options?.split === true ||
         typeof requestAnimationFrame !== "function" ||
-        (sessionId === mainSessionId && !panelActive)
+        (sessionId === deps.mainSessionId && !deps.panelActive)
       ) {
         cancelPendingOpen();
         lastDispatchedOpenIdRef.current = undefined;
         setPendingSelected(undefined);
-        open(sessionId, options);
+        deps.open(sessionId, options);
         return;
       }
       cancelPendingOpen();
@@ -2719,19 +2936,10 @@ function WorkspaceBrowserContent({
       pendingOpenFrameRef.current = requestAnimationFrame(() => {
         pendingOpenFrameRef.current = null;
         lastDispatchedOpenIdRef.current = sessionId;
-        open(sessionId, options);
+        guardedOpenDepsRef.current.open(sessionId, options);
       });
     },
-    [
-      acknowledgeCompletionsRead,
-      archivedSessionIds,
-      cancelPendingOpen,
-      mainSessionId,
-      notifyArchivedNotOpenable,
-      open,
-      panelActive,
-      threadView,
-    ],
+    [cancelPendingOpen],
   );
   const leaveArchivedOnly = (): void => {
     actions.setArchivedFilter("default");

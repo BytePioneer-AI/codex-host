@@ -266,6 +266,84 @@ describe("current Codex Renderer Agent adapter", () => {
     expect(findComposerModelTarget(composer)).toEqual(["default", "client-new-thread:opaque"]);
   });
 
+  it("waits to switch a deferred external draft to Codex until its carrier can be cleared", () => {
+    const draftId = "client-new-thread:role";
+    const draft = { modelSettings: null };
+    const update = vi.fn();
+    const setModel = vi.fn();
+    const context = { usesAccountPreferences: true };
+    const modelRow = [
+      context,
+      update,
+      setModel,
+      setModel,
+      { ...context, setModelAndReasoningEffort: setModel },
+    ];
+    const data = [
+      [
+        draftId,
+        draftId,
+        draft,
+        update,
+        update,
+        { draftSettings: draft, isNewThreadDraft: true, updateDraftSettings: update },
+      ],
+      modelRow,
+    ];
+    const composer = composerWithFiber({ updateQueue: { memoCache: { data } }, return: null });
+    let registeredModel: string | null = null;
+    const policy = {
+      state: "ready",
+      hostId: "local",
+      scopedCreation: true,
+      select(model: string | null) {
+        registeredModel = model;
+        return true;
+      },
+      clear: async () => {},
+    };
+    const route = {
+      hostId: "local",
+      manager: { sendRequest: vi.fn(async () => ({})) },
+      policy,
+    };
+    const document = {
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      querySelector: () => null,
+      documentElement: {},
+    };
+    vi.stubGlobal("document", document);
+    vi.stubGlobal("window", {
+      document,
+      __codexhostHostRoutingV1: { forComposer: () => route, forHost: () => route },
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+      setInterval: vi.fn(() => 1),
+      clearInterval: vi.fn(),
+    });
+    const adapter = installCurrentRendererAdapter();
+    try {
+      expect(
+        adapter.applyAgent("pi", undefined, undefined, undefined, composer, { deferPrewarm: true }),
+      ).toBe(true);
+      expect(registeredModel).toMatch(/^codexhost\//u);
+      policy.scopedCreation = false;
+      expect(adapter.applyAgent("codex", undefined, undefined, undefined, composer)).toBe(false);
+      policy.scopedCreation = true;
+      data.pop();
+      expect(adapter.applyAgent("codex", undefined, undefined, undefined, composer)).toBe(false);
+      expect(registeredModel).toMatch(/^codexhost\//u);
+      data.push(modelRow);
+      expect(adapter.applyAgent("codex", undefined, undefined, undefined, composer)).toBe(true);
+      expect(registeredModel).toBeNull();
+    } finally {
+      adapter.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("finds the Desktop 26.908 duplicated client-new-thread memo identity", () => {
     const nineteenSlot = Array.from({ length: 19 }, () => ({}));
     nineteenSlot[2] = "client-new-thread:opaque-19";

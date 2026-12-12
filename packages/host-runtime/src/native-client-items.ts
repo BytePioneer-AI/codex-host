@@ -16,10 +16,28 @@ function chronological(items: JsonValue[]): JsonValue[] {
   );
 }
 
+interface TrackedNativeItem {
+  readonly threadId: string;
+  readonly turnId: string;
+  item: JsonObject;
+  outputChunks?: string[];
+  outputLength?: number;
+}
+
 /** Native commands and compaction lifecycles missing from paginated history.
  * This is a volatile projection, not another persisted transcript or execution owner. */
 export class NativeClientItems {
-  readonly #items = new Map<string, { threadId: string; turnId: string; item: JsonObject }>();
+  readonly #items = new Map<string, TrackedNativeItem>();
+
+  #materializeItem(entry: TrackedNativeItem): JsonObject {
+    const chunks = entry.outputChunks;
+    if (chunks !== undefined) {
+      const joined = chunks.length === 1 ? chunks[0]! : chunks.join("");
+      entry.outputChunks = [joined];
+      entry.item.aggregatedOutput = joined;
+    }
+    return entry.item;
+  }
 
   observe(method: string, params: JsonObject): void {
     if (typeof params.threadId !== "string") return;
@@ -32,7 +50,7 @@ export class NativeClientItems {
     const item = object(params.item) ? params.item : undefined;
     const id = item?.id ?? params.itemId;
     if (typeof id !== "string") return;
-    const key = JSON.stringify([params.threadId, params.turnId, id]);
+    const key = `${params.threadId}\u0000${params.turnId}\u0000${id}`;
     if (
       (method === "item/started" || method === "item/completed") &&
       (item?.type === "commandExecution" || item?.type === "contextCompaction")
@@ -40,30 +58,55 @@ export class NativeClientItems {
       const previous = this.#items.get(key)?.item;
       // A duplicate start must not reopen an already completed Item.
       if (method === "item/started" && previous && previous.status !== "inProgress") return;
+      const cloned: JsonObject = structuredClone({
+        ...item,
+        ...(item.type === "contextCompaction"
+          ? { status: method === "item/started" ? "inProgress" : "completed" }
+          : {}),
+        startedAtMs: item.startedAtMs ?? previous?.startedAtMs ?? params.startedAtMs ?? null,
+      });
+      const initialOutput =
+        method === "item/started" && typeof cloned.aggregatedOutput === "string"
+          ? cloned.aggregatedOutput
+          : undefined;
       this.#items.set(key, {
         threadId: params.threadId,
         turnId: params.turnId,
-        item: structuredClone({
-          ...item,
-          ...(item.type === "contextCompaction"
-            ? { status: method === "item/started" ? "inProgress" : "completed" }
-            : {}),
-          startedAtMs: item.startedAtMs ?? previous?.startedAtMs ?? params.startedAtMs ?? null,
-        }),
+        item: cloned,
+        ...(initialOutput !== undefined
+          ? { outputChunks: [initialOutput], outputLength: initialOutput.length }
+          : {}),
       });
       // Bound completed notifications whose Thread is no longer being read.
-      const completed = [...this.#items].filter(([, entry]) => entry.item.status !== "inProgress");
-      for (const [old] of completed.slice(0, Math.max(0, completed.length - 256)))
-        this.#items.delete(old);
+      if (this.#items.size > 256) {
+        let completedCount = 0;
+        for (const entry of this.#items.values()) {
+          if (entry.item.status !== "inProgress") completedCount += 1;
+        }
+        let toDelete = completedCount - 256;
+        if (toDelete > 0) {
+          for (const [old, entry] of this.#items) {
+            if (entry.item.status !== "inProgress") {
+              this.#items.delete(old);
+              toDelete -= 1;
+              if (toDelete === 0) break;
+            }
+          }
+        }
+      }
     } else if (method === "item/commandExecution/outputDelta" && typeof params.delta === "string") {
       const entry = this.#items.get(key);
-      if (entry?.item.status === "inProgress")
-        entry.item = {
-          ...entry.item,
-          aggregatedOutput:
-            (typeof entry.item.aggregatedOutput === "string" ? entry.item.aggregatedOutput : "") +
-            params.delta,
-        };
+      if (entry?.item.status === "inProgress") {
+        if (entry.outputChunks === undefined) {
+          const existing =
+            typeof entry.item.aggregatedOutput === "string" ? entry.item.aggregatedOutput : "";
+          entry.outputChunks = existing.length > 0 ? [existing, params.delta] : [params.delta];
+          entry.outputLength = existing.length + params.delta.length;
+        } else {
+          entry.outputChunks.push(params.delta);
+          entry.outputLength = (entry.outputLength ?? 0) + params.delta.length;
+        }
+      }
     }
   }
 
@@ -91,9 +134,11 @@ export class NativeClientItems {
           const persisted = index === -1 ? undefined : items[index];
           if (object(persisted) && persisted.status !== "inProgress") {
             // Native history owns the result; retain compaction completion to reject late starts.
-            if (entry.item.type === "contextCompaction")
+            if (entry.item.type === "contextCompaction") {
               entry.item = { ...entry.item, ...persisted };
-            else this.#items.delete(key);
+              delete entry.outputChunks;
+              delete entry.outputLength;
+            } else this.#items.delete(key);
           } else {
             if (
               entry.item.type === "contextCompaction" &&
@@ -109,11 +154,12 @@ export class NativeClientItems {
                     "Turn ended before context compaction completed",
                 },
               };
-            if (index === -1) items.push(structuredClone(entry.item));
+            const materialized = this.#materializeItem(entry);
+            if (index === -1) items.push(structuredClone(materialized));
             else
               items[index] = structuredClone({
                 ...(object(persisted) ? persisted : {}),
-                ...entry.item,
+                ...materialized,
               });
           }
         }

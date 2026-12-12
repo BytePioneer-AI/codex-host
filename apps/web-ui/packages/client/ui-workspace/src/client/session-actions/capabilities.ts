@@ -1,5 +1,5 @@
 /** Session-level pin and fork eligibility derived from existing remoteHost metadata. */
-import { REMOTE_PEER_HOST_ID_PREFIX } from "@codexhost/shared-contracts";
+import { REMOTE_PEER_HOST_ID_PREFIX } from "@codexhost/shared-contracts/remote-peers";
 import type { SessionSummary } from "@deepseek-ai/dsh-api-session-controller/client";
 import type {} from "../tree.ts";
 

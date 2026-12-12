@@ -21,10 +21,10 @@ In the Web UI on your computer, click **Remote Access** in the sidebar (or **Set
 
 | Mode | Best for | Encryption | Requirements |
 | :--- | :--- | :---: | :--- |
-| **Official Encrypted Relay (Recommended)** | Reaching your computer from outside your network without installing apps on your phone | HTTPS (decrypted only on your computer) | None—click **Enable Relay** |
+| **Official encrypted relay (Recommended)** | Reaching your computer from outside your network without installing apps on your phone | End-to-end encrypted (relay forwards ciphertext only) | None—click **Enable relay** to connect immediately |
 | **Tailscale HTTPS (Recommended)** | Private cross-network access restricted to your own tailnet devices | HTTPS | Tailscale installed on both computer and phone |
 | **Same Wi-Fi (LAN)** | Quick access on a trusted home or office Wi-Fi | Plain HTTP | Phone and computer on the same LAN |
-| **Self-Hosted Relay / Tunnel** | Running on your own domain and Linux server | HTTPS | See [Self-Hosted Relay](/en/docs/web/relay), or use Cloudflare Tunnel / nginx / frp |
+| **Self-Hosted Relay / Tunnel** | Running on your own server (own domain or bare IP, no wildcard DNS needed) | E2EE / HTTPS | See [Self-Hosted Relay](/en/docs/web/relay), or use Cloudflare Tunnel / nginx / frp |
 
 ::: warning Security
 **Security**: Both the QR code (blurred until clicked) and the copied login link contain your **access token**, which grants full access to your agents. Never share unredacted QR codes or tokenized links, and never expose `--no-auth` on an untrusted network.

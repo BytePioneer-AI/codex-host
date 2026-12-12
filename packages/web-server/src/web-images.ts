@@ -17,7 +17,7 @@ import {
   realpath as realpathAsync,
 } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { imageSize } from "image-size";
 import type { DataDir } from "./store.ts";
 import { RpcError } from "./transport.ts";
@@ -111,23 +111,54 @@ export function inspectImage(bytes: Buffer, mediaType?: string): PreparedImage {
   };
 }
 
+export interface ReadImageFileOptions {
+  /** Optional tighter per-file byte cap applied before allocating a buffer. */
+  readonly maxBytes?: number;
+  /**
+   * Optional byte-budget reservation hook called after fstat() and BEFORE Buffer.alloc().
+   * Returning false aborts the read before any image buffer is allocated.
+   */
+  readonly beforeAlloc?: (size: number) => boolean;
+}
+
+/** Strip a leading slash before a Windows drive prefix (`/D:/...` -> `D:/...`). */
+export function normalizeLocalImagePath(
+  filePath: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  return platform === "win32" ? filePath.replace(/^\/(?=[A-Za-z]:[/\\])/u, "") : filePath;
+}
+
+/**
+ * Pure lexical path gate run BEFORE any filesystem syscall (`realpath`, `lstat`, `open`).
+ * Rejects relative paths, control chars, `..` traversal, UNC / mixed-separator network paths
+ * (`\\`, `//`, `\/`, `/\`), and Win32 / NT device paths (`\\?\`, `\\.\`, `\??\`) as well as ADS.
+ */
+export function isSafeLocalImagePath(
+  filePath: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (!filePath || /[\u0000-\u001f\u007f]/u.test(filePath)) return false;
+  if (platform === "win32") {
+    if (/^[\\/]{2}/u.test(filePath) || /^\\[?]{2}[\\/]/u.test(filePath)) return false;
+    if (!/^[A-Za-z]:[\\/]/u.test(filePath)) return false;
+    if (filePath.slice(2).includes(":")) return false;
+    return !filePath.split(/[\\/]/u).includes("..");
+  }
+  if (!posix.isAbsolute(filePath) || /^[\\/]{2}/u.test(filePath)) return false;
+  return !filePath.split("/").includes("..");
+}
+
 /** Bounded, read-only local raster access for authenticated media or authorized Thread attachments. */
 export function readImageFile(path: string): Buffer {
   // Harness-written image links carry the POSIX-style drive prefix (`/D:/…`)
   // the workspace file service canonicalizes; Windows resolution would
   // otherwise read it as a `D:` directory under the current drive. A directory
   // named `D:` is legal on POSIX, so the prefix is preserved there.
-  if (process.platform === "win32") path = path.replace(/^\/(?=[A-Za-z]:[/\\])/u, "");
+  path = normalizeLocalImagePath(path);
   let fd: number | undefined;
   try {
-    if (
-      !isAbsolute(path) ||
-      path.startsWith("\\\\") ||
-      path.startsWith("//") ||
-      /[\u0000-\u001f\u007f]/u.test(path) ||
-      path.split(/[\\/]/u).includes("..")
-    )
-      throw new Error("Invalid local image path");
+    if (!isSafeLocalImagePath(path)) throw new Error("Invalid local image path");
     let expected = resolve(path);
     // Permit system temp/home aliases, including macOS /tmp -> /private/tmp,
     // not symlinks introduced within an attachment/workspace path.
@@ -169,18 +200,14 @@ export function readImageFile(path: string): Buffer {
 }
 
 /** Async counterpart to {@link readImageFile} that keeps large local image reads off the event loop. */
-export async function readImageFileAsync(path: string): Promise<Buffer> {
-  if (process.platform === "win32") path = path.replace(/^\/(?=[A-Za-z]:[/\\])/u, "");
+export async function readImageFileAsync(
+  path: string,
+  options?: ReadImageFileOptions,
+): Promise<Buffer> {
+  path = normalizeLocalImagePath(path);
   let handle: Awaited<ReturnType<typeof openAsync>> | undefined;
   try {
-    if (
-      !isAbsolute(path) ||
-      path.startsWith("\\\\") ||
-      path.startsWith("//") ||
-      /[\u0000-\u001f\u007f]/u.test(path) ||
-      path.split(/[\\/]/u).includes("..")
-    )
-      throw new Error("Invalid local image path");
+    if (!isSafeLocalImagePath(path)) throw new Error("Invalid local image path");
     let expected = resolve(path);
     for (const root of [tmpdir(), homedir(), ...(process.platform === "darwin" ? ["/tmp"] : [])]) {
       const suffix = relative(resolve(root), expected);
@@ -198,8 +225,13 @@ export async function readImageFileAsync(path: string): Promise<Buffer> {
     );
     const before = await handle.stat();
     if (!before.isFile()) throw new Error("Invalid image file");
-    if (before.size > WEB_IMAGE_LIMITS.maxImageBytes)
-      return invalid("IMAGE_TOO_LARGE", "Image exceeds 50 MiB.");
+    const maxBytes =
+      options?.maxBytes !== undefined
+        ? Math.min(WEB_IMAGE_LIMITS.maxImageBytes, options.maxBytes)
+        : WEB_IMAGE_LIMITS.maxImageBytes;
+    if (before.size > maxBytes) return invalid("IMAGE_TOO_LARGE", "Image exceeds 50 MiB.");
+    if (options?.beforeAlloc && !options.beforeAlloc(before.size))
+      throw new Error("Image byte budget exceeded");
     const buffer = Buffer.alloc(before.size + 1);
     let length = 0;
     while (length < buffer.length) {

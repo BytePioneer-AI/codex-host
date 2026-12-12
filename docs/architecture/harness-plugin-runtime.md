@@ -105,7 +105,7 @@ Desktop / CH 的公开插件目录、外部 Harness 路由、Broker 和会话导
 - 命令目录由可选的静态 `HarnessAdapter.commandCatalog` 声明，通过 `codexhost/harness/commands/inspect` 查询；读取目录不检查原生运行时、不连接原生服务、不创建或恢复 Session。未声明时返回空目录，不通过启动会话回退发现。执行仍走 `session.commands`。
 - Host 按 Harness 缓存无工作目录限制的可用性检查结果，启动后可先响应 12 小时内的磁盘记录，再在后台以 Adapter `refresh` 复查（绕过 Adapter 自身缓存）；超过 12 小时的过期记录同样以 `refresh` 重新检查。探测结果在当前进程中可直接复用 5 秒。磁盘只保留就绪结果和不可重试的失败。Adapter 返回可重试的失败时，Host 移除原有磁盘记录，该失败仅在 5 秒内从内存返回；后台复查抛错时移除缓存条目。显式刷新和交互式凭据访问等待实时结果，并取代同一 Harness 的旧探测对缓存的更新权；只有最新探测可写入缓存。带工作目录的检查不缓存，但同样合并在途探测并受并发和超时约束。
 - 缓存实例同时是探测的所有者，同一进程内的所有 Host 连接共用：同一 Harness 与工作目录的在途探测只运行一次，缓存答案改变或被移除时向每个连接发送 `codexhost/harness/inspection/changed`（客户端通道与 Desktop JSON-RPC 通知各一条）。比较时忽略失败结果的耗时、stderr 等易变诊断。
-- 进程内同时运行最多 4 个可用性探测。15 秒预算从探测取得并发名额后开始计算，排队时间不计入。超出预算时调用方得到可重试的 `timeout`，探测随即归还名额但继续运行；之后重复的请求加入该探测；探测结束后其结果仍按上述规则写入缓存，并且无论答案是否改变都通知客户端重新读取。
+- 进程内同时运行最多 4 个可用性探测。Host 默认使用 15 秒，缓存实例可显式设置探测上限。Adapter 声明 `availabilityTimeoutMs` 时使用声明值，若实例也设置了上限则取两者中较短的值。broker 请求同样默认等待 15 秒，插件可为 availability inspection 单独声明请求预算，代理向 Host 声明的预算包含额外的连接时间。预算从探测取得并发名额后开始计算，排队时间不计入。超出预算时调用方得到可重试的 `timeout`，探测随即归还名额但继续运行；之后重复的请求沿用同一次探测的预算；探测结束后其结果仍按上述规则写入缓存，并且无论答案是否改变都通知客户端重新读取。
 - 冷外部 Thread 的被动 `codexhost/thread/inspect` 最多等待 400 毫秒获取 Harness 历史能力。超时先返回保守的历史能力，后台获取到能力后通知客户端重新读取。Desktop 与 Web 的 Fork、Web 的编辑最后一条消息等需要确定能力的调用带 `awaitHistoryCapabilities: true`，等待实际查询结果而不使用保守回退；仅当旧版 Host 以 -32602 拒绝该参数时去掉参数重试一次，其他错误照常返回。
 
 入口导出 [`HarnessPluginModule`](../../packages/harness-adapter/src/plugin.ts) 定义的工厂，不通过模块全局副作用注册：
@@ -233,6 +233,8 @@ Mapping Store 允许 Thread 主记录及独立元数据文件出现未知的顶�
 
 Mapping Store 使用 `store.lock` 限制同一目录只有一个写入实例。Windows 发生锁冲突时，通过本机 CIM `Win32_Process` 查询进程路径和创建时间；创建时间显式转换为 UTC ISO 字符串，查询最多等待 5 秒。即使系统进程路径不可读，只要创建时间与锁中记录相差超过既有的 5 秒容差，也能识别 PID 复用并回收旧锁，不结束占用该 PID 的进程。查询失败、超时或身份信息不足时仍保留锁并报 `STORE_LOCKED`；旧锁缺少进程创建时间时，不以锁文件的创建时间代替进程身份。
 
+Windows Shim 在启动本地 Host Runtime 前也会检查旧租约和 `store.lock` 的 PID。进程查询被拒绝时，只有 Toolhelp 快照明确显示映像名或已知父 PID 不符，才将该 PID 视为复用，不向它发送终止信号。若快照不可用或身份仍可能匹配，Shim 重试后报错，不接管该租约。终止进程仍要求校验已记录的启动时间。
+
 锁记录先写入同目录临时文件并关闭，再通过硬链接原子发布到 `store.lock`，避免其他实例把尚未写完的记录当成失效锁。回收失效锁时，竞争者创建硬链接快照，只在内容与已检查记录一致、链接数为 2、当前路径仍指向同一 inode 时删除旧锁，并保留快照直到删除完成；并发竞争失败报 `STORE_LOCKED`。发布文件和快照带有进程身份，后续竞争者可清除已退出进程的残留链接。存储目录所在文件系统必须支持硬链接；不支持时获取锁失败。
 
 ## 加载与关闭行为
@@ -261,7 +263,7 @@ Mapping Store 使用 `store.lock` 限制同一目录只有一个写入实例。W
 
 首次提交消息或执行原生命令时，Host 先提交已知身份再执行；真实原生自主 Turn 也会接管预热。如果首个 Turn 事件先于 Native Session 身份到达，Host 会先发 `thread/started`，再转发 Turn 事件。后续原生状态事件仍提交身份，但不重复公告，也不改变 Host Thread ID。首轮已提交但原生身份尚未就绪的当前运行时 Thread 会进入目录与会话列表，包括初始化失败后保留的首轮。挂靠 Side Chat 不发 `thread/started`；删除成功才清除公告记录，归档和闲置卸载均保留。普通非预热 Thread 的创建行为不变。
 
-Host 在现有每 Thread 请求队列内裁决接管与释放：Turn、原生命令、配置选择、恢复等操作接管后，迟到清理返回 `discarded: false`，不关闭 Session；普通空 Thread 也不能被此接口删除。未接管且没有活动工作或历史的预热先关闭 Session、等待输出结束，再移除 Host 映射；重复清理无副作用，关闭报告失败时保留映射并阻止继续使用这个未确认关闭的预热。该标记只是当前 Host 的内存所有权，不把预分配身份持久化为原生历史。
+Host 在现有每 Thread 请求队列内裁决接管与释放：Turn、原生命令、恢复、Fork/回退等操作接管预热后，迟到清理返回 `discarded: false`，不关闭 Session；普通空 Thread 也不能被此接口删除。草稿上的配置选择（`model/select`、`thinking/select`、`permission-mode/select`）在关闭中或故障时受保护，但不撤回预热租约，切换配置后的未提交预热仍可按显式清理或 2 分钟未提交草稿空闲策略回收。未接管且没有活动工作或历史的预热先关闭 Session、等待输出结束，再移除 Host 映射；重复清理无副作用，关闭报告失败时保留映射并阻止继续使用这个未确认关闭的预热。按 2 分钟空闲策略回收的未提交预热会在内存中保留轻量蓝图（Host Thread ID 与已选 Model / Thinking / Permission Mode，不占子进程也不留存盘记录）；客户端继续使用该 ID 检查、配置或提交首条 Turn 时，Host 保持只读检查不拉起进程，并在需要执行时按原 ID 与已选配置平滑重建，保证首条 Turn 不失败。该标记只是当前 Host 的内存所有权，不把预分配身份持久化为原生历史。
 
 清理是尽力发送的维护请求，传输已断开时不重放用户操作，也不因界面断开而取消已经接管的远程工作。清理成功不是其他独立会话得以创建的前提：Claude Code 的 Broker 按预留的原生写入身份隔离会话，见 [Aqua Broker](../platforms/macos/native-aqua-broker.md)。旧 Host/Broker 需要一并更新才能获得完整修复。
 
@@ -338,7 +340,7 @@ Desktop 使用同一浏览器安全的解析函数展示菜单、当前选择和
 
 支持配置选择的 Adapter 不因已有活动 Turn 而拒绝 `model.select` / `thinking.select`；通过原生配置接口执行，或更新供下一次原生调用使用的配置。生效时机由 Harness 决定，Host 不承诺当前 Turn 中途换模型，也不统一排队到 Turn 结束。原生拒绝仍作为失败返回，配置成功后发布已确认的 `session.state.changed`。
 
-第二个 Turn、历史变更、关闭/故障和 Permission Mode 的既有约束不变。Antigravity 按会话串行处理配置选择；冷态首个 Model 选择以新 Model 打开会话，不重放已被替换的旧 Model 或 Thinking。如果打开已经在进行，选择等待打开结果，期间不发布中间配置。Model 和 Thinking 以 ACP `session/set_config_option` 的响应为准。已经完成的请求仍按原生 `transcript.jsonl` 每条 `PLANNER_RESPONSE` 记录的实际 `model` 计费。
+第二个 Turn、历史变更、关闭/故障和 Permission Mode 的既有约束不变。Antigravity 按会话串行处理配置选择；冷态会话在已有可用模型目录缓存时先按缓存目录校验 Model / Thinking 选择而不提前拉起原生进程，无缓存目录（或目标 Model 不在缓存目录中）时仍按实时原生 ACP 会话校验，不把未校验选项盲目记为已生效状态。冷态首个 Model 选择在打开会话时以新 Model 打开，不重放已被替换的旧 Model 或 Thinking；显式选择的 Thinking 同样在首轮 `initialize()` 发首个 prompt 前严格应用与校验，不支持时明确报错而不静默跳过。如果打开已经在进行，选择等待打开结果，期间不发布中间配置。Model 和 Thinking 以 ACP `session/set_config_option` 的响应为准。已经完成的请求仍按原生 `transcript.jsonl` 每条 `PLANNER_RESPONSE` 记录的实际 `model` 计费。
 
 Host 按 Thread 串行处理配置 RPC（包括观察确认状态和写入映射）。切换 Model 后，映射保存当前确认的 Thinking；原生未报告 Thinking 时清除旧值。Model 或 Thinking 已生效但映射写入失败时，RPC 返回错误，不承诺重启后能恢复这次选择。
 
@@ -354,6 +356,9 @@ Host 按 Thread 串行处理配置 RPC（包括观察确认状态和写入映射
 
 `HarnessAdapter.readSnapshot?(input)` 是可选的无状态只读入口，允许支持本地历史解析的 Adapter（当前包括 Pi、OMP、Antigravity、Claude Code）直接从原生历史文件/数据库投影 `HostThreadSnapshot`，无需 `open({ kind: "resume" })` 或拉起 Harness 子进程；Broker 通过 `adapter.readSnapshot` 转发该方法，未实现时返回 `unsupported`。Host 在 `thread/read`、`thread/turns/list`、`thread/items/list`、`ClientChannelHost.clientSnapshot` 以及委派 `/v1/thread/read`、`exportThread` 中对未加载（或已故障空闲）的外部 Thread 优先走冷读（未运行的 Subagent Thread 同样优先走 `adapter.subagents.readSnapshot` 无状态冷读，不常驻 `ReadonlySnapshotSession`），且只读路径不重置已加载会话的 `idleRelease` 空闲计时器、不因补齐历史 Turn 映射或迁移 `transportModelId` 而改写 `updatedAt`。当 Adapter 返回 `unsupported` 时：委派 `/v1/thread/read` 与 `exportThread` 走受并发上限约束的临时恢复-读取-释放回退（经 `ExternalThreadLifecycle.release()` 确认关闭，不注册进常驻 `#threads`）；Desktop/Web 交互式读取（`thread/read`、`thread/turns/list`、`clientSnapshot`）则回退到热恢复以便复用会话。父会话空闲释放时同步回收其已加载的子 Agent 会话。冷读返回 `persistentPlan: true` 的快照在 `thread/read` 时同样重放 `turn/plan/updated`，挂靠 Side Chat 仍按 `ownTurns` 裁剪父会话历史。
 
+Web 右栏读取未加载的原生 Subagent 时，只有声明 `subagents.supportsAvailableOnly: true` 的 Adapter 才会收到 `readSnapshot({ ..., availableOnly: true })`。无论子任务是否仍在运行，Adapter 都只能读取已有的父进程或持久化记录；若需新建、恢复进程或写入状态，必须返回 `unsupported`，右栏仅显示摘要。旧版插件和未声明此能力的 Broker 不会被调用。子任务尚未映射的尾部 Turn 按子 Thread 和 Native Turn 身份在内存中生成稳定 ID；后续常规读取沿用相同 ID，已有 Host ID 不变。此规则不适用于 Side Chat 的继承边界。
+
+
 ## 共享 ACP 积木
 
 `@codexhost/adapter-acp` 为 ACP 插件提供进程生命周期、会话通知路由、Turn 输出投影、交互注册和回放分组。插件直接使用 SDK 的 `ClientSideConnection`，负责原生初始化、认证、会话能力、工具归类及 Native Turn Ref。共享包通过插件构建进入发行产物，测试用内存 Agent 从 `@codexhost/adapter-acp/testing` 导入。
@@ -364,9 +369,9 @@ Host 按 Thread 串行处理配置 RPC（包括观察确认状态和写入映射
 
 `npm run build:typescript` 在 TypeScript 编译后执行 `npm run build:plugins`，按发行清单生成 Host 的相邻插件目录。`npm start` 沿用这个构建路径；`--no-build` 需要之前已生成插件产物。根目录普通发行构建包含预装插件，核心 Host 自身则不依赖这些 Adapter 包。
 
-[`build-plugin.mjs`](../../packages/harness-adapter/scripts/build-plugin.mjs) 将每个插件入口及其经审查的 JavaScript 运行依赖分别打成 `plugin.mjs`，并复制 Manifest 和图标；不打包原生 Harness 可执行文件或登录态。[`harness-plugins.mjs`](../../scripts/release/harness-plugins.mjs) 负责发行集合编排、文件清单与启用配置。构建输出是可重建的产物目录，不应指向用户插件目录。
+[`build-plugin.mjs`](../../packages/harness-adapter/scripts/build-plugin.mjs) 提供两种构建形态：独立插件通过 `buildHarnessPlugin` 打成自包含的单文件 `plugin.mjs`；发行预装集合通过 `buildSharedHarnessPlugins` 以多入口 ESM 代码分割（`splitting: true` + `minify`）将各插件的公共运行依赖（如 `zod`、`@agentclientprotocol/sdk` 等）提取到相邻 `_shared/*.mjs`，同时各自保留 `<id>/plugin.mjs`、Manifest 和图标，不打包原生 Harness 可执行文件或登录态。[`harness-plugins.mjs`](../../scripts/release/harness-plugins.mjs) 负责发行集合编排、共享块引用闭包校验与启用配置。构建输出是可重建的产物目录，不应指向用户插件目录；单独复制或搬移预装插件时必须一并携带 `_shared/` 目录。
 
-Host release Bundle 不再包含 Adapter 或 Harness SDK；Bundle 审计拒绝它们重新泄漏进核心。npm 和 Installer 的文件白名单包含每个插件的入口、Manifest、图标及根目录启用文件，现有第三方许可声明继续随发行版交付。
+`_shared` 仅在显式标记为共享块根的预装/打包插件根目录保留为共享模块目录（加载前在 `importGate` 内复核无符号链接逃逸）；用户自定义插件根目录保持既有发现规则，允许普通目录名与 Manifest ID 不同（包括名为 `_shared` 且含有效 `manifest.json` 的普通插件目录）。Host release Bundle 不包含 Adapter 或 Harness SDK；Bundle 审计拒绝它们泄漏进核心。npm 和 Installer 的文件白名单包含每个插件的入口、Manifest、图标、根目录启用文件以及经入口静态/动态导入闭包核验的 `_shared/*.mjs`（拒绝缺失或孤立文件），现有第三方许可声明继续随发行版交付。
 
 DeepSeek 插件通过自身的 HTTP/WebSocket 实现连接受支持的本机 DSH，不打包 DSH CLI。Legacy 专用的 `@deepseek-ai/dsh-apiproxy`、`@deepseek-ai/dsh-session` SDK 及其打包项已移除；只有 V0/V3 `settings/describe` 权限解析使用的 `schemastery` 也随这两个 profile 移除，插件运行依赖只剩 `diff`、`ws` 和 `zod`。V4 profile 和 Assistant 流解析属于插件，不进入 Host 或 Renderer；V4 的 `developer/message`、surface 引用和 Fork closer 也不会泄漏到公共契约。
 

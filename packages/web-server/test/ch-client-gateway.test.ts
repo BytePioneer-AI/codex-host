@@ -676,7 +676,7 @@ it("gates related thread changes and always hides watch set changes on the publi
       cursor: watchCursor,
       threadId: "private-parent",
     });
-  const hidden = { type: "hello", version: 1, reset: true, cursor: watchCursor };
+  const hidden = { type: "projects-changed", cursor: watchCursor };
   host.changed("shared", "thread/name/updated");
   const changed = {
     type: "changed",

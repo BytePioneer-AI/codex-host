@@ -151,7 +151,8 @@ function hasWarningMember(watchSet: WatchSetProgress): boolean {
     (member) =>
       member.state === "needsInput" ||
       member.state === "timedOut" ||
-      member.state === "interrupted",
+      member.state === "interrupted" ||
+      member.state === "cancelled",
   );
 }
 

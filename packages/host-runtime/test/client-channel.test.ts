@@ -1558,10 +1558,8 @@ describe("public authenticated owner channel", () => {
 
     expect((await legacy.next()).value).toEqual(folded);
     expect((await legacy.next()).value).toEqual({
-      type: "hello",
-      version: 1,
+      type: "projects-changed",
       cursor: watchEvent.cursor,
-      reset: true,
     });
     expect((await legacy.next()).value).toEqual(changed);
     expect((await capable.next()).value).toEqual(relatedEvent);

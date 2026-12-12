@@ -309,6 +309,32 @@ describe("WatchSetsStore", () => {
     store.dispose();
   });
 
+  it("retries a failed refresh when returning to a thread with cached progress", async () => {
+    const list = vi
+      .fn<WatchSetsTransport["list"]>()
+      .mockResolvedValueOnce(makeResponse("parent-1", [makeWave("ws-1")]))
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(makeResponse("parent-1", [makeWave("ws-1", { revision: 2 })]));
+    const store = new WatchSetsStore({ list });
+    const unsub = store.subscribe("parent-1", () => {});
+    store.ensureLoaded("parent-1");
+    await vi.waitFor(() => expect(store.getSnapshot("parent-1").status).toBe("ready"));
+
+    store.refresh("parent-1");
+    await vi.waitFor(() => expect(store.getSnapshot("parent-1").error).toBe("offline"));
+    expect(store.getSnapshot("parent-1").visibleWatchSets[0]?.revision).toBe(1);
+    unsub();
+
+    store.subscribe("parent-1", () => {});
+    store.ensureLoaded("parent-1");
+    await vi.waitFor(() =>
+      expect(store.getSnapshot("parent-1").visibleWatchSets[0]?.revision).toBe(2),
+    );
+    expect(store.getSnapshot("parent-1").status).toBe("ready");
+    expect(store.getSnapshot("parent-1").error).toBeUndefined();
+    store.dispose();
+  });
+
   it("marks bucket stale when a pending refresh completes with zero listeners so re-mounting re-fetches", async () => {
     const first = Promise.withResolvers<WatchSetsListResponse>();
     const list = vi

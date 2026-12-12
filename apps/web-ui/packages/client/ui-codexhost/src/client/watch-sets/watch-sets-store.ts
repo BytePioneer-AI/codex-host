@@ -406,6 +406,7 @@ export class WatchSetsStore {
       ) {
         return;
       }
+      entry.stale = true;
       entry.snapshot = {
         ...entry.snapshot,
         status: entry.snapshot.watchSets.length > 0 ? "ready" : "error",

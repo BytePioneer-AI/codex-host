@@ -161,7 +161,7 @@ export async function startClientChannelServer(options: {
               (event.type === "related-threads-changed" && !supportsRelatedThreadsChanged);
             const frame = !hidden
               ? event
-              : event.type === "related-threads-changed"
+              : event.type === "related-threads-changed" || event.type === "watch-sets-changed"
                 ? { type: "projects-changed", cursor: event.cursor }
                 : { type: "hello", version: 1, cursor: event.cursor, reset: true };
             response.write(JSON.stringify(frame) + "\n");

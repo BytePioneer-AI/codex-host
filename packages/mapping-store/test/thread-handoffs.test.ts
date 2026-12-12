@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -26,7 +26,7 @@ async function openStore(directory: string, instanceId: string): Promise<Mapping
   return store;
 }
 
-async function createExternalThread(store: MappingStore, value: string) {
+async function createExternalThread(store: MappingStore, value: string, ready = true) {
   const hostThreadId = hostThreadIdSchema.parse(value);
   await store.createProvisional({
     hostThreadId,
@@ -37,6 +37,7 @@ async function createExternalThread(store: MappingStore, value: string) {
     ephemeral: false,
     historyMode: "paginated",
   });
+  if (!ready) return hostThreadId;
   await store.commitReady({
     hostThreadId,
     nativeSessionRef: nativeSessionRefSchema.parse({
@@ -344,6 +345,68 @@ describe("Mapping Store thread handoffs", () => {
     await expect(second.getThreadHandoff(officialTarget)).resolves.toBeNull();
     await second.close();
   });
+
+  it("prunes links despite an unreadable or vanished unrelated return journal", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "handoff-cleanup-"));
+    temporaryDirectories.push(directory);
+    const store = await openStore(directory, "cleanup");
+    try {
+      const source = await createExternalThread(store, "former");
+      const target = hostThreadIdSchema.parse("next");
+      await store.saveThreadHandoff(target, sampleHandoff({ sourceThreadId: source }));
+      await store.linkThreadHandoff({
+        sourceThreadId: target,
+        targetThreadId: source,
+        provider: "example-plugin",
+      });
+      const journals = path.join(directory, "handoffs");
+      await writeFile(path.join(journals, `pending-return-${"a".repeat(64)}.json`), "{broken");
+      if (process.platform !== "win32") {
+        // The directory entry exists, but opening it returns ENOENT just like a concurrently cleared journal.
+        await symlink(
+          "already-cleared",
+          path.join(journals, `pending-return-${"b".repeat(64)}.json`),
+        );
+      }
+      await store.removeThread(source);
+      expect(await store.listHandoffLinks()).toEqual([]);
+      expect(await store.getThreadHandoff(target)).toBeNull();
+    } finally {
+      await store.close();
+    }
+  });
+
+  it.each(["ready", "provisional"] as const)(
+    "reports a committed %s deletion even if its handoff links cannot be written",
+    async (kind) => {
+      const directory = await mkdtemp(path.join(os.tmpdir(), "handoff-delete-"));
+      temporaryDirectories.push(directory);
+      const diagnostics: string[] = [];
+      const store = new MappingStore({
+        directory,
+        diagnose: (message) => diagnostics.push(message),
+      });
+      await store.initialize();
+      try {
+        const target = await createExternalThread(store, "deleted", kind === "ready");
+        await store.linkThreadHandoff({
+          sourceThreadId: hostThreadIdSchema.parse("origin"),
+          targetThreadId: target,
+          provider: "example-plugin",
+        });
+        const links = path.join(directory, "handoffs", "links.json");
+        await rm(links);
+        await mkdir(links);
+        const deletion =
+          kind === "ready" ? store.removeThread(target) : store.removeProvisional(target);
+        await expect(deletion).resolves.toBeUndefined();
+        expect(await store.getThread(target)).toBeNull();
+        expect(diagnostics).toContainEqual(expect.stringContaining("handoff"));
+      } finally {
+        await store.close();
+      }
+    },
+  );
 
   it("quarantines a corrupt handoffs file without blocking Thread access", async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), "codexhost-handoffs-"));

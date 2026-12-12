@@ -200,7 +200,7 @@ export class PendingHandoffReturns {
     if (complete) await this.clear(op);
   }
 
-  async forget(threadId: HostThreadId) {
+  async forget(threadId: HostThreadId, diagnose?: (message: string) => void) {
     for (const name of await readdir(this.directory)) {
       if (
         !/^(?:pending-return-[a-f0-9]{64}|superseded-return-[a-f0-9]{64}-[a-f0-9-]{36})\.json$/u.test(
@@ -208,10 +208,19 @@ export class PendingHandoffReturns {
         )
       )
         continue;
-      const op = pending.parse(await readHandoffFile(path.join(this.directory, name)));
+      const file = path.join(this.directory, name);
+      let op: PendingHandoffReturn;
+      try {
+        const value = await readHandoffFile(file);
+        if (value === undefined) continue;
+        op = pending.parse(value);
+      } catch (error) {
+        diagnose?.(`Could not read handback journal ${name}: ${String(error)}`);
+        continue;
+      }
       if (op.targetThreadId === threadId || op.handoffReturn.sourceThreadId === threadId) {
         this.#accepted.delete(op.operationId);
-        await rm(path.join(this.directory, name), { force: true });
+        await rm(file, { force: true });
       }
     }
   }

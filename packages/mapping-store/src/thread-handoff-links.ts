@@ -360,8 +360,8 @@ export class ThreadHandoffLinks {
     );
   }
 
-  async forget(threadId: HostThreadId): Promise<void> {
-    await this.#pending.forget(threadId);
+  async forget(threadId: HostThreadId, diagnose?: (message: string) => void): Promise<void> {
+    await this.#pending.forget(threadId, diagnose);
     await this.#removeWhere((entry) => {
       if (entry.targetThreadId === threadId) return true;
       if (entry.kind === "native")

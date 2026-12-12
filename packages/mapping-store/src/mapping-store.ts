@@ -1723,7 +1723,7 @@ export class MappingStore {
   async removeHandoffLinksForThread(threadId: HostThreadId): Promise<void> {
     this.#requireInitialized();
     await this.#enqueue(async () => {
-      await this.#handoffLinks.forget(threadId);
+      await this.#handoffLinks.forget(threadId, this.#diagnose);
       const remaining = new Map(
         [...this.#threadHandoffs].filter(
           ([id, entry]) => id !== threadId && entry.sourceThreadId !== threadId,
@@ -1810,7 +1810,7 @@ export class MappingStore {
       }
       await this.#remove(hostThreadId);
     });
-    await this.removeHandoffLinksForThread(hostThreadId);
+    await this.#cleanDeletedThreadHandoffs(hostThreadId);
   }
 
   /** Native Sessions that an existing or former Thread of this Harness moved on from. */
@@ -1852,7 +1852,15 @@ export class MappingStore {
   async removeThread(hostThreadId: HostThreadId): Promise<void> {
     this.#requireInitialized();
     await this.#enqueueThread(hostThreadId, () => this.#remove(hostThreadId));
-    await this.removeHandoffLinksForThread(hostThreadId);
+    await this.#cleanDeletedThreadHandoffs(hostThreadId);
+  }
+
+  async #cleanDeletedThreadHandoffs(threadId: HostThreadId): Promise<void> {
+    await this.removeHandoffLinksForThread(threadId).catch((error: unknown) =>
+      this.#diagnose?.(
+        `Could not clean up handoff links for deleted Thread ${threadId}: ${String(error)}`,
+      ),
+    );
   }
 
   async #remove(hostThreadId: HostThreadId): Promise<void> {

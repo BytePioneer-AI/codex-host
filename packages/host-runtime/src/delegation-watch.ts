@@ -822,6 +822,21 @@ export class DelegationWatchService {
               });
             }
           }
+          if (watchIds) {
+            const reported = new Set(
+              [...reboundWatches, ...inFlightWatches, ...watchRebindFailures].map(({ id }) => id),
+            );
+            for (const id of movingIds) {
+              if (!reported.has(id))
+                watchRebindFailures.push({
+                  id,
+                  provider: "thread-watch",
+                  code: "OUTCOME_UNKNOWN",
+                  message:
+                    "The Host could not verify the transfer for this watch ID. The subscription may already have finished or been removed.",
+                });
+            }
+          }
           return {
             reboundWatches,
             inFlightWatches: watchIds

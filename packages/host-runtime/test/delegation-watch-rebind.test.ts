@@ -285,23 +285,41 @@ describe("delegation watch handoff", () => {
     }
   });
 
-  it("replays only the recorded watch IDs and recognizes an already committed owner", async () => {
-    const store = memoryStore([record("first"), record("second")]);
-    const service = new DelegationWatchService(runtime(), { store });
+  it("reports a consumed watch without resending it when replaying the recorded IDs", async () => {
+    const store = memoryStore([record("first"), record("second"), pending("consumed")]);
+    const api = runtime();
+    let service = new DelegationWatchService(api, { store, pollIntervalMs: 100 });
     try {
       const first = await service.beginWatchRebind("old");
       const ids = first.watchIds;
-      expect(ids).toEqual(["first", "second"]);
-      await first.apply("new", ["first"]);
+      expect(ids).toEqual(["first", "second", "consumed"]);
+      await first.apply("new", ["first", "consumed"]);
       first.release();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(api.send.mock.calls.map(([input]) => input.threadId)).toEqual(["new"]);
+      expect(store.records.has("consumed")).toBe(false);
+      service.close();
+
+      service = new DelegationWatchService(api, { store, pollIntervalMs: 100 });
       await service.watch({ threadId: "later", notifyThreadId: "old", timeoutMs: 5000 });
       const retry = await service.beginWatchRebind("old");
       const result = await retry.apply("new", ids);
       retry.release();
       expect(result.reboundWatches.map(({ id }) => id).sort()).toEqual(["first", "second"]);
+      expect(result.watchRebindFailures).toMatchObject([
+        {
+          id: "consumed",
+          provider: "thread-watch",
+          code: "OUTCOME_UNKNOWN",
+          message: expect.stringMatching(/could not verify/i),
+        },
+      ]);
       expect((await service.watches()).watches.filter((w) => w.threadId === "later")).toMatchObject(
         [{ notifyThreadId: "old" }],
       );
+      await vi.advanceTimersByTimeAsync(100);
+      expect(store.records.has("consumed")).toBe(false);
+      expect(api.send.mock.calls.map(([input]) => input.threadId)).toEqual(["new"]);
     } finally {
       service.close();
     }

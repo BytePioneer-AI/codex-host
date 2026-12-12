@@ -11,6 +11,7 @@ import { resolve } from "node:path";
 import {
   CLIENT_THREAD_SECTION_MUTATIONS,
   NATIVE_CODEX_GOAL_METHOD,
+  PEER_INPUT_ORIGIN_PARAM,
   THREAD_ARCHIVE_CONFIRM_METHOD,
   THREAD_SECTION_CAPABILITY,
   THREAD_STEER_STRICT_TARGET_FIELD,
@@ -3346,9 +3347,13 @@ export class ChSessions {
         sessionId: string;
         requestId?: string;
         content: Array<{ type: string; text?: string }>;
+        [PEER_INPUT_ORIGIN_PARAM]?: "group" | "unknown";
         mode?: string;
         expectedTurnId?: string | null;
       }>(args);
+      const includeTurnId =
+        (args as Record<PropertyKey, unknown>)[PEER_PROMPT_INCLUDE_TURN_ID] === true;
+      const peerOrigin = includeTurnId ? request[PEER_INPUT_ORIGIN_PARAM] : undefined;
       if (!this.images && request.content.some((part) => part.type !== "text"))
         throw new RpcError(
           "session/attachment-invalid",
@@ -3444,6 +3449,7 @@ export class ChSessions {
           threadId,
           expectedTurnId: steerTurnId,
           input,
+          ...(peerOrigin && { [PEER_INPUT_ORIGIN_PARAM]: peerOrigin }),
           ...(owner.owner === "external" ? { [THREAD_STEER_STRICT_TARGET_PARAM]: true } : {}),
           ...(request.requestId ? { clientUserMessageId: request.requestId } : {}),
         });
@@ -3452,6 +3458,7 @@ export class ChSessions {
         const startedRaw = await this.host.request("turn/start", {
           threadId,
           input,
+          ...(peerOrigin && { [PEER_INPUT_ORIGIN_PARAM]: peerOrigin }),
           ...(request.mode === "queue"
             ? { delivery: "queue", presentationInput: presentation }
             : {}),
@@ -3521,8 +3528,6 @@ export class ChSessions {
       } else if (this.threads.view(threadId)) {
         void this.view(threadId).catch(() => undefined);
       }
-      const includeTurnId =
-        (args as Record<PropertyKey, unknown>)[PEER_PROMPT_INCLUDE_TURN_ID] === true;
       return includeTurnId && startedTurnId !== undefined
         ? { accepted: true, turnId: startedTurnId }
         : { accepted: true };

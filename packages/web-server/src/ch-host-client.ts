@@ -53,6 +53,7 @@ import {
   THREAD_HANDOFF_RETURN_METHOD,
   THREAD_HANDOFF_RETURN_PREVIEW_METHOD,
   clientThreadPinsSchema,
+  confirmedBusyTurnRejection,
   type ClientThreadSnapshot,
   type ClientWorkspaceSnapshot,
   type ClientChannelResponse,
@@ -402,11 +403,12 @@ export async function createChHostClient(
       const message = error instanceof Error ? error.message : "Host request failed";
       if (code === HostClientChannel.disconnectedCode)
         throw new RpcError(code, message, { requestNotSent: true });
-      throw new RpcError(
-        code === -32094 ? "host/resync" : "host/rejected",
-        message,
-        code === undefined ? {} : { hostCode: code },
-      );
+      throw new RpcError(code === -32094 ? "host/resync" : "host/rejected", message, {
+        ...(code !== undefined && { hostCode: code }),
+        ...confirmedBusyTurnRejection(
+          error instanceof Error && "data" in error ? error.data : undefined,
+        ),
+      });
     }
   }
   const request: ChHostClient["request"] = (method, params) =>

@@ -5,6 +5,7 @@ import {
   clientChannelDescriptorSchema,
   clientChannelEventSchema,
   clientThreadSnapshotSchema,
+  confirmedBusyTurnRejection,
   harnessInstallationRequestTimeoutMs,
   hostExtensionRequestTimeoutMs,
   AGENT_ROLES_CAPABILITY,
@@ -285,8 +286,13 @@ export class HostClientChannel {
       });
     if (Object.hasOwn(value, "error") && !Object.hasOwn(value, "result")) {
       const error = jsonRpcErrorSchema.safeParse(value.error);
-      if (error.success)
-        throw Object.assign(new Error(error.data.message), { code: error.data.code });
+      if (error.success) {
+        const data = confirmedBusyTurnRejection(error.data.data);
+        throw Object.assign(new Error(error.data.message), {
+          code: error.data.code,
+          ...(data && { data }),
+        });
+      }
     }
     if (!response.ok || Object.hasOwn(value, "error") || !Object.hasOwn(value, "result"))
       throw Object.assign(new Error("Invalid Host reply; operation outcome may be unknown"), {

@@ -2116,13 +2116,17 @@ export class RemoteSessions {
         this.events.emit("codexhost/session-bound", draft.id, id);
         this.events.emit("api-session/removed", draft.id);
         if (usePeerAttachments && peerPromptContent !== undefined) {
-          await this.attachments.prompt(this.peerEndpoint(host.hostId), {
-            threadId: thread.id,
-            ...(draftUploadScope !== undefined ? { scope: draftUploadScope } : {}),
-            ...(peerPromptRequestId !== undefined ? { requestId: peerPromptRequestId } : {}),
-            ...(peerPromptMode !== undefined ? { mode: peerPromptMode } : {}),
-            content: this.translatePeerOutboundContent(host.hostId, peerPromptContent),
-          });
+          await this.attachments.prompt(
+            this.peerEndpoint(host.hostId),
+            {
+              threadId: thread.id,
+              ...(draftUploadScope !== undefined ? { scope: draftUploadScope } : {}),
+              ...(peerPromptRequestId !== undefined ? { requestId: peerPromptRequestId } : {}),
+              ...(peerPromptMode !== undefined ? { mode: peerPromptMode } : {}),
+              content: this.translatePeerOutboundContent(host.hostId, peerPromptContent),
+            },
+            "private",
+          );
           if (draftUploadScope !== undefined && entry.pendingUploadScope === draftUploadScope) {
             delete entry.pendingUploadScope;
           }
@@ -4482,19 +4486,23 @@ export class RemoteSessions {
         if (!entry) throw new RpcError("remote/not-found", "Remote Thread not found");
         const pendingScope = entry.pendingUploadScope;
         try {
-          const result = await this.attachments.prompt(peer, {
-            threadId: identity.threadId,
-            ...(pendingScope !== undefined ? { scope: pendingScope } : {}),
-            ...(typeof request.requestId === "string" ? { requestId: request.requestId } : {}),
-            ...(request.mode !== undefined ? { mode: request.mode as "queue" | "steer" } : {}),
-            ...(request.expectedTurnId === null || typeof request.expectedTurnId === "string"
-              ? { expectedTurnId: request.expectedTurnId }
-              : {}),
-            content: this.translatePeerOutboundContent(
-              identity.hostId,
-              request.content as RemotePeerPromptParams["content"],
-            ),
-          });
+          const result = await this.attachments.prompt(
+            peer,
+            {
+              threadId: identity.threadId,
+              ...(pendingScope !== undefined ? { scope: pendingScope } : {}),
+              ...(typeof request.requestId === "string" ? { requestId: request.requestId } : {}),
+              ...(request.mode !== undefined ? { mode: request.mode as "queue" | "steer" } : {}),
+              ...(request.expectedTurnId === null || typeof request.expectedTurnId === "string"
+                ? { expectedTurnId: request.expectedTurnId }
+                : {}),
+              content: this.translatePeerOutboundContent(
+                identity.hostId,
+                request.content as RemotePeerPromptParams["content"],
+              ),
+            },
+            "private",
+          );
           if (pendingScope !== undefined && entry.pendingUploadScope === pendingScope) {
             delete entry.pendingUploadScope;
           }

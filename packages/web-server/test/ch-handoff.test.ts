@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { randomBytes, randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { Readable } from "node:stream";
 import { join } from "node:path";
 import { setImmediate as nextTick } from "node:timers/promises";
 import { it, type TestContext } from "node:test";
@@ -21,8 +24,12 @@ import {
   type ThreadHandoffResult,
   type WebHandoffState,
 } from "@codexhost/shared-contracts";
-import type { ChHostClient } from "../src/ch-host-client.ts";
+import { createChHostClient, type ChHostClient } from "../src/ch-host-client.ts";
 import { ChSessions } from "../src/ch-sessions.ts";
+import { serveChClientGateway } from "../src/ch-client-gateway.ts";
+import { servePeerAttachments } from "../src/peer-attachments-http.ts";
+import { WebFiles } from "../src/web-files.ts";
+import { WebImages } from "../src/web-images.ts";
 import { ChThreadHistory } from "../src/ch-thread-history.ts";
 import { handoffChThread } from "../src/ch-thread-handoff.ts";
 import type { WireEvent } from "../src/session-log.ts";
@@ -691,3 +698,140 @@ it(
     assert.deepEqual(await applied.promise, { received: metadata });
   },
 );
+
+async function peerInputRequest(
+  url: string,
+  body: unknown,
+  origin: string | undefined,
+  serve: (request: IncomingMessage, response: ServerResponse) => Promise<void>,
+) {
+  const request = Object.assign(Readable.from([Buffer.from(JSON.stringify(body))]), {
+    method: "POST",
+    url,
+    headers: origin ? { "x-codexhost-peer-input": origin } : {},
+  });
+  let payload = "";
+  const response = {
+    writeHead() {
+      return this;
+    },
+    end(data: Buffer) {
+      payload = data.toString();
+    },
+  };
+  await serve(request as unknown as IncomingMessage, response as unknown as ServerResponse);
+  return JSON.parse(payload);
+}
+
+it("classifies both Peer input routes at the receiver and preserves direct private prompts", async (t) => {
+  const host = new FakeChChannel();
+  const source = fixture(t, 1, undefined, host);
+  const { sessions, rpc } = source.makeSessions();
+  const data = new DataDir(source.root);
+  const images = new WebImages(data);
+  const files = new WebFiles(data, images);
+  const content = [{ type: "text", text: "review" }];
+  const wake = "group-wake:3b88a3f9-f26a-4034-8874-50b144dce982";
+  for (const [origin, id, expected] of [
+    ["group", "opaque", "group"],
+    [undefined, wake, "group"],
+    [undefined, "group-wake:invalid", "unknown"],
+    ["private", wake, "group"],
+    ["private", "direct", undefined],
+  ] as const) {
+    await peerInputRequest(
+      "/api/ch/v1/rpc",
+      {
+        method: "turn/start",
+        params: {
+          threadId: source.source.id,
+          input: content,
+          clientUserMessageId: id,
+          codexhostPeerInput: "private",
+        },
+      },
+      origin,
+      (req, res) => serveChClientGateway(host, req, res),
+    );
+    assert.equal(
+      host.requests.findLast((r) => r.method === "turn/start")?.params.codexhostPeerInput,
+      expected,
+    );
+    const reply = await peerInputRequest(
+      "/api/peer/v1/prompt",
+      { threadId: source.source.id, content, requestId: id },
+      origin,
+      (req, res) => servePeerAttachments(req, res, "prompt", { sessions, rpc, files, images }),
+    );
+    assert.equal(reply.ok, true);
+    assert.equal(
+      host.requests.findLast((r) => r.method === "turn/start")?.params.codexhostPeerInput,
+      expected,
+    );
+  }
+  await rpc.dispatch("session/prompt", {
+    args: { request: { sessionId: source.source.id, content } },
+  });
+  assert.equal(
+    host.requests.findLast((r) => r.method === "turn/start")?.params.codexhostPeerInput,
+    undefined,
+  );
+});
+
+it("forwards only a confirmed pre-dispatch busy receipt to a Peer", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "peer-busy-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const epoch = randomUUID();
+  writeFileSync(
+    join(directory, `host-${process.pid}.json`),
+    JSON.stringify({
+      version: 1,
+      pid: process.pid,
+      port: 9000,
+      token: randomBytes(32).toString("hex"),
+      startedAt: Date.now(),
+      epoch,
+      owner: "service",
+    }),
+    { mode: 0o600 },
+  );
+  const proof = { code: "THREAD_BUSY", notStarted: true };
+  let data: unknown = { ...proof, internal: "private" };
+  t.mock.method(globalThis, "fetch", async (input: string | URL) => {
+    if (new URL(input).pathname === "/v1/events") {
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            const frame = {
+              type: "hello",
+              version: 1,
+              cursor: { epoch, sequence: 0 },
+              reset: true,
+            };
+            controller.enqueue(new TextEncoder().encode(JSON.stringify(frame) + "\n"));
+          },
+        }),
+      );
+    }
+    return Response.json({ error: { code: -32072, message: "Original message", data } });
+  });
+  const host = await createChHostClient({ directory });
+  t.after(() => host.close());
+  const submit = () =>
+    peerInputRequest(
+      "/api/ch/v1/rpc",
+      {
+        method: "turn/start",
+        params: { threadId: "worker", input: [] },
+      },
+      "group",
+      (req, res) => serveChClientGateway(host, req, res),
+    );
+  assert.deepEqual((await submit()).error, {
+    code: -32072,
+    message: "Original message",
+    data: proof,
+  });
+  data = { code: "THREAD_BUSY", notStarted: false };
+  assert.deepEqual((await submit()).error, { code: -32072, message: "Original message" });
+});

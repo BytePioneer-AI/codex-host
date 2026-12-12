@@ -7,6 +7,7 @@ import {
   dispatchSharedDelegation,
 } from "./shared-delegation.js";
 import { threadDelegationEnvironment } from "./bearer-token.js";
+import { busyDelegationChildIds, isBusyDelegationStatus } from "./delegation-running.js";
 import {
   THREAD_QUESTIONS_UPDATED_METHOD,
   THREAD_QUESTION_RESPOND_METHOD,
@@ -2650,6 +2651,7 @@ export class AppServerHost {
           .catch((error) => this.#diagnose(error));
       });
       await this.#repository.initialize();
+      await this.#interruptResidualDelegations();
       await this.#displaySettings
         .subscribe(() => {
           this.clientEvents.displaySettingsChanged();
@@ -2858,8 +2860,7 @@ export class AppServerHost {
 
   sharedExternalStoreOwner(): NonNullable<AppServerHostOptions["sharedExternalStoreOwner"]> {
     return {
-      isClosed: () =>
-        this.#closeRequested || this.#desktopInputEnded || Boolean(this.#options.sharedThreads),
+      isClosed: () => this.#closeRequested || this.#desktopInputEnded,
       listRuntimeState: (threadId) => this.#listRuntimeState(threadId),
       projectSectionPlacements: (placements) => this.#sectionDefinitions.project(placements),
     };
@@ -6169,7 +6170,10 @@ export class AppServerHost {
     }
     try {
       const sharedStoreOwner = this.#activeSharedExternalStoreOwner();
-      const officialRoleSnapshots = await this.#repository.listOfficialRoleSnapshots();
+      const [officialRoleSnapshots, delegationBusy] = await Promise.all([
+        this.#repository.listOfficialRoleSnapshots(),
+        this.#busyDelegationChildIds(),
+      ]);
       const result = await readThreadCatalog({
         includeArchived: parsed.data.includeArchived ?? false,
         ...(parsed.data.officialCursor ? { officialCursor: parsed.data.officialCursor } : {}),
@@ -6186,7 +6190,8 @@ export class AppServerHost {
         ...(!sharedStoreOwner && this.#options.sharedThreads
           ? { sharedThreads: this.#options.sharedThreads }
           : {}),
-        runtimeFor: (id) => sharedStoreOwner?.listRuntimeState(id) ?? this.#listRuntimeState(id),
+        runtimeFor: (id) =>
+          sharedStoreOwner?.listRuntimeState(id) ?? this.#listRuntimeState(id, delegationBusy),
         ...(this.#options.externalOnly
           ? { initializeOfficial: () => this.#initializeSharedOfficial() }
           : {}),
@@ -6228,13 +6233,14 @@ export class AppServerHost {
     let ok = false;
     try {
       const sharedStoreOwner = this.#activeSharedExternalStoreOwner();
-      const [{ records, placements, officialImportTimes }, officialRoleSnapshots] =
+      const [{ records, placements, officialImportTimes }, officialRoleSnapshots, delegationBusy] =
         await timing.measure("store", () =>
           Promise.all([
             sharedStoreOwner
               ? this.#readSharedStoreCatalog(sharedStoreOwner)
               : this.#localThreadCatalog(requireComplete),
             this.#repository.listOfficialRoleSnapshots(),
+            this.#busyDelegationChildIds(),
           ]),
         );
       timing.counts.mappingRecords = records.length;
@@ -6258,7 +6264,8 @@ export class AppServerHost {
           ...(sharedThreads ? { sharedThreads } : {}),
           ...(origin === "client" ? { timing } : {}),
           runtimeFor: (threadId) =>
-            sharedStoreOwner?.listRuntimeState(threadId) ?? this.#listRuntimeState(threadId),
+            sharedStoreOwner?.listRuntimeState(threadId) ??
+            this.#listRuntimeState(threadId, delegationBusy),
           placementOf: (threadId) => placementById.get(threadId),
           requestOfficialPage: async (params) => {
             if (requireComplete || (this.#options.externalOnly && origin !== "client"))
@@ -6417,19 +6424,65 @@ export class AppServerHost {
     );
   }
 
-  #listRuntimeState(threadId: string): ExternalThreadListRuntimeState | null {
+  /**
+   * Busy Delegation children that have no registered runtime yet (never opened,
+   * released by idle cleanup, or observed after a restart) still report running
+   * from their persisted Delegation status, so the Web catalog does not treat
+   * them as idle. Terminal Delegations never enter the busy set.
+   */
+  async #busyDelegationChildIds(): Promise<ReadonlySet<string>> {
+    return busyDelegationChildIds(await this.#repository.listDelegations());
+  }
+
+  /**
+   * Converges Delegations left creating/running by a previous Host process
+   * (crash or restart) into interrupted.
+   *
+   * Only the execution owner runs this reconciliation. A viewer Host attached
+   * to an in-process shared store owner shares the same Mapping Store instance,
+   * and its own #externalRuntime is empty by construction; converging there
+   * would wrongly mark Delegations the live owner is still running as
+   * interrupted. The viewer therefore skips the pass, and only the owner — which
+   * owns the runtime state and has no sharedExternalStoreOwner adapter — performs
+   * it. On the owner side the in-process external runtime is empty at startup,
+   * so a persisted busy Delegation with no live runtime member belongs to an
+   * exited process. Delegations this Host starts later are written through
+   * createDelegation / setDelegationStatus and never revisit this pass, so live
+   * Delegations are left untouched. Without the convergence the busy fallback
+   * would project the stale child as running forever in the catalog.
+   */
+  async #interruptResidualDelegations(): Promise<void> {
+    if (this.#activeSharedExternalStoreOwner() !== undefined) return;
+    const delegations = await this.#repository.listDelegations();
+    for (const delegation of delegations) {
+      if (
+        isBusyDelegationStatus(delegation.status) &&
+        this.#externalRuntime.get(delegation.childHostThreadId) === undefined
+      ) {
+        await this.#repository.setDelegationStatus(delegation.delegationId, "interrupted");
+      }
+    }
+  }
+
+  #listRuntimeState(
+    threadId: string,
+    delegationBusy?: ReadonlySet<string>,
+  ): ExternalThreadListRuntimeState | null {
     const subagentStatus = this.#subagentThreadStatuses.get(threadId);
     if (subagentStatus) return { running: subagentStatus === "active" };
     const thread = this.#externalRuntime.get(threadId);
-    if (!thread) return null;
-    const running = this.#threadStatusActive(thread);
-    return {
-      running,
-      ...(running ? { activeFlags: this.#activeFlagsForThread(thread) } : {}),
-      hasSubmittedTurn:
-        !thread.unsubmittedPrewarm &&
-        (thread.activeTurnId !== null || thread.projectedTerminalTurnId !== null),
-    };
+    if (thread) {
+      const running = this.#threadStatusActive(thread);
+      return {
+        running,
+        ...(running ? { activeFlags: this.#activeFlagsForThread(thread) } : {}),
+        hasSubmittedTurn:
+          !thread.unsubmittedPrewarm &&
+          (thread.activeTurnId !== null || thread.projectedTerminalTurnId !== null),
+      };
+    }
+    if (delegationBusy?.has(threadId)) return { running: true };
+    return null;
   }
 
   async #sectionThreadCatalog(
@@ -6443,7 +6496,11 @@ export class AppServerHost {
   }> {
     const sharedStoreOwner = this.#activeSharedExternalStoreOwner();
     const shared = this.#options.sharedThreads;
-    let local = await this.#readLocalThreadCatalog(true);
+    const [localCatalog, delegationBusy] = await Promise.all([
+      this.#readLocalThreadCatalog(true),
+      this.#busyDelegationChildIds(),
+    ]);
+    let local = localCatalog;
     let sharedPlacements: StoredSectionPlacementV1[] = [];
     let sharedThreads: readonly JsonObject[] = [];
     if (shared && !sharedStoreOwner) {
@@ -6475,7 +6532,8 @@ export class AppServerHost {
         records,
         query,
         runtimeFor: (threadId) =>
-          sharedStoreOwner?.listRuntimeState(threadId) ?? this.#listRuntimeState(threadId),
+          sharedStoreOwner?.listRuntimeState(threadId) ??
+          this.#listRuntimeState(threadId, delegationBusy),
         placementOf: (threadId) => placementById.get(threadId),
       }).map((entry) => [String(entry.thread.id), entry.thread]),
     );

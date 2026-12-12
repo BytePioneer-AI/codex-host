@@ -576,6 +576,7 @@ export function apply(ctx: ClientContext): void {
   };
   ctx.provide("chatHandoff", {
     handoff: handoffApi.handoff,
+    history: handoffApi.history,
     groupMemberships: (sessionId) =>
       activeGroupStore
         ? activeGroupStore.getGroupBindingsState(sessionId)

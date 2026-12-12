@@ -5,6 +5,7 @@ import type {
   ResponseAnnotation,
   ThreadHandoffExpectedGroupMember,
   ThreadHandoffGroupRebindFailure,
+  ThreadHandoffHistoryPage,
   ThreadHandoffMetadata,
   ThreadHandoffReboundGroup,
 } from "@codexhost/shared-contracts";
@@ -288,6 +289,7 @@ declare module "@deepseek-ai/cordis" {
     };
     chatHandoff: {
       handoff(request: ChatHandoffRequest): Promise<ChatHandoffResult>;
+      history?(sessionId: string, beforeTurn?: number): Promise<ThreadHandoffHistoryPage>;
       groupMemberships?(sessionId: string): ChatHandoffGroupBindingsState;
       loadGroupMemberships?(sessionId: string): Promise<readonly ChatHandoffGroupBinding[]>;
       onHandoffCompleted?(sourceSessionId: string, result: ChatHandoffResult): void;
@@ -446,6 +448,8 @@ export interface ChatViewInjected {
   forkAt?: ((seq: number) => Promise<void>) | undefined;
   openSession: (sessionId: string) => void;
   handoff?: ((input: ChatHandoffInput) => Promise<void>) | undefined;
+  handoffHistory?:
+    ((sessionId: string, beforeTurn?: number) => Promise<ThreadHandoffHistoryPage>) | undefined;
   handoffGroupBindings?: (() => ChatHandoffGroupBindingsState) | undefined;
   loadHandoffGroupBindings?: (() => Promise<readonly ChatHandoffGroupBinding[]>) | undefined;
   clearHandoffRequest: (seq: number) => void;

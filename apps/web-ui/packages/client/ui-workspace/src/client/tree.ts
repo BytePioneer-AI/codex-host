@@ -23,6 +23,7 @@ import { buildThreadTree, pruneThreadTree, type ThreadTreeInfo } from "./thread-
 /** Only the shared external catalog advertises this capability; absence is unsupported. */
 declare module "@deepseek-ai/dsh-session-projection/types" {
   interface SessionProjectionMap {
+    codexhostHandoffTarget?: SessionId | null;
     threadReference: { hostId: string; threadId?: string } | null;
     threadTreeParent: string | null;
     threadTreeDescendantCount?: number | null;
@@ -783,6 +784,19 @@ export function deriveThreadForest(
     rowState.archivedFilter,
   ).flatMap((id) => {
     const summary = list.byId[id];
+    const continuation = summary?.projectionValues?.codexhostHandoffTarget;
+    const status = statuses.get(id);
+    if (
+      continuation &&
+      list.byId[continuation] &&
+      !archived.has(continuation) &&
+      !archived.has(id) &&
+      !pinned.has(id) &&
+      !(status?.running ?? summary?.running) &&
+      status?.pendingInteraction === undefined
+    ) {
+      return [];
+    }
     return summary === undefined
       ? []
       : [

@@ -15,6 +15,8 @@ import {
   threadQuestionsUpdatedParamsSchema,
   threadQuestionRespondParamsSchema,
   DELEGATION_READ_METHOD,
+  THREAD_HANDOFF_HISTORY_METHOD,
+  threadHandoffHistoryParamsSchema,
   THREAD_REFERENCE_CONTEXT_CAPABILITY_METHOD,
   delegationReadParamsSchema,
   EXTERNAL_THREAD_PREWARM_PARAM,
@@ -41,6 +43,7 @@ import { readOfficialImportTimes, type OfficialImportTimes } from "./official-im
 import { isOfficialThreadMissing } from "./official-thread-read.js";
 import { confirmNativeThreadArchived } from "./native-thread-archive-confirm.js";
 import { recoverZeroTurnOfficialHandoffArchive } from "./native-handoff-zero-turn-archive.js";
+import { readThreadHandoffHistoryPage } from "./thread-handoff.js";
 import {
   ExternalThreadPrewarms,
   type PrewarmRestoreResult,
@@ -213,6 +216,7 @@ import {
   externalThreadForkParamsSchema,
   clientThreadPinParamsSchema,
   clientThreadSectionMoveSchema,
+  clientThreadTreeReadParamsSchema,
   CLIENT_THREAD_SECTION_MUTATIONS,
   THREAD_SECTION_CAPABILITY,
   type ClientThreadSectionMutationResult,
@@ -245,6 +249,7 @@ import {
   threadInspectionParamsSchema,
   threadInspectionSchema,
   threadHandoffParamsSchema,
+  type ThreadHandoffMetadata,
   type ThreadHandoffParams,
   threadModelSelectParamsSchema,
   threadUsageInspectionParamsSchema,
@@ -3457,6 +3462,110 @@ export class AppServerHost {
       );
       return;
     }
+    if (request.method === THREAD_HANDOFF_HISTORY_METHOD) {
+      const parsed = threadHandoffHistoryParamsSchema.safeParse(request.params);
+      if (!parsed.success) {
+        await this.#writer.json(rpcError(request, -32602, "Invalid handoff history request"));
+        return;
+      }
+      if (this.#options.sharedThreads) {
+        try {
+          const shared = await this.#options.sharedThreads.route(request);
+          if (shared) {
+            await this.#writer.json(shared);
+            return;
+          }
+        } catch (error) {
+          await this.#writer.json(rpcError(request, -32090, errorMessage(error)));
+          return;
+        }
+      }
+      const { targetThreadId, beforeTurn } = parsed.data;
+      const handoff = await this.#repository.getThreadHandoff(targetThreadId);
+      if (!handoff && this.#options.sharedThreads) {
+        try {
+          const shared = await this.#options.sharedThreads.requestIfConnected(request.method, {
+            targetThreadId,
+            ...(beforeTurn !== undefined ? { beforeTurn } : {}),
+          });
+          if (shared) {
+            await this.#writer.json({ ...shared, id: request.id });
+            return;
+          }
+        } catch (error) {
+          await this.#writer.json(rpcError(request, -32090, errorMessage(error)));
+          return;
+        }
+      }
+      if (!handoff || handoff.sourceThreadId === targetThreadId) {
+        await this.#writer.json(rpcError(request, -32078, "Handoff source is unavailable"));
+        return;
+      }
+      await this.#waitForPlugins();
+      let sharedFailure: { code: number; message: string } | undefined;
+      const readSource = async (input: ThreadReadInput): Promise<DelegationThreadSnapshot> => {
+        if (this.#options.sharedThreads) {
+          let shared: JsonObject | null;
+          try {
+            shared = await this.#options.sharedThreads.route({
+              id: request.id,
+              method: DELEGATION_READ_METHOD,
+              params: {
+                threadId: input.threadId,
+                view: input.view,
+                ...(input.from !== undefined ? { from: input.from } : {}),
+                ...(input.to !== undefined ? { to: input.to } : {}),
+              },
+            });
+          } catch (error) {
+            sharedFailure ??= { code: -32090, message: errorMessage(error) };
+            throw error;
+          }
+          if (shared) {
+            if (isRecord(shared.error)) {
+              const failure = {
+                code: typeof shared.error.code === "number" ? shared.error.code : -32090,
+                message:
+                  typeof shared.error.message === "string"
+                    ? shared.error.message
+                    : "Shared handoff source read failed",
+              };
+              sharedFailure ??= failure;
+              throw new Error(failure.message);
+            }
+            if (!isRecord(shared.result)) {
+              throw new Error("Invalid shared handoff source response");
+            }
+            return shared.result as unknown as DelegationThreadSnapshot;
+          }
+        }
+        return this.#delegationCoordinator.read(input);
+      };
+      const readHandoff = async (threadId: HostThreadId) => {
+        const local = await this.#repository.getThreadHandoff(threadId);
+        if (local || !this.#options.sharedThreads) return local;
+        try {
+          return await this.#options.sharedThreads.readThreadHandoff(threadId);
+        } catch (error) {
+          sharedFailure ??= { code: -32090, message: errorMessage(error) };
+          throw error;
+        }
+      };
+      let page: JsonValue;
+      try {
+        page = jsonValueSchema.parse(
+          await readThreadHandoffHistoryPage(handoff, beforeTurn, readSource, readHandoff),
+        );
+      } catch (error) {
+        if (sharedFailure) {
+          await this.#writer.json(rpcError(request, sharedFailure.code, sharedFailure.message));
+          return;
+        }
+        throw error;
+      }
+      await this.#writer.json(rpcEnvelope(request, { result: page }));
+      return;
+    }
     if (request.method === DELEGATION_READ_METHOD) {
       const parsed = delegationReadParamsSchema.safeParse(request.params);
       if (!parsed.success) {
@@ -3725,7 +3834,7 @@ export class AppServerHost {
     if (request.method === "codexhost/thread/tree/read") {
       this.#dispatchDesktopReply(request, async () => {
         await this.#waitForPlugins();
-        await this.#writer.json(await this.#threadTree.handle(request));
+        await this.#writer.json(await this.#handleThreadTreeRead(request));
       });
       return;
     }
@@ -7607,6 +7716,40 @@ export class AppServerHost {
     if (response.importedThread) await this.#notifyExternalThreadStarted(response.importedThread);
   }
 
+  async #handleThreadTreeRead(request: JsonRpcRequest): Promise<JsonObject> {
+    const localReply = await this.#threadTree.handle(request);
+    if (localReply.error !== undefined || !this.#options.sharedThreads) return localReply;
+    const params = clientThreadTreeReadParamsSchema.safeParse(request.params ?? {});
+    if (!params.success || params.data.includeHandoffs !== true) return localReply;
+    if (!isRecord(localReply.result)) return localReply;
+    try {
+      const sharedHandoffs = await this.#options.sharedThreads.readHandoffs();
+      const localHandoffs = isRecord(localReply.result.handoffs) ? localReply.result.handoffs : {};
+      return rpcEnvelope(request, {
+        result: {
+          ...localReply.result,
+          handoffs: Object.fromEntries([
+            ...Object.entries(sharedHandoffs),
+            ...Object.entries(localHandoffs),
+          ]),
+        },
+      });
+    } catch (error) {
+      return rpcError(request, -32090, errorMessage(error));
+    }
+  }
+
+  async #readSharedThreadHandoff(threadId: HostThreadId): Promise<ThreadHandoffMetadata | null> {
+    const shared = this.#options.sharedThreads;
+    if (!shared) return null;
+    try {
+      return await shared.readThreadHandoff(threadId);
+    } catch (error) {
+      this.#diagnose(error);
+      return null;
+    }
+  }
+
   async #inspectThread(request: JsonRpcRequest): Promise<void> {
     const params = threadInspectionParamsSchema.safeParse(request.params);
     if (!params.success) {
@@ -7625,21 +7768,8 @@ export class AppServerHost {
         : location.record.roleSnapshot;
     const roleFields = snapshot ? { roleSnapshot: snapshot } : {};
     if (location.kind === "official") {
-      if (!handoff && this.#options.sharedThreads?.options.delegateCreates) {
-        try {
-          const sharedReply = await this.#options.sharedThreads.request(
-            "codexhost/thread/inspect",
-            {
-              threadId: params.data.threadId,
-            },
-          );
-          const sharedInspection = threadInspectionSchema.safeParse(sharedReply.result);
-          if (sharedInspection.success && sharedInspection.data.handoff) {
-            handoff = sharedInspection.data.handoff;
-          }
-        } catch (error) {
-          this.#diagnose(error);
-        }
+      if (!handoff) {
+        handoff = (await this.#readSharedThreadHandoff(params.data.threadId)) ?? undefined;
       }
       const supportsThreadReferences =
         params.data.includeReferenceCapability === true &&

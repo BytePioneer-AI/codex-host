@@ -674,6 +674,11 @@ export const sentMessageEditApi = {
 
 /** Cross-Harness context handoff: creates a new target Thread with packaged context. */
 export const handoffApi = {
+  history: (sessionId: string, beforeTurn?: number) =>
+    call<import("@codexhost/shared-contracts").ThreadHandoffHistoryPage>(
+      "session/handoff/history",
+      { request: { sessionId, ...(beforeTurn === undefined ? {} : { beforeTurn }) } },
+    ),
   handoff: (request: {
     sessionId: string;
     atSeq?: number;

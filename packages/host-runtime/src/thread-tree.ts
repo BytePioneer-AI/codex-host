@@ -21,7 +21,10 @@ function parseDelegationCreatedAtMs(value: string): number | undefined {
 /** Sidebar parents are delegation parents, excluding pins and external client origins. */
 export class ThreadTree {
   constructor(
-    private readonly repository: Pick<ExternalThreadRepository, "listDelegations">,
+    private readonly repository: Pick<
+      ExternalThreadRepository,
+      "listDelegations" | "listThreadHandoffs"
+    >,
     private readonly pinnedThreadIds: () => Promise<readonly string[]>,
   ) {}
 
@@ -63,7 +66,22 @@ export class ThreadTree {
         },
       });
     try {
-      return rpcEnvelope(request, { result: await this.read() });
+      const result = await this.read();
+      if (parsed.data.includeHandoffs) {
+        const entries = (await this.repository.listThreadHandoffs?.()) ?? [];
+        result.handoffs = Object.fromEntries(
+          entries.map(({ targetThreadId, handoff }) => [
+            targetThreadId,
+            { sourceThreadId: handoff.sourceThreadId, createdAtMs: handoff.createdAtMs },
+          ]),
+        );
+      }
+      return rpcEnvelope(request, {
+        result: {
+          parents: result.parents,
+          ...(result.handoffs === undefined ? {} : { handoffs: result.handoffs }),
+        },
+      });
     } catch (error) {
       return rpcEnvelope(request, {
         error: {

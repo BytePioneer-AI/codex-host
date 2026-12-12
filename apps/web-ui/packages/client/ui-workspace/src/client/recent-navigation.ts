@@ -114,7 +114,7 @@ export function registerRecentNavigation(
   });
   const inject = (): RecentNavigationInjected => ({
     hooks: { visits: navigation.recentVisits.entries, recentNavigationSettings: preference },
-    open: (target) => navigation.openSession(target),
+    open: (target) => navigation.openRecentTab(target),
     close: (sessionId) => {
       navigation.closeSessionTab(sessionId);
       if (navigation.recentVisits.entries.getSnapshot().length === 0) viewport.scrollLeft = 0;

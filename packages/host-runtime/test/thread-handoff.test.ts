@@ -1,5 +1,5 @@
 import type { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -7,13 +7,17 @@ import { FakeHarnessAdapter, type FakeHarnessSession } from "@codexhost/harness-
 import { MappingStore } from "@codexhost/mapping-store";
 import type { JsonObject } from "@codexhost/protocol-core";
 import {
+  DELEGATION_READ_METHOD,
   REASONING_TRANSCRIPT_COMMAND,
+  THREAD_HANDOFF_HISTORY_METHOD,
   THREAD_HANDOFF_METHOD,
+  clientThreadTreeSchema,
   harnessCommandDescriptorSchema,
   harnessIdSchema,
   hostItemIdSchema,
   hostThreadIdSchema,
   threadHandoffMetadataSchema,
+  threadHandoffHistoryPageSchema,
   threadHandoffParamsSchema,
   threadHandoffResultSchema,
   threadInspectionSchema,
@@ -23,6 +27,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppServerHost } from "../src/app-server-host.js";
 import { ClientChannelEvents } from "../src/client-channel-events.js";
 import { ClientChannelHost } from "../src/client-channel-host.js";
+import type { DelegationControlRegistration } from "../src/delegation-types.js";
 import { withInjectedText } from "../src/external-thread-side-chat.js";
 import { SHARED_SECTIONS_WATCH_METHOD } from "../src/external-thread-sections.js";
 import { SharedThreadBridge } from "../src/shared-thread-bridge.js";
@@ -815,6 +820,27 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
     expect(piResult.handoff.includedTurnNumbers).toEqual([1]);
     expect(piResult.handoff.preview).toContain("Design API contract");
     expect(piResult.handoff.preview).not.toContain("Review edge cases");
+    const history = threadHandoffHistoryPageSchema.parse(
+      (
+        await callDesktop(fixture, 61, THREAD_HANDOFF_HISTORY_METHOD, {
+          targetThreadId: piResult.threadId,
+          beforeTurn: 20,
+        })
+      ).result,
+    );
+    expect(history).toEqual({
+      turns: [
+        {
+          turnNumber: 1,
+          messages: [
+            { id: "u-1", role: "user", text: "Design API contract" },
+            { id: "a-1", role: "agent", text: "Proposed schema v1" },
+          ],
+        },
+      ],
+      nextBeforeTurn: null,
+      sourceHandoff: null,
+    });
 
     // 3. Codex -> Codex
     const codexToCodex = await callDesktop(fixture, 5, THREAD_HANDOFF_METHOD, {
@@ -912,7 +938,22 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
     const sharedPiAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
     const sharedOfficial = new FakeOfficialProcess();
     const sharedOfficialState = {
-      threads: new Map<string, JsonObject>(),
+      threads: new Map<string, JsonObject>([
+        [
+          "shared-official-source",
+          {
+            id: "shared-official-source",
+            cwd: "/official-shared",
+            name: "Shared Official Source",
+            modelProvider: "openai",
+            model: "gpt-5.4",
+            createdAt: 1000,
+            updatedAt: 1001,
+            status: { type: "idle" },
+            turns: [makeTurn(1, "Official shared prompt", "Official shared answer")],
+          },
+        ],
+      ]),
       injected: [] as Array<{ threadId: string; items: unknown }>,
       renamed: [] as Array<{ threadId: string; name: string }>,
       deleted: [] as string[],
@@ -952,7 +993,7 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
       delegateCreates: true,
       diagnose: () => undefined,
     });
-    const gui = createFixture({ sharedThreads: bridge });
+    const gui = createFixture({ sharedThreads: bridge, externalAdapters: new Map() });
     cleanups.push(() => stopFixture(gui));
 
     const guiOfficialReads: JsonObject[] = [];
@@ -1029,9 +1070,76 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
     });
     expect(guiWriteSpy).not.toHaveBeenCalled();
 
-    // If Shared Host goes offline, official inspect degrades gracefully without failing.
+    // Reading handoff history through the GUI Host (no external plugins) must route to the Shared Host owner.
+    const sharedHistoryReply = await callDesktop(gui, 51, THREAD_HANDOFF_HISTORY_METHOD, {
+      targetThreadId: handoffResult.threadId,
+    });
+    expect(threadHandoffHistoryPageSchema.parse(sharedHistoryReply.result)).toEqual({
+      turns: [
+        {
+          turnNumber: 1,
+          messages: [
+            { id: expect.any(String), role: "user", text: "Summarize shared state" },
+            { id: expect.any(String), role: "agent", text: "Shared state ready" },
+          ],
+        },
+      ],
+      nextBeforeTurn: null,
+      sourceHandoff: null,
+    });
+
+    // Codex -> External across Shared Host must also read Codex source history cleanly through the Shared Host owner.
+    const codexToSharedExtReply = await callDesktop(gui, 53, THREAD_HANDOFF_METHOD, {
+      sourceThreadId: "shared-official-source",
+      targetHarnessId: "pi",
+    });
+    const codexToSharedExt = threadHandoffResultSchema.parse(codexToSharedExtReply.result);
+    const codexSourceHistoryReply = await callDesktop(gui, 54, THREAD_HANDOFF_HISTORY_METHOD, {
+      targetThreadId: codexToSharedExt.threadId,
+    });
+    expect(threadHandoffHistoryPageSchema.parse(codexSourceHistoryReply.result)).toEqual({
+      turns: [
+        {
+          turnNumber: 1,
+          messages: [
+            { id: "u-1", role: "user", text: "Official shared prompt" },
+            { id: "a-1", role: "agent", text: "Official shared answer" },
+          ],
+        },
+      ],
+      nextBeforeTurn: null,
+      sourceHandoff: null,
+    });
+
+    const onlineSharedTree = await gui.host.handleClientRequest("codexhost/thread/tree/read", {
+      includeHandoffs: true,
+    });
+    expect("result" in onlineSharedTree).toBe(true);
+    if ("result" in onlineSharedTree) {
+      expect(clientThreadTreeSchema.parse(onlineSharedTree.result).handoffs).toEqual({
+        [handoffResult.threadId]: {
+          sourceThreadId: handoffResult.handoff.sourceThreadId,
+          createdAtMs: handoffResult.handoff.createdAtMs,
+        },
+        [codexToSharedExt.threadId]: {
+          sourceThreadId: codexToSharedExt.handoff.sourceThreadId,
+          createdAtMs: codexToSharedExt.handoff.createdAtMs,
+        },
+      });
+    }
+
+    // If Shared Host goes offline, official inspect degrades gracefully without failing,
+    // while handoff history and tree handoff reads return -32090 instead of treating a local view as complete.
     allowConnect = false;
     bridge.close();
+    const offlineHistory = await callDesktop(gui, 52, THREAD_HANDOFF_HISTORY_METHOD, {
+      targetThreadId: handoffResult.threadId,
+    });
+    expect(offlineHistory).toMatchObject({ error: { code: -32090 } });
+    const offlineSharedTree = await gui.host.handleClientRequest("codexhost/thread/tree/read", {
+      includeHandoffs: true,
+    });
+    expect(offlineSharedTree).toMatchObject({ error: { code: -32090 } });
     const offlineInspected = await callDesktop(gui, 6, "codexhost/thread/inspect", {
       threadId: handoffResult.threadId,
     });
@@ -1293,5 +1401,787 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
     });
     expect(routedOfficial).toBeNull();
     expect(forwarded).toHaveLength(1);
+
+    const routedSharedHistory = await bridge.route({
+      id: 3,
+      method: THREAD_HANDOFF_HISTORY_METHOD,
+      params: { targetThreadId: sharedSourceId },
+    });
+    expect(routedSharedHistory).toEqual({ id: 3, result: { threadId: "new-shared-target" } });
+    expect(forwarded).toContainEqual({
+      method: THREAD_HANDOFF_HISTORY_METHOD,
+      params: { targetThreadId: sharedSourceId },
+    });
+
+    const routedOfficialHistory = await bridge.route({
+      id: 4,
+      method: THREAD_HANDOFF_HISTORY_METHOD,
+      params: { targetThreadId: localOfficialId },
+    });
+    expect(routedOfficialHistory).toBeNull();
+    expect(forwarded).toHaveLength(2);
+  });
+
+  it("reads handoff history across a real SharedThreadOwner in delegateCreates=false mode for Codex targets, Codex sources, and local-only chains", async () => {
+    const sharedDir = mkdtempSync(path.join(tmpdir(), "shared-handoff-dcf-"));
+    const owner = new SharedThreadOwner();
+    const sharedPiAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+    const sharedOfficial = new FakeOfficialProcess();
+    const sharedOfficialState = {
+      threads: new Map<string, JsonObject>([
+        [
+          "shared-codex-source",
+          {
+            id: "shared-codex-source",
+            cwd: "/shared-workspace",
+            name: "Shared Codex Source",
+            modelProvider: "openai",
+            model: "gpt-5.4",
+            createdAt: 1000,
+            updatedAt: 1001,
+            status: { type: "idle" },
+            turns: [makeTurn(1, "Codex source prompt", "Codex source answer")],
+          },
+        ],
+      ]),
+      injected: [] as Array<{ threadId: string; items: unknown }>,
+      renamed: [] as Array<{ threadId: string; name: string }>,
+      deleted: [] as string[],
+      startedParams: [] as JsonObject[],
+      counter: 0,
+    };
+    attachOfficialResponder(sharedOfficial, sharedOfficialState);
+    const sharedMappingStore = new MappingStore({ directory: sharedDir });
+    const sharedHost = new AppServerHost({
+      stockCodexPath: "/unused",
+      arguments: [],
+      externalOnly: true,
+      environment: {
+        HOME: sharedDir,
+        CODEX_HOME: path.join(sharedDir, "codex"),
+        CODEXHOST_DATA_DIR: sharedDir,
+      },
+      desktopInput: owner.input,
+      desktopOutput: owner.output,
+      diagnosticOutput: new PassThrough(),
+      mappingStore: sharedMappingStore,
+      externalAdapters: new Map([["pi", sharedPiAdapter]]),
+      spawnOfficial: (() => sharedOfficial) as unknown as typeof spawn,
+      officialCloseTimeoutMs: 50,
+    });
+    const sharedRun = sharedHost.run();
+    cleanups.push(async () => {
+      sharedHost.close();
+      await sharedRun;
+      owner.close();
+      owner.output.end();
+      rmSync(sharedDir, { recursive: true, force: true });
+    });
+
+    // Seed one shared external Pi thread + one Codex -> shared Pi handoff directly on the shared owner.
+    const ownerPeer = owner.connect();
+    cleanups.push(() => ownerPeer.close());
+    const piStartReply = await ownerPeer.request("thread/start", {
+      cwd: "/shared-workspace",
+      model: "codexhost/pi-native",
+      ephemeral: false,
+      historyMode: "paginated",
+    });
+    const sharedPiSourceId = ((piStartReply.result as JsonObject).thread as JsonObject)
+      .id as string;
+    const piTurnDone = Promise.withResolvers<undefined>();
+    const unsubOwner = ownerPeer.subscribe((message) => {
+      if (message.method === "turn/completed") piTurnDone.resolve(undefined);
+    });
+    cleanups.push(unsubOwner);
+    await ownerPeer.request("turn/start", {
+      threadId: sharedPiSourceId,
+      input: [{ type: "text", text: "Shared external question" }],
+    });
+    const sharedPiSession = sharedPiAdapter.sessions[0];
+    if (!sharedPiSession) throw new Error("Expected shared Pi session");
+    sharedPiSession.appendText("Shared external answer");
+    sharedPiSession.succeedTurn();
+    await piTurnDone.promise;
+
+    const codexToSharedPiReply = await ownerPeer.request(THREAD_HANDOFF_METHOD, {
+      sourceThreadId: "shared-codex-source",
+      targetHarnessId: "pi",
+    });
+    const codexToSharedPi = threadHandoffResultSchema.parse(codexToSharedPiReply.result);
+
+    // Local Desktop Host with delegateCreates=false and ZERO local external adapters.
+    let allowConnect = true;
+    const bridge = new SharedThreadBridge({
+      connect: async () => (allowConnect ? owner.connect() : null),
+      delegateCreates: false,
+      diagnose: () => undefined,
+    });
+    const desktop = createFixture({
+      sharedThreads: bridge,
+      externalAdapters: new Map(),
+    });
+    cleanups.push(() => stopFixture(desktop));
+    const localOfficialState = {
+      threads: new Map<string, JsonObject>([
+        [
+          "local-codex-source",
+          {
+            id: "local-codex-source",
+            cwd: "/local-workspace",
+            name: "Local Codex Source",
+            modelProvider: "openai",
+            model: "gpt-5.4",
+            createdAt: 1000,
+            updatedAt: 1001,
+            status: { type: "idle" },
+            turns: [makeTurn(1, "Local codex prompt", "Local codex answer")],
+          },
+        ],
+      ]),
+      injected: [] as Array<{ threadId: string; items: unknown }>,
+      renamed: [] as Array<{ threadId: string; name: string }>,
+      deleted: [] as string[],
+      startedParams: [] as JsonObject[],
+      counter: 10,
+    };
+    attachOfficialResponder(desktop.official, localOfficialState);
+    await desktop.ready;
+
+    // 1. Live Shared External (Pi) -> Official Codex handoff via desktop (separate MappingStores):
+    //    handoff routes to owner by sourceThreadId; history falls back to connected owner and returns Turn 1.
+    const extToCodexReply = await callDesktop(desktop, 1, THREAD_HANDOFF_METHOD, {
+      sourceThreadId: sharedPiSourceId,
+      targetHarnessId: "codex",
+    });
+    const extToCodex = threadHandoffResultSchema.parse(extToCodexReply.result);
+    const inspectedExtToCodex = await callDesktop(desktop, 20, "codexhost/thread/inspect", {
+      threadId: extToCodex.threadId,
+    });
+    expect(threadInspectionSchema.parse(inspectedExtToCodex.result)).toEqual({
+      owner: "codex",
+      locked: true,
+      handoff: extToCodex.handoff,
+    });
+    const liveExtHistory = threadHandoffHistoryPageSchema.parse(
+      (
+        await callDesktop(desktop, 2, THREAD_HANDOFF_HISTORY_METHOD, {
+          targetThreadId: extToCodex.threadId,
+        })
+      ).result,
+    );
+    expect(liveExtHistory).toEqual({
+      turns: [
+        {
+          turnNumber: 1,
+          messages: [
+            { id: expect.any(String), role: "user", text: "Shared external question" },
+            { id: expect.any(String), role: "agent", text: "Shared external answer" },
+          ],
+        },
+      ],
+      nextBeforeTurn: null,
+      sourceHandoff: null,
+    });
+
+    // 1b. Multi-hop A (shared Pi on owner) -> B (owner-created Codex) -> C (local-created Codex):
+    //     C's handoff lives only in desktop's MappingStore while B's handoff lives only in owner's.
+    //     Reading C must return B's turns AND sourceHandoff (B -> A), allowing A's history to expand.
+    localOfficialState.threads.set(extToCodex.threadId, {
+      id: extToCodex.threadId,
+      cwd: "/shared-workspace",
+      name: "Chain B Official",
+      modelProvider: "openai",
+      model: "gpt-5.4",
+      createdAt: 1002,
+      updatedAt: 1003,
+      status: { type: "idle" },
+      turns: [makeTurn(1, "Chain B prompt", "Chain B answer")],
+    });
+    const bToCReply = await callDesktop(desktop, 21, THREAD_HANDOFF_METHOD, {
+      sourceThreadId: extToCodex.threadId,
+      targetHarnessId: "codex",
+    });
+    const bToC = threadHandoffResultSchema.parse(bToCReply.result);
+    expect(bToC.threadId).not.toBe(extToCodex.threadId);
+    expect(
+      await desktop.mappingStore.getThreadHandoff(hostThreadIdSchema.parse(extToCodex.threadId)),
+    ).toBeNull();
+    expect(
+      await desktop.mappingStore.getThreadHandoff(hostThreadIdSchema.parse(bToC.threadId)),
+    ).toEqual(bToC.handoff);
+    expect(
+      await sharedMappingStore.getThreadHandoff(hostThreadIdSchema.parse(extToCodex.threadId)),
+    ).toEqual(extToCodex.handoff);
+    expect(
+      await sharedMappingStore.getThreadHandoff(hostThreadIdSchema.parse(bToC.threadId)),
+    ).toBeNull();
+    const chainCHistory = threadHandoffHistoryPageSchema.parse(
+      (
+        await callDesktop(desktop, 22, THREAD_HANDOFF_HISTORY_METHOD, {
+          targetThreadId: bToC.threadId,
+        })
+      ).result,
+    );
+    expect(chainCHistory).toEqual({
+      turns: [
+        {
+          turnNumber: 1,
+          messages: [
+            { id: "u-1", role: "user", text: "Chain B prompt" },
+            { id: "a-1", role: "agent", text: "Chain B answer" },
+          ],
+        },
+      ],
+      nextBeforeTurn: null,
+      sourceHandoff: extToCodex.handoff,
+    });
+    const expandedAHistory = threadHandoffHistoryPageSchema.parse(
+      (
+        await callDesktop(desktop, 23, THREAD_HANDOFF_HISTORY_METHOD, {
+          targetThreadId: bToC.handoff.sourceThreadId,
+        })
+      ).result,
+    );
+    expect(expandedAHistory).toEqual(liveExtHistory);
+
+    // 1c. codexhost/thread/tree/read with includeHandoffs:true must merge owner's handoffs (B -> A)
+    //     with desktop's local handoffs (C -> B) while plain {} requests omit handoffs.
+    const mergedTreeReply = await desktop.host.handleClientRequest("codexhost/thread/tree/read", {
+      includeHandoffs: true,
+    });
+    expect("result" in mergedTreeReply).toBe(true);
+    if ("result" in mergedTreeReply) {
+      expect(clientThreadTreeSchema.parse(mergedTreeReply.result).handoffs).toEqual({
+        [codexToSharedPi.threadId]: {
+          sourceThreadId: "shared-codex-source",
+          createdAtMs: codexToSharedPi.handoff.createdAtMs,
+        },
+        [extToCodex.threadId]: {
+          sourceThreadId: sharedPiSourceId,
+          createdAtMs: extToCodex.handoff.createdAtMs,
+        },
+        [bToC.threadId]: {
+          sourceThreadId: extToCodex.threadId,
+          createdAtMs: bToC.handoff.createdAtMs,
+        },
+      });
+    }
+    const plainTreeReply = await desktop.host.handleClientRequest("codexhost/thread/tree/read", {});
+    expect("result" in plainTreeReply).toBe(true);
+    if ("result" in plainTreeReply) {
+      expect(clientThreadTreeSchema.parse(plainTreeReply.result).handoffs).toBeUndefined();
+    }
+
+    // 2. Local persisted handoff (Codex target -> Shared External source):
+    //    desktop finds handoff in its own MappingStore and routes DELEGATION_READ_METHOD to the real owner.
+    await desktop.mappingStore.saveThreadHandoff(
+      hostThreadIdSchema.parse(extToCodex.threadId),
+      extToCodex.handoff,
+    );
+    const routeSpy = vi.spyOn(bridge, "route");
+    const persistedExtHistory = threadHandoffHistoryPageSchema.parse(
+      (
+        await callDesktop(desktop, 3, THREAD_HANDOFF_HISTORY_METHOD, {
+          targetThreadId: extToCodex.threadId,
+        })
+      ).result,
+    );
+    expect(persistedExtHistory).toEqual(liveExtHistory);
+    expect(
+      routeSpy.mock.calls.some(
+        ([req]) =>
+          req.method === DELEGATION_READ_METHOD &&
+          (req.params as JsonObject | undefined)?.threadId === sharedPiSourceId,
+      ),
+    ).toBe(true);
+    routeSpy.mockClear();
+    await desktop.mappingStore.removeThreadHandoff(hostThreadIdSchema.parse(extToCodex.threadId));
+
+    // 3. Codex -> Shared External (Pi): targetThreadId is owned by owner, so desktop routes to owner
+    //    and receives the Codex source history.
+    const codexToSharedHistory = threadHandoffHistoryPageSchema.parse(
+      (
+        await callDesktop(desktop, 4, THREAD_HANDOFF_HISTORY_METHOD, {
+          targetThreadId: codexToSharedPi.threadId,
+        })
+      ).result,
+    );
+    expect(codexToSharedHistory).toEqual({
+      turns: [
+        {
+          turnNumber: 1,
+          messages: [
+            { id: "u-1", role: "user", text: "Codex source prompt" },
+            { id: "a-1", role: "agent", text: "Codex source answer" },
+          ],
+        },
+      ],
+      nextBeforeTurn: null,
+      sourceHandoff: null,
+    });
+
+    // 4. Local Codex -> Local Codex: stays entirely on desktop's local official runtime.
+    const localToLocalReply = await callDesktop(desktop, 5, THREAD_HANDOFF_METHOD, {
+      sourceThreadId: "local-codex-source",
+      targetHarnessId: "codex",
+    });
+    const localToLocal = threadHandoffResultSchema.parse(localToLocalReply.result);
+    const localHistory = threadHandoffHistoryPageSchema.parse(
+      (
+        await callDesktop(desktop, 6, THREAD_HANDOFF_HISTORY_METHOD, {
+          targetThreadId: localToLocal.threadId,
+        })
+      ).result,
+    );
+    expect(localHistory).toEqual({
+      turns: [
+        {
+          turnNumber: 1,
+          messages: [
+            { id: "u-1", role: "user", text: "Local codex prompt" },
+            { id: "a-1", role: "agent", text: "Local codex answer" },
+          ],
+        },
+      ],
+      nextBeforeTurn: null,
+      sourceHandoff: null,
+    });
+
+    // 5. Once the shared owner disconnects after previously connecting:
+    //    - tree includeHandoffs:true must fail with -32090 instead of returning a partial local index
+    //    - reading C's history (A -> B -> C) must fail with -32090 so UI retries instead of caching sourceHandoff:null
+    //    - reading B's history (owner-only) must fail with -32090
+    //    - codexhost/thread/inspect on B still degrades gracefully without failing
+    allowConnect = false;
+    bridge.close();
+    const disconnectedTreeReply = await desktop.host.handleClientRequest(
+      "codexhost/thread/tree/read",
+      { includeHandoffs: true },
+    );
+    expect(disconnectedTreeReply).toMatchObject({ error: { code: -32090 } });
+    const disconnectedChainCHistory = await callDesktop(
+      desktop,
+      24,
+      THREAD_HANDOFF_HISTORY_METHOD,
+      {
+        targetThreadId: bToC.threadId,
+      },
+    );
+    expect(disconnectedChainCHistory).toMatchObject({ error: { code: -32090 } });
+    const disconnectedBHistory = await callDesktop(desktop, 25, THREAD_HANDOFF_HISTORY_METHOD, {
+      targetThreadId: extToCodex.threadId,
+    });
+    expect(disconnectedBHistory).toMatchObject({ error: { code: -32090 } });
+    const disconnectedInspectB = await callDesktop(desktop, 26, "codexhost/thread/inspect", {
+      threadId: extToCodex.threadId,
+    });
+    expect(threadInspectionSchema.parse(disconnectedInspectB.result)).toEqual({
+      owner: "codex",
+      locked: true,
+    });
+  });
+
+  it("handles standalone, legacy-owner (-32602/-32601), and transient-error shared handoff tree and ancestor history reads", async () => {
+    const localHandoff = threadHandoffMetadataSchema.parse({
+      sourceThreadId: "local-src",
+      sourceHarnessId: harnessIdSchema.parse("codex"),
+      targetHarnessId: harnessIdSchema.parse("codex"),
+      totalTurns: 1,
+      boundaryTurnNumber: 1,
+      includedTurnNumbers: [1],
+      omittedTurns: 0,
+      preview: "<handoff_context>local</handoff_context>",
+      createdAtMs: 1_764_300_000_000,
+    });
+    const ancestorHandoff = threadHandoffMetadataSchema.parse({
+      sourceThreadId: "remote-ancestor",
+      sourceHarnessId: harnessIdSchema.parse("pi"),
+      targetHarnessId: harnessIdSchema.parse("codex"),
+      totalTurns: 1,
+      boundaryTurnNumber: 1,
+      includedTurnNumbers: [1],
+      omittedTurns: 0,
+      preview: "<handoff_context>ancestor</handoff_context>",
+      createdAtMs: 1_764_299_000_000,
+    });
+    const localTargetId = hostThreadIdSchema.parse("local-target");
+    const makeLocalSourceState = () => ({
+      threads: new Map<string, JsonObject>([
+        [
+          "local-src",
+          {
+            id: "local-src",
+            cwd: "/local-workspace",
+            name: "Local Source",
+            modelProvider: "openai",
+            model: "gpt-5.4",
+            createdAt: 1000,
+            updatedAt: 1001,
+            status: { type: "idle" },
+            turns: [makeTurn(1, "Source question", "Source answer")],
+          },
+        ],
+      ]),
+      injected: [] as Array<{ threadId: string; items: unknown }>,
+      renamed: [] as Array<{ threadId: string; name: string }>,
+      deleted: [] as string[],
+      startedParams: [] as JsonObject[],
+      counter: 0,
+    });
+
+    // 1. Standalone delegateCreates=false (no shared peer ever existed) succeeds with local handoffs
+    //    and confirms sourceHandoff:null when reading local handoff history.
+    const standalone = createFixture({
+      sharedThreads: new SharedThreadBridge({
+        connect: async () => null,
+        delegateCreates: false,
+        diagnose: () => undefined,
+      }),
+    });
+    cleanups.push(() => stopFixture(standalone));
+    attachOfficialResponder(standalone.official, makeLocalSourceState());
+    await standalone.ready;
+    await standalone.mappingStore.saveThreadHandoff(localTargetId, localHandoff);
+    const standaloneReply = await standalone.host.handleClientRequest(
+      "codexhost/thread/tree/read",
+      { includeHandoffs: true },
+    );
+    expect("result" in standaloneReply).toBe(true);
+    if ("result" in standaloneReply) {
+      expect(clientThreadTreeSchema.parse(standaloneReply.result).handoffs).toEqual({
+        [localTargetId]: { sourceThreadId: "local-src", createdAtMs: localHandoff.createdAtMs },
+      });
+    }
+    const standaloneHistory = threadHandoffHistoryPageSchema.parse(
+      (
+        await callDesktop(standalone, 1, THREAD_HANDOFF_HISTORY_METHOD, {
+          targetThreadId: localTargetId,
+        })
+      ).result,
+    );
+    expect(standaloneHistory.sourceHandoff).toBeNull();
+    expect(standaloneHistory.turns).toHaveLength(1);
+
+    // 2. Legacy shared owner rejecting includeHandoffs (-32602 / -32601) degrades to local handoffs;
+    //    transient owner error (-32603) fails tree read with -32090;
+    //    ancestor inspect failures (RPC error / invalid payload / timeout) fail history read with -32090
+    //    so UI can retry, while valid inspect (with or without handoff) succeeds cleanly and inspect degrades.
+    let ownerTreeErrorCode: number = -32602;
+    let ownerInspectMode: "rpc-error" | "invalid-payload" | "timeout" | "no-handoff" | "ancestor" =
+      "no-handoff";
+    const closed = Promise.withResolvers<void>();
+    const peer: SharedThreadPeer = {
+      request: async (method) => {
+        if (method === "codexhost/thread/tree/read") {
+          return { id: 1, error: { code: ownerTreeErrorCode, message: "owner tree reply" } };
+        }
+        if (method === "codexhost/thread/ownership/list") {
+          return { id: 1, result: { threads: [{ threadId: "local-src", owner: "codex" }] } };
+        }
+        if (method === "codexhost/thread/inspect") {
+          if (ownerInspectMode === "rpc-error") {
+            return { id: 1, error: { code: -32603, message: "owner inspect failed" } };
+          }
+          if (ownerInspectMode === "invalid-payload") {
+            return { id: 1, result: { malformed: true } };
+          }
+          if (ownerInspectMode === "timeout") {
+            throw new Error("owner inspect timed out");
+          }
+          if (ownerInspectMode === "ancestor") {
+            return {
+              id: 1,
+              result: { owner: "codex", locked: true, handoff: ancestorHandoff },
+            };
+          }
+          return { id: 1, result: { owner: "codex", locked: true } };
+        }
+        return { id: 1, result: {} };
+      },
+      respond: async () => undefined,
+      subscribe: () => () => undefined,
+      close: () => closed.resolve(),
+      closed: closed.promise,
+    };
+    const withOwner = createFixture({
+      sharedThreads: new SharedThreadBridge({
+        connect: async () => peer,
+        delegateCreates: false,
+        diagnose: () => undefined,
+      }),
+    });
+    cleanups.push(() => stopFixture(withOwner));
+    attachOfficialResponder(withOwner.official, makeLocalSourceState());
+    await withOwner.ready;
+    await withOwner.mappingStore.saveThreadHandoff(localTargetId, localHandoff);
+
+    for (const compatCode of [-32602, -32601]) {
+      ownerTreeErrorCode = compatCode;
+      const legacyReply = await withOwner.host.handleClientRequest("codexhost/thread/tree/read", {
+        includeHandoffs: true,
+      });
+      expect("result" in legacyReply).toBe(true);
+      if ("result" in legacyReply) {
+        expect(clientThreadTreeSchema.parse(legacyReply.result).handoffs).toEqual({
+          [localTargetId]: { sourceThreadId: "local-src", createdAtMs: localHandoff.createdAtMs },
+        });
+      }
+    }
+
+    ownerTreeErrorCode = -32603;
+    const transientReply = await withOwner.host.handleClientRequest("codexhost/thread/tree/read", {
+      includeHandoffs: true,
+    });
+    expect(transientReply).toMatchObject({ error: { code: -32090 } });
+
+    // Valid owner inspect with no handoff confirms sourceHandoff:null.
+    ownerInspectMode = "no-handoff";
+    const confirmedNoAncestor = threadHandoffHistoryPageSchema.parse(
+      (
+        await callDesktop(withOwner, 2, THREAD_HANDOFF_HISTORY_METHOD, {
+          targetThreadId: localTargetId,
+        })
+      ).result,
+    );
+    expect(confirmedNoAncestor.sourceHandoff).toBeNull();
+
+    // Owner RPC error, invalid inspect response, and timeout must all fail history read with -32090
+    // (never caching sourceHandoff:null), while degradable thread/inspect continues to succeed.
+    let nextId = 3;
+    for (const mode of ["rpc-error", "invalid-payload", "timeout"] as const) {
+      ownerInspectMode = mode;
+      const failedHistory = await callDesktop(withOwner, nextId++, THREAD_HANDOFF_HISTORY_METHOD, {
+        targetThreadId: localTargetId,
+      });
+      expect(failedHistory).toMatchObject({ error: { code: -32090 } });
+      const degradedInspect = await callDesktop(withOwner, nextId++, "codexhost/thread/inspect", {
+        threadId: "local-src",
+      });
+      expect(threadInspectionSchema.parse(degradedInspect.result)).toEqual({
+        owner: "codex",
+        locked: true,
+      });
+    }
+
+    // Retrying once owner recovers returns the ancestor handoff cleanly.
+    ownerInspectMode = "ancestor";
+    const recoveredHistory = threadHandoffHistoryPageSchema.parse(
+      (
+        await callDesktop(withOwner, nextId++, THREAD_HANDOFF_HISTORY_METHOD, {
+          targetThreadId: localTargetId,
+        })
+      ).result,
+    );
+    expect(recoveredHistory.sourceHandoff).toEqual(ancestorHandoff);
+  });
+
+  it("aligns handoff history and delegation read with ownTurns while keeping full native turns in exportThread (loaded and cold)", async () => {
+    const storeDir = mkdtempSync(path.join(tmpdir(), "side-chat-handoff-history-"));
+    cleanups.push(() => rmSync(storeDir, { recursive: true, force: true }));
+
+    const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+    const claudeAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
+    let loadedApi: DelegationControlRegistration | undefined;
+    const fixture = createFixture({
+      mappingStoreDirectory: storeDir,
+      externalAdapters: new Map([
+        ["pi", piAdapter],
+        ["claude-code", claudeAdapter],
+      ]),
+      onDelegationApi: (api) => {
+        loadedApi = api;
+        return undefined;
+      },
+    });
+    cleanups.push(() => stopFixture(fixture));
+
+    // 1. Create a parent Pi thread with 2 completed turns (P1, P2).
+    const parentId = await startExternalThread(fixture, "codexhost/pi-native", 1, {
+      historyMode: "paginated",
+    });
+    const parentSession = piAdapter.sessions[0];
+    if (!parentSession) throw new Error("Expected parent Pi session");
+    for (const [id, prompt, reply] of [
+      [2, "Parent turn 1", "Parent answer 1"],
+      [3, "Parent turn 2", "Parent answer 2"],
+    ] as const) {
+      const started = await callDesktop(fixture, id, "turn/start", {
+        threadId: parentId,
+        input: [{ type: "text", text: prompt }],
+      });
+      const turnId = ((started.result as JsonObject).turn as JsonObject).id as string;
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/started", turnId));
+      parentSession.appendText(reply);
+      parentSession.succeedTurn();
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
+    }
+
+    // 2. Fork a persistent Side Chat attached to parent (inheritedTurnCount = 2) and run 1 own turn (U1).
+    const forked = await callDesktop(fixture, 4, "thread/fork", {
+      threadId: parentId,
+      attachToSource: true,
+      excludeTurns: true,
+    });
+    const sideChatId = ((forked.result as JsonObject).thread as JsonObject).id as string;
+    const sideSession = piAdapter.sessions[1];
+    if (!sideSession) throw new Error("Expected Side Chat Pi session");
+    const sideStart = await callDesktop(fixture, 5, "turn/start", {
+      threadId: sideChatId,
+      input: [{ type: "text", text: "Side chat own question" }],
+    });
+    const sideTurnId = ((sideStart.result as JsonObject).turn as JsonObject).id as string;
+    await fixture.collector.waitFor((message) => turnEvent(message, "turn/started", sideTurnId));
+    sideSession.appendText("Side chat own answer");
+    sideSession.succeedTurn();
+    await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", sideTurnId));
+    const sideSnapshot = await sideSession.readSnapshot();
+    if (!sideSnapshot.ok) throw new Error("Expected Side Chat snapshot");
+
+    // 3. Hand off the persistent Side Chat to Claude Code: boundaryTurnNumber must be 1 (own turn U1).
+    const handoffReply = await callDesktop(fixture, 6, THREAD_HANDOFF_METHOD, {
+      sourceThreadId: sideChatId,
+      targetHarnessId: "claude-code",
+    });
+    const handoff = threadHandoffResultSchema.parse(handoffReply.result);
+    expect(handoff.handoff.totalTurns).toBe(1);
+    expect(handoff.handoff.boundaryTurnNumber).toBe(1);
+
+    // 4. Loaded read: handoff history and delegation read return own Turn 1 (U1) only,
+    //    while thread export preserves all 3 native turns (P1, P2, U1).
+    const loadedPage = threadHandoffHistoryPageSchema.parse(
+      (
+        await callDesktop(fixture, 7, THREAD_HANDOFF_HISTORY_METHOD, {
+          targetThreadId: handoff.threadId,
+        })
+      ).result,
+    );
+    expect(loadedPage).toEqual({
+      turns: [
+        {
+          turnNumber: 1,
+          messages: [
+            { id: expect.any(String), role: "user", text: "Side chat own question" },
+            { id: expect.any(String), role: "agent", text: "Side chat own answer" },
+          ],
+        },
+      ],
+      nextBeforeTurn: null,
+      sourceHandoff: null,
+    });
+    const loadedRead = (
+      await callDesktop(fixture, 71, DELEGATION_READ_METHOD, {
+        threadId: sideChatId,
+        view: "messages",
+        from: 1,
+        to: 5,
+      })
+    ).result as { turns: Array<{ turnNumber: number; messages: Array<{ text: string }> }> };
+    expect(loadedRead.turns).toHaveLength(1);
+    expect(loadedRead.turns[0]?.turnNumber).toBe(1);
+    expect(loadedRead.turns[0]?.messages.map((message) => message.text)).toEqual([
+      "Side chat own question",
+      "Side chat own answer",
+    ]);
+
+    const loadedExportPath = path.join(storeDir, "loaded-export.json");
+    const loadedExport = await loadedApi?.exportThread?.({
+      threadId: sideChatId,
+      out: loadedExportPath,
+    });
+    expect(loadedExport).toMatchObject({
+      threadId: sideChatId,
+      turns: 3,
+      complete: true,
+    });
+    const loadedExportJson = JSON.parse(readFileSync(loadedExportPath, "utf8")) as {
+      turns: JsonObject[];
+    };
+    expect(loadedExportJson.turns).toHaveLength(3);
+    expect(JSON.stringify(loadedExportJson.turns)).toContain("Parent turn 1");
+    expect(JSON.stringify(loadedExportJson.turns)).toContain("Parent turn 2");
+    expect(JSON.stringify(loadedExportJson.turns)).toContain("Side chat own question");
+
+    // 5. Cold read (fresh Host on the same MappingStore with readSnapshot returning full native snapshot):
+    //    handoff history & delegation read return only own Turn 1 (U1), while export preserves P1, P2, U1.
+    const savedSide = await fixture.mappingStore.getThread(hostThreadIdSchema.parse(sideChatId));
+    const nativeSessionId = savedSide?.nativeSessionRef?.nativeSessionId;
+    if (!nativeSessionId) throw new Error("Expected Side Chat nativeSessionId");
+    await closeFixture(fixture);
+
+    const coldPiAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+    coldPiAdapter.readSnapshot = async (input) => {
+      if (input.nativeRef.nativeSessionId === nativeSessionId) {
+        return { ok: true, value: sideSnapshot.value };
+      }
+      return { ok: false, error: { code: "session_not_found", message: "missing" } };
+    };
+    let coldApi: DelegationControlRegistration | undefined;
+    const coldFixture = createFixture({
+      mappingStoreDirectory: storeDir,
+      externalAdapters: new Map([
+        ["pi", coldPiAdapter],
+        ["claude-code", new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"))],
+      ]),
+      onDelegationApi: (api) => {
+        coldApi = api;
+        return undefined;
+      },
+    });
+    cleanups.push(() => stopFixture(coldFixture));
+    await coldFixture.ready;
+
+    const coldPage = threadHandoffHistoryPageSchema.parse(
+      (
+        await callDesktop(coldFixture, 8, THREAD_HANDOFF_HISTORY_METHOD, {
+          targetThreadId: handoff.threadId,
+        })
+      ).result,
+    );
+    expect(coldPage).toEqual({
+      turns: [
+        {
+          turnNumber: 1,
+          messages: [
+            { id: expect.any(String), role: "user", text: "Side chat own question" },
+            { id: expect.any(String), role: "agent", text: "Side chat own answer" },
+          ],
+        },
+      ],
+      nextBeforeTurn: null,
+      sourceHandoff: null,
+    });
+    const coldRead = (
+      await callDesktop(coldFixture, 81, DELEGATION_READ_METHOD, {
+        threadId: sideChatId,
+        view: "messages",
+        from: 1,
+        to: 5,
+      })
+    ).result as { turns: Array<{ turnNumber: number; messages: Array<{ text: string }> }> };
+    expect(coldRead.turns).toHaveLength(1);
+    expect(coldRead.turns[0]?.turnNumber).toBe(1);
+    expect(coldRead.turns[0]?.messages.map((message) => message.text)).toEqual([
+      "Side chat own question",
+      "Side chat own answer",
+    ]);
+
+    const coldExportPath = path.join(storeDir, "cold-export.json");
+    const coldExport = await coldApi?.exportThread?.({
+      threadId: sideChatId,
+      out: coldExportPath,
+    });
+    expect(coldExport).toMatchObject({
+      threadId: sideChatId,
+      turns: 3,
+      complete: true,
+    });
+    const coldExportJson = JSON.parse(readFileSync(coldExportPath, "utf8")) as {
+      turns: JsonObject[];
+    };
+    expect(coldExportJson.turns).toHaveLength(3);
+    expect(JSON.stringify(coldExportJson.turns)).toContain("Parent turn 1");
+    expect(JSON.stringify(coldExportJson.turns)).toContain("Parent turn 2");
+    expect(JSON.stringify(coldExportJson.turns)).toContain("Side chat own question");
   });
 });

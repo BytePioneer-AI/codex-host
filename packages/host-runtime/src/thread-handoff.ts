@@ -7,8 +7,11 @@ import {
   hostThreadIdSchema,
   threadHandoffMetadataSchema,
   type HarnessId,
+  type HostThreadId,
+  type ThreadHandoffHistoryPage,
   type ThreadHandoffMetadata,
 } from "@codexhost/shared-contracts";
+import type { DelegationThreadSnapshot, ThreadReadInput } from "./delegation-types.js";
 
 export const MAX_HANDOFF_BYTES = 16_000;
 
@@ -26,6 +29,32 @@ const MAX_COMMANDS_PER_TURN = 6;
 const MAX_COMMAND_CHARS = 80;
 const OPEN_TAG = "<handoff_context>\n";
 const CLOSE_TAG = "\n</handoff_context>";
+const HISTORY_TURNS_PER_PAGE = 5;
+
+export async function readThreadHandoffHistoryPage(
+  handoff: ThreadHandoffMetadata,
+  beforeTurn: number | undefined,
+  read: (input: ThreadReadInput) => Promise<DelegationThreadSnapshot>,
+  readHandoff: (threadId: HostThreadId) => Promise<ThreadHandoffMetadata | null>,
+): Promise<ThreadHandoffHistoryPage> {
+  const to = Math.min(handoff.boundaryTurnNumber, (beforeTurn ?? Infinity) - 1);
+  const from = Math.max(1, to - HISTORY_TURNS_PER_PAGE + 1);
+  const [history, sourceHandoff] = await Promise.all([
+    to >= from ? read({ threadId: handoff.sourceThreadId, view: "messages", from, to }) : undefined,
+    readHandoff(handoff.sourceThreadId),
+  ]);
+  return {
+    turns: (history?.turns ?? [])
+      .flatMap(({ turnNumber, messages }) =>
+        turnNumber >= from && turnNumber <= to
+          ? [{ turnNumber, messages: messages.map(({ id, role, text }) => ({ id, role, text })) }]
+          : [],
+      )
+      .reverse(),
+    nextBeforeTurn: from > 1 ? from : null,
+    sourceHandoff,
+  };
+}
 
 export interface BuildThreadHandoffInput {
   sourceThreadId: string;

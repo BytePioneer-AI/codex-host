@@ -1322,3 +1322,39 @@ it("suppresses parent completed status while an unarchived delegated child is ru
   );
   assert.equal(deepForest.find((node) => node.id === id("gp"))?.completed, false);
 });
+
+it("keeps a handed-off source row visible while it has a pending interaction, and hides it once idle", () => {
+  const source = {
+    ...row("handoff-source"),
+    projectionValues: { codexhostHandoffTarget: id("handoff-target") },
+  };
+  const target = row("handoff-target");
+  const list = catalog(source, target);
+  const state = {
+    archivedSessionIds: [],
+    pinnedSessionIds: [],
+    archivedFilter: "default" as const,
+  };
+
+  const idleForest = deriveThreadForest(list, state, new Map());
+  assert.deepEqual(
+    idleForest.map((node) => node.id),
+    [id("handoff-target")],
+  );
+
+  const waitingStatuses = new Map([
+    [
+      id("handoff-source"),
+      {
+        running: false,
+        completionUnread: false,
+        pendingInteraction: { kind: "question" as const },
+      },
+    ],
+  ]);
+  const waitingForest = deriveThreadForest(list, state, waitingStatuses);
+  assert.deepEqual(
+    waitingForest.map((node) => node.id),
+    [id("handoff-source"), id("handoff-target")],
+  );
+});

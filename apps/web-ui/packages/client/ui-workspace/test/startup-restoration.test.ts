@@ -22,6 +22,10 @@ import {
   navigateRelatedLink,
   waitForRelatedParent,
 } from "@deepseek-ai/dsh-client-ui-codexhost/src/client/related-threads/related-threads-deeplink.ts";
+import type {
+  SessionStatus,
+  SessionStatusSnapshot,
+} from "@deepseek-ai/dsh-client-ui-session/client";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { WorkspaceId } from "@deepseek-ai/dsh-workspace/types";
 import { UiWorkspaceService } from "../src/client/navigation.ts";
@@ -100,6 +104,7 @@ function createHarness(options: {
   canStartProjectless?: boolean;
   workspaceItems?: WorkspaceSnapshot["items"];
   initialSessions?: SessionListState["byId"];
+  initialStatuses?: ReadonlyMap<SessionId, SessionStatus>;
   initializeDefault?: (
     workspacesStore: ReturnType<typeof createSnapshotStore<WorkspaceSnapshot>>,
   ) => Promise<WorkspaceView>;
@@ -195,6 +200,10 @@ function createHarness(options: {
 
   const ctx = new Context();
   ctx.provide("remote" as never, { $on: () => () => {} } as never);
+  const statusStore = createSnapshotStore<SessionStatusSnapshot>(
+    new Map(options.initialStatuses ?? []),
+  );
+  ctx.provide("uiSession", { sessionStatus: statusStore } as never);
   const panel = createSnapshotStore<PanelInfo>({ activePanelId: null });
   const actions = { selectPanel: (activePanelId) => panel.set({ activePanelId }) } as PanelActions;
   ctx.provide("layout", new LayoutController(actions, () => true, panel));
@@ -226,6 +235,7 @@ function createHarness(options: {
     storage,
     listStore,
     workspacesStore,
+    statusStore,
     retainedMain,
     createdCalls,
     loadSummaryCalls,
@@ -1054,4 +1064,71 @@ it("does not eagerly retain never-visited running sessions and bounds visited ba
     byteHarness.releaseMain();
     byteHarness.stop();
   }
+});
+
+it("redirects re-opening a handed-off source session to its continuation target unless original is requested", async () => {
+  const source = SessionId("agy-source");
+  const successor = SessionId("codex-successor");
+  const summary = (id: SessionId, handoffTarget?: SessionId) => ({
+    id,
+    displayTitle: id,
+    running: false,
+    blank: false,
+    updatedAt: 1,
+    retainedBy: {},
+    ...(handoffTarget !== undefined
+      ? { projectionValues: { codexhostHandoffTarget: handoffTarget } }
+      : {}),
+  });
+
+  const h = createHarness({
+    savedSessionId: source,
+    initialSessions: {
+      [source]: summary(source, successor),
+      [successor]: summary(successor),
+    },
+    loadSummary: async () => {},
+  });
+  await flushMicrotasks();
+
+  // 1. Startup restoration of saved source session opens the successor directly.
+  assert.equal(h.retainedMain.at(-1), successor);
+
+  // 2. Opening the original source with `original = true` (HandoffDivider link) opens source itself.
+  h.service.openSession(source, undefined, true);
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), source);
+
+  // 3. Re-opening the source entry normally (sidebar / link) redirects back to the continuing successor.
+  h.service.openSession(source);
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), successor);
+
+  // 4. Switching back to an explicitly opened source tab from the tab bar keeps source open.
+  h.service.openRecentTab(source);
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), source);
+
+  // 5. After closing the source tab (and with successor not in open tabs), stale tab clicks redirect.
+  h.service.closeSessionTab(source);
+  h.service.openRecentTab(source);
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), successor);
+
+  // 6. A handed-off source waiting on a pendingInteraction opens directly even when not running.
+  h.statusStore.set(
+    new Map([
+      [
+        source,
+        {
+          running: false,
+          completionUnread: false,
+          pendingInteraction: { kind: "question" },
+        },
+      ],
+    ]),
+  );
+  h.service.openSession(source);
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), source);
 });

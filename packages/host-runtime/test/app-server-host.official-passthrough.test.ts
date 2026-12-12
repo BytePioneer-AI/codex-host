@@ -62,22 +62,98 @@ describe("official Codex passthrough", () => {
           ephemeral: true,
           cwd: "/synthetic",
           config: {
-            mcp_servers: { cua_repl: { enabled: false }, "other-mcp": { enabled: false } },
+            mcp_servers: {
+              codex_app: { enabled: false },
+              cua_repl: { enabled: false },
+              "user-http": { enabled: false },
+              "user-stdio": { enabled: false },
+            },
             "mcp_servers.codex_app": { enabled: false, command: "" },
             "features.plugins": false,
           },
         },
       } satisfies JsonObject;
       writeRequest(fixture.desktopInput, request);
+      const configRead = await readJsonLine(fixture.official.stdin);
+      expect(configRead).toMatchObject({
+        method: "config/read",
+        params: { includeLayers: false, cwd: "/synthetic" },
+      });
+      writeRequest(fixture.official.stdout, {
+        id: requiredMessageId(configRead),
+        result: {
+          config: {
+            mcp_servers: {
+              "user-http": { url: "https://example.com/mcp", enabled: true },
+              "user-stdio": { command: "echo", enabled: true },
+            },
+          },
+        },
+      });
       const forwarded = await readJsonLine(fixture.official.stdin);
       expect({ ...forwarded, id: 2 }).toEqual({
         ...request,
         params: {
           ...request.params,
           config: {
-            "mcp_servers.cua_repl.enabled": false,
-            "mcp_servers.other-mcp.enabled": false,
             "mcp_servers.codex_app": { enabled: false, command: "" },
+            "mcp_servers.cua_repl": { enabled: false, command: "" },
+            "mcp_servers.user-http.enabled": false,
+            "mcp_servers.user-stdio.enabled": false,
+            "features.plugins": false,
+          },
+        },
+      });
+      writeRequest(fixture.official.stdout, {
+        id: requiredMessageId(forwarded),
+        result: { thread: { id: "native-title" } },
+      });
+      expect(await fixture.collector.waitFor((message) => requestId(message, 2))).toEqual({
+        id: 2,
+        result: { thread: { id: "native-title" } },
+      });
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
+
+  it("falls back to dotted MCP disables when config/read fails on a Desktop title request", async () => {
+    const fixture = createFixture();
+    try {
+      await initialize(fixture);
+      const request = {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "thread/start",
+        params: {
+          threadSource: "thread_title",
+          ephemeral: true,
+          cwd: "/synthetic",
+          config: {
+            mcp_servers: {
+              codex_app: { enabled: false },
+              "other-mcp": { enabled: false },
+            },
+            "mcp_servers.codex_app.enabled": false,
+            "features.plugins": false,
+          },
+        },
+      } satisfies JsonObject;
+      writeRequest(fixture.desktopInput, request);
+      const configRead = await readJsonLine(fixture.official.stdin);
+      expect(configRead).toMatchObject({ method: "config/read" });
+      writeRequest(fixture.official.stdout, {
+        id: requiredMessageId(configRead),
+        error: { code: -32601, message: "method not found" },
+      });
+      const forwarded = await readJsonLine(fixture.official.stdin);
+      expect({ ...forwarded, id: 2 }).toEqual({
+        ...request,
+        params: {
+          ...request.params,
+          config: {
+            "mcp_servers.codex_app.enabled": false,
+            "mcp_servers.other-mcp.enabled": false,
             "features.plugins": false,
           },
         },
@@ -125,6 +201,13 @@ describe("official Codex passthrough", () => {
       config: {
         mcp_servers: { server: { enabled: false } },
         "mcp_servers.server": { command: "fixture" },
+      },
+    },
+    {
+      label: "conflicting dotted enable",
+      config: {
+        mcp_servers: { server: { enabled: false } },
+        "mcp_servers.server.enabled": true,
       },
     },
     { label: "empty table", config: { mcp_servers: {} } },

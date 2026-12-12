@@ -48,6 +48,15 @@ export const hermesGatewayThinkingOptions: HarnessThinkingOption[] = [
   "ultra",
 ].map((id) => ({ id: harnessThinkingOptionIdSchema.parse(id), label: id }));
 
+export function hermesThinkingOptionsForEfforts(
+  reasoningEfforts: readonly string[],
+): HarnessThinkingOption[] {
+  return [...new Set(reasoningEfforts)].flatMap((value) => {
+    const option = hermesGatewayThinkingOptions.find(({ id }) => id === value);
+    return option ? [option] : [];
+  });
+}
+
 type Active = {
   emit(event: HermesTransportEvent): void;
   permission(request: HermesPermissionRequest): Promise<string | null>;

@@ -155,4 +155,71 @@ describe("ModelDirectory non-blank projection handling", () => {
       model: "orchestrator-neon",
     });
   });
+
+  it("drops retainedEffort when the selected model is routable without reasoning metadata, and keeps it only when unroutable", () => {
+    const withUnreasoned: ModelCatalog = {
+      ...catalogValue,
+      groups: [
+        ...catalogValue.groups,
+        {
+          id: "hermes",
+          name: "Hermes",
+          models: [{ id: "google-ai-ultra:gemini-4-neon", name: "Gemini 4 Neon" }],
+        },
+      ],
+      routableProviders: [...catalogValue.routableProviders, "hermes"],
+    };
+    const catalogStore = createSnapshotStore({
+      value: withUnreasoned,
+      status: "ready" as const,
+      error: null,
+    });
+    const catalog = {
+      store: catalogStore,
+      load: async () => withUnreasoned,
+      reasoningFor: (selection: { provider: string; model: string }) =>
+        withUnreasoned.groups
+          .find((g) => g.id === selection.provider)
+          ?.models.find((m) => m.id === selection.model)?.reasoning,
+    } as unknown as ModelCatalogDirectory;
+
+    const routableSelection = {
+      provider: "hermes",
+      model: "google-ai-ultra:gemini-4-neon",
+      reasoningEffort: "high",
+    };
+    const projected = createSnapshotStore<ModelSelectionProjection | undefined>({
+      lastUsed: routableSelection,
+      next: routableSelection,
+    });
+    const directory = new ModelDirectory(
+      { selectModel: async () => ({ ok: true, value: { selected: routableSelection } }) },
+      SessionId("thread-hermes-1"),
+      () => true,
+      catalog,
+      projected,
+      () => false,
+    );
+
+    expect(directory.store.getSnapshot()).toMatchObject({
+      current: routableSelection,
+      routable: true,
+    });
+    expect(directory.store.getSnapshot().retainedEffort).toBeUndefined();
+
+    const unroutableSelection = {
+      provider: "hermes",
+      model: "google-ai-ultra:retired-model",
+      reasoningEffort: "high",
+    };
+    projected.set({ lastUsed: unroutableSelection, next: unroutableSelection });
+
+    expect(directory.store.getSnapshot()).toMatchObject({
+      current: unroutableSelection,
+      routable: false,
+      retainedEffort: "high",
+    });
+
+    directory.dispose();
+  });
 });

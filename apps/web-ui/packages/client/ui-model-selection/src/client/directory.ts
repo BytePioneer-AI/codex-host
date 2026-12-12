@@ -265,7 +265,7 @@ export class ModelDirectory {
       );
     this.store.set({
       current: selection ?? null,
-      ...(retainedEffort === undefined ? {} : { retainedEffort }),
+      ...(!routable && retainedEffort !== undefined ? { retainedEffort } : {}),
       routable,
       groups,
       harnesses,

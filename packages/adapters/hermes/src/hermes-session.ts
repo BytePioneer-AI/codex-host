@@ -55,6 +55,7 @@ import {
   hostTurnIdSchema,
   nativeTurnRefSchema,
   type HarnessId,
+  type HarnessThinkingOption,
   type NativeSessionRef,
   type NativeTurnRef,
 } from "@codexhost/shared-contracts";
@@ -342,6 +343,7 @@ export interface HermesSessionOptions {
   open: HermesOpenResult;
   onSettle: (session: HermesSession) => void;
   watchNativeTitle?: (publish: (title: string) => void) => void;
+  resolveThinkingOptions?: (modelId: string) => HarnessThinkingOption[] | undefined;
 }
 
 export class HermesSession implements HarnessSession {
@@ -377,6 +379,8 @@ export class HermesSession implements HarnessSession {
   #faulted: HarnessError | null = null;
   #closed = false;
   #availableModels: { modelId: string; name: string }[] = [];
+  #defaultThinkingOptions: HarnessThinkingOption[] | undefined;
+  #resolveThinkingOptions: ((modelId: string) => HarnessThinkingOption[] | undefined) | undefined;
 
   #activeTurn: ActiveTurn | null = null;
   #activeTurnId: ReturnType<typeof hostTurnIdSchema.parse> | null = null;
@@ -423,19 +427,21 @@ export class HermesSession implements HarnessSession {
     const modes = options.open.session.modes;
     // Re-project the confirmed Model selection against the native catalog.
     this.#availableModels = options.open.session.models?.availableModels ?? [];
+    this.#defaultThinkingOptions = options.open.session.thinkingOptions;
+    this.#resolveThinkingOptions = options.resolveThinkingOptions;
     this.capabilities.configuration.selectThinkingOption = !!this.#transport.setThinking;
+    const availableThinkingOptions = this.#thinkingOptionsForModel(projected.effectiveModel?.id);
+    const currentThinkingOptionId = options.open.session.currentThinkingOptionId;
+    const effectiveThinkingOptionId =
+      currentThinkingOptionId &&
+      (!availableThinkingOptions ||
+        availableThinkingOptions.some(({ id }) => id === currentThinkingOptionId))
+        ? harnessThinkingOptionIdSchema.parse(currentThinkingOptionId)
+        : undefined;
     this.#state = {
       nativeRef: this.#nativeRef,
-      ...(options.open.session.thinkingOptions
-        ? { availableThinkingOptions: options.open.session.thinkingOptions }
-        : {}),
-      ...(options.open.session.currentThinkingOptionId
-        ? {
-            effectiveThinkingOptionId: harnessThinkingOptionIdSchema.parse(
-              options.open.session.currentThinkingOptionId,
-            ),
-          }
-        : {}),
+      ...(availableThinkingOptions ? { availableThinkingOptions } : {}),
+      ...(effectiveThinkingOptionId ? { effectiveThinkingOptionId } : {}),
       ...(projected.effectiveModel ? { effectiveModel: projected.effectiveModel } : {}),
       ...(projected.resolvedModelLabel ? { resolvedModelLabel: projected.resolvedModelLabel } : {}),
       ...(modes
@@ -1011,6 +1017,11 @@ export class HermesSession implements HarnessSession {
     return this.#questions.open(active.turnId, request);
   }
 
+  #thinkingOptionsForModel(modelId: string | undefined): HarnessThinkingOption[] | undefined {
+    const resolved = modelId ? this.#resolveThinkingOptions?.(modelId) : undefined;
+    return resolved ?? this.#defaultThinkingOptions;
+  }
+
   async #selectThinking(
     command: ThinkingSelectCommand,
   ): Promise<HarnessResult<ThinkingSelectCompleted>> {
@@ -1050,8 +1061,24 @@ export class HermesSession implements HarnessSession {
       availableModels: this.#availableModels,
       currentModelId: native,
     });
+    const nextThinkingOptions = this.#thinkingOptionsForModel(native);
+    const {
+      availableThinkingOptions: _previousThinkingOptions,
+      effectiveThinkingOptionId: previousThinkingOptionId,
+      ...restState
+    } = this.#state;
+    const nextEffectiveThinkingOptionId =
+      previousThinkingOptionId &&
+      (!nextThinkingOptions ||
+        nextThinkingOptions.some(({ id }) => id === previousThinkingOptionId))
+        ? previousThinkingOptionId
+        : undefined;
     this.#state = {
-      ...this.#state,
+      ...restState,
+      ...(nextThinkingOptions ? { availableThinkingOptions: nextThinkingOptions } : {}),
+      ...(nextEffectiveThinkingOptionId
+        ? { effectiveThinkingOptionId: nextEffectiveThinkingOptionId }
+        : {}),
       effectiveModel: command.model,
       resolvedModelLabel:
         projectedAfterSelect.resolvedModelLabel ?? catalogAlignedModelLabel(native),

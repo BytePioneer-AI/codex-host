@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { prepareGatewayDelegation } from "../src/gateway-delegation.js";
+import {
+  HERMES_SURFACE_GUIDANCE,
+  composeFirstTurnApiText,
+  prepareGatewayDelegation,
+} from "../src/gateway-delegation.js";
 
 const required = {
   CODEXHOST_CLI_PATH: "/usr/local/bin/codexhost",
@@ -47,5 +51,22 @@ describe("prepareGatewayDelegation bootstrap", () => {
     expect(guidance).toContain(required.CODEXHOST_THREAD_ID);
     expect(guidance.endsWith("the user's message follows)")).toBe(true);
     await prepared.dispose();
+  });
+});
+
+describe("composeFirstTurnApiText", () => {
+  it("keeps surface guidance decoupled from delegation and merges both cleanly", () => {
+    expect(composeFirstTurnApiText("hello", null, null)).toBeNull();
+
+    const surfaceOnly = composeFirstTurnApiText("hello", HERMES_SURFACE_GUIDANCE, null);
+    expect(surfaceOnly).toContain("GitHub-flavored Markdown");
+    expect(surfaceOnly).toContain("MEDIA:/path");
+    expect(surfaceOnly?.endsWith("\n\nhello")).toBe(true);
+
+    const delegationOnly = composeFirstTurnApiText("hello", null, "DELEGATION_NOTE");
+    expect(delegationOnly).toBe("DELEGATION_NOTE\n\nhello");
+
+    const combined = composeFirstTurnApiText("hello", HERMES_SURFACE_GUIDANCE, "DELEGATION_NOTE");
+    expect(combined).toBe(`${HERMES_SURFACE_GUIDANCE}\n\nDELEGATION_NOTE\n\nhello`);
   });
 });

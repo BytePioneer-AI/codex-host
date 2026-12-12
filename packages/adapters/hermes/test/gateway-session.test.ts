@@ -6,6 +6,7 @@ import type {
 } from "@codexhost/harness-adapter";
 import { hostTurnIdSchema, nativeSessionRefSchema } from "@codexhost/shared-contracts";
 import { HermesGatewayTransport, type GatewayRecord } from "../src/gateway-transport.js";
+import { HERMES_SURFACE_GUIDANCE } from "../src/gateway-delegation.js";
 import { HermesGatewaySessionTransport } from "../src/gateway-session-transport.js";
 import { HermesSession } from "../src/hermes-session.js";
 import type { HermesTransportEvent } from "../src/hermes-transport.js";
@@ -785,8 +786,8 @@ describe("Hermes gateway canonical review fixes", () => {
   });
 });
 
-describe("delegation guidance via api_text", () => {
-  it("injects the guidance on the first submit only, text stays verbatim", async () => {
+describe("delegation and host surface guidance via api_text", () => {
+  it("injects both host surface and delegation guidance on the first submit only, text stays verbatim", async () => {
     const f = fixture();
     const bridge = new HermesGatewaySessionTransport(
       f.raw,
@@ -837,10 +838,69 @@ describe("delegation guidance via api_text", () => {
       { api_text?: string; text: string },
       { api_text?: string; text: string },
     ];
+    expect(firstParams.api_text).toContain(HERMES_SURFACE_GUIDANCE);
     expect(firstParams.api_text).toContain("GUIDANCE(probe-thread-668)");
     expect(firstParams.api_text?.endsWith("first question")).toBe(true);
     expect(firstParams.text).toBe("first question");
     expect(secondParams.api_text).toBeUndefined();
     expect(secondParams.text).toBe("second question");
+  });
+
+  it("injects host surface guidance even without delegation and preserves it across leading slash commands", async () => {
+    const f = fixture();
+    const submitCalls: Array<{ api_text?: string; text: string }> = [];
+    let admissionSeq = 0;
+    f.request.mockImplementation(async (method, params) => {
+      if (method === "slash.exec") return { output: "help output" };
+      if (method === "prompt.submit") {
+        submitCalls.push(params as { api_text?: string; text: string });
+        admissionSeq += 1;
+        return { status: "started", admission_id: `a${admissionSeq}` };
+      }
+      return {};
+    });
+
+    await expect(
+      f.bridge.runTurn(
+        "/help",
+        () => {},
+        async () => null,
+      ),
+    ).resolves.toMatchObject({ stopReason: "end_turn" });
+    expect(submitCalls).toHaveLength(0);
+
+    const first = f.bridge.runTurn(
+      "show a markdown table",
+      () => {},
+      async () => null,
+    );
+    await pause();
+    f.raw.onEvent({
+      type: "message.complete",
+      session_id: "runtime",
+      admission_id: "a1",
+      payload: { text: "ok", status: "complete" },
+    });
+    await expect(first).resolves.toMatchObject({ stopReason: "end_turn" });
+
+    const second = f.bridge.runTurn(
+      "follow up",
+      () => {},
+      async () => null,
+    );
+    await pause();
+    f.raw.onEvent({
+      type: "message.complete",
+      session_id: "runtime",
+      admission_id: "a2",
+      payload: { text: "ok2", status: "complete" },
+    });
+    await expect(second).resolves.toMatchObject({ stopReason: "end_turn" });
+
+    expect(submitCalls).toHaveLength(2);
+    expect(submitCalls[0]?.api_text).toBe(`${HERMES_SURFACE_GUIDANCE}\n\nshow a markdown table`);
+    expect(submitCalls[0]?.text).toBe("show a markdown table");
+    expect(submitCalls[1]?.api_text).toBeUndefined();
+    expect(submitCalls[1]?.text).toBe("follow up");
   });
 });

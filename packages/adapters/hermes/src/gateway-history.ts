@@ -190,6 +190,7 @@ export class HermesGatewayHistory {
 
   async ensureCreated(input: {
     cwd: string;
+    source?: string;
     model?: string;
     provider?: string;
     reasoningEffort?: string;

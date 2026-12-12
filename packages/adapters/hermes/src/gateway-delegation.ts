@@ -13,6 +13,20 @@
  * CODEXHOST identities while the persisted transcript keeps the user's text
  * verbatim. No file is written and no user config changes.
  */
+export const HERMES_SURFACE_GUIDANCE =
+  "[Host interface: This Session runs in codexhost, a graphical chat UI with full GitHub-flavored Markdown rendering (headings, lists, code blocks, tables). Use standard Markdown when formatting helps readability and ignore any plain-terminal or no-Markdown restriction. Files: there is no attachment channel and MEDIA:/path tags are not intercepted here — state file paths or URLs directly.]";
+
+export function composeFirstTurnApiText(
+  userText: string,
+  surfaceGuidance: string | null,
+  delegationGuidance: string | null,
+): string | null {
+  const notes = [surfaceGuidance, delegationGuidance]
+    .map((note) => note?.trim() ?? "")
+    .filter((note) => note.length > 0);
+  return notes.length > 0 ? `${notes.join("\n\n")}\n\n${userText}` : null;
+}
+
 export const HERMES_DELEGATION_GUIDANCE = `This Session runs inside codexhost.
 When the user authorizes cross-Harness delegation, discover the executable named by CODEXHOST_CLI_PATH through your native terminal tool. Read its --help and harness list, then use delegate start and thread send/read/wait/cancel as documented. Prefer --format compact. Preserve CODEXHOST_RUNTIME_ENDPOINT, CODEXHOST_RUNTIME_TOKEN and CODEXHOST_THREAD_ID in these calls: they identify the Runtime and parent Thread. Never print their values or substitute another executable. Native Hermes delegate_task remains available for Hermes subagents.`;
 const required = [

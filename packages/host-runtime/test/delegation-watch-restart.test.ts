@@ -355,10 +355,6 @@ describe("DelegationWatchService across a Host Runtime restart", () => {
         }
         const second = runtime({ source: { status: "completed" }, child: { status: "completed" } });
         const accept = second.send.getMockImplementation()!;
-        second.send.mockImplementationOnce(async (input) => {
-          await releaseSend.promise;
-          return accept(input);
-        });
         let allowCleanup = false;
         const remove = store.remove.bind(store);
         store.remove = async (id) => {
@@ -368,12 +364,21 @@ describe("DelegationWatchService across a Host Runtime restart", () => {
         };
         watches = service(second, store);
         await vi.advanceTimersByTimeAsync(2 * POLL_MS);
-        expect(second.send).not.toHaveBeenCalled();
+        expect(second.sent).toHaveLength(1);
+        expect(second.sent[0]?.message).toContain("thread://child");
+        expect(second.sent[0]?.message).not.toContain("thread://target");
         allowCleanup = true;
         await vi.advanceTimersByTimeAsync(2 * POLL_MS);
-        expect(second.send.mock.calls.map(([input]) => input.message)).toEqual([
-          expect.stringContaining("thread://target"),
-        ]);
+        expect(second.sent).toHaveLength(1);
+        second.update("child", { status: "running", turnId: "next" });
+        await watches.watch({ threadId: "child", notifyThreadId: "source", timeoutMs: 60_000 });
+        second.send.mockImplementationOnce(async (input) => {
+          await releaseSend.promise;
+          return accept(input);
+        });
+        second.update("child", { status: "completed" });
+        await vi.advanceTimersByTimeAsync(2 * POLL_MS);
+        expect(second.send.mock.calls.at(-1)?.[0].message).toContain("thread://target");
         // The owner accepted this new attempt but has not yet acknowledged its Turn.
         expect(store.records.get(operation)?.delivering).toBe(true);
         watches.close();

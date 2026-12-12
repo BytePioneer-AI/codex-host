@@ -1775,11 +1775,7 @@ export class DelegationWatchService {
     if (pending.length === 0) return;
     let candidate: PersistedWatch | undefined;
     if (client === undefined && this.#handoffNotices.active.has(notifyThreadId)) {
-      candidate = await this.#enqueue(async () => {
-        const current = this.#handoffNotices.active.get(notifyThreadId);
-        if (current) await this.#handoffNotices.sending(current, true);
-        return current;
-      });
+      candidate = await this.#enqueue(() => this.#handoffNotices.prepare(notifyThreadId));
       // A handback may have moved the batch while its passive notice was being saved.
       pending = this.#expirePending(
         pending.filter(
@@ -1797,7 +1793,7 @@ export class DelegationWatchService {
       }
       if (candidate) {
         const notice = candidate;
-        await this.#enqueue(() => this.#handoffNotices.sending(notice, false));
+        await this.#enqueue(() => this.#handoffNotices.rejected(notice));
       }
       throw error;
     }
@@ -1817,7 +1813,7 @@ export class DelegationWatchService {
         ? candidate
         : undefined;
     if (pending.length === 0) {
-      if (notice) await this.#enqueue(() => this.#handoffNotices.sending(notice, false));
+      if (notice) await this.#enqueue(() => this.#handoffNotices.rejected(notice));
       return;
     }
     const receiver =
@@ -1865,7 +1861,7 @@ export class DelegationWatchService {
       const message = error instanceof Error ? error.message : String(error);
       if (notice) {
         if (failure === "rejected")
-          await this.#enqueue(() => this.#handoffNotices.sending(notice, false));
+          await this.#enqueue(() => this.#handoffNotices.rejected(notice));
         else if (this.#handoffNotices.active.get(notifyThreadId) === notice) {
           const reason =
             failure === "unknown"

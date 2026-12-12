@@ -112,15 +112,17 @@ export class HandoffNotices {
     this.active.set(source, notice);
   }
 
-  async sending(notice: PersistedWatch, sending: boolean) {
+  async prepare(source: string) {
+    const notice = this.active.get(source);
+    // A retry checkpoint must clear the previous refusal before this notice can join another wake.
+    if (!notice || this.#settling.has(notice.id)) return;
+    await this.store?.save({ ...notice, delivering: true });
+    notice.delivering = true;
+    return notice;
+  }
+
+  async rejected(notice: PersistedWatch) {
     if (this.active.get(notice.threadId) !== notice) return;
-    if (sending) {
-      // A later unknown send must never be mistaken for an earlier definite refusal.
-      if (this.#settling.has(notice.id)) await this.#checkpoint(notice);
-      await this.store?.save({ ...notice, delivering: true });
-      notice.delivering = true;
-      return;
-    }
     delete notice.delivering;
     try {
       await this.store?.save({ ...notice });

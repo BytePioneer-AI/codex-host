@@ -10,6 +10,7 @@ import {
   type ThreadHandoffMetadata,
   type ThreadHandoffResult,
   type ThreadInspection,
+  type ThreadTreeSnapshot,
 } from "@codexhost/shared-contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -19,6 +20,7 @@ import {
   HANDOFF_POPOVER_ATTRIBUTE,
   installRendererHandoffControl,
 } from "../src/renderer-handoff-control.js";
+import { watchRendererHandoffReturn } from "../src/renderer-handoff-return.js";
 import { formatRendererHandoffTurnsSummary } from "../src/renderer-harness-localization.js";
 import {
   THREAD_HANDOFF_METHOD,
@@ -229,6 +231,56 @@ describe("installRendererHandoffControl", () => {
   afterEach(() => {
     document.body.innerHTML = "";
     document.head.innerHTML = "";
+  });
+
+  it("restores the handback banner after a transient chain read with unchanged edges", async () => {
+    vi.useFakeTimers();
+    const threadId = hostThreadIdSchema.parse("original");
+    const head = hostThreadIdSchema.parse("successor");
+    const snapshot: ThreadTreeSnapshot = {
+      revision: 1,
+      parents: {},
+      nodes: {},
+      truncated: false,
+    };
+    let publish!: (tree: ThreadTreeSnapshot) => void;
+    const client = createMockClient({
+      readHandoffChain: vi
+        .fn()
+        .mockRejectedValueOnce(new Error("Host reconnecting"))
+        .mockResolvedValue({
+          headThreadId: head,
+          threads: [{ threadId }, { threadId: head }],
+          links: [],
+        }),
+      watchThreadTree(receive) {
+        publish = receive;
+        receive(snapshot);
+        return () => {};
+      },
+    });
+    const { composer } = createConversationDom(threadId);
+    const handback = watchRendererHandoffReturn({
+      document,
+      client,
+      threadId,
+      getLocale: () => "en",
+      plugins: () => [],
+      openThread: () => {},
+    });
+    try {
+      handback.mount(composer);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(document.querySelector(".codexhost-handback-banner")).toBeNull();
+      publish({ ...snapshot, revision: 2 });
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(document.querySelector(".codexhost-handback-banner")?.textContent).toContain(
+        "Return to this conversation",
+      );
+    } finally {
+      handback.dispose();
+      vi.useRealTimers();
+    }
   });
 
   it("previews a plugin handoff, preserves the dialog on failure, and shows the receipt after return", async () => {

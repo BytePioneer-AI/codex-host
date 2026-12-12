@@ -1,3 +1,4 @@
+import { THREAD_HANDOFF_CHAIN_METHOD } from "@codexhost/shared-contracts";
 import type {
   HarnessPluginDescriptor,
   HostThreadId,
@@ -18,6 +19,7 @@ import {
   HANDOFF_RETURN_ATTRIBUTE,
 } from "./renderer-handoff-view.js";
 import type { RendererModelClient } from "./renderer-model-client.js";
+import { createRendererReadRetry, isUnsupportedMethod } from "./renderer-request-sender.js";
 import type { RendererSettingsLocale } from "./settings/localization.js";
 
 function action(document: Document, label: string, click: () => void, primary = false) {
@@ -152,6 +154,8 @@ export function watchRendererHandoffReturn(input: {
   let groupErrors: string | undefined;
   let disposed = false;
   let generation = 0;
+  const retry = createRendererReadRetry();
+  let unsupported = false;
   let rendered = "";
 
   const draw = () => {
@@ -234,7 +238,7 @@ export function watchRendererHandoffReturn(input: {
                     ?.map((entry) => entry.message)
                     .join("\n");
                   draw();
-                  void read();
+                  refresh();
                 },
               });
             }),
@@ -247,32 +251,48 @@ export function watchRendererHandoffReturn(input: {
   };
 
   const read = async () => {
+    if (disposed || unsupported) return;
     const version = ++generation;
     let chain: ThreadHandoffChainResult;
     try {
       chain = await client.readHandoffChain({ threadId });
-    } catch {
-      return; // Older Hosts have no return route.
+    } catch (error) {
+      if (disposed || version !== generation) return;
+      unsupported = isUnsupportedMethod(error, THREAD_HANDOFF_CHAIN_METHOD);
+      if (!unsupported) retry.schedule(read);
+      return;
     }
     if (disposed || version !== generation) return;
     const next = chain.headThreadId === threadId ? undefined : chain.headThreadId;
     const needsReceipt =
       tree?.handoffReturns?.[threadId] !== undefined ||
       chain.links.some((link) => link.kind === "return" && link.targetThreadId === threadId);
+    let incomplete = false;
+    const inspect = (id: HostThreadId) =>
+      client.inspectThread({ threadId: id }).catch((error: unknown) => {
+        if (!isUnsupportedMethod(error, "codexhost/thread/inspect")) incomplete = true;
+        return undefined;
+      });
     const [agent, receipt] = await Promise.all([
-      next ? client.inspectThread({ threadId: next }).catch(() => undefined) : undefined,
-      needsReceipt ? client.inspectThread({ threadId }).catch(() => undefined) : undefined,
+      next ? inspect(next) : undefined,
+      needsReceipt ? inspect(threadId) : undefined,
     ]);
     if (disposed || version !== generation) return;
     const sent = chain.links
       .filter((link) => link.kind === "return" && link.sourceThreadId === threadId)
       .reverse()
       .sort((a, b) => b.createdAtMs - a.createdAtMs)[0];
+    headInfo = agent ?? (head === next ? headInfo : undefined);
     head = next;
-    headInfo = agent;
     sentTo = sent?.targetThreadId;
     received = receipt?.handoffReturn ?? (needsReceipt ? received : undefined);
     draw();
+    if (incomplete) retry.schedule(read);
+    else retry.reset();
+  };
+  const refresh = () => {
+    retry.reset();
+    void read();
   };
 
   const unsubscribe = client.watchThreadTree?.((snapshot) => {
@@ -281,7 +301,7 @@ export function watchRendererHandoffReturn(input: {
     const signature = JSON.stringify([snapshot.handoffs, snapshot.handoffReturns]);
     if (edgeKey !== signature) {
       edgeKey = signature;
-      void read();
+      refresh();
     }
     draw();
   });
@@ -293,6 +313,7 @@ export function watchRendererHandoffReturn(input: {
     },
     dispose() {
       disposed = true;
+      retry.reset();
       unsubscribe?.();
       dialog?.remove();
       panel.remove();

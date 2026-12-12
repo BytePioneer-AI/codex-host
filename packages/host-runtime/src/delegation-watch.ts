@@ -1493,8 +1493,14 @@ export class DelegationWatchService {
 
   async #tick(scheduledAt?: number): Promise<void> {
     const now = Date.now();
-    if (this.#handoffNotices.needsCheckpoint)
-      await this.#enqueue(() => this.#handoffNotices.retry()).catch(() => {});
+    if (this.#handoffNotices.needsCheckpoint) {
+      const history = await this.#enqueue(() => this.#handoffNotices.retry());
+      if (this.#closed) return;
+      if (history.length) {
+        this.#watches.push(...history);
+        this.#trimUndeliverable();
+      }
+    }
     for (const watch of [...this.#watches]) {
       if (this.#closed) return;
       if (watch.mailDelivered) {

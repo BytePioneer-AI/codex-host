@@ -10,6 +10,7 @@ import {
   type ThreadSendInput,
 } from "../src/delegation-types.js";
 import { DelegationWatchService } from "../src/delegation-watch.js";
+import { HandoffNotices } from "../src/handoff-notices.js";
 import { watchSetRecord } from "../src/delegation-watch-set.js";
 import type { PersistedWatchSet } from "../src/delegation-watch-set-store.js";
 import type { DelegationWatchStore, PersistedWatch } from "../src/delegation-watch-store.js";
@@ -460,6 +461,46 @@ describe("DelegationWatchService across a Host Runtime restart", () => {
     },
   );
 
+  it("retries cleanup of a retired notice's rejection marker after restart", async () => {
+    const store = memoryStore();
+    const notices = new HandoffNotices(store, () => {});
+    const op = "finished-after-refusal";
+    await notices.register("source", "target", op);
+    const note = notices.active.get("source")!;
+    await notices.dispatch(note, () => true);
+    const save = store.save.bind(store);
+    store.save = async (record) => {
+      if (record.id === op && !record.delivering) throw new Error("notice file locked");
+      await save(record);
+    };
+    await notices.rejected(note);
+    const marker = [...store.records.values()].find((r) => r.handoffNoticeRetry === op)!;
+    store.save = save;
+    const remove = store.remove.bind(store);
+    let locked = true;
+    store.remove = async (id) => {
+      if (id === marker.id && locked) throw new Error("retry marker locked");
+      await remove(id);
+    };
+    // The terminal payload and receipt survive the failure to remove their older refusal marker.
+    await notices.settle(note, "Terminal delivery outcome");
+    expect(store.records.get(op)?.state).toBe("undeliverable");
+    expect([...store.records.values()].some((r) => r.handoffNoticeReceipt === op)).toBe(true);
+    expect(store.records.has(marker.id)).toBe(true);
+    const fake = runtime({ source: { status: "completed" } });
+    const watches = service(fake, store);
+    try {
+      await vi.advanceTimersByTimeAsync(POLL_MS);
+      locked = false;
+      await vi.advanceTimersByTimeAsync(2 * POLL_MS);
+      expect(store.records.has(marker.id)).toBe(false);
+      expect(store.records.get(op)?.state).toBe("undeliverable");
+      expect(fake.sent).toEqual([]);
+    } finally {
+      watches.close();
+    }
+  });
+
   it("uses a terminal receipt held by another Runtime when a handback is restored or registered again", async () => {
     const store = memoryStore();
     const operation = "finished-return";
@@ -489,6 +530,57 @@ describe("DelegationWatchService across a Host Runtime restart", () => {
     }
   });
 
+  it.each(["receipt", "retry"] as const)(
+    "defers a never-sent notice while its %s evidence is unreadable",
+    async (fault) => {
+      const store = memoryStore();
+      const fake = runtime({ source: { status: "completed" }, child: { status: "running" } });
+      const first = service(fake, store);
+      await first.handoffNotifications("source", "original", "never-sent");
+      first.close();
+      let blocked = true;
+      const read = store.read!;
+      const next = service(fake, {
+        ...store,
+        read: async (id) => {
+          const retry = id.startsWith("handback-retry-");
+          if (blocked && (fault === "retry" ? retry : !retry))
+            throw new Error("temporarily unavailable");
+          return read(id);
+        },
+      });
+      try {
+        await next.watch({ threadId: "child", notifyThreadId: "source", timeoutMs: 60_000 });
+        fake.update("child", { status: "completed" });
+        await vi.advanceTimersByTimeAsync(2 * POLL_MS);
+        expect(fake.sent).toHaveLength(1);
+        expect(fake.sent[0]?.message).not.toContain("thread://original");
+        expect(store.records.get("never-sent")).toMatchObject({ state: "pendingDelivery" });
+        if (fault === "retry")
+          await expect(
+            next.handoffNotifications("new-source", "source", "later-op"),
+          ).rejects.toThrow();
+        blocked = false;
+        await vi.advanceTimersByTimeAsync(2 * POLL_MS);
+        expect((await next.watches()).watches).toMatchObject([
+          { message: expect.stringContaining("thread://original") },
+        ]);
+        if (fault === "retry") await next.handoffNotifications("source", "replacement", "later-op");
+        fake.update("child", { status: "running", turnId: "later" });
+        await next.watch({ threadId: "child", notifyThreadId: "source", timeoutMs: 60_000 });
+        fake.update("child", { status: "completed" });
+        await vi.advanceTimersByTimeAsync(2 * POLL_MS);
+        expect(fake.sent).toHaveLength(2);
+        expect(fake.sent[1]?.message).toContain(
+          fault === "retry" ? "thread://replacement" : "thread://original",
+        );
+        if (fault === "retry") expect(fake.sent[1]?.message).not.toContain("thread://original");
+      } finally {
+        next.close();
+      }
+    },
+  );
+
   it.each(["unreadable", "wrong owner"] as const)(
     "stays silent when the live refusal record is %s",
     async (fault) => {
@@ -508,24 +600,36 @@ describe("DelegationWatchService across a Host Runtime restart", () => {
       };
       delete stale.handoffNotice;
       delete stale.message;
+      let readable = false;
       const next = service(fake, {
         ...store,
         adopt: async () => [structuredClone(payload), stale],
         read: async (id) => {
           if (!id.startsWith("handback-retry-")) return store.read!(id);
-          if (fault === "unreadable") throw new Error("refusal record inaccessible");
+          if (fault === "unreadable") {
+            if (!readable) throw new Error("refusal record inaccessible");
+            return store.read!(id);
+          }
           return { ...stale, id, threadId: "another-source" };
         },
       });
       try {
-        expect((await next.watches()).watches).toMatchObject([
-          { state: "undeliverable", reason: expect.stringMatching(/unknown/i) },
-        ]);
+        const visible = (await next.watches()).watches;
+        if (fault === "unreadable") expect(visible).toEqual([]);
+        else
+          expect(visible).toMatchObject([
+            { state: "undeliverable", reason: expect.stringMatching(/unknown/i) },
+          ]);
         await next.watch({ threadId: "child", notifyThreadId: "source", timeoutMs: 60_000 });
         fake.update("child", { status: "completed" });
         await vi.advanceTimersByTimeAsync(POLL_MS);
         expect(fake.sent).toHaveLength(1);
         expect(fake.sent[0]?.message).not.toContain("thread://target");
+        readable = true;
+        await vi.advanceTimersByTimeAsync(2 * POLL_MS);
+        expect((await next.watches()).watches).toMatchObject([
+          { state: "undeliverable", reason: expect.stringMatching(/unknown/i) },
+        ]);
       } finally {
         next.close();
       }

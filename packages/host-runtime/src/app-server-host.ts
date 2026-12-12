@@ -1351,6 +1351,7 @@ export class AppServerHost {
   readonly #groups: GroupRoomHost;
   readonly #handoffReturns: ThreadHandoffReturns;
   readonly #stopHandoffObserver: () => void;
+  readonly #publishHandoffChange: (threadId: HostThreadId) => void;
   readonly #remoteGroupMembers: RemoteGroupMemberCoordinator;
   readonly #unsubscribeGroupTurns: () => void;
   #pendingDesktopApprovals = new Map<HostApprovalRequestId, PendingDesktopApproval>();
@@ -2097,6 +2098,9 @@ export class AppServerHost {
     };
     handoffObservers.add(observeHandoff);
     this.#stopHandoffObserver = () => handoffObservers.delete(observeHandoff);
+    this.#publishHandoffChange = (id) => {
+      for (const observer of handoffObservers) observer(id);
+    };
     this.#handoffReturns = new ThreadHandoffReturns({
       repository: this.#repository,
       groups: this.#groups,
@@ -2169,9 +2173,7 @@ export class AppServerHost {
           return record.lastHandoffInjection?.groupPosition;
         }
       },
-      changed: (id) => {
-        for (const observer of handoffObservers) observer(id);
-      },
+      changed: this.#publishHandoffChange,
       ...(options.watchRebindRegistry ? { watchRebindRegistry: options.watchRebindRegistry } : {}),
       ...(options.handoffNotifications ? { notify: options.handoffNotifications } : {}),
       diagnose: (error) => this.#diagnose(error),
@@ -3098,7 +3100,7 @@ export class AppServerHost {
       this.#diagnose(error);
     }
     this.#treeWatch.forget(threadId);
-    this.clientEvents.changed(threadId, "codexhost/thread/tree/changed");
+    this.#publishHandoffChange(hostThreadIdSchema.parse(threadId));
   }
 
   #takeConsoleReply(value: JsonValue): boolean {
@@ -10001,7 +10003,18 @@ export class AppServerHost {
       const live = this.#externalRuntime.get(id);
       const active = live ? this.#externalThreadBusy(live) : this.#hasLiveActiveOfficialTurn(id);
       if (!active && !this.#threadHasInteractions(id) && status !== "running") continue;
-      const current = await this.#delegationCoordinator.read({ threadId: id, view: "result" });
+      const current = await this.#delegationCoordinator
+        .read({ threadId: id, view: "result" })
+        .catch((error: unknown) => {
+          if (error instanceof DelegationControlError && error.code === "THREAD_NOT_FOUND")
+            return undefined;
+          throw new DelegationControlError(
+            error instanceof DelegationControlError ? error.code : "INTERNAL_ERROR",
+            `Could not read delegated child thread://${id} for handback: ${errorMessage(error)}`,
+            error instanceof DelegationControlError ? error.details : undefined,
+          );
+        });
+      if (!current) continue;
       if (
         current.status === "running" ||
         current.pendingQuestions?.length ||

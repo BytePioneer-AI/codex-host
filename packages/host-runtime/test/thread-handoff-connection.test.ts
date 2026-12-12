@@ -37,7 +37,7 @@ async function startPair(fixture: ReturnType<typeof createFixture>) {
   return { sourceThreadId, targetThreadId };
 }
 
-it("pushes a committed return to another Remote Control connection watching the same store", async () => {
+it("pushes handback publication and deletion to another connection watching the same store", async () => {
   const directory = mkdtempSync(path.join(tmpdir(), "handoff-observers-"));
   const store = new MappingStore({ directory });
   const common = {
@@ -75,6 +75,20 @@ it("pushes a committed return to another Remote Control connection watching the 
       );
     }, 2000);
     expect(pushed.method).toBe(THREAD_TREE_SNAPSHOT_METHOD);
+    const publishedRevision = threadTreeWatchResultSchema.parse(pushed.params).snapshot.revision;
+    expect(
+      await writer.host.handleClientRequest("thread/delete", { threadId: params.sourceThreadId }),
+    ).toHaveProperty("result");
+    await reader.collector.waitFor((msg) => {
+      if (msg.method !== THREAD_TREE_SNAPSHOT_METHOD) return false;
+      const next = threadTreeWatchResultSchema.parse(msg.params);
+      return (
+        next.subscriptionId === initial.subscriptionId &&
+        next.snapshot.revision > publishedRevision &&
+        next.snapshot.handoffReturns?.[params.targetThreadId] === undefined &&
+        next.snapshot.handoffs?.[params.sourceThreadId] === undefined
+      );
+    }, 2000);
   } finally {
     if (reader) await closeFixture(reader);
     await closeFixture(writer);

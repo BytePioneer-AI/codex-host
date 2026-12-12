@@ -526,6 +526,7 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
     official: ReturnType<typeof createFixture>["official"],
     state: {
       threads: Map<string, JsonObject>;
+      readErrors?: Map<string, string>;
       injected: Array<{ threadId: string; items: unknown }>;
       holdInjection?: Promise<void>;
       renamed: Array<{ threadId: string; name: string }>;
@@ -546,10 +547,11 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
         let result: JsonObject = {};
         if (method === "thread/read") {
           const thread = state.threads.get(String(params.threadId));
-          if (!thread) {
+          const failure = state.readErrors?.get(String(params.threadId));
+          if (!thread || failure) {
             if (message.id !== undefined) {
               official.stdout.write(
-                `${JSON.stringify({ id: message.id, error: { code: -32000, message: "Thread not found" } })}\n`,
+                `${JSON.stringify({ id: message.id, error: { code: -32000, message: failure ?? "Thread not found" } })}\n`,
               );
             }
             continue;
@@ -946,6 +948,57 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
       ]);
     },
   );
+
+  it("omits a missing delegated child from handback and identifies other child read failures", async () => {
+    const fixture = createFixture();
+    cleanups.push(() => stopFixture(fixture));
+    const alive = hostThreadIdSchema.parse("active-review");
+    const missing = hostThreadIdSchema.parse("deleted-review");
+    const readErrors = new Map<string, string>();
+    attachOfficialResponder(fixture.official, {
+      threads: new Map([
+        [alive, { id: alive, name: "Live review", status: { type: "active" }, turns: [] }],
+      ]),
+      readErrors,
+      injected: [],
+      renamed: [],
+      deleted: [],
+      startedParams: [],
+      counter: 0,
+    });
+    const targetThreadId = await startExternalThread(fixture, "codexhost/pi-native", 1);
+    await completePiTurn(fixture, targetThreadId, 2);
+    const forward = await callDesktop(fixture, 3, THREAD_HANDOFF_METHOD, {
+      sourceThreadId: targetThreadId,
+      targetHarnessId: "pi",
+    });
+    const { threadId: sourceThreadId } = threadHandoffResultSchema.parse(forward.result);
+    await completePiTurn(fixture, sourceThreadId, 4, 1);
+    for (const child of [missing, alive]) {
+      await fixture.mappingStore.createDelegation({
+        delegationId: hostThreadIdSchema.parse(`task-${child}`),
+        parentHostThreadId: sourceThreadId,
+        childHostThreadId: child,
+        sourceHarnessId: harnessIdSchema.parse("pi"),
+        targetHarnessId: harnessIdSchema.parse("codex"),
+        status: "running",
+        taskDigest: "a".repeat(64),
+      });
+    }
+    const params = { sourceThreadId, targetThreadId };
+    const preview = await callDesktop(fixture, 5, THREAD_HANDOFF_RETURN_PREVIEW_METHOD, params);
+    expect(preview).toHaveProperty("result");
+    const packet = (preview.result as { handoffReturn: { preview: string } }).handoffReturn.preview;
+    expect(packet).toContain(`thread://${alive}`);
+    expect(packet).not.toContain(missing);
+    readErrors.set(alive, "Synthetic history failure");
+    const unavailable = await callDesktop(fixture, 6, THREAD_HANDOFF_RETURN_PREVIEW_METHOD, params);
+    expect(unavailable.error).toMatchObject({ message: expect.stringContaining(alive) });
+    readErrors.clear();
+    expect(await callDesktop(fixture, 7, THREAD_HANDOFF_RETURN_METHOD, params)).toHaveProperty(
+      "result",
+    );
+  });
 
   it.each(["Desktop", "Web"] as const)(
     "rejects a reserved native %s start before dispatch and forwards after handback",

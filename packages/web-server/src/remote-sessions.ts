@@ -47,7 +47,7 @@ import { threadListTitle } from "./ch-thread-title.ts";
 import { threadRecencyMs } from "./ch-thread-time.ts";
 import { tryGenerateThreadTitle } from "./ch-thread-titles.ts";
 import { ChThreadView, type ChThread } from "./ch-thread-view.ts";
-import { isMethodUnavailableError, type PeerThreadSource } from "./peer-thread-source.ts";
+import type { PeerThreadSource } from "./peer-thread-source.ts";
 import { translateContentTextParts, translateThreadLinksForPeer } from "./peer-thread-links.ts";
 import { RemotePeerAttachments, type PeerAttachmentEndpoint } from "./remote-peer-attachments.ts";
 import type { WebFileRef } from "./web-files.ts";
@@ -85,6 +85,7 @@ import { relatedThreadRequestOf } from "./related-threads-request.ts";
 import { requestOf } from "./store.ts";
 import {
   RpcError,
+  isMethodUnavailableError,
   type EventHub,
   type RpcRegistry,
   type StreamRegistry,

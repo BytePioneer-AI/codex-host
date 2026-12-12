@@ -106,7 +106,8 @@ const ENGLISH_HARNESS_MESSAGES: RendererHarnessMessages = Object.freeze({
   handbackErrors: {
     CONFLICT: "The conversation changed. Refresh the preview before confirming.",
     THREAD_BUSY: "The conversation is busy. Try again shortly.",
-    RUNTIME_UNREACHABLE: "The Host is temporarily unavailable. Try again shortly.",
+    RUNTIME_UNREACHABLE:
+      "The data needed for handback is temporarily unavailable. Try again shortly.",
     THREAD_NOT_FOUND: "A conversation could not be found. Reopen the conversation.",
     INVALID_ARGUMENT:
       "The current conversation or selected range cannot be handed back. Refresh the preview.",
@@ -191,7 +192,7 @@ const CHINESE_HARNESS_MESSAGES: RendererHarnessMessages = Object.freeze({
   handbackErrors: {
     CONFLICT: "对话进展已变化，请重新读取预览后再确认。",
     THREAD_BUSY: "对话正在处理其他操作，请稍后重试。",
-    RUNTIME_UNREACHABLE: "宿主暂时不可用，请稍后重试。",
+    RUNTIME_UNREACHABLE: "交回所需的数据暂时不可用，请稍后重试。",
     THREAD_NOT_FOUND: "找不到要交回的对话，请重新打开会话。",
     INVALID_ARGUMENT: "当前对话或所选范围无法交回，请重新查看预览。",
     UNSUPPORTED: "当前宿主或智能体不支持这项交回操作。",

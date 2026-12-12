@@ -292,6 +292,24 @@ export class ThreadHandoffReturns {
     );
   }
 
+  async #nativeCursorForInjection(target: ReturnHistory) {
+    if (target.harnessId !== "codex") return undefined;
+    const cursor = await this.host
+      .nativeRollout(target.threadId)
+      .then(handbackRolloutCursor)
+      .catch((error) => {
+        this.host.diagnose(error);
+        return undefined;
+      });
+    if (!cursor)
+      throw new DelegationControlError(
+        "RUNTIME_UNREACHABLE",
+        "Handback requires a readable local rollout for the target Codex Thread. For a new Thread, retry after Codex saves its first Turn. For an existing Thread, restore access to its saved history and retry.",
+        { retryable: true },
+      );
+    return cursor;
+  }
+
   async preview(params: ThreadHandoffReturnParams) {
     const pending = await this.#pending(params);
     if (pending && !("superseded" in pending))
@@ -304,7 +322,9 @@ export class ThreadHandoffReturns {
         canRebindGroupMembers: pending.context.rebindGroupMembers,
         pendingRebindWatches: pending.context.rebindWatches === true,
       };
-    return (await this.#prepare(params, undefined, pending?.superseded)).preview;
+    const { target, preview } = await this.#prepare(params, undefined, pending?.superseded);
+    await this.#nativeCursorForInjection(target);
+    return preview;
   }
 
   handback(params: ThreadHandoffReturnParams): Promise<ThreadHandoffReturnResult> {
@@ -516,22 +536,7 @@ export class ThreadHandoffReturns {
             "CONFLICT",
             "Thread history changed while preparing the handback. Reopen the preview.",
           );
-        const nativeCursor =
-          target.harnessId === "codex"
-            ? await this.host
-                .nativeRollout(targetThreadId)
-                .then(handbackRolloutCursor)
-                .catch((error) => {
-                  this.host.diagnose(error);
-                  return undefined;
-                })
-            : undefined;
-        if (target.harnessId === "codex" && !nativeCursor)
-          throw new DelegationControlError(
-            "RUNTIME_UNREACHABLE",
-            "The target Codex rollout is unavailable for handback recovery. Open the target Thread and retry.",
-            { retryable: true },
-          );
+        const nativeCursor = await this.#nativeCursorForInjection(target);
         await this.host.repository.saveThreadHandoffReturn(
           targetThreadId,
           handoffReturn,

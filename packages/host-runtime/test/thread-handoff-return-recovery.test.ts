@@ -119,8 +119,19 @@ it.each(["lost injection reply", "failed link rename"] as const)(
         provider: "example-plugin",
         createdAtMs: 100,
       });
+      await expect(runtime.service.preview(params)).rejects.toMatchObject({
+        code: "RUNTIME_UNREACHABLE",
+        details: { retryable: true },
+        message: expect.stringMatching(/first Turn.*access to its saved history/i),
+      });
+      expect(sent).toEqual([]);
+      expect(await runtime.repository.getPendingThreadHandoffReturn(original)).toBeUndefined();
+      await writeFile(
+        rollout,
+        JSON.stringify({ type: "session_meta", payload: { id: original } }) + "\n",
+      );
       const preview = await runtime.service.preview(params);
-      await writeFile(rollout, packet(preview.handoffReturn.preview));
+      await appendFile(rollout, packet(preview.handoffReturn.preview));
       await expect(runtime.service.handback(params)).rejects.toThrow(
         failure === "lost injection reply"
           ? "Disconnected after dispatch"
@@ -129,6 +140,8 @@ it.each(["lost injection reply", "failed link rename"] as const)(
       if (failure === "failed link rename") {
         await rm(linksFile, { recursive: true });
         await rename(linksFile + ".prior", linksFile);
+        // A confirmed injection can finish publication even if its rollout is offline.
+        await rename(rollout, rollout + ".offline");
       }
       expect(sent).toEqual([preview.handoffReturn.preview]);
       await runtime.close();
@@ -151,7 +164,6 @@ it.each(["lost injection reply", "failed link rename"] as const)(
       ).rejects.toMatchObject({ code: "CONFLICT" });
       if (failure === "lost injection reply") {
         await expect(runtime.service.handback(params)).rejects.toThrow("did not confirm");
-        await appendFile(rollout, packet(preview.handoffReturn.preview));
       }
       expect((await runtime.service.chain({ threadId: original })).headThreadId).toBe(successor);
       const other = hostThreadIdSchema.parse("another-leg");
@@ -161,6 +173,14 @@ it.each(["lost injection reply", "failed link rename"] as const)(
         provider: "example-plugin",
       });
       await expect(runtime.service.handback(params)).rejects.toMatchObject({ code: "CONFLICT" });
+      if (failure === "lost injection reply") {
+        await expect(
+          runtime.service.preview({ sourceThreadId: other, targetThreadId: original }),
+        ).rejects.toMatchObject({
+          code: "CONFLICT",
+        });
+        await appendFile(rollout, packet(preview.handoffReturn.preview));
+      }
       await runtime.service.unlink({ targetThreadId: other, provider: "example-plugin" });
 
       const frozen = await runtime.service.preview({ ...params, rebindWatches: !rebindWatches });

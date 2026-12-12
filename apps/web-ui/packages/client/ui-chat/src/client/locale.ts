@@ -222,7 +222,7 @@ export const zh = {
   "handback.loading": "正在读取交接后的进展…",
   "handback.error.CONFLICT": "对话进展已变化，请重新读取预览后再确认。",
   "handback.error.THREAD_BUSY": "对话正在处理其他操作，请稍后重试。",
-  "handback.error.RUNTIME_UNREACHABLE": "宿主暂时不可用，请稍后重试。",
+  "handback.error.RUNTIME_UNREACHABLE": "交回所需的数据暂时不可用，请稍后重试。",
   "handback.error.THREAD_NOT_FOUND": "找不到要交回的对话，请重新打开会话。",
   "handback.error.INVALID_ARGUMENT": "当前对话或所选范围无法交回，请重新查看预览。",
   "handback.error.UNSUPPORTED": "当前宿主或智能体不支持这项交回操作。",
@@ -531,7 +531,8 @@ export const en = {
   "handback.loading": "Loading progress since the handoff…",
   "handback.error.CONFLICT": "The conversation changed. Refresh the preview before confirming.",
   "handback.error.THREAD_BUSY": "The conversation is busy. Try again shortly.",
-  "handback.error.RUNTIME_UNREACHABLE": "The Host is temporarily unavailable. Try again shortly.",
+  "handback.error.RUNTIME_UNREACHABLE":
+    "The data needed for handback is temporarily unavailable. Try again shortly.",
   "handback.error.THREAD_NOT_FOUND": "A conversation could not be found. Reopen the conversation.",
   "handback.error.INVALID_ARGUMENT":
     "The current conversation or selected range cannot be handed back. Refresh the preview.",

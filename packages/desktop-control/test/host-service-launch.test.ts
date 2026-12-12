@@ -136,6 +136,10 @@ it("ends a pending RPC when the event connection drops and does not replay it on
   client.subscribe((event) => {
     if (event.type === "connection") online = event.online;
   });
+  await expect(client.request("thread/list", {})).rejects.toMatchObject({
+    code: "host/disconnected",
+  });
+  expect(requests).toBe(0);
   await client.start();
   let outcome: unknown;
   void client.request("turn/start", {}).then(

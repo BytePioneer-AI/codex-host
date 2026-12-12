@@ -916,6 +916,7 @@ export function carrierFailure(
 ): Extract<RemoteResult<never>, { readonly ok: false }> {
   return internalFailure(
     `client api: ${endpoint} failed: ${error instanceof Error ? error.message : String(error)}`,
+    { carrierFailure: true },
   );
 }
 
@@ -940,8 +941,11 @@ export function cancelledFailure(
   };
 }
 
-function internalFailure(message: string): Extract<RemoteResult<never>, { readonly ok: false }> {
-  return { ok: false, error: new RemoteError("gateway/internal", message, {}) };
+function internalFailure(
+  message: string,
+  details: RemoteError<"gateway/internal">["details"] = {},
+): Extract<RemoteResult<never>, { readonly ok: false }> {
+  return { ok: false, error: new RemoteError("gateway/internal", message, details) };
 }
 
 /**

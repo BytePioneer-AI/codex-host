@@ -2,6 +2,7 @@ export * from "./client-channel.js";
 export * from "./state-vector.js";
 export * from "./native-codex-goal.js";
 export * from "./thread-catalog.js";
+export * from "./related-threads.js";
 export * from "./thread-tree-watch.js";
 export * from "./desktop-extensions.js";
 export * from "./web-native-extensions.js";
@@ -99,6 +100,7 @@ export {
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_CANCEL_WAKE_METHOD,
   GROUPS_CHANGED_EVENT,
+  GROUPS_CREATE_MEMBER_THREAD_METHOD,
   GROUPS_CREATE_METHOD,
   GROUPS_DELETE_METHOD,
   GROUPS_GET_METHOD,
@@ -117,7 +119,10 @@ export {
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
+  groupMemberThreadKey,
+  isRemoteGroupMember,
   LEGACY_MAX_GROUP_AGENT_HOPS,
+  MAX_FORMER_THREAD_IDS_PER_SEAT,
   MAX_GROUP_AGENT_HOPS,
   formatGroupMemberMentionLink,
   formerThreadIdsAfterRebind,
@@ -787,6 +792,7 @@ export {
   type RemotePeerUpgradeParams,
   type RemotePeerUpgradeResult,
   type RemotePeerCapabilities,
+  type RemotePeerHostId,
   type RemotePeerTransportKind,
   type RemotePeerRelayV2Config,
   type RemotePeerSshAuthMode,

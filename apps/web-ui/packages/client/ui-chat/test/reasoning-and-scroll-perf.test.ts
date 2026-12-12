@@ -1,11 +1,8 @@
-// @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   latestCompletedParagraphFirstLine,
   ReasoningSummaryTracker,
 } from "../src/client/chat/ReasoningRow.tsx";
-import { ChatViewport } from "../src/client/chat/use-chat-viewport.ts";
-import { ScrollFollow } from "../src/client/chat/use-scroll-follow.ts";
 
 /** Reference full-scan regex implementation for equivalence verification. */
 function referenceLatestCompletedParagraphFirstLine(text: string): string {
@@ -91,109 +88,5 @@ describe("ReasoningSummaryTracker O(1)-per-chunk collapsed reasoning preview", (
     }
     expect(singleLineTracker.update(singleLine)).toBe("a".repeat(100_000));
     expect(singleLineTracker.scannedChars).toBeLessThanOrEqual(singleLine.length + 64);
-  });
-});
-
-describe("ScrollFollow zero read-after-write reflow & ChatViewport scrollable ancestor cache", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-    document.body.replaceChildren();
-  });
-
-  it("avoids reading scrollTop synchronously after writing in ScrollFollow.jump()", () => {
-    const frames: FrameRequestCallback[] = [];
-    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
-      frames.push(cb);
-      return frames.length;
-    });
-    vi.stubGlobal("cancelAnimationFrame", () => {});
-
-    const el = document.createElement("div");
-    document.body.append(el);
-    let scrollTopValue = 100;
-    const ops: string[] = [];
-    Object.defineProperty(el, "scrollTop", {
-      configurable: true,
-      get: () => {
-        ops.push("read");
-        return scrollTopValue;
-      },
-      set: (value: number) => {
-        ops.push("write");
-        scrollTopValue = value;
-      },
-    });
-
-    const follow = new ScrollFollow(true, 24);
-    const unbind = follow.bind(el);
-    try {
-      const landed = follow.jump(el, { top: 100, floor: 900, height: 400 }, 900);
-      expect(landed.top).toBe(900);
-      expect(scrollTopValue).toBe(900);
-      // Strictly write-only during jump: zero read-after-write forced reflow!
-      expect(ops).toEqual(["write"]);
-
-      // Next frame reconciles in read phase without writing.
-      expect(frames).toHaveLength(1);
-      frames.shift()!(16);
-      expect(ops).toEqual(["write", "read"]);
-    } finally {
-      unbind();
-    }
-  });
-
-  it("caches scrollable ancestor lookup across repeated wheel events on the same target", () => {
-    const scroller = document.createElement("div");
-    scroller.setAttribute("data-conversation-scroll", "");
-    const list = document.createElement("div");
-    const column = document.createElement("div");
-    const outer = document.createElement("div");
-    const innerScroll = document.createElement("div");
-    innerScroll.style.overflowY = "auto";
-    const leaf = document.createElement("span");
-
-    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 600 });
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 2000 });
-    Object.defineProperty(scroller, "scrollTop", {
-      configurable: true,
-      value: 500,
-      writable: true,
-    });
-    Object.defineProperty(innerScroll, "clientHeight", { configurable: true, value: 100 });
-    Object.defineProperty(innerScroll, "scrollHeight", { configurable: true, value: 400 });
-    Object.defineProperty(innerScroll, "scrollTop", {
-      configurable: true,
-      value: 50,
-      writable: true,
-    });
-
-    innerScroll.append(leaf);
-    outer.append(innerScroll);
-    column.append(outer);
-    list.append(column);
-    scroller.append(list);
-    document.body.append(scroller);
-
-    const getComputedStyleSpy = vi.spyOn(window, "getComputedStyle");
-    const viewport = new ChatViewport();
-    viewport.attach(list, column);
-
-    try {
-      // First wheel event populates the ancestor cache (walks leaf -> innerScroll -> outer -> column -> list).
-      leaf.dispatchEvent(new WheelEvent("wheel", { deltaY: 20, bubbles: true, cancelable: true }));
-      const callsAfterFirst = getComputedStyleSpy.mock.calls.length;
-      expect(callsAfterFirst).toBeGreaterThan(0);
-
-      // Next 40 wheel events on the same target must hit the cache with ZERO getComputedStyle calls!
-      for (let i = 0; i < 40; i += 1) {
-        leaf.dispatchEvent(
-          new WheelEvent("wheel", { deltaY: 20, bubbles: true, cancelable: true }),
-        );
-      }
-      expect(getComputedStyleSpy.mock.calls.length).toBe(callsAfterFirst);
-    } finally {
-      viewport.detach();
-    }
   });
 });

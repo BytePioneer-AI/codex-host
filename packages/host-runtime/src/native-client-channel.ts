@@ -132,6 +132,36 @@ function availableDecisions(params: Record<string, unknown>): string[] {
   return params.availableDecisions.filter((value): value is string => typeof value === "string");
 }
 
+function relatedRelationFromNativeThread(
+  thread: Record<string, unknown>,
+): { parentId: string; kind: "subagent" | "sidechat" } | undefined {
+  if (thread.ephemeral === true) return undefined;
+  if (typeof thread.attachedToThreadId === "string" && thread.attachedToThreadId.length > 0) {
+    return { parentId: thread.attachedToThreadId, kind: "sidechat" };
+  }
+  const source = isRecord(thread.source) ? thread.source : undefined;
+  const subAgent =
+    source && isRecord(source.subAgent)
+      ? source.subAgent
+      : source && isRecord(source.subagent)
+        ? source.subagent
+        : undefined;
+  const spawn =
+    subAgent && isRecord(subAgent.thread_spawn)
+      ? subAgent.thread_spawn
+      : subAgent && isRecord(subAgent.threadSpawn)
+        ? subAgent.threadSpawn
+        : undefined;
+  const parentId =
+    spawn && typeof spawn.parent_thread_id === "string" && spawn.parent_thread_id.length > 0
+      ? spawn.parent_thread_id
+      : spawn && typeof spawn.parentThreadId === "string" && spawn.parentThreadId.length > 0
+        ? spawn.parentThreadId
+        : undefined;
+  if (parentId) return { parentId, kind: "subagent" };
+  return undefined;
+}
+
 function decisionLabel(decision: string): string {
   switch (decision) {
     case "accept":
@@ -469,6 +499,10 @@ export class NativeClientChannel {
   readonly #interactionErrors = new Map<string, string>();
   readonly #goalWrites = new Set<string>();
   readonly #reverts = new Set<string>();
+  readonly #relatedChildren = new Map<
+    string,
+    { parentId: string; kind: "subagent" | "sidechat" }
+  >();
   #generationToken = 0;
 
   constructor(host: NativeClientChannelDependencies) {
@@ -490,11 +524,21 @@ export class NativeClientChannel {
     const asyncQuestionsChanged = this.#asyncQuestions.observe(value.method, params);
     if (threadId) {
       if (value.method === "thread/deleted") {
+        const related = this.#relatedChildren.get(threadId);
         this.#forgetThread(threadId);
         this.#host.events.changed(threadId, value.method);
+        if (related) {
+          this.#host.events.relatedThreadsChanged(related.parentId, related.kind, threadId);
+        }
         return;
       }
       this.noteThread(threadId);
+      if (value.method === "thread/started" && isRecord(params.thread)) {
+        const related = relatedRelationFromNativeThread(params.thread);
+        if (related) {
+          this.#relatedChildren.set(threadId, related);
+        }
+      }
       if (value.method === "thread/settings/updated" && isJsonObject(params.threadSettings)) {
         this.#configuration.set(threadId, nativeThreadConfiguration(params.threadSettings));
         const mode = nativeCollaborationMode(params.threadSettings);
@@ -534,8 +578,9 @@ export class NativeClientChannel {
         this.#knownQueueEmpty.delete(threadId);
         this.#deltaTracker.clearThread(threadId);
       }
-      const endedTurn =
-        value.method === "turn/completed" && isRecord(params.turn) ? params.turn.id : undefined;
+      const completedTurn =
+        value.method === "turn/completed" && isRecord(params.turn) ? params.turn : undefined;
+      const endedTurn = completedTurn?.id;
       if (value.method === "turn/completed") {
         // Wait for an explicit idle status/read before treating the Thread as idle again.
         this.#knownRuntimeStatus.delete(threadId);
@@ -560,12 +605,18 @@ export class NativeClientChannel {
         if (pending) pending.firstTurn = "started";
       }
       if (!statusUnloaded) {
+        const isContextCompaction =
+          value.method === "item/completed" &&
+          isRecord(params.item) &&
+          params.item.type === "contextCompaction";
         if (
           value.method === "turn/completed" &&
           typeof endedTurn === "string" &&
           endedTurn.length > 0
         ) {
-          this.#host.events.changed(threadId, value.method, endedTurn);
+          this.#host.events.changed(threadId, value.method, endedTurn, completedTurn?.status);
+        } else if (isContextCompaction) {
+          this.#host.events.changed(threadId, "thread/compacted");
         } else {
           this.#host.events.changed(threadId, value.method);
         }
@@ -574,6 +625,19 @@ export class NativeClientChannel {
       if (clearedPending) this.#host.events.changed(threadId, "serverRequest/resolved");
       if (asyncQuestionsChanged)
         this.#host.events.changed(threadId, "codexhost/thread/questions/updated");
+      const related = this.#relatedChildren.get(threadId);
+      if (
+        related &&
+        (value.method === "thread/started" ||
+          value.method === "thread/status/changed" ||
+          value.method === "thread/name/updated" ||
+          value.method === "thread/archived" ||
+          value.method === "thread/unarchived" ||
+          value.method === "turn/started" ||
+          value.method === "turn/completed")
+      ) {
+        this.#host.events.relatedThreadsChanged(related.parentId, related.kind, threadId);
+      }
     }
     if (value.method === "serverRequest/resolved") {
       const requestId = params.requestId;
@@ -617,6 +681,7 @@ export class NativeClientChannel {
 
   #forgetThread(threadId: string): void {
     this.#knownThreads.delete(threadId);
+    this.#relatedChildren.delete(threadId);
     this.#resumedThreads.delete(threadId);
     this.#startedThreads.delete(threadId);
     this.#configuration.delete(threadId);
@@ -656,6 +721,13 @@ export class NativeClientChannel {
       if (method === "thread/start") this.#startedThreads.add(thread.id);
       if (isRecord(thread.status) && typeof thread.status.type === "string") {
         this.#knownRuntimeStatus.set(thread.id, thread.status.type);
+      }
+      const related = relatedRelationFromNativeThread(thread);
+      if (related) {
+        this.#relatedChildren.set(thread.id, related);
+        if (method === "thread/fork" || method === "thread/start") {
+          this.#host.events.relatedThreadsChanged(related.parentId, related.kind, thread.id);
+        }
       }
     }
     if (threadId) {
@@ -711,9 +783,14 @@ export class NativeClientChannel {
     }
     if (method === "thread/list") {
       const data = resultObject(reply)?.data;
-      if (Array.isArray(data))
-        for (const item of data)
-          if (isRecord(item) && typeof item.id === "string") this.noteThread(item.id);
+      if (Array.isArray(data)) {
+        for (const item of data) {
+          if (!isRecord(item) || typeof item.id !== "string") continue;
+          this.noteThread(item.id);
+          const related = relatedRelationFromNativeThread(item);
+          if (related) this.#relatedChildren.set(item.id, related);
+        }
+      }
     }
   }
 

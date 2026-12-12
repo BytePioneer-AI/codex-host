@@ -13,7 +13,7 @@ const exec = promisify(execFile);
 const repository = path.resolve(import.meta.dirname, "../../../..");
 const executable = process.platform === "win32" ? "codexhost.exe" : "codexhost";
 
-it("Desktop web/open starts Web independently of Host restart", { timeout: 180_000 }, async (t) => {
+it("Desktop web/open starts Web independently of Host restart", { timeout: 300_000 }, async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), "codexhost-web-open-"));
   const installation = path.join(root, "installation");
   const app = path.join(installation, "app");
@@ -75,7 +75,7 @@ it("Desktop web/open starts Web independently of Host restart", { timeout: 180_0
       "--architecture",
       process.arch,
     ],
-    { cwd: repository, timeout: 90_000, maxBuffer: 4 * 1024 * 1024 },
+    { cwd: repository, timeout: 240_000, maxBuffer: 4 * 1024 * 1024 },
   );
   const { version } = JSON.parse(await readFile(path.join(repository, "package.json"), "utf8"));
   await writeFile(

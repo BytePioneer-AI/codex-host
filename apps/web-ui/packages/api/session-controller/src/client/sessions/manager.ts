@@ -121,14 +121,23 @@ type SessionListMutation =
 
 /**
  * Read-only display projections that keep their last value while a reconnect
- * re-syncs, so the title and usage dock do not blank out. Behavioral keys
- * (permissions, queue, inbox, questions) are always cleared.
+ * re-syncs, so sidebar identities, avatars, tree metadata, titles, and the
+ * usage dock do not blank out. Behavioral keys (permissions, queue, inbox,
+ * questions) are always cleared.
  */
 const RECONNECT_DISPLAY_KEYS: ReadonlySet<string> = new Set([
   "title",
   "codexhostUsage",
   "contextPressure",
   "contextBreakdown",
+  "harnessIdentity",
+  "roleSnapshot",
+  "draftRoleSlug",
+  "remoteHost",
+  "threadTreeParent",
+  "threadTreeDescendantCount",
+  "threadReference",
+  "sessionListMetadata",
 ]);
 
 /**

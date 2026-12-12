@@ -122,6 +122,11 @@ export class WebRoles {
         const { hostId: _omitted, ...rest } = args;
         const parsed = rolesListParamsSchema.safeParse(rest);
         if (!parsed.success) throw new RpcError("roles/invalid", "Invalid Role request.");
+        if (rawHostId === "local") {
+          return rolesListResultSchema.parse(
+            await this.host.request(ROLES_LIST_METHOD, parsed.data as Record<string, unknown>),
+          );
+        }
         const peer = this.remotePeers?.peer(rawHostId);
         if (!peer || !peer.online) {
           throw new RpcError("remote/offline", "Remote peer is offline.");
@@ -143,7 +148,34 @@ export class WebRoles {
         await this.host.request(ROLES_LIST_METHOD, parsed.data as Record<string, unknown>),
       );
     });
-    proxy(ROLES_GET_METHOD, rolesGetParamsSchema, rolesGetResultSchema);
+    rpc.register(ROLES_GET_METHOD, async (args) => {
+      const rawHostId = args.hostId;
+      if (rawHostId !== undefined) {
+        if (typeof rawHostId !== "string" || rawHostId.trim().length === 0) {
+          throw new RpcError("roles/invalid", "Invalid Role request.");
+        }
+        const { hostId: _omitted, ...rest } = args;
+        const parsed = rolesGetParamsSchema.safeParse(rest);
+        if (!parsed.success) throw new RpcError("roles/invalid", "Invalid Role request.");
+        if (rawHostId === "local") {
+          return rolesGetResultSchema.parse(
+            await this.host.request(ROLES_GET_METHOD, parsed.data as Record<string, unknown>),
+          );
+        }
+        const peer = this.remotePeers?.peer(rawHostId);
+        if (!peer || !peer.online) {
+          throw new RpcError("remote/offline", "Remote peer is offline.");
+        }
+        return rolesGetResultSchema.parse(
+          await peer.host.request(ROLES_GET_METHOD, parsed.data as Record<string, unknown>),
+        );
+      }
+      const parsed = rolesGetParamsSchema.safeParse(args);
+      if (!parsed.success) throw new RpcError("roles/invalid", "Invalid Role request.");
+      return rolesGetResultSchema.parse(
+        await this.host.request(ROLES_GET_METHOD, parsed.data as Record<string, unknown>),
+      );
+    });
     proxy(ROLES_SAVE_METHOD, rolesSaveParamsSchema, rolesSaveResultSchema, true);
     proxy(ROLES_DELETE_METHOD, rolesDeleteParamsSchema, rolesDeleteResultSchema, true);
     proxy(ROLES_CATALOG_METHOD, rolesCatalogParamsSchema, rolesCatalogResultSchema);

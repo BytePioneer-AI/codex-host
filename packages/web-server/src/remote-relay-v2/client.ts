@@ -10,6 +10,7 @@ import {
   parseResumeHello,
   RELAY_V2_MAX_FRAME_BYTES,
   sanitizeRelayHostName,
+  sanitizeRelayPlatform,
 } from "./crypto.ts";
 import { buildRelayV2WsUrl, createRelayV2WsOptions, fetchRelayV2Info } from "./links.ts";
 
@@ -43,6 +44,7 @@ export interface ConnectRelayV2Options {
   pin?: string | undefined;
   appVersion: string;
   hostName?: string | undefined;
+  platform?: string | undefined;
   region?: string | undefined;
   peerId?: string | undefined;
   localPort: () => number | undefined;
@@ -50,6 +52,7 @@ export interface ConnectRelayV2Options {
   connecting(reason?: RelayV2ConnectingReason): void;
   registered(info: RelayV2RegisteredInfo): void;
   stopped(reason: RelayV2StopReason): void;
+  featuresUpdated?: ((features: readonly string[]) => void) | undefined;
   heartbeatTimeoutMs?: number | undefined;
   maxActivePairs?: number | undefined;
   standbyPoolSize?: number | undefined;
@@ -95,6 +98,7 @@ function resolveRelayHostName(override?: string): string | undefined {
 export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHandle {
   const hostWsUrl = buildRelayV2WsUrl(options.relayUrl, "/v2/host");
   const resolvedHostName = resolveRelayHostName(options.hostName);
+  const resolvedPlatform = sanitizeRelayPlatform(options.platform ?? process.platform);
   const maxActivePairs = options.maxActivePairs ?? DEFAULT_MAX_ACTIVE_PAIRS;
   const activeBridges = new Set<RelayV2BridgeHandle>();
   const bridgesBySessionId = new Map<string, RelayV2BridgeHandle>();
@@ -275,6 +279,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
           pskCandidates: candidates,
           appVersion: options.appVersion,
           hostName: resolvedHostName,
+          platform: resolvedPlatform,
           peerId: options.peerId,
         });
         serverHelloFrame = result.serverHelloFrame;
@@ -671,9 +676,12 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
             : undefined;
         options.registered({ hostId: registeredHostId, heartbeatIntervalMs });
 
-        // Query /v2/info asynchronously to detect "standby-pool" feature support.
+        // Query /v2/info asynchronously to detect server features (e.g. "standby-pool", "compact-link").
         void fetchRelayV2Info(options.relayUrl, { pin: options.pin }).then((info) => {
           if (closed || finished || attemptGeneration !== controlGeneration) return;
+          if (info?.features) {
+            options.featuresUpdated?.(info.features);
+          }
           if (!info?.features.includes("standby-pool")) return;
           const desired = options.standbyPoolSize ?? serverStandbyCap ?? DEFAULT_STANDBY_POOL_SIZE;
           if (desired <= 0) return;

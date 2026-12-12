@@ -4,7 +4,7 @@ import { WorkBuddyAdapter } from "./workbuddy-adapter.js";
 import { WORKBUDDY_COMMAND_CATALOG } from "./common.js";
 import { workBuddyInvocation } from "./command.js";
 import { WORKBUDDY_DISTRIBUTIONS, type WorkBuddyDistribution } from "./distribution.js";
-import { CodeBuddyError } from "@codexhost/adapter-codebuddy";
+import { CODEBUDDY_AVAILABILITY_TIMEOUT_MS, CodeBuddyError } from "@codexhost/adapter-codebuddy";
 import { createWorkBuddyInstallation } from "./installation.js";
 
 export function createHarnessAdapter(
@@ -21,6 +21,7 @@ export function createHarnessAdapter(
       sessionImport: true,
       accountCredits: false,
       harnessId,
+      availabilityTimeoutMs: CODEBUDDY_AVAILABILITY_TIMEOUT_MS,
       commandCatalog: WORKBUDDY_COMMAND_CATALOG,
       forwardDelegationEnvironment: true,
       environment: { ...context.environment },

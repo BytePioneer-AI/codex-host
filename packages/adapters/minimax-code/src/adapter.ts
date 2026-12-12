@@ -173,6 +173,7 @@ export class MiniMaxCodeAdapter implements HarnessAdapter {
   }
 
   readonly subagents: HarnessSubagentCapability = {
+    supportsAvailableOnly: true,
     readSnapshot: async (input) => {
       try {
         this.#requireOpen();

@@ -3,9 +3,11 @@ import { reasoningPreviewItemId, type JsonObject } from "@codexhost/protocol-cor
 import {
   hostItemIdSchema,
   REASONING_TRANSCRIPT_COMMAND,
+  TURN_NOTIFICATION_METHOD,
   type ClientChannelCursor,
   type ClientChannelEvent,
   type HarnessId,
+  type RelatedThreadKind,
 } from "@codexhost/shared-contracts";
 import { bumpSectionMutationEpoch } from "./external-thread-sections.js";
 
@@ -13,6 +15,12 @@ export type TurnNotificationClassification =
   | { readonly kind: "none" }
   | { readonly kind: "pending" }
   | { readonly kind: "resolved"; readonly roomId: string; readonly silent: boolean };
+
+type TurnNotificationClassifier = (
+  threadId: string,
+  turnId: string,
+  status: unknown,
+) => TurnNotificationClassification | { readonly kind: "delegation-suppressed" };
 
 export type ItemDeltaKind = "text" | "reasoning" | "command";
 
@@ -58,8 +66,7 @@ export class ClientChannelEvents {
   >();
   private liveDeltaListenerCount = 0;
   private streamingCoalesce = new Map<string, StreamingCoalesceEntry>();
-  private turnNotificationClassifier:
-    ((threadId: string, turnId: string) => TurnNotificationClassification) | undefined;
+  private turnNotificationClassifier: TurnNotificationClassifier | undefined;
   constructor(
     private readonly capacity = 512,
     private readonly deltaCoalesceMs = DEFAULT_DELTA_COALESCE_MS,
@@ -70,12 +77,10 @@ export class ClientChannelEvents {
   get hasLiveDeltaSubscribers(): boolean {
     return this.liveDeltaListenerCount > 0;
   }
-  setTurnNotificationClassifier(
-    classifier: ((threadId: string, turnId: string) => TurnNotificationClassification) | undefined,
-  ): void {
+  setTurnNotificationClassifier(classifier: TurnNotificationClassifier | undefined): void {
     this.turnNotificationClassifier = classifier;
   }
-  changed(threadId: string, method: string, turnId?: string): void {
+  changed(threadId: string, method: string, turnId?: string, turnStatus?: unknown): void {
     if (this.deltaCoalesceMs > 0 && isStreamingDeltaMethod(method)) {
       const existing = this.streamingCoalesce.get(threadId);
       if (existing) {
@@ -101,20 +106,33 @@ export class ClientChannelEvents {
       clearTimeout(existing.timer);
       this.streamingCoalesce.delete(threadId);
     }
-    this.emitChanged(threadId, method, turnId);
+    this.emitChanged(threadId, method, turnId, turnStatus);
   }
-  private emitChanged(threadId: string, method: string, turnId?: string): void {
+  private emitChanged(
+    threadId: string,
+    method: string,
+    turnId?: string,
+    turnStatus?: unknown,
+  ): void {
+    const completedTurnId =
+      method === "turn/completed" || method === TURN_NOTIFICATION_METHOD ? turnId : undefined;
     const classification =
-      method === "turn/completed" && turnId !== undefined && turnId.length > 0
-        ? this.turnNotificationClassifier?.(threadId, turnId)
+      method === "turn/completed" && turnId
+        ? this.turnNotificationClassifier?.(threadId, turnId, turnStatus)
         : undefined;
     const event: Extract<ClientChannelEvent, { type: "changed" }> = {
       type: "changed",
       cursor: { epoch: this.epoch, sequence: ++this.sequence },
       threadId,
       method,
+      ...(completedTurnId && typeof turnStatus === "string" && turnStatus.length > 0
+        ? { completedTurn: { id: completedTurnId, status: turnStatus } }
+        : {}),
       ...(classification?.kind === "pending" ? { groupNotificationPending: true } : {}),
       ...(classification?.kind === "resolved" ? { groupNotificationSuppressed: true } : {}),
+      ...(classification?.kind === "delegation-suppressed"
+        ? { delegationNotificationSuppressed: true }
+        : {}),
     };
     this.publish(event);
   }
@@ -233,6 +251,15 @@ export class ClientChannelEvents {
       type: "extensions-changed",
       cursor: { epoch: this.epoch, sequence: ++this.sequence },
       revision,
+    });
+  }
+  relatedThreadsChanged(parentId: string, kind: RelatedThreadKind, childId?: string): void {
+    this.publish({
+      type: "related-threads-changed",
+      cursor: { epoch: this.epoch, sequence: ++this.sequence },
+      parentId,
+      kind,
+      ...(childId ? { childId } : {}),
     });
   }
   private removeListener(listener: (event: ClientChannelEvent) => void): void {

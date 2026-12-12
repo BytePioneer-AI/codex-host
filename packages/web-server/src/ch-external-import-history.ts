@@ -14,6 +14,21 @@ function legacyAgentText(item: ChItem | undefined): string {
   return typeof item.text === "string" ? item.text : "";
 }
 
+export function stripDelegationFooter(text: string): string {
+  const separator = text.lastIndexOf("\n\n[codexhost delegation]");
+  if (separator < 0) return text;
+  const request = text.slice(0, separator);
+  const targets = DELEGATION_FOOTER.exec(text.slice(separator + 2))?.[1];
+  if (!targets) return text;
+  const mentions = [...targets.matchAll(/@([^@\n]+?) \(Harness `[a-z0-9][a-z0-9-]*`\)/gu)];
+  if (
+    mentions.map(([target]) => target).join(", ") !== targets ||
+    !mentions.every(([, label]) => request.includes(`@${label}`))
+  )
+    return text;
+  return request;
+}
+
 function visibleUserMessage(item: ChItem): ChItem {
   if (!Array.isArray(item.content)) return item;
   const content = item.content.map((part: unknown) => {
@@ -26,18 +41,9 @@ function visibleUserMessage(item: ChItem): ChItem {
       typeof part.text !== "string"
     )
       return part;
-    const separator = part.text.lastIndexOf("\n\n[codexhost delegation]");
-    if (separator < 0) return part;
-    const request = part.text.slice(0, separator);
-    const targets = DELEGATION_FOOTER.exec(part.text.slice(separator + 2))?.[1];
-    if (!targets) return part;
-    const mentions = [...targets.matchAll(/@([^@\n]+?) \(Harness `[a-z0-9][a-z0-9-]*`\)/gu)];
-    if (
-      mentions.map(([target]) => target).join(", ") !== targets ||
-      !mentions.every(([, label]) => request.includes(`@${label}`))
-    )
-      return part;
-    return { ...part, text: request, text_elements: [] };
+    const stripped = stripDelegationFooter(part.text);
+    if (stripped === part.text) return part;
+    return { ...part, text: stripped, text_elements: [] };
   });
   return { ...item, content };
 }

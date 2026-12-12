@@ -2,7 +2,11 @@ import { createInterface } from "node:readline";
 import { describe, expect, it, vi } from "vitest";
 import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import type { JsonObject } from "@codexhost/protocol-core";
-import { harnessIdSchema } from "@codexhost/shared-contracts";
+import {
+  clientChannelEventSchema,
+  harnessIdSchema,
+  type ClientChannelEvent,
+} from "@codexhost/shared-contracts";
 import { DelegationControlRegistry } from "../src/delegation-control-registry.js";
 import {
   attachCallerAuthContext,
@@ -64,6 +68,14 @@ describe("watch delivery on Host idle events", () => {
 
       const messages = fixture.collector.messages;
       const afterRegistration = messages.length;
+      const completions: ClientChannelEvent[] = [];
+      fixture.host.clientEvents.subscribe((event) => {
+        if (
+          event.type === "changed" &&
+          ["turn/completed", "codexhost/turn/notification"].includes(event.method)
+        )
+          completions.push(clientChannelEventSchema.parse(event));
+      });
       if (target === "Subagent") {
         // Keep the parent Turn running: only the Subagent becomes idle.
         session.emitSubagentState("native-child", "completed");
@@ -89,6 +101,39 @@ describe("watch delivery on Host idle events", () => {
           },
         });
       });
+      if (target === "Thread") {
+        expect(completions).toContainEqual(
+          expect.objectContaining({
+            threadId: watchedId,
+            completedTurn: { id: turnId, status: "completed" },
+            delegationNotificationSuppressed: true,
+          }),
+        );
+      } else {
+        // The subagent can receive a watch registration but cannot accept a new Turn.
+        await registry.watch({ threadId: parentId, notifyThreadId: watchedId, timeoutMs: 60_000 });
+        session.failTurn({ code: "nativeFailure", message: "Task failed", retryable: false });
+        await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
+        await vi.advanceTimersByTimeAsync(15_001);
+        await vi.waitFor(async () =>
+          expect((await registry.watches()).watches).toContainEqual(
+            expect.objectContaining({
+              threadId: parentId,
+              state: "undeliverable",
+              reason: "Thread is read-only",
+            }),
+          ),
+        );
+        expect(
+          completions.filter((e) => e.type === "changed" && e.threadId === parentId),
+        ).toMatchObject([
+          { method: "turn/completed", delegationNotificationSuppressed: true },
+          {
+            method: "codexhost/turn/notification",
+            completedTurn: { id: turnId, status: "failed" },
+          },
+        ]);
+      }
     } finally {
       registry.close();
       vi.useRealTimers();

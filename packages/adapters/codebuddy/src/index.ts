@@ -1,5 +1,6 @@
 export { CodeBuddyAdapter, type CodeBuddyAdapterOptions } from "./codebuddy-adapter.js";
 export {
+  CODEBUDDY_AVAILABILITY_TIMEOUT_MS,
   CodeBuddyAcpClient,
   type CodeBuddyClient,
   type CodeBuddyClientFactory,

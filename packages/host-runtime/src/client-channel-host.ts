@@ -17,6 +17,7 @@ import {
   clientThreadSnapshotSchema,
   threadTitleInputSchema,
   clientProjectlessWorkspaceSchema,
+  clientWorkspaceReadCapabilitiesSchema,
   harnessModelRefSchema,
   sameHarnessModelRef,
   restoreHarnessCommandMentions,
@@ -221,14 +222,10 @@ export class ClientChannelHost {
         this.#host.loadedThread(id)
       ) {
         this.#clientOwnedThreads.add(id);
-        const turnId =
-          value.method === "turn/completed" &&
-          isRecord(params.turn) &&
-          typeof params.turn.id === "string" &&
-          params.turn.id.length > 0
-            ? params.turn.id
-            : undefined;
-        if (turnId !== undefined) this.clientEvents.changed(id, value.method, turnId);
+        const turn =
+          value.method === "turn/completed" && isRecord(params.turn) ? params.turn : undefined;
+        if (typeof turn?.id === "string")
+          this.clientEvents.changed(id, value.method, turn.id, turn.status);
         else this.clientEvents.changed(id, value.method);
         this.#deltaTracker.observe(id, value.method, params as JsonObject, this.clientEvents);
       }
@@ -341,6 +338,9 @@ export class ClientChannelHost {
         result: jsonValueSchema.parse(await transcribeVoice(params, this.#host.environment())),
       };
     if (method === "codexhost/workspace/read") {
+      const capabilities = clientWorkspaceReadCapabilitiesSchema.safeParse(params);
+      if (!capabilities.success)
+        return { error: { code: -32602, message: "Invalid workspace read capabilities" } };
       await this.#host.waitForPlugins();
       const nativeThreadIds = Array.isArray(params.threadIds)
         ? params.threadIds.filter((value): value is string => typeof value === "string")
@@ -358,6 +358,7 @@ export class ClientChannelHost {
             nativeThreadIds,
             projects,
             (await this.#host.listProjectlessThreadIds?.()) ?? [],
+            capabilities.data.allowEmptyNativeFallback,
           ),
         ),
       };

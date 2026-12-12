@@ -47,7 +47,7 @@ describe("Devin account usage", () => {
         usedPercent: 12,
         label: "Daily limit",
         localizations: { "zh-CN": { label: "日额度" } },
-        periodType: "unknown",
+        periodType: "daily",
         resetsAt: "2026-12-09T08:00:00.000Z",
         productUsage: [
           {

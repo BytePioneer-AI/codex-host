@@ -17,6 +17,7 @@ import {
   HARNESS_ACCOUNTS_CHANGED_CAPABILITY,
   LIVE_DELTA_CAPABILITY,
   REASONING_TRANSCRIPT_COMMAND,
+  RELATED_THREADS_CHANGED_CAPABILITY,
   THREAD_STEER_STRICT_TARGET_PARAM,
   clientChannelEventSchema,
   harnessIdSchema,
@@ -1451,6 +1452,62 @@ describe("public authenticated owner channel", () => {
     expect((await legacy.next()).value).toEqual(folded);
     expect((await legacy.next()).value).toEqual(changed);
     expect((await capable.next()).value).toEqual(accountsEvent);
+    expect((await capable.next()).value).toEqual(changed);
+  });
+
+  it("delivers related-threads-changed only to clients that advertise relatedThreadsChangedV1", async () => {
+    const { fixture, server } = await setup();
+    const hub = fixture.host.clientEvents;
+    const controller = new AbortController();
+    cleanup.push(() => controller.abort());
+    async function* streamEvents(capabilities: readonly string[]) {
+      const url = new URL(`http://127.0.0.1:${server.descriptor.port}/v1/events`);
+      for (const capability of capabilities) url.searchParams.set(capability, "1");
+      const response = await fetch(url, {
+        headers: { authorization: `Bearer ${server.descriptor.token}` },
+        signal: controller.signal,
+      });
+      assert.equal(response.status, 200);
+      assert.ok(response.body);
+      const decoder = new TextDecoder();
+      let buffer = "";
+      for await (const chunk of response.body) {
+        buffer += decoder.decode(chunk, { stream: true });
+        let newline: number;
+        while ((newline = buffer.indexOf("\n")) !== -1) {
+          const line = buffer.slice(0, newline);
+          buffer = buffer.slice(newline + 1);
+          if (line) yield clientChannelEventSchema.parse(JSON.parse(line));
+        }
+      }
+    }
+
+    const legacy = streamEvents([]);
+    const capable = streamEvents([RELATED_THREADS_CHANGED_CAPABILITY]);
+    assert.equal((await legacy.next()).value?.type, "hello");
+    assert.equal((await capable.next()).value?.type, "hello");
+
+    hub.relatedThreadsChanged("parent-1", "subagent", "child-1");
+    const relatedCursor = hub.cursor;
+    const relatedEvent = {
+      type: "related-threads-changed",
+      cursor: relatedCursor,
+      parentId: "parent-1",
+      kind: "subagent",
+      childId: "child-1",
+    };
+    hub.changed("a", "thread/name/updated");
+    const changed = {
+      type: "changed",
+      cursor: hub.cursor,
+      threadId: "a",
+      method: "thread/name/updated",
+    };
+    const folded = { type: "projects-changed", cursor: relatedCursor };
+
+    expect((await legacy.next()).value).toEqual(folded);
+    expect((await legacy.next()).value).toEqual(changed);
+    expect((await capable.next()).value).toEqual(relatedEvent);
     expect((await capable.next()).value).toEqual(changed);
   });
 

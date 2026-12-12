@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
+import type { ClientWorkspaceSnapshot } from "@codexhost/shared-contracts";
 import type { ChHostClient } from "./ch-host-client.ts";
 import { RpcError } from "./transport.ts";
 import { nativeProjectWorkspaceId, type ProjectCommands, type Workspaces } from "./workspaces.ts";
@@ -51,6 +52,17 @@ export function nativeProjectCommands(
         const absolute = resolve(expanded);
         const existing = workspaces.byExactPath(absolute);
         if (existing) return { workspace: existing, created: false };
+        const legacy = await host.request<ClientWorkspaceSnapshot>("codexhost/workspace/read", {});
+        if (
+          legacy.projects.some(({ rootPaths }) =>
+            rootPaths.some((root) => isAbsolute(root) && resolve(root) === absolute),
+          )
+        )
+          throw new RpcError(
+            "workspace/legacy-project-conflict",
+            "This folder is already registered in Codex Desktop but has not synced to the native project list. Check the project in Codex Desktop, then refresh the Web project list.",
+            { path: absolute },
+          );
         const { project } = await host.request<{ project: { id: string } }>("project/create", {
           name: basename(absolute) || absolute,
           roots: [{ path: absolute }],

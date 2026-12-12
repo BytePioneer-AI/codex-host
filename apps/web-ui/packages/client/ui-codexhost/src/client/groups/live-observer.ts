@@ -177,20 +177,17 @@ function hasStreamingReply(activity: GroupMemberLiveActivity): boolean {
 }
 
 function compareLiveSlots(a: TrackedMemberSlot, b: TrackedMemberSlot): number {
-  // Finished replies sit next to persisted messages, then active replies, then status pills.
+  // Finished replies in grace sit next to persisted messages; active members keep stable roster order
+  // so toggling between mid-turn prose and tool calls does not bounce rows around.
   if (a.inGracePeriod !== b.inGracePeriod) return a.inGracePeriod ? -1 : 1;
-  if (a.graceEnteredAtMs !== null && b.graceEnteredAtMs !== null) {
-    const graceOrder = a.graceEnteredAtMs - b.graceEnteredAtMs;
-    if (graceOrder !== 0) return graceOrder;
-  } else if (!a.inGracePeriod) {
-    const aStreaming = hasStreamingReply(a.activity);
-    const bStreaming = hasStreamingReply(b.activity);
-    if (aStreaming !== bStreaming) return aStreaming ? -1 : 1;
-    if (!aStreaming) return a.rosterIndex - b.rosterIndex;
-  }
-
-  if (a.firstStreamedAtMs !== b.firstStreamedAtMs) {
-    return (a.firstStreamedAtMs ?? Infinity) - (b.firstStreamedAtMs ?? Infinity);
+  if (a.inGracePeriod) {
+    if (a.graceEnteredAtMs !== null && b.graceEnteredAtMs !== null) {
+      const graceOrder = a.graceEnteredAtMs - b.graceEnteredAtMs;
+      if (graceOrder !== 0) return graceOrder;
+    }
+    if (a.firstStreamedAtMs !== b.firstStreamedAtMs) {
+      return (a.firstStreamedAtMs ?? Infinity) - (b.firstStreamedAtMs ?? Infinity);
+    }
   }
   return a.rosterIndex - b.rosterIndex;
 }
@@ -815,6 +812,7 @@ export class GroupLiveObserver {
       slot.activity.phase === "streaming" &&
       prev.turnClosed === slot.activity.turnClosed &&
       prev.startedAtMs === slot.activity.startedAtMs &&
+      (prev.progressUpdates?.length ?? 0) === (slot.activity.progressUpdates?.length ?? 0) &&
       !slot.inGracePeriod;
 
     if (textOnlyStreamingDelta && this.throttleMs() > 0) {

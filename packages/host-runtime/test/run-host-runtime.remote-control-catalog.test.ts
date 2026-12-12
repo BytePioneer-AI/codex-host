@@ -10,11 +10,14 @@ import type * as RemoteAppServer from "../src/remote-app-server.js";
 import type {
   DelegationControlApi,
   DelegationControlRegistration,
+  DelegationWatchApi,
   DelegationThreadListResult,
 } from "../src/delegation-types.js";
 
 const state = vi.hoisted(() => ({
   api: undefined as DelegationControlApi | undefined,
+  watches: undefined as DelegationWatchApi | undefined,
+  notices: [] as string[],
   hosts: [] as AppServerHostOptions[],
   lists: [] as ReturnType<typeof vi.fn>[],
   result: undefined as DelegationThreadListResult | undefined,
@@ -50,8 +53,15 @@ vi.mock("../src/native-account-host.js", () => ({
   }),
 }));
 vi.mock("../src/delegation-control-server.js", () => ({
-  startDelegationControlServer: async ({ api }: { api: DelegationControlApi }) => {
+  startDelegationControlServer: async ({
+    api,
+    watchApi,
+  }: {
+    api: DelegationControlApi;
+    watchApi: DelegationWatchApi;
+  }) => {
     state.api = api;
+    state.watches = watchApi;
     return { endpoint: "http://127.0.0.1:1", close: async () => {} };
   },
 }));
@@ -92,12 +102,18 @@ vi.mock("../src/remote-app-server.js", async (importOriginal) => ({
         output: new PassThrough(),
         diagnosticOutput: new PassThrough(),
       });
+      const connection = state.hosts.at(-1)!;
+      await connection.handoffNotifications?.("former-owner", "recipient", []);
+      const inbox = await state.watches!.watches();
+      state.notices = inbox.watches.flatMap((watch) =>
+        watch.threadId === "former-owner" && watch.message ? [watch.message] : [],
+      );
     },
     async close() {},
   }),
 }));
 
-it("registers the primary Remote Control Host as the catalog for its attached sessions", async () => {
+it("shares the Remote Control catalog and handback mailbox with attached sessions", async () => {
   // Exercise the production composition without installing skills or starting a native process.
   const { runHostRuntime } = await import("../src/run-host-runtime.js");
   expect(
@@ -112,6 +128,7 @@ it("registers the primary Remote Control Host as the catalog for its attached se
     }),
   ).toBe(0);
   expect(state.hosts).toHaveLength(2);
+  expect(state.notices).toEqual([expect.stringContaining("thread://recipient")]);
   for (const host of state.hosts) {
     expect(host.mappingStore).toBe(state.store);
     expect(host.officialRuntimeScope).toBe(state.scope);

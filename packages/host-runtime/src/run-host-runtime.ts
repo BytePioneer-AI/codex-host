@@ -480,6 +480,7 @@ export async function runHostRuntime(input: {
             diagnosticOutput: process.stderr,
           });
           const shared = {
+            handoffNotifications: registry.handoffNotifications.bind(registry),
             officialRuntimeScope: official.officialRuntimeScope,
             codexRuntimeControl: official.codexRuntimeControl,
             accountControl: official.accountControl,
@@ -518,8 +519,6 @@ export async function runHostRuntime(input: {
                   false,
                   input.hostRuntimeUrl,
                 ),
-                handoffNotifications: (source, target, children) =>
-                  registry.handoffNotifications(source, target, children),
                 onDelegationApi,
                 ...announcementOptions,
                 ...(updateCoordinator ? { updateCoordinator } : {}),
@@ -578,8 +577,6 @@ export async function runHostRuntime(input: {
               remoteControlGroupRooms: { locks: roomLocks, primary: true },
               arguments: input.arguments,
               // Every Remote Control client shares this backend and Mapping Store.
-              handoffNotifications: (source, target, children) =>
-                registry.handoffNotifications(source, target, children),
               onDelegationApi: (api) => registry.register(api, { harnessCatalog: true }),
             });
             listener = createRemoteAppServerWebSocketListener({

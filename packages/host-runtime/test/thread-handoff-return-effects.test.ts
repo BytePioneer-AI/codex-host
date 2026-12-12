@@ -1,5 +1,5 @@
 import fs, { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
-import { mkdirSync, renameSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -42,6 +42,8 @@ async function actors(watchApi?: Pick<DelegationControlApi, "read" | "send">) {
   const turns = new Map([[next, [turn("first-flight-work", started + 1)]]]);
   const packets: string[] = [];
   const notices: string[] = [];
+  const diagnostics: string[] = [];
+  const groupWakes: Array<{ threadId: string; context: string }> = [];
   const archived = new Set<string>();
   const busy = new Set<string>();
   let onHistory: ((id: string) => void) | undefined;
@@ -65,7 +67,9 @@ async function actors(watchApi?: Pick<DelegationControlApi, "read" | "send">) {
   );
   let fail: "publication" | "after publication" | "mail" | undefined;
   async function openHost() {
-    const repository = new ExternalThreadRepository(new MappingStore({ directory }));
+    const repository = new ExternalThreadRepository(
+      new MappingStore({ directory, diagnose: (message) => diagnostics.push(message) }),
+    );
     await repository.initialize();
     const groups = new GroupRoomHost({
       store: repository,
@@ -75,8 +79,12 @@ async function actors(watchApi?: Pick<DelegationControlApi, "read" | "send">) {
       createThread: async () => {
         throw Error("Unexpected creation");
       },
-      startTurn: async () => null,
-      activeTurn: () => undefined,
+      startTurn: async (threadId, context, claimWake) => {
+        if (!claimWake()) return null;
+        groupWakes.push({ threadId, context });
+        return `room-wake-${groupWakes.length}`;
+      },
+      activeTurn: (threadId) => (busy.has(threadId) ? "active-turn" : undefined),
       changed(id) {
         onRoomChange?.(id);
       },
@@ -165,6 +173,8 @@ async function actors(watchApi?: Pick<DelegationControlApi, "read" | "send">) {
     watches,
     packets,
     notices,
+    diagnostics,
+    groupWakes,
     turns,
     failAt(value?: typeof fail) {
       fail = value;
@@ -572,6 +582,60 @@ it("rebinds a healthy room immediately and retries only the earlier failed room 
     expect((await h.groups.get({ roomId: healthy!.roomId })).room).toEqual(alreadySaved);
     expect((await h.groups.get({ roomId: unavailable!.roomId })).room?.members[0]?.threadId).toBe(
       original,
+    );
+    expect(h.packets).toHaveLength(1);
+  } finally {
+    await h.close();
+  }
+});
+
+it("carries a queued room wake to the restored Thread when the post-rename cache probe fails", async () => {
+  const h = await actors();
+  try {
+    const seat = await bindFormerSeat(h, "Restored");
+    const file = path.join(h.directory, "groups", seat.roomId + ".json");
+    h.busy.add(next);
+    const queued = await h.groups.post({
+      roomId: seat.roomId,
+      targetMemberIds: [seat.memberId],
+      content: "Finish the pending review",
+    });
+    expect(queued.room.pendingWakes).toMatchObject([{ memberId: seat.memberId }]);
+    expect(h.groupWakes).toHaveLength(0);
+    h.busy.delete(next);
+
+    const realStat = fs.stat;
+    let failed = false;
+    const probe = vi.spyOn(fs, "stat").mockImplementation((candidate, options) => {
+      if (!failed && candidate === file) {
+        const row = JSON.parse(readFileSync(file, "utf8")).members[0];
+        if (row.threadId === original && row.handbackOperationId) {
+          failed = true;
+          throw Object.assign(new Error("Synthetic room cache EIO"), { code: "EIO" });
+        }
+      }
+      return realStat(candidate, options);
+    });
+    syncBuiltinESMExports();
+    try {
+      const result = await h.service.handback({ ...params, rebindGroupMembers: true });
+      expect(result.reboundGroups).toMatchObject([seat]);
+    } finally {
+      probe.mockRestore();
+      syncBuiltinESMExports();
+    }
+    expect(failed).toBe(true);
+    expect(h.diagnostics).toContainEqual(expect.stringMatching(/Synthetic room cache EIO/u));
+    await vi.waitFor(() =>
+      expect(h.groupWakes).toEqual([
+        { threadId: original, context: expect.stringContaining("Finish the pending review") },
+      ]),
+    );
+    await vi.waitFor(async () =>
+      expect((await h.groups.get({ roomId: seat.roomId })).room?.members[0]).toMatchObject({
+        threadId: original,
+        lastDeliveredSeq: queued.message.seq,
+      }),
     );
     expect(h.packets).toHaveLength(1);
   } finally {

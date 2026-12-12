@@ -1826,6 +1826,7 @@ export class GroupRoomHost {
   }): Promise<{
     reboundGroups: ThreadHandoffReboundGroup[];
     failures: ThreadHandoffGroupRebindFailure[];
+    unfinished?: { error: unknown };
   }> {
     if (this.#closed && input.handbackOperationId)
       throw new DelegationControlError(
@@ -2070,8 +2071,7 @@ export class GroupRoomHost {
         });
       }
     }
-    if (unfinished) throw unfinished.error;
-    return { reboundGroups, failures };
+    return { reboundGroups, failures, ...(unfinished ? { unfinished } : {}) };
   }
 
   #seatMember(

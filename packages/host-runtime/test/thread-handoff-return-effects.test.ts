@@ -8,6 +8,7 @@ import { MappingStore } from "@codexhost/mapping-store";
 import { harnessIdSchema, hostThreadIdSchema } from "@codexhost/shared-contracts";
 import { expect, it, vi } from "vitest";
 import { DelegationWatchService } from "../src/delegation-watch.js";
+import type { DelegationControlApi } from "../src/delegation-types.js";
 import { ExternalThreadRepository } from "../src/external-thread-repository.js";
 import { GroupRoomHost } from "../src/group-room-host.js";
 import { openNativeRollout } from "../src/native-rollout.js";
@@ -27,7 +28,7 @@ const turn = (id: string, time: number): JsonObject => ({
 });
 const params = { sourceThreadId: next, targetThreadId: original };
 
-async function actors() {
+async function actors(watchApi?: Pick<DelegationControlApi, "read" | "send">) {
   const directory = await mkdtemp(path.join(tmpdir(), "handback-effects-"));
   const links = path.join(directory, "handoffs", "links.json");
   const sessions = path.join(directory, "sessions");
@@ -47,19 +48,21 @@ async function actors() {
   const roomLocks = new Map<string, Promise<unknown>>();
   let beforeReply: (() => Promise<void>) | undefined;
   let onRoomChange: ((roomId: string) => void) | undefined;
-  const watches = new DelegationWatchService({
-    read: async ({ threadId }) => ({
-      threadId,
-      harnessId: "pi",
-      status: "running",
-      turn: null,
-      progress: [],
-      result: { availability: "pending" },
-    }),
-    send: async () => {
-      throw Error("Unexpected automatic Turn");
+  const watches = new DelegationWatchService(
+    watchApi ?? {
+      read: async ({ threadId }) => ({
+        threadId,
+        harnessId: "pi",
+        status: "running",
+        turn: null,
+        progress: [],
+        result: { availability: "pending" },
+      }),
+      send: async () => {
+        throw Error("Unexpected automatic Turn");
+      },
     },
-  });
+  );
   let fail: "publication" | "after publication" | "mail" | undefined;
   async function openHost() {
     const repository = new ExternalThreadRepository(new MappingStore({ directory }));
@@ -492,13 +495,36 @@ it.each(["still bound", "removed"] as const)(
 );
 
 it("rebinds a healthy room immediately and retries only the earlier failed room rename", async () => {
-  const h = await actors();
+  const child = "review-child";
+  const wakes: string[] = [];
+  let done = false;
+  const h = await actors({
+    read: async ({ threadId }) => ({
+      threadId,
+      harnessId: "pi",
+      status: threadId === child && !done ? "running" : "completed",
+      turn: null,
+      progress: [],
+      result: { availability: "pending" },
+    }),
+    send: async ({ threadId }) => {
+      wakes.push(threadId);
+      return {
+        threadId,
+        turnId: "child-wake",
+        harnessId: "pi",
+        status: "running",
+        next: { read: "read", wait: "wait" },
+      };
+    },
+  });
   try {
+    await h.watches.watch({ threadId: child, notifyThreadId: next, timeoutMs: 60_000 });
     await bindFormerSeat(h, "First candidate");
     await bindFormerSeat(h, "Second candidate");
     const [unavailable, healthy] = await h.repository.listGroupRooms();
     const file = path.join(h.directory, "groups", unavailable!.roomId + ".json");
-    const request = { ...params, rebindGroupMembers: true };
+    const request = { ...params, rebindGroupMembers: true, rebindWatches: true };
     const realRename = fs.rename;
     const fault = vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
       if (to === file && typeof from === "string" && from.startsWith(file + ".tmp-"))
@@ -509,6 +535,16 @@ it("rebinds a healthy room immediately and retries only the earlier failed room 
     try {
       await expect(h.service.handback(request)).rejects.toThrow(/was published.*ENOENT/u);
       expect(JSON.parse(await readFile(file, "utf8")).members[0].threadId).toBe(next);
+      done = true;
+      h.watches.nudge(child);
+      await vi.waitFor(() => expect(wakes).toHaveLength(1));
+      expect(wakes).toEqual([original]);
+      const pending = await h.repository.getPendingThreadHandoffReturn(original);
+      expect(pending?.effects).toMatchObject({
+        watches: { reboundWatches: [{ threadId: child }] },
+        notice: true,
+      });
+      expect(h.notices).toEqual([pending!.operationId]);
     } finally {
       fault.mockRestore();
       syncBuiltinESMExports();
@@ -531,6 +567,8 @@ it("rebinds a healthy room immediately and retries only the earlier failed room 
       healthy!.roomId,
     ]);
     expect(result.groupRebindFailures ?? []).toEqual([]);
+    expect(result.reboundWatches).toMatchObject([{ threadId: child }]);
+    expect(h.notices).toHaveLength(1);
     expect((await h.groups.get({ roomId: healthy!.roomId })).room).toEqual(alreadySaved);
     expect((await h.groups.get({ roomId: unavailable!.roomId })).room?.members[0]?.threadId).toBe(
       original,

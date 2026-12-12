@@ -49,28 +49,33 @@ export async function finishPublishedHandback(
         assertCurrent();
         const context = op.context!;
         const effects: HandoffReturnEffects = { ...op.effects };
+        let unfinishedRooms: { error: unknown } | undefined;
         if (context.rebindGroupMembers && !effects.groups) {
           assertCurrent();
           if (context.groupSeats) {
-            const { reboundGroups, failures } = await host.groups.rebindThreadsForHandoff({
-              sourceThreadId,
-              targetThread: {
-                threadId: targetThreadId,
-                harnessId: op.handoffReturn.targetHarnessId,
-                cwd: target.cwd,
-              },
-              returnToFormerSeat: true,
-              returnSeats: context.groupSeats,
-              handbackOperationId: operationId,
-              beforePublish: assertCurrent,
-              ...(op.receipt?.groupPosition !== undefined
-                ? { handbackInjection: op.receipt.groupPosition }
-                : {}),
-            });
-            effects.groups = {
-              ...(reboundGroups.length ? { reboundGroups } : {}),
-              ...(failures.length ? { groupRebindFailures: failures } : {}),
-            };
+            const { reboundGroups, failures, unfinished } =
+              await host.groups.rebindThreadsForHandoff({
+                sourceThreadId,
+                targetThread: {
+                  threadId: targetThreadId,
+                  harnessId: op.handoffReturn.targetHarnessId,
+                  cwd: target.cwd,
+                },
+                returnToFormerSeat: true,
+                returnSeats: context.groupSeats,
+                handbackOperationId: operationId,
+                beforePublish: assertCurrent,
+                ...(op.receipt?.groupPosition !== undefined
+                  ? { handbackInjection: op.receipt.groupPosition }
+                  : {}),
+              });
+            unfinishedRooms = unfinished;
+            if (!unfinished) {
+              effects.groups = {
+                ...(reboundGroups.length ? { reboundGroups } : {}),
+                ...(failures.length ? { groupRebindFailures: failures } : {}),
+              };
+            }
           } else {
             effects.groups = {
               groupRebindFailures: [
@@ -81,7 +86,7 @@ export async function finishPublishedHandback(
               ],
             };
           }
-          await saveEffect({ groups: effects.groups });
+          if (effects.groups) await saveEffect({ groups: effects.groups });
         }
         if (watches && !effects.watches) {
           assertCurrent();
@@ -107,6 +112,11 @@ export async function finishPublishedHandback(
           assertCurrent();
           await host.notify?.(sourceThreadId, targetThreadId, operationId, assertCurrent);
           await saveEffect({ notice: true });
+        }
+        // Keep the room step pending after moving the frozen watches under their original holds.
+        if (unfinishedRooms) {
+          assertCurrent();
+          throw unfinishedRooms.error;
         }
         return {
           threadId: targetThreadId,

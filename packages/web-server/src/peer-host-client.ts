@@ -412,8 +412,6 @@ const INITIAL_CONNECTION_WAIT_MS = 2_000;
 const MAX_TRACKED_SNAPSHOT_THREADS = 64;
 const MAX_TRACKED_KNOWN_TURNS = 16;
 const SELF_PAIR_ERROR = "Cannot pair this server with itself";
-/** Host `thread/start` code for a projectless directory that could not be allocated. */
-const PROJECTLESS_ALLOCATION_FAILED = -32081;
 
 export class PeerHostClient {
   private life = new AbortController();
@@ -1415,8 +1413,8 @@ export class PeerHostClient {
             error instanceof RpcError &&
             error.code === "remote/request-failed" &&
             "hostCode" in error.details &&
-            error.details.hostCode === PROJECTLESS_ALLOCATION_FAILED &&
-            error.message.startsWith("Projectless workspace could not be allocated")
+            error.details.hostCode === c.PROJECTLESS_WORKSPACE_ALLOCATION_ERROR_CODE &&
+            error.message.startsWith(c.PROJECTLESS_WORKSPACE_ALLOCATION_ERROR_PREFIX)
           )
             throw new RpcError(error.code, error.message, {
               ...error.details,

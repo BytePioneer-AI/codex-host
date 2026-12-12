@@ -321,6 +321,12 @@ export const clientProjectlessWorkspaceSchema = z
   })
   .strict();
 
+/** `thread/start` rejected before any Thread exists because the projectless directory could not
+ * be allocated. Only this code with this message prefix lets a caller retry the same first message. */
+export const PROJECTLESS_WORKSPACE_ALLOCATION_ERROR_CODE = -32081;
+export const PROJECTLESS_WORKSPACE_ALLOCATION_ERROR_PREFIX =
+  "Projectless workspace could not be allocated";
+
 export const clientWorkspaceReadCapabilitiesSchema = z.object({
   allowEmptyNativeFallback: z.boolean().optional(),
 });

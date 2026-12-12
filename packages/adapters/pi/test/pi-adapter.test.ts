@@ -619,6 +619,7 @@ describe("Pi HarnessAdapter Session", () => {
         parent,
         nativeSubagentId: gotgenesId(native.id),
         cwd: "/synthetic",
+        availableOnly: true,
       });
       expect(read).toMatchObject({ ok: true });
       expect(JSON.stringify(read)).toContain("Live child evidence");
@@ -749,6 +750,7 @@ describe("Pi HarnessAdapter Session", () => {
       parent,
       nativeSubagentId: piWorkflowSubagentId({ workflowRunId: "parent-call", childId: "review" }),
       cwd: "/synthetic",
+      availableOnly: true,
     });
     expect(read).toMatchObject({ ok: true });
     expect(JSON.stringify(read)).toContain("child failed validation");
@@ -893,7 +895,7 @@ describe("Pi HarnessAdapter Session", () => {
     }
   });
 
-  it("reads a live parent's child without opening another Pi process and rejects a different cwd", async () => {
+  it("keeps async child inspection out of available-only reads even with a live parent", async () => {
     const { adapter, transports } = fixture();
     const session = await openSession(adapter);
     await session.readSnapshot();
@@ -904,12 +906,13 @@ describe("Pi HarnessAdapter Session", () => {
       locator: { sessionFile: "/synthetic/pi-session.jsonl" },
     });
     const nativeSubagentId = piSubagentId({ runId: "run-1" });
-    const result = await adapter.subagents.readSnapshot({
-      parent,
-      nativeSubagentId,
-      cwd: "/synthetic",
+    const input = { parent, nativeSubagentId, cwd: "/synthetic" };
+    expect(await adapter.subagents.readSnapshot({ ...input, availableOnly: true })).toMatchObject({
+      ok: false,
+      error: { code: "unsupported" },
     });
-    expect(result).toMatchObject({
+    expect(transports[0]?.inspectSubagent).not.toHaveBeenCalled();
+    expect(await adapter.subagents.readSnapshot(input)).toMatchObject({
       ok: true,
       value: { turns: [{ items: [{ item: { text: "child answer" } }] }] },
     });
@@ -918,6 +921,12 @@ describe("Pi HarnessAdapter Session", () => {
       await adapter.subagents.readSnapshot({ parent, nativeSubagentId, cwd: "/foreign" }),
     ).toMatchObject({ ok: false });
     expect(transports[0]?.inspectSubagent).toHaveBeenCalledTimes(1);
+    await session.close();
+    expect(await adapter.subagents.readSnapshot({ ...input, availableOnly: true })).toMatchObject({
+      ok: false,
+      error: { code: "unsupported" },
+    });
+    expect(transports).toHaveLength(1);
     await adapter.close();
   });
 

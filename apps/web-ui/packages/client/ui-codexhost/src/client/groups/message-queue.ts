@@ -10,12 +10,14 @@
  */
 import {
   composeAnnotatedMessage,
-  type GroupAttachment,
-  type GroupMember,
-  type GroupMessage,
-  type GroupPendingWake,
-  type GroupRoom,
   type ResponseAnnotation,
+} from "@codexhost/shared-contracts/annotations";
+import type {
+  GroupAttachment,
+  GroupMember,
+  GroupMessage,
+  GroupPendingWake,
+  GroupRoom,
 } from "@codexhost/shared-contracts";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";

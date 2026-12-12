@@ -1,4 +1,5 @@
 /** Clean host-agnostic adapter contract for mounting React surfaces inside Codex Desktop. */
+import type { AgentRole } from "@codexhost/shared-contracts";
 import type { ExtensionsHostAdapter } from "../extensions-host-adapter.ts";
 import type { DesktopConnectDevicesBridge } from "../connect-devices-host-adapter.ts";
 import type { SessionImportHostAdapter } from "../session-import-host-adapter.ts";
@@ -36,6 +37,9 @@ export interface DesktopHarnessOption {
               readonly isDefault?: boolean | undefined;
             }[]
           | undefined;
+        /** Selection keys of the speed variants this Model advertises. */
+        readonly fastModel?: string | undefined;
+        readonly ultrafastModel?: string | undefined;
       }[]
     | undefined;
 }
@@ -70,7 +74,7 @@ export interface DesktopSurfacesAdapter {
   subscribeHarnessCatalog(listener: DesktopHarnessCatalogListener): () => void;
   getWorkspaceRoots(): readonly string[];
   openNativeThread(threadId: string, returnTarget?: DesktopGroupReturnTarget): Promise<void>;
-  startRoleThread(roleSlug: string): Promise<void>;
+  openRoleDraft(role: AgentRole): Promise<void>;
   onOpenGroup?(roomId: string): void;
   onOpenGroupModal?(): void;
   onRolesUpdated?(): void;

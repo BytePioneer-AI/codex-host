@@ -851,6 +851,12 @@ describe("mapping-store package", () => {
       ]);
       expect(renamed).toMatchObject({ title: "User title", updatedAt: now.toISOString() });
       expect(native).toEqual(renamed);
+      await expect(
+        store.setTitle(id, "Late delegation title", { expectedTitle: "First native title" }),
+      ).resolves.toEqual(renamed);
+      await expect(
+        store.setTitle(id, "Improved delegation title", { expectedTitle: "User title" }),
+      ).resolves.toMatchObject({ title: "Improved delegation title" });
     } finally {
       await store.close();
     }
@@ -1589,4 +1595,70 @@ it("indexes subagents by parent and hydrates evicted turnMappings from disk beyo
   await expect(store.findSubagentThread(parentId, "sub-lru-1")).resolves.toBeNull();
   await expect(store.listSubagentThreads(parentId)).resolves.toEqual([]);
   await store.close();
+});
+
+it("caches official role snapshots in memory and batches turn completion persistence atomically", async () => {
+  const directory = await temporaryStoreDirectory();
+  let coreReplaceCount = 0;
+  const store = new MappingStore({
+    directory,
+    beforeReplace() {
+      coreReplaceCount += 1;
+    },
+  });
+  await store.initialize();
+
+  // Official role snapshots stay cached in memory without re-reading disk after initialize/save.
+  const officialId = hostThreadIdSchema.parse("official-role-cached");
+  const roleSnapshot = {
+    slug: "architect",
+    name: "Architect",
+    avatar: "builtin:pm-otter" as const,
+    accentColor: "aqua" as const,
+  };
+  await store.saveOfficialRoleSnapshot(officialId, roleSnapshot);
+  // Remove the underlying file behind the store's back to prove reads are served from memory.
+  await rm(path.join(directory, "official-role-snapshots", `${officialId}.json`));
+  await expect(store.getOfficialRoleSnapshot(officialId)).resolves.toEqual(roleSnapshot);
+  await expect(store.listOfficialRoleSnapshots()).resolves.toEqual(
+    new Map([[officialId, roleSnapshot]]),
+  );
+  await store.removeOfficialRoleSnapshot(officialId);
+  await expect(store.getOfficialRoleSnapshot(officialId)).resolves.toBeNull();
+
+  // Batched upsertTurnMappings writes core record once + metadata sidecar once.
+  await createReady(store);
+  const before = await store.getThread(threadId);
+  const replacesBeforeBatch = coreReplaceCount;
+  const turnMapping = mapping(1);
+  const updated = await store.upsertTurnMappings(threadId, [turnMapping], {
+    turnTimes: {
+      [turnMapping.hostTurnId]: { startedAtMs: 1_000, completedAtMs: 2_500 },
+    },
+    usageMeasurements: {
+      expectedNativeSessionRef: nativeRef,
+      values: {
+        outputTokensPerSecond: { version: 4 as const, value: 100, turnId: "turn-1", at: 100 },
+      },
+    },
+    metadataPatch: { preview: "Batched preview" },
+  });
+  expect(updated.preview).toBe("Batched preview");
+  expect(updated.turnMappings).toHaveLength(1);
+  expect(updated.revision).toBe((before?.revision ?? 0) + 1);
+  // 1 atomic core write for the entire batched turn completion.
+  expect(coreReplaceCount - replacesBeforeBatch).toBe(1);
+
+  // Reopen from disk to confirm every batched field survived persistence.
+  await store.close();
+  const reopened = new MappingStore({ directory });
+  await reopened.initialize();
+  const reloaded = await reopened.getThread(threadId);
+  expect(reloaded?.preview).toBe("Batched preview");
+  expect(reloaded?.turnMappings).toHaveLength(1);
+  expect(reloaded?.turnTimes).toEqual({
+    [turnMapping.hostTurnId]: { startedAtMs: 1_000, completedAtMs: 2_500 },
+  });
+  expect(reloaded?.usageMeasurements?.values.outputTokensPerSecond?.value).toBe(100);
+  await reopened.close();
 });

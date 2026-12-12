@@ -1,10 +1,25 @@
 /** Browser lifetime for the isolated spreadsheet parser. */
-import workerSource from "./worker.ts?raw";
+import excelWorkerAsset from "./worker.ts?worker&url";
 import type { ExcelFormat } from "./format.ts";
 import { EXCEL_UNSUPPORTED_FEATURES, type ExcelLimits, type ExcelPreview } from "./model.ts";
 
+function resolveExcelWorkerUrl(): string {
+  return typeof excelWorkerAsset === "function" ? excelWorkerAsset() : excelWorkerAsset;
+}
+
+function isCrossOriginWorkerUrl(url: string): boolean {
+  if (typeof location === "undefined" || !location.origin || location.origin === "null") {
+    return false;
+  }
+  try {
+    return new URL(url, location.href).origin !== location.origin;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Parse workbook bytes in a disposable Worker, copying the retained preview buffer.
+ * Parse workbook bytes in a disposable dedicated Worker, copying the retained preview buffer.
  * @param bytes - Borrowed complete file bytes.
  * @param format - Format selected by the registered filename suffix.
  * @param limits - File, matrix, and elapsed-time limits.
@@ -20,12 +35,22 @@ export function parseExcel(
   signal.throwIfAborted();
   if (bytes.byteLength > limits.maxBytes) return Promise.reject(new Error("tooLarge"));
   return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(new Blob([workerSource], { type: "text/javascript" }));
+    const workerUrl = resolveExcelWorkerUrl();
+    let blobUrl: string | undefined;
     let worker: Worker;
     try {
-      worker = new Worker(url, { name: "dsh-excel" });
+      if (isCrossOriginWorkerUrl(workerUrl)) {
+        blobUrl = URL.createObjectURL(
+          new Blob([`importScripts(${JSON.stringify(workerUrl)});\n`], {
+            type: "text/javascript",
+          }),
+        );
+        worker = new Worker(blobUrl, { name: "dsh-excel" });
+      } else {
+        worker = new Worker(workerUrl, { name: "dsh-excel" });
+      }
     } catch (error) {
-      URL.revokeObjectURL(url);
+      if (blobUrl !== undefined) URL.revokeObjectURL(blobUrl);
       reject(new Error("invalid", { cause: error }));
       return;
     }
@@ -36,7 +61,7 @@ export function parseExcel(
       worker.onerror = null;
       worker.onmessageerror = null;
       worker.terminate();
-      URL.revokeObjectURL(url);
+      if (blobUrl !== undefined) URL.revokeObjectURL(blobUrl);
     };
     const abort = (): void => {
       finish();

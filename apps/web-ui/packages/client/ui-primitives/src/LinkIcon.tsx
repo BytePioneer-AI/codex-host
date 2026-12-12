@@ -151,12 +151,12 @@ function LinkIconArtwork({
   strokeWidth,
 }: WeightedLinkIconProps): ReactNode {
   switch (kind) {
-    case "url":
-      return (
-        siteGlyph({ href, size, className }) ?? (
-          <GlobeOutlineArtwork size={size} className={className} strokeWidth={strokeWidth} />
-        )
+    case "url": {
+      const globe = (
+        <GlobeOutlineArtwork size={size} className={className} strokeWidth={strokeWidth} />
       );
+      return siteGlyph({ href, size, className, fallback: globe }) ?? globe;
+    }
     case "folder":
       return <FolderCloseArtwork size={size} className={className} strokeWidth={strokeWidth} />;
     case "code":

@@ -1,7 +1,7 @@
 /** Top toolbar: branch switcher popover + pull / push / refresh controls. */
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-locale/client";
-import { Tooltip } from "@deepseek-ai/dsh-client-ui-primitives";
+import { Tooltip, useBackDismiss } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { GitBusyAction } from "./git-store.ts";
 import {
   CheckIcon,
@@ -57,6 +57,8 @@ export function GitBranchMenu({
   const [newBranchName, setNewBranchName] = useState("");
   const containerRef = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  useBackDismiss(popoverRef, open, () => setOpen(false));
 
   const isRepo = status?.isGitRepo === true;
   const canWrite = isRepo && status.canWrite;
@@ -174,7 +176,12 @@ export function GitBranchMenu({
         </Tooltip>
 
         {open && (
-          <div className={css.popover} role="dialog" aria-label={t("branch.switchTitle")}>
+          <div
+            ref={popoverRef}
+            className={css.popover}
+            role="dialog"
+            aria-label={t("branch.switchTitle")}
+          >
             <div className={css.searchRow}>
               <div className={css.searchInputWrap}>
                 <SearchIcon size={13} className={css.searchIcon} />

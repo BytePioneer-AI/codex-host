@@ -53,6 +53,11 @@ function pick(args: Arguments, names: readonly string[]): Arguments {
 }
 
 /** Each tool is one delegation route; parameters and results match the CLI's JSON. */
+const setLookup: Tool["inputSchema"] = {
+  type: "object",
+  properties: { watchSetId: string("Watch set identifier") },
+  required: ["watchSetId"],
+};
 const TOOLS: Tool[] = [
   {
     name: "host_list",
@@ -380,6 +385,55 @@ const TOOLS: Tool[] = [
       required: ["thread"],
     },
     call: (args) => ({ route: "/v1/thread/cancel", body: threadTarget(args) }),
+  },
+  {
+    name: "thread_watch_all",
+    description:
+      "Watch a fixed list of Threads. Return a settled summary immediately if ready, otherwise append one summary event when all complete or a member needs attention.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        members: {
+          type: "array",
+          minItems: 1,
+          maxItems: 64,
+          items: {
+            type: "object",
+            properties: {
+              threadId: thread,
+              hostId: hostIdProp,
+              turnId: string("Optional exact Turn"),
+            },
+            required: ["threadId"],
+          },
+        },
+        requestId: string("Idempotency key for this receiver"),
+        timeoutMs: { ...integer("Positive timeout in milliseconds"), minimum: 1 },
+      },
+      required: ["members"],
+    },
+    call: (args) => ({
+      route: "/v1/thread/watch-all",
+      body: pick(args, ["members", "requestId", "timeoutMs"]),
+    }),
+  },
+  {
+    name: "thread_unwatch_all",
+    description: "Revoke an owned watch set. An in-flight summary may still arrive.",
+    inputSchema: setLookup,
+    call: (args) => ({
+      route: "/v1/thread/unwatch-all",
+      body: { watchSetId: text(args, "watchSetId", true) },
+    }),
+  },
+  {
+    name: "thread_watch_set",
+    description: "Read this client's current or recently settled watch set snapshot.",
+    inputSchema: setLookup,
+    call: (args) => ({
+      route: "/v1/thread/watch-set",
+      body: { watchSetId: text(args, "watchSetId", true) },
+    }),
   },
   {
     name: "thread_watch",

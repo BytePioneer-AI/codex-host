@@ -1,4 +1,8 @@
 import {
+  IDLE_RELEASE_TIMEOUT_MINUTES_MAX,
+  IDLE_RELEASE_TIMEOUT_MINUTES_MIN,
+} from "@codexhost/shared-contracts";
+import {
   credentialImportEnglish,
   credentialImportChinese,
   type CredentialImportMessages,
@@ -318,6 +322,7 @@ export interface RendererSettingsMessages {
   readonly accountCreditsResetIn: string;
   readonly accountCreditsResetPending: string;
   readonly accountCreditsResetPendingHint: string;
+  readonly accountCreditsPeriodDaily: string;
   readonly accountCreditsPeriodWeekly: string;
   readonly accountCreditsPeriodMonthly: string;
   readonly accountCreditsPeriodFiveHour: string;
@@ -354,6 +359,11 @@ export interface RendererSettingsMessages {
   readonly connectionStatusInstalling: string;
   readonly connectionStatusUpdating: string;
   readonly connectionStatusUnsupported: string;
+  readonly connectionStatusDisabled: string;
+  readonly connectionEnablementLabel: string;
+  readonly connectionEnablementRestart: string;
+  readonly connectionEnablementError: string;
+  readonly connectionEnablementReadOnly: string;
   readonly connectionComponent: string;
   readonly connectionStatus: string;
   readonly connectionHostsScrollLeft: string;
@@ -443,6 +453,11 @@ export interface RendererSettingsMessages {
   readonly updateAvailable: string;
   readonly updateReadyTooltip: string;
   readonly updateReadyDetail: string;
+  readonly updateFallbackBannerLabel: string;
+  readonly updateFallbackTitle: string;
+  readonly updateFallbackVersionAvailable: string;
+  readonly updateFallbackOpenUpdates: string;
+  readonly updateFallbackDismiss: string;
   readonly updateBackgroundDownloading: string;
   readonly updateBackgroundFailedTitle: string;
   readonly updateBackgroundFailedHint: string;
@@ -587,11 +602,12 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   idleReleaseHelp: Object.freeze([
     "After an Agent finishes replying, its background process may continue running and using memory. Keeping more sessions open may increase resource usage.",
     "When enabled, codexhost periodically checks sessions and closes background instances once the idle timeout is reached and no tasks or interactions are pending, reducing resource usage. Chat history is not deleted. Opening the session again or sending a message restarts the process.",
+    "Even when automatic timeout release is turned off, codexhost still enforces a per-Harness idle session limit, reclaims abandoned prewarm drafts, and retries failed releases to prevent excessive background memory growth.",
   ]),
   idleReleaseTimeout: "Idle timeout",
-  idleReleaseTimeoutDescription: "5–1440 minutes.",
+  idleReleaseTimeoutDescription: `${IDLE_RELEASE_TIMEOUT_MINUTES_MIN}–${IDLE_RELEASE_TIMEOUT_MINUTES_MAX} minutes.`,
   idleReleaseMinutes: "min",
-  idleReleaseInvalid: "Enter a whole number from 5 to 1440.",
+  idleReleaseInvalid: `Enter a whole number from ${IDLE_RELEASE_TIMEOUT_MINUTES_MIN} to ${IDLE_RELEASE_TIMEOUT_MINUTES_MAX}.`,
   idleReleasePending: "Syncing…",
   idleReleaseUnavailable: "Not supported by this Host",
   idleReleaseFailed: "Sync failed, try again",
@@ -635,6 +651,7 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   accountCreditsResetIn: "Quota resets in {time}",
   accountCreditsResetPending: "Awaiting refresh",
   accountCreditsResetPendingHint: "The reset time has passed; refresh to check the actual quota.",
+  accountCreditsPeriodDaily: "Daily limit",
   accountCreditsPeriodWeekly: "Weekly limit",
   accountCreditsPeriodMonthly: "Monthly limit",
   accountCreditsPeriodFiveHour: "5-hour",
@@ -673,6 +690,11 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   connectionStatusInstalling: "Installing",
   connectionStatusUpdating: "Updating",
   connectionStatusUnsupported: "Unsupported",
+  connectionStatusDisabled: "Disabled",
+  connectionEnablementLabel: "Enable {name}",
+  connectionEnablementRestart: "Restart the Host to release the loaded Harness.",
+  connectionEnablementError: "Could not save Harness enablement.",
+  connectionEnablementReadOnly: "Harness enablement is read-only on this Host.",
   connectionComponent: "Component",
   connectionStatus: "Status",
   connectionHostsScrollLeft: "Show previous Hosts",
@@ -779,6 +801,11 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   updateAvailable: "A new version is available.",
   updateReadyTooltip: "Restart to update to v{version}",
   updateReadyDetail: "v{version} is downloaded and verified. Restart to apply.",
+  updateFallbackBannerLabel: "CodexHost update available",
+  updateFallbackTitle: "CodexHost update available",
+  updateFallbackVersionAvailable: "CodexHost v{version} is available",
+  updateFallbackOpenUpdates: "Update",
+  updateFallbackDismiss: "Dismiss update notice",
   updateBackgroundDownloading: "Downloading v{version} in the background...",
   updateBackgroundFailedTitle: "New version v{version} found, but background download failed.",
   updateBackgroundFailedHint:
@@ -949,11 +976,12 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   idleReleaseHelp: Object.freeze([
     "Agent 回复结束后，后台进程可能仍在运行并占用内存。打开的会话越多，资源占用可能越大。",
     "开启后，codexhost 会定期检查，在会话空闲达到设定时间、且没有任务或待处理交互时，自动关闭后台实例，减少资源占用。聊天记录不会删除，再次打开或发送消息时会重新启动该进程。",
+    "关闭自动释放后，仍会保留单个 Harness 的空闲会话数量上限、废弃预热草稿回收以及关闭失败重试，避免后台进程过多占用内存。",
   ]),
   idleReleaseTimeout: "空闲超时",
-  idleReleaseTimeoutDescription: "5～1440 分钟。",
+  idleReleaseTimeoutDescription: `${IDLE_RELEASE_TIMEOUT_MINUTES_MIN}～${IDLE_RELEASE_TIMEOUT_MINUTES_MAX} 分钟。`,
   idleReleaseMinutes: "分钟",
-  idleReleaseInvalid: "请输入 5～1440 之间的整数。",
+  idleReleaseInvalid: `请输入 ${IDLE_RELEASE_TIMEOUT_MINUTES_MIN}～${IDLE_RELEASE_TIMEOUT_MINUTES_MAX} 之间的整数。`,
   idleReleasePending: "同步中…",
   idleReleaseUnavailable: "当前 Host 不支持",
   idleReleaseFailed: "同步失败，请重试",
@@ -993,6 +1021,7 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   accountCreditsResetIn: "距重置还有 {time}",
   accountCreditsResetPending: "待刷新",
   accountCreditsResetPendingHint: "重置时间已到，请刷新以确认实际额度。",
+  accountCreditsPeriodDaily: "日额度",
   accountCreditsPeriodWeekly: "周额度",
   accountCreditsPeriodMonthly: "月额度",
   accountCreditsPeriodFiveHour: "5 小时",
@@ -1030,6 +1059,11 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   connectionStatusInstalling: "安装中",
   connectionStatusUpdating: "更新中",
   connectionStatusUnsupported: "不支持",
+  connectionStatusDisabled: "已禁用",
+  connectionEnablementLabel: "启用 {name}",
+  connectionEnablementRestart: "重启主机后释放已加载的 Harness。",
+  connectionEnablementError: "无法保存 Harness 启用设置。",
+  connectionEnablementReadOnly: "此主机的 Harness 启用设置为只读。",
   connectionComponent: "组件",
   connectionStatus: "状态",
   connectionHostsScrollLeft: "查看前面的 Host",
@@ -1127,6 +1161,11 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   updateAvailable: "有新版本可用。",
   updateReadyTooltip: "重启以更新到 v{version}",
   updateReadyDetail: "v{version} 已在后台下载并校验完成，点击重启即可应用更新。",
+  updateFallbackBannerLabel: "CodexHost 更新提示",
+  updateFallbackTitle: "CodexHost 有新版本",
+  updateFallbackVersionAvailable: "有新版本 v{version}",
+  updateFallbackOpenUpdates: "查看更新",
+  updateFallbackDismiss: "关闭更新提示",
   updateBackgroundDownloading: "正在后台下载 v{version}...",
   updateBackgroundFailedTitle: "已发现新版本 v{version}，后台自动下载失败",
   updateBackgroundFailedHint:

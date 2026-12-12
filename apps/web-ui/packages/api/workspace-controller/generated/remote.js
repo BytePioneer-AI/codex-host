@@ -263,6 +263,7 @@ let _deepseek_ai_dsh_api_workspace_controller_workspace_moveWorkspaceToSection_p
 const _deepseek_ai_dsh_api_workspace_controller_workspace_moveWorkspaceToSection_parameter_0$schema = () => (_deepseek_ai_dsh_api_workspace_controller_workspace_moveWorkspaceToSection_parameter_0$schema$value ??= z.object({
   'workspaceId': z.intersection(z.string(), z.unknown()).readonly(),
   'sectionId': z.union([z.literal(null), z.string()]).readonly(),
+  'beforeWorkspaceId': z.union([z.intersection(z.string(), z.unknown()), z.literal(null)]).readonly().optional(),
 }))
 let _deepseek_ai_dsh_api_workspace_controller_workspace_moveWorkspaceToSection_result$schema$value
 const _deepseek_ai_dsh_api_workspace_controller_workspace_moveWorkspaceToSection_result$schema = () => (_deepseek_ai_dsh_api_workspace_controller_workspace_moveWorkspaceToSection_result$schema$value ??= z.object({

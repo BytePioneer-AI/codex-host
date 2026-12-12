@@ -34,7 +34,27 @@ export function remoteWorkspaceGroups(
     projectId?: string | undefined;
   }>,
 ): WorkspaceView[] {
-  const rows = [...threads];
+  const normalize = (path: string) => {
+    const p = path.replaceAll("\\", "/").replace(/\/+$/u, "");
+    return /^[a-z]:/iu.test(p) ? p.toLowerCase() : p;
+  };
+  type Row = {
+    sessionId: string;
+    hostId: string;
+    threadId: string;
+    cwd: string;
+    projectId?: string | undefined;
+  };
+  const rowsByHost = new Map<string, Row[]>();
+  for (const row of threads) {
+    let bucket = rowsByHost.get(row.hostId);
+    if (bucket === undefined) {
+      bucket = [];
+      rowsByHost.set(row.hostId, bucket);
+    }
+    bucket.push(row);
+  }
+  const epochIso = new Date(0).toISOString();
   return [...hosts].flatMap((host) => {
     const remote = {
       hostId: host.hostId,
@@ -46,29 +66,46 @@ export function remoteWorkspaceGroups(
           : (host.state ?? "disconnected"),
       ...(host.color !== undefined ? { color: host.color } : {}),
     };
-    const normalize = (path: string) => {
-      const p = path.replaceAll("\\", "/").replace(/\/+$/u, "");
-      return /^[a-z]:/iu.test(p) ? p.toLowerCase() : p;
-    };
     const projects = host.projects ?? [];
-    const groups = [
-      ...projects.map((project) => ({ project, ids: [] as string[] })),
-      { project: undefined, ids: [] as string[] },
-    ];
-    for (const row of rows.filter((row) => row.hostId === host.hostId)) {
-      const exact = projects.find((project) => project.threadIds.includes(row.threadId));
-      const cwd = normalize(row.cwd);
-      const match =
-        exact ??
-        projects.find((project) => project.id === row.projectId) ??
-        projects
-          .filter((project) => {
-            const root = normalize(project.path);
-            return cwd === root || cwd.startsWith(root + "/");
-          })
-          .sort((a, b) => b.path.length - a.path.length)[0];
-      groups.find((group) => group.project === match)?.ids.push(row.sessionId);
+    type Project = NonNullable<RemoteWorkspaceHost["projects"]>[number];
+    const threadToProject = new Map<string, Project>();
+    const projectById = new Map<string, Project>();
+    const idsByProject = new Map<Project, string[]>();
+    for (const project of projects) {
+      if (!projectById.has(project.id)) projectById.set(project.id, project);
+      idsByProject.set(project, []);
+      for (const threadId of project.threadIds) {
+        if (!threadToProject.has(threadId)) threadToProject.set(threadId, project);
+      }
     }
+    const projectsByPathLen = projects
+      .map((project) => ({
+        project,
+        root: normalize(project.path),
+        prefix: `${normalize(project.path)}/`,
+      }))
+      .sort((a, b) => b.project.path.length - a.project.path.length);
+    const unmatchedIds: string[] = [];
+    for (const row of rowsByHost.get(host.hostId) ?? []) {
+      let match =
+        threadToProject.get(row.threadId) ??
+        (row.projectId !== undefined ? projectById.get(row.projectId) : undefined);
+      if (match === undefined && projectsByPathLen.length > 0) {
+        const cwd = normalize(row.cwd);
+        for (const candidate of projectsByPathLen) {
+          if (cwd === candidate.root || cwd.startsWith(candidate.prefix)) {
+            match = candidate.project;
+            break;
+          }
+        }
+      }
+      if (match !== undefined) idsByProject.get(match)?.push(row.sessionId);
+      else unmatchedIds.push(row.sessionId);
+    }
+    const groups: Array<{ project: Project | undefined; ids: string[] }> = [
+      ...projects.map((project) => ({ project, ids: idsByProject.get(project) ?? [] })),
+      { project: undefined, ids: unmatchedIds },
+    ];
     return groups
       .filter((group) => group.project || group.ids.length || projects.length === 0)
       .map(({ project, ids }) => ({
@@ -76,8 +113,8 @@ export function remoteWorkspaceGroups(
         path: project?.path ?? "",
         title: project?.name ?? remote.displayName,
         sessionIds: ids,
-        createdAt: new Date(0).toISOString(),
-        updatedAt: new Date(0).toISOString(),
+        createdAt: epochIso,
+        updatedAt: epochIso,
         remote,
       }));
   });

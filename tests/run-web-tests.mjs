@@ -10,11 +10,13 @@ const files = globSync(
     "packages/web-server/test/*.test.ts",
     "apps/web-ui/packages/client/file-upload/test/runtime.test.ts",
     "apps/web-ui/packages/client/ui-workspace/test/section-dnd.test.ts",
+    "apps/web-ui/packages/client/ui-workspace/test/workspace-reorder.test.ts",
     "apps/web-ui/packages/client/ui-workspace/test/sidebar-window.test.ts",
     "apps/web-ui/packages/client/ui-workspace/test/thread-tree.test.ts",
     "apps/web-ui/packages/client/ui-workspace/test/inverted-click.test.ts",
     "apps/web-ui/packages/client/ui-workspace/test/startup-restoration.test.ts",
     "apps/web-ui/packages/client/ui-workspace/test/session-action-capabilities.test.ts",
+    "apps/web-ui/packages/client/ui-workspace/test/touch-workspace-drag.test.ts",
   ],
   { cwd: root },
 )

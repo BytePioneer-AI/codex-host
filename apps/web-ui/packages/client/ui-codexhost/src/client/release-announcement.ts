@@ -4,7 +4,7 @@ import {
   loadHostSettings,
   type HostSettingsSource,
   type WebReleaseAnnouncementControl,
-} from "./HostSettingsSection.tsx";
+} from "./host-settings-loader.ts";
 
 const ANNOUNCEMENT_REQUEST_TIMEOUT_MS = 20_000;
 

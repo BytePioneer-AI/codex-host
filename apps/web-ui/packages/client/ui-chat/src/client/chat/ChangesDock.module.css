@@ -37,7 +37,6 @@
   position: absolute;
   bottom: calc(100% + 6px);
   left: 50%;
-  display: none;
   margin: 0;
   padding: 4px 12px;
   border-radius: 12px;
@@ -47,12 +46,33 @@
   color: var(--dsw-alias-label-primary);
   font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 1px);
   list-style: none;
-  transform: translateX(-50%);
   white-space: nowrap;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateX(-50%) translateY(4px) scale(0.97);
+  transform-origin: bottom center;
+  transition:
+    opacity 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 150ms;
 }
 
 .anchor:is(:hover, :focus-visible) .list {
-  display: block;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translateX(-50%) translateY(0) scale(1);
+  transition:
+    opacity 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 0s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .list {
+    transition: none;
+  }
 }
 
 .file {

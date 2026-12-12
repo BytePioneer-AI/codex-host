@@ -1,5 +1,6 @@
 import type { ClientThreadSnapshot, ExtensionActivitySnapshot } from "@codexhost/shared-contracts";
 import type { ClientChannelEvents } from "./client-channel-events.js";
+import { runInReadOnlyActivitySnapshot } from "./native-client-channel.js";
 
 type Notification = ExtensionActivitySnapshot["notifications"][number];
 type Session = ExtensionActivitySnapshot["sessions"][number];
@@ -270,7 +271,7 @@ export class ExtensionActivity {
       this.#pending.delete(id);
       this.#inFlight.add(id);
       this.#reading++;
-      void this.#snapshot(id)
+      void runInReadOnlyActivitySnapshot(() => this.#snapshot(id))
         .then(async (snapshot) => ({
           snapshot,
           harness:

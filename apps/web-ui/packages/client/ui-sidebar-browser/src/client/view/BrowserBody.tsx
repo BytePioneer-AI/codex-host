@@ -57,24 +57,12 @@ export type BrowserBodyProps = PropsRuntime<"sidebar.right.pane.tab"> &
   PropsLocale<"sidebarBrowser"> &
   InjectFace<BrowserInjected>;
 
-function useBrowserDraft(
-  url: string | undefined,
-  revision: number,
-): readonly [string, (value: string) => void] {
-  const [edit, setEdit] = useState<{ readonly revision: number; readonly value: string }>();
-  return [
-    edit?.revision === revision ? edit.value : (url ?? ""),
-    (value) => {
-      setEdit({ revision, value });
-    },
-  ];
-}
-
 /** Render provider-neutral navigation state and optional controls. */
 export function BrowserBody(props: BrowserBodyProps): ReactNode {
   const {
     mount,
-    loadUrl,
+    setAddressDraft,
+    submitAddress,
     restore,
     goBack,
     goForward,
@@ -106,10 +94,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
   const restoreTarget =
     state === undefined ? currentBrowserTarget(initial.current) : state.restoreTarget;
   const target = frame.target ?? restoreTarget;
-  const [draft, setDraft] = useBrowserDraft(
-    target?.url ?? initialUrl.current,
-    state?.addressRevision ?? 0,
-  );
+  const draft = state?.addressDraft ?? target?.url ?? initialUrl.current ?? "";
 
   useLayoutEffect(() => {
     const hide = mount({
@@ -134,7 +119,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
   const error = frame.error;
   const submit = (event: FormEvent): void => {
     event.preventDefault();
-    loadUrl(tab.id, draft);
+    submitAddress(tab.id, draft);
   };
 
   return (
@@ -191,7 +176,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
             placeholder={t("address.placeholder")}
             spellCheck={false}
             onChange={(event) => {
-              setDraft(event.currentTarget.value);
+              setAddressDraft(tab.id, event.currentTarget.value);
             }}
           />
           {unknown && <span className={css.addressChanged}>{t("address.changed")}</span>}

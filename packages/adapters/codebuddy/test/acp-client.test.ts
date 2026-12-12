@@ -92,6 +92,48 @@ describe("CodeBuddy ACP process retirement", () => {
       state.scenario = "normal";
     }
   });
+  it.each([
+    ["initialize", "initialize", "ACP initialize", 45_000],
+    ["open", "session/new", "ACP Session open", 45_000],
+    ["configure", "session/set_config_option", "ACP configuration", 15_000],
+    ["answer", "_codebuddy.ai/resolveInterruption", "ACP question response", 15_000],
+  ] as const)("bounds %s with its own deadline", async (operation, method, label, timeoutMs) => {
+    state.scenario = `stall:${method}`;
+    const client = new CodeBuddyAcpClient({
+      cwd: process.cwd(),
+      environment: process.env,
+      ephemeral: true,
+      handlers: handlers(),
+    });
+    try {
+      if (operation !== "initialize") await client.initialize();
+      if (operation === "configure" || operation === "answer") await client.open(process.cwd());
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const invoke = {
+        initialize: () => client.initialize(),
+        open: () => client.open(process.cwd()),
+        configure: () => client.configure("native", "model", "next"),
+        answer: () => client.answer("native", "call", {}),
+      };
+      const rejected = vi.fn();
+      const pending = invoke[operation]().catch(rejected);
+      await vi.advanceTimersByTimeAsync(timeoutMs - 1);
+      expect(rejected).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(rejected).toHaveBeenCalledWith(
+        expect.objectContaining({
+          code: "unavailable",
+          message: expect.stringContaining(`${label} timed out`),
+        }),
+      );
+      await pending;
+    } finally {
+      await client.close();
+      vi.useRealTimers();
+      state.scenario = "normal";
+    }
+  });
+
   it.each(["configure", "answer"])(
     "retires the transport after a %s timeout and rejects retries",
     async (method) => {

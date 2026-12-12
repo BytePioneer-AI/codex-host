@@ -176,7 +176,7 @@ internal class HostSwitcherSheet(
             profile = value
             val isActive = value.id == activeHostId()
             hostName.text = value.name
-            hostAddress.text = value.origin
+            hostAddress.text = value.displayAddress
             activeBadge.isVisible = isActive
 
             card.strokeWidth = dp(if (isActive) 2 else 1)
@@ -193,8 +193,11 @@ internal class HostSwitcherSheet(
             }
 
             val parsedOrigin = Origin.parse(value.origin)
-            val secure = parsedOrigin?.secure == true
-            val privateCleartext = parsedOrigin != null && !secure && NetworkSecurityPolicy.isPrivateOrLoopback(parsedOrigin)
+            val parsedRelayOrigin = value.relayV2?.let { Origin.parse(it.relayUrl) }
+            val secure = parsedOrigin?.secure == true && (parsedRelayOrigin == null || parsedRelayOrigin.secure)
+            val privateCleartext = parsedOrigin != null && !secure &&
+                NetworkSecurityPolicy.isPrivateOrLoopback(parsedOrigin) &&
+                (parsedRelayOrigin == null || parsedRelayOrigin.secure || NetworkSecurityPolicy.isPrivateOrLoopback(parsedRelayOrigin))
             val accent = ContextCompat.getColor(
                 activity,
                 if (secure) R.color.brand_emerald_text else R.color.warn_amber,

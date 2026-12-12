@@ -6,6 +6,7 @@ import {
   type ApprovalCardFileDiff,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ApprovalComposerProps, PendingApproval } from "./contract/slots.ts";
+import css from "./ApprovalPanel.module.css";
 
 const META_LINE_RE = /^(?:工作目录|Working directory|原因|Reason)\s*[:：]/i;
 
@@ -143,28 +144,30 @@ function ApprovalFlow({
   );
 
   return (
-    <ApprovalCard
-      cardKey={pending.key}
-      headline={parsed.headline}
-      meta={pending.toolName === "shell" ? "bash" : pending.toolName}
-      command={parsed.command}
-      commandSlot={detail}
-      files={parsed.files}
-      detail={parsed.detail}
-      actions={actions}
-      busy={answered}
-      onAction={(action) => {
-        answer(action.id === "allowed-once" ? "allowed-once" : "rejected");
-      }}
-      labels={{
-        detailAria: t("detail.aria"),
-        expand: t("expand"),
-        collapse: t("collapse"),
-        moreOptions: t("moreOptions"),
-        categoryTerminal: t("categoryTerminal"),
-        categoryFiles: t("categoryFiles"),
-        categoryPermission: t("categoryPermission"),
-      }}
-    />
+    <div className={css.host} data-approval-panel="">
+      <ApprovalCard
+        cardKey={pending.key}
+        headline={parsed.headline}
+        meta={pending.toolName === "shell" ? "bash" : pending.toolName}
+        command={parsed.command}
+        commandSlot={detail}
+        files={parsed.files}
+        detail={parsed.detail}
+        actions={actions}
+        busy={answered}
+        onAction={(action) => {
+          answer(action.id === "allowed-once" ? "allowed-once" : "rejected");
+        }}
+        labels={{
+          detailAria: t("detail.aria"),
+          expand: t("expand"),
+          collapse: t("collapse"),
+          moreOptions: t("moreOptions"),
+          categoryTerminal: t("categoryTerminal"),
+          categoryFiles: t("categoryFiles"),
+          categoryPermission: t("categoryPermission"),
+        }}
+      />
+    </div>
   );
 }

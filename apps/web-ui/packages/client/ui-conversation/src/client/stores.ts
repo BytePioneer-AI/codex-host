@@ -1,11 +1,19 @@
 /** Per-session Conversation store shared by the shell body and header. */
-import { defineStore, type EngineStoreHandle } from "@deepseek-ai/dsh-client-store";
+import {
+  defineStore,
+  scopeRelayV2StorageKey,
+  type EngineStoreHandle,
+} from "@deepseek-ai/dsh-client-store";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { ConversationStoreState } from "./contract/views.ts";
 import type { DraftInput, DraftSnapshot } from "./contract/draft-editor.ts";
 import { parseStoredDraft } from "./draft.ts";
 
 const CONVERSATION_STORE_KEY = "dsh.conversation";
+
+function conversationStorageKey(sessionId: SessionId): string {
+  return `${scopeRelayV2StorageKey(CONVERSATION_STORE_KEY)}.${sessionId}`;
+}
 
 /** Declared write set for the Conversation shell. */
 type ConversationActions = {
@@ -53,7 +61,7 @@ export function readConversationDraft(sessionId: SessionId): DraftSnapshot {
   const empty: DraftSnapshot = { text: "", references: [] };
   if (typeof localStorage === "undefined") return empty;
   try {
-    const raw = localStorage.getItem(`${CONVERSATION_STORE_KEY}.${sessionId}`);
+    const raw = localStorage.getItem(conversationStorageKey(sessionId));
     if (raw === null) return empty;
     const stored: unknown = JSON.parse(raw);
     if (typeof stored !== "object" || stored === null || !("draft" in stored)) return empty;
@@ -71,7 +79,7 @@ export function readConversationDraft(sessionId: SessionId): DraftSnapshot {
  * @param draft - semantic draft snapshot to store.
  */
 export function writeConversationDraft(sessionId: SessionId, draft: DraftSnapshot): void {
-  const key = `${CONVERSATION_STORE_KEY}.${sessionId}`;
+  const key = conversationStorageKey(sessionId);
   try {
     if (typeof localStorage === "undefined") return;
     let base: Record<string, unknown> = { view: null, viewRequest: null };
@@ -100,7 +108,7 @@ export function writeConversationDraft(sessionId: SessionId, draft: DraftSnapsho
 export function readConversationViewPreference(sessionId: SessionId): string | null {
   if (typeof localStorage === "undefined") return null;
   try {
-    const raw = localStorage.getItem(`${CONVERSATION_STORE_KEY}.${sessionId}`);
+    const raw = localStorage.getItem(conversationStorageKey(sessionId));
     if (raw === null) return null;
     const stored: unknown = JSON.parse(raw);
     if (typeof stored !== "object" || stored === null || !("view" in stored)) return null;

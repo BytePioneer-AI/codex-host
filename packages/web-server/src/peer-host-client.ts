@@ -7,10 +7,12 @@ import { aborted } from "node:util";
 import type { PeerChTransport } from "./peer-ch-host-client.ts";
 import {
   classifyPeerTransport,
+  isRelayV2PeerRecord,
   isSshPeerRecord,
   parsePeerUrl,
   PeerHostPolicyError,
   resolveAndValidatePeerHost,
+  validateRelayV2ShareOrigin,
   type PeerDnsLookup,
   type PeerRecord,
   type PeerResolvedAddress,
@@ -30,11 +32,14 @@ import { RpcError } from "./transport.ts";
 import { CUSTOM_ROLE_AVATAR_FILE } from "./role-avatars-http.ts";
 
 export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 45_000;
-export const DEFAULT_MANIFEST_REFRESH_INTERVAL_MS = 30_000;
+export const DEFAULT_MANIFEST_REFRESH_INTERVAL_MS = 300_000;
 export const DEFAULT_MAX_RECONNECT_DELAY_MS = 10_000;
 export const REMOTE_GROUPS_LIST_TIMEOUT_MS = 7_000;
 
-export type PeerFetchPath = `/api/${"ch" | "peer"}/v1/${string}` | "/api/codexhost/relaySet";
+export type PeerFetchPath =
+  | `/api/${"ch" | "peer"}/v1/${string}`
+  | "/api/codexhost/relaySet"
+  | "/api/codexhost/relay/migrateToV2";
 type PeerRoleAvatarPath = `/role-avatars/custom/${string}`;
 
 export type PeerSelfUpdateCallResult =
@@ -69,10 +74,14 @@ function resolvePeerHttpOrigin(
   record: PeerRecord,
   managedLoopbackPort?: () => number | undefined,
 ): string {
-  if (!isSshPeerRecord(record)) return record.origin;
+  const isRelayV2 = isRelayV2PeerRecord(record);
+  if (!isSshPeerRecord(record) && !isRelayV2) return record.origin;
   const port = managedLoopbackPort?.();
   if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new RpcError("remote/offline", "SSH tunnel is not connected");
+    throw new RpcError(
+      "remote/offline",
+      isRelayV2 ? "Relay v2 tunnel is not connected" : "SSH tunnel is not connected",
+    );
   }
   return `http://127.0.0.1:${String(port)}`;
 }
@@ -244,7 +253,7 @@ async function pinnedPeerGetJson(
   let url: URL;
   let proxy: URL | undefined;
   let pinnedLookup: ReturnType<typeof createPinnedLookup> | undefined;
-  if (isSshPeerRecord(record)) {
+  if (isSshPeerRecord(record) || isRelayV2PeerRecord(record)) {
     const targetOrigin = resolvePeerHttpOrigin(record, options.managedLoopbackPort);
     url = new URL(targetOrigin + path);
     if (!isManagedLoopbackTarget(url, options.managedLoopbackPort)) {
@@ -419,6 +428,7 @@ export class PeerHostClient {
   private readonly manifestRefreshIntervalMs: number;
   private readonly rejectNodeId: string | undefined;
   private readonly allowLoopback: boolean;
+  private readonly allowLoopbackShareOrigins: boolean;
   private readonly managedLoopbackPort: (() => number | undefined) | undefined;
   private readonly prepareConnection: ((signal: AbortSignal) => Promise<void>) | undefined;
   private readonly stopOnAuthError: boolean;
@@ -453,6 +463,7 @@ export class PeerHostClient {
       initialManifest?: c.RemotePeerManifest;
       rejectNodeId?: string;
       allowLoopback?: boolean;
+      allowLoopbackShareOrigins?: boolean;
       managedLoopbackPort?: () => number | undefined;
       prepareConnection?: (signal: AbortSignal) => Promise<void>;
       stopOnAuthError?: boolean;
@@ -465,6 +476,7 @@ export class PeerHostClient {
       options.manifestRefreshIntervalMs ?? DEFAULT_MANIFEST_REFRESH_INTERVAL_MS;
     this.rejectNodeId = options.rejectNodeId;
     this.allowLoopback = options.allowLoopback === true;
+    this.allowLoopbackShareOrigins = options.allowLoopbackShareOrigins ?? this.allowLoopback;
     this.managedLoopbackPort = options.managedLoopbackPort;
     this.prepareConnection = options.prepareConnection;
     this.stopOnAuthError = options.stopOnAuthError === true;
@@ -537,7 +549,9 @@ export class PeerHostClient {
     const { peerId, name, color, origin, enabled, createdAt, updatedAt } = this.record;
     const { encrypted, transportKind } = isSshPeerRecord(this.record)
       ? { encrypted: true, transportKind: "ssh" as const }
-      : classifyPeerTransport(origin);
+      : isRelayV2PeerRecord(this.record)
+        ? { encrypted: true, transportKind: "relay-v2" as const }
+        : classifyPeerTransport(origin);
     const sshSummary: c.RemotePeerSshSummary | undefined = this.record.ssh
       ? {
           host: this.record.ssh.host,
@@ -578,6 +592,7 @@ export class PeerHostClient {
             supportsPeerPairing: capabilities?.peerPairing === 1,
             supportsSshPeerPairing: capabilities?.sshPeerPairing === 1,
             supportsSelfUpdate: capabilities?.selfUpdate === 1,
+            supportsRelayV2: capabilities?.relayV2 === 1,
           }
         : {}),
       ...(shareOrigins !== undefined ? { shareOrigins } : {}),
@@ -585,6 +600,7 @@ export class PeerHostClient {
       encrypted,
       transportKind,
       ...(sshSummary !== undefined ? { ssh: sshSummary } : {}),
+      ...(this.record.relayV2 !== undefined ? { relayV2: this.record.relayV2 } : {}),
       version,
       platform,
       hostname,
@@ -741,15 +757,39 @@ export class PeerHostClient {
     if (this.rejectNodeId !== undefined && manifest.nodeId === this.rejectNodeId) {
       throw Error(SELF_PAIR_ERROR);
     }
-    // Only accept bare network origins before using advertisements in pairing or browser summaries.
+    // Only accept bare network origins or validated secret-free Relay v2 entries before using
+    // advertisements in pairing or browser summaries.
     if (manifest.shareOrigins !== undefined) {
-      manifest.shareOrigins = manifest.shareOrigins.filter(({ origin }) => {
-        try {
-          return parsePeerUrl(origin).origin === origin;
-        } catch {
-          return false;
+      const verified: c.RemotePeerShareOrigin[] = [];
+      for (const entry of manifest.shareOrigins) {
+        if (
+          entry.kind === "relay" &&
+          (entry.relayV2 !== undefined ||
+            entry.origin.includes("#v=2&") ||
+            entry.origin.includes("#2."))
+        ) {
+          try {
+            const normalized = validateRelayV2ShareOrigin(entry, {
+              allowLoopback: this.allowLoopbackShareOrigins,
+            });
+            if (normalized !== undefined) verified.push(normalized);
+          } catch {
+            // Skip invalid or disallowed Relay v2 shareOrigins entries.
+          }
+          continue;
         }
-      });
+        try {
+          if (
+            parsePeerUrl(entry.origin, { allowLoopback: this.allowLoopbackShareOrigins }).origin ===
+            entry.origin
+          ) {
+            verified.push({ origin: entry.origin, kind: entry.kind });
+          }
+        } catch {
+          // Skip invalid bare origins.
+        }
+      }
+      manifest.shareOrigins = verified;
     }
     return { manifest, resolvedAddresses, latencyMs: Date.now() - start };
   }
@@ -861,6 +901,7 @@ export class PeerHostClient {
           [c.AGENT_ROLES_CAPABILITY]: "1",
           [c.GROUP_TURN_NOTIFICATIONS_CAPABILITY]: "1",
           [c.HARNESS_ACCOUNTS_CHANGED_CAPABILITY]: "1",
+          [c.RELATED_THREADS_CHANGED_CAPABILITY]: "1",
         });
         if (this.cursor) {
           query.set("epoch", this.cursor.epoch);
@@ -1039,6 +1080,44 @@ export class PeerHostClient {
       throw new RpcError("remote/read-failed", "Remote peer returned an invalid Relay response");
     if (!envelope.data.result.ok)
       throw new RpcError("remote/request-failed", envelope.data.result.error.message);
+  }
+
+  async migrateRemoteRelayToV2(
+    params: c.RelayMigrateToV2Params = {},
+    signal?: AbortSignal,
+  ): Promise<c.RelayMigrateToV2Result> {
+    const method = c.RELAY_MIGRATE_TO_V2_METHOD;
+    const rpcId = randomUUID();
+    const response = await peerFetch(this.record, "/api/codexhost/relay/migrateToV2", {
+      method: "POST",
+      body: {
+        type: "client-request",
+        rpcId,
+        method,
+        payload: { args: params },
+      },
+      timeoutMs: 60_000,
+      signal: signal ? AbortSignal.any([signal, this.life.signal]) : this.life.signal,
+      ...this.outboundFetchOptions(),
+    });
+    const envelope = z
+      .object({
+        type: z.literal("server-response"),
+        rpcId: z.literal(rpcId),
+        result: z.discriminatedUnion("ok", [
+          z.object({ ok: z.literal(true), value: c.relayMigrateToV2ResultSchema }),
+          z.object({ ok: z.literal(false), error: z.object({ message: z.string() }) }),
+        ]),
+      })
+      .safeParse(await response.json().catch(() => undefined));
+    if (!envelope.success)
+      throw new RpcError(
+        "remote/read-failed",
+        "Remote peer returned an invalid Relay v2 migration response",
+      );
+    if (!envelope.data.result.ok)
+      throw new RpcError("remote/request-failed", envelope.data.result.error.message);
+    return envelope.data.result.value;
   }
 
   async introduce(
@@ -1312,6 +1391,8 @@ export class PeerHostClient {
           cwd: op.cwd,
           historyMode: "paginated",
           model: op.model,
+          ...(op.roleSlug ? { roleSlug: op.roleSlug } : {}),
+          ...(op.thinkingOptionId === null ? { thinkingOptionId: null } : {}),
           ...(op.permissionModeId ? { permissions: op.permissionModeId } : {}),
           ...(op.serviceTier ? { serviceTier: op.serviceTier } : {}),
           ...(op.reasoningEffort ? { config: { model_reasoning_effort: op.reasoningEffort } } : {}),

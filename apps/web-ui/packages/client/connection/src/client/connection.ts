@@ -1,4 +1,5 @@
 /** Connection generation readiness, cancellation, and continuous recovery. */
+import type { StateVector, StateVectorKey } from "@codexhost/shared-contracts/constants";
 import { resolveConnectionConfig, type ConnectionRecoveryConfig } from "../recovery-config.ts";
 
 export type { ConnectionRecoveryConfig } from "../recovery-config.ts";
@@ -7,6 +8,8 @@ export type { ConnectionRecoveryConfig } from "../recovery-config.ts";
 export interface ConnectionHostInfo {
   /** Host account home used only to abbreviate displayed filesystem paths. */
   readonly home: string;
+  /** Optional subsystem revision vector delivered by `/api/remote.mux` `$events` `ready`. */
+  readonly stateVector?: StateVector;
 }
 
 /** One successfully established Host generation. */
@@ -15,6 +18,20 @@ export interface ConnectionGeneration {
   readonly id: number;
   /** Host facts carried by this generation's opening frame. */
   readonly host: ConnectionHostInfo;
+  /** Optional subsystem revision vector observed when this generation became ready. */
+  readonly stateVector?: StateVector;
+  /**
+   * Subsystems whose revision changed compared to the previous generation.
+   * Undefined on the initial generation or when connected to a server without `stateVector`,
+   * signalling a full legacy refresh.
+   */
+  readonly changedSubsystems?: ReadonlySet<StateVectorKey>;
+}
+
+/** Context passed when requesting a carrier liveness probe. */
+export interface ConnectionProbeOptions {
+  /** Duration the page was hidden or the wall clock jumped before probing, in ms. */
+  readonly hiddenMs?: number;
 }
 
 const MANUAL_RECONNECT = new Error("connection: manual reconnect requested");
@@ -57,7 +74,7 @@ export interface ConnectionSinks {
   /** Start one fresh physical-carrier attempt before each logical retry. */
   onReconnectRequested?: () => void;
   /** Check the established carrier without replacing it. Returns false when it cannot be checked. */
-  onProbeRequested?: () => boolean;
+  onProbeRequested?: (options?: ConnectionProbeOptions) => boolean;
 }
 
 /**
@@ -89,6 +106,7 @@ export class ConnectionController {
   private networkAvailable = true;
   private pageVisible = true;
   private hiddenAt: number | undefined;
+  private lastHiddenMs = 0;
   private readyDeadline: number | undefined;
   private lastState: ConnectionState | undefined;
   private readonly config: Required<ConnectionRecoveryConfig>;
@@ -99,6 +117,11 @@ export class ConnectionController {
     config: ConnectionRecoveryConfig = {},
   ) {
     this.config = resolveConnectionConfig(config);
+  }
+
+  /** Latest emitted connection lifecycle state. */
+  get currentState(): ConnectionState | undefined {
+    return this.lastState;
   }
 
   /** Idempotent: begin the connect/pump/reconnect loop. */
@@ -138,8 +161,9 @@ export class ConnectionController {
       this.retryDelay?.abort();
       return;
     }
-    const hiddenMs = this.hiddenAt === undefined ? 0 : Date.now() - this.hiddenAt;
+    const hiddenMs = this.hiddenAt === undefined ? 0 : Math.max(0, Date.now() - this.hiddenAt);
     this.hiddenAt = undefined;
+    this.lastHiddenMs = hiddenMs;
     if (!this.running) return;
     console.info("[connection] foreground", { hiddenMs, state: this.lastState ?? "initial" });
     if (!this.networkAvailable) return;
@@ -154,7 +178,7 @@ export class ConnectionController {
   }
 
   /** Check the established carrier without interrupting a current handshake or retry. */
-  revalidate(): void {
+  revalidate(options?: ConnectionProbeOptions): void {
     if (
       !this.running ||
       !this.pageVisible ||
@@ -163,21 +187,57 @@ export class ConnectionController {
       this.lastState === "connecting"
     )
       return;
+    const hiddenMs = options?.hiddenMs ?? this.lastHiddenMs;
+    this.lastHiddenMs = 0;
     let probing = false;
     if (this.lastState === "connected") {
       this.callSink(() => {
-        probing = this.sinks.onProbeRequested?.() === true;
+        probing = this.sinks.onProbeRequested?.(hiddenMs > 0 ? { hiddenMs } : undefined) === true;
       });
     }
     if (!probing) this.reconnect();
   }
 
+  /** Trigger recovery after detecting a wall-clock sleep jump while the page remained visible. */
+  handleSleepJump(elapsedMs: number): void {
+    if (!this.running || !this.pageVisible || !this.networkAvailable) return;
+    console.info("[connection] wall-clock sleep jump", {
+      elapsedMs,
+      state: this.lastState ?? "initial",
+    });
+    if (this.readyDeadline !== undefined && Date.now() >= this.readyDeadline) {
+      this.reconnect();
+      return;
+    }
+    if (this.retryDelay !== null) {
+      this.immediateRetry = true;
+      this.retryDelay.abort();
+      return;
+    }
+    if (this.lastState === "connected") {
+      this.revalidate({ hiddenMs: elapsedMs });
+    }
+  }
+
   /**
    * Suspend automatic retries while offline and restart backoff when the network returns.
+   * Repeat `online` events while already open trigger an immediate liveness probe rather than
+   * being ignored, preventing multi-decade-feeling 35s lock-screen / Wi-Fi-roam stalls.
    * @param available - whether the browser reports network access.
    */
   setNetworkAvailable(available: boolean): void {
-    if (this.networkAvailable === available) return;
+    if (this.networkAvailable === available) {
+      if (!available || !this.running || !this.pageVisible) return;
+      if (this.lastState === "connected") {
+        this.revalidate();
+      } else if (this.readyDeadline !== undefined && Date.now() >= this.readyDeadline) {
+        this.reconnect();
+      } else if (this.retryDelay !== null) {
+        this.immediateRetry = true;
+        this.retryDelay.abort(NETWORK_STATE_CHANGED);
+      }
+      return;
+    }
     this.networkAvailable = available;
     this.attempt = 0;
     this.immediateRetry = available;

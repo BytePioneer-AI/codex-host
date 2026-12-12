@@ -11,12 +11,12 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import {
-  stripGroupMentionLinks,
-  type GroupAttachment,
-  type GroupMember,
-  type GroupMessage,
-  type GroupRoom,
+import { stripGroupMentionLinks } from "@codexhost/shared-contracts/group-chat";
+import type {
+  GroupAttachment,
+  GroupMember,
+  GroupMessage,
+  GroupRoom,
 } from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {

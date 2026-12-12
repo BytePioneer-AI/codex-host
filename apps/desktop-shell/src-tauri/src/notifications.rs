@@ -106,8 +106,6 @@ mod macos_app_nap {
 pub(crate) struct NotificationController {
     enabled: bool,
     recent_sends: VecDeque<Instant>,
-    #[cfg(target_os = "macos")]
-    app_nap: Option<macos_app_nap::AppNapGuard>,
 }
 
 impl NotificationController {
@@ -120,8 +118,6 @@ impl NotificationController {
         Self {
             enabled,
             recent_sends: VecDeque::new(),
-            #[cfg(target_os = "macos")]
-            app_nap: None,
         }
     }
 
@@ -141,27 +137,12 @@ impl NotificationController {
     }
 
     pub(crate) fn sync_background_activity(&mut self, permission: NotificationPermission) {
-        #[cfg(target_os = "macos")]
-        {
-            let should_hold = self.enabled && permission == NotificationPermission::Granted;
-            if should_hold {
-                if self.app_nap.is_none() {
-                    self.app_nap = Some(macos_app_nap::AppNapGuard::acquire());
-                }
-            } else {
-                self.app_nap = None;
-            }
-        }
-        #[cfg(not(target_os = "macos"))]
+        // App Nap is allowed while idle; macOS delivery acquires a short-lived activity
+        // assertion only during `macos_native::show_native`.
         let _ = permission;
     }
 
-    pub(crate) fn release_background_activity(&mut self) {
-        #[cfg(target_os = "macos")]
-        {
-            self.app_nap = None;
-        }
-    }
+    pub(crate) fn release_background_activity(&mut self) {}
 
     pub(crate) fn try_acquire_send_slot(&mut self, now: Instant) -> bool {
         if !self.enabled {
@@ -401,6 +382,7 @@ mod macos_native {
     }
 
     pub(super) fn show_native(sanitized: &SanitizedNotification) -> Result<(), String> {
+        let _delivery_guard = super::macos_app_nap::AppNapGuard::acquire();
         let title = to_cstring_sanitized(&sanitized.title);
         let body = to_cstring_sanitized(&sanitized.body);
         let tag = sanitized.tag.as_deref().map(to_cstring_sanitized);

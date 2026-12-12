@@ -599,9 +599,25 @@ it("supports group list, member rebind, session reset, and system notices with r
         memberId: alice!.memberId,
         handle: "alice",
         threadId: backupThread2,
+        formerThreadIds: [alice!.threadId, backupThread],
         lastRosterVersion: 0,
       },
     });
+    const formerCallerList = await cli(aliceAgentEnv, ["group", "list", "--thread", backupThread2]);
+    expect(formerCallerList.code, formerCallerList.error).toBe(0);
+    expect(JSON.parse(formerCallerList.output)).toEqual({ rooms: [] });
+    const formerTargetList = await cli(readEnv, ["group", "list", "--thread", alice!.threadId]);
+    expect(formerTargetList.code, formerTargetList.error).toBe(0);
+    expect(JSON.parse(formerTargetList.output)).toEqual({ rooms: [] });
+    const formerPost = await cli(aliceAgentEnv, [
+      "group",
+      "post",
+      room1.roomId,
+      "--message",
+      "old",
+    ]);
+    expect(formerPost.code).not.toBe(0);
+    expect(formerPost.error).toContain("FORBIDDEN");
 
     // Session reset permissions: read client and agent get FORBIDDEN for both the single-seat and
     // the room-wide command; dispatch client succeeds by @handle and by memberId.
@@ -731,26 +747,28 @@ it("supports group list, member rebind, session reset, and system notices with r
     expect(readClientWrite.code).not.toBe(0);
     expect(readClientWrite.error).toContain("FORBIDDEN");
 
-    // Non-member agent (@carol in room2) cannot read or update room1 memory.
+    // The credential is valid, but its thread never held a seat in room1 and has left room2.
     const carolAgentEnv = {
       ...environment,
       CODEXHOST_RUNTIME_ENDPOINT: internal.endpoint,
       CODEXHOST_RUNTIME_TOKEN: boundDelegationToken(token, carol.threadId),
     };
-    const outsiderRead = await cli(carolAgentEnv, ["group", "memory", "read", room1.roomId]);
-    expect(outsiderRead.code).not.toBe(0);
-    expect(outsiderRead.error).toContain("FORBIDDEN");
+    for (const { roomId } of [room1, room2]) {
+      const outsiderRead = await cli(carolAgentEnv, ["group", "memory", "read", roomId]);
+      expect(outsiderRead.code).not.toBe(0);
+      expect(outsiderRead.error).toContain("FORBIDDEN");
 
-    const outsiderUpdate = await cli(carolAgentEnv, [
-      "group",
-      "memory",
-      "update",
-      room1.roomId,
-      "--content",
-      "outsider write",
-    ]);
-    expect(outsiderUpdate.code).not.toBe(0);
-    expect(outsiderUpdate.error).toContain("FORBIDDEN");
+      const outsiderUpdate = await cli(carolAgentEnv, [
+        "group",
+        "memory",
+        "update",
+        roomId,
+        "--content",
+        "outsider write",
+      ]);
+      expect(outsiderUpdate.code).not.toBe(0);
+      expect(outsiderUpdate.error).toContain("FORBIDDEN");
+    }
 
     // Room member agent (@bob) can update via stdin and read back in text format.
     const bobAgentEnv = {

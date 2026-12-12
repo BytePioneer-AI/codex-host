@@ -51,7 +51,6 @@ import {
   ROLES_LIKE_METHOD,
   ROLES_LIST_METHOD,
   ROLES_SAVE_METHOD,
-  roleSlugSchema,
   hostExtensionsRpcSchemas,
   type HostExtensionsRpcParams,
   type HostExtensionsRpcResult,
@@ -90,6 +89,13 @@ import {
   HARNESS_DISPLAY_CHANGED_METHOD,
   HARNESS_INSPECTION_CHANGED_METHOD,
   harnessInspectionChangedParamsSchema,
+  HARNESS_ENABLEMENT_GET_METHOD,
+  HARNESS_ENABLEMENT_SET_METHOD,
+  harnessEnablementGetResultSchema,
+  harnessEnablementSetParamsSchema,
+  harnessEnablementSetResultSchema,
+  type HarnessEnablementGetResult,
+  type HarnessEnablementSetResult,
   HARNESS_DISPLAY_CAPABILITIES_METHOD,
   harnessDisplayCapabilitiesSchema,
   HARNESS_DISPLAY_SET_METHOD,
@@ -162,7 +168,6 @@ import {
   harnessWebUiOpenResultSchema,
   harnessModelSelectionStateSchema,
   hostThreadIdSchema,
-  type HostThreadId,
   threadInspectionParamsSchema,
   threadInspectionSchema,
   threadCommandExecuteParamsSchema,
@@ -360,7 +365,14 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   getHarnessDisplayCapabilities?(): Promise<{ events: boolean }>;
   subscribeHarnessDisplaySettings?(listener: () => void): () => void;
   /** Background availability revalidation changed this Harness's cached inspection. */
-  subscribeHarnessInspectionChanged?(listener: (harnessId: string) => void): () => void;
+  subscribeHarnessInspectionChanged?(
+    listener: (harnessId: string, directoryChanged?: boolean) => void,
+  ): () => void;
+  getHarnessEnablement?(): Promise<HarnessEnablementGetResult | undefined>;
+  setHarnessEnablement?(input: {
+    harnessId: string;
+    enabled: boolean;
+  }): Promise<HarnessEnablementSetResult | undefined>;
   getHarnessDisplaySettings?(): Promise<HarnessDisplaySettings>;
   setHarnessDisplaySettings?(input: HarnessDisplaySet): Promise<HarnessDisplaySettings>;
   getHarnessLaunchSettings?(input: HarnessLaunchSettingsGet): Promise<HarnessLaunchSettings>;
@@ -491,11 +503,6 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
     method: string,
     params?: Record<string, unknown>,
   ): Promise<T>;
-  /** Start a new Thread bound to a saved Role (official Codex or external Harness). */
-  startRoleThread?(input: {
-    readonly roleSlug: string;
-    readonly cwd?: string | undefined;
-  }): Promise<{ readonly threadId: HostThreadId }>;
   subscribeGroupsChanged?(listener: (params: { roomId?: string }) => void): () => void;
   subscribeRolesChanged?(listener: () => void): () => void;
 }
@@ -826,14 +833,42 @@ export function createRendererModelClient(
         ) ?? (() => {})
       );
     },
-    subscribeHarnessInspectionChanged(listener: (harnessId: string) => void) {
+    async getHarnessEnablement() {
+      try {
+        return harnessEnablementGetResultSchema.parse(
+          await manager.sendRequest(HARNESS_ENABLEMENT_GET_METHOD, {}),
+        );
+      } catch (error) {
+        if (!(error instanceof RendererMethodUnavailableError)) throw error;
+        return undefined;
+      }
+    },
+    async setHarnessEnablement(input: { harnessId: string; enabled: boolean }) {
+      try {
+        return harnessEnablementSetResultSchema.parse(
+          await manager.sendRequest(
+            HARNESS_ENABLEMENT_SET_METHOD,
+            harnessEnablementSetParamsSchema.parse(input),
+          ),
+        );
+      } catch (error) {
+        if (!(error instanceof RendererMethodUnavailableError)) throw error;
+        return undefined;
+      }
+    },
+    subscribeHarnessInspectionChanged(
+      listener: (harnessId: string, directoryChanged?: boolean) => void,
+    ) {
       return (
         notificationTarget(source)?.addNotificationCallback?.(
           HARNESS_INSPECTION_CHANGED_METHOD,
           (value) => {
             if (!isRecord(value) || value.method !== HARNESS_INSPECTION_CHANGED_METHOD) return;
             const parsed = harnessInspectionChangedParamsSchema.safeParse(value.params);
-            if (parsed.success) listener(parsed.data.harnessId);
+            if (!parsed.success) return;
+            const { harnessId, directoryChanged } = parsed.data;
+            if (directoryChanged === undefined) listener(harnessId);
+            else listener(harnessId, directoryChanged);
           },
         ) ?? (() => {})
       );
@@ -1419,21 +1454,6 @@ export function createRendererModelClient(
         throw new Error(`Unsupported Desktop surface method: ${method}`);
       }
       return (await manager.sendRequest(method, params)) as T;
-    },
-    async startRoleThread(input: {
-      readonly roleSlug: string;
-      readonly cwd?: string | undefined;
-    }): Promise<{ readonly threadId: HostThreadId }> {
-      const roleSlug = roleSlugSchema.parse(input.roleSlug);
-      const cwd =
-        typeof input.cwd === "string" && input.cwd.trim().length > 0 ? input.cwd.trim() : undefined;
-      const result = await manager.sendRequest("thread/start", {
-        roleSlug,
-        ...(cwd !== undefined ? { cwd } : {}),
-      });
-      const thread = isRecord(result) && isRecord(result.thread) ? result.thread : null;
-      const threadId = hostThreadIdSchema.parse(thread?.id);
-      return { threadId };
     },
     subscribeGroupsChanged(listener: (params: { roomId?: string }) => void): () => void {
       const notifications = notificationTarget(source);

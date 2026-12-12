@@ -7,6 +7,10 @@ import {
   ROLES_TRIGGER_ATTRIBUTE,
   SIDEBAR_GROUPS_HOST_ATTRIBUTE,
 } from "../src/desktop-surfaces-lifecycle.js";
+import {
+  findSidebarActionInsertionPoint,
+  findSidebarNavListInsertionPoint,
+} from "../src/settings/sidebar-slot.js";
 
 function rect(l: number, t: number, w: number, h: number): DOMRect {
   return {
@@ -75,7 +79,14 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
     const ready = {
       status: "ready",
       catalog: {
-        models: [{ ref: { id: "example-model" }, label: "Example model" }],
+        models: [
+          {
+            ref: { id: "example-model" },
+            label: "Example model",
+            fastModel: { id: "example-model-fast" },
+          },
+          { ref: { id: "example-model", serviceTier: "ultrafast" }, label: "Example · Ultrafast" },
+        ],
         thinkingOptions: [],
       },
     } as const;
@@ -131,6 +142,7 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       getLocale: () => "en-US",
       getWorkspaceRoots: () => [],
       openThread: async () => {},
+      openRoleDraft: async () => {},
     });
     try {
       vi.useFakeTimers();
@@ -159,7 +171,17 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       expect(resolved).toBe(false);
       expect(latestItems.filter((item) => item.installed !== false)).toMatchObject([
         { id: "codex" },
-        { id: "claude-code", models: [{ id: "example-model" }] },
+        {
+          id: "claude-code",
+          models: [
+            {
+              id: "example-model",
+              fastModel: "example-model-fast",
+              ultrafastModel: "example-model\u001fultrafast",
+            },
+            { id: "example-model\u001fultrafast" },
+          ],
+        },
       ]);
 
       inspection.resolve(ready);
@@ -255,6 +277,7 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       getLocale: () => "en-US",
       getWorkspaceRoots: () => [],
       openThread: async () => {},
+      openRoleDraft: async () => {},
     });
     try {
       // Attempt 1: listHarnessPlugins fails -> only Codex is returned and result is NOT cached.
@@ -368,13 +391,14 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
 
     const onBeforeOpen = vi.fn();
     const openThread = vi.fn(async () => undefined);
-    const startRoleThread = vi.fn(async () => ({ threadId: "thread-role-99" }));
+    const openRoleDraft = vi.fn<
+      Parameters<typeof installDesktopSurfacesLifecycle>[1]["openRoleDraft"]
+    >(async () => undefined);
     const sendDesktopSurfaceRequest = vi.fn(async () => ({ rooms: [] }));
     const lifecycle = installDesktopSurfacesLifecycle(window, {
       getClient: () =>
         ({
           sendDesktopSurfaceRequest,
-          startRoleThread,
           subscribeGroupsChanged: () => () => {},
           listHarnessPlugins: async () => ({ plugins: [] }),
         }) as unknown as ReturnType<
@@ -383,6 +407,7 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       getLocale: () => "zh-CN",
       getWorkspaceRoots: () => ["/repo/a"],
       openThread,
+      openRoleDraft,
       onBeforeOpen,
     });
 
@@ -449,11 +474,46 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
     );
     expect(Number(modalHost?.style.zIndex)).toBeGreaterThan(60);
 
-    // Starting a Role thread calls client.startRoleThread, closes the surface, and opens the new Thread.
-    await lifecycle.startRoleThread("reviewer");
-    expect(startRoleThread).toHaveBeenCalledWith({ roleSlug: "reviewer", cwd: "/repo/a" });
-    expect(openThread).toHaveBeenCalledWith("thread-role-99", expect.any(AbortSignal));
+    const reviewer = {
+      slug: "reviewer",
+      name: "Reviewer",
+      harnessId: "codex",
+      avatar: "builtin:reviewer-otter",
+      accentColor: "sage",
+      instructions: "Review this change.",
+      description: "",
+      updatedAt: "2026-12-10T00:00:00.000Z",
+    } as const satisfies Parameters<typeof lifecycle.openRoleDraft>[0];
+    await capturedAdapter!.openRoleDraft(reviewer);
+    expect(openRoleDraft).toHaveBeenCalledWith(reviewer, expect.any(AbortSignal));
+    expect(openThread).not.toHaveBeenCalled();
     expect(lifecycle.activeKind).toBeNull();
+
+    const externalRole = { ...reviewer, harnessId: "antigravity" };
+    await lifecycle.openRoleDraft(externalRole);
+    expect(openRoleDraft).toHaveBeenLastCalledWith(externalRole, expect.any(AbortSignal));
+    expect(openThread).not.toHaveBeenCalled();
+    expect(lifecycle.activeKind).toBeNull();
+    const finishing = Promise.withResolvers<void>();
+    openRoleDraft.mockImplementationOnce(async (_role, signal) => {
+      await finishing.promise;
+      signal.throwIfAborted();
+    });
+    const canceled = expect(lifecycle.openRoleDraft(reviewer)).rejects.toMatchObject({
+      name: "AbortError",
+    });
+    const latest = lifecycle.openRoleDraft(externalRole);
+    expect(openRoleDraft).toHaveBeenLastCalledWith(
+      reviewer,
+      expect.objectContaining({ aborted: true }),
+    );
+    finishing.resolve();
+    await canceled;
+    await latest;
+    expect(openRoleDraft).toHaveBeenLastCalledWith(
+      externalRole,
+      expect.objectContaining({ aborted: false }),
+    );
 
     // Jumping to a native member thread shows the return banner, and clicking it reopens the room.
     capturedAdapter!.onOpenGroup?.("room-9");
@@ -536,6 +596,7 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       getLocale: () => "en-US",
       getWorkspaceRoots: () => [],
       openThread: vi.fn(async () => undefined),
+      openRoleDraft: async () => {},
     });
 
     const received: Array<{ roomId?: string }> = [];
@@ -612,7 +673,12 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       if (method === "model/list") {
         return {
           data: [
-            { model: "gpt-5.4", displayName: "GPT-5.4", isDefault: true },
+            {
+              model: "gpt-5.4",
+              displayName: "GPT-5.4",
+              isDefault: true,
+              serviceTiers: [{ id: "priority" }, { id: "ultrafast" }],
+            },
             { model: "o3", displayName: "o3", isDefault: false },
           ],
         };
@@ -629,6 +695,7 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       getLocale: () => "en-US",
       getWorkspaceRoots: () => [],
       openThread: async () => {},
+      openRoleDraft: async () => {},
     });
     try {
       lifecycle.syncLocalHostClient();
@@ -637,6 +704,11 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       const codex = items.find((item) => item.id === "codex");
       expect(codex?.models?.find((m) => m.isDefault)?.id).toBe("o3");
       expect(codex?.models?.find((m) => m.id === "gpt-5.4")?.isDefault).toBeUndefined();
+      expect(codex?.models?.find((m) => m.id === "gpt-5.4")).toMatchObject({
+        fastModel: "gpt-5.4\u001fpriority",
+        ultrafastModel: "gpt-5.4\u001fultrafast",
+      });
+      expect(codex?.models?.find((m) => m.id === "o3")?.fastModel).toBeUndefined();
 
       // Switch to a client where config/read fails; fallback to model/list isDefault.
       client = {
@@ -741,6 +813,7 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       getLocale: () => "zh-CN",
       getWorkspaceRoots: () => [],
       openThread: async () => {},
+      openRoleDraft: async () => {},
     });
 
     try {
@@ -777,6 +850,298 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       resizeCallbacks.at(-1)?.();
       expect(host?.style.left).toBe("52px");
       expect(host?.style.top).toBe("46px");
+    } finally {
+      lifecycle.dispose();
+    }
+  });
+
+  it("mounts the Roles button in Codex 26.1204 single-column sidebar footer and opens the Roles surface", () => {
+    document.body.innerHTML = "";
+    const titlebar = document.createElement("header");
+    titlebar.setAttribute("data-app-shell-titlebar", "true");
+    titlebar.getBoundingClientRect = () => rect(0, 0, 1440, 44);
+
+    const aside = document.createElement("aside");
+    aside.setAttribute("data-app-shell-left-panel-appearance", "default");
+    aside.getBoundingClientRect = () => rect(0, 0, 290, 900);
+
+    const navRoot = document.createElement("div");
+    navRoot.setAttribute("data-sidebar-navigation-root", "true");
+    navRoot.getBoundingClientRect = () => rect(0, 0, 290, 900);
+
+    const contentsWrap = document.createElement("div");
+    contentsWrap.style.display = "contents";
+
+    const nav = document.createElement("nav");
+    nav.setAttribute("role", "navigation");
+    nav.getBoundingClientRect = () => rect(0, 0, 290, 820);
+    const sidebarScroll = document.createElement("div");
+    sidebarScroll.setAttribute("data-app-action-sidebar-scroll", "");
+    sidebarScroll.getBoundingClientRect = () => rect(0, 120, 290, 700);
+    nav.append(sidebarScroll);
+
+    const footer = document.createElement("div");
+    footer.getBoundingClientRect = () => rect(0, 820, 290, 80);
+    const toolbarRow = document.createElement("div");
+    toolbarRow.getBoundingClientRect = () => rect(0, 820, 290, 44);
+    const profileButton = document.createElement("button");
+    profileButton.setAttribute("aria-haspopup", "menu");
+    const iconGroup = document.createElement("div");
+    iconGroup.getBoundingClientRect = () => rect(210, 824, 72, 36);
+    const usageButton = document.createElement("button");
+    usageButton.setAttribute("data-uniform", "true");
+    const settingsAnchor = document.createElement("div");
+    settingsAnchor.setAttribute("data-codexhost-settings-trigger", "navigation-rail");
+    iconGroup.append(usageButton, settingsAnchor);
+    toolbarRow.append(profileButton, iconGroup);
+    footer.append(toolbarRow);
+
+    contentsWrap.append(nav, footer);
+    navRoot.append(contentsWrap);
+    aside.append(navRoot);
+
+    const main = document.createElement("main");
+    main.setAttribute("data-app-shell-main-surface", "default");
+    main.getBoundingClientRect = () => rect(290, 44, 1150, 856);
+    document.body.append(titlebar, aside, main);
+
+    const mountSpy = vi.fn(() => ({ unmount: vi.fn() }));
+    window.__codexhostDesktopSurfacesV1 = {
+      mount: mountSpy,
+      mountGroupsSidebar: () => ({ unmount: vi.fn() }),
+    };
+
+    const lifecycle = installDesktopSurfacesLifecycle(window, {
+      getClient: () => null,
+      getLocale: () => "zh-CN",
+      getWorkspaceRoots: () => [],
+      openThread: async () => {},
+    });
+
+    try {
+      const rolesTrigger = iconGroup.querySelector<HTMLElement>(`[${ROLES_TRIGGER_ATTRIBUTE}]`);
+      expect(rolesTrigger).not.toBeNull();
+      expect(rolesTrigger?.nextElementSibling).toBe(settingsAnchor);
+      expect(rolesTrigger?.getAttribute("data-codexhost-mount-surface")).toBe("sidebar-footer");
+      expect(rolesTrigger?.style.flexShrink).toBe("0");
+
+      rolesTrigger!.querySelector("button")!.click();
+      expect(lifecycle.activeKind).toBe("roles");
+      expect(mountSpy).toHaveBeenCalledTimes(1);
+      const rolesHost = document.querySelector<HTMLElement>(
+        `[${DESKTOP_SURFACE_HOST_ATTRIBUTE}="roles"]`,
+      );
+      expect(rolesHost?.style.left).toBe("290px");
+      expect(rolesHost?.style.top).toBe("44px");
+    } finally {
+      lifecycle.dispose();
+    }
+  });
+
+  it("mounts Roles as a native-matched row in single-column top sidebar nav list while Settings stays in footer", () => {
+    document.body.innerHTML = "";
+    const titlebar = document.createElement("header");
+    titlebar.setAttribute("data-app-shell-titlebar", "true");
+    titlebar.getBoundingClientRect = () => rect(0, 0, 1440, 44);
+
+    const aside = document.createElement("aside");
+    aside.setAttribute("data-app-shell-left-panel-appearance", "default");
+    aside.getBoundingClientRect = () => rect(0, 0, 290, 900);
+
+    const navRoot = document.createElement("div");
+    navRoot.setAttribute("data-sidebar-navigation-root", "true");
+    navRoot.getBoundingClientRect = () => rect(0, 0, 290, 900);
+
+    const contentsWrap = document.createElement("div");
+    contentsWrap.style.display = "contents";
+
+    const nav = document.createElement("nav");
+    nav.setAttribute("role", "navigation");
+    nav.getBoundingClientRect = () => rect(0, 0, 290, 820);
+
+    const sidebarScroll = document.createElement("div");
+    sidebarScroll.setAttribute("data-app-action-sidebar-scroll", "");
+    sidebarScroll.getBoundingClientRect = () => rect(0, 120, 290, 700);
+
+    const navList = document.createElement("div");
+    const automationsBtn = document.createElement("button");
+    automationsBtn.setAttribute("data-sidebar-destination", "builtin:automations");
+    automationsBtn.textContent = "定时任务";
+    const spaceBtn = document.createElement("button");
+    spaceBtn.setAttribute("data-sidebar-destination", "builtin:space");
+    spaceBtn.textContent = "资料空间";
+    const skillsBtn = document.createElement("button");
+    skillsBtn.setAttribute("data-sidebar-destination", "builtin:skills");
+    skillsBtn.textContent = "插件";
+    const pullRequestsBtn = document.createElement("button");
+    pullRequestsBtn.setAttribute("data-sidebar-destination", "builtin:pull-requests");
+    pullRequestsBtn.textContent = "代码审查";
+    const moreBtn = document.createElement("button");
+    moreBtn.type = "button";
+    moreBtn.textContent = "更多";
+    const hiddenDestination = document.createElement("button");
+    hiddenDestination.setAttribute("data-sidebar-destination", "builtin:hidden");
+    hiddenDestination.hidden = true;
+    navList.append(
+      hiddenDestination,
+      automationsBtn,
+      spaceBtn,
+      skillsBtn,
+      pullRequestsBtn,
+      moreBtn,
+    );
+    sidebarScroll.append(navList);
+    nav.append(sidebarScroll);
+
+    const footer = document.createElement("div");
+    footer.getBoundingClientRect = () => rect(0, 820, 290, 80);
+    const toolbarRow = document.createElement("div");
+    toolbarRow.getBoundingClientRect = () => rect(0, 820, 290, 44);
+    const profileButton = document.createElement("button");
+    profileButton.setAttribute("aria-haspopup", "menu");
+    const iconGroup = document.createElement("div");
+    iconGroup.getBoundingClientRect = () => rect(210, 824, 72, 36);
+    const usageButton = document.createElement("button");
+    usageButton.setAttribute("data-uniform", "true");
+    const settingsAnchor = document.createElement("div");
+    settingsAnchor.setAttribute("data-codexhost-settings-trigger", "navigation-rail");
+    iconGroup.append(usageButton, settingsAnchor);
+    toolbarRow.append(profileButton, iconGroup);
+    footer.append(toolbarRow);
+
+    contentsWrap.append(nav, footer);
+    navRoot.append(contentsWrap);
+    aside.append(navRoot);
+
+    const main = document.createElement("main");
+    main.setAttribute("data-app-shell-main-surface", "default");
+    main.getBoundingClientRect = () => rect(290, 44, 1150, 856);
+    document.body.append(titlebar, aside, main);
+
+    // Settings still resolves to the bottom footer while Roles resolves to the top nav list.
+    expect(findSidebarActionInsertionPoint(document)).toEqual({
+      parent: iconGroup,
+      before: null,
+      mode: "sidebar-footer",
+    });
+    expect(findSidebarNavListInsertionPoint(document)).toEqual({
+      parent: navList,
+      before: moreBtn,
+      mode: "sidebar-nav-list",
+    });
+
+    const mountSpy = vi.fn(() => ({ unmount: vi.fn() }));
+    window.__codexhostDesktopSurfacesV1 = {
+      mount: mountSpy,
+      mountGroupsSidebar: () => ({ unmount: vi.fn() }),
+    };
+
+    const lifecycle = installDesktopSurfacesLifecycle(window, {
+      getClient: () => null,
+      getLocale: () => "zh-CN",
+      getWorkspaceRoots: () => [],
+      openThread: async () => {},
+    });
+
+    try {
+      expect(iconGroup.querySelector(`[${ROLES_TRIGGER_ATTRIBUTE}]`)).toBeNull();
+      const rolesTrigger = navList.querySelector<HTMLElement>(`[${ROLES_TRIGGER_ATTRIBUTE}]`);
+      expect(rolesTrigger).not.toBeNull();
+      expect(rolesTrigger?.previousElementSibling).toBe(pullRequestsBtn);
+      expect(rolesTrigger?.nextElementSibling).toBe(moreBtn);
+      expect(rolesTrigger?.getAttribute("data-codexhost-mount-surface")).toBe("sidebar-nav-list");
+      expect(rolesTrigger?.style.width).toBe("100%");
+
+      const roleButton = rolesTrigger!.querySelector("button")!;
+      const svg = roleButton.querySelector("svg")!;
+      const labelSpan = roleButton.querySelector("span")!;
+      expect(roleButton.style.display).toBe("flex");
+      expect(roleButton.style.width).toBe("100%");
+      expect(roleButton.style.height).toBe("30px");
+      expect(roleButton.style.padding).toBe("5px 8px");
+      expect(roleButton.style.gap).toBe("8px");
+      expect(roleButton.style.borderRadius).toBe("10px");
+      expect(roleButton.style.justifyContent).toBe("flex-start");
+      expect(roleButton.style.fontSize).toBe("13px");
+      expect(svg.getAttribute("width")).toBe("16");
+      expect(svg.getAttribute("height")).toBe("16");
+      expect(labelSpan.textContent).toBe("角色");
+      expect(roleButton.getAttribute("aria-label")).toBe("角色");
+
+      // No redundant floating tooltip when the row label is already visible.
+      expect(rolesTrigger?.querySelector('[role="tooltip"]')).toBeNull();
+      const nativeMatches = roleButton.matches.bind(roleButton);
+      vi.spyOn(roleButton, "matches").mockImplementation((selector) =>
+        selector === ":focus-visible" ? true : nativeMatches(selector),
+      );
+      roleButton.focus();
+      expect(roleButton.hasAttribute("aria-describedby")).toBe(false);
+      roleButton.blur();
+
+      // Locale switching updates both aria-label and visible row label.
+      lifecycle.setLocale("en");
+      expect(roleButton.getAttribute("aria-label")).toBe("Roles");
+      expect(labelSpan.textContent).toBe("Roles");
+      lifecycle.setLocale("zh-CN");
+      expect(roleButton.getAttribute("aria-label")).toBe("角色");
+      expect(labelSpan.textContent).toBe("角色");
+
+      // Repeated refresh() calls keep exact placement without DOM churn.
+      const insertBeforeSpy = vi.spyOn(navList, "insertBefore");
+      expect(lifecycle.refresh()).toBe(true);
+      expect(lifecycle.refresh()).toBe(true);
+      expect(insertBeforeSpy).not.toHaveBeenCalled();
+
+      // Hover, toggle, and native nav row dismissal all work cleanly.
+      roleButton.dispatchEvent(new Event("pointerenter"));
+      expect(roleButton.style.background).not.toBe("transparent");
+      roleButton.dispatchEvent(new Event("pointerleave"));
+      expect(roleButton.style.background).toBe("transparent");
+
+      roleButton.click();
+      expect(lifecycle.activeKind).toBe("roles");
+      expect(roleButton.getAttribute("aria-pressed")).toBe("true");
+      expect(roleButton.style.background).not.toBe("transparent");
+
+      pullRequestsBtn.click();
+      expect(lifecycle.activeKind).toBeNull();
+      expect(roleButton.getAttribute("aria-pressed")).toBe("false");
+
+      roleButton.click();
+      expect(lifecycle.activeKind).toBe("roles");
+      roleButton.click();
+      expect(lifecycle.activeKind).toBeNull();
+
+      // Transitioning to legacy two-column rail restores 36x36 icon button + tooltip.
+      const rail = document.createElement("nav");
+      rail.setAttribute("data-app-navigation-rail", "true");
+      rail.getBoundingClientRect = () => rect(0, 44, 52, 856);
+      const railColumn = document.createElement("div");
+      const railDest = document.createElement("button");
+      railDest.setAttribute("data-sidebar-destination", "builtin:home");
+      railColumn.append(railDest);
+      rail.append(railColumn);
+      aside.prepend(rail);
+
+      expect(lifecycle.refresh()).toBe(true);
+      expect(rolesTrigger?.parentElement).toBe(railColumn);
+      expect(rolesTrigger?.getAttribute("data-codexhost-mount-surface")).toBe("rail");
+      expect(roleButton.style.width).toBe("36px");
+      expect(roleButton.style.height).toBe("36px");
+      expect(svg.getAttribute("width")).toBe("19");
+      expect(svg.getAttribute("height")).toBe("19");
+      expect(roleButton.querySelector("span")).toBeNull();
+      expect(rolesTrigger?.querySelector('[role="tooltip"]')?.textContent).toBe("角色");
+
+      // Hiding the rail moves Roles cleanly back into the single-column top nav list.
+      rail.getBoundingClientRect = () => rect(0, 0, 0, 0);
+      expect(lifecycle.refresh()).toBe(true);
+      expect(rolesTrigger?.parentElement).toBe(navList);
+      expect(rolesTrigger?.previousElementSibling).toBe(pullRequestsBtn);
+      expect(rolesTrigger?.nextElementSibling).toBe(moreBtn);
+      expect(rolesTrigger?.getAttribute("data-codexhost-mount-surface")).toBe("sidebar-nav-list");
+      expect(roleButton.querySelector("span")?.textContent).toBe("角色");
+      expect(rolesTrigger?.querySelector('[role="tooltip"]')).toBeNull();
     } finally {
       lifecycle.dispose();
     }

@@ -7,7 +7,9 @@ import { pathToFileURL } from "node:url";
 import { writeDistributionMetadata } from "./distribution-metadata.mjs";
 import {
   buildPreinstalledHarnessPlugins,
+  isPreinstalledHarnessPluginSharedChunk,
   preinstalledHarnessPluginPaths,
+  validatePreinstalledHarnessPluginSharedChunks,
 } from "./harness-plugins.mjs";
 import {
   linuxGlibcCargoArguments,
@@ -381,13 +383,21 @@ export async function validatePayload({ payloadRoot, target, root }) {
   const actual = files.map((file) => file.relative).sort();
   const missing = expected.filter((relative) => !actual.includes(relative));
   const extra = actual.filter(
-    (relative) => !expected.includes(relative) && !isWebResource(relative, target),
+    (relative) =>
+      !expected.includes(relative) &&
+      !isWebResource(relative, target) &&
+      !isPreinstalledHarnessPluginSharedChunk(relative),
   );
   if (missing.length > 0)
     throw new Error(`release Payload is missing files: ${missing.join(", ")}`);
   if (extra.length > 0) {
     throw new Error(`release Payload contains non-allowlist files: ${extra.join(", ")}`);
   }
+  await validatePreinstalledHarnessPluginSharedChunks({
+    rootDirectory: payloadRoot,
+    actualFiles: actual,
+    label: "release Payload",
+  });
 
   for (const file of files.filter((entry) => /\.(?:js|md|mjs|txt)$/u.test(entry.relative))) {
     const text = await readFile(file.absolute, "utf8");

@@ -25,6 +25,14 @@ interface StoredToken {
   secret: string;
 }
 
+export interface TokenRevocationContext {
+  /**
+   * When present, the revocation originated from an HTTP RPC whose response must finish flushing
+   * before multiplexed tunnel sessions using the replaced token are torn down.
+   */
+  readonly afterResponse?: ((callback: () => void) => void) | undefined;
+}
+
 function hashOf(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }
@@ -40,7 +48,9 @@ export class AccessTokenStore {
   private token: (StoredToken & { hash: string }) | undefined;
   private signature: string | undefined;
   private lastUsageWrite = 0;
-  private readonly revocationListeners = new Set<(id: string) => void>();
+  private readonly revocationListeners = new Set<
+    (id: string, context?: TokenRevocationContext) => void
+  >();
   private readonly timer: NodeJS.Timeout;
 
   /**
@@ -70,7 +80,7 @@ export class AccessTokenStore {
   }
 
   /** Observe a token being replaced or removed, whichever process did it. */
-  onRevoked(listener: (id: string) => void): void {
+  onRevoked(listener: (id: string, context?: TokenRevocationContext) => void): void {
     this.revocationListeners.add(listener);
   }
 
@@ -103,21 +113,21 @@ export class AccessTokenStore {
   }
 
   /** Replace the access token. Revocation listeners run before this returns. */
-  regenerate(): { secret: string; lastUsedAt: number | null } {
+  regenerate(context?: TokenRevocationContext): { secret: string; lastUsedAt: number | null } {
     this.sync();
     this.write();
-    this.sync();
+    this.sync(context);
     return this.current();
   }
 
   /** Adopt another process's change and report a token that is no longer current. */
-  private sync(): void {
+  private sync(context?: TokenRevocationContext): void {
     if (this.fileSignature() === this.signature) return;
     const previous = this.token?.id;
     this.load();
     if (previous === undefined || previous === this.token?.id) return;
     this.lastUsageWrite = 0;
-    for (const listener of this.revocationListeners) listener(previous);
+    for (const listener of this.revocationListeners) listener(previous, context);
   }
 
   private load(): void {

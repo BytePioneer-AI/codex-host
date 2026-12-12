@@ -71,7 +71,30 @@ export function handoffReturnConfirmation(
 }
 
 export type HandoffReturnIssue =
-  "inFlight" | "watchConflict" | "watchUnknown" | "watchFailed" | "seatFailed";
+  | "inFlight"
+  | "watchConflict"
+  | "watchUnknown"
+  | "watchFailed"
+  | "seatFailed"
+  | "seatRemote"
+  | "seatChanged"
+  | "roomMissing"
+  | "alreadyMember";
+
+function seatIssue(code: string | undefined): HandoffReturnIssue {
+  switch (code) {
+    case "REMOTE_MEMBER":
+      return "seatRemote";
+    case "SEAT_CHANGED":
+      return "seatChanged";
+    case "ROOM_NOT_FOUND":
+      return "roomMissing";
+    case "TARGET_ALREADY_MEMBER":
+      return "alreadyMember";
+    default:
+      return "seatFailed";
+  }
+}
 
 /** Preserve the affected identity, leaving adapter and filesystem diagnostics in the Host receipt. */
 export function describeHandoffReturnIssues(
@@ -102,7 +125,7 @@ export function describeHandoffReturnIssues(
         [seat.roomTitle ?? seat.roomId, seat.displayName ?? seat.memberId]
           .filter(Boolean)
           .join(" · "),
-        "seatFailed",
+        seatIssue(seat.code),
       ),
     ),
   };

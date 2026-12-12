@@ -64,6 +64,7 @@ export const threadHandoffGroupRebindFailureSchema = z.object({
   roomTitle: nonBlankTextSchema.optional(),
   memberId: nonBlankTextSchema.max(128).optional(),
   displayName: nonBlankTextSchema.optional(),
+  code: nonBlankTextSchema.optional(),
   message: nonBlankTextSchema,
 });
 

@@ -1888,6 +1888,7 @@ export class GroupRoomHost {
         ...(expectedRoom ? { roomTitle: expectedRoom.title } : {}),
         memberId: expected.memberId,
         ...(expectedMember ? { displayName: expectedMember.displayName } : {}),
+        code: "SEAT_CHANGED",
         message:
           "Group member seat changed during handoff; target session was created without updating the seat.",
       });
@@ -1902,6 +1903,7 @@ export class GroupRoomHost {
       if (remote) {
         failures.push({
           ...candidate,
+          code: "REMOTE_MEMBER",
           message:
             "This seat is bound to a remote member. Rebind it manually on the group's coordinating Host.",
         });
@@ -1936,6 +1938,7 @@ export class GroupRoomHost {
                 ok: false,
                 failure: {
                   ...candidate,
+                  code: room ? "SEAT_CHANGED" : "ROOM_NOT_FOUND",
                   message: room
                     ? "Group member seat changed before it could be rebound."
                     : "Group room no longer exists.",
@@ -1957,6 +1960,7 @@ export class GroupRoomHost {
                   roomTitle: room.title,
                   memberId: member.memberId,
                   displayName: member.displayName,
+                  code: "TARGET_ALREADY_MEMBER",
                   message: "Target Thread is already a member of this room.",
                 },
               };

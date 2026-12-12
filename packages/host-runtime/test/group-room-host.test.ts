@@ -4979,6 +4979,7 @@ it.each([true, false])(
       expect.objectContaining({
         roomId: room.roomId,
         memberId: remote.memberId,
+        code: "REMOTE_MEMBER",
         message: expect.stringMatching(/remote/i),
       }),
     ]);
@@ -5049,7 +5050,9 @@ it.each(["local", "peer"])(
       const result = await handback;
       expect(result).toMatchObject({
         reboundGroups: [],
-        failures: [{ ...binding, message: expect.stringMatching(/seat changed/i) }],
+        failures: [
+          { ...binding, code: "SEAT_CHANGED", message: expect.stringMatching(/seat changed/i) },
+        ],
       });
       const saved = (await host.get({ roomId: room.roomId })).room?.members[0];
       expect(saved?.threadId).toBe(destination === "local" ? alternate : source);
@@ -5168,6 +5171,7 @@ it("does not rebind a replacement seat in expectedGroupMember's room and pauses 
     expect(outcome.failures[0]).toMatchObject({
       roomId: roomA.roomId,
       memberId: seatA1.memberId,
+      code: "SEAT_CHANGED",
     });
 
     const latestRoomA = (await host.get({ roomId: roomA.roomId })).room!;

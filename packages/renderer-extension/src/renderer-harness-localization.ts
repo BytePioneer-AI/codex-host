@@ -128,6 +128,11 @@ const ENGLISH_HARNESS_MESSAGES: RendererHarnessMessages = Object.freeze({
     watchFailed:
       "This notification could not be moved. Check the source conversation’s subscriptions.",
     seatFailed: "This seat could not be restored. Check the group members.",
+    seatRemote:
+      "This seat belongs to a remote member. Restore it manually on the group’s coordinating Host.",
+    seatChanged: "The group members or seat binding changed. Check the current seats.",
+    roomMissing: "This group no longer exists.",
+    alreadyMember: "The target conversation already holds another seat in this group.",
   },
   handbackBanner: (title: string, agent: string) =>
     `This work was handed off to “${title}”${agent ? ` (${agent})` : ""}`,
@@ -205,6 +210,10 @@ const CHINESE_HARNESS_MESSAGES: RendererHarnessMessages = Object.freeze({
     watchUnknown: "宿主未能确认这项通知是否已转移。",
     watchFailed: "未能转移这项通知，请检查来源对话的订阅。",
     seatFailed: "未能换回这个席位，请核对群聊成员。",
+    seatRemote: "这是远程成员的席位，请在该群聊的协调宿主上手动换回。",
+    seatChanged: "群成员或席位绑定已变更，请核对当前席位。",
+    roomMissing: "这个群聊已不存在。",
+    alreadyMember: "目标对话已占用该群聊的另一个席位。",
   },
   handbackBanner: (title: string, agent: string) =>
     `这段工作已交接给「${title}」${agent ? `（${agent}）` : ""}`,

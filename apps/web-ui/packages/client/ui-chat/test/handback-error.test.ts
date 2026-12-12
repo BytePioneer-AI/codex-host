@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { handbackErrorKey } from "../src/client/chat/handback-error.ts";
 import { describeHandoffReturnIssues } from "@codexhost/shared-contracts/constants";
+import { threadHandoffGroupRebindFailureSchema } from "@codexhost/shared-contracts";
 import { en, zh } from "../src/client/locale.ts";
 
 it("localizes known handback failures by their structured code and keeps unknown errors generic", () => {
@@ -65,4 +66,32 @@ it("localizes receipt details without presenting Host diagnostics or losing thei
       /internal|undefined|Notification send already started/,
     );
   }
+});
+
+it("keeps actionable seat failure codes through receipt parsing and falls back for older Hosts", () => {
+  const groupRebindFailures = [
+    "REMOTE_MEMBER",
+    "SEAT_CHANGED",
+    "ROOM_NOT_FOUND",
+    "TARGET_ALREADY_MEMBER",
+    "FUTURE_CODE",
+    undefined,
+  ].map((code) =>
+    threadHandoffGroupRebindFailureSchema.parse({
+      roomTitle: "Review",
+      code,
+      message: "Internal seat diagnostic",
+    }),
+  );
+  const issues = describeHandoffReturnIssues({ groupRebindFailures }, (issue) => issue);
+  expect(issues.groups).toEqual([
+    "Review · seatRemote",
+    "Review · seatChanged",
+    "Review · roomMissing",
+    "Review · alreadyMember",
+    "Review · seatFailed",
+    "Review · seatFailed",
+  ]);
+  expect(zh["handback.issue.seatRemote"]).toMatch(/协调宿主.*手动/);
+  expect(en["handback.issue.seatRemote"]).toMatch(/manually.*coordinating Host/);
 });

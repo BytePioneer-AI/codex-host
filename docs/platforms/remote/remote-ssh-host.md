@@ -57,7 +57,9 @@ If you only use Codex's built-in remote coding features, you do not need codexho
 
 If Desktop or Web uses a custom Host data directory, run `codexhost remote install --shared-data /absolute/path/to/host-data` on that computer, then restart the SSH listener. Installation captures `CODEXHOST_SHARED_DATA_DIR` (or a non-SSH `CODEXHOST_DATA_DIR`) when no option is supplied and preserves the saved selection on reinstall. This shared directory is stored in the remote manifest and SSH profile; it never replaces the separate SSH-only data directory. Native agents use the shared owner for delegation reads, sends, cancellation and waits too; historical SSH-owned parents keep their local delegation owner.
 
-To run native Codex on the same Host as local Desktop and Web, run `codexhost remote install --native-host shared` on the remote machine and restart the SSH listener. Both runtimes must support the native relay. Each viewer attaches to the same native backend. If the shared Host is unavailable, native requests fail until it is ready. Historical SSH-only external Threads keep their existing owner.
+**Native Codex over SSH.** New installations from **Install and connect** use the shared Host for the default `$HOME/.codex`. SSH can start that Host before Desktop or Web opens. Each client has its own connection to one native backend. If the Host is unavailable, requests fail without starting a competing writer. Custom `CODEX_HOME` locations and manual CLI installs keep the previous default. Updates and repairs preserve the installed mode.
+
+If an existing installation reports `already has an active writer` when switching between SSH and Web, check that both use the same Codex home and Host data directory. Once tasks have finished, run `codexhost remote install --native-host shared` and then `codexhost remote restart` on the remote computer. Restart interrupts active work. Both runtimes must support the native relay. To restore separate execution, use `--native-host ssh` and restart again. Historical SSH-only external Threads keep their existing owner.
 
 ### Image and file attachments
 

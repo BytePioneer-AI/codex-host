@@ -1,5 +1,9 @@
 import path from "node:path";
-import { discoverHostClientChannel } from "@codexhost/desktop-control";
+import {
+  discoverHostClientChannel,
+  ensureHostService,
+  type HostServiceLaunch,
+} from "@codexhost/desktop-control";
 import {
   parseJsonFrame,
   readLfFrames,
@@ -108,7 +112,7 @@ export function nativeRelaySession(
 }
 
 /** Stopping the SSH listener releases only its connections to this Host generation. */
-export function sharedNativeBackend(dataDirectory: string): OwnedOfficialBackend {
+export function sharedNativeBackend(launch: HostServiceLaunch): OwnedOfficialBackend {
   const ended = Promise.withResolvers<OfficialAppServerExit>();
   let descriptor: Awaited<ReturnType<typeof discoverHostClientChannel>>;
   let monitor: OfficialAppServerConnection | undefined;
@@ -128,7 +132,11 @@ export function sharedNativeBackend(dataDirectory: string): OwnedOfficialBackend
     connect,
     async start() {
       try {
-        descriptor = await discoverHostClientChannel(path.join(dataDirectory, "client-hosts"));
+        // SSH can be the first client after a reboot, before Desktop or Web starts the owner.
+        await ensureHostService(launch);
+        descriptor = await discoverHostClientChannel(
+          path.join(launch.dataDirectory, "client-hosts"),
+        );
         monitor = await connect();
       } catch (error) {
         const reason =

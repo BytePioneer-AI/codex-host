@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -111,7 +111,7 @@ it("continues the relay after a retired reply and returns request errors to thei
   }
 });
 
-async function verifySharedNativeRelay(version: "updated" | "older") {
+async function verifySharedNativeRelay(version: "updated" | "older", coldStart = false) {
   const root = await mkdtemp(path.join(tmpdir(), "native-relay-"));
   const fixture = createFixture();
   await fixture.ready;
@@ -142,7 +142,12 @@ async function verifySharedNativeRelay(version: "updated" | "older") {
       isStopping: () => stopping,
     },
   });
-  const remote = sharedNativeBackend(root);
+  const launcher = path.join(root, "launcher");
+  const remote = sharedNativeBackend({
+    launcher,
+    runtime: path.join(root, "host-runtime.mjs"),
+    dataDirectory: root,
+  });
   const ssh = new OfficialRuntimeScope({
     permanentHome: root,
     createBackend: () => remote,
@@ -153,6 +158,20 @@ async function verifySharedNativeRelay(version: "updated" | "older") {
     replies.push(value as JsonObject);
   });
   try {
+    if (coldStart) {
+      // Only the launcher can publish the authenticated endpoint on a headless machine.
+      await rename(server.descriptorPath, path.join(root, "pending"));
+      await writeFile(
+        launcher,
+        `#!/bin/sh
+set -eu
+[ "$1 $2" = "host ensure" ]
+cd "$(dirname "$0")"
+mv pending "client-hosts/${path.basename(server.descriptorPath)}"
+`,
+        { mode: 0o700 },
+      );
+    }
     if (version === "older") {
       await writeFile(
         server.descriptorPath,
@@ -206,5 +225,10 @@ async function verifySharedNativeRelay(version: "updated" | "older") {
 
 it.each(["updated", "older"] as const)(
   "relays native requests through an %s Shared Host",
-  verifySharedNativeRelay,
+  (version) => verifySharedNativeRelay(version),
+);
+
+it.skipIf(process.platform === "win32")(
+  "starts the shared owner before relaying the first SSH request",
+  () => verifySharedNativeRelay("updated", true),
 );

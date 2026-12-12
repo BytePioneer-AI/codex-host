@@ -150,6 +150,21 @@ export function resolveHostRuntimePaths(input: {
   };
 }
 
+function remoteSharedHostLaunch(
+  runtime: string | undefined,
+  environment: NodeJS.ProcessEnv,
+  stockCodex: string,
+) {
+  if (!runtime) throw new Error("Shared Host runtime path is unavailable");
+  return {
+    launcher: sharedHostLauncherPath(runtime, environment),
+    runtime,
+    stockCodex,
+    dataDirectory: sharedHostDataDirectory(environment),
+    ...(environment.CODEX_HOME ? { codexHome: environment.CODEX_HOME } : {}),
+  };
+}
+
 /** New SSH external Threads always require the independent owner, including source launches. */
 export function createRemoteSharedExternalBridge(
   runtime: string | undefined,
@@ -157,16 +172,8 @@ export function createRemoteSharedExternalBridge(
   stockCodex: string,
 ): SharedThreadBridge {
   return new SharedThreadBridge({
-    connect: async () => {
-      if (!runtime) throw new Error("Shared external Host runtime path is unavailable");
-      return connectLocalSharedExternalHost({
-        launcher: sharedHostLauncherPath(runtime, environment),
-        runtime,
-        stockCodex,
-        dataDirectory: sharedHostDataDirectory(environment),
-        ...(environment.CODEX_HOME ? { codexHome: environment.CODEX_HOME } : {}),
-      });
-    },
+    connect: async () =>
+      connectLocalSharedExternalHost(remoteSharedHostLaunch(runtime, environment, stockCodex)),
     delegateCreates: true,
     diagnose: (error) => process.stderr.write(`codexhost shared external Host: ${String(error)}\n`),
   });
@@ -653,7 +660,13 @@ export async function runHostRuntime(input: {
           recovery: {},
           createBackend: () =>
             delegationEnvironment.CODEXHOST_SSH_NATIVE_HOST === "shared"
-              ? sharedNativeBackend(sharedHostDataDirectory(delegationEnvironment))
+              ? sharedNativeBackend(
+                  remoteSharedHostLaunch(
+                    maintenanceRuntimePath,
+                    delegationEnvironment,
+                    stockCodexPath,
+                  ),
+                )
               : createOwnedUnixBackend({
                   stockCodexPath,
                   arguments: officialPlan.listenerArguments,

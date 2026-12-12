@@ -253,6 +253,63 @@ export function renderAccountUsage(
   return { cells, continuationCells };
 }
 
+/**
+ * Box-free quota grid for the unified Accounts list (coss-ui-meter rhythm):
+ * renders 1-column for a single window, or a clean 2-column grid for 2+ windows
+ * without nested card borders or table rowSpan splitting.
+ */
+export function renderAccountUsageGrid(
+  document: Document,
+  state: AccountUsageViewState | undefined,
+  messages: RendererSettingsMessages,
+  display: AccountUsageDisplay,
+  onRetry: () => void,
+  filter: AccountUsageWindowFilter = "all",
+): HTMLElement {
+  const container = document.createElement("div");
+  container.className = "settings-account-quotas";
+  if (state?.status !== "ready") {
+    container.dataset.state = state?.status ?? "empty";
+    const message = document.createElement("span");
+    message.className = "settings-account-usage__message";
+    message.textContent = !state
+      ? "—"
+      : state.status === "loading"
+        ? messages.accountCreditsLoading
+        : state.status === "error"
+          ? messages.accountCreditsFailed
+          : messages.accountCreditsEmpty;
+    if (!state) message.title = messages.accountCreditsEmpty;
+    container.append(message);
+    if (state?.status === "loading") container.setAttribute("aria-busy", "true");
+    if (state?.status === "error") {
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.className = "settings-account-retry";
+      retry.textContent = messages.accountCreditsRetry;
+      retry.addEventListener("click", onRetry);
+      container.append(retry);
+    }
+    return container;
+  }
+
+  const windows = orderedUsageWindows(state.credits, messages, filter);
+  if (windows.length === 0) {
+    container.dataset.state = "empty";
+    const message = document.createElement("span");
+    message.className = "settings-account-usage__message";
+    message.textContent = messages.accountCreditsEmpty;
+    container.append(message);
+    return container;
+  }
+
+  container.dataset.cols = windows.length === 1 ? "1" : "2";
+  for (const window of windows) {
+    container.append(renderUsageWindow(document, window, messages, display));
+  }
+  return container;
+}
+
 export function renderAccountResetCredits(
   document: Document,
   credits: AccountCreditsSnapshot,

@@ -9,6 +9,7 @@ import {
 } from "@codexhost/shared-contracts";
 
 import { createRendererModelClient } from "../src/renderer-model-client.js";
+import { createAccountsSettingsPage } from "../src/settings/accounts-page.js";
 import { createConnectionsSettingsPage } from "../src/settings/connections-page.js";
 import { harnessAuthChinese, harnessAuthEnglish } from "../src/settings/harness-auth-messages.js";
 import {
@@ -951,4 +952,244 @@ describe("Harness Auth client bridge and unified UI", () => {
     cleanup?.();
     controller.abort();
   });
+
+  it.each(["progressive", "legacy"])(
+    "filters account rows and picker by capabilities and switches slots (%s Host)",
+    async (host) => {
+      const doc = makeDoc("unified-accounts");
+      const content = doc.createElement("div");
+      doc.body.append(content);
+      const controller = new AbortController();
+
+      const secret = { id: "key", label: "API Key", primitive: "secret-form" } as const;
+      let antigravityActiveId = "ag-1";
+      const antigravitySlots = [
+        {
+          id: "ag-1",
+          label: "chongwen623003@gmail.com",
+          email: "chongwen623003@gmail.com",
+          provider: "google",
+          authKind: "oauth",
+          active: true,
+        },
+        {
+          id: "ag-2",
+          label: "work.alt@gmail.com",
+          email: "work.alt@gmail.com",
+          provider: "google",
+          authKind: "oauth",
+          active: false,
+        },
+      ];
+
+      const harnessAuth = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+        if (params.harnessId === ("antigravity" as HarnessId)) {
+          if (params.action === "switchAccount") {
+            antigravityActiveId = params.accountId;
+          }
+          return {
+            harnessId: "antigravity" as HarnessId,
+            mode: "single-slot",
+            authenticated: true,
+            activeAccountId: antigravityActiveId,
+            accounts: antigravitySlots.map((s) => ({ ...s, active: s.id === antigravityActiveId })),
+            methods: [{ id: "oauth", label: "Google OAuth", primitive: "browser-oauth" }],
+          };
+        }
+        if (params.harnessId === ("claude-code" as HarnessId)) {
+          return {
+            harnessId: "claude-code" as HarnessId,
+            mode: "single-slot",
+            authenticated: false,
+            accounts: [],
+            methods: [secret, { id: "oauth", label: "Claude OAuth", primitive: "browser-oauth" }],
+          };
+        }
+        if (
+          ["codebuddy", "deepseek-harness", "device-agent", "qr-agent"].includes(params.harnessId)
+        ) {
+          const id = params.harnessId;
+          const primitive =
+            id === "device-agent" ? "device-code" : id === "qr-agent" ? "qr-image" : null;
+          return {
+            harnessId: id,
+            mode: "single-slot",
+            authenticated: true,
+            accounts: [
+              { id, label: `${id} profile`, active: true, authKind: primitive ?? "api-key" },
+            ],
+            methods: primitive ? [{ id, label: id, primitive }] : [secret],
+          };
+        }
+        if (params.harnessId === ("workbuddy" as HarnessId)) {
+          return {
+            harnessId: "workbuddy" as HarnessId,
+            mode: "external-app",
+            authenticated: true,
+            externalAppName: "WorkBuddy",
+            accounts: [{ id: "wb-1", label: "wb@corp.com", authKind: "desktop", active: true }],
+            methods: [{ id: "open", label: "Open WorkBuddy", primitive: "external-app-handoff" }],
+          };
+        }
+        throw Object.assign(new Error("Unsupported"), { code: -32078 });
+      });
+
+      const page = createAccountsSettingsPage(
+        rendererSettingsMessages("zh-CN"),
+        () => ({
+          listCodexAccounts: async () => ({
+            version: 2 as const,
+            currentAccountId: "cx-1",
+            phase: "ready" as const,
+            revision: 1,
+            instanceId: "host-1",
+            accounts: [
+              { accountId: "cx-1", label: "Main", email: "codex@example.com", planType: "team" },
+            ],
+          }),
+          ...(host === "progressive"
+            ? {
+                listHarnessAccountSources: async () => ({
+                  sources: [
+                    { harnessId: "deepseek-harness" as HarnessId, harnessName: "DeepSeek Harness" },
+                  ],
+                }),
+                inspectHarnessAccount: async ({ harnessId }: { harnessId: HarnessId }) => ({
+                  harnessId,
+                  harnessName: "DeepSeek Harness",
+                  account: null,
+                }),
+              }
+            : {}),
+          listHarnessAccounts: async () => ({
+            accounts: [
+              {
+                harnessId: "antigravity",
+                harnessName: "Antigravity CLI",
+                credits: { usedPercent: 10, periodType: "five_hour" },
+              },
+              {
+                harnessId: "deepseek-harness",
+                harnessName: "DeepSeek Harness",
+                label: "deepseek-harness profile",
+              },
+              {
+                harnessId: "workbuddy",
+                harnessName: "WorkBuddy",
+                email: "wb@corp.com",
+              },
+            ],
+          }),
+          harnessAuth,
+          credentialImports: async () => ({
+            sources: [],
+            targets: [{ harnessId: "pi", providers: ["openai-codex"], imports: [], others: [] }],
+          }),
+        }),
+        () => ({
+          snapshot: () => ({
+            adapter: { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+            hosts: [
+              {
+                hostId: "local",
+                active: true,
+                agents: [
+                  { agent: "antigravity", availability: "ready", error: null },
+                  {
+                    agent: "claude-code",
+                    availability: "error",
+                    error: { code: "authenticationRequired", message: "Sign in", retryable: false },
+                  },
+                  { agent: "codebuddy", availability: "ready", error: null },
+                  { agent: "deepseek-harness", availability: "ready", error: null },
+                  { agent: "device-agent", availability: "ready", error: null },
+                  { agent: "qr-agent", availability: "ready", error: null },
+                  { agent: "workbuddy", availability: "ready", error: null },
+                  { agent: "grok", availability: "notInstalled", error: null },
+                ],
+              },
+            ],
+          }),
+          refresh: async () => undefined,
+          subscribe: () => () => undefined,
+        }),
+      );
+
+      const cleanup = page.mount({
+        content,
+        signal: controller.signal,
+        runLatest: async (task, handlers) => {
+          try {
+            handlers.success(await task());
+          } catch (error) {
+            handlers.failure(error);
+          }
+        },
+      });
+
+      await vi.waitFor(() => {
+        expect(content.textContent).toContain("chongwen623003@gmail.com");
+      });
+
+      // No legacy 22-pill bottom section or Manage jump button.
+      expect(content.querySelector('[data-harness-auth-accounts-section="true"]')).toBeNull();
+      expect(content.querySelector("[data-harness-auth-manage]")).toBeNull();
+
+      // Uninstalled (grok) and external-app (workbuddy) are filtered out.
+      expect(harnessAuth).not.toHaveBeenCalledWith(expect.objectContaining({ harnessId: "grok" }));
+      expect(content.textContent).not.toContain("wb@corp.com");
+      expect(content.textContent).not.toContain("codebuddy profile");
+      for (const id of ["deepseek-harness", "device-agent", "qr-agent"]) {
+        expect(content.textContent).toContain(`${id} profile`);
+      }
+
+      // Standalone Hermes Solstice card is removed; Pi secondary section starts collapsed.
+      expect(content.querySelector('[data-hermes-solstice-toggle="true"]')).toBeNull();
+      const piToggle = content.querySelector<HTMLButtonElement>(".settings-pi-accounts__fold");
+      expect(piToggle?.getAttribute("aria-expanded")).toBe("false");
+
+      // All Antigravity accounts render directly as grouped rows with a one-click Switch button.
+      expect(content.textContent).toContain("work.alt@gmail.com");
+      const siblingRow = content.querySelector<HTMLElement>(
+        '[data-harness-id="antigravity"][data-account-slot-id="ag-2"]',
+      );
+      expect(siblingRow?.dataset.sibling).toBe("true");
+      const switchBtn = content.querySelector<HTMLButtonElement>(
+        '[data-accounts-switch-harness="antigravity"][data-accounts-switch-slot="ag-2"]',
+      );
+      expect(switchBtn?.textContent).toBe("切换");
+      switchBtn!.click();
+      await flushMicrotasks();
+
+      expect(harnessAuth).toHaveBeenCalledWith({
+        harnessId: "antigravity",
+        action: "switchAccount",
+        accountId: "ag-2",
+      });
+
+      // Add account button opens single-column picker with only installed non-external-app agents.
+      const addBtn = content.querySelector<HTMLButtonElement>(
+        '[data-accounts-action="add-account"]',
+      );
+      expect(addBtn?.hidden).toBe(false);
+      addBtn!.click();
+
+      const pickerItems = [
+        ...content.querySelectorAll<HTMLElement>("[data-accounts-picker-harness]"),
+      ];
+      expect(pickerItems.map((el) => el.dataset.accountsPickerHarness)).toEqual([
+        "claude-code",
+        "antigravity",
+        "deepseek-harness",
+        "device-agent",
+        "qr-agent",
+      ]);
+      expect(
+        content.querySelector('[data-accounts-picker-harness="deepseek-harness"]')?.textContent,
+      ).toContain("API Key");
+
+      cleanup?.();
+      controller.abort();
+    },
+  );
 });

@@ -5,6 +5,7 @@ import type {
   HarnessAccountListResult,
   HarnessAccountSourceListResult,
   HarnessAccountsChanged,
+  HarnessId,
 } from "@codexhost/shared-contracts";
 
 export interface RendererHarnessAccountClient {
@@ -42,6 +43,7 @@ export function createHarnessAccounts(
   onChange: () => void,
 ) {
   let accounts: HarnessAccount[] = [];
+  let sourceHarnessIds = new Set<HarnessId>();
   let refreshing = false;
   let silentRefreshing = false;
   /** The newest refresh owns the list; a superseded refresh discards its late results. */
@@ -63,6 +65,8 @@ export function createHarnessAccounts(
       return false;
     }
     if (!isCurrent()) return true;
+    sourceHarnessIds = new Set(sources.sources.map((source) => source.harnessId));
+    onChange();
     const byAccount = new Map(accounts.map((account) => [accountKey(account), account]));
     await Promise.all(
       sources.sources.map(async (source) => {
@@ -137,6 +141,7 @@ export function createHarnessAccounts(
             )
           : false;
       if (progressive || !isCurrent()) return;
+      sourceHarnessIds.clear();
       if (!client.listHarnessAccounts) return;
       const result = await client.listHarnessAccounts({
         ...(force ? { refresh: true } : {}),
@@ -159,6 +164,9 @@ export function createHarnessAccounts(
   };
 
   return {
+    get sourceHarnessIds(): ReadonlySet<HarnessId> {
+      return sourceHarnessIds;
+    },
     get accounts(): readonly HarnessAccount[] {
       return accounts;
     },

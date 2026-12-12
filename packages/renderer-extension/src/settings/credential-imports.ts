@@ -89,6 +89,7 @@ export function mountCredentialImports(
   messages: CredentialImportMessages,
   changed: () => void,
   pluginFor: (id: string) => HarnessPluginDescriptor | undefined = () => undefined,
+  options: { readonly defaultExpanded?: boolean } = {},
 ) {
   const document = root.ownerDocument;
   let snapshot: CredentialImportsResult = { sources: [], targets: [] };
@@ -96,7 +97,7 @@ export function mountCredentialImports(
   let dialog: HTMLDialogElement | undefined;
   // Pi's own logins are context, not something to act on, so they start collapsed.
   let othersExpanded = false;
-  let sectionExpanded = true;
+  let sectionExpanded = options.defaultExpanded ?? true;
   let hideEmails = false;
   const shown = (text: string): string => accountDisplayText(text, hideEmails);
   const targetButtons = new Map<string, HTMLElement>();
@@ -124,7 +125,7 @@ export function mountCredentialImports(
   const sectionToggle = document.createElement("button");
   sectionToggle.type = "button";
   sectionToggle.className = "settings-pi-accounts__fold";
-  sectionToggle.setAttribute("aria-expanded", "true");
+  sectionToggle.setAttribute("aria-expanded", String(sectionExpanded));
   const sectionTitle = document.createElement("strong");
   sectionTitle.textContent = messages.sectionTitle;
   const sectionCount = document.createElement("span");
@@ -159,9 +160,11 @@ export function mountCredentialImports(
   sectionToggle.setAttribute("aria-controls", card.id);
   sectionToggle.addEventListener("click", () => {
     sectionExpanded = !sectionExpanded;
+    section.dataset.expanded = String(sectionExpanded);
     card.hidden = !sectionExpanded;
     sectionToggle.setAttribute("aria-expanded", String(sectionExpanded));
   });
+  section.dataset.expanded = String(sectionExpanded);
   const othersToggle = document.createElement("button");
   othersToggle.type = "button";
   othersToggle.className = "settings-pi-accounts__toggle";
@@ -311,7 +314,9 @@ export function mountCredentialImports(
     const records = importedRecords();
     const others = target?.others ?? [];
     sectionCount.textContent = String(records.length + others.length);
+    section.dataset.expanded = String(sectionExpanded);
     card.hidden = !sectionExpanded;
+    sectionToggle.setAttribute("aria-expanded", String(sectionExpanded));
     sectionImport.hidden = compatibleSources().length === 0;
     sectionImport.disabled = busy;
     rows.clear();

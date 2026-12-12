@@ -38,6 +38,7 @@ import { registerThreadReferenceDiscovery } from "./thread-reference-discovery.t
 import { registerDroppedFolders } from "./dropped-folders.ts";
 import { registerThreadReferenceAction } from "./thread-reference-action.ts";
 import { registerSplitPaneSidebarAction } from "./split-pane-action.tsx";
+import { registerCopyConversationMarkdownAction } from "./copy-conversation-markdown-action.tsx";
 import { GIT_TAB_KIND, registerGitSidebar } from "./git/register-git-sidebar.ts";
 import { LazyGitWorkbenchStore } from "./git/git-store-loader.ts";
 import {
@@ -752,6 +753,7 @@ export function apply(ctx: ClientContext): void {
   ctx.inject(["conversation", "uiSession"], registerThreadReferenceAction);
   ctx.inject(["conversation", "uiSession", "layout"], registerSplitPaneSidebarAction);
   const summaryController = createSessionSummaryIslandController();
+  registerCopyConversationMarkdownAction(ctx);
   ctx.inject(["sidebarRight", "sidebarRightTabs"], (scope) => {
     registerGitSidebar(scope, gitStore);
     relatedController = registerRelatedThreads(scope, relatedStore);

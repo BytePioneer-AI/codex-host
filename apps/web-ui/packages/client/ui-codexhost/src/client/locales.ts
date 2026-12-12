@@ -1546,6 +1546,11 @@ export const en = {
     "Stars BytePioneer-AI/codex-host via your local GitHub CLI, without opening a browser",
   "githubStar.tipBrowser": "Opens BytePioneer-AI/codex-host on GitHub in your browser",
   "githubStar.close": "Dismiss",
+
+  "session.copyAsMarkdown": "Copy conversation as Markdown",
+  "session.copyAsMarkdownCopied": "Conversation copied as Markdown",
+  "session.copyAsMarkdownEmpty": "This conversation has no messages to copy",
+  "session.copyAsMarkdownFailed": "Could not copy conversation as Markdown",
 } as const;
 
 export type ImportLocaleKey = keyof typeof en;
@@ -2986,4 +2991,9 @@ export const zh: Record<ImportLocaleKey, string> = {
   "githubStar.tipGh": "通过本机 GitHub CLI 直接点 Star，不打开浏览器",
   "githubStar.tipBrowser": "在浏览器中打开 GitHub 上的 BytePioneer-AI/codex-host",
   "githubStar.close": "关闭",
+
+  "session.copyAsMarkdown": "复制对话为 Markdown",
+  "session.copyAsMarkdownCopied": "已复制对话为 Markdown",
+  "session.copyAsMarkdownEmpty": "该会话暂无可复制的对话内容",
+  "session.copyAsMarkdownFailed": "复制对话为 Markdown 失败",
 };

@@ -5277,6 +5277,9 @@ it("serves codexhost/turnDiffs for remote sessions and handles invalid requests 
   rpc.register("codexhost/turnDiffs", () => {
     throw new Error("local turnDiffs should not be called for remote sessions");
   });
+  rpc.register("codexhost/threadMarkdown", () => {
+    throw new Error("local threadMarkdown should not be called for remote sessions");
+  });
   rpc.register("session/create", () => {
     throw new Error("local session/create should not be called for remote workspaces");
   });
@@ -5326,6 +5329,28 @@ it("serves codexhost/turnDiffs for remote sessions and handles invalid requests 
   });
   assert.equal(draftDiff.ok, false);
   if (!draftDiff.ok) assert.equal(draftDiff.error.code, "session/diff-not-found");
+
+  // Remote session Markdown export formats the full remote transcript and returns empty for drafts.
+  const remoteMarkdown = await rpc.dispatch("codexhost/threadMarkdown", {
+    args: { request: { sessionId } },
+  });
+  assert.equal(remoteMarkdown.ok, true);
+  if (remoteMarkdown.ok) {
+    const exported = remoteMarkdown.value as { markdown: string; turnCount: number };
+    assert.equal(exported.turnCount, 1);
+    assert.equal(
+      exported.markdown,
+      "# Remote Diff Session\n\n## User\n\nEdit files\n\n## Assistant\n\nDone",
+    );
+  }
+  const draftMarkdown = await rpc.dispatch("codexhost/threadMarkdown", {
+    args: { request: { sessionId: draftId } },
+  });
+  assert.equal(draftMarkdown.ok, true);
+  assert.deepEqual(draftMarkdown.ok ? draftMarkdown.value : undefined, {
+    markdown: "",
+    turnCount: 0,
+  });
 });
 
 it("merges remote sessions into session/search with case-insensitive matching, balanced truncation, and hasMore", async (t) => {

@@ -519,6 +519,7 @@ export async function runHostRuntime(input: {
                   false,
                   input.hostRuntimeUrl,
                 ),
+                watchRebindRegistry: registry,
                 onDelegationApi,
                 ...announcementOptions,
                 ...(updateCoordinator ? { updateCoordinator } : {}),
@@ -554,6 +555,7 @@ export async function runHostRuntime(input: {
           try {
             await mappingStore.initialize();
             const common = {
+              watchRebindRegistry: registry,
               harnessEnablementWritable: false,
               stockCodexPath,
               environment: delegationEnvironment,

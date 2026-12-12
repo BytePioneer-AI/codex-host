@@ -21,6 +21,7 @@ import {
 import {
   RELATED_THREADS_HOST_READ_METHOD,
   THREAD_ARCHIVE_CONFIRM_METHOD,
+  THREAD_HANDOFF_CAPABILITIES_METHOD,
   THREAD_HANDOFF_METHOD,
   THREAD_QUESTIONS_LIST_METHOD,
   THREAD_QUESTIONS_PENDING_METHOD,
@@ -79,6 +80,7 @@ type ExternalLocation = Extract<ExternalThreadLocation, { kind: "external" }>;
 
 /** The Host state and Thread handlers that Desktop Thread routing dispatches to. */
 export interface DesktopThreadRoutingHost {
+  readonly watchRebindV1: boolean;
   writeJson(value: JsonValue): Promise<void>;
   /** Detaches `run` so it answers `request`, keeping the Host's failure fallback. */
   dispatchReply(request: JsonRpcRequest, run: () => Promise<void>, threadId?: string): void;
@@ -249,6 +251,12 @@ export class DesktopThreadRouting {
     }
     if (request.method === "codexhost/thread/fork") {
       await this.#host.forkExternalThreadFromRenderer(request);
+      return true;
+    }
+    if (request.method === THREAD_HANDOFF_CAPABILITIES_METHOD) {
+      await this.#host.writeJson(
+        rpcEnvelope(request, { result: { watchRebindV1: this.#host.watchRebindV1 } }),
+      );
       return true;
     }
     if (request.method === THREAD_HANDOFF_METHOD) {

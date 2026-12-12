@@ -24,6 +24,7 @@ import {
   clientThreadSectionMoveSchema,
   desktopProjectPathKey,
   clientThreadSectionMutationResultSchema,
+  webThreadMarkdownRequestSchema,
   webTurnDiffsRequestSchema,
   webToolOutputReferenceSchema,
   encodeHarnessPluginRoute,
@@ -66,6 +67,7 @@ import {
 } from "./ch-project-groups.ts";
 import { projectRootTitles } from "./workspaces.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
+import { readThreadMarkdown } from "./ch-thread-markdown.ts";
 import { threadRecencyMs } from "./ch-thread-time.ts";
 import { ChThreadHistory } from "./ch-thread-history.ts";
 import { WebThreadStates, type UsageLoad } from "./web-thread-state.ts";
@@ -2534,6 +2536,15 @@ export class ChSessions {
         ),
       };
     });
+    rpc.register("codexhost/threadMarkdown", async (args) => {
+      const parsed = webThreadMarkdownRequestSchema.safeParse(requestOf(args));
+      if (!parsed.success)
+        throw new RpcError("session/markdown-invalid", "Invalid Thread Markdown request.");
+      const id = this.id(parsed.data.sessionId);
+      if (this.drafts.has(id)) return { markdown: "", turnCount: 0 };
+      await this.readOwnership(id);
+      return readThreadMarkdown(this.host, id);
+    });
     rpc.register("codexhost/resumeInterruptedTurn", async (args) => {
       const { sessionId, turnId } = requestOf<{ sessionId: string; turnId: string }>(args);
       if (typeof sessionId !== "string" || !sessionId || typeof turnId !== "string" || !turnId)
@@ -3086,6 +3097,7 @@ export class ChSessions {
         targetModel?: string;
         targetThinkingOptionId?: string;
         rebindGroupMembers?: boolean;
+        rebindWatches?: boolean;
         expectedGroupMember?: { roomId?: unknown; memberId?: unknown };
       }>(args);
       const rawExpected = request.expectedGroupMember;
@@ -3119,7 +3131,8 @@ export class ChSessions {
           (typeof request.targetThinkingOptionId !== "string" ||
             !request.targetThinkingOptionId.trim())) ||
         (request.rebindGroupMembers !== undefined &&
-          typeof request.rebindGroupMembers !== "boolean")
+          typeof request.rebindGroupMembers !== "boolean") ||
+        (request.rebindWatches !== undefined && typeof request.rebindWatches !== "boolean")
       )
         throw new RpcError("session/handoff-invalid", "Invalid handoff request.");
       const id = this.id(request.sessionId);
@@ -3141,6 +3154,7 @@ export class ChSessions {
         ...(request.rebindGroupMembers !== undefined
           ? { rebindGroupMembers: request.rebindGroupMembers }
           : {}),
+        ...(request.rebindWatches !== undefined ? { rebindWatches: request.rebindWatches } : {}),
         ...(expectedGroupMember !== undefined ? { expectedGroupMember } : {}),
       });
       this.handoffs.set(result.sessionId, result.handoff);

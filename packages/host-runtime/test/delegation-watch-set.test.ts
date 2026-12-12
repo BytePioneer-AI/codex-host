@@ -110,6 +110,24 @@ it("publishes only registered receiver progress and expires retained results wit
   }
 });
 
+it("notifies both old and new receivers when a watch set is rebound across handoff", async () => {
+  const { service, register } = setup();
+  const changes: string[] = [];
+  service.onWatchSetChanged((id) => changes.push(id));
+  try {
+    const { watchSetId } = await register({ notifyThreadId: "lead", members: [{ threadId: "a" }] });
+    changes.length = 0;
+    const hold = await service.beginWatchRebind("lead");
+    await hold.apply("successor");
+    hold.release();
+    expect(changes).toEqual(["lead", "successor"]);
+    expect(await service.listWatchSets("lead")).toEqual([]);
+    expect(await service.listWatchSets("successor")).toMatchObject([{ watchSetId }]);
+  } finally {
+    service.close();
+  }
+});
+
 it.each(["watch", "watch-all"])(
   "keeps the receiver's final turn visible during %s delivery",
   async (kind) => {

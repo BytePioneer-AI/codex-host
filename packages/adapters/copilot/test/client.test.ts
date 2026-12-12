@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { createCopilotClient, copilotEnvironment } from "../src/client.js";
+import { nativeError } from "../src/errors.js";
 
 describe("official Copilot SDK process transport (synthetic RPC peer)", () => {
   it("honors Windows environment key identity without retaining a deleted override", () => {
@@ -48,6 +49,38 @@ describe("official Copilot SDK process transport (synthetic RPC peer)", () => {
       expect(environment.CODEXHOST_COPILOT_TEST_MARKER).toBe("base");
     } finally {
       await client.stop();
+      await rm(directory, { recursive: true, force: true });
+    }
+  }, 10_000);
+  it("rejects legacy protocol v3 servers with protocolError while accepting v4", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "copilot-stdio-protocol-"));
+    const command = path.join(directory, "copilot-peer.js");
+    await cp(new URL("./fixtures/stdio.js", import.meta.url), command);
+    await chmod(command, 0o755);
+    const client = createCopilotClient({
+      cwd: directory,
+      environment: {
+        ...process.env,
+        CODEXHOST_COPILOT_COMMAND: command,
+        CODEXHOST_COPILOT_TEST_PROTOCOL_VERSION: "3",
+      },
+    });
+    try {
+      const error = await client.start().then(
+        () => {
+          throw new Error("Expected protocol v3 mismatch");
+        },
+        (caught: unknown) => caught,
+      );
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toMatch(/protocol version mismatch/i);
+      expect(nativeError(error, "inspect.start")).toMatchObject({
+        code: "protocolError",
+        retryable: false,
+        stage: "inspect.start",
+      });
+    } finally {
+      await client.forceStop();
       await rm(directory, { recursive: true, force: true });
     }
   }, 10_000);

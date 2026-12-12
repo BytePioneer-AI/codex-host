@@ -291,6 +291,7 @@ export function createFixture(
     additionalAdapters?: ReadonlyMap<ExternalHarnessId, HarnessAdapter>;
     mappingStore?: AppServerHostOptions["mappingStore"];
     handoffObservers?: AppServerHostOptions["handoffObservers"];
+    handoffNotifications?: AppServerHostOptions["handoffNotifications"];
     mappingStoreDirectory?: string;
     closeMappingStoreOnExit?: boolean;
     desktopOutput?: PassThrough;
@@ -403,6 +404,7 @@ export function createFixture(
     ...(options.officialRuntimeScope ? { officialRuntimeScope: options.officialRuntimeScope } : {}),
     ...(options.watchRebindRegistry ? { watchRebindRegistry: options.watchRebindRegistry } : {}),
     ...(options.handoffObservers ? { handoffObservers: options.handoffObservers } : {}),
+    ...(options.handoffNotifications ? { handoffNotifications: options.handoffNotifications } : {}),
     ...(options.onDelegationApi ? { onDelegationApi: options.onDelegationApi } : {}),
     ...(options.onCreateRequestRoute ? { onCreateRequestRoute: options.onCreateRequestRoute } : {}),
   });

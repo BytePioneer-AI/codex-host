@@ -682,7 +682,7 @@ export interface AppServerHostOptions {
     beforePublish?: () => void,
   ): Promise<void>;
   /** Remote Control connections sharing the same Mapping Store receive its handoff changes. */
-  handoffObservers?: Set<ClientChannelEvents>;
+  handoffObservers?: Set<(threadId: HostThreadId) => void>;
   watchRebindRegistry?: Pick<DelegationControlRegistry, "beginWatchRebind" | "previewWatchRebind">;
   onDelegationApi?: (api: DelegationControlRegistration) => (() => void) | undefined;
   /** Shared by all Hosts of one runtime; defaults to the bundled snapshot only. */
@@ -1350,6 +1350,7 @@ export class AppServerHost {
   #unwatchRoles: (() => void) | undefined;
   readonly #groups: GroupRoomHost;
   readonly #handoffReturns: ThreadHandoffReturns;
+  readonly #stopHandoffObserver: () => void;
   readonly #remoteGroupMembers: RemoteGroupMemberCoordinator;
   readonly #unsubscribeGroupTurns: () => void;
   #pendingDesktopApprovals = new Map<HostApprovalRequestId, PendingDesktopApproval>();
@@ -2088,8 +2089,14 @@ export class AppServerHost {
               extractGroupTurnCompletion(turn),
             );
         });
-    const handoffObservers = options.handoffObservers ?? new Set<ClientChannelEvents>();
-    handoffObservers.add(this.clientEvents);
+    const handoffObservers = options.handoffObservers ?? new Set<(id: HostThreadId) => void>();
+    const observeHandoff = (id: HostThreadId) => {
+      this.clientEvents.changed(id, "codexhost/thread/tree/changed");
+      // A committing Remote Control connection can close before its mailbox write is retried.
+      if (options.handoffObservers) this.#handoffReturns.requestRecovery();
+    };
+    handoffObservers.add(observeHandoff);
+    this.#stopHandoffObserver = () => handoffObservers.delete(observeHandoff);
     this.#handoffReturns = new ThreadHandoffReturns({
       repository: this.#repository,
       groups: this.#groups,
@@ -2097,6 +2104,20 @@ export class AppServerHost {
       isArchiving: (id) => this.#officialRuntimeScope.owner.isArchiving(id),
       local: (id) => this.#hasLocalThread(id),
       history: (id, cutoffMs) => this.#readHandoffReturnHistory(id, cutoffMs),
+      recoveryTarget: async (id) => {
+        const record = await this.#repository.find(id);
+        if (record) return { archived: record.archived, cwd: record.cwd };
+        const native = await this.#readLocalNativeThread(id);
+        if (!native)
+          throw new DelegationControlError(
+            "THREAD_NOT_FOUND",
+            "The handback target is unavailable on this Host.",
+          );
+        return {
+          archived: isArchivedOfficialThread(native),
+          cwd: typeof native.cwd === "string" ? native.cwd : "",
+        };
+      },
       children: (id) => this.#handoffChildren(id),
       nativeRollout: async (threadId) => {
         const row = await this.#readLocalNativeThread(threadId);
@@ -2149,8 +2170,7 @@ export class AppServerHost {
         }
       },
       changed: (id) => {
-        for (const observer of handoffObservers)
-          observer.changed(id, "codexhost/thread/tree/changed");
+        for (const observer of handoffObservers) observer(id);
       },
       ...(options.watchRebindRegistry ? { watchRebindRegistry: options.watchRebindRegistry } : {}),
       ...(options.handoffNotifications ? { notify: options.handoffNotifications } : {}),
@@ -2551,7 +2571,8 @@ export class AppServerHost {
   close(): void {
     if (this.#closeRequested) return;
     this.#closeRequested = true;
-    this.#options.handoffObservers?.delete(this.clientEvents);
+    this.#stopHandoffObserver();
+    void this.#handoffReturns.stopRecovery().catch((error) => this.#diagnose(error));
     this.#releaseExtensionActivity();
     clearTimeout(this.#sectionReconcileTimer);
     if (!this.#options.hostExtensions) void this.hostExtensions?.close();
@@ -2840,6 +2861,14 @@ export class AppServerHost {
       this.#options.remoteControlGroupRooms?.primary !== false
         ? this.#groups.backfillFormerSeatThreads().catch((error) => this.#diagnose(error))
         : undefined;
+    if (
+      !this.#closeRequested &&
+      this.#options.handoffNotifications &&
+      this.#options.sharedThreads?.options.delegateCreates !== true &&
+      this.#options.remoteControlGroupRooms?.primary !== false
+    ) {
+      this.#handoffReturns.startRecovery();
+    }
     if (!this.#closeRequested && !this.#options.hostExtensions) void this.hostExtensions?.start();
     // Load statistics plugins before native subscription negotiation; Session plugins continue
     // independently and must not hold up the official initialization.
@@ -2909,10 +2938,11 @@ export class AppServerHost {
       return this.#closeRequested ? 0 : 1;
     } finally {
       this.#desktopInputEnded = true;
+      this.#stopHandoffObserver();
+      await this.#handoffReturns.stopRecovery();
       this.#remoteGroupMembers.close();
       this.#groups.close();
       this.#unsubscribeGroupTurns();
-      this.#options.handoffObservers?.delete(this.clientEvents);
       clearTimeout(this.#sectionReconcileTimer);
       this.#skills?.dispose();
       this.#unwatchRoles?.();

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { MappingStore } from "@codexhost/mapping-store";
@@ -10,9 +10,11 @@ import {
   hostThreadIdSchema,
   threadHandoffResultSchema,
   threadTreeWatchResultSchema,
+  type HostThreadId,
 } from "@codexhost/shared-contracts";
-import { expect, it } from "vitest";
-import type { ClientChannelEvents } from "../src/client-channel-events.js";
+import { expect, it, vi } from "vitest";
+import { DelegationControlRegistry } from "../src/delegation-control-registry.js";
+import { FileDelegationWatchStore } from "../src/delegation-watch-store.js";
 import {
   closeFixture,
   completePiTurn,
@@ -42,7 +44,7 @@ it("pushes a committed return to another Remote Control connection watching the 
     mappingStore: store,
     mappingStoreDirectory: directory,
     closeMappingStoreOnExit: false,
-    handoffObservers: new Set<ClientChannelEvents>(),
+    handoffObservers: new Set<(id: HostThreadId) => void>(),
   };
   const writer = createFixture(common);
   let reader: ReturnType<typeof createFixture> | undefined;
@@ -120,3 +122,76 @@ it("rejects a return while an earlier archive is waiting to commit", async () =>
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+it.each(["a restart", "a transient write failure"] as const)(
+  "finishes a published notice after %s without another handback request",
+  async (fault) => {
+    const directory = mkdtempSync(path.join(tmpdir(), "handoff-notice-recovery-"));
+    const mailbox = path.join(directory, "mail");
+    const start = () => {
+      const watches = new DelegationControlRegistry({
+        watchStore: new FileDelegationWatchStore(mailbox),
+      });
+      const fixture = createFixture({
+        mappingStoreDirectory: directory,
+        watchRebindRegistry: watches,
+        onDelegationApi: (api) => watches.register(api),
+        handoffNotifications: watches.handoffNotifications.bind(watches),
+      });
+      return { fixture, watches };
+    };
+    writeFileSync(mailbox, "unavailable");
+    let runtime = start();
+    try {
+      const params = await startPair(runtime.fixture);
+      const result = await runtime.fixture.host.handleClientRequest(
+        THREAD_HANDOFF_RETURN_METHOD,
+        params,
+      );
+      expect(result).toHaveProperty("error");
+      expect(
+        await runtime.fixture.mappingStore.getThreadHandoffReturn?.(params.targetThreadId),
+      ).toMatchObject({
+        sourceThreadId: params.sourceThreadId,
+      });
+      if (fault === "a restart") {
+        await closeFixture(runtime.fixture);
+        runtime.watches.close();
+      }
+      rmSync(mailbox);
+      if (fault === "a restart") {
+        runtime = start();
+        await runtime.fixture.ready;
+      }
+      await vi
+        .waitFor(
+          async () => {
+            const { watches } = await runtime.watches.watches();
+            expect(
+              watches.filter(
+                (w) =>
+                  w.threadId === params.sourceThreadId &&
+                  w.message?.includes("thread://" + params.targetThreadId),
+              ),
+            ).toHaveLength(1);
+          },
+          { timeout: 3000 },
+        )
+        .catch(async (error) => {
+          const pending = await runtime.fixture.mappingStore.getPendingThreadHandoffReturn?.(
+            params.targetThreadId,
+          );
+          throw new Error(
+            `Notice recovery failed (published: ${String(pending?.published)}). ${String(runtime.fixture.diagnosticOutput.read() ?? "")}`,
+            { cause: error },
+          );
+        });
+      const record = await runtime.fixture.mappingStore.getThread(params.targetThreadId);
+      expect(record?.pendingInjectedText).toHaveLength(1);
+    } finally {
+      await closeFixture(runtime.fixture);
+      runtime.watches.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  },
+);

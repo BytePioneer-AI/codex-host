@@ -409,6 +409,7 @@ function UserStyleBubble({
               >
                 <div
                   ref={collapse.contentRef}
+                  data-chat-search-text
                   className={
                     collapse.collapsed
                       ? `${css.bubbleContent} ${css.bubbleContentCollapsed}`
@@ -427,12 +428,13 @@ function UserStyleBubble({
                       ))
                     : projectUserText(text, referenceLabels, skillNames, "skill", references, true)}
                   {rest.map((block, i) => (
-                    <JsonBlock
-                      key={i}
-                      label={t("message.extraBlock")}
-                      payload={block}
-                      truncatedLabel={truncated}
-                    />
+                    <div key={i} data-chat-search-ignore>
+                      <JsonBlock
+                        label={t("message.extraBlock")}
+                        payload={block}
+                        truncatedLabel={truncated}
+                      />
+                    </div>
                   ))}
                 </div>
                 {collapse.collapsible && (

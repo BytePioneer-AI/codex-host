@@ -88,6 +88,17 @@ export function useUserBubbleCollapse(
   const [expanded, setExpanded] = useState(false);
 
   useEffect(() => {
+    const content = contentRef.current;
+    const reveal = (): void => {
+      setExpanded(true);
+    };
+    content?.addEventListener("codexhost:search-reveal", reveal);
+    return () => {
+      content?.removeEventListener("codexhost:search-reveal", reveal);
+    };
+  });
+
+  useEffect(() => {
     if (!enabled) {
       setCollapsible(false);
       return;

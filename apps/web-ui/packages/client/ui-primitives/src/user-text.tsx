@@ -20,7 +20,7 @@
 import type { ReactNode } from "react";
 import clsx from "clsx";
 import { ReferenceIconRegular } from "./ReferenceIcon.tsx";
-import { planUserTextRanges } from "./user-text-ranges.ts";
+import { planUserTextRanges, type UserTextRange } from "./user-text-ranges.ts";
 import { MarkdownAnchor } from "./markdown/MarkdownAnchor.tsx";
 import css from "./user-text.module.css";
 import markdownCss from "./markdown/MarkdownText.module.css";
@@ -93,14 +93,7 @@ export function projectUserText(
                   : "file"
                 : undefined;
     const chipKind = kind === "command" ? "command" : (referenceKind ?? slashKind);
-    const displayLabel =
-      range.display ??
-      (referenceKind === undefined
-        ? label
-        : referenceKind === "session"
-          ? label.slice(1)
-          : (label.slice(1).replace(/^"|"$/gu, "").split(/[\\/]/u).filter(Boolean).at(-1) ??
-            label.slice(1)));
+    const displayLabel = userTextRangeDisplay(range);
     const contents = (
       <>
         {referenceKind !== undefined && (
@@ -158,4 +151,41 @@ export function projectUserText(
   if (parts.length === 0) return <span className={css.plainRun}>{text}</span>;
   if (cursor < text.length) pushPlain(cursor, text.length);
   return <>{parts}</>;
+}
+
+function userTextRangeDisplay(range: UserTextRange): string {
+  if (range.display !== undefined) {
+    return range.display;
+  }
+  if (range.kind === "web" || range.kind === "command") {
+    return range.label;
+  }
+  if (range.kind === "session") {
+    return range.label.slice(1);
+  }
+  if (range.kind === "harness" || range.kind === "skill" || range.label.startsWith("@")) {
+    return (
+      range.label.slice(1).replace(/^"|"$/gu, "").split(/[\\/]/u).filter(Boolean).at(-1) ??
+      range.label.slice(1)
+    );
+  }
+  return range.label;
+}
+
+/** Visible user-message text, sharing the reference labels used by projectUserText. */
+export function projectUserPlainText(
+  text: string,
+  sessionLabels: readonly string[] = [],
+  slashNames: readonly string[] = [],
+): string {
+  let result = "";
+  let cursor = 0;
+  for (const range of planUserTextRanges(text, sessionLabels, slashNames, true)) {
+    if (range.start < cursor) {
+      continue;
+    }
+    result += text.slice(cursor, range.start) + userTextRangeDisplay(range);
+    cursor = range.end;
+  }
+  return result + text.slice(cursor);
 }

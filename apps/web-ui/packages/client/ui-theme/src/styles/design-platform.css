@@ -2,6 +2,10 @@
    font-weight: 500 in this UI — non-variable webfonts snap intermediate
    weights unpredictably across platforms. */
 body {
+  --dsw-specific-search-match-bg: #ffe082;
+  --dsw-specific-search-match-fg: #242015;
+  --dsw-specific-search-active-bg: #ff9e45;
+  --dsw-specific-search-active-fg: #24180e;
   --dsw-static-amber-100: rgb(254, 245, 231);
   --dsw-static-amber-400: rgb(247, 173, 49);
   --dsw-static-amber-500: rgb(245, 158, 11);
@@ -83,6 +87,10 @@ body {
 }
 
 body[data-ds-dark-theme] {
+  --dsw-specific-search-match-bg: #80621d;
+  --dsw-specific-search-match-fg: #fff7dd;
+  --dsw-specific-search-active-bg: #cf6f20;
+  --dsw-specific-search-active-fg: #24180e;
   --dsw-static-amber-100: rgb(254, 245, 231);
   --dsw-static-amber-400: rgb(247, 173, 49);
   --dsw-static-amber-500: rgb(245, 158, 11);

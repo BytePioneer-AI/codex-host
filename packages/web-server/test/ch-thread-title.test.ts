@@ -17,6 +17,14 @@ it("uses only the request in an attachment preview and preserves explicit names 
   assert.equal(threadListTitle({ ...row, name: "My title" }), "My title");
   const prose = "# Files mentioned by the user:\n## My request:\nExample";
   assert.equal(threadListTitle({ ...row, preview: prose }), prose.replaceAll("\n", " "));
+  const folded = preview.replace(/\s+/gu, " ").trim();
+  for (const text of [
+    folded.replace("/tmp/screenshot.png", "relative.png"),
+    folded.slice(0, folded.indexOf(" Distinguish")),
+    folded + " Example",
+  ]) {
+    assert.match(threadListTitle({ ...row, preview: text }), /^# Files mentioned by the user:/u);
+  }
 });
 
 it("prefers the stored name, then the first prompt, then the project and id", () => {

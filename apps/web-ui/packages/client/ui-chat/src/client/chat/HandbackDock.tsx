@@ -5,7 +5,7 @@ import type {
   WebHandoffState,
 } from "@codexhost/shared-contracts";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
-import { Button, Modal, StateDot, Switch } from "@deepseek-ai/dsh-client-ui-primitives";
+import { Button, Checkbox, Modal, StateDot, Switch } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ChatHandback } from "../contract/slots.ts";
 import { formatHandoffEndpointLabel, HandoffSwapIcon } from "./handoff-utils.tsx";
 import css from "./HandbackDock.module.css";
@@ -62,24 +62,28 @@ function HandbackBanner({
   const [error, setError] = useState<string>();
   const [submitting, setSubmitting] = useState(false);
   const [rebind, setRebind] = useState(true);
+  const [rebindWatches, setRebindWatches] = useState(true);
+  const moveWatches = preview?.pendingRebindWatches ?? rebindWatches;
 
   useEffect(() => {
     if (!open) return;
     let current = true;
     setPreview(undefined);
     setError(undefined);
-    void handback.preview({ sourceThreadId: head.threadId, targetThreadId: targetId }).then(
-      (result) => {
-        if (current) setPreview(result);
-      },
-      (reason: unknown) => {
-        if (current) setError(reason instanceof Error ? reason.message : String(reason));
-      },
-    );
+    void handback
+      .preview({ sourceThreadId: head.threadId, targetThreadId: targetId, rebindWatches })
+      .then(
+        (result) => {
+          if (current) setPreview(result);
+        },
+        (reason: unknown) => {
+          if (current) setError(reason instanceof Error ? reason.message : String(reason));
+        },
+      );
     return () => {
       current = false;
     };
-  }, [handback, head.threadId, open, revision, targetId]);
+  }, [handback, head.threadId, open, rebindWatches, revision, targetId]);
 
   const confirm = async () => {
     if (!preview || submitting) return;
@@ -91,6 +95,7 @@ function HandbackBanner({
         targetThreadId: targetId,
         ...(preview.lastTurnId ? { lastTurnId: preview.lastTurnId } : {}),
         rebindGroupMembers: preview.canRebindGroupMembers && rebind,
+        rebindWatches: moveWatches,
       });
       setOpen(false);
     } catch (reason) {
@@ -125,6 +130,7 @@ function HandbackBanner({
             variant="outline"
             onClick={() => {
               setRebind(true);
+              setRebindWatches(true);
               setOpen(true);
             }}
           >
@@ -200,6 +206,15 @@ function HandbackBanner({
               )}
             </>
           )}
+          <Checkbox
+            label={t("handback.rebindWatches")}
+            checked={moveWatches}
+            disabled={submitting || preview?.pendingRebindWatches !== undefined}
+            onChange={(checked) => {
+              setPreview(undefined);
+              setRebindWatches(checked);
+            }}
+          />
         </div>
       </Modal>
     </>

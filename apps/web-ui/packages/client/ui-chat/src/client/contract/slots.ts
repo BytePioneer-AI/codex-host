@@ -259,6 +259,7 @@ export interface ChatHandbackRequest {
   targetThreadId: string;
   lastTurnId?: string;
   rebindGroupMembers?: boolean;
+  rebindWatches?: boolean;
 }
 
 export interface ChatHandback {

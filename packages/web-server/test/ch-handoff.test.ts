@@ -359,6 +359,60 @@ it("stops before handoff when capability discovery fails", async (t) => {
   assert.ok(!host.requests.some((r) => r.method === THREAD_HANDOFF_METHOD));
 });
 
+it("negotiates handback watch moves for preview and commit and preserves the Host outcomes", async (t) => {
+  let capable = false;
+  const { host, makeSessions } = fixture(t, 1, () => ({ watchRebindV1: capable }));
+  const { rpc, call } = makeSessions();
+  const pair = { sourceThreadId: "successor", targetThreadId: "original" };
+  const handoffReturn = {
+    sourceThreadId: pair.sourceThreadId,
+    sourceHarnessId: "fake",
+    targetHarnessId: "codex",
+    includedTurns: 1,
+    omittedTurns: 0,
+    preview: "Release notes reviewed.",
+    createdAtMs: 80,
+  };
+  const nativeRequest = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>) => {
+    if (method !== THREAD_HANDOFF_RETURN_PREVIEW_METHOD && method !== THREAD_HANDOFF_RETURN_METHOD)
+      return nativeRequest<T>(method, params);
+    host.requests.push({ method, params });
+    if (!capable && "rebindWatches" in params) throw new Error("Unknown handback option.");
+    if (method === THREAD_HANDOFF_RETURN_PREVIEW_METHOD)
+      return { handoffReturn, legCount: 1, canRebindGroupMembers: false } as T;
+    return {
+      threadId: pair.targetThreadId,
+      handoffReturn,
+      ...(params.rebindWatches === true && watchResults),
+    } as T;
+  };
+  for (const [name, method] of [
+    ["session/handbackPreview", THREAD_HANDOFF_RETURN_PREVIEW_METHOD],
+    ["session/handback", THREAD_HANDOFF_RETURN_METHOD],
+  ] as const) {
+    capable = false;
+    const refused = await rpc.dispatch(name, {
+      args: { request: { ...pair, rebindWatches: true } },
+    });
+    assert.equal(refused.ok, false);
+    assert.match(refused.error.message, /does not support watch rebinding/i);
+    assert.ok(!host.requests.some((request) => request.method === method));
+    await call(name, { ...pair, rebindWatches: false });
+    assert.deepEqual(host.requests.at(-1), { method, params: pair });
+    capable = true;
+    const result = await call(name, { ...pair, rebindWatches: true });
+    assert.deepEqual(host.requests.at(-2), {
+      method: THREAD_HANDOFF_CAPABILITIES_METHOD,
+      params: { sourceThreadId: pair.sourceThreadId },
+    });
+    assert.deepEqual(host.requests.at(-1), { method, params: { ...pair, rebindWatches: true } });
+    if (method === THREAD_HANDOFF_RETURN_METHOD)
+      assert.deepEqual(result, { threadId: pair.targetThreadId, handoffReturn, ...watchResults });
+    host.requests.length = 0;
+  }
+});
+
 it("exposes codexhostHandoff projection immediately and after a fresh server reload", async (t) => {
   const { handoffs, source, makeSessions } = fixture(t, 2);
   const first = makeSessions();

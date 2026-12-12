@@ -14,6 +14,7 @@ import {
 } from "@codexhost/shared-contracts";
 import type { ChHostClient } from "./ch-host-client.ts";
 import type { ChThreadHistory } from "./ch-thread-history.ts";
+import { supportsWatchRebind } from "./ch-thread-handoff.ts";
 import { requestOf } from "./store.ts";
 import { isMethodUnavailableError, RpcError, type RpcRegistry } from "./transport.ts";
 
@@ -31,10 +32,19 @@ export function registerHandback(
       const params = threadHandoffReturnParamsSchema.safeParse(requestOf(args));
       if (!params.success)
         throw new RpcError("session/handback-invalid", "Invalid handback request.");
+      const { rebindWatches, ...rest } = params.data;
+      const sourceThreadId = canonicalId(rest.sourceThreadId);
+      if (rebindWatches && !(await supportsWatchRebind(host, sourceThreadId))) {
+        throw new RpcError(
+          "session/handback-unavailable",
+          "This Host does not support watch rebinding. Update the Host or disable watch rebinding to hand back.",
+        );
+      }
       const request = {
-        ...params.data,
-        sourceThreadId: canonicalId(params.data.sourceThreadId),
-        targetThreadId: canonicalId(params.data.targetThreadId),
+        ...rest,
+        sourceThreadId,
+        targetThreadId: canonicalId(rest.targetThreadId),
+        ...(rebindWatches && { rebindWatches }),
       };
       const raw = await host.request(method, request);
       if (method === THREAD_HANDOFF_RETURN_PREVIEW_METHOD) {

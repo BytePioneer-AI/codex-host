@@ -86,7 +86,6 @@ import {
 import { relatedThreadRequestOf } from "./related-threads-request.ts";
 import { requestOf } from "./store.ts";
 import {
-  isMethodUnavailableError,
   RpcError,
   isMethodUnavailableError,
   type EventHub,

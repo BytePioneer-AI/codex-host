@@ -607,6 +607,7 @@ export interface AppServerHostOptions {
   diagnosticOutput?: Writable;
   externalAdapters?: ReadonlyMap<ExternalHarnessId, HarnessAdapter>;
   pluginRoots?: readonly string[];
+  sharedPluginRoots?: readonly string[];
   pluginContext?: HarnessPluginContext;
   harnessEnablementWritable?: boolean;
   /** Read the independent Host's veto before admitting work on retained SSH Sessions. */
@@ -2188,6 +2189,9 @@ export class AppServerHost {
       {
         writable,
         roots: options.pluginRoots ?? [],
+        ...(options.sharedPluginRoots !== undefined
+          ? { sharedChunkRoots: options.sharedPluginRoots }
+          : {}),
         reservedIds: new Set(options.externalAdapters?.keys()),
         loaded: (id) => this.#plugins?.adapters.has(id) ?? false,
         apply: (id, enabled) => this.#applyHarnessEnablement(id, enabled),
@@ -2455,6 +2459,9 @@ export class AppServerHost {
       ...(onlyId ? { onlyIds: new Set([onlyId]) } : {}),
       ...(this.#plugins ? { registry: this.#plugins } : {}),
       roots: this.#options.pluginRoots,
+      ...(this.#options.sharedPluginRoots !== undefined
+        ? { sharedChunkRoots: this.#options.sharedPluginRoots }
+        : {}),
       scope: "external",
       sessionPlugins:
         this.#options.externalOnly === true ||

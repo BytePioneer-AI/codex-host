@@ -18,11 +18,7 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
 import type { GroupRoom } from "@codexhost/shared-contracts";
-import {
-  sidebarActionsFor,
-  StashMark,
-  type SidebarGroupRowOwnerProps,
-} from "@deepseek-ai/dsh-client-ui-workspace/client";
+import type { SidebarGroupRowOwnerProps } from "@deepseek-ai/dsh-client-ui-workspace/client";
 import type { GroupStore } from "./store.ts";
 import {
   deriveRoomActivity,
@@ -88,8 +84,8 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
   const statuses = useSyncExternalStore(subscribeSessionStatus, getSessionStatus);
   const lastReadSeq = useSyncExternalStore(subscribeStore, getLastReadSeq);
 
-  const visibleRoom = sidebarRoomPreview(room, sidebarItems?.hidden.thread);
-  const activity = deriveRoomActivity(visibleRoom, list, statuses, sidebarItems?.hidden.thread);
+  const visibleRoom = sidebarRoomPreview(room, sidebarItems?.hiddenThreads);
+  const activity = deriveRoomActivity(visibleRoom, list, statuses, sidebarItems?.hiddenThreads);
   const mixedRemoteHosts = roomRemoteHostSummaries(visibleRoom);
   const hasUnread = !selected && lastReadSeq !== undefined && room.lastSeq > lastReadSeq;
   const timeText =
@@ -159,7 +155,7 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
       >
         {room.title}
       </span>
-      <StashMark kind="group" id={room.roomId} />
+      {sidebarItems?.renderMark(room.roomId)}
       {showHost && room.remote !== undefined && (
         <span
           className={css.remoteHostBadge}
@@ -265,8 +261,7 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
             {t("row.rename")}
           </MenuItemButton>
           {menuOpen &&
-            sidebarItems &&
-            sidebarActionsFor(sidebarItems.actions, "group", room.roomId).map((action) => (
+            sidebarItems?.actionsFor(room.roomId).map((action) => (
               <MenuItemButton
                 key={action.key}
                 onSelect={() => {

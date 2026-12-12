@@ -42,6 +42,7 @@ import {
 import clsx from "clsx";
 import {
   EMPTY_SIDEBAR_ITEMS,
+  sidebarActionsFor,
   type SidebarItemsSnapshot,
   type StashEntry,
 } from "../sidebar-items.ts";
@@ -883,6 +884,7 @@ function SessionTree({
   onResetHostScope,
   onAddWorkspace,
 }: SessionTreeProps) {
+  const groupItems = useGroupSidebarItems(sidebarItems);
   const { sortedGroupRooms, recentGroupRooms, pinnedGroupRooms, hiddenGroupMemberIds } =
     useVisibleGroupRooms(
       groupRooms,
@@ -1806,7 +1808,7 @@ function SessionTree({
                   <Fragment key={`recent-group:${entry.room.roomId}`}>
                     <div>
                       {renderSlot("sidebar.workspaces.groups.row", {
-                        sidebarItems,
+                        sidebarItems: groupItems,
                         roomId: entry.room.roomId,
                         rowKey: `recent-group:${entry.room.roomId}`,
                         placement: "recent",
@@ -1978,7 +1980,7 @@ function SessionTree({
               ? pinnedGroupRooms.map((room) => (
                   <div key={`pinned-group:${room.roomId}`}>
                     {renderSlot("sidebar.workspaces.groups.row", {
-                      sidebarItems,
+                      sidebarItems: groupItems,
                       roomId: room.roomId,
                       rowKey: `pinned-group:${room.roomId}`,
                       placement: "pinned",
@@ -2007,7 +2009,7 @@ function SessionTree({
         </PinnedSection>
         {showGroupsSection &&
           renderSlot("sidebar.workspaces.groups.section", {
-            sidebarItems,
+            sidebarItems: groupItems,
             expanded: groupsSectionExpanded,
             onToggle: () => {
               setSectionExpanded(GROUPS_SECTION_KEY, !groupsSectionExpanded);
@@ -2354,6 +2356,7 @@ function FlatList({
     limit: number;
     setLimit: (limit: number) => void;
   }) {
+  const groupItems = useGroupSidebarItems(sidebarItems);
   const panelActive = usePanelInfo((info) => info.activePanelId !== null);
   const rawStatuses = useSessionStatus((s) => s);
   const statuses = useMemo(
@@ -2520,7 +2523,7 @@ function FlatList({
               ? pinnedGroupRooms.map((room) => (
                   <div key={`pinned-group:${room.roomId}`}>
                     {renderSlot("sidebar.workspaces.groups.row", {
-                      sidebarItems,
+                      sidebarItems: groupItems,
                       roomId: room.roomId,
                       rowKey: `pinned-group:${room.roomId}`,
                       placement: "pinned",
@@ -2547,7 +2550,7 @@ function FlatList({
         />
         {showGroupsSection &&
           renderSlot("sidebar.workspaces.groups.section", {
-            sidebarItems,
+            sidebarItems: groupItems,
             expanded: groupsSectionExpanded,
             onToggle: () => {
               setSectionExpanded(GROUPS_SECTION_KEY, !groupsSectionExpanded);
@@ -2722,6 +2725,18 @@ function FlatList({
       <span className={css.fade} />
     </div>
   );
+}
+
+function useGroupSidebarItems({ actions, hidden, stash }: SidebarItemsSnapshot) {
+  const stashed = stash?.keys.group;
+  return useMemo(() => {
+    if (!actions.length && !hidden.thread.size && !stashed?.size) return undefined;
+    return {
+      hiddenThreads: hidden.thread,
+      actionsFor: (id: string) => sidebarActionsFor(actions, "group", id),
+      renderMark: (id: string) => stashed?.has(id) && <StashMark kind="group" id={id} />,
+    };
+  }, [actions, hidden.thread, stashed]);
 }
 
 interface RemoteSearchState {
@@ -3926,7 +3941,7 @@ function WorkspaceBrowserContent({
       notifyArchivedNotOpenable();
       return;
     }
-    const { workspace: owningWorkspace, visible: reveal, section } = revealTarget(sessionId);
+    const { workspace: owningWorkspace, visible: reveal } = revealTarget(sessionId);
     if (hostScopeFiltered) {
       const nextFilter = ensureWorkspaceVisibleInHostScope(
         effectiveHostScopeFilter,
@@ -3937,7 +3952,6 @@ function WorkspaceBrowserContent({
         updateHostScopeFilter(nextFilter);
       }
     }
-    if (reveal && section) actions.setSectionExpanded(section, true);
     setActivityViewOpen(false);
     setRevealSessionId(reveal ? sessionId : undefined);
     setQuery("");
@@ -3955,11 +3969,16 @@ function WorkspaceBrowserContent({
     }
     setRevealSessionId((current) => (current === sessionId ? undefined : current));
   };
-  useEffect(() => {
-    if (normalizedQuery !== "" || (revealSessionId && !revealTarget(revealSessionId).visible)) {
+  useLayoutEffect(() => {
+    if (!revealSessionId) return;
+    // Resolve placement after a cross-host search has widened the sidebar scope.
+    const { visible, section } = revealTarget(revealSessionId);
+    if (normalizedQuery !== "" || !visible) {
       setRevealSessionId(undefined);
+    } else if (section && !sectionExpanded(sectionExpansion, section)) {
+      actions.setSectionExpanded(section, true);
     }
-  }, [normalizedQuery, revealSessionId, revealTarget]);
+  }, [normalizedQuery, revealSessionId, revealTarget, sectionExpansion, actions]);
 
   // Rail search = expand + land in the search box: the flag arms before the
   // expand request; once the shell flips wide the input mounts and takes focus.

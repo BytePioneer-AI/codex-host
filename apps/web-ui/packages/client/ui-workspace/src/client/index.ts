@@ -134,8 +134,7 @@ import {
   runningSubagentsInThreadSubtree,
 } from "./thread-tree-catalog.ts";
 
-export { sidebarActionsFor, type SidebarItems } from "./sidebar-items.ts";
-export { StashMark } from "./rows/sidebar-actions.tsx";
+export type { SidebarItems } from "./sidebar-items.ts";
 export { ReferenceSessionMenuItem } from "./session-actions/ReferenceSession.tsx";
 export type {
   SessionCreationFailureReason,

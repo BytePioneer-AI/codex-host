@@ -354,7 +354,7 @@ describe("installRendererHandoffControl", () => {
                 reason: "Send started",
               },
             ],
-            watchRebindFailures: [{ message: "Watch store unavailable" }],
+            watchRebindFailures: [{ id: "write-error", message: "Watch store unavailable" }],
           };
         }),
       inspectThread: vi.fn(async ({ threadId }): Promise<ThreadInspection> =>
@@ -448,6 +448,11 @@ describe("installRendererHandoffControl", () => {
       });
       expect(document.querySelector("dialog")).toBeNull();
       expect(dom.shell.textContent).toContain("子任务通知已转移 0 项，投递中 1 项，失败 1 项。");
+      const details = dom.shell.querySelector("details");
+      expect(details?.textContent).toContain("started");
+      expect(details?.textContent).toContain("Send started");
+      expect(details?.textContent).toContain("write-error");
+      expect(details?.textContent).toContain("Watch store unavailable");
       expect(dom.shell.textContent).not.toContain("这段工作已交接给");
       expect(dom.shell.textContent).toContain("上下文交回");
       expect(dom.shell.querySelector("pre")?.textContent).toBe(preview.handoffReturn.preview);

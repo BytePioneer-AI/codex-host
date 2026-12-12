@@ -231,6 +231,14 @@ export function watchRendererHandoffReturn(input: {
     ]
       .filter(Boolean)
       .join("\n");
+    const watchDetails = [
+      ...(inFlightWatches ?? []).map(({ id, reason }) => [text.handbackWatchInFlight, id, reason]),
+      ...(watchRebindFailures ?? []).map(({ id, threadId, message }) => [
+        text.handbackWatchFailed,
+        id ?? threadId,
+        message,
+      ]),
+    ].map((parts) => parts.filter(Boolean).join(" · "));
     const signature = JSON.stringify([
       locale,
       head,
@@ -241,6 +249,7 @@ export function watchRendererHandoffReturn(input: {
       received?.createdAtMs,
       received?.sourceThreadId,
       status,
+      watchDetails,
     ]);
     if (signature !== rendered) {
       rendered = signature;
@@ -293,7 +302,22 @@ export function watchRendererHandoffReturn(input: {
           ),
         );
       }
-      if (status) panel.append(h(document, "div", { role: "status" }, status));
+      if (status) {
+        const summary = h(document, "span", { role: "status" }, status);
+        if (watchDetails.length) {
+          panel.append(
+            h(
+              document,
+              "details",
+              {},
+              h(document, "summary", {}, summary),
+              h(document, "ul", {}, ...watchDetails.map((row) => h(document, "li", {}, row))),
+            ),
+          );
+        } else {
+          panel.append(summary);
+        }
+      }
     }
     if (composer?.isConnected && panel.nextElementSibling !== composer) composer.before(panel);
   };

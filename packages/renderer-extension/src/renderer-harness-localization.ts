@@ -48,6 +48,8 @@ export interface RendererHarnessMessages {
   readonly handbackRebind: string;
   readonly handbackRebindWatches: string;
   readonly handbackWatchResult: (moved: number, inFlight: number, failed: number) => string;
+  readonly handbackWatchInFlight: string;
+  readonly handbackWatchFailed: string;
   readonly handbackBanner: (title: string, agent: string) => string;
   readonly handbackSent: (title: string) => string;
   readonly handbackTurns: (included: number, omitted: number, legs?: number) => string;
@@ -98,6 +100,8 @@ const ENGLISH_HARNESS_MESSAGES: RendererHarnessMessages = Object.freeze({
   handbackRebindWatches: "Also move running child-task notifications here",
   handbackWatchResult: (moved: number, inFlight: number, failed: number) =>
     `Notifications moved: ${moved} · In flight: ${inFlight} · Failed: ${failed}`,
+  handbackWatchInFlight: "In flight",
+  handbackWatchFailed: "Transfer failed",
   handbackBanner: (title: string, agent: string) =>
     `This work was handed off to “${title}”${agent ? ` (${agent})` : ""}`,
   handbackSent: (title: string) => `Returned to “${title}”`,
@@ -155,6 +159,8 @@ const CHINESE_HARNESS_MESSAGES: RendererHarnessMessages = Object.freeze({
   handbackRebindWatches: "同时把仍在运行的子任务通知转给此对话",
   handbackWatchResult: (moved: number, inFlight: number, failed: number) =>
     `子任务通知已转移 ${moved} 项，投递中 ${inFlight} 项，失败 ${failed} 项。`,
+  handbackWatchInFlight: "投递中",
+  handbackWatchFailed: "转移失败",
   handbackBanner: (title: string, agent: string) =>
     `这段工作已交接给「${title}」${agent ? `（${agent}）` : ""}`,
   handbackSent: (title: string) => `已交回「${title}」`,

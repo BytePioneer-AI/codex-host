@@ -174,6 +174,15 @@ export class HandoffNotices {
     await this.#checkpoint(terminal, !!beforePublish);
   }
 
+  async pruneHistory(id: string) {
+    const record = this.#settling.get(id);
+    if (record?.state !== "undeliverable") return this.store?.remove(id);
+    // Keep the terminal operation on disk until its refusal marker is gone.
+    delete record.message;
+    delete record.mailDelivered;
+    await this.#checkpoint(record);
+  }
+
   async retry() {
     const history = await this.#checkAdopted();
     for (const record of this.#settling.values())
@@ -202,7 +211,14 @@ export class HandoffNotices {
       this.diagnose(error);
       return;
     }
-    if (record.mailDelivered) await this.store?.remove(record.id).catch(this.diagnose);
+    if (record.mailDelivered || record.message === undefined) {
+      try {
+        await this.store?.remove(record.id);
+      } catch (error) {
+        this.diagnose(error);
+        if (record.message === undefined) return;
+      }
+    }
     this.#settling.delete(record.id);
   }
 
@@ -264,8 +280,9 @@ export class HandoffNotices {
         notice.mailDelivered ||
         this.#receipts.get(notice.threadId)?.handoffNoticeReceipt === notice.id
       ) {
-        if (notice.state === "undeliverable") history.push(notice);
-        else notice.mailDelivered = true;
+        if (notice.state === "undeliverable") {
+          if (notice.message !== undefined) history.push(notice);
+        } else notice.mailDelivered = true;
         this.#settling.set(notice.id, notice);
       } else this.active.set(notice.threadId, notice);
     }

@@ -2256,6 +2256,8 @@ export class DelegationWatchService {
     if (watch.barrier) {
       watch.barrier.record.deliveryState = "delivered";
       void this.#saveSet(watch.barrier.record).catch(this.#diagnose);
+    } else if (watch.handoffNotice && watch.state === "undeliverable") {
+      void this.#enqueue(() => this.#handoffNotices.pruneHistory(watch.id)).catch(() => {});
     } else void this.#write((store) => store.remove(watch.id));
   }
 

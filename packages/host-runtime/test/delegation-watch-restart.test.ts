@@ -461,45 +461,81 @@ describe("DelegationWatchService across a Host Runtime restart", () => {
     },
   );
 
-  it("retries cleanup of a retired notice's rejection marker after restart", async () => {
-    const store = memoryStore();
-    const notices = new HandoffNotices(store, () => {});
-    const op = "finished-after-refusal";
-    await notices.register("source", "target", op);
-    const note = notices.active.get("source")!;
-    await notices.dispatch(note, () => true);
-    const save = store.save.bind(store);
-    store.save = async (record) => {
-      if (record.id === op && !record.delivering) throw new Error("notice file locked");
-      await save(record);
-    };
-    await notices.rejected(note);
-    const marker = [...store.records.values()].find((r) => r.handoffNoticeRetry === op)!;
-    store.save = save;
-    const remove = store.remove.bind(store);
-    let locked = true;
-    store.remove = async (id) => {
-      if (id === marker.id && locked) throw new Error("retry marker locked");
-      await remove(id);
-    };
-    // The terminal payload and receipt survive the failure to remove their older refusal marker.
-    await notices.settle(note, "Terminal delivery outcome");
-    expect(store.records.get(op)?.state).toBe("undeliverable");
-    expect([...store.records.values()].some((r) => r.handoffNoticeReceipt === op)).toBe(true);
-    expect(store.records.has(marker.id)).toBe(true);
-    const fake = runtime({ source: { status: "completed" } });
-    const watches = service(fake, store);
-    try {
-      await vi.advanceTimersByTimeAsync(POLL_MS);
-      locked = false;
-      await vi.advanceTimersByTimeAsync(2 * POLL_MS);
-      expect(store.records.has(marker.id)).toBe(false);
+  it.each([false, true])(
+    "retries cleanup of a retired notice's rejection marker after restart (history trimmed: %s)",
+    async (trimHistory) => {
+      const store = memoryStore();
+      const notices = new HandoffNotices(store, () => {});
+      const op = "finished-after-refusal";
+      await notices.register("source", "target", op);
+      const note = notices.active.get("source")!;
+      await notices.dispatch(note, () => true);
+      const save = store.save.bind(store);
+      store.save = async (record) => {
+        if (record.id === op && !record.delivering) throw new Error("notice file locked");
+        await save(record);
+      };
+      await notices.rejected(note);
+      const marker = [...store.records.values()].find((r) => r.handoffNoticeRetry === op)!;
+      store.save = save;
+      const remove = store.remove.bind(store);
+      let locked = true;
+      store.remove = async (id) => {
+        if (id === marker.id && locked) throw new Error("retry marker locked");
+        await remove(id);
+      };
+      // The terminal payload and receipt survive the failure to remove their older refusal marker.
+      await notices.settle(note, "Terminal delivery outcome");
       expect(store.records.get(op)?.state).toBe("undeliverable");
-      expect(fake.sent).toEqual([]);
-    } finally {
-      watches.close();
-    }
-  });
+      expect([...store.records.values()].some((r) => r.handoffNoticeReceipt === op)).toBe(true);
+      expect(store.records.has(marker.id)).toBe(true);
+      const children = Array.from({ length: trimHistory ? 50 : 0 }, (_, i) => `history-${i}`);
+      const fake = runtime({
+        source: { status: "completed" },
+        ...Object.fromEntries(children.map((id) => [id, { status: "running" }])),
+      });
+      let watches = service(fake, store);
+      try {
+        if (trimHistory) {
+          for (const id of children)
+            await watches.watch({ threadId: id, notifyThreadId: "source", timeoutMs: 60_000 });
+          fake.send.mockRejectedValue(new Error("Acknowledgement lost"));
+          for (const id of children) fake.update(id, { status: "completed" });
+          watches.nudge();
+          await vi.advanceTimersByTimeAsync(1);
+          const recent = (await watches.watches()).watches;
+          expect(recent.map((w) => w.threadId).sort()).toEqual([...children].sort());
+          expect(recent.every((w) => w.state === "undeliverable")).toBe(true);
+          watches.close();
+          watches = service(fake, store);
+        }
+        await vi.advanceTimersByTimeAsync(POLL_MS);
+        if (trimHistory) {
+          expect(store.records.get(op)).toMatchObject({
+            state: "undeliverable",
+            handoffNotice: true,
+          });
+          expect(store.records.get(op)).not.toHaveProperty("message");
+          expect((await watches.watches()).watches).toHaveLength(50);
+        }
+        locked = false;
+        await vi.advanceTimersByTimeAsync(2 * POLL_MS);
+        expect(store.records.has(marker.id)).toBe(false);
+        if (trimHistory) {
+          expect(store.records.has(op)).toBe(false);
+          expect((await watches.watches()).watches.map((w) => w.threadId).sort()).toEqual(
+            [...children].sort(),
+          );
+          expect(
+            fake.send.mock.calls.every(([input]) => !input.message.includes("thread://target")),
+          ).toBe(true);
+        } else expect(store.records.get(op)?.state).toBe("undeliverable");
+        expect(fake.sent).toEqual([]);
+      } finally {
+        watches.close();
+      }
+    },
+  );
 
   it("uses a terminal receipt held by another Runtime when a handback is restored or registered again", async () => {
     const store = memoryStore();

@@ -166,7 +166,7 @@ import { AccountRateLimits } from "./codex-runtime/account-rate-limits.js";
 import { nativeQueuePauseReason } from "./native-queued-input.js";
 import { NativeAccountObserver } from "./native-account-observer.js";
 import { nativeThreadSupportsReferences } from "./native-thread-reference-capability.js";
-import { normalizeDesktopTitleMcp } from "./native-title-mcp.js";
+import { configuredMcpServerNames, normalizeDesktopTitleMcp } from "./native-title-mcp.js";
 import {
   THREAD_REFERENCE_SOURCE_HOST_PARAM,
   threadReferenceSourceHost,
@@ -4024,7 +4024,21 @@ export class AppServerHost {
       const options = isRecord(request.params)
         ? this.#observedSessionUsage.requestOptions(request.method, request.params)
         : null;
-      const titleParams = normalizeDesktopTitleMcp(request.method, request.params);
+      let titleParams = normalizeDesktopTitleMcp(request.method, request.params);
+      if (titleParams) {
+        const cwd =
+          isRecord(request.params) && typeof request.params.cwd === "string" && request.params.cwd
+            ? request.params.cwd
+            : undefined;
+        const configResponse = await this.#requestOfficial("config/read", {
+          includeLayers: false,
+          ...(cwd ? { cwd } : {}),
+        }).catch(() => undefined);
+        const configuredServers = configuredMcpServerNames(configResponse);
+        if (configuredServers) {
+          titleParams = normalizeDesktopTitleMcp(request.method, request.params, configuredServers);
+        }
+      }
       if (options || titleParams) {
         const original = parseJsonFrame(frame);
         if (isRecord(original))

@@ -675,7 +675,9 @@ export interface AppServerHostOptions {
   consoleOpener?: HostConsoleOpener;
   webOpener?: HostWebOpener;
   desktopShellOpener?: HostDesktopShellOpener;
-  handoffNotifications?(source: string, target: string): Promise<void>;
+  handoffNotifications?(source: string, target: string, operationId?: string): Promise<void>;
+  /** Remote Control connections sharing the same Mapping Store receive its handoff changes. */
+  handoffObservers?: Set<ClientChannelEvents>;
   watchRebindRegistry?: Pick<DelegationControlRegistry, "beginWatchRebind" | "previewWatchRebind">;
   onDelegationApi?: (api: DelegationControlRegistration) => (() => void) | undefined;
   /** Shared by all Hosts of one runtime; defaults to the bundled snapshot only. */
@@ -2081,10 +2083,13 @@ export class AppServerHost {
               extractGroupTurnCompletion(turn),
             );
         });
+    const handoffObservers = options.handoffObservers ?? new Set<ClientChannelEvents>();
+    handoffObservers.add(this.clientEvents);
     this.#handoffReturns = new ThreadHandoffReturns({
       repository: this.#repository,
       groups: this.#groups,
       reservations: this.#officialRuntimeScope.owner.handoffReservations,
+      isArchiving: (id) => this.#officialRuntimeScope.owner.isArchiving(id),
       local: (id) => this.#hasLocalThread(id),
       history: (id, cutoffMs) => this.#readHandoffReturnHistory(id, cutoffMs),
       children: (id) => this.#handoffChildren(id),
@@ -2138,7 +2143,10 @@ export class AppServerHost {
           return record.lastHandoffInjection?.groupPosition;
         }
       },
-      changed: (id) => this.clientEvents.changed(id, "codexhost/thread/tree/changed"),
+      changed: (id) => {
+        for (const observer of handoffObservers)
+          observer.changed(id, "codexhost/thread/tree/changed");
+      },
       ...(options.watchRebindRegistry ? { watchRebindRegistry: options.watchRebindRegistry } : {}),
       ...(options.handoffNotifications ? { notify: options.handoffNotifications } : {}),
       diagnose: (error) => this.#diagnose(error),
@@ -2538,6 +2546,7 @@ export class AppServerHost {
   close(): void {
     if (this.#closeRequested) return;
     this.#closeRequested = true;
+    this.#options.handoffObservers?.delete(this.clientEvents);
     this.#releaseExtensionActivity();
     clearTimeout(this.#sectionReconcileTimer);
     if (!this.#options.hostExtensions) void this.hostExtensions?.close();
@@ -2898,6 +2907,7 @@ export class AppServerHost {
       this.#remoteGroupMembers.close();
       this.#groups.close();
       this.#unsubscribeGroupTurns();
+      this.#options.handoffObservers?.delete(this.clientEvents);
       clearTimeout(this.#sectionReconcileTimer);
       this.#skills?.dispose();
       this.#unwatchRoles?.();
@@ -3176,7 +3186,9 @@ export class AppServerHost {
       return handleHostExtensionRequest(this.hostExtensions, method, input);
     if (isProductTelemetryMethod(method))
       return handleProductTelemetryClientRequest(this.#options.productTelemetry, method, input);
-    return this.#client.handleClientRequest(method, input);
+    const release = this.#officialRuntimeScope.owner.trackArchive(method, input);
+    const reply = this.#client.handleClientRequest(method, input);
+    return release ? reply.finally(release) : reply;
   }
 
   /** Absolute, bounded state; capture fields and delivery cursor without yielding.
@@ -3453,6 +3465,7 @@ export class AppServerHost {
    * through {@link #dispatchDesktopReply} keeps its own guard.
    */
   async #guardReply(request: JsonRpcRequest, run: () => Promise<void>): Promise<void> {
+    const release = this.#officialRuntimeScope.owner.trackArchive(request.method, request.params);
     const guard = { answered: false };
     let guards = this.#replyGuards.get(request.id);
     if (!guards) {
@@ -3470,6 +3483,7 @@ export class AppServerHost {
           .catch((writeError: unknown) => this.#diagnose(writeError));
       }
     } finally {
+      release?.();
       guards.delete(guard);
       if (guards.size === 0) this.#replyGuards.delete(request.id);
     }

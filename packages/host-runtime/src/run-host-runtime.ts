@@ -14,6 +14,7 @@ import {
   defaultDelegationWatchSetDirectory,
 } from "./delegation-watch-set-store.js";
 import { AppServerHost, officialEnvironment } from "./app-server-host.js";
+import type { ClientChannelEvents } from "./client-channel-events.js";
 import { prepareLocalCodex } from "./native-account-host.js";
 import { SingleNativeCodexAccount } from "./account/codex-account-control.js";
 import { OfficialRuntimeScope } from "./codex-runtime/official-runtime-scope.js";
@@ -559,6 +560,7 @@ export async function runHostRuntime(input: {
           try {
             await mappingStore.initialize();
             const common = {
+              handoffObservers: new Set<ClientChannelEvents>(),
               watchRebindRegistry: registry,
               harnessEnablementWritable: false,
               stockCodexPath,

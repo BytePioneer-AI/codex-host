@@ -60,6 +60,7 @@ interface ReturnHost {
   repository: ExternalThreadRepository;
   groups: GroupRoomHost;
   reservations: Map<string, Promise<void>>;
+  isArchiving?(id: HostThreadId): boolean;
   local(threadId: HostThreadId): Promise<boolean>;
   history(threadId: HostThreadId, cutoffMs?: number): Promise<ReturnHistory>;
   children(threadId: HostThreadId): Promise<HandoffChild[]>;
@@ -282,6 +283,14 @@ export class ThreadHandoffReturns {
     watches?: WatchRebindGuard,
   ): Promise<ThreadHandoffReturnResult> {
     const { sourceThreadId, targetThreadId } = params;
+    const checkArchives = () => {
+      if (this.host.isArchiving?.(sourceThreadId) || this.host.isArchiving?.(targetThreadId))
+        throw new DelegationControlError(
+          "THREAD_BUSY",
+          "A Thread is being archived. Retry after the archive finishes.",
+        );
+    };
+    checkArchives();
     const release = await this.host.groups.beginGroupHandoffGuard({
       sourceThreadId,
       rebindGroupMembers: params.rebindGroupMembers === true,
@@ -334,6 +343,7 @@ export class ThreadHandoffReturns {
       const { handoffReturn } = preview;
       let handbackInjection: number | undefined;
       const reservations = this.host.reservations;
+      checkArchives();
       if ([...cutoffs.keys()].some((id) => reservations.has(id)))
         throw new DelegationControlError("THREAD_BUSY", "A handback is already in progress.");
       const released = Promise.withResolvers<void>();

@@ -99,6 +99,7 @@ const RESUME_FIELDS = new Set([
 export class OfficialRuntimeOwner {
   /** Shared with Desktop, Web, and delegation admissions while a handback commits. */
   readonly handoffReservations = new Map<string, Promise<void>>();
+  readonly #archiving = new Set<{ threadId: string }>();
   readonly gate: OfficialWorkGate;
   readonly #factory: () => OwnedOfficialBackend;
   readonly #diagnosticOutput: Writable;
@@ -139,6 +140,33 @@ export class OfficialRuntimeOwner {
     return [...this.#clients].some((client) =>
       [...client.pendingTurnStarts].some((pending) => pending.threadId === threadId),
     );
+  }
+
+  /** Covers routing and persistence as well as native archives still awaiting a reply. */
+  trackArchive(method: string, params: unknown): (() => void) | undefined {
+    if (method !== "thread/archive" || !object(params) || typeof params.threadId !== "string")
+      return;
+    const claim = { threadId: params.threadId };
+    this.#archiving.add(claim);
+    return () => {
+      this.#archiving.delete(claim);
+    };
+  }
+
+  isArchiving(threadId: string): boolean {
+    for (const claim of this.#archiving) if (claim.threadId === threadId) return true;
+    return false;
+  }
+
+  #admit(method: string, params: JsonObject): () => void {
+    const finish = this.gate.admit();
+    const release = this.trackArchive(method, params);
+    return release
+      ? () => {
+          release();
+          finish();
+        }
+      : finish;
   }
 
   get activeThreadIds(): readonly string[] {
@@ -473,7 +501,7 @@ export class OfficialRuntimeOwner {
     waitForReply = false,
   ): Promise<JsonObject> {
     this.#checkMethod(method);
-    const finish = this.gate.admit();
+    const finish = this.#admit(method, params);
     const turnStart =
       method === "turn/start" && typeof params.threadId === "string"
         ? { threadId: params.threadId, completedTurnIds: new Set<string>() }
@@ -522,7 +550,7 @@ export class OfficialRuntimeOwner {
     const method = value.method;
     const params = object(value.params) ? value.params : {};
     this.#checkMethod(method);
-    const finish = this.gate.admit();
+    const finish = this.#admit(method, params);
     const turnStart =
       method === "turn/start" && typeof params.threadId === "string"
         ? { threadId: params.threadId, completedTurnIds: new Set<string>() }

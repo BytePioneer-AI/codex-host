@@ -290,6 +290,7 @@ export function createFixture(
     /** Adapters without Fake Session state, e.g. a real plugin used by an integration test. */
     additionalAdapters?: ReadonlyMap<ExternalHarnessId, HarnessAdapter>;
     mappingStore?: AppServerHostOptions["mappingStore"];
+    handoffObservers?: AppServerHostOptions["handoffObservers"];
     mappingStoreDirectory?: string;
     closeMappingStoreOnExit?: boolean;
     desktopOutput?: PassThrough;
@@ -401,6 +402,7 @@ export function createFixture(
     ...(options.accountControl ? { accountControl: options.accountControl } : {}),
     ...(options.officialRuntimeScope ? { officialRuntimeScope: options.officialRuntimeScope } : {}),
     ...(options.watchRebindRegistry ? { watchRebindRegistry: options.watchRebindRegistry } : {}),
+    ...(options.handoffObservers ? { handoffObservers: options.handoffObservers } : {}),
     ...(options.onDelegationApi ? { onDelegationApi: options.onDelegationApi } : {}),
     ...(options.onCreateRequestRoute ? { onCreateRequestRoute: options.onCreateRequestRoute } : {}),
   });

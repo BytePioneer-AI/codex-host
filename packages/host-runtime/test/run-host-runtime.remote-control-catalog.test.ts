@@ -128,6 +128,8 @@ it("shares the Remote Control catalog and handback mailbox with attached session
     }),
   ).toBe(0);
   expect(state.hosts).toHaveLength(2);
+  expect(state.hosts[0]?.handoffObservers).toBeInstanceOf(Set);
+  expect(state.hosts[1]?.handoffObservers).toBe(state.hosts[0]?.handoffObservers);
   expect(state.notices).toEqual([expect.stringContaining("thread://recipient")]);
   for (const host of state.hosts) {
     expect(host.mappingStore).toBe(state.store);

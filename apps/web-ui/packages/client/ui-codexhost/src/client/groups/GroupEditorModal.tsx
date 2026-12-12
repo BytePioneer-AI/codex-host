@@ -61,6 +61,7 @@ import {
   reconcileDefaultHighestPermissionModes,
 } from "./group-editor-permissions.ts";
 import { PLAIN_HARNESS_ACCENT, resolveAccentHex, RoleBezelAvatar } from "./GroupAvatarStack.tsx";
+import type { GroupCreateSeed } from "./store-core.ts";
 import { useImeGuard } from "./ime-guard.ts";
 import { useGroupMemberPermissionModes } from "./use-group-member-permission-modes.ts";
 import css from "./GroupEditorModal.module.css";
@@ -91,6 +92,7 @@ export interface GroupEditorModalProps {
   readonly open: boolean;
   readonly mode: "create" | "add-member";
   readonly existingRoom?: GroupRoom | undefined;
+  readonly createSeed?: GroupCreateSeed | null;
   readonly rolesStore: HostObservable<RolesPageStoreState>;
   readonly loadRoles: () => Promise<readonly AgentRole[]>;
   readonly harnessCatalog: HostObservable<RolesPageCatalogState>;
@@ -209,6 +211,7 @@ function GroupEditorModalContent({
   open,
   mode,
   existingRoom,
+  createSeed,
   rolesStore,
   loadRoles,
   harnessCatalog,
@@ -339,26 +342,41 @@ function GroupEditorModalContent({
     if (!isRemoteRoom) {
       void loadRoles().catch(() => undefined);
     }
-    setTitle("");
+    setTitle(createSeed?.title ?? "");
     setDefaultCwd(
       mode === "add-member" && existingRoom
         ? existingRoom.defaultCwd
-        : defaultLocalCwd(workspacesSnapshot, sessionsSnapshot),
+        : (createSeed?.defaultCwd ?? defaultLocalCwd(workspacesSnapshot, sessionsSnapshot)),
     );
     setTab(isRemoteRoom ? "roles" : roleState.roles.length > 0 ? "roles" : "harnesses");
     setSearch("");
-    setSelected([]);
-    setLeaderModeEnabled(false);
-    setLeaderDraftKey(null);
+    const members: DraftMember[] =
+      createSeed?.members.map(({ roleSlug, roleSnapshot, displayName, harnessId }) => ({
+        key: `draft-${String(++draftSeq)}`,
+        kind: roleSlug ? "role" : "harness",
+        roleSlug,
+        roleAvatar: roleSnapshot?.avatar,
+        roleAccent: roleSnapshot?.accentColor,
+        harnessId,
+        defaultName: displayName,
+        displayName,
+        // A copy must not inherit a prior Session's permissions or worktree.
+        permissionTouched: true,
+        worktree: false,
+      })) ?? [];
+    const leaderKey = createSeed ? members[createSeed.leaderIndex]?.key : undefined;
+    setSelected(members);
+    setLeaderModeEnabled(leaderKey !== undefined);
+    setLeaderDraftKey(leaderKey ?? null);
     setSubmitting(false);
     setError(null);
     setExistingVisibleLimit(60);
     setLoadingMoreExisting(false);
     setRemoteHits({ query: "", loading: false, items: [] });
     requestedSummaryIdsRef.current.clear();
-    userTouchedWorkspaceRef.current = false;
+    userTouchedWorkspaceRef.current = createSeed !== null && createSeed !== undefined;
     // eslint-disable-next-line react-hooks/exhaustive-deps -- intentionally reset only on open transition
-  }, [open, mode, existingRoom?.roomId, remoteHostId]);
+  }, [open, mode, existingRoom?.roomId, remoteHostId, createSeed]);
 
   // Load target remote Peer's Harness & Model catalog when adding members to a remote room.
   useEffect(() => {
@@ -996,9 +1014,9 @@ function GroupEditorModalContent({
         await onCreateRoom({
           ...(trimmedTitle.length > 0 ? { title: trimmedTitle } : {}),
           ...(trimmedCwd.length > 0 ? { defaultCwd: trimmedCwd } : {}),
-          unmentionedPolicy: "none",
-          allowAgentMentions: true,
-          maxAgentHops: DEFAULT_GROUP_MAX_AGENT_HOPS,
+          unmentionedPolicy: createSeed?.unmentionedPolicy ?? "none",
+          allowAgentMentions: createSeed?.allowAgentMentions ?? true,
+          maxAgentHops: createSeed?.maxAgentHops ?? DEFAULT_GROUP_MAX_AGENT_HOPS,
           ...(leaderIndex >= 0 ? { leaderMemberIndex: leaderIndex } : {}),
           members: memberInputs,
         });

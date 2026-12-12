@@ -40,7 +40,7 @@ import {
   resolveSessionGroupPrefixRoom,
   SessionGroupPrefix,
 } from "../src/client/groups/SessionGroupPrefix.tsx";
-import { GroupStore, mergeRoomSnapshot } from "../src/client/groups/store.ts";
+import { GroupStore, GroupStoreCore, mergeRoomSnapshot } from "../src/client/groups/store.ts";
 
 function makeRoom(
   roomId: string,
@@ -107,6 +107,63 @@ function makeGroupStore(
   });
   return groupStore;
 }
+
+describe("copy group configuration", () => {
+  it("prefills an editable seed with fresh member definitions and the surviving leader", () => {
+    const source = makeRoom(
+      "old-room",
+      "Design Sync",
+      [
+        { memberId: "retired", threadId: "old-removed", status: "removed" },
+        { memberId: "leader", threadId: "old-leader" },
+        { memberId: "reviewer", threadId: "old-reviewer" },
+      ],
+      { leaderMemberId: "leader", allowAgentMentions: false, maxAgentHops: 20, relayHopLimit: 0 },
+    );
+    source.members[2]!.roleSlug = "reviewer";
+    const store = makeGroupStore([source]);
+
+    store.openCreateModal(source);
+    expect(store.store.getSnapshot().createModalOpen).toBe(true);
+    expect(store.store.getSnapshot().createSeed).toEqual({
+      title: "Design Sync",
+      defaultCwd: "/workspace/demo",
+      leaderIndex: 0,
+      unmentionedPolicy: "none",
+      allowAgentMentions: false,
+      maxAgentHops: 0,
+      members: [
+        { displayName: "leader", harnessId: "claude-code" },
+        { displayName: "reviewer", harnessId: "claude-code", roleSlug: "reviewer" },
+      ],
+    });
+    store.closeCreateModal();
+    store.openCreateModal();
+    expect(store.store.getSnapshot().createSeed).toBeNull();
+  });
+
+  it("does not reuse a projectless room's generated workspace or copy a remote room locally", () => {
+    const source = makeRoom("room-a", "Projectless", [{ memberId: "a", threadId: "old-a" }], {
+      projectlessWorkspace: { workspaceRoot: "/generated", outputDirectory: "/generated/output" },
+      defaultCwd: "/generated",
+    });
+    // The Web shell instantiates Core directly, before attaching the lazy chat runtime.
+    const store = new GroupStoreCore({
+      selectGroupPanel: () => {},
+      closeGroupPanelIfActive: () => {},
+      openNativeThread: () => {},
+      isGroupPanelActive: () => false,
+      markMemberSessionsRead: () => {},
+    });
+
+    store.openCreateModal(source);
+    expect(store.store.getSnapshot().createSeed?.defaultCwd).toBe("");
+    store.closeCreateModal();
+    store.openCreateModal({ ...source, remote: { hostId: "remote-a", displayName: "Remote" } });
+    expect(store.store.getSnapshot().createModalOpen).toBe(false);
+    expect(store.store.getSnapshot().createSeed).toBeNull();
+  });
+});
 
 describe("SessionGroupPrefix", () => {
   it("renders data-group-room-id matching each room and distinguishes same-title groups", () => {

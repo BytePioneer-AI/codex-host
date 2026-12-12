@@ -5,6 +5,7 @@ import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/c
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { HostObservable, PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import {
+  IconCopyOutlineRegular,
   IconEditOutlineRegular,
   IconEllipsisOutlineRegular,
   IconPinFillRegular,
@@ -210,6 +211,17 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
           >
             {t("row.rename")}
           </MenuItemButton>
+          {!room.remote && (
+            <MenuItemButton
+              icon={<IconCopyOutlineRegular size={14} />}
+              onSelect={() => {
+                setMenuOpen(false);
+                groupStore.openCreateModal(room);
+              }}
+            >
+              {t("row.copyConfiguration")}
+            </MenuItemButton>
+          )}
           <MenuItemButton
             separatorBefore
             danger

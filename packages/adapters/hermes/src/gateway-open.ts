@@ -133,8 +133,7 @@ export async function openGatewaySession(
         input.kind === "fork" ? { checkpoint: input.checkpoint } : { rollbackLastTurn: true },
       );
     }
-    // Use explicit native routes for named endpoints; all other choices retain
-    // the Gateway's model-only resolution.
+    // Explicit routes keep the provider separate from the literal model name.
     const response = await transport.request(
       nativeRef ? "session.resume" : "session.create",
       // Canonical wire (hermes-gateway-v1, CanonicalCreateParams/CanonicalResumeParams):

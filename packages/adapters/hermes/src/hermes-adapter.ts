@@ -48,6 +48,7 @@ export interface HermesAdapterOptions {
   commandTimeoutMs?: number;
 }
 const IMPORT_TIMEOUT_MS = 20_000;
+const HERMES_GOOGLE_PROVIDER_ID = "google-ai-ultra";
 
 export class HermesAdapter implements HarnessAdapter {
   readonly normalizeStoredModelRef = normalizeStoredHermesModelRef;
@@ -160,6 +161,11 @@ export class HermesAdapter implements HarnessAdapter {
     environment: NodeJS.ProcessEnv,
   ): Promise<HermesGatewayModelSelection | undefined> {
     if (!modelId.includes(":")) return undefined;
+    // Hermes rewrites a qualified Google pick to google-ai-ultra/<model>.
+    // Its explicit provider route preserves the literal Gemini model name.
+    const googlePrefix = `${HERMES_GOOGLE_PROVIDER_ID}:`;
+    if (modelId.startsWith(googlePrefix) && modelId.length > googlePrefix.length)
+      return { provider: HERMES_GOOGLE_PROVIDER_ID, model: modelId.slice(googlePrefix.length) };
     const base = this.#effectiveEnvironment();
     const sameProfile = [
       "HOME",

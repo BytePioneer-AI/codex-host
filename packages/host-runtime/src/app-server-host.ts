@@ -8,8 +8,11 @@ import {
 } from "./shared-delegation.js";
 import { threadDelegationEnvironment } from "./bearer-token.js";
 import {
+  THREAD_QUESTIONS_UPDATED_METHOD,
   THREAD_QUESTION_RESPOND_METHOD,
   threadQuestionsListParamsSchema,
+  threadQuestionsPendingParamsSchema,
+  threadQuestionsUpdatedParamsSchema,
   threadQuestionRespondParamsSchema,
   DELEGATION_READ_METHOD,
   THREAD_REFERENCE_CONTEXT_CAPABILITY_METHOD,
@@ -286,6 +289,7 @@ import { settleExternalOutputFailure } from "./external-output-failure.js";
 import { SessionImportRequests } from "./session-import-requests.js";
 import {
   sharedQuestion,
+  summarizeSharedQuestion,
   usesSharedQuestionCard,
   validateSharedQuestionResponse,
 } from "./shared-question.js";
@@ -445,6 +449,7 @@ import {
   hasOpenDetachedItems,
   projectedTurn,
   waitForTurnResponse,
+  type ExternalThreadActiveFlag,
   type ExternalThreadStatus,
   type ProjectedTurn,
 } from "./external-turn-projection.js";
@@ -2120,8 +2125,8 @@ export class AppServerHost {
         this.#resolveDesktopApproval(interactionId, thread),
       resolveDesktopQuestion: (interactionId, thread) =>
         this.#resolveDesktopQuestion(interactionId, thread),
-      retireSharedQuestions: (thread, turnId, preserveDetached) =>
-        this.#retireSharedQuestions(thread, turnId, preserveDetached),
+      retireSharedQuestions: (thread, turnId, preserveDetached, syncStatus) =>
+        this.#retireSharedQuestions(thread, turnId, preserveDetached, syncStatus),
       closeTurnQuestions: (thread, turnId, preserveDetached) =>
         this.#closeTurnQuestions(thread, turnId, preserveDetached),
       setThreadStatus: (thread, status) => this.#setThreadStatus(thread, status),
@@ -2301,6 +2306,7 @@ export class AppServerHost {
       confirmThreadArchived: (request) => this.#confirmThreadArchived(request),
       inspectThreadSteering: (request) => this.#inspectThreadSteering(request),
       handleSharedQuestionRequest: (request) => this.#handleSharedQuestionRequest(request),
+      handleSharedQuestionsPending: (request) => this.#handleSharedQuestionsPending(request),
       selectThreadModel: (request) => this.#selectThreadModel(request),
       selectThreadThinking: (request) => this.#selectThreadThinking(request),
       selectThreadPermissionMode: (request) => this.#selectThreadPermissionMode(request),
@@ -5774,7 +5780,12 @@ export class AppServerHost {
       ...(sharedThreads ? { sharedThreads } : {}),
       runtimeFor: (threadId) => {
         const thread = this.#externalRuntime.get(threadId);
-        return thread ? { running: this.#threadStatusActive(thread) } : null;
+        if (!thread) return null;
+        const running = this.#threadStatusActive(thread);
+        return {
+          running,
+          ...(running ? { activeFlags: this.#activeFlagsForThread(thread) } : {}),
+        };
       },
       requestOfficialPage: async (params) =>
         officialThreadListPageFromResponse(await this.#requestOfficial("thread/list", params)),
@@ -6308,14 +6319,15 @@ export class AppServerHost {
     const subagentStatus = this.#subagentThreadStatuses.get(threadId);
     if (subagentStatus) return { running: subagentStatus === "active" };
     const thread = this.#externalRuntime.get(threadId);
-    return thread
-      ? {
-          running: this.#threadStatusActive(thread),
-          hasSubmittedTurn:
-            !thread.unsubmittedPrewarm &&
-            (thread.activeTurnId !== null || thread.projectedTerminalTurnId !== null),
-        }
-      : null;
+    if (!thread) return null;
+    const running = this.#threadStatusActive(thread);
+    return {
+      running,
+      ...(running ? { activeFlags: this.#activeFlagsForThread(thread) } : {}),
+      hasSubmittedTurn:
+        !thread.unsubmittedPrewarm &&
+        (thread.activeTurnId !== null || thread.projectedTerminalTurnId !== null),
+    };
   }
 
   async #sectionThreadCatalog(
@@ -7105,11 +7117,13 @@ export class AppServerHost {
   }
 
   #syncLoadedExternalThread(thread: ExternalThread, record: StoredThreadRecordV1): JsonObject {
+    const running = this.#threadStatusActive(thread);
     const projected = externalThreadValue({
       record,
       turns: [],
       sessionId: thread.sessionId,
-      running: this.#threadStatusActive(thread),
+      running,
+      ...(running ? { activeFlags: this.#activeFlagsForThread(thread) } : {}),
     });
     thread.record = record;
     thread.thread = { ...thread.thread, ...projected, turns: thread.thread.turns ?? [] };
@@ -8574,6 +8588,7 @@ export class AppServerHost {
           turns: thread.turns,
           sessionId: thread.sessionId,
           running: this.#threadStatusActive(thread),
+          activeFlags: this.#activeFlagsForThread(thread),
         });
         // Resume restores the saved selection, so an unsaved change must not
         // be reported as a completed selection.
@@ -8598,6 +8613,7 @@ export class AppServerHost {
           turns: thread.turns,
           sessionId: thread.sessionId,
           running: this.#threadStatusActive(thread),
+          activeFlags: this.#activeFlagsForThread(thread),
         });
         await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(projected) }));
         this.clientEvents.changed(thread.id, "thread/settings/updated");
@@ -8739,6 +8755,7 @@ export class AppServerHost {
               turns: thread.turns,
               sessionId: thread.sessionId,
               running: this.#threadStatusActive(thread),
+              activeFlags: this.#activeFlagsForThread(thread),
             });
           }
         }
@@ -8893,6 +8910,7 @@ export class AppServerHost {
               turns: thread.turns,
               sessionId: thread.sessionId,
               running: this.#threadStatusActive(thread),
+              activeFlags: this.#activeFlagsForThread(thread),
             });
           }
         }
@@ -9010,6 +9028,7 @@ export class AppServerHost {
             turns: thread.turns,
             sessionId: thread.sessionId,
             running: this.#threadStatusActive(thread),
+            activeFlags: this.#activeFlagsForThread(thread),
           });
         }
         return;
@@ -9057,6 +9076,7 @@ export class AppServerHost {
           turns: thread.turns,
           sessionId: thread.sessionId,
           running: this.#threadStatusActive(thread),
+          activeFlags: this.#activeFlagsForThread(thread),
         });
       }
       return;
@@ -9092,6 +9112,7 @@ export class AppServerHost {
       turns: thread.turns,
       sessionId: thread.sessionId,
       running: this.#threadStatusActive(thread),
+      activeFlags: this.#activeFlagsForThread(thread),
     });
   }
 
@@ -11634,6 +11655,11 @@ export class AppServerHost {
           await this.#publishExternalQueue(thread.id);
         }
       }
+      // Clean EOF while idle with a detached-owner shared question must still retire
+      // the question so Desktop clears its indicator/alert and idle release is not blocked.
+      if (!this.#closeRequested) {
+        await this.#retireSharedQuestions(thread);
+      }
     }
   }
 
@@ -11965,7 +11991,7 @@ export class AppServerHost {
       return;
     }
     if (event.type === "session.faulted") {
-      this.#retireSharedQuestions(thread);
+      await this.#retireSharedQuestions(thread);
       this.#externalSteering.fault(thread.id, new Error(event.error.message));
       thread.stateObserver.fault(new Error(event.error.message));
       this.#externalRuntime.markSessionUnavailable(thread);
@@ -12170,6 +12196,7 @@ export class AppServerHost {
         turns: child.turns,
         sessionId: child.sessionId,
         running: child.running,
+        activeFlags: this.#activeFlagsForThread(child),
       });
     }
     if (status === "idle" && previousStatus === "active") {
@@ -12316,10 +12343,18 @@ export class AppServerHost {
       if (pending.thread === thread)
         await this.#resolveDesktopApproval(pending.interaction.interactionId, thread);
     }
-    for (const pending of [...this.#pendingDesktopQuestions.values()]) {
-      if (pending.thread === thread)
+    let retiredShared = false;
+    for (const [requestId, pending] of [...this.#pendingDesktopQuestions.entries()]) {
+      if (pending.thread !== thread) continue;
+      if (pending.shared) {
+        if (pending.timeout) clearTimeout(pending.timeout);
+        this.#pendingDesktopQuestions.delete(requestId);
+        retiredShared = true;
+      } else {
         await this.#resolveDesktopQuestion(pending.interaction.interactionId, thread);
+      }
     }
+    if (retiredShared) await this.#notifySharedQuestionsChanged(thread, false);
     await this.#questions.closeWhere((request) => request.threadId === thread.id);
   }
 
@@ -12347,12 +12382,14 @@ export class AppServerHost {
     return requestId;
   }
 
-  #retireSharedQuestions(
+  async #retireSharedQuestions(
     thread: ExternalThread,
     turnId?: HostTurnId,
     preserveDetached = false,
-  ): void {
-    for (const pending of [...this.#pendingDesktopQuestions.values()]) {
+    syncStatus = false,
+  ): Promise<void> {
+    let retired = false;
+    for (const [requestId, pending] of [...this.#pendingDesktopQuestions.entries()]) {
       if (
         pending.shared &&
         pending.thread === thread &&
@@ -12364,9 +12401,12 @@ export class AppServerHost {
           this.#hasOpenDetachedQuestionOwner(thread, pending.interaction)
         )
           continue;
-        this.#retireDesktopQuestion(pending.interaction.interactionId, thread);
+        if (pending.timeout) clearTimeout(pending.timeout);
+        this.#pendingDesktopQuestions.delete(requestId);
+        retired = true;
       }
     }
+    if (retired) await this.#notifySharedQuestionsChanged(thread, syncStatus);
   }
 
   async #closeTurnQuestions(
@@ -12397,6 +12437,105 @@ export class AppServerHost {
     );
   }
 
+  #pendingSharedQuestionsForThread(thread: ExternalThread): PendingDesktopQuestion[] {
+    if (thread.sessionUnavailable || this.#externalRuntime.idleRelease.failure(thread)) return [];
+    const now = Date.now();
+    return [...this.#pendingDesktopQuestions.values()].filter(
+      (pending) =>
+        pending.shared &&
+        pending.thread === thread &&
+        (pending.interaction.turnId === thread.activeTurnId ||
+          this.#hasOpenDetachedQuestionOwner(thread, pending.interaction)) &&
+        (!Number.isFinite(Date.parse(pending.interaction.expiresAt ?? "")) ||
+          Date.parse(pending.interaction.expiresAt ?? "") > now),
+    );
+  }
+
+  #activeFlagsForThread(thread: ExternalThread): ExternalThreadActiveFlag[] {
+    return this.#pendingSharedQuestionsForThread(thread).length > 0 ? ["waitingOnUserInput"] : [];
+  }
+
+  #sharedQuestionsUpdatedPayload(thread: ExternalThread) {
+    const title =
+      (typeof thread.thread.name === "string" && thread.thread.name.trim()) ||
+      thread.record.title?.trim() ||
+      undefined;
+    return threadQuestionsUpdatedParamsSchema.parse({
+      threadId: thread.id,
+      ...(title ? { threadTitle: title } : {}),
+      questions: this.#pendingSharedQuestionsForThread(thread).map((pending) =>
+        summarizeSharedQuestion(pending.interaction),
+      ),
+    });
+  }
+
+  async #notifySharedQuestionsChanged(thread: ExternalThread, syncStatus = true): Promise<void> {
+    this.clientEvents.changed(thread.id, THREAD_QUESTIONS_UPDATED_METHOD);
+    const payload = this.#sharedQuestionsUpdatedPayload(thread);
+    try {
+      await this.#writer.json({
+        method: THREAD_QUESTIONS_UPDATED_METHOD,
+        params: jsonValueSchema.parse(payload),
+      });
+      if (!syncStatus || !this.#threadStatusActive(thread)) return;
+      // Recompute flags after awaiting writer backpressure so an expired/retired question
+      // cannot re-apply a stale waitingOnUserInput flag.
+      const nextFlags = this.#activeFlagsForThread(thread);
+      const currentStatus = thread.thread.status;
+      const currentFlags =
+        isRecord(currentStatus) &&
+        currentStatus.type === "active" &&
+        Array.isArray(currentStatus.activeFlags)
+          ? currentStatus.activeFlags
+          : null;
+      if (
+        !currentFlags ||
+        currentFlags.length !== nextFlags.length ||
+        currentFlags.some((flag, index) => flag !== nextFlags[index])
+      ) {
+        await this.#setThreadStatus(thread, { type: "active", activeFlags: nextFlags });
+      }
+    } catch (error) {
+      // Desktop alert/status delivery is best-effort and must not fail accepted answers
+      // or block expiry cancellation when the Desktop stdout stream has closed.
+      this.#diagnose(error);
+    }
+  }
+
+  async #handleSharedQuestionsPending(request: JsonRpcRequest): Promise<void> {
+    const parsed = threadQuestionsPendingParamsSchema.safeParse(request.params ?? {});
+    if (!parsed.success) {
+      await this.#writer.json(rpcError(request, -32602, "Invalid pending Questions params"));
+      return;
+    }
+    const threads = [];
+    const seenThreadIds = new Set<string>();
+    for (const thread of this.#externalRuntime.values()) {
+      const payload = this.#sharedQuestionsUpdatedPayload(thread);
+      if (payload.questions.length > 0) {
+        threads.push(payload);
+        seenThreadIds.add(payload.threadId);
+      }
+    }
+    if (this.#options.sharedThreads) {
+      try {
+        for (const peerEntry of await this.#options.sharedThreads.pendingSharedQuestions()) {
+          if (peerEntry.questions.length > 0 && !seenThreadIds.has(peerEntry.threadId)) {
+            threads.push(peerEntry);
+            seenThreadIds.add(peerEntry.threadId);
+          }
+        }
+      } catch (error) {
+        this.#diagnose(error);
+        await this.#writer.json(
+          rpcError(request, -32081, "Shared pending Questions snapshot is unavailable"),
+        );
+        return;
+      }
+    }
+    await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse({ threads }) }));
+  }
+
   async #handleSharedQuestionRequest(request: JsonRpcRequest): Promise<void> {
     const responding = request.method === THREAD_QUESTION_RESPOND_METHOD;
     const parsed = (
@@ -12408,21 +12547,9 @@ export class AppServerHost {
     }
     const { threadId } = parsed.data;
     const thread = this.#externalRuntime.get(threadId);
-    const pendingQuestions = () =>
-      [...this.#pendingDesktopQuestions.values()].filter(
-        (pending) =>
-          pending.shared &&
-          pending.thread === thread &&
-          (pending.interaction.turnId === thread?.activeTurnId ||
-            this.#hasOpenDetachedQuestionOwner(thread, pending.interaction)) &&
-          (!Number.isFinite(Date.parse(pending.interaction.expiresAt ?? "")) ||
-            Date.parse(pending.interaction.expiresAt ?? "") > Date.now()),
-      );
+    const pendingQuestions = () => (thread ? this.#pendingSharedQuestionsForThread(thread) : []);
     if (!responding) {
-      const questions =
-        thread && !thread.sessionUnavailable && !this.#externalRuntime.idleRelease.failure(thread)
-          ? pendingQuestions().map((pending) => sharedQuestion(pending.interaction))
-          : [];
+      const questions = pendingQuestions().map((pending) => sharedQuestion(pending.interaction));
       await this.#writer.json(
         rpcEnvelope(request, { result: jsonValueSchema.parse({ questions }) }),
       );
@@ -12462,16 +12589,16 @@ export class AppServerHost {
           });
         } catch (error) {
           // Delivery is ambiguous; never permit a second write of the same answer.
-          this.#retireDesktopQuestion(pending.interaction.interactionId, thread);
+          await this.#retireDesktopQuestion(pending.interaction.interactionId, thread);
           throw error;
         }
         if (!result.ok) {
           pending.responding = false;
           if (result.error.code === "invalidState")
-            this.#retireDesktopQuestion(pending.interaction.interactionId, thread);
+            await this.#retireDesktopQuestion(pending.interaction.interactionId, thread);
           throw new Error(result.error.message);
         }
-        this.#retireDesktopQuestion(pending.interaction.interactionId, thread);
+        await this.#retireDesktopQuestion(pending.interaction.interactionId, thread);
         await this.#writer.json(rpcEnvelope(request, { result: { accepted: true } }));
       });
     } catch (error) {
@@ -12528,7 +12655,7 @@ export class AppServerHost {
       }
       this.#pendingDesktopQuestions.set(requestId, pending);
       // Multi-select groups have one owner/surface; never also publish a native single-choice card.
-      this.clientEvents.changed(thread.id, "codexhost/thread/questions/updated");
+      await this.#notifySharedQuestionsChanged(thread, true);
       return;
     }
     this.#questions.register({
@@ -12668,28 +12795,33 @@ export class AppServerHost {
     });
   }
 
-  #retireDesktopQuestion(interactionId: HostInteractionId, thread: ExternalThread): void {
+  async #retireDesktopQuestion(
+    interactionId: HostInteractionId,
+    thread: ExternalThread,
+  ): Promise<void> {
+    let retiredShared = false;
     for (const [requestId, pending] of this.#pendingDesktopQuestions) {
       if (pending.thread !== thread || pending.interaction.interactionId !== interactionId)
         continue;
       if (pending.timeout) clearTimeout(pending.timeout);
       this.#pendingDesktopQuestions.delete(requestId);
-      if (pending.shared)
-        this.clientEvents.changed(thread.id, "codexhost/thread/questions/updated");
+      if (pending.shared) retiredShared = true;
     }
+    if (retiredShared) await this.#notifySharedQuestionsChanged(thread, true);
   }
 
   async #resolveDesktopQuestion(
     interactionId: HostInteractionId,
     thread: ExternalThread,
   ): Promise<void> {
+    let resolvedShared = false;
     for (const [requestId, pending] of this.#pendingDesktopQuestions) {
       if (pending.thread !== thread || pending.interaction.interactionId !== interactionId)
         continue;
       if (pending.timeout) clearTimeout(pending.timeout);
       this.#pendingDesktopQuestions.delete(requestId);
       if (pending.shared) {
-        this.clientEvents.changed(thread.id, "codexhost/thread/questions/updated");
+        resolvedShared = true;
         continue;
       }
       await this.#writer.json({
@@ -12697,6 +12829,7 @@ export class AppServerHost {
         params: { threadId: pending.thread.id, requestId },
       });
     }
+    if (resolvedShared) await this.#notifySharedQuestionsChanged(thread, true);
   }
 
   #allocateQuestionRequestId(): HostQuestionRequestId {
@@ -12709,13 +12842,22 @@ export class AppServerHost {
   }
 
   async #setThreadStatus(thread: ExternalThread, status: ExternalThreadStatus): Promise<void> {
-    thread.thread.status = status;
+    const effective: ExternalThreadStatus =
+      status.type === "active"
+        ? {
+            type: "active",
+            activeFlags: [
+              ...new Set([...status.activeFlags, ...this.#activeFlagsForThread(thread)]),
+            ],
+          }
+        : status;
+    thread.thread.status = effective;
     await this.#writer.json({
       method: "thread/status/changed",
       emittedAtMs: Date.now(),
-      params: { threadId: thread.id, status },
+      params: { threadId: thread.id, status: effective },
     });
-    if (status.type === "idle") this.#notifyThreadIdle(thread.id);
+    if (effective.type === "idle") this.#notifyThreadIdle(thread.id);
   }
 
   #latestCompletedTurnId(thread: ExternalThread): HostTurnId | null {

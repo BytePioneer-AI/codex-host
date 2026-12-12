@@ -239,7 +239,9 @@ export function ModelSelect({
   );
   const effortLabel =
     reasoning === undefined
-      ? state.retainedEffort
+      ? currentChoice === undefined
+        ? state.retainedEffort
+        : undefined
       : (effortChoices.find((level) => level.effort === effectiveEffort)?.label ?? effectiveEffort);
   const { pending } = state;
   const busy = pending !== null;

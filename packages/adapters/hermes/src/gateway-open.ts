@@ -4,6 +4,7 @@ import type { OpenSessionInput, HarnessSessionCapabilities } from "@codexhost/ha
 import {
   harnessPermissionModeCatalogSchema,
   nativeSessionRefSchema,
+  type HarnessThinkingOption,
   type NativeSessionRef,
 } from "@codexhost/shared-contracts";
 import { type HermesGatewayTransport, gatewayString, gatewayRecord } from "./gateway-transport.js";
@@ -69,6 +70,7 @@ export async function openGatewaySession(
   onSettle: (session: HermesSession) => void,
   inheritedPermissionMode?: string,
   resolveGatewayModel?: HermesGatewayModelResolver,
+  resolveThinkingOptions?: (modelId: string) => HarnessThinkingOption[] | undefined,
 ): Promise<HermesSession> {
   const source =
     input.kind === "create" ? null : input.kind === "resume" ? input.nativeRef : input.sourceRef;
@@ -216,6 +218,7 @@ export async function openGatewaySession(
       open,
       onSettle,
       watchNativeTitle: (publish) => bridge.watchTitle(publish),
+      ...(resolveThinkingOptions ? { resolveThinkingOptions } : {}),
     });
   } catch (error) {
     await transport.close().catch(() => undefined);

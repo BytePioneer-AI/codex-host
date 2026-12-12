@@ -2,7 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { HermesAdapter } from "../src/hermes-adapter.js";
 import * as nativeSessions from "../src/gateway-session-list.js";
 import { HermesGatewayTransport } from "../src/gateway-transport.js";
-import { harnessModelRefSchema, nativeSessionRefSchema } from "@codexhost/shared-contracts";
+import {
+  harnessConfigurationStateSchema,
+  harnessModelRefSchema,
+  harnessThinkingOptionIdSchema,
+  nativeSessionRefSchema,
+} from "@codexhost/shared-contracts";
 import * as gatewayOpen from "../src/gateway-open.js";
 import * as inventory from "../src/hermes-inventory.js";
 import { HermesGatewayHistory } from "../src/gateway-history.js";
@@ -119,6 +124,140 @@ describe("Hermes Gateway-only chat routing", () => {
       const opened = await adapter.open({ kind: "create", cwd, model: ref });
       if (!opened.ok) throw new Error(opened.error.message);
       expect(opened.value.initialState.effectiveModel).toEqual(ref);
+    } finally {
+      await adapter.close();
+    }
+  });
+
+  it("narrows live availableThinkingOptions on open and model.select to the target model's efforts", async () => {
+    const neon = harnessModelRefSchema.parse({ id: "google-ai-ultra:gemini-4-neon" });
+    const carbon = harnessModelRefSchema.parse({ id: "google-ai-ultra:gemini-4-carbon" });
+    const fixed = harnessModelRefSchema.parse({ id: "strict:fixed" });
+    vi.spyOn(inventory, "readHermesModelInventory").mockResolvedValue({
+      currentModelId: neon.id,
+      models: [
+        {
+          modelId: neon.id,
+          label: "gemini-4-neon",
+          provider: "Google AI Ultra plan",
+          reasoningEfforts: ["low", "medium", "high", "xhigh"],
+        },
+        {
+          modelId: carbon.id,
+          label: "gemini-4-carbon",
+          provider: "Google AI Ultra plan",
+          reasoningEfforts: ["low", "medium", "high"],
+        },
+        {
+          modelId: fixed.id,
+          label: "fixed",
+          provider: "Strict",
+          reasoningEfforts: [],
+        },
+      ],
+    });
+    vi.spyOn(HermesGatewayTransport, "probe").mockResolvedValue("/supported/python");
+    vi.spyOn(HermesGatewayTransport.prototype, "prepareSession").mockResolvedValue();
+    vi.spyOn(HermesGatewayTransport.prototype, "start").mockResolvedValue();
+    vi.spyOn(HermesGatewayTransport.prototype, "close").mockResolvedValue();
+    const cwd = process.cwd();
+    let revision = 0;
+    let currentReasoning = "xhigh";
+    vi.spyOn(HermesGatewayTransport.prototype, "request").mockImplementation(
+      async (method, params) => {
+        if (method === "session.create")
+          return {
+            session_id: "runtime",
+            stored_session_id: "saved",
+            revision,
+            execution_generation: 0,
+            info: { cwd, provider: "google-ai-ultra", model: "gemini-4-neon" },
+          };
+        if (method === "session.mutate") {
+          const payload = params.payload as { model: string; provider?: string };
+          revision += 1;
+          return {
+            model: payload.model,
+            provider: payload.provider ?? "",
+            revision,
+            execution_generation: 0,
+          };
+        }
+        if (method === "config.set" && params.key === "reasoning") {
+          currentReasoning = String(params.value);
+          return { value: currentReasoning };
+        }
+        if (method === "config.get" && params.key === "reasoning")
+          return { value: currentReasoning };
+        return {};
+      },
+    );
+    const adapter = new HermesAdapter({ command: process.execPath });
+    try {
+      expect((await adapter.inspect()).status).toBe("ready");
+      const opened = await adapter.open({ kind: "create", cwd, model: neon });
+      if (!opened.ok) throw new Error(opened.error.message);
+      const session = opened.value;
+      const stateEvents: Array<Record<string, unknown>> = [];
+      const drain = (async () => {
+        for await (const output of session.outputs) {
+          if (output.kind === "event" && output.event.type === "session.state.changed")
+            stateEvents.push(output.event.state as Record<string, unknown>);
+        }
+      })();
+      try {
+        expect(session.initialState.availableThinkingOptions?.map(({ id }) => id)).toEqual([
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+        ]);
+        expect(session.initialState.effectiveThinkingOptionId).toBe("xhigh");
+
+        expect(await session.execute({ type: "model.select", model: carbon })).toEqual({
+          ok: true,
+          value: { completed: true },
+        });
+        await vi.waitFor(() => expect(stateEvents).toHaveLength(1));
+        const afterCarbon = harnessConfigurationStateSchema.parse({
+          effectiveModel: stateEvents[0]!.effectiveModel,
+          resolvedModelLabel: stateEvents[0]!.resolvedModelLabel,
+          availableThinkingOptions: stateEvents[0]!.availableThinkingOptions,
+          ...(stateEvents[0]!.effectiveThinkingOptionId
+            ? { effectiveThinkingOptionId: stateEvents[0]!.effectiveThinkingOptionId }
+            : {}),
+        });
+        expect(afterCarbon.availableThinkingOptions?.map(({ id }) => id)).toEqual([
+          "low",
+          "medium",
+          "high",
+        ]);
+        expect(afterCarbon.effectiveThinkingOptionId).toBeUndefined();
+
+        expect(
+          await session.execute({
+            type: "thinking.select",
+            thinkingOptionId: harnessThinkingOptionIdSchema.parse("xhigh"),
+          }),
+        ).toMatchObject({ ok: false, error: { code: "invalidRequest" } });
+        expect(
+          await session.execute({
+            type: "thinking.select",
+            thinkingOptionId: harnessThinkingOptionIdSchema.parse("high"),
+          }),
+        ).toEqual({ ok: true, value: { completed: true } });
+
+        expect(await session.execute({ type: "model.select", model: fixed })).toEqual({
+          ok: true,
+          value: { completed: true },
+        });
+        await vi.waitFor(() => expect(stateEvents).toHaveLength(3));
+        expect(stateEvents[2]!.availableThinkingOptions).toEqual([]);
+        expect(stateEvents[2]!.effectiveThinkingOptionId).toBeUndefined();
+      } finally {
+        await session.close();
+        await drain;
+      }
     } finally {
       await adapter.close();
     }

@@ -11,7 +11,11 @@ import type {
   InspectHarnessInput,
   OpenSessionInput,
 } from "@codexhost/harness-adapter";
-import { harnessIdSchema, type HarnessId } from "@codexhost/shared-contracts";
+import {
+  harnessIdSchema,
+  type HarnessId,
+  type HarnessThinkingOption,
+} from "@codexhost/shared-contracts";
 import { HermesTransportError } from "./hermes-transport.js";
 import type { HermesSessionListOptions } from "./gateway-session-list.js";
 import {
@@ -31,7 +35,10 @@ import { GatewayTransportPool, startGatewayTransport } from "./gateway-transport
 import type { HermesPythonRuntime } from "./hermes-runtime.js";
 import { HermesGatewayHistoryError } from "./gateway-history.js";
 import { normalizeStoredHermesModelRef } from "./hermes-models.js";
-import { hermesGatewayThinkingOptions } from "./gateway-session-transport.js";
+import {
+  hermesGatewayThinkingOptions,
+  hermesThinkingOptionsForEfforts,
+} from "./gateway-session-transport.js";
 import type { HarnessUsageStatisticsCapability } from "@codexhost/harness-adapter";
 import { createHermesUsageStatistics } from "./usage-statistics.js";
 import {
@@ -102,10 +109,9 @@ export class HermesAdapter implements HarnessAdapter {
             label,
             ...(Array.isArray(reasoningEfforts)
               ? {
-                  supportedThinkingOptionIds: [...new Set(reasoningEfforts)].flatMap((value) => {
-                    const option = hermesGatewayThinkingOptions.find(({ id }) => id === value);
-                    return option ? [option.id] : [];
-                  }),
+                  supportedThinkingOptionIds: hermesThinkingOptionsForEfforts(reasoningEfforts).map(
+                    ({ id }) => id,
+                  ),
                 }
               : {}),
           })),
@@ -192,6 +198,32 @@ export class HermesAdapter implements HarnessAdapter {
     )
       throw new HermesInventoryError("Hermes Model matches multiple Provider routes");
     return selection;
+  }
+
+  #thinkingOptionsForModel(modelId: string): HarnessThinkingOption[] | undefined {
+    const models = this.#lastInventory?.models;
+    if (!models) return undefined;
+    const matches = models.filter(
+      (row) =>
+        row.available !== false &&
+        (row.modelId === modelId || row.modelIdAliases?.includes(modelId)),
+    );
+    const first = matches[0];
+    if (!first || !Array.isArray(first.reasoningEfforts)) return undefined;
+    const resolved = hermesThinkingOptionsForEfforts(first.reasoningEfforts);
+    const key = resolved.map(({ id }) => id).join(",");
+    if (
+      matches.some(
+        (row) =>
+          !Array.isArray(row.reasoningEfforts) ||
+          hermesThinkingOptionsForEfforts(row.reasoningEfforts)
+            .map(({ id }) => id)
+            .join(",") !== key,
+      )
+    ) {
+      return undefined;
+    }
+    return resolved;
   }
 
   async open(input: OpenSessionInput): Promise<HarnessResult<HarnessSession>> {
@@ -311,6 +343,7 @@ export class HermesAdapter implements HarnessAdapter {
         },
         inheritedMode,
         (modelId) => this.#gatewayModelSelection(modelId, environment),
+        (modelId) => this.#thinkingOptionsForModel(modelId),
       );
       if (this.#closed) {
         await session.close();

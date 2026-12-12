@@ -55,4 +55,6 @@ export interface RemoteWorkspaceDialogFace {
   readonly listLocalDirectory?: (path?: string, signal?: AbortSignal) => Promise<DirectoryListing>;
   readonly createLocalDirectory?: (path: string, name: string) => Promise<string>;
   readonly startLocalSession?: (workspaceId: WorkspaceId) => void;
+  /** Open a no-project draft on a remote peer; its first send lets the peer allocate a directory. */
+  readonly startRemoteProjectlessSession?: (hostId: string) => Promise<void>;
 }

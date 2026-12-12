@@ -592,6 +592,7 @@ export class PeerHostClient {
             supportsPeerPairing: capabilities?.peerPairing === 1,
             supportsSshPeerPairing: capabilities?.sshPeerPairing === 1,
             supportsSelfUpdate: capabilities?.selfUpdate === 1,
+            supportsProjectlessWorkspaces: capabilities?.projectlessWorkspaces === 1,
             supportsRelayV2: capabilities?.relayV2 === 1,
           }
         : {}),
@@ -1387,8 +1388,17 @@ export class PeerHostClient {
       case "create":
         return rpc("thread/start", { cwd: op.cwd, historyMode: "paginated" });
       case "startSelected": {
+        if ((op.cwd === undefined) === (op.projectlessWorkspace === undefined))
+          throw new RpcError("remote/invalid-request", "Choose a remote project or no project.");
+        if (op.projectlessWorkspace && this.manifest?.capabilities?.projectlessWorkspaces !== 1)
+          throw new RpcError(
+            "remote/unsupported",
+            "Update CodexHost on the remote peer to start without a project.",
+          );
         const result = (await rpc("thread/start", {
-          cwd: op.cwd,
+          ...(op.cwd !== undefined
+            ? { cwd: op.cwd }
+            : { projectlessWorkspace: op.projectlessWorkspace }),
           historyMode: "paginated",
           model: op.model,
           ...(op.roleSlug ? { roleSlug: op.roleSlug } : {}),
@@ -1396,6 +1406,21 @@ export class PeerHostClient {
           ...(op.permissionModeId ? { permissions: op.permissionModeId } : {}),
           ...(op.serviceTier ? { serviceTier: op.serviceTier } : {}),
           ...(op.reasoningEffort ? { config: { model_reasoning_effort: op.reasoningEffort } } : {}),
+        }).catch((error: unknown) => {
+          // The Host rejects a failed directory allocation before it creates the Thread.
+          if (
+            op.projectlessWorkspace &&
+            error instanceof RpcError &&
+            error.code === "remote/request-failed" &&
+            "hostCode" in error.details &&
+            error.details.hostCode === c.PROJECTLESS_WORKSPACE_ALLOCATION_ERROR_CODE &&
+            error.message.startsWith(c.PROJECTLESS_WORKSPACE_ALLOCATION_ERROR_PREFIX)
+          )
+            throw new RpcError(error.code, error.message, {
+              ...error.details,
+              threadNotCreated: true,
+            });
+          throw error;
         })) as { thread: { id: string } };
         const owner = (await rpc("codexhost/thread/inspect", { threadId: result.thread.id })) as {
           owner?: string;

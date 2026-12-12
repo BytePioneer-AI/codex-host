@@ -92,6 +92,7 @@ export function RemoteWorkspaceDialog({
   listLocalDirectory,
   createLocalDirectory,
   startLocalSession,
+  startRemoteProjectlessSession,
   t,
 }: Props): ReactNode {
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
@@ -117,6 +118,7 @@ export function RemoteWorkspaceDialog({
   const [browsing, setBrowsing] = useState(false);
   const [browserInitialPath, setBrowserInitialPath] = useState<string | undefined>(undefined);
   const [browserCandidatePath, setBrowserCandidatePath] = useState("");
+  const [projectless, setProjectless] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -164,6 +166,7 @@ export function RemoteWorkspaceDialog({
     setBrowsing(false);
     setBrowserInitialPath(undefined);
     setBrowserCandidatePath("");
+    setProjectless(false);
     setSubmitError(null);
     setSectionMoveErrorToast(false);
     setSelectedHost(
@@ -215,6 +218,11 @@ export function RemoteWorkspaceDialog({
   const isLocal = selectedHost === LOCAL_HOST_TARGET;
   const isRemotePeerConnected =
     activePeer !== null && activePeer.enabled && activePeer.state === "connected";
+  const canStartProjectless =
+    startRemoteProjectlessSession !== undefined &&
+    !isLocal &&
+    isRemotePeerConnected &&
+    activePeer?.supportsProjectlessWorkspaces === true;
   const isWaitingForInitialPeer = !isLocal && activePeer === null && peersLoading;
   const isRemotePeerOffline = !isLocal && !isWaitingForInitialPeer && !isRemotePeerConnected;
   const canBrowseActiveHost = isLocal ? listLocalDirectory !== undefined : isRemotePeerConnected;
@@ -291,6 +299,7 @@ export function RemoteWorkspaceDialog({
     setSelectedPath("");
     setBrowserInitialPath(undefined);
     setBrowserCandidatePath("");
+    setProjectless(false);
     setSubmitError(null);
     setSectionMoveErrorToast(false);
     const nextPeer =
@@ -310,6 +319,7 @@ export function RemoteWorkspaceDialog({
     if (!canBrowseActiveHost || submitting) return;
     setSubmitError(null);
     setSectionMoveErrorToast(false);
+    setProjectless(false);
     setBrowserInitialPath(startPath || undefined);
     setBrowsing(true);
   };
@@ -318,6 +328,7 @@ export function RemoteWorkspaceDialog({
     setSelectedPath(path);
     setBrowserCandidatePath(path);
     setBrowsing(false);
+    setProjectless(false);
     setSubmitError(null);
     setSectionMoveErrorToast(false);
   };
@@ -326,18 +337,19 @@ export function RemoteWorkspaceDialog({
     !submitting &&
     !isRemotePeerOffline &&
     !isWaitingForInitialPeer &&
-    effectivePath.trim() !== "" &&
+    (projectless || effectivePath.trim() !== "") &&
     !localNameConflict;
 
   const handleSubmit = async (): Promise<void> => {
-    const targetPath = effectivePath.trim();
-    if (!canSubmit || targetPath === "") return;
+    if (!canSubmit) return;
     const customTitle = nameDraft.trim();
     setSubmitting(true);
     setSubmitError(null);
     setSectionMoveErrorToast(false);
     try {
       if (isLocal) {
+        const targetPath = effectivePath.trim();
+        if (targetPath === "") return;
         const outcome = await createLocalWorkspaceWithTitle(
           workspaces,
           targetPath,
@@ -357,6 +369,16 @@ export function RemoteWorkspaceDialog({
       }
 
       if (activePeer === null) return;
+      if (projectless) {
+        if (!canStartProjectless || startRemoteProjectlessSession === undefined) return;
+        // No project is registered: the draft opens now and the peer allocates its directory
+        // when the first message starts the Thread.
+        await startRemoteProjectlessSession(activePeer.hostId);
+        controller.close();
+        return;
+      }
+
+      const targetPath = effectivePath.trim();
       const created = await remotePeersApi.createWorkspace({
         peerId: activePeer.peerId,
         path: targetPath,
@@ -521,43 +543,45 @@ export function RemoteWorkspaceDialog({
       </div>
 
       <div className={css.body}>
-        <div className={css.nameFieldGroup}>
-          <label htmlFor={nameInputId} className={css.srOnly}>
-            {t("createWorkspace.nameLabel")}
-          </label>
-          <div className={clsx(css.nameInputBox, localNameConflict && css.nameInputBoxError)}>
-            <span className={css.nameInputIconSlot} aria-hidden="true">
-              <IconFolderCloseRegular size={16} />
-            </span>
-            <input
-              id={nameInputId}
-              type="text"
-              className={css.nameInput}
-              data-modal-autofocus=""
-              value={nameDraft}
-              disabled={submitting}
-              maxLength={255}
-              placeholder={namePlaceholder}
-              onChange={(event) => {
-                setNameDraft(event.target.value);
-                setSubmitError(null);
-                setSectionMoveErrorToast(false);
-              }}
-              onCompositionStart={() => {
-                nameComposingRef.current = true;
-              }}
-              onCompositionEnd={() => {
-                nameComposingRef.current = false;
-              }}
-              onKeyDown={handleNameKeyDown}
-            />
+        {!projectless && (
+          <div className={css.nameFieldGroup}>
+            <label htmlFor={nameInputId} className={css.srOnly}>
+              {t("createWorkspace.nameLabel")}
+            </label>
+            <div className={clsx(css.nameInputBox, localNameConflict && css.nameInputBoxError)}>
+              <span className={css.nameInputIconSlot} aria-hidden="true">
+                <IconFolderCloseRegular size={16} />
+              </span>
+              <input
+                id={nameInputId}
+                type="text"
+                className={css.nameInput}
+                data-modal-autofocus=""
+                value={nameDraft}
+                disabled={submitting}
+                maxLength={255}
+                placeholder={namePlaceholder}
+                onChange={(event) => {
+                  setNameDraft(event.target.value);
+                  setSubmitError(null);
+                  setSectionMoveErrorToast(false);
+                }}
+                onCompositionStart={() => {
+                  nameComposingRef.current = true;
+                }}
+                onCompositionEnd={() => {
+                  nameComposingRef.current = false;
+                }}
+                onKeyDown={handleNameKeyDown}
+              />
+            </div>
+            {localNameConflict && (
+              <p className={css.fieldError} role="alert">
+                {t("createWorkspace.error.duplicateName", { name: nameDraft.trim() })}
+              </p>
+            )}
           </div>
-          {localNameConflict && (
-            <p className={css.fieldError} role="alert">
-              {t("createWorkspace.error.duplicateName", { name: nameDraft.trim() })}
-            </p>
-          )}
-        </div>
+        )}
 
         <div className={css.sourceSection}>
           <div className={css.sectionLabel}>{t("createWorkspace.sourceFolder")}</div>
@@ -675,6 +699,19 @@ export function RemoteWorkspaceDialog({
                   </div>
                 </div>
               </div>
+            ) : projectless ? (
+              <div className={css.emptyCardBody}>
+                {renderHostSwitcher(false)}
+                <p className={css.offlineDesc}>{t("createWorkspace.projectlessSelected")}</p>
+                <button
+                  type="button"
+                  className={`${css.cardLinkBtn} ${css.chooseFolderBtn}`}
+                  disabled={submitting}
+                  onClick={() => setProjectless(false)}
+                >
+                  {t("createWorkspace.chooseFolderInstead")}
+                </button>
+              </div>
             ) : (
               <div className={css.emptyCardBody}>
                 {renderHostSwitcher(false)}
@@ -691,6 +728,17 @@ export function RemoteWorkspaceDialog({
                   </button>
                 ) : (
                   <p className={css.offlineDesc}>{t("createWorkspace.localBrowseUnavailable")}</p>
+                )}
+                {canStartProjectless && (
+                  <button
+                    type="button"
+                    className={css.projectlessOption}
+                    disabled={submitting}
+                    data-create-workspace-projectless=""
+                    onClick={() => setProjectless(true)}
+                  >
+                    {t("createWorkspace.startWithoutFolder")}
+                  </button>
                 )}
               </div>
             )}
@@ -731,7 +779,11 @@ export function RemoteWorkspaceDialog({
           data-create-workspace-submit=""
           onClick={() => void handleSubmit()}
         >
-          {submitting ? t("createWorkspace.creating") : t("createWorkspace.submit")}
+          {submitting
+            ? t("createWorkspace.creating")
+            : projectless
+              ? t("createWorkspace.submitProjectless")
+              : t("createWorkspace.submit")}
         </Button>
       </div>
     </Modal>

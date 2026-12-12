@@ -21,6 +21,7 @@ import {
   RELAY_MIGRATION_PROGRESS_EVENT,
   RELAY_V2_READY_EVENT,
   REMOTE_PEERS_CHANGED_EVENT,
+  remotePeerWorkspaceId,
 } from "@codexhost/shared-contracts/remote-peers";
 import {
   HARNESS_ACCOUNTS_CHANGED_METHOD,
@@ -1701,6 +1702,13 @@ export function apply(ctx: ClientContext): void {
               }
             : {}),
           startLocalSession: (workspaceId) => ctx.uiWorkspace.startSession(workspaceId),
+          startRemoteProjectlessSession: async (hostId) => {
+            // The host's ungrouped workspace may not be listed yet, so open the draft by its ID.
+            const sessionId = await ctx.sessions.create({
+              workspaceId: remotePeerWorkspaceId(hostId, null) as WorkspaceId,
+            });
+            ctx.uiWorkspace.openSession(sessionId);
+          },
         }),
       },
       LazyRemoteWorkspaceDialog,

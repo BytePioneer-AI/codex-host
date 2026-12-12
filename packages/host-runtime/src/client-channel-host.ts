@@ -61,7 +61,10 @@ import {
   type NativeClientChannelDependencies,
 } from "./native-client-channel.js";
 import { classifyCreateRequestRoute } from "./route-observation.js";
-import { allocateProjectlessWorkspace } from "./projectless-workspace.js";
+import {
+  allocateProjectlessWorkspace,
+  projectlessWorkspaceAllocationError,
+} from "./projectless-workspace.js";
 import { officialCodexModelSelection } from "./official-codex-model-ref.js";
 import { nativeThreadSkillInput } from "./codex-runtime/native-thread-controls.js";
 import { isGroupMethod } from "./group-room-requests.js";
@@ -118,9 +121,13 @@ export async function prepareClientNativeThreadStart(
     const choice = clientProjectlessWorkspaceSchema.safeParse(params.projectlessWorkspace);
     if (!choice.success || params.cwd !== undefined || params.ephemeral === true)
       return { error: { code: -32602, message: "Invalid projectless workspace choice" } };
-    nativeParams.cwd = (
-      await allocateProjectlessWorkspace(environment, choice.data.prompt ?? "")
-    ).cwd;
+    try {
+      nativeParams.cwd = (
+        await allocateProjectlessWorkspace(environment, choice.data.prompt ?? "")
+      ).cwd;
+    } catch (error) {
+      return { error: projectlessWorkspaceAllocationError(error) };
+    }
     delete nativeParams.projectlessWorkspace;
   }
   return { params: nativeParams };

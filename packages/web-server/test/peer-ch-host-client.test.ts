@@ -8,6 +8,7 @@ import type { HostClientUpdate } from "@codexhost/desktop-control";
 import { HOST_EXTENSIONS_RPC } from "@codexhost/shared-contracts";
 import { PeerChHostClient } from "../src/peer-ch-host-client.ts";
 import { PeerHostClient } from "../src/peer-host-client.ts";
+import type { RpcError } from "../src/transport.ts";
 
 it("round-trips rpc, snapshot, respond, projects, and pins over /api/ch/v1/*", async (t) => {
   const token = "peer-ch-secret";
@@ -318,4 +319,75 @@ it("strips new extension tracking RPC params for legacy peers without extensionU
     },
   ]);
   host.close();
+});
+
+it("marks only a projectless allocation failure as not having created a Thread", async (t) => {
+  const token = "projectless-secret";
+  const epoch = randomUUID();
+  let failure = { code: -32081, message: "Projectless workspace could not be allocated: EACCES" };
+  const server = createServer(async (req, res) => {
+    if (req.headers.authorization !== `Bearer ${token}`) {
+      res.writeHead(401).end();
+      return;
+    }
+    const url = new URL(req.url ?? "/", "http://localhost");
+    for await (const _ of req);
+    res.setHeader("content-type", "application/json");
+    if (url.pathname === "/api/peer/v1/manifest") {
+      res.end(
+        JSON.stringify({
+          version: "1.0.0",
+          platform: "darwin",
+          hostname: "projectless-peer",
+          epoch,
+          projects: [],
+          capabilities: { projectlessWorkspaces: 1 },
+        }),
+      );
+      return;
+    }
+    res.writeHead(400).end(JSON.stringify({ error: failure }));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const peer = new PeerHostClient(
+    {
+      peerId: "projectless-peer",
+      name: "Projectless Peer",
+      origin: `http://127.0.0.1:${(server.address() as { port: number }).port}`,
+      token,
+      enabled: true,
+      createdAt: "now",
+      updatedAt: "now",
+    },
+    () => {},
+    { allowLoopback: true },
+  );
+  t.after(() => {
+    peer.close();
+    server.closeAllConnections();
+    server.close();
+  });
+  await peer.probe();
+  const start = () =>
+    peer.call({
+      kind: "startSelected",
+      hostId: "remote-peer:projectless-peer",
+      epoch,
+      projectlessWorkspace: { prompt: "a new task" },
+      harnessId: "codex",
+      model: "gpt-test",
+    });
+
+  await assert.rejects(start(), (error: RpcError) => {
+    assert.equal(error.code, "remote/request-failed");
+    assert.deepEqual(error.details, { httpStatus: 400, hostCode: -32081, threadNotCreated: true });
+    return true;
+  });
+  // Other creation failures leave the outcome uncertain, so they stay non-retryable.
+  failure = { code: -32602, message: "Invalid projectless workspace choice" };
+  await assert.rejects(start(), (error: RpcError) => {
+    assert.deepEqual(error.details, { httpStatus: 400, hostCode: -32602 });
+    return true;
+  });
 });

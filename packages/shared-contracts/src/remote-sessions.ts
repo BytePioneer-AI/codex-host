@@ -3,6 +3,8 @@ import { roleSlugSchema } from "./agent-role.js";
 import { harnessModelServiceTierSchema } from "./harness-models.js";
 
 export const REMOTE_CONTROLLER_REQUEST_MAX_BYTES = 16 * 1024;
+/** Only the leading words name the Host-allocated directory; keep the hint well under the request cap. */
+export const REMOTE_PROJECTLESS_PROMPT_HINT_MAX_LENGTH = 1024;
 /** REMOTE + nonce + separators/newline, including JSON escaping and UTF-8 encoding. */
 export function remoteSessionRequestBytes(operation: RemoteSessionOperation): number {
   let bytes = 41;
@@ -72,22 +74,31 @@ export const remoteSessionOperationSchema = z.discriminatedUnion("kind", [
     kind: z.literal("inspectHarness"),
     ...target,
     epoch: identity,
-    cwd: z.string().min(1).max(8192),
+    /** Omitted for a draft without a project. */
+    cwd: z.string().min(1).max(8192).optional(),
     harnessId: identity,
   }),
-  z.strictObject({
-    kind: z.literal("startSelected"),
-    ...target,
-    epoch: identity,
-    cwd: z.string().min(1).max(8192),
-    harnessId: identity,
-    model: z.string().min(1).max(4096),
-    serviceTier: z.enum(["priority", "ultrafast"]).optional(),
-    reasoningEffort: identity.optional(),
-    permissionModeId: identity.optional(),
-    roleSlug: roleSlugSchema.optional(),
-    thinkingOptionId: z.null().optional(),
-  }),
+  z
+    .strictObject({
+      kind: z.literal("startSelected"),
+      ...target,
+      epoch: identity,
+      /** Exactly one of `cwd` (a registered project) or `projectlessWorkspace` (the Host allocates). */
+      cwd: z.string().min(1).max(8192).optional(),
+      projectlessWorkspace: z
+        .strictObject({ prompt: z.string().max(REMOTE_PROJECTLESS_PROMPT_HINT_MAX_LENGTH) })
+        .optional(),
+      harnessId: identity,
+      model: z.string().min(1).max(4096),
+      serviceTier: z.enum(["priority", "ultrafast"]).optional(),
+      reasoningEffort: identity.optional(),
+      permissionModeId: identity.optional(),
+      roleSlug: roleSlugSchema.optional(),
+      thinkingOptionId: z.null().optional(),
+    })
+    .refine((op) => (op.cwd === undefined) !== (op.projectlessWorkspace === undefined), {
+      message: "Provide exactly one of cwd or projectlessWorkspace",
+    }),
   z.strictObject({ kind: z.literal("status"), ...thread }),
   z.strictObject({
     kind: z.literal("list"),

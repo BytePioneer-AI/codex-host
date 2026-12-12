@@ -154,6 +154,7 @@ for (const v of variants)
         v.command,
         { QODER_SDK_CUSTOM_BASE_URL_BYOK: "1" },
         undefined,
+        expect.any(AbortSignal),
       );
     });
 

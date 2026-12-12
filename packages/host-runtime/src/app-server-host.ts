@@ -7244,7 +7244,8 @@ export class AppServerHost {
     const hasDeferredPendingContext =
       location.record.state === "creating" &&
       location.record.nativeSessionRef === undefined &&
-      (location.record.pendingInjectedText?.length ?? 0) > 0;
+      ((location.record.pendingInjectedText?.length ?? 0) > 0 ||
+        (await this.#repository.hasActiveGroupMemberThread(location.record.hostThreadId)));
     // Host metadata may precede a Harness's deferred native Session while the
     // loaded Thread owns the provisional record or pending context is persisted.
     if (!hasNativeSession && !hasDeferredPendingContext && !(allowProvisional && location.thread)) {

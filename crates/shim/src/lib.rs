@@ -958,7 +958,7 @@ pub fn run_proxy_with_observer(
         let data_directory = PathBuf::from(
             env::var_os(DATA_DIRECTORY_ENV).ok_or("CODEXHOST_DATA_DIR is unavailable")?,
         );
-        match admit_local_runtime(&data_directory, &desktop_caller)? {
+        match admit_local_runtime(&data_directory, &desktop_caller, &current_executable)? {
             LocalRuntimeAdmission::Owner(lease) => local_runtime_lease = Some(lease),
             LocalRuntimeAdmission::OfficialCli(reason) => {
                 eprintln!(

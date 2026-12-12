@@ -269,6 +269,45 @@ describe("DelegationWatchService across a Host Runtime restart", () => {
     }
   });
 
+  it("checkpoints other handback notices while one source's receipt cannot be saved", async () => {
+    const store = memoryStore();
+    const fake = runtime({
+      a: { status: "completed" },
+      b: { status: "completed" },
+      child: { status: "running" },
+    });
+    const watches = service(fake, store);
+    const blocked = new Set(["return-a", "return-b"]);
+    const save = store.save.bind(store);
+    store.save = async (record) => {
+      if (record.mailDelivered && blocked.has(record.id))
+        throw new Error("receipt file unavailable");
+      await save(record);
+    };
+    try {
+      for (const source of ["a", "b"]) {
+        await watches.handoffNotifications(source, "target", `return-${source}`);
+        await watches.watch({ threadId: "child", notifyThreadId: source, timeoutMs: 60_000 });
+      }
+      fake.update("child", { status: "completed" });
+      await vi.advanceTimersByTimeAsync(POLL_MS);
+      expect(fake.sent.map((s) => s.threadId).sort()).toEqual(["a", "b"]);
+      blocked.delete("return-b");
+      await vi.advanceTimersByTimeAsync(POLL_MS);
+      expect(store.records.has("return-b")).toBe(false);
+      expect([...store.records.values()].some((r) => r.handoffNoticeReceipt === "return-b")).toBe(
+        true,
+      );
+      expect(store.records.has("return-a")).toBe(true);
+      blocked.clear();
+      await vi.advanceTimersByTimeAsync(POLL_MS);
+      expect(store.records.has("return-a")).toBe(false);
+      expect(fake.sent).toHaveLength(2);
+    } finally {
+      watches.close();
+    }
+  });
+
   it("retains a rejected handback notice and never delivers its acknowledged operation again after cleanup fails", async () => {
     const store = memoryStore();
     const fake = runtime({ source: { status: "completed" }, child: { status: "running" } });

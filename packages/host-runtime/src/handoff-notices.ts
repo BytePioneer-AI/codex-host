@@ -80,7 +80,8 @@ export class HandoffNotices {
   }
 
   async retry() {
-    for (const record of this.#settling.values()) await this.#checkpoint(record);
+    for (const record of this.#settling.values())
+      await this.#checkpoint(record).catch(this.diagnose);
   }
 
   async #checkpoint(record: PersistedWatch, alreadySaved = false) {

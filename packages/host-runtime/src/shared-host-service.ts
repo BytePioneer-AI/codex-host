@@ -264,6 +264,7 @@ export async function runSharedHostService(
               respondClient: (input) => host.respondClient(input),
             },
             peerDelegation: (params) => registry.handlePeerDelegationChannelRequest(params),
+            watchSets: registry,
             peerWatchNudge: (params) => registry.handlePeerWatchNudgeChannelRequest(params),
           });
           console = await startConsoleControlServer({

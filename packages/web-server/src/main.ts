@@ -116,6 +116,7 @@ import { PushNotifier, type PushMessage } from "./push.ts";
 import { ChPushNotifications } from "./ch-push-notifications.ts";
 import { CLIENT_GLOBALS, CLIENT_PLUGINS, HMR_CLIENT_PLUGIN } from "./plugins.ts";
 import { ChSessions } from "./ch-sessions.ts";
+import { registerWatchSets } from "./watch-sets.ts";
 import { RelatedThreadsService } from "./related-threads.ts";
 import { WebHarnessDisplaySettings } from "./harness-display-settings.ts";
 import { WebHarnessPreferences } from "./harness-preferences.ts";
@@ -597,6 +598,7 @@ const relatedThreads = new RelatedThreadsService({
   webImages: images,
 });
 relatedThreads.register(rpc, streams);
+const stopWatchSets = registerWatchSets(rpc, chHost, relatedThreads, events);
 sessions.registerCommands(rpc);
 sessions.registerImport(rpc);
 let peerEpoch: string | undefined = chHost.realtime ? undefined : randomUUID();
@@ -1672,6 +1674,7 @@ function shutdown(exitCode = 0): Promise<void> {
       await dsh?.close();
       await extensions.cleanup(true);
       pushNotifications?.close();
+      stopWatchSets?.();
       relatedThreads.close();
       await sessions.close();
       sharedWorkspaceSearchCache.close();

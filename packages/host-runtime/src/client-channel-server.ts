@@ -21,8 +21,13 @@ import {
   LIVE_DELTA_CAPABILITY,
   RELATED_THREADS_CHANGED_CAPABILITY,
   THREAD_SECTION_CAPABILITY,
+  WATCH_SETS_CHANGED_CAPABILITY,
+  WATCH_SETS_HOST_LIST_METHOD,
+  watchSetsHostListParamsSchema,
 } from "@codexhost/shared-contracts";
 import type { JsonValue } from "@codexhost/protocol-core";
+import type { DelegationControlRegistry } from "./delegation-control-registry.js";
+import { isSyntheticOrigin } from "./external-client-origin.js";
 import type { ClientChannelEvents } from "./client-channel-events.js";
 import { ClientChannelRequestError } from "./client-channel-error.js";
 import { WebSocketServer } from "ws";
@@ -55,6 +60,7 @@ async function body(request: IncomingMessage): Promise<Record<string, unknown>> 
  * their authenticated gateway, never receive this private discovery token. */
 export async function startClientChannelServer(options: {
   target: ClientChannelTarget;
+  watchSets?: Pick<DelegationControlRegistry, "listWatchSets" | "onWatchSetChanged">;
   environment: NodeJS.ProcessEnv;
   directory?: string;
   owner?: "service";
@@ -119,6 +125,8 @@ export async function startClientChannelServer(options: {
           url.searchParams.get(HARNESS_ACCOUNTS_CHANGED_CAPABILITY) === "1";
         const supportsRelatedThreadsChanged =
           url.searchParams.get(RELATED_THREADS_CHANGED_CAPABILITY) === "1";
+        const supportsWatchSetsChanged =
+          url.searchParams.get(WATCH_SETS_CHANGED_CAPABILITY) === "1";
         const supportsLiveDelta = url.searchParams.get(LIVE_DELTA_CAPABILITY) === "1";
         response.writeHead(200, {
           "content-type": "application/x-ndjson",
@@ -149,6 +157,7 @@ export async function startClientChannelServer(options: {
               (event.type === "roles-changed" && !supportsRoles) ||
               (event.type === "group-turn-notification" && !supportsGroupTurnNotifications) ||
               (event.type === "harness-accounts-changed" && !supportsHarnessAccountsChanged) ||
+              (event.type === "watch-sets-changed" && !supportsWatchSetsChanged) ||
               (event.type === "related-threads-changed" && !supportsRelatedThreadsChanged);
             const frame = hidden
               ? { type: "hello", version: 1, cursor: event.cursor, reset: true }
@@ -193,6 +202,19 @@ export async function startClientChannelServer(options: {
           } else {
             reply(200, { error: { code: -32601, message: "Client method is not available" } });
           }
+        } else if (input.method === WATCH_SETS_HOST_LIST_METHOD) {
+          if (!options.watchSets) {
+            reply(200, { error: { code: -32601, message: "Client method is not available" } });
+            return;
+          }
+          const parsed = watchSetsHostListParamsSchema.safeParse(input.params);
+          if (!parsed.success || isSyntheticOrigin(parsed.data.threadId)) {
+            throw new ClientChannelRequestError(-32602, "Invalid watch set receiver");
+          }
+          const { threadId } = parsed.data;
+          reply(200, {
+            result: { threadId, watchSets: await options.watchSets.listWatchSets(threadId) },
+          });
         } else if (input.method === PEER_WATCH_NUDGE_METHOD) {
           if (options.peerWatchNudge) {
             reply(200, await options.peerWatchNudge(input.params));
@@ -306,11 +328,15 @@ export async function startClientChannelServer(options: {
     await rm(temporary, { force: true });
     throw error;
   }
+  const stopWatchSets = options.watchSets?.onWatchSetChanged((threadId) =>
+    options.target.clientEvents.watchSetsChanged(threadId),
+  );
   return {
     descriptorPath,
     descriptor,
     close(): Promise<void> {
       return (closing ??= (async () => {
+        stopWatchSets?.();
         for (const session of desktopSessions) session.close();
         for (const client of desktop.clients) client.terminate();
         desktop.close();

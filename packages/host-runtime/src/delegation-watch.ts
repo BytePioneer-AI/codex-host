@@ -12,7 +12,7 @@ import type { DelegationWatchSetStore, PersistedWatchSet } from "./delegation-wa
 import { Buffer } from "node:buffer";
 import { randomUUID } from "node:crypto";
 
-import { formatThreadWatchNotice } from "@codexhost/shared-contracts";
+import { formatThreadWatchNotice, type WatchSetProgress } from "@codexhost/shared-contracts";
 
 import {
   AUTOMATIC_THREAD_DELIVERY,
@@ -40,7 +40,12 @@ import {
 } from "./delegation-watch-store.js";
 import { threadWatchLabel } from "./delegation-title.js";
 import type { NewClientEvent } from "./external-client-events.js";
-import { clientOrigin, isPeerOrigin, originClientName } from "./external-client-origin.js";
+import {
+  clientOrigin,
+  isPeerOrigin,
+  isSyntheticOrigin,
+  originClientName,
+} from "./external-client-origin.js";
 import { isValidClientName, LOCAL_CLI_CLIENT_NAME } from "./external-clients.js";
 import { raceWithAbort, remoteThreadLink } from "./remote-peer-delegation.js";
 import { runInOfficialStatusProbe } from "./codex-runtime/official-runtime-scope.js";
@@ -90,10 +95,19 @@ function observationRange(rows: Watch[]): ReadRange {
 }
 
 interface Barrier {
+  startedAt: number;
+  updatedAt: number;
+  memberStartedAt: Map<WatchSetMember, number>;
   record: PersistedWatchSet;
   initial?: PromiseWithResolvers<void>;
   registration?: Promise<WatchSetSnapshot>;
 }
+
+function createBarrier(record: PersistedWatchSet): Barrier {
+  const now = Date.now();
+  return { record, startedAt: now, updatedAt: now, memberStartedAt: new Map() };
+}
+
 interface Watch extends PersistedWatch {
   barrier?: Barrier;
   member?: WatchSetMember;
@@ -253,6 +267,7 @@ function notification(
  */
 export class DelegationWatchService {
   readonly #unsaved = new Set<PersistedWatchSet>();
+  readonly #setListeners = new Set<(threadId: string) => void>();
   readonly #sets = new Map<string, Barrier>();
   readonly #setStore: DelegationWatchSetStore | undefined;
   readonly #remoteReads = new Set<Promise<void>>();
@@ -318,6 +333,53 @@ export class DelegationWatchService {
         this.#schedule();
       });
   }
+  onWatchSetChanged(listener: (threadId: string) => void): () => void {
+    if (!this.#closed) this.#setListeners.add(listener);
+    return () => this.#setListeners.delete(listener);
+  }
+
+  #setChanged(barrier: Barrier) {
+    const { notifyThreadId } = barrier.record;
+    if (barrier.initial || isSyntheticOrigin(notifyThreadId)) return;
+    barrier.updatedAt = Date.now();
+    for (const listener of this.#setListeners) {
+      try {
+        listener(notifyThreadId);
+      } catch (error) {
+        this.#diagnose(error);
+      }
+    }
+  }
+
+  async listWatchSets(threadId: string): Promise<WatchSetProgress[]> {
+    await this.#ready;
+    if (isSyntheticOrigin(threadId)) return [];
+    const sets: WatchSetProgress[] = [];
+    for (const barrier of this.#sets.values()) {
+      const { record, startedAt, updatedAt, memberStartedAt } = barrier;
+      if (barrier.initial || record.notifyThreadId !== threadId) continue;
+      sets.push({
+        watchSetId: record.watchSetId,
+        revision: record.revision,
+        startedAt,
+        updatedAt,
+        deliveryState: record.deliveryState,
+        ...(record.reason ? { reason: record.reason } : {}),
+        completedCount: record.members.filter((member) => member.state === "completed").length,
+        members: record.members.map((member) => ({
+          threadId: member.threadId,
+          ...(member.hostId ? { hostId: member.hostId } : {}),
+          label: member.label,
+          state: member.state,
+          lastObservedAt: member.lastObservedAt,
+          ...(memberStartedAt.has(member) ? { startedAt: memberStartedAt.get(member) } : {}),
+          ...(member.note !== undefined ? { note: member.note } : {}),
+        })),
+      });
+    }
+    return sets;
+  }
+
   #setRow(barrier: Barrier, member?: WatchSetMember): Watch {
     const { record } = barrier;
     return {
@@ -349,11 +411,15 @@ export class DelegationWatchService {
         return existing.registration ?? snapshot(existing.record);
       }
     }
-    const barrier: Barrier = { record, initial: Promise.withResolvers<void>() };
+    const barrier = createBarrier(record);
+    barrier.initial = Promise.withResolvers<void>();
     this.#sets.set(record.watchSetId, barrier);
     barrier.registration = this.#registerSet(barrier);
     try {
-      return await barrier.registration;
+      const result = await barrier.registration;
+      delete barrier.initial;
+      this.#setChanged(barrier);
+      return result;
     } catch (error) {
       this.#detach(barrier);
       this.#unsaved.delete(record);
@@ -361,7 +427,6 @@ export class DelegationWatchService {
       throw error;
     } finally {
       delete barrier.registration;
-      delete barrier.initial;
       this.#schedule();
     }
   }
@@ -470,11 +535,19 @@ export class DelegationWatchService {
     const value = structuredClone(record);
 
     return this.#enqueue(async () => {
-      if (final) {
-        await this.#setStore?.remove(value.watchSetId);
-        setTimeout(() => this.#sets.delete(value.watchSetId), 300000).unref();
-      } else await this.#setStore?.save(value);
+      if (final) await this.#setStore?.remove(value.watchSetId);
+      else await this.#setStore?.save(value);
       this.#unsaved.delete(record);
+      const barrier = this.#sets.get(value.watchSetId);
+      if (barrier?.record !== record) return;
+      this.#setChanged(barrier);
+      if (final) {
+        setTimeout(() => {
+          if (this.#sets.get(value.watchSetId) !== barrier) return;
+          this.#sets.delete(value.watchSetId);
+          this.#setChanged(barrier);
+        }, 5 * 60_000).unref();
+      }
     }, true).catch((error) => {
       this.#unsaved.add(record);
       this.#schedule();
@@ -859,6 +932,7 @@ export class DelegationWatchService {
   /** Stops work in this process. Stored watches stay on disk for the next Runtime. */
   close(): void {
     this.#closed = true;
+    this.#setListeners.clear();
     this.#nudgePending = false;
     this.#closeAbort.abort(new Error("Host Runtime is closing"));
     if (this.#timer) clearTimeout(this.#timer);
@@ -905,7 +979,14 @@ export class DelegationWatchService {
     await Promise.all([
       adopt(this.#store, (r) => resume({ ...r })),
       adopt(this.#setStore, (record) => {
-        const barrier = { record };
+        const barrier = createBarrier(record);
+        // Start times are memory-only. Reconstruct them from the observations we still have.
+        for (const member of record.members) {
+          const observed = member.lastObservedAt ? Date.parse(member.lastObservedAt) : NaN;
+          const start = Number.isFinite(observed) ? observed : barrier.updatedAt;
+          barrier.startedAt = Math.min(barrier.startedAt, start);
+          if (member.state !== "pending") barrier.memberStartedAt.set(member, start);
+        }
         if (record.deliveryState === "watching") {
           const rows = record.members
             .filter((m) => m.state !== "completed")
@@ -1136,6 +1217,8 @@ export class DelegationWatchService {
           observed?.outcome ??
           (page ? (page.status === "running" ? "running" : "pending") : member.state);
         const changed = member.state !== state || member.label !== (watch.title ?? member.label);
+        if (state === "running" && !barrier.memberStartedAt.has(member))
+          barrier.memberStartedAt.set(member, Date.now());
         Object.assign(member, {
           state,
           label: watch.title ?? member.label,
@@ -1252,7 +1335,10 @@ export class DelegationWatchService {
     } catch (error) {
       for (const w of pending) {
         delete w.delivering;
-        if (w.barrier) w.barrier.record.deliveryState = "pendingDelivery";
+        if (w.barrier) {
+          w.barrier.record.deliveryState = "pendingDelivery";
+          this.#setChanged(w.barrier);
+        }
       }
       throw error;
     }

@@ -40,6 +40,76 @@ function setup(options: ConstructorParameters<typeof DelegationWatchService>[1] 
   const register = (input: ThreadWatchAllInput) => service.watchAll(watchSetRecord(input));
   return { pages, read, send, register, service };
 }
+it("publishes only registered receiver progress and expires retained results without sending", async () => {
+  const { service, register, read, pages, send } = setup();
+  const changes: string[] = [];
+  const startedAt = Date.now();
+  const preflight = Promise.withResolvers<DelegationThreadSnapshot>();
+  read.mockReturnValueOnce(preflight.promise);
+  service.onWatchSetChanged(() => {
+    throw new Error("broken subscriber");
+  });
+  const stop = service.onWatchSetChanged((id) => changes.push(id));
+  try {
+    const registration = register({
+      notifyThreadId: "lead",
+      requestId: "private",
+      members: [{ threadId: "a", turnId: "t" }, { threadId: "b" }],
+    });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await service.listWatchSets("lead")).toEqual([]);
+    expect(changes).toEqual([]);
+    preflight.resolve(state("lead"));
+    const { watchSetId } = await registration;
+    expect(changes).toEqual(["lead"]);
+    const reads = read.mock.calls.length;
+    for (const id of [watchSetId, "a", "b", "other", "client:lead", "peer:lead"])
+      expect(await service.listWatchSets(id)).toEqual([]);
+    const [first] = await service.listWatchSets("lead");
+    expect(first).toMatchObject({
+      watchSetId,
+      startedAt,
+      completedCount: 0,
+      deliveryState: "watching",
+    });
+    expect(first).not.toHaveProperty("requestId");
+    expect(first?.members[0]).toEqual({
+      threadId: "a",
+      label: "a",
+      state: "running",
+      startedAt: Date.now(),
+      lastObservedAt: new Date().toISOString(),
+    });
+    expect(read.mock.calls).toHaveLength(reads);
+    pages.set("a", state("a", "completed"));
+    await vi.advanceTimersByTimeAsync(21);
+    const [next] = await service.listWatchSets("lead");
+    expect(next?.completedCount).toBe(1);
+    expect(next?.updatedAt).toBeGreaterThan(first!.updatedAt);
+    expect(next?.members[0]?.startedAt).toBe(first?.members[0]?.startedAt);
+    expect(first?.members[0]?.state).toBe("running");
+    await service.unwatchAll({ notifyThreadId: "lead", watchSetId });
+    await vi.advanceTimersByTimeAsync(299_999);
+    expect(await service.listWatchSets("lead")).toMatchObject([{ deliveryState: "revoked" }]);
+    expect(changes).toEqual(["lead", "lead", "lead"]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await service.listWatchSets("lead")).toEqual([]);
+    expect(changes).toEqual(["lead", "lead", "lead", "lead"]);
+    stop();
+    await register({ notifyThreadId: "other", members: [{ threadId: "a" }] });
+    expect(await service.listWatchSets("other")).toMatchObject([
+      { deliveryState: "settled", reason: "allCompleted" },
+    ]);
+    service.onWatchSetChanged((id) => changes.push(id));
+    service.close();
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(changes).toHaveLength(4);
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    service.close();
+  }
+});
+
 it("shares a target read and delivers staggered completions together with a single watch", async () => {
   const { service, register, pages, read, send } = setup();
   try {
@@ -171,6 +241,9 @@ it("continues restoration after a bad row and accepts new registrations if a sto
     },
   });
   try {
+    expect(await service.listWatchSets("lead")).toMatchObject([
+      { watchSetId: "previous", startedAt: Date.now(), members: [{ startedAt: Date.now() }] },
+    ]);
     expect((await service.watches("lead")).watchSets).toMatchObject([{ watchSetId: "previous" }]);
     expect(await register({ notifyThreadId: "lead", members: [{ threadId: "b" }] })).toMatchObject({
       deliveryState: "watching",
@@ -258,7 +331,14 @@ it("restores uncertain sends for inspection and delivers only pending summaries"
   const record: PersistedWatchSet = {
     watchSetId: "pending",
     notifyThreadId: "lead",
-    members: [{ threadId: "a", label: "A", state: "completed", lastObservedAt: null }],
+    members: [
+      {
+        threadId: "a",
+        label: "A",
+        state: "completed",
+        lastObservedAt: new Date(Date.now() - 100).toISOString(),
+      },
+    ],
     revision: 2,
     deadline: Date.now() - 20,
     deliveryDeadline: Date.now() + 60000,
@@ -268,14 +348,29 @@ it("restores uncertain sends for inspection and delivers only pending summaries"
   const { service, send } = setup({
     setStore: {
       adopt: async () => [
-        { ...record, watchSetId: "uncertain", deliveryState: "inFlight" },
+        { ...record, watchSetId: "uncertain", deliveryState: "inFlight", deliveryError: "private" },
         record,
+        ...["client:lead", "peer:lead"].map((id) => ({
+          ...record,
+          watchSetId: id.slice(0, 4),
+          notifyThreadId: id,
+          deliveryState: "undeliverable" as const,
+        })),
       ],
       save: async () => {},
       remove: async () => {},
     },
   });
   try {
+    const sets = await service.listWatchSets("lead");
+    expect(sets.map((set) => set.watchSetId)).toEqual(["uncertain", "pending"]);
+    expect(sets[0]).not.toHaveProperty("deliveryError");
+    expect(sets[0]).toMatchObject({
+      startedAt: Date.now() - 100,
+      members: [{ startedAt: Date.now() - 100 }],
+    });
+    expect(await service.listWatchSets("client:lead")).toEqual([]);
+    expect(await service.listWatchSets("peer:lead")).toEqual([]);
     expect(
       await service.getWatchSetSnapshot({ watchSetId: "uncertain", notifyThreadId: "lead" }),
     ).toMatchObject({ deliveryState: "deliveryUnknown" });
@@ -313,8 +408,15 @@ it("isolates a receiver whose inFlight marker cannot be saved", async () => {
     },
   });
   try {
+    const states: string[] = [];
+    service.onWatchSetChanged((id) => {
+      if (id === "blocked")
+        void service.listWatchSets(id).then(([set]) => states.push(set!.deliveryState));
+    });
     await service.getWatchSetSnapshot(record);
-    await vi.advanceTimersByTimeAsync(100);
+    await vi.advanceTimersByTimeAsync(21);
+    expect(states).toEqual(["pendingDelivery"]);
+    await vi.advanceTimersByTimeAsync(79);
     expect(send.mock.calls.map(([q]) => q.message)).toEqual([
       expect.stringContaining("Watch set good"),
     ]);
@@ -324,6 +426,7 @@ it("isolates a receiver whose inFlight marker cannot be saved", async () => {
     expect(diagnose).toHaveBeenCalledWith(expect.objectContaining({ message: "EIO" }));
     failing = false;
     await vi.advanceTimersByTimeAsync(100);
+    expect(states.slice(-2)).toEqual(["inFlight", "delivered"]);
     expect(send.mock.calls.map(([q]) => q.message)).toEqual([
       expect.stringContaining("Watch set good"),
       expect.stringContaining("Watch set bad"),

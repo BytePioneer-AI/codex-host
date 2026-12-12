@@ -1080,6 +1080,12 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
         await this.#verifyRemoteCaller(getCallerAuthContext(input), input.callerThreadId, host);
     return this.#watchService.watchAll(record);
   }
+  listWatchSets(threadId: string) {
+    return this.#watchService.listWatchSets(threadId);
+  }
+  onWatchSetChanged(listener: (threadId: string) => void) {
+    return this.#watchService.onWatchSetChanged(listener);
+  }
   async getWatchSetSnapshot(input: WatchSetLookup) {
     return this.#watchService.getWatchSetSnapshot(await this.#addressWatchSet(input));
   }

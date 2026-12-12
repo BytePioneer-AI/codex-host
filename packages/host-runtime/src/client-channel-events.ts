@@ -236,6 +236,13 @@ export class ClientChannelEvents {
       revision,
     });
   }
+  watchSetsChanged(threadId: string): void {
+    this.publish({
+      type: "watch-sets-changed",
+      cursor: { epoch: this.epoch, sequence: ++this.sequence },
+      threadId,
+    });
+  }
   relatedThreadsChanged(parentId: string, kind: RelatedThreadKind, childId?: string): void {
     this.publish({
       type: "related-threads-changed",

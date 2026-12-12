@@ -221,6 +221,7 @@ describe("delegation watch handoff", () => {
       currentChild,
       record("self", { threadId: "new" }),
       mailbox("self-promise", "new", true),
+      mailbox("matching-promise", "child", true),
       pending("pending-source", { threadId: "pending-child", turnId: "completed-turn" }),
       pending("pending-target", {
         threadId: "pending-child",
@@ -251,6 +252,7 @@ describe("delegation watch handoff", () => {
           [oldChild.id, "CONFLICT"],
           ["self", "CONFLICT"],
           ["self-promise", "CONFLICT"],
+          ["matching-promise", "CONFLICT"],
           ["pending-source", "CONFLICT"],
           [self.watchSetId, "CONFLICT"],
           [collision.watchSetId, "CONFLICT"],
@@ -259,6 +261,9 @@ describe("delegation watch handoff", () => {
         expect(store.records.get(oldChild.id)).toEqual(oldChild);
         expect(store.records.get(currentChild.id)).toEqual(currentChild);
         expect(store.records.get("self-promise")?.watchAfterDelivery?.notifyThreadId).toBe("old");
+        expect(store.records.get("matching-promise")?.watchAfterDelivery?.notifyThreadId).toBe(
+          "old",
+        );
         expect((await service.watches("new")).watchSets?.map((w) => w.watchSetId)).toEqual([
           occupied.watchSetId,
           independent.watchSetId,
@@ -271,6 +276,28 @@ describe("delegation watch handoff", () => {
         target.release();
         source.release();
       }
+    } finally {
+      service.close();
+    }
+  });
+
+  it("replays only the recorded watch IDs and recognizes an already committed owner", async () => {
+    const store = memoryStore([record("first"), record("second")]);
+    const service = new DelegationWatchService(runtime(), { store });
+    try {
+      const first = await service.beginWatchRebind("old");
+      const ids = first.watchIds;
+      expect(ids).toEqual(["first", "second"]);
+      await first.apply("new", ["first"]);
+      first.release();
+      await service.watch({ threadId: "later", notifyThreadId: "old", timeoutMs: 5000 });
+      const retry = await service.beginWatchRebind("old");
+      const result = await retry.apply("new", ids);
+      retry.release();
+      expect(result.reboundWatches.map(({ id }) => id).sort()).toEqual(["first", "second"]);
+      expect((await service.watches()).watches.filter((w) => w.threadId === "later")).toMatchObject(
+        [{ notifyThreadId: "old" }],
+      );
     } finally {
       service.close();
     }
@@ -890,62 +917,71 @@ describe("delegation watch handoff", () => {
     }
   });
 
-  it("skips publishing a watch-all set that expires while rebind persistence is paused", async () => {
-    const api = runtime();
-    const records = new Map<string, PersistedWatchSet>();
-    const saveStarted = Promise.withResolvers<void>();
-    const releaseSave = Promise.withResolvers<void>();
-    const setStore = {
-      adopt: async () => [],
-      save: async (r: PersistedWatchSet, beforePublish?: () => void) => {
-        if (r.notifyThreadId === "new") {
-          saveStarted.resolve();
-          await releaseSave.promise;
-        }
-        beforePublish?.();
-        records.set(r.watchSetId, structuredClone(r));
-      },
-      remove: async (id: string) => {
-        records.delete(id);
-      },
-    };
-    const service = new DelegationWatchService(api, { setStore, pollIntervalMs: 100 });
-    const set = watchSetRecord({ notifyThreadId: "old", members: [{ threadId: "a" }] });
-    try {
-      await service.watchAll(set);
-      const gate = Promise.withResolvers<void>();
-      const blocking = service.holdNotifications("old", () => gate.promise);
-      api.completed.add("a");
-      service.nudge();
-      await vi.advanceTimersByTimeAsync(2);
+  it.each(["before", "after"] as const)(
+    "retains the committed watch-all owner when the delivery window ends %s publication",
+    async (when) => {
+      const api = runtime();
+      const records = new Map<string, PersistedWatchSet>();
+      const saveStarted = Promise.withResolvers<void>();
+      const releaseSave = Promise.withResolvers<void>();
+      const setStore = {
+        adopt: async () => [],
+        save: async (r: PersistedWatchSet, beforePublish?: () => void) => {
+          async function pause() {
+            saveStarted.resolve();
+            await releaseSave.promise;
+          }
+          if (r.notifyThreadId === "new" && when === "before") await pause();
+          beforePublish?.();
+          records.set(r.watchSetId, structuredClone(r));
+          if (r.notifyThreadId === "new" && when === "after") await pause();
+        },
+        remove: async (id: string) => {
+          records.delete(id);
+        },
+      };
+      const service = new DelegationWatchService(api, { setStore, pollIntervalMs: 100 });
+      const set = watchSetRecord({ notifyThreadId: "old", members: [{ threadId: "a" }] });
+      try {
+        await service.watchAll(set);
+        const gate = Promise.withResolvers<void>();
+        const blocking = service.holdNotifications("old", () => gate.promise);
+        api.completed.add("a");
+        service.nudge();
+        await vi.advanceTimersByTimeAsync(2);
 
-      const hold = await service.beginWatchRebind("old");
-      gate.resolve();
-      await blocking;
-      const applying = hold.apply("new");
-      await saveStarted.promise;
+        const hold = await service.beginWatchRebind("old");
+        gate.resolve();
+        await blocking;
+        const applying = hold.apply("new");
+        await saveStarted.promise;
 
-      const deadline = records.get(set.watchSetId)?.deliveryDeadline;
-      expect(deadline).toBeDefined();
-      vi.setSystemTime(deadline!);
-      releaseSave.resolve();
-      const result = await applying;
-      expect(result).toEqual({
-        reboundWatches: [],
-        inFlightWatches: [],
-        watchRebindFailures: [],
-      });
-      expect(records.get(set.watchSetId)).toMatchObject({ notifyThreadId: "old" });
-      expect(
-        await service.getWatchSetSnapshot({ notifyThreadId: "old", watchSetId: set.watchSetId }),
-      ).toMatchObject({ notifyThreadId: "old" });
-      await expect(
-        service.getWatchSetSnapshot({ notifyThreadId: "new", watchSetId: set.watchSetId }),
-      ).rejects.toMatchObject({ code: "FORBIDDEN" });
-      hold.release();
-    } finally {
-      releaseSave.resolve();
-      service.close();
-    }
-  });
+        const deadline = records.get(set.watchSetId)?.deliveryDeadline;
+        expect(deadline).toBeDefined();
+        vi.setSystemTime(deadline!);
+        releaseSave.resolve();
+        const result = await applying;
+        expect(result.inFlightWatches).toEqual([]);
+        expect(result.watchRebindFailures).toEqual([]);
+        expect(result.reboundWatches.map(({ id }) => id)).toEqual(
+          when === "after" ? [set.watchSetId] : [],
+        );
+        const owner = when === "after" ? "new" : "old";
+        expect(records.get(set.watchSetId)?.notifyThreadId).toBe(owner);
+        expect(
+          await service.getWatchSetSnapshot({ notifyThreadId: owner, watchSetId: set.watchSetId }),
+        ).toMatchObject({ notifyThreadId: owner });
+        await expect(
+          service.getWatchSetSnapshot({
+            notifyThreadId: when === "after" ? "old" : "new",
+            watchSetId: set.watchSetId,
+          }),
+        ).rejects.toMatchObject({ code: "FORBIDDEN" });
+        hold.release();
+      } finally {
+        releaseSave.resolve();
+        service.close();
+      }
+    },
+  );
 });

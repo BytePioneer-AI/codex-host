@@ -12,7 +12,7 @@ export const DEFAULT_GROUP_MAX_AGENT_HOPS = 10;
 export const LEGACY_MAX_GROUP_AGENT_HOPS = 20;
 export const MAX_GROUP_AGENT_HOPS = 200;
 export const GROUP_NOTICE_MAX_LENGTH = 2_000;
-const MAX_FORMER_THREAD_IDS_PER_SEAT = 32;
+export const MAX_FORMER_THREAD_IDS_PER_SEAT = 32;
 
 export function normalizeGroupFormerThreadIds<T extends string>(ids: readonly T[]): T[] {
   const recent = new Set<T>();

@@ -16,6 +16,23 @@
   border-top: 1px solid var(--dsw-alias-border-l1);
 }
 
+.row .titlePolicy {
+  width: 150px;
+  max-width: 100%;
+}
+
+@media (pointer: coarse) {
+  .titlePolicy button {
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 480px) {
+  .row .titlePolicy {
+    width: 100%;
+  }
+}
+
 .text {
   flex: 1 1 160px;
   min-width: 0;

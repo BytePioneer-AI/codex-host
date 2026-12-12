@@ -1585,7 +1585,7 @@ export function apply(ctx: ClientContext): void {
       PluginsAction,
     ),
   );
-  ctx.inject(["settingsNavigation"], (scope) => {
+  ctx.inject(["settingsNavigation", "configForms"], (scope) => {
     scope.slots.inject("settings.launcher", () =>
       scope.slots.register(
         {
@@ -1622,6 +1622,9 @@ export function apply(ctx: ClientContext): void {
           id: "codexhost.ops-preferences",
           order: 28,
           locale: NS,
+          inject: () => ({
+            titleSettings: scope.configForms.get<{ policy: string }>("codexhost-thread-titles"),
+          }),
         },
         LazyOpsPreferencesRow,
       ),

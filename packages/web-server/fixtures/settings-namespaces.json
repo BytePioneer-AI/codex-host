@@ -1,5 +1,25 @@
 [
   {
+    "ns": "codexhost-thread-titles",
+    "autoGenerate": false,
+    "schema": {
+      "uid": 5,
+      "refs": {
+        "1": { "type": "const", "meta": { "required": true }, "value": "all" },
+        "2": { "type": "const", "meta": { "required": true }, "value": "preferNative" },
+        "3": { "type": "const", "meta": { "required": true }, "value": "codexOnly" },
+        "4": { "type": "union", "meta": { "default": "all" }, "list": [1, 2, 3] },
+        "5": { "type": "object", "meta": { "default": {} }, "dict": { "policy": 4 } }
+      }
+    },
+    "value": { "policy": "all" },
+    "base": { "policy": "all" },
+    "user": {},
+    "applies": "live",
+    "secrets": [],
+    "revision": 0
+  },
+  {
     "ns": "ui-theme",
     "autoGenerate": false,
     "schema": {

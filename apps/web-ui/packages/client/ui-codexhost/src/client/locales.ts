@@ -1512,6 +1512,16 @@ export const en = {
   "opsStrip.cliSectionTitle": "CLI updates ({count})",
   "opsStrip.manageUpdates": "Update agents",
   "opsStrip.cliMute": "Don't remind",
+  "threadTitles.label": "Automatic chat titles",
+  "threadTitles.all": "All chats",
+  "threadTitles.all.description": "Use Codex to title new chats across all Harnesses.",
+  "threadTitles.preferNative": "Prefer native",
+  "threadTitles.preferNative.description":
+    "Let supported Harnesses supply their own titles. Use Codex for other chats.",
+  "threadTitles.codexOnly": "Codex only",
+  "threadTitles.codexOnly.description":
+    "Only Codex chats use Codex for titles. Other chats keep their native title or first message.",
+  "threadTitles.failed": "Couldn’t save this setting. Try again.",
   "opsStrip.pref.orbTitle": "Account quota orb",
   "opsStrip.pref.orbDescription":
     "Show a floating account quota orb you can drag anywhere or tuck along any window edge.",
@@ -2955,6 +2965,16 @@ export const zh: Record<ImportLocaleKey, string> = {
   "opsStrip.cliSectionTitle": "CLI 更新（{count}）",
   "opsStrip.manageUpdates": "前往更新",
   "opsStrip.cliMute": "不再提醒",
+  "threadTitles.label": "自动生成会话标题",
+  "threadTitles.all": "统一生成",
+  "threadTitles.all.description": "为所有工具的新会话请求 Codex 生成标题。",
+  "threadTitles.preferNative": "优先原生",
+  "threadTitles.preferNative.description":
+    "已接入原生标题的工具自行命名，其余会话由 Codex 生成标题。",
+  "threadTitles.codexOnly": "仅 Codex",
+  "threadTitles.codexOnly.description":
+    "仅为 Codex 新会话请求标题。其他会话显示原生标题或首句预览。",
+  "threadTitles.failed": "设置保存失败，请重试。",
   "opsStrip.pref.orbTitle": "账号额度悬浮球",
   "opsStrip.pref.orbDescription": "在窗口中显示账号额度悬浮球，可自由拖动或贴靠四边半隐藏收起。",
   "opsStrip.pref.cliTitle": "CLI 更新提醒",

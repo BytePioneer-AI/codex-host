@@ -111,7 +111,7 @@ import { toolOutputRecords, toolOutputSink } from "./tool-output.ts";
 import type { WireEvent } from "./session-log.ts";
 import { SessionListTiming } from "./session-list-timing.ts";
 import { readSessionPage, nextCatalogCursor, type CatalogPage } from "./ch-session-page.ts";
-import { tryGenerateThreadTitle } from "./ch-thread-titles.ts";
+import { tryGenerateThreadTitle, type ThreadTitlePolicy } from "./ch-thread-titles.ts";
 import {
   REMOTE_CHILDREN_MAX_PAGE_SIZE,
   REMOTE_CHILDREN_PAGE_SIZE,
@@ -275,6 +275,7 @@ export class ChSessions {
     ) => Promise<{ opened: true }>,
     fileSearchCache?: WorkspaceFileSearchCache,
     private readonly fileApplications?: (path: unknown) => Promise<WorkspaceFileApplication[]>,
+    private readonly titlePolicy?: () => ThreadTitlePolicy,
   ) {
     this.fileReferences = new WebFileReferences(
       (id) => this.fileWorkspaceRoot(id),
@@ -3444,8 +3445,9 @@ export class ChSessions {
             this.host,
             row,
             prompt,
-            owner.owner === "external",
+            owner.harnessId,
             () => !this.closed && this.titleRequests.has(threadId),
+            this.titlePolicy?.(),
           )
             .then(async (changed) => {
               if (changed && !this.closed) await this.refresh();

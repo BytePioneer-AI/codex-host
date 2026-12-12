@@ -3,6 +3,7 @@
 import fixtureNamespaces from "../fixtures/settings-namespaces.json" with { type: "json" };
 
 import type { DataDir } from "./store.ts";
+import type { ThreadTitlePolicy } from "./ch-thread-titles.ts";
 import { type EventHub, RpcError, type RpcRegistry } from "./transport.ts";
 
 interface Namespace {
@@ -81,6 +82,11 @@ export class Settings {
         value: merge(fixture.base, user),
       });
     }
+  }
+
+  threadTitlePolicy(): ThreadTitlePolicy {
+    const policy = this.namespaces.get("codexhost-thread-titles")?.value.policy;
+    return policy === "preferNative" || policy === "codexOnly" ? policy : "all";
   }
 
   private save(): void {

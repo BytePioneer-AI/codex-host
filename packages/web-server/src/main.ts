@@ -424,6 +424,7 @@ const preferences: WebHarnessPreferences = new WebHarnessPreferences(chHost, eve
 const images = new WebImages(data);
 const files = new WebFiles(data, images);
 const sharedWorkspaceSearchCache = new WorkspaceFileSearchCache();
+const settings = new Settings(data, events);
 const sessions = new ChSessions(
   chHost,
   workspaces,
@@ -436,6 +437,7 @@ const sessions = new ChSessions(
   (path, action, application) => openWorkspaceFile(launcher, path, action, application),
   sharedWorkspaceSearchCache,
   (path) => listWorkspaceFileApplications(launcher, path),
+  () => settings.threadTitlePolicy(),
 );
 // The right Sidebar's DSH backend runs in this process; a failure disables the
 // panel without taking Web down.
@@ -459,7 +461,6 @@ const dsh = await DshWebServices.open({
   );
   return undefined;
 });
-const settings = new Settings(data, events);
 const push = new PushNotifier(data);
 const downloadTickets = new WorkspaceDownloadTickets();
 if (accessTokens !== undefined) {
@@ -741,6 +742,7 @@ const remoteSessions = new RemoteSessions(
   workspaces,
   peerManager,
   peerAttachments,
+  () => settings.threadTitlePolicy(),
 );
 const bridgePort = (() => {
   const parsed = peerDelegationBridge?.descriptor.endpoint

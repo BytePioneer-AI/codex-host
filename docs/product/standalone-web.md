@@ -26,7 +26,19 @@ Codex 的 Fast 选项仅在官方 `model/list` 为当前 Model 的 `serviceTiers
 
 新建会话首次发送时，浏览器先在草稿 Session 中显示本地消息回显。后台确认正式 Thread ID 后，Session Controller 将待确认回显及其结算责任交接给正式 Session，再由视图切换会话；草稿在切换完成前保留显示副本。交接引用同时保留原发送作用域，避免导航取消仍在途的发送请求；发送结束且消息被历史或队列确认，或发送失败后释放引用。附件回收与失败回调只结算一次，不复制其他会话历史或重新发送提示。这一交接也适用于加载同一 Web 界面的原生桌面壳。
 
-Web 新建的本机 Codex／外部 Harness 会话，在首条消息成功发送后，后台调用共享 Host 的 `codexhost/thread/title/generate`。Host 复用已有官方 Codex app-server，先通过 `model/list` 按优先级（`luna` → `mini`，同档优先首个可见匹配项）挑选轻量模型，再创建来源为 `thread_title` 的只读临时 Thread，以结构化输出生成最多 60 个 UTF-16 代码单元的标题；不要求 Desktop 界面或 Controller 运行，不复制账号凭据，也不改变聊天所用的 Harness 或 Model。标题输入只取首条消息文本的前 2000 个 UTF-16 代码单元，不包含附件内容；若 `model/list` 不可用或账号目录中不存在轻量模型，则直接跳过 AI 生成并保留默认回退标题，不回退消耗默认主模型额度。
+「设置 → 外观与显示 → 侧栏与会话列表 → 自动生成会话标题」决定哪些新会话会将首条消息交给 Codex 生成标题。设置保存在当前 Web 服务的数据目录，所有连接此服务的浏览器共用，适用于本机和由此 Web 发起的 Peer 新会话。
+
+| 选项 | Codex 会话 | 已接入原生标题的外部 Harness | 其他外部 Harness |
+| --- | --- | --- | --- |
+| 统一生成（默认） | 请求 Codex | 请求 Codex | 请求 Codex |
+| 优先原生 | 请求 Codex | 使用原生标题 | 请求 Codex |
+| 仅 Codex | 请求 Codex | 使用原生标题 | 仅显示首句预览 |
+
+已有名称的外部会话跳过标题请求。未请求或未收到标题时，外部会话先显示首句预览，稍后收到的原生标题可替换预览，手动命名始终优先。「优先原生」按 Web 已知的适配器选择，不会因原生标题迟到再发一次请求。旧版或未提供标题的插件可能只显示首句预览。
+
+目前「优先原生」识别 Antigravity、CodeBuddy、DeepSeek Harness、Hermes 和 OpenCode（原生同步由 v2 提供）。其他 Harness 的贡献者可按需补齐同步。适配器确认收到有效原生标题后，发送 `session.title.changed`，跳过临时标题，再把 Harness ID 加入 `ch-thread-titles.ts` 的 `NATIVE_TITLE_HARNESSES`。
+
+策略允许时，Web 在首条消息成功发送后，后台调用会话所属共享 Host 的 `codexhost/thread/title/generate`。Host 复用已有官方 Codex app-server，先通过 `model/list` 按优先级（`luna` → `mini`，同档优先首个可见匹配项）挑选轻量模型，再创建来源为 `thread_title` 的只读临时 Thread，以结构化输出生成最多 60 个 UTF-16 代码单元的标题；不要求 Desktop 界面或 Controller 运行，不复制账号凭据，也不改变聊天所用的 Harness 或 Model。标题输入只取首条消息文本的前 2000 个 UTF-16 代码单元，不包含附件内容；若 `model/list` 不可用或账号目录中不存在轻量模型，则直接跳过 AI 生成并保留默认回退标题，不回退消耗默认主模型额度。
 
 每个新建会话仅尝试一次，不等待生成结果再返回发送成功，不重试结果未知的请求，也不进行后续自适应改名。生成期限为 30 秒；完成后退订临时 Thread，超时且已知 Turn ID 时先尝试停止该回合。超时后才返回的创建结果仍会被清理，不再发送标题输入；官方连接换代后丢弃旧结果，不向新连接发送旧 Thread 的清理请求。原生 Codex 不可用、协议不支持、超时、生成失败或返回空结果时，保留现有标题；显示继续依次回退到已保存名称、首条提示预览、项目目录名、Thread ID。纯附件或空白文本不请求生成。
 

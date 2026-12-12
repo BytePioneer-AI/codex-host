@@ -25,6 +25,7 @@ import {
   type StreamHandler,
 } from "../src/transport.ts";
 import { ChSessions } from "../src/ch-sessions.ts";
+import { tryGenerateThreadTitle } from "../src/ch-thread-titles.ts";
 import { createChHostClient, DesktopChHostClient } from "../src/ch-host-client.ts";
 import { nativeProjectRootOwners, projectGroupRoot } from "../src/ch-project-groups.ts";
 import { nativeProjectCommands } from "../src/ch-project-commands.ts";
@@ -781,6 +782,33 @@ it("shares canonical CH identity and cwd without a Web index/history or physical
   assert.ok(again.items.some((row) => row.sessionId === created.id));
   assert.ok(!again.items.some((row) => row.sessionId === draft.sessionId));
   assert.deepEqual(readdirSync(root), ["workspaces.json"]);
+});
+
+it("limits title requests without blocking native titles or prompt fallbacks", async () => {
+  for (const [policy, harness, generate] of [
+    ["all", "deepseek-harness", true],
+    ["preferNative", "deepseek-harness", false],
+    ["preferNative", "antigravity", false],
+    ["preferNative", "other", true],
+    ["codexOnly", "other", false],
+    ["codexOnly", "codex", true],
+  ] as const) {
+    const host = new FakeChHost();
+    const row = host.add("thread", "/project");
+    row.name = "";
+    const request = host.request.bind(host);
+    let sent = false;
+    host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+      if (method === "codexhost/thread/title/generate") {
+        sent = true;
+        return "Generated" as T;
+      }
+      return request<T>(method, params);
+    };
+    await tryGenerateThreadTitle(host, row, "First prompt", harness, () => true, policy);
+    assert.equal(sent, generate, policy + " / " + harness);
+    assert.equal(row.name, generate ? "Generated" : harness === "codex" ? "" : "First prompt");
+  }
 });
 
 it("uses the first prompt when Web's external Thread title generator returns null or fails", async (t) => {

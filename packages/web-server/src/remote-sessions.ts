@@ -45,7 +45,7 @@ import { ChInteractions } from "./ch-interactions.ts";
 import { ChThreadHistory } from "./ch-thread-history.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
 import { threadRecencyMs } from "./ch-thread-time.ts";
-import { tryGenerateThreadTitle } from "./ch-thread-titles.ts";
+import { tryGenerateThreadTitle, type ThreadTitlePolicy } from "./ch-thread-titles.ts";
 import { ChThreadView, type ChThread } from "./ch-thread-view.ts";
 import { isMethodUnavailableError, type PeerThreadSource } from "./peer-thread-source.ts";
 import { translateContentTextParts, translateThreadLinksForPeer } from "./peer-thread-links.ts";
@@ -373,6 +373,7 @@ export class RemoteSessions {
     private readonly workspaces?: Workspaces,
     private readonly peers?: RemotePeerProvider,
     private readonly attachments: RemotePeerAttachments = new RemotePeerAttachments(),
+    private readonly titlePolicy?: () => ThreadTitlePolicy,
   ) {
     this.peerHandlers = {
       onThreadChanged: (hostId, threadId) => this.handlePeerThreadChanged(hostId, threadId),
@@ -2141,16 +2142,18 @@ export class RemoteSessions {
                 .map((part) => part.text)
                 .join("\n")
             : (legacyPrompt?.text ?? "");
-        const external =
-          (operation.kind === "startSelected" && operation.harnessId !== "codex") ||
-          thread.modelProvider === "codexhost";
+        const harnessId =
+          operation.kind === "startSelected" && operation.harnessId !== "codex"
+            ? operation.harnessId
+            : viewHarnessId(entry);
         this.titleRequests.add(id);
         void tryGenerateThreadTitle(
           peerSource.host,
           entry.row,
           titlePrompt,
-          external,
+          harnessId,
           () => !this.closed && this.titleRequests.has(id),
+          this.titlePolicy?.(),
         )
           .then((changed) => {
             if (changed && !this.closed) this.hostsChanged(host.hostId);

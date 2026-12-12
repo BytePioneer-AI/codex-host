@@ -31,6 +31,7 @@ export function stashSidebarView(
   snapshot: SidebarItemsSnapshot,
   layout: SidebarLayout,
   mode: "default" | "show" | "only",
+  hiddenArchivedThreads?: ReadonlySet<string>,
 ): SidebarItemsSnapshot {
   const { stash } = snapshot;
   if (mode === "default" || !stash) return snapshot;
@@ -113,7 +114,12 @@ export function stashSidebarView(
   const unplaced: StashEntry[] = [];
   for (const entry of stash.entries.values()) {
     const { kind, id } = entry.item;
-    if (!keep[kind].has(id) && !other[kind].has(id)) unplaced.push(entry);
+    if (
+      !keep[kind].has(id) &&
+      !other[kind].has(id) &&
+      !(kind === "thread" && hiddenArchivedThreads?.has(id))
+    )
+      unplaced.push(entry);
   }
   return { ...snapshot, hidden, only: { recent, rooms, unplaced } };
 }

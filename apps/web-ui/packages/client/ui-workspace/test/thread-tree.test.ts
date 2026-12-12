@@ -115,6 +115,54 @@ it("keeps promoted children restorable in the stash-only tree without exposing s
   assert.deepEqual(view.only?.unplaced, []);
 });
 
+it("excludes hidden archived threads from stash-only unplaced while keeping show-archived, unloaded items and non-thread kinds", () => {
+  const list = catalog(row("archived-loaded"), row("active"));
+  const archivedSessionIds = [id("archived-loaded"), id("archived-unloaded")];
+  const archivedSet = new Set<string>(archivedSessionIds);
+  const store = new SidebarItems();
+  const sidebar = store.bind("test", new AbortController().signal);
+  const cmd = { title: () => "Stash", run() {} };
+  sidebar.registerAction("stash", { ...cmd, restore: cmd });
+  const entry = (kind: "thread" | "project" | "group" | "section", key: string) => ({
+    kind,
+    id: key,
+    title: key,
+    dueAt: null,
+  });
+  const archived = [entry("thread", "archived-loaded"), entry("thread", "archived-unloaded")];
+  const kept = [
+    entry("thread", "unloaded-active"),
+    entry("project", "archived-loaded"),
+    entry("group", "archived-loaded"),
+    entry("section", "archived-loaded"),
+  ];
+  const keptKeys = kept.map(({ kind, id: key }) => `${kind}:${key}`);
+  const unplaced = (v: ReturnType<typeof stashSidebarView>) =>
+    v.only?.unplaced.map(({ item: { kind, id: key } }) => `${kind}:${key}`);
+  const base = { rooms: [], sections: [], projects: [], pinnedWorkspaceIds: [] };
+  const view = (filter: "default" | "show", groupBy: "workspace" | "flat" = "workspace") => {
+    const rowState = { ...state, archivedSessionIds, archivedFilter: filter };
+    const layout = { ...base, groupBy, forest: deriveThreadForest(list, rowState, new Map()) };
+    const hidden = filter === "default" ? archivedSet : undefined;
+    return stashSidebarView(store.getSnapshot(), layout, "only", hidden);
+  };
+
+  sidebar.setStashed([...archived, ...kept]);
+  const hidden = view("default");
+  assert.deepEqual(unplaced(hidden), keptKeys);
+  assert.equal(hidden.only?.recent.size, 0);
+
+  const shown = view("show");
+  assert.equal(shown.only?.recent.has("archived-loaded"), true);
+  assert.equal(shown.hidden.thread.has("archived-loaded"), false);
+  assert.deepEqual(unplaced(shown), ["thread:archived-unloaded", ...keptKeys]);
+
+  sidebar.setStashed(archived);
+  const empty = view("default", "flat");
+  assert.deepEqual(empty.only?.unplaced, []);
+  assert.deepEqual([empty.only?.recent.size, empty.only?.rooms.size], [0, 0]);
+});
+
 it("excludes an explicitly hidden branch from descendant badges, keyboard rows and server overflow", () => {
   const root = row("parent");
   const helper = row("helper", "parent");

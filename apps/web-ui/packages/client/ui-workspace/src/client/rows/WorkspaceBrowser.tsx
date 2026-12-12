@@ -3286,12 +3286,21 @@ function WorkspaceBrowserContent({
     }),
     [groupBy, groupRooms, threadSections, workspaces, pinnedWorkspaceIds, threadView.forest],
   );
+  const archivedSessionSet = useMemo(
+    () => new Set<string>(archivedSessionIds),
+    [archivedSessionIds],
+  );
   const sidebarItems = useMemo(
     () =>
       archivedFilter === "only"
         ? EMPTY_SIDEBAR_ITEMS
-        : stashSidebarView(snapshot, sidebarLayout, stashFilter),
-    [archivedFilter, snapshot, sidebarLayout, stashFilter],
+        : stashSidebarView(
+            snapshot,
+            sidebarLayout,
+            stashFilter,
+            archivedFilter === "default" ? archivedSessionSet : undefined,
+          ),
+    [archivedFilter, archivedSessionSet, snapshot, sidebarLayout, stashFilter],
   );
   const sidebarRowState = useMemo(
     () =>
@@ -3674,10 +3683,6 @@ function WorkspaceBrowserContent({
       archivedFilter,
       visibleWorkspaceIdSet,
     ],
-  );
-  const archivedSessionSet = useMemo(
-    () => new Set<string>(archivedSessionIds),
-    [archivedSessionIds],
   );
   const placement = useWorkspacePlacement(
     scopedWorkspaces,

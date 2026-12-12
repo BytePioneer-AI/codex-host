@@ -150,6 +150,165 @@ it("shares a target read and delivers staggered completions together with a sing
     service.close();
   }
 });
+it("hands back a running watch-all once per receiver and sends one summary to each", async () => {
+  const saved = new Map<string, PersistedWatchSet>();
+  const setStore = {
+    adopt: async () => structuredClone([...saved.values()]),
+    save: async (record: PersistedWatchSet) => {
+      saved.set(record.watchSetId, structuredClone(record));
+    },
+    remove: async (id: string) => {
+      saved.delete(id);
+    },
+  };
+  let runtime = setup({ setStore, restoreGraceMs: 0 });
+  try {
+    const members = [{ threadId: "c" }, { threadId: "d" }];
+    const original = await runtime.register({ notifyThreadId: "b", members, timeoutMs: 1_000 });
+    await Promise.all([
+      runtime.service.handoffNotifications("b", "a", ["c", "d"]),
+      runtime.service.handoffNotifications("b", "a", ["c", "d"]),
+    ]);
+    await runtime.service.handoffNotifications("a", "b", ["c", "d"]);
+    const copies = (await runtime.service.watches("a")).watchSets ?? [];
+    expect(copies).toHaveLength(1);
+    expect(copies[0]!.watchSetId).not.toBe(original.watchSetId);
+    expect((await runtime.service.watches("b")).watchSets?.map((s) => s.watchSetId)).toEqual([
+      original.watchSetId,
+    ]);
+
+    runtime.service.close();
+    runtime = setup({ setStore, restoreGraceMs: 0 });
+    await runtime.service.handoffNotifications("b", "a", ["c", "d"]);
+    expect((await runtime.service.watches("a")).watchSets?.map((set) => set.watchSetId)).toEqual([
+      copies[0]!.watchSetId,
+    ]);
+    await vi.advanceTimersByTimeAsync(25);
+    const { pages, send } = runtime;
+    pages.set("c", state("c", "completed"));
+    await vi.advanceTimersByTimeAsync(25);
+    expect(send).not.toHaveBeenCalled();
+    pages.set("d", state("d", "completed"));
+    await vi.advanceTimersByTimeAsync(65);
+    expect(send.mock.calls.map(([input]) => input)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          threadId: "b",
+          message: expect.stringContaining(
+            `Watch set ${original.watchSetId}: allCompleted (2/2 completed)`,
+          ),
+        }),
+        expect.objectContaining({
+          threadId: "a",
+          message: expect.stringContaining(
+            `Watch set ${copies[0]!.watchSetId}: allCompleted (2/2 completed)`,
+          ),
+        }),
+      ]),
+    );
+    expect(send).toHaveBeenCalledTimes(2);
+  } finally {
+    runtime.service.close();
+  }
+});
+
+it("preserves completed members, the pinned Turn and the original deadline on handback", async () => {
+  const { service, register, pages, send } = setup();
+  try {
+    pages.set("c", state("c", "completed", "finished"));
+    pages.set("d", state("d", "running", "pinned"));
+    const original = await register({
+      notifyThreadId: "b",
+      timeoutMs: 800,
+      members: [{ threadId: "c" }, { threadId: "d", turnId: "pinned" }],
+    });
+    await vi.advanceTimersByTimeAsync(40);
+    pages.set("c", state("c", "running", "later"));
+    pages.set("d", { ...state("d", "completed", "other"), matchedTurns: [] });
+    await service.handoffNotifications("b", "a", ["d"]);
+    const copy = (await service.watches("a")).watchSets?.[0];
+    expect(copy).toMatchObject({
+      deadline: original.deadline,
+      completedCount: 1,
+      members: [
+        { threadId: "c", state: "completed", turnId: "finished" },
+        { threadId: "d", requestedTurnId: "pinned" },
+      ],
+    });
+    await vi.advanceTimersByTimeAsync(60);
+    expect(send).not.toHaveBeenCalled();
+    pages.set("d", {
+      ...state("d", "running", "later"),
+      matchedTurns: [{ turnId: "pinned", status: "completed" }],
+    });
+    await vi.advanceTimersByTimeAsync(65);
+    expect(await service.getWatchSetSnapshot(copy!)).toMatchObject({
+      deliveryState: "delivered",
+      reason: "allCompleted",
+      members: [{ turnId: "finished" }, { turnId: "pinned" }],
+    });
+    expect(send).toHaveBeenCalledTimes(2);
+  } finally {
+    service.close();
+  }
+});
+
+it("keeps restart reconciliation when a watch-all is handed back before its first read", async () => {
+  const original: PersistedWatchSet = {
+    watchSetId: "restored-set",
+    notifyThreadId: "b",
+    members: [
+      {
+        threadId: "c",
+        label: "child",
+        state: "running",
+        turnId: "pinned",
+        requestedTurnId: "pinned",
+        lastObservedAt: new Date().toISOString(),
+      },
+    ],
+    deadline: Date.now() + 1_000,
+    revision: 2,
+    deliveryState: "watching",
+  };
+  const { service, pages } = setup({
+    setStore: { adopt: async () => [original], save: async () => {}, remove: async () => {} },
+  });
+  try {
+    pages.set("c", state("c", "completed", "pinned"));
+    await service.handoffNotifications("b", "a", ["c"]);
+    const copy = (await service.watches("a")).watchSets![0]!;
+    await vi.advanceTimersByTimeAsync(65);
+    for (const set of [original, copy]) {
+      expect(await service.getWatchSetSnapshot(set)).toMatchObject({
+        reason: "memberInterrupted",
+        members: [{ state: "interrupted", turnId: "pinned" }],
+      });
+    }
+  } finally {
+    service.close();
+  }
+});
+
+it("copies only live watch sets and skips expired, settled and self-watching sets on handback", async () => {
+  const { service, register, pages } = setup();
+  try {
+    const add = (id: string, timeoutMs: number) =>
+      register({ notifyThreadId: "b", members: [{ threadId: id }], timeoutMs });
+    const expired = await add("expired", 50);
+    pages.set("settled", state("settled", "completed"));
+    expect((await add("settled", 500)).deliveryState).toBe("settled");
+    await add("a", 500);
+    const live = await add("live", 500);
+    vi.setSystemTime(expired.deadline);
+    await service.handoffNotifications("b", "a", ["live", "expired", "settled", "a"]);
+    const copies = (await service.watches("a")).watchSets ?? [];
+    expect(copies.map((set) => set.members)).toEqual([live.members]);
+  } finally {
+    service.close();
+  }
+});
+
 it("keeps local notifications for client-only sets and same-id Peer members", async () => {
   const { service, register, pages } = setup({ clientEvents: { append: async () => [] } });
   try {

@@ -616,6 +616,7 @@ export class DelegationWatchService {
     } catch (error) {
       this.#diagnose(error);
     }
+    this.#copyHandoffWatchSets(sourceId, targetId);
     await Promise.all(
       runningChildIds.map((threadId) => {
         const previous = this.#watching(threadId, sourceId);
@@ -629,6 +630,52 @@ export class DelegationWatchService {
       }),
     );
     await this.#writes;
+  }
+
+  #copyHandoffWatchSets(sourceId: string, targetId: string): void {
+    const sets = [...this.#sets.values()];
+    const targetOrigins = new Set(
+      sets
+        .filter(({ record }) => record.notifyThreadId === targetId)
+        .map(({ record }) => record.handoffOriginSetId ?? record.watchSetId),
+    );
+    for (const source of sets) {
+      const { record, initial } = source;
+      const origin = record.handoffOriginSetId ?? record.watchSetId;
+      if (
+        record.notifyThreadId !== sourceId ||
+        initial ||
+        record.deliveryState !== "watching" ||
+        record.deadline <= Date.now() ||
+        targetOrigins.has(origin) ||
+        record.members.some((member) => !member.hostId && member.threadId === targetId)
+      )
+        continue;
+      const copy: PersistedWatchSet = {
+        watchSetId: randomUUID(),
+        handoffOriginSetId: origin,
+        notifyThreadId: targetId,
+        members: structuredClone(record.members),
+        deadline: record.deadline,
+        revision: 1,
+        deliveryState: "watching",
+      };
+      // This set already passed registration. A completion during copying still owes a wake.
+      const barrier: Barrier = { record: copy };
+      targetOrigins.add(origin);
+      this.#sets.set(copy.watchSetId, barrier);
+      // Keep each active observation's restart grace and pinned-history cursor.
+      for (const row of this.#watches) {
+        if (row.barrier !== source || !row.member) continue;
+        const { barrier: _source, member, ...observation } = row;
+        const copyMember = copy.members[record.members.indexOf(member)]!;
+        this.#watches.push({
+          ...structuredClone(observation),
+          ...this.#setRow(barrier, copyMember),
+        });
+      }
+      void this.#saveSet(copy).then(() => this.#schedule(), this.#diagnose);
+    }
   }
 
   #removeHandoffNotice(notice: Watch | undefined): void {

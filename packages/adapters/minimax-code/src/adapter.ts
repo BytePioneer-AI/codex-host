@@ -168,6 +168,10 @@ export class MiniMaxCodeAdapter implements HarnessAdapter {
       const root = dataRoot({ ...this.environment, ...input.environment }, cwd);
       return { ok: true, value: readHistory(root, cwd, validateSessionRef(input.nativeRef, root)) };
     } catch (error) {
+      // A delegated Session can be cold-read before its first Turn creates
+      // native history. That is an empty Thread, not a missing Session.
+      if (error instanceof MiniMaxError && error.code === "sessionNotFound")
+        return { ok: true, value: { turns: [] } };
       return failure(error);
     }
   }

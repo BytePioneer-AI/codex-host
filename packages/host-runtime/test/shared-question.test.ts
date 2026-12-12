@@ -46,11 +46,32 @@ describe("shared Question contract", () => {
       }),
     ).not.toThrow();
   });
-  it("leaves single-choice Other, plain text and native approvals alone", () => {
+  it("routes an explicitly shared text question through the shared card", () => {
+    const input = interaction();
+    const text = input.questions[1];
+    if (text?.type !== "text") throw Error("expected text");
+    input.questions = [text];
+    input.sharedCard = true;
+    expect(usesSharedQuestionCard(input)).toBe(true);
+    expect(sharedQuestion(input)).toEqual({
+      interactionId: "ask-1",
+      turnId: "turn-1",
+      questions: [text],
+    });
+  });
+  it("keeps an unflagged text question on the native path", () => {
+    const input = interaction();
+    const text = input.questions[1];
+    if (text?.type !== "text") throw Error("expected text");
+    input.questions = [text];
+    expect(usesSharedQuestionCard(input)).toBe(false);
+  });
+  it("leaves a single-choice-only group on the native path", () => {
     const input = interaction();
     const choice = input.questions[0];
     if (choice?.type !== "choice") throw Error("expected choice");
     choice.multiple = false;
+    input.questions = [choice];
     expect(usesSharedQuestionCard(input)).toBe(false);
     expect(() => sharedQuestion(input)).toThrow();
   });

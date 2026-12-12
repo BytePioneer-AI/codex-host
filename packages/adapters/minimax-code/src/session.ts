@@ -267,6 +267,13 @@ export class MiniMaxSession implements HarnessSession {
           "MiniMax Code did not confirm bypassPermissions for unattended execution",
         );
     }
+    // A delegated Thread needs the native identity immediately, while an
+    // interactive Session keeps waiting for verified durable history so a
+    // zero-history Session is never exposed as resumable.
+    if (input.executionPolicy === "unattended-full-access") {
+      this.#nativeRef = sessionRef(this.#sessionId, this.root);
+      this.#stateChanged();
+    }
   }
 
   #state() {
@@ -289,6 +296,10 @@ export class MiniMaxSession implements HarnessSession {
         : { turns: [] };
       return { ok: true, value: { ...snapshot, state: this.#state() } };
     } catch (error) {
+      // A freshly created Session has a native ID but no history rows until
+      // its first Turn starts. Treat that as an empty Thread, not a failure.
+      if (error instanceof MiniMaxError && error.code === "sessionNotFound")
+        return { ok: true, value: { turns: [], state: this.#state() } };
       return failure(error);
     }
   }

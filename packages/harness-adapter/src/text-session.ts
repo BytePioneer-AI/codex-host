@@ -220,6 +220,8 @@ export interface HostQuestionInteraction {
   itemId?: HostItemId;
   title?: string;
   questions: HostQuestion[];
+  /** Render through codexhost's shared question card instead of the native one. */
+  sharedCard?: boolean;
   expiresAt?: string;
 }
 

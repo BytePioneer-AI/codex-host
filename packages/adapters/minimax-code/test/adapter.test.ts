@@ -397,6 +397,21 @@ test("opens unattended Sessions in native full-access mode", async () => {
     await adapter.open({ kind: "create", cwd, executionPolicy: "unattended-full-access" }),
   );
   expect(session.initialState.effectivePermissionModeId).toBe("bypassPermissions");
+  expect(session.initialState.nativeRef).toMatchObject({
+    harnessId: "minimax-code",
+    nativeSessionId: expect.any(String),
+    locator: { kind: "mcode-data-root-v1", dataRoot: expect.any(String) },
+  });
+  await expect(session.readSnapshot()).resolves.toMatchObject({
+    ok: true,
+    value: { turns: [] },
+  });
+  const nativeRef = session.initialState.nativeRef;
+  if (!nativeRef) throw new Error("Missing native ref");
+  await expect(adapter.readSnapshot({ nativeRef, cwd })).resolves.toMatchObject({
+    ok: true,
+    value: { turns: [] },
+  });
   const outputs = session.outputs[Symbol.asyncIterator]();
   value(await session.execute(start("usage snapshot")));
   expect((await completed(outputs)).outcome.status).toBe("succeeded");

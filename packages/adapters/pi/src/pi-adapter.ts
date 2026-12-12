@@ -1819,6 +1819,7 @@ class PiHarnessSession implements HarnessSession {
         : {}),
       title: "Pi",
       questions: [question],
+      ...(request.method === "input" || request.method === "editor" ? { sharedCard: true } : {}),
       ...(request.timeoutMs !== undefined
         ? { expiresAt: new Date(Date.now() + request.timeoutMs).toISOString() }
         : {}),

@@ -42,6 +42,7 @@ import { buildThreadHandoffChain } from "./thread-handoff-chain.js";
 import {
   buildHandoffReturn,
   handbackProgressRevision,
+  handbackThreadBusy,
   returnDeparture,
   type HandoffChild,
   type ReturnHistory,
@@ -197,6 +198,12 @@ export class ThreadHandoffReturns {
       workspaceSnapshot(source.cwd),
       this.host.repository.listGroupRooms().catch((error) => {
         this.host.diagnose(error);
+        if (params.rebindGroupMembers)
+          throw new DelegationControlError(
+            "RUNTIME_UNREACHABLE",
+            "Could not read the group seats for this handback. Retry when group rooms are available.",
+            { retryable: true },
+          );
         return undefined;
       }),
       departure.sourceThreadId === target.threadId &&
@@ -496,13 +503,10 @@ export class ThreadHandoffReturns {
         const current = [];
         for (const [id, cutoff] of cutoffs) {
           const now = await this.host.history(id, cutoff);
-          if (
-            (id === targetThreadId && (now.archived || now.busy)) ||
-            (id === sourceThreadId && now.busy)
-          )
+          if ((id === targetThreadId && now.archived) || handbackThreadBusy(now))
             throw new DelegationControlError(
               "THREAD_BUSY",
-              "The source or target changed while preparing the handback. Reopen the preview.",
+              "A Thread in the handoff chain is busy or the target was archived. Reopen the preview.",
             );
           current.push(now);
         }
@@ -516,8 +520,17 @@ export class ThreadHandoffReturns {
             ? await this.host
                 .nativeRollout(targetThreadId)
                 .then(handbackRolloutCursor)
-                .catch(() => undefined)
+                .catch((error) => {
+                  this.host.diagnose(error);
+                  return undefined;
+                })
             : undefined;
+        if (target.harnessId === "codex" && !nativeCursor)
+          throw new DelegationControlError(
+            "RUNTIME_UNREACHABLE",
+            "The target Codex rollout is unavailable for handback recovery. Open the target Thread and retry.",
+            { retryable: true },
+          );
         await this.host.repository.saveThreadHandoffReturn(
           targetThreadId,
           handoffReturn,

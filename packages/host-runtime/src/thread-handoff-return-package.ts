@@ -85,6 +85,11 @@ export function returnDeparture(
 const terminal = (turn: JsonObject) =>
   ["completed", "interrupted", "failed"].includes(String(turn.status));
 
+export function handbackThreadBusy(history: ReturnHistory): boolean {
+  const last = history.turns.at(-1);
+  return history.busy || (last !== undefined && !terminal(last));
+}
+
 function progressTime(turn: JsonObject, cutoffMs?: number): number | undefined {
   // External mappings and native item timings retain milliseconds. Older native Turns expose seconds.
   if (typeof turn.completedAtMs === "number") return turn.completedAtMs;
@@ -179,16 +184,21 @@ export function buildHandoffReturn(input: {
     );
   if (target.archived)
     throw new DelegationControlError("INVALID_ARGUMENT", "The target Thread is archived.");
-  if (target.busy || (target.turns.length && !terminal(target.turns.at(-1)!)))
+  if (handbackThreadBusy(target))
     throw new DelegationControlError(
       "THREAD_BUSY",
       "The target Thread must be idle, with no pending approvals or questions.",
     );
   const latest = source.turns.at(-1);
-  if (source.busy || (latest && !terminal(latest)))
+  if (handbackThreadBusy(source))
     throw new DelegationControlError(
       "THREAD_BUSY",
       "The source Thread must have finished its last Turn.",
+    );
+  if (histories.some((leg) => leg !== source && leg !== target && handbackThreadBusy(leg)))
+    throw new DelegationControlError(
+      "THREAD_BUSY",
+      "An intermediate Thread is still busy. Retry the handback after its Turn finishes.",
     );
   if (!latest)
     throw new DelegationControlError("INVALID_ARGUMENT", "The source Thread has no finished Turn.");

@@ -8,6 +8,7 @@ import { expect, it, vi } from "vitest";
 import { DelegationWatchService } from "../src/delegation-watch.js";
 import { ExternalThreadRepository } from "../src/external-thread-repository.js";
 import { GroupRoomHost } from "../src/group-room-host.js";
+import { openNativeRollout } from "../src/native-rollout.js";
 import { ThreadHandoffReturns } from "../src/thread-handoff-return.js";
 
 const original = hostThreadIdSchema.parse("original");
@@ -25,10 +26,19 @@ const params = { sourceThreadId: next, targetThreadId: original };
 async function actors() {
   const directory = await mkdtemp(path.join(tmpdir(), "handback-effects-"));
   const links = path.join(directory, "handoffs", "links.json");
+  const sessions = path.join(directory, "sessions");
+  await mkdir(sessions);
+  const nativeHistory = (id: string) => path.join(sessions, id + ".jsonl");
+  await writeFile(
+    nativeHistory(original),
+    JSON.stringify({ type: "session_meta", payload: { id: original } }) + "\n",
+  );
   const turns = new Map([[next, [turn("first-flight-work", started + 1)]]]);
   const packets: string[] = [];
   const notices: string[] = [];
   const archived = new Set<string>();
+  const busy = new Set<string>();
+  let onHistory: ((id: string) => void) | undefined;
   const roomLocks = new Map<string, Promise<unknown>>();
   let beforeReply: (() => Promise<void>) | undefined;
   const watches = new DelegationWatchService({
@@ -67,16 +77,21 @@ async function actors() {
       watchRebindRegistry: watches,
       reservations: new Map(),
       local: async () => true,
-      history: async (threadId) => ({
-        threadId,
-        cwd: "",
-        harnessId: harnessIdSchema.parse("codex"),
-        archived: archived.has(threadId),
-        busy: false,
-        turns: turns.get(threadId) ?? [],
-      }),
+      history: async (threadId) => {
+        const snapshot = {
+          threadId,
+          cwd: "",
+          harnessId: harnessIdSchema.parse("codex"),
+          archived: archived.has(threadId),
+          busy: busy.has(threadId),
+          turns: structuredClone(turns.get(threadId) ?? []),
+        };
+        onHistory?.(threadId);
+        return snapshot;
+      },
       children: async () => [],
-      nativeRollout: async () => undefined,
+      nativeRollout: async (id) =>
+        (await openNativeRollout(directory, id, nativeHistory(id)))?.file,
       inject: async (_target, packet) => {
         packets.push(packet);
         await beforeReply?.();
@@ -114,6 +129,11 @@ async function actors() {
   });
   return {
     directory,
+    nativeHistory,
+    busy,
+    observeHistory(listener: (id: string) => void) {
+      onHistory = listener;
+    },
     archived,
     roomLocks,
     get repository() {
@@ -236,6 +256,100 @@ it.each(["publication", "after publication"] as const)(
     }
   },
 );
+
+it("requires a recoverable native rollout before dispatch and retries once the target history is readable", async () => {
+  const h = await actors();
+  try {
+    const preview = await h.service.preview(params);
+    const request = { ...params, previewRevision: preview.previewRevision };
+    const file = h.nativeHistory(original);
+    await rename(file, file + ".offline");
+    await expect(h.service.handback(request)).rejects.toMatchObject({
+      code: "RUNTIME_UNREACHABLE",
+      details: { retryable: true },
+    });
+    expect(h.packets).toHaveLength(0);
+    expect(await h.repository.getPendingThreadHandoffReturn(original)).toBeUndefined();
+    expect((await h.service.chain({ threadId: original })).headThreadId).toBe(next);
+    await rename(file + ".offline", file);
+    await h.service.handback(request);
+    expect(h.packets).toEqual([preview.handoffReturn.preview]);
+  } finally {
+    await h.close();
+  }
+});
+
+it("refuses a requested seat transfer before injection if the room store becomes unreadable", async () => {
+  const h = await actors();
+  try {
+    const { room } = await h.groups.create({
+      title: "Room",
+      defaultCwd: "/workspace",
+      members: [{ kind: "existing", threadId: original }],
+    });
+    await h.groups.rebindMember({
+      roomId: room.roomId,
+      memberId: room.members[0]!.memberId,
+      threadId: next,
+    });
+    const preview = await h.service.preview(params);
+    expect(preview.canRebindGroupMembers).toBe(true);
+    const store = path.join(h.directory, "groups");
+    await rename(store, store + ".offline");
+    await writeFile(store, "unreadable room store");
+    const request = { ...params, previewRevision: preview.previewRevision };
+    await expect(h.service.handback({ ...request, rebindGroupMembers: true })).rejects.toThrow(
+      /group.*seat|group.*room/i,
+    );
+    expect(h.packets).toHaveLength(0);
+    expect(await h.repository.getPendingThreadHandoffReturn(original)).toBeUndefined();
+    expect((await h.service.chain({ threadId: original })).headThreadId).toBe(next);
+    await expect(
+      h.service.handback({ ...request, rebindGroupMembers: false }),
+    ).resolves.toMatchObject({ threadId: original });
+  } finally {
+    await h.close();
+  }
+});
+
+it("rejects an intermediate Turn that can finish while the Host is reading the last leg", async () => {
+  const h = await actors();
+  try {
+    h.turns.set(latest, [turn("last-leg", started + 4)]);
+    await h.service.link({
+      sourceThreadId: next,
+      targetThreadId: latest,
+      createdAtMs: started + 2,
+      provider: "example-plugin",
+    });
+    const request = { sourceThreadId: latest, targetThreadId: original };
+    const preview = await h.service.preview(request);
+    let reads = 0;
+    h.observeHistory((id) => {
+      if (id !== latest) return;
+      if (++reads === 1) h.busy.add(next);
+      if (reads === 2) {
+        h.busy.delete(next);
+        h.turns.get(next)!.push(turn("more-middle-work", started + 5));
+      }
+    });
+    await expect(
+      h.service.handback({ ...request, previewRevision: preview.previewRevision }),
+    ).rejects.toMatchObject({ code: "THREAD_BUSY" });
+    expect(h.packets).toHaveLength(0);
+    h.busy.delete(next);
+    h.observeHistory(() => {});
+    if (!h.turns.get(next)!.some((row) => row.id === "more-middle-work"))
+      h.turns.get(next)!.push(turn("more-middle-work", started + 5));
+    const updated = await h.service.preview(request);
+    expect(updated.handoffReturn.preview).toContain("more-middle-work");
+    await expect(
+      h.service.handback({ ...request, previewRevision: updated.previewRevision }),
+    ).resolves.toMatchObject({ threadId: original });
+  } finally {
+    await h.close();
+  }
+});
 
 it("only restores published delivery at startup and never starts another injection", async () => {
   const h = await actors();

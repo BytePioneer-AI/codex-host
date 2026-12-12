@@ -221,6 +221,13 @@ describe("handoff return", () => {
     expect(() => build([{ ...o, busy: true }, n, n2])).toThrow(/idle/i);
     expect(() => build([{ ...o, archived: true }, n, n2])).toThrow(/archived/i);
     expect(() => build([o, n, { ...n2, busy: true }])).toThrow(/source.*(idle|finished)/i);
+    expect(() =>
+      build([
+        o,
+        { ...n, turns: [...n.turns, turn("working", 50, "new work", "", "inProgress")] },
+        n2,
+      ]),
+    ).toThrow(expect.objectContaining({ code: "THREAD_BUSY" }));
     expect(() => build(histories, [links[0]!])).toThrow(/chain/i);
   });
 });

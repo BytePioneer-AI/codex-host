@@ -54,6 +54,7 @@ import {
   THREAD_HANDOFF_RETURN_PREVIEW_METHOD,
   clientThreadPinsSchema,
   confirmedBusyTurnRejection,
+  handoffReturnErrorData,
   type ClientThreadSnapshot,
   type ClientWorkspaceSnapshot,
   type ClientChannelResponse,
@@ -287,20 +288,20 @@ export class DesktopChHostClient implements ChHostClient {
       throw new RpcError("host/method-unavailable", `Unsupported CH method: ${method}`);
     const client = await this.connect();
     // JSON literals only, never interpolate a path, model ID or user message as executable code.
-    const expression = `(async () => { const route = window.__codexhostHostRoutingV1?.forHost('local'); if (!route) return {ok:false,error:'Local Host unavailable'}; try { return {ok:true,value:await route.manager.sendRequest(${JSON.stringify(method)},${JSON.stringify(params)})}; } catch(error) { return {ok:false,error:String(error?.message ?? error),code:error?.code}; } })()`;
+    const expression = `(async () => { const route = window.__codexhostHostRoutingV1?.forHost('local'); if (!route) return {ok:false,error:'Local Host unavailable'}; try { return {ok:true,value:await route.manager.sendRequest(${JSON.stringify(method)},${JSON.stringify(params)})}; } catch(error) { return {ok:false,error:String(error?.message ?? error),code:error?.code ?? error?.jsonRpcCode,domainCode:error?.data?.code}; } })()`;
     try {
       const reply = await client.evaluate<{
         ok: boolean;
         value?: T;
         error?: string;
         code?: number;
+        domainCode?: unknown;
       }>(expression);
       if (!reply.ok)
-        throw new RpcError(
-          "host/rejected",
-          reply.error ?? "CH rejected the operation.",
-          reply.code === undefined ? {} : { hostCode: reply.code },
-        );
+        throw new RpcError("host/rejected", reply.error ?? "CH rejected the operation.", {
+          ...(reply.code !== undefined && { hostCode: reply.code }),
+          ...handoffReturnErrorData(method, { code: reply.domainCode }),
+        });
       return reply.value as T;
     } catch (error) {
       if (!(error instanceof RpcError)) {
@@ -395,7 +396,7 @@ export async function createChHostClient(
     channel.close();
     throw error;
   }
-  async function hostOperation<T>(operation: Promise<T>): Promise<T> {
+  async function hostOperation<T>(operation: Promise<T>, method?: string): Promise<T> {
     try {
       return await operation;
     } catch (error) {
@@ -403,21 +404,20 @@ export async function createChHostClient(
       const message = error instanceof Error ? error.message : "Host request failed";
       if (code === HostClientChannel.disconnectedCode)
         throw new RpcError(code, message, { requestNotSent: true });
+      const data = error instanceof Error && "data" in error ? error.data : undefined;
       throw new RpcError(code === -32094 ? "host/resync" : "host/rejected", message, {
         ...(code !== undefined && { hostCode: code }),
-        ...confirmedBusyTurnRejection(
-          error instanceof Error && "data" in error ? error.data : undefined,
-        ),
+        ...(handoffReturnErrorData(method, data) ?? confirmedBusyTurnRejection(data)),
       });
     }
   }
   const request: ChHostClient["request"] = (method, params) =>
-    hostOperation(channel.request(method, params));
+    hostOperation(channel.request(method, params), method);
   const realtimeRequest = <T = unknown>(
     method: string,
     params: Record<string, unknown>,
     timeoutMs?: number,
-  ): Promise<T> => hostOperation(channel.request<T>(method, params, timeoutMs));
+  ): Promise<T> => hostOperation(channel.request<T>(method, params, timeoutMs), method);
   const followThread = channel.followThread.bind(channel);
   return {
     realtime: {

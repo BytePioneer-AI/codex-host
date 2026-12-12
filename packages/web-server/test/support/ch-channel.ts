@@ -246,6 +246,7 @@ export async function startFakeChChannel(
           error: {
             message: error instanceof Error ? error.message : String(error),
             ...(error instanceof Error && "code" in error ? { code: error.code } : {}),
+            ...(error instanceof Error && "data" in error ? { data: error.data } : {}),
           },
         }),
       );

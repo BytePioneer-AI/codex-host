@@ -158,6 +158,31 @@ it("preserves Host error details for ordinary, realtime, and interaction request
   }
 });
 
+it("preserves a handback error code across the Host channel without exposing unrelated data", async (t) => {
+  const { host, rpc } = await fixture(t);
+  let domainCode = "CONFLICT";
+  t.mock.method(host, "request", async () => {
+    throw Object.assign(new Error("Host diagnostic"), {
+      code: -32000,
+      data: { code: domainCode, extra: "internal detail" },
+    });
+  });
+  for (const endpoint of ["session/handbackPreview", "session/handback"]) {
+    const read = () =>
+      rpc.dispatch(endpoint, {
+        args: { request: { sourceThreadId: "source", targetThreadId: "target" } },
+      });
+    domainCode = "CONFLICT";
+    let result = await read();
+    assert.equal(result.ok, false);
+    assert.deepEqual(result.error.details, { hostCode: -32000, code: "CONFLICT" });
+    domainCode = "PRIVATE_DIAGNOSTIC";
+    result = await read();
+    assert.equal(result.ok, false);
+    assert.deepEqual(result.error.details, { hostCode: -32000 });
+  }
+});
+
 const relatedRequest = {
   hostId: "local",
   parentId: "imported",

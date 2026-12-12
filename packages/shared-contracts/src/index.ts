@@ -50,6 +50,7 @@ export {
   type WebTurnFileSummary,
 } from "./web-constants.js";
 export * from "./thread-handoff.js";
+export * from "./handoff-return.js";
 export type { WebHandoffState } from "./web-handoff-state.js";
 export {
   BUILTIN_ROLE_AVATAR_IDS,

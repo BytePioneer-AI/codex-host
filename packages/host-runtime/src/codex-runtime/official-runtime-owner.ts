@@ -12,6 +12,7 @@ import type {
   OfficialAppServerConnection,
   OfficialAppServerExit,
 } from "../official-app-server-connection.js";
+import { OfficialStartupError, officialStartupReason } from "../official-process-lifecycle.js";
 import { CodexRuntime, type CodexRuntimeOutput } from "./codex-runtime.js";
 import { canInheritOfficialForkModel } from "./native-thread-controls.js";
 import { OfficialAdmissionError, type OfficialWorkGate } from "./official-work-gate.js";
@@ -213,9 +214,14 @@ export class OfficialRuntimeOwner {
     let backend: OwnedOfficialBackend;
     try {
       backend = this.#factory();
-    } catch {
+    } catch (error) {
       this.#phase = "stopped";
-      return Promise.reject(new OfficialAdmissionError("unavailable"));
+      return Promise.reject(
+        new OfficialAdmissionError(
+          "unavailable",
+          new OfficialStartupError(officialStartupReason(error)),
+        ),
+      );
     }
     this.#backend = backend;
     const generation = ++this.#generation;

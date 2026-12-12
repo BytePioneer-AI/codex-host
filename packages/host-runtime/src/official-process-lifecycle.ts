@@ -2,6 +2,42 @@ import type { ChildProcess } from "node:child_process";
 
 import type { OfficialAppServerExit } from "./official-app-server-connection.js";
 
+const STARTUP_ERROR_CODES = [
+  "ENOENT",
+  "EACCES",
+  "EPERM",
+  "ENOEXEC",
+  "ETIMEDOUT",
+  "ECONNREFUSED",
+] as const;
+
+type StartupReason =
+  | (typeof STARTUP_ERROR_CODES)[number]
+  | "no compatible Codex executable found"
+  | "app-server readiness timed out"
+  | "app-server exited before ready"
+  | `app-server exited before ready with code ${number}`
+  | "backend start failed";
+
+export class OfficialStartupError extends Error {
+  constructor(
+    readonly reason: StartupReason,
+    message: string = reason,
+  ) {
+    super(message);
+  }
+}
+
+// Do not log native messages, arguments or stderr. They can include credentials and private paths.
+export function officialStartupReason(error: unknown): StartupReason {
+  if (error instanceof OfficialStartupError) return error.reason;
+  if (error instanceof Error && "code" in error) {
+    const known = STARTUP_ERROR_CODES.find((code) => code === error.code);
+    if (known) return known;
+  }
+  return "backend start failed";
+}
+
 export class OfficialProcessStopTimeoutError extends Error {
   constructor() {
     super("Official app-server process exit could not be confirmed");

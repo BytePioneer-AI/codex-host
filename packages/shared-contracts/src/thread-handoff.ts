@@ -140,6 +140,7 @@ export const threadHandoffReturnParamsSchema = z.strictObject({
   targetThreadId: hostThreadIdSchema,
   lastTurnId: hostTurnIdSchema.optional(),
   rebindGroupMembers: z.boolean().optional(),
+  rebindWatches: threadHandoffParamsSchema.shape.rebindWatches,
 });
 export type ThreadHandoffReturnParams = z.infer<typeof threadHandoffReturnParamsSchema>;
 
@@ -170,6 +171,8 @@ export const threadHandoffReturnPreviewResultSchema = z.object({
   legCount: z.int().nonnegative(),
   lastTurnId: hostTurnIdSchema.optional(),
   canRebindGroupMembers: z.boolean(),
+  /** The original subscription choice when recovering an accepted return. */
+  pendingRebindWatches: z.boolean().optional(),
 });
 export type ThreadHandoffReturnPreviewResult = z.infer<
   typeof threadHandoffReturnPreviewResultSchema

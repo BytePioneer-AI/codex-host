@@ -46,6 +46,8 @@ export interface RendererHarnessMessages {
   readonly handbackUntitled: string;
   readonly handbackLoading: string;
   readonly handbackRebind: string;
+  readonly handbackRebindWatches: string;
+  readonly handbackWatchResult: (moved: number, inFlight: number, failed: number) => string;
   readonly handbackBanner: (title: string, agent: string) => string;
   readonly handbackSent: (title: string) => string;
   readonly handbackTurns: (included: number, omitted: number, legs?: number) => string;
@@ -93,6 +95,9 @@ const ENGLISH_HARNESS_MESSAGES: RendererHarnessMessages = Object.freeze({
   handbackUntitled: "Untitled conversation",
   handbackLoading: "Loading preview…",
   handbackRebind: "Restore group member seats",
+  handbackRebindWatches: "Also move running child-task notifications here",
+  handbackWatchResult: (moved: number, inFlight: number, failed: number) =>
+    `Notifications moved: ${moved} · In flight: ${inFlight} · Failed: ${failed}`,
   handbackBanner: (title: string, agent: string) =>
     `This work was handed off to “${title}”${agent ? ` (${agent})` : ""}`,
   handbackSent: (title: string) => `Returned to “${title}”`,
@@ -147,6 +152,9 @@ const CHINESE_HARNESS_MESSAGES: RendererHarnessMessages = Object.freeze({
   handbackUntitled: "未命名对话",
   handbackLoading: "正在读取预览…",
   handbackRebind: "同步换回群聊成员座位",
+  handbackRebindWatches: "同时把仍在运行的子任务通知转给此对话",
+  handbackWatchResult: (moved: number, inFlight: number, failed: number) =>
+    `子任务通知已转移 ${moved} 项，投递中 ${inFlight} 项，失败 ${failed} 项。`,
   handbackBanner: (title: string, agent: string) =>
     `这段工作已交接给「${title}」${agent ? `（${agent}）` : ""}`,
   handbackSent: (title: string) => `已交回「${title}」`,

@@ -50,8 +50,9 @@ function confirmReturn(input: {
   const text = rendererHarnessMessages(input.locale);
   const stats = h(document, "p", { role: "status" }, text.handbackLoading);
   const preview = h(document, "pre", { className: "codexhost-handoff-preview", hidden: true });
-  const rebind = h(document, "input", { type: "checkbox" });
+  const rebind = h(document, "input", { type: "checkbox", checked: true });
   const seat = h(document, "label", { hidden: true }, rebind, " ", text.handbackRebind);
+  const watches = h(document, "input", { type: "checkbox", checked: true });
   const error = h(document, "p", {
     className: "codexhost-handoff-error",
     role: "alert",
@@ -63,16 +64,17 @@ function confirmReturn(input: {
     [HANDOFF_RETURN_ATTRIBUTE]: "dialog",
   });
   let staged: ThreadHandoffReturnPreviewResult | undefined;
+  let revision = 0;
   let submitting = false;
-  const failed = (cause: unknown) => {
-    if (!dialog.isConnected) return;
-    submitting = false;
-    cancel.disabled = false;
-    confirm.disabled = !staged;
-    stats.hidden = !staged;
+  const showError = (cause: unknown) => {
     error.textContent = cause instanceof Error ? cause.message : String(cause);
     error.hidden = false;
   };
+  const params = () => ({
+    sourceThreadId,
+    targetThreadId,
+    ...(watches.checked ? { rebindWatches: true } : {}),
+  });
   const cancel = action(document, text.handoffCancel, () => dialog.remove());
   const confirm = action(
     document,
@@ -80,24 +82,66 @@ function confirmReturn(input: {
     () => {
       if (!staged || submitting) return;
       submitting = true;
-      confirm.disabled = cancel.disabled = true;
+      confirm.disabled = cancel.disabled = watches.disabled = true;
       error.hidden = true;
       void client
         .returnHandoff({
-          sourceThreadId,
-          targetThreadId,
+          ...params(),
           ...(staged.lastTurnId ? { lastTurnId: staged.lastTurnId } : {}),
           rebindGroupMembers: staged.canRebindGroupMembers && rebind.checked,
         })
-        .then((result) => {
-          if (!dialog.isConnected) return;
-          dialog.remove();
-          input.complete(result);
-        }, failed);
+        .then(
+          (result) => {
+            if (!dialog.isConnected) return;
+            dialog.remove();
+            input.complete(result);
+          },
+          (cause: unknown) => {
+            if (!dialog.isConnected) return;
+            submitting = false;
+            cancel.disabled = false;
+            showError(cause);
+            readPreview();
+          },
+        );
     },
     true,
   );
-  confirm.disabled = true;
+  const readPreview = () => {
+    const current = ++revision;
+    staged = undefined;
+    confirm.disabled = true;
+    stats.textContent = text.handbackLoading;
+    stats.hidden = false;
+    preview.hidden = true;
+    void client.previewHandoffReturn(params()).then(
+      (result) => {
+        if (!dialog.isConnected || current !== revision) return;
+        staged = result;
+        stats.textContent = text.handbackTurns(
+          result.handoffReturn.includedTurns,
+          result.handoffReturn.omittedTurns,
+          result.legCount,
+        );
+        preview.textContent = result.handoffReturn.preview;
+        preview.hidden = false;
+        seat.hidden = !result.canRebindGroupMembers;
+        watches.checked = result.pendingRebindWatches ?? watches.checked;
+        watches.disabled = result.pendingRebindWatches !== undefined;
+        confirm.disabled = false;
+      },
+      (cause: unknown) => {
+        if (!dialog.isConnected || current !== revision) return;
+        watches.disabled = false;
+        stats.hidden = true;
+        showError(cause);
+      },
+    );
+  };
+  watches.addEventListener("change", () => {
+    error.hidden = true;
+    readPreview();
+  });
   dialog.addEventListener("cancel", (event) => {
     if (submitting) event.preventDefault();
   });
@@ -107,25 +151,13 @@ function confirmReturn(input: {
     stats,
     preview,
     seat,
+    h(document, "label", {}, watches, " ", text.handbackRebindWatches),
     error,
     h(document, "div", { className: "codexhost-handoff-popover-actions" }, cancel, confirm),
   );
   document.body.append(dialog);
   dialog.showModal();
-  void client.previewHandoffReturn({ sourceThreadId, targetThreadId }).then((result) => {
-    if (!dialog.isConnected) return;
-    staged = result;
-    stats.textContent = text.handbackTurns(
-      result.handoffReturn.includedTurns,
-      result.handoffReturn.omittedTurns,
-      result.legCount,
-    );
-    preview.textContent = result.handoffReturn.preview;
-    preview.hidden = false;
-    rebind.checked = result.canRebindGroupMembers;
-    seat.hidden = !result.canRebindGroupMembers;
-    confirm.disabled = false;
-  }, failed);
+  readPreview();
   return dialog;
 }
 
@@ -151,7 +183,7 @@ export function watchRendererHandoffReturn(input: {
   let headInfo: ThreadInspection | undefined;
   let sentTo: HostThreadId | undefined;
   let received: ThreadHandoffReturnMetadata | undefined;
-  let groupErrors: string | undefined;
+  let submitted: ThreadHandoffReturnResult | undefined;
   let disposed = false;
   let generation = 0;
   const retry = createRendererReadRetry();
@@ -160,7 +192,7 @@ export function watchRendererHandoffReturn(input: {
 
   const draw = () => {
     if (disposed) return;
-    if (!head && !sentTo && !received && !groupErrors) {
+    if (!head && !sentTo && !received) {
       panel.remove();
       rendered = "";
       return;
@@ -181,6 +213,24 @@ export function watchRendererHandoffReturn(input: {
       : "";
     const model = headInfo?.resolvedModelLabel ?? headInfo?.effectiveModel?.id;
     const detail = [agent, model].filter(Boolean).join(" · ");
+    const { reboundWatches, inFlightWatches, watchRebindFailures, groupRebindFailures } =
+      submitted &&
+      submitted.handoffReturn.createdAtMs === received?.createdAtMs &&
+      submitted.handoffReturn.sourceThreadId === received.sourceThreadId
+        ? submitted
+        : {};
+    const status = [
+      reboundWatches || inFlightWatches || watchRebindFailures
+        ? text.handbackWatchResult(
+            reboundWatches?.length ?? 0,
+            inFlightWatches?.length ?? 0,
+            watchRebindFailures?.length ?? 0,
+          )
+        : undefined,
+      ...(groupRebindFailures ?? []).map((failure) => failure.message),
+    ]
+      .filter(Boolean)
+      .join("\n");
     const signature = JSON.stringify([
       locale,
       head,
@@ -190,7 +240,7 @@ export function watchRendererHandoffReturn(input: {
       sentTo && title(sentTo),
       received?.createdAtMs,
       received?.sourceThreadId,
-      groupErrors,
+      status,
     ]);
     if (signature !== rendered) {
       rendered = signature;
@@ -234,9 +284,7 @@ export function watchRendererHandoffReturn(input: {
                 complete(result) {
                   head = undefined;
                   received = result.handoffReturn;
-                  groupErrors = result.groupRebindFailures
-                    ?.map((entry) => entry.message)
-                    .join("\n");
+                  submitted = result;
                   draw();
                   refresh();
                 },
@@ -245,7 +293,7 @@ export function watchRendererHandoffReturn(input: {
           ),
         );
       }
-      if (groupErrors) panel.append(h(document, "div", { role: "status" }, groupErrors));
+      if (status) panel.append(h(document, "div", { role: "status" }, status));
     }
     if (composer?.isConnected && panel.nextElementSibling !== composer) composer.before(panel);
   };

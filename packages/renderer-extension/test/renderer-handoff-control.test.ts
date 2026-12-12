@@ -8,6 +8,7 @@ import {
   type HarnessInspection,
   type HarnessPluginDescriptor,
   type ThreadHandoffMetadata,
+  type ThreadHandoffReturnPreviewResult,
   type ThreadHandoffResult,
   type ThreadInspection,
   type ThreadTreeSnapshot,
@@ -283,7 +284,7 @@ describe("installRendererHandoffControl", () => {
     }
   });
 
-  it("previews a plugin handoff, preserves the dialog on failure, and shows the receipt after return", async () => {
+  it("previews a plugin handoff, preserves watch choices on retry, and reports watch transfers", async () => {
     const origin = hostThreadIdSchema.parse("original");
     const next = hostThreadIdSchema.parse("continuation");
     const dom = createConversationDom(origin);
@@ -301,7 +302,7 @@ describe("installRendererHandoffControl", () => {
       preview: "Reviewed two cases",
       createdAtMs: 4,
     };
-    const preview = {
+    const preview: ThreadHandoffReturnPreviewResult = {
       handoffReturn,
       lastTurnId: hostTurnIdSchema.parse("latest"),
       legCount: 1,
@@ -317,7 +318,7 @@ describe("installRendererHandoffControl", () => {
             kind: "handoff",
             sourceThreadId: origin,
             targetThreadId: next,
-            provider: "test-baton",
+            provider: "example-plugin",
             createdAtMs: 1,
           },
           ...(returned
@@ -332,13 +333,29 @@ describe("installRendererHandoffControl", () => {
             : []),
         ],
       }),
-      previewHandoffReturn: vi.fn(async () => preview),
+      previewHandoffReturn: vi
+        .fn(async () => preview)
+        .mockResolvedValueOnce({ ...preview, pendingRebindWatches: false }),
       returnHandoff: vi
         .fn()
         .mockRejectedValueOnce(new Error("The target is busy"))
         .mockImplementationOnce(async () => {
           returned = true;
-          return { threadId: origin, handoffReturn };
+          return {
+            threadId: origin,
+            handoffReturn,
+            reboundWatches: [],
+            inFlightWatches: [
+              {
+                id: "started",
+                provider: "thread-watch",
+                kind: "watch",
+                threadId: next,
+                reason: "Send started",
+              },
+            ],
+            watchRebindFailures: [{ message: "Watch store unavailable" }],
+          };
         }),
       inspectThread: vi.fn(async ({ threadId }): Promise<ThreadInspection> =>
         threadId === next
@@ -382,13 +399,44 @@ describe("installRendererHandoffControl", () => {
       );
       button("交回此对话").click();
       await flush();
+      const watchOption = () =>
+        [...document.querySelectorAll("dialog label")]
+          .find((label) => label.textContent?.trim() === "同时把仍在运行的子任务通知转给此对话")
+          ?.querySelector("input");
+      expect(client.previewHandoffReturn).toHaveBeenLastCalledWith({
+        sourceThreadId: next,
+        targetThreadId: origin,
+        rebindWatches: true,
+      });
+      expect(watchOption()?.disabled).toBe(true);
+      expect(watchOption()?.checked).toBe(false);
+      button("取消").click();
+      button("交回此对话").click();
+      await flush();
+      expect(watchOption()?.disabled).toBe(false);
+      expect(watchOption()?.checked).toBe(true);
       expect(document.querySelector("dialog")?.textContent).toContain("1 棒");
       expect(document.querySelector("dialog pre")?.textContent).toBe(preview.handoffReturn.preview);
       document.querySelector<HTMLInputElement>("dialog input")!.click();
+      watchOption()!.click();
+      expect(button("确认交回").disabled).toBe(true);
+      await flush();
+      expect(client.previewHandoffReturn).toHaveBeenLastCalledWith({
+        sourceThreadId: next,
+        targetThreadId: origin,
+      });
       button("确认交回").click();
       await flush();
       expect(document.querySelector("dialog")?.textContent).toContain("The target is busy");
       expect(dom.shell.textContent).toContain("这段工作已交接给");
+      expect(client.returnHandoff).toHaveBeenLastCalledWith({
+        sourceThreadId: next,
+        targetThreadId: origin,
+        lastTurnId: "latest",
+        rebindGroupMembers: false,
+      });
+      watchOption()!.click();
+      await flush();
       button("确认交回").click();
       await flushFrame();
       expect(client.returnHandoff).toHaveBeenLastCalledWith({
@@ -396,8 +444,10 @@ describe("installRendererHandoffControl", () => {
         targetThreadId: origin,
         lastTurnId: "latest",
         rebindGroupMembers: false,
+        rebindWatches: true,
       });
       expect(document.querySelector("dialog")).toBeNull();
+      expect(dom.shell.textContent).toContain("子任务通知已转移 0 项，投递中 1 项，失败 1 项。");
       expect(dom.shell.textContent).not.toContain("这段工作已交接给");
       expect(dom.shell.textContent).toContain("上下文交回");
       expect(dom.shell.querySelector("pre")?.textContent).toBe(preview.handoffReturn.preview);

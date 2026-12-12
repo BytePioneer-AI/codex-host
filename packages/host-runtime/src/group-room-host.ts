@@ -1876,6 +1876,7 @@ export class GroupRoomHost {
     ).filter((seat) => expected?.roomId !== seat.roomId || seat.memberId === expected.memberId);
     const failures: ThreadHandoffGroupRebindFailure[] = [];
     const reboundGroups: ThreadHandoffReboundGroup[] = [];
+    let unfinished: { error: unknown } | undefined;
     if (
       expected &&
       !seats.some((seat) => seat.roomId === expected.roomId && seat.memberId === expected.memberId)
@@ -2042,12 +2043,16 @@ export class GroupRoomHost {
           failures.push(outcome.failure);
         }
       } catch (error) {
-        // A failed room write can be retried from the published handback's original seat list.
+        // Leave failed writes pending, but complete other rooms under the same operation ID.
         if (
           input.handbackOperationId &&
           !(error instanceof DelegationControlError && error.code === "INVALID_ARGUMENT")
-        )
-          throw error;
+        ) {
+          if (this.#closed) throw error;
+          input.beforePublish?.();
+          unfinished ??= { error };
+          continue;
+        }
         this.options.diagnose(error);
         failures.push({
           roomId: candidate.roomId,
@@ -2061,6 +2066,7 @@ export class GroupRoomHost {
         });
       }
     }
+    if (unfinished) throw unfinished.error;
     return { reboundGroups, failures };
   }
 

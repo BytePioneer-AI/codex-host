@@ -490,20 +490,20 @@ it.each(["still bound", "removed"] as const)(
   },
 );
 
-it("retries an unfinished room after its storage recovers without moving the first seat again", async () => {
+it("rebinds a healthy room immediately and retries only the earlier unavailable seat", async () => {
   const h = await actors();
   try {
     await bindFormerSeat(h, "First candidate");
     await bindFormerSeat(h, "Second candidate");
-    const [first, second] = await h.repository.listGroupRooms();
-    const file = path.join(h.directory, "groups", second!.roomId + ".json");
+    const [unavailable, healthy] = await h.repository.listGroupRooms();
+    const file = path.join(h.directory, "groups", unavailable!.roomId + ".json");
     h.setBeforeReply(async () => {
       await rename(file, file + ".prior");
       await mkdir(file);
     });
     const request = { ...params, rebindGroupMembers: true };
     await expect(h.service.handback(request)).rejects.toThrow("was published");
-    const alreadySaved = (await h.groups.get({ roomId: first!.roomId })).room!;
+    const alreadySaved = (await h.groups.get({ roomId: healthy!.roomId })).room!;
     expect(alreadySaved.members[0]).toMatchObject({
       threadId: original,
       handbackOperationId: expect.any(String),
@@ -513,13 +513,18 @@ it("retries an unfinished room after its storage recovers without moving the fir
     ).toBeUndefined();
     await rm(file, { recursive: true });
     await rename(file + ".prior", file);
-    expect((await h.groups.get({ roomId: second!.roomId })).room?.members[0]?.threadId).toBe(next);
+    expect((await h.groups.get({ roomId: unavailable!.roomId })).room?.members[0]?.threadId).toBe(
+      next,
+    );
     await h.restart();
     const result = await h.service.handback(request);
-    expect(result.reboundGroups?.map((s) => s.roomId)).toEqual([first!.roomId, second!.roomId]);
+    expect(result.reboundGroups?.map((s) => s.roomId)).toEqual([
+      unavailable!.roomId,
+      healthy!.roomId,
+    ]);
     expect(result.groupRebindFailures ?? []).toEqual([]);
-    expect((await h.groups.get({ roomId: first!.roomId })).room).toEqual(alreadySaved);
-    expect((await h.groups.get({ roomId: second!.roomId })).room?.members[0]?.threadId).toBe(
+    expect((await h.groups.get({ roomId: healthy!.roomId })).room).toEqual(alreadySaved);
+    expect((await h.groups.get({ roomId: unavailable!.roomId })).room?.members[0]?.threadId).toBe(
       original,
     );
     expect(h.packets).toHaveLength(1);

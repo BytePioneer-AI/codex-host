@@ -71,6 +71,18 @@
   min-width: 0;
 }
 
+.questionReply + .questionReply {
+  margin-top: 12px;
+}
+
+.quotedQuestion {
+  margin-bottom: 4px;
+  padding-inline-start: 8px;
+  border-inline-start: 2px solid var(--dsw-alias-label-tertiary);
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+}
+
 .bubbleContentCollapsed {
   max-height: 220px;
   overflow: hidden;

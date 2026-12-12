@@ -578,8 +578,9 @@ export class NativeClientChannel {
         this.#knownQueueEmpty.delete(threadId);
         this.#deltaTracker.clearThread(threadId);
       }
-      const endedTurn =
-        value.method === "turn/completed" && isRecord(params.turn) ? params.turn.id : undefined;
+      const completedTurn =
+        value.method === "turn/completed" && isRecord(params.turn) ? params.turn : undefined;
+      const endedTurn = completedTurn?.id;
       if (value.method === "turn/completed") {
         // Wait for an explicit idle status/read before treating the Thread as idle again.
         this.#knownRuntimeStatus.delete(threadId);
@@ -609,7 +610,7 @@ export class NativeClientChannel {
           typeof endedTurn === "string" &&
           endedTurn.length > 0
         ) {
-          this.#host.events.changed(threadId, value.method, endedTurn);
+          this.#host.events.changed(threadId, value.method, endedTurn, completedTurn?.status);
         } else {
           this.#host.events.changed(threadId, value.method);
         }

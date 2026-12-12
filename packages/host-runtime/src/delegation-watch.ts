@@ -1389,10 +1389,10 @@ export class DelegationWatchService {
     }
     pending = this.#expirePending(pending.filter((watch) => this.#deliverable(watch)));
     if (pending.length === 0) return;
+    const notice = client === undefined ? this.#handoffNotices.get(notifyThreadId) : undefined;
     try {
       if (client !== undefined) await this.#deliverToClient(client, pending);
       else {
-        const notice = this.#handoffNotices.get(notifyThreadId);
         await this.#api.send({
           [AUTOMATIC_THREAD_DELIVERY]: true,
           threadId: notifyThreadId,
@@ -1428,6 +1428,13 @@ export class DelegationWatchService {
       if (client !== undefined) this.#diagnose(error);
       const failure = deliveryFailure(error);
       const message = error instanceof Error ? error.message : String(error);
+      if (notice && failure !== "rejected" && this.#handoffNotices.get(notifyThreadId) === notice) {
+        // The notice went out with this batch. Keep its terminal outcome across restarts.
+        this.#handoffNotices.delete(notifyThreadId);
+        delete notice.handoffNotice;
+        this.#watches.push(notice);
+        pending.push(notice);
+      }
       for (const watch of pending) {
         // A rejected send is retried and never treated as delivered.
         if (

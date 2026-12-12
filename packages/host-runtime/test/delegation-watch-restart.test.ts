@@ -605,25 +605,37 @@ describe("DelegationWatchService across a Host Runtime restart", () => {
     expect([...store.records.values()]).toMatchObject([{ state: "undeliverable" }]);
   });
 
-  it("keeps a send with an unknown outcome undeliverable across a restart", async () => {
+  it("keeps the entire batch including the handback notice undeliverable after an unknown send", async () => {
     const store = memoryStore();
     const before = runtime({ child: { status: "running" }, parent: { status: "completed" } });
     before.send.mockRejectedValue(new Error("Official app-server request timed out"));
     const first = service(before, store);
     await first.watch({ threadId: "child", notifyThreadId: "parent", timeoutMs: 60_000 });
+    await first.handoffNotifications("parent", "returned", []);
     before.update("child", { status: "completed" });
     await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(before.send.mock.calls[0]?.[0].message).toContain("thread://returned");
     first.close();
 
     const after = runtime({ child: { status: "completed" }, parent: { status: "completed" } });
     const second = service(after, store);
     await vi.advanceTimersByTimeAsync(5 * POLL_MS);
     expect(after.send).not.toHaveBeenCalled();
-    await expect(second.watches()).resolves.toMatchObject({
-      watches: [
-        { state: "undeliverable", reason: expect.stringContaining("Delivery outcome unknown") },
-      ],
-    });
+    const { watches } = await second.watches();
+    expect(watches).toHaveLength(2);
+    for (const notice of watches) {
+      expect(notice).toMatchObject({
+        state: "undeliverable",
+        reason: expect.stringContaining("Delivery outcome unknown"),
+      });
+    }
+    after.update("child", { status: "running", turnId: "next" });
+    await second.watch({ threadId: "child", notifyThreadId: "parent", timeoutMs: 60_000 });
+    after.update("child", { status: "completed" });
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(after.sent).toHaveLength(1);
+    expect(after.sent[0]?.message).not.toContain("thread://returned");
+    second.close();
   });
 
   it("rejects an unsaved watch and allows registration to be retried", async () => {

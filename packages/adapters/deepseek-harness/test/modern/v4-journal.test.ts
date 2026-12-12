@@ -906,6 +906,16 @@ describe("DSH V4 durable protocol", () => {
       },
     ],
     ["working-directory/change", { cwd: CWD }],
+    // DSH 0.3.0 Host directory moves and recommendation-card decisions, as written by
+    // packages/session/working-directory, experimental/tool-exec-host and interaction/action-cards.
+    ["workspace-root/change", { cwd: CWD }],
+    ["workspace-root/change", { cwd: CWD, host: { id: "ssh-1", cwd: "/srv/project" } }],
+    ["workspace-root/change", { cwd: CWD, environment: { id: "ssh-1", cwd: "/srv/project" } }],
+    ["action-cards/decision", { cardId: "m", action: "create-skill", phase: "dismissed" }],
+    [
+      "action-cards/decision",
+      { cardId: "m", action: "create-skill", phase: "created", data: { path: CWD } },
+    ],
     // DSH 0.2.1-rc.1 records the selected title effort when the route exposes reasoning.
     [
       "session/title-llm-request",
@@ -1212,6 +1222,13 @@ describe("DSH V4 durable protocol", () => {
     ],
     ["working-directory/change", { cwd: "" }],
     ["working-directory/change", {}],
+    ["workspace-root/change", {}],
+    ["workspace-root/change", { cwd: "" }],
+    ["workspace-root/change", { cwd: CWD, host: "ssh-1" }],
+    ["workspace-root/change", { cwd: CWD, host: { id: "ssh-1" } }],
+    ["action-cards/decision", { cardId: "m", action: "create-skill" }],
+    ["action-cards/decision", { cardId: "", action: "create-skill", phase: "dismissed" }],
+    ["action-cards/decision", { cardId: "m", action: "a", phase: "created", data: "path" }],
     [
       "session/title-llm-request",
       {

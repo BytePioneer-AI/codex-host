@@ -10,6 +10,7 @@ import {
   type DeepSeekModernSessionCandidate,
 } from "@codexhost/shared-contracts";
 
+import { isModernSessionOrigin, type ModernSessionOrigin } from "../profiles/journal-format.js";
 import { ModernRemoteConnectionError } from "./remote-connection.js";
 import {
   redactModernCredential,
@@ -58,7 +59,7 @@ interface ParsedSessionSummary {
   readonly updatedAt: number;
   readonly running: boolean;
   readonly blank: boolean;
-  readonly origin?: "subagent";
+  readonly origin?: ModernSessionOrigin;
   readonly cwd?: string;
   readonly title: string | null;
 }
@@ -218,7 +219,7 @@ function parseSummary(value: unknown): ParsedSessionSummary {
   if (value.parentSessionId !== undefined) {
     boundedId(value.parentSessionId, "parent Session id");
   }
-  if (value.origin !== undefined && value.origin !== "subagent") {
+  if (value.origin !== undefined && !isModernSessionOrigin(value.origin)) {
     throw sessionListError("protocolError", "DeepSeek Harness returned an invalid Session origin");
   }
   if (value.cwd !== undefined && typeof value.cwd !== "string") {
@@ -275,9 +276,9 @@ export function parseModernSessionCandidates(value: unknown): DeepSeekModernSess
   });
 
   return summaries.flatMap((summary) => {
-    if (summary.origin === "subagent" || summary.blank || !isCanonicalAbsoluteCwd(summary.cwd)) {
-      return [];
-    }
+    // DSH lists neither kind beside ordinary Sessions; a `rewind` child is one.
+    const attached = summary.origin === "subagent" || summary.origin === "side";
+    if (attached || summary.blank || !isCanonicalAbsoluteCwd(summary.cwd)) return [];
     return [
       {
         nativeSessionId: summary.sessionId,

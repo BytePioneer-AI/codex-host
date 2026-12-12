@@ -12,6 +12,7 @@ import {
   type DeepSeekModelProviderGroup,
   type DeepSeekModelSelection,
 } from "../model-catalog.js";
+import { deepSeekModelCatalogEndpoint } from "../profiles/profile.js";
 import { ModernRemoteConnectionError } from "./remote-connection.js";
 import {
   redactModernCredential,
@@ -78,10 +79,13 @@ function catalogError(
   return new ModernModelCatalogError(code, message, nativeCode);
 }
 
-function connectionError(error: ModernRemoteConnectionError): ModernModelCatalogError {
+function connectionError(
+  endpoint: string,
+  error: ModernRemoteConnectionError,
+): ModernModelCatalogError {
   return catalogError(
     error.code,
-    `DeepSeek Harness session/modelCatalog request failed: ${error.message}`,
+    `DeepSeek Harness ${endpoint} request failed: ${error.message}`,
     error.nativeCode,
   );
 }
@@ -365,7 +369,7 @@ function validateFailures(
   }
 }
 
-/** Strictly parse one successful Modern `session/modelCatalog` value. */
+/** Strictly parse one successful Modern Model catalog value. */
 export function parseModernModelCatalog(value: unknown): ModernModelCatalogSnapshot {
   assertBoundedJson(value);
   if (
@@ -402,30 +406,32 @@ export function parseModernModelCatalog(value: unknown): ModernModelCatalogSnaps
   }
 }
 
-/** Read the exact no-argument Modern Model catalog endpoint. */
+/** Read the exact no-argument Modern Model catalog endpoint of one DSH version. */
 export async function loadModernModelCatalog(
   remote: ModernModelCatalogRemote,
+  version: string,
   signal?: AbortSignal,
 ): Promise<ModernModelCatalogSnapshot> {
+  const endpoint = deepSeekModelCatalogEndpoint(version);
   try {
-    const result = await remote.call<unknown>("session/modelCatalog", {}, signal);
+    const result = await remote.call<unknown>(endpoint, {}, signal);
     if (!result.ok) {
       const safe = sanitizeModernRemoteFailure(result.error);
       throw catalogError(
         "remoteError",
-        `DeepSeek Harness session/modelCatalog failed: ${safe.message}`,
+        `DeepSeek Harness ${endpoint} failed: ${safe.message}`,
         safe.code,
       );
     }
     return parseModernModelCatalog(result.value);
   } catch (error) {
     if (error instanceof ModernModelCatalogError) throw error;
-    if (error instanceof ModernRemoteConnectionError) throw connectionError(error);
+    if (error instanceof ModernRemoteConnectionError) throw connectionError(endpoint, error);
     const code =
       typeof error === "object" && error !== null ? Reflect.get(error, "code") : undefined;
     throw catalogError(
       code === "cancelled" ? "cancelled" : "unavailable",
-      "DeepSeek Harness session/modelCatalog request failed",
+      `DeepSeek Harness ${endpoint} request failed`,
     );
   }
 }

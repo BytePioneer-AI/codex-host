@@ -156,13 +156,32 @@ describe("DSH V4 journal", () => {
         { sessionId },
       ),
     ).toThrow();
+    for (const origin of ["subagent", "side", "rewind"]) {
+      expect(
+        DEEPSEEK_V4_PROFILE.parseHeader(
+          { version: 4, id: sessionId, createdAt: 1, isSeeded: true, origin },
+          { sessionId },
+        ).origin,
+      ).toBe(origin);
+    }
     for (const header of [
       { version: 3, id: sessionId, createdAt: 1, isSeeded: false },
       { version: 0, id: sessionId, createdAt: 1 },
       { version: 4, id: sessionId, createdAt: 1, isSeeded: false, seedLength: 0 },
+      { version: 4, id: sessionId, createdAt: 1, isSeeded: true, origin: "fork" },
     ]) {
       expect(() => DEEPSEEK_V4_PROFILE.parseHeader(header, { sessionId })).toThrow();
     }
+  });
+
+  it("accepts the requested or resolved directory spelling in a header, and no other", () => {
+    const expected = { sessionId, cwd: "/link", canonicalCwd: "/project" };
+    const header = { version: 4, id: sessionId, createdAt: 1, isSeeded: false };
+    for (const cwd of ["/link", "/project"]) {
+      expect(DEEPSEEK_V4_PROFILE.parseHeader({ ...header, cwd }, expected).cwd).toBe(cwd);
+    }
+    expect(() => DEEPSEEK_V4_PROFILE.parseHeader({ ...header, cwd: "/other" }, expected)).toThrow();
+    expect(() => DEEPSEEK_V4_PROFILE.parseHeader(header, expected)).toThrow();
   });
 
   it("projects native V4 developer, tool result, image offload and workspace events", () => {

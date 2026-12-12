@@ -1,9 +1,10 @@
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
+import { THREAD_HANDOFF_RETURN_METHOD } from "@codexhost/shared-contracts";
 
 import type { AppServerHostOptions } from "../src/app-server-host.js";
 import type * as RemoteAppServer from "../src/remote-app-server.js";
@@ -36,6 +37,7 @@ vi.mock("../src/app-server-host.js", () => ({
       state.lists.push(list);
       options.onDelegationApi?.({ list } as unknown as DelegationControlRegistration);
     }
+    close() {}
     async run() {
       const api = state.api;
       if (!api) throw new Error("Missing delegation Registry");
@@ -87,6 +89,12 @@ vi.mock("../src/remote-control-app-server.js", () => ({
   }),
   publishRemoteControlAppServerDescriptor: async () => {},
 }));
+vi.mock("../src/remote-listener-supervisor.js", () => ({
+  watchRemoteListenerSupervisor: ({ onLost }: { onLost(reason: string): void }) => {
+    onLost("synthetic supervisor exit");
+    return { close() {} };
+  },
+}));
 vi.mock("../src/remote-app-server.js", async (importOriginal) => ({
   ...(await importOriginal<typeof RemoteAppServer>()),
   createRemoteAppServerWebSocketListener: (options: {
@@ -112,6 +120,11 @@ vi.mock("../src/remote-app-server.js", async (importOriginal) => ({
     async close() {},
   }),
 }));
+
+beforeEach(() => {
+  state.hosts.length = 0;
+  state.lists.length = 0;
+});
 
 it("shares the Remote Control catalog and handback mailbox with attached sessions", async () => {
   // Exercise the production composition without installing skills or starting a native process.
@@ -144,3 +157,31 @@ it("shares the Remote Control catalog and handback mailbox with attached session
   expect(state.result?.threads.map((entry) => entry.threadId)).toEqual(["native"]);
   expect(state.result?.nextCursor).toBe("native-cursor");
 });
+
+it.skipIf(process.platform === "win32")(
+  "provides the public watch registry to the SSH catalog and retains owner routing",
+  async () => {
+    const { runHostRuntime } = await import("../src/run-host-runtime.js");
+    const directory = await mkdtemp(path.join(os.tmpdir(), "codexhost-ssh-catalog-"));
+    try {
+      await expect(
+        runHostRuntime({
+          arguments: ["app-server", "--listen", "unix://"],
+          environment: {
+            CODEXHOST_STOCK_CODEX_PATH: "/synthetic/codex",
+            CODEX_HOME: path.join(directory, "codex"),
+            CODEXHOST_DATA_DIR: directory,
+            CODEXHOST_EXTERNAL_CLIENT_PORT: "off",
+          },
+        }),
+      ).resolves.toBe(0);
+      const [catalog] = state.hosts;
+      expect(catalog?.externalOnly).toBe(true);
+      expect(catalog?.sharedThreads?.handlesControl(THREAD_HANDOFF_RETURN_METHOD)).toBe(true);
+      expect(catalog?.watchRebindRegistry).toBeDefined();
+      expect(Object.is(catalog?.watchRebindRegistry, state.watches)).toBe(true);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+);

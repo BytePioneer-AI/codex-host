@@ -710,6 +710,7 @@ export async function runHostRuntime(input: {
           closeMappingStoreOnExit: false,
           officialRuntimeScope,
           accountControl,
+          watchRebindRegistry: registry,
           handoffNotifications: registry.handoffNotifications.bind(registry),
           onDelegationApi: (api) => {
             sharedDelegation = api;

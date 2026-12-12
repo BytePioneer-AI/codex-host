@@ -44,6 +44,7 @@ import {
   type NativeTurnRef,
 } from "@codexhost/shared-contracts";
 import {
+  AcpRequestTimeoutError,
   AcpTransport,
   projectMiniMaxSessionObservation,
   type MiniMaxSessionObservation,
@@ -578,6 +579,7 @@ export class MiniMaxSession implements HarnessSession {
           };
       }
     } catch (error) {
+      if (error instanceof AcpRequestTimeoutError) this.#transport.fault(error);
       outcome = { status: "failed", error: nativeError(error) };
     }
     turn.settled = true;
@@ -748,6 +750,7 @@ export class MiniMaxSession implements HarnessSession {
         !Array.isArray(params.update.configOptions)
       )
         throw new Error();
+      if (this.#sessionId !== undefined && params.sessionId !== this.#sessionId) return;
       if (!this.#active && !this.#nativeRef) {
         // Prewarm Sessions receive the native default configuration before a
         // native Session exists; cache it so the first Turn's create can apply

@@ -554,6 +554,19 @@ if (process.argv.includes("--version")) {
           result(id, { stopReason: "end_turn" });
           break;
         }
+        if (input === "foreign config") {
+          const options = configOptions().map((option) =>
+            option.id === "permissionMode" ? { ...option, currentValue: "auto" } : option,
+          );
+          update(
+            { sessionUpdate: "config_option_update", configOptions: options },
+            `mvs_${"9".repeat(32)}`,
+          );
+          journal("foreign-config", "foreign-config-output", input);
+          text("foreign-config-output", "answer");
+          result(id, { stopReason: "end_turn" });
+          break;
+        }
         if (input === "replacement" || input === "declared turns" || input === "foreign update") {
           journal("initial", "initial-output", input);
           if (input === "replacement") replacementNotice();
@@ -657,6 +670,7 @@ if (process.argv.includes("--version")) {
           send({ id, error: { code: -32603, message: "sensitive native error" } });
           break;
         }
+        if (input === "timeout") break;
         if (input.startsWith("question")) {
           ask(input);
           break;

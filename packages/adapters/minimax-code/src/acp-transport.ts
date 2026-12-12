@@ -18,6 +18,12 @@ import {
 import type { Invocation } from "./installation.js";
 import { HARNESS_ID, MiniMaxError, nativeId, record } from "./native.js";
 
+export class AcpRequestTimeoutError extends MiniMaxError {
+  constructor(stderrTail?: string) {
+    super("unavailable", "MiniMax Code ACP request timed out", stderrTail);
+  }
+}
+
 const MAX_FRAME = 8 * 1024 * 1024;
 
 type MiniMaxCommand = LiveHarnessCommand & { input?: { hint: string } };
@@ -216,14 +222,7 @@ export class AcpTransport {
       else this.#pending.add(reject);
       if (timeoutMs !== undefined) {
         timer = setTimeout(
-          () =>
-            reject(
-              new MiniMaxError(
-                "unavailable",
-                "MiniMax Code ACP request timed out",
-                this.#stderrTail || undefined,
-              ),
-            ),
+          () => reject(new AcpRequestTimeoutError(this.#stderrTail || undefined)),
           timeoutMs,
         );
       }

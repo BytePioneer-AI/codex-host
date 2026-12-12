@@ -18,7 +18,11 @@ import { RequestError } from "@agentclientprotocol/sdk";
 import { hostTurnIdSchema } from "@codexhost/shared-contracts";
 import type { HarnessOutput, HarnessResult, HostSubagentState } from "@codexhost/harness-adapter";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { projectMiniMaxSessionObservation } from "../src/acp-transport.js";
+import {
+  AcpRequestTimeoutError,
+  AcpTransport,
+  projectMiniMaxSessionObservation,
+} from "../src/acp-transport.js";
 import { Configuration } from "../src/configuration.js";
 import { MiniMaxError, nativeError, supportsCliVersion } from "../src/native.js";
 import { createHarnessAdapter } from "../src/plugin.js";
@@ -877,6 +881,38 @@ test("keeps a prewarm configuration update and applies it when the first Turn cr
   expect(result.outcome.status).toBe("succeeded");
   expect(session.initialState.effectivePermissionModeId).toBe("auto");
   await session.close();
+});
+
+test("ignores a config update from another bound Session", async () => {
+  const session = value(await adapter.open({ kind: "create", cwd }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute(start("foreign config")));
+  const result = await completed(outputs);
+  expect(result.outcome.status).toBe("succeeded");
+  expect(session.initialState.effectivePermissionModeId).toBe("default");
+  await session.close();
+});
+
+test("faults the transport when the prompt RPC times out", async () => {
+  const session = value(await adapter.open({ kind: "create", cwd }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  const rpc = vi
+    .spyOn(AcpTransport.prototype, "rpc")
+    .mockRejectedValueOnce(new AcpRequestTimeoutError());
+  const fault = vi.spyOn(AcpTransport.prototype, "fault");
+  try {
+    value(await session.execute(start("timeout")));
+    const result = await completed(outputs);
+    expect(result.outcome).toMatchObject({
+      status: "failed",
+      error: { code: "unavailable", retryable: true },
+    });
+    expect(fault).toHaveBeenCalledWith(expect.any(AcpRequestTimeoutError));
+  } finally {
+    rpc.mockRestore();
+    fault.mockRestore();
+    await session.close();
+  }
 });
 
 test.each(["owned", "foreign", "ambiguous", "unclaimed"])(

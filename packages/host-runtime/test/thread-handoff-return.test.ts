@@ -77,6 +77,40 @@ function build(rows = histories, chain = links, params = {}) {
 }
 
 describe("handoff return", () => {
+  it.each(["source", "target"] as const)(
+    "rejects a plugin boundary in the same second as an imprecisely timed %s Turn",
+    (side) => {
+      const ambiguous: JsonObject = {
+        ...turn("ambiguous", 45, "same-second request", "same-second result"),
+        completedAt: at / 1000,
+      };
+      delete ambiguous.completedAtMs;
+      const rows =
+        side === "source"
+          ? [histories[0]!, histories[1]!, history(source, [ambiguous, ...histories[2]!.turns])]
+          : [history(origin, [ambiguous]), ...histories.slice(1)];
+      expect(() => build(rows)).toThrow(expect.objectContaining({ code: "UNSUPPORTED" }));
+      ambiguous.completedAtMs = at + 45;
+      expect(build(rows).handoffReturn.preview).toContain(
+        side === "source" ? "same-second result" : "also produced new turns",
+      );
+    },
+  );
+
+  it.each(["startedAt", "startedAtMs"] as const)(
+    "invalidates confirmation when a corrected %s changes whether input crosses registration",
+    (field) => {
+      const work = turn("work", 40, "straddling request", "result");
+      const rows = [histories[0]!, histories[1]!, history(source, [work])];
+      const first = build(rows);
+      expect(first.handoffReturn.preview).toContain("straddling request");
+      work[field] = field === "startedAt" ? at / 1000 - 1 : at + 25;
+      expect(() => build(rows, links, { previewRevision: first.previewRevision })).toThrow(
+        expect.objectContaining({ code: "CONFLICT" }),
+      );
+      expect(build(rows).handoffReturn.preview).not.toContain("straddling request");
+    },
+  );
   it("rejects a confirmed packet after an intermediate leg advances with the same source Turn", () => {
     const preview = build();
     const changed = [

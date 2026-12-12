@@ -85,7 +85,7 @@ export function returnDeparture(
 const terminal = (turn: JsonObject) =>
   ["completed", "interrupted", "failed"].includes(String(turn.status));
 
-function progressTime(turn: JsonObject): number | undefined {
+function progressTime(turn: JsonObject, cutoffMs?: number): number | undefined {
   // External mappings and native item timings retain milliseconds. Older native Turns expose seconds.
   if (typeof turn.completedAtMs === "number") return turn.completedAtMs;
   let itemTime = 0;
@@ -95,6 +95,11 @@ function progressTime(turn: JsonObject): number | undefined {
       if (typeof t === "number") itemTime = Math.max(itemTime, t);
   }
   const seconds = typeof turn.completedAt === "number" ? turn.completedAt : turn.startedAt;
+  if (cutoffMs !== undefined && seconds === Math.floor(cutoffMs / 1000) && itemTime <= cutoffMs)
+    throw new DelegationControlError(
+      "UNSUPPORTED",
+      "The Turn has only a second-resolution timestamp at the handoff boundary. Open its history and retry once the completion time is available.",
+    );
   return Math.max(itemTime, typeof seconds === "number" ? seconds * 1000 : 0) || undefined;
 }
 
@@ -112,6 +117,8 @@ export function handbackProgressRevision(
           turn.id,
           turn.status,
           progressTime(turn),
+          turn.startedAtMs ?? null,
+          turn.startedAt ?? null,
           extractTurn(turn, i + 1, history.cwd),
         ]),
       );
@@ -198,7 +205,11 @@ export function buildHandoffReturn(input: {
   const parallel =
     (input.targetTurnsAtDeparture !== undefined &&
       target.turns.length > input.targetTurnsAtDeparture) ||
-    target.turns.some((turn) => (progressTime(turn) ?? 0) > since);
+    target.turns.some(
+      (turn) =>
+        (progressTime(turn, input.targetTurnsAtDeparture === undefined ? since : undefined) ?? 0) >
+        since,
+    );
   const uncertainTarget =
     input.targetTurnsAtDeparture === undefined &&
     target.turns.some((turn) => progressTime(turn) === undefined);
@@ -213,7 +224,7 @@ export function buildHandoffReturn(input: {
       const cutoff = Math.max(since, firstReceipt?.createdAtMs ?? 0);
       return h.turns.flatMap((raw, i) => {
         if (!terminal(raw)) return [];
-        let time = progressTime(raw);
+        let time = progressTime(raw, fresh ? undefined : cutoff);
         if (fresh) time = Math.max(time ?? 0, cutoff);
         if (time === undefined)
           throw new DelegationControlError(

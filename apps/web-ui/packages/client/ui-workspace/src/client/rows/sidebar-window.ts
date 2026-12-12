@@ -143,10 +143,15 @@ export function recentSidebarWindow<T extends RecentSidebarRow, R extends Recent
   limit: number,
   currentId?: string,
   revealId?: string,
+  hiddenRooms?: ReadonlySet<string>,
 ): { entries: readonly RecentWindowEntry<T, R>[]; hiddenCount: number; ordinaryCount: number } {
-  const hiddenMemberIds = collectHiddenGroupMemberIds(rooms);
+  const visibleRooms = hiddenRooms?.size
+    ? rooms.filter((room) => !hiddenRooms.has(room.roomId))
+    : rooms;
+  const hiddenMemberIds = collectHiddenGroupMemberIds(visibleRooms);
   const roomIdBySessionId = new Map<string, string>();
-  for (const room of rooms) {
+  // Prefer visible placements. Members exclusive to omitted rooms must not become standalone rows.
+  const assignMembers = (room: R) => {
     for (const threadId of room.memberThreadIds ?? []) {
       if (!roomIdBySessionId.has(threadId)) {
         roomIdBySessionId.set(threadId, room.roomId);
@@ -157,6 +162,10 @@ export function recentSidebarWindow<T extends RecentSidebarRow, R extends Recent
         roomIdBySessionId.set(threadId, room.roomId);
       }
     }
+  };
+  for (const room of visibleRooms) assignMembers(room);
+  if (hiddenRooms?.size) {
+    for (const room of rooms) if (hiddenRooms.has(room.roomId)) assignMembers(room);
   }
 
   // Collect every member node (including nested tree descendants) so hidden
@@ -214,7 +223,7 @@ export function recentSidebarWindow<T extends RecentSidebarRow, R extends Recent
       node,
       updatedAt: node.tree?.updatedAt ?? node.updatedAt,
     })),
-    ...rooms.map((room) => {
+    ...visibleRooms.map((room) => {
       const visibleMembers = visibleMembersByRoomId.get(room.roomId) ?? [];
       const allMembers = allMembersByRoomId.get(room.roomId) ?? [];
       let updatedAt = room.updatedAt;

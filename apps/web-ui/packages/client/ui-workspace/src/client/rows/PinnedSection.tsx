@@ -6,6 +6,7 @@ import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { SessionNode } from "../tree.ts";
 import { type RowDragProps, SessionNodeItem } from "./Rows.tsx";
 import { SectionHeading } from "./SectionHeading.tsx";
+import { StashMark } from "./sidebar-actions.tsx";
 import { isManageableCustomSection, type SectionDropTarget } from "./section-dnd.ts";
 import { PINNED_SECTION_KEY } from "../stores.ts";
 import { ThreadTreeRows } from "./ThreadTreeControls.tsx";
@@ -140,7 +141,13 @@ export function PinnedSection({
     >
       <SectionHeading
         label={label}
-        icon={customSection ? undefined : <IconPinOutlineRegular size={14} />}
+        icon={
+          section ? (
+            <StashMark kind="section" id={section.id} />
+          ) : (
+            <IconPinOutlineRegular size={14} />
+          )
+        }
         trailing={headingActions}
         expanded={expanded}
         onToggle={onToggle}

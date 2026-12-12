@@ -4,6 +4,7 @@ export interface ThreadTreeRow {
   updatedAt: number;
   running: boolean;
   runningSubagentCount?: number;
+  serverDescendantCount?: number;
   pendingInteraction?: string;
   completed: boolean;
   archived?: boolean;
@@ -15,6 +16,8 @@ export interface ThreadTreeInfo<T> {
   children: ThreadTreeNode<T>[];
   descendantIds: readonly string[];
   descendantCount: number;
+  /** Some hidden IDs have no loaded parent yet, so the server total is not a visible count. */
+  unknownVisibleCount?: true;
   /** Loaded unarchived descendants only, matching server-reported unarchived totals. */
   unarchivedDescendantCount?: number;
   /** Descendants only: the row keeps its own activity indicators. */
@@ -31,6 +34,7 @@ export type ThreadTreeNode<T> = T & { tree: ThreadTreeInfo<T> };
 export function buildThreadTree<T extends ThreadTreeRow>(
   rows: readonly T[],
   parentOf: (row: T) => string | null | undefined,
+  hiddenBranches?: ReadonlySet<string>,
 ): ThreadTreeNode<T>[] {
   const byId = new Map(rows.map((row) => [row.id, row]));
   const parents = new Map<string, string>();
@@ -91,7 +95,39 @@ export function buildThreadTree<T extends ThreadTreeRow>(
       stack.push(child);
     }
   }
+  const omitted = hiddenBranches?.size ? new Map<string, number>() : undefined;
+  let unplaced = false;
+  if (hiddenBranches)
+    for (const id of hiddenBranches) {
+      if (!byId.has(id)) {
+        unplaced = true;
+        break;
+      }
+    }
   for (const node of preorder.reverse()) {
+    // Resolve lineage before hiding a branch: its children never become roots.
+    // Remove known hidden descendants from server estimates as well as local rows.
+    if (omitted && hiddenBranches) {
+      let removed = 0;
+      let hideChild = false;
+      for (const child of node.tree.children) {
+        removed += omitted.get(child.id) ?? 0;
+        if (hiddenBranches.has(child.id)) {
+          hideChild = true;
+          removed +=
+            Number(!child.archived) +
+            Math.max(child.tree.unarchivedDescendantCount ?? 0, child.serverDescendantCount ?? 0);
+        }
+      }
+      if (hideChild) {
+        node.tree.children = node.tree.children.filter((child) => !hiddenBranches.has(child.id));
+      }
+      if (removed > 0) {
+        omitted.set(node.id, removed);
+        if (node.serverDescendantCount !== undefined)
+          node.serverDescendantCount = Math.max(0, node.serverDescendantCount - removed);
+      }
+    }
     const ids: string[] = [];
     let unarchivedCount = 0;
     for (const child of node.tree.children) {
@@ -110,8 +146,10 @@ export function buildThreadTree<T extends ThreadTreeRow>(
     node.tree.descendantIds = ids;
     node.tree.descendantCount = ids.length;
     node.tree.unarchivedDescendantCount = unarchivedCount;
+    if (unplaced && (node.serverDescendantCount ?? 0) > unarchivedCount)
+      node.tree.unknownVisibleCount = true;
   }
-  return roots;
+  return hiddenBranches?.size ? roots.filter((root) => !hiddenBranches.has(root.id)) : roots;
 }
 
 /** Default visible direct children per expanded parent before showing "Show more". */

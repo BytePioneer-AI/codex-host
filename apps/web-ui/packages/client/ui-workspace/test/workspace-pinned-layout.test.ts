@@ -6,10 +6,35 @@ import {
   computeWorkspaceParents,
   partitionRootWorkspaceGroups,
   resolveWorkspaceSectionOwners,
+  visibleWorkspaceGroups,
 } from "../src/client/rows/workspace-sections.ts";
 import { UNGROUPED_KEY } from "../src/client/tree.ts";
 
 const wid = (id: string) => id as WorkspaceId;
+
+it("a hidden native section does not suppress the independent pinned placement of a nested project tree", () => {
+  const roots = [
+    { workspaceId: wid("parent"), path: "/repo" },
+    { workspaceId: wid("child"), path: "/repo/app" },
+    { workspaceId: wid("other"), path: "/other" },
+  ];
+  const groups = roots.map(({ workspaceId }) => ({ key: workspaceId }));
+  const pinned = new Set(["parent"]);
+  const { sectionOf, nativeSectionOf } = resolveWorkspaceSectionOwners(
+    [{ id: "design", workspaceIds: roots.map(({ workspaceId }) => workspaceId) }],
+    pinned,
+  );
+  const parents = computeWorkspaceParents(roots, true, nativeSectionOf, pinned);
+  assert.deepEqual(
+    visibleWorkspaceGroups(groups, parents, sectionOf, new Set(), new Set(["design"])),
+    [{ key: "parent" }, { key: "child" }],
+  );
+  assert.deepEqual(
+    visibleWorkspaceGroups(groups, parents, sectionOf, new Set(["parent"]), new Set()),
+    [{ key: "other" }],
+  );
+  assert.equal(visibleWorkspaceGroups(groups, parents, sectionOf, new Set(), new Set()), groups);
+});
 
 it("places pinned workspaces in pinned order, overrides custom sections, and restores original section or order on unpin", () => {
   const rootGroups = [

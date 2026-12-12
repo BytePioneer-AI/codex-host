@@ -1,82 +1,94 @@
-import { createContext, useContext, useMemo, type ReactNode } from "react";
-import type { WebExtensionSidebarItem } from "@codexhost/shared-contracts";
+import { createContext, createElement, useContext, type MouseEvent } from "react";
 import {
-  IconPluginPinwheelOutlineRegular,
-  MenuItemButton,
+  IconAlarmClockOutlineRegular,
+  IconClockOutlineRegular,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import type { SessionMenuItemProps } from "../contract/slots.ts";
+import type { WorkspaceBrowserProps } from "../contract/slots.ts";
+import type { SessionPendingInteractionStatus } from "../tree.ts";
+import type { WorkspaceView } from "@deepseek-ai/dsh-api-workspace-controller/types";
+import { EMPTY_SIDEBAR_ITEMS, type SidebarItemsSnapshot } from "../sidebar-items.ts";
 
-export interface SidebarMenuAction {
-  readonly id: string;
-  readonly label: string;
-  readonly kind: WebExtensionSidebarItem["kind"] | undefined;
-  run(item: WebExtensionSidebarItem): void;
-}
+export const NO_SIDEBAR_ACTIONS = {
+  actions: EMPTY_SIDEBAR_ITEMS.actions,
+  workspaces: [],
+};
+export const SidebarActionsContext = createContext<{
+  actions: SidebarItemsSnapshot["actions"];
+  workspaces: readonly WorkspaceView[];
+  stash?: SidebarItemsSnapshot["stash"];
+  pending?: ReadonlyMap<string, SessionPendingInteractionStatus> | undefined;
+  t?: WorkspaceBrowserProps["t"];
+}>(NO_SIDEBAR_ACTIONS);
 
-function menusFor(actions: readonly SidebarMenuAction[]) {
-  const items = actions.map((action) => ({
-    ...action,
-    icon: <IconPluginPinwheelOutlineRegular />,
-  }));
-  const forKind = (kind: WebExtensionSidebarItem["kind"]) =>
-    items.filter((item) => item.kind === undefined || item.kind === kind);
-  return {
-    thread: forKind("thread"),
-    group: forKind("group"),
-    project: forKind("project"),
-    section: forKind("section"),
-  };
-}
+const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "short", timeStyle: "short" });
 
-const SidebarActionsContext = createContext(menusFor([]));
-
-export function SidebarActionsProvider({
-  actions,
-  children,
+export function StashMark({
+  kind,
+  id,
 }: {
-  actions: readonly SidebarMenuAction[];
-  children: ReactNode;
+  kind: keyof SidebarItemsSnapshot["hidden"];
+  id: string | undefined;
 }) {
-  const menus = useMemo(() => menusFor(actions), [actions]);
-  return <SidebarActionsContext.Provider value={menus}>{children}</SidebarActionsContext.Provider>;
+  const { stash, pending, t } = useSidebarActions();
+  if (!id || !t || !stash?.keys[kind].has(id)) return null;
+  const key = `${kind}:${id}`;
+  const entry = stash.entries.get(key);
+  const label = t("row.stashed");
+  const icon = createElement(
+    entry && entry.item.dueAt !== null ? IconAlarmClockOutlineRegular : IconClockOutlineRegular,
+    { size: 15 },
+  );
+  if (!entry) {
+    return createElement(
+      "span",
+      { "data-sidebar-stashed": "", role: "img", title: label, "aria-label": label },
+      icon,
+    );
+  }
+  const { item } = entry;
+  const reason = pending?.get(key);
+  const state =
+    reason &&
+    t(
+      (
+        {
+          approval: "status.compact.approval",
+          "plan-review": "status.compact.planReview",
+          question: "status.compact.answer",
+        } as const
+      )[reason],
+    );
+  const when = item.dueAt === null ? t("stash.manual") : dateFormat.format(item.dueAt);
+  const title = [label, state, when, t("stash.change")].filter(Boolean).join(" · ");
+  return createElement(
+    "button",
+    {
+      type: "button",
+      "data-sidebar-stashed": "",
+      "data-pending": reason,
+      title,
+      "aria-label": `${item.title} · ${title}`,
+      onClick(event: MouseEvent) {
+        event.stopPropagation();
+        entry.edit(item);
+      },
+    },
+    icon,
+    state,
+  );
 }
 
-export function useSidebarMenuActions(kind: WebExtensionSidebarItem["kind"]) {
-  return useContext(SidebarActionsContext)[kind];
+export function useSidebarActions() {
+  return useContext(SidebarActionsContext);
 }
 
-export function ThreadSidebarActions({
-  sessionId,
-  displayTitle,
-  useMenuOpenState,
-}: SessionMenuItemProps) {
-  const [open, setOpen] = useMenuOpenState();
-  return open ? (
-    <SidebarActionButtons
-      item={{ kind: "thread", id: sessionId, title: displayTitle }}
-      close={() => setOpen(false)}
-    />
-  ) : null;
+/** Namespace contributed IDs away from the built-in commands of an items-based Menu. */
+export function sidebarMenuEntries(actions: SidebarItemsSnapshot["actions"]) {
+  return actions.map(({ key, title }) => ({ id: `sidebar-action:${key}`, label: title() }));
 }
 
-/** Thread and group menus use children; project and section menus consume the same actions as items. */
-export function SidebarActionButtons({
-  item,
-  close,
-}: {
-  item: WebExtensionSidebarItem;
-  close: () => void;
-}) {
-  return useSidebarMenuActions(item.kind).map((action) => (
-    <MenuItemButton
-      key={action.id}
-      icon={action.icon}
-      onSelect={() => {
-        close();
-        action.run(item);
-      }}
-    >
-      {action.label}
-    </MenuItemButton>
-  ));
+export function sidebarMenuAction(actions: SidebarItemsSnapshot["actions"], id: string) {
+  return id.startsWith("sidebar-action:")
+    ? actions.find((action) => action.key === id.slice("sidebar-action:".length))
+    : undefined;
 }

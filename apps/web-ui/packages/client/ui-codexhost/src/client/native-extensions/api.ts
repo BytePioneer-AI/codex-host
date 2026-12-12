@@ -18,7 +18,7 @@ import {
   type WebExtensionMount,
   type WebExtensionRegion,
 } from "@codexhost/shared-contracts";
-import type { SidebarMenuAction } from "@deepseek-ai/dsh-client-ui-workspace/client";
+import type { SidebarItems } from "@deepseek-ai/dsh-client-ui-workspace/client";
 import { ExtensionContributionRegistry, resolveContributionTitle } from "./contributions.ts";
 import { ExtensionRightSidebarRegistry } from "./right-sidebar.tsx";
 import type { WebNativeExtensionRpcClient } from "./rpc.ts";
@@ -70,10 +70,7 @@ interface SessionsServiceLike {
 
 interface UiWorkspaceServiceLike {
   openSession(sessionId: string): void;
-  readonly sidebarActions?: {
-    getSnapshot(): readonly SidebarMenuAction[];
-    set(actions: readonly SidebarMenuAction[]): void;
-  };
+  readonly sidebarItems?: Pick<SidebarItems, "bind">;
 }
 
 interface ModelDirectoriesServiceLike {
@@ -338,7 +335,7 @@ export function createWebExtensionApi(
   const hasBackend = Boolean(entry.manifest.backend);
   const controller = new AbortController();
   const contributions = new ExtensionContributionRegistry(ctx, id, controller.signal);
-  const sidebarActions = getUiWorkspaceService(ctx)?.sidebarActions;
+  const sidebarItems = getUiWorkspaceService(ctx)?.sidebarItems?.bind(id, controller.signal);
   const rightSidebar = new ExtensionRightSidebarRegistry({
     ctx,
     document: doc,
@@ -559,43 +556,38 @@ export function createWebExtensionApi(
     }
   };
 
-  const sidebar: WebExtensionApi["sidebar"] = sidebarActions && {
+  const sidebar: WebExtensionApi["sidebar"] = sidebarItems && {
+    setStashed: sidebarItems.setStashed,
+    setHidden: sidebarItems.setHidden,
     registerAction(action) {
       guard();
-      const key = action.id?.trim();
-      const label = resolveContributionTitle(ctx, action.title);
-      if (!key || !label?.trim() || typeof action.run !== "function") {
-        throw new TypeError("Sidebar actions require an id, title and run callback");
-      }
-      const actionId = `cx-ext-sidebar:${id}:${key}`;
-      const current = sidebarActions.getSnapshot();
-      if (current.some((item) => item.id === actionId)) {
-        throw new Error(`Duplicate sidebar action "${key}" in "${id}"`);
-      }
+      const { restore } = action;
+      if (typeof action.run !== "function" || (restore && typeof restore.run !== "function"))
+        throw new TypeError("Invalid sidebar action");
       let active = true;
-      const command: SidebarMenuAction = {
-        id: actionId,
-        label,
-        kind: action.kind,
-        run(item) {
+      const command = (target: Pick<typeof action, "title" | "run">) => ({
+        title: () => resolveContributionTitle(ctx, target.title),
+        run(item: Parameters<typeof action.run>[0]) {
           if (!active || controller.signal.aborted) return;
           const list =
-            item.kind === "thread" ? getSessionsService(ctx)?.list.getSnapshot() : undefined;
+            item.kind === "thread" && !item.harnessId
+              ? getSessionsService(ctx)?.list.getSnapshot()
+              : undefined;
           const harnessId =
             list?.byId[item.id]?.projectionValues?.harnessIdentity?.id ??
             list?.projectionsBySession?.[item.id]?.values?.harnessIdentity?.id;
-          runSafely(() => action.run(harnessId ? { ...item, harnessId } : item), "sidebar action");
+          runSafely(() => target.run(harnessId ? { ...item, harnessId } : item), "sidebar action");
         },
-      };
-      const dispose = (): void => {
-        if (!active) return;
+      });
+      const remove = sidebarItems.registerAction(action.id.trim(), {
+        ...command(action),
+        kind: action.kind,
+        ...(restore && { restore: command(restore) }),
+      });
+      return () => {
         active = false;
-        trackedDisposers.delete(dispose);
-        sidebarActions.set(sidebarActions.getSnapshot().filter((item) => item !== command));
+        remove();
       };
-      trackedDisposers.add(dispose);
-      sidebarActions.set([...current, command]);
-      return dispose;
     },
   };
 

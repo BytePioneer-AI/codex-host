@@ -33,7 +33,7 @@ import type { RowToast, SidebarGroupListStatus, SidebarGroupRoomItem } from "./c
 import type { HostObservable } from "@deepseek-ai/dsh-client-ui-slots";
 import { pinOrderAccounts, pinOrderSource } from "./pin-order.ts";
 import type { WorkspaceViewStoreActions } from "./stores.ts";
-import type { SidebarMenuAction } from "./rows/sidebar-actions.tsx";
+import { SidebarItems } from "./sidebar-items.ts";
 import { SessionKeepalive } from "./session-keepalive.ts";
 import { RecentVisits } from "./recent-visits.ts";
 
@@ -119,6 +119,7 @@ export type SessionCreationState =
 
 /** Workspace archive and directory operations consumed by Client UI domains. */
 export interface UiWorkspace {
+  readonly sidebarItems: SidebarItems;
   /**
    * Select a Session and show its Conversation as one UI navigation action.
    * Unknown IDs resolve through their own summary read; failures surface in `opening`.
@@ -278,7 +279,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   private readonly keepalive: SessionKeepalive;
   /** Stable browser tab order; does not own Session references. */
   readonly recentVisits: RecentVisits;
-  readonly sidebarActions = createSnapshotStore<readonly SidebarMenuAction[]>([]);
+  readonly sidebarItems = new SidebarItems();
   /** Group Chat rooms projected into Pinned and Recent sidebar sections. */
   readonly groupRooms = createSnapshotStore<readonly SidebarGroupRoomItem[]>([]);
   /** Group Chat list loading, error, and remote peer failure status. */

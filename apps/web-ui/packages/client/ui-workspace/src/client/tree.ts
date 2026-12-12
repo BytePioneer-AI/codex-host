@@ -70,6 +70,7 @@ export interface SessionNode {
   serverDescendantCount?: number;
   remote?: WorkspaceView["remote"];
   id: SessionId;
+  harnessId?: string;
   reference?: ThreadReference | undefined;
   /** Stored title, or empty; the renderer localizes blank and unnamed row labels. */
   title: string;
@@ -155,6 +156,8 @@ export interface TreeView {
    * and activity from all members.
    */
   hiddenSessionIds?: ReadonlySet<string>;
+  /** Projection-only exclusions: Workspace history ownership still uses the complete memberships. */
+  hiddenLinkedPlacements?: ReadonlyMap<string, ReadonlySet<SessionId>> | undefined;
 }
 
 interface Group {
@@ -342,6 +345,8 @@ export interface SessionRowState {
   /** Registry-global pin ids; pinned rows lead their section in the local order. */
   pinnedSessionIds: readonly SessionId[];
   sectionedSessionIds?: ReadonlySet<SessionId>;
+  /** Branches omitted from ordinary sidebar projections, including pinned Threads. */
+  sidebarHiddenThreads?: ReadonlySet<string>;
   /** Archive set; members keep their slots and show grayed while visible. */
   archivedSessionIds: readonly SessionId[];
   /** Archived-row visibility choice applied to lists and search alike. */
@@ -493,6 +498,20 @@ function ancestorsOf(list: SessionListState, sessionId: SessionId): Set<SessionI
   return ancestors;
 }
 
+/** A delegated request also needs attention on each of its same-host ancestors. */
+export function pendingSidebarSessions(list: SessionListState, statuses: SessionStatuses) {
+  const pending = new Map<string, SessionPendingInteractionStatus>();
+  for (const [id, status] of statuses) {
+    const kind = visiblePendingKind(status.pendingInteraction?.kind);
+    if (!kind) continue;
+    pending.set(id, kind);
+    for (const parent of ancestorsOf(list, id)) {
+      if (!pending.has(parent)) pending.set(parent, kind);
+    }
+  }
+  return pending;
+}
+
 function runningChildCount(
   list: SessionListState,
   parentId: SessionId,
@@ -590,6 +609,9 @@ function sessionNode(
       : undefined;
   return {
     id: s.id,
+    ...(s.projectionValues?.harnessIdentity?.id
+      ? { harnessId: s.projectionValues.harnessIdentity.id }
+      : {}),
     reference: threadReferenceOf(s),
     remote: s.projectionValues?.remoteHost ?? undefined,
     title: sessionTitle(s),
@@ -676,6 +698,7 @@ function sameSessionNodeOwnFields(a: SessionNode, b: SessionNode): boolean {
   return (
     a.id === b.id &&
     a.title === b.title &&
+    a.harnessId === b.harnessId &&
     a.cwd === b.cwd &&
     a.blank === b.blank &&
     a.pendingInteraction === b.pendingInteraction &&
@@ -701,6 +724,7 @@ function sameTreeInfo(
     a.depth === b.depth &&
     a.parentId === b.parentId &&
     a.descendantCount === b.descendantCount &&
+    a.unknownVisibleCount === b.unknownVisibleCount &&
     a.unarchivedDescendantCount === b.unarchivedDescendantCount &&
     a.updatedAt === b.updatedAt &&
     a.activity.running === b.activity.running &&
@@ -797,11 +821,15 @@ export function deriveThreadForest(
           ),
         ];
   });
-  const forest = buildThreadTree(rows, (row) => {
-    if (rowState.sectionedSessionIds?.has(row.id)) return null;
-    const summary = list.byId[row.id];
-    return summary === undefined ? null : threadTreeParentOf(summary, list);
-  });
+  const forest = buildThreadTree(
+    rows,
+    (row) => {
+      if (rowState.sectionedSessionIds?.has(row.id)) return null;
+      const summary = list.byId[row.id];
+      return summary === undefined ? null : threadTreeParentOf(summary, list);
+    },
+    rowState.sidebarHiddenThreads,
+  );
   const pruned = Boolean(hiddenSessionIds && hiddenSessionIds.size > 0);
   const result = pruned
     ? pruneThreadTree(forest, (node) => !node.pinned && hiddenSessionIds!.has(node.id))
@@ -855,9 +883,11 @@ export function deriveGroups(
     const expanded = expandedGroups.has(g.key);
     const isRecent = g.key === UNGROUPED_KEY;
     const groupRoots = isRecent ? roots : workspaceRoots;
+    const hiddenLinks = view.hiddenLinkedPlacements?.get(g.key);
     const members = g.sessions.flatMap((session) => {
       const root = groupRoots.get(session.id);
       return root === undefined ||
+        hiddenLinks?.has(session.id) ||
         (view.excludePinned &&
           ((!isRecent && root.pinned) || rowState.sectionedSessionIds?.has(root.id)))
         ? []

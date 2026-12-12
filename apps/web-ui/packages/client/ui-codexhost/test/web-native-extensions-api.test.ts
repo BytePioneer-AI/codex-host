@@ -5,7 +5,7 @@ import type {
   HostExtensionRuntimeEntry,
   WebExtensionActiveSession,
 } from "@codexhost/shared-contracts";
-import type { SidebarMenuAction } from "@deepseek-ai/dsh-client-ui-workspace/client";
+import { SidebarItems, sidebarActionsFor } from "../../ui-workspace/src/client/sidebar-items.ts";
 import { createWebExtensionApi } from "../src/client/native-extensions/api.ts";
 import type { WebNativeExtensionRpcClient } from "../src/client/native-extensions/rpc.ts";
 
@@ -94,9 +94,11 @@ function createMockCtx(services: Record<string, unknown>): ClientContext {
 }
 
 it("targets the clicked thread and retires only the owning activation's sidebar commands", () => {
-  const sidebarActions = createStore<readonly SidebarMenuAction[]>([]);
+  let active = "en";
+  const sidebarItems = new SidebarItems();
   const ctx = createMockCtx({
-    uiWorkspace: { openSession: vi.fn(), sidebarActions },
+    locale: { getLocale: () => ({ active }) },
+    uiWorkspace: { openSession: vi.fn(), sidebarItems },
     sessions: {
       list: createStore({
         byId: {
@@ -121,7 +123,10 @@ it("targets the clicked thread and retires only the owning activation's sidebar 
   expect(() => first.api.sidebar!.registerAction(action)).toThrow(/Duplicate sidebar action/);
   const other = vi.fn();
   second.api.sidebar!.registerAction({ ...action, run: other });
-  const [a, b] = sidebarActions.getSnapshot();
+  const [a, b] = sidebarItems.getSnapshot().actions;
+  expect(a!.title()).toBe("Save");
+  active = "zh-CN";
+  expect(a!.title()).toBe("保存");
   const item = { kind: "thread", id: "b", title: "Review" } as const;
   a!.run(item);
   expect(action.run).toHaveBeenCalledWith({ ...item, harnessId: "other" });
@@ -130,15 +135,73 @@ it("targets the clicked thread and retires only the owning activation's sidebar 
   remove();
   a!.run(item);
   expect(action.run).toHaveBeenCalledTimes(1);
-  expect(sidebarActions.getSnapshot()).toHaveLength(2);
+  expect(sidebarItems.getSnapshot().actions).toHaveLength(2);
   first.reclaim();
-  expect(sidebarActions.getSnapshot()).toEqual([b]);
+  expect(sidebarItems.getSnapshot().actions).toEqual([b]);
   b!.run(item);
   expect(other).toHaveBeenCalledOnce();
   second.reclaim();
   b!.run(item);
   expect(other).toHaveBeenCalledOnce();
-  expect(sidebarActions.getSnapshot()).toEqual([]);
+  expect(sidebarItems.getSnapshot().actions).toEqual([]);
+});
+
+describe("Web extension sidebar contributions", () => {
+  it("unloading one activation removes only its menus and hidden items", () => {
+    const store = new SidebarItems();
+    const ctx = createMockCtx({ uiWorkspace: { openSession() {}, sidebarItems: store } });
+    const load = (id: string) =>
+      createWebExtensionApi({
+        ctx,
+        document,
+        entry: { ...createEntry(), id },
+        rpc: createMockRpc(),
+        onSettingsRevisionObserved: () => undefined,
+      });
+    const first = load("first");
+    const second = load("second");
+    const thread = { kind: "thread", id: "omp:1" } as const;
+    const section = { kind: "section", id: "same-id" } as const;
+    const run = vi.fn();
+    const restore = vi.fn();
+    first.api.sidebar!.registerAction({
+      id: "hide",
+      title: "Stash",
+      run,
+      restore: { title: "Restore", run: restore },
+    });
+    const stored = { ...thread, title: "Notes", harnessId: "omp", dueAt: null };
+    first.api.sidebar!.setStashed([stored, { ...section, title: "Research", dueAt: null }]);
+    second.api.sidebar!.setHidden([section, { kind: "group", id: "same-id" }]);
+    const active = store.getSnapshot().stash!;
+    expect(active.entries.get("thread:omp:1")?.item).toMatchObject(stored);
+    expect(active.entries.has("group:same-id")).toBe(false);
+    expect(active.other.section.has(section.id)).toBe(true);
+    expect(store.getSnapshot().stash!.other.thread.has(thread.id)).toBe(false);
+    const action = store.getSnapshot().actions[0]!;
+    const item = { ...thread, title: "Notes", harnessId: "omp" };
+    action.run(item);
+    expect(run).toHaveBeenCalledWith(item);
+    const menu = sidebarActionsFor(store.getSnapshot().actions, "thread", thread.id);
+    expect(menu[0]!.title()).toBe("Restore");
+    menu[0]!.run(item);
+    expect(restore).toHaveBeenCalledWith(item);
+    first.reclaim();
+    expect(() => first.api.sidebar!.setStashed([stored])).toThrow();
+    action.run(item);
+    action.restore!.run(item);
+    expect(restore).toHaveBeenCalledTimes(1);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(store.getSnapshot().stash).toBeUndefined();
+    const visible = store.getSnapshot();
+    expect(visible.actions).toEqual([]);
+    expect(visible.hidden.thread.has(thread.id)).toBe(false);
+    expect(visible.hidden.section.has(section.id)).toBe(true);
+    expect(visible.hidden.group.has(section.id)).toBe(true);
+    second.reclaim();
+    expect(store.getSnapshot().hidden.section.size).toBe(0);
+    expect(store.getSnapshot().hidden.group.size).toBe(0);
+  });
 });
 
 describe("WebExtensionApi session context and composer-dock region", () => {

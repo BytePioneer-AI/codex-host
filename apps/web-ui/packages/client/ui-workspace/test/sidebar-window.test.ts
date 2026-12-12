@@ -27,6 +27,52 @@ it("keeps the current and search target visible without expanding all intervenin
   );
   assert.equal(result.hiddenCount, 33);
 });
+it("removes a hidden room and its member branch before the recency limit without promoting its members", () => {
+  const sessions = rows()
+    .slice(0, 3)
+    .map((row, i) => ({ ...row, updatedAt: 3 - i }));
+  const rooms = [{ roomId: "room", updatedAt: 10, memberThreadIds: ["0"] }];
+  const collapsed = recentSidebarWindow(sessions, rooms, 1, "0", undefined, new Set(["room"]));
+  assert.deepEqual(
+    collapsed.entries.map((entry) => entry.kind === "session" && entry.node.id),
+    ["1"],
+  );
+  assert.equal(collapsed.hiddenCount, 1);
+  const restored = recentSidebarWindow(sessions, rooms, 1);
+  const entry = restored.entries[0];
+  assert.ok(entry?.kind === "group");
+  assert.deepEqual(
+    entry.members.map((member) => member.id),
+    ["0"],
+  );
+});
+it("keeps a shared running member under its visible room while omitting private members of the stashed room", () => {
+  const sessions = rows()
+    .slice(0, 2)
+    .map((row) => ({ ...row, running: true, updatedAt: 3 }));
+  const rooms = [
+    { roomId: "newer", updatedAt: 10, memberThreadIds: ["0", "1"] },
+    { roomId: "older", updatedAt: 1, memberThreadIds: ["0"] },
+  ];
+  const { entries } = recentSidebarWindow(
+    sessions,
+    rooms,
+    0,
+    undefined,
+    undefined,
+    new Set(["newer"]),
+  );
+  assert.equal(entries.length, 1);
+  const entry = entries[0];
+  assert.ok(entry?.kind === "group");
+  assert.equal(entry.room.roomId, "older");
+  assert.deepEqual(
+    entry.members.map((row) => row.id),
+    ["0"],
+  );
+  assert.equal(entry.updatedAt, 3);
+});
+
 it("selecting within the initial window does not reveal another row or duplicate the selection", () => {
   assert.equal(sidebarWindow(rows(), 5, "2", "2").rows.length, 5);
 });

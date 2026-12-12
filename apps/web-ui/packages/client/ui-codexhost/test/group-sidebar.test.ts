@@ -13,6 +13,8 @@ import {
   canConfigureGroupSharedMemoryMaxBytes,
   canToggleMemberSidebarVisibility,
   createRoomMemoryMaxBytesCoordinator,
+  deriveRoomActivity,
+  sidebarRoomPreview,
   deriveSessionGroupPrefixes,
   deriveSidebarGroupRooms,
   groupMemoryMaxBytesToKb,
@@ -157,6 +159,46 @@ describe("deriveSessionGroupPrefixes", () => {
 });
 
 describe("deriveSidebarGroupRooms", () => {
+  it("removes hidden seats and delegated branches from the sidebar preview, not the live group", () => {
+    const room = makeRoom("room", "Review", [
+      { memberId: "owner", threadId: "owner-thread" },
+      { memberId: "other", threadId: "other-thread" },
+    ]);
+    const rows = [
+      ["owner-thread", null],
+      ["other-thread", null],
+      ["helper", "owner-thread"],
+      ["grandchild", "helper"],
+    ].map(([id, parent]) => ({
+      id: SessionId(id!),
+      displayTitle: "Same title",
+      running: true,
+      blank: false,
+      updatedAt: 1,
+      retainedBy: {},
+      projectionValues: { threadTreeParent: parent ?? null },
+    }));
+    const list = {
+      ids: rows.map(({ id }) => id),
+      byId: Object.fromEntries(rows.map((row) => [row.id, row])),
+      projectionsBySession: {},
+      phase: "ready" as const,
+    };
+    const hidden = new Set(["helper", "other-thread"]);
+    const preview = sidebarRoomPreview(room, hidden);
+    expect(preview.members.map((member) => member.memberId)).toEqual(["owner"]);
+    expect(deriveRoomActivity(preview, list, new Map(), hidden)).toMatchObject({
+      activeCount: 1,
+      runningCount: 1,
+      subsessionTotalCount: 0,
+    });
+    expect(deriveRoomActivity(room, list, new Map())).toMatchObject({
+      activeCount: 2,
+      runningCount: 4,
+      subsessionTotalCount: 2,
+    });
+    expect(sidebarRoomPreview(room, new Set())).toBe(room);
+  });
   it("keeps legacy members without showInSidebar visible and hides only explicit showInSidebar: false", () => {
     expect(isGroupMemberVisibleInSidebar({})).toBe(true);
     expect(isGroupMemberVisibleInSidebar({ showInSidebar: true })).toBe(true);

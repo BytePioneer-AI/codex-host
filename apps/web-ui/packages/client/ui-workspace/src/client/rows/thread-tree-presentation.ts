@@ -20,12 +20,12 @@ export function threadActivityPriority(activity: ThreadTreeActivity) {
         : "idle";
 }
 export function threadTreeSummary(
-  count: number,
+  count: number | null,
   activity: ThreadTreeActivity,
   t: WorkspaceBrowserProps["t"],
 ): string {
   return [
-    t("threadTree.children", { n: count }),
+    count === null ? t("threadTree.childrenUncounted") : t("threadTree.children", { n: count }),
     ...threadActivitySegments(activity)
       .filter((s) => s.count > 0)
       .map((s) => t(`threadTree.${s.state}`, { n: s.count })),

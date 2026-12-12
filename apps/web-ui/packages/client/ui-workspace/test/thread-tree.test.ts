@@ -78,6 +78,45 @@ const state: SessionRowState = {
   archivedFilter: "default",
 };
 
+it("excludes an explicitly hidden branch from descendant badges, keyboard rows and server overflow", () => {
+  const root = row("parent");
+  const helper = row("helper", "parent");
+  const list = catalog(
+    { ...root, projectionValues: { ...root.projectionValues, threadTreeDescendantCount: 5 } },
+    { ...helper, projectionValues: { ...helper.projectionValues, threadTreeDescendantCount: 3 } },
+    row("grandchild", "helper"),
+    row("sibling", "parent"),
+  );
+  const hidden = new Set(["helper"]);
+  const node = deriveThreadForest(list, { ...state, sidebarHiddenThreads: hidden }, new Map())[0]!;
+  assert.equal(effectiveThreadDescendantCount(node), 1);
+  assert.equal(threadChildrenMoreInfo(node, 0).visible, false);
+  assert.deepEqual(
+    visibleThreadRowKeys([node], { parent: true }, (key) => key),
+    ["parent", "sibling"],
+  );
+  assert.equal(effectiveThreadDescendantCount(deriveThreadForest(list, state, new Map())[0]!), 5);
+});
+
+it("keeps remote pagination but defers visible counts until a synced hidden child is loaded", () => {
+  const root = row("parent");
+  const parent = {
+    ...root,
+    projectionValues: { ...root.projectionValues, threadTreeDescendantCount: 1 },
+  };
+  const hidden = { ...state, sidebarHiddenThreads: new Set(["remote-child"]) };
+  const before = deriveThreadForest(catalog(parent), hidden, new Map())[0]!;
+  assert.equal(before.tree?.unknownVisibleCount, true);
+  assert.equal(threadChildrenMoreInfo(before, 0).needsServerFetch, true);
+  const loaded = deriveThreadForest(
+    catalog(parent, row("remote-child", "parent")),
+    hidden,
+    new Map(),
+  )[0]!;
+  assert.equal(effectiveThreadDescendantCount(loaded), 0);
+  assert.equal(threadChildrenMoreInfo(loaded, 0).visible, false);
+});
+
 it("shows project history in Recents once its workspace is removed", () => {
   const list = {
     ...catalog(row("removed-project-history"), row("remaining-project-history"), row("recent")),

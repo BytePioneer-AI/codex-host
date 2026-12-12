@@ -68,7 +68,7 @@ import type { WorkspaceShortcutState } from "../shortcuts.ts";
 import type { EmptySectionHiddenReason, HostScopeFilterState } from "../rows/host-scope-filter.ts";
 import type { SectionMoveOutcome, SectionMovePayload } from "../rows/section-dnd.ts";
 import type { createWorkspaceViewStore } from "../stores.ts";
-import type { SidebarMenuAction } from "../rows/sidebar-actions.tsx";
+import type { SidebarItems, SidebarItemsSnapshot } from "../sidebar-items.ts";
 import type { ThreadSectionManageRequest } from "../session-actions/ManageThreadSection.tsx";
 
 /**
@@ -165,6 +165,7 @@ export interface SidebarGroupListStatus {
 
 /** Owner share for the collapsible Group Chats sidebar section between Pinned and Workspaces. */
 export interface SidebarGroupSectionOwnerProps {
+  readonly sidebarItems?: SidebarItemsSnapshot | undefined;
   readonly expanded: boolean;
   readonly onToggle: () => void;
   readonly rowKey: string;
@@ -177,6 +178,7 @@ export interface SidebarGroupSectionOwnerProps {
 
 /** Owner share for a single Group Chat row rendered inside Pinned or Recent. */
 export interface SidebarGroupRowOwnerProps {
+  readonly sidebarItems?: SidebarItemsSnapshot | undefined;
   readonly roomId: string;
   readonly rowKey: string;
   readonly placement: "pinned" | "recent";
@@ -339,6 +341,7 @@ export interface SessionOpenOptions {
  * browsing region drives.
  */
 export type WorkspaceBrowserInjected = {
+  sidebarItems: Pick<SidebarItems, "subscribe" | "getSnapshot">;
   setThreadTreeCollapseStyle: (style: ThreadTreeCollapseStyle) => Promise<boolean>;
   hooks: DirectoryPickingInjected["hooks"] & {
     workspacePreferences: HostObservable<ConfigFormSnapshot<WorkspacePreferences>>;
@@ -355,7 +358,6 @@ export type WorkspaceBrowserInjected = {
     nativeThreads: HostObservable<ReadonlySet<SessionId>>;
     /** Session IDs that currently have an in-flight custom section move request. */
     movingSectionSessions: HostObservable<ReadonlySet<SessionId>>;
-    sidebarActions: HostObservable<readonly SidebarMenuAction[]>;
     /** Active Group Chat rooms projected into Pinned and Recent sidebar sections. */
     groupRooms: HostObservable<readonly SidebarGroupRoomItem[]>;
     /** Loading / remote-failure status for Group Chat listing. */

@@ -31,6 +31,7 @@ export function GroupSidebarSection({
   onToggle,
   rowKey,
   roomIds,
+  sidebarItems,
   showHost = true,
   allowCreate = true,
   scopedRemoteHostIds,
@@ -210,6 +211,7 @@ export function GroupSidebarSection({
             <GroupSidebarRowView
               key={room.roomId}
               room={room}
+              sidebarItems={sidebarItems}
               rowKey={`group:${room.roomId}`}
               placement="section"
               showHost={showHost}

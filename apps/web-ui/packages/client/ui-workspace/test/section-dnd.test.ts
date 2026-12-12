@@ -454,6 +454,11 @@ describe("resolveSectionStepMove & visibleCustomSectionThreadIds", () => {
       visibleSessionIds: new Set([sid("a"), sid("c")]),
     });
     assert.deepEqual(visible, [sid("a"), sid("c")]);
+    assert.deepEqual(resolveSectionStepMove(sid("c"), "up", filteredSection, visible), {
+      sessionId: sid("c"),
+      sectionId: "sec-f",
+      beforeSessionId: sid("a"),
+    });
     // Moving "a" down skips hidden "b-hidden" and moves after "c" (explicit null), never targeting "b-hidden"
     assert.deepEqual(resolveSectionStepMove(sid("a"), "down", filteredSection, visible), {
       sessionId: sid("a"),

@@ -139,6 +139,7 @@ export function deriveRoomDelegatedThreads(
   room: GroupRoom,
   sessionList: SessionListState,
   sessionStatuses: SessionStatusSnapshot,
+  hiddenBranches?: ReadonlySet<string>,
 ): GroupRoomDelegatedThreadsSummary {
   const hostId = roomHostId(room);
   const memberByThreadId = new Map<string, GroupMember>();
@@ -170,7 +171,7 @@ export function deriveRoomDelegatedThreads(
   for (const summary of Object.values(sessionList.byId)) {
     if (summary === undefined || summary.origin === "subagent") continue;
     if (sessionHostId(summary) !== hostId) continue;
-    if (memberByThreadId.has(summary.id)) continue;
+    if (memberByThreadId.has(summary.id) || hiddenBranches?.has(summary.id)) continue;
 
     const visited = new Set<string>([summary.id]);
     let cursor: SessionSummary | undefined = summary;
@@ -178,7 +179,7 @@ export function deriveRoomDelegatedThreads(
     let depth = 0;
     while (cursor !== undefined) {
       const parentId = delegatedParentIdOf(cursor, sessionList);
-      if (parentId === null || visited.has(parentId)) break;
+      if (parentId === null || visited.has(parentId) || hiddenBranches?.has(parentId)) break;
       visited.add(parentId);
       depth += 1;
       const matched = memberByThreadId.get(parentId);

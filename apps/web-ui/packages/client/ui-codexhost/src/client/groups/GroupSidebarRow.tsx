@@ -18,9 +18,18 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
 import type { GroupRoom } from "@codexhost/shared-contracts";
-import { SidebarActionButtons } from "@deepseek-ai/dsh-client-ui-workspace/client";
+import {
+  sidebarActionsFor,
+  StashMark,
+  type SidebarGroupRowOwnerProps,
+} from "@deepseek-ai/dsh-client-ui-workspace/client";
 import type { GroupStore } from "./store.ts";
-import { deriveRoomActivity, formatGroupRelativeTime, roomRemoteHostSummaries } from "./derive.ts";
+import {
+  deriveRoomActivity,
+  formatGroupRelativeTime,
+  roomRemoteHostSummaries,
+  sidebarRoomPreview,
+} from "./derive.ts";
 import { GroupAvatarStack } from "./GroupAvatarStack.tsx";
 import css from "./GroupSidebar.module.css";
 
@@ -34,6 +43,7 @@ export interface GroupSidebarRowFace {
 export interface GroupSidebarRowViewProps
   extends GroupSidebarRowFace, PropsLocale<"codexhostGroups"> {
   readonly room: GroupRoom;
+  readonly sidebarItems?: SidebarGroupRowOwnerProps["sidebarItems"];
   readonly rowKey: string;
   readonly placement: "section" | "pinned" | "recent";
   readonly showHost?: boolean | undefined;
@@ -42,6 +52,7 @@ export interface GroupSidebarRowViewProps
 
 export const GroupSidebarRowView = memo(function GroupSidebarRowView({
   room,
+  sidebarItems,
   rowKey,
   placement,
   showHost = true,
@@ -77,8 +88,9 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
   const statuses = useSyncExternalStore(subscribeSessionStatus, getSessionStatus);
   const lastReadSeq = useSyncExternalStore(subscribeStore, getLastReadSeq);
 
-  const activity = deriveRoomActivity(room, list, statuses);
-  const mixedRemoteHosts = roomRemoteHostSummaries(room);
+  const visibleRoom = sidebarRoomPreview(room, sidebarItems?.hidden.thread);
+  const activity = deriveRoomActivity(visibleRoom, list, statuses, sidebarItems?.hidden.thread);
+  const mixedRemoteHosts = roomRemoteHostSummaries(visibleRoom);
   const hasUnread = !selected && lastReadSeq !== undefined && room.lastSeq > lastReadSeq;
   const timeText =
     placement === "recent" ? formatGroupRelativeTime(room.updatedAt, Date.now(), t) : null;
@@ -126,14 +138,14 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
         setMenuOpen(true);
       }}
       onKeyDown={(event) => {
-        if (event.key === "Enter" || event.key === " ") {
+        if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
           event.preventDefault();
           openRoom();
         }
       }}
     >
       <span className={css.avatarSlot}>
-        <GroupAvatarStack members={room.members} size="xs" />
+        <GroupAvatarStack members={visibleRoom.members} size="xs" />
       </span>
       <span
         className={css.title}
@@ -147,6 +159,7 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
       >
         {room.title}
       </span>
+      <StashMark kind="group" id={room.roomId} />
       {showHost && room.remote !== undefined && (
         <span
           className={css.remoteHostBadge}
@@ -213,6 +226,7 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
         )}
         <Menu
           open={menuOpen}
+          phoneSidebarTitle={room.title}
           onClose={() => setMenuOpen(false)}
           align="end"
           dense
@@ -222,6 +236,7 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
               type="button"
               className={css.menuTrigger}
               aria-label={t("row.more", { title: room.title })}
+              aria-haspopup="menu"
               aria-expanded={menuOpen}
               onClick={(event) => {
                 event.stopPropagation();
@@ -249,12 +264,19 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
           >
             {t("row.rename")}
           </MenuItemButton>
-          {menuOpen && (
-            <SidebarActionButtons
-              item={{ kind: "group", id: room.roomId, title: room.title }}
-              close={() => setMenuOpen(false)}
-            />
-          )}
+          {menuOpen &&
+            sidebarItems &&
+            sidebarActionsFor(sidebarItems.actions, "group", room.roomId).map((action) => (
+              <MenuItemButton
+                key={action.key}
+                onSelect={() => {
+                  setMenuOpen(false);
+                  action.run({ kind: "group", id: room.roomId, title: room.title });
+                }}
+              >
+                {action.title()}
+              </MenuItemButton>
+            ))}
           <MenuItemButton
             separatorBefore
             danger
@@ -275,6 +297,7 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
 /** Slot entry rendered inside Pinned and interleaved inside Recent. */
 export const GroupSidebarRowSlot = memo(function GroupSidebarRowSlot({
   roomId,
+  sidebarItems,
   rowKey,
   placement,
   showHost = true,
@@ -300,6 +323,7 @@ export const GroupSidebarRowSlot = memo(function GroupSidebarRowSlot({
   return (
     <GroupSidebarRowView
       room={room}
+      sidebarItems={sidebarItems}
       rowKey={rowKey}
       placement={placement}
       showHost={showHost}

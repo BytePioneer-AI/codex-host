@@ -60,6 +60,32 @@ export function computeWorkspaceParents(
   );
 }
 
+/** Keep placement ownership intact: a missing ancestor must not promote its subtree. */
+export function visibleWorkspaceGroups<T extends { readonly key: string }>(
+  groups: T[],
+  parents: ReadonlyMap<string, string | undefined>,
+  sectionOf: ReadonlyMap<string, string>,
+  hiddenProjects: ReadonlySet<string>,
+  hiddenSections: ReadonlySet<string>,
+): T[] {
+  if (!hiddenProjects.size && !hiddenSections.size) return groups;
+  return groups.filter(({ key }) => {
+    if (key === UNGROUPED_KEY) return true;
+    let root = key;
+    for (
+      let ancestor: string | undefined = key;
+      ancestor !== undefined;
+      ancestor = parents.get(ancestor)
+    ) {
+      if (hiddenProjects.has(ancestor)) return false;
+      root = ancestor;
+    }
+    // A pinned ancestor carries its subtree outside the underlying custom section.
+    const section = sectionOf.get(root);
+    return section === undefined || section === PINNED_SECTION_KEY || !hiddenSections.has(section);
+  });
+}
+
 /**
  * Partition root Workspace groups into Pinned (in `pinnedWorkspaceIds` order), native custom
  * sections (in each section's order, excluding pinned Workspaces), and the default Workspaces

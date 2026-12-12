@@ -859,7 +859,7 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
   );
 
   it.each(["commits", "rejects"] as const)(
-    "starts queued external input once the handback %s and releases the reservation",
+    "keeps send-now retryable and starts queued external input once the handback %s",
     async (outcome) => {
       const directory = mkdtempSync(path.join(tmpdir(), "queued-handback-"));
       const writing = Promise.withResolvers<void>();
@@ -913,6 +913,17 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
         });
         expect(queued.result).toHaveProperty("queuedSubmission");
         await new Promise<void>((resolve) => setImmediate(resolve));
+        const { id: itemId } = (queued.result as { queuedSubmission: { id: string } })
+          .queuedSubmission;
+        const send = await fixture.host.handleClientRequest("codexhost/thread/queue/send-now", {
+          threadId: target,
+          itemId,
+        });
+        expect(send).toMatchObject({ error: { data: { code: "THREAD_BUSY", notStarted: true } } });
+        expect((await fixture.host.clientSnapshot(target)).queue).toMatchObject({
+          pausedReason: null,
+          items: [{ id: itemId }],
+        });
       } finally {
         release.resolve();
       }

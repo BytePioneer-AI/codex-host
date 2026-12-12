@@ -11404,6 +11404,7 @@ export class AppServerHost {
         if (this.#externalQueue.pause(thread.id, "outcome-unknown"))
           await this.#publishExternalQueue(thread.id);
       } else if (
+        !(error instanceof ExternalHandoffBusy) &&
         !(error instanceof ExternalQueueError) &&
         !thread.running &&
         !thread.activeTurnId &&

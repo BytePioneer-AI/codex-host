@@ -16,6 +16,11 @@ export { SessionRuntimeError as RpcError } from "@codexhost/session-runtime";
 import { SessionRuntimeError as RpcError } from "@codexhost/session-runtime";
 import type { RequestAuth } from "./auth.ts";
 import { SessionListTiming } from "./session-list-timing.ts";
+import {
+  type StateVectorTracker,
+  stateVectorKeysForEvent,
+  stateVectorKeysForRpcMutation,
+} from "./state-vector.ts";
 
 export interface RpcContext {
   readonly method: string;
@@ -39,6 +44,8 @@ type RpcResult =
   | { ok: false; error: { code: string; message: string; details: object } };
 
 export class RpcRegistry {
+  constructor(private readonly stateVector?: StateVectorTracker) {}
+
   private around?: (
     method: string,
     args: Record<string, unknown>,
@@ -99,6 +106,10 @@ export class RpcRegistry {
           ...(loopback === undefined ? {} : { loopback }),
         });
       const value = this.around ? await this.around(method, args ?? {}, next) : await next();
+      if (this.stateVector !== undefined) {
+        const keys = stateVectorKeysForRpcMutation(method);
+        if (keys.length > 0) this.stateVector.bumpMany(keys);
+      }
       return { ok: true, value: value === undefined ? null : value };
     } catch (error) {
       if (error instanceof RpcError) {
@@ -209,7 +220,43 @@ export type StreamFallback = (
   sink: StreamSink,
 ) => boolean;
 
+/** Configuration for `/api/remote.mux` socket liveness and outbound backpressure guards. */
+export interface StreamRegistryOptions {
+  /** Native WebSocket ping/pong liveness sweep interval in ms (0 disables). Default: 20000. */
+  readonly pingIntervalMs?: number;
+  /** Outbound `bufferedAmount` limit in bytes before terminating a stalled socket. Default: 8 MiB. */
+  readonly maxBufferedAmountBytes?: number;
+}
+
+const DEFAULT_MUX_PING_INTERVAL_MS = 20_000;
+const DEFAULT_MUX_MAX_BUFFERED_BYTES = 8 * 1024 * 1024;
+
+interface AttachedMuxSocket {
+  readonly socket: WebSocket;
+  readonly closeAllStreams: () => void;
+  alive: boolean;
+}
+
+function terminateSocket(socket: WebSocket): void {
+  try {
+    if (typeof socket.terminate === "function") socket.terminate();
+    else socket.close();
+  } catch {
+    // Socket already closed or destroyed.
+  }
+}
+
 export class StreamRegistry {
+  private readonly pingIntervalMs: number;
+  private readonly maxBufferedAmountBytes: number;
+  private readonly attachedSockets = new Set<AttachedMuxSocket>();
+  private sweepTimer: ReturnType<typeof setInterval> | undefined;
+
+  constructor(options: StreamRegistryOptions = {}) {
+    this.pingIntervalMs = options.pingIntervalMs ?? DEFAULT_MUX_PING_INTERVAL_MS;
+    this.maxBufferedAmountBytes = options.maxBufferedAmountBytes ?? DEFAULT_MUX_MAX_BUFFERED_BYTES;
+  }
+
   private sessionRouter?: (
     endpoint: string,
     args: Record<string, unknown>,
@@ -232,6 +279,50 @@ export class StreamRegistry {
     this.fallback = fallback;
   }
 
+  /** Stop the shared native ping/pong sweep timer. */
+  close(): void {
+    if (this.sweepTimer !== undefined) {
+      clearInterval(this.sweepTimer);
+      this.sweepTimer = undefined;
+    }
+    this.attachedSockets.clear();
+  }
+
+  private ensureSweepTimer(): void {
+    if (this.sweepTimer !== undefined || this.pingIntervalMs <= 0) return;
+    this.sweepTimer = setInterval(() => {
+      for (const entry of [...this.attachedSockets]) {
+        if (entry.socket.readyState !== entry.socket.OPEN) {
+          this.detachSocket(entry);
+          continue;
+        }
+        if (!entry.alive) {
+          this.detachSocket(entry);
+          entry.closeAllStreams();
+          terminateSocket(entry.socket);
+          continue;
+        }
+        entry.alive = false;
+        try {
+          if (typeof entry.socket.ping === "function") entry.socket.ping();
+        } catch {
+          this.detachSocket(entry);
+          entry.closeAllStreams();
+          terminateSocket(entry.socket);
+        }
+      }
+    }, this.pingIntervalMs);
+    this.sweepTimer.unref();
+  }
+
+  private detachSocket(entry: AttachedMuxSocket): void {
+    this.attachedSockets.delete(entry);
+    if (this.attachedSockets.size === 0 && this.sweepTimer !== undefined) {
+      clearInterval(this.sweepTimer);
+      this.sweepTimer = undefined;
+    }
+  }
+
   /** Attach the mux protocol to one WebSocket. */
   attach(socket: WebSocket, relay = false, local = false): void {
     const inputBytes = 256 * 1024;
@@ -239,10 +330,34 @@ export class StreamRegistry {
       string,
       { sink: StreamSink; inbox: DshStreamUplink; close: () => void }
     >();
+    let backpressureTripped = false;
+    const closeAllStreams = (): void => {
+      for (const stream of [...streams.values()]) stream.close();
+    };
+    const tracked: AttachedMuxSocket = {
+      socket,
+      closeAllStreams,
+      alive: true,
+    };
+    this.attachedSockets.add(tracked);
+    this.ensureSweepTimer();
+    socket.on("pong", () => {
+      tracked.alive = true;
+    });
     const send = (message: unknown): void => {
-      if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(message));
+      if (socket.readyState !== socket.OPEN || backpressureTripped) return;
+      const buffered = socket.bufferedAmount ?? 0;
+      if (buffered > this.maxBufferedAmountBytes) {
+        backpressureTripped = true;
+        this.detachSocket(tracked);
+        closeAllStreams();
+        terminateSocket(socket);
+        return;
+      }
+      socket.send(JSON.stringify(message));
     };
     socket.on("message", (data) => {
+      tracked.alive = true;
       let message: {
         type?: string;
         streamId?: string;
@@ -358,7 +473,12 @@ export class StreamRegistry {
       }
     });
     socket.on("close", () => {
-      for (const stream of [...streams.values()]) stream.close();
+      this.detachSocket(tracked);
+      closeAllStreams();
+    });
+    socket.on("error", () => {
+      this.detachSocket(tracked);
+      closeAllStreams();
     });
   }
 }
@@ -383,30 +503,68 @@ interface PendingWaterfall {
 export class EventHub {
   private readonly sinks = new Map<string, StreamSink>();
   private readonly pending = new Map<string, PendingWaterfall>();
+  private readonly clientCountListeners = new Set<(count: number) => void>();
 
-  constructor(private readonly home: string) {}
+  constructor(
+    private readonly home: string,
+    private readonly stateVector?: StateVectorTracker,
+  ) {}
 
   get clientCount(): number {
     return this.sinks.size;
   }
 
+  onClientCountChange(listener: (count: number) => void): () => void {
+    this.clientCountListeners.add(listener);
+    return () => {
+      this.clientCountListeners.delete(listener);
+    };
+  }
+
+  private notifyClientCount(): void {
+    const count = this.sinks.size;
+    for (const listener of this.clientCountListeners) {
+      try {
+        listener(count);
+      } catch {
+        // isolate subscriber errors
+      }
+    }
+  }
+
   handler: StreamHandler = (_args, sink) => {
     const clientId = randomUUID();
     this.sinks.set(clientId, sink);
-    sink.onClose(() => this.sinks.delete(clientId));
-    sink.push({ type: "ready", clientId, host: { home: this.home } });
+    this.notifyClientCount();
+    sink.onClose(() => {
+      if (this.sinks.delete(clientId)) this.notifyClientCount();
+    });
+    sink.push({
+      type: "ready",
+      clientId,
+      host: { home: this.home },
+      ...(this.stateVector === undefined ? {} : { stateVector: this.stateVector.snapshot() }),
+    });
     for (const waterfall of this.pending.values()) sink.push(this.frameOf(waterfall));
   };
 
   emit(event: string, ...args: unknown[]): void {
+    this.bumpForEvent(event);
     for (const sink of this.sinks.values()) sink.push({ type: "emit", event, args });
   }
 
   /** Deliver an event strictly to local authenticated sessions (`sink.local === true`). */
   emitLocal(event: string, ...args: unknown[]): void {
+    this.bumpForEvent(event);
     for (const sink of this.sinks.values()) {
       if (sink.local === true) sink.push({ type: "emit", event, args });
     }
+  }
+
+  private bumpForEvent(event: string): void {
+    if (this.stateVector === undefined) return;
+    const keys = stateVectorKeysForEvent(event);
+    if (keys.length > 0) this.stateVector.bumpMany(keys);
   }
 
   private frameOf(waterfall: PendingWaterfall): unknown {
@@ -440,10 +598,12 @@ export class EventHub {
       delegatedBy: new Set(),
     };
     this.pending.set(eventId, waterfall);
+    this.stateVector?.bump("permissionsRev");
     const frame = this.frameOf(waterfall);
     for (const sink of this.sinks.values()) sink.push(frame);
     const cancel = (): void => {
       if (!this.pending.delete(eventId)) return;
+      this.stateVector?.bump("permissionsRev");
       for (const sink of this.sinks.values()) sink.push({ type: "cancel", eventId });
       completion.reject(new Error("cancelled"));
     };
@@ -464,6 +624,7 @@ export class EventHub {
       return null;
     }
     this.pending.delete(waterfall.eventId);
+    this.stateVector?.bump("permissionsRev");
     for (const [clientId, sink] of this.sinks) {
       if (clientId !== value.clientId) sink.push({ type: "cancel", eventId: waterfall.eventId });
     }

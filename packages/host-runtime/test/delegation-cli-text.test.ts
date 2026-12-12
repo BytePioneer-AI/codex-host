@@ -198,6 +198,58 @@ describe("text delegation CLI output", () => {
     expect(result.stdout).toBe('value: 中文\n"真实换行"\n');
   });
 
+  it("counts a skipped prewarm once instead of as a skipped Session", async () => {
+    const result = await run(["harness", "recycle", "pi", "--format", "text"], {
+      released: [],
+      skipped: [{ threadId: "draft-1", harnessId: "pi", reason: "operation" }],
+      prewarmsDiscarded: [],
+      prewarmsSkipped: [{ threadId: "draft-1", harnessId: "pi" }],
+      harnesses: [{ harnessId: "pi", status: "recycled" }],
+    });
+    expect(result.code).toBe(0);
+    expect(result.stdout).toBe(
+      "pi: recycled\nreleased: 0\nskipped: 0\nprewarms discarded: 0\nprewarms left: 1 (operation: 1)\n",
+    );
+  });
+
+  it("does not count a prewarm the idle scan released afterwards as left", async () => {
+    const result = await run(["harness", "recycle", "pi", "--format", "text"], {
+      released: [
+        { threadId: "draft-1", harnessId: "pi" },
+        { threadId: "thread-2", harnessId: "pi" },
+      ],
+      skipped: [],
+      prewarmsDiscarded: [],
+      prewarmsSkipped: [{ threadId: "draft-1", harnessId: "pi" }],
+      harnesses: [{ harnessId: "pi", status: "recycled" }],
+    });
+    expect(result.code).toBe(0);
+    expect(result.stdout).toBe(
+      "pi: recycled\nreleased: 2\nskipped: 0\nprewarms discarded: 0\nprewarms left: 0\n",
+    );
+  });
+
+  it("points the official Codex Harness and Account at the existing entry", async () => {
+    const recycled = await run(["harness", "recycle", "codex", "--format", "text"], {
+      released: [],
+      skipped: [],
+      prewarmsDiscarded: [],
+      prewarmsSkipped: [],
+      harnesses: [{ harnessId: "codex", status: "skipped", reason: "unsupported" }],
+    });
+    expect(recycled.code).toBe(0);
+    expect(recycled.stdout).toContain("codex: skipped (unsupported)");
+    expect(recycled.stdout).toContain("use the existing official Account entry");
+
+    const account = await run(["harness", "account", "list", "codex", "--format", "text"], {
+      accounts: [],
+    });
+    expect(account.code).toBe(0);
+    expect(account.stdout).toContain("codex: skipped (unsupported)");
+    expect(account.stdout).toContain("use the existing official Account entry");
+    expect(account.stdout).not.toContain("accounts: (none)");
+  });
+
   it.each([
     ["events"],
     ["events", "--after", "1"],

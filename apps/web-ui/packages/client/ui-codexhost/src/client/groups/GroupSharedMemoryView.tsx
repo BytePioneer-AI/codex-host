@@ -15,7 +15,7 @@ import {
   GROUP_MEMORY_MAX_KB,
   GROUP_MEMORY_MIN_KB,
   groupUtf8ByteLength,
-} from "@codexhost/shared-contracts";
+} from "@codexhost/shared-contracts/group-chat";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   Button,

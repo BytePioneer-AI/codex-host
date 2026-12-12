@@ -4,7 +4,16 @@ import type {
   VoiceTranscribeResult,
 } from "@codexhost/shared-contracts";
 import { isNativeShell } from "./shell-notifications.ts";
-import { convertAudioBlobToPcm16Wav, isWavMimeType } from "./voice-wav.ts";
+import {
+  GROUP_VOICE_KEY_PREFIX,
+  groupVoiceKey,
+  IDLE_VOICE_STATE,
+  roomIdFromGroupVoiceKey,
+} from "./voice-status-store.ts";
+
+export { GROUP_VOICE_KEY_PREFIX, groupVoiceKey, roomIdFromGroupVoiceKey };
+
+const WAV_MIME_PATTERN = /^audio\/(?:x-)?wav(?:;|$)/i;
 
 /** Cursor or end-of-draft range captured before asynchronous transcription. */
 export interface VoiceInsertionSpan {
@@ -19,18 +28,6 @@ export interface VoiceComposerActions {
   insertText(text: string, span: VoiceInsertionSpan): boolean;
   persistDraft(): void;
   submit(): void;
-}
-
-export const GROUP_VOICE_KEY_PREFIX = "group:";
-
-export function groupVoiceKey(roomId: string): string {
-  return `${GROUP_VOICE_KEY_PREFIX}${roomId}`;
-}
-
-export function roomIdFromGroupVoiceKey(key: string): string | undefined {
-  return key.startsWith(GROUP_VOICE_KEY_PREFIX)
-    ? key.slice(GROUP_VOICE_KEY_PREFIX.length)
-    : undefined;
 }
 
 /** Service codes plus browser-side recording failures; the view localizes them. */
@@ -94,7 +91,7 @@ export interface VoiceInputOptions {
   prepareWavAudio?: (audio: Blob, sampleRate: number) => Promise<Blob>;
 }
 
-const IDLE_STATE: VoiceInputState = Object.freeze({ phase: "idle", seconds: 0 });
+const IDLE_STATE: VoiceInputState = IDLE_VOICE_STATE;
 
 interface SessionBindingEntry {
   actions: VoiceComposerActions;
@@ -659,10 +656,13 @@ export class VoiceInput {
     }, SLOW_TRANSCRIPTION_MS);
     try {
       const rawAudio = entry.audio;
-      const audioToUpload =
-        this.audioFormat === "wav" && !isWavMimeType(rawAudio.type)
-          ? await (this.options.prepareWavAudio ?? convertAudioBlobToPcm16Wav)(rawAudio, 16000)
-          : rawAudio;
+      let audioToUpload = rawAudio;
+      if (this.audioFormat === "wav" && !WAV_MIME_PATTERN.test(rawAudio.type)) {
+        const prepareWav =
+          this.options.prepareWavAudio ??
+          (await import("./voice-wav.ts")).convertAudioBlobToPcm16Wav;
+        audioToUpload = await prepareWav(rawAudio, 16000);
+      }
       if (
         generation !== entry.generation ||
         this.entries.get(sessionId) !== entry ||

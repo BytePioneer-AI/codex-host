@@ -405,7 +405,10 @@ export type HarnessInspectParams = z.infer<typeof harnessInspectParamsSchema>;
 /** Host notification: an availability probe changed or dropped a Harness's cached answer. */
 export const HARNESS_INSPECTION_CHANGED_METHOD = "codexhost/harness/inspection/changed";
 export const harnessInspectionChangedParamsSchema = z
-  .object({ harnessId: harnessIdSchema })
+  .object({
+    harnessId: harnessIdSchema,
+    directoryChanged: z.boolean().optional(),
+  })
   .strict();
 
 export const harnessWebUiOpenParamsSchema = z
@@ -492,6 +495,7 @@ export type ThreadInspection = z.infer<typeof threadInspectionSchema>;
 export const threadOwnershipListParamsSchema = z
   .object({
     threadIds: z.array(hostThreadIdSchema).min(1).max(THREAD_OWNERSHIP_LIST_MAX_LENGTH),
+    includeRoleSnapshots: z.boolean().optional(),
   })
   .strict()
   .superRefine(({ threadIds }, context) => {
@@ -514,6 +518,7 @@ const codexThreadOwnershipSchema = z
   .object({
     threadId: hostThreadIdSchema,
     owner: z.literal("codex"),
+    roleSnapshot: threadRoleSnapshotSchema.optional(),
   })
   .strict();
 
@@ -522,6 +527,7 @@ const externalThreadOwnershipSchema = z
     threadId: hostThreadIdSchema,
     owner: z.literal("external"),
     harnessId: z.string().max(256).pipe(harnessIdSchema),
+    roleSnapshot: threadRoleSnapshotSchema.optional(),
   })
   .strict();
 

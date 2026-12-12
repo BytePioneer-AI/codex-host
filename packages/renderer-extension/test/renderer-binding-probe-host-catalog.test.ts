@@ -1,4 +1,5 @@
 import {
+  ROLES_LIST_METHOD,
   harnessIdSchema,
   harnessPluginDescriptorSchema,
   harnessModelRefKey,
@@ -47,6 +48,8 @@ const testState = vi.hoisted(() => ({
   sendButton: null as unknown as HTMLButtonElement,
   renderedModelViews: [] as RendererModelControlView[],
   selectAgent: null as null | Parameters<typeof RendererComposerDom.mountComposerAgentControl>[4],
+  selectRole: null as null | ((roleSlug: string) => void),
+  showSwitchFailure: vi.fn(),
   refreshModels: null as null | (() => void),
   selectPermissionMode: null as null | ((permissionModeId: string) => void),
   renderedPermissionMode: null as
@@ -64,6 +67,18 @@ const testState = vi.hoisted(() => ({
   prewarmClears: 0,
   notifyMutations: null as null | ((records: MutationRecord[]) => void),
   animationFrames: [] as FrameRequestCallback[],
+  replacePickerOnSetPlugins: false,
+  mountedPickers: [] as {
+    root: { isConnected: boolean };
+    setRoles: ReturnType<typeof vi.fn>;
+    setSettingsEntry: ReturnType<typeof vi.fn>;
+  }[],
+  settingsUpdateState: {
+    updateAvailable: false,
+    updateReadyVersion: null as string | null,
+    latestVersion: null as string | null,
+  },
+  openSettings: vi.fn(),
 }));
 
 vi.mock("../src/renderer-composer-dom.js", async (importOriginal) => {
@@ -82,12 +97,33 @@ vi.mock("../src/renderer-composer-dom.js", async (importOriginal) => {
       testState.selectModel = args[7];
       testState.selectThinking = args[8];
       testState.selectPermissionMode = args[9];
-      return {
+      const createPicker = () => {
+        const picker = {
+          root: { isConnected: true },
+          setRoles: vi.fn((roles: readonly unknown[], select: (roleSlug: string) => void) => {
+            testState.selectRole = roles.length ? select : null;
+          }),
+          setSettingsEntry: vi.fn(),
+          showSwitchFailure: testState.showSwitchFailure,
+        };
+        testState.mountedPickers.push(picker);
+        return picker;
+      };
+      let currentPluginIds = "";
+      const control = {
         composer: testState.composer,
         composerId: "composer-1",
-        setPlugins: vi.fn(),
+        setPlugins: vi.fn((plugins: readonly { id: string }[] = []) => {
+          const nextIds = plugins.map((plugin) => plugin.id).join(",");
+          if (testState.replacePickerOnSetPlugins && nextIds !== currentPluginIds) {
+            currentPluginIds = nextIds;
+            const nextPicker = createPicker();
+            control.picker = nextPicker;
+            control.root = { isConnected: true, remove: vi.fn() };
+          }
+        }),
         root: { isConnected: true, remove: vi.fn() },
-        picker: { root: { isConnected: true } },
+        picker: createPicker(),
         modelPicker: { root: { isConnected: true }, trigger: {} },
         permissionModePicker: { root: { isConnected: true } },
         nativeModelControl: null,
@@ -106,6 +142,7 @@ vi.mock("../src/renderer-composer-dom.js", async (importOriginal) => {
         sendButton: testState.sendButton,
         sendDisabledBeforeSwitch: null,
       };
+      return control;
     },
     renderComposerAgentControl: (
       _control: unknown,
@@ -148,7 +185,7 @@ vi.mock("../src/renderer-sidebar-agent-icons.js", async (importOriginal) => ({
     options: Parameters<typeof RendererSidebarAgentIcons.installRendererSidebarAgentIcons>[0],
   ) => {
     testState.sidebarOptions = options;
-    return { refresh: testState.sidebarRefresh, dispose: vi.fn() };
+    return { refresh: testState.sidebarRefresh, refreshRoles: vi.fn(), dispose: vi.fn() };
   },
 }));
 
@@ -164,6 +201,10 @@ vi.mock("../src/renderer-settings-lifecycle.js", () => ({
     testState.getSessionImportClient = options.getSessionImportClient;
     return {
       locale: "en",
+      get updateState() {
+        return testState.settingsUpdateState;
+      },
+      openSettings: testState.openSettings,
       refresh: vi.fn(),
       dispose: vi.fn(),
     };
@@ -260,6 +301,7 @@ function installFakeBrowser(): void {
   testState.sendButton = sendButton;
   testState.renderedModelViews = [];
   testState.selectAgent = null;
+  testState.selectRole = null;
   testState.refreshModels = null;
   testState.selectPermissionMode = null;
   testState.renderedPermissionMode = null;
@@ -273,6 +315,14 @@ function installFakeBrowser(): void {
   testState.prewarmClears = 0;
   testState.notifyMutations = null;
   testState.animationFrames = [];
+  testState.replacePickerOnSetPlugins = false;
+  testState.mountedPickers = [];
+  testState.settingsUpdateState = {
+    updateAvailable: false,
+    updateReadyVersion: null,
+    latestVersion: null,
+  };
+  testState.openSettings = vi.fn();
   const window_ = {
     addEventListener: listeners.addEventListener.bind(listeners),
     removeEventListener: listeners.removeEventListener.bind(listeners),
@@ -1354,8 +1404,16 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
       : initialCatalog;
     let catalog: HarnessModelCatalog = initialCatalog;
     let effectiveModel = normal;
+    let enabled = true;
+    let directoryChanged: (() => void) | undefined;
     const host = {
-      listHarnessPlugins,
+      listHarnessPlugins: async () => (enabled ? listHarnessPlugins() : { plugins: [] }),
+      subscribeHarnessInspectionChanged: (listener: (id: string, changed: boolean) => void) => {
+        directoryChanged = () => listener("claude-code", true);
+        return () => {
+          directoryChanged = undefined;
+        };
+      },
       inspectHarness: async () => readyInspection("catalog-only"),
       inspectThread: async () => ({
         owner: "external" as const,
@@ -1426,6 +1484,16 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
       await vi.waitFor(() => expect(latest()?.refreshing).not.toBe(true));
       expect(latest()).toMatchObject({ status: "ready", selected: liveFast });
       expect(latest()?.catalog).toEqual(refreshedCatalog);
+      const agents = () => testState.getConnectionDiagnostics?.()?.snapshot().hosts[0]?.agents;
+      enabled = false;
+      directoryChanged?.();
+      await vi.waitFor(() => expect(agents()).toEqual([]));
+      enabled = true;
+      directoryChanged?.();
+      await vi.waitFor(() => {
+        expect(agents()?.[0]?.availability).toBe("ready");
+        expect(latest()).toMatchObject({ status: "ready", selected: liveFast });
+      });
       expect(probe.lockedSelection()?.model).toEqual(liveFast);
     } finally {
       probe.dispose();
@@ -2593,14 +2661,29 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
 
   /** A probe on one local Host whose Model client reports background availability changes. */
   async function installChangeNotifyingProbe(
-    inspect: (request: { refresh?: boolean }) => Promise<unknown>,
+    inspect: (request: {
+      harnessId: string;
+      refresh?: boolean;
+      purpose?: string;
+    }) => Promise<unknown>,
+    overrides: {
+      listHarnessPlugins?: typeof listHarnessPlugins;
+      getHarnessEnablement?: () => Promise<unknown>;
+      inspectCodexStatus?: (request: { refresh?: boolean }) => Promise<unknown>;
+      sendDesktopSurfaceRequest?: () => Promise<unknown>;
+    } = {},
+    prepareDraft?: () => void,
   ) {
     installFakeBrowser();
-    let notifyChanged: ((harnessId: string) => void) | undefined;
+    prepareDraft?.();
+    let notifyChanged: ((harnessId: string, directoryChanged?: boolean) => void) | undefined;
     const client = {
       listHarnessPlugins,
       inspectHarness: vi.fn(inspect),
-      subscribeHarnessInspectionChanged: (listener: (harnessId: string) => void) => {
+      ...overrides,
+      subscribeHarnessInspectionChanged: (
+        listener: (harnessId: string, directoryChanged?: boolean) => void,
+      ) => {
         notifyChanged = listener;
         return () => {
           notifyChanged = undefined;
@@ -2609,7 +2692,7 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
     };
     const { installRendererBindingProbe } = await import("../src/renderer-binding-probe.js");
     const probe = installRendererBindingProbe({
-      enabledAgents: ["codex", "claude-code"],
+      enabledAgents: ["codex", "claude-code", "grok", "pi"],
       defaultAgent: "codex",
     });
     probe.setAdapter(
@@ -2626,9 +2709,419 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
       availability: () =>
         diagnostics.snapshot().hosts[0]?.agents.find(({ plugin }) => plugin?.id === "claude-code")
           ?.availability,
-      notifyChanged: () => notifyChanged?.("claude-code"),
+      notifyChanged: (directoryChanged?: boolean, harnessId = "claude-code") =>
+        notifyChanged?.(harnessId, directoryChanged),
     };
   }
+
+  function prepareLocalRoleDraft(
+    selectRole: (draftId: string, role: { slug: string } | null) => void = () => {},
+  ) {
+    testState.modelTarget = ["default", "client-new-thread:role"];
+    Object.assign(testState.editor, { focus: () => {} });
+    Object.assign(testState.composer, {
+      __reactFiber$draft: {
+        memoizedProps: { value: { navigationType: "PUSH", location: { pathname: "/" } } },
+      },
+    });
+    const route = {
+      hostId: "local",
+      manager: { sendRequest: async () => ({ threads: [] }) },
+      policy: { hostId: "local", scopedCreation: true, selectRole },
+    };
+    Object.assign(window, {
+      document,
+      __codexhostHostRoutingV1: {
+        forComposer: () => route,
+        forHost: (hostId: string) => (hostId === "local" ? route : null),
+      },
+    });
+  }
+
+  it("rebuilds the Host execution directory and discards inspections for a disabled Harness", async () => {
+    const plugin = { id: "claude-code", name: "Claude Code", version: "1" };
+    let enabled = true;
+    const stale = Promise.withResolvers<unknown>();
+    const list = vi.fn(async () => ({ plugins: enabled ? [plugin] : [] }));
+    const inventory = vi.fn(async () => ({ writable: true, harnesses: [{ plugin, enabled }] }));
+    const inspect = vi
+      .fn(async () => emptyInspection())
+      .mockImplementationOnce(() => stale.promise as never);
+    const { diagnostics, availability, notifyChanged } = await installChangeNotifyingProbe(
+      inspect,
+      {
+        listHarnessPlugins: list,
+        getHarnessEnablement: inventory,
+      },
+    );
+    const host = () => diagnostics.snapshot().hosts[0];
+    await vi.waitFor(() => expect(inspect).toHaveBeenCalledOnce());
+
+    enabled = false;
+    notifyChanged(true);
+    stale.resolve(emptyInspection());
+    await vi.waitFor(() => expect(host()?.enablement?.harnesses[0]?.enabled).toBe(false));
+    expect(host()?.agents).toEqual([]);
+    notifyChanged();
+    await Promise.resolve();
+    expect(inspect).toHaveBeenCalledOnce();
+    expect(availability()).toBeUndefined();
+
+    enabled = true;
+    notifyChanged(true);
+    await vi.waitFor(() => expect(availability()).toBe("ready"));
+    expect(inspect).toHaveBeenCalledTimes(2);
+  });
+
+  it("reapplies the bound Role's model and Thinking after its Harness is re-enabled", async () => {
+    const plugin = { id: "claude-code", name: "Claude Code", version: "1" };
+    const role = {
+      slug: "reviewer",
+      name: "Reviewer",
+      harnessId: plugin.id,
+      model: "role-model",
+      thinkingOptionId: "high",
+      avatar: "builtin:reviewer-otter",
+    };
+    const inspection = readyInspection("default-model");
+    const ref = harnessModelRefSchema.parse({ id: role.model });
+    const high = harnessThinkingOptionIdSchema.parse("high");
+    const low = harnessThinkingOptionIdSchema.parse("low");
+    const catalog = {
+      ...inspection.catalog,
+      models: [
+        ...inspection.catalog.models,
+        { ref, label: role.model, supportedThinkingOptionIds: [low, high] },
+      ],
+      thinkingOptions: [
+        { id: low, label: "Low" },
+        { id: high, label: "High" },
+      ],
+      defaultThinkingOptionId: low,
+    };
+    inspection.capabilities.configuration.selectThinkingOption = true;
+    let enabled = true;
+    const { availability, notifyChanged } = await installChangeNotifyingProbe(
+      async () => ({ ...inspection, catalog }),
+      {
+        listHarnessPlugins: async () => ({ plugins: enabled ? [plugin] : [] }),
+        sendDesktopSurfaceRequest: async () => ({ roles: [role] }),
+      },
+      prepareLocalRoleDraft,
+    );
+    await vi.waitFor(() => {
+      expect(availability()).toBe("ready");
+      expect(testState.selectRole).not.toBeNull();
+    });
+    testState.selectRole?.(role.slug);
+    const expectRoleConfiguration = () =>
+      expect(testState.renderedModelViews.at(-1)).toMatchObject({
+        status: "ready",
+        selected: ref,
+        selectedThinkingOptionId: high,
+      });
+    await vi.waitFor(expectRoleConfiguration);
+
+    enabled = false;
+    notifyChanged(true);
+    await vi.waitFor(() => {
+      expect(availability()).toBeUndefined();
+      expect(testState.renderedModelViews.at(-1)?.status).toBe("idle");
+    });
+    enabled = true;
+    notifyChanged(true);
+    await vi.waitFor(expectRoleConfiguration);
+  });
+
+  it("loads the restored Role's catalog when a replacement invalidates its pending inspection", async () => {
+    const plugin = { id: "claude-code", name: "Claude Code", version: "1" };
+    const role = {
+      slug: "reviewer",
+      name: "Reviewer",
+      harnessId: plugin.id,
+      model: "role-model",
+      avatar: "builtin:reviewer-otter",
+    };
+    const replacement = { ...role, slug: "broken", name: "Broken" };
+    const inspection = readyInspection(role.model);
+    const pending = Promise.withResolvers<ReturnType<typeof readyInspection>>();
+    const initialCatalog = vi.fn(() => pending.promise);
+    const { availability } = await installChangeNotifyingProbe(
+      async ({ purpose }) => {
+        if (purpose !== "availability" && initialCatalog.mock.calls.length === 0)
+          return initialCatalog();
+        return inspection;
+      },
+      {
+        listHarnessPlugins: async () => ({ plugins: [plugin] }),
+        sendDesktopSurfaceRequest: async () => ({ roles: [role, replacement] }),
+      },
+      () =>
+        prepareLocalRoleDraft((_draftId, selected) => {
+          if (selected?.slug === replacement.slug) throw new Error("Draft routing is unavailable");
+        }),
+    );
+    await vi.waitFor(() => {
+      expect(availability()).toBe("ready");
+      expect(testState.selectRole).not.toBeNull();
+    });
+    testState.selectRole?.(role.slug);
+    await vi.waitFor(() => expect(initialCatalog).toHaveBeenCalledOnce());
+    expect(testState.renderedModelViews.at(-1)?.status).toBe("loading");
+    testState.selectRole?.(replacement.slug);
+    await vi.waitFor(() => expect(testState.showSwitchFailure).toHaveBeenCalledOnce());
+    pending.resolve(inspection);
+    await vi.waitFor(() =>
+      expect(testState.renderedModelViews.at(-1)).toMatchObject({
+        status: "ready",
+        selected: { id: role.model },
+      }),
+    );
+  });
+
+  it("queues directory changes independently on a replacement connection", async () => {
+    installFakeBrowser();
+    const plugin = { id: "claude-code", name: "Claude Code", version: "1" };
+    function connection() {
+      let enabled = true;
+      let notify: ((id: string, directoryChanged?: boolean) => void) | undefined;
+      const inspecting = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<ReturnType<typeof emptyInspection>>();
+      return {
+        client: {
+          listHarnessPlugins: async () => ({ plugins: enabled ? [plugin] : [] }),
+          inspectHarness: async () => {
+            inspecting.resolve();
+            return release.promise;
+          },
+          subscribeHarnessInspectionChanged(listener: typeof notify) {
+            notify = listener;
+            return () => {
+              notify = undefined;
+            };
+          },
+        },
+        inspecting: inspecting.promise,
+        finish: () => release.resolve(emptyInspection()),
+        disable() {
+          enabled = false;
+          notify?.(plugin.id, true);
+        },
+      };
+    }
+    const oldConnection = connection();
+    const replacement = connection();
+    let local = oldConnection.client;
+    const { installRendererBindingProbe } = await import("../src/renderer-binding-probe.js");
+    const probe = installRendererBindingProbe({});
+    probe.setAdapter(
+      { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+      undefined,
+      () => true,
+      { currentHostId: () => "local", clientForHost: () => local } as never,
+    );
+    const diagnostics = testState.getConnectionDiagnostics?.();
+    assert(diagnostics);
+    try {
+      await oldConnection.inspecting;
+      oldConnection.disable();
+      local = replacement.client;
+      window.dispatchEvent(new Event("codexhost:draft-prewarm-policy-changed"));
+      await replacement.inspecting;
+      replacement.disable();
+      oldConnection.finish();
+      replacement.finish();
+      await vi.waitFor(() => expect(diagnostics.snapshot().hosts[0]?.agents).toEqual([]));
+    } finally {
+      oldConnection.finish();
+      replacement.finish();
+      probe.dispose();
+    }
+  });
+
+  it("retries the directory after an unrelated Harness becomes ready", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const plugin = { id: "claude-code", name: "Claude Code", version: "1" };
+      const grok = { id: "grok", name: "Grok", version: "1" };
+      let enabled = true;
+      let failDirectory = false;
+      let grokInstalled = false;
+      const { diagnostics, availability, notifyChanged } = await installChangeNotifyingProbe(
+        async ({ harnessId }) =>
+          harnessId === "grok" && !grokInstalled ? notInstalledInspection : emptyInspection(),
+        {
+          listHarnessPlugins: async () => {
+            if (failDirectory) throw new Error("Directory unavailable");
+            return { plugins: enabled ? [plugin, grok] : [grok] };
+          },
+          getHarnessEnablement: async () => ({ writable: true, harnesses: [{ plugin, enabled }] }),
+        },
+      );
+      const host = () => diagnostics.snapshot().hosts[0];
+      const grokAvailability = () =>
+        host()?.agents.find(({ agent }) => agent === "grok")?.availability;
+      await vi.waitFor(() => {
+        expect(availability()).toBe("ready");
+        expect(grokAvailability()).toBe("notInstalled");
+      });
+
+      enabled = false;
+      failDirectory = true;
+      notifyChanged(true);
+      await vi.waitFor(() => expect(host()?.directoryError).toBe("Directory unavailable"));
+      expect(host()?.enablement?.harnesses[0]?.enabled).toBe(true);
+
+      grokInstalled = true;
+      notifyChanged(false, "grok");
+      await vi.waitFor(() => expect(grokAvailability()).toBe("ready"));
+      failDirectory = false;
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(host()?.directoryError).toBeUndefined();
+      expect(host()?.agents.map(({ agent }) => agent)).toEqual(["grok"]);
+      expect(host()?.enablement?.harnesses[0]?.enabled).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["notification", "retry timer", "window focus"])(
+    "rechecks different Harnesses changed during another inspection (%s)",
+    async (recovery) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const plugins = [
+          { id: "claude-code", name: "Claude Code", version: "1" },
+          { id: "grok", name: "Grok", version: "1" },
+          { id: "pi", name: "Pi", version: "1" },
+        ];
+        const grokCheck = Promise.withResolvers<ReturnType<typeof emptyInspection>>();
+        let enabled = true;
+        let installed = false;
+        let failDirectory = false;
+        const { diagnostics, availability, notifyChanged } = await installChangeNotifyingProbe(
+          async ({ harnessId }) => {
+            if (harnessId !== "grok") return installed ? emptyInspection() : notInstalledInspection;
+            if (installed) throw new Error("Unchanged Harness was checked again");
+            return grokCheck.promise;
+          },
+          {
+            listHarnessPlugins: async () => {
+              if (failDirectory) throw new Error("Directory unavailable");
+              return { plugins: enabled ? plugins : plugins.slice(1) };
+            },
+          },
+        );
+        const host = () => diagnostics.snapshot().hosts[0];
+        const status = (id: string) =>
+          host()?.agents.find(({ agent }) => agent === id)?.availability;
+        await vi.waitFor(() => {
+          expect(availability()).toBe("notInstalled");
+          expect(status("pi")).toBe("notInstalled");
+          expect(status("grok")).toBe("checking");
+        });
+
+        enabled = false;
+        notifyChanged(true);
+        installed = true;
+        enabled = true;
+        notifyChanged(true, "pi");
+        notifyChanged(true);
+        failDirectory = recovery !== "notification";
+        grokCheck.resolve(emptyInspection());
+        if (failDirectory) {
+          await vi.waitFor(() => expect(host()?.directoryError).toBe("Directory unavailable"));
+          failDirectory = false;
+          if (recovery === "window focus") {
+            window.dispatchEvent(new Event("focus"));
+            await vi.advanceTimersByTimeAsync(0);
+            expect(host()?.directoryError).toBeUndefined();
+            expect(status("pi")).toBe("ready");
+          } else {
+            await vi.advanceTimersByTimeAsync(1000);
+          }
+        }
+        await vi.waitFor(() => {
+          expect(availability()).toBe("ready");
+          expect(status("pi")).toBe("ready");
+        });
+        expect(status("grok")).toBe("ready");
+        expect(host()?.directoryError).toBeUndefined();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("preserves unrelated diagnostics while refreshing the directory", async () => {
+    const plugins = [
+      { id: "claude-code", name: "Claude Code", version: "1" },
+      { id: "grok", name: "Grok", version: "1" },
+    ];
+    let claudeEnabled = true;
+    let recovered = false;
+    const { diagnostics, notifyChanged } = await installChangeNotifyingProbe(
+      async ({ harnessId }) =>
+        harnessId === "grok" && !recovered
+          ? {
+              status: "unavailable",
+              error: { code: "unavailable", message: "Retry later", retryable: true },
+            }
+          : emptyInspection(),
+      {
+        listHarnessPlugins: async () => ({
+          plugins: claudeEnabled ? plugins : plugins.slice(1),
+        }),
+        inspectCodexStatus: async () => ({
+          status: "ready",
+          version: recovered ? "2.0.0" : "1.0.0",
+        }),
+      },
+    );
+    const snapshot = () => diagnostics.snapshot().hosts[0];
+    await vi.waitFor(() => {
+      expect(snapshot()?.agents).toMatchObject([
+        { agent: "claude-code", availability: "ready" },
+        { agent: "grok", availability: "unavailable" },
+      ]);
+      expect(snapshot()?.codex?.status?.version).toBe("1.0.0");
+    });
+
+    recovered = true;
+    claudeEnabled = false;
+    notifyChanged(true);
+    await vi.waitFor(() =>
+      expect(snapshot()?.agents).toMatchObject([{ agent: "grok", availability: "unavailable" }]),
+    );
+    expect(snapshot()?.codex?.status?.version).toBe("1.0.0");
+  });
+
+  it("runs a manual diagnostic refresh requested during a directory reload", async () => {
+    const plugin = { id: "claude-code", name: "Claude Code", version: "1" };
+    const directoryStarted = Promise.withResolvers<void>();
+    const directoryGate = Promise.withResolvers<void>();
+    let holdDirectory = false;
+    const { diagnostics, availability, notifyChanged } = await installChangeNotifyingProbe(
+      async ({ refresh }) => (refresh ? emptyInspection() : notInstalledInspection),
+      {
+        listHarnessPlugins: async () => {
+          if (holdDirectory) {
+            directoryStarted.resolve();
+            await directoryGate.promise;
+          }
+          return { plugins: [plugin] };
+        },
+      },
+    );
+    await vi.waitFor(() => expect(availability()).toBe("notInstalled"));
+    holdDirectory = true;
+    notifyChanged(true);
+    await directoryStarted.promise;
+    const refreshed = diagnostics.refresh();
+    directoryGate.resolve();
+    await refreshed;
+    expect(availability()).toBe("ready");
+  });
 
   it("rereads a settled Harness when the Host reports a background availability change", async () => {
     let installed = false;
@@ -3252,6 +3745,101 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
       canOpenHandoff.mockClear();
       triggerMutationScan();
       expect(canOpenHandoff).toHaveBeenCalledWith(testState.composer, "durable");
+    } finally {
+      probe.dispose();
+    }
+  });
+
+  it("rebinds roles and settings entry when setPlugins replaces the picker after plugin catalog load", async () => {
+    installFakeBrowser();
+    testState.replacePickerOnSetPlugins = true;
+    testState.settingsUpdateState = {
+      updateAvailable: true,
+      updateReadyVersion: "2.3.4",
+      latestVersion: "2.3.4",
+    };
+
+    let resolvePlugins: ((value: Awaited<ReturnType<typeof listHarnessPlugins>>) => void) | null =
+      null;
+    const pendingPlugins = new Promise<Awaited<ReturnType<typeof listHarnessPlugins>>>(
+      (resolve) => {
+        resolvePlugins = resolve;
+      },
+    );
+    const roles = [
+      {
+        slug: "reviewer",
+        name: "Reviewer",
+        harnessId: "pi",
+        avatar: "builtin:reviewer-otter",
+      },
+    ];
+    const localClient = {
+      listHarnessPlugins: vi.fn(() => pendingPlugins),
+      inspectHarness: vi.fn(async () => readyInspection()),
+      inspectThread: vi.fn(async () => ({ owner: "codex", locked: true })),
+      inspectThreadUsage: vi.fn(async () => ({ threadId: "thread-a", usage: null })),
+      subscribeThreadUsage: () => () => undefined,
+      sendDesktopSurfaceRequest: vi.fn(async (method: string) => {
+        if (method === ROLES_LIST_METHOD) return { roles };
+        return {};
+      }),
+    };
+
+    const { installRendererBindingProbe } = await import("../src/renderer-binding-probe.js");
+    const probe = installRendererBindingProbe({
+      enabledAgents: ["codex", "pi"],
+      defaultAgent: "codex",
+    });
+    probe.setAdapter(
+      { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+      undefined,
+      undefined,
+      {
+        currentHostId: () => "local",
+        knownHostIds: () => ["local"],
+        clientForHost: () => localClient,
+      } as never,
+    );
+
+    try {
+      await vi.waitFor(() =>
+        expect(localClient.sendDesktopSurfaceRequest).toHaveBeenCalledWith(
+          ROLES_LIST_METHOD,
+          expect.objectContaining({ locale: "en" }),
+        ),
+      );
+      expect(testState.mountedPickers).toHaveLength(1);
+      const initialPicker = testState.mountedPickers[0];
+      assert(initialPicker);
+      expect(initialPicker.setRoles).toHaveBeenCalledWith(
+        roles,
+        expect.any(Function),
+        expect.any(Function),
+      );
+      expect(initialPicker.setSettingsEntry).toHaveBeenCalledWith(
+        expect.objectContaining({
+          updateLabel: expect.stringContaining("2.3.4"),
+          onOpen: expect.any(Function),
+        }),
+      );
+
+      // Resolving the async plugin catalog causes setPlugins to mount a replacement picker.
+      resolvePlugins?.(await listHarnessPlugins());
+      await vi.waitFor(() => expect(testState.mountedPickers).toHaveLength(2));
+      const replacementPicker = testState.mountedPickers[1];
+      assert(replacementPicker);
+      expect(replacementPicker.setRoles).toHaveBeenCalledWith(
+        roles,
+        expect.any(Function),
+        expect.any(Function),
+      );
+      expect(replacementPicker.setSettingsEntry).toHaveBeenCalledWith(
+        expect.objectContaining({
+          updateLabel: expect.stringContaining("2.3.4"),
+          onOpen: expect.any(Function),
+        }),
+      );
     } finally {
       probe.dispose();
     }

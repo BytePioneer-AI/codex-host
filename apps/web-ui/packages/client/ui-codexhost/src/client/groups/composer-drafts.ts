@@ -8,6 +8,7 @@
  * - Empty room entries are pruned from both memory and `localStorage`.
  */
 import type { GroupAttachment, GroupMessage } from "@codexhost/shared-contracts";
+import { scopeRelayV2StorageKey } from "@deepseek-ai/dsh-client-store";
 import type { ResponseAnnotationAnchor } from "@deepseek-ai/dsh-client-ui-primitives";
 import { uploadGroupAttachment } from "./api.ts";
 import type { ComposerMentionSpan, MentionDraft } from "./reply-target.ts";
@@ -160,7 +161,7 @@ export function parseStoredMentionDraft(value: unknown): MentionDraft | undefine
 function readPersistedGroupDrafts(): Record<string, MentionDraft> {
   try {
     if (typeof localStorage === "undefined") return {};
-    const raw = localStorage.getItem(GROUP_COMPOSER_DRAFTS_STORAGE_KEY);
+    const raw = localStorage.getItem(scopeRelayV2StorageKey(GROUP_COMPOSER_DRAFTS_STORAGE_KEY));
     if (!raw) return {};
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
@@ -179,11 +180,12 @@ function readPersistedGroupDrafts(): Record<string, MentionDraft> {
 function writePersistedGroupDrafts(map: Readonly<Record<string, MentionDraft>>): void {
   try {
     if (typeof localStorage === "undefined") return;
+    const key = scopeRelayV2StorageKey(GROUP_COMPOSER_DRAFTS_STORAGE_KEY);
     if (Object.keys(map).length === 0) {
-      localStorage.removeItem(GROUP_COMPOSER_DRAFTS_STORAGE_KEY);
+      localStorage.removeItem(key);
       return;
     }
-    localStorage.setItem(GROUP_COMPOSER_DRAFTS_STORAGE_KEY, JSON.stringify(map));
+    localStorage.setItem(key, JSON.stringify(map));
   } catch {
     /* ignore storage quota or private mode errors */
   }

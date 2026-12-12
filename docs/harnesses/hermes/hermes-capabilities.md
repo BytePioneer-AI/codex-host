@@ -18,7 +18,7 @@ Gateway 的 `clarify` 映射为 Host Question，支持单题、批量题、文�
 
 模型目录的正式路由与当前默认模型均通过 Hermes 原生 Provider resolver 解析；显示名、配置键和历史 aliases 不混作路由，不从 aliases 挑首个 `custom:`。裸模型名保留大小写、冒号和斜杠；`custom` 直连端点不替换为首个命名 Provider。旧 API 缺少解析 helper 时保留目录原始路由。相同路由去重，不合并不同 Provider 的同名模型；原生明确不可用的模型不供选择。已配置默认模型在非空可用目录中缺失或匹配多个路由时明确报错，不自动选择首项。历史 aliases 仅用于默认引用匹配，不重写已有 Native Session 引用；会话状态的历史别名恢复兼容不在目录解析范围内。
 
-Thinking 目录直接对应 `hermes_constants.parse_reasoning_effort` 的 none/minimal/low/medium/high/xhigh/max/ultra。选择调用 `config.set(scope=session)` 并回读确认；none 确实关闭 reasoning，而非原生仅用于显示的 hide。实际模型是否接受相应 effort 仍遵循 Hermes 原生模型实现。
+会话级 Thinking 设置对应 `hermes_constants.parse_reasoning_effort` 的 none/minimal/low/medium/high/xhigh/max/ultra。选择调用 `config.set(scope=session)` 并回读确认；none 确实关闭 reasoning，而非原生仅用于显示的 hide。模型目录只上报 Hermes `explicit_route_efforts` 为该 Provider 路由与模型声明、且 Adapter 支持设置的档位；没有原生声明或旧版缺少该接口时，不从会话级设置推断模型支持哪些档位。实际模型请求仍遵循 Hermes 原生实现。
 
 工具状态与完整结果来自 `tool.start` / `tool.complete.result`，不把截断的 summary/result_text 当完整结果。专属进程通过原生 `HERMES_TUI_TOOL_PROGRESS=all` 开关启用工具生命周期，不改用户配置。reasoning/text 流式和最终内容去重；成功 `message.complete` 的最终正文与尚未完成投影的回答一致时，显式标记 `final_answer`，避免末尾补发 reasoning 后实时界面缺少回答动作、只有重读历史才出现。失败或中断的部分正文不标为最终回答。取消等待原生终态；无法确认独占提交或压缩 pending 时终止会话，避免不确定的原生任务与下一轮重叠。状态变更 RPC 超时、底层协议故障及关闭均释放自有进程组，Windows 使用 taskkill 树终止；只读 Usage 与命令目录查询的超时不关闭正常聊天连接。
 

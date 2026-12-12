@@ -35,6 +35,18 @@ function strictSchema(codec: TypertCodec) {
 }
 
 describe("workspace-controller thread section contracts", () => {
+  it("preserves explicit project ordering anchors and accepts legacy section moves", () => {
+    const schema = strictSchema(descriptor("moveWorkspaceToSection").parameters[0]!.codec);
+    const move = { workspaceId: "project-a", sectionId: "release" };
+    for (const request of [
+      move,
+      { ...move, beforeWorkspaceId: "project-b" },
+      { ...move, beforeWorkspaceId: null },
+    ]) {
+      expect(schema.parse(request)).toEqual(request);
+    }
+  });
+
   it("opts in on the real Gateway stream and exposes the Host capability to Workspace consumers", async () => {
     const endpoint = "workspace/follow";
     const sections = [{ id: "s", name: "Research", appearance: null, threadIds: [] }];

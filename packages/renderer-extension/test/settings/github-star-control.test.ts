@@ -29,8 +29,10 @@ it("shows an external link if the status request fails", async () => {
   expect(control.querySelector("a")).toMatchObject({
     href: CODEXHOST_GITHUB_REPOSITORY_URL,
     target: "_blank",
-    textContent: "★Star",
+    textContent: "Star",
+    title: messages.githubStarInBrowserTooltip,
   });
+  expect(control.querySelector("a svg.settings-github-star-svg")).not.toBeNull();
 });
 
 it.each([true, false])("only celebrates a fresh star (cached: %s)", async (cached) => {
@@ -50,12 +52,14 @@ it.each([true, false])("only celebrates a fresh star (cached: %s)", async (cache
     return button;
   });
   if (!cached) {
+    expect(button.title).toBe(messages.githubStarWithGhTooltip);
     button.click();
     expect(button.getAttribute("aria-busy")).toBe("true");
   }
   await vi.waitFor(() => expect(button.textContent).toContain("Starred"));
   expect(button.disabled).toBe(true);
   expect(button.classList.contains("is-celebrating")).toBe(!cached);
+  expect(button.querySelector(".settings-github-star-burst") !== null).toBe(!cached);
   expect(openSpy).not.toHaveBeenCalled();
 });
 

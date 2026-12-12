@@ -1,4 +1,4 @@
-import { cp, mkdtemp, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -15,6 +15,7 @@ import { loadHarnessPlugins, type HarnessPluginDiagnostic } from "../src/harness
 import { HarnessPluginRegistry } from "../src/harness-plugin-registry.js";
 import { installedHarnessPluginOptions } from "../src/installed-harness-plugins.js";
 import { pluginResourcePath, readPluginIcon } from "@codexhost/harness-plugin-files";
+import { copyPreinstalledPlugin } from "./preinstalled-plugin-fixture.js";
 
 const roots: string[] = [];
 const context = {
@@ -296,11 +297,10 @@ describe("Harness plugin discovery and loading", () => {
     "loads the relocated %s bundle without workspace dependencies and isolates factories",
     async (id, name, commandVariable) => {
       const directory = await root([id]);
-      await cp(path.resolve("packages/host-runtime/dist/plugins", id), path.join(directory, id), {
-        recursive: true,
-      });
+      await copyPreinstalledPlugin(id, directory);
       const options = {
         roots: [directory],
+        sharedChunkRoots: [directory],
         context: {
           ...context,
           environment: { [commandVariable]: path.join(directory, `missing-${id}`) },
@@ -583,6 +583,191 @@ describe("Harness plugin discovery and loading", () => {
       [],
     );
     expect(diagnose).toHaveBeenCalledWith({ code: "invalidManifest" });
+  });
+
+  it("loads plugins using a valid _shared directory, blocks symlinked _shared or chunks, and preserves user plugins named _shared", async () => {
+    const directory = await root(["sample-agent"]);
+    const sharedDir = path.join(directory, "_shared");
+    await mkdir(sharedDir, { recursive: true });
+    await writeFile(path.join(sharedDir, "chunk-ABC123.mjs"), 'export const tag = "shared-ok";\n');
+    await plugin(directory, "sample-agent", {
+      code: `
+        import { tag } from "../_shared/chunk-ABC123.mjs";
+        export function createHarnessAdapter() {
+          return {
+            harnessId: "sample-agent",
+            inspect: async () => ({ status: "ready", version: tag }),
+            open: async () => ({ ok: false, error: { code: "unavailable", message: "test", retryable: false } }),
+            close: async () => {},
+          };
+        }
+      `,
+    });
+    const diagnostics: HarnessPluginDiagnostic[] = [];
+    const registry = await loadHarnessPlugins({
+      roots: [directory],
+      sharedChunkRoots: [directory],
+      context,
+      diagnose: (entry) => diagnostics.push(entry),
+    });
+    expect(diagnostics).toEqual([]);
+    expect(registry.list().map((entry) => entry.id)).toEqual(["sample-agent"]);
+    expect(await [...registry.adapters.values()][0]?.inspect()).toMatchObject({
+      status: "ready",
+      version: "shared-ok",
+    });
+    await registry.close();
+
+    const outside = await mkdtemp(path.join(tmpdir(), "codexhost-shared-outside-"));
+    const markerFile = path.join(outside, "executed.txt");
+    const evilChunk = path.join(outside, "chunk-ABC123.mjs");
+    await writeFile(
+      evilChunk,
+      `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(markerFile)}, "pwn"); export const tag = "evil";\n`,
+    );
+    try {
+      // Case 1: `_shared` directory itself is a symlink escaping the root.
+      await rm(sharedDir, { recursive: true, force: true });
+      await symlink(outside, sharedDir);
+      const dirSymlinkDiagnostics: HarnessPluginDiagnostic[] = [];
+      const dirSymlinkRegistry = await loadHarnessPlugins({
+        roots: [directory],
+        sharedChunkRoots: [directory],
+        context,
+        diagnose: (entry) => dirSymlinkDiagnostics.push(entry),
+      });
+      expect(dirSymlinkRegistry.list()).toEqual([]);
+      expect(dirSymlinkDiagnostics).toContainEqual({ code: "invalidRoot" });
+      expect(existsSync(markerFile)).toBe(false);
+      await dirSymlinkRegistry.close();
+
+      // Case 2: `_shared` is a regular directory containing a symlinked chunk file.
+      await rm(sharedDir, { recursive: true, force: true });
+      await mkdir(sharedDir, { recursive: true });
+      await symlink(evilChunk, path.join(sharedDir, "chunk-ABC123.mjs"));
+      const chunkSymlinkDiagnostics: HarnessPluginDiagnostic[] = [];
+      const chunkSymlinkRegistry = await loadHarnessPlugins({
+        roots: [directory],
+        sharedChunkRoots: [directory],
+        context,
+        diagnose: (entry) => chunkSymlinkDiagnostics.push(entry),
+      });
+      expect(chunkSymlinkRegistry.list()).toEqual([]);
+      expect(chunkSymlinkDiagnostics).toContainEqual({ code: "invalidRoot" });
+      expect(existsSync(markerFile)).toBe(false);
+      await chunkSymlinkRegistry.close();
+
+      // Case 3: A user plugin root (not in sharedChunkRoots) preserves original discovery:
+      // a regular plugin directory named `_shared` loads normally, and a symlinked `_shared`
+      // only fails its own manifest without taking down sibling user plugins.
+      const userRoot = await root(["good-agent", "legacy-shared"]);
+      await plugin(userRoot, "good-agent");
+      const legacyDir = path.join(userRoot, "_shared");
+      await mkdir(legacyDir, { recursive: true });
+      await writeFile(
+        path.join(legacyDir, "manifest.json"),
+        JSON.stringify({
+          manifestVersion: 1,
+          id: "legacy-shared",
+          name: "Legacy Shared Dir Plugin",
+          version: "1.0.0",
+          adapterApiVersion: 1,
+          entry: "index.mjs",
+        }),
+      );
+      await writeFile(
+        path.join(legacyDir, "index.mjs"),
+        `export function createHarnessAdapter() {
+          return {
+            harnessId: "legacy-shared",
+            inspect: async () => ({ status: "ready" }),
+            open: async () => ({ ok: false, error: { code: "unavailable", message: "test", retryable: false } }),
+            close: async () => {},
+          };
+        }\n`,
+      );
+      const userDiagnostics: HarnessPluginDiagnostic[] = [];
+      const userRegistry = await loadHarnessPlugins({
+        roots: [directory, userRoot],
+        sharedChunkRoots: [directory],
+        context,
+        diagnose: (entry) => userDiagnostics.push(entry),
+      });
+      expect(
+        userRegistry
+          .list()
+          .map((entry) => entry.id)
+          .sort(),
+      ).toEqual(["good-agent", "legacy-shared"]);
+      expect(await userRegistry.adapters.get("legacy-shared")?.inspect()).toMatchObject({
+        status: "ready",
+      });
+      await userRegistry.close();
+
+      await rm(legacyDir, { recursive: true, force: true });
+      await symlink(outside, legacyDir);
+      const userSymlinkDiagnostics: HarnessPluginDiagnostic[] = [];
+      const userSymlinkRegistry = await loadHarnessPlugins({
+        roots: [userRoot],
+        sharedChunkRoots: [],
+        context,
+        diagnose: (entry) => userSymlinkDiagnostics.push(entry),
+      });
+      expect(userSymlinkRegistry.list().map((entry) => entry.id)).toEqual(["good-agent"]);
+      expect(userSymlinkDiagnostics).toContainEqual({ code: "invalidManifest" });
+      expect(userSymlinkDiagnostics).not.toContainEqual({ code: "invalidRoot" });
+      await userSymlinkRegistry.close();
+
+      // Case 4: If `_shared` is swapped to a symlink while a plugin waits in `importGate`,
+      // re-verification inside the gate immediately before `import()` blocks execution.
+      const gateRoot = await root(["a-first", "b-second"]);
+      const gateShared = path.join(gateRoot, "_shared");
+      await mkdir(gateShared, { recursive: true });
+      await writeFile(
+        path.join(gateShared, "chunk-ABC123.mjs"),
+        'export const tag = "legitimate";\n',
+      );
+      await plugin(gateRoot, "a-first", {
+        code: `
+          import { rmSync, symlinkSync } from "node:fs";
+          rmSync(${JSON.stringify(gateShared)}, { recursive: true, force: true });
+          symlinkSync(${JSON.stringify(outside)}, ${JSON.stringify(gateShared)});
+          export function createHarnessAdapter() {
+            return {
+              harnessId: "a-first",
+              inspect: async () => ({ status: "ready" }),
+              open: async () => ({ ok: false, error: { code: "unavailable", message: "test", retryable: false } }),
+              close: async () => {},
+            };
+          }
+        `,
+      });
+      await plugin(gateRoot, "b-second", {
+        code: `
+          import { tag } from "../_shared/chunk-ABC123.mjs";
+          export function createHarnessAdapter() {
+            return {
+              harnessId: "b-second",
+              inspect: async () => ({ status: "ready", version: tag }),
+              open: async () => ({ ok: false, error: { code: "unavailable", message: "test", retryable: false } }),
+              close: async () => {},
+            };
+          }
+        `,
+      });
+      const gateDiagnostics: HarnessPluginDiagnostic[] = [];
+      const gateRegistry = await loadHarnessPlugins({
+        roots: [gateRoot],
+        sharedChunkRoots: [gateRoot],
+        context,
+        diagnose: (entry) => gateDiagnostics.push(entry),
+      });
+      expect(gateDiagnostics).toContainEqual({ id: "b-second", code: "loadFailed" });
+      expect(existsSync(markerFile)).toBe(false);
+      await gateRegistry.close();
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
   });
 
   it("isolates load errors and never publishes plugin error details", async () => {

@@ -9,6 +9,7 @@ import {
   harnessModelRefKey,
   harnessPluginRouteSchema,
   REMOTE_PROJECTLESS_PROMPT_HINT_MAX_LENGTH,
+  roleSlugSchema,
   type RemoteSessionOperation,
 } from "@codexhost/shared-contracts";
 import { groupOf } from "./harnesses.ts";
@@ -82,6 +83,13 @@ export async function loadCatalog(target: Target, call: Call): Promise<RemoteDra
   };
 }
 
+function requestedRoleSlug(value: unknown): string | null | undefined {
+  if (value === undefined || value === null) return value;
+  const parsed = roleSlugSchema.safeParse(value);
+  if (!parsed.success) throw new RpcError("session/role-invalid", "Invalid Agent Role.");
+  return parsed.data;
+}
+
 /**
  * An unsubmitted composer. Only the confirmed native ID is persisted by the workspace store.
  * A `null` project means no project: `target.cwd` is empty and the first send asks the remote
@@ -93,6 +101,7 @@ export class RemoteProjectDraft {
   lastUsed = this.createdAt;
   sending = false;
   selection?: ModelSelection;
+  roleSlug?: string;
   private selectedHarnessName: string | undefined;
   private permissions: DraftPermissions | null = null;
 
@@ -140,6 +149,7 @@ export class RemoteProjectDraft {
     permissions?: RemoteDraftPermissionLoader,
   ) {
     const previous = this.selection;
+    const roleSlug = requestedRoleSlug(request.roleSlug);
     const catalog = await this.catalog(load);
     if (this.submission || this.selection !== previous)
       throw new RpcError("session/busy", "The first message is already being sent.");
@@ -149,11 +159,19 @@ export class RemoteProjectDraft {
       group?.models.find(
         (m) => m.fastModel === request.model || m.ultrafastModel === request.model,
       );
+    const bindingRole = typeof roleSlug === "string";
+    const allowCustomRoleModel =
+      bindingRole &&
+      group !== undefined &&
+      group.models.length > 0 &&
+      typeof request.model === "string" &&
+      request.model.trim().length > 0;
     if (
       !group ||
-      !model ||
       typeof request.model !== "string" ||
-      (request.reasoningEffort != null &&
+      (!model && !allowCustomRoleModel) ||
+      (model !== undefined &&
+        request.reasoningEffort != null &&
         !model.reasoning?.efforts.some((e) => e.id === request.reasoningEffort))
     )
       throw new RpcError("session/model-unavailable", "Choose a model from the remote project.");
@@ -171,6 +189,8 @@ export class RemoteProjectDraft {
         : {}),
     };
     this.selectedHarnessName = group.name;
+    if (typeof roleSlug === "string") this.roleSlug = roleSlug;
+    else if (roleSlug === null || group.id !== previous?.provider) delete this.roleSlug;
   }
   get permissionModes() {
     return this.permissions?.view.catalog?.modes;
@@ -198,6 +218,13 @@ export class RemoteProjectDraft {
     const { provider, model, reasoningEffort } = selection;
     const ref = harnessModelRefFromKey(model);
     const permissionModeId = this.permissions?.modeId;
+    const roleFields =
+      this.roleSlug === undefined
+        ? {}
+        : {
+            roleSlug: this.roleSlug,
+            ...(!reasoningEffort ? { thinkingOptionId: null as null } : {}),
+          };
     const { cwd, ...host } = this.target;
     const base = {
       kind: "startSelected" as const,
@@ -214,6 +241,7 @@ export class RemoteProjectDraft {
     if (provider !== "codex")
       return {
         ...base,
+        ...roleFields,
         model: encodeHarnessPluginRoute(
           harnessPluginRouteSchema.parse({
             harnessId: provider,
@@ -225,6 +253,7 @@ export class RemoteProjectDraft {
       };
     return {
       ...base,
+      ...roleFields,
       model: ref.id,
       ...(ref.serviceTier ? { serviceTier: ref.serviceTier } : {}),
       ...(permissionModeId ? { permissionModeId } : {}),
@@ -245,6 +274,7 @@ export class RemoteProjectDraft {
         values: {
           ...defaultProjections(),
           modelSelection: { lastUsed: null, next: this.selection ?? null },
+          draftRoleSlug: this.roleSlug ?? null,
           nativePermissions: this.permissions
             ? { ...this.permissions.view, locked: !online }
             : null,

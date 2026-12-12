@@ -16,5 +16,5 @@ export const idleReleaseSettingsSchema = z.object({
 export type IdleReleaseSettings = z.infer<typeof idleReleaseSettingsSchema>;
 export const DEFAULT_IDLE_RELEASE_SETTINGS: Readonly<IdleReleaseSettings> = Object.freeze({
   enabled: true,
-  timeoutMinutes: 10,
+  timeoutMinutes: 5,
 });

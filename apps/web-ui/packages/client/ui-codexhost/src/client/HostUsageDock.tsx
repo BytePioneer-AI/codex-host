@@ -22,7 +22,7 @@ import {
   formatAccountCreditsResetCountdown,
   groupAccountCreditsWindows,
   localizeHarnessText,
-} from "@codexhost/shared-contracts";
+} from "@codexhost/shared-contracts/constants";
 
 import type {} from "./SessionHarnessIcon.tsx";
 import {
@@ -292,6 +292,7 @@ function quotaGroups(
     const periodLabel = (period: HostAccountCredits["periodType"]): string => {
       if (period === "five_hour") return t("usage.plan.fiveHour");
       if (period === "seven_day") return t("usage.plan.sevenDay");
+      if (period === "daily") return t("usage.plan.daily");
       if (period === "weekly") return t("usage.plan.weekly");
       if (period === "monthly") return t("usage.plan.monthly");
       return t("usage.group.quota");
@@ -299,6 +300,7 @@ function quotaGroups(
     const groupedPeriodLabel = (period: HostAccountCredits["periodType"]): string => {
       if (period === "five_hour") return t("usage.plan.fiveHour.short");
       if (period === "seven_day") return t("usage.plan.sevenDay.short");
+      if (period === "daily") return t("usage.plan.daily.short");
       if (period === "weekly") return t("usage.plan.weekly.short");
       if (period === "monthly") return t("usage.plan.monthly.short");
       return t("usage.group.quota");

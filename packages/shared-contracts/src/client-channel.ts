@@ -1,7 +1,13 @@
+import {
+  HARNESS_ENABLEMENT_GET_METHOD,
+  HARNESS_ENABLEMENT_SET_METHOD,
+} from "./harness-enablement.js";
 import { jsonObjectSchema } from "./json-value.js";
 import { z } from "zod";
+import { RELATED_THREADS_HOST_READ_METHOD, relatedThreadKindSchema } from "./related-threads.js";
 import { harnessModelRefSchema, harnessThinkingOptionIdSchema } from "./harness-models.js";
 import { harnessPermissionModeIdSchema } from "./harness-permission-modes.js";
+import { harnessIdSchema } from "./ids.js";
 import {
   HOST_EXTENSION_MANAGEMENT_METHODS,
   hostExtensionRevisionSchema,
@@ -51,7 +57,11 @@ import { VOICE_CONFIG_GET_METHOD, VOICE_CONFIG_SET_METHOD } from "./voice.js";
 import {
   EXTENSION_AUTO_STAR_GET_METHOD,
   EXTENSION_AUTO_STAR_SET_METHOD,
+  EXTENSION_STAR_BACKFILL_GET_METHOD,
+  EXTENSION_STAR_BACKFILL_SET_METHOD,
   GITHUB_STAR_ADD_METHOD,
+  GITHUB_STAR_PROMPT_ACTION_METHOD,
+  GITHUB_STAR_PROMPT_GET_METHOD,
   GITHUB_STAR_STATUS_METHOD,
 } from "./github-star.js";
 import {
@@ -72,6 +82,9 @@ export const THREAD_SECTION_CAPABILITY = "threadSectionsV1";
 export const GROUP_ROOMS_CAPABILITY = "groupRoomsV1";
 export const AGENT_ROLES_CAPABILITY = "agentRolesV1";
 export const GROUP_TURN_NOTIFICATIONS_CAPABILITY = "groupTurnNotificationsV1";
+export const HARNESS_ACCOUNTS_CHANGED_CAPABILITY = "harnessAccountsChangedV1";
+export const RELATED_THREADS_CHANGED_CAPABILITY = "relatedThreadsChangedV1";
+export const LIVE_DELTA_CAPABILITY = "liveDeltaV1";
 const threadSectionName = z.string().trim().min(1);
 const threadSectionId = z.string().min(1);
 const threadSectionAppearance = z.object({
@@ -201,10 +214,13 @@ export const CLIENT_CHANNEL_METHODS = [
   CLIENT_THREAD_SECTION_MUTATIONS.delete.method,
   "codexhost/thread/pins/set",
   "codexhost/harness/plugins/list",
+  HARNESS_ENABLEMENT_GET_METHOD,
+  HARNESS_ENABLEMENT_SET_METHOD,
   "codexhost/harness/inspect",
   "codexhost/thread/inspect",
   "codexhost/thread/usage/inspect",
   "codexhost/thread/ownership/list",
+  RELATED_THREADS_HOST_READ_METHOD,
   "codexhost/thread/model/select",
   "codexhost/thread/thinking/select",
   "codexhost/thread/permission-mode/select",
@@ -219,8 +235,12 @@ export const CLIENT_CHANNEL_METHODS = [
   // Host settings shared across Desktop and Web.
   GITHUB_STAR_STATUS_METHOD,
   GITHUB_STAR_ADD_METHOD,
+  GITHUB_STAR_PROMPT_GET_METHOD,
+  GITHUB_STAR_PROMPT_ACTION_METHOD,
   EXTENSION_AUTO_STAR_GET_METHOD,
   EXTENSION_AUTO_STAR_SET_METHOD,
+  EXTENSION_STAR_BACKFILL_GET_METHOD,
+  EXTENSION_STAR_BACKFILL_SET_METHOD,
   ...HOST_EXTENSION_MANAGEMENT_METHODS,
   "codexhost/harness/installation",
   "codexhost/harness/installation/start",
@@ -301,6 +321,10 @@ export const clientProjectlessWorkspaceSchema = z
   })
   .strict();
 
+export const clientWorkspaceReadCapabilitiesSchema = z.object({
+  allowEmptyNativeFallback: z.boolean().optional(),
+});
+
 export const clientWorkspaceSnapshotSchema = z.object({
   projects: z.array(
     z.object({
@@ -311,6 +335,8 @@ export const clientWorkspaceSnapshotSchema = z.object({
     }),
   ),
   nativeProjects: z.literal(true).optional(),
+  /** The native catalog was confirmed empty and projects contains Desktop's legacy definitions. */
+  nativeProjectsEmpty: z.literal(true).optional(),
   assignments: z.record(z.string(), z.string()),
   projectless: z.array(z.string()),
   /** Canonical external pin membership; pins/list provides the native merged order. */
@@ -324,6 +350,9 @@ export const clientWorkspaceSnapshotSchema = z.object({
 });
 export type ClientWorkspaceSnapshot = z.infer<typeof clientWorkspaceSnapshotSchema>;
 const record = z.record(z.string(), z.unknown());
+/** Notification-only changed event for a completedTurn whose watch could not be delivered. */
+export const TURN_NOTIFICATION_METHOD = "codexhost/turn/notification";
+
 export const clientChannelCursorSchema = z.object({
   epoch: z.string().uuid(),
   sequence: z.number().int().nonnegative(),
@@ -340,6 +369,12 @@ export const clientChannelEventSchema = z.discriminatedUnion("type", [
     type: z.literal("harness-inspection-changed"),
     cursor: clientChannelCursorSchema,
     harnessId: z.string().min(1),
+    directoryChanged: z.boolean().optional(),
+  }),
+  z.object({
+    type: z.literal("harness-accounts-changed"),
+    cursor: clientChannelCursorSchema,
+    harnessId: harnessIdSchema.optional(),
   }),
   z.object({ type: z.literal("display-settings-changed"), cursor: clientChannelCursorSchema }),
   z.object({ type: z.literal("sections-changed"), cursor: clientChannelCursorSchema }),
@@ -369,6 +404,16 @@ export const clientChannelEventSchema = z.discriminatedUnion("type", [
     revision: hostExtensionRevisionSchema,
   }),
   z.object({
+    type: z.literal("item-delta"),
+    cursor: clientChannelCursorSchema,
+    threadId: z.string().min(1),
+    turnId: z.string().min(1),
+    itemId: z.string().min(1),
+    kind: z.enum(["text", "reasoning", "command"]),
+    offset: z.number().int().nonnegative(),
+    delta: z.string(),
+  }),
+  z.object({
     type: z.literal("hello"),
     version: z.literal(1),
     cursor: clientChannelCursorSchema,
@@ -379,8 +424,17 @@ export const clientChannelEventSchema = z.discriminatedUnion("type", [
     cursor: clientChannelCursorSchema,
     threadId: z.string().min(1),
     method: z.string().min(1),
+    completedTurn: z.object({ id: z.string().min(1), status: z.string().min(1) }).optional(),
     groupNotificationPending: z.boolean().optional(),
     groupNotificationSuppressed: z.boolean().optional(),
+    delegationNotificationSuppressed: z.boolean().optional(),
+  }),
+  z.object({
+    type: z.literal("related-threads-changed"),
+    cursor: clientChannelCursorSchema,
+    parentId: z.string().min(1),
+    kind: relatedThreadKindSchema,
+    childId: z.string().min(1).optional(),
   }),
 ]);
 export type ClientChannelEvent = z.infer<typeof clientChannelEventSchema>;
@@ -477,6 +531,8 @@ function normalizedDiffChangeKind(value: unknown): "add" | "update" | "delete" {
   return "update";
 }
 
+const DIFF_HUNK_HEADER = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/u;
+
 /** Measure full unified-diff line counts and UTF-8 content bytes before truncating a `fileChange` diff. */
 export function measureTruncatedDiffStats(
   unifiedDiff: string,
@@ -489,10 +545,21 @@ export function measureTruncatedDiffStats(
   let newBytes = 0;
   let oldLineCount = 0;
   let newLineCount = 0;
+  // Lines still to come in the current hunk, from its `@@` header. The `---`
+  // and `+++` file headers only come before a hunk: inside one, `--- x` is the
+  // removed line `-- x` and `+++i` the added line `++i`.
+  let oldLeft = 0;
+  let newLeft = 0;
   for (const line of unifiedDiff.split("\n")) {
+    const hunk = DIFF_HUNK_HEADER.exec(line);
+    if (hunk) {
+      oldLeft = Number(hunk[1] ?? 1);
+      newLeft = Number(hunk[2] ?? 1);
+      continue;
+    }
+    const inHunk = oldLeft > 0 || newLeft > 0;
     if (
-      line.startsWith("---") ||
-      line.startsWith("+++") ||
+      (!inHunk && (line.startsWith("---") || line.startsWith("+++"))) ||
       line.startsWith("@@") ||
       line.startsWith("diff ") ||
       line.startsWith("index ") ||
@@ -501,6 +568,7 @@ export function measureTruncatedDiffStats(
       continue;
     if (line.startsWith("+")) {
       added += 1;
+      newLeft -= 1;
       if (kind !== "delete") {
         if (newLineCount > 0) newBytes += 1;
         newBytes += utf8ByteLength(line, 1);
@@ -508,12 +576,15 @@ export function measureTruncatedDiffStats(
       }
     } else if (line.startsWith("-")) {
       removed += 1;
+      oldLeft -= 1;
       if (kind !== "add") {
         if (oldLineCount > 0) oldBytes += 1;
         oldBytes += utf8ByteLength(line, 1);
         oldLineCount += 1;
       }
     } else if (line.startsWith(" ")) {
+      oldLeft -= 1;
+      newLeft -= 1;
       const length = utf8ByteLength(line, 1);
       if (kind !== "add") {
         if (oldLineCount > 0) oldBytes += 1;

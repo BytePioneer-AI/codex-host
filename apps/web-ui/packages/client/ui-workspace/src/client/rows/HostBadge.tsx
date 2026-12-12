@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { resolveRemotePeerColor } from "@codexhost/shared-contracts";
+import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
 import type { WorkspaceBrowserProps } from "../contract/slots.ts";
 import type { GroupNode } from "../tree.ts";
 import css from "./Rows.module.css";

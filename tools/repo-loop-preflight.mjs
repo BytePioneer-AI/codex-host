@@ -15,6 +15,7 @@ const TERMINAL_PR_STATUSES = new Set(["merged", "closed", "reverted"]);
 const TERMINAL_ISSUE_STATUSES = new Set(["closed"]);
 
 const SKIP_LABELS = new Set(["暂缓", "on-hold", "automation:ignore"]);
+const ISSUE_SKIP_LABELS = new Set([...SKIP_LABELS, "状态:进行中"]);
 const SKIP_ISSUE_NUMBERS = new Set([43]);
 const MAINTAINER_LOGINS = new Set(["iruriQ", "BytePioneer-AI"]);
 const REGULAR_CONTRIBUTOR_MERGED_THRESHOLD = 5;
@@ -773,7 +774,7 @@ function runPreflight(args) {
         continue;
       }
       const labels = (issue.labels ?? []).map((l) => l.name);
-      const skipLabel = labels.find((name) => SKIP_LABELS.has(name));
+      const skipLabel = labels.find((name) => ISSUE_SKIP_LABELS.has(name));
       if (skipLabel) {
         skippedIssues.push({
           number: issue.number,

@@ -34,6 +34,7 @@ function makeRoom(
   members: ReadonlyArray<{
     readonly memberId: string;
     readonly threadId: string;
+    readonly formerThreadIds?: string[];
     readonly displayName?: string;
     readonly status?: "active" | "muted" | "removed";
     readonly showInSidebar?: boolean;
@@ -58,6 +59,7 @@ function makeRoom(
     members: members.map((member) => ({
       memberId: member.memberId,
       threadId: member.threadId,
+      ...(member.formerThreadIds !== undefined ? { formerThreadIds: member.formerThreadIds } : {}),
       handle: member.memberId,
       displayName: member.displayName ?? member.memberId,
       harnessId: "claude-code",
@@ -379,9 +381,9 @@ describe("group delegated subsession derivation", () => {
     expect(findRoomForThreadOrDescendant([room], SessionId("other"), list)).toBeUndefined();
   });
 
-  it("syncs hidden recursive descendants into GroupStore.sidebarRooms via reconcileSessionList", () => {
+  it("hides current member trees and keeps former member trees visible when reconciling the session list", () => {
     const room = makeRoom("room-sync", "Sync", [
-      { memberId: "m-1", threadId: "t-1", showInSidebar: false },
+      { memberId: "m-1", threadId: "t-1", formerThreadIds: ["former-1"], showInSidebar: false },
     ]);
     const groupStore = new GroupStore({
       selectGroupPanel: () => {},
@@ -405,6 +407,8 @@ describe("group delegated subsession derivation", () => {
       makeSummary("t-1"),
       makeSummary("child-1", { parent: "t-1" }),
       makeSummary("grand-1", { parent: "child-1" }),
+      makeSummary("former-1"),
+      makeSummary("former-child", { parent: "former-1" }),
     ]);
     groupStore.reconcileSessionList(list2);
     expect(groupStore.sidebarRooms.getSnapshot()[0]?.hiddenMemberThreadIds).toEqual([

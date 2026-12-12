@@ -94,6 +94,184 @@ describe("macOS Aqua Harness broker", () => {
     }
   });
 
+  it.each([
+    { declaration: undefined, method: "availability", budget: 15_000 },
+    { declaration: undefined, method: "normalize", budget: 15_000 },
+    { declaration: 60_000, method: "availability", budget: 60_000 },
+    { declaration: 60_000, method: "full inspection", budget: 15_000 },
+    { declaration: 60_000, method: "normalize", budget: 15_000 },
+  ])(
+    "gives $method $budget ms with an availability declaration of $declaration",
+    async ({ declaration, method, budget }) => {
+      const root = await mkdtemp(path.join(os.tmpdir(), "cx-broker-budget-"));
+      roots.push(root);
+      const descriptorPath = path.join(root, "broker.json");
+      const socketPath =
+        process.platform === "win32"
+          ? `\\\\.\\pipe\\cx-broker-${randomUUID()}`
+          : path.join(root, "b.sock");
+      const entered = deferred();
+      const release = deferred();
+      const native = Object.assign(new FakeHarnessAdapter(harnessIdSchema.parse("claude-code")), {
+        normalizeStoredModelRef: async () => {
+          entered.resolve();
+          await release.promise;
+          return undefined;
+        },
+      });
+      const inspect = native.inspect.bind(native);
+      vi.spyOn(native, "inspect").mockImplementation(async (input) => {
+        entered.resolve();
+        await release.promise;
+        return inspect(input);
+      });
+      const server = await startHarnessBrokerServer({
+        descriptorPath,
+        socketPath,
+        adapter: native,
+      });
+      const client = new BrokeredHarnessAdapter({
+        descriptorPath,
+        ...(declaration === undefined ? {} : { availabilityTimeoutMs: declaration }),
+      });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const settled = vi.fn();
+        const rejected = vi.fn();
+        const pending =
+          method === "normalize"
+            ? client.normalizeStoredModelRef(
+                harnessModelRefSchema.parse({ id: "legacy-model" }),
+                native.catalog,
+              )
+            : client.inspect(method === "availability" ? { purpose: "availability" } : {});
+        const observed = pending.then(settled, rejected);
+        await entered.promise;
+        await vi.advanceTimersByTimeAsync(budget - 1);
+        expect(settled).not.toHaveBeenCalled();
+        expect(rejected).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        if (method === "normalize") {
+          expect(rejected).toHaveBeenCalledWith(
+            expect.objectContaining({
+              message: "Aqua Harness broker adapter.normalizeStoredModelRef timed out",
+            }),
+          );
+        } else {
+          expect(settled).toHaveBeenCalledWith(
+            expect.objectContaining({
+              status: "unavailable",
+              error: expect.objectContaining({
+                message: expect.stringContaining("Aqua Harness broker adapter.inspect timed out"),
+              }),
+            }),
+          );
+        }
+        await observed;
+      } finally {
+        release.resolve();
+        vi.useRealTimers();
+        await client.close();
+        await server.close();
+      }
+    },
+  );
+
+  it("starts a foreground request budget after the preceding availability check", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "cx-broker-queued-budget-"));
+    roots.push(root);
+    const descriptorPath = path.join(root, "broker.json");
+    const socketPath =
+      process.platform === "win32"
+        ? `\\\\.\\pipe\\cx-broker-${randomUUID()}`
+        : path.join(root, "b.sock");
+    const inspectEntered = deferred();
+    const inspectRelease = deferred();
+    const openEntered = deferred();
+    const openRelease = deferred();
+    const native = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
+    const inspect = native.inspect.bind(native);
+    vi.spyOn(native, "inspect").mockImplementation(async (input) => {
+      inspectEntered.resolve();
+      await inspectRelease.promise;
+      return inspect(input);
+    });
+    const nativeOpen = native.open.bind(native);
+    const open = vi.spyOn(native, "open").mockImplementation(async (input) => {
+      openEntered.resolve();
+      await openRelease.promise;
+      return nativeOpen(input);
+    });
+    const server = await startHarnessBrokerServer({ descriptorPath, socketPath, adapter: native });
+    const client = new BrokeredHarnessAdapter({ descriptorPath, availabilityTimeoutMs: 60_000 });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const inspection = client.inspect({ purpose: "availability" });
+      await inspectEntered.promise;
+      const settled = vi.fn();
+      const creating = client.open({ kind: "create", cwd: root });
+      const observed = creating.then(settled);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(settled).not.toHaveBeenCalled();
+      expect(open).not.toHaveBeenCalled();
+      inspectRelease.resolve();
+      await expect(inspection).resolves.toMatchObject({ status: "ready" });
+      await openEntered.promise;
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(settled).not.toHaveBeenCalled();
+      openRelease.resolve();
+      await expect(creating).resolves.toMatchObject({ ok: true });
+      await observed;
+      expect(open).toHaveBeenCalledOnce();
+    } finally {
+      inspectRelease.resolve();
+      openRelease.resolve();
+      vi.useRealTimers();
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("bounds queued requests and rejects them on close without dispatching native work", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "cx-broker-queued-close-"));
+    roots.push(root);
+    const descriptorPath = path.join(root, "broker.json");
+    const socketPath =
+      process.platform === "win32"
+        ? `\\\\.\\pipe\\cx-broker-${randomUUID()}`
+        : path.join(root, "b.sock");
+    const entered = deferred();
+    const release = deferred();
+    const native = Object.assign(new FakeHarnessAdapter(harnessIdSchema.parse("claude-code")), {
+      normalizeStoredModelRef: vi.fn(async () => undefined),
+    });
+    const inspect = native.inspect.bind(native);
+    vi.spyOn(native, "inspect").mockImplementation(async (input) => {
+      entered.resolve();
+      await release.promise;
+      return inspect(input);
+    });
+    const server = await startHarnessBrokerServer({ descriptorPath, socketPath, adapter: native });
+    const client = new BrokeredHarnessAdapter({ descriptorPath, availabilityTimeoutMs: 60_000 });
+    const normalize = () =>
+      client.normalizeStoredModelRef(harnessModelRefSchema.parse({ id: "legacy" }), native.catalog);
+    try {
+      const inspection = client.inspect({ purpose: "availability" });
+      await entered.promise;
+      const queued = Array.from({ length: HARNESS_BROKER_MAX_PENDING_REQUESTS - 1 }, normalize);
+      const results = Promise.allSettled(queued);
+      await expect(normalize()).rejects.toThrow("request limit exceeded");
+      await client.close();
+      expect((await results).every((result) => result.status === "rejected")).toBe(true);
+      expect(native.normalizeStoredModelRef).not.toHaveBeenCalled();
+      await expect(inspection).resolves.toMatchObject({ status: "unavailable" });
+    } finally {
+      release.resolve();
+      await client.close();
+      await server.close();
+    }
+  });
+
   it("discovers a newly started broker and reconnects on demand after its generation changes", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "cx-broker-restart-"));
     roots.push(root);

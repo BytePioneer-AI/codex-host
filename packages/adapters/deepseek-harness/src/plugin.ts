@@ -9,12 +9,12 @@ export const DEEPSEEK_HARNESS_ENDPOINT_ENV = "CODEXHOST_DEEPSEEK_HARNESS_ENDPOIN
 
 export function createHarnessAdapter(context: HarnessPluginContext): DeepSeekHarnessAdapter {
   const environment = { ...context.environment };
+  const command =
+    context.launchCommand?.trim() || environment[DEEPSEEK_HARNESS_COMMAND_ENV]?.trim() || undefined;
   const openLocalUrl = context.openLocalUrl;
   return Object.assign(
     new DeepSeekHarnessAdapter({
-      ...(environment[DEEPSEEK_HARNESS_COMMAND_ENV]
-        ? { command: environment[DEEPSEEK_HARNESS_COMMAND_ENV] }
-        : {}),
+      ...(command ? { command } : {}),
       ...(environment[DEEPSEEK_HARNESS_ENDPOINT_ENV]
         ? { endpoint: environment[DEEPSEEK_HARNESS_ENDPOINT_ENV] }
         : {}),
@@ -25,10 +25,7 @@ export function createHarnessAdapter(context: HarnessPluginContext): DeepSeekHar
     }),
     {
       install: createHarnessInstaller(environment, { npm: "@deepseek-ai/dsh@latest" }),
-      installation: createDeepSeekInstallation(
-        environment,
-        environment[DEEPSEEK_HARNESS_COMMAND_ENV],
-      ),
+      installation: createDeepSeekInstallation(environment, command),
     },
   );
 }

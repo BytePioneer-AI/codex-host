@@ -43,8 +43,11 @@
 
 .viewportAnchor {
   --orb-tone-normal: #229a5b;
-  --orb-tone-warn: #c9820b;
-  --orb-tone-critical: #d93e36;
+  --orb-ring-outer-normal: #3b82f6;
+  --orb-ring-inner-normal: #229a5b;
+  --orb-tone-warn: #c77d0a;
+  --orb-tone-critical: #d63b34;
+  --orb-indicator-muted: rgb(15 23 42 / 0.18);
   --orb-glass-bg: rgb(255 255 255 / 0.78);
   --orb-glass-shadow:
     0 0 0 0.5px rgb(15 23 42 / 0.08), 0 6px 18px rgb(15 23 42 / 0.08),
@@ -69,8 +72,11 @@
 
 :global(body[data-ds-dark-theme]) .viewportAnchor {
   --orb-tone-normal: #34c77b;
-  --orb-tone-warn: #f5b731;
-  --orb-tone-critical: #ff5e57;
+  --orb-ring-outer-normal: #5b9ef8;
+  --orb-ring-inner-normal: #34c77b;
+  --orb-tone-warn: #e8aa35;
+  --orb-tone-critical: #f06059;
+  --orb-indicator-muted: rgb(255 255 255 / 0.22);
   --orb-glass-bg: rgb(32 34 40 / 0.62);
   --orb-glass-shadow:
     inset 0 0.5px 0 rgb(255 255 255 / 0.12), 0 0 0 0.5px rgb(255 255 255 / 0.1),
@@ -169,9 +175,9 @@
   flex-direction: column;
   box-sizing: border-box;
   max-width: calc(100vw - 20px);
-  padding: 3px;
+  padding: 5px 4px;
   border: none;
-  border-radius: 17px;
+  border-radius: 18px;
   corner-shape: round;
   background: var(--orb-glass-bg);
   -webkit-backdrop-filter: blur(18px) saturate(140%);
@@ -190,6 +196,7 @@
 .dock[data-orientation="horizontal"] .dockSurface {
   flex-direction: row;
   align-items: center;
+  padding: 4px 5px;
 }
 
 .dock[data-mode="tucked"] .dockSurface,
@@ -206,7 +213,7 @@
    hover, drag, or open popover smoothly brings it back to full opacity. */
 .dock[data-mode="tucked"] .dockSurface,
 .dock[data-mode="floating"] .dockSurface {
-  opacity: 0.76;
+  opacity: 0.72;
 }
 
 .dock[data-mode="expanded"] .dockSurface,
@@ -220,12 +227,13 @@
 .orbList {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 8px;
 }
 
 .dock[data-orientation="horizontal"] .orbList {
   flex-direction: row;
   align-items: center;
+  gap: 6px;
 }
 
 .orbRow {
@@ -290,6 +298,7 @@
 .orbRing {
   position: absolute;
   inset: 0;
+  margin: auto;
   width: 28px;
   height: 28px;
   fill: none;
@@ -300,15 +309,23 @@
 /* Clean neutral glass track — never muddy tinted brown/olive on dark surfaces. */
 .orbRingTrack {
   stroke: var(--orb-track);
-  stroke-width: 1.65;
+  stroke-width: 1.6;
 }
 
 .orbRingArc {
-  stroke: var(--orb-item-tone);
-  stroke-width: 1.8;
+  stroke: var(--orb-item-tone, var(--orb-tone-normal));
+  stroke-width: 1.75;
   stroke-linecap: round;
   filter: var(--orb-arc-glow);
   transition: stroke-dasharray 280ms ease;
+}
+
+.orbRow[data-dual] .orbRingTrack {
+  stroke-width: 1.45;
+}
+
+.orbRow[data-dual] .orbRingArc {
+  stroke-width: 1.6;
 }
 
 .orbIcon {
@@ -356,15 +373,103 @@
   font-weight: 600;
   line-height: 16px;
   letter-spacing: -0.015em;
-  color: var(--dsw-alias-label-secondary);
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-primary);
 }
 
-.orbRow[data-tone="warn"] .orbValue,
-.orbRow[data-tone="critical"] .orbValue {
+.dock[data-align-x="start"] .orbRow:not([data-dual]) .orbValue {
+  min-width: 0;
+  text-align: left;
+}
+
+/* Clear outer-blue / inner-green mapping in normal state; alerts override only the affected ring. */
+.orbRow[data-dual] .orbRing > g:first-child[data-tone="normal"],
+.orbRow[data-dual] .orbReading:first-child[data-tone="normal"] {
+  --orb-item-tone: var(--orb-ring-outer-normal);
+}
+
+.orbRow[data-dual] .orbRing > g:nth-child(2)[data-tone="normal"],
+.orbRow[data-dual] .orbReading:nth-child(2)[data-tone="normal"] {
+  --orb-item-tone: var(--orb-ring-inner-normal);
+}
+
+.orbRow [data-tone="warn"],
+.orbRow:not([data-dual])[data-tone="warn"] {
+  --orb-item-tone: var(--orb-tone-warn);
+}
+
+.orbRow [data-tone="critical"],
+.orbRow:not([data-dual])[data-tone="critical"] {
+  --orb-item-tone: var(--orb-tone-critical);
+}
+
+.dock[data-mode="expanded"] .orbRow[data-dual] .orbValueSlot {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(52px, 1fr));
+  column-gap: 12px;
+  flex: 1 1 auto;
+  max-width: min(230px, var(--orb-available-readout));
+}
+
+.orbReading {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.orbPeriod {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 10px;
+  font-weight: 450;
+  line-height: 12px;
+}
+
+.orbPeriodLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ringIndicator {
+  width: 10px;
+  height: 10px;
+  flex: none;
+  fill: none;
+}
+
+.ringIndicatorActive {
+  stroke: var(--orb-item-tone);
+  stroke-width: 1.25;
+}
+
+.ringIndicatorMuted {
+  stroke: var(--orb-indicator-muted);
+  stroke-width: 1.05;
+}
+
+.orbReading .orbValue {
+  display: block;
+  min-width: 0;
+  text-align: start;
+  line-height: 14px;
+  color: var(--orb-item-tone);
+}
+
+.orbRow:not([data-dual])[data-tone="warn"] .orbValue,
+.orbRow:not([data-dual])[data-tone="critical"] .orbValue {
   color: var(--orb-item-tone);
 }
 
 .overflowRow {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -374,7 +479,7 @@
   padding: 2px 6px 0;
   border: none;
   border-top: 1px solid var(--orb-divider);
-  border-radius: 0 0 11px 11px;
+  border-radius: 0 0 14px 14px;
   background: transparent;
   color: var(--dsw-alias-label-tertiary);
   font: inherit;
@@ -405,9 +510,47 @@
   color: var(--dsw-alias-label-primary);
 }
 
+/* Keep the visible glass capsule sleek (36px) on touch screens while extending an
+   invisible 44px hit target around each row so tapping stays effortless. */
 @media (pointer: coarse) {
-  .dock[data-mode="expanded"] .orbRow {
-    height: 36px;
+  .orbRow::before {
+    content: "";
+    position: absolute;
+    inset: -4px -8px;
+  }
+
+  .orbRow:first-child::before {
+    top: -8px;
+  }
+
+  .orbRow:last-child::before {
+    bottom: -8px;
+  }
+
+  .dock[data-orientation="horizontal"] .orbRow::before {
+    inset: -8px -3px;
+  }
+
+  .dock[data-orientation="horizontal"] .orbRow:first-child::before {
+    left: -8px;
+  }
+
+  .dock[data-orientation="horizontal"] .orbRow:last-child::before {
+    right: -8px;
+  }
+
+  .overflowRow::before {
+    content: "";
+    position: absolute;
+    inset: -4px -8px -12px;
+  }
+
+  .dock[data-orientation="horizontal"] .overflowRow::before {
+    inset: -8px -10px -8px -4px;
+  }
+
+  .dock[data-mode="expanded"] .orbRow[data-dual] .orbValueSlot {
+    max-width: min(230px, calc(var(--orb-available-readout) - 16px));
   }
 }
 

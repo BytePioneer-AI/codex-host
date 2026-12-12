@@ -129,9 +129,11 @@ it("does not read snapshots or restore idle history when the first activity cons
 it("seeds native running sessions and pending approvals or questions without replaying completions", async () => {
   const fixture = createFixture({ externalOnly: true });
   const official = new JsonLineCollector(fixture.official.stdin);
+  const officialMethods: string[] = [];
   fixture.official.stdin.on("data", () => {
     for (const request of official.messages.splice(0)) {
       if (!("id" in request) || "result" in request) continue;
+      if (typeof request.method === "string") officialMethods.push(request.method);
       const params = request.params as { threadId?: string } | undefined;
       const id = params?.threadId ?? "native-running";
       const thread = {
@@ -242,6 +244,8 @@ it("seeds native running sessions and pending approvals or questions without rep
     expect(
       snapshot.notifications.some(({ kind }) => kind === "completed" || kind === "failed"),
     ).toBe(false);
+    expect(officialMethods).not.toContain("thread/resume");
+    expect(officialMethods).not.toContain("thread/queue/list");
   } finally {
     await stopFixture(fixture);
   }

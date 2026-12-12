@@ -11,12 +11,13 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
+import { DEFAULT_GROUP_MAX_AGENT_HOPS } from "@codexhost/shared-contracts/group-chat";
+import { localizeHarnessPresentation } from "@codexhost/shared-contracts/constants";
+import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
 import {
-  DEFAULT_GROUP_MAX_AGENT_HOPS,
   harnessThinkingOptionIdSchema,
   isKnownHarnessDefaultModel,
-  localizeHarnessPresentation,
-  resolveRemotePeerColor,
+  roleModelToSelectionKey,
   selectionKeyToRoleModel,
   type AgentRole,
   type GroupCreateMemberInput,
@@ -46,6 +47,7 @@ import {
 import { SelectField } from "../SelectField.tsx";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
 import type { RolesPageCatalogState, RolesPageStoreState } from "../roles/RolesPage.tsx";
+import { roleModelDisplayLabel } from "../roles/role-model-speed.ts";
 import { groupsApi } from "./api.ts";
 import {
   isRemoteGroupPeerOffline,
@@ -154,10 +156,13 @@ function roleModelDisplayName(
   const trimmed = model?.trim();
   if (!trimmed) return undefined;
   const group = catalog?.groups.find((g) => g.id === harnessId);
-  const matched = group?.models.find(
-    (m) => m.id === trimmed || selectionKeyToRoleModel(m.id) === trimmed,
-  );
-  return matched?.name ?? trimmed;
+  let key = trimmed;
+  try {
+    key = roleModelToSelectionKey(trimmed);
+  } catch {
+    /* display the raw Role model when unparseable */
+  }
+  return roleModelDisplayLabel(group?.models ?? [], key) ?? trimmed;
 }
 
 export function resolveThinkingEfforts(group: ModelProviderGroup, chosenModel: string) {

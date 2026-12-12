@@ -23,6 +23,35 @@ function successfulFetch(body: unknown): typeof fetch {
   ) as unknown as typeof fetch;
 }
 
+const runtimeEnvironment = {
+  [DELEGATION_RUNTIME_ENDPOINT_ENV]: "http://127.0.0.1:4321",
+  [DELEGATION_RUNTIME_TOKEN_ENV]: "token",
+};
+
+/** The minimum a listed Account must report; quotas are required, identity is not. */
+const balance = { amount: 12, currency: "USD" };
+
+async function runCli(arguments_: string[], response: unknown) {
+  const output = new PassThrough();
+  const diagnosticOutput = new PassThrough();
+  const fetchImpl = successfulFetch(response);
+  const code = await runDelegationCli({
+    arguments: arguments_,
+    environment: runtimeEnvironment,
+    output,
+    diagnosticOutput,
+    fetchImpl,
+  });
+  const [call] = vi.mocked(fetchImpl).mock.calls;
+  return {
+    code,
+    stdout: outputText(output),
+    stderr: outputText(diagnosticOutput),
+    route: call ? new URL(String(call[0])).pathname : undefined,
+    body: call ? (JSON.parse(String(call[1]?.body)) as Record<string, unknown>) : undefined,
+  };
+}
+
 async function answersFixture() {
   const directory = await mkdtemp(path.join(tmpdir(), "codexhost-cli-answers-"));
   return {
@@ -76,6 +105,7 @@ describe("delegation CLI", () => {
     ["thread", "wait", "--help"],
     ["thread", "answer", "--help"],
     ["thread", "watch", "--help"],
+    ["thread", "watch-all", "--help"],
     ["thread", "watches", "--help"],
     ["thread", "list", "--help"],
   ])("shows scoped help for %s %s", async (group, command, help) => {
@@ -90,6 +120,11 @@ describe("delegation CLI", () => {
       expect(text).toContain("--model <id>");
       expect(text).toContain("gpt-6.2-sol~fast");
       expect(text).toContain("gpt-6.2-sol~ultrafast");
+      expect(text).toContain("--watch defaults to true");
+      expect(text).toContain("--watch false");
+    }
+    if (`${group} ${command}` === "thread watch-all") {
+      expect(text).toContain("delegate start --watch false");
     }
     expect(fetchImpl).not.toHaveBeenCalled();
   });
@@ -175,6 +210,52 @@ describe("delegation CLI", () => {
     const output = new PassThrough();
     await expect(runDelegationCli({ arguments: ["delegate", "--help"], output })).resolves.toBe(0);
     expect(outputText(output)).toBe(DELEGATION_HELP);
+  });
+
+  it("recycles idle Sessions and lists Accounts through the Runtime", async () => {
+    const recycled = {
+      released: [{ threadId: "idle-1", harnessId: "pi" }],
+      skipped: [{ threadId: "busy-1", harnessId: "pi", reason: "operation" }],
+      prewarmsDiscarded: [],
+      prewarmsSkipped: [],
+      harnesses: [
+        {
+          harnessId: "pi",
+          status: "recycled",
+          releasedCount: 1,
+          skippedCount: 1,
+          prewarmsDiscardedCount: 0,
+          prewarmsSkippedCount: 0,
+        },
+      ],
+      accounts: [
+        { harnessId: "pi", harnessName: "Pi", account: { email: "a@b.test", balance: balance } },
+      ],
+    };
+    const listed = {
+      accounts: [{ harnessId: "pi", harnessName: "Pi", account: { email: "a@b.test", balance } }],
+    };
+
+    const recycle = await runCli(["harness", "recycle", "pi", "--refresh-account"], recycled);
+    expect(recycle.code).toBe(0);
+    expect(recycle.route).toBe("/v1/harness/recycle");
+    expect(recycle.body).toEqual({ harnessId: "pi", refreshAccount: true });
+    expect(JSON.parse(recycle.stdout)).toEqual(recycled);
+
+    const accounts = await runCli(["harness", "account", "list", "pi", "--refresh"], listed);
+    expect(accounts.code).toBe(0);
+    expect(accounts.route).toBe("/v1/harness/accounts");
+    expect(accounts.body).toEqual({ harnessId: "pi", refresh: true });
+    expect(JSON.parse(accounts.stdout)).toEqual(listed);
+
+    const compact = await runCli(["harness", "account", "list", "--format", "compact"], listed);
+    expect(compact.body).toEqual({});
+    expect(JSON.parse(compact.stdout)).toEqual({
+      accounts: [{ harnessId: "pi", harnessName: "Pi", account: "a@b.test" }],
+    });
+
+    const text = await runCli(["harness", "account", "list", "--format", "text"], listed);
+    expect(text.stdout).toBe("pi (Pi): a@b.test\n");
   });
 
   it("inspects Harness configuration through the Runtime", async () => {
@@ -1059,36 +1140,117 @@ describe("delegation CLI", () => {
     });
   });
 
-  it("asks delegate start to watch the child only when requested", async () => {
-    const environment = {
+  it("watches delegate start by default in managed sessions and honors explicit --watch flags", async () => {
+    const unmanagedHostEnv = {
       [DELEGATION_RUNTIME_ENDPOINT_ENV]: "http://127.0.0.1:4321",
       [DELEGATION_RUNTIME_TOKEN_ENV]: "token",
     };
     const fetchImpl = successfulFetch({});
     const base = ["delegate", "start", "--harness", "pi", "--task", "work"];
-    await runDelegationCli({ arguments: base, environment, output: new PassThrough(), fetchImpl });
-    await runDelegationCli({
-      arguments: [...base, "--watch", "true", "--watch-timeout-ms", "5000"],
-      environment,
-      output: new PassThrough(),
-      fetchImpl,
-    });
+
+    // Without a calling Thread, delegate start does not enable watch by default.
+    expect(
+      await runDelegationCli({
+        arguments: base,
+        environment: unmanagedHostEnv,
+        output: new PassThrough(),
+        fetchImpl,
+      }),
+    ).toBe(0);
+    // Explicit --watch true still enables watch with custom timeout.
+    expect(
+      await runDelegationCli({
+        arguments: [...base, "--watch", "true", "--watch-timeout-ms", "5000"],
+        environment: unmanagedHostEnv,
+        output: new PassThrough(),
+        fetchImpl,
+      }),
+    ).toBe(0);
+    // Managed sessions (external Harness or native Codex) enable watch by default.
+    for (const callerEnv of [
+      { [DELEGATION_THREAD_ID_ENV]: "managed-external" },
+      { [NATIVE_CODEX_THREAD_ID_ENV]: "managed-codex" },
+    ]) {
+      expect(
+        await runDelegationCli({
+          arguments: base,
+          environment: { ...unmanagedHostEnv, ...callerEnv },
+          output: new PassThrough(),
+          fetchImpl,
+        }),
+      ).toBe(0);
+    }
+    // Managed session can adjust timeout without repeating --watch true.
+    expect(
+      await runDelegationCli({
+        arguments: [...base, "--watch-timeout-ms", "5000"],
+        environment: { ...unmanagedHostEnv, [DELEGATION_THREAD_ID_ENV]: "managed-external" },
+        output: new PassThrough(),
+        fetchImpl,
+      }),
+    ).toBe(0);
+    // Managed session can explicitly disable single-thread watch with --watch false.
+    expect(
+      await runDelegationCli({
+        arguments: [...base, "--watch", "false"],
+        environment: { ...unmanagedHostEnv, [DELEGATION_THREAD_ID_ENV]: "managed-external" },
+        output: new PassThrough(),
+        fetchImpl,
+      }),
+    ).toBe(0);
+    // thread send stays opt-in even inside a managed session.
+    expect(
+      await runDelegationCli({
+        arguments: ["thread", "send", "child", "--message", "follow up"],
+        environment: { ...unmanagedHostEnv, [DELEGATION_THREAD_ID_ENV]: "managed-external" },
+        output: new PassThrough(),
+        fetchImpl,
+      }),
+    ).toBe(0);
+
     const bodies = vi
       .mocked(fetchImpl)
       .mock.calls.map(([, init]) => JSON.parse(String(init?.body)) as Record<string, unknown>);
     expect(bodies[0]).not.toHaveProperty("watchTimeoutMs");
     expect(bodies[1]).toMatchObject({ watchTimeoutMs: 5_000 });
+    expect(bodies[2]).toMatchObject({
+      parentThreadId: "managed-external",
+      watchTimeoutMs: 1_740_000,
+    });
+    expect(bodies[3]).toMatchObject({
+      parentThreadId: "managed-codex",
+      watchTimeoutMs: 1_740_000,
+    });
+    expect(bodies[4]).toMatchObject({
+      parentThreadId: "managed-external",
+      watchTimeoutMs: 5_000,
+    });
+    expect(bodies[5]).toMatchObject({ parentThreadId: "managed-external" });
+    expect(bodies[5]).not.toHaveProperty("watchTimeoutMs");
+    expect(bodies[6]).not.toHaveProperty("watchTimeoutMs");
 
-    const diagnosticOutput = new PassThrough();
-    expect(
-      await runDelegationCli({
-        arguments: [...base, "--watch-timeout-ms", "5000"],
-        environment,
-        output: new PassThrough(),
-        diagnosticOutput,
-        fetchImpl,
-      }),
-    ).toBe(1);
-    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    // --watch-timeout-ms is rejected when watch is off (unmanaged default or explicit --watch false).
+    for (const [args, env] of [
+      [[...base, "--watch-timeout-ms", "5000"], unmanagedHostEnv],
+      [
+        [...base, "--watch", "false", "--watch-timeout-ms", "5000"],
+        { ...unmanagedHostEnv, [DELEGATION_THREAD_ID_ENV]: "managed-external" },
+      ],
+    ] as const) {
+      const diagnosticOutput = new PassThrough();
+      expect(
+        await runDelegationCli({
+          arguments: [...args],
+          environment: env,
+          output: new PassThrough(),
+          diagnosticOutput,
+          fetchImpl,
+        }),
+      ).toBe(1);
+      expect(JSON.parse(outputText(diagnosticOutput))).toMatchObject({
+        error: { code: "INVALID_ARGUMENT" },
+      });
+    }
+    expect(fetchImpl).toHaveBeenCalledTimes(7);
   });
 });

@@ -16,13 +16,23 @@ export type HostExtensionMarketplaceSortMode =
 export const HOST_EXTENSION_FEATURED_LIMIT = 3;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const NEW_BOOST_WINDOW_DAYS = 10;
-const NEW_BOOST_MAX = 0.5;
+const NEW_BOOST_WINDOW_DAYS = 28;
+const NEW_BOOST_HALF_LIFE_DAYS = 7;
+const NEW_BOOST_MAX = 0.45;
 const UPDATE_BOOST_WINDOW_DAYS = 14;
-const UPDATE_BOOST_MAX = 0.15;
+const UPDATE_BOOST_MAX = 0.28;
+const UPDATE_BOOST_FULL_DOWNLOADS = 20;
+const STALE_GRACE_DAYS = 45;
+const STALE_FULL_PENALTY_SPAN_DAYS = 75;
+const STALE_PENALTY_DOM_MAX = 0.35;
+const STALE_PENALTY_OTHER_MAX = 0.2;
 const FALLBACK_VELOCITY_DEFAULT_AGE_DAYS = 30;
-const TOP_DIVERSITY_WINDOW = 6;
-const TOP_DIVERSITY_MAX_PER_GROUP = 2;
+const LIKES_RATE_MIN_WEEKLY_DOWNLOADS = 25;
+const TOP_TIER_1_WINDOW = 6;
+const TOP_TIER_2_WINDOW = 12;
+const NEWCOMER_RESERVE_WINDOW = 10;
+const NEWCOMER_RESERVE_MAX_AGE_DAYS = 14;
+const NEWCOMER_RESERVE_MIN_WEEKLY_DOWNLOADS = 15;
 
 const CATEGORY_SEARCH_LABELS: Readonly<Record<DesktopExtensionCategory, readonly string[]>> =
   Object.freeze({
@@ -73,34 +83,43 @@ export function isHostExtensionCompatibleWithHost(
  * Compute the dynamic "Recommended" marketplace score:
  * - Primary trend term uses 7-day rolling installs (`downloads7d`) when available,
  *   gracefully falling back to age-decayed install velocity from `downloads` + `publishedAt`.
- * - Adds logarithmic historical popularity (`downloads`), GitHub stars (`stars`),
- *   a 10-day newcomer boost gated on icon + screenshots, a strictly capped 14-day update boost,
- *   and metadata completeness (`icon` + `screenshots`).
+ * - Adds reduced-inertia historical popularity (`downloads`), in-product community `likes`
+ *   (with a weekly-install floor on like-rate bonus to resist self-voting), GitHub `stars`,
+ *   a smooth half-life newcomer boost gated on icon + screenshots, a strictly capped 14-day
+ *   update boost, metadata completeness, and gentle staleness decay after 45 inactive days.
  */
 export function scoreHostExtensionForRecommended(
   entry: HostExtensionCatalogEntry,
   nowMs: number = Date.now(),
 ): number {
   const downloads = Math.max(0, entry.downloads ?? 0);
+  const likes = Math.max(0, entry.likes ?? 0);
   const stars = Math.max(0, entry.stars ?? 0);
   const publishedAgeDays = daysSince(entry.publishedAt, nowMs);
   const updatedAgeDays = daysSince(entry.updatedAt, nowMs);
 
-  let trendTerm: number;
-  if (
+  const hasWeeklyDownloads =
     typeof entry.downloads7d === "number" &&
     Number.isFinite(entry.downloads7d) &&
-    entry.downloads7d >= 0
-  ) {
-    trendTerm = 0.55 * Math.log10(entry.downloads7d + 1);
+    entry.downloads7d >= 0;
+
+  let trendTerm: number;
+  if (hasWeeklyDownloads) {
+    trendTerm = 0.55 * Math.log10((entry.downloads7d ?? 0) + 1);
   } else {
     const effectiveAge = publishedAgeDays ?? FALLBACK_VELOCITY_DEFAULT_AGE_DAYS;
     const velocity = downloads / Math.pow(effectiveAge + 3, 0.75);
     trendTerm = 0.5 * Math.log10(velocity + 1);
   }
 
-  const historyTerm = 0.25 * Math.log10(downloads + 1);
-  const starsTerm = 0.2 * Math.log10(stars + 1);
+  const historyTerm = 0.15 * Math.log10(downloads + 1);
+  const effectiveWeekly = hasWeeklyDownloads ? (entry.downloads7d ?? 0) : downloads;
+  const likesTerm = 0.25 * Math.log10(likes + 1);
+  const likeRateBonus =
+    likes >= 2 && effectiveWeekly >= LIKES_RATE_MIN_WEEKLY_DOWNLOADS
+      ? 0.1 * Math.min(1, (likes / Math.max(LIKES_RATE_MIN_WEEKLY_DOWNLOADS, effectiveWeekly)) * 5)
+      : 0;
+  const starsTerm = 0.15 * Math.log10(stars + 1);
 
   const hasIcon = Boolean(entry.icon);
   const hasScreenshots = (entry.screenshots?.length ?? 0) > 0;
@@ -109,17 +128,41 @@ export function scoreHostExtensionForRecommended(
     hasScreenshots &&
     publishedAgeDays !== null &&
     publishedAgeDays < NEW_BOOST_WINDOW_DAYS
-      ? NEW_BOOST_MAX * Math.max(0, 1 - publishedAgeDays / NEW_BOOST_WINDOW_DAYS)
+      ? NEW_BOOST_MAX * Math.pow(0.5, publishedAgeDays / NEW_BOOST_HALF_LIFE_DAYS)
       : 0;
 
+  const updateScale = Math.min(1, downloads / UPDATE_BOOST_FULL_DOWNLOADS);
   const updBoost =
     updatedAgeDays !== null && updatedAgeDays < UPDATE_BOOST_WINDOW_DAYS
-      ? UPDATE_BOOST_MAX * Math.max(0, 1 - updatedAgeDays / UPDATE_BOOST_WINDOW_DAYS)
+      ? UPDATE_BOOST_MAX * updateScale * Math.max(0, 1 - updatedAgeDays / UPDATE_BOOST_WINDOW_DAYS)
       : 0;
+
+  const freshestActivityDays =
+    updatedAgeDays !== null && publishedAgeDays !== null
+      ? Math.min(updatedAgeDays, publishedAgeDays)
+      : (updatedAgeDays ?? publishedAgeDays);
+  let stalePenalty = 0;
+  if (freshestActivityDays !== null && freshestActivityDays > STALE_GRACE_DAYS) {
+    const staleFactor = Math.min(
+      1,
+      (freshestActivityDays - STALE_GRACE_DAYS) / STALE_FULL_PENALTY_SPAN_DAYS,
+    );
+    const isDomInjected = Boolean(entry.apis?.desktop || entry.apis?.web);
+    stalePenalty = -(isDomInjected ? STALE_PENALTY_DOM_MAX : STALE_PENALTY_OTHER_MAX) * staleFactor;
+  }
 
   const qualityScore = (hasIcon ? 0.15 : 0) + (hasScreenshots ? 0.15 : 0);
 
-  const score = trendTerm + historyTerm + starsTerm + newBoost + updBoost + qualityScore;
+  const score =
+    trendTerm +
+    historyTerm +
+    likesTerm +
+    likeRateBonus +
+    starsTerm +
+    newBoost +
+    updBoost +
+    stalePenalty +
+    qualityScore;
   return Number.isFinite(score) ? score : 0;
 }
 
@@ -208,10 +251,38 @@ function uniqueEntrySlots(entry: HostExtensionCatalogEntry): readonly string[] {
   return [...new Set(slots)];
 }
 
+interface DiversityCaps {
+  readonly windowSize: number;
+  readonly maxPerAuthor: number;
+  readonly maxPerSlot: number;
+  readonly maxPerPrimaryCategory: number;
+}
+
+const DIVERSITY_TIERS: readonly DiversityCaps[] = [
+  {
+    windowSize: TOP_TIER_1_WINDOW,
+    maxPerAuthor: 1,
+    maxPerSlot: 1,
+    maxPerPrimaryCategory: 2,
+  },
+  {
+    windowSize: TOP_TIER_2_WINDOW,
+    maxPerAuthor: 2,
+    maxPerSlot: 2,
+    maxPerPrimaryCategory: 3,
+  },
+];
+
+function primaryCategoryKey(entry: HostExtensionCatalogEntry): string | null {
+  const first = entry.categories?.[0];
+  return first ? first.trim().toLowerCase() : null;
+}
+
 function recordDiversityCounts(
   entry: HostExtensionCatalogEntry,
   authorCounts: Map<string, number>,
   slotCounts: Map<string, number>,
+  categoryCounts: Map<string, number>,
 ): void {
   const authorKey = entry.author.trim().toLowerCase();
   if (authorKey !== "") {
@@ -220,87 +291,147 @@ function recordDiversityCounts(
   for (const slot of uniqueEntrySlots(entry)) {
     slotCounts.set(slot, (slotCounts.get(slot) ?? 0) + 1);
   }
+  const primaryCat = primaryCategoryKey(entry);
+  if (primaryCat) {
+    categoryCounts.set(primaryCat, (categoryCounts.get(primaryCat) ?? 0) + 1);
+  }
 }
 
 function computeDiversityViolation(
   entry: HostExtensionCatalogEntry,
   authorCounts: ReadonlyMap<string, number>,
   slotCounts: ReadonlyMap<string, number>,
-  maxPerGroup: number,
+  categoryCounts: ReadonlyMap<string, number>,
+  caps: DiversityCaps,
 ): { readonly totalExcess: number; readonly maxCount: number } {
+  let totalExcess = 0;
+  let maxCount = 0;
+
   const authorKey = entry.author.trim().toLowerCase();
-  const authorNext = authorKey !== "" ? (authorCounts.get(authorKey) ?? 0) + 1 : 0;
-  let totalExcess = authorNext > maxPerGroup ? authorNext - maxPerGroup : 0;
-  let maxCount = authorNext;
+  if (authorKey !== "") {
+    const authorNext = (authorCounts.get(authorKey) ?? 0) + 1;
+    if (authorNext > caps.maxPerAuthor) totalExcess += authorNext - caps.maxPerAuthor;
+    if (authorNext > maxCount) maxCount = authorNext;
+  }
 
   for (const slot of uniqueEntrySlots(entry)) {
     const slotNext = (slotCounts.get(slot) ?? 0) + 1;
-    if (slotNext > maxPerGroup) {
-      totalExcess += slotNext - maxPerGroup;
+    if (slotNext > caps.maxPerSlot) totalExcess += slotNext - caps.maxPerSlot;
+    if (slotNext > maxCount) maxCount = slotNext;
+  }
+
+  const primaryCat = primaryCategoryKey(entry);
+  if (primaryCat) {
+    const catNext = (categoryCounts.get(primaryCat) ?? 0) + 1;
+    if (catNext > caps.maxPerPrimaryCategory) {
+      totalExcess += catNext - caps.maxPerPrimaryCategory;
     }
-    if (slotNext > maxCount) {
-      maxCount = slotNext;
-    }
+    if (catNext > maxCount) maxCount = catNext;
   }
 
   return { totalExcess, maxCount };
 }
 
+function isQualifiedShowcaseNewcomer(entry: HostExtensionCatalogEntry, nowMs: number): boolean {
+  if (!entry.icon || (entry.screenshots?.length ?? 0) === 0) return false;
+  const ageDays = daysSince(entry.publishedAt, nowMs);
+  if (ageDays === null || ageDays >= NEWCOMER_RESERVE_MAX_AGE_DAYS) return false;
+  const weekly =
+    typeof entry.downloads7d === "number" && Number.isFinite(entry.downloads7d)
+      ? entry.downloads7d
+      : (entry.downloads ?? 0);
+  return weekly >= NEWCOMER_RESERVE_MIN_WEEKLY_DOWNLOADS;
+}
+
 function applyTopWindowDiversity(
   entries: readonly HostExtensionCatalogEntry[],
-  windowSize = TOP_DIVERSITY_WINDOW,
-  maxPerGroup = TOP_DIVERSITY_MAX_PER_GROUP,
+  nowMs: number,
 ): HostExtensionCatalogEntry[] {
-  if (windowSize <= 0 || entries.length <= maxPerGroup) return [...entries];
-  const topWindow: HostExtensionCatalogEntry[] = [];
-  const deferred: HostExtensionCatalogEntry[] = [];
+  if (entries.length <= 1) return [...entries];
+  const placed: HostExtensionCatalogEntry[] = [];
+  let remaining = [...entries];
   const authorCounts = new Map<string, number>();
   const slotCounts = new Map<string, number>();
+  const categoryCounts = new Map<string, number>();
 
-  let index = 0;
-  for (; index < entries.length && topWindow.length < windowSize; index += 1) {
-    const entry = entries[index]!;
-    const { totalExcess } = computeDiversityViolation(entry, authorCounts, slotCounts, maxPerGroup);
+  for (const tier of DIVERSITY_TIERS) {
+    const targetLen = Math.min(tier.windowSize, entries.length);
+    const deferred: HostExtensionCatalogEntry[] = [];
 
-    if (totalExcess > 0) {
-      deferred.push(entry);
-      continue;
-    }
-
-    topWindow.push(entry);
-    recordDiversityCounts(entry, authorCounts, slotCounts);
-  }
-
-  // If fewer than `windowSize` fully compliant entries existed (e.g. dual-slot extensions
-  // saturated multiple slot quotas early), backfill remaining top-window slots with the
-  // least-violating deferred candidates instead of blindly dumping over-cap entries in order.
-  while (topWindow.length < windowSize && deferred.length > 0) {
-    let bestIndex = 0;
-    let bestCost = computeDiversityViolation(deferred[0]!, authorCounts, slotCounts, maxPerGroup);
-
-    for (let i = 1; i < deferred.length; i += 1) {
-      const candidateCost = computeDiversityViolation(
-        deferred[i]!,
+    let index = 0;
+    for (; index < remaining.length && placed.length < targetLen; index += 1) {
+      const entry = remaining[index]!;
+      const { totalExcess } = computeDiversityViolation(
+        entry,
         authorCounts,
         slotCounts,
-        maxPerGroup,
+        categoryCounts,
+        tier,
       );
-      if (
-        candidateCost.totalExcess < bestCost.totalExcess ||
-        (candidateCost.totalExcess === bestCost.totalExcess &&
-          candidateCost.maxCount < bestCost.maxCount)
-      ) {
-        bestIndex = i;
-        bestCost = candidateCost;
+      if (totalExcess > 0) {
+        deferred.push(entry);
+        continue;
       }
+      placed.push(entry);
+      recordDiversityCounts(entry, authorCounts, slotCounts, categoryCounts);
     }
 
-    const [picked] = deferred.splice(bestIndex, 1);
-    topWindow.push(picked!);
-    recordDiversityCounts(picked!, authorCounts, slotCounts);
+    // Backfill remaining tier slots with the least-violating deferred candidates.
+    while (placed.length < targetLen && deferred.length > 0) {
+      let bestIndex = 0;
+      let bestCost = computeDiversityViolation(
+        deferred[0]!,
+        authorCounts,
+        slotCounts,
+        categoryCounts,
+        tier,
+      );
+
+      for (let i = 1; i < deferred.length; i += 1) {
+        const candidateCost = computeDiversityViolation(
+          deferred[i]!,
+          authorCounts,
+          slotCounts,
+          categoryCounts,
+          tier,
+        );
+        if (
+          candidateCost.totalExcess < bestCost.totalExcess ||
+          (candidateCost.totalExcess === bestCost.totalExcess &&
+            candidateCost.maxCount < bestCost.maxCount)
+        ) {
+          bestIndex = i;
+          bestCost = candidateCost;
+        }
+      }
+
+      const [picked] = deferred.splice(bestIndex, 1);
+      placed.push(picked!);
+      recordDiversityCounts(picked!, authorCounts, slotCounts, categoryCounts);
+    }
+
+    remaining = [...deferred, ...remaining.slice(index)];
   }
 
-  return [...topWindow, ...deferred, ...entries.slice(index)];
+  const ordered = [...placed, ...remaining];
+
+  // Ensure Top 10 includes at least one qualified recent newcomer for fresh-discovery exposure.
+  if (ordered.length >= NEWCOMER_RESERVE_WINDOW) {
+    const topHasNewcomer = ordered
+      .slice(0, NEWCOMER_RESERVE_WINDOW)
+      .some((entry) => isQualifiedShowcaseNewcomer(entry, nowMs));
+    if (!topHasNewcomer) {
+      const candidateIndex = ordered.findIndex(
+        (entry, idx) => idx >= NEWCOMER_RESERVE_WINDOW && isQualifiedShowcaseNewcomer(entry, nowMs),
+      );
+      if (candidateIndex >= NEWCOMER_RESERVE_WINDOW) {
+        const [promoted] = ordered.splice(candidateIndex, 1);
+        ordered.splice(NEWCOMER_RESERVE_WINDOW - 1, 0, promoted!);
+      }
+    }
+  }
+
+  return ordered;
 }
 
 export interface SelectFeaturedHostExtensionsOptions {
@@ -449,7 +580,7 @@ export function rankHostExtensionCatalogEntries(
   if (!host) {
     const sorted = [...entries].sort(compareCore);
     if (options.applyDiversity && !normalizedQuery && sortMode === "recommended") {
-      return applyTopWindowDiversity(sorted);
+      return applyTopWindowDiversity(sorted, nowMs);
     }
     return sorted;
   }
@@ -469,7 +600,7 @@ export function rankHostExtensionCatalogEntries(
 
   const orderedCompatible =
     options.applyDiversity && !normalizedQuery && sortMode === "recommended"
-      ? applyTopWindowDiversity(compatible)
+      ? applyTopWindowDiversity(compatible, nowMs)
       : compatible;
 
   return [...orderedCompatible, ...incompatible];

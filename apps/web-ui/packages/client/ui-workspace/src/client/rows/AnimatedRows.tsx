@@ -1,10 +1,23 @@
-/** React-commit-driven movement and entry/exit fades for the sidebar's keyed rows. */
-import { Component, createRef, type ReactNode, type RefObject, type UIEventHandler } from "react";
+/** React-commit-driven movement, entry/exit fades, and glide hover highlight for sidebar keyed rows. */
+import {
+  Component,
+  createRef,
+  type FocusEvent,
+  type PointerEvent,
+  type ReactNode,
+  type RefObject,
+  type UIEventHandler,
+} from "react";
 import css from "./AnimatedRows.module.css";
 import { navigateSidebar, syncSidebarTabStop } from "./sidebar-keyboard.ts";
 
-const ROW_FADE_MS = 100;
-const ROW_GLIDE_MS = 200;
+const ROW_ENTER_MS = 190;
+const ROW_EXIT_MS = 135;
+const ROW_GLIDE_MS = 225;
+const ROW_ENTER_STAGGER_MS = 16;
+const MAX_ENTER_STAGGER_ITEMS = 5;
+const SPRING_EASING = "cubic-bezier(0.22, 1, 0.36, 1)";
+const EXIT_EASING = "cubic-bezier(0.4, 0, 1, 1)";
 /** Skip full-list FLIP measurement when the list is large or a batch expansion changes many rows at once. */
 export const MAX_FLIP_ANIMATED_ROWS = 80;
 export const MAX_FLIP_DELTA_ROWS = 24;
@@ -70,8 +83,11 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
   private armed = false;
   private readonly localList = createRef<HTMLDivElement>();
   private readonly overlay = createRef<HTMLDivElement>();
+  private readonly glidePill = createRef<HTMLDivElement>();
   private readonly movements = new Map<HTMLElement, Animation>();
   private readonly exits = new Map<string, { element: HTMLElement; animation: Animation }>();
+  private glideTarget: HTMLElement | null = null;
+  private glideVisible = false;
 
   private get list(): RefObject<HTMLDivElement> {
     return this.props.scrollRef ?? this.localList;
@@ -155,6 +171,9 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
     snapshot: RowSnapshot | null,
   ): void {
     syncSidebarTabStop(this.list.current);
+    const listChanged =
+      !sameRows(previous, this.props) || previous.resetKey !== this.props.resetKey;
+    if (listChanged) this.hideGlide();
     if (snapshot === null) {
       if (
         !sameRows(previous, this.props) ||
@@ -177,6 +196,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
     const origin = overlay.getBoundingClientRect();
     const positions = this.readPositions();
 
+    let enterIndex = 0;
     for (const [key, row] of positions) {
       this.removeExit(key);
       const previousRow = snapshot.positions.get(key);
@@ -186,7 +206,17 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
       )
         continue;
       if (previousRow === undefined) {
-        this.move(row.element, [{ opacity: 0 }, { opacity: 1 }], ROW_FADE_MS);
+        const delay = Math.min(enterIndex, MAX_ENTER_STAGGER_ITEMS) * ROW_ENTER_STAGGER_MS;
+        enterIndex += 1;
+        this.move(
+          row.element,
+          [
+            { opacity: 0, transform: "translate3d(0, -6px, 0)" },
+            { opacity: 1, transform: "translate3d(0, 0, 0)" },
+          ],
+          ROW_ENTER_MS,
+          delay,
+        );
         continue;
       }
       const dx = previousRow.rect.left - row.rect.left;
@@ -196,10 +226,10 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
         row.element,
         [
           {
-            transform: `translate(${String(dx)}px, ${String(dy)}px)`,
+            transform: `translate3d(${String(dx)}px, ${String(dy)}px, 0)`,
             opacity: previousRow.opacity,
           },
-          { transform: "translate(0, 0)", opacity: 1 },
+          { transform: "translate3d(0, 0, 0)", opacity: 1 },
         ],
         ROW_GLIDE_MS,
       );
@@ -219,11 +249,17 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
         height: `${String(row.rect.height)}px`,
       });
       overlay.append(element);
-      const animation = element.animate([{ opacity: row.opacity }, { opacity: 0 }], {
-        duration: ROW_FADE_MS,
-        easing: "ease-out",
-        fill: "forwards",
-      });
+      const animation = element.animate(
+        [
+          { opacity: row.opacity, transform: "translate3d(0, 0, 0)" },
+          { opacity: 0, transform: "translate3d(0, -4px, 0)" },
+        ],
+        {
+          duration: ROW_EXIT_MS,
+          easing: EXIT_EASING,
+          fill: "forwards",
+        },
+      );
       this.exits.set(key, { element, animation });
       animation.onfinish = () => {
         this.removeExit(key);
@@ -232,6 +268,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
   }
 
   override componentWillUnmount(): void {
+    this.hideGlide();
     this.clear();
   }
 
@@ -292,14 +329,116 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
     );
   }
 
-  private move(element: HTMLElement, keyframes: Keyframe[], duration: number): void {
-    const animation = element.animate(keyframes, { duration, easing: "ease-out" });
+  private move(element: HTMLElement, keyframes: Keyframe[], duration: number, delay = 0): void {
+    const animation = element.animate(keyframes, {
+      duration,
+      delay,
+      easing: SPRING_EASING,
+      fill: delay > 0 ? "backwards" : "none",
+    });
     this.movements.set(element, animation);
     animation.onfinish = () => {
       this.movements.delete(element);
       animation.cancel();
     };
   }
+
+  private hideGlide = (): void => {
+    this.glideTarget = null;
+    this.glideVisible = false;
+    const list = this.list.current;
+    const pill = this.glidePill.current;
+    if (list !== null) delete list.dataset.glideActive;
+    if (pill !== null) {
+      delete pill.dataset.visible;
+      delete pill.dataset.instant;
+    }
+  };
+
+  private positionGlide(row: HTMLElement | null): void {
+    const list = this.list.current;
+    const pill = this.glidePill.current;
+    if (list === null || pill === null || row === null || !list.contains(row)) {
+      this.hideGlide();
+      return;
+    }
+    const key = row.dataset.rowKey;
+    if (key === undefined || key === "empty" || key.startsWith("empty:")) {
+      this.hideGlide();
+      return;
+    }
+    if (this.movements.has(row)) return;
+    if (this.glideTarget === row && this.glideVisible) return;
+
+    const listRect = list.getBoundingClientRect();
+    const rowRect = row.getBoundingClientRect();
+    if (rowRect.width <= 0 || rowRect.height <= 0) {
+      this.hideGlide();
+      return;
+    }
+    const x = rowRect.left - listRect.left + list.scrollLeft;
+    const y = rowRect.top - listRect.top + list.scrollTop;
+    const w = rowRect.width;
+    const h = rowRect.height;
+    const radius = getComputedStyle(row).borderRadius;
+
+    const applyGeometry = (): void => {
+      pill.style.setProperty("--row-glide-x", `${x}px`);
+      pill.style.setProperty("--row-glide-y", `${y}px`);
+      pill.style.setProperty("--row-glide-w", `${w}px`);
+      pill.style.setProperty("--row-glide-h", `${h}px`);
+      if (radius !== "" && radius !== "0px") {
+        pill.style.setProperty("--row-glide-radius", radius);
+      } else {
+        pill.style.removeProperty("--row-glide-radius");
+      }
+    };
+
+    this.glideTarget = row;
+    if (!this.glideVisible) {
+      pill.dataset.instant = "true";
+      applyGeometry();
+      void pill.offsetWidth;
+      delete pill.dataset.instant;
+      this.glideVisible = true;
+    } else {
+      applyGeometry();
+    }
+    list.dataset.glideActive = "true";
+    pill.dataset.visible = "true";
+  }
+
+  private handlePointerMove = (event: PointerEvent<HTMLDivElement>): void => {
+    if (event.pointerType !== "mouse" || event.buttons !== 0) return;
+    const target = event.target instanceof Element ? event.target : null;
+    const row = target?.closest<HTMLElement>("[data-row-key]") ?? null;
+    if (row === null || row === this.glideTarget) {
+      if (row === null && this.glideVisible) this.hideGlide();
+      return;
+    }
+    this.positionGlide(row);
+  };
+
+  private handleFocusCapture = (event: FocusEvent<HTMLDivElement>): void => {
+    syncSidebarTabStop(this.list.current);
+    const target = event.target instanceof HTMLElement ? event.target : null;
+    const row = target?.closest<HTMLElement>("[data-row-key]") ?? null;
+    if (row === null) return;
+    let focusVisible = false;
+    try {
+      focusVisible =
+        row.matches(":focus-visible") || (target !== null && target.matches(":focus-visible"));
+    } catch {
+      focusVisible = false;
+    }
+    if (focusVisible) this.positionGlide(row);
+  };
+
+  private handleBlurCapture = (event: FocusEvent<HTMLDivElement>): void => {
+    const next = event.relatedTarget instanceof Node ? event.relatedTarget : null;
+    if (next !== null && this.list.current?.contains(next)) return;
+    this.hideGlide();
+  };
 
   private cancelMovements(): void {
     for (const animation of this.movements.values()) {
@@ -333,7 +472,11 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
           aria-label={this.props.label}
           onScroll={this.props.onScroll}
           onKeyDown={navigateSidebar}
-          onFocusCapture={() => syncSidebarTabStop(this.list.current)}
+          onPointerMove={this.handlePointerMove}
+          onPointerLeave={this.hideGlide}
+          onDragStartCapture={this.hideGlide}
+          onFocusCapture={this.handleFocusCapture}
+          onBlurCapture={this.handleBlurCapture}
           onPointerDownCapture={() => {
             this.armed = true;
           }}
@@ -341,6 +484,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
             this.armed = true;
           }}
         >
+          <div ref={this.glidePill} className={css.glidePill} aria-hidden="true" />
           {this.props.children}
         </div>
         <div ref={this.overlay} className={css.exits} aria-hidden="true" />

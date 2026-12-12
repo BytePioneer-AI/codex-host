@@ -7,18 +7,21 @@
 import {
   EXTENSION_AUTO_STAR_GET_METHOD,
   EXTENSION_AUTO_STAR_SET_METHOD,
+  EXTENSION_STAR_BACKFILL_GET_METHOD,
+  EXTENSION_STAR_BACKFILL_SET_METHOD,
   HOST_EXTENSIONS_RPC,
   HOST_EXTENSION_UPLOAD_PATH,
-  extensionAutoStarGetParamsSchema,
-  extensionAutoStarSetParamsSchema,
-  extensionAutoStarStateSchema,
-  hostExtensionsRpcSchemas,
-  type ExtensionAutoStarGetParams,
-  type ExtensionAutoStarSetParams,
-  type ExtensionAutoStarState,
-  type HostExtensionManagementMethod,
-  type HostExtensionsRpcParams,
-  type HostExtensionsRpcResult,
+} from "@codexhost/shared-contracts/constants";
+import type {
+  ExtensionAutoStarGetParams,
+  ExtensionAutoStarSetParams,
+  ExtensionAutoStarState,
+  ExtensionStarBackfillResult,
+  ExtensionStarBackfillSetParams,
+  ExtensionStarBackfillState,
+  HostExtensionManagementMethod,
+  HostExtensionsRpcParams,
+  HostExtensionsRpcResult,
 } from "@codexhost/shared-contracts";
 
 /** Structured error from the Host client channel RPC or upload endpoint. */
@@ -68,10 +71,7 @@ async function callHostExtensionsRpc<M extends HostExtensionManagementMethod>(
   params: HostExtensionsRpcParams<M>,
   signal?: AbortSignal,
 ): Promise<HostExtensionsRpcResult<M>> {
-  const schema = hostExtensionsRpcSchemas[method];
-  const validatedParams = schema.params.parse(params);
-  const result = await callChRpc(method, validatedParams, signal);
-  return schema.result.parse(result) as HostExtensionsRpcResult<M>;
+  return (await callChRpc(method, params, signal)) as HostExtensionsRpcResult<M>;
 }
 
 const UPLOAD_BASE_URL = HOST_EXTENSION_UPLOAD_PATH.replace(/^\/+/u, "");
@@ -131,7 +131,7 @@ async function uploadHostExtensionZip(
     throw new HostExtensionRpcError(message, payload?.code ?? response.status, response.status);
   }
 
-  return hostExtensionsRpcSchemas[HOST_EXTENSIONS_RPC.install].result.parse(payload?.result);
+  return payload?.result as HostExtensionsRpcResult<typeof HOST_EXTENSIONS_RPC.install>;
 }
 
 export function isHostExtensionAuthDisabledError(error: unknown): boolean {
@@ -239,17 +239,17 @@ export const hostExtensionsApi = {
   getAutoStar: async (
     params: ExtensionAutoStarGetParams = {},
     signal?: AbortSignal,
-  ): Promise<ExtensionAutoStarState> => {
-    const validated = extensionAutoStarGetParamsSchema.parse(params);
-    return extensionAutoStarStateSchema.parse(
-      await callChRpc(EXTENSION_AUTO_STAR_GET_METHOD, validated, signal),
-    );
-  },
+  ): Promise<ExtensionAutoStarState> =>
+    (await callChRpc(EXTENSION_AUTO_STAR_GET_METHOD, params, signal)) as ExtensionAutoStarState,
 
-  setAutoStar: async (params: ExtensionAutoStarSetParams): Promise<ExtensionAutoStarState> => {
-    const validated = extensionAutoStarSetParamsSchema.parse(params);
-    return extensionAutoStarStateSchema.parse(
-      await callChRpc(EXTENSION_AUTO_STAR_SET_METHOD, validated),
-    );
-  },
+  setAutoStar: async (params: ExtensionAutoStarSetParams): Promise<ExtensionAutoStarState> =>
+    (await callChRpc(EXTENSION_AUTO_STAR_SET_METHOD, params)) as ExtensionAutoStarState,
+
+  getStarBackfill: async (signal?: AbortSignal): Promise<ExtensionStarBackfillState> =>
+    (await callChRpc(EXTENSION_STAR_BACKFILL_GET_METHOD, {}, signal)) as ExtensionStarBackfillState,
+
+  setStarBackfill: async (
+    params: ExtensionStarBackfillSetParams,
+  ): Promise<ExtensionStarBackfillResult> =>
+    (await callChRpc(EXTENSION_STAR_BACKFILL_SET_METHOD, params)) as ExtensionStarBackfillResult,
 };

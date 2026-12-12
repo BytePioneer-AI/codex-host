@@ -404,7 +404,28 @@ describe("Harness Model runtime contracts", () => {
     };
 
     expect(threadOwnershipListParamsSchema.parse(params)).toEqual(params);
+    expect(
+      threadOwnershipListParamsSchema.parse({ ...params, includeRoleSnapshots: true }),
+    ).toEqual({ ...params, includeRoleSnapshots: true });
     expect(threadOwnershipListResultSchema.parse(result)).toEqual(result);
+    const roleSnapshot = {
+      slug: "reviewer",
+      name: "Code Reviewer",
+      avatar: "builtin:reviewer-otter" as const,
+      accentColor: "mist" as const,
+    };
+    const withRoles = {
+      threads: [
+        { threadId: "official-thread", owner: "codex" as const, roleSnapshot },
+        {
+          threadId: "pi-thread",
+          owner: "external" as const,
+          harnessId: "pi",
+          roleSnapshot,
+        },
+      ],
+    };
+    expect(threadOwnershipListResultSchema.parse(withRoles)).toEqual(withRoles);
     for (const invalid of [
       { threadIds: [] },
       { threadIds: ["thread-1", "thread-1"] },

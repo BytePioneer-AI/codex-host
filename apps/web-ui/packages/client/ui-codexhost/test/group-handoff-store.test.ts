@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { GroupRoom } from "@codexhost/shared-contracts";
+import { hostThreadIdSchema, type GroupRoom } from "@codexhost/shared-contracts";
 import { groupsApi } from "../src/client/groups/api.ts";
 import { GroupStore } from "../src/client/groups/store.ts";
 
@@ -54,6 +54,41 @@ afterEach(() => {
 });
 
 describe("GroupStore handoff state protection", () => {
+  it("keeps bounded former seats through a handoff and a return when list refresh fails", async () => {
+    vi.spyOn(groupsApi, "list").mockRejectedValue(new Error("offline"));
+    const history = Array.from({ length: 32 }, (_, i) => hostThreadIdSchema.parse(`former-${i}`));
+    const room = makeRoom();
+    const member = room.members[0]!;
+    member.formerThreadIds = history;
+    const store = createStore();
+    store.store.update((draft) => {
+      draft.rooms = [room];
+      draft.showInSidebar = true;
+      draft.listStatus = "ready";
+    });
+    const seats = store.findMembersByThreadId(member.threadId);
+    const former = { formerSeats: [{ roomId: room.roomId, memberId: member.memberId }] };
+    const current = { roomId: room.roomId, title: room.title };
+
+    store.handleThreadHandoff(member.threadId, "thread-new", seats);
+    await vi.waitFor(() => expect(store.store.getSnapshot().listError).toBe("offline"));
+    expect(store.memberPrefixes.getSnapshot().get(member.threadId)).toEqual(former);
+    expect(store.memberPrefixes.getSnapshot().get("thread-new")).toEqual(current);
+    expect(store.store.getSnapshot().rooms[0]?.members[0]?.formerThreadIds).toEqual([
+      ...history.slice(1),
+      member.threadId,
+    ]);
+
+    store.handleThreadHandoff("thread-new", member.threadId, seats);
+    await vi.waitFor(() => expect(store.store.getSnapshot().listError).toBe("offline"));
+    expect(store.memberPrefixes.getSnapshot().get(member.threadId)).toEqual(current);
+    expect(store.memberPrefixes.getSnapshot().get("thread-new")).toEqual(former);
+    expect(store.store.getSnapshot().rooms[0]?.members[0]?.formerThreadIds).toEqual([
+      ...history.slice(1),
+      "thread-new",
+    ]);
+  });
+
   it("prevents pre-handoff in-flight loadRoom and refreshRooms responses from reverting the rebound Thread", async () => {
     const preHandoffRoom = makeRoom();
     const postHandoffRoom = makeRoom({

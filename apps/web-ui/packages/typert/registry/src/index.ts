@@ -1,6 +1,6 @@
 /** Host entry for the shared Typert runtime registry. */
 
-import type { z } from "zod";
+import { z } from "zod";
 import type { TypertDisposer } from "@deepseek-ai/dsh-typert-protocol";
 import type {
   TypertContribution,
@@ -10,6 +10,9 @@ import type {
   TypertSchemaFilter,
   TypertSchemaRecord,
 } from "./types.ts";
+import { registerTypertJsonSchemaProjector } from "./service.ts";
+
+registerTypertJsonSchemaProjector((schema, params) => z.toJSONSchema(schema, params));
 
 export { default, TypertRegistry, typertEndpoint, typertKey, typertPackageKey } from "./service.ts";
 export type * from "./types.ts";

@@ -11,7 +11,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
 import { DataDir } from "../src/store.ts";
-import { WebFiles } from "../src/web-files.ts";
+import {
+  DEFAULT_MAX_WEB_FILE_RECEIPTS,
+  WEB_FILE_RECEIPT_TTL_MS,
+  WebFiles,
+} from "../src/web-files.ts";
 import { ChFileInputs } from "../src/ch-file-inputs.ts";
 import { ChAttachments } from "../src/ch-attachments.ts";
 import { WebImages } from "../src/web-images.ts";
@@ -361,4 +365,121 @@ it("streams above 64 MiB, admits totals above 128 MiB, and does not cap pending 
   for (let i = 0; i < 1025; i++)
     ids.push((await files.upload("draft", chunks(Buffer.alloc(0)), "empty.txt")).receiptId);
   assert.equal((await files.resolve("draft", ids)).length, 1025);
+});
+
+it("keeps uploaded and staged receipts valid for 24h before expiring with FILE_NOT_STAGED", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "web-files-ttl-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  let currentTime = 1_000_000;
+  const data = new DataDir(root);
+  const images = new WebImages(data);
+  const files = new WebFiles(data, images, { now: () => currentTime });
+
+  const fileUpload = await files.upload("draft", chunks(Buffer.from("hello")), "hello.txt");
+  const imageUpload = await files.upload(
+    "draft",
+    chunks(Buffer.from(PNG, "base64")),
+    "photo.png",
+    "image/png",
+  );
+  const stagedFile = await files.stage("draft", fileUpload.nativePath!, "hello.txt");
+  const [storedImage] = await files.resolve("draft", [imageUpload.receiptId]);
+  assert.ok(storedImage);
+  const stagedImage = await files.stage("draft", storedImage.path, "photo.png");
+
+  // Still valid past the legacy 1h TTL (2h and 23h).
+  currentTime += 2 * 60 * 60 * 1000;
+  assert.equal(
+    (
+      await files.resolve("draft", [
+        fileUpload.receiptId,
+        imageUpload.receiptId,
+        stagedFile.receiptId,
+        stagedImage.receiptId,
+      ])
+    ).length,
+    4,
+  );
+
+  currentTime = 1_000_000 + WEB_FILE_RECEIPT_TTL_MS - 1;
+  assert.equal(
+    (
+      await files.resolve("draft", [
+        fileUpload.receiptId,
+        imageUpload.receiptId,
+        stagedFile.receiptId,
+        stagedImage.receiptId,
+      ])
+    ).length,
+    4,
+  );
+
+  // Expired at 24h.
+  currentTime = 1_000_000 + WEB_FILE_RECEIPT_TTL_MS;
+  for (const receiptId of [
+    fileUpload.receiptId,
+    imageUpload.receiptId,
+    stagedFile.receiptId,
+    stagedImage.receiptId,
+  ]) {
+    await assert.rejects(files.resolve("draft", [receiptId]), {
+      code: "session/attachment-invalid",
+      details: { reason: "FILE_NOT_STAGED" },
+    });
+  }
+});
+
+it("prunes expired receipts before evicting oldest active receipts at maxReceipts", async (t) => {
+  assert.ok(DEFAULT_MAX_WEB_FILE_RECEIPTS >= 4096);
+  const root = mkdtempSync(join(tmpdir(), "web-files-cap-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  let currentTime = 10_000;
+  const data = new DataDir(root);
+  const images = new WebImages(data);
+  const files = new WebFiles(data, images, {
+    now: () => currentTime,
+    maxReceipts: 3,
+  });
+
+  const r1 = await files.upload("draft", chunks(Buffer.from("1")), "one.txt");
+  currentTime += 1_000;
+  const r2 = await files.upload("draft", chunks(Buffer.from("2")), "two.txt");
+  currentTime += 1_000;
+  const r3 = await files.upload("draft", chunks(Buffer.from("3")), "three.txt");
+  assert.equal(
+    (await files.resolve("draft", [r1.receiptId, r2.receiptId, r3.receiptId])).length,
+    3,
+  );
+
+  // Adding a 4th active receipt evicts the oldest (r1).
+  currentTime += 1_000;
+  const r4 = await files.upload("draft", chunks(Buffer.from("4")), "four.txt");
+  await assert.rejects(files.resolve("draft", [r1.receiptId]), {
+    code: "session/attachment-invalid",
+    details: { reason: "FILE_NOT_STAGED" },
+  });
+  assert.equal(
+    (await files.resolve("draft", [r2.receiptId, r3.receiptId, r4.receiptId])).length,
+    3,
+  );
+
+  // Staging a receipt also enforces capacity, evicting r2.
+  currentTime += 1_000;
+  const r5 = await files.stage("draft", r4.nativePath!);
+  await assert.rejects(files.resolve("draft", [r2.receiptId]), {
+    code: "session/attachment-invalid",
+    details: { reason: "FILE_NOT_STAGED" },
+  });
+  assert.equal(
+    (await files.resolve("draft", [r3.receiptId, r4.receiptId, r5.receiptId])).length,
+    3,
+  );
+
+  // When r3 has already expired, pruning frees a slot so r4 and r5 stay intact.
+  currentTime = 10_000 + 2_000 + WEB_FILE_RECEIPT_TTL_MS;
+  const r6 = await files.upload("draft", chunks(Buffer.from("6")), "six.txt");
+  assert.equal(
+    (await files.resolve("draft", [r4.receiptId, r5.receiptId, r6.receiptId])).length,
+    3,
+  );
 });

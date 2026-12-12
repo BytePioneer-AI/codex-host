@@ -186,6 +186,7 @@ export class ChThreadHistory extends ChThreadView {
     let snapshot = await realtime.snapshot(this.hostThreadId, {
       knownTurns,
       truncateToolOutput: true,
+      acknowledgeHistory: true,
     });
     const unresolved = (value: ClientThreadSnapshot) =>
       value.turnsPage.data.some(
@@ -196,6 +197,7 @@ export class ChThreadHistory extends ChThreadView {
       snapshot = await realtime.snapshot(this.hostThreadId, {
         knownTurns: [],
         truncateToolOutput: true,
+        acknowledgeHistory: true,
       });
       if (snapshot.turnsPage.data.some((turn) => turn.unchanged))
         throw new RpcError("host/history-invalid", "CH replaced a Turn it was not asked to.");
@@ -293,7 +295,19 @@ export class ChThreadHistory extends ChThreadView {
       }
       if (new Set(descending.map((turn) => turn.id)).size !== descending.length)
         throw new RpcError("host/history-invalid", "CH history repeated a Turn across pages.");
-      if (this.loaded && newestKnown && !descending.some((turn) => turn.id === newestKnown))
+      const newestIndex = newestKnown
+        ? descending.findIndex((turn) => turn.id === newestKnown)
+        : -1;
+      const olderMismatch =
+        this.loaded &&
+        newestIndex >= 0 &&
+        descending.slice(newestIndex + 1).some((turn, offset) => {
+          const expectedIndex = this.thread.turns.length - 2 - offset;
+          return expectedIndex >= 0
+            ? this.thread.turns[expectedIndex]?.id !== turn.id
+            : this.pagination.cursor === null;
+        });
+      if (this.loaded && newestKnown && (newestIndex < 0 || olderMismatch))
         throw new RpcError(
           "host/history-changed",
           "CH history was rewritten. Reload this page to reopen its current history.",

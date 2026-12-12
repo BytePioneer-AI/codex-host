@@ -8,6 +8,7 @@ import {
   method,
   requestId,
   completePiTurn,
+  startExternalThread,
   startPiThread,
   startPiTurn,
   stopFixture,
@@ -400,6 +401,253 @@ describe("Native steering", () => {
       });
       await expect(
         fixture.collector.waitFor((message) => requestId(message, 26)),
+      ).resolves.not.toHaveProperty("error");
+    } finally {
+      await stopFixture(fixture);
+      vi.useRealTimers();
+    }
+  });
+
+  it("unlocks Fork for a loaded Thread only on acknowledged client snapshots containing the settled steered Turn", async () => {
+    const fixture = createFixture();
+    fixture.adapter.supportsSteer = true;
+    try {
+      const threadId = await startPiThread(fixture);
+      const turn1 = await startPiTurn(fixture, threadId, 2);
+      const session = fixture.adapter.sessions[0];
+      if (!session) throw new Error("Fake Session was not opened");
+
+      writeRequest(fixture.desktopInput, {
+        id: 40,
+        method: "turn/steer",
+        params: {
+          threadId,
+          expectedTurnId: turn1,
+          input: [{ type: "text", text: "first steered direction" }],
+        },
+      });
+      await fixture.collector.waitFor((message) => requestId(message, 40));
+      session.succeedTurn();
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turn1));
+
+      // An acknowledged snapshot taken while another Turn is running before any idle refresh
+      // returns live unhydrated projections and must keep the earlier steered Turn protected.
+      const turn2 = await startPiTurn(fixture, threadId, 41);
+      await fixture.host.clientSnapshot(threadId, {
+        knownTurns: [],
+        truncateToolOutput: true,
+        acknowledgeHistory: true,
+      });
+      session.succeedTurn();
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turn2));
+      await expect(
+        fixture.host.handleClientRequest("codexhost/thread/fork", { threadId, lastTurnId: turn1 }),
+      ).resolves.toMatchObject({ error: { code: -32080 } });
+
+      // Background observer snapshots (notifications, interaction sync) omit acknowledgeHistory
+      // and must not drop steer protection even on an idle Thread.
+      await fixture.host.clientSnapshot(threadId, { truncateToolOutput: true });
+      await expect(
+        fixture.host.handleClientRequest("codexhost/thread/fork", { threadId, lastTurnId: turn1 }),
+      ).resolves.toMatchObject({ error: { code: -32080 } });
+
+      // Push turn1 beyond the 5-turn client snapshot window, then steer turn6 inside the window.
+      await completePiTurn(fixture, threadId, 42);
+      await completePiTurn(fixture, threadId, 43);
+      await completePiTurn(fixture, threadId, 44);
+      const turn6 = await startPiTurn(fixture, threadId, 45);
+      writeRequest(fixture.desktopInput, {
+        id: 46,
+        method: "turn/steer",
+        params: {
+          threadId,
+          expectedTurnId: turn6,
+          input: [{ type: "text", text: "latest steered direction" }],
+        },
+      });
+      await fixture.collector.waitFor((message) => requestId(message, 46));
+      session.succeedTurn();
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turn6));
+
+      // An acknowledged snapshot unlocks turn6 (in the returned 5-turn page) but leaves turn1
+      // protected because turn1 was not in that page.
+      await fixture.host.clientSnapshot(threadId, {
+        knownTurns: [],
+        truncateToolOutput: true,
+        acknowledgeHistory: true,
+      });
+      await expect(
+        fixture.host.handleClientRequest("codexhost/thread/fork", { threadId, lastTurnId: turn1 }),
+      ).resolves.toMatchObject({ error: { code: -32080 } });
+      await expect(
+        fixture.host.handleClientRequest("codexhost/thread/fork", { threadId, lastTurnId: turn6 }),
+      ).resolves.not.toHaveProperty("error");
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
+
+  it("unlocks Fork after idle release on cold stateless reads and acknowledged client snapshots", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    const fixture = createFixture();
+    fixture.adapter.supportsSteer = true;
+    try {
+      const steerAndRelease = async (baseId: number) => {
+        const threadId = await startExternalThread(fixture, "codexhost/pi-native", baseId);
+        const turnId = await startPiTurn(fixture, threadId, baseId + 1);
+        const source = fixture.adapter.sessions.at(-1);
+        if (!source) throw new Error("Fake Session was not opened");
+        writeRequest(fixture.desktopInput, {
+          id: baseId + 2,
+          method: "turn/steer",
+          params: {
+            threadId,
+            expectedTurnId: turnId,
+            input: [{ type: "text", text: "cold steered input" }],
+          },
+        });
+        await fixture.collector.waitFor((message) => requestId(message, baseId + 2));
+        source.succeedTurn();
+        await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
+        const snapshot = await source.readSnapshot();
+        if (!snapshot.ok) throw new Error(snapshot.error.message);
+        return { threadId, turnId, snapshot };
+      };
+
+      const snapshotsByNativeId = new Map<
+        string,
+        Awaited<ReturnType<FakeHarnessSession["readSnapshot"]>>
+      >();
+      const nativeOpen = fixture.adapter.open.bind(fixture.adapter);
+      fixture.adapter.readSnapshot = async ({ nativeRef }) => {
+        const stored = snapshotsByNativeId.get(nativeRef.nativeSessionId);
+        if (!stored) {
+          return {
+            ok: false,
+            error: { code: "unsupported", message: "No cold snapshot", retryable: false },
+          };
+        }
+        return stored;
+      };
+      vi.spyOn(fixture.adapter, "open").mockImplementation(async (input) => {
+        if (input.kind === "resume") {
+          const stored = snapshotsByNativeId.get(input.nativeRef.nativeSessionId);
+          if (stored?.ok) {
+            return {
+              ok: true,
+              value: new FakeHarnessSession(
+                fixture.adapter.harnessId,
+                fixture.adapter.catalog,
+                undefined,
+                input.nativeRef,
+                stored.value,
+              ),
+            };
+          }
+        }
+        if (input.kind === "fork") {
+          const stored = snapshotsByNativeId.get(input.sourceRef.nativeSessionId);
+          if (stored?.ok) {
+            const nativeSessionId = `${input.sourceRef.nativeSessionId}-fork`;
+            return {
+              ok: true,
+              value: new FakeHarnessSession(
+                fixture.adapter.harnessId,
+                fixture.adapter.catalog,
+                undefined,
+                { ...input.sourceRef, nativeSessionId },
+                {
+                  ...stored.value,
+                  turns: stored.value.turns.map((turn) => ({
+                    ...turn,
+                    nativeTurnRef: { ...turn.nativeTurnRef, nativeSessionId },
+                    ...(turn.checkpoint
+                      ? { checkpoint: { ...turn.checkpoint, nativeSessionId } }
+                      : {}),
+                  })),
+                },
+              ),
+            };
+          }
+        }
+        return nativeOpen(input);
+      });
+
+      const webCase = await steerAndRelease(50);
+      const desktopCase = await steerAndRelease(60);
+      for (const entry of [webCase, desktopCase]) {
+        const ref = entry.snapshot.ok ? entry.snapshot.value.state?.nativeRef : undefined;
+        const nativeSessionId =
+          ref?.nativeSessionId ??
+          (entry.snapshot.ok ? entry.snapshot.value.turns[0]?.nativeTurnRef.nativeSessionId : "");
+        if (nativeSessionId) snapshotsByNativeId.set(nativeSessionId, entry.snapshot);
+      }
+
+      writeRequest(fixture.desktopInput, {
+        id: 70,
+        method: "codexhost/settings/idle-release/set",
+        params: { enabled: true, timeoutMinutes: 10 },
+      });
+      await fixture.collector.waitFor((message) => requestId(message, 70));
+      await vi.advanceTimersByTimeAsync(11 * 60_000);
+
+      // Cold background clientSnapshot without acknowledgeHistory leaves protection intact.
+      await fixture.host.clientSnapshot(webCase.threadId, { truncateToolOutput: true });
+      await expect(
+        fixture.host.handleClientRequest("codexhost/thread/fork", {
+          threadId: webCase.threadId,
+          lastTurnId: webCase.turnId,
+        }),
+      ).resolves.toMatchObject({ error: { code: -32080 } });
+
+      // Release again so the acknowledged snapshot exercises the cold read path directly.
+      await vi.advanceTimersByTimeAsync(11 * 60_000);
+      await fixture.host.clientSnapshot(webCase.threadId, {
+        knownTurns: [],
+        truncateToolOutput: true,
+        acknowledgeHistory: true,
+      });
+      await expect(
+        fixture.host.handleClientRequest("codexhost/thread/fork", {
+          threadId: webCase.threadId,
+          lastTurnId: webCase.turnId,
+        }),
+      ).resolves.not.toHaveProperty("error");
+
+      // Cold Desktop thread/items/list keeps protection intact, while cold thread/turns/list unlocks it.
+      writeRequest(fixture.desktopInput, {
+        id: 71,
+        method: "thread/items/list",
+        params: { threadId: desktopCase.threadId, turnId: desktopCase.turnId },
+      });
+      await expect(
+        fixture.collector.waitFor((message) => requestId(message, 71)),
+      ).resolves.not.toHaveProperty("error");
+      writeRequest(fixture.desktopInput, {
+        id: 72,
+        method: "thread/fork",
+        params: { threadId: desktopCase.threadId, lastTurnId: desktopCase.turnId },
+      });
+      await expect(
+        fixture.collector.waitFor((message) => requestId(message, 72)),
+      ).resolves.toMatchObject({ error: { code: -32080 } });
+
+      await vi.advanceTimersByTimeAsync(11 * 60_000);
+      writeRequest(fixture.desktopInput, {
+        id: 73,
+        method: "thread/turns/list",
+        params: { threadId: desktopCase.threadId, limit: 5, sortDirection: "desc" },
+      });
+      await expect(
+        fixture.collector.waitFor((message) => requestId(message, 73)),
+      ).resolves.not.toHaveProperty("error");
+      writeRequest(fixture.desktopInput, {
+        id: 74,
+        method: "thread/fork",
+        params: { threadId: desktopCase.threadId, lastTurnId: desktopCase.turnId },
+      });
+      await expect(
+        fixture.collector.waitFor((message) => requestId(message, 74)),
       ).resolves.not.toHaveProperty("error");
     } finally {
       await stopFixture(fixture);

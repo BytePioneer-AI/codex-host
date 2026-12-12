@@ -660,7 +660,7 @@ const clientKnownTurnSchema = z.object({
   id: z.string().min(1).max(512),
   fingerprint: z.string().min(1).max(128),
 });
-/** `POST /v1/snapshot` body. Both options are optional; without them the reply
+/** `POST /v1/snapshot` body. Options are optional; without them the reply
  * is the unchanged v1 snapshot. */
 export const clientSnapshotRequestSchema = z.object({
   threadId: z.string().min(1),
@@ -669,6 +669,10 @@ export const clientSnapshotRequestSchema = z.object({
   knownTurns: z.array(clientKnownTurnSchema).max(64).optional(),
   /** Shorten long tool output in settled Items of completed Turns. */
   truncateToolOutput: z.boolean().optional(),
+  /** Client history view is synchronizing its Turn boundaries from this snapshot,
+   * unlocking Host-side unread steer protection for returned settled Turns. Background
+   * observer snapshots (notifications, interaction/group sync) omit this flag. */
+  acknowledgeHistory: z.boolean().optional(),
 });
 export type ClientSnapshotRequest = z.infer<typeof clientSnapshotRequestSchema>;
 export type ClientSnapshotOptions = Omit<ClientSnapshotRequest, "threadId">;

@@ -1517,6 +1517,8 @@ export class AppServerHost {
         ),
       refreshExternalThread: (thread) =>
         this.#refreshExternalThread(thread, { preserveUpdatedAt: true }),
+      markExternalHistoryRead: (threadId, turns, options) =>
+        this.#externalRuntime.markSteeredHistoryRead(threadId, turns, options),
       clientHistoryTurns: (thread) => this.#externalHistoryTurns(thread, true),
       queueSnapshot: (threadId) => this.#externalQueue.snapshot(threadId),
       readThreadHandoff: (threadId) => this.#repository.getThreadHandoff(threadId),
@@ -9632,21 +9634,7 @@ export class AppServerHost {
   }
 
   #markExternalHistoryRead(thread: ExternalThread, turns: JsonObject[]): void {
-    if (!thread.historyHydrated) return;
-    for (const turnId of thread.steeredTurnIds) {
-      if (
-        turnId !== thread.activeTurnId &&
-        turns.some(
-          (turn) =>
-            turn.id === turnId &&
-            (turn.status === "completed" ||
-              turn.status === "failed" ||
-              turn.status === "interrupted"),
-        )
-      ) {
-        thread.steeredTurnIds.delete(turnId);
-      }
-    }
+    this.#externalRuntime.markSteeredHistoryRead(thread.id, turns);
   }
 
   async #forkExternalThreadFromRenderer(request: JsonRpcRequest): Promise<void> {
@@ -10174,6 +10162,9 @@ export class AppServerHost {
         },
       }),
     );
+    this.#externalRuntime.markSteeredHistoryRead(cold.record.hostThreadId, readTurns, {
+      allowCold: true,
+    });
     if (cold.persistentPlan) {
       const update = historicalPlanUpdate(
         cold.record.hostThreadId,
@@ -10196,6 +10187,11 @@ export class AppServerHost {
           ? listExternalTurns(turns, params)
           : listExternalItems(turns, params);
       await this.#writer.json(rpcEnvelope(request, { result }));
+      if (request.method === "thread/turns/list") {
+        this.#externalRuntime.markSteeredHistoryRead(cold.record.hostThreadId, result.data, {
+          allowCold: true,
+        });
+      }
     } catch (error) {
       await this.#writer.json(
         rpcError(

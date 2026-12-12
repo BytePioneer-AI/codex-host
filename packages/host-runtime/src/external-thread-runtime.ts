@@ -567,6 +567,43 @@ export class ExternalThreadRuntime {
     if (!thread || thread.steeredTurnIds.size === 0) this.#steeredTurnIds.delete(threadId);
   }
 
+  /**
+   * Clears unread steer markers for settled Turns that a client history view actually received
+   * from hydrated (or cold-aligned) native history.
+   */
+  markSteeredHistoryRead(
+    threadId: string,
+    turns: readonly Readonly<Record<string, unknown>>[],
+    options?: { allowCold?: boolean },
+  ): void {
+    const steered = this.#steeredTurnIds.get(threadId);
+    if (!steered || steered.size === 0) return;
+    const loaded = this.#threads.get(threadId);
+    if (loaded) {
+      if (!loaded.historyHydrated) return;
+    } else if (!options?.allowCold) {
+      return;
+    }
+    const activeTurnId = loaded?.activeTurnId ?? null;
+    for (const turnId of steered) {
+      if (
+        turnId !== activeTurnId &&
+        turns.some(
+          (turn) =>
+            turn.id === turnId &&
+            (turn.status === "completed" ||
+              turn.status === "failed" ||
+              turn.status === "interrupted"),
+        )
+      ) {
+        steered.delete(turnId);
+      }
+    }
+    if (!loaded && steered.size === 0) {
+      this.#steeredTurnIds.delete(threadId);
+    }
+  }
+
   values(): ExternalThread[] {
     return [...this.#threads.values()];
   }

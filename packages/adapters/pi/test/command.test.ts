@@ -97,21 +97,44 @@ describe("Pi managed installation discovery", () => {
     return { isExecutable: (candidate: string) => executables.includes(candidate) };
   }
 
-  it("finds the managed installation ahead of legacy install roots", () => {
+  it("finds the managed installation when PATH and legacy roots have no pi", () => {
     const resolution = resolvePiExecutable(
       { environment: { PATH: "" } },
+      { platform: "linux", homeDirectory: HOME, ...only(`${managedBin}/pi`) },
+    );
+    expect(resolution).toBe(`${managedBin}/pi`);
+  });
+
+  it("keeps an npm installation ahead of the managed installation on POSIX", () => {
+    const relocated = "/opt/pi-agent";
+    const resolution = resolvePiExecutable(
+      { environment: { PATH: "", PI_CODING_AGENT_DIR: relocated } },
       {
         platform: "linux",
         homeDirectory: HOME,
+        ...only(`${HOME}/.npm-global/bin/pi`, `${relocated}/bin/pi`, `${managedBin}/pi`),
+      },
+    );
+    expect(resolution).toBe(`${HOME}/.npm-global/bin/pi`);
+  });
+
+  it("keeps the npm installation ahead of the managed installation on Windows", () => {
+    const home = "C:\\Users\\test";
+    const appDataNpm = `${home}\\AppData\\Roaming\\npm`;
+    const relocated = "C:\\PiAgent";
+    const resolution = resolvePiExecutable(
+      { environment: { PATH: "", PI_CODING_AGENT_DIR: relocated } },
+      {
+        platform: "win32",
+        homeDirectory: home,
         ...only(
-          `${managedBin}/pi`,
-          `${HOME}/.npm-global/bin/pi`,
-          `${HOME}/.local/bin/pi`,
-          "/opt/homebrew/bin/pi",
+          `${appDataNpm}\\pi.cmd`,
+          `${relocated}\\bin\\pi.cmd`,
+          `${home}\\.pi\\agent\\bin\\pi.cmd`,
         ),
       },
     );
-    expect(resolution).toBe(`${managedBin}/pi`);
+    expect(resolution).toBe(`${appDataNpm}\\pi.cmd`);
   });
 
   it("finds the Windows managed pi.cmd under the default agent directory", () => {

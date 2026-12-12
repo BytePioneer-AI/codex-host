@@ -107,13 +107,22 @@ describe("SQLite clone fidelity", () => {
   it("preserves source WAL locks when fingerprinting runs while a live clone is in flight", async () => {
     const f = await fixture();
     // Seed enough checkpointed B-tree pages that an unguarded external checkpoint + overwrite
-    // would corrupt an active read snapshot during backup().
+    // would corrupt an active read snapshot during backup(). Batch into one transaction so
+    // Windows NTFS does not pay 310 separate autocommit disk flushes before checkpointing.
+    const stages: Record<string, number> = {};
+    const stageStart = performance.now();
+    const markStage = (label: string) => {
+      stages[label] = Math.round(performance.now() - stageStart);
+    };
     const seed = f.source.prepare("INSERT INTO steps (idx, step_type, metadata) VALUES (?, 15, ?)");
+    f.source.exec("BEGIN");
     for (let index = 10; index < 320; index++) {
       seed.run(index, Buffer.alloc(600, index & 0xff));
     }
+    f.source.exec("COMMIT");
     f.source.exec("PRAGMA wal_checkpoint(TRUNCATE)");
     f.source.close();
+    markStage("seeded");
 
     const writer = spawn(
       process.execPath,
@@ -198,7 +207,13 @@ describe("SQLite clone fidelity", () => {
           }
         };
         const timer = setTimeout(() => {
-          settle(() => reject(new Error(`Timed out waiting for WAL writer token ${token}`)));
+          settle(() =>
+            reject(
+              new Error(
+                `Timed out waiting for WAL writer token ${token} (stages=${JSON.stringify(stages)})`,
+              ),
+            ),
+          );
         }, timeoutMs);
         timer.unref();
         waiters.add(check);
@@ -225,6 +240,7 @@ describe("SQLite clone fidelity", () => {
         const closedPromise = waitForToken("CLOSED");
         writer.stdin.write("RECYCLE\n");
         await closedPromise;
+        markStage("recycled");
 
         walPresentAfterRecycle = existsSync(`${f.file}-wal`);
         shmPresentAfterRecycle = existsSync(`${f.file}-shm`);
@@ -232,12 +248,14 @@ describe("SQLite clone fidelity", () => {
         const mutatedPromise = waitForToken("MUTATED");
         writer.stdin.write("MUTATE\n");
         await mutatedPromise;
+        markStage("mutated");
       }
       return originalOpen(...args);
     });
 
     try {
       await waitForToken("READY");
+      markStage("writerReady");
       expect(
         await cloneNativeConversationDb(f.sourceId, f.derivedId, 2, f.home, { activeTurnIndex: 2 }),
       ).toBe(true);

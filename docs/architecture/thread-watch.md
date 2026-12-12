@@ -24,7 +24,7 @@
 - [<会话标题>](thread://<id>?hostId=<encoded-host-id>): <结果>. <可选说明>
 ```
 
-- 链接标签使用观察期间读到的 Thread 标题；从未读到标题时使用 Thread ID。跨机监听配对 Peer（`remote-peer:<id>`）时链接自动带上 `?hostId=<encoded-host-id>`，Web 通知卡片按该 `hostId` 解析远端会话标题/图标并直达对应远端会话；本机监听保持无 query 的 `thread://<id>`。生成通知时，首个 ` · ` 后的整个后缀超过 20 个 Unicode 字符则保留前 20 个并加 `…`，短后缀及无分隔符的标题不变。该规则也适用于恢复后待投递的历史 watch，只改变通知字符串，不回写 Thread 标题或 watch 中持久化的完整标题。新委派的标题只有子任务名，见 [委派命名](delegation-titles.md)。Web 通知卡片仍优先显示目录中的当前标题，未载入目录时显示通知标签。
+- 链接标签使用观察期间读到的 Thread 标题；从未读到标题时使用 Thread ID。跨机监听配对 Peer（`remote-peer:<id>`）时链接自动带上 `?hostId=<encoded-host-id>`，Web 通知卡片按该 `hostId` 解析远端会话标题/图标并直达对应远端会话；本机监听保持无 query 的 `thread://<id>`。生成通知时，首个 `·` 后的整个后缀超过 20 个 Unicode 字符则保留前 20 个并加 `…`，短后缀及无分隔符的标题不变。该规则也适用于恢复后待投递的历史 watch，只改变通知字符串，不回写 Thread 标题或 watch 中持久化的完整标题。新委派的标题只有子任务名，见 [委派命名](delegation-titles.md)。Web 通知卡片仍优先显示目录中的当前标题，未载入目录时显示通知标签。
 - 说明只在需要时出现：`needsInput` 给出可直接执行的 `thread read` / `thread answer` 命令（跨机时携带 `thread://<id>?hostId=...` 引用），`timedOut` 提示重新注册，`unreadable` 附读取错误（本机 60 秒、远端 Peer 90 秒），`notFound` 说明 Thread 已不存在，重启导致的 `interrupted` 附重启说明。
 - 链接使用 Desktop 原生的会话引用形式 `[标题](thread://<id>)`，Desktop 将其显示为会话引用标签。链接不能带 title 属性（`[标题](thread://<id> "…")`），也不能用普通的 `codex://threads/<id>`，否则 Desktop 用户消息按原文显示。`codexhost thread read` 同样接受该形式。
 - 同一份原文给模型阅读，Web 解析后显示为通知卡片（见 [独立 Web](../product/standalone-web.md)）。不符合格式的文字（包括旧格式的历史通知）按普通用户消息显示。
@@ -63,13 +63,13 @@ EOF
 
 ## 结果
 
-| 结果 | 含义 |
-| --- | --- |
-| `completed` / `failed` / `interrupted` | Thread 停下时的终态 |
-| `needsInput` | Thread 尚非终态且有待回答的问题；通知给出问题请求 ID 与 Turn |
-| `timedOut` | 到期时 Thread 仍未停下；也覆盖 Harness 停止但没有报告的情况 |
-| `unreadable` | 连续 60 秒（远端 Peer 为 90 秒）读取失败，状态未知 |
-| `notFound` | Thread 已不存在 |
+| 结果                                   | 含义                                                         |
+| -------------------------------------- | ------------------------------------------------------------ |
+| `completed` / `failed` / `interrupted` | Thread 停下时的终态                                          |
+| `needsInput`                           | Thread 尚非终态且有待回答的问题；通知给出问题请求 ID 与 Turn |
+| `timedOut`                             | 到期时 Thread 仍未停下；也覆盖 Harness 停止但没有报告的情况  |
+| `unreadable`                           | 连续 60 秒（远端 Peer 为 90 秒）读取失败，状态未知           |
+| `notFound`                             | Thread 已不存在                                              |
 
 默认观察 29 分钟，`--timeout-ms` 可调整；到期报告 `timedOut`，需要继续等待时再注册一次。
 
@@ -96,7 +96,7 @@ Host 发出 `turn/completed` 时先应用群聊规则。普通对话按当时的
 - 接收 Thread 成功结束一轮时，如果仍在等被观察的 Thread 停下或提出问题，或信箱里还有消息、还有订阅通知待投递，就跳过这条“已回复”。待答问题的通知送达后，这条一次性 watch 就结束。所有等待和投递都结束后，接收 Thread 的最后一次回复照常通知。等待下游不会屏蔽接收 Thread 自己的“运行失败”。如果它的失败也会唤醒上游 Thread，则适用上一条。
 - 待授权和待回答仍按原规则通知。原生桌面壳、Web 在线通知、Web Push 和使用该管线的安卓客户端共用 Host 的判定。配对 Peer 由产生事件的 Host 标记，客户端无需查询 watch。
 
-Host 先保存投递状态，再尝试发送。接收方可能仍在运行，`send` 可以返回 `THREAD_BUSY`。保存或发送期间，接收方的“已回复”暂缓。发送成功后，Host 用 `send` 返回的 Turn ID 核对暂缓的提醒。ID 相符且接收方此时没有其他等待项时，Host 补发这轮提醒。接收方原来那一轮保持静默。投递清理之后才结束的轮次照常判定。
+Host 保存投递状态后，复核每条订阅的接收方和可投递状态。保存期间仍可重绑订阅，实际调用发送接口时才算在途。接收方可能仍在运行，`send` 可以返回 `THREAD_BUSY`。保存或发送期间，接收方的“已回复”暂缓。发送成功后，Host 用 `send` 返回的 Turn ID 核对本次发送期间暂缓的提醒。ID 相符且接收方此时没有其他等待项时，Host 补发这轮提醒。接收方原来那一轮保持静默。投递清理之后才结束的轮次照常判定。
 
 发送被拒、还会重试时，Host 丢弃本次尝试暂缓的接收方提醒，继续保留被观察方的补发记录。若确定永久送不到，接收方没有其他等待项时可补发其暂缓的提醒。发送结果未知时不补发。
 
@@ -133,10 +133,27 @@ Host 在当前进程内最多保留 512 条订阅与轮次通知的对应记录�
 - 状态为 `watching`、`pendingDelivery`（已观察到结果、等前任空闲）和 `undeliverable` 的都删除。再给出被观察 Thread 时只删这一对。
 - 别人发给前任的信箱消息保留，与 `thread cancel` 的规则相同。前任自己用 `--mailbox --watch true` 发出、尚未送达的消息（包括正在发送的）照常送达，只去掉送达后通知前任的那项登记，结果中记为 `afterDelivery`。
 - 已开始发送的通知撤不回，列在 `inFlight` 中，按原规则送达后清理。
-- 摘除在落盘前先从内存去掉该 watch（信箱消息则先去掉送达后登记），等待落盘期间的观察、投递和重复摘除都不会再保存或发送它；落盘失败时恢复原状并报错。
+- 普通 watch 摘除后立即停止投递，落盘失败时恢复原状并报错。信箱消息在清除后续登记成功落盘后才更新内存，已送达的收据随后清理。
 - `--notify` 必须写明，CLI 不用调用方补全，防止接任者误删自己的 watch。外部客户端通过 HTTP 省略 `notifyThreadId` 时删除通知自己的 watch，MCP `thread_unwatch` 只删除通知调用客户端的 watch。
 
-交接时先 `thread unwatch --notify <前任>`，再按需取消前任，最后对接手的每个子会话 `thread watch <子会话> --notify <接任者>` 并检查每次返回值：`alreadyTerminal` 先读取并处理结果，`alreadyNeedsInput` 先处理待回答问题（这两种情况都不会注册 watch，也不会再发通知）。
+手动更换通知对象时可先 `thread unwatch --notify <前任>`，再按需取消前任，最后对接手的每个子会话 `thread watch <子会话> --notify <接任者>` 并检查每次返回值：`alreadyTerminal` 先读取并处理结果，`alreadyNeedsInput` 先处理待回答问题（这两种情况都不会注册 watch，也不会再发通知）。
+
+## 交接承接
+
+[跨 Harness 上下文交接](cross-harness-handoff.md#活跃-watch-承接) 显式开启 `rebindWatches` 后，按订阅原 ID 和通知对象做条件更新：
+
+| 交接时的记录                                               | 去向                                                                        |
+| ---------------------------------------------------------- | --------------------------------------------------------------------------- |
+| 通知源 Thread 的 `watching` 或仍可投递的 `pendingDelivery` | 改为通知目标 Thread，保留观察对象、绝对期限、待送达的结果、问题和 Turn ID。 |
+| 已对源 Thread 开始投递的普通通知                           | 单列为 `inFlight`，由原投递路径处理。                                       |
+| 邮件的 `watchAfterDelivery.notifyThreadId` 为源 Thread     | 更新嵌套的通知对象，发件人、收件人、正文和观察期限随邮件保留。              |
+| 普通信箱邮件、`undeliverable` 历史记录                     | 保留原去向。                                                                |
+
+活跃的 `watch-all` 按集合 ID 整体承接。建目标期间刚结算的集合会等待守卫释放，再向新接收者投递一次汇总。已进入投递的集合保留原接收者，已过投递期限和终态缓存的集合维持原归属。保存成功后，目标 Thread 可以列出集合、读取快照和撤销集合，源 Thread 失去对该集合的操作权限。重启后使用集合记录中保存的接收者。
+
+同一 Runtime 内，源 Thread 的内存守卫从快照持续到交接结束。目标创建成功后，Host 串行保存此时仍活跃的订阅，包括建目标期间新登记的 watch。单条写入失败保留原通知对象。进程退出后，按每条 watch 已保存的通知对象恢复。
+
+信箱在正文确认送达时固定后续 watch 的绝对期限，等待交接与重启均计入观察时间。旧版收据缺少绝对期限时，从首次恢复该收据的时间计算。
 
 ## 被通知 Thread 的确定
 

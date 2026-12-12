@@ -197,6 +197,8 @@ const developmentOptions = {
   "ch-control-directory": { type: "string" },
   "no-auth": { type: "boolean", default: false },
   "dev-web-ui": { type: "string" },
+  "web-build-root": { type: "string" },
+  "tailscale-refresh-ms": { type: "string" },
 } as const;
 const { values } = parseArgs({
   options: {
@@ -481,6 +483,20 @@ const pushNotifications = chHost.realtime
     })
   : undefined;
 const devWebUi = resolveDevWebUi(values["dev-web-ui"], process.env[DEV_WEB_UI_ENV], RELEASE_WEB);
+const devBuildRoot =
+  !RELEASE_WEB && values["web-build-root"] !== undefined
+    ? resolve(values["web-build-root"])
+    : undefined;
+const tailscaleRefreshMs =
+  !RELEASE_WEB && values["tailscale-refresh-ms"] !== undefined
+    ? Number(values["tailscale-refresh-ms"])
+    : undefined;
+if (
+  tailscaleRefreshMs !== undefined &&
+  (!Number.isFinite(tailscaleRefreshMs) || tailscaleRefreshMs <= 0)
+) {
+  throw new Error("--tailscale-refresh-ms must be a positive number");
+}
 const assetOptions: WebAssetOptions =
   PACKED && devWebUi === undefined
     ? {
@@ -492,6 +508,9 @@ const assetOptions: WebAssetOptions =
       }
     : {
         repoRoot: devWebUi ?? resolve(REPO_ROOT, "apps/web-ui"),
+        ...(devBuildRoot !== undefined && devWebUi === undefined
+          ? { buildRoot: devBuildRoot }
+          : {}),
         plugins: CLIENT_PLUGINS,
         diskBackedBuiltins: devWebUi === undefined,
         globals: { ...CLIENT_GLOBALS, __CODEXHOST_DEV_WEB_UI__: devWebUi !== undefined },
@@ -1613,6 +1632,7 @@ server.listen(Number(values.port), values.host, async () => {
     accessTokens !== undefined && local
       ? startTailscaleTrustRefresh({
           port,
+          ...(tailscaleRefreshMs !== undefined ? { intervalMs: tailscaleRefreshMs } : {}),
           onTrustLoopback: (trusted) => {
             trust.trustLoopback = trusted;
           },

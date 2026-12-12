@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import type {
   PermissionRequest,
   PermissionRequestResult,
-  SessionConfig,
-} from "@github/copilot-sdk";
+  UserInputHandler,
+} from "@microsoft/copilot-sdk";
 import {
   validateHostInteractionResponse,
   type HarnessResult,
@@ -15,7 +15,6 @@ import { hostInteractionIdSchema, type HostTurnId } from "@codexhost/shared-cont
 import { failure } from "./errors.js";
 import { elicitationForm, type ElicitationContext, type ElicitationResult } from "./elicitation.js";
 
-type UserInputHandler = NonNullable<SessionConfig["onUserInputRequest"]>;
 type UserInputRequest = Parameters<UserInputHandler>[0];
 type UserInputResponse = Awaited<ReturnType<UserInputHandler>>;
 

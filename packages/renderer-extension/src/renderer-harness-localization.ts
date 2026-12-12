@@ -2,6 +2,7 @@ import {
   localizeHarnessPresentation,
   type HarnessCommandDescriptor,
   type HarnessPermissionMode,
+  type ThreadHandoffReturnErrorCode,
 } from "@codexhost/shared-contracts";
 
 import type { RendererSettingsLocale } from "./settings/localization.js";
@@ -45,6 +46,8 @@ export interface RendererHarnessMessages {
   readonly handbackOpen: string;
   readonly handbackUntitled: string;
   readonly handbackLoading: string;
+  readonly handbackRetry: string;
+  readonly handbackErrors: Readonly<Record<ThreadHandoffReturnErrorCode | "unknown", string>>;
   readonly handbackRebind: string;
   readonly handbackRebindWatches: string;
   readonly handbackWatchResult: (moved: number, inFlight: number, failed: number) => string;
@@ -96,6 +99,16 @@ const ENGLISH_HARNESS_MESSAGES: RendererHarnessMessages = Object.freeze({
   handbackOpen: "Open",
   handbackUntitled: "Untitled conversation",
   handbackLoading: "Loading preview…",
+  handbackRetry: "Retry",
+  handbackErrors: {
+    CONFLICT: "The conversation changed. Refresh the preview before confirming.",
+    THREAD_BUSY: "The conversation is busy. Try again shortly.",
+    THREAD_NOT_FOUND: "A conversation could not be found. Reopen the conversation.",
+    INVALID_ARGUMENT:
+      "The current conversation or selected range cannot be handed back. Refresh the preview.",
+    UNSUPPORTED: "This Host or agent does not support this handback.",
+    unknown: "Unable to confirm the handback status. Try again.",
+  },
   handbackRebind: "Restore group member seats",
   handbackRebindWatches: "Also move running child-task notifications here",
   handbackWatchResult: (moved: number, inFlight: number, failed: number) =>
@@ -155,6 +168,15 @@ const CHINESE_HARNESS_MESSAGES: RendererHarnessMessages = Object.freeze({
   handbackOpen: "打开",
   handbackUntitled: "未命名对话",
   handbackLoading: "正在读取预览…",
+  handbackRetry: "重试",
+  handbackErrors: {
+    CONFLICT: "对话进展已变化，请重新读取预览后再确认。",
+    THREAD_BUSY: "对话正在处理其他操作，请稍后重试。",
+    THREAD_NOT_FOUND: "找不到要交回的对话，请重新打开会话。",
+    INVALID_ARGUMENT: "当前对话或所选范围无法交回，请重新查看预览。",
+    UNSUPPORTED: "当前宿主或智能体不支持这项交回操作。",
+    unknown: "暂时无法确认交回状态，请重试。",
+  },
   handbackRebind: "同步换回群聊成员座位",
   handbackRebindWatches: "同时把仍在运行的子任务通知转给此对话",
   handbackWatchResult: (moved: number, inFlight: number, failed: number) =>

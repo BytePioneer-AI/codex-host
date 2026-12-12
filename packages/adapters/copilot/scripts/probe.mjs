@@ -1,7 +1,7 @@
 import { fork } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-// SDK 1.0.25 forwards native stderr. Only allowlisted results cross this probe's IPC boundary.
+// SDK 2.0.11 forwards native stderr. Only allowlisted results cross this probe's IPC boundary.
 if (!process.argv.includes("--worker")) {
   const child = fork(fileURLToPath(import.meta.url), [...process.argv.slice(2), "--worker"], {
     stdio: ["ignore", "ignore", "ignore", "ipc"],
@@ -55,7 +55,7 @@ if (!process.argv.includes("--worker")) {
     const after = (await client.listSessions()).map(({ sessionId }) => sessionId).sort();
     result = {
       status: "queried",
-      sdkVersion: "1.0.25",
+      sdkVersion: "2.0.11",
       cliVersion: status.version,
       protocolVersion: status.protocolVersion,
       platform: process.platform,

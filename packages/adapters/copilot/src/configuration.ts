@@ -1,4 +1,4 @@
-import type { CopilotClient, CopilotSession, GetAuthStatusResponse } from "@github/copilot-sdk";
+import type { CopilotClient, CopilotSession, GetAuthStatusResponse } from "@microsoft/copilot-sdk";
 import { z } from "zod";
 import { bounded, CopilotOperationError } from "./errors.js";
 import {
@@ -25,12 +25,31 @@ export function normalizeStoredCopilotModelRef(
   return normalizeLegacyBase64ModelRef(ref, catalog, "");
 }
 
-const modelSchema = z.object({
-  id: z.string().min(1),
-  name: z.string().min(1),
-  supportedReasoningEfforts: z.array(z.string().min(1)).optional(),
-  policy: z.object({ state: z.string() }).optional(),
-});
+const reasoningEffortsSchema = z.array(z.string().min(1));
+const modelSchema = z
+  .object({
+    id: z.string().min(1),
+    name: z.string().min(1),
+    supportedReasoningEfforts: reasoningEffortsSchema.optional(),
+    capabilities: z
+      .object({
+        supports: z
+          .object({
+            reasoning_effort: z.unknown().optional(),
+          })
+          .optional(),
+      })
+      .optional(),
+    policy: z.object({ state: z.string() }).optional(),
+  })
+  .transform(({ capabilities, supportedReasoningEfforts, ...rest }) => {
+    const fallback = reasoningEffortsSchema.safeParse(capabilities?.supports?.reasoning_effort);
+    const efforts = supportedReasoningEfforts ?? (fallback.success ? fallback.data : undefined);
+    return {
+      ...rest,
+      ...(efforts ? { supportedReasoningEfforts: efforts } : {}),
+    };
+  });
 export type CopilotModel = z.infer<typeof modelSchema>;
 
 /** Auto is the native Copilot routing choice, not a concrete model or an effort tier. */

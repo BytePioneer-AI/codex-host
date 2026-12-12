@@ -7,6 +7,7 @@ import type {
   DelegationThreadSnapshot,
   DelegationThreadStatus,
   ThreadWatchAllInput,
+  ThreadSendInput,
   DelegationControlApi,
 } from "../src/delegation-types.js";
 function state(
@@ -32,7 +33,7 @@ function setup(options: ConstructorParameters<typeof DelegationWatchService>[1] 
   const read = vi.fn(
     async ({ threadId }: { threadId: string }) => pages.get(threadId) ?? state(threadId),
   );
-  const send = vi.fn(async (_input: { message: string }) => ({}));
+  const send = vi.fn(async (_input: ThreadSendInput) => ({}));
   const service = new DelegationWatchService(
     { read, send } as Pick<DelegationControlApi, "read" | "send">,
     { pollIntervalMs: 20, ...options },
@@ -209,6 +210,90 @@ it("hands back a running watch-all once per receiver and sends one summary to ea
     expect(send).toHaveBeenCalledTimes(2);
   } finally {
     runtime.service.close();
+  }
+});
+
+it.each([
+  [
+    "clears the suppressed member fallback when the handback copy delivers and the original expires",
+    "delivered",
+  ],
+  [
+    "restores the suppressed member once when the handback copy fails and the original expires",
+    "undeliverable",
+  ],
+] as const)("%s", async (_name, copyState) => {
+  const { service, register, pages, send } = setup();
+  const notify = vi.fn();
+  try {
+    const original = await register({
+      notifyThreadId: "b",
+      members: [{ threadId: "c" }, { threadId: "d" }],
+    });
+    expect(service.suppressesTurnNotification("c", "t", "completed", notify)).toBe(true);
+    pages.set("c", state("c", "completed"));
+    await vi.advanceTimersByTimeAsync(25);
+    await service.handoffNotifications("b", "a", ["d"]);
+    const copy = (await service.watches("a")).watchSets![0]!;
+
+    send.mockImplementation(async ({ threadId }) => {
+      if (threadId === "b") throw new DelegationControlError("THREAD_BUSY", "Receiver is busy");
+      if (copyState === "undeliverable")
+        throw new DelegationControlError("THREAD_NOT_FOUND", "Receiver is unavailable");
+      return {};
+    });
+    pages.set("d", state("d", "completed"));
+    await vi.advanceTimersByTimeAsync(65);
+    expect(await service.getWatchSetSnapshot(copy)).toMatchObject({
+      deliveryState: copyState,
+      reason: "allCompleted",
+    });
+    const pending = await service.getWatchSetSnapshot(original);
+    expect(pending.deliveryState).toBe("pendingDelivery");
+    expect(notify).not.toHaveBeenCalled();
+
+    vi.setSystemTime(pending.deliveryDeadline!);
+    await vi.advanceTimersByTimeAsync(25);
+    expect(await service.getWatchSetSnapshot(original)).toMatchObject({
+      deliveryState: "undeliverable",
+    });
+    expect(notify.mock.calls).toEqual(copyState === "delivered" ? [] : [["c", "t", "completed"]]);
+  } finally {
+    service.close();
+  }
+});
+
+it("shares only covered member fallbacks that fit the remaining ownership budget", async () => {
+  const { service, register, pages, send } = setup();
+  const notifyReceiver = vi.fn();
+  try {
+    await register({ notifyThreadId: "b", members: [{ threadId: "c" }] });
+    await service.watch({ threadId: "b", notifyThreadId: "observer", timeoutMs: 1_000 });
+    expect(service.suppressesTurnNotification("b", "t", "completed", notifyReceiver)).toBe(true);
+
+    let restored = 0;
+    const journals = Array.from({ length: 1024 }, () => () => {
+      restored++;
+    });
+    const held = journals.filter((notify) =>
+      service.suppressesTurnNotification("c", "t", "completed", notify),
+    );
+    expect(held.length).toBeGreaterThan(1);
+    expect(held.length).toBeLessThan(journals.length);
+    // Removing the independent watch frees one slot. B's own Turn is not in A's summary.
+    await service.unwatch({ threadId: "b", notifyThreadId: "observer" });
+    await service.handoffNotifications("b", "a", ["c"]);
+    send.mockImplementation(async ({ threadId }) => {
+      if (threadId === "b")
+        throw new DelegationControlError("THREAD_NOT_FOUND", "Receiver is unavailable");
+      return {};
+    });
+    pages.set("c", state("c", "completed"));
+    await vi.advanceTimersByTimeAsync(65);
+    expect(notifyReceiver.mock.calls).toEqual([["b", "t", "completed"]]);
+    expect(restored).toBe(held.length - 1);
+  } finally {
+    service.close();
   }
 });
 

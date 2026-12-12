@@ -38,6 +38,18 @@ export class SuppressedWatchTurns {
     return true;
   }
 
+  share(from: PersistedWatchSet, to: PersistedWatchSet): void {
+    for (const turn of this.#turns) {
+      // At capacity, keep the original fallback even if that can produce a duplicate.
+      if (this.#associations >= MAX_ASSOCIATIONS) break;
+      // The copy covers the same members, but not the original receiver's own Turns.
+      if (turn.threadId === from.notifyThreadId || !turn.owners.has(from) || turn.owners.has(to))
+        continue;
+      turn.owners.add(to);
+      this.#associations++;
+    }
+  }
+
   finish(owner: Owner, outcome: "delivered" | "unknown" | "permanent" | "removed"): void {
     for (const turn of this.#turns) {
       if (!turn.owners.delete(owner)) continue;

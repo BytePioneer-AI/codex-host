@@ -664,6 +664,7 @@ export class DelegationWatchService {
       const barrier: Barrier = { record: copy };
       targetOrigins.add(origin);
       this.#sets.set(copy.watchSetId, barrier);
+      this.#suppressedTurns.share(record, copy);
       // Keep each active observation's restart grace and pinned-history cursor.
       for (const row of this.#watches) {
         if (row.barrier !== source || !row.member) continue;

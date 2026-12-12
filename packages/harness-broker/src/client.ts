@@ -365,15 +365,17 @@ class BrokerConnection {
     }
     const connection = new BrokerConnection(descriptor, socket);
     const hello = connection.#waitForHello();
-    await writeBrokerFrame(socket, {
-      version: HARNESS_BROKER_PROTOCOL_VERSION,
-      generation: descriptor.generation,
-      sequence: 1,
-      kind: "hello",
-      token: descriptor.token,
-      maxResponseBytes: HARNESS_BROKER_MAX_RESPONSE_BYTES,
-    });
-    await hello;
+    await Promise.all([
+      hello,
+      writeBrokerFrame(socket, {
+        version: HARNESS_BROKER_PROTOCOL_VERSION,
+        generation: descriptor.generation,
+        sequence: 1,
+        kind: "hello",
+        token: descriptor.token,
+        maxResponseBytes: HARNESS_BROKER_MAX_RESPONSE_BYTES,
+      }),
+    ]);
     return connection;
   }
 
@@ -446,6 +448,9 @@ class BrokerConnection {
       }, timeoutMs);
       this.#pending.set(id, { resolve, reject, timeout });
     });
+    // A disconnect can reject the response before the socket write callback runs.
+    // Observe it now, but return the original promise so the caller still sees the error.
+    response.catch(() => undefined);
     try {
       await writeBrokerFrame(this.#socket, {
         version: HARNESS_BROKER_PROTOCOL_VERSION,
@@ -460,7 +465,6 @@ class BrokerConnection {
       const pending = this.#pending.get(id);
       if (pending) clearTimeout(pending.timeout);
       this.#pending.delete(id);
-      response.catch(() => undefined);
       throw new BrokerRequestNotDeliveredError(
         error instanceof Error ? error.message : String(error),
       );

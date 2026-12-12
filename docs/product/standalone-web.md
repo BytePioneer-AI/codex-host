@@ -820,9 +820,12 @@ Composer 模型入口采用 Codex-CH 式嵌套选择：主卡直接列出当前 
 npm run typecheck
 npm run test:shared-host
 npm run test:web
+npm run build:web:ui && npm run test:web:bundle
 npm run test:web:distribution
 npm run test:sidebar --workspace=@deepseek-ai/dsh-client-ui-workspace
 ```
+
+`test:web` 使用轻量静态壳启动真实 HTTP 服务，不要求提前构建前端。独立的 CI 产物验收使用 `build:web:ui` 的输出，检查入口、资源完整性清单、设置脚本 SRI、Brotli/gzip 副本，以及发行打包是否完整保留这些文件。`test:web:distribution` 还覆盖带原生 Launcher 的打包与部署，运行前需构建 Web、插件及 Launcher。
 
 服务端测试使用假 Harness、模拟 CH Host/CDP 与临时数据，不提交真实模型请求。`test:shared-host` 另使用真实原生 Launcher/Node 进程及模拟 Codex 协议，隔离 HOME/Codex home/data，验证顺序启动复用、前台退出、原生参数保留、正常停止后的子进程清理及不重发；发行检查覆盖认证 Web-only 自动启动与晚到客户端。模拟协议与 macOS 本地执行不等于真实 Codex、所有 Harness 或其他 OS 已验收。共享来源检查覆盖 canonical 身份、已有 GUI 历史、Web 创建、自动目录分组和不新增会话文件；真实环境仅进行目录/元数据和页面只读检查。浏览器检查覆盖手机尺寸的设置、主题持久化、发送、断网重连和历史恢复；发行检查覆盖仓库外运行、插件资源和隔离启动参数。官方通道的配置、交互和只读历史回退由仓库 Vitest 配置定向验证。
 

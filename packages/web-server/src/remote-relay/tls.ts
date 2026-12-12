@@ -18,6 +18,8 @@ import { HTTP_KEEP_ALIVE_TIMEOUT } from "../http-server.ts";
 
 /** Bound how long a half-closed relay stream waits for peer EOF after all response bytes flush. */
 const HALF_CLOSE_TIMEOUT_MS = 15_000;
+/** Shared deadline for reading ClientHello and completing the server-side TLS handshake. */
+export const RELAY_TLS_HANDSHAKE_TIMEOUT_MS = 10_000;
 
 /**
  * Bridges an outer HTTP/2 relay stream to Node's TLS server without letting a normal TLS socket
@@ -227,6 +229,7 @@ export class RelayTls {
     private readonly server: Server,
     private readonly trust: RequestTrust,
     private readonly halfCloseTimeoutMs = HALF_CLOSE_TIMEOUT_MS,
+    private readonly handshakeTimeoutMs = RELAY_TLS_HANDSHAKE_TIMEOUT_MS,
   ) {}
 
   get available(): boolean {
@@ -253,7 +256,7 @@ export class RelayTls {
   }
 
   accept(stream: ServerHttp2Stream, request: IncomingHttpHeaders, hostname: string): void {
-    const deadline = setTimeout(() => stream.destroy(), 10_000);
+    const deadline = setTimeout(() => stream.destroy(), this.handshakeTimeoutMs);
     stream.once("close", () => clearTimeout(deadline));
     void readClientHello(stream)
       .then(({ servername, alpn }) => {

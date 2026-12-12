@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { generateKeyPairSync, X509Certificate } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { it, type TestContext } from "node:test";
 import * as acme from "acme-client";
 import {
+  ACME_REQUEST_TIMEOUT_MS,
   AcmeRound,
   acmeDirectory,
   certificateKey,
@@ -41,7 +43,7 @@ const notBefore = Date.parse(x509.validFrom);
 const notAfter = Date.parse(x509.validTo);
 const nowInValidity = notBefore + 100_000;
 
-function fixture(t: TestContext, now = () => nowInValidity) {
+function fixture(t: TestContext, now = () => nowInValidity, requestTimeoutMs?: number) {
   const data = relayData(t);
   const tls = new RelayTls(createServer(), new RequestTrust(undefined));
   const manager = new Certificates(
@@ -50,6 +52,7 @@ function fixture(t: TestContext, now = () => nowInValidity) {
     () => {},
     now,
     () => 0,
+    requestTimeoutMs,
   );
   t.after(() => manager.stop());
   const record = (fields: Partial<CertificateRecord> = {}): CertificateRecord => ({
@@ -323,13 +326,28 @@ it("late old responses cannot alter a new round's errors or persisted waits", as
 
 it(
   "a real 30-second request timeout is a network failure without library retry",
-  { timeout: 40_000 },
+  { timeout: 10_000 },
   async (t) => {
-    const server = await acmeServer(t, () => true);
-    const f = fixture(t, Date.now);
+    let stall = false;
+    const server = await acmeServer(t, () => stall, { keepAlive: true });
+    const f = fixture(t, Date.now, 500);
+    f.seedKey();
+    certificateKey(f.data, "acme-account.pem");
+    // Warm the TLS socket and acme-client initialization first so the short timeout budget
+    // only measures the stalled ACME HTTP request itself, never cold TLS setup on busy CI.
+    const warm = await acme.axios.get(server.directory);
+    assert.equal(warm.status, 200);
     assert.equal(acme.axios.defaults.timeout, 30_000);
+    assert.equal(ACME_REQUEST_TIMEOUT_MS, 30_000);
+    server.requests.length = 0;
+    stall = true;
     f.manager.start(hostname, host);
-    await until(() => !f.manager.state.issuing, 35_000);
+    await until(() => server.requests.length === 1, 5_000);
+    const stalledResponse = server.requests[0]!.response;
+    if (!stalledResponse.closed && !stalledResponse.destroyed) {
+      await once(stalledResponse, "close");
+    }
+    await until(() => !f.manager.state.issuing, 5_000);
     assert.equal(server.requests.length, 1);
     assert.equal(f.read().detail, undefined);
     assert.equal(f.manager.state.failure?.detail, undefined);

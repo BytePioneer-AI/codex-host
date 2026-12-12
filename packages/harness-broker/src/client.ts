@@ -365,14 +365,21 @@ class BrokerConnection {
     }
     const connection = new BrokerConnection(descriptor, socket);
     const hello = connection.#waitForHello();
-    await writeBrokerFrame(socket, {
-      version: HARNESS_BROKER_PROTOCOL_VERSION,
-      generation: descriptor.generation,
-      sequence: 1,
-      kind: "hello",
-      token: descriptor.token,
-      maxResponseBytes: HARNESS_BROKER_MAX_RESPONSE_BYTES,
-    });
+    // Own any early close/error rejection while writeBrokerFrame is still in flight.
+    hello.catch(() => undefined);
+    try {
+      await writeBrokerFrame(socket, {
+        version: HARNESS_BROKER_PROTOCOL_VERSION,
+        generation: descriptor.generation,
+        sequence: 1,
+        kind: "hello",
+        token: descriptor.token,
+        maxResponseBytes: HARNESS_BROKER_MAX_RESPONSE_BYTES,
+      });
+    } catch (error) {
+      connection.close();
+      throw error;
+    }
     await hello;
     return connection;
   }
@@ -446,6 +453,9 @@ class BrokerConnection {
       }, timeoutMs);
       this.#pending.set(id, { resolve, reject, timeout });
     });
+    // On Windows named pipes, the server can read the frame and close() can reject
+    // `response` before the write completion callback returns `response` to the caller.
+    response.catch(() => undefined);
     try {
       await writeBrokerFrame(this.#socket, {
         version: HARNESS_BROKER_PROTOCOL_VERSION,
@@ -460,7 +470,6 @@ class BrokerConnection {
       const pending = this.#pending.get(id);
       if (pending) clearTimeout(pending.timeout);
       this.#pending.delete(id);
-      response.catch(() => undefined);
       throw new BrokerRequestNotDeliveredError(
         error instanceof Error ? error.message : String(error),
       );
@@ -1020,6 +1029,7 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
           // disconnect may have created a native Session, so it is reported, not repeated.
           if (
             attempt > 0 ||
+            this.#closed ||
             !(
               error instanceof BrokerRetiringError ||
               error instanceof BrokerRequestNotDeliveredError
@@ -1091,7 +1101,7 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
           error instanceof BrokerRetiringError ||
           error instanceof BrokerRequestNotDeliveredError ||
           (idempotent && connection.closed);
-        if (attempt > 0 || !retryable) throw error;
+        if (attempt > 0 || !retryable || this.#closed) throw error;
         this.#connection = null;
       }
     }

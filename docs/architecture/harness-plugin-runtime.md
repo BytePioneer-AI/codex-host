@@ -105,7 +105,7 @@ Desktop / CH 的公开插件目录、外部 Harness 路由、Broker 和会话导
 - 命令目录由可选的静态 `HarnessAdapter.commandCatalog` 声明，通过 `codexhost/harness/commands/inspect` 查询；读取目录不检查原生运行时、不连接原生服务、不创建或恢复 Session。未声明时返回空目录，不通过启动会话回退发现。执行仍走 `session.commands`。
 - Host 按 Harness 缓存无工作目录限制的可用性检查结果，启动后可先响应 12 小时内的磁盘记录，再在后台以 Adapter `refresh` 复查（绕过 Adapter 自身缓存）；超过 12 小时的过期记录同样以 `refresh` 重新检查。探测结果在当前进程中可直接复用 5 秒。磁盘只保留就绪结果和不可重试的失败。Adapter 返回可重试的失败时，Host 移除原有磁盘记录，该失败仅在 5 秒内从内存返回；后台复查抛错时移除缓存条目。显式刷新和交互式凭据访问等待实时结果，并取代同一 Harness 的旧探测对缓存的更新权；只有最新探测可写入缓存。带工作目录的检查不缓存，但同样合并在途探测并受并发和超时约束。
 - 缓存实例同时是探测的所有者，同一进程内的所有 Host 连接共用：同一 Harness 与工作目录的在途探测只运行一次，缓存答案改变或被移除时向每个连接发送 `codexhost/harness/inspection/changed`（客户端通道与 Desktop JSON-RPC 通知各一条）。比较时忽略失败结果的耗时、stderr 等易变诊断。
-- 进程内同时运行最多 4 个可用性探测。15 秒预算从探测取得并发名额后开始计算，排队时间不计入。超出预算时调用方得到可重试的 `timeout`，探测随即归还名额但继续运行；之后重复的请求加入该探测；探测结束后其结果仍按上述规则写入缓存，并且无论答案是否改变都通知客户端重新读取。
+- 进程内同时运行最多 4 个可用性探测。Host 默认使用 15 秒，缓存实例可显式设置探测上限。Adapter 声明 `availabilityTimeoutMs` 时使用声明值，若实例也设置了上限则取两者中较短的值。broker 请求同样默认等待 15 秒，插件可为 availability inspection 单独声明请求预算，代理向 Host 声明的预算包含额外的连接时间。预算从探测取得并发名额后开始计算，排队时间不计入。超出预算时调用方得到可重试的 `timeout`，探测随即归还名额但继续运行；之后重复的请求沿用同一次探测的预算；探测结束后其结果仍按上述规则写入缓存，并且无论答案是否改变都通知客户端重新读取。
 - 冷外部 Thread 的被动 `codexhost/thread/inspect` 最多等待 400 毫秒获取 Harness 历史能力。超时先返回保守的历史能力，后台获取到能力后通知客户端重新读取。Desktop 与 Web 的 Fork、Web 的编辑最后一条消息等需要确定能力的调用带 `awaitHistoryCapabilities: true`，等待实际查询结果而不使用保守回退；仅当旧版 Host 以 -32602 拒绝该参数时去掉参数重试一次，其他错误照常返回。
 
 入口导出 [`HarnessPluginModule`](../../packages/harness-adapter/src/plugin.ts) 定义的工厂，不通过模块全局副作用注册：

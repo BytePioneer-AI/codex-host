@@ -389,6 +389,7 @@ export function filterSessionsByHostScope<T extends SessionFilterInput>(
 export function filterThreadSectionsByHostScope<
   T extends {
     readonly id: string;
+    readonly hostId?: string;
     readonly threadIds: readonly SessionId[];
     readonly workspaceIds?: readonly string[];
   },
@@ -406,8 +407,12 @@ export function filterThreadSectionsByHostScope<
   },
 ): T[] {
   const effective = reconcileHostScopeFilter(state, workspaces);
-  if (visibleSessionIds === null) return [...sections];
   const includesLocalHost = effective.selectedHost === "all" || effective.selectedHost === "local";
+  const owned =
+    effective.selectedHost === "all"
+      ? sections
+      : sections.filter((section) => (section.hostId ?? "local") === effective.selectedHost);
+  if (visibleSessionIds === null) return [...owned];
   const narrowed = !includesLocalHost
     ? true
     : effective.selectedHost === "local"
@@ -415,12 +420,12 @@ export function filterThreadSectionsByHostScope<
       : deriveAvailableHosts(workspaces).some(
           (host) => effective.perHost[host.key]?.mode === "selected",
         );
-  if (!narrowed) return [...sections];
+  if (!narrowed) return [...owned];
   const pinned = options?.pinnedSessionIds;
   const archived = options?.archivedSessionIds;
   const archivedFilter = options?.archivedFilter;
   const visibleWorkspaces = options?.visibleWorkspaceIds;
-  return sections.filter((section) => {
+  return owned.filter((section) => {
     const isEmptySection =
       section.threadIds.length === 0 && (section.workspaceIds?.length ?? 0) === 0;
     if (isEmptySection) return includesLocalHost;

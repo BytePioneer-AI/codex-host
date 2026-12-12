@@ -9,6 +9,7 @@ import {
   desktopProjectPathKey,
   harnessIdSchema,
   projectHarnessSelectionSchema,
+  remotePeerHostIdSchema,
   type ClientThreadSectionAppearance,
   type ProjectHarnessSelection,
   type ThreadCatalogReadParams,
@@ -251,6 +252,8 @@ export interface ThreadSectionView {
   id: string;
   name: string;
   threadIds: string[];
+  /** Owning Peer Host for a read-only remote section; omitted for local Host sections. */
+  hostId?: string;
   appearance?: ClientThreadSectionAppearance;
   /** Omitted when the section contains no registered project. */
   workspaceIds?: string[];
@@ -330,6 +333,7 @@ export class Workspaces {
   private nativeRootOwners: ReadonlyMap<string, { path: string; projectId: string }> = new Map();
   private legacyAssignments: Readonly<Record<string, string>> = {};
   private readonly followers = new Map<StreamSink, boolean>();
+  private readonly remoteThreadSections = new Map<string, ThreadSectionView[]>();
   private referenceGroups: Map<string, string | undefined> | undefined;
   private referenceProjectless: ReadonlySet<string> = new Set();
   private referencePins: string[] | undefined;
@@ -359,6 +363,25 @@ export class Workspaces {
         workspaceIds: nextOrder,
       });
     this.publishPinnedWorkspaces();
+  }
+
+  /** Replace one Peer Host's read-only native sections without changing local section ownership. */
+  setRemoteThreadSections(
+    hostId: string,
+    sections: ReadonlyArray<Omit<ThreadSectionView, "hostId" | "workspaceIds">> | undefined,
+  ): void {
+    remotePeerHostIdSchema.parse(hostId);
+    const next = (sections ?? []).map((section) => ({ ...section, hostId }));
+    const previous = this.remoteThreadSections.get(hostId) ?? [];
+    if (JSON.stringify(previous) === JSON.stringify(next)) return;
+    if (next.length) this.remoteThreadSections.set(hostId, next);
+    else this.remoteThreadSections.delete(hostId);
+    this.publishProjectSections();
+  }
+
+  removeRemoteThreadSections(hostId: string): void {
+    if (!this.remoteThreadSections.delete(hostId)) return;
+    this.publishProjectSections();
   }
 
   /** Remove persisted sidebar order and pin overrides belonging to a permanently removed remote host. */
@@ -788,7 +811,9 @@ export class Workspaces {
   private referenceSectionWorkspaceIdsDirty = false;
 
   hasThreadSection(id: string): boolean {
-    return this.referenceThreadSections.some((section) => section.id === id);
+    return this.referenceThreadSections.some(
+      (section) => section.id === id && section.hostId === undefined,
+    );
   }
 
   sectionMemberIds(): Set<string> {
@@ -934,13 +959,19 @@ export class Workspaces {
   }
 
   private publishProjectSections(): void {
-    const official = this.officialThreadSections ?? [];
+    const official = [
+      ...(this.officialThreadSections ?? []),
+      ...[...this.remoteThreadSections.entries()]
+        .sort(([left], [right]) => left.localeCompare(right))
+        .flatMap(([, sections]) => sections),
+    ];
     const overrides = this.nativeWorkspaces ? this.state.projectSectionOverrides : undefined;
     const order = this.nativeWorkspaces ? this.state.projectSectionOrder : undefined;
     const next =
       !overrides && !order
         ? official
         : official.map(({ workspaceIds, ...section }) => {
+            if (section.hostId !== undefined) return section;
             const ids = (workspaceIds ?? []).filter(
               (id) => !overrides || !Object.hasOwn(overrides, id),
             );
@@ -970,7 +1001,11 @@ export class Workspaces {
           return legacySection;
         })
       : next;
-    const projected = threadSectionsV1 ? next : legacy;
+    const projected = threadSectionsV1
+      ? next
+      : legacy.map((section, index) =>
+          section.hostId === undefined ? section : (next[index] ?? section),
+        );
     if (
       threadSectionsV1 === this.referenceThreadSectionsV1 &&
       JSON.stringify(projected) === JSON.stringify(this.referenceThreadSections)

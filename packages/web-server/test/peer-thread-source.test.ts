@@ -53,6 +53,55 @@ function makeFakeTransport(
   };
 }
 
+it("reads a complete custom-section snapshot from its Peer Host", async (t) => {
+  const calls: Array<{ method: unknown; params: unknown }> = [];
+  const source = new PeerThreadSource({
+    hostId: "remote-peer:sections",
+    host: new PeerChHostClient(
+      makeFakeTransport((_route, body) => {
+        calls.push({ method: body.method, params: body.params });
+        return {
+          threadSectionsV1: true,
+          sections: [
+            { id: "section-1", name: "Remote", appearance: null, threads: [{ id: "t-1" }] },
+          ],
+        };
+      }, "sections-epoch").transport,
+    ),
+    onCatalogChanged: () => {},
+    onThreadChanged: () => {},
+    onConnection: () => {},
+  });
+  t.after(() => source.close());
+
+  const snapshot = await source.readThreadSections();
+  assert.deepEqual(calls, [
+    {
+      method: "codexhost/thread/sections/list",
+      params: { threadSectionsV1: true, requireComplete: true },
+    },
+  ]);
+  assert.deepEqual(
+    snapshot.sections.map(({ id, name }) => ({ id, name })),
+    [{ id: "section-1", name: "Remote" }],
+  );
+});
+
+it("rejects incomplete Peer section snapshots instead of replacing confirmed state", async (t) => {
+  const source = new PeerThreadSource({
+    hostId: "remote-peer:incomplete-sections",
+    host: new PeerChHostClient(
+      makeFakeTransport(() => ({ complete: false, sections: [] }), "sections-epoch").transport,
+    ),
+    onCatalogChanged: () => {},
+    onThreadChanged: () => {},
+    onConnection: () => {},
+  });
+  t.after(() => source.close());
+
+  await assert.rejects(source.readThreadSections(), { code: "remote/sections-incomplete" });
+});
+
 it("paginates catalog/read, supplements tree ancestors, and enforces cursor progress and 100-page cap", async (t) => {
   const { transport } = makeFakeTransport((_route, body) => {
     const method = body.method;
@@ -1091,3 +1140,43 @@ it("reads and mutates remote pins, preserves newer writes across in-flight lists
   assert.deepEqual(recovered.pinnedIds, ["t2"]);
   assert.equal(listPinsCalls, callsBeforeUnavailable + 2);
 });
+
+for (const signal of ["projects-changed", "hello"] as const) {
+  it(`refreshes Peer sections coalesced with ${signal}`, async (t) => {
+    const epoch = "coalesced-sections";
+    const fake = makeFakeTransport(
+      (_route, body) =>
+        body.method === "codexhost/thread/tree/read"
+          ? { parents: {} }
+          : { threads: [], ownership: [], archivedThreadIds: [], officialCursor: { live: null } },
+      epoch,
+    );
+    let sections = 0;
+    let catalog = 0;
+    const source = new PeerThreadSource({
+      hostId: "remote-peer:coalesced",
+      host: new PeerChHostClient(fake.transport),
+      onCatalogChanged: () => {
+        catalog++;
+      },
+      onSectionsChanged: () => {
+        sections++;
+      },
+      onThreadChanged: () => {},
+      onConnection: () => {},
+    });
+    t.after(() => source.close());
+    if (signal === "hello") await source.listThreads();
+    fake.emit({ type: "connection", online: true });
+    const cursor = { epoch, sequence: 1 };
+    fake.emit(
+      signal === "hello"
+        ? { type: "hello", version: 1, cursor, reset: false }
+        : { type: "projects-changed", cursor },
+    );
+    fake.emit({ type: "sections-changed", cursor: { epoch, sequence: 2 } });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(sections, 1);
+    assert.equal(catalog, signal === "hello" ? 0 : 1);
+  });
+}

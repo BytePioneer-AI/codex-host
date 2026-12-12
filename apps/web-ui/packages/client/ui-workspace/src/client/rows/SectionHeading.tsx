@@ -25,6 +25,8 @@ export interface SectionAction {
 export interface SectionHeadingProps {
   /** Section name, also the row's accessible name while foldable. */
   label: string;
+  /** Optional additional identity context for the accessible section name. */
+  ariaLabel?: string;
   /** Leading glyph, if the section carries one. */
   icon?: ReactNode;
   /** Whether the section's rows show; absent renders a static label. */
@@ -55,6 +57,7 @@ export interface SectionHeadingProps {
  */
 export function SectionHeading({
   label,
+  ariaLabel,
   icon,
   expanded,
   onToggle,
@@ -124,7 +127,7 @@ export function SectionHeading({
       tabIndex={-1}
       data-row-key={rowKey}
       data-section-drop-target={dropTarget || undefined}
-      aria-label={label}
+      aria-label={ariaLabel ?? label}
       data-project-drop-active={activeProjectDrop?.active || undefined}
       onDragOver={
         activeProjectDrop

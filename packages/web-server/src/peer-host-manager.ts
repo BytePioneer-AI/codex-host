@@ -170,6 +170,7 @@ export class PeerHostManager {
   onThreadConfigurationChanged?: (hostId: string, threadId: string) => void;
   onUsageChanged?: (hostId: string, threadId: string) => void;
   onCatalogInspectionChanged?: (hostId: string) => void;
+  onSectionsChanged?: (hostId: string) => void | Promise<void>;
   onSkillsChanged?: (hostId: string) => void;
   onConnection?: (hostId: string, online: boolean) => void;
   onReset?: (hostId: string, epoch: string, full: boolean) => void;
@@ -441,6 +442,7 @@ export class PeerHostManager {
           this.onThreadConfigurationChanged?.(next.hostId, threadId),
         onUsageChanged: (threadId) => this.onUsageChanged?.(next.hostId, threadId),
         onCatalogInspectionChanged: () => this.onCatalogInspectionChanged?.(next.hostId),
+        onSectionsChanged: () => this.onSectionsChanged?.(next.hostId),
         onSkillsChanged: () => this.onSkillsChanged?.(next.hostId),
         onConnection: (online) => {
           this.emitGroupChange({ hostId: next.hostId });

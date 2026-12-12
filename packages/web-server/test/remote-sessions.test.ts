@@ -10,7 +10,7 @@ import {
 import { PeerChHostClient, type PeerChTransport } from "../src/peer-ch-host-client.ts";
 import { PeerThreadSource } from "../src/peer-thread-source.ts";
 import { EventHub, RpcError, RpcRegistry, StreamRegistry } from "../src/transport.ts";
-import type { RemoteSessionOperation } from "@codexhost/shared-contracts";
+import type { ClientThreadSections, RemoteSessionOperation } from "@codexhost/shared-contracts";
 import { RemoteSessionError, type HostClientUpdate } from "@codexhost/desktop-control";
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -23,6 +23,263 @@ import { DataDir } from "../src/store.ts";
 import { Workspaces } from "../src/workspaces.ts";
 import { remoteWorkspaceId } from "../src/remote-workspaces.ts";
 import { IDLE_VIEW_MS } from "../src/web-thread-state.ts";
+
+it("refreshes Peer sections after an in-flight invalidation and discards old same-epoch replies", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "peer-section-refresh-"));
+  const hostId = "remote-peer:sections";
+  const epoch = "same-epoch";
+  const sections = (threadId: string): ClientThreadSections => ({
+    sections: [{ id: "inbox", name: "Inbox", threads: [{ id: threadId }] }],
+  });
+  const pending = Array.from({ length: 3 }, () => Promise.withResolvers<ClientThreadSections>());
+  let reads = 0;
+  const source = new PeerThreadSource({
+    hostId,
+    host: new PeerChHostClient({
+      async post<T>(route: string, body: object) {
+        assert.equal(route, "rpc");
+        assert.deepEqual(body, {
+          method: "codexhost/thread/sections/list",
+          params: { threadSectionsV1: true, requireComplete: true },
+        });
+        return (await defined(pending[reads++]).promise) as T;
+      },
+      subscribe: () => () => {},
+      manifest: () => ({
+        version: "1.0.0",
+        platform: "linux",
+        hostname: "sections",
+        epoch,
+        projects: [],
+      }),
+    }),
+    onCatalogChanged: async () => {},
+    onThreadChanged: () => {},
+    onConnection: () => {},
+  });
+  const peers: RemotePeerProvider = { source: (id) => (id === hostId ? source : undefined) };
+  const workspaces = new Workspaces(new DataDir(root), root);
+  const remote = new RemoteSessions(new EventHub(root), async () => [], workspaces, peers);
+  t.after(() => {
+    remote.close();
+    source.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
+  const refresh = defined(peers.onSectionsChanged);
+  // Realtime must be free to process catalog events while the section RPC is still pending.
+  const initial = refresh(hostId);
+  const invalidation = refresh(hostId);
+  const returned = await Promise.race([
+    Promise.all([initial, invalidation]).then(() => true),
+    tick().then(() => false),
+  ]);
+  assert.equal(returned, true, "pending section reads do not block realtime reconciliation");
+  assert.equal(reads, 1);
+
+  defined(pending[0]).resolve(sections("initial"));
+  await tick();
+  assert.equal(reads, 2, "a change during the read schedules a fresh RPC");
+
+  defined(peers.onReset)(hostId, epoch, true);
+  await tick();
+  assert.equal(reads, 3, "a full reset requests a new snapshot even with the same epoch");
+  defined(pending[2]).resolve(sections("new-generation"));
+  await tick();
+  const expected = [remoteSessionId(hostId, "new-generation")];
+  assert.deepEqual([...workspaces.sectionMemberIds()], expected);
+
+  defined(pending[1]).resolve(sections("old-generation"));
+  await tick();
+  assert.deepEqual([...workspaces.sectionMemberIds()], expected);
+
+  defined(peers.onConnection)(hostId, false);
+  assert.deepEqual(
+    [...workspaces.sectionMemberIds()],
+    expected,
+    "a transient outage keeps the snapshot",
+  );
+  peers.source = () => undefined;
+  remote.hostsChanged(hostId);
+  assert.equal(workspaces.sectionMemberIds().size, 0, "removing the Peer clears the snapshot");
+
+  peers.source = () => source;
+  remote.close();
+  assert.equal(peers.onSectionsChanged, undefined);
+  await refresh(hostId);
+  assert.equal(reads, 3, "a callback captured before close cannot start another read");
+});
+
+it("retries Peer sections while the catalog still reports offline after reconnect", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "peer-section-reconnect-retry-"));
+  const hostId = "remote-peer:sections";
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let reads = 0;
+  const makeSource = (read: () => string) =>
+    new PeerThreadSource({
+      hostId,
+      host: new PeerChHostClient({
+        async post<T>(route: string, body: object) {
+          if (
+            route !== "rpc" ||
+            (body as { method: string }).method !== "codexhost/thread/sections/list"
+          )
+            throw new Error("Unexpected Peer operation");
+          return { sections: [{ id: "inbox", name: "Inbox", threads: [{ id: read() }] }] } as T;
+        },
+        subscribe: () => () => {},
+        manifest: () => ({
+          version: "1.0.0",
+          platform: "linux",
+          hostname: "sections",
+          epoch: "same-epoch",
+          projects: [],
+        }),
+      }),
+      onCatalogChanged: async () => {},
+      onThreadChanged: () => {},
+      onConnection: () => {},
+    });
+  const source = makeSource(() => {
+    if (++reads !== 2) throw new Error("Temporary sections failure");
+    return "recovered";
+  });
+  const sources = [source];
+  let activeSource: PeerThreadSource | undefined = source;
+  let peerState = "connected";
+  const peers: RemotePeerProvider = {
+    source: (id) => (id === hostId ? activeSource : undefined),
+    client: (id) => (id === hostId ? ({ state: peerState } as never) : undefined),
+  };
+  const workspaces = new Workspaces(new DataDir(root), root);
+  const remote = new RemoteSessions(
+    new EventHub(root),
+    async (operation) => {
+      if (operation.kind === "hosts")
+        return [
+          {
+            hostId,
+            online: false,
+            state: "reconnecting",
+            epoch: "same-epoch",
+            projects: [],
+          },
+        ];
+      if (operation.kind === "list") return { data: [], nextCursor: null };
+      throw new Error("unexpected remote operation");
+    },
+    workspaces,
+    peers,
+  );
+  t.after(() => {
+    remote.close();
+    for (const peerSource of sources) peerSource.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  await remote.refresh();
+  const notify = defined(peers.onSectionsChanged);
+  const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
+  await notify(hostId);
+  await tick();
+  assert.equal(reads, 1);
+
+  t.mock.timers.tick(600);
+  await tick();
+  assert.equal(reads, 2, "an independent retry uses the connected Peer state");
+  assert.deepEqual([...workspaces.sectionMemberIds()], [remoteSessionId(hostId, "recovered")]);
+
+  await notify(hostId);
+  await tick();
+  assert.equal(reads, 3);
+  peerState = "offline";
+  defined(peers.onConnection)(hostId, false);
+  t.mock.timers.tick(600);
+  await tick();
+  assert.equal(reads, 3, "disconnect cancels the retry timer");
+
+  peerState = "connected";
+  defined(peers.onConnection)(hostId, true);
+  await tick();
+  assert.equal(reads, 4);
+  let replacementReads = 0;
+  const replacement = makeSource(() => {
+    if (++replacementReads > 1) throw new Error("Temporary replacement sections failure");
+    return "replacement";
+  });
+  sources.push(replacement);
+  activeSource = replacement;
+  remote.hostsChanged(hostId);
+  await tick();
+  assert.equal(replacementReads, 1);
+  t.mock.timers.tick(600);
+  await tick();
+  assert.equal(reads, 4, "replacing a Peer cancels its old retry timer");
+  assert.equal(replacementReads, 1);
+
+  await notify(hostId);
+  await tick();
+  assert.equal(replacementReads, 2);
+  activeSource = undefined;
+  remote.hostsChanged(hostId);
+  t.mock.timers.tick(600);
+  await tick();
+  assert.equal(replacementReads, 2, "removing a Peer cancels its retry timer");
+  assert.equal(workspaces.sectionMemberIds().size, 0);
+});
+
+it("keeps retrying Peer sections at the backoff ceiling and cancels on close", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "peer-section-retry-"));
+  const hostId = "remote-peer:sections";
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let reads = 0;
+  const source = new PeerThreadSource({
+    hostId,
+    host: new PeerChHostClient({
+      async post<T>(route: string, body: object) {
+        assert.equal(route, "rpc");
+        assert.equal((body as { method: string }).method, "codexhost/thread/sections/list");
+        if (++reads !== 9) throw new Error("Temporary sections failure");
+        return { sections: [{ id: "inbox", name: "Inbox", threads: [{ id: "recovered" }] }] } as T;
+      },
+      subscribe: () => () => {},
+      manifest: () => ({
+        version: "1.0.0",
+        platform: "linux",
+        hostname: "sections",
+        epoch: "same-epoch",
+        projects: [],
+      }),
+    }),
+    onCatalogChanged: async () => {},
+    onThreadChanged: () => {},
+    onConnection: () => {},
+  });
+  const peers: RemotePeerProvider = { source: (id) => (id === hostId ? source : undefined) };
+  const workspaces = new Workspaces(new DataDir(root), root);
+  const remote = new RemoteSessions(new EventHub(root), async () => [], workspaces, peers);
+  t.after(() => {
+    remote.close();
+    source.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const refresh = defined(peers.onSectionsChanged);
+  await Promise.resolve(refresh(hostId)).catch(() => undefined);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(reads, 1);
+  for (const delay of [600, 1_200, 2_400, 4_800, 9_600, 19_200, 30_000, 30_000]) {
+    t.mock.timers.tick(delay);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  assert.equal(reads, 9);
+  assert.deepEqual([...workspaces.sectionMemberIds()], [remoteSessionId(hostId, "recovered")]);
+
+  await Promise.resolve(refresh(hostId)).catch(() => undefined);
+  assert.equal(reads, 10);
+  remote.close();
+  t.mock.timers.tick(30_000);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(reads, 10, "closing the service cancels the pending retry");
+});
 
 function paginatedUsageFixture(inspect: () => unknown) {
   const identity = { hostId: "remote-control:a", threadId: "same" };
@@ -1674,6 +1931,11 @@ it("uses PeerThreadSource for event-driven follow, incremental paging, harness i
           archivedThreadIds: [...archivedIds],
         } as T;
       }
+      if (method === "codexhost/thread/sections/list") {
+        return {
+          sections: [{ id: "active", name: "Active", threads: [{ id: parentRow.id }] }],
+        } as T;
+      }
       if (method === "codexhost/thread/tree/read") return { parents: { ...treeParents } } as T;
       if (method === "codexhost/harness/plugins/list") {
         return {
@@ -1840,6 +2102,8 @@ it("uses PeerThreadSource for event-driven follow, incremental paging, harness i
 
   // 1. Refresh lists via PeerThreadSource: no legacy "list" op, cwd="", harnessIdentity without icon, tree parent mapped.
   await remote.refresh();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual([...workspaces.sectionMemberIds()], [remoteSessionId(hostId, parentRow.id)]);
   assert.equal(
     opLog.some((op) => op.kind === "list"),
     false,

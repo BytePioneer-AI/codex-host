@@ -808,6 +808,7 @@ peerManager.onConnection = (hostId, online) => {
 };
 peerManager.onPeerRemoved = (hostId) => {
   workspaces.removeRemoteHostOrder(hostId);
+  workspaces.removeRemoteThreadSections(hostId);
   peerPortForwardClient.closePeer(hostId);
   stateVector.bumpMany(["catalogRev", "workspaceRev"]);
 };

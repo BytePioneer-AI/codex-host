@@ -35,6 +35,23 @@ function strictSchema(codec: TypertCodec) {
 }
 
 describe("workspace-controller thread section contracts", () => {
+  it("keeps the remote section owner on baseline and incremental follow frames", () => {
+    const schema = strictSchema(descriptor("follow").result);
+    const section = {
+      id: "peer-section:office:shared",
+      name: "Research",
+      hostId: "office",
+      threadIds: [],
+    };
+    const baseline = {
+      type: "baseline",
+      value: { items: [], archivedSessionIds: [], pinnedSessionIds: [], threadSections: [section] },
+    };
+    const update = { type: "threadSections", threadSections: [section] };
+    expect(schema.parse(baseline)).toEqual(baseline);
+    expect(schema.parse(update)).toEqual(update);
+  });
+
   it("preserves explicit project ordering anchors and accepts legacy section moves", () => {
     const schema = strictSchema(descriptor("moveWorkspaceToSection").parameters[0]!.codec);
     const move = { workspaceId: "project-a", sectionId: "release" };

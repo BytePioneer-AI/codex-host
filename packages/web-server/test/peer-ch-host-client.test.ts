@@ -70,6 +70,17 @@ it("round-trips rpc, snapshot, respond, projects, and pins over /api/ch/v1/*", a
       return;
     }
     if (url.pathname === "/api/ch/v1/rpc") {
+      if (body.method === "codexhost/thread/sections/list") {
+        res.end(
+          JSON.stringify({
+            result: {
+              threadSectionsV1: true,
+              sections: [{ id: "section-1", name: "Remote", threads: [{ id: "t-1" }] }],
+            },
+          }),
+        );
+        return;
+      }
       if (body.method === "codexhost/thread/pins/list") {
         res.end(JSON.stringify({ result: { threadIds: ["t-1", "t-1", "t-2"] } }));
         return;
@@ -114,6 +125,24 @@ it("round-trips rpc, snapshot, respond, projects, and pins over /api/ch/v1/*", a
   );
   assert.deepEqual(tree, { parents: { "t-2": "t-1" } });
 
+  const sections = await host.request<{
+    threadSectionsV1: true;
+    sections: Array<{ id: string; name: string; threads: Array<{ id: string }> }>;
+  }>("codexhost/thread/sections/list", { threadSectionsV1: true, requireComplete: true });
+  assert.deepEqual(sections.sections, [
+    { id: "section-1", name: "Remote", threads: [{ id: "t-1" }] },
+  ]);
+  assert.deepEqual(
+    requests.find((request) => request.body.method === "codexhost/thread/sections/list"),
+    {
+      path: "/api/ch/v1/rpc",
+      body: {
+        method: "codexhost/thread/sections/list",
+        params: { threadSectionsV1: true, requireComplete: true },
+      },
+    },
+  );
+
   const snapshot = await host.realtime.snapshot("t-1", {
     knownTurns: [{ id: "turn-1", fingerprint: "fp-1" }],
   });
@@ -141,7 +170,13 @@ it("round-trips rpc, snapshot, respond, projects, and pins over /api/ch/v1/*", a
   assert.deepEqual(await host.pins(), ["t-1", "t-2"]);
   assert.deepEqual(
     requests.map((r) => r.path),
-    ["/api/ch/v1/rpc", "/api/ch/v1/snapshot", "/api/ch/v1/respond", "/api/ch/v1/rpc"],
+    [
+      "/api/ch/v1/rpc",
+      "/api/ch/v1/rpc",
+      "/api/ch/v1/snapshot",
+      "/api/ch/v1/respond",
+      "/api/ch/v1/rpc",
+    ],
   );
 });
 

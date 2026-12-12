@@ -171,6 +171,24 @@ describe("resolveSectionDropMove", () => {
     ["sec-b", []],
   ]);
 
+  it("does not offer a remote section as a local drop target", () => {
+    const peerSection = {
+      id: "peer-section:office:sec-b",
+      hostId: "office",
+      name: "Office",
+      threadIds: [sid("web-remote:office:thread")],
+    };
+    assert.equal(isManageableCustomSection(peerSection), false);
+    assert.equal(
+      resolveSectionDropMove(
+        { sessionId: sid("u1"), sourceSectionId: null },
+        { kind: "section-end", sectionId: peerSection.id },
+        [...sections, peerSection],
+      ),
+      null,
+    );
+  });
+
   it("uses explicit null when dropping onto a section header or empty state", () => {
     // Unsectioned -> empty section
     assert.deepEqual(

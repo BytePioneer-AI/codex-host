@@ -142,6 +142,7 @@ const _deepseek_ai_dsh_api_workspace_controller_workspace_follow_result$schema =
   'threadSections': z.union([z.undefined(), z.array(z.object({
   'id': z.string().readonly(),
   'name': z.string().readonly(),
+  'hostId': z.union([z.undefined(), z.string()]).readonly().optional(),
   'appearance': z.union([z.undefined(), z.literal(null), z.object({
   'icon': z.union([z.literal(null), z.string()]).readonly(),
   'color': z.union([z.literal(null), z.string()]).readonly(),
@@ -188,6 +189,7 @@ const _deepseek_ai_dsh_api_workspace_controller_workspace_follow_result$schema =
   'threadSections': z.array(z.object({
   'id': z.string().readonly(),
   'name': z.string().readonly(),
+  'hostId': z.union([z.undefined(), z.string()]).readonly().optional(),
   'appearance': z.union([z.undefined(), z.literal(null), z.object({
   'icon': z.union([z.literal(null), z.string()]).readonly(),
   'color': z.union([z.literal(null), z.string()]).readonly(),

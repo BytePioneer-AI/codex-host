@@ -5,6 +5,9 @@ import type { JsonObject, JsonRpcRequest } from "@codexhost/protocol-core";
 import { classifyCreateRequestRoute } from "./app-server-host.js";
 import {
   clientThreadTreeSchema,
+  type HostThreadId,
+  threadInspectionSchema,
+  type ThreadHandoffMetadata,
   threadOwnershipListResultSchema,
   type ThreadOwnership,
   type ThreadTreeHandoff,
@@ -496,7 +499,12 @@ export class SharedThreadBridge {
 
   async requestIfConnected(method: string, params: JsonObject): Promise<JsonObject | null> {
     const peer = await this.#connect();
-    if (!peer) return null;
+    if (!peer) {
+      if (this.#peerMayExist || this.options.delegateCreates) {
+        throw new Error("Shared Thread Host is disconnected");
+      }
+      return null;
+    }
     const reply = await peer.request(method, params);
     if (LIST_CHANGING_METHODS.has(method)) this.#invalidateLists();
     return reply;
@@ -659,6 +667,23 @@ export class SharedThreadBridge {
       this.options.diagnose(error);
       return [];
     }
+  }
+
+  async readThreadHandoff(threadId: HostThreadId): Promise<ThreadHandoffMetadata | null> {
+    const reply = await this.requestIfConnected("codexhost/thread/inspect", { threadId });
+    if (!reply) return null;
+    if (reply.error !== undefined) {
+      const message =
+        object(reply.error) && typeof reply.error.message === "string"
+          ? reply.error.message
+          : "Shared Thread handoff inspect failed";
+      throw new Error(message);
+    }
+    const parsed = threadInspectionSchema.safeParse(reply.result);
+    if (!parsed.success) {
+      throw new Error("Invalid shared Thread inspection response");
+    }
+    return parsed.data.handoff ?? null;
   }
 
   async readHandoffs(): Promise<Record<string, ThreadTreeHandoff>> {

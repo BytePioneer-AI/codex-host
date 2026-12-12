@@ -1696,6 +1696,7 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
       ),
     ).toBe(true);
     routeSpy.mockClear();
+    await desktop.mappingStore.removeThreadHandoff(hostThreadIdSchema.parse(extToCodex.threadId));
 
     // 3. Codex -> Shared External (Pi): targetThreadId is owned by owner, so desktop routes to owner
     //    and receives the Codex source history.
@@ -1747,8 +1748,11 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
       sourceHandoff: null,
     });
 
-    // 5. Once the shared owner disconnects after previously connecting, includeHandoffs:true must
-    //    fail with -32090 instead of returning a partial local index that would wipe owner edges.
+    // 5. Once the shared owner disconnects after previously connecting:
+    //    - tree includeHandoffs:true must fail with -32090 instead of returning a partial local index
+    //    - reading C's history (A -> B -> C) must fail with -32090 so UI retries instead of caching sourceHandoff:null
+    //    - reading B's history (owner-only) must fail with -32090
+    //    - codexhost/thread/inspect on B still degrades gracefully without failing
     allowConnect = false;
     bridge.close();
     const disconnectedTreeReply = await desktop.host.handleClientRequest(
@@ -1756,9 +1760,29 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
       { includeHandoffs: true },
     );
     expect(disconnectedTreeReply).toMatchObject({ error: { code: -32090 } });
+    const disconnectedChainCHistory = await callDesktop(
+      desktop,
+      24,
+      THREAD_HANDOFF_HISTORY_METHOD,
+      {
+        targetThreadId: bToC.threadId,
+      },
+    );
+    expect(disconnectedChainCHistory).toMatchObject({ error: { code: -32090 } });
+    const disconnectedBHistory = await callDesktop(desktop, 25, THREAD_HANDOFF_HISTORY_METHOD, {
+      targetThreadId: extToCodex.threadId,
+    });
+    expect(disconnectedBHistory).toMatchObject({ error: { code: -32090 } });
+    const disconnectedInspectB = await callDesktop(desktop, 26, "codexhost/thread/inspect", {
+      threadId: extToCodex.threadId,
+    });
+    expect(threadInspectionSchema.parse(disconnectedInspectB.result)).toEqual({
+      owner: "codex",
+      locked: true,
+    });
   });
 
-  it("handles standalone, legacy-owner (-32602/-32601), and transient-error shared handoff tree reads", async () => {
+  it("handles standalone, legacy-owner (-32602/-32601), and transient-error shared handoff tree and ancestor history reads", async () => {
     const localHandoff = threadHandoffMetadataSchema.parse({
       sourceThreadId: "local-src",
       sourceHarnessId: harnessIdSchema.parse("codex"),
@@ -1770,9 +1794,44 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
       preview: "<handoff_context>local</handoff_context>",
       createdAtMs: 1_764_300_000_000,
     });
+    const ancestorHandoff = threadHandoffMetadataSchema.parse({
+      sourceThreadId: "remote-ancestor",
+      sourceHarnessId: harnessIdSchema.parse("pi"),
+      targetHarnessId: harnessIdSchema.parse("codex"),
+      totalTurns: 1,
+      boundaryTurnNumber: 1,
+      includedTurnNumbers: [1],
+      omittedTurns: 0,
+      preview: "<handoff_context>ancestor</handoff_context>",
+      createdAtMs: 1_764_299_000_000,
+    });
     const localTargetId = hostThreadIdSchema.parse("local-target");
+    const makeLocalSourceState = () => ({
+      threads: new Map<string, JsonObject>([
+        [
+          "local-src",
+          {
+            id: "local-src",
+            cwd: "/local-workspace",
+            name: "Local Source",
+            modelProvider: "openai",
+            model: "gpt-5.4",
+            createdAt: 1000,
+            updatedAt: 1001,
+            status: { type: "idle" },
+            turns: [makeTurn(1, "Source question", "Source answer")],
+          },
+        ],
+      ]),
+      injected: [] as Array<{ threadId: string; items: unknown }>,
+      renamed: [] as Array<{ threadId: string; name: string }>,
+      deleted: [] as string[],
+      startedParams: [] as JsonObject[],
+      counter: 0,
+    });
 
-    // 1. Standalone delegateCreates=false (no shared peer ever existed) succeeds with local handoffs.
+    // 1. Standalone delegateCreates=false (no shared peer ever existed) succeeds with local handoffs
+    //    and confirms sourceHandoff:null when reading local handoff history.
     const standalone = createFixture({
       sharedThreads: new SharedThreadBridge({
         connect: async () => null,
@@ -1781,6 +1840,7 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
       }),
     });
     cleanups.push(() => stopFixture(standalone));
+    attachOfficialResponder(standalone.official, makeLocalSourceState());
     await standalone.ready;
     await standalone.mappingStore.saveThreadHandoff(localTargetId, localHandoff);
     const standaloneReply = await standalone.host.handleClientRequest(
@@ -1793,15 +1853,49 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
         [localTargetId]: { sourceThreadId: "local-src", createdAtMs: localHandoff.createdAtMs },
       });
     }
+    const standaloneHistory = threadHandoffHistoryPageSchema.parse(
+      (
+        await callDesktop(standalone, 1, THREAD_HANDOFF_HISTORY_METHOD, {
+          targetThreadId: localTargetId,
+        })
+      ).result,
+    );
+    expect(standaloneHistory.sourceHandoff).toBeNull();
+    expect(standaloneHistory.turns).toHaveLength(1);
 
     // 2. Legacy shared owner rejecting includeHandoffs (-32602 / -32601) degrades to local handoffs;
-    //    transient owner error (-32603) fails with -32090 rather than returning partial local data.
+    //    transient owner error (-32603) fails tree read with -32090;
+    //    ancestor inspect failures (RPC error / invalid payload / timeout) fail history read with -32090
+    //    so UI can retry, while valid inspect (with or without handoff) succeeds cleanly and inspect degrades.
     let ownerTreeErrorCode: number = -32602;
+    let ownerInspectMode: "rpc-error" | "invalid-payload" | "timeout" | "no-handoff" | "ancestor" =
+      "no-handoff";
     const closed = Promise.withResolvers<void>();
     const peer: SharedThreadPeer = {
       request: async (method) => {
         if (method === "codexhost/thread/tree/read") {
           return { id: 1, error: { code: ownerTreeErrorCode, message: "owner tree reply" } };
+        }
+        if (method === "codexhost/thread/ownership/list") {
+          return { id: 1, result: { threads: [{ threadId: "local-src", owner: "codex" }] } };
+        }
+        if (method === "codexhost/thread/inspect") {
+          if (ownerInspectMode === "rpc-error") {
+            return { id: 1, error: { code: -32603, message: "owner inspect failed" } };
+          }
+          if (ownerInspectMode === "invalid-payload") {
+            return { id: 1, result: { malformed: true } };
+          }
+          if (ownerInspectMode === "timeout") {
+            throw new Error("owner inspect timed out");
+          }
+          if (ownerInspectMode === "ancestor") {
+            return {
+              id: 1,
+              result: { owner: "codex", locked: true, handoff: ancestorHandoff },
+            };
+          }
+          return { id: 1, result: { owner: "codex", locked: true } };
         }
         return { id: 1, result: {} };
       },
@@ -1818,6 +1912,7 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
       }),
     });
     cleanups.push(() => stopFixture(withOwner));
+    attachOfficialResponder(withOwner.official, makeLocalSourceState());
     await withOwner.ready;
     await withOwner.mappingStore.saveThreadHandoff(localTargetId, localHandoff);
 
@@ -1839,6 +1934,46 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
       includeHandoffs: true,
     });
     expect(transientReply).toMatchObject({ error: { code: -32090 } });
+
+    // Valid owner inspect with no handoff confirms sourceHandoff:null.
+    ownerInspectMode = "no-handoff";
+    const confirmedNoAncestor = threadHandoffHistoryPageSchema.parse(
+      (
+        await callDesktop(withOwner, 2, THREAD_HANDOFF_HISTORY_METHOD, {
+          targetThreadId: localTargetId,
+        })
+      ).result,
+    );
+    expect(confirmedNoAncestor.sourceHandoff).toBeNull();
+
+    // Owner RPC error, invalid inspect response, and timeout must all fail history read with -32090
+    // (never caching sourceHandoff:null), while degradable thread/inspect continues to succeed.
+    let nextId = 3;
+    for (const mode of ["rpc-error", "invalid-payload", "timeout"] as const) {
+      ownerInspectMode = mode;
+      const failedHistory = await callDesktop(withOwner, nextId++, THREAD_HANDOFF_HISTORY_METHOD, {
+        targetThreadId: localTargetId,
+      });
+      expect(failedHistory).toMatchObject({ error: { code: -32090 } });
+      const degradedInspect = await callDesktop(withOwner, nextId++, "codexhost/thread/inspect", {
+        threadId: "local-src",
+      });
+      expect(threadInspectionSchema.parse(degradedInspect.result)).toEqual({
+        owner: "codex",
+        locked: true,
+      });
+    }
+
+    // Retrying once owner recovers returns the ancestor handoff cleanly.
+    ownerInspectMode = "ancestor";
+    const recoveredHistory = threadHandoffHistoryPageSchema.parse(
+      (
+        await callDesktop(withOwner, nextId++, THREAD_HANDOFF_HISTORY_METHOD, {
+          targetThreadId: localTargetId,
+        })
+      ).result,
+    );
+    expect(recoveredHistory.sourceHandoff).toEqual(ancestorHandoff);
   });
 
   it("aligns handoff history and delegation read with ownTurns while keeping full native turns in exportThread (loaded and cold)", async () => {

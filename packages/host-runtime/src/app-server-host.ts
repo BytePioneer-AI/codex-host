@@ -3502,7 +3502,7 @@ export class AppServerHost {
         return;
       }
       await this.#waitForPlugins();
-      let sharedSourceFailure: { code: number; message: string } | undefined;
+      let sharedFailure: { code: number; message: string } | undefined;
       const readSource = async (input: ThreadReadInput): Promise<DelegationThreadSnapshot> => {
         if (this.#options.sharedThreads) {
           let shared: JsonObject | null;
@@ -3518,19 +3518,20 @@ export class AppServerHost {
               },
             });
           } catch (error) {
-            sharedSourceFailure = { code: -32090, message: errorMessage(error) };
+            sharedFailure ??= { code: -32090, message: errorMessage(error) };
             throw error;
           }
           if (shared) {
             if (isRecord(shared.error)) {
-              sharedSourceFailure = {
+              const failure = {
                 code: typeof shared.error.code === "number" ? shared.error.code : -32090,
                 message:
                   typeof shared.error.message === "string"
                     ? shared.error.message
                     : "Shared handoff source read failed",
               };
-              throw new Error(sharedSourceFailure.message);
+              sharedFailure ??= failure;
+              throw new Error(failure.message);
             }
             if (!isRecord(shared.result)) {
               throw new Error("Invalid shared handoff source response");
@@ -3540,19 +3541,24 @@ export class AppServerHost {
         }
         return this.#delegationCoordinator.read(input);
       };
-      const readHandoff = async (threadId: HostThreadId) =>
-        (await this.#repository.getThreadHandoff(threadId)) ??
-        (await this.#readSharedThreadHandoff(threadId));
+      const readHandoff = async (threadId: HostThreadId) => {
+        const local = await this.#repository.getThreadHandoff(threadId);
+        if (local || !this.#options.sharedThreads) return local;
+        try {
+          return await this.#options.sharedThreads.readThreadHandoff(threadId);
+        } catch (error) {
+          sharedFailure ??= { code: -32090, message: errorMessage(error) };
+          throw error;
+        }
+      };
       let page: JsonValue;
       try {
         page = jsonValueSchema.parse(
           await readThreadHandoffHistoryPage(handoff, beforeTurn, readSource, readHandoff),
         );
       } catch (error) {
-        if (sharedSourceFailure) {
-          await this.#writer.json(
-            rpcError(request, sharedSourceFailure.code, sharedSourceFailure.message),
-          );
+        if (sharedFailure) {
+          await this.#writer.json(rpcError(request, sharedFailure.code, sharedFailure.message));
           return;
         }
         throw error;
@@ -7737,12 +7743,7 @@ export class AppServerHost {
     const shared = this.#options.sharedThreads;
     if (!shared) return null;
     try {
-      const sharedReply = shared.options.delegateCreates
-        ? await shared.request("codexhost/thread/inspect", { threadId })
-        : await shared.requestIfConnected("codexhost/thread/inspect", { threadId });
-      if (!sharedReply) return null;
-      const sharedInspection = threadInspectionSchema.safeParse(sharedReply.result);
-      return sharedInspection.success ? (sharedInspection.data.handoff ?? null) : null;
+      return await shared.readThreadHandoff(threadId);
     } catch (error) {
       this.#diagnose(error);
       return null;

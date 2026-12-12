@@ -1024,7 +1024,7 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
         execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
       git("init", "--quiet", "-b", "draft");
       writeFileSync(path.join(cwd, "notes.txt"), "Initial draft\n");
-      git("add", "--", "notes.txt");
+      git("add", "--force", "--", "notes.txt");
       git(
         "-c",
         "user.name=Example",

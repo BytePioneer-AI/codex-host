@@ -10,6 +10,8 @@ import {
   type ThreadSendInput,
 } from "../src/delegation-types.js";
 import { DelegationWatchService } from "../src/delegation-watch.js";
+import { watchSetRecord } from "../src/delegation-watch-set.js";
+import type { PersistedWatchSet } from "../src/delegation-watch-set-store.js";
 import type { DelegationWatchStore, PersistedWatch } from "../src/delegation-watch-store.js";
 
 const POLL_MS = 1_000;
@@ -212,6 +214,58 @@ describe("DelegationWatchService across a Host Runtime restart", () => {
     } finally {
       resume.resolve();
       serviceInstance.close();
+    }
+  });
+
+  it("resumes an unsent watch-all after the handback notice checkpoint fails", async () => {
+    const store = memoryStore();
+    const fake = runtime({ source: { status: "completed" }, child: { status: "running" } });
+    const sets = new Map<string, PersistedWatchSet>();
+    const setStore = {
+      adopt: async () => structuredClone([...sets.values()]),
+      save: async (record: PersistedWatchSet, beforePublish?: () => void) => {
+        beforePublish?.();
+        sets.set(record.watchSetId, structuredClone(record));
+      },
+      remove: async (id: string) => {
+        sets.delete(id);
+      },
+    };
+    const options = { store, setStore, pollIntervalMs: POLL_MS };
+    let watches = new DelegationWatchService(fake, options);
+    try {
+      const watchSet = () =>
+        watches.watchAll(
+          watchSetRecord({ notifyThreadId: "source", members: [{ threadId: "child" }] }),
+        );
+      const setsBefore = [await watchSet(), await watchSet()];
+      await watches.handoffNotifications("source", "target", "set-return");
+      let noticePreparationFailed = false;
+      const save = store.save.bind(store);
+      store.save = async (record) => {
+        if (record.handoffNotice && record.delivering) {
+          noticePreparationFailed = true;
+          throw new Error("notice checkpoint failed");
+        }
+        await save(record);
+      };
+      fake.update("child", { status: "completed" });
+      watches.nudge("child");
+      await vi.advanceTimersByTimeAsync(2 * POLL_MS);
+      expect(noticePreparationFailed).toBe(true);
+      expect(fake.sent).toEqual([]);
+      const durableStates = setsBefore.map(({ watchSetId }) => sets.get(watchSetId)?.deliveryState);
+      watches.close();
+      store.save = save;
+      watches = new DelegationWatchService(fake, options);
+      await vi.advanceTimersByTimeAsync(2 * POLL_MS);
+      expect(fake.sent).toHaveLength(1);
+      for (const set of setsBefore)
+        expect(fake.sent[0]?.message).toContain(`Watch set ${set.watchSetId}:`);
+      expect(fake.sent[0]?.message).toContain("thread://target");
+      expect(durableStates).toEqual(["pendingDelivery", "pendingDelivery"]);
+    } finally {
+      watches.close();
     }
   });
 

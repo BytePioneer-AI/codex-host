@@ -1763,21 +1763,30 @@ export class DelegationWatchService {
     );
     if (pending.length === 0) return;
     let candidate: PersistedWatch | undefined;
+    if (client === undefined && this.#handoffNotices.active.has(notifyThreadId)) {
+      candidate = await this.#enqueue(async () => {
+        const current = this.#handoffNotices.active.get(notifyThreadId);
+        if (current) await this.#handoffNotices.sending(current, true);
+        return current;
+      });
+      // A handback may have moved the batch while its passive notice was being saved.
+      pending = this.#expirePending(
+        pending.filter(
+          (watch) => watch.notifyThreadId === notifyThreadId && this.#deliverable(watch),
+        ),
+      );
+    }
     for (const watch of pending) watch.delivering = true;
-    // Recorded before sending, so a restart during the send delivers again instead of losing it.
     try {
       await Promise.all(pending.map((watch) => this.#persist(watch, !!watch.barrier)));
-      if (client === undefined && this.#handoffNotices.active.has(notifyThreadId)) {
-        candidate = await this.#enqueue(async () => {
-          const current = this.#handoffNotices.active.get(notifyThreadId);
-          if (current) await this.#handoffNotices.sending(current, true);
-          return current;
-        });
-      }
     } catch (error) {
       for (const w of pending) {
         delete w.delivering;
         if (w.barrier) w.barrier.record.deliveryState = "pendingDelivery";
+      }
+      if (candidate) {
+        const notice = candidate;
+        await this.#enqueue(() => this.#handoffNotices.sending(notice, false)).catch(() => {});
       }
       throw error;
     }

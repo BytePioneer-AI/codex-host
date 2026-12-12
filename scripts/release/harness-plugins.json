@@ -43,6 +43,7 @@
     "fast-uri",
     "hono",
     "json-schema-traverse",
+    "jsonc-parser",
     "koffi",
     "lossless-json",
     "smol-toml",

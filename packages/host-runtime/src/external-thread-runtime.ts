@@ -1268,6 +1268,16 @@ export class ExternalThreadRuntime {
             };
           }
 
+          if (record.baseInstructions !== undefined && !adapter.supportsBaseInstructions) {
+            return {
+              kind: "error",
+              error: {
+                code: -32077,
+                message: "External Harness cannot restore replacement base instructions",
+              },
+            };
+          }
+
           const {
             selection: restoredSelection,
             migrated,
@@ -1283,6 +1293,9 @@ export class ExternalThreadRuntime {
             kind: "resume",
             cwd: record.cwd,
             environment: threadDelegationEnvironment(this.#environment, record.hostThreadId),
+            ...(record.baseInstructions === undefined
+              ? {}
+              : { baseInstructions: record.baseInstructions }),
             nativeRef: record.nativeSessionRef as NativeSessionRef,
             knownTurnRefs: record.turnMappings.map(({ nativeTurnRef }) => nativeTurnRef),
             ...(restoredSelection?.model ? { model: restoredSelection.model } : {}),
@@ -1744,6 +1757,13 @@ export class ExternalThreadRuntime {
       await this.#dropIdleSession(thread);
       return { code: -32077, message: "External Harness is unavailable" };
     }
+    if (thread.record.baseInstructions !== undefined && !adapter.supportsBaseInstructions) {
+      await this.#dropIdleSession(thread);
+      return {
+        code: -32077,
+        message: "External Harness cannot restore replacement base instructions",
+      };
+    }
     await this.#lifecycle.release(thread.id, thread.session, thread.outputTask);
     await this.#retireSubagents(thread);
     if (this.#threads.get(thread.id) !== thread) {
@@ -1760,6 +1780,9 @@ export class ExternalThreadRuntime {
           kind: "create",
           cwd: thread.record.cwd,
           environment: threadDelegationEnvironment(this.#environment, thread.record.hostThreadId),
+          ...(thread.record.baseInstructions === undefined
+            ? {}
+            : { baseInstructions: thread.record.baseInstructions }),
           ...(restoredSelection?.model ? { model: restoredSelection.model } : {}),
           ...(restoredSelection?.thinkingOptionId
             ? { thinkingOptionId: restoredSelection.thinkingOptionId }
@@ -1772,6 +1795,9 @@ export class ExternalThreadRuntime {
           kind: "resume",
           cwd: thread.record.cwd,
           environment: threadDelegationEnvironment(this.#environment, thread.record.hostThreadId),
+          ...(thread.record.baseInstructions === undefined
+            ? {}
+            : { baseInstructions: thread.record.baseInstructions }),
           nativeRef: thread.record.nativeSessionRef as NativeSessionRef,
           knownTurnRefs: thread.record.turnMappings.map(({ nativeTurnRef }) => nativeTurnRef),
           ...(restoredSelection?.model ? { model: restoredSelection.model } : {}),
@@ -2224,6 +2250,12 @@ export class ExternalThreadRuntime {
         message: "External Harness is unavailable",
       });
     }
+    if (record.baseInstructions !== undefined && !adapter.supportsBaseInstructions) {
+      throw new ExternalThreadOpenError({
+        code: -32077,
+        message: "External Harness cannot restore replacement base instructions",
+      });
+    }
     if (record.subagent) {
       const subagents = adapter.subagents;
       if (!subagents) {
@@ -2291,6 +2323,9 @@ export class ExternalThreadRuntime {
             kind: "create",
             cwd: record.cwd,
             environment: threadDelegationEnvironment(this.#environment, record.hostThreadId),
+            ...(record.baseInstructions === undefined
+              ? {}
+              : { baseInstructions: record.baseInstructions }),
             ...(restoredSelection?.model ? { model: restoredSelection.model } : {}),
             ...(restoredSelection?.thinkingOptionId
               ? { thinkingOptionId: restoredSelection.thinkingOptionId }
@@ -2303,6 +2338,9 @@ export class ExternalThreadRuntime {
             kind: "resume",
             cwd: record.cwd,
             environment: threadDelegationEnvironment(this.#environment, record.hostThreadId),
+            ...(record.baseInstructions === undefined
+              ? {}
+              : { baseInstructions: record.baseInstructions }),
             nativeRef: record.nativeSessionRef as NativeSessionRef,
             knownTurnRefs: record.turnMappings.map(({ nativeTurnRef }) => nativeTurnRef),
             ...(restoredSelection?.model ? { model: restoredSelection.model } : {}),

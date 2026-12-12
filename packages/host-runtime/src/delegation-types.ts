@@ -152,6 +152,8 @@ export interface DelegationStartInput {
   harnessId?: RoutedHarnessId;
   roleSlug?: string;
   task: string;
+  /** Configure the native base prompt of this new Thread on a supported Harness. */
+  baseInstructions?: string;
   /** Short display name; the full task remains the initial message. */
   taskName?: string;
   cwd?: string;

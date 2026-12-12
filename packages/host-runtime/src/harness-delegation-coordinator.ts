@@ -118,7 +118,10 @@ function terminal(status: DelegationThreadSnapshot["status"]): boolean {
 }
 
 function taskDigest(
-  input: Pick<DelegationStartInput, "task" | "thinkingOptionId" | "roleSlug"> & {
+  input: Pick<
+    DelegationStartInput,
+    "task" | "thinkingOptionId" | "roleSlug" | "baseInstructions"
+  > & {
     cwd: string;
     model: HarnessModelRef | undefined;
   },
@@ -127,6 +130,9 @@ function taskDigest(
     .update(
       JSON.stringify({
         task: input.task,
+        ...(input.baseInstructions === undefined
+          ? {}
+          : { baseInstructions: input.baseInstructions }),
         ...(input.roleSlug ? { roleSlug: input.roleSlug } : {}),
         cwd: path.resolve(input.cwd),
         model: input.model ? [input.model.id, input.model.serviceTier ?? null] : null,
@@ -157,6 +163,18 @@ function statusFromThread(
 function validateStart(input: DelegationStartInput): void {
   if (typeof input.task !== "string" || !input.task.trim())
     throw new DelegationControlError("INVALID_ARGUMENT", "Task must not be empty");
+  if (
+    input.baseInstructions !== undefined &&
+    (typeof input.baseInstructions !== "string" ||
+      !input.baseInstructions.trim() ||
+      input.baseInstructions.includes("\0") ||
+      Buffer.byteLength(input.baseInstructions) > 256 * 1024)
+  ) {
+    throw new DelegationControlError(
+      "INVALID_ARGUMENT",
+      "Base instructions must be non-blank UTF-8 text up to 256 KiB without NUL",
+    );
+  }
   if (
     input.taskName !== undefined &&
     (typeof input.taskName !== "string" || !input.taskName.trim() || input.taskName.length > 120)
@@ -432,6 +450,11 @@ export class HarnessDelegationCoordinator {
         { validHarnessIds: ["codex", ...this.#adapters.keys()] },
       );
     }
+    if (input.baseInstructions !== undefined && !adapter.supportsBaseInstructions)
+      throw new DelegationControlError(
+        "UNSUPPORTED",
+        `Harness '${targetHarnessId}' does not support custom base instructions`,
+      );
     const startInput = { ...input, parentThreadId, cwd: path.resolve(selectedCwd) };
     const inspection = input.model !== undefined ? this.inspect(startInput) : undefined;
     const inspected = await inspection?.catch(() => undefined);
@@ -497,6 +520,9 @@ export class HarnessDelegationCoordinator {
         ephemeral: false,
         historyMode: "paginated",
         ...(role ? roleThreadStartup(role) : {}),
+        ...(input.baseInstructions === undefined
+          ? {}
+          : { baseInstructions: input.baseInstructions }),
       }),
     );
     let delegation: StoredDelegationRecordV1 | null = null;
@@ -519,9 +545,15 @@ export class HarnessDelegationCoordinator {
           cwd: record.cwd,
           environment: threadDelegationEnvironment(this.#environment, childThreadId),
           executionPolicy: "unattended-full-access",
+          ...(record.baseInstructions === undefined
+            ? {}
+            : { baseInstructions: record.baseInstructions }),
           ...selection,
         });
         if (!opened.ok) {
+          if (input.baseInstructions !== undefined && opened.error.code === "unsupported") {
+            throw new DelegationControlError("UNSUPPORTED", opened.error.message);
+          }
           throw new DelegationControlError(
             deferredThinkingValidation &&
               (opened.error.code === "invalidRequest" || opened.error.code === "unsupported")

@@ -99,6 +99,7 @@ export interface InspectHarnessInput {
 export type HarnessExecutionPolicy = "default" | "unattended-full-access";
 
 export interface CreateSessionInput {
+  baseInstructions?: string;
   kind: "create";
   cwd: string;
   environment?: Record<string, string | undefined>;
@@ -111,6 +112,7 @@ export interface CreateSessionInput {
 }
 
 export interface ResumeSessionInput {
+  baseInstructions?: string;
   /** Persisted configuration hints, not new user commands. The Adapter owns restoration:
    * initialize lazy configuration, restore a saved mode, or retain authoritative native state.
    * Host never replays configuration commands after open; publish the confirmed state.
@@ -126,6 +128,7 @@ export interface ResumeSessionInput {
 }
 
 export interface ForkSessionInput {
+  baseInstructions?: string;
   kind: "fork";
   sourceRef: NativeSessionRef;
   checkpoint: NativeCheckpointRef;
@@ -135,6 +138,7 @@ export interface ForkSessionInput {
 }
 
 export interface RollbackLastTurnSessionInput {
+  baseInstructions?: string;
   /** Current settings required by a derived Session before it can start native work. */
   model?: HarnessModelRef;
   thinkingOptionId?: HarnessThinkingOptionId;
@@ -782,6 +786,8 @@ export interface ReadThreadSnapshotInput {
 }
 
 export interface HarnessAdapter {
+  /** Opt in only when the Adapter applies custom base instructions on create and resume. */
+  readonly supportsBaseInstructions?: boolean;
   /** Native CLI version checks and explicit updates. Never updates the Host plugin,
    * starts a model Turn, or restarts existing Sessions. Commands are Adapter-owned.
    */

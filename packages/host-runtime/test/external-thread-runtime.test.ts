@@ -718,6 +718,52 @@ describe("ExternalThreadRuntime register", () => {
   );
 });
 
+describe("ExternalThreadRuntime base instructions", () => {
+  it.each([true, false])(
+    "restores a saved override only when supported (%s)",
+    async (supported) => {
+      const adapter = Object.assign(new FakeHarnessAdapter(harnessId), {
+        supportsBaseInstructions: supported,
+      });
+      const created = await adapter.open({ kind: "create", cwd: "/synthetic" });
+      if (!created.ok) throw new Error(created.error.message);
+      const nativeSessionRef = created.value.initialState.nativeRef;
+      if (!nativeSessionRef) throw new Error("Fake Session has no Native Session reference");
+      const stored: StoredThreadRecordV1 = {
+        ...record(),
+        nativeSessionRef,
+        baseInstructions: "Short worker instructions.",
+      };
+      const open = vi.spyOn(adapter, "open");
+      const runtime = new ExternalThreadRuntime({
+        adapters: new Map([["pi", adapter]]),
+        repository: {
+          find: async () => stored,
+          alignSnapshot: async () => ({ record: stored, turns: [] }),
+          sessionTreeId: async () => hostThreadId,
+        } as unknown as ExternalThreadRepository,
+        consumeOutputs: async () => undefined,
+        diagnose: () => undefined,
+      });
+      try {
+        const result = await runtime.resolve(hostThreadId);
+        if (supported) {
+          expect(result.kind).toBe("external");
+          expect(open).toHaveBeenCalledWith(
+            expect.objectContaining({ kind: "resume", baseInstructions: stored.baseInstructions }),
+          );
+        } else {
+          expect(result.kind).toBe("error");
+          expect(open).not.toHaveBeenCalled();
+        }
+      } finally {
+        await runtime.close();
+        await adapter.close();
+      }
+    },
+  );
+});
+
 describe("ExternalThreadRuntime unavailable Session recovery", () => {
   it("restores after a faulted idle Session instead of reusing it", async () => {
     const adapter = new FakeHarnessAdapter(harnessId);

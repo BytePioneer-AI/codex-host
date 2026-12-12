@@ -27,6 +27,7 @@ import { harnessId, failure } from "./v2/state.js";
 
 /** Version routing belongs to the plugin. Native session data never crosses protocols. */
 export class OpenCodeAdapter implements HarnessAdapter {
+  readonly supportsBaseInstructions = true;
   readonly harnessId = harnessId;
   readonly commandCatalog = openCodeCommandCatalog;
   readonly #inspectedModels = new Map<string, OpenCodeModelCatalogSnapshot>();
@@ -145,6 +146,14 @@ export class OpenCodeAdapter implements HarnessAdapter {
     let adapter: HarnessAdapter | undefined;
     try {
       adapter = await this.#select(input.environment, input);
+      if (input.baseInstructions !== undefined && !(adapter instanceof V2Adapter)) {
+        await adapter.close();
+        this.#adapters.delete(adapter);
+        return {
+          ok: false,
+          error: failure("Replacing base instructions requires OpenCode v2", "unsupported"),
+        };
+      }
       const result = await adapter.open(input);
       if (!result.ok) {
         await adapter.close();

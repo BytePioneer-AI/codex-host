@@ -53,6 +53,26 @@ const commands = [
 ];
 
 describe("delegation file and stdin input", () => {
+  it("passes replacement instructions separately from the task", async () => {
+    const result = await invoke(
+      [
+        "delegate",
+        "start",
+        "--harness",
+        "codex",
+        "--task",
+        "do this",
+        "--base-instructions-file",
+        "-",
+      ],
+      Readable.from([text]),
+    );
+    expect(result.code, result.error).toBe(0);
+    expect(JSON.parse(String(result.fetchImpl.mock.calls[0]?.[1]?.body))).toMatchObject({
+      task: "do this",
+      baseInstructions: text.slice(0, -1),
+    });
+  });
   it.each(commands)(
     "preserves heredoc-style UTF-8 text for $option from stdin and files",
     async ({ prefix, option, field }) => {

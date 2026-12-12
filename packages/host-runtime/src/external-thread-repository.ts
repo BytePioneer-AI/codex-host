@@ -1018,6 +1018,7 @@ export function createExternalThreadRecordInput(input: {
   importSourceRef?: CreateProvisionalThreadInput["importSourceRef"];
   subagent?: CreateProvisionalThreadInput["subagent"];
   roleSnapshot?: CreateProvisionalThreadInput["roleSnapshot"];
+  baseInstructions?: CreateProvisionalThreadInput["baseInstructions"];
   pendingInjectedText?: CreateProvisionalThreadInput["pendingInjectedText"];
 }): CreateProvisionalThreadInput {
   return {
@@ -1039,6 +1040,7 @@ export function createExternalThreadRecordInput(input: {
     ...(input.importSourceRef ? { importSourceRef: input.importSourceRef } : {}),
     ...(input.subagent ? { subagent: input.subagent } : {}),
     ...(input.roleSnapshot ? { roleSnapshot: input.roleSnapshot } : {}),
+    ...(input.baseInstructions === undefined ? {} : { baseInstructions: input.baseInstructions }),
     ...(input.pendingInjectedText ? { pendingInjectedText: input.pendingInjectedText } : {}),
   };
 }

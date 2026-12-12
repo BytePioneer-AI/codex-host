@@ -643,6 +643,7 @@ export async function runDelegationCli(input: {
         "--role",
         "--task",
         "--task-file",
+        "--base-instructions-file",
         "--task-name",
         "--cwd",
         "--worktree",
@@ -665,7 +666,14 @@ export async function runDelegationCli(input: {
       const remote = isRemoteHostId(hostId);
       const harnessId = value(parsed, "--harness");
       const roleSlug = parseDelegationRoleSlug(value(parsed, "--role"));
+      if (value(parsed, "--task-file") === "-" && value(parsed, "--base-instructions-file") === "-")
+        throw new DelegationControlError("INVALID_ARGUMENT", "Only one input file can use stdin");
       const task = await resolveCliTextInput(parsed.options, "--task", input.stdin);
+      const baseInstructions = await resolveCliTextInput(
+        parsed.options,
+        "--base-instructions",
+        input.stdin,
+      );
       if ((!harnessId && !roleSlug) || !task)
         throw new DelegationControlError(
           "INVALID_ARGUMENT",
@@ -697,6 +705,7 @@ export async function runDelegationCli(input: {
         ...(harnessId ? { harnessId } : {}),
         ...(roleSlug ? { roleSlug } : {}),
         task,
+        ...(baseInstructions === undefined ? {} : { baseInstructions }),
         ...(hostId ? { hostId } : {}),
         ...(value(parsed, "--task-name") !== undefined
           ? { taskName: value(parsed, "--task-name") }

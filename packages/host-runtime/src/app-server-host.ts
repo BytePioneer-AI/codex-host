@@ -5237,6 +5237,9 @@ export class AppServerHost {
       .update(
         JSON.stringify({
           task: input.task,
+          ...(input.baseInstructions === undefined
+            ? {}
+            : { baseInstructions: input.baseInstructions }),
           ...(input.roleSlug ? { roleSlug: input.roleSlug } : {}),
           cwd: input.cwd,
           model: explicitModel ? [explicitModel.id, explicitModel.serviceTier ?? null] : null,
@@ -5306,6 +5309,7 @@ export class AppServerHost {
       sandbox: "danger-full-access",
       ephemeral: false,
       historyMode: "paginated",
+      ...(input.baseInstructions === undefined ? {} : { baseInstructions: input.baseInstructions }),
       ...(role ? { developerInstructions: roleInstructions(role) } : {}),
     });
     const startedResult = isRecord(started.result) ? started.result : null;

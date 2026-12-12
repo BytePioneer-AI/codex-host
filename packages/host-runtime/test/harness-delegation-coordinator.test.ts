@@ -166,6 +166,46 @@ class FailingTurnAdapter extends FakeHarnessAdapter {
 }
 
 describe("HarnessDelegationCoordinator", () => {
+  it.each([true, false])(
+    "only launches an explicit base override when supported (%s)",
+    async (supported) => {
+      class Adapter extends RecordingAdapter {
+        readonly supportsBaseInstructions = supported;
+      }
+      const f = await fixture(new Adapter(harnessIdSchema.parse("pi")));
+      const baseInstructions = " Short worker instructions. ";
+      const task = "The actual assignment.";
+      const input = {
+        harnessId: f.adapter.harnessId,
+        parentThreadId: "client:prompt-test",
+        cwd: f.directory,
+        requestId: "base-instructions-test",
+        baseInstructions,
+        task,
+      };
+      try {
+        if (supported) {
+          const result = await f.coordinator.start(input);
+          expect(f.registered[0]?.record.baseInstructions).toBe(baseInstructions);
+          expect((await f.repository.find(result.threadId))?.baseInstructions).toBe(
+            baseInstructions,
+          );
+          expect((f.adapter as Adapter).openInputs).toMatchObject([
+            { kind: "create", baseInstructions },
+          ]);
+          expect(f.delivered).toEqual([task]);
+          await expect(
+            f.coordinator.start({ ...input, baseInstructions: "Different instructions" }),
+          ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+        } else {
+          await expect(f.coordinator.start(input)).rejects.toMatchObject({ code: "UNSUPPORTED" });
+          expect((f.adapter as Adapter).openInputs).toEqual([]);
+        }
+      } finally {
+        await f.close();
+      }
+    },
+  );
   it("invalidates the tree only after the external delegation record write completes", async () => {
     const value = await fixture();
     const written = Promise.withResolvers<undefined>();

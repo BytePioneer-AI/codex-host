@@ -382,6 +382,7 @@ export interface ClaudeTurnTransport {
 }
 
 export interface ClaudeTransportFactoryInput {
+  baseInstructions?: string;
   cwd: string;
   environment?: NodeJS.ProcessEnv;
   sessionId: string;

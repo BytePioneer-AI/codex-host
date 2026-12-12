@@ -93,6 +93,7 @@ import {
 } from "./acp-projection.js";
 import { AntigravitySessionUsageTracker } from "./acp-usage.js";
 import { resolveAntigravityExecutable } from "./command.js";
+import { isShortBaseAgentName, type AntigravityBaseInstructions } from "./short-base-agent.js";
 import { forkAntigravitySession, nativeConversationDbPath, validNativeSessionRef } from "./fork.js";
 import {
   normalizeAntigravityStoredModelRef,
@@ -343,6 +344,7 @@ interface SessionOptions extends RequestedConfiguration {
   cwd: string;
   environment: NodeJS.ProcessEnv;
   nativeRef?: NativeSessionRef;
+  baseInstructions?: AntigravityBaseInstructions;
   unattended: boolean;
   adapter: AntigravityAdapterOptions;
   knownCatalog?: () => HarnessModelCatalog | undefined;
@@ -685,6 +687,9 @@ export class AntigravitySession implements HarnessSession {
       ...(this.#options.adapter.command ? { command: this.#options.adapter.command } : {}),
       environment: this.#options.environment,
       skipPermissions,
+      ...(this.#options.baseInstructions
+        ? { baseInstructions: this.#options.baseInstructions }
+        : {}),
       ...(this.#options.adapter.commandTimeoutMs !== undefined
         ? { commandTimeoutMs: this.#options.adapter.commandTimeoutMs }
         : {}),
@@ -932,6 +937,9 @@ export class AntigravitySession implements HarnessSession {
         ? savedLocator
         : {}),
       executionPolicy: this.#options.unattended ? "unattended-full-access" : "default",
+      ...(this.#options.baseInstructions
+        ? { shortBaseAgent: this.#options.baseInstructions.agentName }
+        : {}),
       permissionModeId: skip ? SKIP : (opened.modes?.currentModeId ?? "default"),
     };
     const effective = readAcpEffectiveModelState(
@@ -2559,6 +2567,7 @@ function mergePromptUsage(
 }
 
 export class AntigravityAdapter implements HarnessAdapter {
+  readonly supportsBaseInstructions = true;
   readonly harnessId = harnessId;
   readonly commandCatalog = ANTIGRAVITY_COMMAND_CATALOG;
   readonly liveCommandCatalog = true;
@@ -2718,7 +2727,12 @@ export class AntigravityAdapter implements HarnessAdapter {
         adapterEnvironment: this.#environment,
         ...(source ? { sourcePromptWindows: () => source.currentPromptWindows() } : {}),
         openSession: async (resume: Extract<OpenSessionInput, { kind: "resume" }>) => {
-          const result = await this.open(resume);
+          const result = await this.open({
+            ...resume,
+            ...(input.baseInstructions === undefined
+              ? {}
+              : { baseInstructions: input.baseInstructions }),
+          });
           if (!result.ok || !(result.value instanceof AntigravitySession)) return result;
           try {
             // Derived Sessions must confirm the target cwd and configuration before publication.
@@ -2749,6 +2763,26 @@ export class AntigravityAdapter implements HarnessAdapter {
     if (input.kind === "resume" && !validNativeSessionRef(input.nativeRef, harnessId))
       return err("invalidRequest", "Invalid Antigravity Native Session");
     const locator = input.kind === "resume" ? input.nativeRef.locator : undefined;
+    const agentName =
+      locator && typeof locator === "object" && !Array.isArray(locator)
+        ? locator.shortBaseAgent
+        : undefined;
+    if (
+      input.kind === "resume" &&
+      ((input.baseInstructions !== undefined && !isShortBaseAgentName(agentName)) ||
+        (input.baseInstructions === undefined && agentName !== undefined))
+    ) {
+      return err("unsupported", "Antigravity cannot restore the saved Crew agent");
+    }
+    const baseInstructions =
+      input.baseInstructions === undefined
+        ? undefined
+        : {
+            text: input.baseInstructions,
+            agentName: isShortBaseAgentName(agentName)
+              ? agentName
+              : `codexhost-crew-${randomUUID().replaceAll("-", "")}`,
+          };
     const unattended =
       input.kind === "create"
         ? input.executionPolicy === "unattended-full-access"
@@ -2784,6 +2818,7 @@ export class AntigravityAdapter implements HarnessAdapter {
               ? harnessPermissionModeIdSchema.parse(SKIP)
               : undefined)),
       ...(input.kind === "resume" ? { nativeRef: input.nativeRef } : {}),
+      ...(baseInstructions ? { baseInstructions } : {}),
       unattended,
       adapter: this.options,
       knownCatalog: () => this.#knownCatalog(input.cwd),

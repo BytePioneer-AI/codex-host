@@ -65,6 +65,12 @@ HTTP 与 MCP 的以下参数及 JSON 结果和 CLI 对齐（HTTP 用 `threadId`�
 
 `taskName` 为当前或最后已知标题，无法读取 Thread 时省略 `threadStatus`；`watchedForMs` 含 Host 停机时间。MCP 不重新投影 watch 列表。文件输入 `--task-file` / `--message-file` 和 `--format text` 属于 CLI 本地功能，HTTP / MCP 直接传文本并返回 JSON。
 
+### 委派 Thread 的基础指令
+
+本地委派时，`delegate start --base-instructions-file <path|->` 将 UTF-8 文本作为 `baseInstructions` 传给 `POST /v1/delegate/start`。该字段只在创建 Thread 时指定。任务仍通过 `task` 传入。省略该字段时，Harness 使用原生默认指令。
+
+原生 Codex 将该字段传给 `thread/start`。直连的 Claude Code Adapter 将文本传给 Agent SDK，OpenCode v2 Adapter 将文本设为独立服务器内各主 Agent 的系统指令。直连的 Antigravity Adapter 通过 `agy acp --agent` 选择生成的主 Agent，Antigravity 仍会加入自己的系统段落和项目规则。原生会话保存该 Agent 的名称，Adapter 将定义保存到 Antigravity 的个人 Agent 目录。后续任务和恢复沿用 Thread 创建时的设置。远程委派、OpenCode v1 和未声明此能力的 Adapter 返回 `UNSUPPORTED`。
+
 ### Thread 读取视图
 
 CLI、HTTP、MCP 共用 `thread read` / `wait` 的读取投影：

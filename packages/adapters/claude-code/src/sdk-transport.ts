@@ -139,6 +139,7 @@ interface AutonomousSegment {
 }
 
 export interface ClaudeSdkTransportOptions {
+  baseInstructions?: string;
   command?: string;
   environment?: NodeJS.ProcessEnv;
   cwd: string;
@@ -483,6 +484,7 @@ export class ClaudeSdkTransport implements ClaudeTurnTransport {
   readonly #closeTimeoutMs: number;
   readonly #command: string | undefined;
   readonly #cwd: string;
+  readonly #baseInstructions: string | undefined;
   readonly #environment: NodeJS.ProcessEnv;
   readonly #input = new PushableInput<SDKUserMessage>();
   readonly #model: string | undefined;
@@ -544,6 +546,7 @@ export class ClaudeSdkTransport implements ClaudeTurnTransport {
   constructor(options: ClaudeSdkTransportOptions) {
     this.sessionId = options.sessionId;
     this.#cwd = options.cwd;
+    this.#baseInstructions = options.baseInstructions;
     this.#abortTimeoutMs = options.abortTimeoutMs ?? DEFAULT_ABORT_TIMEOUT_MS;
     this.#steerQueuedTimeoutMs = options.steerQueuedTimeoutMs ?? DEFAULT_STEER_QUEUED_TIMEOUT_MS;
     this.#awaitingTaskNotificationTimeoutMs =
@@ -617,7 +620,7 @@ export class ClaudeSdkTransport implements ClaudeTurnTransport {
         // Claude Code CLI, so project CLAUDE.md and .claude/skills apply.
         // The SDK sends an empty system prompt when this option is omitted; the
         // Claude Code preset keeps the default prompt consistent with the CLI.
-        systemPrompt: { type: "preset", preset: "claude_code" },
+        systemPrompt: this.#baseInstructions ?? { type: "preset", preset: "claude_code" },
         permissionMode: this.#permissionMode,
         ...(this.#allowDangerouslySkipPermissions ? { allowDangerouslySkipPermissions: true } : {}),
         canUseTool: (toolName, input, options) => this.#canUseTool(toolName, input, options),

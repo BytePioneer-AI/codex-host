@@ -1,6 +1,6 @@
 import type * as ChildProcess from "node:child_process";
 import { spawn as rawSpawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -312,6 +312,37 @@ describe("native ACP stdio transport", () => {
       elicitation: { form: {} },
     });
     expect(value.skipPermissions).toBe(true);
+  });
+  it("uses the short native agent without changing permission flags or overwriting its definition", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "agy-short-base-agent-"));
+    const environment = { AGY_TEST_SCENARIO: "normal", HOME: home, USERPROFILE: home };
+    const agentName = "codexhost-crew-1234567890abcdef1234567890abcdef";
+    const text = "Short instructions.";
+    const settings = { environment, baseInstructions: { agentName, text } };
+    const file = path.join(home, ".gemini", "config", "agents", agentName + ".md");
+    try {
+      const value = transport("normal", settings);
+      const result = await value.initialize();
+      expect(result._meta?.args).toEqual(["acp", "--agent", agentName]);
+      expect(value.skipPermissions).toBe(false);
+      expect(await readFile(file, "utf8")).toContain(
+        "mainAgent: true\nsubagent: false\n---\n" + text,
+      );
+      await value.close();
+
+      const restored = transport("normal", settings);
+      expect((await restored.initialize())._meta?.args).toEqual(["acp", "--agent", agentName]);
+      await restored.close();
+
+      await writeFile(file, "Edited native profile");
+      await expect(transport("normal", settings).initialize()).rejects.toMatchObject({
+        kind: "unsupported",
+        message: "Antigravity could not prepare the short-prompt Crew agent",
+      });
+      expect(await readFile(file, "utf8")).toBe("Edited native profile");
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
   });
   it("creates sessions with roots, tier and queued commands without custom agent systemPrompt metadata", async () => {
     const value = transport();

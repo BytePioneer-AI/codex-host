@@ -138,6 +138,8 @@ export async function buildHarnessPlugin({ pluginRoot, outputRoot, allowedRuntim
     format: "esm",
     target: "node22",
     packages: "bundle",
+    // Bundle the ESM entry so the UMD wrapper's relative requires do not escape the bundle.
+    alias: { "jsonc-parser": "jsonc-parser/lib/esm/main.js" },
     sourcemap: false,
     metafile: true,
     treeShaking: true,
